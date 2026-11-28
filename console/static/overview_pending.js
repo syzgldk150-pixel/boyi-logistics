@@ -67,8 +67,6 @@
         const title = `${item.problem_type ? `【${item.problem_type}】` : ""}${item.problem_text || "问题件"}`;
         return `<li class="monitor-item monitor-item--pending" data-sort-time="${escapeHtml(item.updated_at || item.created_at || "")}">
           <div class="monitor-item-head">
-            <span class="monitor-source-tag" data-system="${system}">${system === "yunda" ? "韵达" : "融辉"}</span>
-            <span class="monitor-item-kind">问题件</span>
             <span class="monitor-item-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
             <div class="monitor-item-aside">
               ${badge(item.ai_scenario)}
@@ -76,7 +74,7 @@
               <a class="primary-btn btn--small overview-pending__open" href="${escapeHtml(href)}" data-console-navigate>处理</a>
             </div>
           </div>
-          <div class="monitor-item-meta"><span>运单 ${escapeHtml(item.waybill_no || "—")}</span></div>
+          <div class="monitor-item-meta"><span class="monitor-item-kind" data-system="${system}">${system === "yunda" ? "韵达" : "融辉"} · 问题件</span><span class="monitor-item-waybill">运单 ${escapeHtml(item.waybill_no || "—")}</span></div>
         </li>`;
       }).join("");
       if (status) {

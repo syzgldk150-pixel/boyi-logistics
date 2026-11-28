@@ -94,7 +94,7 @@
   .monitor-source-tag, .monitor-item-kind { display: inline-flex; align-items: center; flex: 0 0 auto; height: 20px; padding: 0 8px; border-radius: var(--r-chip); background: var(--fill-muted); color: var(--text-secondary); font-size: var(--fs-tiny); }
   .monitor-source-tag[data-system="yunda"] { background: var(--brand-accent-soft); color: var(--brand-red); }
   .monitor-item-kind { border-radius: 999px; background: var(--bg-subtle); color: var(--text-tertiary); }
-  .monitor-item-title { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-primary); font-size: var(--fs-section); text-overflow: ellipsis; white-space: nowrap; }
+  .monitor-item-title { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-primary); font-size: var(--fs-section); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
   .monitor-item.is-attention .monitor-item-title { font-weight: 600; }
   .monitor-item-aside { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; margin-left: auto; }
   .monitor-item-status { display: inline-flex; align-items: center; flex: 0 0 auto; max-width: 14em; height: 20px; padding: 0 8px; overflow: hidden; border-radius: 999px; background: var(--fill-muted); color: var(--text-tertiary); font-size: var(--fs-tiny); text-overflow: ellipsis; white-space: nowrap; }
@@ -114,14 +114,16 @@
   .monitor-item-link { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; padding: 4px 6px; border-radius: var(--r-control); color: var(--text-muted); font-size: var(--fs-caption); }
   .monitor-item-link:hover { color: var(--text-primary); background: var(--bg-subtle); }
   .monitor-item-link .feather { width: 12px; height: 12px; }
-  .monitor-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-left: 0; color: var(--text-tertiary); font-size: var(--fs-label); }
+  .monitor-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-left: 0; color: var(--text-muted); font-size: var(--fs-caption); }
+  .monitor-item-meta .monitor-item-kind { height: auto; padding: 0; border-radius: 0; background: none; color: inherit; font-size: inherit; }
+  .monitor-item-meta .monitor-item-waybill { font-family: var(--font-num); }
   .monitor-item-meta > span + span::before { content: "·"; margin-right: 12px; color: var(--text-disabled); }
-  .monitor-item-content { margin: 0; color: var(--text-tertiary); font-size: var(--fs-label); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .monitor-item-content { margin: 0; color: var(--text-secondary); font-size: var(--fs-body); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   .monitor-item-content.is-empty { color: var(--text-muted); }
   .monitor-item details { margin: 0; }
   .monitor-item-summary { display: flex; align-items: center; gap: 12px; list-style: none; cursor: pointer; }
   .monitor-item-summary::-webkit-details-marker { display: none; }
-  .monitor-item-preview { flex: 1; min-width: 0; overflow: hidden; color: var(--text-tertiary); font-size: var(--fs-label); text-overflow: ellipsis; white-space: nowrap; }
+  .monitor-item-preview { flex: 1; min-width: 0; overflow: hidden; color: var(--text-secondary); font-size: var(--fs-body); text-overflow: ellipsis; white-space: nowrap; }
   .monitor-item-hint { flex: 0 0 auto; color: var(--text-muted); font-size: var(--fs-caption); }
   .monitor-item details[open] .monitor-item-preview, .monitor-item details[open] .monitor-item-hint { display: none; }
   .overview-pending__badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border: 1px solid var(--line-default); border-radius: 999px; color: var(--text-secondary); font-size: var(--fs-tiny); }
@@ -254,6 +256,6 @@
 <script src="/static/complaint_form.js?v=20261128-complaint"></script>
 <script src="/static/arbitration_form.js?v=20261128-arbitration"></script>
 <script src="/static/problem_reply_form.js?v=20261127-actions3"></script>
-<script src="/static/monitoring.js?v=20261128-layout"></script>
-<script src="/static/overview_pending.js?v=20261118-all-tab"></script>
+<script src="/static/monitoring.js?v=20261128-hierarchy"></script>
+<script src="/static/overview_pending.js?v=20261128-layout"></script>
 {% endblock %}

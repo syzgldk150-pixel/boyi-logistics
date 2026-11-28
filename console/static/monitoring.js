@@ -416,31 +416,23 @@
     const row = element('li', `monitor-item${attention ? ' is-attention' : ''}`);
     row.dataset.sortTime = String(item.occurred_at || '');
     const title = item.title || '消息';
+    // 层级（用户 2026-11-28）：最主要的是标题、状态与正文；来源与类别、运单号放在其下的次要一行。
     const head = element('div', 'monitor-item-head');
-    const tag = sourceTag(`${shortSource(category.source_label, category.system)} · ${kindLabel(category)}`, category.system);
-    if (item.source_label) tag.title = item.source_label;
     const status = element('span', 'monitor-item-status', item.status_label || '状态未确认');
     status.dataset.tone = attention ? 'attention' : 'neutral';
-    head.append(tag, element('span', 'monitor-item-title', title), status);
+    head.append(element('span', 'monitor-item-title', title), status);
     const aside = element('div', 'monitor-item-aside');
     aside.append(element('span', 'monitor-item-time', item.occurred_at || '时间未提供'));
     head.append(aside);
     row.append(head);
 
     const body = element('div', 'monitor-item-body');
-    const meta = element('div', 'monitor-item-meta');
-    if (item.waybill_no) meta.append(element('span', 'monitor-item-waybill', `运单 ${item.waybill_no}`));
     const content = String(item.content || '').trim();
     if (!content) {
-      meta.append(element('span', 'monitor-item-content is-empty', '原系统未提供消息正文。'));
-      body.append(meta);
-    } else if (content === title) {
-      if (meta.childElementCount) body.append(meta);
-    } else if (content.length <= 80 && !content.includes('\n')) {
-      meta.append(element('span', 'monitor-item-content', content));
-      body.append(meta);
-    } else {
-      if (meta.childElementCount) body.append(meta);
+      body.append(element('p', 'monitor-item-content is-empty', '原系统未提供消息正文。'));
+    } else if (content !== title && content.length <= 120 && !content.includes('\n')) {
+      body.append(element('p', 'monitor-item-content', content));
+    } else if (content !== title) {
       const details = element('details');
       details.dataset.itemId = String(item.id || '');
       details.open = expanded.has(String(item.id || ''));
@@ -449,6 +441,13 @@
       details.append(summary, element('p', 'monitor-item-content', content));
       body.append(details);
     }
+    const meta = element('div', 'monitor-item-meta');
+    const kind = element('span', 'monitor-item-kind', `${shortSource(category.source_label, category.system)} · ${kindLabel(category)}`);
+    kind.dataset.system = category.system || '';
+    if (item.source_label) kind.title = item.source_label;
+    meta.append(kind);
+    if (item.waybill_no) meta.append(element('span', 'monitor-item-waybill', `运单 ${item.waybill_no}`));
+    body.append(meta);
     row.append(body);
 
     const foot = element('div', 'monitor-item-foot');
