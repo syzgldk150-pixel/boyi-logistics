@@ -2,7 +2,7 @@
 module: 首页消息监控
 type: 外部页面清点
 status: active
-updated: 2026-11-27
+updated: 2026-11-29
 ---
 
 # 原页处理功能清点（博益处理页 1:1 复刻依据）
@@ -84,7 +84,7 @@ updated: 2026-11-27
 | 撤销 | `revokeFun` | `TAB_UNITE_ORDERS_UPT` | 已揽收不支持撤销；已取消不能重复撤销；撤销待审核不支持撤销 |
 | 编辑 | `updateOrder` → 代取件开单页（约 37 万字符的开单表单） | 开单表单 | 已揽收、已取消不可编辑；属于改单，建议首期不做 |
 
-**已做（2026-11-27）**：撤销（确认后提交 `TX_LOGISTIC_ID/STATUS=3/REVOKE_DATE/REVOKE_MAN/_CODE`，读回订单状态为已取消）。编辑未做（待用户确认范围）。
+**已做（2026-11-27）**：撤销（确认后提交 `TX_LOGISTIC_ID/STATUS=3/REVOKE_DATE/REVOKE_MAN/_CODE`，读回订单状态为已取消）。编辑未做：2026-11-29 核实大祥、大祥S近 90 天只有 1 张代取件订单且已取消，用户定为等有真实待接单订单、能核对费用时再做。原页“编辑”（`editBtn` → `updateOrder`）打开子页“网点代取件业务-开单页面-01”，`orderCollect(row)` 填表后由 `crud.saveMethodCs1` 依次保存 `TAB_UNITE_ORDERS_UPT` 与 `TAB_ORDERS_EXPAND_UPT`；费用来自 `P_CALC_CLIENT_PRICE_SHOW4`、跑腿费重量区间（`FIND_TAB_PICKUP_FEE_SPECIAL_CONFIG`，没有再用 `FIND_TAB_PICKUP_FEE_CONFIG`）与距离费（`FIDN_SITE_DISTANCE` + `FIND_TAB_PICKUP_FEE_DISTANCE`），保存前用 `P_SITE_BALANCE` 做余额警戒检查。
 
 ## 韵达
 
