@@ -1079,6 +1079,7 @@ def test_arrival_archive_rejects_add_ack_for_another_fresh_sheet(
         lambda _result: "acknowledged-other-sheet",
     )
     monkeypatch.setattr(arrival, "_invoke_feishu", lambda *_args, **_kwargs: {"ok": True})
+    monkeypatch.setattr(arrival, "_list_archive_sheets", lambda _token: [])
     writes: list[object] = []
     monkeypatch.setattr(
         arrival,
@@ -1121,3 +1122,117 @@ def test_arrival_archive_lookup_rejects_duplicate_target_date_titles(
             {"spreadsheet_token": "managed-token"},
             "2026-08-15",
         )
+
+
+def _archive_tabs(
+    count: int, *, extra: list[str] = (), start_month: int = 1
+) -> list[dict[str, str]]:
+    from datetime import date, timedelta
+
+    start = date(2026, start_month, 1)
+    titles = [*extra, *[(start + timedelta(days=i)).isoformat() for i in range(count - len(extra))]]
+    return [{"sheet_id": f"id-{title.strip()}", "title": title} for title in titles]
+
+
+def test_archive_room_is_untouched_below_the_tab_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(arrival, "_list_archive_sheets", lambda _token: _archive_tabs(299))
+    monkeypatch.setattr(arrival, "_delete_archive_sheet", lambda *_args: pytest.fail("deleted"))
+
+    arrival._make_archive_room("managed-token", "2026-11-29")
+
+
+def test_archive_room_deletes_only_the_oldest_dated_tab_when_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Legacy "MMDD\n" titles count as 2026 and are older than the ISO tabs;
+    # a non-date tab is never a candidate.
+    tabs = _archive_tabs(300, extra=["汇总", "0301\n"])
+    state = {"tabs": tabs}
+    deleted: list[str] = []
+
+    def delete(_token: str, sheet_id: str) -> dict:
+        deleted.append(sheet_id)
+        state["tabs"] = [tab for tab in state["tabs"] if tab["sheet_id"] != sheet_id]
+        return {"code": 0}
+
+    monkeypatch.setattr(arrival, "_list_archive_sheets", lambda _token: list(state["tabs"]))
+    monkeypatch.setattr(arrival, "_delete_archive_sheet", delete)
+
+    arrival._make_archive_room("managed-token", "2026-11-29")
+
+    assert deleted == ["id-2026-01-01"]
+    assert len(state["tabs"]) == 299
+
+
+def test_archive_room_prefers_legacy_tab_older_than_iso_tabs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tabs = [{"sheet_id": "legacy", "title": "0104\n"}, *_archive_tabs(299, start_month=2)[::-1]]
+    state = {"tabs": tabs}
+    deleted: list[str] = []
+
+    def delete(_token: str, sheet_id: str) -> dict:
+        deleted.append(sheet_id)
+        state["tabs"] = [tab for tab in state["tabs"] if tab["sheet_id"] != sheet_id]
+        return {"code": 0}
+
+    monkeypatch.setattr(arrival, "_list_archive_sheets", lambda _token: list(state["tabs"]))
+    monkeypatch.setattr(arrival, "_delete_archive_sheet", delete)
+
+    arrival._make_archive_room("managed-token", "2026-11-29")
+
+    assert deleted == ["legacy"]
+
+
+def test_archive_room_fails_without_a_safe_dated_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tabs = [{"sheet_id": f"custom-{i}", "title": f"表{i}"} for i in range(300)]
+    monkeypatch.setattr(arrival, "_list_archive_sheets", lambda _token: tabs)
+    monkeypatch.setattr(arrival, "_delete_archive_sheet", lambda *_args: pytest.fail("deleted"))
+
+    with pytest.raises(PluginExecutionError) as exc:
+        arrival._make_archive_room("managed-token", "2026-11-29")
+
+    assert exc.value.code == "BROKER_RESOURCE_UNAVAILABLE"
+    assert "full" in str(exc.value)
+
+
+def test_archive_room_unconfirmed_deletion_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tabs = _archive_tabs(300)
+    monkeypatch.setattr(arrival, "_list_archive_sheets", lambda _token: tabs)
+    monkeypatch.setattr(arrival, "_delete_archive_sheet", lambda *_args: {"code": 0})
+    monkeypatch.setattr(arrival.time, "sleep", lambda _delay: None)
+
+    with pytest.raises(PluginExecutionError) as exc:
+        arrival._make_archive_room("managed-token", "2026-11-29")
+
+    assert exc.value.code == "WRITE_OUTCOME_UNKNOWN"
+
+
+def test_archive_add_rejected_by_feishu_fails_explicitly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resource = {
+        "resource_kind": "feishu_sheet",
+        "spreadsheet_token": "managed-token",
+        "default_write_range": "A1:S100",
+        "_meta": {"resource_key": "resource-stats-archive"},
+    }
+    monkeypatch.setattr(arrival, "_load_resource", lambda _exact: resource)
+    from tools import arrival_stats_sync_tool as archive_tool
+
+    monkeypatch.setattr(archive_tool, "_find_archive_sheet", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(arrival, "_list_archive_sheets", lambda _token: _archive_tabs(10))
+    monkeypatch.setattr(
+        arrival, "_invoke_feishu", lambda *_args, **_kwargs: {"code": 90001, "msg": "rejected"}
+    )
+
+    with pytest.raises(PluginExecutionError) as exc:
+        arrival._archive_arrival_stats_sheet(
+            "resource-stats-archive", [_stats_record()], "2026-08-15"
+        )
+
+    assert exc.value.code == "BROKER_WRITE_FAILED"

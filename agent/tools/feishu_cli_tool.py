@@ -459,6 +459,40 @@ def _spreadsheet_sheet_ref_map(
     return refs
 
 
+def list_sheets_fresh(spreadsheet_token: str) -> list[dict[str, str]]:
+    """Return the uncached tab list (id/title, display order) or raise."""
+
+    result = _call_open_api(
+        "GET",
+        f"/open-apis/sheets/v3/spreadsheets/{spreadsheet_token}/sheets/query",
+        timeout=30,
+    )
+    data = result.get("data") if isinstance(result.get("data"), dict) else {}
+    sheets = data.get("sheets") if isinstance(data, dict) else None
+    if "error" in result or result.get("code") not in (0, None) or not isinstance(sheets, list):
+        raise RuntimeError(f"sheet list response is invalid: code={result.get('code')}")
+    listed = []
+    for sheet in sheets:
+        if not isinstance(sheet, dict) or not str(sheet.get("sheet_id") or "").strip():
+            raise RuntimeError("sheet list contains an entry without sheet_id")
+        listed.append({"sheet_id": str(sheet["sheet_id"]).strip(), "title": str(sheet.get("title") or "")})
+    return listed
+
+
+def delete_sheet(spreadsheet_token: str, sheet_id: str) -> dict:
+    """Delete one tab by exact sheet_id; not exposed through feishu_operation."""
+
+    if not spreadsheet_token or not sheet_id:
+        raise ValueError("delete_sheet requires spreadsheet_token and sheet_id")
+    _clear_spreadsheet_sheet_cache(spreadsheet_token)
+    return _call_open_api(
+        "POST",
+        f"/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/sheets_batch_update",
+        payload={"requests": [{"deleteSheet": {"sheetId": sheet_id}}]},
+        timeout=30,
+    )
+
+
 def _spreadsheet_sheet_title_count(spreadsheet_token: str, title: str) -> int:
     lookup = str(title or "").strip()
     if not spreadsheet_token or not lookup:

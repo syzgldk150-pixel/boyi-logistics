@@ -1140,6 +1140,99 @@ def _replace_arrival_stats_sheet(
     }
 
 
+# Feishu allows at most 300 tabs per spreadsheet; the archive adds one dated tab
+# per business day.  User decision 2026-11-29: when full, delete the oldest
+# dated tab before adding the new one.  Only tabs whose title is a date older
+# than the target date are candidates; anything else is never touched.
+_ARCHIVE_SHEET_LIMIT = 300
+_ARCHIVE_MAX_DELETIONS_PER_RUN = 3
+# Hand-made tabs before the automated archive used "MMDD" / "MM.DD" titles;
+# on 2026-11-29 all of them were 0301–0426 of 2026.
+_ARCHIVE_LEGACY_TITLE_YEAR = 2026
+_ARCHIVE_ISO_TITLE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_ARCHIVE_LEGACY_TITLE_RE = re.compile(r"^(\d{2})\.?(\d{2})$")
+
+
+def _archive_title_date(title: str) -> date | None:
+    text = str(title or "").strip()
+    iso = _ARCHIVE_ISO_TITLE_RE.match(text)
+    legacy = None if iso else _ARCHIVE_LEGACY_TITLE_RE.match(text)
+    try:
+        if iso:
+            return date(int(iso[1]), int(iso[2]), int(iso[3]))
+        if legacy:
+            return date(_ARCHIVE_LEGACY_TITLE_YEAR, int(legacy[1]), int(legacy[2]))
+    except ValueError:
+        return None
+    return None
+
+
+def _list_archive_sheets(spreadsheet_token: str) -> list[dict[str, str]]:
+    from tools.feishu_cli_tool import list_sheets_fresh
+
+    return list_sheets_fresh(spreadsheet_token)
+
+
+def _delete_archive_sheet(spreadsheet_token: str, sheet_id: str) -> Mapping[str, Any]:
+    from tools.feishu_cli_tool import delete_sheet
+
+    return delete_sheet(spreadsheet_token, sheet_id)
+
+
+def _make_archive_room(spreadsheet_token: str, target_date: str) -> None:
+    """Free one tab slot by deleting the oldest dated tabs when the archive is full."""
+
+    try:
+        sheets = _list_archive_sheets(spreadsheet_token)
+    except Exception as exc:
+        raise _error("arrival archive tab list is unavailable", "BROKER_RESOURCE_UNAVAILABLE") from exc
+    excess = len(sheets) - (_ARCHIVE_SHEET_LIMIT - 1)
+    if excess <= 0:
+        return
+    target = _archive_title_date(target_date)
+    dated = sorted(
+        (
+            (sheet_date, sheet["sheet_id"], sheet["title"])
+            for sheet in sheets
+            if (sheet_date := _archive_title_date(sheet["title"])) is not None
+            and target is not None
+            and sheet_date < target
+        ),
+    )
+    if excess > _ARCHIVE_MAX_DELETIONS_PER_RUN or len(dated) < excess:
+        raise _error(
+            f"arrival archive spreadsheet is full ({len(sheets)} tabs) and has no "
+            "safe oldest dated tab to remove",
+            "BROKER_RESOURCE_UNAVAILABLE",
+        )
+    removed = dated[:excess]
+    for _sheet_date, sheet_id, title in removed:
+        try:
+            result = _delete_archive_sheet(spreadsheet_token, sheet_id)
+        except Exception:
+            result = None
+        logger.info(
+            "arrival archive full: deleted oldest tab title=%s code=%s",
+            title.strip(),
+            result.get("code") if isinstance(result, Mapping) else "unavailable",
+        )
+    removed_ids = {sheet_id for _date, sheet_id, _title in removed}
+
+    def read_tabs() -> list[dict[str, str]]:
+        try:
+            return _list_archive_sheets(spreadsheet_token)
+        except Exception as exc:
+            _unknown("arrival archive tab removal readback failed", cause=exc)
+
+    _retry_readback(
+        read_tabs,
+        lambda observed: isinstance(observed, list)
+        and len(observed) < _ARCHIVE_SHEET_LIMIT
+        and not removed_ids & {sheet["sheet_id"] for sheet in observed},
+        label="arrival archive oldest tab removal",
+    )
+
+
 def _archive_arrival_stats_sheet(
     resource_id: str,
     records: list[dict[str, Any]],
@@ -1163,6 +1256,7 @@ def _archive_arrival_stats_sheet(
             "BROKER_RESOURCE_MISMATCH",
         )
     if sheet_info is None:
+        _make_archive_room(resource["spreadsheet_token"], target_date)
         try:
             add_result = _invoke_feishu(
                 "add_sheet",
@@ -1174,6 +1268,12 @@ def _archive_arrival_stats_sheet(
             )
         except Exception:
             add_result = None
+        if isinstance(add_result, Mapping) and add_result.get("code") not in (0, None):
+            # Feishu answered with an explicit business error: no tab was added.
+            raise _error(
+                f"arrival archive tab creation was rejected: code={add_result.get('code')}",
+                "BROKER_WRITE_FAILED",
+            )
         acknowledged_sheet_id = (
             archive_tool._sheet_id_from_add_result(add_result)
             if isinstance(add_result, dict)
