@@ -38,6 +38,7 @@ from agent.tms_runtime.direct_business import DirectBusinessError
 from shared.contracts import api_failure, api_success
 from shared.finance.delivery_bills import (
     MAX_BATCH,
+    MAX_SETTLEMENT_DAYS,
     SETTLEMENT_ACCOUNT_ID,
     STATION_NAME,
     bill_range,
@@ -125,6 +126,7 @@ def create_delivery_bills_router(
     *,
     finance_provider: Callable[[], Any],
     arrivals_reader: Callable[[dt.date, dt.date, dt.date], dict[str, Any]],
+    code_arrivals_reader: Callable[[list[str], dt.date], dict[str, Any]] | None = None,
     settlement_reader: Callable[[dt.date, dt.date, Any], Awaitable[dict[str, Any]]],
     admin_provider: Callable[[Request], Any],
     super_admin_provider: Callable[[Request], Any],
@@ -155,7 +157,9 @@ def create_delivery_bills_router(
         inputs = snapshot.inputs
         repository = finance()
         codes = [item["tracking_number"] for item in inputs["arrivals"]]
-        bill = build_bill(start=inputs["start"], end=inputs["end"], arrivals=inputs["arrivals"],
+        # 按单号查询时“范围内”指融辉结算查询范围（到货表日期由单号自己决定）。
+        span = inputs["window"] if inputs.get("codes") else (inputs["start"], inputs["end"])
+        bill = build_bill(start=span[0], end=span[1], arrivals=inputs["arrivals"],
                           settlements=inputs["settlements"], known_arrivals=inputs["known"],
                           missing_dates=inputs["missing_dates"], settings=inputs["settings"],
                           rules=repository.delivery_rules(), items=repository.delivery_items(codes),
@@ -168,11 +172,47 @@ def create_delivery_bills_router(
         return {**snapshot.bill, "snapshot_id": snapshot.id, "station": STATION_NAME,
                 "start": inputs["start"].isoformat(), "end": inputs["end"].isoformat(),
                 "settlement_window": {"start": inputs["window"][0].isoformat(), "end": inputs["window"][1].isoformat()},
-                "fetched_at": inputs["fetched_at"], "settings": inputs["settings"]}
+                "fetched_at": inputs["fetched_at"], "settings": inputs["settings"],
+                "by_codes": bool(inputs.get("codes")), "settlement_read": inputs.get("settlement_read", True)}
 
     # -- 账单 ------------------------------------------------------------------------------
 
+    async def compose_codes(actor: Any, codes: list[str]) -> dict[str, Any]:
+        """按单号查询（2026-11-29 用户要求）：不限到货表日期，每单按它在每日到货表里第一次出现的日期计；
+        融辉结算按这些日期的最早到最晚（＋往后多查天数）读，跨度超过融辉一次可读的范围就请分批。"""
+        if code_arrivals_reader is None:
+            raise FinanceError("FINANCE_UNAVAILABLE", "按单号查询当前不可用。", http_status=503)
+        repository = finance()
+        settings = await run_in_threadpool(repository.delivery_settings)
+        today = _today()
+        arrivals = await run_in_threadpool(code_arrivals_reader, codes, today)
+        days = sorted(dt.date.fromisoformat(item["arrival_date"]) for item in arrivals["arrivals"])
+        platform: dict[str, Any] = {"rows": [], "fetched_at": ""}
+        if days:
+            first, last = days[0], days[-1]
+            window = settlement_window(first, last, settings["lookahead_days"], today)
+            if (window[1] - window[0]).days + 1 > MAX_SETTLEMENT_DAYS:
+                raise FinanceValidationError(
+                    f"上传单号的到货表日期从 {first} 到 {last}，加上往后多查的天数超过 {MAX_SETTLEMENT_DAYS} 天，"
+                    "融辉结算一次读不了这么长，请按日期分批上传。")
+            platform = await settlement_reader(window[0], window[1], actor)
+        else:
+            first = last = today
+            window = (today, today)
+        snapshot = _Snapshot({
+            "start": first, "end": last, "window": window, "settings": settings, "codes": codes,
+            "settlement_read": bool(days),
+            "settlements": settlement_entries(platform.get("rows") or []),
+            "arrivals": arrivals["arrivals"], "known": arrivals["known"], "missing_dates": arrivals["missing_dates"],
+            "fetched_at": str(platform.get("fetched_at") or ""),
+        })
+        result = await run_in_threadpool(rebuild, snapshot)
+        snapshots.add(snapshot)
+        return result
+
     async def compose(actor: Any, start: Any, end: Any, codes: list[str] | None) -> dict[str, Any]:
+        if codes:
+            return await compose_codes(actor, codes)
         first, last = bill_range(start, end)
         repository = finance()
         settings = await run_in_threadpool(repository.delivery_settings)
@@ -196,7 +236,7 @@ def create_delivery_bills_router(
 
     @router.post("/query")
     async def query_codes(request: Request):
-        """批量上传单号后查询（2026-11-29）：只读，单号清单太长放不进地址栏所以用 POST。"""
+        """按单号查询（2026-11-29）：只读，单号清单太长放不进地址栏所以用 POST；给了单号就不看日期。"""
         actor = admin_provider(request)
 
         async def work() -> dict[str, Any]:

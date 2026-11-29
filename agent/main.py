@@ -1131,6 +1131,7 @@ app.include_router(
     create_delivery_bills_router(
         finance_provider=lambda: delivery_bill_finance,
         arrivals_reader=lambda start, end, through: _station_arrivals(start, end, through),
+        code_arrivals_reader=lambda codes, through: _station_code_arrivals(codes, through),
         settlement_reader=lambda start, end, actor: delivery_settlement_reader(start, end, actor),
         admin_provider=lambda request: _require_console_admin_request(request),
         super_admin_provider=lambda request: _require_console_super_admin_request(request),
@@ -1822,6 +1823,13 @@ def _station_arrivals(start, end, through):
     from tools.daily_sign_store import list_station_arrivals
 
     return list_station_arrivals(start, end, through=through)
+
+
+def _station_code_arrivals(codes, through):
+    """派件账单按单号查询：这些单在每日到货表里第一次出现的日期（不限日期范围）。"""
+    from tools.daily_sign_store import list_station_arrivals_for_codes
+
+    return list_station_arrivals_for_codes(codes, through=through)
 
 
 def _fee_quote_waybill_reader(business_service):

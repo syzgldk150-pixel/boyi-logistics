@@ -332,14 +332,15 @@ def test_uploaded_codes_query_only_those_in_upload_order(browser, tmp_path):
         page.wait_for_selector(".db-table")
         action, body, _request_id = posts[-1]
         assert action == "query" and body["codes"] == ["R002", "R001", "R404404"]
-        assert (body["start"], body["end"]) == (page.input_value("[data-db-start]"), page.input_value("[data-db-end]"))
+        assert "start" not in body and page.is_disabled("[data-db-start]")  # 按单号查询不看日期
         order = page.eval_on_selector_all("[data-db-row]", "rows => rows.map((row) => row.dataset.dbRow)")
         assert order == ["R002", "R001"]  # 按上传顺序
-        assert "只查上传的 3 个单号" in page.inner_text("[data-db-codes-chip]")
+        assert "按上传的 3 个单号查询" in page.inner_text("[data-db-codes-chip]")
         assert "1 个不在这次账单里" in page.inner_text("[data-db-notices]")
         page.click("[data-db-show=absent]")
         assert "R404404" in page.inner_text("[data-db-list-body]")
         page.click("[data-db-list] [data-db-close]")
         page.click("[data-db-codes-clear]")
         page.wait_for_function("document.querySelector('[data-db-codes-chip]').hidden")
+        assert not page.is_disabled("[data-db-start]")
         assert errors == []

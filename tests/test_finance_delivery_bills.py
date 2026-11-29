@@ -240,7 +240,7 @@ def test_uploaded_codes_limit_bill_keep_upload_order_and_explain_absent():
     assert bill["codes"]["count"] == 6
     reasons = {item["tracking_number"]: item["reason"] for item in bill["codes"]["absent"]}
     assert list(reasons) == ["R007", "R005", "R008"]
-    assert "不在所选范围" in reasons["R007"] and "也没有" in reasons["R005"] and "付派送费" in reasons["R008"]
+    assert "不在所选范围" in reasons["R007"] and "每日到货表" in reasons["R005"] and "付派送费" in reasons["R008"]
     assert build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=[rule()], items={})["codes"] is None
 

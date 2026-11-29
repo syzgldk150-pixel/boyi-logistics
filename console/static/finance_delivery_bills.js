@@ -90,7 +90,9 @@
     return "";
   }
   function syncDates() {
-    const problem = dateProblem();
+    // 按单号查询时不看日期：日期框和快捷区间变灰，也不校验。
+    [els.start, els.end, ...$$("[data-db-range]")].forEach((item) => { item.disabled = Boolean(codes); });
+    const problem = codes ? "" : dateProblem();
     els.dateError.hidden = !problem;
     els.dateError.textContent = problem;
     els.query.disabled = Boolean(problem) || busy;
@@ -114,7 +116,7 @@
   }
 
   async function load() {
-    const problem = dateProblem();
+    const problem = codes ? "" : dateProblem();
     if (problem) { syncDates(); return; }
     busy = true; syncDates(); picked.clear();
     els.context.hidden = true; els.strip.hidden = true; els.notices.hidden = true; if (els.bulk) els.bulk.hidden = true;
@@ -123,8 +125,7 @@
     say("正在读取派件账单");
     try {
       if (codes) {
-        bill = await request("/finance/delivery-bills/query", { method: "POST",
-          body: { start: els.start.value, end: els.end.value, codes } });
+        bill = await request("/finance/delivery-bills/query", { method: "POST", body: { codes } });
       } else {
         const query = new URLSearchParams({ start: els.start.value, end: els.end.value });
         bill = await request(`/finance/delivery-bills?${query}`);
@@ -159,12 +160,14 @@
   function render() {
     const summary = bill.summary;
     els.context.hidden = false;
-    els.context.innerHTML = `<span><em>网点</em>${esc(bill.station)}</span><span><em>到货表日期</em>${esc(bill.start)} 至 ${esc(bill.end)}</span>
+    const arrivalLabel = bill.by_codes ? "到货表日期（按单号）" : "到货表日期";
+    els.context.innerHTML = `<span><em>网点</em>${esc(bill.station)}</span><span><em>${arrivalLabel}</em>${bill.by_codes && !bill.settlement_read ? "—" : `${esc(bill.start)} 至 ${esc(bill.end)}`}</span>
       <span><em>融辉结算日期</em>${esc(bill.settlement_window.start)} 至 ${esc(bill.settlement_window.end)}</span>
       <span><em>融辉读取时间</em>${esc(bill.fetched_at || "—")}</span>
       ${bill.codes ? `<span><em>单号</em>只看上传的 ${bill.codes.count} 个</span>` : ""}`;
     renderStrip();
     const notices = [];
+    if (bill.by_codes && !bill.settlement_read) notices.push('<p data-tone="warn">上传的单号在每日到货表（目的站本站）里都没有，所以没有去读融辉结算。</p>');
     if (bill.codes?.absent.length) notices.push(`<p data-tone="warn">上传的单号里有 ${bill.codes.absent.length} 个不在这次账单里。<button type="button" class="pb-link" data-db-show="absent">查看</button></p>`);
     if (bill.missing_dates.length) notices.push(`<p data-tone="warn">每日到货表缺这些日期的统计：${esc(bill.missing_dates.join("、"))}，这几天的单不会出现在账单里。</p>`);
     if (summary.unsettled_count) notices.push(`<p>到货表里还有 ${summary.unsettled_count} 单融辉未结算派送费，不进账单。<button type="button" class="pb-link" data-db-show="unsettled">查看</button></p>`);
@@ -212,7 +215,7 @@
     els.exportBtn.disabled = !rows.length;
     for (const code of [...picked]) if (!bill.rows.some((row) => row.tracking_number === code && row.can_confirm)) picked.delete(code);
     if (!bill.rows.length) {
-      stateBlock("empty", bill.codes ? "上传的单号在这段日期里没有融辉已结算的派件单" : "这段日期没有融辉已结算的派件单",
+      stateBlock("empty", bill.codes ? "上传的单号里没有融辉已结算的派件单" : "这段日期没有融辉已结算的派件单",
         "融辉结算一般比到货表晚 0–6 天，最近几天的单可能还没结算。");
       updatePicked();
       return;
@@ -365,7 +368,7 @@
     const body = $("[data-db-list-body]", els.list);
     if (kind === "absent") {
       title.textContent = `上传了但不在账单里的单号（${bill.codes.absent.length} 个）`;
-      body.innerHTML = `<p class="db-hint">到货表日期按 ${esc(bill.start)} 至 ${esc(bill.end)} 查；日期不对的话改日期后重新查询。</p>
+      body.innerHTML = `<p class="db-hint">按单号查询不看日期：每单按它在每日到货表里第一次出现的日期计${bill.settlement_read ? `，融辉结算按 ${esc(bill.settlement_window.start)} 至 ${esc(bill.settlement_window.end)} 读取` : ""}。</p>
         <table class="pb-table db-mini"><thead><tr><th>单号</th><th>原因</th></tr></thead><tbody>
         ${bill.codes.absent.map((row) => `<tr><td>${esc(row.tracking_number)}</td><td>${esc(row.reason)}</td></tr>`).join("")}</tbody></table>`;
     } else if (kind === "unsettled") {
@@ -663,7 +666,8 @@
   }
   function showCodesChip() {
     els.codesChip.hidden = !codes;
-    $("[data-db-codes-text]").innerHTML = codes ? `只查上传的 <b>${codes.length}</b> 个单号` : "";
+    $("[data-db-codes-text]").innerHTML = codes ? `按上传的 <b>${codes.length}</b> 个单号查询，不看到货表日期` : "";
+    syncDates();
     $$("[data-db-open-codes]").forEach((button) => button.classList.toggle("is-active", Boolean(codes)));
   }
   // 表格（CSV/Excel）取哪一列：前 5 行里有含“单号”的表头就取那一列（表头以下），否则取第一列。

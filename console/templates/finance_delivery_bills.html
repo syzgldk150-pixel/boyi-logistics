@@ -5,7 +5,7 @@
 {% block breadcrumb %}派件账单{% endblock %}
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261120-grid">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261129-codes1">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261129-codes2">{% endblock %}
 
 {% block content %}
 {# 派件账单（2026-11-24）：每日到货表里大祥S站的单 ∩ 融辉结算明细里已有“付派送费”的单。
@@ -36,7 +36,7 @@
       {% if is_super_admin %}<button type="button" class="ghost-btn" data-db-open-settings>设置</button>{% endif %}
     </div>
     <p class="pb-filters__error" data-db-date-error role="alert" hidden></p>
-    {# 2026-11-29：批量上传单号后，查询只列这些单（汇总、确认都只算这些），日期范围照常要选。 #}
+    {# 2026-11-29：批量上传单号后按单号查询：只列这些单（汇总、确认都只算这些），不看到货表日期。 #}
     <p class="db-codes-chip" data-db-codes-chip hidden><span data-db-codes-text></span>
       <button type="button" class="pb-link" data-db-open-codes>修改</button>
       <button type="button" class="pb-link" data-db-codes-clear>清除，查全部</button></p>
@@ -141,7 +141,7 @@
     <header class="db-dialog__head"><h2 id="db-codes-title">批量单号</h2>
       <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
     <div class="db-dialog__body">
-      <p class="db-hint">粘贴单号（每行一个，或用空格、逗号隔开），或上传 Excel / CSV / TXT 文件（有“单号”表头就取那一列，没有就取第一列）。查询时只列这些单，日期范围照常按上面选的到货表日期。</p>
+      <p class="db-hint">粘贴单号（每行一个，或用空格、逗号隔开），或上传 Excel / CSV / TXT 文件（有“单号”表头就取那一列，没有就取第一列）。查询时只列这些单，不看上面的日期：每单按它在每日到货表里的日期计。</p>
       <label class="pb-field">上传文件 <input type="file" accept=".xlsx,.csv,.txt" data-db-codes-file></label>
       <label class="pb-field">单号 <textarea rows="10" data-db-codes-input spellcheck="false" placeholder="每行一个单号"></textarea></label>
       <p class="db-hint" data-db-codes-count role="status">还没有单号。</p>
@@ -161,4 +161,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261129-codes1"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261129-codes2"></script>{% endblock %}

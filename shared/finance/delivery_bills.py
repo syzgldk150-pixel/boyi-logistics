@@ -50,6 +50,7 @@ ROUNDINGS = {"exact": "按实际重量", "ceil_kg": "不足 1 公斤按 1 公斤
 RULE_FIELDS = ("effective_from", "segments", "rounding", "note")
 SEGMENT_FIELDS = ("from", "first_weight", "first_price", "extra_price")
 MAX_SEGMENTS = 20
+MAX_SETTLEMENT_DAYS = 3 * MAX_SPAN_DAYS  # 融辉结算明细一次最多读这么多天（按 31 天分段）
 MAX_CODES = 5000  # 批量上传单号（2026-11-29）：一次最多只看这么多单
 _CODE_RE = re.compile(r"^[A-Z0-9-]{1,64}$")
 
@@ -507,9 +508,9 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
             if code in known:
                 reason = "到货表日期不在所选范围内"
             elif code in settlements:
-                reason = "融辉结算明细里有，但没有“付派送费”或结算日期不在范围内"
+                reason = "每日到货表里没有这单；融辉结算明细里有，但没有“付派送费”或结算日期不在查询范围内"
             else:
-                reason = "所选日期的到货表里没有，融辉结算明细里也没有"
+                reason = "每日到货表（目的站本站）里没有这单，查询范围内融辉也没有它的结算"
             absent.append({"tracking_number": code, "reason": reason})
         code_view = {"count": len(codes), "absent": absent}
     return {

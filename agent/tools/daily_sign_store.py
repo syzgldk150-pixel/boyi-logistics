@@ -1048,6 +1048,67 @@ def list_station_arrivals(start: date, end: date, *, through: date, station: str
     }
 
 
+def list_station_arrivals_for_codes(codes: list[str], *, through: date, station: str = TARGET_STATION) -> dict[str, Any]:
+    """派件账单按单号查询（2026-11-29）：这些单在每日到货表（目的站 ``station``）里第一次出现的日期，
+    不限日期范围；返回同 :func:`list_station_arrivals`，``missing_dates`` 为找到的最早到最晚日期之间缺统计的日期。"""
+    wanted = sorted({clean_text(code).upper() for code in codes if clean_text(code)})
+    if not wanted:
+        return {"arrivals": [], "known": [], "missing_dates": []}
+    ensure_daily_sign_tables()
+    connection = _daily_sign_connect()
+    first: dict[str, dict[str, Any]] = {}
+    present: set[date] = set()
+    try:
+        with connection.cursor() as cursor:
+            for index in range(0, len(wanted), 500):
+                part = wanted[index:index + 500]
+                cursor.execute(
+                    f"""
+                    SELECT i.tracking_number, r.business_date, i.goods_name, i.package_type, i.delivery_method
+                    FROM arrival_stat_items i
+                    JOIN arrival_stat_runs r ON r.run_id = i.run_id
+                    WHERE r.status = 'success' AND r.is_active = TRUE AND r.business_date <= %s
+                      AND i.destination_station = %s AND i.tracking_number IN ({','.join(['%s'] * len(part))})
+                    ORDER BY r.business_date, r.id
+                    """,
+                    (through, station, *part),
+                )
+                for row in cursor.fetchall() or []:
+                    code = clean_text(row.get("tracking_number")).upper()
+                    day = _business_day(row.get("business_date"))
+                    if code and (code not in first or day < first[code]["arrival_date"]):
+                        first[code] = {
+                            "tracking_number": code,
+                            "arrival_date": day,
+                            "goods_name": clean_text(row.get("goods_name")),
+                            "package_type": clean_text(row.get("package_type")),
+                            "delivery_method": clean_text(row.get("delivery_method")),
+                        }
+            if first:
+                start = min(row["arrival_date"] for row in first.values())
+                end = max(row["arrival_date"] for row in first.values())
+                cursor.execute(
+                    "SELECT DISTINCT business_date FROM arrival_stat_runs"
+                    " WHERE status = 'success' AND is_active = TRUE AND business_date BETWEEN %s AND %s",
+                    (start, end),
+                )
+                present = {_business_day(row.get("business_date")) for row in cursor.fetchall() or []}
+    finally:
+        connection.rollback()
+        connection.close()
+    missing: list[str] = []
+    if first:
+        start = min(row["arrival_date"] for row in first.values())
+        end = max(row["arrival_date"] for row in first.values())
+        missing = [day.isoformat() for day in (date.fromordinal(start.toordinal() + offset)
+                                               for offset in range((end - start).days + 1)) if day not in present]
+    return {
+        "arrivals": [{**row, "arrival_date": row["arrival_date"].isoformat()} for row in first.values()],
+        "known": sorted(first),
+        "missing_dates": missing,
+    }
+
+
 def load_daily_sign_state(tracking_numbers: list[str] | None = None) -> dict[str, Any]:
     # None retains the existing full-state reader for other callers. The current
     # R13 report always supplies its complete identity set, including an empty set.

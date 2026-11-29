@@ -74,12 +74,20 @@ def setup():
                              {"tracking_number": "R003", "arrival_date": "2026-11-05", "goods_name": "床垫", "delivery_method": "派送"}],
                 "known": ["R001", "R002", "R003"], "missing_dates": []}
 
+    def code_arrivals_reader(codes, through):
+        state["code_reads"] = (list(codes), through.isoformat())
+        rows = {"R001": "2026-11-02", "R002": "2026-11-04"}
+        found = [{"tracking_number": code, "arrival_date": rows[code], "goods_name": "", "delivery_method": "派送"}
+                 for code in codes if code in rows]
+        return {"arrivals": found, "known": sorted(item["tracking_number"] for item in found), "missing_dates": []}
+
     def super_admin(request):
         raise PermissionError("super administrator required")
 
     app = FastAPI()
     app.include_router(create_delivery_bills_router(
         finance_provider=lambda: finance, arrivals_reader=arrivals_reader, settlement_reader=settlement_reader,
+        code_arrivals_reader=code_arrivals_reader,
         admin_provider=lambda request: SimpleNamespace(actor_id="7", display_name="会计", roles=("admin",)),
         super_admin_provider=super_admin))
     return TestClient(app, raise_server_exceptions=False), finance, state
@@ -117,24 +125,39 @@ def test_query_composes_settled_rows_and_confirms_server_rows_only(setup):
     assert missing.status_code == 409 and missing.json()["error"]["code"] == "DELIVERY_BILL_NOT_IN_SNAPSHOT"
 
 
-def test_query_with_uploaded_codes_lists_only_those_in_upload_order(setup):
-    client, finance, _state = setup
-    response = client.post(f"{BASE}/query", json={"start": "2026-11-01", "end": "2026-11-30",
+def test_query_by_codes_ignores_dates_and_keeps_upload_order(setup, monkeypatch):
+    import agent.delivery_bills_api as api
+    monkeypatch.setattr(api, "_today", lambda: __import__("datetime").date(2026, 11, 29))
+    client, finance, state = setup
+    # 日期给了也不看：R001、R002 的到货表日期不在 11-15，照样列出；融辉结算按 11-02 至 11-04＋10 天读。
+    response = client.post(f"{BASE}/query", json={"start": "2026-11-15", "end": "2026-11-15",
                                                    "codes": ["r002", "R001", "R404"]})
     assert response.status_code == 200, response.text
     bill = response.json()["data"]
+    assert state["code_reads"] == (["R002", "R001", "R404"], "2026-11-29")
+    assert state["reads"][-1] == ("2026-11-02", "2026-11-14")
+    assert bill["by_codes"] and bill["settlement_read"]
+    assert (bill["start"], bill["end"]) == ("2026-11-02", "2026-11-04")
     assert [row["tracking_number"] for row in bill["rows"]] == ["R002", "R001"]
     assert bill["codes"]["count"] == 3 and [item["tracking_number"] for item in bill["codes"]["absent"]] == ["R404"]
-    assert bill["summary"]["unsettled_count"] == 0
+    assert "每日到货表" in bill["codes"]["absent"][0]["reason"]
     row = bill["rows"][1]
     done = client.post(f"{BASE}/confirm", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
                                                 "items": [{"tracking_number": "R001", "fingerprint": row["fingerprint"]}]}).json()["data"]
     assert [item["tracking_number"] for item in done["bill"]["rows"]] == ["R002", "R001"]  # 确认后仍只看上传的单
     assert done["bill"]["codes"]["count"] == 3
-    bad = client.post(f"{BASE}/query", json={"start": "2026-11-01", "end": "2026-11-30", "codes": ["R 1"]})
+
+    reads = len(state["reads"])
+    none = client.post(f"{BASE}/query", json={"codes": ["R404"]}).json()["data"]
+    assert not none["settlement_read"] and len(state["reads"]) == reads  # 到货表里都没有：不读融辉
+    assert none["rows"] == [] and none["codes"]["absent"][0]["tracking_number"] == "R404"
+
+    bad = client.post(f"{BASE}/query", json={"codes": ["R 1"]})
     assert bad.status_code == 400
-    extra = client.post(f"{BASE}/query", json={"start": "2026-11-01", "end": "2026-11-30", "codes": [], "x": 1})
+    extra = client.post(f"{BASE}/query", json={"codes": [], "x": 1})
     assert extra.status_code == 400
+    no_dates = client.post(f"{BASE}/query", json={"codes": []})
+    assert no_dates.status_code == 400  # 没有单号就按日期查，日期必填
 
 
 def test_manual_value_added_endpoints_are_gone(setup):
@@ -169,3 +192,49 @@ def test_super_admin_only_rules_and_failures_are_explained(setup):
     state["settlement_error"] = "融辉账号登录已失效"
     failed = client.get(f"{BASE}?start=2026-11-01&end=2026-11-30")
     assert failed.status_code == 502 and "登录已失效" in failed.json()["error"]["message"]
+
+
+def test_station_arrivals_for_codes_takes_first_date_per_code(monkeypatch):
+    import datetime as dt
+
+    from tools import daily_sign_store as store
+
+    queries = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params):
+            queries.append((sql, params))
+            self.sql = sql
+
+        def fetchall(self):
+            if "DISTINCT business_date" in self.sql:
+                return [{"business_date": dt.date(2026, 11, 13)}, {"business_date": dt.date(2026, 11, 15)}]
+            return [{"tracking_number": "r00024795592", "business_date": dt.date(2026, 11, 15), "goods_name": "家具",
+                     "package_type": "", "delivery_method": "派送"},
+                    {"tracking_number": "R00024795592", "business_date": dt.date(2026, 11, 13), "goods_name": "家具",
+                     "package_type": "", "delivery_method": "派送"}]
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(store, "ensure_daily_sign_tables", lambda: None)
+    monkeypatch.setattr(store, "_daily_sign_connect", lambda: Connection())
+    result = store.list_station_arrivals_for_codes(["R00024795592", "R1"], through=dt.date(2026, 11, 29))
+    assert result["arrivals"] == [{"tracking_number": "R00024795592", "arrival_date": "2026-11-13", "goods_name": "家具",
+                                   "package_type": "", "delivery_method": "派送"}]
+    assert result["known"] == ["R00024795592"] and result["missing_dates"] == []
+    assert queries[0][1][-2:] == ("R00024795592", "R1") and "IN (%s,%s)" in queries[0][0]
+    assert store.list_station_arrivals_for_codes([], through=dt.date(2026, 11, 29))["arrivals"] == []
