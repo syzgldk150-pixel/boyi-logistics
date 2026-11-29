@@ -49,6 +49,9 @@ def test_permissions():
     assert agent_permission("GET", "/internal/v1/admin/finance/delivery-bills") == "finance:view"
     assert agent_permission("POST", "/internal/v1/admin/finance/delivery-bills/confirm") == "finance:operate"
     assert business_permission("delivery-bill-settlements") == "finance:view"
+    # 批量上传单号后的查询只读：只有查看权限也能用。
+    assert console_permission("POST", "/finance/delivery-bills/query") == "finance:view"
+    assert agent_permission("POST", "/internal/v1/admin/finance/delivery-bills/query") == "finance:view"
 
 
 def test_routes_dispatch():
@@ -59,7 +62,7 @@ def test_routes_dispatch():
     assert mock._handle_delivery_bills_get.call_args.args[1] == "bill"
     assert finance.handle_get(mock, object(), "/finance/delivery-bills/rules", "", {})
     assert mock._handle_delivery_bills_get.call_args.args[1] == "rules"
-    for action in ("confirm", "revoke", "rules", "rules/trial", "settings"):
+    for action in ("query", "confirm", "revoke", "rules", "rules/trial", "settings"):
         assert finance.handle_post(mock, object(), f"/finance/delivery-bills/{action}", "", {})
         assert mock._handle_delivery_bills_post.call_args.args[1] == action
     assert finance.handle_post(mock, object(), "/finance/delivery-bills/rules/12/retire", "", {})
@@ -119,6 +122,12 @@ def test_writes_forward_only_allowed_fields_with_the_browser_request_id(app):
     assert calls[-1][2]["payload"] == {"lookahead_days": 5, "include_types": [], "exclude_types": [],
                                        "value_added_types": ["付上楼费收入"], "no_fee_methods": ["自提"],
                                        "expected_revision": 3, "request_id": "sid"}
+
+    app._finance_write_body = lambda handler: ({"start": "2026-11-01", "end": "2026-11-29", "codes": ["R2", "R1"],
+                                                "snapshot_id": "x"}, object(), "qid")
+    app._handle_delivery_bills_post(Handler(), "query")
+    assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/query"
+    assert calls[-1][2]["payload"] == {"start": "2026-11-01", "end": "2026-11-29", "codes": ["R2", "R1"]}
 
     app._finance_write_body = lambda handler: ({"expected_revision": 2}, object(), "rid")
     app._handle_delivery_bills_post(Handler(), "rules/retire", "12")

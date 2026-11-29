@@ -23,6 +23,7 @@ _BASE = "/internal/v1/admin/finance/delivery-bills"
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Console path suffix -> (Agent path suffix, allowed body fields, timeout seconds, carries a request id)
 _POSTS = {
+    "query": ("/query", ("start", "end", "codes"), 100, False),  # 批量上传单号后查询，只读
     "confirm": ("/confirm", ("snapshot_id", "items"), 60, True),
     "revoke": ("/revoke", ("snapshot_id", "tracking_number", "expected_revision"), 30, True),
     "rules": ("/rules", ("effective_from", "segments", "rounding", "note"), 20, True),

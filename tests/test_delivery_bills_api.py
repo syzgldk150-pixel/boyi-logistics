@@ -117,6 +117,26 @@ def test_query_composes_settled_rows_and_confirms_server_rows_only(setup):
     assert missing.status_code == 409 and missing.json()["error"]["code"] == "DELIVERY_BILL_NOT_IN_SNAPSHOT"
 
 
+def test_query_with_uploaded_codes_lists_only_those_in_upload_order(setup):
+    client, finance, _state = setup
+    response = client.post(f"{BASE}/query", json={"start": "2026-11-01", "end": "2026-11-30",
+                                                   "codes": ["r002", "R001", "R404"]})
+    assert response.status_code == 200, response.text
+    bill = response.json()["data"]
+    assert [row["tracking_number"] for row in bill["rows"]] == ["R002", "R001"]
+    assert bill["codes"]["count"] == 3 and [item["tracking_number"] for item in bill["codes"]["absent"]] == ["R404"]
+    assert bill["summary"]["unsettled_count"] == 0
+    row = bill["rows"][1]
+    done = client.post(f"{BASE}/confirm", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
+                                                "items": [{"tracking_number": "R001", "fingerprint": row["fingerprint"]}]}).json()["data"]
+    assert [item["tracking_number"] for item in done["bill"]["rows"]] == ["R002", "R001"]  # 确认后仍只看上传的单
+    assert done["bill"]["codes"]["count"] == 3
+    bad = client.post(f"{BASE}/query", json={"start": "2026-11-01", "end": "2026-11-30", "codes": ["R 1"]})
+    assert bad.status_code == 400
+    extra = client.post(f"{BASE}/query", json={"start": "2026-11-01", "end": "2026-11-30", "codes": [], "x": 1})
+    assert extra.status_code == 400
+
+
 def test_manual_value_added_endpoints_are_gone(setup):
     client, _finance, _state = setup
     bill = query(client)

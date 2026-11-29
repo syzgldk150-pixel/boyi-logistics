@@ -27,7 +27,7 @@ SETTINGS = {"include_types": [], "exclude_types": [], "value_added_types": ["付
             "no_fee_methods": ["自提"]}
 
 
-def _bill(items=None):
+def _bill(items=None, codes=None):
     content = parse_rule_form({"effective_from": "2026-11-01", "rounding": "exact", "segments": [
         {"from": "0", "first_weight": "30", "first_price": "10", "extra_price": "0.5"}]})["content"]
     rows = [
@@ -51,7 +51,7 @@ def _bill(items=None):
                       settlements=settlement_entries(rows), known_arrivals=["R001", "R002", "R003"],
                       missing_dates=["2026-11-20"], settings=SETTINGS,
                       rules=[{"id": 5, "effective_from": "2026-11-01", "status": "active", "content": content}],
-                      items=items or {})
+                      items=items or {}, codes=codes)
     return {**bill, "snapshot_id": "snap-1", "station": "邵阳大祥S站", "start": "2026-11-01", "end": "2026-11-24",
             "settlement_window": {"start": "2026-11-01", "end": "2026-11-24"}, "fetched_at": "2026-11-24 12:00:00",
             "settings": {"lookahead_days": 10, **SETTINGS}}
@@ -142,7 +142,7 @@ def _open(browser, posts):
                                          body=json.dumps({"ok": False, "message": str(exc)}, ensure_ascii=False))
                 return route.fulfill(content_type="application/json",
                                      body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
-            reply = {"settings": {"revision": 5},
+            reply = {"settings": {"revision": 5}, "query": _bill(codes=body.get("codes")),
                      "confirm": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
                                  "succeeded": 2, "failed": 0, "bill": _bill()},
                      "rules": {"rule_id": 6, **{"rules": [_saved_rule()]}}}.get(action)
@@ -301,4 +301,45 @@ def test_rule_segments_editor_and_trial(browser):
         page.wait_for_function("document.querySelectorAll('[data-db-seg-example]')[1].textContent.includes('50 kg 100.00 元起')")
         if SHOTS:
             page.locator("[data-db-rules]").screenshot(path=str(Path(SHOTS) / "delivery_rule_segments.png"))
+        assert errors == []
+
+
+def _xlsx(tmp_path, rows):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    sheet = book.active
+    for row in rows:
+        sheet.append(row)
+    path = tmp_path / "单号.xlsx"
+    book.save(path)
+    return path
+
+
+def test_uploaded_codes_query_only_those_in_upload_order(browser, tmp_path):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-open-codes]")
+        # 表头“运单号”在第二列：只取这一列，按表格顺序；表头和空格不算单号。
+        page.set_input_files("[data-db-codes-file]", str(_xlsx(tmp_path, [["序号", "运单号"], [1, "R002"], [2, "r001"],
+                                                                        [3, "R404404"], [4, "R002"]])))
+        page.wait_for_function("document.querySelector('[data-db-codes-input]').value.includes('R404404')")
+        assert page.input_value("[data-db-codes-input]").split("\n") == ["R002", "r001", "R404404", "R002"]
+        assert "识别到 3 个单号" in page.inner_text("[data-db-codes-count]")
+        page.fill("[data-db-codes-input]", "R002\nR001, R404404 R002\n单号")
+        assert "识别到 3 个单号" in page.inner_text("[data-db-codes-count]")
+        page.click("[data-db-codes-apply]")
+        page.wait_for_selector(".db-table")
+        action, body, _request_id = posts[-1]
+        assert action == "query" and body["codes"] == ["R002", "R001", "R404404"]
+        assert (body["start"], body["end"]) == (page.input_value("[data-db-start]"), page.input_value("[data-db-end]"))
+        order = page.eval_on_selector_all("[data-db-row]", "rows => rows.map((row) => row.dataset.dbRow)")
+        assert order == ["R002", "R001"]  # 按上传顺序
+        assert "只查上传的 3 个单号" in page.inner_text("[data-db-codes-chip]")
+        assert "1 个不在这次账单里" in page.inner_text("[data-db-notices]")
+        page.click("[data-db-show=absent]")
+        assert "R404404" in page.inner_text("[data-db-list-body]")
+        page.click("[data-db-list] [data-db-close]")
+        page.click("[data-db-codes-clear]")
+        page.wait_for_function("document.querySelector('[data-db-codes-chip]').hidden")
         assert errors == []

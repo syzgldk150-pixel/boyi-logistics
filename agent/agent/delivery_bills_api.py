@@ -45,6 +45,7 @@ from shared.finance.delivery_bills import (
     delivery_fee,
     describe_rule,
     segment_examples,
+    parse_codes,
     parse_rule_form,
     settlement_entries,
     settlement_window,
@@ -157,7 +158,8 @@ def create_delivery_bills_router(
         bill = build_bill(start=inputs["start"], end=inputs["end"], arrivals=inputs["arrivals"],
                           settlements=inputs["settlements"], known_arrivals=inputs["known"],
                           missing_dates=inputs["missing_dates"], settings=inputs["settings"],
-                          rules=repository.delivery_rules(), items=repository.delivery_items(codes))
+                          rules=repository.delivery_rules(), items=repository.delivery_items(codes),
+                          codes=inputs.get("codes"))
         snapshot.bill = bill
         return view(snapshot)
 
@@ -170,28 +172,40 @@ def create_delivery_bills_router(
 
     # -- 账单 ------------------------------------------------------------------------------
 
+    async def compose(actor: Any, start: Any, end: Any, codes: list[str] | None) -> dict[str, Any]:
+        first, last = bill_range(start, end)
+        repository = finance()
+        settings = await run_in_threadpool(repository.delivery_settings)
+        window = settlement_window(first, last, settings["lookahead_days"], _today())
+        platform = await settlement_reader(window[0], window[1], actor)
+        arrivals = await run_in_threadpool(arrivals_reader, first, last, max(window[1], last))
+        snapshot = _Snapshot({
+            "start": first, "end": last, "window": window, "settings": settings, "codes": codes,
+            "settlements": settlement_entries(platform.get("rows") or []),
+            "arrivals": arrivals["arrivals"], "known": arrivals["known"], "missing_dates": arrivals["missing_dates"],
+            "fetched_at": str(platform.get("fetched_at") or ""),
+        })
+        result = await run_in_threadpool(rebuild, snapshot)
+        snapshots.add(snapshot)
+        return result
+
     @router.get("")
     async def query(request: Request, start: str = "", end: str = ""):
         actor = admin_provider(request)
+        return await run(lambda: compose(actor, start, end, None))
 
-        async def compose() -> dict[str, Any]:
-            first, last = bill_range(start, end)
-            repository = finance()
-            settings = await run_in_threadpool(repository.delivery_settings)
-            window = settlement_window(first, last, settings["lookahead_days"], _today())
-            platform = await settlement_reader(window[0], window[1], actor)
-            arrivals = await run_in_threadpool(arrivals_reader, first, last, max(window[1], last))
-            snapshot = _Snapshot({
-                "start": first, "end": last, "window": window, "settings": settings,
-                "settlements": settlement_entries(platform.get("rows") or []),
-                "arrivals": arrivals["arrivals"], "known": arrivals["known"], "missing_dates": arrivals["missing_dates"],
-                "fetched_at": str(platform.get("fetched_at") or ""),
-            })
-            result = await run_in_threadpool(rebuild, snapshot)
-            snapshots.add(snapshot)
-            return result
+    @router.post("/query")
+    async def query_codes(request: Request):
+        """批量上传单号后查询（2026-11-29）：只读，单号清单太长放不进地址栏所以用 POST。"""
+        actor = admin_provider(request)
 
-        return await run(compose)
+        async def work() -> dict[str, Any]:
+            body = _dict(await request.json())
+            if set(body) - {"start", "end", "codes"}:
+                raise FinanceValidationError("查询内容无效。")
+            return await compose(actor, body.get("start"), body.get("end"), parse_codes(body.get("codes")))
+
+        return await run(work)
 
     @router.post("/confirm")
     async def confirm(request: Request):

@@ -95,3 +95,10 @@
 .db-eye:hover { background: var(--bg-subtle); color: var(--text-primary); }
 .db-eye[aria-pressed="true"] { color: var(--brand-red); }
 .db-masked { color: var(--text-muted); letter-spacing: 1px; }
+
+/* 批量单号（2026-11-29） */
+.db-codes-btn { height: var(--control-h); padding: 0 12px; font-size: var(--fs-caption); }
+.db-codes-btn.is-active { border-color: var(--brand-red); color: var(--brand-red); }
+.db-codes-chip { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -4px 0 0; font-size: var(--fs-caption); color: var(--text-secondary); }
+.db-codes-chip b { font-family: var(--font-num); color: var(--text-primary); }
+.db-dialog [data-db-codes-input] { width: 100%; min-height: 180px; padding: 8px 10px; border: 1px solid var(--line-strong, #d6d9df); border-radius: var(--r-control); font: inherit; font-family: var(--font-num); font-size: var(--fs-caption); resize: vertical; box-sizing: border-box; }

@@ -11,6 +11,7 @@ from shared.finance.delivery_bills import (
     date_chunks,
     delivery_fee,
     describe_rule,
+    parse_codes,
     parse_rule_form,
     parse_settings,
     segment_examples,
@@ -221,6 +222,34 @@ def test_build_bill_only_settled_waybills_with_totals():
     assert summary["ronghui_total"] == "87.5000" and summary["payable_total"] == "54.7500"
     assert summary["difference_total"] == "32.7500" and summary["value_added_total"] == "27.0000"
     assert summary["other_income_total"] == "2.0000"
+
+
+def test_uploaded_codes_limit_bill_keep_upload_order_and_explain_absent():
+    settlements = settlement_entries([
+        settle("R001", "付派送费", "40.5"), settle("R003", "付派送费", "18", weight="20"),
+        settle("R009", "付派送费", "25"), settle("R008", "付派送费", "30", date="2026-10-20"),
+    ])
+    codes = parse_codes([" r003", "R001", "R001", "R009", "R007", "R005", "R008", ""])
+    assert codes == ["R003", "R001", "R009", "R007", "R005", "R008"]
+    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+                      known_arrivals=["R001", "R003", "R007"], missing_dates=[], settings=SETTINGS, rules=[rule()],
+                      items={}, codes=codes)
+    assert [row["tracking_number"] for row in bill["rows"]] == ["R003", "R001"]  # 按上传顺序，不按日期
+    assert bill["unsettled"] == [] and [row["tracking_number"] for row in bill["missing_in_arrival"]] == ["R009"]
+    assert bill["summary"]["arrival_count"] == 2 and bill["summary"]["ronghui_total"] == "58.5000"
+    assert bill["codes"]["count"] == 6
+    reasons = {item["tracking_number"]: item["reason"] for item in bill["codes"]["absent"]}
+    assert list(reasons) == ["R007", "R005", "R008"]
+    assert "不在所选范围" in reasons["R007"] and "也没有" in reasons["R005"] and "付派送费" in reasons["R008"]
+    assert build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+                      known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=[rule()], items={})["codes"] is None
+
+
+def test_parse_codes_rejects_bad_lists():
+    assert parse_codes(None) is None and parse_codes([" ", ""]) is None
+    for bad in ("R001", ["R 001"], ["R001;"], [True], ["-"], [f"R{index}" for index in range(5001)]):
+        with pytest.raises(FinanceValidationError):
+            parse_codes(bad)
 
 
 def test_self_pickup_has_no_delivery_fee_and_still_confirms():

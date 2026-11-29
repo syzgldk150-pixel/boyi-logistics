@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 from decimal import Decimal
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -49,6 +50,8 @@ ROUNDINGS = {"exact": "按实际重量", "ceil_kg": "不足 1 公斤按 1 公斤
 RULE_FIELDS = ("effective_from", "segments", "rounding", "note")
 SEGMENT_FIELDS = ("from", "first_weight", "first_price", "extra_price")
 MAX_SEGMENTS = 20
+MAX_CODES = 5000  # 批量上传单号（2026-11-29）：一次最多只看这么多单
+_CODE_RE = re.compile(r"^[A-Z0-9-]{1,64}$")
 
 
 def _invalid(message: str, code: str = "DELIVERY_BILL_INVALID") -> FinanceValidationError:
@@ -107,6 +110,28 @@ def date_chunks(start: dt.date, end: dt.date, span: int = MAX_SPAN_DAYS) -> list
         chunks.append((cursor, last))
         cursor = last + dt.timedelta(days=1)
     return chunks
+
+
+def parse_codes(value: Any) -> list[str] | None:
+    """批量上传的单号清单：去空白、转大写、去重保持顺序；None/空列表表示不限单号。"""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise _invalid("单号清单无效。")
+    codes: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        code = str(item if item is not None else "").strip().upper()
+        if not code:
+            continue
+        if not isinstance(item, (str, int)) or isinstance(item, bool) or not _CODE_RE.fullmatch(code) or not any(ch.isalnum() for ch in code):
+            raise _invalid(f"单号“{code[:40]}”无效，只能是字母、数字和连字符。")
+        if code not in seen:
+            seen.add(code)
+            codes.append(code)
+    if len(codes) > MAX_CODES:
+        raise _invalid(f"一次最多上传 {MAX_CODES} 个单号，当前 {len(codes)} 个。")
+    return codes or None
 
 
 # -- 设置 ------------------------------------------------------------------------------------
@@ -380,15 +405,25 @@ def _type_view(types: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, Any]],
                settlements: Mapping[str, Sequence[Mapping[str, Any]]], known_arrivals: Iterable[str],
                missing_dates: Sequence[str], settings: Mapping[str, Any], rules: Sequence[Mapping[str, Any]],
-               items: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+               items: Mapping[str, Mapping[str, Any]], codes: Sequence[str] | None = None) -> dict[str, Any]:
     """账单行与汇总。``arrivals`` 是日期范围内第一次出现在每日到货表的大祥S站单（已去重）；
-    ``known_arrivals`` 是融辉已结算单号里在每日到货表任何日期出现过的；``items`` 是已保存的记录。"""
+    ``known_arrivals`` 是融辉已结算单号里在每日到货表任何日期出现过的；``items`` 是已保存的记录。
+    ``codes``（批量上传的单号）给了就只看这些单：账单行、未结算、到货表缺单和汇总都只算清单里的，
+    清单里没进任何一类的单列在 ``codes.absent`` 并写明原因。"""
+    wanted = set(codes) if codes else None
+    if wanted is not None:
+        arrivals = [item for item in arrivals if item["tracking_number"] in wanted]
+        settlements = {code: entries for code, entries in settlements.items() if code in wanted}
     include, exclude = settings["include_types"], settings["exclude_types"]
     value_added_types, no_fee_methods = settings["value_added_types"], set(settings["no_fee_methods"])
     rows, unsettled = [], []
     totals = {key: ZERO for key in ("ronghui", "delivery", "value_added", "other_income", "payable")}
     counts = {"confirmed": 0, "pending": 0, "blocked": 0}
-    for arrival in sorted(arrivals, key=lambda item: (str(item["arrival_date"]), item["tracking_number"])):
+    # 有上传单号时按上传顺序排（2026-11-29 用户要求），否则按到货表日期、单号。
+    order = {code: index for index, code in enumerate(codes or ())}
+    sort_key = ((lambda item: order[item["tracking_number"]]) if wanted is not None
+                else (lambda item: (str(item["arrival_date"]), item["tracking_number"])))
+    for arrival in sorted(arrivals, key=sort_key):
         code = arrival["tracking_number"]
         day = parse_day(arrival["arrival_date"], "到货表日期")
         summary = summarize_settlement(settlements.get(code, ()), include, exclude, value_added_types)
@@ -455,14 +490,30 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
     arrival_codes = {item["tracking_number"] for item in arrivals}
     known = set(known_arrivals) | arrival_codes
     missing_in_arrival = []
-    for code, entries in sorted(settlements.items()):
+    for code, entries in sorted(settlements.items(), key=lambda pair: order.get(pair[0], 0) if wanted is not None else pair[0]):
         summary = summarize_settlement(entries, include, exclude, value_added_types)
         if code in known or not summary["settled"]:
             continue
         if start.isoformat() <= summary["settled_on"] <= end.isoformat():
             missing_in_arrival.append({"tracking_number": code, "settled_on": summary["settled_on"],
                                        "ronghui_amount": _text(summary["amount"])})
+    code_view = None
+    if codes:
+        listed = arrival_codes | {item["tracking_number"] for item in missing_in_arrival}
+        absent = []
+        for code in codes:
+            if code in listed:
+                continue
+            if code in known:
+                reason = "到货表日期不在所选范围内"
+            elif code in settlements:
+                reason = "融辉结算明细里有，但没有“付派送费”或结算日期不在范围内"
+            else:
+                reason = "所选日期的到货表里没有，融辉结算明细里也没有"
+            absent.append({"tracking_number": code, "reason": reason})
+        code_view = {"count": len(codes), "absent": absent}
     return {
+        "codes": code_view,
         "rows": rows, "unsettled": unsettled, "missing_in_arrival": missing_in_arrival,
         "missing_dates": list(missing_dates),
         "summary": {"arrival_count": len(arrivals), "settled_count": len(rows), "unsettled_count": len(unsettled),

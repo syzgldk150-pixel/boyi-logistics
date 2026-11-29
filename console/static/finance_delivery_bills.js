@@ -22,7 +22,7 @@
     confirmPicked: $("[data-db-confirm-picked]"), body: $("[data-db-body]"), status: $("[data-db-status]"),
     search: $("[data-db-search]"), exportBtn: $("[data-db-export]"),
     detail: $("[data-db-detail]"), rules: $("[data-db-rules]"), settings: $("[data-db-settings]"),
-    list: $("[data-db-list]"),
+    list: $("[data-db-list]"), codes: $("[data-db-codes]"), codesChip: $("[data-db-codes-chip]"),
   };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
   const pad = (value) => String(value).padStart(2, "0");
@@ -75,6 +75,7 @@
   let bill = null;
   let filter = "all";
   let busy = false;
+  let codes = null; // 批量上传的单号（2026-11-29）：有就只查这些单
   const picked = new Set();
   const today = new Date();
   els.start.value = ymd(new Date(today.getFullYear(), today.getMonth(), 1));
@@ -121,8 +122,13 @@
     stateBlock("loading", "正在读取每日到货表和融辉结算明细…", "融辉结算明细要实时读全，通常需要十几秒。");
     say("正在读取派件账单");
     try {
-      const query = new URLSearchParams({ start: els.start.value, end: els.end.value });
-      bill = await request(`/finance/delivery-bills?${query}`);
+      if (codes) {
+        bill = await request("/finance/delivery-bills/query", { method: "POST",
+          body: { start: els.start.value, end: els.end.value, codes } });
+      } else {
+        const query = new URLSearchParams({ start: els.start.value, end: els.end.value });
+        bill = await request(`/finance/delivery-bills?${query}`);
+      }
       render();
       say(`已读取：融辉已结算 ${bill.summary.settled_count} 单`);
     } catch (error) {
@@ -155,9 +161,11 @@
     els.context.hidden = false;
     els.context.innerHTML = `<span><em>网点</em>${esc(bill.station)}</span><span><em>到货表日期</em>${esc(bill.start)} 至 ${esc(bill.end)}</span>
       <span><em>融辉结算日期</em>${esc(bill.settlement_window.start)} 至 ${esc(bill.settlement_window.end)}</span>
-      <span><em>融辉读取时间</em>${esc(bill.fetched_at || "—")}</span>`;
+      <span><em>融辉读取时间</em>${esc(bill.fetched_at || "—")}</span>
+      ${bill.codes ? `<span><em>单号</em>只看上传的 ${bill.codes.count} 个</span>` : ""}`;
     renderStrip();
     const notices = [];
+    if (bill.codes?.absent.length) notices.push(`<p data-tone="warn">上传的单号里有 ${bill.codes.absent.length} 个不在这次账单里。<button type="button" class="pb-link" data-db-show="absent">查看</button></p>`);
     if (bill.missing_dates.length) notices.push(`<p data-tone="warn">每日到货表缺这些日期的统计：${esc(bill.missing_dates.join("、"))}，这几天的单不会出现在账单里。</p>`);
     if (summary.unsettled_count) notices.push(`<p>到货表里还有 ${summary.unsettled_count} 单融辉未结算派送费，不进账单。<button type="button" class="pb-link" data-db-show="unsettled">查看</button></p>`);
     if (bill.missing_in_arrival.length) notices.push(`<p data-tone="warn">融辉在这段日期结算了 ${bill.missing_in_arrival.length} 单派送费，但每日到货表里没有这些单。<button type="button" class="pb-link" data-db-show="missing">查看</button></p>`);
@@ -204,7 +212,8 @@
     els.exportBtn.disabled = !rows.length;
     for (const code of [...picked]) if (!bill.rows.some((row) => row.tracking_number === code && row.can_confirm)) picked.delete(code);
     if (!bill.rows.length) {
-      stateBlock("empty", "这段日期没有融辉已结算的派件单", "融辉结算一般比到货表晚 0–6 天，最近几天的单可能还没结算。");
+      stateBlock("empty", bill.codes ? "上传的单号在这段日期里没有融辉已结算的派件单" : "这段日期没有融辉已结算的派件单",
+        "融辉结算一般比到货表晚 0–6 天，最近几天的单可能还没结算。");
       updatePicked();
       return;
     }
@@ -307,7 +316,7 @@
   // -- detail ------------------------------------------------------------------------------------------
   const findRow = (code) => bill?.rows.find((row) => row.tracking_number === code);
   function closeOn(dialog) { $$("[data-db-close]", dialog).forEach((button) => button.addEventListener("click", () => dialog.close())); }
-  [els.detail, els.rules, els.settings, els.list].filter(Boolean).forEach(closeOn);
+  [els.detail, els.rules, els.settings, els.list, els.codes].filter(Boolean).forEach(closeOn);
   const PART = { delivery: "派送费（融辉）", value_added: "增值费（给司机）", other: "其他收入" };
 
   function openDetail(code) {
@@ -354,7 +363,12 @@
   function showList(kind) {
     const title = $("[data-db-list-title]", els.list);
     const body = $("[data-db-list-body]", els.list);
-    if (kind === "unsettled") {
+    if (kind === "absent") {
+      title.textContent = `上传了但不在账单里的单号（${bill.codes.absent.length} 个）`;
+      body.innerHTML = `<p class="db-hint">到货表日期按 ${esc(bill.start)} 至 ${esc(bill.end)} 查；日期不对的话改日期后重新查询。</p>
+        <table class="pb-table db-mini"><thead><tr><th>单号</th><th>原因</th></tr></thead><tbody>
+        ${bill.codes.absent.map((row) => `<tr><td>${esc(row.tracking_number)}</td><td>${esc(row.reason)}</td></tr>`).join("")}</tbody></table>`;
+    } else if (kind === "unsettled") {
       title.textContent = `融辉未结算派送费（${bill.unsettled.length} 单，不进账单）`;
       body.innerHTML = `<table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>货物</th><th>配送方式</th><th>融辉已有的结算</th></tr></thead><tbody>
         ${bill.unsettled.map((row) => `<tr><td>${esc(row.tracking_number)}</td><td>${esc(row.arrival_date)}</td><td>${esc(row.goods_name || "—")}</td><td>${esc(row.delivery_method || "—")}</td>
@@ -618,6 +632,151 @@
     });
   }
 
+
+  // -- 批量单号（2026-11-29）-------------------------------------------------------------------------------
+  // 粘贴或上传 Excel/CSV/TXT；文件内容先放进文本框让人看得到再查询。单号只认字母、数字、连字符，至少 4 位且含数字。
+  const MAX_CODES = 5000;
+  const codesInput = $("[data-db-codes-input]");
+  const codesCount = $("[data-db-codes-count]");
+  const codesError = $("[data-db-codes-error]");
+  const codesApply = $("[data-db-codes-apply]");
+  function parseCodes(text) {
+    const found = []; const seen = new Set(); let ignored = 0;
+    for (const raw of String(text || "").split(/[\s,，;；、|]+/)) {
+      const token = raw.replace(/^['"‘’“”]+|['"‘’“”]+$/g, "").trim().toUpperCase();
+      if (!token) continue;
+      if (!/^[A-Z0-9][A-Z0-9-]{3,63}$/.test(token) || !/\d/.test(token)) { ignored += 1; continue; }
+      if (!seen.has(token)) { seen.add(token); found.push(token); }
+    }
+    return { found, ignored };
+  }
+  function syncCodes() {
+    const { found, ignored } = parseCodes(codesInput.value);
+    const over = found.length > MAX_CODES;
+    codesCount.textContent = found.length
+      ? `识别到 ${found.length} 个单号（已去重）${ignored ? `，忽略 ${ignored} 个不像单号的内容（如表头）` : ""}。`
+      : (ignored ? `没有识别到单号，忽略了 ${ignored} 个不像单号的内容。` : "还没有单号。");
+    codesError.hidden = !over;
+    codesError.textContent = over ? `一次最多 ${MAX_CODES} 个单号，请分批查询。` : "";
+    codesApply.disabled = !found.length || over;
+    return found;
+  }
+  function showCodesChip() {
+    els.codesChip.hidden = !codes;
+    $("[data-db-codes-text]").innerHTML = codes ? `只查上传的 <b>${codes.length}</b> 个单号` : "";
+    $$("[data-db-open-codes]").forEach((button) => button.classList.toggle("is-active", Boolean(codes)));
+  }
+  // 表格（CSV/Excel）取哪一列：前 5 行里有含“单号”的表头就取那一列（表头以下），否则取第一列。
+  function pickColumn(rows) {
+    for (let index = 0; index < Math.min(rows.length, 5); index += 1) {
+      const column = rows[index].findIndex((cell) => /单号/.test(String(cell || "")));
+      if (column >= 0) return rows.slice(index + 1).map((row) => row[column]);
+    }
+    return rows.map((row) => row[0]);
+  }
+  function decodeText(buffer) {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(buffer).replace(/^﻿/, ""); }
+    catch (_) { return new TextDecoder("gbk").decode(buffer); } // Excel 另存的 CSV 常是 GBK
+  }
+  function csvRows(text) {
+    return text.split(/\r?\n/).map((line) => line.split(/[,\t]/).map((cell) => cell.trim().replace(/^="?|^"|"$/g, "")));
+  }
+  // 最小的 .xlsx 读取：zip 目录 → 第一个工作表 + 共享字符串（浏览器自带 DecompressionStream 解压）。
+  async function xlsxRows(buffer) {
+    const bytes = new Uint8Array(buffer); const view = new DataView(buffer);
+    let end = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i -= 1) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+    if (end < 0) throw new Error("文件不是有效的 Excel（.xlsx）文件。旧版 .xls 请另存为 .xlsx 或 CSV。");
+    const entries = new Map();
+    let pos = view.getUint32(end + 16, true);
+    for (let n = view.getUint16(end + 10, true); n > 0 && view.getUint32(pos, true) === 0x02014b50; n -= 1) {
+      const nameLength = view.getUint16(pos + 28, true);
+      entries.set(new TextDecoder().decode(bytes.subarray(pos + 46, pos + 46 + nameLength)),
+        { method: view.getUint16(pos + 10, true), size: view.getUint32(pos + 20, true), offset: view.getUint32(pos + 42, true) });
+      pos += 46 + nameLength + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
+    }
+    async function xml(name) {
+      const entry = entries.get(name);
+      if (!entry) return null;
+      const start = entry.offset + 30 + view.getUint16(entry.offset + 26, true) + view.getUint16(entry.offset + 28, true);
+      const data = bytes.subarray(start, start + entry.size);
+      let text;
+      if (entry.method === 0) text = new TextDecoder().decode(data);
+      else if (entry.method === 8 && typeof DecompressionStream !== "undefined") {
+        text = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+      } else throw new Error("这个浏览器读不了这个 Excel 文件，请把单号那一列复制后粘贴进来。");
+      return new DOMParser().parseFromString(text, "application/xml");
+    }
+    const tags = (doc, name) => (doc ? [...doc.getElementsByTagNameNS("*", name)] : []);
+    let sheet = "xl/worksheets/sheet1.xml";
+    const firstSheet = tags(await xml("xl/workbook.xml"), "sheet")[0];
+    const relId = firstSheet && [...firstSheet.attributes].find((attr) => attr.localName === "id")?.value;
+    const rel = relId && tags(await xml("xl/_rels/workbook.xml.rels"), "Relationship").find((item) => item.getAttribute("Id") === relId);
+    if (rel) { const target = rel.getAttribute("Target") || ""; sheet = target.startsWith("/") ? target.slice(1) : `xl/${target}`; }
+    const shared = tags(await xml("xl/sharedStrings.xml"), "si").map((si) => tags(si, "t").map((t) => t.textContent).join(""));
+    const doc = await xml(sheet);
+    if (!doc) throw new Error("Excel 文件里没有找到工作表。");
+    const rows = [];
+    for (const cell of tags(doc, "c")) {
+      const ref = /^([A-Z]+)(\d+)$/.exec(cell.getAttribute("r") || "");
+      const value = tags(cell, "v")[0]?.textContent ?? "";
+      const type = cell.getAttribute("t");
+      let text = type === "s" ? shared[Number(value)] ?? "" : type === "inlineStr" ? tags(cell, "t").map((t) => t.textContent).join("") : value;
+      if (!type && /^\d+(\.\d+)?E\+\d+$/i.test(text) && Number(text) < Number.MAX_SAFE_INTEGER) text = Number(text).toFixed(0);
+      const rowIndex = ref ? Number(ref[2]) - 1 : rows.length;
+      const column = ref ? [...ref[1]].reduce((sum, char) => sum * 26 + char.charCodeAt(0) - 64, 0) - 1 : 0;
+      (rows[rowIndex] ||= [])[column] = text;
+    }
+    return rows.filter(Boolean);
+  }
+  async function readCodesFile(file) {
+    if (file.size > 10 * 1024 * 1024) throw new Error("文件太大（超过 10MB），请只保留单号那一列。");
+    const buffer = await file.arrayBuffer();
+    const name = file.name.toLowerCase();
+    if (name.endsWith(".xlsx")) return pickColumn(await xlsxRows(buffer));
+    if (name.endsWith(".xls")) throw new Error("旧版 .xls 读不了，请另存为 .xlsx 或 CSV，或直接复制粘贴单号。");
+    const text = decodeText(buffer);
+    return name.endsWith(".csv") ? pickColumn(csvRows(text)) : [text];
+  }
+  if (els.codes) {
+    $$("[data-db-open-codes]").forEach((button) => button.addEventListener("click", () => {
+      codesInput.value = codes ? codes.join("\n") : codesInput.value;
+      codesError.hidden = true;
+      syncCodes();
+      els.codes.showModal();
+      codesInput.focus();
+    }));
+    codesInput.addEventListener("input", syncCodes);
+    $("[data-db-codes-file]").addEventListener("change", async (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try {
+        const values = await readCodesFile(file);
+        codesInput.value = values.filter((value) => value != null && String(value).trim()).join("\n");
+        syncCodes();
+        say(`已读取文件 ${file.name}`);
+      } catch (error) {
+        codesError.hidden = false;
+        codesError.textContent = error.message || "文件读取失败。";
+      } finally { event.target.value = ""; }
+    });
+    $("[data-db-codes-empty]").addEventListener("click", () => { codesInput.value = ""; syncCodes(); codesInput.focus(); });
+    codesApply.addEventListener("click", () => {
+      const found = syncCodes();
+      if (!found.length || found.length > MAX_CODES) return;
+      codes = found;
+      els.codes.close();
+      showCodesChip();
+      load();
+    });
+    $("[data-db-codes-clear]").addEventListener("click", () => {
+      codes = null;
+      codesInput.value = "";
+      showCodesChip();
+      if (bill) load(); else say("已清除上传的单号");
+    });
+  }
+
   // -- export ----------------------------------------------------------------------------------------------
   els.exportBtn.addEventListener("click", () => {
     const rows = visibleRows();
@@ -629,7 +788,7 @@
     const csv = [header, ...cells].map((line) => line.map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
-    link.download = `派件账单_${bill.start}_${bill.end}.csv`;
+    link.download = `派件账单_${bill.start}_${bill.end}${bill.codes ? "_上传单号" : ""}.csv`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });

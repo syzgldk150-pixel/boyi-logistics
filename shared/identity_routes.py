@@ -26,6 +26,7 @@ _READ_POSTS = frozenset({
     "/tracking/query", "/waybills/source-refresh", "/waybills/photos", "/waybills/quote-options",
     "/automations/tasks/output", "/warehouse-monitor/lookup",
     "/handbook/try", "/handbook/quote", "/handbook/quote/waybill",
+    "/finance/delivery-bills/query",  # 派件账单按上传单号查询：只读
 })
 # Business operations that only read.
 _READ_OPERATIONS = frozenset({"customer-service-query", "customer-service-detail", "customer-service-fetch-attachment"})
@@ -150,7 +151,7 @@ def agent_permission(method: str, path: str) -> str:
     if _under(path, "/internal/v1/admin/receipt-shares"):
         return "receipt.share:operate"
     if _under(path, "/internal/v1/admin/finance"):
-        return _level("finance", read)
+        return _level("finance", read or path == "/internal/v1/admin/finance/delivery-bills/query")
     if path == "/internal/v1/admin/handbook-try":
         return "handbook:view"  # 试问 only reads: the same answer the robot would give, nothing sent or written
     if _under(path, "/internal/v1/admin/fee-quotes"):
