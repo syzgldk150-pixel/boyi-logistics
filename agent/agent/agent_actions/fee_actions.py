@@ -310,6 +310,80 @@ def parse_values(params: Sequence[Any], message: str, *, asked: Sequence[str] = 
     return found
 
 
+_LENGTH_UNITS = {"米": Decimal("1"), "m": Decimal("1"), "厘米": Decimal("0.01"), "公分": Decimal("0.01"),
+                 "cm": Decimal("0.01"), "毫米": Decimal("0.001"), "mm": Decimal("0.001")}
+_LENGTH_UNIT = r"(厘米|公分|毫米|米|cm|mm|m)(?![a-z])"
+_SIZE_PAIR = re.compile(_NUMBER_TEXT + r"\s*(?:" + _LENGTH_UNIT + r")?\s*[*×xX乘]\s*" + _NUMBER_TEXT + r"\s*" + _LENGTH_UNIT)
+_SIZE_NAMED = re.compile(r"(长|宽)(?:度)?\s*(?:是|为|:|：)?\s*" + _NUMBER_TEXT + r"\s*" + _LENGTH_UNIT)
+
+
+def size_fields(param: Any) -> tuple[Any, Any] | tuple[()]:
+    """The piece fields holding a piece's longest side and its width (by their labels), when the
+    parameter has both with a length unit."""
+    longest = [item for item in param.fields if "长" in item.label and item.unit in _LENGTH_UNITS]
+    width = [item for item in param.fields if "宽" in item.label and item.unit in _LENGTH_UNITS]
+    return (longest[0], width[0]) if len(longest) == 1 and len(width) == 1 else ()
+
+
+def _in_unit(meters: Decimal, unit: str) -> str:
+    value = (meters / _LENGTH_UNITS[unit]).normalize()
+    return format(value, "f")
+
+
+def parse_piece_sizes(params: Sequence[Any], message: str) -> dict[str, dict[str, str]]:
+    """Each piece's size said in one message (“床垫尺寸2米*1.8米”, “200×180cm”, “长2米宽1.8米”),
+    as values for the pieces parameter's longest-side and width fields. Of two sides the longer is
+    the longest side; one size only, said twice differently, or no unit: nothing is taken."""
+    text = unicodedata.normalize("NFKC", message or "").lower()
+    pairs = _SIZE_PAIR.findall(text)
+    sides: dict[str, Decimal] = {}
+    if len(pairs) == 1:
+        first, first_unit, second, second_unit = pairs[0]
+        unit_a = _LENGTH_UNITS[first_unit or second_unit]
+        a, b = Decimal(first) * unit_a, Decimal(second) * _LENGTH_UNITS[second_unit]
+        sides = {"长": max(a, b), "宽": min(a, b)}
+    elif not pairs:
+        for name, number, unit in _SIZE_NAMED.findall(text):
+            value = Decimal(number) * _LENGTH_UNITS[unit]
+            if sides.get(name, value) != value:
+                return {}
+            sides[name] = value
+    if not sides or any(value <= 0 for value in sides.values()):
+        return {}
+    found: dict[str, dict[str, str]] = {}
+    for param in params:
+        fields = size_fields(param) if param.type == "pieces" else ()
+        if not fields:
+            continue
+        longest, width = fields
+        if "长" in sides and "宽" in sides and sides["宽"] > sides["长"]:
+            sides = {"长": sides["宽"], "宽": sides["长"]}
+        found[param.key] = {**({longest.key: _in_unit(sides["长"], longest.unit)} if "长" in sides else {}),
+                            **({width.key: _in_unit(sides["宽"], width.unit)} if "宽" in sides else {})}
+    return found
+
+
+def apply_piece_sizes(values: dict[str, Any], sizes: Mapping[str, Mapping[str, str]],
+                      facts: WaybillFacts | None) -> str:
+    """Put each said size on every row of its pieces parameter (one row per piece kind: the waybill
+    gives one). Returns a note when several pieces are all taken at that size."""
+    note = ""
+    for key, size in sizes.items():
+        rows = values.get(key)
+        if not isinstance(rows, list) or not rows:
+            rows = [{"count": facts.pieces if facts else 1}]
+        values[key] = [{**row, **size} for row in rows]
+        count = sum(int(row.get("count") or 1) for row in values[key])
+        if count > 1:
+            note = f"按这票 {count} 件每件尺寸都一样计算；尺寸不一样的请在后台“业务手册 → 报价”里逐件填写。"
+    return note
+
+
+def size_question(param: Any) -> str:
+    longest, width = size_fields(param)
+    return f"每件的{longest.label}和{width.label}（例如“2米×1.8米”）"
+
+
 def prefill(params: Sequence[Any], facts: WaybillFacts | None) -> tuple[dict[str, Any], str]:
     """Parameters the waybill itself answers (its settlement weight, pieces, actual weight)."""
     if facts is None:
@@ -417,7 +491,15 @@ def _value_text(param: Any, value: Any) -> str:
     if param.type == "choice":
         return next((label for key, label in param.options if key == value), str(value))
     if param.type == "pieces":
-        return "；".join(f"{row.get('count')} 件" + (f" 每件 {row['weight']} 公斤" if row.get("weight") else "") for row in value)
+        sizes = size_fields(param)
+
+        def size_text(row: Mapping[str, Any]) -> str:
+            said = [f"{item.label} {row[item.key]} {'米' if item.unit == 'm' else item.unit}" for item in sizes
+                    if row.get(item.key) not in (None, "")]
+            return (" " + " ".join(said)) if said else ""
+
+        return "；".join(f"{row.get('count')} 件" + (f" 每件 {row['weight']} 公斤" if row.get("weight") else "")
+                        + size_text(row) for row in value)
     return f"{value}{(' ' + param.unit) if param.unit else ''}"
 
 
@@ -460,6 +542,6 @@ def render_quote(state: QuoteState, rules: Sequence[Any], unavailable: Sequence[
     return "\n".join(lines)
 
 
-__all__ = ["FeeActionError", "QuoteState", "WaybillFacts", "ask_text", "fee_aliases", "first_groups", "implied_fees", "match_fees", "mentioned", "needed",
-           "parse_elevator", "parse_floor", "parse_values", "piece_rows", "prefill", "reminders", "render_quote",
+__all__ = ["FeeActionError", "QuoteState", "WaybillFacts", "ask_text", "fee_aliases", "first_groups", "implied_fees", "match_fees", "mentioned", "needed", "size_fields",
+           "apply_piece_sizes", "parse_elevator", "parse_floor", "parse_piece_sizes", "parse_values", "size_question", "piece_rows", "prefill", "reminders", "render_quote",
            "waybill_facts"]

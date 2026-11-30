@@ -343,6 +343,10 @@ class BusinessTurn:
         state.piece_note = state.piece_note or piece_note
         restated = fee_actions.parse_values(params, " ".join(ai_terms)) if ai_terms else {}
         state.values.update({**restated, **fee_actions.parse_values(params, message, asked=state.asked)})
+        sizes = fee_actions.parse_piece_sizes(params, message)
+        if sizes:
+            state.piece_note = " ".join(filter(None, [state.piece_note, fee_actions.apply_piece_sizes(
+                state.values, sizes, state.facts)]))
         # “送到几楼 或 台阶数” only matters on the branch that uses it (有电梯 does not): ask it up front
         # only alongside other missing values, so one list still covers everything; otherwise the
         # calculation below says whether it is needed.
@@ -355,6 +359,7 @@ class BusinessTurn:
                        and param.default is not None and param not in brought_up]
         wanted += [param for param in brought_up if param not in wanted]
         result = None
+        size_wanted: list[Any] = []
         if not wanted:
             result = quote(chosen, state.values)
             # A “first one given” group comes back as “送到几楼或步梯台阶数”: ask its first parameter.
@@ -365,17 +370,25 @@ class BusinessTurn:
                     parts = [by_label[label]]
                 if parts and parts[0] not in wanted:
                     wanted.append(parts[0])
-            if result.missing and not wanted:
+                # “货物明细的单边最长”: a piece's size can be said in words (“2米×1.8米”).
+                sized = [param for param in params if param.type == "pieces" and label.startswith(param.label + "的")
+                         and any(label == f"{param.label}的{item.label}" for item in fee_actions.size_fields(param))]
+                if sized and sized[0] not in size_wanted:
+                    size_wanted.append(sized[0])
+            if result.missing and not wanted and not size_wanted:
                 store.remember(key, state)
                 return (f"还需要：{'、'.join(result.missing)}，机器人问不到这些（例如每件的长宽），"
                         "请在后台“业务手册 → 报价”里计算。", "CLARIFY")
-        if wanted:
-            state.asked = [param.key for param in wanted]
+        if wanted or size_wanted:
+            state.asked = [param.key for param in [*wanted, *size_wanted]]
             store.remember(key, state)
             subject = f"运单 {state.tracking_number}：{state.facts.describe()}。" if state.facts else ""
             fees = "、".join(rule.name for rule in chosen)
-            return (f"{subject}算{fees}还需要：\n" + "\n".join(f"· {fee_actions.ask_text(param)}" for param in wanted)
-                    + "\n可以一句话说完，例如“5楼 无电梯 普货”。", "CLARIFY")
+            questions = [*(fee_actions.ask_text(param) for param in wanted),
+                         *(fee_actions.size_question(param) for param in size_wanted)]
+            example = "“5楼 无电梯 普货”" if wanted else "“2米×1.8米”"
+            return (f"{subject}算{fees}还需要：\n" + "\n".join(f"· {text}" for text in questions)
+                    + f"\n可以一句话说完，例如{example}。", "CLARIFY")
         state.asked = []
         store.remember(key, state)  # "那 3 楼呢" recalculates the same delivery without asking again
         skipped = [item for item in unavailable if item["fee_kind"] in state.fee_kinds]

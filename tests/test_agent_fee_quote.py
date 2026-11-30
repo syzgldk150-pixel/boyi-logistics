@@ -315,3 +315,36 @@ def test_conditions_the_person_did_not_say_take_the_rule_default_not_the_models_
                                     conditions=["2楼=上2楼", "有电梯", "普货=普货", "无电梯=上2楼", f"无电梯={CODE}"])
     assert decision.decision == "EXECUTE" and "送到几楼 2 楼" in text
     assert "没说明的按规则默认：有电梯 是 · 货物类型 普货" in text
+
+
+@pytest.mark.parametrize("said,length,width", [
+    ("床垫尺寸2米*1.8米", "2", "1.8"), ("1.8米×2米", "2", "1.8"), ("200×180cm", "2", "1.8"),
+    ("2x1.5m", "2", "1.5"), ("长2米宽1.8米", "2", "1.8"), ("长 200 厘米，宽 150 厘米", "2", "1.5")])
+def test_a_pieces_size_is_read_from_the_persons_words(said, length, width):
+    from shared.fee_engine import parse_rule
+    rule = parse_rule(APPROVED["content"])
+    sizes = fee_actions.parse_piece_sizes(rule.params, said)
+    assert sizes == {"pieces": {"length": length, "width": width}}
+
+
+@pytest.mark.parametrize("said", ["2*3件", "5楼 有电梯", "2米*1.8米 和 1.5米*2米", "长2米 长3米"])
+def test_unclear_sizes_are_not_taken(said):
+    from shared.fee_engine import parse_rule
+    rule = parse_rule(APPROVED["content"])
+    assert fee_actions.parse_piece_sizes(rule.params, said) == {}
+
+
+def test_a_mattress_size_said_with_the_question_gives_the_amount():
+    """2026-11-30: “R… 有电梯 床垫尺寸2米*1.8米，上楼费多少钱” was answered “机器人问不到这些”."""
+    turn = _turn(Platform(rows=[row(actual_weight=15, settlement_weight=15)]), rules=(_with_defaults(),))
+    text, decision = ask(turn, f"{CODE} 有电梯 床垫尺寸2米*1.8米，上楼费多少钱", CODE)
+    assert decision.decision == "EXECUTE" and "单边最长 2 米 宽度 1.8 米" in text and "· 上楼费：" in text
+
+
+def test_a_missing_mattress_size_is_asked_then_answered():
+    turn = _turn(Platform(rows=[row(actual_weight=30, settlement_weight=30, quantity=2)]), rules=(_with_defaults(),))
+    text, decision = ask(turn, f"{CODE} 有电梯 床垫 上楼费多少钱", CODE)
+    assert decision.decision == "CLARIFY" and "每件的单边最长和宽度" in text and "机器人问不到" not in text
+    text, decision = ask(turn, "200×180cm")
+    assert decision.decision == "EXECUTE" and "单边最长 2 米 宽度 1.8 米" in text
+    assert "按这票 2 件每件尺寸都一样计算" in text
