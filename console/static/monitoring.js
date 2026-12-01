@@ -552,8 +552,15 @@
     // 第一行：状态、平台；右侧未读点、时间、展开箭头。
     const head = element('div', 'monitor-item-head');
     const status = element('span', 'monitor-item-status', item.status_label || '状态未确认');
-    status.dataset.tone = attention ? 'attention' : 'neutral';
+    // 仲裁按韵达原页图例上色（Agent 给出 status_tone）：退单/中心不受理 红、结算审核通过 绿；罚款金额>5000 另加橙色标签。
+    const platformTone = ['danger', 'success'].includes(item.status_tone) ? item.status_tone : '';
+    status.dataset.tone = platformTone || (attention ? 'attention' : 'neutral');
     head.append(status, platformTag(category?.system, category?.source_label));
+    if (item.large_amount === true) {
+      const amount = element('span', 'monitor-item-status', '罚款金额>5000');
+      amount.dataset.tone = 'amount';
+      head.append(amount);
+    }
     const aside = element('div', 'monitor-item-aside');
     if (attention) {
       const dot = element('span', 'monitor-item-unread');

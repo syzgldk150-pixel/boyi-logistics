@@ -93,6 +93,9 @@
   .monitor-item-status { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; max-width: 14em; height: 22px; padding: 0 8px; overflow: hidden; border-radius: 5px; background: var(--bg-subtle); color: var(--text-tertiary); font-size: var(--fs-tiny); text-overflow: ellipsis; white-space: nowrap; }
   .monitor-item-status::before { content: ""; flex: 0 0 auto; width: 4px; height: 4px; border-radius: 999px; background: currentColor; }
   .monitor-item-status[data-tone="attention"] { background: var(--status-warn-soft); color: var(--status-warn); font-weight: 500; }
+  .monitor-item-status[data-tone="danger"] { background: var(--status-danger-soft); color: var(--status-danger); box-shadow: inset 0 0 0 1px #efc4c6; font-weight: 600; }
+  .monitor-item-status[data-tone="success"] { background: var(--status-success-soft); color: var(--status-success); box-shadow: inset 0 0 0 1px #bfdccb; font-weight: 600; }
+  .monitor-item-status[data-tone="amount"] { background: #fdf0dc; color: #9a5a00; box-shadow: inset 0 0 0 1px #f0cf98; font-weight: 600; }
   .monitor-item-status[data-tone="done"] { background: var(--status-info-soft); color: var(--status-info); }
   .monitor-platform-tag { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; height: 22px; padding: 0 7px; border: 1px solid var(--line-default); border-radius: 5px; background: var(--bg-surface); color: var(--text-secondary); font-size: var(--fs-tiny); }
   .monitor-platform-dot { width: 4px; height: 4px; border-radius: 999px; background: var(--text-muted); }
@@ -323,6 +326,6 @@
 <script src="/static/arbitration_form.js?v=20261201-inline"></script>
 <script src="/static/problem_attachments.js?v=20261201-images"></script>
 <script src="/static/problem_reply_form.js?v=20261201-inline"></script>
-<script src="/static/monitoring.js?v=20261201-images"></script>
+<script src="/static/monitoring.js?v=20261201-arb-tone"></script>
 <script src="/static/overview_pending.js?v=20261128-layout"></script>
 {% endblock %}

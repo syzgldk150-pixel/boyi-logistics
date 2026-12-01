@@ -171,6 +171,15 @@ class WindowedSourceTests(FixedToday):
         self.assertFalse(list_call.kwargs["allow_redirects"])
         current.post.assert_not_called()
 
+    def test_arbitration_item_colors_follow_original_page_legend(self):
+        refund = source._arbitration_item(arbitration_row(disposeState="退单，可继续申报", money="5000.01"))
+        self.assertEqual(("danger", True), (refund["status_tone"], refund["large_amount"]))
+        plain = source._arbitration_item(arbitration_row(money="5000"))
+        self.assertEqual(("", False), (plain["status_tone"], plain["large_amount"]))
+        self.assertEqual("success", source._arbitration_tone("结算审核通过"))
+        self.assertEqual("danger", source._arbitration_tone("中心不受理"))
+        self.assertFalse(source._arbitration_large_amount("无"))
+
     def test_arbitration_final_state_and_login_landing_fail_closed(self):
         current = session()
         current.get.side_effect = [ARB_LANDING, Response({"total": 1, "rows": [arbitration_row(disposeState="结算审核通过")]}),

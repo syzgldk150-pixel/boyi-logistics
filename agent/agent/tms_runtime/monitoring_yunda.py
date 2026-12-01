@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from decimal import Decimal, InvalidOperation
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from html.parser import HTMLParser
@@ -57,6 +58,8 @@ PROBLEM_OPEN_STATUSES = {"0": "未处理", "1": "处理中"}
 # 仲裁查询“最新处理状态”：除三个终态外都显示（用户确认 2026-11-18）。
 ARBITRATION_OPEN_CODES = "ysbwjd,yjdwcl,yclwss,yssdcl,ssycldsh,tdkjxsb,ycldsh,jxsbwcl"
 ARBITRATION_FINAL_STATES = {"结算审核通过", "结算审核不通过", "中心不受理"}
+# 仲裁查询原页的行颜色图例（2026-12-01 用户截图）：退单/中心不受理 红、结算审核通过 绿、罚款金额>5000 橙。
+ARBITRATION_LARGE_AMOUNT = Decimal("5000")
 # 调拨件确认 Replace_Status：0 待接单（用户确认只显示待接单）。
 TRANSFER_PENDING_STATUS = "0"
 
@@ -378,6 +381,21 @@ def _problem_item(row: dict) -> dict[str, Any]:
     }
 
 
+def _arbitration_tone(state: str) -> str:
+    if "退单" in state or "中心不受理" in state:
+        return "danger"
+    if state == "结算审核通过":
+        return "success"
+    return ""
+
+
+def _arbitration_large_amount(value: Any) -> bool:
+    try:
+        return Decimal(str(_text(value)).replace(",", "")) > ARBITRATION_LARGE_AMOUNT
+    except (InvalidOperation, ValueError):
+        return False
+
+
 def _arbitration_item(row: dict) -> dict[str, Any]:
     fields = (("申报网点", "declareDept"), ("费用大类", "costTypeName"), ("金额", "money"),
               ("申报时间", "createDate"), ("申诉时间", "appealDate"), ("最新处理时间", "assignmentUpdateTime"))
@@ -387,6 +405,8 @@ def _arbitration_item(row: dict) -> dict[str, Any]:
         "id": _text(row["declId"]), "title": title, "content": "\n".join(lines) or "原系统未提供详情",
         "occurred_at": latest_activity([row.get("createDate"), row.get("appealDate"), row.get("assignmentUpdateTime")]),
         "status_label": _arbitration_state(row), "waybill_no": _text(row.get("waybillCode")),
+        "status_tone": _arbitration_tone(_arbitration_state(row)),
+        "large_amount": _arbitration_large_amount(row.get("money")),
         "source_label": "韵达仲裁查询", "open_url": ARBITRATION_PAGE,
         "actions": {"platform": "yunda", "account_id": YUNDA_ACCOUNT_ID, "item": {"external_id": _text(row["declId"])},
                     "specs": arbitration_specs(row) + [arbitration_redeclare_spec(row, _arbitration_state(row))]},
