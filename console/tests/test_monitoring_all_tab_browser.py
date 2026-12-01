@@ -245,6 +245,79 @@ def test_a_reply_lost_in_the_network_is_retried_with_the_same_request(app, brows
         assert replies[0] and replies[0] == replies[1]
 
 
+PNG_1PX = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+
+
+def test_problem_images_are_shown_inside_the_card(app, browser):
+    """用户 2026-12-01：问题件图片在卡片内查看——展开时按客服页同一详情接口读附件，缩略图点开看大图；失败可重试。"""
+    details, previews = [], []
+    body = app.template_env.get_template("portal.html").render(app_title="离线合成测试", message="",
+                                                                message_kind="info", settings=app.settings)
+    with browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            if parsed.netloc != "console.test":
+                route.abort()
+            elif parsed.path == "/":
+                route.fulfill(content_type="text/html", body=body)
+            elif parsed.path == "/monitoring/summary":
+                route.fulfill(content_type="application/json", body=json.dumps(REPLY_SNAPSHOT))
+            elif parsed.path == "/monitoring/items":
+                route.fulfill(content_type="application/json", body=json.dumps({
+                    "ok": True, "items": [REPLY_ITEM], "total": 1, "has_more": False}))
+            elif parsed.path == "/customer-service/problems/detail":
+                details.append((route.request.headers.get("x-browser-request-uuid"), json.loads(route.request.post_data)))
+                if len(details) == 1:
+                    route.fulfill(status=502, content_type="application/json", body=json.dumps({"ok": False, "message": "合成：原平台超时"}))
+                else:
+                    route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "details": [{
+                        "prob_main_id": "Y-PROB-1", "file_arr": [
+                            {"attachment_path": "/base/upload/synthetic-a.png", "old_name": "现场图一.png"},
+                            {"attachment_path": "/base/upload/synthetic-b.jpg", "old_name": "现场图二.jpg"}]}]}))
+            elif parsed.path == "/customer-service/problems/attachments/preview":
+                previews.append(parse_qs(parsed.query))
+                route.fulfill(content_type="image/png", body=PNG_1PX)
+            elif parsed.path == "/customer-service/pending-summary":
+                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
+            elif not serve_static(route, parsed):
+                route.fulfill(status=404, body="")
+
+        context.route("**/*", serve)
+        context.add_init_script("window.EventSource = undefined;")
+        page.goto(f"{ORIGIN}/")
+        page.click(".monitor-reply-toggle")
+        files = page.locator("[data-inline-detail] .monitor-problem-files")
+        files.locator(".monitor-problem-files-error").wait_for()
+        assert "合成：原平台超时" in files.inner_text()
+        assert page.locator(".monitor-reply textarea").is_visible()  # 读不到附件不影响回复
+        files.locator(".monitor-problem-files-retry").click()
+        files.locator(".monitor-problem-thumb").nth(1).wait_for()
+        uuid, sent = details[1]
+        assert uuid and sent["platform"] == "yunda" and sent["account_id"] == "yunda_default"
+        assert sent["item"]["external_id"] == "Y-PROB-1" and sent["item"]["source_direction"] == "query"
+        assert "图片 2 张" in files.inner_text()
+        page.wait_for_function("[...document.querySelectorAll('.monitor-problem-thumb img')].every((img) => img.complete && img.naturalWidth === 1)")
+        assert previews[0]["platform"] == ["yunda"] and previews[0]["account_id"] == ["yunda_default"]
+        assert previews[0]["src"] == ["https://kyproblem.yunda56.com/ky_problem/public/index.php/base/upload/synthetic-a.png"]
+        files.locator(".monitor-problem-thumb").nth(1).click()
+        viewer = files.locator(".monitor-problem-viewer")
+        assert viewer.is_visible() and page.locator("dialog[open]").count() == 0
+        assert "现场图二.jpg · 第 2 / 2 张" in viewer.inner_text()
+        viewer.get_by_text("下一张").click()
+        assert "第 1 / 2 张" in viewer.inner_text()
+        viewer.get_by_text("收起图片").click()
+        assert viewer.is_hidden()
+        # 收起再展开：附件不重复读取。
+        page.keyboard.press("Escape")
+        page.click(".monitor-reply-toggle")
+        files.locator(".monitor-problem-thumb").nth(1).wait_for()
+        assert len(details) == 2
+
+
 RONGHUI_SELF_PICK_ITEM = {
     "id": "RH-1", "title": "开单为自提件", "occurred_at": "2026-01-02 08:00:00", "content": "合成问题正文",
     "status_label": "未回复", "waybill_no": "R-SYNTH-1",

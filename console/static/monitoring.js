@@ -774,6 +774,7 @@
       draft.open = true;
       replyDrafts.set(key, draft);
       expandedEntry.replyKey = key;
+      slot.before(problemFiles(item));
       slot.append(replyForm(item, key, draft));
       return;
     }
@@ -790,6 +791,137 @@
       const status = row.querySelector('.monitor-item-status');
       if (status) { status.replaceChildren(document.createTextNode(`已${done.label}`)); status.dataset.tone = 'done'; }
     }, { draft, onClose: () => { if (expandedEntry?.detail === detail && expandedEntry.operation === operation) collapseItem(); } });
+  }
+
+  // 问题件图片（用户 2026-12-01）：展开问题件时按客服页同一只读详情接口读取一次附件，图片经同源预览显示在卡片内；
+  // 附件解析规则在 problem_attachments.js（客服页共用）。读取失败写明原因并可重试，不影响回复。
+  const problemFileCache = new Map();  // replyKey -> {state: 'loading'|'ok'|'error', items, error}
+
+  function problemFiles(item) {
+    const box = element('section', 'monitor-problem-files');
+    box.setAttribute('aria-label', '问题件附件');
+    const key = replyKey(item);
+    const paint = () => {
+      if (!box.isConnected && box.childElementCount) return;
+      const entry = problemFileCache.get(key);
+      const head = element('div', 'monitor-problem-files-head');
+      head.append(element('span', 'monitor-problem-files-title', '问题件附件'));
+      if (!entry || entry.state === 'loading') {
+        head.append(element('span', 'monitor-inline-hint', '正在读取原平台附件…'));
+        box.replaceChildren(head);
+        return;
+      }
+      if (entry.state === 'error') {
+        head.append(element('span', 'monitor-problem-files-error', `附件读取失败：${entry.error}`));
+        const retry = textButton('monitor-problem-files-retry', '重试');
+        retry.addEventListener('click', () => { problemFileCache.delete(key); load(); });
+        head.append(retry);
+        box.replaceChildren(head);
+        return;
+      }
+      const images = entry.items.filter((file) => window.ProblemAttachments.isImage(file));
+      const files = entry.items.filter((file) => !window.ProblemAttachments.isImage(file));
+      head.append(element('span', 'monitor-inline-hint', entry.items.length
+        ? `图片 ${images.length} 张${files.length ? `，其他附件 ${files.length} 个` : ''}` : '原平台没有附件'));
+      const nodes = [head];
+      if (images.length) {
+        const viewer = element('figure', 'monitor-problem-viewer');
+        viewer.hidden = true;
+        const big = element('img');
+        const caption = element('figcaption', 'monitor-problem-viewer-bar');
+        const show = (index) => {
+          const file = images[(index + images.length) % images.length];
+          viewer.dataset.index = String((index + images.length) % images.length);
+          big.src = file.preview;
+          big.alt = file.label || '问题件图片';
+          const prev = textButton('', '上一张');
+          prev.disabled = images.length < 2;
+          prev.addEventListener('click', () => show(Number(viewer.dataset.index) - 1));
+          const next = textButton('', '下一张');
+          next.disabled = images.length < 2;
+          next.addEventListener('click', () => show(Number(viewer.dataset.index) + 1));
+          const original = element('a', 'monitor-card-text', '原图');
+          original.href = file.preview;
+          original.target = '_blank';
+          original.rel = 'noopener noreferrer';
+          const close = textButton('', '收起图片');
+          close.addEventListener('click', () => { viewer.hidden = true; });
+          caption.replaceChildren(element('span', 'monitor-inline-hint',
+            `${file.label || '图片'} · 第 ${Number(viewer.dataset.index) + 1} / ${images.length} 张`), prev, next, original, close);
+          viewer.hidden = false;
+        };
+        big.addEventListener('error', () => { big.alt = '图片加载失败'; });
+        viewer.append(big, caption);
+        const gallery = element('div', 'monitor-problem-thumbs');
+        images.forEach((file, index) => {
+          const thumb = element('button', 'monitor-problem-thumb');
+          thumb.type = 'button';
+          thumb.title = file.label || `图片 ${index + 1}`;
+          thumb.setAttribute('aria-label', `查看图片：${file.label || index + 1}`);
+          const img = element('img');
+          img.src = file.preview;
+          img.alt = file.label || `图片 ${index + 1}`;
+          img.loading = 'lazy';
+          img.addEventListener('error', () => thumb.classList.add('is-broken'));
+          thumb.append(img);
+          thumb.addEventListener('click', () => show(index));
+          gallery.append(thumb);
+        });
+        nodes.push(gallery, viewer);
+      }
+      if (files.length) {
+        const list = element('div', 'monitor-problem-file-links');
+        files.forEach((file, index) => {
+          const link = element('a', 'monitor-card-text', file.label || `附件 ${index + 1}`);
+          link.href = file.href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          list.append(link);
+        });
+        nodes.push(list);
+      }
+      box.replaceChildren(...nodes);
+    };
+    const load = async () => {
+      problemFileCache.set(key, { state: 'loading' });
+      paint();
+      const reply = item.reply;
+      const row = { platform: reply.platform, account_id: reply.account_id, raw: {} };
+      try {
+        const response = await pageFetch('/customer-service/problems/detail', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json',
+            'X-Browser-Request-UUID': window.crypto?.randomUUID ? window.crypto.randomUUID() : String(Date.now()) },
+          body: JSON.stringify({ platform: reply.platform, account_id: reply.account_id,
+            item: { platform: reply.platform, account_id: reply.account_id, external_id: reply.external_id,
+              source_direction: reply.source_direction, waybill_no: reply.waybill_no, status: reply.status,
+              registered_at: reply.registered_at || '' } })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok === false) throw new Error(data.message || data.error?.message || `HTTP ${response.status}`);
+        const items = window.ProblemAttachments.collect(row, data.details || data.detail || [])
+          .map((file) => ({ ...file, preview: window.ProblemAttachments.previewHref(file.href, row) }));
+        problemFileCache.set(key, { state: 'ok', items });
+      } catch (error) {
+        problemFileCache.set(key, { state: 'error', error: error.message || '读取失败' });
+      }
+      paint();
+    };
+    if (!window.ProblemAttachments) {
+      box.hidden = true;
+    } else if (problemFileCache.get(key)?.state === 'ok' || problemFileCache.get(key)?.state === 'loading') {
+      paint();
+      if (problemFileCache.get(key).state === 'loading') {
+        // 上次读取尚未结束：结束后会重画缓存里的同一个 key，这里稍后再画一次。
+        const wait = window.setInterval(() => {
+          if (problemFileCache.get(key)?.state !== 'loading') { window.clearInterval(wait); if (box.isConnected) paint(); }
+          if (!box.isConnected) window.clearInterval(wait);
+        }, 300);
+      }
+    } else {
+      load();
+    }
+    return box;
   }
 
   function releaseReply() {

@@ -403,10 +403,13 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertIn("通知网点", script)
         self.assertIn("通知网点编码", script)
         self.assertIn("目的网点", script)
-        self.assertIn("normalizeAttachmentHref", script)
+        # 附件解析与预览地址 2026-12-01 起在客服页与消息中心共用的 problem_attachments.js。
+        attachments = (CONSOLE_DIR / "static" / "problem_attachments.js").read_text(encoding="utf-8")
+        self.assertIn("problem_attachments.js", template)
+        self.assertIn("normalizeAttachmentHref", attachments)
         self.assertIn("customer-service-attachment-thumb", script)
         self.assertIn("attachmentPreviewHref", script)
-        self.assertIn("/customer-service/problems/attachments/preview", script)
+        self.assertIn("/customer-service/problems/attachments/preview", attachments)
         self.assertIn("data-cs-image-preview", script)
         self.assertIn(".customer-service-attachment-gallery", css)
         self.assertIn(".customer-service-image-viewer", css)
@@ -431,7 +434,7 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertNotIn('{ label: "发布/登记编码", value: registerSiteCode }', script)
 
     def test_customer_service_problem_attachments_use_detail_paths_not_list_icons(self):
-        script = (CONSOLE_DIR / "static" / "customer_service.js").read_text(encoding="utf-8")
+        script = (CONSOLE_DIR / "static" / "problem_attachments.js").read_text(encoding="utf-8")
 
         self.assertIn("attachment_path", script)
         self.assertIn("old_name", script)
@@ -440,7 +443,7 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertNotIn('candidates.push({ href: "", label: "原页附件" });', script)
 
     def test_customer_service_yunda_download_attachment_uses_public_index_root(self):
-        script = (CONSOLE_DIR / "static" / "customer_service.js").read_text(encoding="utf-8")
+        script = (CONSOLE_DIR / "static" / "problem_attachments.js").read_text(encoding="utf-8")
 
         self.assertIn("YUNDA_ATTACHMENT_PUBLIC_ROOT", script)
         self.assertIn('text.startsWith("/base/")', script)
