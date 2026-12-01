@@ -2,6 +2,8 @@
 // The Agent composes every amount (融辉结算金额、派送费、增值费、应付) and keeps the bill as a 30-minute snapshot;
 // this page only shows it, lets people pick rows to confirm and manage the 派送费 rule. Since 2026-11-26 增值费
 // and 其他收入 come from the 融辉 结算明细 (nothing entered by hand); 自提 rows carry no 派送费.
+// Since 2026-12-01 rows can be given to a 司机 and each 司机 gets a 结算单 of their confirmed rows (amounts recorded
+// at confirmation, read from the database only); a 司机 may have their own 派送费 rule, otherwise the default applies.
 // Amounts are exact decimal strings, never floats.
 (() => {
   "use strict";
@@ -23,6 +25,8 @@
     search: $("[data-db-search]"), exportBtn: $("[data-db-export]"),
     detail: $("[data-db-detail]"), rules: $("[data-db-rules]"), settings: $("[data-db-settings]"),
     list: $("[data-db-list]"), codes: $("[data-db-codes]"), codesChip: $("[data-db-codes-chip]"),
+    assignPicked: $("[data-db-assign-picked]"), driverFilter: $("[data-db-driver-filter]"),
+    assign: $("[data-db-assign]"), drivers: $("[data-db-drivers]"),
   };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
   const pad = (value) => String(value).padStart(2, "0");
@@ -77,6 +81,7 @@
   let busy = false;
   let codes = null; // 批量上传的单号（2026-11-29）：有就只查这些单
   const picked = new Set();
+  let drivers = []; // 司机（2026-12-01）：{id, name, status, ...}
   const today = new Date();
   els.start.value = ymd(new Date(today.getFullYear(), today.getMonth(), 1));
   els.end.value = ymd(today);
@@ -148,8 +153,11 @@
   function visibleRows() {
     if (!bill) return [];
     const term = els.search.value.trim().toUpperCase();
+    const driver = els.driverFilter.value;
     return bill.rows.filter((row) => {
       if (term && !row.tracking_number.includes(term)) return false;
+      if (driver === "none" && row.driver_id != null) return false;
+      if (driver && driver !== "none" && String(row.driver_id) !== driver) return false;
       if (filter === "pending") return row.status === "pending";
       if (filter === "confirmed") return row.status === "confirmed";
       if (filter === "problem") return rowProblem(row);
@@ -213,7 +221,7 @@
   function renderTable() {
     const rows = visibleRows();
     els.exportBtn.disabled = !rows.length;
-    for (const code of [...picked]) if (!bill.rows.some((row) => row.tracking_number === code && row.can_confirm)) picked.delete(code);
+    for (const code of [...picked]) if (!bill.rows.some((row) => row.tracking_number === code && canPick(row))) picked.delete(code);
     if (!bill.rows.length) {
       stateBlock("empty", bill.codes ? "上传的单号里没有融辉已结算的派件单" : "这段日期没有融辉已结算的派件单",
         "融辉结算一般比到货表晚 0–6 天，最近几天的单可能还没结算。");
@@ -221,11 +229,11 @@
       return;
     }
     if (!rows.length) { stateBlock("empty", "没有符合条件的单"); updatePicked(); return; }
-    const pickable = rows.filter((row) => row.can_confirm);
+    const pickable = rows.filter(canPick);
     const allPicked = pickable.length > 0 && pickable.every((row) => picked.has(row.tracking_number));
-    const head = `<tr>${canManage ? `<th scope="col" class="db-pick"><input type="checkbox" aria-label="全选可确认的单" data-db-pick-all ${allPicked ? "checked" : ""} ${pickable.length ? "" : "disabled"}></th>` : ""}
+    const head = `<tr>${canManage ? `<th scope="col" class="db-pick"><input type="checkbox" aria-label="全选（不含已结算的单）" data-db-pick-all ${allPicked ? "checked" : ""} ${pickable.length ? "" : "disabled"}></th>` : ""}
       <th scope="col">单号 / 到货表日期</th><th scope="col">货物 / 配送方式</th><th scope="col">件数 / 结算重量</th>
-      <th scope="col"><span class="db-th-toggle">融辉结算金额${eyeButton()}</span></th><th scope="col">派送费</th><th scope="col">增值费</th><th scope="col">其他收入</th><th scope="col">应付合计</th><th scope="col">状态</th></tr>`;
+      <th scope="col"><span class="db-th-toggle">融辉结算金额${eyeButton()}</span></th><th scope="col">派送费</th><th scope="col">增值费</th><th scope="col">其他收入</th><th scope="col">应付合计</th><th scope="col">司机</th><th scope="col">状态</th></tr>`;
     const body = rows.map((row) => {
       const tip = row.ronghui_types.map((item) => `${item.type} ${money(item.amount)}${item.counted ? "" : "（不计入）"}`).join("\n");
       const status = row.status === "confirmed" ? '<span class="db-badge" data-tone="ok">已确认</span>'
@@ -238,7 +246,7 @@
       const deliveryCell = row.no_delivery_fee && row.delivery_fee == null
         ? `<td class="pb-cell--pair num"><span class="pb-null">—</span><small>${esc(row.delivery_method)}不算</small></td>` : amountCell(row.delivery_fee);
       return `<tr class="pb-row--link" data-db-row="${esc(row.tracking_number)}">
-        ${canManage ? `<td class="db-pick"><input type="checkbox" aria-label="选择 ${esc(row.tracking_number)}" data-db-pick="${esc(row.tracking_number)}" ${picked.has(row.tracking_number) ? "checked" : ""} ${row.can_confirm ? "" : "disabled"}></td>` : ""}
+        ${canManage ? `<td class="db-pick"><input type="checkbox" aria-label="选择 ${esc(row.tracking_number)}" data-db-pick="${esc(row.tracking_number)}" ${picked.has(row.tracking_number) ? "checked" : ""} ${canPick(row) ? "" : "disabled"}></td>` : ""}
         <td class="pb-cell--pair"><span class="db-code">${esc(row.tracking_number)}</span><small>${esc(row.arrival_date)}</small></td>
         <td class="pb-cell--pair"><span>${esc(row.goods_name || "—")}</span><small>${esc(row.delivery_method || "—")}</small></td>
         <td class="pb-cell--pair num"><span>${esc(row.pieces ?? "—")} 件</span><small>${esc(weight(row.settlement_weight))} kg</small></td>
@@ -247,17 +255,23 @@
         <td class="pb-cell--pair num"><span>${esc(money(row.value_added_total))}</span>${fees}</td>
         <td class="pb-cell--pair num" title="${esc(otherTip)}"><span>${esc(money(row.other_income))}</span>${otherNames.length ? `<small>${esc(otherNames.join("、"))}</small>` : ""}</td>
         ${amountCell(row.payable_total)}
+        <td class="pb-cell--pair">${row.driver_name ? `<span>${esc(row.driver_name)}</span>` : '<span class="pb-null">未分配</span>'}${row.settlement_id != null ? `<small>结算单 #${esc(row.settlement_id)}</small>` : ""}</td>
         <td>${status}${row.problems.length ? `<small class="db-problem">${esc(row.problems[0])}</small>` : ""}</td></tr>`;
     }).join("");
     els.body.innerHTML = `<div class="pb-table-wrap db-table-wrap"><table class="pb-table db-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
     updatePicked();
   }
 
+  // 能勾选：没进司机结算单的单（分给司机用）；“确认所选”只确认其中能确认的。
+  function canPick(row) { return row.settlement_id == null; }
+  function pickedConfirmable() { return [...picked].filter((code) => findRow(code)?.can_confirm); }
   function updatePicked() {
     if (!els.bulk) return;
-    els.bulk.hidden = !bill || !bill.rows.some((row) => row.can_confirm);
-    els.picked.textContent = `已选 ${picked.size} 单`;
-    els.confirmPicked.disabled = !picked.size || busy;
+    els.bulk.hidden = !bill || !bill.rows.some(canPick);
+    const confirmable = pickedConfirmable().length;
+    els.picked.textContent = `已选 ${picked.size} 单${picked.size && confirmable !== picked.size ? `（其中 ${confirmable} 单可确认）` : ""}`;
+    els.confirmPicked.disabled = !confirmable || busy;
+    els.assignPicked.disabled = !picked.size || busy;
   }
 
   $$("[data-db-filter]").forEach((tab) => tab.addEventListener("click", () => {
@@ -266,12 +280,13 @@
     if (bill) renderTable();
   }));
   els.search.addEventListener("input", () => { if (bill) renderTable(); });
+  els.driverFilter.addEventListener("change", () => { if (bill) renderTable(); });
 
   els.body.addEventListener("change", (event) => {
     const box = event.target.closest("[data-db-pick], [data-db-pick-all]");
     if (!box) return;
     if (box.dataset.dbPickAll !== undefined) {
-      visibleRows().filter((row) => row.can_confirm).forEach((row) => (box.checked ? picked.add(row.tracking_number) : picked.delete(row.tracking_number)));
+      visibleRows().filter(canPick).forEach((row) => (box.checked ? picked.add(row.tracking_number) : picked.delete(row.tracking_number)));
       renderTable();
     } else {
       box.checked ? picked.add(box.dataset.dbPick) : picked.delete(box.dataset.dbPick);
@@ -306,20 +321,21 @@
       say(`已确认 ${result.succeeded} 单${failed.length ? `，${failed.length} 单未确认` : ""}`);
       if (failed.length) window.alert(`${failed.length} 单未确认：\n${failed.slice(0, 10).map((item) => `${item.tracking_number}：${item.message}`).join("\n")}`);
     }
-    picked.clear();
+    for (const code of codes) picked.delete(code);
     render();
   }
   els.confirmPicked?.addEventListener("click", async () => {
-    if (!picked.size || !bill) return;
-    if (!window.confirm(`确认这 ${picked.size} 单的派送费与增值费？确认后应付金额固定，要改需先撤销确认。`)) return;
+    const codes = pickedConfirmable();
+    if (!codes.length || !bill) return;
+    if (!window.confirm(`确认这 ${codes.length} 单的派送费与增值费？确认后应付金额固定，要改需先撤销确认。`)) return;
     busy = true; updatePicked();
-    try { await confirmRows([...picked]); } catch (error) { window.alert(error.message); } finally { busy = false; updatePicked(); }
+    try { await confirmRows(codes); } catch (error) { window.alert(error.message); } finally { busy = false; updatePicked(); }
   });
 
   // -- detail ------------------------------------------------------------------------------------------
   const findRow = (code) => bill?.rows.find((row) => row.tracking_number === code);
   function closeOn(dialog) { $$("[data-db-close]", dialog).forEach((button) => button.addEventListener("click", () => dialog.close())); }
-  [els.detail, els.rules, els.settings, els.list, els.codes].filter(Boolean).forEach(closeOn);
+  [els.detail, els.rules, els.settings, els.list, els.codes, els.assign, els.drivers].filter(Boolean).forEach(closeOn);
   const PART = { delivery: "派送费（融辉）", value_added: "增值费（给司机）", other: "其他收入" };
 
   function openDetail(code) {
@@ -331,6 +347,7 @@
       ${row.problems.map((item) => `<p class="db-alert">${esc(item)}</p>`).join("")}
       <dl class="db-facts"><div><dt>到货表日期</dt><dd>${esc(row.arrival_date)}</dd></div><div><dt>货物</dt><dd>${esc(row.goods_name || "—")}</dd></div>
         <div><dt>配送方式</dt><dd>${esc(row.delivery_method || "—")}</dd></div><div><dt>件数 / 结算重量</dt><dd>${esc(row.pieces ?? "—")} 件 / ${esc(weight(row.settlement_weight))} kg</dd></div>
+        <div><dt>司机</dt><dd>${esc(row.driver_name || "未分配")}${row.settlement_id != null ? ` · 已在结算单 #${esc(row.settlement_id)}` : ""}</dd></div>
         ${row.confirmed_by ? `<div><dt>确认</dt><dd>${esc(row.confirmed_by)} · ${esc(row.confirmed_at || "")}</dd></div>` : ""}</dl>
       <h3>融辉结算（合计 ${hideRonghui ? "****" : esc(money(row.ronghui_amount))}）</h3>
       <table class="pb-table db-mini"><thead><tr><th>结算类型</th><th>金额</th><th>笔数</th><th>结算日期</th><th>口径</th></tr></thead><tbody>${types}</tbody></table>
@@ -341,7 +358,8 @@
       <h3>应付合计 ${row.payable_total == null ? "—" : esc(money(row.payable_total))}</h3>`;
     const foot = $("[data-db-detail-foot]", els.detail);
     foot.innerHTML = !canManage ? "" : row.status === "confirmed"
-      ? '<button type="button" class="ghost-btn" data-db-revoke>撤销确认</button>'
+      ? (row.settlement_id != null ? '<span class="db-hint">已进司机结算单，要撤销确认请先作废那张结算单。</span>'
+        : '<button type="button" class="ghost-btn" data-db-revoke>撤销确认</button>')
       : `<button type="button" class="primary-btn" data-db-confirm-one ${row.can_confirm ? "" : "disabled"}>确认这单</button>`;
     foot.onclick = async (event) => {
       const button = event.target.closest("button");
@@ -438,31 +456,64 @@
       <p class="db-sub">超出部分的零头：${esc(rounding)} · 已确认 ${esc(rule.confirmed_count)} 单 · ${esc(rule.created_by)} ${esc(rule.created_at || "")}${rule.note ? ` · ${esc(rule.note)}` : ""}</p>
     </article>`;
   }
+  // 适用范围（2026-12-01）：空＝默认规则；司机编号＝这位司机单独的规则（没设就用默认）。
+  const ruleScope = $("[data-db-rule-scope]");
+  const ruleScopeHint = $("[data-db-rule-scope-hint]");
+  let allRules = [];
+  const scopeRules = (scope) => allRules.filter((rule) => String(rule.driver_id ?? "") === scope);
+  function fillScopes(list) {
+    const keep = ruleScope.value;
+    ruleScope.innerHTML = '<option value="">默认规则（所有司机）</option>' + list
+      .filter((driver) => driver.status === "active" || String(driver.id) === keep)
+      .map((driver) => `<option value="${driver.id}">司机：${esc(driver.name)}</option>`).join("");
+    ruleScope.value = [...ruleScope.options].some((option) => option.value === keep) ? keep : "";
+  }
   async function loadRules() {
     const box = $("[data-db-rules-list]");
     box.innerHTML = '<p class="db-hint">正在读取…</p>';
     try {
       const data = await request("/finance/delivery-bills/rules");
-      rulesLoaded = data.rules || [];
-      const current = currentRule(rulesLoaded);
-      const active = rulesLoaded.filter((rule) => rule.status === "active");
-      const retired = rulesLoaded.filter((rule) => rule.status !== "active");
-      box.innerHTML = (active.length ? active.map((rule) => ruleCard(rule, current)).join("")
-        : '<p class="db-alert">还没有在用的派送费规则，账单里的派送费算不出来，也不能确认。</p>')
-        + (retired.length ? `<details class="db-rule-retired"><summary>已作废的版本（${retired.length}）</summary>${retired.map((rule) => ruleCard(rule, current)).join("")}</details>` : "")
-        + (active.length > 1 ? '<p class="db-hint">每单按到货表日期，用执行日期不晚于那天的最新一版；已有确认单用过的版本不能作废，改价请新增一版。</p>' : "");
-      if (!editorTouched) fillEditor(current);
+      allRules = data.rules || [];
+      fillScopes(data.drivers || []);
+      drawRules();
     } catch (error) {
       box.innerHTML = `<p class="db-alert">${esc(error.message)}</p>`;
     }
   }
+  function drawRules() {
+    const box = $("[data-db-rules-list]");
+    const scope = ruleScope.value;
+    rulesLoaded = scopeRules(scope);
+    const current = currentRule(rulesLoaded);
+    const active = rulesLoaded.filter((rule) => rule.status === "active");
+    const retired = rulesLoaded.filter((rule) => rule.status !== "active");
+    const driverName = scope ? ruleScope.selectedOptions[0]?.textContent.replace(/^司机：/, "") : "";
+    ruleScopeHint.hidden = !scope;
+    ruleScopeHint.textContent = scope ? `分给“${driverName}”的单，到货表日期在这里某一版执行日期及以后的按这里算；早于第一版或这里没有在用的版本，就用默认规则。` : "";
+    box.innerHTML = (active.length ? active.map((rule) => ruleCard(rule, current)).join("")
+      : scope ? `<p class="db-hint">“${esc(driverName)}”还没有单独的规则，用的是默认规则。要单独设，在下面按默认规则改好后保存。</p>`
+        : '<p class="db-alert">还没有在用的派送费规则，账单里的派送费算不出来，也不能确认。</p>')
+      + (retired.length ? `<details class="db-rule-retired"><summary>已作废的版本（${retired.length}）</summary>${retired.map((rule) => ruleCard(rule, current)).join("")}</details>` : "")
+      + (active.length > 1 ? '<p class="db-hint">每单按到货表日期，用执行日期不晚于那天的最新一版；已有确认单用过的版本不能作废，改价请新增一版。</p>' : "");
+    if (!editorTouched) fillEditor(current || currentRule(scopeRules("")));
+  }
+  ruleScope.addEventListener("change", () => { editorTouched = false; ruleError(""); drawRules(); });
 
   function ruleError(message) {
     const node = $("[data-db-rule-error]");
     if (!node) { if (message) say(message); return; }
     node.hidden = !message; node.textContent = message || "";
   }
-  $("[data-db-open-rules]").addEventListener("click", () => { ruleError(""); els.rules.showModal(); loadRules(); });
+  function openRules(scope = "") {
+    ruleError("");
+    ruleScope.value = scope;
+    if (ruleScope.value !== scope) ruleScope.insertAdjacentHTML("beforeend", `<option value="${esc(scope)}">司机</option>`);
+    ruleScope.value = scope;
+    editorTouched = false;
+    if (!els.rules.open) els.rules.showModal();
+    loadRules();
+  }
+  $("[data-db-open-rules]").addEventListener("click", () => openRules(""));
   $("[data-db-rules-list]").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-db-retire]");
     if (!button || !window.confirm("作废这一版派送费规则？")) return;
@@ -589,10 +640,13 @@
     const data = Object.fromEntries(new FormData(ruleForm).entries());
     ruleError("");
     if (!data.effective_from) { ruleError("请先填执行日期。"); return; }
-    if (!window.confirm(`保存 ${data.effective_from} 起执行的派送费规则？到货表日期在这天及以后、还没确认的单都按这一版算。`)) return;
+    const scope = ruleScope.value;
+    const whom = scope ? `司机“${ruleScope.selectedOptions[0]?.textContent.replace(/^司机：/, "")}”单独的` : "默认";
+    if (!window.confirm(`保存 ${data.effective_from} 起执行的${whom}派送费规则？到货表日期在这天及以后、还没确认的${scope ? "、分给这位司机的" : ""}单都按这一版算。`)) return;
     try {
       await request("/finance/delivery-bills/rules", { method: "POST", write: true,
-        body: { segments: readSegments(), rounding: data.rounding, effective_from: data.effective_from, note: data.note?.trim() || null } });
+        body: { segments: readSegments(), rounding: data.rounding, effective_from: data.effective_from, note: data.note?.trim() || null,
+          driver_id: scope ? Number(scope) : null } });
       ruleForm.reset();
       editorTouched = false;
       $("[data-db-rule-trial-result]").textContent = "";
@@ -600,6 +654,304 @@
       say("派送费规则已保存，请重新查询账单。");
     } catch (error) { ruleError(error.message); }
   });
+  }
+
+  // -- 司机（2026-12-01）：分给司机、司机结算 ---------------------------------------------------------------
+  async function loadDrivers() {
+    try {
+      drivers = (await request("/finance/delivery-bills/drivers")).drivers || [];
+    } catch (error) { say(error.message); }
+    fillDriverFilter();
+    return drivers;
+  }
+  function fillDriverFilter() {
+    const keep = els.driverFilter.value;
+    els.driverFilter.innerHTML = '<option value="">全部司机</option><option value="none">未分配</option>'
+      + drivers.map((driver) => `<option value="${driver.id}">${esc(driver.name)}${driver.status === "active" ? "" : "（已停用）"}</option>`).join("");
+    els.driverFilter.value = [...els.driverFilter.options].some((option) => option.value === keep) ? keep : "";
+  }
+  loadDrivers();
+
+  // 分给司机：选已有司机、写新名字（新建）或取消分配；按 200 单一批提交，每单各自给结果。
+  if (els.assign) {
+    const form = $("[data-db-assign-form]", els.assign);
+    const select = $("[data-db-assign-driver]", els.assign);
+    const newBox = $("[data-db-assign-new]", els.assign);
+    const error = $("[data-db-assign-error]", els.assign);
+    const submit = $("[data-db-assign-submit]", els.assign);
+    const showError = (message) => { error.hidden = !message; error.textContent = message || ""; };
+    function syncAssign() {
+      newBox.hidden = select.value !== "new";
+      submit.textContent = select.value === "none" ? "取消这些单的分配" : "分给这位司机";
+    }
+    select.addEventListener("change", () => { syncAssign(); if (select.value === "new") form.name.focus(); });
+    els.assignPicked.addEventListener("click", async () => {
+      if (!picked.size || !bill) return;
+      showError("");
+      await loadDrivers();
+      const active = drivers.filter((driver) => driver.status === "active");
+      select.innerHTML = active.map((driver) => `<option value="${driver.id}">${esc(driver.name)}</option>`).join("")
+        + '<option value="new">＋ 新司机…</option><option value="none">不分给任何司机（取消分配）</option>';
+      select.value = active.length ? String(active[0].id) : "new";
+      form.name.value = "";
+      $("[data-db-assign-title]", els.assign).textContent = `把已选的 ${picked.size} 单分给司机`;
+      syncAssign();
+      els.assign.showModal();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      showError("");
+      let driverId = select.value === "none" ? null : Number(select.value);
+      submit.disabled = true; busy = true; updatePicked();
+      try {
+        if (select.value === "new") {
+          const name = form.name.value.trim();
+          if (!name) { showError("请填写新司机的名字。"); return; }
+          const created = await request("/finance/delivery-bills/drivers", { method: "POST", write: true, body: { name } });
+          drivers = created.drivers || drivers; fillDriverFilter();
+          driverId = created.id;
+        }
+        const items = [...picked].map(findRow).filter(Boolean)
+          .map((row) => ({ tracking_number: row.tracking_number, fingerprint: row.fingerprint }));
+        const failed = []; let done = 0;
+        for (let index = 0; index < items.length; index += 200) {
+          const result = await request("/finance/delivery-bills/assign", { method: "POST", write: true,
+            body: { snapshot_id: bill.snapshot_id, items: items.slice(index, index + 200), driver_id: driverId } });
+          bill = result.bill;
+          done += result.succeeded;
+          failed.push(...result.results.filter((item) => !item.ok));
+        }
+        picked.clear();
+        for (const item of failed) picked.add(item.tracking_number); // 没分成的留着勾选，方便处理
+        render();
+        els.assign.close();
+        say(`${driverId == null ? "已取消分配" : "已分给司机"} ${done} 单${failed.length ? `，${failed.length} 单没分成` : ""}`);
+        if (failed.length) window.alert(`${failed.length} 单没分成（仍勾选着）：\n${failed.slice(0, 10).map((item) => `${item.tracking_number}：${item.message}`).join("\n")}`);
+        loadDrivers();
+      } catch (failure) { showError(failure.message); } finally { submit.disabled = false; busy = false; updatePicked(); }
+    });
+  }
+
+  // 司机结算：左边司机列表，右边选中司机的可结算单（已确认、没结算）、没确认的单、历史结算单。
+  if (els.drivers) {
+    const list = $("[data-db-driver-list]", els.drivers);
+    const mainBox = $("[data-db-driver-main]", els.drivers);
+    const showDisabled = $("[data-db-show-disabled]", els.drivers);
+    const SETTLEMENT = { settled: ["已结算", "warn"], paid: ["已付款", "ok"], void: ["已作废", ""] };
+    let current = null; // 选中的司机编号
+    let candidates = null;
+    const chosen = new Set();
+    const range = { start: "", end: "" };
+
+    function drawList() {
+      const shown = drivers.filter((driver) => showDisabled.checked || driver.status === "active" || driver.id === current);
+      list.innerHTML = shown.length ? `<ul class="db-driver-items">${shown.map((driver) => `<li><button type="button" data-db-driver="${driver.id}" aria-pressed="${driver.id === current}">
+        <b>${esc(driver.name)}${driver.status === "active" ? "" : ' <span class="db-badge">已停用</span>'}</b>
+        <small>可结算 ${driver.unsettled_confirmed} 单 · ${esc(money(driver.unsettled_payable))} 元${driver.unconfirmed ? ` · 没确认 ${driver.unconfirmed} 单` : ""}</small>
+        <small>${driver.own_rule_count ? "有单独的派送费规则" : "用默认派送费规则"}</small></button></li>`).join("")}</ul>`
+        : '<p class="db-hint">还没有司机。在账单里勾选单后点“分给司机”，或在下面新增。</p>';
+    }
+    async function openDriver(id) {
+      current = id; chosen.clear(); candidates = null;
+      drawList();
+      const driver = drivers.find((item) => item.id === id);
+      mainBox.innerHTML = '<div class="pb-empty" data-kind="loading"><b>正在读取…</b></div>';
+      try {
+        const query = new URLSearchParams({ driver_id: String(id) });
+        if (range.start) query.set("start", range.start);
+        if (range.end) query.set("end", range.end);
+        const [data, history] = await Promise.all([
+          request(`/finance/delivery-bills/driver-settlements/candidates?${query}`),
+          request(`/finance/delivery-bills/driver-settlements?driver_id=${id}`)]);
+        if (current !== id) return;
+        candidates = data;
+        data.confirmed.forEach((row) => chosen.add(row.tracking_number));
+        drawDriver(driver || data.driver, history.settlements || []);
+      } catch (error) {
+        mainBox.innerHTML = `<div class="pb-empty" data-kind="error"><b>读取失败</b><span>${esc(error.message)}</span></div>`;
+      }
+    }
+    function chosenTotals() {
+      const rows = candidates.confirmed.filter((row) => chosen.has(row.tracking_number));
+      return { count: rows.length, payable: rows.reduce((sum, row) => sum + units(row.payable_total), 0n) };
+    }
+    function drawDriver(driver, history) {
+      const totals = chosenTotals();
+      const all = candidates.confirmed.length > 0 && candidates.confirmed.every((row) => chosen.has(row.tracking_number));
+      const rows = candidates.confirmed.map((row) => `<tr>
+        ${canManage ? `<td class="db-pick"><input type="checkbox" data-db-choose="${esc(row.tracking_number)}" aria-label="结算 ${esc(row.tracking_number)}" ${chosen.has(row.tracking_number) ? "checked" : ""}></td>` : ""}
+        <td>${esc(row.tracking_number)}</td><td>${esc(row.arrival_date)}</td><td class="num">${esc(weight(row.settlement_weight))} kg</td>
+        ${amountCell(row.delivery_fee)}${amountCell(row.value_added_total)}${amountCell(row.payable_total)}</tr>`).join("");
+      const pending = candidates.pending.length ? `<details class="db-pending"><summary data-tone="warn">还有 ${candidates.pending.length} 单分给了这位司机但没确认，不会结算</summary>
+        <p class="db-hint">在账单里按司机筛选这位司机，确认后再来结算。</p>
+        <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>分配</th></tr></thead><tbody>
+        ${candidates.pending.map((row) => `<tr><td>${esc(row.tracking_number)}</td><td>${esc(row.arrival_date)}</td><td>${esc(row.assigned_by || "")} ${esc(row.assigned_at || "")}</td></tr>`).join("")}</tbody></table></details>` : "";
+      const historyRows = history.map((item) => {
+        const [label, tone] = SETTLEMENT[item.status] || [item.status, ""];
+        const actions = [`<button type="button" class="pb-link" data-db-settlement-view="${item.id}">明细</button>`];
+        if (canManage && item.status === "settled") actions.push(`<button type="button" class="pb-link" data-db-settlement-paid="${item.id}" data-revision="${item.revision}">标记已付款</button>`);
+        if (superAdmin && item.status !== "void") actions.push(`<button type="button" class="pb-link" data-db-settlement-void="${item.id}" data-revision="${item.revision}">作废</button>`);
+        return `<tr><td>#${item.id}</td><td>${esc(item.arrival_from)} 至 ${esc(item.arrival_to)}</td><td class="num">${item.item_count}</td>
+          ${amountCell(item.payable_total)}<td><span class="db-badge"${tone ? ` data-tone="${tone}"` : ""}>${label}</span></td>
+          <td><small>${esc(item.created_by)} ${esc(item.created_at || "")}${item.paid_at ? `<br>付款 ${esc(item.paid_by || "")} ${esc(item.paid_at)}` : ""}${item.voided_at ? `<br>作废 ${esc(item.voided_by || "")} ${esc(item.voided_at)}` : ""}</small></td>
+          <td class="db-link-row">${actions.join("")}</td></tr>`;
+      }).join("");
+      mainBox.innerHTML = `
+        <header class="db-driver-head"><h3>${esc(driver.name)}${driver.status === "active" ? "" : ' <span class="db-badge">已停用</span>'}</h3>
+          <span class="db-link-row">
+            <button type="button" class="pb-link" data-db-driver-rules>派送费规则</button>
+            ${canManage ? `<button type="button" class="pb-link" data-db-driver-rename>改名</button>
+              <button type="button" class="pb-link" data-db-driver-status>${driver.status === "active" ? "停用" : "启用"}</button>` : ""}
+          </span></header>
+        <div class="db-cand-filter">
+          <label class="pb-field">到货表日期 从 <input type="date" data-db-cand-start value="${esc(range.start)}"></label>
+          <label class="pb-field">到 <input type="date" data-db-cand-end value="${esc(range.end)}"></label>
+          <button type="button" class="ghost-btn" data-db-cand-apply>筛选</button>
+          <span class="db-hint">不填就是全部没结算的单。</span>
+        </div>
+        <h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元）</h4>
+        ${candidates.confirmed.length ? `<div class="pb-table-wrap db-table-wrap db-table-wrap--short"><table class="pb-table db-mini"><thead><tr>
+          ${canManage ? `<th class="db-pick"><input type="checkbox" data-db-choose-all aria-label="全选可结算的单" ${all ? "checked" : ""}></th>` : ""}
+          <th>单号</th><th>到货表日期</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>应付合计</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          : '<p class="db-hint">没有可结算的单。</p>'}
+        ${canManage && candidates.confirmed.length ? `<div class="db-settle-bar"><span>已选 <b>${totals.count}</b> 单，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元</span>
+          <input class="db-search" data-db-settle-note maxlength="200" placeholder="备注（选填）" aria-label="结算单备注">
+          <button type="button" class="primary-btn" data-db-settle ${totals.count ? "" : "disabled"}>生成结算单</button></div>` : ""}
+        ${pending}
+        <h4>结算单</h4>
+        ${history.length ? `<table class="pb-table db-mini"><thead><tr><th>编号</th><th>到货表日期</th><th>单数</th><th>应付合计</th><th>状态</th><th>经办</th><th></th></tr></thead><tbody>${historyRows}</tbody></table>`
+          : '<p class="db-hint">还没有结算单。</p>'}
+        <p class="db-error" data-db-driver-error role="alert" hidden></p>`;
+    }
+    // 金额按万分之一的整数相加，不用浮点。
+    function units(value) {
+      const raw = String(value ?? "0").trim();
+      const negative = raw.startsWith("-");
+      const [whole, frac = ""] = raw.replace("-", "").split(".");
+      const result = BigInt(whole || "0") * 10000n + BigInt((frac + "0000").slice(0, 4));
+      return negative ? -result : result;
+    }
+    function fromUnits(value) {
+      const negative = value < 0n; const abs = negative ? -value : value;
+      return `${negative ? "-" : ""}${abs / 10000n}.${String(abs % 10000n).padStart(4, "0")}`;
+    }
+    function driverError(message) {
+      const node = $("[data-db-driver-error]", mainBox);
+      if (node) { node.hidden = !message; node.textContent = message || ""; } else if (message) window.alert(message);
+    }
+    async function refresh(id = current) {
+      await loadDrivers();
+      drawList();
+      if (id != null) await openDriver(id);
+    }
+
+    $("[data-db-open-drivers]").addEventListener("click", async () => {
+      els.drivers.showModal();
+      list.innerHTML = '<p class="db-hint">正在读取…</p>';
+      await loadDrivers();
+      drawList();
+      if (current != null) openDriver(current);
+    });
+    showDisabled.addEventListener("change", drawList);
+    list.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-db-driver]");
+      if (button) openDriver(Number(button.dataset.dbDriver));
+    });
+    $("[data-db-driver-add]", els.drivers)?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const input = event.target.name;
+      const name = input.value.trim();
+      if (!name) { input.focus(); return; }
+      try {
+        const created = await request("/finance/delivery-bills/drivers", { method: "POST", write: true, body: { name } });
+        input.value = "";
+        drivers = created.drivers || drivers; fillDriverFilter();
+        await openDriver(created.id);
+      } catch (error) { window.alert(error.message); }
+    });
+    mainBox.addEventListener("change", (event) => {
+      const box = event.target.closest("[data-db-choose], [data-db-choose-all]");
+      if (!box || !candidates) return;
+      if (box.dataset.dbChooseAll !== undefined) candidates.confirmed.forEach((row) => (box.checked ? chosen.add(row.tracking_number) : chosen.delete(row.tracking_number)));
+      else if (box.checked) chosen.add(box.dataset.dbChoose); else chosen.delete(box.dataset.dbChoose);
+      const totals = chosenTotals();
+      const bar = $(".db-settle-bar span", mainBox);
+      if (bar) bar.innerHTML = `已选 <b>${totals.count}</b> 单，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元`;
+      const settle = $("[data-db-settle]", mainBox);
+      if (settle) settle.disabled = !totals.count;
+      const all = $("[data-db-choose-all]", mainBox);
+      if (all) all.checked = candidates.confirmed.every((row) => chosen.has(row.tracking_number));
+      if (box.dataset.dbChooseAll !== undefined) $$("[data-db-choose]", mainBox).forEach((item) => { item.checked = box.checked; });
+    });
+    mainBox.addEventListener("click", async (event) => {
+      const button = event.target.closest("button");
+      if (!button || current == null) return;
+      const driver = drivers.find((item) => item.id === current);
+      try {
+        if (button.matches("[data-db-cand-apply]")) {
+          range.start = $("[data-db-cand-start]", mainBox).value; range.end = $("[data-db-cand-end]", mainBox).value;
+          await openDriver(current);
+        } else if (button.matches("[data-db-driver-rules]")) {
+          openRules(String(current));
+        } else if (button.matches("[data-db-driver-rename]")) {
+          const name = window.prompt("司机的新名字", driver?.name || "");
+          if (!name || name.trim() === driver?.name) return;
+          await request(`/finance/delivery-bills/drivers/${current}`, { method: "POST", write: true, body: { name: name.trim(), expected_revision: driver.revision } });
+          await refresh();
+        } else if (button.matches("[data-db-driver-status]")) {
+          const disable = driver.status === "active";
+          if (disable && !window.confirm(`停用司机“${driver.name}”？停用后不能再分新单，已分的单和结算单不受影响。`)) return;
+          await request(`/finance/delivery-bills/drivers/${current}`, { method: "POST", write: true, body: { status: disable ? "disabled" : "active", expected_revision: driver.revision } });
+          await refresh();
+        } else if (button.matches("[data-db-settle]")) {
+          const rows = candidates.confirmed.filter((row) => chosen.has(row.tracking_number));
+          const totals = chosenTotals();
+          if (!rows.length || !window.confirm(`给“${driver.name}”生成结算单：${totals.count} 单，应付 ${money(fromUnits(totals.payable))} 元？\n生成后这些单不能改司机、不能撤销确认（作废结算单才解锁）。`)) return;
+          button.disabled = true;
+          const note = $("[data-db-settle-note]", mainBox).value.trim();
+          const result = await request("/finance/delivery-bills/driver-settlements", { method: "POST", write: true,
+            body: { driver_id: current, items: rows.map((row) => ({ tracking_number: row.tracking_number, revision: row.revision })), note: note || null } });
+          say(`已生成结算单 #${result.id}：${result.item_count} 单，应付 ${money(result.payable_total)} 元`);
+          await refresh();
+          showSettlement(result.id);
+        } else if (button.matches("[data-db-settlement-view]")) {
+          await showSettlement(Number(button.dataset.dbSettlementView));
+        } else if (button.matches("[data-db-settlement-paid]")) {
+          if (!window.confirm(`把结算单 #${button.dataset.dbSettlementPaid} 标记为已付款？`)) return;
+          await request(`/finance/delivery-bills/driver-settlements/${button.dataset.dbSettlementPaid}/paid`, { method: "POST", write: true, body: { expected_revision: Number(button.dataset.revision) } });
+          await refresh();
+        } else if (button.matches("[data-db-settlement-void]")) {
+          if (!window.confirm(`作废结算单 #${button.dataset.dbSettlementVoid}？作废后里面的单回到“可结算”，可以撤销确认或改分配；结算单记录保留。`)) return;
+          await request(`/finance/delivery-bills/driver-settlements/${button.dataset.dbSettlementVoid}/void`, { method: "POST", write: true, body: { expected_revision: Number(button.dataset.revision) } });
+          await refresh();
+        }
+      } catch (error) { driverError(error.message); button.disabled = false; }
+    });
+
+    // 一张结算单的明细（结算当时的快照），可导出 CSV。
+    async function showSettlement(id) {
+      const data = await request(`/finance/delivery-bills/driver-settlements/${id}`);
+      const [label] = SETTLEMENT[data.status] || [data.status];
+      $("[data-db-list-title]", els.list).textContent = `结算单 #${data.id} · ${data.driver_name} · ${label}`;
+      $("[data-db-list-body]", els.list).innerHTML = `
+        <dl class="db-facts"><div><dt>到货表日期</dt><dd>${esc(data.arrival_from)} 至 ${esc(data.arrival_to)}</dd></div>
+          <div><dt>单数</dt><dd>${data.item_count}</dd></div>
+          <div><dt>派送费 / 增值费</dt><dd>${esc(money(data.delivery_total))} / ${esc(money(data.value_added_total))}</dd></div>
+          <div><dt>应付合计</dt><dd><b>${esc(money(data.payable_total))}</b></dd></div>
+          <div><dt>生成</dt><dd>${esc(data.created_by)} ${esc(data.created_at || "")}</dd></div>
+          ${data.note ? `<div><dt>备注</dt><dd>${esc(data.note)}</dd></div>` : ""}</dl>
+        <p><button type="button" class="ghost-btn" data-db-settlement-export>导出 CSV</button></p>
+        <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>件数</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>应付合计</th></tr></thead><tbody>
+        ${data.lines.map((line) => `<tr><td>${esc(line.tracking_number)}</td><td>${esc(line.arrival_date)}</td><td class="num">${esc(line.pieces ?? "—")}</td>
+          <td class="num">${esc(weight(line.settlement_weight))} kg</td>${amountCell(line.delivery_fee)}${amountCell(line.value_added_total)}${amountCell(line.payable_total)}</tr>`).join("")}</tbody></table>`;
+      $("[data-db-settlement-export]", els.list).onclick = () => downloadCsv(
+        `司机结算单_${data.id}_${data.driver_name}.csv`,
+        ["单号", "到货表日期", "件数", "结算重量", "派送费", "增值费", "应付合计", "确认人"],
+        [...data.lines.map((line) => [line.tracking_number, line.arrival_date, line.pieces ?? "", weight(line.settlement_weight),
+          line.delivery_fee == null ? "" : money(line.delivery_fee), money(line.value_added_total), money(line.payable_total), line.confirmed_by || ""]),
+        ["合计", "", "", "", money(data.delivery_total), money(data.value_added_total), money(data.payable_total), ""]]);
+      if (!els.list.open) els.list.showModal();
+    }
   }
 
   // -- 设置（超级管理员） ---------------------------------------------------------------------------------
@@ -784,16 +1136,19 @@
   // -- export ----------------------------------------------------------------------------------------------
   els.exportBtn.addEventListener("click", () => {
     const rows = visibleRows();
-    const header = ["单号", "到货表日期", "货物", "配送方式", "件数", "结算重量", "融辉结算金额", "派送费", "增值费", "其他收入", "应付合计", "差额", "状态", "确认人"];
+    const header = ["单号", "到货表日期", "货物", "配送方式", "件数", "结算重量", "融辉结算金额", "派送费", "增值费", "其他收入", "应付合计", "差额", "司机", "状态", "确认人"];
     const cells = rows.map((row) => [row.tracking_number, row.arrival_date, row.goods_name, row.delivery_method, row.pieces ?? "",
       weight(row.settlement_weight), money(row.ronghui_amount), row.delivery_fee == null ? "" : money(row.delivery_fee),
       money(row.value_added_total), money(row.other_income), row.payable_total == null ? "" : money(row.payable_total),
-      row.difference == null ? "" : money(row.difference), STATUS[row.status], row.confirmed_by || ""]);
+      row.difference == null ? "" : money(row.difference), row.driver_name || "", STATUS[row.status], row.confirmed_by || ""]);
+    downloadCsv(`派件账单_${bill.start}_${bill.end}${bill.codes ? "_上传单号" : ""}.csv`, header, cells);
+  });
+  function downloadCsv(name, header, cells) {
     const csv = [header, ...cells].map((line) => line.map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
-    link.download = `派件账单_${bill.start}_${bill.end}${bill.codes ? "_上传单号" : ""}.csv`;
+    link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  });
+  }
 })();

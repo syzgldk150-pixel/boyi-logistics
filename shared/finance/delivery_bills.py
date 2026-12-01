@@ -53,6 +53,8 @@ MAX_SEGMENTS = 20
 MAX_SETTLEMENT_DAYS = 3 * MAX_SPAN_DAYS  # 融辉结算明细一次最多读这么多天（按 31 天分段）
 MAX_CODES = 5000  # 批量上传单号（2026-11-29）：一次最多只看这么多单
 _CODE_RE = re.compile(r"^[A-Z0-9-]{1,64}$")
+MAX_DRIVER_NAME = 40
+MAX_SETTLEMENT_ITEMS = 5000  # 一张司机结算单最多这么多单
 
 
 def _invalid(message: str, code: str = "DELIVERY_BILL_INVALID") -> FinanceValidationError:
@@ -136,6 +138,27 @@ def parse_codes(value: Any) -> list[str] | None:
 
 
 # -- 设置 ------------------------------------------------------------------------------------
+
+def parse_driver_name(value: Any) -> str:
+    """司机名字（2026-12-01 只登记名字）：去掉首尾空白，1–40 个字，不能有换行等控制字符。"""
+    name = value.strip() if isinstance(value, str) else ""
+    if not name:
+        raise _invalid("请填写司机名字。", "DELIVERY_DRIVER_INVALID")
+    if len(name) > MAX_DRIVER_NAME or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        raise _invalid(f"司机名字最多 {MAX_DRIVER_NAME} 个字，不能有换行。", "DELIVERY_DRIVER_INVALID")
+    return name
+
+
+def parse_driver_id(value: Any, *, allow_none: bool = False) -> int | None:
+    if value is None and allow_none:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise _invalid("司机无效。", "DELIVERY_DRIVER_INVALID")
+    text = str(value).strip()
+    if not text.isdigit() or not 1 <= len(text) <= 18 or int(text) < 1:
+        raise _invalid("司机无效。", "DELIVERY_DRIVER_INVALID")
+    return int(text)
+
 
 def type_counted(kind: str, include: Iterable[str], exclude: Iterable[str]) -> bool:
     if kind in set(exclude):
@@ -373,10 +396,20 @@ def segment_examples(rule: Mapping[str, Any]) -> list[list[dict[str, str]]]:
     return examples
 
 
-def select_delivery_rule(rules: Iterable[Mapping[str, Any]], day: dt.date) -> Mapping[str, Any] | None:
-    """在用的规则里执行日期不晚于 ``day`` 的最新一版（同一执行日期只能有一版在用，由数据库保证）。"""
-    candidates = [rule for rule in rules if rule["status"] == "active" and parse_day(rule["effective_from"], "执行日期") <= day]
-    return max(candidates, key=lambda rule: parse_day(rule["effective_from"], "执行日期")) if candidates else None
+def select_delivery_rule(rules: Iterable[Mapping[str, Any]], day: dt.date,
+                         driver_id: int | None = None) -> Mapping[str, Any] | None:
+    """在用的规则里执行日期不晚于 ``day`` 的最新一版（同一执行日期只能有一版在用，由数据库保证）。
+
+    2026-12-01：每个司机可以单独设一套规则；这单分给了司机且司机有执行日期不晚于 ``day`` 的在用版本，
+    就用司机的，否则用默认规则（``driver_id`` 为空的那套）。"""
+    rules = list(rules)
+
+    def latest(scope: int | None) -> Mapping[str, Any] | None:
+        candidates = [rule for rule in rules if rule["status"] == "active" and rule.get("driver_id") == scope
+                      and parse_day(rule["effective_from"], "执行日期") <= day]
+        return max(candidates, key=lambda rule: parse_day(rule["effective_from"], "执行日期")) if candidates else None
+
+    return (latest(driver_id) if driver_id is not None else None) or latest(None)
 
 
 def delivery_fee(rule: Mapping[str, Any], weight: Decimal) -> tuple[Decimal, list[str]]:
@@ -394,7 +427,8 @@ def delivery_fee(rule: Mapping[str, Any], weight: Decimal) -> tuple[Decimal, lis
 
 def fingerprint(row: Mapping[str, Any]) -> str:
     keys = ("tracking_number", "arrival_date", "delivery_method", "ronghui_amount", "settlement_weight", "pieces",
-            "delivery_rule_id", "delivery_fee", "value_added_total", "other_income", "item_revision", "status")
+            "delivery_rule_id", "delivery_fee", "value_added_total", "other_income", "item_revision", "status",
+            "driver_id", "settlement_id")
     return hashlib.sha256(json_text({key: row.get(key) for key in keys}).encode("utf-8")).hexdigest()
 
 
@@ -406,11 +440,13 @@ def _type_view(types: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, Any]],
                settlements: Mapping[str, Sequence[Mapping[str, Any]]], known_arrivals: Iterable[str],
                missing_dates: Sequence[str], settings: Mapping[str, Any], rules: Sequence[Mapping[str, Any]],
-               items: Mapping[str, Mapping[str, Any]], codes: Sequence[str] | None = None) -> dict[str, Any]:
+               items: Mapping[str, Mapping[str, Any]], codes: Sequence[str] | None = None,
+               drivers: Mapping[int, str] | None = None) -> dict[str, Any]:
     """账单行与汇总。``arrivals`` 是日期范围内第一次出现在每日到货表的大祥S站单（已去重）；
     ``known_arrivals`` 是融辉已结算单号里在每日到货表任何日期出现过的；``items`` 是已保存的记录。
     ``codes``（批量上传的单号）给了就只看这些单：账单行、未结算、到货表缺单和汇总都只算清单里的，
-    清单里没进任何一类的单列在 ``codes.absent`` 并写明原因。"""
+    清单里没进任何一类的单列在 ``codes.absent`` 并写明原因。``drivers`` 是司机编号到名字（2026-12-01 分给司机），
+    没确认的单按所分司机的派送费规则算（司机没单独设就用默认规则）。"""
     wanted = set(codes) if codes else None
     if wanted is not None:
         arrivals = [item for item in arrivals if item["tracking_number"] in wanted]
@@ -437,6 +473,7 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
         item = items.get(code) or {}
         problems = list(summary["problems"])
         confirmed = item.get("status") == "confirmed"
+        driver_id = item.get("driver_id")
         no_fee = method in no_fee_methods
         if confirmed:
             fee = None if item.get("delivery_fee") is None else Decimal(str(item["delivery_fee"]))
@@ -455,7 +492,7 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                 steps = [f"到货表配送方式为“{method}”，不算派送费。"]
                 ready = True
             else:
-                rule = select_delivery_rule(rules, day)
+                rule = select_delivery_rule(rules, day, driver_id)
                 if summary["weight_missing"]:
                     problems.append("融辉结算明细缺少结算重量，不能算派送费。")
                 if rule is None:
@@ -463,6 +500,9 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                 elif summary["settlement_weight"] is not None:
                     fee, steps = delivery_fee(rule, summary["settlement_weight"])
                     rule_id = rule["id"]
+                    if rule.get("driver_id") is not None:
+                        name = (drivers or {}).get(rule["driver_id"]) or f"#{rule['driver_id']}"
+                        steps.insert(0, f"用司机“{name}”单独的派送费规则（{rule['effective_from']} 起执行）。")
                 ready = fee is not None
             payable = (fee or ZERO) + value_total if ready else None
         row = {**base, "status": "confirmed" if confirmed else "pending", "no_delivery_fee": no_fee,
@@ -475,6 +515,8 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                "difference": _text(summary["amount"] - payable) if payable is not None else None,
                "item_revision": item.get("revision"), "confirmed_by": item.get("confirmed_by"),
                "confirmed_at": item.get("confirmed_at"), "problems": problems,
+               "driver_id": driver_id, "driver_name": (drivers or {}).get(driver_id) if driver_id is not None else None,
+               "settlement_id": item.get("settlement_id"),
                "can_confirm": not confirmed and ready and not summary["problems"]}
         row["fingerprint"] = fingerprint(row)
         rows.append(row)

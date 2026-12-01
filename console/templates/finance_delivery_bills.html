@@ -5,7 +5,7 @@
 {% block breadcrumb %}派件账单{% endblock %}
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261120-grid">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261129-codes2">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261201-drivers1">{% endblock %}
 
 {% block content %}
 {# 派件账单（2026-11-24）：每日到货表里大祥S站的单 ∩ 融辉结算明细里已有“付派送费”的单。
@@ -32,6 +32,7 @@
     <button type="button" class="ghost-btn db-codes-btn" data-db-open-codes>批量单号</button>
     <button type="submit" class="primary-btn pb-filters__go" data-db-query>查询</button>
     <div class="db-tools">
+      <button type="button" class="ghost-btn" data-db-open-drivers>司机结算</button>
       <button type="button" class="ghost-btn" data-db-open-rules>派送费规则</button>
       {% if is_super_admin %}<button type="button" class="ghost-btn" data-db-open-settings>设置</button>{% endif %}
     </div>
@@ -51,6 +52,8 @@
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-db-filter="problem">需处理</button>
       </div>
       <div class="db-views__right">
+        <select class="db-search db-driver-filter" aria-label="按司机查看" data-db-driver-filter>
+          <option value="">全部司机</option><option value="none">未分配</option></select>
         <input type="search" class="db-search" placeholder="搜索单号" aria-label="搜索单号" data-db-search>
         <button type="button" class="ghost-btn pb-views__export" data-db-export disabled>导出 CSV</button>
       </div>
@@ -61,7 +64,10 @@
     {% if can_manage %}
     <div class="db-bulk" data-db-bulk hidden>
       <span data-db-picked>已选 0 单</span>
-      <button type="button" class="primary-btn" data-db-confirm-picked disabled>确认所选</button>
+      <span class="db-bulk__actions">
+        <button type="button" class="ghost-btn" data-db-assign-picked disabled>分给司机</button>
+        <button type="button" class="primary-btn" data-db-confirm-picked disabled>确认所选</button>
+      </span>
     </div>
     {% endif %}
     <div data-db-body>
@@ -78,10 +84,50 @@
     <footer class="db-dialog__foot" data-db-detail-foot></footer>
   </dialog>
 
+  {% if can_manage %}
+  {# 2026-12-01：勾选的单分给一个司机；可选已有司机或直接写新名字（会新建司机），也可取消分配。 #}
+  <dialog class="db-dialog" data-db-assign aria-labelledby="db-assign-title">
+    <header class="db-dialog__head"><h2 id="db-assign-title" data-db-assign-title>分给司机</h2>
+      <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
+    <form class="db-dialog__body" data-db-assign-form novalidate>
+      <label class="pb-field">司机 <select name="driver" data-db-assign-driver></select></label>
+      <label class="pb-field" data-db-assign-new hidden>新司机的名字 <input name="name" maxlength="40" autocomplete="off"></label>
+      <p class="db-hint">没确认的单分给司机后，按这位司机的派送费规则算（没单独设就用默认规则）。已确认的单换司机后规则不同的要先撤销确认；已进结算单的单不能改。</p>
+      <p class="db-error" data-db-assign-error role="alert" hidden></p>
+      <div class="db-actions"><button type="submit" class="primary-btn" data-db-assign-submit>分给这位司机</button></div>
+    </form>
+  </dialog>
+  {% endif %}
+
+  {# 2026-12-01：司机结算。左边司机列表（新增、改名、停用、单独规则），右边选中司机的可结算单、没确认的单与结算单。
+     只读写库里确认时记下的金额，不读融辉。 #}
+  <dialog class="db-dialog db-dialog--full" data-db-drivers aria-labelledby="db-drivers-title">
+    <header class="db-dialog__head"><h2 id="db-drivers-title">司机结算</h2>
+      <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
+    <div class="db-dialog__body db-drivers">
+      <aside class="db-drivers__list">
+        <div data-db-driver-list></div>
+        {% if can_manage %}
+        <form class="db-driver-add" data-db-driver-add novalidate>
+          <input name="name" maxlength="40" placeholder="新司机的名字" aria-label="新司机的名字" autocomplete="off">
+          <button type="submit" class="ghost-btn">新增司机</button>
+        </form>
+        {% endif %}
+        <label class="db-check"><input type="checkbox" data-db-show-disabled> 显示已停用的司机</label>
+      </aside>
+      <section class="db-drivers__main" data-db-driver-main>
+        <div class="pb-empty" data-kind="idle"><b>选左边的司机</b><span>看这位司机已确认、还没结算的单，生成结算单。</span></div>
+      </section>
+    </div>
+  </dialog>
+
   <dialog class="db-dialog db-dialog--wide" data-db-rules data-roundings='{{ roundings|tojson }}' aria-labelledby="db-rules-title">
     <header class="db-dialog__head"><h2 id="db-rules-title">派送费规则</h2>
       <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
     <div class="db-dialog__body">
+      {# 2026-12-01：默认规则所有司机通用；司机单独设了就用司机的（按执行日期），没设用默认。 #}
+      <label class="pb-field db-rule-scope">适用 <select data-db-rule-scope><option value="">默认规则（所有司机）</option></select></label>
+      <p class="db-hint" data-db-rule-scope-hint hidden></p>
       {# 2026-11-26：每段只填“到多少公斤”，起点自动接上一段；用语改为起步价／起步价含／超出单价，每段旁边直接给出算出来的钱。 #}
       <p class="db-formula">派送费 ＝ 起步价 ＋（结算重量 − 起步价含）× 超出单价<span>正好在分界（如 300 kg）按下一段算</span></p>
       <div class="db-rule-list" data-db-rules-list></div>
@@ -161,4 +207,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261129-codes2"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261201-drivers1"></script>{% endblock %}

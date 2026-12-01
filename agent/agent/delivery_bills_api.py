@@ -15,6 +15,9 @@ server composed, never on amounts sent by the browser; after each write the snap
 rebuilt from the same platform data and fresh database state. Since 2026-11-26 增值费 and
 其他收入 come straight from the 融辉 结算明细 (the 结算类型 lists are in the settings) and
 配送方式 such as 自提 carry no 派送费; nothing is entered by hand any more.
+Since 2026-12-01 rows of the snapshot can be given to a 司机 (``/assign``; a driver may have their own 派送费 rule,
+otherwise the default applies), and 司机结算单 are made from the database alone (confirmed rows only, the amounts
+recorded at confirmation); voiding a 结算单 needs a super administrator.
 Rules and arithmetic live in ``shared.finance.delivery_bills``.
 """
 from __future__ import annotations
@@ -47,6 +50,8 @@ from shared.finance.delivery_bills import (
     describe_rule,
     segment_examples,
     parse_codes,
+    parse_day,
+    parse_driver_id,
     parse_rule_form,
     settlement_entries,
     settlement_window,
@@ -163,7 +168,7 @@ def create_delivery_bills_router(
                           settlements=inputs["settlements"], known_arrivals=inputs["known"],
                           missing_dates=inputs["missing_dates"], settings=inputs["settings"],
                           rules=repository.delivery_rules(), items=repository.delivery_items(codes),
-                          codes=inputs.get("codes"))
+                          codes=inputs.get("codes"), drivers=repository.delivery_driver_names())
         snapshot.bill = bill
         return view(snapshot)
 
@@ -299,17 +304,154 @@ def create_delivery_bills_router(
 
         return await run(lambda: run_in_threadpool(work))
 
+    @router.post("/assign")
+    async def assign(request: Request):
+        """分给司机（2026-12-01）：只认本次查询快照里的行；``driver_id`` 为空＝取消分配。"""
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            if set(body) - {"request_id", "snapshot_id", "items", "driver_id"}:
+                raise FinanceValidationError("分配内容无效。")
+            driver_id = parse_driver_id(body.get("driver_id"), allow_none=True)
+            items = body.get("items")
+            if not isinstance(items, list) or not 1 <= len(items) <= MAX_BATCH:
+                raise FinanceValidationError(f"一次最多分配 {MAX_BATCH} 单。")
+            snapshot = snapshots.get(body.get("snapshot_id"))
+            with snapshot.lock:
+                rows, stale = [], []
+                for item in items:
+                    if not isinstance(item, dict) or set(item) - {"tracking_number", "fingerprint"}:
+                        raise FinanceValidationError("分配内容无效。")
+                    code = _code(item.get("tracking_number"))
+                    row = snapshot.row(code)
+                    if row["fingerprint"] != item.get("fingerprint"):
+                        stale.append({"tracking_number": code, "ok": False, "error_code": "DELIVERY_BILL_CHANGED",
+                                      "message": "这单的内容已变化，请看最新数据后再分。"})
+                        continue
+                    rows.append(row)
+                result: dict[str, Any] = {"results": [], "succeeded": 0, "failed": 0}
+                if rows:
+                    result = finance().assign_delivery_drivers(rows, driver_id, request_id=body.get("request_id"),
+                                                               actor=_finance_actor(actor))
+                result["results"] = [*result["results"], *stale]
+                result["failed"] += len(stale)
+                return {**result, "bill": rebuild(snapshot)}
+
+        return await run(lambda: run_in_threadpool(work))
+
+    # -- 司机与司机结算单（2026-12-01）只读写库，不读融辉 -------------------------------------
+
+    @router.get("/drivers")
+    async def list_drivers(request: Request):
+        admin_provider(request)
+        return await run(lambda: run_in_threadpool(lambda: {"drivers": finance().delivery_drivers()}))
+
+    @router.post("/drivers")
+    async def create_driver(request: Request):
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            payload = {key: value for key, value in body.items() if key != "request_id"}
+            result = finance().create_delivery_driver(payload, request_id=body.get("request_id"),
+                                                      actor=_finance_actor(actor))
+            return {**result, "drivers": finance().delivery_drivers()}
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/drivers/{driver_id}")
+    async def update_driver(driver_id: int, request: Request):
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            payload = {key: value for key, value in body.items() if key != "request_id"}
+            result = finance().update_delivery_driver(driver_id, payload, request_id=body.get("request_id"),
+                                                      actor=_finance_actor(actor))
+            return {**result, "drivers": finance().delivery_drivers()}
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.get("/driver-settlements/candidates")
+    async def settlement_candidates(request: Request, driver_id: str = "", start: str = "", end: str = ""):
+        admin_provider(request)
+
+        def work() -> dict[str, Any]:
+            first = parse_day(start, "开始日期") if start else None
+            last = parse_day(end, "结束日期") if end else None
+            if first and last and last < first:
+                raise FinanceValidationError("结束日期不能早于开始日期。")
+            driver = parse_driver_id(driver_id)
+            return finance().driver_settlement_candidates(driver, first, last)
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.get("/driver-settlements")
+    async def list_settlements(request: Request, driver_id: str = ""):
+        admin_provider(request)
+
+        def work() -> dict[str, Any]:
+            scope = parse_driver_id(driver_id) if driver_id else None
+            return {"settlements": finance().driver_settlements(scope)}
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.get("/driver-settlements/{settlement_id}")
+    async def get_settlement(settlement_id: int, request: Request):
+        admin_provider(request)
+        return await run(lambda: run_in_threadpool(lambda: finance().driver_settlement(settlement_id)))
+
+    @router.post("/driver-settlements")
+    async def create_settlement(request: Request):
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            payload = {key: value for key, value in body.items() if key != "request_id"}
+            return finance().create_driver_settlement(payload, request_id=body.get("request_id"),
+                                                      actor=_finance_actor(actor))
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/driver-settlements/{settlement_id}/paid")
+    async def settlement_paid(settlement_id: int, request: Request):
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            payload = {key: value for key, value in body.items() if key != "request_id"}
+            return finance().change_driver_settlement(settlement_id, "paid", payload, request_id=body.get("request_id"),
+                                                      actor=_finance_actor(actor))
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/driver-settlements/{settlement_id}/void")
+    async def settlement_void(settlement_id: int, request: Request):
+        actor = super_admin_provider(request)  # 作废会解锁已结算的单，只允许超级管理员
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            payload = {key: value for key, value in body.items() if key != "request_id"}
+            return finance().change_driver_settlement(settlement_id, "void", payload, request_id=body.get("request_id"),
+                                                      actor=_finance_actor(actor))
+
+        return await run(lambda: run_in_threadpool(work))
+
     # -- 派送费规则与设置 -------------------------------------------------------------------
 
     def rules_view() -> dict[str, Any]:
-        rules = finance().delivery_rules()
+        repository = finance()
+        rules = repository.delivery_rules()
         for rule in rules:
             rule["description"] = describe_rule(rule)
             try:
                 rule["examples"] = segment_examples(rule)
             except FinanceValidationError:
                 rule["examples"] = None  # a stored rule the engine cannot evaluate shows no examples
-        return {"rules": rules}
+        drivers = [{"id": item["id"], "name": item["name"], "status": item["status"]}
+                   for item in repository.delivery_drivers()]
+        return {"rules": rules, "drivers": drivers}
 
     @router.get("/rules")
     async def list_rules(request: Request):

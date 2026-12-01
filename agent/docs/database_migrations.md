@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-11-26
+updated: 2026-12-01
 ---
 
 # 数据库迁移
+
+`097_finance_delivery_drivers.sql`（派件账单分给司机与司机结算单，2026-12-01）在 `finance_db` 新建 `finance_delivery_drivers`（司机名字唯一、active/disabled）、`finance_delivery_driver_settlements`（结算单：司机、单数、派送费/增值费/应付合计、到货表日期起止、settled/paid/void 与经办人时间）、`finance_delivery_driver_settlement_lines`（结算当时每单快照），并登记到 `LATER_FINANCE_TABLES`（重建运行库视图）；给 `finance_delivery_bill_items` 加 `driver_id`、`assigned_by/at`、`settlement_id`（外键到司机与结算单），给 `finance_delivery_fee_rules` 加 `driver_id`（空＝默认规则）与生成列 `driver_scope`，唯一键 `uq_finance_delivery_fee_rules_active` 由 `(active_from)` 改为 `(driver_scope, active_from)`。只建表、加列、换唯一键，不改数据；回退源码前须确认没有司机单独的规则（旧代码会把它当默认规则）、没有生效中的结算单。
 
 `096_finance_delivery_value_added_counting.sql`（2026-11-26）只改数据：派件账单设置的增值费结算类型里还没有“付清点费收入”时补在末尾（版本号加 1），已有的不动。
 

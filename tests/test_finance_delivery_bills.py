@@ -12,9 +12,12 @@ from shared.finance.delivery_bills import (
     delivery_fee,
     describe_rule,
     parse_codes,
+    parse_driver_id,
+    parse_driver_name,
     parse_rule_form,
     parse_settings,
     segment_examples,
+    select_delivery_rule,
     settlement_entries,
     settlement_window,
     summarize_settlement,
@@ -309,3 +312,38 @@ def test_fingerprint_changes_with_saved_state():
                                                                         settle("R001", "付卸货费", "5")])}, items={})
     assert third["rows"][0]["fingerprint"] not in {first, second["fingerprint"]}
     assert first != second["fingerprint"]
+
+
+def test_driver_rule_applies_when_set_otherwise_default():
+    """2026-12-01：司机单独的派送费规则优先（按执行日期），没有就用默认那套。"""
+    default = rule(effective="2026-11-01", start="10", rule_id=1)
+    own = {**rule(effective="2026-11-03", start="20", rule_id=2), "driver_id": 9}
+    rules = [default, own]
+    assert select_delivery_rule(rules, D(2026, 11, 6), 9)["id"] == 2
+    assert select_delivery_rule(rules, D(2026, 11, 2), 9)["id"] == 1  # 早于司机第一版：用默认
+    assert select_delivery_rule(rules, D(2026, 11, 6), 8)["id"] == 1  # 别的司机没单独设
+    assert select_delivery_rule(rules, D(2026, 11, 6))["id"] == 1  # 没分配
+    settlements = settlement_entries([settle("R001", "付派送费", "40", weight="10"), settle("R003", "付派送费", "30", weight="10")])
+    items = {"R001": {"status": "open", "revision": 1, "driver_id": 9}}
+    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+                      known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=rules, items=items,
+                      drivers={9: "张师傅"})
+    rows = {row["tracking_number"]: row for row in bill["rows"]}
+    assert rows["R001"]["driver_name"] == "张师傅" and rows["R001"]["delivery_rule_id"] == 2
+    assert rows["R001"]["delivery_fee"] == "20.0000" and "张师傅" in rows["R001"]["delivery_steps"][0]
+    assert rows["R003"]["driver_id"] is None and rows["R003"]["delivery_rule_id"] == 1
+    moved = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+                       known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=rules,
+                       items={"R001": {"status": "open", "revision": 2, "driver_id": None}})
+    assert moved["rows"][0]["fingerprint"] != rows["R001"]["fingerprint"]
+
+
+def test_driver_name_and_id_validation():
+    assert parse_driver_name("  张 师傅 ") == "张 师傅"
+    for bad in ("", "  ", None, "x" * 41, "张\n三", 5):
+        with pytest.raises(FinanceValidationError):
+            parse_driver_name(bad)
+    assert parse_driver_id("12") == 12 and parse_driver_id(None, allow_none=True) is None
+    for bad in (None, "0", "-1", "a", True, 1.5):
+        with pytest.raises(FinanceValidationError):
+            parse_driver_id(bad)

@@ -56,9 +56,15 @@ _PERIOD_ACTION = re.compile(r"/finance/periods/(\d{4}-\d{2})/(close|reopen)")
 _BILL_PAGES = {"/modules/finance/ronghui-bills": "ronghui", "/modules/finance/yunda-bills": "yunda"}
 _BILL_QUERY = re.compile(r"/finance/platform-bills/(ronghui|yunda)")
 _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rules": "rules",
-                 "/finance/delivery-bills/settings": "settings"}
-_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|rules|rules/trial|settings)")
+                 "/finance/delivery-bills/settings": "settings", "/finance/delivery-bills/drivers": "drivers",
+                 "/finance/delivery-bills/driver-settlements": "settlements",
+                 "/finance/delivery-bills/driver-settlements/candidates": "candidates"}
+_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|drivers|driver-settlements|rules|rules/trial|settings)")
 _DELIVERY_RETIRE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/retire")
+# 司机与司机结算单（2026-12-01）：改司机、结算单标记付款/作废、读一张结算单。
+_DELIVERY_DRIVER = re.compile(r"/finance/delivery-bills/drivers/(\d{1,18})")
+_DELIVERY_SETTLEMENT = re.compile(r"/finance/delivery-bills/driver-settlements/(\d{1,18})")
+_DELIVERY_SETTLEMENT_ACTION = re.compile(r"/finance/delivery-bills/driver-settlements/(\d{1,18})/(paid|void)")
 
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
@@ -73,6 +79,10 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
         return True
     if path in _DELIVERY_GET:
         app._handle_delivery_bills_get(handler, _DELIVERY_GET[path], query)
+        return True
+    match = _DELIVERY_SETTLEMENT.fullmatch(path)
+    if match:
+        app._handle_delivery_bills_get(handler, "settlement", query, match.group(1))
         return True
     match = _BILL_QUERY.fullmatch(path)
     if match:
@@ -121,6 +131,14 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     match = _DELIVERY_RETIRE.fullmatch(path)
     if match:
         app._handle_delivery_bills_post(handler, "rules/retire", match.group(1))
+        return True
+    match = _DELIVERY_DRIVER.fullmatch(path)
+    if match:
+        app._handle_delivery_bills_post(handler, "drivers/update", match.group(1))
+        return True
+    match = _DELIVERY_SETTLEMENT_ACTION.fullmatch(path)
+    if match:
+        app._handle_delivery_bills_post(handler, f"driver-settlements/{match.group(2)}", match.group(1))
         return True
     match = _REVIEW_SUGGEST.fullmatch(path)
     if match:

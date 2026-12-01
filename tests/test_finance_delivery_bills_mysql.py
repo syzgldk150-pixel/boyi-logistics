@@ -35,8 +35,10 @@ def test_migrations_seed_value_added_types(database):  # noqa: F811 - runs first
 @pytest.fixture
 def repo(database):  # noqa: F811
     with database._connection() as connection, connection.cursor() as cursor:
-        for statement in ("DELETE FROM finance_delivery_bill_fee_lines", "DELETE FROM finance_delivery_bill_items",
-                          "DELETE FROM finance_delivery_fee_rules", "DELETE FROM finance_events",
+        for statement in ("DELETE FROM finance_delivery_driver_settlement_lines", "DELETE FROM finance_delivery_bill_fee_lines",
+                          "DELETE FROM finance_delivery_bill_items", "DELETE FROM finance_delivery_driver_settlements",
+                          "DELETE FROM finance_delivery_fee_rules", "DELETE FROM finance_delivery_drivers",
+                          "DELETE FROM finance_events",
                           "UPDATE finance_delivery_bill_settings SET lookahead_days=10, include_types_json=JSON_ARRAY(),"
                           " exclude_types_json=JSON_ARRAY(), value_added_types_json=JSON_ARRAY('付上楼费收入', '付卸货费'),"
                           " no_fee_methods_json=JSON_ARRAY('自提'), revision=1 WHERE id=1"):
@@ -49,10 +51,13 @@ def rid() -> str:
     return str(uuid4())
 
 
-def add_rule(repo, effective="2026-11-01", start="10"):
-    return repo.create_delivery_rule({"effective_from": effective, "rounding": "exact", "segments": [
+def add_rule(repo, effective="2026-11-01", start="10", driver_id=None):
+    form = {"effective_from": effective, "rounding": "exact", "segments": [
         {"from": "0", "first_weight": "30", "first_price": start, "extra_price": "0.5"},
-        {"from": "100", "first_weight": "100", "first_price": "60", "extra_price": "0.4"}]}, request_id=rid(), actor=ACTOR)
+        {"from": "100", "first_weight": "100", "first_price": "60", "extra_price": "0.4"}]}
+    if driver_id is not None:
+        form["driver_id"] = driver_id
+    return repo.create_delivery_rule(form, request_id=rid(), actor=ACTOR)
 
 
 def bill(repo, method="派送", unloading="12"):
@@ -64,7 +69,8 @@ def bill(repo, method="派送", unloading="12"):
     arrivals = [{"tracking_number": "R001", "arrival_date": "2026-11-04", "goods_name": "家具", "delivery_method": method}]
     return build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals, settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=repo.delivery_settings(),
-                      rules=repo.delivery_rules(), items=repo.delivery_items(["R001"]))
+                      rules=repo.delivery_rules(), items=repo.delivery_items(["R001"]),
+                      drivers=repo.delivery_driver_names())
 
 
 def test_settings_seed_and_revision(repo):
@@ -159,3 +165,79 @@ def test_confirm_refuses_when_rule_changed_after_query(repo):
     result = repo.confirm_delivery_bills([fresh, {**fresh, "tracking_number": "R404", "can_confirm": False,
                                                   "problems": ["不在账单里"]}], request_id=rid(), actor=ACTOR)
     assert result["succeeded"] == 1 and result["failed"] == 1
+
+
+def test_assign_driver_rule_and_settlement_lock(repo):
+    """2026-12-01：分给司机 → 按司机规则算 → 确认 → 结算单锁定 → 作废解锁。"""
+    add_rule(repo)
+    driver = repo.create_delivery_driver({"name": "张师傅"}, request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError) as taken:
+        repo.create_delivery_driver({"name": "张师傅"}, request_id=rid(), actor=ACTOR)
+    assert taken.value.code == "DELIVERY_DRIVER_NAME_TAKEN"
+    own = add_rule(repo, effective="2026-11-01", start="20", driver_id=driver["id"])  # 同一执行日期，司机与默认各一版
+    row = bill(repo)["rows"][0]
+    assert row["driver_id"] is None and row["delivery_fee"] == "17.7500"
+    assigned = repo.assign_delivery_drivers([row], driver["id"], request_id=rid(), actor=ACTOR)
+    assert assigned["succeeded"] == 1
+    # 旧快照里的版本号已过期：这单在结果里记失败，不抛错。
+    stale = repo.assign_delivery_drivers([row], None, request_id=rid(), actor=ACTOR)
+    assert stale["failed"] == 1 and stale["results"][0]["error_code"] == "DELIVERY_BILL_CHANGED"
+    row = bill(repo)["rows"][0]
+    assert row["driver_name"] == "张师傅" and row["delivery_rule_id"] == own["id"] and row["delivery_fee"] == "27.7500"
+    assert row["item_revision"] == 1 and row["can_confirm"]
+    repo.confirm_delivery_bill(row, request_id=rid(), actor=ACTOR)
+    # 已确认：换回“不分配”后默认规则不同，要先撤销确认。
+    confirmed = bill(repo)["rows"][0]
+    refused = repo.assign_delivery_drivers([confirmed], None, request_id=rid(), actor=ACTOR)
+    assert refused["results"][0]["error_code"] == "DELIVERY_BILL_CONFIRMED"
+    drivers = repo.delivery_drivers()
+    assert drivers[0]["unsettled_confirmed"] == 1 and drivers[0]["unsettled_payable"] == "39.7500"
+    assert drivers[0]["own_rule_count"] == 1
+    candidates = repo.driver_settlement_candidates(driver["id"])
+    assert [line["tracking_number"] for line in candidates["confirmed"]] == ["R001"]
+    assert candidates["totals"] == {"count": 1, "delivery": "27.7500", "value_added": "12.0000", "payable": "39.7500"}
+    item_revision = candidates["confirmed"][0]["revision"]
+    with pytest.raises(FinanceError) as wrong:
+        repo.create_driver_settlement({"driver_id": driver["id"], "items": [{"tracking_number": "R001", "revision": 99}]},
+                                      request_id=rid(), actor=ACTOR)
+    assert wrong.value.code == "DELIVERY_SETTLEMENT_ITEMS_CHANGED"
+    settled = repo.create_driver_settlement({"driver_id": driver["id"], "note": "11 月上半月",
+                                             "items": [{"tracking_number": "R001", "revision": item_revision}]},
+                                            request_id=rid(), actor=ACTOR)
+    assert settled["item_count"] == 1 and settled["payable_total"] == "39.7500"
+    assert repo.driver_settlement_candidates(driver["id"])["confirmed"] == []
+    locked = bill(repo)["rows"][0]
+    assert locked["settlement_id"] == settled["id"]
+    with pytest.raises(FinanceError) as no_revoke:
+        repo.revoke_delivery_bill("R001", {"expected_revision": locked["item_revision"]}, request_id=rid(), actor=ACTOR)
+    assert no_revoke.value.code == "DELIVERY_BILL_SETTLED"
+    assert repo.assign_delivery_drivers([locked], None, request_id=rid(), actor=ACTOR)["results"][0]["error_code"] \
+        == "DELIVERY_BILL_SETTLED"
+    detail = repo.driver_settlement(settled["id"])
+    assert detail["driver_name"] == "张师傅" and detail["status"] == "settled" and detail["note"] == "11 月上半月"
+    assert detail["lines"][0]["payable_total"] == "39.7500" and detail["lines"][0]["delivery_fee"] == "27.7500"
+    paid = repo.change_driver_settlement(settled["id"], "paid", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+    assert paid["status"] == "paid"
+    voided = repo.change_driver_settlement(settled["id"], "void", {"expected_revision": 2}, request_id=rid(), actor=ACTOR)
+    assert voided["released"] == 1
+    assert repo.driver_settlements(driver["id"])[0]["status"] == "void"
+    assert repo.driver_settlement(settled["id"])["lines"][0]["tracking_number"] == "R001"  # 作废后明细仍在
+    unlocked = bill(repo)["rows"][0]
+    assert unlocked["settlement_id"] is None
+    repo.revoke_delivery_bill("R001", {"expected_revision": unlocked["item_revision"]}, request_id=rid(), actor=ACTOR)
+    reopened = repo.delivery_items(["R001"])["R001"]
+    assert reopened["status"] == "open" and reopened["driver_id"] == driver["id"]  # 撤销确认不丢司机
+
+
+def test_driver_rename_disable_and_disabled_cannot_take_rows(repo):
+    add_rule(repo)
+    driver = repo.create_delivery_driver({"name": "李师傅"}, request_id=rid(), actor=ACTOR)
+    renamed = repo.update_delivery_driver(driver["id"], {"name": "李四", "expected_revision": 1}, request_id=rid(), actor=ACTOR)
+    assert renamed["name"] == "李四" and renamed["revision"] == 2
+    repo.update_delivery_driver(driver["id"], {"status": "disabled", "expected_revision": 2}, request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError) as disabled:
+        repo.assign_delivery_drivers([bill(repo)["rows"][0]], driver["id"], request_id=rid(), actor=ACTOR)
+    assert disabled.value.code == "DELIVERY_DRIVER_DISABLED"
+    with pytest.raises(FinanceError) as stale:
+        repo.update_delivery_driver(driver["id"], {"status": "active", "expected_revision": 2}, request_id=rid(), actor=ACTOR)
+    assert stale.value.code == "DELIVERY_DRIVER_CHANGED"

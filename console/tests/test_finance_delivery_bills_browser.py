@@ -27,7 +27,7 @@ SETTINGS = {"include_types": [], "exclude_types": [], "value_added_types": ["付
             "no_fee_methods": ["自提"]}
 
 
-def _bill(items=None, codes=None):
+def _bill(items=None, codes=None, drivers=None):
     content = parse_rule_form({"effective_from": "2026-11-01", "rounding": "exact", "segments": [
         {"from": "0", "first_weight": "30", "first_price": "10", "extra_price": "0.5"}]})["content"]
     rows = [
@@ -51,7 +51,7 @@ def _bill(items=None, codes=None):
                       settlements=settlement_entries(rows), known_arrivals=["R001", "R002", "R003"],
                       missing_dates=["2026-11-20"], settings=SETTINGS,
                       rules=[{"id": 5, "effective_from": "2026-11-01", "status": "active", "content": content}],
-                      items=items or {}, codes=codes)
+                      items=items or {}, codes=codes, drivers=drivers)
     return {**bill, "snapshot_id": "snap-1", "station": "邵阳大祥S站", "start": "2026-11-01", "end": "2026-11-24",
             "settlement_window": {"start": "2026-11-01", "end": "2026-11-24"}, "fetched_at": "2026-11-24 12:00:00",
             "settings": {"lookahead_days": 10, **SETTINGS}}
@@ -70,6 +70,33 @@ def _saved_rule():
     rule["description"], rule["examples"] = describe_rule(rule), segment_examples(rule)
     del rule["content"]
     return rule
+
+
+# 司机与司机结算单（2026-12-01）的只读回复（数据虚构）。
+DRIVER = {"id": 3, "name": "张师傅", "status": "active", "revision": 1, "unsettled_confirmed": 1,
+          "unsettled_payable": "29.7500", "unconfirmed": 1, "own_rule_count": 0}
+CANDIDATES = {"driver": {"id": 3, "name": "张师傅", "status": "active"},
+              "confirmed": [{"tracking_number": "R001", "arrival_date": "2026-11-04", "pieces": 2, "settlement_weight": "45.5000",
+                             "delivery_fee": "17.7500", "value_added_total": "12.0000", "payable_total": "29.7500",
+                             "confirmed_by": "会计", "confirmed_at": "2026-11-25 10:00:00", "assigned_by": "会计",
+                             "assigned_at": "2026-11-25 09:00:00", "revision": 3}],
+              "pending": [{"tracking_number": "R002", "arrival_date": "2026-11-04", "assigned_by": "会计",
+                           "assigned_at": "2026-11-25 09:00:00"}],
+              "totals": {"count": 1, "delivery": "17.7500", "value_added": "12.0000", "payable": "29.7500"}}
+SETTLEMENT = {"id": 11, "driver_id": 3, "driver_name": "张师傅", "status": "settled", "item_count": 1,
+              "delivery_total": "17.7500", "value_added_total": "12.0000", "payable_total": "29.7500",
+              "arrival_from": "2026-11-04", "arrival_to": "2026-11-04", "note": None, "created_by": "会计",
+              "created_at": "2026-12-01 10:00:00", "paid_by": None, "paid_at": None, "voided_by": None, "voided_at": None,
+              "revision": 1}
+DRIVER_GETS = {
+    "/finance/delivery-bills/drivers": lambda _parsed: {"drivers": [DRIVER]},
+    "/finance/delivery-bills/driver-settlements/candidates": lambda _parsed: CANDIDATES,
+    "/finance/delivery-bills/driver-settlements": lambda _parsed: {"settlements": [SETTLEMENT]},
+    "/finance/delivery-bills/driver-settlements/11": lambda _parsed: {**SETTLEMENT, "lines": [
+        {key: CANDIDATES["confirmed"][0][key] for key in ("tracking_number", "arrival_date", "pieces", "settlement_weight",
+                                                          "delivery_fee", "value_added_total", "payable_total",
+                                                          "confirmed_by", "confirmed_at")}]},
+}
 
 
 def _trial(body):
@@ -127,6 +154,9 @@ def _open(browser, posts):
             rules = [_saved_rule()]
             if route.request.method == "GET":
                 return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": {"rules": rules}}, ensure_ascii=False))
+        if route.request.method == "GET" and parsed.path in DRIVER_GETS:
+            data = DRIVER_GETS[parsed.path](parsed)
+            return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
         if parsed.path == "/finance/delivery-bills/settings" and route.request.method == "GET":
             data = {"lookahead_days": 10, **SETTINGS, "revision": 4}
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
@@ -145,7 +175,15 @@ def _open(browser, posts):
             reply = {"settings": {"revision": 5}, "query": _bill(codes=body.get("codes")),
                      "confirm": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
                                  "succeeded": 2, "failed": 0, "bill": _bill()},
-                     "rules": {"rule_id": 6, **{"rules": [_saved_rule()]}}}.get(action)
+                     "rules": {"rule_id": 6, **{"rules": [_saved_rule()]}},
+                     "drivers": {"id": 3, "name": body.get("name"), "status": "active", "revision": 1, "drivers": [DRIVER]},
+                     "assign": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
+                                "succeeded": 2, "failed": 0, "driver_id": 3,
+                                "bill": _bill(items={"R001": {"status": "open", "revision": 1, "driver_id": 3},
+                                                     "R002": {"status": "open", "revision": 1, "driver_id": 3}},
+                                              drivers={3: "张师傅"})},
+                     "driver-settlements": {"id": 11, "driver_id": 3, "driver_name": "张师傅", "item_count": 1,
+                                            "payable_total": "29.7500"}}.get(action)
             if reply is None:
                 return route.fulfill(status=404, body="")
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": reply}, ensure_ascii=False))
@@ -343,4 +381,53 @@ def test_uploaded_codes_query_only_those_in_upload_order(browser, tmp_path):
         page.click("[data-db-codes-clear]")
         page.wait_for_function("document.querySelector('[data-db-codes-chip]').hidden")
         assert not page.is_disabled("[data-db-start]")
+        assert errors == []
+
+
+def test_assign_picked_rows_to_a_new_driver_and_settle(browser):
+    """2026-12-01：勾选 → 分给新司机 → 表格显示司机 → 司机结算里生成结算单、看明细。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-query]")
+        page.wait_for_selector(".db-table")
+        assert "未分配" in page.inner_text("[data-db-row=R001]")
+        page.check("[data-db-pick-all]")
+        page.click("[data-db-assign-picked]")
+        page.wait_for_selector("[data-db-assign][open]")
+        assert "已选的 2 单" in page.inner_text("[data-db-assign-title]")
+        page.select_option("[data-db-assign-driver]", "new")
+        page.fill("[data-db-assign-form] [name=name]", "张师傅")
+        page.click("[data-db-assign-submit]")
+        page.wait_for_function("!document.querySelector('[data-db-assign]').open")
+        (created, created_body, _), (assigned, assign_body, request_id) = posts[-2:]
+        assert created == "drivers" and created_body["name"] == "张师傅"
+        assert assigned == "assign" and assign_body["driver_id"] == 3 and assign_body["snapshot_id"] == "snap-1"
+        assert {item["tracking_number"] for item in assign_body["items"]} == {"R001", "R002"}
+        assert assign_body["request_id"] == request_id
+        assert "张师傅" in page.inner_text("[data-db-row=R001]")
+        page.select_option("[data-db-driver-filter]", "none")
+        assert "没有符合条件的单" in page.inner_text("[data-db-body]")
+        page.select_option("[data-db-driver-filter]", "3")
+        assert page.locator("[data-db-row]").count() == 2
+
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.wait_for_selector("[data-db-settle]")
+        main = page.inner_text("[data-db-driver-main]")
+        assert "可结算：已确认、还没结算（1 单，合计 29.75 元）" in main and "还有 1 单分给了这位司机但没确认" in main
+        assert "已选 1 单，应付 29.75 元" in main and "#11" in main
+        page.uncheck("[data-db-choose='R001']")
+        assert page.is_disabled("[data-db-settle]")
+        page.check("[data-db-choose='R001']")
+        page.fill("[data-db-settle-note]", "11 月")
+        if SHOTS:
+            page.locator("[data-db-drivers]").screenshot(path=str(Path(SHOTS) / "delivery_driver_panel.png"))
+        page.click("[data-db-settle]")
+        page.wait_for_selector("[data-db-list][open]")
+        action, body, _ = [post for post in posts if post[0] == "driver-settlements"][-1]
+        assert body["driver_id"] == 3 and body["items"] == [{"tracking_number": "R001", "revision": 3}] and body["note"] == "11 月"
+        assert "结算单 #11" in page.inner_text("[data-db-list-title]") and "29.75" in page.inner_text("[data-db-list-body]")
+        if SHOTS:
+            page.locator("[data-db-drivers]").screenshot(path=str(Path(SHOTS) / "delivery_driver_settlement.png"))
         assert errors == []

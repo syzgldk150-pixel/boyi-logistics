@@ -57,6 +57,8 @@ LATER_FINANCE_TABLES = (
     # 093: 派件账单（派送费规则、每单确认与增值费明细、设置）。
     "finance_delivery_fee_rules", "finance_delivery_bill_items", "finance_delivery_bill_fee_lines",
     "finance_delivery_bill_settings",
+    # 097: 派件账单司机与司机结算单。
+    "finance_delivery_drivers", "finance_delivery_driver_settlements", "finance_delivery_driver_settlement_lines",
 )
 
 

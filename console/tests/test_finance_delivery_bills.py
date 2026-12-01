@@ -138,3 +138,50 @@ def test_writes_forward_only_allowed_fields_with_the_browser_request_id(app):
     before = len(calls)
     app._handle_delivery_bills_post(Handler(), "confirm")
     assert len(calls) == before
+
+
+def test_driver_routes_permissions_and_forwarding(app):
+    """2026-12-01 分给司机与司机结算单：作废结算单只允许超级管理员，其余按财务权限；只转发白名单字段。"""
+    assert console_permission("POST", "/finance/delivery-bills/assign") == "finance:operate"
+    assert console_permission("POST", "/finance/delivery-bills/drivers/3") == "finance:operate"
+    assert console_permission("POST", "/finance/delivery-bills/driver-settlements/4/paid") == "finance:operate"
+    assert console_permission("POST", "/finance/delivery-bills/driver-settlements/4/void") == SUPER_ADMIN
+    assert console_permission("GET", "/finance/delivery-bills/driver-settlements/candidates") == "finance:view"
+    mock = Mock()
+    for path, action in (("/finance/delivery-bills/drivers", "drivers"), ("/finance/delivery-bills/driver-settlements", "settlements"),
+                         ("/finance/delivery-bills/driver-settlements/candidates", "candidates")):
+        assert finance.handle_get(mock, object(), path, "", {})
+        assert mock._handle_delivery_bills_get.call_args.args[1] == action
+    assert finance.handle_get(mock, object(), "/finance/delivery-bills/driver-settlements/9", "", {})
+    assert mock._handle_delivery_bills_get.call_args.args[1:] == ("settlement", {}, "9")
+    for action in ("assign", "drivers", "driver-settlements"):
+        assert finance.handle_post(mock, object(), f"/finance/delivery-bills/{action}", "", {})
+        assert mock._handle_delivery_bills_post.call_args.args[1] == action
+    assert finance.handle_post(mock, object(), "/finance/delivery-bills/drivers/3", "", {})
+    assert mock._handle_delivery_bills_post.call_args.args[1:] == ("drivers/update", "3")
+    assert finance.handle_post(mock, object(), "/finance/delivery-bills/driver-settlements/4/void", "", {})
+    assert mock._handle_delivery_bills_post.call_args.args[1:] == ("driver-settlements/void", "4")
+
+    calls = []
+    app._agent_request = lambda method, endpoint, **kwargs: calls.append((method, endpoint, kwargs)) or {"ok": True, "data": {}}
+    app._finance_write_body = lambda handler: ({"snapshot_id": "s", "items": [], "driver_id": 3, "payable_total": "1"},
+                                               object(), "aid")
+    app._handle_delivery_bills_post(Handler(), "assign")
+    assert calls[-1][1:] == ("/internal/v1/admin/finance/delivery-bills/assign",
+                             {"payload": {"snapshot_id": "s", "items": [], "driver_id": 3, "request_id": "aid"},
+                              "timeout": 60, "console_principal": {"actor_id": "7"}})
+    app._finance_write_body = lambda handler: ({"expected_revision": 2, "status": "x"}, object(), "vid")
+    app._handle_delivery_bills_post(Handler(), "driver-settlements/void", "4")
+    assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/driver-settlements/4/void"
+    assert calls[-1][2]["payload"] == {"expected_revision": 2, "request_id": "vid"}
+    app._finance_write_body = lambda handler: ({"name": "王五", "expected_revision": 1}, object(), "did")
+    app._handle_delivery_bills_post(Handler(), "drivers/update", "3")
+    assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/drivers/3"
+
+    app._handle_delivery_bills_get(Handler(), "candidates", {"driver_id": ["3"], "start": ["2026-11-01"], "end": [""]})
+    assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/driver-settlements/candidates?driver_id=3&start=2026-11-01"
+    bad = Handler()
+    app._handle_delivery_bills_get(bad, "candidates", {"driver_id": ["3&x=1"]})
+    assert bad.status == 400
+    app._handle_delivery_bills_get(Handler(), "settlement", {}, "9")
+    assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/driver-settlements/9"

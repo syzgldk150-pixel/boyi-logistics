@@ -6,6 +6,7 @@
 ``GET /internal/v1/admin/finance/delivery-bills``，写操作先按财务写入要求核对真实后台账号、
 同源请求与 ``X-Browser-Request-UUID``，再带同一请求标识转发。权限由 ``shared.identity_routes``
 决定（财务可见才能查看，可操作才能确认，派送费规则与设置只允许超级管理员）。
+2026-12-01 起还转发司机（只登记名字）、分给司机、司机结算单的生成/标记付款/作废（作废只允许超级管理员）。
 """
 
 from __future__ import annotations
@@ -26,12 +27,16 @@ _POSTS = {
     "query": ("/query", ("start", "end", "codes"), 100, False),  # 批量上传单号后查询，只读
     "confirm": ("/confirm", ("snapshot_id", "items"), 60, True),
     "revoke": ("/revoke", ("snapshot_id", "tracking_number", "expected_revision"), 30, True),
-    "rules": ("/rules", ("effective_from", "segments", "rounding", "note"), 20, True),
+    "assign": ("/assign", ("snapshot_id", "items", "driver_id"), 60, True),  # 分给司机（2026-12-01）
+    "drivers": ("/drivers", ("name",), 20, True),
+    "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note"), 60, True),
+    "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id"), 20, True),
     "rules/trial": ("/rules/trial", ("rule", "settlement_weight"), 20, False),
     "settings": ("/settings", ("lookahead_days", "include_types", "exclude_types", "value_added_types",
                                "no_fee_methods", "expected_revision"), 20, True),
 }
 _STATUSES = (400, 403, 404, 409, 422, 502, 503)
+_ID = re.compile(r"^\d{1,18}$")
 
 
 class FinanceDeliveryBillsServiceMixin:
@@ -63,7 +68,7 @@ class FinanceDeliveryBillsServiceMixin:
         return principal
 
     def _handle_delivery_bills_get(self, handler: BaseHTTPRequestHandler, action: str,
-                                   query: dict[str, list[str]] | None = None) -> None:
+                                   query: dict[str, list[str]] | None = None, item_id: str | None = None) -> None:
         principal = self._delivery_principal(handler)
         if principal is None:
             return
@@ -78,13 +83,35 @@ class FinanceDeliveryBillsServiceMixin:
                                          console_principal=principal)
             self._delivery_reply(handler, result, "派件账单读取失败，请稍后重试。")
             return
-        endpoint = {"rules": "/rules", "settings": "/settings"}[action]
+        if action in {"candidates", "settlements"}:
+            # 司机结算（2026-12-01）只读库：司机编号与可选的到货表日期范围原样校验后转发。
+            params = {}
+            for key in ("driver_id", "start", "end") if action == "candidates" else ("driver_id",):
+                value = str(((query or {}).get(key) or [""])[0]).strip()
+                if value and not (_ID.fullmatch(value) if key == "driver_id" else _ISO_DATE.fullmatch(value)):
+                    self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error_code": "INVALID_QUERY",
+                                                                      "message": "查询条件无效。"})
+                    return
+                if value:
+                    params[key] = value
+            suffix = "/driver-settlements" + ("/candidates" if action == "candidates" else "")
+            endpoint = suffix + ("?" + "&".join(f"{key}={value}" for key, value in params.items()) if params else "")
+        elif action == "settlement":
+            endpoint = f"/driver-settlements/{quote(str(item_id), safe='')}"
+        else:
+            endpoint = {"rules": "/rules", "settings": "/settings", "drivers": "/drivers"}[action]
         result = self._agent_request("GET", _BASE + endpoint, timeout=15, console_principal=principal)
         self._delivery_reply(handler, result, "派件账单设置读取失败，请稍后重试。")
 
-    def _handle_delivery_bills_post(self, handler: BaseHTTPRequestHandler, action: str, rule_id: str | None = None) -> None:
+    def _handle_delivery_bills_post(self, handler: BaseHTTPRequestHandler, action: str, item_id: str | None = None) -> None:
         if action == "rules/retire":
-            agent_path, fields, timeout, with_request = f"/rules/{quote(str(rule_id), safe='')}/retire", ("expected_revision",), 20, True
+            agent_path, fields, timeout, with_request = f"/rules/{quote(str(item_id), safe='')}/retire", ("expected_revision",), 20, True
+        elif action == "drivers/update":
+            agent_path, fields, timeout, with_request = (f"/drivers/{quote(str(item_id), safe='')}",
+                                                         ("name", "status", "expected_revision"), 20, True)
+        elif action in {"driver-settlements/paid", "driver-settlements/void"}:
+            agent_path = f"/driver-settlements/{quote(str(item_id), safe='')}/{action.rsplit('/', 1)[1]}"
+            fields, timeout, with_request = ("expected_revision",), 20, True
         else:
             agent_path, fields, timeout, with_request = _POSTS[action]
         written = self._finance_write_body(handler)

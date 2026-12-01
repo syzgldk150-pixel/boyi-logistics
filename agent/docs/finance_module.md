@@ -4,7 +4,7 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 连接器, 凭证, 科目余额表, 明细账, Decimal, 重建]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-11-26
+updated: 2026-12-01
 ---
 
 # 财务模块（复式记账总账）
@@ -35,7 +35,7 @@ updated: 2026-11-26
 
 ## 派件账单（邵阳大祥S站，2026-11-24）
 
-侧栏“财务模块”第四个子菜单“派件账单”（`/modules/finance/delivery-bills`，在韵达对账单下面）。本期只做账单：列出大祥S站派件单、每单融辉结算给网点的钱，并按规则算每单应付（给司机）的派送费与增值费、人工确认；**不绑定司机、不记总账**（下一期在已确认记录上做按司机结算与入账）。用户 2026-11-24 定的口径：
+侧栏“财务模块”第四个子菜单“派件账单”（`/modules/finance/delivery-bills`，在韵达对账单下面）。列出大祥S站派件单、每单融辉结算给网点的钱，并按规则算每单应付（给司机）的派送费与增值费、人工确认；2026-12-01 起可把单分给司机并按司机生成结算单（见下文“分给司机与司机结算”）；**不记总账**。用户 2026-11-24 定的口径：
 
 - 账单行＝每日到货表（到货统计生效运行 `arrival_stat_runs/items`，目的站文字为“邵阳大祥S站”，不是派件预报）里第一次出现在所选日期范围的单，且融辉结算明细（大祥S站账号 `ronghui_daxiang_s`）里已有“付派送费”记录（只算融辉已结算的单）。派送、自提、预约自提全部都算。到货表日期＝该单第一次出现在每日到货表的日期。一次最多 31 天。
 - 融辉结算金额＝该单以“付”开头的结算类型合计（派送费、折让、回单服务费、到付/代收手续费、上楼/卸货/清点等增值收入），不计派到付款与罚款；设置里可加例外（超级管理员）。融辉结算日期查询范围＝到货表起始日到“结束日＋N 天”（默认 10，实测结算比到货晚 0–6 天），按 31 天分段读全。
@@ -46,6 +46,7 @@ updated: 2026-11-26
 - 存储（迁移 093，`finance_db`；迁移 094 把派送费规则改为公斤段表 `segments_json`；迁移 095 给设置加增值费结算类型与不算派送费的配送方式、放宽确认约束）：`finance_delivery_fee_rules`（派送费规则版本）、`finance_delivery_bill_items`（每单确认；确认时记下融辉金额与分项、结算重量、派送费与规则版本（自提为空）、计算过程、增值费、应付合计）、`finance_delivery_bill_fee_lines`（2026-11-26 前人工增值费明细，只读保留）、`finance_delivery_bill_settings`（单行设置）。读写只在 `shared/finance/delivery_bill_repository.py`（`FinanceRepository` 的 mixin，`_write` 幂等、确认时 `FOR UPDATE` 锁单并在库里重选派送费规则）。
 - 权限：财务可见即可查看；可操作才能确认、撤销；派送费规则与设置只允许超级管理员（Console 与 Agent 各查一次）。
 - 页面：表格列为融辉结算金额（表头眼睛按钮可隐藏，汇总卡片“融辉结算金额”“差额”与详情里的融辉分项一起遮住，选择记在浏览器本地）、派送费（自提显示“—”）、增值费（下方列出类型）、其他收入（悬停看分项）、应付合计；汇总条多一张“其他收入”；导出 CSV 含其他收入。
+- 分给司机与司机结算（2026-12-01 用户定，迁移 097）：司机只登记名字（`finance_delivery_drivers`，可改名、停用，不删除；停用后不能再分新单）。账单里勾选的单（批量单号查出来后全选也行）点“分给司机”分给一个司机，可选已有司机、直接写新名字新建，或取消分配；没确认的单也能分，分配记在 `finance_delivery_bill_items.driver_id`（没有记录的单插一行 status=open）。每个司机可以单独设一套派送费规则（`finance_delivery_fee_rules.driver_id`，空＝默认规则；唯一约束改为“司机（默认为 0）＋执行日期”各一版在用）：没确认的单按所分司机执行日期不晚于到货表日期的最新一版算，司机没有就用默认规则；确认时在库里按同一口径重选。已确认的单换司机后适用规则与确认时不同就拒绝（先撤销确认），相同（或不算派送费的自提单）才能改。“司机结算”只读库、不读融辉：列出司机名下已确认、没结算的单（金额是确认时记下的派送费、增值费、应付合计，可按到货表日期筛选、勾选），没确认的单单独列出提醒、不结算；“生成结算单”（`finance_delivery_driver_settlements` 与每单快照 `finance_delivery_driver_settlement_lines`）在一个事务里锁定所选单、核对仍是该司机、已确认、未结算且版本没变，再把单的 `settlement_id` 指向结算单；结算后的单不能改分配、不能撤销确认。结算单可“标记已付款”（财务可操作），“作废”只允许超级管理员，作废后单解锁、结算单与明细快照保留。不进总账。接口：Agent `POST /assign`（快照行＋指纹，每单各自给结果）、`GET/POST /drivers`、`POST /drivers/{id}`、`GET /driver-settlements[/candidates|/{id}]`、`POST /driver-settlements`、`POST /driver-settlements/{id}/paid|void`；Console 同名路径转发。
 - 回归：`../../tests/test_finance_delivery_bills.py`、`../../tests/test_finance_delivery_bills_mysql.py`、`../../tests/test_delivery_bills_api.py`、`../../console/tests/test_finance_delivery_bills.py`、`../../console/tests/test_finance_delivery_bills_browser.py`。融辉字段核实见 `../tms_docs/prepayment_bills_capture.md`。
 
 ## 目标架构

@@ -102,3 +102,41 @@
 .db-codes-chip { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -4px 0 0; font-size: var(--fs-caption); color: var(--text-secondary); }
 .db-codes-chip b { font-family: var(--font-num); color: var(--text-primary); }
 .db-dialog [data-db-codes-input] { width: 100%; min-height: 180px; padding: 8px 10px; border: 1px solid var(--line-strong, #d6d9df); border-radius: var(--r-control); font: inherit; font-family: var(--font-num); font-size: var(--fs-caption); resize: vertical; box-sizing: border-box; }
+
+/* 分给司机与司机结算（2026-12-01） */
+.db-bulk__actions { display: flex; gap: 8px; }
+.db-bulk .ghost-btn { height: 30px; font-size: var(--fs-caption); }
+select.db-driver-filter { width: 140px; padding-right: 24px; }
+.db-dialog--full { width: min(1180px, calc(100vw - 32px)); height: calc(100vh - 48px); }
+.db-drivers { grid-template-columns: 260px minmax(0, 1fr); align-items: start; gap: 18px; }
+.db-drivers__list { display: grid; gap: 10px; min-width: 0; position: sticky; top: 0; z-index: 2; background: var(--bg-surface); }
+.db-driver-items { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.db-driver-items button { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 1px solid var(--line-subtle); border-radius: var(--r-control); background: var(--bg-surface); text-align: left; font: inherit; color: var(--text-primary); cursor: pointer; }
+.db-driver-items button:hover { background: var(--bg-subtle); }
+.db-driver-items button[aria-pressed="true"] { border-color: var(--text-primary); background: var(--bg-subtle); }
+.db-driver-items b { font-weight: 500; }
+.db-driver-items small { font-size: 11.5px; color: var(--text-muted); font-family: var(--font-num); }
+.db-driver-add { display: flex; gap: 6px; }
+.db-driver-add input { flex: 1; width: 0; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--line-strong, #d6d9df); border-radius: var(--r-control); font: inherit; font-size: var(--fs-caption); }
+.db-driver-add .ghost-btn { flex: none; height: 30px; font-size: var(--fs-caption); }
+.db-check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--text-secondary); }
+.db-check input { appearance: auto; }
+.db-drivers__main { display: grid; gap: 10px; min-width: 0; }
+.db-drivers__main h4 { margin: 8px 0 0; font-size: var(--fs-body); font-weight: 500; }
+.db-driver-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.db-driver-head h3 { margin: 0; }
+.db-link-row { display: inline-flex; flex-wrap: wrap; gap: 10px; }
+.db-cand-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.db-cand-filter .ghost-btn { height: var(--control-h); font-size: var(--fs-caption); }
+.db-table-wrap--short { max-height: 360px; }
+.db-settle-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--line-subtle); border-radius: var(--r-control); background: var(--bg-subtle); font-size: var(--fs-caption); }
+.db-settle-bar span { flex: 1; min-width: 160px; font-family: var(--font-num); }
+.db-settle-bar .db-search { width: 220px; }
+.db-settle-bar .primary-btn { height: 30px; font-size: var(--fs-caption); }
+.db-pending summary { cursor: pointer; font-size: var(--fs-caption); color: var(--status-warn, #b26b00); }
+.db-pending[open] { display: grid; gap: 6px; }
+.db-rule-scope select { max-width: 320px; }
+@media (max-width: 900px) {
+  .db-drivers { grid-template-columns: 1fr; }
+  .db-drivers__list { position: static; }
+}

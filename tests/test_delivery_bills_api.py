@@ -45,6 +45,20 @@ class FakeFinance:
         return {"results": [{"tracking_number": row["tracking_number"], "ok": True} for row in rows],
                 "succeeded": len(rows), "failed": 0}
 
+    def delivery_driver_names(self):
+        return {3: "张师傅"}
+
+    def delivery_drivers(self):
+        return [{"id": 3, "name": "张师傅", "status": "active"}]
+
+    def assign_delivery_drivers(self, rows, driver_id, *, request_id, actor):
+        self.assigned = [(row["tracking_number"], driver_id) for row in rows]
+        for row in rows:
+            item = self.items.setdefault(row["tracking_number"], {"status": "open", "revision": 0, "lines": []})
+            item.update(driver_id=driver_id, revision=item["revision"] + 1)
+        return {"results": [{"tracking_number": row["tracking_number"], "ok": True} for row in rows],
+                "succeeded": len(rows), "failed": 0}
+
     def create_delivery_rule(self, form, *, request_id, actor):
         raise AssertionError("super administrator check must run first")
 
@@ -238,3 +252,28 @@ def test_station_arrivals_for_codes_takes_first_date_per_code(monkeypatch):
     assert result["known"] == ["R00024795592"] and result["missing_dates"] == []
     assert queries[0][1][-2:] == ("R00024795592", "R1") and "IN (%s,%s)" in queries[0][0]
     assert store.list_station_arrivals_for_codes([], through=dt.date(2026, 11, 29))["arrivals"] == []
+
+
+def test_assign_rows_to_driver_and_driver_pages(setup):
+    """2026-12-01：快照里的行分给司机；分完重建账单带司机名；作废结算单只允许超级管理员。"""
+    client, finance, _state = setup
+    bill = query(client)
+    row = bill["rows"][0]
+    stale = client.post(f"{BASE}/assign", json={"request_id": "x", "snapshot_id": bill["snapshot_id"], "driver_id": 3,
+                                                 "items": [{"tracking_number": "R001", "fingerprint": "old"}]}).json()["data"]
+    assert stale["failed"] == 1 and not hasattr(finance, "assigned")
+    done = client.post(f"{BASE}/assign", json={"request_id": "x", "snapshot_id": bill["snapshot_id"], "driver_id": "3",
+                                                "items": [{"tracking_number": "R001", "fingerprint": row["fingerprint"]}]})
+    assert done.status_code == 200, done.text
+    data = done.json()["data"]
+    assert finance.assigned == [("R001", 3)] and data["bill"]["rows"][0]["driver_name"] == "张师傅"
+    bad = client.post(f"{BASE}/assign", json={"request_id": "x", "snapshot_id": bill["snapshot_id"], "driver_id": "x",
+                                               "items": [{"tracking_number": "R001", "fingerprint": "f"}]})
+    assert bad.status_code == 400
+    outside = client.post(f"{BASE}/assign", json={"request_id": "x", "snapshot_id": bill["snapshot_id"], "driver_id": 3,
+                                                   "items": [{"tracking_number": "R003", "fingerprint": "f"}]})
+    assert outside.status_code == 409  # 融辉未结算的单不在账单里，不能分
+    assert client.get(f"{BASE}/rules").json()["data"]["drivers"] == [{"id": 3, "name": "张师傅", "status": "active"}]
+    bad_id = client.get(f"{BASE}/driver-settlements/candidates?driver_id=0")
+    assert bad_id.status_code == 400, bad_id.text
+    assert client.post(f"{BASE}/driver-settlements/1/void", json={"expected_revision": 1}).status_code == 500
