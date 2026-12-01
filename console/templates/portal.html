@@ -163,6 +163,10 @@
   .monitor-create-panel { padding: 18px; border: 1px solid var(--line-default); border-radius: 16px; background: var(--bg-surface); }
   .monitor-create-panel[hidden] { display: none; }
   .monitor-dashboard .action-inline { display: grid; gap: 12px; min-width: 0; }
+  /* 投诉/仲裁专用表单沿用 complaint-dialog 类名（测试与样式钩子），在卡片内去掉弹窗的固定宽度、阴影和大圆角。 */
+  .monitor-dashboard .action-inline.complaint-dialog { width: auto; border-radius: 0; box-shadow: none; }
+  /* 有动作切换时，当前动作已在切换按钮上显示，表单不再重复标题。 */
+  .monitor-dashboard .monitor-inline-tabs ~ .monitor-inline-slot .action-inline-head { display: none; }
   .monitor-dashboard .action-inline-head h4 { margin: 0; color: var(--text-primary); font-size: var(--fs-section); font-weight: 500; }
   .monitor-dashboard .action-inline-body { display: grid; gap: 10px; min-width: 0; }
   .monitor-dashboard .action-inline-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }

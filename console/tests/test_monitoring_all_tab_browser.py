@@ -995,6 +995,10 @@ def test_yunda_arbitration_redeclare_dialog(app, browser):
         page.click(".action-button[data-operation='redeclare']")
         page.wait_for_function("document.querySelector('[aria-label=\"问题描述\"]')?.value === '原描述'")
         assert page.locator("[data-group='marina']").count() == 1 and page.locator("[data-group='proof']").count() == 0
+        # 卡片内表单不能带弹窗的固定宽度与阴影（complaint-dialog 类名只作钩子）。
+        assert page.evaluate("getComputedStyle(document.querySelector('.action-inline.complaint-dialog')).boxShadow") == "none"
+        assert page.evaluate("document.querySelector('.action-inline.complaint-dialog').getBoundingClientRect().width"
+                             " === document.querySelector('.monitor-inline-slot').getBoundingClientRect().width")
         page.wait_for_function("document.querySelector('[aria-label=\"仲裁类别\"]').options.length === 2")
         page.select_option("[aria-label='仲裁类别']", "2019042911092400492")
         page.locator("[data-group='proof']").wait_for()
