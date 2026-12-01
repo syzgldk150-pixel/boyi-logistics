@@ -171,6 +171,10 @@ def test_problem_items_are_replied_in_place(app, browser):
         page.goto(f"{ORIGIN}/")
         page.locator(".monitor-reply-toggle").wait_for()
         page.click(".monitor-reply-toggle")
+        # 问题件“回复”在卡片内原位展开（frontend-spec 70b），按钮为“收起 / 发送回复”。
+        assert page.locator("[data-inline-detail] .monitor-reply").is_visible()
+        assert page.get_attribute(".monitor-reply-toggle", "aria-expanded") == "true"
+        assert page.locator(".monitor-reply .reply-form-actions button").all_inner_texts() == ["收起", "发送回复"]
         assert page.locator(".monitor-reply select option").all_inner_texts() == ["处理中", "已处理"]
         assert page.input_value(".monitor-reply select") == "2"
         page.fill(".monitor-reply textarea", "已联系收件人，明天派送")
@@ -377,6 +381,26 @@ WORK_SNAPSHOT = {
 }
 
 
+def _open_action(page, operation):
+    """主操作直接点；其余动作在卡片“更多”菜单里（frontend-spec 70）。处理区都在卡片内展开。"""
+    primary = page.locator(f".monitor-card-primary[data-operation='{operation}']")
+    if primary.count():
+        primary.first.click()
+        return
+    page.locator(f".monitor-item:has(.monitor-more-menu .action-button[data-operation='{operation}']) .monitor-card-more").first.click()
+    page.locator(f".monitor-more-menu .action-button[data-operation='{operation}']").first.click()
+
+
+def _open_create(page, label):
+    """标题栏“新建”菜单（frontend-spec 70 §5）：表单在消息流顶部展开。"""
+    page.locator(".monitor-create-toggle").click()
+    page.locator(".monitor-create .monitor-menu-item", has_text=label).click()
+
+
+def _no_horizontal_overflow(page):
+    return page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
 def _work_item():
     from shared.original_page_actions import work_order_specs
 
@@ -421,21 +445,44 @@ def test_work_order_buttons_open_the_original_dialog_and_save(app, browser):
         context.add_init_script("window.EventSource = undefined;")
         page.goto(f"{ORIGIN}/")
         page.locator(".action-button[data-operation='respond']").wait_for()
-        # 原页会拦下的按钮（完结：状态不支持；申诉：不是待申诉）不显示；轮到我做的“响应”是主按钮。
-        assert page.locator(".action-button").all_inner_texts() == ["响应", "催工单"]
-        assert "is-primary" in page.get_attribute(".action-button[data-operation='respond']", "class")
-        assert "is-quiet" in page.get_attribute(".action-button[data-operation='urge']", "class")
-        # 列表不分组、不折叠（用户 2026-11-28），待我处理的记录只在左侧标色。
+        # 原页会拦下的按钮（完结：状态不支持；申诉：不是待申诉）不显示；轮到我做的“响应”是深色主操作，
+        # 其余动作在“更多”里；卡片动作顺序固定为 稍后 → 更多 → 主操作 → 原页（frontend-spec 70）。
+        primary = page.locator(".monitor-card-primary")
+        assert primary.inner_text() == "响应" and primary.get_attribute("data-operation") == "respond"
+        assert "is-primary" in primary.get_attribute("class")
+        assert page.locator(".monitor-card-actions > *").all_inner_texts()[:3] == ["稍后", "更多", "响应"]
+        page.click(".monitor-card-more")
+        assert page.locator(".monitor-more-menu .action-button").all_inner_texts() == ["催工单"]
+        assert "is-quiet" in page.get_attribute(".monitor-more-menu .action-button[data-operation='urge']", "class")
+        page.keyboard.press("Escape")
+        assert page.locator(".monitor-more-menu").is_hidden()
+        # 列表不分组、不折叠（用户 2026-11-28）；卡片白底，待我处理只用状态标签和红点。
         assert page.locator(".monitor-group-head").count() == 0
         assert page.locator(".monitor-item.is-attention").count() == 1
+        assert page.locator(".monitor-item-unread").count() == 1
+        assert page.locator(".monitor-platform-tag").inner_text() == "融辉"
         page.click(".action-button[data-operation='respond']")
-        dialog = page.locator(".action-dialog")
+        # 卡片原位展开：不出现对话框，处理区在这张卡里；字段与原页对话框相同。
+        assert page.locator(".action-dialog").count() == 0 and page.locator("dialog[open]").count() == 0
+        dialog = page.locator(".monitor-item [data-inline-detail]")
+        assert dialog.is_visible() and primary.get_attribute("aria-expanded") == "true"
+        assert primary.get_attribute("aria-controls") == dialog.get_attribute("id")
+        assert dialog.locator(".monitor-inline-tab").all_inner_texts() == ["响应", "催工单"]
         assert dialog.locator(".action-label").all_inner_texts() == ["处理人", "处理站点", "工单类型", "工单类别", "工单内容", "*处理内容"]
         assert page.input_value("[aria-label='处理人']") == "合成员工"
+        assert _no_horizontal_overflow(page)
         dialog.locator(".action-save").click()
         assert dialog.locator(".action-message").inner_text() == "处理内容不能为空"
         assert not posts
         page.fill("[aria-label='处理内容']", "已联系客户，今天派送")
+        # Esc 收起，焦点回到主操作；再展开时草稿还在。
+        page.keyboard.press("Escape")
+        assert dialog.is_hidden() and primary.get_attribute("aria-expanded") == "false"
+        assert page.evaluate("document.activeElement?.classList.contains('monitor-card-primary')")
+        primary.click()
+        assert page.input_value("[aria-label='处理内容']") == "已联系客户，今天派送"
+        page.set_viewport_size({"width": 1280, "height": 900})
+        assert _no_horizontal_overflow(page)
         dialog.locator(".action-save").click()
         page.wait_for_function("document.querySelector('.monitor-item-status')?.textContent === '已响应'")
         uuid, sent = posts[0]
@@ -491,6 +538,7 @@ def test_yunda_work_order_and_transfer_buttons(app, browser):
         context.add_init_script("window.EventSource = undefined;")
         page.goto(f"{ORIGIN}/")
         page.locator(".action-button[data-operation='reply_handling']").wait_for()
+        assert page.locator(".monitor-card-primary").all_inner_texts() == ["回复处理", "接单"]
         # 已首回的工单原页不能再立即响应：按钮不显示，主按钮是“回复处理”。
         assert page.locator(".action-button[data-operation='prompt_resp']").count() == 0
         assert "is-primary" in page.get_attribute(".action-button[data-operation='reply_handling']", "class")
@@ -503,15 +551,22 @@ def test_yunda_work_order_and_transfer_buttons(app, browser):
         page.fill("[aria-label='姓名']", "合成第三方")
         page.fill("[aria-label='外呼电话']", "13700000000")
         page.fill("[aria-label='沟通记录']", "已沟通")
-        page.locator(".action-dialog .action-save").click()
+        page.locator("[data-inline-detail] .action-save").click()
         page.wait_for_function("document.querySelectorAll('.monitor-item-status')[0]?.textContent === '已回复处理'")
         assert posts[0]["payload"] == {"putboundIdentity": "第三方", "customerName": "合成第三方", "callNumber": "13700000000",
                                        "dealContent": "已沟通", "attachments": []}
-        page.once("dialog", lambda dialog: (posts.append({"confirm": dialog.message}), dialog.accept()))
+        # 调拨件“接单”：原页的确认语显示在卡片内的确认区，确认后提交（不弹浏览器确认框）。
+        page.once("dialog", lambda dialog: (posts.append({"unexpected": dialog.message}), dialog.dismiss()))
         page.click(".action-button[data-operation='accept']")
-        page.wait_for_function("[...document.querySelectorAll('.action-bar-note')].some((n) => n.textContent === '已接单')")
-        assert posts[1] == {"confirm": "是否确认接单？"}
-        assert posts[2]["kind"] == "transfer" and posts[2]["operation"] == "accept" and posts[2]["item"] == {"external_id": "R-SYN"}
+        confirm = page.locator(".monitor-item .action-inline-confirm")
+        assert confirm.locator(".action-inline-question").inner_text() == "是否确认接单？"
+        # 同一时间只展开一条：展开调拨件时工单那张已收起。
+        assert page.locator("[data-inline-detail]:not([hidden])").count() == 1
+        assert len(posts) == 1  # 确认前不提交
+        confirm.locator(".action-save").click()
+        page.wait_for_function("document.querySelectorAll('.monitor-item-status')[1]?.textContent === '已接单'")
+        assert posts[1]["kind"] == "transfer" and posts[1]["operation"] == "accept" and posts[1]["item"] == {"external_id": "R-SYN"}
+        assert not any("unexpected" in post for post in posts)
 
 
 def test_ronghui_new_appeal_dialog_links_process_and_appeal_types(app, browser):
@@ -563,7 +618,7 @@ def test_ronghui_new_appeal_dialog_links_process_and_appeal_types(app, browser):
         context.route("**/*", serve)
         context.add_init_script("window.EventSource = undefined;")
         page.goto(f"{ORIGIN}/")
-        page.click(".action-button[data-operation='appeal']")
+        _open_action(page, "appeal")
         page.wait_for_function("[...document.querySelectorAll('[aria-label=\"申诉类型\"] option')].length === 3")
         assert page.input_value("[aria-label='处理类型']") == "差错处理"
         assert page.locator("[data-action-row='PRACTICAL_WEIGHT']").is_hidden()
@@ -575,7 +630,7 @@ def test_ronghui_new_appeal_dialog_links_process_and_appeal_types(app, browser):
         assert ("appeal_types", {"PROCESS_TYPE": "仲裁处理"}) in lookups
         page.select_option("[aria-label='申诉类型']", "仲裁类")
         page.fill("[aria-label='联系方式']", "13800000000")
-        page.locator(".action-dialog .action-save").click()
+        page.locator("[data-inline-detail] .action-save").click()
         page.wait_for_function("document.querySelector('.monitor-item-status')?.textContent === '已新增申诉'")
         sent = posts[0]["payload"]
         assert sent["PROCESS_TYPE"] == "仲裁处理" and sent["APPEAL_TYPE"] == "仲裁类" and sent["CLAIM_AMOUNT"] == "20"
@@ -630,26 +685,30 @@ def test_yunda_receive_toolbar_and_appoint(app, browser):
         context.route("**/*", serve)
         context.add_init_script("window.EventSource = undefined;")
         page.goto(f"{ORIGIN}/")
+        # 分类工具栏收成标题栏的次级“新建”菜单，不再有常驻新增按钮（frontend-spec 70 §5）。
         toolbar = page.locator(".monitor-create")
-        toolbar.locator(".action-button").wait_for()
-        assert toolbar.locator(".action-button").all_inner_texts() == ["韵达接单"]
+        toolbar.locator(".monitor-create-toggle").wait_for()
+        assert toolbar.locator(".monitor-create-toggle").inner_text() == "新建"
+        assert toolbar.locator(".monitor-menu-item").all_text_contents() == ["韵达接单"]
         # 只有“结单…”等有权限的按钮显示；本账号有转人员权限、没有加急接单权限。
-        assert page.locator(".action-button[data-operation='appoint']").count() == 1
+        assert page.locator(".monitor-item .action-button[data-operation='appoint']").count() == 1
         assert page.locator(".action-button[data-operation='urgent_receive']").count() == 0
-        toolbar.locator(".action-button").click()
+        _open_create(page, "韵达接单")
+        panel = page.locator("[data-monitoring-create-panel]")
         page.wait_for_function("document.querySelector('[aria-label=\"本站待接单量\"]')?.value === '7'")
-        page.locator(".action-dialog .action-save").click()
-        assert page.inner_text(".action-dialog .action-message") == "本次接单量不能为空"
+        assert page.locator(".action-dialog").count() == 0 and panel.is_visible()
+        panel.locator(".action-save").click()
+        assert panel.locator(".action-message").inner_text() == "本次接单量不能为空"
         page.fill("[aria-label='本次接单量']", "2")
-        page.locator(".action-dialog .action-save").click()
-        page.wait_for_function("document.querySelectorAll('.action-dialog').length === 0")
+        panel.locator(".action-save").click()
+        page.wait_for_function("document.querySelector('[data-monitoring-create-panel]').hidden")
         assert posts[0]["operation"] == "receive" and posts[0]["payload"] == {"receiveNum": "2"}
-        page.click(".action-button[data-operation='appoint']")
+        _open_action(page, "appoint")
         page.fill("[aria-label='转入人员']", "合成")
-        page.click(".action-dialog .action-site-search")
+        page.click("[data-inline-detail] .action-site-search")
         page.click(".action-site-option")
-        page.locator(".action-dialog .action-save").click()
-        page.wait_for_function("document.querySelectorAll('.action-dialog').length === 0")
+        page.locator("[data-inline-detail] .action-save").click()
+        page.wait_for_function("document.querySelector('[data-inline-detail]').hidden")
         assert posts[1]["operation"] == "appoint" and posts[1]["payload"] == {"user_code": "1001"}
         assert ("people", {"key": "合成"}) in lookups
 
@@ -697,7 +756,7 @@ def test_ronghui_appeal_create_picks_business_account(app, browser):
         context.route("**/*", serve)
         context.add_init_script("window.EventSource = undefined;")
         page.goto(f"{ORIGIN}/")
-        page.locator(".monitor-create .action-button").click()
+        _open_create(page, "新增申诉")
         page.select_option("[aria-label='业务账号']", "price_default")
         page.wait_for_function("document.querySelector('[aria-label=\"处理类型\"]').options.length === 2")
         assert ("price_default", "process_types") in lookups
@@ -707,8 +766,8 @@ def test_ronghui_appeal_create_picks_business_account(app, browser):
         page.select_option("[aria-label='申诉类型']", "延误")
         page.fill("[aria-label='联系方式']", "13800000000")
         page.fill("[aria-label='索赔金额']", "10")
-        page.locator(".action-dialog .action-save").click()
-        page.wait_for_function("document.querySelectorAll('.action-dialog').length === 0")
+        page.locator("[data-monitoring-create-panel] .action-save").click()
+        page.wait_for_function("document.querySelector('[data-monitoring-create-panel]').hidden")
         assert posts[0]["account_id"] == "price_default" and posts[0]["operation"] == "create"
         assert posts[0]["payload"]["BILL_CODE"] == "SYNTHETIC-9"
 
@@ -768,8 +827,9 @@ def test_ronghui_complaint_create_dialog_follows_the_original_form(app, browser)
         context.route("**/*", serve)
         context.add_init_script("window.EventSource = undefined;")
         page.goto(f"{ORIGIN}/")
-        page.locator(".monitor-create .action-button").click()
+        _open_create(page, "新增投诉")
         dialog = page.locator(".complaint-dialog")
+        assert page.locator("dialog[open]").count() == 0  # 在消息流顶部展开，不弹窗
         dialog.wait_for()
         page.fill("[aria-label='运单编号']", "SYNTHETIC-5")
         page.locator("[aria-label='运单编号']").dispatch_event("change")

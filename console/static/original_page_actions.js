@@ -245,24 +245,59 @@
     return body;
   }
 
-  /** Open the dialog for one spec. ``context``: platform, account_id, item. ``onDone(spec, data)`` after a verified save. */
-  function open(spec, baseContext, onDone) {
-    // 字段与联动特别多的原页表单有专用渲染器（投诉登记：console/static/complaint_form.js）。
-    if (spec.form === 'complaint' && window.ComplaintForm) return window.ComplaintForm.open(spec, baseContext, onDone);
-    if (spec.form === 'arbitration' && window.ArbitrationForm) return window.ArbitrationForm.open(spec, baseContext, onDone);
-    // 合并了多个业务账号的分类（如融辉申诉登记“新增”）先选账号；后面的查询与提交都用所选账号。
-    const context = { ...baseContext };
-    const dialog = el('dialog', 'action-dialog');
-    dialog.setAttribute('aria-label', spec.title || spec.label);
-    const values = {};
-    let requestId = uuid();
-    const head = el('div', 'action-dialog-head');
-    head.append(el('h3', '', spec.title || spec.label));
+  /** The frame around one action's form. Without ``host`` it is the modal dialog used by the customer-service
+   * page; with ``host = {container, onClose}`` (消息中心，frontend-spec 70：卡片内原位展开) the same head, body and
+   * foot are mounted inside the container instead: no dialog, no overlay, “取消” reads “收起”, and closing only
+   * removes the form and calls ``host.onClose``. Fields, checks and requests stay in the callers. */
+  function frame(title, className, host) {
+    const inline = Boolean(host?.container);
+    const node = el(inline ? 'section' : 'dialog', inline ? `action-inline ${className || ''}`.trim() : `action-dialog ${className || ''}`.trim());
+    node.setAttribute('aria-label', title);
+    const head = el('div', inline ? 'action-inline-head' : 'action-dialog-head');
+    head.append(el(inline ? 'h4' : 'h3', '', title));
     const close = el('button', 'action-dialog-close', '×');
     close.type = 'button';
     close.setAttribute('aria-label', '关闭');
-    head.append(close);
-    const form = el('div', 'action-dialog-body');
+    if (!inline) head.append(close);
+    let closed = false;
+    const shut = () => {
+      if (closed) return;
+      closed = true;
+      if (inline) { node.remove(); host.onClose?.(); return; }
+      node.close();
+      node.remove();
+    };
+    close.addEventListener('click', shut);
+    const mount = () => {
+      if (inline) { host.container.replaceChildren(node); return; }
+      document.body.append(node);
+      node.showModal();
+    };
+    return { node, head, close, shut, mount, inline, cancelLabel: inline ? '收起' : '取消' };
+  }
+
+  /** Open the dialog for one spec. ``context``: platform, account_id, item. ``onDone(spec, data)`` after a verified save.
+   * ``options.host`` mounts it inside a container (see frame); ``options.draft`` ({values, requestId}) keeps what was
+   * typed and the unknown-outcome request id when the form is closed and opened again. */
+  function open(spec, baseContext, onDone, options = {}) {
+    // 字段与联动特别多的原页表单有专用渲染器（投诉登记：console/static/complaint_form.js）。
+    if (spec.form === 'complaint' && window.ComplaintForm) return window.ComplaintForm.open(spec, baseContext, onDone, options);
+    if (spec.form === 'arbitration' && window.ArbitrationForm) return window.ArbitrationForm.open(spec, baseContext, onDone, options);
+    if (options.host && !(spec.fields || []).length && !spec.attachments && !(spec.attachment_slots || []).length) {
+      return confirmInline(spec, baseContext, onDone, options);
+    }
+    // 合并了多个业务账号的分类（如融辉申诉登记“新增”）先选账号；后面的查询与提交都用所选账号。
+    const context = { ...baseContext };
+    const shell = frame(spec.title || spec.label, '', options.host);
+    const dialog = shell.node;
+    const draft = options.draft || {};
+    const values = draft.values || {};
+    draft.values = values;
+    let requestId = draft.requestId || uuid();
+    const keepRequest = (id) => { requestId = id; draft.requestId = id; };
+    keepRequest(requestId);
+    const { head } = shell;
+    const form = el('div', shell.inline ? 'action-inline-body' : 'action-dialog-body');
     if (Array.isArray(spec.account_options) && spec.account_options.length) {
       const row = el('label', 'action-row');
       const caption = el('span', 'action-label');
@@ -274,10 +309,11 @@
         option.value = value;
         picker.append(option);
       });
-      picker.value = context.account_id;
+      picker.value = values.__account_id || context.account_id;
       if (picker.value !== context.account_id) context.account_id = picker.value;
       picker.addEventListener('change', () => {
         context.account_id = picker.value;
+        values.__account_id = picker.value;
         form.querySelectorAll('select[data-action-field]').forEach((select) => {
           if (!select.dataset.dependsOn) select.dispatchEvent(new Event('action:reload'));
         });
@@ -297,7 +333,7 @@
     });
     if (spec.attachments && window.OriginalPageAttachments) {
       const files = el('div', 'action-files');
-      values.attachments = [];
+      values.attachments = values.attachments || [];
       window.OriginalPageAttachments.render(files, { platform: context.platform, accountId: context.account_id, purpose: spec.attachments.purpose }, values.attachments);
       form.append(files);
     }
@@ -307,21 +343,21 @@
       const row = el('div', 'action-row');
       row.append(el('span', 'action-label', slot.label));
       const files = el('div', 'action-files');
-      values[slot.key] = [];
+      values[slot.key] = values[slot.key] || [];
       window.OriginalPageAttachments.render(files, { platform: context.platform, accountId: context.account_id, purpose: slot.purpose }, values[slot.key]);
       row.append(files);
       form.append(row);
     });
-    const foot = el('div', 'action-dialog-foot');
+    const foot = el('div', shell.inline ? 'action-inline-foot' : 'action-dialog-foot');
     const message = el('span', 'action-message');
-    const save = el('button', 'action-save', '保存');
+    message.setAttribute('role', 'status');
+    const save = el('button', 'action-save', shell.inline ? (spec.save_label || `保存${spec.label || ''}`) : '保存');
     save.type = 'button';
-    const cancel = el('button', 'action-cancel', '取消');
+    const cancel = el('button', 'action-cancel', shell.cancelLabel);
     cancel.type = 'button';
-    foot.append(message, save, cancel);
+    if (shell.inline) foot.append(message, cancel, save); else foot.append(message, save, cancel);
     dialog.append(head, form, foot);
-    const shut = () => { dialog.close(); dialog.remove(); };
-    close.addEventListener('click', shut);
+    const { shut } = shell;
     cancel.addEventListener('click', shut);
     save.addEventListener('click', async () => {
       const problem = missing(spec, values);
@@ -334,19 +370,66 @@
       try {
         const data = await request('process', { ...context, kind: spec.kind, operation: spec.operation, payload: payloadOf(spec, values) }, requestId);
         message.textContent = '数据保存成功';
+        draft.done = true;
         onDone?.(spec, data);
         window.setTimeout(shut, 600);
       } catch (error) {
-        if (!error.network) requestId = uuid();
+        if (!error.network) keepRequest(uuid());
         message.textContent = error.message;
         message.dataset.tone = 'error';
         save.disabled = false;
         cancel.disabled = false;
       }
     });
-    document.body.append(dialog);
-    dialog.showModal();
+    shell.mount();
     return dialog;
+  }
+
+  /** 原页直接确认的操作（取消投诉、删除、撤销、调拨件接单）在卡片内的确认区：原页确认语 + 确认 / 收起。 */
+  function confirmInline(spec, context, onDone, options) {
+    const shell = frame(spec.title || spec.label, 'action-inline-confirm', options.host);
+    const draft = options.draft || {};
+    let requestId = draft.requestId || uuid();
+    draft.requestId = requestId;
+    const body = el('div', 'action-inline-body');
+    body.append(el('p', 'action-inline-question', spec.confirm || `确定${spec.label}？`));
+    const foot = el('div', 'action-inline-foot');
+    const message = el('span', 'action-message');
+    message.setAttribute('role', 'status');
+    const cancel = el('button', 'action-cancel', shell.cancelLabel);
+    cancel.type = 'button';
+    const save = el('button', 'action-save', `确认${spec.label}`);
+    save.type = 'button';
+    foot.append(message, cancel, save);
+    shell.node.append(shell.head, body, foot);
+    cancel.addEventListener('click', shell.shut);
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      cancel.disabled = true;
+      message.dataset.tone = '';
+      message.textContent = `${spec.label}中…`;
+      try {
+        const data = await request('process', { ...context, kind: spec.kind, operation: spec.operation, payload: {} }, requestId);
+        message.textContent = `已${spec.label}`;
+        draft.done = true;
+        onDone?.(spec, data);
+        window.setTimeout(shell.shut, 600);
+      } catch (error) {
+        if (!error.network) { requestId = uuid(); draft.requestId = requestId; }
+        message.textContent = error.message;
+        message.dataset.tone = 'error';
+        save.disabled = false;
+        cancel.disabled = false;
+      }
+    });
+    shell.mount();
+    return shell.node;
+  }
+
+  /** 消息中心：把一个动作挂到卡片里的容器（frontend-spec 70），字段、校验和请求与对话框相同。
+   * ``onClose`` 在保存成功或点“收起”后调用。 */
+  function openInline(container, spec, context, onDone, { draft, onClose } = {}) {
+    return open(spec, context, onDone, { host: { container, onClose }, draft });
   }
 
   /** The record's toolbar: one button per spec, in the original order.
@@ -401,5 +484,5 @@
     return specs.length;
   }
 
-  window.OriginalPageActions = { request, renderButtons, open, sitePicker };
+  window.OriginalPageActions = { request, renderButtons, open, openInline, frame, sitePicker };
 })();

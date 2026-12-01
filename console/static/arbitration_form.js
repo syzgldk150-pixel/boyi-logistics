@@ -12,7 +12,9 @@
   };
   const uuid = () => (window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
-  function open(spec, baseContext, onDone) {
+  /** ``options.host`` ({container, onClose}) mounts the form inside a message card instead of a dialog
+   * (消息中心 frontend-spec 70); fields, checks and requests are the same. */
+  function open(spec, baseContext, onDone, options = {}) {
     const api = window.OriginalPageActions;
     const context = { ...baseContext };
     const lookup = (operation, payload = {}) => api.request('lookup', { ...context, kind: 'arbitration_form', operation, payload });
@@ -20,30 +22,24 @@
     const state = { files: {}, removed: new Set(), uploads: {}, visible: {}, original: {}, waybillDepts: [], isGis: 'T' };
     let requestId = uuid();
 
-    const dialog = el('dialog', 'action-dialog complaint-dialog');
-    dialog.setAttribute('aria-label', '继续申报');
-    const head = el('div', 'action-dialog-head');
-    head.append(el('h3', '', '继续申报'));
-    const close = el('button', 'action-dialog-close', '×');
-    close.type = 'button';
-    close.setAttribute('aria-label', '关闭');
-    head.append(close);
-    const body = el('div', 'action-dialog-body complaint-body');
+    const shell = api.frame('继续申报', 'complaint-dialog', options.host);
+    const dialog = shell.node;
+    const { head } = shell;
+    const body = el('div', `${shell.inline ? 'action-inline-body' : 'action-dialog-body'} complaint-body`);
     body.append(el('p', 'action-site-note', '正在读取申报信息…'));
-    const foot = el('div', 'action-dialog-foot');
+    const foot = el('div', shell.inline ? 'action-inline-foot' : 'action-dialog-foot');
     const message = el('span', 'action-message');
+    message.setAttribute('role', 'status');
     const save = el('button', 'action-save', '保存');
     save.type = 'button';
     save.disabled = true;
-    const cancel = el('button', 'action-cancel', '取消');
+    const cancel = el('button', 'action-cancel', shell.cancelLabel);
     cancel.type = 'button';
-    foot.append(message, save, cancel);
+    if (shell.inline) foot.append(message, cancel, save); else foot.append(message, save, cancel);
     dialog.append(head, body, foot);
-    const shut = () => { dialog.close(); dialog.remove(); };
-    close.addEventListener('click', shut);
+    const { shut } = shell;
     cancel.addEventListener('click', shut);
-    document.body.append(dialog);
-    dialog.showModal();
+    shell.mount();
 
     const row = (label, control, required = false) => {
       const line = el('label', 'action-row');

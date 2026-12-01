@@ -133,15 +133,16 @@
     const bar = el('div', 'reply-form-actions');
     const note = el('span', 'reply-form-message', draft.error || '');
     if (draft.error) note.dataset.tone = 'error';
-    const save = el('button', 'reply-form-save', draft.sending ? '保存中…' : '保存');
+    // 消息中心卡片内（frontend-spec 70b）按钮文字为“发送回复 / 收起”，其他页面仍是“保存 / 取消”。
+    const save = el('button', 'reply-form-save', draft.sending ? '保存中…' : (options.saveLabel || '保存'));
     save.type = 'button';
     save.disabled = Boolean(draft.sending);
     save.addEventListener('click', () => options.onSave?.());
-    const cancel = el('button', 'reply-form-cancel', '取消');
+    const cancel = el('button', 'reply-form-cancel', options.cancelLabel || '取消');
     cancel.type = 'button';
     cancel.disabled = Boolean(draft.sending);
     cancel.addEventListener('click', () => options.onCancel?.());
-    bar.append(note, save, cancel);
+    if (options.cancelLabel) bar.append(note, cancel, save); else bar.append(note, save, cancel);
     return bar;
   }
 

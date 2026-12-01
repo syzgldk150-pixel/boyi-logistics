@@ -14,7 +14,7 @@
     syncFlags: find('sync-flags'), sourceAlert: find('source-alert'), sourceSwitch: find('source-switch'),
     pendingMore: root.querySelector('[data-overview-pending-more]'),
     pendingMetric: root.querySelector('[data-overview-pending-metric]'),
-    create: find('create')
+    create: find('create'), createPanel: find('create-panel')
   };
   const createLabels = { 'ronghui:complaints_filed': '新增投诉', 'ronghui:appeals': '新增申诉' };
   // Cards by kind across both platforms (用户 2026-11-27): 工单 / 问题件 / 投诉·仲裁 / 调拨件 / 待确认 / 公告.
@@ -69,12 +69,14 @@
   let pendingItems = [];
   let latestAllKey = '';
   let allEntries = [];   // [{item, category}] read so far in the merged list
-  // Inline replies to problem items (用户 2026-11-27): drafts survive re-renders; while one is open the
-  // merged list is not redrawn (the next render waits), and a sent reply hides its form until the item leaves.
+  // Inline replies to problem items (用户 2026-11-27): drafts survive re-renders and collapsing; while a card is
+  // expanded the merged list is not redrawn (the next render waits), and a sent reply hides its form until the item leaves.
   const replyDrafts = new Map();   // itemKey -> {text, status, uuid, sending, error}
   const repliedItems = new Map();  // itemKey -> what was done (shown as is)
   const processedItems = new Map();  // action key -> “已响应”等
   let deferredRender = null;
+  let lastFailures = [];
+  let createSignature = '';
   let allPages = new Map(); // categoryKey -> {category, page, hasMore}
 
   function pageHidden() {
@@ -328,27 +330,47 @@
     }
     if (!snapshot?.systems?.length) nodes.push(element('p', 'monitor-empty', '当前没有可读取的消息来源。'));
     els.systems.replaceChildren(...nodes);
-    // 分类自带的原页工具栏（融辉投诉方登记/申诉登记“新增”、韵达工单“接单”），放在标题栏右侧，与筛选分开
-    // （用户 2026-11-28）；只在该分类在当前来源与卡片筛选下可见时显示。
+    // 分类自带的原页工具栏（融辉投诉方登记/申诉登记“新增”、韵达工单“接单”）收成标题栏的次级“新建”菜单
+    // （frontend-spec 70 §5，2026-12-01）；只列该分类在当前来源与卡片筛选下可见、且原页允许的动作。
     const cardIds = cardFilter ? metricDefs[cardFilter]?.sum || [] : null;
     if (els.create && window.OriginalPageActions) {
-      const groups = visible.filter((item) => item.actions && (!cardIds || cardIds.includes(item.category_id))).map((item) => {
-        const group = element('span', 'monitor-create-group');
-        group.title = item.actions.label || item.title || '';
-        const short = createLabels[item.category_id];
-        window.OriginalPageActions.renderButtons(group, item.actions, {
-          labelOf: (spec) => (short && spec.label === '新增' ? short : `${shortSource('', item.system)}${spec.label}`),
-          onDone: () => { fetchSummary(true); }
-        });
-        return group;
-      });
-      els.create.replaceChildren(...groups);
+      const entries = visible.filter((item) => item.actions && (!cardIds || cardIds.includes(item.category_id)))
+        .flatMap((item) => (Array.isArray(item.actions.specs) ? item.actions.specs : []).filter((spec) => !spec.blocked).map((spec) => {
+          const short = createLabels[item.category_id];
+          return { category: item, spec, label: short && spec.label === '新增' ? short : `${shortSource('', item.system)}${spec.label}` };
+        }));
+      const signature = JSON.stringify(entries.map(({ category, spec, label }) => [categoryKey(category), opKey(spec), label, category.actions.account_id]));
+      if (signature !== createSignature) {
+        createSignature = signature;
+        if (expandedEntry?.create && !collapseItem({ focus: false })) createSignature = '';
+        els.create.replaceChildren(...(entries.length ? [menuWrap('新建', 'monitor-action-btn monitor-create-toggle', entries, openCreate)] : []));
+      }
     }
     els.sourceSwitch?.querySelectorAll('[data-source]').forEach((button) => {
       const active = button.dataset.source === activeSource;
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-pressed', String(active));
     });
+  }
+
+  function openCreate({ category, spec }, trigger) {
+    // 新建表单在消息流顶部展开，仍不跳页、不弹窗；与消息卡共用“同一时间只展开一处”。
+    const panel = els.createPanel;
+    if (!panel) return;
+    const operation = `create|${categoryKey(category)}|${opKey(spec)}`;
+    if (expandedEntry?.operation === operation) { collapseItem(); return; }
+    if (expandedEntry && !collapseItem({ focus: false })) return;
+    expandedEntry = { key: operation, row: null, detail: panel, trigger, operation, create: true };
+    trigger.setAttribute('aria-controls', panel.id);
+    panel.hidden = false;
+    const draft = actionDrafts.get(operation) || {};
+    actionDrafts.set(operation, draft);
+    const actions = category.actions;
+    window.OriginalPageActions.openInline(panel, spec, { platform: actions.platform, account_id: actions.account_id, item: actions.item },
+      () => { actionDrafts.delete(operation); fetchSummary(true); },
+      { draft, onClose: () => { if (expandedEntry?.operation === operation) collapseItem(); } });
+    panel.scrollIntoView({ block: 'nearest' });
+    focusFirstField(panel);
   }
 
   function selectPending() {
@@ -367,7 +389,20 @@
     root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
   }
 
+  function dropExpandedCard() {
+    // 列表整个替换（换来源/筛选/分页）时先收起展开的卡片；草稿保留，发送中的回复结果仍会记到 repliedItems。
+    if (!expandedEntry || expandedEntry.create) return;
+    releaseReply();
+    const { row, detail } = expandedEntry;
+    expandedEntry = null;
+    detail.replaceChildren();
+    detail.hidden = true;
+    syncExpanded(row, false);
+  }
+
   function clearItems() {
+    dropExpandedCard();
+    deferredRender = null;
     itemsRequest?.controller.abort();
     itemsRequest = null;
     itemsRequestSeq += 1;
@@ -411,20 +446,136 @@
     return String(category?.title || '消息').split(/\s*·\s*/)[0];
   }
 
-  function createMessageItem(item, expanded, category = activeCategory) {
+  // ---- 消息卡与卡片内原位展开（frontend-spec 70，2026-12-01）----
+  // 每张卡：[状态][平台]……[未读点][时间][展开箭头] / 标题 / 一句正文 / 运单上下文 / [稍后][更多][主操作][原页]。
+  // 点主操作或卡片空白处，处理区在这张卡里展开；同一时间只展开一条，Esc 或“收起”收起并把焦点还给触发按钮。
+  // 处理区复用原有表单：问题件 ProblemReplyForm，其余 OriginalPageActions.openInline（字段、校验、请求不变）。
+  // 收起时销毁表单，草稿留在 replyDrafts / actionDrafts；展开期间列表不重绘，收起后再画。
+  let expandedEntry = null;   // {key, row, detail, trigger, operation, replyKey}
+  const actionDrafts = new Map();  // `${itemKey}|${kind:operation}` -> {values, requestId}
+  const snoozed = new Set();       // 本页点了“稍后”的条目：排到列表末尾；只在本页，刷新页面后恢复
+  let detailSeq = 0;
+
+  function itemKeyOf(item, category) {
+    return `${category?.system || ''}:${category?.category_id || ''}:${item?.id ?? ''}`;
+  }
+
+  function opKey(spec) {
+    return `${spec.kind}:${spec.operation}`;
+  }
+
+  function visibleSpecs(item) {
+    // 原页会拦下的按钮不显示（原页是点了才提示，结果相同）；只列当前状态允许的动作。
+    if (!window.OriginalPageActions || !item?.actions || typeof item.actions !== 'object') return [];
+    return (Array.isArray(item.actions.specs) ? item.actions.specs : []).filter((spec) => !spec.blocked);
+  }
+
+  function canReply(item) {
+    return Boolean(item?.reply && typeof item.reply === 'object' && window.ProblemReplyForm && !repliedItems.has(replyKey(item)));
+  }
+
+  function actionStatusKey(item) {
+    return `${item.actions.platform}:${item.actions.account_id}:${item.actions.item?.external_id || item.id}`;
+  }
+
+  function platformTag(system, label) {
+    const tag = element('span', 'monitor-platform-tag');
+    tag.dataset.system = system || '';
+    tag.append(element('span', 'monitor-platform-dot'), document.createTextNode(shortSource(label, system) || '来源'));
+    return tag;
+  }
+
+  function textButton(className, text, title) {
+    const button = element('button', `monitor-card-text ${className}`, text);
+    button.type = 'button';
+    if (title) button.title = title;
+    return button;
+  }
+
+  function closeMenus(except = null) {
+    root.querySelectorAll('.monitor-more-menu:not([hidden])').forEach((menu) => {
+      if (menu === except) return;
+      menu.hidden = true;
+      menu.parentElement?.querySelector('[aria-haspopup="menu"]')?.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function menuWrap(label, buttonClass, entries, onPick) {
+    // “更多”与“新建”的下拉：真实动作逐项列出，选中后在卡片（或消息流顶部）展开。
+    const wrap = element('div', 'monitor-menu-wrap');
+    const toggle = element('button', buttonClass, label);
+    toggle.type = 'button';
+    toggle.setAttribute('aria-haspopup', 'menu');
+    toggle.setAttribute('aria-expanded', 'false');
+    const menu = element('div', 'monitor-more-menu');
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    entries.forEach((entry) => {
+      const option = element('button', 'action-button is-quiet monitor-menu-item', entry.label);
+      option.type = 'button';
+      option.setAttribute('role', 'menuitem');
+      option.dataset.operation = entry.spec.operation;
+      option.addEventListener('click', () => {
+        menu.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        onPick(entry, toggle);
+      });
+      menu.append(option);
+    });
+    toggle.addEventListener('click', () => {
+      const open = menu.hidden;
+      closeMenus(menu);
+      menu.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+      if (open) menu.querySelector('button')?.focus();
+    });
+    wrap.append(toggle, menu);
+    return wrap;
+  }
+
+  function createMessageItem(item, expandedDetails, category = activeCategory) {
     const attention = needsMe(item, category);
-    const row = element('li', `monitor-item${attention ? ' is-attention' : ''}`);
+    const key = itemKeyOf(item, category);
+    const row = element('li', `monitor-item monitor-card${attention ? ' is-attention' : ''}`);
     row.dataset.sortTime = String(item.occurred_at || '');
+    row.dataset.monitoringItemKey = key;
+    row.dataset.system = category?.system || '';
+    if (snoozed.has(key)) row.classList.add('is-snoozed');
     const title = item.title || '消息';
-    // 层级（用户 2026-11-28）：最主要的是标题、状态与正文；来源与类别、运单号放在其下的次要一行。
+    const detailId = `monitor-detail-${++detailSeq}`;
+    const replyable = canReply(item);
+    const specs = visibleSpecs(item);
+    const primary = replyable ? null : primarySpec(item);
+    const expandable = replyable || specs.length > 0;
+    const defaultOperation = replyable ? 'reply' : primary ? opKey(primary) : specs[0] ? opKey(specs[0]) : '';
+
+    // 第一行：状态、平台；右侧未读点、时间、展开箭头。
     const head = element('div', 'monitor-item-head');
     const status = element('span', 'monitor-item-status', item.status_label || '状态未确认');
     status.dataset.tone = attention ? 'attention' : 'neutral';
-    head.append(element('span', 'monitor-item-title', title), status);
+    head.append(status, platformTag(category?.system, category?.source_label));
     const aside = element('div', 'monitor-item-aside');
+    if (attention) {
+      const dot = element('span', 'monitor-item-unread');
+      dot.title = '待我处理';
+      dot.setAttribute('aria-label', '待我处理');
+      aside.append(dot);
+    }
     aside.append(element('span', 'monitor-item-time', item.occurred_at || '时间未提供'));
+    if (expandable) {
+      const chevron = element('button', 'monitor-item-chevron');
+      chevron.type = 'button';
+      chevron.setAttribute('aria-controls', detailId);
+      chevron.setAttribute('aria-expanded', 'false');
+      chevron.setAttribute('aria-label', `展开处理：${title}`);
+      const icon = element('i');
+      icon.setAttribute('data-feather', 'chevron-down');
+      chevron.append(icon);
+      chevron.addEventListener('click', () => toggleItem(row, item, category, defaultOperation, chevron, true));
+      aside.append(chevron);
+    }
     head.append(aside);
-    row.append(head);
+    row.append(head, element('div', 'monitor-item-title', title));
 
     const body = element('div', 'monitor-item-body');
     const content = String(item.content || '').trim();
@@ -435,28 +586,57 @@
     } else if (content !== title) {
       const details = element('details');
       details.dataset.itemId = String(item.id || '');
-      details.open = expanded.has(String(item.id || ''));
+      details.open = expandedDetails.has(String(item.id || ''));
       const summary = element('summary', 'monitor-item-summary');
       summary.append(element('span', 'monitor-item-preview', content), element('span', 'monitor-item-hint', '展开查看完整正文'));
       details.append(summary, element('p', 'monitor-item-content', content));
       body.append(details);
     }
-    const meta = element('div', 'monitor-item-meta');
-    const kind = element('span', 'monitor-item-kind', `${shortSource(category.source_label, category.system)} · ${kindLabel(category)}`);
-    kind.dataset.system = category.system || '';
-    if (item.source_label) kind.title = item.source_label;
-    meta.append(kind);
-    if (item.waybill_no) meta.append(element('span', 'monitor-item-waybill', `运单 ${item.waybill_no}`));
-    body.append(meta);
+    if (item.waybill_no) {
+      // 运单 / 类型上下文。
+      const context = element('div', 'monitor-item-meta');
+      context.append(element('span', 'monitor-item-waybill', `运单 ${item.waybill_no}`), element('span', 'monitor-item-type', kindLabel(category)));
+      body.append(context);
+    }
     row.append(body);
 
+    // 底部：左边类别；右边固定顺序 稍后 → 更多 → 主操作 → 原页。
     const foot = element('div', 'monitor-item-foot');
-    row.append(foot);  // 回复表单展开在按钮行下面
-    if (item.reply && typeof item.reply === 'object') appendReply(row, foot, item, category);
-    if (item.actions && typeof item.actions === 'object' && window.OriginalPageActions) appendActions(row, foot, item);
+    const kind = element('span', 'monitor-item-kind', `${kindLabel(category)} · ${item.status_label || '状态未确认'}`);
+    kind.dataset.system = category?.system || '';
+    if (item.source_label) kind.title = item.source_label;
+    foot.append(kind);
+    const ops = element('div', 'monitor-card-actions');
+    const later = textButton('monitor-card-later', snoozed.has(key) ? '恢复' : '稍后',
+      '本页暂时移到列表末尾，不改变原系统状态；刷新页面后恢复');
+    later.addEventListener('click', () => snooze(row, key, later));
+    ops.append(later);
+    const others = specs.filter((spec) => !primary || opKey(spec) !== opKey(primary));
+    if (others.length) {
+      ops.append(menuWrap('更多', 'monitor-card-text monitor-card-more',
+        others.map((spec) => ({ spec, label: spec.label })),
+        ({ spec }, toggle) => expandItem(row, item, category, opKey(spec), toggle)));
+    }
+    if (replyable) {
+      const toggle = element('button', 'monitor-reply-toggle action-button is-primary monitor-card-primary', '回复');
+      toggle.type = 'button';
+      toggle.setAttribute('aria-label', `回复问题件：${item.title || item.waybill_no || ''}`);
+      toggle.setAttribute('aria-controls', detailId);
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.addEventListener('click', () => toggleItem(row, item, category, 'reply', toggle));
+      ops.append(toggle);
+    } else if (primary) {
+      const button = element('button', 'action-button is-primary monitor-card-primary', primary.label);
+      button.type = 'button';
+      button.dataset.operation = primary.operation;
+      button.setAttribute('aria-controls', detailId);
+      button.setAttribute('aria-expanded', 'false');
+      button.addEventListener('click', () => toggleItem(row, item, category, opKey(primary), button));
+      ops.append(button);
+    }
     const openUrl = safeOpenUrl(item.open_url);
     if (openUrl) {
-      const link = element('a', 'monitor-item-link');
+      const link = element('a', 'monitor-item-link monitor-card-text');
       link.href = openUrl;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
@@ -466,34 +646,188 @@
       const icon = element('i');
       icon.setAttribute('data-feather', 'arrow-up-right');
       link.append(icon);
-      foot.append(link);
+      ops.append(link);
     }
-    if (!foot.childElementCount) foot.remove();
+    foot.append(ops);
+    row.append(foot);
+    if (item.reply && typeof item.reply === 'object' && repliedItems.has(replyKey(item))) {
+      status.replaceChildren(document.createTextNode('已回复'));
+      status.dataset.tone = 'done';
+      row.append(element('p', 'monitor-reply-done', repliedItems.get(replyKey(item))));
+    }
+    if (item.actions && typeof item.actions === 'object' && processedItems.has(actionStatusKey(item))) {
+      status.replaceChildren(document.createTextNode(processedItems.get(actionStatusKey(item))));
+      status.dataset.tone = 'done';
+    }
 
+    const detail = element('div', 'monitor-inline');
+    detail.id = detailId;
+    detail.dataset.inlineDetail = '';
+    detail.hidden = true;
+    row.append(detail);
+    if (expandable) {
+      row.classList.add('is-expandable');
+      // 点卡片空白处展开（按钮、链接、正文展开、处理区本身不算）。
+      row.addEventListener('click', (event) => {
+        if (!row.classList.contains('is-expandable')) return;
+        if (event.target.closest('button, a, input, select, textarea, label, summary, [data-inline-detail], .monitor-more-menu')) return;
+        if (window.getSelection?.().toString()) return;
+        toggleItem(row, item, category, defaultOperation,
+          row.querySelector('.monitor-card-primary') || row.querySelector('.monitor-item-chevron'), true);
+      });
+    }
     return row;
   }
 
-  function appendActions(row, foot, item) {
-    // 原页按钮（console/static/original_page_actions.js）：原页会拦下的不显示，轮到我做的那个是主按钮。
-    const key = `${item.actions.platform}:${item.actions.account_id}:${item.actions.item?.external_id || item.id}`;
-    const bar = element('div', 'monitor-actions');
-    const setStatus = (text) => {
+  function snooze(row, key, button) {
+    if (expandedEntry?.row === row) collapseItem({ focus: false });
+    if (snoozed.has(key)) {
+      snoozed.delete(key);
+      row.classList.remove('is-snoozed');
+      button.textContent = '稍后';
+      if (expandedEntry) return;  // 展开期间不重排，收起后按时间重画
+      renderAll(lastFailures);
+      return;
+    }
+    snoozed.add(key);
+    row.classList.add('is-snoozed');
+    button.textContent = '恢复';
+    els.items.append(row);
+    button.focus();
+  }
+
+  function syncExpanded(row, open) {
+    row.classList.toggle('is-expanded', open);
+    row.querySelectorAll('[aria-controls]').forEach((node) => node.setAttribute('aria-expanded', String(open)));
+    const chevron = row.querySelector('.monitor-item-chevron');
+    if (chevron) {
+      const title = row.querySelector('.monitor-item-title')?.textContent || '';
+      chevron.setAttribute('aria-label', `${open ? '收起' : '展开处理'}：${title}`);
+    }
+  }
+
+  function toggleItem(row, item, category, operation, trigger, anyOperation = false) {
+    // 再点同一个主操作 / 箭头 / 卡片空白处收起；点另一个动作则在同一张卡里切换。
+    if (expandedEntry?.row === row && (anyOperation || expandedEntry.operation === operation)) { collapseItem(); return; }
+    expandItem(row, item, category, operation, trigger);
+  }
+
+  function expandItem(row, item, category, operation, trigger) {
+    closeMenus();
+    if (expandedEntry && expandedEntry.row !== row && !collapseItem({ focus: false })) return;
+    if (expandedEntry?.row === row) {
+      if (!releaseReply()) return;
+      renderDetail(row, item, category, operation);
+      focusFirstField(expandedEntry.detail);
+      return;
+    }
+    const detail = row.querySelector('[data-inline-detail]');
+    if (!detail) return;
+    expandedEntry = { key: row.dataset.monitoringItemKey, row, detail, operation, replyKey: item.reply ? replyKey(item) : '',
+      trigger: trigger || row.querySelector('.monitor-card-primary') || row.querySelector('.monitor-item-chevron') };
+    detail.hidden = false;
+    syncExpanded(row, true);
+    renderDetail(row, item, category, operation);
+    focusFirstField(detail);
+  }
+
+  function focusFirstField(container) {
+    const field = container.querySelector('textarea:not([readonly]), input:not([readonly]):not([type="hidden"]), select');
+    (field || container.querySelector('button'))?.focus({ preventScroll: false });
+  }
+
+  function renderDetail(row, item, category, operation) {
+    const { detail } = expandedEntry;
+    expandedEntry.operation = operation;
+    const specs = visibleSpecs(item);
+    const choices = [...(canReply(item) ? [{ op: 'reply', label: '回复', operation: 'reply' }] : []),
+      ...specs.map((spec) => ({ op: opKey(spec), label: spec.label, operation: spec.operation, spec }))];
+    const nodes = [];
+    if (choices.length > 1) {
+      // 动作切换：只显示当前状态允许的动作（frontend-spec 70c）。
+      const tabs = element('div', 'monitor-inline-tabs');
+      tabs.setAttribute('role', 'group');
+      tabs.setAttribute('aria-label', '处理动作');
+      choices.forEach((choice) => {
+        const tab = element('button', 'monitor-inline-tab', choice.label);
+        tab.type = 'button';
+        tab.dataset.operation = choice.operation;
+        tab.setAttribute('aria-pressed', String(choice.op === operation));
+        if (choice.op === operation) tab.classList.add('is-active');
+        tab.addEventListener('click', () => {
+          if (choice.op === expandedEntry?.operation) return;
+          if (!releaseReply()) return;
+          renderDetail(row, item, category, choice.op);
+          focusFirstField(detail);
+        });
+        tabs.append(tab);
+      });
+      tabs.append(element('span', 'monitor-inline-hint', '仅显示当前状态允许的动作'));
+      nodes.push(tabs);
+    }
+    const slot = element('div', 'monitor-inline-slot');
+    nodes.push(slot);
+    detail.replaceChildren(...nodes);
+    if (operation === 'reply') {
+      const key = replyKey(item);
+      const draft = replyDrafts.get(key) || { values: window.ProblemReplyForm.freshDraft(item.reply.form), uuid: '' };
+      draft.open = true;
+      replyDrafts.set(key, draft);
+      expandedEntry.replyKey = key;
+      slot.append(replyForm(item, key, draft));
+      return;
+    }
+    const spec = specs.find((candidate) => opKey(candidate) === operation);
+    if (!spec) { slot.append(element('p', 'monitor-inline-hint', '这个动作当前不可用，请刷新后再试。')); return; }
+    const statusKey = actionStatusKey(item);
+    const draftKey = `${row.dataset.monitoringItemKey}|${operation}`;
+    const draft = actionDrafts.get(draftKey) || {};
+    actionDrafts.set(draftKey, draft);
+    const context = { platform: item.actions.platform, account_id: item.actions.account_id, item: item.actions.item };
+    window.OriginalPageActions.openInline(slot, spec, context, (done) => {
+      actionDrafts.delete(draftKey);
+      processedItems.set(statusKey, `已${done.label}`);
       const status = row.querySelector('.monitor-item-status');
-      if (!status) return;
-      status.replaceChildren(document.createTextNode(text));
-      status.dataset.tone = 'done';
-    };
-    if (processedItems.has(key)) setStatus(processedItems.get(key));
-    const primary = primarySpec(item);
-    const shown = window.OriginalPageActions.renderButtons(bar, item.actions, {
-      hideBlocked: true,
-      primary: primary ? `${primary.kind}:${primary.operation}` : '',
-      onDone: (spec) => {
-        processedItems.set(key, `已${spec.label}`);
-        setStatus(`已${spec.label}`);
-      }
-    });
-    if (shown) foot.append(bar);
+      if (status) { status.replaceChildren(document.createTextNode(`已${done.label}`)); status.dataset.tone = 'done'; }
+    }, { draft, onClose: () => { if (expandedEntry?.detail === detail && expandedEntry.operation === operation) collapseItem(); } });
+  }
+
+  function releaseReply() {
+    // 回复发送中不能收起或切换（结果要写回同一个表单）；其他情况保留草稿、关闭表单。
+    if (expandedEntry?.operation !== 'reply') return true;
+    const draft = replyDrafts.get(expandedEntry.replyKey);
+    if (draft?.values?.sending) return false;
+    if (draft) draft.open = false;
+    return true;
+  }
+
+  function collapseItem({ focus = true } = {}) {
+    if (!expandedEntry) return true;
+    if (!releaseReply()) return false;
+    const { row, detail, trigger } = expandedEntry;
+    expandedEntry = null;
+    detail.replaceChildren();
+    detail.hidden = true;
+    if (row) syncExpanded(row, false);
+    else if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    if (focus && trigger?.isConnected) trigger.focus();
+    flushDeferredRender();
+    return true;
+  }
+
+  function onKeydown(event) {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (root.querySelector('.monitor-more-menu:not([hidden])')) {
+      const open = root.querySelector('.monitor-more-menu:not([hidden])');
+      closeMenus();
+      open.parentElement?.querySelector('[aria-haspopup="menu"]')?.focus();
+      return;
+    }
+    if (expandedEntry && !document.querySelector('dialog[open]')) collapseItem();
+  }
+
+  function onDocumentClick(event) {
+    if (!event.target.closest?.('.monitor-menu-wrap')) closeMenus();
   }
 
   function replyKey(item) {
@@ -501,60 +835,25 @@
     return [reply.platform, reply.account_id, reply.source_direction, reply.external_id].join(':');
   }
 
-  function replyOpen() {
-    return [...replyDrafts.values()].some((draft) => draft.open);
-  }
-
   function flushDeferredRender() {
-    if (replyOpen() || !deferredRender) return;
+    if (expandedEntry || !deferredRender) return;
     const run = deferredRender;
     deferredRender = null;
     run();
   }
 
-  function appendReply(row, foot, item, category) {
-    const key = replyKey(item);
-    if (repliedItems.has(key)) {
-      row.querySelector('.monitor-item-status')?.replaceChildren(document.createTextNode('已回复'));
-      row.append(element('p', 'monitor-reply-done', repliedItems.get(key)));
-      return;
-    }
-    const toggle = element('button', 'monitor-reply-toggle action-button is-primary', '回复');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-label', `回复问题件：${item.title || item.waybill_no || ''}`);
-    foot.append(toggle);
-    const draft = replyDrafts.get(key);
-    if (draft?.open) row.append(replyForm(item, key, draft));
-    toggle.addEventListener('click', () => {
-      const current = replyDrafts.get(key);
-      if (current?.open) { closeReply(key, row); return; }
-      const fresh = current || { values: window.ProblemReplyForm.freshDraft(item.reply.form), uuid: '' };
-      fresh.open = true;
-      replyDrafts.set(key, fresh);
-      row.querySelector('.monitor-reply')?.remove();
-      row.append(replyForm(item, key, fresh));
-      row.querySelector('.monitor-reply textarea')?.focus();
-    });
-  }
-
-  function closeReply(key, row) {
-    const draft = replyDrafts.get(key);
-    if (draft?.values?.sending) return;
-    replyDrafts.delete(key);
-    row?.querySelector('.monitor-reply')?.remove();
-    flushDeferredRender();
-  }
-
   function replyForm(item, key, draft) {
-    // The original page's reply form with its own 保存 / 取消 (console/static/problem_reply_form.js, 2026-11-27).
+    // The original page's reply form (console/static/problem_reply_form.js, 2026-11-27), mounted in the card.
     const form = element('div', 'monitor-reply');
     const fields = element('div', 'monitor-reply-fields');
     window.ProblemReplyForm.render(fields, item.reply.form, draft.values, {
       accountId: item.reply.account_id,
       item: { external_id: item.reply.external_id, waybill_no: item.reply.waybill_no, registered_at: item.reply.registered_at },
+      saveLabel: '发送回复',
+      cancelLabel: '收起',
       onForwarded: () => { repliedItems.set(key, '已转发通知网点'); },
       onSave: () => sendReply(item, key, draft, form),
-      onCancel: () => closeReply(key, form.closest('li'))
+      onCancel: () => { if (expandedEntry?.operation === 'reply') collapseItem(); }
     });
     form.append(fields);
     return form;
@@ -599,17 +898,25 @@
       repliedItems.set(key, `已回复：${replyText}`);
       replyDrafts.delete(key);
       const row = current.closest('li');
-      current.remove();
       if (row) {
         row.querySelector('.monitor-reply-toggle')?.remove();
-        row.querySelector('.monitor-item-status')?.replaceChildren(document.createTextNode('已回复'));
-        row.append(element('p', 'monitor-reply-done', `已回复：${replyText}`));
+        if (!visibleSpecs(item).length) {
+          row.classList.remove('is-expandable');
+          row.querySelector('.monitor-item-chevron')?.remove();
+        }
+        const status = row.querySelector('.monitor-item-status');
+        if (status) { status.replaceChildren(document.createTextNode('已回复')); status.dataset.tone = 'done'; }
+        row.querySelector('.monitor-reply-done')?.remove();
+        row.querySelector('.monitor-item-foot')?.after(element('p', 'monitor-reply-done', `已回复：${replyText}`));
       }
-      flushDeferredRender();
+      const focusTarget = row?.querySelector('.monitor-item-chevron') || row?.querySelector('.monitor-card-later');
+      if (expandedEntry?.row === row) collapseItem({ focus: false });
+      else current.remove();
+      if (focusTarget?.isConnected) focusTarget.focus();
     } catch (error) {
       draft.values.sending = false;
       draft.values.error = draft.uuid
-        ? '网络中断，不确定是否已提交；请先到原平台核对，再点“提交回复”（会按同一请求核对，不会重复回复）'
+        ? '网络中断，不确定是否已提交；请先到原平台核对，再点“发送回复”（会按同一请求核对，不会重复回复）'
         : `${error.message || '回复失败'}；内容已保留，可重试`;
       const next = replyForm(item, key, draft);
       current.replaceWith(next);
@@ -651,6 +958,7 @@
       if (!Array.isArray(payload.items)) throw new Error('消息响应不完整，请稍后刷新');
       setOpenUrl(payload.open_url || selected.open_url);
       const expanded = new Set(Array.from(els.items.querySelectorAll('details[open]')).map((node) => node.dataset.itemId));
+      dropExpandedCard();
       els.items.replaceChildren(...payload.items.map((item) => createMessageItem(item, expanded)));
       if (window.feather) window.feather.replace();
       displayedItemsKey = key;
@@ -695,7 +1003,8 @@
   }
 
   function renderAll(failed) {
-    if (replyOpen()) { deferredRender = () => renderAll(failed); return; }
+    lastFailures = failed;
+    if (expandedEntry) { deferredRender = () => renderAll(failed); return; }
     const expanded = new Set(Array.from(els.items.querySelectorAll('details[open]')).map((node) => node.dataset.itemId));
     const rows = allEntries.map(({ item, category }) => createMessageItem(item, expanded, category));
     if (pendingState.available && !cardFilter) {
@@ -703,7 +1012,9 @@
       root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: holder, status: null, platform: activeSource } }));
       Array.from(holder.children).forEach((node) => { node.classList.add('is-attention'); rows.push(node); });
     }
-    rows.sort((a, b) => sortTime(b) - sortTime(a));
+    // “稍后”的条目排在最后，其余按时间倒序。
+    rows.sort((a, b) => (Number(a.classList.contains('is-snoozed')) - Number(b.classList.contains('is-snoozed')))
+      || (sortTime(b) - sortTime(a)));
     els.items.replaceChildren(...rows);
     if (window.feather) window.feather.replace();
     displayedItemsKey = 'all';
@@ -893,6 +1204,8 @@
     if (pendingActive) root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
   }
   root.addEventListener('overview:pending', onPendingState);
+  document.addEventListener('keydown', onKeydown);
+  document.addEventListener('click', onDocumentClick);
   els.metrics.forEach((node) => node.addEventListener('click', () => selectCard(node.dataset.monitoringMetric)));
   els.refresh?.addEventListener('click', () => {
     if (refreshCooldown) return;
@@ -930,6 +1243,8 @@
     stopUpdates();
     visibilityObserver.disconnect();
     root.removeEventListener('overview:pending', onPendingState);
+    document.removeEventListener('keydown', onKeydown);
+    document.removeEventListener('click', onDocumentClick);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', stopUpdates);
     window.removeEventListener('pageshow', onPageShow);

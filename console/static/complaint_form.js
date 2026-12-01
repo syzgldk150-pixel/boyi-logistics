@@ -14,7 +14,9 @@
   };
   const uuid = () => (window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
-  function open(spec, baseContext, onDone) {
+  /** ``options.host`` ({container, onClose}) mounts the form inside a message card instead of a dialog
+   * (消息中心 frontend-spec 70); fields, linkage, checks and requests are the same. */
+  function open(spec, baseContext, onDone, options = {}) {
     const api = window.OriginalPageActions;
     const context = { ...baseContext };
     const editing = spec.operation === 'update';
@@ -23,15 +25,10 @@
     let requestId = uuid();
     const lookup = (operation, payload) => api.request('lookup', { ...context, kind: 'complaint_form', operation, payload });
 
-    const dialog = el('dialog', 'action-dialog complaint-dialog');
-    dialog.setAttribute('aria-label', spec.title);
-    const head = el('div', 'action-dialog-head');
-    head.append(el('h3', '', spec.title));
-    const close = el('button', 'action-dialog-close', '×');
-    close.type = 'button';
-    close.setAttribute('aria-label', '关闭');
-    head.append(close);
-    const body = el('div', 'action-dialog-body complaint-body');
+    const shell = api.frame(spec.title, 'complaint-dialog', options.host);
+    const dialog = shell.node;
+    const { head } = shell;
+    const body = el('div', `${shell.inline ? 'action-inline-body' : 'action-dialog-body'} complaint-body`);
     const rows = {};
     const row = (name, label, control, { required = false } = {}) => {
       const line = el('label', 'action-row');
@@ -356,15 +353,15 @@
     }
 
     // ---- 保存 ----
-    const foot = el('div', 'action-dialog-foot');
+    const foot = el('div', shell.inline ? 'action-inline-foot' : 'action-dialog-foot');
     const message = el('span', 'action-message');
+    message.setAttribute('role', 'status');
     const save = el('button', 'action-save', '保存');
     save.type = 'button';
-    const cancel = el('button', 'action-cancel', '取消');
+    const cancel = el('button', 'action-cancel', shell.cancelLabel);
     cancel.type = 'button';
-    foot.append(message, save, cancel);
-    const shut = () => { dialog.close(); dialog.remove(); };
-    close.addEventListener('click', shut);
+    if (shell.inline) foot.append(message, cancel, save); else foot.append(message, save, cancel);
+    const { shut } = shell;
     cancel.addEventListener('click', shut);
     save.addEventListener('click', async () => {
       const missing = Object.entries(rows).some(([name, entry]) => !entry.line.hidden && !entry.star.hidden && !String(values[name] || '').trim());
@@ -406,8 +403,7 @@
       top.append(line);
     }
     dialog.append(head, top, body, foot);
-    document.body.append(dialog);
-    dialog.showModal();
+    shell.mount();
     applyAgent();
     applyFixed();
     paintSubjects();
