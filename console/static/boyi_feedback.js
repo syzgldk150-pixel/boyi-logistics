@@ -99,7 +99,7 @@
   // -- 慢查询的等待状态 --------------------------------------------------------------------------
   // loading(container, {title, detail, rows})：容器里还没有结果时，放几行灰色占位和“已等 N 秒”，
   //   容器内容被页面换掉后计时自动停止。返回 stop()。
-  // busy(container, on)：已有结果时保留旧内容变浅，顶部一条细进度条，读完再换（不先清空）。
+  // busy(container, on)：已有结果时保留旧内容变浅，读完再换（不先清空、不加进度线）。
   function loading(container, { title = "正在读取…", detail = "", rows = 4 } = {}) {
     if (!container) return () => {};
     const box = el("div", "bf-loading");
