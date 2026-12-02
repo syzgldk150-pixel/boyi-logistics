@@ -335,8 +335,9 @@
 
     function conflictHtml() {
       if (!state.conflict) return "";
-      return `<div class="fs-conflict" role="alert"><div><b>这份草稿已被 ${escapeHtml(state.conflict.by || "别人")} 修改</b>
-        <p>你的改动没有覆盖对方。载入最新版本后，再决定怎么合并。</p></div>
+      return `<div class="fs-conflict" role="alert"><div class="fs-conflict__main"><span class="fs-conflict__icon" aria-hidden="true">!</span>
+        <div><b>这份草稿已被 ${escapeHtml(state.conflict.by || "别人")} 修改</b>
+        <p>你的改动没有覆盖对方。载入最新版本后，再决定怎么合并。</p></div></div>
         <button class="primary-btn hb-btn-sm" type="button" data-fee-reload>载入最新</button></div>`;
     }
 
