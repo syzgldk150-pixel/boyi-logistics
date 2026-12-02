@@ -126,7 +126,8 @@ class RonghuiSourcesTests(unittest.TestCase):
                 entries = table.get("history", {}).get(data["WORK_ORDER_CODE"], [])
                 return Response({"data": entries, "total": len(entries)})
             key = {"FIND_TAB_EXCEPTION_SIDE": "against", "FIND_TAB_EXCEPTION_REGISTER_CS": "filed",
-                   "FIND_TAB_EXCEPTION_APPEAL": "appeals", "FIND_TAB_UNITE_ORDERS_DQJ": "pickups"}.get(call_id)
+                   "FIND_TAB_EXCEPTION_APPEAL": "appeals", "FIND_TAB_UNITE_ORDERS_DQJ": "pickups",
+                   "FIND_TAB_UNITE_ORDERS": "orders"}.get(call_id)
             if key:
                 rows = table.get(key, [])
                 start = data["pageIndex"] * data["pageSize"]
@@ -419,6 +420,35 @@ class RonghuiSourcesTests(unittest.TestCase):
         self.data["price_default"]["pickups"] = [pickup(STATUS="9")]
         with self.assertRaises(source.RonghuiMonitoringError):
             self.items("ronghui:pickups")
+
+    def test_orders_waiting_for_us_are_listed_with_accept_and_manual_types_blocked(self):
+        self.data["price_default"]["orders"] = [
+            pickup(TX_LOGISTIC_ID="D-1", PREPARE_SITE="邵阳大祥站", ORDER_TYPE="小程序", CREATE_DATE="2026-10-15 08:00:00"),
+            pickup(TX_LOGISTIC_ID="D-2", PREPARE_SITE="邵阳大祥站", ORDER_TYPE="风火递", CREATE_DATE="2026-10-15 08:00:00"),
+            pickup(TX_LOGISTIC_ID="D-3", PREPARE_SITE="虚构别的网点", ORDER_TYPE="小程序", CREATE_DATE="2026-10-15 08:00:00"),
+        ]
+        result = self.items("ronghui:orders")
+        self.assertEqual({"D-1", "D-2"}, {item["id"] for item in result["items"]})
+        specs = {item["id"]: item["actions"]["specs"][0] for item in result["items"]}
+        self.assertEqual(("order", "accept", ""), (specs["D-1"]["kind"], specs["D-1"]["operation"], specs["D-1"]["blocked"]))
+        self.assertIn("风火递", specs["D-2"]["blocked"])
+        sent = self.calls("FIND_TAB_UNITE_ORDERS")[0].kwargs["data"]
+        self.assertEqual(("4", "7390101"), (sent["STATUS"], sent["LOGIN_SITE_CODE"]))
+        self.data["price_default"]["orders"] = [pickup(STATUS="1", PREPARE_SITE="邵阳大祥站")]
+        with self.assertRaises(source.RonghuiMonitoringError):
+            self.items("ronghui:orders")
+
+    def test_pending_order_items_read_only_the_two_order_accounts(self):
+        self.data["daxiang_s"]["orders"] = [pickup(TX_LOGISTIC_ID="S-1", PREPARE_SITE="邵阳大祥S站",
+                                                   CREATE_DATE="2026-10-15 08:00:00")]
+        items, failures = source.pending_order_items(self.open)
+        self.assertEqual((["S-1"], []), ([item["id"] for item in items], failures))
+        self.assertEqual("ronghui_daxiang_s", items[0]["actions"]["account_id"])
+        self.assertFalse(self.sessions["default"].post.called or self.sessions["self_pickup_problem_upload"].post.called)
+        self.failing_open["price_default"] = TMSAuthStateError("AUTH_REQUIRED", "融辉登录态已失效，请重新登录。")
+        _items, failures = source.pending_order_items(self.open)
+        self.assertEqual(1, len(failures))
+        self.assertIn("登录态已失效", failures[0])
 
     # -- 四个账号合并 ----------------------------------------------------------------------------
 

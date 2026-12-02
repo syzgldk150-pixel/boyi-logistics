@@ -33,9 +33,9 @@
       note: [[['ronghui:complaints_against', 'ronghui:complaints_filed'], '投诉'], [['ronghui:appeals'], '申诉'],
         [['yunda:arbitrations'], '仲裁']],
       hint: '融辉被投诉方与投诉方未完结投诉、融辉未完结申诉、韵达未结束仲裁' },
-    'transfers': { label: '调拨件', tone: 'warning', sum: ['ronghui:pickups', 'yunda:transfers'],
-      note: [[['ronghui:pickups'], '代取件'], [['yunda:transfers'], '调拨件']],
-      hint: '融辉未揽收的代取件与韵达待接单的调拨件' },
+    'transfers': { label: '调拨件', tone: 'warning', sum: ['ronghui:orders', 'ronghui:pickups', 'yunda:transfers'],
+      note: [[['ronghui:orders'], '待接单'], [['ronghui:pickups'], '代取件'], [['yunda:transfers'], '调拨件']],
+      hint: '融辉“订单管理”等我方接的单、我方下单未揽收的代取件与韵达待接单的调拨件（待接单的后台会自动接单）' },
     'announcements': { label: '公告', tone: 'info', sum: ['ronghui:announcements'], note: [] }
   };
   const monitoringRequestTimeoutMs = 8000;
@@ -421,7 +421,7 @@
   const primaryOperations = [
     'work_order:respond', 'work_order:finish', 'complaint_against:reply',
     'cssp:prompt_resp', 'cssp:first_reply', 'cssp:reply_handling', 'cssp:statement',
-    'cssp_cui:reply', 'transfer:accept', 'arbitration:redeclare'
+    'cssp_cui:reply', 'transfer:accept', 'order:accept', 'arbitration:redeclare'
   ];
 
   function primarySpec(item) {
@@ -433,7 +433,7 @@
   // 仲裁等是“等对方处理”，其中仲裁“退单,可继续申报”等有主按钮时也算待我处理。
   const attentionCategories = [
     'ronghui:work_response', 'ronghui:work_processing', 'ronghui:problems', 'ronghui:complaints_against',
-    'yunda:work_orders', 'yunda:work_order_replies', 'yunda:problems', 'yunda:transfers'
+    'yunda:work_orders', 'yunda:work_order_replies', 'yunda:problems', 'yunda:transfers', 'ronghui:orders'
   ];
 
   function needsMe(item, category) {

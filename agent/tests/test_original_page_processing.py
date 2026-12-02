@@ -144,6 +144,45 @@ class ComplaintTests(unittest.TestCase):
         self.assertEqual("TAB_UNITE_ORDERS_UPT", save.call_args[0][2][0][0])
 
 
+class OrderAcceptTests(unittest.TestCase):
+    """融辉“订单管理”接单（原页 getOrderFun）：只接待接单、本网点接单的单，读回待揽收才算成功。"""
+
+    def run_accept(self, rows):
+        with patch.object(base, "_read_user_info_cookie", return_value=USER), \
+                patch.object(base, "_resolve_ronghui_page_context", return_value={"page_id": "P", "url": "u"}), \
+                patch.object(processing, "_order_row", side_effect=rows), patch.object(processing, "_server_now", return_value="T"), \
+                patch.object(processing, "_save", return_value={"success": True}) as save:
+            result = processing.run("ronghui", "process", object(), {"kind": "order", "operation": "accept",
+                                                                      "item": {"external_id": "D1"}, "payload": {}})
+        return result, save
+
+    def test_accept_saves_the_page_row_and_reads_back_waiting_collection(self):
+        site = USER["loginSiteName"]
+        result, save = self.run_accept([{"TX_LOGISTIC_ID": "D1", "STATUS": 4, "PREPARE_SITE": site, "ORDER_TYPE": "小程序"},
+                                        {"TX_LOGISTIC_ID": "D1", "STATUS": 1, "PREPARE_SITE": site}])
+        self.assertTrue(result["verified"])
+        table, rows = save.call_args[0][2][0]
+        self.assertEqual("TAB_UNITE_ORDERS_UPT", table)
+        self.assertEqual({"TX_LOGISTIC_ID": "D1", "STATUS": 1, "MODIFIER": USER["loginEmpName"], "MODIFY_DATE": "T",
+                          "MODIFY_SITE": site}, rows[0])
+
+    def test_accept_without_read_back_is_unknown(self):
+        site = USER["loginSiteName"]
+        with self.assertRaises(processing.ProcessingError) as ctx:
+            self.run_accept([{"TX_LOGISTIC_ID": "D1", "STATUS": 4, "PREPARE_SITE": site},
+                             {"TX_LOGISTIC_ID": "D1", "STATUS": 4, "PREPARE_SITE": site}])
+        self.assertEqual("WRITE_OUTCOME_UNKNOWN", ctx.exception.code)
+
+    def test_accept_refuses_other_sites_wrong_status_and_fee_order_types(self):
+        site = USER["loginSiteName"]
+        for row, reason in (({"STATUS": 4, "PREPARE_SITE": "虚构别的网点"}, "仅支持接单网点进行接单"),
+                            ({"STATUS": 1, "PREPARE_SITE": site}, "此订单状态暂不支持接单"),
+                            ({"STATUS": 4, "PREPARE_SITE": site, "ORDER_TYPE": "万邦平台"}, "万邦平台")):
+            with self.assertRaises(processing.ProcessingError) as ctx:
+                _result, save = self.run_accept([{"TX_LOGISTIC_ID": "D1", **row}])
+            self.assertIn(reason, str(ctx.exception))
+
+
 class YundaTests(unittest.TestCase):
     def test_cssp_prompt_response_posts_like_the_page_and_reads_back(self):
         import datetime as dt

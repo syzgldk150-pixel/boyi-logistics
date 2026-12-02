@@ -16,7 +16,10 @@
   ``ARBITRATE_STATUS`` 为“待审核/待复审”算未完结；
 * 申诉：“申诉登记” ``FIND_TAB_EXCEPTION_APPEAL``，申诉状态 ``COMPLAINT_STATUS`` 为“待审核/待处理”；
 * 代取件：“网点代取件业务” ``FIND_TAB_UNITE_ORDERS_DQJ``（只有大祥、大祥S账号有此页），订单状态
-  ``STATUS`` 0 待分配 / 4 待接单 / 1 待揽收 算未完结。
+  ``STATUS`` 0 待分配 / 4 待接单 / 1 待揽收 算未完结。这是我方下单、等别的网点接的单。
+* 待接单订单：“订单管理” ``FIND_TAB_UNITE_ORDERS``（只有大祥、大祥S账号有此页，2026-12-01 只读核实），
+  订单状态 4 待接单且接单网点 ``PREPARE_SITE`` 是本网点的单（要我方接的单）；后台每 2 分钟自动接单，
+  风火递、万邦平台订单只提醒（``agent/tms_runtime/auto_accept.py``，用户 2026-12-02 定）。
 """
 
 from __future__ import annotations
@@ -41,7 +44,8 @@ from agent.tms_runtime.scripts.customer_service_problem import (
 )
 from agent.tms_runtime.session_validators import looks_like_ronghui_login
 from shared.original_page_actions import (
-    appeal_create_spec, appeal_specs, complaint_against_specs, complaint_form_spec, complaint_filed_specs, pickup_specs, problem_forward_spec, work_order_specs,
+    ORDER_PENDING_STATUS, appeal_create_spec, appeal_specs, complaint_against_specs, complaint_form_spec, complaint_filed_specs,
+    order_specs, order_status, pickup_specs, problem_forward_spec, work_order_specs,
 )
 from shared.problem_reply_rules import ronghui_reply_form
 
@@ -79,6 +83,7 @@ SOURCES: dict[str, Source] = {
     "ronghui:appeals": Source("申诉 · 未完结", "申诉登记", "appeal", call_id="FIND_TAB_EXCEPTION_APPEAL"),
     "ronghui:pickups": Source("代取件 · 未揽收", "网点代取件业务", "pickup", call_id="FIND_TAB_UNITE_ORDERS_DQJ",
                               optional_menu=True),
+    "ronghui:orders": Source("代取件 · 待接单", "订单管理", "order", call_id="FIND_TAB_UNITE_ORDERS", optional_menu=True),
     "ronghui:announcements": Source("未读公告与消息", "公告查询", "notice", is_exception=False),
 }
 ITEM_CATEGORY_IDS = frozenset(SOURCES)
@@ -101,6 +106,9 @@ COMPLAINT_DATES = ("EXCEPTION_DATE", "REGISTER_DATE", "MODIFY_DATE", "AUDIT_DATE
 APPEAL_DATES = ("CREATE_DATE", "REGISTER_DATE", "MODIFY_DATE", "AUDIT_DATE", "DEAL_DATE", "FIRST_AUDIT_DATE",
                 "REPEAT_AUDIT_DATE")
 PICKUP_DATES = ("CREATE_DATE", "UPDATE_DATE")
+ORDER_DATES = ("CREATE_DATE", "MODIFY_DATE")
+# 自动接单只读这两个账号（其他两个账号没有“订单管理”页）。
+ORDER_ACCOUNTS = tuple(entry for entry in ACCOUNTS if entry[0] in {"price_default", "daxiang_s"})
 
 
 class RonghuiMonitoringError(ValueError):
@@ -582,8 +590,55 @@ def _pickup_items(account: Account, source: Source) -> list[dict[str, Any]]:
     return items
 
 
+def _order_items(account: Account, source: Source) -> list[dict[str, Any]]:
+    context = _account_context(account, source.menu)
+    window = _window_range(COMPLAINT_LOOKBACK_DAYS)
+    data = {"searchDateType": "CREATE_DATE", "CREATE_DATE": window, "SEARCH_DATE_RANGE": window, "CODE_TYPE": "ORDER_BILL",
+            "STATUS": ORDER_PENDING_STATUS}
+    if account.site_type != "总部":
+        data["LOGIN_SITE_CODE"] = account.site_code
+    rows = _read_all(account.session, context, source.call_id, data, label="融辉订单管理")
+    items = []
+    for row in rows:
+        if order_status(row) != ORDER_PENDING_STATUS:
+            raise RonghuiMonitoringError("融辉订单管理按待接单查询却返回了其他状态，已停止展示该查询结果。")
+        if _text(row.get("PREPARE_SITE")) != account.site:
+            continue  # 本网点下单、等别的网点接的单不在这里处理
+        times = [row.get(key) for key in ORDER_DATES]
+        if not is_recent(times):
+            continue
+        identifier = _text(row.get("TX_LOGISTIC_ID"))
+        if not identifier:
+            raise RonghuiMonitoringError("融辉订单管理缺少订单号，请检查原系统。")
+        lines = [f"订单来源：{_text(row.get('ORDER_TYPE'))}" if row.get("ORDER_TYPE") else "",
+                 f"寄件人：{_text(row.get('SEND_NAME'))}" if row.get("SEND_NAME") else "",
+                 "寄件地址：" + "".join(_text(row.get(key)) for key in ("SEND_PROV", "SEND_CITY", "SEND_COUNTY", "SEND_ADDRESS"))
+                 if row.get("SEND_ADDRESS") else "",
+                 f"物品：{_text(row.get('ITEM_NAME'))}" if row.get("ITEM_NAME") else "",
+                 f"重量：{_text(row.get('WEIGHT'))} kg" if _text(row.get("WEIGHT")) else "",
+                 f"件数：{_text(row.get('PIECE_NUMBER'))}" if _text(row.get("PIECE_NUMBER")) else "",
+                 f"下单网点：{_text(row.get('ORDER_SITE'))}" if row.get("ORDER_SITE") else "",
+                 f"备注：{plain_text(row.get('REMARK'))}" if row.get("REMARK") else ""]
+        items.append({
+            "id": identifier, "title": f"待接单 {identifier}",
+            "content": "\n".join(filter(None, lines)) or "原系统正文为空",
+            "occurred_at": latest_activity(times), "status_label": "待接单",
+            "waybill_no": _text(row.get("BILL_CODE")), "source_label": _source_label(account, source.title),
+            "open_url": HOME, "order_type": _text(row.get("ORDER_TYPE")),
+            "actions": _actions(account, identifier, row, order_specs(row, account.site)),
+        })
+    return items
+
+
+def pending_order_items(open_session: Callable[[str], Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """后台自动接单用：大祥、大祥S两个账号“订单管理”里等我方接的单，及读取失败的账号说明。"""
+    merged, failures = _gather(open_session, ["ronghui:orders"], ORDER_ACCOUNTS)
+    return merged["ronghui:orders"], [f"{name}：{exc}" if isinstance(exc, (TMSAuthStateError, RonghuiMonitoringError))
+                                      else f"{name}：读取失败" for name, exc in failures["ronghui:orders"]]
+
+
 _READERS = {"work": _work_items, "notice": _notice_items, "problem": _problem_items, "complaint": _complaint_items,
-            "appeal": _appeal_items, "pickup": _pickup_items}
+            "appeal": _appeal_items, "pickup": _pickup_items, "order": _order_items}
 
 
 # -- 四个账号合并 ----------------------------------------------------------------------------
@@ -665,7 +720,7 @@ def _outcome(category_id: str, items: list, failures: list, accounts_total: int)
     if failures:
         return {"count": len(items), "status": "partial", "status_label": "部分账号读取失败",
                 "message": f"以下账号未计入：{_failure_text(failures)}。" + note}
-    open_label = {"notice": "未读", "problem": "未回复", "pickup": "未揽收"}.get(source.kind, "未完结")
+    open_label = {"notice": "未读", "problem": "未回复", "pickup": "未揽收", "order": "待接单"}.get(source.kind, "未完结")
     label = (STATE_LABELS.get(source.state) or open_label) if items else "暂无待办"
     return {"count": len(items), "status": "ok", "status_label": label, "message": note}
 

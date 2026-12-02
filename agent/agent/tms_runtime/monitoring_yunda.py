@@ -426,6 +426,11 @@ def _transfer_item(row: dict) -> dict[str, Any]:
     }
 
 
+def pending_transfer_items(session: Any) -> list[dict[str, Any]]:
+    """后台自动接单用：最近 3 天待接单的调拨件（与消息中心同一查询）。"""
+    return [_transfer_item(row) for row in _transfer_rows(session)]
+
+
 def _work_order_item(session: Any, row: dict, permissions: Any = None) -> dict[str, Any]:
     complaint_id = _text(row.get("complaintId"))
     if not complaint_id:

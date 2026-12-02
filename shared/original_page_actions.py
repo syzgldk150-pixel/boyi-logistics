@@ -509,6 +509,45 @@ def pickup_revoke_row(row: Mapping[str, Any], user_info: Mapping[str, Any], serv
             "REVOKE_MAN": _text(user_info.get("loginEmpName")), "REVOKE_MAN_CODE": _text(user_info.get("loginEmpCode"))}
 
 
+# 融辉“运单管理 / 订单管理”接单（原页 getOrderFun，2026-12-01 只读核实）：只有订单状态“待接单”（4）、
+# 接单网点是当前登录网点的单能接；提交 TAB_UNITE_ORDERS_UPT 把状态改成“待揽收”（1）并记修改人/时间/网点。
+# 风火递、万邦平台订单原页接单前要先确认收费（风火递另查报价、万邦扣信息费），用户 2026-12-02 定：
+# 这两种不自动接，只提醒人到原页处理。
+ORDER_MANUAL_TYPES = ("风火递", "万邦平台")
+ORDER_PENDING_STATUS = "4"
+ORDER_ACCEPTED_STATUS = "1"
+
+
+def order_status(row: Mapping[str, Any]) -> str:
+    return pickup_status(row)
+
+
+def order_manual_reason(row: Mapping[str, Any]) -> str:
+    order_type = _text(row.get("ORDER_TYPE"))
+    for name in ORDER_MANUAL_TYPES:
+        if name in order_type:
+            return f"{name}订单接单前原页要先确认收费，请到原系统“订单管理”手动接单。"
+    return ""
+
+
+def order_accept_block(row: Mapping[str, Any], login_site: str) -> str:
+    if order_status(row) != ORDER_PENDING_STATUS:
+        return "此订单状态暂不支持接单"
+    if not login_site or _text(row.get("PREPARE_SITE")) != login_site:
+        return "仅支持接单网点进行接单"
+    return order_manual_reason(row)
+
+
+def order_accept_row(row: Mapping[str, Any], user_info: Mapping[str, Any], server_now: str) -> dict[str, Any]:
+    return {"TX_LOGISTIC_ID": _text(row.get("TX_LOGISTIC_ID")), "STATUS": int(ORDER_ACCEPTED_STATUS),
+            "MODIFIER": _text(user_info.get("loginEmpName")), "MODIFY_DATE": server_now,
+            "MODIFY_SITE": _text(user_info.get("loginSiteName"))}
+
+
+def order_specs(row: Mapping[str, Any], login_site: str) -> list[dict[str, Any]]:
+    return [_spec("order", "accept", "接单", "接单", [], blocked=order_accept_block(row, login_site), confirm="确认是否接单？")]
+
+
 # ---------------------------------------------------------------------------------------------
 # 韵达快运工单（CSSP“工单处理”详情页按钮、“催单待回复”回复）
 # ---------------------------------------------------------------------------------------------
@@ -1365,7 +1404,9 @@ __all__ = [
     "APPEAL_SLOTS", "CLAIM_SLOTS", "appeal_delete_block", "appeal_specs", "complaint_against_specs", "complaint_appeal_block",
     "complaint_appeal_update", "complaint_cancel_block", "complaint_cancel_check", "complaint_claim_block", "complaint_claim_update",
     "complaint_filed_specs", "complaint_reply_guid", "complaint_reply_tables", "exception_path_row", "pickup_revoke_block",
-    "pickup_revoke_row", "pickup_specs", "pickup_status", "validate_complaint_appeal", "validate_complaint_claim",
+    "pickup_revoke_row", "pickup_specs", "pickup_status",
+    "ORDER_ACCEPTED_STATUS", "ORDER_MANUAL_TYPES", "ORDER_PENDING_STATUS", "order_accept_block", "order_accept_row",
+    "order_manual_reason", "order_specs", "order_status", "validate_complaint_appeal", "validate_complaint_claim",
     "validate_complaint_reply",
     "ActionRuleError", "DATE_FORMAT", "WORK_OPERATIONS", "WORK_SUBPAGE_APPEAL", "WORK_SUBPAGE_FOLLOW", "contact_text",
     "problem_forward_row", "problem_forward_spec", "problem_needs_seen", "problem_seen_row", "site_search_key",

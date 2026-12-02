@@ -734,6 +734,44 @@ def _pickup_revoke(session: Any, item: dict[str, Any], payload: dict[str, Any]) 
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": order_id}
 
 
+ORDER_MENU = "订单管理"
+
+
+def order_rows(session: Any, context: dict[str, str], user_info: dict[str, Any], *, status: str = "") -> list[dict[str, Any]]:
+    """“订单管理”原页查询（getQueryParam：按创建时间、本网点范围），最近 31 天。"""
+    window = _window()
+    data = {"searchDateType": "CREATE_DATE", "CREATE_DATE": window, "SEARCH_DATE_RANGE": window, "CODE_TYPE": "ORDER_BILL",
+            **_site_scope(user_info), **({"STATUS": status} if status else {})}
+    return _all_rows(session, context, "FIND_TAB_UNITE_ORDERS", data)
+
+
+def _order_row(session: Any, context: dict[str, str], user_info: dict[str, Any], order_id: str) -> dict[str, Any] | None:
+    matches = [row for row in order_rows(session, context, user_info) if _text(row.get("TX_LOGISTIC_ID")) == order_id]
+    if len(matches) > 1:
+        raise ProcessingError("INVALID_RESPONSE", "原系统同一订单号返回了多条记录，请到原系统核对。")
+    return matches[0] if matches else None
+
+
+def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    from shared.original_page_actions import ORDER_ACCEPTED_STATUS, order_accept_block, order_accept_row, order_status
+
+    order_id = _text(item.get("external_id"))
+    user_info = _user_info(session)
+    context = base._resolve_ronghui_page_context(session, ORDER_MENU)
+    row = _order_row(session, context, user_info, order_id)
+    if row is None:
+        raise ProcessingError("PROBLEM_NOT_FOUND", "原系统找不到这张订单，请刷新后重试。")
+    blocked = order_accept_block(row, _text(user_info.get("loginSiteName")))
+    if blocked:
+        raise ProcessingError("REPLY_RULE_REJECTED", blocked)
+    result = _save(session, context, [("TAB_UNITE_ORDERS_UPT", [order_accept_row(row, user_info, _server_now(session, context))])],
+                   "融辉订单接单")
+    after = _order_row(session, context, user_info, order_id)
+    if after is None or order_status(after) != ORDER_ACCEPTED_STATUS:
+        raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "接单已提交，但读回的订单状态不是待揽收，请到原系统核对，不要重复接单。")
+    return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": order_id}
+
+
 # ---------------------------------------------------------------------------------------------
 # 暂存附件（韵达快运工单回复、调拨件异常图片随处理动作一起提交）
 # ---------------------------------------------------------------------------------------------
@@ -1413,6 +1451,7 @@ PROCESS: dict[tuple[str, str, str], Handler] = {
     ("ronghui", "complaint_filed", "claim"): _complaint_filed_claim,
     ("ronghui", "appeal", "delete"): _appeal_delete,
     ("ronghui", "pickup", "revoke"): _pickup_revoke,
+    ("ronghui", "order", "accept"): _order_accept,
     **{("yunda", "cssp", operation): (lambda op: lambda s, i, p: _cssp_process(s, op, i, p))(operation)
        for operation in ("prompt_resp", "first_reply", "reply_handling", "claim", "statement", "extend", "turn_site")},
     ("yunda", "cssp_cui", "reply"): _cui_reply,

@@ -245,6 +245,15 @@ def send_tms_session_disconnected_alert(status_payload: dict[str, Any]) -> bool:
     )
 
 
+def send_auto_accept_notice(text: str) -> bool:
+    """自动接单结果（融辉代取件、韵达调拨件）发到与登录提醒相同的飞书推送目标（用户 2026-12-02）。"""
+    receive_id_type, receive_id = resolve_notify_target()
+    if not receive_id_type or not receive_id:
+        logger.warning("No Feishu notify target configured for auto-accept notice.")
+        return False
+    return send_text_sync(receive_id, text, receive_id_type=receive_id_type)
+
+
 def send_finance_anomaly_alert(payload: dict[str, Any]) -> bool:
     """Send only finance exceptions; normal daily synchronization stays silent."""
 
