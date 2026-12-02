@@ -41,6 +41,8 @@ def app():
 
 def test_permissions():
     assert console_permission("GET", "/modules/finance/delivery-bills") == "finance:view"
+    # 手机扫码分单结算页（2026-12-02）：打开只要查看权限，分给司机、确认、结算仍按各写接口的权限。
+    assert console_permission("GET", "/modules/finance/delivery-bills/scan") == "finance:view"
     assert console_permission("GET", "/finance/delivery-bills") == "finance:view"
     assert console_permission("POST", "/finance/delivery-bills/confirm") == "finance:operate"
     assert console_permission("POST", "/finance/delivery-bills/rules/trial") == "finance:operate"
@@ -58,6 +60,8 @@ def test_routes_dispatch():
     mock = Mock()
     assert finance.handle_get(mock, object(), "/modules/finance/delivery-bills", "", {})
     mock._render_delivery_bills.assert_called_once()
+    assert finance.handle_get(mock, object(), "/modules/finance/delivery-bills/scan", "", {})
+    mock._render_delivery_scan.assert_called_once()
     assert finance.handle_get(mock, object(), "/finance/delivery-bills", "", {"start": ["2026-11-01"]})
     assert mock._handle_delivery_bills_get.call_args.args[1] == "bill"
     assert finance.handle_get(mock, object(), "/finance/delivery-bills/rules", "", {})

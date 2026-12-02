@@ -140,3 +140,6 @@ select.db-driver-filter { width: 140px; padding-right: 24px; }
   .db-drivers { grid-template-columns: 1fr; }
   .db-drivers__list { position: static; }
 }
+
+/* 手机扫码分单入口（2026-12-02）是链接，样子和旁边的按钮一致。 */
+a.db-codes-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }

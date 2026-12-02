@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block title %}扫码分单结算 | {{ app_title }}{% endblock %}
+{% block body_class %}finance-page delivery-scan-page{% endblock %}
+{% block breadcrumb %}扫码分单结算{% endblock %}
+{% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261202-scan1">{% endblock %}
+
+{% block content %}
+{# 手机扫码分单结算（用户 2026-12-02）：连续扫主单条形码 → 每单实时显示派费（应付司机＝派送费＋增值费，
+   由 Agent 按单号查派件账单得出）→ 选司机 → 分给司机、确认、生成这位司机的结算单。
+   不在账单里、已分给别的司机、已在结算单里、确认不了的单只列出来，不处理。 #}
+<section class="ds" data-delivery-scan data-can-manage="{{ 'true' if can_manage else 'false' }}">
+  <a class="ds-back" href="/modules/finance/delivery-bills">‹ 返回派件账单</a>
+
+  <div class="ds-card ds-driver">
+    <label class="ds-field">司机
+      <select data-ds-driver aria-label="司机"><option value="">正在读取司机…</option></select>
+    </label>
+    <label class="ds-field" data-ds-new-wrap hidden>新司机名字
+      <input type="text" name="name" maxlength="40" autocomplete="off" data-ds-new-name placeholder="例如 张师傅">
+    </label>
+    <p class="ds-hint" data-ds-driver-note hidden></p>
+  </div>
+
+  <div class="ds-cam" data-ds-cam>
+    <video data-ds-video playsinline muted autoplay aria-label="摄像头画面"></video>
+    <div class="ds-aim" aria-hidden="true"></div>
+    <div class="ds-flash" data-ds-flash aria-hidden="true"></div>
+    <div class="ds-cam-idle" data-ds-idle>
+      <button type="button" class="ds-btn ds-btn--primary ds-btn--big" data-ds-start>打开摄像头扫码</button>
+      <p class="ds-hint">对准主单上的条形码，扫到会“嘀”一声并变绿；可以一直扫下去。</p>
+    </div>
+    <button type="button" class="ds-btn ds-cam-stop" data-ds-stop hidden>停止扫码</button>
+  </div>
+  <p class="ds-cam-error" data-ds-cam-error role="alert" hidden></p>
+  <p class="ds-toast" data-ds-toast role="status" aria-live="polite" hidden></p>
+
+  <form class="ds-manual" data-ds-manual novalidate>
+    <input type="text" name="code" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false"
+      placeholder="扫不出来时手动输入单号" aria-label="手动输入单号">
+    <button type="submit" class="ds-btn">添加</button>
+  </form>
+
+  <div class="ds-total" data-ds-total>
+    <span><b data-ds-count>0</b> 单可结算</span>
+    <span>派费合计 <b data-ds-sum>0.00</b> 元</span>
+    <small data-ds-total-note></small>
+  </div>
+
+  <ol class="ds-list" data-ds-list aria-label="已扫的单"></ol>
+  <p class="ds-empty" data-ds-empty>还没有扫到单。</p>
+
+  <div class="ds-actions">
+    <button type="button" class="ds-btn" data-ds-clear>清空</button>
+    <button type="button" class="ds-btn ds-btn--primary" data-ds-go disabled>分给司机并结算</button>
+  </div>
+  <p class="ds-hint ds-actions-note" data-ds-go-note></p>
+
+  <div class="ds-card ds-result" data-ds-result role="status" aria-live="polite" hidden></div>
+</section>
+{% endblock %}
+
+{% block scripts %}<script src="/static/vendor/zxing-library-0.23.0.min.js"></script>
+<script src="/static/finance_delivery_scan.js?v=20261202-scan1"></script>{% endblock %}

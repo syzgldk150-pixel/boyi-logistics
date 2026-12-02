@@ -50,6 +50,13 @@ class FinanceDeliveryBillsServiceMixin:
             station=STATION_NAME, max_span_days=MAX_SPAN_DAYS, roundings=ROUNDINGS,
         ))
 
+    def _render_delivery_scan(self, handler: BaseHTTPRequestHandler) -> None:
+        """手机扫码分单结算（2026-12-02）：扫主单条形码，分给司机、确认并生成结算单；接口都用派件账单现有的。"""
+        user = getattr(handler, "current_admin_user", None) or current_admin_user() or {}
+        can_manage = self._is_super_admin_user(user) or "finance:operate" in (user.get("access_permissions") or ())
+        template = self.template_env.get_template("finance_delivery_scan.html")
+        self._send_html(handler, template.render(app_title=self.settings.app_title, can_manage=can_manage))
+
     def _delivery_reply(self, handler: BaseHTTPRequestHandler, result: dict[str, Any], fallback: str) -> None:
         if result.get("ok"):
             self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": result.get("data")})

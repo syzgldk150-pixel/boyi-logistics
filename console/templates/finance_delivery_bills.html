@@ -5,7 +5,7 @@
 {% block breadcrumb %}派件账单{% endblock %}
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261120-grid">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261201-drivers1">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261202-scan1">{% endblock %}
 
 {% block content %}
 {# 派件账单（2026-11-24）：每日到货表里大祥S站的单 ∩ 融辉结算明细里已有“付派送费”的单。
@@ -30,6 +30,7 @@
       <button type="button" class="ghost-btn" data-db-range="last-month">上月</button>
     </div>
     <button type="button" class="ghost-btn db-codes-btn" data-db-open-codes>批量单号</button>
+    <a class="ghost-btn db-codes-btn" href="/modules/finance/delivery-bills/scan">手机扫码分单</a>
     <button type="submit" class="primary-btn pb-filters__go" data-db-query>查询</button>
     <div class="db-tools">
       <button type="button" class="ghost-btn" data-db-open-drivers>司机结算</button>

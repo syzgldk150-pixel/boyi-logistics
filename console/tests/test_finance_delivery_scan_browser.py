@@ -1,0 +1,186 @@
+"""手机扫码分单结算（2026-12-02）在 Chromium 手机尺寸下对合成的 Agent 回复（数据虚构）：
+扫到有提示、列表实时显示单号与派费、不能处理的单只列出来、分给司机 → 确认 → 生成结算单。
+摄像头用画布视频代替：画布上画 ZXing 编出的真 Code 128 条形码，页面按真实像素解码。"""
+import json
+from urllib.parse import urlparse
+
+import pytest
+
+from console.tests import test_handbook_console as handbook_console
+from console.tests.test_finance_delivery_bills_browser import CANDIDATES, CONSOLE_DIR, DRIVER, ORIGIN, _bill
+
+# 摄像头替身：getUserMedia 返回画布视频流，画布上是 window.__barcode 的 Code 128 条形码（没有就是白底）。
+FAKE_CAMERA = """
+(() => {
+  // Code 128-B：起始符 104、数据（字符码−32）、校验（加权和 mod 103）、终止符 106 后加 2 个模块的终止条。
+  const widths = (text) => {
+    const P = ZXing.Code128Reader.CODE_PATTERNS;
+    const values = [104, ...[...text].map((ch) => ch.charCodeAt(0) - 32)];
+    const check = values.reduce((sum, value, index) => sum + value * Math.max(index, 1), 0) % 103;
+    return [...values, check, 106].flatMap((value) => [...P[value]]).concat([2]);
+  };
+  const canvas = document.createElement('canvas');
+  canvas.width = 960; canvas.height = 540;
+  const draw = () => {
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const text = window.__barcode;
+    if (text && window.ZXing) {
+      let x = 120; let bar = true;
+      ctx.fillStyle = '#000';
+      for (const modules of widths(text)) { if (bar) ctx.fillRect(x, 190, modules * 3, 160); x += modules * 3; bar = !bar; }
+    }
+    requestAnimationFrame(draw);
+  };
+  navigator.mediaDevices.getUserMedia = async () => { draw(); return canvas.captureStream(15); };
+})();
+"""
+
+
+@pytest.fixture(scope="module")
+def browser():
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    with playwright_api.sync_playwright() as runtime:
+        from pathlib import Path
+        if not Path(runtime.chromium.executable_path).is_file():
+            pytest.skip("Chromium is required for scan page regressions")
+        with runtime.chromium.launch() as instance:
+            yield instance
+
+
+def _render(permissions=("finance:view", "finance:operate")):
+    from console import app_support
+    app, _ = handbook_console._ConsoleCase()._app(lambda *a: None)
+    token = app_support._CURRENT_ADMIN_USER.set({"id": 1, "role": "admin", "is_legacy_basic_auth": False,
+                                                 "access_permissions": list(permissions)})
+    try:
+        app._render_delivery_scan(handbook_console._handler({}))
+    finally:
+        app_support._CURRENT_ADMIN_USER.reset(token)
+    return app.sent_html
+
+
+def _open(browser, posts, html=None):
+    html = html or _render()
+    context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    context.add_init_script(FAKE_CAMERA)
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("dialog", lambda dialog: dialog.accept())
+    assigned = {"R001": {"status": "open", "revision": 1, "driver_id": 3}}
+
+    def reply(data):
+        return json.dumps({"ok": True, "data": data}, ensure_ascii=False)
+
+    def serve(route):
+        parsed = urlparse(route.request.url)
+        if parsed.netloc != "console.test":
+            return route.abort()
+        if parsed.path == "/modules/finance/delivery-bills/scan":
+            return route.fulfill(content_type="text/html", body=html)
+        if parsed.path.startswith("/static/"):
+            file = CONSOLE_DIR / parsed.path.lstrip("/")
+            return route.fulfill(path=str(file)) if file.is_file() else route.fulfill(status=404, body="")
+        if parsed.path == "/finance/delivery-bills/drivers" and route.request.method == "GET":
+            return route.fulfill(content_type="application/json", body=reply({"drivers": [DRIVER, {**DRIVER, "id": 4, "name": "李师傅"}]}))
+        if parsed.path == "/finance/delivery-bills/driver-settlements/candidates":
+            return route.fulfill(content_type="application/json", body=reply(CANDIDATES))
+        action = parsed.path.removeprefix("/finance/delivery-bills/")
+        body = json.loads(route.request.post_data or "{}")
+        posts.append((action, body))
+        drivers = {3: "张师傅", 4: "李师傅"}
+        if action == "query":
+            # R002 已分给李师傅；R003 到货表有、融辉没结算（不在账单里）。
+            data = _bill(codes=body["codes"], items={"R002": {"status": "open", "revision": 1, "driver_id": 4}}, drivers=drivers)
+        elif action == "assign":
+            data = {"results": [{"tracking_number": item["tracking_number"], "ok": True} for item in body["items"]],
+                    "succeeded": len(body["items"]), "failed": 0, "driver_id": 3,
+                    "bill": _bill(codes=["R001"], items=assigned, drivers=drivers)}
+        elif action == "confirm":
+            data = {"results": [{"tracking_number": "R001", "ok": True}], "succeeded": 1, "failed": 0,
+                    "bill": _bill(codes=["R001"], items=assigned, drivers=drivers)}
+        elif action == "driver-settlements":
+            data = {"id": 12, "driver_id": 3, "driver_name": "张师傅", "item_count": 1, "payable_total": "29.7500"}
+        else:
+            return route.fulfill(status=404, body="")
+        return route.fulfill(content_type="application/json", body=reply(data))
+
+    page.route("**/*", serve)
+    page.goto(f"{ORIGIN}/modules/finance/delivery-bills/scan")
+    page.wait_for_selector("[data-ds-driver] option[value='3']", state="attached")
+    return context, page, errors
+
+
+def _item(page, code):
+    return page.locator(f"[data-ds-item='{code}']")
+
+
+def test_camera_scan_beeps_and_lists_code_with_driver_fee(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-ds-start]")
+        page.wait_for_selector(".ds.is-scanning")
+        code = "R00025967303"  # 与用户主单同样格式的条形码（数字虚构）
+        page.evaluate(f"window.__barcode = '{code}'")
+        page.wait_for_selector(f"[data-ds-item='{code}']")
+        assert f"扫到 {code}" in page.inner_text("[data-ds-toast]")
+        assert page.get_attribute("[data-ds-flash]", "data-tone") == "ok"
+        page.wait_for_function(f"!document.querySelector(\"[data-ds-item='{code}']\").dataset.wait")
+        assert "不在账单里" in _item(page, code).inner_text()
+        assert posts[0] == ("query", {"codes": [code], "request_id": posts[0][1]["request_id"]})
+        # 镜头一直停在同一张单上不会重复添加
+        page.wait_for_timeout(600)
+        assert page.locator("[data-ds-item]").count() == 1
+        # 换一张单（派件账单里有的 R001 用手动输入，摄像头只认 6 位以上的码）：列表实时显示派费
+        page.fill("[data-ds-manual] input", "R001")
+        page.click("[data-ds-manual] button")
+        page.wait_for_function("!document.querySelector(\"[data-ds-item='R001']\").dataset.wait")
+        assert "29.75" in _item(page, "R001").inner_text()
+        page.click("[data-ds-stop]")
+        assert errors == []
+
+
+def test_unusable_codes_are_listed_and_only_usable_ones_settle(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        for code in ("R001", "R003", "R002"):
+            page.fill("[data-ds-manual] input", code)
+            page.click("[data-ds-manual] button")
+        page.fill("[data-ds-manual] input", "r001")
+        page.click("[data-ds-manual] button")
+        assert "R001 已经扫过了" in page.inner_text("[data-ds-toast]")
+        page.wait_for_function("!document.querySelector('[data-ds-item][data-wait]')")
+        assert "不在账单里" in _item(page, "R003").inner_text()
+        assert "已分给 李师傅" in _item(page, "R002").inner_text()
+        assert page.is_disabled("[data-ds-go]") and "先选择司机" in page.inner_text("[data-ds-go-note]")
+        page.select_option("[data-ds-driver]", "3")
+        assert not page.is_visible("[data-ds-new-name]") and not page.is_visible("[data-ds-result]")
+        assert page.inner_text("[data-ds-count]") == "1" and page.inner_text("[data-ds-sum]") == "29.75"
+        page.click("[data-ds-go]")
+        page.wait_for_selector("[data-ds-result][data-tone='ok']")
+        actions = [action for action, _body in posts]
+        assert actions[-4:] == ["query", "assign", "confirm", "driver-settlements"]
+        final = dict((action, body) for action, body in posts[-4:])
+        assert final["query"]["codes"] == ["R001"]
+        assert final["assign"]["driver_id"] == 3 and [i["tracking_number"] for i in final["assign"]["items"]] == ["R001"]
+        assert final["driver-settlements"]["items"] == [{"tracking_number": "R001", "revision": 3}]
+        assert "结算单 #12" in page.inner_text("[data-ds-result]") and "29.75" in page.inner_text("[data-ds-result]")
+        assert "已结算" in _item(page, "R001").inner_text()
+        assert errors == []
+
+
+def test_view_only_account_cannot_settle(browser):
+    posts = []
+    context, page, errors = _open(browser, posts, html=_render(("finance:view",)))
+    with context:
+        page.fill("[data-ds-manual] input", "R001")
+        page.click("[data-ds-manual] button")
+        page.wait_for_function("!document.querySelector('[data-ds-item][data-wait]')")
+        page.select_option("[data-ds-driver]", "3")
+        assert page.is_disabled("[data-ds-go]") and "只能查看" in page.inner_text("[data-ds-go-note]")
+        assert page.locator("[data-ds-driver] option[value='new']").count() == 0
+        assert errors == []

@@ -1,0 +1,445 @@
+// 派件账单 · 手机扫码分单结算（用户 2026-12-02）。
+// 连续扫主单条形码（ZXing，本地 vendor/zxing-library-0.23.0.min.js，只认一维码，主单上的二维码是下单链接、不认），
+// 每扫到一单“嘀”一声、画面变绿，并在列表里实时显示单号和派费（应付司机＝派送费＋增值费）。派费由 Agent 按单号
+// 查派件账单得出（要实时读融辉结算，几秒钟），查询期间扫到的单下一批一起查。
+// “分给司机并结算”：重新按全部单号查一次 → 没分配的分给所选司机 → 能确认的确认 → 用这些单生成司机结算单。
+// 不在账单里、已分给别的司机、已在结算单里、确认不了的单只列出来，不处理（用户 2026-12-02 选）。
+// 页面不计算金额规则：金额都来自 Agent，这里只按万分之一的整数求和显示。
+(function () {
+  const root = document.querySelector("[data-delivery-scan]");
+  if (!root) return;
+  const $ = (selector) => root.querySelector(selector);
+  const canManage = root.dataset.canManage === "true";
+  const els = {
+    driver: $("[data-ds-driver]"), newWrap: $("[data-ds-new-wrap]"), newName: $("[data-ds-new-name]"),
+    driverNote: $("[data-ds-driver-note]"), video: $("[data-ds-video]"), flash: $("[data-ds-flash]"),
+    idle: $("[data-ds-idle]"), start: $("[data-ds-start]"), stop: $("[data-ds-stop]"), camError: $("[data-ds-cam-error]"),
+    toast: $("[data-ds-toast]"), manual: $("[data-ds-manual]"), count: $("[data-ds-count]"), sum: $("[data-ds-sum]"),
+    totalNote: $("[data-ds-total-note]"), list: $("[data-ds-list]"), empty: $("[data-ds-empty]"),
+    clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
+  };
+  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+  // 单号规则与 Agent 的 parse_codes 一致：字母、数字、连字符；条码里再要求至少 6 位、含数字，挡住误读的碎片。
+  const CODE = /^[A-Z0-9-]{1,64}$/;
+  const SCAN_CODE = /^(?=.*\d)[A-Z0-9-]{6,64}$/;
+
+  // -- 金额：服务器给的字符串（最多 4 位小数）按万分之一整数求和，显示两位小数（四舍五入） --------------------
+  const NUMERIC = /^-?\d{1,15}(\.\d{1,8})?$/;
+  function units(value) {
+    const raw = String(value ?? "").trim();
+    if (!NUMERIC.test(raw)) return null;
+    const negative = raw.startsWith("-");
+    const [whole, frac = ""] = raw.replace("-", "").split(".");
+    const amount = BigInt(whole || "0") * 10000n + BigInt((frac + "0000").slice(0, 4));
+    return negative ? -amount : amount;
+  }
+  function money(amount) {
+    if (amount == null) return "—";
+    const negative = amount < 0n;
+    let cents = (negative ? -amount : amount) / 100n;
+    if (((negative ? -amount : amount) % 100n) >= 50n) cents += 1n;
+    const digits = cents.toString().padStart(3, "0");
+    const body = `${digits.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${digits.slice(-2)}`;
+    return negative && cents > 0n ? `-${body}` : body;
+  }
+
+  async function request(url, { method = "GET", body = null } = {}) {
+    const headers = { "X-Requested-With": "XMLHttpRequest" };
+    let payload = body;
+    if (method === "POST") {
+      headers["Content-Type"] = "application/json";
+      const requestId = crypto.randomUUID();
+      headers["X-Browser-Request-UUID"] = requestId;
+      payload = JSON.stringify({ ...(body || {}), request_id: requestId });
+    }
+    const response = await fetch(url, { method, credentials: "same-origin", headers, body: payload });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 403) throw new Error(data.message || "当前账号没有权限进行这个操作。");
+    if (!response.ok || !data.ok) throw new Error(data.message || data.error?.message || "请求没有完成，请稍后重试。");
+    return data.data;
+  }
+
+  // -- 提示：嘀一声＋变绿（扫到新单）、低音两声（重复或不是单号） ---------------------------------------------
+  let audio = null;
+  function unlockAudio() {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === "suspended") audio.resume();
+    } catch (_error) { audio = null; }
+  }
+  function beep(frequency, duration, delay = 0) {
+    if (!audio) return;
+    const start = audio.currentTime + delay;
+    const tone = audio.createOscillator();
+    const gain = audio.createGain();
+    tone.type = "square";
+    tone.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.18, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+    tone.connect(gain).connect(audio.destination);
+    tone.start(start);
+    tone.stop(start + duration);
+  }
+  let toastTimer = 0;
+  function toast(text, tone = "ok") {
+    els.toast.hidden = false;
+    els.toast.dataset.tone = tone;
+    els.toast.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { els.toast.hidden = true; }, 2200);
+  }
+  function signal(kind, text) {
+    if (kind === "ok") { beep(1760, 0.09); navigator.vibrate?.(60); } else { beep(330, 0.08); beep(330, 0.08, 0.13); }
+    els.flash.dataset.tone = kind;
+    els.flash.classList.remove("is-on");
+    void els.flash.offsetWidth; // 重新触发动画
+    els.flash.classList.add("is-on");
+    toast(text, kind);
+  }
+
+  // -- 司机 ---------------------------------------------------------------------------------------------
+  let drivers = [];
+  function chosenDriver() {
+    const value = els.driver.value;
+    if (value === "new") return { id: null, isNew: true, name: els.newName.value.trim(), own_rule_count: 0 };
+    return drivers.find((driver) => String(driver.id) === value) || null;
+  }
+  async function loadDrivers() {
+    try {
+      const data = await request("/finance/delivery-bills/drivers");
+      drivers = (data.drivers || []).filter((driver) => driver.status === "active");
+      els.driver.innerHTML = '<option value="">请选择司机</option>'
+        + drivers.map((driver) => `<option value="${driver.id}">${esc(driver.name)}</option>`).join("")
+        + (canManage ? '<option value="new">＋ 新司机…</option>' : "");
+    } catch (error) {
+      els.driver.innerHTML = '<option value="">司机读取失败</option>';
+      toast(error.message, "warn");
+    }
+    syncDriver();
+  }
+  function syncDriver() {
+    const driver = chosenDriver();
+    els.newWrap.hidden = els.driver.value !== "new";
+    const own = driver && driver.own_rule_count > 0;
+    els.driverNote.hidden = !own;
+    els.driverNote.textContent = own ? "这位司机有单独的派送费规则：没分给他的单先按现在的规则显示派费，分给他、确认时按他的规则算。" : "";
+    draw();
+  }
+  els.driver.addEventListener("change", syncDriver);
+  els.newName.addEventListener("input", draw);
+
+  // -- 已扫的单与实时查询 ----------------------------------------------------------------------------------
+  // entries：单号 → { code, state: "loading" | "row" | "absent" | "error", row?, reason? }，按扫码顺序。
+  const entries = new Map();
+  const waiting = [];
+  let lookingUp = false;
+  let running = false; // 正在分给司机/确认/结算
+
+  function addCode(raw, fromCamera) {
+    const code = String(raw || "").trim().toUpperCase();
+    if (!(fromCamera ? SCAN_CODE : CODE).test(code)) {
+      if (fromCamera) return false; // 摄像头读到的碎片不提示
+      toast(`“${code.slice(0, 20)}”不是有效单号，只能是字母、数字和连字符。`, "warn");
+      return false;
+    }
+    if (entries.has(code)) {
+      signal("dup", `${code} 已经扫过了`);
+      highlight(code);
+      return false;
+    }
+    entries.set(code, { code, state: "loading" });
+    waiting.push(code);
+    signal("ok", `扫到 ${code}`);
+    draw();
+    highlight(code);
+    lookup();
+    return true;
+  }
+
+  async function lookup() {
+    if (lookingUp || !waiting.length) return;
+    lookingUp = true;
+    const batch = waiting.splice(0, 200);
+    try {
+      const bill = await request("/finance/delivery-bills/query", { method: "POST", body: { codes: batch } });
+      const rows = new Map((bill.rows || []).map((row) => [row.tracking_number, row]));
+      const absent = new Map((bill.codes?.absent || []).map((item) => [item.tracking_number, item.reason]));
+      for (const code of batch) {
+        if (!entries.has(code)) continue; // 查询期间被删掉了
+        if (rows.has(code)) entries.set(code, { code, state: "row", row: rows.get(code) });
+        else entries.set(code, { code, state: "absent", reason: absent.get(code) || "不在派件账单里" });
+      }
+    } catch (error) {
+      for (const code of batch) if (entries.has(code)) entries.set(code, { code, state: "error", reason: error.message });
+    } finally {
+      lookingUp = false;
+      draw();
+      if (waiting.length) lookup();
+    }
+  }
+
+  // 按当前所选司机判断每单能不能处理；不能处理的写明原因（只列出来）。
+  function classify(entry, driver) {
+    if (entry.state === "loading") return { ok: false, wait: true, tag: "查询中…" };
+    if (entry.state === "error") return { ok: false, tag: "查询失败", reason: entry.reason, retry: true };
+    if (entry.state === "absent") return { ok: false, tag: "不在账单里", reason: entry.reason };
+    const row = entry.row;
+    if (row.settlement_id != null) return { ok: false, tag: "已结算", reason: `已在结算单 #${row.settlement_id} 里` };
+    const mine = driver && driver.id != null && row.driver_id === driver.id;
+    if (row.driver_id != null && !mine) return { ok: false, tag: "已分给别人", reason: `已分给 ${row.driver_name || "别的司机"}` };
+    if (row.status === "confirmed") return { ok: true, tag: "已确认" };
+    if (!row.can_confirm) {
+      const why = (row.problems || []).join("；") || "这单现在不能确认";
+      return { ok: false, tag: "确认不了", reason: why };
+    }
+    return { ok: true, tag: mine ? "待确认" : row.driver_id == null ? "待分配" : "待确认" };
+  }
+
+  function draw() {
+    const driver = chosenDriver();
+    let count = 0; let sum = 0n; let loading = 0; let missingFee = 0;
+    const items = [];
+    for (const entry of [...entries.values()].reverse()) { // 最新扫的在最上面
+      const verdict = classify(entry, driver);
+      const fee = entry.state === "row" ? units(entry.row.payable_total) : null;
+      if (verdict.wait) loading += 1;
+      if (verdict.ok) {
+        count += 1;
+        if (fee == null) missingFee += 1; else sum += fee;
+      }
+      items.push(`<li data-ds-item="${esc(entry.code)}" data-ok="${verdict.ok}"${verdict.wait ? ' data-wait="true"' : ""}>
+        <div class="ds-item-main"><b class="ds-code">${esc(entry.code)}</b>
+          <span class="ds-fee">${verdict.wait ? "…" : fee == null ? "—" : `${money(fee)}`}<small>${verdict.wait || fee == null ? "" : " 元"}</small></span></div>
+        <div class="ds-item-sub"><span class="ds-tag" data-ok="${verdict.ok}">${esc(verdict.tag)}</span>
+          ${verdict.reason ? `<span class="ds-reason">${esc(verdict.reason)}</span>` : ""}
+          ${verdict.retry ? `<button type="button" class="ds-link" data-ds-retry="${esc(entry.code)}">重试</button>` : ""}
+          <button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="删除 ${esc(entry.code)}">删除</button></div></li>`);
+    }
+    els.list.innerHTML = items.join("");
+    els.empty.hidden = entries.size > 0;
+    els.count.textContent = String(count);
+    els.sum.textContent = money(sum);
+    const notes = [`已扫 ${entries.size} 单`];
+    if (loading) notes.push(`${loading} 单正在查派费`);
+    if (missingFee) notes.push(`${missingFee} 单派费还算不出来（不计入合计）`);
+    els.totalNote.textContent = notes.join(" · ");
+    const problem = !canManage ? "当前账号只能查看，不能分给司机和结算。"
+      : !driver ? "先选择司机。"
+      : driver.isNew && !driver.name ? "请填写新司机的名字。"
+      : loading ? "等派费查完再结算。"
+      : !count ? "没有可以结算的单。" : "";
+    els.go.disabled = Boolean(problem) || running;
+    els.goNote.textContent = problem;
+  }
+
+  function highlight(code) {
+    const item = els.list.querySelector(`[data-ds-item="${CSS.escape(code)}"]`);
+    if (!item) return;
+    item.classList.add("is-new");
+    setTimeout(() => item.classList.remove("is-new"), 1200);
+  }
+
+  els.list.addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-ds-remove]");
+    if (remove) {
+      entries.delete(remove.dataset.dsRemove);
+      const index = waiting.indexOf(remove.dataset.dsRemove);
+      if (index >= 0) waiting.splice(index, 1);
+      draw();
+      return;
+    }
+    const retry = event.target.closest("[data-ds-retry]");
+    if (retry) {
+      entries.set(retry.dataset.dsRetry, { code: retry.dataset.dsRetry, state: "loading" });
+      waiting.push(retry.dataset.dsRetry);
+      draw();
+      lookup();
+    }
+  });
+  els.manual.addEventListener("submit", (event) => {
+    event.preventDefault();
+    unlockAudio();
+    const input = els.manual.elements.code;
+    for (const part of input.value.split(/[\s,，;；]+/).filter(Boolean)) addCode(part, false);
+    input.value = "";
+  });
+  els.clear.addEventListener("click", () => {
+    if (!entries.size || !window.confirm(`清空已扫的 ${entries.size} 单？`)) return;
+    entries.clear();
+    waiting.length = 0;
+    els.result.hidden = true;
+    draw();
+  });
+
+  // -- 摄像头扫码 -------------------------------------------------------------------------------------------
+  let stream = null;
+  let timer = 0;
+  let reader = null;
+  let lastCode = ""; let lastAt = 0; let pauseUntil = 0;
+  const canvas = document.createElement("canvas");
+
+  function makeReader() {
+    const Z = window.ZXing;
+    if (!Z) throw new Error("扫码组件没有加载，请刷新页面。");
+    const hints = new Map();
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39]);
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    const multi = new Z.MultiFormatReader();
+    multi.setHints(hints);
+    return multi;
+  }
+
+  function scanFrame() {
+    const video = els.video;
+    if (!stream || video.readyState < 2 || Date.now() < pauseUntil) return;
+    const width = video.videoWidth; const height = video.videoHeight;
+    if (!width || !height) return;
+    // 只看画面中间（瞄准框附近）一条，速度快，也少读到别处的码。
+    const cropW = Math.round(width * 0.9); const cropH = Math.round(height * 0.45);
+    canvas.width = cropW; canvas.height = cropH;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(video, (width - cropW) / 2, (height - cropH) / 2, cropW, cropH, 0, 0, cropW, cropH);
+    const Z = window.ZXing;
+    try {
+      const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
+      const text = reader.decodeWithState(bitmap).getText();
+      const now = Date.now();
+      if (text === lastCode && now - lastAt < 2500) return; // 镜头还停在同一张单上
+      lastCode = text; lastAt = now;
+      if (addCode(text, true)) pauseUntil = now + 700;
+    } catch (_notFound) {
+      // 这一帧没找到条形码，继续下一帧
+    } finally {
+      reader?.reset?.();
+    }
+  }
+
+  async function startCamera() {
+    unlockAudio();
+    els.camError.hidden = true;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showCamError("这个浏览器不能打开摄像头。请用 iPhone 自带的 Safari 打开本页（网址要是 https）。");
+      return;
+    }
+    try {
+      reader = reader || makeReader();
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      els.video.srcObject = stream;
+      await els.video.play().catch(() => {});
+      root.classList.add("is-scanning");
+      els.idle.hidden = true; els.stop.hidden = false;
+      clearInterval(timer);
+      timer = setInterval(scanFrame, 160);
+    } catch (error) {
+      stopCamera();
+      const denied = error && (error.name === "NotAllowedError" || error.name === "SecurityError");
+      showCamError(denied ? "没有摄像头权限。请在 Safari 地址栏左边的“大小”菜单 → 网站设置里允许使用相机，再点“打开摄像头扫码”。"
+        : `摄像头打开失败：${error.message || error.name || "未知原因"}`);
+    }
+  }
+  function stopCamera() {
+    clearInterval(timer); timer = 0;
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    stream = null;
+    els.video.srcObject = null;
+    root.classList.remove("is-scanning");
+    els.idle.hidden = false; els.stop.hidden = true;
+  }
+  function showCamError(text) { els.camError.hidden = false; els.camError.textContent = text; }
+  els.start.addEventListener("click", startCamera);
+  els.stop.addEventListener("click", stopCamera);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });
+
+  // -- 分给司机 → 确认 → 生成结算单 --------------------------------------------------------------------------
+  function chunks(list, size = 200) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; }
+
+  els.go.addEventListener("click", async () => {
+    let driver = chosenDriver();
+    if (!driver || running) return;
+    const codes = [...entries.values()].filter((entry) => classify(entry, driver).ok).map((entry) => entry.code);
+    if (!codes.length) return;
+    const sum = codes.reduce((total, code) => total + (units(entries.get(code).row.payable_total) ?? 0n), 0n);
+    if (!window.confirm(`把 ${codes.length} 单分给“${driver.name}”、确认，并生成结算单（派费合计约 ${money(sum)} 元）？\n`
+      + "确认后金额固定；生成结算单后这些单不能改司机、不能撤销确认（作废结算单才解锁）。")) return;
+    running = true; stopCamera(); draw();
+    const failures = [];
+    const step = (text) => { els.result.hidden = false; els.result.dataset.tone = ""; els.result.innerHTML = `<p>${esc(text)}</p>`; };
+    try {
+      if (driver.isNew) {
+        step("正在新建司机…");
+        const created = await request("/finance/delivery-bills/drivers", { method: "POST", body: { name: driver.name } });
+        await loadDrivers();
+        els.driver.value = String(created.id); syncDriver();
+        driver = chosenDriver() || { id: created.id, name: driver.name };
+      }
+      step(`正在重新读取这 ${codes.length} 单的账单（要实时读融辉，十几秒）…`);
+      let bill = await request("/finance/delivery-bills/query", { method: "POST", body: { codes } });
+      const byCode = () => new Map((bill.rows || []).map((row) => [row.tracking_number, row]));
+      let rows = byCode();
+      for (const code of codes) {
+        const row = rows.get(code);
+        entries.set(code, row ? { code, state: "row", row } : { code, state: "absent", reason: "这次读取时已不在派件账单里" });
+      }
+      const usable = codes.filter((code) => classify(entries.get(code), driver).ok);
+      const toAssign = usable.filter((code) => rows.get(code).driver_id == null);
+      if (toAssign.length) {
+        step(`正在把 ${toAssign.length} 单分给 ${driver.name}…`);
+        for (const part of chunks(toAssign)) {
+          const result = await request("/finance/delivery-bills/assign", { method: "POST", body: {
+            snapshot_id: bill.snapshot_id, driver_id: driver.id,
+            items: part.map((code) => ({ tracking_number: code, fingerprint: rows.get(code).fingerprint })) } });
+          bill = result.bill; rows = byCode();
+          failures.push(...result.results.filter((item) => !item.ok).map((item) => ({ ...item, stage: "分给司机" })));
+        }
+      }
+      const toConfirm = usable.filter((code) => {
+        const row = rows.get(code);
+        return row && row.driver_id === driver.id && row.status !== "confirmed" && row.can_confirm;
+      });
+      if (toConfirm.length) {
+        step(`正在确认 ${toConfirm.length} 单…`);
+        for (const part of chunks(toConfirm)) {
+          const result = await request("/finance/delivery-bills/confirm", { method: "POST", body: {
+            snapshot_id: bill.snapshot_id,
+            items: part.map((code) => ({ tracking_number: code, fingerprint: rows.get(code).fingerprint })) } });
+          bill = result.bill; rows = byCode();
+          failures.push(...result.results.filter((item) => !item.ok).map((item) => ({ ...item, stage: "确认" })));
+        }
+      }
+      for (const code of codes) if (rows.get(code)) entries.set(code, { code, state: "row", row: rows.get(code) });
+      step("正在生成结算单…");
+      const candidates = await request(`/finance/delivery-bills/driver-settlements/candidates?${new URLSearchParams({ driver_id: String(driver.id) })}`);
+      const wanted = new Set(usable);
+      const lines = (candidates.confirmed || []).filter((row) => wanted.has(row.tracking_number));
+      if (!lines.length) throw new Error("这些单都没能确认，没有生成结算单。");
+      const settlement = await request("/finance/delivery-bills/driver-settlements", { method: "POST", body: {
+        driver_id: driver.id, note: "手机扫码",
+        items: lines.map((row) => ({ tracking_number: row.tracking_number, revision: row.revision })) } });
+      const settled = new Set(lines.map((row) => row.tracking_number));
+      for (const code of settled) {
+        const entry = entries.get(code);
+        if (entry?.row) entry.row = { ...entry.row, settlement_id: settlement.id };
+      }
+      els.result.dataset.tone = failures.length ? "warn" : "ok";
+      els.result.innerHTML = `<h3>已生成结算单 #${esc(settlement.id)}</h3>
+        <p>${esc(driver.name)}：${esc(settlement.item_count)} 单，应付 <b>${esc(money(units(settlement.payable_total)))}</b> 元。</p>
+        <p class="ds-hint">在电脑上“派件账单 → 司机结算”里可以看明细、导出、标记已付款。</p>
+        ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
+          `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}`;
+      signal("ok", `结算单 #${settlement.id} 已生成`);
+    } catch (error) {
+      els.result.hidden = false;
+      els.result.dataset.tone = "error";
+      els.result.innerHTML = `<h3>没有完成</h3><p>${esc(error.message)}</p>
+        ${failures.length ? `<ul>${failures.slice(0, 20).map((item) => `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}
+        <p class="ds-hint">已经分配或确认的单保留着，可以再点一次“分给司机并结算”，或到电脑上的派件账单里核对。</p>`;
+    } finally {
+      running = false;
+      draw();
+    }
+  });
+
+  loadDrivers();
+  draw();
+})();

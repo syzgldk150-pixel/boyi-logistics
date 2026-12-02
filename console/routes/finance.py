@@ -77,6 +77,9 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     if path == "/modules/finance/delivery-bills":
         app._render_delivery_bills(handler)
         return True
+    if path == "/modules/finance/delivery-bills/scan":
+        app._render_delivery_scan(handler)
+        return True
     if path in _DELIVERY_GET:
         app._handle_delivery_bills_get(handler, _DELIVERY_GET[path], query)
         return True

@@ -1,0 +1,87 @@
+/* 派件账单 · 手机扫码分单结算（2026-12-02）：手机优先，单列布局，按钮至少 44px，底部操作条吸底。 */
+.ds { display: grid; gap: 12px; max-width: 560px; margin: 0 auto; padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+.ds [hidden] { display: none !important; }
+.ds-back { color: var(--text-secondary); text-decoration: none; font-size: 14px; min-height: 44px; display: inline-flex; align-items: center; }
+.ds-card { background: var(--bg-surface); border: 1px solid var(--line-default); border-radius: 10px; padding: 12px; display: grid; gap: 10px; }
+.ds-field { display: grid; gap: 6px; font-size: 13px; color: var(--text-secondary); }
+.ds-field select, .ds-field input, .ds-manual input {
+  min-height: 44px; font-size: 16px; /* 16px 以上 iOS 不会自动放大页面 */
+  border: 1px solid var(--line-group); border-radius: 8px; padding: 0 12px; background: var(--bg-surface); color: var(--text-primary); width: 100%; box-sizing: border-box;
+}
+.ds-hint { margin: 0; font-size: 12px; color: var(--text-tertiary); line-height: 1.5; }
+
+.ds-btn {
+  min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line-group); background: var(--bg-surface);
+  color: var(--text-primary); font-size: 15px; cursor: pointer; touch-action: manipulation;
+}
+.ds-btn--primary { background: var(--brand-red); border-color: var(--brand-red); color: var(--text-on-dark); font-weight: 600; }
+.ds-btn--primary:disabled { background: var(--text-disabled); border-color: var(--text-disabled); cursor: not-allowed; }
+.ds-btn--big { min-height: 52px; font-size: 17px; width: 100%; }
+.ds-btn:focus-visible, .ds-link:focus-visible, .ds-remove:focus-visible { outline: 2px solid var(--status-info); outline-offset: 2px; }
+
+/* 摄像头：画面固定比例，中间一条瞄准框；扫到时整块闪绿（重复时闪黄）。 */
+.ds-cam { position: relative; aspect-ratio: 4 / 3; background: #111; border-radius: 12px; overflow: hidden; }
+.ds-cam video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ds-aim { position: absolute; left: 5%; right: 5%; top: 27.5%; height: 45%; border: 2px solid rgba(255, 255, 255, 0.85); border-radius: 8px;
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.28); display: none; pointer-events: none; }
+.ds.is-scanning .ds-aim { display: block; }
+.ds-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+.ds-flash[data-tone="ok"] { background: rgba(62, 155, 114, 0.55); }
+.ds-flash[data-tone="dup"] { background: rgba(214, 160, 40, 0.5); }
+.ds-flash.is-on { animation: ds-flash 0.6s ease-out; }
+@keyframes ds-flash { from { opacity: 1; } to { opacity: 0; } }
+.ds-cam-idle { position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; padding: 20px; text-align: center; background: var(--bg-subtle); }
+.ds-cam-idle[hidden] { display: none; }
+.ds-cam-stop { position: absolute; right: 10px; bottom: 10px; background: rgba(255, 255, 255, 0.92); }
+.ds-cam-error { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--status-danger-soft); color: var(--status-danger); font-size: 14px; }
+
+/* 扫码结果提示：吸在屏幕上方，绿色是新单，黄色是重复或无效。 */
+.ds-toast { position: sticky; top: calc(8px + env(safe-area-inset-top)); z-index: 5; margin: 0; padding: 10px 14px; border-radius: 8px;
+  font-size: 16px; font-weight: 600; text-align: center; background: var(--status-success-soft); color: var(--status-success); }
+.ds-toast[data-tone="dup"], .ds-toast[data-tone="warn"] { background: var(--status-warn-soft); color: var(--status-warn-text); }
+
+.ds-manual { display: flex; gap: 8px; }
+.ds-manual input { flex: 1; min-width: 0; text-transform: uppercase; }
+
+.ds-total { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 12px; border-radius: 10px;
+  background: var(--bg-surface); border: 1px solid var(--line-default); font-size: 15px; }
+.ds-total b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.ds-total small { flex-basis: 100%; color: var(--text-tertiary); font-size: 12px; }
+
+/* 已扫的单：一行一单，左单号右派费，下面一行是状态与原因。 */
+.ds-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ds-list li { background: var(--bg-surface); border: 1px solid var(--line-default); border-left: 4px solid var(--status-success-dot);
+  border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; transition: background-color 0.6s; }
+.ds-list li[data-ok="false"] { border-left-color: var(--status-warn); }
+.ds-list li[data-wait="true"] { border-left-color: var(--line-group); }
+.ds-list li.is-new { background: var(--status-success-soft); }
+.ds-item-main { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.ds-code { font-size: 17px; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; word-break: break-all; }
+.ds-fee { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ds-fee small { font-size: 12px; font-weight: 400; color: var(--text-tertiary); }
+.ds-list li[data-ok="false"] .ds-fee { color: var(--text-disabled); }
+.ds-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--text-secondary); }
+.ds-tag { padding: 2px 8px; border-radius: 999px; background: var(--status-success-soft); color: var(--status-success); font-size: 12px; }
+.ds-tag[data-ok="false"] { background: var(--status-warn-soft); color: var(--status-warn-text); }
+.ds-reason { flex: 1; min-width: 0; }
+.ds-link, .ds-remove { min-height: 32px; padding: 0 8px; border: none; background: none; color: var(--status-info); font-size: 13px; cursor: pointer; }
+.ds-remove { margin-left: auto; color: var(--text-tertiary); }
+.ds-empty { margin: 0; text-align: center; color: var(--text-tertiary); font-size: 14px; padding: 16px 0; }
+
+/* 底部操作条：吸底，留出 iPhone 底部安全区。 */
+.ds-actions { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; gap: 10px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  background: var(--bg-surface); border-top: 1px solid var(--line-default); }
+.ds-actions .ds-btn--primary { flex: 1; }
+.ds-actions-note { text-align: center; }
+.ds-result[data-tone="ok"] { border-color: var(--status-success-dot); background: var(--status-success-soft); }
+.ds-result[data-tone="warn"] { border-color: var(--status-warn); background: var(--status-warn-surface); }
+.ds-result[data-tone="error"] { border-color: var(--status-danger); background: var(--status-danger-soft); }
+.ds-result h3 { margin: 0; font-size: 16px; }
+.ds-result p, .ds-result ul { margin: 0; font-size: 14px; }
+
+/* 手机上全站底部导航还在：操作条放在它上面（--mobile-nav-h 由 style.css 在窄屏定义，宽屏为 0）。 */
+.ds-actions { bottom: calc(var(--mobile-nav-h, 0px) + env(safe-area-inset-bottom)); }
+@media (prefers-reduced-motion: reduce) {
+  .ds-flash.is-on { animation-duration: 0.01s; }
+  .ds-list li { transition: none; }
+}
