@@ -155,7 +155,7 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-table thead th.db-pick { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; background: none; border: 0; }
   .db-table thead th.db-pick::after { content: "全选"; color: var(--text-secondary); font-weight: 400; }
   .db-table tbody tr { display: grid; grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "pick code status" ". goods weight" ". deliv va" ". ronghui other" ". driver pay";
+    grid-template-areas: "pick code status" ". goods weight" ". deliv va" ". ronghui other" ". topay ." ". driver pay";
     gap: 6px 12px; padding: 12px; border-top: 1px solid var(--line-default); height: auto; }
   .db-table tbody td { display: block; padding: 0; border: 0 !important; min-width: 0; text-align: left; height: auto;
     background: none !important; box-shadow: none !important; }
@@ -171,6 +171,8 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-table .db-c-va { grid-area: va; text-align: right; }
   .db-table .db-c-ronghui { grid-area: ronghui; }
   .db-table .db-c-other { grid-area: other; text-align: right; }
+  .db-table .db-c-topay { grid-area: topay; }
+  .db-table .db-c-topay--none { display: none; }
   .db-table .db-c-driver { grid-area: driver; }
   .db-table .db-c-pay { grid-area: pay; text-align: right; font-size: 17px; font-weight: 700; }
   .db-bulk { position: fixed; left: 0; right: 0; bottom: calc(var(--mobile-nav-h, 0px) + env(safe-area-inset-bottom)); z-index: 60;

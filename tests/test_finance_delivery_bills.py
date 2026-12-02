@@ -139,6 +139,7 @@ def test_settlement_rows_group_by_waybill_and_skip_unrelated():
     assert summary["settled"] and summary["settled_on"] == "2026-11-05"
     assert summary["settlement_weight"] == Decimal("45.5") and summary["pieces"] == 3
     assert [item["type"] for item in summary["types"]] == ["付派送费", "付到付款手续费", "派到付款"]
+    assert summary["to_pay"] == Decimal("300")  # 到付＝派到付款的相反数，不进融辉结算金额
 
 
 def test_settlement_rows_fail_closed_on_changed_page():
@@ -202,6 +203,7 @@ def arrivals():
 def test_build_bill_only_settled_waybills_with_totals():
     settlements = settlement_entries([
         settle("R001", "付派送费", "40.5"), settle("R001", "付上楼费收入", "12"), settle("R001", "付代收货款手续费", "2"),
+        settle("R001", "派到付款", "-120"),
         settle("R002", "付回单服务费", "3"),  # 只有回单服务费：派送费没结算，不进账单
         settle("R003", "付派送费", "18", weight="20", pieces="1"), settle("R003", "付卸货费", "15"),
         settle("R009", "付派送费", "25", date="2026-11-05"),  # 到货表里没有
@@ -225,6 +227,9 @@ def test_build_bill_only_settled_waybills_with_totals():
     assert summary["ronghui_total"] == "87.5000" and summary["payable_total"] == "54.7500"
     assert summary["difference_total"] == "32.7500" and summary["value_added_total"] == "27.0000"
     assert summary["other_income_total"] == "2.0000"
+    # 2026-12-02：到付列＋顶部到付合计，只显示、不进应付和差额。
+    assert rows["R001"]["to_pay_amount"] == "120.0000" and rows["R003"]["to_pay_amount"] is None
+    assert summary["to_pay_total"] == "120.0000" and summary["to_pay_count"] == 1
 
 
 def test_uploaded_codes_limit_bill_keep_upload_order_and_explain_absent():

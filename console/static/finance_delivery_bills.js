@@ -194,6 +194,7 @@
       ["派送费", money(summary.delivery_total), "按公斤段：起步价＋超出部分"],
       ["增值费", money(summary.value_added_total), "融辉结算的上楼费、卸货费、清点费"],
       ["其他收入", money(summary.other_income_total), "代收/到付手续费等，不给司机"],
+      ["到付", money(summary.to_pay_total), `${summary.to_pay_count || 0} 单到付 · 融辉“派到付款”`],
       ["应付合计", money(summary.payable_total), `已确认 ${summary.confirmed_count} · 待确认 ${summary.pending_count}`],
       ["差额", masked(summary.difference_total), "融辉 − 应付", true],
     ].map(([label, value, note, toggle]) => `<div class="pb-strip__cell"><span${toggle ? ' class="db-th-toggle"' : ""}>${esc(label)}${toggle ? eyeButton() : ""}</span><b${toggle && hideRonghui ? ' class="db-masked"' : ""}>${esc(value)}</b><small>${esc(note)}</small></div>`).join("");
@@ -230,7 +231,7 @@
     const allPicked = pickable.length > 0 && pickable.every((row) => picked.has(row.tracking_number));
     const head = `<tr>${canManage ? `<th scope="col" class="db-pick"><input type="checkbox" aria-label="全选（不含已结算的单）" data-db-pick-all ${allPicked ? "checked" : ""} ${pickable.length ? "" : "disabled"}></th>` : ""}
       <th scope="col">单号 / 到货表日期</th><th scope="col">货物 / 配送方式</th><th scope="col">件数 / 结算重量</th>
-      <th scope="col"><span class="db-th-toggle">融辉结算金额${eyeButton()}</span></th><th scope="col">派送费</th><th scope="col">增值费</th><th scope="col">其他收入</th><th scope="col">应付合计</th><th scope="col">司机</th><th scope="col">状态</th></tr>`;
+      <th scope="col"><span class="db-th-toggle">融辉结算金额${eyeButton()}</span></th><th scope="col">派送费</th><th scope="col">增值费</th><th scope="col">其他收入</th><th scope="col">到付</th><th scope="col">应付合计</th><th scope="col">司机</th><th scope="col">状态</th></tr>`;
     const body = rows.map((row) => {
       const tip = row.ronghui_types.map((item) => `${item.type} ${money(item.amount)}${item.counted ? "" : "（不计入）"}`).join("\n");
       const status = row.status === "confirmed" ? '<span class="db-badge" data-tone="ok">已确认</span>'
@@ -252,6 +253,8 @@
         ${deliveryCell}
         <td class="pb-cell--pair num db-c-va" data-label="增值费"><span>${esc(money(row.value_added_total))}</span>${fees}</td>
         <td class="pb-cell--pair num db-c-other" data-label="其他收入" title="${esc(otherTip)}"><span>${esc(money(row.other_income))}</span>${otherNames.length ? `<small>${esc(otherNames.join("、"))}</small>` : ""}</td>
+        ${row.to_pay_amount == null ? '<td class="num db-c-topay db-c-topay--none"><span class="pb-null">—</span></td>'
+          : `<td class="num db-c-topay" data-label="到付" title="融辉结算明细“派到付款”">${esc(money(row.to_pay_amount))}</td>`}
         ${amountCell(row.payable_total).replace("<td ", '<td data-label="应付合计" ').replace('class="num"', 'class="num db-c-pay"')}
         <td class="pb-cell--pair db-c-driver" data-label="司机">${row.driver_name ? `<span>${esc(row.driver_name)}</span>` : '<span class="pb-null">未分配</span>'}${row.settlement_id != null ? `<small>结算单 #${esc(row.settlement_id)}</small>` : ""}</td>
         <td class="db-c-status">${status}${row.problems.length ? `<small class="db-problem">${esc(row.problems[0])}</small>` : ""}</td></tr>`;
@@ -1134,10 +1137,10 @@
   // -- export ----------------------------------------------------------------------------------------------
   els.exportBtn.addEventListener("click", () => {
     const rows = visibleRows();
-    const header = ["单号", "到货表日期", "货物", "配送方式", "件数", "结算重量", "融辉结算金额", "派送费", "增值费", "其他收入", "应付合计", "差额", "司机", "状态", "确认人"];
+    const header = ["单号", "到货表日期", "货物", "配送方式", "件数", "结算重量", "融辉结算金额", "派送费", "增值费", "其他收入", "到付", "应付合计", "差额", "司机", "状态", "确认人"];
     const cells = rows.map((row) => [row.tracking_number, row.arrival_date, row.goods_name, row.delivery_method, row.pieces ?? "",
       weight(row.settlement_weight), money(row.ronghui_amount), row.delivery_fee == null ? "" : money(row.delivery_fee),
-      money(row.value_added_total), money(row.other_income), row.payable_total == null ? "" : money(row.payable_total),
+      money(row.value_added_total), money(row.other_income), row.to_pay_amount == null ? "" : money(row.to_pay_amount), row.payable_total == null ? "" : money(row.payable_total),
       row.difference == null ? "" : money(row.difference), row.driver_name || "", STATUS[row.status], row.confirmed_by || ""]);
     downloadCsv(`派件账单_${bill.start}_${bill.end}${bill.codes ? "_上传单号" : ""}.csv`, header, cells);
   });

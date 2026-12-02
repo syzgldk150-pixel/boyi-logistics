@@ -206,6 +206,10 @@ def test_bill_summary_rows_and_notices(browser):
         table = page.inner_text(".db-table")
         assert "R001" in table and "R002" in table and "R003" not in table and "17.75" in table and "1,234.50" in table
         assert "其他收入" in page.inner_text(".db-table thead")
+        # 2026-12-02：到付列与顶部到付合计（派到付款的相反数）。
+        assert "到付" in page.inner_text(".db-table thead") and "1 单到付" in strip and "300.00" in strip
+        assert "300.00" in page.inner_text("[data-db-row=R001] .db-c-topay")
+        assert "300.00" not in page.inner_text("[data-db-row=R002]")
         r001 = page.inner_text("[data-db-row=R001]")
         assert "12.00" in r001 and "付上楼费收入" in r001 and "付代收货款手续费" in r001
         assert "自提不算" in page.inner_text("[data-db-row=R002]")

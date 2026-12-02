@@ -37,6 +37,8 @@ STATION_NAME = "邵阳大祥S站"
 SETTLEMENT_ACCOUNT_ID = "ronghui_daxiang_s"
 DELIVERY_FEE_TYPE = "付派送费"
 COUNTED_PREFIX = "付"
+# 到付：融辉把派件网点代收的到付款记成“派到付款”（负数，转给融辉），金额取它的相反数，只显示、不进应付（2026-12-02）。
+TO_PAY_TYPE = "派到付款"
 MAX_SPAN_DAYS = 31
 MAX_LOOKAHEAD_DAYS = 31
 MAX_BATCH = 200
@@ -257,6 +259,8 @@ def summarize_settlement(entries: Sequence[Mapping[str, Any]], include: Iterable
     value_added_total = sum((item["amount"] for item in counted_items if item["part"] == "value_added"), ZERO)
     other_total = sum((item["amount"] for item in counted_items if item["part"] == "other"), ZERO)
     fee_rows = [entry for entry in entries if entry["type"] == DELIVERY_FEE_TYPE]
+    to_pay_rows = [entry for entry in entries if entry["type"] == TO_PAY_TYPE]
+    to_pay = -sum((entry["amount"] for entry in to_pay_rows), ZERO) if to_pay_rows else None
     problems: list[str] = []
     weight = pieces = None
     weight_missing = False
@@ -275,7 +279,7 @@ def summarize_settlement(entries: Sequence[Mapping[str, Any]], include: Iterable
         except (TypeError, ValueError):
             pieces = None
     return {
-        "amount": total, "value_added": value_added_total, "other_income": other_total,
+        "amount": total, "value_added": value_added_total, "other_income": other_total, "to_pay": to_pay,
         "settled": bool(fee_rows), "settled_on": min((e["date"] for e in fee_rows), default=""),
         "settlement_weight": weight, "weight_missing": weight_missing, "pieces": pieces, "problems": problems,
         "types": sorted(({**item, "amount": item["amount"]} for item in types.values()),
@@ -454,7 +458,8 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
     include, exclude = settings["include_types"], settings["exclude_types"]
     value_added_types, no_fee_methods = settings["value_added_types"], set(settings["no_fee_methods"])
     rows, unsettled = [], []
-    totals = {key: ZERO for key in ("ronghui", "delivery", "value_added", "other_income", "payable")}
+    totals = {key: ZERO for key in ("ronghui", "delivery", "value_added", "other_income", "payable", "to_pay")}
+    to_pay_count = 0
     counts = {"confirmed": 0, "pending": 0, "blocked": 0}
     # 有上传单号时按上传顺序排（2026-11-29 用户要求），否则按到货表日期、单号。
     order = {code: index for index, code in enumerate(codes or ())}
@@ -511,6 +516,7 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                "settlement_weight": _text(summary["settlement_weight"]), "pieces": summary["pieces"],
                "delivery_rule_id": rule_id, "delivery_fee": _text(fee), "delivery_steps": steps,
                "value_added_total": _text(value_total), "other_income": _text(summary["other_income"]),
+               "to_pay_amount": _text(summary["to_pay"]),
                "payable_total": _text(payable),
                "difference": _text(summary["amount"] - payable) if payable is not None else None,
                "item_revision": item.get("revision"), "confirmed_by": item.get("confirmed_by"),
@@ -525,6 +531,9 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
             totals["delivery"] += fee
         totals["value_added"] += value_total
         totals["other_income"] += summary["other_income"]
+        if summary["to_pay"] is not None:
+            totals["to_pay"] += summary["to_pay"]
+            to_pay_count += 1
         if payable is not None:
             totals["payable"] += payable
         counts["confirmed" if confirmed else "pending"] += 1
@@ -564,5 +573,6 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                     "blocked_count": counts["blocked"], "ronghui_total": _text(totals["ronghui"]),
                     "delivery_total": _text(totals["delivery"]), "value_added_total": _text(totals["value_added"]),
                     "other_income_total": _text(totals["other_income"]), "payable_total": _text(totals["payable"]),
+                    "to_pay_total": _text(totals["to_pay"]), "to_pay_count": to_pay_count,
                     "difference_total": _text(totals["ronghui"] - totals["payable"])},
     }
