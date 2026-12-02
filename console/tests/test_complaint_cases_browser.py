@@ -105,3 +105,10 @@ def test_lists_cases_with_the_same_actions_and_rejects_long_ranges(browser):
         assert "最多查询 31 天" in page.inner_text("[data-cc-date-error]")
         assert len(queries) == count
         assert not errors
+
+
+def test_complaints_page_opens_in_its_own_tab():
+    # 2026-12-02 线上问题：投诉/仲裁与问题件处理共用一个标签，侧栏点哪个都显示先打开的那页。
+    shell = (CONSOLE_DIR / "static" / "console_ui.js").read_text(encoding="utf-8")
+    sub_pages = shell.split("Sub-pages that open beside their module", 1)[1].split("return pathname;", 1)[0]
+    assert '"/modules/customer-service/complaints"' in sub_pages

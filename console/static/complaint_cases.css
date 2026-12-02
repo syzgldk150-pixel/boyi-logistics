@@ -4,7 +4,15 @@
 .cc-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .cc-field { display: grid; gap: 4px; color: var(--text-secondary); font-size: var(--fs-label); }
 .cc-field--wide { flex: 1 1 220px; }
-.cc-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 输入框、下拉框与派件账单等页面同一观感（2026-12-02 修：之前是浏览器默认样式）。 */
+.cc-field input, .cc-field select { height: var(--control-h); min-width: 132px; box-sizing: border-box; padding: 0 10px;
+  border: 1px solid var(--line-strong, #d6d9df); border-radius: var(--r-control); background: var(--bg-surface);
+  font: inherit; font-size: var(--fs-body); font-weight: 400; color: var(--text-primary); }
+.cc-field--wide input { width: 100%; }
+.cc-field input[type="date"] { font-family: var(--font-num); }
+.cc-quick { display: flex; flex-wrap: wrap; gap: 8px; }
+.cc-quick .ghost-btn { height: var(--control-h); padding: 0 12px; font-size: var(--fs-caption); }
+.cc-filters [data-cc-query] { min-width: 84px; height: var(--control-h); margin-left: auto; }
 .cc-error { flex-basis: 100%; margin: 0; color: var(--danger-ink); }
 .cc-result { display: grid; gap: 12px; }
 .cc-result__head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -31,6 +39,9 @@
 .cc-detail__content { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cc-detail__hint { margin: 0; color: var(--text-secondary); }
 @media (max-width: 767px) {
+  .cc-field { flex: 1 1 100%; }
+  .cc-field input, .cc-field select { width: 100%; font-size: 16px; }
+  .cc-filters [data-cc-query] { width: 100%; margin-left: 0; }
   .cc-table thead { display: none; }
   .cc-table, .cc-table tbody, .cc-table tr, .cc-table td { display: block; width: 100%; }
   .cc-table tr { padding: 8px 0; border-bottom: 1px solid var(--line-default); }
