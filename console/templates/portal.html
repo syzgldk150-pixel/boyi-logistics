@@ -85,6 +85,25 @@
   .monitor-flow { display: grid; gap: 9px; padding: 16px; border-top: 1px solid var(--line-subtle); background: var(--bg-page); }
   .monitor-items { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
   .monitor-items:empty { display: none; }
+  /* 交互反馈（2026-12-02，用户觉得交互生硬）：读取中的占位卡片与细进度条，刷新时旧内容变浅保留，
+     新出现的卡片淡入，展开/收起有高度过渡，处理成功的卡片闪一下绿色。 */
+  .monitor-progress { margin: 0 20px; }
+  .monitor-progress[hidden] { display: none; }
+  .monitor-skeletons { display: grid; gap: 9px; }
+  .monitor-skeletons[hidden] { display: none; }
+  .monitor-skeleton-card { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--line-default); border-radius: 16px; background: var(--bg-surface); }
+  .monitor-skeleton-card .bf-skeleton { display: block; height: 12px; }
+  .monitor-items > .monitor-item { transition: opacity .2s ease, box-shadow .2s ease, border-color .2s ease; }
+  .monitor-items[aria-busy="true"] > .monitor-item:not(.is-expanded) { opacity: .55; }
+  .monitor-item.is-entering { animation: monitor-enter .26s cubic-bezier(.2, .8, .2, 1); }
+  .monitor-item.is-just-done { animation: monitor-done 1.4s ease; }
+  .monitor-item-status { transition: background-color .25s ease, color .25s ease; }
+  .monitor-inline-ghost { overflow: hidden; pointer-events: none; }
+  .monitor-icon-btn.is-busy .feather { animation: monitor-spin .9s linear infinite; }
+  .monitor-item.is-expandable:not(.is-expanded):hover { border-color: var(--line-strong, #d6d9df); box-shadow: 0 2px 8px rgba(20, 23, 28, 0.05); }
+  @keyframes monitor-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  @keyframes monitor-done { 0% { border-color: var(--status-success); box-shadow: 0 0 0 3px var(--status-success-soft); } 100% { border-color: var(--line-default); box-shadow: none; } }
+  @keyframes monitor-spin { to { transform: rotate(360deg); } }
   .monitor-item { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 18px; border: 1px solid var(--line-default); border-radius: 16px; background: var(--bg-surface); }
   .monitor-item.is-expandable { cursor: pointer; }
   .monitor-item.is-expanded { cursor: default; box-shadow: 0 2px 10px rgba(20, 23, 28, 0.06); }
@@ -231,7 +250,7 @@
     .monitor-metrics { grid-auto-flow: row; grid-template-columns: 1fr; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .monitor-dashboard * { scroll-behavior: auto !important; transition: none !important; }
+    .monitor-dashboard * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
   }
 </style>
 
@@ -307,7 +326,11 @@
     </div>
     <p class="monitor-source-alert" role="status" data-monitoring-source-alert hidden></p>
     <p class="monitor-items-status" role="status" aria-live="polite" data-monitoring-items-status>正在同步，消息正文将在这里显示。</p>
+    <div class="monitor-progress bf-progress" data-monitoring-progress hidden></div>
     <div class="monitor-flow">
+      <div class="monitor-skeletons" aria-hidden="true" data-monitoring-skeleton hidden>
+        {% for _ in range(3) %}<div class="monitor-skeleton-card"><span class="bf-skeleton" style="width: 22%"></span><span class="bf-skeleton" style="width: 46%; height: 16px"></span><span class="bf-skeleton" style="width: 78%"></span></div>{% endfor %}
+      </div>
       <div class="monitor-create-panel" id="monitor-create-panel" data-monitoring-create-panel hidden></div>
       <ul class="monitor-items" data-monitoring-items></ul>
     </div>
@@ -324,13 +347,13 @@
 
 {% block scripts %}
 <script src="/static/original_page_attachments.js?v=20261128-arbitration"></script>
-<script src="/static/original_page_actions.js?v=20261201-inline"></script>
-<script src="/static/complaint_form.js?v=20261201-inline"></script>
-<script src="/static/arbitration_form.js?v=20261201-inline"></script>
+<script src="/static/original_page_actions.js?v=20261202-ask"></script>
+<script src="/static/complaint_form.js?v=20261202-ask"></script>
+<script src="/static/arbitration_form.js?v=20261202-ask"></script>
 <script src="/static/problem_attachments.js?v=20261201-images"></script>
 <script src="/static/problem_reply_form.js?v=20261201-inline"></script>
 <link rel="stylesheet" href="/static/problem_ai.css?v=20261202-shared">
-<script src="/static/problem_ai.js?v=20261202-shared"></script>
-<script src="/static/monitoring.js?v=20261202-rename"></script>
+<script src="/static/problem_ai.js?v=20261202-ask"></script>
+<script src="/static/monitoring.js?v=20261202-smooth"></script>
 <script src="/static/overview_pending.js?v=20261202-rename"></script>
 {% endblock %}

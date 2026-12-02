@@ -4,6 +4,8 @@
  * 须保留 1–3 段，录音最多 2 条；已有附件可删除。数据来自原平台只读查询（/customer-service/lookup），检查、写入与
  * 回读在 Agent（shared/original_page_actions.py）。Text only via textContent. */
 (() => {
+  // 后台样式的确认框（boyi_feedback.js，2026-12-02）；缺那个文件时退回浏览器自带确认框。
+  const ask = (text, options) => (window.BoyiFeedback ? window.BoyiFeedback.confirm(text, options) : Promise.resolve(window.confirm(text)));
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -88,8 +90,8 @@
           const line = el('div', 'attach-item');
           const remove = el('button', 'attach-remove', '删除');
           remove.type = 'button';
-          remove.addEventListener('click', () => {
-            if (window.confirm(`确定要删除选中的${purpose === 'arbitration_video' ? '视频' : purpose === 'arbitration_audio' ? '录音' : '图片'}？`)) {
+          remove.addEventListener('click', async () => {
+            if (await ask(`确定要删除选中的${purpose === 'arbitration_video' ? '视频' : purpose === 'arbitration_audio' ? '录音' : '图片'}？`, { ok: '删除', tone: 'danger' })) {
               state.removed.add(`old${file.fileId}`);
               paintGroups();
             }
@@ -222,14 +224,14 @@
         save.disabled = false; cancel.disabled = false;
         if (error.code === 'GIS_CONFIRM_REQUIRED' && !gisConfirmed) {
           // 原页 checkGis：不是地址解析问题时先确认是否仍然申报。
-          if (window.confirm(error.message)) { submit(true); return; }
+          if (await ask(error.message, { ok: '仍然申报' })) { submit(true); return; }
           message.textContent = '已取消申报';
           return;
         }
         message.textContent = error.message; message.dataset.tone = 'error';
       }
     };
-    save.addEventListener('click', () => { if (window.confirm('是否保存？')) submit(false); });
+    save.addEventListener('click', async () => { if (await ask('是否保存？', { ok: '保存' })) submit(false); });
     build().catch((error) => { body.replaceChildren(el('p', 'action-message', error.message)); });
     return dialog;
   }

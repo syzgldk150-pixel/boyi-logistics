@@ -6,6 +6,8 @@
  * （/customer-service/lookup），隐藏字段、全部检查、写入与回读在 Agent（shared/original_page_actions.py）。
  * Text only via textContent. */
 (() => {
+  // 后台样式的确认框（boyi_feedback.js，2026-12-02）；缺那个文件时退回浏览器自带确认框。
+  const ask = (text, options) => (window.BoyiFeedback ? window.BoyiFeedback.confirm(text, options) : Promise.resolve(window.confirm(text)));
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -257,7 +259,7 @@
           const line = el('div', 'attach-item');
           const remove = el('button', 'attach-remove', '删除');
           remove.type = 'button';
-          remove.addEventListener('click', () => { if (window.confirm('是否删除选中数据？')) { state.removed.add(file.GUID); paintSubjects(); } });
+          remove.addEventListener('click', async () => { if (await ask('是否删除选中数据？', { ok: '删除', tone: 'danger' })) { state.removed.add(file.GUID); paintSubjects(); } });
           line.append(el('span', 'attach-name', file.FILE_NAME), remove);
           box.append(line);
         });

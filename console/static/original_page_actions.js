@@ -7,6 +7,9 @@
  * reused only after a network failure (outcome unknown), a new one after a refused save.
  * Text only via textContent. */
 (() => {
+  // 后台样式的确认框（boyi_feedback.js，2026-12-02）；缺那个文件时退回浏览器自带确认框。
+  const ask = (text, options) => (window.BoyiFeedback ? window.BoyiFeedback.confirm(text, options) : Promise.resolve(window.confirm(text)));
+  const toneOf = (spec) => (/删除|撤销|取消|作废/.test(spec.label || '') ? 'danger' : '');
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -362,7 +365,7 @@
     save.addEventListener('click', async () => {
       const problem = missing(spec, values);
       if (problem) { message.textContent = problem; message.dataset.tone = 'error'; return; }
-      if (spec.confirm && !window.confirm(spec.confirm)) return;
+      if (spec.confirm && !(await ask(spec.confirm, { ok: spec.label || '确定', tone: toneOf(spec) }))) return;
       save.disabled = true;
       cancel.disabled = true;
       message.dataset.tone = '';
@@ -458,7 +461,7 @@
         note.textContent = '';
         if (!spec.form && !(spec.fields || []).length && !spec.attachments && !(spec.attachment_slots || []).length) {
           // 原页直接确认的操作（取消投诉、删除、撤销）：确认后提交，结果写在按钮旁。
-          if (spec.confirm && !window.confirm(spec.confirm)) return;
+          if (spec.confirm && !(await ask(spec.confirm, { ok: spec.label || '确定', tone: toneOf(spec) }))) return;
           button.disabled = true;
           note.textContent = `${spec.label}中…`;
           try {

@@ -91,9 +91,10 @@
       if (data.reply) {
         const draft = el("div", "problem-ai-reply");
         draft.append(el("p", "problem-ai-reply-text", data.reply));
-        draft.append(button("用这段回复", () => {
+        draft.append(button("用这段回复", async () => {
           const current = String(options.replyText?.() || "").trim();
-          if (current && current !== data.reply.trim() && !window.confirm("回复框里已有内容，用 AI 起草的回复替换吗？")) return;
+          const ask = window.BoyiFeedback ? window.BoyiFeedback.confirm : (text) => Promise.resolve(window.confirm(text));
+          if (current && current !== data.reply.trim() && !(await ask("回复框里已有内容，用 AI 起草的回复替换吗？", { ok: "替换" }))) return;
           fill(data.reply, true);
         }));
         nodes.push(draft);

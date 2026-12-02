@@ -116,6 +116,78 @@ def test_message_center_merges_everything_without_category_tabs(app, browser):
         assert not errors
 
 
+
+def test_loading_shows_placeholders_and_refresh_keeps_unchanged_cards(app, browser):
+    """用户 2026-12-02（交互生硬）：首次读取显示占位卡片；刷新时旧卡片保留变浅、顶部细进度条，
+    内容没变的卡片沿用原节点（展开的正文不丢），新出现的卡片淡入。"""
+    errors, held = [], []
+    state = {"hold": True, "extra": False}
+    body = app.template_env.get_template("portal.html").render(app_title="离线合成测试", message="",
+                                                                message_kind="info", settings=app.settings)
+    with browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def answer(route):
+            query = parse_qs(urlparse(route.request.url).query)
+            items = list(ITEMS[query["category_id"][0]])
+            if state["extra"] and query["category_id"][0] == "yunda:problems":
+                items.append({"id": "y9", "title": "合成新问题", "occurred_at": "2026-01-02 09:45:00", "content": "合成新问题"})
+            route.fulfill(content_type="application/json", body=json.dumps({
+                "ok": True, "items": items, "total": len(items), "has_more": False, "updated_at": "2026-01-02 10:00:00"}))
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            if parsed.netloc != "console.test":
+                route.abort()
+            elif parsed.path == "/":
+                route.fulfill(content_type="text/html", body=body)
+            elif parsed.path == "/monitoring/summary":
+                route.fulfill(content_type="application/json", body=json.dumps(SNAPSHOT))
+            elif parsed.path == "/monitoring/items":
+                if state["hold"]:
+                    held.append(route)
+                else:
+                    answer(route)
+            elif parsed.path == "/customer-service/pending-summary":
+                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
+            elif not serve_static(route, parsed):
+                route.fulfill(status=404, body="")
+
+        def release():
+            state["hold"] = False
+            while held:
+                answer(held.pop())
+
+        context.route("**/*", serve)
+        context.add_init_script("window.EventSource = undefined;")
+        page.goto(f"{ORIGIN}/")
+        page.wait_for_selector("[data-monitoring-skeleton]:not([hidden])")
+        assert page.locator("[data-monitoring-items] li").count() == 0
+        page.wait_for_function("document.querySelector('[data-monitoring-reload]').classList.contains('is-busy')")
+        release()
+        page.locator("[data-monitoring-items] li.monitor-item").nth(2).wait_for()
+        assert page.locator("[data-monitoring-skeleton]").is_hidden()
+        page.click("text=展开查看完整正文")
+        page.evaluate("document.querySelectorAll('[data-monitoring-items] li').forEach((n) => { n.__kept = true; })")
+
+        state.update(hold=True, extra=True)
+        page.click("[data-monitoring-reload]")
+        page.wait_for_selector("[data-monitoring-progress]:not([hidden])")
+        assert page.locator("[data-monitoring-skeleton]").is_hidden()
+        assert page.locator("[data-monitoring-items] li.monitor-item").count() == 3  # old cards stay while reading
+        assert page.get_attribute("[data-monitoring-items]", "aria-busy") == "true"
+        page.wait_for_timeout(50)
+        release()
+        page.wait_for_function("document.querySelectorAll('[data-monitoring-items] li.monitor-item').length === 4")
+        kept = page.evaluate("[...document.querySelectorAll('[data-monitoring-items] li')].map((n) => [n.querySelector('.monitor-item-title').textContent, !!n.__kept])")
+        assert kept == [["合成新问题", False], ["合成问题乙", True], ["合成工单丙", True], ["合成问题甲", True]]
+        assert page.evaluate("document.querySelector('[data-monitoring-items] details').open")  # expanded body kept
+        assert page.locator("[data-monitoring-progress]").is_hidden()
+        assert not errors
+
+
 REPLY_SNAPSHOT = {
     "ok": True, "updated_at": "2026-01-02 10:00:00", "stale": False, "refreshing": False,
     "systems": [{"system": "yunda", "label": "韵达", "status": "ok", "categories": [
@@ -188,6 +260,8 @@ def test_problem_items_are_replied_in_place(app, browser):
         assert page.inner_text(".monitor-reply-done") == "已回复：已联系收件人，明天派送"
         assert page.locator(".monitor-reply-toggle").count() == 0
         assert page.inner_text(".monitor-item-status") == "已回复"
+        # 2026-12-02：回复成功右上角弹提示（几秒后自动消失）。
+        assert "已回复 · 运单 SYNTHETIC-1" in page.inner_text(".bf-toast")
         (first_uuid, first), (second_uuid, second) = replies
         # The server answered the first try with a failure, so the retry is a new request.
         assert first_uuid and second_uuid and first_uuid != second_uuid
@@ -1062,10 +1136,18 @@ def test_yunda_arbitration_redeclare_dialog(app, browser):
         assert page.input_value("[aria-label='类型描述']") == "转退件说明"
         assert page.locator("[aria-label='是否地址解析问题']").is_visible()
         page.fill("[aria-label='问题描述']", "新描述")
+        # 2026-12-02：确认用后台样式的确认框，不再弹浏览器自带的。
         dialogs = []
         page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
         page.locator(".complaint-dialog .action-save").click()
+        asked = []
+        for _ in range(2):
+            live = ".bf-confirm[open]:not(.is-leaving)"
+            page.wait_for_selector(live)
+            asked.append(page.inner_text(f"{live} .bf-confirm__text"))
+            page.click(f"{live} [data-bf-ok]")
+            page.wait_for_function("!document.querySelector('.bf-confirm[open]:not(.is-leaving)') || document.querySelectorAll('.bf-confirm').length > 1")
         page.wait_for_function("document.querySelectorAll('.complaint-dialog').length === 0")
-        assert dialogs == ["是否保存？", "非地址解析问题，是否仍然申报？"]
+        assert asked == ["是否保存？", "非地址解析问题，是否仍然申报？"] and dialogs == []
         assert [post["payload"].get("gis_confirmed") for post in posts] == [None, "1"]
         assert posts[1]["payload"]["problemDescribe"] == "新描述" and posts[1]["payload"]["declCategory"] == "2019042911092400492"

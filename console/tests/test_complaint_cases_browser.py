@@ -88,6 +88,10 @@ def test_lists_cases_with_the_same_actions_and_rejects_long_ranges(browser):
         # 处理: the same original-page actions as the message-center card.
         page.click(".cc-open >> nth=0")
         page.click(".cc-detail .action-button")
+        # 2026-12-02：确认用后台样式的确认框（撤销属危险操作，默认停在“取消”上）。
+        assert page.inner_text(".bf-confirm .bf-confirm__text") == "确定撤销？"
+        assert page.evaluate("document.activeElement.matches('[data-bf-cancel]')")
+        page.click(".bf-confirm [data-bf-ok]")
         page.wait_for_function("document.querySelector('.cc-badge').textContent.startsWith('已')")
         assert processed and processed[0]["operation"] == "cancel" and processed[0]["platform"] == "yunda"
         page.click(".cc-open >> nth=1")

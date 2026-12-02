@@ -14,8 +14,10 @@
     syncFlags: find('sync-flags'), sourceAlert: find('source-alert'), sourceSwitch: find('source-switch'),
     pendingMore: root.querySelector('[data-overview-pending-more]'),
     pendingMetric: root.querySelector('[data-overview-pending-metric]'),
-    create: find('create'), createPanel: find('create-panel')
+    create: find('create'), createPanel: find('create-panel'),
+    progress: find('progress'), skeleton: find('skeleton')
   };
+  const feedback = window.BoyiFeedback || null;
   const createLabels = { 'ronghui:complaints_filed': '新增投诉', 'ronghui:appeals': '新增申诉' };
   // Cards by kind across both platforms (用户 2026-11-27): 工单 / 问题件 / 投诉·仲裁 / 调拨件 / 待确认 / 公告.
   // Each card sums only its own disjoint categories; a note lists the parts (韵达催单 is shown, never summed).
@@ -127,8 +129,82 @@
     els.itemsStatus.dataset.stale = String(stale);
   }
 
+  // 交互反馈（用户 2026-12-02：交互生硬）：列表为空时显示占位卡片，已有内容时保留并变浅、顶部细进度条；
+  // 刷新时没变的卡片原样保留（展开的正文、滚动位置不丢），新出现的淡入；展开/收起有高度过渡；处理成功闪绿并弹提示。
+  const motionOK = () => typeof Element.prototype.animate === 'function'
+    && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+  function animateHeight(node, from, to, after) {
+    if (!motionOK()) { after?.(); return; }
+    node.style.overflow = 'hidden';
+    node.style.boxSizing = 'border-box';
+    const animation = node.animate([{ height: `${from}px`, opacity: from ? 1 : 0 }, { height: `${to}px`, opacity: to ? 1 : 0 }],
+      { duration: 200, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      node.style.overflow = '';
+      node.style.boxSizing = '';
+      after?.();
+    };
+    animation.onfinish = done;
+    animation.oncancel = done;
+  }
+
+  function animateOpen(detail) {
+    if (!motionOK() || detail.hidden) return;
+    animateHeight(detail, 0, detail.getBoundingClientRect().height);
+  }
+
+  // 收起时内容立刻移走（不留第二份表单），只用一块空白把高度平滑收回去。
+  function animateClose(detail) {
+    if (!motionOK() || detail.hidden) return;
+    const height = detail.getBoundingClientRect().height;
+    if (!height) return;
+    const ghost = element('div', 'monitor-inline-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.height = `${height}px`;
+    detail.after(ghost);
+    animateHeight(ghost, height, 0, () => ghost.remove());
+  }
+
+  function replay(node, className) {
+    if (!motionOK()) return;
+    node.classList.remove(className);
+    void node.offsetWidth;  // 重新开始动画
+    node.classList.add(className);
+    node.addEventListener('animationend', () => node.classList.remove(className), { once: true });
+  }
+
+  function flashDone(row, text) {
+    if (row?.isConnected) replay(row, 'is-just-done');
+    if (text) feedback?.toast(text, { tone: 'success' });
+  }
+
+  // 换列表内容：键与内容都没变的卡片沿用原节点，新出现的卡片淡入。
+  function swapItems(rows) {
+    const old = new Map();
+    Array.from(els.items.children).forEach((node) => {
+      if (node.dataset.monitoringItemKey) old.set(node.dataset.monitoringItemKey, node);
+    });
+    const next = rows.map((row) => {
+      const key = row.dataset.monitoringItemKey;
+      const previous = key ? old.get(key) : null;
+      if (previous && previous.dataset.signature && previous.dataset.signature === row.dataset.signature
+          && !previous.classList.contains('is-expanded')) return previous;
+      if (old.size && key && !old.has(key)) replay(row, 'is-entering');
+      return row;
+    });
+    els.items.replaceChildren(...next);
+  }
+
   function setItemsBusy(busy) {
     els.items.setAttribute('aria-busy', String(busy));
+    const filled = els.items.childElementCount > 0;
+    if (els.skeleton) els.skeleton.hidden = !(busy && !filled);
+    if (els.progress) els.progress.hidden = !(busy && filled);
+    els.reload.classList.toggle('is-busy', busy);
     els.reload.disabled = busy || !(allActive || activeCategory?.items_supported);
     els.prev.disabled = busy || currentPage <= 1;
     els.next.disabled = busy || els.next.dataset.hasMore !== 'true';
@@ -666,6 +742,10 @@
       status.replaceChildren(document.createTextNode(processedItems.get(actionStatusKey(item))));
       status.dataset.tone = 'done';
     }
+    // 刷新时据此判断能否沿用原卡片（数据、类别、稍后、已回复/已处理都一样才沿用）。
+    row.dataset.signature = JSON.stringify([item, category ? [category.system, category.category_id, category.source_label, category.title] : null,
+      snoozed.has(key), attention, item.reply && typeof item.reply === 'object' ? repliedItems.get(replyKey(item)) || '' : '',
+      item.actions && typeof item.actions === 'object' ? processedItems.get(actionStatusKey(item)) || '' : '']);
 
     const detail = element('div', 'monitor-inline');
     detail.id = detailId;
@@ -700,6 +780,7 @@
     row.classList.add('is-snoozed');
     button.textContent = '恢复';
     els.items.append(row);
+    replay(row, 'is-entering');
     button.focus();
   }
 
@@ -735,6 +816,7 @@
     detail.hidden = false;
     syncExpanded(row, true);
     renderDetail(row, item, category, operation);
+    animateOpen(detail);
     focusFirstField(detail);
   }
 
@@ -798,6 +880,7 @@
       processedItems.set(statusKey, `已${done.label}`);
       const status = row.querySelector('.monitor-item-status');
       if (status) { status.replaceChildren(document.createTextNode(`已${done.label}`)); status.dataset.tone = 'done'; }
+      flashDone(row, `已${done.label}${item.waybill_no ? ` · 运单 ${item.waybill_no}` : ''}`);
     }, { draft, onClose: () => { if (expandedEntry?.detail === detail && expandedEntry.operation === operation) collapseItem(); } });
   }
 
@@ -974,6 +1057,7 @@
     if (!releaseReply()) return false;
     const { row, detail, trigger } = expandedEntry;
     expandedEntry = null;
+    animateClose(detail);
     detail.replaceChildren();
     detail.hidden = true;
     if (row) syncExpanded(row, false);
@@ -1084,6 +1168,7 @@
         if (learned) done.append(element('small', `monitor-reply-learned${aiCase.recorded ? '' : ' is-missed'}`, learned));
         row.querySelector('.monitor-item-foot')?.after(done);
       }
+      flashDone(row, `已回复${reply.waybill_no ? ` · 运单 ${reply.waybill_no}` : ''}${learned ? `。${learned}` : ''}`);
       const focusTarget = row?.querySelector('.monitor-item-chevron') || row?.querySelector('.monitor-card-later');
       if (expandedEntry?.row === row) collapseItem({ focus: false });
       else current.remove();
@@ -1134,7 +1219,7 @@
       setOpenUrl(payload.open_url || selected.open_url);
       const expanded = new Set(Array.from(els.items.querySelectorAll('details[open]')).map((node) => node.dataset.itemId));
       dropExpandedCard();
-      els.items.replaceChildren(...payload.items.map((item) => createMessageItem(item, expanded)));
+      swapItems(payload.items.map((item) => createMessageItem(item, expanded)));
       if (window.feather) window.feather.replace();
       displayedItemsKey = key;
       displayedItemsUpdatedAt = String(payload.updated_at || '');
@@ -1190,7 +1275,7 @@
     // “稍后”的条目排在最后，其余按时间倒序。
     rows.sort((a, b) => (Number(a.classList.contains('is-snoozed')) - Number(b.classList.contains('is-snoozed')))
       || (sortTime(b) - sortTime(a)));
-    els.items.replaceChildren(...rows);
+    swapItems(rows);
     if (window.feather) window.feather.replace();
     displayedItemsKey = 'all';
     const more = [...allPages.values()].some((entry) => entry.hasMore);
