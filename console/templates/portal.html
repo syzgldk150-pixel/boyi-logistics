@@ -192,6 +192,17 @@
   .monitor-action-btn.is-primary { border-color: var(--brand-red); background: var(--brand-red); color: #fff; }
   .monitor-action-btn:disabled { opacity: .6; cursor: default; }
   .monitor-reply-done { margin: 8px 0 0; color: var(--text-muted); font-size: var(--fs-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .monitor-reply-learned { display: block; margin-top: 2px; color: var(--success-ink, #2f7d5a); }
+  .monitor-reply-learned.is-missed { color: var(--warning-ink); }
+  /* AI 建议回复（2026-12-02）：沿用客户服务的 AI 样式，卡片里收紧。 */
+  .monitor-ai { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line-default); border-radius: 10px; }
+  .monitor-ai-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .monitor-ai .customer-service-ai-meta, .monitor-ai .customer-service-ai-note { margin: 0; }
+  .monitor-ai-reply { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--info-line); border-radius: var(--radius-md); background: var(--info-soft); }
+  .monitor-ai-reply-text { margin: 0; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .monitor-ai-use { justify-self: start; }
+  .monitor-ai-more summary { cursor: pointer; }
+  .monitor-ai-more .customer-service-ai-evidence { white-space: pre-wrap; }
   .overview-pending__badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border: 1px solid var(--line-default); border-radius: 999px; color: var(--text-secondary); font-size: var(--fs-tiny); }
   .overview-pending__badge .feather { width: 10px; height: 10px; }
   .overview-pending__badge.is-advice { border-color: transparent; background: var(--status-info-soft); color: var(--status-info); }
@@ -326,6 +337,6 @@
 <script src="/static/arbitration_form.js?v=20261201-inline"></script>
 <script src="/static/problem_attachments.js?v=20261201-images"></script>
 <script src="/static/problem_reply_form.js?v=20261201-inline"></script>
-<script src="/static/monitoring.js?v=20261202-autoaccept1"></script>
+<script src="/static/monitoring.js?v=20261202-ai1"></script>
 <script src="/static/overview_pending.js?v=20261128-layout"></script>
 {% endblock %}

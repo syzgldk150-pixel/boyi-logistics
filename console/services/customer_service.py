@@ -638,6 +638,18 @@ class CustomerServiceMixin:
             return
         self._send_json(handler, HTTPStatus.OK, {"ok": True, **(result.get("data") or {})})
 
+    def _customer_service_ai_item(self, value: Any) -> Any:
+        """An item for the AI case library, with its collector source filled in when missing.
+
+        The message center (2026-12-02) sends platform/account/external id like a live row; the
+        same (provider, account) mapping as the customer-service list gives it the source_id.
+        """
+        if not isinstance(value, dict) or value.get("source_id"):
+            return value
+        item = dict(value)
+        self._attach_customer_service_source_ids([item])
+        return item
+
     @staticmethod
     def _customer_service_ai_ref(value: Any) -> dict[str, str] | None:
         item = value if isinstance(value, dict) else {}
@@ -659,7 +671,7 @@ class CustomerServiceMixin:
             return
         body = self._parse_json_body(handler)
         request_id = self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID"))
-        ref = self._customer_service_ai_ref(body.get("item"))
+        ref = self._customer_service_ai_ref(self._customer_service_ai_item(body.get("item")))
         if not request_id or ref is None:
             self._send_json(handler, HTTPStatus.BAD_REQUEST,
                 {"ok": False, "message": "这条问题件缺少本地记录标识，请先查询已发布数据后再生成 AI 建议。"})
@@ -800,7 +812,7 @@ class CustomerServiceMixin:
                                          body: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
         """After a successful reply, store it as a learning case. Failure never undoes the reply."""
 
-        ref = self._customer_service_ai_ref(body.get("item"))
+        ref = self._customer_service_ai_ref(self._customer_service_ai_item(body.get("item")))
         request_id = self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID"))
         if ref is None or not request_id:
             return {"recorded": False, "message": "这条问题件没有本地记录标识，未存入案例库。"}

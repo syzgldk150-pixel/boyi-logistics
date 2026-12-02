@@ -86,6 +86,37 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         self.assertFalse(app.sent_payload["ai_case"]["recorded"])
         self.assertIsNone(calls[1]["payload"]["suggestion_id"])
 
+    def test_message_center_items_get_their_source_for_suggestions_and_cases(self):
+        """2026-12-02: the message center sends platform/account like a live row, without source_id."""
+        app, calls = self._app(lambda endpoint: {"ok": True, "data": {"case_id": 4, "suggestion_use": "adopted"}}
+                               if "ai/cases" in endpoint else {"ok": True, "data": {"suggestion_id": "s"}})
+        source = ITEM["source_id"]
+        app._attach_customer_service_source_ids = types.MethodType(lambda self, rows: [
+            row.update(source_id=source) for row in rows
+            if (row.get("platform"), row.get("account_id")) == ("ronghui", "ronghui-a")], app)
+        item = {"platform": "ronghui", "account_id": "ronghui-a", "external_id": "problem-1", "source_direction": "received"}
+        app._handle_customer_service_ai_suggest(_handler({"item": item}))
+        self.assertEqual(HTTPStatus.OK, app.sent_status)
+        self.assertEqual(source, calls[0]["payload"]["source_id"])
+        app._handle_customer_service_problem_agent_action(_handler({
+            "platform": "ronghui", "account_id": "ronghui-a", "item": item,
+            "payload": {"reply_text": "您好，已安排派送。", "prob_status": "已处理", "old_prob_status": "待处理"},
+        }), "reply")
+        self.assertEqual(source, calls[-1]["payload"]["source_id"])
+        self.assertTrue(app.sent_payload["ai_case"]["recorded"])
+        self.assertNotIn("source_id", item)  # the browser's item is not changed in place
+
+    def test_message_center_item_without_a_collector_is_reported_not_silently_skipped(self):
+        app, calls = self._app(lambda endpoint: {"ok": True, "data": {"ok": True}})
+        app._attach_customer_service_source_ids = types.MethodType(lambda self, rows: None, app)
+        app._handle_customer_service_problem_agent_action(_handler({
+            "platform": "ronghui", "account_id": "ronghui-a",
+            "item": {"platform": "ronghui", "account_id": "ronghui-a", "external_id": "p", "source_direction": "received"},
+            "payload": {"reply_text": "好的", "prob_status": "已处理", "old_prob_status": "待处理"},
+        }), "reply")
+        self.assertTrue(app.sent_payload["ok"])
+        self.assertEqual({"recorded": False, "message": "这条问题件没有本地记录标识，未存入案例库。"}, app.sent_payload["ai_case"])
+
     def test_failed_reply_records_no_case(self):
         app, calls = self._app(lambda endpoint: {"ok": False, "status": 502, "error": "原平台拒绝"})
         self._reply(app)

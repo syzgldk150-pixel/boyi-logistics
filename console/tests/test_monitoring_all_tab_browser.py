@@ -196,8 +196,65 @@ def test_problem_items_are_replied_in_place(app, browser):
             "item": {"platform": "yunda", "account_id": "yunda_default", "external_id": "Y-PROB-1",
                      "source_direction": "query", "waybill_no": "SYNTHETIC-1", "status": "处理中",
                      "registered_at": "2026-01-02 08:00:00"},
+            "ai_suggestion_id": None,
             "payload": {"reply_text": "已联系收件人，明天派送", "prob_status": "2"},
         }
+        assert not errors
+
+
+def test_problem_reply_shows_ai_suggestion_and_learns(app, browser):
+    """用户 2026-12-02：消息中心回复也显示 AI 建议，并和客户服务一样存进案例库。"""
+    replies, suggests, errors = [], [], []
+    body = app.template_env.get_template("portal.html").render(app_title="离线合成测试", message="",
+                                                                message_kind="info", settings=app.settings)
+    suggestion = {"suggestion_id": "33333333-4444-4555-8666-777777777777", "reply": "合成：已联系收件人，明天上午派送",
+                  "confidence": 0.82, "reason": "合成理由", "scenario": {"name": "联系不上收件人", "tier": "L1", "case_count": 5},
+                  "evidence": [{"source": "运单", "text": "合成证据", "cited": True}], "knowledge": [], "cases": []}
+    with browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            if parsed.netloc != "console.test":
+                route.abort()
+            elif parsed.path == "/":
+                route.fulfill(content_type="text/html", body=body)
+            elif parsed.path == "/monitoring/summary":
+                route.fulfill(content_type="application/json", body=json.dumps(REPLY_SNAPSHOT))
+            elif parsed.path == "/monitoring/items":
+                route.fulfill(content_type="application/json", body=json.dumps({
+                    "ok": True, "items": [REPLY_ITEM], "total": 1, "has_more": False, "updated_at": "2026-01-02 10:00:00"}))
+            elif parsed.path == "/customer-service/problems/ai-suggest":
+                suggests.append((route.request.headers.get("x-browser-request-uuid"), json.loads(route.request.post_data)))
+                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": suggestion}))
+            elif parsed.path == "/customer-service/problems/reply":
+                replies.append(json.loads(route.request.post_data))
+                route.fulfill(content_type="application/json", body=json.dumps(
+                    {"ok": True, "ai_case": {"recorded": True, "case_id": 9, "suggestion_use": "adopted"}}))
+            elif parsed.path == "/customer-service/pending-summary":
+                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
+            elif not serve_static(route, parsed):
+                route.fulfill(status=404, body="")
+
+        context.route("**/*", serve)
+        context.add_init_script("window.EventSource = undefined;")
+        page.goto(f"{ORIGIN}/")
+        page.locator(".monitor-reply-toggle").wait_for()
+        page.click(".monitor-reply-toggle")
+        page.locator(".monitor-ai-reply-text").wait_for()
+        assert "联系不上收件人" in page.inner_text(".monitor-ai") and "82%" in page.inner_text(".monitor-ai")
+        # The drafted reply fills the empty reply box; the person can still change it.
+        assert page.input_value(".monitor-reply textarea") == "合成：已联系收件人，明天上午派送"
+        assert suggests[0][0] and suggests[0][1] == {"item": {"platform": "yunda", "account_id": "yunda_default",
+                                                              "external_id": "Y-PROB-1", "source_direction": "query"}}
+        page.click(".reply-form-save")
+        page.locator(".monitor-reply-learned").wait_for()
+        assert replies[0]["ai_suggestion_id"] == "33333333-4444-4555-8666-777777777777"
+        assert replies[0]["payload"]["reply_text"] == "合成：已联系收件人，明天上午派送"
+        assert "已存入案例库" in page.inner_text(".monitor-reply-learned")
+        assert len(suggests) == 1
         assert not errors
 
 
