@@ -33,6 +33,11 @@
   color: var(--text-muted); font-size: 16px; line-height: 1; cursor: pointer; }
 @media (hover: hover) and (pointer: fine) { .bf-toast__close:hover { background: var(--bg-subtle); color: var(--text-primary); } }
 .bf-toast__close:focus-visible { outline: 2px solid var(--focus-strong, #2563eb); outline-offset: 1px; }
+/* 提示里的“撤销”等文字按钮（2026-12-02 直接做加撤销）。 */
+.bf-toast__action { flex: none; min-height: 28px; margin: -4px 0; padding: 0 10px; border: 1px solid var(--line-default); border-radius: 6px;
+  background: var(--bg-surface); color: var(--text-primary); font: inherit; font-weight: 500; cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .bf-toast__action:hover { background: var(--bg-subtle); } }
+.bf-toast__action:focus-visible { outline: 2px solid var(--focus-strong, #2563eb); outline-offset: 1px; }
 
 /* 加载占位：灰色条带缓慢扫光 */
 .bf-skeleton { position: relative; overflow: hidden; border-radius: 6px; background: var(--bg-subtle); }
@@ -92,6 +97,9 @@ button, [role="button"], a, summary, label { touch-action: manipulation; }
   @starting-style { .bf-toast { opacity: 0; transform: translateY(8px); } }
   .bf-toasts { top: auto; right: 12px; left: 12px; bottom: calc(var(--mobile-nav-h, 0px) + 12px + env(safe-area-inset-bottom)); width: auto; }
   .bf-confirm__foot .ghost-btn, .bf-confirm__foot .primary-btn { flex: 1; height: 44px; }
+  .bf-toast { align-items: center; }
+  .bf-toast__action { min-height: 44px; min-width: 64px; margin: -8px 0; }
+  .bf-toast__close { width: 44px; height: 44px; margin: -10px -10px -10px 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bf-confirm, .bf-confirm::backdrop, .bf-toast, .bf-skeleton::after, .bf-progress::after { animation: none !important; }

@@ -321,6 +321,21 @@ def test_problem_reply_shows_ai_suggestion_and_learns(app, browser):
         assert "联系不上收件人" in page.inner_text(".monitor-ai") and "82%" in page.inner_text(".monitor-ai")
         # The drafted reply fills the empty reply box; the person can still change it.
         assert page.input_value(".monitor-reply textarea") == "合成：已联系收件人，明天上午派送"
+        # 回复框里已有别的内容时直接替换，原处给“撤销”（用户 2026-12-02：直接做加撤销，不先弹确认框）。
+        page.fill(".monitor-reply textarea", "合成：我自己写的回复")
+        page.click(".problem-ai-reply .problem-ai-btn")
+        assert page.input_value(".monitor-reply textarea") == "合成：已联系收件人，明天上午派送"
+        assert page.locator(".bf-confirm").count() == 0
+        page.click(".problem-ai-undo-btn")
+        assert page.input_value(".monitor-reply textarea") == "合成：我自己写的回复"
+        assert "已恢复" in page.inner_text(".problem-ai-undo")
+        page.click(".problem-ai-reply .problem-ai-btn")
+        page.fill(".monitor-reply textarea", "合成：已联系收件人，明天上午派送。")
+        page.click(".problem-ai-undo-btn")  # 替换后又改过：不能撤销，不覆盖改过的内容
+        assert page.input_value(".monitor-reply textarea") == "合成：已联系收件人，明天上午派送。"
+        assert "不能撤销" in page.inner_text(".problem-ai-undo")
+        page.click(".problem-ai-reply .problem-ai-btn")
+        assert page.input_value(".monitor-reply textarea") == "合成：已联系收件人，明天上午派送"
         assert suggests[0][0] and suggests[0][1] == {"item": {"platform": "yunda", "account_id": "yunda_default",
                                                               "external_id": "Y-PROB-1", "source_direction": "query"}}
         page.click(".reply-form-save")
@@ -1136,6 +1151,15 @@ def test_yunda_arbitration_redeclare_dialog(app, browser):
         assert page.input_value("[aria-label='类型描述']") == "转退件说明"
         assert page.locator("[aria-label='是否地址解析问题']").is_visible()
         page.fill("[aria-label='问题描述']", "新描述")
+        # 删除已有附件直接标记，原处给“撤销”，提交时才真删（用户 2026-12-02：直接做加撤销）。
+        marina = page.locator("[data-group='marina'] .attach-item", has_text="面单.png")
+        marina.locator(".attach-remove").click()
+        assert page.locator(".bf-confirm").count() == 0
+        assert "提交后删除" in marina.inner_text()
+        marina.locator(".attach-undo").click()
+        assert "提交后删除" not in marina.inner_text()
+        assert page.evaluate("document.activeElement.textContent") == "删除"
+        marina.locator(".attach-remove").click()
         # 2026-12-02：确认用后台样式的确认框，不再弹浏览器自带的。
         dialogs = []
         page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
@@ -1151,3 +1175,4 @@ def test_yunda_arbitration_redeclare_dialog(app, browser):
         assert asked == ["是否保存？", "非地址解析问题，是否仍然申报？"] and dialogs == []
         assert [post["payload"].get("gis_confirmed") for post in posts] == [None, "1"]
         assert posts[1]["payload"]["problemDescribe"] == "新描述" and posts[1]["payload"]["declCategory"] == "2019042911092400492"
+        assert posts[1]["payload"]["remove_files"] == "old5"

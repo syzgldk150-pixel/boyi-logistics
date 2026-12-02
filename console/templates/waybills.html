@@ -278,7 +278,7 @@
   .waybill-photo-slot::before { content: ""; width: 8px; height: 1px; background: currentColor; }
   .waybill-photo-slot[data-state="loading"]::before { width: 4px; height: 4px; border-radius: 999px; animation: waybill-photo-pulse 1s ease-in-out infinite; }
   .waybill-photo-slot[data-state="error"] { border-color: var(--status-danger); color: var(--status-danger); }
-  .waybill-photo-slot[data-state="error"]::before { content: "!"; width: auto; height: auto; background: none; font: 500 11px/1 var(--font-num); }
+  .waybill-photo-slot[data-state="error"]::before { content: "!"; width: auto; height: auto; background: none; font: 500 12px/1 var(--font-num); }
   button.waybill-photo-slot { border-style: solid; border-color: transparent; cursor: zoom-in; }
   button.waybill-photo-slot::before { display: none; }
   button.waybill-photo-slot[data-kind="sign"] { background: var(--status-success-soft); color: var(--status-success); }
@@ -288,7 +288,7 @@
   .waybill-photo-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   button.waybill-photo-slot:has(.waybill-photo-thumb) { border-color: var(--line-default); }
   button.waybill-photo-slot:has(.waybill-photo-thumb):hover { border-color: currentColor; }
-  .waybill-photo-count { position: absolute; top: 0; right: 0; min-width: 11px; height: 11px; padding: 0 2px; border-radius: 0 0 0 5px; color: var(--text-on-dark); font: 500 8px/11px var(--font-num); text-align: center; }
+  .waybill-photo-count { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 3px; box-sizing: border-box; border-radius: 0 0 0 6px; color: var(--text-on-dark); font: 500 12px/16px var(--font-num); text-align: center; }
   button.waybill-photo-slot[data-kind="sign"] .waybill-photo-count { background: var(--status-success); }
   button.waybill-photo-slot[data-kind="receipt"] .waybill-photo-count { background: var(--status-info); }
   @keyframes waybill-photo-pulse { 50% { opacity: .3; } }

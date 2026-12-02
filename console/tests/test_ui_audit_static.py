@@ -1,14 +1,14 @@
 """后台反模式静态检查（2026-12-02，用户：不要左侧彩色竖条、刷新时数据不要变灰）。
 
 DESIGN.md 禁止的写法不得新增：彩色侧边竖条、加载中让内容变淡、``transition: all``、渐变文字、
-浏览器自带 confirm/alert/prompt。KNOWN 是 2026-12-02 全站检查时已有、等用户定了再改的旧写法：
+浏览器自带 confirm/alert/prompt、小于 12px 的字号（12-02 用户定最小 12px）。KNOWN 是 2026-12-02 全站检查时已有、等用户定了再改的旧写法：
 新增一处会失败；改掉一处也会失败，提醒把这里的数字同步减掉。
 """
 from collections import Counter
 
 from console.tests.ui_audit.static_checks import scan
 
-REPORTED = {"side-stripe", "dimmed-content", "transition-all", "gradient-text", "native-dialog"}
+REPORTED = {"side-stripe", "dimmed-content", "transition-all", "gradient-text", "native-dialog", "tiny-font"}
 KNOWN = Counter({
     # 查询按钮进行中整体变淡（.82）且鼠标是“等待”，与全站 buttonBusy 不一致。
     ("dimmed-content", "console/templates/receipts.html", '.receipt-query-btn[aria-busy="true"]'): 1,
@@ -52,6 +52,9 @@ def test_scan_catches_each_forbidden_pattern(tmp_path, monkeypatch):
 .f { background: linear-gradient(90deg, #be1b22, #2c5aa8); background-clip: text; }
 .nav::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 1px; background: var(--line-default); }
 .g { border-left: 2px solid var(--line-default); }
+.h { font-size: 10.5px; }
+.i { font: 500 11px/1 var(--font-num); }
+.j { font-size: 12px; font: 600 13px/1.4 sans-serif; }
 """, encoding="utf-8")
     (static / "page.js").write_text("""function confirm(text) { return text; }
 confirm("后台自己的确认框");
@@ -59,7 +62,7 @@ confirm("后台自己的确认框");
 window.prompt("原因");
 const ask = window.BoyiFeedback ? window.BoyiFeedback.confirm : (text) => Promise.resolve(window.confirm(text));
 """, encoding="utf-8")
-    (templates / "page.html").write_text("<script>alert('内联脚本');</script>", encoding="utf-8")
+    (templates / "page.html").write_text("<script>alert('内联脚本');</script><p style=\"font-size: 9px\">小字</p>", encoding="utf-8")
     monkeypatch.setattr(static_checks, "CONSOLE_DIR", tmp_path)
 
     found = Counter((item["rule"], item["key"]) for item in static_checks.scan() if item["rule"] != "hex-color")
@@ -73,4 +76,7 @@ const ask = window.BoyiFeedback ? window.BoyiFeedback.confirm : (text) => Promis
         ("native-dialog", "window.prompt"): 1,
         ("native-dialog", "window.alert"): 1,
         ("native-dialog-fallback", "window.confirm"): 1,
+        ("tiny-font", ".h"): 1,
+        ("tiny-font", ".i"): 1,
+        ("tiny-font", 'style="font-size: 9px"'): 1,
     })

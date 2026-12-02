@@ -36,7 +36,7 @@
 .pb-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); border-bottom: 1px solid var(--line-default); }
 .pb-strip__cell { display: grid; gap: 4px; align-content: center; min-height: 60px; padding: 10px 16px; box-sizing: border-box; }
 .pb-strip__cell + .pb-strip__cell { border-left: 1px solid var(--line-subtle); }
-.pb-strip__cell span { font-size: 11.5px; color: var(--text-muted); }
+.pb-strip__cell span { font-size: 12px; color: var(--text-muted); }
 .pb-strip__cell b { font-size: 18px; font-weight: 500; font-family: var(--font-num); color: var(--text-primary); }
 .pb-strip__cell small { font-size: var(--fs-tiny); color: var(--text-tertiary); }
 .pb-strip__cell b[data-tone="income"] { color: var(--status-success); }
@@ -55,7 +55,7 @@
 .main-content .pb-table td[data-tone="muted"] { color: var(--text-secondary); }
 .pb-cell--time { font-family: var(--font-num); color: var(--text-secondary) !important; white-space: nowrap; }
 .pb-cell--pair span { display: block; color: var(--text-primary); }
-.pb-cell--pair small { display: block; font-size: 11.5px; color: var(--text-muted); }
+.pb-cell--pair small { display: block; font-size: 12px; color: var(--text-muted); }
 .pb-null { color: var(--text-disabled); }
 .pb-row--link { cursor: pointer; }
 .pb-row--link:hover td { background: #fafbfc; }
@@ -68,7 +68,7 @@
 .pb-share { display: inline-flex; align-items: center; gap: 10px; }
 .pb-share__track { display: inline-block; width: 140px; height: 6px; border-radius: 3px; background: var(--line-subtle); overflow: hidden; }
 .pb-share__track span { display: block; height: 100%; background: var(--text-primary); }
-.pb-share small { font-size: 11.5px; color: var(--text-muted); font-family: var(--font-num); }
+.pb-share small { font-size: 12px; color: var(--text-muted); font-family: var(--font-num); }
 
 /* Loading skeleton keeps the header (spec 50) */
 .pb-skel { display: block; height: 10px; width: 70%; border-radius: 4px; background: linear-gradient(90deg, var(--bg-subtle), #e9ebef, var(--bg-subtle)); background-size: 200% 100%; animation: pb-shimmer 1.4s ease-in-out infinite; }
@@ -81,8 +81,10 @@
 .pb-empty .ghost-btn { margin-top: 6px; }
 
 /* Single record: 4 KPIs 104 + 3-column field grid (spec ㉓b) */
-.pb-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; padding: 16px; }
-.pb-kpi { display: grid; gap: 6px; align-content: start; min-height: 104px; padding: 14px 16px; box-sizing: border-box; border: 1px solid var(--line-default); border-radius: var(--r-block); background: #fafbfc; }
+/* 卡片里不再套带边框的小卡片（2026-12-02 用户定）：KPI 排一行，中间用细竖线分隔。 */
+.pb-kpis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 16px; }
+.pb-kpi { display: grid; gap: 6px; align-content: start; padding: 4px 16px; box-sizing: border-box; }
+.pb-kpi + .pb-kpi { border-left: 1px solid var(--line-default); }
 .pb-kpi span { font-size: var(--fs-caption); color: var(--text-tertiary); }
 .pb-kpi b { font-size: 22px; font-weight: 500; font-family: var(--font-num); color: var(--text-primary); }
 .pb-kpi small { font-size: var(--fs-tiny); color: var(--text-tertiary); }
@@ -102,7 +104,7 @@
 .main-content .pb-table tbody tr.pb-more td { height: 24px; padding: 6px 16px; color: var(--text-muted); font-size: var(--fs-caption); }
 .pb-more td { display: table-cell; }
 .pb-more .pb-skel { display: inline-block; width: 120px; margin-right: 10px; vertical-align: middle; }
-.pb-pager__hint { font-size: 11.5px; color: var(--text-muted); }
+.pb-pager__hint { font-size: 12px; color: var(--text-muted); }
 /* Footer 46 and note bar 50 */
 .pb-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; padding: 0 16px; border-top: 1px solid var(--line-subtle); font-size: var(--fs-caption); color: var(--text-secondary); }
 .pb-pager__size { display: inline-flex; align-items: center; gap: 6px; }
@@ -117,6 +119,10 @@
 @media (max-width: 900px) {
   .pb-filters__go { margin-left: 0; }
   .pb-fields { grid-template-columns: 1fr 1fr; }
+  .pb-kpis { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 4px 0; }
+  .pb-kpi { padding: 12px 16px; }
+  .pb-kpi:nth-child(odd) { border-left: 0; }
+  .pb-kpi:nth-child(n+3) { border-top: 1px solid var(--line-subtle); }
 }
 @media (max-width: 600px) {
   .pb-field, .pb-field select, .pb-field input { width: 100%; }

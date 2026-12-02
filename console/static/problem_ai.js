@@ -91,11 +91,28 @@
       if (data.reply) {
         const draft = el("div", "problem-ai-reply");
         draft.append(el("p", "problem-ai-reply-text", data.reply));
-        draft.append(button("用这段回复", async () => {
-          const current = String(options.replyText?.() || "").trim();
-          const ask = window.BoyiFeedback ? window.BoyiFeedback.confirm : (text) => Promise.resolve(window.confirm(text));
-          if (current && current !== data.reply.trim() && !(await ask("回复框里已有内容，用 AI 起草的回复替换吗？", { ok: "替换" }))) return;
+        // 回复框里已有别的内容时直接替换，就地给“撤销”（2026-12-02 用户定“直接做加撤销”，不再先弹确认框；
+        // 客服页的处理框是弹窗，弹窗外的提示点不到，所以撤销放在这里）。
+        draft.append(button("用这段回复", () => {
+          const previous = String(options.replyText?.() || "");
+          draft.querySelector(".problem-ai-undo")?.remove();
           fill(data.reply, true);
+          if (!previous.trim() || previous.trim() === data.reply.trim()) return;
+          const line = el("p", "problem-ai-undo");
+          line.append(el("span", "", "已替换回复框里原来的内容。"));
+          const undo = el("button", "problem-ai-undo-btn", "撤销");
+          undo.type = "button";
+          undo.addEventListener("click", () => {
+            if (String(options.replyText?.() || "").trim() !== data.reply.trim()) {
+              line.replaceChildren(el("span", "", "回复框已经改过，不能撤销了。"));
+              return;
+            }
+            options.fillReply?.(previous);
+            line.replaceChildren(el("span", "", "已恢复原来的内容。"));
+          });
+          line.append(undo);
+          draft.append(line);
+          undo.focus();
         }));
         nodes.push(draft);
       }

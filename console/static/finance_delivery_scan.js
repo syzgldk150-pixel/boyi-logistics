@@ -134,6 +134,8 @@
   const waiting = [];
   let lookingUp = false;
   let running = false; // 正在分给司机/确认/结算
+  let undoClear = null; // “已清空 N 单 · 撤销”提示
+  function closeUndo() { undoClear?.close(); undoClear = null; }
 
   function addCode(raw, fromCamera) {
     const code = String(raw || "").trim().toUpperCase();
@@ -147,6 +149,7 @@
       highlight(code);
       return false;
     }
+    closeUndo(); // 清空后又扫了新单，就不再提供“撤销清空”，免得新旧单混在一起
     entries.set(code, { code, state: "loading" });
     waiting.push(code);
     signal("ok", `扫到 ${code}`);
@@ -273,12 +276,30 @@
     for (const part of input.value.split(/[\s,，;；]+/).filter(Boolean)) addCode(part, false);
     input.value = "";
   });
-  els.clear.addEventListener("click", async () => {
-    if (!entries.size || !await boyiAsk(`清空已扫的 ${entries.size} 单？`)) return;
+  // 清空：直接清，提示里给“撤销”（2026-12-02 用户定“直接做加撤销”，不再先弹确认框）。
+  els.clear.addEventListener("click", () => {
+    if (!entries.size) return;
+    const saved = [...entries.values()];
+    const resultHidden = els.result.hidden;
     entries.clear();
     waiting.length = 0;
     els.result.hidden = true;
     draw();
+    closeUndo();
+    undoClear = window.BoyiFeedback.undo(`已清空 ${saved.length} 单`, () => {
+      undoClear = null;
+      const later = [...entries.values()];
+      entries.clear();
+      for (const entry of [...saved, ...later]) {
+        if (entries.has(entry.code)) continue;
+        entries.set(entry.code, entry);
+        // 清空时还没查完的单：查询结果已被丢掉，重新排队查。
+        if (entry.state === "loading" && !waiting.includes(entry.code)) waiting.push(entry.code);
+      }
+      els.result.hidden = resultHidden;
+      draw();
+      lookup();
+    });
   });
 
   // -- 摄像头扫码 -------------------------------------------------------------------------------------------

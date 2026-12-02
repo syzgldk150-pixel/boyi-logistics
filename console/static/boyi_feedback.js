@@ -1,6 +1,10 @@
 // 后台统一的交互反馈（用户 2026-12-02：后台交互生硬，先在消息中心试改）：
 //   BoyiFeedback.confirm(text, {ok, cancel, tone})  后台样式的确认框，代替浏览器自带的 confirm()，返回 Promise<boolean>；
-//   BoyiFeedback.toast(text, {tone, duration})       右上角的操作结果提示，成功几秒后自动消失，失败的要手动关；
+//   BoyiFeedback.toast(text, {tone, duration, action}) 右上角的操作结果提示，成功几秒后自动消失，失败的要手动关；
+//                                                    action = {label, run} 在提示里放一个文字按钮。
+//   BoyiFeedback.undo(text, onUndo, {duration})      “直接做加撤销”（2026-12-02 用户定，参照 Ant Design）：能完全恢复的小操作
+//                                                    直接执行，提示里给“撤销”，默认留 1 分钟。返回 {close}。
+//                                                    弹窗里的操作不要用它（弹窗打开时页面其余部分不能点），在弹窗里就地给“撤销”。
 //   BoyiFeedback.ask(text, options)                  同 confirm，缺这个文件时退回 window.confirm（给共用脚本用）。
 // 动态内容只用 textContent 写入；系统设置“减少动态效果”时不做动画。
 (function () {
@@ -74,7 +78,7 @@
     info: svg('<path d="M6 5.4v3.8M6 2.8h.01"/>'),
   };
 
-  function toast(text, { tone = "success", duration } = {}) {
+  function toast(text, { tone = "success", duration, action } = {}) {
     if (!stack || !stack.isConnected) {
       stack = el("div", "bf-toasts");
       stack.setAttribute("role", "status");
@@ -87,16 +91,22 @@
     icon.setAttribute("aria-hidden", "true");
     icon.innerHTML = TOAST_ICONS[tone] || TOAST_ICONS.success;  // 固定的内置图标，不含页面内容
     item.append(icon, el("span", "bf-toast__text", text));
-    const close = el("button", "bf-toast__close", "×");
-    close.type = "button";
-    close.setAttribute("aria-label", "关闭提示");
-    item.append(close);
     const remove = () => {
       if (!item.isConnected) return;
       if (reduced()) { item.remove(); return; }
       item.classList.add("is-leaving");
       window.setTimeout(() => item.remove(), 200);
     };
+    if (action && action.label && typeof action.run === "function") {
+      const button = el("button", "bf-toast__action", action.label);
+      button.type = "button";
+      button.addEventListener("click", () => { remove(); action.run(); });
+      item.append(button);
+    }
+    const close = el("button", "bf-toast__close", "×");
+    close.type = "button";
+    close.setAttribute("aria-label", "关闭提示");
+    item.append(close);
     close.addEventListener("click", remove);
     stack.append(item);
     while (stack.children.length > 4) stack.firstElementChild.remove();
@@ -175,7 +185,11 @@
     }
   }
 
-  window.BoyiFeedback = { confirm, ask, toast, loading, busy, buttonBusy };
+  function undo(text, onUndo, { duration = 60000 } = {}) {
+    return toast(text, { tone: "success", duration, action: { label: "撤销", run: onUndo } });
+  }
+
+  window.BoyiFeedback = { confirm, ask, toast, undo, loading, busy, buttonBusy };
   // 页面脚本直接用的两个简写（2026-12-02 全站替换浏览器自带的 confirm()/alert()）：
   //   boyiAsk(text, options)  删除、作废、停用、清空、撤销、封账一类自动按危险操作处理（红色按钮，默认停在“取消”）；
   //   boyiNotify(text, tone)  操作失败等提示，默认 error（不自动消失）。

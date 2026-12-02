@@ -74,7 +74,7 @@
   .monitor-source-switch button { height: 24px; padding: 0 10px; border: 0; border-radius: var(--r-small-button); background: transparent; color: var(--text-tertiary); font-size: var(--fs-label); cursor: pointer; }
   .monitor-source-switch button.is-active { background: var(--bg-surface); color: var(--text-primary); font-weight: 500; box-shadow: 0 1px 2px rgba(20, 23, 28, 0.08); }
   .monitor-source-alert { display: flex; align-items: center; gap: 8px; margin: 0 20px 6px; padding: 9px 12px; border-radius: var(--r-block); background: var(--status-danger-soft); color: var(--status-danger); font-size: var(--fs-label); }
-  .monitor-source-alert::before { content: "!"; display: inline-grid; place-items: center; flex: 0 0 auto; width: 14px; height: 14px; border: 1.3px solid currentColor; border-radius: 3px; font: 600 10px/1 var(--font-num); }
+  .monitor-source-alert::before { content: "!"; display: inline-grid; place-items: center; flex: 0 0 auto; width: 16px; height: 16px; border: 1.3px solid currentColor; border-radius: 3px; font: 600 12px/1 var(--font-num); }
   .monitor-source-alert[data-status="warning"] { background: var(--status-warn-soft); color: var(--status-warn); }
   .monitor-items-status { margin: 0 20px 4px; color: var(--text-muted); font-size: var(--fs-caption); }
   .monitor-items-status:empty { display: none; }
@@ -121,7 +121,7 @@
   .monitor-platform-tag[data-system="ronghui"] .monitor-platform-dot { background: var(--platform-ronghui); }
   .monitor-item-aside { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; margin-left: auto; }
   .monitor-item-unread { width: 5px; height: 5px; border-radius: 999px; background: var(--status-danger); }
-  .monitor-item-time { color: var(--text-muted); font: 400 11.5px/16px var(--font-num); text-align: right; white-space: nowrap; }
+  .monitor-item-time { color: var(--text-muted); font: 400 12px/16px var(--font-num); text-align: right; white-space: nowrap; }
   .monitor-item-chevron { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--text-muted); cursor: pointer; }
   .monitor-item-chevron:hover { background: var(--bg-subtle); color: var(--text-primary); }
   .monitor-item-chevron .feather { width: 14px; height: 14px; transition: transform .16s ease; }
@@ -137,16 +137,16 @@
   .monitor-item-preview { flex: 1; min-width: 0; overflow: hidden; color: var(--text-secondary); font-size: 12.5px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
   .monitor-item-hint { flex: 0 0 auto; color: var(--text-muted); font-size: var(--fs-caption); }
   .monitor-item details[open] .monitor-item-preview, .monitor-item details[open] .monitor-item-hint { display: none; }
-  .monitor-item-meta { display: inline-flex; flex-wrap: wrap; align-items: center; justify-self: start; gap: 4px 10px; max-width: 100%; min-height: 26px; padding: 2px 10px; border: 1px solid var(--line-default); border-radius: 6px; color: var(--text-secondary); font-size: 11.5px; }
+  .monitor-item-meta { display: inline-flex; flex-wrap: wrap; align-items: center; justify-self: start; gap: 4px 10px; max-width: 100%; min-height: 26px; padding: 2px 10px; border: 1px solid var(--line-default); border-radius: 6px; color: var(--text-secondary); font-size: 12px; }
   .monitor-item-meta .monitor-item-waybill { font-family: var(--font-num); }
   .monitor-item-meta > span + span::before { content: "·"; margin-right: 10px; color: var(--text-disabled); }
   .monitor-item-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
-  .monitor-item-kind { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: 11.5px; line-height: 16px; }
+  .monitor-item-kind { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: 12px; line-height: 16px; }
   .monitor-item-kind::before { content: ""; flex: 0 0 auto; width: 4px; height: 4px; border-radius: 999px; background: var(--text-muted); }
   .monitor-item-kind[data-system="yunda"]::before { background: var(--platform-yunda); }
   .monitor-item-kind[data-system="ronghui"]::before { background: var(--platform-ronghui); }
   .monitor-card-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; margin-left: auto; }
-  .monitor-card-text, .monitor-dashboard .monitor-item-link { display: inline-flex; align-items: center; gap: 2px; min-height: 31px; margin: 0; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--text-muted); font-size: 11.5px; font-weight: 400; cursor: pointer; text-decoration: none; }
+  .monitor-card-text, .monitor-dashboard .monitor-item-link { display: inline-flex; align-items: center; gap: 2px; min-height: 31px; margin: 0; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--text-muted); font-size: 12px; font-weight: 400; cursor: pointer; text-decoration: none; }
   .monitor-card-later { color: var(--text-secondary); }
   .monitor-card-text:hover, .monitor-dashboard .monitor-item-link:hover { background: var(--bg-subtle); color: var(--text-primary); }
   .monitor-item-link .feather { width: 12px; height: 12px; }
@@ -201,7 +201,8 @@
   .monitor-item--pending .monitor-item-head { gap: 10px; }
   .monitor-item--pending .monitor-item-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .monitor-reply-toggle:focus-visible, .monitor-reply textarea:focus-visible, .monitor-reply select:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: 1px; }
-  .monitor-reply { display: grid; gap: 8px; margin-top: 8px; padding: 12px; border: 1px solid var(--line-subtle); border-radius: var(--r-control); background: var(--bg-subtle); }
+  /* 卡片里不再套带边框的块（2026-12-02 用户定）：回复区只用浅灰底。 */
+  .monitor-reply { display: grid; gap: 8px; margin-top: 8px; padding: 12px; border-radius: var(--r-control); background: var(--bg-subtle); }
   .monitor-reply textarea { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid var(--line-default); border-radius: var(--r-control); background: var(--bg-surface); color: var(--text-primary); font: inherit; font-size: var(--fs-body); resize: vertical; }
   .monitor-reply select { height: 30px; padding: 0 8px; border: 1px solid var(--line-default); border-radius: var(--r-control); background: var(--bg-surface); font-size: var(--fs-body); appearance: auto; }
   .monitor-reply-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -347,12 +348,12 @@
 {% block scripts %}
 <script src="/static/original_page_attachments.js?v=20261128-arbitration"></script>
 <script src="/static/original_page_actions.js?v=20261202-ask"></script>
-<script src="/static/complaint_form.js?v=20261202-ask"></script>
-<script src="/static/arbitration_form.js?v=20261202-ask"></script>
+<script src="/static/complaint_form.js?v=20261202-undo"></script>
+<script src="/static/arbitration_form.js?v=20261202-undo"></script>
 <script src="/static/problem_attachments.js?v=20261201-images"></script>
 <script src="/static/problem_reply_form.js?v=20261201-inline"></script>
-<link rel="stylesheet" href="/static/problem_ai.css?v=20261202-shared">
-<script src="/static/problem_ai.js?v=20261202-ask"></script>
+<link rel="stylesheet" href="/static/problem_ai.css?v=20261202-undo">
+<script src="/static/problem_ai.js?v=20261202-undo"></script>
 <script src="/static/monitoring.js?v=20261202-smooth"></script>
 <script src="/static/overview_pending.js?v=20261202-rename"></script>
 {% endblock %}

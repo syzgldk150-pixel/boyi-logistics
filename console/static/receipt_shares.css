@@ -3,7 +3,7 @@
 .share-notice { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 16px; border-radius: var(--r-block);
   background: var(--bg-subtle); color: var(--text-secondary); font-size: var(--fs-body); }
 .share-notice-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%;
-  background: var(--text-muted); color: var(--text-on-dark); font: 500 11px/1 var(--font-num); flex: 0 0 auto; }
+  background: var(--text-muted); color: var(--text-on-dark); font: 500 12px/1 var(--font-num); flex: 0 0 auto; }
 .share-notice-link { margin-left: auto; color: var(--text-primary); white-space: nowrap; }
 .share-warning { margin: 0; padding: 10px 16px; border-radius: var(--r-block); background: #fbf2e2; color: #8a5a15; font-size: var(--fs-body); }
 .share-card { min-width: 0; border: 1px solid var(--line-default); border-radius: var(--r-block); background: var(--bg-surface); overflow: hidden; }
@@ -28,9 +28,9 @@
   vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-table tr:last-child td { border-bottom: 0; }
 .share-cell-main { display: block; font-size: var(--fs-body); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; }
-.share-cell-sub { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
-.share-kinds { font-size: 11.5px; color: var(--text-secondary); }
-.share-state { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 20px; border-radius: 4px; font-size: 11.5px; }
+.share-cell-sub { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
+.share-kinds { font-size: 12px; color: var(--text-secondary); }
+.share-state { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 20px; border-radius: 4px; font-size: 12px; }
 .share-state--active { background: #eaf3ee; color: #2f7d5a; }
 .share-state--expired { background: #fbf2e2; color: #8a5a15; }
 .share-state--disabled { background: var(--bg-subtle); color: var(--text-muted); }
@@ -65,7 +65,7 @@
 .share-field em { color: #a8322a; font-style: normal; }
 .share-field select, .share-field input:not([type="radio"]):not([type="checkbox"]) { height: 36px; padding: 0 10px; border: 1px solid var(--line-default);
   border-radius: 8px; background: var(--bg-surface); font-size: var(--fs-body); color: var(--text-primary); min-width: 0; }
-.share-hint { margin: 0; font-size: 11.5px; color: var(--text-muted); }
+.share-hint { margin: 0; font-size: 12px; color: var(--text-muted); }
 .share-hint-right { margin-left: auto; }
 .share-inline legend { margin-bottom: 6px; }
 .share-options { display: flex; align-items: center; gap: 12px 24px; flex-wrap: wrap; min-height: 30px; }
@@ -85,12 +85,12 @@
 .share-code-row input { width: 240px; height: 34px !important; font-family: var(--font-num); font-weight: 500; letter-spacing: 1px; }
 .share-code-row .ghost-btn { height: 34px; }
 .share-naming { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line-default); border-radius: var(--r-block); background: var(--bg-subtle); }
-.share-naming-label { font-size: 11.5px; color: var(--text-muted); }
+.share-naming-label { font-size: 12px; color: var(--text-muted); }
 .share-naming input { height: 34px !important; }
 .share-chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .share-chips button { height: 26px; padding: 0 10px; border: 1px solid var(--line-default); border-radius: 6px; background: var(--bg-surface);
-  font-size: 11.5px; color: var(--text-primary); cursor: pointer; }
-.share-example { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 11.5px; color: var(--text-muted); flex-wrap: wrap; }
+  font-size: 12px; color: var(--text-primary); cursor: pointer; }
+.share-example { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 12px; color: var(--text-muted); flex-wrap: wrap; }
 .share-example strong { font-size: 12px; font-weight: 500; color: #2e333b; word-break: break-all; }
 .share-two { grid-template-columns: 1fr 200px; gap: 12px; }
 .share-labelled { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: var(--fs-body); font-weight: 500; }

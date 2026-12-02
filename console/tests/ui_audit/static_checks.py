@@ -1,7 +1,7 @@
 """后台样式与脚本的静态反模式扫描（2026-12-02）。
 
 扫描 ``console/static`` 的 CSS/JS 与 ``console/templates`` 的模板，找出 DESIGN.md 明确禁止的写法：
-彩色侧边竖条、加载中让内容变淡、``transition: all``、渐变文字、浏览器自带 confirm/alert/prompt。
+彩色侧边竖条、加载中让内容变淡、``transition: all``、渐变文字、浏览器自带 confirm/alert/prompt、小于 12px 的字号。
 ``hex-color``（写死的十六进制颜色，DESIGN.md 要求用变量）与 ``native-dialog-fallback``（后台弹窗组件缺失时的退路）
 只做统计，不算违规。
 由 ``test_ui_audit_static.py`` 常驻检查，也被 ``report.py`` 汇总进全站检查报告。
@@ -26,6 +26,8 @@ CLIP_TEXT = re.compile(r"background-clip\s*:\s*text")
 NATIVE_CALL = re.compile(r"(?<![\w.$])(window\.)?(confirm|alert|prompt)\s*\(")
 HEX = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 BUSY_SELECTOR = re.compile(r"aria-busy|bf-busy|is-busy|is-refreshing")
+# 小于 12px 的字号（2026-12-02 用户定：全站最小 12px，Ant Design 字阶最小值）：font-size 与 font 简写都算。
+TINY_FONT = re.compile(r"font-size\s*:\s*([0-9.]+)px|(?<![-\w])font\s*:\s*(?:[a-z0-9-]+\s+)*?([0-9.]+)px(?=\s*[/ ])")
 
 
 def _colorful_hex(value: str) -> bool:
@@ -105,6 +107,8 @@ def scan() -> list[dict]:
             if BUSY_SELECTOR.search(selector) and (
                     any(float(value) < 0.95 for value in OPACITY.findall(body)) or GRAYSCALE.search(body)):
                 add("dimmed-content", file, text, start, selector)
+            if any(float(match.group(1) or match.group(2)) < 12 for match in TINY_FONT.finditer(body)):
+                add("tiny-font", file, text, start, selector)
             if TRANSITION_ALL.search(body):
                 add("transition-all", file, text, start, selector)
             if CLIP_TEXT.search(body):
@@ -113,6 +117,12 @@ def scan() -> list[dict]:
             if hexes and not selector.startswith(":root"):
                 for value in hexes:
                     add("hex-color", file, text, start, f"{selector} {value.lower()}")
+
+    for path in sorted((CONSOLE_DIR / "templates").glob("*.html")):
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r'style="([^"]*)"', text):
+            if any(float(size.group(1) or size.group(2)) < 12 for size in TINY_FONT.finditer(match.group(1))):
+                add("tiny-font", path.relative_to(CONSOLE_DIR.parent).as_posix(), text, match.start(), match.group(0)[:60])
 
     scripts = sorted((CONSOLE_DIR / "static").glob("*.js")) + sorted((CONSOLE_DIR / "templates").glob("*.html"))
     for path in scripts:

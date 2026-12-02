@@ -84,7 +84,7 @@
   --fs-body: 13px;
   --fs-label: 13px;
   --fs-caption: 12px;
-  --fs-tiny: 11px;
+  --fs-tiny: 12px;  /* 2026-12-02 用户定：全站最小字号 12px（Ant Design 字阶最小值） */
   --fs-kpi: 14px;
   --fs-nav: 12.5px;
   --r-chip: 4px;
@@ -178,6 +178,8 @@ body {
   font-family: var(--font-ui); font-size: var(--fs-body); color: var(--text); line-height: 1.5;
   text-rendering: optimizeLegibility; background-color: var(--bg);
 }
+/* 没写字号的 <small> 默认缩到父级的 5/6，13px 正文下只有 10.8px；保底 12px（2026-12-02 最小字号 12px）。 */
+small { font-size: max(12px, 0.8333em); }
 
 body.has-modal { overflow: hidden; }
 body.has-mobile-sheet { overflow: hidden; }
@@ -3789,7 +3791,8 @@ textarea.review-input { min-height: 72px; line-height: 1.6; }
 .auto-card { padding: 12px 16px 14px; border-color: var(--line-default); border-radius: var(--r-card); }
 .auto-card:hover { border-color: var(--line-default); }
 .auto-card-row { min-height: 32px; }
-.auto-card .automation-plugin-instance { margin-top: 12px; padding: 12px 14px; border-color: var(--line-subtle); border-radius: var(--r-block); background: var(--fill-nodata); }
+/* 卡片里不再套带边框的块（2026-12-02 用户定）：插件设置块只用浅灰底。 */
+.auto-card .automation-plugin-instance { margin-top: 12px; padding: 12px 14px; border: 0; border-radius: var(--r-block); background: var(--fill-nodata); }
 .auto-card .auto-project-governance { gap: 4px; margin-top: 12px; padding-top: 12px; border-top-color: var(--line-subtle); }
 .auto-project-governance-copy { color: var(--text-muted); font-size: var(--fs-caption); }
 .auto-card-name { font-size: var(--fs-section); font-weight: 500; }
@@ -3965,6 +3968,10 @@ textarea.review-input { min-height: 72px; line-height: 1.6; }
 .attach-list { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 0; padding: 0; list-style: none; }
 .attach-item { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-body); }
 .attach-remove { min-height: 24px; padding: 0 6px; border: 0; background: none; color: var(--brand-red); font-size: var(--fs-caption); cursor: pointer; }
+/* 已标记删除的附件：提交时才真删，就地可撤销（2026-12-02 直接做加撤销）。 */
+.attach-item[data-removed="true"] .attach-name { text-decoration: line-through; }
+.attach-note { font-size: var(--fs-caption); color: var(--text-tertiary); }
+.attach-undo { min-height: 24px; padding: 0 6px; border: 0; background: none; color: var(--status-info); font-size: var(--fs-caption); font-weight: 500; cursor: pointer; }
 
 /* 原页处理按钮与对话框（console/static/original_page_actions.js） */
 .action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }

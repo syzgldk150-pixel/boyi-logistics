@@ -204,6 +204,34 @@ def test_save_assigns_and_confirms_without_settlement(browser):
         assert errors == []
 
 
+def test_clear_happens_at_once_and_can_be_undone(browser):
+    """用户 2026-12-02：能撤销的小操作直接做加撤销——清空不再先弹确认框，提示里点“撤销”恢复。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.fill("[data-ds-manual] input", "R001 R002")
+        page.click("[data-ds-manual] button")
+        page.wait_for_function("!document.querySelector('[data-ds-item][data-wait]')")
+        page.click("[data-ds-clear]")
+        assert page.locator(".bf-confirm").count() == 0
+        assert page.locator("[data-ds-item]").count() == 0
+        toast = page.locator(".bf-toast", has_text="已清空 2 单")
+        toast.locator(".bf-toast__action", has_text="撤销").click()
+        _item(page, "R001").wait_for()
+        assert page.locator("[data-ds-item]").count() == 2
+        assert _item(page, "R002").count() == 1
+        page.wait_for_function("!document.querySelector('.bf-toast')")
+        # 清空后又扫了新单：撤销提示收起，不把旧单混回来。
+        page.click("[data-ds-clear]")
+        page.locator(".bf-toast__action").wait_for()
+        page.fill("[data-ds-manual] input", "R003")
+        page.click("[data-ds-manual] button")
+        _item(page, "R003").wait_for()
+        page.wait_for_function("!document.querySelector('.bf-toast__action')")
+        assert page.locator("[data-ds-item]").count() == 1
+        assert errors == []
+
+
 def test_view_only_account_cannot_settle(browser):
     posts = []
     context, page, errors = _open(browser, posts, html=_render(("finance:view",)))

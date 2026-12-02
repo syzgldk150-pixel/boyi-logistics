@@ -6,5 +6,11 @@
 .problem-ai-reply { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--info-line); border-radius: var(--radius-md); background: var(--info-soft); }
 .problem-ai-reply-text { margin: 0; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .problem-ai-reply .problem-ai-btn { justify-self: start; }
+/* “用这段回复”替换了原有内容后就地给撤销（2026-12-02）。 */
+.problem-ai-undo { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-caption); color: var(--text-secondary); }
+.problem-ai-undo-btn { min-height: 28px; padding: 0 10px; border: 1px solid var(--line-default); border-radius: 6px; background: var(--bg-surface);
+  color: var(--text-primary); font: inherit; font-weight: 500; cursor: pointer; }
+.problem-ai-undo-btn:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: 1px; }
+@media (max-width: 767px) { .problem-ai-undo-btn { min-height: 44px; min-width: 64px; } }
 .problem-ai-more summary { cursor: pointer; }
 .problem-ai-more .customer-service-ai-evidence { white-space: pre-wrap; }

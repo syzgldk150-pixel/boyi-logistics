@@ -80,24 +80,32 @@
     };
 
     const groupsBox = el('div', 'complaint-subjects');
+    function attachLine(name, id) {
+      const removed = state.removed.has(id);
+      const line = el('div', 'attach-item');
+      if (removed) line.dataset.removed = 'true';
+      line.append(el('span', 'attach-name', name));
+      if (removed) line.append(el('span', 'attach-note', '提交后删除'));
+      const toggle = el('button', removed ? 'attach-undo' : 'attach-remove', removed ? '撤销' : '删除');
+      toggle.type = 'button';
+      toggle.dataset.attachToggle = id;
+      toggle.addEventListener('click', () => {
+        if (removed) state.removed.delete(id); else state.removed.add(id);
+        paintGroups();
+        groupsBox.querySelector(`[data-attach-toggle="${CSS.escape(id)}"]`)?.focus();
+      });
+      line.append(toggle);
+      return line;
+    }
     const paintGroups = () => {
       groupsBox.replaceChildren(el('div', 'complaint-subjects-title', '附件'));
       const section = (key, label, purpose, limit) => {
         const box = el('div', 'complaint-subject');
         box.dataset.group = key;
         box.append(el('strong', '', label));
-        (state.files[key] || []).filter((file) => !state.removed.has(`old${file.fileId}`)).forEach((file) => {
-          const line = el('div', 'attach-item');
-          const remove = el('button', 'attach-remove', '删除');
-          remove.type = 'button';
-          remove.addEventListener('click', async () => {
-            if (await ask(`确定要删除选中的${purpose === 'arbitration_video' ? '视频' : purpose === 'arbitration_audio' ? '录音' : '图片'}？`, { ok: '删除', tone: 'danger' })) {
-              state.removed.add(`old${file.fileId}`);
-              paintGroups();
-            }
-          });
-          line.append(el('span', 'attach-name', file.fileName + (file.isCentreUpload === 'Y' ? '（中心上传）' : '')), remove);
-          box.append(line);
+        // 已有附件点“删除”直接标记、提交时才真删，标记后就地给“撤销”（2026-12-02 用户定“直接做加撤销”）。
+        (state.files[key] || []).forEach((file) => {
+          box.append(attachLine(file.fileName + (file.isCentreUpload === 'Y' ? '（中心上传）' : ''), `old${file.fileId}`));
         });
         const uploader = el('div', 'action-files');
         state.uploads[key] = state.uploads[key] || [];

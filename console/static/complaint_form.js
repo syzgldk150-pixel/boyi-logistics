@@ -6,8 +6,6 @@
  * （/customer-service/lookup），隐藏字段、全部检查、写入与回读在 Agent（shared/original_page_actions.py）。
  * Text only via textContent. */
 (() => {
-  // 后台样式的确认框（boyi_feedback.js，2026-12-02）；缺那个文件时退回浏览器自带确认框。
-  const ask = (text, options) => (window.BoyiFeedback ? window.BoyiFeedback.confirm(text, options) : Promise.resolve(window.confirm(text)));
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -244,6 +242,23 @@
 
     // ---- 附件科目 ----
     const subjectsBox = el('div', 'complaint-subjects');
+    function attachLine(name, id, repaint) {
+      const removed = state.removed.has(id);
+      const line = el('div', 'attach-item');
+      if (removed) line.dataset.removed = 'true';
+      line.append(el('span', 'attach-name', name));
+      if (removed) line.append(el('span', 'attach-note', '提交后删除'));
+      const toggle = el('button', removed ? 'attach-undo' : 'attach-remove', removed ? '撤销' : '删除');
+      toggle.type = 'button';
+      toggle.dataset.attachToggle = id;
+      toggle.addEventListener('click', () => {
+        if (removed) state.removed.delete(id); else state.removed.add(id);
+        repaint();
+        subjectsBox.querySelector(`[data-attach-toggle="${CSS.escape(id)}"]`)?.focus();
+      });
+      line.append(toggle);
+      return line;
+    }
     body.append(subjectsBox);
     const paintSubjects = () => {
       subjectsBox.replaceChildren(el('div', 'complaint-subjects-title', '投诉方附件（按附件科目上传，单次最多 5 个）'));
@@ -255,13 +270,9 @@
           el('span', subject.IS_REQUIRED_TEXT === '是' ? 'action-required' : 'action-site-note', subject.IS_REQUIRED_TEXT === '是' ? '必填' : '选填'));
         if (subject.FILE_DESCRIPTION) titleLine.append(el('span', 'action-site-note', subject.FILE_DESCRIPTION));
         box.append(titleLine);
-        state.existing.filter((file) => file.FILE_CODE === subject.FILE_CODE && !state.removed.has(file.GUID)).forEach((file) => {
-          const line = el('div', 'attach-item');
-          const remove = el('button', 'attach-remove', '删除');
-          remove.type = 'button';
-          remove.addEventListener('click', async () => { if (await ask('是否删除选中数据？', { ok: '删除', tone: 'danger' })) { state.removed.add(file.GUID); paintSubjects(); } });
-          line.append(el('span', 'attach-name', file.FILE_NAME), remove);
-          box.append(line);
+        // 已有附件点“删除”直接标记、提交时才真删，标记后就地给“撤销”（2026-12-02 用户定“直接做加撤销”）。
+        state.existing.filter((file) => file.FILE_CODE === subject.FILE_CODE).forEach((file) => {
+          box.append(attachLine(file.FILE_NAME, file.GUID, () => paintSubjects()));
         });
         const files = el('div', 'action-files');
         state.files[subject.FILE_CODE] = state.files[subject.FILE_CODE] || [];

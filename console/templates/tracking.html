@@ -390,17 +390,20 @@
     gap: 12px;
     min-width: 0;
   }
+  /* 结果卡片里不再套带边框的卡片（2026-12-02 用户定）：分区之间只用分隔线。 */
   .shipment-section {
     min-width: 0;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-    background: var(--canvas);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
     box-shadow: none;
     overflow: hidden;
   }
   .shipment-section--aside {
-    background: var(--canvas);
+    background: transparent;
   }
+  .shipment-detail-side { padding-left: 16px; border-left: 1px solid var(--line); }
+  .shipment-detail-side > .shipment-section + .shipment-section { border-top: 1px solid var(--line); }
   .shipment-section-title {
     display: flex;
     align-items: center;
@@ -707,6 +710,7 @@
     .r7-kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .r7-route-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .shipment-detail-layout { grid-template-columns: 1fr; }
+    .shipment-detail-side { padding: 12px 0 0; border-left: 0; border-top: 1px solid var(--line); }
     .shipment-hero-stats,
     .shipment-party-grid,
     .shipment-metric-list,
@@ -853,7 +857,7 @@
   .shipment-sign-thumb:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
   .shipment-sign-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .shipment-sign-thumb .feather { width: 26px; height: 26px; }
-  .shipment-sign-thumb span { position: absolute; right: 0; bottom: 0; left: 0; padding: 2px 0; background: rgb(255 255 255 / 88%); color: var(--text-secondary); font-size: 11px; text-align: center; }
+  .shipment-sign-thumb span { position: absolute; right: 0; bottom: 0; left: 0; padding: 2px 0; background: rgb(255 255 255 / 88%); color: var(--text-secondary); font-size: 12px; text-align: center; }
   .shipment-sign-state { color: var(--text-muted); font-size: var(--fs-caption); }
   .shipment-sign-state[data-tone="error"] { color: var(--status-danger); }
   /* ⑥b 签收凭证: 900×660, tabs 签收单 / 回单 with counts, 360×458 image, round side buttons. */
@@ -868,7 +872,7 @@
   .sign-viewer-tab { height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--bg-subtle); color: var(--text-secondary); font-size: var(--fs-body); cursor: pointer; }
   .sign-viewer .sign-viewer-tab[aria-selected="true"] { border: 0; background: var(--text-primary); color: var(--text-on-dark); font-weight: 500; }
   .sign-viewer-tab[hidden] { display: none; }
-  .sign-viewer-counter { color: var(--text-muted); font-size: 11.5px; white-space: nowrap; }
+  .sign-viewer-counter { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
   .sign-viewer-stage { position: relative; display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; padding: 16px 72px; background: var(--bg-subtle); }
   /* The view fills the stage and the image is fitted inside it, so a large photo never spills over the dialog. */
   .sign-viewer-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 100%; min-width: 0; min-height: 0; color: var(--text-muted); font-size: var(--fs-body); }
@@ -878,7 +882,7 @@
   .sign-viewer-nav[data-step="1"] { right: 20px; }
   .sign-viewer-nav:disabled { opacity: .4; cursor: default; }
   .sign-viewer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding: 0 20px; border-top: 1px solid var(--line-subtle, var(--line-default)); }
-  .sign-viewer-hint { color: var(--text-muted); font-size: 11.5px; }
+  .sign-viewer-hint { color: var(--text-muted); font-size: 12px; }
   .sign-viewer-actions { display: flex; gap: 8px; }
   @media (max-width: 1023px) {
     .shipment-sign-body { flex-direction: column; align-items: stretch; padding-bottom: 12px; }
