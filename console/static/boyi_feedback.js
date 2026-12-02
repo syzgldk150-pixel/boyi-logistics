@@ -67,6 +67,12 @@
 
   // -- 操作结果提示 ------------------------------------------------------------------------------
   let stack = null;
+  const svg = (path) => `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+  const TOAST_ICONS = {
+    success: svg('<path d="M2.5 6.2 5 8.6l4.5-5"/>'),
+    error: svg('<path d="M6 2.8v3.8M6 9.2h.01"/>'),
+    info: svg('<path d="M6 5.4v3.8M6 2.8h.01"/>'),
+  };
 
   function toast(text, { tone = "success", duration } = {}) {
     if (!stack || !stack.isConnected) {
@@ -77,7 +83,10 @@
     }
     const item = el("div", "bf-toast");
     item.dataset.tone = tone;
-    item.append(el("span", "bf-toast__text", text));
+    const icon = el("span", "bf-toast__icon");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = TOAST_ICONS[tone] || TOAST_ICONS.success;  // 固定的内置图标，不含页面内容
+    item.append(icon, el("span", "bf-toast__text", text));
     const close = el("button", "bf-toast__close", "×");
     close.type = "button";
     close.setAttribute("aria-label", "关闭提示");
