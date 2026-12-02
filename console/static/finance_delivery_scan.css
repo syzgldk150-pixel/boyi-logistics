@@ -1,5 +1,6 @@
 /* 派件账单 · 手机扫码分单结算（2026-12-02）：手机优先，单列布局，按钮至少 44px，底部操作条吸底。 */
-.ds { display: grid; gap: 12px; max-width: 560px; margin: 0 auto; padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+/* 底部留出操作条＋全站底部导航的高度，最后一单不会被盖住（2026-12-02）。 */
+.ds { display: grid; gap: 12px; max-width: 560px; margin: 0 auto; padding-bottom: calc(84px + var(--mobile-nav-h, 0px) + env(safe-area-inset-bottom)); }
 .ds [hidden] { display: none !important; }
 .ds-back { color: var(--text-secondary); text-decoration: none; font-size: 14px; min-height: 44px; display: inline-flex; align-items: center; }
 .ds-card { background: var(--bg-surface); border: 1px solid var(--line-default); border-radius: 10px; padding: 12px; display: grid; gap: 10px; }

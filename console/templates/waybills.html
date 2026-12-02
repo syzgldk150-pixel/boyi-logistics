@@ -755,8 +755,9 @@
     const current = panel();
     if (!current) return;
     current.toggleAttribute("aria-busy", isBusy);
-    current.style.opacity = isBusy ? "0.72" : "";
+    // 2026-12-02：不再把整块变灰（用户嫌数据灰蒙蒙），只暂时不能点，查询按钮显示“查询中…”。
     current.style.pointerEvents = isBusy ? "none" : "";
+    window.BoyiFeedback?.buttonBusy(document.querySelector("[data-waybill-query]"), isBusy);
   }
 
   function parseDateValue(value) {

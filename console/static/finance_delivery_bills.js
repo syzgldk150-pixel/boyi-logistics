@@ -102,6 +102,7 @@
     const problem = codes ? "" : dateProblem();
     els.dateError.hidden = !problem;
     els.dateError.textContent = problem;
+    window.BoyiFeedback?.buttonBusy(els.query, busy);  // 查询中：按钮转圈并显示“查询中…”
     els.query.disabled = Boolean(problem) || busy;
   }
   els.start.addEventListener("change", syncDates);
@@ -804,7 +805,7 @@
         const actions = [`<button type="button" class="pb-link" data-db-settlement-view="${item.id}">明细</button>`];
         if (canManage && item.status === "settled") actions.push(`<button type="button" class="pb-link" data-db-settlement-paid="${item.id}" data-revision="${item.revision}">标记已付款</button>`);
         if (superAdmin && item.status !== "void") actions.push(`<button type="button" class="pb-link" data-db-settlement-void="${item.id}" data-revision="${item.revision}">作废</button>`);
-        return `<tr><td>#${item.id}</td><td>${esc(item.arrival_from)} 至 ${esc(item.arrival_to)}</td><td class="num">${item.item_count}</td>
+        return `<tr><td>#${item.id}</td><td><span class="db-date">${esc(item.arrival_from)}</span> 至 <span class="db-date">${esc(item.arrival_to)}</span></td><td class="num">${item.item_count}</td>
           ${amountCell(item.payable_total)}<td><span class="db-badge"${tone ? ` data-tone="${tone}"` : ""}>${label}</span></td>
           <td><small>${esc(item.created_by)} ${esc(item.created_at || "")}${item.paid_at ? `<br>付款 ${esc(item.paid_by || "")} ${esc(item.paid_at)}` : ""}${item.voided_at ? `<br>作废 ${esc(item.voided_by || "")} ${esc(item.voided_at)}` : ""}</small></td>
           <td class="db-link-row">${actions.join("")}</td></tr>`;
@@ -947,7 +948,7 @@
       const [label] = SETTLEMENT[data.status] || [data.status];
       $("[data-db-list-title]", els.list).textContent = `结算单 #${data.id} · ${data.driver_name} · ${label}`;
       $("[data-db-list-body]", els.list).innerHTML = `
-        <dl class="db-facts"><div><dt>到货表日期</dt><dd>${esc(data.arrival_from)} 至 ${esc(data.arrival_to)}</dd></div>
+        <dl class="db-facts"><div><dt>到货表日期</dt><dd><span class="db-date">${esc(data.arrival_from)}</span> 至 <span class="db-date">${esc(data.arrival_to)}</span></dd></div>
           <div><dt>单数</dt><dd>${data.item_count}</dd></div>
           <div><dt>派送费 / 增值费</dt><dd>${esc(money(data.delivery_total))} / ${esc(money(data.value_added_total))}</dd></div>
           <div><dt>应付合计</dt><dd><b>${esc(money(data.payable_total))}</b></dd></div>

@@ -181,3 +181,5 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-bulk .primary-btn, .db-bulk .ghost-btn { height: 40px; font-size: 14px; }
   .db-filters input[type="date"], .db-filters select { font-size: 16px; }
 }
+/* 日期不在中间断行（“2026-11-” / “04”），2026-12-02 */
+.db-date { white-space: nowrap; }

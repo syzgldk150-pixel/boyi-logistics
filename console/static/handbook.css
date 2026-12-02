@@ -192,6 +192,7 @@ button[disabled] { cursor: not-allowed; }
 .hb-table { width: 100%; border-collapse: collapse; font-size: var(--fs-caption); }
 .main-content .hb-table thead th { height: 32px; padding: 0 10px; text-align: left; font-size: 11.5px; font-weight: 500; color: var(--text-tertiary); background: var(--bg-surface); border-bottom: 1px solid var(--line-default); }
 .main-content .hb-table tbody td { padding: 0 10px; border-bottom: 1px solid var(--line-row); font-size: var(--fs-caption); }
+.hb-table td { height: 34px; }  /* 行之间留出高度，参数表等不再挤成一团（2026-12-02） */
 .hb-table--trial td { height: 30px; }
 .hb-table--boundary { table-layout: fixed; }
 .hb-table--boundary td { height: 24px; }

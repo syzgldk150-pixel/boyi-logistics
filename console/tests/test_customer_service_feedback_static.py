@@ -19,7 +19,7 @@ class CustomerServiceFeedbackStaticTests(unittest.TestCase):
         self.assertIn("function setQueryBusy(isBusy)", script)
         self.assertIn("queryButton.disabled = isBusy", script)
         self.assertIn('queryButton.setAttribute("aria-busy", String(isBusy))', script)
-        self.assertIn('queryButtonLabel.textContent = isBusy ? "查询中" : queryButtonLabel.dataset.originalText', script)
+        self.assertIn('queryButtonLabel.textContent = isBusy ? "查询中…" : queryButtonLabel.dataset.originalText', script)
         self.assertIn('icon.setAttribute("data-feather", isBusy ? "loader" : "refresh-cw")', script)
         self.assertIn('.customer-service-icon-btn[aria-busy="true"]', css)
         self.assertIn("animation: customer-service-spin .9s linear infinite;", css)

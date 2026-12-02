@@ -112,6 +112,7 @@
     const problem = show ? dateProblem() : "";
     els.dateError.hidden = !problem;
     els.dateError.textContent = problem;
+    window.BoyiFeedback?.buttonBusy(els.query, busy);  // 查询中：按钮转圈并显示“查询中…”
     els.query.disabled = Boolean(problem) || busy;
     if (els.start.value) {
       const limit = new Date(`${els.start.value}T00:00:00`);

@@ -108,7 +108,7 @@
   // -- 慢查询的等待状态 --------------------------------------------------------------------------
   // loading(container, {title, detail, rows})：容器里还没有结果时，放几行灰色占位和“已等 N 秒”，
   //   容器内容被页面换掉后计时自动停止。返回 stop()。
-  // busy(container, on)：已有结果时保留旧内容变浅，读完再换（不先清空、不加进度线）。
+  // busy(container, on)：已有结果时保留旧内容（不变灰，只暂时不能点），读完再换（不先清空、不加进度线）。
   function loading(container, { title = "正在读取…", detail = "", rows = 4 } = {}) {
     if (!container) return () => {};
     const box = el("div", "bf-loading");
@@ -147,7 +147,35 @@
     container.setAttribute("aria-busy", String(Boolean(on)));
   }
 
-  window.BoyiFeedback = { confirm, ask, toast, loading, busy };
+  // buttonBusy(button, on, label)：按钮进行中——禁用、文字前小转圈、文字换成 label（默认“查询中…”），结束恢复原文字。
+  function buttonBusy(button, on, label = "查询中…") {
+    if (!button) return;
+    const textNode = Array.from(button.childNodes).find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim())
+      || Array.from(button.querySelectorAll("span")).find((node) => !node.children.length && node.textContent.trim());
+    if (on) {
+      if (!button.classList.contains("bf-btn-busy")) {
+        button.dataset.bfWasDisabled = String(button.disabled);
+        if (textNode) {
+          button.dataset.bfIdleText = textNode.textContent;
+          textNode.textContent = `${textNode.textContent.match(/^\s*/)[0]}${label}`;
+        }
+      }
+      button.classList.add("bf-btn-busy");
+      button.setAttribute("aria-busy", "true");
+      button.disabled = true;
+    } else {
+      if (button.classList.contains("bf-btn-busy") && textNode && button.dataset.bfIdleText !== undefined) {
+        textNode.textContent = button.dataset.bfIdleText;
+      }
+      if (button.classList.contains("bf-btn-busy")) button.disabled = button.dataset.bfWasDisabled === "true";
+      delete button.dataset.bfIdleText;
+      delete button.dataset.bfWasDisabled;
+      button.classList.remove("bf-btn-busy");
+      button.removeAttribute("aria-busy");
+    }
+  }
+
+  window.BoyiFeedback = { confirm, ask, toast, loading, busy, buttonBusy };
   // 页面脚本直接用的两个简写（2026-12-02 全站替换浏览器自带的 confirm()/alert()）：
   //   boyiAsk(text, options)  删除、作废、停用、清空、撤销、封账一类自动按危险操作处理（红色按钮，默认停在“取消”）；
   //   boyiNotify(text, tone)  操作失败等提示，默认 error（不自动消失）。

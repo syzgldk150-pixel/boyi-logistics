@@ -183,11 +183,11 @@
   }
   .manual-action-group { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .manual-action-group [hidden] { display: none; }
-  .manual-form.is-locked .manual-scroll { background: var(--surface); }
+  /* 保存后锁定：整块不再铺灰底（用户 2026-12-02 嫌灰蒙蒙），字段白底、字是正常深色，锁定由顶部提示和“修改”按钮表示。 */
   .manual-form.is-locked :is(.manual-input, .manual-select):disabled,
   .manual-form.is-locked .manual-toggle input:disabled { cursor: not-allowed; }
   .manual-form.is-locked :is(.manual-input, .manual-select):disabled {
-    border-color: var(--line); background: var(--surface-muted); color: var(--text-strong); -webkit-text-fill-color: var(--text-strong); opacity: 1;
+    border-color: var(--line); background: var(--canvas); color: var(--text-strong); -webkit-text-fill-color: var(--text-strong); opacity: 1;
   }
   .manual-form.is-locked .manual-input:disabled::placeholder { color: transparent; -webkit-text-fill-color: transparent; }
   .manual-form.is-editing :is(.manual-input, .manual-select):not([readonly]) { border-color: var(--line-strong); }

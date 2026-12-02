@@ -49,8 +49,32 @@
 .bf-loading__rows { display: grid; gap: 0; }
 .bf-loading__row { display: flex; gap: 16px; align-items: center; height: 44px; border-top: 1px solid var(--line-subtle); }
 .bf-loading__row .bf-skeleton { display: block; height: 10px; }
-.bf-busy { position: relative; }
-.bf-busy > * { opacity: .5; transition: opacity .2s ease; pointer-events: none; }
+/* 刷新中旧数据保持原样、不变灰（用户 2026-12-02：数据灰蒙蒙），只是暂时不能点；进行中由查询按钮表示。 */
+.bf-busy { position: relative; cursor: progress; }
+.bf-busy > * { pointer-events: none; }
+
+/* 按钮进行中（BoyiFeedback.buttonBusy）：文字前一个小转圈，文字改成“查询中…”一类 */
+.bf-btn-busy { cursor: progress !important; }
+/* 进行中不是“不可用”：保持原来的按钮颜色，不变成灰色禁用样式。 */
+.primary-btn.bf-btn-busy[disabled] { background: var(--primary); border-color: transparent; color: var(--canvas); opacity: 1; }
+.ghost-btn.bf-btn-busy[disabled] { background: var(--canvas); border-color: var(--line); color: var(--text-strong); opacity: 1; }
+.bf-btn-busy svg, .bf-btn-busy i[data-feather] { display: none !important; }
+.bf-btn-busy::before { content: ""; flex: none; width: 13px; height: 13px; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent; animation: bf-spin .7s linear infinite; }
+@keyframes bf-spin { to { transform: rotate(360deg); } }
+
+/* 全站模态框打开时轻轻浮出（之前是直接闪现）；关闭不做动画，立刻收起。 */
+@media (prefers-reduced-motion: no-preference) {
+  dialog:modal:not(.bf-confirm):not(.mobile-more-sheet) {
+    transition: opacity .18s cubic-bezier(.23, 1, .32, 1), transform .18s cubic-bezier(.23, 1, .32, 1); }
+  dialog:modal:not(.bf-confirm):not(.mobile-more-sheet)::backdrop { transition: opacity .18s ease; }
+  @starting-style {
+    dialog:modal:not(.bf-confirm):not(.mobile-more-sheet) { opacity: 0; transform: translateY(6px) scale(.985); }
+    dialog:modal:not(.bf-confirm):not(.mobile-more-sheet)::backdrop { opacity: 0; }
+  }
+}
+dialog { overscroll-behavior: contain; }
+button, [role="button"], a, summary, label { touch-action: manipulation; }
 
 /* 顶部细进度条（不确定时长） */
 .bf-progress { position: relative; height: 2px; overflow: hidden; background: transparent; }
@@ -71,6 +95,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .bf-confirm, .bf-confirm::backdrop, .bf-toast, .bf-skeleton::after, .bf-progress::after { animation: none !important; }
+  .bf-btn-busy::before { animation: none; border-right-color: currentColor; opacity: .5; }
   .bf-toast, .bf-toast.is-leaving { transform: none; transition: opacity .2s ease; }
   .primary-btn:active, .ghost-btn:active { transform: none; }
 }

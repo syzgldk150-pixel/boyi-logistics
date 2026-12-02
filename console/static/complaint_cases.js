@@ -143,6 +143,7 @@
     if (problem) return;
     const mine = ++request;
     els.query.disabled = true;
+    window.BoyiFeedback?.buttonBusy(els.query, true);
     els.statusText.textContent = "正在查询原平台…";
     els.failures.hidden = true;
     // 2026-12-02 交互：已有结果时旧表变浅＋顶部进度条，读完再换；没有结果时显示占位行和已等秒数。
@@ -186,6 +187,7 @@
       els.statusText.textContent = "查询失败";
     } finally {
       if (mine === request) {
+        window.BoyiFeedback?.buttonBusy(els.query, false);
         els.query.disabled = false;
         window.BoyiFeedback?.busy(root.querySelector(".cc-table-wrap"), false);
       }

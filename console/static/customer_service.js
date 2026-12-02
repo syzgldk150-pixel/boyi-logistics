@@ -96,7 +96,7 @@
       const icon = queryButton.querySelector("[data-feather]");
       if (queryButtonLabel) {
         queryButtonLabel.dataset.originalText = queryButtonLabel.dataset.originalText || queryButtonLabel.textContent || "查询";
-        queryButtonLabel.textContent = isBusy ? "查询中" : queryButtonLabel.dataset.originalText;
+        queryButtonLabel.textContent = isBusy ? "查询中…" : queryButtonLabel.dataset.originalText;
       }
       if (icon) {
         icon.setAttribute("data-feather", isBusy ? "loader" : "refresh-cw");

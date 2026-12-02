@@ -93,6 +93,8 @@ def test_list_create_and_disable(app, browser):
 
         page.locator(".share-card-head [data-share-open-create]").click()
         dialog = page.locator("[data-share-create-dialog]")
+        # 模态框有约 0.18 秒的浮出动画，量位置前等动画结束。
+        page.wait_for_function("document.querySelector('[data-share-create-dialog]').getAnimations().length === 0")
         box = dialog.bounding_box()
         assert abs(box["x"] + box["width"] / 2 - 720) < 4 and abs(box["y"] + box["height"] / 2 - 450) < 4 and box["width"] == 720
         page.wait_for_function("document.querySelector('[data-share-example]').textContent === '勇胜-R00024388425-签收图.jpg'")
