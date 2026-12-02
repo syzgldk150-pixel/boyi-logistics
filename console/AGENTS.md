@@ -308,6 +308,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 - 模块代码注册状态目录：`module_status_registry.py`。它按 16 个固定模块顺序登记唯一 `code_registered`；该事实只表示当前源码构建已包含注册，不代表 healthy、ready、生产发布或可切换状态。目录只读且不提供 HTTP/启停接口；`ProjectModule` 的 ready/maintained/in-progress/planned 是独立的文档卡成熟度，禁止混用。
 - 系统区可见固定模块顺序为“智能模型 → 系统管理”，不再追加“系统状态”；插件安装与管理只位于“自动化”，不得恢复“扩展中心”菜单。原事项中心 `/work-items` 已于 2026-11 删除。旧移动偏好中的 `/settings/modules` 必须被修复，不得恢复旧入口。任何模块深链接直接打开或刷新时，顶部必须先建立不可关闭的“概览”固定标签，再激活当前模块；概览首次点击可懒加载，前进/后退或关闭当前模块不能丢失概览。
 - 偏好存储：`admin_users.ui_preferences_json`，由 `agent/migrations/008_admin_ui_preferences.sql` 在部署期创建；运行时只能校验和读写，不得执行 DDL。Basic Auth 没有管理员 ID，必须返回明确的不可同步错误。
+- 手机排版（用户 2026-12-02：“字都是乱的”、手机先地址解析）：`static/style.css` 末尾窄屏（≤767px）兜底——页面内块用 `:where()` 零优先级设 `min-width: 0`（不覆盖各页明确写的最小宽度，如原页框架），长文本必要时换行；顶部不显示“已打开模块”页签条与副标题。表格在手机上改卡片时必须同时取消桌面表格的 `min-width`（寄件运单曾因此每格 600px）。博益录单（`templates/document.html`）窄屏在表单最前面显示“地址解析”粘贴框（与弹窗共用解析与填入），电脑上仍用“收货信息”旁的弹窗；手机输入框 16px 防 iOS 放大。派件账单手机上每单一张卡片、已选操作条固定在底部导航上方；扫码页最新一单叠在摄像头画面上。回归 `tests/test_mobile_layout_browser.py`（390px 下不超出屏幕、粘贴识别）。
 - 统一 Logo：使用内容哈希命名的 `static/assets/boyi-logistics-logo-7e1f2994.webp`。字体按首屏、常用字与完整回退分层存放在 `static/assets/fonts/`，中文固定用思源黑体，英文和数字固定用 Inter；Feather 图标固定使用 `static/vendor/feather-4.29.2.min.js`。不得引入在线字体或图标服务。发布白名单只允许 `console/static/` 下的源码 WebP，不得扩大到运行时图片目录。移动公共交互位于 `templates/base.html`、`static/style.css`、`static/console_ui.js`，需保持安全区、44px 触控、键盘焦点、焦点锁定与 `prefers-reduced-motion` 支持。
 - 视觉约束请先看根目录 `PRODUCT.md`、`DESIGN.md` 与 `.impeccable/design.json`。
 

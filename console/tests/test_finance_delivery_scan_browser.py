@@ -130,6 +130,8 @@ def test_camera_scan_beeps_and_lists_code_with_driver_fee(browser):
         assert page.get_attribute("[data-ds-flash]", "data-tone") == "ok"
         page.wait_for_function(f"!document.querySelector(\"[data-ds-item='{code}']\").dataset.wait")
         assert "不在账单里" in _item(page, code).inner_text()
+        # 画面下方叠着最新一单：单号和不能结算的原因
+        assert code in page.inner_text("[data-ds-last]") and page.get_attribute("[data-ds-last]", "data-ok") == "false"
         assert posts[0] == ("query", {"codes": [code], "request_id": posts[0][1]["request_id"]})
         # 镜头一直停在同一张单上不会重复添加
         page.wait_for_timeout(600)

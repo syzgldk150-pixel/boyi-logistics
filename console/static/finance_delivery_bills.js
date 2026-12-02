@@ -244,19 +244,20 @@
       const otherTip = row.ronghui_types.filter((item) => item.part === "other").map((item) => `${item.type} ${money(item.amount)}`).join("\n");
       const fees = valueNames.length ? `<small>${esc(valueNames.join("、"))}</small>` : "";
       const deliveryCell = row.no_delivery_fee && row.delivery_fee == null
-        ? `<td class="pb-cell--pair num"><span class="pb-null">—</span><small>${esc(row.delivery_method)}不算</small></td>` : amountCell(row.delivery_fee);
+        ? `<td class="pb-cell--pair num db-c-deliv" data-label="派送费"><span class="pb-null">—</span><small>${esc(row.delivery_method)}不算</small></td>`
+        : amountCell(row.delivery_fee).replace("<td ", '<td data-label="派送费" ').replace('class="num"', 'class="num db-c-deliv"');
       return `<tr class="pb-row--link" data-db-row="${esc(row.tracking_number)}">
-        ${canManage ? `<td class="db-pick"><input type="checkbox" aria-label="选择 ${esc(row.tracking_number)}" data-db-pick="${esc(row.tracking_number)}" ${picked.has(row.tracking_number) ? "checked" : ""} ${canPick(row) ? "" : "disabled"}></td>` : ""}
-        <td class="pb-cell--pair"><span class="db-code">${esc(row.tracking_number)}</span><small>${esc(row.arrival_date)}</small></td>
-        <td class="pb-cell--pair"><span>${esc(row.goods_name || "—")}</span><small>${esc(row.delivery_method || "—")}</small></td>
-        <td class="pb-cell--pair num"><span>${esc(row.pieces ?? "—")} 件</span><small>${esc(weight(row.settlement_weight))} kg</small></td>
-        ${hideRonghui ? '<td class="num db-masked">****</td>' : `<td class="num" title="${esc(tip)}">${esc(money(row.ronghui_amount))}</td>`}
+        ${canManage ? `<td class="db-pick db-c-pick"><input type="checkbox" aria-label="选择 ${esc(row.tracking_number)}" data-db-pick="${esc(row.tracking_number)}" ${picked.has(row.tracking_number) ? "checked" : ""} ${canPick(row) ? "" : "disabled"}></td>` : ""}
+        <td class="pb-cell--pair db-c-code"><span class="db-code">${esc(row.tracking_number)}</span><small>${esc(row.arrival_date)}</small></td>
+        <td class="pb-cell--pair db-c-goods"><span>${esc(row.goods_name || "—")}</span><small>${esc(row.delivery_method || "—")}</small></td>
+        <td class="pb-cell--pair num db-c-weight"><span>${esc(row.pieces ?? "—")} 件</span><small>${esc(weight(row.settlement_weight))} kg</small></td>
+        ${hideRonghui ? '<td class="num db-masked db-c-ronghui" data-label="融辉结算">****</td>' : `<td class="num db-c-ronghui" data-label="融辉结算" title="${esc(tip)}">${esc(money(row.ronghui_amount))}</td>`}
         ${deliveryCell}
-        <td class="pb-cell--pair num"><span>${esc(money(row.value_added_total))}</span>${fees}</td>
-        <td class="pb-cell--pair num" title="${esc(otherTip)}"><span>${esc(money(row.other_income))}</span>${otherNames.length ? `<small>${esc(otherNames.join("、"))}</small>` : ""}</td>
-        ${amountCell(row.payable_total)}
-        <td class="pb-cell--pair">${row.driver_name ? `<span>${esc(row.driver_name)}</span>` : '<span class="pb-null">未分配</span>'}${row.settlement_id != null ? `<small>结算单 #${esc(row.settlement_id)}</small>` : ""}</td>
-        <td>${status}${row.problems.length ? `<small class="db-problem">${esc(row.problems[0])}</small>` : ""}</td></tr>`;
+        <td class="pb-cell--pair num db-c-va" data-label="增值费"><span>${esc(money(row.value_added_total))}</span>${fees}</td>
+        <td class="pb-cell--pair num db-c-other" data-label="其他收入" title="${esc(otherTip)}"><span>${esc(money(row.other_income))}</span>${otherNames.length ? `<small>${esc(otherNames.join("、"))}</small>` : ""}</td>
+        ${amountCell(row.payable_total).replace("<td ", '<td data-label="应付合计" ').replace('class="num"', 'class="num db-c-pay"')}
+        <td class="pb-cell--pair db-c-driver" data-label="司机">${row.driver_name ? `<span>${esc(row.driver_name)}</span>` : '<span class="pb-null">未分配</span>'}${row.settlement_id != null ? `<small>结算单 #${esc(row.settlement_id)}</small>` : ""}</td>
+        <td class="db-c-status">${status}${row.problems.length ? `<small class="db-problem">${esc(row.problems[0])}</small>` : ""}</td></tr>`;
     }).join("");
     els.body.innerHTML = `<div class="pb-table-wrap db-table-wrap"><table class="pb-table db-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
     updatePicked();

@@ -143,3 +143,39 @@ select.db-driver-filter { width: 140px; padding-right: 24px; }
 
 /* 手机扫码分单入口（2026-12-02）是链接，样子和旁边的按钮一致。 */
 a.db-codes-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+
+/* 手机（2026-12-02）：账单每单一张卡片——左边勾选，第一行单号＋状态，第二行货物与重量，下面各项金额带小标题，
+   应付合计加粗；表头只留“全选”。已选后的操作条吸在屏幕底部（底部导航上面）。 */
+@media (max-width: 767px) {
+  .db-table-wrap { overflow: visible; }
+  .db-table, .db-table tbody { display: block; width: 100%; min-width: 0; }
+  .db-table thead { display: block; }
+  .db-table thead tr { display: flex; align-items: center; }
+  .db-table thead th { display: none; }
+  .db-table thead th.db-pick { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; background: none; border: 0; }
+  .db-table thead th.db-pick::after { content: "全选"; color: var(--text-secondary); font-weight: 400; }
+  .db-table tbody tr { display: grid; grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "pick code status" ". goods weight" ". deliv va" ". ronghui other" ". driver pay";
+    gap: 6px 12px; padding: 12px; border-top: 1px solid var(--line-default); height: auto; }
+  .db-table tbody td { display: block; padding: 0; border: 0 !important; min-width: 0; text-align: left; height: auto;
+    background: none !important; box-shadow: none !important; }
+  .db-table tbody td[data-label]::before { content: attr(data-label); display: block; color: var(--text-tertiary); font-size: 12px; font-weight: 400; }
+  .db-table .db-c-pick { grid-area: pick; align-self: start; }
+  .db-table .db-c-pick input { width: 22px; height: 22px; }
+  .db-table .db-c-code { grid-area: code; }
+  .db-table .db-c-code .db-code { font-size: 16px; font-weight: 600; }
+  .db-table .db-c-status { grid-area: status; text-align: right; }
+  .db-table .db-c-goods { grid-area: goods; }
+  .db-table .db-c-weight { grid-area: weight; text-align: right; }
+  .db-table .db-c-deliv { grid-area: deliv; }
+  .db-table .db-c-va { grid-area: va; text-align: right; }
+  .db-table .db-c-ronghui { grid-area: ronghui; }
+  .db-table .db-c-other { grid-area: other; text-align: right; }
+  .db-table .db-c-driver { grid-area: driver; }
+  .db-table .db-c-pay { grid-area: pay; text-align: right; font-size: 17px; font-weight: 700; }
+  .db-bulk { position: fixed; left: 0; right: 0; bottom: calc(var(--mobile-nav-h, 0px) + env(safe-area-inset-bottom)); z-index: 60;
+    background: var(--bg-surface); border-top: 1px solid var(--line-default); box-shadow: 0 -4px 12px rgba(13, 17, 23, 0.06); }
+  .db-bulk:not([hidden]) ~ * .db-table-wrap, .db-table-wrap { padding-bottom: 64px; }
+  .db-bulk .primary-btn, .db-bulk .ghost-btn { height: 40px; font-size: 14px; }
+  .db-filters input[type="date"], .db-filters select { font-size: 16px; }
+}

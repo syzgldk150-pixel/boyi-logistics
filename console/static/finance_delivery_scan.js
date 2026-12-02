@@ -16,7 +16,7 @@
     idle: $("[data-ds-idle]"), start: $("[data-ds-start]"), stop: $("[data-ds-stop]"), camError: $("[data-ds-cam-error]"),
     toast: $("[data-ds-toast]"), manual: $("[data-ds-manual]"), count: $("[data-ds-count]"), sum: $("[data-ds-sum]"),
     totalNote: $("[data-ds-total-note]"), list: $("[data-ds-list]"), empty: $("[data-ds-empty]"),
-    clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
+    last: $("[data-ds-last]"), clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
   };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
   // 单号规则与 Agent 的 parse_codes 一致：字母、数字、连字符；条码里再要求至少 6 位、含数字，挡住误读的碎片。
@@ -216,6 +216,15 @@
           <button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="删除 ${esc(entry.code)}">删除</button></div></li>`);
     }
     els.list.innerHTML = items.join("");
+    const latest = [...entries.values()].pop();
+    els.last.hidden = !latest;
+    if (latest) {
+      const verdict = classify(latest, driver);
+      const fee = latest.state === "row" ? units(latest.row.payable_total) : null;
+      els.last.dataset.ok = String(verdict.ok);
+      els.last.innerHTML = `<b>${esc(latest.code)}</b><span>${verdict.wait ? "查询派费中…"
+        : verdict.ok ? (fee == null ? "派费还算不出来" : `派费 ${money(fee)} 元`) : esc(verdict.reason || verdict.tag)}</span>`;
+    }
     els.empty.hidden = entries.size > 0;
     els.count.textContent = String(count);
     els.sum.textContent = money(sum);

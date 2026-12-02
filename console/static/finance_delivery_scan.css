@@ -85,3 +85,12 @@
   .ds-flash.is-on { animation-duration: 0.01s; }
   .ds-list li { transition: none; }
 }
+
+/* 画面下方的最新一单（2026-12-02）：绿底是可以结算，黄底写原因。 */
+.ds-last { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 2; display: flex; justify-content: space-between; align-items: baseline;
+  gap: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(47, 125, 90, 0.92); color: #fff; font-size: 15px; pointer-events: none; }
+.ds-last[data-ok="false"] { background: rgba(126, 84, 22, 0.92); }
+.ds-last b { font-size: 17px; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+.ds-last span { text-align: right; }
+.ds:not(.is-scanning) .ds-last { display: none; }
+.ds.is-scanning .ds-cam-stop { bottom: auto; top: 10px; }

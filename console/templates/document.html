@@ -541,6 +541,20 @@
   @media (min-width: 1200px) {
     body.boyi-frame-page .manual-workbench { grid-template-columns: minmax(0, 1fr) clamp(420px, 32vw, 560px); }
   }
+  /* 手机录单先解析地址（2026-12-02）：粘贴框只在窄屏显示。 */
+  .manual-quick-parse { display: none; }
+  @media (max-width: 767px) {
+    .manual-quick-parse { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-subtle); }
+    .manual-quick-parse__label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: var(--fs-section); font-weight: 600; }
+    .manual-quick-parse__label .feather { width: 16px; height: 16px; }
+    .manual-quick-parse__input { min-height: 84px; font-size: 16px; background: var(--bg-surface); }
+    .manual-quick-parse__row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+    .manual-quick-parse__note { flex: 1; margin: 0; font-size: var(--fs-label); line-height: 1.5; }
+    .manual-quick-parse__note[data-tone="ok"] { color: var(--status-success); }
+    .manual-quick-parse__note[data-tone="error"] { color: var(--status-danger); }
+    .manual-quick-parse__row .action-btn { height: 44px; min-height: 44px; flex: none; }
+    .manual-subsection-title--tools .manual-inline-link[data-address-parser-trigger] { display: none; }
+  }
   /* 字号统一走全局令牌（frontend-spec 2026-11：正文/标签 13）；本页只放宽控件。 */
   body.entry-tabs-page .entry-tab { font-size: var(--fs-body); }
   body.boyi-frame-page .manual-row { grid-template-columns: 80px minmax(0, 1fr); }
@@ -554,6 +568,12 @@
   body.boyi-frame-page .manual-grid { column-gap: 14px; }
   @media (min-width: 1200px) {
     body.boyi-frame-page .manual-workbench { grid-template-columns: minmax(0, 1fr) clamp(320px, 27vw, 480px); }
+  }
+  @media (max-width: 767px) {
+    /* 手机上输入框 16px 字号，iOS 聚焦时不会自动放大页面。 */
+    body.boyi-frame-page :is(.manual-input, .manual-select) { font-size: 16px; height: 44px; }
+    body.boyi-frame-page .manual-label { line-height: 44px; }
+    body.boyi-frame-page .manual-textarea { height: auto; }
   }
 </style>
 {% endblock %}
@@ -746,6 +766,16 @@
       <input type="hidden" name="return_to" value="/ocr/boyi/frame">
       {% endif %}
       <div class="manual-scroll">
+        {# 手机录单先解析地址（用户 2026-12-02）：窄屏才显示，电脑上仍用“收货信息”旁的“地址解析”弹窗。 #}
+        <section class="manual-section manual-quick-parse" data-quick-parse>
+          <label class="manual-quick-parse__label" for="field_quick_parse_text"><i data-feather="map-pin"></i> 地址解析</label>
+          <textarea id="field_quick_parse_text" class="manual-input manual-textarea manual-quick-parse__input" data-quick-parse-input
+            rows="3" placeholder="粘贴收件人姓名、电话和详细地址，一键识别填入"></textarea>
+          <div class="manual-quick-parse__row">
+            <p class="manual-quick-parse__note" data-quick-parse-note role="status" aria-live="polite" hidden></p>
+            <button type="button" class="primary-btn action-btn" data-quick-parse-apply>识别并填入</button>
+          </div>
+        </section>
         <section class="manual-section">
           <div class="manual-grid">
             {{ render_manual_field('waybill_no', '运单号', placeholder='单号暂不可用' if manual_preview_error|default('') else '提交后自动生成' ~ (' ' ~ manual_preview_waybill_no if manual_preview_waybill_no else ''), readonly=True, forced_value=manual_preview_waybill_no) }}
@@ -2245,14 +2275,8 @@
       field.dispatchEvent(new Event("input", { bubbles: true }));
       field.dispatchEvent(new Event("change", { bubbles: true }));
     };
-    const applyParsedReceiverAddress = () => {
-      const parsed = parseReceiverAddressText(addressParserInput?.value || "");
-      if (!parsed.ok) {
-        showAddressParserError(parsed.error || "地址解析失败，请手动填写。");
-        addressParserInput?.focus();
-        return;
-      }
-      showAddressParserError("");
+    // 解析结果填入收货人、电话、到站与地址；弹窗和手机上表单顶部的“粘贴识别”共用（2026-12-02）。
+    const fillParsedReceiver = (parsed) => {
       const nameInput = document.getElementById("field_receiver_name");
       const phoneInput = document.getElementById("field_receiver_phone");
       setManualFieldValue(nameInput, parsed.receiver_name);
@@ -2263,8 +2287,37 @@
         setManualFieldValue(addressInput, parsed.receiver_address);
         locateReceiverAddress();
       }
+    };
+    const applyParsedReceiverAddress = () => {
+      const parsed = parseReceiverAddressText(addressParserInput?.value || "");
+      if (!parsed.ok) {
+        showAddressParserError(parsed.error || "地址解析失败，请手动填写。");
+        addressParserInput?.focus();
+        return;
+      }
+      showAddressParserError("");
+      fillParsedReceiver(parsed);
       setAddressParserOpen(false);
     };
+    // 手机录单先解析地址（用户 2026-12-02）：表单顶部的粘贴框，识别后直接填入，框里内容清空。
+    const quickParse = document.querySelector("[data-quick-parse]");
+    const quickParseInput = quickParse?.querySelector("[data-quick-parse-input]");
+    const quickParseNote = quickParse?.querySelector("[data-quick-parse-note]");
+    quickParse?.querySelector("[data-quick-parse-apply]")?.addEventListener("click", () => {
+      const parsed = parseReceiverAddressText(quickParseInput?.value || "");
+      quickParseNote.hidden = false;
+      if (!parsed.ok) {
+        quickParseNote.dataset.tone = "error";
+        quickParseNote.textContent = parsed.error || "地址解析失败，请手动填写。";
+        quickParseInput?.focus();
+        return;
+      }
+      fillParsedReceiver(parsed);
+      quickParseInput.value = "";
+      quickParseNote.dataset.tone = "ok";
+      quickParseNote.textContent = `已填入：${parsed.receiver_name || ""} ${parsed.receiver_phone || ""}${parsed.destination_site ? `，到站 ${parsed.destination_site}` : ""}。请核对下面的收货信息。`;
+    });
+    quickParseInput?.addEventListener("input", () => { if (quickParseNote) quickParseNote.hidden = true; });
     addressParserTrigger?.addEventListener("click", () => setAddressParserOpen(true));
     addressParserDialog?.querySelector("[data-address-parser-close]")?.addEventListener("click", () => setAddressParserOpen(false));
     addressParserDialog?.querySelector("[data-address-parser-cancel]")?.addEventListener("click", () => setAddressParserOpen(false));

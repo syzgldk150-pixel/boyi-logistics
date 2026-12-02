@@ -4,7 +4,7 @@
 {% block body_class %}finance-page delivery-scan-page{% endblock %}
 {% block breadcrumb %}扫码分单结算{% endblock %}
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261202-scan1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261202-scan2">{% endblock %}
 
 {% block content %}
 {# 手机扫码分单结算（用户 2026-12-02）：连续扫主单条形码 → 每单实时显示派费（应付司机＝派送费＋增值费，
@@ -27,6 +27,8 @@
     <video data-ds-video playsinline muted autoplay aria-label="摄像头画面"></video>
     <div class="ds-aim" aria-hidden="true"></div>
     <div class="ds-flash" data-ds-flash aria-hidden="true"></div>
+    {# 最新扫到的一单直接叠在画面下方：单号＋派费（或查询中/不能结算的原因），扫码时不用低头看列表。 #}
+    <div class="ds-last" data-ds-last aria-hidden="true" hidden></div>
     <div class="ds-cam-idle" data-ds-idle>
       <button type="button" class="ds-btn ds-btn--primary ds-btn--big" data-ds-start>打开摄像头扫码</button>
       <p class="ds-hint">对准主单上的条形码，扫到会“嘀”一声并变绿；可以一直扫下去。</p>
@@ -62,4 +64,4 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/vendor/zxing-library-0.23.0.min.js"></script>
-<script src="/static/finance_delivery_scan.js?v=20261202-scan1"></script>{% endblock %}
+<script src="/static/finance_delivery_scan.js?v=20261202-scan2"></script>{% endblock %}

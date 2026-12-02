@@ -4012,3 +4012,29 @@ textarea.review-input { min-height: 72px; line-height: 1.6; }
 .complaint-subjects-title { font-weight: 600; font-size: var(--fs-body); }
 .complaint-subject { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-default); border-radius: var(--r-control); }
 .complaint-subject-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+
+/* ---- 手机排版兜底（用户 2026-12-02：手机上“字都是乱的”）----
+   窄屏时页面里的块默认允许收缩（flex/grid 子项默认 min-width:auto 会被不换行的内容撑宽，整页被挤出屏幕）；
+   :where 不加优先级，各页面明确写了最小宽度的（如原页框架）照旧。长单号、长地址在必要时换行。 */
+@media (max-width: 767px) {
+  :where(.main-content) :where(div, section, article, form, header, footer, nav, aside, main, li, label, fieldset) { min-width: 0; }
+  :where(.main-content) { overflow-wrap: break-word; }
+  :where(.main-content) :where(img, video, canvas, svg) { max-width: 100%; }
+
+  /* 自动化：搜索框占满一行，排序另起一行；卡片内边距收窄，按钮不被挤出卡片。 */
+  .auto-page { grid-template-columns: minmax(0, 1fr); }
+  .auto-filter-row { flex-wrap: wrap; }
+  .automation-toolbar-field--search { flex: 1 1 100%; min-width: 0; height: 40px; }
+  .automation-toolbar-field--search input, .automation-toolbar-field--sort select { font-size: 16px; }
+  .automation-toolbar-field--sort { flex: 1 1 auto; height: 40px; }
+  .auto-provider-tabs { width: 100%; }
+  .auto-provider-tab { flex: 1; justify-content: center; }
+  .auto-card { padding: 14px 16px; }
+
+  /* 页面顶部收紧：手机上不显示“已打开模块”页签条和副标题，标题小一号，内容直接从上面开始。 */
+  .main-content > .top-header .console-tab-bar,
+  .main-content > .top-header .page-subtitle { display: none !important; }
+  .main-content > .top-header { min-height: 0; padding-top: 4px; padding-bottom: 8px; gap: 8px; }
+  .main-content > .top-header .page-title { font-size: 18px; line-height: 1.3; }
+  .main-content > .top-header .top-header-right:not(:has(.top-header-actions--page)) { display: none; }
+}
