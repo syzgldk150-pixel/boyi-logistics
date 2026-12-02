@@ -150,7 +150,7 @@
     outline: 2px solid rgba(47, 128, 192, .38);
     outline-offset: -2px;
   }
-  .receipt-quick-ranges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .receipt-quick-ranges { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 4px; }
   .receipt-range-btn {
     min-height: 25px;
     border: 1px solid var(--line);
@@ -871,7 +871,10 @@
             <div class="receipt-quick-ranges" aria-label="快捷日期范围">
               <button class="receipt-range-btn" type="button" data-receipt-quick-range="today">今天</button>
               <button class="receipt-range-btn" type="button" data-receipt-quick-range="yesterday">昨天</button>
-              <button class="receipt-range-btn" type="button" data-receipt-quick-range="month">当月</button>
+              <button class="receipt-range-btn" type="button" data-receipt-quick-range="last7">过去7天</button>
+              <button class="receipt-range-btn" type="button" data-receipt-quick-range="last30">过去30天</button>
+              <button class="receipt-range-btn" type="button" data-receipt-quick-range="month">这个月</button>
+              <button class="receipt-range-btn" type="button" data-receipt-quick-range="last-month">上个月</button>
             </div>
             <div class="date-range-foot">
               <button class="ghost-btn" type="button" data-receipt-quick-range="clear">清空日期</button>

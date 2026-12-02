@@ -25,9 +25,12 @@
     <label class="pb-field">到货表日期 开始 <input type="date" data-db-start></label>
     <label class="pb-field">结束 <input type="date" data-db-end></label>
     <div class="pb-quick" role="group" aria-label="快捷区间">
-      <button type="button" class="ghost-btn" data-db-range="7">近 7 天</button>
-      <button type="button" class="ghost-btn" data-db-range="month">本月</button>
-      <button type="button" class="ghost-btn" data-db-range="last-month">上月</button>
+      <button type="button" class="ghost-btn" data-db-range="today">今天</button>
+      <button type="button" class="ghost-btn" data-db-range="yesterday">昨天</button>
+      <button type="button" class="ghost-btn" data-db-range="last7">过去7天</button>
+      <button type="button" class="ghost-btn" data-db-range="last30">过去30天</button>
+      <button type="button" class="ghost-btn" data-db-range="month">这个月</button>
+      <button type="button" class="ghost-btn" data-db-range="last-month">上个月</button>
     </div>
     <button type="button" class="ghost-btn db-codes-btn" data-db-open-codes>批量单号</button>
     <a class="ghost-btn db-codes-btn" href="/modules/finance/delivery-bills/scan">手机扫码分单</a>
@@ -208,4 +211,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261202-mobile1"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261202-range6"></script>{% endblock %}

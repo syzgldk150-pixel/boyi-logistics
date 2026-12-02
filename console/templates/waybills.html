@@ -57,9 +57,10 @@
   .waybill-calendar-day.is-today { box-shadow: inset 0 0 0 1px var(--line-strong); }
   .waybill-calendar-day.is-in-range { border-radius: 0; background: var(--bg-selected); }
   .waybill-calendar-day.is-start, .waybill-calendar-day.is-end { border-radius: var(--r-small-button); background: var(--text-primary); color: var(--text-on-dark); }
-  .waybill-calendar-presets, .waybill-calendar-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; }
+  .waybill-calendar-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; margin-top: 10px; }
+  .waybill-calendar-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; }
   .waybill-calendar-foot { padding-top: 10px; border-top: 1px solid var(--line-subtle); }
-  .waybill-calendar-preset { flex: 1; height: 28px; min-height: 28px; border: 1px solid var(--line-default); border-radius: var(--r-small-button); font-size: var(--fs-label); cursor: pointer; }
+  .waybill-calendar-preset { min-width: 0; height: 28px; min-height: 28px; border: 1px solid var(--line-default); border-radius: var(--r-small-button); font-size: var(--fs-label); cursor: pointer; }
   .waybill-calendar-preset:hover { background: var(--bg-subtle); }
   .waybill-filter-actions, .waybill-toolbar-actions, .waybill-pager, .waybill-page-size-control { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .waybill-filter-actions { margin-left: auto; }
@@ -485,7 +486,10 @@
               <div class="waybill-calendar-presets" aria-label="快捷日期范围">
                 <button class="waybill-calendar-preset" type="button" data-date-quick-range="today">今天</button>
                 <button class="waybill-calendar-preset" type="button" data-date-quick-range="yesterday">昨天</button>
-                <button class="waybill-calendar-preset" type="button" data-date-quick-range="month">当月</button>
+                <button class="waybill-calendar-preset" type="button" data-date-quick-range="last7">过去7天</button>
+                <button class="waybill-calendar-preset" type="button" data-date-quick-range="last30">过去30天</button>
+                <button class="waybill-calendar-preset" type="button" data-date-quick-range="month">这个月</button>
+                <button class="waybill-calendar-preset" type="button" data-date-quick-range="last-month">上个月</button>
               </div>
               <div class="waybill-calendar-foot">
                 <button class="ghost-btn" type="button" data-date-clear>清空日期</button>

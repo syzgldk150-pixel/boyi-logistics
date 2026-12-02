@@ -32,9 +32,12 @@
     <label class="pb-field" data-bill-dates>开始 <input type="date" data-bill-start></label>
     <label class="pb-field" data-bill-dates>结束 <input type="date" data-bill-end></label>
     <div class="pb-quick" data-bill-dates role="group" aria-label="快捷区间">
-      <button type="button" class="ghost-btn" data-bill-range="7">近 7 天</button>
-      <button type="button" class="ghost-btn" data-bill-range="31">近 31 天</button>
-      <button type="button" class="ghost-btn" data-bill-range="month">本月</button>
+      <button type="button" class="ghost-btn" data-bill-range="today">今天</button>
+      <button type="button" class="ghost-btn" data-bill-range="yesterday">昨天</button>
+      <button type="button" class="ghost-btn" data-bill-range="last7">过去7天</button>
+      <button type="button" class="ghost-btn" data-bill-range="last30">过去30天</button>
+      <button type="button" class="ghost-btn" data-bill-range="month">这个月</button>
+      <button type="button" class="ghost-btn" data-bill-range="last-month">上个月</button>
     </div>
     <button type="submit" class="primary-btn pb-filters__go" data-bill-query>查询</button>
     <p class="pb-filters__error" data-bill-date-error role="alert" hidden></p>
@@ -75,4 +78,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261121-stale"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261202-range6"></script>{% endblock %}

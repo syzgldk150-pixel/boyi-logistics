@@ -148,7 +148,7 @@ def test_date_limit_is_enforced_before_querying(browser):
         page.dispatch_event("[data-bill-end]", "change")
         assert "最多查询 31 天" in page.inner_text("[data-bill-date-error]")
         assert page.locator("[data-bill-query]").is_disabled() and len(queries) == count
-        page.click("[data-bill-range='7']")
+        page.click("[data-bill-range='last7']")
         assert page.locator("[data-bill-date-error]").is_hidden() and page.locator("[data-bill-query]").is_enabled()
         assert errors == []
 

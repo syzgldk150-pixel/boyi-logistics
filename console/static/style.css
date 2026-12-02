@@ -1764,8 +1764,8 @@ body.dispatch-page .notice { display: none; }
   outline-offset: -2px;
 }
 .customer-service-quick-ranges {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   margin-top: 4px;
 }

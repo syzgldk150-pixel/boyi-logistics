@@ -65,7 +65,7 @@ def test_waybill_calendar_wheel_crosses_months_and_presets(app, browser):
         page.wait_for_function("document.querySelector('[data-calendar-title]').textContent === '2025年12月'")
 
         labels = picker.locator("[data-date-quick-range]").all_inner_texts()
-        assert labels == ["今天", "昨天", "当月"]
+        assert labels == ["今天", "昨天", "过去7天", "过去30天", "这个月", "上个月"]
         today = dt.date.fromisoformat(page.evaluate(
             "(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })()"))
         picker.locator('[data-date-quick-range="yesterday"]').click()
@@ -73,10 +73,20 @@ def test_waybill_calendar_wheel_crosses_months_and_presets(app, browser):
         assert (page.locator("#dateFrom").input_value(), page.locator("#dateTo").input_value()) == (yesterday, yesterday)
         picker.locator("[data-date-trigger]").click()
         picker.locator('[data-date-quick-range="month"]').click()
-        next_month = (today.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
-        month_end = (next_month - dt.timedelta(days=1)).isoformat()
         assert (page.locator("#dateFrom").input_value(), page.locator("#dateTo").input_value()) == (
-            today.replace(day=1).isoformat(), month_end)
+            today.replace(day=1).isoformat(), today.isoformat())
+        picker.locator("[data-date-trigger]").click()
+        picker.locator('[data-date-quick-range="last7"]').click()
+        assert (page.locator("#dateFrom").input_value(), page.locator("#dateTo").input_value()) == (
+            (today - dt.timedelta(days=6)).isoformat(), today.isoformat())
+        picker.locator("[data-date-trigger]").click()
+        picker.locator('[data-date-quick-range="last30"]').click()
+        assert page.locator("#dateFrom").input_value() == (today - dt.timedelta(days=29)).isoformat()
+        picker.locator("[data-date-trigger]").click()
+        picker.locator('[data-date-quick-range="last-month"]').click()
+        last_month_end = today.replace(day=1) - dt.timedelta(days=1)
+        assert (page.locator("#dateFrom").input_value(), page.locator("#dateTo").input_value()) == (
+            last_month_end.replace(day=1).isoformat(), last_month_end.isoformat())
         assert errors == []
 
 

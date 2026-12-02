@@ -105,13 +105,10 @@
   els.start.addEventListener("change", syncDates);
   els.end.addEventListener("change", syncDates);
   $$("[data-db-range]").forEach((button) => button.addEventListener("click", () => {
-    const kind = button.dataset.dbRange;
-    if (kind === "7") { const start = new Date(today); start.setDate(start.getDate() - 6); els.start.value = ymd(start); els.end.value = ymd(today); }
-    if (kind === "month") { els.start.value = ymd(new Date(today.getFullYear(), today.getMonth(), 1)); els.end.value = ymd(today); }
-    if (kind === "last-month") {
-      els.start.value = ymd(new Date(today.getFullYear(), today.getMonth() - 1, 1));
-      els.end.value = ymd(new Date(today.getFullYear(), today.getMonth(), 0));
-    }
+    const range = window.BoyiDateRange?.quickRange(button.dataset.dbRange || "");
+    if (!range) return;
+    els.start.value = ymd(range[0]);
+    els.end.value = ymd(range[1]);
     syncDates();
   }));
   syncDates();

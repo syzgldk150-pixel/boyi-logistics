@@ -1,6 +1,7 @@
-// Shared behaviour for every Console date-range calendar: the quick presets
-// (今天 / 昨天 / 当月) and mouse-wheel month paging. Each page keeps its own
-// markup and selection state; only these two rules live here so they stay identical.
+// Shared behaviour for every Console date-range picker: the quick presets
+// (今天 / 昨天 / 过去7天 / 过去30天 / 这个月 / 上个月, user 2026-12-02) and mouse-wheel
+// month paging. Each page keeps its own markup and selection state; only these rules
+// live here so they stay identical. 这个月 runs from the 1st to today.
 (function () {
   "use strict";
 
@@ -16,10 +17,15 @@
       const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
       return [yesterday, yesterday];
     }
-    if (kind === "month") {
+    if (kind === "last7" || kind === "last30") {
+      const span = kind === "last7" ? 7 : 30;
+      return [new Date(today.getFullYear(), today.getMonth(), today.getDate() - span + 1), today];
+    }
+    if (kind === "month") return [new Date(today.getFullYear(), today.getMonth(), 1), today];
+    if (kind === "last-month") {
       return [
-        new Date(today.getFullYear(), today.getMonth(), 1),
-        new Date(today.getFullYear(), today.getMonth() + 1, 0),
+        new Date(today.getFullYear(), today.getMonth() - 1, 1),
+        new Date(today.getFullYear(), today.getMonth(), 0),
       ];
     }
     return null;
@@ -51,5 +57,11 @@
     return () => element.removeEventListener("wheel", handler);
   }
 
-  window.BoyiDateRange = { quickRange, bindMonthWheel };
+  // The preset buttons every picker shows, in this order.
+  const PRESETS = [
+    ["today", "今天"], ["yesterday", "昨天"], ["last7", "过去7天"],
+    ["last30", "过去30天"], ["month", "这个月"], ["last-month", "上个月"],
+  ];
+
+  window.BoyiDateRange = { quickRange, bindMonthWheel, PRESETS };
 })();
