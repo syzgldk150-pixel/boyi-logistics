@@ -650,8 +650,8 @@
         if (reason === null) return;
         payload.reason = reason;
       }
-      if (action === "retire" && !window.confirm("停用后这类问题不再按模板生成回复，确定停用？")) return;
-      if (action === "authorize" && !window.confirm("授权后，符合这个模板的问题件会由 AI 直接回复，不再经过人工确认（需另外启用“客服问题件自动回复”插件才会运行）。\n\n客户再次追问、有人标记回复不正确或知识库依据更新时，系统会自动取消授权。\n\n确定授权？")) return;
+      if (action === "retire" && !await boyiAsk("停用后这类问题不再按模板生成回复，确定停用？")) return;
+      if (action === "authorize" && !await boyiAsk("授权后，符合这个模板的问题件会由 AI 直接回复，不再经过人工确认（需另外启用“客服问题件自动回复”插件才会运行）。\n\n客户再次追问、有人标记回复不正确或知识库依据更新时，系统会自动取消授权。\n\n确定授权？")) return;
       button.disabled = true;
       try {
         await postJson(`/customer-service/ai-templates/${encodeURIComponent(button.dataset.id)}/review`, payload, { command: true });
@@ -739,7 +739,19 @@
       }
       state.querying = true;
       setQueryBusy(true);
-      setStatus("正在查询原平台问题件...", "loading");
+      setStatus("正在查询原平台问题件…", "loading");
+      // 2026-12-02 交互：已有结果时旧表变浅＋顶部进度条，读完再换；没有结果时显示占位行和已等秒数。
+      const tableWrap = tableBody?.closest(".customer-service-table-wrap");
+      const columns = root.querySelectorAll(".customer-service-table-wrap thead th").length || 9;
+      if (tableBody?.querySelector("tr[data-cs-row], tr[data-row-key], tr[data-key]")) window.BoyiFeedback?.busy(tableWrap, true);
+      else if (tableBody && window.BoyiFeedback) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = columns;
+        tr.append(td);
+        tableBody.replaceChildren(tr);
+        window.BoyiFeedback.loading(td, { title: "正在查询原平台问题件…", detail: "所选账号逐个实时读取，通常几秒到十几秒。", rows: 4 });
+      }
       try {
         const data = await postJson("/customer-service/problems/live-query", {
           platforms: selectedPlatforms(),
@@ -760,6 +772,7 @@
         if (request === state.queryRequest) {
           state.querying = false;
           setQueryBusy(false);
+          window.BoyiFeedback?.busy(tableBody?.closest(".customer-service-table-wrap"), false);
         }
       }
     }
@@ -775,7 +788,7 @@
     async function saveSettings(options = {}) {
       const payload = buildSettingsPayload();
       try {
-        setSettingsAutosave("保存中...", "saving");
+        setSettingsAutosave("保存中…", "saving");
         await postJson("/customer-service/problem-settings", payload);
         updateAccountSummary();
         setSettingsAutosave("设置已生效", "success");
@@ -788,7 +801,7 @@
 
     function autoSaveSettings() {
       updateAccountSummary();
-      setSettingsAutosave("等待保存...", "saving");
+      setSettingsAutosave("等待保存…", "saving");
       if (settingsSaveTimer) window.clearTimeout(settingsSaveTimer);
       settingsSaveTimer = window.setTimeout(() => {
         settingsSaveTimer = null;
@@ -1004,7 +1017,7 @@
       if (problemContent) {
         problemContent.innerHTML = `
           <div class="customer-service-problem-message-main">
-            <p>${escapeHtml(problemText || (options.loading ? "正在获取详情..." : "无问题内容"))}</p>
+            <p>${escapeHtml(problemText || (options.loading ? "正在获取详情…" : "无问题内容"))}</p>
           </div>
           ${
             replyText
@@ -1173,7 +1186,7 @@
       const isYunda = row.platform === "yunda";
       state.replying = true;
       setReplySubmitting(true);
-      setStatus("回复提交中...");
+      setStatus("回复提交中…");
       try {
         const data = await postJson(
           "/customer-service/problems/reply",
@@ -1195,7 +1208,7 @@
         renderProblemModal(row, state.selectedDetails || []);
         renderReplyForm(row);
         const aiCase = data.ai_case || {};
-        setStatus(aiCase.recorded ? "回复已提交，并已存入案例库，正在刷新..." : `回复已提交，正在刷新...${aiCase.message ? `（${aiCase.message}）` : ""}`, "success");
+        setStatus(aiCase.recorded ? "回复已提交，并已存入案例库，正在刷新…" : `回复已提交，正在刷新…${aiCase.message ? `（${aiCase.message}）` : ""}`, "success");
         await runQuery();
       } catch (error) {
         setStatus(error.message || "回复失败", "error");

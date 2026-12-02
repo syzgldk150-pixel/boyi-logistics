@@ -143,8 +143,19 @@
     if (problem) return;
     const mine = ++request;
     els.query.disabled = true;
-    els.statusText.textContent = "正在查询原平台……";
+    els.statusText.textContent = "正在查询原平台…";
     els.failures.hidden = true;
+    // 2026-12-02 交互：已有结果时旧表变浅＋顶部进度条，读完再换；没有结果时显示占位行和已等秒数。
+    const wrap = root.querySelector(".cc-table-wrap");
+    if (rows.length) window.BoyiFeedback?.busy(wrap, true);
+    else if (window.BoyiFeedback) {
+      const tr = el("tr");
+      const td = el("td");
+      td.colSpan = 8;
+      tr.append(td);
+      els.body.replaceChildren(tr);
+      window.BoyiFeedback.loading(td, { title: "正在查询原平台…", detail: "融辉四个账号与韵达仲裁实时读取，通常几秒到十几秒。", rows: 3 });
+    }
     const params = new URLSearchParams({ date_from: els.start.value, date_to: els.end.value, status: els.status.value,
       categories: els.category.value, keyword: els.keyword.value.trim() });
     try {
@@ -174,7 +185,10 @@
       els.body.append(tr);
       els.statusText.textContent = "查询失败";
     } finally {
-      if (mine === request) els.query.disabled = false;
+      if (mine === request) {
+        els.query.disabled = false;
+        window.BoyiFeedback?.busy(root.querySelector(".cc-table-wrap"), false);
+      }
     }
   }
 

@@ -2789,7 +2789,7 @@
     return `查询完成：拉取 ${stats.fetched || 0} 条，过滤 ${stats.filtered || 0} 条，入库 ${stats.upserted || 0} 条，附件 ${stats.attachments || 0} 个${listText}${warningText}`;
   };
 
-  const queryReceipts = async (label = "正在从原系统查询回单...") => {
+  const queryReceipts = async (label = "正在从原系统查询回单…") => {
     ensureReceiptDateDefaults();
     const params = new URLSearchParams(new FormData(form));
     const dateFrom = params.get("date_from") || "";
@@ -2833,7 +2833,7 @@
     event.preventDefault();
     setSubmitBusy(true);
     try {
-      const result = await queryReceipts("正在从原系统查询回单...");
+      const result = await queryReceipts("正在从原系统查询回单…");
       if (result?.ok) {
         if (queryMarker) queryMarker.value = "1";
         const data = result.payload.data || {};

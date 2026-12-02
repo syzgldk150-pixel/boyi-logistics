@@ -932,7 +932,7 @@
 
     <div class="tracking-state tracking-state--loading" id="stateLoading" hidden>
       <div class="tracking-spinner"></div>
-      <p id="loadingMsg" role="status">正在查询物流信息...</p>
+      <p id="loadingMsg" role="status">正在查询物流信息…</p>
       <p class="tracking-loading-hint" id="loadingHint" hidden></p>
     </div>
 
@@ -1112,12 +1112,12 @@
 
   function startLoadingTimer() {
     var startedAt = Date.now();
-    loadingMsg.textContent = '正在查询物流信息...';
+    loadingMsg.textContent = '正在查询物流信息…';
     loadingHint.hidden = true;
     stopLoadingTimer();
     loadingTimer = window.setInterval(function() {
       var seconds = Math.floor((Date.now() - startedAt) / 1000);
-      loadingMsg.textContent = '正在查询物流信息... 已等待 ' + seconds + ' 秒';
+      loadingMsg.textContent = '正在查询物流信息… 已等 ' + seconds + ' 秒';
       if (seconds >= 10) {
         loadingHint.textContent = '平台响应较慢，可继续等待或稍后重新查询。';
         loadingHint.hidden = false;

@@ -135,7 +135,7 @@
     }
 
     async function save() {
-      if (!window.confirm("保存后立即生效（下一次运行起按新流程处理）。可以在插件“设置”页的修改记录中恢复旧版本。确定保存？")) return;
+      if (!await boyiAsk("保存后立即生效（下一次运行起按新流程处理）。可以在插件“设置”页的修改记录中恢复旧版本。确定保存？")) return;
       try {
         await request(`${base}/save`, { flow: state.proposal.flow, expected_project_configuration_version: state.data.config_version });
         $("[data-plugin-flow-proposal]").hidden = true;

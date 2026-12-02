@@ -32,6 +32,8 @@
   const pad = (value) => String(value).padStart(2, "0");
   const ymd = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   const say = (message) => { els.status.textContent = message || ""; };
+  // 2026-12-02 交互：写操作的结果除了读屏，也在右上角弹提示（之前只有读屏能听到，页面上看不到）。
+  const tell = (message, tone = "success") => { say(message); if (message) window.BoyiFeedback?.toast(message, { tone }); };
   // 融辉结算金额列可隐藏（只遮表格里的逐单数值），选择记在本浏览器。
   const HIDE_KEY = "boyi.deliveryBills.hideRonghui";
   let hideRonghui = false;
@@ -121,9 +123,17 @@
     const problem = codes ? "" : dateProblem();
     if (problem) { syncDates(); return; }
     busy = true; syncDates(); picked.clear();
-    els.context.hidden = true; els.strip.hidden = true; els.notices.hidden = true; if (els.bulk) els.bulk.hidden = true;
     els.exportBtn.disabled = true;
-    stateBlock("loading", "正在读取每日到货表和融辉结算明细…", "融辉结算明细要实时读全，通常需要十几秒。");
+    // 2026-12-02 交互：已有账单时保留旧表变浅、顶部进度条，读完再换；第一次读显示占位行和已等秒数。
+    const feedback = window.BoyiFeedback;
+    const keep = Boolean(feedback && bill && els.body.querySelector("table"));
+    if (keep) {
+      [els.body, els.strip, els.notices].forEach((node) => feedback.busy(node, true));
+    } else {
+      els.context.hidden = true; els.strip.hidden = true; els.notices.hidden = true; if (els.bulk) els.bulk.hidden = true;
+      if (feedback) feedback.loading(els.body, { title: "正在读取每日到货表和融辉结算明细…", detail: "融辉结算明细要实时读全，通常需要十几秒。" });
+      else stateBlock("loading", "正在读取每日到货表和融辉结算明细…", "融辉结算明细要实时读全，通常需要十几秒。");
+    }
     say("正在读取派件账单");
     try {
       if (codes) {
@@ -136,10 +146,12 @@
       say(`已读取：融辉已结算 ${bill.summary.settled_count} 单`);
     } catch (error) {
       bill = null;
+      els.context.hidden = true; els.strip.hidden = true; els.notices.hidden = true; if (els.bulk) els.bulk.hidden = true;
       stateBlock("error", "派件账单读取失败", error.message, '<button type="button" class="ghost-btn" data-db-retry>重试</button>');
       say(error.message);
     } finally {
       busy = false; syncDates();
+      [els.body, els.strip, els.notices].forEach((node) => window.BoyiFeedback?.busy(node, false));
     }
   }
   els.form.addEventListener("submit", (event) => { event.preventDefault(); load(); });
@@ -319,8 +331,8 @@
         body: { snapshot_id: bill.snapshot_id, items: items.slice(index, index + 200) } });
       bill = result.bill;
       const failed = result.results.filter((item) => !item.ok);
-      say(`已确认 ${result.succeeded} 单${failed.length ? `，${failed.length} 单未确认` : ""}`);
-      if (failed.length) window.alert(`${failed.length} 单未确认：\n${failed.slice(0, 10).map((item) => `${item.tracking_number}：${item.message}`).join("\n")}`);
+      tell(`已确认 ${result.succeeded} 单${failed.length ? `，${failed.length} 单未确认` : ""}`);
+      if (failed.length) boyiNotify(`${failed.length} 单未确认：\n${failed.slice(0, 10).map((item) => `${item.tracking_number}：${item.message}`).join("\n")}`);
     }
     for (const code of codes) picked.delete(code);
     render();
@@ -328,9 +340,9 @@
   els.confirmPicked?.addEventListener("click", async () => {
     const codes = pickedConfirmable();
     if (!codes.length || !bill) return;
-    if (!window.confirm(`确认这 ${codes.length} 单的派送费与增值费？确认后应付金额固定，要改需先撤销确认。`)) return;
+    if (!await boyiAsk(`确认这 ${codes.length} 单的派送费与增值费？确认后应付金额固定，要改需先撤销确认。`)) return;
     busy = true; updatePicked();
-    try { await confirmRows(codes); } catch (error) { window.alert(error.message); } finally { busy = false; updatePicked(); }
+    try { await confirmRows(codes); } catch (error) { boyiNotify(error.message); } finally { busy = false; updatePicked(); }
   });
 
   // -- detail ------------------------------------------------------------------------------------------
@@ -371,12 +383,12 @@
           await confirmRows([row.tracking_number]);
           openDetail(row.tracking_number);
         } else if (button.matches("[data-db-revoke]")) {
-          if (!window.confirm("撤销确认后这单按融辉最新结算重新计算，需要再次确认。继续？")) { button.disabled = false; return; }
+          if (!await boyiAsk("撤销确认后这单按融辉最新结算重新计算，需要再次确认。继续？")) { button.disabled = false; return; }
           const result = await request("/finance/delivery-bills/revoke", { method: "POST", write: true,
             body: { snapshot_id: bill.snapshot_id, tracking_number: row.tracking_number, expected_revision: row.item_revision } });
           bill = result.bill; render(); openDetail(row.tracking_number);
         }
-      } catch (error) { window.alert(error.message); button.disabled = false; }
+      } catch (error) { boyiNotify(error.message); button.disabled = false; }
     };
     if (!els.detail.open) els.detail.showModal();
   }
@@ -517,7 +529,7 @@
   $("[data-db-open-rules]").addEventListener("click", () => openRules(""));
   $("[data-db-rules-list]").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-db-retire]");
-    if (!button || !window.confirm("作废这一版派送费规则？")) return;
+    if (!button || !await boyiAsk("作废这一版派送费规则？")) return;
     try {
       await request(`/finance/delivery-bills/rules/${button.dataset.dbRetire}/retire`, { method: "POST", write: true, body: { expected_revision: Number(button.dataset.revision) } });
       await loadRules();
@@ -643,7 +655,7 @@
     if (!data.effective_from) { ruleError("请先填执行日期。"); return; }
     const scope = ruleScope.value;
     const whom = scope ? `司机“${ruleScope.selectedOptions[0]?.textContent.replace(/^司机：/, "")}”单独的` : "默认";
-    if (!window.confirm(`保存 ${data.effective_from} 起执行的${whom}派送费规则？到货表日期在这天及以后、还没确认的${scope ? "、分给这位司机的" : ""}单都按这一版算。`)) return;
+    if (!await boyiAsk(`保存 ${data.effective_from} 起执行的${whom}派送费规则？到货表日期在这天及以后、还没确认的${scope ? "、分给这位司机的" : ""}单都按这一版算。`)) return;
     try {
       await request("/finance/delivery-bills/rules", { method: "POST", write: true,
         body: { segments: readSegments(), rounding: data.rounding, effective_from: data.effective_from, note: data.note?.trim() || null,
@@ -652,7 +664,7 @@
       editorTouched = false;
       $("[data-db-rule-trial-result]").textContent = "";
       await loadRules();
-      say("派送费规则已保存，请重新查询账单。");
+      tell("派送费规则已保存，请重新查询账单。");
     } catch (error) { ruleError(error.message); }
   });
   }
@@ -661,7 +673,7 @@
   async function loadDrivers() {
     try {
       drivers = (await request("/finance/delivery-bills/drivers")).drivers || [];
-    } catch (error) { say(error.message); }
+    } catch (error) { tell(error.message, "error"); }
     fillDriverFilter();
     return drivers;
   }
@@ -726,8 +738,8 @@
         for (const item of failed) picked.add(item.tracking_number); // 没分成的留着勾选，方便处理
         render();
         els.assign.close();
-        say(`${driverId == null ? "已取消分配" : "已分给司机"} ${done} 单${failed.length ? `，${failed.length} 单没分成` : ""}`);
-        if (failed.length) window.alert(`${failed.length} 单没分成（仍勾选着）：\n${failed.slice(0, 10).map((item) => `${item.tracking_number}：${item.message}`).join("\n")}`);
+        tell(`${driverId == null ? "已取消分配" : "已分给司机"} ${done} 单${failed.length ? `，${failed.length} 单没分成` : ""}`);
+        if (failed.length) boyiNotify(`${failed.length} 单没分成（仍勾选着）：\n${failed.slice(0, 10).map((item) => `${item.tracking_number}：${item.message}`).join("\n")}`);
         loadDrivers();
       } catch (failure) { showError(failure.message); } finally { submit.disabled = false; busy = false; updatePicked(); }
     });
@@ -838,7 +850,7 @@
     }
     function driverError(message) {
       const node = $("[data-db-driver-error]", mainBox);
-      if (node) { node.hidden = !message; node.textContent = message || ""; } else if (message) window.alert(message);
+      if (node) { node.hidden = !message; node.textContent = message || ""; } else if (message) boyiNotify(message);
     }
     async function refresh(id = current) {
       await loadDrivers();
@@ -868,7 +880,7 @@
         input.value = "";
         drivers = created.drivers || drivers; fillDriverFilter();
         await openDriver(created.id);
-      } catch (error) { window.alert(error.message); }
+      } catch (error) { boyiNotify(error.message); }
     });
     mainBox.addEventListener("change", (event) => {
       const box = event.target.closest("[data-db-choose], [data-db-choose-all]");
@@ -901,28 +913,28 @@
           await refresh();
         } else if (button.matches("[data-db-driver-status]")) {
           const disable = driver.status === "active";
-          if (disable && !window.confirm(`停用司机“${driver.name}”？停用后不能再分新单，已分的单和结算单不受影响。`)) return;
+          if (disable && !await boyiAsk(`停用司机“${driver.name}”？停用后不能再分新单，已分的单和结算单不受影响。`)) return;
           await request(`/finance/delivery-bills/drivers/${current}`, { method: "POST", write: true, body: { status: disable ? "disabled" : "active", expected_revision: driver.revision } });
           await refresh();
         } else if (button.matches("[data-db-settle]")) {
           const rows = candidates.confirmed.filter((row) => chosen.has(row.tracking_number));
           const totals = chosenTotals();
-          if (!rows.length || !window.confirm(`给“${driver.name}”生成结算单：${totals.count} 单，应付 ${money(fromUnits(totals.payable))} 元？\n生成后这些单不能改司机、不能撤销确认（作废结算单才解锁）。`)) return;
+          if (!rows.length || !await boyiAsk(`给“${driver.name}”生成结算单：${totals.count} 单，应付 ${money(fromUnits(totals.payable))} 元？\n生成后这些单不能改司机、不能撤销确认（作废结算单才解锁）。`)) return;
           button.disabled = true;
           const note = $("[data-db-settle-note]", mainBox).value.trim();
           const result = await request("/finance/delivery-bills/driver-settlements", { method: "POST", write: true,
             body: { driver_id: current, items: rows.map((row) => ({ tracking_number: row.tracking_number, revision: row.revision })), note: note || null } });
-          say(`已生成结算单 #${result.id}：${result.item_count} 单，应付 ${money(result.payable_total)} 元`);
+          tell(`已生成结算单 #${result.id}：${result.item_count} 单，应付 ${money(result.payable_total)} 元`);
           await refresh();
           showSettlement(result.id);
         } else if (button.matches("[data-db-settlement-view]")) {
           await showSettlement(Number(button.dataset.dbSettlementView));
         } else if (button.matches("[data-db-settlement-paid]")) {
-          if (!window.confirm(`把结算单 #${button.dataset.dbSettlementPaid} 标记为已付款？`)) return;
+          if (!await boyiAsk(`把结算单 #${button.dataset.dbSettlementPaid} 标记为已付款？`)) return;
           await request(`/finance/delivery-bills/driver-settlements/${button.dataset.dbSettlementPaid}/paid`, { method: "POST", write: true, body: { expected_revision: Number(button.dataset.revision) } });
           await refresh();
         } else if (button.matches("[data-db-settlement-void]")) {
-          if (!window.confirm(`作废结算单 #${button.dataset.dbSettlementVoid}？作废后里面的单回到“可结算”，可以撤销确认或改分配；结算单记录保留。`)) return;
+          if (!await boyiAsk(`作废结算单 #${button.dataset.dbSettlementVoid}？作废后里面的单回到“可结算”，可以撤销确认或改分配；结算单记录保留。`)) return;
           await request(`/finance/delivery-bills/driver-settlements/${button.dataset.dbSettlementVoid}/void`, { method: "POST", write: true, body: { expected_revision: Number(button.dataset.revision) } });
           await refresh();
         }
@@ -983,7 +995,7 @@
           exclude_types: lines(form.exclude_types.value), value_added_types: lines(form.value_added_types.value),
           no_fee_methods: lines(form.no_fee_methods.value), expected_revision: revision } });
         els.settings.close();
-        say("设置已保存，请重新查询账单。");
+        tell("设置已保存，请重新查询账单。");
       } catch (failure) { error.hidden = false; error.textContent = failure.message; }
     });
   }

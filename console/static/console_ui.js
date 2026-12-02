@@ -690,7 +690,7 @@
           }
           image.src = result.avatar_url;
         } catch (error) {
-          alert(error.message || "头像上传失败。");
+          (window.boyiNotify || window.alert)(error.message || "头像上传失败。");
         } finally {
           form.removeAttribute("aria-busy");
           input.value = "";

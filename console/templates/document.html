@@ -1803,7 +1803,7 @@
       }
       syncWeightVolumeField();
       quoteAction?.setAttribute("disabled", "disabled");
-      setQuoteSummary("正在获取融辉、韵达与百世真实报价...");
+      setQuoteSummary("正在获取融辉、韵达与百世真实报价…");
       try {
         const response = await fetch(QUOTE_OPTIONS_ENDPOINT, {
           method: "POST",
@@ -1863,7 +1863,7 @@
     };
     const previewManualWaybill = async () => {
       if (!validateManualRequiredFields("打印预览前请先填写")) return;
-      setManualFeedback("正在打开 C-Lodop 打印预览...", "info");
+      setManualFeedback("正在打开 C-Lodop 打印预览…", "info");
       try {
         persistPrinterSettings();
         await previewWaybillSnapshot(readManualWaybillPreview());
@@ -2160,7 +2160,7 @@
       if (!manualMap.map) {
         return null;
       }
-      setMapPlaceholder(true, "定位中...");
+      setMapPlaceholder(true, "定位中…");
       const result = await resolveManualAddress(address);
       if (result?.position) {
         manualMap.receiverLocation = result;

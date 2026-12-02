@@ -145,7 +145,7 @@
   }
 
   async function act(share, action, confirmText = "", extra = {}) {
-    if (confirmText && !window.confirm(confirmText)) return;
+    if (confirmText && !await boyiAsk(confirmText)) return;
     try {
       await post(`/receipts/shares/${share.id}/${action}`, { record_version: share.record_version, ...extra });
       await reload();

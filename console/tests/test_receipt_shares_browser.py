@@ -34,6 +34,11 @@ def test_list_create_and_disable(app, browser):
         page.set_default_timeout(5000)
         page.on("pageerror", lambda error: state["errors"].append(str(error)))
         page.on("dialog", lambda dialog: dialog.accept())
+        # 2026-12-02 起页面用后台样式确认框（BoyiFeedback.confirm）代替浏览器 confirm()，测试里同样自动点“确定”。
+        page.add_init_script("""new MutationObserver(() => {
+          const ok = document.querySelector('.bf-confirm[open]:not(.is-leaving):not([data-auto]) [data-bf-ok]');
+          if (ok) { ok.closest('dialog').dataset.auto = '1'; ok.click(); }
+        }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });""")
 
         def serve(route):
             parsed, request = urlparse(route.request.url), route.request

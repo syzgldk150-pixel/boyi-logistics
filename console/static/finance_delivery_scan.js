@@ -273,8 +273,8 @@
     for (const part of input.value.split(/[\s,，;；]+/).filter(Boolean)) addCode(part, false);
     input.value = "";
   });
-  els.clear.addEventListener("click", () => {
-    if (!entries.size || !window.confirm(`清空已扫的 ${entries.size} 单？`)) return;
+  els.clear.addEventListener("click", async () => {
+    if (!entries.size || !await boyiAsk(`清空已扫的 ${entries.size} 单？`)) return;
     entries.clear();
     waiting.length = 0;
     els.result.hidden = true;
@@ -376,7 +376,7 @@
         + "确认后金额固定；生成结算单后这些单不能改司机、不能撤销确认（作废结算单才解锁）。"
       : `先保存：把 ${codes.length} 单分给“${driver.name}”并确认（派费合计约 ${money(sum)} 元），暂不生成结算单？\n`
         + "之后在电脑上“派件账单 → 司机结算”里点这位司机就能看到并结算；想改可以先撤销确认。";
-    if (!window.confirm(question)) return;
+    if (!await boyiAsk(question)) return;
     running = true; stopCamera(); draw();
     const failures = [];
     const step = (text) => { els.result.hidden = false; els.result.dataset.tone = ""; els.result.innerHTML = `<p>${esc(text)}</p>`; };

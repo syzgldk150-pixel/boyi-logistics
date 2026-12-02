@@ -1502,6 +1502,11 @@
     const current = panel();
     if (!current) return;
     const shell = current.querySelector(".waybill-table-shell");
+    // 2026-12-02 交互：查询中显示占位行和已等秒数（原平台实时查询可能要几十秒）。
+    if (shell && title.startsWith("正在") && window.BoyiFeedback) {
+      window.BoyiFeedback.loading(shell, { title, detail: description, rows: 5 });
+      return;
+    }
     if (shell) {
       const block = document.createElement("div");
       block.className = "waybill-empty state-block";

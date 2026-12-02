@@ -412,7 +412,7 @@ body.automations-page .auto-card {
 .primary-btn:hover, .dispatch-search-btn:hover, .dispatch-est-btn:hover { background: var(--primary-hover); transform: none; box-shadow: none; }
 .ghost-btn, .dispatch-route-clear-btn { background: var(--canvas); border-color: var(--line); color: var(--text-strong); }
 .ghost-btn:hover, .dispatch-route-clear-btn:hover { background: var(--surface); border-color: var(--line-strong); }
-.primary-btn:active, .ghost-btn:active, .notice-close:active, .dispatch-route-swap:active, .dispatch-route-result-close:active, .delete-doc-btn:active { transform: translateY(0); }
+.primary-btn:active:not(:disabled), .ghost-btn:active:not(:disabled), .notice-close:active, .dispatch-route-swap:active, .dispatch-route-result-close:active, .delete-doc-btn:active { transform: scale(0.97); }
 .primary-btn:focus-visible, .ghost-btn:focus-visible, .review-input:focus-visible, .dispatch-est-input:focus-visible, .dispatch-input-wrap:focus-within, .nav-link:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: 2px; box-shadow: none; }
 .primary-btn[disabled], .ghost-btn[disabled], .primary-btn[aria-busy="true"] { opacity: 0.7; cursor: wait; }
 .btn-spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,0.2); border-top-color: currentColor; border-radius: 50%; animation: spin 800ms linear infinite; }

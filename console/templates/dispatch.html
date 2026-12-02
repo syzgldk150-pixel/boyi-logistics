@@ -370,7 +370,7 @@
       return;
     }
     button.disabled = busy;
-    button.textContent = busy ? "规划中..." : "立即询价";
+    button.textContent = busy ? "规划中…" : "立即询价";
   }
 
   function formatDistance(distanceMeters) {
@@ -401,7 +401,7 @@
 
   function setRouteLoading() {
     setDistancePlaceholder();
-    getDispatchElement("route-duration-label").innerText = "路线规划中...";
+    getDispatchElement("route-duration-label").innerText = "路线规划中…";
     setPriceCardsIdle("等待路线返回");
   }
 

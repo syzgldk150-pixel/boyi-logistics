@@ -625,7 +625,7 @@
         }
         if (
           action === "uninstall"
-          && !window.confirm(
+          && !await boyiAsk(
             "确认卸载这个扩展项目？只会卸载当前项目，不影响使用同一扩展的其他项目。当前项目会停止接收新任务，已在外部系统产生的结果不会被删除。",
           )
         ) return;

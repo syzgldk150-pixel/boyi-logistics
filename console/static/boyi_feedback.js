@@ -86,7 +86,7 @@
       if (!item.isConnected) return;
       if (reduced()) { item.remove(); return; }
       item.classList.add("is-leaving");
-      window.setTimeout(() => item.remove(), 180);
+      window.setTimeout(() => item.remove(), 200);
     };
     close.addEventListener("click", remove);
     stack.append(item);
@@ -96,5 +96,53 @@
     return { close: remove };
   }
 
-  window.BoyiFeedback = { confirm, ask, toast };
+  // -- 慢查询的等待状态 --------------------------------------------------------------------------
+  // loading(container, {title, detail, rows})：容器里还没有结果时，放几行灰色占位和“已等 N 秒”，
+  //   容器内容被页面换掉后计时自动停止。返回 stop()。
+  // busy(container, on)：已有结果时保留旧内容变浅，顶部一条细进度条，读完再换（不先清空）。
+  function loading(container, { title = "正在读取…", detail = "", rows = 4 } = {}) {
+    if (!container) return () => {};
+    const box = el("div", "bf-loading");
+    box.setAttribute("role", "status");
+    const head = el("div", "bf-loading__head");
+    head.append(el("b", "", title));
+    const timer = el("span", "bf-loading__timer", "");
+    head.append(timer);
+    box.append(head);
+    if (detail) box.append(el("p", "bf-loading__detail", detail));
+    const lines = el("div", "bf-loading__rows");
+    lines.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < rows; index += 1) {
+      const line = el("div", "bf-loading__row");
+      [18, 26, 14, 22].forEach((width) => {
+        const bar = el("span", "bf-skeleton");
+        bar.style.width = `${width + ((index * 7 + width) % 9)}%`;
+        line.append(bar);
+      });
+      lines.append(line);
+    }
+    box.append(lines);
+    container.replaceChildren(box);
+    const started = Date.now();
+    const tick = window.setInterval(() => {
+      if (!box.isConnected) { window.clearInterval(tick); return; }
+      const seconds = Math.round((Date.now() - started) / 1000);
+      if (seconds >= 3) timer.textContent = `已等 ${seconds} 秒`;
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }
+
+  function busy(container, on) {
+    if (!container) return;
+    container.classList.toggle("bf-busy", Boolean(on));
+    container.setAttribute("aria-busy", String(Boolean(on)));
+  }
+
+  window.BoyiFeedback = { confirm, ask, toast, loading, busy };
+  // 页面脚本直接用的两个简写（2026-12-02 全站替换浏览器自带的 confirm()/alert()）：
+  //   boyiAsk(text, options)  删除、作废、停用、清空、撤销、封账一类自动按危险操作处理（红色按钮，默认停在“取消”）；
+  //   boyiNotify(text, tone)  操作失败等提示，默认 error（不自动消失）。
+  const DANGER = /删除|作废|停用|清空|撤销|清除|封账|卸载/;
+  window.boyiAsk = (text, options = {}) => confirm(text, { tone: DANGER.test(String(text)) ? "danger" : "", ...options });
+  window.boyiNotify = (text, tone = "error") => toast(text, { tone });
 })();

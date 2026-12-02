@@ -58,12 +58,12 @@
       try { status((await work()) || ""); } catch (error) { status(error.message || "操作失败", "error"); } finally { busy = false; }
     }
 
-    root.addEventListener("click", (event) => {
+    root.addEventListener("click", async (event) => {
       const button = event.target.closest("button");
       if (!button) return;
       if (button.hasAttribute("data-reviews-refresh")) run("正在读取……", async () => { await load(); });
       if (button.dataset.approve) {
-        if (!window.confirm("同意后会立即以发起人的身份执行一次，确认吗？")) return;
+        if (!await boyiAsk("同意后会立即以发起人的身份执行一次，确认吗？")) return;
         run("正在执行……", async () => { const result = await request(`/settings/llm/reviews/${button.dataset.approve}/approve`, {}); await load(); return result.result_text || "已处理"; });
       }
       if (button.dataset.reject) {

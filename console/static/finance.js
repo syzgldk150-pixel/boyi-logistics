@@ -279,7 +279,7 @@
       const revision = () => ({expected_revision: current.revision});
       actions.append(
         button("删除草稿", async () => {
-          if (!window.confirm("确定删除这张草稿凭证？")) return;
+          if (!await boyiAsk("确定删除这张草稿凭证？")) return;
           await send(`/finance/vouchers/${voucher.id}/delete`, revision());
           await afterChange("草稿已删除。", null);
         }, "ghost-btn ghost-btn--danger"),
@@ -913,7 +913,7 @@
         if (canManage) {
           const actionsCell = cell(row, "");
           if (file.status === "pending") actionsCell.append(button("作废", async () => {
-            if (!window.confirm(`作废文件 ${file.file_name}？`)) return;
+            if (!await boyiAsk(`作废文件 ${file.file_name}？`)) return;
             await send(`/finance/source-files/${file.id}/discard`, {});
             await openSource(item);
           }, "ghost-btn ghost-btn--danger", status));
@@ -1320,7 +1320,7 @@
   periodMonth.addEventListener("change", () => loaders.periods().catch(error => say(error.message)));
   $("[data-period-close]")?.addEventListener("click", async () => {
     const month = periodMonth.value;
-    if (!window.confirm(`确定封账 ${month}？封账后该月不能再记账。`)) return;
+    if (!await boyiAsk(`确定封账 ${month}？封账后该月不能再记账。`)) return;
     try {
       const result = await send(`/finance/periods/${month}/close`, {});
       loaded.clear();
@@ -1439,7 +1439,7 @@
     if (editing) {
       if (!item.has_entries && !item.is_group) {
         actionsBox.append(button("删除", () => run(async () => {
-          if (!window.confirm(`确定删除科目 ${item.code}？`)) throw new Error("已取消。");
+          if (!await boyiAsk(`确定删除科目 ${item.code}？`)) throw new Error("已取消。");
           await send(`/finance/accounts/${item.code}/delete`, {expected_revision: item.revision});
         }, "科目已删除。"), "ghost-btn ghost-btn--danger"));
       }

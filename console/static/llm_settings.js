@@ -161,7 +161,7 @@
     const actionButton = event.target.closest("[data-action]");
     if (!clear && !actionButton) return;
     const button = clear || actionButton;
-    if (clear && !window.confirm(`确认清除 ${clear.dataset.clearProvider} 的已保存接口密钥？`)) return;
+    if (clear && !await boyiAsk(`确认清除 ${clear.dataset.clearProvider} 的已保存接口密钥？`)) return;
     button.disabled = true;
     try {
       let path; let data;
