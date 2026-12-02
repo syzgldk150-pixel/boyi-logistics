@@ -99,8 +99,10 @@ def _open(browser, posts, html=None):
                     "succeeded": len(body["items"]), "failed": 0, "driver_id": 3,
                     "bill": _bill(codes=["R001"], items=assigned, drivers=drivers)}
         elif action == "confirm":
-            data = {"results": [{"tracking_number": "R001", "ok": True}], "succeeded": 1, "failed": 0,
-                    "bill": _bill(codes=["R001"], items=assigned, drivers=drivers)}
+            bill = _bill(codes=["R001"], items=assigned, drivers=drivers)
+            bill["rows"] = [{**row, "status": "confirmed", "revision": 3} if row["tracking_number"] == "R001" else row
+                            for row in bill["rows"]]
+            data = {"results": [{"tracking_number": "R001", "ok": True}], "succeeded": 1, "failed": 0, "bill": bill}
         elif action == "driver-settlements":
             data = {"id": 12, "driver_id": 3, "driver_name": "张师傅", "item_count": 1, "payable_total": "29.7500"}
         else:
@@ -172,6 +174,28 @@ def test_unusable_codes_are_listed_and_only_usable_ones_settle(browser):
         assert final["driver-settlements"]["items"] == [{"tracking_number": "R001", "revision": 3}]
         assert "结算单 #12" in page.inner_text("[data-ds-result]") and "29.75" in page.inner_text("[data-ds-result]")
         assert "已结算" in _item(page, "R001").inner_text()
+        assert errors == []
+
+
+def test_save_assigns_and_confirms_without_settlement(browser):
+    """用户 2026-12-02：手机上先保存（分给司机并确认），之后在电脑上的司机结算里结算。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.fill("[data-ds-manual] input", "R001")
+        page.click("[data-ds-manual] button")
+        page.wait_for_function("!document.querySelector('[data-ds-item][data-wait]')")
+        assert page.is_disabled("[data-ds-save]")
+        page.select_option("[data-ds-driver]", "3")
+        page.click("[data-ds-save]")
+        page.wait_for_selector("[data-ds-result][data-tone='ok']")
+        assert [action for action, _body in posts][-3:] == ["query", "assign", "confirm"]
+        assert "driver-settlements" not in [action for action, _body in posts]
+        result = page.inner_text("[data-ds-result]")
+        assert "已保存 1 单" in result and "29.75" in result and "司机结算" in result
+        assert "已确认" in _item(page, "R001").inner_text()
+        # 保存后还能接着在手机上直接结算
+        assert not page.is_disabled("[data-ds-go]")
         assert errors == []
 
 

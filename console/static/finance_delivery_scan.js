@@ -16,7 +16,7 @@
     idle: $("[data-ds-idle]"), start: $("[data-ds-start]"), stop: $("[data-ds-stop]"), camError: $("[data-ds-cam-error]"),
     toast: $("[data-ds-toast]"), manual: $("[data-ds-manual]"), count: $("[data-ds-count]"), sum: $("[data-ds-sum]"),
     totalNote: $("[data-ds-total-note]"), list: $("[data-ds-list]"), empty: $("[data-ds-empty]"),
-    last: $("[data-ds-last]"), clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
+    last: $("[data-ds-last]"), clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), save: $("[data-ds-save]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
   };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
   // 单号规则与 Agent 的 parse_codes 一致：字母、数字、连字符；条码里再要求至少 6 位、含数字，挡住误读的碎片。
@@ -238,6 +238,7 @@
       : loading ? "等派费查完再结算。"
       : !count ? "没有可以结算的单。" : "";
     els.go.disabled = Boolean(problem) || running;
+    els.save.disabled = Boolean(problem) || running;
     els.goNote.textContent = problem;
   }
 
@@ -363,14 +364,19 @@
   // -- 分给司机 → 确认 → 生成结算单 --------------------------------------------------------------------------
   function chunks(list, size = 200) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; }
 
-  els.go.addEventListener("click", async () => {
+  // settle=false 是“先保存”（用户 2026-12-02 定）：分给司机并确认，不生成结算单，之后在电脑上“司机结算”里结算。
+  async function process(settle) {
     let driver = chosenDriver();
     if (!driver || running) return;
     const codes = [...entries.values()].filter((entry) => classify(entry, driver).ok).map((entry) => entry.code);
     if (!codes.length) return;
     const sum = codes.reduce((total, code) => total + (units(entries.get(code).row.payable_total) ?? 0n), 0n);
-    if (!window.confirm(`把 ${codes.length} 单分给“${driver.name}”、确认，并生成结算单（派费合计约 ${money(sum)} 元）？\n`
-      + "确认后金额固定；生成结算单后这些单不能改司机、不能撤销确认（作废结算单才解锁）。")) return;
+    const question = settle
+      ? `把 ${codes.length} 单分给“${driver.name}”、确认，并生成结算单（派费合计约 ${money(sum)} 元）？\n`
+        + "确认后金额固定；生成结算单后这些单不能改司机、不能撤销确认（作废结算单才解锁）。"
+      : `先保存：把 ${codes.length} 单分给“${driver.name}”并确认（派费合计约 ${money(sum)} 元），暂不生成结算单？\n`
+        + "之后在电脑上“派件账单 → 司机结算”里点这位司机就能看到并结算；想改可以先撤销确认。";
+    if (!window.confirm(question)) return;
     running = true; stopCamera(); draw();
     const failures = [];
     const step = (text) => { els.result.hidden = false; els.result.dataset.tone = ""; els.result.innerHTML = `<p>${esc(text)}</p>`; };
@@ -417,6 +423,19 @@
         }
       }
       for (const code of codes) if (rows.get(code)) entries.set(code, { code, state: "row", row: rows.get(code) });
+      if (!settle) {
+        const saved = usable.filter((code) => rows.get(code)?.driver_id === driver.id && rows.get(code)?.status === "confirmed");
+        if (!saved.length) throw new Error("这些单都没能确认，没有保存。");
+        const savedSum = saved.reduce((total, code) => total + (units(rows.get(code).payable_total) ?? 0n), 0n);
+        els.result.dataset.tone = failures.length ? "warn" : "ok";
+        els.result.innerHTML = `<h3>已保存 ${esc(saved.length)} 单</h3>
+          <p>${esc(driver.name)}：已分给他并确认，应付合计 <b>${esc(money(savedSum))}</b> 元，还没有生成结算单。</p>
+          <p class="ds-hint">在电脑上“派件账单 → 司机结算”里点“${esc(driver.name)}”就能看到这些单，勾选后生成结算单；也可以在账单里按司机筛选查看。</p>
+          ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
+            `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}`;
+        signal("ok", `已保存 ${saved.length} 单`);
+        return;
+      }
       step("正在生成结算单…");
       const candidates = await request(`/finance/delivery-bills/driver-settlements/candidates?${new URLSearchParams({ driver_id: String(driver.id) })}`);
       const wanted = new Set(usable);
@@ -442,12 +461,14 @@
       els.result.dataset.tone = "error";
       els.result.innerHTML = `<h3>没有完成</h3><p>${esc(error.message)}</p>
         ${failures.length ? `<ul>${failures.slice(0, 20).map((item) => `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}
-        <p class="ds-hint">已经分配或确认的单保留着，可以再点一次“分给司机并结算”，或到电脑上的派件账单里核对。</p>`;
+        <p class="ds-hint">已经分配或确认的单保留着，可以再点一次，或到电脑上的派件账单里核对。</p>`;
     } finally {
       running = false;
       draw();
     }
-  });
+  }
+  els.go.addEventListener("click", () => process(true));
+  els.save.addEventListener("click", () => process(false));
 
   loadDrivers();
   draw();
