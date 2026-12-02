@@ -129,11 +129,15 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         for marker in ("data-cs-ai-block", "data-cs-ai-tier", "data-cs-ai-hint", "<th>AI 处理</th>", "data-cs-ai-help"):
             self.assertIn(marker, template)
         self.assertIn('colspan="9"', template)
-        self.assertIn("/customer-service/problems/ai-suggest", script)
+        shared = (CONSOLE_DIR / "static" / "problem_ai.js").read_text(encoding="utf-8")
+        # One AI component for the customer-service dialog and the message-center card.
+        self.assertIn("problem_ai.js", template)
+        self.assertIn("window.ProblemAI.mount", script)
+        self.assertIn("/customer-service/problems/ai-suggest", shared)
         self.assertIn("/customer-service/problems/ai-status", script)
-        self.assertIn("ai_suggestion_id: state.ai.suggestionId", script)
+        self.assertIn("ai_suggestion_id: state.ai.controller?.suggestionId() || null", script)
         # The draft only fills an empty reply box; the person still presses the reply button.
-        self.assertIn("!nodes.reply.value.trim()", script)
+        self.assertIn("if (!force && current) return false;", shared)
 
 
     def _pending_app(self, rows, status_rows=()):
@@ -244,8 +248,9 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         script = (CONSOLE_DIR / "static" / "customer_service.js").read_text(encoding="utf-8")
         for marker in ("data-cs-templates-open", "data-cs-templates-body", "data-cs-tpl-count"):
             self.assertIn(marker, template)
-        for marker in ("/customer-service/ai-templates", "data-cs-tpl-action", "已按模板", "template_not_followed"):
+        for marker in ("/customer-service/ai-templates", "data-cs-tpl-action", "已按模板"):
             self.assertIn(marker, script)
+        self.assertIn("template_not_followed", (CONSOLE_DIR / "static" / "problem_ai.js").read_text(encoding="utf-8"))
 
     def test_authorize_and_revoke_are_forwarded_without_edits(self):
         app, calls = self._app(lambda endpoint: {"ok": True, "data": {}})

@@ -106,7 +106,12 @@ class RonghuiSourcesTests(unittest.TestCase):
     def _problems(self, current, params):
         profile = next(name for name, value in self.sessions.items() if value is current)
         rows = self.data[profile].get("problems", [])
-        return {"ok": True, "rows": rows, "stats": {"total": len(rows), "returned": len(rows)}}
+        # The real _ronghui_query drops the operations yard's subordinate-site problems (shared rule).
+        from shared.customer_problem_policy import operation_center_problem_included
+
+        login_site = "邵阳操作场" if profile == "default" else ""
+        kept = [row for row in rows if operation_center_problem_included(row.get("raw") or {}, login_site=login_site)]
+        return {"ok": True, "rows": kept, "stats": {"total": len(rows), "returned": len(kept)}}
 
     def _poster(self, profile):
         def post(url, params, data, **kwargs):

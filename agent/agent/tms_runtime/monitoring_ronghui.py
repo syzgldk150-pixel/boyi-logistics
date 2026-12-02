@@ -43,6 +43,7 @@ from agent.tms_runtime.scripts.customer_service_problem import (
     _ronghui_query,
 )
 from agent.tms_runtime.session_validators import looks_like_ronghui_login
+from shared.customer_problem_policy import OPERATION_CENTER_SITE
 from shared.original_page_actions import (
     ORDER_PENDING_STATUS, appeal_create_spec, appeal_specs, complaint_against_specs, complaint_form_spec, complaint_filed_specs,
     order_specs, order_status, pickup_specs, problem_forward_spec, work_order_specs,
@@ -52,7 +53,7 @@ from shared.problem_reply_rules import ronghui_reply_form
 ORIGIN = "https://tms.ronghuiwl.com"
 HOME = f"{ORIGIN}/module/index?mv=index"
 WORK_MENU = "工单接收方查询-工单裁定申诉"
-CENTER_SITE = "邵阳操作场"
+CENTER_SITE = OPERATION_CENTER_SITE  # 与问题件口径同一网点名（shared/customer_problem_policy.py）
 # (session profile, 显示名, 业务账号 ID)：四个博益融辉账号，顺序即合并时的优先顺序。账号 ID 供消息中心
 # 直接回复问题件时交给客服回复接口（Console 再按业务账号核对平台）。
 ACCOUNTS: tuple[tuple[str, str, str], ...] = (
@@ -441,8 +442,7 @@ def _problem_items(account: Account, source: Source) -> list[dict[str, Any]]:
         raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
         if _has_problem_reply(raw, _text(row.get("reply_text"))):
             continue  # 我方已回复
-        if not _center_keeps(account, raw, ("REGISTER_SITE", "SEND_SITE")):
-            continue
+        # 操作场账号下属网点的问题件已由 _ronghui_query 按 shared/customer_problem_policy.py 去掉，与客服页同一口径。
         times = [row.get("registered_at"), row.get("registration_saved_at"), row.get("updated_at")]
         if not is_recent(times):
             continue

@@ -1,0 +1,10 @@
+/* 问题件 AI 建议回复（problem_ai.js）：客户服务处理框和消息中心卡片共用。 */
+.problem-ai { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line-default); border-radius: 10px; }
+.problem-ai-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.problem-ai-title { font-weight: 600; color: var(--text-primary); }
+.problem-ai .customer-service-ai-meta, .problem-ai .customer-service-ai-note { margin: 0; }
+.problem-ai-reply { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--info-line); border-radius: var(--radius-md); background: var(--info-soft); }
+.problem-ai-reply-text { margin: 0; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.problem-ai-reply .problem-ai-btn { justify-self: start; }
+.problem-ai-more summary { cursor: pointer; }
+.problem-ai-more .customer-service-ai-evidence { white-space: pre-wrap; }

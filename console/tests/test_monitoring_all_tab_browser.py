@@ -243,7 +243,7 @@ def test_problem_reply_shows_ai_suggestion_and_learns(app, browser):
         page.goto(f"{ORIGIN}/")
         page.locator(".monitor-reply-toggle").wait_for()
         page.click(".monitor-reply-toggle")
-        page.locator(".monitor-ai-reply-text").wait_for()
+        page.locator(".problem-ai-reply-text").wait_for()
         assert "联系不上收件人" in page.inner_text(".monitor-ai") and "82%" in page.inner_text(".monitor-ai")
         # The drafted reply fills the empty reply box; the person can still change it.
         assert page.input_value(".monitor-reply textarea") == "合成：已联系收件人，明天上午派送"

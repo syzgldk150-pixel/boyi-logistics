@@ -805,113 +805,31 @@
   // 附件解析规则在 problem_attachments.js（客服页共用）。读取失败写明原因并可重试，不影响回复。
   const problemFileCache = new Map();  // replyKey -> {state: 'loading'|'ok'|'error', items, error}
 
-  // AI 建议回复（用户 2026-12-02）：和客户服务同一个接口；起草的回复填进空的回复框，发送时带上建议编号，
-  // 回复会和客户服务一样存进案例库供 AI 学习。
-  const aiCache = new Map();  // replyKey -> {state: 'loading'|'ok'|'error', data, error, request}
+  // AI 建议回复（用户 2026-12-02）：与客户服务共用 problem_ai.js 同一个组件和接口；起草的回复填进空的回复框，
+  // 发送时带上建议编号，回复和客户服务一样存进案例库供 AI 学习。卡片重绘时沿用同一结果，不重复请求。
+  const aiControllers = new Map();  // replyKey -> ProblemAI controller
 
   function aiSuggestion(item) {
-    const box = element('section', 'monitor-ai customer-service-ai-block');
-    box.setAttribute('aria-label', 'AI 建议回复');
-    box.setAttribute('aria-live', 'polite');
+    const box = element('section', 'monitor-ai');
     const key = replyKey(item);
-    const note = (kind, text) => element('p', `customer-service-ai-note${kind ? ` customer-service-ai-note--${kind}` : ''}`, text);
     const replyBox = () => box.parentElement?.querySelector('.monitor-reply .reply-form-text');
-    const fill = (text, force) => {
-      const draft = replyDrafts.get(key);
-      if (!draft || (!force && draft.values.reply_text.trim())) return false;
-      draft.values.reply_text = text;
-      const area = replyBox();
-      if (area) { area.value = text; area.dispatchEvent(new Event('input', { bubbles: true })); }
-      return true;
-    };
-    const paint = () => {
-      const entry = aiCache.get(key);
-      const head = element('div', 'monitor-ai-head');
-      head.append(element('span', 'monitor-problem-files-title', 'AI 建议回复'));
-      if (!entry || entry.state === 'loading') {
-        head.append(element('span', 'monitor-inline-hint', 'AI 正在查运单、扫描、轨迹和知识库，约需 10–40 秒……'));
-        box.replaceChildren(head);
-        return;
-      }
-      if (entry.state === 'error') {
-        const retry = textButton('monitor-problem-files-retry', '重试');
-        retry.addEventListener('click', () => { aiCache.delete(key); load(); });
-        head.append(retry);
-        box.replaceChildren(head, note('error', `${entry.error}。不影响你直接回复。`));
-        return;
-      }
-      const data = entry.data || {};
-      const scenario = data.scenario || {};
-      const rerun = textButton('monitor-problem-files-retry', '重新生成');
-      rerun.addEventListener('click', () => { aiCache.delete(key); load(); });
-      head.append(rerun);
-      const nodes = [head, element('p', 'customer-service-ai-meta',
-        `判断为「${scenario.name || '未分类'}」，把握 ${Math.round(Number(data.confidence || 0) * 100)}%。${data.reason || ''}`)];
-      if (data.reply) {
-        const draftBox = element('div', 'monitor-ai-reply');
-        draftBox.append(element('p', 'monitor-ai-reply-text', data.reply));
-        const use = textButton('monitor-ai-use', '用这段回复');
-        use.addEventListener('click', () => {
-          const current = replyDrafts.get(key)?.values.reply_text.trim();
-          if (current && current !== data.reply.trim() && !window.confirm('回复框里已有内容，用 AI 起草的回复替换吗？')) return;
-          fill(data.reply, true);
-          replyBox()?.focus();
-        });
-        draftBox.append(use);
-        nodes.push(draftBox);
-      }
-      if (data.template) nodes.push(note('', `已按模板「${data.template.name}」第 ${data.template.version} 版生成。不适用时直接改写，你的修改会被记录。`));
-      if (data.template_not_followed) nodes.push(note('warn', '这类问题有模板，但这次 AI 没有按模板生成，请核对后再发送。'));
-      if (scenario.locked) nodes.push(note('', '这类问题涉及赔付或责任认定，AI 只给参考，必须由你确认后发送。'));
-      if (scenario.tier === 'L0') nodes.push(note('warn', `这类问题 AI 还在学习（已有 ${scenario.case_count || 0} 个案例，满 3 个后开始代写回复），请你填写回复，发送后会存为案例。`));
-      else if (!data.reply) nodes.push(note('', '证据不足，AI 没有起草回复，请你填写。'));
-      if ((data.unavailable || []).length) nodes.push(note('', `以下信息这次没有取到：${data.unavailable.join('；')}`));
-      const facts = [...(data.evidence || []), ...(data.knowledge || []).map((row) => ({ ...row, source: `知识库 · ${row.source || ''}` }))];
-      if (facts.length || (data.cases || []).length) {
-        const more = element('details', 'monitor-ai-more');
-        more.append(element('summary', 'customer-service-ai-meta', `AI 查到的情况（${facts.length} 条${(data.cases || []).length ? `，参考 ${data.cases.length} 个相似案例` : ''}）`));
-        const list = element('ul', 'customer-service-ai-evidence');
-        facts.forEach((row) => {
-          const li = element('li', row.cited ? 'is-cited' : '');
-          li.append(element('span', '', `${row.source || ''}${row.cited ? ' · 已引用' : ''}`), element('span', '', row.text || ''));
-          list.append(li);
-        });
-        (data.cases || []).forEach((row) => {
-          const li = element('li', row.cited ? 'is-cited' : '');
-          li.append(element('span', '', `案例 ${row.created_at || ''}${row.cited ? ' · 已参考' : ''}`),
-            element('span', '', `${row.scenario || ''}｜${row.problem || ''}\n回复：${row.reply || ''}`));
-          list.append(li);
-        });
-        more.append(list);
-        nodes.push(more);
-      }
-      box.replaceChildren(...nodes);
-    };
-    const load = async () => {
-      const request = (aiCache.get(key)?.request || 0) + 1;
-      aiCache.set(key, { state: 'loading', request });
-      paint();
-      const reply = item.reply;
-      try {
-        const response = await pageFetch('/customer-service/problems/ai-suggest', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json',
-            'X-Browser-Request-UUID': window.crypto?.randomUUID ? window.crypto.randomUUID() : String(Date.now()) },
-          body: JSON.stringify({ item: { platform: reply.platform, account_id: reply.account_id,
-            external_id: reply.external_id, source_direction: reply.source_direction } })
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || data.ok === false) throw new Error(data.message || data.error?.message || `AI 建议暂不可用（${response.status}）`);
-        if (aiCache.get(key)?.request !== request) return;
-        aiCache.set(key, { state: 'ok', data: data.data || {}, request });
-        if (data.data?.reply) fill(data.data.reply, false);
-      } catch (error) {
-        if (aiCache.get(key)?.request !== request) return;
-        aiCache.set(key, { state: 'error', error: error.message || 'AI 建议暂不可用', request });
-      }
-      if (box.isConnected) paint();
-    };
-    if (!aiCache.has(key)) load(); else paint();
+    const existing = aiControllers.get(key);
+    if (existing) { existing.attach(box); return box; }
+    const reply = item.reply;
+    aiControllers.set(key, window.ProblemAI.mount(box, {
+      platform: reply.platform, account_id: reply.account_id,
+      external_id: reply.external_id, source_direction: reply.source_direction,
+    }, {
+      fetch: pageFetch,
+      replyText: () => replyDrafts.get(key)?.values.reply_text || '',
+      fillReply: (text) => {
+        const draft = replyDrafts.get(key);
+        if (!draft) return;
+        draft.values.reply_text = text;
+        const area = replyBox();
+        if (area) { area.value = text; area.dispatchEvent(new Event('input', { bubbles: true })); }
+      },
+    }));
     return box;
   }
 
@@ -1137,7 +1055,7 @@
           item: { platform: reply.platform, account_id: reply.account_id, external_id: reply.external_id,
             source_direction: reply.source_direction, waybill_no: reply.waybill_no, status: reply.status,
             registered_at: reply.registered_at || '' },
-          ai_suggestion_id: aiCache.get(key)?.data?.suggestion_id || null,
+          ai_suggestion_id: aiControllers.get(key)?.suggestionId() || null,
           payload
         })
       });
@@ -1147,7 +1065,8 @@
         throw new Error(data.message || data.error?.message || `回复失败（${response.status}）`);
       }
       repliedItems.set(key, `已回复：${replyText}`);
-      aiCache.delete(key);
+      aiControllers.get(key)?.cancel();
+      aiControllers.delete(key);
       const aiCase = data.ai_case || {};
       const learned = aiCase.recorded ? '已存入案例库，AI 会参考这次回复' : (aiCase.message || '');
       replyDrafts.delete(key);

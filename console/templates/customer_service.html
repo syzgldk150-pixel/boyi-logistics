@@ -195,11 +195,8 @@
               <h4>问题内容</h4>
             </div>
             <div class="customer-service-problem-content" data-cs-problem-content></div>
-            <section class="customer-service-ai-block" data-cs-ai-block hidden aria-live="polite" aria-labelledby="customer-service-ai-title">
-              <div class="customer-service-problem-section-head">
-                <h4 id="customer-service-ai-title">AI 查到的情况</h4>
-                <button class="ghost-btn customer-service-ai-retry" type="button" data-cs-ai-run hidden>生成 AI 建议</button>
-              </div>
+            <section class="customer-service-ai-block" data-cs-ai-block hidden aria-label="AI 建议回复">
+              {# AI 建议回复：与消息中心共用 problem_ai.js #}
               <div data-cs-ai-body></div>
             </section>
             <div class="customer-service-problem-attachment-block">
@@ -335,5 +332,7 @@
 <script src="/static/arbitration_form.js?v=20261201-inline"></script>
 <script src="/static/problem_reply_form.js?v=20261201-inline"></script>
 <script src="/static/problem_attachments.js?v=20261201-images"></script>
-<script src="/static/customer_service.js?v=20261201-images"></script>
+<link rel="stylesheet" href="/static/problem_ai.css?v=20261202-shared">
+<script src="/static/problem_ai.js?v=20261202-shared"></script>
+<script src="/static/customer_service.js?v=20261202-shared"></script>
 {% endblock %}

@@ -872,6 +872,43 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
         self.assertEqual(customer_service_problem.RONGHUI_QUERY_TIMEOUT_SECONDS, session.post_calls[0][1]["timeout"])
         self.assertEqual("7390004", session.post_calls[0][1]["data"]["LOGIN_SITE_CODE"])
 
+    def test_ronghui_query_drops_operation_yard_subordinate_site_problems(self):
+        """用户 2026-12-02：操作场账号下属网点的问题件不计入，客服页与消息中心同一口径。"""
+        rows = [{"GUID": "G-own", "BILL_CODE": "SYN-1", "REGISTER_SITE": "虚构站", "SEND_SITE": "邵阳操作场"},
+                {"GUID": "G-sent", "BILL_CODE": "SYN-2", "REGISTER_SITE": "邵阳操作场", "SEND_SITE": "虚构站"},
+                {"GUID": "G-sub", "BILL_CODE": "SYN-3", "REGISTER_SITE": "虚构站", "SEND_SITE": "邵阳隆回站"}]
+
+        class Response:
+            text = "{}"
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"data": rows, "total": 3}
+
+        class Session:
+            def post(self, url, **kwargs):
+                return Response()
+
+        page_context = {"menu_text": "登记问题件查询", "url": "https://tms.ronghuiwl.com/widget/home?pageId=page",
+                        "html": '<div id="datagrid" class="mini-datagrid" url="/dataQuery/findPageByCallId?id=PROBLEM"></div>',
+                        "authentication_key": "auth", "page_id": "page"}
+        for login_site, expected in (("邵阳操作场", ["G-own", "G-sent"]), ("邵阳大祥站", ["G-own", "G-sent", "G-sub"])):
+            with self.subTest(login_site=login_site), patch.object(
+                customer_service_problem, "_resolve_ronghui_page_context", return_value=page_context
+            ), patch.object(customer_service_problem, "_resolve_ronghui_login_site_code", return_value="7390004"), patch.object(
+                customer_service_problem, "_read_user_info_cookie", return_value={"loginSiteName": login_site}
+            ):
+                result = customer_service_problem._ronghui_query(
+                    Session(), {"account_id": "ronghui-a", "filters": {"direction": "registered"}})
+                self.assertEqual(expected, [row["external_id"] for row in result["rows"]])
+                self.assertEqual(3, result["stats"]["total"])  # 平台总数照旧，用于翻页
+                self.assertEqual(3 - len(expected), result["stats"]["site_hidden"])
+                raw = customer_service_problem._ronghui_query(
+                    Session(), {"filters": {"direction": "registered"}, "raw_source": True})
+                self.assertEqual(3, len(raw["rows"]))  # 同步插件与单条核对读原始行，不在这里过滤
+
     def test_ronghui_query_stops_when_login_site_code_is_missing(self):
         page_context = {
             "menu_text": "登记问题件查询",

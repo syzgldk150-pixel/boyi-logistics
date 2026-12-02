@@ -670,9 +670,15 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
                  "external_id": _first_text(row, "GUID"), "raw_fields": _safe_json(row)}
                 for row in raw_rows]
     else:
+        # 操作场账号下属网点的问题件不计入（shared/customer_problem_policy.py），客服页与消息中心同一口径。
+        from shared.customer_problem_policy import operation_center_problem_included
+
+        login_site = _first_text(_read_user_info_cookie(session), "loginSiteName")
+        kept_rows = [row for row in raw_rows if operation_center_problem_included(row, login_site=login_site)]
+        site_hidden = len(raw_rows) - len(kept_rows)
         rows = normalize_problem_rows(
             "ronghui",
-            raw_rows,
+            kept_rows,
             account_id=_clean_text(params.get("account_id")),
             account_label=_clean_text(params.get("account_label")),
             source_direction=RONGHUI_QUERY_DIRECTIONS.get(menu_text, direction),
@@ -682,21 +688,24 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
             from shared.original_page_actions import problem_forward_spec
             from shared.problem_reply_rules import ronghui_reply_form
 
-            login_site = _first_text(_read_user_info_cookie(session), "loginSiteName")
             today = dt.datetime.now(SHANGHAI_TZ).date()
             for row in rows:
                 row["reply_form"] = {**ronghui_reply_form(row.get("raw") or {}, login_site, today), "contact_lookup": True,
                                      "mark_seen": True, "forward": problem_forward_spec(row.get("raw") or {}, login_site)}
     declared_total = _extract_declared_total(payload)
+    stats = {
+        # 平台声明的总数（含被网点口径去掉的行），分页按它翻完；去掉的行数单独给出。
+        "total": declared_total if declared_total is not None else len(raw_rows),
+        "returned": len(rows),
+        "total_authoritative": declared_total is not None,
+    }
+    if params.get("raw_source") is not True:
+        stats["site_hidden"] = site_hidden
     return {
         "ok": True,
         "rows": rows,
         "source_site_code": login_site_code,
-        "stats": {
-            "total": declared_total if declared_total is not None else len(raw_rows),
-            "returned": len(rows),
-            "total_authoritative": declared_total is not None,
-        },
+        "stats": stats,
     }
 
 

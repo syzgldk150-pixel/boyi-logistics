@@ -86,3 +86,18 @@ def legacy_customer_problem_included(
         publish_site == CUSTOMER_SERVICE_SITE_FILTER_SITE
         and notified_site == CUSTOMER_SERVICE_SITE_FILTER_SITE
     )
+
+
+# 操作场账号的问题件口径（用户 2026-12-02：客户服务和消息中心是同一套问题件，操作场账号下属网点的问题件不计入）。
+# 融辉实时查询（agent/agent/tms_runtime/scripts/customer_service_problem.py 的 _ronghui_query）按这一条过滤，
+# 客服页、消息中心和机器人读到的都是过滤后的结果；消息中心的其他类别也用同一网点名。
+OPERATION_CENTER_SITE = CUSTOMER_SERVICE_SITE_FILTER_SITE
+OPERATION_CENTER_PROBLEM_SITE_KEYS = ("REGISTER_SITE", "SEND_SITE")
+
+
+def operation_center_problem_included(raw: Mapping[str, Any], *, login_site: str) -> bool:
+    """登录网点是操作场时，只保留发布网点或通知网点为操作场的问题件；其他账号原样保留。"""
+    if customer_problem_clean_text(login_site) != OPERATION_CENTER_SITE:
+        return True
+    return any(customer_problem_clean_text(raw.get(key)) == OPERATION_CENTER_SITE
+               for key in OPERATION_CENTER_PROBLEM_SITE_KEYS)

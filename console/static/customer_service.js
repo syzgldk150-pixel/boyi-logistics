@@ -19,7 +19,7 @@
     const accounts = parseData("accounts", []);
     const accountById = new Map(accounts.map((account) => [String(account.account_id || ""), account]));
     const state = { rows: [], selected: null, selectedDetails: [], querying: false, queryRequest: 0, replying: false, errors: [],
-      ai: { request: 0, statusRequest: 0, suggestionId: null, suggestion: null, status: new Map() } };
+      ai: { statusRequest: 0, controller: null, status: new Map() } };
     const seenKey = "shipnow.customerService.seenKeys";
     const seen = new Set(JSON.parse(localStorage.getItem(seenKey) || "[]"));
 
@@ -429,7 +429,7 @@
     }
 
     // ---- Customer-service AI: advice only; the reply is still sent by the person. ----
-    const AI_TIER_TEXT = { L0: "新问题", L1: "AI 建议", L2: "按模板", L3: "自动处理" };
+    const AI_TIER_TEXT = window.ProblemAI?.TIER_TEXT || {};
     const AUTO_REPLY_TEXT = { confirmed: "AI 已自动回复", unknown: "自动回复结果未知", skipped: "平台已有回复", started: "自动回复中" };
 
     function aiKey(row) {
@@ -478,18 +478,16 @@
     }
 
     function aiNodes() {
-      return { block: $("[data-cs-ai-block]"), body: $("[data-cs-ai-body]"), run: $("[data-cs-ai-run]"),
+      return { block: $("[data-cs-ai-block]"), body: $("[data-cs-ai-body]"),
         tier: $("[data-cs-ai-tier]"), hint: $("[data-cs-ai-hint]"), reply: $("[data-cs-reply-text]") };
     }
 
     function resetAi() {
-      state.ai.request += 1;
-      state.ai.suggestionId = null;
-      state.ai.suggestion = null;
+      state.ai.controller?.cancel();
+      state.ai.controller = null;
       const nodes = aiNodes();
       if (nodes.block) nodes.block.hidden = true;
-      if (nodes.body) nodes.body.innerHTML = "";
-      if (nodes.run) nodes.run.hidden = true;
+      if (nodes.body) { nodes.body.replaceChildren(); nodes.body.className = ""; }
       if (nodes.tier) { nodes.tier.hidden = true; nodes.tier.innerHTML = ""; }
       if (nodes.hint) { nodes.hint.hidden = true; nodes.hint.textContent = ""; nodes.hint.classList.remove("is-new"); }
     }
@@ -498,71 +496,42 @@
       return `<div class="customer-service-ai-note${kind ? ` customer-service-ai-note--${kind}` : ""}"><i data-feather="${icon}"></i><span>${escapeHtml(text)}</span></div>`;
     }
 
-    function renderAiSuggestion(data) {
+    // AI 建议回复：与消息中心共用 problem_ai.js（用户 2026-12-02：两边是同一套问题件处理）。
+    function mountAiSuggestion(row, { auto }) {
       const nodes = aiNodes();
-      const scenario = data.scenario || {};
-      if (nodes.tier) { nodes.tier.innerHTML = aiBadgeHtml(scenario, { long: true }); nodes.tier.hidden = false; }
-      const evidence = (data.evidence || []).map((item) => `<li class="${item.cited ? "is-cited" : ""}"><span>${escapeHtml(item.source)}${item.cited ? " · 已引用" : ""}</span><span>${escapeHtml(item.text)}</span></li>`).join("");
-      const knowledge = (data.knowledge || []).map((item) => `<li class="${item.cited ? "is-cited" : ""}"><span>知识库${item.cited ? " · 已引用" : ""}</span><span>${escapeHtml(item.source)}\n${escapeHtml(item.text)}</span></li>`).join("");
-      const cases = data.cases || [];
-      const casesHtml = cases.length ? `
-        <details class="customer-service-ai-cases" ${cases.some((item) => item.cited) ? "open" : ""}>
-          <summary>AI 参考了 ${cases.length} 个相似案例</summary>
-          <ul class="customer-service-ai-evidence">${cases.map((item) => `<li class="${item.cited ? "is-cited" : ""}"><span>${escapeHtml(item.created_at || "")}${item.cited ? " · 已参考" : ""}</span><span>${escapeHtml(item.scenario)}｜${escapeHtml(item.problem)}\n回复：${escapeHtml(item.reply)}</span></li>`).join("")}</ul>
-        </details>` : "";
-      const notes = [];
-      if (data.template) notes.push(aiNote("", "file-text", `已按模板「${data.template.name}」第 ${data.template.version} 版生成。适用条件：${(data.template.conditions || []).join("；")}。不适用时直接改写回复即可，你的修改会被记录。`));
-      if (data.template_not_followed) notes.push(aiNote("warn", "alert-circle", "这类问题有模板，但这次 AI 没有按模板生成，请核对后再提交。"));
-      if (scenario.locked) notes.push(aiNote("", "lock", "这类问题涉及赔付或责任认定，AI 只给参考，必须由你确认后提交。"));
-      if (scenario.tier === "L0") notes.push(aiNote("warn", "alert-circle", `这类问题 AI 还在学习（已有 ${scenario.case_count || 0} 个案例，满 3 个后开始代写回复），请你填写回复，提交后会存为案例。`));
-      if ((data.unavailable || []).length) notes.push(aiNote("", "info", `以下信息这次没有取到：${data.unavailable.join("；")}`));
-      nodes.body.innerHTML = `
-        <p class="customer-service-ai-meta">判断为「${escapeHtml(scenario.name || "")}」，把握 ${Math.round(Number(data.confidence || 0) * 100)}%。${escapeHtml(data.reason || "")}</p>
-        <ul class="customer-service-ai-evidence">${evidence}${knowledge}</ul>
-        ${casesHtml}
-        ${notes.join("")}`;
-      if (nodes.hint) {
-        if (data.reply) {
-          if (nodes.reply && !nodes.reply.value.trim()) nodes.reply.value = data.reply;
-          nodes.hint.textContent = data.template ? "已按模板生成回复，核对无误即可提交。" : "AI 已起草回复，可以直接修改后提交；你的修改也会被记录学习。";
-          nodes.hint.classList.remove("is-new");
-        } else {
-          nodes.hint.textContent = scenario.tier === "L0" ? "请你填写回复，提交后会存为案例。" : "证据不足，AI 没有起草回复，请你填写。";
-          nodes.hint.classList.toggle("is-new", scenario.tier === "L0");
-        }
-        nodes.hint.hidden = false;
-      }
-      if (nodes.run) { nodes.run.hidden = false; nodes.run.textContent = "重新生成"; }
-      if (window.feather) window.feather.replace();
-    }
-
-    async function runAiSuggestion(row) {
-      const nodes = aiNodes();
-      if (!nodes.block || !nodes.body) return;
+      if (!nodes.block || !nodes.body || !window.ProblemAI) return;
       nodes.block.hidden = false;
-      if (!aiKey(row)) {
-        nodes.body.innerHTML = aiNote("", "info", "这条问题件来自原平台实时查询，没有本地记录，AI 建议需要先查询已发布数据。");
-        if (window.feather) window.feather.replace();
-        return;
-      }
-      const request = ++state.ai.request;
-      state.ai.suggestionId = null;
-      if (nodes.run) nodes.run.hidden = true;
-      nodes.body.innerHTML = '<p class="customer-service-ai-meta" aria-busy="true">AI 正在查运单、扫描、轨迹和知识库，约需 10–40 秒……</p>';
-      try {
-        const data = await postJson("/customer-service/problems/ai-suggest", { item: {
-          source_id: row.source_id, external_id: row.external_id, source_direction: row.source_direction } }, { command: true });
-        if (request !== state.ai.request || state.selected !== row) return;
-        state.ai.suggestion = data.data;
-        state.ai.suggestionId = data.data?.suggestion_id || null;
-        state.ai.status.set(aiKey(row), { scenario: data.data?.scenario });
-        renderAiSuggestion(data.data || {});
-      } catch (error) {
-        if (request !== state.ai.request || state.selected !== row) return;
-        nodes.body.innerHTML = aiNote("error", "alert-triangle", `${error.message || "AI 建议暂不可用"}。不影响你直接处理。`);
-        if (nodes.run) { nodes.run.hidden = false; nodes.run.textContent = "重试"; }
-        if (window.feather) window.feather.replace();
-      }
+      state.ai.controller = window.ProblemAI.mount(nodes.body, row, {
+        auto,
+        fetch: (url, init) => fetch(url, init),
+        replyText: () => aiNodes().reply?.value || "",
+        fillReply: (text) => {
+          const area = aiNodes().reply;
+          if (!area) return;
+          area.value = text;
+          area.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        onResult: (data) => {
+          if (state.selected !== row) return;
+          const current = aiNodes();
+          if (!data) {
+            if (current.tier) { current.tier.hidden = true; current.tier.innerHTML = ""; }
+            if (current.hint) current.hint.hidden = true;
+            return;
+          }
+          const scenario = data.scenario || {};
+          if (aiKey(row)) state.ai.status.set(aiKey(row), { scenario });
+          if (current.tier) { current.tier.innerHTML = aiBadgeHtml(scenario, { long: true }); current.tier.hidden = false; }
+          if (current.hint) {
+            current.hint.textContent = data.reply
+              ? (data.template ? "已按模板生成回复，核对无误即可提交。" : "AI 已起草回复，可以直接修改后提交；你的修改也会被记录学习。")
+              : (scenario.tier === "L0" ? "请你填写回复，提交后会存为案例。" : "证据不足，AI 没有起草回复，请你填写。");
+            current.hint.classList.toggle("is-new", !data.reply && scenario.tier === "L0");
+            current.hint.hidden = false;
+          }
+          if (window.feather) window.feather.replace();
+        },
+      });
     }
 
     async function loadAiProgress() {
@@ -1145,11 +1114,8 @@
       }
       if (autoStatus) {
         // An automatic reply already went out; no new advice is drafted for this problem.
-      } else if (problemNeedsAttention(row)) {
-        runAiSuggestion(row);
-      } else {
-        const nodes = aiNodes();
-        if (nodes.block && aiKey(row)) { nodes.block.hidden = false; nodes.run.hidden = false; nodes.run.textContent = "生成 AI 建议"; }
+      } else if (row.external_id) {
+        mountAiSuggestion(row, { auto: problemNeedsAttention(row) });
       }
       seen.add(problemKey(row));
       localStorage.setItem(seenKey, JSON.stringify(Array.from(seen).slice(-2000)));
@@ -1215,7 +1181,7 @@
             platform: row.platform,
             account_id: row.account_id,
             item: row,
-            ai_suggestion_id: state.ai.suggestionId,
+            ai_suggestion_id: state.ai.controller?.suggestionId() || null,
             payload,
           },
           { command: true },
@@ -1343,7 +1309,6 @@
         errorToggle?.setAttribute("aria-expanded", String(willOpen));
       }
       if (event.target.closest("[data-cs-problem-close]")) closeProblemModal();
-      if (event.target.closest("[data-cs-ai-run]") && state.selected) runAiSuggestion(state.selected);
       if (event.target.closest("[data-cs-ai-help-close]")) $("[data-cs-ai-help]")?.close();
       if (event.target.matches?.("[data-cs-ai-help]")) event.target.close();
       if (event.target.closest("[data-cs-templates-close]") || event.target.matches?.("[data-cs-templates]")) $("[data-cs-templates]")?.close();
