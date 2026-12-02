@@ -813,6 +813,26 @@
   .tracking-table .mono { font-family: var(--font-num); }
   .tracking-table tr.is-latest td { background: transparent; font-weight: 400; }
   .tracking-table tr.is-latest td:first-child { font-weight: 500; }
+  /* 手机（≤767px）：轨迹表不再挤成多列，每条记录一张卡片——时间、网点一行，描述整段换行显示，其余列带列名。 */
+  @media (max-width: 767px) {
+    .tracking-table-wrap { overflow: visible; }
+    .tracking-table { min-width: 0; table-layout: auto; }
+    .tracking-table colgroup, .tracking-table thead { display: none; }
+    .tracking-table, .tracking-table tbody { display: block; width: 100%; }
+    .tracking-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line-row); }
+    .tracking-table tr:last-child { border-bottom: 0; }
+    .tracking-table td { display: block; height: auto; min-width: 0; padding: 0; border: 0; line-height: 1.55; white-space: normal; overflow-wrap: anywhere; }
+    .tracking-table td.mono { white-space: nowrap; }
+    .tracking-table td[data-key="scan_time"] { order: -2; color: var(--text-secondary); font-size: var(--fs-label); }
+    .tracking-table td[data-key="scan_station"] { order: -1; font-weight: 500; }
+    .tracking-table td.wide, .tracking-table td[data-key="child_waybill_no"] { flex: 1 1 100%; }
+    .tracking-table td[data-key="contact"] { color: var(--text-secondary); font-size: var(--fs-label); }
+    .tracking-table td[data-label]:not([data-key="scan_time"]):not([data-key="scan_station"]):not([data-key="description"])::before {
+      content: attr(data-label) "："; color: var(--text-muted); font-weight: 400;
+    }
+    .tracking-table .route-latest-tag { margin-left: 6px; }
+    .tracking-table td[data-empty]:not([data-key="scan_time"]) { display: none; }
+  }
   .route-latest-tag { height: 18px; line-height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--brand-accent-soft); color: var(--brand-red); font-size: var(--fs-tiny); }
   .tracking-empty { color: var(--text-muted); font-weight: 400; }
   /* ⑥a 签收与回单 (rules §14): fields 170 wide, 80×80 thumbnails of the real photos. */
@@ -1312,7 +1332,7 @@
         if (isLatest && col.key === 'scan_time') {
           renderedValue += '<span class="route-latest-tag">最新</span>';
         }
-        html += '<td' + cls + '>' + renderedValue + '</td>';
+        html += '<td' + cls + ' data-label="' + escapeHtml(col.label) + '"' + (col.key ? ' data-key="' + escapeHtml(col.key) + '"' : '') + (hasValue(value) ? '' : ' data-empty') + '>' + renderedValue + '</td>';
       });
       html += '</tr>';
     });

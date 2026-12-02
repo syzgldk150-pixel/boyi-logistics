@@ -85,3 +85,41 @@ def test_entry_quick_parse_is_hidden_on_desktop(app, browser):
     with context:
         page.goto(f"{ORIGIN}/page")
         assert not page.is_visible("[data-quick-parse]") and page.is_visible("[data-address-parser-trigger]")
+
+
+def test_tracking_routes_are_cards_on_phone(app, browser):
+    """用户 2026-12-02 截图：手机上扫描轨迹表时间压在描述上。改成一条一张卡片，不超出屏幕、文字不重叠。"""
+    from console.tests.test_spec_20261113_browser import SIGNED_RONGHUI, render_tracking
+
+    context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    with context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            if parsed.netloc != "console.test":
+                return route.abort()
+            if parsed.path == "/tracking":
+                return route.fulfill(content_type="text/html", body=render_tracking(app))
+            if parsed.path == "/tracking/query":
+                return route.fulfill(content_type="application/json", body=json.dumps(SIGNED_RONGHUI["data"]))
+            if parsed.path.startswith("/static/") and serve_static(route, parsed):
+                return None
+            return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": {}}))
+
+        page.route("**/*", serve)
+        page.goto(f"{ORIGIN}/tracking")
+        page.fill("#trackingInput", "R900000003")
+        page.click("#searchBtn")
+        page.locator("#shipmentRoutes tbody tr").first.wait_for()
+        _fits(page)
+        boxes = page.evaluate("""() => [...document.querySelectorAll('#shipmentRoutes tbody tr')].map((tr) => {
+          const r = (k) => tr.querySelector('td[data-key="' + k + '"]').getBoundingClientRect();
+          return { time: r('scan_time'), desc: r('description'), width: tr.getBoundingClientRect().width };
+        })""")
+        for box in boxes:
+            assert box["desc"]["top"] >= box["time"]["bottom"] - 1, box  # 描述在时间下面，不再叠在一起
+            assert box["width"] <= 390, box
+        if __import__("os").environ.get("TRACKING_SHOT"):
+            page.screenshot(path=__import__("os").environ["TRACKING_SHOT"], full_page=True)
