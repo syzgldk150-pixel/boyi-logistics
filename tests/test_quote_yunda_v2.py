@@ -73,6 +73,7 @@ class Client:
         if override is not None:
             return deepcopy(override)
         return deepcopy({
+            "yunda_analysis": {"info": 0, "msg": "", "data": []},
             "yunda_address": {"info": 1, "data": {"fictional-destination": SITE}},
             "yunda_weight": {"info": 1, "data": 2, "Tfr": 100, "Del": 100, "CheckBulkCargo": 0},
             "yunda_insured": {"info": 1, "data": {"MIN": "200", "MAX": "20000"}},
@@ -319,7 +320,7 @@ def test_login_failure_is_not_retried_or_exposed_as_a_quote():
     client = Client(replacements={"yunda_address": RuntimeError("BLOCKED_LOGIN")})
     with pytest.raises(RuntimeError, match="BLOCKED_LOGIN"):
         yunda.quote(client, REQUEST)
-    assert len(client.calls) == 2
+    assert [call[0] for call in client.calls] == ["yunda_entry", "yunda_analysis", "yunda_address"]
 
 
 def test_different_mode_sites_keep_their_own_details_and_quote_names():
@@ -446,3 +447,41 @@ def test_fixed_cost_failure_still_shows_the_other_price():
     with pytest.raises(QuoteError, match="无法按一口价报价") as caught:
         yunda.quote(client, REQUEST)
     assert caught.value.details[:2] == ["韵达自提（非一口价）：12.39元", "韵达派送（非一口价）：12.39元"]
+
+
+ANALYSIS = {"info": 1, "msg": "获取成功", "data": {
+    "Buyer_Address": "虚构路1号", "Buyer_Province_Name": "测试省",
+    "Buyer_City_Name": "测试市", "Buyer_Area_Name": "测试区", "IsSend": "1"}}
+
+
+def test_missing_province_is_completed_from_the_page_address_analysis():
+    """2026-12-02: 韵达 rejects an address without its province; the entry page's 解析地址 fills it in."""
+    client = Client(replacements={"yunda_analysis": ANALYSIS})
+    result = yunda.quote(client, {**REQUEST, "address": "测试市测试区虚构路1号"})
+    assert [q["amount"] for q in result["quotes"]] == ["12.39", "12.39"]
+    assert result["details"][0] == "韵达按“测试省测试市测试区虚构路1号”查询（原地址缺省份，已按韵达地址解析补全）"
+    analysis = [body for name, body, _ in client.calls if name == "yunda_analysis"]
+    assert analysis == [{"IsSend": "1", "AddressInfo": "测试市测试区虚构路1号"}]
+    addresses = [body["BuyerAddress"] for name, body, _ in client.calls if name == "yunda_address"]
+    assert addresses == ["测试省测试市测试区虚构路1号"] * 2
+    prices = [body for name, body, _ in client.calls if name == "yunda_price"]
+    assert prices and all(body["BuyerAddress"] == "虚构路1号" for body in prices)
+
+
+@pytest.mark.parametrize("address", ["测试省测试市测试区虚构路1号", "测试测试市测试区虚构路1号"])
+def test_address_with_province_is_kept(address):
+    client = Client(replacements={"yunda_analysis": ANALYSIS})
+    result = yunda.quote(client, {**REQUEST, "address": address})
+    assert not any("已按韵达地址解析补全" in line for line in result["details"])
+    assert {body["BuyerAddress"] for name, body, _ in client.calls if name == "yunda_address"} == {address}
+
+
+def test_failed_analysis_keeps_address_and_platform_reason_is_shown():
+    client = Client(replacements={
+        "yunda_analysis": {"info": 0, "msg": "", "data": []},
+        "yunda_address": {"info": 0, "data": "请填写完整的省|自治区|直辖市"},
+    })
+    with pytest.raises(QuoteError) as error:
+        yunda.quote(client, {**REQUEST, "address": "测试区虚构路1号"})
+    assert "韵达地址识别失败：请填写完整的省|自治区|直辖市" in str(error.value)
+    assert {body["BuyerAddress"] for name, body, _ in client.calls if name == "yunda_address"} == {"测试区虚构路1号"}

@@ -130,8 +130,51 @@ def _context(html):
 
 def _success(response, label):
     if not isinstance(response, dict) or str(response.get("info")) != "1":
-        raise QuoteError(f"韵达{label}失败，请核对完整省市区地址及账号可用范围")
+        # Keep the platform's own reason (e.g. 请填写完整的省|自治区|直辖市) when it gives one.
+        reason = response.get("data") if isinstance(response, dict) else None
+        reason = reason.strip() if isinstance(reason, str) and reason.strip() and len(reason) <= 200 else ""
+        raise QuoteError(f"韵达{label}失败：{reason}" if reason
+                         else f"韵达{label}失败，请核对完整省市区地址及账号可用范围")
     return response
+
+
+def _region_names(value):
+    return [value.strip()] if isinstance(value, str) and value.strip() else []
+
+
+def _full_address(client, address):
+    """Complete a missing province/city/district the way the entry page's 解析地址 does.
+
+    2026-12-02: 韵达's site matcher rejects an address without its province
+    ("请填写完整的省|自治区|直辖市") while 融辉/百世 accept it. The page's own
+    getAddressAnalysis (收方, IsSend=1) returns the region names, so the missing
+    leading parts are prepended and the user's own wording is kept. Returns the
+    address to query and whether it was completed.
+    """
+    try:
+        result = client.request("yunda_analysis", {"IsSend": "1", "AddressInfo": address})
+    except QuoteError:
+        return address, False
+    data = result.get("data") if isinstance(result, dict) and str(result.get("info")) == "1" else None
+    if not isinstance(data, dict):
+        return address, False
+    names = [
+        _region_names(data.get(key))
+        for key in ("Buyer_Province_Name", "Buyer_City_Name", "Buyer_Area_Name")
+    ]
+    if not all(names):
+        return address, False
+    names = [items[0] for items in names]
+
+    # Full names first, so 吉林市… is completed to 吉林省吉林市… instead of being
+    # mistaken for the short province name; short names (广东广州…) only after that.
+    for shorten in (False, True):
+        for index, name in enumerate(names):
+            if shorten:
+                name = re.sub(r"(省|市|自治区|特别行政区|壮族|回族|维吾尔)+$", "", name)
+            if name and address.startswith(name):
+                return ("".join(names[:index]) + address, index > 0)
+    return address, False
 
 
 def _detail_text(value):
@@ -361,6 +404,8 @@ def _price(client, base_form, request, gross, *, heavy, fixed):
 
 def quote(client, request):
     page, base = _context(client.request("yunda_entry", text=True))
+    address, completed = _full_address(client, request["address"])
+    request = {**request, "address": address}
     quotes, warnings, matches, option_details, other_prices = [], [], [], [], []
     for delivery in ("自提", "派送"):
         match = {}
@@ -375,6 +420,8 @@ def quote(client, request):
             other_prices.extend(getattr(exc, "details", None) or [])
     # The non-一口价 prices come right under the 一口价 quotes in the reply.
     details = other_prices + _notice_details(matches) + _match_details(matches) + option_details
+    if completed:
+        details.insert(0, f"韵达按“{address}”查询（原地址缺省份，已按韵达地址解析补全）")
     if not quotes:
         raise QuoteError("；".join(warnings), details=details)
     result = {"quotes": quotes, "warnings": warnings, "details": details}

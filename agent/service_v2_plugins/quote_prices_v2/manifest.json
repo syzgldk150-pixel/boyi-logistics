@@ -170,7 +170,7 @@
     "collections": [],
     "kv": false
   },
-  "version": "1.0.10",
+  "version": "1.0.11",
   "http_requests": [
     {
       "name": "ronghui_destination_name",
@@ -341,6 +341,15 @@
         "page": "tab",
         "p": "nil"
       },
+      "referer": "/ky_inms/public/index.php/business/waybill/entry/indexNew.html"
+    },
+    {
+      "name": "yunda_analysis",
+      "account_role": "yunda_quote",
+      "action": "read_json",
+      "method": "POST",
+      "path": "/ky_inms/public/index.php/joinlgs/MakeLogisticsApi/getAddressAnalysis.html",
+      "encoding": "form",
       "referer": "/ky_inms/public/index.php/business/waybill/entry/indexNew.html"
     },
     {
