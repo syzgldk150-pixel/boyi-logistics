@@ -129,7 +129,7 @@ def reply_outcome(result: Mapping[str, Any], describe: str) -> tuple[bool, str]:
     if result.get("ok"):
         return True, f"已提交并核对：{describe}。"
     if str(result.get("status") or "") == "WRITE_OUTCOME_UNKNOWN":
-        return False, f"{describe}——结果未能核对，请到客户服务页面查看这一件，不要重复回复。"
+        return False, f"{describe}——结果未能核对，请到问题件处理页面查看这一件，不要重复回复。"
     return False, f"没有回复成功：{redact_text(result.get('error') or '原平台未确认')[:200]}"
 
 
@@ -407,7 +407,7 @@ class BusinessTurn:
         accounts = [item for item in self.actions._cs_accounts() if platform in {"all", item.get("platform")}]
         if not accounts:
             raise BusinessActionError("CS_ACCOUNT_NOT_CONFIGURED",
-                                      "后台“客户服务”的账号设置里还没有选这个平台的客服账号，请先在后台选择。")
+                                      "后台“问题件处理”的账号设置里还没有选这个平台的客服账号，请先在后台选择。")
         return accounts
 
     def _query_problems(self, arguments: Mapping[str, Any]) -> str:

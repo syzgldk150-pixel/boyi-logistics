@@ -79,6 +79,8 @@ def test_feishu_custom_identity_reader_is_allowed_and_then_revoked():
     ("/finance/summary", "GET", "finance:view"), ("/finance/sync", "POST", "finance:operate"),
     ("/customer-service/problems/live-query", "POST", "customer_service:view"),
     ("/customer-service/problem-settings", "POST", "customer_service:operate"),
+    ("/modules/customer-service/complaints", "GET", "customer_service:view"),
+    ("/customer-service/complaints/cases", "GET", "customer_service:view"),
     ("/automations", "GET", "plugins.execute:view"), ("/automations/tasks/run-now", "POST", "plugins.execute:operate"),
     ("/automations/tasks/output", "POST", "plugins.execute:view"),
     ("/harness", "GET", "ai_assistant:view"), ("/harness/messages", "POST", "ai_assistant:view"),
@@ -88,6 +90,13 @@ def test_feishu_custom_identity_reader_is_allowed_and_then_revoked():
 ])
 def test_console_routes_use_explicit_function_permission(path, method, permission):
     assert console_permission(method, path) == permission
+
+
+def test_complaint_case_list_reads_with_customer_service_view_only():
+    from shared.identity_routes import agent_permission
+
+    assert agent_permission("GET", "/internal/v1/admin/monitoring/cases") == "customer_service:view"
+    assert agent_permission("GET", "/internal/v1/admin/monitoring/items") == "super_admin"
 
 
 @pytest.mark.parametrize("path", [

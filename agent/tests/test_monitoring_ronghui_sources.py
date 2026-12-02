@@ -200,6 +200,28 @@ class RonghuiSourcesTests(unittest.TestCase):
         self.assertEqual("error", result["ronghui:work_processing"]["status"])
         self.assertIsNone(result["ronghui:work_processing"]["count"])
 
+    def test_case_search_uses_the_chosen_range_states_and_keyword(self):
+        """投诉/仲裁页（用户 2026-12-02）：与消息中心同一读取，按所选日期、状态和单号查。"""
+        self.data["price_default"].update(
+            against=[complaint(EXCEPTION_ID="C-open", EXCEPTION_DATE="2026-09-20 09:00:00"),
+                     complaint(EXCEPTION_ID="C-done", STATUS="已审核", BILL_CODE="SYN-DONE", EXCEPTION_DATE="2026-09-21 09:00:00"),
+                     complaint(EXCEPTION_ID="C-old", STATUS="已审核", EXCEPTION_DATE="2026-08-01 09:00:00")],
+            appeals=[appeal(EXCEPTION_ID="A-done", COMPLAINT_STATUS="已处理", CREATE_DATE="2026-09-22 10:00:00")])
+        query = monitoring_window.CaseQuery(dt.date(2026, 9, 15), dt.date(2026, 9, 30), open_only=False)
+        result = source.search_cases(self.open, ["ronghui:complaints_against", "ronghui:appeals"], query, accounts=ONE)
+        self.assertEqual([], result["failures"])
+        self.assertEqual({"C-open", "C-done", "A-done:2026-09-22 10:00:00"}, {item["id"] for item in result["items"]})
+        self.assertEqual({"ronghui"}, {item["system"] for item in result["items"]})
+        call = self.calls("FIND_TAB_EXCEPTION_SIDE")[-1]
+        self.assertIn("2026/09/15 00:00:00", call.kwargs["data"]["EXCEPTION_DATE"])
+        open_only = monitoring_window.CaseQuery(dt.date(2026, 9, 15), dt.date(2026, 9, 30), keyword="syn-done")
+        self.assertEqual([], source.search_cases(self.open, ["ronghui:complaints_against"], open_only, accounts=ONE)["items"])
+        keyword = monitoring_window.CaseQuery(dt.date(2026, 9, 15), dt.date(2026, 9, 30), keyword="syn-done", open_only=False)
+        self.assertEqual(["C-done"], [item["id"] for item in
+                                      source.search_cases(self.open, ["ronghui:complaints_against"], keyword, accounts=ONE)["items"]])
+        with self.assertRaises(ValueError):
+            monitoring_window.CaseQuery(dt.date(2026, 9, 1), dt.date(2026, 10, 2))
+
     def test_center_account_keeps_only_operations_yard_records(self):
         """用户 2026-11-27：操作场账号每一类都只保留责任方/发起方是邵阳操作场的记录。"""
         center = (("default", "操作场账号", "ronghui_default"),)
@@ -561,3 +583,33 @@ class MonitoringAdapterIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ComplaintCasesAggregationTests(unittest.TestCase):
+    """投诉/仲裁页（用户 2026-12-02）：两平台合并、按时间倒序，读不到的来源写明原因。"""
+
+    def test_merges_platforms_and_reports_failures(self):
+        ronghui = {"items": [{"id": "R1", "system": "ronghui", "category_id": "ronghui:appeals", "occurred_at": "2026-11-01"}],
+                   "failures": ["申诉：大祥站账号：登录失效"]}
+        yunda = {"items": [{"id": "Y1", "system": "yunda", "category_id": "yunda:arbitrations", "occurred_at": "2026-11-02"}],
+                 "failures": []}
+        session = Mock()
+        with patch.object(source, "search_cases", return_value=ronghui) as rh, \
+                patch("agent.tms_runtime.monitoring_yunda.search_cases", return_value=yunda), \
+                patch.object(monitoring, "_open_session", return_value=session):
+            result = monitoring.build_complaint_cases(categories=[], date_from="2026-11-01", date_to="2026-11-07",
+                                                      keyword="SYN", open_only=False)
+        self.assertEqual(["Y1", "R1"], [item["id"] for item in result["items"]])
+        self.assertEqual(["仲裁", "申诉"], [item["category_label"] for item in result["items"]])
+        self.assertEqual(["融辉申诉：大祥站账号：登录失效"], result["failures"])
+        self.assertFalse(result["complete"])
+        self.assertEqual(2, len(result["create_actions"]))  # 投诉方登记与申诉的“新增”
+        query = rh.call_args.args[2]
+        self.assertEqual(("SYN", False), (query.keyword, query.open_only))
+        session.close.assert_called_once()
+
+    def test_rejects_ranges_over_the_platform_limit(self):
+        result = monitoring.build_complaint_cases(categories=["yunda:arbitrations"], date_from="2026-09-01",
+                                                  date_to="2026-10-15")
+        self.assertFalse(result["ok"])
+        self.assertIn("31 天", result["message"])

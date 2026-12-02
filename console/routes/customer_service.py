@@ -20,6 +20,12 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     if path == "/modules/customer-service":
         app._render_customer_service(handler, query)
         return True
+    if path == "/modules/customer-service/complaints":
+        app._render_complaint_cases(handler)
+        return True
+    if path == "/customer-service/complaints/cases":
+        app._handle_complaint_cases(handler, query)
+        return True
     if path == "/customer-service/problems/attachments/preview":
         app._handle_customer_service_attachment_preview(handler, query)
         return True

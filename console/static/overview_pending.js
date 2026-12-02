@@ -80,7 +80,7 @@
       if (status) {
         const more = (latest.total || 0) > items.length ? `显示最早的 ${items.length} 条，共 ${latest.total} 条` : "";
         status.textContent = items.length
-          ? ([more, latest.errors ? "部分来源最近采集未成功，数据可能不是最新" : ""].filter(Boolean).join("；") || "来自客户服务已发布数据，按等待时间排序")
+          ? ([more, latest.errors ? "部分来源最近采集未成功，数据可能不是最新" : ""].filter(Boolean).join("；") || "来自问题件处理已发布数据，按等待时间排序")
           : "没有等待回复的问题件。";
         status.dataset.status = latest.errors ? "warning" : "";
       }
@@ -106,7 +106,7 @@
         page.querySelectorAll("[data-overview-pending-total]").forEach((node) => { node.textContent = String(total); });
         page.querySelectorAll("[data-overview-pending-note]").forEach((node) => { node.textContent = `问题件 ${total}`; });
         page.querySelectorAll("[data-overview-pending-more]").forEach((node) => {
-          node.textContent = `在客户服务中查看全部 ${total} 条待确认 →`;
+          node.textContent = `在问题件处理中查看全部 ${total} 条待确认 →`;
         });
         publish(true);
       } catch (error) {

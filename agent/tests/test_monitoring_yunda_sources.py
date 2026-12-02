@@ -171,6 +171,25 @@ class WindowedSourceTests(FixedToday):
         self.assertFalse(list_call.kwargs["allow_redirects"])
         current.post.assert_not_called()
 
+    def test_case_search_reads_every_state_in_the_chosen_range(self):
+        """投诉/仲裁页（用户 2026-12-02）：全部状态不传 disposeState（原页只读核对），按单号筛选。"""
+        current = session()
+        rows = [arbitration_row(), arbitration_row(declId="ARB-2", waybillCode="SYN-2", disposeState="结算审核通过")]
+        current.get.side_effect = [ARB_LANDING, Response({"total": 2, "rows": rows}), empty_page()]
+        query = monitoring_window.CaseQuery(dt.date(2026, 11, 1), dt.date(2026, 11, 20), keyword="syn-2", open_only=False)
+        result = source.search_cases(current, query)
+        self.assertEqual([], result["failures"])
+        self.assertEqual(["ARB-2"], [item["id"] for item in result["items"]])
+        self.assertEqual("yunda:arbitrations", result["items"][0]["category_id"])
+        params = current.get.call_args_list[1].kwargs["params"]
+        self.assertNotIn("disposeState", params)
+        self.assertEqual(("2026-11-01", "2026-11-20"), (params["startDate"], params["endDate"]))
+        current = session()
+        current.get.side_effect = [ARB_LANDING, Response({"total": 1, "rows": [rows[1]]}), empty_page()]
+        failed = source.search_cases(current, monitoring_window.CaseQuery(dt.date(2026, 11, 1), dt.date(2026, 11, 20)))
+        self.assertEqual([], failed["items"])  # 未完结查询返回终态：明确失败，不显示
+        self.assertIn("已结束", failed["failures"][0])
+
     def test_arbitration_item_colors_follow_original_page_legend(self):
         refund = source._arbitration_item(arbitration_row(disposeState="退单，可继续申报", money="5000.01"))
         self.assertEqual(("danger", True), (refund["status_tone"], refund["large_amount"]))

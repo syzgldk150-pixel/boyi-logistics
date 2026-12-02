@@ -39,6 +39,7 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
         "tracking",
         "receipts",
         "customer_service",
+        "complaints",
         "finance",
         "finance_ronghui_bills",
         "finance_yunda_bills",
@@ -68,6 +69,8 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
         "/waybills",
         "/tracking",
         "/receipts",
+        "/modules/customer-service",
+        "/modules/customer-service/complaints",
     ]
     assert [item["route"] for item in CONSOLE_NAVIGATION if item["group"] == "finance"] == [
         "/modules/finance",

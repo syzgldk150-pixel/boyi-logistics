@@ -19,7 +19,7 @@ import requests
 
 from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime import monitoring_window
-from agent.tms_runtime.monitoring_window import RECENT_NOTE, is_recent, latest_activity
+from agent.tms_runtime.monitoring_window import RECENT_NOTE, CaseQuery, is_recent, latest_activity
 from shared.original_page_actions import (
     arbitration_redeclare_spec, arbitration_specs, cssp_permissions, cssp_receive_specs, cssp_specs, cui_reply_specs, transfer_specs,
 )
@@ -246,23 +246,41 @@ def _arbitration_state(row: dict) -> str:
     return _text(row.get("disposeState")).replace("，", ",")
 
 
-def _arbitration_rows(session: Any) -> list[dict]:
+def _arbitration_rows(session: Any, query: CaseQuery | None = None) -> list[dict]:
+    """申报时间或最新处理时间落在所选日期（消息中心为最近 3 天）的仲裁。
+
+    未结束只传除三个终态外的状态代码；“全部状态”不传 disposeState（2026-12-02 原页只读核对：
+    原页状态下拉 14 个代码，不传时返回含结算审核通过等终态在内的全部记录）。"""
     _open_arbitration_session(session)
     headers = {"Referer": ARBITRATION_PAGE, "X-Requested-With": "XMLHttpRequest"}
     rows: list[dict] = []
-    start, end = _recent_range()
-    # 申报时间或最新处理时间落在最近 3 天的仲裁都显示。
+    start, end = _recent_range() if query is None else (query.start, query.end)
+    open_only = query is None or query.open_only
     for search_date in ("k.declare_date", "g.assignment_update_time"):
         def fetch(page: int, search_date: str = search_date):
             params = {"searchDate": search_date, "startDate": start.isoformat(), "endDate": end.isoformat(),
-                      "belongCate": "arbitrament", "disposeState": ARBITRATION_OPEN_CODES,
-                      "limit": FETCH_PAGE_SIZE, "offset": (page - 1) * FETCH_PAGE_SIZE}
+                      "belongCate": "arbitrament", "limit": FETCH_PAGE_SIZE, "offset": (page - 1) * FETCH_PAGE_SIZE}
+            if open_only:
+                params["disposeState"] = ARBITRATION_OPEN_CODES
             return _rows(_request(session, "get", ARBITRATION_LIST, params=params, headers=headers, timeout=20))
         rows.extend(_read_all(fetch))
     merged = _merge(rows, "declId", "仲裁")
-    if any(_arbitration_state(row) in ARBITRATION_FINAL_STATES or not _arbitration_state(row) for row in merged):
+    if any(not _arbitration_state(row) or (open_only and _arbitration_state(row) in ARBITRATION_FINAL_STATES)
+           for row in merged):
         raise SourceError("韵达仲裁返回了已结束或无状态的记录，已停止展示该查询结果。")
+    if query is not None:
+        merged = [row for row in merged if query.matches(row.get("waybillCode"), row.get("declId"))]
     return merged
+
+
+def search_cases(session: Any, query: CaseQuery) -> dict[str, Any]:
+    """投诉/仲裁页的韵达仲裁完整列表：与消息中心同一读取和条目（用户 2026-12-02）。"""
+    try:
+        items = [{**_arbitration_item(row), "system": "yunda", "category_id": "yunda:arbitrations"}
+                 for row in _arbitration_rows(session, query)]
+    except Exception as exc:
+        return {"items": [], "failures": [f"仲裁：{_failure(exc)['message']}"]}
+    return {"items": items, "failures": []}
 
 
 def _transfer_rows(session: Any) -> list[dict]:

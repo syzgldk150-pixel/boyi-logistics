@@ -40,3 +40,39 @@ def is_recent(values: Iterable[Any]) -> bool:
     """A record without any readable time stays visible: it cannot be proven stale."""
     dates = [day for day in (_date(value) for value in values) if day is not None]
     return not dates or max(dates) >= cutoff_date()
+
+
+# 投诉/仲裁完整列表（用户 2026-12-02）：与消息中心同一读取，只把“最近 3 天、未完结”换成所选日期、状态和单号。
+CASE_QUERY_MAX_DAYS = 31  # 融辉投诉与韵达仲裁原页一次最多查 31 天
+
+
+class CaseQuery:
+    """一次列表查询的条件；``CaseQuery.recent()`` 就是消息中心的口径。"""
+
+    __slots__ = ("start", "end", "keyword", "open_only")
+
+    def __init__(self, start: dt.date, end: dt.date, *, keyword: str = "", open_only: bool = True) -> None:
+        if end < start:
+            raise ValueError("结束日期不能早于开始日期。")
+        if (end - start).days + 1 > CASE_QUERY_MAX_DAYS:
+            raise ValueError(f"一次最多查询 {CASE_QUERY_MAX_DAYS} 天。")
+        self.start, self.end = start, end
+        self.keyword = str(keyword or "").strip()
+        self.open_only = bool(open_only)
+
+    @classmethod
+    def recent(cls) -> "CaseQuery":
+        end = today()
+        return cls(cutoff_date(end), end)
+
+    def in_range(self, values: Iterable[Any]) -> bool:
+        """任一原系统时间落在所选日期内；没有可读时间的记录不能证明过期，照常显示。"""
+        dates = [day for day in (_date(value) for value in values) if day is not None]
+        return not dates or any(self.start <= day <= self.end for day in dates)
+
+    def matches(self, *texts: Any) -> bool:
+        """单号或正文包含关键词（不区分大小写）；没填关键词时都算。"""
+        if not self.keyword:
+            return True
+        needle = self.keyword.lower()
+        return any(needle in str(text or "").lower() for text in texts)

@@ -27,7 +27,7 @@ from shared.plugin_management import management_for
 CONSOLE_MODULES = {
     "business.query": ("业务查询", "寄件运单、物流轨迹和回单查询", False),
     "waybill.write": ("运单录入", "可见：打开录单与 OCR 页面；可操作：开单、修改、绑定平台运单", True),
-    "customer_service": ("客户服务", "可见：查看问题件；可操作：回复、登记、审核回单", True),
+    "customer_service": ("问题件处理", "含投诉/仲裁。可见：查看问题件、投诉与仲裁；可操作：回复、登记、处理投诉仲裁、审核回单", True),
     "receipt.share": ("客户共享", "可见：查看共享链接；可操作：维护规则，生成、停用、重置链接", True),
     "dispatch": ("货拉拉调度", "线路规划与询价", False),
     "line_haul": ("专线分流", "可见：查询专线；可操作：维护专线信息", True),
@@ -47,7 +47,7 @@ AGENT_CAPABILITIES = {
     "warehouse.monitor": ("监控查询", "按单号查询卸车录像与仓库位置", "read"),
     "finance.read": ("财务数据", "查询财务汇总和经营情况；“仅私聊”时群聊里不回答", "private"),
     "plugins.execute": ("执行插件", "触发已安装插件并确认候选", "write"),
-    "customer_service": ("客户服务", "执行客服类插件", "write"),
+    "customer_service": ("问题件处理", "执行客服类插件", "write"),
     "finance.manage": ("财务采集", "执行财务采集插件；需同时允许财务数据", "write"),
     "accounts.manage": ("业务账号登录", "发送和提交各平台登录验证码（本身即逐步确认）", "read"),
 }

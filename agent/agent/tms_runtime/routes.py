@@ -20,6 +20,7 @@ from agent.tms_runtime.errors import TMSAuthStateError, auth_error_payload
 from agent.tms_runtime.direct_business import DirectBusinessError, DirectBusinessService
 from agent.tms_runtime.account_manager import get_account_manager
 from agent.tms_runtime.monitoring import (
+    build_complaint_cases,
     build_daily_sign_monitoring_snapshot,
     build_monitoring_detail_link,
     build_monitoring_items,
@@ -645,6 +646,19 @@ def monitoring_items(
     force: bool = False,
 ):
     return build_monitoring_items(system=system, category_id=category_id, page=page, force=force)
+
+
+@router.get("/admin/monitoring/cases")
+def monitoring_cases(
+    date_from: str,
+    date_to: str,
+    categories: str = "",
+    keyword: str = Query(default="", max_length=64),
+    open_only: bool = True,
+):
+    """投诉/仲裁页的完整列表（只读），与消息中心同一读取和条目。"""
+    return build_complaint_cases(categories=[part for part in categories.split(",") if part], date_from=date_from,
+                                 date_to=date_to, keyword=keyword, open_only=open_only)
 
 
 @router.post("/admin/monitoring/detail-link")

@@ -7,7 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Callable
 
 from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime.session_broker import get_session_broker
@@ -664,3 +664,59 @@ def build_monitoring_detail_link(payload: dict[str, Any] | None) -> dict[str, An
     category = matches[0]
     return {"ok": True, "system": system, "category_id": category_id, "title": category["title"],
             "mode": "external", "open_url": category["open_url"], "embed_url": "", "frame_allowed": False}
+
+
+# 投诉/仲裁页（用户 2026-12-02）：融辉被投诉、投诉方登记、申诉与韵达仲裁的完整列表。读取、条目与处理按钮
+# 和消息中心同一套（monitoring_ronghui.search_cases / monitoring_yunda.search_cases），消息中心就是
+# “最近 3 天、未完结”的这一部分；只读，不执行任何原页动作。
+CASE_CATEGORIES = {
+    "ronghui:complaints_against": "被投诉", "ronghui:complaints_filed": "投诉方登记",
+    "ronghui:appeals": "申诉", "yunda:arbitrations": "仲裁",
+}
+
+
+def build_complaint_cases(*, categories: list[str], date_from: str, date_to: str, keyword: str = "",
+                          open_only: bool = True) -> dict[str, Any]:
+    from agent.tms_runtime import monitoring_ronghui, monitoring_yunda
+    from agent.tms_runtime.monitoring_window import CaseQuery
+
+    wanted = [category for category in categories if category in CASE_CATEGORIES] or list(CASE_CATEGORIES)
+    try:
+        query = CaseQuery(date.fromisoformat(date_from), date.fromisoformat(date_to),
+                          keyword=keyword[:64], open_only=open_only)
+    except ValueError as exc:
+        message = str(exc) if "日期" in str(exc) or "天" in str(exc) else "日期格式无效。"
+        return {"ok": False, "error_code": "INVALID_CASE_QUERY", "message": message, "items": []}
+    ronghui_ids = [category for category in wanted if category.startswith("ronghui:")]
+    jobs: dict[str, Callable[[], dict[str, Any]]] = {}
+    if ronghui_ids:
+        jobs["ronghui"] = lambda: monitoring_ronghui.search_cases(_open_session, ronghui_ids, query)
+    if "yunda:arbitrations" in wanted:
+        def yunda() -> dict[str, Any]:
+            session = _open_session("yunda")
+            try:
+                return monitoring_yunda.search_cases(session, query)
+            finally:
+                session.close()
+        jobs["yunda"] = yunda
+    items: list[dict[str, Any]] = []
+    failures: list[str] = []
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="complaint-cases") as executor:
+        futures = {name: executor.submit(job) for name, job in jobs.items()}
+        for name, future in futures.items():
+            label = "韵达" if name == "yunda" else "融辉"
+            try:
+                result = future.result()
+            except Exception as exc:
+                known = isinstance(exc, (monitoring_yunda.SourceError, monitoring_ronghui.RonghuiMonitoringError,
+                                         TMSAuthStateError))
+                failures.append(f"{label}：{exc if known else '读取失败，请稍后重试'}")
+                continue
+            items.extend(result["items"])
+            failures.extend(f"{label}{note}" for note in result["failures"])
+    for item in items:
+        item["category_label"] = CASE_CATEGORIES[item["category_id"]]
+    items.sort(key=lambda item: item.get("occurred_at") or "", reverse=True)
+    create = [action for action in (monitoring_ronghui.create_actions(category) for category in ronghui_ids) if action]
+    return {"ok": True, "items": items, "total": len(items), "failures": failures, "create_actions": create,
+            "complete": not failures, "updated_at": _now_label()}

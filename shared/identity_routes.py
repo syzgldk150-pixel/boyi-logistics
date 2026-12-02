@@ -149,6 +149,8 @@ def agent_permission(method: str, path: str) -> str:
         reads = {"/internal/v1/admin/customer-service/ai/suggest", "/internal/v1/admin/customer-service/ai/status",
                  "/internal/v1/admin/customer-service/ai/stats"}
         return _level("customer_service", read or path in reads)
+    if path == "/internal/v1/admin/monitoring/cases":
+        return "customer_service:view"  # 投诉/仲裁页的完整列表：只读
     if _under(path, "/internal/v1/admin/receipt-shares"):
         return "receipt.share:operate"
     if _under(path, "/internal/v1/admin/finance"):

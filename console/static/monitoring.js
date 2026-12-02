@@ -382,7 +382,7 @@
     activeCategory = null;
     renderTabs(latestSnapshot, allCategories(latestSnapshot));
     renderMetrics(allCategories(latestSnapshot));
-    setText(els.detailSubtitle, '客户服务 · 等待回复的问题件，按等待时间排序');
+    setText(els.detailSubtitle, '问题件处理 · 等待回复的问题件，按等待时间排序');
     setItemsStatus('正在读取待确认问题件…');
     if (els.pendingMore) els.pendingMore.hidden = false;
     if (els.more) els.more.hidden = true;

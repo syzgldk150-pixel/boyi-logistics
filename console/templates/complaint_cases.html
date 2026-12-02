@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block title %}投诉/仲裁 | {{ app_title }}{% endblock %}
+{% block body_class %}complaint-cases-page{% endblock %}
+{% block breadcrumb %}投诉/仲裁{% endblock %}
+{% block subtitle %}融辉投诉、申诉与韵达仲裁{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/complaint_cases.css?v=20261202-new">{% endblock %}
+
+{% block content %}
+{# 投诉/仲裁（用户 2026-12-02）：问题件处理下的子模块。列表与消息中心“投诉·仲裁”同一套读取和处理按钮，
+   消息中心只是其中“最近 3 天、未完结”的部分；每次查询都实时读原平台，不显示旧数据。 #}
+<section class="cc" data-complaint-cases data-max-span="{{ max_span_days }}">
+  <form class="cc-filters" data-cc-filters novalidate>
+    <label class="cc-field cc-field--wide">单号 / 内容
+      <input type="search" data-cc-keyword placeholder="运单号、编号或正文" autocomplete="off" maxlength="64"></label>
+    <label class="cc-field">类别
+      <select data-cc-category>
+        <option value="">全部类别</option>
+        {% for category_id, label in categories %}<option value="{{ category_id }}">{{ label }}</option>{% endfor %}
+      </select></label>
+    <label class="cc-field">状态
+      <select data-cc-status>
+        <option value="open">未完结</option>
+        <option value="all">全部状态</option>
+      </select></label>
+    <label class="cc-field">开始 <input type="date" data-cc-start></label>
+    <label class="cc-field">结束 <input type="date" data-cc-end></label>
+    <div class="cc-quick" role="group" aria-label="快捷区间" data-cc-quick></div>
+    <button type="submit" class="primary-btn" data-cc-query>查询</button>
+    <p class="cc-error" data-cc-date-error role="alert" hidden></p>
+  </form>
+
+  <section class="cc-result" aria-label="投诉与仲裁">
+    <div class="cc-result__head">
+      <p class="cc-status" data-cc-status-text aria-live="polite">等待查询</p>
+      <div class="cc-create" data-cc-create hidden></div>
+      <span class="cc-count"><strong data-cc-total>0</strong> 条</span>
+    </div>
+    <ul class="cc-failures" data-cc-failures hidden></ul>
+    <div class="cc-table-wrap">
+      <table class="cc-table">
+        <thead><tr><th>类别</th><th>单号</th><th>标题</th><th>状态</th><th>内容</th><th>最近动态</th><th>来源</th><th>操作</th></tr></thead>
+        <tbody data-cc-body><tr><td colspan="8" class="cc-empty">选好条件后点“查询”</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/original_page_attachments.js?v=20261128-arbitration"></script>
+<script src="/static/original_page_actions.js?v=20261201-inline"></script>
+<script src="/static/complaint_form.js?v=20261201-inline"></script>
+<script src="/static/arbitration_form.js?v=20261201-inline"></script>
+<script src="/static/complaint_cases.js?v=20261202-new"></script>
+{% endblock %}
