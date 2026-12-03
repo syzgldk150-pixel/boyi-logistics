@@ -505,6 +505,22 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertTrue(any(name == "Content-Security-Policy" for name, _value in handler.sent_headers))
         self.assertNotIn("set-cookie", {name.lower() for name, _value in handler.sent_headers})
 
+    def test_customer_service_attachment_preview_with_chinese_filename_sends_latin1_headers(self):
+        """2026-12-03：融辉附件名是“微信图片_….png”，原样写进响应头会让整个响应报错、图片显示不出来。"""
+        app = self._build_app()
+        app._call_customer_service_problem_agent = lambda payload, **_kwargs: {"ok": True, "data": {"ok": True, "data": {
+            "ok": True, "content_type": "image/png", "filename": "微信图片_20260101_1.png",
+            "body_base64": "iVBORw0KGgpwYXlsb2Fk"}}}
+        handler = _Handler()
+        app._handle_customer_service_attachment_preview(handler, {
+            "platform": ["yunda"], "account_id": ["yunda-a"],
+            "src": ["https://kyproblem.yunda56.com/ky_problem/public/static/problem/image/a.png"],
+            "request_uuid": [BROWSER_REQUEST_UUID]})
+        self.assertEqual(HTTPStatus.OK, handler.status)
+        disposition = dict(handler.sent_headers)["Content-Disposition"]
+        disposition.encode("latin-1")  # 浏览器服务器写响应头用 latin-1，中文会直接报错
+        self.assertIn("filename*=UTF-8''%E5%BE%AE%E4%BF%A1", disposition)
+
     def test_customer_service_attachment_preview_rejects_svg_even_when_agent_claims_png(self):
         app = self._build_app()
 

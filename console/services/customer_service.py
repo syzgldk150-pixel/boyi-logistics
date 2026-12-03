@@ -890,7 +890,12 @@ class CustomerServiceMixin:
             content_type,
             cache_control="no-store",
             extra_headers={
-                "Content-Disposition": f'inline; filename="{filename}"',
+                # 原站文件名常是中文（微信图片_….png）：响应头只能放拉丁字符，原样写会让整个响应报错、
+                # 图片显示不出来（2026-12-03）。ASCII 名兜底，真名放 filename*。
+                "Content-Disposition": (
+                    f'inline; filename="{filename.encode("ascii", "ignore").decode() or "problem-attachment"}"; '
+                    f"filename*=UTF-8''{quote(filename, safe='')}"
+                ),
                 "Content-Security-Policy": "sandbox; default-src 'none'",
                 "X-Content-Type-Options": "nosniff",
             },

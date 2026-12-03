@@ -2541,14 +2541,14 @@ body.dispatch-page .notice { display: none; }
   border-top: 1px solid var(--line);
   background: var(--canvas);
 }
+/* 单栏：原页回复表单（problem_reply_form.js）自己分左右栏。11-27 去掉处理状态后仍是“180px＋剩余”两栏，
+   表单被挤进 180px、右边回复框压成 0 宽（2026-12-03 修）。 */
 .customer-service-problem-reply-fields {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
-.customer-service-problem-reply-fields .customer-service-field[hidden] { display: none; }
-.customer-service-problem-reply-fields:has(> .customer-service-field--status[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .customer-service-problem-reply textarea {
   min-height: 72px;
 }
