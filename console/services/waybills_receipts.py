@@ -441,6 +441,12 @@ class WaybillsReceiptsServiceMixin:
     def _receipt_default_date() -> str:
         return datetime.now().strftime("%Y-%m-%d")
 
+    @classmethod
+    def _receipt_default_range(cls) -> tuple[str, str]:
+        """回单管理不选日期时默认过去 7 天（含今天；2026-12-03 用户定，原为只查今天）。"""
+        today = datetime.strptime(cls._receipt_default_date(), "%Y-%m-%d")
+        return (today - timedelta(days=6)).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d")
+
     def _receipt_filters_from_query(self, query: dict[str, list[str]]) -> dict[str, str]:
         def first_value(name: str, default: str = "") -> str:
             return str((query or {}).get(name, [default])[0] or "").strip()
@@ -454,9 +460,7 @@ class WaybillsReceiptsServiceMixin:
         date_from = first_value("date_from")
         date_to = first_value("date_to")
         if not date_from and not date_to:
-            today = self._receipt_default_date()
-            date_from = today
-            date_to = today
+            date_from, date_to = self._receipt_default_range()
         return {
             "platform": platform,
             "direction": "send",

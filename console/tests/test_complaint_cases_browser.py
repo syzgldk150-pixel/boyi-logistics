@@ -77,8 +77,13 @@ def test_lists_cases_with_the_same_actions_and_rejects_long_ranges(browser):
     with context:
         page.route("**/*", serve)
         page.goto(f"{ORIGIN}/modules/customer-service/complaints")
+        # 2026-12-03：打开页面不自动查询，先提示选好条件后点“查询”。
+        page.wait_for_function("document.querySelector('.cc-table') !== null")
+        page.wait_for_timeout(300)
+        assert queries == [] and "点“查询”" in page.inner_text(".cc-table")
+        page.click("[data-cc-query]")
         page.wait_for_selector(".cc-table tbody tr .cc-open")
-        # Opening the page queries the default 过去7天, open records only, every category.
+        # 查询默认过去7天、只看未完结、全部类别。
         assert queries[0]["status"] == "open" and queries[0]["categories"] == "" and queries[0]["date_from"] <= queries[0]["date_to"]
         assert page.inner_text("[data-cc-total]") == "2"
         assert "罚款金额>5000" in page.inner_text(".cc-table")

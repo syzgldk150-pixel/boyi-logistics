@@ -191,5 +191,5 @@
   }
 
   els.form.addEventListener("submit", (event) => { event.preventDefault(); load(); });
-  load();
+  // 2026-12-03 用户定：打开页面不自动查询，选好条件后点“查询”才读原平台。
 })();

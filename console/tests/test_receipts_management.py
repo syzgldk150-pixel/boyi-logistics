@@ -7,7 +7,7 @@ import tempfile
 import types
 import unittest
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
@@ -680,7 +680,7 @@ class ReceiptRouteTests(unittest.TestCase):
                 "receipt_status": "all",
                 "audit_status": "待审核",
                 "photo_status": "has_photo",
-                "date_from": today,
+                "date_from": (datetime.now() - timedelta(days=6)).strftime("%Y-%m-%d"),  # 默认过去 7 天
                 "date_to": today,
             },
             repo.search_calls[0]["filters"],
@@ -694,7 +694,7 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertIn("data-receipt-audit-modal", html)
         self.assertIn("data-receipt-spinner", html)
         self.assertIn('name="queried" value="1"', html)
-        self.assertIn(f'value="{today}" data-receipt-date-from', html)
+        self.assertIn(f'value="{(datetime.now() - timedelta(days=6)).strftime("%Y-%m-%d")}" data-receipt-date-from', html)  # 默认过去 7 天
         self.assertIn(f'value="{today}" data-receipt-date-to', html)
         self.assertNotIn("/ky_inms/public/index.php/business/waybill/delivery/index.html", html)
         self.assertIn("审核直接提交原平台", html)
@@ -1453,7 +1453,7 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertEqual([], repo.upserted_records)
         self.assertEqual([], repo.upserted_attachments)
 
-    def test_receipts_query_defaults_empty_date_range_to_today(self):
+    def test_receipts_query_defaults_empty_date_range_to_last_seven_days(self):
         repo = _ReceiptRepo()
         app = _build_app(repo)
         today = datetime.now().strftime("%Y-%m-%d")
@@ -1484,7 +1484,9 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertEqual(HTTPStatus.OK, handler.status)
         self.assertTrue(payload["ok"])
         arguments = app.last_call["payload"]["params"]
-        self.assertEqual(today, arguments["date_from"])
+        # 2026-12-03 用户定：不选日期默认过去 7 天（含今天）。
+        week_start = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=6)).strftime("%Y-%m-%d")
+        self.assertEqual(week_start, arguments["date_from"])
         self.assertEqual(today, arguments["date_to"])
 
     def test_receipt_yunda_live_proxy_uses_receipt_prefix_and_existing_agent_endpoint(self):

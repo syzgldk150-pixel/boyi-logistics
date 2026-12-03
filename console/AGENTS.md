@@ -192,7 +192,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - `templates/base.html`
   - `app.py`
   - `database.py`
-  - 页面入口 `/receipts` 使用本地 `receipt_records/receipt_attachments/receipt_audit_logs`。查询走普通 receipts-query，审核走 receipts-audit 直接业务动作；独立读回核验成功后才更新本地审核状态，未知结果不得伪造成功。不创建旧 Command/Run 或隐式写 iframe。
+  - 页面入口 `/receipts` 使用本地 `receipt_records/receipt_attachments/receipt_audit_logs`。不选日期时默认过去 7 天（含今天，2026-12-03 用户定，原为只查今天）。查询走普通 receipts-query，审核走 receipts-audit 直接业务动作；独立读回核验成功后才更新本地审核状态，未知结果不得伪造成功。不创建旧 Command/Run 或隐式写 iframe。
 - 改回单客户共享（规格 ⑩a/⑩b，对外页面 ⑩c 由独立共享服务承载）：
   - `templates/receipt_shares.html`、`static/receipt_shares.js`、`static/receipt_shares.css`、`services/receipt_shares.py`、`routes/receipts.py`
   - 入口 `/receipts/shares`，回单页卡头“客户共享”按钮只对持有 `receipt.share` 权限（`shared/identity_permissions.py`，可在身份管理中分配；超级管理员自带）的账号显示；应急 Basic Auth 明确拒绝。
@@ -228,7 +228,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 - 改投诉/仲裁页（用户 2026-12-02，问题件处理的子菜单，入口 `/modules/customer-service/complaints`）：
   - `templates/complaint_cases.html`、`static/complaint_cases.js`/`.css`、`services/complaint_cases.py`、`routes/customer_service.py`。
   - 外观与问题件处理一致（用户 2026-12-03）：直接复用 `customer-service-*` 样式（筛选卡、“投诉/仲裁工作台”标题与总数、平台标签、表格与行按钮），“查询”“新增投诉/申诉”在页头 `page_actions`（查询按钮用 `form="cc-filters"` 提交）；`cc-*` 只作脚本与测试钩子，`complaint_cases.css` 只放本页列宽、状态徽标与展开行。手机上表格与问题件一样横向滑动。
-  - 与消息中心“投诉·仲裁”同一套：`GET /customer-service/complaints/cases` 只转发日期（最多 31 天）、类别、状态（未完结/全部）与单号到 Agent `/internal/v1/admin/monitoring/cases`（`customer_service:view`），Agent 用消息中心同一读取和条目（`monitoring_ronghui.search_cases`、`monitoring_yunda.search_cases`，条件为 `monitoring_window.CaseQuery`，消息中心即 `CaseQuery.recent()` 口径）；每次实时读原平台，读不到的来源写明原因、不显示旧数据。处理按钮用 `OriginalPageActions.renderButtons`（投诉 `ComplaintForm`、仲裁 `ArbitrationForm`），新增投诉/申诉用 Agent 给的 `create_actions`，提交仍走 `/customer-service/process`。韵达仲裁“全部状态”不传 `disposeState`（2026-12-02 原页只读核对）。浏览器回归见 `tests/test_complaint_cases_browser.py`。
+  - 与消息中心“投诉·仲裁”同一套：`GET /customer-service/complaints/cases` 只转发日期（最多 31 天）、类别、状态（未完结/全部）与单号到 Agent `/internal/v1/admin/monitoring/cases`（`customer_service:view`），Agent 用消息中心同一读取和条目（`monitoring_ronghui.search_cases`、`monitoring_yunda.search_cases`，条件为 `monitoring_window.CaseQuery`，消息中心即 `CaseQuery.recent()` 口径）；每次实时读原平台，读不到的来源写明原因、不显示旧数据。处理按钮用 `OriginalPageActions.renderButtons`（投诉 `ComplaintForm`、仲裁 `ArbitrationForm`），新增投诉/申诉用 Agent 给的 `create_actions`，提交仍走 `/customer-service/process`。韵达仲裁“全部状态”不传 `disposeState`（2026-12-02 原页只读核对）。打开页面不自动查询（2026-12-03 用户定），选好条件后点“查询”才读原平台。浏览器回归见 `tests/test_complaint_cases_browser.py`。
 - 改问题件处理工作台（原“客户服务”，2026-12-02 改名并归入“运单业务”）：
   - `templates/base.html`
   - `static/console_ui.js`
