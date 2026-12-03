@@ -3351,6 +3351,7 @@ body .line-haul-tool-btn {
 }
 
 .automation-plugin-interval { display: grid; gap: 12px; }
+.automation-plugin-interval[hidden] { display: none; }
 .automation-plugin-interval__range { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .automation-plugin-interval__range .auto-webhook-note { flex: 1 0 100%; margin: 0; }
 .automation-plugin-interval__range[hidden] { display: none; }

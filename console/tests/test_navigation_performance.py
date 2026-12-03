@@ -104,13 +104,13 @@ class NavigationPerformanceTests(unittest.TestCase):
         login_template = (CONSOLE_DIR / "templates" / "login.html").read_text(encoding="utf-8")
 
         self.assertNotIn("cdn.jsdelivr.net/npm/chart.js", template)
-        self.assertIn("/static/style.css?v=20261203-window1", template)
+        self.assertIn("/static/style.css?v=20261204-interval", template)
         self.assertIn("/static/assets/fonts/InterVariable-Latin.woff2", template)
         self.assertIn("/static/assets/fonts/SourceHanSansCN-UI.woff2", template)
         self.assertIn("/static/vendor/feather-4.29.2.min.js", template)
         self.assertIn("/static/console_ui.js?v=20261203-stale1", template)
         self.assertIn(
-            "/static/style.css?v=20261203-window1",
+            "/static/style.css?v=20261204-interval",
             login_template,
         )
         self.assertIn("/static/assets/fonts/InterVariable-Latin.woff2", login_template)

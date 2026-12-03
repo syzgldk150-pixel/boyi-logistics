@@ -179,7 +179,10 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
             page.route("**/*", lambda route: route.continue_()
                 if urlparse(route.request.url).hostname == "127.0.0.1" else route.abort())
             journey = Journey(page, shots, instance_name)
-            console.login(page, next_path="/automations")
+            # 像线上用户一样从概览点侧栏进自动化页（页签内打开），不直接整页打开
+            console.login(page, next_path="/")
+            page.locator(".sidebar a[href='/automations']").first.click()
+            expect(page.locator(".main-content:not([hidden]) [data-extension-open]")).to_be_visible(timeout=60000)
 
             try:
                 # 1. 安装：拖入 ZIP（等同选择文件）→ 检查 → 填名称、勾选权限 → 安装
@@ -215,6 +218,10 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
                 card.locator("[data-settings-toggle]").click()
                 kind = card.locator("[data-plugin-schedule-kind]")
                 options = kind.locator("option").evaluate_all("nodes => nodes.map(node => node.value)")
+                if "interval" in options and "daily_times" in options:
+                    # 切到“每天指定时间”时间隔/运行时段要藏起来（12-04 线上两种设置同时显示）
+                    kind.select_option("daily_times")
+                    expect(card.locator("[data-plugin-schedule-interval-field]")).to_be_hidden()
                 if "interval" in options:
                     kind.select_option("interval")
                     card.locator("[data-plugin-schedule-interval]").select_option("5")
