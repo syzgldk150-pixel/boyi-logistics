@@ -48,7 +48,9 @@ def collector_invocation_navigation(connection, invocation_id):
             WHERE BINARY publication.run_id=BINARY %s AND source.module='customer_service'
             ORDER BY source.source_id""", (invocation_id,))
         sources = [row_dict(cursor, row) for row in cursor.fetchall()]
-    query_path, = BUSINESS_MODULE_BY_CODE[module].page_contributions
+    # 模块主页面排第一，子页（如 2026-12-02 问题件处理下的“投诉/仲裁”）在后面；来源链接只指向主页面。
+    # 原先按“只有一个页面”拆包，加子页后每次读取采集执行结果都报 too many values to unpack。
+    query_path = BUSINESS_MODULE_BY_CODE[module].page_contributions[0]
     return {"status": "known", "module": module, "module_url": MODULE_PATHS[module],
         "message": "本次运行已记录的来源。" if sources else "本次运行尚无已核验的来源记录。",
         "sources": [{**source, "url": query_path + "?" + urlencode({"source_id": source["source_id"]})}
