@@ -535,6 +535,36 @@
     const feedback = card.querySelector("[data-extension-feedback]");
     const automationId = encodeURIComponent(card.dataset.automationId || "");
 
+    // 用服务器最新渲染的同一张卡片，就地替换执行按钮与项目权限的内容（保留原节点和它们的事件）。
+    const freshArticle = async (article) => {
+      const taskId = article?.dataset.taskId;
+      if (!taskId) return null;
+      const response = await fetch(window.location.href, {
+        credentials: "same-origin",
+        headers: { Accept: "text/html", "X-Requested-With": "ConsolePartialNavigation" },
+      });
+      if (!response.ok) return null;
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      return [...doc.querySelectorAll("[data-automation-task-row]")].find((row) => row.dataset.taskId === taskId) || null;
+    };
+    const refreshCardRuntime = async (article) => {
+      try {
+        const fresh = await freshArticle(article);
+        if (!fresh || !article.isConnected) return;
+        for (const selector of ["[data-run-now]", "[data-automation-project-governance]"]) {
+          const now = article.querySelector(selector);
+          const next = fresh.querySelector(selector);
+          if (!now || !next) continue;
+          [...now.attributes].forEach((attribute) => now.removeAttribute(attribute.name));
+          [...next.attributes].forEach((attribute) => now.setAttribute(attribute.name, attribute.value));
+          now.innerHTML = next.innerHTML;
+        }
+        window.ConsoleUI?.refreshIcons?.(article);
+      } catch (_error) {
+        // 只是展示刷新，失败不影响已完成的启停。
+      }
+    };
+
     const updateLifecycleCard = (action, payload) => {
       const projection = payload?.data && typeof payload.data === "object" ? payload.data : {};
       const nextRecordVersion = Number(projection.record_version || 0);
@@ -665,24 +695,41 @@
           const payload = await response.json().catch(() => null);
           if (!response.ok || payload?.ok !== true) {
             if ((payload?.error?.code || payload?.code) === "PLUGIN_INSTANCE_VERSION_CONFLICT") {
-              // 页面上的插件状态是旧的（例如在设置页保存后回到这里）：换成最新再点（2026-12-03）。
+              // 卡片记着的版本号是旧的（例如刚在卡片上保存了定时，或在设置页保存后回到这里）：
+              // 不整页刷新，读这张卡片最新的版本号；启用/暂停自动再试一次，卸载请用户再点（2026-12-03）。
               delete button.dataset.requestId;
-              setFeedback(feedback, "这个插件刚被修改过（例如保存了设置），正在刷新页面，刷新后请再点一次。", "error");
-              window.setTimeout(() => window.location.reload(), 1500);
+              const fresh = await freshArticle(card.closest("[data-automation-task-row]")).catch(() => null);
+              const freshCard = fresh?.querySelector("[data-extension-instance]");
+              const freshVersion = Number(freshCard?.dataset.recordVersion || "0");
+              const stillAllowed = fresh?.querySelector(`[data-extension-action="${CSS.escape(action)}"]`);
+              if (!freshCard || !Number.isInteger(freshVersion) || freshVersion <= recordVersion || !stillAllowed) {
+                setFeedback(feedback, "这个插件刚被修改过，请刷新页面后再操作。", "error");
+                button.disabled = false;
+                return;
+              }
+              card.dataset.recordVersion = String(freshVersion);
+              button.disabled = false;
+              if (action !== "uninstall" && button.dataset.versionRetried !== "true") {
+                button.dataset.versionRetried = "true";
+                button.click();
+                return;
+              }
+              setFeedback(feedback, "这个插件刚被修改过，已读取最新状态，请再点一次。", "error");
               return;
             }
             throw new Error(responseMessage(payload, "操作失败，请重试。"));
           }
           delete button.dataset.requestId;
+          delete button.dataset.versionRetried;
           updateLifecycleCard(action, payload);
           if (action !== "uninstall") button.disabled = false;
-          if (["enable", "disable"].includes(action) && window.ConsoleUI?.ensureModuleTab) {
-            // 启停会改变执行按钮、项目权限和统计，整页重新读取一次，免得一半新一半旧（2026-12-03）。
-            window.setTimeout(() => {
-              void window.ConsoleUI.ensureModuleTab(new URL(window.location.href), {reload: true, pushState: false});
-            }, 800);
+          if (["enable", "disable"].includes(action)) {
+            // 启停会改变执行按钮和项目权限：只重读这一张卡片的这两处，不整页刷新（2026-12-03 用户：
+            // 启用完整页刷新很突兀）。读不到就保持现状，下次打开页面时自然是最新的。
+            void refreshCardRuntime(card.closest("[data-automation-task-row]"));
           }
         } catch (error) {
+          delete button.dataset.versionRetried;
           setFeedback(
             feedback,
             error instanceof Error ? error.message : "操作失败，请重试。",

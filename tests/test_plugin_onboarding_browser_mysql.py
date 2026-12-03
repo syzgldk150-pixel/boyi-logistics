@@ -234,21 +234,19 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
                     expect(saved.first).to_be_visible(timeout=90000)
                     journey.snap("定时已保存")
 
-                # 5. 启用：不能报错；页面版本过时最多自动刷新一次再点
-                for attempt in range(2):
-                    enable = journey.card().locator('[data-extension-action="enable"]')
-                    expect(enable).to_be_enabled(timeout=60000)
-                    enable.click()
-                    feedback = journey.card().locator("[data-extension-feedback]")
-                    expect(feedback).to_be_visible(timeout=60000)
-                    if feedback.get_attribute("data-kind") == "success":
-                        break
-                    assert attempt == 0 and "刷新" in feedback.inner_text(), feedback.inner_text()
-                    page.wait_for_load_state("domcontentloaded")
-                    expect(journey.card()).to_be_visible(timeout=60000)
+                # 5. 启用：刚在卡片上保存过定时，卡片记着的版本号已旧；要自动读最新版本再试，
+                #    一次点击就启用成功，不报错、不整页刷新（2026-12-03 用户：启用完为什么整页刷新）
+                page.evaluate("document.querySelector('.main-content:not([hidden])').dataset.onboardingMark = '1'")
+                enable = journey.card().locator('[data-extension-action="enable"]')
+                expect(enable).to_be_enabled(timeout=60000)
+                enable.click()
+                feedback = journey.card().locator("[data-extension-feedback]")
+                expect(feedback).to_have_attribute("data-kind", "success", timeout=60000)
                 expect(journey.card().locator(".automation-plugin-state")).to_have_text("已启用")
                 # 启用后整页重新读取：执行按钮、项目权限都要跟着变，不能一半新一半旧
                 expect(journey.card().locator("[data-run-now]")).not_to_contain_text("启用后", timeout=30000)
+                # 只刷新卡片，不整页刷新（2026-12-03 用户：启用完整页刷新很突兀）
+                assert page.evaluate("document.querySelector('.main-content:not([hidden])').dataset.onboardingMark") == "1"
                 journey.snap("已启用")
 
                 # 6. 升级到下一个版本
