@@ -252,6 +252,26 @@ class GovernedTmsAdapterTests(unittest.TestCase):
         self.assertEqual(proof["observed_at"], result["meta"]["observed_at"])
         self.assertIn(proof["evidence_ref"], result["meta"]["evidence_refs"])
 
+    def test_receipts_audit_no_return_requires_finished_bill_readback(self):
+        params = {"platform": "ronghui", "result": "passed_no_return", "waybill_no": "R001"}
+        verification = {
+            "verified": True,
+            "external_id": "guid-1",
+            "waybill_no": "R001",
+            "audit_status": "2",
+            "observed_at": "2026-08-13T00:00:00Z",
+        }
+        missing = adapter.validate_receipts_audit_response(
+            {"ok": True, "data": {"ok": True, "verification": dict(verification)}}, params
+        )
+        self.assertFalse(missing.get("ok"))
+        finished = adapter.validate_receipts_audit_response(
+            {"ok": True, "data": {"ok": True, "verification": {**verification, "returnbill_status": "已完结"}}},
+            params,
+        )
+        self.assertNotEqual(False, finished.get("ok"))
+        self.assertFalse(finished.get("error"))
+
     def test_receipts_audit_requires_matching_readback(self):
         params = {
             "platform": "ronghui",

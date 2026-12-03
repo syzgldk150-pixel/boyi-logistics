@@ -118,6 +118,118 @@ class ReceiptAuditTests(unittest.TestCase):
         self.assertEqual("邵阳大祥站(管理员)", row["AUDIT_MAN"])
         self.assertNotIn("token", json.dumps(payload, ensure_ascii=False))
 
+    def _no_return_session(self):
+        class Response:
+            text = '{"success": true}'
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"success": True, "message": "数据保存成功"}
+
+        class Session:
+            def __init__(self):
+                self.cookies = {
+                    "userInfo": json.dumps(
+                        {
+                            "loginSiteCode": "7390004",
+                            "loginSiteName": "示例网点",
+                            "loginEmpCode": "73900040001",
+                            "loginEmpName": "示例管理员",
+                            "loginUserName": "示例管理员",
+                            "loginUserId": "u-1",
+                            "loginSiteType": "一级网点",
+                        },
+                        ensure_ascii=False,
+                    )
+                }
+                self.calls = []
+
+            def post(self, url, **kwargs):
+                self.calls.append({"url": url, "kwargs": kwargs})
+                return Response()
+
+        return Session()
+
+    def _run_no_return(self, session, *, process_rows, list_rows, direction="send", platform="ronghui"):
+        broker = types.SimpleNamespace(build_requests_session=lambda validate=True: session)
+        with (
+            patch.object(receipts_audit, "get_session_broker", return_value=broker),
+            patch.object(
+                receipts_audit,
+                "resolve_ronghui_entry_url",
+                return_value="https://tms.ronghuiwl.com/widget/home?authenticationKey=a&pageId=p",
+            ),
+            patch.object(receipts_audit, "fetch_ronghui_process_rows", return_value=process_rows),
+            patch.object(receipts_audit, "_fetch_ronghui_send_return_rows", return_value=list_rows) as list_mock,
+        ):
+            result = receipts_audit.run_once(
+                {
+                    "platform": platform,
+                    "direction": direction,
+                    "result": "passed_no_return",
+                    "waybill_no": "R0001",
+                    "raw_payload": {"GUID": "G1", "BILL_CODE": "R0001", "REPLY_CONTENT": ""},
+                }
+            )
+        return result, list_mock
+
+    def test_ronghui_no_return_audit_sets_bl_finish_and_finishes_bill(self):
+        session = self._no_return_session()
+        result, list_mock = self._run_no_return(
+            session,
+            process_rows=[{"GUID": "G1", "BILL_CODE": "R0001", "AUDIT_STATUS": "2", "BL_FINISH": 1}],
+            list_rows=[{"BILL_CODE": "R0001", "RETURNBILL_STATUS": "已完结"}],
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual("审核通过", result["audit_status"])
+        self.assertEqual("已完结", result["verification"]["returnbill_status"])
+        first = json.loads(session.calls[0]["kwargs"]["files"]["params"][1])[0]
+        self.assertEqual("TAB_PROCESS_RECORD_UPT", first["operationKey"])
+        self.assertEqual("2", first["data"][0]["AUDIT_STATUS"])
+        self.assertEqual(1, first["data"][0]["BL_FINISH"])
+        second = json.loads(session.calls[1]["kwargs"]["files"]["params"][1])[0]
+        self.assertEqual("TAB_BILL_UPT", second["operationKey"])
+        bill = second["data"][0]
+        self.assertEqual("已完结", bill["RETURNBILL_STATUS"])
+        self.assertEqual("R0001", bill["BILL_CODE"])
+        self.assertEqual("u-1", bill["MODIFIER_CODE"])
+        self.assertEqual("7390004", bill["MODIFY_SITE_CODE"])
+        list_mock.assert_called_once()
+
+    def test_ronghui_no_return_fails_when_bill_status_not_finished(self):
+        session = self._no_return_session()
+        result, _ = self._run_no_return(
+            session,
+            process_rows=[{"GUID": "G1", "BILL_CODE": "R0001", "AUDIT_STATUS": "2", "BL_FINISH": 1}],
+            list_rows=[{"BILL_CODE": "R0001", "RETURNBILL_STATUS": "待寄方审核"}],
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual("RONGHUI_RETURN_FINISH_FAILED", result["error_code"])
+        self.assertIn("待寄方审核", result["message"])
+
+    def test_ronghui_no_return_fails_when_bl_finish_not_read_back(self):
+        session = self._no_return_session()
+        result, list_mock = self._run_no_return(
+            session,
+            process_rows=[{"GUID": "G1", "BILL_CODE": "R0001", "AUDIT_STATUS": "2", "BL_FINISH": None}],
+            list_rows=[],
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual("POSTCONDITION_UNVERIFIED", result["error_code"])
+        self.assertEqual(1, len(session.calls))
+        list_mock.assert_not_called()
+
+    def test_no_return_only_for_ronghui_send(self):
+        for platform, direction in (("yunda", "send"), ("ronghui", "receive")):
+            session = self._no_return_session()
+            result, _ = self._run_no_return(session, process_rows=[], list_rows=[], platform=platform, direction=direction)
+            self.assertFalse(result["ok"])
+            self.assertEqual("UNSUPPORTED_AUDIT_RESULT", result["error_code"])
+            self.assertEqual([], session.calls)
+
     def test_ronghui_audit_fetches_process_guid_before_save(self):
         class Response:
             text = '{"success": true}'

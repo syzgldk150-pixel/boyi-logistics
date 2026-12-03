@@ -875,8 +875,8 @@ class WaybillsReceiptsServiceMixin:
             return
         body = self._parse_receipt_audit_body(handler)
         result_value = str(body.get("result") or "").strip().lower()
-        if result_value not in {"passed", "failed"}:
-            self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "message": "审核结果必须是 passed 或 failed。"})
+        if result_value not in {"passed", "passed_no_return", "failed"}:
+            self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "message": "审核结果必须是 passed、passed_no_return 或 failed。"})
             return
         reason = str(body.get("reason") or "").strip()
         try:

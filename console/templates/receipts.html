@@ -365,6 +365,48 @@
     transform: none;
   }
   .ghost-btn.receipt-audit-fail--locked { opacity: .55; cursor: not-allowed; }
+  .receipt-audit-split { position: relative; display: inline-flex; }
+  .receipt-audit-split:has(> .receipt-audit-mode-toggle:not([hidden])) > [data-receipt-audit-pass] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .receipt-audit-split > .receipt-audit-mode-toggle[hidden] { display: none; }
+  .receipt-audit-split > .receipt-audit-mode-toggle {
+    min-width: 36px;
+    padding-inline: 8px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-left: 1px solid rgb(255 255 255 / .28);
+  }
+  .receipt-audit-mode-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 5;
+    display: grid;
+    min-width: 200px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--canvas);
+    box-shadow: 0 8px 24px rgb(17 24 39 / .14);
+  }
+  .receipt-audit-mode-menu[hidden] { display: none; }
+  .receipt-audit-mode-menu button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .receipt-audit-mode-menu button:hover,
+  .receipt-audit-mode-menu button:focus-visible { background: var(--surface-muted, #f3f4f6); }
+  .receipt-audit-mode-menu button[aria-checked="true"]::after { content: "✓"; font-weight: 600; }
   .receipt-preview-body {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1013,7 +1055,14 @@
           <button class="receipt-icon-btn" type="button" data-receipt-record-prev title="上一个单号" aria-label="上一个单号"><i data-feather="skip-back"></i></button>
           <button class="receipt-icon-btn" type="button" data-receipt-record-next title="下一个单号" aria-label="下一个单号"><i data-feather="skip-forward"></i></button>
           <button class="ghost-btn" type="button" data-receipt-audit-fail><i data-feather="x-circle"></i> 审核不通过</button>
-          <button class="primary-btn" type="button" data-receipt-audit-pass><i data-feather="check-circle"></i> 审核通过</button>
+          <div class="receipt-audit-split" data-receipt-audit-split>
+            <button class="primary-btn" type="button" data-receipt-audit-pass><i data-feather="check-circle"></i> 审核通过</button>
+            <button class="primary-btn receipt-audit-mode-toggle" type="button" data-receipt-audit-mode-toggle aria-haspopup="menu" aria-expanded="false" aria-label="切换审核通过方式" title="切换审核通过方式" hidden><i data-feather="chevron-down"></i></button>
+            <div class="receipt-audit-mode-menu" role="menu" data-receipt-audit-mode-menu hidden>
+              <button type="button" role="menuitemradio" aria-checked="true" data-receipt-audit-mode="passed">审核通过</button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-receipt-audit-mode="passed_no_return">审核通过(无需返单)</button>
+            </div>
+          </div>
           <button class="receipt-close-btn" type="button" data-receipt-review-close aria-label="关闭审核"><i data-feather="x"></i></button>
         </div>
       </div>
@@ -1165,6 +1214,11 @@
   const reviewRecordNext = page.querySelector("[data-receipt-record-next]");
   const reviewAuditPass = page.querySelector("[data-receipt-audit-pass]");
   const reviewAuditFail = page.querySelector("[data-receipt-audit-fail]");
+  const reviewAuditModeToggle = page.querySelector("[data-receipt-audit-mode-toggle]");
+  const reviewAuditModeMenu = page.querySelector("[data-receipt-audit-mode-menu]");
+  // 融辉“寄方审核”的“审核通过(无需返单)”：主按钮默认审核通过，下拉把它换成无需返单，点按钮按当前显示的方式提交。
+  const AUDIT_PASS_LABELS = {passed: "审核通过", passed_no_return: "审核通过(无需返单)"};
+  let reviewAuditPassMode = "passed";
   const reviewReasonPanel = page.querySelector("[data-receipt-fail-reason-panel]");
   const reviewReasonClose = page.querySelector("[data-receipt-fail-reason-close]");
   const reviewReasonCancel = page.querySelector("[data-receipt-fail-reason-cancel]");
@@ -2078,8 +2132,9 @@
       reviewAuditPass.classList.remove("receipt-audit-pass--success");
       reviewAuditPass.disabled = false;
       reviewAuditPass.removeAttribute("aria-busy");
-      reviewAuditPass.innerHTML = '<i data-feather="check-circle"></i> 审核通过';
+      reviewAuditPass.innerHTML = `<i data-feather="check-circle"></i> ${AUDIT_PASS_LABELS[reviewAuditPassMode]}`;
     }
+    if (reviewAuditModeToggle) reviewAuditModeToggle.disabled = false;
     if (reviewAuditFail) {
       reviewAuditFail.classList.remove("receipt-audit-fail--locked");
       reviewAuditFail.disabled = false;
@@ -2096,7 +2151,8 @@
     const result = audit?.result === "failed" ? "failed" : "passed";
     reviewAuditCompletedResult = result;
     const isPassed = result === "passed";
-    const title = isPassed ? "审核通过成功" : "审核不通过已提交";
+    const noReturn = audit?.result === "passed_no_return";
+    const title = isPassed ? (noReturn ? "审核通过(无需返单)成功" : "审核通过成功") : "审核不通过已提交";
     const icon = isPassed ? "check-circle" : "x-circle";
     const safeMessage = message || (isPassed ? "融辉审核通过已通过接口提交。" : "审核不通过结果已提交。");
     if (reviewStatus) {
@@ -2109,15 +2165,41 @@
       reviewAuditPass.disabled = true;
       reviewAuditPass.removeAttribute("aria-busy");
       reviewAuditPass.innerHTML = isPassed
-        ? '<i data-feather="check-circle"></i> 已审核通过'
+        ? `<i data-feather="check-circle"></i> 已${noReturn ? AUDIT_PASS_LABELS.passed_no_return : "审核通过"}`
         : '<i data-feather="check-circle"></i> 审核通过';
     }
+    closeAuditModeMenu();
+    if (reviewAuditModeToggle) reviewAuditModeToggle.disabled = true;
     if (reviewAuditFail) {
       reviewAuditFail.classList.toggle("receipt-audit-fail--locked", true);
       reviewAuditFail.disabled = true;
       reviewAuditFail.removeAttribute("aria-busy");
     }
     window.feather?.replace?.();
+  };
+
+  const closeAuditModeMenu = () => {
+    if (reviewAuditModeMenu) reviewAuditModeMenu.hidden = true;
+    reviewAuditModeToggle?.setAttribute("aria-expanded", "false");
+  };
+
+  const setReviewAuditPassMode = (mode) => {
+    reviewAuditPassMode = AUDIT_PASS_LABELS[mode] ? mode : "passed";
+    reviewAuditModeMenu?.querySelectorAll("[data-receipt-audit-mode]").forEach((item) => {
+      item.setAttribute("aria-checked", String(item.dataset.receiptAuditMode === reviewAuditPassMode));
+    });
+    if (reviewAuditPass && !reviewAuditCompletedResult) {
+      reviewAuditPass.innerHTML = `<i data-feather="check-circle"></i> ${AUDIT_PASS_LABELS[reviewAuditPassMode]}`;
+      window.feather?.replace?.();
+    }
+  };
+
+  // 只有融辉寄方回单的原页有“无需返单”。
+  const setAuditModeAvailable = (record) => {
+    const available = record?.platform === "ronghui" && (record?.direction || "send") === "send";
+    if (reviewAuditModeToggle) reviewAuditModeToggle.hidden = !available;
+    if (!available) setReviewAuditPassMode("passed");
+    closeAuditModeMenu();
   };
 
   const closeReview = () => {
@@ -2138,6 +2220,8 @@
     reviewReceiptId = String(id || "");
     table?.querySelectorAll("[data-receipt-id]").forEach((item) => item.classList.toggle("is-selected", item === row));
     openModal(reviewModal);
+    reviewAuditPassMode = "passed";
+    setAuditModeAvailable(null);
     resetReceiptAuditFeedback();
     if (reviewTitle) reviewTitle.textContent = "正在加载";
     if (reviewSubtitle) reviewSubtitle.textContent = "正在读取回单详情。";
@@ -2158,6 +2242,7 @@
       if (reviewTitle) reviewTitle.textContent = heading;
       if (reviewSubtitle) reviewSubtitle.textContent = meta || "本地回单详情";
       renderReviewSummary(record.detail_summary || {}, record);
+      setAuditModeAvailable(record);
       if (record.audit_status === "审核通过") {
         showReceiptAuditFeedback({result: "passed"}, "当前回单已审核通过。");
       } else if (record.audit_status === "审核不通过") {
@@ -2194,7 +2279,8 @@
   };
 
   const setReviewAuditBusy = (busy) => {
-    [reviewAuditPass, reviewAuditFail].forEach((button) => {
+    if (busy) closeAuditModeMenu();
+    [reviewAuditPass, reviewAuditFail, reviewAuditModeToggle].forEach((button) => {
       if (button) {
         button.disabled = busy || Boolean(reviewAuditCompletedResult);
         button.toggleAttribute("aria-busy", busy);
@@ -2206,7 +2292,7 @@
     }
   };
 
-  const auditLabelForResult = (result) => result === "passed" ? "审核通过" : "审核不通过";
+  const auditLabelForResult = (result) => AUDIT_PASS_LABELS[result] || "审核不通过";
 
   const receiptAuditPayloadFor = (result) => {
     if (!reviewReceiptId) return null;
@@ -2352,7 +2438,34 @@
   });
   reviewAuditPass?.addEventListener("click", () => {
     hideFailReasonPanel();
-    executeReceiptAuditInBackground(receiptAuditPayloadFor("passed"));
+    closeAuditModeMenu();
+    executeReceiptAuditInBackground(receiptAuditPayloadFor(reviewAuditPassMode));
+  });
+  reviewAuditModeToggle?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const opening = Boolean(reviewAuditModeMenu?.hidden);
+    if (reviewAuditModeMenu) reviewAuditModeMenu.hidden = !opening;
+    reviewAuditModeToggle.setAttribute("aria-expanded", String(opening));
+    if (opening) reviewAuditModeMenu?.querySelector('[aria-checked="true"]')?.focus();
+  });
+  reviewAuditModeMenu?.addEventListener("click", (event) => {
+    const item = event.target instanceof Element ? event.target.closest("[data-receipt-audit-mode]") : null;
+    if (!item) return;
+    setReviewAuditPassMode(item.dataset.receiptAuditMode);
+    closeAuditModeMenu();
+    reviewAuditPass?.focus();
+  });
+  reviewAuditModeMenu?.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      closeAuditModeMenu();
+      reviewAuditModeToggle?.focus();
+    }
+  });
+  reviewModal?.addEventListener("click", (event) => {
+    if (reviewAuditModeMenu?.hidden) return;
+    if (event.target instanceof Element && event.target.closest("[data-receipt-audit-split]")) return;
+    closeAuditModeMenu();
   });
   reviewAuditFail?.addEventListener("click", () => requestReceiptAuditConfirmation("failed"));
   auditConfirmCancel?.addEventListener("click", () => closeReceiptAuditConfirmation());

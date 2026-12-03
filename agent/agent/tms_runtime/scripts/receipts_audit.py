@@ -22,10 +22,17 @@ except Exception:  # pragma: no cover - allows isolated script tests without Fas
 SUPPORTED_PLATFORMS = {"ronghui", "yunda"}
 AUDIT_STATUS_BY_RESULT = {
     "passed": "审核通过",
+    "passed_no_return": "审核通过",
     "failed": "审核不通过",
 }
 RONGHUI_ORIGIN = "https://tms.ronghuiwl.com"
 RONGHUI_SAVE_TABLES_URL = f"{RONGHUI_ORIGIN}/dataOperation/saveTables"
+# 融辉“寄方审核”弹窗的“审核通过(无需返单)”（2026-12-03 原页只读核对）：AUDIT_STATUS 同为 2，另带 BL_FINISH=1；
+# 保存成功后原页再以 TAB_BILL_UPT 把该运单的 RETURNBILL_STATUS 改为“已完结”。只有寄方回单跟踪有此选项。
+NO_RETURN_RESULT = "passed_no_return"
+RONGHUI_FINISHED_RETURN_STATUS = "已完结"
+RONGHUI_SEND_RETURN_LIST_URL = f"{RONGHUI_ORIGIN}/dataQuery/findPageByCallId"
+RONGHUI_SEND_RETURN_CALL_ID = "FIND_SEND_RETURN_PROCESS"
 RONGHUI_SESSION_PROFILE = PRICE_SESSION_PROFILE
 RONGHUI_AUDIT_MENU_BY_DIRECTION = {
     "send": ("2910", "寄方回单跟踪"),
@@ -272,7 +279,7 @@ def _ronghui_audit_row(params: dict[str, Any], user_info: dict[str, Any]) -> tup
     if not bill_code:
         return None, "缺少融辉运单编号，无法直连保存审核结果。"
     audit_status = "3" if result == "failed" else "2"
-    row = {
+    row: dict[str, Any] = {
         "GUID": guid,
         "BILL_CODE": bill_code,
         "REPLY_CONTENT": reply_content,
@@ -284,6 +291,8 @@ def _ronghui_audit_row(params: dict[str, Any], user_info: dict[str, Any]) -> tup
         "AUDIT_MAN": _clean_text(user_info.get("loginEmpName") or user_info.get("loginUserName")),
         "AUDIT_TIME": _utc_iso_millis(),
     }
+    if result == NO_RETURN_RESULT:
+        row["BL_FINISH"] = 1
     missing_user_fields = [
         key
         for key in ("AUDIT_SITE_CODE", "AUDIT_SITE", "AUDIT_MAN_CODE", "AUDIT_MAN")
@@ -315,6 +324,7 @@ def _verify_ronghui_audit_readback(
     expected_guid: str,
     expected_bill_code: str,
     expected_audit_status: str,
+    expect_finished: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
     """Read the saved process row back and match the exact approved entity."""
 
@@ -341,6 +351,8 @@ def _verify_ronghui_audit_readback(
     observed_audit_status = _first_text(matched, "AUDIT_STATUS", "AUDIT_STATUS_TEXT")
     if observed_bill_code != expected_bill_code or observed_audit_status != expected_audit_status:
         return None, "Ronghui receipt audit read-back did not match BILL_CODE and AUDIT_STATUS."
+    if expect_finished and _first_text(matched, "BL_FINISH") != "1":
+        return None, "融辉审核记录读回时“无需返单”标记（BL_FINISH）不是 1。"
 
     return {
         "verified": True,
@@ -459,6 +471,7 @@ def _audit_ronghui(params: dict[str, Any]) -> dict[str, Any]:
         expected_guid=_clean_text(audit_row.get("GUID")),
         expected_bill_code=_clean_text(audit_row.get("BILL_CODE")),
         expected_audit_status=_clean_text(audit_row.get("AUDIT_STATUS")),
+        expect_finished=result == NO_RETURN_RESULT,
     )
     if verification is None:
         return _failure(
@@ -467,6 +480,31 @@ def _audit_ronghui(params: dict[str, Any]) -> dict[str, Any]:
             error_code="POSTCONDITION_UNVERIFIED",
             message=verification_error,
         )
+
+    if result == NO_RETURN_RESULT:
+        finished, finish_error = _finish_ronghui_return_bill(
+            session,
+            bill_code=_clean_text(audit_row.get("BILL_CODE")),
+            user_info=_read_user_info_cookie(session),
+            headers=headers,
+            timeout_sec=timeout_sec,
+        )
+        if not finished:
+            return _failure(
+                platform="ronghui",
+                result=result,
+                error_code="RONGHUI_RETURN_FINISH_FAILED",
+                message=f"审核通过(无需返单)已保存，但回单状态没有改成“已完结”：{finish_error}请到融辉原页“寄方回单跟踪”核对。",
+            )
+        verification["returnbill_status"] = RONGHUI_FINISHED_RETURN_STATUS
+        return {
+            "ok": True,
+            "platform": "ronghui",
+            "result_status": "direct_api_executed",
+            "audit_status": AUDIT_STATUS_BY_RESULT[result],
+            "verification": verification,
+            "message": "融辉审核通过(无需返单)已提交，回单状态已改为已完结。",
+        }
 
     audit_status = AUDIT_STATUS_BY_RESULT[result]
     return {
@@ -477,6 +515,91 @@ def _audit_ronghui(params: dict[str, Any]) -> dict[str, Any]:
         "verification": verification,
         "message": f"融辉{audit_status}已通过接口提交。",
     }
+
+
+def _fetch_ronghui_send_return_rows(
+    session: Any,
+    bill_code: str,
+    *,
+    user_info: dict[str, Any],
+    timeout_sec: int,
+) -> list[dict[str, Any]]:
+    """寄方回单跟踪按运单号查询：原页只传 {BILL_CODE, LOGIN_SITE_CODE（总部不传）}，其他条件忽略。"""
+
+    from agent.tms_runtime.scripts.receipts_sync import _extract_rows
+
+    data = {"BILL_CODE": bill_code, "pageIndex": "0", "pageSize": "20", "sortField": "", "sortOrder": ""}
+    if _clean_text(user_info.get("loginSiteType")) != "总部":
+        data["LOGIN_SITE_CODE"] = _clean_text(user_info.get("loginSiteCode"))
+    response = session.post(
+        RONGHUI_SEND_RETURN_LIST_URL,
+        params={"id": RONGHUI_SEND_RETURN_CALL_ID},
+        data=data,
+        headers={
+            "Accept": "text/plain, */*; q=0.01",
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": f"{RONGHUI_ORIGIN}/widget/home",
+        },
+        timeout=timeout_sec,
+    )
+    response.raise_for_status()
+    return _extract_rows(response.json())
+
+
+def _finish_ronghui_return_bill(
+    session: Any,
+    *,
+    bill_code: str,
+    user_info: dict[str, Any],
+    headers: dict[str, str],
+    timeout_sec: int,
+) -> tuple[bool, str]:
+    """原页 syncBillStatus：TAB_BILL_UPT 把回单状态改为“已完结”，再按运单号读回核对。"""
+
+    data = {
+        "RETURNBILL_STATUS": RONGHUI_FINISHED_RETURN_STATUS,
+        "BILL_CODE": bill_code,
+        "MODIFIER": _clean_text(user_info.get("loginUserName")),
+        "MODIFIER_CODE": _clean_text(user_info.get("loginUserId")),
+        "MODIFY_DATE": _utc_iso_millis(),
+        "MODIFY_SITE": _clean_text(user_info.get("loginSiteName")),
+        "MODIFY_SITE_CODE": _clean_text(user_info.get("loginSiteCode")),
+    }
+    missing = [key for key, value in data.items() if not value]
+    if missing:
+        return False, f"缺少融辉登录人字段：{', '.join(missing)}。"
+    operation = {
+        "beforeAction": None,
+        "operationKey": "TAB_BILL_UPT",
+        "afterAction": None,
+        "idFields": [],
+        "data": [data],
+    }
+    try:
+        response = session.post(
+            RONGHUI_SAVE_TABLES_URL,
+            files={"params": (None, json.dumps([operation], ensure_ascii=False, separators=(",", ":")))},
+            headers=headers,
+            timeout=timeout_sec,
+        )
+        response.raise_for_status()
+    except Exception as exc:
+        return False, f"保存接口调用失败（{exc}）。"
+    payload = _safe_response_json(response)
+    if payload.get("success") is not True:
+        return False, f"{_clean_text(payload.get('message')) or '融辉保存失败'}。"
+    try:
+        rows = _fetch_ronghui_send_return_rows(session, bill_code, user_info=user_info, timeout_sec=timeout_sec)
+    except Exception as exc:
+        return False, f"读回回单状态失败（{exc}）。"
+    matches = [row for row in rows if _first_text(row, "BILL_CODE") == bill_code]
+    if len(matches) != 1:
+        return False, f"按运单号读回到 {len(matches)} 条记录，无法核对。"
+    observed = _first_text(matches[0], "RETURNBILL_STATUS")
+    if observed != RONGHUI_FINISHED_RETURN_STATUS:
+        return False, f"读回的回单状态是“{observed or '空'}”。"
+    return True, ""
 
 
 def _fetch_yunda_send_receipt_rows(session: Any, params: dict[str, Any], *, timeout_sec: int) -> list[dict[str, Any]]:
@@ -668,7 +791,14 @@ def run_once(params: dict[str, Any] | None = None) -> dict[str, Any]:
             platform=platform,
             result=result,
             error_code="INVALID_AUDIT_RESULT",
-            message='审核结果必须是 "passed" 或 "failed"。',
+            message='审核结果必须是 "passed"、"passed_no_return" 或 "failed"。',
+        )
+    if result == NO_RETURN_RESULT and (platform != "ronghui" or (safe_params["direction"] or "send") != "send"):
+        return _failure(
+            platform=platform,
+            result=result,
+            error_code="UNSUPPORTED_AUDIT_RESULT",
+            message="审核通过(无需返单)只有融辉寄方回单才有。",
         )
     if not _has_identifier(safe_params):
         return _failure(

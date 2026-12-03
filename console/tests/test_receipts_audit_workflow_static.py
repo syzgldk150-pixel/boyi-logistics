@@ -148,11 +148,23 @@ class ReceiptAuditWorkflowStaticTests(unittest.TestCase):
         # The 驳回回单 dialog is the explicit confirmation: it submits the rejection directly.
         self.assertIn('const audit = receiptAuditPayloadFor("failed");', template)
 
+    def test_audit_pass_has_no_return_mode_switch_for_ronghui_send(self):
+        template = (CONSOLE_DIR / "templates" / "receipts.html").read_text(encoding="utf-8")
+        for expected in (
+            "data-receipt-audit-mode-toggle",
+            'data-receipt-audit-mode="passed"',
+            'data-receipt-audit-mode="passed_no_return"',
+            "审核通过(无需返单)",
+            'record?.platform === "ronghui" && (record?.direction || "send") === "send"',
+            'reviewAuditPassMode = "passed";',
+        ):
+            self.assertIn(expected, template)
+
     def test_receipts_audit_returns_verified_result_without_original_page_fallback(self):
         template = (CONSOLE_DIR / "templates" / "receipts.html").read_text(encoding="utf-8")
 
         for expected in (
-            "executeReceiptAuditInBackground(receiptAuditPayloadFor(\"passed\"))",
+            "executeReceiptAuditInBackground(receiptAuditPayloadFor(reviewAuditPassMode))",
             "requestReceiptAuditConfirmation(\"failed\")",
             "submitReceiptAuditDirect",
             "newBrowserRequestUuid",

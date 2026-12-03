@@ -8,7 +8,7 @@ from typing import Any
 
 # 各平台原页回读的审核状态码：融辉 AUDIT_STATUS，韵达寄件回单 Audit_Status。
 RECEIPT_AUDIT_STATUS_CODES = {
-    "ronghui": {"passed": "2", "failed": "3"},
+    "ronghui": {"passed": "2", "passed_no_return": "2", "failed": "3"},
     "yunda": {"passed": "1", "failed": "2"},
 }
 
@@ -452,6 +452,10 @@ def validate_receipts_audit_response(
         or _clean(verification.get("waybill_no")) != _clean(params.get("waybill_no"))
         or not _clean(verification.get("external_id"))
         or not _valid_observed_at(verification.get("observed_at"))
+        or (
+            _clean(params.get("result")).lower() == "passed_no_return"
+            and _clean(verification.get("returnbill_status")) != "已完结"
+        )
     ):
         return _write_failure("receipt audit read-back did not match the approved entity and result")
     return _with_postcondition(
