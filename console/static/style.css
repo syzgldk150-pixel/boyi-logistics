@@ -3180,7 +3180,7 @@ body .line-haul-tool-btn {
   background: var(--primary);
 }
 .harness-welcome-icon .feather { width: 21px; height: 21px; }
-.harness-welcome h3 { margin: 0; color: var(--text-strong); font-size: var(--fs-page-title); letter-spacing: -0.025em; text-wrap: balance; }
+.harness-welcome :is(h2, h3) { margin: 0; color: var(--text-strong); font-size: var(--fs-page-title); letter-spacing: -0.025em; text-wrap: balance; }
 .harness-welcome > p { max-width: 58ch; margin: 12px 0 0; color: var(--muted); line-height: 1.65; text-wrap: pretty; }
 .harness-tools-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 24px; }
 .harness-tool-prompt {
@@ -3851,13 +3851,14 @@ textarea.review-input { min-height: 72px; line-height: 1.6; }
 .harness-welcome { width: 100%; margin-top: clamp(48px, 16vh, 160px); }
 .harness-welcome-icon { width: 56px; height: 56px; margin-bottom: 18px; background: var(--text-primary); }
 .harness-welcome-icon .feather { width: 18px; height: 18px; }
-.harness-welcome h3 { font-size: 24px; font-weight: 400 !important; letter-spacing: 0; }
+.harness-welcome :is(h2, h3) { font-size: 24px; font-weight: 400 !important; letter-spacing: 0; }
 .harness-welcome > p { margin-top: 10px; color: var(--text-tertiary); font-size: var(--fs-body); }
 .harness-tools-list { gap: 8px; margin-top: 96px; }
 .harness-tool-prompt { height: 34px; min-height: 34px; padding: 0 14px; border-color: var(--line-default); border-radius: 999px; background: var(--bg-surface); color: var(--text-secondary); font-size: var(--fs-body); }
 .harness-message-body { font-size: var(--fs-section); }
 .harness-message--user .harness-message-body { background: var(--bg-surface); border: 1px solid var(--line-default); }
-.harness-composer-wrap { padding: 8px 0 16px; background: linear-gradient(to bottom, transparent, var(--bg-page) 24px); }
+.harness-composer-wrap { padding: 8px 0 16px; background: var(--bg-page); }
+@media (max-width: 767px) { .harness-composer-wrap { background: var(--canvas); } }  /* 手机上页面是白底 */
 .harness-form { gap: 10px; padding: 14px 16px 12px; border-color: var(--line-default); border-radius: var(--r-card); box-shadow: 0 4px 16px rgba(20, 23, 28, 0.06); }
 .harness-form:focus-within { border-color: var(--line-strong); outline: 0; }
 .harness-form textarea { font-size: var(--fs-section); }

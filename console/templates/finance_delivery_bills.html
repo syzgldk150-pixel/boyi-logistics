@@ -133,7 +133,7 @@
           <p class="db-hint">已按现在用的规则填好，{{ '改好后填执行日期保存；到货表日期在执行日期及以后、还没确认的单按新的一版算' if is_super_admin else '改数字就能看到算出来的钱，不会保存' }}。</p>
         </div>
         <table class="pb-table db-mini db-segments" aria-label="公斤段">
-          <thead><tr><th>重量范围</th><th>起步价（元）</th><th>起步价含（kg）</th><th>超出单价（元/kg）</th><th>算出来</th><th></th></tr></thead>
+          <thead><tr><th>重量范围</th><th>起步价（元）</th><th>起步价含（kg）</th><th>超出单价（元/kg）</th><th>算出来</th><th><span class="sr-only">操作</span></th></tr></thead>
           <tbody data-db-segments></tbody>
         </table>
         <div class="db-seg-tools">
@@ -202,4 +202,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261203-dp1"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261203-fix1"></script>{% endblock %}

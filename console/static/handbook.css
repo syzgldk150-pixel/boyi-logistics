@@ -5,8 +5,9 @@
 
 /* Tab bar 60 + permission chip */
 .hb-tabbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; min-height: 60px; border-bottom: 1px solid var(--line-default); flex-wrap: wrap; }
+.hb-tabs-wrap { display: flex; align-items: flex-end; gap: 28px; min-width: 0; }
 .hb-tabs { display: flex; gap: 28px; }
-.hb-tab { display: inline-flex; align-items: center; gap: 6px; height: 46px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; background: none; font: inherit; font-size: var(--fs-section); color: var(--text-secondary); cursor: pointer; }
+.hb-tab { display: inline-flex; align-items: center; gap: 6px; height: 46px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; background: none; font: inherit; font-size: var(--fs-section); color: var(--text-secondary); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .hb-tab[aria-selected="true"] { color: var(--text-primary); font-weight: 500; border-bottom-color: var(--brand-red); }
 .hb-tab:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: 2px; }
 .hb-tab__count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-tertiary); font-size: var(--fs-tiny); line-height: 18px; text-align: center; font-family: var(--font-num); font-weight: 400; }
@@ -314,7 +315,8 @@ button[disabled] { cursor: not-allowed; }
 }
 @media (max-width: 760px) {
   .handbook-page .main-content { --content-x-pad: 16px; }
-  .hb-tabs { gap: 18px; overflow-x: auto; }
+  .hb-tabs-wrap { gap: 18px; overflow-x: auto; }
+  .hb-tabs { gap: 18px; flex-shrink: 0; }  /* 页签不压缩，整行左右滑动，“更多”不叠在页签上 */
   .hb-work--entries, .hb-work--fees, .hb-work--try, .hb-work--quote { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .hb-reminders { grid-template-columns: minmax(0, 1fr); }
   .hb-metrics { flex-wrap: wrap; }
@@ -869,3 +871,6 @@ button[disabled] { cursor: not-allowed; }
   .fs-preview__cols > div + div, .fs-summary > div + div { border-left: 0; border-top: 1px solid var(--line-subtle); }
   .fs-name input, .fs-date input { width: 100%; }
 }
+
+/* 2026-12-03 复核请求表在窄屏上左右滑动，不撑宽页面（滚动区的键盘与读屏名称由 scroll_regions.js 统一加） */
+.handbook__table-scroll { max-width: 100%; overflow-x: auto; }

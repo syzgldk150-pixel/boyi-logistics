@@ -440,7 +440,7 @@
           <label class="hb-cell hb-cell--full"><span>提醒：一行一条，随计算结果一起返回（最多 10 条）</span><textarea ${editable ? "" : "disabled"} rows="3" data-reminders>${escapeHtml((data.reminders || []).join("\n"))}</textarea></label></div>
         <details class="fs-sub hb-advanced" ${state.json != null ? "open" : ""}><summary>高级：结构 JSON</summary>
           <p class="hb-meta">增删参数或积木、改条件在这里进行。格式见 shared/fee_engine.py；“应用”后自动保存，保存时会完整校验。</p>
-          <textarea class="hb-json" rows="16" spellcheck="false" ${editable ? "" : "readonly"} data-json>${escapeHtml(jsonText)}</textarea>
+          <textarea class="hb-json" rows="16" spellcheck="false" aria-label="规则 JSON" ${editable ? "" : "readonly"} data-json>${escapeHtml(jsonText)}</textarea>
           ${state.jsonError ? `<p class="hb-meta" data-tone="danger">${escapeHtml(state.jsonError)}</p>` : ""}
           ${editable ? '<div class="hb-actions"><button class="ghost-btn hb-btn-sm" type="button" data-json-apply>应用</button><button class="hb-link" type="button" data-json-reset>恢复为当前内容</button></div>' : ""}</details>`;
     }
@@ -704,7 +704,7 @@
         ["试算", count ? `${count} 个场景${trials.length ? ` · 最近 ${escapeHtml(formatTime(trials[0].created_at))}` : ""}` : "还没有试算", count ? ok : ""],
       ].filter((_row, index) => rows === 6 || index !== 4);
       const answers = qs.filter((item) => item.answer != null);
-      return `<section class="fs-card fs-sum"><dl class="fs-sum__left">${list.map(([label, value, tag]) => `<div><dt>${label}</dt><dd>${value}</dd>${tag}</div>`).join("")}</dl>
+      return `<section class="fs-card fs-sum"><dl class="fs-sum__left">${list.map(([label, value, tag]) => `<div><dt>${label}</dt><dd>${value}${tag}</dd></div>`).join("")}</dl>
         <div class="fs-sum__right"><h4>拍板结果</h4>${answers.length ? answers.map((item, index) => `<p><b>Q${index + 1} ${escapeHtml(item.text)}</b><br>${escapeHtml(item.answer)}${item.note ? `：${escapeHtml(item.note)}` : ""}</p>`).join("") : '<p class="hb-meta">没有需要拍板的问题。</p>'}</div>
         ${footer ? `<p class="fs-sum__foot">${footer}</p>` : ""}</section>`;
     }

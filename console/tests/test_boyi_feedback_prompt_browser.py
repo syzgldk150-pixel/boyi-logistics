@@ -10,9 +10,10 @@ import pytest
 
 CONSOLE_DIR = Path(__file__).resolve().parents[1]
 ORIGIN = "https://console.test"
-PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>输入确认框样例</title>
 <link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/boyi_feedback.css"></head>
-<body><button type="button" id="opener">打开</button><script src="/static/boyi_feedback.js"></script></body></html>"""
+<body><main><h1>输入确认框样例</h1><button type="button" id="opener">打开</button></main>
+<script src="/static/boyi_feedback.js"></script></body></html>"""
 
 
 @pytest.fixture(scope="module")

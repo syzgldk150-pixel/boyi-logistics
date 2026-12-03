@@ -343,15 +343,18 @@
   function addRule(rule = { field: "sender_name", op: "contains", value: "" }) {
     const row = el("div", "share-rule");
     const field = el("select");
+    field.setAttribute("aria-label", "匹配字段");
     for (const item of listing.defaults.match_fields) field.append(new Option(item.label, item.value));
     field.value = rule.field;
     const op = el("select");
+    op.setAttribute("aria-label", "匹配方式");
     op.append(new Option("包含", "contains"), new Option("等于", "eq"));
     op.value = rule.op;
     const value = el("input");
     value.maxLength = 120;
     value.value = rule.value;
     value.placeholder = "至少 2 个字";
+    value.setAttribute("aria-label", "匹配内容");
     const remove = el("button", "", "×");
     remove.type = "button";
     remove.setAttribute("aria-label", "删除这条规则");

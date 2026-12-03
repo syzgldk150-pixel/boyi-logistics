@@ -376,10 +376,15 @@ def test_rows_are_hidden_until_the_platforms_answer(query_page):
 
 def test_keyword_query_searches_every_date_without_platforms(query_page):
     page = query_page.page
+    # 11-23 起选了日期时关键词只在所选日期里查；先清空日期，才是“按关键词搜全部日期”。
+    page.click("[data-date-trigger]")
+    page.click("[data-date-clear]")
+    page.click("[data-date-done]")
     page.locator('[data-waybill-filter-form] [name="q"]').fill("synthetic")
     page.locator("[data-waybill-query]").click()
     page.wait_for_function("document.querySelector('[data-waybill-refresh-status]')?.textContent.includes('全部日期')")
-    assert query_page.source_requests == []
+    # 关键词不带日期：先读全部日期的已存记录，再只把未签收的融辉/韵达单按各自开单日期向所选来源核对（c44ec49d）。
+    assert query_page.source_requests == [{"source": "all", "date_from": "2026-01-02", "date_to": "2026-01-02"}]
     assert "date_from" not in page.evaluate("location.search")
     assert "q=synthetic" in page.evaluate("location.search")
     assert page.locator("[data-waybill-row]").count() > 0

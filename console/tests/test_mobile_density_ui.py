@@ -23,7 +23,7 @@ class MobileDensityUITests(unittest.TestCase):
     def test_home_refresh_is_low_emphasis_but_retains_a_touch_target(self):
         template = (CONSOLE_DIR / "templates" / "portal.html").read_text(encoding="utf-8")
 
-        self.assertIn('data-monitoring-refresh aria-label="刷新首页数据"', template)
+        self.assertIn('data-monitoring-refresh aria-label="立即同步首页数据"', template)
         self.assertIn(".monitoring-refresh {", template)
         self.assertIn("width: 44px;", template)
         self.assertIn("min-height: 44px;", template)

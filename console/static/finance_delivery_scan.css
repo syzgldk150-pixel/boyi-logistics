@@ -81,7 +81,7 @@
 .ds-result[data-tone="ok"] { border-color: var(--status-success-dot); background: var(--status-success-soft); }
 .ds-result[data-tone="warn"] { border-color: var(--status-warn); background: var(--status-warn-surface); }
 .ds-result[data-tone="error"] { border-color: var(--status-danger); background: var(--status-danger-soft); }
-.ds-result h3 { margin: 0; font-size: 16px; }
+.ds-result :is(h2, h3) { margin: 0; font-size: 16px; }
 .ds-result p, .ds-result ul { margin: 0; font-size: 14px; }
 
 /* 手机上全站底部导航还在：操作条放在它上面（--mobile-nav-h 由 style.css 在窄屏定义，宽屏为 0）。 */

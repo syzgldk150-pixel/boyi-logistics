@@ -640,6 +640,7 @@
     const aside = element('div', 'monitor-item-aside');
     if (attention) {
       const dot = element('span', 'monitor-item-unread');
+      dot.setAttribute('role', 'img');
       dot.title = '待我处理';
       dot.setAttribute('aria-label', '待我处理');
       aside.append(dot);
@@ -671,6 +672,7 @@
       details.dataset.itemId = String(item.id || '');
       details.open = expandedDetails.has(String(item.id || ''));
       const summary = element('summary', 'monitor-item-summary');
+      summary.title = '展开或收起完整正文';  // 展开后预览文字隐藏，摘要仍要有名称
       summary.append(element('span', 'monitor-item-preview', content), element('span', 'monitor-item-hint', '展开查看完整正文'));
       details.append(summary, element('p', 'monitor-item-content', content));
       body.append(details);

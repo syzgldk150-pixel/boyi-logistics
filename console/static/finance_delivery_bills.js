@@ -863,7 +863,7 @@
           <button type="button" class="primary-btn" data-db-settle ${totals.count ? "" : "disabled"}>生成结算单</button></div>` : ""}
         ${pending}
         <h4>结算单</h4>
-        ${history.length ? `<table class="pb-table db-mini"><thead><tr><th>编号</th><th>到货表日期</th><th>单数</th><th>应付合计</th><th>状态</th><th>经办</th><th></th></tr></thead><tbody>${historyRows}</tbody></table>`
+        ${history.length ? `<table class="pb-table db-mini"><thead><tr><th>编号</th><th>到货表日期</th><th>单数</th><th>应付合计</th><th>状态</th><th>经办</th><th><span class="sr-only">操作</span></th></tr></thead><tbody>${historyRows}</tbody></table>`
           : '<p class="db-hint">还没有结算单。</p>'}
         <p class="db-error" data-db-driver-error role="alert" hidden></p>`;
     }

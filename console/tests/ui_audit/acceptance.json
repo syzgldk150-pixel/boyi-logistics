@@ -25,7 +25,8 @@
   ]
  },
  "manual_checklist": [
-  "改到的页面在电脑（1440）和手机（390）截图里布局正常：没有被撑宽、遮挡、重叠或文字被截断",
+  "改到的页面在电脑（1440）、手机（390）和窄屏（320）截图里布局正常：没有被撑宽、遮挡、重叠或文字被截断",
+  "手机横屏（667×375）与电脑 200% 缩放下逐个看过改到的页面：操作都够得着、没有页面级横向滚动",
   "与参照页（同类页面或用户点名的页面）对比：页头操作区、筛选卡、工作台标题与计数、表格、按钮、标签、日期框的样式和位置一致",
   "用的是 DESIGN.md §7.1 的统一组件和页面范式，没有另写一套（日期、反馈、列表工作台、页头操作区）",
   "加载、空、失败、无权限状态都有，失败写明原因，没有显示旧数据或虚构数据",
@@ -35,85 +36,8 @@
   "改到的页面有浏览器测试覆盖，新组件有回归测试"
  ],
  "baseline": {
-  "axe": {
-   "aria-allowed-attr": [
-    "运单录入·电脑｜.ocr-figure-panel > .manual-head > .manual-head-tools > .mode-switch[aria-label=\"录入方式\"] > a[data-mode-link=\"manual\"][href$=\"ocr\"]",
-    "运单录入·电脑｜.ocr-figure-panel > .manual-head > .manual-head-tools > .mode-switch[aria-label=\"录入方式\"] > a[href=\"/ocr?mode=ocr\"][data-mode-link=\"ocr\"]"
-   ],
-   "aria-prohibited-attr": [
-    "AI 助手·电脑｜.harness-tools-list",
-    "寄件运单查询·电脑｜main:nth-child(4) > .waybill-page > .waybill-workbench[data-waybill-ajax-panel=\"\"] > .waybill-list-panel[aria-label=\"运单列表\"] > .waybill-footer > .waybill-pager[aria-label=\"分页\"] > .waybill-page-link[aria-label=\"上一页\"]",
-    "寄件运单查询·电脑｜span[aria-label=\"上一页\"]",
-    "概览·电脑｜.monitor-item-unread",
-    "概览·电脑｜li[data-sort-time=\"2026-01-02 07:00:00\"] > .monitor-item-head > .monitor-item-aside > .monitor-item-unread[title=\"待我处理\"][aria-label=\"待我处理\"]",
-    "概览·电脑｜li[data-sort-time=\"2026-01-02 08:00:00\"] > .monitor-item-head > .monitor-item-aside > .monitor-item-unread[title=\"待我处理\"][aria-label=\"待我处理\"]",
-    "概览·电脑｜li[data-sort-time=\"2026-01-02 09:00:00\"] > .monitor-item-head > .monitor-item-aside > .monitor-item-unread[title=\"待我处理\"][aria-label=\"待我处理\"]",
-    "概览·电脑｜li[data-sort-time=\"2026-01-02 09:30:00\"] > .monitor-item-head > .monitor-item-aside > .monitor-item-unread[title=\"待我处理\"][aria-label=\"待我处理\"]",
-    "概览·电脑｜li[data-sort-time=\"2026-01-02 09:45:00\"] > .monitor-item-head > .monitor-item-aside > .monitor-item-unread[title=\"待我处理\"][aria-label=\"待我处理\"]"
-   ],
-   "aria-required-children": [
-    "业务手册·电脑｜.hb-tabs",
-    "单号查询·手机｜.shipment-tabs"
-   ],
-   "definition-list": [
-    "业务手册·电脑｜dl"
-   ],
-   "document-title": [
-    "/page·电脑｜html"
-   ],
-   "empty-table-header": [
-    "派件账单·电脑｜th:nth-child(6)"
-   ],
-   "heading-order": [
-    "AI 助手·电脑｜.harness-welcome > h3",
-    "单号查询·电脑｜.shipment-section-title",
-    "扫码分单结算·手机｜.ds-result > h3",
-    "运单录入·电脑｜.ocr-figure-panel > .manual-head > .manual-title > h3"
-   ],
-   "label": [
-    "业务手册·电脑｜.hb-json"
-   ],
-   "label-content-name-mismatch": [
-    "寄件运单查询·电脑｜button[data-kind=\"sign\"]",
-    "概览·电脑｜.monitoring-refresh"
-   ],
-   "landmark-one-main": [
-    "/page·电脑｜html"
-   ],
-   "landmark-unique": [
-    "处理流程·电脑｜.plugin-flow",
-    "复核请求·电脑｜.handbook"
-   ],
-   "page-has-heading-one": [
-    "/page·电脑｜html"
-   ],
-   "scrollable-region-focusable": [
-    "财务模块·手机｜#finance-panel-waybills > .table-wrap",
-    "问题件处理·手机｜.customer-service-table-wrap"
-   ],
-   "select-name": [
-    "客户共享·电脑｜.share-rule > select:nth-child(1)",
-    "客户共享·电脑｜.share-rule > select:nth-child(2)"
-   ],
-   "summary-name": [
-    "概览·电脑｜summary"
-   ]
-  },
-  "patterns": {
-   "decorative-gradient": [
-    "AI 助手·电脑｜main#main-content > section.harness-page > div.harness-composer-wrap"
-   ],
-   "nested-card": [
-    "业务手册·电脑｜div.hb-work.hb-work--try > section.hb-card.hb-ask > p.hb-alert",
-    "博益录单·手机｜section.manual-side-card.manual-map-card > div.manual-map-body > div.map-placeholder",
-    "概览·电脑｜div.monitor-flow > ul.monitor-items > li.monitor-item.monitor-card",
-    "运单录入·电脑｜section.ocr-review-panel.ocr-queue-panel > div.ocr-review-scroll > div.ocr-queue-empty"
-   ]
-  },
-  "known_failing_tests": [
-   "console/tests/test_original_page_lifecycle.py::OriginalPageLifecycleTests::test_fast_load_and_explicit_reload_have_correct_state",
-   "console/tests/test_waybill_native_preview.py::test_keyword_query_searches_every_date_without_platforms",
-   "console/tests/test_waybill_photos_browser.py::test_keyword_search_rechecks_unsigned_platform_rows"
-  ]
+  "axe": {},
+  "patterns": {},
+  "known_failing_tests": []
  }
 }

@@ -28,6 +28,10 @@ const sources = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const between = (text, a, b) => text.slice(text.indexOf(a), text.indexOf(b, text.indexOf(a)));
 const timers = new Map(); let serial = 0;
 const window = new EventTarget();
+// Node 18 没有全局 CustomEvent（19 起才有）；浏览器里一直有。
+globalThis.CustomEvent ??= class CustomEvent extends Event {
+  constructor(type, init = {}) { super(type, init); this.detail = init.detail ?? null; }
+};
 window.setTimeout = callback => { timers.set(++serial, callback); return serial; };
 window.clearTimeout = id => timers.delete(id);
 class Frame extends EventTarget {

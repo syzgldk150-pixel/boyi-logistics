@@ -183,10 +183,15 @@ def test_keyword_search_rechecks_unsigned_platform_rows(app, browser):
 
         context.route("**/*", serve)
         page.goto(f"{ORIGIN}/waybills")
+        # 11-23 起选了日期时关键词只在所选日期里查；先清空日期，才是“按关键词搜全部日期”。
+        page.click("[data-date-trigger]")
+        page.click("[data-date-clear]")
+        page.click("[data-date-done]")
         page.fill("#waybillKeyword", "R900000002")
         page.click("[data-waybill-query]")
         page.wait_for_function("document.querySelector('[data-waybill-refresh-status]')"
                                "?.textContent.includes('未签收运单已向原平台核对')")
-        # Only the unsigned 融辉 row asks the platform, for exactly its open date; the list is read before and after.
-        assert refreshes == [{"source": "ronghui", "date_from": SAVED_ROW["open_date"], "date_to": SAVED_ROW["open_date"]}]
+        # Only the unsigned 融辉 row's open date is checked; the source follows the page filter (全部 = all,
+        # c44ec49d 2026-11-23). The list is read before and after.
+        assert refreshes == [{"source": "all", "date_from": SAVED_ROW["open_date"], "date_to": SAVED_ROW["open_date"]}]
         assert len(lists) == 2 and all(item.get("q") == ["R900000002"] and "date_from" not in item for item in lists)

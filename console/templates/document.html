@@ -102,7 +102,7 @@
     flex: 0 0 auto;
   }
   .manual-title { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; min-width: max-content; }
-  .manual-title h3 { margin: 0; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; white-space: nowrap; }
+  .manual-title :is(h2, h3) { margin: 0; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; white-space: nowrap; }
   .manual-chip { padding: 4px 8px; border-radius: 999px; background: var(--surface-muted); color: var(--muted); font-size: var(--fs-body); font-weight: 500; white-space: nowrap; }
   .manual-head-tools { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; row-gap: 8px; flex-wrap: wrap; }
   .manual-feedback {
@@ -197,7 +197,7 @@
   .manual-side-card { padding: var(--form-x-pad); }
   .manual-map-card { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; }
   .manual-side-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-  .manual-side-head h4 { margin: 0; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; }
+  .manual-side-head :is(h2, h4) { margin: 0; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; }
   .manual-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: var(--fs-body); font-weight: 500; white-space: nowrap; }
   .manual-toggle input { appearance: auto; width: 15px; height: 15px; }
   .manual-map-body {
@@ -221,7 +221,7 @@
   .map-placeholder i { width: 42px; height: 42px; opacity: .28; margin-bottom: 12px; }
   .manual-quote-card { flex: 0 0 auto; display: grid; gap: 12px; }
   .manual-quote-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .manual-quote-head h4 { margin: 0; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; }
+  .manual-quote-head :is(h2, h4) { margin: 0; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; }
   .manual-quote-action { height: 32px; min-height: 32px; padding: 0 12px; font-size: var(--fs-body); border-radius: 6px; }
   .manual-quote-summary {
     min-height: 34px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px;
@@ -256,7 +256,7 @@
     position: relative; display: flex; align-items: center; justify-content: center; min-height: 46px;
     border-bottom: 1px solid var(--surface-muted);
   }
-  .address-parser-head h4 { margin: 0; color: var(--text-strong); font-size: var(--fs-section); font-weight: 500; }
+  .address-parser-head :is(h2, h4) { margin: 0; color: var(--text-strong); font-size: var(--fs-section); font-weight: 500; }
   .address-parser-close {
     position: absolute; top: 7px; right: 10px; width: 34px; height: 34px; min-height: 34px;
     padding: 0; justify-content: center; border-radius: 6px;
@@ -503,7 +503,7 @@
   .entry-tab::after { background: var(--brand-red); }
   .manual-card, .manual-side-card { border-color: var(--line-default); border-radius: var(--r-card); box-shadow: none; }
   .manual-head { min-height: 48px; padding: 8px 16px; border-bottom-color: var(--line-subtle); background: var(--bg-surface); }
-  .manual-title h3 { font-size: var(--fs-section); }
+  .manual-title :is(h2, h3) { font-size: var(--fs-section); }
   .manual-chip { height: 20px; display: inline-flex; align-items: center; padding: 0 7px; border-radius: var(--r-chip); background: var(--fill-muted); color: var(--text-secondary); font-size: var(--fs-tiny); font-weight: 400; }
   .manual-head-tools :is(.ghost-btn, .primary-btn, button) { height: 30px; min-height: 30px; }
   .manual-scroll { padding: 14px 16px; }
@@ -528,7 +528,7 @@
   .action-btn { height: 32px; min-height: 32px; padding: 0 16px; border-radius: var(--r-control); }
   .manual-side { gap: var(--card-gap); }
   .manual-side-card { padding: 14px 16px; }
-  .manual-side-head h4 { font-size: var(--fs-section); }
+  .manual-side-head :is(h2, h4) { font-size: var(--fs-section); }
   body.boyi-frame-page { background: var(--bg-surface); }
   @media (min-width: 1000px) {
     body.boyi-frame-page .manual-workbench { grid-template-columns: minmax(0, 1fr) 300px; grid-auto-rows: auto; overflow: hidden; }
@@ -711,16 +711,17 @@
 <div data-mode-root data-active-mode="{{ 'ronghui' if is_ronghui_mode else ('yunda' if is_yunda_mode else ('ocr' if is_ocr_mode else 'manual')) }}">
 <div class="manual-workbench mode-panel" data-manual-workbench data-mode-panel="manual" {% if is_boyi_frame %}data-boyi-frame-root{% endif %} {% if is_ocr_mode or is_yunda_mode or is_ronghui_mode %}hidden{% endif %}>
   <section class="manual-card">
+    {% if is_boyi_frame %}<h1 class="sr-only">博益录单</h1>{% endif %}{# 内嵌页的页头隐藏，给读屏留一级标题 #}
     {% if not is_boyi_frame %}
     <div class="manual-head">
       <div class="manual-title">
-        <h3>手工录单</h3>
+        <h2>手工录单</h2>
         <span class="manual-chip" data-manual-state-chip>新建草稿</span>
       </div>
       <div class="manual-head-tools">
         <div class="mode-switch" aria-label="录入方式">
-          <a href="/ocr" data-mode-link="manual" aria-pressed="{{ 'true' if is_manual else 'false' }}">博益</a>
-          <a href="/ocr?mode=ocr" data-mode-link="ocr" aria-pressed="{{ 'true' if is_ocr_mode else 'false' }}"><i data-feather="image"></i> 图片识别</a>
+          <a href="/ocr" data-mode-link="manual" {% if is_manual %}aria-current="page"{% endif %}>博益</a>
+          <a href="/ocr?mode=ocr" data-mode-link="ocr" {% if is_ocr_mode %}aria-current="page"{% endif %}><i data-feather="image"></i> 图片识别</a>
         </div>
       </div>
     </div>
@@ -888,7 +889,7 @@
     <dialog class="address-parser-backdrop native-modal" data-address-parser-dialog aria-labelledby="address-parser-title">
       <section class="address-parser-modal">
         <div class="address-parser-head">
-          <h4 id="address-parser-title">解析地址</h4>
+          <h2 id="address-parser-title">解析地址</h2>
           <button type="button" class="ghost-btn address-parser-close" data-address-parser-close aria-label="关闭解析地址">
             <i data-feather="x"></i>
           </button>
@@ -907,7 +908,7 @@
   <aside class="manual-side">
     <section class="manual-side-card manual-map-card" data-map-card>
       <div class="manual-side-head">
-        <h4>地图</h4>
+        <h2>地图</h2>
       </div>
       <div class="manual-map-body" data-map-body>
         <div id="manual-amap-container" data-manual-amap-container></div>
@@ -924,7 +925,7 @@
 
     <section class="manual-side-card manual-quote-card" data-quote-panel>
       <div class="manual-quote-head">
-        <h4>成本比价</h4>
+        <h2>成本比价</h2>
         <button type="button" class="ghost-btn manual-quote-action" data-quote-action="calculate">
           <i data-feather="bar-chart-2"></i> 比价
         </button>
@@ -973,7 +974,7 @@
   <section class="ocr-figure-panel ocr-mode-figure">
     <div class="manual-head">
       <div class="manual-title">
-        <h3>图片识别模式</h3>
+        <h2>图片识别模式</h2>
         <span class="manual-chip">图文复核</span>
       </div>
       <div class="manual-head-tools">
@@ -981,8 +982,8 @@
           <i data-feather="settings"></i>模板配置
         </a>
         <div class="mode-switch" aria-label="录入方式">
-          <a href="/ocr" data-mode-link="manual" aria-pressed="{{ 'true' if is_manual else 'false' }}">博益</a>
-          <a href="/ocr?mode=ocr" data-mode-link="ocr" aria-pressed="{{ 'true' if is_ocr_mode else 'false' }}"><i data-feather="image"></i> 图片识别</a>
+          <a href="/ocr" data-mode-link="manual" {% if is_manual %}aria-current="page"{% endif %}>博益</a>
+          <a href="/ocr?mode=ocr" data-mode-link="ocr" {% if is_ocr_mode %}aria-current="page"{% endif %}><i data-feather="image"></i> 图片识别</a>
         </div>
       </div>
     </div>

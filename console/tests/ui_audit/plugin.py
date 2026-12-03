@@ -26,7 +26,9 @@ AXE_LOCALE_PATH = HERE / "vendor" / "axe-4.14.1-zh_CN.json"  # axe-core 自带�
 ANTIPATTERNS_PATH = HERE / "antipatterns.js"
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"]
 ORIGIN = "https://console.test"
-VIEWPORTS = (("电脑", {"width": 1440, "height": 900}, False), ("手机", {"width": 390, "height": 844}, True))
+# 2026-12-03 加 320 窄屏（DESIGN.md §10：320px 宽不得出现页面级横向滚动或操作不可达）。
+VIEWPORTS = (("电脑", {"width": 1440, "height": 900}, False), ("手机", {"width": 390, "height": 844}, True),
+             ("手机窄屏", {"width": 320, "height": 640}, True))
 
 # 记录浏览器自带弹窗的调用，照常交给原函数（测试里的 dialog 处理不受影响）。
 NATIVE_RECORDER = """(() => {
@@ -196,7 +198,7 @@ def _serve(route) -> None:
 
 
 def audit_rendered_pages() -> None:
-    """把测试里渲染过的整页模板逐个打开检查：最大的一份查电脑和手机，第二份只查电脑。"""
+    """把测试里渲染过的整页模板逐个打开检查：最大的一份查电脑、手机（390）和窄屏（320），第二份只查电脑。"""
     state = _STATE
     pages_dir = state.out_dir / "pages"
     pages_dir.mkdir(parents=True, exist_ok=True)

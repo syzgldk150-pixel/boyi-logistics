@@ -168,7 +168,10 @@
     const radius = parseFloat(style.borderTopLeftRadius);
     const framed = (parseFloat(style.borderTopWidth) >= 1 && style.borderTopStyle !== "none") || style.boxShadow !== "none";
     const filled = (rgba(style.backgroundColor)?.[3] || 0) > 0.5;
-    if (!isControl(element) && element.tagName !== "DIALOG" && radius >= 6 && framed && filled && box.width >= 160 && box.height >= 60) {
+    // DESIGN.md §5 例外：提示条、空状态占位、消息流里的消息卡（列表项）不算卡片。
+    const exempt = element.matches('[role="alert"], [role="status"], [class*="alert"], [class*="notice"], [class*="banner"], '
+      + '[class*="empty"], [class*="placeholder"]') || (element.tagName === "LI" && /^(UL|OL)$/.test(element.parentElement?.tagName || ""));
+    if (!exempt && !isControl(element) && element.tagName !== "DIALOG" && radius >= 6 && framed && filled && box.width >= 160 && box.height >= 60) {
       for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
         if (parent.tagName === "DIALOG") break;
         if (cards.has(parent)) { add("nested-card", element, `外层 ${part(parent)}`); break; }

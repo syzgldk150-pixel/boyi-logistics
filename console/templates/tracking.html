@@ -843,7 +843,7 @@
   .shipment-sign { border-top: 1px solid var(--line-default); }
   .shipment-sign-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-bottom: 1px solid var(--line-default); }
   .shipment-sign-head .feather { width: 14px; height: 14px; }
-  .shipment-sign-head h3 { margin: 0; font-size: 13.5px; font-weight: 500; color: var(--text-primary); }
+  .shipment-sign-head :is(h2, h3) { margin: 0; font-size: 13.5px; font-weight: 500; color: var(--text-primary); }
   .shipment-sign-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 4px; background: var(--status-success-soft); color: var(--status-success); font-size: var(--fs-tiny); }
   .shipment-sign-tip { margin-left: auto; color: var(--text-muted); font-size: var(--fs-caption); }
   .shipment-sign-body { display: flex; align-items: center; gap: 16px; min-height: 80px; padding: 0 16px; }
@@ -956,14 +956,14 @@
       <div class="shipment-hero-stats" id="shipmentHeroStats" hidden></div>
 
       <div class="shipment-tabs" data-shipment-tabs role="tablist">
-        <button class="shipment-tab is-active" type="button" data-shipment-tab="routes">扫描轨迹</button>
-        <button class="shipment-tab" type="button" data-shipment-tab="details" id="shipmentDetailsTab">运单详情(0)</button>
-        <button class="shipment-tab" type="button" data-shipment-tab="children" id="shipmentChildrenTab">子单详情(0)</button>
+        <button class="shipment-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="shipmentRoutes" data-shipment-tab="routes">扫描轨迹</button>
+        <button class="shipment-tab" type="button" role="tab" aria-selected="false" aria-controls="shipmentDetails" tabindex="-1" data-shipment-tab="details" id="shipmentDetailsTab">运单详情(0)</button>
+        <button class="shipment-tab" type="button" role="tab" aria-selected="false" aria-controls="shipmentChildren" tabindex="-1" data-shipment-tab="children" id="shipmentChildrenTab">子单详情(0)</button>
       </div>
 
-      <div class="shipment-tab-panel" data-shipment-panel="routes" id="shipmentRoutes"></div>
-      <div class="shipment-tab-panel" data-shipment-panel="details" id="shipmentDetails" hidden></div>
-      <div class="shipment-tab-panel" data-shipment-panel="children" id="shipmentChildren" hidden></div>
+      <div class="shipment-tab-panel" role="tabpanel" aria-label="扫描轨迹" data-shipment-panel="routes" id="shipmentRoutes"></div>
+      <div class="shipment-tab-panel" role="tabpanel" aria-labelledby="shipmentDetailsTab" data-shipment-panel="details" id="shipmentDetails" hidden></div>
+      <div class="shipment-tab-panel" role="tabpanel" aria-labelledby="shipmentChildrenTab" data-shipment-panel="children" id="shipmentChildren" hidden></div>
     </div>
 
     <div class="tracking-result-panel" id="resultTimeline" hidden>
@@ -1650,7 +1650,7 @@
     var listClass = 'shipment-metric-list' + (section.list ? ' shipment-metric-list--' + section.list : '');
     var content = hasRows ? renderMetricRows(section.rows || []) : renderMetricItems(section.items || []);
     return '<section class="' + sectionClass + '">' +
-      '<h3 class="shipment-section-title"><span class="shipment-section-icon"><i data-feather="' + escapeHtml(section.icon || 'info') + '"></i></span>' + escapeHtml(section.title || '运单信息') + '</h3>' +
+      '<h2 class="shipment-section-title"><span class="shipment-section-icon"><i data-feather="' + escapeHtml(section.icon || 'info') + '"></i></span>' + escapeHtml(section.title || '运单信息') + '</h2>' +
       '<div class="' + listClass + '">' + content + '</div>' +
     '</section>';
   }
@@ -1748,7 +1748,7 @@
       { label: platform === 'yunda' ? '回单号' : '回单编号', value: stub.receipt_number }
     ];
     return '<section class="shipment-sign" data-sign-section data-platform="' + platform + '" data-waybill-no="' + escapeHtml(data.tracking_number || stub.waybill_no || '') + '" data-sign-date="' + escapeHtml(String(row.scan_time || '').slice(0, 10)) + '">' +
-      '<div class="shipment-sign-head"><i data-feather="check"></i><h3>签收与回单</h3><span class="shipment-sign-pill">已签收</span>' +
+      '<div class="shipment-sign-head"><i data-feather="check"></i><h2>签收与回单</h2><span class="shipment-sign-pill">已签收</span>' +
       '<span class="shipment-sign-tip">点击图片查看大图</span></div>' +
       '<div class="shipment-sign-body"><dl class="shipment-sign-fields">' +
       fields.map(function(field) {
@@ -1970,7 +1970,10 @@
 
   function activateShipmentTab(name) {
     document.querySelectorAll('[data-shipment-tab]').forEach(function(tab) {
-      tab.classList.toggle('is-active', tab.getAttribute('data-shipment-tab') === name);
+      var active = tab.getAttribute('data-shipment-tab') === name;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      tab.tabIndex = active ? 0 : -1;
     });
     document.querySelectorAll('[data-shipment-panel]').forEach(function(panel) {
       panel.hidden = panel.getAttribute('data-shipment-panel') !== name;

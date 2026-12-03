@@ -52,7 +52,8 @@ def _page(record: dict) -> str:
         routes = {item["route"]: item["label"] for item in CONSOLE_NAVIGATION}
         name = routes.get(record.get("path", ""), "概览（消息中心）" if record.get("path") == "/" else record.get("path", ""))
     width = (record.get("viewport") or {}).get("width", 0)
-    return f"{name}·{'手机' if width and width <= 480 else '电脑'}"
+    kind = "电脑" if not width or width > 480 else ("手机窄屏" if width <= 360 else "手机")
+    return f"{name}·{kind}"
 
 
 def load(out_dir: Path) -> list[dict]:

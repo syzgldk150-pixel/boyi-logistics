@@ -128,7 +128,7 @@ def judge(standard: dict, measured: dict, failed_tests: list[str], tests_ran: bo
 
 
 def screenshot_pages(out_dir: Path, wanted: list[str]) -> list[str]:
-    """把本次改到的整页模板（测试里渲染过的最大一份）在电脑和手机下各截一张。"""
+    """把本次改到的整页模板（测试里渲染过的最大一份）在电脑、手机和窄屏下各截一张。"""
     from playwright.sync_api import sync_playwright
 
     from console.tests.ui_audit import plugin

@@ -524,7 +524,7 @@
         if (!saved.length) throw new Error("这些单都没能确认，没有保存。");
         const savedSum = saved.reduce((total, code) => total + (units(rows.get(code).payable_total) ?? 0n), 0n);
         els.result.dataset.tone = failures.length ? "warn" : "ok";
-        els.result.innerHTML = `<h3>已保存 ${esc(saved.length)} 单</h3>
+        els.result.innerHTML = `<h2>已保存 ${esc(saved.length)} 单</h2>
           <p>${esc(driver.name)}：已分给他并确认，应付合计 <b>${esc(money(savedSum))}</b> 元，还没有生成结算单。</p>
           <p class="ds-hint">在电脑上“派件账单 → 司机结算”里点“${esc(driver.name)}”就能看到这些单，勾选后生成结算单；也可以在账单里按司机筛选查看。</p>
           ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
@@ -546,7 +546,7 @@
         if (entry?.row) entry.row = { ...entry.row, settlement_id: settlement.id };
       }
       els.result.dataset.tone = failures.length ? "warn" : "ok";
-      els.result.innerHTML = `<h3>已生成结算单 #${esc(settlement.id)}</h3>
+      els.result.innerHTML = `<h2>已生成结算单 #${esc(settlement.id)}</h2>
         <p>${esc(driver.name)}：${esc(settlement.item_count)} 单，应付 <b>${esc(money(units(settlement.payable_total)))}</b> 元。</p>
         <p class="ds-hint">在电脑上“派件账单 → 司机结算”里可以看明细、导出、标记已付款。</p>
         ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
@@ -555,7 +555,7 @@
     } catch (error) {
       els.result.hidden = false;
       els.result.dataset.tone = "error";
-      els.result.innerHTML = `<h3>没有完成</h3><p>${esc(error.message)}</p>
+      els.result.innerHTML = `<h2>没有完成</h2><p>${esc(error.message)}</p>
         ${failures.length ? `<ul>${failures.slice(0, 20).map((item) => `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}
         <p class="ds-hint">已经分配或确认的单保留着，可以再点一次，或到电脑上的派件账单里核对。</p>`;
     } finally {

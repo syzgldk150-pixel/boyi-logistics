@@ -11,7 +11,7 @@
 {% endblock %}
 
 {% block content %}
-<section class="plugin-flow" data-plugin-flow data-automation-id="{{ automation_id }}" aria-labelledby="plugin-flow-title">
+<section class="plugin-flow" data-plugin-flow data-automation-id="{{ automation_id }}" aria-label="插件处理流程">
   <p class="plugin-flow__lead">插件由一组<b>积木</b>组成：每块积木的能力在插件里写好并测试过，这里只能调整用哪些积木、按什么顺序、用什么条件筛选。<b>灰色带锁的步骤由系统保护</b>，不能删除或调换顺序。保存时系统会按规则检查，修改记录和恢复在插件“设置”页。</p>
   <div class="plugin-flow__status" data-plugin-flow-status role="status" aria-live="polite"></div>
 

@@ -132,8 +132,14 @@
     function select(tab) {
       tabs.forEach((item) => {
         const selected = item === tab;
-        item.setAttribute("aria-selected", String(selected));
-        item.tabIndex = selected ? 0 : -1;
+        if (item.getAttribute("role") === "tab") {
+          item.setAttribute("aria-selected", String(selected));
+          item.tabIndex = selected ? 0 : -1;
+        } else if (selected) {
+          item.setAttribute("aria-current", "page");  // “更多”菜单里的项不是 tab
+        } else {
+          item.removeAttribute("aria-current");
+        }
         document.getElementById(item.getAttribute("aria-controls")).hidden = !selected;
       });
       // 说明条目 sits under “更多” (2026-11-22): close the menu and mark it while one of its tabs is open.
@@ -141,11 +147,13 @@
       if (more) { more.open = false; more.dataset.selected = String(more.contains(tab)); }
       try { window.localStorage.setItem("handbook.tab", tab.dataset.handbookTab); } catch (_error) { /* optional */ }
     }
-    tabs.forEach((tab, index) => {
+    const roving = tabs.filter((tab) => tab.getAttribute("role") === "tab");
+    tabs.forEach((tab) => {
       tab.addEventListener("click", () => select(tab));
       tab.addEventListener("keydown", (event) => {
-        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-        const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+        const index = roving.indexOf(tab);
+        if (index < 0 || (event.key !== "ArrowRight" && event.key !== "ArrowLeft")) return;
+        const next = roving[(index + (event.key === "ArrowRight" ? 1 : roving.length - 1)) % roving.length];
         select(next);
         next.focus();
       });

@@ -686,7 +686,7 @@
         </label>
         <nav class="waybill-pager" aria-label="分页">
           {% if prev_url %}<a class="waybill-page-link" href="{{ prev_url }}" aria-label="上一页"><i data-feather="chevron-left"></i></a>
-          {% else %}<span class="waybill-page-link" aria-disabled="true" aria-label="上一页"><i data-feather="chevron-left"></i></span>{% endif %}
+          {% else %}<span class="waybill-page-link" aria-disabled="true" aria-hidden="true"><i data-feather="chevron-left"></i></span>{% endif %}
           {% for item in page_links %}
           {% if item is none %}<span class="waybill-page-gap" aria-hidden="true">…</span>
           {% elif item == pagination.page %}<span class="waybill-page-link" aria-current="page">{{ item }}</span>
@@ -1725,7 +1725,7 @@
       button.dataset.kind = kind;
       button.dataset.waybillPhotoOpen = kind;
       button.title = `${PHOTO_LABELS[kind]} ${urls.length} 张`;
-      button.setAttribute("aria-label", `查看${PHOTO_LABELS[kind]}（${urls.length} 张）`);
+      button.setAttribute("aria-label", `查看${PHOTO_LABELS[kind]} ${urls.length} 张`);
       // Thumbnail = the first photo itself; the icon only stands in if that image cannot load.
       const thumb = document.createElement("img");
       thumb.className = "waybill-photo-thumb";

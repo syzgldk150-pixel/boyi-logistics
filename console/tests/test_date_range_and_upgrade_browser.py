@@ -96,9 +96,9 @@ def _upgrade_dialog_markup():
     return source[start:source.index("</dialog>", start) + len("</dialog>")]
 
 
-UPGRADE_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+UPGRADE_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>自动化升级样例</title>
 <link rel="stylesheet" href="/static/style.css"></head><body>
-<main class="main-content"><section>自动化</section>
+<main class="main-content"><h1>自动化</h1>
 <div data-extension-instance data-automation-id="automation.demo" data-record-version="3"
      data-current-version="1.0.0" data-instance-name="示例插件">
   <button class="ghost-btn" type="button" data-extension-action="upgrade">升级</button>
