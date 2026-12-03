@@ -2,7 +2,7 @@
 module: 首页消息监控
 type: 外部页面清点
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # 原页处理功能清点（博益处理页 1:1 复刻依据）
@@ -79,7 +79,7 @@ updated: 2026-12-02
 
 ### 待接单订单（“运单管理 / 订单管理”，仅大祥、大祥S账号）
 
-**已做（2026-12-02）**：接单。原页 `getOrderFun`：只有订单状态待接单（`STATUS=4`）、接单网点 `PREPARE_SITE` 等于登录网点的单能接；提交 `TAB_UNITE_ORDERS_UPT`（`TX_LOGISTIC_ID`、`STATUS=1`、`MODIFIER`、`MODIFY_DATE`、`MODIFY_SITE`），博益以 `FIND_TAB_UNITE_ORDERS` 读回待揽收为成功。风火递（先调 `/fhdquote/getFhdQuote` 取报价并确认向寄件客户收大客户运费，写 `FHD_FEE`）与万邦平台（确认扣网点大客户信息费 10–40 元，写 `WB_FEE`）不做，原页手动接。消息中心与后台自动接单共用该动作，见 [消息监控说明](monitoring_messages.md#后台自动接单2026-12-02)。
+**已做（2026-12-02）**：接单。原页 `getOrderFun`：只有订单状态待接单（`STATUS=4`）、接单网点 `PREPARE_SITE` 等于登录网点的单能接；提交 `TAB_UNITE_ORDERS_UPT`（`TX_LOGISTIC_ID`、`STATUS=1`、`MODIFIER`、`MODIFY_DATE`、`MODIFY_SITE`），博益以 `FIND_TAB_UNITE_ORDERS` 读回待揽收为成功。`MODIFY_DATE` 按原页取本机时间（`var now = new Date()`，博益用北京时间 `yyyy-MM-dd HH:mm:ss`），不调 `FIND_NOW`：2026-12-03 第一张真单（大祥S）在订单管理页查过订单后再调 `FIND_NOW`，被融辉拒为“非法的请求”，接单没有提交，已改。风火递（先调 `/fhdquote/getFhdQuote` 取报价并确认向寄件客户收大客户运费，写 `FHD_FEE`）与万邦平台（确认扣网点大客户信息费 10–40 元，写 `WB_FEE`）不做，原页手动接。消息中心与后台自动接单共用该动作，见 [消息监控说明](monitoring_messages.md#后台自动接单2026-12-02)。
 
 ### 代取件（“网点代取件业务”，仅大祥、大祥S账号）
 
@@ -88,7 +88,7 @@ updated: 2026-12-02
 | 撤销 | `revokeFun` | `TAB_UNITE_ORDERS_UPT` | 已揽收不支持撤销；已取消不能重复撤销；撤销待审核不支持撤销 |
 | 编辑 | `updateOrder` → 代取件开单页（约 37 万字符的开单表单） | 开单表单 | 已揽收、已取消不可编辑；属于改单，建议首期不做 |
 
-**已做（2026-11-27）**：撤销（确认后提交 `TX_LOGISTIC_ID/STATUS=3/REVOKE_DATE/REVOKE_MAN/_CODE`，读回订单状态为已取消）。编辑未做：2026-11-29 核实大祥、大祥S近 90 天只有 1 张代取件订单且已取消，用户定为等有真实待接单订单、能核对费用时再做。原页“编辑”（`editBtn` → `updateOrder`）打开子页“网点代取件业务-开单页面-01”，`orderCollect(row)` 填表后由 `crud.saveMethodCs1` 依次保存 `TAB_UNITE_ORDERS_UPT` 与 `TAB_ORDERS_EXPAND_UPT`；费用来自 `P_CALC_CLIENT_PRICE_SHOW4`、跑腿费重量区间（`FIND_TAB_PICKUP_FEE_SPECIAL_CONFIG`，没有再用 `FIND_TAB_PICKUP_FEE_CONFIG`）与距离费（`FIDN_SITE_DISTANCE` + `FIND_TAB_PICKUP_FEE_DISTANCE`），保存前用 `P_SITE_BALANCE` 做余额警戒检查。
+**已做（2026-11-27）**：撤销（确认后提交 `TX_LOGISTIC_ID/STATUS=3/REVOKE_DATE/REVOKE_MAN/_CODE`，读回订单状态为已取消；`REVOKE_DATE` 与原页一样取本机时间 `new Date()`，2026-12-03 起不再调 `FIND_NOW`）。编辑未做：2026-11-29 核实大祥、大祥S近 90 天只有 1 张代取件订单且已取消，用户定为等有真实待接单订单、能核对费用时再做。原页“编辑”（`editBtn` → `updateOrder`）打开子页“网点代取件业务-开单页面-01”，`orderCollect(row)` 填表后由 `crud.saveMethodCs1` 依次保存 `TAB_UNITE_ORDERS_UPT` 与 `TAB_ORDERS_EXPAND_UPT`；费用来自 `P_CALC_CLIENT_PRICE_SHOW4`、跑腿费重量区间（`FIND_TAB_PICKUP_FEE_SPECIAL_CONFIG`，没有再用 `FIND_TAB_PICKUP_FEE_CONFIG`）与距离费（`FIDN_SITE_DISTANCE` + `FIND_TAB_PICKUP_FEE_DISTANCE`），保存前用 `P_SITE_BALANCE` 做余额警戒检查。
 
 ## 韵达
 

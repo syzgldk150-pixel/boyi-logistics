@@ -78,6 +78,16 @@ def _save(session: Any, context: dict[str, str], tables: list[tuple[str, list[di
     return result
 
 
+def _page_now() -> str:
+    """原页用浏览器本机时间（``new Date()``）的写入，取北京时间，不向融辉要服务器时间。
+
+    “订单管理”接单（``getOrderFun``：``MODIFY_DATE = now``，``now = new Date()``）与“网点代取件业务”撤销
+    （``REVOKE_DATE: new Date()``）原页都不调 ``FIND_NOW``。2026-12-03 自动接单第一张真单：在订单管理页查过订单后
+    再调 ``FIND_NOW`` 被融辉拒为“非法的请求”，接单没有提交。
+    """
+    return dt.datetime.now(base.SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _server_now(session: Any, context: dict[str, str]) -> str:
     rows = _find(session, context, "FIND_NOW", {})
     value = _text(rows[0].get("SYSDATE")) if rows else ""
@@ -728,7 +738,7 @@ def _pickup_revoke(session: Any, item: dict[str, Any], payload: dict[str, Any]) 
     blocked = pickup_revoke_block(row)
     if blocked:
         raise ProcessingError("REPLY_RULE_REJECTED", blocked)
-    result = _save(session, context, [("TAB_UNITE_ORDERS_UPT", [pickup_revoke_row(row, user_info, _server_now(session, context))])], "融辉撤销代取件")
+    result = _save(session, context, [("TAB_UNITE_ORDERS_UPT", [pickup_revoke_row(row, user_info, _page_now())])], "融辉撤销代取件")
     if pickup_status(_pickup_row(session, context, user_info, order_id)) != "3":
         raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "撤销已提交，但读回的订单状态不是已取消，请到原系统核对。")
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": order_id}
@@ -764,7 +774,7 @@ def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any]) -
     blocked = order_accept_block(row, _text(user_info.get("loginSiteName")))
     if blocked:
         raise ProcessingError("REPLY_RULE_REJECTED", blocked)
-    result = _save(session, context, [("TAB_UNITE_ORDERS_UPT", [order_accept_row(row, user_info, _server_now(session, context))])],
+    result = _save(session, context, [("TAB_UNITE_ORDERS_UPT", [order_accept_row(row, user_info, _page_now())])],
                    "融辉订单接单")
     after = _order_row(session, context, user_info, order_id)
     if after is None or order_status(after) != ORDER_ACCEPTED_STATUS:

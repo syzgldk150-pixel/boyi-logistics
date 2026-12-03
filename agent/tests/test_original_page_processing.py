@@ -1,4 +1,5 @@
 """Agent side of original-page processing: re-read, check, save, read back (2026-11-27)."""
+import datetime as dt
 import unittest
 from unittest.mock import patch
 
@@ -134,24 +135,58 @@ class ComplaintTests(unittest.TestCase):
 
     def test_pickup_revoke_reads_back_cancelled(self):
         rows = [{"TX_LOGISTIC_ID": "T1", "STATUS": "待揽收"}, {"TX_LOGISTIC_ID": "T1", "STATUS": "已取消"}]
+        find = _page_find("FIND_TAB_UNITE_ORDERS_DQJ", rows)
         with patch.object(base, "_read_user_info_cookie", return_value=USER), \
                 patch.object(base, "_resolve_ronghui_page_context", return_value={"page_id": "P", "url": "u"}), \
-                patch.object(processing, "_pickup_row", side_effect=rows), patch.object(processing, "_server_now", return_value="T"), \
-                patch.object(processing, "_save", return_value={"success": True}) as save:
+                patch.object(processing, "_find", side_effect=find), \
+                patch.object(processing, "_save", side_effect=find.save) as save:
             result = processing.run("ronghui", "process", object(), {"kind": "pickup", "operation": "revoke",
                                                                       "item": {"external_id": "T1"}, "payload": {}})
         self.assertTrue(result["verified"])
-        self.assertEqual("TAB_UNITE_ORDERS_UPT", save.call_args[0][2][0][0])
+        table, saved = save.call_args[0][2][0]
+        self.assertEqual("TAB_UNITE_ORDERS_UPT", table)
+        _assert_page_now(self, saved[0]["REVOKE_DATE"])
+
+
+def _page_find(call_id, reads):
+    """融辉查询的替身：``call_id`` 依次返回 ``reads``（提交前一次、读回一次）。
+
+    ``FIND_NOW`` 按 2026-12-03 线上实际情况回“非法的请求”：在订单管理页查过订单后再要服务器时间会被融辉拒绝，
+    原页接单与撤销代取件都用本机时间。
+    """
+    state = {"saved": False}
+
+    def find(session, context, called, data, paged=False):
+        if called == "FIND_NOW":
+            raise base.CustomerServiceProblemError("SOURCE_QUERY_FAILED", "融辉查询失败：非法的请求")
+        if called != call_id:
+            raise AssertionError(called)
+        return [dict(reads[1 if state["saved"] else 0])]
+
+    def save(session, context, tables, label):
+        state["saved"] = True
+        return {"success": True}
+
+    find.save = save
+    return find
+
+
+def _assert_page_now(test, value):
+    """原页 ``new Date()``：提交时的北京时间，格式 年-月-日 时:分:秒。"""
+    when = dt.datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=base.SHANGHAI_TZ)
+    test.assertLess(abs((dt.datetime.now(base.SHANGHAI_TZ) - when).total_seconds()), 60)
 
 
 class OrderAcceptTests(unittest.TestCase):
     """融辉“订单管理”接单（原页 getOrderFun）：只接待接单、本网点接单的单，读回待揽收才算成功。"""
 
     def run_accept(self, rows):
+        reads = rows if len(rows) > 1 else rows * 2
+        find = _page_find("FIND_TAB_UNITE_ORDERS", reads)
         with patch.object(base, "_read_user_info_cookie", return_value=USER), \
                 patch.object(base, "_resolve_ronghui_page_context", return_value={"page_id": "P", "url": "u"}), \
-                patch.object(processing, "_order_row", side_effect=rows), patch.object(processing, "_server_now", return_value="T"), \
-                patch.object(processing, "_save", return_value={"success": True}) as save:
+                patch.object(processing, "_find", side_effect=find), \
+                patch.object(processing, "_save", side_effect=find.save) as save:
             result = processing.run("ronghui", "process", object(), {"kind": "order", "operation": "accept",
                                                                       "item": {"external_id": "D1"}, "payload": {}})
         return result, save
@@ -163,8 +198,8 @@ class OrderAcceptTests(unittest.TestCase):
         self.assertTrue(result["verified"])
         table, rows = save.call_args[0][2][0]
         self.assertEqual("TAB_UNITE_ORDERS_UPT", table)
-        self.assertEqual({"TX_LOGISTIC_ID": "D1", "STATUS": 1, "MODIFIER": USER["loginEmpName"], "MODIFY_DATE": "T",
-                          "MODIFY_SITE": site}, rows[0])
+        _assert_page_now(self, rows[0].pop("MODIFY_DATE"))
+        self.assertEqual({"TX_LOGISTIC_ID": "D1", "STATUS": 1, "MODIFIER": USER["loginEmpName"], "MODIFY_SITE": site}, rows[0])
 
     def test_accept_without_read_back_is_unknown(self):
         site = USER["loginSiteName"]
