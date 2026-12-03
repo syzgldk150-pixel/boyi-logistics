@@ -4,7 +4,7 @@
 {% block body_class %}finance-page delivery-scan-page{% endblock %}
 {% block breadcrumb %}扫码分单结算{% endblock %}
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261203-nowrap">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261203-refresh">{% endblock %}
 
 {% block content %}
 {# 手机扫码分单结算（用户 2026-12-02）：连续扫主单条形码 → 每单实时显示派费（应付司机＝派送费＋增值费，
@@ -48,6 +48,8 @@
     <span><b data-ds-count>0</b> 单可结算</span>
     <span>派费合计 <b data-ds-sum>0.00</b> 元</span>
     <small data-ds-total-note></small>
+    {# 刷新金额（2026-12-03）：已“先保存”（已确认）还没结算的单，后来补申请的增值费等按融辉最新数据重算。 #}
+    <button type="button" class="ds-btn ds-refresh" data-ds-refresh hidden>刷新金额</button>
   </div>
 
   <ol class="ds-list" data-ds-list aria-label="已扫的单"></ol>
@@ -67,4 +69,5 @@
 {% block scripts %}<script src="/static/vendor/zxing-library-0.23.0.min.js"></script>
 <script src="/static/table_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
-<script src="/static/finance_delivery_scan.js?v=20261203-nowrap"></script>{% endblock %}
+<script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
+<script src="/static/finance_delivery_scan.js?v=20261203-refresh"></script>{% endblock %}

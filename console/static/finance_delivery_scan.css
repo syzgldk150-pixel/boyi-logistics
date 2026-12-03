@@ -107,3 +107,9 @@
 .ds-extra-actions { display: flex; gap: 8px; }
 .ds-extra-actions .ds-btn { flex: 1; }
 .ds-last-part { white-space: nowrap; }
+/* 刷新金额（2026-12-03） */
+.ds-refresh { flex-basis: 100%; min-height: 44px; }
+.ds-result .db-refresh-result summary { font-weight: 600; }
+.ds-result table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 13px; }
+.ds-result th, .ds-result td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+.ds-result .db-refresh-notes { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }

@@ -187,6 +187,11 @@ def _open(browser, posts):
                                 "bill": _bill(items={"R001": {"status": "open", "revision": 1, "driver_id": 3},
                                                      "R002": {"status": "open", "revision": 1, "driver_id": 3}},
                                               drivers={3: "张师傅"})},
+                     "refresh": {"results": [
+                         {"tracking_number": "R001", "outcome": "refreshed",
+                          "before": {"delivery_fee": "17.7500", "value_added_total": "12.0000", "payable_total": "29.7500"},
+                          "after": {"delivery_fee": "17.7500", "value_added_total": "24.0000", "payable_total": "41.7500"}}],
+                         "refreshed": 1, "unchanged": 0, "skipped": 0, "failed": 0, "bill": _bill()},
                      "driver-settlements": {"id": 11, "driver_id": 3, "driver_name": "张师傅", "item_count": 1,
                                             "payable_total": "29.7500"},
                      "extra-fee": {"tracking_number": body.get("tracking_number"), "revision": 1,
@@ -470,4 +475,23 @@ def test_assign_picked_rows_to_a_new_driver_and_settle(browser):
         assert "结算单 #11" in page.inner_text("[data-db-list-title]") and "29.75" in page.inner_text("[data-db-list-body]")
         if SHOTS:
             page.locator("[data-db-drivers]").screenshot(path=str(Path(SHOTS) / "delivery_driver_settlement.png"))
+        assert errors == []
+
+
+def test_driver_panel_refreshes_amounts_of_saved_rows(browser):
+    """2026-12-03：先保存（已确认）后补申请的增值费，在司机结算里点“刷新金额”按最新重算，并列出变化。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.wait_for_selector("[data-db-refresh-amounts]")
+        page.click("[data-db-refresh-amounts]")
+        page.wait_for_selector(".db-refresh-result")
+        action, body, request_id = [post for post in posts if post[0] == "refresh"][-1]
+        assert body == {"codes": ["R001"], "request_id": request_id}
+        result = page.inner_text(".db-refresh-result")
+        assert "更新 1 单" in result and "12.00 → 24.00" in result and "29.75 → 41.75" in result
+        if SHOTS:
+            page.locator("[data-db-drivers]").screenshot(path=str(Path(SHOTS) / "delivery_driver_refresh.png"))
         assert errors == []

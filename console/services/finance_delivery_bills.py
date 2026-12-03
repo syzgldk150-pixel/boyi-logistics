@@ -31,6 +31,8 @@ _POSTS = {
     "assign": ("/assign", ("snapshot_id", "items", "driver_id"), 60, True),  # 分给司机（2026-12-01）
     # 其他增值费（2026-12-03）：人工录入金额与原因，确认前可改
     "extra-fee": ("/extra-fee", ("snapshot_id", "tracking_number", "fingerprint", "amount", "reason"), 30, True),
+    # 刷新金额（2026-12-03）：按单号重读融辉，已确认没结算的单按最新数据重新确认
+    "refresh": ("/refresh", ("codes",), 110, True),
     "drivers": ("/drivers", ("name",), 20, True),
     "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note"), 60, True),
     "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id"), 20, True),

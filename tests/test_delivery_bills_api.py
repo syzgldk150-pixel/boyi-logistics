@@ -306,3 +306,49 @@ def test_extra_fee_saves_snapshot_row_and_rebuilds_payable(setup):
     extra_field = client.post(f"{BASE}/extra-fee", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
                                                           "tracking_number": "R001", "fingerprint": "f", "driver_id": 1})
     assert extra_field.status_code == 400
+
+
+def test_refresh_reconfirms_changed_confirmed_rows_only(setup, monkeypatch):
+    """2026-12-03 用户：先保存（已确认）后又补申请了增值费，点刷新要补上；定为全部按最新重算。
+    已确认没结算、金额变了的重新确认；已进结算单的、不在账单的只说明原因。"""
+    import agent.delivery_bills_api as api
+    monkeypatch.setattr(api, "_today", lambda: __import__("datetime").date(2026, 11, 29))
+    client, finance, _state = setup
+    # R001 确认时融辉还没有上楼费：增值费 0、应付只有派送费 17.75；R002 已进结算单 #9。
+    finance.items["R001"] = {"status": "confirmed", "delivery_fee": "17.75", "delivery_rule_id": 5, "delivery_steps": [],
+                             "payable_total": "17.75", "ronghui_amount": "43.5", "value_added_total": "0",
+                             "extra_fee": "2", "revision": 3, "driver_id": 3}
+    finance.items["R002"] = {"status": "confirmed", "delivery_fee": "10", "delivery_rule_id": 5, "delivery_steps": [],
+                             "payable_total": "10", "ronghui_amount": "18", "value_added_total": "0",
+                             "revision": 1, "settlement_id": 9}
+    written = []
+
+    def refresh_delivery_bills(rows, *, request_id, actor):
+        written.extend(rows)
+        return {row["tracking_number"]: {"ok": True} for row in rows}
+
+    finance.refresh_delivery_bills = refresh_delivery_bills
+    response = client.post(f"{BASE}/refresh", json={"request_id": "4f1c8b3e-1d2a-4c55-9e0b-6a7d8c9e0f12",
+                                                     "codes": ["R001", "R002", "R404"]})
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    outcome = {item["tracking_number"]: item for item in data["results"]}
+    assert outcome["R001"]["outcome"] == "refreshed"
+    # 重算：上楼费 12 进增值费，其他增值费 2 照旧，应付 17.75 + 12 + 2。
+    assert outcome["R001"]["before"]["payable_total"] == "17.7500"
+    assert outcome["R001"]["after"] == {"delivery_fee": "17.7500", "value_added_total": "12.0000",
+                                        "payable_total": "31.7500"}
+    assert outcome["R002"]["outcome"] == "skipped" and "#9" in outcome["R002"]["message"]
+    assert outcome["R404"]["outcome"] == "skipped"
+    assert [row["tracking_number"] for row in written] == ["R001"] and written[0]["item_revision"] == 3
+    assert (data["refreshed"], data["skipped"], data["failed"]) == (1, 2, 0)
+    assert data["bill"]["by_codes"]
+
+    # 金额和确认时一样：不写。
+    finance.items["R001"].update(payable_total="31.75", value_added_total="12", ronghui_amount="55.5")
+    written.clear()
+    again = client.post(f"{BASE}/refresh", json={"request_id": "4f1c8b3e-1d2a-4c55-9e0b-6a7d8c9e0f13",
+                                                  "codes": ["R001"]}).json()["data"]
+    assert again["results"][0]["outcome"] == "unchanged" and written == []
+    bad = client.post(f"{BASE}/refresh", json={"request_id": "x", "codes": []})
+    assert bad.status_code == 400

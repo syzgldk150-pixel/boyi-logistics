@@ -195,3 +195,11 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
 .db-extra-form input[name="amount"] { width: 120px; }
 .db-extra-form .db-extra-reason { flex: 1 1 220px; }
 .db-extra-form .db-extra-reason input { width: 100%; }
+/* 刷新金额（2026-12-03） */
+.db-cand-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.db-cand-head h4 { margin: 0; }
+.db-cand-head .ghost-btn { height: var(--control-h); font-size: var(--fs-caption); }
+.db-refresh-result { padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); }
+.db-refresh-result summary { cursor: pointer; font-weight: 600; }
+.db-refresh-result table { margin-top: 8px; }
+.db-refresh-notes { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: var(--fs-caption); }

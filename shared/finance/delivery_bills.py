@@ -463,6 +463,52 @@ def fingerprint(row: Mapping[str, Any]) -> str:
     return hashlib.sha256(json_text({key: row.get(key) for key in keys}).encode("utf-8")).hexdigest()
 
 
+# 刷新金额时比较的项（2026-12-03）：这些都和确认时记下的一样就不重写。
+REFRESH_COMPARED = ("ronghui_amount", "settlement_weight", "pieces", "delivery_rule_id", "delivery_fee",
+                    "value_added_total", "payable_total")
+
+
+def as_unconfirmed(items: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """把已确认的记录当作没确认（司机、其他增值费、版本照旧），用来按融辉最新数据和当前规则重算。"""
+    return {code: ({**item, "status": "open"} if item.get("status") == "confirmed" else dict(item))
+            for code, item in items.items()}
+
+
+def refresh_plan(codes: Sequence[str], current: Sequence[Mapping[str, Any]],
+                 fresh: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], list[dict[str, Any]]]:
+    """刷新金额（2026-12-03 用户：先保存了，后来补申请的增值费要能刷新补上；定为全部按最新重算）。
+
+    ``current`` 是本次账单行（已确认的单显示确认时记下的金额），``fresh`` 是同一批数据把已确认单当作
+    没确认重算的行。返回要重新确认的行和每单结果：只处理已确认、没进结算单、能确认且金额有变化的单。"""
+    now = {row["tracking_number"]: row for row in current}
+    again = {row["tracking_number"]: row for row in fresh}
+    writes: list[Mapping[str, Any]] = []
+    results: list[dict[str, Any]] = []
+    for code in codes:
+        row = now.get(code)
+        if row is None:
+            results.append({"tracking_number": code, "outcome": "skipped",
+                            "message": "不在账单里（融辉还没结算或不在每日到货表），没有可刷新的金额。"})
+        elif row.get("status") != "confirmed":
+            results.append({"tracking_number": code, "outcome": "skipped", "message": "还没确认，显示的已是最新金额。"})
+        elif row.get("settlement_id") is not None:
+            results.append({"tracking_number": code, "outcome": "skipped",
+                            "message": f"已在司机结算单 #{row['settlement_id']} 里，不能刷新；要改请先作废那张结算单。"})
+        elif not again[code].get("can_confirm"):
+            reason = "；".join(again[code].get("problems") or ()) or "按最新数据现在不能确认。"
+            results.append({"tracking_number": code, "outcome": "failed", "message": f"没有刷新：{reason}"})
+        elif all(row.get(key) == again[code].get(key) for key in REFRESH_COMPARED) and \
+                row.get("ronghui_types") == again[code].get("ronghui_types"):
+            results.append({"tracking_number": code, "outcome": "unchanged", "message": "金额没有变化。"})
+        else:
+            writes.append(again[code])
+            results.append({"tracking_number": code, "outcome": "refresh",
+                            "before": {key: row.get(key) for key in ("delivery_fee", "value_added_total", "payable_total")},
+                            "after": {key: again[code].get(key)
+                                      for key in ("delivery_fee", "value_added_total", "payable_total")}})
+    return writes, results
+
+
 def _type_view(types: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [{"type": item["type"], "amount": _text(item["amount"]), "count": item["count"], "date": item["date"],
              "counted": item["counted"], "part": item.get("part", "")} for item in types]

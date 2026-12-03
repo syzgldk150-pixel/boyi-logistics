@@ -17,6 +17,8 @@ rebuilt from the same platform data and fresh database state. Since 2026-11-26 �
 配送方式 such as 自提 carry no 派送费; nothing is entered by hand any more.
 Since 2026-12-03 a row can carry a manual 其他增值费 (``/extra-fee``: amount ≥ 0 with a reason, counted in the
 payable, editable only before confirmation).
+Since 2026-12-03 ``/refresh`` re-reads 融辉 for given 单号 and re-confirms the confirmed, unsettled rows with the
+latest data and current rules (as if revoked and confirmed again; the 其他增值费 stays).
 Since 2026-12-01 rows of the snapshot can be given to a 司机 (``/assign``; a driver may have their own 派送费 rule,
 otherwise the default applies), and 司机结算单 are made from the database alone (confirmed rows only, the amounts
 recorded at confirmation); voiding a 结算单 needs a super administrator.
@@ -45,6 +47,7 @@ from shared.finance.delivery_bills import (
     MAX_BATCH,
     MAX_SETTLEMENT_DAYS,
     SETTLEMENT_ACCOUNT_ID,
+    as_unconfirmed,
     STATION_NAME,
     bill_range,
     build_bill,
@@ -55,6 +58,7 @@ from shared.finance.delivery_bills import (
     parse_day,
     parse_driver_id,
     parse_rule_form,
+    refresh_plan,
     settlement_entries,
     settlement_window,
 )
@@ -287,6 +291,50 @@ def create_delivery_bills_router(
                 return {**result, "bill": rebuild(snapshot)}
 
         return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/refresh")
+    async def refresh(request: Request):
+        """刷新金额（2026-12-03 用户定：全部按最新重算）：按单号重新读融辉，已确认、没进结算单的单按最新数据和
+        当前规则重新确认（相当于撤销再确认，其他增值费照旧）；没变化的不写，已结算的、不能确认的只说明原因。"""
+        actor = admin_provider(request)
+
+        async def work() -> dict[str, Any]:
+            body = _dict(await request.json())
+            if set(body) - {"request_id", "codes"}:
+                raise FinanceValidationError("刷新内容无效。")
+            codes = parse_codes(body.get("codes"))
+            if not codes or len(codes) > MAX_BATCH:
+                raise FinanceValidationError(f"请给出要刷新的单号，一次最多 {MAX_BATCH} 单。")
+            snapshot = snapshots.get((await compose_codes(actor, codes))["snapshot_id"])
+
+            def write() -> dict[str, Any]:
+                inputs = snapshot.inputs
+                with snapshot.lock:
+                    repository = finance()
+                    fresh = build_bill(start=inputs["window"][0], end=inputs["window"][1], arrivals=inputs["arrivals"],
+                                       settlements=inputs["settlements"], known_arrivals=inputs["known"],
+                                       missing_dates=inputs["missing_dates"], settings=inputs["settings"],
+                                       rules=repository.delivery_rules(),
+                                       items=as_unconfirmed(repository.delivery_items(codes)), codes=codes,
+                                       drivers=repository.delivery_driver_names())
+                    rebuild(snapshot)
+                    rows, results = refresh_plan(codes, snapshot.bill["rows"], fresh["rows"])
+                    written = repository.refresh_delivery_bills(rows, request_id=body.get("request_id"),
+                                                                actor=_finance_actor(actor)) if rows else {}
+                    for result in results:
+                        if result["outcome"] != "refresh":
+                            continue
+                        done = written[result["tracking_number"]]
+                        result["outcome"] = "refreshed" if done["ok"] else "failed"
+                        if not done["ok"]:
+                            result["message"] = f"没有刷新：{done['message']}"
+                    counts = {key: sum(1 for item in results if item["outcome"] == key)
+                              for key in ("refreshed", "unchanged", "skipped", "failed")}
+                    return {"results": results, **counts, "bill": rebuild(snapshot)}
+
+            return await run_in_threadpool(write)
+
+        return await run(work)
 
     @router.post("/revoke")
     async def revoke(request: Request):

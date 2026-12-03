@@ -2,6 +2,7 @@
 扫到有提示、列表实时显示单号与派费、不能处理的单只列出来、分给司机 → 确认 → 生成结算单。
 摄像头用画布视频代替：画布上画 ZXing 编出的真 Code 128 条形码，页面按真实像素解码。"""
 import json
+import os
 from urllib.parse import urlparse
 
 import pytest
@@ -112,6 +113,14 @@ def _open(browser, posts, html=None):
             data = {"tracking_number": "R001", "revision": 1, "bill": _bill(codes=["R001"], items={"R001": {
                 "status": "open", "revision": 1, "extra_fee": body["amount"], "extra_fee_reason": body["reason"]}},
                 drivers=drivers)}
+        elif action == "refresh":
+            bill = _bill(codes=["R001"], items=assigned, drivers=drivers)
+            bill["rows"] = [{**row, "status": "confirmed", "value_added_total": "24.0000", "payable_total": "41.7500"}
+                            if row["tracking_number"] == "R001" else row for row in bill["rows"]]
+            data = {"results": [{"tracking_number": "R001", "outcome": "refreshed",
+                                 "before": {"delivery_fee": "17.7500", "value_added_total": "12.0000", "payable_total": "29.7500"},
+                                 "after": {"delivery_fee": "17.7500", "value_added_total": "24.0000", "payable_total": "41.7500"}}],
+                    "refreshed": 1, "unchanged": 0, "skipped": 0, "failed": 0, "bill": bill}
         elif action == "driver-settlements":
             data = {"id": 12, "driver_id": 3, "driver_name": "张师傅", "item_count": 1, "payable_total": "29.7500"}
         else:
@@ -275,4 +284,28 @@ def test_extra_fee_can_be_entered_on_phone_before_confirming(browser):
         assert body["snapshot_id"] and len(body["fingerprint"]) == 64
         text = _item(page, "R001").inner_text()
         assert "8.50" in text and "搬上 6 楼" in text and "38.25" in text
+        assert errors == []
+
+
+def test_refresh_amounts_after_save_updates_the_row(browser):
+    """用户 2026-12-03：先保存了，后来补申请了增值费，点“刷新金额”要把费用补上（按最新重算）。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.fill("[data-ds-manual] input", "R001")
+        page.click("[data-ds-manual] button")
+        page.wait_for_function("!document.querySelector('[data-ds-item][data-wait]')")
+        assert page.is_hidden("[data-ds-refresh]")  # 还没确认：显示的就是最新金额
+        page.select_option("[data-ds-driver]", "3")
+        page.click("[data-ds-save]")
+        page.wait_for_selector("[data-ds-result][data-tone='ok']")
+        page.click("[data-ds-refresh]")
+        page.wait_for_function("document.querySelector('[data-ds-result]').innerText.includes('更新 1 单')")
+        assert posts[-1] == ("refresh", {"codes": ["R001"], "request_id": posts[-1][1]["request_id"]})
+        result = page.inner_text("[data-ds-result]")
+        assert "29.75" in result and "41.75" in result
+        assert "24.00" in _item(page, "R001").inner_text() and "41.75" in page.inner_text("[data-ds-sum]")
+        shots = os.environ.get("DELIVERY_SHOTS")
+        if shots:
+            page.screenshot(path=f"{shots}/delivery_scan_refresh.png", full_page=True)
         assert errors == []

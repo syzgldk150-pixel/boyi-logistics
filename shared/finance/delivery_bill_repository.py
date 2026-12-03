@@ -249,8 +249,13 @@ class DeliveryBillsMixin:
         if current != expected:
             raise FinanceError("DELIVERY_BILL_CHANGED", "这单已被别人修改，请重新查询后再操作。")
 
-    def confirm_delivery_bill(self, row: Mapping[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
-        """确认一单：``row`` 是 Agent 本次查询快照里的账单行（服务端组成，不来自浏览器）。"""
+    def confirm_delivery_bill(self, row: Mapping[str, Any], *, request_id: Any, actor: FinanceActor,
+                              reconfirm: bool = False) -> dict[str, Any]:
+        """确认一单：``row`` 是 Agent 本次查询快照里的账单行（服务端组成，不来自浏览器）。
+
+        ``reconfirm``（2026-12-03 用户：先保存后又补申请了增值费，要能刷新补上）：``row`` 是把已确认单
+        当作未确认、按融辉最新数据和当前规则重算的行；只允许已确认、没进结算单且版本没变的单，
+        在同一事务里用新金额覆盖确认记录（相当于撤销再确认，其他增值费照旧）。"""
         tracking_number = row["tracking_number"]
         if not row.get("can_confirm"):
             reason = "；".join(row.get("problems") or ()) or "这单现在不能确认。"
@@ -259,8 +264,14 @@ class DeliveryBillsMixin:
 
         def work(cursor: Any) -> dict[str, Any]:
             item = self._lock_item(cursor, tracking_number)
+            if reconfirm:
+                if item is None or item["status"] != "confirmed":
+                    raise FinanceError("DELIVERY_BILL_NOT_CONFIRMED", "这单还没有确认，不需要刷新。")
+                if item["settlement_id"] is not None:
+                    raise FinanceError("DELIVERY_BILL_SETTLED",
+                                       f"这单已在司机结算单 #{item['settlement_id']} 里，不能刷新；要改请先作废那张结算单。")
             self._check_revision(item, row.get("item_revision"))
-            if item is not None and item["status"] == "confirmed":
+            if not reconfirm and item is not None and item["status"] == "confirmed":
                 raise FinanceError("DELIVERY_BILL_CONFIRMED", "这单已确认。")
             if row.get("no_delivery_fee"):
                 if row.get("delivery_fee") is not None or row.get("delivery_rule_id") is not None:
@@ -299,7 +310,8 @@ class DeliveryBillsMixin:
             return {"tracking_number": tracking_number, "revision": revision, "payable_total": format(payable, "f")}
 
         payload = {"tracking_number": tracking_number, "fingerprint": row["fingerprint"]}
-        return self._write(request_id=request_id, action="delivery_bill_confirm", target_type="delivery_bill",
+        action = "delivery_bill_reconfirm" if reconfirm else "delivery_bill_confirm"
+        return self._write(request_id=request_id, action=action, target_type="delivery_bill",
                            target_id=tracking_number, payload=payload, actor=actor, work=work)
 
     def confirm_delivery_bills(self, rows: Sequence[Mapping[str, Any]], *, request_id: Any,
@@ -318,6 +330,22 @@ class DeliveryBillsMixin:
                 results.append({"tracking_number": code, "ok": False, "error_code": exc.code, "message": exc.message})
         succeeded = sum(1 for item in results if item["ok"])
         return {"results": results, "succeeded": succeeded, "failed": len(results) - succeeded}
+
+    def refresh_delivery_bills(self, rows: Sequence[Mapping[str, Any]], *, request_id: Any,
+                               actor: FinanceActor) -> dict[str, dict[str, Any]]:
+        """按最新数据重新确认多单（``delivery_bills.refresh_plan`` 选出的行）；每单一个事务，按单号给结果。"""
+        if len(rows) > MAX_BATCH:
+            raise FinanceValidationError(f"一次最多刷新 {MAX_BATCH} 单。")
+        canonical = parse_request_id(request_id)
+        results: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            code = row["tracking_number"]
+            try:
+                results[code] = {"ok": True, **self.confirm_delivery_bill(
+                    row, request_id=_derived(canonical, f"delivery-refresh:{code}"), actor=actor, reconfirm=True)}
+            except FinanceError as exc:
+                results[code] = {"ok": False, "error_code": exc.code, "message": exc.message}
+        return results
 
     def save_delivery_extra_fee(self, row: Mapping[str, Any], payload: Mapping[str, Any], *, request_id: Any,
                                 actor: FinanceActor) -> dict[str, Any]:

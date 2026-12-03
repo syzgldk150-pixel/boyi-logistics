@@ -785,6 +785,7 @@
     const SETTLEMENT = { settled: ["已结算", "warn"], paid: ["已付款", "ok"], void: ["已作废", ""] };
     let current = null; // 选中的司机编号
     let candidates = null;
+    let lastRefresh = null; // 上一次“刷新金额”的结果（只显示在当前司机下）
     const chosen = new Set();
     const range = { start: "", end: "" };
 
@@ -797,6 +798,7 @@
         : '<p class="db-hint">还没有司机。在账单里勾选单后点“分给司机”，或在下面新增。</p>';
     }
     async function openDriver(id) {
+      if (lastRefresh && lastRefresh.driver !== id) lastRefresh = null;
       current = id; chosen.clear(); candidates = null;
       drawList();
       const driver = drivers.find((item) => item.id === id);
@@ -853,7 +855,9 @@
           <button type="button" class="ghost-btn" data-db-cand-apply>筛选</button>
           <span class="db-hint">不填就是全部没结算的单。</span>
         </div>
-        <h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元）</h4>
+        <div class="db-cand-head"><h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元）</h4>
+          ${canManage && candidates.confirmed.length ? `<button type="button" class="ghost-btn" data-db-refresh-amounts title="按融辉最新结算明细和当前派送费规则重算所选单，其他增值费照旧">刷新金额</button>` : ""}</div>
+        ${lastRefresh && lastRefresh.driver === current ? window.DeliveryRefresh.html(lastRefresh.result) : ""}
         ${candidates.confirmed.length ? `<div class="pb-table-wrap db-table-wrap db-table-wrap--short"><table class="pb-table db-mini"><thead><tr>
           ${canManage ? `<th class="db-pick"><input type="checkbox" data-db-choose-all aria-label="全选可结算的单" ${all ? "checked" : ""}></th>` : ""}
           <th>单号</th><th>到货表日期</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th></tr></thead><tbody>${rows}</tbody></table></div>`
@@ -947,6 +951,17 @@
           if (disable && !await boyiAsk(`停用司机“${driver.name}”？停用后不能再分新单，已分的单和结算单不受影响。`)) return;
           await request(`/finance/delivery-bills/drivers/${current}`, { method: "POST", write: true, body: { status: disable ? "disabled" : "active", expected_revision: driver.revision } });
           await refresh();
+        } else if (button.matches("[data-db-refresh-amounts]")) {
+          // 刷新金额（2026-12-03）：先保存后补申请的增值费等，按融辉最新数据重算所选单（已进结算单的不动）。
+          const codes = candidates.confirmed.filter((row) => chosen.has(row.tracking_number)).map((row) => row.tracking_number);
+          if (!codes.length) { driverError("先勾选要刷新的单。"); return; }
+          window.BoyiFeedback?.buttonBusy(button, true);
+          try {
+            const result = await window.DeliveryRefresh.run(codes, (url, body) => request(url, { method: "POST", write: true, body }));
+            lastRefresh = { driver: current, result };
+            tell(window.DeliveryRefresh.summary(result), result.failed ? "info" : "success");
+            await refresh();
+          } finally { window.BoyiFeedback?.buttonBusy(button, false); }
         } else if (button.matches("[data-db-settle]")) {
           const rows = candidates.confirmed.filter((row) => chosen.has(row.tracking_number));
           const totals = chosenTotals();

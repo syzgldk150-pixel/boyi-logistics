@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from shared.finance import FinanceActor, FinanceError, FinanceRepository, FinanceValidationError
-from shared.finance.delivery_bills import build_bill, settlement_entries
+from shared.finance.delivery_bills import as_unconfirmed, build_bill, refresh_plan, settlement_entries
 from tests.mysql_migrated_database import database  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
@@ -60,7 +60,7 @@ def add_rule(repo, effective="2026-11-01", start="10", driver_id=None):
     return repo.create_delivery_rule(form, request_id=rid(), actor=ACTOR)
 
 
-def bill(repo, method="派送", unloading="12"):
+def bill(repo, method="派送", unloading="12", fresh=False):
     def line(kind, money, weight="45.5"):
         return {"BILL_CODE": "R001", "BALANCE_TYPE": kind, "BALANCE_CUR_MONEY": money, "BALANCE_DATE": "2026-11-05",
                 "SETTLEMENT_WEIGHT": weight, "PIECE_NUMBER": "2", "BL_DEL": "否"}
@@ -69,7 +69,8 @@ def bill(repo, method="派送", unloading="12"):
     arrivals = [{"tracking_number": "R001", "arrival_date": "2026-11-04", "goods_name": "家具", "delivery_method": method}]
     return build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals, settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=repo.delivery_settings(),
-                      rules=repo.delivery_rules(), items=repo.delivery_items(["R001"]),
+                      rules=repo.delivery_rules(),
+                      items=(as_unconfirmed if fresh else dict)(repo.delivery_items(["R001"])),
                       drivers=repo.delivery_driver_names())
 
 
@@ -289,3 +290,38 @@ def test_extra_fee_counts_in_payable_locks_on_confirm_and_reaches_settlement(rep
     with pytest.raises(FinanceError) as in_settlement:
         repo.save_delivery_extra_fee(bill(repo)["rows"][0], {"amount": "1", "reason": "x"}, request_id=rid(), actor=ACTOR)
     assert in_settlement.value.code == "DELIVERY_BILL_SETTLED"
+
+
+def test_refresh_reconfirms_with_latest_value_added_and_keeps_extra_fee(repo):
+    """2026-12-03：先保存（已确认）后融辉补上了卸货费，刷新时按最新重算并在同一事务覆盖确认记录；
+    其他增值费照旧；版本变了、已进结算单的拒绝。"""
+    add_rule(repo)
+    driver = repo.create_delivery_driver({"name": "李师傅"}, request_id=rid(), actor=ACTOR)
+    repo.assign_delivery_drivers([bill(repo, unloading="0")["rows"][0]], driver["id"], request_id=rid(), actor=ACTOR)
+    first = bill(repo, unloading="0")["rows"][0]
+    repo.save_delivery_extra_fee(first, {"amount": "3", "reason": "等候"}, request_id=rid(), actor=ACTOR)
+    row = bill(repo, unloading="0")["rows"][0]
+    repo.confirm_delivery_bill(row, request_id=rid(), actor=ACTOR)
+    assert repo.delivery_items(["R001"])["R001"]["payable_total"] == "20.7500"  # 17.75 + 0 + 3
+
+    current, fresh = bill(repo)["rows"], bill(repo, fresh=True)["rows"]
+    writes, results = refresh_plan(["R001"], current, fresh)
+    assert results[0]["outcome"] == "refresh" and results[0]["after"]["payable_total"] == "32.7500"
+    done = repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)
+    assert done["R001"]["ok"] and done["R001"]["payable_total"] == "32.7500"
+    item = repo.delivery_items(["R001"])["R001"]
+    assert item["status"] == "confirmed" and item["value_added_total"] == "12.0000" and item["extra_fee"] == "3.0000"
+    assert item["revision"] == 4 and item["ronghui_amount"] == "54.5000"
+    # 同一份旧行再刷一次：版本已变，拒绝。
+    again = repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)
+    assert not again["R001"]["ok"] and again["R001"]["error_code"] == "DELIVERY_BILL_CHANGED"
+    assert refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["outcome"] == "unchanged"
+    # 进了结算单就不能刷新。
+    stale = bill(repo, unloading="30", fresh=True)["rows"][0]
+    revision = repo.driver_settlement_candidates(driver["id"])["confirmed"][0]["revision"]
+    repo.create_driver_settlement({"driver_id": driver["id"], "items": [{"tracking_number": "R001", "revision": revision}]},
+                                  request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError) as settled:
+        repo.confirm_delivery_bill(stale, request_id=rid(), actor=ACTOR, reconfirm=True)
+    assert settled.value.code == "DELIVERY_BILL_SETTLED"
+    assert "#" in refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["message"]

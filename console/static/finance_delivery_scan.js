@@ -16,7 +16,7 @@
     idle: $("[data-ds-idle]"), start: $("[data-ds-start]"), stop: $("[data-ds-stop]"), camError: $("[data-ds-cam-error]"),
     toast: $("[data-ds-toast]"), manual: $("[data-ds-manual]"), count: $("[data-ds-count]"), sum: $("[data-ds-sum]"),
     totalNote: $("[data-ds-total-note]"), list: $("[data-ds-list]"), empty: $("[data-ds-empty]"),
-    last: $("[data-ds-last]"), clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), save: $("[data-ds-save]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
+    last: $("[data-ds-last]"), refresh: $("[data-ds-refresh]"), clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), save: $("[data-ds-save]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
   };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
   // 单号规则与 Agent 的 parse_codes 一致：字母、数字、连字符；条码里再要求至少 6 位、含数字，挡住误读的碎片。
@@ -271,10 +271,42 @@
       : driver.isNew && !driver.name ? "请填写新司机的名字。"
       : loading ? "等派费查完再结算。"
       : !count ? "没有可以结算的单。" : "";
+    els.refresh.hidden = !canManage || !refreshable().length;
+    els.refresh.disabled = running || loading > 0;
     els.go.disabled = Boolean(problem) || running;
     els.save.disabled = Boolean(problem) || running;
     els.goNote.textContent = problem;
   }
+
+  // 已确认（先保存过）、还没进结算单的单：可以刷新金额。
+  function refreshable() {
+    return [...entries.values()].filter((entry) => entry.state === "row" && entry.row.status === "confirmed"
+      && entry.row.settlement_id == null).map((entry) => entry.code);
+  }
+  els.refresh.addEventListener("click", async () => {
+    const codes = refreshable();
+    if (!codes.length || running) return;
+    running = true;
+    window.BoyiFeedback?.buttonBusy(els.refresh, true);
+    draw();
+    try {
+      const result = await window.DeliveryRefresh.run(codes, (url, body) => request(url, { method: "POST", body }), (bill) => {
+        for (const row of bill.rows || []) {
+          if (entries.has(row.tracking_number)) entries.set(row.tracking_number, { code: row.tracking_number, state: "row", row, snapshot: bill.snapshot_id });
+        }
+      });
+      toast(window.DeliveryRefresh.summary(result), result.failed ? "warn" : "ok");
+      els.result.hidden = false;
+      els.result.dataset.tone = result.failed ? "warn" : "ok";
+      els.result.innerHTML = window.DeliveryRefresh.html(result);
+    } catch (error) {
+      toast(`刷新没有完成：${error.message}`, "warn");
+    } finally {
+      running = false;
+      window.BoyiFeedback?.buttonBusy(els.refresh, false);
+      draw();
+    }
+  });
 
   function highlight(code) {
     const item = els.list.querySelector(`[data-ds-item="${CSS.escape(code)}"]`);
