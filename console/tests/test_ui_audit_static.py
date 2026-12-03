@@ -1,7 +1,7 @@
 """后台反模式静态检查（2026-12-02，用户：不要左侧彩色竖条、刷新时数据不要变灰）。
 
 DESIGN.md 禁止的写法不得新增：彩色侧边竖条、加载中让内容变淡、``transition: all``、渐变文字、
-浏览器自带 confirm/alert/prompt、小于 12px 的字号（12-02 用户定最小 12px）。KNOWN 是 2026-12-02 全站检查时已有、等用户定了再改的旧写法：
+浏览器自带 confirm/alert/prompt、小于 12px 的字号（12-02 用户定最小 12px）。KNOWN 登记暂时改不了的旧写法（2026-12-03 已清零）：
 新增一处会失败；改掉一处也会失败，提醒把这里的数字同步减掉。
 """
 from collections import Counter
@@ -9,20 +9,9 @@ from collections import Counter
 from console.tests.ui_audit.static_checks import scan
 
 REPORTED = {"side-stripe", "dimmed-content", "transition-all", "gradient-text", "native-dialog", "tiny-font"}
-KNOWN = Counter({
-    # 查询按钮进行中整体变淡（.82）且鼠标是“等待”，与全站 buttonBusy 不一致。
-    ("dimmed-content", "console/templates/receipts.html", '.receipt-query-btn[aria-busy="true"]'): 1,
-    # 需要填写原因/名字的弹窗：后台弹窗组件还没有“带输入框”的版本。
-    ("native-dialog", "console/static/customer_service.js", "window.prompt"): 2,
-    ("native-dialog", "console/static/finance.js", "window.prompt"): 4,
-    ("native-dialog", "console/static/finance_delivery_bills.js", "window.prompt"): 1,
-    ("native-dialog", "console/static/reviews.js", "window.prompt"): 1,
-    # 模板里的内联脚本还用浏览器自带提示/确认。
-    ("native-dialog", "console/templates/dispatch.html", "window.alert"): 4,
-    ("native-dialog", "console/templates/document.html", "window.confirm"): 1,
-    ("native-dialog", "console/templates/receipts.html", "window.alert"): 2,
-    ("native-dialog", "console/templates/waybills.html", "window.confirm"): 2,
-})
+# 2026-12-03 起清零：17 处浏览器自带弹窗换成后台弹窗（BoyiFeedback.prompt/boyiAsk/boyiNotify），回单查询按钮不再变浅。
+# 以后确有暂时改不了的旧写法才在这里登记。
+KNOWN: Counter = Counter()
 
 
 def test_no_new_ui_antipatterns():

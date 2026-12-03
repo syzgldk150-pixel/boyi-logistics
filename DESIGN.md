@@ -13,11 +13,11 @@ colors:
   line-strong: "#D6D9DF"
   text-primary: "#14171C"
   text-secondary: "#565C66"
-  text-tertiary: "#6B7280"
-  text-muted: "#767D88"
+  text-tertiary: "#5F6570"
+  text-muted: "#656B75"
   text-disabled: "#B2B8C2"
   brand-red: "#BE1B22"
-  success: "#2F7D5A"
+  success: "#2B7453"
   success-soft: "#EAF3EE"
   warn: "#8A5A15"
   warn-soft: "#FBF2E2"
@@ -71,11 +71,13 @@ spacing:
 | --- | --- | --- | --- |
 | `--text-primary` | `#14171C` | 标题、表格主键、数值 | 17.4:1 |
 | `--text-secondary` | `#565C66` | 正文、表头、表单标签 | 6.6:1 |
-| `--text-tertiary` | `#6B7280` | 次级说明、图标 | 4.8:1 |
-| `--text-muted` | `#767D88` | 提示、占位、表尾 | 4.2:1 |
+| `--text-tertiary` | `#5F6570` | 次级说明、图标 | 5.9:1 |
+| `--text-muted` | `#656B75` | 提示、占位、表尾 | 5.4:1 |
 | `--text-disabled` | `#B2B8C2` | 禁用、空值“—” | 仅装饰 |
 
-可读文本不低于 `--text-tertiary`；`--text-muted` 只做提示，`--text-disabled` 只做禁用与空值。
+可读文本不低于 `--text-tertiary`；`--text-muted` 只做提示，`--text-disabled` 只做禁用与空值，不用来显示要读的数据（金额、单号等改用 `--text-muted`）。
+
+2026-12-03 起 `--text-tertiary`、`--text-muted`、`--status-success`（`#2B7453`）加深：放在页面底色、灰底块和浅绿状态底上也不低于 4.5:1（WCAG AA，原值在灰底上只有 3.7–4.4）。新加的灰底或浅色底，先核对这三种字色的对比度。
 
 面与线：`--bg-page` 页面底色、`--bg-surface` 卡片与输入、`--bg-subtle`/`--fill-nodata` 表头与灰底块、`--line-default` 卡片与输入边框、`--line-subtle` 卡内分隔、`--line-strong` 强分隔。表格另有行线 `--line-row #E4E8EE`、分组线 `--line-group #D2D8E0`、合计线 `--line-total #CFD5DD`。
 
@@ -201,6 +203,7 @@ Cookie、Token 或原始请求体。时间线按真实事件时间排序，轮�
 - 刷新、查询进行中不把已有数据变浅或变灰（2026-12-02 用户：数据灰蒙蒙），旧数据原样保留、暂时不可点，进行中由触发按钮的小转圈和“查询中…”表示；不在内容块顶部加彩色扫光进度线。
 - 键盘焦点必须始终可见，标签页支持方向键时应使用 roving tabindex。
 - **二次确认**（2026-12-02 用户定，参照 Ant Design）：能完全恢复的小操作“直接做加撤销”，不先弹确认框——页面上用 `BoyiFeedback.undo(文字, 撤销函数)`（提示里带“撤销”，留 1 分钟）；弹窗里的操作（弹窗外的提示点不到）在操作处就地给“撤销”。现有：扫码分单结算“清空”、AI 起草“用这段回复”替换已有内容、投诉/仲裁表单删除已有附件（提交时才真删）。动钱、提交到平台或恢复不完整的操作（作废、封账、生成结算单、标记已付款、删除凭证、撤销确认、停用等）仍用确认框，危险操作默认停在“取消”。
+- **不用浏览器自带弹窗**（2026-12-03）：`alert/confirm/prompt` 一律换成后台样式——提示用 `boyiNotify(文字, 色调)`，确认用 `boyiAsk(文字, {ok, tone})`，需要填原因的用 `BoyiFeedback.prompt(文字, {label, required, multiline, ok, tone})`（返回填写的文字，取消为 `null`；必填空着点确定在输入框下提示、不关闭；有输入框时点遮罩不关，免得字丢掉）。表单提交前的确认先拦下提交，确认后用同一按钮 `requestSubmit()` 再交一次。静态检查 `native-dialog` 防回退。
 
 ## 10. 响应式与无障碍
 
@@ -210,6 +213,7 @@ Cookie、Token 或原始请求体。时间线按真实事件时间排序，轮�
 - 正文与背景至少满足 WCAG 2.2 AA 的 `4.5:1`，大文本至少 `3:1`，焦点与组件边界至少 `3:1`。
 - 所有关键操作支持键盘，图标按钮具有可读 `aria-label`，状态不只依赖颜色。
 - 移动端支持安全区、横竖屏、软键盘和触控反馈。
+- 点按区（2026-12-03）：手机（≤767px）上按钮、链接、页签、分页、输入框不小于 44×44px，文字短的页签/链接用 `min-width: 44px`；复选框放进至少 44px 高的整行标签里。桌面图标按钮不小于 24×24px（WCAG 2.2 目标尺寸）。顶部“已打开模块”和录单页的录单页签都是普通列表，每项“切换”和“关闭”是两个并排按钮（不把按钮套在 `role="tab"` 里），当前模块用 `aria-current="page"`，关闭按钮读作“关闭“模块名””。
 
 ## 11. 禁止项
 

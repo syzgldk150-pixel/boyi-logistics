@@ -59,12 +59,12 @@
 .ds-code { font-size: 17px; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; word-break: break-all; }
 .ds-fee { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ds-fee small { font-size: 12px; font-weight: 400; color: var(--text-tertiary); }
-.ds-list li[data-ok="false"] .ds-fee { color: var(--text-disabled); }
+.ds-list li[data-ok="false"] .ds-fee { color: var(--text-muted); }
 .ds-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--text-secondary); }
 .ds-tag { padding: 2px 8px; border-radius: 999px; background: var(--status-success-soft); color: var(--status-success); font-size: 12px; }
 .ds-tag[data-ok="false"] { background: var(--status-warn-soft); color: var(--status-warn-text); }
 .ds-reason { flex: 1; min-width: 0; }
-.ds-link, .ds-remove { min-height: 32px; padding: 0 8px; border: none; background: none; color: var(--status-info); font-size: 13px; cursor: pointer; }
+.ds-link, .ds-remove { min-width: 44px; min-height: 32px; padding: 0 8px; border: none; background: none; color: var(--status-info); font-size: 13px; cursor: pointer; }
 .ds-remove { margin-left: auto; color: var(--text-tertiary); }
 .ds-empty { margin: 0; text-align: center; color: var(--text-tertiary); font-size: 14px; padding: 16px 0; }
 

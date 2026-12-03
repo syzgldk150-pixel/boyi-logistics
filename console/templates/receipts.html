@@ -171,7 +171,6 @@
     padding: 0 16px;
     box-shadow: none;
   }
-  .receipt-query-btn[aria-busy="true"] { opacity: .82; cursor: wait; }
   .btn-spinner {
     width: 14px;
     height: 14px;
@@ -768,6 +767,13 @@
   .receipt-page-btn[aria-current="page"] { background: var(--text-primary); color: var(--text-on-dark); }
   .receipt-page-btn.is-disabled { color: var(--text-disabled); }
   .receipt-page-btn .feather { width: 13px; height: 13px; }
+  @media (max-width: 767px) {
+    /* 手机点按区不小于 44px（2026-12-03）；页码多时换行，不撑宽页面。 */
+    .receipt-footer { flex-wrap: wrap; justify-content: center; }
+    .receipt-pager { flex-wrap: wrap; justify-content: center; }
+    .receipt-page-btn { min-width: 44px; height: 44px; }
+    .receipt-page-size select { height: 44px; font-size: 16px; }
+  }
   .receipt-page-gap { color: var(--text-muted); font-size: var(--fs-body); padding: 0 2px; }
   .receipt-empty { height: 300px; }
   .receipt-empty-state { gap: 6px; color: var(--text-muted); }
@@ -1902,14 +1908,14 @@
       const detail = await fetchDetail(id);
       previewAttachments = (detail.attachments || []).filter((item) => item && item.file_url);
       if (!previewAttachments.length) {
-        window.alert("当前回单没有可预览的照片。");
+        boyiNotify("当前回单没有可预览的照片。", "info");
         return;
       }
       previewIndex = 0;
       renderPreviewImage();
       openModal(preview);
     } catch (error) {
-      window.alert(error.message || String(error));
+      boyiNotify(error.message || String(error));
     }
   };
 
@@ -2759,6 +2765,8 @@
 
   const setSubmitBusy = (busy) => {
     const submitButton = form?.querySelector("button[type='submit']");
+    // 与全站一致（2026-12-03）：按钮保持原颜色，小转圈＋“查询中…”，不变浅。
+    if (submitButton && window.BoyiFeedback) { window.BoyiFeedback.buttonBusy(submitButton, busy); return; }
     if (submitButton) {
       submitButton.disabled = busy;
       submitButton.toggleAttribute("aria-busy", busy);

@@ -123,3 +123,25 @@ def test_tracking_routes_are_cards_on_phone(app, browser):
             assert box["width"] <= 390, box
         if __import__("os").environ.get("TRACKING_SHOT"):
             page.screenshot(path=__import__("os").environ["TRACKING_SHOT"], full_page=True)
+
+
+# 手机点按区不小于 44px（DESIGN.md）；段落里的文字链接、被 44px 以上标签包住的复选框除外。
+SMALL_TARGETS = """(scope) => [...document.querySelectorAll(scope)].flatMap((root) =>
+  [...root.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=tab]')])
+  .filter((el) => el.offsetParent !== null && !el.closest('label'))
+  .map((el) => [el.textContent.trim() || el.getAttribute('aria-label') || el.name || el.tagName, el.getBoundingClientRect()])
+  .filter(([, r]) => Math.round(r.width) < 44 || Math.round(r.height) < 44)
+  .map(([name, r]) => `${name} ${Math.round(r.width)}×${Math.round(r.height)}`)"""
+
+
+def test_bill_pages_fit_the_phone_and_controls_are_tappable(browser):
+    """用户 2026-12-03：派件账单在手机上被撑宽（页面 445px／屏幕 390px），模块切换、日期快捷项、状态页签太小。"""
+    from console.tests.test_finance_delivery_bills_browser import _render as render_delivery
+    from console.tests.test_finance_platform_bills_browser import _render as render_platform
+
+    for html in (render_delivery(), render_platform("ronghui")):
+        context, page, errors = _phone(browser, html)
+        with context:
+            page.wait_for_timeout(300)
+            _fits(page)
+            assert page.evaluate(SMALL_TARGETS, ".pb-modules, .pb-quick, .pb-views") == []

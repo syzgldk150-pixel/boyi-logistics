@@ -13,6 +13,13 @@
 .bf-confirm__foot { display: flex; justify-content: flex-end; gap: 8px; padding: 16px 20px 18px; }
 .bf-confirm__foot .ghost-btn, .bf-confirm__foot .primary-btn { min-width: 76px; height: var(--button-h, 34px); }
 .bf-confirm__ok.is-danger { background: var(--status-danger); border-color: var(--status-danger); }
+/* 带输入框的确认框（2026-12-03 代替浏览器自带 prompt）：错误提示紧贴输入框，改对之前不消失。 */
+.bf-confirm__input { width: 100%; box-sizing: border-box; min-height: var(--control-h, 34px); padding: 6px 10px; border: 1px solid var(--line-default);
+  border-radius: var(--r-control, 8px); background: var(--bg-surface); color: var(--text-primary); font: inherit; font-size: var(--fs-body); }
+textarea.bf-confirm__input { min-height: 72px; resize: vertical; line-height: 1.5; }
+.bf-confirm__input:focus-visible { outline: 2px solid var(--focus-strong, #2c5aa8); outline-offset: 1px; }
+.bf-confirm__input[aria-invalid="true"] { border-color: var(--status-danger); background: var(--status-danger-soft); }
+.bf-confirm__error { margin: -2px 0 0; font-size: var(--fs-caption); color: var(--status-danger); }
 
 /* 操作结果提示 */
 .bf-toasts { position: fixed; top: 84px; right: 16px; z-index: 1000; display: grid; gap: 8px; width: min(360px, calc(100vw - 32px)); pointer-events: none; }
@@ -97,6 +104,7 @@ button, [role="button"], a, summary, label { touch-action: manipulation; }
   @starting-style { .bf-toast { opacity: 0; transform: translateY(8px); } }
   .bf-toasts { top: auto; right: 12px; left: 12px; bottom: calc(var(--mobile-nav-h, 0px) + 12px + env(safe-area-inset-bottom)); width: auto; }
   .bf-confirm__foot .ghost-btn, .bf-confirm__foot .primary-btn { flex: 1; height: 44px; }
+  .bf-confirm__input { min-height: 44px; font-size: 16px; }  /* 16px 防 iOS 放大 */
   .bf-toast { align-items: center; }
   .bf-toast__action { min-height: 44px; min-width: 64px; margin: -8px 0; }
   .bf-toast__close { width: 44px; height: 44px; margin: -10px -10px -10px 0; }

@@ -147,6 +147,12 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
 /* 手机（2026-12-02）：账单每单一张卡片——左边勾选，第一行单号＋状态，第二行货物与重量，下面各项金额带小标题，
    应付合计加粗；表头只留“全选”。已选后的操作条吸在屏幕底部（底部导航上面）。 */
 @media (max-width: 767px) {
+  /* 手机（2026-12-03 修页面被撑宽）：状态页签一行，司机/搜索/导出换到下一行并铺满。 */
+  .pb-views { flex-wrap: wrap; height: auto; padding: 0 12px 10px; gap: 0 12px; }
+  .pb-views__tabs { width: 100%; height: 44px; gap: 20px; }
+  .db-views__right { flex-wrap: wrap; width: 100%; gap: 8px; }
+  .db-views__right .db-search { flex: 1 1 140px; width: auto; height: 44px; font-size: 16px; }
+  .db-views__right .pb-views__export { height: 44px; }
   .db-table-wrap { overflow: visible; }
   .db-table, .db-table tbody { display: block; width: 100%; min-width: 0; }
   .db-table thead { display: block; }

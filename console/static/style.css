@@ -56,15 +56,15 @@
   --text-primary: #14171c;
   --text-secondary: #565c66;
   --text-nav: #3a4048;
-  --text-tertiary: #6b7280;
-  --text-muted: #767d88;
+  --text-tertiary: #5f6570;  /* 2026-12-03 加深：灰底上原 #6b7280 对比度只有 4.3（WCAG AA 要 4.5） */
+  --text-muted: #656b75;  /* 2026-12-03 加深：原 #767d88 白底 4.15、灰底 3.7 */
   --text-disabled: #b2b8c2;
   --text-on-dark: #ffffff;
   --brand-red: #be1b22;
   --brand-red-hover: #a5171d;
   --brand-accent-soft: #fbeaeb;
   --brand-accent-soft-strong: #f8ddde;
-  --status-success: #2f7d5a;
+  --status-success: #2b7453;  /* 2026-12-03 加深：原 #2f7d5a 在浅绿底上 4.41 */
   --status-success-dot: #3e9b72;
   --status-success-soft: #eaf3ee;
   --status-warn: #8a5a15;
@@ -251,6 +251,9 @@ body.ui-ready [data-reveal] { opacity: 1; transform: none; }
   justify-content: flex-start;
   gap: var(--tab-gap);
   min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .console-tab {
   position: relative;
@@ -317,7 +320,8 @@ body.ui-ready [data-reveal] { opacity: 1; transform: none; }
 }
 .console-tab-close .feather { width: 14px; height: 14px; stroke-width: 2.5; }
 .console-tab.is-pinned .console-tab-close { display: none; }
-.console-tab:focus-within { outline: 2px solid var(--focus-strong); outline-offset: -2px; box-shadow: none; }
+/* 切换与关闭是两个并排按钮，各自显示键盘焦点（2026-12-03）。 */
+.console-tab-title:focus-visible, .console-tab-close:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: -2px; box-shadow: none; }
 .console-page-stack > .main-content[hidden],
 .console-page-stack > .right-sidebar[hidden] {
   display: none !important;
@@ -3523,7 +3527,7 @@ body h1, body h2, body h3 { font-weight: 500 !important; }
   .console-tab-title { min-height: 28px; }
   .console-tab-title span { font-size: var(--fs-label); font-weight: 400 !important; }
   .console-tab.is-active .console-tab-title span { font-weight: 500 !important; }
-  .console-tab-close { width: 20px; height: 28px; }
+  .console-tab-close { width: 24px; height: 28px; border-radius: var(--r-small-button); }  /* 2026-12-03：至少 24×24（WCAG 2.2 目标尺寸） */
   .console-tab-close .feather { width: 12px; height: 12px; }
   .console-tab.is-pinned { padding-right: 10px; }
 
@@ -4045,4 +4049,14 @@ textarea.review-input { min-height: 72px; line-height: 1.6; }
   .main-content > .top-header { min-height: 0; padding-top: 4px; padding-bottom: 8px; gap: 8px; }
   .main-content > .top-header .page-title { font-size: 18px; line-height: 1.3; }
   .main-content > .top-header .top-header-right:not(:has(.top-header-actions--page)) { display: none; }
+}
+
+/* 手机点按区不小于 44px（2026-12-03，DESIGN.md 移动触控目标）。放在文件最后，
+   盖过前面桌面密度的 !important 高度；只管尺寸，不改颜色和排版。 */
+@media (max-width: 767px) {
+  .btn--small { height: 44px !important; min-height: 44px !important; }
+  .top-header-actions--page :is(.primary-btn, .ghost-btn, button, a) { min-height: 44px; }
+  .automation-account-tab { min-height: 44px; }
+  .harness-form textarea { min-height: 44px; font-size: 16px; }
+  .line-haul-reset-btn { width: 44px; }
 }

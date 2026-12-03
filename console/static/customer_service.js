@@ -646,7 +646,7 @@
         payload.conditions = (card.querySelector("[data-cs-tpl-conditions]")?.value || "").split("\n").map((row) => row.trim()).filter(Boolean);
       }
       if (action === "reject") {
-        const reason = window.prompt("不采用的原因（选填，帮助 AI 下次总结得更准）：", "");
+        const reason = await window.BoyiFeedback.prompt("不采用这个模板草案？", { label: "不采用的原因", placeholder: "选填，帮助 AI 下次总结得更准", multiline: true, ok: "不采用" });
         if (reason === null) return;
         payload.reason = reason;
       }
@@ -670,7 +670,7 @@
     async function flagAutoReply(keyText) {
       const [sourceId, externalId, sourceDirection] = String(keyText || "").split("|");
       if (!sourceId || !externalId || !sourceDirection) return;
-      const reason = window.prompt("哪里不对？（会立即停止这个模板的自动回复）", "");
+      const reason = await window.BoyiFeedback.prompt("标记这条自动回复不正确？会立即停止这个模板的自动回复。", { label: "哪里不对", placeholder: "选填", multiline: true, ok: "标记不正确", tone: "danger" });
       if (reason === null) return;
       try {
         await postJson("/customer-service/ai-auto-replies/flag", { item: { source_id: sourceId, external_id: externalId,

@@ -292,9 +292,9 @@
       );
     } else if (voucher?.status === "submitted" && superAdmin) {
       actions.append(button("冲销凭证", async () => {
-        const reason = window.prompt("冲销原因（必填）：");
-        if (!reason || !reason.trim()) return;
-        await afterChange("凭证已冲销。", await send(`/finance/vouchers/${voucher.id}/cancel`, {expected_revision: voucher.revision, reason: reason.trim()}));
+        const reason = await window.BoyiFeedback.prompt("冲销这张凭证？会生成一张红字冲销凭证。", {label: "冲销原因", required: true, multiline: true, ok: "冲销", tone: "danger"});
+        if (!reason) return;
+        await afterChange("凭证已冲销。", await send(`/finance/vouchers/${voucher.id}/cancel`, {expected_revision: voucher.revision, reason}));
       }, "ghost-btn ghost-btn--danger"));
     }
     if (!dialog.open) dialog.showModal();
@@ -689,9 +689,9 @@
       if (canManage) {
         const actionsCell = cell(row, "");
         if (item.status === "active") actionsCell.append(button("撤销", async () => {
-          const reason = window.prompt("撤销核销原因（必填）：");
-          if (!reason || !reason.trim()) return;
-          await send(`/finance/allocations/${item.id}/reverse`, {reason: reason.trim()});
+          const reason = await window.BoyiFeedback.prompt("撤销这笔核销？未清项会恢复。", {label: "撤销核销原因", required: true, multiline: true, ok: "撤销核销", tone: "danger"});
+          if (!reason) return;
+          await send(`/finance/allocations/${item.id}/reverse`, {reason});
           await loaders.parties();
           say("核销已撤销，未清项已恢复。");
         }, "ghost-btn ghost-btn--danger", status));
@@ -1127,9 +1127,9 @@
       cell(row, item.created_at); cell(row, item.kind === "CLOSED_PERIOD_DRIFT" ? "封账期流水变化" : item.kind); cell(row, item.period_month || "");
       cell(row, item.detail?.message ? `${item.detail.day || ""} ${item.detail.message}（原 ${item.detail.old_lines ?? "-"} 笔 → 新 ${item.detail.new_lines ?? "-"} 笔）` : JSON.stringify(item.detail));
       if (canManage) cell(row, "").append(button("确认知悉", async () => {
-        const reason = window.prompt("确认原因（必填）：");
-        if (!reason || !reason.trim()) return;
-        await send(`/finance/anomalies/${item.id}/acknowledge`, {reason: reason.trim()});
+        const reason = await window.BoyiFeedback.prompt("确认知悉这条异常？", {label: "确认原因", required: true, multiline: true, ok: "确认知悉"});
+        if (!reason) return;
+        await send(`/finance/anomalies/${item.id}/acknowledge`, {reason});
         await loaders.rules();
       }, "ghost-btn", status));
       return row;
@@ -1331,10 +1331,10 @@
   });
   $("[data-period-reopen]")?.addEventListener("click", async () => {
     const month = periodMonth.value;
-    const reason = window.prompt(`反结账 ${month} 的原因（必填）：`);
-    if (!reason || !reason.trim()) return;
+    const reason = await window.BoyiFeedback.prompt(`反结账 ${month}？期末结转凭证会被冲销。`, {label: `反结账 ${month} 的原因`, required: true, multiline: true, ok: "反结账", tone: "danger"});
+    if (!reason) return;
     try {
-      await send(`/finance/periods/${month}/reopen`, {reason: reason.trim()});
+      await send(`/finance/periods/${month}/reopen`, {reason});
       loaded.clear();
       loaded.add("periods");
       await loaders.periods();

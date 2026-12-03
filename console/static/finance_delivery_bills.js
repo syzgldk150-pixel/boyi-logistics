@@ -908,8 +908,8 @@
         } else if (button.matches("[data-db-driver-rules]")) {
           openRules(String(current));
         } else if (button.matches("[data-db-driver-rename]")) {
-          const name = window.prompt("司机的新名字", driver?.name || "");
-          if (!name || name.trim() === driver?.name) return;
+          const name = await window.BoyiFeedback.prompt(`给司机“${driver?.name || ""}”改名`, { label: "司机的新名字", value: driver?.name || "", required: true, maxLength: 40, ok: "改名" });
+          if (!name || name === driver?.name) return;
           await request(`/finance/delivery-bills/drivers/${current}`, { method: "POST", write: true, body: { name: name.trim(), expected_revision: driver.revision } });
           await refresh();
         } else if (button.matches("[data-db-driver-status]")) {

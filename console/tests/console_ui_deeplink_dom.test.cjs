@@ -190,9 +190,9 @@ class FakeElement {
 }
 
 function createTabElement() {
-  const tab = new FakeElement("div", { className: "console-tab" });
+  // 2026-12-03：标签是普通列表项，“切换”“关闭”两个并排按钮，不再把按钮套在 role=tab 里。
+  const tab = new FakeElement("li", { className: "console-tab" });
   tab.setAttribute("data-console-tab", "");
-  tab.setAttribute("role", "tab");
   const activate = new FakeElement("button", { className: "console-tab-title" });
   activate.setAttribute("data-console-tab-activate", "");
   const icon = new FakeElement("i");
@@ -385,7 +385,8 @@ assert.equal(
 );
 assert.equal(overviewTab.classList.contains("is-pinned"), true);
 assert.equal(overviewTab.classList.contains("is-active"), false);
-assert.equal(overviewTab.getAttribute("aria-selected"), "false");
+assert.equal(overviewTab.getAttribute("role"), null);
+assert.equal(overviewTab.querySelector("[data-console-tab-activate]").getAttribute("aria-current"), null);
 assert.equal(overviewTab.querySelector("[data-console-tab-close]").hidden, true);
 assert.equal(overviewTab.querySelector("[data-console-tab-close]").disabled, true);
 assert.equal(window.ConsoleUI.closeTab("/"), false);
@@ -393,7 +394,8 @@ assert.equal(document.tabList.querySelectorAll("[data-console-tab]").length, 2);
 
 assert.equal(financeTab.dataset.consoleTabKey, "/modules/finance");
 assert.equal(financeTab.classList.contains("is-active"), true);
-assert.equal(financeTab.getAttribute("aria-selected"), "true");
+assert.equal(financeTab.querySelector("[data-console-tab-activate]").getAttribute("aria-current"), "page");
+assert.equal(financeTab.querySelector("[data-console-tab-close]").getAttribute("aria-label"), `关闭“${financeTab.querySelector("[data-console-tab-title]").textContent}”`);
 assert.equal(document.main.hidden, false);
 assert.equal(document.main.dataset.consoleTabKey, "/modules/finance");
 assert.equal(document.financeLink.classList.contains("active"), true);

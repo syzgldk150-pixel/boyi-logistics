@@ -1278,11 +1278,11 @@
     const origin = getDispatchElement("dispatch-origin").value.trim();
     const dest = getDispatchElement("dispatch-dest").value.trim();
     if (!origin || !dest) {
-      alert("请填写完整的发货和收货地址！");
+      boyiNotify("请填写完整的发货和收货地址。");
       return;
     }
     if (!dispatchState.map || !dispatchState.geocoder || !dispatchState.driving) {
-      alert("地图尚未完成初始化，请稍后重试。");
+      boyiNotify("地图尚未完成初始化，请稍后重试。");
       return;
     }
 
@@ -1323,7 +1323,7 @@
         renderSuggestions(error.fieldKey, error.suggestions, error.emptyMessage || undefined);
         getFieldInput(error.fieldKey)?.focus();
       } else {
-        alert(message);
+        boyiNotify(message);
       }
     } finally {
       if (currentSearchId === dispatchState.activeSearchId) {
@@ -1418,7 +1418,7 @@
     const origin = getDispatchElement("dispatch-origin").value.trim();
     const dest = getDispatchElement("dispatch-dest").value.trim();
     if (!origin || !dest) {
-      alert("请填写完整的发货和收货地址！");
+      boyiNotify("请填写完整的发货和收货地址。");
       return;
     }
     getDispatchElement("drawer-results").hidden = false;

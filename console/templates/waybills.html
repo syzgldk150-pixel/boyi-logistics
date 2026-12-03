@@ -71,6 +71,7 @@
   .waybill-popover-grid { display: grid; gap: 10px; }
   .waybill-check { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: var(--fs-body); font-weight: 400 !important; }
   .waybill-field.waybill-check { flex-direction: row; justify-content: flex-start; }
+  .waybill-field.waybill-check > .waybill-label { display: inline-flex; align-items: center; gap: 8px; color: var(--text-primary); font-weight: 400; cursor: pointer; }
   .waybill-check input { appearance: auto; width: 14px; height: 14px; accent-color: var(--brand-red); }
   .waybill-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 48px; padding: 8px 16px; }
   .waybill-toolbar-actions { margin-left: auto; }
@@ -257,6 +258,13 @@
     .waybill-row-actions { justify-content: flex-end; }
     .waybill-row-actions :is(button, a), .waybill-page :is(.ghost-btn, .primary-btn, .waybill-danger-btn, .waybill-select, .waybill-date-trigger, .waybill-search-shell, .waybill-edit-input, .waybill-calendar-nav, .waybill-calendar-day, .waybill-calendar-preset, .waybill-check, .extension-dialog-close, .waybill-no-link) { min-height: 44px; }
     .waybill-page .extension-dialog-close { min-width: 44px; }
+    /* 手机点按区不小于 44px（2026-12-03）。 */
+    .waybill-row-actions :is(button, a) { min-width: 44px; justify-content: center; }
+    .waybill-search-shell input { height: 44px; font-size: 16px; }
+    .waybill-pager { flex-wrap: wrap; row-gap: 8px; }
+    .waybill-page-link { min-width: 44px; height: 44px; }
+    .waybill-page-jump input { width: 64px; height: 44px; font-size: 16px; }
+    .waybill-field.waybill-check > .waybill-label { min-height: 44px; }
     .waybill-footer { justify-content: center; }
     .waybill-pager { justify-content: center; }
     .waybill-detail-dialog { width: 100%; max-height: calc(100dvh - 16px); margin: auto 0 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
@@ -1210,7 +1218,8 @@
             input.className = "";
           } else input.value = value;
           if (type !== "select" && type !== "checkbox") input.maxLength = 2000;
-          if (type === "checkbox") field.append(input, caption);
+          // 复选框放进自己的文字标签里，整行都能点（手机点按区，2026-12-03）。
+          if (type === "checkbox") { caption.prepend(input, " "); field.append(caption); }
           else field.append(caption, input);
           grid.append(field);
         });
@@ -1381,8 +1390,10 @@
         }
       }
       const linkClear = event.target instanceof Element ? event.target.closest("[data-waybill-link-clear]") : null;
-      if (linkClear && window.confirm("确认解除平台运单绑定？解除后轨迹将按博益运单号查询。")) {
-        saveWaybillLink(linkClear.closest("[data-waybill-detail-content]"), linkClear.closest("form"), true);
+      if (linkClear) {
+        boyiAsk("确认解除平台运单绑定？解除后轨迹将按博益运单号查询。", { ok: "解除绑定", tone: "danger" }).then((yes) => {
+          if (yes && linkClear.isConnected) saveWaybillLink(linkClear.closest("[data-waybill-detail-content]"), linkClear.closest("form"), true);
+        });
       }
     });
     detail?.addEventListener("cancel", (event) => {
@@ -1476,9 +1487,15 @@
       }
       const form = event.target instanceof Element ? event.target.closest("[data-waybill-cancel-form]") : null;
       if (!form) return;
-      if (!window.confirm("确认作废这张运单？作废后不会被后续同步覆盖。")) {
-        event.preventDefault();
-      }
+      // 后台样式的确认框是异步的：先拦下这次提交，确认后再用同一个按钮重新提交（带标记放行）。
+      if (form.dataset.voidConfirmed === "true") { delete form.dataset.voidConfirmed; return; }
+      event.preventDefault();
+      const submitter = event.submitter instanceof HTMLElement && event.submitter.form === form ? event.submitter : undefined;
+      boyiAsk("确认作废这张运单？作废后不会被后续同步覆盖。", { ok: "作废" }).then((yes) => {
+        if (!yes || !form.isConnected) return;
+        form.dataset.voidConfirmed = "true";
+        form.requestSubmit(submitter);
+      });
     });
     scope.addEventListener("keydown", (event) => {
       if (event.key === "Escape") closeWaybillDetail(scope);

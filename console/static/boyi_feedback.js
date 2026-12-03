@@ -6,6 +6,10 @@
 //                                                    直接执行，提示里给“撤销”，默认留 1 分钟。返回 {close}。
 //                                                    弹窗里的操作不要用它（弹窗打开时页面其余部分不能点），在弹窗里就地给“撤销”。
 //   BoyiFeedback.ask(text, options)                  同 confirm，缺这个文件时退回 window.confirm（给共用脚本用）。
+//   BoyiFeedback.prompt(text, {label, value, placeholder, required, multiline, maxLength, ok, cancel, tone})
+//                                                    带输入框的确认框（2026-12-03 代替浏览器自带 prompt()），返回 Promise：
+//                                                    点确定得到填写的文字（已去掉首尾空格），取消得到 null；required 时空着点确定
+//                                                    会在输入框下面提示，不关闭。
 // 动态内容只用 textContent 写入；系统设置“减少动态效果”时不做动画。
 (function () {
   "use strict";
@@ -23,15 +27,45 @@
   // -- 确认框 ------------------------------------------------------------------------------------
   let openConfirm = null;
 
-  function confirm(text, { ok = "确定", cancel = "取消", tone = "", title = "" } = {}) {
+  function confirm(text, options = {}) {
+    return openBox(text, options, null);
+  }
+
+  function prompt(text, { label = "", value = "", placeholder = "", required = false, multiline = false, maxLength = 500, ...options } = {}) {
+    return openBox(text, options, { label, value, placeholder, required, multiline, maxLength });
+  }
+
+  // 确认框与带输入框的确认框共用一套：field 为空时返回 true/false，有 field 时返回文字或 null。
+  function openBox(text, { ok = "确定", cancel = "取消", tone = "", title = "" } = {}, field) {
     openConfirm?.(false);
     return new Promise((resolve) => {
       const dialog = el("dialog", "bf-confirm");
-      dialog.setAttribute("aria-label", title || "请确认");
+      dialog.setAttribute("aria-label", title || (field ? "请填写" : "请确认"));
       if (tone) dialog.dataset.tone = tone;
       const body = el("div", "bf-confirm__body");
       if (title) body.append(el("h3", "bf-confirm__title", title));
-      body.append(el("p", "bf-confirm__text", text));
+      const textId = `bf-text-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const textNode = el("p", "bf-confirm__text", text);
+      textNode.id = textId;
+      body.append(textNode);
+      let input = null;
+      let error = null;
+      if (field) {
+        input = el(field.multiline ? "textarea" : "input", "bf-confirm__input");
+        if (!field.multiline) input.type = "text";
+        else input.rows = 3;
+        input.value = field.value || "";
+        if (field.placeholder) input.placeholder = field.placeholder;
+        if (field.maxLength) input.maxLength = field.maxLength;
+        input.dataset.bfInput = "";
+        input.setAttribute("aria-label", field.label || text);
+        input.setAttribute("aria-describedby", textId);
+        if (field.required) input.required = true;
+        error = el("p", "bf-confirm__error");
+        error.id = `${textId}-error`;
+        error.hidden = true;
+        body.append(input, error);
+      }
       const foot = el("div", "bf-confirm__foot");
       const no = el("button", "ghost-btn bf-confirm__cancel", cancel);
       no.type = "button";
@@ -45,6 +79,18 @@
       let settled = false;
       const finish = (answer) => {
         if (settled) return;
+        if (field && answer) {
+          const typed = input.value.trim();
+          if (field.required && !typed) {
+            error.textContent = "请填写后再确定。";
+            error.hidden = false;
+            input.setAttribute("aria-invalid", "true");
+            input.setAttribute("aria-describedby", `${textId} ${error.id}`);
+            input.focus();
+            return;
+          }
+          answer = typed;
+        } else if (field) answer = null;
         settled = true;
         openConfirm = null;
         const close = () => { if (dialog.open) dialog.close(); dialog.remove(); };
@@ -55,13 +101,27 @@
       };
       openConfirm = finish;
       no.addEventListener("click", () => finish(false));
+      input?.addEventListener("input", () => {
+        if (error.hidden) return;
+        error.hidden = true;
+        input.removeAttribute("aria-invalid");
+        input.setAttribute("aria-describedby", textId);
+      });
+      input?.addEventListener("keydown", (event) => {
+        // 单行回车即确定；多行用 Ctrl/⌘ + 回车，免得换行时误提交。
+        if (event.key === "Enter" && !event.isComposing && (!field.multiline || event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          finish(true);
+        }
+      });
       yes.addEventListener("click", () => finish(true));
       dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(false); });
-      dialog.addEventListener("click", (event) => { if (event.target === dialog) finish(false); });
+      // 点遮罩关闭只用于纯确认框；有输入框时不关，免得填了一半的字丢掉。
+      dialog.addEventListener("click", (event) => { if (!field && event.target === dialog) finish(false); });
       document.body.append(dialog);
       if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.setAttribute("open", "");
-      // 删除、撤销这类危险操作默认停在“取消”上，误按回车不会执行。
-      (tone === "danger" ? no : yes).focus();
+      // 有输入框时焦点放在输入框；删除、撤销这类危险操作默认停在“取消”上，误按回车不会执行。
+      if (input) { input.focus(); input.select(); } else (tone === "danger" ? no : yes).focus();
     });
   }
 
@@ -189,7 +249,7 @@
     return toast(text, { tone: "success", duration, action: { label: "撤销", run: onUndo } });
   }
 
-  window.BoyiFeedback = { confirm, ask, toast, undo, loading, busy, buttonBusy };
+  window.BoyiFeedback = { confirm, prompt, ask, toast, undo, loading, busy, buttonBusy };
   // 页面脚本直接用的两个简写（2026-12-02 全站替换浏览器自带的 confirm()/alert()）：
   //   boyiAsk(text, options)  删除、作废、停用、清空、撤销、封账一类自动按危险操作处理（红色按钮，默认停在“取消”）；
   //   boyiNotify(text, tone)  操作失败等提示，默认 error（不自动消失）。

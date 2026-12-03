@@ -67,7 +67,7 @@
         run("正在执行……", async () => { const result = await request(`/settings/llm/reviews/${button.dataset.approve}/approve`, {}); await load(); return result.result_text || "已处理"; });
       }
       if (button.dataset.reject) {
-        const note = window.prompt("拒绝原因（可留空）", "");
+        const note = await window.BoyiFeedback.prompt("拒绝这条复核请求？", { label: "拒绝原因", placeholder: "可留空", ok: "拒绝", tone: "danger" });
         if (note === null) return;
         run("正在处理……", async () => { await request(`/settings/llm/reviews/${button.dataset.reject}/reject`, { note }); await load(); });
       }

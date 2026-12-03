@@ -17,7 +17,7 @@
 .pb-field { display: grid; gap: 5px; font-size: var(--fs-caption); font-weight: 500; color: var(--text-secondary); }
 .pb-field select, .pb-field input { height: var(--control-h); min-width: 132px; padding: 0 10px; border: 1px solid var(--line-strong, #d6d9df); border-radius: var(--r-control); background: var(--bg-surface); font: inherit; font-size: var(--fs-body); font-weight: 400; color: var(--text-primary); font-family: var(--font-num); }
 .pb-field select[disabled] { background: var(--bg-subtle); color: var(--text-primary); }
-.pb-quick { display: flex; gap: 8px; }
+.pb-quick { display: flex; flex-wrap: wrap; gap: 8px; }
 .pb-quick .ghost-btn { height: var(--control-h); padding: 0 12px; font-size: var(--fs-caption); }
 .pb-filters__go { min-width: 84px; height: var(--control-h); margin-left: auto; }
 .pb-filters__error { flex-basis: 100%; margin: -4px 0 0; font-size: var(--fs-caption); color: var(--status-danger); }
@@ -123,6 +123,13 @@
   .pb-kpi { padding: 12px 16px; }
   .pb-kpi:nth-child(odd) { border-left: 0; }
   .pb-kpi:nth-child(n+3) { border-top: 1px solid var(--line-subtle); }
+}
+@media (max-width: 767px) {
+  /* 手机（2026-12-03）：模块切换、状态页签的点按区不小于 44px。 */
+  .pb-modules { height: auto; min-height: 52px; }
+  .pb-modules__item { height: 44px; flex: none; }
+  .pb-views__tabs button { min-width: 44px; }
+  .pb-quick .ghost-btn { height: 44px; }
 }
 @media (max-width: 600px) {
   .pb-field, .pb-field select, .pb-field input { width: 100%; }

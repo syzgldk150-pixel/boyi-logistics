@@ -472,3 +472,50 @@ def test_tracking_link_in_details_leaves_no_modal_blocking_the_new_tab(query_pag
     page.wait_for_function("document.querySelectorAll('dialog:modal').length === 0")
     assert not page.evaluate("document.body.classList.contains('has-modal')")
     assert not query_page.errors
+
+
+def test_void_and_unlink_ask_in_console_dialog(query_page):
+    """2026-12-03：作废运单、解除平台绑定改用后台样式确认框（不再用浏览器 confirm）；取消不提交，确定才提交。"""
+    page = query_page.page
+    native = []
+    page.on("dialog", lambda dialog: (native.append(dialog.message), dialog.dismiss()))
+    detail = open_detail(page)
+    detail.locator("[data-waybill-link-toggle]").click()
+    form = detail.locator("[data-waybill-link-form]")
+    form.locator('[name="platform"]').select_option("yunda")
+    form.locator('[name="waybill_no"]').fill("4321098765")
+    form.locator('button[type="submit"]').click()
+    page.wait_for_function("document.querySelector('[data-waybill-detail-dialog] [data-waybill-link-clear]')")
+
+    page.locator("[data-waybill-detail-dialog] [data-waybill-link-toggle]").click()
+    clear = page.locator("[data-waybill-detail-dialog] [data-waybill-link-clear]")
+    clear.click()
+    ask = page.locator(".bf-confirm[open]")
+    assert "解除平台运单绑定" in ask.inner_text()
+    ask.locator("[data-bf-cancel]").click()
+    page.wait_for_function("!document.querySelector('.bf-confirm')")
+    page.wait_for_timeout(200)
+    assert len(query_page.link_requests) == 1
+    clear.click()
+    page.locator(".bf-confirm[open] [data-bf-ok]").click()
+    for _ in range(50):
+        if len(query_page.link_requests) == 2:
+            break
+        page.wait_for_timeout(100)
+    assert len(query_page.link_requests) == 2
+
+    posts = []
+    page.route("**/waybills/41/status", lambda route: (posts.append(route.request.post_data),
+                                                      route.fulfill(content_type="text/html", body="<p>ok</p>")))
+    void = page.locator("[data-waybill-detail-dialog] [data-waybill-cancel-form] button[type='submit']")
+    void.click()
+    ask = page.locator(".bf-confirm[open]")
+    assert "确认作废这张运单" in ask.inner_text()
+    ask.locator("[data-bf-cancel]").click()
+    page.wait_for_timeout(200)
+    assert posts == []
+    void.click()
+    page.locator(".bf-confirm[open] [data-bf-ok]").click()
+    page.wait_for_function("document.body.innerText.trim() === 'ok'")
+    assert len(posts) == 1 and "status=cancelled" in posts[0]
+    assert native == [] and not query_page.errors

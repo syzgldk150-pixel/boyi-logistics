@@ -855,6 +855,11 @@ button[disabled] { cursor: not-allowed; }
   .fs-ws { overflow-x: auto; }
   .fs-blank > .fs-drawer-btn, .fs-ws > .fs-drawer-btn { justify-self: start; margin: 16px; }
 }
+@media (max-width: 767px) {
+  /* 手机点按区不小于 44px（2026-12-03）。 */
+  .hb-tab { min-width: 44px; justify-content: center; }
+  .hb-btn-sm, .fs-foot__nav .hb-btn-sm, .fs-line__ops .hb-btn-sm { height: 44px; min-height: 44px !important; }
+}
 @media (max-width: 860px) {
   .fs-ws { min-width: 0; }
   .fs-choices, .fs-preview__cols, .fs-summary, .fs-tiles, .fs-split, .fs-result, .fs-sum { grid-template-columns: minmax(0, 1fr); }

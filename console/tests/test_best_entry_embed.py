@@ -56,7 +56,7 @@ def host_html(loading_notice=False):
     return f'''<!doctype html><meta charset="utf-8">
     <style>iframe{{width:100%;height:450px}}[hidden]{{display:none!important}}</style>
     <div data-entry-tabs-root data-entry-src-best="{ENTRY}">
-      <div data-entry-tab-list><div data-entry-tab data-entry-provider="boyi" data-entry-id="entry-1"></div></div>
+      <div data-entry-tab-list role="list"><div data-entry-tab role="listitem" class="is-active" data-entry-provider="boyi" data-entry-id="entry-1"></div></div>
       <button data-entry-add-provider="best">百世原页</button><div data-entry-tab-limit hidden></div>
       <template data-entry-origin-template="best">{notice}</template>
       <div data-entry-frame-stack><section data-entry-frame-panel data-entry-provider="boyi" data-entry-id="entry-1">

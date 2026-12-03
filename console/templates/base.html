@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <link rel="preload" href="/static/assets/fonts/InterVariable-Latin.woff2?v=4f95b56c" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/static/assets/fonts/SourceHanSansCN-UI.woff2?v=27533854" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/style.css?v=20261202-flat">
-  <link rel="stylesheet" href="/static/boyi_feedback.css?v=20261202-undo">
+  <link rel="stylesheet" href="/static/style.css?v=20261203-a11y">
+  <link rel="stylesheet" href="/static/boyi_feedback.css?v=20261203-a11y">
   <script>try{if(localStorage.getItem("console.sidebar")==="collapsed")document.documentElement.setAttribute("data-sidebar","collapsed")}catch(e){}</script>
   {% block head %}{% endblock %}
 </head>
@@ -109,12 +109,12 @@
           {% if page_subtitle | striptags | trim %}<p class="page-subtitle">{{ page_subtitle | safe }}</p>{% endif %}
         </div>
         <div class="console-tab-bar" data-console-tabs aria-label="已打开模块">
-          <div class="console-tab-strip" data-console-tab-list role="tablist" aria-label="模块历史"></div>
+          <ul class="console-tab-strip" data-console-tab-list aria-label="模块历史"></ul>
           <template data-console-tab-template>
-            <div class="console-tab" data-console-tab role="tab" aria-selected="false" tabindex="-1">
+            <li class="console-tab" data-console-tab>
               <button class="console-tab-title" type="button" data-console-tab-activate><i data-console-tab-icon></i><span data-console-tab-title></span></button>
               <button class="console-tab-close" type="button" data-console-tab-close title="关闭标签" aria-label="关闭标签"><i data-feather="x"></i></button>
-            </div>
+            </li>
           </template>
         </div>
         <div class="top-header-right">
@@ -215,9 +215,9 @@
 
   <script id="mobile-navigation-data" type="application/json">{{ {'routes': mobile_nav, 'navigation': mobile_navigation_items, 'isSyncSupported': mobile_nav_sync_supported} | tojson }}</script>
   <script src="/static/vendor/feather-4.29.2.min.js"></script>
-  <script src="/static/boyi_feedback.js?v=20261202-undo"></script>
+  <script src="/static/boyi_feedback.js?v=20261203-a11y"></script>
   <script src="/static/date_range.js?v=20261202-range6"></script>
-  <script src="/static/console_ui.js?v=20261202-ux"></script>
+  <script src="/static/console_ui.js?v=20261203-a11y"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

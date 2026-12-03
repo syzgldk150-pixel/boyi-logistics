@@ -252,8 +252,12 @@
     tabElement.dataset.consoleTabKey = tab.key;
     tabElement.classList.toggle("is-pinned", Boolean(tab.pinned));
     tabElement.classList.toggle("is-active", tab.key === activeTabKey);
-    tabElement.setAttribute("aria-selected", String(tab.key === activeTabKey));
-    tabElement.setAttribute("tabindex", tab.key === activeTabKey ? "0" : "-1");
+    // 当前模块用 aria-current 标在“切换”按钮上；外层是普通列表项（2026-12-03：不再把按钮套在 role=tab 里）。
+    const activate = tabElement.querySelector("[data-console-tab-activate]");
+    if (activate) {
+      if (tab.key === activeTabKey) activate.setAttribute("aria-current", "page");
+      else activate.removeAttribute("aria-current");
+    }
 
     const title = tabElement.querySelector("[data-console-tab-title]");
     if (title) {
@@ -272,6 +276,8 @@
     if (closeButton) {
       closeButton.hidden = Boolean(tab.pinned);
       closeButton.disabled = Boolean(tab.pinned);
+      closeButton.setAttribute("aria-label", `关闭“${tab.title}”`);
+      closeButton.title = `关闭“${tab.title}”`;
     }
   }
 
@@ -282,11 +288,10 @@
     }
 
     const fragment = template.content ? template.content.cloneNode(true) : null;
-    const tabElement = fragment?.querySelector("[data-console-tab]") || document.createElement("div");
+    const tabElement = fragment?.querySelector("[data-console-tab]") || document.createElement("li");
     if (!tabElement.hasAttribute("data-console-tab")) {
       tabElement.className = "console-tab";
       tabElement.setAttribute("data-console-tab", "");
-      tabElement.setAttribute("role", "tab");
       tabElement.innerHTML = '<button class="console-tab-title" type="button" data-console-tab-activate><i data-console-tab-icon></i><span data-console-tab-title></span></button><button class="console-tab-close" type="button" data-console-tab-close title="关闭标签" aria-label="关闭标签"><i data-feather="x"></i></button>';
     }
 
