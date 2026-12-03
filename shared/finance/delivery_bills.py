@@ -57,6 +57,7 @@ MAX_CODES = 5000  # 批量上传单号（2026-11-29）：一次最多只看这�
 _CODE_RE = re.compile(r"^[A-Z0-9-]{1,64}$")
 MAX_DRIVER_NAME = 40
 MAX_SETTLEMENT_ITEMS = 5000  # 一张司机结算单最多这么多单
+MAX_EXTRA_REASON = 200  # 其他增值费原因（2026-12-03）
 
 
 def _invalid(message: str, code: str = "DELIVERY_BILL_INVALID") -> FinanceValidationError:
@@ -140,6 +141,23 @@ def parse_codes(value: Any) -> list[str] | None:
 
 
 # -- 设置 ------------------------------------------------------------------------------------
+
+def parse_extra_fee(payload: Any) -> tuple[Decimal, str]:
+    """其他增值费（2026-12-03 用户定）：人工录入，金额 0 或正数，大于 0 时必须写原因；0 时原因清空。"""
+    if not isinstance(payload, Mapping) or set(payload) - {"amount", "reason"}:
+        raise _invalid("其他增值费内容无效。")
+    raw = payload.get("amount")
+    amount = ZERO if raw in (None, "") else _money(raw, "其他增值费")
+    reason = payload.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        raise _invalid("其他增值费原因无效。")
+    reason = " ".join((reason or "").split())
+    if len(reason) > MAX_EXTRA_REASON:
+        raise _invalid(f"其他增值费原因不能超过 {MAX_EXTRA_REASON} 个字。")
+    if amount > 0 and not reason:
+        raise _invalid("填了其他增值费，请写明原因。", code="DELIVERY_EXTRA_FEE_REASON_REQUIRED")
+    return quantize_storage(amount), (reason if amount > 0 else "")
+
 
 def parse_driver_name(value: Any) -> str:
     """司机名字（2026-12-01 只登记名字）：去掉首尾空白，1–40 个字，不能有换行等控制字符。"""
@@ -431,8 +449,8 @@ def delivery_fee(rule: Mapping[str, Any], weight: Decimal) -> tuple[Decimal, lis
 
 def fingerprint(row: Mapping[str, Any]) -> str:
     keys = ("tracking_number", "arrival_date", "delivery_method", "ronghui_amount", "settlement_weight", "pieces",
-            "delivery_rule_id", "delivery_fee", "value_added_total", "other_income", "item_revision", "status",
-            "driver_id", "settlement_id")
+            "delivery_rule_id", "delivery_fee", "value_added_total", "extra_fee", "other_income", "item_revision",
+            "status", "driver_id", "settlement_id")
     return hashlib.sha256(json_text({key: row.get(key) for key in keys}).encode("utf-8")).hexdigest()
 
 
@@ -458,7 +476,7 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
     include, exclude = settings["include_types"], settings["exclude_types"]
     value_added_types, no_fee_methods = settings["value_added_types"], set(settings["no_fee_methods"])
     rows, unsettled = [], []
-    totals = {key: ZERO for key in ("ronghui", "delivery", "value_added", "other_income", "payable", "to_pay")}
+    totals = {key: ZERO for key in ("ronghui", "delivery", "value_added", "extra", "other_income", "payable", "to_pay")}
     to_pay_count = 0
     counts = {"confirmed": 0, "pending": 0, "blocked": 0}
     # 有上传单号时按上传顺序排（2026-11-29 用户要求），否则按到货表日期、单号。
@@ -480,6 +498,8 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
         confirmed = item.get("status") == "confirmed"
         driver_id = item.get("driver_id")
         no_fee = method in no_fee_methods
+        # 其他增值费（2026-12-03）：人工录入、默认 0，算进应付；确认时随确认记下的应付一起锁定。
+        extra = Decimal(str(item.get("extra_fee") or "0"))
         if confirmed:
             fee = None if item.get("delivery_fee") is None else Decimal(str(item["delivery_fee"]))
             rule_id = item.get("delivery_rule_id")
@@ -509,13 +529,14 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                         name = (drivers or {}).get(rule["driver_id"]) or f"#{rule['driver_id']}"
                         steps.insert(0, f"用司机“{name}”单独的派送费规则（{rule['effective_from']} 起执行）。")
                 ready = fee is not None
-            payable = (fee or ZERO) + value_total if ready else None
+            payable = (fee or ZERO) + value_total + extra if ready else None
         row = {**base, "status": "confirmed" if confirmed else "pending", "no_delivery_fee": no_fee,
                "ronghui_amount": _text(summary["amount"]), "ronghui_types": _type_view(summary["types"]),
                "settled_on": summary["settled_on"],
                "settlement_weight": _text(summary["settlement_weight"]), "pieces": summary["pieces"],
                "delivery_rule_id": rule_id, "delivery_fee": _text(fee), "delivery_steps": steps,
-               "value_added_total": _text(value_total), "other_income": _text(summary["other_income"]),
+               "value_added_total": _text(value_total), "extra_fee": _text(extra),
+               "extra_fee_reason": item.get("extra_fee_reason") or "", "other_income": _text(summary["other_income"]),
                "to_pay_amount": _text(summary["to_pay"]),
                "payable_total": _text(payable),
                "difference": _text(summary["amount"] - payable) if payable is not None else None,
@@ -530,6 +551,7 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
         if fee is not None:
             totals["delivery"] += fee
         totals["value_added"] += value_total
+        totals["extra"] += extra
         totals["other_income"] += summary["other_income"]
         if summary["to_pay"] is not None:
             totals["to_pay"] += summary["to_pay"]
@@ -572,6 +594,7 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                     "confirmed_count": counts["confirmed"], "pending_count": counts["pending"],
                     "blocked_count": counts["blocked"], "ronghui_total": _text(totals["ronghui"]),
                     "delivery_total": _text(totals["delivery"]), "value_added_total": _text(totals["value_added"]),
+                    "extra_fee_total": _text(totals["extra"]),
                     "other_income_total": _text(totals["other_income"]), "payable_total": _text(totals["payable"]),
                     "to_pay_total": _text(totals["to_pay"]), "to_pay_count": to_pay_count,
                     "difference_total": _text(totals["ronghui"] - totals["payable"])},

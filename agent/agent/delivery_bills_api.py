@@ -15,6 +15,8 @@ server composed, never on amounts sent by the browser; after each write the snap
 rebuilt from the same platform data and fresh database state. Since 2026-11-26 增值费 and
 其他收入 come straight from the 融辉 结算明细 (the 结算类型 lists are in the settings) and
 配送方式 such as 自提 carry no 派送费; nothing is entered by hand any more.
+Since 2026-12-03 a row can carry a manual 其他增值费 (``/extra-fee``: amount ≥ 0 with a reason, counted in the
+payable, editable only before confirmation).
 Since 2026-12-01 rows of the snapshot can be given to a 司机 (``/assign``; a driver may have their own 派送费 rule,
 otherwise the default applies), and 司机结算单 are made from the database alone (confirmed rows only, the amounts
 recorded at confirmation); voiding a 结算单 needs a super administrator.
@@ -300,6 +302,28 @@ def create_delivery_bills_router(
                 snapshot.row(code)
                 result = finance().revoke_delivery_bill(code, {"expected_revision": body.get("expected_revision")},
                                                         request_id=body.get("request_id"), actor=_finance_actor(actor))
+                return {**result, "bill": rebuild(snapshot)}
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/extra-fee")
+    async def extra_fee(request: Request):
+        """其他增值费（2026-12-03）：人工录入金额和原因，只认本次查询快照里的行，确认前才能改。"""
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            if set(body) - {"request_id", "snapshot_id", "tracking_number", "fingerprint", "amount", "reason"}:
+                raise FinanceValidationError("其他增值费内容无效。")
+            snapshot = snapshots.get(body.get("snapshot_id"))
+            code = _code(body.get("tracking_number"))
+            with snapshot.lock:
+                row = snapshot.row(code)
+                if row["fingerprint"] != body.get("fingerprint"):
+                    raise FinanceError("DELIVERY_BILL_CHANGED", "这单的内容已变化，请看最新数据后再改。")
+                result = finance().save_delivery_extra_fee(
+                    row, {"amount": body.get("amount"), "reason": body.get("reason")},
+                    request_id=body.get("request_id"), actor=_finance_actor(actor))
                 return {**result, "bill": rebuild(snapshot)}
 
         return await run(lambda: run_in_threadpool(work))

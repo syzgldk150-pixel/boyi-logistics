@@ -14,6 +14,7 @@ from shared.finance.delivery_bills import (
     parse_codes,
     parse_driver_id,
     parse_driver_name,
+    parse_extra_fee,
     parse_rule_form,
     parse_settings,
     segment_examples,
@@ -352,3 +353,33 @@ def test_driver_name_and_id_validation():
     for bad in (None, "0", "-1", "a", True, 1.5):
         with pytest.raises(FinanceValidationError):
             parse_driver_id(bad)
+
+
+def test_extra_fee_counts_in_payable_and_is_locked_after_confirmation():
+    """2026-12-03：其他增值费人工录入、默认 0，算进应付；确认后取确认时记下的应付。"""
+    settlements = settlement_entries([settle("R001", "付派送费", "40.5"), settle("R001", "付上楼费收入", "12"),
+                                      settle("R003", "付派送费", "18", weight="20", pieces="1")])
+    items = {"R001": {"status": "open", "extra_fee": "8.5000", "extra_fee_reason": "搬上 6 楼", "revision": 3, "lines": []}}
+    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+                      known_arrivals=["R001", "R003"], missing_dates=[], settings=SETTINGS, rules=[rule()], items=items)
+    rows = {row["tracking_number"]: row for row in bill["rows"]}
+    assert rows["R001"]["extra_fee"] == "8.5000" and rows["R001"]["extra_fee_reason"] == "搬上 6 楼"
+    assert rows["R001"]["payable_total"] == "38.2500"  # 17.75 + 12 + 8.5
+    assert rows["R003"]["extra_fee"] == "0.0000" and rows["R003"]["extra_fee_reason"] == ""
+    assert bill["summary"]["extra_fee_total"] == "8.5000" and bill["summary"]["payable_total"] == "48.2500"
+    before = rows["R001"]["fingerprint"]
+    items["R001"]["extra_fee"] = "9.0000"
+    again = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+                       known_arrivals=["R001", "R003"], missing_dates=[], settings=SETTINGS, rules=[rule()], items=items)
+    assert again["rows"][0]["fingerprint"] != before
+
+
+def test_parse_extra_fee_needs_reason_and_non_negative_amount():
+    assert parse_extra_fee({"amount": "12.5", "reason": "  上 楼  "}) == (Decimal("12.5000"), "上 楼")
+    assert parse_extra_fee({"amount": "0", "reason": "旧原因"}) == (Decimal("0.0000"), "")
+    assert parse_extra_fee({"amount": "", "reason": None}) == (Decimal("0.0000"), "")
+    for payload, message in (({"amount": "5"}, "原因"), ({"amount": "-1", "reason": "x"}, "0 到"),
+                             ({"amount": "abc", "reason": "x"}, "有效数字"), ({"amount": "1", "reason": "x" * 201}, "200"),
+                             ({"amount": "1", "reason": "x", "other": 1}, "无效")):
+        with pytest.raises(FinanceValidationError, match=message):
+            parse_extra_fee(payload)

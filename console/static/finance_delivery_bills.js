@@ -206,6 +206,7 @@
       ["融辉结算金额", masked(summary.ronghui_total), "融辉付给网点", true],
       ["派送费", money(summary.delivery_total), "按公斤段：起步价＋超出部分"],
       ["增值费", money(summary.value_added_total), "融辉结算的上楼费、卸货费、清点费"],
+      ["其他增值费", money(summary.extra_fee_total ?? 0), "人工录入，算进应付"],
       ["其他收入", money(summary.other_income_total), "代收/到付手续费等，不给司机"],
       ["到付", money(summary.to_pay_total), `${summary.to_pay_count || 0} 单到付 · 融辉“派到付款”`],
       ["应付合计", money(summary.payable_total), `已确认 ${summary.confirmed_count} · 待确认 ${summary.pending_count}`],
@@ -244,7 +245,7 @@
     const allPicked = pickable.length > 0 && pickable.every((row) => picked.has(row.tracking_number));
     const head = `<tr>${canManage ? `<th scope="col" class="db-pick"><input type="checkbox" aria-label="全选（不含已结算的单）" data-db-pick-all ${allPicked ? "checked" : ""} ${pickable.length ? "" : "disabled"}></th>` : ""}
       <th scope="col">单号 / 到货表日期</th><th scope="col">货物 / 配送方式</th><th scope="col">件数 / 结算重量</th>
-      <th scope="col"><span class="db-th-toggle">融辉结算金额${eyeButton()}</span></th><th scope="col">派送费</th><th scope="col">增值费</th><th scope="col">其他收入</th><th scope="col">到付</th><th scope="col">应付合计</th><th scope="col">司机</th><th scope="col">状态</th></tr>`;
+      <th scope="col"><span class="db-th-toggle">融辉结算金额${eyeButton()}</span></th><th scope="col">派送费</th><th scope="col">增值费</th><th scope="col">其他增值费</th><th scope="col">其他收入</th><th scope="col">到付</th><th scope="col">应付合计</th><th scope="col">司机</th><th scope="col">状态</th></tr>`;
     const body = rows.map((row) => {
       const tip = row.ronghui_types.map((item) => `${item.type} ${money(item.amount)}${item.counted ? "" : "（不计入）"}`).join("\n");
       const status = row.status === "confirmed" ? '<span class="db-badge" data-tone="ok">已确认</span>'
@@ -265,6 +266,7 @@
         ${hideRonghui ? '<td class="num db-masked db-c-ronghui" data-label="融辉结算">****</td>' : `<td class="num db-c-ronghui" data-label="融辉结算" title="${esc(tip)}">${esc(money(row.ronghui_amount))}</td>`}
         ${deliveryCell}
         <td class="pb-cell--pair num db-c-va" data-label="增值费"><span>${esc(money(row.value_added_total))}</span>${fees}</td>
+        <td class="pb-cell--pair num db-c-extra" data-label="其他增值费"><span>${esc(money(row.extra_fee ?? 0))}</span>${row.extra_fee_reason ? `<small>${esc(row.extra_fee_reason)}</small>` : ""}</td>
         <td class="pb-cell--pair num db-c-other" data-label="其他收入" title="${esc(otherTip)}"><span>${esc(money(row.other_income))}</span>${otherNames.length ? `<small>${esc(otherNames.join("、"))}</small>` : ""}</td>
         ${row.to_pay_amount == null ? '<td class="num db-c-topay db-c-topay--none"><span class="pb-null">—</span></td>'
           : `<td class="num db-c-topay" data-label="到付" title="融辉结算明细“派到付款”">${esc(money(row.to_pay_amount))}</td>`}
@@ -352,6 +354,30 @@
   [els.detail, els.rules, els.settings, els.list, els.codes, els.assign, els.drivers].filter(Boolean).forEach(closeOn);
   const PART = { delivery: "派送费（融辉）", value_added: "增值费（给司机）", other: "其他收入" };
 
+  // 其他增值费（2026-12-03 用户定）：人工录入金额与原因，默认 0，算进应付；只能在确认前改。
+  function extraFeeBlock(row) {
+    const reason = row.extra_fee_reason ? `<p class="db-hint">原因：${esc(row.extra_fee_reason)}</p>` : "";
+    if (!canManage) return reason;
+    if (row.settlement_id != null) return `${reason}<p class="db-hint">已进司机结算单，不能改。</p>`;
+    if (row.status === "confirmed") return `${reason}<p class="db-hint">已确认，要改请先撤销确认。</p>`;
+    return `<form class="db-extra-form" data-db-extra-form novalidate>
+      <label class="pb-field">金额（元） <input name="amount" inputmode="decimal" autocomplete="off" value="${esc(Number(row.extra_fee || 0) ? money(row.extra_fee).replace(/,/g, "") : "0")}"></label>
+      <label class="pb-field db-extra-reason">原因 <input name="reason" maxlength="200" autocomplete="off" value="${esc(row.extra_fee_reason || "")}" placeholder="金额大于 0 时必填"></label>
+      <button type="submit" class="ghost-btn">保存其他增值费</button></form>`;
+  }
+
+  async function saveExtraFee(row, amount, reason) {
+    const text = String(amount ?? "").trim() || "0";
+    if (!/^\d{1,7}(\.\d{1,4})?$/.test(text)) throw new Error("其他增值费请填 0 或正数，最多 4 位小数。");
+    if (Number(text) > 0 && !String(reason || "").trim()) throw new Error("填了其他增值费，请写明原因。");
+    const result = await request("/finance/delivery-bills/extra-fee", { method: "POST", write: true,
+      body: { snapshot_id: bill.snapshot_id, tracking_number: row.tracking_number, fingerprint: row.fingerprint,
+        amount: text, reason: String(reason || "").trim() } });
+    bill = result.bill;
+    render();
+    BoyiFeedback.toast(`${row.tracking_number} 其他增值费已保存`, { tone: "success" });
+  }
+
   function openDetail(code) {
     const row = findRow(code);
     if (!row) return;
@@ -368,8 +394,20 @@
       <h3>派送费 ${row.delivery_fee == null ? "—" : esc(money(row.delivery_fee))}</h3>
       ${row.delivery_steps.length ? `<ol class="db-steps">${row.delivery_steps.map((step) => `<li>${esc(step)}</li>`).join("")}</ol>` : '<p class="db-hint">没有算出派送费。</p>'}
       <h3>增值费 ${esc(money(row.value_added_total))}<small class="db-sub">${row.status === "confirmed" ? "确认时记下的融辉结算金额" : "融辉结算明细里增值费结算类型的合计"}</small></h3>
+      <h3>其他增值费 ${esc(money(row.extra_fee ?? 0))}<small class="db-sub">人工录入，算进应付</small></h3>
+      ${extraFeeBlock(row)}
       <h3>其他收入 ${esc(money(row.other_income))}<small class="db-sub">不给司机</small></h3>
       <h3>应付合计 ${row.payable_total == null ? "—" : esc(money(row.payable_total))}</h3>`;
+    const extraForm = $("[data-db-extra-form]", els.detail);
+    if (extraForm) extraForm.onsubmit = async (event) => {
+      event.preventDefault();
+      const button = extraForm.querySelector("button[type=submit]");
+      button.disabled = true;
+      try {
+        await saveExtraFee(row, extraForm.elements.amount.value, extraForm.elements.reason.value);
+        openDetail(row.tracking_number);
+      } catch (error) { boyiNotify(error.message); button.disabled = false; }
+    };
     const foot = $("[data-db-detail-foot]", els.detail);
     foot.innerHTML = !canManage ? "" : row.status === "confirmed"
       ? (row.settlement_id != null ? '<span class="db-hint">已进司机结算单，要撤销确认请先作废那张结算单。</span>'
@@ -795,7 +833,7 @@
       const rows = candidates.confirmed.map((row) => `<tr>
         ${canManage ? `<td class="db-pick"><input type="checkbox" data-db-choose="${esc(row.tracking_number)}" aria-label="结算 ${esc(row.tracking_number)}" ${chosen.has(row.tracking_number) ? "checked" : ""}></td>` : ""}
         <td>${esc(row.tracking_number)}</td><td>${esc(row.arrival_date)}</td><td class="num">${esc(weight(row.settlement_weight))} kg</td>
-        ${amountCell(row.delivery_fee)}${amountCell(row.value_added_total)}${amountCell(row.payable_total)}</tr>`).join("");
+        ${amountCell(row.delivery_fee)}${amountCell(row.value_added_total)}${amountCell(row.extra_fee ?? 0)}${amountCell(row.payable_total)}</tr>`).join("");
       const pending = candidates.pending.length ? `<details class="db-pending"><summary data-tone="warn">还有 ${candidates.pending.length} 单分给了这位司机但没确认，不会结算</summary>
         <p class="db-hint">在账单里按司机筛选这位司机，确认后再来结算。</p>
         <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>分配</th></tr></thead><tbody>
@@ -826,7 +864,7 @@
         <h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元）</h4>
         ${candidates.confirmed.length ? `<div class="pb-table-wrap db-table-wrap db-table-wrap--short"><table class="pb-table db-mini"><thead><tr>
           ${canManage ? `<th class="db-pick"><input type="checkbox" data-db-choose-all aria-label="全选可结算的单" ${all ? "checked" : ""}></th>` : ""}
-          <th>单号</th><th>到货表日期</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>应付合计</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          <th>单号</th><th>到货表日期</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th></tr></thead><tbody>${rows}</tbody></table></div>`
           : '<p class="db-hint">没有可结算的单。</p>'}
         ${canManage && candidates.confirmed.length ? `<div class="db-settle-bar"><span>已选 <b>${totals.count}</b> 单，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元</span>
           <input class="db-search" data-db-settle-note maxlength="200" placeholder="备注（选填）" aria-label="结算单备注">
@@ -950,20 +988,21 @@
       $("[data-db-list-body]", els.list).innerHTML = `
         <dl class="db-facts"><div><dt>到货表日期</dt><dd><span class="db-date">${esc(data.arrival_from)}</span> 至 <span class="db-date">${esc(data.arrival_to)}</span></dd></div>
           <div><dt>单数</dt><dd>${data.item_count}</dd></div>
-          <div><dt>派送费 / 增值费</dt><dd>${esc(money(data.delivery_total))} / ${esc(money(data.value_added_total))}</dd></div>
+          <div><dt>派送费 / 增值费 / 其他增值费</dt><dd>${esc(money(data.delivery_total))} / ${esc(money(data.value_added_total))} / ${esc(money(data.extra_fee_total ?? 0))}</dd></div>
           <div><dt>应付合计</dt><dd><b>${esc(money(data.payable_total))}</b></dd></div>
           <div><dt>生成</dt><dd>${esc(data.created_by)} ${esc(data.created_at || "")}</dd></div>
           ${data.note ? `<div><dt>备注</dt><dd>${esc(data.note)}</dd></div>` : ""}</dl>
         <p><button type="button" class="ghost-btn" data-db-settlement-export>导出 CSV</button></p>
-        <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>件数</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>应付合计</th></tr></thead><tbody>
+        <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>件数</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th></tr></thead><tbody>
         ${data.lines.map((line) => `<tr><td>${esc(line.tracking_number)}</td><td>${esc(line.arrival_date)}</td><td class="num">${esc(line.pieces ?? "—")}</td>
-          <td class="num">${esc(weight(line.settlement_weight))} kg</td>${amountCell(line.delivery_fee)}${amountCell(line.value_added_total)}${amountCell(line.payable_total)}</tr>`).join("")}</tbody></table>`;
+          <td class="num">${esc(weight(line.settlement_weight))} kg</td>${amountCell(line.delivery_fee)}${amountCell(line.value_added_total)}<td class="num">${esc(money(line.extra_fee ?? 0))}${line.extra_fee_reason ? `<small class="db-sub">${esc(line.extra_fee_reason)}</small>` : ""}</td>${amountCell(line.payable_total)}</tr>`).join("")}</tbody></table>`;
       $("[data-db-settlement-export]", els.list).onclick = () => downloadCsv(
         `司机结算单_${data.id}_${data.driver_name}.csv`,
-        ["单号", "到货表日期", "件数", "结算重量", "派送费", "增值费", "应付合计", "确认人"],
+        ["单号", "到货表日期", "件数", "结算重量", "派送费", "增值费", "其他增值费", "其他增值费原因", "应付合计", "确认人"],
         [...data.lines.map((line) => [line.tracking_number, line.arrival_date, line.pieces ?? "", weight(line.settlement_weight),
-          line.delivery_fee == null ? "" : money(line.delivery_fee), money(line.value_added_total), money(line.payable_total), line.confirmed_by || ""]),
-        ["合计", "", "", "", money(data.delivery_total), money(data.value_added_total), money(data.payable_total), ""]]);
+          line.delivery_fee == null ? "" : money(line.delivery_fee), money(line.value_added_total), money(line.extra_fee ?? 0),
+          line.extra_fee_reason || "", money(line.payable_total), line.confirmed_by || ""]),
+        ["合计", "", "", "", money(data.delivery_total), money(data.value_added_total), money(data.extra_fee_total ?? 0), "", money(data.payable_total), ""]]);
       if (!els.list.open) els.list.showModal();
     }
   }
@@ -1150,10 +1189,10 @@
   // -- export ----------------------------------------------------------------------------------------------
   els.exportBtn.addEventListener("click", () => {
     const rows = visibleRows();
-    const header = ["单号", "到货表日期", "货物", "配送方式", "件数", "结算重量", "融辉结算金额", "派送费", "增值费", "其他收入", "到付", "应付合计", "差额", "司机", "状态", "确认人"];
+    const header = ["单号", "到货表日期", "货物", "配送方式", "件数", "结算重量", "融辉结算金额", "派送费", "增值费", "其他增值费", "其他增值费原因", "其他收入", "到付", "应付合计", "差额", "司机", "状态", "确认人"];
     const cells = rows.map((row) => [row.tracking_number, row.arrival_date, row.goods_name, row.delivery_method, row.pieces ?? "",
       weight(row.settlement_weight), money(row.ronghui_amount), row.delivery_fee == null ? "" : money(row.delivery_fee),
-      money(row.value_added_total), money(row.other_income), row.to_pay_amount == null ? "" : money(row.to_pay_amount), row.payable_total == null ? "" : money(row.payable_total),
+      money(row.value_added_total), money(row.extra_fee ?? 0), row.extra_fee_reason || "", money(row.other_income), row.to_pay_amount == null ? "" : money(row.to_pay_amount), row.payable_total == null ? "" : money(row.payable_total),
       row.difference == null ? "" : money(row.difference), row.driver_name || "", STATUS[row.status], row.confirmed_by || ""]);
     downloadCsv(`派件账单_${bill.start}_${bill.end}${bill.codes ? "_上传单号" : ""}.csv`, header, cells);
   });

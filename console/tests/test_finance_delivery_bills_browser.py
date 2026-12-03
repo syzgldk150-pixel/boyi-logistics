@@ -188,7 +188,10 @@ def _open(browser, posts):
                                                      "R002": {"status": "open", "revision": 1, "driver_id": 3}},
                                               drivers={3: "张师傅"})},
                      "driver-settlements": {"id": 11, "driver_id": 3, "driver_name": "张师傅", "item_count": 1,
-                                            "payable_total": "29.7500"}}.get(action)
+                                            "payable_total": "29.7500"},
+                     "extra-fee": {"tracking_number": body.get("tracking_number"), "revision": 1,
+                                   "bill": _bill(items={"R001": {"status": "open", "revision": 1, "extra_fee": body.get("amount"),
+                                                                 "extra_fee_reason": body.get("reason")}})}}.get(action)
             if reply is None:
                 return route.fulfill(status=404, body="")
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": reply}, ensure_ascii=False))
@@ -262,6 +265,34 @@ def test_detail_shows_settled_value_added_and_no_manual_editing(browser):
         page.click("[data-db-row=R002] td:nth-child(3)")
         assert "不算派送费" in page.inner_text("[data-db-detail-body]")
         assert page.is_enabled("[data-db-confirm-one]")
+        assert errors == []
+
+
+def test_extra_fee_is_entered_in_detail_and_counts_in_payable(browser):
+    """2026-12-03：其他增值费在单的详情里录入（金额＋原因），列表多一列，应付含它。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-query]")
+        page.wait_for_selector(".db-table")
+        assert "其他增值费" in page.inner_text(".db-table thead") and "其他增值费" in page.inner_text("[data-db-strip]")
+        page.click("[data-db-row=R001] td:nth-child(3)")
+        form = "[data-db-detail] [data-db-extra-form]"
+        page.fill(f"{form} [name=amount]", "8.5")
+        page.click(f"{form} button[type=submit]")
+        assert "请写明原因" in page.inner_text("body") and not any(action == "extra-fee" for action, *_ in posts)
+        page.fill(f"{form} [name=reason]", "搬上 6 楼")
+        page.click(f"{form} button[type=submit]")
+        page.wait_for_function("document.querySelector('[data-db-detail-body]').textContent.includes('其他增值费 8.50')")
+        action, body, request_id = posts[-1]
+        assert action == "extra-fee" and body["request_id"] == request_id and body["snapshot_id"] == "snap-1"
+        assert (body["tracking_number"], body["amount"], body["reason"]) == ("R001", "8.5", "搬上 6 楼")
+        assert len(body["fingerprint"]) == 64
+        detail = page.inner_text("[data-db-detail-body]")
+        assert "应付合计 38.25" in detail and "原因" not in detail.split("其他增值费 8.50")[0]
+        page.click("[data-db-detail] [data-db-close]")
+        row = page.inner_text("[data-db-row=R001]")
+        assert "8.50" in row and "搬上 6 楼" in row and "38.25" in row
         assert errors == []
 
 

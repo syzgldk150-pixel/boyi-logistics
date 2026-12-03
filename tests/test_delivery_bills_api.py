@@ -1,6 +1,7 @@
 """Agent API for 财务 → 派件账单 (agent/agent/delivery_bills_api.py) with fake providers. 数据虚构。"""
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +59,12 @@ class FakeFinance:
             item.update(driver_id=driver_id, revision=item["revision"] + 1)
         return {"results": [{"tracking_number": row["tracking_number"], "ok": True} for row in rows],
                 "succeeded": len(rows), "failed": 0}
+
+    def save_delivery_extra_fee(self, row, payload, *, request_id, actor):
+        item = self.items.setdefault(row["tracking_number"], {"status": "open", "revision": 0, "lines": []})
+        item.update(extra_fee=payload["amount"], extra_fee_reason=payload["reason"], revision=item["revision"] + 1)
+        self.extra = (row["tracking_number"], payload)
+        return {"tracking_number": row["tracking_number"], "revision": item["revision"]}
 
     def create_delivery_rule(self, form, *, request_id, actor):
         raise AssertionError("super administrator check must run first")
@@ -277,3 +284,25 @@ def test_assign_rows_to_driver_and_driver_pages(setup):
     bad_id = client.get(f"{BASE}/driver-settlements/candidates?driver_id=0")
     assert bad_id.status_code == 400, bad_id.text
     assert client.post(f"{BASE}/driver-settlements/1/void", json={"expected_revision": 1}).status_code == 500
+
+
+def test_extra_fee_saves_snapshot_row_and_rebuilds_payable(setup):
+    """2026-12-03：其他增值费只认本次快照里的行与指纹，保存后重建账单，应付含其他增值费。"""
+    client, finance, _state = setup
+    bill = query(client)
+    row = bill["rows"][0]
+    stale = client.post(f"{BASE}/extra-fee", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
+                                                    "tracking_number": "R001", "fingerprint": "old", "amount": "5",
+                                                    "reason": "上楼"})
+    assert stale.status_code == 409 and not hasattr(finance, "extra")
+    done = client.post(f"{BASE}/extra-fee", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
+                                                   "tracking_number": "r001", "fingerprint": row["fingerprint"],
+                                                   "amount": "5", "reason": "上楼"})
+    assert done.status_code == 200, done.text
+    rebuilt = done.json()["data"]["bill"]["rows"][0]
+    assert finance.extra == ("R001", {"amount": "5", "reason": "上楼"})
+    assert rebuilt["extra_fee"] == "5.0000" and rebuilt["extra_fee_reason"] == "上楼"
+    assert Decimal(rebuilt["payable_total"]) == Decimal(row["payable_total"]) + 5
+    extra_field = client.post(f"{BASE}/extra-fee", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
+                                                          "tracking_number": "R001", "fingerprint": "f", "driver_id": 1})
+    assert extra_field.status_code == 400

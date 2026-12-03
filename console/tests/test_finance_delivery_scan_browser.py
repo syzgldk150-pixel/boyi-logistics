@@ -108,6 +108,10 @@ def _open(browser, posts, html=None):
             bill["rows"] = [{**row, "status": "confirmed", "revision": 3} if row["tracking_number"] == "R001" else row
                             for row in bill["rows"]]
             data = {"results": [{"tracking_number": "R001", "ok": True}], "succeeded": 1, "failed": 0, "bill": bill}
+        elif action == "extra-fee":
+            data = {"tracking_number": "R001", "revision": 1, "bill": _bill(codes=["R001"], items={"R001": {
+                "status": "open", "revision": 1, "extra_fee": body["amount"], "extra_fee_reason": body["reason"]}},
+                drivers=drivers)}
         elif action == "driver-settlements":
             data = {"id": 12, "driver_id": 3, "driver_name": "张师傅", "item_count": 1, "payable_total": "29.7500"}
         else:
@@ -247,4 +251,28 @@ def test_view_only_account_cannot_settle(browser):
         page.select_option("[data-ds-driver]", "3")
         assert page.is_disabled("[data-ds-go]") and "只能查看" in page.inner_text("[data-ds-go-note]")
         assert page.locator("[data-ds-driver] option[value='new']").count() == 0
+        assert errors == []
+
+
+def test_extra_fee_can_be_entered_on_phone_before_confirming(browser):
+    """2026-12-03：手机上每单可录其他增值费（金额＋原因），保存后派费含它。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.fill("[data-ds-manual] input", "R001")
+        page.click("[data-ds-manual] button")
+        page.wait_for_function("!document.querySelector(\"[data-ds-item='R001']\").dataset.wait")
+        assert "其他增值费0.00" in _item(page, "R001").inner_text().replace("\n", "")
+        page.click("[data-ds-item='R001'] [data-ds-extra]")
+        page.fill("[data-ds-extra-form='R001'] [name=amount]", "8.5")
+        page.click("[data-ds-extra-form='R001'] button[type=submit]")
+        assert "请写明原因" in page.inner_text("[data-ds-toast]")
+        page.fill("[data-ds-extra-form='R001'] [name=reason]", "搬上 6 楼")
+        page.click("[data-ds-extra-form='R001'] button[type=submit]")
+        page.wait_for_selector("[data-ds-extra-form='R001']", state="detached")
+        action, body = posts[-1]
+        assert action == "extra-fee" and (body["tracking_number"], body["amount"], body["reason"]) == ("R001", "8.5", "搬上 6 楼")
+        assert body["snapshot_id"] and len(body["fingerprint"]) == 64
+        text = _item(page, "R001").inner_text()
+        assert "8.50" in text and "搬上 6 楼" in text and "38.25" in text
         assert errors == []

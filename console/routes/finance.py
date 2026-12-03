@@ -59,7 +59,7 @@ _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rul
                  "/finance/delivery-bills/settings": "settings", "/finance/delivery-bills/drivers": "drivers",
                  "/finance/delivery-bills/driver-settlements": "settlements",
                  "/finance/delivery-bills/driver-settlements/candidates": "candidates"}
-_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|drivers|driver-settlements|rules|rules/trial|settings)")
+_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|drivers|driver-settlements|rules|rules/trial|settings)")
 _DELIVERY_RETIRE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/retire")
 # 司机与司机结算单（2026-12-01）：改司机、结算单标记付款/作废、读一张结算单。
 _DELIVERY_DRIVER = re.compile(r"/finance/delivery-bills/drivers/(\d{1,18})")

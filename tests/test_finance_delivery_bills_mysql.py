@@ -195,7 +195,8 @@ def test_assign_driver_rule_and_settlement_lock(repo):
     assert drivers[0]["own_rule_count"] == 1
     candidates = repo.driver_settlement_candidates(driver["id"])
     assert [line["tracking_number"] for line in candidates["confirmed"]] == ["R001"]
-    assert candidates["totals"] == {"count": 1, "delivery": "27.7500", "value_added": "12.0000", "payable": "39.7500"}
+    assert candidates["totals"] == {"count": 1, "delivery": "27.7500", "value_added": "12.0000", "extra": "0.0000",
+                                    "payable": "39.7500"}
     item_revision = candidates["confirmed"][0]["revision"]
     with pytest.raises(FinanceError) as wrong:
         repo.create_driver_settlement({"driver_id": driver["id"], "items": [{"tracking_number": "R001", "revision": 99}]},
@@ -241,3 +242,48 @@ def test_driver_rename_disable_and_disabled_cannot_take_rows(repo):
     with pytest.raises(FinanceError) as stale:
         repo.update_delivery_driver(driver["id"], {"status": "active", "expected_revision": 2}, request_id=rid(), actor=ACTOR)
     assert stale.value.code == "DELIVERY_DRIVER_CHANGED"
+
+
+def test_extra_fee_counts_in_payable_locks_on_confirm_and_reaches_settlement(repo):
+    """2026-12-03：其他增值费人工录入（须写原因），算进应付；确认后锁定，撤销确认不清掉；结算单记合计与原因。"""
+    add_rule(repo)
+    row = bill(repo)["rows"][0]
+    assert row["extra_fee"] == "0.0000" and row["payable_total"] == "29.7500"
+    with pytest.raises(FinanceValidationError):
+        repo.save_delivery_extra_fee(row, {"amount": "8", "reason": ""}, request_id=rid(), actor=ACTOR)
+    saved = repo.save_delivery_extra_fee(row, {"amount": "8.5", "reason": "搬上 6 楼"}, request_id=rid(), actor=ACTOR)
+    assert saved == {"tracking_number": "R001", "revision": 1, "extra_fee": "8.5000", "extra_fee_reason": "搬上 6 楼"}
+    with pytest.raises(FinanceError) as stale:
+        repo.save_delivery_extra_fee(row, {"amount": "9", "reason": "x"}, request_id=rid(), actor=ACTOR)
+    assert stale.value.code == "DELIVERY_BILL_CHANGED"
+    row = bill(repo)["rows"][0]
+    assert row["extra_fee"] == "8.5000" and row["extra_fee_reason"] == "搬上 6 楼" and row["payable_total"] == "38.2500"
+    with pytest.raises(FinanceError) as changed:  # 快照里的其他增值费与库里不同就不确认
+        repo.confirm_delivery_bill({**row, "extra_fee": "0.0000"}, request_id=rid(), actor=ACTOR)
+    assert changed.value.code == "DELIVERY_BILL_CHANGED"
+    assert repo.confirm_delivery_bill(row, request_id=rid(), actor=ACTOR)["payable_total"] == "38.2500"
+    confirmed = bill(repo)["rows"][0]
+    with pytest.raises(FinanceError) as locked:
+        repo.save_delivery_extra_fee(confirmed, {"amount": "1", "reason": "x"}, request_id=rid(), actor=ACTOR)
+    assert locked.value.code == "DELIVERY_BILL_CONFIRMED"
+    repo.revoke_delivery_bill("R001", {"expected_revision": confirmed["item_revision"]}, request_id=rid(), actor=ACTOR)
+    reopened = bill(repo)["rows"][0]
+    assert reopened["extra_fee"] == "8.5000" and reopened["payable_total"] == "38.2500"
+    cleared = repo.save_delivery_extra_fee(reopened, {"amount": "0", "reason": "不要了"}, request_id=rid(), actor=ACTOR)
+    assert cleared["extra_fee"] == "0.0000" and cleared["extra_fee_reason"] == ""
+    row = bill(repo)["rows"][0]
+    repo.save_delivery_extra_fee(row, {"amount": "3", "reason": "等候"}, request_id=rid(), actor=ACTOR)
+    driver = repo.create_delivery_driver({"name": "王师傅"}, request_id=rid(), actor=ACTOR)
+    repo.assign_delivery_drivers([bill(repo)["rows"][0]], driver["id"], request_id=rid(), actor=ACTOR)
+    repo.confirm_delivery_bill(bill(repo)["rows"][0], request_id=rid(), actor=ACTOR)
+    candidates = repo.driver_settlement_candidates(driver["id"])
+    assert candidates["totals"]["extra"] == "3.0000" and candidates["totals"]["payable"] == "32.7500"
+    assert candidates["confirmed"][0]["extra_fee_reason"] == "等候"
+    settled = repo.create_driver_settlement({"driver_id": driver["id"], "items": [
+        {"tracking_number": "R001", "revision": candidates["confirmed"][0]["revision"]}]}, request_id=rid(), actor=ACTOR)
+    detail = repo.driver_settlement(settled["id"])
+    assert detail["extra_fee_total"] == "3.0000" and detail["payable_total"] == "32.7500"
+    assert (detail["lines"][0]["extra_fee"], detail["lines"][0]["extra_fee_reason"]) == ("3.0000", "等候")
+    with pytest.raises(FinanceError) as in_settlement:
+        repo.save_delivery_extra_fee(bill(repo)["rows"][0], {"amount": "1", "reason": "x"}, request_id=rid(), actor=ACTOR)
+    assert in_settlement.value.code == "DELIVERY_BILL_SETTLED"

@@ -161,7 +161,7 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-table thead th.db-pick { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; background: none; border: 0; }
   .db-table thead th.db-pick::after { content: "全选"; color: var(--text-secondary); font-weight: 400; }
   .db-table tbody tr { display: grid; grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "pick code status" ". goods weight" ". deliv va" ". ronghui other" ". topay ." ". driver pay";
+    grid-template-areas: "pick code status" ". goods weight" ". deliv va" ". ronghui other" ". topay extra" ". driver pay";
     gap: 6px 12px; padding: 12px; border-top: 1px solid var(--line-default); height: auto; }
   .db-table tbody td { display: block; padding: 0; border: 0 !important; min-width: 0; text-align: left; height: auto;
     background: none !important; box-shadow: none !important; }
@@ -178,6 +178,7 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-table .db-c-ronghui { grid-area: ronghui; }
   .db-table .db-c-other { grid-area: other; text-align: right; }
   .db-table .db-c-topay { grid-area: topay; }
+  .db-table .db-c-extra { grid-area: extra; text-align: right; }
   .db-table .db-c-topay--none { display: none; }
   .db-table .db-c-driver { grid-area: driver; }
   .db-table .db-c-pay { grid-area: pay; text-align: right; font-size: 17px; font-weight: 700; }
@@ -189,3 +190,8 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
 }
 /* 日期不在中间断行（“2026-11-” / “04”），2026-12-02 */
 .db-date { white-space: nowrap; }
+/* 其他增值费录入（2026-12-03）：金额、原因、保存一行，窄了换行。 */
+.db-extra-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 4px 0 12px; }
+.db-extra-form input[name="amount"] { width: 120px; }
+.db-extra-form .db-extra-reason { flex: 1 1 220px; }
+.db-extra-form .db-extra-reason input { width: 100%; }

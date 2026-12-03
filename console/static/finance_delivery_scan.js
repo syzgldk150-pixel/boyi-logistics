@@ -55,7 +55,11 @@
     const response = await fetch(url, { method, credentials: "same-origin", headers, body: payload });
     const data = await response.json().catch(() => ({}));
     if (response.status === 403) throw new Error(data.message || "当前账号没有权限进行这个操作。");
-    if (!response.ok || !data.ok) throw new Error(data.message || data.error?.message || "请求没有完成，请稍后重试。");
+    if (!response.ok || !data.ok) {
+      const error = new Error(data.message || data.error?.message || "请求没有完成，请稍后重试。");
+      error.code = data.error_code || data.error?.code || "";
+      throw error;
+    }
     return data.data;
   }
 
@@ -169,7 +173,7 @@
       const absent = new Map((bill.codes?.absent || []).map((item) => [item.tracking_number, item.reason]));
       for (const code of batch) {
         if (!entries.has(code)) continue; // 查询期间被删掉了
-        if (rows.has(code)) entries.set(code, { code, state: "row", row: rows.get(code) });
+        if (rows.has(code)) entries.set(code, { code, state: "row", row: rows.get(code), snapshot: bill.snapshot_id });
         else entries.set(code, { code, state: "absent", reason: absent.get(code) || "不在派件账单里" });
       }
     } catch (error) {
@@ -198,12 +202,25 @@
     return { ok: true, tag: mine ? "待确认" : row.driver_id == null ? "待分配" : "待确认" };
   }
 
-  // 每单三项金额（用户 2026-12-03）：到付（融辉“派到付款”取反，没有为 0）、派送费（自提单不算）、增值费
-  // （融辉结算明细里设置为增值费的类型，默认付上楼费收入/付卸货费/付清点费收入，没有为 0）。
+  // 每单金额（用户 2026-12-03）：到付（融辉“派到付款”取反，没有为 0）、派送费（自提单不算）、增值费
+  // （融辉结算明细里设置为增值费的类型，默认付上楼费收入/付卸货费/付清点费收入，没有为 0）、
+  // 其他增值费（人工录入，默认 0，算进派费）。
   function amountParts(row) {
     const delivery = row.no_delivery_fee ? "自提不算" : money(units(row.delivery_fee));
     return [["到付", money(units(row.to_pay_amount) ?? 0n)], ["派送费", delivery],
-      ["增值费", money(units(row.value_added_total) ?? 0n)]];
+      ["增值费", money(units(row.value_added_total) ?? 0n)], ["其他增值费", money(units(row.extra_fee) ?? 0n)]];
+  }
+  // 其他增值费只能在确认前、没进结算单时改（与电脑上的派件账单同一规则）。
+  function extraEditable(entry) {
+    return canManage && entry.state === "row" && entry.row.status !== "confirmed" && entry.row.settlement_id == null;
+  }
+  function extraForm(entry) {
+    const row = entry.row;
+    return `<form class="ds-extra" data-ds-extra-form="${esc(entry.code)}" novalidate>
+      <label>其他增值费（元）<input name="amount" inputmode="decimal" autocomplete="off" value="${esc(Number(row.extra_fee || 0) ? String(row.extra_fee).replace(/\.?0+$/, "") : "0")}"></label>
+      <label>原因<input name="reason" maxlength="200" autocomplete="off" placeholder="金额大于 0 时必填" value="${esc(row.extra_fee_reason || "")}"></label>
+      <div class="ds-extra-actions"><button type="submit" class="ds-btn ds-btn--primary">保存</button>
+        <button type="button" class="ds-btn" data-ds-extra-cancel="${esc(entry.code)}">取消</button></div></form>`;
   }
 
   function draw() {
@@ -222,10 +239,13 @@
         <div class="ds-item-main"><b class="ds-code">${esc(entry.code)}</b>
           <span class="ds-fee">${verdict.wait ? "…" : fee == null ? "—" : `${money(fee)}`}<small>${verdict.wait || fee == null ? "" : " 元"}</small></span></div>
         ${entry.state === "row" ? `<dl class="ds-amounts">${amountParts(entry.row).map(([label, value]) =>
-          `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}
+          `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>
+          ${entry.row.extra_fee_reason ? `<p class="ds-extra-reason">其他增值费原因：${esc(entry.row.extra_fee_reason)}</p>` : ""}
+          ${entry.editing && extraEditable(entry) ? extraForm(entry) : ""}` : ""}
         <div class="ds-item-sub"><span class="ds-tag" data-ok="${verdict.ok}">${esc(verdict.tag)}</span>
           ${verdict.reason ? `<span class="ds-reason">${esc(verdict.reason)}</span>` : ""}
           ${verdict.retry ? `<button type="button" class="ds-link" data-ds-retry="${esc(entry.code)}">重试</button>` : ""}
+          ${!entry.editing && extraEditable(entry) ? `<button type="button" class="ds-link" data-ds-extra="${esc(entry.code)}">其他增值费</button>` : ""}
           <button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="删除 ${esc(entry.code)}">删除</button></div></li>`);
     }
     els.list.innerHTML = items.join("");
@@ -272,6 +292,14 @@
       draw();
       return;
     }
+    const edit = event.target.closest("[data-ds-extra], [data-ds-extra-cancel]");
+    if (edit) {
+      const entry = entries.get(edit.dataset.dsExtra || edit.dataset.dsExtraCancel);
+      if (entry) entry.editing = Boolean(edit.dataset.dsExtra);
+      draw();
+      if (entry?.editing) els.list.querySelector(`[data-ds-extra-form="${CSS.escape(entry.code)}"] input`)?.focus();
+      return;
+    }
     const retry = event.target.closest("[data-ds-retry]");
     if (retry) {
       entries.set(retry.dataset.dsRetry, { code: retry.dataset.dsRetry, state: "loading" });
@@ -279,6 +307,42 @@
       draw();
       lookup();
     }
+  });
+  // 保存其他增值费：用这单所在的那次查询结果（30 分钟内有效），过期了就重新查这单再保存。
+  els.list.addEventListener("submit", async (event) => {
+    const form = event.target.closest("[data-ds-extra-form]");
+    if (!form) return;
+    event.preventDefault();
+    const entry = entries.get(form.dataset.dsExtraForm);
+    if (!entry || entry.state !== "row" || running) return;
+    const amount = form.elements.amount.value.trim() || "0";
+    const reason = form.elements.reason.value.trim();
+    if (!/^\d{1,7}(\.\d{1,4})?$/.test(amount)) { toast("其他增值费请填 0 或正数，最多 4 位小数。", "warn"); return; }
+    if (Number(amount) > 0 && !reason) { toast("填了其他增值费，请写明原因。", "warn"); form.elements.reason.focus(); return; }
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      const result = await request("/finance/delivery-bills/extra-fee", { method: "POST", body: {
+        snapshot_id: entry.snapshot, tracking_number: entry.code, fingerprint: entry.row.fingerprint, amount, reason } });
+      for (const row of result.bill.rows || []) {
+        const current = entries.get(row.tracking_number);
+        if (current?.state === "row") entries.set(row.tracking_number, { ...current, row, snapshot: result.bill.snapshot_id });
+      }
+      entries.get(entry.code).editing = false;
+      toast(`${entry.code} 其他增值费已保存`, "ok");
+    } catch (error) {
+      if (error.code === "DELIVERY_SNAPSHOT_EXPIRED" || error.code === "DELIVERY_BILL_CHANGED") {
+        entries.set(entry.code, { code: entry.code, state: "loading" });
+        waiting.push(entry.code);
+        lookup();
+        toast(`${error.message} 已重新读取这单，请再保存一次。`, "warn");
+      } else {
+        toast(error.message, "warn");
+        button.disabled = false;
+        return;
+      }
+    }
+    draw();
   });
   els.manual.addEventListener("submit", (event) => {
     event.preventDefault();

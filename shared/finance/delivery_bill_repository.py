@@ -8,6 +8,8 @@
 本期不记账；确认记录保留金额、规则版本与计算过程。
 2026-12-01（迁移 097）：司机只登记名字；账单里的单可分给司机（没确认的也行），每个司机可单独设派送费规则，
 没设用默认；司机结算单只算已确认的单（金额取确认时记下的应付），生成后这些单锁定，作废结算单才解锁；不进总账。
+2026-12-03（迁移 098）：每单可人工录入“其他增值费”（≥0，大于 0 须写原因，默认 0），算进应付；只能在确认前改，
+撤销确认不清掉它；结算单另记其他增值费合计与每单金额、原因。
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from shared.finance.delivery_bills import (
     MAX_SETTLEMENT_ITEMS,
     parse_driver_id,
     parse_driver_name,
+    parse_extra_fee,
     parse_rule_form,
     parse_settings,
     segments_text,
@@ -34,7 +37,7 @@ from shared.finance.money import quantize_storage
 
 _ITEM_COLUMNS = (
     "tracking_number, arrival_date, status, billing_date, fee_kinds_json, values_json, manual_json, fee_result_json,"
-    " value_added_total, fees_updated_by, fees_updated_at, ronghui_amount, settlement_weight, pieces, delivery_fee,"
+    " value_added_total, extra_fee, extra_fee_reason, extra_fee_by, extra_fee_at, fees_updated_by, fees_updated_at, ronghui_amount, settlement_weight, pieces, delivery_fee,"
     " delivery_rule_id, delivery_steps_json, payable_total, confirmed_by, confirmed_at, revision,"
     " driver_id, assigned_by, assigned_at, settlement_id"
 )
@@ -141,6 +144,8 @@ class DeliveryBillsMixin:
                 "billing_date": _iso(row["billing_date"]), "fee_kinds": _load(row["fee_kinds_json"]) or [],
                 "values": _load(row["values_json"]) or {}, "manual": _load(row["manual_json"]) or {},
                 "fee_result": _load(row["fee_result_json"]), "value_added_total": _amount(row["value_added_total"]),
+                "extra_fee": _amount(row.get("extra_fee")) or "0.0000", "extra_fee_reason": row.get("extra_fee_reason") or "",
+                "extra_fee_by": row.get("extra_fee_by"), "extra_fee_at": _iso(row.get("extra_fee_at")),
                 "fees_updated_by": row.get("fees_updated_by"), "fees_updated_at": _iso(row.get("fees_updated_at")),
                 "ronghui_amount": _amount(row["ronghui_amount"]), "settlement_weight": _amount(row["settlement_weight"]),
                 "pieces": row["pieces"], "delivery_fee": _amount(row["delivery_fee"]),
@@ -233,7 +238,7 @@ class DeliveryBillsMixin:
 
     @staticmethod
     def _lock_item(cursor: Any, tracking_number: str) -> dict[str, Any] | None:
-        cursor.execute("SELECT status, revision, value_added_total, driver_id, settlement_id, delivery_rule_id"
+        cursor.execute("SELECT status, revision, value_added_total, extra_fee, driver_id, settlement_id, delivery_rule_id"
                        " FROM finance_delivery_bill_items WHERE tracking_number=%s FOR UPDATE", (tracking_number,))
         return fetchone(cursor)
 
@@ -267,7 +272,10 @@ class DeliveryBillsMixin:
                     raise FinanceError("DELIVERY_RULE_CHANGED", "派送费规则已变化，请重新查询后再确认。")
                 fee, rule_id = Decimal(row["delivery_fee"]), int(row["delivery_rule_id"])
             value_added = Decimal(row["value_added_total"])
-            payable = (fee or Decimal("0")) + value_added
+            extra = Decimal("0") if item is None else Decimal(str(item["extra_fee"] or 0))
+            if Decimal(row.get("extra_fee") or "0") != extra:
+                raise FinanceError("DELIVERY_BILL_CHANGED", "这单的其他增值费已变化，请重新查询后再确认。")
+            payable = (fee or Decimal("0")) + value_added + extra
             if Decimal(row["payable_total"]) != payable:
                 raise FinanceError("DELIVERY_BILL_CHANGED", "这单的应付金额已变化，请重新查询后再确认。")
             confirm = (Decimal(row["ronghui_amount"]), json_text(row["ronghui_types"]),
@@ -309,6 +317,40 @@ class DeliveryBillsMixin:
                 results.append({"tracking_number": code, "ok": False, "error_code": exc.code, "message": exc.message})
         succeeded = sum(1 for item in results if item["ok"])
         return {"results": results, "succeeded": succeeded, "failed": len(results) - succeeded}
+
+    def save_delivery_extra_fee(self, row: Mapping[str, Any], payload: Mapping[str, Any], *, request_id: Any,
+                                actor: FinanceActor) -> dict[str, Any]:
+        """录入其他增值费（2026-12-03）：``row`` 是 Agent 本次查询快照里的行；只能在确认前改，已进结算单的不能改。"""
+        amount, reason = parse_extra_fee(payload)
+        tracking_number = row["tracking_number"]
+        arrival = dt.date.fromisoformat(row["arrival_date"])
+
+        def work(cursor: Any) -> dict[str, Any]:
+            item = self._lock_item(cursor, tracking_number)
+            self._check_revision(item, row.get("item_revision"))
+            if item is not None and item["settlement_id"] is not None:
+                raise FinanceError("DELIVERY_BILL_SETTLED",
+                                   f"这单已在司机结算单 #{item['settlement_id']} 里，不能改其他增值费；要改请先作废那张结算单。")
+            if item is not None and item["status"] == "confirmed":
+                raise FinanceError("DELIVERY_BILL_CONFIRMED", "这单已确认，其他增值费已锁定；要改请先撤销确认。")
+            if item is None:
+                cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number, arrival_date, status, extra_fee,"
+                               " extra_fee_reason, extra_fee_by, extra_fee_at) VALUES (%s, %s, 'open', %s, %s, %s,"
+                               " CURRENT_TIMESTAMP(6))", (tracking_number, arrival, amount, reason, actor.label))
+                revision = 1
+            else:
+                cursor.execute("UPDATE finance_delivery_bill_items SET extra_fee=%s, extra_fee_reason=%s, extra_fee_by=%s,"
+                               " extra_fee_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE tracking_number=%s",
+                               (amount, reason, actor.label, tracking_number))
+                revision = int(item["revision"]) + 1
+            return {"tracking_number": tracking_number, "revision": revision, "extra_fee": format(amount, "f"),
+                    "extra_fee_reason": reason}
+
+        return self._write(request_id=request_id, action="delivery_bill_extra_fee", target_type="delivery_bill",
+                           target_id=tracking_number,
+                           payload={"tracking_number": tracking_number, "item_revision": row.get("item_revision"),
+                                    "amount": format(amount, "f"), "reason": reason},
+                           actor=actor, work=work)
 
     def revoke_delivery_bill(self, tracking_number: str, payload: Mapping[str, Any], *, request_id: Any,
                              actor: FinanceActor) -> dict[str, Any]:
@@ -511,16 +553,18 @@ class DeliveryBillsMixin:
             cursor.execute(f"SELECT {_ITEM_COLUMNS} FROM finance_delivery_bill_items WHERE {' AND '.join(where)}"
                            " ORDER BY arrival_date, tracking_number", tuple(params))
             confirmed, pending = [], []
-            totals = {"delivery": Decimal("0"), "value_added": Decimal("0"), "payable": Decimal("0")}
+            totals = {"delivery": Decimal("0"), "value_added": Decimal("0"), "extra": Decimal("0"), "payable": Decimal("0")}
             for row in fetchall(cursor):
                 view = self._item_view(row)
                 line = {key: view[key] for key in ("tracking_number", "arrival_date", "pieces", "settlement_weight",
-                                                   "delivery_fee", "value_added_total", "payable_total", "confirmed_by",
+                                                   "delivery_fee", "value_added_total", "extra_fee", "extra_fee_reason",
+                                                   "payable_total", "confirmed_by",
                                                    "confirmed_at", "assigned_by", "assigned_at", "revision")}
                 if row["status"] == "confirmed":
                     confirmed.append(line)
                     totals["delivery"] += Decimal(str(row["delivery_fee"] or 0))
                     totals["value_added"] += Decimal(str(row["value_added_total"] or 0))
+                    totals["extra"] += Decimal(str(row["extra_fee"] or 0))
                     totals["payable"] += Decimal(str(row["payable_total"]))
                 else:
                     pending.append({key: line[key] for key in ("tracking_number", "arrival_date", "assigned_by",
@@ -584,22 +628,24 @@ class DeliveryBillsMixin:
             selected = [rows[code] for code in codes]
             delivery = sum((Decimal(str(row["delivery_fee"] or 0)) for row in selected), Decimal("0"))
             value_added = sum((Decimal(str(row["value_added_total"] or 0)) for row in selected), Decimal("0"))
+            extra = sum((Decimal(str(row["extra_fee"] or 0)) for row in selected), Decimal("0"))
             payable = sum((Decimal(str(row["payable_total"])) for row in selected), Decimal("0"))
-            if payable != delivery + value_added:
-                raise FinanceError("DELIVERY_SETTLEMENT_MISMATCH", "应付合计与派送费＋增值费对不上，请核对确认记录。")
+            if payable != delivery + value_added + extra:
+                raise FinanceError("DELIVERY_SETTLEMENT_MISMATCH", "应付合计与派送费＋增值费＋其他增值费对不上，请核对确认记录。")
             days = [row["arrival_date"] for row in selected]
             cursor.execute("INSERT INTO finance_delivery_driver_settlements (driver_id, item_count, delivery_total,"
-                           " value_added_total, payable_total, arrival_from, arrival_to, note, created_by)"
-                           " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                           (driver_id, len(selected), delivery, value_added, payable, min(days), max(days), note,
+                           " value_added_total, extra_fee_total, payable_total, arrival_from, arrival_to, note, created_by)"
+                           " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                           (driver_id, len(selected), delivery, value_added, extra, payable, min(days), max(days), note,
                             actor.label))
             settlement_id = int(cursor.lastrowid)
             cursor.executemany("INSERT INTO finance_delivery_driver_settlement_lines (settlement_id, tracking_number,"
-                               " arrival_date, pieces, settlement_weight, delivery_fee, value_added_total, payable_total,"
-                               " confirmed_by, confirmed_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                               " arrival_date, pieces, settlement_weight, delivery_fee, value_added_total, extra_fee,"
+                               " extra_fee_reason, payable_total, confirmed_by, confirmed_at)"
+                               " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                                [(settlement_id, row["tracking_number"], row["arrival_date"], row["pieces"],
                                  row["settlement_weight"], row["delivery_fee"], row["value_added_total"],
-                                 row["payable_total"], row["confirmed_by"], row["confirmed_at"]) for row in selected])
+                                 row["extra_fee"] or 0, row["extra_fee_reason"] or "", row["payable_total"], row["confirmed_by"], row["confirmed_at"]) for row in selected])
             for index in range(0, len(codes), 500):
                 chunk = codes[index:index + 500]
                 marks = ",".join(["%s"] * len(chunk))
@@ -617,6 +663,7 @@ class DeliveryBillsMixin:
         return {"id": int(row["id"]), "driver_id": int(row["driver_id"]), "driver_name": row.get("driver_name"),
                 "status": row["status"], "item_count": int(row["item_count"]),
                 "delivery_total": _amount(row["delivery_total"]), "value_added_total": _amount(row["value_added_total"]),
+                "extra_fee_total": _amount(row["extra_fee_total"]),
                 "payable_total": _amount(row["payable_total"]), "arrival_from": _iso(row["arrival_from"]),
                 "arrival_to": _iso(row["arrival_to"]), "note": row.get("note"), "created_by": row["created_by"],
                 "created_at": _iso(row["created_at"]), "paid_by": row.get("paid_by"), "paid_at": _iso(row.get("paid_at")),
@@ -624,7 +671,7 @@ class DeliveryBillsMixin:
                 "revision": int(row["revision"])}
 
     _SETTLEMENT_SELECT = ("SELECT s.id, s.driver_id, d.name AS driver_name, s.status, s.item_count, s.delivery_total,"
-                          " s.value_added_total, s.payable_total, s.arrival_from, s.arrival_to, s.note, s.created_by,"
+                          " s.value_added_total, s.extra_fee_total, s.payable_total, s.arrival_from, s.arrival_to, s.note, s.created_by,"
                           " s.created_at, s.paid_by, s.paid_at, s.voided_by, s.voided_at, s.revision"
                           " FROM finance_delivery_driver_settlements s JOIN finance_delivery_drivers d ON d.id=s.driver_id")
 
@@ -644,11 +691,12 @@ class DeliveryBillsMixin:
             if row is None:
                 raise FinanceNotFoundError("没有找到这张结算单。", code="DELIVERY_SETTLEMENT_NOT_FOUND")
             cursor.execute("SELECT tracking_number, arrival_date, pieces, settlement_weight, delivery_fee, value_added_total,"
-                           " payable_total, confirmed_by, confirmed_at FROM finance_delivery_driver_settlement_lines"
+                           " extra_fee, extra_fee_reason, payable_total, confirmed_by, confirmed_at FROM finance_delivery_driver_settlement_lines"
                            " WHERE settlement_id=%s ORDER BY arrival_date, tracking_number", (settlement_id,))
             lines = [{"tracking_number": line["tracking_number"], "arrival_date": _iso(line["arrival_date"]),
                       "pieces": line["pieces"], "settlement_weight": _amount(line["settlement_weight"]),
                       "delivery_fee": _amount(line["delivery_fee"]), "value_added_total": _amount(line["value_added_total"]),
+                      "extra_fee": _amount(line["extra_fee"]), "extra_fee_reason": line["extra_fee_reason"] or "",
                       "payable_total": _amount(line["payable_total"]), "confirmed_by": line.get("confirmed_by"),
                       "confirmed_at": _iso(line.get("confirmed_at"))} for line in fetchall(cursor)]
             return {**self._settlement_view(row), "lines": lines}

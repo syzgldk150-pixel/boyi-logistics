@@ -60,8 +60,8 @@
 .ds-fee { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ds-fee small { font-size: 12px; font-weight: 400; color: var(--text-tertiary); }
 .ds-list li[data-ok="false"] .ds-fee { color: var(--text-muted); }
-/* 每单三项金额：到付、派送费、增值费（2026-12-03）。 */
-.ds-amounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+/* 每单金额：到付、派送费、增值费、其他增值费（2026-12-03）。 */
+.ds-amounts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .ds-amounts div { min-width: 0; }
 .ds-amounts dt { font-size: 12px; color: var(--text-tertiary); }
 .ds-amounts dd { margin: 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -99,3 +99,10 @@
 .ds-last span { text-align: right; }
 .ds:not(.is-scanning) .ds-last { display: none; }
 .ds.is-scanning .ds-cam-stop { bottom: auto; top: 10px; }
+/* 其他增值费录入（2026-12-03）：手机上金额、原因各占一行，输入框 16px 防 iOS 放大。 */
+.ds-extra-reason { margin: 0; font-size: 13px; color: var(--text-secondary); word-break: break-all; }
+.ds-extra { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: var(--bg-subtle, #f5f6f8); }
+.ds-extra label { display: grid; gap: 4px; font-size: 13px; color: var(--text-secondary); }
+.ds-extra input { height: 44px; padding: 0 10px; font-size: 16px; border: 1px solid var(--line-default); border-radius: 8px; background: var(--bg-surface); }
+.ds-extra-actions { display: flex; gap: 8px; }
+.ds-extra-actions .ds-btn { flex: 1; }

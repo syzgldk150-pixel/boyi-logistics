@@ -6,6 +6,7 @@
 ``GET /internal/v1/admin/finance/delivery-bills``，写操作先按财务写入要求核对真实后台账号、
 同源请求与 ``X-Browser-Request-UUID``，再带同一请求标识转发。权限由 ``shared.identity_routes``
 决定（财务可见才能查看，可操作才能确认，派送费规则与设置只允许超级管理员）。
+2026-12-03 起转发“其他增值费”的录入（人工金额与原因，算进应付）。
 2026-12-01 起还转发司机（只登记名字）、分给司机、司机结算单的生成/标记付款/作废（作废只允许超级管理员）。
 """
 
@@ -28,6 +29,8 @@ _POSTS = {
     "confirm": ("/confirm", ("snapshot_id", "items"), 60, True),
     "revoke": ("/revoke", ("snapshot_id", "tracking_number", "expected_revision"), 30, True),
     "assign": ("/assign", ("snapshot_id", "items", "driver_id"), 60, True),  # 分给司机（2026-12-01）
+    # 其他增值费（2026-12-03）：人工录入金额与原因，确认前可改
+    "extra-fee": ("/extra-fee", ("snapshot_id", "tracking_number", "fingerprint", "amount", "reason"), 30, True),
     "drivers": ("/drivers", ("name",), 20, True),
     "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note"), 60, True),
     "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id"), 20, True),
