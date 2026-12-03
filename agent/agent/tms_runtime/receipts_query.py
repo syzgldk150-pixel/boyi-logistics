@@ -41,10 +41,14 @@ def query_receipts(params: dict[str, Any], *, read_source_boundary=None) -> dict
         source_params.update(params)
         source_params.update({"platform": provider, "page_size": receipts_sync.DEFAULT_PAGE_SIZE,
                               "max_pages": receipts_sync.DEFAULT_MAX_PAGES})
-        if read_source_boundary is not None:
-            fetched = read_source_boundary(source_params, provider, direction)
-        else:
-            fetched = receipts_sync._fetch_source(source_params, platform=provider, direction=direction)
+        try:
+            if read_source_boundary is not None:
+                fetched = read_source_boundary(source_params, provider, direction)
+            else:
+                fetched = receipts_sync._fetch_source(source_params, platform=provider, direction=direction)
+        except receipts_sync.YundaReceiptQueryError as exc:
+            # 2026-12-03：原平台拒绝请求时给出原因，不再变成 500“Internal server error”。
+            raise DirectBusinessError("RECEIPT_SOURCE_FAILED", str(exc)) from exc
         _, _, records, stats, warnings = fetched
         total = stats.get("total")
         if (warnings or type(total) is not int or total < 0 or stats.get("truncated")

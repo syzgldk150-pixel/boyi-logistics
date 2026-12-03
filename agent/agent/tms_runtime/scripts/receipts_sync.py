@@ -740,8 +740,27 @@ def _resolve_yunda_single_query(params: dict[str, Any]) -> tuple[str, list[str]]
     return "LogisticsId", values
 
 
+class YundaReceiptQueryError(RuntimeError):
+    """韵达回单列表返回 HTTP 错误；消息是原平台给的原因（中文）或状态码。"""
+
+
+def _yunda_error_text(response: Any) -> str:
+    try:
+        message = str((response.json() or {}).get("message") or "").strip()
+    except ValueError:
+        message = ""
+    return f"韵达回单查询失败：{message[:120]}" if message else f"韵达回单查询失败（HTTP {response.status_code}）。"
+
+
+def _yunda_numeric_values(values: list[str]) -> list[str]:
+    # 韵达回单列表的单号条件只收纯数字（原平台对 R 开头的融辉单号返回 400“运单号必须为纯数字”，2026-12-03）；
+    # 非纯数字的单号不可能是韵达单，不发给韵达。
+    return [value for value in values if value.isdigit()]
+
+
 def _yunda_payload(params: dict[str, Any], *, page: int, rows: int) -> dict[str, Any]:
     query_field, query_values = _resolve_yunda_single_query(params)
+    query_values = _yunda_numeric_values(query_values)
     if query_field and query_values:
         payload: dict[str, Any] = {"page": page, "rows": rows, query_field: query_values}
         extra = params.get("extra_filters")
@@ -774,6 +793,11 @@ def _fetch_yunda(params: dict[str, Any], *, direction: str) -> tuple[list[dict[s
     page_size = _coerce_int(params.get("page_size"), DEFAULT_PAGE_SIZE)
     max_pages = _coerce_int(params.get("max_pages"), DEFAULT_MAX_PAGES)
     timeout_sec = _coerce_int(params.get("timeout_sec"), 60)
+    query_field, query_values = _resolve_yunda_single_query(params)
+    if query_field and not _yunda_numeric_values(query_values):
+        # 按单号查但没有一个是纯数字：韵达里不会有这些单，直接返回 0 条（不改成按日期查全部）。
+        return [], {"fetched": 0, "total": 0, "max_pages": max_pages, "truncated": False}, warnings
+
     session_profile = _clean(params.get("session_profile")) or "yunda"
     session = get_session_broker(session_profile).build_requests_session(validate=False)
     data_url = _clean(params.get("yunda_datagrid_url") or params.get("datagrid_url"))
@@ -798,7 +822,8 @@ def _fetch_yunda(params: dict[str, Any], *, direction: str) -> tuple[list[dict[s
             headers=headers,
             timeout=timeout_sec,
         )
-        response.raise_for_status()
+        if response.status_code >= 400:
+            raise YundaReceiptQueryError(_yunda_error_text(response))
         payload = response.json()
         page_rows = _extract_rows(payload)
         rows.extend(page_rows)

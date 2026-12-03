@@ -244,6 +244,40 @@ class ReceiptSyncTests(unittest.TestCase):
         self.assertNotIn("SearchValue", payload)
         self.assertNotIn("start_date", payload)
 
+    def test_yunda_skips_non_numeric_waybill_query_without_calling_platform(self):
+        # 2026-12-03：韵达回单列表对 R 开头的融辉单号返回 400“运单号必须为纯数字”，曾让回单页报 Internal server error。
+        class _Broker:
+            def build_requests_session(self, validate=False):
+                raise AssertionError("must not open a Yunda session for a Ronghui waybill")
+
+        with patch.object(receipts_sync, "get_session_broker", return_value=_Broker()):
+            rows, stats, warnings = receipts_sync._fetch_yunda(
+                {"q": "R00025905563", "date_from": "2026-12-03", "date_to": "2026-12-03"}, direction="send")
+        self.assertEqual(([], 0, 0, False, []), (rows, stats["total"], stats["fetched"], stats["truncated"], warnings))
+        payload = receipts_sync._yunda_payload({"q": "R00025905563 980703396"}, page=1, rows=10)
+        self.assertEqual(["980703396"], payload["LogisticsId"])
+
+    def test_yunda_http_error_carries_platform_message(self):
+        class _Response:
+            status_code = 400
+
+            def json(self):
+                return {"error_code": 1000, "message": "运单号必须为纯数字"}
+
+        class _Session:
+            def post(self, *args, **kwargs):
+                return _Response()
+
+        class _Broker:
+            def build_requests_session(self, validate=False):
+                return _Session()
+
+        with patch.object(receipts_sync, "get_session_broker", return_value=_Broker()):
+            with self.assertRaises(receipts_sync.YundaReceiptQueryError) as caught:
+                receipts_sync._fetch_yunda({"q": "980703396", "datagrid_url": "https://kyinms.example/list.html"},
+                                           direction="send")
+        self.assertEqual("韵达回单查询失败：运单号必须为纯数字", str(caught.exception))
+
     def test_yunda_payload_uses_original_date_form_fields_without_waybill(self):
         payload = receipts_sync._yunda_payload(
             {"date_from": "2026-06-01", "date_to": "2026-06-04"},
