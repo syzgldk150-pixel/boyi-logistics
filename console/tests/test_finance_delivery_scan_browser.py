@@ -147,7 +147,12 @@ def test_camera_scan_beeps_and_lists_code_with_driver_fee(browser):
         page.fill("[data-ds-manual] input", "R001")
         page.click("[data-ds-manual] button")
         page.wait_for_function("!document.querySelector(\"[data-ds-item='R001']\").dataset.wait")
-        assert "29.75" in _item(page, "R001").inner_text()
+        text = _item(page, "R001").inner_text()
+        assert "29.75" in text
+        # 每单分开显示到付、派送费、增值费（2026-12-03）；派到付款 −300 显示为到付 300
+        for part in ("到付", "300.00", "派送费", "17.75", "增值费", "12.00"):
+            assert part in text, part
+        assert "到付 300.00 · 派送费 17.75 · 增值费 12.00" in page.inner_text("[data-ds-last]")
         page.click("[data-ds-stop]")
         assert errors == []
 

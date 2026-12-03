@@ -198,6 +198,14 @@
     return { ok: true, tag: mine ? "待确认" : row.driver_id == null ? "待分配" : "待确认" };
   }
 
+  // 每单三项金额（用户 2026-12-03）：到付（融辉“派到付款”取反，没有为 0）、派送费（自提单不算）、增值费
+  // （融辉结算明细里设置为增值费的类型，默认付上楼费收入/付卸货费/付清点费收入，没有为 0）。
+  function amountParts(row) {
+    const delivery = row.no_delivery_fee ? "自提不算" : money(units(row.delivery_fee));
+    return [["到付", money(units(row.to_pay_amount) ?? 0n)], ["派送费", delivery],
+      ["增值费", money(units(row.value_added_total) ?? 0n)]];
+  }
+
   function draw() {
     const driver = chosenDriver();
     let count = 0; let sum = 0n; let loading = 0; let missingFee = 0;
@@ -213,6 +221,8 @@
       items.push(`<li data-ds-item="${esc(entry.code)}" data-ok="${verdict.ok}"${verdict.wait ? ' data-wait="true"' : ""}>
         <div class="ds-item-main"><b class="ds-code">${esc(entry.code)}</b>
           <span class="ds-fee">${verdict.wait ? "…" : fee == null ? "—" : `${money(fee)}`}<small>${verdict.wait || fee == null ? "" : " 元"}</small></span></div>
+        ${entry.state === "row" ? `<dl class="ds-amounts">${amountParts(entry.row).map(([label, value]) =>
+          `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}
         <div class="ds-item-sub"><span class="ds-tag" data-ok="${verdict.ok}">${esc(verdict.tag)}</span>
           ${verdict.reason ? `<span class="ds-reason">${esc(verdict.reason)}</span>` : ""}
           ${verdict.retry ? `<button type="button" class="ds-link" data-ds-retry="${esc(entry.code)}">重试</button>` : ""}
@@ -226,7 +236,8 @@
       const fee = latest.state === "row" ? units(latest.row.payable_total) : null;
       els.last.dataset.ok = String(verdict.ok);
       els.last.innerHTML = `<b>${esc(latest.code)}</b><span>${verdict.wait ? "查询派费中…"
-        : verdict.ok ? (fee == null ? "派费还算不出来" : `派费 ${money(fee)} 元`) : esc(verdict.reason || verdict.tag)}</span>`;
+        : latest.state === "row" ? esc(amountParts(latest.row).map(([label, value]) => `${label} ${value}`).join(" · "))
+        : esc(verdict.reason || verdict.tag)}</span>`;
     }
     els.empty.hidden = entries.size > 0;
     els.count.textContent = String(count);

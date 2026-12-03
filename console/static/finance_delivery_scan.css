@@ -60,6 +60,11 @@
 .ds-fee { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ds-fee small { font-size: 12px; font-weight: 400; color: var(--text-tertiary); }
 .ds-list li[data-ok="false"] .ds-fee { color: var(--text-muted); }
+/* 每单三项金额：到付、派送费、增值费（2026-12-03）。 */
+.ds-amounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.ds-amounts div { min-width: 0; }
+.ds-amounts dt { font-size: 12px; color: var(--text-tertiary); }
+.ds-amounts dd { margin: 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ds-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--text-secondary); }
 .ds-tag { padding: 2px 8px; border-radius: 999px; background: var(--status-success-soft); color: var(--status-success); font-size: 12px; }
 .ds-tag[data-ok="false"] { background: var(--status-warn-soft); color: var(--status-warn-text); }
@@ -87,7 +92,7 @@
 }
 
 /* 画面下方的最新一单（2026-12-02）：绿底是可以结算，黄底写原因。 */
-.ds-last { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 2; display: flex; justify-content: space-between; align-items: baseline;
+.ds-last { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 2; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
   gap: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(47, 125, 90, 0.92); color: #fff; font-size: 15px; pointer-events: none; }
 .ds-last[data-ok="false"] { background: rgba(126, 84, 22, 0.92); }
 .ds-last b { font-size: 17px; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
