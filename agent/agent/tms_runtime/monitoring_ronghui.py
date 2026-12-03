@@ -18,8 +18,9 @@
 * 代取件：“网点代取件业务” ``FIND_TAB_UNITE_ORDERS_DQJ``（只有大祥、大祥S账号有此页），订单状态
   ``STATUS`` 0 待分配 / 4 待接单 / 1 待揽收 算未完结。这是我方下单、等别的网点接的单。
 * 待接单订单：“订单管理” ``FIND_TAB_UNITE_ORDERS``（只有大祥、大祥S账号有此页，2026-12-01 只读核实），
-  订单状态 4 待接单且接单网点 ``PREPARE_SITE`` 是本网点的单（要我方接的单）；后台每 2 分钟自动接单，
-  风火递、万邦平台订单只提醒（``agent/tms_runtime/auto_accept.py``，用户 2026-12-02 定）。
+  订单状态 4 待接单且接单网点 ``PREPARE_SITE`` 是本网点的单（要我方接的单）；自动接单由独立插件
+  ``auto_accept_ronghui_orders_v2`` 经 ``pending_order_items_for_account`` 读取（2026-12-03 拆成插件），
+  风火递、万邦平台订单只提醒。
 """
 
 from __future__ import annotations
@@ -641,11 +642,21 @@ def _order_items(account: Account, source: Source) -> list[dict[str, Any]]:
     return items
 
 
-def pending_order_items(open_session: Callable[[str], Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """后台自动接单用：大祥、大祥S两个账号“订单管理”里等我方接的单，及读取失败的账号说明。"""
-    merged, failures = _gather(open_session, ["ronghui:orders"], ORDER_ACCOUNTS)
-    return merged["ronghui:orders"], [f"{name}：{exc}" if isinstance(exc, (TMSAuthStateError, RonghuiMonitoringError))
-                                      else f"{name}：读取失败" for name, exc in failures["ronghui:orders"]]
+def pending_order_items_for_account(open_session: Callable[[str], Any], profile: str, account_id: str) -> list[dict[str, Any]]:
+    """自动接单插件用（2026-12-03）：插件实例所选的一个融辉账号“订单管理”里等我方接的单。
+
+    账号由插件实例在后台选择，主程序只按该账号的登录态读取；读取失败直接抛出，由调用方按账号报告。
+    """
+    label = next((entry[1] for entry in ACCOUNTS if entry[2] == account_id), account_id)
+    account = _open_account(profile, label, account_id, open_session)
+    try:
+        return _order_items(account, SOURCES["ronghui:orders"])
+    except MenuMissing as exc:
+        raise RonghuiMonitoringError("这个融辉账号没有“订单管理”菜单，不能自动接单。") from exc
+    finally:
+        close = getattr(account.session, "close", None)
+        if callable(close):
+            close()
 
 
 _READERS = {"work": _work_items, "notice": _notice_items, "problem": _problem_items, "complaint": _complaint_items,

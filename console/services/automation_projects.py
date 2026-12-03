@@ -1,6 +1,7 @@
 """Console plugin catalog transport, policy and lifecycle services."""
 
 import copy
+from shared.automation_schedule_interval import interval_times_valid
 import threading
 import time
 from concurrent.futures import Future
@@ -571,7 +572,8 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
                     )
                 )
                 schedule_valid = bool(
-                    schedule_kind in {"none", "daily_times", "startup"}
+                    (schedule_kind == "interval" and interval_times_valid(schedule_times))
+                    or schedule_kind in {"none", "daily_times", "startup"}
                     and times_valid
                     and (
                         (schedule_kind == "none" and not schedule_times and not schedule_enabled)
@@ -712,6 +714,8 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
         if not isinstance(times_raw, list) or not isinstance(enabled, bool):
             return {}
         times = [str(item or "").strip() for item in times_raw]
+        if kind == "interval" and interval_times_valid(times):
+            return {"kind": kind, "times": times, "enabled": enabled}
         if (
             kind in {"none", "daily_times", "startup"}
             and len(times) <= AUTOMATION_PLUGIN_SCHEDULE_MAX_DAILY_TIMES

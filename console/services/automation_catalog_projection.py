@@ -4,6 +4,7 @@ import math
 from collections.abc import Mapping
 from collections import Counter
 from shared.plugin_management import management_for, validate_management
+from shared.automation_schedule_interval import interval_times_valid
 
 from console.app_support import *  # noqa: F403
 from console.services.automation_project_contributions import (
@@ -1018,7 +1019,7 @@ def _normalize_plugin_scheduling(
     max_daily_times = value.get("max_daily_times")
     if (
         not isinstance(raw_kinds, list)
-        or any(kind not in {"daily_times", "startup"} for kind in raw_kinds)
+        or any(kind not in {"daily_times", "startup", "interval"} for kind in raw_kinds)
         or len(raw_kinds) != len(set(raw_kinds))
         or isinstance(max_daily_times, bool)
         or not isinstance(max_daily_times, int)
@@ -1050,6 +1051,12 @@ def _normalize_plugin_schedule(
     if not isinstance(times, list) or not isinstance(enabled, bool):
         return fallback, False
     normalized_times = [str(item or "").strip() for item in times]
+    if kind == "interval":
+        # 每隔 N 分钟（shared/automation_schedule_interval.py）：times 只有一项分钟数。
+        if scheduling.get("supported") is not True or "interval" not in scheduling.get("allowed_kinds", []):
+            return fallback, False
+        valid = interval_times_valid(normalized_times)
+        return ({"kind": "interval", "times": normalized_times, "enabled": enabled}, True) if valid else (fallback, False)
     if (
         kind not in {"none", "daily_times", "startup"}
         or len(normalized_times) != len(set(normalized_times))

@@ -1,0 +1,126 @@
+{
+  "schema_version": 2,
+  "runtime_model": "service_v2",
+  "plugin_id": "auto_accept_yunda_transfers_v2",
+  "name": "韵达调拨件自动接单",
+  "version": "1.0.0",
+  "description": "读取韵达“调拨件确认”最近 3 天待接单的调拨件，按原页规则接单并读回核对；原页提示可能加收的照常接单并在提醒里注明。结果发到登录提醒的飞书推送目标。定时在项目里设置（可选每隔几分钟）。",
+  "host_api": {
+    "minimum": "2.0.0",
+    "maximum_exclusive": "3.0.0"
+  },
+  "runtime": {
+    "kind": "python_subprocess",
+    "python": "3.10",
+    "mode": "on_demand",
+    "entrypoint": "payload/main.py",
+    "requirements_lock": null,
+    "wheelhouse": []
+  },
+  "provides": [
+    {
+      "service": "plugin.auto_accept_yunda_transfers_v2.accept@1",
+      "operations": [
+        {
+          "name": "run",
+          "effect": "external_write"
+        }
+      ]
+    }
+  ],
+  "requires": [
+    {
+      "service": "connector.boyi.auto_accept@1",
+      "binding_kind": "host_internal"
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "service.invoke",
+      "operations": [
+        "pending",
+        "accept",
+        "notify"
+      ],
+      "action_call_limits": {
+        "pending": 1,
+        "accept": 50,
+        "notify": 1
+      },
+      "account_role": null,
+      "resource_role": null
+    },
+    {
+      "name": "storage.kv",
+      "operations": [
+        "get",
+        "put"
+      ],
+      "account_role": null,
+      "resource_role": null
+    }
+  ],
+  "account_roles": [
+    {
+      "role": "accept_source",
+      "allowed_systems": [
+        "yunda"
+      ],
+      "required": true,
+      "collection": true
+    }
+  ],
+  "resource_roles": [],
+  "contributes": {
+    "console": [
+      {
+        "id": "run",
+        "title": "立即检查并接单",
+        "service": "plugin.auto_accept_yunda_transfers_v2.accept@1",
+        "operation": "run",
+        "default_enabled": true
+      }
+    ],
+    "scheduler": [
+      {
+        "id": "scheduled_run",
+        "title": "韵达调拨件自动接单",
+        "service": "plugin.auto_accept_yunda_transfers_v2.accept@1",
+        "operation": "run",
+        "default_enabled": false,
+        "schedule": {
+          "kind": "cron",
+          "expression": "*/5 * * * *",
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    ],
+    "webhook": [],
+    "feishu": [],
+    "events": [],
+    "harness": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "max_not_started_passes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "description": "登录失效等原因没能开始接单时，连续几轮后提醒（留空为 5）"
+      },
+      "read_failure_alert_passes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "description": "读取待接单连续失败几轮后提醒一次（留空为 3）"
+      }
+    }
+  },
+  "storage": {
+    "kv": true,
+    "collections": []
+  }
+}

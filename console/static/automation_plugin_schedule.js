@@ -9,6 +9,7 @@
     "[data-plugin-schedule-kind]",
     "[data-automation-toggle]",
     "[data-schedule-time]",
+    "[data-plugin-schedule-interval]",
   ].join(", ");
   const PLUGIN_CONFIGURATION_PENDING_RUNTIME_STATES = new Set([
     "BLOCKED_GENERATION",
@@ -147,7 +148,13 @@
         throw new Error("每天执行时间数量超过动作包允许上限。");
       }
     }
-    if (!["none", "daily_times", "startup"].includes(scheduleKind)) {
+    if (scheduleKind === "interval") {
+      const intervalControl = form.querySelector("[data-plugin-schedule-interval]");
+      const minutes = intervalControl instanceof HTMLSelectElement ? intervalControl.value : "";
+      if (!["5", "10", "20", "30"].includes(minutes)) throw new Error("请选择间隔分钟数。");
+      times = [minutes];
+    }
+    if (!["none", "daily_times", "startup", "interval"].includes(scheduleKind)) {
       throw new Error("当前旧定时无法安全迁移，请先处理调度合同。");
     }
     return {
@@ -328,6 +335,10 @@
       const showTimes = scheduleKind instanceof HTMLSelectElement && scheduleKind.value === "daily_times";
       if (scheduleStack instanceof HTMLElement) scheduleStack.hidden = !showTimes;
       if (addSchedule instanceof HTMLElement) addSchedule.hidden = !showTimes;
+      const intervalField = form?.querySelector("[data-plugin-schedule-interval-field]");
+      if (intervalField instanceof HTMLElement) {
+        intervalField.hidden = !(scheduleKind instanceof HTMLSelectElement && scheduleKind.value === "interval");
+      }
     };
     syncScheduleVisibility();
     scheduleKind?.addEventListener("change", syncScheduleVisibility);

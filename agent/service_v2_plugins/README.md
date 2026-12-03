@@ -58,6 +58,8 @@ updated: 2026-11-25
 | `quote_prices_v2` | 三平台价格查询 | 后台“自动化”（飞书与录单页共用实例） | [三平台报价](../docs/three_platform_quote.md) |
 | `sync_customer_service_problems_v2` | 客服问题件采集 | 问题件处理“数据源管理” | [客服系统](../docs/customer_service/module_overview.md) |
 | `customer_problem_auto_reply_v2` | 客服问题件自动回复 | 后台“自动化”（默认停用） | [客服系统](../docs/customer_service/module_overview.md#阶段-4授权自动处理l3)；1.1.0 起可调整处理流程（[阶段 5](../docs/customer_service/module_overview.md#阶段-5处理流程可调整试点)） |
+| `auto_accept_ronghui_orders_v2` | 融辉订单自动接单 | 后台“自动化”（定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#后台自动接单2026-12-02) |
+| `auto_accept_yunda_transfers_v2` | 韵达调拨件自动接单 | 后台“自动化”（定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#后台自动接单2026-12-02) |
 
 ## 源码归属
 

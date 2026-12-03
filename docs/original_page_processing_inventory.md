@@ -79,7 +79,7 @@ updated: 2026-12-03
 
 ### 待接单订单（“运单管理 / 订单管理”，仅大祥、大祥S账号）
 
-**已做（2026-12-02）**：接单。原页 `getOrderFun`：只有订单状态待接单（`STATUS=4`）、接单网点 `PREPARE_SITE` 等于登录网点的单能接；提交 `TAB_UNITE_ORDERS_UPT`（`TX_LOGISTIC_ID`、`STATUS=1`、`MODIFIER`、`MODIFY_DATE`、`MODIFY_SITE`），博益以 `FIND_TAB_UNITE_ORDERS` 读回待揽收为成功。`MODIFY_DATE` 按原页取本机时间（`var now = new Date()`，博益用北京时间 `yyyy-MM-dd HH:mm:ss`），不调 `FIND_NOW`：2026-12-03 第一张真单（大祥S）在订单管理页查过订单后再调 `FIND_NOW`，被融辉拒为“非法的请求”，接单没有提交，已改。风火递（先调 `/fhdquote/getFhdQuote` 取报价并确认向寄件客户收大客户运费，写 `FHD_FEE`）与万邦平台（确认扣网点大客户信息费 10–40 元，写 `WB_FEE`）不做，原页手动接。消息中心与后台自动接单共用该动作，见 [消息监控说明](monitoring_messages.md#后台自动接单2026-12-02)。
+**已做（2026-12-02）**：接单。原页 `getOrderFun`：只有订单状态待接单（`STATUS=4`）、接单网点 `PREPARE_SITE` 等于登录网点的单能接；提交 `TAB_UNITE_ORDERS_UPT`（`TX_LOGISTIC_ID`、`STATUS=1`、`MODIFIER`、`MODIFY_DATE`、`MODIFY_SITE`），博益以 `FIND_TAB_UNITE_ORDERS` 读回待揽收为成功。`MODIFY_DATE` 按原页取本机时间（`var now = new Date()`，博益用北京时间 `yyyy-MM-dd HH:mm:ss`），不调 `FIND_NOW`：2026-12-03 第一张真单（大祥S）在订单管理页查过订单后再调 `FIND_NOW`，被融辉拒为“非法的请求”，接单没有提交，已改。风火递（先调 `/fhdquote/getFhdQuote` 取报价并确认向寄件客户收大客户运费，写 `FHD_FEE`）与万邦平台（确认扣网点大客户信息费 10–40 元，写 `WB_FEE`）不做，原页手动接。消息中心与自动接单插件（2026-12-03 起 `auto_accept_ronghui_orders_v2`）共用该动作，见 [消息监控说明](monitoring_messages.md#后台自动接单2026-12-02)。
 
 ### 代取件（“网点代取件业务”，仅大祥、大祥S账号）
 

@@ -230,7 +230,6 @@ from feishu.message_handler import (
     queue_im_message_payload,
 )
 from feishu.notify import (
-    send_auto_accept_notice,
     send_finance_anomaly_alert,
     send_tms_session_disconnected_alert,
 )
@@ -520,36 +519,6 @@ def _account_alert_identity(status_payload: dict) -> str:
         return f"account:{account_id}"
     profile = str(status_payload.get("profile") or "default").strip()
     return f"profile:{profile}"
-
-
-# 后台自动接单的执行身份：只用于 Invocation 记录与业务写入的管理员检查，不对应真实人员。
-AUTO_ACCEPT_PRINCIPAL = {"actor_id": "system:auto-accept", "roles": ["super_admin"]}
-
-
-def _auto_accept_service(business_service):
-    """融辉代取件待接单与韵达调拨件待接单：读与消息中心同一查询，接单走消息中心“接单”同一业务写入。"""
-    from agent.tms_runtime import monitoring_ronghui, monitoring_yunda
-    from agent.tms_runtime.auto_accept import AutoAcceptService
-    from agent.tms_runtime.monitoring import _open_session
-
-    def read_transfers():
-        session = _open_session("yunda")
-        try:
-            return monitoring_yunda.pending_transfer_items(session)
-        finally:
-            close = getattr(session, "close", None)
-            if callable(close):
-                close()
-
-    async def accept(candidate):
-        return await business_service.invoke("customer-service-process", {
-            "platform": candidate.platform, "account_id": candidate.account_id,
-            "kind": "order" if candidate.platform == "ronghui" else "transfer", "operation": "accept",
-            "item": {"external_id": candidate.external_id}, "payload": {},
-        }, principal=AUTO_ACCEPT_PRINCIPAL, request_id=str(uuid.uuid4()), timeout_sec=180)
-
-    return AutoAcceptService(read_orders=lambda: monitoring_ronghui.pending_order_items(_open_session),
-                             read_transfers=read_transfers, accept=accept, notify=send_auto_accept_notice)
 
 
 def _should_start_tms_session_alert_monitor() -> bool:
@@ -1019,12 +988,8 @@ async def lifespan(app: FastAPI):
 
     tms_session_alert_stop = asyncio.Event()
     tms_session_alert_task = None
-    auto_accept_task = None
     if _should_start_tms_session_alert_monitor():
         tms_session_alert_task = asyncio.create_task(_monitor_tms_session_alerts(tms_session_alert_stop))
-        # 自动接单与登录提醒同样只在持有飞书租约的实例上运行，避免两个实例重复接单。
-        auto_accept_task = asyncio.create_task(_auto_accept_service(business_service).run_forever(tms_session_alert_stop),
-                                               name="auto-accept-orders")
     else:
         logger.info("TMS session alert monitor skipped because this instance does not hold the Feishu lease.")
 
@@ -1068,11 +1033,6 @@ async def lifespan(app: FastAPI):
         tms_session_alert_task.cancel()
         with suppress(asyncio.CancelledError):
             await tms_session_alert_task
-    if auto_accept_task is not None:
-        tms_session_alert_stop.set()
-        auto_accept_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await auto_accept_task
     if not resource_catalog_warm_task.done():
         resource_catalog_warm_task.cancel()
     with suppress(asyncio.CancelledError):

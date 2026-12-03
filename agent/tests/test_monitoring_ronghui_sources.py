@@ -465,17 +465,16 @@ class RonghuiSourcesTests(unittest.TestCase):
         with self.assertRaises(source.RonghuiMonitoringError):
             self.items("ronghui:orders")
 
-    def test_pending_order_items_read_only_the_two_order_accounts(self):
+    def test_pending_order_items_for_account_reads_only_that_account(self):
         self.data["daxiang_s"]["orders"] = [pickup(TX_LOGISTIC_ID="S-1", PREPARE_SITE="邵阳大祥S站",
                                                    CREATE_DATE="2026-10-15 08:00:00")]
-        items, failures = source.pending_order_items(self.open)
-        self.assertEqual((["S-1"], []), ([item["id"] for item in items], failures))
+        items = source.pending_order_items_for_account(self.open, "daxiang_s", "ronghui_daxiang_s")
+        self.assertEqual(["S-1"], [item["id"] for item in items])
         self.assertEqual("ronghui_daxiang_s", items[0]["actions"]["account_id"])
-        self.assertFalse(self.sessions["default"].post.called or self.sessions["self_pickup_problem_upload"].post.called)
+        self.assertFalse(self.sessions["price_default"].post.called or self.sessions["default"].post.called)
         self.failing_open["price_default"] = TMSAuthStateError("AUTH_REQUIRED", "融辉登录态已失效，请重新登录。")
-        _items, failures = source.pending_order_items(self.open)
-        self.assertEqual(1, len(failures))
-        self.assertIn("登录态已失效", failures[0])
+        with self.assertRaises(TMSAuthStateError):
+            source.pending_order_items_for_account(self.open, "price_default", "price_default")
 
     # -- 四个账号合并 ----------------------------------------------------------------------------
 

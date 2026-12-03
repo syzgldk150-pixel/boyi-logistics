@@ -1606,8 +1606,13 @@ class AutomationPluginRepositoryTests(TestCase):
             "non-canonical system cron",
         ):
             _schedule_from_rows(
-                [{"cron_expression": "*/10 * * * *", "enabled": True}]
+                [{"cron_expression": "*/7 * * * *", "enabled": True}]
             )
+        # “每隔 N 分钟”（2026-12-03）只接受 5/10/20/30，读成 interval。
+        self.assertEqual(
+            _schedule_from_rows([{"cron_expression": "*/10 * * * *", "enabled": True}]),
+            {"kind": "interval", "times": ["10"], "enabled": True},
+        )
         with self.assertRaisesRegex(
             OrchestrationPersistenceError,
             "cannot be mixed",

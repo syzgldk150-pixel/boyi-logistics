@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from shared.automation_schedule_interval import interval_times_valid
+
 import copy
 import hashlib
 import re
@@ -1920,7 +1922,7 @@ def _contribution_backend(
         # default here.
         if (
             set(project_schedule) != {"kind", "times", "enabled"}
-            or project_schedule.get("kind") not in {"daily_times", "startup"}
+            or project_schedule.get("kind") not in {"daily_times", "startup", "interval"}
             or not isinstance(project_schedule.get("times"), (list, tuple))
         ):
             raise PluginConflictError("v2 project scheduler is invalid")
@@ -1928,6 +1930,7 @@ def _contribution_backend(
         schedule_times = tuple(project_schedule["times"])
         if (
             (schedule_kind == "startup" and schedule_times)
+            or (schedule_kind == "interval" and not interval_times_valid(schedule_times))
             or (
                 schedule_kind == "daily_times"
                 and (

@@ -549,14 +549,28 @@
                 {% if 'daily_times' in task.plugin.scheduling.allowed_kinds %}
                 <option value="daily_times" {% if task.plugin_schedule_kind == 'daily_times' %}selected{% endif %}>每天指定时间</option>
                 {% endif %}
+                {% if 'interval' in task.plugin.scheduling.allowed_kinds %}
+                <option value="interval" {% if task.plugin_schedule_kind == 'interval' %}selected{% endif %}>每隔几分钟</option>
+                {% endif %}
                 {% if 'startup' in task.plugin.scheduling.allowed_kinds %}
                 <option value="startup" {% if task.plugin_schedule_kind == 'startup' %}selected{% endif %}>服务启动后补跑一次</option>
                 {% endif %}
               </select>
             </label>
+            {% if 'interval' in task.plugin.scheduling.allowed_kinds %}
+            {% set interval_value = (task.schedule_time_values | default([], true) | first) if task.plugin_schedule_kind == 'interval' else '5' %}
+            <label class="auto-field" data-plugin-schedule-interval-field {% if task.plugin_schedule_kind != 'interval' %}hidden{% endif %}>
+              <span class="auto-field-label">间隔</span>
+              <select class="review-input compact-input" data-plugin-schedule-interval>
+                {% for minutes in ['5', '10', '20', '30'] %}
+                <option value="{{ minutes }}" {% if interval_value == minutes %}selected{% endif %}>每 {{ minutes }} 分钟</option>
+                {% endfor %}
+              </select>
+            </label>
+            {% endif %}
             {% endif %}
             <div class="auto-schedule-stack" data-schedule-stack {% if task.plugin %}data-plugin-schedule-max="{{ task.plugin_schedule_max_daily_times }}"{% endif %} {% if task.plugin and task.plugin_schedule_kind != 'daily_times' %}hidden{% endif %}>
-              {% for schedule_time in task.schedule_time_values | default([], true) %}
+              {% for schedule_time in (task.schedule_time_values | default([], true) if task.plugin_schedule_kind != 'interval' else []) %}
               <div class="auto-schedule-row" data-schedule-row>
                 <input class="review-input compact-input auto-time-input" type="time" value="{{ schedule_time }}" aria-label="执行时间" data-schedule-time>
                 <button class="ghost-btn auto-icon-btn" type="button" data-remove-schedule-time title="删除">
@@ -2830,5 +2844,5 @@
   window.ConsoleUI.refreshIcons(pageRoot);
 })();
 </script>
-<script src="/static/automation_plugin_schedule.js?v=20261024-v2-only" defer></script>
+<script src="/static/automation_plugin_schedule.js?v=20261203-interval1" defer></script>
 {% endblock %}

@@ -19,6 +19,8 @@ if sys.platform == "win32":
 
 # Packages whose ZIP is assembled from ``manifest.json + payload/main.py``.
 STANDALONE_SERVICE_V2_PLUGIN_IDS = frozenset({
+    "auto_accept_ronghui_orders_v2",
+    "auto_accept_yunda_transfers_v2",
     "quote_prices_v2",
     "r7_vehicle_checkin_v2",
     "sync_ronghui_route_status_v2",

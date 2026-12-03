@@ -89,7 +89,7 @@ class PluginDataPurgeRequest(BaseModel):
 class PluginScheduleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    kind: Literal["none", "daily_times", "startup"]
+    kind: Literal["none", "daily_times", "startup", "interval"]
     times: list[str] = Field(max_length=96)
     enabled: bool
 

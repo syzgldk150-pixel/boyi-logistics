@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from shared.automation_schedule_interval import INTERVAL_KIND, interval_times_valid
+
 import copy
 import re
 import uuid
@@ -89,7 +91,7 @@ def normalize_project_schedule(
     kind = value.get("kind")
     times = value.get("times")
     enabled = value.get("enabled")
-    if kind not in {"none", "daily_times", "startup"} or not isinstance(enabled, bool):
+    if kind not in {"none", "daily_times", "startup", INTERVAL_KIND} or not isinstance(enabled, bool):
         raise PluginConflictError("schedule kind/enabled is invalid")
     if not isinstance(times, list) or any(not isinstance(item, str) for item in times):
         raise PluginConflictError("schedule times must be an array of local HH:MM values")
@@ -106,6 +108,10 @@ def normalize_project_schedule(
         if times:
             raise PluginConflictError("startup schedule cannot contain daily times")
         return {"kind": "startup", "times": [], "enabled": enabled}
+    if kind == INTERVAL_KIND:
+        if not interval_times_valid(times):
+            raise PluginConflictError("interval schedule minutes are not supported")
+        return {"kind": INTERVAL_KIND, "times": [times[0]], "enabled": enabled}
     normalized = [str(item) for item in times]
     if (
         any(not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", item) for item in normalized)

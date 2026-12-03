@@ -78,9 +78,13 @@ updated: 2026-12-03
 
 ## 后台自动接单（2026-12-02）
 
-用户定：融辉“订单管理”里等我方接的单（大祥、大祥S两个账号）与韵达“调拨件确认”待接单的调拨件，后台发现后立即自动接单，并用常用的飞书机器人（与登录提醒同一推送目标 `resolve_notify_target`）推送结果。
+用户定：融辉“订单管理”里等我方接的单与韵达“调拨件确认”待接单的调拨件，后台发现后自动接单，并用常用的飞书机器人（与登录提醒同一推送目标 `resolve_notify_target`）推送结果。
 
-- 实现：`agent/agent/tms_runtime/auto_accept.py`，由 `agent/main.py` 组合，与登录态提醒一样只在持有飞书租约的实例上运行，每 2 分钟一轮。读取复用本页同一查询（`monitoring_ronghui.pending_order_items`、`monitoring_yunda.pending_transfer_items`，融辉同样只看最近 3 天有动态的单）；接单复用消息中心“接单”按钮的业务写入 `customer-service-process`（融辉 `order/accept`，韵达 `transfer/accept`），由业务账号重新读取、按原页检查、提交并读回，写入 Invocation 记录，执行身份为 `system:auto-accept`。
+**2026-12-03 起拆成两个独立插件**（用户定，按 [插件与主程序的边界](../agent/docs/plugin_host_boundary.md)）：`auto_accept_ronghui_orders_v2`（融辉订单）、`auto_accept_yunda_transfers_v2`（韵达调拨件）。主程序原来的每 2 分钟循环 `tms_runtime/auto_accept.py` 已删除；主程序发布后到两个插件在后台安装、选账号、启用定时之前，不会自动接单。
+
+- 插件（ZIP）决定：哪些单接、哪些只提醒、提醒怎么写、记住哪些已处理过（存插件自己的 `storage.kv`，重启、换实例不丢）、登录失效时连续几轮后提醒（默认 5）、读取失败连续几轮后提醒（默认 3）。两包共用同一份 `payload/accept_engine.py`、`payload/main.py`（测试核对两份一致），各自的 `action.py` 只有身份和名称。
+- 主程序 Connector `connector.boyi.auto_accept@1`（`agent/agent/automation_plugins/auto_accept_handlers.py`，端口 `agent/plugin_core_adapters/auto_accept.py`）：`pending` 按实例所选每个账号读待接单（融辉 `monitoring_ronghui.pending_order_items_for_account`，韵达 `monitoring_yunda.pending_transfer_items`，与消息中心同一查询），条目带“接单”按钮的原页规则结果；账号以序号 `slot` 交给插件，不交账号 ID。`accept` 走消息中心“接单”同一段代码（`customer_service_problem.run_once` → `original_page_processing`，重新读取、按原页检查、提交、读回），结果为 `accepted / manual（原页规则拦下）/ gone（已不在待接单）/ not_started（登录失效等，写入前停下）/ failed（写入结果不能确认，不重试）`。`notify` 发到登录提醒的飞书推送目标。
+- 定时：插件声明 `*/5 * * * *`，后台定时里多了“每隔几分钟”（5/10/20/30，`shared/automation_schedule_interval.py`），用户定每 5 分钟；只有声明了这种定时的插件才显示该选项。
 - 融辉接单（原页 `getOrderFun`，2026-12-01 只读核实）：只接状态待接单（4）且接单网点是本网点的单，提交 `TAB_UNITE_ORDERS_UPT`（`TX_LOGISTIC_ID`、`STATUS=1`、修改人/时间/网点），读回状态为待揽收（1）才算成功。规则在 `shared/original_page_actions.py` 的 `order_*`。
 - 风火递、万邦平台订单原页接单前要先确认收费（风火递另查报价、万邦扣信息费），不自动接，只推送“需要手动接单”。韵达原页对特殊区域/镇上自提/仓库的“可能有加收”提示照常接单，推送里带上这句提醒。
-- 同一条记录在本进程只处理一次：已接、需手动、没成功都只推送一次；写入已开始但读回没确认的（`WRITE_OUTCOME_UNKNOWN`）不再重试，请到原系统核对。写入没开始（系统更新中、资源忙）的下一轮再试，连续 5 轮仍没开始才推送。读取连续 3 轮失败推送一次。服务重启后仍是待接单的会再尝试一次（写前重新读取状态）。
+- 已接、需手动、没成功都只推送一次；写入已开始但读回没确认的不再重试，请到原系统核对，本轮插件结果记为 `WRITE_OUTCOME_UNKNOWN`。

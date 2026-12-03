@@ -7,6 +7,8 @@ and capabilities into the existing generation, broker and Console contracts.
 
 from __future__ import annotations
 
+from shared.automation_schedule_interval import manifest_declares_interval
+
 import copy
 import re
 from dataclasses import dataclass
@@ -652,7 +654,9 @@ class ServiceV2ProjectContract:
         scheduler_items = manifest.contributes.get("scheduler")
         scheduling = {
             "supported": bool(scheduler_items),
-            "allowed_kinds": ["daily_times", "startup"] if scheduler_items else [],
+            "allowed_kinds": (["daily_times", "startup"] + (
+                ["interval"] if manifest_declares_interval(scheduler_items) else []
+            )) if scheduler_items else [],
             "max_daily_times": 96 if scheduler_items else 0,
         }
         return cls(
