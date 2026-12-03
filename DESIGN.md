@@ -49,7 +49,7 @@ spacing:
 
 本规范是 Console 原生页面的唯一视觉与交互基线，适用于概览、运单、物流跟踪、回单、问题件处理（含投诉/仲裁）、财务、调度、专线、自动化、监控、业务手册、AI 助手、账号与系统设置页面。
 
-数值来源是用户提供的前端规格包 `frontend-spec`（Figma 51 个画板整理，含 `design-system/tokens.json`、`rules.md`、`components.md` 与逐页列宽）。规格包不在仓库内；落地后的唯一代码来源是 `console/static/style.css` 顶部的 `:root` 令牌，旧变量名（`--canvas`、`--line`、`--text-strong` 等）全部映射到新令牌，页面样式只引用变量，不写死色值。
+数值来源是用户提供的前端规格包 `frontend-spec`（Figma 画板整理，含 `design-system/tokens.json`、`rules.md`、`components.md` 与逐页列宽）。规格包放在项目文件夹 `design/frontend-spec/`（2026-12-03 用户定：前端文件都放在项目文件夹，不在桌面另放一份）；其中截图带业务样例数据，按公开仓库规定只留本机、不提交（`.gitignore` 已排除）；落地后的唯一代码来源是 `console/static/style.css` 顶部的 `:root` 令牌，旧变量名（`--canvas`、`--line`、`--text-strong` 等）全部映射到新令牌，页面样式只引用变量，不写死色值。
 
 插件管理合并在“自动化”页面：页头右侧为次级按钮“安装扩展”，卡片内统一承载执行、取消、启停、定时、状态、输出、专属设置、升级和卸载。插件专属设置页保留 Console 页头、状态和返回入口，插件内容在隔离 iframe 中自行布局。
 
@@ -152,6 +152,20 @@ spacing:
 - **弹窗**：宽度只取 480 / 560 / 640 / 880 / 960 / 1000 / 1240，圆角 14，遮罩 `#0D1117` 45%（叠层 28%），头脚各 60，主体 `16px 20px`，关闭按钮 30×30。
 - **非数据状态**：加载保留表头 + 骨架条；失败居中图标 40 + “数据加载失败” + 原因 + 重试；无权限说明缺哪个功能；空结果提示调整筛选。
 
+### 7.1 统一组件与页面范式（2026-12-03 用户定：新增和修改页面时保持整体统一）
+
+下面这些已经是全站共用的做法，新页面和改页面直接用，不另写一套；确需新范式时按 §14 先把它写进本规范。
+
+- **页头操作区**：页面标题和说明用模板的 `title`／`subtitle`，页面主操作（查询、新增、发布、设置入口）放进 `base.html` 的 `page_actions`；查询主按钮为近黑底带放大镜图标。筛选表单的提交按钮放在页头时用 `form="表单 id"` 关联。
+- **查原平台→列表→处理类页面**：照“问题件处理”（`templates/customer_service.html`）的 `customer-service-*` 结构——`customer-service-toolbar` 筛选卡（字段为 `customer-service-field`，标签在上）→ `customer-service-list-panel` 工作台（`customer-service-list-head`：二级标题＋状态说明，右侧 `customer-service-badge` 计数）→ `customer-service-table`（平台用 `status status-ready` 融辉／`status status-uploaded` 韵达标签，行按钮 `customer-service-row-btn`）。“投诉/仲裁”已照此改（2026-12-03）。页面自己的 CSS 只放列宽和本页特有部分。
+- **日期**：一律写 `<input type="date">`／`<input type="month">`，由 `static/date_picker.js` 统一换成寄件运单同款日历；起止日期在开始框写 `data-date-range-end="结束框选择器"`，合成一个“A 至 B”框，快捷项与“清空日期／完成”都在日历里，不在框外另放快捷按钮；可查天数用 `data-date-max-span` 或页面根节点 `data-max-span`。不自己写日历。
+- **反馈**：查询中 `BoyiFeedback.buttonBusy`（按钮转圈）＋ `busy`（旧数据保留、暂不可点）；首次加载 `BoyiFeedback.loading` 占位；结果提示 `boyiNotify`；确认 `boyiAsk`；要填原因 `BoyiFeedback.prompt`；可恢复操作 `BoyiFeedback.undo`。
+- **分体按钮**：主按钮右侧带下拉箭头（`aria-haspopup="menu"`）切换按钮动作，默认动作在前（如回单审核“审核通过／审核通过(无需返单)”），算一个主按钮。
+- **财务宽表**：融辉／韵达对账单与派件账单的 `pb-*` 筛选卡、页签、宽表与汇总行。
+- **图标**：只用本地 feather（`data-feather`）。
+
+参照页：列表工作台看“问题件处理”，日期与列节奏看“寄件运单查询”，财务宽表看“派件账单”。用户说“与 X 一致”时以 X 的现状为准。
+
 ## 8. 页面类型
 
 ### 概览与监控
@@ -237,5 +251,41 @@ Cookie、Token 或原始请求体。时间线按真实事件时间排序，轮�
 6. 桌面、平板、`320px` 手机、横屏和 200% 缩放均已检查。
 7. 焦点可见、触控目标至少 44px、状态不只依赖颜色。
 8. 未新增在线字体、第二套图标、虚构数据、隐式业务兜底或敏感信息输出。
-9. 已执行相关单元测试、模板静态检查和真实浏览器视觉验收；全站界面检查（axe-core＋反模式，见 `console/AGENTS.md`）没有新增违规。
-10. 若结构、路由或资产位置发生变化，已同步更新 `AGENTS.md`、`CLAUDE.md` 与 `.impeccable/design.json`。
+9. 已按 §13 跑固定验收，自动判定通过、人工核对清单逐项确认。
+10. 涉及规范变更时已按 §14 同步全部规范文件；结构、路由或资产位置变化时已同步 `AGENTS.md` 与 `CLAUDE.md`。
+
+## 13. 验收标准（2026-12-03 用户定：固定为前端验收标准）
+
+前端改动（新页面、改页面、改样式／交互／组件、改规范）都按本节验收，自动判定不通过或人工核对有一项不符，就不算完成。整套流程写在技能 `.claude/skills/boyi-frontend/SKILL.md`。
+
+**运行**（仓库根，全量约 5 分钟）：
+
+```bash
+PYTHONPATH=.:agent:console/tests python -m console.tests.ui_audit.accept --pages <改到的整页模板，逗号分隔>
+```
+
+结果在 `design/验收结果/<日期时间>/`（项目内、不提交）：`验收结果.md`（判定＋人工清单）、`report.md`（问题明细）、`截图/`（改到的页面电脑 1440、手机 390 各一张）。改动中途可加 `--tests <测试文件>` 快速自查，正式验收必须全量。
+
+**自动判定**（标准与基线在 `console/tests/ui_audit/acceptance.json`）：
+
+| 类别 | 内容 | 要求 |
+|---|---|---|
+| 必须为 0 | 彩色侧边竖条、刷新时内容变淡、渐变文字、`transition: all`、浏览器自带弹窗、页面被撑宽、字号小于 12px、手机点按区小于 44px、颜色对比度不足（axe color-contrast）、点按目标过小（axe target-size）；代码静态扫描的同类写法 | 一处都不许有，新旧都算 |
+| 不许新增 | 其余 axe 无障碍问题（WCAG 2.2 AA＋best-practice）和“建议看看”类问题（卡片套卡片、多个主按钮、文字被截断等） | 按“页面状态｜位置”和基线比，基线里没有的位置就是新增；基线只登记 2026-12-03 已有的旧问题，修好后用 `--update-baseline` 移出，只减不增 |
+| 测试 | Console 全部测试（含浏览器测试） | 除基线登记的已知失败外全部通过；已知失败修好后自动移出 |
+| 规范一致 | `console/tests/ui_audit/consistency.py`：`DESIGN.md` 开头令牌、`.impeccable/design.json` 中的颜色、规格包 `tokens.json` 的颜色与字号都和 `style.css` 的 `:root` 一致 | 没有不一致 |
+
+**人工核对**（`验收结果.md` 里逐项打勾）：电脑与手机截图布局正常；与参照页一致；用了 §7.1 的统一组件；加载／空／失败／无权限状态齐全；改到的交互逐个点过并截图；`?v=` 已更新；规范变更已同步；改到的页面有浏览器测试。
+
+## 14. 规范变更与一致性（2026-12-03 用户定：有更新所有文件同步更新，文件保持一致）
+
+用户定了新的界面规则或改了旧规则、新增或改了可复用组件／页面范式、改了令牌（颜色、字号、间距、圆角）、新增检查规则或验收门槛，都算规范变更，在同一次提交里同步：
+
+1. 本文件对应章节（写日期和用户原话要点）；令牌变化同时改开头的 colors／rounded／spacing；
+2. `console/static/style.css` 的 `:root`（令牌的唯一代码来源）；
+3. 规格包 `design/frontend-spec/design-system/` 的 `rules.md`、`components.md`、`tokens.json`（本机）；
+4. `.impeccable/design.json` 的色板、组件和 narrative 规则；
+5. 结构、入口或文件位置变化时，`console/AGENTS.md` 与 `console/CLAUDE.md`（两份一致）；
+6. 能自动检查的规则加进 `console/tests/ui_audit/static_checks.py` 或 `antipatterns.js`（回归测试里各放一个样例），需要时在 `acceptance.json` 的 `always_zero` 增加门槛。
+
+`console/tests/test_design_consistency.py` 常驻检查第 1–4 项的令牌是否一致，不一致测试失败。普通页面修改不改规范文件。

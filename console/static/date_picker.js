@@ -110,11 +110,14 @@
       });
       this.trigger = button("bdp-trigger", "", { "aria-haspopup": "dialog", "aria-expanded": "false" });
       if (height > 0) this.trigger.style.setProperty("--bdp-h", `${Math.round(height)}px`);
+      // 读屏名称＝“字段名 + 看得见的日期”，可见文字包含在名称里（axe label-content-name-mismatch）。
+      const name = document.createElement("span");
+      name.className = "bdp-sr";
+      name.textContent = `${fieldName(input)} `;
       this.label = document.createElement("span");
       this.label.className = "bdp-value";
-      this.trigger.append(this.label, icon("calendar"));
+      this.trigger.append(name, this.label, icon("calendar"));
       this.root.appendChild(this.trigger);
-      this.trigger.setAttribute("aria-label", fieldName(input));
 
       this.popover = document.createElement("div");
       this.popover.className = "bdp-popover";

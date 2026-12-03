@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-10T00:00:00+08:00",
+  "generatedAt": "2026-12-03T00:00:00+08:00",
   "title": "Design System: 博益物流控制台",
   "extensions": {
     "waybillQuery": {
@@ -197,7 +197,7 @@
       "refersTo": "segmented-control",
       "description": "用于少量互斥状态筛选，浅灰容器内使用白色当前项。",
       "html": "<div class=\"segmented-control\"><button aria-pressed=\"true\">全部</button><button>待处理</button></div>",
-      "css": ".segmented-control { padding: 4px; border-radius: 8px; background: #F5F5F5; }"
+      "css": ".segmented-control { padding: 4px; border-radius: 8px; background: var(--bg-subtle); }"
     },
     {
       "name": "移动底栏",
@@ -205,7 +205,7 @@
       "refersTo": "mobile-bottom-navigation",
       "description": "固定在安全区上方，保留首页、三个用户同步入口和更多。",
       "html": "<nav class=\"mobile-bottom-nav\"><a>首页</a><a>运单</a><a>跟踪</a><a>服务</a><button>更多</button></nav>",
-      "css": ".mobile-bottom-nav { min-height: 68px; background: #FFFFFF; border-top: 1px solid #E5E7EB; }"
+      "css": ".mobile-bottom-nav { min-height: 68px; background: var(--bg-surface); border-top: 1px solid var(--line-default); }"
     },
     {
       "name": "事项时间线",
@@ -213,7 +213,7 @@
       "refersTo": "work-item-timeline",
       "description": "按真实事件时间展示运行、审批、阻塞与验证；使用文字和细边界，不模拟完成百分比。",
       "html": "<ol class=\"work-item-timeline\"><li><time>10:20</time><strong>等待审批</strong><span>计划已锁定</span></li></ol>",
-      "css": ".work-item-timeline { border-left: 1px solid #E5E7EB; }"
+      "css": ".work-item-timeline { border-left: 1px solid var(--line-default); }"
     },
     {
       "name": "证据摘要",
@@ -229,7 +229,7 @@
       "refersTo": "harness-readonly-state",
       "description": "以中文展示正在连接、只读查询可用、模型未启用或暂时无法连接；不显示内部运行术语。",
       "html": "<section class=\"harness-state\" aria-live=\"polite\"><span>只读查询可用</span></section>",
-      "css": ".harness-state { display: inline-flex; min-height: 32px; align-items: center; border: 1px solid #E5E7EB; border-radius: 999px; }"
+      "css": ".harness-state { display: inline-flex; min-height: 32px; align-items: center; border: 1px solid var(--line-default); border-radius: 999px; }"
     }
   ],
   "narrative": {
@@ -239,7 +239,10 @@
       "令牌唯一来源",
       "表格按数值手写",
       "真实非数据状态",
-      "移动端结构重排"
+      "移动端结构重排",
+      "新增和修改页面复用统一组件与页面范式（DESIGN.md §7.1）",
+      "前端改动按固定验收标准验收（DESIGN.md §13）",
+      "规范变更同步全部规范文件并保持一致（DESIGN.md §14）"
     ],
     "dos": [
       "普通主操作使用近黑",

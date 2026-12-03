@@ -36,6 +36,7 @@
 .bdp-trigger.is-open, .bdp-trigger:focus-visible { border-color: var(--focus-strong); outline: 2px solid var(--focus-ring, var(--focus-strong)); outline-offset: 1px; }
 .bdp-trigger:disabled { background: var(--bg-subtle); color: var(--text-muted); cursor: not-allowed; }
 .bdp-trigger .feather, .bdp-trigger svg { flex: none; width: 14px; height: 14px; color: var(--text-tertiary); }
+.bdp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 .bdp-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bdp-value.is-placeholder { color: var(--text-muted); font-family: inherit; }
 

@@ -125,7 +125,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - Console 的唯一导航目录在 `console/navigation.py`；桌面侧栏、移动底栏、更多面板和后端白名单都从这里读取，禁止在模板或路由中复制导航清单。
 - 管理员移动底栏偏好只保存到 `admin_users.ui_preferences_json`，其 schema 迁移必须新增到 `agent/migrations/`。应急 Basic Auth 没有管理员 ID，必须明确拒绝同步，不得以浏览器本地存储回退。
 - 通用壳层在 `console/templates/base.html`、`console/static/style.css` 和 `console/static/console_ui.js`；Logo 使用内容哈希命名的 `console/static/assets/boyi-logistics-logo-7e1f2994.webp`，Feather 图标使用锁定版本的本地资源 `console/static/vendor/feather-4.29.2.min.js`。字体按首屏、常用字和完整回退分层存放在 `console/static/assets/fonts/`：中文固定使用思源黑体，英文与数字固定使用 Inter，不得改回在线字体或图标服务。响应式页面必须保留 WCAG 2.2 AA 的键盘、焦点、触控和减弱动效支持。
-- 视觉与产品约束见根目录 `PRODUCT.md`、`DESIGN.md` 及 `.impeccable/`；结构改动时同步维护它们。
+- 视觉与产品约束见根目录 `PRODUCT.md`、`DESIGN.md` 及 `.impeccable/`；前端新增、修改页面与设计规范变更统一走技能 `.claude/skills/boyi-frontend/SKILL.md`：按 `DESIGN.md` §7.1 统一组件实现，规范变更按 §14 同步全部规范文件（一致性由 `console/tests/test_design_consistency.py` 检查），按 §13 固定验收标准验收。前端规格包与验收结果放在项目内 `design/`（只留本机）。
 
 ## 本地与生产隔离
 

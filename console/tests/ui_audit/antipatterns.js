@@ -159,7 +159,9 @@
     }
 
     // 7a. 同一按钮区不止一个主按钮（Ant Design：一个按钮区最多一个主按钮）。
-    const primaries = [...element.children].filter((child) => child.matches(".primary-btn, .btn--brand") && shown(child));
+    // 分体按钮（主按钮＋右侧下拉箭头，Ant Design Dropdown.Button）算一个：下拉箭头不计。
+    const primaries = [...element.children].filter((child) => child.matches(".primary-btn, .btn--brand") && shown(child)
+      && !child.matches('[aria-haspopup="menu"]'));
     if (primaries.length >= 2) add("multi-primary", element, primaries.map((child) => snippet(child) || "（无文字）").join(" / "));
 
     // 7. 卡片套卡片：有圆角、有边框或阴影、有底色的块里面又是同样的块。
