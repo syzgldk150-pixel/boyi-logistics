@@ -444,9 +444,26 @@
     });
   }
 
+  // 别的页签改了这个页签显示的数据（如插件设置页保存后，自动化页的卡片已过时）：
+  // 下次切回时重新读取，而不是显示旧页面（2026-12-03 启用因旧版本号被拒）。
+  const staleTabKeys = new Set();
+  function markTabStale(href) {
+    try {
+      const key = getTabKey(new URL(href, window.location.origin));
+      if (key !== activeTabKey) staleTabKeys.add(key);
+    } catch (_error) {
+      // 地址无效时不标记
+    }
+  }
+
   function activateTab(tabKey, options = {}) {
     const tab = openTabs.get(tabKey);
     if (!tab) {
+      return false;
+    }
+    if (staleTabKeys.has(tabKey) && !tab.placeholder) {
+      staleTabKeys.delete(tabKey);
+      void ensureModuleTab(tab.url, { reload: true, pushState: options.pushState !== false });
       return false;
     }
     if (tab.placeholder) {
@@ -1548,5 +1565,6 @@
     ensureModuleTab,
     activateTab,
     closeTab,
+    markTabStale,
   };
 })();

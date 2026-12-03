@@ -256,7 +256,7 @@
       const fee = latest.state === "row" ? units(latest.row.payable_total) : null;
       els.last.dataset.ok = String(verdict.ok);
       els.last.innerHTML = `<b>${esc(latest.code)}</b><span>${verdict.wait ? "查询派费中…"
-        : latest.state === "row" ? esc(amountParts(latest.row).map(([label, value]) => `${label} ${value}`).join(" · "))
+        : latest.state === "row" ? amountParts(latest.row).map(([label, value]) => `<span class="ds-last-part">${esc(label)} ${esc(value)}</span>`).join(" · ")
         : esc(verdict.reason || verdict.tag)}</span>`;
     }
     els.empty.hidden = entries.size > 0;

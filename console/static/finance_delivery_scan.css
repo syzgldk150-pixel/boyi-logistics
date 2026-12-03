@@ -106,3 +106,4 @@
 .ds-extra input { height: 44px; padding: 0 10px; font-size: 16px; border: 1px solid var(--line-default); border-radius: 8px; background: var(--bg-surface); }
 .ds-extra-actions { display: flex; gap: 8px; }
 .ds-extra-actions .ds-btn { flex: 1; }
+.ds-last-part { white-space: nowrap; }

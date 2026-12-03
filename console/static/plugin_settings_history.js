@@ -32,6 +32,7 @@
     try {
       const context = await request("context", {});
       await request("restore", {generation: Number(select.value), request_id: crypto.randomUUID(), expected_project_configuration_version: context.settings.project_configuration_version});
+      window.ConsoleUI?.markTabStale?.(root.closest("[data-module-owner-url]")?.dataset.moduleOwnerUrl || "/automations");
       status.textContent = "设置已恢复，请重新打开设置页查看。";
     } catch (error) {status.textContent = error.message;}
     finally {button.disabled = false;}

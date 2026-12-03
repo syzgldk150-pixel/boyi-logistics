@@ -258,7 +258,10 @@
         if (finalButton instanceof HTMLButtonElement) finalButton.textContent = "已提交";
         const module = new URL(finalForm.action).searchParams.get("module") || "automation";
         const destination = {finance: "/modules/finance/data-sources", customer_service: "/modules/customer-service/data-sources", automation: "/automations"}[module];
-        window.location.assign(destination || "/automations");
+        // 带上新实例编号：自动化页会切到它所在的平台分类并定位到它（2026-12-03 装完找不到）。
+        const installedId = String(payload?.data?.automation_id || "");
+        window.location.assign((destination || "/automations")
+          + (module === "automation" && installedId ? `?open_task=${encodeURIComponent(installedId)}` : ""));
       } catch (error) {
         setFeedback(finalFeedback, error instanceof Error ? error.message : "安装失败，请重试相同请求。", "error");
         if (finalButton instanceof HTMLButtonElement) {
@@ -673,6 +676,12 @@
           delete button.dataset.requestId;
           updateLifecycleCard(action, payload);
           if (action !== "uninstall") button.disabled = false;
+          if (["enable", "disable"].includes(action) && window.ConsoleUI?.ensureModuleTab) {
+            // 启停会改变执行按钮、项目权限和统计，整页重新读取一次，免得一半新一半旧（2026-12-03）。
+            window.setTimeout(() => {
+              void window.ConsoleUI.ensureModuleTab(new URL(window.location.href), {reload: true, pushState: false});
+            }, 800);
+          }
         } catch (error) {
           setFeedback(
             feedback,

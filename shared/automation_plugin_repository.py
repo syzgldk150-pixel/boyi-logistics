@@ -2217,13 +2217,17 @@ class AutomationPluginRepository(
                     if existing is not None
                     else _stable_schedule_task_id(project_id, expression)
                 )
-                suffix = (
-                    "启动时"
-                    if expression == "@startup"
-                    else _schedule_from_rows(
+                if expression == "@startup":
+                    suffix = "启动时"
+                elif normalized_schedule["kind"] == INTERVAL_KIND:
+                    # 带运行时段的“每隔几分钟”是两行 cron，按整份定时起名（2026-12-03）。
+                    interval = normalized_schedule["times"]
+                    suffix = f"每{interval[0]}分钟" + (
+                        f" {interval[1]}-{interval[2]}" if len(interval) == 3 else "")
+                else:
+                    suffix = _schedule_from_rows(
                         [{"cron_expression": expression, "enabled": True}]
                     )["times"][0]
-                )
                 target_tasks.append(
                     {
                         "id": task_id,

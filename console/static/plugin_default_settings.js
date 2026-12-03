@@ -172,6 +172,7 @@
         request_id: crypto.randomUUID(),
         expected_project_configuration_version: snapshot.project_configuration_version,
       });
+      window.ConsoleUI.markTabStale?.(form.closest("[data-module-owner-url]")?.dataset.moduleOwnerUrl || "/automations");
       await load();
       feedback.textContent = "设置已保存，新运行会使用当前配置。";
     } catch (error) {

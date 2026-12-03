@@ -706,7 +706,7 @@
 {% block scripts %}
 <script src="/static/module_data_sources.js?v=v32"></script>
 {{ super() }}
-<script src="/static/extensions.js?v=20261203-conflict1"></script>
+<script src="/static/extensions.js?v=20261203-opentask"></script>
 <script>
 (() => {
   const pageRoot = document.querySelector(".main-content:not([hidden])");
@@ -2676,7 +2676,8 @@
   const requestedRow = requestedTask
     ? Array.from(pageRoot.querySelectorAll("[data-automation-task-row]")).find(row => row.dataset.taskId === requestedTask)
     : null;
-  setAutomationProvider(requestedRow?.dataset.automationProvider || readAutomationProvider(), false);
+  // 指定了要打开的插件（如刚安装完）：切到它的平台并记住，回到本页时仍停在这里。
+  setAutomationProvider(requestedRow?.dataset.automationProvider || readAutomationProvider(), Boolean(requestedRow));
 
   /* ── ㊲ 快捷执行 ── */
   const quickbar = pageRoot.querySelector("[data-quickbar]");

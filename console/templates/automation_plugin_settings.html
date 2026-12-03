@@ -55,7 +55,7 @@
 {% block scripts %}
 {{ super() }}
 <script src="/static/plugin_default_settings.js?v=20261203-window1"></script>
-<script src="/static/plugin_settings_history.js?v=v32"></script>
+<script src="/static/plugin_settings_history.js?v=20261203-stale1"></script>
 <script>
 (() => {
   "use strict";
@@ -166,6 +166,7 @@
       }
       const message = isSave ? (result.message || "插件设置已保存。") : "";
       respond(request, { ok: true, data: result.data, message: result.message || "" });
+      if (isSave) window.ConsoleUI?.markTabStale?.(document.querySelector(".main-content:not([hidden]) [data-module-owner-url]")?.dataset.moduleOwnerUrl || "/automations");
       // Older settings pages stop waiting after 15 seconds and would keep the old
       // version; show them the saved settings so the next save is not refused.
       if (isSave && request.bridge_client !== 2) reloadFrame();
