@@ -14,8 +14,9 @@
   const els = {
     form: $("[data-cc-filters]"), keyword: $("[data-cc-keyword]"), category: $("[data-cc-category]"),
     status: $("[data-cc-status]"), start: $("[data-cc-start]"), end: $("[data-cc-end]"),
-    query: $("[data-cc-query]"), dateError: $("[data-cc-date-error]"), statusText: $("[data-cc-status-text]"),
-    total: $("[data-cc-total]"), failures: $("[data-cc-failures]"), body: $("[data-cc-body]"), create: $("[data-cc-create]"),
+    // 查询与新增按钮在页头操作区（与问题件处理一致），不在本页根节点里。
+    query: main.querySelector("[data-cc-query]"), dateError: $("[data-cc-date-error]"), statusText: $("[data-cc-status-text]"),
+    total: $("[data-cc-total]"), failures: $("[data-cc-failures]"), body: $("[data-cc-body]"), create: main.querySelector("[data-cc-create]"),
   };
   const CREATE_LABELS = { "融辉投诉方登记": "新增投诉", "融辉申诉登记": "新增申诉" };
   let request = 0;
@@ -83,7 +84,7 @@
     }
     const detail = el("tr", "cc-detail");
     const cell = el("td");
-    cell.colSpan = 8;
+    cell.colSpan = 9;
     cell.append(el("p", "cc-detail__content", item.content || "原系统正文为空"));
     const bar = el("div", "cc-detail__actions");
     const count = window.OriginalPageActions.renderButtons(bar, item.actions, {
@@ -105,27 +106,28 @@
     if (!rows.length) {
       els.body.replaceChildren();
       const tr = el("tr");
-      const td = el("td", "cc-empty", "没有符合条件的投诉或仲裁");
-      td.colSpan = 8;
+      const td = el("td", "customer-service-empty", "没有符合条件的投诉或仲裁");
+      td.colSpan = 9;
       tr.append(td);
       els.body.append(tr);
       return;
     }
     els.body.replaceChildren(...rows.map((item) => {
       const tr = el("tr");
+      // 平台标签与问题件处理同款（韵达 status-uploaded、融辉 status-ready）。
       const platform = el("td");
-      platform.append(el("span", `cc-platform cc-platform--${item.system}`, item.system === "yunda" ? "韵达" : "融辉"),
-        document.createTextNode(` ${item.category_label || ""}`));
+      platform.append(el("span", `status status-${item.system === "yunda" ? "uploaded" : "ready"}`, item.system === "yunda" ? "韵达" : "融辉"));
       const content = el("td");
-      content.append(el("span", "cc-content", (item.content || "").split("\n")[0]));
+      content.append(el("span", "customer-service-problem-text", (item.content || "").split("\n")[0]));
       const action = el("td");
-      const open = el("button", "ghost-btn cc-open", "处理");
+      const open = el("button", "ghost-btn customer-service-row-btn cc-open", "处理");
       open.type = "button";
       open.setAttribute("aria-expanded", "false");
       open.addEventListener("click", () => toggle(tr, item, open));
       action.append(open);
-      tr.append(platform, el("td", "cc-strong", item.waybill_no || "—"), el("td", "", item.title || "—"), statusCell(item),
-        content, el("td", "", item.occurred_at || "—"), el("td", "cc-muted", item.source_label || ""), action);
+      tr.append(platform, el("td", "", item.category_label || "—"), el("td", "customer-service-strong", item.waybill_no || "—"),
+        el("td", "", item.title || "—"), statusCell(item), content, el("td", "", item.occurred_at || "—"),
+        el("td", "cc-muted", item.source_label || ""), action);
       return tr;
     }));
   }
@@ -146,7 +148,7 @@
     else if (window.BoyiFeedback) {
       const tr = el("tr");
       const td = el("td");
-      td.colSpan = 8;
+      td.colSpan = 9;
       tr.append(td);
       els.body.replaceChildren(tr);
       window.BoyiFeedback.loading(td, { title: "正在查询原平台…", detail: "融辉四个账号与韵达仲裁实时读取，通常几秒到十几秒。", rows: 3 });
@@ -174,8 +176,8 @@
       els.total.textContent = "—";
       els.body.replaceChildren();
       const tr = el("tr");
-      const td = el("td", "cc-empty cc-empty--error", `${error.message || "查询失败"}。没有显示旧数据，请稍后重试。`);
-      td.colSpan = 8;
+      const td = el("td", "customer-service-empty cc-empty--error", `${error.message || "查询失败"}。没有显示旧数据，请稍后重试。`);
+      td.colSpan = 9;
       tr.append(td);
       els.body.append(tr);
       els.statusText.textContent = "查询失败";
