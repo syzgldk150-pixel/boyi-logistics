@@ -62,3 +62,62 @@ def test_audit_scripts_find_each_problem(browser):
     assert any("变淡" in item["detail"] for item in rules["dimmed-content"])
     assert {"gradient-text", "tiny-text", "transition-all", "page-overflow", "native-dialog"} <= set(rules)
     assert not any("ok-row" in item["selector"] for items in rules.values() for item in items)
+
+
+DIALOG_PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>对话框样例</title>
+<style>
+  body { font: 13px sans-serif; margin: 0; }
+  input { appearance: none; }
+  .toggle { position: relative; display: inline-block; width: 40px; height: 22px; }
+  .toggle input { position: absolute; inset: 0; margin: 0; opacity: 0; }
+  .toggle span { display: block; height: 100%; border-radius: 11px; background: #8a9099; }
+  .drawn { appearance: none; width: 16px; height: 16px; border: 1px solid #656b75; }
+</style></head><body><main>
+  <h1>页面</h1>
+  <label class="toggle"><input type="checkbox" aria-label="自绘开关"><span></span></label>
+  <label><input class="drawn" type="checkbox">自己画了框的勾选框</label>
+  <dialog aria-label="安装扩展">
+    <section hidden><label><input type="checkbox">我了解并允许以上访问</label></section>
+  </dialog>
+</main></body></html>"""
+
+
+def test_invisible_checkbox_is_found_inside_closed_dialog(browser):
+    """2026-12-03：安装扩展的确认勾选框看不见，整页检查没打开对话框，漏检。"""
+    antipatterns = plugin.ANTIPATTERNS_PATH.read_text(encoding="utf-8")
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    with context:
+        page.set_content(DIALOG_PAGE)
+        whole_page = page.evaluate(antipatterns)
+        opened = page.evaluate(plugin.DIALOG_OPEN, 0)
+        in_dialog = page.evaluate(antipatterns, "[data-ui-audit-open]")
+        page.evaluate(plugin.DIALOG_CLOSE)
+        restored = page.evaluate("() => [document.querySelector('dialog').open, document.querySelector('section').hidden]")
+
+    assert "invisible-control" not in whole_page["counts"]  # 自绘开关、自己画了框的都不算
+    assert opened == {"skipped": False, "name": "安装扩展"}
+    assert in_dialog["counts"].get("invisible-control") == 1, in_dialog["findings"]
+    assert restored == [False, True]  # 查完原样收回
+
+
+def test_install_dialog_checkbox_is_visible_with_console_styles(browser):
+    """全站 appearance: none 不再作用于勾选框、单选框。"""
+    css = (plugin.CONSOLE_DIR / "static" / "style.css").read_text(encoding="utf-8")
+    dialog = (plugin.CONSOLE_DIR / "templates" / "_automation_extension_install_dialog.html").read_text(encoding="utf-8")
+    dialog = dialog.replace("{{ management_module|default('automation') }}", "automation")
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    with context:
+        page.set_content(f"<!DOCTYPE html><html><head><style>{css}</style></head><body><main class='main-content'>{dialog}</main></body></html>")
+        page.evaluate("() => { document.querySelector('dialog').showModal(); document.querySelector('[data-extension-inspection]').hidden = false; }")
+        checkbox = page.locator("[data-extension-permissions-confirmed]")
+        appearance = checkbox.evaluate("node => getComputedStyle(node).appearance")
+        radio_appearance = page.evaluate("""() => { const radio = document.createElement('input'); radio.type = 'radio';
+          document.querySelector('main').append(radio); return getComputedStyle(radio).appearance; }""")
+        text_appearance = page.evaluate("() => getComputedStyle(document.querySelector('[data-extension-instance-name]')).appearance")
+        findings = page.evaluate(plugin.ANTIPATTERNS_PATH.read_text(encoding="utf-8"), "[data-extension-dialog]")
+
+    assert appearance == "auto" and radio_appearance == "auto"
+    assert text_appearance == "none"  # 文本框仍按后台样式自绘
+    assert "invisible-control" not in findings["counts"]

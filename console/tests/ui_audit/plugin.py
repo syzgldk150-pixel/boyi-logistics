@@ -42,6 +42,27 @@ NATIVE_RECORDER = """(() => {
     };
   }
 })();"""
+# 对话框默认关着，整页检查看不到里面（2026-12-03 安装扩展的确认框因此漏检）：逐个打开，把里面隐藏的步骤也展开，
+# 查完原样收回。返回打开了的对话框名称；打不开的跳过。
+DIALOG_OPEN = """(index) => {
+  const dialog = [...document.querySelectorAll("dialog")].filter((node) => !node.closest("template"))[index];
+  if (!dialog) return null;
+  if (dialog.open) return { skipped: true };
+  try { dialog.showModal(); } catch (error) { try { dialog.show(); } catch (again) { return { skipped: true }; } }
+  const hidden = [...dialog.querySelectorAll("[hidden]")];
+  hidden.forEach((node) => { node.hidden = false; node.setAttribute("data-ui-audit-unhidden", ""); });
+  dialog.setAttribute("data-ui-audit-open", "");
+  const heading = dialog.querySelector("h1, h2, h3, [id$='title']");
+  const name = (dialog.getAttribute("aria-label") || heading?.textContent || dialog.className || "对话框").trim().replace(/\\s+/g, " ").slice(0, 30);
+  return { skipped: false, name };
+}"""
+DIALOG_CLOSE = """() => {
+  const dialog = document.querySelector("[data-ui-audit-open]");
+  if (!dialog) return;
+  dialog.querySelectorAll("[data-ui-audit-unhidden]").forEach((node) => { node.hidden = true; node.removeAttribute("data-ui-audit-unhidden"); });
+  dialog.removeAttribute("data-ui-audit-open");
+  dialog.close();
+}"""
 # 等有限时长的动画播完（最多 0.8 秒），免得把进出场途中的半透明当成问题。
 SETTLE = """() => Promise.race([
   Promise.all(document.getAnimations()
@@ -49,8 +70,8 @@ SETTLE = """() => Promise.race([
     .map((animation) => animation.finished.catch(() => null))),
   new Promise((resolve) => setTimeout(resolve, 800)),
 ])"""
-AXE_RUN = """async (tags) => {
-  const result = await axe.run(document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"], iframes: false });
+AXE_RUN = """async (tags, scope) => {
+  const result = await axe.run(scope ? document.querySelector(scope) : document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"], iframes: false });
   return result.violations.map((violation) => ({
     id: violation.id, impact: violation.impact, help: violation.help, count: violation.nodes.length,
     nodes: violation.nodes.slice(0, 8).map((node) => ({
@@ -58,6 +79,8 @@ AXE_RUN = """async (tags) => {
     })),
   }));
 }"""
+AXE_RUN_SCOPED = "async ([tags, scope]) => (" + AXE_RUN + ")(tags, scope)"
+
 
 
 class _State:
@@ -117,6 +140,30 @@ def audit_page(page, *, source: str, label: str) -> None:
         "source": source, "label": label, "url": url, "path": urlparse(url).path, "title": title, "console_page": console_page,
         "violations": violations, "errors": state.errors.get(_key(page), [])[:8], **patterns,
     })
+    _audit_dialogs(page, source=source, label=label, url=url, title=title, console_page=console_page)
+
+
+def _audit_dialogs(page, *, source: str, label: str, url: str, title: str, console_page: bool) -> None:
+    """页面里关着的对话框逐个打开检查，每个对话框一条记录（来源后加“·对话框”）。"""
+    state = _STATE
+    for index in range(40):
+        try:
+            opened = page.evaluate(DIALOG_OPEN, index)
+            if opened is None:
+                return
+            if opened["skipped"]:
+                continue
+            page.evaluate(SETTLE)
+            violations = page.evaluate(AXE_RUN_SCOPED, [AXE_TAGS, "[data-ui-audit-open]"])
+            patterns = page.evaluate(state.antipatterns, "[data-ui-audit-open]")
+            page.evaluate(DIALOG_CLOSE)
+        except Exception as error:  # noqa: BLE001 - 检查失败不能让被测用例失败
+            state.log(f"{label} {url} 对话框 {index}: {type(error).__name__}: {str(error)[:300]}")
+            return
+        state.write({
+            "source": f"{source}·对话框", "label": f"{label}·{opened['name']}", "url": url, "path": urlparse(url).path,
+            "title": title, "console_page": console_page, "violations": violations, "errors": [], **patterns,
+        })
 
 
 def _watch(page) -> None:

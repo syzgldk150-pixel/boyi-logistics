@@ -2,7 +2,9 @@
 // 规则来源：DESIGN.md 禁止项（用户 12-02：不要左侧彩色竖条、刷新时数据不要变灰）、Impeccable 反模式目录、
 // Ant Design 字阶（最小 12px）与 DESIGN.md 移动端触控 44px。只读页面，不改 DOM；每条规则最多带 8 个例子。
 // 返回 { findings: [{rule, selector, text, detail}], counts: {rule: 总数} }。
-() => {
+// 传入 scopeSelector 时只查该元素内部（打开的对话框），整页才有的检查（横向溢出、自带弹窗）跳过。
+(scopeSelector) => {
+  const scope = scopeSelector ? document.querySelector(scopeSelector) : document.body;
   const MAX_EXAMPLES = 8;
   const mobile = window.innerWidth <= 480;
   const findings = [];
@@ -59,7 +61,7 @@
   const isControl = (element) => element.matches("input, select, textarea, button, [role='button'], [role='switch']");
   const animating = (element) => element.getAnimations().some((animation) => animation.playState === "running");
 
-  const elements = [...document.body.querySelectorAll("*")].filter((element) => !["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"].includes(element.tagName));
+  const elements = [...scope.querySelectorAll("*")].filter((element) => !["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"].includes(element.tagName));
   const cards = new Set();
 
   for (const element of elements) {
@@ -170,7 +172,9 @@
     const filled = (rgba(style.backgroundColor)?.[3] || 0) > 0.5;
     // DESIGN.md §5 例外：提示条、空状态占位、消息流里的消息卡（列表项）不算卡片。
     const exempt = element.matches('[role="alert"], [role="status"], [class*="alert"], [class*="notice"], [class*="banner"], '
-      + '[class*="empty"], [class*="placeholder"]') || (element.tagName === "LI" && /^(UL|OL)$/.test(element.parentElement?.tagName || ""));
+      + '[class*="empty"], [class*="placeholder"]') || (element.tagName === "LI" && /^(UL|OL)$/.test(element.parentElement?.tagName || ""))
+      // 对话框的直接子元素是对话框面板（dialog 本身做透明遮罩时），不是卡片。
+      || element.parentElement?.tagName === "DIALOG";
     if (!exempt && !isControl(element) && element.tagName !== "DIALOG" && radius >= 6 && framed && filled && box.width >= 160 && box.height >= 60) {
       for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
         if (parent.tagName === "DIALOG") break;
@@ -180,12 +184,35 @@
     }
   }
 
+  // 10. 看不见的勾选框/单选框（2026-12-03：全站 `input { appearance: none }` 去掉了原生外观，没自己画框的
+  // 勾选框只剩一块透明区域——安装扩展的“我了解并允许以上访问”就是这样）。看得见的勾选框必须有原生外观，
+  // 或自己画了边框/底色/阴影/伪元素。透明度为 0 的自定义开关不在 shown() 范围内。
+  for (const input of scope.querySelectorAll("input[type='checkbox'], input[type='radio']")) {
+    // 不按尺寸判断：没设宽高的勾选框去掉原生外观后是 0×0，正是最典型的看不见。
+    // 只跳过有意隐藏的：display/visibility/透明度隐藏（自绘开关）、读屏专用的裁切。
+    if (typeof input.checkVisibility === "function"
+      ? !input.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : !input.getClientRects().length) continue;
+    const style = getComputedStyle(input);
+    const box = input.getBoundingClientRect();
+    if (style.clipPath !== "none" || style.clip !== "auto") continue;
+    if (style.appearance !== "none" && style.webkitAppearance !== "none") continue;
+    const border = ["Top", "Right", "Bottom", "Left"].some((side) => parseFloat(style[`border${side}Width`]) >= 0.5
+      && style[`border${side}Style`] !== "none" && (rgba(style[`border${side}Color`])?.[3] || 0) > 0.2);
+    const fill = (rgba(style.backgroundColor)?.[3] || 0) > 0.2 || style.backgroundImage !== "none";
+    const shadow = style.boxShadow !== "none" || (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 1);
+    const pseudo = ["::before", "::after"].some((name) => {
+      const mark = getComputedStyle(input, name);
+      return mark.content !== "none" && mark.content !== "normal" && mark.display !== "none";
+    });
+    if (!border && !fill && !shadow && !pseudo) add("invisible-control", input, `${input.type} 没有原生外观也没有自绘边框（${Math.round(box.width)}×${Math.round(box.height)}px）`);
+  }
+
   // 8. 页面被撑出横向滚动。
   const root = document.documentElement;
-  if (root.scrollWidth > root.clientWidth + 1) add("page-overflow", document.body, `页面宽 ${root.scrollWidth}px，屏幕宽 ${root.clientWidth}px`);
+  if (!scopeSelector && root.scrollWidth > root.clientWidth + 1) add("page-overflow", document.body, `页面宽 ${root.scrollWidth}px，屏幕宽 ${root.clientWidth}px`);
 
   // 9. 浏览器自带的 confirm/alert/prompt（由测试前注入的记录器统计）。
-  for (const call of window.__uiAuditNative || []) {
+  for (const call of scopeSelector ? [] : window.__uiAuditNative || []) {
     counts["native-dialog"] = (counts["native-dialog"] || 0) + 1;
     if (counts["native-dialog"] <= MAX_EXAMPLES) findings.push({ rule: "native-dialog", selector: call.kind, text: call.message, detail: `window.${call.kind}()` });
   }

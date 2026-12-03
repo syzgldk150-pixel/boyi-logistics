@@ -14,7 +14,7 @@
    - 不许新增：其余 axe 问题和“建议看看”类问题按“页面状态｜位置”和基线比，基线里没有的位置就是新增；
    - 测试：除基线登记的已知失败外，测试必须全部通过；
    - 规范一致：consistency.py 比对 DESIGN.md、.impeccable/design.json、规格包 tokens.json 与 style.css 令牌。
-4. ``--pages`` 指定本次改到的整页模板，在电脑 1440 与手机 390 下各截一张图，放进 ``截图/``，供人工逐项核对。
+4. ``--pages`` 指定本次改到的整页模板，在电脑 1440、手机 390 与窄屏 320 下各截一张图，页面里每个对话框也打开（隐藏步骤展开）各截一张，放进 ``截图/``，供人工逐项核对。
 5. 写出 ``验收结果.md``（自动判定＋人工核对清单），全部自动项通过时退出码为 0。
 
 改好旧问题后用 ``--update-baseline`` 把修好的位置移出基线（只减不增）；新问题只能修，不能登记进基线。
@@ -157,10 +157,53 @@ def screenshot_pages(out_dir: Path, wanted: list[str]) -> list[str]:
                         target = shots_dir / f"{Path(name).stem}-{kind}.png"
                         page.screenshot(path=str(target), full_page=True)
                         made.append(str(target))
+                        made.extend(_screenshot_dialogs(page, shots_dir, f"{Path(name).stem}-{kind}", viewport))
                     finally:
                         context.close()
         finally:
             browser.close()
+    return made
+
+
+def _screenshot_dialogs(page, shots_dir: Path, prefix: str, viewport: dict) -> list[str]:
+    """页面里每个对话框打开（隐藏的步骤也展开）各截一张：对话框默认关着，只截整页看不到里面（2026-12-03 漏看了安装扩展的确认框）。
+    底栏“更多”面板每页都一样，不截。截图时把视口临时拉高，长对话框能完整截进去。"""
+    from console.tests.ui_audit import plugin
+
+    made: list[str] = []
+    page.set_viewport_size({"width": viewport["width"], "height": 2400})
+    try:
+        for index in range(40):
+            opened = page.evaluate(plugin.DIALOG_OPEN, index)
+            if opened is None:
+                break
+            if opened["skipped"]:
+                continue
+            try:
+                if page.evaluate("() => Boolean(document.querySelector('[data-ui-audit-open]').matches('[data-mobile-more-sheet]'))"):
+                    continue
+                # 对话框限高、框内滚动时截不全：临时放开高度（关闭时 DIALOG_CLOSE 不管这些，截完页面就关）。
+                page.evaluate("""() => {
+                  const dialog = document.querySelector('[data-ui-audit-open]');
+                  for (const node of [dialog, ...dialog.querySelectorAll('*')]) {
+                    const style = getComputedStyle(node);
+                    if (/auto|scroll/.test(style.overflowY) || style.maxHeight !== 'none') {
+                      node.style.setProperty('max-height', 'none', 'important');
+                      if (/auto|scroll/.test(style.overflowY)) node.style.setProperty('overflow-y', 'visible', 'important');
+                    }
+                  }
+                }""")
+                page.evaluate(plugin.SETTLE)
+                name = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", opened["name"]).strip("_")[:24] or "对话框"
+                target = shots_dir / f"{prefix}-对话框{index + 1:02d}-{name}.png"
+                page.locator("[data-ui-audit-open]").screenshot(path=str(target))
+                made.append(str(target))
+            except Exception as error:  # noqa: BLE001 - 截不到图写明原因，不中断验收
+                made.append(f"{prefix} 对话框 {index + 1}：截图失败 {type(error).__name__}: {str(error)[:120]}")
+            finally:
+                page.evaluate(plugin.DIALOG_CLOSE)
+    finally:
+        page.set_viewport_size(viewport)
     return made
 
 

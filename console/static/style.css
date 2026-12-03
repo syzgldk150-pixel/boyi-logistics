@@ -189,7 +189,8 @@ a { color: inherit; text-decoration: none; }
 img { display: block; max-width: 100%; }
 button, input, select, textarea { font: inherit; }
 button { appearance: none; border: 0; background: none; }
-input, select, textarea { appearance: none; }
+/* 勾选框、单选框保留浏览器原生外观：去掉后没自己画框的就看不见（2026-12-03 安装扩展的确认框）。自绘开关把原生框透明隐藏，不受影响。 */
+input:not([type="checkbox"]):not([type="radio"]), select, textarea { appearance: none; }
 code, pre { font-family: var(--font-mono); }
 th, td, .metric-value, .module-card-metric span, .dispatch-route-card-distance-value, .dispatch-rate-price, .dispatch-est-result-value { font-variant-numeric: tabular-nums; }
 ::selection { background: rgba(59, 130, 246, 0.2); }
@@ -4060,4 +4061,14 @@ textarea.review-input { min-height: 72px; line-height: 1.6; }
   .automation-account-tab { min-height: 44px; }
   .harness-form textarea { min-height: 44px; font-size: 16px; }
   .line-haul-reset-btn { width: 44px; }
+  /* 对话框里的控件（12-03 起验收会打开每个对话框检查）。 */
+  .modal-close, .spec-modal__close, .share-dialog-close { min-width: 44px !important; min-height: 44px !important; }
+  .mobile-navigation-slot__actions .mobile-icon-button { flex: 0 0 44px; min-width: 44px; }
+  .mobile-navigation-form__actions button, .mobile-navigation-edit { min-height: 44px !important; }
+  /* 签收凭证的样式写在页面模板里、晚于本文件加载，这里多带一层类名盖过去。 */
+  .waybill-photo-dialog .waybill-photo-nav { width: 44px; height: 44px; margin-top: -22px; }
+  .waybill-photo-dialog .waybill-photo-tab { height: 44px; }
+  .identity-link-btn { min-height: 44px; }
+  /* 勾选框、单选框本身小，整行文字都能点：把包着它的标签撑到 44px 高。 */
+  :is(.extension-confirm-option, .identity-permission, .identity-active-toggle, .finance-check, .db-check, .share-options label) { min-height: 44px !important; }
 }

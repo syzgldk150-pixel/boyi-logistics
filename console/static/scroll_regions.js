@@ -72,7 +72,8 @@
   function start() {
     schedule();
     window.addEventListener("resize", schedule);
-    new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+    // 对话框打开（showModal 只改 open 属性）、区块取消 hidden 时内容才有宽度，也要重新判断（2026-12-03）。
+    new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "hidden"] });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

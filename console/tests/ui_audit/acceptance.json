@@ -13,7 +13,8 @@
    "native-dialog",
    "page-overflow",
    "tiny-text",
-   "touch-target"
+   "touch-target",
+   "invisible-control"
   ],
   "static": [
    "side-stripe",

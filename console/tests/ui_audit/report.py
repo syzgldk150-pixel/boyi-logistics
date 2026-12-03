@@ -22,6 +22,7 @@ RULES = {
     "gradient-text": ("渐变文字", "DESIGN.md 禁止项；Impeccable「Gradient text」", "违规"),
     "transition-all": ("transition: all", "DESIGN.md 交互与动效", "违规"),
     "native-dialog": ("浏览器自带弹窗", "Ant Design 反馈规范（确认用 Popconfirm/Modal，结果用 Message）；后台已有 boyiAsk/boyiNotify", "违规"),
+    "invisible-control": ("看不见的勾选框/单选框", "DESIGN.md 表单控件：勾选框、单选框必须看得见（12-03 安装扩展确认框）", "违规"),
     "page-overflow": ("页面被撑出横向滚动", "DESIGN.md 响应式：320px 宽不得出现页面级横向滚动", "违规"),
     "tiny-text": ("字号小于 12px", "Ant Design 字阶最小 12px；Impeccable「Tiny interface text」", "建议"),
     "touch-target": ("手机点按区域小于 44px", "DESIGN.md：移动触控目标不小于 44px", "建议"),
@@ -53,6 +54,8 @@ def _page(record: dict) -> str:
         name = routes.get(record.get("path", ""), "概览（消息中心）" if record.get("path") == "/" else record.get("path", ""))
     width = (record.get("viewport") or {}).get("width", 0)
     kind = "电脑" if not width or width > 480 else ("手机窄屏" if width <= 360 else "手机")
+    if record["source"].endswith("·对话框"):
+        return f"{name}·{kind}·对话框「{record['label'].rsplit('·', 1)[-1]}」"
     return f"{name}·{kind}"
 
 
