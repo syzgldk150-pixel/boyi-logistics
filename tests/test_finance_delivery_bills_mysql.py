@@ -217,6 +217,8 @@ def test_assign_driver_rule_and_settlement_lock(repo):
     detail = repo.driver_settlement(settled["id"])
     assert detail["driver_name"] == "张师傅" and detail["status"] == "settled" and detail["note"] == "11 月上半月"
     assert detail["lines"][0]["payable_total"] == "39.7500" and detail["lines"][0]["delivery_fee"] == "27.7500"
+    # 到付取确认时存下的融辉“派到付款”取反，只列出、不进应付（迁移 099）。
+    assert detail["to_pay_total"] == "300.0000" and detail["lines"][0]["to_pay_amount"] == "300.0000"
     paid = repo.change_driver_settlement(settled["id"], "paid", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
     assert paid["status"] == "paid"
     voided = repo.change_driver_settlement(settled["id"], "void", {"expected_revision": 2}, request_id=rid(), actor=ACTOR)

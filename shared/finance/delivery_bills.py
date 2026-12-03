@@ -39,6 +39,15 @@ DELIVERY_FEE_TYPE = "付派送费"
 COUNTED_PREFIX = "付"
 # 到付：融辉把派件网点代收的到付款记成“派到付款”（负数，转给融辉），金额取它的相反数，只显示、不进应付（2026-12-02）。
 TO_PAY_TYPE = "派到付款"
+
+
+def to_pay_from_types(types: Any) -> Decimal:
+    """确认时存下的融辉结算分项（``ronghui_detail_json``）里的到付：“派到付款”合计取反，没有为 0（2026-12-03）。"""
+    total = Decimal("0")
+    for item in types if isinstance(types, list) else ():
+        if isinstance(item, Mapping) and item.get("type") == TO_PAY_TYPE:
+            total += Decimal(str(item.get("amount") or "0"))
+    return -total if total else Decimal("0")
 MAX_SPAN_DAYS = 31
 MAX_LOOKAHEAD_DAYS = 31
 MAX_BATCH = 200

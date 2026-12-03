@@ -548,10 +548,24 @@
       els.result.dataset.tone = failures.length ? "warn" : "ok";
       els.result.innerHTML = `<h2>已生成结算单 #${esc(settlement.id)}</h2>
         <p>${esc(driver.name)}：${esc(settlement.item_count)} 单，应付 <b>${esc(money(units(settlement.payable_total)))}</b> 元。</p>
-        <p class="ds-hint">在电脑上“派件账单 → 司机结算”里可以看明细、导出、标记已付款。</p>
+        <p><button type="button" class="ghost-btn" data-ds-settlement-pdf>导出 PDF 结算单</button></p>
+        <p class="ds-hint">PDF 可直接转发给司机作为结账依据；在电脑上“派件账单 → 司机结算”里可以看明细、导出、标记已付款。</p>
         ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
           `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}`;
       signal("ok", `结算单 #${settlement.id} 已生成`);
+      // 2026-12-03：生成后可直接导出派件运费结算单 PDF（读结算单快照，与电脑上同一份）。
+      els.result.querySelector("[data-ds-settlement-pdf]")?.addEventListener("click", async (event) => {
+        const button = event.currentTarget;
+        window.BoyiFeedback?.buttonBusy(button, true);
+        try {
+          const detail = await request(`/finance/delivery-bills/driver-settlements/${settlement.id}`);
+          await window.BoyiDeliverySettlementPdf.download(detail);
+        } catch (error) {
+          window.boyiNotify ? window.boyiNotify(`PDF 没能生成：${error?.message || error}`) : signal("error", "PDF 没能生成");
+        } finally {
+          window.BoyiFeedback?.buttonBusy(button, false);
+        }
+      });
     } catch (error) {
       els.result.hidden = false;
       els.result.dataset.tone = "error";

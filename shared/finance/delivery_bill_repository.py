@@ -30,6 +30,7 @@ from shared.finance.delivery_bills import (
     parse_rule_form,
     parse_settings,
     segments_text,
+    to_pay_from_types,
 )
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.models import FinanceActor, expected_revision, parse_request_id
@@ -626,6 +627,16 @@ class DeliveryBillsMixin:
                 raise FinanceError("DELIVERY_SETTLEMENT_ITEMS_CHANGED",
                                    "这些单不能结算：" + "；".join(problems[:5]) + more + "。请刷新后重新选择。")
             selected = [rows[code] for code in codes]
+            # 到付取确认时存下的融辉分项（只列出、不进应付，2026-12-03）。
+            to_pay_by_code: dict[str, Decimal] = {}
+            for index in range(0, len(codes), 500):
+                chunk = codes[index:index + 500]
+                marks = ",".join(["%s"] * len(chunk))
+                cursor.execute(f"SELECT tracking_number, ronghui_detail_json FROM finance_delivery_bill_items"
+                               f" WHERE tracking_number IN ({marks})", tuple(chunk))
+                for detail in fetchall(cursor):
+                    to_pay_by_code[detail["tracking_number"]] = to_pay_from_types(_load(detail["ronghui_detail_json"]))
+            to_pay_total = sum(to_pay_by_code.values(), Decimal("0"))
             delivery = sum((Decimal(str(row["delivery_fee"] or 0)) for row in selected), Decimal("0"))
             value_added = sum((Decimal(str(row["value_added_total"] or 0)) for row in selected), Decimal("0"))
             extra = sum((Decimal(str(row["extra_fee"] or 0)) for row in selected), Decimal("0"))
@@ -634,18 +645,20 @@ class DeliveryBillsMixin:
                 raise FinanceError("DELIVERY_SETTLEMENT_MISMATCH", "应付合计与派送费＋增值费＋其他增值费对不上，请核对确认记录。")
             days = [row["arrival_date"] for row in selected]
             cursor.execute("INSERT INTO finance_delivery_driver_settlements (driver_id, item_count, delivery_total,"
-                           " value_added_total, extra_fee_total, payable_total, arrival_from, arrival_to, note, created_by)"
-                           " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                           (driver_id, len(selected), delivery, value_added, extra, payable, min(days), max(days), note,
-                            actor.label))
+                           " value_added_total, extra_fee_total, payable_total, to_pay_total, arrival_from, arrival_to, note,"
+                           " created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                           (driver_id, len(selected), delivery, value_added, extra, payable, to_pay_total, min(days), max(days),
+                            note, actor.label))
             settlement_id = int(cursor.lastrowid)
             cursor.executemany("INSERT INTO finance_delivery_driver_settlement_lines (settlement_id, tracking_number,"
                                " arrival_date, pieces, settlement_weight, delivery_fee, value_added_total, extra_fee,"
-                               " extra_fee_reason, payable_total, confirmed_by, confirmed_at)"
-                               " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                               " extra_fee_reason, payable_total, to_pay_amount, confirmed_by, confirmed_at)"
+                               " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                                [(settlement_id, row["tracking_number"], row["arrival_date"], row["pieces"],
                                  row["settlement_weight"], row["delivery_fee"], row["value_added_total"],
-                                 row["extra_fee"] or 0, row["extra_fee_reason"] or "", row["payable_total"], row["confirmed_by"], row["confirmed_at"]) for row in selected])
+                                 row["extra_fee"] or 0, row["extra_fee_reason"] or "", row["payable_total"],
+                                 to_pay_by_code.get(row["tracking_number"], Decimal("0")), row["confirmed_by"],
+                                 row["confirmed_at"]) for row in selected])
             for index in range(0, len(codes), 500):
                 chunk = codes[index:index + 500]
                 marks = ",".join(["%s"] * len(chunk))
@@ -664,14 +677,15 @@ class DeliveryBillsMixin:
                 "status": row["status"], "item_count": int(row["item_count"]),
                 "delivery_total": _amount(row["delivery_total"]), "value_added_total": _amount(row["value_added_total"]),
                 "extra_fee_total": _amount(row["extra_fee_total"]),
-                "payable_total": _amount(row["payable_total"]), "arrival_from": _iso(row["arrival_from"]),
+                "payable_total": _amount(row["payable_total"]), "to_pay_total": _amount(row.get("to_pay_total")),
+                "arrival_from": _iso(row["arrival_from"]),
                 "arrival_to": _iso(row["arrival_to"]), "note": row.get("note"), "created_by": row["created_by"],
                 "created_at": _iso(row["created_at"]), "paid_by": row.get("paid_by"), "paid_at": _iso(row.get("paid_at")),
                 "voided_by": row.get("voided_by"), "voided_at": _iso(row.get("voided_at")),
                 "revision": int(row["revision"])}
 
     _SETTLEMENT_SELECT = ("SELECT s.id, s.driver_id, d.name AS driver_name, s.status, s.item_count, s.delivery_total,"
-                          " s.value_added_total, s.extra_fee_total, s.payable_total, s.arrival_from, s.arrival_to, s.note, s.created_by,"
+                          " s.value_added_total, s.extra_fee_total, s.payable_total, s.to_pay_total, s.arrival_from, s.arrival_to, s.note, s.created_by,"
                           " s.created_at, s.paid_by, s.paid_at, s.voided_by, s.voided_at, s.revision"
                           " FROM finance_delivery_driver_settlements s JOIN finance_delivery_drivers d ON d.id=s.driver_id")
 
@@ -691,13 +705,15 @@ class DeliveryBillsMixin:
             if row is None:
                 raise FinanceNotFoundError("没有找到这张结算单。", code="DELIVERY_SETTLEMENT_NOT_FOUND")
             cursor.execute("SELECT tracking_number, arrival_date, pieces, settlement_weight, delivery_fee, value_added_total,"
-                           " extra_fee, extra_fee_reason, payable_total, confirmed_by, confirmed_at FROM finance_delivery_driver_settlement_lines"
+                           " extra_fee, extra_fee_reason, payable_total, to_pay_amount, confirmed_by, confirmed_at"
+                           " FROM finance_delivery_driver_settlement_lines"
                            " WHERE settlement_id=%s ORDER BY arrival_date, tracking_number", (settlement_id,))
             lines = [{"tracking_number": line["tracking_number"], "arrival_date": _iso(line["arrival_date"]),
                       "pieces": line["pieces"], "settlement_weight": _amount(line["settlement_weight"]),
                       "delivery_fee": _amount(line["delivery_fee"]), "value_added_total": _amount(line["value_added_total"]),
                       "extra_fee": _amount(line["extra_fee"]), "extra_fee_reason": line["extra_fee_reason"] or "",
-                      "payable_total": _amount(line["payable_total"]), "confirmed_by": line.get("confirmed_by"),
+                      "payable_total": _amount(line["payable_total"]), "to_pay_amount": _amount(line.get("to_pay_amount")),
+                      "confirmed_by": line.get("confirmed_by"),
                       "confirmed_at": _iso(line.get("confirmed_at"))} for line in fetchall(cursor)]
             return {**self._settlement_view(row), "lines": lines}
 

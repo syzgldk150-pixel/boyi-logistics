@@ -972,7 +972,9 @@
       } catch (error) { driverError(error.message); button.disabled = false; }
     });
 
-    // 一张结算单的明细（结算当时的快照），可导出 CSV。
+    // 一张结算单的明细（结算当时的快照），可导出 CSV 与 PDF（派件运费结算单，2026-12-03）。
+    // 到付是司机代收的到付款，只列出、不进应付，是否抵扣由人工决定；迁移 099 之前生成的结算单没有记录到付。
+    const toPayText = (value) => (value == null ? "未记录" : money(value));
     async function showSettlement(id) {
       const data = await request(`/finance/delivery-bills/driver-settlements/${id}`);
       const [label] = SETTLEMENT[data.status] || [data.status];
@@ -982,19 +984,34 @@
           <div><dt>单数</dt><dd>${data.item_count}</dd></div>
           <div><dt>派送费 / 增值费 / 其他增值费</dt><dd>${esc(money(data.delivery_total))} / ${esc(money(data.value_added_total))} / ${esc(money(data.extra_fee_total ?? 0))}</dd></div>
           <div><dt>应付合计</dt><dd><b>${esc(money(data.payable_total))}</b></dd></div>
+          <div><dt>到付（只列出，不进应付）</dt><dd>${esc(toPayText(data.to_pay_total))}</dd></div>
           <div><dt>生成</dt><dd>${esc(data.created_by)} ${esc(data.created_at || "")}</dd></div>
           ${data.note ? `<div><dt>备注</dt><dd>${esc(data.note)}</dd></div>` : ""}</dl>
-        <p><button type="button" class="ghost-btn" data-db-settlement-export>导出 CSV</button></p>
-        <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>件数</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th></tr></thead><tbody>
+        <p class="db-settlement-exports"><button type="button" class="ghost-btn" data-db-settlement-pdf>导出 PDF 结算单</button>
+          <button type="button" class="ghost-btn" data-db-settlement-export>导出 CSV</button></p>
+        <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>件数</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th><th>到付</th></tr></thead><tbody>
         ${data.lines.map((line) => `<tr><td>${esc(line.tracking_number)}</td><td>${esc(line.arrival_date)}</td><td class="num">${esc(line.pieces ?? "—")}</td>
-          <td class="num">${esc(weight(line.settlement_weight))} kg</td>${amountCell(line.delivery_fee)}${amountCell(line.value_added_total)}<td class="num">${esc(money(line.extra_fee ?? 0))}${line.extra_fee_reason ? `<small class="db-sub">${esc(line.extra_fee_reason)}</small>` : ""}</td>${amountCell(line.payable_total)}</tr>`).join("")}</tbody></table>`;
+          <td class="num">${esc(weight(line.settlement_weight))} kg</td>${amountCell(line.delivery_fee)}${amountCell(line.value_added_total)}<td class="num">${esc(money(line.extra_fee ?? 0))}${line.extra_fee_reason ? `<small class="db-sub">${esc(line.extra_fee_reason)}</small>` : ""}</td>${amountCell(line.payable_total)}<td class="num">${esc(toPayText(line.to_pay_amount))}</td></tr>`).join("")}</tbody></table>`;
       $("[data-db-settlement-export]", els.list).onclick = () => downloadCsv(
         `司机结算单_${data.id}_${data.driver_name}.csv`,
-        ["单号", "到货表日期", "件数", "结算重量", "派送费", "增值费", "其他增值费", "其他增值费原因", "应付合计", "确认人"],
+        ["单号", "到货表日期", "件数", "结算重量", "派送费", "增值费", "其他增值费", "其他增值费原因", "应付合计", "到付", "确认人"],
         [...data.lines.map((line) => [line.tracking_number, line.arrival_date, line.pieces ?? "", weight(line.settlement_weight),
           line.delivery_fee == null ? "" : money(line.delivery_fee), money(line.value_added_total), money(line.extra_fee ?? 0),
-          line.extra_fee_reason || "", money(line.payable_total), line.confirmed_by || ""]),
-        ["合计", "", "", "", money(data.delivery_total), money(data.value_added_total), money(data.extra_fee_total ?? 0), "", money(data.payable_total), ""]]);
+          line.extra_fee_reason || "", money(line.payable_total), toPayText(line.to_pay_amount), line.confirmed_by || ""]),
+        ["合计", "", "", "", money(data.delivery_total), money(data.value_added_total), money(data.extra_fee_total ?? 0), "",
+          money(data.payable_total), toPayText(data.to_pay_total), ""]]);
+      $("[data-db-settlement-pdf]", els.list).onclick = async (event) => {
+        const button = event.currentTarget;
+        window.BoyiFeedback?.buttonBusy(button, true);
+        try {
+          await window.BoyiDeliverySettlementPdf.download(data);
+          window.BoyiFeedback?.toast?.("PDF 已生成", { tone: "success" });
+        } catch (error) {
+          boyiNotify(`PDF 没能生成：${error?.message || error}`);
+        } finally {
+          window.BoyiFeedback?.buttonBusy(button, false);
+        }
+      };
       if (!els.list.open) els.list.showModal();
     }
   }

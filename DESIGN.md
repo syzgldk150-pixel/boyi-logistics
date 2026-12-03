@@ -162,6 +162,7 @@ spacing:
 - **反馈**：查询中 `BoyiFeedback.buttonBusy`（按钮转圈）＋ `busy`（旧数据保留、暂不可点）；首次加载 `BoyiFeedback.loading` 占位；结果提示 `boyiNotify`；确认 `boyiAsk`；要填原因 `BoyiFeedback.prompt`；可恢复操作 `BoyiFeedback.undo`。
 - **分体按钮**：主按钮右侧带下拉箭头（`aria-haspopup="menu"`）切换按钮动作，默认动作在前（如回单审核“审核通过／审核通过(无需返单)”），算一个主按钮。
 - **财务宽表**：融辉／韵达对账单与派件账单的 `pb-*` 筛选卡、页签、宽表与汇总行。
+- **导出 PDF 表格**（2026-12-03）：要给外部（如司机）作依据的表格用 `static/table_pdf.js` 的 `BoyiTablePdf.download(spec, 文件名)` 在浏览器生成 A4 横向 PDF（抬头＋状态标签、信息两列、表头每页重复、合计行、说明、签字栏、页脚页码），不加服务器依赖；字用后台自带字体，每页为图片。各业务只写“拼 spec”的一层（如 `static/delivery_settlement_pdf.js`），不各自排版。
 - **图标**：只用本地 feather（`data-feather`）。
 
 参照页：列表工作台看“问题件处理”，日期与列节奏看“寄件运单查询”，财务宽表看“派件账单”。用户说“与 X 一致”时以 X 的现状为准。
