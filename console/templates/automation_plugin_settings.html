@@ -37,7 +37,7 @@
     data-session="{{ bridge_session }}">
     <div data-account-fields aria-busy="true">正在读取账号设置…</div>
     <div data-config-fields></div>
-    <p><a href="/automation-accounts">打开账号管理</a></p>
+    <p class="plugin-settings-accounts-link"><a class="ghost-btn" href="/automation-accounts" data-console-navigate><i data-feather="users"></i>打开账号管理</a></p>
     <button class="primary-btn" type="submit" disabled>保存设置</button>
     <p data-settings-feedback role="status" aria-live="polite"></p>
   </form>
@@ -54,7 +54,7 @@
 
 {% block scripts %}
 {{ super() }}
-<script src="/static/plugin_default_settings.js?v=v32"></script>
+<script src="/static/plugin_default_settings.js?v=20261203-accounts1"></script>
 <script src="/static/plugin_settings_history.js?v=v32"></script>
 <script>
 (() => {

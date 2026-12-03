@@ -5,6 +5,6 @@
 """
 
 PLUGIN_ID = "auto_accept_yunda_transfers_v2"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.0.1"
 SERVICE_NAME = "plugin.auto_accept_yunda_transfers_v2.accept@1"
 LABEL = "韵达调拨件"

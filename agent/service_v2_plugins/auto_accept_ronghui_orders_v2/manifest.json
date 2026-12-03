@@ -3,7 +3,7 @@
   "runtime_model": "service_v2",
   "plugin_id": "auto_accept_ronghui_orders_v2",
   "name": "融辉订单自动接单",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "读取所选融辉账号“订单管理”里等本网点接的单，按原页规则接单并读回核对；风火递、万邦等需先确认收费的只提醒。结果发到登录提醒的飞书推送目标。定时在项目里设置（可选每隔几分钟）。",
   "host_api": {
     "minimum": "2.0.0",
@@ -109,13 +109,15 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 20,
-        "description": "登录失效等原因没能开始接单时，连续几轮后提醒（留空为 5）"
+        "description": "登录失效等原因没能开始接单时，连续几轮后提醒（留空为 5）",
+        "title": "登录失效几轮后提醒"
       },
       "read_failure_alert_passes": {
         "type": "integer",
         "minimum": 1,
         "maximum": 20,
-        "description": "读取待接单连续失败几轮后提醒一次（留空为 3）"
+        "description": "读取待接单连续失败几轮后提醒一次（留空为 3）",
+        "title": "读取失败几轮后提醒"
       }
     }
   },

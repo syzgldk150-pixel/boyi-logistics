@@ -85,6 +85,7 @@ AUTOMATION_PLUGIN_STATE_LABELS = {
     "UNINSTALLING": "卸载中",
     "BLOCKED_DEPENDENCY": "依赖阻断",
     "NEEDS_CONFIGURATION": "需要配置",
+    "NEEDS_ACCOUNT": "需要选择账号",
     "BLOCKED_LOGIN": "账号未登录",
     "BLOCKED_UNKNOWN_WRITE": "写入结果未知",
     "ERROR": "异常",
@@ -1553,6 +1554,20 @@ def normalize_automation_plugin_catalog(
         resource_bindings, resource_bindings_valid = _normalize_plugin_binding_map(
             raw.get("resource_bindings"), resource_roles
         )
+        # 等待依赖只因账号：没选账号显示“需要选择账号”，选了但未登录显示“账号未登录”，
+        # 不用笼统的“依赖阻断”（2026-12-03 用户截图：新装插件只差选账号却显示依赖阻断）。
+        account_reason_codes = {"ACCOUNT_BINDING_MISSING", "BLOCKED_LOGIN"}
+        if (
+            state in {"BLOCKED_DEPENDENCY", "BLOCKED_LOGIN"}
+            and blocking_reasons
+            and all(str(reason.get("code") or "") in account_reason_codes for reason in blocking_reasons)
+        ):
+            required_unbound = any(
+                role_definition.get("required") is True
+                and not account_bindings.get(str(role_definition.get("role") or ""))
+                for role_definition in account_roles
+            )
+            state = "NEEDS_ACCOUNT" if required_unbound else "BLOCKED_LOGIN"
         resource_role_bindings: list[dict[str, Any]] = []
         resource_bindings_ready = resource_bindings_valid
         for role_definition in resource_roles:

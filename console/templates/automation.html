@@ -291,7 +291,11 @@
         {% set run_disabled_reason = task.run_disabled_reason | default('当前不可执行') %}
         {% if task.plugin and task.plugin.runtime_model == 'SERVICE_V2' and not task.plugin.console_entrypoints %}
           {% set can_run_now = false %}
-          {% set run_disabled_reason = '未声明后台手动入口' %}
+          {% if 'console' in (task.plugin.entrypoint_kinds or {}).values() %}
+            {% set run_disabled_reason = '完成设置后可手动执行' if task.plugin.state in ['NEEDS_ACCOUNT', 'NEEDS_CONFIGURATION', 'INSTALLED'] else '插件尚未就绪，暂不能手动执行' %}
+          {% else %}
+            {% set run_disabled_reason = '未声明后台手动入口' %}
+          {% endif %}
         {% endif %}
         {% set plugin_schedule_locked = task.plugin and (not can_manage_plugins or not task.plugin.configured or not task.plugin_schedule_supported or not task.plugin.lifecycle_actions_allowed) %}
         {% set has_expandable_settings = can_save and task.plugin and has_schedule %}

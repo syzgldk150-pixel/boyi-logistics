@@ -816,6 +816,7 @@ body.dispatch-page .notice { display: none; }
 .automation-plugin-state { display: inline-flex; align-items: center; min-height: 22px; padding: 1px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--canvas); color: var(--text); font-size: var(--fs-body); font-weight: 500; }
 .automation-plugin-state--enabled { border-color: var(--success-line); background: var(--success-soft); color: var(--success-ink); }
 .automation-plugin-state--blocked_dependency,
+.automation-plugin-state--needs_account,
 .automation-plugin-state--needs_configuration { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning-ink); }
 .automation-plugin-state--blocked_login { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning-ink); }
 .automation-plugin-state--blocked_unknown_write,
@@ -3349,8 +3350,22 @@ body .line-haul-tool-btn {
   background: var(--surface);
 }
 
+.plugin-account-choices { min-width: 0; margin: 0; padding: 0; border: 0; }
+.plugin-account-choices legend { padding: 0; margin-bottom: 4px; color: var(--text-strong); font-weight: 600; font-size: var(--fs-body); }
+.plugin-account-choices__hint { margin: 0 0 8px; color: var(--muted); font-size: var(--fs-body); }
+.plugin-account-choices__list { display: grid; gap: 2px; padding: 4px; border-radius: 8px; background: var(--surface-muted); }
+.plugin-account-choices__empty { margin: 0; padding: 8px 12px; color: var(--muted); }
+.plugin-account-choice { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 4px 12px; border-radius: 6px; cursor: pointer; }
+.plugin-account-choice:hover { background: var(--canvas); }
+.plugin-account-choice input { flex: none; width: 16px; height: 16px; margin: 0; }
+.plugin-account-choice__name { flex: 1 1 auto; min-width: 0; color: var(--text-strong); overflow-wrap: anywhere; }
+.plugin-account-choice__status { flex: none; color: var(--muted); font-size: var(--fs-body); }
+.plugin-account-choice__status.is-warning { color: var(--warning-ink); }
+.plugin-settings-accounts-link { margin: 0 0 16px; }
+
 @media (max-width: 767px) {
   .plugin-settings-shell { padding: 16px; }
+  .plugin-account-choice { min-height: 44px; }
   .plugin-settings-shell__header { display: grid; }
   .plugin-settings-frame { min-height: 720px; }
 }

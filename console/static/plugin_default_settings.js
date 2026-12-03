@@ -28,6 +28,55 @@
     fields.replaceChildren();
     if (!snapshot.account_roles.length && !snapshot.default_config_fields?.length) fields.textContent = "无需填写额外参数，保存后即可使用。";
     for (const role of snapshot.account_roles) {
+      const multiple = role.binding_cardinality === "many" || role.collection === true;
+      const bound = snapshot.account_bindings[role.role];
+      const selected = Array.isArray(bound) ? bound : bound ? [bound] : [];
+      const systems = role.allowed_systems || role.systems || (role.system ? [role.system] : []);
+      const accounts = data.accounts.filter(account => !systems.length || systems.includes(account.system));
+      const missing = selected.filter(reference => !accounts.some(account => account.account_ref === reference));
+      const title = role.label || role.title || "业务账号";
+      if (multiple) {
+        // 多账号用勾选列表：原生多选框要按住 Ctrl 才能多选，也看不出选了哪些（2026-12-03 用户截图）。
+        const group = document.createElement("fieldset");
+        group.className = "form-group plugin-account-choices";
+        group.dataset.accountRole = role.role;
+        group.dataset.required = role.required === true ? "true" : "false";
+        const legend = document.createElement("legend");
+        legend.textContent = title;
+        const hint = document.createElement("p");
+        hint.className = "plugin-account-choices__hint";
+        hint.textContent = "可选多个账号，每个勾选的账号都会处理。";
+        group.append(legend, hint);
+        const list = document.createElement("div");
+        list.className = "plugin-account-choices__list";
+        if (!accounts.length && !missing.length) {
+          const empty = document.createElement("p");
+          empty.className = "plugin-account-choices__empty";
+          empty.textContent = "还没有可用的账号，请先在账号管理中添加。";
+          list.append(empty);
+        }
+        const addChoice = (value, name, status, checked, unavailable) => {
+          const item = document.createElement("label");
+          item.className = "plugin-account-choice";
+          const box = document.createElement("input");
+          box.type = "checkbox";
+          box.value = value;
+          box.checked = checked;
+          const text = document.createElement("span");
+          text.className = "plugin-account-choice__name";
+          text.textContent = name;
+          const state = document.createElement("span");
+          state.className = "plugin-account-choice__status" + (unavailable ? " is-warning" : "");
+          state.textContent = status;
+          item.append(box, text, state);
+          list.append(item);
+        };
+        for (const account of accounts) addChoice(account.account_ref, account.name, account.status_label, selected.includes(account.account_ref), false);
+        for (const reference of missing) addChoice(reference, "原账号当前不可用", "取消勾选即可移除", true, true);
+        group.append(list);
+        fields.append(group);
+        continue;
+      }
       const group = document.createElement("div");
       group.className = "form-group";
       const label = document.createElement("label");
@@ -36,31 +85,20 @@
       select.id = `plugin-account-${role.role}`;
       select.name = role.role;
       select.required = role.required === true;
-      select.multiple = role.binding_cardinality === "many" || role.collection === true;
       label.htmlFor = select.id;
-      label.textContent = role.label || role.title || "业务账号";
-      if (!select.multiple) select.add(new Option("请选择账号", ""));
-      const bound = snapshot.account_bindings[role.role];
-      const selected = Array.isArray(bound) ? bound : bound ? [bound] : [];
-      for (const account of data.accounts) {
-        const systems = role.allowed_systems || role.systems || (role.system ? [role.system] : []);
-        if (systems.length && !systems.includes(account.system)) continue;
+      label.textContent = title;
+      select.add(new Option("请选择账号", ""));
+      for (const account of accounts) {
         const option = new Option(`${account.name} · ${account.status_label}`, account.account_ref);
         option.selected = selected.includes(account.account_ref);
         select.add(option);
       }
-      for (const reference of selected) {
-        if (Array.from(select.options).some(option => option.value === reference)) continue;
+      for (const reference of missing) {
         const unavailable = new Option("原账号当前不可用，请明确更换或清除", reference, true, true);
         unavailable.disabled = true;
         select.add(unavailable);
       }
       group.append(label, select);
-      if (select.multiple) {
-        const hint = document.createElement("p");
-        hint.textContent = "此任务可以使用多个账号，请保留全部需要的账号。";
-        group.append(hint);
-      }
       fields.append(group);
     }
     configFields.replaceChildren();
@@ -104,13 +142,23 @@
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (!snapshot || !form.reportValidity()) return;
+    for (const group of fields.querySelectorAll("[data-account-role]")) {
+      if (group.dataset.required === "true" && !group.querySelector("input:checked")) {
+        feedback.textContent = `请至少勾选一个“${group.querySelector("legend").textContent}”。`;
+        group.querySelector("input")?.focus();
+        return;
+      }
+    }
     submit.disabled = true;
     feedback.textContent = "正在保存设置…";
     const bindings = {};
     const config = {...snapshot.config};
     fields.querySelectorAll("select").forEach(select => {
-      const selected = Array.from(select.selectedOptions, option => option.value).filter(Boolean);
-      if (selected.length) bindings[select.name] = select.multiple ? selected : selected[0];
+      if (select.value) bindings[select.name] = select.value;
+    });
+    fields.querySelectorAll("[data-account-role]").forEach(group => {
+      const selected = Array.from(group.querySelectorAll("input:checked"), box => box.value);
+      if (selected.length) bindings[group.dataset.accountRole] = selected;
     });
     configFields.querySelectorAll("[data-config-key]").forEach(control => {
       const key = control.dataset.configKey;

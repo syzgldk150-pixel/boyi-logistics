@@ -339,6 +339,31 @@ class AutomationPluginCatalogTests(unittest.TestCase):
                 self.assertTrue(instance["disable_allowed"])
                 self.assertTrue(instance["menu_actions_allowed"])
 
+    def test_waiting_only_for_accounts_names_the_account_step(self):
+        # 2026-12-03：新装插件只差选账号时卡片显示“依赖阻断”，用户看不懂。
+        for bindings, state, label in (
+            ({}, "NEEDS_ACCOUNT", "需要选择账号"),
+            ({"finance_quote_source": "acct-east"}, "BLOCKED_LOGIN", "账号未登录"),
+        ):
+            with self.subTest(bindings=bindings):
+                payload = _catalog_payload()
+                instance = payload["instances"][0]
+                instance["reconcile_state"] = "WAITING_COEFFECTS"
+                instance["account_bindings"] = bindings
+                instance["blocking_reasons"] = [
+                    {"code": "ACCOUNT_BINDING_MISSING", "message": "必需的后台登录账号尚未绑定或登录已失效"}
+                ]
+                _packages, instances, _unsupported = normalize_automation_plugin_catalog(payload)
+                self.assertEqual(state, instances[0]["state"])
+                self.assertEqual(label, instances[0]["status_label"])
+                self.assertTrue(instances[0]["blocked"])
+
+        payload = _catalog_payload()
+        payload["instances"][0]["reconcile_state"] = "WAITING_COEFFECTS"
+        payload["instances"][0]["blocking_reasons"] = [{"code": "MISSING_PROVIDER", "message": "x"}]
+        _packages, instances, _unsupported = normalize_automation_plugin_catalog(payload)
+        self.assertEqual("BLOCKED_DEPENDENCY", instances[0]["state"])
+
     def test_stable_generation_keeps_project_state_and_lifecycle_actions(self):
         payload = _catalog_payload()
 
