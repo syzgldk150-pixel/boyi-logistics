@@ -81,7 +81,7 @@
         return;
       }
       if (state.status === "error") {
-        box.replaceChildren(head(button("重试", load)), note("error", `${state.error}。不影响你直接回复。`));
+        box.replaceChildren(head(button("重试", load)), note("error", `${String(state.error).replace(/[。.！!\s]+$/u, "")}。不影响你直接回复。`));
         return;
       }
       const data = state.data || {};

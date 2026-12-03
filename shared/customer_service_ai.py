@@ -314,7 +314,10 @@ class CustomerServiceAIRepository:
             )
             rows = _rows(cursor)
         if not rows:
-            raise CustomerServiceAIError("PROBLEM_NOT_FOUND", "没有找到这条问题件，请刷新列表后重试。")
+            raise CustomerServiceAIError(
+                "PROBLEM_NOT_FOUND",
+                "这条问题件还没同步进博益（问题件采集定时同步，同步后才能给 AI 建议），请稍后点“重试”",
+            )
         row = rows[0]
         data = _json(row["source_json"]) or {}
         return {
