@@ -98,7 +98,7 @@
   }
   function syncDates() {
     // 按单号查询时不看日期：日期框和快捷区间变灰，也不校验。
-    [els.start, els.end, ...$$("[data-db-range]")].forEach((item) => { item.disabled = Boolean(codes); });
+    [els.start, els.end].forEach((item) => { item.disabled = Boolean(codes); });
     const problem = codes ? "" : dateProblem();
     els.dateError.hidden = !problem;
     els.dateError.textContent = problem;
@@ -107,13 +107,6 @@
   }
   els.start.addEventListener("change", syncDates);
   els.end.addEventListener("change", syncDates);
-  $$("[data-db-range]").forEach((button) => button.addEventListener("click", () => {
-    const range = window.BoyiDateRange?.quickRange(button.dataset.dbRange || "");
-    if (!range) return;
-    els.start.value = ymd(range[0]);
-    els.end.value = ymd(range[1]);
-    syncDates();
-  }));
   syncDates();
 
   function stateBlock(kind, title, detail = "", action = "") {
@@ -856,8 +849,7 @@
               <button type="button" class="pb-link" data-db-driver-status>${driver.status === "active" ? "停用" : "启用"}</button>` : ""}
           </span></header>
         <div class="db-cand-filter">
-          <label class="pb-field">到货表日期 从 <input type="date" data-db-cand-start value="${esc(range.start)}"></label>
-          <label class="pb-field">到 <input type="date" data-db-cand-end value="${esc(range.end)}"></label>
+          <label class="pb-field">到货表日期 <input type="date" data-db-cand-start data-date-range-end="[data-db-cand-end]" value="${esc(range.start)}"><input type="date" data-db-cand-end value="${esc(range.end)}"></label>
           <button type="button" class="ghost-btn" data-db-cand-apply>筛选</button>
           <span class="db-hint">不填就是全部没结算的单。</span>
         </div>

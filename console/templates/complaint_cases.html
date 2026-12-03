@@ -23,9 +23,7 @@
         <option value="open">未完结</option>
         <option value="all">全部状态</option>
       </select></label>
-    <label class="cc-field">开始 <input type="date" data-cc-start></label>
-    <label class="cc-field">结束 <input type="date" data-cc-end></label>
-    <div class="cc-quick" role="group" aria-label="快捷区间" data-cc-quick></div>
+    <label class="cc-field">日期 <input type="date" data-cc-start data-date-range-end="[data-cc-end]"><input type="date" data-cc-end></label>
     <button type="submit" class="primary-btn" data-cc-query>查询</button>
     <p class="cc-error" data-cc-date-error role="alert" hidden></p>
   </form>
@@ -52,5 +50,5 @@
 <script src="/static/original_page_actions.js?v=20261202-ask"></script>
 <script src="/static/complaint_form.js?v=20261202-undo"></script>
 <script src="/static/arbitration_form.js?v=20261202-undo"></script>
-<script src="/static/complaint_cases.js?v=20261202-ux4"></script>
+<script src="/static/complaint_cases.js?v=20261203-dp1"></script>
 {% endblock %}

@@ -13,7 +13,7 @@
   const $ = (selector) => root.querySelector(selector);
   const els = {
     form: $("[data-cc-filters]"), keyword: $("[data-cc-keyword]"), category: $("[data-cc-category]"),
-    status: $("[data-cc-status]"), start: $("[data-cc-start]"), end: $("[data-cc-end]"), quick: $("[data-cc-quick]"),
+    status: $("[data-cc-status]"), start: $("[data-cc-start]"), end: $("[data-cc-end]"),
     query: $("[data-cc-query]"), dateError: $("[data-cc-date-error]"), statusText: $("[data-cc-status-text]"),
     total: $("[data-cc-total]"), failures: $("[data-cc-failures]"), body: $("[data-cc-body]"), create: $("[data-cc-create]"),
   };
@@ -36,12 +36,6 @@
     els.start.value = iso(range[0]);
     els.end.value = iso(range[1]);
   }
-  (window.BoyiDateRange?.PRESETS || []).forEach(([kind, label]) => {
-    const button = el("button", "ghost-btn", label);
-    button.type = "button";
-    button.addEventListener("click", () => { setRange(kind); load(); });
-    els.quick.append(button);
-  });
   setRange("last7");
 
   function dateProblem() {

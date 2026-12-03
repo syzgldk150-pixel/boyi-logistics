@@ -22,16 +22,7 @@
 
   <form class="pb-card pb-filters" data-db-filters novalidate>
     <label class="pb-field">网点 <select disabled><option>{{ station }}</option></select></label>
-    <label class="pb-field">到货表日期 开始 <input type="date" data-db-start></label>
-    <label class="pb-field">结束 <input type="date" data-db-end></label>
-    <div class="pb-quick" role="group" aria-label="快捷区间">
-      <button type="button" class="ghost-btn" data-db-range="today">今天</button>
-      <button type="button" class="ghost-btn" data-db-range="yesterday">昨天</button>
-      <button type="button" class="ghost-btn" data-db-range="last7">过去7天</button>
-      <button type="button" class="ghost-btn" data-db-range="last30">过去30天</button>
-      <button type="button" class="ghost-btn" data-db-range="month">这个月</button>
-      <button type="button" class="ghost-btn" data-db-range="last-month">上个月</button>
-    </div>
+    <label class="pb-field">到货表日期 <input type="date" data-db-start data-date-range-end="[data-db-end]" data-date-max-span="{{ max_span_days }}"><input type="date" data-db-end></label>
     <button type="button" class="ghost-btn db-codes-btn" data-db-open-codes>批量单号</button>
     <a class="ghost-btn db-codes-btn" href="/modules/finance/delivery-bills/scan">手机扫码分单</a>
     <button type="submit" class="primary-btn pb-filters__go" data-db-query>查询</button>
@@ -211,4 +202,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261203-extra"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_delivery_bills.js?v=20261203-dp1"></script>{% endblock %}

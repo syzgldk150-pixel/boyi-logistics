@@ -706,7 +706,7 @@ class ManualWaybillTemplateTests(unittest.TestCase):
         self.assertIn('name="field_open_date"', html)
         self.assertIn('type="date" name="field_open_date"', html)
         self.assertIn('lang="zh-CN" data-open-date-input="true"', html)
-        self.assertIn("openDateInput.showPicker", html)
+        self.assertIn("date_picker.js", html)  # 日期框由全站统一日历接管
         self.assertIn("toSlashDate", html)
         self.assertNotIn('<div class="manual-section-title">核心信息</div>', html)
         self.assertNotIn('<div class="manual-section-title">客户信息</div>', html)

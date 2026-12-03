@@ -590,13 +590,6 @@
   els.account.addEventListener("change", () => { resetView("选择条件后点“查询”"); if (!dateProblem()) freshQuery(activeView()); });
   [els.start, els.end].forEach((input) => input.addEventListener("change", syncDates));
   els.dateType?.addEventListener("change", syncDates);
-  $$("[data-bill-range]").forEach((button) => button.addEventListener("click", () => {
-    const range = window.BoyiDateRange?.quickRange(button.dataset.billRange || "");
-    if (!range) return;
-    els.start.value = ymd(range[0]);
-    els.end.value = ymd(range[1]);
-    syncDates();
-  }));
   // 已下钻时“查询”按新日期重查当前这一级，保留下钻条件；否则从当前页签重新开始。
   els.form.addEventListener("submit", (event) => {
     event.preventDefault();

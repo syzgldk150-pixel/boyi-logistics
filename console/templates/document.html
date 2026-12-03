@@ -1135,13 +1135,9 @@
       openDateInput.value = toSlashDate(openDateInput.value);
     };
     openDateInput?.addEventListener("blur", applyOpenDateFormatting);
-    openDateInput?.addEventListener("click", () => {
-      if (openDateInput.type !== "date" || typeof openDateInput.showPicker !== "function") return;
-      openDateInput.showPicker();
-    });
-
+    // 日期框由全站日期组件（static/date_picker.js）换成统一日历，点开即选；重置后把焦点给日历按钮。
     document.querySelector("[data-manual-form]")?.addEventListener("reset", () => {
-      window.setTimeout(() => openDateInput?.focus(), 0);
+      window.setTimeout(() => (openDateInput?.closest(".bdp")?.querySelector(".bdp-trigger") || openDateInput)?.focus(), 0);
     });
 
     const modeRoot = document.querySelector("[data-mode-root]");
