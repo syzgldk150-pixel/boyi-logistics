@@ -172,6 +172,7 @@ docs/
 ├── plugin_maintenance.md             # V2 插件局部测试、打包与升级
 ├── service_v2_developer_tooling.md   # Service V2 离线开发 CLI 与 Manifest Schema
 ├── plugin_account_http.md            # 插件通过宿主通用账号请求访问业务网页
+├── plugin_host_boundary.md           # 插件与主程序边界：新增/拆分插件先看
 ├── three_platform_quote.md           # 三平台报价 V2 包的输入、平台规则与结果展示
 ├── r7_vehicle_checkin.md             # R7 车线每日打卡 V2 包的账号、定时与原站协议
 ├── self_pickup_daily_sign.md         # 自提部每日应签 V2 包的账号、资源与隔离边界

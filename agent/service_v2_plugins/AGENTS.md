@@ -1,5 +1,7 @@
 # 当前 V2 插件源码规则
 
+新增或拆分插件前先读 [插件与主程序的边界](../docs/plugin_host_boundary.md)：业务规则、文案、默认参数和运行记忆放插件；账号、定时、已有共用动作、外部通道和写后核验留主程序。
+
 自提/分批在预览中返回 `selection_limit`，查询提交完整问题件计划，Host 不保存类型、责任方或问题说明公式。分批数量分类唯一源码为 `split_pending_problem_upload_v2/payload/split_rules.py`，共享构建器将相同字节装入统计和分批两个独立 ZIP；修改此规则需同时升级这两个包。统计提交已分类快照及渲染行，Host 只落库、写表并核验。财务统计查询抓取包 `sync_ronghui_finance_statement_v2` 按月抓取三个账号的统计查询与明细，Host 核对是本次真实返回后原样保存并按结算日发布。冻结 Host 的真实 ZIP 回归见 `tests/test_plugin_business_boundary.py`。
 
 当前业务动作只维护在本目录对应插件的 `payload/`；每日应签规则、采集和渲染在 `sync_daily_should_sign_v2/payload/business/`。Host 不维护应签类型清单或覆盖插件提交的判断。公共字段协议在根目录 `shared/ronghui_customer_problem_fields.py`，修改公共协议需要核心更新。

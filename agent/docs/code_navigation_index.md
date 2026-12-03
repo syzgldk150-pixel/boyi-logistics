@@ -192,6 +192,7 @@ updated: 2026-12-03
 
 - 产品边界、维护归属和来源：仓库 `docs/low_maintenance_v32.md`；复现、首次核心发布及插件回退顺序：`docs/low_maintenance_v32_release.md`。
 - 指定插件的局部测试与打包：`scripts/plugin_maintenance.py`、`docs/plugin_maintenance.md`。
+- 新增或拆分插件时插件与主程序的分工：`docs/plugin_host_boundary.md`。
 - 完整验收：`scripts/accept_low_maintenance_v32.py`、仓库 `docs/low_maintenance_v32_acceptance.json`；真实浏览器/协议组合：仓库 `tests/v32_acceptance/`。
 - 模块归属与闭合代际信封：仓库 `shared/plugin_management.py`、`shared/plugin_generation_contract.py`；目录只读事务：`agent/automation_plugins/catalog_read_scope.py`。
 - 同一模块目录批量读取：仓库 `shared/automation_plugin_catalog_rows.py`；仍逐实例校验原始代际与配置，缓存不进入执行或修改链路。
