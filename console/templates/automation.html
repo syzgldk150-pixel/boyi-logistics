@@ -292,7 +292,13 @@
         {% if task.plugin and task.plugin.runtime_model == 'SERVICE_V2' and not task.plugin.console_entrypoints %}
           {% set can_run_now = false %}
           {% if 'console' in (task.plugin.entrypoint_kinds or {}).values() %}
-            {% set run_disabled_reason = '完成设置后可手动执行' if task.plugin.state in ['NEEDS_ACCOUNT', 'NEEDS_CONFIGURATION', 'INSTALLED'] else '插件尚未就绪，暂不能手动执行' %}
+            {% if task.plugin.state in ['NEEDS_ACCOUNT', 'NEEDS_CONFIGURATION', 'INSTALLED'] or task.plugin.missing_requirements %}
+              {% set run_disabled_reason = '完成设置后可手动执行' %}
+            {% elif not task.plugin.enabled %}
+              {% set run_disabled_reason = '启用后可手动执行' %}
+            {% else %}
+              {% set run_disabled_reason = '插件尚未就绪，暂不能手动执行' %}
+            {% endif %}
           {% else %}
             {% set run_disabled_reason = '未声明后台手动入口' %}
           {% endif %}
@@ -408,7 +414,7 @@
                 <span>{{ '可设置定时' if plugin.can_schedule else '仅按允许入口触发' }}</span>
               </div>
               {% if plugin.action_summary %}<p>{{ plugin.action_summary }}</p>{% endif %}
-              <small>需要设置：{{ plugin.configuration_summary }}</small>
+              <small>{{ "需要设置：" if plugin.missing_requirements else "使用：" }}{{ plugin.configuration_summary }}</small>
             </div>
             {% if can_manage_plugins %}
             <div class="extension-instance__actions">
@@ -562,15 +568,45 @@
               </select>
             </label>
             {% if 'interval' in task.plugin.scheduling.allowed_kinds %}
-            {% set interval_value = (task.schedule_time_values | default([], true) | first) if task.plugin_schedule_kind == 'interval' else '5' %}
-            <label class="auto-field" data-plugin-schedule-interval-field {% if task.plugin_schedule_kind != 'interval' %}hidden{% endif %}>
-              <span class="auto-field-label">间隔</span>
-              <select class="review-input compact-input" data-plugin-schedule-interval>
-                {% for minutes in ['5', '10', '20', '30'] %}
-                <option value="{{ minutes }}" {% if interval_value == minutes %}selected{% endif %}>每 {{ minutes }} 分钟</option>
-                {% endfor %}
-              </select>
-            </label>
+            {% set interval_times = task.schedule_time_values | default([], true) if task.plugin_schedule_kind == 'interval' else [] %}
+            {% set interval_value = interval_times[0] if interval_times else '5' %}
+            {% set interval_window = interval_times | length == 3 %}
+            <div class="automation-plugin-interval" data-plugin-schedule-interval-field {% if task.plugin_schedule_kind != 'interval' %}hidden{% endif %}>
+              <label class="auto-field">
+                <span class="auto-field-label">间隔</span>
+                <select class="review-input compact-input" data-plugin-schedule-interval>
+                  {% for minutes in ['5', '10', '20', '30'] %}
+                  <option value="{{ minutes }}" {% if interval_value == minutes %}selected{% endif %}>每 {{ minutes }} 分钟</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label class="auto-field">
+                <span class="auto-field-label">运行时段</span>
+                <select class="review-input compact-input" data-plugin-schedule-window>
+                  <option value="all" {% if not interval_window %}selected{% endif %}>全天</option>
+                  <option value="range" {% if interval_window %}selected{% endif %}>每天指定时段</option>
+                </select>
+              </label>
+              <div class="automation-plugin-interval__range" data-plugin-schedule-window-range {% if not interval_window %}hidden{% endif %}>
+                <label class="auto-field">
+                  <span class="auto-field-label">从</span>
+                  <select class="review-input compact-input" data-plugin-schedule-window-start>
+                    {% for hour in range(0, 23) %}{% set value = '%02d:00' | format(hour) %}
+                    <option value="{{ value }}" {% if (interval_window and interval_times[1] == value) or (not interval_window and value == '08:00') %}selected{% endif %}>{{ value }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label class="auto-field">
+                  <span class="auto-field-label">到</span>
+                  <select class="review-input compact-input" data-plugin-schedule-window-end>
+                    {% for hour in range(1, 24) %}{% set value = '%02d:00' | format(hour) %}
+                    <option value="{{ value }}" {% if (interval_window and interval_times[2] == value) or (not interval_window and value == '20:00') %}selected{% endif %}>{{ value }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <p class="auto-webhook-note">每天从开始整点运行到结束整点（两端都运行），其余时间不运行。</p>
+              </div>
+            </div>
             {% endif %}
             {% endif %}
             <div class="auto-schedule-stack" data-schedule-stack {% if task.plugin %}data-plugin-schedule-max="{{ task.plugin_schedule_max_daily_times }}"{% endif %} {% if task.plugin and task.plugin_schedule_kind != 'daily_times' %}hidden{% endif %}>
@@ -670,7 +706,7 @@
 {% block scripts %}
 <script src="/static/module_data_sources.js?v=v32"></script>
 {{ super() }}
-<script src="/static/extensions.js?v=20261202-ux"></script>
+<script src="/static/extensions.js?v=20261203-conflict1"></script>
 <script>
 (() => {
   const pageRoot = document.querySelector(".main-content:not([hidden])");
@@ -2848,5 +2884,5 @@
   window.ConsoleUI.refreshIcons(pageRoot);
 })();
 </script>
-<script src="/static/automation_plugin_schedule.js?v=20261203-interval1" defer></script>
+<script src="/static/automation_plugin_schedule.js?v=20261203-window1" defer></script>
 {% endblock %}

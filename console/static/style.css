@@ -3350,6 +3350,10 @@ body .line-haul-tool-btn {
   background: var(--surface);
 }
 
+.automation-plugin-interval { display: grid; gap: 12px; }
+.automation-plugin-interval__range { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.automation-plugin-interval__range .auto-webhook-note { flex: 1 0 100%; margin: 0; }
+.automation-plugin-interval__range[hidden] { display: none; }
 .plugin-account-choices { min-width: 0; margin: 0; padding: 0; border: 0; }
 .plugin-account-choices legend { padding: 0; margin-bottom: 4px; color: var(--text-strong); font-weight: 600; font-size: var(--fs-body); }
 .plugin-account-choices__hint { margin: 0 0 8px; color: var(--muted); font-size: var(--fs-body); }

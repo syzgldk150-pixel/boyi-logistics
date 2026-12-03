@@ -327,3 +327,46 @@ def test_interval_schedule_round_trips_to_one_cron_row():
     with pytest.raises(PluginConflictError):
         normalize_project_schedule({"kind": "interval", "times": ["5"], "enabled": True},
                                    _scheduling("sync_ronghui_route_status_v2"))
+
+
+def test_interval_schedule_with_daily_window_round_trips_to_two_cron_rows():
+    """2026-12-03 用户：每天 8 点-20 点每隔 5 分钟运行（两端都运行）。"""
+    scheduling = _scheduling("auto_accept_yunda_transfers_v2")
+    schedule = normalize_project_schedule(
+        {"kind": "interval", "times": ["5", "08:00", "20:00"], "enabled": True}, scheduling)
+    assert schedule == {"kind": "interval", "times": ["5", "08:00", "20:00"], "enabled": True}
+    assert _normalized_project_schedule(schedule) == schedule
+    rows = _schedule_expressions(schedule)
+    assert rows == ("*/5 8-19 * * *", "0 20 * * *")
+    for order in (rows, rows[::-1]):
+        assert _schedule_from_rows([{"cron_expression": row, "enabled": 1} for row in order]) == schedule
+    one_hour = {"kind": "interval", "times": ["10", "09:00", "10:00"], "enabled": False}
+    assert _schedule_expressions(one_hour) == ("*/10 9 * * *", "0 10 * * *")
+    assert _schedule_from_rows([{"cron_expression": r, "enabled": 0} for r in _schedule_expressions(one_hour)]) == one_hour
+    # 两个普通“每天指定时间”不会被误读成时段
+    assert _schedule_from_rows([{"cron_expression": "0 8 * * *", "enabled": 1},
+                                {"cron_expression": "0 20 * * *", "enabled": 1}])["kind"] == "daily_times"
+    for bad in (["5", "20:00", "08:00"], ["5", "08:00", "08:00"], ["5", "08:30", "20:00"], ["5", "08:00"],
+                ["5", "08:00", "24:00"]):
+        with pytest.raises(PluginConflictError):
+            normalize_project_schedule({"kind": "interval", "times": bad, "enabled": True}, scheduling)
+
+
+def test_window_cron_rows_fire_only_inside_the_window():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from apscheduler.triggers.cron import CronTrigger
+
+    zone = ZoneInfo("Asia/Shanghai")
+    fires = set()
+    for row in ("*/5 8-19 * * *", "0 20 * * *"):
+        trigger = CronTrigger.from_crontab(row, timezone="Asia/Shanghai")
+        moment = datetime(2026, 12, 4, 0, 0, tzinfo=zone) - timedelta(seconds=1)
+        while True:
+            moment = trigger.get_next_fire_time(None, moment + timedelta(seconds=1))
+            if moment.date().day != 4:
+                break
+            fires.add(moment.strftime("%H:%M"))
+    assert min(fires) == "08:00" and max(fires) == "20:00"
+    assert "19:55" in fires and "20:05" not in fires and "07:55" not in fires
+    assert len(fires) == 12 * 12 + 1

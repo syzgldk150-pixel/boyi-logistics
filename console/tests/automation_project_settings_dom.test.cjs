@@ -343,12 +343,46 @@ async function settle() {
   assert.equal(switchedOn.summary.hidden, false, "the result is visible without expanding settings");
   assert.equal(switchedOn.savedDetails[0].fromToggle, true);
 
+  // 2026-12-03：每隔 N 分钟可限定每天的运行时段（整点，两端都运行）。
+  const windowed = buildProject("switch-window");
+  windowed.scheduleKind.value = "interval";
+  const field = (name, value) => {
+    const element = new FakeElement("select");
+    element.setAttribute(name, "");
+    element.value = value;
+    windowed.form.setQuery(`[${name}]`, element);
+    return element;
+  };
+  field("data-plugin-schedule-interval", "5");
+  const windowMode = field("data-plugin-schedule-window", "range");
+  field("data-plugin-schedule-window-start", "08:00");
+  const windowEnd = field("data-plugin-schedule-window-end", "20:00");
+  windowed.toggle.checked = true;
+  document.dispatchEvent({ type: "change", target: windowed.toggle });
+  await settle();
+  assert.equal(switchBodies.length, 2, "the window save is the next request");
+  assert.deepEqual(switchBodies[1].schedule, { kind: "interval", times: ["5", "08:00", "20:00"], enabled: true });
+  switchOutcomes.unshift(response(200, { ok: true, data: { project_configuration_version: 3 }, message: "ok" }));
+  windowEnd.value = "08:00";
+  windowed.toggle.checked = true;
+  document.dispatchEvent({ type: "change", target: windowed.toggle });
+  await settle();
+  assert.equal(switchBodies.length, 2, "an end time not after the start is not submitted");
+  assert.equal(windowed.summary.dataset.kind, "error");
+  windowMode.value = "all";
+  windowed.toggle.checked = true;
+  document.dispatchEvent({ type: "change", target: windowed.toggle });
+  await settle();
+  assert.deepEqual(switchBodies[2].schedule, { kind: "interval", times: ["5"], enabled: true });
+  switchOutcomes.shift();
+  switchOutcomes.unshift(response(403, { ok: false, message: "只有超级管理员可以保存自动化项目设置。" }));
+
   const refused = buildProject("switch-refused");
   refused.scheduleKind.value = "startup";
   refused.toggle.checked = true;
   document.dispatchEvent({ type: "change", target: refused.toggle });
   await settle();
-  assert.equal(switchBodies.length, 2);
+  assert.equal(switchBodies.length, 4);
   assert.equal(refused.toggle.checked, false, "a refused save puts the switch back");
   assert.equal(refused.reverted(), 1);
   assert.equal(refused.summary.dataset.kind, "error");
@@ -358,7 +392,7 @@ async function settle() {
   noTimes.toggle.checked = true;
   document.dispatchEvent({ type: "change", target: noTimes.toggle });
   await settle();
-  assert.equal(switchBodies.length, 2, "a switch without a schedule is not submitted");
+  assert.equal(switchBodies.length, 4, "a switch without a schedule is not submitted");
   assert.equal(noTimes.toggle.checked, false);
   assert.equal(noTimes.summary.dataset.kind, "error");
 
@@ -368,7 +402,7 @@ async function settle() {
   locked.toggle.checked = true;
   document.dispatchEvent({ type: "change", target: locked.toggle });
   await settle();
-  assert.equal(switchBodies.length, 2, "a locked card does not save from the switch");
+  assert.equal(switchBodies.length, 4, "a locked card does not save from the switch");
   assert.equal(locked.toggle.checked, false);
 })().catch((error) => {
   console.error(error);

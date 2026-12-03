@@ -661,6 +661,13 @@
           });
           const payload = await response.json().catch(() => null);
           if (!response.ok || payload?.ok !== true) {
+            if ((payload?.error?.code || payload?.code) === "PLUGIN_INSTANCE_VERSION_CONFLICT") {
+              // 页面上的插件状态是旧的（例如在设置页保存后回到这里）：换成最新再点（2026-12-03）。
+              delete button.dataset.requestId;
+              setFeedback(feedback, "这个插件刚被修改过（例如保存了设置），正在刷新页面，刷新后请再点一次。", "error");
+              window.setTimeout(() => window.location.reload(), 1500);
+              return;
+            }
             throw new Error(responseMessage(payload, "操作失败，请重试。"));
           }
           delete button.dataset.requestId;

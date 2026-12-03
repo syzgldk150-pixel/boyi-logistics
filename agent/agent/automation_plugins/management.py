@@ -1183,7 +1183,7 @@ class AutomationPluginManagementService:
                 or projected_state != target_state
             ):
                 raise PluginConflictError(
-                    "automation instance version changed before state update",
+                    "这个插件刚被修改过（例如保存了设置或升级），请刷新页面后再操作。",
                     code="PLUGIN_INSTANCE_VERSION_CONFLICT",
                 )
             affected_consumers = (
@@ -1201,7 +1201,7 @@ class AutomationPluginManagementService:
                 )
             except (ConcurrentUpdateError, IdempotencyConflict) as exc:
                 raise PluginConflictError(
-                    "automation instance version changed before state update",
+                    "这个插件刚被修改过（例如保存了设置或升级），请刷新页面后再操作。",
                     code="PLUGIN_INSTANCE_VERSION_CONFLICT",
                 ) from exc
             return self._finish_enabled_state_change(

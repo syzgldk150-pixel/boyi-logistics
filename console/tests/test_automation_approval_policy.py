@@ -128,6 +128,20 @@ class AutomationProjectPolicyProjectionTests(unittest.TestCase):
                 self.assertEqual("PROJECT_FULL_AUTO", view["configured_mode"])
 
 
+    def test_disabled_or_unconfigured_project_is_not_shown_as_broken(self):
+        # 2026-12-03 用户截图：新装、停用、还没选账号的插件显示“运行环境不可用”（红字）。
+        for reason in ("PROJECT_DISABLED", "PROJECT_CONFIGURATION_INCOMPLETE"):
+            with self.subTest(reason=reason):
+                normalized = normalize_automation_project_policy_items(
+                    [{**POLICY_ITEM, "effective_status": "UNAVAILABLE", "runnable": False,
+                      "runtime_status": "UNAVAILABLE", "runtime_reason": reason}]
+                )
+                view = build_automation_project_policy_view("clockin_daxiang", normalized[0])
+                self.assertEqual("完全自动", view["label"])
+                self.assertEqual("PENDING", view["effective_status"])
+                self.assertIn("设置好并启用后", view["summary"])
+
+
 class AutomationProjectExecutionGateTests(unittest.TestCase):
     @staticmethod
     def _service(response):
@@ -509,7 +523,7 @@ class AutomationProjectPolicyTemplateTests(unittest.TestCase):
         self.assertNotIn(".auto-pending-approvals", style)
         self.assertIn('.selection-preview-item input[type="checkbox"]', style)
         self.assertIn("appearance: auto", style)
-        self.assertIn("style.css?v=20261203-accounts1", base)
+        self.assertIn("style.css?v=20261203-window1", base)
         self.assertNotIn(".automation-plugin-install-panel", style)
         self.assertNotIn(
             ".automation-plugin-install-form { display: grid; grid-template-columns:",

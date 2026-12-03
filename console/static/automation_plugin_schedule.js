@@ -10,6 +10,9 @@
     "[data-automation-toggle]",
     "[data-schedule-time]",
     "[data-plugin-schedule-interval]",
+    "[data-plugin-schedule-window]",
+    "[data-plugin-schedule-window-start]",
+    "[data-plugin-schedule-window-end]",
   ].join(", ");
   const PLUGIN_CONFIGURATION_PENDING_RUNTIME_STATES = new Set([
     "BLOCKED_GENERATION",
@@ -153,6 +156,19 @@
       const minutes = intervalControl instanceof HTMLSelectElement ? intervalControl.value : "";
       if (!["5", "10", "20", "30"].includes(minutes)) throw new Error("请选择间隔分钟数。");
       times = [minutes];
+      const windowControl = form.querySelector("[data-plugin-schedule-window]");
+      if (windowControl instanceof HTMLSelectElement && windowControl.value === "range") {
+        const start = form.querySelector("[data-plugin-schedule-window-start]")?.value || "";
+        const end = form.querySelector("[data-plugin-schedule-window-end]")?.value || "";
+        if (!/^(?:[01]\d|2[0-3]):00$/.test(start) || !/^(?:[01]\d|2[0-3]):00$/.test(end)) {
+          throw new Error("请选择运行时段的开始和结束整点。");
+        }
+        if (start >= end) {
+          form.querySelector("[data-plugin-schedule-window-end]")?.focus();
+          throw new Error("运行时段的结束时间要晚于开始时间。");
+        }
+        times = [minutes, start, end];
+      }
     }
     if (!["none", "daily_times", "startup", "interval"].includes(scheduleKind)) {
       throw new Error("当前旧定时无法安全迁移，请先处理调度合同。");
@@ -339,9 +355,15 @@
       if (intervalField instanceof HTMLElement) {
         intervalField.hidden = !(scheduleKind instanceof HTMLSelectElement && scheduleKind.value === "interval");
       }
+      const windowControl = form?.querySelector("[data-plugin-schedule-window]");
+      const windowRange = form?.querySelector("[data-plugin-schedule-window-range]");
+      if (windowRange instanceof HTMLElement) {
+        windowRange.hidden = !(windowControl instanceof HTMLSelectElement && windowControl.value === "range");
+      }
     };
     syncScheduleVisibility();
     scheduleKind?.addEventListener("change", syncScheduleVisibility);
+    form?.querySelector("[data-plugin-schedule-window]")?.addEventListener("change", syncScheduleVisibility);
   }
 
   function initializePluginConfigurationDelegation() {

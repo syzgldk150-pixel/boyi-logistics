@@ -8,7 +8,7 @@ no filesystem operations and never stores account credentials or sessions.
 from __future__ import annotations
 
 from shared.automation_schedule_interval import (
-    INTERVAL_KIND, interval_expression, interval_from_expression, interval_times_valid,
+    INTERVAL_KIND, interval_expressions, interval_times_from_expressions, interval_times_valid,
 )
 
 from shared.plugin_generation_contract import validate_execution_envelope
@@ -436,7 +436,7 @@ def _normalized_project_schedule(value: Mapping[str, Any]) -> dict[str, Any]:
     if kind == INTERVAL_KIND:
         if not interval_times_valid(list(times)):
             raise ValueError("interval schedule minutes are not supported")
-        return {"kind": INTERVAL_KIND, "times": [str(times[0])], "enabled": enabled}
+        return {"kind": INTERVAL_KIND, "times": [str(item) for item in times], "enabled": enabled}
     if not normalized_times or len(normalized_times) != len(set(normalized_times)):
         raise ValueError("daily schedule times must be non-empty and unique")
     for item in normalized_times:
@@ -469,8 +469,9 @@ def _schedule_from_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     expressions = [str(row.get("cron_expression") or "").strip() for row in rows]
     if expressions == ["@startup"]:
         return {"kind": "startup", "times": [], "enabled": enabled}
-    if len(expressions) == 1 and interval_from_expression(expressions[0]) is not None:
-        return {"kind": INTERVAL_KIND, "times": [interval_from_expression(expressions[0])], "enabled": enabled}
+    interval_times = interval_times_from_expressions(expressions)
+    if interval_times is not None:
+        return {"kind": INTERVAL_KIND, "times": interval_times, "enabled": enabled}
     # ``customer_problems_shadow`` predates project-owned schedules and is
     # the sole reviewed interval cron in the migration inventory.  Expand
     # only that exact single-row expression to the equivalent closed DTO.
@@ -511,7 +512,7 @@ def _schedule_expressions(schedule: Mapping[str, Any]) -> tuple[str, ...]:
     if kind == "startup":
         return ("@startup",)
     if kind == INTERVAL_KIND:
-        return (interval_expression(schedule["times"][0]),)
+        return interval_expressions(schedule["times"])
     if tuple(schedule["times"]) == _QUARTER_HOUR_DAILY_TIMES:
         # Preserve the exact reviewed legacy row identity and its approval
         # history when the migration generation commits.  This is the inverse

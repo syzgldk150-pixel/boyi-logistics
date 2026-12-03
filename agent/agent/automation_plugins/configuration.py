@@ -111,7 +111,7 @@ def normalize_project_schedule(
     if kind == INTERVAL_KIND:
         if not interval_times_valid(times):
             raise PluginConflictError("interval schedule minutes are not supported")
-        return {"kind": INTERVAL_KIND, "times": [times[0]], "enabled": enabled}
+        return {"kind": INTERVAL_KIND, "times": list(times), "enabled": enabled}
     normalized = [str(item) for item in times]
     if (
         any(not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", item) for item in normalized)

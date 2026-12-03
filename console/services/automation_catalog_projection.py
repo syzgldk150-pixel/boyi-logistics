@@ -493,6 +493,14 @@ def build_automation_project_policy_view(
     elif runtime_status == "RECONCILING":
         label = "完全自动，运行环境同步中"
         default_summary = "完全自动权限已保留；同步完成前不会运行旧配置。"
+    elif str(item.get("runtime_reason") or "").upper() in {
+        "PROJECT_DISABLED",
+        "PROJECT_CONFIGURATION_INCOMPLETE",
+    }:
+        # 停用或还没设置完的插件没有运行代次，不是运行环境坏了（2026-12-03 用户截图）。
+        label = "完全自动"
+        default_summary = "插件未启用或还没设置完；设置好并启用后按保存的设置运行。"
+        effective_status = "PENDING"
     elif runtime_status != "READY" or effective_status in {"UNAVAILABLE", "UNSUPPORTED"}:
         label = "完全自动，运行环境不可用"
         default_summary = "完全自动权限已保留；运行环境修复前项目不可运行。"
