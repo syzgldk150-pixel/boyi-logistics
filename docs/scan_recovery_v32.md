@@ -2,7 +2,7 @@
 module: 扫描
 type: 未知写与数据保留
 status: active
-updated: 2026-11-02
+updated: 2026-11-03
 ---
 
 # 扫描未知写与数据保留

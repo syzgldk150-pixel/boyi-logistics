@@ -5,7 +5,7 @@ tags: [documentation, navigation, authority, lifecycle]
 status: active
 authority: canonical
 owner: repository
-updated: 2026-11-09
+updated: 2026-12-03
 ---
 
 # 仓库文档索引
@@ -50,6 +50,10 @@ updated: 2026-11-09
 - [数据库迁移](../agent/docs/database_migrations.md)：部署期顺序迁移；运行时只做校验和读写。
 - [运行、运单回单、财务分库](database_domains.md)、[MySQL 迁往 RDS](mysql_rds_migration.md)：迁移 055 的三库与跨库视图、连接身份，RDS TLS 连接与跨地域性能约束。
 - [首页消息与收到工单](monitoring_messages.md)：融辉、韵达消息与工单的来源、分类、分页和不标已读边界。
+- [原页处理功能清点](original_page_processing_inventory.md)：消息中心与问题件处理里按原页处理的动作、已做与未做清单和原页依据。
+- [客户共享链接](receipt_share.md)：按客户单位生成的回单/签收图/寄件主单只读链接、独立对外服务与 NAS 归档。
+- [三平台报价](../agent/docs/three_platform_quote.md)：融辉、韵达、百世报价插件的输入、平台规则与版本记录。
+- [财务连接器契约](finance_connector_contract.md)：用户自写财务连接器按标准流水契约 v1 提交批次的接口与校验。
 - [原页初始化读取与已有任务追踪](original_page_read_requests.md)：录单原页的真实读取接口、受审手工领号和验证边界。
 - [ECS 发布手册](../agent/deploy/publish_to_ecs.md)、[Nginx 边界](../agent/deploy/nginx/README.md)、[Git 工作流](git_workflow.md)：当前 main 维护、V2-only 发布、验证与回滚。
 - [扫描未知写恢复](scan_recovery_v32.md)：扫描写入身份与历史未知写只读保留边界。

@@ -2,7 +2,7 @@
 module: 三平台报价
 type: 维护手册
 status: active
-updated: 2026-11-24
+updated: 2026-12-02
 ---
 
 # 三平台报价

@@ -4,7 +4,7 @@ type: maintenance
 status: active
 authority: implementation
 owner: repository
-updated: 2026-10-07
+updated: 2026-11-16
 ---
 
 # 发货吨位与飞书知识读取

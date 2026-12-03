@@ -4,7 +4,7 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 连接器, 凭证, 科目余额表, 明细账, Decimal, 重建]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # 财务模块（复式记账总账）
@@ -17,7 +17,7 @@ updated: 2026-12-02
 - 删除的代码：融辉统计查询抓取插件 `sync_ronghui_finance_statement_v2`、其 Host 适配器和 Connector、`shared/finance/` 下的账本/绑定/封账/校验实现、财务 AI 费用分析（`finance_brain.py`、`analyze_finance_reviews`）、旧来源导入脚本和 Console 财务工作台。
 - 保留：`shared/finance/money.py` 的 Decimal 金额规则；财务模块菜单与权限（2026-11 起为身份“后台页面”中的“财务”模块：可见=查看，可操作=制单与采集；飞书/微信/AI 助手的财务查询与采集另按身份“机器人”组的“财务数据”“财务采集”，见 `../../docs/identity_and_unified_chat.md`）；财务数据源页 `/modules/finance/data-sources`（新连接器将在此管理）。
 
-现状（2026-11-07 P1–P5 全部完成，尚未发布到 ECS）：
+现状（2026-11-07 P1–P5 全部完成，同日随 0186a523 发布到 ECS）：
 
 - `/modules/finance` 的页签依次为：开单确认、凭证、科目余额表、明细账、序时账、往来核销、账龄与对账单、来源与流水、规则与待审、报表、月度封账、科目、设置。旧 `/finance/*` 接口已删除，新的 `/finance/*` 只属于总账。
 - AI 与飞书的财务查询 `query_business_finance` 读取总账，见下文“P5”。旧融辉财务插件实例已由用户卸载。
@@ -44,11 +44,12 @@ updated: 2026-12-02
 - 到付（2026-12-02 用户要求）：账单行加“到付”列、顶部加到付合计与单数。到付金额＝该单融辉结算明细里“派到付款”（负数，网点代收的到付款转给融辉）的相反数，只显示，不进融辉结算金额、应付和差额；没有派到付款的单留空。
 - 不算派送费的配送方式（2026-11-26）：到货表“配送方式”原文在设置“不算派送费的配送方式”里的单（默认“自提”＝开单自提）派送费留空，不需要派送费规则和结算重量，仍可确认，应付只含增值费；确认记录的派送费与规则同时为空（迁移 095 放宽确认约束）。“预约自提”是否也不算由设置决定，默认照常算。
 - 查询：Console `GET /finance/delivery-bills` → Agent `GET /internal/v1/admin/finance/delivery-bills`（`agent/agent/delivery_bills_api.py`）：读设置 → 经普通业务接口 `delivery-bill-settlements`（登记账号使用）实时读融辉结算明细 → 读每日到货表（`tools/daily_sign_store.list_station_arrivals`，组合根注入）→ `shared/finance/delivery_bills.build_bill` 组账单，结果在 Agent 进程内保留 30 分钟快照。确认、撤销都引用快照里服务端组成的行与指纹（不信任浏览器传来的金额），写入后用同一份融辉数据和最新库内状态重组。失败按原因显示，不给旧数据。账单另报三类核对：融辉未结算（不进账单）、融辉已结算但每日到货表没有、到货表缺统计的日期。
+- 批量单号查询（2026-11-29 用户要求）：筛选栏“批量单号”可粘贴或上传 xlsx/csv/txt 单号，走只读 `POST /finance/delivery-bills/query`（Agent 同名 `POST /query`），只列清单里的单并按上传顺序排列，汇总与确认也只算这些单；清单里不在账单的单号逐个写明原因。这时不看页面上的到货表日期：每单按它第一次出现在每日到货表的日期计，融辉结算按这些日期的最早～最晚再加往后多查天数读取（合计不超过 93 天）；到货表里一单都没有时不读融辉并说明。
 - 存储（迁移 093，`finance_db`；迁移 094 把派送费规则改为公斤段表 `segments_json`；迁移 095 给设置加增值费结算类型与不算派送费的配送方式、放宽确认约束）：`finance_delivery_fee_rules`（派送费规则版本）、`finance_delivery_bill_items`（每单确认；确认时记下融辉金额与分项、结算重量、派送费与规则版本（自提为空）、计算过程、增值费、应付合计）、`finance_delivery_bill_fee_lines`（2026-11-26 前人工增值费明细，只读保留）、`finance_delivery_bill_settings`（单行设置）。读写只在 `shared/finance/delivery_bill_repository.py`（`FinanceRepository` 的 mixin，`_write` 幂等、确认时 `FOR UPDATE` 锁单并在库里重选派送费规则）。
 - 权限：财务可见即可查看；可操作才能确认、撤销；派送费规则与设置只允许超级管理员（Console 与 Agent 各查一次）。
 - 页面：表格列为融辉结算金额（表头眼睛按钮可隐藏，汇总卡片“融辉结算金额”“差额”与详情里的融辉分项一起遮住，选择记在浏览器本地）、派送费（自提显示“—”）、增值费（下方列出类型）、其他收入（悬停看分项）、应付合计；汇总条多一张“其他收入”；导出 CSV 含其他收入。
 - 分给司机与司机结算（2026-12-01 用户定，迁移 097）：司机只登记名字（`finance_delivery_drivers`，可改名、停用，不删除；停用后不能再分新单）。账单里勾选的单（批量单号查出来后全选也行）点“分给司机”分给一个司机，可选已有司机、直接写新名字新建，或取消分配；没确认的单也能分，分配记在 `finance_delivery_bill_items.driver_id`（没有记录的单插一行 status=open）。每个司机可以单独设一套派送费规则（`finance_delivery_fee_rules.driver_id`，空＝默认规则；唯一约束改为“司机（默认为 0）＋执行日期”各一版在用）：没确认的单按所分司机执行日期不晚于到货表日期的最新一版算，司机没有就用默认规则；确认时在库里按同一口径重选。已确认的单换司机后适用规则与确认时不同就拒绝（先撤销确认），相同（或不算派送费的自提单）才能改。“司机结算”只读库、不读融辉：列出司机名下已确认、没结算的单（金额是确认时记下的派送费、增值费、应付合计，可按到货表日期筛选、勾选），没确认的单单独列出提醒、不结算；“生成结算单”（`finance_delivery_driver_settlements` 与每单快照 `finance_delivery_driver_settlement_lines`）在一个事务里锁定所选单、核对仍是该司机、已确认、未结算且版本没变，再把单的 `settlement_id` 指向结算单；结算后的单不能改分配、不能撤销确认。结算单可“标记已付款”（财务可操作），“作废”只允许超级管理员，作废后单解锁、结算单与明细快照保留。不进总账。接口：Agent `POST /assign`（快照行＋指纹，每单各自给结果）、`GET/POST /drivers`、`POST /drivers/{id}`、`GET /driver-settlements[/candidates|/{id}]`、`POST /driver-settlements`、`POST /driver-settlements/{id}/paid|void`；Console 同名路径转发。
-- 手机扫码分单结算（2026-12-02 用户定）：派件账单筛选栏“手机扫码分单”打开 `/modules/finance/delivery-bills/scan`（手机优先页面）。用手机摄像头连续扫主单条形码（Code 128/Code 39 一维码；主单上的二维码是下单链接，不认），扫到新单“嘀”一声、画面闪绿，重复的低音两声；列表实时显示每单单号与派费（应付司机＝派送费＋增值费，扫到即按单号调 `POST /query`，查询期间扫到的单下一批一起查），扫不出来可手动输入。选司机（可新建）后“分给司机并结算”：按全部单号重新查一次 → 没分配的分给该司机 → 能确认的确认 → 用这些单生成该司机的结算单（备注“手机扫码”）。不在账单里、已分给别的司机、已在结算单里、现在确认不了的单只列出来、不处理（用户选）。不新增接口，权限沿用各写接口（打开页面只要财务查看）。条码识别用本地 `console/static/vendor/zxing-library-0.23.0.min.js`（Apache-2.0，`ZXING-LICENSE.txt`）。
+- 手机扫码分单结算（2026-12-02 用户定）：派件账单筛选栏“手机扫码分单”打开 `/modules/finance/delivery-bills/scan`（手机优先页面）。用手机摄像头连续扫主单条形码（Code 128/Code 39 一维码；主单上的二维码是下单链接，不认），扫到新单“嘀”一声、画面闪绿，重复的低音两声；列表实时显示每单单号与派费（应付司机＝派送费＋增值费，扫到即按单号调 `POST /query`，查询期间扫到的单下一批一起查），扫不出来可手动输入。选司机（可新建）后“分给司机并结算”：按全部单号重新查一次 → 没分配的分给该司机 → 能确认的确认 → 用这些单生成该司机的结算单（备注“手机扫码”）。不在账单里、已分给别的司机、已在结算单里、现在确认不了的单只列出来、不处理（用户选）。2026-12-02 加“先保存”：只把这些单分给所选司机并确认、不生成结算单，之后在电脑上的“司机结算”里结算。不新增接口，权限沿用各写接口（打开页面只要财务查看）。条码识别用本地 `console/static/vendor/zxing-library-0.23.0.min.js`（Apache-2.0，`ZXING-LICENSE.txt`）。
 - 回归：`../../tests/test_finance_delivery_bills.py`、`../../tests/test_finance_delivery_bills_mysql.py`、`../../tests/test_delivery_bills_api.py`、`../../console/tests/test_finance_delivery_bills.py`、`../../console/tests/test_finance_delivery_bills_browser.py`。融辉字段核实见 `../tms_docs/prepayment_bills_capture.md`。
 
 ## 目标架构

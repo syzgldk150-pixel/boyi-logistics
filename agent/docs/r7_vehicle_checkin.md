@@ -2,7 +2,7 @@
 module: R7车线每日打卡
 type: 维护手册
 status: active
-updated: 2026-10-29
+updated: 2026-10-30
 ---
 
 # R7车线每日打卡

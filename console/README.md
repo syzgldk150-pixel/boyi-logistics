@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-07
+updated: 2026-11-16
 source_of_truth: console/AGENTS.md
 ---
 

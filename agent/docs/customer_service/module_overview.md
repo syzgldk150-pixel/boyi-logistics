@@ -4,14 +4,14 @@ type: 模块文档
 tags: [客服系统, 问题件, 融辉, 韵达, 原页接口, Console, Agent]
 related: [../code_navigation_index.md, ../project_overview.md]
 status: active
-updated: 2026-11-27
+updated: 2026-12-03
 ---
 
 # 客服系统模块说明
 
 ## 当前范围
 
-第一版只实现“问题件处理闭环”，不做差错、调拨件、导出、模板下载、批量导入或批量登记。
+菜单名“问题件处理”（2026-12-02 前叫“客户服务”，归入侧栏“运单业务”），以问题件处理闭环为主。子页“投诉/仲裁”（`/modules/customer-service/complaints`，读取 `/customer-service/complaints/cases`）与首页消息中心同一读取与处理，见 [首页消息与收到工单](../../../docs/monitoring_messages.md)；工单、投诉、申诉、代取件、调拨件、仲裁在博益按原页处理，见下文“原页处理动作”。本页不做差错、导出、模板下载、批量导入或批量登记。
 
 - Console 页面入口：`/modules/customer-service`
 - Console 设置接口：`GET/POST /customer-service/problem-settings`

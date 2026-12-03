@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-10-29
+updated: 2026-11-13
 ---
 
 # Nginx 生产边界
