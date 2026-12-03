@@ -1035,6 +1035,9 @@ def test_arrival_archive_binds_target_date_sheet_and_exact_rows(
         ),
     )
 
+    formats = _FakeArchiveFormats()
+    monkeypatch.setattr(arrival, "_invoke_feishu", formats)
+
     result = arrival._archive_arrival_stats_sheet(
         resource_id,
         records,
@@ -1043,6 +1046,8 @@ def test_arrival_archive_binds_target_date_sheet_and_exact_rows(
 
     assert result["verified"] is True
     assert result["target_date"] == "2026-08-15"
+    assert result["format_verified"] is True
+    assert formats.rules[0]["properties"]["ranges"] == ["A2:S2"]
 
 
 def test_arrival_archive_rejects_add_ack_for_another_fresh_sheet(
@@ -1236,3 +1241,74 @@ def test_archive_add_rejected_by_feishu_fails_explicitly(
         )
 
     assert exc.value.code == "BROKER_WRITE_FAILED"
+
+
+class _FakeArchiveFormats:
+    """In-memory Feishu conditional-format API for the archive tab."""
+
+    def __init__(self, rules=None, *, lose_ack=False):
+        self.rules = list(rules or [])
+        self.writes = []
+        self.lose_ack = lose_ack
+
+    def __call__(self, action, params):
+        assert params["range"].startswith("Archive!")
+        if action == "read_sheet_formats":
+            return {"rules": [dict(rule) for rule in self.rules]}
+        assert action == "write_sheet_format"
+        self.writes.append(params)
+        cells = params["range"].split("!", 1)[1]
+        rule = {"rule_id": params.get("rule_id") or f"r{len(self.rules) + 1}",
+                "properties": {**params["properties"], "ranges": [cells]}}
+        self.rules = [item for item in self.rules if item["rule_id"] != rule["rule_id"]] + [rule]
+        if self.lose_ack:
+            raise RuntimeError("ack lost")
+        return {"ok": True}
+
+
+def _archive_rule(cells, rule_id="keep", formula=arrival.ARCHIVE_QUANTITY_FORMULA):
+    return {"rule_id": rule_id, "properties": {
+        "rule_type": "expression", "attrs": [{"formula": [formula]}],
+        "style": {"back_color": "#FFFF00"}, "ranges": [cells]}}
+
+
+def test_archive_format_creates_yellow_mismatch_rule_on_data_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    other = _archive_rule("A2:A9", rule_id="other", formula="=$A2>1")
+    formats = _FakeArchiveFormats([other])
+    monkeypatch.setattr(arrival, "_invoke_feishu", formats)
+
+    result = arrival._sync_archive_quantity_format("managed-token", "Archive", 156)
+
+    assert result["verified"] is True and result["range"] == "A2:S157"
+    created = formats.writes[0]
+    assert "rule_id" not in created
+    assert created["properties"]["attrs"] == [{"formula": ['=AND($S2<>"",$E2<>"",VALUE($S2)<>VALUE($E2))']}]
+    assert created["properties"]["style"]["back_color"] == "#FFFF00"
+    assert other in formats.rules  # 不动其他规则
+
+
+def test_archive_format_reranges_existing_rule_and_skips_when_already_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    formats = _FakeArchiveFormats([_archive_rule("A2:S10")])
+    monkeypatch.setattr(arrival, "_invoke_feishu", formats)
+    arrival._sync_archive_quantity_format("managed-token", "Archive", 20)
+    assert [write.get("rule_id") for write in formats.writes] == ["keep"]
+    assert formats.rules[0]["properties"]["ranges"] == ["A2:S21"]
+
+    arrival._sync_archive_quantity_format("managed-token", "Archive", 20)
+    assert len(formats.writes) == 1
+
+
+def test_archive_format_lost_ack_is_proved_by_readback_without_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    formats = _FakeArchiveFormats(lose_ack=True)
+    monkeypatch.setattr(arrival, "_invoke_feishu", formats)
+    monkeypatch.setattr(arrival.time, "sleep", lambda _seconds: None)
+    assert arrival._sync_archive_quantity_format("managed-token", "Archive", 3)["verified"] is True
+    assert len(formats.writes) == 1
+
+
+def test_archive_format_rejects_duplicate_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    formats = _FakeArchiveFormats([_archive_rule("A2:S3", "a"), _archive_rule("A2:S3", "b")])
+    monkeypatch.setattr(arrival, "_invoke_feishu", formats)
+    with pytest.raises(arrival.PluginExecutionError):
+        arrival._sync_archive_quantity_format("managed-token", "Archive", 2)
+    assert formats.writes == []

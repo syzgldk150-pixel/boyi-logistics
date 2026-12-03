@@ -1233,6 +1233,72 @@ def _make_archive_room(spreadsheet_token: str, target_date: str) -> None:
     )
 
 
+# 2026-12-03 用户定：历史到货表每天一页，没到齐（到货件数 S 与件数 E 都有值且不相等）
+# 整行标黄，公式与每日到货表上用户手工设的条件格式一致。
+ARCHIVE_QUANTITY_FORMULA = '=AND($S2<>"",$E2<>"",VALUE($S2)<>VALUE($E2))'
+ARCHIVE_QUANTITY_COLOR = "#FFFF00"
+
+
+def _sync_archive_quantity_format(
+    spreadsheet_token: str,
+    sheet_id: str,
+    data_rows: int,
+) -> dict[str, Any]:
+    """Keep exactly one yellow mismatch rule on the archive tab's data rows.
+
+    Runs only after the archive values were written and read back.  The rule
+    is matched by its exact formula, created once and later only re-ranged; a
+    lost acknowledgement is reconciled by fresh readback, never replayed.
+    """
+
+    if data_rows <= 0:
+        return {"verified": True, "skipped": True}
+    cells = f"A2:S{data_rows + 1}"
+    target = {"spreadsheet_token": spreadsheet_token, "range": f"{sheet_id}!{cells}"}
+
+    def read_rule() -> Mapping[str, Any] | None:
+        try:
+            result = _invoke_feishu("read_sheet_formats", dict(target))
+        except Exception as exc:
+            _unknown("arrival archive format readback failed", cause=exc)
+        rules = result.get("rules") if isinstance(result, Mapping) else None
+        if not isinstance(rules, list):
+            _unknown("arrival archive format snapshot is invalid")
+        matches = [
+            rule for rule in rules
+            if rule["properties"].get("rule_type") == "expression"
+            and rule["properties"].get("attrs") == [{"formula": [ARCHIVE_QUANTITY_FORMULA]}]
+        ]
+        if len(matches) > 1:
+            raise _error("arrival archive has duplicate quantity format rules", "BROKER_RESOURCE_MISMATCH")
+        return matches[0] if matches else None
+
+    current = read_rule()
+    style = dict(current["properties"].get("style") or {}) if current else {}
+    properties: dict[str, Any] = {
+        "rule_type": "expression",
+        "attrs": [{"formula": [ARCHIVE_QUANTITY_FORMULA]}],
+        "style": {**style, "back_color": ARCHIVE_QUANTITY_COLOR},
+    }
+    if current and "has_ref" in current["properties"]:
+        properties["has_ref"] = current["properties"]["has_ref"]
+    expected = {**properties, "ranges": [cells]}
+
+    def matches(rule: object) -> bool:
+        return isinstance(rule, Mapping) and rule.get("properties") == expected
+
+    if not matches(current):
+        arguments: dict[str, Any] = {**target, "properties": properties}
+        if current:
+            arguments["rule_id"] = current["rule_id"]
+        try:
+            _invoke_feishu("write_sheet_format", arguments)
+        except Exception:
+            pass  # 结果以下面的新鲜回读为准，不重放写入
+        current = _retry_readback(read_rule, matches, label="arrival archive quantity format")
+    return {"verified": True, "range": cells, "rule_id": current["rule_id"]}
+
+
 def _archive_arrival_stats_sheet(
     resource_id: str,
     records: list[dict[str, Any]],
@@ -1364,12 +1430,24 @@ def _archive_arrival_stats_sheet(
         expected,
         label="arrival archive",
     )
+    # 标黄只是展示：数据已写入并核对，格式失败只记日志、不让统计失败（用户 2026-12-03）。
+    try:
+        format_result = _sync_archive_quantity_format(
+            resource["spreadsheet_token"], sheet_id, len(values) - 1,
+        )
+    except Exception as exc:
+        logger.warning(
+            "arrival archive quantity format not verified date=%s code=%s",
+            target_date, getattr(exc, "code", type(exc).__name__),
+        )
+        format_result = {"verified": False}
     return {
         "ok": True,
         "verified": True,
         "record_count": len(records),
         "target_date": target_date,
         "readback_sha256": _records_sha256([{"row": row} for row in observed]),
+        "format_verified": format_result.get("verified") is True,
     }
 
 
