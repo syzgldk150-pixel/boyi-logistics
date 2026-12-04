@@ -293,7 +293,8 @@
     configRoot.replaceChildren();
     configRoot.classList.add("settings-config");
     const schema = settings.config_schema || {};
-    const properties = schema.properties || {};
+    // 处理流程（x-flow）在自动化卡片的“处理流程”里用积木调整，这里不显示、保存时原样保留（2026-12-04）。
+    const properties = Object.fromEntries(Object.entries(schema.properties || {}).filter(([, spec]) => !spec?.["x-flow"]));
     const required = new Set(schema.required || []);
     if (!Object.keys(properties).length) {
       addEmpty(configRoot, "这个插件没有额外业务参数。");
@@ -430,6 +431,9 @@
     if (folded instanceof HTMLDetailsElement) folded.open = true;
     if (!form.reportValidity()) throw new Error("请先完成必填设置。");
     const config = {};
+    Object.entries(context.config_schema?.properties || {}).forEach(([name, spec]) => {
+      if (spec?.["x-flow"] && context.config?.[name] !== undefined) config[name] = context.config[name];
+    });
     configRoot.querySelectorAll("[data-config-field]").forEach(input => {
       const name = input.dataset.configField;
       const type = input.dataset.valueType;

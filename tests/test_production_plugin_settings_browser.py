@@ -63,7 +63,8 @@ def test_every_production_package_settings_renders_and_preserves_object_array_an
                     "application/javascript" if ".js" in route.request.url else "text/css")))
             page.goto("http://localhost:19422/index.html?bridge_session=synthetic-session")
             page.get_by_text("已载入当前设置。", exact=True).wait_for(timeout=5000)
-            assert page.locator("[data-config-field]").count() == len(settings["config_schema"]["properties"])
+            shown = [spec for spec in settings["config_schema"]["properties"].values() if "x-flow" not in spec]
+            assert page.locator("[data-config-field]").count() == len(shown)
             assert page.locator("[data-account-role]").count() == len(settings["account_roles"])
             assert page.locator("[data-resource-role]").count() == len(settings["resource_roles"])
             if round_trip:
@@ -105,7 +106,8 @@ def _open_send_settings(browser, tmp_path, plugin_id, config, replies):
     settings = {
         "config_schema": manifest["config_schema"], "config": config,
         "account_roles": manifest["account_roles"], "resource_roles": manifest["resource_roles"],
-        "account_bindings": {role["role"]: f"acct-{role['role']}" for role in manifest["account_roles"]},
+        "account_bindings": {role["role"]: [f"acct-{role['role']}"] if role.get("collection") else f"acct-{role['role']}"
+                             for role in manifest["account_roles"]},
         "resource_bindings": {role["role"]: f"res-{role['role']}" for role in manifest["resource_roles"]},
         "project_configuration_version": 7,
     }
@@ -191,3 +193,26 @@ def test_send_settings_offer_reload_after_a_version_conflict(tmp_path):
         assert not reload.is_visible()
         page.close()
         browser.close()
+
+
+def test_flow_is_not_shown_and_is_kept_as_saved(tmp_path):
+    """处理流程在卡片里用积木改；设置页提交空 {} 曾被宿主拒绝（2026-12-04 用户截图）。"""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        saved_flow = {"steps": [{"block": "candidates", "params": {}}]}
+        for config, expected in (({}, None), ({"flow": saved_flow}, saved_flow)):
+            page = _open_send_settings(browser, _fresh(tmp_path, bool(config)), "customer_problem_auto_reply_v2", config,
+                                       [{"ok": True, "data": {"project_configuration_version": 8}}])
+            assert page.locator('[data-config-field="flow"]').count() == 0
+            page.get_by_role("button", name="保存插件设置").click()
+            page.locator("[data-settings-feedback]").filter(has_text="插件设置已保存").wait_for()
+            sent = page.evaluate("window.fixtureRequests.find(r => r.operation === 'save').payload.config")
+            assert sent.get("flow") == expected
+            page.close()
+        browser.close()
+
+
+def _fresh(root, key):
+    path = root / f"flow-{key}"
+    path.mkdir()
+    return path
