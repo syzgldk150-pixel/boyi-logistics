@@ -334,28 +334,62 @@
       return;
     }
     settings.account_roles.forEach(role => {
+      const saved = settings.account_bindings?.[role.role];
+      const candidates = accounts.filter(item => role.allowed_systems.includes(item.system));
+      if (role.collection === true || role.binding_cardinality === "many") {
+        // 多个账号用勾选列表：原生多选框要按住 Ctrl 才能多选，也看不出选了哪些（2026-12-04 用户截图）。
+        const group = document.createElement("fieldset");
+        group.className = "settings-field settings-choices";
+        group.dataset.accountRole = role.role;
+        group.dataset.multiple = "true";
+        group.dataset.required = role.required === true ? "true" : "false";
+        const legend = document.createElement("legend");
+        legend.append(heading(fieldLabel(role.role), role.required === true));
+        group.append(legend);
+        const selected = new Set(Array.isArray(saved) ? saved : []);
+        const list = document.createElement("div");
+        list.className = "settings-choices__list";
+        const addChoice = (value, name, status, disabled, warning) => {
+          const item = document.createElement("label");
+          item.className = "settings-choice";
+          const box = document.createElement("input");
+          box.type = "checkbox";
+          box.value = value;
+          box.checked = selected.has(value);
+          box.disabled = disabled || !available;
+          const text = document.createElement("span");
+          text.className = "settings-choice__name";
+          text.textContent = name;
+          const state = document.createElement("span");
+          state.className = "settings-choice__status" + (warning ? " is-warning" : "");
+          state.textContent = status;
+          item.append(box, text, state);
+          list.append(item);
+        };
+        candidates.forEach(item => addChoice(item.account_ref, item.name, item.status_label, item.available !== true && !selected.has(item.account_ref), item.available !== true));
+        selected.forEach(reference => {
+          if (!candidates.some(item => item.account_ref === reference)) addChoice(reference, "原账号当前不可用", "取消勾选即可移除", false, true);
+        });
+        if (!list.childElementCount) list.append(note("还没有可用的账号，请先在账号管理中添加。"));
+        group.append(list, note("可勾选多个账号，每个勾选的账号都会处理。"));
+        accountRoot.append(group);
+        return;
+      }
       const label = document.createElement("label");
       label.className = "settings-field";
       const select = document.createElement("select");
       select.dataset.accountRole = role.role;
       select.required = role.required === true;
-      select.multiple = role.collection === true || role.binding_cardinality === "many";
       label.append(heading(fieldLabel(role.role), role.required === true));
-      if (select.multiple) select.size = 4;
-      else select.append(new Option("请选择账号", ""));
-      accounts.filter(item => role.allowed_systems.includes(item.system)).forEach(item => {
+      select.append(new Option("请选择账号", ""));
+      candidates.forEach(item => {
         const option = new Option(`${item.name} · ${item.status_label}`, item.account_ref);
         option.disabled = item.available !== true;
         select.append(option);
       });
-      const saved = settings.account_bindings?.[role.role];
-      if (select.multiple) {
-        const selected = new Set(Array.isArray(saved) ? saved : []);
-        Array.from(select.options).forEach(option => { option.selected = selected.has(option.value); });
-      } else select.value = String(saved || "");
+      select.value = String(saved || "");
       if (!available) select.disabled = true;
       label.append(select);
-      if (select.multiple) label.append(note("可选择多个账号；按住 Ctrl（Mac 为 Command）增减选择。"));
       accountRoot.append(label);
     });
     if (!available) addEmpty(accountRoot, "账号列表暂时读不到，账号选择先保持不变。");
@@ -413,11 +447,12 @@
       }
     });
     const accountBindings = {};
-    accountRoot.querySelectorAll("[data-account-role]").forEach(select => {
-      if (select.multiple) {
-        const values = Array.from(select.selectedOptions, option => option.value);
-        if (values.length) accountBindings[select.dataset.accountRole] = values;
-      } else if (select.value) accountBindings[select.dataset.accountRole] = select.value;
+    accountRoot.querySelectorAll("[data-account-role]").forEach(control => {
+      if (control.dataset.multiple === "true") {
+        const values = Array.from(control.querySelectorAll("input[type=checkbox]:checked"), box => box.value);
+        if (values.length) accountBindings[control.dataset.accountRole] = values;
+        else if (control.dataset.required === "true") throw new Error(`请至少勾选一个${fieldLabel(control.dataset.accountRole)}。`);
+      } else if (control.value) accountBindings[control.dataset.accountRole] = control.value;
     });
     const resourceBindings = {};
     resourceRoot.querySelectorAll("[data-resource-role]").forEach(select => { if (select.value) resourceBindings[select.dataset.resourceRole] = select.value; });

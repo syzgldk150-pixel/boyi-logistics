@@ -73,6 +73,18 @@ def test_every_production_package_settings_renders_and_preserves_object_array_an
                 assert saved["config"] == settings["config"]
                 assert saved["account_bindings"] == settings["account_bindings"]
                 assert saved["expected_project_configuration_version"] == 3
+                # Several accounts are a checkbox list, not a Ctrl-click multi-select (2026-12-04).
+                assert page.locator("select[multiple]").count() == 0
+                choices = page.locator('[data-account-role="sources"] input[type=checkbox]')
+                assert choices.count() == 2 and all(choices.nth(i).is_checked() for i in range(2))
+                page.get_by_label("ref-b").uncheck()
+                page.get_by_role("button", name="保存插件设置").click()
+                page.wait_for_function("window.fixtureSaves.length === 2")
+                assert page.evaluate("window.fixtureSaves[1]")["account_bindings"] == {"sources": ["ref-a"]}
+                page.get_by_label("ref-a").uncheck()
+                page.get_by_role("button", name="保存插件设置").click()
+                page.locator("[data-settings-feedback]").filter(has_text="请至少勾选一个").wait_for()
+                assert page.evaluate("window.fixtureSaves.length") == 2
             if not round_trip:
                 checked.append(manifest["plugin_id"])
             page.close()
