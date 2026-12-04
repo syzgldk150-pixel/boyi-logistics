@@ -576,21 +576,13 @@
       }
       if (action === "uninstall") {
         const article = card.closest("[data-automation-task-row]");
-        const provider = article?.dataset.automationProvider || "";
         const enabled = card.querySelector('[data-extension-action="disable"]') instanceof HTMLButtonElement;
         article?.remove();
-        const providerTab = document.querySelector(`[data-automation-provider-tab][data-provider="${CSS.escape(provider)}"]`);
-        const providerCount = providerTab?.querySelector(".auto-provider-count");
-        if (providerCount instanceof HTMLElement) {
-          providerCount.textContent = String(Math.max(0, Number(providerCount.textContent || "0") - 1));
-        }
-        if (providerTab?.getAttribute("aria-selected") === "true") {
-          const total = document.querySelector("[data-total-count]");
-          const enabledTotal = document.querySelector("[data-enabled-count]");
-          if (total instanceof HTMLElement) total.textContent = String(Math.max(0, Number(total.textContent || "0") - 1));
-          if (enabled && enabledTotal instanceof HTMLElement) {
-            enabledTotal.textContent = String(Math.max(0, Number(enabledTotal.textContent || "0") - 1));
-          }
+        const total = document.querySelector("[data-total-count]");
+        const enabledTotal = document.querySelector("[data-enabled-count]");
+        if (total instanceof HTMLElement) total.textContent = String(Math.max(0, Number(total.textContent || "0") - 1));
+        if (enabled && enabledTotal instanceof HTMLElement) {
+          enabledTotal.textContent = String(Math.max(0, Number(enabledTotal.textContent || "0") - 1));
         }
         return;
       }

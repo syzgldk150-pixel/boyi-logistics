@@ -677,18 +677,6 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
         # Account candidate lists and external resource checks belong to settings.
         # Runtime readiness in the signed catalog still gates every action.
         automation_account_warning = ""
-        automation_provider_counts = {
-            provider: sum(1 for row in tasks if str(row.get("provider") or "ronghui") == provider)
-            for provider in AUTOMATION_PROVIDER_LABELS
-        }
-        automation_provider_enabled_counts = {
-            provider: sum(
-                1
-                for row in tasks
-                if str(row.get("provider") or "ronghui") == provider and row.get("enabled_value")
-            )
-            for provider in AUTOMATION_PROVIDER_LABELS
-        }
 
         template = self.template_env.get_template("automation.html")
         body = template.render(
@@ -703,9 +691,6 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
             management_url={"automation": "/automations", "finance": "/modules/finance/data-sources", "customer_service": "/modules/customer-service/data-sources"}[module],
             scheduled_task_count=len(tasks),
             enabled_task_count=sum(1 for row in tasks if row.get("enabled_value")),
-            automation_provider_labels=AUTOMATION_PROVIDER_LABELS,
-            automation_provider_counts=automation_provider_counts,
-            automation_provider_enabled_counts=automation_provider_enabled_counts,
             automation_db_warning=automation_db_warning,
             automation_account_warning=automation_account_warning,
             automation_approval_policy_warning=automation_approval_policy_warning,

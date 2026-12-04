@@ -198,9 +198,6 @@
   </div>
   {% endif %}
 
-  {# ── 分类切换 ── #}
-  {% set provider_counts = automation_provider_counts | default({}, true) %}
-  {% set provider_enabled_counts = automation_provider_enabled_counts | default({}, true) %}
   <div class="auto-provider-bar">
     <div class="auto-filter-row">
       <label class="automation-toolbar-field automation-toolbar-field--search">
@@ -217,26 +214,14 @@
         </select>
       </label>
     </div>
-    <div class="auto-provider-tabs" role="tablist" aria-label="自动化分类">
-      <button class="auto-provider-tab" type="button" role="tab" data-automation-provider-tab data-provider="ronghui" aria-selected="true">
-        <i data-feather="truck"></i>
-        <span>融辉</span>
-        <strong class="auto-provider-count">{{ provider_counts.get('ronghui', 0) }}</strong>
-      </button>
-      <button class="auto-provider-tab" type="button" role="tab" data-automation-provider-tab data-provider="yunda" aria-selected="false">
-        <i data-feather="truck"></i>
-        <span>韵达</span>
-        <strong class="auto-provider-count">{{ provider_counts.get('yunda', 0) }}</strong>
-      </button>
-    </div>
     <div class="auto-stats-bar">
       <span class="auto-stat">
         <i data-feather="layers"></i>
-        共 <strong data-total-count>{{ provider_counts.get('ronghui', scheduled_tasks|length) }}</strong> 个任务
+        共 <strong data-total-count>{{ scheduled_tasks|length }}</strong> 个任务
       </span>
       <span class="auto-stat">
         <i data-feather="check-circle"></i>
-        <strong data-enabled-count>{{ provider_enabled_counts.get('ronghui', enabled_task_count) }}</strong> 个已启用
+        <strong data-enabled-count>{{ enabled_task_count }}</strong> 个已启用
       </span>
     </div>
   </div>
@@ -269,7 +254,6 @@
       data-sort-name="{{ task.name_value|lower }}"
       data-sort-recent="{{ task.last_activity_value }}"
       data-sort-mode="{{ task.task_mode }}"
-      data-automation-provider="{{ task.provider | default('ronghui', true) }}"
       data-plugin-id="{{ task.plugin.plugin_id if task.plugin else '' }}"
     >
       {% set is_scan_preview_workflow = task.plugin and task.plugin.plugin_id == 'sync_scan_codes_v2' %}
@@ -706,7 +690,7 @@
 {% block scripts %}
 <script src="/static/module_data_sources.js?v=v32"></script>
 {{ super() }}
-<script src="/static/extensions.js?v=20261203-cardonly"></script>
+<script src="/static/extensions.js?v=20261204-onelist"></script>
 <script>
 (() => {
   const pageRoot = document.querySelector(".main-content:not([hidden])");
@@ -952,48 +936,13 @@
     card?.classList.remove("is-mobile-expanded");
   }
 
-  const AUTOMATION_PROVIDER_KEY = "shipnow:automation-provider";
-  const AUTOMATION_PROVIDERS = new Set(["ronghui", "yunda"]);
-
-  function readAutomationProvider() {
-    try {
-      const saved = window.localStorage.getItem(AUTOMATION_PROVIDER_KEY);
-      if (AUTOMATION_PROVIDERS.has(saved)) return saved;
-    } catch {}
-    return "ronghui";
-  }
-
-  function currentAutomationProvider() {
-    const selected = pageRoot.querySelector("[data-automation-provider-tab][aria-selected='true']");
-    const provider = selected ? selected.dataset.provider : "";
-    return AUTOMATION_PROVIDERS.has(provider) ? provider : "ronghui";
-  }
-
-  function rowMatchesAutomationProvider(row, provider) {
-    return (row.dataset.automationProvider || "ronghui") === provider;
-  }
-
-  function updateAutomationStats(rows, provider) {
+  // 2026-12-04 用户定：自动化不再分融辉/韵达，所有插件一个列表。
+  function updateAutomationStats(rows) {
     const totalCounter = pageRoot.querySelector("[data-total-count]");
     const enabledCounter = pageRoot.querySelector("[data-enabled-count]");
-    const scopedRows = rows.filter(row => rowMatchesAutomationProvider(row, provider));
-    const enabled = scopedRows.filter(row => row.querySelector("[data-automation-toggle]:checked")).length;
-    if (totalCounter) totalCounter.textContent = scopedRows.length;
+    const enabled = rows.filter(row => row.querySelector("[data-automation-toggle]:checked")).length;
+    if (totalCounter) totalCounter.textContent = rows.length;
     if (enabledCounter) enabledCounter.textContent = enabled;
-  }
-
-  function setAutomationProvider(provider, persist = true) {
-    const nextProvider = AUTOMATION_PROVIDERS.has(provider) ? provider : "ronghui";
-    pageRoot.querySelectorAll("[data-automation-provider-tab]").forEach(tab => {
-      const selected = tab.dataset.provider === nextProvider;
-      tab.setAttribute("aria-selected", selected ? "true" : "false");
-      tab.classList.toggle("is-active", selected);
-      tab.setAttribute("tabindex", selected ? "0" : "-1");
-    });
-    if (persist) {
-      try { window.localStorage.setItem(AUTOMATION_PROVIDER_KEY, nextProvider); } catch {}
-    }
-    applyListState();
   }
 
   /* ── 统计栏实时同步 ── */
@@ -1001,7 +950,7 @@
     const list = pageRoot.querySelector("[data-automation-list]");
     if (!list) return;
     const rows = Array.from(list.querySelectorAll("[data-automation-task-row]"));
-    updateAutomationStats(rows, currentAutomationProvider());
+    updateAutomationStats(rows);
   }
 
   /* ── 初始化每个表单 ── */
@@ -2633,9 +2582,8 @@
     const empty = pageRoot.querySelector("[data-automation-empty]");
     const query = (pageRoot.querySelector("[data-automation-search]")?.value || "").trim().toLocaleLowerCase();
     const mode = sortSelect ? sortSelect.value : "name";
-    const provider = currentAutomationProvider();
     const rows = Array.from(list.querySelectorAll("[data-automation-task-row]"));
-    updateAutomationStats(rows, provider);
+    updateAutomationStats(rows);
 
     const modeOrder = { manual: 0, scheduled: 1, webhook: 2 };
     rows.sort((a, b) => {
@@ -2653,31 +2601,16 @@
 
     let visible = 0;
     rows.forEach(r => {
-      const providerOk = rowMatchesAutomationProvider(r, provider);
-      const ok = providerOk && (!query || (r.dataset.searchText || "").toLocaleLowerCase().includes(query));
+      const ok = !query || (r.dataset.searchText || "").toLocaleLowerCase().includes(query);
       r.hidden = !ok;
       if (ok) visible++;
     });
     if (empty) empty.hidden = visible > 0;
   }
 
-  pageRoot.querySelectorAll("[data-automation-provider-tab]").forEach(tab => {
-    tab.addEventListener("click", () => setAutomationProvider(tab.dataset.provider || "ronghui"));
-    tab.addEventListener("keydown", event => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      setAutomationProvider(tab.dataset.provider === "yunda" ? "ronghui" : "yunda");
-      pageRoot.querySelector("[data-automation-provider-tab][aria-selected='true']")?.focus();
-    });
-  });
   pageRoot.querySelector("[data-automation-sort]")?.addEventListener("change", applyListState);
   pageRoot.querySelector("[data-automation-search]")?.addEventListener("input", applyListState);
-  const requestedTask = new URLSearchParams(window.location.search).get("open_task");
-  const requestedRow = requestedTask
-    ? Array.from(pageRoot.querySelectorAll("[data-automation-task-row]")).find(row => row.dataset.taskId === requestedTask)
-    : null;
-  // 指定了要打开的插件（如刚安装完）：切到它的平台并记住，回到本页时仍停在这里。
-  setAutomationProvider(requestedRow?.dataset.automationProvider || readAutomationProvider(), Boolean(requestedRow));
+  applyListState();
 
   /* ── ㊲ 快捷执行 ── */
   const quickbar = pageRoot.querySelector("[data-quickbar]");
@@ -2852,7 +2785,6 @@
         delete pill.dataset.quickPending;
         setPillState(pill, "", name);
         setHint("");
-        if ((row.dataset.automationProvider || "ronghui") !== currentAutomationProvider()) setAutomationProvider(row.dataset.automationProvider || "ronghui");
         row.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
         return;
       }
