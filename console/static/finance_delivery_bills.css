@@ -203,3 +203,21 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
 .db-refresh-result summary { cursor: pointer; font-weight: 600; }
 .db-refresh-result table { margin-top: 8px; }
 .db-refresh-notes { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: var(--fs-caption); }
+
+/* 算给司机的增值费（2026-12-04）：每版规则勾选业务手册的费用，每项对应一个融辉结算类型。 */
+.db-va { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.db-va legend { padding: 0; margin-bottom: 6px; font-size: var(--fs-body); font-weight: 500; color: var(--text-secondary); }
+.db-va-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.db-va-row { display: grid; grid-template-columns: minmax(140px, 220px) minmax(0, 1fr); align-items: center; gap: 6px 12px; }
+.db-va-row label { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; }
+.db-va-row input[type="checkbox"] { appearance: auto; -webkit-appearance: auto; width: auto; min-height: 0; margin: 0; }
+.db-va-row input[data-va-type] { min-width: 0; width: 100%; max-width: 320px; box-sizing: border-box; }
+.db-va-row input[data-va-type]:disabled { background: var(--bg-subtle); }
+.db-va-summary { margin: 0; font-size: var(--fs-caption); color: var(--text-secondary); line-height: 1.6; }
+.db-va-edit { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line-subtle); }
+.db-va-edit[hidden] { display: none; }
+.db-va-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (max-width: 767px) {
+  .db-va-row { grid-template-columns: minmax(0, 1fr); }
+  .db-va-row label { min-height: 44px; }
+}

@@ -29,6 +29,7 @@ from shared.finance.delivery_bills import (
     parse_extra_fee,
     parse_rule_form,
     parse_settings,
+    parse_value_added,
     segments_text,
     to_pay_from_types,
 )
@@ -43,7 +44,7 @@ _ITEM_COLUMNS = (
     " driver_id, assigned_by, assigned_at, settlement_id"
 )
 _RULE_COLUMNS = (
-    "id, driver_id, effective_from, segments_json, rounding, content_json, status, note, created_by,"
+    "id, driver_id, effective_from, segments_json, rounding, content_json, value_added_json, status, note, created_by,"
     " created_at, retired_by, retired_at, revision"
 )
 
@@ -71,7 +72,8 @@ def _derived(base: str, label: str) -> str:
 def _rule_view(row: Mapping[str, Any]) -> dict[str, Any]:
     return {"id": int(row["id"]), "driver_id": None if row.get("driver_id") is None else int(row["driver_id"]),
             "effective_from": _iso(row["effective_from"]), "segments": _load(row["segments_json"]),
-            "rounding": row["rounding"], "content": _load(row["content_json"]), "status": row["status"],
+            "rounding": row["rounding"], "content": _load(row["content_json"]),
+            "value_added": _load(row.get("value_added_json")), "status": row["status"],
             "note": row.get("note"), "created_by": row["created_by"], "created_at": _iso(row["created_at"]),
             "retired_by": row.get("retired_by"), "retired_at": _iso(row.get("retired_at")), "revision": int(row["revision"])}
 
@@ -189,7 +191,8 @@ class DeliveryBillsMixin:
         if not isinstance(form, Mapping):
             raise FinanceValidationError("派送费规则内容无效。")
         driver_id = parse_driver_id(form.get("driver_id"), allow_none=True)
-        rule = parse_rule_form({key: value for key, value in form.items() if key != "driver_id"})
+        value_added = parse_value_added(form.get("value_added"))
+        rule = parse_rule_form({key: value for key, value in form.items() if key not in {"driver_id", "value_added"}})
 
         def work(cursor: Any) -> dict[str, Any]:
             if driver_id is not None:
@@ -199,15 +202,41 @@ class DeliveryBillsMixin:
             if fetchone(cursor):
                 raise FinanceError("DELIVERY_RULE_DATE_TAKEN", "这个执行日期已有在用的派送费规则，请先作废旧版或换个日期。")
             cursor.execute("INSERT INTO finance_delivery_fee_rules (driver_id, effective_from, segments_json, rounding,"
-                           " content_json, note, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                           " content_json, value_added_json, note, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                            (driver_id, rule["effective_from"], json_text(segments_text(rule["segments"])), rule["rounding"],
-                            json_text(rule["content"]), rule["note"], actor.label))
+                            json_text(rule["content"]), None if value_added is None else json_text(value_added),
+                            rule["note"], actor.label))
             rule_id = int(cursor.lastrowid)
             return {"id": rule_id, "driver_id": driver_id, "effective_from": rule["effective_from"].isoformat()}
 
         return self._write(request_id=request_id, action="delivery_rule_create", target_type="delivery_fee_rule",
                            target_id=f"{driver_id or 0}:{rule['effective_from'].isoformat()}", payload=dict(form),
                            actor=actor, work=work)
+
+    def update_delivery_rule_value_added(self, rule_id: int, payload: Mapping[str, Any], *, request_id: Any,
+                                         actor: FinanceActor) -> dict[str, Any]:
+        """改一版在用规则勾选的增值费（2026-12-04）：只影响还没确认的单，已确认的单金额照旧。"""
+        if not isinstance(payload, Mapping) or set(payload) - {"expected_revision", "value_added"} \
+                or "value_added" not in payload:
+            raise FinanceValidationError("增值费内容无效。")
+        revision = expected_revision(payload.get("expected_revision"))
+        value_added = parse_value_added(payload.get("value_added"))
+
+        def work(cursor: Any) -> dict[str, Any]:
+            cursor.execute("SELECT status, revision FROM finance_delivery_fee_rules WHERE id=%s FOR UPDATE", (rule_id,))
+            row = fetchone(cursor)
+            if row is None:
+                raise FinanceNotFoundError("没有找到这版派送费规则。")
+            if row["status"] != "active":
+                raise FinanceError("DELIVERY_RULE_RETIRED", "这版规则已经作废。")
+            if int(row["revision"]) != revision:
+                raise FinanceError("DELIVERY_RULE_CHANGED", "规则已被别人修改，请刷新后重试。")
+            cursor.execute("UPDATE finance_delivery_fee_rules SET value_added_json=%s, revision=revision+1 WHERE id=%s",
+                           (None if value_added is None else json_text(value_added), rule_id))
+            return {"id": rule_id, "revision": revision + 1}
+
+        return self._write(request_id=request_id, action="delivery_rule_value_added", target_type="delivery_fee_rule",
+                           target_id=rule_id, payload=dict(payload), actor=actor, work=work)
 
     def retire_delivery_rule(self, rule_id: int, payload: Mapping[str, Any], *, request_id: Any,
                              actor: FinanceActor) -> dict[str, Any]:
@@ -273,6 +302,11 @@ class DeliveryBillsMixin:
             self._check_revision(item, row.get("item_revision"))
             if not reconfirm and item is not None and item["status"] == "confirmed":
                 raise FinanceError("DELIVERY_BILL_CONFIRMED", "这单已确认。")
+            driver_now = None if item is None or item["driver_id"] is None else int(item["driver_id"])
+            # 增值费按适用规则勾选的类型算（2026-12-04）：规则或它的勾选变了就要重新查询。
+            if self._applicable_rule_revision(cursor, arrival, driver_now) != (
+                    row.get("value_added_rule_id"), row.get("value_added_rule_revision")):
+                raise FinanceError("DELIVERY_RULE_CHANGED", "派送费规则或勾选的增值费已变化，请重新查询后再确认。")
             if row.get("no_delivery_fee"):
                 if row.get("delivery_fee") is not None or row.get("delivery_rule_id") is not None:
                     raise FinanceError("DELIVERY_BILL_CHANGED", "这单的派送费口径已变化，请重新查询后再确认。")
@@ -429,6 +463,15 @@ class DeliveryBillsMixin:
             if row is not None:
                 return int(row["id"])
         return None
+
+    @staticmethod
+    def _applicable_rule_revision(cursor: Any, day: dt.date, driver_id: int | None) -> tuple[int | None, int | None]:
+        """同 ``_applicable_rule``，另给出这版的修改版本（勾选的增值费改过会加 1）。"""
+        rule_id = DeliveryBillsMixin._applicable_rule(cursor, day, driver_id)
+        if rule_id is None:
+            return None, None
+        cursor.execute("SELECT revision FROM finance_delivery_fee_rules WHERE id=%s FOR SHARE", (rule_id,))
+        return rule_id, int(fetchone(cursor)["revision"])
 
     def delivery_drivers(self) -> list[dict[str, Any]]:
         """全部司机，带名下未结算的单数（已确认 / 没确认）、已确认未结算的应付合计和单独规则的版本数。"""

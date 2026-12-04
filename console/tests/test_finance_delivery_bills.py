@@ -46,7 +46,8 @@ def test_permissions():
     assert console_permission("GET", "/finance/delivery-bills") == "finance:view"
     assert console_permission("POST", "/finance/delivery-bills/confirm") == "finance:operate"
     assert console_permission("POST", "/finance/delivery-bills/rules/trial") == "finance:operate"
-    for path in ("/finance/delivery-bills/rules", "/finance/delivery-bills/settings", "/finance/delivery-bills/rules/3/retire"):
+    for path in ("/finance/delivery-bills/rules", "/finance/delivery-bills/settings", "/finance/delivery-bills/rules/3/retire",
+                 "/finance/delivery-bills/rules/3/value-added"):
         assert console_permission("POST", path) == SUPER_ADMIN
     assert agent_permission("GET", "/internal/v1/admin/finance/delivery-bills") == "finance:view"
     assert agent_permission("POST", "/internal/v1/admin/finance/delivery-bills/confirm") == "finance:operate"
@@ -71,6 +72,8 @@ def test_routes_dispatch():
         assert mock._handle_delivery_bills_post.call_args.args[1] == action
     assert finance.handle_post(mock, object(), "/finance/delivery-bills/rules/12/retire", "", {})
     assert mock._handle_delivery_bills_post.call_args.args[1:] == ("rules/retire", "12")
+    assert finance.handle_post(mock, object(), "/finance/delivery-bills/rules/12/value-added", "", {})
+    assert mock._handle_delivery_bills_post.call_args.args[1:] == ("rules/value-added", "12")
     assert not finance.handle_post(mock, object(), "/finance/delivery-bills/other", "", {})
     # 2026-11-26 起增值费取融辉结算明细，人工增值费接口已删除。
     assert not finance.handle_post(mock, object(), "/finance/delivery-bills/fees/save", "", {})
@@ -137,6 +140,13 @@ def test_writes_forward_only_allowed_fields_with_the_browser_request_id(app):
     app._handle_delivery_bills_post(Handler(), "rules/retire", "12")
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/rules/12/retire"
     assert calls[-1][2]["payload"] == {"expected_revision": 2, "request_id": "rid"}
+
+    # 每版规则勾选算给司机的增值费（2026-12-04）：只转发版本号与勾选。
+    chosen = [{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]
+    app._finance_write_body = lambda handler: ({"expected_revision": 2, "value_added": chosen, "amount": "9"}, object(), "vid")
+    app._handle_delivery_bills_post(Handler(), "rules/value-added", "12")
+    assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/rules/12/value-added"
+    assert calls[-1][2]["payload"] == {"expected_revision": 2, "value_added": chosen, "request_id": "vid"}
 
     app._finance_write_body = lambda handler: None
     before = len(calls)

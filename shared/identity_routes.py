@@ -60,7 +60,7 @@ def console_permission(method: str, path: str) -> str:
                      or path == "/finance/sources" or (path.startswith("/finance/sources/") and not path.endswith("/files"))
                      or (path.startswith("/finance/vouchers/") and path.endswith("/cancel"))
                      or path in {"/finance/delivery-bills/rules", "/finance/delivery-bills/settings"}
-                     or (path.startswith("/finance/delivery-bills/rules/") and path.endswith("/retire"))
+                     or (path.startswith("/finance/delivery-bills/rules/") and path.endswith(("/retire", "/value-added")))
                      or (path.startswith("/finance/delivery-bills/driver-settlements/") and path.endswith("/void"))):
         return SUPER_ADMIN
     if _under(path, "/finance") or _under(path, "/modules/finance") or path == "/module-data-sources/finance":

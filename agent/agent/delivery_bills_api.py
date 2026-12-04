@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -44,6 +44,7 @@ from agent.api_contracts import EnvelopedRoute
 from agent.tms_runtime.direct_business import DirectBusinessError
 from shared.contracts import api_failure, api_success
 from shared.finance.delivery_bills import (
+    DELIVERY_FEE_TYPE,
     MAX_BATCH,
     MAX_SETTLEMENT_DAYS,
     SETTLEMENT_ACCOUNT_ID,
@@ -107,6 +108,16 @@ class _Snapshots:
                 raise FinanceError("DELIVERY_SNAPSHOT_EXPIRED", "查询结果已过期（超过 30 分钟或服务重启），请重新查询。")
             return snapshot
 
+    def seen_types(self) -> set[str]:
+        """最近查询里出现过的融辉结算类型，供勾选增值费时选对应类型（2026-12-04）。"""
+        with self._lock:
+            snapshots = list(self._items.values())
+        seen: set[str] = set()
+        for snapshot in snapshots:
+            for row in snapshot.bill.get("rows", ()):
+                seen.update(item["type"] for item in row.get("ronghui_types") or ())
+        return seen
+
 
 def _failure(code: str, message: str, status: int) -> JSONResponse:
     return JSONResponse(status_code=status, content=api_failure(code, redact_text(message)))
@@ -141,6 +152,7 @@ def create_delivery_bills_router(
     settlement_reader: Callable[[dt.date, dt.date, Any], Awaitable[dict[str, Any]]],
     admin_provider: Callable[[Request], Any],
     super_admin_provider: Callable[[Request], Any],
+    handbook_fees_provider: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/internal/v1/admin/finance/delivery-bills", route_class=EnvelopedRoute)
     snapshots = _Snapshots()
@@ -523,7 +535,28 @@ def create_delivery_bills_router(
                 rule["examples"] = None  # a stored rule the engine cannot evaluate shows no examples
         drivers = [{"id": item["id"], "name": item["name"], "status": item["status"]}
                    for item in repository.delivery_drivers()]
-        return {"rules": rules, "drivers": drivers}
+        settings = repository.delivery_settings()
+        known = set(settings["value_added_types"]) | snapshots.seen_types()
+        for rule in rules:
+            known.update(item["ronghui_type"] for item in rule.get("value_added") or ())
+        known = {kind for kind in known if kind and not kind.startswith(DELIVERY_FEE_TYPE)}
+        try:
+            fees, fees_error = handbook_fees(), ""
+        except Exception:  # 读不到业务手册只影响勾选，不影响看规则
+            fees, fees_error = [], "业务手册的计算规则暂时读不到，请稍后重新打开。"
+        return {"rules": rules, "drivers": drivers, "handbook_fees": fees, "handbook_fees_error": fees_error,
+                "ronghui_types": sorted(known), "settings_value_added_types": settings["value_added_types"]}
+
+    def handbook_fees() -> list[dict[str, str]]:
+        """业务手册“计算规则”里已生效的费用（每种费用一项），供勾选算给司机的增值费（2026-12-04）。"""
+        if handbook_fees_provider is None:
+            return []
+        fees: dict[str, str] = {}
+        for record in handbook_fees_provider() or ():
+            kind, name = str(record.get("fee_kind") or ""), str(record.get("fee_name") or "")
+            if kind and name:
+                fees[kind] = name
+        return [{"fee_kind": kind, "fee_name": name} for kind, name in sorted(fees.items(), key=lambda pair: pair[1])]
 
     @router.get("/rules")
     async def list_rules(request: Request):
@@ -564,6 +597,19 @@ def create_delivery_bills_router(
         def work() -> dict[str, Any]:
             form = {key: value for key, value in body.items() if key != "request_id"}
             result = finance().create_delivery_rule(form, request_id=body.get("request_id"), actor=_finance_actor(actor))
+            return {**result, **rules_view()}
+
+        return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/rules/{rule_id}/value-added")
+    async def rule_value_added(rule_id: int, request: Request):
+        actor = super_admin_provider(request)
+        body = _dict(await request.json())
+
+        def work() -> dict[str, Any]:
+            payload = {key: value for key, value in body.items() if key != "request_id"}
+            result = finance().update_delivery_rule_value_added(rule_id, payload, request_id=body.get("request_id"),
+                                                                actor=_finance_actor(actor))
             return {**result, **rules_view()}
 
         return await run(lambda: run_in_threadpool(work))

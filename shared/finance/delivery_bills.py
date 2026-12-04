@@ -229,6 +229,61 @@ def parse_settings(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 # -- 融辉结算明细 ----------------------------------------------------------------------------
 
+# -- 规则里勾选的增值费（2026-12-04 用户定） --------------------------------------------------
+# 每版派送费规则从业务手册“计算规则”里勾选算给司机的增值费，每项对应一个融辉结算类型，金额仍取融辉结算明细。
+# None＝沿用设置里的“增值费结算类型”（2026-12-04 前的规则）；[]＝这一版不算增值费。
+MAX_VALUE_ADDED_FEES = 30
+VALUE_ADDED_FIELDS = ("fee_kind", "fee_name", "ronghui_type")
+
+
+def parse_value_added(value: Any) -> list[dict[str, str]] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > MAX_VALUE_ADDED_FEES:
+        raise _invalid(f"勾选的增值费无效（最多 {MAX_VALUE_ADDED_FEES} 项）。")
+    result: list[dict[str, str]] = []
+    kinds: set[str] = set()
+    types: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping) or set(item) - set(VALUE_ADDED_FIELDS):
+            raise _invalid("勾选的增值费无效。")
+        fee_kind, fee_name, kind = (str(item.get(key) or "").strip() for key in VALUE_ADDED_FIELDS)
+        if not fee_kind or len(fee_kind) > 64 or not fee_name or len(fee_name) > 40:
+            raise _invalid("勾选的增值费缺少业务手册里的费用。")
+        if not kind:
+            raise _invalid(f"“{fee_name}”还没选对应的融辉结算类型。")
+        if len(kind) > 60:
+            raise _invalid(f"“{fee_name}”对应的融辉结算类型太长。")
+        if kind.startswith(DELIVERY_FEE_TYPE):
+            raise _invalid(f"“{fee_name}”不能对应“{kind}”：以“付派送费”开头的类型算派送费。")
+        if fee_kind in kinds:
+            raise _invalid(f"“{fee_name}”勾选了两次。")
+        if kind in types:
+            raise _invalid(f"融辉结算类型“{kind}”对应了两项费用，每个类型只能对应一项。")
+        kinds.add(fee_kind)
+        types.add(kind)
+        result.append({"fee_kind": fee_kind, "fee_name": fee_name, "ronghui_type": kind})
+    return result
+
+
+def value_added_types_for(rule: Mapping[str, Any] | None, settings: Mapping[str, Any]) -> list[str]:
+    """这单算给司机的增值费结算类型：适用规则勾选了就按规则，否则按设置。"""
+    chosen = None if rule is None else rule.get("value_added")
+    if chosen is None:
+        return list(settings["value_added_types"])
+    return [item["ronghui_type"] for item in chosen]
+
+
+def value_added_basis(rule: Mapping[str, Any] | None) -> str:
+    chosen = None if rule is None else rule.get("value_added")
+    if chosen is None:
+        return "增值费按设置里的“增值费结算类型”算。"
+    if not chosen:
+        return f"增值费按派送费规则（{rule['effective_from']} 起执行）：这一版没有勾选增值费，不算。"
+    names = "、".join(f"{item['fee_name']}（{item['ronghui_type']}）" for item in chosen)
+    return f"增值费按派送费规则（{rule['effective_from']} 起执行）勾选的：{names}。"
+
+
 def settlement_entries(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
     """按运单号分组的融辉结算明细行；不挂运单的（系统费、充值等）不进派件账单，已删除的不算。"""
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -459,7 +514,7 @@ def delivery_fee(rule: Mapping[str, Any], weight: Decimal) -> tuple[Decimal, lis
 def fingerprint(row: Mapping[str, Any]) -> str:
     keys = ("tracking_number", "arrival_date", "delivery_method", "ronghui_amount", "settlement_weight", "pieces",
             "delivery_rule_id", "delivery_fee", "value_added_total", "extra_fee", "other_income", "item_revision",
-            "status", "driver_id", "settlement_id")
+            "status", "driver_id", "settlement_id", "value_added_rule_id", "value_added_rule_revision")
     return hashlib.sha256(json_text({key: row.get(key) for key in keys}).encode("utf-8")).hexdigest()
 
 
@@ -541,17 +596,20 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
     for arrival in sorted(arrivals, key=sort_key):
         code = arrival["tracking_number"]
         day = parse_day(arrival["arrival_date"], "到货表日期")
-        summary = summarize_settlement(settlements.get(code, ()), include, exclude, value_added_types)
+        item = items.get(code) or {}
+        driver_id = item.get("driver_id")
+        # 适用的派送费规则也决定哪些结算类型算增值费（2026-12-04）；自提单不算派送费，但增值费照样按它分。
+        rule = select_delivery_rule(rules, day, driver_id)
+        summary = summarize_settlement(settlements.get(code, ()), include, exclude,
+                                       value_added_types_for(rule, settings))
         method = arrival.get("delivery_method") or ""
         base = {"tracking_number": code, "arrival_date": day.isoformat(), "goods_name": arrival.get("goods_name") or "",
                 "delivery_method": method, "package_type": arrival.get("package_type") or ""}
         if not summary["settled"]:
             unsettled.append({**base, "types": _type_view(summary["types"])})
             continue
-        item = items.get(code) or {}
         problems = list(summary["problems"])
         confirmed = item.get("status") == "confirmed"
-        driver_id = item.get("driver_id")
         no_fee = method in no_fee_methods
         # 其他增值费（2026-12-03）：人工录入、默认 0，算进应付；确认时随确认记下的应付一起锁定。
         extra = Decimal(str(item.get("extra_fee") or "0"))
@@ -572,7 +630,6 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                 steps = [f"到货表配送方式为“{method}”，不算派送费。"]
                 ready = True
             else:
-                rule = select_delivery_rule(rules, day, driver_id)
                 if summary["weight_missing"]:
                     problems.append("融辉结算明细缺少结算重量，不能算派送费。")
                 if rule is None:
@@ -591,6 +648,9 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                "settlement_weight": _text(summary["settlement_weight"]), "pieces": summary["pieces"],
                "delivery_rule_id": rule_id, "delivery_fee": _text(fee), "delivery_steps": steps,
                "value_added_total": _text(value_total), "extra_fee": _text(extra),
+               "value_added_rule_id": None if rule is None else rule["id"],
+               "value_added_rule_revision": None if rule is None else rule.get("revision"),
+               "value_added_basis": value_added_basis(rule),
                "extra_fee_reason": item.get("extra_fee_reason") or "", "other_income": _text(summary["other_income"]),
                "to_pay_amount": _text(summary["to_pay"]),
                "payable_total": _text(payable),

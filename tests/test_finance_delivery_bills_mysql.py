@@ -325,3 +325,31 @@ def test_refresh_reconfirms_with_latest_value_added_and_keeps_extra_fee(repo):
         repo.confirm_delivery_bill(stale, request_id=rid(), actor=ACTOR, reconfirm=True)
     assert settled.value.code == "DELIVERY_BILL_SETTLED"
     assert "#" in refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["message"]
+
+
+def test_rule_value_added_selection_saves_edits_and_guards_confirm(repo):
+    """每版规则勾选算给司机的增值费（2026-12-04 用户定）：存进规则、可改，改了旧查询不能确认。"""
+    unloading = [{"fee_kind": "k-unload", "fee_name": "卸货费", "ronghui_type": "付卸货费"}]
+    created = repo.create_delivery_rule({"effective_from": "2026-11-01", "rounding": "exact", "value_added": unloading,
+                                         "segments": [{"from": "0", "first_weight": "30", "first_price": "10",
+                                                       "extra_price": "0.5"}]}, request_id=rid(), actor=ACTOR)
+    stored = next(rule for rule in repo.delivery_rules() if rule["id"] == created["id"])
+    assert stored["value_added"] == unloading and stored["revision"] == 1
+    row = bill(repo)["rows"][0]
+    assert row["value_added_total"] == "12.0000" and row["value_added_rule_revision"] == 1
+    # 改成不算增值费：版本加 1，原查询结果确认被拒，重新查询后卸货费算其他收入。
+    changed = repo.update_delivery_rule_value_added(created["id"], {"expected_revision": 1, "value_added": []},
+                                                    request_id=rid(), actor=ACTOR)
+    assert changed["revision"] == 2
+    with pytest.raises(FinanceError) as stale:
+        repo.confirm_delivery_bill(row, request_id=rid(), actor=ACTOR)
+    assert stale.value.code == "DELIVERY_RULE_CHANGED"
+    with pytest.raises(FinanceError) as conflict:
+        repo.update_delivery_rule_value_added(created["id"], {"expected_revision": 1, "value_added": unloading},
+                                              request_id=rid(), actor=ACTOR)
+    assert conflict.value.code == "DELIVERY_RULE_CHANGED"
+    fresh = bill(repo)["rows"][0]
+    assert fresh["value_added_total"] == "0.0000" and fresh["other_income"] == "14.0000"
+    assert repo.confirm_delivery_bill(fresh, request_id=rid(), actor=ACTOR)["payable_total"] == "17.7500"
+    with pytest.raises(FinanceValidationError):
+        repo.update_delivery_rule_value_added(created["id"], {"expected_revision": 2}, request_id=rid(), actor=ACTOR)

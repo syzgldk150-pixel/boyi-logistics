@@ -198,7 +198,7 @@
       ["进账单（融辉已结算）", `${summary.settled_count} 单`, `到货表 ${summary.arrival_count} 单`],
       ["融辉结算金额", masked(summary.ronghui_total), "融辉付给网点", true],
       ["派送费", money(summary.delivery_total), "按公斤段：起步价＋超出部分"],
-      ["增值费", money(summary.value_added_total), "融辉结算的上楼费、卸货费、清点费"],
+      ["增值费", money(summary.value_added_total), "派送费规则勾选的、算给司机的融辉结算金额"],
       ["其他增值费", money(summary.extra_fee_total ?? 0), "人工录入，算进应付"],
       ["其他收入", money(summary.other_income_total), "代收/到付手续费等，不给司机"],
       ["到付", money(summary.to_pay_total), `${summary.to_pay_count || 0} 单到付 · 融辉“派到付款”`],
@@ -387,6 +387,7 @@
       <h3>派送费 ${row.delivery_fee == null ? "—" : esc(money(row.delivery_fee))}</h3>
       ${row.delivery_steps.length ? `<ol class="db-steps">${row.delivery_steps.map((step) => `<li>${esc(step)}</li>`).join("")}</ol>` : '<p class="db-hint">没有算出派送费。</p>'}
       <h3>增值费 ${esc(money(row.value_added_total))}<small class="db-sub">${row.status === "confirmed" ? "确认时记下的融辉结算金额" : "融辉结算明细里增值费结算类型的合计"}</small></h3>
+      ${row.status !== "confirmed" && row.value_added_basis ? `<p class="db-hint">${esc(row.value_added_basis)}</p>` : ""}
       <h3>其他增值费 ${esc(money(row.extra_fee ?? 0))}<small class="db-sub">人工录入，算进应付</small></h3>
       ${extraFeeBlock(row)}
       <h3>其他收入 ${esc(money(row.other_income))}<small class="db-sub">不给司机</small></h3>
@@ -498,6 +499,13 @@
     return `<article class="db-rule-card" data-db-rule-card>
       <header><b>${esc(rule.effective_from)} 起执行</b>${badge}${retire}</header>
       ${ruleTable(rule)}
+      <p class="db-va-summary">${vaSummary(rule)}${superAdmin && rule.status === "active"
+        ? ` <button type="button" class="pb-link" data-db-va-open="${rule.id}">修改</button>` : ""}</p>
+      ${superAdmin && rule.status === "active" ? `<div class="db-va-edit" data-db-va-edit="${rule.id}" hidden>
+        <div data-db-va-box></div>
+        <p class="db-hint">改了只影响还没确认的单；已确认的单金额照旧，要按新的算请在“司机结算”里刷新金额。</p>
+        <div class="db-va-actions"><button type="button" class="primary-btn" data-db-va-save="${rule.id}" data-revision="${rule.revision}">保存增值费</button>
+          <button type="button" class="ghost-btn" data-db-va-cancel>取消</button></div></div>` : ""}
       <p class="db-sub">超出部分的零头：${esc(rounding)} · 已确认 ${esc(rule.confirmed_count)} 单 · ${esc(rule.created_by)} ${esc(rule.created_at || "")}${rule.note ? ` · ${esc(rule.note)}` : ""}</p>
     </article>`;
   }
@@ -506,6 +514,64 @@
   const ruleScopeHint = $("[data-db-rule-scope-hint]");
   let allRules = [];
   const scopeRules = (scope) => allRules.filter((rule) => String(rule.driver_id ?? "") === scope);
+
+  // 算给司机的增值费（2026-12-04 用户定）：每版规则从业务手册“计算规则”勾选费用，每项对应一个融辉结算类型，
+  // 金额仍取融辉结算明细；对应类型按名字自动对上（类型名里含费用名），可以改。规则为 null 时沿用设置。
+  let vaInfo = { fees: [], types: [], settingsTypes: [], error: "" };
+  function matchType(name) {
+    const hits = vaInfo.types.filter((type) => name && type.includes(name));
+    return hits.sort((a, b) => a.length - b.length)[0] || "";
+  }
+  function vaChosen(rule) {
+    // 规则没勾过（沿用设置）时，按设置里的类型预先勾上对得上的费用。
+    if (Array.isArray(rule?.value_added)) return rule.value_added;
+    return vaInfo.fees.map((fee) => ({ ...fee, ronghui_type: matchType(fee.fee_name) }))
+      .filter((fee) => fee.ronghui_type && vaInfo.settingsTypes.includes(fee.ronghui_type));
+  }
+  function vaSummary(rule) {
+    if (!Array.isArray(rule.value_added)) {
+      const types = vaInfo.settingsTypes;
+      return `算给司机的增值费：沿用设置里的增值费结算类型（${types.length ? types.map(esc).join("、") : "没有"}）`;
+    }
+    if (!rule.value_added.length) return "算给司机的增值费：不算";
+    return `算给司机的增值费：${rule.value_added.map((item) => `${esc(item.fee_name)}（${esc(item.ronghui_type)}）`).join("、")}`;
+  }
+  function drawVa(box, chosen, prefix) {
+    const picked = new Map((chosen || []).map((item) => [item.fee_kind, item]));
+    const fees = [...vaInfo.fees];
+    (chosen || []).forEach((item) => { if (!fees.some((fee) => fee.fee_kind === item.fee_kind)) fees.push(item); });
+    if (!fees.length) {
+      box.innerHTML = `<p class="db-hint">${esc(vaInfo.error || "业务手册“计算规则”里还没有已生效的费用，先到业务手册里建好再来勾选。")}</p>`;
+      return;
+    }
+    box.innerHTML = `<p class="db-hint">勾上的费用算给司机，金额取融辉结算明细里对应类型的金额；没勾的算“其他收入”。对应的融辉结算类型已按名字自动填上，不对可以改。</p>
+      ${vaInfo.error ? `<p class="db-hint" data-tone="warn">${esc(vaInfo.error)}</p>` : ""}
+      <ul class="db-va-list">${fees.map((fee, index) => {
+        const item = picked.get(fee.fee_kind);
+        const id = `${prefix}-${index}`;
+        return `<li class="db-va-row" data-va-row data-fee-kind="${esc(fee.fee_kind)}" data-fee-name="${esc(fee.fee_name)}">
+          <label><input type="checkbox" id="${id}" data-va-check${item ? " checked" : ""}>${esc(fee.fee_name)}</label>
+          <input data-va-type list="db-va-types" maxlength="60" value="${esc(item ? item.ronghui_type : matchType(fee.fee_name))}"
+            placeholder="对应的融辉结算类型" aria-label="${esc(fee.fee_name)}对应的融辉结算类型"${item ? "" : " disabled"}></li>`;
+      }).join("")}</ul>`;
+  }
+  function readVa(box) {
+    return [...box.querySelectorAll("[data-va-row]")].filter((row) => row.querySelector("[data-va-check]").checked).map((row) => ({
+      fee_kind: row.dataset.feeKind, fee_name: row.dataset.feeName,
+      ronghui_type: row.querySelector("[data-va-type]").value.trim(),
+    }));
+  }
+  function vaCheckMissing(list) {
+    const missing = list.find((item) => !item.ronghui_type);
+    return missing ? `“${missing.fee_name}”还没填对应的融辉结算类型。` : "";
+  }
+  els.rules.addEventListener("change", (event) => {
+    const check = event.target.closest("[data-va-check]");
+    if (!check) return;
+    const input = check.closest("[data-va-row]").querySelector("[data-va-type]");
+    input.disabled = !check.checked;
+    if (check.checked && !input.value.trim()) input.focus();
+  });
   function fillScopes(list) {
     const keep = ruleScope.value;
     ruleScope.innerHTML = '<option value="">默认规则（所有司机）</option>' + list
@@ -519,6 +585,9 @@
     try {
       const data = await request("/finance/delivery-bills/rules");
       allRules = data.rules || [];
+      vaInfo = { fees: data.handbook_fees || [], types: data.ronghui_types || [],
+        settingsTypes: data.settings_value_added_types || [], error: data.handbook_fees_error || "" };
+      els.rules.querySelector("[data-db-va-types]").innerHTML = vaInfo.types.map((type) => `<option value="${esc(type)}"></option>`).join("");
       fillScopes(data.drivers || []);
       drawRules();
     } catch (error) {
@@ -560,6 +629,39 @@
   }
   $("[data-db-open-rules]").addEventListener("click", () => openRules(""));
   $("[data-db-rules-list]").addEventListener("click", async (event) => {
+    const open = event.target.closest("[data-db-va-open]");
+    const list = $("[data-db-rules-list]");
+    if (open) {
+      const edit = list.querySelector(`[data-db-va-edit="${open.dataset.dbVaOpen}"]`);
+      const rule = allRules.find((item) => String(item.id) === open.dataset.dbVaOpen);
+      drawVa(edit.querySelector("[data-db-va-box]"), vaChosen(rule), `db-va-${rule.id}`);
+      edit.hidden = false;
+      open.hidden = true;
+      edit.querySelector("[data-va-check]")?.focus();
+      return;
+    }
+    if (event.target.closest("[data-db-va-cancel]")) {
+      const edit = event.target.closest("[data-db-va-edit]");
+      edit.hidden = true;
+      const opener = list.querySelector(`[data-db-va-open="${edit.dataset.dbVaEdit}"]`);
+      if (opener) { opener.hidden = false; opener.focus(); }
+      return;
+    }
+    const save = event.target.closest("[data-db-va-save]");
+    if (save) {
+      const chosen = readVa(save.closest("[data-db-va-edit]"));
+      const missing = vaCheckMissing(chosen);
+      if (missing) { ruleError(missing); return; }
+      ruleError("");
+      save.disabled = true;
+      try {
+        await request(`/finance/delivery-bills/rules/${save.dataset.dbVaSave}/value-added`, { method: "POST", write: true,
+          body: { expected_revision: Number(save.dataset.revision), value_added: chosen } });
+        await loadRules();
+        tell("算给司机的增值费已保存，请重新查询账单。");
+      } catch (error) { ruleError(error.message); save.disabled = false; }
+      return;
+    }
     const button = event.target.closest("[data-db-retire]");
     if (!button || !await boyiAsk("作废这一版派送费规则？")) return;
     try {
@@ -607,6 +709,7 @@
       first_weight: segment.first_weight, extra_price: segment.extra_price,
     })));
     if (rule?.rounding) ruleForm.querySelector("[name=rounding]").value = rule.rounding;
+    drawVa(ruleForm.querySelector("[data-db-va-editor]"), vaChosen(rule), "db-va-new");
   };
   // 改“到”时只更新后面各行显示的起点，不重画（保留光标）。
   function refreshStarts() {
@@ -664,6 +767,8 @@
     $$('[data-db-segment] [data-field="to"]', segmentBody).at(-1)?.focus();
   });
   ruleForm.querySelector("[name=rounding]").addEventListener("change", () => { editorTouched = true; scheduleExamples(); });
+  ruleForm.querySelector("[data-db-va-editor]").addEventListener("input", () => { editorTouched = true; });
+  ruleForm.querySelector("[data-db-va-editor]").addEventListener("change", () => { editorTouched = true; });
   drawRows([]);
 
   $("[data-db-rule-trial]").addEventListener("click", async () => {
@@ -685,13 +790,16 @@
     const data = Object.fromEntries(new FormData(ruleForm).entries());
     ruleError("");
     if (!data.effective_from) { ruleError("请先填执行日期。"); return; }
+    const valueAdded = readVa(ruleForm.querySelector("[data-db-va-editor]"));
+    const vaMissing = vaCheckMissing(valueAdded);
+    if (vaMissing) { ruleError(vaMissing); return; }
     const scope = ruleScope.value;
     const whom = scope ? `司机“${ruleScope.selectedOptions[0]?.textContent.replace(/^司机：/, "")}”单独的` : "默认";
     if (!await boyiAsk(`保存 ${data.effective_from} 起执行的${whom}派送费规则？到货表日期在这天及以后、还没确认的${scope ? "、分给这位司机的" : ""}单都按这一版算。`)) return;
     try {
       await request("/finance/delivery-bills/rules", { method: "POST", write: true,
         body: { segments: readSegments(), rounding: data.rounding, effective_from: data.effective_from, note: data.note?.trim() || null,
-          driver_id: scope ? Number(scope) : null } });
+          driver_id: scope ? Number(scope) : null, value_added: valueAdded } });
       ruleForm.reset();
       editorTouched = false;
       $("[data-db-rule-trial-result]").textContent = "";

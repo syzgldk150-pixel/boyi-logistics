@@ -5,7 +5,7 @@
 {% block breadcrumb %}派件账单{% endblock %}
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261203-refresh">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261204-va">{% endblock %}
 
 {% block content %}
 {# 派件账单（2026-11-24）：每日到货表里大祥S站的单 ∩ 融辉结算明细里已有“付派送费”的单。
@@ -126,6 +126,7 @@
       {# 2026-11-26：每段只填“到多少公斤”，起点自动接上一段；用语改为起步价／起步价含／超出单价，每段旁边直接给出算出来的钱。 #}
       <p class="db-formula">派送费 ＝ 起步价 ＋（结算重量 − 起步价含）× 超出单价<span>正好在分界（如 300 kg）按下一段算</span></p>
       <div class="db-rule-list" data-db-rules-list></div>
+      <datalist id="db-va-types" data-db-va-types></datalist>
       {% if can_manage %}
       <form class="db-rule-form" data-db-rule-form novalidate>
         <div class="db-rule-form__head">
@@ -141,6 +142,11 @@
           <span class="db-hint">“起步价含”空着就从这一段的起点算。</span>
           <span class="db-seg-check" data-db-seg-check role="status"></span>
         </div>
+        {# 2026-12-04：每版规则从业务手册计算规则勾选算给司机的增值费，每项对应一个融辉结算类型，金额取融辉结算明细。 #}
+        <fieldset class="db-va" data-db-va-new>
+          <legend>算给司机的增值费</legend>
+          <div data-db-va-editor></div>
+        </fieldset>
         <div class="db-grid">
           {% if is_super_admin %}<label class="pb-field">执行日期 <input type="date" name="effective_from" required></label>{% endif %}
           <label class="pb-field">超出部分的零头 <select name="rounding">{% for key, label in roundings.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
@@ -205,4 +211,4 @@
 {% block scripts %}<script src="/static/table_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/finance_delivery_bills.js?v=20261203-refresh"></script>{% endblock %}
+<script src="/static/finance_delivery_bills.js?v=20261204-va"></script>{% endblock %}

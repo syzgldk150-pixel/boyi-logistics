@@ -8,6 +8,7 @@ import pytest
 
 from shared.finance.delivery_bills import (
     build_bill,
+    parse_value_added,
     date_chunks,
     delivery_fee,
     describe_rule,
@@ -383,3 +384,49 @@ def test_parse_extra_fee_needs_reason_and_non_negative_amount():
                              ({"amount": "1", "reason": "x", "other": 1}, "无效")):
         with pytest.raises(FinanceValidationError, match=message):
             parse_extra_fee(payload)
+
+
+# -- 每版规则勾选算给司机的增值费（2026-12-04 用户定） ---------------------------------------------
+
+def test_value_added_selection_validation():
+    assert parse_value_added(None) is None
+    assert parse_value_added([]) == []
+    good = parse_value_added([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": " 付上楼费收入 "}])
+    assert good == [{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]
+    for bad, text in [
+        ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": ""}], "还没选对应的融辉结算类型"),
+        ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付派送费折让"}], "算派送费"),
+        ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"},
+          {"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付卸货费"}], "勾选了两次"),
+        ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"},
+          {"fee_kind": "k2", "fee_name": "卸货费", "ronghui_type": "付上楼费收入"}], "每个类型只能对应一项"),
+        ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入", "amount": "9"}], "无效"),
+        ("上楼费", "无效"),
+    ]:
+        with pytest.raises(FinanceValidationError, match=text):
+            parse_value_added(bad)
+
+
+def test_rule_selection_decides_value_added_per_row():
+    settlements = settlement_entries([
+        settle("R001", "付派送费", "40.5"), settle("R001", "付上楼费收入", "12"), settle("R001", "付卸货费", "5"),
+        settle("R002", "付派送费", "10"), settle("R002", "付卸货费", "7"),
+    ])
+    chosen = {**rule(), "revision": 3,
+              "value_added": [{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]}
+    kwargs = dict(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals()[:2], settlements=settlements,
+                  known_arrivals=[], missing_dates=[], settings=SETTINGS, items={})
+    rows = {row["tracking_number"]: row for row in build_bill(**kwargs, rules=[chosen])["rows"]}
+    # 只勾了上楼费：卸货费算其他收入；自提单也按同一版规则分增值费。
+    assert rows["R001"]["value_added_total"] == "12.0000" and rows["R001"]["other_income"] == "5.0000"
+    assert rows["R002"]["value_added_total"] == "0.0000" and rows["R002"]["other_income"] == "7.0000"
+    assert rows["R001"]["value_added_rule_id"] == 1 and rows["R001"]["value_added_rule_revision"] == 3
+    assert "上楼费（付上楼费收入）" in rows["R001"]["value_added_basis"]
+    # 规则没勾过（2026-12-04 前的规则）沿用设置里的两种类型。
+    old = {row["tracking_number"]: row for row in build_bill(**kwargs, rules=[rule()])["rows"]}
+    assert old["R001"]["value_added_total"] == "17.0000" and "设置" in old["R001"]["value_added_basis"]
+    nothing = build_bill(**kwargs, rules=[{**chosen, "value_added": []}])["rows"][0]
+    assert nothing["value_added_total"] == "0.0000" and "不算" in nothing["value_added_basis"]
+    # 勾选改了（版本号变）指纹也变，旧快照不能确认。
+    again = build_bill(**kwargs, rules=[{**chosen, "revision": 4}])["rows"][0]
+    assert again["fingerprint"] != rows["R001"]["fingerprint"]

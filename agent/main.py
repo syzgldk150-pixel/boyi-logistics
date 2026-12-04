@@ -1135,6 +1135,7 @@ app.include_router(
         settlement_reader=lambda start, end, actor: delivery_settlement_reader(start, end, actor),
         admin_provider=lambda request: _require_console_admin_request(request),
         super_admin_provider=lambda request: _require_console_super_admin_request(request),
+        handbook_fees_provider=lambda: fee_rule_repository.approved() if fee_rule_repository is not None else [],
     )
 )
 app.include_router(

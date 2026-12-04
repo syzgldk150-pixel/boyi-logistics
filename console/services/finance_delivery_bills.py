@@ -35,7 +35,7 @@ _POSTS = {
     "refresh": ("/refresh", ("codes",), 110, True),
     "drivers": ("/drivers", ("name",), 20, True),
     "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note"), 60, True),
-    "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id"), 20, True),
+    "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id", "value_added"), 20, True),
     "rules/trial": ("/rules/trial", ("rule", "settlement_weight"), 20, False),
     "settings": ("/settings", ("lookahead_days", "include_types", "exclude_types", "value_added_types",
                                "no_fee_methods", "expected_revision"), 20, True),
@@ -118,6 +118,9 @@ class FinanceDeliveryBillsServiceMixin:
     def _handle_delivery_bills_post(self, handler: BaseHTTPRequestHandler, action: str, item_id: str | None = None) -> None:
         if action == "rules/retire":
             agent_path, fields, timeout, with_request = f"/rules/{quote(str(item_id), safe='')}/retire", ("expected_revision",), 20, True
+        elif action == "rules/value-added":
+            agent_path, fields, timeout, with_request = (f"/rules/{quote(str(item_id), safe='')}/value-added",
+                                                         ("expected_revision", "value_added"), 20, True)
         elif action == "drivers/update":
             agent_path, fields, timeout, with_request = (f"/drivers/{quote(str(item_id), safe='')}",
                                                          ("name", "status", "expected_revision"), 20, True)

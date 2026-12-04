@@ -61,6 +61,7 @@ _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rul
                  "/finance/delivery-bills/driver-settlements/candidates": "candidates"}
 _DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|drivers|driver-settlements|rules|rules/trial|settings)")
 _DELIVERY_RETIRE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/retire")
+_DELIVERY_RULE_VALUE_ADDED = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/value-added")
 # 司机与司机结算单（2026-12-01）：改司机、结算单标记付款/作废、读一张结算单。
 _DELIVERY_DRIVER = re.compile(r"/finance/delivery-bills/drivers/(\d{1,18})")
 _DELIVERY_SETTLEMENT = re.compile(r"/finance/delivery-bills/driver-settlements/(\d{1,18})")
@@ -134,6 +135,10 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     match = _DELIVERY_RETIRE.fullmatch(path)
     if match:
         app._handle_delivery_bills_post(handler, "rules/retire", match.group(1))
+        return True
+    match = _DELIVERY_RULE_VALUE_ADDED.fullmatch(path)
+    if match:
+        app._handle_delivery_bills_post(handler, "rules/value-added", match.group(1))
         return True
     match = _DELIVERY_DRIVER.fullmatch(path)
     if match:

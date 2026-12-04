@@ -352,3 +352,40 @@ def test_refresh_reconfirms_changed_confirmed_rows_only(setup, monkeypatch):
     assert again["results"][0]["outcome"] == "unchanged" and written == []
     bad = client.post(f"{BASE}/refresh", json={"request_id": "x", "codes": []})
     assert bad.status_code == 400
+
+
+def test_rules_view_lists_handbook_fees_and_types_for_value_added(setup):
+    """派送费规则弹窗勾选增值费（2026-12-04）：给出业务手册已生效的费用和见过的融辉结算类型；改勾选只给超级管理员。"""
+    client, finance, _state = setup
+    query(client)  # 查询过的融辉结算类型也列出来
+    data = client.get(f"{BASE}/rules").json()["data"]
+    assert data["handbook_fees"] == [] and data["handbook_fees_error"] == ""
+    assert "付上楼费收入" in data["ronghui_types"] and "付卸货费" in data["ronghui_types"]
+    assert not any(kind.startswith("付派送费") for kind in data["ronghui_types"])
+    assert data["settings_value_added_types"] == ["付上楼费收入", "付卸货费"]
+    assert client.post(f"{BASE}/rules/5/value-added",
+                       json={"request_id": "x", "expected_revision": 1, "value_added": []}).status_code == 500
+
+
+def test_rules_view_reads_handbook_fees_and_survives_failure():
+    finance = FakeFinance()
+    calls = {"fail": False}
+
+    def fees():
+        if calls["fail"]:
+            raise RuntimeError("database down")
+        return [{"fee_kind": "k2", "fee_name": "卸货费"}, {"fee_kind": "k1", "fee_name": "上楼费"},
+                {"fee_kind": "k1", "fee_name": "上楼费"}, {"fee_kind": "", "fee_name": "无"}]
+
+    app = FastAPI()
+    app.include_router(create_delivery_bills_router(
+        finance_provider=lambda: finance, arrivals_reader=lambda *args: {}, settlement_reader=None,
+        admin_provider=lambda request: SimpleNamespace(actor_id="7", display_name="会计", roles=("admin",)),
+        super_admin_provider=lambda request: SimpleNamespace(actor_id="1", display_name="超管", roles=("super_admin",)),
+        handbook_fees_provider=fees))
+    client = TestClient(app, raise_server_exceptions=False)
+    data = client.get(f"{BASE}/rules").json()["data"]
+    assert data["handbook_fees"] == [{"fee_kind": "k1", "fee_name": "上楼费"}, {"fee_kind": "k2", "fee_name": "卸货费"}]
+    calls["fail"] = True
+    data = client.get(f"{BASE}/rules").json()["data"]
+    assert data["handbook_fees"] == [] and "暂时读不到" in data["handbook_fees_error"] and data["rules"]

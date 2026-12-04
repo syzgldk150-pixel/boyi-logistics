@@ -99,6 +99,13 @@ DRIVER_GETS = {
 }
 
 
+# 派送费规则勾选算给司机的增值费（2026-12-04）：业务手册已生效的费用（虚构）与见过的融辉结算类型。
+VA_INFO = {"handbook_fees": [{"fee_kind": "k-up", "fee_name": "上楼费"}, {"fee_kind": "k-unload", "fee_name": "卸货费"},
+                             {"fee_kind": "k-wait", "fee_name": "等候费"}],
+           "ronghui_types": ["付上楼费收入", "付卸货费", "付代收货款手续费"],
+           "settings_value_added_types": ["付上楼费收入", "付卸货费"], "handbook_fees_error": ""}
+
+
 def _trial(body):
     parsed = parse_rule_form({"effective_from": "2026-11-26", **body["rule"]})
     result = {"examples": segment_examples(parsed)}
@@ -158,7 +165,7 @@ def _open(browser, posts):
         if parsed.path == "/finance/delivery-bills/rules":
             rules = [_saved_rule()]
             if route.request.method == "GET":
-                return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": {"rules": rules}}, ensure_ascii=False))
+                return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": {"rules": rules, **VA_INFO}}, ensure_ascii=False))
         if route.request.method == "GET" and parsed.path in DRIVER_GETS:
             data = DRIVER_GETS[parsed.path](parsed)
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
@@ -181,6 +188,7 @@ def _open(browser, posts):
                      "confirm": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
                                  "succeeded": 2, "failed": 0, "bill": _bill()},
                      "rules": {"rule_id": 6, **{"rules": [_saved_rule()]}},
+                     "rules/5/value-added": {"id": 5, "revision": 2, "rules": [_saved_rule()], **VA_INFO},
                      "drivers": {"id": 3, "name": body.get("name"), "status": "active", "revision": 1, "drivers": [DRIVER]},
                      "assign": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
                                 "succeeded": 2, "failed": 0, "driver_id": 3,
@@ -494,4 +502,51 @@ def test_driver_panel_refreshes_amounts_of_saved_rows(browser):
         assert "更新 1 单" in result and "12.00 → 24.00" in result and "29.75 → 41.75" in result
         if SHOTS:
             page.locator("[data-db-drivers]").screenshot(path=str(Path(SHOTS) / "delivery_driver_refresh.png"))
+        assert errors == []
+
+
+def test_rule_value_added_picks_handbook_fees_with_matched_ronghui_types(browser):
+    """2026-12-04 用户：在派送费规则里勾选业务手册的增值费用规则，决定哪些算给司机。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-open-rules]")
+        card = page.locator("[data-db-rule-card]").first
+        card.wait_for()
+        # 旧规则没勾过：卡片写明沿用设置；新增表按设置预先勾上对得上的两项，类型按名字自动填好。
+        assert "沿用设置里的增值费结算类型（付上楼费收入、付卸货费）" in card.inner_text()
+        editor = page.locator("[data-db-va-editor]")
+        rows = editor.locator("[data-va-row]")
+        rows.nth(2).wait_for()
+        assert [rows.nth(i).locator("[data-va-check]").is_checked() for i in range(3)] == [True, True, False]
+        assert rows.nth(0).locator("[data-va-type]").input_value() == "付上楼费收入"
+        assert rows.nth(2).locator("[data-va-type]").is_disabled() and rows.nth(2).locator("[data-va-type]").input_value() == ""
+        # 勾上等候费却没填类型：保存时就地提示，不提交。
+        rows.nth(2).locator("[data-va-check]").check()
+        assert page.evaluate("document.activeElement.matches('[data-va-type]')")
+        page.fill("[data-db-rule-form] [name=effective_from]", "2026-12-05")
+        page.click("[data-db-rule-save]")
+        page.wait_for_selector("text=“等候费”还没填对应的融辉结算类型。")
+        assert not [post for post in posts if post[0] == "rules"]
+        rows.nth(2).locator("[data-va-check]").uncheck()
+        rows.nth(1).locator("[data-va-check]").uncheck()
+        page.click("[data-db-rule-save]")
+        page.wait_for_selector("text=派送费规则已保存")
+        action, body, _ = [post for post in posts if post[0] == "rules"][-1]
+        assert body["value_added"] == [{"fee_kind": "k-up", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]
+        # 在用的一版就地修改勾选：只给超级管理员，带版本号提交。
+        card = page.locator("[data-db-rule-card]").first
+        card.locator("[data-db-va-open]").click()
+        edit = card.locator("[data-db-va-edit]")
+        assert edit.is_visible() and edit.locator("[data-va-row]").count() == 3
+        edit.locator("[data-va-row]").nth(1).locator("[data-va-type]").wait_for(state="attached")
+        edit.locator("[data-va-row]").nth(0).locator("[data-va-check]").uncheck()
+        if SHOTS:
+            page.locator("[data-db-rules]").screenshot(path=str(Path(SHOTS) / "delivery_rule_value_added.png"))
+        edit.locator("[data-db-va-save]").click()
+        page.wait_for_selector("text=算给司机的增值费已保存")
+        action, body, uuid = [post for post in posts if post[0] == "rules/5/value-added"][-1]
+        assert uuid
+        assert body["expected_revision"] == 1 and body["value_added"] == [
+            {"fee_kind": "k-unload", "fee_name": "卸货费", "ronghui_type": "付卸货费"}]
         assert errors == []
