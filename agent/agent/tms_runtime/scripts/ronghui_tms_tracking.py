@@ -621,41 +621,52 @@ def _overlay_decrypted_detail(
     return merged
 
 
-def _api_track_description(row: dict[str, Any]) -> str:
-    explicit = _first_route_text(row, ("description", "desc", "DES", "TRACK_DESC", "SCAN_DESC"))
-    if explicit:
-        return explicit
-    station = _first_value(row, ("SCAN_SITE", "scan_station", "site"))
+# "跟踪记录" text exactly as the TMS 快件跟踪 page renders it (scanSiteRender for
+# the main grid, TreescanSiteRender for the child-waybill tree; read from the live
+# page 2026-12-04). Each scan type has a fixed sentence; DES is shown only where the
+# page shows it (留仓/退件 reasons, and types without a sentence). For 分拣 DES holds
+# the sorting-zone code (e.g. "B036"), which the page does not show.
+_TRACK_SENTENCES: dict[str, str] = {
+    "收件": "快件在 [{site}]已做收件扫描,收件员是[{man}];",
+    "发件": "快件在[{site}]已装车,正发往[{station}],扫描员是[{man}];",
+    "装车": "快件在[{site}]完成装车,正发往[{station}],扫描员是[{man}];",
+    "装包": "快件已装包,包号:({bag}),正发往[{station}],扫描员是[{man}];",
+    "到件": "快件到达[{site}],上一站是[{station}],扫描员是[{man}];",
+    "卸车": "快件在[{site}],完成卸车，上一站是[{station}],扫描员是[{man}];",
+    "派件": "[{site}]已做派件扫描,扫描员是[{man}],派件员是[{dispatcher}];",
+    "签收": "快件已[签收],签收网点是[{site}],签收人是[{man}];",
+    "异常签收": "快件已[签收](异常签收),原因是[{exception}]签收网点是[{site}],签收人是[{man}];",
+    "问题件": "快件已进行[问题件]登记,登记网点是[{site}],登记人是[{man}];",
+    "留仓": "快件在 [{site}]已做留仓扫描;留仓原因({des});",
+    "分拣": "快件在[{site}]已进行分拣,扫描员是[{man}]",
+    "退件": "快件在 [{site}]退件,退件原因[{des}],扫描员是[{man}];",
+    "机叉装车": "快件在[{site}]进行叉车装车,正发往[{station}],扫描员是[{man}];",
+    "机叉卸车": "快件在[{site}],进行叉车卸车,上一站是[{station}],扫描员是[{man}];",
+}
+# The child tree differs only here: 收件 names the pickup courier, and 异常签收 has
+# no sentence there, so the tree shows DES.
+_CHILD_TRACK_SENTENCES: dict[str, str] = {
+    **{key: value for key, value in _TRACK_SENTENCES.items() if key != "异常签收"},
+    "收件": "快件在 [{site}]已做收件扫描,收件员是[{dispatcher}];",
+}
+_TRACK_DES_KEYS = ("DES", "description", "desc", "TRACK_DESC", "SCAN_DESC")
+
+
+def _api_track_description(row: dict[str, Any], *, child: bool = False) -> str:
     scan_type = _first_value(row, ("SCAN_TYPE", "scan_type", "type"))
-    scan_user = _first_value(row, ("SCAN_MAN", "scan_user", "user"))
-    related_station = _first_value(row, ("PRE_OR_NEXT_STATION", "pre_or_next_station", "next_station"))
-    if not station and not scan_type:
-        return ""
-
-    if scan_type in {"发件", "发件扫描", "装车"}:
-        action = "已装车" if scan_type in {"发件", "发件扫描"} else "完成装车"
-        text = f"快件在【{station}】{action}"
-        if related_station:
-            text += f",正发往【{related_station}】"
-    elif scan_type in {"到件", "到达", "卸车"}:
-        action = "到达" if scan_type in {"到件", "到达"} else "完成卸车"
-        text = f"快件{action}【{station}】" if scan_type in {"到件", "到达"} else f"快件在【{station}】{action}"
-        if related_station:
-            text += f",上一站是【{related_station}】"
-    elif scan_type in {"收件", "收件扫描", "寄件"}:
-        text = f"快件在【{station}】完成收件扫描"
-    elif scan_type in {"派件", "派件扫描"}:
-        text = f"快件在【{station}】进行派件扫描"
-    elif scan_type in {"签收", "签收扫描"}:
-        text = f"快件在【{station}】完成签收扫描"
-    elif scan_type:
-        text = f"快件在【{station}】已进行{scan_type}扫描" if station else f"快件已进行{scan_type}扫描"
-    else:
-        text = f"快件在【{station}】有扫描记录"
-
-    if scan_user:
-        text += f",扫描员是【{scan_user}】"
-    return f"{text};"
+    sentence = (_CHILD_TRACK_SENTENCES if child else _TRACK_SENTENCES).get(scan_type)
+    if sentence is None:
+        return _first_route_text(row, _TRACK_DES_KEYS)
+    # Missing values print as empty (the page would print "undefined").
+    return sentence.format(
+        site=_first_value(row, ("SCAN_SITE", "scan_station", "site")),
+        man=_first_value(row, ("SCAN_MAN", "scan_user", "user")),
+        station=_first_value(row, ("PRE_OR_NEXT_STATION", "pre_or_next_station", "next_station")),
+        bag=_first_value(row, ("OWNER_BAG_NO",)),
+        dispatcher=_first_value(row, ("DISPATCH_OR_SEND_MAN",)),
+        exception=_first_value(row, ("EXCEPTION_TYPE",)),
+        des=_first_route_text(row, _TRACK_DES_KEYS),
+    )
 
 
 def _api_contact_text(row: dict[str, Any]) -> str:
@@ -692,6 +703,7 @@ def _map_api_route_row(row: dict[str, Any]) -> dict[str, str]:
 
 def _map_api_child_row(row: dict[str, Any]) -> dict[str, str]:
     mapped = _map_api_route_row(row)
+    mapped["description"] = _api_track_description(row, child=True)
     return {
         "child_waybill_no": _normalize_bill_code(
             row.get("BILL_CODE") or row.get("child_waybill_no") or row.get("bill") or row.get("bill_code")

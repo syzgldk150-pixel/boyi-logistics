@@ -145,7 +145,7 @@ class RonghuiTmsTrackingTests(unittest.TestCase):
         self.assertEqual("邵阳操作场", route["scan_station"])
         self.assertEqual("2026-06-22 11:32:23", route["upload_time"])
         self.assertEqual("汽运", route["transport_method"])
-        self.assertIn("正发往【邵阳大祥S站】", route["description"])
+        self.assertEqual("快件在[邵阳操作场]已装车,正发往[邵阳大祥S站],扫描员是[TMS];", route["description"])
         self.assertEqual(1, len(child_rows))
         self.assertEqual("邵阳操作场", child_rows[0]["SCAN_SITE"])
         self.assertEqual("邵阳大祥S站", detail["destination_station"])
@@ -331,8 +331,38 @@ class RonghuiTmsTrackingTests(unittest.TestCase):
             }
         )
 
-        self.assertEqual("快件在【淮北濉溪S站】进行派件扫描;", route["description"])
+        self.assertEqual("[淮北濉溪S站]已做派件扫描,扫描员是[],派件员是[];", route["description"])
         self.assertNotIn("/unauth/download", route["description"])
+
+    def test_route_text_follows_the_tracking_page_sentence_not_the_des_code(self):
+        # 2026-12-04 real row shape: a 分拣 scan carries the sorting-zone code in DES.
+        base = {"BILL_CODE": "2000000001", "SCAN_DATE": "2026-12-02 22:29:46", "SCAN_SITE": "合成分拨",
+                "PRE_OR_NEXT_STATION": "合成下一站", "SCAN_MAN": "合成扫描员", "DATA_FROM": "PDA"}
+        route = ronghui_tms_tracking.normalize_route_row({**base, "SCAN_TYPE": "分拣", "DES": "B036"})
+        self.assertEqual("快件在[合成分拨]已进行分拣,扫描员是[合成扫描员]", route["description"])
+        self.assertEqual(
+            "快件到达[合成分拨],上一站是[合成下一站],扫描员是[合成扫描员];",
+            ronghui_tms_tracking.normalize_route_row({**base, "SCAN_TYPE": "到件", "DES": None})["description"],
+        )
+        self.assertEqual(
+            "快件在 [合成分拨]已做留仓扫描;留仓原因(客户要求);",
+            ronghui_tms_tracking.normalize_route_row({**base, "SCAN_TYPE": "留仓", "DES": "客户要求"})["description"],
+        )
+        # Types without a sentence on the page show DES as-is.
+        self.assertEqual(
+            "第三方轨迹原文",
+            ronghui_tms_tracking.normalize_route_row({**base, "SCAN_TYPE": "第三方", "DES": "第三方轨迹原文"})["description"],
+        )
+
+    def test_child_rows_use_the_child_tree_sentences(self):
+        row = {"BILL_CODE": "20000000010001", "SCAN_DATE": "2026-12-02 18:20:12", "SCAN_SITE": "合成始发站",
+               "SCAN_TYPE": "收件", "SCAN_MAN": "合成录单员", "DISPATCH_OR_SEND_MAN": "合成收件员"}
+        self.assertEqual("快件在 [合成始发站]已做收件扫描,收件员是[合成录单员];",
+                         ronghui_tms_tracking.normalize_route_row(row)["description"])
+        self.assertEqual("快件在 [合成始发站]已做收件扫描,收件员是[合成收件员];",
+                         ronghui_tms_tracking.normalize_child_detail_row(row)["description"])
+        abnormal = {**row, "SCAN_TYPE": "异常签收", "EXCEPTION_TYPE": "破损", "DES": "合成签收图"}
+        self.assertEqual("合成签收图", ronghui_tms_tracking.normalize_child_detail_row(abnormal)["description"])
 
     def test_builds_result_from_tms_route_detail_and_child_rows(self):
         result = ronghui_tms_tracking.build_tracking_result(
