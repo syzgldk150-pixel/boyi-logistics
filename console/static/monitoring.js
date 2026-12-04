@@ -946,10 +946,14 @@
         ? `图片 ${images.length} 张${files.length ? `，其他附件 ${files.length} 个` : ''}` : '原平台没有附件'));
       const nodes = [head];
       if (images.length) {
-        const viewer = element('figure', 'monitor-problem-viewer');
-        viewer.hidden = true;
+        // 点缩略图直接弹窗看大图（2026-12-04 用户：不要在卡片里再往下展开一张图）。
+        const viewer = element('dialog', 'monitor-problem-viewer native-modal');
+        viewer.setAttribute('aria-label', '问题件图片');
+        const panel = element('div', 'monitor-problem-viewer-panel');
         const big = element('img');
-        const caption = element('figcaption', 'monitor-problem-viewer-bar');
+        big.alt = '问题件图片';
+        const caption = element('div', 'monitor-problem-viewer-bar');
+        const closeViewer = () => { if (viewer.open) viewer.close(); };
         const show = (index) => {
           const file = images[(index + images.length) % images.length];
           viewer.dataset.index = String((index + images.length) % images.length);
@@ -965,14 +969,27 @@
           original.href = file.preview;
           original.target = '_blank';
           original.rel = 'noopener noreferrer';
-          const close = textButton('', '收起图片');
-          close.addEventListener('click', () => { viewer.hidden = true; });
+          const close = textButton('', '关闭');
+          close.addEventListener('click', closeViewer);
+          // 换图会重建按钮：焦点留在原来那个按钮上，方向键和 Esc 仍然有效。
+          const focused = caption.contains(document.activeElement) ? document.activeElement.textContent : '';
           caption.replaceChildren(element('span', 'monitor-inline-hint',
             `${file.label || '图片'} · 第 ${Number(viewer.dataset.index) + 1} / ${images.length} 张`), prev, next, original, close);
-          viewer.hidden = false;
+          if (!viewer.open) viewer.showModal();
+          const again = [prev, next, original, close].find((node) => node.textContent === focused);
+          if (again) again.focus();
         };
         big.addEventListener('error', () => { big.alt = '图片加载失败'; });
-        viewer.append(big, caption);
+        // 点遮罩关闭；Esc 只关图片，不连带收起卡片。
+        viewer.addEventListener('click', (event) => { if (event.target === viewer) closeViewer(); });
+        viewer.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeViewer(); }
+          else if (event.key === 'ArrowLeft' && images.length > 1) show(Number(viewer.dataset.index) - 1);
+          else if (event.key === 'ArrowRight' && images.length > 1) show(Number(viewer.dataset.index) + 1);
+        });
+        viewer.addEventListener('close', () => { big.removeAttribute('src'); });
+        panel.append(big, caption);
+        viewer.append(panel);
         const gallery = element('div', 'monitor-problem-thumbs');
         images.forEach((file, index) => {
           const thumb = element('button', 'monitor-problem-thumb');

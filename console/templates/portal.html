@@ -165,7 +165,7 @@
   .monitor-inline-tab.is-active { background: var(--text-primary); color: var(--text-on-dark); }
   .monitor-inline-hint { color: var(--text-muted); font-size: var(--fs-tiny); }
   .monitor-inline-slot { min-width: 0; }
-  /* 问题件附件：缩略图点开在卡片内看大图（不弹窗）。 */
+  /* 问题件附件：点缩略图弹窗看大图（2026-12-04 用户定）。 */
   .monitor-problem-files { display: grid; gap: 8px; min-width: 0; }
   .monitor-problem-files-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
   .monitor-problem-files-title { color: var(--text-secondary); font-size: var(--fs-caption); font-weight: 500; }
@@ -175,9 +175,9 @@
   .monitor-problem-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .monitor-problem-thumb.is-broken { border-style: dashed; border-color: var(--status-danger); }
   .monitor-problem-thumb:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: 1px; }
-  .monitor-problem-viewer { display: grid; gap: 6px; margin: 0; padding: 8px; border: 1px solid var(--line-default); border-radius: 10px; background: var(--bg-subtle); }
-  .monitor-problem-viewer[hidden] { display: none; }
-  .monitor-problem-viewer img { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+  .monitor-problem-viewer[open] { display: grid; place-items: center; padding: 20px; }
+  .monitor-problem-viewer-panel { display: grid; gap: 10px; width: min(1000px, 100%); max-height: 100%; padding: 16px 20px; border-radius: 14px; background: var(--bg-surface); box-shadow: var(--shadow-overlay); }
+  .monitor-problem-viewer img { display: block; max-width: 100%; max-height: calc(100vh - 140px); margin: 0 auto; object-fit: contain; }
   .monitor-problem-viewer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
   .monitor-problem-viewer-bar .monitor-inline-hint { margin-right: auto; }
   .monitor-problem-file-links { display: flex; flex-wrap: wrap; gap: 4px 8px; }
@@ -354,6 +354,6 @@
 <script src="/static/problem_reply_form.js?v=20261201-inline"></script>
 <link rel="stylesheet" href="/static/problem_ai.css?v=20261202-undo">
 <script src="/static/problem_ai.js?v=20261203-msg"></script>
-<script src="/static/monitoring.js?v=20261203-fix1"></script>
+<script src="/static/monitoring.js?v=20261204-imgdialog"></script>
 <script src="/static/overview_pending.js?v=20261202-rename"></script>
 {% endblock %}

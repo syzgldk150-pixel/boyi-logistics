@@ -449,14 +449,27 @@ def test_problem_images_are_shown_inside_the_card(app, browser):
         page.wait_for_function("[...document.querySelectorAll('.monitor-problem-thumb img')].every((img) => img.complete && img.naturalWidth === 1)")
         assert previews[0]["platform"] == ["yunda"] and previews[0]["account_id"] == ["yunda_default"]
         assert previews[0]["src"] == ["https://kyproblem.yunda56.com/ky_problem/public/index.php/base/upload/synthetic-a.png"]
+        # 点缩略图直接弹窗看大图（2026-12-04 用户定）
         files.locator(".monitor-problem-thumb").nth(1).click()
-        viewer = files.locator(".monitor-problem-viewer")
-        assert viewer.is_visible() and page.locator("dialog[open]").count() == 0
+        viewer = page.locator("dialog.monitor-problem-viewer[open]")
+        viewer.wait_for()
         assert "现场图二.jpg · 第 2 / 2 张" in viewer.inner_text()
         viewer.get_by_text("下一张").click()
         assert "第 1 / 2 张" in viewer.inner_text()
-        viewer.get_by_text("收起图片").click()
-        assert viewer.is_hidden()
+        page.keyboard.press("ArrowRight")
+        assert "第 2 / 2 张" in viewer.inner_text()
+        viewer.get_by_text("关闭").click()
+        assert viewer.count() == 0
+        # Esc 只关图片，卡片仍展开
+        files.locator(".monitor-problem-thumb").nth(0).click()
+        viewer.wait_for()
+        page.keyboard.press("Escape")
+        assert viewer.count() == 0 and page.locator(".monitor-reply textarea").is_visible()
+        # 点遮罩也关闭
+        files.locator(".monitor-problem-thumb").nth(0).click()
+        viewer.wait_for()
+        page.mouse.click(5, 5)
+        assert viewer.count() == 0
         # 收起再展开：附件不重复读取。
         page.keyboard.press("Escape")
         page.click(".monitor-reply-toggle")
