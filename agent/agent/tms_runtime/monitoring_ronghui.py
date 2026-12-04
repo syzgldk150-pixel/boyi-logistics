@@ -659,6 +659,24 @@ def pending_order_items_for_account(open_session: Callable[[str], Any], profile:
             close()
 
 
+def pending_work_response_items_for_account(open_session: Callable[[str], Any], profile: str,
+                                            account_id: str) -> list[dict[str, Any]]:
+    """工单自动响应插件用（2026-12-04）：插件实例所选的一个融辉账号“收到工单 · 待响应”里的工单。
+
+    与消息中心同一查询（含操作场账号只留邵阳操作场的记录）；读取失败直接抛出，由调用方按账号报告。
+    """
+    label = next((entry[1] for entry in ACCOUNTS if entry[2] == account_id), account_id)
+    account = _open_account(profile, label, account_id, open_session)
+    try:
+        return _work_items(account, SOURCES["ronghui:work_response"])
+    except MenuMissing as exc:
+        raise RonghuiMonitoringError("这个融辉账号没有“工单接收方查询”菜单，不能自动响应工单。") from exc
+    finally:
+        close = getattr(account.session, "close", None)
+        if callable(close):
+            close()
+
+
 _READERS = {"work": _work_items, "notice": _notice_items, "problem": _problem_items, "complaint": _complaint_items,
             "appeal": _appeal_items, "pickup": _pickup_items, "order": _order_items}
 

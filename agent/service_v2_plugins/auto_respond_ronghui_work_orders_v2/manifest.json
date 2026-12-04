@@ -1,0 +1,137 @@
+{
+  "schema_version": 2,
+  "runtime_model": "service_v2",
+  "plugin_id": "auto_respond_ronghui_work_orders_v2",
+  "name": "融辉工单自动响应",
+  "version": "1.0.0",
+  "description": "读取所选融辉账号“工单接收方查询”里待响应的工单，按原页“响应”提交设置里的回复内容并读回核对；响应结果发到登录提醒的飞书推送目标。回复内容在“设置”里填写（最多 500 字）。定时在项目里设置（可选每隔几分钟）。",
+  "host_api": {
+    "minimum": "2.0.0",
+    "maximum_exclusive": "3.0.0"
+  },
+  "runtime": {
+    "kind": "python_subprocess",
+    "python": "3.10",
+    "mode": "on_demand",
+    "entrypoint": "payload/main.py",
+    "requirements_lock": null,
+    "wheelhouse": []
+  },
+  "provides": [
+    {
+      "service": "plugin.auto_respond_ronghui_work_orders_v2.respond@1",
+      "operations": [
+        {
+          "name": "run",
+          "effect": "external_write"
+        }
+      ]
+    }
+  ],
+  "requires": [
+    {
+      "service": "connector.boyi.auto_respond@1",
+      "binding_kind": "host_internal"
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "service.invoke",
+      "operations": [
+        "pending",
+        "respond",
+        "notify"
+      ],
+      "action_call_limits": {
+        "pending": 1,
+        "respond": 50,
+        "notify": 1
+      },
+      "account_role": null,
+      "resource_role": null
+    },
+    {
+      "name": "storage.kv",
+      "operations": [
+        "get",
+        "put"
+      ],
+      "account_role": null,
+      "resource_role": null
+    }
+  ],
+  "account_roles": [
+    {
+      "role": "respond_source",
+      "allowed_systems": [
+        "ronghui"
+      ],
+      "required": true,
+      "collection": true
+    }
+  ],
+  "resource_roles": [],
+  "contributes": {
+    "console": [
+      {
+        "id": "run",
+        "title": "立即检查并响应",
+        "service": "plugin.auto_respond_ronghui_work_orders_v2.respond@1",
+        "operation": "run",
+        "default_enabled": true
+      }
+    ],
+    "scheduler": [
+      {
+        "id": "scheduled_run",
+        "title": "融辉工单自动响应",
+        "service": "plugin.auto_respond_ronghui_work_orders_v2.respond@1",
+        "operation": "run",
+        "default_enabled": false,
+        "schedule": {
+          "kind": "cron",
+          "expression": "*/5 * * * *",
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    ],
+    "webhook": [],
+    "feishu": [],
+    "events": [],
+    "harness": []
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "reply_text"
+    ],
+    "properties": {
+      "reply_text": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500,
+        "title": "回复内容",
+        "description": "自动响应时提交的回复（最多 500 字），例如“已联系投诉人响应工单诉求。处理人：姓名电话”"
+      },
+      "max_not_started_passes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "description": "登录失效等原因没能开始响应时，连续几轮后提醒（留空为 5）",
+        "title": "登录失效几轮后提醒"
+      },
+      "read_failure_alert_passes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "description": "读取待响应连续失败几轮后提醒一次（留空为 3）",
+        "title": "读取失败几轮后提醒"
+      }
+    }
+  },
+  "storage": {
+    "kv": true,
+    "collections": []
+  }
+}

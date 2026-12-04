@@ -449,6 +449,16 @@ def pending_transfer_items(session: Any) -> list[dict[str, Any]]:
     return [_transfer_item(row) for row in _transfer_rows(session)]
 
 
+def pending_work_order_items(session: Any) -> list[dict[str, Any]]:
+    """工单自动响应插件用（2026-12-04）：“收到的待处理工单”（与消息中心同一查询、最近 3 天）的全部条目，
+    含详情页按钮；能否“立即响应”看按钮规则（详情 ``compStatus`` 为已接单），由调用方判断。"""
+    rows = _recent_cssp_rows(session, "yunda:work_orders")
+    if not rows:
+        return []
+    permissions = _cssp_permissions(session)
+    return [_work_order_item(session, row, permissions) for row in rows]
+
+
 def _work_order_item(session: Any, row: dict, permissions: Any = None) -> dict[str, Any]:
     complaint_id = _text(row.get("complaintId"))
     if not complaint_id:

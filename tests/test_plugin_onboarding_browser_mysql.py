@@ -30,6 +30,8 @@ PLUGINS = ROOT / "agent" / "service_v2_plugins"
 ONBOARDING_PLUGINS = (
     "auto_accept_ronghui_orders_v2",
     "auto_accept_yunda_transfers_v2",
+    "auto_respond_ronghui_work_orders_v2",
+    "auto_respond_yunda_work_orders_v2",
 )
 
 SYSTEM_LABELS = {"ronghui": "融辉", "yunda": "韵达", "best": "百世", "r7": "R7", "r13": "R13"}
@@ -195,7 +197,7 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
                 expect(journey.card()).to_be_visible(timeout=60000)
                 journey.snap("安装后")
 
-                # 2. 设置：每个账号角色选上账号，参数留空用默认值，保存
+                # 2. 设置：每个账号角色选上账号，必填文字填上，其余参数留空用默认值，保存
                 journey.card().get_by_role("link", name="设置").click()
                 form = page.locator(".main-content:not([hidden]) [data-default-plugin-settings]")
                 expect(form.locator("button[type=submit]")).to_be_enabled(timeout=60000)
@@ -204,6 +206,9 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
                     group.locator("input[type=checkbox]").first.check()
                 for select in form.locator("[data-account-fields] select").all():
                     select.select_option(index=1)
+                # 必填的文字参数（如工单自动响应的“回复内容”）填一句虚构内容，其余留空用默认值
+                for field in form.locator("input[data-config-key][type=text][required]").all():
+                    field.fill("已联系投诉人响应工单诉求。处理人：测试员")
                 form.locator("button[type=submit]").click()
                 expect(form.locator("[data-settings-feedback]")).to_contain_text("设置已保存", timeout=90000)
                 journey.snap("设置已保存", check_card=False)

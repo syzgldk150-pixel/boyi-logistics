@@ -476,6 +476,19 @@ class RonghuiSourcesTests(unittest.TestCase):
         with self.assertRaises(TMSAuthStateError):
             source.pending_order_items_for_account(self.open, "price_default", "price_default")
 
+    def test_pending_work_response_items_for_account_reads_only_waiting_for_response(self):
+        # 工单自动响应插件（2026-12-04）：只读“待响应”（WORK_STATE 2），条目带“响应”按钮和重新读取用的运单号/类型/类别
+        self.route(work={"2": [work_order(WORK_ORDER_CODE="R-1", RESPONSIBLE_PARTY="邵阳大祥站")],
+                         "3": [work_order(WORK_STATE="待责任方处理", WORK_ORDER_CODE="R-3")]})
+        items = source.pending_work_response_items_for_account(self.open, "price_default", "price_default")
+        self.assertEqual(["R-1"], [item["id"] for item in items])
+        actions = items[0]["actions"]
+        self.assertEqual("price_default", actions["account_id"])
+        self.assertIn(("work_order", "respond", ""), [(s["kind"], s["operation"], s["blocked"]) for s in actions["specs"]])
+        self.assertTrue({"BILL_CODE", "WORK_TYPE", "WORK_NAME"} <= set(actions["item"]))
+        self.assertEqual(["2"], [call.kwargs["data"]["WORK_STATE"] for call in self.calls("FIND_TAB_WORK_ORDER")])
+        self.sessions["price_default"].close.assert_called_once()
+
     # -- 四个账号合并 ----------------------------------------------------------------------------
 
     def test_accounts_are_merged_and_a_shared_record_counts_once(self):

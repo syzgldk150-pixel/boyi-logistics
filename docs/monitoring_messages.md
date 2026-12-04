@@ -2,7 +2,7 @@
 module: 首页消息监控
 type: 业务说明
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # 首页消息与收到工单
@@ -75,6 +75,18 @@ updated: 2026-12-03
 离线测试覆盖解析失败、登录失效、部分来源失败、分页、重复记录、未知数量、缓存范围、浏览器参数注入和只读请求边界。真实账号验收应在同一时间和筛选范围核对原页的正文、状态、数量与链接；不能用固定业务数量作为长期测试期望。
 
 上线情况：本页所述功能已随 2026-11-27 至 2026-12-03 的各次发布上线 ECS（融辉四个账号的消息中心 2026-11-27 起，卡片内原位处理 2026-12-01，自动接单 2026-12-02 的 `40e9be7a`）。以后的改动仍按既有发布入口发布，并用真实账号在原页核对后，才能说线上已采用。
+
+## 工单自动响应（2026-12-04）
+
+用户定：融辉、韵达收到的工单自动先“响应”，响应后用常用的飞书机器人（与登录提醒同一推送目标）推送；韵达要先“接单”到本账号名下才能“立即响应”，用户定先自动接单再响应。按自动接单的做法拆成两个独立插件：`auto_respond_ronghui_work_orders_v2`、`auto_respond_yunda_work_orders_v2`。
+
+- 回复内容是插件实例的必填设置“回复内容”（融辉最多 500 字、韵达最多 200 字），不写进插件包：仓库公开，不能带具体人名电话。没填时本轮直接失败并提示去“设置”填写。
+- 插件（ZIP）决定：回复写什么、提醒怎么写、记住哪些已处理过（`storage.kv`）、登录失效连续几轮后提醒（默认 5）、读取或接单失败连续几轮后提醒（默认 3）；每轮最多响应 50 张，多出的下一轮再响应。两包共用同一份 `payload/respond_engine.py`、`payload/main.py`，`action.py` 里只有身份、名称、是否先接单和字数上限。
+- 主程序 Connector `connector.boyi.auto_respond@1`（`agent/agent/automation_plugins/auto_respond_handlers.py`，端口 `agent/plugin_core_adapters/auto_respond.py`）：
+  - `pending`：融辉 `monitoring_ronghui.pending_work_response_items_for_account`（“收到工单 · 待响应”，WORK_STATE 2，操作场账号只留邵阳操作场的）；韵达 `monitoring_yunda.pending_work_order_items`（“收到的待处理工单”最近 3 天，读详情）。只返回原页“响应”/“立即响应”按钮可点的条目（韵达详情 `compStatus` 为已接单 10、账号有按钮权限）。
+  - `receive`（只韵达）：`original_page_processing` 的 `cssp/receive_all`，读本站加急、普通待接单量，非零的整池接到该账号，读回待接单量减少才算成功。
+  - `respond`：融辉走工具栏“响应”（`work_order/respond`，处理内容 = 回复内容，原页“单个工单最多可响应2次”照查），韵达走“立即响应”（`cssp/prompt_resp`，`contact=complainant` 时外呼人身份“投诉人”、姓名电话取本次读到的详情 `comper/comperPhone`，与原页默认值相同；电话为空等原页校验不过的记为需要手动）。结果与自动接单相同：`responded / manual / gone / not_started / failed`，写入结果不能确认的不重试。
+- 定时同自动接单：插件声明 `*/5 * * * *`，后台可选“每隔几分钟”；安装后要选账号、填回复内容、设定时并启用。
 
 ## 后台自动接单（2026-12-02）
 

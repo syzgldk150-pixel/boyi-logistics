@@ -11,6 +11,7 @@ from agent.automation_plugins.daily_sign_connectors_v2 import build_daily_sign_c
 from agent.automation_plugins.route_status_connectors_v2 import build_route_status_connectors
 from agent.automation_plugins.finance_source_connectors_v2 import build_finance_source_connectors
 from agent.automation_plugins.auto_accept_connectors_v2 import build_auto_accept_connectors
+from agent.automation_plugins.auto_respond_connectors_v2 import build_auto_respond_connectors
 from agent.automation_plugins.connector_registry import ConnectorRegistry
 
 
@@ -20,4 +21,5 @@ def build_production_connector_registry(reviewed) -> ConnectorRegistry:
                               *build_daily_send_connectors(reviewed), *build_delivery_connectors(reviewed),
                               *build_customer_connectors(reviewed), *build_daily_sign_connectors(reviewed),
                               *build_route_status_connectors(reviewed), *build_finance_source_connectors(reviewed),
-                              *build_auto_accept_connectors(reviewed)))
+                              *build_auto_accept_connectors(reviewed),
+                              *build_auto_respond_connectors(reviewed)))

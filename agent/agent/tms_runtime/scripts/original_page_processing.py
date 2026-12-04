@@ -885,6 +885,10 @@ def _cssp_process(session: Any, operation: str, item: dict[str, Any], payload: d
 
     complaint_id = _text(item.get("external_id"))
     detail = _cssp_detail(session, complaint_id)
+    if operation == "prompt_resp" and payload.get("contact") == "complainant":
+        # 工单自动响应（2026-12-04）：外呼人按原页默认——身份“投诉人”，姓名电话取本次读到的详情。
+        payload = {"putboundIdentity": "投诉人", "customerName": _text(detail.get("comper")),
+                   "callNumber": _text(detail.get("comperPhone")), "dealContent": payload.get("dealContent")}
     try:
         fields = validate_cssp(operation, detail, payload, dt.datetime.now(base.SHANGHAI_TZ))
     except ActionRuleError as exc:
@@ -1005,6 +1009,26 @@ def _cssp_receive(operation: str) -> Handler:
             raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "接单已提交，但本站待接单量没有减少，请到原系统核对，不要重复接单。")
         return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": _text(item.get("external_id"))}
     return handler
+
+
+def _cssp_receive_all(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """工单自动响应（2026-12-04 用户定：先自动接单再响应）：把本站“加急工单”“普通工单”待接单量全部接到本账号，
+    逐类提交后读回待接单量确认减少；没有待接单的不提交。"""
+    from shared.original_page_actions import CSSP_RECEIVE
+
+    received: dict[str, int] = {}
+    for operation in ("urgent_receive", "receive"):
+        waiting = _cssp_waiting(session, operation)
+        if waiting <= 0:
+            received[operation] = 0
+            continue
+        result = _cssp(session, "post", CSSP_RECEIVE[operation][1], params={"receiveNum": waiting})
+        _cssp_ok(result, f"韵达工单{CSSP_RECEIVE[operation][0]}")
+        after = _cssp_waiting(session, operation)
+        if after >= waiting:
+            raise ProcessingError("WRITE_OUTCOME_UNKNOWN", f"{CSSP_RECEIVE[operation][0]}已提交，但本站待接单量没有减少，请到原系统核对。")
+        received[operation] = waiting - after
+    return {"ok": True, "verified": True, "received": received, "external_id": _text(item.get("external_id"))}
 
 
 def _cui_pending(session: Any, user_id: str, waybill: str, col_id: str) -> bool:
@@ -1468,6 +1492,7 @@ PROCESS: dict[tuple[str, str, str], Handler] = {
     ("yunda", "cssp", "appoint"): _cssp_appoint,
     ("yunda", "cssp", "receive"): _cssp_receive("receive"),
     ("yunda", "cssp", "urgent_receive"): _cssp_receive("urgent_receive"),
+    ("yunda", "cssp", "receive_all"): _cssp_receive_all,
     ("yunda", "transfer", "accept"): _transfer_accept,
     ("yunda", "transfer", "transfer"): _transfer_transfer,
     ("yunda", "transfer", "abnormal"): _transfer_abnormal,

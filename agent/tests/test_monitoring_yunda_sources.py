@@ -278,6 +278,30 @@ class WindowedSourceTests(FixedToday):
 
 
 class YundaSourceTests(FixedToday):
+    def test_pending_work_order_items_carry_the_prompt_response_rule_from_the_detail(self):
+        # 工单自动响应插件（2026-12-04）：读详情得到“立即响应”按钮；已接单（10）可点，其他状态被拦
+        current = session()
+
+        def get(url, **_kwargs):
+            if url.endswith("/getUser"):
+                return Response({"code": 0, "User": {"userId": "synthetic-cssp-user"}})
+            if "compDealPageQuery" in url:
+                return Response({"total": 2, "rows": [
+                    {"complaintId": "C-10", "listId": "W1", "compTime": RECENT, "compTypeName": "测试工单"},
+                    {"complaintId": "C-1", "listId": "W2", "compTime": RECENT, "compTypeName": "测试工单"}]})
+            if url.endswith("/newTree"):
+                return Response({"code": 0, "data": []})
+            complaint = url.rsplit("/", 1)[-1]
+            return Response({"complaintId": complaint, "compContent": "正文", "compStatus": 10 if complaint == "C-10" else 1})
+
+        current.get.side_effect = get
+        items = source.pending_work_order_items(current)
+        rule = {item["id"]: next(spec["blocked"] for spec in item["actions"]["specs"] if spec["operation"] == "prompt_resp")
+                for item in items}
+        self.assertEqual("", rule["C-10"])
+        self.assertIn("不能立即响应", rule["C-1"])
+        current.post.assert_not_called()
+
     def test_work_order_page_uses_default_pending_list_and_read_only_details(self):
         current = session()
         current.get.side_effect = [

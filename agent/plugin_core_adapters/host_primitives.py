@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from agent.connector_namespaces import (
     AUTO_ACCEPT_TOOL,
+    AUTO_RESPOND_TOOL,
     CUSTOMER_AUTO_REPLY_TOOL,
     DAILY_SEND_TOOL,
     DAILY_SIGN_TOOL,
@@ -57,6 +58,7 @@ from plugin_core_adapters.delivery_site import (
 )
 from plugin_core_adapters.problem_actions import build_production_problem_handler_map
 from plugin_core_adapters.auto_accept import build_production_auto_accept_handler_map
+from plugin_core_adapters.auto_respond import build_production_auto_respond_handler_map
 from plugin_core_adapters.customer_auto_reply import build_production_customer_auto_reply_handler_map
 from plugin_core_adapters.scan_snapshot import replace_scan_snapshot_verified
 
@@ -2386,6 +2388,15 @@ def build_production_host_primitive_handler_map(
         (
             AUTO_ACCEPT_TOOL,
             build_production_auto_accept_handler_map(
+                cursor_secret=cursor_secret,
+                describe_account=lambda account_id: _describe_active_account(manager, account_id),
+                customer_action=lambda arguments: _customer_action(arguments, account_manager=manager),
+            ),
+            frozenset(),
+        ),
+        (
+            AUTO_RESPOND_TOOL,
+            build_production_auto_respond_handler_map(
                 cursor_secret=cursor_secret,
                 describe_account=lambda account_id: _describe_active_account(manager, account_id),
                 customer_action=lambda arguments: _customer_action(arguments, account_manager=manager),

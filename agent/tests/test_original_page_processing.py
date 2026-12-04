@@ -340,6 +340,53 @@ class YundaReceiveTests(unittest.TestCase):
                                                                "item": {"external_id": "receive"}, "payload": {"receiveNum": "1"}})
         self.assertEqual("WRITE_OUTCOME_UNKNOWN", ctx.exception.code)
 
+    def test_receive_all_takes_both_pools_and_skips_empty_ones(self):
+        # 工单自动响应（2026-12-04）：加急池 0 不提交；普通池 3 → 全部接，读回减少
+        waiting = {"urgent_receive": [0], "receive": [3, 0]}
+        posts = []
+        with patch.object(processing, "_cssp_waiting", side_effect=lambda s, op: waiting[op].pop(0)), \
+                patch.object(processing, "_cssp", side_effect=lambda s, m, path, **kw: posts.append((path, kw)) or {"code": 0}):
+            result = processing.run("yunda", "process", object(), {"kind": "cssp", "operation": "receive_all",
+                                                                    "item": {"external_id": "receive"}, "payload": {}})
+        self.assertEqual({"urgent_receive": 0, "receive": 3}, result["received"])
+        self.assertEqual([("/cssp/comp/sysCompDeal/receive.do", {"params": {"receiveNum": 3}})], posts)
+
+    def test_receive_all_without_change_is_unknown(self):
+        with patch.object(processing, "_cssp_waiting", return_value=2), patch.object(processing, "_cssp", return_value={"code": 0}):
+            with self.assertRaises(base.CustomerServiceProblemError) as ctx:
+                processing.run("yunda", "process", object(), {"kind": "cssp", "operation": "receive_all",
+                                                               "item": {"external_id": "receive"}, "payload": {}})
+        self.assertEqual("WRITE_OUTCOME_UNKNOWN", ctx.exception.code)
+
+    def test_prompt_response_with_complainant_contact_uses_the_detail(self):
+        import datetime as dt
+
+        details = [{"complaintId": "C1", "compStatus": 10, "comper": "合成投诉人", "comperPhone": "13800000000"},
+                   {"complaintId": "C1", "compStatus": 2}]
+        posts = []
+
+        def cssp(session, method, path, **kwargs):
+            if "compInfo" in path:
+                return details.pop(0)
+            if "handlingDetail" in path:
+                return []
+            posts.append(kwargs["params"])
+            return {"code": 0}
+
+        with patch.object(processing, "_cssp", side_effect=cssp):
+            processing.run("yunda", "process", object(), {"kind": "cssp", "operation": "prompt_resp", "item": {"external_id": "C1"},
+                                                           "payload": {"contact": "complainant", "dealContent": "已响应"}})
+        self.assertEqual({"putboundIdentity": "投诉人", "customerName": "合成投诉人", "callNumber": "13800000000",
+                          "dealContent": "已响应", "complaintId": "C1"}, posts[0])
+
+    def test_prompt_response_without_complainant_phone_is_refused_before_posting(self):
+        with patch.object(processing, "_cssp", side_effect=lambda s, m, path, **kw:
+                          {"complaintId": "C1", "compStatus": 10, "comper": "甲", "comperPhone": ""} if "compInfo" in path else []):
+            with self.assertRaises(base.CustomerServiceProblemError) as ctx:
+                processing.run("yunda", "process", object(), {"kind": "cssp", "operation": "prompt_resp", "item": {"external_id": "C1"},
+                                                               "payload": {"contact": "complainant", "dealContent": "已响应"}})
+        self.assertEqual("REPLY_RULE_REJECTED", ctx.exception.code)
+
     def test_appoint_checks_person_and_reads_owner_back(self):
         calls = []
 

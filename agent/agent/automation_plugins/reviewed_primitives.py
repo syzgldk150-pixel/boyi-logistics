@@ -8,6 +8,7 @@ checked against what the production Connector registry actually binds
 from __future__ import annotations
 
 from agent.automation_plugins.auto_accept_handlers import auto_accept_broker_action_keys
+from agent.automation_plugins.auto_respond_handlers import auto_respond_broker_action_keys
 from agent.automation_plugins.daily_sign_connectors_v2 import daily_sign_broker_action_keys
 from agent.automation_plugins.finance_source_handlers import finance_source_broker_action_keys
 from agent.automation_plugins.route_status_connectors_v2 import route_status_broker_action_keys
@@ -82,6 +83,7 @@ REVIEWED_HOST_PRIMITIVES: frozenset[tuple[str, str]] = (
     | route_status_broker_action_keys()
     | finance_source_broker_action_keys()
     | auto_accept_broker_action_keys()
+    | auto_respond_broker_action_keys()
 )
 
 __all__ = ["REVIEWED_HOST_PRIMITIVES"]
