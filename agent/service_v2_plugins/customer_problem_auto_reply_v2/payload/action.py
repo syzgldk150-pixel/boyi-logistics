@@ -3,12 +3,15 @@
 The flow (``arguments["flow"]``, or the manifest default) only arranges the
 declared blocks: find candidates, optional condition filters, AI draft, reply.
 It is validated here with the same ``plugin_flow`` rules the Host enforced when
-it was saved. For each problem the Host drafts advice and says whether it
-qualifies; only then the package asks the Host to reply with that advice's id.
-The Host re-checks authorization, refuses a second automatic reply for the
-same problem, reads the platform before and after sending, and raises
+it was saved. Candidates are read live from the original platform for the
+instance's bound accounts (1.2.0, 2026-12-04: no collected copy). For each
+problem the Host drafts advice and says whether it qualifies; only then the
+package asks the Host to reply with that advice's id. The Host re-checks
+authorization, refuses a second automatic reply for the same problem, reads the
+platform fresh before sending and reads the reply back, and raises
 ``WRITE_OUTCOME_UNKNOWN`` when the reply cannot be confirmed. Any such error
-stops the round; nothing is retried.
+stops the round; nothing is retried. Every confirmed reply, and customers asking
+again after an automatic reply, are sent as a Feishu notice.
 """
 
 from __future__ import annotations
@@ -22,7 +25,19 @@ from plugin_flow import evaluate_condition, flow_declaration, validate_flow
 
 ACTION_ID = "customer_problem_auto_reply"
 _ROLE = "customer_service_source"
-_KEY_FIELDS = ("source_id", "external_id", "source_direction")
+_PLATFORMS = {"ronghui": "融辉", "yunda": "韵达"}
+_NOTICE_MAX = 1000
+
+
+def _platform(value: object) -> str:
+    return _PLATFORMS.get(str(value or ""), str(value or ""))
+
+
+def _notify(broker: Callable[..., object], text: str, refs: list[str]) -> bool:
+    result = broker("network.request", action="customer_auto_reply.notify", role=_ROLE,
+                    arguments={"text": text[:_NOTICE_MAX]})
+    refs.append(str(result["evidence_ref"]))
+    return result.get("sent") is True
 
 
 def _declaration() -> dict[str, object]:
@@ -57,11 +72,19 @@ def run_action(arguments: dict[str, object], broker: Callable[..., object]) -> d
                      arguments={"max_items": limit})
     refs.append(str(listing["evidence_ref"]))
     items = list(listing.get("items") or [])[:limit]
-    outcomes = {"sent": 0, "already_replied": 0, "not_eligible": 0, "filtered": 0}
+    reasked = list(listing.get("reasked") or [])
+    failures = list(listing.get("failures") or [])
+    notices = {"sent": 0, "failed": 0}
+    if reasked:
+        lines = [f"{_platform(item.get('platform'))} {item.get('waybill_no') or ''}".strip() for item in reasked[:20]]
+        text = ("问题件自动回复后客户又追问，已撤销对应模板的自动处理授权，请人工跟进：\n" + "\n".join(lines)
+                + (f"\n……共 {len(reasked)} 条" if len(reasked) > 20 else ""))
+        notices["sent" if _notify(broker, text, refs) else "failed"] += 1
+    outcomes = {"sent": 0, "already_replied": 0, "refused": 0, "not_eligible": 0, "filtered": 0}
     reasons: dict[str, int] = {}
     for item in items:
         record: dict[str, object] = {"platform": str(item.get("platform") or "")}
-        key = {field: str(item[field]) for field in _KEY_FIELDS}
+        key = {"problem": str(item.get("problem") or "")}
         suggestion_id = ""
         for step in steps[1:]:
             block = step["block"]
@@ -89,8 +112,15 @@ def run_action(arguments: dict[str, object], broker: Callable[..., object]) -> d
                 refs.append(str(result["evidence_ref"]))
                 if result.get("confirmed") is True:
                     outcomes["sent"] += 1
+                    text = (f"问题件已自动回复：{_platform(result.get('platform'))} {result.get('waybill_no') or ''}\n"
+                            f"回复：{result.get('reply_text') or ''}")
+                    notices["sent" if _notify(broker, text, refs) else "failed"] += 1
                 elif result.get("skipped") == "already_replied":
                     outcomes["already_replied"] += 1
+                elif result.get("skipped") == "refused":
+                    outcomes["refused"] += 1
+                    reason = "原平台不允许回复：" + str(result.get("message") or "")[:50]
+                    reasons[reason] = reasons.get(reason, 0) + 1
                 else:
                     raise ValueError("WRITE_OUTCOME_UNKNOWN")
     observed_at = utc_observed_at()
@@ -99,6 +129,9 @@ def run_action(arguments: dict[str, object], broker: Callable[..., object]) -> d
             "checked": len(items),
             **outcomes,
             "not_eligible_reasons": [{"reason": reason, "count": count} for reason, count in sorted(reasons.items())],
+            "reasked": len(reasked),
+            "notices": notices,
+            "account_failures": [str(item.get("message") or "") for item in failures],
             "evidence": {"source": "service_v2_plugin", "observed_at": observed_at, "checked": len(items)},
         },
         source_system="customer_auto_reply",

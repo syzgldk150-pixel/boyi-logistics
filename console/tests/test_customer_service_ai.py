@@ -1,4 +1,8 @@
-"""Console side of customer-service AI phase 1: proxies, case recording after a reply, and page wiring."""
+"""Console side of customer-service AI: proxies, case recording after a reply, and page wiring.
+
+2026-12-04: problems have one source, the original platform; the Console forwards the business account,
+platform id and direction (plus waybill and registration day to find it), never a collector source.
+"""
 import json
 import types
 import unittest
@@ -7,8 +11,9 @@ from http import HTTPStatus
 import test_customer_service_module as base_module
 from test_customer_service_module import BROWSER_REQUEST_UUID, CONSOLE_DIR, _Handler
 
-ITEM = {"source_id": "11111111-2222-4333-8444-555555555555", "external_id": "problem-1",
-        "source_direction": "received", "waybill_no": "YD4312891203", "status": "待处理"}
+ITEM = {"platform": "ronghui", "account_id": "ronghui-a", "external_id": "problem-1", "source_direction": "received",
+        "waybill_no": "YD4312891203", "registered_at": "2026-11-08 10:00:00", "status": "待处理"}
+REF_FIELDS = {"account_id", "external_id", "source_direction", "waybill_no", "registered_at"}
 
 
 def _handler(body):
@@ -33,11 +38,12 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         app._handle_customer_service_ai_suggest(_handler({"item": {**ITEM, "raw": {"token": "x"}}}))
         self.assertEqual(HTTPStatus.OK, app.sent_status)
         self.assertEqual("/internal/v1/admin/customer-service/ai/suggest", calls[0]["endpoint"])
-        self.assertEqual({"request_id", "source_id", "external_id", "source_direction"}, set(calls[0]["payload"]))
+        self.assertEqual({"request_id", *REF_FIELDS}, set(calls[0]["payload"]))
+        self.assertEqual("ronghui-a", calls[0]["payload"]["account_id"])
         self.assertEqual(BROWSER_REQUEST_UUID, calls[0]["payload"]["request_id"])
         self.assertEqual("9", calls[0]["principal"]["actor_id"])
 
-    def test_suggest_without_a_local_record_is_refused_before_the_agent(self):
+    def test_suggest_without_an_account_is_refused_before_the_agent(self):
         app, calls = self._app(lambda endpoint: self.fail("must not call the Agent"))
         app._handle_customer_service_ai_suggest(_handler({"item": {"external_id": "problem-1"}}))
         self.assertEqual(HTTPStatus.BAD_REQUEST, app.sent_status)
@@ -55,8 +61,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         app._handle_customer_service_ai_status(_handler({"problems": [{"external_id": "x"}]}))
         self.assertEqual([], calls)
         app._handle_customer_service_ai_status(_handler({"problems": [ITEM, {"external_id": "x"}]}))
-        self.assertEqual([{k: ITEM[k] for k in ("source_id", "external_id", "source_direction")}],
-                         calls[0]["payload"]["problems"])
+        self.assertEqual([{k: ITEM[k] for k in REF_FIELDS}], calls[0]["payload"]["problems"])
 
     def _reply(self, app, suggestion_id="22222222-3333-4444-8555-666666666666"):
         app._handle_customer_service_problem_agent_action(_handler({
@@ -86,36 +91,27 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         self.assertFalse(app.sent_payload["ai_case"]["recorded"])
         self.assertIsNone(calls[1]["payload"]["suggestion_id"])
 
-    def test_message_center_items_get_their_source_for_suggestions_and_cases(self):
-        """2026-12-02: the message center sends platform/account like a live row, without source_id."""
+    def test_case_uses_the_account_the_server_resolved_for_the_reply(self):
+        """The reply is sent with the server-resolved account; the case is stored under that same account."""
         app, calls = self._app(lambda endpoint: {"ok": True, "data": {"case_id": 4, "suggestion_use": "adopted"}}
-                               if "ai/cases" in endpoint else {"ok": True, "data": {"suggestion_id": "s"}})
-        source = ITEM["source_id"]
-        app._attach_customer_service_source_ids = types.MethodType(lambda self, rows: [
-            row.update(source_id=source) for row in rows
-            if (row.get("platform"), row.get("account_id")) == ("ronghui", "ronghui-a")], app)
-        item = {"platform": "ronghui", "account_id": "ronghui-a", "external_id": "problem-1", "source_direction": "received"}
-        app._handle_customer_service_ai_suggest(_handler({"item": item}))
-        self.assertEqual(HTTPStatus.OK, app.sent_status)
-        self.assertEqual(source, calls[0]["payload"]["source_id"])
+                               if "ai/cases" in endpoint else {"ok": True, "data": {"ok": True}})
         app._handle_customer_service_problem_agent_action(_handler({
-            "platform": "ronghui", "account_id": "ronghui-a", "item": item,
+            "platform": "ronghui", "account_id": "ronghui-a", "item": {**ITEM, "account_id": "forged"},
             "payload": {"reply_text": "您好，已安排派送。", "prob_status": "已处理", "old_prob_status": "待处理"},
         }), "reply")
-        self.assertEqual(source, calls[-1]["payload"]["source_id"])
+        self.assertEqual("ronghui-a", calls[-1]["payload"]["account_id"])
+        self.assertEqual("YD4312891203", calls[-1]["payload"]["waybill_no"])
         self.assertTrue(app.sent_payload["ai_case"]["recorded"])
-        self.assertNotIn("source_id", item)  # the browser's item is not changed in place
 
-    def test_message_center_item_without_a_collector_is_reported_not_silently_skipped(self):
+    def test_item_without_a_platform_id_is_reported_not_silently_skipped(self):
         app, calls = self._app(lambda endpoint: {"ok": True, "data": {"ok": True}})
-        app._attach_customer_service_source_ids = types.MethodType(lambda self, rows: None, app)
         app._handle_customer_service_problem_agent_action(_handler({
             "platform": "ronghui", "account_id": "ronghui-a",
-            "item": {"platform": "ronghui", "account_id": "ronghui-a", "external_id": "p", "source_direction": "received"},
+            "item": {"platform": "ronghui", "account_id": "ronghui-a", "external_id": "", "source_direction": "received"},
             "payload": {"reply_text": "好的", "prob_status": "已处理", "old_prob_status": "待处理"},
         }), "reply")
         self.assertTrue(app.sent_payload["ok"])
-        self.assertEqual({"recorded": False, "message": "这条问题件没有本地记录标识，未存入案例库。"}, app.sent_payload["ai_case"])
+        self.assertEqual({"recorded": False, "message": "这条问题件缺少原平台编号，未存入案例库。"}, app.sent_payload["ai_case"])
 
     def test_failed_reply_records_no_case(self):
         app, calls = self._app(lambda endpoint: {"ok": False, "status": 502, "error": "原平台拒绝"})
@@ -140,47 +136,24 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         self.assertIn("if (!force && current) return false;", shared)
 
 
-    def _pending_app(self, rows, status_rows=()):
-        from contextlib import contextmanager
-        from unittest import mock
-
-        app, calls = self._app(lambda endpoint: {"ok": True, "data": {"problems": list(status_rows)}})
-
-        @contextmanager
-        def connect():
-            yield object()
-
-        app.repository.connect = connect
-        fake = mock.Mock()
-        fake.return_value.query.return_value = {"rows": rows, "errors": []}
-        return app, calls, mock.patch("shared.customer_service_repository.CustomerServiceRepository", fake)
-
-    def test_pending_summary_lists_unanswered_problems_oldest_first_with_ai_tier(self):
-        rows = [
-            {**ITEM, "external_id": "new", "status": "待处理", "reply_text": "", "resolved": False, "updated_at": "2026-11-09 10:00"},
-            {**ITEM, "external_id": "old", "status": "未回复", "reply_text": "", "resolved": False, "updated_at": "2026-11-08 09:00"},
-            {**ITEM, "external_id": "done", "status": "已处理", "reply_text": "好的", "resolved": False, "updated_at": "2026-11-07"},
-        ]
+    def test_pending_summary_proxies_the_live_agent_list(self):
         scenario = {"id": "urge", "name": "催件", "tier": "L1", "locked": False}
-        app, calls, patched = self._pending_app(rows, [{**{k: ITEM[k] for k in ("source_id", "source_direction")},
-                                                         "external_id": "old", "scenario": scenario}])
-        with patched:
-            app._handle_customer_service_pending_summary(_Handler())
+        data = {"total": 3, "items": [{**ITEM, "ai_scenario": scenario}],
+                "failures": [{"account_id": "yunda_default", "message": "韵达账号登录已失效"}]}
+        app, calls = self._app(lambda endpoint: {"ok": True, "data": data})
+        app._handle_customer_service_pending_summary(_Handler())
         self.assertEqual(HTTPStatus.OK, app.sent_status)
-        self.assertEqual(2, app.sent_payload["total"])
-        self.assertEqual(["old", "new"], [item["external_id"] for item in app.sent_payload["items"]])
+        self.assertEqual("/internal/v1/admin/customer-service/pending", calls[0]["endpoint"])
+        self.assertEqual(3, app.sent_payload["total"])
         self.assertEqual(scenario, app.sent_payload["items"][0]["ai_scenario"])
-        self.assertIsNone(app.sent_payload["items"][1].get("ai_scenario"))
-        self.assertEqual("/internal/v1/admin/customer-service/ai/status", calls[0]["endpoint"])
+        self.assertEqual(1, app.sent_payload["errors"])
 
-    def test_pending_summary_survives_an_unavailable_ai_status(self):
-        rows = [{**ITEM, "status": "待处理", "reply_text": "", "resolved": False, "updated_at": "2026-11-09"}]
-        app, calls, patched = self._pending_app(rows)
-        app._agent_request = lambda *args, **kwargs: {"ok": False, "status": 503}
-        with patched:
-            app._handle_customer_service_pending_summary(_Handler())
-        self.assertEqual(1, app.sent_payload["total"])
-        self.assertNotIn("ai_scenario", app.sent_payload["items"][0])
+    def test_pending_summary_reports_a_failed_platform_read_instead_of_old_data(self):
+        app, _ = self._app(lambda endpoint: {"ok": False, "status": 502,
+                                             "error": {"code": "PROBLEM_READ_FAILED", "message": "原平台读取失败"}})
+        app._handle_customer_service_pending_summary(_Handler())
+        self.assertEqual(502, app.sent_status)
+        self.assertEqual("原平台读取失败", app.sent_payload["message"])
 
     def test_stats_proxy_reads_the_agent(self):
         app, calls = self._app(lambda endpoint: {"ok": True, "data": {"scenarios": [], "totals": {}}})
@@ -190,7 +163,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
 
     def test_deep_link_prefills_the_page_and_names_the_problem(self):
         app = base_module.CustomerServiceModuleTests()._build_app()
-        key = "|".join(ITEM[k] for k in ("source_id", "external_id", "source_direction"))
+        key = "|".join(ITEM[k] for k in ("account_id", "external_id", "source_direction"))
         app._render_customer_service(_Handler(), {"open": [key], "q": ["YD4312891203"]})
         self.assertIn(f'data-open-problem="{key}"', app.sent_html)
         self.assertIn('value="YD4312891203"', app.sent_html)
@@ -265,7 +238,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         app._handle_customer_service_ai_flag_auto_reply(_handler({"item": {**ITEM, "raw": 1}, "reason": "网点错了"}))
         self.assertEqual(HTTPStatus.OK, app.sent_status)
         self.assertEqual("/internal/v1/admin/customer-service/ai/auto-replies/flag", calls[0]["endpoint"])
-        self.assertEqual({"request_id", "source_id", "external_id", "source_direction", "reason"}, set(calls[0]["payload"]))
+        self.assertEqual({"request_id", *REF_FIELDS, "reason"}, set(calls[0]["payload"]))
         app._handle_customer_service_ai_flag_auto_reply(_handler({"item": {"external_id": "x"}}))
         self.assertEqual(HTTPStatus.BAD_REQUEST, app.sent_status)
         import routes.customer_service as customer_routes

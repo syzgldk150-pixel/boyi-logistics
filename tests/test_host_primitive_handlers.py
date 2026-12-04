@@ -194,6 +194,7 @@ def test_production_map_registers_only_available_closed_primitives() -> None:
         ("projection.invoke", "customer_auto_reply.candidates"),
         ("projection.invoke", "customer_auto_reply.draft"),
         ("browser.invoke", "customer_auto_reply.reply"),
+        ("network.request", "customer_auto_reply.notify"),
         ("browser.invoke", "ronghui.arrive_list.read_page"),
         ("browser.invoke", "ronghui.scan.read_page"),
         ("browser.invoke", "ronghui.site_send.read_page"),

@@ -904,6 +904,7 @@
     aiControllers.set(key, window.ProblemAI.mount(box, {
       platform: reply.platform, account_id: reply.account_id,
       external_id: reply.external_id, source_direction: reply.source_direction,
+      waybill_no: reply.waybill_no, registered_at: reply.registered_at,
     }, {
       fetch: pageFetch,
       replyText: () => replyDrafts.get(key)?.values.reply_text || '',

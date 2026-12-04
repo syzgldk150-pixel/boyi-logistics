@@ -1015,13 +1015,20 @@ async def lifespan(app: FastAPI):
     from agent.knowledge_watch import run_daily as run_daily_knowledge_scan
     knowledge_watch_task = asyncio.create_task(run_daily_knowledge_scan(knowledge_watch_service),
                                                name="knowledge-sources-daily-scan")
+    # 学习扫描（2026-12-04）：每天把同事在原站直接回复的问题件存成案例。
+    from agent.customer_service_ai import run_daily_learning
+    customer_learning_task = asyncio.create_task(run_daily_learning(customer_service_ai),
+                                                 name="customer-service-learning-scan")
 
     logger.info("Agent service started instance_id=%s", INSTANCE_ID)
     yield
     bind_screenshot_quote(None)
     knowledge_watch_task.cancel()
+    customer_learning_task.cancel()
     with suppress(asyncio.CancelledError):
         await knowledge_watch_task
+    with suppress(asyncio.CancelledError):
+        await customer_learning_task
 
     logger.info("Agent service shutting down instance_id=%s", INSTANCE_ID)
     if receipt_share_runtime is not None:
@@ -2245,11 +2252,14 @@ async def internal_suggest_finance_review(review_id: int, req: FinanceReviewSugg
 
 
 class CustomerServiceProblemRef(BaseModel):
+    """A problem as the original platform knows it (2026-12-04: read live, no collected copy)."""
     model_config = ConfigDict(extra="forbid")
 
-    source_id: str = Field(min_length=1, max_length=36)
+    account_id: str = Field(min_length=1, max_length=191)
     external_id: str = Field(min_length=1, max_length=256)
     source_direction: str = Field(min_length=1, max_length=32)
+    waybill_no: str = Field(default="", max_length=100)
+    registered_at: str = Field(default="", max_length=40)
 
 
 class CustomerServiceAISuggestRequest(CustomerServiceProblemRef):
@@ -2270,7 +2280,7 @@ class CustomerServiceAIStatusRequest(BaseModel):
 
 
 _CUSTOMER_SERVICE_AI_STATUS = {"PROBLEM_NOT_FOUND": 404, "TEMPLATE_NOT_FOUND": 404, "AUTO_REPLY_NOT_FOUND": 404,
-                               "CS_AI_UNAVAILABLE": 503,
+                               "CS_AI_UNAVAILABLE": 503, "PROBLEM_READ_FAILED": 502,
                                "CS_AI_FAILED": 502}
 
 
@@ -2305,7 +2315,8 @@ async def internal_customer_service_ai_suggest(req: CustomerServiceAISuggestRequ
     if customer_service_ai is None:
         return JSONResponse(status_code=503, content=api_failure("CS_AI_UNAVAILABLE", "客服 AI 当前不可用"))
     try:
-        result = await customer_service_ai.suggest(req.source_id, req.external_id, req.source_direction,
+        result = await customer_service_ai.suggest(req.account_id, req.external_id, req.source_direction,
+                                                   waybill_no=req.waybill_no, registered_at=req.registered_at,
                                                    actor_id=principal.actor_id)
     except CustomerServiceAIError as exc:
         return _customer_service_ai_failure(exc)
@@ -2321,9 +2332,10 @@ async def internal_customer_service_ai_record_case(req: CustomerServiceAICaseReq
         return JSONResponse(status_code=503, content=api_failure("CS_AI_UNAVAILABLE", "客服 AI 当前不可用"))
     try:
         result = await customer_service_ai.record_case(
-            request_id=str(req.request_id), source_id=req.source_id, external_id=req.external_id,
+            request_id=str(req.request_id), account_id=req.account_id, external_id=req.external_id,
             source_direction=req.source_direction, reply_text=req.reply_text, prob_status=req.prob_status,
             suggestion_id=str(req.suggestion_id) if req.suggestion_id else None, actor_id=principal.actor_id,
+            waybill_no=req.waybill_no, registered_at=req.registered_at,
         )
     except CustomerServiceAIError as exc:
         return _customer_service_ai_failure(exc)
@@ -2382,7 +2394,7 @@ async def internal_customer_service_ai_flag_auto_reply(req: CustomerServiceAutoR
     if customer_service_ai is None:
         return JSONResponse(status_code=503, content=api_failure("CS_AI_UNAVAILABLE", "客服 AI 当前不可用"))
     try:
-        result = await customer_service_ai.flag_auto_reply(req.source_id, req.external_id, req.source_direction,
+        result = await customer_service_ai.flag_auto_reply(req.account_id, req.external_id, req.source_direction,
                                                            actor_id=principal.actor_id, reason=req.reason)
     except CustomerServiceAIError as exc:
         return _customer_service_ai_failure(exc)
@@ -2408,10 +2420,23 @@ async def internal_customer_service_ai_status(req: CustomerServiceAIStatusReques
         return JSONResponse(status_code=503, content=api_failure("CS_AI_UNAVAILABLE", "客服 AI 当前不可用"))
     try:
         rows = await customer_service_ai.status(
-            [(item.source_id, item.external_id, item.source_direction) for item in req.problems])
+            [(item.account_id, item.external_id, item.source_direction) for item in req.problems])
     except CustomerServiceAIError as exc:
         return _customer_service_ai_failure(exc)
     return api_success({"problems": rows})
+
+
+@app.get("/internal/v1/admin/customer-service/pending")
+async def internal_customer_service_pending(request: Request):
+    """Overview “待确认”: problems the original platform shows as waiting for our reply, read live."""
+
+    _require_console_admin_request(request)
+    if customer_service_ai is None:
+        return JSONResponse(status_code=503, content=api_failure("CS_AI_UNAVAILABLE", "客服 AI 当前不可用"))
+    try:
+        return api_success(await customer_service_ai.pending())
+    except CustomerServiceAIError as exc:
+        return _customer_service_ai_failure(exc)
 
 
 class PluginFlowEditRequest(BaseModel):

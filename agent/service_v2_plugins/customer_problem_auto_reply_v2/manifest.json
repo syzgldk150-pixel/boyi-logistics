@@ -3,8 +3,8 @@
   "runtime_model": "service_v2",
   "plugin_id": "customer_problem_auto_reply_v2",
   "name": "客服问题件自动回复",
-  "version": "1.1.0",
-  "description": "只对人工授权自动处理的模板：AI 起草且按模板生成、把握足够的回复，由宿主回读核对后发出；每条问题件最多自动回复一次。",
+  "version": "1.2.0",
+  "description": "只对人工授权自动处理的模板：实时读原平台待回复的问题件，AI 起草且按模板生成、把握足够的回复，由宿主回读核对后发出；每条问题件最多自动回复一次，每条都发飞书通知。",
   "host_api": {
     "minimum": "2.0.0",
     "maximum_exclusive": "3.0.0"
@@ -44,12 +44,14 @@
       "operations": [
         "candidates",
         "draft",
-        "reply"
+        "reply",
+        "notify"
       ],
       "action_call_limits": {
         "candidates": 1,
         "draft": 20,
-        "reply": 20
+        "reply": 20,
+        "notify": 21
       },
       "account_role": null,
       "resource_role": null
@@ -138,7 +140,7 @@
             {
               "id": "candidates",
               "title": "找出待回复的问题件",
-              "description": "从已发布数据中取出仍需回复、从未自动回复过的问题件",
+              "description": "实时读原平台，取出现在仍需回复、从未自动回复过的问题件",
               "effect": "read",
               "required": true,
               "params": {
@@ -183,7 +185,7 @@
             {
               "id": "reply",
               "title": "回复原平台并回读核对",
-              "description": "宿主写前读平台防重复，写后回读确认",
+              "description": "宿主先实时读平台确认仍需回复，写后回读确认，并发飞书通知",
               "effect": "external_write",
               "required": true,
               "locked": true,

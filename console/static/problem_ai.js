@@ -21,11 +21,11 @@
     return window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
-  // The problem's identity as both pages know it: the list rows carry source_id, the message center
-  // carries platform/account (the server fills in the source from those).
+  // The problem as the original platform knows it (2026-12-04: one source, read live): business account,
+  // platform id and direction; waybill and registration day help the Agent find it on the platform.
   function identity(item) {
     const out = {};
-    ["source_id", "platform", "account_id", "external_id", "source_direction"].forEach((key) => {
+    ["platform", "account_id", "external_id", "source_direction", "waybill_no", "registered_at"].forEach((key) => {
       if (item && item[key]) out[key] = String(item[key]);
     });
     return out;

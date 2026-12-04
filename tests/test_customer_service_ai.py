@@ -7,7 +7,7 @@ import json
 import pytest
 
 from agent.ai_tasks import AITaskGateway
-from agent.customer_service_ai import CustomerServiceAIService, EvidenceProvider
+from agent.customer_service_ai import CustomerServiceAIService, EvidenceProvider, ProblemSource
 from shared.customer_service_ai import (
     ADVICE_CASE_THRESHOLD,
     CustomerServiceAIError,
@@ -76,7 +76,7 @@ SCENARIOS = [
     {"scenario_id": "undelivered", "name": "未派送 / 滞留", "hint": "h", "tier": "L0", "locked": False, "case_count": 1},
     {"scenario_id": "damage", "name": "破损", "hint": "h", "tier": "L1", "locked": True, "case_count": 9},
 ]
-PROBLEM = {"source_id": "s1", "external_id": "e1", "source_direction": "received", "platform": "yunda",
+PROBLEM = {"account_id": "s1", "external_id": "e1", "source_direction": "received", "platform": "yunda",
            "waybill_no": "YD4312891203", "status": "待处理", "resolved": False, "problem_type": "物流停滞",
            "problem_text": "两天没更新，电话 13912348826", "reply_text": "", "updated_at": ""}
 
@@ -103,11 +103,6 @@ class FakeRepo:
                  "adopted": 3, "edited": 1, "unused": 0, "adoption_rate": 0.75},
                 {"scenario_id": "damage", "name": "破损", "tier": "L0", "locked": True, "case_count": 0, "recent_cases": 0,
                  "adopted": 0, "edited": 0, "unused": 0, "adoption_rate": None}]
-
-    def load_problem(self, key):
-        if key != ("s1", "e1", "received"):
-            raise CustomerServiceAIError("PROBLEM_NOT_FOUND", "x")
-        return dict(PROBLEM)
 
     def scenarios(self):
         return [dict(row) for row in SCENARIOS]
@@ -165,14 +160,45 @@ async def _slow(problem):
     return []
 
 
-def _service(answer, repo=None, audit=None):
+class FakeProblems:
+    """The original platform, as the live reader would return it."""
+
+    def __init__(self, records=(PROBLEM,), failures=(), own=()):
+        self.records = [dict(row) for row in records]
+        self.failures = list(failures)
+        self.own = [dict(row) for row in own]
+        self.reads = []
+
+    async def read(self, ref, fresh):
+        self.reads.append((dict(ref), fresh))
+        for row in self.records:
+            if (row["account_id"], row["external_id"], row["source_direction"]) == (
+                    ref["account_id"], ref["external_id"], ref["source_direction"]):
+                return dict(row)
+        raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台按运单号查不到这条问题件")
+
+    async def open_problems(self, account_ids, fresh):
+        self.opened = (list(account_ids), fresh)
+        return {"records": [dict(row) for row in self.records if row["account_id"] in account_ids],
+                "failures": list(self.failures)}
+
+    async def own_replies(self, days):
+        return {"records": [dict(row) for row in self.own], "failures": list(self.failures)}
+
+    def source(self, default_accounts=("s1",)):
+        return ProblemSource(read=self.read, open_problems=self.open_problems, own_replies=self.own_replies,
+                             default_accounts=default_accounts)
+
+
+def _service(answer, repo=None, audit=None, problems=None):
     repo = repo or FakeRepo()
     audit = audit or FakeAudit()
+    problems = problems or FakeProblems()
     service = CustomerServiceAIService(
         repo, AITaskGateway(FakeLLM(answer), audit),
         evidence_providers=(EvidenceProvider("物流轨迹", _tracking), EvidenceProvider("运单库", _broken),
                             EvidenceProvider("仓库扫描", _slow, timeout_seconds=0.05)),
-        audit=audit,
+        audit=audit, problems=problems.source(),
     )
     return service, repo, audit
 
@@ -205,7 +231,7 @@ def test_model_failure_is_mapped_without_saving_advice():
 def test_cases_record_how_the_advice_was_used():
     service, repo, audit = _service(_answer(scenario="urge"))
     advice = asyncio.run(service.suggest("s1", "e1", "received"))
-    common = {"source_id": "s1", "external_id": "e1", "source_direction": "received", "prob_status": "已处理",
+    common = {"account_id": "s1", "external_id": "e1", "source_direction": "received", "prob_status": "已处理",
               "suggestion_id": advice["suggestion_id"], "actor_id": "admin-1"}
     adopted = asyncio.run(service.record_case(request_id="r1", reply_text=advice["reply"], **common))
     edited = asyncio.run(service.record_case(request_id="r2", reply_text="您好，已安排派送。", **common))
@@ -221,7 +247,7 @@ def test_cases_record_how_the_advice_was_used():
 def test_case_for_new_scenario_counts_without_marking_advice_used():
     service, repo, audit = _service(_answer())
     advice = asyncio.run(service.suggest("s1", "e1", "received"))
-    result = asyncio.run(service.record_case(request_id="r1", source_id="s1", external_id="e1", source_direction="received",
+    result = asyncio.run(service.record_case(request_id="r1", account_id="s1", external_id="e1", source_direction="received",
                                              reply_text="人工回复", prob_status="已处理",
                                              suggestion_id=advice["suggestion_id"], actor_id="a"))
     assert result["suggestion_use"] == "none" and repo.cases[0]["scenario_id"] == "undelivered" and audit.outcomes == []
@@ -232,7 +258,7 @@ def test_case_with_a_foreign_suggestion_is_refused():
     advice = asyncio.run(service.suggest("s1", "e1", "received"))
     repo.suggestions[advice["suggestion_id"]]["external_id"] = "other"
     with pytest.raises(CustomerServiceAIError) as refused:
-        asyncio.run(service.record_case(request_id="r1", source_id="s1", external_id="e1", source_direction="received",
+        asyncio.run(service.record_case(request_id="r1", account_id="s1", external_id="e1", source_direction="received",
                                         reply_text="x", prob_status="", suggestion_id=advice["suggestion_id"], actor_id="a"))
     assert refused.value.code == "SUGGESTION_MISMATCH"
 
@@ -241,7 +267,7 @@ class _Cursor:
     def __init__(self, fetch_rows=()):
         self.executed = []
         self.fetch_rows = list(fetch_rows)
-        self.description = [("case_id",), ("source_id",), ("external_id",), ("source_direction",)]
+        self.description = [("case_id",), ("account_id",), ("external_id",), ("source_direction",)]
         self.lastrowid = 41
 
     def execute(self, sql, params=()):
@@ -273,7 +299,7 @@ class _Connection:
         pass
 
 
-CASE = {"request_id": "r1", "source_id": "s1", "external_id": "e1", "source_direction": "received",
+CASE = {"request_id": "r1", "account_id": "s1", "external_id": "e1", "source_direction": "received",
         "platform": "yunda", "waybill_no": "YD1", "problem_type": "催件", "problem_text": "t", "scenario_id": "urge",
         "suggestion_id": None, "suggestion_use": "none", "reply_text": "回复", "prob_status": "已处理",
         "evidence": None, "actor_id": "a"}
@@ -301,13 +327,13 @@ def test_repository_replays_the_same_request_and_refuses_reuse():
 # ---- Phase 2: similar cases, learning stats, pending rule ----
 
 CANDIDATES = [
-    {"case_id": 1, "source_id": "s9", "external_id": "x1", "source_direction": "received", "problem_type": "物流停滞",
+    {"case_id": 1, "account_id": "s9", "external_id": "x1", "source_direction": "received", "problem_type": "物流停滞",
      "problem_text": "两天没更新了，件是不是丢了", "reply_text": "您好，已联系分拨核实，今天内答复。", "suggestion_use": "edited",
      "scenario_name": "未派送 / 滞留", "created_at": "2026-11-08 10:00:00"},
-    {"case_id": 2, "source_id": "s9", "external_id": "x2", "source_direction": "received", "problem_type": "改址",
+    {"case_id": 2, "account_id": "s9", "external_id": "x2", "source_direction": "received", "problem_type": "改址",
      "problem_text": "客户要求改地址到另一个小区", "reply_text": "您好，已登记改址。", "suggestion_use": "none",
      "scenario_name": "改址", "created_at": "2026-11-07 10:00:00"},
-    {"case_id": 3, "source_id": "s1", "external_id": "e1", "source_direction": "received", "problem_type": "物流停滞",
+    {"case_id": 3, "account_id": "s1", "external_id": "e1", "source_direction": "received", "problem_type": "物流停滞",
      "problem_text": "两天没更新", "reply_text": "同一件的旧回复", "suggestion_use": "none", "created_at": "2026-11-06"},
 ]
 
@@ -356,13 +382,13 @@ class _StatsCursor(_Cursor):
     def __init__(self, rows):
         super().__init__(fetch_rows=rows)
         self.description = [(name,) for name in ("scenario_id", "name", "tier", "locked", "case_count", "adopted",
-                                                 "edited", "unused", "recent_cases")]
+                                                 "edited", "unused", "platform", "recent_cases")]
 
 
 def test_repository_stats_compute_rates_only_when_advice_was_shown():
-    cursor = _StatsCursor([("urge", "催件", "L1", 0, 7, 3, 1, 2, 6), ("damage", "破损", "L0", 1, 0, 0, 0, 0, 0)])
+    cursor = _StatsCursor([("urge", "催件", "L1", 0, 7, 3, 1, 2, 1, 6), ("damage", "破损", "L0", 1, 0, 0, 0, 0, 0, 0)])
     stats = CustomerServiceAIRepository(lambda: _Connection(cursor)).scenario_stats()
-    assert stats[0]["adoption_rate"] == 0.75 and stats[1]["adoption_rate"] is None and stats[1]["locked"] is True
+    assert stats[0]["adoption_rate"] == 0.75 and stats[0]["platform"] == 1 and stats[1]["adoption_rate"] is None and stats[1]["locked"] is True
     assert "INTERVAL %s DAY" in cursor.executed[0][0] and cursor.executed[0][1] == (30,)
 
 
@@ -482,7 +508,8 @@ def test_knowledge_edit_times_are_checked_against_templates():
     repo = TemplateRepo()
     audit = FakeAudit()
     service = CustomerServiceAIService(repo, AITaskGateway(FakeLLM(_answer(scenario="urge", reply=None, evidence_refs=[])), audit),
-                                       knowledge=EvidenceProvider("飞书知识库", knowledge), audit=audit)
+                                       knowledge=EvidenceProvider("飞书知识库", knowledge), audit=audit,
+                                       problems=FakeProblems().source())
     asyncio.run(service.suggest("s1", "e1", "received"))
     assert repo.flagged == [{"doc-1": "1731000000"}]
 
@@ -520,7 +547,7 @@ def test_recording_a_case_schedules_distillation_in_the_background():
         advice = await service.suggest("s1", "e1", "received")
         service._gateway._llm.answer = {**DRAFT, "consistent_case_refs": ["C1", "C2", "C3"], "evidence_needed": ["物流轨迹"],
                                         "knowledge_refs": []}
-        await service.record_case(request_id="r1", source_id="s1", external_id="e1", source_direction="received",
+        await service.record_case(request_id="r1", account_id="s1", external_id="e1", source_direction="received",
                                   reply_text=advice["reply"], prob_status="已处理", suggestion_id=advice["suggestion_id"],
                                   actor_id="a")
         await asyncio.gather(*list(service._background))
@@ -590,3 +617,127 @@ def test_flag_knowledge_change_moves_active_templates_to_review():
     update_sql, params = cursor.executed[-1]
     assert update_sql.startswith("UPDATE cs_templates SET status='review'") and "派送规定" in params[1]
     assert json.loads(params[0])[0]["changed_to"] == "200"
+
+
+# ---- 2026-12-04: one source — problems are read live from the original platform ----
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from agent.customer_service_ai import run_daily_learning, seconds_until  # noqa: E402
+
+
+def test_advice_reads_the_problem_live_and_reports_a_platform_failure():
+    problems = FakeProblems()
+    service, _, _ = _service(_answer(scenario="urge"), problems=problems)
+    asyncio.run(service.suggest("s1", "e1", "received", waybill_no="YD4312891203", registered_at="2026-11-08 10:00"))
+    assert problems.reads[0] == ({"account_id": "s1", "external_id": "e1", "source_direction": "received",
+                                  "waybill_no": "YD4312891203", "registered_at": "2026-11-08 10:00"}, False)
+    with pytest.raises(CustomerServiceAIError) as missing:
+        asyncio.run(service.suggest("s1", "gone", "received", waybill_no="YD1"))
+    assert missing.value.code == "PROBLEM_READ_FAILED" and "查不到" in missing.value.message
+
+
+def test_a_read_returning_another_problem_is_refused():
+    class Wrong(FakeProblems):
+        async def read(self, ref, fresh):
+            return {**PROBLEM, "external_id": "other"}
+
+    service, _, _ = _service(_answer(), problems=Wrong())
+    with pytest.raises(CustomerServiceAIError) as wrong:
+        asyncio.run(service.suggest("s1", "e1", "received"))
+    assert wrong.value.code == "PROBLEM_READ_FAILED"
+
+
+WAITING = [{**PROBLEM, "external_id": "late", "updated_at": "2026-12-04 09:00"},
+           {**PROBLEM, "external_id": "early", "updated_at": "2026-12-03 08:00"},
+           {**PROBLEM, "external_id": "done", "status": "已处理", "updated_at": "2026-12-01 08:00"}]
+
+
+class AutoRepo(FakeRepo):
+    def __init__(self, handled=(), reasked=()):
+        super().__init__()
+        self.handled = set(handled)
+        self.reasked = list(reasked)
+        self.revoke_calls = []
+
+    def revoke_for_reasks(self, keys):
+        self.revoke_calls.append(list(keys))
+        return list(self.reasked)
+
+    def auto_status(self, keys):
+        return {key: "confirmed" for key in keys if key in self.handled}
+
+
+def test_pending_lists_waiting_problems_oldest_first_with_failures():
+    problems = FakeProblems(WAITING, failures=[{"account_id": "yunda_default", "message": "登录已失效"}])
+    service, _, _ = _service(_answer(), repo=AutoRepo(), problems=problems)
+    result = asyncio.run(service.pending())
+    assert [item["external_id"] for item in result["items"]] == ["early", "late"] and result["total"] == 2
+    assert result["failures"][0]["message"] == "登录已失效" and problems.opened == (["s1"], False)
+
+
+def test_auto_candidates_read_fresh_revoke_reasks_and_skip_handled():
+    repo = AutoRepo(handled={("s1", "early", "received")}, reasked=[{"waybill_no": "YD1", "platform": "yunda"}])
+    problems = FakeProblems(WAITING)
+    service, _, _ = _service(_answer(), repo=repo, problems=problems)
+    result = asyncio.run(service.auto_candidates(["s1"], limit=5))
+    assert problems.opened == (["s1"], True)
+    assert [item["external_id"] for item in result["items"]] == ["late"]
+    assert repo.revoke_calls == [[("s1", "early", "received"), ("s1", "late", "received")]]
+    assert result["reasked"] == [{"waybill_no": "YD1", "platform": "yunda"}]
+
+
+class LearnRepo(FakeRepo):
+    def __init__(self, known=()):
+        super().__init__()
+        self.known = set(known)
+
+    def learned_keys(self, keys):
+        return {key for key in keys if key in self.known}
+
+
+def test_learning_scan_stores_site_replies_once_and_never_as_adoption():
+    own = [{**PROBLEM, "external_id": "r1", "reply_text": "您好，已安排派送。", "status": "已处理"},
+           {**PROBLEM, "external_id": "r2", "reply_text": "您好，已联系收件人。"},
+           {**PROBLEM, "external_id": "r3", "reply_text": "  "}]
+    repo = LearnRepo(known={("s1", "r2", "received")})
+    service, _, _ = _service({"scenario": "urge", "confidence": 0.9}, repo=repo, problems=FakeProblems(own=own))
+    result = asyncio.run(service.learn_from_platform())
+    assert (result["read"], result["new"], result["stored"], result["failed"]) == (2, 1, 1, 0)
+    case = repo.cases[0]
+    assert case["suggestion_use"] == "platform" and case["suggestion_id"] is None and case["scenario_id"] == "urge"
+    assert case["actor_id"] == "learning_scan" and "139****8826" in case["problem_text"]
+    again = asyncio.run(service.learn_from_platform())
+    assert repo.cases[1]["request_id"] == case["request_id"] and again["stored"] == 1  # same id: the repository replays
+
+
+def test_learning_scan_skips_answers_outside_the_catalog():
+    own = [{**PROBLEM, "external_id": "r1", "reply_text": "您好"}]
+    repo = LearnRepo()
+    service, _, _ = _service({"scenario": "made_up", "confidence": 0.9}, repo=repo, problems=FakeProblems(own=own))
+    result = asyncio.run(service.learn_from_platform())
+    assert result["failed"] == 1 and repo.cases == []
+
+
+def test_learning_scan_waits_until_half_past_nine_china_time():
+    china = timezone(timedelta(hours=8))
+    assert seconds_until(datetime(2026, 12, 4, 21, 0, tzinfo=china)) == 1800
+    assert seconds_until(datetime(2026, 12, 4, 21, 30, tzinfo=china)) == 86400
+
+    class Boom:
+        calls = 0
+
+        async def learn_from_platform(self):
+            Boom.calls += 1
+            raise RuntimeError("platform down")
+
+    async def flow():
+        task = asyncio.create_task(run_daily_learning(Boom(), clock=lambda: datetime(2026, 12, 4, 21, 29, 59, 999999,
+                                                                                     tzinfo=china)))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(flow())
+    assert Boom.calls >= 1  # a failed scan is logged and the loop keeps waiting for the next day

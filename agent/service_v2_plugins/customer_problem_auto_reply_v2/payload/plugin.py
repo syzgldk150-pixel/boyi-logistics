@@ -5,6 +5,7 @@ PRIMITIVES = {
     ('projection.invoke','customer_auto_reply.candidates','customer_service_source'): ('connector.boyi.customer_auto_reply@1','candidates','read'),
     ('projection.invoke','customer_auto_reply.draft','customer_service_source'): ('connector.boyi.customer_auto_reply@1','draft','read'),
     ('browser.invoke','customer_auto_reply.reply','customer_service_source'): ('connector.boyi.customer_auto_reply@1','reply','external_write'),
+    ('network.request','customer_auto_reply.notify','customer_service_source'): ('connector.boyi.customer_auto_reply@1','notify','external_write'),
 }
 def service_invoke_adapter(broker, operation, **kwargs):
     return invoke_primitive(broker, PRIMITIVES, operation, **kwargs)

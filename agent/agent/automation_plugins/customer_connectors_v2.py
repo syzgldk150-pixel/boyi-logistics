@@ -22,18 +22,25 @@ def build_customer_connectors(reviewed):
             action=action,role='customer_service_source',account_collection_role='customer_service_source'),
         max_input_bytes=1024*1024,max_output_bytes=10*1024*1024)
         for name,action,inputs,outputs in specs)
-    key = {'source_id':{'type':'string','minLength':1,'maxLength':36},'external_id':{'type':'string','minLength':1,'maxLength':256},
-           'source_direction':{'type':'string','minLength':1,'maxLength':32}}
-    candidate = obj({**key,'platform':TEXT,'waybill_no':TEXT},['source_id','external_id','source_direction','platform','waybill_no'])
+    # 2026-12-04: problems are read live from the original platform; the plugin only gets an opaque signed
+    # problem handle (business account ids never cross the Connector boundary).
+    handle = {'type':'string','minLength':1,'maxLength':2048}
+    candidate = obj({'problem':handle,'platform':TEXT,'waybill_no':TEXT},['problem','platform','waybill_no'])
+    reasked = obj({'platform':TEXT,'waybill_no':TEXT},['platform','waybill_no'])
+    failure = obj({'message':TEXT},['message'])
     auto_specs = (
         ('candidates','projection.invoke','customer_auto_reply.candidates',Effect.READ,
-         obj({'max_items':{'type':'integer','minimum':1,'maximum':50}}),obj({'items':arr(candidate)},['items'])),
-        ('draft','projection.invoke','customer_auto_reply.draft',Effect.READ,obj(key,list(key)),
+         obj({'max_items':{'type':'integer','minimum':1,'maximum':50}}),
+         obj({'items':arr(candidate),'reasked':arr(reasked),'failures':arr(failure)},['items','reasked','failures'])),
+        ('draft','projection.invoke','customer_auto_reply.draft',Effect.READ,obj({'problem':handle},['problem']),
          obj({'eligible':BOOL,'reason':TEXT,'suggestion_id':TEXT,'scenario_id':TEXT,'confidence':TEXT},
              ['eligible','reason','suggestion_id'])),
         ('reply','browser.invoke','customer_auto_reply.reply',Effect.EXTERNAL_WRITE,
          obj({'suggestion_id':{'type':'string','pattern':'^[0-9a-f-]{36}$'}},['suggestion_id']),
-         obj({'sent':BOOL,'confirmed':BOOL,'skipped':TEXT},['sent','confirmed','skipped'])),
+         obj({'sent':BOOL,'confirmed':BOOL,'skipped':TEXT,'message':TEXT,'platform':TEXT,'waybill_no':TEXT,'reply_text':TEXT},
+             ['sent','confirmed','skipped'])),
+        ('notify','network.request','customer_auto_reply.notify',Effect.EXTERNAL_WRITE,
+         obj({'text':{'type':'string','minLength':1,'maxLength':1000}},['text']),obj({'sent':BOOL},['sent'])),
     )
     auto_operations = tuple(ConnectorOperation(name=name,effect=effect,input_schema=inputs,output_schema=outputs,
         handler=reviewed_connector_handler(reviewed,tool=CUSTOMER_AUTO_REPLY_TOOL,operation=operation,action=action,

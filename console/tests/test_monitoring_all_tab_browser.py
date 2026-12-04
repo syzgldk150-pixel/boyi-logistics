@@ -337,7 +337,9 @@ def test_problem_reply_shows_ai_suggestion_and_learns(app, browser):
         page.click(".problem-ai-reply .problem-ai-btn")
         assert page.input_value(".monitor-reply textarea") == "合成：已联系收件人，明天上午派送"
         assert suggests[0][0] and suggests[0][1] == {"item": {"platform": "yunda", "account_id": "yunda_default",
-                                                              "external_id": "Y-PROB-1", "source_direction": "query"}}
+                                                              "external_id": "Y-PROB-1", "source_direction": "query",
+                                                              "waybill_no": "SYNTHETIC-1",
+                                                              "registered_at": "2026-01-02 08:00:00"}}
         page.click(".reply-form-save")
         page.locator(".monitor-reply-learned").wait_for()
         assert replies[0]["ai_suggestion_id"] == "33333333-4444-4555-8666-777777777777"

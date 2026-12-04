@@ -502,30 +502,8 @@ class CustomerServiceMixin:
                 continue
             rows.extend(data["rows"])
             sources.append({"account_id": account_id, "total": data.get("total"), "returned": len(data["rows"])})
-        self._attach_customer_service_source_ids(rows)
         self._send_json(handler, HTTPStatus.OK, {"ok": not errors, "rows": rows, "errors": errors,
             "sources": sources, "source": "live_platform"})
-
-    def _attach_customer_service_source_ids(self, rows: list[Any]) -> None:
-        """Give live rows their collector source so AI status/suggestions can find the published record.
-
-        The (module, provider, account_id) key is unique; a row without a mapping keeps no source_id.
-        """
-        if not rows:
-            return
-        try:
-            with self.repository.connect() as connection, connection.cursor() as cursor:
-                cursor.execute("SELECT provider, account_id, source_id FROM module_data_source_accounts"
-                               " WHERE module='customer_service'")
-                mapping = {(row["provider"], row["account_id"]): row["source_id"] for row in cursor.fetchall()}
-        except Exception:
-            LOGGER.warning("Customer service source mapping unavailable for live rows")
-            return
-        for row in rows:
-            if isinstance(row, dict) and not row.get("source_id"):
-                source_id = mapping.get((str(row.get("platform") or ""), str(row.get("account_id") or "")))
-                if source_id:
-                    row["source_id"] = source_id
 
     def _resolve_customer_service_action_account(
         self,
@@ -581,7 +559,8 @@ class CustomerServiceMixin:
                 return
             response = {"ok": True, **(result.get("data") or {})}
             if action == "reply":
-                response["ai_case"] = self._record_customer_service_ai_case(handler, trusted_context, body, arguments)
+                response["ai_case"] = self._record_customer_service_ai_case(handler, trusted_context, body, arguments,
+                                                                            account_id=str(account.get("account_id") or ""))
             self._send_json(handler, HTTPStatus.OK, response)
             return
         payload = self._customer_service_agent_payload(account, action, body)
@@ -638,23 +617,22 @@ class CustomerServiceMixin:
             return
         self._send_json(handler, HTTPStatus.OK, {"ok": True, **(result.get("data") or {})})
 
-    def _customer_service_ai_item(self, value: Any) -> Any:
-        """An item for the AI case library, with its collector source filled in when missing.
-
-        The message center (2026-12-02) sends platform/account/external id like a live row; the
-        same (provider, account) mapping as the customer-service list gives it the source_id.
-        """
-        if not isinstance(value, dict) or value.get("source_id"):
-            return value
-        item = dict(value)
-        self._attach_customer_service_source_ids([item])
-        return item
-
     @staticmethod
-    def _customer_service_ai_ref(value: Any) -> dict[str, str] | None:
+    def _customer_service_ai_ref(value: Any, *, account_id: str = "") -> dict[str, str] | None:
+        """A problem as the original platform knows it (2026-12-04: one source, read live by the Agent).
+
+        ``account_id`` is the business account the server resolved for a write; otherwise the item's own.
+        Waybill and registration day only help the Agent find the problem on the platform.
+        """
         item = value if isinstance(value, dict) else {}
-        ref = {key: str(item.get(key) or "").strip() for key in ("source_id", "external_id", "source_direction")}
-        return ref if all(ref.values()) else None
+        ref = {"account_id": str(account_id or item.get("account_id") or "").strip()[:191],
+               "external_id": str(item.get("external_id") or "").strip(),
+               "source_direction": str(item.get("source_direction") or "").strip()}
+        if not all(ref.values()):
+            return None
+        ref["waybill_no"] = str(item.get("waybill_no") or "").strip()[:100]
+        ref["registered_at"] = str(item.get("registered_at") or item.get("created_at") or "").strip()[:40]
+        return ref
 
     def _customer_service_ai_failure(self, handler: BaseHTTPRequestHandler, result: dict[str, Any], fallback: str) -> None:
         error = result.get("error")
@@ -671,10 +649,10 @@ class CustomerServiceMixin:
             return
         body = self._parse_json_body(handler)
         request_id = self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID"))
-        ref = self._customer_service_ai_ref(self._customer_service_ai_item(body.get("item")))
+        ref = self._customer_service_ai_ref(body.get("item"))
         if not request_id or ref is None:
             self._send_json(handler, HTTPStatus.BAD_REQUEST,
-                {"ok": False, "message": "这条问题件缺少本地记录标识，请先查询已发布数据后再生成 AI 建议。"})
+                {"ok": False, "message": "这条问题件缺少业务账号或原平台编号，请刷新后重试。"})
             return
         result = self._agent_request("POST", "/internal/v1/admin/customer-service/ai/suggest",
             payload={"request_id": request_id, **ref}, timeout=150, console_principal=context["_console_principal"])
@@ -715,37 +693,23 @@ class CustomerServiceMixin:
         self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": result.get("data")})
 
     def _handle_customer_service_pending_summary(self, handler: BaseHTTPRequestHandler) -> None:
-        """Problems waiting for a reply, oldest first, for the overview's “待我确认” block. Read-only."""
+        """Problems waiting for a reply, oldest first, for the overview's “待我确认” block. Read-only.
 
-        from shared.customer_service_ai import problem_needs_reply
-        from shared.customer_service_repository import CustomerServiceRepository
+        2026-12-04: the Agent reads the message center's accounts live (one source, no collected copy).
+        """
 
         context = self._control_plane_read_context(handler)
         if context is None:
             return
-        try:
-            with self.repository.connect() as connection:
-                result = CustomerServiceRepository(connection).query(direction="published_to_me", limit=500)
-        except Exception:
-            self._send_json(handler, HTTPStatus.SERVICE_UNAVAILABLE,
-                {"ok": False, "message": "客服数据暂不可用。", "error_code": "CUSTOMER_LOCAL_DATA_UNAVAILABLE"})
+        result = self._agent_request("GET", "/internal/v1/admin/customer-service/pending", timeout=60,
+            console_principal=context["_console_principal"])
+        if not result.get("ok"):
+            self._customer_service_ai_failure(handler, result, "原平台问题件暂时读不到，请稍后重试。")
             return
-        pending = [row for row in result.get("rows") or [] if problem_needs_reply(row)]
-        pending.sort(key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""))
-        items = [{key: row.get(key) for key in ("source_id", "external_id", "source_direction", "platform",
-                  "waybill_no", "problem_type", "problem_text", "status", "updated_at", "created_at", "account_label")}
-                 for row in pending[:8]]
-        refs = [ref for ref in (self._customer_service_ai_ref(item) for item in items) if ref is not None]
-        if refs:
-            status = self._agent_request("POST", "/internal/v1/admin/customer-service/ai/status",
-                payload={"problems": refs}, timeout=10, console_principal=context["_console_principal"])
-            if status.get("ok"):
-                tiers = {(row["source_id"], row["external_id"], row["source_direction"]): row.get("scenario")
-                         for row in (status.get("data") or {}).get("problems") or []}
-                for item in items:
-                    item["ai_scenario"] = tiers.get((item["source_id"], item["external_id"], item["source_direction"]))
-        self._send_json(handler, HTTPStatus.OK, {"ok": True, "total": len(pending), "items": items,
-            "errors": len(result.get("errors") or [])})
+        data = result.get("data") or {}
+        self._send_json(handler, HTTPStatus.OK, {"ok": True, "total": int(data.get("total") or 0),
+            "items": list(data.get("items") or []), "errors": len(data.get("failures") or []),
+            "failures": list(data.get("failures") or [])})
 
     def _handle_customer_service_ai_templates(self, handler: BaseHTTPRequestHandler) -> None:
         context = self._control_plane_read_context(handler)
@@ -809,13 +773,14 @@ class CustomerServiceMixin:
         self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": result.get("data")})
 
     def _record_customer_service_ai_case(self, handler: BaseHTTPRequestHandler, context: dict[str, Any],
-                                         body: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
+                                         body: dict[str, Any], arguments: dict[str, Any], *,
+                                         account_id: str) -> dict[str, Any]:
         """After a successful reply, store it as a learning case. Failure never undoes the reply."""
 
-        ref = self._customer_service_ai_ref(self._customer_service_ai_item(body.get("item")))
+        ref = self._customer_service_ai_ref(body.get("item"), account_id=account_id)
         request_id = self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID"))
         if ref is None or not request_id:
-            return {"recorded": False, "message": "这条问题件没有本地记录标识，未存入案例库。"}
+            return {"recorded": False, "message": "这条问题件缺少原平台编号，未存入案例库。"}
         suggestion_id = self._normalize_browser_request_uuid(body.get("ai_suggestion_id"))
         result = self._agent_request("POST", "/internal/v1/admin/customer-service/ai/cases", payload={
             "request_id": request_id, **ref, "reply_text": arguments.get("reply_text") or "",

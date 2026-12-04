@@ -4,7 +4,7 @@ type: 模块文档
 tags: [客服系统, 问题件, 融辉, 韵达, 原页接口, Console, Agent]
 related: [../code_navigation_index.md, ../project_overview.md]
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # 客服系统模块说明
@@ -75,22 +75,25 @@ updated: 2026-12-03
 
 ## AI 辅助处理（阶段 1：AI 建议与案例库）
 
+> **问题件只认原平台一个来源（2026-12-04 用户定）**：AI 建议、存案例、列表“AI 处理”列、首页“待确认”、自动回复候选与学习扫描都直接读原平台（`agent/agent/tms_runtime/problem_live.py`，用问题件处理页同一个查询；每个账号“发布给我的”在进程内只留 55 秒供几处共用，不落库；单条先看这份短缓存，没有就按运单号现查原平台再按原平台编号对上），读不到就写明原因、不用旧数据。博益库只存学习记录（建议、案例、模板、授权、自动回复记录），按“业务账号＋原平台编号＋方向”认问题件（迁移 101；旧记录按采集来源唯一绑定的账号补上，来源没有唯一账号的记为 `source:<来源>`，保留但不再和实时问题件对上）。问题件采集插件、采集表和“问题件处理→数据源”页待用户在后台卸载采集实例后，在第二步删除（迁移 102）。
+
 方案见用户确认的《博益 AI 能力接入方案》阶段 1；共用 AI 调用入口见 [代码定位索引](../code_navigation_index.md) 的“AI 任务网关”。
 
-- 打开需要处理的问题件时，Console 经 `/customer-service/problems/ai-suggest` 调 Agent `/internal/v1/admin/customer-service/ai/suggest`（`customer_service` 权限）。Agent 只按 `source_id/external_id/source_direction` 重读已发布的问题件，不信任浏览器提交的内容。
+- 打开需要处理的问题件时，Console 经 `/customer-service/problems/ai-suggest` 调 Agent `/internal/v1/admin/customer-service/ai/suggest`（`customer_service` 权限）。浏览器只交业务账号、原平台编号、方向（以及帮助在原平台查找的运单号、登记时间），Agent 到原平台读这条问题件，不信任浏览器提交的问题内容；读到的不是这一条时拒绝。
 - 依据由组合根 `agent/customer_service_ai_composition.py` 注入，全部只读：本地运单（隐去姓名、电话，地址中的数字隐去）、近期仓库扫描、实时物流轨迹、飞书知识库（按问题类型在两个授权空间做原文检索，摘录命中段落）。单个来源失败或超时只在页面注明“这次没有取到”，不影响其他来源。
 - 模型只能从 `cs_scenarios` 的固定场景中选择，并起草回复；回复中的时间、单号必须能在依据中找到，不能出现“保证、一定、绝对”等承诺，否则不采用（`shared/customer_service_ai.py` 的 `validate_suggestion`）。每次调用都记入 `ai_task_runs`，建议保存在 `cs_suggestions`。
 - 场景分档：案例少于 3 个的场景为“新问题”（L0），AI 只整理依据、不代写回复（草稿保留在记录里）；满 3 个后为“AI 建议”（L1），回复框预先填好草稿，只在回复框为空时填入。破损、丢件/赔付为锁定场景，AI 只给参考，永远不会进入自动处理。
-- 回复仍由人点“回复处理”经原有直接业务接口发出，回复链路和写后核验不变。回复成功后，Console 再调 `/internal/v1/admin/customer-service/ai/cases` 把这次回复存为案例（`cs_cases`，按浏览器请求 UUID 幂等），并记下 AI 建议是被采纳、修改还是没用上；存案例失败只提示，不撤销已发出的回复。
-- 列表“AI 处理”列经 `/customer-service/problems/ai-status` 读取每条问题件最近一次建议的场景与分档；读取失败只显示“—”，列表照常使用。客服页只有实时查询（2026-11-11 起去掉已保存数据查询）：Console 按（平台, 账号）给实时行补上采集来源 `source_id`，已被采集器发布的问题件照常有 AI 状态与建议；采集器尚未收录的新件没有本地记录，不生成 AI 建议。
-- 数据表由迁移 `074_ai_task_runs.sql`、`075_customer_service_ai.sql` 建立。
+- 回复仍由人点“回复处理”经原有直接业务接口发出，回复链路和写后核验不变。回复成功后，Console 再调 `/internal/v1/admin/customer-service/ai/cases` 把这次回复存为案例（`cs_cases`，按浏览器请求 UUID 幂等；账号用服务端为这次回复核定的业务账号），并记下 AI 建议是被采纳、修改还是没用上；存案例失败只提示，不撤销已发出的回复。
+- 列表“AI 处理”列经 `/customer-service/problems/ai-status` 读取每条问题件最近一次建议的场景与分档；读取失败只显示“—”，列表照常使用。客服页只有实时查询，实时行本身带业务账号与原平台编号，每条问题件（包括刚登记的新件）都能生成 AI 建议。
+- 数据表由迁移 `074_ai_task_runs.sql`、`075_customer_service_ai.sql` 建立，`101_customer_service_ai_live_keys.sql` 改为按业务账号认问题件。
+- **学习扫描（2026-12-04）**：每天 21:30（中国时间，Agent 进程内循环，`run_daily_learning`）读消息中心融辉四个账号“收到问题件”最近 3 天里我方在原站直接回复过的问题件（原页规则：只有通知网点能回复，所以通知网点＝登录网点名称的回复就是我方回的），没学过的按问题＋回复交给 AI 任务 `customer_service.classify_reply` 归到固定场景（只能选目录里的场景），存成案例（`suggestion_use=platform`，页面显示“原站回复”，按问题件生成固定请求号，重复扫描不会重复存）；每次最多 80 条，其余下次再学。原站回复计入场景案例数（可让场景从“新问题”升到“AI 建议”、触发模板提炼），**不计入**授权自动处理所看的“直接采纳率”。韵达暂不收：原平台回复记录里分辨“哪个网点回的”的字段还没按原页核实，需要先抓一次真实页面。
 
 ### 阶段 2：相似案例、学习进展、概览“待我确认”
 
 - **相似案例**：生成建议前，从 `cs_cases` 取同平台、同问题类型或问题内容含相同关键词的最近 60 个案例，按问题内容的字符二元组重合度（同类型加分）排序，取最相似的最多 3 个（`shared/customer_service_ai.py` 的 `rank_similar_cases`，不调用模型、不用向量）。案例以“问题 + 当时回复”交给模型参考处理方式和措辞；提示和校验都要求回复中的时间、单号只能来自本件依据，不能搬用别的件的事实。处理框显示“AI 参考了 N 个相似案例”，并标出被参考的案例。提示词版本为 2。
 - **学习进展**：“AI 是怎么学习的”弹窗经 `/customer-service/problems/ai-stats` 读取 Agent `/internal/v1/admin/customer-service/ai/stats`，按场景显示当前分档、累计案例，以及近 30 天草稿被直接采纳、修改后使用、未使用的次数与直接采纳率（只在草稿展示过时计算）。
-- **概览“待我确认”**：首页（`templates/portal.html` + `static/overview_pending.js`）在指标卡上方显示等待回复的客服问题件，按等待时间从早到晚最多 8 条，并显示 AI 分档。数据来自 Console `/customer-service/pending-summary`：读取本地已发布的“发布给我的”最近 500 条，按 `problem_needs_reply`（与页面 `problemNeedsAttention` 同一口径，两处须同步修改）筛选，再向 Agent 取 AI 分档；分档取不到时照常显示“待 AI 判断”。没有 `customer_service` 权限时区块不显示。只读展示，不建队列。
-- 点“处理”经控制台页签打开 `/modules/customer-service?open=<来源|问题件|方向>&q=<单号>`：客服页预填单号并自动查询，再打开这条问题件的处理框；页签已打开时由 `console:querychange` 事件完成同样动作。当前结果里找不到时只提示，不猜测。
+- **概览“待我确认”**：首页（`templates/portal.html` + `static/overview_pending.js`）在指标卡上方显示等待回复的客服问题件，按等待时间从早到晚最多 8 条，并显示 AI 分档。数据来自 Console `/customer-service/pending-summary` → Agent `/internal/v1/admin/customer-service/pending`（2026-12-04 起实时读消息中心五个账号原平台最近 30 天“发布给我的”，与 55 秒缓存共用），按 `problem_needs_reply`（与页面 `problemNeedsAttention` 同一口径，两处须同步修改）筛选并附 AI 分档；某个账号读不到时写明“部分账号这次没读到原平台”。没有 `customer_service` 权限时区块不显示。只读展示，不建队列。
+- 点“处理”经控制台页签打开 `/modules/customer-service?open=<业务账号|原平台编号|方向>&q=<单号>`：客服页预填单号并自动查询，再打开这条问题件的处理框；页签已打开时由 `console:querychange` 事件完成同样动作。当前结果里找不到时只提示，不猜测。
 - 插件的待确认预览（扫描、自提、分批）暂未汇总进“待我确认”：现有接口只能按单个插件实例读取预览，跨插件汇总需要新的核心查询，列为后续事项。
 
 ### 阶段 3：模板提炼与审核（L2）
@@ -102,9 +105,9 @@ updated: 2026-12-03
 
 ### 阶段 4：授权自动处理（L3）
 
-- **授权**：“处理模板”中使用中的模板，只有近 30 天 AI 草稿至少使用 20 次、其中至少 95% 被直接采纳，且不是锁定场景时，才能由人点“授权自动处理”（确认提示说明后果）。授权后场景为“自动处理”（L3）。人可随时“取消自动处理”。以下情况系统自动取消授权：抽查时有人标记某条自动回复不正确；自动回复后客户再次追问（问题件重新变为待回复）；模板引用的知识库文档更新（模板转为需复核）；模板被停用或被新版本替换。
-- **执行**：新插件 `customer_problem_auto_reply_v2`（安装后默认停用，定时入口默认关闭）只负责逐条请求宿主。宿主连接器 `connector.boyi.customer_auto_reply@1` 提供三个操作：`candidates`（读：待回复且从未自动回复过的问题件）、`draft`（读：生成 AI 建议并判断是否可自动回复——必须是已授权模板、回复按模板生成、AI 把握不低于 0.85）、`reply`（外部写：只接受 `suggestion_id`）。
-- **写入保护**（`agent/agent/automation_plugins/customer_auto_reply_handlers.py`）：宿主按建议重新核对授权与按模板情况；问题件必须仍需回复；来源必须只绑定一个业务账号且属于本次调用的账号集合；先读原平台，已有回复则只记录“平台已有回复”不写入；写入前在 `cs_auto_replies` 占位，同一问题件第二次自动回复直接拒绝；调用平台回复后再读原平台，读到这条回复才算成功，否则记为“结果未知”并以 `WRITE_OUTCOME_UNKNOWN` 结束本次调用，绝不重试。成功后存为案例（`suggestion_use=auto`）。
+- **授权**：“处理模板”中使用中的模板，只有近 30 天 AI 草稿至少使用 20 次、其中至少 95% 被直接采纳，且不是锁定场景时，才能由人点“授权自动处理”（确认提示说明后果）。授权后场景为“自动处理”（L3）。人可随时“取消自动处理”。以下情况系统自动取消授权：抽查时有人标记某条自动回复不正确；自动回复后客户再次追问（问题件重新变为待回复，插件每轮实时读原平台时发现，并发飞书通知）；模板引用的知识库文档更新（模板转为需复核）；模板被停用或被新版本替换。
+- **执行**：新插件 `customer_problem_auto_reply_v2`（安装后默认停用，定时入口默认关闭）只负责逐条请求宿主。宿主连接器 `connector.boyi.customer_auto_reply@1` 提供四个操作：`candidates`（读：实时读插件所选账号原平台上现在待回复、从未自动回复过的问题件，按等待时间从早到晚；每件只给插件一个宿主签名的不透明 `problem` 凭据，连同追问和读不到的账号一并返回）、`draft`（读：凭 `problem` 生成 AI 建议并判断是否可自动回复——必须是已授权模板、回复按模板生成、AI 把握不低于 0.85）、`reply`（外部写：只接受 `suggestion_id`）、`notify`（外部写：飞书通知，发到登录告警同一目标）。插件 1.2.0（2026-12-04）每条自动回复成功后、每轮发现追问时各发一条飞书通知。
+- **写入保护**（`agent/agent/automation_plugins/customer_auto_reply_handlers.py`）：宿主按建议重新核对授权与按模板情况；现读原平台（不用缓存），已不需要回复则跳过、不写入；问题件的业务账号必须属于本次调用的账号集合；写入前在 `cs_auto_replies` 占位，同一问题件第二次自动回复直接拒绝；经问题件处理页同一个回复动作发出（按原页规则检查、写后在原平台读回核对），原页规则在写入前拒绝的记为“平台不允许回复”留给人工，其他没能确认的记为“结果未知”并以 `WRITE_OUTCOME_UNKNOWN` 结束本次调用，绝不重试。成功后存为案例（`suggestion_use=auto`）。
 - **抽查**：“处理模板”弹窗列出最近 50 条自动回复，可标记“这条处理得不对”；问题件列表“AI 处理”列显示“AI 已自动回复”等状态，打开处理框也可标记。被标记后对应模板立即停止自动回复，需要人到原平台补发正确回复。
 - **上线前**：自动回复会真实写入融辉、韵达。第一次在生产启用该插件前，须单独确认，并先用手动入口小批量运行核对。
 
@@ -120,7 +123,7 @@ updated: 2026-12-03
 
 - 客服自动回复：`agent/service_v2_plugins/customer_problem_auto_reply_v2/`（插件包）、`agent/agent/automation_plugins/customer_auto_reply_handlers.py`（宿主写入原语）、`agent/plugin_core_adapters/customer_auto_reply.py`（生产端口与延迟绑定）、`agent/agent/automation_plugins/customer_connectors_v2.py`（连接器契约）；回归见 `tests/test_customer_auto_reply.py`、`tests/test_customer_auto_reply_v2_packaged.py`；处理流程见 `shared/plugin_flow.py`、`agent/agent/plugin_flow_editor.py`、`console/services/automation_plugin_flow.py`，回归见 `tests/test_plugin_flow.py`、`console/tests/test_automation_plugin_flow.py`。
 
-- 客服 AI：`agent/agent/customer_service_ai.py`（服务）、`agent/customer_service_ai_composition.py`（依据来源接线）、`shared/customer_service_ai.py`（场景规则、建议校验、案例仓储）、`console/services/customer_service.py` 的 `_handle_customer_service_ai_*` 与 `_record_customer_service_ai_case`；回归见 `tests/test_customer_service_ai.py`、`console/tests/test_customer_service_ai.py`。
+- 客服 AI：`agent/agent/customer_service_ai.py`（服务、待确认、学习扫描）、`agent/agent/tms_runtime/problem_live.py`（原平台实时读取与 55 秒共用缓存）、`agent/customer_service_ai_composition.py`（依据来源与实时读取接线）、`shared/customer_service_ai.py`（场景规则、建议校验、案例仓储）、`console/services/customer_service.py` 的 `_handle_customer_service_ai_*` 与 `_record_customer_service_ai_case`；回归见 `tests/test_customer_service_ai.py`、`tests/test_problem_live.py`、`tests/test_migration_101_mysql.py`、`console/tests/test_customer_service_ai.py`。
 
 - Console 后端：`console/app.py`
 - Console 模板：`console/templates/customer_service.html`

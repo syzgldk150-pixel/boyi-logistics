@@ -60,12 +60,12 @@
       const items = (latest.items || []).filter((item) => !platform || platform === "all"
         || (item.platform === "yunda" ? "yunda" : "ronghui") === platform);
       list.innerHTML = items.map((item) => {
-        const key = [item.source_id, item.external_id, item.source_direction].join("|");
+        const key = [item.account_id, item.external_id, item.source_direction].join("|");
         const href = `/modules/customer-service?open=${encodeURIComponent(key)}&q=${encodeURIComponent(item.waybill_no || "")}`;
-        const wait = waited(item.updated_at || item.created_at);
+        const wait = waited(item.updated_at || item.registered_at);
         const system = item.platform === "yunda" ? "yunda" : "ronghui";
         const title = `${item.problem_type ? `【${item.problem_type}】` : ""}${item.problem_text || "问题件"}`;
-        return `<li class="monitor-item monitor-item--pending" data-sort-time="${escapeHtml(item.updated_at || item.created_at || "")}">
+        return `<li class="monitor-item monitor-item--pending" data-sort-time="${escapeHtml(item.updated_at || item.registered_at || "")}">
           <div class="monitor-item-head">
             <span class="monitor-item-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
             <div class="monitor-item-aside">
@@ -80,7 +80,7 @@
       if (status) {
         const more = (latest.total || 0) > items.length ? `显示最早的 ${items.length} 条，共 ${latest.total} 条` : "";
         status.textContent = items.length
-          ? ([more, latest.errors ? "部分来源最近采集未成功，数据可能不是最新" : ""].filter(Boolean).join("；") || "来自问题件处理已发布数据，按等待时间排序")
+          ? ([more, latest.errors ? "部分账号这次没读到原平台，列表可能不全" : ""].filter(Boolean).join("；") || "实时读取原平台，按等待时间排序")
           : "没有等待回复的问题件。";
         status.dataset.status = latest.errors ? "warning" : "";
       }

@@ -1,8 +1,10 @@
-"""Customer-service AI (phase 1): scenario catalog rules, advice validation and the case library.
+"""Customer-service AI: scenario catalog rules, advice validation and the case library.
 
 Pure rules plus a repository over a caller-supplied connection factory
-(migration 075 tables and the published ``customer_problem_records``). Never
-reads the environment, runs DDL or calls a model.
+(migration 075–077 tables, keyed since migration 101 by business account,
+platform problem id and direction). Problems themselves are never stored here:
+their content and state are read live from the original platform (2026-12-04,
+one source). Never reads the environment, runs DDL or calls a model.
 """
 
 from __future__ import annotations
@@ -31,7 +33,8 @@ AUTO_MIN_ADOPTION = 0.95
 """...of which at least this share were sent unchanged."""
 AUTO_MIN_CONFIDENCE = Decimal("0.85")
 _SLOT = re.compile(r"\{([^{}]{1,12})\}")
-SUGGESTION_USES = ("none", "adopted", "edited", "auto")
+SUGGESTION_USES = ("none", "adopted", "edited", "auto", "platform")
+"""``platform``: a reply a person sent directly on the original site, picked up by the learning scan."""
 _BANNED_PHRASES = ("保证", "一定", "绝对", "全额赔", "承诺赔", "包赔")
 # Times and identifiers a reply states must be copied from the evidence.
 _FACT_PATTERNS = (
@@ -60,9 +63,10 @@ def mask_address(text: Any) -> str:
     return _DIGITS.sub("#", mask_phones(text))[:80]
 
 
-def problem_key(source_id: Any, external_id: Any, source_direction: Any) -> tuple[str, str, str]:
-    key = (str(source_id or "").strip(), str(external_id or "").strip(), str(source_direction or "").strip())
-    if not all(key) or len(key[0]) > 36 or len(key[1]) > 256 or len(key[2]) > 32:
+def problem_key(account_id: Any, external_id: Any, source_direction: Any) -> tuple[str, str, str]:
+    """A problem as the platform knows it: the business account that reads it, its id there and the direction."""
+    key = (str(account_id or "").strip(), str(external_id or "").strip(), str(source_direction or "").strip())
+    if not all(key) or len(key[0]) > 191 or len(key[1]) > 256 or len(key[2]) > 32:
         raise CustomerServiceAIError("PROBLEM_KEY_INVALID", "问题件标识无效。")
     return key
 
@@ -137,7 +141,7 @@ _NO_REPLY = re.compile(r"^(0|-|无|暂无)$|(未回复|未回|待回复|暂无�
 
 
 def problem_needs_reply(row: Mapping[str, Any]) -> bool:
-    """Published-row twin of ``problemNeedsAttention`` in console/static/customer_service.js; keep both in step."""
+    """Live-row twin of ``problemNeedsAttention`` in console/static/customer_service.js; keep both in step."""
     if row.get("resolved") is True:
         return False
     reply = str(row.get("reply_text") or "").strip()
@@ -163,8 +167,8 @@ def rank_similar_cases(problem: Mapping[str, Any], candidates: Sequence[Mapping[
     target_type = str(problem.get("problem_type") or "").strip()
     scored = []
     for case in candidates:
-        if (case.get("source_id"), case.get("external_id"), case.get("source_direction")) == (
-                problem.get("source_id"), problem.get("external_id"), problem.get("source_direction")):
+        if (case.get("account_id"), case.get("external_id"), case.get("source_direction")) == (
+                problem.get("account_id"), problem.get("external_id"), problem.get("source_direction")):
             continue
         other = _bigrams(case.get("problem_text"))
         overlap = len(target & other) / len(target | other) if target and other else 0.0
@@ -304,37 +308,14 @@ class CustomerServiceAIRepository:
             rows = _rows(cursor)
         return [{**row, "locked": bool(row["locked"]), "case_count": int(row["case_count"])} for row in rows]
 
-    def load_problem(self, key: tuple[str, str, str]) -> dict[str, Any]:
-        with self._cursor() as cursor:
-            cursor.execute(
-                "SELECT s.provider, r.waybill_no, r.source_status, r.resolved, r.source_json"
-                " FROM customer_problem_records r JOIN module_data_sources s ON s.source_id=r.source_id"
-                " WHERE s.module='customer_service' AND r.source_id=%s AND r.external_id=%s AND r.source_direction=%s",
-                key,
-            )
-            rows = _rows(cursor)
-        if not rows:
-            raise CustomerServiceAIError(
-                "PROBLEM_NOT_FOUND",
-                "这条问题件还没同步进博益（问题件采集定时同步，同步后才能给 AI 建议），请稍后点“重试”",
-            )
-        row = rows[0]
-        data = _json(row["source_json"]) or {}
-        return {
-            "source_id": key[0], "external_id": key[1], "source_direction": key[2],
-            "platform": str(row["provider"] or ""), "waybill_no": str(row["waybill_no"] or ""),
-            "status": str(row["source_status"] or ""), "resolved": bool(row["resolved"]),
-            "problem_type": str(data.get("problem_type") or ""), "problem_text": str(data.get("problem_text") or ""),
-            "reply_text": str(data.get("reply_text") or ""), "updated_at": str(data.get("updated_at") or ""),
-        }
-
     def save_suggestion(self, row: Mapping[str, Any]) -> None:
         with self._cursor() as cursor:
             cursor.execute(
-                "INSERT INTO cs_suggestions (suggestion_id, source_id, external_id, source_direction, waybill_no,"
-                " scenario_id, tier, confidence, reply_text, reason, evidence_json, knowledge_json, actor_id)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (row["suggestion_id"], row["source_id"], row["external_id"], row["source_direction"],
+                "INSERT INTO cs_suggestions (suggestion_id, account_id, platform, external_id, source_direction,"
+                " waybill_no, scenario_id, tier, confidence, reply_text, reason, evidence_json, knowledge_json, actor_id)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (row["suggestion_id"], row["account_id"], str(row.get("platform") or "")[:16], row["external_id"],
+                 row["source_direction"],
                  str(row["waybill_no"])[:100], row["scenario_id"], row["tier"], row["confidence"], row.get("reply_text"),
                  str(row["reason"])[:500], json.dumps(row["evidence"], ensure_ascii=False),
                  json.dumps(row["knowledge"], ensure_ascii=False), row.get("actor_id")),
@@ -351,11 +332,11 @@ class CustomerServiceAIRepository:
             return {}
         if len(keys) > 200:
             raise CustomerServiceAIError("TOO_MANY_PROBLEMS", "一次最多查询 200 条问题件。")
-        where = " OR ".join(["(g.source_id=%s AND g.external_id=%s AND g.source_direction=%s)"] * len(keys))
+        where = " OR ".join(["(g.account_id=%s AND g.external_id=%s AND g.source_direction=%s)"] * len(keys))
         params = [part for key in keys for part in key]
         with self._cursor() as cursor:
             cursor.execute(
-                "SELECT g.source_id, g.external_id, g.source_direction, g.suggestion_id, g.scenario_id, g.tier,"
+                "SELECT g.account_id, g.external_id, g.source_direction, g.suggestion_id, g.scenario_id, g.tier,"
                 " g.created_at, c.name, c.locked, c.tier AS scenario_tier FROM cs_suggestions g"
                 " JOIN cs_scenarios c ON c.scenario_id=g.scenario_id WHERE " + where +
                 " ORDER BY g.created_at DESC", params,
@@ -363,7 +344,7 @@ class CustomerServiceAIRepository:
             rows = _rows(cursor)
         latest: dict[tuple[str, str, str], dict[str, Any]] = {}
         for row in rows:
-            latest.setdefault((row["source_id"], row["external_id"], row["source_direction"]), row)
+            latest.setdefault((row["account_id"], row["external_id"], row["source_direction"]), row)
         return latest
 
     def similar_case_candidates(self, problem: Mapping[str, Any], *, limit: int = 60) -> list[dict[str, Any]]:
@@ -375,7 +356,7 @@ class CustomerServiceAIRepository:
             params.append("%" + word + "%")
         with self._cursor() as cursor:
             cursor.execute(
-                "SELECT c.case_id, c.source_id, c.external_id, c.source_direction, c.problem_type, c.problem_text,"
+                "SELECT c.case_id, c.account_id, c.external_id, c.source_direction, c.problem_type, c.problem_text,"
                 " c.reply_text, c.suggestion_use, c.scenario_id, c.created_at, s.name AS scenario_name"
                 " FROM cs_cases c LEFT JOIN cs_scenarios s ON s.scenario_id=c.scenario_id"
                 " WHERE c.platform=%s AND (" + " OR ".join(clauses) + ") ORDER BY c.created_at DESC LIMIT %s",
@@ -391,6 +372,7 @@ class CustomerServiceAIRepository:
                 " COALESCE(SUM(c.suggestion_use='adopted'),0) AS adopted,"
                 " COALESCE(SUM(c.suggestion_use='edited'),0) AS edited,"
                 " COALESCE(SUM(c.suggestion_use='none'),0) AS unused,"
+                " COALESCE(SUM(c.suggestion_use='platform'),0) AS platform,"
                 " COUNT(c.case_id) AS recent_cases"
                 " FROM cs_scenarios s LEFT JOIN cs_cases c ON c.scenario_id=s.scenario_id"
                 " AND c.created_at >= UTC_TIMESTAMP(6) - INTERVAL %s DAY"
@@ -406,7 +388,7 @@ class CustomerServiceAIRepository:
                 "scenario_id": row["scenario_id"], "name": row["name"], "tier": row["tier"],
                 "locked": bool(row["locked"]), "case_count": int(row["case_count"]),
                 "recent_cases": int(row["recent_cases"]), "adopted": adopted, "edited": edited,
-                "unused": int(row["unused"]),
+                "unused": int(row["unused"]), "platform": int(row["platform"]),
                 "adoption_rate": None if not shown else round(adopted / shown, 2),
             })
         return result
@@ -585,56 +567,22 @@ class CustomerServiceAIRepository:
     def flow_samples(self, *, limit: int = 200) -> list[dict[str, Any]]:
         """Recent advice as flow-condition records (platform, scenario, confidence) for dry runs."""
         with self._cursor() as cursor:
-            cursor.execute("SELECT s.provider, g.scenario_id, g.confidence FROM cs_suggestions g"
-                           " JOIN module_data_sources s ON s.source_id=g.source_id ORDER BY g.created_at DESC LIMIT %s",
-                           (int(limit),))
+            cursor.execute("SELECT platform, scenario_id, confidence FROM cs_suggestions WHERE platform<>''"
+                           " ORDER BY created_at DESC LIMIT %s", (int(limit),))
             rows = _rows(cursor)
-        return [{"platform": row["provider"], "scenario": row["scenario_id"], "confidence": float(row["confidence"])}
+        return [{"platform": row["platform"], "scenario": row["scenario_id"], "confidence": float(row["confidence"])}
                 for row in rows]
 
     # ---- Automatic replies (phase 4) ----
-
-    def auto_candidates(self, *, limit: int) -> list[dict[str, Any]]:
-        """Problems that still need a reply and never had an automatic one, oldest first."""
-        with self._cursor() as cursor:
-            cursor.execute(
-                "SELECT r.source_id, r.external_id, r.source_direction, r.waybill_no, r.resolved, r.source_json, s.provider"
-                " FROM customer_problem_records r JOIN module_data_sources s ON s.source_id=r.source_id"
-                " LEFT JOIN cs_auto_replies a ON a.source_id=r.source_id AND a.external_id=r.external_id"
-                " AND a.source_direction=r.source_direction"
-                " WHERE s.module='customer_service' AND r.resolved=0 AND a.source_id IS NULL"
-                " AND r.source_direction IN ('received','query') ORDER BY r.source_updated_at ASC LIMIT 500")
-            rows = _rows(cursor)
-        result = []
-        for row in rows:
-            data = _json(row["source_json"]) or {}
-            if not problem_needs_reply({**data, "resolved": bool(row["resolved"])}):
-                continue
-            result.append({"source_id": row["source_id"], "external_id": row["external_id"],
-                           "source_direction": row["source_direction"], "platform": row["provider"],
-                           "waybill_no": row["waybill_no"]})
-            if len(result) >= int(limit):
-                break
-        return result
-
-    def source_account(self, source_id: str) -> str:
-        """The one business account behind a customer-service source; anything else is refused."""
-        with self._cursor() as cursor:
-            cursor.execute("SELECT account_id FROM module_data_source_accounts WHERE module='customer_service'"
-                           " AND source_id=%s", (source_id,))
-            rows = _rows(cursor)
-        if len(rows) != 1:
-            raise CustomerServiceAIError("SOURCE_ACCOUNT_AMBIGUOUS", "问题件来源没有唯一的业务账号，不能自动回复。")
-        return str(rows[0]["account_id"])
 
     def begin_auto_reply(self, row: Mapping[str, Any]) -> None:
         """Claim the one automatic reply this problem may ever get; a second claim is refused."""
         try:
             with self._cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO cs_auto_replies (source_id, external_id, source_direction, suggestion_id, template_id,"
+                    "INSERT INTO cs_auto_replies (account_id, external_id, source_direction, suggestion_id, template_id,"
                     " platform, waybill_no, reply_text, status) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                    (row["source_id"], row["external_id"], row["source_direction"], row["suggestion_id"],
+                    (row["account_id"], row["external_id"], row["source_direction"], row["suggestion_id"],
                      row["template_id"], row["platform"], str(row["waybill_no"])[:100], row["reply_text"],
                      row.get("status", "started")))
         except Exception as exc:
@@ -646,12 +594,12 @@ class CustomerServiceAIRepository:
         if status not in ("confirmed", "unknown", "skipped"):
             raise ValueError("unknown auto reply status")
         with self._cursor() as cursor:
-            cursor.execute("UPDATE cs_auto_replies SET status=%s WHERE source_id=%s AND external_id=%s"
+            cursor.execute("UPDATE cs_auto_replies SET status=%s WHERE account_id=%s AND external_id=%s"
                            " AND source_direction=%s AND status='started'", (status, *key))
 
     def auto_replies(self, *, limit: int = 50) -> list[dict[str, Any]]:
         with self._cursor() as cursor:
-            cursor.execute("SELECT a.source_id, a.external_id, a.source_direction, a.platform, a.waybill_no, a.reply_text,"
+            cursor.execute("SELECT a.account_id, a.external_id, a.source_direction, a.platform, a.waybill_no, a.reply_text,"
                            " a.status, a.flagged, a.flagged_reason, a.created_at, t.name AS template_name, t.template_id"
                            " FROM cs_auto_replies a LEFT JOIN cs_templates t ON t.template_id=a.template_id"
                            " ORDER BY a.created_at DESC LIMIT %s", (int(limit),))
@@ -661,23 +609,23 @@ class CustomerServiceAIRepository:
     def auto_status(self, keys: Sequence[tuple[str, str, str]]) -> dict[tuple[str, str, str], str]:
         if not keys:
             return {}
-        where = " OR ".join(["(source_id=%s AND external_id=%s AND source_direction=%s)"] * len(keys))
+        where = " OR ".join(["(account_id=%s AND external_id=%s AND source_direction=%s)"] * len(keys))
         with self._cursor() as cursor:
-            cursor.execute("SELECT source_id, external_id, source_direction, status FROM cs_auto_replies WHERE " + where,
+            cursor.execute("SELECT account_id, external_id, source_direction, status FROM cs_auto_replies WHERE " + where,
                            [part for key in keys for part in key])
             rows = _rows(cursor)
-        return {(row["source_id"], row["external_id"], row["source_direction"]): row["status"] for row in rows}
+        return {(row["account_id"], row["external_id"], row["source_direction"]): row["status"] for row in rows}
 
     def flag_auto_reply(self, key: tuple[str, str, str], *, actor_id: str, reason: str) -> dict[str, Any]:
         """A person says an automatic reply was wrong: its template stops replying automatically at once."""
         with self._cursor() as cursor:
-            cursor.execute("SELECT template_id FROM cs_auto_replies WHERE source_id=%s AND external_id=%s"
+            cursor.execute("SELECT template_id FROM cs_auto_replies WHERE account_id=%s AND external_id=%s"
                            " AND source_direction=%s FOR UPDATE", key)
             rows = _rows(cursor)
             if not rows:
                 raise CustomerServiceAIError("AUTO_REPLY_NOT_FOUND", "没有找到这条自动回复。")
             template_id = rows[0]["template_id"]
-            cursor.execute("UPDATE cs_auto_replies SET flagged=1, flagged_by=%s, flagged_reason=%s WHERE source_id=%s"
+            cursor.execute("UPDATE cs_auto_replies SET flagged=1, flagged_by=%s, flagged_reason=%s WHERE account_id=%s"
                            " AND external_id=%s AND source_direction=%s", (str(actor_id)[:128], reason[:500] or None, *key))
             cursor.execute("UPDATE cs_templates t JOIN cs_scenarios s ON s.scenario_id=t.scenario_id"
                            " SET t.auto_enabled=0, t.auto_changed_by=%s, t.auto_changed_at=UTC_TIMESTAMP(6), t.auto_reason=%s,"
@@ -686,48 +634,66 @@ class CustomerServiceAIRepository:
                             template_id))
         return {"template_id": template_id, "auto_revoked": True}
 
-    def detect_reasks(self) -> list[str]:
-        """Customers asking again after a confirmed automatic reply revoke that template's authorization."""
+    def revoke_for_reasks(self, keys: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        """Problems read live just now as needing a reply although an automatic reply was confirmed on them
+        (at least a minute ago): the customer asked again, so that template stops replying automatically."""
+        if not keys:
+            return []
+        where = " OR ".join(["(a.account_id=%s AND a.external_id=%s AND a.source_direction=%s)"] * len(keys))
         with self._cursor() as cursor:
             cursor.execute(
-                "SELECT a.source_id, a.external_id, a.source_direction, a.template_id, r.resolved, r.source_json"
-                " FROM cs_auto_replies a JOIN customer_problem_records r ON r.source_id=a.source_id"
-                " AND r.external_id=a.external_id AND r.source_direction=a.source_direction"
-                " WHERE a.status='confirmed' AND a.flagged=0 AND r.last_published_at > a.updated_at")
+                "SELECT a.account_id, a.external_id, a.source_direction, a.template_id, a.platform, a.waybill_no"
+                " FROM cs_auto_replies a WHERE a.status='confirmed' AND a.flagged=0"
+                " AND a.updated_at < CURRENT_TIMESTAMP(6) - INTERVAL 1 MINUTE AND (" + where + ") FOR UPDATE",
+                [part for key in keys for part in key])
             rows = _rows(cursor)
-            revoked = []
             for row in rows:
-                data = _json(row["source_json"]) or {}
-                if not problem_needs_reply({**data, "resolved": bool(row["resolved"])}):
-                    continue
                 cursor.execute("UPDATE cs_auto_replies SET flagged=1, flagged_by='system', flagged_reason=%s"
-                               " WHERE source_id=%s AND external_id=%s AND source_direction=%s",
-                               ("客户在自动回复后再次追问", row["source_id"], row["external_id"], row["source_direction"]))
+                               " WHERE account_id=%s AND external_id=%s AND source_direction=%s",
+                               ("客户在自动回复后再次追问", row["account_id"], row["external_id"], row["source_direction"]))
                 cursor.execute("UPDATE cs_templates t JOIN cs_scenarios s ON s.scenario_id=t.scenario_id"
                                " SET t.auto_enabled=0, t.auto_changed_by='system', t.auto_changed_at=UTC_TIMESTAMP(6),"
                                " t.auto_reason='客户在自动回复后再次追问',"
                                " s.tier=CASE WHEN s.tier=%s THEN %s ELSE s.tier END WHERE t.template_id=%s AND t.auto_enabled=1",
                                (TIER_AUTO, TIER_TEMPLATE, row["template_id"]))
-                revoked.append(row["template_id"])
-        return revoked
+        return [{"account_id": row["account_id"], "external_id": row["external_id"],
+                 "source_direction": row["source_direction"], "template_id": row["template_id"],
+                 "platform": row["platform"], "waybill_no": row["waybill_no"]} for row in rows]
+
+    def learned_keys(self, keys: Sequence[tuple[str, str, str]]) -> set[tuple[str, str, str]]:
+        """Problems that already taught something: a stored case or an automatic reply."""
+        if not keys:
+            return set()
+        found: set[tuple[str, str, str]] = set()
+        for start in range(0, len(keys), 200):
+            chunk = list(keys[start:start + 200])
+            where = " OR ".join(["(account_id=%s AND external_id=%s AND source_direction=%s)"] * len(chunk))
+            params = [part for key in chunk for part in key]
+            with self._cursor() as cursor:
+                cursor.execute("SELECT account_id, external_id, source_direction FROM cs_cases WHERE " + where, params)
+                rows = _rows(cursor)
+                cursor.execute("SELECT account_id, external_id, source_direction FROM cs_auto_replies WHERE " + where, params)
+                rows += _rows(cursor)
+            found.update((row["account_id"], row["external_id"], row["source_direction"]) for row in rows)
+        return found
 
     def record_case(self, case: Mapping[str, Any]) -> dict[str, Any]:
         """Store one sent reply once per request id and count it for its scenario."""
         with self._cursor() as cursor:
-            cursor.execute("SELECT case_id, source_id, external_id, source_direction FROM cs_cases WHERE request_id=%s",
+            cursor.execute("SELECT case_id, account_id, external_id, source_direction FROM cs_cases WHERE request_id=%s",
                            (case["request_id"],))
             existing = _rows(cursor)
             if existing:
                 found = existing[0]
-                if (found["source_id"], found["external_id"], found["source_direction"]) != (
-                        case["source_id"], case["external_id"], case["source_direction"]):
+                if (found["account_id"], found["external_id"], found["source_direction"]) != (
+                        case["account_id"], case["external_id"], case["source_direction"]):
                     raise CustomerServiceAIError("REQUEST_ID_REUSED", "该请求标识已用于其他问题件。")
                 return {"case_id": int(found["case_id"]), "replayed": True}
             cursor.execute(
-                "INSERT INTO cs_cases (request_id, source_id, external_id, source_direction, platform, waybill_no,"
+                "INSERT INTO cs_cases (request_id, account_id, external_id, source_direction, platform, waybill_no,"
                 " problem_type, problem_text, scenario_id, suggestion_id, suggestion_use, reply_text, prob_status,"
                 " evidence_json, actor_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (case["request_id"], case["source_id"], case["external_id"], case["source_direction"],
+                (case["request_id"], case["account_id"], case["external_id"], case["source_direction"],
                  case["platform"], str(case["waybill_no"])[:100], str(case["problem_type"])[:100],
                  case["problem_text"], case.get("scenario_id"), case.get("suggestion_id"), case["suggestion_use"],
                  case["reply_text"], str(case["prob_status"])[:32],

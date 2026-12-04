@@ -433,8 +433,8 @@
     const AUTO_REPLY_TEXT = { confirmed: "AI 已自动回复", unknown: "自动回复结果未知", skipped: "平台已有回复", started: "自动回复中" };
 
     function aiKey(row) {
-      return row && row.source_id && row.external_id && row.source_direction
-        ? [row.source_id, row.external_id, row.source_direction].join("|") : "";
+      return row && row.account_id && row.external_id && row.source_direction
+        ? [row.account_id, row.external_id, row.source_direction].join("|") : "";
     }
 
     function aiBadgeHtml(scenario, { long = false } = {}) {
@@ -458,14 +458,14 @@
 
     async function refreshAiStatus() {
       const problems = state.rows.filter((row) => aiKey(row)).slice(0, 200)
-        .map((row) => ({ source_id: row.source_id, external_id: row.external_id, source_direction: row.source_direction }));
+        .map((row) => ({ account_id: row.account_id, external_id: row.external_id, source_direction: row.source_direction }));
       if (!problems.length) return;
       const request = ++state.ai.statusRequest;
       try {
         const data = await postJson("/customer-service/problems/ai-status", { problems });
         if (request !== state.ai.statusRequest) return;
         (data.data?.problems || []).forEach((item) => {
-          state.ai.status.set([item.source_id, item.external_id, item.source_direction].join("|"), item);
+          state.ai.status.set([item.account_id, item.external_id, item.source_direction].join("|"), item);
         });
         state.rows.forEach((row, index) => {
           const cell = root.querySelector(`[data-cs-ai-cell="${index}"]`);
@@ -624,7 +624,7 @@
         const autoHtml = autoRows.length ? `<h4>最近的自动回复（抽查）</h4><ul class="customer-service-ai-evidence">${autoRows.map((item) => `
           <li><span>${escapeHtml(item.created_at)}<br>${escapeHtml(AUTO_REPLY_TEXT[item.status] || item.status)}${item.flagged ? "<br>已标记不正确" : ""}</span>
             <span>${escapeHtml(item.waybill_no)}｜${escapeHtml(item.template_name || "")}\n${escapeHtml(item.reply_text)}
-            ${item.flagged ? "" : `\n<button class="customer-service-auto-flag" type="button" data-cs-auto-flag-row="${escapeHtml([item.source_id, item.external_id, item.source_direction].join("|"))}">这条处理得不对</button>`}</span></li>`).join("")}</ul>` : "";
+            ${item.flagged ? "" : `\n<button class="customer-service-auto-flag" type="button" data-cs-auto-flag-row="${escapeHtml([item.account_id, item.external_id, item.source_direction].join("|"))}">这条处理得不对</button>`}</span></li>`).join("")}</ul>` : "";
         body.innerHTML = (rows.length || autoRows.length) ? `
           ${drafts.length ? `<h4>待审核的模板草案（${drafts.length}）</h4>${drafts.map(templateCardHtml).join("")}` : ""}
           ${inUse.length ? `<h4>正在使用的模板（${inUse.length}）</h4>${inUse.map(templateCardHtml).join("")}` : ""}
@@ -668,12 +668,12 @@
     }
 
     async function flagAutoReply(keyText) {
-      const [sourceId, externalId, sourceDirection] = String(keyText || "").split("|");
-      if (!sourceId || !externalId || !sourceDirection) return;
+      const [accountId, externalId, sourceDirection] = String(keyText || "").split("|");
+      if (!accountId || !externalId || !sourceDirection) return;
       const reason = await window.BoyiFeedback.prompt("标记这条自动回复不正确？会立即停止这个模板的自动回复。", { label: "哪里不对", placeholder: "选填", multiline: true, ok: "标记不正确", tone: "danger" });
       if (reason === null) return;
       try {
-        await postJson("/customer-service/ai-auto-replies/flag", { item: { source_id: sourceId, external_id: externalId,
+        await postJson("/customer-service/ai-auto-replies/flag", { item: { account_id: accountId, external_id: externalId,
           source_direction: sourceDirection }, reason }, { command: true });
         setStatus("已标记，这个模板已停止自动回复；请到原平台补发正确回复。", "success");
         await loadTemplates();

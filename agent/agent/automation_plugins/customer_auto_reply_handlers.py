@@ -1,22 +1,31 @@
 """Reviewed Host primitives for authorized automatic customer-service replies (AI phase 4).
 
 The plugin only picks *which* problems to try. Everything that decides whether
-a reply may be sent, and what it says, is re-derived here from Host state:
+a reply may be sent, and what it says, is re-derived here from Host state. Problems
+are read live from the original platform (2026-12-04: one source, no collected copy):
 
-* ``candidates`` (read): open problems that never had an automatic reply.
+* ``candidates`` (read): problems of this invocation's bound accounts that the platform
+  shows as waiting for a reply right now and never had an automatic reply, each as an
+  opaque signed ``problem`` handle (no business account id field crosses the Connector); the same
+  fresh read reports customers asking again after a confirmed automatic reply (their
+  template's authorization is revoked) and accounts that could not be read.
 * ``draft`` (read; stores only advice and its audit): AI advice for one problem, plus whether it qualifies
   (template authorized for automatic replies, reply follows it, confidence).
 * ``reply`` (external write): takes only a ``suggestion_id``. The Host reloads
-  the stored advice and re-checks authorization, resolves the problem's single
-  bound account (which must belong to this invocation's account collection),
-  reads the platform first and skips if a reply already exists, claims the
-  one-per-problem record, sends, and reads back. A reply that cannot be read
-  back ends as ``WRITE_OUTCOME_UNKNOWN`` and is never retried.
+  the stored advice and re-checks authorization, reads the problem fresh from the
+  platform and skips when it no longer waits for a reply, checks the problem's
+  account belongs to this invocation's account collection, claims the
+  one-per-problem record, sends through the problem page's reply action (which
+  reads the reply back on the platform) and records the case. A reply refused by
+  the platform's own rules before writing ends as ``refused``; anything else that
+  cannot be confirmed ends as ``WRITE_OUTCOME_UNKNOWN`` and is never retried.
+* ``notify`` (external write): a Feishu notice to the login-alert target.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import base64
 import hmac
 import json
 import re
@@ -31,9 +40,13 @@ ROLE = "customer_service_source"
 CANDIDATES_KEY = ("projection.invoke", "customer_auto_reply.candidates")
 DRAFT_KEY = ("projection.invoke", "customer_auto_reply.draft")
 REPLY_KEY = ("browser.invoke", "customer_auto_reply.reply")
-MARKED_WRITE_ACTION_KEYS = frozenset({REPLY_KEY})
+NOTIFY_KEY = ("network.request", "customer_auto_reply.notify")
+MARKED_WRITE_ACTION_KEYS = frozenset({REPLY_KEY, NOTIFY_KEY})
+MAX_NOTICE = 1000
+_REFUSED_BEFORE_WRITE = {"REPLY_RULE_REJECTED", "MISSING_REQUIRED_FIELDS", "LOGIN_INFO_MISSING", "PROBLEM_NOT_FOUND"}
+"""Reply errors the problem page raises before anything is written to the platform."""
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_REPLY_KEYS = {"reply_text", "reversion", "deal_result", "reply_content"}
+_REF_FIELDS = ("account_id", "external_id", "source_direction", "waybill_no", "registered_at")
 
 
 def _error(message: str, code: str) -> PluginExecutionError:
@@ -51,27 +64,8 @@ def _strict(arguments: Mapping[str, Any], allowed: set[str]) -> dict[str, Any]:
     return dict(arguments)
 
 
-def _normalize(text: Any) -> str:
-    return re.sub(r"\s+", "", str(text or ""))
-
-
-def _reply_values(value: Any, found: list[str]) -> None:
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            if str(key).lower() in _REPLY_KEYS and isinstance(item, str) and item.strip():
-                found.append(item)
-            else:
-                _reply_values(item, found)
-    elif isinstance(value, list):
-        for item in value:
-            _reply_values(item, found)
-
-
-def existing_replies(detail: Any) -> list[str]:
-    """Reply texts a platform detail already carries (placeholders such as “暂无回复” excluded)."""
-    found: list[str] = []
-    _reply_values(detail, found)
-    return [item for item in found if _normalize(item) not in {"", "0", "-", "无", "暂无", "暂无回复", "无回复", "未回复"}]
+def _text(value: Any, limit: int) -> str:
+    return str(value or "").strip()[:limit]
 
 
 @dataclass(frozen=True)
@@ -80,6 +74,7 @@ class CustomerAutoReplyPorts:
     customer_action: Callable[[Mapping[str, Any]], Mapping[str, Any]]
     service: Callable[[], Any]
     """Returns the bound ``CustomerServiceAIService`` or ``None`` until the Agent finished starting."""
+    notify: Callable[[str], bool] = lambda text: False
 
 
 class _Handlers:
@@ -94,6 +89,25 @@ class _Handlers:
                               sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
         return f"broker-evidence:customer-auto-reply:{purpose}:v1:" + hmac.new(self._secret, material, hashlib.sha256).hexdigest()
 
+    def _problem_handle(self, context: CoreBrokerInvocationContext, ref: Mapping[str, str]) -> str:
+        """An opaque problem reference signed for this automation; the Host rejects any handle it did not issue."""
+        body = base64.urlsafe_b64encode(json.dumps([ref[field] for field in _REF_FIELDS], ensure_ascii=False,
+                                                   separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
+        return body + "." + self._sign(context, body)
+
+    def _sign(self, context: CoreBrokerInvocationContext, body: str) -> str:
+        material = f"problem:{context.automation_id}:{body}".encode("utf-8")
+        return hmac.new(self._secret, material, hashlib.sha256).hexdigest()[:32]
+
+    def _read_handle(self, context: CoreBrokerInvocationContext, handle: Any) -> dict[str, str]:
+        if not isinstance(handle, str) or len(handle) > 2048 or handle.count(".") != 1:
+            raise _error("problem handle is invalid", "BROKER_ARGUMENT_INVALID")
+        body, signature = handle.split(".")
+        if not hmac.compare_digest(signature, self._sign(context, body)):
+            raise _error("problem handle is invalid", "BROKER_ARGUMENT_INVALID")
+        values = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode("utf-8"))
+        return dict(zip(_REF_FIELDS, (str(value) for value in values)))
+
     def _service(self) -> Any:
         service = self._ports.service()
         if service is None:
@@ -106,24 +120,36 @@ class _Handlers:
         limit = values.get("max_items", 20)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
             raise _error("max_items is invalid", "BROKER_ARGUMENT_INVALID")
+        accounts = [str(item) for item in (context.account_ids or ())]
+        if not accounts:
+            raise _error("this invocation has no bound customer-service account", "BROKER_ACCOUNT_UNAVAILABLE")
         service = self._service()
 
         async def run() -> Mapping[str, Any]:
-            items = await service.auto_candidates(limit=limit)
-            public = [{key: str(item[key]) for key in ("source_id", "external_id", "source_direction", "platform", "waybill_no")}
-                      for item in items]
-            return {"items": public, "evidence_ref": self._evidence(context, "candidates", {"count": len(public)})}
+            result = await service.auto_candidates(accounts, limit=limit)
+            items = [{"problem": self._problem_handle(context, {field: _text(item.get(field), 256) for field in _REF_FIELDS}),
+                      "platform": _text(item.get("platform"), 16), "waybill_no": _text(item.get("waybill_no"), 100)}
+                     for item in result["items"]]
+            reasked = [{key: _text(item.get(key), 100) for key in ("platform", "waybill_no")} for item in result["reasked"]]
+            failures = [{"message": _text(item.get("message"), 300)} for item in result["failures"]]
+            proof = {"count": len(items), "reasked": len(reasked), "failures": len(failures)}
+            return {"items": items, "reasked": reasked, "failures": failures,
+                    "evidence_ref": self._evidence(context, "candidates", proof)}
         return run()
 
     def draft(self, context: CoreBrokerInvocationContext, arguments: Mapping[str, Any]):
         _require_context(context)
-        values = _strict(arguments, {"source_id", "external_id", "source_direction"})
+        values = self._read_handle(context, _strict(arguments, {"problem"}).get("problem"))
+        if str(values.get("account_id") or "") not in {str(item) for item in (context.account_ids or ())}:
+            raise _error("problem account is outside this invocation's bound accounts", "BROKER_ACCOUNT_MISMATCH")
         service = self._service()
 
         async def run() -> Mapping[str, Any]:
             try:
-                result = await service.auto_draft(str(values.get("source_id") or ""), str(values.get("external_id") or ""),
-                                                  str(values.get("source_direction") or ""))
+                result = await service.auto_draft(
+                    str(values.get("account_id") or ""), str(values.get("external_id") or ""),
+                    str(values.get("source_direction") or ""), waybill_no=str(values.get("waybill_no") or ""),
+                    registered_at=str(values.get("registered_at") or ""))
             except Exception as exc:  # advice failure is a per-item outcome, not a broken run
                 code = str(getattr(exc, "code", "") or "CS_AI_FAILED")
                 return {"eligible": False, "reason": code[:64], "suggestion_id": "",
@@ -143,62 +169,77 @@ class _Handlers:
         service = self._service()
         ports = self._ports
 
-        def platform_call(plan: Mapping[str, Any], descriptor: Mapping[str, Any], action: str) -> Mapping[str, Any]:
+        def platform_reply(plan: Mapping[str, Any], descriptor: Mapping[str, Any]) -> Mapping[str, Any]:
             key = plan["key"]
-            request: dict[str, Any] = {
+            return ports.customer_action({
                 "platform": plan["platform"], "account_id": plan["account_id"], "account_label": plan["account_id"],
-                "session_profile": str(descriptor.get("session_profile") or ""), "action": action,
+                "session_profile": str(descriptor.get("session_profile") or ""), "action": "reply",
                 "direction": key[2],
                 "item": {"platform": plan["platform"], "external_id": key[1], "source_direction": key[2],
-                         "waybill_no": plan["waybill_no"], "status": plan["status"]},
-            }
-            if action == "reply":
-                request["payload"] = {"reply_text": plan["reply_text"], "prob_status": "已处理",
-                                      "old_prob_status": plan["status"]}
-            raw = ports.customer_action(request)
-            if not isinstance(raw, Mapping) or raw.get("ok") is not True:
-                code = str(raw.get("error_code") or "BROKER_SOURCE_FAILED") if isinstance(raw, Mapping) else "BROKER_SOURCE_INVALID"
-                raise _error(f"customer {action} failed", code[:64])
-            return raw
+                         "waybill_no": plan["waybill_no"], "status": plan["status"],
+                         "registered_at": plan.get("registered_at") or ""},
+                "payload": {"reply_text": plan["reply_text"], "prob_status": "已处理", "old_prob_status": plan["status"]},
+            })
 
         async def run() -> Mapping[str, Any]:
             try:
                 plan = await service.auto_reply_plan(suggestion_id)
             except Exception as exc:
-                raise _error("automatic reply is not authorized", str(getattr(exc, "code", "") or "AUTO_NOT_ALLOWED")[:64]) from exc
+                code = str(getattr(exc, "code", "") or "AUTO_NOT_ALLOWED")[:64]
+                if code == "AUTO_NOT_NEEDED":
+                    # The platform no longer shows it waiting (someone replied meanwhile): nothing to write.
+                    proof = {"suggestion_id": suggestion_id, "skipped": "already_replied"}
+                    return {"sent": False, "confirmed": False, "skipped": "already_replied",
+                            "evidence_ref": self._evidence(context, "reply", proof)}
+                raise _error("automatic reply is not authorized", code) from exc
             if plan["account_id"] not in context.account_ids:
                 raise _error("problem account is outside this invocation's bound accounts", "BROKER_ACCOUNT_MISMATCH")
             descriptor = await asyncio.to_thread(ports.describe_account, plan["account_id"])
             if (not isinstance(descriptor, Mapping) or str(descriptor.get("account_id") or "") != plan["account_id"]
                     or str(descriptor.get("system") or "").lower() != plan["platform"]):
                 raise _error("account binding changed", "BROKER_ACCOUNT_MISMATCH")
-            before = await asyncio.to_thread(platform_call, plan, descriptor, "detail")
-            if existing_replies(before):
-                # Someone already answered on the platform: record it and write nothing.
-                await service.auto_reply_begin(plan, status="skipped")
-                proof = {"suggestion_id": suggestion_id, "skipped": "already_replied"}
-                return {"sent": False, "confirmed": False, "skipped": "already_replied",
-                        "evidence_ref": self._evidence(context, "reply", proof)}
             await service.auto_reply_begin(plan)  # one automatic reply per problem, claimed before sending
             if context.mark_write_started is not None:
                 context.mark_write_started()
             try:
-                await asyncio.to_thread(platform_call, plan, descriptor, "reply")
-                after = await asyncio.to_thread(platform_call, plan, descriptor, "detail")
+                raw = await asyncio.to_thread(platform_reply, plan, descriptor)
             except Exception as exc:
                 await service.auto_reply_finish(plan, "unknown")
                 raise _error("automatic reply outcome is unknown", "WRITE_OUTCOME_UNKNOWN") from exc
-            expected = _normalize(plan["reply_text"])
-            if not any(expected in _normalize(item) for item in existing_replies(after)):
+            code = str(raw.get("error_code") or "") if isinstance(raw, Mapping) else ""
+            if isinstance(raw, Mapping) and raw.get("ok") is not True and code in _REFUSED_BEFORE_WRITE:
+                await service.auto_reply_finish(plan, "skipped")  # kept claimed: a person handles it
+                proof = {"suggestion_id": suggestion_id, "skipped": "refused", "code": code}
+                return {"sent": False, "confirmed": False, "skipped": "refused",
+                        "message": _text(raw.get("message"), 200), "evidence_ref": self._evidence(context, "reply", proof)}
+            if not isinstance(raw, Mapping) or raw.get("ok") is not True or raw.get("verified") is not True:
                 await service.auto_reply_finish(plan, "unknown")
-                raise _error("automatic reply was not found on the platform", "WRITE_OUTCOME_UNKNOWN")
+                raise _error("automatic reply was not confirmed on the platform", "WRITE_OUTCOME_UNKNOWN")
             await service.auto_reply_finish(plan, "confirmed")
+            expected = re.sub(r"\s+", "", plan["reply_text"])
             proof = {"suggestion_id": suggestion_id, "reply_sha256": hashlib.sha256(expected.encode("utf-8")).hexdigest()}
-            return {"sent": True, "confirmed": True, "skipped": "", "evidence_ref": self._evidence(context, "reply", proof)}
+            return {"sent": True, "confirmed": True, "skipped": "", "platform": plan["platform"],
+                    "waybill_no": _text(plan["waybill_no"], 100), "reply_text": _text(plan["reply_text"], 300),
+                    "evidence_ref": self._evidence(context, "reply", proof)}
         return run()
 
+    def notify(self, context: CoreBrokerInvocationContext, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        _require_context(context)
+        values = _strict(arguments, {"text"})
+        text = values.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_NOTICE:
+            raise _error("notice text is invalid", "BROKER_ARGUMENT_INVALID")
+        if context.mark_write_started is not None:
+            context.mark_write_started()
+        try:
+            sent = self._ports.notify(text) is True
+        except Exception:
+            sent = False
+        proof = {"text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "sent": sent}
+        return {"sent": sent, "evidence_ref": self._evidence(context, "notify", proof)}
+
     def handler_map(self) -> dict[tuple[str, str], Any]:
-        return {CANDIDATES_KEY: self.candidates, DRAFT_KEY: self.draft, REPLY_KEY: self.reply}
+        return {CANDIDATES_KEY: self.candidates, DRAFT_KEY: self.draft, REPLY_KEY: self.reply, NOTIFY_KEY: self.notify}
 
 
 def build_customer_auto_reply_handler_map(ports: CustomerAutoReplyPorts, *, cursor_secret: bytes) -> dict[tuple[str, str], Any]:
@@ -206,6 +247,6 @@ def build_customer_auto_reply_handler_map(ports: CustomerAutoReplyPorts, *, curs
 
 
 __all__ = [
-    "CANDIDATES_KEY", "CustomerAutoReplyPorts", "DRAFT_KEY", "MARKED_WRITE_ACTION_KEYS", "REPLY_KEY",
-    "build_customer_auto_reply_handler_map", "existing_replies",
+    "CANDIDATES_KEY", "CustomerAutoReplyPorts", "DRAFT_KEY", "MARKED_WRITE_ACTION_KEYS", "NOTIFY_KEY", "REPLY_KEY",
+    "build_customer_auto_reply_handler_map",
 ]

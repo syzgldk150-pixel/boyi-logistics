@@ -1,13 +1,17 @@
-"""Customer-service AI advice and the case library (phase 1).
+"""Customer-service AI advice, the case library, automatic-reply planning and the learning scan.
 
-For one published problem the service gathers read-only evidence through
-providers injected by the composition root (local waybill, scan snapshots,
-live tracking, Feishu knowledge), asks the shared AI task gateway for a
-scenario from the closed catalog plus a drafted reply, and stores the advice.
-A scenario with fewer than ``ADVICE_CASE_THRESHOLD`` recorded cases is still
-new (L0): its draft is kept for the record but not shown. When a person sends a
-reply through the existing reply path, ``record_case`` stores it as a case and
-marks the advice adopted or edited. Nothing here writes to a platform.
+Problems have one source, the original platform (2026-12-04): the composition
+root injects a ``ProblemSource`` that reads them live (a 55-second in-process
+cache is shared by every caller, never a stored copy). For one problem the
+service gathers read-only evidence (local waybill, scan snapshots, live
+tracking, Feishu knowledge), asks the shared AI task gateway for a scenario from
+the closed catalog plus a drafted reply, and stores the advice. A scenario with
+fewer than ``ADVICE_CASE_THRESHOLD`` recorded cases is still new (L0): its draft
+is kept for the record but not shown. When a person sends a reply through the
+existing reply path, ``record_case`` stores it as a case and marks the advice
+adopted or edited; the daily learning scan also stores replies people sent
+directly on the original site (``suggestion_use='platform'``, classified by the
+model, never counted as advice adoption). Nothing here writes to a platform.
 """
 
 from __future__ import annotations
@@ -15,8 +19,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from decimal import Decimal
+import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from agent.ai_tasks import AITaskGateway
@@ -79,6 +85,19 @@ _DISTILL_PROMPT = (
 )
 _EVIDENCE_SOURCES = ("问题件", "运单库", "仓库扫描", "物流轨迹")
 
+CLASSIFY_TASK_ID = "customer_service.classify_reply"
+CLASSIFY_PROMPT_VERSION = "1"
+_CLASSIFY_PROMPT = (
+    "你是物流公司的客服主管。problem 是快递平台上的一条问题件，reply 是我方同事在原平台上实际发出的回复。"
+    "从 scenarios 中选出这条问题件最符合的一类。只返回 JSON：{\"scenario\": 场景 id, \"confidence\": 0 到 1 的数字}。"
+)
+LEARN_SCAN_AT = (21, 30)
+"""The learning scan runs once a day at this China time."""
+LEARN_SCAN_LIMIT = 80
+"""At most this many new platform replies are classified per scan (the rest wait for the next day)."""
+_CHINA = timezone(timedelta(hours=8))
+_CASE_NAMESPACE = uuid.UUID("6f2b0f0e-4a1c-4d0e-9a59-2c8f6c0b1d01")
+
 
 def _json_value(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray)):
@@ -101,6 +120,55 @@ class EvidenceProvider:
 KnowledgeFetch = Callable[[Mapping[str, Any]], Awaitable[list[dict[str, str]]]]
 
 
+@dataclass(frozen=True)
+class ProblemSource:
+    """Live reads of the original platform, injected by the composition root.
+
+    ``read(ref, fresh)`` returns one problem record (``platform, account_id, external_id, source_direction,
+    waybill_no, status, problem_type, problem_text, reply_text, registered_at, updated_at``) or raises
+    ``CustomerServiceAIError``; ``fresh`` skips the shared short cache. ``open_problems(account_ids, fresh)``
+    returns ``{"records": [...], "failures": [{"account_id", "message"}]}`` for “published to me”.
+    ``own_replies(days)`` returns the same shape: problems our site replied to on the original site recently.
+    """
+
+    read: Callable[[Mapping[str, str], bool], Awaitable[dict[str, Any]]]
+    open_problems: Callable[[Sequence[str], bool], Awaitable[dict[str, Any]]]
+    own_replies: Callable[[int], Awaitable[dict[str, Any]]]
+    default_accounts: Sequence[str] = ()
+    """The message center's accounts: the overview's “待确认” reads these."""
+
+
+def problem_ref(account_id: Any, external_id: Any, source_direction: Any, *, waybill_no: Any = "",
+                registered_at: Any = "") -> dict[str, str]:
+    key = problem_key(account_id, external_id, source_direction)
+    return {"account_id": key[0], "external_id": key[1], "source_direction": key[2],
+            "waybill_no": str(waybill_no or "").strip()[:100], "registered_at": str(registered_at or "").strip()[:32]}
+
+
+def _key(record: Mapping[str, Any]) -> tuple[str, str, str]:
+    return (str(record["account_id"]), str(record["external_id"]), str(record["source_direction"]))
+
+
+def _validate_classification(answer: Any, scenario_ids: Sequence[str]) -> dict[str, str]:
+    if not isinstance(answer, Mapping) or answer.get("scenario") not in scenario_ids:
+        raise ValueError("scenario must be one of the given scenario ids")
+    try:
+        confidence = Decimal(str(answer.get("confidence")))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("confidence must be a number") from exc
+    if not confidence.is_finite() or not Decimal(0) <= confidence <= Decimal(1):
+        raise ValueError("confidence must be between 0 and 1")
+    return {"scenario": str(answer["scenario"]), "confidence": str(confidence.quantize(Decimal("0.01")))}
+
+
+def seconds_until(now: datetime, at: tuple[int, int] = LEARN_SCAN_AT) -> float:
+    local = now.astimezone(_CHINA)
+    target = local.replace(hour=at[0], minute=at[1], second=0, microsecond=0)
+    if target <= local:
+        target += timedelta(days=1)
+    return (target - local).total_seconds()
+
+
 class CustomerServiceAIService:
     def __init__(
         self,
@@ -110,8 +178,10 @@ class CustomerServiceAIService:
         evidence_providers: Sequence[EvidenceProvider] = (),
         knowledge: EvidenceProvider | None = None,
         audit: Any | None = None,
+        problems: ProblemSource | None = None,
     ) -> None:
         self._repository = repository
+        self._problems = problems
         self._gateway = gateway
         self._providers = tuple(evidence_providers)
         self._knowledge = knowledge
@@ -129,10 +199,26 @@ class CustomerServiceAIService:
             return [], f"{provider.name}：暂时无法读取"
         return [item for item in (items or []) if str(item.get("text") or "").strip()], ""
 
-    async def suggest(self, source_id: str, external_id: str, source_direction: str, *,
-                      actor_id: str | None = None) -> dict[str, Any]:
-        key = problem_key(source_id, external_id, source_direction)
-        problem = await asyncio.to_thread(self._repository.load_problem, key)
+    async def _problem(self, ref: Mapping[str, str], *, fresh: bool = False) -> dict[str, Any]:
+        """The problem as the original platform shows it now; any failure says so instead of using old data."""
+        if self._problems is None:
+            raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台问题件读取当前不可用，请稍后重试。")
+        try:
+            record = await self._problems.read(ref, fresh)
+        except CustomerServiceAIError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - report the platform's own reason
+            message = redact_text(str(exc) or type(exc).__name__)[:200]
+            raise CustomerServiceAIError("PROBLEM_READ_FAILED", f"原平台读取这条问题件失败：{message}") from exc
+        if _key(record) != (ref["account_id"], ref["external_id"], ref["source_direction"]):
+            raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台读到的不是这条问题件，请刷新后重试。")
+        return record
+
+    async def suggest(self, account_id: str, external_id: str, source_direction: str, *, waybill_no: str = "",
+                      registered_at: str = "", actor_id: str | None = None) -> dict[str, Any]:
+        ref = problem_ref(account_id, external_id, source_direction, waybill_no=waybill_no, registered_at=registered_at)
+        key = (ref["account_id"], ref["external_id"], ref["source_direction"])
+        problem = await self._problem(ref)
         scenarios = await asyncio.to_thread(self._repository.scenarios)
         candidates = await asyncio.to_thread(self._repository.similar_case_candidates, problem)
         similar = rank_similar_cases(problem, candidates)
@@ -210,7 +296,8 @@ class CustomerServiceAIService:
             # L3 when that template is also authorized to reply automatically.
             tier = (TIER_AUTO if template.get("auto_enabled") else TIER_TEMPLATE) if applied else TIER_ADVICE
         await asyncio.to_thread(self._repository.save_suggestion, {
-            "suggestion_id": outcome.run_id, "source_id": key[0], "external_id": key[1], "source_direction": key[2],
+            "suggestion_id": outcome.run_id, "account_id": key[0], "platform": problem["platform"],
+            "external_id": key[1], "source_direction": key[2],
             "waybill_no": problem["waybill_no"], "scenario_id": scenario["scenario_id"], "tier": tier,
             "confidence": result["confidence"], "reply_text": result["reply"], "reason": result["reason"],
             "evidence": evidence, "knowledge": knowledge, "actor_id": actor_id,
@@ -235,22 +322,24 @@ class CustomerServiceAIService:
             "model": outcome.model,
         }
 
-    async def record_case(self, *, request_id: str, source_id: str, external_id: str, source_direction: str,
-                          reply_text: str, prob_status: str, suggestion_id: str | None, actor_id: str) -> dict[str, Any]:
-        key = problem_key(source_id, external_id, source_direction)
+    async def record_case(self, *, request_id: str, account_id: str, external_id: str, source_direction: str,
+                          reply_text: str, prob_status: str, suggestion_id: str | None, actor_id: str,
+                          waybill_no: str = "", registered_at: str = "") -> dict[str, Any]:
+        ref = problem_ref(account_id, external_id, source_direction, waybill_no=waybill_no, registered_at=registered_at)
+        key = (ref["account_id"], ref["external_id"], ref["source_direction"])
         reply = str(reply_text or "").strip()
         if not reply:
             raise CustomerServiceAIError("REPLY_REQUIRED", "回复内容为空，未记录案例。")
-        problem = await asyncio.to_thread(self._repository.load_problem, key)
+        problem = await self._problem(ref)
         suggestion = None
         if suggestion_id:
             suggestion = await asyncio.to_thread(self._repository.get_suggestion, suggestion_id)
-            if suggestion is None or (suggestion["source_id"], suggestion["external_id"], suggestion["source_direction"]) != key:
+            if suggestion is None or (suggestion["account_id"], suggestion["external_id"], suggestion["source_direction"]) != key:
                 raise CustomerServiceAIError("SUGGESTION_MISMATCH", "AI 建议与这条问题件不对应，未记录案例。")
         shown = suggestion is not None and suggestion["tier"] != TIER_NEW and suggestion.get("reply_text")
         use = "none" if not shown else ("adopted" if reply == str(suggestion["reply_text"]).strip() else "edited")
         result = await asyncio.to_thread(self._repository.record_case, {
-            "request_id": request_id, "source_id": key[0], "external_id": key[1], "source_direction": key[2],
+            "request_id": request_id, "account_id": key[0], "external_id": key[1], "source_direction": key[2],
             "platform": problem["platform"], "waybill_no": problem["waybill_no"], "problem_type": problem["problem_type"],
             "problem_text": mask_phones(problem["problem_text"]),
             "scenario_id": suggestion["scenario_id"] if suggestion else None,
@@ -383,13 +472,32 @@ class CustomerServiceAIService:
 
     # ---- Automatic replies (phase 4). The platform write itself lives in the reviewed Host primitive. ----
 
-    async def auto_candidates(self, *, limit: int) -> list[dict[str, Any]]:
-        await asyncio.to_thread(self._repository.detect_reasks)
-        return await asyncio.to_thread(self._repository.auto_candidates, limit=limit)
+    async def auto_candidates(self, account_ids: Sequence[str], *, limit: int) -> dict[str, Any]:
+        """Problems of these accounts that the platform shows as waiting for a reply right now, oldest first,
+        never answered automatically before. A fresh read (no cache) also finds customers asking again after
+        a confirmed automatic reply; those revoke their template's authorization and are reported."""
+        if self._problems is None:
+            raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台问题件读取当前不可用，请稍后重试。")
+        result = await self._problems.open_problems(list(account_ids), True)
+        waiting = [record for record in result.get("records") or [] if problem_needs_reply(record)]
+        waiting.sort(key=lambda record: str(record.get("updated_at") or record.get("registered_at") or ""))
+        keys = [_key(record) for record in waiting]
+        reasked: list[dict[str, Any]] = []
+        handled: dict[tuple[str, str, str], str] = {}
+        for start_at in range(0, len(keys), 200):
+            chunk = keys[start_at:start_at + 200]
+            reasked += await asyncio.to_thread(self._repository.revoke_for_reasks, chunk)
+            handled.update(await asyncio.to_thread(self._repository.auto_status, chunk))
+        items = [{key: str(record.get(key) or "") for key in ("account_id", "external_id", "source_direction", "platform",
+                                                              "waybill_no", "registered_at")}
+                 for record in waiting if _key(record) not in handled][:int(limit)]
+        return {"items": items, "reasked": reasked, "failures": list(result.get("failures") or [])}
 
-    async def auto_draft(self, source_id: str, external_id: str, source_direction: str) -> dict[str, Any]:
+    async def auto_draft(self, account_id: str, external_id: str, source_direction: str, *, waybill_no: str = "",
+                         registered_at: str = "") -> dict[str, Any]:
         """Advice for one problem plus whether an automatic reply is allowed. Never writes to a platform."""
-        advice = await self.suggest(source_id, external_id, source_direction, actor_id="automation")
+        advice = await self.suggest(account_id, external_id, source_direction, waybill_no=waybill_no,
+                                    registered_at=registered_at, actor_id="automation")
         scenario = advice["scenario"]
         reason = ""
         if scenario["locked"]:
@@ -413,26 +521,27 @@ class CustomerServiceAIService:
             raise CustomerServiceAIError("AUTO_NOT_ALLOWED", "这条建议不是已授权的自动处理。")
         if Decimal(str(suggestion["confidence"])) < AUTO_MIN_CONFIDENCE:
             raise CustomerServiceAIError("AUTO_NOT_ALLOWED", "AI 把握不足，不能自动回复。")
-        key = (suggestion["source_id"], suggestion["external_id"], suggestion["source_direction"])
         templates = [row for row in await asyncio.to_thread(self._repository.templates, ("active",))
                      if row["scenario_id"] == suggestion["scenario_id"] and row.get("auto_enabled")]
         if len(templates) != 1 or not template_applied(suggestion["reply_text"], templates[0]["reply_template"]):
             raise CustomerServiceAIError("AUTO_NOT_ALLOWED", "模板已不在自动处理状态，或回复未按模板生成。")
-        problem = await asyncio.to_thread(self._repository.load_problem, key)
-        if not problem_needs_reply({"status": problem["status"], "reply_text": problem["reply_text"],
-                                    "resolved": problem["resolved"]}):
+        ref = problem_ref(suggestion["account_id"], suggestion["external_id"], suggestion["source_direction"],
+                          waybill_no=suggestion.get("waybill_no"))
+        problem = await self._problem(ref, fresh=True)
+        if not problem_needs_reply(problem):
             raise CustomerServiceAIError("AUTO_NOT_NEEDED", "这条问题件已不需要回复。")
-        account_id = await asyncio.to_thread(self._repository.source_account, key[0])
+        key = _key(problem)
         return {"key": key, "suggestion_id": suggestion["suggestion_id"], "template_id": templates[0]["template_id"],
-                "account_id": account_id, "platform": problem["platform"], "waybill_no": problem["waybill_no"],
-                "status": problem["status"], "reply_text": str(suggestion["reply_text"]).strip(),
+                "account_id": key[0], "platform": problem["platform"], "waybill_no": problem["waybill_no"],
+                "status": problem["status"], "registered_at": str(problem.get("registered_at") or ""),
+                "reply_text": str(suggestion["reply_text"]).strip(),
                 "scenario_id": suggestion["scenario_id"], "problem_type": problem["problem_type"],
                 "problem_text": problem["problem_text"], "evidence": _json_value(suggestion["evidence_json"])}
 
     async def auto_reply_begin(self, plan: Mapping[str, Any], *, status: str = "started") -> None:
         key = plan["key"]
         await asyncio.to_thread(self._repository.begin_auto_reply, {
-            "source_id": key[0], "external_id": key[1], "source_direction": key[2],
+            "account_id": key[0], "external_id": key[1], "source_direction": key[2],
             "suggestion_id": plan["suggestion_id"], "template_id": plan["template_id"], "platform": plan["platform"],
             "waybill_no": plan["waybill_no"], "reply_text": plan["reply_text"], "status": status})
 
@@ -442,16 +551,16 @@ class CustomerServiceAIService:
             return
         key = plan["key"]
         await asyncio.to_thread(self._repository.record_case, {
-            "request_id": plan["suggestion_id"], "source_id": key[0], "external_id": key[1], "source_direction": key[2],
+            "request_id": plan["suggestion_id"], "account_id": key[0], "external_id": key[1], "source_direction": key[2],
             "platform": plan["platform"], "waybill_no": plan["waybill_no"], "problem_type": plan["problem_type"],
             "problem_text": mask_phones(plan["problem_text"]), "scenario_id": plan["scenario_id"],
             "suggestion_id": plan["suggestion_id"], "suggestion_use": "auto", "reply_text": plan["reply_text"],
             "prob_status": "已处理", "evidence": plan["evidence"], "actor_id": "automation",
         })
 
-    async def flag_auto_reply(self, source_id: str, external_id: str, source_direction: str, *,
+    async def flag_auto_reply(self, account_id: str, external_id: str, source_direction: str, *,
                               actor_id: str, reason: str) -> dict[str, Any]:
-        key = problem_key(source_id, external_id, source_direction)
+        key = problem_key(account_id, external_id, source_direction)
         return await asyncio.to_thread(self._repository.flag_auto_reply, key, actor_id=actor_id, reason=reason)
 
     async def stats(self) -> dict[str, Any]:
@@ -468,10 +577,93 @@ class CustomerServiceAIService:
         auto = await asyncio.to_thread(self._repository.auto_status, normalized)
         rows = []
         for key, row in latest.items():
-            rows.append({"source_id": key[0], "external_id": key[1], "source_direction": key[2],
+            rows.append({"account_id": key[0], "external_id": key[1], "source_direction": key[2],
                          "scenario": {"id": row["scenario_id"], "name": row["name"], "tier": row["scenario_tier"],
                                       "locked": bool(row["locked"])}, "auto_reply": auto.get(key)})
         return rows
 
+    # ---- Overview “待确认” (2026-12-04: read live, the same query as the problem page) ----
 
-__all__ = ["CustomerServiceAIService", "EvidenceProvider", "TASK_ID"]
+    async def pending(self, *, limit: int = 8) -> dict[str, Any]:
+        """Problems the platform shows as waiting for our reply, oldest first, with their AI scenario."""
+        if self._problems is None:
+            raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台问题件读取当前不可用，请稍后重试。")
+        result = await self._problems.open_problems(list(self._problems.default_accounts), False)
+        waiting = [record for record in result.get("records") or [] if problem_needs_reply(record)]
+        waiting.sort(key=lambda record: str(record.get("updated_at") or record.get("registered_at") or ""))
+        fields = ("account_id", "external_id", "source_direction", "platform", "account_label", "waybill_no",
+                  "problem_type", "problem_text", "status", "registered_at", "updated_at")
+        items = [{field: record.get(field) for field in fields} for record in waiting[:int(limit)]]
+        scenarios = {(row["account_id"], row["external_id"], row["source_direction"]): row["scenario"]
+                     for row in await self.status([_key(item) for item in items])} if items else {}
+        for item in items:
+            item["ai_scenario"] = scenarios.get(_key(item))
+        return {"total": len(waiting), "items": items, "failures": list(result.get("failures") or [])}
+
+    # ---- Learning scan: replies people sent directly on the original site (2026-12-04) ----
+
+    async def _classify(self, record: Mapping[str, Any], scenarios: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+        ids = [row["scenario_id"] for row in scenarios]
+        spec = AITaskSpec(task_id=CLASSIFY_TASK_ID, prompt_version=CLASSIFY_PROMPT_VERSION, system_prompt=_CLASSIFY_PROMPT,
+                          validate=lambda answer: _validate_classification(answer, ids))
+        payload = {
+            "problem": {"platform": record["platform"], "problem_type": record.get("problem_type") or "",
+                        "text": mask_phones(record.get("problem_text"))[:600]},
+            "reply": mask_phones(record.get("reply_text"))[:600],
+            "scenarios": [{"id": row["scenario_id"], "name": row["name"], "hint": row["hint"]} for row in scenarios],
+        }
+        outcome = await self._gateway.run(spec, payload, subject_ref="cs_problem:" + "|".join(_key(record)),
+                                          actor_id="learning_scan")
+        return outcome.result
+
+    async def learn_from_platform(self, *, days: int = 3, limit: int = LEARN_SCAN_LIMIT) -> dict[str, Any]:
+        """Store replies our site sent directly on the original site as cases, once per problem."""
+        if self._problems is None:
+            raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台问题件读取当前不可用，请稍后重试。")
+        result = await self._problems.own_replies(int(days))
+        records = [record for record in result.get("records") or [] if str(record.get("reply_text") or "").strip()]
+        known = await asyncio.to_thread(self._repository.learned_keys, [_key(record) for record in records])
+        fresh = [record for record in records if _key(record) not in known]
+        scenarios = await asyncio.to_thread(self._repository.scenarios)
+        stored, failed, touched = 0, 0, set()
+        for record in fresh[:int(limit)]:
+            try:
+                classified = await self._classify(record, scenarios)
+            except Exception as exc:  # noqa: BLE001 - one problem never stops the scan
+                failed += 1
+                logger.info("learning scan classification skipped: %s", redact_text(str(exc) or type(exc).__name__)[:200])
+                continue
+            key = _key(record)
+            saved = await asyncio.to_thread(self._repository.record_case, {
+                "request_id": str(uuid.uuid5(_CASE_NAMESPACE, "|".join(key))), "account_id": key[0],
+                "external_id": key[1], "source_direction": key[2], "platform": record["platform"],
+                "waybill_no": str(record.get("waybill_no") or ""), "problem_type": str(record.get("problem_type") or ""),
+                "problem_text": mask_phones(record.get("problem_text")), "scenario_id": classified["scenario"],
+                "suggestion_id": None, "suggestion_use": "platform", "reply_text": str(record["reply_text"]).strip()[:2000],
+                "prob_status": str(record.get("status") or "")[:32], "evidence": None, "actor_id": "learning_scan",
+            })
+            if not saved["replayed"]:
+                stored += 1
+                touched.add(classified["scenario"])
+        for scenario_id in touched:
+            self._schedule_distill(scenario_id)
+        return {"read": len(records), "new": len(fresh), "stored": stored, "failed": failed,
+                "postponed": max(0, len(fresh) - int(limit)), "failures": list(result.get("failures") or [])}
+
+
+async def run_daily_learning(service: CustomerServiceAIService, *,
+                             clock: Callable[[], datetime] = lambda: datetime.now(_CHINA)) -> None:
+    """The learning scan once a day (21:30 China time) until cancelled; a failed scan waits for the next day."""
+    while True:
+        await asyncio.sleep(seconds_until(clock()))
+        try:
+            outcome = await service.learn_from_platform()
+            logger.info("customer service learning scan: read=%s new=%s stored=%s failed=%s postponed=%s account_failures=%s",
+                        outcome["read"], outcome["new"], outcome["stored"], outcome["failed"], outcome["postponed"],
+                        len(outcome["failures"]))
+        except Exception as exc:  # noqa: BLE001 - the next day tries again
+            logger.warning("customer service learning scan failed: %s", redact_text(str(exc) or type(exc).__name__)[:200])
+
+
+__all__ = ["CustomerServiceAIService", "EvidenceProvider", "ProblemSource", "TASK_ID", "problem_ref",
+           "run_daily_learning", "seconds_until"]

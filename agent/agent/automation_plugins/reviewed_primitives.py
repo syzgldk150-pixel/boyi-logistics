@@ -42,6 +42,7 @@ _DIRECT_PRIMITIVES = frozenset({
     ("ledger.invoke", "daily_sign.problem_event.upsert"),
     ("ledger.invoke", "sync_daily_send_orders.lock.acquire"),
     ("ledger.invoke", "sync_daily_send_orders.lock.release"),
+    ("network.request", "customer_auto_reply.notify"),
     ("network.request", "feishu.bitable.append_yunda_dispatch_forecast"),
     ("network.request", "feishu.bitable.delete_records"),
     ("network.request", "feishu.bitable.list_records"),
