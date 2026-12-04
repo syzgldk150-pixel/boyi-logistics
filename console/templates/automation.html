@@ -87,7 +87,6 @@
     .auto-quick-dialog { width: 100%; max-height: calc(100dvh - 16px); margin: auto 0 0; border-radius: 14px 14px 0 0; }
   }
 </style>
-{% include "_module_source_history.html" %}
 {% macro quick_mode_label(task) -%}
 {%- set times = task.schedule_time_values | default([], true) -%}
 {%- if task.task_mode == 'scheduled' and times -%}定时 每天 {{ times[0] }}{% if times | length > 1 %} 等 {{ times | length }} 个{% endif %}
@@ -645,7 +644,6 @@
             <label>执行记录 <select data-invocation-select aria-label="选择执行记录"><option value="">打开后读取记录</option></select></label>
             <button type="button" class="auto-terminal-action-btn" data-invocation-refresh aria-label="刷新执行记录" title="刷新执行记录"><i data-feather="refresh-cw"></i></button>
           </div>
-          <nav data-run-source-links aria-label="运行所属来源" hidden></nav>
           <pre class="auto-terminal-body" data-terminal-body></pre>
         </div>
 
@@ -688,9 +686,8 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/module_data_sources.js?v=v32"></script>
 {{ super() }}
-<script src="/static/extensions.js?v=20261204-onelist"></script>
+<script src="/static/extensions.js?v=20261204-nosrc"></script>
 <script>
 (() => {
   const pageRoot = document.querySelector(".main-content:not([hidden])");
@@ -1571,38 +1568,11 @@
           if (invocationId && (payload.invocation_id !== invocationId || payload.automation_id !== taskId)) {
             throw new Error("执行记录与当前插件不匹配。");
           }
-          if (generation === termPollGeneration && options.navigation !== false) renderRunSourceLinks(payload.collector_navigation);
           return payload;
         } finally {
           clearTimeout(timeoutId);
         }
       };
-
-      function renderRunSourceLinks(navigation) {
-          const links = termDrawer.querySelector("[data-run-source-links]");
-          if (links) {
-            links.replaceChildren();
-            if (!navigation) { links.hidden = true; return; }
-            links.hidden = navigation.status === "not_collector";
-            if (navigation.module_url) {
-              const moduleLink = document.createElement("a");
-              moduleLink.href = navigation.module_url;
-              moduleLink.textContent = "返回所属数据源页";
-              moduleLink.dataset.consoleNavigate = "";
-              links.append(moduleLink, document.createTextNode(" · "));
-            }
-            for (const source of navigation.sources || []) {
-              const sourceLink = document.createElement("a");
-              sourceLink.href = source.url;
-              sourceLink.textContent = source.display_name;
-              sourceLink.dataset.consoleNavigate = "";
-              links.append(sourceLink, document.createTextNode(" · "));
-            }
-            if (!(navigation.sources || []).length && navigation.message) {
-              links.append(document.createTextNode(navigation.message));
-            }
-          }
-      }
 
       function termScrollToBottom() {
         if (autoScroll && termBody) termBody.scrollTop = termBody.scrollHeight;
@@ -1743,7 +1713,7 @@
           let controlData = data;
           const currentId = runUiState.invocationId;
           if ((runUiState.running || runUiState.pendingRun) && currentId && currentId !== data.invocation_id) {
-            controlData = await fetchOutputState({invocationId: currentId, navigation: false});
+            controlData = await fetchOutputState({invocationId: currentId});
             if (generation !== termPollGeneration || runUiState.conflictUnresolved) return;
           }
           updateInvocationLabel(data);

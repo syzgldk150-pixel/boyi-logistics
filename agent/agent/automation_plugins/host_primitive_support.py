@@ -10,11 +10,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from agent.connector_namespaces import ARRIVAL_STATS_TOOL, ARRIVE_LIST_TOOL, CLOCK_IN_TOOL, CUSTOMER_PROBLEM_TOOL, DELIVERY_STATUS_TOOL, SCAN_TOOL, SITE_SEND_TOOL, YUNDA_DISPATCH_TOOL, YUNDA_SEND_TOOL
+from agent.connector_namespaces import ARRIVAL_STATS_TOOL, ARRIVE_LIST_TOOL, CLOCK_IN_TOOL, DELIVERY_STATUS_TOOL, SCAN_TOOL, SITE_SEND_TOOL, YUNDA_DISPATCH_TOOL, YUNDA_SEND_TOOL
 from agent.automation_plugins.host_primitive_common import _MAX_RECORDS, _error
 
 
-_CUSTOMER_TOOL = CUSTOMER_PROBLEM_TOOL
 _CLOCK_TOOL = CLOCK_IN_TOOL
 _ARRIVE_TOOL = ARRIVE_LIST_TOOL
 _ARRIVAL_STATS_TOOL = ARRIVAL_STATS_TOOL
@@ -26,7 +25,6 @@ _YUNDA_DISPATCH_TOOL = YUNDA_DISPATCH_TOOL
 _YUNDA_SEND_TOOL = YUNDA_SEND_TOOL
 _DELIVERY_TOOL = DELIVERY_STATUS_TOOL
 _DELIVERY_RESOURCE_ROLE = "delivery_status_bitable"
-_CUSTOMER_DIRECTIONS = frozenset({"received", "published", "both"})
 _ARRIVE_FIELDS = (
     "tracking_number",
     "goods_name",
@@ -201,7 +199,6 @@ MARKED_WRITE_ACTION_KEYS = frozenset(
 
 
 __all__ = [
-    "_CUSTOMER_TOOL",
     "_CLOCK_TOOL",
     "_ARRIVE_TOOL",
     "_ARRIVAL_STATS_TOOL",
@@ -213,7 +210,6 @@ __all__ = [
     "_YUNDA_SEND_TOOL",
     "_DELIVERY_TOOL",
     "_DELIVERY_RESOURCE_ROLE",
-    "_CUSTOMER_DIRECTIONS",
     "_ARRIVE_FIELDS",
     "_SITE_FIELDS",
     "_SCAN_SOURCE_FIELDS",

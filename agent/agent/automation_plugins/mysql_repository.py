@@ -325,46 +325,6 @@ class MySQLAutomationPluginRepositoryAdapter(AutomationPluginRepositoryPort):
             raise PluginConflictError("settings generation does not exist", code="PLUGIN_SETTINGS_HISTORY_MISSING")
         return row
 
-    def continue_data_source(self, source_id: str, *, producer_instance_id: str,
-                             expected_revision: int, expected_producer_instance_id: str | None,
-                             request_id: str) -> Mapping[str, Any]:
-        from shared.data_sources import DataSourceRepository, DataSourceError
-        from shared.plugin_management import management_for
-
-        with self._orchestration.unit_of_work() as uow:
-            sources = DataSourceRepository(uow.connection)
-            source = sources.get(source_id, for_update=True)
-            target = uow.automation_plugins.get_project(producer_instance_id, for_update=True)
-            if target is None:
-                raise DataSourceError("SOURCE_PRODUCER_NOT_FOUND")
-            if expected_producer_instance_id:
-                previous = uow.automation_plugins.get_project(expected_producer_instance_id, for_update=True)
-                if previous and previous.get("state") not in {"DISABLED", "INSTALLED", "UNINSTALLING"}:
-                    raise DataSourceError("SOURCE_PREVIOUS_PRODUCER_MUST_BE_DISABLED")
-            version = uow.automation_plugins.get_version(target["plugin_id"], target["plugin_version"])
-            if version is None:
-                raise DataSourceError("SOURCE_PRODUCER_PACKAGE_UNAVAILABLE")
-            metadata = management_for(version["manifest_json"].get("management"))
-            if metadata["module"] != source["module"] or metadata["dataset"] != source["dataset"] or metadata["version"] != source["contract_version"]:
-                raise DataSourceError("SOURCE_DATASET_INCOMPATIBLE")
-            config = uow.automation_plugins.get_project_config(producer_instance_id, for_update=True)
-            bindings = config.get("account_bindings_json") if config else None
-            if not isinstance(bindings, Mapping):
-                raise DataSourceError("SOURCE_ACCOUNT_BINDINGS_MISSING")
-            accounts = tuple(item for value in bindings.values() for item in (value if isinstance(value, list) else [value]))
-            identity = sources.verify_aliases_source(source_id, account_ids=accounts)
-            generation = target.get("committed_generation")
-            if not generation or generation != target["target_generation"]:
-                raise DataSourceError("SOURCE_PRODUCER_GENERATION_NOT_READY")
-            result = sources.switch_producer(
-                source_id, expected_revision=expected_revision,
-                expected_producer_instance_id=expected_producer_instance_id,
-                producer_instance_id=producer_instance_id, producer_generation=int(generation),
-                identity=identity, request_id=request_id,
-            )
-            uow.commit()
-        return result
-
     def get_state_change_witness(
         self,
         automation_id: str,

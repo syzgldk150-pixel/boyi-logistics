@@ -43,7 +43,7 @@ def test_malformed_action_limits_still_rejected(invalid, tmp_path):
 
 
 def test_optional_fields_do_not_allow_unknown_authority(tmp_path):
-    upstream = projection("sync_customer_service_problems_v2", tmp_path)
+    upstream = projection("customer_problem_auto_reply_v2", tmp_path)
     for field, value in (("collection", "true"), ("account_id", "not-authorized")):
         changed = copy.deepcopy(upstream)
         changed["account_roles"][0][field] = value

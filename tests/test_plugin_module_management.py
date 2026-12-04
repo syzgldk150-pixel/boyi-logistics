@@ -13,23 +13,32 @@ from tests.automation_plugin_management_api_support import _entry, _console_acto
 
 
 @pytest.mark.parametrize("module,dataset", [("finance", "finance.transactions"), ("customer_service", "customer_service.problems")])
-def test_module_metadata_roundtrips_and_rejects_wrong_install_destination(module, dataset):
+def test_collector_packages_are_no_longer_accepted(module, dataset):
+    # 2026-12-04 (migration 102): the last collector was removed; every package is an automation action.
     source = _manifest_mapping(include_harness=False)
     source["management"] = {"purpose": "collector", "module": module, "dataset": dataset, "version": "1"}
+    with pytest.raises(PluginManifestError):
+        AutomationPluginManifestV2.from_mapping(source)
+    with pytest.raises(ValueError, match="collector packages are no longer supported"):
+        management_for(source["management"])
+
+
+def test_action_metadata_roundtrips_and_installs_only_into_automation():
+    source = _manifest_mapping(include_harness=False)
+    source["management"] = {"purpose": "action", "module": "automation", "dataset": "", "version": ""}
     manifest = AutomationPluginManifestV2.from_mapping(source)
     assert manifest.to_mapping() == source
     validate_service_v2_install_contract(SimpleNamespace(manifest=manifest))
     verified = SimpleNamespace(manifest=manifest)
-    AutomationPluginManagementService._require_package_module(verified, module)
+    AutomationPluginManagementService._require_package_module(verified, "automation")
     with pytest.raises(PluginConflictError, match="another module"):
-        AutomationPluginManagementService._require_package_module(verified, "automation")
+        AutomationPluginManagementService._require_package_module(verified, "customer_service")
 
 
 def test_undeclared_management_is_an_automation_action():
     source = _manifest_mapping(include_harness=False)
     assert "management" not in AutomationPluginManifestV2.from_mapping(source).to_mapping()
     assert management_for()["module"] == "automation"
-    assert management_for({"purpose": "collector", "module": "finance", "dataset": "finance.transactions", "version": "1"})["module"] == "finance"
 
 
 @pytest.mark.parametrize("change", [{"dataset": "finance.fake"}, {"version": "2"}, {"module": "automation"}, {"default_account": "made_up"}])

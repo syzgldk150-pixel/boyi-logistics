@@ -189,3 +189,35 @@ def repository():
         yield result
     with helper._server_connection() as connection, connection.cursor() as cursor:
         drop_test_database(cursor, helper.database)
+
+
+@pytest.fixture(scope="module")
+def migrated_database():
+    """A fresh database migrated to the current schema, owned by one test module.
+
+    Moved here from the retired source-collection tests (2026-12-04, migration 102).
+    """
+    if os.getenv("RUN_MYSQL_INTEGRATION") != "1":
+        pytest.skip("requires the explicit isolated MySQL integration environment")
+    import pymysql
+    from tests import test_mysql_orchestration_integration as support
+
+    if not re.fullmatch(r"[a-z0-9_]+_test", os.environ["AGENT_DB_NAME"]):
+        pytest.fail("integration tests require an explicitly test-scoped database")
+    # Own a fresh database just like the existing integration bootstrap. The
+    # CI service's pre-created database can use a different default collation;
+    # reusing it with IF NOT EXISTS makes migration order affect this fixture.
+    name = f"v32_sources_{uuid4().hex}_test"
+    fixture = type("MigratedDatabase", (support.MySqlOrchestrationIntegrationTests,), {})
+    fixture.pymysql, fixture.runner = pymysql, support._load_migration_runner()
+    fixture.host, fixture.port = os.environ["AGENT_DB_HOST"], int(os.environ["AGENT_DB_PORT"])
+    fixture.user, fixture.password = os.environ["AGENT_DB_USER"], os.environ["AGENT_DB_PASS"]
+    with fixture._server_connection() as connection, connection.cursor() as cursor:
+        cursor.execute(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+    try:
+        fixture._run_migrations(name)
+        fixture._run_migrations(name, check_only=True)
+        yield fixture, name
+    finally:
+        with fixture._server_connection() as connection, connection.cursor() as cursor:
+            drop_test_database(cursor, name)

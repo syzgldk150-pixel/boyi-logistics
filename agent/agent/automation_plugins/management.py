@@ -1565,24 +1565,6 @@ class AutomationPluginManagementService:
             "resource_bindings": copy.deepcopy(dict(entry.resource_bindings)),
         }
 
-    def continue_data_source(self, source_id: str, *, producer_instance_id: str,
-                             expected_revision: int, expected_producer_instance_id: str | None,
-                             request_id: str, actor: Actor) -> dict[str, Any]:
-        from shared.data_sources import DataSourceError
-
-        self._require_console_actor(actor, super_admin=True)
-        self._require_mutation_allowed()
-        try:
-            uuid.UUID(request_id)
-            row = self._packages.continue_data_source(
-                source_id, producer_instance_id=producer_instance_id,
-                expected_revision=expected_revision,
-                expected_producer_instance_id=expected_producer_instance_id, request_id=request_id,
-            )
-        except (DataSourceError, ValueError) as exc:
-            raise PluginConflictError(str(exc), code="SOURCE_CONTINUATION_REJECTED") from exc
-        return {key: row[key] for key in ("source_id", "revision", "producer_instance_id", "producer_generation", "status")}
-
     def save_plugin_settings(
         self,
         automation_id: str,

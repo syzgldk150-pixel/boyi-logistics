@@ -126,7 +126,7 @@ class LocalDocFlowApp(
         # Compile code once before serving concurrent first-page requests.
         # This renders no user data and does not warm any business cache.
         for name in (
-            "base.html", "automation.html", "_module_source_history.html",
+            "base.html", "automation.html",
             "_automation_extension_install_dialog.html",
         ):
             self.template_env.get_template(name)
@@ -382,9 +382,6 @@ class LocalDocFlowApp(
 
         if path == "/customer-service/problem-settings":
             self._handle_customer_service_problem_settings_post(handler)
-            return
-        if path == "/customer-service/problems/query":
-            self._handle_customer_service_problem_query(handler)
             return
         if path == "/customer-service/problems/detail":
             self._handle_customer_service_problem_agent_action(handler, "detail")

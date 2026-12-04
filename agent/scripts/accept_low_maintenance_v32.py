@@ -194,7 +194,7 @@ def run_browser_acceptance(output: Path, checks: list[dict[str, Any]], cases: li
     fixture_root = PROJECT_ROOT / ".task_tmp" / "v32" / "environment"
     checks.append(run_check("seed-prepare_database", [sys.executable, "-m", "tests.v32_acceptance.prepare_database",
         "--reset-owned-fixture"], output, browser_database=True))
-    for module in ("management_fixture", "data_fixture"):
+    for module in ("management_fixture",):
         checks.append(run_check("seed-" + module, [sys.executable, "-m", "tests.v32_acceptance." + module], output, browser_database=True))
     started_ns = time.time_ns()
     scope = run_check("module_scope", [sys.executable, "-m", "tests.v32_acceptance.browser_performance", "--scope-only"], output, browser_database=True)
@@ -202,7 +202,7 @@ def run_browser_acceptance(output: Path, checks: list[dict[str, Any]], cases: li
     cases.append(fresh_probe_case(scope, fixture_root / "module-scope.json", started_ns=started_ns, output=output))
     for module, artifact in (("navigation_probe", "navigation-probe.json"),
         ("legacy_page_smoke", "legacy-page-smoke.json"),
-        ("detail_browser", "detail-browser.json"), ("browser_performance", "browser-performance.json"),
+        ("browser_performance", "browser-performance.json"),
         ("run_acceptance", "run-acceptance.json")):
         started_ns = time.time_ns()
         check = run_check(module, [sys.executable, "-m", "tests.v32_acceptance." + module], output, browser_database=True)
@@ -221,7 +221,6 @@ def run_business_acceptance(output: Path, checks: list[dict[str, Any]], cases: l
         ("scan_recovery", "scan_recovery", "v32_recovery_test", "reliability/scan-recovery.json", ()),
         ("unknown_resource_scope", "scan_recovery", "v32_recovery_test", "reliability/unknown-resource-scope.json", ("--physical-scope",)),
         ("scan_cancel_recovery", "scan_recovery", "v32_scan_cancel_test", "reliability/scan-cancel-recovery.json", ("--cancel-only",)),
-        ("customer_collection_flow", "customer_collection_flow", "v32_customer_flow_test", "customer-flow/evidence.json", ("--reset-owned-fixture",)),
     )
     for name, module, database, artifact, arguments in fixtures:
         started_ns = time.time_ns()

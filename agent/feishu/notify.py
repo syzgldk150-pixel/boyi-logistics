@@ -275,11 +275,4 @@ def build_finance_anomaly_message(payload: dict[str, Any]) -> str:
         lines.append(f"摘要：{details[:500]}")
     if admin_url:
         lines.append(f"后台：{admin_url}")
-    navigation = payload.get("collector_navigation")
-    if isinstance(navigation, dict):
-        if navigation.get("module") == "finance" and navigation.get("status") == "known":
-            for source in navigation.get("sources", []):
-                lines.append(f"已记录来源：{source['display_name']} {source['url']}")
-        if not navigation.get("sources"):
-            lines.append(str(navigation.get("message") or "本次运行尚无已核验的来源记录。"))
     return "\n".join(lines)

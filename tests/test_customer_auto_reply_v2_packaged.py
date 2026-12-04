@@ -52,8 +52,7 @@ def test_zip_replies_only_to_the_eligible_problem_and_reads_it_back(tmp_path):
         describe_account=lambda account: {"account_id": account, "system": "yunda", "session_profile": "isolated"},
         customer_action=platform, service=lambda: service, notify=lambda text: notices.append(text) or True),
         cursor_secret=b"k" * 32)
-    registry = ConnectorRegistry(build_customer_connectors({**reviewed, **{key: (lambda *a, **k: None) for key in (
-        ("browser.invoke", "customer_problem.list_page"), ("browser.invoke", "customer_problem.detail"))}}))
+    registry = ConnectorRegistry(build_customer_connectors(reviewed))
     context = CoreBrokerInvocationContext(automation_id="isolated-auto", plugin_version="1.0.0",
         tool_name="customer_problem_auto_reply_v2", operation="service.invoke", action="run", role="__system__",
         account_bindings={"customer_service_source": ("isolated-yd",)})

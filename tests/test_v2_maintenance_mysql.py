@@ -17,7 +17,7 @@ from agent.orchestration.models import Actor, ActorType
 from plugin_core_adapters.problem_actions import build_production_problem_handler_map
 from service_v2_plugins._shared.build_zip import build_plugin_zip
 from tests.direct_invocation_fixture import DirectFixture
-from tests.test_module_data_sources_mysql import database as source_database
+from tests.mysql_isolated_fixtures import migrated_database as source_database
 from tests.v32_acceptance.management_fixture import ManagementFixture
 from tests.v32_acceptance.problem_fixture import ACCOUNTS, RESOURCE_ID, ProblemAccounts, ProblemSupplier
 from tests.v32_acceptance.unrelated_fixture import install_unrelated

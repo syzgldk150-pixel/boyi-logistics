@@ -10,7 +10,7 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
 
 当前调用架构见 [直接业务与插件说明](../../docs/architecture_direct_invocation.md)。`direct_readers.py` 管理固定查询的参数、角色与临时能力；`automation_plugins/direct_invocation.py` 管理插件独立调用。
 
-- `customer_collection_business.py` 从当前客服业务来源准备精确复核并在已验证 Invocation 完成前事务发布；`customer_source_projection.py` 共享来源身份/数据发布，`customer_collection_validation.py` 复用同一身份和关闭校验。
+- 客服问题件采集（`customer_collection_*`、`customer_source_projection.py`、`plugin_business_results.py`、Connector `connector.boyi.customer_sources@1`、发布后的“补跑漏掉的定时”）已于 2026-12-04 随迁移 102 删除；问题件一律实时读原平台（`tms_runtime/problem_live.py`），`automation_plugins/customer_connectors_v2.py` 只剩客服自动回复 Connector。
 
 - `business_query.py` 的经营摘要按中国业务日期读取当前 `automation_plugin_invocations.started_at`，计数及新鲜度来自同一只读快照；终态口径复用共享 Invocation 定义，未知写不计成功，空数据明确返回 `NO_DATA`。直接 reader 继续校验角色与参数。`BusinessFinanceQueryService` 由组合根注入 `shared.finance.FinanceRepository`，只读取总账利润表口径（营业收入、营业成本、期间费用、利润、凭证数、已封账月份和提示）；读取失败返回 `BUSINESS_QUERY_UNAVAILABLE`，不输出金额。隔离 MySQL 验证见 `../../tests/test_automation_operations_invocations_mysql.py`。
 
@@ -53,7 +53,7 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
   - 当前直接执行受有界并发与实际资源控制；已受理请求遇临时资源忙时，仅在当前进程内有界等待，默认最多 30 秒且可取消；超时、过载、登录、数据或业务错误明确终结，无持久等待队列和自动补跑。调用生命周期持有实际账号使用登记，取消/超时后等线程或子进程真正结束及必要业务落库完成才释放。
   - `orchestration/execution_resources.py` 只从 `workflow_resource_store.get_saved_workflow_resource` 的宿主完整性校验记录归一已审核 Sheet/Bitable 写范围。已知同表别名跨插件／角色／凭据互斥，缺少子表 ID 或创建归档表时持有整个父资源；未知动作、URL-only、未知 locator 保留同账号保守锁，并与该账号已知资源双向冲突。无权威物理身份的跨凭据范围及多个独立服务进程之间的资源协调仍是明确限制，不可描述为已覆盖。
   - 混合步骤按已审核 Broker 动作持有写范围并集：扫描提交只保护实际写账号，本地投影按真实共享表跨账号互斥，飞书保留物理范围；只读账号角色不扩大成全账号写锁。签名唯一声明可选、绑定键完全缺失且无账号歧义的资源角色可排除，Broker 仍在写前拒绝该角色。Direct 调用冻结的逐动作范围沿执行上下文进入 Broker 收据，无法证明的动作保留原保守范围。
-  - 内部配置拒写与预览只读裁剪由 `automation_plugins/code_owned_fields.py` 统一执行；客服采集的内部字段不可编辑，也不因此获得额外计划字段权限。
+  - 内部配置拒写与预览只读裁剪由 `automation_plugins/code_owned_fields.py` 统一执行（当前没有插件有宿主专有字段，机制保留）。
   - Session 登录使用按 profile 隔离、默认 120 秒的 staged 子进程；token/epoch 防止迟到提交，同 profile 登录中直接 `BLOCKED_LOGIN`。业务适配器不得先跑全系统鉴权，只打开保存态并以实际目标响应判断登录；完整 capability 矩阵仅供后台监控。
 - 改 HTTP API、健康检查、Webhook 入口：
   - `../main.py`

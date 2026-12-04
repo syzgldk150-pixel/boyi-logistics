@@ -1102,18 +1102,10 @@ class AutomationPluginRepository(
 
         if module not in MODULE_PATHS:
             raise ValueError("unsupported plugin module")
-        # Unknown ownership must reach strict validation and remain visibly quarantined.
-        targets = tuple(key for key in MODULE_PATHS if key != "automation") if module == "automation" else (module,)
-        predicate = "NOT IN (" + ",".join("%s" for _ in targets) + ")" if module == "automation" else "=%s"
+        # Automation is the only module; an unknown ownership still reaches strict validation and
+        # stays visibly quarantined.
         with self.cursor() as cursor:
-            cursor.execute(
-                "SELECT p.automation_id FROM automation_projects p "
-                "LEFT JOIN automation_plugin_versions v ON v.plugin_id=p.plugin_id "
-                "AND v.version=p.plugin_version "
-                "WHERE COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.manifest_json, '$.management.module')), "
-                f"'automation') {predicate} ORDER BY p.automation_id",
-                targets,
-            )
+            cursor.execute("SELECT automation_id FROM automation_projects ORDER BY automation_id")
             return [str(row["automation_id"]) for row in _rows(cursor)]
 
     def read_catalog_rows(self, automation_ids: Sequence[str]):

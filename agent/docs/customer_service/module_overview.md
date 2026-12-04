@@ -15,7 +15,7 @@ updated: 2026-12-04
 
 - Console 页面入口：`/modules/customer-service`
 - Console 设置接口：`GET/POST /customer-service/problem-settings`
-- Console 问题件接口：`/customer-service/problems/query|detail|mark-read|reply|publish|attachments/upload`；附件图片预览接口为 `GET /customer-service/problems/attachments/preview`
+- Console 问题件接口：`/customer-service/problems/live-query|detail|mark-read|reply|publish|attachments/upload`；附件图片预览接口为 `GET /customer-service/problems/attachments/preview`
 - Agent 只读 target：`/internal/v1/tms/customer_service_problem`；回复、发布、标记已读和附件上传等人工操作经已审核的直接业务接口执行，账号、权限和写后结果仍由 Host 核验，不创建待领取任务
 
 ## Console 交互口径
@@ -75,7 +75,7 @@ updated: 2026-12-04
 
 ## AI 辅助处理（阶段 1：AI 建议与案例库）
 
-> **问题件只认原平台一个来源（2026-12-04 用户定）**：AI 建议、存案例、列表“AI 处理”列、首页“待确认”、自动回复候选与学习扫描都直接读原平台（`agent/agent/tms_runtime/problem_live.py`，用问题件处理页同一个查询；每个账号“发布给我的”在进程内只留 55 秒供几处共用，不落库；单条先看这份短缓存，没有就按运单号现查原平台再按原平台编号对上），读不到就写明原因、不用旧数据。博益库只存学习记录（建议、案例、模板、授权、自动回复记录），按“业务账号＋原平台编号＋方向”认问题件（迁移 101；旧记录按采集来源唯一绑定的账号补上，来源没有唯一账号的记为 `source:<来源>`，保留但不再和实时问题件对上）。问题件采集插件、采集表和“问题件处理→数据源”页待用户在后台卸载采集实例后，在第二步删除（迁移 102）。
+> **问题件只认原平台一个来源（2026-12-04 用户定）**：AI 建议、存案例、列表“AI 处理”列、首页“待确认”、自动回复候选与学习扫描都直接读原平台（`agent/agent/tms_runtime/problem_live.py`，用问题件处理页同一个查询；每个账号“发布给我的”在进程内只留 55 秒供几处共用，不落库；单条先看这份短缓存，没有就按运单号现查原平台再按原平台编号对上），读不到就写明原因、不用旧数据。博益库只存学习记录（建议、案例、模板、授权、自动回复记录），按“业务账号＋原平台编号＋方向”认问题件（迁移 101；旧记录按采集来源唯一绑定的账号补上，来源没有唯一账号的记为 `source:<来源>`，保留但不再和实时问题件对上）。用户 2026-12-04 在后台卸载采集实例后，第二步删除了问题件采集插件、Connector `connector.boyi.customer_sources@1`、采集表、“问题件处理→数据源”页和本地已发布数据查询接口 `/customer-service/problems/query`（迁移 102，删前逐行导出到迁移备份目录）；问题件处理页的账号列表改取“业务账号”。
 
 方案见用户确认的《博益 AI 能力接入方案》阶段 1；共用 AI 调用入口见 [代码定位索引](../code_navigation_index.md) 的“AI 任务网关”。
 

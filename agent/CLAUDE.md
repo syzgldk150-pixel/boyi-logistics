@@ -16,7 +16,7 @@
 
 每日应签来源失败的运行记录回读由 `automation_plugins/daily_sign_failure_proof.py` 核验，经 `business_failure_proof.py` 同时供执行器和结果核验器调用；禁止把失败记录提升为业务成功。历史问题件分段读取与回归见上述维护说明。
 
-新版财务与客服采集器的内部配置字段由宿主管理，目录及设置页不将其展示为用户参数；保存设置保持本实例已有内部配置，拒绝浏览器注入，迁移映射与执行权限不变。回归见 `tests/test_automation_plugin_code_owned_fields.py`。
+插件内部配置字段（代码拥有字段）由 `automation_plugins/code_owned_fields.py` 按插件身份声明，目录及设置页不展示、保存时拒绝浏览器注入；2026-12-04 迁移 102 退役最后一个采集器后当前清单为空。回归见 `tests/test_automation_plugin_code_owned_fields.py`。
 
 AI 精确运行查询只读取 Invocation；寄件回读按业务日期隔离；V2 实例按声明平台展示。实现与回归边界见 [维护说明](../docs/identity_and_unified_chat.md)。
 
@@ -32,7 +32,7 @@ Agent 只运行 Service V2：启动按持久 committed generation 恢复 V2 注�
 
 身份与统一对话：`shared/identity_permissions.py`、`shared/identity_repository.py` 是共同权限来源；飞书、微信与后台 AI 助手（`Actor.channel="agent"`）用身份的机器人组，Console 签名的页面接口用后台组；`agent/identity_access.py` 检查实际入口和插件模块。`harness_composition.py` 为后台与飞书注入同一个查询与插件服务，`agent/channel_chat.py` 只做渠道转换。微信个人号设备由 `agent/wechat_bot/`（iLink 客户端、令牌、扫码绑定、长轮询）实现，`wechat_bot_composition.py` 把它接入飞书处理链；顶层组合模块须在 `deploy/publish_to_ecs.ps1` 的 `$AgentFiles` 白名单中。迁移 047 为发布期核心迁移，不能仅回退旧源码。 细节见[维护说明](../docs/identity_and_unified_chat.md)。
 
-V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v32.md) 为权威索引：自动化只列功能插件；财务/客服采集在所属模块；AI contribution 可选；账号引用及平铺常用参数使用宿主简单设置；历史包回退须有本实例已提交版本证据。局部入口见 `agent/scripts/plugin_maintenance.py`（仓库根相对路径），整轮入口为 `agent/scripts/accept_low_maintenance_v32.py`。
+V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v32.md) 为权威索引：所有插件都是功能插件，统一在自动化页（迁移 102 起主程序不再接受采集器包）；AI contribution 可选；账号引用及平铺常用参数使用宿主简单设置；历史包回退须有本实例已提交版本证据。局部入口见 `agent/scripts/plugin_maintenance.py`（仓库根相对路径），整轮入口为 `agent/scripts/accept_low_maintenance_v32.py`。
 
 > Agent 提供业务接口、独立插件执行、账号会话及共用 AI 对话服务；Console 提供录单、查询和管理页面。OCR 属于运单录入功能，货拉拉业务接口尚未完成接入。
 > 当前架构见 [业务接口与独立插件调用](../docs/architecture_direct_invocation.md)：最小 Agent 仅接已注册接口、开放插件和显式分析，不新增模型框架。
@@ -122,7 +122,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - Console AI 与飞书自然对话共用会话服务、当前激活模型和工具目录；固定查询/插件关键词先直接分发，不经过模型。身份权限实时生效：后台 AI 助手与飞书、微信都按人员身份的“机器人”组，“需确认”的写类插件须本人回复“确认”，财务数据默认仅私聊；AI 可调用已授权插件；扫描/自提/分批先精确预览再确认，模型不能自行指定账号、资源或执行身份。会话仅在当前 Agent 进程中保存，页面刷新可读取已有文字，服务重启不保留；交互确认状态按各自生命周期管理。模型缺失或失败不得回落旧 Agent。
 - 插件协调按项目隔离：项目身份重复或缺失继续整体失败；单个项目的候选包、绑定或 generation 校验失败只把该项目候选标为 `UNAVAILABLE` 并记录脱敏健康原因，稳定 committed last-known-good 路由继续服务，其他插件和核心工具不得被连带阻断。只有候选完整校验成功后才原子切换 generation。
 - 自动化插件管理面位于 `agent/automation_plugins/management_api.py`、`management.py`、`management_repository.py` 与 `binding_resolver.py`：浏览器 DTO 必须闭合且身份只取签名 Console principal，生命周期/配置写只允许 `super_admin`；账号、资源和命名设备只精确匹配，不用默认或首项兜底。经安装器验证的原始 ZIP 必须以 `0600` 常规文件复制进不可变 installed 版本目录，插件运行器仅按 plugin/version/digest 安全读取；升级必须以 request UUID 在同一 UoW 注册目标版本、推进 desired generation、撤销旧授权，旧 committed generation 保持执行至新代原子切换，严禁覆盖当前版本或靠重启清场。Console 启用/停用也必须把 request UUID、目标状态、CAS 前后版本和管理员身份写入同一事务的 `PLUGIN_STATE_CHANGED` 事件；相同请求响应丢失时只读回精确结果，不得重复推进状态。
-- 启动按持久 committed generation 恢复当前 V2 注册；V2 版本升级由后台对精确实例执行，保留账号、资源、配置和入口；未排空代次、历史结果与未知写证据不删除。客服采集的复核引用（`recheck_items`）等代码拥有字段只由 `automation_plugins/code_owned_fields.py` 按插件身份声明，保存设置时拒绝浏览器提交并保留实例已有值，Console 不得让用户编辑或因其 Schema 形状阻断整个配置表单。
+- 启动按持久 committed generation 恢复当前 V2 注册；V2 版本升级由后台对精确实例执行，保留账号、资源、配置和入口；未排空代次、历史结果与未知写证据不删除。代码拥有字段（当前清单为空）只由 `automation_plugins/code_owned_fields.py` 按插件身份声明，保存设置时拒绝浏览器提交并保留实例已有值，Console 不得让用户编辑或因其 Schema 形状阻断整个配置表单。
 - 历史未知写回执与租约只读保留，不再提供核验或重放入口。
 - 当前 committed generation 发生 WRITE_OUTCOME_UNKNOWN 时保留 Invocation、lease、receipt 与 Evidence，本次调用终结且不重放。新的明确触发建立新 Invocation 和 lease，不被历史结果拦截；代次清理、升级或卸载仍要核实在用字节和未知写证据，不能删除未解决事实。
 - Business Account 池与 `workflow_resources` 资源池进入插件目录前只能投影闭合的安全 descriptor；资源固定为 `resource_id/name/kind/status`，不得把 Token、表格 ID、读写范围、文件路径、配置哈希/版本或原始配置送入浏览器。飞书资源的 `name` 必须由服务端按当前文档名与工作表名逐项解析并短时缓存，改单个名称后自动刷新；代码审阅为 `resource_scope=spreadsheet` 的按日期动态工作表集合只显示实时文档名且不得强制绑定任一子表。单项权限、删除、定位或元数据异常只阻断依赖它的项目，整体认证或网络失败才形成全局状态，禁止回退静态业务别名或内部资源 ID。服务启动时只合并代码审阅过的人类可读定位元数据，不得覆盖已经解析并持久化的实时工作表 ID、范围或其他运行配置。旧工作表 ID 只允许用代码审阅过的精确标题在唯一匹配时修复并持久化新配置版本；多个同名工作表只允许再按代码审阅过的表头列约束唯一识别，零个或多个匹配都必须失败，绝不按顺序取第一项。插件目录的 `hidden_automation_ids` 只投影真实持久化且当前发行明确排除的身份，不得用它生成静态项目；Console 只能按签名清单声明的 role 与 kind 精确筛选并保存 ID，不默认选择第一项；所有签名项目自动化运行只接受项目当前提交的精确账号绑定，后台改绑后下一次运行使用新 ID，脚本、Broker、调度器均不得按 `is_default`、列表顺序或固定账号补齐；池不可用、descriptor 漂移、必填绑定缺失/停用/类型不符时，配置、运行、启用和完全自动均 fail closed。

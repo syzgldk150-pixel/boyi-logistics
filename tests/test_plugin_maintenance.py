@@ -14,16 +14,16 @@ def test_local_test_map_references_real_tests_and_has_each_required_business() -
         assert (packages / plugin_id / "manifest.json").is_file()
     assert {
         "sync_scan_codes_v2", "sync_arrival_stats_v2", "self_pickup_problem_upload_v2",
-        "split_pending_problem_upload_v2", "sync_customer_service_problems_v2",
+        "split_pending_problem_upload_v2", "customer_problem_auto_reply_v2",
     } <= PLUGIN_TESTS.keys()
 
 
 def test_core_or_unrelated_plugin_changes_cannot_be_classified_local() -> None:
-    selected = "sync_customer_service_problems_v2"
+    selected = "customer_problem_auto_reply_v2"
     local = "agent/service_v2_plugins/" + selected + "/payload/action.py"
     assert maintenance_scope(selected, [local])["scope"] == "PLUGIN_ONLY_CANDIDATE"
     for path in (
-        "shared/data_sources.py", "agent/migrations/039_module_data_sources.sql",
+        "shared/plugin_flow.py", "agent/migrations/039_module_data_sources.sql",
         "agent/agent/orchestration/workflow_runner.py", "agent/requirements.lock",
     ):
         result = maintenance_scope(selected, [local, path])

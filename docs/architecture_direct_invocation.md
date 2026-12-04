@@ -107,7 +107,6 @@ Service V2 调用中的同步 manifest 读取（同一调用 lease 只读一次�
 | 普通页面查询与人工操作 | `agent/agent/tms_runtime/direct_business.py`、`console/services/business_calls.py` | 对应业务接口/页面；不建任务 |
 | 寄件补查与数据完整性 | `agent/agent/send_waybills_business.py`、`shared/waybill_source_coverage.py`、迁移 045 | 共享语义改变时核心更新 |
 | 财务（复式记账总账） | `shared/finance/`、`agent/agent/business_query.py`、`agent/agent/automation_plugins/finance_source_*.py` | 旧账本与采集插件已随迁移 067 退役；财务查询读取总账利润表口径；连接器经 `connector.boyi.finance_sources@1` 按契约 v1 提交流水 |
-| 客服采集发布、列表消失后的精确复核 | `agent/agent/customer_collection_business.py`、共享来源发布与纯校验模块 | 公共数据合同变化属于核心更新；插件字段解析独立维护 |
 | Agent 固定只读接口 | `agent/agent/direct_readers.py`、Harness 网关 | 注册接口；保留权限与实际结果检查 |
 | 全系统接线 | `agent/main.py`、`agent/business_composition.py`、`agent/harness_composition.py` | 核心更新 |
 

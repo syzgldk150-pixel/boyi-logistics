@@ -58,7 +58,6 @@ PLUGIN_TESTS = {
         "tests/test_delivery_projection_presence.py",
         "tests/test_delivery_site_production_adapter.py",
     ),
-    "sync_customer_service_problems_v2": ("tests/test_customer_v2_packaged_protocol.py",),
     "customer_problem_auto_reply_v2": (
         "tests/test_customer_auto_reply.py",
         "tests/test_customer_auto_reply_v2_packaged.py",

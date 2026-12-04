@@ -1,18 +1,14 @@
 from __future__ import annotations
 
-import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from typing import Any, Mapping
 
 import pytest
 
 from agent.automation_plugins import host_primitive_handlers as handler_module
-from agent.automation_plugins.broker import BrokerGrant
 from agent.automation_plugins.connector_registry import VERIFIED_WRITE_NOOP_FIELD
 from agent.automation_plugins.core_adapter import (
-    AccountManagerSessionResolver,
     CoreBrokerInvocationContext,
-    RegisteredCoreAutomationBrokerAdapter,
 )
 from agent.automation_plugins.errors import PluginExecutionError
 from agent.automation_plugins.host_primitive_handlers import (
@@ -189,8 +185,6 @@ def test_production_map_registers_only_available_closed_primitives() -> None:
         ("browser.invoke", "ronghui.clock.precheck"),
         ("browser.invoke", "ronghui.clock.submit"),
         ("browser.invoke", "ronghui.clock.verify"),
-        ("browser.invoke", "customer_problem.list_page"),
-        ("browser.invoke", "customer_problem.detail"),
         ("projection.invoke", "customer_auto_reply.candidates"),
         ("projection.invoke", "customer_auto_reply.draft"),
         ("browser.invoke", "customer_auto_reply.reply"),
@@ -261,150 +255,6 @@ def test_production_map_registers_only_available_closed_primitives() -> None:
     )
     assert daily_sign_broker_action_keys() <= set(handlers)
     assert ("browser.invoke", "ronghui.child_count.read") not in handlers
-
-
-def test_production_handler_blocks_a_locally_disabled_account_without_online_auth() -> None:
-    class DisabledManager(_Manager):
-        def require_active_binding_descriptor(self, account_id: str) -> dict[str, str]:
-            raise TMSAuthStateError("ACCOUNT_DISABLED", "disabled")
-
-        def require_authenticated_binding(self, account_id: str) -> dict[str, str]:
-            raise AssertionError("production describe_account must not authenticate online")
-
-    handlers = build_production_host_primitive_handler_map(
-        account_manager=DisabledManager(),
-        cursor_secret=_SECRET,
-    )
-    context = _context(
-        tool_name="customer_problem",
-        role="customer_service_source",
-        account_ids=("customer-rh",),
-        action="customer_problem.list_page",
-    )
-    with pytest.raises(PluginExecutionError) as exc:
-        handlers[("browser.invoke", "customer_problem.list_page")](
-            context,
-            {"direction": "received", "cursor": None, "page_size": 200},
-        )
-    assert exc.value.code == "BROKER_ACCOUNT_UNAVAILABLE"
-
-
-@pytest.mark.parametrize("prob_mark", ["https://private.example.invalid/problem", "/private/problem"])
-def test_customer_handlers_own_bound_source_pagination_and_opaque_identity(prob_mark: str) -> None:
-    manager = _Manager()
-    calls: list[dict[str, Any]] = []
-
-    def customer_action(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-        params = dict(arguments)
-        calls.append(params)
-        if params["action"] == "detail":
-            return {
-                "ok": True,
-                "account_id": params["account_id"],
-                "details": [{"status": "已关闭", "session_note": "must be removed", "prob_mark": prob_mark,
-                    "bl_attachment": "/uploads/private/problem.jpg",
-                    "nested": {"FILE_PATH": "/private/file", "PROB_MARK": prob_mark},
-                    "attachments": [{"name": "fixture.jpg", "path": "/private/upload/fixture.jpg",
-                                     "raw": {"SAVE_POS": "/private/upload/fixture.jpg"}}],
-                    "attachment": [{"attachment_path": "/private/yunda/fixture.jpg"}]}],
-            }
-        external = f"{params['platform']}-{params['direction']}"
-        return {
-            "ok": True,
-            "rows": [
-                {
-                    "platform": params["platform"],
-                    "account_id": params["account_id"],
-                    "account_label": params["account_id"],
-                    "source_direction": params["direction"],
-                    "external_id": external,
-                    "waybill_no": f"WB-{external}",
-                    "status": "待处理",
-                    "site_policy_required": False,
-                    "raw_fields": {"BILL_CODE": f"WB-{external}", "REVERSION_STATUS": "未回复",
-                        "FILE_PATH": "https://attachments.example.invalid/problem.jpg", "SIGN_FILE_PATH": None,
-                        "bl_attachment": "/uploads/private/problem.jpg", "prob_title": "/", "prob_mark": prob_mark},
-                }
-            ],
-            "source_site_code": "fixture-site",
-            "stats": {
-                "total": 1,
-                "returned": 1,
-                "total_authoritative": True,
-            },
-        }
-
-    handlers = build_host_primitive_handler_map(
-        HostPrimitivePorts(
-            describe_account=manager.require_authenticated_binding,
-            customer_action=customer_action,
-        ),
-        cursor_secret=_SECRET,
-    )
-    context = _context(
-        tool_name="customer_problem",
-        role="customer_service_source",
-        account_ids=("customer-rh", "customer-yd"),
-        action="customer_problem.list_page",
-    )
-    cursor = None
-    pages: list[Mapping[str, Any]] = []
-    while True:
-        page = handlers[("browser.invoke", "customer_problem.list_page")](
-            context,
-            {"direction": "both", "cursor": cursor, "page_size": 200},
-        )
-        pages.append(page)
-        if page["pagination_complete"] is True:
-            break
-        cursor = page["next_cursor"]
-
-    assert len(pages) == 4
-    assert [call["direction"] for call in calls] == [
-        "received",
-        "registered",
-        "query",
-        "published",
-    ]
-    records = [item for page in pages for item in page["items"]]
-    assert len(records) == 4
-    from agent.automation_plugins.connector_registry import _reject_sensitive_result
-    for item in records:
-        assert item["raw_fields"] == {"BILL_CODE": item["waybill_no"], "REVERSION_STATUS": "未回复", "prob_title": "/"}
-        _reject_sensitive_result(item, sensitive_identifiers=("customer-rh", "customer-yd"),
-            reject_wrapped_identifiers=False)
-    assert all(str(item["dedupe_key"]).startswith("problem:v2:") for item in records)
-    assert all("customer-rh" not in str(item) and "customer-yd" not in str(item) for item in records)
-
-    detail_context = _context(
-        tool_name="customer_problem",
-        role="customer_service_source",
-        account_ids=("customer-rh", "customer-yd"),
-        action="customer_problem.detail",
-    )
-    selected = records[0]
-    detail = handlers[("browser.invoke", "customer_problem.detail")](
-        detail_context,
-        {
-            "dedupe_key": selected["dedupe_key"],
-            "platform": selected["platform"],
-            "source_direction": selected["source_direction"],
-            "external_id": selected["external_id"],
-            "waybill_no": selected["waybill_no"],
-        },
-    )
-    assert detail["dedupe_key"] == selected["dedupe_key"]
-    assert detail["details"] == [{"status": "已关闭", "nested": {}, "attachments": [{"name": "fixture.jpg", "raw": {}}],
-                                  "attachment": [{}]}]
-    _reject_sensitive_result({key: value for key, value in detail.items() if key != "evidence_ref"},
-        sensitive_identifiers=("customer-rh", "customer-yd"),
-        reject_wrapped_identifiers=False)
-    assert not any(
-        key.lower() == "account_id"
-        or key.lower().endswith("_account_id")
-        or "session" in key.lower()
-        for key in _walk_keys(detail)
-    )
 
 
 def test_arrive_handlers_page_and_commit_only_exact_validated_records() -> None:
@@ -506,70 +356,6 @@ def test_arrive_handlers_page_and_commit_only_exact_validated_records() -> None:
         ("forecast:2026-08-15", 3),
     ]
     assert sheet_calls == [("resource-arrive-primary", 3, "2026-08-15")]
-
-
-def test_registered_broker_and_handler_only_revalidate_local_account_binding() -> None:
-    manager = _Manager()
-
-    def customer_action(arguments):
-        return {
-            "ok": True,
-            "rows": [],
-            "source_site_code": "fixture-site",
-            "stats": {"total": 0, "returned": 0, "total_authoritative": True},
-        }
-
-    handlers = build_host_primitive_handler_map(
-        HostPrimitivePorts(
-            describe_account=manager.require_active_binding_descriptor,
-            customer_action=customer_action,
-        ),
-        cursor_secret=_SECRET,
-    )
-    adapter = RegisteredCoreAutomationBrokerAdapter(
-        handlers=handlers,
-        account_resolver=AccountManagerSessionResolver(manager),
-    )
-    grant = BrokerGrant(
-        automation_id="customer-project",
-        plugin_version="1.0.0",
-        tool_name="customer_problem",
-        expires_at=datetime.now(timezone.utc) + timedelta(seconds=30),
-        runtime_permissions={
-            "broker_operations": [
-                {
-                    "operation": "browser.invoke",
-                    "action": "customer_problem.list_page",
-                    "roles": ["customer_service_source"],
-                    "effect": "read",
-                }
-            ]
-        },
-        account_roles=(
-            {
-                "role": "customer_service_source",
-                "allowed_systems": ["ronghui", "yunda"],
-            },
-        ),
-        resource_roles=(),
-        account_bindings={"customer_service_source": ["customer-rh"]},
-        resource_bindings={},
-    )
-    result = asyncio.run(
-        adapter.invoke(
-            grant=grant,
-            operation="browser.invoke",
-            action="customer_problem.list_page",
-            role="customer_service_source",
-            binding=["customer-rh"],
-            arguments={"direction": "received", "cursor": None, "page_size": 200},
-        )
-    )
-    assert result["pagination_complete"] is True
-    # Generic broker admission and the closed handler independently recheck
-    # the same exact local binding without doing an online session validation.
-    assert manager.active_binding_calls == ["customer-rh", "customer-rh"]
-    assert manager.calls == []
 
 
 def test_clock_stays_fail_closed_when_closed_port_is_absent() -> None:
@@ -976,43 +762,6 @@ def test_production_clock_rejects_operator_outside_the_site_distribution(monkeyp
             {"site": site, "clock_types": ["交件到港", "接件离港"]},
         )
     assert caught.value.code == "BROKER_SOURCE_INVALID"
-
-
-def test_production_customer_binding_calls_low_level_endpoint_adapter(monkeypatch) -> None:
-    manager = _Manager()
-    manager.public_credentials = lambda account_id: {"username": "synthetic-customer-login"}
-    calls: list[dict[str, Any]] = []
-
-    def lower_run_once(arguments):
-        calls.append(dict(arguments))
-        return {
-            "ok": True,
-            "rows": [],
-            "source_site_code": "fixture-site",
-            "stats": {"total": 0, "returned": 0, "total_authoritative": True},
-        }
-
-    monkeypatch.setattr(
-        "agent.tms_runtime.scripts.customer_service_problem.run_once",
-        lower_run_once,
-    )
-    handlers = build_production_host_primitive_handler_map(
-        account_manager=manager,
-        cursor_secret=_SECRET,
-    )
-    context = _context(
-        tool_name="customer_problem",
-        role="customer_service_source",
-        account_ids=("customer-rh",),
-        action="customer_problem.list_page",
-    )
-    result = handlers[("browser.invoke", "customer_problem.list_page")](
-        context,
-        {"direction": "received", "cursor": None, "page_size": 200},
-    )
-    assert result["pagination_complete"] is True
-    assert calls[0]["action"] == "query"
-    assert calls[0]["filters"] == {"direction": "received", "page": 1, "rows": 200}
 
 
 def test_projection_rejects_schema_drift_before_any_write() -> None:

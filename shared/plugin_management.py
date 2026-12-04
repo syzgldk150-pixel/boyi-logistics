@@ -4,14 +4,10 @@ from collections.abc import Mapping
 from typing import Any
 
 
-MODULE_DATASETS = {
-    "finance": "finance.transactions",
-    "customer_service": "customer_service.problems",
-}
+# 2026-12-04: the last collector (customer-service problems) is gone; problems are read live
+# from the original platform. Every package is an ordinary automation action.
 MODULE_PATHS = {
     "automation": "/automations",
-    "finance": "/modules/finance/data-sources",
-    "customer_service": "/modules/customer-service/data-sources",
 }
 
 
@@ -24,14 +20,7 @@ def validate_management(value: Any) -> dict[str, str]:
         raise ValueError("management fields must be strings")
     if result == {"purpose": "action", "module": "automation", "dataset": "", "version": ""}:
         return result
-    if (
-        result.get("purpose") != "collector"
-        or result.get("module") not in MODULE_DATASETS
-        or result.get("dataset") != MODULE_DATASETS[result["module"]]
-        or result.get("version") != "1"
-    ):
-        raise ValueError("collector module or dataset contract is unsupported; core update required")
-    return result
+    raise ValueError("collector packages are no longer supported; only automation actions can be installed")
 
 
 def management_for(declared: Any = None) -> dict[str, str]:

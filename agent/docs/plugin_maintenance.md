@@ -4,7 +4,7 @@ type: 操作说明
 tags: [插件, 测试, 打包, 维护]
 related: [service_v2_developer_tooling.md, code_navigation_index.md]
 status: active
-updated: 2026-10-30
+updated: 2026-12-04
 ---
 
 # 插件局部测试和打包
@@ -23,8 +23,8 @@ payload、生产 adapter、Broker/router 与结果校验测试；不会调用部
 最后一项使用真实插件 ZIP、Broker 和隔离 MySQL，并覆盖写后数据不匹配时停止后续发布。
 
 ```bash
-PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance describe sync_customer_service_problems_v2
-PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance test sync_customer_service_problems_v2 --report PATH_TO_NEW_REPORT
+PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance describe customer_problem_auto_reply_v2
+PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance test customer_problem_auto_reply_v2 --report PATH_TO_NEW_REPORT
 ```
 
 `package` 必须先通过选定插件的局部测试，再调用现有权威 packager；失败不会生成工件。

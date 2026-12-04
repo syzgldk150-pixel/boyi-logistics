@@ -43,7 +43,6 @@ _CONNECTOR_PLUGINS = frozenset({
     "sync_yunda_send_waybills_v2",
     "sync_daily_send_orders_v2",
     "sync_delivery_status_v2",
-    "sync_customer_service_problems_v2",
     "customer_problem_auto_reply_v2",
 })
 _SOURCE_FILES = {
@@ -103,9 +102,6 @@ def build_plugin_zip(source_directory: Path | str, output_path: Path | str) -> P
         if manifest["plugin_id"] == "customer_problem_auto_reply_v2":
             # Same flow rules as the Host (shared/plugin_flow.py), shipped verbatim.
             entries["payload/plugin_flow.py"] = (source.parents[2] / "shared/plugin_flow.py").read_bytes()
-        if manifest["plugin_id"] == "sync_customer_service_problems_v2":
-            entries["payload/customer_problem_fields.py"] = (source.parents[2] / "shared/ronghui_customer_problem_fields.py").read_bytes()
-            entries["payload/customer_queue_policy.py"] = (source.parents[2] / "shared/customer_problem_policy.py").read_bytes()
     elif manifest.get("plugin_id") in {_ARRIVAL_PLUGIN_ID, _SELF_PICKUP_PLUGIN_ID, _SPLIT_PENDING_PLUGIN_ID, _SCAN_PLUGIN_ID}:
         shared_files = {
             _ARRIVAL_PLUGIN_ID: _ARRIVAL_SHARED_FILES,

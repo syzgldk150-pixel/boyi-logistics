@@ -8,7 +8,7 @@ import zipfile
 
 BUSINESS_PROBES = frozenset({'daily_scan_statistics', 'daily_problems', 'daily_concurrency',
     'settings_effective', 'custom_settings', 'catalog_delivery', 'scan_recovery',
-    'unknown_resource_scope', 'scan_cancel_recovery', 'customer_collection_flow',
+    'unknown_resource_scope', 'scan_cancel_recovery',
     'decision_maintenance', 'plugin_cli_batch', 'run_acceptance'})
 
 
@@ -99,7 +99,7 @@ def validate_probe(name, data, *, root):
                  and all(row['status'] == 'COMPLETED' for row in data['unrelated_runs']), 'decision upgrade/rollback or independent work missing')
     elif name == 'plugin_cli_batch':
         expected = {'sync_scan_codes_v2', 'sync_arrival_stats_v2', 'self_pickup_problem_upload_v2',
-                    'split_pending_problem_upload_v2', 'sync_customer_service_problems_v2'}
+                    'split_pending_problem_upload_v2'}
         _require(set(data['plugins']) == expected and all(row['status'] == 'PASS' for row in data['plugins'].values()), 'current CLI package coverage incomplete')
         _require(data['host_freeze'].get('status') == 'PASS' and data['host_freeze'] == data['host_after'], 'CLI Host freeze missing')
         for entry in data['plugins'].values():
@@ -118,20 +118,12 @@ def validate_probe(name, data, *, root):
                 _require({name: sha256(package.read(name)).hexdigest() for name in package.namelist()} == tested['files'], 'CLI tested member digest mismatch')
     elif name == 'browser_performance':
         _require(data['concurrent_clients'] >= 4 and data['distinct_authenticated_administrators'] >= 4, 'performance client coverage incomplete')
-        for module in ('automation', 'finance', 'customer_service'):
+        for module in ('automation',):
             rows = [row for row in data['raw_samples'] if row['module'] == module]
             _require(all(row['instance_count'] >= 50 for row in rows), 'insufficient actual installed instances')
             _distribution(rows, 'shell_ms', 1000, 30, data['results'][module]['shell'])
             _distribution(rows, 'list_ms', 1500, 30, data['results'][module]['list_and_controls'])
         _require(not [row for row in data['fault_boundary_calls'] if row['phase'] == 'measurement'], 'cold navigation waited for faulted remote dependencies')
-    elif name == 'detail_browser':
-        _require(data['concurrent_clients'] >= 4 and data['distinct_authenticated_administrators'] >= 4, 'detail clients missing')
-        # The finance BI half was retired with the statement ledger (migration 067).
-        _require(data['data']['customer_service']['records'] >= 10000
-                 and len(data['data']['customer_service']['sources']) >= 50, 'published detail data volume incomplete')
-        for module in ('customer_service',):
-            rows = [row for row in data['raw_samples'] if row['module'] == module]
-            _distribution(rows, 'query_dom_ms', 1500, 100, data['results'][module])
     elif name == 'run_acceptance':
         _require(data['concurrent_clients'] >= 4 and data['distinct_authenticated_administrators'] >= 4, 'admission clients missing')
         _distribution(data['raw_samples'], 'acceptance_ms', 500, 100, data['result'])
@@ -143,5 +135,5 @@ def validate_probe(name, data, *, root):
         _require(data['settings']['status'] == 'PASS' and data['module_navigation']['status'] == 'PASS', 'navigation/settings proof missing')
     elif name == 'module_scope':
         counts = Counter(row['module'] for row in data['raw_samples'])
-        _require(set(counts) == {'automation', 'finance', 'customer_service'} and all(row['instance_count'] == 50 for row in data['raw_samples']),
+        _require(set(counts) == {'automation'} and all(row['instance_count'] == 50 for row in data['raw_samples']),
                  'module ownership coverage missing')

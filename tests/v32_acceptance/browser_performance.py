@@ -24,8 +24,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TASK_ENV = PROJECT_ROOT / ".task_tmp" / "v32" / "environment"
 PATHS = {
     "automation": "/automations",
-    "finance": "/modules/finance/data-sources",
-    "customer_service": "/modules/customer-service/data-sources",
 }
 
 
@@ -106,8 +104,6 @@ async def run_browser(management, console, *, samples_per_module=30, verify_sear
                     await search.fill('')
                     await page.wait_for_function("document.querySelectorAll('[data-automation-task-row]:not([hidden])').length === 50")
                     row['search'] = {'query':query, 'unique_matches':1, 'no_match_count':0, 'cleared_count':50, 'status':'PASS'}
-                    if module == 'finance':
-                        await page.screenshot(path=str(TASK_ENV/'finance-data-sources.png'), full_page=False)
             except Exception as exc:
                 row["observed_dom"] = await page.evaluate("({marks: window.__v32, instances: document.querySelectorAll('[data-plugin-instance]').length, enabled_uninstall: document.querySelectorAll('[data-extension-action=uninstall]:not([disabled])').length, delegated: document.documentElement.dataset.pluginConfigurationDelegated})")
                 row["error"] = type(exc).__name__ + ": " + str(exc).splitlines()[0]

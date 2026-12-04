@@ -1,6 +1,6 @@
 """Apply a retirement migration and export every row it removes before removing it.
 
-Used by migrations 064, 066 and 067. Each DROP TABLE, DELETE and ALTER TABLE ...
+Used by migrations 064, 066, 067 and 102. Each DROP TABLE, DELETE and ALTER TABLE ...
 DROP COLUMN of the migration is preceded by a SELECT of the exact rows that
 statement removes or truncates, inside the same session and transaction, and
 the rows are written to a JSON-lines file in the migration backup directory.

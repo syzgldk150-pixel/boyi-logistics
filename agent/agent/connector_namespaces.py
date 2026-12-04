@@ -11,7 +11,6 @@ from __future__ import annotations
 ARRIVAL_STATS_TOOL = "arrival_stats"
 ARRIVE_LIST_TOOL = "arrive_list"
 CLOCK_IN_TOOL = "clock_in"
-CUSTOMER_PROBLEM_TOOL = "customer_problem"
 CUSTOMER_AUTO_REPLY_TOOL = "customer_auto_reply"
 AUTO_ACCEPT_TOOL = "auto_accept"
 AUTO_RESPOND_TOOL = "auto_respond"

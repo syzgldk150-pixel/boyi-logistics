@@ -99,18 +99,15 @@ def test_backend_plugin_and_finance_permissions_are_not_menu_only(binding_reposi
     account_id = ordinary_account(binding_repository, identities, role_id)
     actor = Actor(ActorType.CONSOLE_ADMIN, str(account_id), roles=("admin",), authenticated_by="mysql_admin_session")
     principal = {"actor_id": actor.actor_id, "roles": ["admin"], "authenticated_by": actor.authenticated_by}
-    entries = {"scan": SimpleNamespace(plugin_id="scan_test", management={"purpose": "action", "module": "automation", "dataset": "", "version": ""}),
-               "finance": SimpleNamespace(plugin_id="finance_test", management={"purpose": "collector", "module": "finance", "dataset": "finance.transactions", "version": "1"})}
+    entries = {"scan": SimpleNamespace(plugin_id="scan_test", management={"purpose": "action", "module": "automation", "dataset": "", "version": ""})}
     policy = SimpleNamespace(identity_access=identities, _plugin_catalog=SimpleNamespace(require=entries.__getitem__))
     require_project_access(policy, actor, "scan")
-    with pytest.raises(OrchestrationError, match="权限"):
-        require_project_access(policy, actor, "finance")
     with pytest.raises(OrchestrationError, match="权限"):
         authorize_console_request(identities, policy, principal, "GET", "/internal/v1/admin/finance/summary")
     with pytest.raises(OrchestrationError, match="权限"):
         authorize_console_request(identities, policy, principal, "POST", "/internal/v1/admin/feishu-approval-binding/challenge")
     identities.save_role(role_id=role_id, name=role_name, **role_sets("finance.read", "finance.manage"), active=True)
-    require_project_access(policy, actor, "finance")
+    authorize_console_request(identities, policy, principal, "GET", "/internal/v1/admin/finance/summary")
     with pytest.raises(OrchestrationError, match="权限"):
         require_project_access(policy, actor, "scan")
 

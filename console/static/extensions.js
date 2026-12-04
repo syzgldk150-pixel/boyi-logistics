@@ -256,12 +256,9 @@
         if (!response.ok || payload?.ok !== true) throw new Error(responseMessage(payload, "安装失败，请重试相同请求。"));
         setFeedback(finalFeedback, "扩展安装请求已提交。", "success");
         if (finalButton instanceof HTMLButtonElement) finalButton.textContent = "已提交";
-        const module = new URL(finalForm.action).searchParams.get("module") || "automation";
-        const destination = {finance: "/modules/finance/data-sources", customer_service: "/modules/customer-service/data-sources", automation: "/automations"}[module];
-        // 带上新实例编号：自动化页会切到它所在的平台分类并定位到它（2026-12-03 装完找不到）。
+        // 带上新实例编号：自动化页定位到它（2026-12-03 装完找不到）。
         const installedId = String(payload?.data?.automation_id || "");
-        window.location.assign((destination || "/automations")
-          + (module === "automation" && installedId ? `?open_task=${encodeURIComponent(installedId)}` : ""));
+        window.location.assign("/automations" + (installedId ? `?open_task=${encodeURIComponent(installedId)}` : ""));
       } catch (error) {
         setFeedback(finalFeedback, error instanceof Error ? error.message : "安装失败，请重试相同请求。", "error");
         if (finalButton instanceof HTMLButtonElement) {

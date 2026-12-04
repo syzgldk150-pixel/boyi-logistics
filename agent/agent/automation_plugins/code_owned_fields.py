@@ -6,11 +6,9 @@ import copy
 from typing import Any, Mapping
 
 
-# The customer-problem collector receives its recheck identities from the
-# Host; administrators can neither see nor submit them.
-_CODE_OWNED_CONFIG_FIELDS: Mapping[str, tuple[str, ...]] = {
-    "sync_customer_service_problems_v2": ("recheck_items",),
-}
+# No current plugin has Host-owned config fields (the customer-problem collector that had
+# ``recheck_items`` was removed 2026-12-04); the mechanism stays for future packages.
+_CODE_OWNED_CONFIG_FIELDS: Mapping[str, tuple[str, ...]] = {}
 _PLUGIN_TRUST_SOURCES = frozenset({"super_admin_upload", "builtin_bundle"})
 
 

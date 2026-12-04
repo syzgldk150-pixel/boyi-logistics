@@ -16,8 +16,6 @@ from agent.automation_plugins.route_status_connectors_v2 import route_status_bro
 
 _DIRECT_PRIMITIVES = frozenset({
     ("browser.invoke", "customer_auto_reply.reply"),
-    ("browser.invoke", "customer_problem.detail"),
-    ("browser.invoke", "customer_problem.list_page"),
     ("browser.invoke", "ronghui.arrive_list.read_page"),
     # Service V2 clock-in reaches these through capability_proxy_v2.
     ("browser.invoke", "ronghui.clock.precheck"),

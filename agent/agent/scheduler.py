@@ -7,7 +7,7 @@ import copy
 import logging
 import os
 import stat
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from threading import RLock
 from typing import Any, Mapping
@@ -859,87 +859,6 @@ def consume_scheduler_release_hold(expected_release_sha: str) -> dict[str, Any]:
     except OSError as exc:
         raise RuntimeError("Scheduler release hold could not be consumed") from exc
     return scheduler_runtime_status()
-
-
-# A scheduled run of these plugins that fell inside a release (skipped by the
-# hold or lost with the restart) is run once right after activation.
-RELEASE_CATCHUP_PLUGIN_IDS = frozenset({"sync_customer_service_problems_v2"})
-# A release takes ~20-30 minutes; older misses are not release misses.
-RELEASE_CATCHUP_LOOKBACK = timedelta(hours=2)
-
-
-def release_missed_scheduled_task_ids(connection_factory, *, now: datetime | None = None) -> tuple[str, ...]:
-    """Return one task per catch-up project whose fire time passed since its last call.
-
-    The last Invocation start (UTC) is the reference, so a night release after
-    the day's final run finds nothing to catch up.
-    """
-
-    now = now or datetime.now(timezone.utc)
-
-    def values(row, *names):
-        return tuple(row[name] for name in names) if isinstance(row, Mapping) else tuple(row)
-
-    def marks(items) -> str:
-        return ",".join(["%s"] * len(items))
-
-    # These tables use different collations, so they are matched here
-    # rather than joined in SQL (production rejects the cross-collation =).
-    connection = connection_factory()
-    try:
-        with connection.cursor() as cursor:
-            plugin_ids = tuple(sorted(RELEASE_CATCHUP_PLUGIN_IDS))
-            cursor.execute(
-                f"SELECT automation_id FROM automation_projects WHERE enabled = 1 AND plugin_id IN ({marks(plugin_ids)})",
-                plugin_ids,
-            )
-            projects = tuple(sorted(str(values(row, "automation_id")[0]) for row in cursor.fetchall()))
-            if not projects:
-                return ()
-            cursor.execute(
-                f"""SELECT id, automation_id, cron_expression FROM scheduled_tasks
-                    WHERE enabled = 1 AND automation_id IN ({marks(projects)}) ORDER BY automation_id, id""",
-                projects,
-            )
-            tasks = [values(row, "id", "automation_id", "cron_expression") for row in cursor.fetchall()]
-            cursor.execute(
-                f"""SELECT automation_id, MAX(started_at) AS last_started FROM automation_plugin_invocations
-                    WHERE automation_id IN ({marks(projects)}) GROUP BY automation_id""",
-                projects,
-            )
-            last_started_by_project = {
-                str(automation_id): last_started
-                for automation_id, last_started in (values(row, "automation_id", "last_started") for row in cursor.fetchall())
-            }
-    finally:
-        connection.close()
-    selected: dict[str, str] = {}
-    for task_id, automation_id, cron in tasks:
-        last_started = last_started_by_project.get(str(automation_id))
-        if automation_id in selected or not isinstance(last_started, datetime):
-            continue
-        since = max(last_started.replace(tzinfo=timezone.utc), now - RELEASE_CATCHUP_LOOKBACK)
-        trigger = CronTrigger.from_crontab(str(cron), timezone="Asia/Shanghai")
-        missed = trigger.get_next_fire_time(None, since + timedelta(seconds=1))
-        if missed is not None and missed <= now:
-            selected[str(automation_id)] = str(task_id)
-    return tuple(selected.values())
-
-
-def run_scheduled_tasks_now(task_ids: tuple[str, ...]) -> tuple[str, ...]:
-    """Fire existing jobs once through their normal scheduled path."""
-
-    scheduler = _scheduler
-    if scheduler is None or scheduler.state != STATE_RUNNING:
-        return ()
-    started = []
-    for task_id in task_ids:
-        job = scheduler.get_job(task_id)
-        if job is None:
-            continue
-        job.modify(next_run_time=datetime.now(job.trigger.timezone))
-        started.append(task_id)
-    return tuple(started)
 
 
 def reload_scheduler(

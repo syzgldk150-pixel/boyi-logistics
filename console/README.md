@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-16
+updated: 2026-12-04
 source_of_truth: console/AGENTS.md
 ---
 
@@ -103,7 +103,7 @@ ECS 的 Console 使用独立 `console@%` 账号，由 `/home/boyce/console/.env`
 - `/dispatch`：map-only 路线、距离与运输方案比价，不包含车辆档案或真实派单
 - `/line-haul-contacts`：专线分流资料
 - `/extensions` 与旧详情 GET：重定向到自动化或对应插件筛选；旧生命周期 POST 返回 410
-- `/automations`：功能插件的安装、设置、升级、启停、卸载、定时和执行；财务/客服采集在所属模块数据源页管理。
+- `/automations`：全部插件的安装、设置、升级、启停、卸载、定时和执行（数据源页随迁移 102 删除）。
 - `/automation-accounts`：业务账号凭据与登录态的唯一 UI
 - `/settings/llm`：智能模型设置
 

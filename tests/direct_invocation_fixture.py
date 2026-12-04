@@ -15,7 +15,6 @@ from agent.automation_plugins.direct_invocation import DirectPluginInvocationSer
 from agent.automation_plugins.execution import PluginExecutionRouter
 from agent.automation_plugins.sandbox import BubblewrapPluginSandbox
 from agent.orchestration.result_verifier import ResultVerifier
-from agent.plugin_business_results import PluginBusinessResults
 from shared.plugin_invocation_repository import PluginInvocationRepository
 from tests.v32_acceptance.management_fixture import UnavailablePort
 from tests.mysql_database_cleanup import drop_test_database
@@ -77,8 +76,7 @@ class DirectFixture:
             effective_handlers[("service.invoke", "*")] = observed_service
         self.broker = LocalCoreAutomationBroker(issuer=self.issuer, adapter=RegisteredCoreAutomationBrokerAdapter(handlers=effective_handlers, account_resolver=AccountManagerSessionResolver(account_manager or management.account_manager), resource_resolver=management.binding_resolver, connector_registry=connectors))
         self.router = PluginExecutionRouter(core_executor=UnavailablePort(), capability_issuer=self.issuer, sandbox_launcher=BubblewrapPluginSandbox("/usr/bin/bwrap"), generation_leases=management.runtime_repository, release_hold_provider=lambda: False)
-        results = PluginBusinessResults(management.repository)
-        self.service = DirectPluginInvocationService(PluginInvocationRepository(management.repository), self.router, ResultVerifier(management.runtime_repository), release_hold_provider=lambda: False, saved_resource_provider=saved_resource_provider, account_validator=getattr(account_manager or management.account_manager, "require_active_binding_descriptor", None), prepare_arguments=results.prepare, publish_result=results.publish)
+        self.service = DirectPluginInvocationService(PluginInvocationRepository(management.repository), self.router, ResultVerifier(management.runtime_repository), release_hold_provider=lambda: False, saved_resource_provider=saved_resource_provider, account_validator=getattr(account_manager or management.account_manager, "require_active_binding_descriptor", None))
         management.policy.direct_invocations = self.service
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)

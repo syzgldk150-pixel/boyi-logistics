@@ -1,4 +1,8 @@
-"""Host-owned plugin config fields are hidden from and rejected in administrator input."""
+"""Host-owned plugin config fields are hidden from and rejected in administrator input.
+
+2026-12-04: the customer-problem collector (its ``recheck_items``) was removed; no current
+plugin has Host-owned fields, so administrator config passes through as a detached copy.
+"""
 from __future__ import annotations
 
 import pytest
@@ -9,27 +13,20 @@ from agent.automation_plugins.code_owned_fields import (
 )
 
 
-@pytest.mark.parametrize("trust_source", ("super_admin_upload", "builtin_bundle"))
-def test_customer_collector_recheck_items_are_host_owned(trust_source: str) -> None:
-    assert code_owned_config_fields(
-        plugin_id="sync_customer_service_problems_v2", trust_source=trust_source,
-    ) == ("recheck_items",)
-
-
 @pytest.mark.parametrize(
     ("plugin_id", "trust_source"),
     (
-        ("sync_customer_service_problems_v2", "ed25519_first_party"),
-        ("sync_customer_service_problems_v2", ""),
-        ("sync_customer_service_problems", "super_admin_upload"),
+        ("sync_customer_service_problems_v2", "super_admin_upload"),
+        ("customer_problem_auto_reply_v2", "builtin_bundle"),
         ("sync_scan_codes_v2", "super_admin_upload"),
+        ("sync_scan_codes_v2", ""),
     ),
 )
-def test_other_plugins_and_unknown_trust_have_no_host_owned_fields(plugin_id: str, trust_source: str) -> None:
+def test_no_current_plugin_has_host_owned_fields(plugin_id: str, trust_source: str) -> None:
     assert code_owned_config_fields(plugin_id=plugin_id, trust_source=trust_source) == ()
 
 
-def test_without_code_owned_config_detaches_and_removes_only_host_fields() -> None:
+def test_without_code_owned_config_returns_a_detached_copy() -> None:
     config = {"recheck_items": [{"id": "x"}], "page_size": 50, "nested": {"keep": True}}
 
     normalized = without_code_owned_config(
@@ -38,7 +35,6 @@ def test_without_code_owned_config_detaches_and_removes_only_host_fields() -> No
         config=config,
     )
 
-    assert normalized == {"page_size": 50, "nested": {"keep": True}}
+    assert normalized == config
     normalized["nested"]["keep"] = False
     assert config["nested"] == {"keep": True}
-    assert config["recheck_items"] == [{"id": "x"}]

@@ -111,37 +111,8 @@ def probe(page, console, result):
     result["settings"] = {"status": "PASS" if first_dom == reopened == "true" else "FAIL",
         "path": settings_path, "initial_initialized": first_dom, "reopened_initialized": reopened,
         "save": "PASS", "save_ms": save_ms, "compatible_history_restore": "PASS", "generation": generation}
-    # Open distinct modules through the actual links. Each must retain its own
-    # DOM and source selector when another module is opened afterwards.
+    # 2026-12-04: finance and customer-service source pages are gone; automation is the only module.
     routes = []
-    for path, module in (("/modules/finance", "finance"), ("/modules/customer-service", "customer_service")):
-        page.locator(f'[data-nav-list] a[href="{path}"]').first.click()
-        page.wait_for_url(console.url + path)
-        active = page.locator('.main-content:not([hidden])')
-        active.locator(f'[data-source-selector="{module}"]').wait_for()
-        page.wait_for_function("module => document.querySelector('.main-content:not([hidden]) [data-source-selector=' + module + ']')?.options.length >= 51", arg=module)
-        source_path = path + "/data-sources"
-        active.locator(f'a[href="{source_path}"]').first.click()
-        page.wait_for_url(console.url + source_path)
-        page.wait_for_selector(f'.main-content:not([hidden]) [data-management-module="{module}"]')
-        page.wait_for_function("document.querySelectorAll('.main-content:not([hidden]) [data-plugin-instance]').length === 50")
-        search_query = f'V3.2 合成 {module} ' + ('01' if module=='finance' else '02')
-        page.locator('.main-content:not([hidden]) [data-automation-search]').fill(search_query)
-        page.wait_for_function("document.querySelectorAll('.main-content:not([hidden]) [data-automation-task-row]:not([hidden])').length === 1")
-        routes.append({"query_path": path, "source_path": source_path, "module": module,
-            "search_query":search_query, "search_matches":1, "status": "PASS"})
-    for item in routes:
-        for key in (item["query_path"], item["source_path"]):
-            page.locator(f'[data-console-tab][data-console-tab-key="{key}"]:visible [data-console-tab-activate]').click()
-            page.wait_for_url(console.url + key)
-            expected = f'[data-management-module="{item["module"]}"]' if key == item["source_path"] else f'[data-source-selector="{item["module"]}"]'
-            page.locator('.main-content:not([hidden])').locator(expected).wait_for()
-            if key == item['source_path']:
-                current = page.locator('.main-content:not([hidden])')
-                if current.locator('[data-automation-search]').input_value()!=item['search_query']:
-                    raise AssertionError('retained module search was overwritten by another page')
-                if current.locator('[data-automation-task-row]:not([hidden])').count()!=1:
-                    raise AssertionError('retained module search result differs')
     result["module_navigation"] = {"status": "PASS", "routes": routes}
     page.locator('[data-console-tab][data-console-tab-key="/automations"]:visible [data-console-tab-activate]').click()
     other_link = page.locator('.main-content:not([hidden]) [data-plugin-instance] a[href$="/settings"]').nth(1)

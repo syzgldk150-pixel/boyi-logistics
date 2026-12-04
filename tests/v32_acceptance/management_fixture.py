@@ -53,7 +53,6 @@ from agent.orchestration.automation_project_policy_service import AutomationProj
 from agent.orchestration.automation_project_entrypoints import TrustedDynamicArgumentResolver
 from shared.contracts import api_failure
 from shared.orchestration_repository import OrchestrationRepository
-from shared.plugin_management import MODULE_DATASETS
 from shared.redaction import redact_text
 from shared.service_identity import ConsoleIdentityError, ConsoleIdentityVerifier, build_console_identity_headers
 
@@ -321,7 +320,7 @@ class ManagementFixture:
         source_parent = self.task_env / "synthetic-plugins"
         source_parent.mkdir(exist_ok=True)
         results = {}
-        for module in ("automation", "finance", "customer_service"):
+        for module in ("automation",):
             plugin_id = "v32_list_" + module
             source = source_parent / (plugin_id + "-" + package_version)
             archive = source_parent / (plugin_id + "-" + package_version + ".zip")
@@ -330,11 +329,7 @@ class ManagementFixture:
                 manifest_path = source / "manifest.json"
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 manifest["contributes"]["harness"] = []
-                manifest["management"] = (
-                    {"purpose": "action", "module": "automation", "dataset": "", "version": ""}
-                    if module == "automation" else
-                    {"purpose": "collector", "module": module, "dataset": MODULE_DATASETS[module], "version": "1"}
-                )
+                manifest["management"] = {"purpose": "action", "module": "automation", "dataset": "", "version": ""}
                 manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
             if not archive.exists():
                 build_service_v2_package(source, archive)

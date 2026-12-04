@@ -145,7 +145,7 @@
   function getTabKey(url) {
     const pathname = url.pathname || "/";
     // Sub-pages that open beside their module instead of replacing it (else a click only re-activates the module).
-    if (["/modules/finance/data-sources", "/modules/customer-service/data-sources", "/modules/customer-service/complaints", "/receipts/shares"].includes(pathname)
+    if (["/modules/customer-service/complaints", "/receipts/shares"].includes(pathname)
         || /^\/automations\/[^/]+\/settings$/.test(pathname)) return pathname;
     if (pathname === "/" || pathname === "/portal") {
       return "/";
@@ -615,7 +615,7 @@
   function updateActiveNav(pathname = window.location.pathname) {
     const owner = document.querySelector(".main-content:not([hidden]) [data-module-owner-url]")?.dataset.moduleOwnerUrl;
     const currentPath = /^\/automations\/[^/]+\/settings$/.test(pathname)
-      && ["/automations", "/modules/finance/data-sources", "/modules/customer-service/data-sources"].includes(owner)
+      && owner === "/automations"
       ? owner : pathname || "/";
     const navLinks = Array.from(document.querySelectorAll("[data-nav-list] .nav-link, .mobile-bottom-nav__item[href]"));
     const matchesPath = (href) => (

@@ -29,23 +29,6 @@ class _AccountDescriptorPorts(Protocol):
     describe_account: AccountDescriptorPort
 
 
-_CUSTOMER_PUBLIC_FIELDS = (
-    "platform",
-    "source_direction",
-    "external_id",
-    "waybill_no",
-    "status",
-    "problem_type",
-    "problem_text",
-    "reply_text",
-    "created_at",
-    "registered_at",
-    "registration_saved_at",
-    "registered_site",
-    "updated_at",
-    "resolved",
-    "resolution_reason",
-)
 _SENSITIVE_KEY_MARKERS = (
     "password",
     "cookie",
@@ -56,40 +39,6 @@ _SENSITIVE_KEY_MARKERS = (
     "authorization",
 )
 _MAX_RECORDS = 20_000
-_CUSTOMER_IDENTITY_DOMAIN = "boyi.customer-problem.identity.v1"
-
-
-def customer_problem_identity(
-    *,
-    account_id: str,
-    platform: str,
-    external_id: str,
-    source_direction: str = "",
-) -> str:
-    """Return a stable pseudonymous identity without exposing ``account_id``.
-
-    The digest deliberately omits plugin version, generation, automation
-    instance and process-local broker secrets.  A persisted work item must
-    survive hot replacement and Agent restart.  The control plane can resolve
-    the pseudonym by recomputing it only for the account IDs in the trusted
-    generation side channel; plugin JSON never receives those IDs.
-    """
-
-    identity = {
-            "domain": _CUSTOMER_IDENTITY_DOMAIN,
-            "account_id": _text(account_id, "account_id", maximum=128),
-            "platform": _text(platform, "platform", maximum=32).lower(),
-            "external_id": _text(external_id, "external_id", maximum=256),
-        }
-    version = "v1"
-    if source_direction:
-        direction = _text(source_direction, "source_direction", maximum=32).lower()
-        if direction not in {"received", "registered", "query", "published"}:
-            raise _error("customer source direction is unsupported", "BROKER_SOURCE_IDENTITY_MISMATCH")
-        identity["source_direction"] = direction
-        identity["domain"] = "boyi.customer-problem.identity.v2"
-        version = "v2"
-    return f"problem:{version}:{hashlib.sha256(canonical_json_bytes(identity)).hexdigest()}"
 
 
 def _error(message: str, code: str) -> PluginExecutionError:
@@ -280,23 +229,6 @@ class _OpaqueCodec:
             raise _error("broker cursor is invalid", "BROKER_CURSOR_INVALID")
         return payload
 
-    def identity(
-        self,
-        context: CoreBrokerInvocationContext,
-        *,
-        account_id: str,
-        platform: str,
-        external_id: str,
-        source_direction: str = "",
-    ) -> str:
-        del context
-        return customer_problem_identity(
-            account_id=account_id,
-            platform=platform,
-            external_id=external_id,
-            source_direction=source_direction,
-        )
-
     def evidence(
         self,
         context: CoreBrokerInvocationContext,
@@ -309,19 +241,6 @@ class _OpaqueCodec:
             hashlib.sha256,
         ).hexdigest()
         return f"broker-evidence:{label}:{digest}"
-
-
-def _source_directions(platform: str, requested: str) -> tuple[str, ...]:
-    requested_values = ("received", "published") if requested == "both" else (requested,)
-    values: list[str] = []
-    for item in requested_values:
-        if platform == "ronghui":
-            values.append("received" if item == "received" else "registered")
-        elif platform == "yunda":
-            values.append("query" if item == "received" else "published")
-        else:
-            raise _error("customer account system is unsupported", "BROKER_ACCOUNT_SYSTEM_MISMATCH")
-    return tuple(values)
 
 
 def _page_state(
@@ -374,61 +293,6 @@ def _declared_page_result(
     else:
         complete = returned < page_size
     return items, total, next_cumulative, complete
-
-
-def _customer_public_item(
-    codec: _OpaqueCodec,
-    context: CoreBrokerInvocationContext,
-    row: Mapping[str, Any],
-    *,
-    account_id: str,
-    platform: str,
-    source_direction: str,
-) -> dict[str, Any]:
-    external_id = _text(row.get("external_id"), "customer external_id", maximum=256)
-    observed_platform = str(row.get("platform") or "").strip().lower()
-    observed_direction = str(row.get("source_direction") or "").strip().lower()
-    if observed_platform != platform or observed_direction != source_direction:
-        raise _error("customer source changed platform or direction", "BROKER_SOURCE_IDENTITY_MISMATCH")
-    result = {
-        field: row.get(field)
-        for field in _CUSTOMER_PUBLIC_FIELDS
-        if field in row and field not in {"platform", "source_direction", "external_id"}
-    }
-    result.update(
-        {
-            "platform": platform,
-            "source_direction": source_direction,
-            "external_id": external_id,
-            "dedupe_key": codec.identity(
-                context,
-                account_id=account_id,
-                platform=platform,
-                external_id=external_id,
-                source_direction=source_direction,
-            ),
-        }
-    )
-    if "raw_fields" in row:
-        if not isinstance(row["raw_fields"], Mapping):
-            raise _error("customer raw business fields are invalid", "BROKER_SOURCE_INVALID")
-        result["raw_fields"] = _scrub_customer_value(row["raw_fields"])
-        if not isinstance(row.get("site_policy_required"), bool):
-            raise _error("customer source queue scope is unverified", "BROKER_SOURCE_INVALID")
-        result["site_policy_required"] = row["site_policy_required"]
-    return result
-
-
-def _scrub_customer_value(value: Any) -> Any:
-    # Native Ronghui/Yunda attachment locators are not classification or
-    # exact-status inputs. Yunda's prob_mark is also unused by classification
-    # and can contain private locators. Keep these Host-private in both views.
-    # Detail attachments carry server paths: Ronghui path/SAVE_POS, Yunda
-    # attachment_path; returning them made every detail recheck fail.
-    return _scrub_business_value(
-        value, private_fields=frozenset({"file_path", "sign_file_path", "bl_attachment", "prob_mark",
-                                         "path", "save_pos", "attachment_path"})
-    )
 
 
 def _scrub_business_value(value: Any, *, private_fields: frozenset[str] = frozenset()) -> Any:

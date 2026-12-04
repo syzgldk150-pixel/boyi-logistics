@@ -45,11 +45,6 @@ def load_plugin_action(plugin_id: str):
     local_sources = [(path.stem, path) for path in source.parent.glob("*.py")]
     if plugin_id == "sync_arrival_stats":
         local_sources.append(("split_rules", PLUGIN_ROOT / "split_pending_problem_upload_v2/payload/split_rules.py"))
-    parser_name = {"sync_customer_service_problems": "customer_problem_fields"}.get(plugin_id)
-    if parser_name:
-        local_sources.append((parser_name, PLUGIN_ROOT.parent.parent / "shared" / ("ronghui_" + parser_name + ".py")))
-    if plugin_id == "sync_customer_service_problems":
-        local_sources.append(("customer_queue_policy", PLUGIN_ROOT.parent.parent / "shared" / "customer_problem_policy.py"))
     for local_name, local_source in local_sources:
         if local_source.name in {"action.py", "plugin.py"}:
             continue

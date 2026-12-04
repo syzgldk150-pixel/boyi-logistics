@@ -16,7 +16,7 @@ def _under(path: str, prefix: str) -> bool:
 
 # POST endpoints that only read: queries, previews and status reads.
 _READ_POSTS = frozenset({
-    "/customer-service/problems/query", "/customer-service/problems/live-query",
+    "/customer-service/problems/live-query",
     "/customer-service/problems/ai-suggest", "/customer-service/problems/ai-status",
     "/customer-service/problems/ai-stats", "/customer-service/pending-summary",
     "/customer-service/problems/attachments/preview",
@@ -63,9 +63,9 @@ def console_permission(method: str, path: str) -> str:
                      or (path.startswith("/finance/delivery-bills/rules/") and path.endswith(("/retire", "/value-added")))
                      or (path.startswith("/finance/delivery-bills/driver-settlements/") and path.endswith("/void"))):
         return SUPER_ADMIN
-    if _under(path, "/finance") or _under(path, "/modules/finance") or path == "/module-data-sources/finance":
+    if _under(path, "/finance") or _under(path, "/modules/finance"):
         return _level("finance", read)
-    if _under(path, "/customer-service") or _under(path, "/modules/customer-service") or path == "/module-data-sources/customer_service":
+    if _under(path, "/customer-service") or _under(path, "/modules/customer-service"):
         return _level("customer_service", read)
     if path == "/receipts/shares/access-code":
         return "receipt.share:operate"  # reveals the code sent to customers

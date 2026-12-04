@@ -2,7 +2,7 @@
 from uuid import uuid4
 
 from shared.orchestration_repository import OrchestrationRepository
-from tests.test_module_data_sources_mysql import database  # noqa: F401
+from tests.mysql_isolated_fixtures import migrated_database as database  # noqa: F401
 
 
 def test_batch_schedule_rows_match_direct_reads(database):

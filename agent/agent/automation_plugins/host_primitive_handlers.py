@@ -9,7 +9,6 @@ the service composition root injects those infrastructure ports.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -22,8 +21,6 @@ from agent.automation_plugins.core_adapter import (
 from agent.automation_plugins.connector_registry import VERIFIED_WRITE_NOOP_FIELD
 from agent.automation_plugins.errors import PluginExecutionError
 from agent.automation_plugins.host_primitive_common import (
-    _CUSTOMER_IDENTITY_DOMAIN,
-    _CUSTOMER_PUBLIC_FIELDS,
     _MAX_RECORDS,
     _SENSITIVE_KEY_MARKERS,
     _OpaqueCodec,
@@ -31,7 +28,6 @@ from agent.automation_plugins.host_primitive_common import (
     _business_date,
     _clock_site,
     _committed_result_count,
-    _customer_public_item,
     _declared_page_result,
     _error,
     _nonnegative_int,
@@ -42,12 +38,9 @@ from agent.automation_plugins.host_primitive_common import (
     _page_state,
     _require_context,
     _scrub_business_value,
-    _scrub_customer_value,
-    _source_directions,
     _strict_arguments,
     _strict_record_list,
     _text,
-    customer_problem_identity,
 )
 from agent.automation_plugins.host_primitive_support import (
     MARKED_WRITE_ACTION_KEYS,
@@ -58,8 +51,6 @@ from agent.automation_plugins.host_primitive_support import (
     _ARRIVE_TOOL,
     _ARRIVAL_STATS_TOOL,
     _CLOCK_TOOL,
-    _CUSTOMER_DIRECTIONS,
-    _CUSTOMER_TOOL,
     _DELIVERY_RESOURCE_ROLE,
     _DELIVERY_TOOL,
     _PENDING_FIELDS,
@@ -405,221 +396,6 @@ class _HostPrimitiveHandlers:
                 proof,
             ),
         }
-
-    def customer_list_page(
-        self,
-        context: CoreBrokerInvocationContext,
-        arguments: Mapping[str, Any],
-    ) -> Mapping[str, Any]:
-        _require_context(context, tool_name=_CUSTOMER_TOOL, role="customer_service_source")
-        if self._ports.customer_action is None or not context.account_ids:
-            raise _error("customer source primitive is unavailable", "BROKER_ACTION_UNAVAILABLE")
-        values = _strict_arguments(arguments, {"direction", "cursor", "page_size"})
-        direction = str(values.get("direction") or "").strip().lower()
-        if direction not in _CUSTOMER_DIRECTIONS:
-            raise _error("customer direction is invalid", "BROKER_ARGUMENT_INVALID")
-        size = _page_size(values.get("page_size"))
-        sources: list[tuple[str, dict[str, Any], str, str]] = []
-        for account_id in context.account_ids:
-            descriptor = _account_descriptor(
-                self._ports,
-                account_id,
-                systems={"ronghui", "yunda"},
-            )
-            platform = str(descriptor["system"]).strip().lower()
-            for source_direction in _source_directions(platform, direction):
-                sources.append((account_id, descriptor, platform, source_direction))
-        state = _page_state(
-            self._codec,
-            context,
-            "customer-list",
-            values.get("cursor"),
-            initial={"v": 1, "source": 0, "page": 1, "count": 0, "total": None},
-        )
-        try:
-            source_index = int(state["source"])
-            page_number = int(state["page"])
-            cumulative = int(state["count"])
-            expected_total = state.get("total")
-        except (KeyError, TypeError, ValueError) as exc:
-            raise _error("customer cursor state is invalid", "BROKER_CURSOR_INVALID") from exc
-        if (
-            not 0 <= source_index < len(sources)
-            or not 1 <= page_number <= 10_000
-            or cumulative < 0
-            or (expected_total is not None and (isinstance(expected_total, bool) or not isinstance(expected_total, int)))
-        ):
-            raise _error("customer cursor state is invalid", "BROKER_CURSOR_INVALID")
-        account_id, descriptor, platform, source_direction = sources[source_index]
-        raw = self._ports.customer_action(
-            {
-                "platform": platform,
-                "account_id": account_id,
-                "account_label": account_id,
-                "session_profile": str(descriptor.get("session_profile") or ""),
-                "action": "query",
-                "raw_source": True,
-                "direction": source_direction,
-                "filters": {
-                    "direction": source_direction,
-                    "page": page_number,
-                    "rows": size,
-                },
-            }
-        )
-        if not isinstance(raw, Mapping) or raw.get("ok") is not True:
-            code = str(raw.get("error_code") or "BROKER_SOURCE_FAILED") if isinstance(raw, Mapping) else "BROKER_SOURCE_INVALID"
-            raise _error("customer source query failed", code[:64])
-        rows = raw.get("rows")
-        stats = raw.get("stats")
-        if not isinstance(rows, list) or not isinstance(stats, Mapping) or any(not isinstance(row, Mapping) for row in rows):
-            raise _error("customer source response is invalid", "BROKER_SOURCE_INVALID")
-        returned = stats.get("returned")
-        if isinstance(returned, bool) or not isinstance(returned, int) or returned != len(rows):
-            raise _error("customer source returned count is invalid", "BROKER_SOURCE_INVALID")
-        total_authoritative = stats.get("total_authoritative") is True
-        declared_total = stats.get("total")
-        page_items, current_total, next_count, source_complete = _declared_page_result(
-            {
-                "items": rows,
-                "returned": returned,
-                "total": declared_total,
-                "total_authoritative": total_authoritative,
-            },
-            expected_total=expected_total,
-            cumulative=cumulative,
-            page_size=size,
-        )
-        public_items = [
-            _customer_public_item(
-                self._codec,
-                context,
-                dict(row),
-                account_id=account_id,
-                platform=platform,
-                source_direction=source_direction,
-            )
-            for row in page_items
-        ]
-        final = source_complete and source_index + 1 == len(sources)
-        next_cursor: str | None = None
-        if not final:
-            next_state = (
-                {"v": 1, "source": source_index + 1, "page": 1, "count": 0, "total": None}
-                if source_complete
-                else {
-                    "v": 1,
-                    "source": source_index,
-                    "page": page_number + 1,
-                    "count": next_count,
-                    "total": current_total,
-                }
-            )
-            next_cursor = self._codec.encode(context, "customer-list", next_state)
-        evidence_payload = {
-            "source": source_index,
-            "page": page_number,
-            "returned": returned,
-            "pagination_complete": final,
-        }
-        return {
-            "items": public_items,
-            "source_context": {
-                "provider": platform,
-                "organization_key": _text(raw.get("source_site_code"), "source organization", maximum=191),
-                "account_ref": self._codec.identity(context, account_id=account_id,
-                    platform=platform, external_id="source-identity"),
-                "direction": source_direction,
-                "required_directions": list(_source_directions(platform, direction)),
-                "source_complete": source_complete,
-            },
-            "next_cursor": next_cursor,
-            "pagination_complete": final,
-            "evidence_ref": self._codec.evidence(context, "customer-list-page", evidence_payload),
-        }
-
-    def customer_detail(
-        self,
-        context: CoreBrokerInvocationContext,
-        arguments: Mapping[str, Any],
-    ) -> Mapping[str, Any]:
-        _require_context(context, tool_name=_CUSTOMER_TOOL, role="customer_service_source")
-        if self._ports.customer_action is None or not context.account_ids:
-            raise _error("customer detail primitive is unavailable", "BROKER_ACTION_UNAVAILABLE")
-        values = _strict_arguments(
-            arguments,
-            {"dedupe_key", "platform", "source_direction", "external_id", "waybill_no"},
-        )
-        dedupe_key = _text(values.get("dedupe_key"), "dedupe_key", maximum=128)
-        platform = _text(values.get("platform"), "platform", maximum=32).lower()
-        source_direction = _text(values.get("source_direction"), "source_direction", maximum=32).lower()
-        external_id = _text(values.get("external_id"), "external_id", maximum=256)
-        matches: list[tuple[str, dict[str, Any]]] = []
-        for account_id in context.account_ids:
-            descriptor = _account_descriptor(
-                self._ports,
-                account_id,
-                systems={"ronghui", "yunda"},
-            )
-            if str(descriptor["system"]).strip().lower() != platform:
-                continue
-            expected = self._codec.identity(
-                context,
-                account_id=account_id,
-                platform=platform,
-                external_id=external_id,
-                source_direction=source_direction,
-            )
-            if hmac.compare_digest(dedupe_key, expected):
-                matches.append((account_id, descriptor))
-        if len(matches) != 1:
-            raise _error("customer detail identity is not bound uniquely", "BROKER_SOURCE_IDENTITY_MISMATCH")
-        account_id, descriptor = matches[0]
-        item = {
-            "platform": platform,
-            "source_direction": source_direction,
-            "external_id": external_id,
-        }
-        waybill_no = str(values.get("waybill_no") or "").strip()
-        if waybill_no:
-            if len(waybill_no) > 256:
-                raise _error("waybill_no is invalid", "BROKER_ARGUMENT_INVALID")
-            item["waybill_no"] = waybill_no
-        raw = self._ports.customer_action(
-            {
-                "platform": platform,
-                "account_id": account_id,
-                "account_label": account_id,
-                "session_profile": str(descriptor.get("session_profile") or ""),
-                "action": "detail",
-                "direction": source_direction,
-                "item": item,
-            }
-        )
-        if not isinstance(raw, Mapping) or raw.get("ok") is not True:
-            code = str(raw.get("error_code") or "BROKER_SOURCE_FAILED") if isinstance(raw, Mapping) else "BROKER_SOURCE_INVALID"
-            raise _error("customer detail query failed", code[:64])
-        business = _scrub_customer_value(raw)
-        if not isinstance(business, dict):
-            raise _error("customer detail response is invalid", "BROKER_SOURCE_INVALID")
-        business.update(
-            {
-                "dedupe_key": dedupe_key,
-                "platform": platform,
-                "source_direction": source_direction,
-                "external_id": external_id,
-            }
-        )
-        business["evidence_ref"] = self._codec.evidence(
-            context,
-            "customer-detail",
-            {
-                "dedupe_key": dedupe_key,
-                "source_returned": True,
-                "detail_digest": hashlib.sha256(canonical_json_bytes(business)).hexdigest(),
-            },
-        )
-        return business
 
     def _read_single_account_page(
         self,
@@ -2731,13 +2507,6 @@ class _HostPrimitiveHandlers:
                     ("browser.invoke", "ronghui.clock.verify"): self.clock_verify,
                 }
             )
-        if self._ports.customer_action is not None:
-            handlers.update(
-                {
-                    ("browser.invoke", "customer_problem.list_page"): self.customer_list_page,
-                    ("browser.invoke", "customer_problem.detail"): self.customer_detail,
-                }
-            )
         if self._ports.arrive_list_read_page is not None:
             handlers[("browser.invoke", "ronghui.arrive_list.read_page")] = self.arrive_list_page
         if self._ports.scan_read_page is not None:
@@ -2875,5 +2644,4 @@ __all__ = [
     "HostPrimitivePorts",
     "MARKED_WRITE_ACTION_KEYS",
     "build_host_primitive_handler_map",
-    "customer_problem_identity",
 ]

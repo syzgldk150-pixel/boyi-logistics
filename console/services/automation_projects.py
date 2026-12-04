@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from console.app_support import *  # noqa: F403
 from console.services.automation_plugin_flow import AutomationPluginFlowServiceMixin
 from console.services.automation_plugin_management import AutomationPluginManagementServiceMixin
-from console.services.module_data_sources import ModuleDataSourcesServiceMixin
 from console.services.automation_project_contributions import (
     AUTOMATION_PLUGIN_V2_ENTRYPOINT_ID_RE as AUTOMATION_PLUGIN_V2_ENTRYPOINT_ID_RE,
 )
@@ -106,8 +105,7 @@ AUTOMATION_CATALOG_TRANSITION_STATES = frozenset({"PREPARING", "READY_TO_COMMIT"
 AUTOMATION_CATALOG_SNAPSHOT_MAX_AGE_SECONDS = 12 * 3600.0
 
 
-class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, AutomationPluginFlowServiceMixin,
-                                     ModuleDataSourcesServiceMixin):
+class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, AutomationPluginFlowServiceMixin):
     _automation_plugin_max_package_bytes = AUTOMATION_PLUGIN_MAX_PACKAGE_BYTES
     _automation_plugin_version_re = AUTOMATION_PLUGIN_VERSION_RE
 

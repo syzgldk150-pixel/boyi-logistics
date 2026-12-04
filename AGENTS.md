@@ -25,7 +25,7 @@
 当前调用边界以 [业务接口与独立插件架构](docs/architecture_direct_invocation.md) 为准：普通页面直接业务接口，插件使用真实 Invocation，不积压或登录后续跑。旧 Command/Run/Step 控制平面（Runner、审批、Outbox、事项中心）代码已于 2026-11 删除，旧表由迁移 066 删除。
 
 
-V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 为权威索引：自动化只列功能插件；财务/客服采集在所属模块；AI contribution 可选；账号引用及平铺常用参数使用宿主简单设置；历史包回退须有本实例已提交版本证据。局部入口见 `agent/scripts/plugin_maintenance.py`（仓库根相对路径），整轮入口为 `agent/scripts/accept_low_maintenance_v32.py`。
+V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 为权威索引：所有插件都是功能插件，统一在自动化页（2026-12-04 迁移 102 退役最后一个“采集器”类插件，主程序不再接受采集器包）；AI contribution 可选；账号引用及平铺常用参数使用宿主简单设置；历史包回退须有本实例已提交版本证据。局部入口见 `agent/scripts/plugin_maintenance.py`（仓库根相对路径），整轮入口为 `agent/scripts/accept_low_maintenance_v32.py`。
 
 本项目按用户已确认的单一 `main` 策略维护：开始先执行 `git status -sb` 并更新远端状态，保留工作区已有改动；在最新 `main` 上完成本次授权修改，验证后显式暂存、提交和推送 `origin/main`。不自动创建分支、Draft PR、恢复引用或备份标签；只有用户另行要求时才使用独立分支。禁止 `git add -A`、强推或覆盖他人提交。不得提交凭据、业务原始资料、运行态和输出报表；同步未完成时不得报告已交付。
 
@@ -57,7 +57,6 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - `console/`：Console 服务、模板和静态资源。
 - `shared/`：共享领域模型、金额规则、接口契约与仓储抽象；不得读取环境变量或产生导入副作用。
 - `shared/plugin_json.py`：已验证插件定义和运行数据的原样 JSON 存储及摘要；日志脱敏不得修改业务配置、参数、代次快照或租约数据。
-- `shared/collector_navigation.py`：从已提交运行代际和本次持久采集证明生成所属模块/来源链接；运行记录与财务通知复用，未知或已清理的运行明确未核验，不从当前账号或生产者猜历史归属。
 - `tests/`：跨模块共享测试；模块测试仍保留在各自目录。
 
 原始业务表格/PDF、财务元数据、OCR 原图、生成报表和运行态不属于源码仓库。所有配置凭据只通过环境变量或部署环境注入，禁止写入代码或文档。
@@ -91,7 +90,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - TASK-EXT-010 的固定模块槽位只允许 `waybill_entry.actions` 与 `waybill_entry.validators`，且只挂载 Console 本地博益手工录单 frame `/ocr/boyi/frame`，不进入韵达/融辉跨域原页。插件只贡献 `read/compute` Provider operation；浏览器只看到 `{slot,handle,title}`，动作按钮的固定 Host JavaScript 只向同源 Console POST `{request_id,waybill}` 并携带一致的 canonical `X-Browser-Request-UUID`。19 个草稿字段统一从 `shared/waybill_entry_extensions.py` 导入，项目、generation、service、operation、effect、账号、资源、Actor、角色及任意参数均由 Registry、项目合同与 Policy 派生。validator 不依赖浏览器门禁：Console 在实际 `/waybills/manual` 落库前从同一表单构造闭合草稿，调用 Agent 的 active-set 端点；Agent 对开始/结束完全一致的当前 active validator 集合逐一执行，invalid、超时、调用失败、响应或集合漂移都阻止本次保存。投影失败不影响页面，稳定 active 集合为空才继续原生保存。禁止插件 HTML/JS/CSS、远程前端、DOM/Cookie/内部接口访问和隐式 fallback；本任务无数据库迁移，真实外部写、生产数据库、真实 TMS/飞书和部署继续 `PRODUCTION_GATED`。
 - 生产 Connector 由 `production_connectors.py` 组合已审核的到货、扫描、问题件、寄件、签收、客服和每日应签接口。账号/资源只在 Host 解析；真实操作观测与独立写后验证不能由插件自报替代。融辉网点打卡使用已审核 browser.session 动作；R7 车线打卡通过通用 `http.request` 使用所选账号登录态；具体业务接口、站点规则及回读条件全部在 ZIP 内。新网页业务优先复用通用账号请求，不新增专用 Host 业务分支；边界见 `agent/docs/plugin_account_http.md`。fixture tracking 只供显式隔离测试，不能注册成生产业务接口。
 - Console AI 与飞书自然对话共用会话服务、当前激活模型和工具目录；固定查询/插件关键词先直接分发，不经过模型。身份权限实时生效：后台 AI 助手与飞书、微信都按人员身份的“机器人”组，“需确认”的写类插件须本人回复“确认”，财务数据默认仅私聊；AI 可调用已授权插件；扫描/自提/分批先精确预览再确认，模型不能自行指定账号、资源或执行身份。会话仅在当前 Agent 进程中保存，页面刷新可读取已有文字，服务重启不保留；交互确认状态按各自生命周期管理。模型缺失或失败不得回落旧 Agent。
-- 功能插件的日常入口是 `/automations`；财务和客服采集插件在所属模块的数据源页管理，底层共用同一安装、升级、启停、调用与卸载机制。`/extensions` 仅做 GET 重定向，旧生命周期 POST 返回 410。Service v2 安装意图只含实例名称和权限确认，安装后默认停用。账号引用和平铺常用参数可用宿主简单设置；复杂配置或资源角色使用 Manifest 声明的 `settings/index.html`，仅经隔离 iframe 的受控桥操作自身配置。配置 CAS 与定时 CAS 分开保存并互相保留。“每天指定时间”的时间点属于主系统定时器：只改时间点时在一个事务内改写当前已提交代次的定时行、记录迁移 058 的变更事实，并只同步该插件的定时任务，不新建代次；定时方式与开关仍属于项目配置代次。Harness contribution 可选；声明后才向获准身份和渠道开放 AI 能力，需确认的业务仍先预览再确认。详见 `docs/low_maintenance_v32.md`。
+- 插件的日常入口是 `/automations`（财务/客服“数据源”页随迁移 102 删除），底层共用同一安装、升级、启停、调用与卸载机制。`/extensions` 仅做 GET 重定向，旧生命周期 POST 返回 410。Service v2 安装意图只含实例名称和权限确认，安装后默认停用。账号引用和平铺常用参数可用宿主简单设置；复杂配置或资源角色使用 Manifest 声明的 `settings/index.html`，仅经隔离 iframe 的受控桥操作自身配置。配置 CAS 与定时 CAS 分开保存并互相保留。“每天指定时间”的时间点属于主系统定时器：只改时间点时在一个事务内改写当前已提交代次的定时行、记录迁移 058 的变更事实，并只同步该插件的定时任务，不新建代次；定时方式与开关仍属于项目配置代次。Harness contribution 可选；声明后才向获准身份和渠道开放 AI 能力，需确认的业务仍先预览再确认。详见 `docs/low_maintenance_v32.md`。
 - 现有生产业务的 Service V2 包及 Connector 已实现，业务算法在独立 ZIP 内执行，宿主只提供已审核接口；Connector 可调用的原语只来自 `agent/agent/automation_plugins/reviewed_primitives.py` 的静态清单。固定飞书命令与既有 Webhook 的归属写死在 `agent/agent/automation_plugins/fixed_entrypoints.py`，只发往对应插件唯一启用的实例，零个或多个都明确失败。隔离测试不能替代实际业务验收。
 - 业务 AI 能力（AI 阶段 0–5，迁移 074–077）统一经 `agent/agent/ai_tasks/gateway.py` 调用全局唯一激活模型：输入先脱敏，输出须过任务校验，每次运行写 `ai_task_runs` 审计，不得直接调用 `llm_client`。客服问题件 AI 只给建议、提炼模板供人审核；问题件只认原平台一个来源（2026-12-04），建议、存案例、待确认与自动回复候选都由 `agent/agent/tms_runtime/problem_live.py` 实时读原平台（55 秒进程内共用缓存），学习记录按“业务账号＋原平台编号＋方向”保存（迁移 101），每天 21:30 学习扫描把融辉原站人工回复存为案例；自动回复只用于人授权的模板，经 `customer_problem_auto_reply_v2` 插件与宿主写前现读/写后回读，每条飞书通知。插件可在 `config_schema.properties.flow["x-flow"]` 声明积木，流程规则只由 `shared/plugin_flow.py` 在代码里检查，AI 只在积木范围内给方案、不保存。详见 `agent/docs/customer_service/module_overview.md` 与 `docs/plugin-platform-v2.md`。
 - 系统保持 Agent + Console 双服务；Agent 提供直接业务接口、独立插件调用、账号会话与模型接口，Console 负责页面和本地业务读写。禁止新增独立 LLM 服务、消息中间件或 Console 侧编排器。当前边界见 `docs/architecture_direct_invocation.md`。

@@ -35,8 +35,7 @@ def build_artifact(plugin_id, output_root, *, label="baseline", version=None, ed
             contents = contents.replace(old, new)
         target.write_bytes(contents)
     # The production builder includes these stable shared protocols by path.
-    protocols = {"sync_finance_bills_v2": ("ronghui_finance_fields.py",),
-                 "sync_customer_service_problems_v2": ("ronghui_customer_problem_fields.py", "customer_problem_policy.py")}
+    protocols = {"sync_finance_bills_v2": ("ronghui_finance_fields.py",)}
     for filename in protocols.get(plugin_id, ()):
         target = copy_root / "shared" / filename
         target.parent.mkdir(exist_ok=True)

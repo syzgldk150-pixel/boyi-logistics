@@ -2,7 +2,7 @@
 module: 项目维护
 type: 维护边界
 status: active
-updated: 2026-11-11
+updated: 2026-12-04
 ---
 
 # V3.2 第一轮维护边界
@@ -26,18 +26,17 @@ updated: 2026-11-11
 | 分批问题件 | 唯一业务源码 `agent/service_v2_plugins/split_pending_problem_upload_v2/payload/action.py`；v2 包由 `agent/service_v2_plugins/split_pending_problem_upload_v2/` 和共享打包器引用 | 当前实际安装的分批插件；局部候选筛选和判断连同测试，不另写 v2 算法副本 | 预览确认契约、共享问题件身份、Host 能力 |
 | 自提问题件 | 唯一业务源码 `agent/service_v2_plugins/self_pickup_problem_upload_v2/payload/action.py`；v2 包由 `agent/service_v2_plugins/self_pickup_problem_upload_v2/` 和共享打包器引用 | 当前实际安装的自提插件；局部业务判断连同测试，不另写 v2 算法副本 | 共享审批、结果核验或账号会话协议 |
 | 财务采集 | 旧融辉统计查询抓取插件已随迁移 067 删除；总账重建后由连接器按标准流水契约提交，见 `agent/docs/finance_module.md` | 字段解析与采集编排属于连接器，契约校验与总账保持核心 | 契约版本、金额规则、入账条件、数据库迁移 |
-| 客服采集 | `agent/service_v2_plugins/sync_customer_service_problems_v2/payload/action.py` | 包内筛选与采集编排独立更新 | `shared/ronghui_customer_problem_fields.py` 公共字段协议、来源业务键、人工字段权属、数据库 |
+| 客服问题件 | 采集插件已随迁移 102（2026-12-04）删除；问题件只认原平台，实时读取见 `agent/docs/customer_service/module_overview.md` | 自动回复规则在 `customer_problem_auto_reply_v2` 包内 | `shared/ronghui_customer_problem_fields.py` 公共字段协议、学习记录表、数据库 |
 | 账号 | 既有 Agent 账号库、SessionBroker 与默认账号设置桥 | 维护已有账号引用；多个插件复用 | 凭据存储、会话互斥和 Host 授权协议 |
-| 来源与历史 | `shared/data_sources.py`、`shared/customer_service_repository.py` | 显式接续兼容生产者；暂停/卸载保留来源与业务历史 | 新数据集、来源等价关系、共享表结构 |
-| 页面 | `console/services/automation_catalog_projection.py`、`module_data_sources.py` 与对应模板/脚本 | 常规参数修改不改页面；专属设置随插件包 | 通用设置桥、模块目录、主导航 |
+| 页面 | `console/services/automation_catalog_projection.py` 与对应模板/脚本 | 常规参数修改不改页面；专属设置随插件包 | 通用设置桥、模块目录、主导航 |
 
 实际局部测试/打包入口见 [`agent/docs/plugin_maintenance.md`](../agent/docs/plugin_maintenance.md)。工具根据明确插件 ID 选已有测试与打包器；相对基线发现共享代码、运行器或其他包变更时拒绝宣称插件兼容更新。测试签名只供隔离演练，不作为生产信任凭据。
 
 ## 产品入口与契约
 
-功能插件仍在 `/automations`。财务采集在 `/modules/finance/data-sources`，客服采集在 `/modules/customer-service/data-sources`，两者复用原安装、配置、启停、计划、执行和升级服务。自动化页只列功能插件；财务、客服采集插件从各自模块页的“数据源”进入管理（2026-11-11 起取代三页共用的分类标签）。业务来源查询直接读本地数据库，采集器停用或卸载不删除固定财务/客服页面。
+所有插件都在 `/automations` 管理。2026-12-04 迁移 102 删除了最后一个采集器（客服问题件）及财务/客服“数据源”页和采集表（删除前逐行导出到迁移备份目录）；主程序不再接受采集器包。
 
-Manifest 可选 `management`，字段精确为 `purpose/module/dataset/version`。功能为 `action/automation/空/空`；财务为 `collector/finance/finance.transactions/1`；客服为 `collector/customer_service/customer_service.problems/1`。旧已签名清单不改字节；仅对已确认的两个旧采集 plugin_id 作固定归属映射。新包归属在上传检查及安装前验证；升级不能静默改变模块或数据契约。
+Manifest 可选 `management`，字段精确为 `purpose/module/dataset/version`，只接受 `action/automation/空/空`；`collector` 包在上传检查及安装前被拒绝（迁移 102 起）。
 
 没有 Harness/AI contribution 的合法插件可安装。只有账号角色时使用宿主默认账号页，无账号无需填额外参数；平铺的字符串、数字、布尔值与枚举使用简单设置，签名采集器内部字段不交给用户编辑；需要复杂必填业务配置或资源选择时由插件提供专属设置页面。专属页面保持 sandbox、CSP、会话绑定及 Host 桥权限，不能获得原始凭据。保存配置保留当前计划和明确关闭的入口。历史恢复只接受同清单且曾成功应用的已保存代际，经现有配置 CAS 与验证重新提交；不能恢复任意历史 JSON。
 

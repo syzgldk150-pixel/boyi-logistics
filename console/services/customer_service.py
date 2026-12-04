@@ -152,25 +152,9 @@ class CustomerServiceMixin:
         )
 
     def _render_customer_service(self, handler: BaseHTTPRequestHandler, query: dict) -> None:
-        from shared.data_sources import DataSourceRepository
-
-        accounts, module_sources, warning = [], [], ""
-        try:
-            with self.repository.connect() as connection:
-                source_rows = DataSourceRepository(connection).list_sources("customer_service")
-                module_sources = [{key: source[key] for key in ("source_id", "display_name", "status")}
-                    for source in source_rows]
-                with connection.cursor() as cursor:
-                    cursor.execute("""SELECT a.account_id,a.provider,s.display_name,s.status
-                        FROM module_data_source_accounts a JOIN module_data_sources s ON s.source_id=a.source_id
-                        WHERE a.module='customer_service' ORDER BY a.provider,a.account_id""")
-                    accounts = [{"account_id": row["account_id"], "system": row["provider"],
-                        "name": row["display_name"], "status_label": "历史来源" if row["status"] == "history_only" else "已发布来源",
-                        "system_label": AUTOMATION_ACCOUNT_SYSTEM_LABELS.get(row["provider"], row["provider"])}
-                        for row in cursor.fetchall()]
-        except Exception:
-            warning = "本地来源暂不可用，请查看数据源状态。"
-        account_map = {row["account_id"]: row for row in accounts}
+        # 2026-12-04: problems are read live from the platform; the accounts to read are the business
+        # accounts (same list as the settings endpoint), not the retired collector's sources.
+        accounts, account_map, warning = self._customer_service_account_maps(force=False)
         settings = self._customer_service_settings(account_map)
         template = self.template_env.get_template("customer_service.html")
         body = template.render(
@@ -178,7 +162,6 @@ class CustomerServiceMixin:
             accounts=accounts,
             settings=settings,
             account_warning=warning,
-            module_sources=module_sources,
             open_problem=str((query.get("open") or [""])[0] or "")[:340],
             prefill_q=str((query.get("q") or [""])[0] or "")[:100],
             message=query.get("message", [""])[0],
@@ -428,39 +411,6 @@ class CustomerServiceMixin:
         if data.get("ok") is False:
             return data, str(data.get("message") or data.get("error") or "问题件接口调用失败。")
         return data, ""
-
-    def _handle_customer_service_problem_query(self, handler: BaseHTTPRequestHandler) -> None:
-        if self._control_plane_write_context(handler) is None:
-            return
-        from shared.customer_service_repository import CustomerServiceRepository
-        from shared.data_sources import DataSourceError
-
-        body = self._parse_json_body(handler)
-        filters = body.get("filters") if isinstance(body.get("filters"), dict) else {}
-        source_ids = body.get("source_ids", [])
-        account_ids = body.get("account_ids", [])
-        if not isinstance(source_ids, list) or not isinstance(account_ids, list):
-            self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "message": "来源筛选格式无效。"})
-            return
-        try:
-            with self.repository.connect() as connection:
-                result = CustomerServiceRepository(connection).query(
-                    source_ids=source_ids, account_ids=account_ids,
-                    direction=str(filters.get("direction") or ""),
-                    keyword=str(filters.get("q") or ""),
-                    start_date=str(filters.get("date_from") or ""),
-                    end_date=str(filters.get("date_to") or ""),
-                    limit=int(filters.get("rows", 200)),
-                    offset=(int(filters.get("page", 1)) - 1) * int(filters.get("rows", 200)),
-                )
-        except (DataSourceError, ValueError) as exc:
-            self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc), "rows": []})
-            return
-        except Exception:
-            self._send_json(handler, HTTPStatus.SERVICE_UNAVAILABLE,
-                {"ok": False, "message": "本地已发布数据暂不可用。", "rows": [], "error_code": "CUSTOMER_LOCAL_DATA_UNAVAILABLE"})
-            return
-        self._send_json(handler, HTTPStatus.OK, result)
 
     def _handle_customer_service_problem_live_query(self, handler: BaseHTTPRequestHandler) -> None:
         """Return current platform results for explicitly selected accounts."""

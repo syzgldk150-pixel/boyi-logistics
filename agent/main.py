@@ -40,7 +40,6 @@ from shared.redaction import redact_text
 from shared.contracts import api_failure, api_success
 from shared.plugin_invocation_repository import PluginInvocationRepository
 from agent.automation_plugins.direct_invocation import DirectPluginInvocationService
-from agent.plugin_business_results import PluginBusinessResults
 from agent.tms_runtime.routes import bind_direct_business_service
 from business_composition import build_business_service
 from shared.runtime_events import (
@@ -197,9 +196,7 @@ from agent.scheduler import (
     emergency_withdraw_automation_project_jobs,
     init_scheduler,
     pause_scheduler_for_release,
-    release_missed_scheduled_task_ids,
     reload_scheduler,
-    run_scheduled_tasks_now,
     scheduler_release_hold_requested,
     scheduler_runtime_status,
     sync_project_jobs,
@@ -790,7 +787,6 @@ async def lifespan(app: FastAPI):
         "query_business_finance": business_finance_query.run,
         "query_automation_operations": automation_operations_query.run,
     })
-    plugin_business_results = PluginBusinessResults(repository)
     direct_invocations = DirectPluginInvocationService(
         PluginInvocationRepository(repository),
         plugin_runtime.execution_router,
@@ -798,8 +794,6 @@ async def lifespan(app: FastAPI):
         release_hold_provider=scheduler_release_hold_requested,
         saved_resource_provider=get_saved_workflow_resource,
         account_validator=account_manager.require_active_binding_descriptor,
-        prepare_arguments=plugin_business_results.prepare,
-        publish_result=plugin_business_results.publish,
     )
     await direct_invocations.startup()
     runtime.configure_direct_readers({}, invocations=direct_invocations)
@@ -1796,29 +1790,18 @@ def _agent_business_actions(business_service, runtime, loop, identity_access):
             return {"ok": False, "error_code": type(exc).__name__, "error": "业务接口暂时不可用"}
 
     def cs_accounts():
-        """Accounts chosen in the Console customer-service settings, joined with published sources."""
-        factory = runtime.memory.connection_factory
+        """Accounts chosen in the Console customer-service settings, named as in 业务账号."""
         import pymysql
-        record = WorkflowResourceRepository(factory, cursor_factory=pymysql.cursors.DictCursor).get_record(
+        record = WorkflowResourceRepository(runtime.memory.connection_factory, cursor_factory=pymysql.cursors.DictCursor).get_record(
             CUSTOMER_SERVICE_RESOURCE_KEY) or {}
         config = record.get("config") if isinstance(record.get("config"), dict) else {}
         chosen = {("ronghui", str(item)) for item in config.get("ronghui_account_ids") or []}
         chosen |= {("yunda", str(item)) for item in config.get("yunda_account_ids") or []}
-        connection = factory()
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT a.account_id, a.provider, s.display_name FROM module_data_source_accounts a"
-                               " JOIN module_data_sources s ON s.source_id=a.source_id"
-                               " WHERE a.module='customer_service' ORDER BY a.provider, a.account_id")
-                rows = cursor.fetchall()
-        finally:
-            connection.close()
-        accounts = []
-        for row in rows:
-            account_id, provider, name = (row["account_id"], row["provider"], row["display_name"]) if isinstance(row, dict) else row
-            if (str(provider), str(account_id)) in chosen:
-                accounts.append({"platform": str(provider), "account_id": str(account_id), "name": str(name or account_id)})
-        return accounts
+        rows = get_account_manager().list_accounts(include_status=False)
+        return [{"platform": str(row["system"]), "account_id": str(row["account_id"]),
+                 "name": str(row.get("name") or row["account_id"])}
+                for row in sorted(rows, key=lambda item: (str(item["system"]), str(item["account_id"])))
+                if (str(row["system"]), str(row["account_id"])) in chosen]
 
     from shared.fee_rule_repository import FeeRuleRepository
     fee_rules = FeeRuleRepository(runtime.memory.connection_factory)
@@ -2190,18 +2173,6 @@ async def internal_activate_scheduler_after_release(request: Request):
                 except RuntimeError:
                     logger.exception("Scheduler could not be re-held after activation failure")
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if release_marker_present:
-        # Scheduled collection skipped by this release runs once now. A failure
-        # here must not undo an activation that has already been committed.
-        try:
-            missed = await asyncio.to_thread(
-                release_missed_scheduled_task_ids, _runtime().memory.connection_factory
-            )
-            caught_up = run_scheduled_tasks_now(missed)
-            if caught_up:
-                logger.info("Release catch-up started for %d scheduled task(s)", len(caught_up))
-        except Exception:
-            logger.exception("Release catch-up of missed scheduled tasks failed")
     status = {
         **scheduler_status,
         "automation_plugins": plugin_status,

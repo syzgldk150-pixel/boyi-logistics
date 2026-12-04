@@ -539,14 +539,6 @@ class AutomationPluginPurgeRepositoryMixin:
                 raise ConcurrentUpdateError(
                     "automation project deletion changed while locked"
                 )
-            # Source identity, published details and operator fields outlive code.
-            # This runs only after the existing lease/unknown-write purge barrier.
-            cursor.execute(
-                """UPDATE module_data_sources SET producer_instance_id=NULL,
-                    revision=revision+1,status='history_only',updated_at=UTC_TIMESTAMP(6)
-                    WHERE producer_instance_id=%s""",
-                (automation_id,),
-            )
             cursor.execute(
                 """
                 UPDATE automation_plugin_purge_journal

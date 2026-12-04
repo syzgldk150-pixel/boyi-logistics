@@ -54,14 +54,6 @@ class PluginStateRequest(BaseModel):
     expected_record_version: int = Field(ge=1)
 
 
-class SourceContinuationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    producer_instance_id: str = Field(min_length=1, max_length=128)
-    expected_revision: int = Field(ge=1)
-    expected_producer_instance_id: str | None
-    request_id: str = Field(min_length=36, max_length=36)
-
-
 class PluginSettingsRestoreRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     generation: int = Field(ge=1)
@@ -833,13 +825,6 @@ def create_automation_plugin_management_router(
         read_plugin_settings_asset, methods=["GET"], response_model=None,
         route_class_override=APIRoute,
     )
-
-    @router.put("/internal/v1/automation/data-sources/{source_id}/producer", response_model=None)
-    async def continue_source(source_id: str, payload: SourceContinuationRequest, request: Request):
-        actor = actor_provider(request)
-        return await _service_response(lambda: service_provider().continue_data_source(
-            source_id, **payload.model_dump(), actor=actor,
-        ))
 
     @router.get("/internal/v1/automation/instances/{automation_id}/settings-history", response_model=None)
     async def settings_history(automation_id: str, request: Request):

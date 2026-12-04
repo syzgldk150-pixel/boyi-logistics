@@ -250,9 +250,9 @@
     "kv": false
   },
   "management": {
-    "purpose": "collector",
-    "module": "finance",
-    "dataset": "finance.transactions",
-    "version": "1"
+    "purpose": "action",
+    "module": "automation",
+    "dataset": "",
+    "version": ""
   }
 }

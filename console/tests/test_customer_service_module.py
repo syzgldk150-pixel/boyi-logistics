@@ -590,37 +590,8 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertNotIn("sound_enabled", app.sent_payload["settings"])
         self.assertNotIn("cookie", saved)
 
-    def _query_published_fixture(self, result, body):
-        from contextlib import nullcontext
-        from unittest.mock import patch
-        app = self._build_app()
-        app.repository.connect = lambda: nullcontext(object())
-        def no_remote(*args, **kwargs):
-            raise AssertionError("published queries must not call Agent or probe accounts")
-        app._agent_request = no_remote
-        app._customer_service_account_maps = no_remote
-        handler = _Handler(json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
-        with patch("shared.customer_service_repository.CustomerServiceRepository") as repository:
-            repository.return_value.query.return_value = result
-            app._handle_customer_service_problem_query(handler)
-            return app, repository.return_value.query.call_args.kwargs
-
-    def test_problem_query_aggregates_selected_accounts_with_source_fields(self):
-        result = {"ok": True, "query_source": "published_local", "rows": [
-            {"account_id": "ronghui-a", "source_id": "synthetic-source-a", "platform": "ronghui"},
-            {"account_id": "yunda-a", "source_id": "synthetic-source-b", "platform": "yunda"}],
-            "stats": {"row_count": 2, "open_count": 2, "resolved_count": 0}, "errors": []}
-        app, arguments = self._query_published_fixture(result,
-            {"account_ids": ["ronghui-a", "yunda-a"], "filters": {"direction": "received"}})
-        self.assertEqual(HTTPStatus.OK, app.sent_status)
-        self.assertEqual(result, app.sent_payload)
-        self.assertEqual(["ronghui-a", "yunda-a"], arguments["account_ids"])
-        self.assertEqual("received", arguments["direction"])
-
     def test_problem_query_filters_739010002_to_shaoyang_operation_site(self):
-        # The existing scope policy is also bundled unchanged into the collector;
-        # its persisted queue_included result is exercised against real MySQL in
-        # test_module_data_sources_mysql, without querying an external page here.
+        # The live query and the bot reply share this scope policy (shared/customer_problem_policy.py).
         app = self._build_app()
         rows = [
             {"external_id": "keep", "account_login": "739010002", "raw": {"REGISTER_SITE": "邵阳操作场", "SEND_SITE": "邵阳操作场"}},
@@ -630,18 +601,6 @@ class CustomerServiceModuleTests(unittest.TestCase):
             {"external_id": "other-account", "account_login": "synthetic-other", "raw": {"REGISTER_SITE": "长沙操作场", "SEND_SITE": "株洲操作场"}},
         ]
         self.assertEqual({"keep", "other-account"}, {row["external_id"] for row in rows if app._customer_service_should_include_problem_row(row)})
-
-    def test_problem_query_preserves_per_account_error_diagnostics(self):
-        failures = [{"source_id": "synthetic-source-a", "error_code": "AMBIGUOUS_GRID_URL"},
-            {"source_id": "synthetic-source-b", "error_code": "AUTH_REQUIRED"}]
-        result = {"ok": True, "query_source": "published_local", "rows": [{"external_id": "published-history"}],
-            "stats": {"row_count": 1, "error_count": len(failures)}, "errors": failures}
-        app, arguments = self._query_published_fixture(result,
-            {"source_ids": ["synthetic-source-a", "synthetic-source-b"], "filters": {"direction": "received"}})
-        self.assertEqual(HTTPStatus.OK, app.sent_status)
-        self.assertEqual(result, app.sent_payload)
-        self.assertEqual([], arguments["account_ids"])
-        self.assertEqual(["synthetic-source-a", "synthetic-source-b"], arguments["source_ids"])
 
     def test_problem_reply_calls_precise_direct_business(self):
         app = self._build_app()

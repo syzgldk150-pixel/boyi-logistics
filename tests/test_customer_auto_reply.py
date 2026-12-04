@@ -392,8 +392,7 @@ def test_primitive_results_satisfy_the_connector_contract():
     from agent.automation_plugins.customer_connectors_v2 import build_customer_connectors
 
     handlers = _handlers(FakeService())
-    registry = ConnectorRegistry(build_customer_connectors({**handlers, **{key: (lambda *a, **k: None) for key in (
-        ("browser.invoke", "customer_problem.list_page"), ("browser.invoke", "customer_problem.detail"))}}))
+    registry = ConnectorRegistry(build_customer_connectors(handlers))
     service = "connector.boyi.customer_auto_reply@1"
     binding = ConnectorHostInternalBindingRef(service=service)
     calls = {"candidates": (CANDIDATES_KEY, {"max_items": 2}),

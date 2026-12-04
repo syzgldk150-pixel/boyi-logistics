@@ -100,13 +100,10 @@ class DirectPluginInvocationService:
         """Project an already-read record within the caller's read snapshot."""
         result = self._public(row)
         if row["status"] in TERMINAL_INVOCATION_STATUSES:
-            from shared.collector_navigation import collector_invocation_navigation
             if connection is None:
                 with self.repository._repository.unit_of_work() as uow:
                     return self.project_record(row, connection=uow.connection)
-            invocation_id = row["invocation_id"]
-            result["collector_navigation"] = collector_invocation_navigation(connection, invocation_id)
-            result["write_receipts"] = invocation_write_receipts(connection, invocation_id)
+            result["write_receipts"] = invocation_write_receipts(connection, row["invocation_id"])
         return result
 
     def list_recent(self, automation_id: str, *, limit: int = 30) -> list[dict]:

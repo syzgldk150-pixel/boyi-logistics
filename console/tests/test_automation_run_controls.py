@@ -446,7 +446,7 @@ async function exercise(failure, conflict = false) {
         )
 
         terminal_fetch_index = source.index("fetch(`/automations/tasks/output?")
-        terminal_fetch_end = source.index("function renderRunSourceLinks", terminal_fetch_index)
+        terminal_fetch_end = source.index("function termScrollToBottom", terminal_fetch_index)
         terminal_fetch_block = source[terminal_fetch_index - 300 : terminal_fetch_end]
         self.assertIn("AbortController", terminal_fetch_block)
         self.assertIn("signal: controller.signal", terminal_fetch_block)

@@ -10,7 +10,7 @@ from agent.business_query import (
     AutomationOperationsQueryService,
     MySQLAutomationOperationsRepository,
 )
-from tests.test_module_data_sources_mysql import database  # noqa: F401
+from tests.mysql_isolated_fixtures import migrated_database as database  # noqa: F401
 
 
 def _legacy_counts(fixture, name):

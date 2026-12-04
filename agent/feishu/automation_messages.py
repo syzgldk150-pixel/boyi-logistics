@@ -122,16 +122,7 @@ def _automation_result_reply_text(
 
 
 def automation_result_reply(*, task_name: str, result: dict[str, Any]) -> tuple[str, str]:
-    reply, reply_type = _automation_result_reply_text(task_name=task_name, result=result)
-    navigation = result.get("collector_navigation")
-    if isinstance(navigation, dict) and navigation.get("status") == "known":
-        links = [f"查看数据：{navigation['module_url']}"]
-        sources = navigation.get("sources", [])
-        links.extend(f"{source['display_name']}：{source['url']}" for source in sources)
-        if not sources:
-            links.append("本次执行尚无已核验的来源记录。")
-        reply += "\n" + "\n".join(links)
-    return reply, reply_type
+    return _automation_result_reply_text(task_name=task_name, result=result)
 
 
 __all__ = [

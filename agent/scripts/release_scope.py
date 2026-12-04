@@ -36,7 +36,6 @@ SHARED_BUILDER_SERVICE_V2_PLUGIN_IDS = frozenset({
     "split_pending_problem_upload_v2",
     "sync_arrival_stats_v2",
     "sync_arrive_list_v2",
-    "sync_customer_service_problems_v2",
     "sync_daily_send_orders_v2",
     "sync_daily_should_sign_v2",
     "sync_delivery_status_v2",
