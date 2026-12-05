@@ -246,3 +246,50 @@
   .finance-aux { grid-template-columns: 1fr 1fr; }
   .finance-segment { flex-wrap: wrap; }
 }
+
+/* 期末结转与结账（财务第②期，2026-12-05，参照好会计）：模板卡片一张一个，结账检查按组列出。 */
+.finance-dialog--medium { width: min(640px, calc(100vw - 32px)); }
+.finance-transfer-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--card-gap); }
+.finance-transfer-card { display: grid; align-content: start; gap: 10px; padding: 16px; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); }
+.finance-transfer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.finance-transfer-head .finance-check { min-height: 30px; }
+.finance-transfer-name { color: var(--text-primary); font-size: var(--fs-card-title); font-weight: 500; }
+.finance-transfer-code { color: var(--text-muted); font-size: var(--fs-caption); font-family: var(--font-num); }
+.finance-transfer-head .finance-chip { margin-left: auto; }
+.finance-transfer-note { margin: 0; color: var(--text-muted); font-size: var(--fs-label); }
+.finance-transfer-amounts { display: grid; grid-template-columns: repeat(3, 1fr); padding: 8px 0; border-top: 1px solid var(--line-row); border-bottom: 1px solid var(--line-row); }
+.finance-transfer-amount { display: grid; gap: 2px; padding: 0 10px; color: var(--text-muted); font-size: var(--fs-caption); }
+.finance-transfer-amount + .finance-transfer-amount { border-left: 1px solid var(--line-row); }
+.finance-transfer-amount:first-child { padding-left: 0; }
+.finance-transfer-amount strong { color: var(--text-primary); font-family: var(--font-num); font-size: var(--fs-body); font-weight: 500; }
+.finance-transfer-vouchers { margin: 0; color: var(--text-secondary); font-size: var(--fs-label); }
+.finance-transfer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.finance-transfer-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.finance-transfer-form > .finance-transfer-rows, .finance-transfer-form > .section-note, .finance-transfer-form > .finance-check { grid-column: 1 / -1; }
+.finance-transfer-rows { display: grid; gap: 8px; justify-items: start; }
+.finance-transfer-rows .table-wrap { width: 100%; }
+.finance-transfer-rows .finance-table { min-width: 0; }
+.finance-close-groups { display: grid; gap: var(--card-gap); }
+.finance-dialog-actions[hidden] { display: none; }
+.finance-close-group { border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); }
+.finance-close-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 50px; padding: 0 16px; border-bottom: 1px solid var(--line-row); }
+.finance-close-head h2 { margin: 0; color: var(--text-primary); font-size: var(--fs-card-title); font-weight: 500; }
+.finance-close-count { color: var(--text-muted); font-size: var(--fs-label); }
+.finance-close-count--bad { color: var(--status-danger); }
+.finance-close-items { margin: 0; padding: 0; list-style: none; }
+.finance-close-item { display: flex; align-items: flex-start; gap: 10px; padding: 12px 16px; }
+.finance-close-item + .finance-close-item { border-top: 1px solid var(--line-row); }
+.finance-close-icon { display: inline-grid; flex: 0 0 auto; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: var(--fs-caption); font-weight: 600; }
+.finance-close-item--ok .finance-close-icon { background: var(--status-success-soft); color: var(--status-success); }
+.finance-close-item--warn .finance-close-icon { background: var(--status-warn-soft); color: var(--status-warn); }
+.finance-close-item--bad .finance-close-icon { background: var(--status-danger-soft); color: var(--status-danger); }
+.finance-close-text { display: grid; flex: 1 1 auto; gap: 2px; min-width: 0; }
+.finance-close-label { color: var(--text-primary); font-size: var(--fs-body); }
+.finance-close-detail { color: var(--text-muted); font-size: var(--fs-label); overflow-wrap: anywhere; }
+.finance-close-empty { margin: 0; padding: 12px 16px; color: var(--text-muted); font-size: var(--fs-label); }
+@media (max-width: 767px) {
+  .finance-transfer-form { grid-template-columns: 1fr; }
+  .finance-transfer-amounts { grid-template-columns: 1fr; gap: 6px; }
+  .finance-transfer-amount + .finance-transfer-amount { border-left: 0; }
+  .finance-transfer-amount { padding: 0; }
+}

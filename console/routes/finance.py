@@ -16,6 +16,10 @@ _GET = {
     "/finance/vouchers/gaps": "voucher_gaps",
     "/finance/voucher-templates": "voucher_templates",
     "/finance/opening-balances": "opening_balances",
+    # 财务第②期（2026-12-05）：期末结转（模板、测算）与结账检查设置。
+    "/finance/transfers": "transfers",
+    "/finance/transfer-templates": "transfer_templates",
+    "/finance/close-rules": "close_rules",
     "/finance/reports/trial-balance": "trial_balance",
     "/finance/reports/ledger": "ledger",
     "/finance/reports/journal": "journal",
@@ -39,10 +43,11 @@ _GET = {
 # ASCII route keys for the Boyi payment methods (寄付 / 到付 / 月结).
 DOC_RULE_KEYS = {"prepaid": "寄付", "collect": "到付", "monthly": "月结"}
 _VOUCHER = re.compile(r"/finance/vouchers/(\d{1,18})")
-_VOUCHER_ACTION = re.compile(r"/finance/vouchers/(\d{1,18})/(delete|submit|cancel)")
+_VOUCHER_ACTION = re.compile(r"/finance/vouchers/(\d{1,18})/(delete|submit|cancel|flag)")
 # 财务第①期（2026-12-05）：凭证批量审核、整理断号、凭证模板、期初余额。
 _VOUCHER_RENUMBER = re.compile(r"/finance/vouchers/renumber/(\d{4}-\d{2})")
 _TEMPLATE_DELETE = re.compile(r"/finance/voucher-templates/(\d{1,18})/delete")
+_TRANSFER_TEMPLATE_DELETE = re.compile(r"/finance/transfer-templates/(\d{1,18})/delete")
 _ACCOUNT = re.compile(r"/finance/accounts/(\d{4,12})")
 _ACCOUNT_DELETE = re.compile(r"/finance/accounts/(\d{4,12})/delete")
 _PARTY = re.compile(r"/finance/parties/(\d{1,18})")
@@ -131,7 +136,9 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
               "/finance/allocations/auto-waybill": "allocation_auto", "/finance/allocations/daily": "allocation_daily",
               "/finance/waybills/confirm-batch": "waybill_confirm_batch", "/finance/sources": "source_create",
               "/finance/line-rules": "line_rule_save", "/finance/vouchers/review": "voucher_review",
-              "/finance/voucher-templates": "template_save", "/finance/opening-balances": "opening_save"}
+              "/finance/voucher-templates": "template_save", "/finance/opening-balances": "opening_save",
+              "/finance/transfer-templates": "transfer_template_save", "/finance/transfers/generate": "transfer_generate",
+              "/finance/close-rules": "close_rules_save"}
     if path in simple:
         app._handle_finance_ledger_post(handler, simple[path])
         return True
@@ -145,6 +152,10 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     match = _TEMPLATE_DELETE.fullmatch(path)
     if match:
         app._handle_finance_ledger_post(handler, "template_delete", match.group(1))
+        return True
+    match = _TRANSFER_TEMPLATE_DELETE.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "transfer_template_delete", match.group(1))
         return True
     match = _DELIVERY_POST.fullmatch(path)
     if match:

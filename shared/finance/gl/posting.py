@@ -108,7 +108,7 @@ class PostingMixin:
         self._load_settings(cursor, lock="FOR SHARE")  # settings before the voucher row, as every writer does
         voucher = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
         if voucher["status"] != "draft":
-            raise FinanceError("VOUCHER_NOT_DRAFT", "凭证已提交或已冲销。")
+            raise FinanceError("VOUCHER_NOT_DRAFT", "凭证已提交或已作废。")
         if revision is not None and int(voucher["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
         debit, credit = self._post_gl(cursor, voucher, actor)
@@ -191,9 +191,9 @@ class PostingMixin:
         voucher_id = int(voucher_id)
         payload = payload or {}
         revision = expected_revision(payload.get("expected_revision"))
-        reason = optional_text(payload.get("reason"), "冲销原因", 255)
+        reason = optional_text(payload.get("reason"), "作废原因", 255)
         if not reason:
-            raise FinanceValidationError("请填写冲销原因。", code="CANCEL_REASON_REQUIRED")
+            raise FinanceValidationError("请填写作废原因。", code="CANCEL_REASON_REQUIRED")
 
         return self._write(request_id=request_id, action="voucher.cancel", target_type="voucher", target_id=voucher_id,
                            payload={"expected_revision": revision, "reason": reason}, actor=actor,
@@ -206,10 +206,10 @@ class PostingMixin:
 
         voucher = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
         if voucher["status"] != "submitted":
-            raise FinanceError("VOUCHER_NOT_SUBMITTED", "只有已提交的凭证可以冲销。")
+            raise FinanceError("VOUCHER_NOT_SUBMITTED", "只有已提交的凭证可以作废。")
         if revision is not None and int(voucher["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
-        self._reverse_gl(cursor, voucher, actor, "冲销")
+        self._reverse_gl(cursor, voucher, actor, "作废")
         cursor.execute(
             "UPDATE finance_vouchers SET status='cancelled', cancelled_by=%s, cancelled_at=CURRENT_TIMESTAMP(6),"
             " cancel_reason=%s, revision=revision+1 WHERE id=%s",

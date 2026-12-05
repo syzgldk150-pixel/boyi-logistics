@@ -25,7 +25,17 @@ CLEAN = (
     "DELETE FROM finance_gl_entries", "DELETE FROM finance_voucher_lines", "DELETE FROM finance_vouchers",
     "DELETE FROM finance_voucher_sequences", "DELETE FROM finance_periods", "DELETE FROM finance_events",
     "DELETE FROM finance_parties WHERE created_by <> 'migration_070'",
+    "DELETE FROM finance_transfer_templates", "DELETE FROM finance_close_rules",
 )
+
+
+def _migration_104_seeds() -> list[str]:
+    """The template and close-rule seeds of migration 104, so each test starts from the shipped defaults."""
+
+    path = os.path.join(os.path.dirname(__file__), "..", "agent", "migrations", "104_finance_period_transfers.sql")
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read().split("-- ---------- 结转模板 ----------", 1)[1].replace("{{finance_db}}.", "")
+    return [part.strip() for part in text.split(";") if part.strip()]
 
 
 @pytest.fixture(autouse=True)
@@ -39,8 +49,11 @@ def repo(database):  # noqa: F811
     with database._connection() as connection, connection.cursor() as cursor:
         for statement in CLEAN:
             cursor.execute(statement)
-        cursor.execute("DELETE FROM finance_accounts WHERE code IN ('100201', '100202', '560206')")
-        cursor.execute("UPDATE finance_accounts SET is_group=0, requires_waybill=0, frozen=0, is_active=1 WHERE code IN ('1002', '540101', '5602')")
+        for statement in _migration_104_seeds():
+            cursor.execute(statement)
+        cursor.execute("DELETE FROM finance_accounts WHERE code IN ('100201', '100202')")
+        cursor.execute("UPDATE finance_accounts SET is_group=0, requires_waybill=0, frozen=0, is_active=1 WHERE code IN ('1002', '540101')")
+        cursor.execute("UPDATE finance_accounts SET is_active=1 WHERE code='5602'")
         cursor.execute("UPDATE finance_settings SET start_month=NULL, revision=1 WHERE id=1")
         connection.commit()
     return FinanceRepository(lambda: database._connection())

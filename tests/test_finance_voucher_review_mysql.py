@@ -8,6 +8,7 @@ import pytest
 
 from shared.finance import FinanceActor, FinanceError, FinanceValidationError
 from tests.test_finance_gl_mysql import ACTOR, database, gl_rows, post, repo, require_loopback, rid, start, voucher  # noqa: F401
+from tests.test_finance_transfers_mysql import generate
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
 
@@ -120,10 +121,10 @@ def test_close_requires_review_and_closing_voucher_is_reviewed(clean):  # noqa: 
     status = repo.period_status("2026-10")
     check = next(c for c in status["checks"] if c["key"] == "all_reviewed")
     assert not check["ok"] and check["detail"] == "未审核 1 张" and not status["can_close"]
-    review(repo, [saved["id"]])
+    [transfer] = generate(repo, "profit_loss")  # 第②期：结转损益由人生成，和其他凭证一样要审核
+    review(repo, [saved["id"], transfer["id"]])
     closed = repo.close_period("2026-10", {}, request_id=rid(), actor=SUPER)
-    closing = repo.get_voucher(closed["closing_voucher_id"])
-    assert closing["reviewed_by"] == "超级管理员"
+    assert closed["closing_voucher_id"] == transfer["id"] and repo.get_voucher(transfer["id"])["reviewed_at"]
     assert review(repo, [saved["id"]], action="unreview")["skipped"][0]["reason"] == "2026-10 已封账"
 
 

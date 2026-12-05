@@ -87,6 +87,15 @@ class FinanceLedgerServiceMixin:
             raise FinanceValidationError(f"{label}无效。")
         return int(text)
 
+    @classmethod
+    def _finance_ids(cls, query: dict[str, list[str]]) -> list[int] | None:
+        """``ids=1,2`` 只测算勾选的结转模板；不带 ids 时全部测算，``ids=`` 一个都不测。"""
+
+        if "ids" not in query:
+            return None
+        text = cls._finance_query(query, "ids")
+        return [cls._finance_id(part, "模板编号") for part in text.split(",") if part.strip()] if text else []
+
     def _handle_finance_ledger_get(self, handler: BaseHTTPRequestHandler, action: str, query: dict[str, list[str]], target: str = "") -> None:
         ledger = self._finance_ledger()
         q = lambda name, default="": self._finance_query(query, name, default)  # noqa: E731
@@ -119,6 +128,9 @@ class FinanceLedgerServiceMixin:
             "voucher_gaps": lambda: ledger.voucher_gaps(q("month")),
             "voucher_templates": ledger.list_voucher_templates,
             "opening_balances": ledger.get_opening_balances,
+            "transfers": lambda: ledger.measure_transfers(q("month"), self._finance_ids(query)),
+            "transfer_templates": ledger.list_transfer_templates,
+            "close_rules": ledger.get_close_rules,
             "voucher": lambda: ledger.get_voucher(int(target)),
             "trial_balance": lambda: ledger.trial_balance(q("month"), include_zero=q("include_zero") == "1"),
             "ledger": lambda: ledger.account_ledger(q("account"), start_date=q("start"), end_date=q("end")),
@@ -148,6 +160,11 @@ class FinanceLedgerServiceMixin:
             "template_save": lambda: ledger.save_voucher_template(body, **common),
             "template_delete": lambda: ledger.delete_voucher_template(int(target), **common),
             "opening_save": lambda: ledger.save_opening_balances(body, **common),
+            "transfer_template_save": lambda: ledger.save_transfer_template(body, **common),
+            "transfer_template_delete": lambda: ledger.delete_transfer_template(int(target), body, **common),
+            "transfer_generate": lambda: ledger.generate_transfer(body, **common),
+            "voucher_flag": lambda: ledger.flag_voucher_error(int(target), body, **common),
+            "close_rules_save": lambda: ledger.save_close_rules(body, **common),
             "party_create": lambda: ledger.create_party(body, **common),
             "party_update": lambda: ledger.update_party(int(target), body, **common),
             "allocation_create": lambda: ledger.allocate(body, **common),

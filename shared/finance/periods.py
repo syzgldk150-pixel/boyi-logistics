@@ -1,12 +1,12 @@
 """Month-end close (P5): server-side checks, closing vouchers, balance snapshot, reopen.
 
 Close (super administrator, one transaction): lock the period → recompute
-every check (any blocking failure refuses with the details) → move the
-month's profit and loss to 本年利润 (and, in December, 本年利润 to 未分配利润)
-→ snapshot every account's opening, debit, credit and closing → read the
+every check (any blocking failure refuses with the details; since 财务第②期
+the 损益 accounts, and in December 本年利润, must already be transferred to
+zero by vouchers made on the 期末结转 tab — closing makes no voucher) → snapshot every account's opening, debit, credit and closing → read the
 snapshot back against the GL → mark the period closed. A closed period
-refuses every GL write. Reopen cancels the closing vouchers in the reopened
-period, keeps the old snapshot marked ``reopened`` and bumps the version.
+refuses every GL write. Reopen cancels only the closing vouchers the old
+automatic close made (``ref_type='period_close'``), keeps the old snapshot marked ``reopened`` and bumps the version.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any
 
 from shared.finance.db import fetchall, fetchone, json_text
+from shared.finance.close_checks import CHECK_GROUPS
 from shared.finance.errors import FinanceError, FinanceValidationError
 from shared.finance.models import FinanceActor, month_bounds, optional_text, parse_month, parse_request_id
 
@@ -31,7 +32,19 @@ def _previous_month(month: str) -> str:
 
 
 def _check(key: str, label: str, ok: bool, detail: str = "", *, blocking: bool = True) -> dict[str, Any]:
-    return {"key": key, "label": label, "ok": bool(ok), "blocking": blocking, "detail": detail}
+    # 财务第②期：原有检查归“其他异常”组，资产/期末结转/往来/费用组见 close_checks.py。
+    return {"key": key, "group": "other", "label": label, "ok": bool(ok), "blocking": blocking, "detail": detail}
+
+
+def _groups(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """好会计结账页的分组：每组“共有 N 项类目，其中 M 项有风险”，拦结账的项单独计数。"""
+
+    result = []
+    for key, label in CHECK_GROUPS:
+        items = [c for c in checks if c["group"] == key]
+        result.append({"key": key, "label": label, "total": len(items), "risks": sum(not c["ok"] for c in items),
+                       "blocking": sum(not c["ok"] and c["blocking"] for c in items), "items": items})
+    return result
 
 
 class PeriodCloseMixin:
@@ -98,10 +111,12 @@ class PeriodCloseMixin:
         if gaps:
             checks.append(_check("voucher_gaps", "凭证号有断号（可在凭证页整理断号）", False,
                                  "、".join(gaps[:5]) + (f" 等 {len(gaps)} 个" if len(gaps) > 5 else ""), blocking=False))
+        checks.extend(self._transfer_checks(cursor, month))
+        checks.extend(self._grouped_checks(cursor, month))
         cursor.execute("SELECT COALESCE(SUM(debit), 0) AS d, COALESCE(SUM(credit), 0) AS c FROM finance_gl_entries"
                        " WHERE is_cancelled=0 AND posting_date <= %s", (end,))
         totals = fetchone(cursor)
-        checks.append(_check("trial_balanced", "试算平衡", Decimal(totals["d"]) == Decimal(totals["c"])))
+        checks.append(_check("trial_balanced", "资产负债表平衡（试算平衡）", Decimal(totals["d"]) == Decimal(totals["c"])))
         # 7. fund account balance equals the declared closing balance of its sources.
         by_account: dict[str, list[dict[str, Any]]] = {}
         for source in sources:
@@ -184,6 +199,7 @@ class PeriodCloseMixin:
                 snapshot_matches = stored == self._snapshot_rows(cursor, month)
             checks = self._period_checks(cursor, month) if period["status"] != "closed" else []
             return {"month": month, "status": period["status"], "version": int(period["version"]), "checks": checks,
+                    "groups": _groups(checks),
                     "can_close": period["status"] != "closed" and all(c["ok"] for c in checks if c["blocking"]),
                     "closes": closes, "snapshot_matches": snapshot_matches}
 
@@ -208,53 +224,16 @@ class PeriodCloseMixin:
             if failed:
                 raise FinanceError("PERIOD_CHECKS_FAILED", "封账前检查未通过：" + "；".join(c["label"] for c in failed) + "。",
                                    details={"checks": checks}, http_status=422)
-            accounts = self._accounts_with_lines(cursor)
             pl_report = self._profit_loss_in(cursor, month)
-            movements = self._movements(cursor, start, end, exclude_closing=True)
-            lines, profit = [], ZERO
-            base = {"site_code": None, "source_id": None, "business_line": None, "fee_level": None, "waybill_no": None,
-                    "party_id": None, "summary": f"期末结转损益 {month}"}
-            for code in sorted(movements):
-                if accounts[code]["root_type"] != "profit_loss":
-                    continue
-                debit, credit = movements[code]
-                net = debit - credit
-                if net == 0:
-                    continue
-                profit -= net
-                lines.append({**base, "account_code": code, "debit": ZERO if net > 0 else -net, "credit": net if net > 0 else ZERO})
-            closing_voucher_id = None
-            if lines:
-                if profit:
-                    lines.append({**base, "account_code": settings["current_profit_account"],
-                                  "debit": -profit if profit < 0 else ZERO, "credit": profit if profit > 0 else ZERO})
-                for index, line in enumerate(lines, start=1):
-                    line["line_no"] = index
-                voucher = {"voucher_type": "closing", "posting_date": end, "period_month": month,
-                           "summary": f"期末结转损益 {month}", "lines": lines}
-                closing_voucher_id = self._insert_draft(cursor, voucher, str(uuid.uuid5(uuid.UUID(canonical), "closing")), actor,
-                                                        ref_type="period_close", ref_id=month)
-                self._submit_in_tx(cursor, closing_voucher_id, actor)
-                self._mark_reviewed(cursor, closing_voucher_id, actor)
-            year_end_voucher_id = None
-            if month.endswith("-12"):
-                cursor.execute("SELECT COALESCE(SUM(debit - credit), 0) AS net FROM finance_gl_entries WHERE is_cancelled=0"
-                               " AND account_code=%s AND posting_date <= %s", (settings["current_profit_account"], end))
-                year_net = Decimal(fetchone(cursor)["net"])
-                if year_net:
-                    summary = f"年末结转本年利润 {month[:4]}"
-                    year_lines = [
-                        {**base, "summary": summary, "line_no": 1, "account_code": settings["current_profit_account"],
-                         "debit": -year_net if year_net < 0 else ZERO, "credit": year_net if year_net > 0 else ZERO},
-                        {**base, "summary": summary, "line_no": 2, "account_code": settings["retained_earnings_account"],
-                         "debit": year_net if year_net > 0 else ZERO, "credit": -year_net if year_net < 0 else ZERO},
-                    ]
-                    year_end_voucher_id = self._insert_draft(
-                        cursor, {"voucher_type": "closing", "posting_date": end, "period_month": month, "summary": summary,
-                                 "lines": year_lines},
-                        str(uuid.uuid5(uuid.UUID(canonical), "year_end")), actor, ref_type="period_close", ref_id=month)
-                    self._submit_in_tx(cursor, year_end_voucher_id, actor)
-                    self._mark_reviewed(cursor, year_end_voucher_id, actor)
+            profit = Decimal(pl_report["net_profit"])
+            # 财务第②期（2026-12-05 用户定）：封账不再生成结转凭证，结转凭证在“期末结转”页由人生成；
+            # 这里只记下本月结转损益、年末结转的最后一张凭证供查看。
+            cursor.execute(
+                "SELECT t.kind, MAX(v.id) AS voucher_id FROM finance_vouchers v JOIN finance_transfer_templates t"
+                " ON v.ref_id=CONCAT(t.id, ':', %s) WHERE v.ref_type='transfer_template' AND v.status='submitted'"
+                " AND t.kind IN ('profit_loss', 'year_end') GROUP BY t.kind", (month,))
+            latest = {row["kind"]: row["voucher_id"] for row in fetchall(cursor)}
+            closing_voucher_id, year_end_voucher_id = latest.get("profit_loss"), latest.get("year_end")
             snapshot = self._snapshot_rows(cursor, month)
             if sum((r["closing_net"] for r in snapshot), ZERO) != 0:
                 raise FinanceError("SNAPSHOT_MISMATCH", "余额快照借贷不平，封账已撤销。", http_status=500)
@@ -305,8 +284,10 @@ class PeriodCloseMixin:
             close = fetchone(cursor)
             cursor.execute("UPDATE finance_periods SET status='open', version=version+1, updated_by=%s WHERE period_month=%s",
                            (actor.label, month))
+            # 第②期前封账自动生成的结转凭证（ref_type='period_close'）照旧冲销；
+            # 之后的结转凭证由人生成，反结账不动它们（要重转就删掉后重新生成，或只转差额）。
             for voucher_id in (close or {}).get("year_end_voucher_id"), (close or {}).get("closing_voucher_id"):
-                if voucher_id:
+                if voucher_id and self._voucher_row(cursor, int(voucher_id))["ref_type"] == "period_close":
                     self._cancel_in_tx(cursor, int(voucher_id), f"反结账 {month}：{reason}", actor)
             if close:
                 cursor.execute("UPDATE finance_period_closes SET status='reopened', reopened_by=%s, reopened_at=CURRENT_TIMESTAMP(6),"

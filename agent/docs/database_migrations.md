@@ -4,7 +4,7 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # 数据库迁移
@@ -12,6 +12,8 @@ updated: 2026-12-04
 `099_finance_delivery_settlement_to_pay.sql`（司机结算单列出到付，2026-12-03）给 `finance_delivery_driver_settlements` 加 `to_pay_total`、给 `finance_delivery_driver_settlement_lines` 加 `to_pay_amount`（都可为 NULL）：生成结算单时取每单确认时存下的融辉“派到付款”取反存入，只列出、不进应付；此前的结算单为 NULL（未记录）。只加列、不改数据。
 
 `103_finance_voucher_review.sql`（财务第①期凭证日常，2026-12-05）：`finance_vouchers` 状态加 `deleted`，加 `attachment_count`、`created_by_id`、`reviewed_by`／`reviewed_by_id`／`reviewed_at`、`deleted_by`／`deleted_at`；新建 `finance_voucher_templates`（凭证模板）与 `finance_opening_balances`（期初余额，按科目＋往来单位唯一，生成列 `party_key`）。只加列和新表，不改已有数据；两张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第①期：凭证日常”一节。
+
+`104_finance_period_transfers.sql`（财务第②期期末结转与结账，2026-12-05）：`finance_vouchers` 类型加 `transfer`，加标错列 `error_note`／`error_flagged_by`／`error_flagged_at`；新建 `finance_transfer_templates`（结转模版，编码与名称各自唯一，预置 S01 计提增值税、S02 计提附加税、S03 计提所得税、S09 结转损益、S10 年末结转）与 `finance_close_rules`（结账检查提醒阈值，单行）；补科目 `5403`、`5801`、`560206`–`560208`，`2221`／`5601` 只在未使用时改为上级并补明细。两张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第②期”一节。
 
 `102_retire_customer_problem_collector.sql`（问题件只认原平台第二步，2026-12-04）：采集插件实例已在后台卸载后，删除 `customer_problem_manual_fields`、`customer_problem_records`、`customer_problem_publications`、`module_data_source_accounts`、`module_data_sources` 五张表，以及卸载后残留的“采集器”类插件安装包版本（`manifest.management.purpose='collector'`，没有实例的包一并删包记录）。还有采集器实例时拒绝执行。经 `agent/scripts/migration_row_export.py` 执行，删前逐行导出到迁移备份目录作回退材料。`cs_*` 表的 `source_id` 只是历史字段，不受影响。回归见 `tests/test_migration_102_mysql.py`。
 

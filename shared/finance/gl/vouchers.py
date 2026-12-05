@@ -31,7 +31,8 @@ MAX_LINES = 200
 VOUCHER_COLUMNS = (
     "id, voucher_no, voucher_type, status, posting_date, period_month, summary, attachment_count, ref_type, ref_id,"
     " reversal_of, total_debit, total_credit, revision, created_by, created_by_id, created_at, submitted_by, submitted_at,"
-    " cancelled_by, cancelled_at, cancel_reason, reviewed_by, reviewed_by_id, reviewed_at, deleted_by, deleted_at"
+    " cancelled_by, cancelled_at, cancel_reason, reviewed_by, reviewed_by_id, reviewed_at, deleted_by, deleted_at,"
+    " error_note, error_flagged_by, error_flagged_at"
 )
 LINE_COLUMNS = (
     "id, voucher_id, line_no, account_code, debit, credit, summary, site_code, source_id, business_line,"
@@ -40,7 +41,7 @@ LINE_COLUMNS = (
 _LINE_FIELDS = {"account_code", "debit", "credit", "summary", "party_id", *DIMENSIONS}
 _VOUCHER_FIELDS = {"voucher_type", "posting_date", "summary", "attachment_count", "lines", "post", "expected_revision"}
 MAX_ATTACHMENTS = 999
-LIST_STATUSES = ("draft", "submitted", "unreviewed", "reviewed", "cancelled", "deleted")
+LIST_STATUSES = ("draft", "submitted", "unreviewed", "reviewed", "cancelled", "deleted", "flagged")
 _DIMENSION_LIMITS = {"site_code": 64, "source_id": 64, "business_line": 64, "waybill_no": 128}
 
 
@@ -82,7 +83,11 @@ def voucher_view(row: dict[str, Any], lines: list[dict[str, Any]] | None = None)
         "reviewed_at": _time_text(row.get("reviewed_at")),
         "deleted_by": row.get("deleted_by"),
         "deleted_at": _time_text(row.get("deleted_at")),
+        "error_note": row.get("error_note"),
+        "error_flagged_by": row.get("error_flagged_by"),
+        "error_flagged_at": _time_text(row.get("error_flagged_at")),
         "editable": is_hand_editable(row),
+        "deletable": is_deletable(row),
     }
     if lines is not None:
         view["lines"] = [line_view(line) for line in lines]
@@ -96,6 +101,13 @@ def is_hand_editable(row: dict[str, Any]) -> bool:
         return True
     return (row["status"] == "submitted" and not row.get("reviewed_at") and row["voucher_type"] in MANUAL_VOUCHER_TYPES
             and not row["ref_type"])
+
+
+def is_deletable(row: dict[str, Any]) -> bool:
+    """Hand-editable vouchers, plus unreviewed 期末结转 vouchers (财务第②期: delete and generate again, never edit)."""
+
+    return is_hand_editable(row) or (row["status"] == "submitted" and not row.get("reviewed_at")
+                                     and row["ref_type"] == "transfer_template")
 
 
 def line_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -281,6 +293,8 @@ class VouchersMixin:
             condition, params = "v.period_month=%s", [month]
             if status in ("unreviewed", "reviewed"):
                 condition += " AND v.status='submitted' AND v.reviewed_at IS " + ("NULL" if status == "unreviewed" else "NOT NULL")
+            elif status == "flagged":
+                condition += " AND v.status='submitted' AND v.error_flagged_at IS NOT NULL"
             elif status:
                 condition += " AND v.status=%s"
                 params.append(status)
@@ -400,7 +414,7 @@ class VouchersMixin:
         def work(cursor: Any) -> dict[str, Any]:
             self._load_settings(cursor, lock="FOR SHARE")
             current = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
-            self._require_editable(current, revision)
+            self._require_editable(current, revision, deleting=True)
             if current["status"] == "draft":
                 cursor.execute("DELETE FROM finance_vouchers WHERE id=%s", (voucher_id,))
                 return {"id": voucher_id, "deleted": True}
@@ -416,12 +430,14 @@ class VouchersMixin:
                            payload={"expected_revision": revision}, actor=actor, work=work)
 
     @staticmethod
-    def _require_editable(current: dict[str, Any], revision: int) -> None:
+    def _require_editable(current: dict[str, Any], revision: int, *, deleting: bool = False) -> None:
         if int(current["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
         if current["status"] == "submitted" and current.get("reviewed_at"):
             raise FinanceError("VOUCHER_REVIEWED", "凭证已审核，请先取消审核再修改或删除。")
-        if not is_hand_editable(current):
+        if not (is_deletable(current) if deleting else is_hand_editable(current)):
+            if current["status"] == "submitted" and current["ref_type"] == "transfer_template":
+                raise FinanceError("VOUCHER_NOT_EDITABLE", "结转凭证不能直接修改，请删除后在“期末结转”页重新生成。")
             if current["status"] == "submitted":
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "系统生成的凭证不能直接修改或删除，请在原业务处理或冲销。")
-            raise FinanceError("VOUCHER_NOT_DRAFT", "已冲销或已删除的凭证不能修改。")
+            raise FinanceError("VOUCHER_NOT_DRAFT", "已作废或已删除的凭证不能修改。")

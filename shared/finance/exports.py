@@ -41,7 +41,7 @@ def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple
         rows = [["日期", "凭证号", "状态", "摘要", "科目代码", "科目名称", "往来单位", "运单号", "网点", "业务线", "借方", "贷方"]]
         for v in data["vouchers"]:
             for line in v["lines"]:
-                rows.append([v["posting_date"], v["voucher_no"], {"submitted": "已提交", "cancelled": "已冲销"}.get(v["status"], v["status"]),
+                rows.append([v["posting_date"], v["voucher_no"], {"submitted": "已提交", "cancelled": "已作废"}.get(v["status"], v["status"]),
                              line["summary"], line["account_code"], line.get("account_name", ""), line.get("party_name") or "",
                              line["waybill_no"] or "", line["site_code"] or "", line["business_line"] or "",
                              _n(line["debit"]), _n(line["credit"])])

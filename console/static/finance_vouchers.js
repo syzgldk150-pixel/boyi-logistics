@@ -140,7 +140,8 @@
     const chip = document.createElement("span");
     let tone = "neutral";
     let text = api.STATUS_TEXT[voucher.status] || voucher.status;
-    if (voucher.status === "submitted") { tone = isReviewed(voucher) ? "green" : "amber"; text = isReviewed(voucher) ? "已审核" : "未审核"; }
+    if (voucher.status === "submitted" && voucher.error_flagged_at) { tone = "red"; text = "标错"; }
+    else if (voucher.status === "submitted") { tone = isReviewed(voucher) ? "green" : "amber"; text = isReviewed(voucher) ? "已审核" : "未审核"; }
     else if (voucher.status === "cancelled") tone = "red";
     else if (voucher.status === "draft" && voucher.total_debit !== voucher.total_credit) text = "草稿 · 借贷不平";
     chip.className = `finance-chip finance-chip--${tone}`;
@@ -321,6 +322,8 @@
     for (const char of DIGIT_HEAD) head.append(Object.assign(document.createElement("span"), {textContent: char}));
   });
   let current = null;
+  // 期末结转生成的凭证（财务第②期）：未保存前只在弹窗里，保存走 /finance/transfers/generate。
+  let transfer = null;
   let editable = false;
   let dirty = false;
   const MIN_ROWS = 4;
@@ -711,6 +714,24 @@
   function renderActions() {
     const voucher = current;
     const items = [];
+    if (transfer) {
+      items.push(spacer(), actionButton("保存", async () => {
+        const problem = checkBeforeSave(true);
+        if (problem) { sayIn(problem); return; }
+        const {voucher_type: _type, post: _post, ...payload} = body(true);
+        const saved = await send("/finance/transfers/generate", {template_id: transfer.template_id, month: transfer.month,
+          basis: transfer.basis, voucher: payload});
+        const done = transfer.onSaved;
+        transfer = null;
+        dirty = false;
+        afterChange("");
+        await showVoucher(saved);
+        sayIn("结转凭证已保存，等待审核。");
+        done?.(saved);
+      }, "primary-btn"));
+      actionBar.replaceChildren(...items);
+      return;
+    }
     if (canManage && editable) items.push(actionButton("模板", openTemplates));
     if (canManage && voucher && voucher.editable && voucher.status !== "deleted") {
       items.push(actionButton("删除", async () => { if (await deleteVoucher(voucher)) { dirty = false; dialog.close(); } }, "ghost-btn ghost-btn--danger"));
@@ -727,12 +748,25 @@
       }));
     }
     if (voucher?.status === "submitted" && superAdmin) {
-      items.push(actionButton("冲销", async () => {
-        const reason = await window.BoyiFeedback.prompt("冲销这张凭证？总账中写入反向分录，凭证保留为“已冲销”。", {label: "冲销原因", required: true, multiline: true, ok: "冲销", tone: "danger"});
+      items.push(actionButton("作废", async () => {
+        const reason = await window.BoyiFeedback.prompt("作废这张凭证？凭证号保留，总账中写入反向分录，凭证显示为“已作废”。", {label: "作废原因", required: true, multiline: true, ok: "作废", tone: "danger"});
         if (!reason) return;
         await showVoucher(await send(`/finance/vouchers/${voucher.id}/cancel`, {expected_revision: voucher.revision, reason}));
-        afterChange("凭证已冲销。");
+        afterChange("凭证已作废。");
       }, "ghost-btn ghost-btn--danger"));
+    }
+    if (voucher?.status === "submitted" && canManage) {
+      const flagged = Boolean(voucher.error_flagged_at);
+      items.push(actionButton(flagged ? "取消标错" : "标错", async () => {
+        let payload = {action: "clear", expected_revision: voucher.revision};
+        if (!flagged) {
+          const reason = await window.BoyiFeedback.prompt("把这张凭证标为有错？标错没处理的月份不能结账，改好后再取消标错。", {label: "错在哪里", required: true, multiline: true, ok: "标错"});
+          if (!reason) return;
+          payload = {action: "flag", reason, expected_revision: voucher.revision};
+        }
+        await showVoucher(await send(`/finance/vouchers/${voucher.id}/flag`, payload));
+        afterChange(flagged ? "已取消标错。" : "已标错。");
+      }));
     }
     if (canManage && editable) {
       if (!voucher || voucher.status === "draft") items.push(saveActions.draft());
@@ -745,7 +779,8 @@
   function renderPeople() {
     const voucher = current;
     const parts = [`制单人：${voucher?.created_by || "（保存时记为本人）"}`, `审核人：${voucher?.reviewed_by || "—"}`];
-    if (voucher?.status === "cancelled") parts.push(`已于 ${voucher.cancelled_at} 由 ${voucher.cancelled_by} 冲销：${voucher.cancel_reason}`);
+    if (voucher?.status === "cancelled") parts.push(`已于 ${voucher.cancelled_at} 由 ${voucher.cancelled_by} 作废：${voucher.cancel_reason}`);
+    if (voucher?.error_flagged_at) parts.push(`${voucher.error_flagged_by} 于 ${voucher.error_flagged_at} 标错：${voucher.error_note}`);
     if (voucher?.status === "deleted") parts.push(`已于 ${voucher.deleted_at} 由 ${voucher.deleted_by} 删除`);
     people.textContent = parts.join("　　");
   }
@@ -767,14 +802,16 @@
     await Promise.all([api.loadAccounts(), api.loadParties()]);
     if (!accountIndex.size) indexAccounts();
     current = voucher;
+    transfer = preset.transfer || null;
     editable = canManage && (!voucher || Boolean(voucher.editable) && voucher.status !== "deleted");
-    dirty = false;
+    dirty = Boolean(transfer);
     stateSlot.replaceChildren(voucher ? stateChip(voucher) : Object.assign(document.createElement("span"), {className: "finance-chip finance-chip--neutral", textContent: "新凭证"}));
     numberSlot.textContent = voucher?.voucher_no ? voucher.voucher_no.split("-").pop() : (voucher ? "（草稿未编号）" : "保存后自动编号");
     numberSlot.title = voucher?.voucher_no || "";
     form.posting_date.value = voucher?.posting_date || preset.posting_date || today();
     form.attachment_count.value = String(voucher?.attachment_count ?? preset.attachment_count ?? 0);
     [form.posting_date, form.attachment_count].forEach(field => { field.disabled = !editable; });
+    if (transfer) form.posting_date.disabled = true; // 结转凭证日期固定为月末（同好会计）
     form.posting_date.dispatchEvent(new Event("boyi:sync"));
     dialog.querySelector("[data-voucher-keyhint]").hidden = !editable;
     lineRows.replaceChildren();
@@ -799,6 +836,11 @@
     return showVoucher(null, {posting_date: today(), attachment_count: voucher.attachment_count, lines});
   }
   api.openVoucher = openVoucher;
+  // 期末结转“生成凭证”：带出测算结果，人可改分录后保存；关闭不保存（同好会计“编辑凭证”）。
+  api.openTransferVoucher = ({templateId, month, basis, postingDate, summary, lines, onSaved}) => showVoucher(null, {
+    posting_date: postingDate, lines: lines.map(line => ({...line, summary: line.summary || summary})),
+    transfer: {template_id: templateId, month, basis, onSaved},
+  });
   $("[data-voucher-new]")?.addEventListener("click", () => showVoucher(null).catch(error => notify(error.message)));
   dialog.addEventListener("keydown", event => {
     if (!(event.ctrlKey || event.metaKey) || !editable || !canManage) return;

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
 from shared.finance.db import fetchone, is_duplicate_key, json_text, request_sha256
+from shared.finance.close_checks import CloseChecksMixin
 from shared.finance.delivery_bill_repository import DeliveryBillsMixin
 from shared.finance.errors import FinanceError
 from shared.finance.gl.accounts import AccountsMixin
@@ -19,6 +20,7 @@ from shared.finance.gl.balances import ReportsMixin
 from shared.finance.gl.opening import OpeningBalancesMixin
 from shared.finance.gl.posting import PostingMixin
 from shared.finance.gl.review import VoucherReviewMixin
+from shared.finance.gl.transfers import TransfersMixin
 from shared.finance.gl.vouchers import VouchersMixin
 from shared.finance.models import FinanceActor, parse_request_id
 from shared.finance.party.ledger import PartyLedgerMixin
@@ -38,7 +40,7 @@ ConnectionFactory = Callable[[], Any]
 class FinanceRepository(
     SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
     WaybillPostingMixin, LinePostingMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
-    ReviewAdviceMixin, DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin,
+    ReviewAdviceMixin, DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
 ):
     """General-ledger persistence; the only code that writes ``finance_*`` tables."""
 

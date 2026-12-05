@@ -9,8 +9,8 @@
   const superAdmin = root.dataset.superAdmin === "true";
   const status = root.querySelector("[data-finance-status]");
   const $ = selector => root.querySelector(selector);
-  const STATUS_TEXT = {draft: "草稿", submitted: "已提交", cancelled: "已冲销", deleted: "已删除"};
-  const TYPE_TEXT = {manual: "记账", opening: "期初", business_doc: "业务单据", source_line: "来源流水", settlement: "核销", reversal: "冲销", closing: "结转"};
+  const STATUS_TEXT = {draft: "草稿", submitted: "已提交", cancelled: "已作废", deleted: "已删除"};
+  const TYPE_TEXT = {manual: "记账", opening: "期初", business_doc: "业务单据", source_line: "来源流水", settlement: "核销", reversal: "冲销", closing: "结转", transfer: "期末结转"};
   const ROOT_TEXT = {asset: "资产", liability: "负债", equity: "所有者权益", cost: "成本", profit_loss: "损益"};
   const ACCOUNT_TYPE_TEXT = {cash: "现金", bank: "银行", fund: "其他货币资金", transit: "资金在途", receivable: "应收类", payable: "应付类", suspense: "暂记", income: "收入", cost: "成本", expense: "费用", equity: "权益", other: "其他"};
   let accounts = [];
@@ -89,7 +89,7 @@
   // ---------- tabs ----------
   const loaders = {};
   const loaded = new Set();
-  const tabs = [...root.querySelectorAll("[role=tab]")];
+  const tabs = [...root.querySelectorAll(".finance-tab[role=tab]")];
   function activate(tab) {
     tabs.forEach(item => {
       const selected = item === tab;
@@ -1096,66 +1096,7 @@
   $("[data-report-refresh]").addEventListener("click", () => loaders.statements().catch(error => say(error.message)));
 
   // ---------- period close ----------
-  const periodMonth = $("[data-period-month]");
-  periodMonth.value = thisMonth();
-  let periodState = null;
-  loaders.periods = async () => {
-    const body = $("[data-period-checks]");
-    empty(body, 3, "正在检查…");
-    periodState = await get(`/finance/periods/${periodMonth.value || thisMonth()}`);
-    const badgeEl = $("[data-period-badge]");
-    badgeEl.textContent = periodState.status === "closed"
-      ? `已封账（第 ${periodState.closes[0]?.version ?? periodState.version} 版${periodState.snapshot_matches === false ? "，快照与总账不一致！" : ""}）`
-      : (periodState.can_close ? "检查通过，可以封账" : "未通过检查");
-    badgeEl.className = `finance-badge ${periodState.status === "closed" ? (periodState.snapshot_matches === false ? "finance-badge--bad" : "finance-badge--ok") : (periodState.can_close ? "finance-badge--ok" : "finance-badge--bad")}`;
-    const closeButton = $("[data-period-close]");
-    if (closeButton) closeButton.disabled = !periodState.can_close;
-    const reopenButton = $("[data-period-reopen]");
-    if (reopenButton) reopenButton.disabled = periodState.status !== "closed";
-    if (periodState.status === "closed") empty(body, 3, "本月已封账；如需修改，请先反结账。");
-    else body.replaceChildren(...periodState.checks.map(check => {
-      const row = document.createElement("tr");
-      cell(row, check.label);
-      cell(row, check.ok ? "通过" : (check.blocking ? "未通过" : "提示"), check.ok ? "finance-state finance-state--confirmed" : (check.blocking ? "finance-state finance-state--rejected" : "finance-state finance-state--pending"));
-      cell(row, check.detail);
-      return row;
-    }));
-    const history = $("[data-period-history]");
-    if (!periodState.closes.length) empty(history, 6, "本月还没有封账记录。");
-    else history.replaceChildren(...periodState.closes.map(item => {
-      const row = document.createElement("tr");
-      cell(row, String(item.version)); cell(row, item.status === "closed" ? "已封账" : "已反结账");
-      cell(row, money(item.net_profit), "num"); cell(row, item.closed_by); cell(row, item.closed_at);
-      cell(row, item.reopened_by ? `${item.reopened_by}：${item.reopen_reason}` : "");
-      return row;
-    }));
-  };
-  $("[data-period-refresh]").addEventListener("click", () => loaders.periods().catch(error => say(error.message)));
-  periodMonth.addEventListener("change", () => loaders.periods().catch(error => say(error.message)));
-  $("[data-period-close]")?.addEventListener("click", async () => {
-    const month = periodMonth.value;
-    if (!await boyiAsk(`确定封账 ${month}？封账后该月不能再记账。`)) return;
-    try {
-      const result = await send(`/finance/periods/${month}/close`, {});
-      loaded.clear();
-      loaded.add("periods");
-      await loaders.periods();
-      say(`${month} 已封账，本月净利润 ${money(result.net_profit)}。`);
-    } catch (error) { say(error.message); await loaders.periods().catch(() => {}); }
-  });
-  $("[data-period-reopen]")?.addEventListener("click", async () => {
-    const month = periodMonth.value;
-    const reason = await window.BoyiFeedback.prompt(`反结账 ${month}？期末结转凭证会被冲销。`, {label: `反结账 ${month} 的原因`, required: true, multiline: true, ok: "反结账", tone: "danger"});
-    if (!reason) return;
-    try {
-      await send(`/finance/periods/${month}/reopen`, {reason});
-      loaded.clear();
-      loaded.add("periods");
-      await loaders.periods();
-      say(`${month} 已反结账，期末结转凭证已冲销。`);
-    } catch (error) { say(error.message); }
-  });
-
+  // 期末结转与结账（财务第②期，2026-12-05）在 finance_close.js。
 
   // ---------- Excel export (server-side xlsx) ----------
   function excelUrl(kind) {

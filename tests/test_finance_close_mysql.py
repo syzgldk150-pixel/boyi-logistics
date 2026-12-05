@@ -9,6 +9,7 @@ import pytest
 from shared.finance import FinanceActor, FinanceError
 from tests.test_finance_gl_mysql import ACTOR, database, post, repo, require_loopback, rid, start, voucher  # noqa: F401
 from tests.test_finance_intake_mysql import online_source, rows, submit, batch  # noqa: F401
+from tests.test_finance_transfers_mysql import generate
 from tests.test_finance_waybill_posting_mysql import waybills  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
@@ -26,7 +27,10 @@ REVIEWER = FinanceActor("8", "测试主管")
 
 
 def close(repo, month):  # noqa: F811
-    # 2026-12-05：封账前当月凭证必须全部审核（制单人以外的人审）。
+    # 2026-12-05：封账前要先在“期末结转”生成结转损益（12 月另有年末结转），当月凭证必须全部审核（制单人以外的人审）。
+    generate(repo, "profit_loss", month)
+    if month.endswith("-12"):
+        generate(repo, "year_end", month)
     pending = [v["id"] for v in repo.list_vouchers(month=month, status="unreviewed")]
     if pending:
         repo.review_vouchers({"ids": pending, "action": "review"}, request_id=rid(), actor=REVIEWER)
@@ -59,12 +63,14 @@ def test_statements_reconcile_with_the_ledger(repo):  # noqa: F811
 def test_close_moves_profit_snapshots_and_locks_the_month(repo):  # noqa: F811
     october(repo)
     status = repo.period_status("2026-10")
-    assert [c["key"] for c in status["checks"] if not c["ok"]] == ["all_reviewed"]
+    assert [c["key"] for c in status["checks"] if not c["ok"] and c["blocking"]] == ["all_reviewed", "profit_loss_transferred"]
+    [transfer] = generate(repo, "profit_loss")
     repo.review_vouchers({"ids": [v["id"] for v in repo.list_vouchers(month="2026-10")], "action": "review"},
                          request_id=rid(), actor=REVIEWER)
     status = repo.period_status("2026-10")
     assert status["can_close"], [c for c in status["checks"] if not c["ok"]]
     closed = close(repo, "2026-10")
+    assert closed["closing_voucher_id"] == transfer["id"]
     assert closed["net_profit"] == "150.0000" and closed["closing_voucher_id"]
     tb = {row["code"]: row for row in repo.trial_balance("2026-10")["rows"]}
     assert tb["3103"]["closing_credit"] == "150.0000" and tb["5001"]["closing_credit"] == "0.0000"
@@ -99,7 +105,7 @@ def test_close_order_reopen_and_close_again(repo):  # noqa: F811
     reopened = repo.reopen_period("2026-10", {"reason": "补记十月费用"}, request_id=rid(), actor=ACTOR)
     assert reopened["version"] == 2
     tb = {row["code"]: row for row in repo.trial_balance("2026-10")["rows"]}
-    assert "3103" not in tb and tb["5001"]["closing_credit"] == "300.0000"
+    assert tb["3103"]["closing_credit"] == "150.0000"  # 人工生成的结转凭证反结账后保留
     post(repo, voucher(("560201", "10", ""), ("1001", "", "10"), date="2026-10-25"))
     again = close(repo, "2026-10")
     assert again["version"] == 2 and again["net_profit"] == "140.0000"
@@ -149,4 +155,4 @@ def test_december_close_moves_the_year_profit(repo):  # noqa: F811
     assert tb["310401"]["closing_credit"] == "80.0000" and tb["3103"]["closing_credit"] == "0.0000"
     assert repo.balance_sheet("2026-12")["balanced"]
     repo.reopen_period("2026-12", {"reason": "复核"}, request_id=rid(), actor=ACTOR)
-    assert "310401" not in {row["code"] for row in repo.trial_balance("2026-12")["rows"]}
+    assert repo.period_status("2026-12")["status"] == "open"

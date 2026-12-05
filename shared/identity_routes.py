@@ -55,9 +55,10 @@ def console_permission(method: str, path: str) -> str:
         return handbook_permission(path, read)
     if not read and path.startswith("/finance/periods/") and path.endswith(("/close", "/reopen")):
         return SUPER_ADMIN
-    # Ledger structure, the start month and cancelling posted vouchers.
+    # Ledger structure, the start month, cancelling posted vouchers, 结转模板与结账检查设置（2026-12-05）.
     if not read and (_under(path, "/finance/settings") or _under(path, "/finance/accounts") or _under(path, "/finance/doc-rules")
                      or path == "/finance/sources" or (path.startswith("/finance/sources/") and not path.endswith("/files"))
+                     or _under(path, "/finance/transfer-templates") or path == "/finance/close-rules"
                      or (path.startswith("/finance/vouchers/") and path.endswith("/cancel"))
                      or path in {"/finance/delivery-bills/rules", "/finance/delivery-bills/settings"}
                      or (path.startswith("/finance/delivery-bills/rules/") and path.endswith(("/retire", "/value-added")))

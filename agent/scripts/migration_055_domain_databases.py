@@ -61,6 +61,9 @@ LATER_FINANCE_TABLES = (
     "finance_delivery_drivers", "finance_delivery_driver_settlements", "finance_delivery_driver_settlement_lines",
     # 103: 凭证模板与期初余额。
     "finance_voucher_templates", "finance_opening_balances",
+    # 104: 期末结转模板与结账检查阈值。
+    "finance_transfer_templates",
+    "finance_close_rules",
 )
 
 

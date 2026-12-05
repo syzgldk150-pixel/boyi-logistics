@@ -16,6 +16,7 @@ from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceVal
 from shared.finance.gl.vouchers import _DIMENSION_LIMITS, _LINE_FIELDS, MAX_LINES
 from shared.finance.models import (
     FEE_LEVELS,
+    expected_revision,
     VOUCHER_WORD,
     FinanceActor,
     optional_text,
@@ -106,7 +107,7 @@ class VoucherReviewMixin:
                 if row is None:
                     reason = "凭证不存在"
                 elif row["status"] != "submitted":
-                    reason = "草稿、已冲销或已删除的凭证不用审核"
+                    reason = "草稿、已作废或已删除的凭证不用审核"
                 elif action == "review" and row["reviewed_at"]:
                     reason = "已审核"
                 elif action == "unreview" and not row["reviewed_at"]:
@@ -136,6 +137,45 @@ class VoucherReviewMixin:
 
         return self._write(request_id=request_id, action=f"voucher.{action}", target_type="voucher", target_id="batch",
                            payload={"ids": ids, "action": action}, actor=actor, work=work)
+
+    # ---------- 标错（财务第②期，2026-12-05 用户定：标错未处理不能结账） ----------
+    def flag_voucher_error(self, voucher_id: int, payload: dict[str, Any], *, request_id: Any,
+                           actor: FinanceActor) -> dict[str, Any]:
+        """Mark a submitted voucher as wrong (with the reason) or clear the mark once it is fixed."""
+
+        voucher_id = int(voucher_id)
+        if not isinstance(payload, dict) or set(payload) - {"action", "reason", "expected_revision"}:
+            raise FinanceValidationError("标错请求无效。")
+        action = payload.get("action")
+        if action not in ("flag", "clear"):
+            raise FinanceValidationError("标错操作无效。")
+        revision = expected_revision(payload.get("expected_revision"))
+        reason = optional_text(payload.get("reason"), "标错原因", 255)
+        if action == "flag" and not reason:
+            raise FinanceValidationError("请填写标错原因。", code="ERROR_REASON_REQUIRED")
+
+        def work(cursor: Any) -> dict[str, Any]:
+            row = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
+            if row["status"] != "submitted":
+                raise FinanceError("VOUCHER_NOT_SUBMITTED", "只有已保存的凭证可以标错。")
+            if int(row["revision"]) != revision:
+                raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
+            cursor.execute("SELECT status FROM finance_periods WHERE period_month=%s FOR SHARE", (row["period_month"],))
+            period = fetchone(cursor)
+            if period and period["status"] != "open":
+                raise FinanceError("PERIOD_CLOSED", f"{row['period_month']} 已封账。")
+            if action == "flag":
+                cursor.execute("UPDATE finance_vouchers SET error_note=%s, error_flagged_by=%s, error_flagged_at=CURRENT_TIMESTAMP(6),"
+                               " revision=revision+1 WHERE id=%s", (reason, actor.label, voucher_id))
+            else:
+                if not row["error_flagged_at"]:
+                    raise FinanceError("VOUCHER_NOT_FLAGGED", "这张凭证没有标错。")
+                cursor.execute("UPDATE finance_vouchers SET error_note=NULL, error_flagged_by=NULL, error_flagged_at=NULL,"
+                               " revision=revision+1 WHERE id=%s", (voucher_id,))
+            return self._full_voucher(cursor, voucher_id)
+
+        return self._write(request_id=request_id, action=f"voucher.error_{action}", target_type="voucher", target_id=voucher_id,
+                           payload={"action": action, "reason": reason, "expected_revision": revision}, actor=actor, work=work)
 
     @staticmethod
     def _mark_reviewed(cursor: Any, voucher_id: int, actor: FinanceActor) -> None:

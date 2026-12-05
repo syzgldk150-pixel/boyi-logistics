@@ -205,9 +205,10 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - `templates/finance.html`、`static/finance.js`、`static/finance.css`
   - `routes/finance.py`、`services/finance_ledger.py`（总账接口）、`services/monitoring_finance.py`（`_render_finance`）
   - 规则全部在 `../shared/finance/`：Console 只经 `FinanceRepository(self.repository.connect)` 读写，不在页面或服务里写总账 SQL。
-  - 页签：开单确认、凭证、科目余额表、明细账、序时账、期初余额、往来核销、账龄与对账单、来源与流水、规则与待审、报表、月度封账、科目、设置。凭证分录行可选往来单位。
+  - 页签：开单确认、凭证、科目余额表、明细账、序时账、期初余额、往来核销、账龄与对账单、来源与流水、规则与待审、报表、期末结转、结账、科目、设置。凭证分录行可选往来单位。
   - 凭证日常（财务第①期，2026-12-05，迁移 103）：凭证列表、仿纸凭证录入（键盘）、审核/取消审核、整理断号、模板、A4 一页两张打印与期初余额页签在 `static/finance_vouchers.js`（`finance.js` 经 `root.financeApi` 提供共用工具）；打印用 `static/table_pdf.js` 的 `BoyiTablePdf.fromImages`。规则（保存即记账、审核与自审、修改删除、断号、期初）全在 `../shared/finance/gl/`，页面不判断；细则见 `../agent/docs/finance_module.md` “第①期：凭证日常”，界面规范见 DESIGN.md §7.1。浏览器回归 `tests/test_finance_vouchers_browser.py`。
-  - 封账和反结账只允许超级管理员，检查和结转全部在服务端完成，页面只显示检查结果。
+  - 期末结转与结账（财务第②期，2026-12-05，迁移 104，照好会计）：脚本 `static/finance_close.js`。“期末结转”有系统模板／自定义结转模版两个页签，勾选或全选后点“测算金额”（`GET /finance/transfers?month=&ids=`），有金额的卡片“生成凭证”打开凭证弹窗（`finance_vouchers.js` 的 `openTransferVoucher`，日期固定月末、可改分录，“保存”才经 `POST /finance/transfers/generate` 入账，关掉不保存）；模版“规则设置／编辑／删除”与“新建模版”只给超级管理员（`/finance/transfer-templates`）。“结账”页先“马上检查”，按 `period_status.groups` 分五组显示“共有 N 项类目，其中 M 项有风险”（红色拦、黄色提醒，期末结转组可“去期末结转”），再出现“结账／不结账”；“检查设置”（超级管理员）改提醒项（`/finance/close-rules`）。凭证弹窗“冲销”改称“作废”，另有“标错／取消标错”（`POST /finance/vouchers/{id}/flag`），凭证列表可筛“标错”。金额、检查与能否结账全在 `../shared/finance/`，页面只显示。浏览器回归 `tests/test_finance_close_browser.py`。
+  - 结账和反结账只允许超级管理员，检查全部在服务端完成，页面只显示检查结果；第②期起结账不再自动生成结转凭证。
   - 代账导出两种方式：
     - “导出 CSV”由浏览器导出当前表格；
     - “导出 Excel”调用 `GET /finance/exports/{kind}.xlsx`，由 `shared/finance/exports.py` 和 `xlsx.py` 只用标准库生成，不新增依赖。
@@ -218,7 +219,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - 权限由 `shared/identity_routes.py` 投影：
     - 查看需身份“后台页面”中“财务”为可见（`finance:view`）；
     - 制单和提交需“财务”为可操作（`finance:operate`）；
-    - 冲销凭证、改科目结构、改启用月和默认科目只允许超级管理员。
+    - 作废凭证、改科目结构、改启用月和默认科目、改结转模版与结账检查设置只允许超级管理员。
   - 写请求必须满足：真实 MySQL 后台账号、同源请求、`X-Browser-Request-UUID` 与请求体 `request_id` 一致；修改类请求带 `expected_revision`。
   - 金额在浏览器中只按字符串和整数（万分之一单位）计算，不用浮点数。
   - 旧融辉账户收支工作台已随迁移 067 删除；财务/客服“数据源”页（`/modules/*/data-sources`）及 `module_data_sources.js` 随迁移 102 删除。

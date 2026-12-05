@@ -26,6 +26,8 @@ PL_LINES = (
     ("other_operating", "其他经营损益", 1),
 )
 PL_BELOW = (("non_operating_income", "加：营业外收入", 1), ("non_operating_expense", "减：营业外支出", -1))
+# 所得税费用（5801，财务第②期 2026-12-05 起计提）在利润总额之后扣除。
+AMOUNT_KEYS = tuple(key for key, _, _ in (*PL_LINES, *PL_BELOW)) + ("income_tax",)
 BS_ASSET_LINES = (("cash", "货币资金"), ("receivables", "应收账款"), ("prepayments", "预付账款"),
                   ("other_receivables", "其他应收款"), ("other_assets", "其他资产"))
 BS_LIABILITY_LINES = (("payables", "应付账款"), ("advances_received", "预收账款"), ("payroll_payable", "应付职工薪酬"),
@@ -80,7 +82,7 @@ class StatementsMixin:
 
     def _profit_loss_amounts(self, cursor: Any, start: dt.date, end: dt.date, accounts: dict[str, dict[str, Any]],
                              *, year_to_date: bool = False) -> dict[str, Decimal]:
-        amounts = {key: ZERO for key, _, _ in (*PL_LINES, *PL_BELOW)}
+        amounts = {key: ZERO for key in AMOUNT_KEYS}
         movements = [self._movements(cursor, start, end, exclude_closing=True)]
         if year_to_date:
             # Year to date in the start year of a mid-year start: add the entered 本年累计.
@@ -103,7 +105,7 @@ class StatementsMixin:
         )
         result: dict[str, dict[str, Decimal]] = {}
         for row in fetchall(cursor):
-            amounts = result.setdefault(row["dim"], {key: ZERO for key, _, _ in (*PL_LINES, *PL_BELOW)})
+            amounts = result.setdefault(row["dim"], {key: ZERO for key in AMOUNT_KEYS})
             self._add_pl(amounts, accounts[row["account_code"]], Decimal(row["d"]), Decimal(row["c"]))
         return result
 
@@ -120,7 +122,8 @@ class StatementsMixin:
             total += amounts[key] * sign
             lines.append({"key": key, "label": label, "amount": amounts[key]})
         lines.append({"key": "total_profit", "label": "三、利润总额", "amount": total, "subtotal": True})
-        lines.append({"key": "income_tax", "label": "减：所得税费用", "amount": ZERO})
+        lines.append({"key": "income_tax", "label": "减：所得税费用", "amount": amounts["income_tax"]})
+        total -= amounts["income_tax"]
         lines.append({"key": "net_profit", "label": "四、净利润", "amount": total, "subtotal": True})
         return lines, total
 
@@ -152,12 +155,12 @@ class StatementsMixin:
             if scope == "year":
                 for code, (debit, credit) in self._opening_ytd(cursor, start.year).items():
                     if accounts[code]["root_type"] == "profit_loss":
-                        self._add_pl(by_value.setdefault("", {key: ZERO for key, _, _ in (*PL_LINES, *PL_BELOW)}),
+                        self._add_pl(by_value.setdefault("", {key: ZERO for key in AMOUNT_KEYS}),
                                      accounts[code], debit, credit)
             values = sorted(v for v in by_value if v) + ([""] if "" in by_value else [])
             columns = [{"key": value, "label": value or "未指定"} for value in values]
             per_column = {value: self._profit_loss_lines(by_value[value])[0] for value in values}
-            total_amounts = {key: sum((by_value[v][key] for v in values), ZERO) for key, _, _ in (*PL_LINES, *PL_BELOW)}
+            total_amounts = {key: sum((by_value[v][key] for v in values), ZERO) for key in AMOUNT_KEYS}
             total_lines, total_profit = self._profit_loss_lines(total_amounts)
             rows = []
             for index, line in enumerate(total_lines):

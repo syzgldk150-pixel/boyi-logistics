@@ -4,7 +4,7 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261205-voucher">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261205-transfer">{% endblock %}
 
 
 {% block content %}
@@ -21,7 +21,8 @@
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-sources" id="finance-tab-sources" data-tab="sources" tabindex="-1">来源与流水</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-rules" id="finance-tab-rules" data-tab="rules" tabindex="-1">规则与待审</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-statements" id="finance-tab-statements" data-tab="statements" tabindex="-1">报表</button>
-    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-periods" id="finance-tab-periods" data-tab="periods" tabindex="-1">月度封账</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-transfers" id="finance-tab-transfers" data-tab="transfers" tabindex="-1">期末结转</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-periods" id="finance-tab-periods" data-tab="periods" tabindex="-1">结账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-accounts" id="finance-tab-accounts" data-tab="accounts" tabindex="-1">科目</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-settings" id="finance-tab-settings" data-tab="settings" tabindex="-1">设置</button>
   </div>
@@ -53,7 +54,7 @@
       <label class="finance-field">状态
         <select class="review-input" data-voucher-status>
           <option value="">全部</option><option value="unreviewed">未审核</option><option value="reviewed">已审核</option>
-          <option value="draft">草稿</option><option value="cancelled">已冲销</option><option value="deleted">已删除</option>
+          <option value="flagged">标错</option><option value="draft">草稿</option><option value="cancelled">已作废</option><option value="deleted">已删除</option>
         </select>
       </label>
       <label class="finance-field finance-field--search">搜索 <input class="review-input" type="search" maxlength="64" placeholder="凭证号 / 摘要 / 科目 / 金额" data-voucher-query></label>
@@ -291,22 +292,39 @@
     <div class="table-wrap"><table class="finance-table" data-report-table><thead data-report-head></thead><tbody data-report-rows></tbody><tfoot data-report-foot></tfoot></table></div>
   </div>
 
+  <div class="finance-panel" role="tabpanel" id="finance-panel-transfers" aria-labelledby="finance-tab-transfers" data-panel="transfers" hidden>
+    <div class="finance-toolbar">
+      <label class="finance-field">月份 <input class="review-input" type="month" data-transfer-month></label>
+      <div class="finance-segment" role="group" aria-label="模板分类">
+        <button type="button" class="finance-segment-item" aria-pressed="true" data-transfer-group="system">系统模板</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-transfer-group="custom">自定义结转模版</button>
+      </div>
+      <label class="finance-check"><input type="checkbox" data-transfer-all> 全选</label>
+      <button type="button" class="primary-btn" data-transfer-measure>测算金额</button>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-transfer-new hidden>新建模版</button>{% endif %}
+      <span class="finance-badge" data-transfer-period></span>
+    </div>
+    <p class="section-note" data-transfer-note>勾选模板后点“测算金额”，再对有金额的模板点“生成凭证”：凭证在弹窗里可以修改，点“保存”才入账（和其他凭证一样要审核），关掉弹窗不保存。重复测算只生成还没转的差额。</p>
+    <div class="finance-transfer-grid" data-transfer-cards aria-live="polite"></div>
+  </div>
+
   <div class="finance-panel" role="tabpanel" id="finance-panel-periods" aria-labelledby="finance-tab-periods" data-panel="periods" hidden>
     <div class="finance-toolbar">
       <label class="finance-field">月份 <input class="review-input" type="month" data-period-month></label>
-      <button type="button" class="ghost-btn" data-period-refresh>检查</button>
-      {% if is_super_admin %}<button type="button" class="primary-btn" data-period-close>封账</button>
-      <button type="button" class="ghost-btn ghost-btn--danger" data-period-reopen>反结账</button>{% endif %}
+      <button type="button" class="primary-btn" data-period-refresh>马上检查</button>
+      {% if is_super_admin %}<button type="button" class="ghost-btn ghost-btn--danger" data-period-reopen>反结账</button>
+      <button type="button" class="ghost-btn" data-close-rules-open>检查设置</button>{% endif %}
       <span class="finance-badge" data-period-badge></span>
     </div>
-    <p class="section-note">封账由服务端重算全部检查；通过后自动生成期末结转凭证（12 月另结转本年利润到未分配利润）、写入余额快照并锁定当月，之后任何凭证、核销和流水都不能再改动该月。反结账只能从最近封账的月份开始，必须填写原因，原快照保留。{% if not is_super_admin %}封账和反结账需要超级管理员。{% endif %}</p>
+    <p class="section-note">先点“马上检查”，看完每一组再决定“结账 / 不结账”。红色是不能结账的问题，要先处理；黄色只是提醒，不影响结账。损益没结转、凭证没审核完、有标错没处理时不能结账。结账后该月不能再记账；反结账只能从最近结账的月份开始，必须填写原因，人工生成的结转凭证保留。{% if not is_super_admin %}结账和反结账需要超级管理员。{% endif %}</p>
+    <div class="finance-close-groups" data-period-groups></div>
+    <div class="finance-dialog-actions" data-period-decide hidden>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-period-skip>不结账</button>
+      <button type="button" class="primary-btn" data-period-close>结账</button>{% endif %}
+    </div>
+    <h2 class="finance-subhead">结账记录</h2>
     <div class="table-wrap"><table class="finance-table">
-      <thead><tr><th scope="col">检查项</th><th scope="col">结果</th><th scope="col">说明</th></tr></thead>
-      <tbody data-period-checks></tbody>
-    </table></div>
-    <h3 class="finance-subhead">封账记录</h3>
-    <div class="table-wrap"><table class="finance-table">
-      <thead><tr><th scope="col">版本</th><th scope="col">状态</th><th scope="col" class="num">本月净利润</th><th scope="col">封账人</th><th scope="col">封账时间</th><th scope="col">反结账</th></tr></thead>
+      <thead><tr><th scope="col">版本</th><th scope="col">状态</th><th scope="col" class="num">本月净利润</th><th scope="col">结账人</th><th scope="col">结账时间</th><th scope="col">反结账</th></tr></thead>
       <tbody data-period-history></tbody>
     </table></div>
   </div>
@@ -381,6 +399,27 @@
     <footer class="finance-dialog-actions finance-voucher-actions" data-voucher-actions></footer>
   </form>
 </dialog>
+
+<dialog class="finance-dialog finance-dialog--medium" data-transfer-dialog aria-labelledby="finance-transfer-title">
+  <form method="dialog" class="finance-dialog-body" data-transfer-form novalidate>
+    <header class="finance-dialog-head"><h2 id="finance-transfer-title" data-transfer-title>规则设置</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <div class="finance-transfer-form" data-transfer-fields></div>
+    <p class="finance-status" role="status" aria-live="polite" data-transfer-message></p>
+    <footer class="finance-dialog-actions"><button type="button" class="ghost-btn" data-dialog-close>取消</button><button type="submit" class="primary-btn">保存</button></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--medium" data-close-rules-dialog aria-labelledby="finance-close-rules-title">
+  <form method="dialog" class="finance-dialog-body" data-close-rules-form novalidate>
+    <header class="finance-dialog-head"><h2 id="finance-close-rules-title">结账检查设置</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <p class="section-note">这些都只是提醒项，不拦结账。多个科目用逗号隔开；科目填上级时检查它下面的末级科目；不想查的费用项把科目清空。</p>
+    <div class="finance-transfer-form" data-close-rules-fields></div>
+    <p class="finance-status" role="status" aria-live="polite" data-close-rules-message></p>
+    <footer class="finance-dialog-actions"><button type="button" class="ghost-btn" data-dialog-close>取消</button><button type="submit" class="primary-btn">保存</button></footer>
+  </form>
+</dialog>
+
+<datalist id="finance-account-options" data-account-options></datalist>
 
 <dialog class="finance-dialog finance-dialog--narrow" data-template-dialog aria-labelledby="finance-template-title">
   <div class="finance-dialog-body">
@@ -508,5 +547,6 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261205-voucher"></script>
-<script src="/static/finance_vouchers.js?v=20261205-voucher"></script>{% endblock %}
+<script src="/static/finance.js?v=20261205-transfer"></script>
+<script src="/static/finance_vouchers.js?v=20261205-transfer"></script>
+<script src="/static/finance_close.js?v=20261205-transfer"></script>{% endblock %}
