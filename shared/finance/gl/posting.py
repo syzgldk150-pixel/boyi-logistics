@@ -105,15 +105,33 @@ class PostingMixin:
     def _submit_in_tx(self, cursor: Any, voucher_id: int, actor: FinanceActor, *, revision: int | None = None) -> dict[str, Any]:
         """Post a draft inside the caller's transaction (the single GL write path)."""
 
-        settings = self._load_settings(cursor, lock="FOR SHARE")
-        start_month = settings["start_month"]
-        if not start_month:
-            raise FinanceError("START_MONTH_REQUIRED", "请先在财务设置中设定总账启用月。")
+        self._load_settings(cursor, lock="FOR SHARE")  # settings before the voucher row, as every writer does
         voucher = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
         if voucher["status"] != "draft":
             raise FinanceError("VOUCHER_NOT_DRAFT", "凭证已提交或已冲销。")
         if revision is not None and int(voucher["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
+        debit, credit = self._post_gl(cursor, voucher, actor)
+        voucher_no = self._next_voucher_no(cursor, voucher["period_month"])
+        cursor.execute(
+            "UPDATE finance_vouchers SET status='submitted', voucher_no=%s, total_debit=%s, total_credit=%s,"
+            " submitted_by=%s, submitted_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE id=%s",
+            (voucher_no, debit, credit, actor.label, voucher_id),
+        )
+        return self._full_voucher(cursor, voucher_id)
+
+    def _post_gl(self, cursor: Any, voucher: dict[str, Any], actor: FinanceActor) -> tuple[Decimal, Decimal]:
+        """Check the voucher's current lines and write them to the GL; returns (debit, credit).
+
+        Shared by first submission and by re-posting an edited, unreviewed voucher
+        (whose earlier GL rows were reversed first by ``_reverse_gl``).
+        """
+
+        voucher_id = int(voucher["id"])
+        settings = self._load_settings(cursor, lock="FOR SHARE")
+        start_month = settings["start_month"]
+        if not start_month:
+            raise FinanceError("START_MONTH_REQUIRED", "请先在财务设置中设定总账启用月。")
         period = voucher["period_month"]
         if period < start_month:
             raise FinanceError("BEFORE_START_MONTH", f"记账日期早于总账启用月 {start_month}。")
@@ -135,7 +153,6 @@ class PostingMixin:
             raise FinanceError("VOUCHER_ZERO", "凭证金额不能为 0。")
         self._lock_open_period(cursor, period)
         self._check_postable_accounts(cursor, lines)
-        voucher_no = self._next_voucher_no(cursor, period)
         cursor.executemany(
             "INSERT INTO finance_gl_entries (voucher_id, voucher_line_id, entry_kind, posting_date, period_month,"
             f" {_GL_COPY_COLUMNS}, created_by) VALUES (%s, %s, 'original', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -146,21 +163,16 @@ class PostingMixin:
                 for line in lines
             ],
         )
-        cursor.execute(
-            "UPDATE finance_vouchers SET status='submitted', voucher_no=%s, total_debit=%s, total_credit=%s,"
-            " submitted_by=%s, submitted_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE id=%s",
-            (voucher_no, debit, credit, actor.label, voucher_id),
-        )
         self._verify_posted(cursor, voucher_id, count=len(lines), debit=debit, credit=credit)
         recorded = self._record_open_items(cursor, voucher_id)
         cursor.execute(
             "SELECT COUNT(*) AS n FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
-            " WHERE g.voucher_id=%s AND g.entry_kind='original' AND a.requires_party=1",
+            " WHERE g.voucher_id=%s AND g.entry_kind='original' AND g.is_cancelled=0 AND a.requires_party=1",
             (voucher_id,),
         )
         if recorded != int(fetchone(cursor)["n"]):
             raise FinanceError("GL_READBACK_MISMATCH", "往来未清项与总账分录数量不一致，本次提交已撤销。", http_status=500)
-        return self._full_voucher(cursor, voucher_id)
+        return debit, credit
 
     @staticmethod
     def _verify_posted(cursor: Any, voucher_id: int, *, count: int, debit: Decimal, credit: Decimal) -> None:
@@ -197,6 +209,22 @@ class PostingMixin:
             raise FinanceError("VOUCHER_NOT_SUBMITTED", "只有已提交的凭证可以冲销。")
         if revision is not None and int(voucher["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
+        self._reverse_gl(cursor, voucher, actor, "冲销")
+        cursor.execute(
+            "UPDATE finance_vouchers SET status='cancelled', cancelled_by=%s, cancelled_at=CURRENT_TIMESTAMP(6),"
+            " cancel_reason=%s, revision=revision+1 WHERE id=%s",
+            (actor.label, reason, voucher_id),
+        )
+        return self._full_voucher(cursor, voucher_id)
+
+    def _reverse_gl(self, cursor: Any, voucher: dict[str, Any], actor: FinanceActor, label: str) -> None:
+        """Mirror every active GL row of a submitted voucher and flag both sides cancelled.
+
+        The voucher's period must be open and its open items unallocated. Used by
+        冲销, by deleting an unreviewed voucher and before re-posting an edit.
+        """
+
+        voucher_id = int(voucher["id"])
         self._lock_open_period(cursor, voucher["period_month"])
         self._release_open_items(cursor, voucher_id)
         cursor.execute(
@@ -206,15 +234,15 @@ class PostingMixin:
         )
         originals = fetchall(cursor)
         if not originals:
-            raise FinanceError("GL_READBACK_MISMATCH", "该凭证没有有效分录，无法冲销。", http_status=500)
+            raise FinanceError("GL_READBACK_MISMATCH", "该凭证没有有效分录，无法处理。", http_status=500)
         cursor.executemany(
             "INSERT INTO finance_gl_entries (voucher_id, voucher_line_id, entry_kind, posting_date, period_month,"
-            f" {_GL_COPY_COLUMNS}, is_cancelled, created_by) VALUES (%s, %s, 'reversal', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s)",
+            f" {_GL_COPY_COLUMNS}, is_cancelled, created_by) VALUES (%s, %s, 'reversal', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (voucher_id, row["voucher_line_id"], row["posting_date"], row["period_month"], row["account_code"],
-                 row["credit"], row["debit"], f"冲销：{row['summary']}"[:255], row["site_code"], row["source_id"],
+                 row["credit"], row["debit"], f"{label}：{row['summary']}"[:255], row["site_code"], row["source_id"],
                  row["business_line"], row["fee_level"], row["waybill_no"], row["party_id"], row["source_line_id"],
-                 actor.label)
+                 1, actor.label)
                 for row in originals
             ],
         )
@@ -222,15 +250,9 @@ class PostingMixin:
             "UPDATE finance_gl_entries SET is_cancelled=1 WHERE voucher_id=%s AND entry_kind='original'", (voucher_id,)
         )
         cursor.execute(
-            "UPDATE finance_vouchers SET status='cancelled', cancelled_by=%s, cancelled_at=CURRENT_TIMESTAMP(6),"
-            " cancel_reason=%s, revision=revision+1 WHERE id=%s",
-            (actor.label, reason, voucher_id),
-        )
-        cursor.execute(
             "SELECT account_code, SUM(debit) - SUM(credit) AS net, SUM(is_cancelled=0) AS active"
             " FROM finance_gl_entries WHERE voucher_id=%s GROUP BY account_code",
             (voucher_id,),
         )
         if any(Decimal(row["net"]) != 0 or int(row["active"]) for row in fetchall(cursor)):
-            raise FinanceError("GL_READBACK_MISMATCH", "冲销回读不为零，本次冲销已撤销。", http_status=500)
-        return self._full_voucher(cursor, voucher_id)
+            raise FinanceError("GL_READBACK_MISMATCH", f"{label}回读不为零，本次操作已撤销。", http_status=500)

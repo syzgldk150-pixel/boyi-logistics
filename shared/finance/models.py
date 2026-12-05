@@ -35,6 +35,8 @@ class FinanceActor:
 
     actor_id: str
     name: str
+    # Super administrators may review their own vouchers (2026-12-05 用户定).
+    is_super_admin: bool = False
 
     def __post_init__(self) -> None:
         if not str(self.actor_id or "").strip():

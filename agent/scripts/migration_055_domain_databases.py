@@ -59,6 +59,8 @@ LATER_FINANCE_TABLES = (
     "finance_delivery_bill_settings",
     # 097: 派件账单司机与司机结算单。
     "finance_delivery_drivers", "finance_delivery_driver_settlements", "finance_delivery_driver_settlement_lines",
+    # 103: 凭证模板与期初余额。
+    "finance_voucher_templates", "finance_opening_balances",
 )
 
 

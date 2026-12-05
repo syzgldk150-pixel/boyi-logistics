@@ -4,17 +4,18 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261120-grid">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261205-voucher">{% endblock %}
 
 
 {% block content %}
-<section class="finance-ledger" data-finance-ledger data-can-manage="{{ 'true' if can_manage else 'false' }}" data-super-admin="{{ 'true' if is_super_admin else 'false' }}">
+<section class="finance-ledger" data-finance-ledger data-can-manage="{{ 'true' if can_manage else 'false' }}" data-super-admin="{{ 'true' if is_super_admin else 'false' }}" data-user-id="{{ current_user_id }}">
   <div class="finance-tabs" role="tablist" aria-label="财务功能">
     <button type="button" role="tab" class="finance-tab" aria-selected="true" aria-controls="finance-panel-waybills" id="finance-tab-waybills" data-tab="waybills">开单确认</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-vouchers" id="finance-tab-vouchers" data-tab="vouchers" tabindex="-1">凭证</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-trial" id="finance-tab-trial" data-tab="trial" tabindex="-1">科目余额表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-ledger" id="finance-tab-ledger" data-tab="ledger" tabindex="-1">明细账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-journal" id="finance-tab-journal" data-tab="journal" tabindex="-1">序时账</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-opening" id="finance-tab-opening" data-tab="opening" tabindex="-1">期初余额</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-parties" id="finance-tab-parties" data-tab="parties" tabindex="-1">往来核销</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-aging" id="finance-tab-aging" data-tab="aging" tabindex="-1">账龄与对账单</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-sources" id="finance-tab-sources" data-tab="sources" tabindex="-1">来源与流水</button>
@@ -47,20 +48,60 @@
   </div>
 
   <div class="finance-panel" role="tabpanel" id="finance-panel-vouchers" aria-labelledby="finance-tab-vouchers" data-panel="vouchers" hidden>
-    <div class="finance-toolbar">
+    <form class="finance-toolbar" data-voucher-filters>
       <label class="finance-field">月份 <input class="review-input" type="month" data-voucher-month></label>
       <label class="finance-field">状态
         <select class="review-input" data-voucher-status>
-          <option value="">全部</option><option value="draft">草稿</option><option value="submitted">已提交</option><option value="cancelled">已冲销</option>
+          <option value="">全部</option><option value="unreviewed">未审核</option><option value="reviewed">已审核</option>
+          <option value="draft">草稿</option><option value="cancelled">已冲销</option><option value="deleted">已删除</option>
         </select>
       </label>
-      <button type="button" class="ghost-btn" data-voucher-refresh>查询</button>
+      <label class="finance-field finance-field--search">搜索 <input class="review-input" type="search" maxlength="64" placeholder="凭证号 / 摘要 / 科目 / 金额" data-voucher-query></label>
+      <button type="submit" class="ghost-btn" data-voucher-refresh>查询</button>
       {% if can_manage %}<button type="button" class="primary-btn" data-voucher-new>新建凭证</button>{% endif %}
+    </form>
+    <section class="finance-vlist" aria-labelledby="finance-vlist-title">
+      <header class="finance-vlist-head">
+        <h2 id="finance-vlist-title">凭证</h2><span class="section-note" data-voucher-counts></span>
+        <span class="finance-spacer"></span>
+        {% if can_manage %}<button type="button" class="ghost-btn" data-voucher-renumber>整理断号</button>{% endif %}
+        <button type="button" class="ghost-btn" data-voucher-excel>导出 Excel</button>
+      </header>
+      <div class="finance-vlist-select" data-voucher-selectbar>
+        <label class="finance-check"><input type="checkbox" data-voucher-select-all> <span data-voucher-selected>全选</span></label>
+        <span class="finance-spacer"></span>
+        {% if can_manage %}<button type="button" class="primary-btn" data-voucher-batch="review" disabled>审核</button>
+        <button type="button" class="ghost-btn" data-voucher-batch="unreview" disabled>取消审核</button>{% endif %}
+        <button type="button" class="ghost-btn" data-voucher-batch="print" disabled>打印</button>
+      </div>
+      <div class="finance-vlist-body" data-voucher-blocks aria-live="polite"></div>
+    </section>
+    <p class="section-note">保存即记入总账，状态为“未审核”；未审核前可直接修改、删除，已审核要先取消审核。制单人不能审核自己的凭证（超级管理员除外），系统生成的凭证也要审核；封账前本月凭证必须全部审核。</p>
+  </div>
+
+  <div class="finance-panel" role="tabpanel" id="finance-panel-opening" aria-labelledby="finance-tab-opening" data-panel="opening" hidden>
+    <div class="finance-toolbar finance-toolbar--center">
+      <span class="finance-field-inline">启用期间 <strong data-opening-month>—</strong></span>
+      <div class="finance-segment" role="group" aria-label="科目类别" data-opening-roots>
+        <button type="button" class="finance-segment-item" aria-pressed="true" data-root="asset">资产</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-root="liability">负债</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-root="equity">权益</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-root="cost">成本</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-root="profit_loss">损益</button>
+      </div>
+      <span class="finance-spacer"></span>
+      <a class="ghost-btn" href="/finance/exports/opening-balances.xlsx?blank=1" download>下载模板</a>
+      {% if can_manage %}<label class="ghost-btn finance-file-btn">导入<input type="file" accept=".xlsx" data-opening-import hidden></label>{% endif %}
+      <a class="ghost-btn" href="/finance/exports/opening-balances.xlsx" download>导出</a>
+      {% if can_manage %}<button type="button" class="primary-btn" data-opening-save>保存</button>{% endif %}
     </div>
-    <div class="table-wrap"><table class="finance-table">
-      <thead><tr><th scope="col">凭证号</th><th scope="col">日期</th><th scope="col">类型</th><th scope="col">摘要</th><th scope="col" class="num">借方合计</th><th scope="col" class="num">贷方合计</th><th scope="col">状态</th><th scope="col">制单人</th></tr></thead>
-      <tbody data-voucher-rows></tbody>
+    <p class="section-note" data-opening-note></p>
+    <div class="table-wrap"><table class="finance-table finance-opening" data-opening-table>
+      <thead><tr data-opening-head></tr></thead>
+      <tbody data-opening-rows></tbody>
     </table></div>
+    <div class="finance-trial" data-opening-trial></div>
+    <p class="section-note">年初余额 = 期初余额 − 本年累计借方 + 本年累计贷方（借方科目；贷方科目相反），上级科目由下级汇总，灰格由系统计算。损益类科目只填本年累计发生额，利润表的本年累计据此计算。保存后系统生成启用月的期初凭证记入总账（需审核）；只有启用月未封账时能改，试算不平衡时不能封账。</p>
   </div>
 
   <div class="finance-panel" role="tabpanel" id="finance-panel-trial" aria-labelledby="finance-tab-trial" data-panel="trial" hidden>
@@ -300,27 +341,64 @@
   </div>
 </section>
 
-<dialog class="finance-dialog" data-voucher-dialog aria-labelledby="finance-voucher-title">
+<dialog class="finance-dialog finance-voucher-dialog" data-voucher-dialog aria-labelledby="finance-voucher-title">
   <form method="dialog" class="finance-dialog-body" data-voucher-form>
     <header class="finance-dialog-head">
-      <h2 id="finance-voucher-title" data-voucher-title>新建凭证</h2>
+      <h2 id="finance-voucher-title">记账凭证</h2><span data-voucher-state></span>
+      <span class="finance-spacer"></span>
+      <button type="button" class="ghost-btn" data-voucher-prev>‹ 上一张</button>
+      <button type="button" class="ghost-btn" data-voucher-next>下一张 ›</button>
       <button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button>
     </header>
     <div class="finance-voucher-meta">
-      <label class="finance-field">记账日期 <input class="review-input" type="date" name="posting_date" required></label>
-      <label class="finance-field">类型
-        <select class="review-input" name="voucher_type"><option value="manual">记账凭证</option><option value="opening">期初凭证</option></select>
-      </label>
-      <label class="finance-field finance-field--wide">摘要 <input class="review-input" name="summary" maxlength="255"></label>
+      <span class="finance-field-inline">记字第 <output class="finance-voucher-no" data-voucher-no>保存后自动编号</output> 号</span>
+      <label class="finance-field-inline">日期 <input class="review-input" type="date" name="posting_date" required></label>
+      <span class="finance-spacer"></span>
+      <label class="finance-field-inline">附单据 <input class="review-input finance-attach" type="number" name="attachment_count" min="0" max="999" step="1" inputmode="numeric"> 张</label>
     </div>
-    <div class="table-wrap"><table class="finance-table finance-lines">
-      <thead><tr><th scope="col">摘要</th><th scope="col">科目</th><th scope="col">往来单位</th><th scope="col">运单号</th><th scope="col">网点</th><th scope="col">业务线</th><th scope="col" class="num">借方</th><th scope="col" class="num">贷方</th><th scope="col"><span class="sr-only">删除</span></th></tr></thead>
+    <p class="finance-keyhint" data-voucher-keyhint>
+      <span><kbd>Enter</kbd> 下一格，最后一行再回车自动加行</span>
+      <span><kbd>=</kbd> 本格补成借贷差额</span>
+      <span><kbd>空格</kbd> 借贷互换</span>
+      <span><kbd>..</kbd> 复制上一行摘要，<kbd>//</kbd> 复制第一行摘要</span>
+      <span><kbd>Ctrl</kbd>+<kbd>S</kbd> 保存，<kbd>Ctrl</kbd>+<kbd>Enter</kbd> 保存并新增</span>
+    </p>
+    <div class="finance-voucher-wrap" tabindex="0" role="region" aria-label="凭证分录"><table class="finance-voucher-grid">
+      <colgroup><col class="finance-vcol-summary"><col class="finance-vcol-account"><col class="finance-vcol-amount"><col class="finance-vcol-amount"><col class="finance-vcol-remove"></colgroup>
+      <thead>
+        <tr><th scope="col" rowspan="2">摘要</th><th scope="col" rowspan="2">会计科目</th><th scope="col">借方金额</th><th scope="col">贷方金额</th><th scope="col" rowspan="2"><span class="sr-only">删除行</span></th></tr>
+        <tr><th scope="col" class="finance-digits-cell"><span class="sr-only">金额位（亿至分）</span><span class="finance-digits finance-digits--head" data-digit-head aria-hidden="true"></span></th><th scope="col" class="finance-digits-cell"><span class="sr-only">金额位（亿至分）</span><span class="finance-digits finance-digits--head" data-digit-head aria-hidden="true"></span></th></tr>
+      </thead>
       <tbody data-line-rows></tbody>
-      <tfoot><tr><td colspan="6"><button type="button" class="ghost-btn" data-line-add>添加分录</button></td><td class="num" data-line-debit>0.00</td><td class="num" data-line-credit>0.00</td><td></td></tr></tfoot>
+      <tfoot><tr>
+        <th scope="row" colspan="2" class="finance-voucher-sum" data-voucher-capital>合计：</th>
+        <td class="finance-digits-cell"><span class="finance-digits" data-total-debit></span></td>
+        <td class="finance-digits-cell"><span class="finance-digits" data-total-credit></span></td><td></td>
+      </tr></tfoot>
     </table></div>
+    <div class="finance-voucher-foot"><span data-voucher-people></span><span data-voucher-balance></span></div>
     <p class="finance-status" role="status" aria-live="polite" data-voucher-message></p>
-    <footer class="finance-dialog-actions" data-voucher-actions></footer>
+    <footer class="finance-dialog-actions finance-voucher-actions" data-voucher-actions></footer>
   </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-template-dialog aria-labelledby="finance-template-title">
+  <div class="finance-dialog-body">
+    <header class="finance-dialog-head"><h2 id="finance-template-title">凭证模板</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <ul class="finance-template-list" data-template-list></ul>
+    <p class="finance-status" role="status" aria-live="polite" data-template-message></p>
+  </div>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-opening-party-dialog aria-labelledby="finance-opening-party-title">
+  <div class="finance-dialog-body">
+    <header class="finance-dialog-head"><h2 id="finance-opening-party-title" data-opening-party-title>按往来单位录入</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <div class="table-wrap"><table class="finance-table finance-opening">
+      <thead><tr data-opening-party-head></tr></thead>
+      <tbody data-opening-party-rows></tbody>
+    </table></div>
+    <footer class="finance-dialog-actions"><button type="button" class="ghost-btn" data-opening-party-add>添加往来单位</button><span class="finance-spacer"></span><button type="button" class="primary-btn" data-opening-party-done>完成</button></footer>
+  </div>
 </dialog>
 
 <dialog class="finance-dialog finance-dialog--narrow" data-account-dialog aria-labelledby="finance-account-title">
@@ -429,4 +507,6 @@
 </dialog>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance.js?v=20261203-a11y"></script>{% endblock %}
+{% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
+<script src="/static/finance.js?v=20261205-voucher"></script>
+<script src="/static/finance_vouchers.js?v=20261205-voucher"></script>{% endblock %}

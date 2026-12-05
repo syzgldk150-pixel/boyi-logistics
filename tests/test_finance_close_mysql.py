@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from shared.finance import FinanceError
+from shared.finance import FinanceActor, FinanceError
 from tests.test_finance_gl_mysql import ACTOR, database, post, repo, require_loopback, rid, start, voucher  # noqa: F401
 from tests.test_finance_intake_mysql import online_source, rows, submit, batch  # noqa: F401
 from tests.test_finance_waybill_posting_mysql import waybills  # noqa: F401
@@ -22,7 +22,14 @@ def october(repo):  # noqa: F811
     post(repo, voucher(("560201", "30", ""), ("1001", "", "30"), date="2026-10-20"))
 
 
+REVIEWER = FinanceActor("8", "测试主管")
+
+
 def close(repo, month):  # noqa: F811
+    # 2026-12-05：封账前当月凭证必须全部审核（制单人以外的人审）。
+    pending = [v["id"] for v in repo.list_vouchers(month=month, status="unreviewed")]
+    if pending:
+        repo.review_vouchers({"ids": pending, "action": "review"}, request_id=rid(), actor=REVIEWER)
     return repo.close_period(month, {}, request_id=rid(), actor=ACTOR)
 
 
@@ -51,6 +58,10 @@ def test_statements_reconcile_with_the_ledger(repo):  # noqa: F811
 
 def test_close_moves_profit_snapshots_and_locks_the_month(repo):  # noqa: F811
     october(repo)
+    status = repo.period_status("2026-10")
+    assert [c["key"] for c in status["checks"] if not c["ok"]] == ["all_reviewed"]
+    repo.review_vouchers({"ids": [v["id"] for v in repo.list_vouchers(month="2026-10")], "action": "review"},
+                         request_id=rid(), actor=REVIEWER)
     status = repo.period_status("2026-10")
     assert status["can_close"], [c for c in status["checks"] if not c["ok"]]
     closed = close(repo, "2026-10")

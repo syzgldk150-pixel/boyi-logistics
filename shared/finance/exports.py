@@ -8,7 +8,7 @@ from typing import Any, Mapping
 from shared.finance.errors import FinanceValidationError
 from shared.finance.xlsx import write_xlsx
 
-EXPORT_KINDS = ("trial-balance", "journal", "ledger", "profit-loss", "balance-sheet", "cash-flow", "waybill-margin", "aging", "statement")
+EXPORT_KINDS = ("opening-balances", "trial-balance", "journal", "ledger", "profit-loss", "balance-sheet", "cash-flow", "waybill-margin", "aging", "statement")
 
 
 def _n(value: Any) -> Decimal | str:
@@ -25,6 +25,8 @@ def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple
     if kind not in EXPORT_KINDS:
         raise FinanceValidationError("导出类型无效。")
     rows: list[list[Any]]
+    if kind == "opening-balances":
+        return repository.opening_balances_xlsx(blank=_q(params, "blank") == "1")
     if kind == "trial-balance":
         data = repository.trial_balance(_q(params, "month"), include_zero=_q(params, "include_zero") == "1")
         rows = [["科目代码", "科目名称", "期初借方", "期初贷方", "本期借方", "本期贷方", "期末借方", "期末贷方"]]

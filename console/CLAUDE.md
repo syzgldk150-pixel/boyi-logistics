@@ -205,7 +205,8 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - `templates/finance.html`、`static/finance.js`、`static/finance.css`
   - `routes/finance.py`、`services/finance_ledger.py`（总账接口）、`services/monitoring_finance.py`（`_render_finance`）
   - 规则全部在 `../shared/finance/`：Console 只经 `FinanceRepository(self.repository.connect)` 读写，不在页面或服务里写总账 SQL。
-  - 页签：开单确认、凭证、科目余额表、明细账、序时账、往来核销、账龄与对账单、来源与流水、规则与待审、报表、月度封账、科目、设置。凭证分录行可选往来单位。
+  - 页签：开单确认、凭证、科目余额表、明细账、序时账、期初余额、往来核销、账龄与对账单、来源与流水、规则与待审、报表、月度封账、科目、设置。凭证分录行可选往来单位。
+  - 凭证日常（财务第①期，2026-12-05，迁移 103）：凭证列表、仿纸凭证录入（键盘）、审核/取消审核、整理断号、模板、A4 一页两张打印与期初余额页签在 `static/finance_vouchers.js`（`finance.js` 经 `root.financeApi` 提供共用工具）；打印用 `static/table_pdf.js` 的 `BoyiTablePdf.fromImages`。规则（保存即记账、审核与自审、修改删除、断号、期初）全在 `../shared/finance/gl/`，页面不判断；细则见 `../agent/docs/finance_module.md` “第①期：凭证日常”，界面规范见 DESIGN.md §7.1。浏览器回归 `tests/test_finance_vouchers_browser.py`。
   - 封账和反结账只允许超级管理员，检查和结转全部在服务端完成，页面只显示检查结果。
   - 代账导出两种方式：
     - “导出 CSV”由浏览器导出当前表格；

@@ -258,8 +258,8 @@
     return images;
   }
 
-  // 最小 PDF：每页一张 JPEG 铺满。
-  function pdfBytes(images) {
+  // 最小 PDF：每页一张 JPEG 铺满。size 为页面（pt）与图片（px）尺寸，默认 A4 横向；记账凭证用 A4 纵向（2026-12-05）。
+  function pdfBytes(images, size = { pageW: PAGE_W, pageH: PAGE_H, width: W, height: H }) {
     const encoder = new TextEncoder();
     const chunks = [];
     const offsets = [];
@@ -277,10 +277,10 @@
     object(2, `<< /Type /Pages /Count ${images.length} /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] >>`);
     images.forEach((jpeg, index) => {
       const pageId = pageIds[index], contentId = pageId + 1, imageId = pageId + 2;
-      const content = encoder.encode(`q ${PAGE_W} 0 0 ${PAGE_H} 0 0 cm /Im0 Do Q`);
-      object(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /XObject << /Im0 ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+      const content = encoder.encode(`q ${size.pageW} 0 0 ${size.pageH} 0 0 cm /Im0 Do Q`);
+      object(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${size.pageW} ${size.pageH}] /Resources << /XObject << /Im0 ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`);
       object(contentId, `<< /Length ${content.length} >>`, content);
-      object(imageId, `<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>`, jpeg);
+      object(imageId, `<< /Type /XObject /Subtype /Image /Width ${size.width} /Height ${size.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>`, jpeg);
     });
     const count = 3 + images.length * 3;
     const xref = length;
@@ -306,5 +306,6 @@
     return blob;
   }
 
-  window.BoyiTablePdf = { build, download };
+  // 其他排版（如记账凭证）自己画好每页 JPEG，再用这里合成 PDF。
+  window.BoyiTablePdf = { build, download, fromImages: pdfBytes };
 })();

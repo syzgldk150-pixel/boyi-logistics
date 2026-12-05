@@ -78,11 +78,17 @@ class StatementsMixin:
         # Revenue-like lines show credit - debit; expense lines show debit - credit.
         amounts[line] += (credit - debit) if line in ("revenue", "non_operating_income", "other_operating") else (debit - credit)
 
-    def _profit_loss_amounts(self, cursor: Any, start: dt.date, end: dt.date, accounts: dict[str, dict[str, Any]]) -> dict[str, Decimal]:
+    def _profit_loss_amounts(self, cursor: Any, start: dt.date, end: dt.date, accounts: dict[str, dict[str, Any]],
+                             *, year_to_date: bool = False) -> dict[str, Decimal]:
         amounts = {key: ZERO for key, _, _ in (*PL_LINES, *PL_BELOW)}
-        for code, (debit, credit) in self._movements(cursor, start, end, exclude_closing=True).items():
-            if accounts[code]["root_type"] == "profit_loss":
-                self._add_pl(amounts, accounts[code], debit, credit)
+        movements = [self._movements(cursor, start, end, exclude_closing=True)]
+        if year_to_date:
+            # Year to date in the start year of a mid-year start: add the entered 本年累计.
+            movements.append(self._opening_ytd(cursor, start.year))
+        for moved in movements:
+            for code, (debit, credit) in moved.items():
+                if accounts[code]["root_type"] == "profit_loss":
+                    self._add_pl(amounts, accounts[code], debit, credit)
         return amounts
 
     def _profit_loss_by_dimension(self, cursor: Any, start: dt.date, end: dt.date, accounts: dict[str, dict[str, Any]],
@@ -122,7 +128,8 @@ class StatementsMixin:
         start, end = month_bounds(month)
         accounts = self._accounts_with_lines(cursor)
         month_lines, month_profit = self._profit_loss_lines(self._profit_loss_amounts(cursor, start, end, accounts))
-        year_lines, year_profit = self._profit_loss_lines(self._profit_loss_amounts(cursor, dt.date(start.year, 1, 1), end, accounts))
+        year_lines, year_profit = self._profit_loss_lines(self._profit_loss_amounts(cursor, dt.date(start.year, 1, 1), end, accounts,
+                                                                                  year_to_date=True))
         rows = [{"key": m["key"], "label": m["label"], "subtotal": bool(m.get("subtotal")), "month": _text(m["amount"]),
                  "year_to_date": _text(y["amount"])} for m, y in zip(month_lines, year_lines)]
         return {"month": month, "rows": rows, "net_profit": _text(month_profit), "net_profit_ytd": _text(year_profit)}
@@ -142,6 +149,11 @@ class StatementsMixin:
         def work(cursor: Any) -> dict[str, Any]:
             accounts = self._accounts_with_lines(cursor)
             by_value = self._profit_loss_by_dimension(cursor, start, end, accounts, split)
+            if scope == "year":
+                for code, (debit, credit) in self._opening_ytd(cursor, start.year).items():
+                    if accounts[code]["root_type"] == "profit_loss":
+                        self._add_pl(by_value.setdefault("", {key: ZERO for key, _, _ in (*PL_LINES, *PL_BELOW)}),
+                                     accounts[code], debit, credit)
             values = sorted(v for v in by_value if v) + ([""] if "" in by_value else [])
             columns = [{"key": value, "label": value or "未指定"} for value in values]
             per_column = {value: self._profit_loss_lines(by_value[value])[0] for value in values}

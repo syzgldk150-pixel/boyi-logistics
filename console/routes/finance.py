@@ -13,6 +13,9 @@ _GET = {
     "/finance/settings": "settings",
     "/finance/accounts": "accounts",
     "/finance/vouchers": "vouchers",
+    "/finance/vouchers/gaps": "voucher_gaps",
+    "/finance/voucher-templates": "voucher_templates",
+    "/finance/opening-balances": "opening_balances",
     "/finance/reports/trial-balance": "trial_balance",
     "/finance/reports/ledger": "ledger",
     "/finance/reports/journal": "journal",
@@ -37,6 +40,9 @@ _GET = {
 DOC_RULE_KEYS = {"prepaid": "寄付", "collect": "到付", "monthly": "月结"}
 _VOUCHER = re.compile(r"/finance/vouchers/(\d{1,18})")
 _VOUCHER_ACTION = re.compile(r"/finance/vouchers/(\d{1,18})/(delete|submit|cancel)")
+# 财务第①期（2026-12-05）：凭证批量审核、整理断号、凭证模板、期初余额。
+_VOUCHER_RENUMBER = re.compile(r"/finance/vouchers/renumber/(\d{4}-\d{2})")
+_TEMPLATE_DELETE = re.compile(r"/finance/voucher-templates/(\d{1,18})/delete")
 _ACCOUNT = re.compile(r"/finance/accounts/(\d{4,12})")
 _ACCOUNT_DELETE = re.compile(r"/finance/accounts/(\d{4,12})/delete")
 _PARTY = re.compile(r"/finance/parties/(\d{1,18})")
@@ -124,9 +130,21 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
               "/finance/parties": "party_create", "/finance/allocations": "allocation_create",
               "/finance/allocations/auto-waybill": "allocation_auto", "/finance/allocations/daily": "allocation_daily",
               "/finance/waybills/confirm-batch": "waybill_confirm_batch", "/finance/sources": "source_create",
-              "/finance/line-rules": "line_rule_save"}
+              "/finance/line-rules": "line_rule_save", "/finance/vouchers/review": "voucher_review",
+              "/finance/voucher-templates": "template_save", "/finance/opening-balances": "opening_save"}
     if path in simple:
         app._handle_finance_ledger_post(handler, simple[path])
+        return True
+    if path == "/finance/opening-balances/import":
+        app._handle_finance_opening_import(handler)
+        return True
+    match = _VOUCHER_RENUMBER.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "voucher_renumber", match.group(1))
+        return True
+    match = _TEMPLATE_DELETE.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "template_delete", match.group(1))
         return True
     match = _DELIVERY_POST.fullmatch(path)
     if match:

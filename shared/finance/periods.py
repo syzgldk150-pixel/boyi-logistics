@@ -86,6 +86,18 @@ class PeriodCloseMixin:
         cursor.execute("SELECT COUNT(*) AS n FROM finance_vouchers WHERE status='draft' AND period_month=%s", (month,))
         drafts = int(fetchone(cursor)["n"])
         checks.append(_check("no_drafts", "没有草稿凭证", drafts == 0, f"草稿 {drafts} 张" if drafts else ""))
+        # 财务第①期（2026-12-05 用户定）：封账前当月凭证必须全部审核；期初试算平衡；断号只提示。
+        cursor.execute("SELECT COUNT(*) AS n FROM finance_vouchers WHERE status='submitted' AND reviewed_at IS NULL"
+                       " AND period_month=%s", (month,))
+        unreviewed = int(fetchone(cursor)["n"])
+        checks.append(_check("all_reviewed", "本月凭证已全部审核", unreviewed == 0, f"未审核 {unreviewed} 张" if unreviewed else ""))
+        if month == start_month:
+            ok, detail = self._opening_check(cursor)
+            checks.append(_check("opening_balanced", "期初余额试算平衡", ok, detail))
+        gaps = self._voucher_gaps(cursor, month)
+        if gaps:
+            checks.append(_check("voucher_gaps", "凭证号有断号（可在凭证页整理断号）", False,
+                                 "、".join(gaps[:5]) + (f" 等 {len(gaps)} 个" if len(gaps) > 5 else ""), blocking=False))
         cursor.execute("SELECT COALESCE(SUM(debit), 0) AS d, COALESCE(SUM(credit), 0) AS c FROM finance_gl_entries"
                        " WHERE is_cancelled=0 AND posting_date <= %s", (end,))
         totals = fetchone(cursor)
@@ -223,6 +235,7 @@ class PeriodCloseMixin:
                 closing_voucher_id = self._insert_draft(cursor, voucher, str(uuid.uuid5(uuid.UUID(canonical), "closing")), actor,
                                                         ref_type="period_close", ref_id=month)
                 self._submit_in_tx(cursor, closing_voucher_id, actor)
+                self._mark_reviewed(cursor, closing_voucher_id, actor)
             year_end_voucher_id = None
             if month.endswith("-12"):
                 cursor.execute("SELECT COALESCE(SUM(debit - credit), 0) AS net FROM finance_gl_entries WHERE is_cancelled=0"
@@ -241,6 +254,7 @@ class PeriodCloseMixin:
                                  "lines": year_lines},
                         str(uuid.uuid5(uuid.UUID(canonical), "year_end")), actor, ref_type="period_close", ref_id=month)
                     self._submit_in_tx(cursor, year_end_voucher_id, actor)
+                    self._mark_reviewed(cursor, year_end_voucher_id, actor)
             snapshot = self._snapshot_rows(cursor, month)
             if sum((r["closing_net"] for r in snapshot), ZERO) != 0:
                 raise FinanceError("SNAPSHOT_MISMATCH", "余额快照借贷不平，封账已撤销。", http_status=500)

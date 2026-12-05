@@ -80,6 +80,15 @@ def app():
     ("GET", "/finance/reports/balance-sheet", "finance:view"),
     ("GET", "/finance/exports/trial-balance.xlsx", "finance:view"),
     ("POST", "/finance/reviews/6/suggest", "finance:operate"),
+    ("GET", "/finance/vouchers/gaps", "finance:view"),
+    ("POST", "/finance/vouchers/review", "finance:operate"),
+    ("POST", "/finance/vouchers/renumber/2026-12", "finance:operate"),
+    ("GET", "/finance/voucher-templates", "finance:view"),
+    ("POST", "/finance/voucher-templates", "finance:operate"),
+    ("POST", "/finance/voucher-templates/3/delete", "finance:operate"),
+    ("GET", "/finance/opening-balances", "finance:view"),
+    ("POST", "/finance/opening-balances", "finance:operate"),
+    ("POST", "/finance/opening-balances/import", "finance:operate"),
 ])
 def test_route_permissions(method, path, permission):
     assert console_permission(method, path) == permission
@@ -134,6 +143,14 @@ def test_route_permissions(method, path, permission):
     ("GET", "/finance/reports/cash-flow", ("_handle_finance_ledger_get", "cash_flow")),
     ("GET", "/finance/reports/waybill-margin", ("_handle_finance_ledger_get", "waybill_margin")),
     ("POST", "/finance/reviews/6/suggest", ("_handle_finance_review_suggest", "6")),
+    ("GET", "/finance/vouchers/gaps", ("_handle_finance_ledger_get", "voucher_gaps")),
+    ("GET", "/finance/voucher-templates", ("_handle_finance_ledger_get", "voucher_templates")),
+    ("GET", "/finance/opening-balances", ("_handle_finance_ledger_get", "opening_balances")),
+    ("POST", "/finance/vouchers/review", ("_handle_finance_ledger_post", "voucher_review")),
+    ("POST", "/finance/vouchers/renumber/2026-12", ("_handle_finance_ledger_post", "voucher_renumber", "2026-12")),
+    ("POST", "/finance/voucher-templates", ("_handle_finance_ledger_post", "template_save")),
+    ("POST", "/finance/voucher-templates/3/delete", ("_handle_finance_ledger_post", "template_delete", "3")),
+    ("POST", "/finance/opening-balances", ("_handle_finance_ledger_post", "opening_save")),
 ])
 def test_routes_dispatch(method, path, call):
     stub = Mock()
@@ -261,3 +278,32 @@ def test_review_suggest_is_signed_and_forwarded(app):
     failed = JsonHandler({"request_id": request_id})
     app._handle_finance_review_suggest(failed, "6")
     assert failed.status == 503 and failed.result()["error_code"] == "FINANCE_AI_UNAVAILABLE"
+
+
+def test_opening_import_route_reads_raw_workbook(app):
+    stub = Mock()
+    assert finance.handle_post(stub, "h", "/finance/opening-balances/import", "", {})
+    stub._handle_finance_opening_import.assert_called_once_with("h")
+    body = b"PK-not-really-a-workbook"
+    handler = JsonHandler()
+    handler.rfile = io.BytesIO(body)
+    handler.headers = {"Host": "console.test", "Origin": "http://console.test", "Content-Type": "application/octet-stream",
+                       "Content-Length": str(len(body)), "X-Browser-Request-UUID": str(uuid4())}
+    app._finance_ledger_repository.parse_opening_balances_xlsx.return_value = {"rows": [], "errors": ["示例错误"]}
+    app._handle_finance_opening_import(handler)
+    assert handler.status == 200 and handler.result()["data"]["errors"] == ["示例错误"]
+    app._finance_ledger_repository.parse_opening_balances_xlsx.assert_called_once_with(body)
+    refused = JsonHandler()
+    refused.headers = {**handler.headers, "Origin": "http://evil.test"}
+    app._handle_finance_opening_import(refused)
+    assert refused.status == 403
+
+
+def test_review_actor_carries_super_admin_flag(app):
+    request_id = str(uuid4())
+    app._finance_ledger_repository.review_vouchers.return_value = {"action": "review", "done": [], "skipped": []}
+    handler = JsonHandler({"request_id": request_id, "ids": [1], "action": "review"})
+    app._handle_finance_ledger_post(handler, "voucher_review")
+    assert handler.status == 200
+    args, kwargs = app._finance_ledger_repository.review_vouchers.call_args
+    assert args == ({"ids": [1], "action": "review"},) and kwargs["actor"].is_super_admin is False

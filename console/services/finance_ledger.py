@@ -69,7 +69,8 @@ class FinanceLedgerServiceMixin:
         if not request_id or request_id != self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID")):
             self._finance_error(handler, 400, "INVALID_REQUEST", "请求标识无效，请刷新页面后重试。")
             return None
-        actor = FinanceActor(str(user["id"]), str(user.get("display_name") or user.get("username") or ""))
+        actor = FinanceActor(str(user["id"]), str(user.get("display_name") or user.get("username") or ""),
+                             is_super_admin=self._is_super_admin_user(user))
         return body, actor, request_id
 
     @staticmethod
@@ -113,7 +114,11 @@ class FinanceLedgerServiceMixin:
             "waybill_margin": lambda: ledger.waybill_margin(start_date=q("start"), end_date=q("end")),
             "settings": ledger.get_settings,
             "accounts": ledger.list_accounts,
-            "vouchers": lambda: ledger.list_vouchers(month=q("month"), status=q("status") or None),
+            "vouchers": lambda: ledger.list_vouchers(month=q("month"), status=q("status") or None, query=q("q") or None,
+                                                     with_lines=q("lines") == "1"),
+            "voucher_gaps": lambda: ledger.voucher_gaps(q("month")),
+            "voucher_templates": ledger.list_voucher_templates,
+            "opening_balances": ledger.get_opening_balances,
             "voucher": lambda: ledger.get_voucher(int(target)),
             "trial_balance": lambda: ledger.trial_balance(q("month"), include_zero=q("include_zero") == "1"),
             "ledger": lambda: ledger.account_ledger(q("account"), start_date=q("start"), end_date=q("end")),
@@ -138,6 +143,11 @@ class FinanceLedgerServiceMixin:
             "voucher_delete": lambda: ledger.delete_draft(int(target), body, **common),
             "voucher_submit": lambda: ledger.submit_voucher(int(target), body, **common),
             "voucher_cancel": lambda: ledger.cancel_voucher(int(target), body, **common),
+            "voucher_review": lambda: ledger.review_vouchers(body, **common),
+            "voucher_renumber": lambda: ledger.renumber_vouchers(target, body, **common),
+            "template_save": lambda: ledger.save_voucher_template(body, **common),
+            "template_delete": lambda: ledger.delete_voucher_template(int(target), **common),
+            "opening_save": lambda: ledger.save_opening_balances(body, **common),
             "party_create": lambda: ledger.create_party(body, **common),
             "party_update": lambda: ledger.update_party(int(target), body, **common),
             "allocation_create": lambda: ledger.allocate(body, **common),
@@ -182,11 +192,30 @@ class FinanceLedgerServiceMixin:
         self._finance_run(handler, lambda: self._finance_ledger().upload_source_file(
             int(source_id), file_name=name, content_type=content_type, data=data, request_id=request_id, actor=actor))
 
+    def _handle_finance_opening_import(self, handler: BaseHTTPRequestHandler) -> None:
+        """Read an uploaded 期初余额 workbook into grid rows; nothing is saved (the body is the raw file)."""
+
+        user = getattr(handler, "current_admin_user", None) or current_admin_user()
+        if not isinstance(user, dict) or user.get("is_legacy_basic_auth") or int(user.get("id") or 0) <= 0:
+            self._finance_error(handler, 403, "MYSQL_ADMIN_SESSION_REQUIRED", "导入需要已登录的后台账号。")
+            return
+        if not self._require_same_origin_write(handler):
+            return
+        try:
+            length = int(handler.headers.get("Content-Length") or "0")
+        except (TypeError, ValueError):
+            length = -1
+        if not 0 < length <= FINANCE_FILE_MAX_BYTES:
+            self._finance_error(handler, 400, "INVALID_REQUEST", "文件为空或超过 20MB。")
+            return
+        data = handler.rfile.read(length)
+        self._finance_run(handler, lambda: self._finance_ledger().parse_opening_balances_xlsx(data))
+
     def _handle_finance_export(self, handler: BaseHTTPRequestHandler, kind: str, query: dict[str, list[str]]) -> None:
         """代账导出: one report as an xlsx download (read permission; no write)."""
 
         params = {name: self._finance_query(query, name) for name in
-                  ("month", "include_zero", "account", "start", "end", "split", "scope", "as_of", "kind", "party_id")}
+                  ("month", "include_zero", "account", "start", "end", "split", "scope", "as_of", "kind", "party_id", "blank")}
         try:
             filename, payload = build_export(self._finance_ledger(), kind, params)
         except FinanceError as exc:

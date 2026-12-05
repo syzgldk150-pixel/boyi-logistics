@@ -29,15 +29,18 @@ from shared.finance.models import (
 
 MAX_LINES = 200
 VOUCHER_COLUMNS = (
-    "id, voucher_no, voucher_type, status, posting_date, period_month, summary, ref_type, ref_id, reversal_of,"
-    " total_debit, total_credit, revision, created_by, created_at, submitted_by, submitted_at, cancelled_by,"
-    " cancelled_at, cancel_reason"
+    "id, voucher_no, voucher_type, status, posting_date, period_month, summary, attachment_count, ref_type, ref_id,"
+    " reversal_of, total_debit, total_credit, revision, created_by, created_by_id, created_at, submitted_by, submitted_at,"
+    " cancelled_by, cancelled_at, cancel_reason, reviewed_by, reviewed_by_id, reviewed_at, deleted_by, deleted_at"
 )
 LINE_COLUMNS = (
     "id, voucher_id, line_no, account_code, debit, credit, summary, site_code, source_id, business_line,"
     " fee_level, waybill_no, party_id, source_line_id"
 )
 _LINE_FIELDS = {"account_code", "debit", "credit", "summary", "party_id", *DIMENSIONS}
+_VOUCHER_FIELDS = {"voucher_type", "posting_date", "summary", "attachment_count", "lines", "post", "expected_revision"}
+MAX_ATTACHMENTS = 999
+LIST_STATUSES = ("draft", "submitted", "unreviewed", "reviewed", "cancelled", "deleted")
 _DIMENSION_LIMITS = {"site_code": 64, "source_id": 64, "business_line": 64, "waybill_no": 128}
 
 
@@ -60,6 +63,7 @@ def voucher_view(row: dict[str, Any], lines: list[dict[str, Any]] | None = None)
         "posting_date": row["posting_date"].isoformat(),
         "period_month": row["period_month"],
         "summary": row["summary"],
+        "attachment_count": int(row.get("attachment_count") or 0),
         "ref_type": row["ref_type"],
         "ref_id": row["ref_id"],
         "reversal_of": row["reversal_of"],
@@ -73,10 +77,25 @@ def voucher_view(row: dict[str, Any], lines: list[dict[str, Any]] | None = None)
         "cancelled_by": row["cancelled_by"],
         "cancelled_at": _time_text(row["cancelled_at"]),
         "cancel_reason": row["cancel_reason"],
+        "created_by_id": row.get("created_by_id"),
+        "reviewed_by": row.get("reviewed_by"),
+        "reviewed_at": _time_text(row.get("reviewed_at")),
+        "deleted_by": row.get("deleted_by"),
+        "deleted_at": _time_text(row.get("deleted_at")),
+        "editable": is_hand_editable(row),
     }
     if lines is not None:
         view["lines"] = [line_view(line) for line in lines]
     return view
+
+
+def is_hand_editable(row: dict[str, Any]) -> bool:
+    """A draft, or a submitted unreviewed hand-entered voucher (rule-made vouchers change at their source)."""
+
+    if row["status"] == "draft":
+        return True
+    return (row["status"] == "submitted" and not row.get("reviewed_at") and row["voucher_type"] in MANUAL_VOUCHER_TYPES
+            and not row["ref_type"])
 
 
 def line_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -94,7 +113,7 @@ def parse_voucher(payload: Any) -> dict[str, Any]:
 
     if not isinstance(payload, dict):
         raise FinanceValidationError("凭证内容无效。")
-    unknown = set(payload) - {"voucher_type", "posting_date", "summary", "lines", "expected_revision"}
+    unknown = set(payload) - _VOUCHER_FIELDS
     if unknown:
         raise FinanceValidationError("凭证内容包含不支持的字段。")
     voucher_type = payload.get("voucher_type", "manual")
@@ -102,6 +121,12 @@ def parse_voucher(payload: Any) -> dict[str, Any]:
         raise FinanceValidationError("手工只能录入记账凭证或期初凭证。", code="VOUCHER_TYPE_INVALID")
     posting_date = parse_date(payload.get("posting_date"), "记账日期")
     summary = optional_text(payload.get("summary"), "凭证摘要", 255) or ""
+    attachments = payload.get("attachment_count", 0)
+    if isinstance(attachments, bool) or not isinstance(attachments, int) or not 0 <= attachments <= MAX_ATTACHMENTS:
+        raise FinanceValidationError(f"附单据张数应为 0–{MAX_ATTACHMENTS} 的整数。")
+    post = payload.get("post", False)
+    if not isinstance(post, bool):
+        raise FinanceValidationError("保存方式无效。")
     raw_lines = payload.get("lines")
     if not isinstance(raw_lines, list) or not raw_lines:
         raise FinanceValidationError("凭证至少需要一行分录。", code="VOUCHER_LINES_REQUIRED")
@@ -141,6 +166,8 @@ def parse_voucher(payload: Any) -> dict[str, Any]:
         "posting_date": posting_date,
         "period_month": month_of(posting_date),
         "summary": summary,
+        "attachment_count": attachments,
+        "post": post,
         "lines": lines,
     }
 
@@ -149,7 +176,7 @@ def _comparable(voucher: dict[str, Any]) -> dict[str, Any]:
     """The request payload as stored for idempotency (Decimals as text)."""
 
     return {
-        **{key: voucher[key] for key in ("voucher_type", "period_month", "summary")},
+        **{key: voucher[key] for key in ("voucher_type", "period_month", "summary", "attachment_count", "post")},
         "posting_date": voucher["posting_date"].isoformat(),
         "lines": [{**line, "debit": format(line["debit"], "f"), "credit": format(line["credit"], "f")} for line in voucher["lines"]],
     }
@@ -219,11 +246,12 @@ class VouchersMixin:
 
         total_debit, total_credit = self._totals(voucher)
         cursor.execute(
-            "INSERT INTO finance_vouchers (voucher_type, status, posting_date, period_month, summary, total_debit,"
-            " total_credit, ref_type, ref_id, reversal_of, request_id, created_by)"
-            " VALUES (%s, 'draft', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "INSERT INTO finance_vouchers (voucher_type, status, posting_date, period_month, summary, attachment_count,"
+            " total_debit, total_credit, ref_type, ref_id, reversal_of, request_id, created_by, created_by_id)"
+            " VALUES (%s, 'draft', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (voucher["voucher_type"], voucher["posting_date"], voucher["period_month"], voucher["summary"],
-             total_debit, total_credit, ref_type, ref_id, reversal_of, request_id, actor.label),
+             voucher.get("attachment_count", 0), total_debit, total_credit, ref_type, ref_id, reversal_of, request_id,
+             actor.label, actor.actor_id[:64]),
         )
         voucher_id = int(cursor.lastrowid)
         self._insert_lines(cursor, voucher_id, voucher)
@@ -241,29 +269,66 @@ class VouchersMixin:
     def get_voucher(self, voucher_id: int) -> dict[str, Any]:
         return self._read(lambda cursor: self._full_voucher(cursor, int(voucher_id)))
 
-    def list_vouchers(self, *, month: Any, status: Any = None, with_lines: bool = False) -> list[dict[str, Any]]:
+    def list_vouchers(self, *, month: Any, status: Any = None, query: Any = None, with_lines: bool = False) -> list[dict[str, Any]]:
+        """One month's vouchers; deleted ones only when asked for. ``query`` matches 凭证号、摘要、科目或金额."""
+
         month = parse_month(month)
-        if status not in (None, "", "draft", "submitted", "cancelled"):
+        if status not in (None, "", *LIST_STATUSES):
             raise FinanceValidationError("凭证状态筛选无效。")
+        text = optional_text(query, "搜索内容", 64)
 
         def work(cursor: Any) -> list[dict[str, Any]]:
-            condition, params = "period_month=%s", [month]
-            if status:
-                condition += " AND status=%s"
+            condition, params = "v.period_month=%s", [month]
+            if status in ("unreviewed", "reviewed"):
+                condition += " AND v.status='submitted' AND v.reviewed_at IS " + ("NULL" if status == "unreviewed" else "NOT NULL")
+            elif status:
+                condition += " AND v.status=%s"
                 params.append(status)
+            else:
+                condition += " AND v.status<>'deleted'"
+            if text:
+                like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                amount = text.replace(",", "")
+                try:
+                    amount_value: Decimal | None = Decimal(amount) if amount else None
+                except ArithmeticError:
+                    amount_value = None
+                condition += (
+                    " AND (v.voucher_no LIKE %s OR v.summary LIKE %s OR EXISTS (SELECT 1 FROM finance_voucher_lines l"
+                    " JOIN finance_accounts a ON a.code=l.account_code WHERE l.voucher_id=v.id AND (l.summary LIKE %s"
+                    " OR CONVERT(l.account_code USING utf8mb4) LIKE %s OR a.name LIKE %s OR l.waybill_no LIKE %s"
+                    + (" OR l.debit=%s OR l.credit=%s" if amount_value is not None else "") + ")))"
+                )
+                params += [like] * 6 + ([amount_value, amount_value] if amount_value is not None else [])
             cursor.execute(
-                f"SELECT {VOUCHER_COLUMNS} FROM finance_vouchers WHERE {condition}"
-                " ORDER BY voucher_no IS NULL, voucher_no, posting_date, id",
+                f"SELECT {', '.join('v.' + c.strip() for c in VOUCHER_COLUMNS.split(','))} FROM finance_vouchers v WHERE {condition}"
+                " ORDER BY v.voucher_no IS NULL, v.voucher_no, v.posting_date, v.id",
                 tuple(params),
             )
             rows = fetchall(cursor)
             if not with_lines:
                 return [voucher_view(row) for row in rows]
-            return [voucher_view(row, self._voucher_lines(cursor, int(row["id"]))) for row in rows]
+            lines_by_voucher: dict[int, list[dict[str, Any]]] = {int(row["id"]): [] for row in rows}
+            ids = list(lines_by_voucher)
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                cursor.execute(
+                    "SELECT l.voucher_id, l.line_no, l.account_code, a.name AS account_name, l.debit, l.credit, l.summary,"
+                    " l.site_code, l.source_id, l.business_line, l.fee_level, l.waybill_no, l.party_id, p.name AS party_name,"
+                    " l.source_line_id, l.id FROM finance_voucher_lines l JOIN finance_accounts a ON a.code=l.account_code"
+                    f" LEFT JOIN finance_parties p ON p.id=l.party_id WHERE l.voucher_id IN ({', '.join(['%s'] * len(chunk))})"
+                    " ORDER BY l.voucher_id, l.line_no",
+                    tuple(chunk),
+                )
+                for line in fetchall(cursor):
+                    lines_by_voucher[int(line["voucher_id"])].append(line)
+            return [voucher_view(row, lines_by_voucher[int(row["id"])]) for row in rows]
 
         return self._read(work)
 
     def create_draft(self, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
+        """Create a voucher: a draft, or with ``post`` saved straight to the GL as 未审核 (one transaction)."""
+
         voucher = parse_voucher(payload)
         if "expected_revision" in payload:
             raise FinanceValidationError("新建凭证不应携带版本号。")
@@ -271,52 +336,92 @@ class VouchersMixin:
         def work(cursor: Any) -> dict[str, Any]:
             self._require_not_before_start(cursor, voucher)
             self._require_known_accounts(cursor, voucher)
-            return self._full_voucher(cursor, self._insert_draft(cursor, voucher, request_id_value, actor))
+            voucher_id = self._insert_draft(cursor, voucher, request_id_value, actor)
+            if voucher["post"]:
+                return self._submit_in_tx(cursor, voucher_id, actor)
+            return self._full_voucher(cursor, voucher_id)
 
         request_id_value = parse_request_id(request_id)
         return self._write(request_id=request_id_value, action="voucher.create", target_type="voucher", target_id="new",
                            payload=_comparable(voucher), actor=actor, work=work)
 
     def update_draft(self, voucher_id: int, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
+        """Change a draft (optionally posting it), or an unreviewed hand-entered voucher already in the GL.
+
+        A submitted voucher keeps its number while it stays in the same month;
+        its GL rows are mirrored out and the new lines posted in one transaction.
+        """
+
         voucher_id = int(voucher_id)
         revision = expected_revision(payload.get("expected_revision") if isinstance(payload, dict) else None)
         voucher = parse_voucher(payload)
 
         def work(cursor: Any) -> dict[str, Any]:
+            self._load_settings(cursor, lock="FOR SHARE")
             current = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
-            self._require_draft(current, revision)
+            self._require_editable(current, revision)
             self._require_not_before_start(cursor, voucher)
             self._require_known_accounts(cursor, voucher)
+            submitted = current["status"] == "submitted"
+            if submitted:
+                self._reverse_gl(cursor, current, actor, "修改前")
             total_debit, total_credit = self._totals(voucher)
             cursor.execute("DELETE FROM finance_voucher_lines WHERE voucher_id=%s", (voucher_id,))
             cursor.execute(
-                "UPDATE finance_vouchers SET voucher_type=%s, posting_date=%s, period_month=%s, summary=%s,"
+                "UPDATE finance_vouchers SET voucher_type=%s, posting_date=%s, period_month=%s, summary=%s, attachment_count=%s,"
                 " total_debit=%s, total_credit=%s, revision=revision+1 WHERE id=%s",
                 (voucher["voucher_type"], voucher["posting_date"], voucher["period_month"], voucher["summary"],
-                 total_debit, total_credit, voucher_id),
+                 voucher["attachment_count"], total_debit, total_credit, voucher_id),
             )
             self._insert_lines(cursor, voucher_id, voucher)
+            if submitted:
+                updated = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
+                debit, credit = self._post_gl(cursor, updated, actor)
+                number = current["voucher_no"]
+                if updated["period_month"] != current["period_month"]:
+                    number = self._next_voucher_no(cursor, updated["period_month"])
+                cursor.execute(
+                    "UPDATE finance_vouchers SET voucher_no=%s, total_debit=%s, total_credit=%s WHERE id=%s",
+                    (number, debit, credit, voucher_id),
+                )
+            elif voucher["post"]:
+                return self._submit_in_tx(cursor, voucher_id, actor)
             return self._full_voucher(cursor, voucher_id)
 
         return self._write(request_id=request_id, action="voucher.update", target_type="voucher", target_id=voucher_id,
                            payload={**_comparable(voucher), "expected_revision": revision}, actor=actor, work=work)
 
     def delete_draft(self, voucher_id: int, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
+        """Delete a draft, or an unreviewed hand-entered voucher (its GL rows mirrored out, its number freed)."""
+
         voucher_id = int(voucher_id)
         revision = expected_revision((payload or {}).get("expected_revision"))
 
         def work(cursor: Any) -> dict[str, Any]:
+            self._load_settings(cursor, lock="FOR SHARE")
             current = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
-            self._require_draft(current, revision)
-            cursor.execute("DELETE FROM finance_vouchers WHERE id=%s", (voucher_id,))
-            return {"id": voucher_id, "deleted": True}
+            self._require_editable(current, revision)
+            if current["status"] == "draft":
+                cursor.execute("DELETE FROM finance_vouchers WHERE id=%s", (voucher_id,))
+                return {"id": voucher_id, "deleted": True}
+            self._reverse_gl(cursor, current, actor, "删除")
+            cursor.execute(
+                "UPDATE finance_vouchers SET status='deleted', voucher_no=NULL, deleted_by=%s, deleted_at=CURRENT_TIMESTAMP(6),"
+                " revision=revision+1 WHERE id=%s",
+                (actor.label, voucher_id),
+            )
+            return {"id": voucher_id, "deleted": True, "voucher_no": current["voucher_no"]}
 
         return self._write(request_id=request_id, action="voucher.delete", target_type="voucher", target_id=voucher_id,
                            payload={"expected_revision": revision}, actor=actor, work=work)
 
     @staticmethod
-    def _require_draft(current: dict[str, Any], revision: int) -> None:
-        if current["status"] != "draft":
-            raise FinanceError("VOUCHER_NOT_DRAFT", "只有草稿凭证可以修改或删除；已提交的凭证请冲销。")
+    def _require_editable(current: dict[str, Any], revision: int) -> None:
         if int(current["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
+        if current["status"] == "submitted" and current.get("reviewed_at"):
+            raise FinanceError("VOUCHER_REVIEWED", "凭证已审核，请先取消审核再修改或删除。")
+        if not is_hand_editable(current):
+            if current["status"] == "submitted":
+                raise FinanceError("VOUCHER_NOT_EDITABLE", "系统生成的凭证不能直接修改或删除，请在原业务处理或冲销。")
+            raise FinanceError("VOUCHER_NOT_DRAFT", "已冲销或已删除的凭证不能修改。")

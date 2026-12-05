@@ -4,7 +4,7 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 连接器, 凭证, 科目余额表, 明细账, Decimal, 重建]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # 财务模块（复式记账总账）
@@ -453,3 +453,42 @@ updated: 2026-12-04
   - 各类 xlsx 用 openpyxl 读回，金额为数值。
 - `tests/test_finance_review_advisor.py`：建议校验，以及模型未启用、返回非 JSON 或编造科目时都不保存。
 - `console/tests/test_finance_ledger_routes.py`：导出与建议接口的路由、权限和签名转发。
+
+## 第①期：凭证日常（迁移 `103_finance_voucher_review.sql`，2026-12-05）
+
+用户 2026-12-05 定：参照用友／金蝶（好会计、精斗云）补齐成熟小微企业财务软件的功能，不做报税，工资后续由系统计算；先做凭证日常。业务规则由用户逐条确认，前后端流程对照公开资料核实，对照记录只留本机（`design/财务补齐调研/对照.md`）。
+
+### 规则（用户定）
+
+- **保存即记账**：凭证“保存”直接记入总账，状态为“未审核”；借贷不平的可“存草稿”，草稿不进账。
+- **审核**：封账前本月凭证必须全部审核（未审核的照样计入报表）；制单人不能审核或取消审核自己的凭证，只有超级管理员可以自审；系统生成的凭证（开单确认、来源流水、核销、结转、期初）也要审核，结转凭证在封账时自动记为已审核。
+- **修改与删除**：未审核的手工凭证、期初凭证可直接修改或删除；已审核的先取消审核；已封账月份不能改。修改在总账里先写一组“修改前：”反向分录再记新分录，凭证号不变（改到别的月份才换号）；删除写“删除：”反向分录、状态改为“已删除”、空出凭证号。系统生成的凭证不能直接改或删，在原业务处理或冲销（超级管理员）。
+- **断号**：删除会留断号，“整理断号”按现有凭证号顺序（或按日期）重新编号补齐，已封账月份不能整理；封账检查里断号只提示、不拦。
+- **模板**：凭证可存为模板（同名覆盖，最多 200 个），录凭证时套用。
+- **期初余额**：按启用月录入末级科目期初余额（往来科目按往来单位逐个录）；年中启用时另录本年累计借方／贷方，利润表“本年累计”列加上这部分（资产负债表、现金流量表不受影响）。保存时生成启用月的期初凭证（借贷平衡才生成，需审核），只有启用月未封账时能改；重新保存会清掉该凭证的审核。启用月封账检查要求期初试算平衡。可下载模板、导入、导出 Excel。
+
+### 代码
+
+- `shared/finance/gl/vouchers.py`（保存、修改、删除、列表搜索）、`gl/posting.py`（`_post_gl`／`_reverse_gl` 记账与撤回）、`gl/review.py`（审核、断号、模板）、`gl/opening.py`（期初余额、Excel 导入导出）、`xlsx.py`（`read_xlsx_rows` 标准库读取）、`periods.py`（封账检查：全部审核、期初平衡、断号提示）。
+- 迁移 103：`finance_vouchers` 加 `deleted` 状态、附单据张数、制单人 ID、审核人／审核时间、删除人／删除时间；新表 `finance_voucher_templates`、`finance_opening_balances`。
+
+### 页面
+
+- “凭证”页签：按月、状态（未审核／已审核／草稿／已冲销／已删除）、关键字（凭证号、摘要、科目、运单号或金额）查询，每张凭证一块（分录与合计直接列出），可勾选批量审核、取消审核、打印；整理断号、导出 Excel（序时账）。
+- 仿纸凭证弹窗与 A4 一页两张打印：见 DESIGN.md §7.1“记账凭证录入与打印”。脚本 `console/static/finance_vouchers.js`（`finance.js` 经 `root.financeApi` 提供共用工具），打印复用 `table_pdf.js` 的 `fromImages`。
+- “期初余额”页签：按资产／负债／权益／成本／损益分类，上级科目和年初余额由页面汇总显示（灰格），底部实时试算；保存、校验与生成凭证全在服务端。
+
+### Console 接口（追加）
+
+- `GET /finance/vouchers?month=&status=&q=&lines=1`、`GET /finance/vouchers/gaps?month=`、`POST /finance/vouchers/review`（`{ids, action: review|unreview}`，逐张返回已处理与未处理原因）、`POST /finance/vouchers/renumber/{YYYY-MM}`（`{order: number|date}`）。
+- `GET|POST /finance/voucher-templates`、`POST /finance/voucher-templates/{id}/delete`。
+- `GET|POST /finance/opening-balances`、`POST /finance/opening-balances/import`（请求体为 xlsx 原始文件，不超过 20MB，只读入不保存）、`GET /finance/exports/opening-balances.xlsx[?blank=1]`。
+- 权限：查看 `finance:view`，其余写入 `finance:operate`；是否超级管理员由会话判断后随 `FinanceActor.is_super_admin` 传给规则层。
+
+### 回归
+
+- `tests/test_finance_voucher_review_mysql.py`：保存记账、修改保号与跨月换号、删除与整理断号、审核规则、系统凭证不能改、封账要求全部审核、搜索、模板、期初（年中启用、替换、不平衡、校验、Excel 往返、1 月启用拒绝本年累计）。
+- `tests/test_finance_close_mysql.py`：封账前先审核，结转凭证自动审核。
+- `console/tests/test_finance_ledger_routes.py`：新接口的路由、权限、导入与审核人标记。
+- `console/tests/test_finance_vouchers_browser.py`：凭证列表、批量审核与打印页数、键盘录入（拼音检索、回车跳格、`=` 找平、空格互换、`..`）、不平衡只能存草稿、已审核只读、期初汇总与保存。
+

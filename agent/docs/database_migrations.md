@@ -11,6 +11,8 @@ updated: 2026-12-04
 
 `099_finance_delivery_settlement_to_pay.sql`（司机结算单列出到付，2026-12-03）给 `finance_delivery_driver_settlements` 加 `to_pay_total`、给 `finance_delivery_driver_settlement_lines` 加 `to_pay_amount`（都可为 NULL）：生成结算单时取每单确认时存下的融辉“派到付款”取反存入，只列出、不进应付；此前的结算单为 NULL（未记录）。只加列、不改数据。
 
+`103_finance_voucher_review.sql`（财务第①期凭证日常，2026-12-05）：`finance_vouchers` 状态加 `deleted`，加 `attachment_count`、`created_by_id`、`reviewed_by`／`reviewed_by_id`／`reviewed_at`、`deleted_by`／`deleted_at`；新建 `finance_voucher_templates`（凭证模板）与 `finance_opening_balances`（期初余额，按科目＋往来单位唯一，生成列 `party_key`）。只加列和新表，不改已有数据；两张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第①期：凭证日常”一节。
+
 `102_retire_customer_problem_collector.sql`（问题件只认原平台第二步，2026-12-04）：采集插件实例已在后台卸载后，删除 `customer_problem_manual_fields`、`customer_problem_records`、`customer_problem_publications`、`module_data_source_accounts`、`module_data_sources` 五张表，以及卸载后残留的“采集器”类插件安装包版本（`manifest.management.purpose='collector'`，没有实例的包一并删包记录）。还有采集器实例时拒绝执行。经 `agent/scripts/migration_row_export.py` 执行，删前逐行导出到迁移备份目录作回退材料。`cs_*` 表的 `source_id` 只是历史字段，不受影响。回归见 `tests/test_migration_102_mysql.py`。
 
 `101_customer_service_ai_live_keys.sql`（问题件只认原平台一个来源，2026-12-04）给 `cs_suggestions`、`cs_cases`、`cs_auto_replies` 加 `account_id`（`cs_suggestions` 另加 `platform`），按“业务账号＋原平台编号＋方向”认问题件：旧记录按采集来源在 `module_data_source_accounts` 唯一绑定的账号补上，来源没有唯一账号的记为 `source:<来源>`（保留，只是不再和实时问题件对上）；`source_id` 改为可空的历史字段；`cs_auto_replies` 主键改为 (`account_id`, `external_id`, `source_direction`)。补数据用临时表，不删任何行。回退旧源码前须确认迁移后没有新写入的记录（旧代码要求 `source_id` 非空的写入会失败）。

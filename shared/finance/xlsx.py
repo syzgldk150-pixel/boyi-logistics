@@ -100,3 +100,80 @@ def write_xlsx(sheet_name: str, rows: Iterable[Sequence[Any]], *, widths: Sequen
         for path, content in files.items():
             archive.writestr(path, content)
     return buffer.getvalue()
+
+
+_MAIN_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_MAX_PART_BYTES = 20 * 1024 * 1024
+
+
+def _column_index(ref: str) -> int:
+    index = 0
+    for ch in ref:
+        if not ch.isalpha():
+            break
+        index = index * 26 + (ord(ch.upper()) - 64)
+    return index - 1
+
+
+def read_xlsx_rows(data: bytes, *, max_rows: int = 5000, max_cols: int = 16) -> list[list[str]]:
+    """Cell texts of the first worksheet (numbers as stored, e.g. ``"5000.5"``); no formulas evaluated.
+
+    Enough to read back a sheet this module wrote, or the same sheet after
+    Excel/WPS saved it (shared strings). Raises ``ValueError`` for anything else.
+    """
+
+    from xml.etree import ElementTree
+
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("不是有效的 xlsx 文件") from None
+
+    def part(name: str) -> bytes | None:
+        try:
+            info = archive.getinfo(name)
+        except KeyError:
+            return None
+        if info.file_size > _MAX_PART_BYTES:
+            raise ValueError("文件内容过大")
+        return archive.read(info)
+
+    shared: list[str] = []
+    strings = part("xl/sharedStrings.xml")
+    if strings:
+        for item in ElementTree.fromstring(strings).iter(f"{_MAIN_NS}si"):
+            shared.append("".join(t.text or "" for t in item.iter(f"{_MAIN_NS}t")))
+    sheet_path = "xl/worksheets/sheet1.xml"
+    workbook, rels = part("xl/workbook.xml"), part("xl/_rels/workbook.xml.rels")
+    if workbook and rels:
+        first = ElementTree.fromstring(workbook).find(f"{_MAIN_NS}sheets/{_MAIN_NS}sheet")
+        rel_id = first.get(f"{_REL_NS}id") if first is not None else None
+        for rel in ElementTree.fromstring(rels):
+            if rel.get("Id") == rel_id:
+                target = str(rel.get("Target") or "").lstrip("/")
+                sheet_path = target if target.startswith("xl/") else f"xl/{target}"
+    sheet = part(sheet_path)
+    if sheet is None:
+        raise ValueError("找不到工作表")
+    rows: list[list[str]] = []
+    for row in ElementTree.fromstring(sheet).iter(f"{_MAIN_NS}row"):
+        if len(rows) >= max_rows:
+            raise ValueError(f"行数超过 {max_rows}")
+        values: list[str] = []
+        for cell in row.iter(f"{_MAIN_NS}c"):
+            col = _column_index(str(cell.get("r") or "")) if cell.get("r") else len(values)
+            if col < 0 or col >= max_cols:
+                continue
+            kind = cell.get("t")
+            if kind == "inlineStr":
+                text = "".join(t.text or "" for t in cell.iter(f"{_MAIN_NS}t"))
+            else:
+                node = cell.find(f"{_MAIN_NS}v")
+                text = node.text or "" if node is not None else ""
+                if kind == "s":
+                    text = shared[int(text)] if text.isdigit() and int(text) < len(shared) else ""
+            values.extend([""] * (col + 1 - len(values)))
+            values[col] = text.strip()
+        rows.append(values)
+    return rows

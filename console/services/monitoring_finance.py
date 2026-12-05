@@ -160,6 +160,7 @@ class MonitoringFinanceServiceMixin:
         template = self.template_env.get_template("finance.html")
         self._send_html(handler, template.render(
             app_title=self.settings.app_title, can_manage=can_manage, is_super_admin=is_super_admin,
+            current_user_id=int(user.get("id") or 0),
         ))
 
     def _render_module(self, handler: BaseHTTPRequestHandler, slug: str, query: dict) -> None:
