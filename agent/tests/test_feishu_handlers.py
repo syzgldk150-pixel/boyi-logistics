@@ -1191,5 +1191,46 @@ class TmsSessionServerErrorAlertTests(unittest.TestCase):
             {"status": "expired", "last_error_summary": self.SERVER_ERROR}
         ))
 
+
+class BestSessionCheckErrorAlertTests(TmsSessionServerErrorAlertTests):
+    """百世校验接口没能确认登录态（中文原因）与平台 5xx 一样：连续多轮才提醒一次，且不叫人扫码（2026-12-05）。"""
+
+    ACCOUNT = {
+        "account_id": "best_default",
+        "name": "百世快运默认账号",
+        "system": "best",
+        "system_label": "百世快运",
+        "session_profile": "best_default",
+        "session_capable": True,
+        "is_active": True,
+        "auto_login_enabled": True,
+    }
+    SERVER_ERROR = "百世快运服务暂时不可用，请稍后重试。"
+
+    def test_persistent_server_error_alerts_once_with_round_count(self):
+        rounds = main.TMS_SESSION_SERVER_ERROR_ALERT_ROUNDS
+        alerts = self._run_monitor(["error"] * (rounds + 2))
+        self.assertEqual(1, len(alerts))
+        message = build_tms_session_disconnected_message(
+            alerts[0]["status"], alerts[0]["last_error_summary"], alerts[0]
+        )
+        self.assertIn(f"连续 {rounds} 次失败", message)
+        self.assertIn(self.SERVER_ERROR, message)
+        self.assertNotIn("扫码重新登录", message)
+
+    def test_non_server_errors_still_alert_immediately(self):
+        self.assertTrue(main._is_upstream_server_error_status(
+            {"status": "error", "system": "best", "last_error_summary": "百世快运拒绝了本次请求，请重新扫码。"}
+        ))
+        self.assertFalse(main._is_upstream_server_error_status(
+            {"status": "expired", "system": "best", "last_error_summary": "百世快运登录态已失效，请重新扫码。"}
+        ))
+
+    def test_expired_best_session_still_asks_for_qr_login(self):
+        message = build_tms_session_disconnected_message(
+            "expired", "百世快运登录态已失效，请重新扫码。", {"system": "best", "system_label": "百世快运", "account_name": "百世快运默认账号"}
+        )
+        self.assertIn("扫码重新登录", message)
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,16 @@
     return node;
   };
   const uid = () => Math.random().toString(36).slice(2);
+  // A draft outlives its DOM: the form is drawn again (sending state, opening the dialog) while a lookup is
+  // still running, so a finished lookup paints whatever form shows that draft now, not the one that asked
+  // (2026-12-05: 登记网点联系人 stayed “读取中…” because the answer went to a replaced box).
+  const painters = new WeakMap();
+  const livePaint = (draft, key, paint) => {
+    const entry = painters.get(draft) || {};
+    entry[key] = paint;
+    painters.set(draft, entry);
+  };
+  const repaint = (draft, key) => painters.get(draft)?.[key]?.();
   // Same checks and messages as the original page's validateInput (shown when leaving a box).
   const DRIVER_FIELDS = [
     { key: 'name', label: '司机姓名', required: true },
@@ -172,11 +182,12 @@
       contact.readOnly = true;
       contact.setAttribute('aria-label', '登记网点联系人和电话');
       contact.value = draft.contact ?? '读取中…';
+      livePaint(draft, 'contact', () => { contact.value = draft.contact; });
       if (draft.contact === undefined) {
         draft.contact = '读取中…';
         actionsApi.request('lookup', { ...context, kind: 'problem', operation: 'contact', payload: {} })
-          .then((data) => { draft.contact = data.contact || ''; contact.value = draft.contact; })
-          .catch((error) => { draft.contact = `读取失败：${error.message}`; contact.value = draft.contact; });
+          .then((data) => { draft.contact = data.contact || ''; repaint(draft, 'contact'); })
+          .catch((error) => { draft.contact = `读取失败：${error.message}`; repaint(draft, 'contact'); });
       }
       cause.append(el('span', 'reply-form-label', '登记网点联系人和电话'), contact);
     }
@@ -294,9 +305,10 @@
         draft.replyOften = '';
         window.OriginalPageActions.request('lookup', { platform: 'yunda', account_id: options.accountId,
           item: options.item || { external_id: 'reply_often' }, kind: 'problem', operation: 'reply_often', payload: {} })
-          .then((data) => { draft.replyOften = data.replies || []; paint(); })
-          .catch((error) => { draft.replyOften = `常用回复语读取失败：${error.message}`; paint(); });
+          .then((data) => { draft.replyOften = data.replies || []; repaint(draft, 'often'); })
+          .catch((error) => { draft.replyOften = `常用回复语读取失败：${error.message}`; repaint(draft, 'often'); });
       }
+      livePaint(draft, 'often', paint);
       paint();
       box.append(often);
     }

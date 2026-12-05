@@ -449,6 +449,10 @@ def _is_transient_tms_session_status(status_payload: dict) -> bool:
 def _is_upstream_server_error_status(status_payload: dict) -> bool:
     if str(status_payload.get("status") or "").strip() != "error":
         return False
+    # 百世没有自动登录，“异常”只表示这次菜单接口没能确认登录态（掉线是 expired）；2026-12-04
+    # 晚间接口时好时坏，每次“已登录→异常”都推一条“请扫码重新登录”，实际登录态一直有效。
+    if str(status_payload.get("system") or "").strip() == "best":
+        return True
     reason = str(status_payload.get("last_error_summary") or "").strip().lower()
     return bool(TMS_SESSION_SERVER_ERROR_PATTERN.search(reason))
 
@@ -646,10 +650,11 @@ async def _monitor_tms_session_alerts(stop_event: asyncio.Event) -> None:
                     server_error_rounds_by_account[identity] = rounds
                     if rounds < TMS_SESSION_SERVER_ERROR_ALERT_ROUNDS:
                         logger.info(
-                            "TMS session server error deferred: account=%s rounds=%d/%d",
+                            "TMS session server error deferred: account=%s rounds=%d/%d reason=%s",
                             status_payload.get("account_id") or "-",
                             rounds,
                             TMS_SESSION_SERVER_ERROR_ALERT_ROUNDS,
+                            redact_text(str(status_payload.get("last_error_summary") or ""))[:200],
                         )
                         continue
                     if rounds > TMS_SESSION_SERVER_ERROR_ALERT_ROUNDS:
@@ -671,9 +676,10 @@ async def _monitor_tms_session_alerts(stop_event: asyncio.Event) -> None:
                     sent = await asyncio.to_thread(send_tms_session_disconnected_alert, status_payload)
                     if sent:
                         logger.info(
-                            "TMS session alert sent: account=%s status=%s",
+                            "TMS session alert sent: account=%s status=%s reason=%s",
                             status_payload.get("account_id") or "-",
                             status,
+                            redact_text(str(status_payload.get("last_error_summary") or ""))[:200],
                         )
                         last_alert_key_by_account[identity] = alert_key
                         last_alert_state_key_by_account[identity] = alert_state_key

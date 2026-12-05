@@ -169,8 +169,19 @@ def build_tms_session_disconnected_message(
     challenge_type = str(context.get("challenge_type") or context.get("challengeType") or "").strip().lower()
     system_label = str(context.get("system_label") or context.get("system") or "TMS").strip()
     if challenge_type == "qr" or context.get("login_kind") == "qr" or context.get("system") == "best":
-        state_text = "等待微信扫码" if normalized_status == "pending_code" else _status_text(normalized_status)
         account_name = str(context.get("account_name") or context.get("account_id") or "").strip()
+        normalized_reason = str(reason or "").strip()[:300]
+        if normalized_status == "error":
+            # 校验没能确认登录态，不等于掉线（掉线是“已过期”）；不要让人去扫码。
+            rounds = context.get("consecutive_server_errors")
+            head = f"登录态校验连续 {rounds} 次失败" if rounds else "登录态校验失败"
+            lines = [f"【Agent 自动化】{system_label} {head}，平台接口暂时不可用，登录态可能仍有效。",
+                     f"账号：{account_name}"]
+            if normalized_reason:
+                lines.append(f"原因：{normalized_reason}")
+            lines.append("暂不需要重新扫码；如后台业务账号页显示“已过期”再扫码。")
+            return "\n".join(lines)
+        state_text = "等待微信扫码" if normalized_status == "pending_code" else _status_text(normalized_status)
         return f"【Agent 自动化】{system_label} {state_text}。\n账号：{account_name}\n请打开后台业务账号页面，使用微信扫码重新登录。"
     if normalized_status == "pending_code":
         if challenge_type == "image":
