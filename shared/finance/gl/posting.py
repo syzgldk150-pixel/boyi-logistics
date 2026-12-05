@@ -226,6 +226,12 @@ class PostingMixin:
 
         voucher_id = int(voucher["id"])
         self._lock_open_period(cursor, voucher["period_month"])
+        cursor.execute(
+            "SELECT COUNT(*) AS n FROM finance_reconciliation_items i JOIN finance_gl_entries g ON g.id=i.gl_entry_id"
+            " WHERE g.voucher_id=%s AND i.is_active=1", (voucher_id,),
+        )
+        if int(fetchone(cursor)["n"]):
+            raise FinanceError("VOUCHER_RECONCILED", "这张凭证的资金分录已与银行对账单核对，请先在“银行对账”里取消核对。")
         self._release_open_items(cursor, voucher_id)
         cursor.execute(
             f"SELECT id, voucher_line_id, posting_date, period_month, {_GL_COPY_COLUMNS} FROM finance_gl_entries"

@@ -4,7 +4,8 @@ Called by the Agent Host handler with the producing plugin instance and the
 read-only HTTP evidence references the Host observed in the same invocation.
 One transaction: source producer check → evidence check → period/identity
 conflicts → immutable batch and lines → supersede the previous batch of the
-same period → post changed days (open periods) or record drift (closed).
+same period (matches carried over, closed-period drift recorded). Lines are not
+posted: since 财务第③期 they are bank-statement lines reconciled in 银行对账.
 A refused batch is recorded separately and returned as ``rejected``.
 """
 
@@ -157,50 +158,54 @@ class BatchIntakeMixin:
         if file_id is not None:
             cursor.execute("UPDATE finance_source_files SET status='consumed', batch_id=%s WHERE id=%s", (batch_id, file_id))
         result = self._post_batch(cursor, source, batch_id, previous, actor)
-        self._refresh_reviews(cursor, int(source["id"]))
         return {"status": "accepted", "batch_id": batch_id, "replayed": False, "row_count": len(rows),
                 "superseded_batch_id": int(previous["id"]) if previous else None, **result}
 
     def _post_batch(self, cursor: Any, source: dict[str, Any], batch_id: int, previous: dict[str, Any] | None,
                     actor: FinanceActor) -> dict[str, Any]:
-        old_by_day: dict[dt.date, list[dict[str, Any]]] = {}
+        """Supersede the previous batch of the same period; nothing is posted (财务第③期).
+
+        Connector lines are bank-statement lines: they wait in 银行对账 to be matched with 日记账
+        or turned into 日记账 by a person. A line already matched keeps its match when the new
+        batch carries the same line (same key and content); a matched line that changed or vanished
+        refuses the batch until the match is cancelled. Changes inside closed periods are recorded.
+        """
+
+        changed_closed: list[str] = []
         if previous is not None:
-            cursor.execute("SELECT * FROM finance_source_lines WHERE batch_id=%s FOR UPDATE", (previous["id"],))
-            for line in fetchall(cursor):
-                old_by_day.setdefault(line["business_date"], []).append(line)
+            cursor.execute("SELECT id, source_key, row_sha256, business_date FROM finance_source_lines WHERE batch_id=%s FOR UPDATE",
+                           (previous["id"],))
+            old = fetchall(cursor)
+            cursor.execute("SELECT id, source_key, row_sha256, business_date FROM finance_source_lines WHERE batch_id=%s", (batch_id,))
+            new = fetchall(cursor)
+            new_by_identity = {(row["source_key"], row["row_sha256"]): int(row["id"]) for row in new}
+            old_ids = [int(row["id"]) for row in old]
+            matched: dict[int, int] = {}
+            if old_ids:
+                cursor.execute(
+                    f"SELECT id, statement_line_id FROM finance_reconciliation_items WHERE is_active=1"
+                    f" AND statement_line_id IN ({', '.join(['%s'] * len(old_ids))}) FOR UPDATE", tuple(old_ids),
+                )
+                matched = {int(row["statement_line_id"]): int(row["id"]) for row in fetchall(cursor)}
+            by_id = {int(row["id"]): row for row in old}
+            for line_id, item_id in matched.items():
+                row = by_id[line_id]
+                target = new_by_identity.get((row["source_key"], row["row_sha256"]))
+                if target is None:
+                    raise IntakeError("INTAKE_RECONCILED", f"流水 {row['source_key']} 已与日记账核对，新批次改变或去掉了它；请先在银行对账里取消核对")
+                cursor.execute("UPDATE finance_reconciliation_items SET statement_line_id=%s WHERE id=%s", (target, item_id))
+            old_set = {(row["business_date"], row["source_key"], row["row_sha256"]) for row in old}
+            new_set = {(row["business_date"], row["source_key"], row["row_sha256"]) for row in new}
+            for day in sorted({item[0] for item in old_set ^ new_set}):
+                if self._period_is_closed(cursor, month_of(day)):
+                    changed_closed.append(day.isoformat())
             cursor.execute("UPDATE finance_source_lines SET is_active=0 WHERE batch_id=%s", (previous["id"],))
             cursor.execute("UPDATE finance_source_batches SET status='superseded', superseded_by=%s WHERE id=%s", (batch_id, previous["id"]))
-        cursor.execute("SELECT * FROM finance_source_lines WHERE batch_id=%s", (batch_id,))
-        new_by_day: dict[dt.date, list[dict[str, Any]]] = {}
-        for line in fetchall(cursor):
-            new_by_day.setdefault(line["business_date"], []).append(line)
-        posted_days, kept_days, drift_days = [], [], []
-        base = str(uuid.uuid5(uuid.NAMESPACE_URL, f"finance-batch:{batch_id}"))
-        for day in sorted(set(old_by_day) | set(new_by_day)):
-            old, new = old_by_day.get(day, []), new_by_day.get(day, [])
-            same = {(l["source_key"], l["row_sha256"]) for l in old} == {(l["source_key"], l["row_sha256"]) for l in new}
-            old_vouchers = [int(l["voucher_id"]) for l in old if l["voucher_id"]]
-            if same and old and all(l["posting_status"] != "unposted" for l in old):
-                by_key = {l["source_key"]: l for l in old}
-                cursor.executemany("UPDATE finance_source_lines SET posting_status=%s, voucher_id=%s, rule_id=%s WHERE id=%s",
-                                   [(by_key[l["source_key"]]["posting_status"], by_key[l["source_key"]]["voucher_id"],
-                                     by_key[l["source_key"]]["rule_id"], l["id"]) for l in new])
-                kept_days.append(day.isoformat())
-                continue
-            if self._period_is_closed(cursor, month_of(day)):
-                if new:
-                    cursor.execute("UPDATE finance_source_lines SET posting_status='closed_period' WHERE batch_id=%s AND business_date=%s",
-                                   (batch_id, day))
-                if old or new:
-                    self._record_anomaly(cursor, "CLOSED_PERIOD_DRIFT", source_id=int(source["id"]), batch_id=batch_id,
-                                         period_month=month_of(day),
-                                         detail={"day": day.isoformat(), "old_lines": len(old), "new_lines": len(new),
-                                                 "message": "已封账期间的流水发生变化，未改账"})
-                drift_days.append(day.isoformat())
-                continue
-            self._repost_day(cursor, source, day, actor, str(uuid.uuid5(uuid.UUID(base), day.isoformat())), extra_vouchers=old_vouchers)
-            posted_days.append(day.isoformat())
-        return {"posted_days": posted_days, "kept_days": kept_days, "closed_period_days": drift_days}
+        if changed_closed:
+            self._record_anomaly(cursor, "CLOSED_PERIOD_DRIFT", source_id=int(source["id"]), batch_id=batch_id,
+                                 period_month=month_of(dt.date.fromisoformat(changed_closed[0])),
+                                 detail={"days": changed_closed, "message": "已封账期间的流水发生变化，未改账"})
+        return {"closed_period_days": changed_closed}
 
     # ---------- reads ----------
     def list_source_batches(self, source_id: Any) -> list[dict[str, Any]]:

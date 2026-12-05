@@ -1,4 +1,5 @@
-"""Finance general-ledger HTTP handlers (P1 ledger, P2 parties, P3 Boyi waybills, P4 connector intake, P5 close and statements).
+"""Finance general-ledger HTTP handlers (P1 ledger, P2 parties, P3 Boyi waybills, P4 connector intake, P5 close and statements,
+财务第③期出纳：资金账户、日记账、银行对账、资金报表).
 
 Route permissions come from ``shared.identity_routes`` (read ``finance.read``,
 write ``finance.manage``, structure / start month / cancelling vouchers super
@@ -10,6 +11,7 @@ a same-origin request and an ``X-Browser-Request-UUID`` equal to the body's
 from __future__ import annotations
 
 from console.app_support import *  # noqa: F403
+from console.services.business_calls import call_business
 from shared.finance import FinanceActor, FinanceError, FinanceRepository, FinanceValidationError
 from shared.finance.exports import build_export
 
@@ -113,8 +115,6 @@ class FinanceLedgerServiceMixin:
             "source_files": lambda: ledger.list_source_files(int(target)),
             "source_batches": lambda: ledger.list_source_batches(int(target)),
             "batch_lines": lambda: ledger.list_source_lines(int(target), page=self._finance_id(q("page", "1"), "页码") or 1),
-            "line_rules": ledger.list_line_rules,
-            "reviews": lambda: ledger.list_reviews(status=q("status", "open") or None),
             "anomalies": lambda: ledger.list_anomalies(status=q("status", "open") or None),
             "period_status": lambda: ledger.period_status(target),
             "profit_loss": lambda: ledger.profit_loss(q("month"), split=q("split") or None, scope=q("scope", "month")),
@@ -135,6 +135,22 @@ class FinanceLedgerServiceMixin:
             "trial_balance": lambda: ledger.trial_balance(q("month"), include_zero=q("include_zero") == "1"),
             "ledger": lambda: ledger.account_ledger(q("account"), start_date=q("start"), end_date=q("end")),
             "journal": lambda: ledger.journal(q("month")),
+            # 财务第③期出纳（2026-12-05）。
+            "fund_accounts": ledger.list_fund_accounts,
+            "cash_categories": ledger.list_cash_categories,
+            "cash_settings": ledger.get_cash_settings,
+            "cash_journal": lambda: ledger.list_journal(account_code=q("account"), month=q("month") or None, date_from=q("start") or None,
+                                                        date_to=q("end") or None, query=q("q") or None),
+            "cash_journal_entry": lambda: ledger.get_journal(int(target)),
+            "cash_statements": lambda: ledger.list_statement_lines(account_code=q("account"), date_from=q("start"), date_to=q("end"),
+                                                                   status=q("status", "all")),
+            "cash_reconcile": lambda: ledger.reconcile_view(account_code=q("account"), date_from=q("start"), date_to=q("end")),
+            "cash_balance_table": lambda: ledger.balance_reconciliation(account_code=q("account"), as_of=q("as_of")),
+            "cash_summary": lambda: ledger.cash_summary(date_from=q("start"), date_to=q("end")),
+            "cash_flows": lambda: ledger.cash_flows(date_from=q("start"), date_to=q("end"), account_code=q("account") or None,
+                                                    query=q("q") or None, direction=q("direction") or None,
+                                                    category_id=self._finance_id(q("category"), "收支类型", optional=True)),
+            "cash_analysis": lambda: ledger.cash_analysis(date_from=q("start"), date_to=q("end")),
         }
         self._finance_run(handler, work[action])
 
@@ -177,11 +193,21 @@ class FinanceLedgerServiceMixin:
             "source_create": lambda: ledger.create_source(body, **common),
             "source_update": lambda: ledger.update_source(int(target), body, **common),
             "source_file_discard": lambda: ledger.discard_source_file(int(target), **common),
-            "line_rule_save": lambda: ledger.save_line_rule(body, **common),
-            "review_resolve": lambda: ledger.resolve_review(int(target), body, **common),
             "anomaly_acknowledge": lambda: ledger.acknowledge_anomaly(int(target), body, **common),
             "period_close": lambda: ledger.close_period(target, body, **common),
             "period_reopen": lambda: ledger.reopen_period(target, body, **common),
+            "fund_account_create": lambda: ledger.create_fund_account(body, **common),
+            "fund_account_update": lambda: ledger.update_fund_account(int(target), body, **common),
+            "cash_category_save": lambda: ledger.save_cash_category(body, **common),
+            "cash_settings_save": lambda: ledger.save_cash_settings(body, **common),
+            "cash_journal_create": lambda: ledger.create_journal(body, **common),
+            "cash_journal_update": lambda: ledger.update_journal(int(target), body, **common),
+            "cash_journal_delete": lambda: ledger.delete_draft(int(target), body, **common),
+            "cash_statement_delete": lambda: ledger.delete_statement_lines(target, body, **common),
+            "cash_statement_generate": lambda: ledger.generate_journals(target, body, **common),
+            "cash_reconcile_auto": lambda: ledger.auto_reconcile(target, body, **common),
+            "cash_reconcile_manual": lambda: ledger.manual_reconcile(target, body, **common),
+            "cash_reconcile_cancel": lambda: ledger.cancel_reconciliations(target, body, **common),
         }
         self._finance_run(handler, work[action])
 
@@ -248,28 +274,91 @@ class FinanceLedgerServiceMixin:
             extra_headers={"Content-Disposition": f"attachment; filename=\"finance.xlsx\"; filename*=UTF-8''{quote(filename)}"},
         )
 
-    def _handle_finance_review_suggest(self, handler: BaseHTTPRequestHandler, review_id: str) -> None:
-        """Ask the Agent's active model for advice on one review; the person still confirms."""
+    def _handle_finance_statement_file(self, handler: BaseHTTPRequestHandler, account_code: str, step: str) -> None:
+        """银行对账单文件：``preview`` 读前几行与列对应（不保存），``import`` 按列对应导入（请求体是原始文件）."""
 
-        context = self._control_plane_write_context(handler)
+        user = getattr(handler, "current_admin_user", None) or current_admin_user()
+        if not isinstance(user, dict) or user.get("is_legacy_basic_auth") or int(user.get("id") or 0) <= 0:
+            self._finance_error(handler, 403, "MYSQL_ADMIN_SESSION_REQUIRED", "导入对账单需要已登录的后台账号。")
+            return
+        if not self._require_same_origin_write(handler):
+            return
+        request_id = self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID"))
+        try:
+            length = int(handler.headers.get("Content-Length") or "0")
+        except (TypeError, ValueError):
+            length = -1
+        if not request_id or not 0 < length <= FINANCE_FILE_MAX_BYTES:
+            self._finance_error(handler, 400, "INVALID_REQUEST", "文件为空、超过 20MB，或请求标识无效。")
+            return
+        data = handler.rfile.read(length)
+        name = unquote(str(handler.headers.get("X-File-Name") or "")).strip()
+        ledger = self._finance_ledger()
+        raw_mapping = str(handler.headers.get("X-Import-Mapping") or "")
+        try:
+            mapping = json.loads(unquote(raw_mapping)) if raw_mapping else None
+        except (ValueError, TypeError):
+            mapping = {"invalid": True}
+        if step == "preview":
+            self._finance_run(handler, lambda: ledger.preview_statement_file(account_code, file_name=name, data=data, mapping=mapping))
+            return
+        actor = FinanceActor(str(user["id"]), str(user.get("display_name") or user.get("username") or ""),
+                             is_super_admin=self._is_super_admin_user(user))
+        self._finance_run(handler, lambda: ledger.import_statement_file(account_code, file_name=name, data=data, mapping=mapping,
+                                                                        request_id=request_id, actor=actor))
+
+    def _platform_statement_table(self, account_code: str, start: str, end: str) -> tuple[list[list[str]], dict[str, Any]]:
+        """融辉预付款“明细查询”整段读回成一张表（表头为原页列名），不入库；平台失败照原因报错。"""
+
+        fund = next((f for f in self._finance_ledger().list_fund_accounts()["accounts"] if f["account_code"] == account_code), None)
+        if fund is None or fund["kind"] != "platform" or not fund["platform_account_id"]:
+            raise FinanceValidationError("这个资金账户还没有绑定融辉账号，请超级管理员在“设置 → 资金账户”里选择。",
+                                         code="PLATFORM_ACCOUNT_UNSET")
+        context = self._receipt_attachment_context()
         if context is None:
+            raise FinanceError("MYSQL_ADMIN_SESSION_REQUIRED", "需要已登录的后台账号。", http_status=403)
+        header: list[str] = []
+        fields: list[str] = []
+        table: list[list[str]] = []
+        page = 1
+        while True:
+            params = {"platform": "ronghui", "account_id": fund["platform_account_id"], "action": "detail", "start": start, "end": end,
+                      "date_type": "BALANCE_DATE", "page": str(page), "page_size": "200"}
+            result = call_business(self, "platform-prepay-bills", params, trusted_context=context, timeout_sec=90)
+            data = result.get("data") if result.get("ok") else None
+            if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+                raise FinanceError("PLATFORM_READ_FAILED", str(result.get("error") or "融辉明细读取失败，请稍后重试。"), http_status=502)
+            if not fields:
+                columns = [c for c in data.get("columns") or [] if isinstance(c, dict) and c.get("field")]
+                fields = [str(c["field"]) for c in columns]
+                header = [str(c.get("title") or c["field"]) for c in columns]
+            for row in data["rows"]:
+                table.append([str((row or {}).get(field) if (row or {}).get(field) is not None else "") for field in fields])
+            total = int(data.get("total") or 0)
+            if len(table) >= total or not data["rows"]:
+                break
+            if len(table) >= 5000:
+                raise FinanceValidationError("融辉明细超过 5000 行，请缩短日期范围。", code="STATEMENT_FILE_TOO_LARGE")
+            page += 1
+        return [header, *table], {"kind": "ronghui", "platform_account_id": fund["platform_account_id"], "start": start, "end": end}
+
+    def _handle_finance_platform_statement(self, handler: BaseHTTPRequestHandler, account_code: str, step: str) -> None:
+        """融辉预付款账户：实时读原页明细，``preview`` 看列对应，``import`` 导入为对账单（与 Excel 同一套列对应）."""
+
+        parsed = self._finance_write_body(handler)
+        if parsed is None:
             return
-        body = self._read_control_plane_json(handler)
-        if body is None:
-            return
-        request_id = self._normalize_browser_request_uuid(body.get("request_id"))
-        if not request_id or request_id != self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID")):
-            self._finance_error(handler, 400, "INVALID_REQUEST", "请求标识无效，请刷新页面后重试。")
-            return
-        result = self._agent_request(
-            "POST", f"/internal/v1/admin/finance/reviews/{int(review_id)}/suggest", payload={"request_id": request_id},
-            timeout=90, console_principal=context["_console_principal"],
-        )
-        if result.get("ok"):
-            self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": result.get("data")})
-            return
-        error = result.get("error")
-        code = result.get("error_code") or (error.get("code") if isinstance(error, dict) else None) or "FINANCE_AI_FAILED"
-        message = (error.get("message") if isinstance(error, dict) else error) or "AI 建议暂不可用。"
-        status = 409 if result.get("status") in (400, 404, 409, 422) else 503 if result.get("status") == 503 else 502
-        self._finance_error(handler, status, str(code), str(message))
+        body, actor, request_id = parsed
+        ledger = self._finance_ledger()
+
+        def work() -> Any:
+            if set(body) - {"start", "end", "mapping"}:
+                raise FinanceValidationError("读取融辉明细的条件无效。")
+            start, end = str(body.get("start") or ""), str(body.get("end") or "")
+            table, origin = self._platform_statement_table(account_code, start, end)
+            if step == "preview":
+                return ledger.preview_statement_table(account_code, table, mapping=body.get("mapping"))
+            return ledger.import_statement_table(account_code, table, mapping=body.get("mapping"), origin=origin,
+                                                 request_id=request_id, actor=actor)
+
+        self._finance_run(handler, work)

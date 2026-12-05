@@ -1,4 +1,4 @@
-"""Connector intake (migration 071): sources, files, batches, rules, reviews and posting on loopback MySQL."""
+"""Connector intake (migration 071; 财务第③期起只存不记账，等银行对账): sources, files, batches on loopback MySQL."""
 from __future__ import annotations
 
 import copy
@@ -43,27 +43,17 @@ def lines_of(repo, batch_id):  # noqa: F811
 BASE = rows(("A1", "2026-10-03", "-12.5", "运费"), ("A2", "2026-10-03", "30", "到付回款"), ("A3", "2026-10-04", "-2", "短信费"))
 
 
-def test_unmatched_lines_go_to_suspense_and_review_resolution_reposts(repo):  # noqa: F811
+def test_lines_are_stored_without_posting(repo):  # noqa: F811
     start(repo)
     online_source(repo)
     result = submit(repo, batch(BASE))
-    assert result["status"] == "accepted" and result["posted_days"] == ["2026-10-03", "2026-10-04"]
-    balance = tb(repo)
-    assert balance["101203"]["closing_debit"] == "15.5000"
-    assert balance["224199"]["closing_credit"] == "15.5000"  # inflow 30 credit, outflows 14.5 debit
-    reviews = {(r["item_l1"], r["direction"]): r for r in repo.list_reviews()}
-    assert set(reviews) == {("运费", "out"), ("到付回款", "in"), ("短信费", "out")}
-    freight = reviews[("运费", "out")]
-    resolved = repo.resolve_review(freight["id"], {"counter_account": "540101"}, request_id=rid(), actor=ACTOR)
-    assert resolved["reposted_days"] == ["2026-10-03"]
-    balance = tb(repo)
-    assert balance["540101"]["closing_debit"] == "12.5000"
-    assert balance["224199"]["closing_credit"] == "28.0000"
-    assert {(r["item_l1"]) for r in repo.list_reviews()} == {"到付回款", "短信费"}
-    assert resolved["still_open"] is False
-    assert [r["resolved_by"] for r in repo.list_reviews(status="resolved")] == ["测试会计"]
-    line = lines_of(repo, result["batch_id"])["A1"]
-    assert line["posting_status"] == "posted" and line["voucher_no"].startswith("记-2026-10-")
+    assert result["status"] == "accepted" and result["row_count"] == 3 and result["closed_period_days"] == []
+    assert tb(repo) == {}
+    assert {key: row["posting_status"] for key, row in lines_of(repo, result["batch_id"]).items()} == {
+        "A1": "unposted", "A2": "unposted", "A3": "unposted"}
+    statement = repo.list_statement_lines(account_code="101203", date_from="2026-10-01", date_to="2026-10-31")
+    assert [(r["summary"], r["origin"], r["reconciled"]) for r in statement["rows"]] == [
+        ("运费", "connector", False), ("到付回款", "connector", False), ("短信费", "connector", False)]
 
 
 def test_source_producer_and_evidence_are_enforced(repo):  # noqa: F811
@@ -77,27 +67,30 @@ def test_source_producer_and_evidence_are_enforced(repo):  # noqa: F811
     assert tb(repo) == {}
 
 
-def test_identical_resubmission_replays_and_changed_day_is_reposted_only(repo):  # noqa: F811
+def test_resubmission_supersedes_and_keeps_matches_of_unchanged_lines(repo):  # noqa: F811
     start(repo)
     online_source(repo)
     first = submit(repo, batch(BASE))
     again = submit(repo, batch(BASE))
     assert again["replayed"] and again["batch_id"] == first["batch_id"]
-    kept_voucher = lines_of(repo, first["batch_id"])["A3"]["voucher_id"]
+    a3 = lines_of(repo, first["batch_id"])["A3"]["id"]
+    post(repo, voucher(("560301", "2", ""), ("101203", "", "2"), date="2026-10-04"))
+    entry = repo.reconcile_view(account_code="101203", date_from="2026-10-01", date_to="2026-10-31")["entries"][0]
+    repo.manual_reconcile("101203", {"line_ids": [a3], "entry_ids": [entry["id"]]}, request_id=rid(), actor=ACTOR)
     changed = copy.deepcopy(BASE)
     changed[0]["amount"] = "-15"
     second = submit(repo, batch(changed))
-    assert second["superseded_batch_id"] == first["batch_id"]
-    assert second["posted_days"] == ["2026-10-03"] and second["kept_days"] == ["2026-10-04"]
-    assert lines_of(repo, second["batch_id"])["A3"]["voucher_id"] == kept_voucher
-    # A resubmission without the 短信费 line closes its review automatically.
-    third = submit(repo, batch([row for row in changed if row["source_key"] != "A3"]))
-    assert third["status"] == "accepted"
-    assert "短信费" not in {r["item_l1"] for r in repo.list_reviews()}
-    assert ("短信费", "system") in {(r["item_l1"], r["resolved_by"]) for r in repo.list_reviews(status="resolved")}
-    submit(repo, batch(changed))
-    assert tb(repo)["101203"]["closing_debit"] == "13.0000"
-    assert [b["status"] for b in repo.list_source_batches(repo.list_sources()[0]["id"])] == ["accepted", "superseded", "superseded", "superseded"]
+    assert second["status"] == "accepted" and second["superseded_batch_id"] == first["batch_id"]
+    new_a3 = lines_of(repo, second["batch_id"])["A3"]["id"]
+    view = repo.reconcile_view(account_code="101203", date_from="2026-10-01", date_to="2026-10-31")
+    assert [(s["id"], s["reconciled"]) for s in view["statements"] if s["reconciled"]] == [(new_a3, True)]
+    # A matched line that changes refuses the batch until the match is cancelled.
+    refused = submit(repo, batch([row for row in changed if row["source_key"] != "A3"]))
+    assert (refused["status"], refused["error_code"]) == ("rejected", "INTAKE_RECONCILED")
+    repo.cancel_reconciliations("101203", {"line_ids": [new_a3]}, request_id=rid(), actor=ACTOR)
+    assert submit(repo, batch([row for row in changed if row["source_key"] != "A3"]))["status"] == "accepted"
+    statuses = [b["status"] for b in repo.list_source_batches(repo.list_sources()[0]["id"])]
+    assert statuses == ["accepted", "rejected", "superseded", "superseded"]
 
 
 def test_conflicts_and_overlaps_are_refused(repo):  # noqa: F811
@@ -110,57 +103,23 @@ def test_conflicts_and_overlaps_are_refused(repo):  # noqa: F811
     assert conflict["error_code"] == "INTAKE_CONFLICT"
 
 
-def test_closed_period_drift_is_recorded_without_changing_the_ledger(repo, database):  # noqa: F811
+def test_closed_period_drift_is_recorded(repo, database):  # noqa: F811
     start(repo)
     online_source(repo)
     submit(repo, batch(BASE))
-    before = tb(repo)
     with database._connection() as connection, connection.cursor() as cursor:
-        cursor.execute("UPDATE finance_periods SET status='closed' WHERE period_month='2026-10'")
+        cursor.execute("INSERT INTO finance_periods (period_month, status) VALUES ('2026-10', 'closed')"
+                       " ON DUPLICATE KEY UPDATE status='closed'")
         connection.commit()
     changed = copy.deepcopy(BASE)
     changed[2]["amount"] = "-3"
     result = submit(repo, batch(changed))
     assert result["status"] == "accepted" and result["closed_period_days"] == ["2026-10-04"]
-    assert result["kept_days"] == ["2026-10-03"]
-    assert tb(repo) == before
+    assert tb(repo) == {}
     anomalies = repo.list_anomalies()
     assert [a["kind"] for a in anomalies] == ["CLOSED_PERIOD_DRIFT"]
     repo.acknowledge_anomaly(anomalies[0]["id"], {"reason": "平台事后调整，下月处理"}, request_id=rid(), actor=ACTOR)
     assert repo.list_anomalies() == []
-
-
-def test_settle_by_waybill_rule_allocates_and_repost_reallocates(repo):  # noqa: F811
-    start(repo)
-    platform = next(p for p in repo.list_parties(party_type="platform") if p["platform_code"] == "ronghui")["id"]
-    post(repo, voucher(("112202", "30", "", {"party_id": platform, "waybill_no": "W1"}), ("500101", "", "30"), date="2026-10-02"))
-    repo.save_line_rule({"provider": "ronghui", "item_l1": "到付回款", "direction": "in", "counter_account": "112202",
-                         "party_action": "settle_by_waybill", "party_id": platform}, request_id=rid(), actor=ACTOR)
-    online_source(repo)
-    payload = batch(rows(("C1", "2026-10-05", "30", "到付回款", {"waybill_no": "W1"})))
-    submit(repo, payload)
-    assert repo.open_items(party_id=platform, account_code="112202", as_of="2026-10-31")["items"] == []
-    allocations = repo.list_allocations(party_id=platform)
-    assert [(a["method"], a["total_amount"], a["status"]) for a in allocations] == [("auto_waybill", "30.0000", "active")]
-    changed = copy.deepcopy(payload)
-    changed["rows"][0]["amount"] = "25"
-    submit(repo, changed)
-    left = repo.open_items(party_id=platform, account_code="112202", as_of="2026-10-31")["items"]
-    assert [i["outstanding"] for i in left] == ["5.0000"]
-    assert sorted(a["status"] for a in repo.list_allocations(party_id=platform)) == ["active", "reversed"]
-    assert repo.party_balance_check() == []
-
-
-def test_internal_transfer_and_source_without_fund_account(repo):  # noqa: F811
-    start(repo)
-    repo.save_line_rule({"provider": "bank_demo", "item_l1": "转出至融辉", "direction": "out", "party_action": "internal_transfer"},
-                        request_id=rid(), actor=ACTOR)
-    online_source(repo, key="bank_card", fund="1002", provider="bank_demo")
-    submit(repo, batch(rows(("D1", "2026-10-06", "-500", "转出至融辉")), key="bank_card"))
-    assert tb(repo)["101299"]["closing_debit"] == "500.0000"
-    online_source(repo, key="no_fund", fund=None, provider="bank_demo")
-    result = submit(repo, batch(rows(("E1", "2026-10-06", "8", "利息")), key="no_fund"))
-    assert lines_of(repo, result["batch_id"])["E1"]["posting_status"] == "no_account"
 
 
 def test_file_source_upload_read_and_consume(repo):  # noqa: F811
@@ -195,13 +154,4 @@ def test_file_source_upload_read_and_consume(repo):  # noqa: F811
     with pytest.raises(FinanceError) as consumed:
         repo.read_source_file(PLUGIN, uploaded["id"], 0, 10)
     assert consumed.value.code == "SOURCE_FILE_NOT_PENDING"
-    assert tb(repo)["101201"]["closing_debit"] == "9.9000"
-
-
-def test_rule_validation(repo):  # noqa: F811
-    with pytest.raises(FinanceError) as needs_party:
-        repo.save_line_rule({"provider": "ronghui", "item_l1": "x", "direction": "in", "counter_account": "112202"}, request_id=rid(), actor=ACTOR)
-    assert needs_party.value.code == "LINE_RULE_PARTY_REQUIRED"
-    with pytest.raises(FinanceError) as group:
-        repo.save_line_rule({"provider": "ronghui", "item_l1": "x", "direction": "in", "counter_account": "5001"}, request_id=rid(), actor=ACTOR)
-    assert group.value.code == "LINE_RULE_INVALID_ACCOUNT"
+    assert tb(repo) == {}  # 对账单流水不记账，在银行对账里核对或生成日记账

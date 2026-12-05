@@ -4,7 +4,7 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261205-transfer">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261205-cashier">{% endblock %}
 
 
 {% block content %}
@@ -18,8 +18,9 @@
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-opening" id="finance-tab-opening" data-tab="opening" tabindex="-1">期初余额</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-parties" id="finance-tab-parties" data-tab="parties" tabindex="-1">往来核销</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-aging" id="finance-tab-aging" data-tab="aging" tabindex="-1">账龄与对账单</button>
-    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-sources" id="finance-tab-sources" data-tab="sources" tabindex="-1">来源与流水</button>
-    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-rules" id="finance-tab-rules" data-tab="rules" tabindex="-1">规则与待审</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-cash" id="finance-tab-cash" data-tab="cash" tabindex="-1">日记账</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-bank" id="finance-tab-bank" data-tab="bank" tabindex="-1">银行对账</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-cashreports" id="finance-tab-cashreports" data-tab="cashreports" tabindex="-1">资金报表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-statements" id="finance-tab-statements" data-tab="statements" tabindex="-1">报表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-transfers" id="finance-tab-transfers" data-tab="transfers" tabindex="-1">期末结转</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-periods" id="finance-tab-periods" data-tab="periods" tabindex="-1">结账</button>
@@ -212,60 +213,106 @@
     </table></div>
   </div>
 
-  <div class="finance-panel" role="tabpanel" id="finance-panel-sources" aria-labelledby="finance-tab-sources" data-panel="sources" hidden>
+  <div class="finance-panel" role="tabpanel" id="finance-panel-cash" aria-labelledby="finance-tab-cash" data-panel="cash" hidden>
     <div class="finance-toolbar">
-      <p class="section-note">每个来源由一个连接器实例负责：在线来源由连接器抓取后提交，文件来源先在这里上传账单，再在“财务数据源”页运行对应连接器解析。宿主只接受契约 v1 批次，并显示每个批次实际执行了哪些校验。没有资金科目的来源只接收流水、不入账。</p>
-      {% if is_super_admin %}<button type="button" class="primary-btn" data-source-new>新建来源</button>{% endif %}
+      <label class="finance-field">资金账户 <select class="review-input" data-cash-account></select></label>
+      <label class="finance-field">日期 <input class="review-input" type="date" data-cash-start data-date-range-end="[data-cash-end]"><input class="review-input" type="date" data-cash-end></label>
+      <label class="finance-field">关键字 <input class="review-input" type="search" maxlength="64" placeholder="摘要、对方户名、收支类型" data-cash-query></label>
+      <button type="button" class="ghost-btn" data-cash-refresh>查询</button>
+      {% if can_manage %}<button type="button" class="primary-btn" data-cash-new>记一笔</button>{% endif %}
+      <button type="button" class="ghost-btn" data-export-target="[data-cash-table]">导出 CSV</button>
     </div>
-    <div class="table-wrap"><table class="finance-table">
-      <thead><tr><th scope="col">来源</th><th scope="col">接入方式</th><th scope="col">提供方</th><th scope="col">连接器实例</th><th scope="col">资金科目</th><th scope="col">已覆盖到</th><th scope="col">待解析文件</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
-      <tbody data-source-rows></tbody>
+    <p class="section-note">日记账就是资金科目的明细：每记一笔立即生成一张“日记账”凭证（同样要审核）。凭证页手工录的资金分录也会列在这里，只能到凭证页修改；已审核或已和对账单核对的不能修改。</p>
+    <dl class="finance-cash-totals" data-cash-totals></dl>
+    <div class="table-wrap"><table class="finance-table" data-cash-table>
+      <thead><tr><th scope="col">日期</th><th scope="col">凭证号</th><th scope="col">摘要</th><th scope="col">收支类型</th><th scope="col">对方户名</th><th scope="col">对方科目</th><th scope="col" class="num">收入</th><th scope="col" class="num">支出</th><th scope="col" class="num">余额</th><th scope="col">状态</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody data-cash-rows></tbody>
     </table></div>
-    <div data-source-detail hidden>
-      <h3 class="finance-subhead" data-source-detail-title></h3>
-      <div class="finance-toolbar" data-file-toolbar hidden>
-        {% if can_manage %}<label class="finance-field">上传账单文件（不超过 20MB）<input type="file" class="review-input" data-file-input></label>
-        <button type="button" class="ghost-btn" data-file-upload>上传</button>{% endif %}
-      </div>
-      <div class="table-wrap" data-file-table hidden><table class="finance-table">
-        <thead><tr><th scope="col">文件</th><th scope="col" class="num">大小</th><th scope="col">状态</th><th scope="col">上传人</th><th scope="col">上传时间</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
-        <tbody data-file-rows></tbody>
-      </table></div>
-      <div class="table-wrap"><table class="finance-table">
-        <thead><tr><th scope="col">批次</th><th scope="col">期间</th><th scope="col">状态</th><th scope="col" class="num">笔数</th><th scope="col" class="num">流入</th><th scope="col" class="num">流出</th><th scope="col">校验</th><th scope="col">证据</th><th scope="col">提交时间</th></tr></thead>
-        <tbody data-batch-rows></tbody>
-      </table></div>
-      <div data-line-panel hidden>
-        <h3 class="finance-subhead" data-line-title></h3>
-        <div class="table-wrap"><table class="finance-table">
-          <thead><tr><th scope="col">流水键</th><th scope="col">日期</th><th scope="col" class="num">金额</th><th scope="col">一级项目</th><th scope="col">二级项目</th><th scope="col">对方</th><th scope="col">运单号</th><th scope="col">入账</th><th scope="col">凭证</th></tr></thead>
-          <tbody data-batch-line-rows></tbody>
-        </table></div>
-        <div class="finance-toolbar"><button type="button" class="ghost-btn" data-line-prev>上一页</button><span class="section-note" data-line-page></span><button type="button" class="ghost-btn" data-line-next>下一页</button></div>
-      </div>
-    </div>
   </div>
 
-  <div class="finance-panel" role="tabpanel" id="finance-panel-rules" aria-labelledby="finance-tab-rules" data-panel="rules" hidden>
-    <h3 class="finance-subhead">待审（未命中规则、已记入暂记科目的流水）</h3>
-    <p class="section-note">按“提供方 + 一级项目 + 二级项目 + 方向”精确归类，不做相似匹配。处理时选择对方科目并保存为规则，系统冲销暂记、按规则重记（仅开放期间）。暂记余额不为 0 的月份不能封账。“AI 建议”用当前启用的模型只给出参考，必须人工确认后才保存规则。</p>
-    <div class="table-wrap"><table class="finance-table">
-      <thead><tr><th scope="col">来源</th><th scope="col">一级项目</th><th scope="col">二级项目</th><th scope="col">方向</th><th scope="col" class="num">笔数</th><th scope="col" class="num">金额</th><th scope="col">AI 建议</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
-      <tbody data-review-rows></tbody>
-    </table></div>
+  <div class="finance-panel" role="tabpanel" id="finance-panel-bank" aria-labelledby="finance-tab-bank" data-panel="bank" hidden>
     <div class="finance-toolbar">
-      <h3 class="finance-subhead">流水记账规则</h3>
-      {% if can_manage %}<button type="button" class="ghost-btn" data-line-rule-new>新增规则</button>{% endif %}
+      <label class="finance-field">资金账户 <select class="review-input" data-bank-account></select></label>
+      <label class="finance-field">日期 <input class="review-input" type="date" data-bank-start data-date-range-end="[data-bank-end]"><input class="review-input" type="date" data-bank-end></label>
+      <div class="finance-segment" role="group" aria-label="银行对账">
+        <button type="button" class="finance-segment-item" aria-pressed="true" data-bank-view="match">核对</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-bank-view="statements">对账单</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-bank-view="balance">余额调节表</button>
+      </div>
+      <button type="button" class="ghost-btn" data-bank-refresh>查询</button>
     </div>
-    <div class="table-wrap"><table class="finance-table">
-      <thead><tr><th scope="col">提供方</th><th scope="col">一级项目</th><th scope="col">二级项目</th><th scope="col">方向</th><th scope="col">对方科目</th><th scope="col">往来动作</th><th scope="col">往来单位</th><th scope="col">状态</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
-      <tbody data-line-rule-rows></tbody>
-    </table></div>
-    <h3 class="finance-subhead">异常</h3>
+    <div data-bank-section="match">
+      <div class="finance-toolbar">
+        {% if can_manage %}<button type="button" class="primary-btn" data-bank-auto>自动核对</button>
+        <button type="button" class="ghost-btn" data-bank-manual disabled>手工核对所选</button>
+        <button type="button" class="ghost-btn" data-bank-cancel disabled>取消核对所选</button>
+        <button type="button" class="ghost-btn" data-bank-generate disabled>所选生成日记账</button>{% endif %}
+        <label class="finance-check"><input type="checkbox" data-bank-open-only checked> 只看未核对</label>
+        <span class="section-note" data-bank-counts></span>
+      </div>
+      <p class="section-note" data-bank-rule></p>
+      <div class="finance-bank-sides">
+        <section aria-labelledby="finance-bank-statements-title">
+          <h2 class="finance-subhead" id="finance-bank-statements-title">对账单</h2>
+          <div class="table-wrap"><table class="finance-table">
+            <thead><tr>{% if can_manage %}<th scope="col"><span class="sr-only">选择</span></th>{% endif %}<th scope="col">日期</th><th scope="col">摘要</th><th scope="col">对方户名</th><th scope="col" class="num">收入</th><th scope="col" class="num">支出</th><th scope="col">状态</th></tr></thead>
+            <tbody data-bank-statement-rows></tbody>
+          </table></div>
+        </section>
+        <section aria-labelledby="finance-bank-entries-title">
+          <h2 class="finance-subhead" id="finance-bank-entries-title">日记账</h2>
+          <div class="table-wrap"><table class="finance-table">
+            <thead><tr>{% if can_manage %}<th scope="col"><span class="sr-only">选择</span></th>{% endif %}<th scope="col">日期</th><th scope="col">凭证号</th><th scope="col">摘要</th><th scope="col" class="num">收入</th><th scope="col" class="num">支出</th><th scope="col">状态</th></tr></thead>
+            <tbody data-bank-entry-rows></tbody>
+          </table></div>
+        </section>
+      </div>
+    </div>
+    <div data-bank-section="statements" hidden>
+      <div class="finance-toolbar">
+        {% if can_manage %}<button type="button" class="primary-btn" data-bank-import>导入对账单</button>
+        <button type="button" class="ghost-btn" data-bank-platform hidden>读取融辉明细</button>
+        <button type="button" class="ghost-btn ghost-btn--danger" data-bank-delete disabled>删除所选</button>{% endif %}
+        <span class="section-note" data-bank-opening></span>
+      </div>
+      <div class="table-wrap"><table class="finance-table">
+        <thead><tr>{% if can_manage %}<th scope="col"><span class="sr-only">选择</span></th>{% endif %}<th scope="col">日期</th><th scope="col">摘要</th><th scope="col">对方户名</th><th scope="col">流水号</th><th scope="col" class="num">收入</th><th scope="col" class="num">支出</th><th scope="col" class="num">余额</th><th scope="col">来源</th><th scope="col">状态</th></tr></thead>
+        <tbody data-bank-line-rows></tbody>
+      </table></div>
+    </div>
+    <div data-bank-section="balance" hidden>
+      <div class="finance-toolbar">
+        <label class="finance-field">调节日期 <input class="review-input" type="date" data-bank-as-of></label>
+        <span class="finance-badge" data-bank-balance-badge hidden></span>
+      </div>
+      <p class="section-note" data-bank-balance-note></p>
+      <div class="finance-balance-grid" data-bank-balance></div>
+    </div>
+    <h2 class="finance-subhead">异常</h2>
     <div class="table-wrap"><table class="finance-table">
       <thead><tr><th scope="col">时间</th><th scope="col">类型</th><th scope="col">期间</th><th scope="col">说明</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
       <tbody data-anomaly-rows></tbody>
     </table></div>
+  </div>
+
+  <div class="finance-panel" role="tabpanel" id="finance-panel-cashreports" aria-labelledby="finance-tab-cashreports" data-panel="cashreports" hidden>
+    <div class="finance-toolbar">
+      <div class="finance-segment" role="group" aria-label="资金报表">
+        <button type="button" class="finance-segment-item" aria-pressed="true" data-cashreport-view="summary">现金银行统计</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-cashreport-view="flows">流水查询</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-cashreport-view="analysis">资金分析</button>
+      </div>
+      <label class="finance-field">日期 <input class="review-input" type="date" data-cashreport-start data-date-range-end="[data-cashreport-end]"><input class="review-input" type="date" data-cashreport-end></label>
+      <label class="finance-field" data-cashreport-flow-only hidden>资金账户 <select class="review-input" data-cashreport-account></select></label>
+      <label class="finance-field" data-cashreport-flow-only hidden>方向 <select class="review-input" data-cashreport-direction><option value="">收入和支出</option><option value="in">收入</option><option value="out">支出</option></select></label>
+      <label class="finance-field" data-cashreport-flow-only hidden>收支类型 <select class="review-input" data-cashreport-category></select></label>
+      <label class="finance-field" data-cashreport-flow-only hidden>关键字 <input class="review-input" type="search" maxlength="64" data-cashreport-query></label>
+      <button type="button" class="ghost-btn" data-cashreport-refresh>查询</button>
+      <button type="button" class="ghost-btn" data-export-target="[data-cashreport-table]">导出 CSV</button>
+    </div>
+    <p class="section-note" data-cashreport-note></p>
+    <div class="finance-cash-analysis" data-cashreport-analysis hidden></div>
+    <div class="table-wrap" data-cashreport-table-wrap><table class="finance-table" data-cashreport-table><thead data-cashreport-head></thead><tbody data-cashreport-rows></tbody><tfoot data-cashreport-foot></tfoot></table></div>
   </div>
 
   <div class="finance-panel" role="tabpanel" id="finance-panel-statements" aria-labelledby="finance-tab-statements" data-panel="statements" hidden>
@@ -350,12 +397,69 @@
       <label class="finance-field">未分配利润科目 <select class="review-input" name="retained_earnings_account" data-account-type="equity"></select></label>
       {% if is_super_admin %}<div><button type="submit" class="primary-btn">保存设置</button></div>{% else %}<p class="section-note">修改财务设置需要超级管理员。</p>{% endif %}
     </form>
-    <h3 class="finance-subhead">开单记账规则</h3>
+    <h2 class="finance-subhead">开单记账规则</h2>
     <p class="section-note">按结算方式决定博益开单确认后记到哪个应收科目和收入科目，以及往来单位从哪里来。修改只影响之后的确认，已记账的凭证不变。</p>
     <div class="table-wrap"><table class="finance-table">
       <thead><tr><th scope="col">结算方式</th><th scope="col">应收科目</th><th scope="col">运费收入</th><th scope="col">中转费收入</th><th scope="col">往来单位来源</th><th scope="col">固定往来单位</th><th scope="col">网点</th><th scope="col">业务线</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
       <tbody data-doc-rule-rows></tbody>
     </table></div>
+    <div class="finance-toolbar">
+      <h2 class="finance-subhead finance-subhead--plain">资金账户</h2>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-fund-new>新增资金账户</button>{% endif %}
+    </div>
+    <p class="section-note">日记账、银行对账和资金报表按这里的账户走。银行按开户行各建一个明细科目（1002 下自动编号）；融辉三个预付款账户要选对应的融辉账号才能读取原页明细。对账单期初日期与余额填银行对账单上那天的余额，余额调节表从这天算起。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">科目</th><th scope="col">账户名称</th><th scope="col">类型</th><th scope="col">开户行 / 账号</th><th scope="col">对账单期初</th><th scope="col">取数</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody data-fund-rows></tbody>
+    </table></div>
+    <div class="finance-toolbar">
+      <h2 class="finance-subhead finance-subhead--plain">收支类型</h2>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-category-new>新增收支类型</button>{% endif %}
+    </div>
+    <p class="section-note">记日记账时选收支类型，系统按它找对方科目。关键字用于对账单生成日记账时自动建议类型（摘要或对方户名里出现就算）。“内部转账”的对方是另一个资金账户，记账时再选。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">名称</th><th scope="col">方向</th><th scope="col">对方科目</th><th scope="col">关键字</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody data-category-rows></tbody>
+    </table></div>
+    <form class="finance-settings" data-cash-settings-form>
+      <h2 class="finance-subhead finance-subhead--plain">核对设置</h2>
+      <label class="finance-field">自动核对时日期最多相差（天） <input class="review-input" type="number" name="date_window_days" min="0" max="31" step="1" required></label>
+      <label class="finance-check"><input type="checkbox" name="require_counterparty"> 自动核对还要求对方户名相同</label>
+      <p class="section-note">自动核对只认金额相同、方向相同、日期在范围内的一对一；多个候选时先取日期最近的，再取户名相同的。</p>
+      {% if is_super_admin %}<div><button type="submit" class="primary-btn">保存核对设置</button></div>{% endif %}
+    </form>
+    <h2 class="finance-subhead finance-subhead--plain">连接器来源</h2>
+    <div class="finance-toolbar">
+      <p class="section-note">平台自动抓取的对账单：每个来源由一个连接器插件实例负责，在线来源由插件抓取后提交，文件来源先在这里上传账单再到“自动化”页运行插件解析。抓到的流水只进“银行对账”，不直接记账；没有资金科目的来源只存不核对。</p>
+      {% if is_super_admin %}<button type="button" class="primary-btn" data-source-new>新建来源</button>{% endif %}
+    </div>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">来源</th><th scope="col">接入方式</th><th scope="col">提供方</th><th scope="col">连接器实例</th><th scope="col">资金科目</th><th scope="col">已覆盖到</th><th scope="col">待解析文件</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+      <tbody data-source-rows></tbody>
+    </table></div>
+    <div data-source-detail hidden>
+      <h3 class="finance-subhead" data-source-detail-title></h3>
+      <div class="finance-toolbar" data-file-toolbar hidden>
+        {% if can_manage %}<label class="finance-field">上传账单文件（不超过 20MB）<input type="file" class="review-input" data-file-input></label>
+        <button type="button" class="ghost-btn" data-file-upload>上传</button>{% endif %}
+      </div>
+      <div class="table-wrap" data-file-table hidden><table class="finance-table">
+        <thead><tr><th scope="col">文件</th><th scope="col" class="num">大小</th><th scope="col">状态</th><th scope="col">上传人</th><th scope="col">上传时间</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
+        <tbody data-file-rows></tbody>
+      </table></div>
+      <div class="table-wrap"><table class="finance-table">
+        <thead><tr><th scope="col">批次</th><th scope="col">期间</th><th scope="col">状态</th><th scope="col" class="num">笔数</th><th scope="col" class="num">流入</th><th scope="col" class="num">流出</th><th scope="col">校验</th><th scope="col">证据</th><th scope="col">提交时间</th></tr></thead>
+        <tbody data-batch-rows></tbody>
+      </table></div>
+      <div data-line-panel hidden>
+        <h3 class="finance-subhead" data-line-title></h3>
+        <div class="table-wrap"><table class="finance-table">
+          <thead><tr><th scope="col">流水键</th><th scope="col">日期</th><th scope="col" class="num">金额</th><th scope="col">一级项目</th><th scope="col">二级项目</th><th scope="col">对方</th><th scope="col">运单号</th><th scope="col">状态</th><th scope="col">凭证</th></tr></thead>
+          <tbody data-batch-line-rows></tbody>
+        </table></div>
+        <div class="finance-toolbar"><button type="button" class="ghost-btn" data-line-prev>上一页</button><span class="section-note" data-line-page></span><button type="button" class="ghost-btn" data-line-next>下一页</button></div>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -483,23 +587,92 @@
   </form>
 </dialog>
 
-<dialog class="finance-dialog finance-dialog--narrow" data-line-rule-dialog aria-labelledby="finance-line-rule-title">
-  <form method="dialog" class="finance-dialog-body" data-line-rule-form>
-    <header class="finance-dialog-head"><h2 id="finance-line-rule-title" data-line-rule-title>流水记账规则</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
-    <label class="finance-field">提供方代码 <input class="review-input" name="provider" maxlength="32"></label>
-    <label class="finance-field">一级项目（原文） <input class="review-input" name="item_l1" maxlength="128"></label>
-    <label class="finance-field">二级项目（原文，可空） <input class="review-input" name="item_l2" maxlength="128"></label>
-    <label class="finance-field">方向 <select class="review-input" name="direction"><option value="in">流入</option><option value="out">流出</option></select></label>
-    <label class="finance-field">往来动作
-      <select class="review-input" name="party_action"><option value="none">无</option><option value="party_fixed">固定往来单位</option><option value="settle_by_waybill">按运单号核销应收 / 应付</option><option value="internal_transfer">内部转账（记资金在途）</option></select>
-    </label>
-    <label class="finance-field" data-rule-counter>对方科目 <select class="review-input" name="counter_account"></select></label>
-    <label class="finance-field" data-rule-party>往来单位 <select class="review-input" name="party_id"></select></label>
-    <label class="finance-check"><input type="checkbox" name="requires_waybill"> 必须带运单号（缺运单号的流水仍进暂记）</label>
-    <label class="finance-check" data-edit-only><input type="checkbox" name="is_active"> 启用</label>
-    <label class="finance-field">备注 <input class="review-input" name="remark" maxlength="255"></label>
-    <p class="finance-status" role="status" aria-live="polite" data-line-rule-message></p>
-    <footer class="finance-dialog-actions" data-line-rule-actions></footer>
+<dialog class="finance-dialog finance-dialog--narrow" data-cash-entry-dialog aria-labelledby="finance-cash-entry-title">
+  <form method="dialog" class="finance-dialog-body" data-cash-entry-form>
+    <header class="finance-dialog-head"><h2 id="finance-cash-entry-title" data-cash-entry-title>记一笔</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">资金账户 <select class="review-input" name="account_code" required></select></label>
+    <div class="finance-segment" role="group" aria-label="收支方向">
+      <button type="button" class="finance-segment-item" aria-pressed="true" data-cash-direction="in">收入</button>
+      <button type="button" class="finance-segment-item" aria-pressed="false" data-cash-direction="out">支出</button>
+    </div>
+    <label class="finance-field">日期 <input class="review-input" type="date" name="posting_date" required></label>
+    <label class="finance-field">金额 <input class="review-input" name="amount" inputmode="decimal" maxlength="20" required></label>
+    <label class="finance-field">收支类型 <select class="review-input" name="category_id" required></select></label>
+    <label class="finance-field" data-cash-transfer hidden>转入 / 转出的另一个资金账户 <select class="review-input" name="transfer_account"></select></label>
+    <label class="finance-field" data-cash-party hidden>往来单位 <select class="review-input" name="party_id"></select></label>
+    <label class="finance-field">摘要 <input class="review-input" name="summary" maxlength="255" required></label>
+    <label class="finance-field">对方户名（选填） <input class="review-input" name="counterparty_name" maxlength="255"></label>
+    <p class="finance-status" role="status" aria-live="polite" data-cash-entry-message></p>
+    <footer class="finance-dialog-actions" data-cash-entry-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-fund-dialog aria-labelledby="finance-fund-title">
+  <form method="dialog" class="finance-dialog-body" data-fund-form>
+    <header class="finance-dialog-head"><h2 id="finance-fund-title" data-fund-title>新增资金账户</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field" data-fund-create-only>类型 <select class="review-input" name="kind"><option value="bank">银行（1002 下自动建明细）</option><option value="cash">现金</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="platform">平台预付款</option></select></label>
+    <label class="finance-field" data-fund-code hidden>对应科目 <select class="review-input" name="account_code"></select></label>
+    <label class="finance-field">账户名称 <input class="review-input" name="display_name" maxlength="64" required></label>
+    <label class="finance-field" data-fund-bank>开户行 <input class="review-input" name="bank_name" maxlength="64"></label>
+    <label class="finance-field" data-fund-bank>账号 <input class="review-input" name="account_no" maxlength="64"></label>
+    <label class="finance-field" data-fund-edit-only data-fund-platform hidden>融辉账号 <select class="review-input" name="platform_account_id"></select></label>
+    <label class="finance-field" data-fund-edit-only>对账单期初日期 <input class="review-input" type="date" name="statement_opening_date" data-native-date></label>
+    <label class="finance-field" data-fund-edit-only>对账单期初余额 <input class="review-input" name="statement_opening_balance" inputmode="decimal" maxlength="20"></label>
+    <label class="finance-check" data-fund-edit-only><input type="checkbox" name="statement_opening_negative"> 期初余额是负数（透支）</label>
+    <label class="finance-field">排序 <input class="review-input" type="number" name="sort_order" step="1" min="-9999" max="9999" value="100"></label>
+    <label class="finance-check" data-fund-edit-only><input type="checkbox" name="is_enabled"> 启用</label>
+    <p class="finance-status" role="status" aria-live="polite" data-fund-message></p>
+    <footer class="finance-dialog-actions" data-fund-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-category-dialog aria-labelledby="finance-category-title">
+  <form method="dialog" class="finance-dialog-body" data-category-form>
+    <header class="finance-dialog-head"><h2 id="finance-category-title" data-category-title>新增收支类型</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">名称 <input class="review-input" name="name" maxlength="32" required></label>
+    <label class="finance-field">方向 <select class="review-input" name="direction"><option value="in">收入</option><option value="out">支出</option></select></label>
+    <label class="finance-check"><input type="checkbox" name="is_transfer"> 内部转账（对方是另一个资金账户）</label>
+    <label class="finance-field" data-category-counter>对方科目 <select class="review-input" name="counter_account"></select></label>
+    <label class="finance-field">关键字（用逗号或空格分开） <input class="review-input" name="keywords" maxlength="500"></label>
+    <label class="finance-field">排序 <input class="review-input" type="number" name="sort_order" step="1" value="0"></label>
+    <label class="finance-check" data-category-edit-only><input type="checkbox" name="is_active"> 启用</label>
+    <p class="finance-status" role="status" aria-live="polite" data-category-message></p>
+    <footer class="finance-dialog-actions" data-category-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--wide" data-import-dialog aria-labelledby="finance-import-title">
+  <form method="dialog" class="finance-dialog-body" data-import-form>
+    <header class="finance-dialog-head"><h2 id="finance-import-title" data-import-title>导入对账单</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <div class="finance-toolbar" data-import-file-step>
+      <label class="finance-field">银行下载的对账单（.xlsx 或 .csv，不超过 20MB） <input type="file" class="review-input" accept=".xlsx,.csv" name="file"></label>
+      <button type="button" class="ghost-btn" data-import-read>读取</button>
+    </div>
+    <div class="finance-toolbar" data-import-platform-step hidden>
+      <label class="finance-field">结算日期 <input class="review-input" type="date" name="platform_start" data-date-range-end="[name=platform_end]" data-date-max-span="31"><input class="review-input" type="date" name="platform_end"></label>
+      <button type="button" class="ghost-btn" data-import-platform-read>读取融辉明细</button>
+    </div>
+    <p class="section-note" data-import-note>先读取文件，核对每一项对应哪一列（会记住，下次同一账户直接用），看下面的识别结果没问题再导入。已导入过的行自动跳过。</p>
+    <div class="finance-import-mapping" data-import-mapping hidden></div>
+    <div class="table-wrap" data-import-preview hidden><table class="finance-table">
+      <thead><tr><th scope="col">行</th><th scope="col">日期</th><th scope="col">摘要</th><th scope="col">对方户名</th><th scope="col">流水号</th><th scope="col" class="num">金额</th><th scope="col" class="num">余额</th></tr></thead>
+      <tbody data-import-sample></tbody>
+    </table></div>
+    <p class="finance-status" role="status" aria-live="polite" data-import-message></p>
+    <footer class="finance-dialog-actions" data-import-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--wide" data-generate-dialog aria-labelledby="finance-generate-title">
+  <form method="dialog" class="finance-dialog-body" data-generate-form>
+    <header class="finance-dialog-head"><h2 id="finance-generate-title">对账单生成日记账</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <p class="section-note">每行生成一笔日记账并当即和这行对账单核对。收支类型按关键字建议，请逐行核对；一行出错整批都不生成。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">日期</th><th scope="col">摘要</th><th scope="col" class="num">金额</th><th scope="col">收支类型</th><th scope="col">另一资金账户 / 往来单位</th></tr></thead>
+      <tbody data-generate-rows></tbody>
+    </table></div>
+    <p class="finance-status" role="status" aria-live="polite" data-generate-message></p>
+    <footer class="finance-dialog-actions" data-generate-actions></footer>
   </form>
 </dialog>
 
@@ -547,6 +720,7 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261205-transfer"></script>
+<script src="/static/finance.js?v=20261205-cashier"></script>
 <script src="/static/finance_vouchers.js?v=20261205-transfer"></script>
-<script src="/static/finance_close.js?v=20261205-transfer"></script>{% endblock %}
+<script src="/static/finance_close.js?v=20261205-transfer"></script>
+<script src="/static/finance_cash.js?v=20261205-cashier"></script>{% endblock %}

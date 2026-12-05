@@ -47,6 +47,18 @@
     body.replaceChildren(row);
   }
   function say(text, target = status) { target.textContent = text || ""; }
+  // 带“处理中”禁用与错误提示的按钮（第①期拆出凭证时误删，开单确认、往来、科目等都在用；2026-12-05 补回）。
+  function button(text, handler, className = "ghost-btn", target = status) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = className;
+    item.textContent = text;
+    item.addEventListener("click", async () => {
+      item.disabled = true;
+      try { await handler(); } catch (error) { say(error.message, target); } finally { item.disabled = false; }
+    });
+    return item;
+  }
   // Local calendar date (the ledger is kept in China time, not UTC).
   const today = () => {
     const now = new Date();
@@ -117,7 +129,7 @@
   // ---------- vouchers ----------
   // 凭证列表、录凭证弹窗、打印与期初余额在 finance_vouchers.js（2026-12-05 财务第①期）；这里只把共用工具交给它。
   const openVoucher = id => root.financeApi.openVoucher(id);
-  root.financeApi = {main, root, request: fetch, canManage, superAdmin, $, get, send, units, money, cell, empty, say, today, thisMonth,
+  root.financeApi = {main, root, request: fetch, canManage, superAdmin, $, get, send, units, money, cell, empty, say, button, today, thisMonth,
     loadAccounts, loadParties, accounts: () => accounts, parties: () => parties, partyLabel, accountLabel, postable,
     loaders, loaded, activate, tabs, STATUS_TEXT, TYPE_TEXT, ROOT_TEXT};
 
@@ -680,7 +692,7 @@
   // ---------- sources, files, batches ----------
   const KIND_TEXT = {online: "在线抓取", file: "文件导入"};
   const BATCH_STATUS = {accepted: "已接受", rejected: "已拒绝", superseded: "已被重提替换"};
-  const POSTING_TEXT = {posted: "已入账", suspense: "暂记待审", no_account: "未配置资金科目", closed_period: "封账期未改账", unposted: "未入账"};
+  const POSTING_TEXT = {posted: "已入账（第③期前）", suspense: "暂记（第③期前）", no_account: "未配置资金科目", closed_period: "封账期未改账", unposted: "待银行对账"};
   const CHECK_TEXT = {schema: "结构", source_key_unique: "唯一键", balance_chain: "余额链", opening_closing: "期初期末", summary: "汇总", complete_period: "整月完整"};
   let sources = [];
   let currentSource = null;
@@ -802,7 +814,7 @@
       if (!response.ok || !payload.ok) throw new Error(payload.message || "上传失败。");
       input.value = "";
       await openSource(currentSource);
-      say(`已上传 ${file.name}，请到“财务数据源”页运行该来源的连接器解析。`);
+      say(`已上传 ${file.name}，请到“自动化”页运行该来源的连接器解析。`);
     } catch (error) { say(error.message); }
   });
   const sourceDialog = main.querySelector("[data-source-dialog]");
@@ -838,119 +850,6 @@
     sourceDialog.showModal();
   }
   $("[data-source-new]")?.addEventListener("click", async () => { await loadAccounts(); openSourceDialog(null); });
-
-  // ---------- line rules, reviews, anomalies ----------
-  const ACTION_TEXT = {none: "无", party_fixed: "固定往来单位", settle_by_waybill: "按运单号核销", internal_transfer: "内部转账"};
-  const ruleDialog = main.querySelector("[data-line-rule-dialog]");
-  const ruleForm = ruleDialog.querySelector("[data-line-rule-form]");
-  ruleDialog.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", () => ruleDialog.close()));
-  function syncRuleFields() {
-    const action = ruleForm.party_action.value;
-    ruleDialog.querySelector("[data-rule-counter]").hidden = action === "internal_transfer";
-    ruleDialog.querySelector("[data-rule-party]").hidden = !["party_fixed", "settle_by_waybill"].includes(action);
-  }
-  ruleForm.party_action.addEventListener("change", syncRuleFields);
-  function openRuleDialog({rule = null, review = null} = {}) {
-    const base = rule || review || {};
-    ruleDialog.querySelector("[data-line-rule-title]").textContent = review ? `处理待审：${review.item_l1}${review.item_l2 ? "/" + review.item_l2 : ""}` : (rule ? "编辑规则" : "新增规则");
-    ruleForm.reset();
-    ruleForm.provider.value = base.provider || ""; ruleForm.item_l1.value = base.item_l1 || ""; ruleForm.item_l2.value = base.item_l2 || "";
-    ruleForm.direction.value = base.direction || "in";
-    [ruleForm.provider, ruleForm.item_l1, ruleForm.item_l2, ruleForm.direction].forEach(field => { field.disabled = Boolean(review || rule); });
-    ruleForm.counter_account.replaceChildren(...accounts.filter(entry => !entry.is_group && entry.is_active && !entry.frozen)
-      .map(entry => new Option(accountLabel(entry), entry.code)));
-    ruleForm.party_id.replaceChildren(new Option("—", ""), ...parties.filter(entry => entry.is_active).map(entry => new Option(partyLabel(entry), String(entry.id))));
-    const preset = rule || review?.suggestion || null;
-    ruleForm.party_action.value = preset?.party_action || "none";
-    if (preset?.counter_account) ruleForm.counter_account.value = preset.counter_account;
-    ruleForm.party_id.value = preset?.party_id ? String(preset.party_id) : "";
-    ruleForm.requires_waybill.checked = Boolean(rule?.requires_waybill);
-    ruleForm.remark.value = rule?.remark || "";
-    ruleDialog.querySelector("[data-edit-only]").hidden = !rule;
-    ruleForm.is_active.checked = rule ? rule.is_active : true;
-    syncRuleFields();
-    const message = ruleDialog.querySelector("[data-line-rule-message]");
-    say("", message);
-    ruleDialog.querySelector("[data-line-rule-actions]").replaceChildren(button(review ? "保存规则并重记" : "保存", async () => {
-      const action = ruleForm.party_action.value;
-      const body = {party_action: action, requires_waybill: ruleForm.requires_waybill.checked, remark: ruleForm.remark.value.trim()};
-      if (action !== "internal_transfer") body.counter_account = ruleForm.counter_account.value;
-      if (["party_fixed", "settle_by_waybill"].includes(action) && ruleForm.party_id.value) body.party_id = Number(ruleForm.party_id.value);
-      if (review) {
-        const result = await send(`/finance/reviews/${review.id}/resolve`, body);
-        say(`已保存规则，重记 ${result.reposted_days.length} 天${result.closed_period_days.length ? `；${result.closed_period_days.length} 天在已封账期间未改账` : ""}。`);
-      } else {
-        await send("/finance/line-rules", {...body, provider: ruleForm.provider.value.trim(), item_l1: ruleForm.item_l1.value.trim(),
-          item_l2: ruleForm.item_l2.value.trim(), direction: ruleForm.direction.value, is_active: ruleForm.is_active.checked});
-        say("规则已保存，之后提交或重记的流水按新规则入账。");
-      }
-      ruleDialog.close();
-      loaded.delete("trial"); loaded.delete("vouchers");
-      await loaders.rules();
-    }, "primary-btn", message));
-    ruleDialog.showModal();
-  }
-  loaders.rules = async () => {
-    await Promise.all([loadAccounts(), loadParties()]);
-    const [reviews, rules, anomalies] = await Promise.all([get("/finance/reviews"), get("/finance/line-rules"), get("/finance/anomalies")]);
-    const reviewRows = $("[data-review-rows]");
-    if (!reviews.length) empty(reviewRows, canManage ? 8 : 7, "没有待审流水。");
-    else reviewRows.replaceChildren(...reviews.map(review => {
-      const row = document.createElement("tr");
-      cell(row, review.source_name); cell(row, review.item_l1 || "（空）"); cell(row, review.item_l2);
-      cell(row, review.direction === "in" ? "流入" : "流出"); cell(row, String(review.line_count), "num"); cell(row, money(review.amount_total), "num");
-      const advice = cell(row, "");
-      if (review.suggestion) {
-        const target = review.suggestion.party_action === "internal_transfer" ? "内部转账（资金在途）"
-          : (accounts.find(entry => entry.code === review.suggestion.counter_account) ? accountLabel(accounts.find(entry => entry.code === review.suggestion.counter_account)) : review.suggestion.counter_account);
-        const party = parties.find(entry => entry.id === review.suggestion.party_id)?.name;
-        advice.textContent = `${target}${party ? ` · ${party}` : ""}（置信度 ${review.suggestion.confidence}）`;
-        const why = document.createElement("div");
-        why.className = "section-note"; why.textContent = review.suggestion.reason;
-        advice.append(why);
-      } else advice.textContent = "—";
-      if (canManage) {
-        const actionsCell = cell(row, "");
-        actionsCell.append(button("处理", async () => openRuleDialog({review}), "ghost-btn", status));
-        actionsCell.append(button(review.suggestion ? "重新生成 AI 建议" : "生成 AI 建议", async () => {
-          say("正在请 AI 生成建议…");
-          await send(`/finance/reviews/${review.id}/suggest`, {});
-          await loaders.rules();
-          say("AI 建议已生成，请核对后点“处理”确认。");
-        }, "ghost-btn", status));
-      }
-      return row;
-    }));
-    const ruleRows = $("[data-line-rule-rows]");
-    if (!rules.length) empty(ruleRows, canManage ? 9 : 8, "还没有规则。");
-    else ruleRows.replaceChildren(...rules.map(rule => {
-      const row = document.createElement("tr");
-      if (!rule.is_active) row.className = "finance-row--cancelled";
-      cell(row, rule.provider); cell(row, rule.item_l1); cell(row, rule.item_l2); cell(row, rule.direction === "in" ? "流入" : "流出");
-      const account = accounts.find(entry => entry.code === rule.counter_account);
-      cell(row, rule.party_action === "internal_transfer" ? "资金在途（设置）" : (account ? accountLabel(account) : rule.counter_account));
-      cell(row, ACTION_TEXT[rule.party_action]); cell(row, parties.find(entry => entry.id === rule.party_id)?.name || "");
-      cell(row, rule.is_active ? "启用" : "停用");
-      if (canManage) cell(row, "").append(button("编辑", async () => openRuleDialog({rule}), "ghost-btn", status));
-      return row;
-    }));
-    const anomalyRows = $("[data-anomaly-rows]");
-    if (!anomalies.length) empty(anomalyRows, canManage ? 5 : 4, "没有未处理的异常。");
-    else anomalyRows.replaceChildren(...anomalies.map(item => {
-      const row = document.createElement("tr");
-      cell(row, item.created_at); cell(row, item.kind === "CLOSED_PERIOD_DRIFT" ? "封账期流水变化" : item.kind); cell(row, item.period_month || "");
-      cell(row, item.detail?.message ? `${item.detail.day || ""} ${item.detail.message}（原 ${item.detail.old_lines ?? "-"} 笔 → 新 ${item.detail.new_lines ?? "-"} 笔）` : JSON.stringify(item.detail));
-      if (canManage) cell(row, "").append(button("确认知悉", async () => {
-        const reason = await window.BoyiFeedback.prompt("确认知悉这条异常？", {label: "确认原因", required: true, multiline: true, ok: "确认知悉"});
-        if (!reason) return;
-        await send(`/finance/anomalies/${item.id}/acknowledge`, {reason});
-        await loaders.rules();
-      }, "ghost-btn", status));
-      return row;
-    }));
-  };
-  $("[data-line-rule-new]")?.addEventListener("click", async () => { await Promise.all([loadAccounts(), loadParties()]); openRuleDialog(); });
-
 
   // ---------- CSV export of any rendered table (代账导出) ----------
   root.querySelectorAll("[data-export-target]").forEach(control => control.addEventListener("click", () => {
@@ -1235,6 +1134,7 @@
       select.disabled = !superAdmin;
     });
     await loadDocRules();
+    await loaders.sources();
   };
   settingsForm.addEventListener("submit", async event => {
     event.preventDefault();

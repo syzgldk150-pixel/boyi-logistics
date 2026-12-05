@@ -104,10 +104,11 @@ def is_hand_editable(row: dict[str, Any]) -> bool:
 
 
 def is_deletable(row: dict[str, Any]) -> bool:
-    """Hand-editable vouchers, plus unreviewed 期末结转 vouchers (财务第②期: delete and generate again, never edit)."""
+    """Hand-editable vouchers, plus unreviewed 期末结转 vouchers (财务第②期: delete and generate again, never edit)
+    and unreviewed 日记账 vouchers (财务第③期: edited in 日记账, deletable from either page)."""
 
     return is_hand_editable(row) or (row["status"] == "submitted" and not row.get("reviewed_at")
-                                     and row["ref_type"] == "transfer_template")
+                                     and (row["ref_type"] == "transfer_template" or row["voucher_type"] == "journal"))
 
 
 def line_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -240,12 +241,12 @@ class VouchersMixin:
     def _insert_lines(cursor: Any, voucher_id: int, voucher: dict[str, Any]) -> None:
         cursor.executemany(
             "INSERT INTO finance_voucher_lines (voucher_id, line_no, account_code, debit, credit, summary, site_code,"
-            " source_id, business_line, fee_level, waybill_no, party_id, source_line_id)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " source_id, business_line, fee_level, waybill_no, party_id, source_line_id, cash_category_id, counterparty_name)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (voucher_id, line["line_no"], line["account_code"], format(line["debit"], "f"), format(line["credit"], "f"),
                  line["summary"], line["site_code"], line["source_id"], line["business_line"], line["fee_level"], line["waybill_no"],
-                 line["party_id"], line.get("source_line_id"))
+                 line["party_id"], line.get("source_line_id"), line.get("cash_category_id"), line.get("counterparty_name"))
                 for line in voucher["lines"]
             ],
         )
@@ -376,34 +377,43 @@ class VouchersMixin:
             self._require_editable(current, revision)
             self._require_not_before_start(cursor, voucher)
             self._require_known_accounts(cursor, voucher)
-            submitted = current["status"] == "submitted"
-            if submitted:
-                self._reverse_gl(cursor, current, actor, "修改前")
-            total_debit, total_credit = self._totals(voucher)
-            cursor.execute("DELETE FROM finance_voucher_lines WHERE voucher_id=%s", (voucher_id,))
-            cursor.execute(
-                "UPDATE finance_vouchers SET voucher_type=%s, posting_date=%s, period_month=%s, summary=%s, attachment_count=%s,"
-                " total_debit=%s, total_credit=%s, revision=revision+1 WHERE id=%s",
-                (voucher["voucher_type"], voucher["posting_date"], voucher["period_month"], voucher["summary"],
-                 voucher["attachment_count"], total_debit, total_credit, voucher_id),
-            )
-            self._insert_lines(cursor, voucher_id, voucher)
-            if submitted:
-                updated = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
-                debit, credit = self._post_gl(cursor, updated, actor)
-                number = current["voucher_no"]
-                if updated["period_month"] != current["period_month"]:
-                    number = self._next_voucher_no(cursor, updated["period_month"])
-                cursor.execute(
-                    "UPDATE finance_vouchers SET voucher_no=%s, total_debit=%s, total_credit=%s WHERE id=%s",
-                    (number, debit, credit, voucher_id),
-                )
-            elif voucher["post"]:
+            self._replace_lines(cursor, current, voucher, actor)
+            if current["status"] != "submitted" and voucher["post"]:
                 return self._submit_in_tx(cursor, voucher_id, actor)
             return self._full_voucher(cursor, voucher_id)
 
         return self._write(request_id=request_id, action="voucher.update", target_type="voucher", target_id=voucher_id,
                            payload={**_comparable(voucher), "expected_revision": revision}, actor=actor, work=work)
+
+    def _replace_lines(self, cursor: Any, current: dict[str, Any], voucher: dict[str, Any], actor: FinanceActor) -> None:
+        """Rewrite a locked voucher's header and lines; a submitted one is mirrored out and posted again.
+
+        The voucher keeps its number while it stays in the same month (shared by 凭证 and 日记账 edits).
+        """
+
+        voucher_id = int(current["id"])
+        submitted = current["status"] == "submitted"
+        if submitted:
+            self._reverse_gl(cursor, current, actor, "修改前")
+        total_debit, total_credit = self._totals(voucher)
+        cursor.execute("DELETE FROM finance_voucher_lines WHERE voucher_id=%s", (voucher_id,))
+        cursor.execute(
+            "UPDATE finance_vouchers SET voucher_type=%s, posting_date=%s, period_month=%s, summary=%s, attachment_count=%s,"
+            " total_debit=%s, total_credit=%s, revision=revision+1 WHERE id=%s",
+            (voucher["voucher_type"], voucher["posting_date"], voucher["period_month"], voucher["summary"],
+             voucher.get("attachment_count", 0), total_debit, total_credit, voucher_id),
+        )
+        self._insert_lines(cursor, voucher_id, voucher)
+        if submitted:
+            updated = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
+            debit, credit = self._post_gl(cursor, updated, actor)
+            number = current["voucher_no"]
+            if updated["period_month"] != current["period_month"]:
+                number = self._next_voucher_no(cursor, updated["period_month"])
+            cursor.execute(
+                "UPDATE finance_vouchers SET voucher_no=%s, total_debit=%s, total_credit=%s WHERE id=%s",
+                (number, debit, credit, voucher_id),
+            )
 
     def delete_draft(self, voucher_id: int, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
         """Delete a draft, or an unreviewed hand-entered voucher (its GL rows mirrored out, its number freed)."""
@@ -438,6 +448,8 @@ class VouchersMixin:
         if not (is_deletable(current) if deleting else is_hand_editable(current)):
             if current["status"] == "submitted" and current["ref_type"] == "transfer_template":
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "结转凭证不能直接修改，请删除后在“期末结转”页重新生成。")
+            if current["status"] == "submitted" and current["voucher_type"] == "journal":
+                raise FinanceError("VOUCHER_NOT_EDITABLE", "日记账生成的凭证请在“日记账”里修改。")
             if current["status"] == "submitted":
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "系统生成的凭证不能直接修改或删除，请在原业务处理或冲销。")
             raise FinanceError("VOUCHER_NOT_DRAFT", "已作废或已删除的凭证不能修改。")

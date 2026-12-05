@@ -293,3 +293,43 @@
   .finance-transfer-amount + .finance-transfer-amount { border-left: 0; }
   .finance-transfer-amount { padding: 0; }
 }
+
+/* 出纳（财务第③期，2026-12-05）：日记账、银行对账（核对 / 对账单 / 余额调节表）、资金报表与设置里的资金账户、收支类型。 */
+.finance-dialog--wide { width: min(920px, calc(100vw - 32px)); }
+.finance-subhead.finance-subhead--plain { height: auto; margin: 0 auto 0 0; padding: 0; border: 0; border-radius: 0; background: none; }
+.finance-settings > .finance-subhead--plain { margin: 8px 0 0; }
+.finance-cash-totals { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0; padding: 12px 16px; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); }
+.finance-cash-totals:empty { display: none; }
+.finance-cash-totals div { display: grid; gap: 2px; }
+.finance-cash-totals dt { color: var(--text-muted); font-size: var(--fs-label); }
+.finance-cash-totals dd { margin: 0; color: var(--text-primary); font-family: var(--font-num); font-size: var(--fs-card-title); font-weight: 500; }
+.finance-bank-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap); align-items: start; }
+.finance-bank-sides .table-wrap { max-height: 560px; overflow: auto; }
+.finance-row--selected td { background: var(--bg-selected); }
+.finance-row--matched td { color: var(--text-muted); }
+.finance-balance-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap); }
+.finance-balance-side { display: grid; align-content: start; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); }
+.finance-balance-side h2 { margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line-row); font-size: var(--fs-card-title); font-weight: 500; }
+.finance-balance-line { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; font-size: var(--fs-body); }
+.finance-balance-line + .finance-balance-line { border-top: 1px solid var(--line-row); }
+.finance-balance-line strong { font-family: var(--font-num); font-weight: 500; }
+.finance-balance-line--total { background: var(--fill-nodata); font-weight: 500; }
+.finance-balance-items { margin: 0; padding: 0 16px 8px 32px; color: var(--text-muted); font-size: var(--fs-label); }
+.finance-import-mapping { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 16px; }
+.finance-cash-analysis { display: grid; gap: var(--card-gap); }
+.finance-cash-analysis[hidden], [data-cashreport-table-wrap][hidden] { display: none; }
+.finance-chart { padding: 16px; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); }
+.finance-chart h2 { margin: 0 0 12px; font-size: var(--fs-card-title); font-weight: 500; }
+.finance-chart svg { display: block; width: 100%; height: auto; }
+.finance-chart-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 0; padding: 0; list-style: none; color: var(--text-secondary); font-size: var(--fs-label); }
+.finance-chart-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; vertical-align: -1px; }
+.finance-bars { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.finance-bars li { display: grid; grid-template-columns: minmax(96px, 160px) 1fr minmax(96px, auto); align-items: center; gap: 12px; font-size: var(--fs-body); }
+.finance-bars span:last-child { font-family: var(--font-num); text-align: right; }
+.finance-bar-track { height: 12px; border-radius: 2px; background: var(--bg-subtle); }
+.finance-bar-fill { height: 100%; border-radius: 2px; }
+.finance-chart-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap); }
+@media (max-width: 1100px) {
+  .finance-bank-sides, .finance-balance-grid, .finance-chart-pair { grid-template-columns: 1fr; }
+}
+.finance-row--subtotal td { background: var(--fill-nodata); font-weight: 500; }

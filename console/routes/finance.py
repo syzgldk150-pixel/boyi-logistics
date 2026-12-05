@@ -1,4 +1,4 @@
-"""Finance general-ledger routes (P1 ledger, P2 parties, open items and allocations).
+"""Finance general-ledger routes (P1 ledger, P2 parties, open items and allocations; 第③期出纳 under /finance/cash).
 
 Permissions are projected by ``shared.identity_routes``; handlers live in
 ``console/services/finance_ledger.py`` and rules in ``shared/finance``.
@@ -32,13 +32,22 @@ _GET = {
     "/finance/waybills": "waybill_postings",
     "/finance/doc-rules": "doc_rules",
     "/finance/sources": "sources",
-    "/finance/line-rules": "line_rules",
-    "/finance/reviews": "reviews",
     "/finance/anomalies": "anomalies",
     "/finance/reports/profit-loss": "profit_loss",
     "/finance/reports/balance-sheet": "balance_sheet",
     "/finance/reports/cash-flow": "cash_flow",
     "/finance/reports/waybill-margin": "waybill_margin",
+    # 财务第③期出纳（2026-12-05）：资金账户、收支类型、核对设置、日记账、银行对账、资金报表。
+    "/finance/cash/fund-accounts": "fund_accounts",
+    "/finance/cash/categories": "cash_categories",
+    "/finance/cash/settings": "cash_settings",
+    "/finance/cash/journal": "cash_journal",
+    "/finance/cash/statements": "cash_statements",
+    "/finance/cash/reconcile": "cash_reconcile",
+    "/finance/cash/balance-table": "cash_balance_table",
+    "/finance/cash/reports/summary": "cash_summary",
+    "/finance/cash/reports/flows": "cash_flows",
+    "/finance/cash/reports/analysis": "cash_analysis",
 }
 # ASCII route keys for the Boyi payment methods (寄付 / 到付 / 月结).
 DOC_RULE_KEYS = {"prepaid": "寄付", "collect": "到付", "monthly": "月结"}
@@ -58,11 +67,19 @@ _SOURCE = re.compile(r"/finance/sources/(\d{1,18})")
 _SOURCE_SUB = re.compile(r"/finance/sources/(\d{1,18})/(files|batches)")
 _BATCH_LINES = re.compile(r"/finance/source-batches/(\d{1,18})/lines")
 _FILE_DISCARD = re.compile(r"/finance/source-files/(\d{1,18})/discard")
-_REVIEW_RESOLVE = re.compile(r"/finance/reviews/(\d{1,18})/resolve")
 _ANOMALY_ACK = re.compile(r"/finance/anomalies/(\d{1,18})/acknowledge")
 _PERIOD = re.compile(r"/finance/periods/(\d{4}-\d{2})")
 _EXPORT = re.compile(r"/finance/exports/([a-z-]{3,32})\.xlsx")
-_REVIEW_SUGGEST = re.compile(r"/finance/reviews/(\d{1,18})/suggest")
+_CASH_JOURNAL = re.compile(r"/finance/cash/journal/(\d{1,18})")
+_CASH_JOURNAL_DELETE = re.compile(r"/finance/cash/journal/(\d{1,18})/delete")
+_FUND_ACCOUNT = re.compile(r"/finance/cash/fund-accounts/(\d{1,18})")
+_CASH_ACCOUNT_ACTION = re.compile(
+    r"/finance/cash/accounts/(\d{4,12})/(statements/delete|statements/generate|reconcile/auto|reconcile/manual|reconcile/cancel)")
+_CASH_STATEMENT_FILE = re.compile(r"/finance/cash/accounts/(\d{4,12})/statements/file/(preview|import)")
+_CASH_STATEMENT_PLATFORM = re.compile(r"/finance/cash/accounts/(\d{4,12})/statements/platform/(preview|import)")
+_CASH_ACTIONS = {"statements/delete": "cash_statement_delete", "statements/generate": "cash_statement_generate",
+                 "reconcile/auto": "cash_reconcile_auto", "reconcile/manual": "cash_reconcile_manual",
+                 "reconcile/cancel": "cash_reconcile_cancel"}
 _PERIOD_ACTION = re.compile(r"/finance/periods/(\d{4}-\d{2})/(close|reopen)")
 _BILL_PAGES = {"/modules/finance/ronghui-bills": "ronghui", "/modules/finance/yunda-bills": "yunda"}
 _BILL_QUERY = re.compile(r"/finance/platform-bills/(ronghui|yunda)")
@@ -119,6 +136,10 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     if match:
         app._handle_finance_ledger_get(handler, "batch_lines", query, match.group(1))
         return True
+    match = _CASH_JOURNAL.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_get(handler, "cash_journal_entry", query, match.group(1))
+        return True
     match = _PERIOD.fullmatch(path)
     if match:
         app._handle_finance_ledger_get(handler, "period_status", query, match.group(1))
@@ -135,10 +156,12 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
               "/finance/parties": "party_create", "/finance/allocations": "allocation_create",
               "/finance/allocations/auto-waybill": "allocation_auto", "/finance/allocations/daily": "allocation_daily",
               "/finance/waybills/confirm-batch": "waybill_confirm_batch", "/finance/sources": "source_create",
-              "/finance/line-rules": "line_rule_save", "/finance/vouchers/review": "voucher_review",
+              "/finance/vouchers/review": "voucher_review",
               "/finance/voucher-templates": "template_save", "/finance/opening-balances": "opening_save",
               "/finance/transfer-templates": "transfer_template_save", "/finance/transfers/generate": "transfer_generate",
-              "/finance/close-rules": "close_rules_save"}
+              "/finance/close-rules": "close_rules_save", "/finance/cash/fund-accounts": "fund_account_create",
+              "/finance/cash/categories": "cash_category_save", "/finance/cash/settings": "cash_settings_save",
+              "/finance/cash/journal": "cash_journal_create"}
     if path in simple:
         app._handle_finance_ledger_post(handler, simple[path])
         return True
@@ -177,9 +200,21 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     if match:
         app._handle_delivery_bills_post(handler, f"driver-settlements/{match.group(2)}", match.group(1))
         return True
-    match = _REVIEW_SUGGEST.fullmatch(path)
+    match = _CASH_STATEMENT_FILE.fullmatch(path)
     if match:
-        app._handle_finance_review_suggest(handler, match.group(1))
+        app._handle_finance_statement_file(handler, match.group(1), match.group(2))
+        return True
+    match = _CASH_STATEMENT_PLATFORM.fullmatch(path)
+    if match:
+        app._handle_finance_platform_statement(handler, match.group(1), match.group(2))
+        return True
+    match = _CASH_ACCOUNT_ACTION.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, _CASH_ACTIONS[match.group(2)], match.group(1))
+        return True
+    match = _CASH_JOURNAL_DELETE.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "cash_journal_delete", match.group(1))
         return True
     match = _PERIOD_ACTION.fullmatch(path)
     if match:
@@ -197,8 +232,8 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
                             (_ACCOUNT_DELETE, "account_delete"), (_ACCOUNT, "account_update"),
                             (_PARTY, "party_update"), (_ALLOCATION_REVERSE, "allocation_reverse"),
                             (_WAYBILL_CONFIRM, "waybill_confirm"), (_SOURCE, "source_update"),
-                            (_FILE_DISCARD, "source_file_discard"), (_REVIEW_RESOLVE, "review_resolve"),
-                            (_ANOMALY_ACK, "anomaly_acknowledge")):
+                            (_FILE_DISCARD, "source_file_discard"), (_ANOMALY_ACK, "anomaly_acknowledge"),
+                            (_CASH_JOURNAL, "cash_journal_update"), (_FUND_ACCOUNT, "fund_account_update")):
         match = pattern.fullmatch(path)
         if match:
             app._handle_finance_ledger_post(handler, action or f"voucher_{match.group(2)}", match.group(1))

@@ -62,7 +62,8 @@ class PeriodCloseMixin:
             row = fetchone(cursor)
             checks.append(_check("previous_closed", "上月已封账", bool(row and row["status"] == "closed"), f"{previous}"))
         # 1. every enabled source with a fund account is fully covered by complete batches.
-        cursor.execute("SELECT id, display_name, fund_account FROM finance_sources WHERE is_enabled=1 AND fund_account IS NOT NULL")
+        cursor.execute("SELECT id, display_name, fund_account FROM finance_sources WHERE is_enabled=1 AND fund_account IS NOT NULL"
+                       " AND kind<>'import'")
         sources = fetchall(cursor)
         missing = []
         for source in sources:
@@ -81,11 +82,12 @@ class PeriodCloseMixin:
                 missing.append(source["display_name"])
         checks.append(_check("sources_complete", "每个来源本月都有声明完整的批次覆盖", not missing,
                              "未覆盖：" + "、".join(missing) if missing else f"{len(sources)} 个来源"))
-        # 2. every accepted line of the month is posted (or knowingly unposted).
-        cursor.execute("SELECT COUNT(*) AS n FROM finance_source_lines WHERE is_active=1 AND posting_status='unposted'"
-                       " AND business_date BETWEEN %s AND %s", (start, end))
-        unposted = int(fetchone(cursor)["n"])
-        checks.append(_check("lines_posted", "流水已全部入账", unposted == 0, f"未入账 {unposted} 笔" if unposted else ""))
+        # 2. 财务第③期：资金账户有没核对的对账单行或日记账（只提醒，余额调节表说明差异）。
+        statement_left, journal_left = self._unreconciled_counts(cursor, end)
+        if statement_left or journal_left:
+            checks.append(_check("cash_reconciled", "资金账户的对账单与日记账已全部核对", False,
+                                 f"对账单未核对 {statement_left} 笔、日记账未核对 {journal_left} 笔（可在“银行对账”处理）",
+                                 blocking=False))
 
         def balance(code: str) -> Decimal:
             cursor.execute("SELECT COALESCE(SUM(debit - credit), 0) AS net FROM finance_gl_entries WHERE is_cancelled=0"
@@ -137,7 +139,9 @@ class PeriodCloseMixin:
                 unverifiable.append(code)
             elif balance(code) != declared:
                 mismatched.append(f"{code}（账面 {balance(code):.2f}，来源 {declared:.2f}）")
-        checks.append(_check("fund_reconciled", "资金科目余额等于来源声明的期末余额", not mismatched, "；".join(mismatched)))
+        if mismatched:
+            checks.append(_check("fund_reconciled", "资金科目余额等于连接器声明的期末余额（差异见余额调节表）", False,
+                                 "；".join(mismatched), blocking=False))
         if unverifiable:
             checks.append(_check("fund_unverifiable", "部分资金科目无法对账（来源未声明期末余额）", False,
                                  "、".join(unverifiable), blocking=False))
@@ -146,13 +150,10 @@ class PeriodCloseMixin:
         waiting = counts["pending"] + counts["changed"] + counts["cancelled_posted"]
         checks.append(_check("waybills_confirmed", "本月博益开单已全部确认记账", waiting == 0,
                              f"待确认 {counts['pending']}、待重新确认 {counts['changed']}、待冲销 {counts['cancelled_posted']}" if waiting else ""))
-        # 9. no open review or anomaly.
-        cursor.execute("SELECT COUNT(*) AS n FROM finance_reviews WHERE status='open' AND line_count > 0")
-        reviews = int(fetchone(cursor)["n"])
+        # 9. no open anomaly.
         cursor.execute("SELECT COUNT(*) AS n FROM finance_anomalies WHERE status='open' AND (period_month IS NULL OR period_month <= %s)", (month,))
         anomalies = int(fetchone(cursor)["n"])
-        checks.append(_check("no_open_items", "没有未处理的待审和异常", reviews == 0 and anomalies == 0,
-                             f"待审 {reviews}、异常 {anomalies}" if reviews or anomalies else ""))
+        checks.append(_check("no_open_items", "没有未处理的流水异常", anomalies == 0, f"异常 {anomalies}" if anomalies else ""))
         return checks
 
     def _snapshot_rows(self, cursor: Any, month: str) -> list[dict[str, Any]]:

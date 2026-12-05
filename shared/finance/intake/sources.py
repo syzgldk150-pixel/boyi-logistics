@@ -111,7 +111,7 @@ class SourcesMixin:
                 f"SELECT {SOURCE_COLUMNS},"
                 " (SELECT COUNT(*) FROM finance_source_files f WHERE f.source_id=s.id AND f.status='pending') AS pending_files,"
                 " (SELECT MAX(b.period_end) FROM finance_source_batches b WHERE b.source_id=s.id AND b.status='accepted') AS covered_until"
-                " FROM finance_sources s ORDER BY s.source_key"
+                " FROM finance_sources s WHERE s.kind<>'import' ORDER BY s.source_key"
             )
             return [{**source_view(row), "pending_files": int(row["pending_files"]),
                      "covered_until": row["covered_until"].isoformat() if row["covered_until"] else None}
@@ -148,6 +148,8 @@ class SourcesMixin:
 
         def work(cursor: Any) -> dict[str, Any]:
             current = self._source_row(cursor, source_id, lock="FOR UPDATE")
+            if current["kind"] == "import":
+                raise FinanceError("SOURCE_IS_IMPORT", "对账单导入来源随资金账户管理，不能在这里修改。")
             if int(current["revision"]) != revision:
                 raise FinanceError("FINANCE_REVISION_CONFLICT", "来源已被他人修改，请刷新后重试。")
             fields = self._source_fields(cursor, {k: v for k, v in payload.items() if k != "expected_revision"}, partial=True)

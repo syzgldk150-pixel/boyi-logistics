@@ -26,12 +26,16 @@ from shared.finance.models import FinanceActor, parse_request_id
 from shared.finance.party.ledger import PartyLedgerMixin
 from shared.finance.party.parties import PartiesMixin
 from shared.finance.rules.waybill_posting import WaybillPostingMixin
-from shared.finance.rules.line_rules import LinePostingMixin
+from shared.finance.intake.anomalies import AnomaliesMixin
 from shared.finance.intake.sources import SourcesMixin
+from shared.finance.cash.journal import JournalMixin
+from shared.finance.cash.reconcile import ReconcileMixin
+from shared.finance.cash.reports import CashReportsMixin
+from shared.finance.cash.setup import CashSetupMixin
+from shared.finance.cash.statements import StatementsImportMixin
 from shared.finance.intake.batches import BatchIntakeMixin
 from shared.finance.periods import PeriodCloseMixin
 from shared.finance.reports import StatementsMixin
-from shared.finance.rules.review_ai import ReviewAdviceMixin
 from shared.finance.settings import SettingsMixin
 
 ConnectionFactory = Callable[[], Any]
@@ -39,8 +43,9 @@ ConnectionFactory = Callable[[], Any]
 
 class FinanceRepository(
     SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
-    WaybillPostingMixin, LinePostingMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
-    ReviewAdviceMixin, DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
+    WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
+    DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
+    CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin,
 ):
     """General-ledger persistence; the only code that writes ``finance_*`` tables."""
 

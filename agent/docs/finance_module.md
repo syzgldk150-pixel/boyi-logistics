@@ -19,7 +19,7 @@ updated: 2026-12-05
 
 现状（2026-11-07 P1–P5 全部完成，同日随 0186a523 发布到 ECS）：
 
-- `/modules/finance` 的页签依次为：开单确认、凭证、科目余额表、明细账、序时账、期初余额、往来核销、账龄与对账单、来源与流水、规则与待审、报表、期末结转、结账、科目、设置（2026-12-05 起“月度封账”改名“结账”并新增“期末结转”，见“第②期”）。旧 `/finance/*` 接口已删除，新的 `/finance/*` 只属于总账。
+- `/modules/finance` 的页签依次为：开单确认、凭证、科目余额表、明细账、序时账、期初余额、往来核销、账龄与对账单、日记账、银行对账、资金报表、报表、期末结转、结账、科目、设置（2026-12-05 起“月度封账”改名“结账”并新增“期末结转”，见“第②期”；同日第③期出纳用“日记账 / 银行对账 / 资金报表”取代“来源与流水 / 规则与待审”，连接器来源移到“设置”，见“第③期”）。旧 `/finance/*` 接口已删除，新的 `/finance/*` 只属于总账。
 - AI 与飞书的财务查询 `query_business_finance` 读取总账，见下文“P5”。旧融辉财务插件实例已由用户卸载。
 
 ## 平台预付款对账单（融辉 / 韵达，2026-11-18）
@@ -302,13 +302,14 @@ updated: 2026-12-05
   - `agent/plugin_core_adapters/finance_source.py`：生产端口，经 `waybill_connection` 连接数据库；
   - 已登记到 `reviewed_primitives.py`、`production_connectors.py` 和 `host_primitives.py`。
 - AI 科目建议暂未实现（`finance_brain` 已在 P0 删除），待审由人工处理。
+- 2026-12-05 第③期起本节的流水记账规则、暂记与待审全部退役（`line_rules.py`、`review_ai.py`、`finance_review_advisor.py` 删除，两张表留在库里不再使用）：连接器流水只存不记账，到“银行对账”里核对或生成日记账，见“第③期”。
 
 ### Console 接口（追加）
 
 | 方法 | 路径 | 权限 |
 |---|---|---|
-| GET | `/finance/sources`、`/finance/sources/{id}/files`、`/finance/sources/{id}/batches`、`/finance/source-batches/{id}/lines?page=`、`/finance/line-rules`、`/finance/reviews`、`/finance/anomalies` | 财务可见（`finance:view`） |
-| POST | `/finance/sources/{id}/files`（请求体是原始文件，`X-File-Name` 为 URL 编码后的文件名）、`/finance/source-files/{id}/discard`、`/finance/line-rules`、`/finance/reviews/{id}/resolve`、`/finance/anomalies/{id}/acknowledge` | 财务可操作（`finance:operate`） |
+| GET | `/finance/sources`、`/finance/sources/{id}/files`、`/finance/sources/{id}/batches`、`/finance/source-batches/{id}/lines?page=`、`/finance/anomalies`（第③期前另有 `/finance/line-rules`、`/finance/reviews`，已删除） | 财务可见（`finance:view`） |
+| POST | `/finance/sources/{id}/files`（请求体是原始文件，`X-File-Name` 为 URL 编码后的文件名）、`/finance/source-files/{id}/discard`、`/finance/anomalies/{id}/acknowledge`（第③期前另有规则保存与待审处理，已删除） | 财务可操作（`finance:operate`） |
 | POST | `/finance/sources`、`/finance/sources/{id}` | 超级管理员 |
 
 页面新增“来源与流水”页签（来源、账单上传、批次及其校验、流水及凭证）和“规则与待审”页签（待审处理、规则、异常）。
@@ -401,6 +402,8 @@ updated: 2026-12-05
 - `agent/tests/test_business_query.py`：财务查询与回复格式。
 
 ## 后续补充：AI 科目建议、利润表拆分、xlsx 导出（迁移 `073_finance_review_ai_dimensions.sql`）
+
+> 2026-12-05 第③期起“AI 科目建议”随待审一起退役（下面“AI 科目建议”一节只作历史记录）；利润表拆分与 xlsx 导出照旧。
 
 迁移 073 改了三张表：
 - `finance_reviews` 增加 `suggestion_json`、`suggested_by_model`、`suggested_at`；
@@ -545,3 +548,26 @@ updated: 2026-12-05
 - `tests/test_finance_transfers_mysql.py`：结转损益人工生成并审核、差额重转、测算基准变化被拒、收入支出分开、对应结转分摊到网点、公式摊销、12 月年末结转、编码必填唯一、只测勾选、增值税／附加税／所得税计提与利润表、所得税分档、标错拦结账与分组、资产赤字与费用限额提醒及检查设置。
 - `tests/test_finance_close_mysql.py`、`tests/test_finance_voucher_review_mysql.py`：结账前先在期末结转生成结转损益。
 - `console/tests/test_finance_close_browser.py`：勾选测算、生成凭证（可改、保存才入账）、自定义模版页签；结账页马上检查、分组计数、去期末结转、结账。
+
+## 第③期：出纳（迁移 `105_finance_cashier.sql`，2026-12-05）
+
+用户 2026-12-05 定（对照好会计“出纳”）：
+
+- **日记账 = 资金科目的明细**：录一笔即生成一张“日记账”凭证（类型 `journal`，和其他凭证一样要审核）；凭证页手工录的资金分录也列在日记账里，只能到凭证页改。已审核或已核对的日记账不能改、不能删；改日记账在同一张凭证上冲销重写，凭证号不变。
+- **资金账户**（`finance_fund_accounts`）：库存现金 `1001`、银行按开户行各一个明细（`1002` 只在没用过时改为上级，新增银行自动取下一个 `1002NN`）、微信 `101201`、支付宝 `101202`、融辉三个预付款 `101203`–`101205`。融辉账户对应哪个融辉账号由超级管理员在“设置 → 资金账户”选，不猜。每个账户自带一个导入来源（`finance_sources.kind='import'`）。
+- **收支类型**（`finance_cash_categories`）：预置 21 个物流常用类型，超级管理员可改；每个类型定方向和对方科目，“内部转账”的对方是另一个资金账户；关键字用于对账单生成日记账时建议类型。对方科目要往来单位的，日记账要选往来单位。
+- **银行对账**：对账单来自三处——导入银行下载的 Excel/CSV（每个账户记住列对应，`import_mapping_json`；按行内容去重）、融辉预付款原页“明细查询”实时读取后导入（同一套列对应）、连接器插件提交的批次（不再记账，只存）。核对存在 `finance_reconciliations`／`finance_reconciliation_items`（生成列保证一行只在一组有效核对里）：自动核对只认金额方向相同、日期相差不超过设置天数（默认 3）的一对一；手工核对可多对多，两边合计相等；未核对的对账单行由人勾选、逐行选收支类型后“生成日记账”，生成后当即核对，一批全成或全不做。已核对的总账分录不能冲销（`VOUCHER_RECONCILED`）；连接器重提时，未变化的行带着核对转到新行，已核对的行变了或没了就拒绝整批（`INTAKE_RECONCILED`），已结账月份的变化记为异常 `CLOSED_PERIOD_DRIFT`。
+- **余额调节表**：银行余额 = 对账单期初余额（设置里填）+ 之后的对账单；没填期初时取最后一行对账单余额。两边分别加减“企业已收/已付、银行未收/未付”和“银行已收/已付、企业未收/未付”，相等即平衡。
+- **资金报表**：现金银行统计（每个账户上期余额、本期收支与笔数，按类型小计）、现金银行流水查询（可按账户、方向、收支类型、关键字）、资金分析（期末余额、按日或按月的收支波动、按收支类型的构成；不含内部转账）。
+- **结账**：原“流水已入账”检查改为提醒“对账单未核对 N 笔”，不拦结账；资金余额与平台余额对不上只提醒。
+
+### 代码
+
+- 规则：`shared/finance/cash/`——`setup.py`（资金账户、收支类型、核对设置）、`journal.py`（日记账）、`statements.py`（读 Excel/CSV、列对应、导入、删除）、`reconcile.py`（核对、生成日记账、余额调节表）、`reports.py`（资金报表）；连接器批次只存不记账在 `shared/finance/intake/batches.py`，异常在 `intake/anomalies.py`。
+- Console：`console/services/finance_ledger.py`（`/finance/cash/*`；对账单文件请求体是原始文件，文件名在 `X-File-Name`、列对应在 `X-Import-Mapping`，都 URL 编码；融辉明细经 Agent 只读 `platform-prepay-bills` 的 `detail` 分页读全，最多 5000 行、31 天），路由 `console/routes/finance.py`，权限 `shared/identity_routes.py`（资金账户、收支类型、核对设置只给超级管理员）；页面 `console/static/finance_cash.js`。
+
+### 回归
+
+- `tests/test_finance_cashier_mysql.py`：预置数据、超级管理员与银行明细、日记账余额、修改删除与内部转账、列对应与去重、导入→核对→生成日记账→余额调节表、资金报表。
+- `tests/test_finance_intake_mysql.py`：连接器流水只存不记账、重提带走核对与 `INTAKE_RECONCILED`、已结账月份变化记异常。
+- `console/tests/test_finance_cash_browser.py`：日记账列表与内部转账、手工核对、生成日记账、导入对账单列对应、余额调节表、资金报表、资金账户与核对设置。

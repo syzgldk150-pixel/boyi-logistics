@@ -64,6 +64,9 @@ LATER_FINANCE_TABLES = (
     # 104: 期末结转模板与结账检查阈值。
     "finance_transfer_templates",
     "finance_close_rules",
+    # 105: 出纳（资金账户、收支类型、银行对账、核对设置）。
+    "finance_cash_categories", "finance_fund_accounts", "finance_reconciliations", "finance_reconciliation_items",
+    "finance_cash_settings",
 )
 
 

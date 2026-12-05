@@ -77,15 +77,12 @@ def app():
     ("POST", "/finance/sources", SUPER_ADMIN),
     ("POST", "/finance/sources/4", SUPER_ADMIN),
     ("POST", "/finance/sources/4/files", "finance:operate"),
-    ("POST", "/finance/line-rules", "finance:operate"),
-    ("POST", "/finance/reviews/6/resolve", "finance:operate"),
     ("GET", "/finance/sources/4/batches", "finance:view"),
     ("GET", "/finance/periods/2026-10", "finance:view"),
     ("POST", "/finance/periods/2026-10/close", SUPER_ADMIN),
     ("POST", "/finance/periods/2026-10/reopen", SUPER_ADMIN),
     ("GET", "/finance/reports/balance-sheet", "finance:view"),
     ("GET", "/finance/exports/trial-balance.xlsx", "finance:view"),
-    ("POST", "/finance/reviews/6/suggest", "finance:operate"),
     ("GET", "/finance/vouchers/gaps", "finance:view"),
     ("POST", "/finance/vouchers/review", "finance:operate"),
     ("POST", "/finance/vouchers/renumber/2026-12", "finance:operate"),
@@ -95,6 +92,17 @@ def app():
     ("GET", "/finance/opening-balances", "finance:view"),
     ("POST", "/finance/opening-balances", "finance:operate"),
     ("POST", "/finance/opening-balances/import", "finance:operate"),
+    # 财务第③期出纳：资金账户、收支类型、核对设置只给超级管理员；日记账、对账、报表按财务权限。
+    ("GET", "/finance/cash/fund-accounts", "finance:view"),
+    ("POST", "/finance/cash/fund-accounts", SUPER_ADMIN),
+    ("POST", "/finance/cash/fund-accounts/3", SUPER_ADMIN),
+    ("POST", "/finance/cash/categories", SUPER_ADMIN),
+    ("POST", "/finance/cash/settings", SUPER_ADMIN),
+    ("POST", "/finance/cash/journal", "finance:operate"),
+    ("POST", "/finance/cash/journal/9/delete", "finance:operate"),
+    ("POST", "/finance/cash/accounts/100201/statements/file/import", "finance:operate"),
+    ("POST", "/finance/cash/accounts/100201/reconcile/auto", "finance:operate"),
+    ("GET", "/finance/cash/reports/summary", "finance:view"),
 ])
 def test_route_permissions(method, path, permission):
     assert console_permission(method, path) == permission
@@ -139,14 +147,10 @@ def test_route_permissions(method, path, permission):
     ("GET", "/finance/sources/4/batches", ("_handle_finance_ledger_get", "source_batches", "4")),
     ("GET", "/finance/sources/4/files", ("_handle_finance_ledger_get", "source_files", "4")),
     ("GET", "/finance/source-batches/8/lines", ("_handle_finance_ledger_get", "batch_lines", "8")),
-    ("GET", "/finance/line-rules", ("_handle_finance_ledger_get", "line_rules")),
-    ("GET", "/finance/reviews", ("_handle_finance_ledger_get", "reviews")),
     ("GET", "/finance/anomalies", ("_handle_finance_ledger_get", "anomalies")),
     ("POST", "/finance/sources", ("_handle_finance_ledger_post", "source_create")),
     ("POST", "/finance/sources/4", ("_handle_finance_ledger_post", "source_update", "4")),
     ("POST", "/finance/source-files/5/discard", ("_handle_finance_ledger_post", "source_file_discard", "5")),
-    ("POST", "/finance/line-rules", ("_handle_finance_ledger_post", "line_rule_save")),
-    ("POST", "/finance/reviews/6/resolve", ("_handle_finance_ledger_post", "review_resolve", "6")),
     ("POST", "/finance/anomalies/7/acknowledge", ("_handle_finance_ledger_post", "anomaly_acknowledge", "7")),
     ("POST", "/finance/sources/4/files", ("_handle_finance_source_upload", "4")),
     ("GET", "/finance/periods/2026-10", ("_handle_finance_ledger_get", "period_status", "2026-10")),
@@ -156,7 +160,6 @@ def test_route_permissions(method, path, permission):
     ("GET", "/finance/reports/balance-sheet", ("_handle_finance_ledger_get", "balance_sheet")),
     ("GET", "/finance/reports/cash-flow", ("_handle_finance_ledger_get", "cash_flow")),
     ("GET", "/finance/reports/waybill-margin", ("_handle_finance_ledger_get", "waybill_margin")),
-    ("POST", "/finance/reviews/6/suggest", ("_handle_finance_review_suggest", "6")),
     ("GET", "/finance/vouchers/gaps", ("_handle_finance_ledger_get", "voucher_gaps")),
     ("GET", "/finance/voucher-templates", ("_handle_finance_ledger_get", "voucher_templates")),
     ("GET", "/finance/opening-balances", ("_handle_finance_ledger_get", "opening_balances")),
@@ -165,6 +168,22 @@ def test_route_permissions(method, path, permission):
     ("POST", "/finance/voucher-templates", ("_handle_finance_ledger_post", "template_save")),
     ("POST", "/finance/voucher-templates/3/delete", ("_handle_finance_ledger_post", "template_delete", "3")),
     ("POST", "/finance/opening-balances", ("_handle_finance_ledger_post", "opening_save")),
+    ("GET", "/finance/cash/fund-accounts", ("_handle_finance_ledger_get", "fund_accounts")),
+    ("GET", "/finance/cash/journal", ("_handle_finance_ledger_get", "cash_journal")),
+    ("GET", "/finance/cash/journal/9", ("_handle_finance_ledger_get", "cash_journal_entry", "9")),
+    ("GET", "/finance/cash/reconcile", ("_handle_finance_ledger_get", "cash_reconcile")),
+    ("GET", "/finance/cash/balance-table", ("_handle_finance_ledger_get", "cash_balance_table")),
+    ("GET", "/finance/cash/reports/analysis", ("_handle_finance_ledger_get", "cash_analysis")),
+    ("POST", "/finance/cash/fund-accounts", ("_handle_finance_ledger_post", "fund_account_create")),
+    ("POST", "/finance/cash/fund-accounts/3", ("_handle_finance_ledger_post", "fund_account_update", "3")),
+    ("POST", "/finance/cash/categories", ("_handle_finance_ledger_post", "cash_category_save")),
+    ("POST", "/finance/cash/journal", ("_handle_finance_ledger_post", "cash_journal_create")),
+    ("POST", "/finance/cash/journal/9", ("_handle_finance_ledger_post", "cash_journal_update", "9")),
+    ("POST", "/finance/cash/journal/9/delete", ("_handle_finance_ledger_post", "cash_journal_delete", "9")),
+    ("POST", "/finance/cash/accounts/100201/reconcile/manual", ("_handle_finance_ledger_post", "cash_reconcile_manual", "100201")),
+    ("POST", "/finance/cash/accounts/100201/statements/generate", ("_handle_finance_ledger_post", "cash_statement_generate", "100201")),
+    ("POST", "/finance/cash/accounts/100201/statements/file/preview", ("_handle_finance_statement_file", "100201", "preview")),
+    ("POST", "/finance/cash/accounts/101203/statements/platform/import", ("_handle_finance_platform_statement", "101203", "import")),
 ])
 def test_routes_dispatch(method, path, call):
     stub = Mock()
@@ -274,24 +293,6 @@ def test_export_route_and_download_headers(app):
     handler = JsonHandler()
     app._handle_finance_export(handler, "nonsense", {})
     assert handler.status == 400
-
-
-def test_review_suggest_is_signed_and_forwarded(app):
-    request_id = str(uuid4())
-    calls = []
-    app._control_plane_write_context = lambda handler: {"_console_principal": {"actor_id": "7"}}
-    app._read_control_plane_json = lambda handler: {"request_id": request_id}
-    app._agent_request = lambda method, endpoint, **kwargs: calls.append((method, endpoint, kwargs)) or {"ok": True, "data": {"id": 6}}
-    handler = JsonHandler({"request_id": request_id})
-    app._handle_finance_review_suggest(handler, "6")
-    assert handler.status == 200 and handler.result() == {"ok": True, "data": {"id": 6}}
-    method, endpoint, kwargs = calls[0]
-    assert (method, endpoint) == ("POST", "/internal/v1/admin/finance/reviews/6/suggest")
-    assert kwargs["payload"] == {"request_id": request_id} and kwargs["console_principal"] == {"actor_id": "7"}
-    app._agent_request = lambda *a, **k: {"ok": False, "status": 503, "error": {"code": "FINANCE_AI_UNAVAILABLE", "message": "尚未启用 AI 模型"}}
-    failed = JsonHandler({"request_id": request_id})
-    app._handle_finance_review_suggest(failed, "6")
-    assert failed.status == 503 and failed.result()["error_code"] == "FINANCE_AI_UNAVAILABLE"
 
 
 def test_opening_import_route_reads_raw_workbook(app):

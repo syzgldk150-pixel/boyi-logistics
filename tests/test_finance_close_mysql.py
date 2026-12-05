@@ -121,7 +121,9 @@ def test_failed_checks_refuse_the_close(repo, waybills):  # noqa: F811
     waybills("BYC001", open_date="2026-10-11")
     status = repo.period_status("2026-10")
     failed = {c["key"] for c in status["checks"] if not c["ok"]}
-    assert {"no_drafts", "suspense_zero", "waybills_confirmed", "no_open_items"} <= failed
+    assert {"no_drafts", "waybills_confirmed"} <= failed
+    reminder = next(c for c in status["checks"] if c["key"] == "cash_reconciled")
+    assert not reminder["blocking"] and "对账单未核对 1 笔" in reminder["detail"]
     assert not status["can_close"]
     with pytest.raises(FinanceError) as refused:
         close(repo, "2026-10")
@@ -131,8 +133,6 @@ def test_failed_checks_refuse_the_close(repo, waybills):  # noqa: F811
 def test_source_coverage_and_fund_reconciliation(repo):  # noqa: F811
     start(repo)
     online_source(repo)
-    repo.save_line_rule({"provider": "ronghui", "item_l1": "利息", "direction": "in", "counter_account": "560302"},
-                        request_id=rid(), actor=ACTOR)
     partial = batch(rows(("I1", "2026-10-03", "2", "利息")), start_="2026-10-01", end="2026-10-15")
     submit(repo, partial)
     checks = {c["key"]: c for c in repo.period_status("2026-10")["checks"]}
@@ -143,7 +143,7 @@ def test_source_coverage_and_fund_reconciliation(repo):  # noqa: F811
     submit(repo, rest)
     checks = {c["key"]: c for c in repo.period_status("2026-10")["checks"]}
     assert checks["sources_complete"]["ok"] and not checks["fund_reconciled"]["ok"]
-    assert "101203" in checks["fund_reconciled"]["detail"]
+    assert checks["fund_reconciled"]["blocking"] is False and "101203" in checks["fund_reconciled"]["detail"]
 
 
 def test_december_close_moves_the_year_profit(repo):  # noqa: F811
