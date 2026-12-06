@@ -375,7 +375,10 @@
     const row = findRow(code);
     if (!row) return;
     $("[data-db-detail-title]", els.detail).textContent = `${row.tracking_number} · ${STATUS[row.status]}`;
-    const types = row.ronghui_types.map((item) => `<tr><td>${esc(item.type)}</td><td class="num">${hideRonghui ? "****" : esc(money(item.amount))}</td><td>${item.count}</td><td>${esc(item.date || "—")}</td><td>${item.counted ? esc(PART[item.part] || "计入") : "不计入"}</td></tr>`).join("");
+    // 2026-12-06：结算类型下面写融辉备注（如“付其他费用”里的“拆托费”），看得出这笔钱是什么。
+    const remarks = row.ronghui_remarks || {};
+    const types = row.ronghui_types.map((item) => `<tr><td>${esc(item.type)}${(remarks[item.type] || []).length
+      ? `<small class="db-sub">融辉备注：${esc(remarks[item.type].join("；"))}</small>` : ""}</td><td class="num">${hideRonghui ? "****" : esc(money(item.amount))}</td><td>${item.count}</td><td>${esc(item.date || "—")}</td><td>${item.counted ? esc(PART[item.part] || "计入") : "不计入"}</td></tr>`).join("");
     $("[data-db-detail-body]", els.detail).innerHTML = `
       ${row.problems.map((item) => `<p class="db-alert">${esc(item)}</p>`).join("")}
       <dl class="db-facts"><div><dt>到货表日期</dt><dd>${esc(row.arrival_date)}</dd></div><div><dt>货物</dt><dd>${esc(row.goods_name || "—")}</dd></div>
@@ -534,7 +537,10 @@
       return `算给司机的增值费：沿用设置里的增值费结算类型（${types.length ? types.map(esc).join("、") : "没有"}）`;
     }
     if (!rule.value_added.length) return "算给司机的增值费：不算";
-    return `算给司机的增值费：${rule.value_added.map((item) => `${esc(item.fee_name)}（${esc(item.ronghui_type)}）`).join("、")}`;
+    // 对同一个结算类型的几项费用合在一起写，钱只算一次（2026-12-06）。
+    const groups = new Map();
+    rule.value_added.forEach((item) => groups.set(item.ronghui_type, [...(groups.get(item.ronghui_type) || []), item.fee_name]));
+    return `算给司机的增值费：${[...groups].map(([type, names]) => `${names.map(esc).join("/")}（${esc(type)}）`).join("、")}`;
   }
   function drawVa(box, chosen, prefix) {
     const picked = new Map((chosen || []).map((item) => [item.fee_kind, item]));
@@ -544,7 +550,7 @@
       box.innerHTML = `<p class="db-hint">${esc(vaInfo.error || "业务手册“计算规则”里还没有已生效的费用，先到业务手册里建好再来勾选。")}</p>`;
       return;
     }
-    box.innerHTML = `<p class="db-hint">勾上的费用算给司机，金额取融辉结算明细里对应类型的金额；没勾的算“其他收入”。对应的融辉结算类型已按名字自动填上，不对可以改。</p>
+    box.innerHTML = `<p class="db-hint">勾上的费用算给司机，金额取融辉结算明细里对应类型的金额；没勾的算“其他收入”。对应的融辉结算类型已按名字自动填上，不对可以改；几项费用可以对同一个类型，钱只算一次。</p>
       ${vaInfo.error ? `<p class="db-hint" data-tone="warn">${esc(vaInfo.error)}</p>` : ""}
       <ul class="db-va-list">${fees.map((fee, index) => {
         const item = picked.get(fee.fee_kind);
@@ -587,7 +593,8 @@
       allRules = data.rules || [];
       vaInfo = { fees: data.handbook_fees || [], types: data.ronghui_types || [],
         settingsTypes: data.settings_value_added_types || [], error: data.handbook_fees_error || "" };
-      els.rules.querySelector("[data-db-va-types]").innerHTML = vaInfo.types.map((type) => `<option value="${esc(type)}"></option>`).join("");
+      // 原站的完整列表另外读（loadTypeOptions）；还没读到时先放规则和设置里已经用到的类型。
+      if (!liveTypes) els.rules.querySelector("[data-db-va-types]").innerHTML = vaInfo.types.map((type) => `<option value="${esc(type)}"></option>`).join("");
       fillScopes(data.drivers || []);
       drawRules();
     } catch (error) {
@@ -618,6 +625,33 @@
     if (!node) { if (message) say(message); return; }
     node.hidden = !message; node.textContent = message || "";
   }
+  // 2026-12-06：增值费对应的融辉结算类型从原站读完整列表（与结算明细同名），近三个月结过钱的排前面、标出合计，
+  // 没结过钱的标“近三个月没有结算记录”（如“付木架服务费”，拆托实际登记在“付其他费用”）。读不到写明原因，照样可以手动输入。
+  let liveTypes = false;
+  let typesSeq = 0;
+  async function loadTypeOptions() {
+    const seq = ++typesSeq;
+    const status = els.rules.querySelector("[data-db-va-types-status]");
+    const list = els.rules.querySelector("[data-db-va-types]");
+    liveTypes = false;
+    status.hidden = false;
+    delete status.dataset.tone;
+    status.textContent = "正在从融辉读取结算类型…";
+    try {
+      const data = await request("/finance/delivery-bills/ronghui-types");
+      if (seq !== typesSeq) return;
+      const options = data.options || [];
+      liveTypes = true;
+      list.innerHTML = options.map((option) => `<option value="${esc(option.type)}" label="${option.recent_amount == null
+        ? "近三个月没有结算记录" : `近三个月合计 ${esc(money(option.recent_amount))} 元`}"></option>`).join("");
+      const used = options.filter((option) => option.recent_amount != null).length;
+      status.textContent = `结算类型下拉是融辉原站的列表（${options.length} 个），近三个月结过钱的 ${used} 个排在前面；选“近三个月没有结算记录”的类型，可能一分钱都对不上。`;
+    } catch (error) {
+      if (seq !== typesSeq) return;
+      status.dataset.tone = "warn";
+      status.textContent = `${error.message.replace(/[。.]$/, "")}。可以直接输入类型名，要和融辉结算明细里的一字不差。`;
+    }
+  }
   function openRules(scope = "") {
     ruleError("");
     ruleScope.value = scope;
@@ -626,6 +660,7 @@
     editorTouched = false;
     if (!els.rules.open) els.rules.showModal();
     loadRules();
+    loadTypeOptions();
   }
   $("[data-db-open-rules]").addEventListener("click", () => openRules(""));
   $("[data-db-rules-list]").addEventListener("click", async (event) => {

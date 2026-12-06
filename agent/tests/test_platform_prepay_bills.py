@@ -225,3 +225,28 @@ def test_yunda_branches_and_failures(monkeypatch):
     _yunda(monkeypatch, _YundaSession({}, landed="https://ky-sso.yunda56.com/login"))
     with pytest.raises(DirectBusinessError, match="登录已失效"):
         bills.yunda_bills("yunda", query, timeout_sec=5)
+
+
+def test_ronghui_balance_types_lists_all_types_and_recent_amounts(monkeypatch):
+    """2026-12-06：派送费规则选增值费的结算类型＝原站“结算类型”下拉的完整列表＋近期各类型合计（虚构数据）。"""
+    session = _ronghui(monkeypatch, [
+        '[{"BALANCE_CODE": "1", "BALANCE_TYPE": "付甲服务费"}, {"BALANCE_CODE": "2", "BALANCE_TYPE": " 付乙费 "},'
+        ' {"BALANCE_CODE": "3", "BALANCE_TYPE": "收丙费"}, {"BALANCE_CODE": "4", "BALANCE_TYPE": "付甲服务费"}]',
+        '{"total": 3, "data": [{"SITE_NAME_CODE": "10001", "BALANCE_TYPE": " 付乙费", "BALANCE_CUR_MONEY": "10.5"},'
+        ' {"SITE_NAME_CODE": "10001", "BALANCE_TYPE": "付丁费", "BALANCE_CUR_MONEY": 3},'
+        ' {"SITE_NAME_CODE": "99999", "BALANCE_TYPE": "付戊费", "BALANCE_CUR_MONEY": 8}]}'])
+    page = PAGE + '<div class="mini-combobox" url="/dataQuery/findAllByCallId?id=FIND_BALANCE_ADD_BAC_TYPE_WST"></div>'
+    original = session.get
+    session.get = lambda url, **kw: original(url, **kw) if url.endswith("/loadMenu") else _Response(page)
+    result = bills.ronghui_balance_types("p", "2026-09-05", "2026-12-06", timeout_sec=5)
+    # 名字去掉前后空格、去重；统计里有、列表里没有的也补上；别的网点的统计不算。
+    assert result["types"] == ["付甲服务费", "付乙费", "收丙费", "付丁费"]
+    assert result["recent"] == {"付乙费": "10.5", "付丁费": "3"}
+    assert session.posts[0][0].endswith("findAllByCallId?id=FIND_BALANCE_ADD_BAC_TYPE_WST")
+    url, _headers, form = session.posts[1]
+    assert url.endswith("?id=FIND_BALANCE_QRY_TJ_WST") and form["DATE_TYPE"] == "BALANCE_DATE"
+    assert json.loads(form["BALANCE_DATE"]) == {"start": "2026-09-05 00:00:00", "end": "2026-12-06 23:59:59"}
+    # 页面没有类型下拉的数据源：说明页面变了，不猜。
+    _ronghui(monkeypatch, [])
+    with pytest.raises(DirectBusinessError, match="页面已变化"):
+        bills.ronghui_balance_types("p", "2026-09-05", "2026-12-06", timeout_sec=5)

@@ -28,6 +28,7 @@ import datetime as dt
 import html as html_lib
 import json
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 from zoneinfo import ZoneInfo
@@ -514,6 +515,84 @@ def ronghui_settlement_rows(session_profile: str, start: str, end: str, *, timeo
     if len(rows) != total:
         raise PlatformBillError("PLATFORM_DATA_TOO_LARGE", f"融辉结算明细共 {total} 行，只读到 {len(rows)} 行，请缩短日期范围后重试。")
     return {"site_code": site_code, "site_name": str(info.get("loginSiteName") or ""), "rows": rows, "total": total}
+
+
+# 原站“结算明细查询”页“结算类型”下拉的数据源（2026-12-06 线上核实：419 个类型，与结算明细的结算类型同名）。
+RONGHUI_TYPE_LIST_CALL = "FIND_BALANCE_ADD_BAC_TYPE_WST"
+RONGHUI_TYPE_LIST_URL = f"{RONGHUI_ORIGIN}/dataQuery/findAllByCallId"
+BALANCE_TYPES_RECENT_DAYS = 92
+
+
+def ronghui_balance_types(session_profile: str, start: str, end: str, *, timeout_sec: int) -> dict[str, Any]:
+    """融辉结算类型（只读）：原站完整列表＋这段结算日期里本网点每个类型的合计金额（原站“结算统计”）。
+
+    派送费规则勾选增值费时选对应的结算类型用：名字与结算明细一字不差；列表里有、但近期没结过钱的类型
+    （如“付木架服务费”，拆托实际登记在“付其他费用”）要让人看得出来，所以同时给近期合计。
+    """
+    session = get_session_broker(session_profile).open_capability_session("ronghui_home", validate=False)
+    page = _ronghui_page(session, timeout_sec)
+    info = _read_user_info(session)
+    site_code = str(info.get("loginSiteCode") or "")
+    if not site_code:
+        raise PlatformBillError("AUTH_REQUIRED", "融辉账号登录信息缺少网点编号，请到“业务账号”重新登录。")
+    summary_call = RONGHUI_GRIDS["summary"][1]
+    if RONGHUI_TYPE_LIST_CALL not in page["html"] or summary_call not in page["html"]:
+        raise PlatformBillError("PLATFORM_PAGE_CHANGED", "融辉“结算明细查询”页面已变化，结算类型需重新核对后才能读取。")
+    headers = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest",
+               "Origin": RONGHUI_ORIGIN, "Referer": page["url"],
+               "authenticationKey": page["authentication_key"], "pageId": page["page_id"]}
+    response = session.post(f"{RONGHUI_TYPE_LIST_URL}?id={RONGHUI_TYPE_LIST_CALL}", headers=headers, data={},
+                            timeout=timeout_sec)
+    response.raise_for_status()
+    listed = _loads(response.text)
+    if not isinstance(listed, list) or not listed or not all(isinstance(item, dict) and "BALANCE_TYPE" in item for item in listed):
+        raise ValueError("ronghui balance type list is not a list of types")
+    # 原站个别类型名前后带空格（如“ 付代取件服务费”），与结算明细一样去掉前后空格再比对。
+    types = list(dict.fromkeys(str(item.get("BALANCE_TYPE") or "").strip() for item in listed))
+    types = [kind for kind in types if kind]
+    span = json.dumps({"start": f"{start} 00:00:00", "end": f"{end} 23:59:59"})
+    form = {"DATE_TYPE": "BALANCE_DATE", "DATE": span, "BALANCE_DATE": span,
+            "CENTER_NAME_CODE": "", "SITE_NAME_CODE": "", "TURN_NAME_CODE": "", "BALANCE_TYPE": ""}
+    part = _ronghui_rows(session, page, summary_call, {**form, "pageIndex": 0, "pageSize": 500}, timeout_sec)
+    if part["total"] > len(part["rows"]):
+        raise PlatformBillError("PLATFORM_DATA_TOO_LARGE", "融辉结算统计行数超出可读取范围。")
+    recent: dict[str, Decimal] = {}
+    for row in part["rows"]:
+        if not isinstance(row, dict) or "BALANCE_TYPE" not in row or "BALANCE_CUR_MONEY" not in row:
+            raise ValueError("ronghui summary row lacks type/amount")
+        if str(row.get("SITE_NAME_CODE") or site_code) != site_code:
+            continue
+        kind = str(row.get("BALANCE_TYPE") or "").strip()
+        try:
+            amount = Decimal(str(row.get("BALANCE_CUR_MONEY") or "0"))
+        except InvalidOperation:
+            raise ValueError("ronghui summary amount is not a number") from None
+        if kind and amount.is_finite():
+            recent[kind] = recent.get(kind, Decimal("0")) + amount
+    for kind in recent:
+        if kind not in types:
+            types.append(kind)
+    return {"types": types, "recent": {kind: format(amount, "f") for kind, amount in recent.items()},
+            "recent_start": start, "recent_end": end}
+
+
+async def delivery_bill_balance_types_async(params: dict[str, Any], timeout_sec: int) -> dict[str, Any]:
+    """只读业务接口 ``delivery-bill-balance-types``：大祥S站账号读融辉结算类型列表与最近三个月各类型合计。"""
+    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+    if not isinstance(params, dict) or set(params) != {"account_id"} or params.get("account_id") != SETTLEMENT_ACCOUNT_ID:
+        raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "融辉结算类型查询参数无效。")
+    read_timeout = min(int(timeout_sec), 40)
+    today = dt.datetime.now(CHINA_TZ).date()
+    start = (today - dt.timedelta(days=BALANCE_TYPES_RECENT_DAYS)).isoformat()
+
+    def read() -> dict[str, Any]:
+        profile = _platform_call("ronghui", lambda: _session_profile("ronghui", SETTLEMENT_ACCOUNT_ID))
+        result = _platform_call("ronghui", lambda: ronghui_balance_types(
+            profile, start, today.isoformat(), timeout_sec=read_timeout))
+        return {**result, "fetched_at": _now()}
+
+    return await call_blocking(read, timeout_sec=timeout_sec)
 
 
 async def delivery_bill_settlements_async(params: dict[str, Any], timeout_sec: int) -> dict[str, Any]:

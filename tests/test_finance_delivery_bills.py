@@ -9,6 +9,8 @@ import pytest
 from shared.finance.delivery_bills import (
     build_bill,
     parse_value_added,
+    value_added_basis,
+    value_added_types_for,
     date_chunks,
     delivery_fee,
     describe_rule,
@@ -23,6 +25,7 @@ from shared.finance.delivery_bills import (
     settlement_entries,
     settlement_window,
     summarize_settlement,
+    _type_view,
     type_counted,
 )
 from shared.finance.errors import FinanceValidationError
@@ -393,13 +396,19 @@ def test_value_added_selection_validation():
     assert parse_value_added([]) == []
     good = parse_value_added([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": " 付上楼费收入 "}])
     assert good == [{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]
+    # 2026-12-06：几项费用可以对同一个结算类型，钱只算一次、说明里合在一起写。
+    shared = parse_value_added([{"fee_kind": "k7", "fee_name": "开箱清点", "ronghui_type": "付清点费收入"},
+                                {"fee_kind": "k9", "fee_name": "码放", "ronghui_type": "付清点费收入"},
+                                {"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}])
+    assert len(shared) == 3
+    rule = {"effective_from": "2026-11-14", "value_added": shared}
+    assert value_added_types_for(rule, {"value_added_types": []}) == ["付清点费收入", "付上楼费收入"]
+    assert "开箱清点/码放（付清点费收入）、上楼费（付上楼费收入）" in value_added_basis(rule)
     for bad, text in [
         ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": ""}], "还没选对应的融辉结算类型"),
         ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付派送费折让"}], "算派送费"),
         ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"},
           {"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付卸货费"}], "勾选了两次"),
-        ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"},
-          {"fee_kind": "k2", "fee_name": "卸货费", "ronghui_type": "付上楼费收入"}], "每个类型只能对应一项"),
         ([{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入", "amount": "9"}], "无效"),
         ("上楼费", "无效"),
     ]:
@@ -430,3 +439,19 @@ def test_rule_selection_decides_value_added_per_row():
     # 勾选改了（版本号变）指纹也变，旧快照不能确认。
     again = build_bill(**kwargs, rules=[{**chosen, "revision": 4}])["rows"][0]
     assert again["fingerprint"] != rows["R001"]["fingerprint"]
+
+
+def test_settlement_remarks_are_shown_per_type_but_not_part_of_amounts():
+    """2026-12-06：详情里每个结算类型下面写融辉备注（如“付其他费用”里的“拆托费”），只给人看，不进确认记录。"""
+    rows = [{"BILL_CODE": "R9", "BALANCE_TYPE": "付其他费用", "BALANCE_CUR_MONEY": "10", "BALANCE_DATE": "2026-11-05 08:00:00",
+             "BL_DEL": "否", "REMARK": "【自动扣款】拆托费"},
+            {"BILL_CODE": "R9", "BALANCE_TYPE": "付清点费收入", "BALANCE_CUR_MONEY": "20", "BALANCE_DATE": "2026-11-05 08:00:00",
+             "BL_DEL": "否", "REMARK": "【自动扣款】码放费"},
+            {"BILL_CODE": "R9", "BALANCE_TYPE": "付清点费收入", "BALANCE_CUR_MONEY": "5", "BALANCE_DATE": "2026-11-05 08:00:00",
+             "BL_DEL": "否", "REMARK": "【自动扣款】码放费"},
+            {"BILL_CODE": "R9", "BALANCE_TYPE": "付派送费", "BALANCE_CUR_MONEY": "30", "BALANCE_DATE": "2026-11-05 08:00:00",
+             "BL_DEL": "否", "SETTLEMENT_WEIGHT": "10", "PIECE_NUMBER": "1"}]
+    summary = summarize_settlement(settlement_entries(rows)["R9"], [], [], ["付清点费收入", "付其他费用"])
+    assert summary["remarks"] == {"付其他费用": ["【自动扣款】拆托费"], "付清点费收入": ["【自动扣款】码放费"]}
+    assert summary["value_added"] == Decimal("35")
+    assert all("remarks" not in item for item in _type_view(summary["types"]))

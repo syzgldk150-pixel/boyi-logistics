@@ -357,7 +357,7 @@ def test_refresh_reconfirms_changed_confirmed_rows_only(setup, monkeypatch):
 def test_rules_view_lists_handbook_fees_and_types_for_value_added(setup):
     """派送费规则弹窗勾选增值费（2026-12-04）：给出业务手册已生效的费用和见过的融辉结算类型；改勾选只给超级管理员。"""
     client, finance, _state = setup
-    query(client)  # 查询过的融辉结算类型也列出来
+    query(client)  # 2026-12-06 起完整类型另由 /ronghui-types 从原站读，这里只列设置和规则里用到的
     data = client.get(f"{BASE}/rules").json()["data"]
     assert data["handbook_fees"] == [] and data["handbook_fees_error"] == ""
     assert "付上楼费收入" in data["ronghui_types"] and "付卸货费" in data["ronghui_types"]
@@ -389,3 +389,33 @@ def test_rules_view_reads_handbook_fees_and_survives_failure():
     calls["fail"] = True
     data = client.get(f"{BASE}/rules").json()["data"]
     assert data["handbook_fees"] == [] and "暂时读不到" in data["handbook_fees_error"] and data["rules"]
+
+
+def test_ronghui_types_come_live_from_platform_with_recent_first():
+    """2026-12-06：规则弹窗的结算类型下拉＝原站完整列表，只要“付”开头、不以“付派送费”开头；近三个月结过钱的排前面。"""
+    finance = FakeFinance()
+    state = {"fail": False, "actors": []}
+
+    async def types_reader(actor):
+        state["actors"].append(actor.actor_id)
+        if state["fail"]:
+            raise FinanceError("DELIVERY_TYPES_UNAVAILABLE", "融辉结算类型读取失败：账号登录已失效", http_status=502)
+        return {"types": ["付木架服务费", "付其他费用", "付清点费收入", "付派送费", "付派送费折让", "收派送费", "付上楼费收入"],
+                "recent": {"付清点费收入": "195.1", "付其他费用": "10", "付派送费": "92660.08", "收派送费": "-530"},
+                "recent_start": "2026-09-05", "recent_end": "2026-12-06", "fetched_at": "2026-12-06 10:00:00"}
+
+    app = FastAPI()
+    app.include_router(create_delivery_bills_router(
+        finance_provider=lambda: finance, arrivals_reader=lambda *args: {}, settlement_reader=None,
+        admin_provider=lambda request: SimpleNamespace(actor_id="7", display_name="会计", roles=("admin",)),
+        super_admin_provider=lambda request: SimpleNamespace(actor_id="1", display_name="超管", roles=("super_admin",)),
+        balance_types_reader=types_reader))
+    client = TestClient(app, raise_server_exceptions=False)
+    data = client.get(f"{BASE}/ronghui-types").json()["data"]
+    assert data["options"] == [
+        {"type": "付清点费收入", "recent_amount": "195.1"}, {"type": "付其他费用", "recent_amount": "10"},
+        {"type": "付木架服务费", "recent_amount": None}, {"type": "付上楼费收入", "recent_amount": None}]
+    assert (data["recent_start"], data["recent_end"]) == ("2026-09-05", "2026-12-06") and state["actors"] == ["7"]
+    state["fail"] = True
+    response = client.get(f"{BASE}/ronghui-types")
+    assert response.status_code == 502 and "登录已失效" in response.text

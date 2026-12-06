@@ -36,7 +36,7 @@ def _bill(items=None, codes=None, drivers=None):
         {"BILL_CODE": "R001", "BALANCE_TYPE": "派到付款", "BALANCE_CUR_MONEY": "-300", "BALANCE_DATE": "2026-11-05",
          "SETTLEMENT_WEIGHT": "45.5", "PIECE_NUMBER": "2", "BL_DEL": "否"},
         {"BILL_CODE": "R001", "BALANCE_TYPE": "付上楼费收入", "BALANCE_CUR_MONEY": "12", "BALANCE_DATE": "2026-11-06",
-         "SETTLEMENT_WEIGHT": "45.5", "PIECE_NUMBER": "2", "BL_DEL": "否"},
+         "SETTLEMENT_WEIGHT": "45.5", "PIECE_NUMBER": "2", "BL_DEL": "否", "REMARK": "【自动扣款】上楼费"},
         {"BILL_CODE": "R001", "BALANCE_TYPE": "付代收货款手续费", "BALANCE_CUR_MONEY": "2", "BALANCE_DATE": "2026-11-06",
          "SETTLEMENT_WEIGHT": "45.5", "PIECE_NUMBER": "2", "BL_DEL": "否"},
         {"BILL_CODE": "R002", "BALANCE_TYPE": "付派送费", "BALANCE_CUR_MONEY": "1234.5", "BALANCE_DATE": "2026-11-05",
@@ -106,6 +106,12 @@ VA_INFO = {"handbook_fees": [{"fee_kind": "k-up", "fee_name": "上楼费"}, {"fe
            "settings_value_added_types": ["付上楼费收入", "付卸货费"], "handbook_fees_error": ""}
 
 
+# 2026-12-06：规则弹窗的结算类型下拉从原站读（虚构数据）：近三个月结过钱的在前、带合计。
+RONGHUI_TYPES = {"options": [{"type": "付上楼费收入", "recent_amount": "1917.02"}, {"type": "付其他费用", "recent_amount": "10"},
+                             {"type": "付木架服务费", "recent_amount": None}],
+                 "recent_start": "2026-09-05", "recent_end": "2026-12-06", "fetched_at": "2026-12-06 10:00:00"}
+
+
 def _trial(body):
     parsed = parse_rule_form({"effective_from": "2026-11-26", **body["rule"]})
     result = {"examples": segment_examples(parsed)}
@@ -166,6 +172,8 @@ def _open(browser, posts):
             rules = [_saved_rule()]
             if route.request.method == "GET":
                 return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": {"rules": rules, **VA_INFO}}, ensure_ascii=False))
+        if parsed.path == "/finance/delivery-bills/ronghui-types" and route.request.method == "GET":
+            return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": RONGHUI_TYPES}, ensure_ascii=False))
         if route.request.method == "GET" and parsed.path in DRIVER_GETS:
             data = DRIVER_GETS[parsed.path](parsed)
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
@@ -273,6 +281,7 @@ def test_detail_shows_settled_value_added_and_no_manual_editing(browser):
         page.wait_for_selector("[data-db-detail][open]")
         detail = page.inner_text("[data-db-detail-body]")
         assert "增值费 12.00" in detail and "其他收入 2.00" in detail and "增值费（给司机）" in detail
+        assert "融辉备注：【自动扣款】上楼费" in detail  # 2026-12-06：结算类型下面写融辉备注
         assert page.locator("[data-db-edit-fees]").count() == 0 and page.locator("[data-db-fees]").count() == 0
         page.click("[data-db-detail] [data-db-close]")
         page.click("[data-db-row=R002] td:nth-child(3)")
@@ -549,4 +558,61 @@ def test_rule_value_added_picks_handbook_fees_with_matched_ronghui_types(browser
         assert uuid
         assert body["expected_revision"] == 1 and body["value_added"] == [
             {"fee_kind": "k-unload", "fee_name": "卸货费", "ronghui_type": "付卸货费"}]
+        assert errors == []
+
+
+def test_rule_value_added_lets_several_fees_share_one_ronghui_type(browser):
+    """2026-12-06 用户：开箱清点和码放实际都是“付清点费收入”，允许几项费用对同一个类型（钱只算一次）。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        rule = {**_saved_rule(), "value_added": [
+            {"fee_kind": "k-open", "fee_name": "开箱清点", "ronghui_type": "付清点费收入"},
+            {"fee_kind": "k-stack", "fee_name": "码放", "ronghui_type": "付清点费收入"},
+            {"fee_kind": "k-up", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]}
+        info = {**VA_INFO, "handbook_fees": VA_INFO["handbook_fees"] + [
+            {"fee_kind": "k-open", "fee_name": "开箱清点"}, {"fee_kind": "k-stack", "fee_name": "码放"}]}
+        page.route("**/finance/delivery-bills/rules", lambda route: route.fulfill(
+            content_type="application/json", body=json.dumps({"ok": True, "data": {"rules": [rule], **info}}, ensure_ascii=False))
+            if route.request.method == "GET" else route.fallback())
+        page.click("[data-db-open-rules]")
+        card = page.locator("[data-db-rule-card]").first
+        card.wait_for()
+        assert "开箱清点/码放（付清点费收入）、上楼费（付上楼费收入）" in card.inner_text()
+        # 新增一版：两项都填同一个类型，照常提交，不拦。
+        editor = page.locator("[data-db-va-editor]")
+        for name in ("开箱清点", "码放"):
+            row = editor.locator(f"[data-va-row][data-fee-name='{name}']")
+            row.locator("[data-va-check]").check()
+            row.locator("[data-va-type]").fill("付清点费收入")
+        page.fill("[data-db-rule-form] [name=effective_from]", "2026-11-14")
+        page.click("[data-db-rule-save]")
+        page.wait_for_selector("text=派送费规则已保存")
+        _, body, _ = [post for post in posts if post[0] == "rules"][-1]
+        shared = [item for item in body["value_added"] if item["ronghui_type"] == "付清点费收入"]
+        assert [item["fee_name"] for item in shared] == ["开箱清点", "码放"]
+        assert errors == []
+
+
+def test_rule_type_options_come_from_ronghui_with_recent_amounts(browser):
+    """2026-12-06 用户：下拉要和融辉原站一致；近三个月没结过钱的类型要看得出来。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-open-rules]")
+        status = page.locator("[data-db-va-types-status]")
+        page.wait_for_function("document.querySelector('[data-db-va-types-status]').textContent.includes('原站的列表')")
+        assert "（3 个），近三个月结过钱的 2 个排在前面" in status.inner_text()
+        options = page.eval_on_selector_all("#db-va-types option", "nodes => nodes.map((n) => [n.value, n.label])")
+        assert options == [["付上楼费收入", "近三个月合计 1,917.02 元"], ["付其他费用", "近三个月合计 10.00 元"],
+                           ["付木架服务费", "近三个月没有结算记录"]]
+        page.click("[data-db-rules] [data-db-close]")
+        # 读不到：写明原因，提示可以直接输入。
+        page.route("**/finance/delivery-bills/ronghui-types", lambda route: route.fulfill(
+            status=502, content_type="application/json", body=json.dumps(
+                {"ok": False, "error_code": "DELIVERY_TYPES_UNAVAILABLE", "message": "融辉结算类型读取失败：账号登录已失效"},
+                ensure_ascii=False)))
+        page.click("[data-db-open-rules]")
+        page.wait_for_function("document.querySelector('[data-db-va-types-status]').dataset.tone === 'warn'")
+        assert "账号登录已失效。可以直接输入类型名" in status.inner_text()
         assert errors == []

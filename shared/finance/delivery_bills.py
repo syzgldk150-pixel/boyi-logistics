@@ -243,7 +243,6 @@ def parse_value_added(value: Any) -> list[dict[str, str]] | None:
         raise _invalid(f"勾选的增值费无效（最多 {MAX_VALUE_ADDED_FEES} 项）。")
     result: list[dict[str, str]] = []
     kinds: set[str] = set()
-    types: set[str] = set()
     for item in value:
         if not isinstance(item, Mapping) or set(item) - set(VALUE_ADDED_FIELDS):
             raise _invalid("勾选的增值费无效。")
@@ -258,10 +257,8 @@ def parse_value_added(value: Any) -> list[dict[str, str]] | None:
             raise _invalid(f"“{fee_name}”不能对应“{kind}”：以“付派送费”开头的类型算派送费。")
         if fee_kind in kinds:
             raise _invalid(f"“{fee_name}”勾选了两次。")
-        if kind in types:
-            raise _invalid(f"融辉结算类型“{kind}”对应了两项费用，每个类型只能对应一项。")
+        # 2026-12-06 用户定：几项费用可以对同一个融辉结算类型（开箱清点、码放都是“付清点费收入”），钱只算一次。
         kinds.add(fee_kind)
-        types.add(kind)
         result.append({"fee_kind": fee_kind, "fee_name": fee_name, "ronghui_type": kind})
     return result
 
@@ -271,7 +268,15 @@ def value_added_types_for(rule: Mapping[str, Any] | None, settings: Mapping[str,
     chosen = None if rule is None else rule.get("value_added")
     if chosen is None:
         return list(settings["value_added_types"])
-    return [item["ronghui_type"] for item in chosen]
+    return list(dict.fromkeys(item["ronghui_type"] for item in chosen))
+
+
+def value_added_groups(chosen: Iterable[Mapping[str, Any]]) -> str:
+    """“开箱清点/码放（付清点费收入）、上楼费（付上楼费收入）”：对同一个结算类型的费用合在一起写。"""
+    groups: dict[str, list[str]] = {}
+    for item in chosen:
+        groups.setdefault(item["ronghui_type"], []).append(item["fee_name"])
+    return "、".join(f"{'/'.join(names)}（{kind}）" for kind, names in groups.items())
 
 
 def value_added_basis(rule: Mapping[str, Any] | None) -> str:
@@ -280,8 +285,7 @@ def value_added_basis(rule: Mapping[str, Any] | None) -> str:
         return "增值费按设置里的“增值费结算类型”算。"
     if not chosen:
         return f"增值费按派送费规则（{rule['effective_from']} 起执行）：这一版没有勾选增值费，不算。"
-    names = "、".join(f"{item['fee_name']}（{item['ronghui_type']}）" for item in chosen)
-    return f"增值费按派送费规则（{rule['effective_from']} 起执行）勾选的：{names}。"
+    return f"增值费按派送费规则（{rule['effective_from']} 起执行）勾选的：{value_added_groups(chosen)}。"
 
 
 def settlement_entries(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -308,6 +312,7 @@ def settlement_entries(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
         grouped.setdefault(code, []).append({
             "type": kind, "amount": amount, "date": str(row.get("BALANCE_DATE") or "")[:10],
             "weight": row.get("SETTLEMENT_WEIGHT"), "pieces": row.get("PIECE_NUMBER"),
+            "remark": str(row.get("REMARK") or "").strip()[:200],
         })
     return grouped
 
@@ -328,6 +333,7 @@ def summarize_settlement(entries: Sequence[Mapping[str, Any]], include: Iterable
     """一单的融辉结算：计入的合计及其中的增值费、其他收入，按结算类型的分项、是否已结算派送费、结算重量与件数。"""
     include, exclude, value_added_types = list(include), list(exclude), list(value_added_types)
     types: dict[str, dict[str, Any]] = {}
+    remarks: dict[str, list[str]] = {}  # 融辉每笔的备注（如“拆托费”“码放费”），只给人看，不参与计算、不存库
     for entry in entries:
         counted = type_counted(entry["type"], include, exclude)
         item = types.setdefault(entry["type"], {"type": entry["type"], "amount": ZERO, "count": 0, "date": "",
@@ -336,6 +342,9 @@ def summarize_settlement(entries: Sequence[Mapping[str, Any]], include: Iterable
         item["amount"] += entry["amount"]
         item["count"] += 1
         item["date"] = max(item["date"], entry["date"])
+        remark = entry.get("remark") or ""
+        if remark and remark not in remarks.setdefault(entry["type"], []):
+            remarks[entry["type"]].append(remark)
     counted_items = [item for item in types.values() if item["counted"]]
     total = sum((item["amount"] for item in counted_items), ZERO)
     value_added_total = sum((item["amount"] for item in counted_items if item["part"] == "value_added"), ZERO)
@@ -364,6 +373,7 @@ def summarize_settlement(entries: Sequence[Mapping[str, Any]], include: Iterable
         "amount": total, "value_added": value_added_total, "other_income": other_total, "to_pay": to_pay,
         "settled": bool(fee_rows), "settled_on": min((e["date"] for e in fee_rows), default=""),
         "settlement_weight": weight, "weight_missing": weight_missing, "pieces": pieces, "problems": problems,
+        "remarks": remarks,
         "types": sorted(({**item, "amount": item["amount"]} for item in types.values()),
                         key=lambda item: (not item["counted"], item["type"] != DELIVERY_FEE_TYPE, item["type"])),
     }
@@ -644,6 +654,8 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
             payable = (fee or ZERO) + value_total + extra if ready else None
         row = {**base, "status": "confirmed" if confirmed else "pending", "no_delivery_fee": no_fee,
                "ronghui_amount": _text(summary["amount"]), "ronghui_types": _type_view(summary["types"]),
+               # 2026-12-06：详情里每个结算类型旁边显示融辉备注，分得清“付其他费用”里是拆托还是别的。
+               "ronghui_remarks": summary["remarks"],
                "settled_on": summary["settled_on"],
                "settlement_weight": _text(summary["settlement_weight"]), "pieces": summary["pieces"],
                "delivery_rule_id": rule_id, "delivery_fee": _text(fee), "delivery_steps": steps,

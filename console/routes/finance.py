@@ -86,7 +86,8 @@ _BILL_QUERY = re.compile(r"/finance/platform-bills/(ronghui|yunda)")
 _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rules": "rules",
                  "/finance/delivery-bills/settings": "settings", "/finance/delivery-bills/drivers": "drivers",
                  "/finance/delivery-bills/driver-settlements": "settlements",
-                 "/finance/delivery-bills/driver-settlements/candidates": "candidates"}
+                 "/finance/delivery-bills/driver-settlements/candidates": "candidates",
+                 "/finance/delivery-bills/ronghui-types": "ronghui_types"}
 _DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|drivers|driver-settlements|rules|rules/trial|settings)")
 _DELIVERY_RETIRE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/retire")
 _DELIVERY_RULE_VALUE_ADDED = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/value-added")

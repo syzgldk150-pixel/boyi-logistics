@@ -199,3 +199,25 @@ def test_driver_routes_permissions_and_forwarding(app):
     assert bad.status == 400
     app._handle_delivery_bills_get(Handler(), "settlement", {}, "9")
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/driver-settlements/9"
+
+
+def test_ronghui_types_are_forwarded_for_viewers(app):
+    """2026-12-06：派送费规则的结算类型下拉每次从原站读，只读，查看权限即可，原因原样带回。"""
+    assert console_permission("GET", "/finance/delivery-bills/ronghui-types") == "finance:view"
+    assert agent_permission("GET", "/internal/v1/admin/finance/delivery-bills/ronghui-types") == "finance:view"
+    assert business_permission("delivery-bill-balance-types") == "finance:view"
+    mock = Mock()
+    assert finance.handle_get(mock, object(), "/finance/delivery-bills/ronghui-types", "", {})
+    assert mock._handle_delivery_bills_get.call_args.args[1] == "ronghui_types"
+    calls = []
+    app._agent_request = lambda method, endpoint, **kwargs: calls.append((method, endpoint, kwargs)) or {
+        "ok": True, "data": {"options": [{"type": "付其他费用", "recent_amount": "10"}]}}
+    handler = Handler()
+    app._handle_delivery_bills_get(handler, "ronghui_types", {})
+    assert handler.status == 200 and calls[0][:2] == ("GET", "/internal/v1/admin/finance/delivery-bills/ronghui-types")
+    assert calls[0][2]["timeout"] == 60
+    app._agent_request = lambda *a, **k: {"ok": False, "status": 502,
+                                          "error": {"code": "DELIVERY_TYPES_UNAVAILABLE", "message": "融辉结算类型读取失败：登录已失效"}}
+    failed = Handler()
+    app._handle_delivery_bills_get(failed, "ronghui_types", {})
+    assert failed.status == 502 and "登录已失效" in failed.result()["message"]

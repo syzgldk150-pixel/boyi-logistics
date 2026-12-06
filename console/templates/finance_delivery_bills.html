@@ -127,6 +127,8 @@
       <p class="db-formula">派送费 ＝ 起步价 ＋（结算重量 − 起步价含）× 超出单价<span>正好在分界（如 300 kg）按下一段算</span></p>
       <div class="db-rule-list" data-db-rules-list></div>
       <datalist id="db-va-types" data-db-va-types></datalist>
+      {# 2026-12-06：结算类型下拉每次打开从融辉原站读完整列表，近三个月结过钱的排前面。 #}
+      <p class="db-hint" data-db-va-types-status aria-live="polite" hidden></p>
       {% if can_manage %}
       <form class="db-rule-form" data-db-rule-form novalidate>
         <div class="db-rule-form__head">
@@ -211,4 +213,4 @@
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/finance_delivery_bills.js?v=20261204-va"></script>{% endblock %}
+<script src="/static/finance_delivery_bills.js?v=20261206-types1"></script>{% endblock %}

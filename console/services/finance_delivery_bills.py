@@ -110,6 +110,11 @@ class FinanceDeliveryBillsServiceMixin:
             endpoint = suffix + ("?" + "&".join(f"{key}={value}" for key, value in params.items()) if params else "")
         elif action == "settlement":
             endpoint = f"/driver-settlements/{quote(str(item_id), safe='')}"
+        elif action == "ronghui_types":
+            # 派送费规则选增值费对应的融辉结算类型（2026-12-06）：Agent 每次从原站读，等得久一些。
+            result = self._agent_request("GET", _BASE + "/ronghui-types", timeout=60, console_principal=principal)
+            self._delivery_reply(handler, result, "融辉结算类型读取失败，可以直接输入类型名。")
+            return
         else:
             endpoint = {"rules": "/rules", "settings": "/settings", "drivers": "/drivers"}[action]
         result = self._agent_request("GET", _BASE + endpoint, timeout=15, console_principal=principal)

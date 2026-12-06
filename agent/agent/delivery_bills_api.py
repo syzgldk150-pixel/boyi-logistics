@@ -72,6 +72,7 @@ CHINA_TZ = ZoneInfo("Asia/Shanghai")
 SNAPSHOT_SECONDS = 30 * 60
 MAX_SNAPSHOTS = 16
 SETTLEMENT_TIMEOUT = 85
+BALANCE_TYPES_TIMEOUT = 45
 
 
 class _Snapshot:
@@ -108,16 +109,6 @@ class _Snapshots:
                 raise FinanceError("DELIVERY_SNAPSHOT_EXPIRED", "查询结果已过期（超过 30 分钟或服务重启），请重新查询。")
             return snapshot
 
-    def seen_types(self) -> set[str]:
-        """最近查询里出现过的融辉结算类型，供勾选增值费时选对应类型（2026-12-04）。"""
-        with self._lock:
-            snapshots = list(self._items.values())
-        seen: set[str] = set()
-        for snapshot in snapshots:
-            for row in snapshot.bill.get("rows", ()):
-                seen.update(item["type"] for item in row.get("ronghui_types") or ())
-        return seen
-
 
 def _failure(code: str, message: str, status: int) -> JSONResponse:
     return JSONResponse(status_code=status, content=api_failure(code, redact_text(message)))
@@ -153,6 +144,7 @@ def create_delivery_bills_router(
     admin_provider: Callable[[Request], Any],
     super_admin_provider: Callable[[Request], Any],
     handbook_fees_provider: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
+    balance_types_reader: Callable[[Any], Awaitable[dict[str, Any]]] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/internal/v1/admin/finance/delivery-bills", route_class=EnvelopedRoute)
     snapshots = _Snapshots()
@@ -536,7 +528,8 @@ def create_delivery_bills_router(
         drivers = [{"id": item["id"], "name": item["name"], "status": item["status"]}
                    for item in repository.delivery_drivers()]
         settings = repository.delivery_settings()
-        known = set(settings["value_added_types"]) | snapshots.seen_types()
+        # 下拉的完整类型另由 /ronghui-types 每次从原站读（2026-12-06）；这里只给规则和设置里已经用到的。
+        known = set(settings["value_added_types"])
         for rule in rules:
             known.update(item["ronghui_type"] for item in rule.get("value_added") or ())
         known = {kind for kind in known if kind and not kind.startswith(DELIVERY_FEE_TYPE)}
@@ -562,6 +555,19 @@ def create_delivery_bills_router(
     async def list_rules(request: Request):
         admin_provider(request)
         return await run(lambda: run_in_threadpool(rules_view))
+
+    @router.get("/ronghui-types")
+    async def ronghui_types(request: Request):
+        """派送费规则选增值费对应的融辉结算类型（2026-12-06）：每次打开都从原站读完整列表和近三个月各类型合计，
+        只给“付”开头、不以“付派送费”开头的；近期结过钱的排前面。读不到就说明原因，不给旧列表。"""
+        actor = admin_provider(request)
+
+        async def work() -> dict[str, Any]:
+            if balance_types_reader is None:
+                raise FinanceError("DELIVERY_TYPES_UNAVAILABLE", "融辉结算类型暂时读不到，可以直接输入类型名。", http_status=503)
+            return ronghui_type_options(await balance_types_reader(actor))
+
+        return await run(work)
 
     @router.post("/rules/trial")
     async def trial(request: Request):
@@ -645,6 +651,43 @@ def create_delivery_bills_router(
         return await run(lambda: run_in_threadpool(work))
 
     return router
+
+
+def ronghui_type_options(data: Mapping[str, Any]) -> dict[str, Any]:
+    """原站类型列表 → 下拉选项：只要“付”开头、不以“付派送费”开头的；近三个月结过钱的按金额从大到小排前面。"""
+    types, recent = data.get("types"), data.get("recent")
+    if not isinstance(types, list) or not isinstance(recent, Mapping):
+        raise FinanceError("DELIVERY_TYPES_UNAVAILABLE", "融辉结算类型读取结果格式不对，可以直接输入类型名。", http_status=502)
+    names = [str(kind).strip() for kind in types if str(kind).strip().startswith("付")
+             and not str(kind).strip().startswith(DELIVERY_FEE_TYPE)]
+    amounts = {str(kind).strip(): Decimal(str(value)) for kind, value in recent.items()}
+    used = sorted((kind for kind in dict.fromkeys(names) if kind in amounts), key=lambda kind: (-abs(amounts[kind]), kind))
+    unused = [kind for kind in dict.fromkeys(names) if kind not in amounts]
+    return {"options": [{"type": kind, "recent_amount": format(amounts[kind], "f")} for kind in used]
+            + [{"type": kind, "recent_amount": None} for kind in unused],
+            "recent_start": data.get("recent_start"), "recent_end": data.get("recent_end"),
+            "fetched_at": data.get("fetched_at")}
+
+
+def balance_types_reader_for(business_service: Any) -> Callable[[Any], Awaitable[dict[str, Any]]]:
+    """融辉结算类型列表经普通业务接口读取（大祥S站账号、按本人身份）；失败说明原因。"""
+
+    async def read(actor: Any) -> dict[str, Any]:
+        try:
+            result = await business_service.invoke(
+                "delivery-bill-balance-types", {"account_id": SETTLEMENT_ACCOUNT_ID},
+                principal={"actor_id": actor.actor_id, "roles": list(actor.roles)}, request_id=str(uuid.uuid4()),
+                timeout_sec=BALANCE_TYPES_TIMEOUT)
+        except DirectBusinessError as exc:
+            raise FinanceError(exc.code, f"融辉结算类型读取失败：{exc}", http_status=502) from exc
+        data = result.get("data") if result.get("ok") else None
+        if not isinstance(data, dict) or not isinstance(data.get("types"), list):
+            error = result.get("error")
+            message = (error.get("message") if isinstance(error, dict) else error) or "请稍后重试。"
+            raise FinanceError("DELIVERY_TYPES_UNAVAILABLE", f"融辉结算类型读取失败：{message}", http_status=502)
+        return data
+
+    return read
 
 
 def settlement_reader_for(business_service: Any) -> Callable[[dt.date, dt.date, Any], Awaitable[dict[str, Any]]]:
