@@ -56,7 +56,7 @@ updated: 2026-12-04
 | `clockin_daxiang_s_v2` | 网点打卡-大祥 S 站 | 后台“自动化” | [插件说明](clockin_daxiang_s_v2/README.md) |
 | `r7_vehicle_checkin_v2` | R7车线每日打卡 | 后台“自动化” | [R7 车线打卡](../docs/r7_vehicle_checkin.md) |
 | `quote_prices_v2` | 三平台价格查询 | 后台“自动化”（飞书与录单页共用实例） | [三平台报价](../docs/three_platform_quote.md) |
-| `customer_problem_auto_reply_v2` | 客服问题件自动回复 | 后台“自动化”（默认停用） | [客服系统](../docs/customer_service/module_overview.md#阶段-4授权自动处理l3)；1.1.0 起可调整处理流程（[阶段 5](../docs/customer_service/module_overview.md#阶段-5处理流程可调整试点)）；1.2.0（2026-12-04）实时读原平台、每条飞书通知，需主程序含迁移 101；1.2.1 设置页多个账号改为勾选列表；1.2.2 设置页不再提交处理流程（原样保留，在卡片“处理流程”里改） |
+| `customer_problem_auto_reply_v2` | 客服问题件自动回复 | 后台“自动化”（默认停用，可选每隔几分钟） | [客服系统](../docs/customer_service/module_overview.md#阶段-4授权自动处理l3)；1.1.0 起可调整处理流程（[阶段 5](../docs/customer_service/module_overview.md#阶段-5处理流程可调整试点)）；1.2.0（2026-12-04）实时读原平台、每条飞书通知，需主程序含迁移 101；1.2.1 设置页多个账号改为勾选列表；1.2.2 设置页不再提交处理流程（原样保留，在卡片“处理流程”里改）；1.2.3（2026-12-06）定时可选每隔几分钟并设运行时段 |
 | `auto_accept_ronghui_orders_v2` | 融辉订单自动接单 | 后台“自动化”（定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#后台自动接单2026-12-02) |
 | `auto_accept_yunda_transfers_v2` | 韵达调拨件自动接单 | 后台“自动化”（定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#后台自动接单2026-12-02) |
 | `auto_respond_ronghui_work_orders_v2` | 融辉工单自动响应 | 后台“自动化”（回复内容必填，定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04) |

@@ -3,7 +3,7 @@
   "runtime_model": "service_v2",
   "plugin_id": "customer_problem_auto_reply_v2",
   "name": "客服问题件自动回复",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "只对人工授权自动处理的模板：实时读原平台待回复的问题件，AI 起草且按模板生成、把握足够的回复，由宿主回读核对后发出；每条问题件最多自动回复一次，每条都发飞书通知。",
   "host_api": {
     "minimum": "2.0.0",
@@ -85,7 +85,12 @@
         "title": "客服自动回复",
         "service": "plugin.customer_problem_auto_reply_v2.auto_reply@1",
         "operation": "run",
-        "default_enabled": false
+        "default_enabled": false,
+        "schedule": {
+          "kind": "cron",
+          "expression": "*/5 * * * *",
+          "timezone": "Asia/Shanghai"
+        }
       }
     ],
     "webhook": [],
