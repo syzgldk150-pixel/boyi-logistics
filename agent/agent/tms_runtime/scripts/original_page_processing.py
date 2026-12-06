@@ -982,6 +982,8 @@ def _cssp_waiting(session: Any, operation: str) -> int:
         value = text
     if isinstance(value, dict):
         raise ProcessingError("SOURCE_QUERY_FAILED", _text(value.get("msg")) or "本站待接单量读取失败。")
+    if type(value) is int:  # 原系统返回 JSON 数字；0 不能经 _text 变成空串（2026-12-06）
+        return value
     try:
         return int(_text(value))
     except ValueError:

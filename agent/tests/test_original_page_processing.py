@@ -351,6 +351,22 @@ class YundaReceiveTests(unittest.TestCase):
         self.assertEqual({"urgent_receive": 0, "receive": 3}, result["received"])
         self.assertEqual([("/cssp/comp/sysCompDeal/receive.do", {"params": {"receiveNum": 3}})], posts)
 
+    def test_waiting_count_zero_is_read_as_zero(self):
+        # 2026-12-06 线上：receiveNumQuery 返回 JSON 数字 0，曾被当成空串报“没有返回待接单量”
+        class Response:
+            text = "0"
+
+            @staticmethod
+            def json():
+                return 0
+
+        class Session:
+            @staticmethod
+            def post(*args, **kwargs):
+                return Response()
+
+        self.assertEqual(0, processing._cssp_waiting(Session(), "receive"))
+
     def test_receive_all_skips_pool_without_button_permission(self):
         # 2026-12-06：账号没有“加急工单接单”权限，查加急量会被拒（805）；按 newTree 权限跳过，普通照接
         tree = {"data": [{"attributes": {"type": "3", "perms": "comp:sysCompDeal:receive"}, "children": []}]}
