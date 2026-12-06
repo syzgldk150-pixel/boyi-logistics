@@ -345,11 +345,40 @@ class YundaReceiveTests(unittest.TestCase):
         waiting = {"urgent_receive": [0], "receive": [3, 0]}
         posts = []
         with patch.object(processing, "_cssp_waiting", side_effect=lambda s, op: waiting[op].pop(0)), \
-                patch.object(processing, "_cssp", side_effect=lambda s, m, path, **kw: posts.append((path, kw)) or {"code": 0}):
+                patch.object(processing, "_cssp", side_effect=lambda s, m, path, **kw: (m == "post" and posts.append((path, kw))) or {"code": 0}):
             result = processing.run("yunda", "process", object(), {"kind": "cssp", "operation": "receive_all",
                                                                     "item": {"external_id": "receive"}, "payload": {}})
         self.assertEqual({"urgent_receive": 0, "receive": 3}, result["received"])
         self.assertEqual([("/cssp/comp/sysCompDeal/receive.do", {"params": {"receiveNum": 3}})], posts)
+
+    def test_receive_all_skips_pool_without_button_permission(self):
+        # 2026-12-06：账号没有“加急工单接单”权限，查加急量会被拒（805）；按 newTree 权限跳过，普通照接
+        tree = {"data": [{"attributes": {"type": "3", "perms": "comp:sysCompDeal:receive"}, "children": []}]}
+        waiting = {"receive": [2, 0]}
+        posts = []
+
+        def cssp(session, method, path, **kwargs):
+            if path.endswith("/newTree"):
+                return tree
+            posts.append((path, kwargs))
+            return {"code": 0}
+
+        with patch.object(processing, "_cssp_waiting", side_effect=lambda s, op: waiting[op].pop(0)), \
+                patch.object(processing, "_cssp", side_effect=cssp):
+            result = processing.run("yunda", "process", object(), {"kind": "cssp", "operation": "receive_all",
+                                                                    "item": {"external_id": "receive"}, "payload": {}})
+        self.assertEqual({"urgent_receive": 0, "receive": 2}, result["received"])
+        self.assertEqual(["urgent_receive"], result["skipped"])
+        self.assertEqual([("/cssp/comp/sysCompDeal/receive.do", {"params": {"receiveNum": 2}})], posts)
+
+    def test_receive_all_without_any_receive_permission_is_refused(self):
+        tree = {"data": [{"attributes": {"type": "3", "perms": "comp:sysCompDeal:promptResp"}, "children": []}]}
+        with patch.object(processing, "_cssp_waiting", side_effect=AssertionError("不应查待接单量")), \
+                patch.object(processing, "_cssp", return_value=tree):
+            with self.assertRaises(base.CustomerServiceProblemError) as ctx:
+                processing.run("yunda", "process", object(), {"kind": "cssp", "operation": "receive_all",
+                                                               "item": {"external_id": "receive"}, "payload": {}})
+        self.assertEqual("REPLY_RULE_REJECTED", ctx.exception.code)
 
     def test_receive_all_without_change_is_unknown(self):
         with patch.object(processing, "_cssp_waiting", return_value=2), patch.object(processing, "_cssp", return_value={"code": 0}):

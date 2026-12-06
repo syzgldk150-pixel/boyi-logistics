@@ -2,7 +2,7 @@
 module: 首页消息监控
 type: 业务说明
 status: active
-updated: 2026-12-04
+updated: 2026-12-06
 ---
 
 # 首页消息与收到工单
@@ -84,7 +84,7 @@ updated: 2026-12-04
 - 插件（ZIP）决定：回复写什么、提醒怎么写、记住哪些已处理过（`storage.kv`）、登录失效连续几轮后提醒（默认 5）、读取或接单失败连续几轮后提醒（默认 3）；每轮最多响应 50 张，多出的下一轮再响应。两包共用同一份 `payload/respond_engine.py`、`payload/main.py`，`action.py` 里只有身份、名称、是否先接单和字数上限。
 - 主程序 Connector `connector.boyi.auto_respond@1`（`agent/agent/automation_plugins/auto_respond_handlers.py`，端口 `agent/plugin_core_adapters/auto_respond.py`）：
   - `pending`：融辉 `monitoring_ronghui.pending_work_response_items_for_account`（“收到工单 · 待响应”，WORK_STATE 2，操作场账号只留邵阳操作场的）；韵达 `monitoring_yunda.pending_work_order_items`（“收到的待处理工单”最近 3 天，读详情）。只返回原页“响应”/“立即响应”按钮可点的条目（韵达详情 `compStatus` 为已接单 10、账号有按钮权限）。
-  - `receive`（只韵达）：`original_page_processing` 的 `cssp/receive_all`，读本站加急、普通待接单量，非零的整池接到该账号，读回待接单量减少才算成功。
+  - `receive`（只韵达）：`original_page_processing` 的 `cssp/receive_all`，读本站加急、普通待接单量，非零的整池接到该账号，读回待接单量减少才算成功。先按 `/cssp/sys/menu/newTree` 的按钮权限跳过账号没有权限的那一类（与消息中心按钮同口径；2026-12-06 线上 `yunda_default` 没有“加急工单接单”权限，查加急量被拒 code 805，导致普通接单从未执行），两类都没权限明确失败；权限读不到时两类都试。
   - `respond`：融辉走工具栏“响应”（`work_order/respond`，处理内容 = 回复内容，原页“单个工单最多可响应2次”照查），韵达走“立即响应”（`cssp/prompt_resp`，`contact=complainant` 时外呼人身份“投诉人”、姓名电话取本次读到的详情 `comper/comperPhone`，与原页默认值相同；电话为空等原页校验不过的记为需要手动）。结果与自动接单相同：`responded / manual / gone / not_started / failed`，写入结果不能确认的不重试。
 - 定时同自动接单：插件声明 `*/5 * * * *`，后台可选“每隔几分钟”；安装后要选账号、填回复内容、设定时并启用。
 

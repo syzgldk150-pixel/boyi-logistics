@@ -1013,11 +1013,24 @@ def _cssp_receive(operation: str) -> Handler:
 
 def _cssp_receive_all(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     """工单自动响应（2026-12-04 用户定：先自动接单再响应）：把本站“加急工单”“普通工单”待接单量全部接到本账号，
-    逐类提交后读回待接单量确认减少；没有待接单的不提交。"""
-    from shared.original_page_actions import CSSP_RECEIVE
+    逐类提交后读回待接单量确认减少；没有待接单的不提交。
 
+    2026-12-06：账号没有某类接单按钮权限（原页 v-control，来源 /cssp/sys/menu/newTree）时跳过这一类，
+    与消息中心按钮同口径；否则没有“加急工单接单”权限的账号查加急量就被拒（code 805），普通接单永远跑不到。
+    权限读不到时不预判，两类都试，由原系统拒绝。"""
+    from shared.original_page_actions import CSSP_RECEIVE, _allowed, cssp_permissions
+
+    try:
+        permissions = cssp_permissions(_cssp(session, "get", "/cssp/sys/menu/newTree")) or None
+    except ProcessingError:
+        permissions = None
     received: dict[str, int] = {}
+    skipped: list[str] = []
     for operation in ("urgent_receive", "receive"):
+        if not _allowed(operation, permissions):
+            received[operation] = 0
+            skipped.append(operation)
+            continue
         waiting = _cssp_waiting(session, operation)
         if waiting <= 0:
             received[operation] = 0
@@ -1028,7 +1041,9 @@ def _cssp_receive_all(session: Any, item: dict[str, Any], payload: dict[str, Any
         if after >= waiting:
             raise ProcessingError("WRITE_OUTCOME_UNKNOWN", f"{CSSP_RECEIVE[operation][0]}已提交，但本站待接单量没有减少，请到原系统核对。")
         received[operation] = waiting - after
-    return {"ok": True, "verified": True, "received": received, "external_id": _text(item.get("external_id"))}
+    if len(skipped) == len(CSSP_RECEIVE):
+        raise ProcessingError("REPLY_RULE_REJECTED", "这个韵达账号在快运工单系统里没有接单权限，请先申请“接单”权限。")
+    return {"ok": True, "verified": True, "received": received, "skipped": skipped, "external_id": _text(item.get("external_id"))}
 
 
 def _cui_pending(session: Any, user_id: str, waybill: str, col_id: str) -> bool:
