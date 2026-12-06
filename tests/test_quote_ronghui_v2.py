@@ -276,6 +276,14 @@ def test_failed_price_response_does_not_produce_zero():
 def test_fee_sum_matches_page_signed_adjustment_and_six_discounts():
     assert _sum_fees({"TRANSPORT_FEE": 50, "TRANSFER_FEE_ADD": -5, "REC_PERIOD_FEE_DIS": 7, "INSURANCE": 3000, "TRANSPORT_ALIEN_FEE": None}) == "38.00"
     assert _sum_fees({"TRANSPORT_FEE": 0}) == "0.00"
+    # 2026-12-06 线上实测（深圳宝安 30.5kg 0.29 方，融速达派送）：原页新增旺季操作费、出港支线费、旺季费折让；
+    # REC_ARRIVAL_FEE 原页没有费用框，不计入。折让取绝对值再减。
+    live = {"REC_DISPATCH_FEE": 15.0, "SCAN_FEE": 0.0, "REC_DISPATCH_FEE_DIS": 7.5, "TRANSPORT_ALIEN_FEE": None,
+            "INSURANCE": 1000.0, "REC_DEPARTURE_FEE": 0.0, "PERIOD_FEE": 1.0, "OPERATE_FEE": 2.32, "TRANSPORT_FEE": 19.6,
+            "TRANSFER_FEE_ADD": -2.1, "REC_ARRIVAL_FEE": 9.0, "INSURANCE_FEE": 8.0, "TARIFF_FEE": 5.0,
+            "REC_PEAK_FEE": 1.4, "REC_PEAK_FEE_DIS": 0.0, "TRANSFER_FEE": 2.8}
+    assert _sum_fees(live) == "45.52"
+    assert _sum_fees({**live, "REC_PEAK_FEE_DIS": -0.4, "REC_DEPARTURE_FEE": 3}) == "48.12"
 
 
 @pytest.mark.parametrize("row", [{}, {"INSURANCE": 3000}, {"TRANSPORT_FEE": None}, {"TRANSPORT_FEE": ""}, {"TRANSPORT_FEE": True}, {"TRANSPORT_FEE": "NaN"}, {"TRANSPORT_FEE": 5, "REC_PERIOD_FEE_DIS": 8}, {"NEW_FEE": 3}])

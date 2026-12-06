@@ -170,7 +170,7 @@
     "collections": [],
     "kv": false
   },
-  "version": "1.0.11",
+  "version": "1.0.12",
   "http_requests": [
     {
       "name": "ronghui_destination_name",

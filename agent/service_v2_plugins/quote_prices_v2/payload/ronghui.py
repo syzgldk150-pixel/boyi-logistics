@@ -20,7 +20,11 @@ _CENTRE_EXCLUSIONS = {"571359", "5710263", "5710275"}
 _DISCOUNTS = {
     "TRANSPORT_FEE_DIS", "OPERATE_FEE_DIS", "REC_DISPATCH_FEE_DIS",
     "TRANSFER_FEE_DIS", "REC_SHORTHAUL_FEE_DIS", "REC_PERIOD_FEE_DIS",
+    # 2026-12-06 原页运单录入新增“旺季操作费折让”，与其他折让一样取绝对值后减去。
+    "REC_PEAK_FEE_DIS",
 }
+# 2026-12-06 计算结果新返回、但原页没有对应费用框的字段：原页只累加有框的字段，所以不计入。
+_IGNORED = {"INSURANCE", "REC_ARRIVAL_FEE"}
 _FEE_FIELDS = {
     "REC_DISPATCH_FEE", "SCAN_FEE", "TRANSPORT_ALIEN_FEE", "PERIOD_FEE",
     "RELEASE_FEE", "REC_SPECIAL_CAR", "OPERATE_FEE", "BIG_GOODS_FEE",
@@ -31,6 +35,8 @@ _FEE_FIELDS = {
     "TARIFF_FEE", "OTHER_FEE1", "TRANSPORT_FEE_ADD", "LONG_GOODS_FEE",
     "TRANSFER_FEE", "OTHER_FEES_DKH", "OTHER_FEES_WB", "OTHER_FEE2",
     "OTHER_FEE3", "SUM_OTHER_FEE", "PICKUP_FEE_VALUE", "PAY_SUBSIDY_FEE",
+    # 2026-12-06 原页新增：旺季操作费、出港支线费（计入运输费）。
+    "REC_PEAK_FEE", "REC_DEPARTURE_FEE",
 }
 _PRODUCTS = (("001", "融惠达"), ("002", "精准零担"), ("003", "融安达"), ("004", "融速达"))
 _SITE_FIELDS = (
@@ -300,7 +306,7 @@ def _base(client, request, context, area, destination):
 def _sum_fees(row):
     if not isinstance(row, dict) or not row:
         raise QuoteError("融辉未返回费用明细")
-    unknown = set(row) - _FEE_FIELDS - _DISCOUNTS - {"INSURANCE"}
+    unknown = set(row) - _FEE_FIELDS - _DISCOUNTS - _IGNORED
     if unknown:
         raise QuoteError("融辉费用字段已变化，需核实原页")
     fee_keys = set(row) & (_FEE_FIELDS | _DISCOUNTS)
@@ -319,7 +325,8 @@ def _sum_fees(row):
                     raise InvalidOperation
             except (InvalidOperation, ValueError):
                 raise QuoteError("融辉费用金额无法解析") from None
-            total += amount * (-1 if key in _DISCOUNTS else 1)
+            # 原页折让一律取绝对值再减（2026-12-06 核对原页 sumFee 循环）。
+            total += -abs(amount) if key in _DISCOUNTS else amount
     if total < 0:
         raise QuoteError("融辉费用汇总为负数")
     return _two(total)
