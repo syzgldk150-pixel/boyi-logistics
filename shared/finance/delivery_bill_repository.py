@@ -622,10 +622,11 @@ class DeliveryBillsMixin:
             if end is not None:
                 where.append("arrival_date<=%s")
                 params.append(end)
-            cursor.execute(f"SELECT {_ITEM_COLUMNS} FROM finance_delivery_bill_items WHERE {' AND '.join(where)}"
-                           " ORDER BY arrival_date, tracking_number", tuple(params))
+            cursor.execute(f"SELECT {_ITEM_COLUMNS}, ronghui_detail_json FROM finance_delivery_bill_items"
+                           f" WHERE {' AND '.join(where)} ORDER BY arrival_date, tracking_number", tuple(params))
             confirmed, pending = [], []
-            totals = {"delivery": Decimal("0"), "value_added": Decimal("0"), "extra": Decimal("0"), "payable": Decimal("0")}
+            totals = {"delivery": Decimal("0"), "value_added": Decimal("0"), "extra": Decimal("0"), "payable": Decimal("0"),
+                      "to_pay": Decimal("0")}
             for row in fetchall(cursor):
                 view = self._item_view(row)
                 line = {key: view[key] for key in ("tracking_number", "arrival_date", "pieces", "settlement_weight",
@@ -633,6 +634,10 @@ class DeliveryBillsMixin:
                                                    "payable_total", "confirmed_by",
                                                    "confirmed_at", "assigned_by", "assigned_at", "revision")}
                 if row["status"] == "confirmed":
+                    # 到付与生成结算单同一取法：确认时存下的融辉“派到付款”取反，只列出、不进应付（2026-12-08）。
+                    to_pay = to_pay_from_types(_load(row.get("ronghui_detail_json")))
+                    line["to_pay_amount"] = _amount(to_pay)
+                    totals["to_pay"] += to_pay
                     confirmed.append(line)
                     totals["delivery"] += Decimal(str(row["delivery_fee"] or 0))
                     totals["value_added"] += Decimal(str(row["value_added_total"] or 0))

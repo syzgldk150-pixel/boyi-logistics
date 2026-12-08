@@ -963,15 +963,18 @@
     }
     function chosenTotals() {
       const rows = candidates.confirmed.filter((row) => chosen.has(row.tracking_number));
-      return { count: rows.length, payable: rows.reduce((sum, row) => sum + units(row.payable_total), 0n) };
+      return { count: rows.length, payable: rows.reduce((sum, row) => sum + units(row.payable_total), 0n),
+        toPay: rows.reduce((sum, row) => sum + units(row.to_pay_amount ?? 0), 0n) };
     }
+    // 到付是司机代收的到付款，只列出、不进应付（与结算单一致）。
+    const settleBarText = (totals) => `已选 <b>${totals.count}</b> 单，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元，到付 <b>${esc(money(fromUnits(totals.toPay)))}</b> 元（只列出，不进应付）`;
     function drawDriver(driver, history) {
       const totals = chosenTotals();
       const all = candidates.confirmed.length > 0 && candidates.confirmed.every((row) => chosen.has(row.tracking_number));
       const rows = candidates.confirmed.map((row) => `<tr>
         ${canManage ? `<td class="db-pick"><input type="checkbox" data-db-choose="${esc(row.tracking_number)}" aria-label="结算 ${esc(row.tracking_number)}" ${chosen.has(row.tracking_number) ? "checked" : ""}></td>` : ""}
         <td>${esc(row.tracking_number)}</td><td>${esc(row.arrival_date)}</td><td class="num">${esc(weight(row.settlement_weight))} kg</td>
-        ${amountCell(row.delivery_fee)}${amountCell(row.value_added_total)}${amountCell(row.extra_fee ?? 0)}${amountCell(row.payable_total)}</tr>`).join("");
+        ${amountCell(row.delivery_fee)}${amountCell(row.value_added_total)}${amountCell(row.extra_fee ?? 0)}${amountCell(row.payable_total)}${amountCell(row.to_pay_amount ?? 0)}</tr>`).join("");
       const pending = candidates.pending.length ? `<details class="db-pending"><summary data-tone="warn">还有 ${candidates.pending.length} 单分给了这位司机但没确认，不会结算</summary>
         <p class="db-hint">在账单里按司机筛选这位司机，确认后再来结算。</p>
         <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>分配</th></tr></thead><tbody>
@@ -998,14 +1001,14 @@
           <button type="button" class="ghost-btn" data-db-cand-apply>筛选</button>
           <span class="db-hint">不填就是全部没结算的单。</span>
         </div>
-        <div class="db-cand-head"><h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元）</h4>
+        <div class="db-cand-head"><h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元${candidates.totals.to_pay != null ? `，到付 ${esc(money(candidates.totals.to_pay))} 元` : ""}）</h4>
           ${canManage && candidates.confirmed.length ? `<button type="button" class="ghost-btn" data-db-refresh-amounts title="按融辉最新结算明细和当前派送费规则重算所选单，其他增值费照旧">刷新金额</button>` : ""}</div>
         ${lastRefresh && lastRefresh.driver === current ? window.DeliveryRefresh.html(lastRefresh.result) : ""}
         ${candidates.confirmed.length ? `<div class="pb-table-wrap db-table-wrap db-table-wrap--short"><table class="pb-table db-mini"><thead><tr>
           ${canManage ? `<th class="db-pick"><input type="checkbox" data-db-choose-all aria-label="全选可结算的单" ${all ? "checked" : ""}></th>` : ""}
-          <th>单号</th><th>到货表日期</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          <th>单号</th><th>到货表日期</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th><th title="融辉“派到付款”，只列出、不进应付">到付</th></tr></thead><tbody>${rows}</tbody></table></div>`
           : '<p class="db-hint">没有可结算的单。</p>'}
-        ${canManage && candidates.confirmed.length ? `<div class="db-settle-bar"><span>已选 <b>${totals.count}</b> 单，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元</span>
+        ${canManage && candidates.confirmed.length ? `<div class="db-settle-bar"><span>${settleBarText(totals)}</span>
           <input class="db-search" data-db-settle-note maxlength="200" placeholder="备注（选填）" aria-label="结算单备注">
           <button type="button" class="primary-btn" data-db-settle ${totals.count ? "" : "disabled"}>生成结算单</button></div>` : ""}
         ${pending}
@@ -1067,7 +1070,7 @@
       else if (box.checked) chosen.add(box.dataset.dbChoose); else chosen.delete(box.dataset.dbChoose);
       const totals = chosenTotals();
       const bar = $(".db-settle-bar span", mainBox);
-      if (bar) bar.innerHTML = `已选 <b>${totals.count}</b> 单，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元`;
+      if (bar) bar.innerHTML = settleBarText(totals);
       const settle = $("[data-db-settle]", mainBox);
       if (settle) settle.disabled = !totals.count;
       const all = $("[data-db-choose-all]", mainBox);

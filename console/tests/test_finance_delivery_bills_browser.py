@@ -78,11 +78,13 @@ DRIVER = {"id": 3, "name": "张师傅", "status": "active", "revision": 1, "unse
 CANDIDATES = {"driver": {"id": 3, "name": "张师傅", "status": "active"},
               "confirmed": [{"tracking_number": "R001", "arrival_date": "2026-11-04", "pieces": 2, "settlement_weight": "45.5000",
                              "delivery_fee": "17.7500", "value_added_total": "12.0000", "payable_total": "29.7500",
+                             "to_pay_amount": "300.0000",
                              "confirmed_by": "会计", "confirmed_at": "2026-11-25 10:00:00", "assigned_by": "会计",
                              "assigned_at": "2026-11-25 09:00:00", "revision": 3}],
               "pending": [{"tracking_number": "R002", "arrival_date": "2026-11-04", "assigned_by": "会计",
                            "assigned_at": "2026-11-25 09:00:00"}],
-              "totals": {"count": 1, "delivery": "17.7500", "value_added": "12.0000", "payable": "29.7500"}}
+              "totals": {"count": 1, "delivery": "17.7500", "value_added": "12.0000", "payable": "29.7500",
+                         "to_pay": "300.0000"}}
 SETTLEMENT = {"id": 11, "driver_id": 3, "driver_name": "张师傅", "status": "settled", "item_count": 1,
               "delivery_total": "17.7500", "value_added_total": "12.0000", "payable_total": "29.7500",
               "arrival_from": "2026-11-04", "arrival_to": "2026-11-04", "note": None, "created_by": "会计",
@@ -477,8 +479,9 @@ def test_assign_picked_rows_to_a_new_driver_and_settle(browser):
         page.click("[data-db-driver='3']")
         page.wait_for_selector("[data-db-settle]")
         main = page.inner_text("[data-db-driver-main]")
-        assert "可结算：已确认、还没结算（1 单，合计 29.75 元）" in main and "还有 1 单分给了这位司机但没确认" in main
-        assert "已选 1 单，应付 29.75 元" in main and "#11" in main
+        assert "可结算：已确认、还没结算（1 单，合计 29.75 元，到付 300.00 元）" in main and "还有 1 单分给了这位司机但没确认" in main
+        assert "已选 1 单，应付 29.75 元，到付 300.00 元（只列出，不进应付）" in main
+        assert "到付" in page.inner_text("[data-db-drivers] thead") and "300.00" in main and "#11" in main
         page.uncheck("[data-db-choose='R001']")
         assert page.is_disabled("[data-db-settle]")
         page.check("[data-db-choose='R001']")

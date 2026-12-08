@@ -197,7 +197,8 @@ def test_assign_driver_rule_and_settlement_lock(repo):
     candidates = repo.driver_settlement_candidates(driver["id"])
     assert [line["tracking_number"] for line in candidates["confirmed"]] == ["R001"]
     assert candidates["totals"] == {"count": 1, "delivery": "27.7500", "value_added": "12.0000", "extra": "0.0000",
-                                    "payable": "39.7500"}
+                                    "payable": "39.7500", "to_pay": "300.0000"}
+    assert candidates["confirmed"][0]["to_pay_amount"] == "300.0000"
     item_revision = candidates["confirmed"][0]["revision"]
     with pytest.raises(FinanceError) as wrong:
         repo.create_driver_settlement({"driver_id": driver["id"], "items": [{"tracking_number": "R001", "revision": 99}]},
