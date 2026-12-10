@@ -117,6 +117,7 @@ class PeriodCloseMixin:
         checks.extend(self._grouped_checks(cursor, month))
         # 财务第④期：固定资产卡片与总账对账（只提醒）。
         checks.extend(self._asset_close_checks(cursor, month))
+        checks.extend(self._payroll_close_checks(cursor, month))
         cursor.execute("SELECT COALESCE(SUM(debit), 0) AS d, COALESCE(SUM(credit), 0) AS c FROM finance_gl_entries"
                        " WHERE is_cancelled=0 AND posting_date <= %s", (end,))
         totals = fetchone(cursor)

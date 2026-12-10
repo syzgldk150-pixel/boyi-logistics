@@ -4,7 +4,7 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261210-assets2">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261210-payroll">{% endblock %}
 
 
 {% block content %}
@@ -22,6 +22,7 @@
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-bank" id="finance-tab-bank" data-tab="bank" tabindex="-1">银行对账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-cashreports" id="finance-tab-cashreports" data-tab="cashreports" tabindex="-1">资金报表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-assets" id="finance-tab-assets" data-tab="assets" tabindex="-1">固定资产</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-payroll" id="finance-tab-payroll" data-tab="payroll" tabindex="-1">工资</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-statements" id="finance-tab-statements" data-tab="statements" tabindex="-1">报表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-transfers" id="finance-tab-transfers" data-tab="transfers" tabindex="-1">期末结转</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-periods" id="finance-tab-periods" data-tab="periods" tabindex="-1">结账</button>
@@ -339,6 +340,36 @@
     <div class="table-wrap"><table class="finance-table" data-asset-table><thead data-asset-head></thead><tbody data-asset-rows></tbody><tfoot data-asset-foot></tfoot></table></div>
   </div>
 
+  <div class="finance-panel" role="tabpanel" id="finance-panel-payroll" aria-labelledby="finance-tab-payroll" data-panel="payroll" hidden>
+    <div class="finance-toolbar">
+      <div class="finance-segment" role="group" aria-label="工资">
+        <button type="button" class="finance-segment-item" aria-pressed="true" data-payroll-view="sheet">工资表</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-payroll-view="employees">员工</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-payroll-view="summary">工资统计</button>
+      </div>
+      <label class="finance-field" data-payroll-only="sheet">月份 <input class="review-input" type="month" data-payroll-month></label>
+      <label class="finance-field" data-payroll-only="summary">年份 <input class="review-input" type="number" min="2000" max="2100" step="1" data-payroll-year></label>
+      <button type="button" class="ghost-btn" data-payroll-refresh>查询</button>
+      {% if can_manage %}<button type="button" class="primary-btn" data-payroll-save data-payroll-only="sheet" hidden>保存工资表</button>
+      <button type="button" class="ghost-btn" data-payroll-pay data-payroll-only="sheet" hidden>发放工资</button>
+      <button type="button" class="ghost-btn" data-payroll-unpay data-payroll-only="sheet" hidden>删除发放凭证</button>
+      <button type="button" class="ghost-btn ghost-btn--danger" data-payroll-delete data-payroll-only="sheet" hidden>删除工资表</button>
+      <button type="button" class="primary-btn" data-employee-new data-payroll-only="employees">新增员工</button>{% endif %}
+      <button type="button" class="ghost-btn" data-export-target="[data-payroll-table]">导出 CSV</button>
+    </div>
+    <p class="section-note" data-payroll-note></p>
+    {% if can_manage %}<div class="finance-toolbar" data-payroll-create hidden>
+      <label class="finance-check"><input type="checkbox" data-payroll-copy checked> 复制上期各项目金额</label>
+      <button type="button" class="primary-btn" data-payroll-create-button>新建本月工资表</button>
+    </div>{% endif %}
+    <dl class="finance-cash-totals" data-payroll-totals></dl>
+    <div class="table-wrap"><table class="finance-table finance-payroll-table" data-payroll-table><thead data-payroll-head></thead><tbody data-payroll-rows></tbody><tfoot data-payroll-foot></tfoot></table></div>
+    {% if can_manage %}<div class="finance-toolbar" data-payroll-add hidden>
+      <label class="finance-field">添加员工 <select class="review-input" data-payroll-add-select></select></label>
+      <button type="button" class="ghost-btn" data-payroll-add-button>加入工资表</button>
+    </div>{% endif %}
+  </div>
+
   <div class="finance-panel" role="tabpanel" id="finance-panel-statements" aria-labelledby="finance-tab-statements" data-panel="statements" hidden>
     <div class="finance-toolbar">
       <label class="finance-field">报表
@@ -454,6 +485,41 @@
       <thead><tr><th scope="col">编码</th><th scope="col">名称</th><th scope="col">折旧方法</th><th scope="col" class="num">预计使用月份</th><th scope="col" class="num">残值率</th><th scope="col">折旧费用科目</th><th scope="col">累计折旧科目</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
       <tbody data-asset-category-rows></tbody>
     </table></div>
+    <h2 class="finance-subhead finance-subhead--plain">工资科目</h2>
+    <form class="finance-settings" data-payroll-settings-form>
+      <label class="finance-field">应付工资 <select class="review-input" name="wage_payable" required></select></label>
+      <label class="finance-field">应付社会保险费 <select class="review-input" name="social_payable" required></select></label>
+      <label class="finance-field">应付住房公积金 <select class="review-input" name="fund_payable" required></select></label>
+      <label class="finance-field">代扣个人社保公积金 <select class="review-input" name="withheld_account" required></select></label>
+      <label class="finance-field">应交个人所得税 <select class="review-input" name="tax_account" required></select></label>
+      <p class="section-note">计提工资贷记前三个科目；发放工资借记应付工资，代扣的个人社保公积金和个税分别贷记后两个科目，交款时在日记账选“缴纳社保公积金（个人部分）”“缴纳个人所得税”。</p>
+      {% if is_super_admin %}<div><button type="submit" class="primary-btn">保存工资科目</button></div>{% endif %}
+    </form>
+    <div class="finance-toolbar">
+      <h2 class="finance-subhead finance-subhead--plain">部门</h2>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-department-new>新增部门</button>{% endif %}
+    </div>
+    <p class="section-note">计提工资时按部门记费用：应发记工资费用科目，公司承担的社保公积金记社保费用科目；挂了网点的，分录带上该网点。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">编码</th><th scope="col">名称</th><th scope="col">工资费用科目</th><th scope="col">社保费用科目</th><th scope="col">网点</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody data-department-rows></tbody>
+    </table></div>
+    <div class="finance-toolbar">
+      <h2 class="finance-subhead finance-subhead--plain">工资项目</h2>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-payroll-item-new>新增工资项目</button>{% endif %}
+    </div>
+    <p class="section-note">应发 = 税前加项 − 税前减项；税后减项从实发里扣，发放时贷记所选科目。进过工资表的项目不能删，不用时停用。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">名称</th><th scope="col">类别</th><th scope="col">贷方科目</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody data-payroll-item-rows></tbody>
+    </table></div>
+    <h2 class="finance-subhead finance-subhead--plain">社保公积金</h2>
+    <p class="section-note">按当地缴费通知填统一基数和比例（%）；比例空着的不计算。员工可在员工资料里单独填社保基数、公积金基数或设为不缴。改了只影响之后保存的工资表。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">项目</th><th scope="col" class="num">统一基数</th><th scope="col" class="num">公司比例（%）</th><th scope="col" class="num">个人比例（%）</th><th scope="col">缴纳</th></tr></thead>
+      <tbody data-social-rows></tbody>
+    </table></div>
+    {% if is_super_admin %}<div><button type="button" class="primary-btn" data-social-save>保存社保公积金</button></div>{% endif %}
     <form class="finance-settings" data-cash-settings-form>
       <h2 class="finance-subhead finance-subhead--plain">核对设置</h2>
       <label class="finance-field">自动核对时日期最多相差（天） <input class="review-input" type="number" name="date_window_days" min="0" max="31" step="1" required></label>
@@ -734,6 +800,80 @@
   </form>
 </dialog>
 
+<dialog class="finance-dialog finance-dialog--narrow" data-employee-dialog aria-labelledby="finance-employee-title">
+  <form method="dialog" class="finance-dialog-body" data-employee-form>
+    <header class="finance-dialog-head"><h2 id="finance-employee-title" data-employee-title>新增员工</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">工号（空着自动编号） <input class="review-input" name="code" maxlength="16"></label>
+    <label class="finance-field">姓名 <input class="review-input" name="name" maxlength="32" required></label>
+    <label class="finance-field">部门 <select class="review-input" name="department_id" required></select></label>
+    <label class="finance-field">入职月份 <input class="review-input" type="month" name="join_month" required></label>
+    <label class="finance-check"><input type="checkbox" name="social_enabled" checked> 缴纳社保公积金</label>
+    <label class="finance-field">社保基数（空着用统一基数） <input class="review-input" name="social_base" inputmode="decimal" maxlength="20"></label>
+    <label class="finance-field">公积金基数（空着用统一基数） <input class="review-input" name="fund_base" inputmode="decimal" maxlength="20"></label>
+    <label class="finance-field">每月专项附加扣除 <input class="review-input" name="special_deduction" inputmode="decimal" maxlength="20" value="0"></label>
+    <fieldset class="finance-stack">
+      <legend>本年启用前累计（年中开始用时填，用于累计预扣个税）</legend>
+      <label class="finance-field">年份 <input class="review-input" type="number" name="opening_year" min="2000" max="2100" step="1"></label>
+      <label class="finance-field">已领薪月数 <input class="review-input" type="number" name="opening_months" min="0" max="11" step="1"></label>
+      <label class="finance-field">累计收入 <input class="review-input" name="opening_income" inputmode="decimal" maxlength="20"></label>
+      <label class="finance-field">累计个人社保公积金 <input class="review-input" name="opening_social" inputmode="decimal" maxlength="20"></label>
+      <label class="finance-field">累计专项附加扣除 <input class="review-input" name="opening_special" inputmode="decimal" maxlength="20"></label>
+      <label class="finance-field">已预扣个税 <input class="review-input" name="opening_tax" inputmode="decimal" maxlength="20"></label>
+    </fieldset>
+    <label class="finance-field">备注 <input class="review-input" name="note" maxlength="255"></label>
+    <label class="finance-field">离职月份（选填） <input class="review-input" type="month" name="leave_month"></label>
+    <p class="finance-status" role="status" aria-live="polite" data-employee-message></p>
+    <footer class="finance-dialog-actions" data-employee-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-department-dialog aria-labelledby="finance-department-title">
+  <form method="dialog" class="finance-dialog-body" data-department-form>
+    <header class="finance-dialog-head"><h2 id="finance-department-title" data-department-title>新增部门</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">部门编码 <input class="review-input" name="code" maxlength="16" required></label>
+    <label class="finance-field">部门名称 <input class="review-input" name="name" maxlength="32" required></label>
+    <label class="finance-field">工资费用科目 <select class="review-input" name="wage_account" required></select></label>
+    <label class="finance-field">社保费用科目 <select class="review-input" name="social_account" required></select></label>
+    <label class="finance-field">网点（选填） <input class="review-input" name="site_code" maxlength="64"></label>
+    <label class="finance-field">排序 <input class="review-input" type="number" name="sort_order" min="0" max="9999" step="1" value="100"></label>
+    <label class="finance-check"><input type="checkbox" name="is_active" checked> 启用</label>
+    <p class="finance-status" role="status" aria-live="polite" data-department-message></p>
+    <footer class="finance-dialog-actions" data-department-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-payroll-item-dialog aria-labelledby="finance-payroll-item-title">
+  <form method="dialog" class="finance-dialog-body" data-payroll-item-form>
+    <header class="finance-dialog-head"><h2 id="finance-payroll-item-title" data-payroll-item-title>新增工资项目</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">项目名称 <input class="review-input" name="name" maxlength="32" required></label>
+    <label class="finance-field">类别 <select class="review-input" name="kind"><option value="add">税前加项</option><option value="deduct">税前减项</option><option value="after_tax">税后减项</option></select></label>
+    <label class="finance-field" data-payroll-item-account hidden>贷方科目 <select class="review-input" name="account_code"></select></label>
+    <label class="finance-field">排序 <input class="review-input" type="number" name="sort_order" min="0" max="9999" step="1" value="100"></label>
+    <label class="finance-check"><input type="checkbox" name="is_active" checked> 启用</label>
+    <p class="finance-status" role="status" aria-live="polite" data-payroll-item-message></p>
+    <footer class="finance-dialog-actions" data-payroll-item-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-payroll-pay-dialog aria-labelledby="finance-payroll-pay-title">
+  <form method="dialog" class="finance-dialog-body" data-payroll-pay-form>
+    <header class="finance-dialog-head"><h2 id="finance-payroll-pay-title">发放工资</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <p class="section-note" data-payroll-pay-note></p>
+    <label class="finance-field">从哪个资金账户付 <select class="review-input" name="fund_account" required></select></label>
+    <label class="finance-field">发放日期 <input class="review-input" type="date" name="posting_date" required></label>
+    <label class="finance-field">摘要 <input class="review-input" name="summary" maxlength="255"></label>
+    <p class="finance-status" role="status" aria-live="polite" data-payroll-pay-message></p>
+    <footer class="finance-dialog-actions" data-payroll-pay-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-payroll-detail-dialog aria-labelledby="finance-payroll-detail-title">
+  <div class="finance-dialog-body finance-dialog-body--padded">
+    <header class="finance-dialog-head"><h2 id="finance-payroll-detail-title" data-payroll-detail-title>工资明细</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <div class="table-wrap"><table class="finance-table"><tbody data-payroll-detail-rows></tbody></table></div>
+  </div>
+</dialog>
+
 <dialog class="finance-dialog finance-dialog--narrow" data-cash-entry-dialog aria-labelledby="finance-cash-entry-title">
   <form method="dialog" class="finance-dialog-body" data-cash-entry-form>
     <header class="finance-dialog-head"><h2 id="finance-cash-entry-title" data-cash-entry-title>记一笔</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
@@ -867,8 +1007,9 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261210-assets"></script>
+<script src="/static/finance.js?v=20261210-payroll"></script>
 <script src="/static/finance_vouchers.js?v=20261205-transfer"></script>
-<script src="/static/finance_close.js?v=20261210-assets"></script>
+<script src="/static/finance_close.js?v=20261210-payroll"></script>
 <script src="/static/finance_cash.js?v=20261205-cashier"></script>
-<script src="/static/finance_assets.js?v=20261210-assets"></script>{% endblock %}
+<script src="/static/finance_assets.js?v=20261210-assets"></script>
+<script src="/static/finance_payroll.js?v=20261210-payroll2"></script>{% endblock %}

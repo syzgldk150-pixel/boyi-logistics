@@ -65,12 +65,14 @@ HUNDRED = Decimal("100")
 REF_TYPE = "transfer_template"
 KINDS = {"mapping": "对应结转", "formula": "公式结转", "profit_loss": "结转损益", "year_end": "年末结转",
          "vat": "计提增值税", "surtax": "计提附加税", "income_tax": "计提所得税",
-         "depreciation": "计提折旧", "asset_clearing": "结转固定资产清理"}
+         "depreciation": "计提折旧", "asset_clearing": "结转固定资产清理", "payroll_accrual": "计提工资"}
 CLOSING_KINDS = ("profit_loss", "year_end")
 TAX_KINDS = ("vat", "surtax", "income_tax")
 # 财务第④期（2026-12-10）：计提折旧按资产卡片算；结转固定资产清理把 1606 余额转营业外收支。
 ASSET_KINDS = ("depreciation", "asset_clearing")
-BUILTIN_KINDS = CLOSING_KINDS + TAX_KINDS + ASSET_KINDS
+# 财务第⑤期（2026-12-10）：计提工资按工资表按部门汇总。
+PAYROLL_KINDS = ("payroll_accrual",)
+BUILTIN_KINDS = CLOSING_KINDS + TAX_KINDS + ASSET_KINDS + PAYROLL_KINDS
 _CLEARING_FIELDS = {"clearing_account": "清理科目", "gain_account": "净收益转入科目", "loss_account": "净损失转入科目"}
 CODE_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 SOURCE_VALUES = {"balance": "期末余额", "period_debit": "本期借方发生额", "period_credit": "本期贷方发生额"}
@@ -149,7 +151,7 @@ def parse_transfer_template(payload: Any, *, builtin_kind: str | None = None) ->
         if set(content) - {"separate"} or not isinstance(content.get("separate", False), bool):
             raise FinanceValidationError("结转损益选项无效。")
         content = {"separate": bool(content.get("separate", False))}
-    elif kind in ("year_end", "depreciation"):
+    elif kind in ("year_end", "depreciation", "payroll_accrual"):
         content = {}
     elif kind == "asset_clearing":
         if set(content) != set(_CLEARING_FIELDS):
@@ -424,7 +426,7 @@ class TransfersMixin:
 
     def _measure_template(self, template: dict[str, Any], month: str, rows: list[dict[str, Any]],
                           accounts: dict[str, dict[str, Any]], settings: dict[str, Any], tax_inputs: Any,
-                          asset_inputs: Any = None) -> dict[str, Any]:
+                          asset_inputs: Any = None, payroll_inputs: Any = None) -> dict[str, Any]:
         own_key = f"{int(template['id'])}:{month}"
         base = [r for r in rows if r["own"] != own_key]
         already: dict[Key, Decimal] = {}
@@ -452,6 +454,8 @@ class TransfersMixin:
                 should = should_income_tax(template["content"], month, base, profit_ytd, opening_tax)
         elif kind == "depreciation":
             should = dict(asset_inputs()["lines"])
+        elif kind == "payroll_accrual":
+            should = dict(payroll_inputs())
         elif kind == "asset_clearing":
             should = self._should_asset_clearing(template["content"], base, accounts)
         elif kind == "mapping":
@@ -667,6 +671,11 @@ class TransfersMixin:
                 asset_cache["due"] = self._depreciation_due(cursor, month)
             return asset_cache["due"]
 
+        def payroll_inputs() -> dict[Key, Decimal]:
+            if "payroll" not in asset_cache:
+                asset_cache["payroll"] = self._payroll_accrual_should(cursor, month)
+            return asset_cache["payroll"]
+
         result = []
         for template in self._template_rows(cursor):
             view = self._template_view(template)
@@ -682,7 +691,8 @@ class TransfersMixin:
                     rows = self._transfer_rows(cursor, month)
                 view["measured"] = True
                 try:
-                    view.update(self._measure_template(template, month, rows, accounts, settings, tax_inputs, asset_inputs))
+                    view.update(self._measure_template(template, month, rows, accounts, settings, tax_inputs, asset_inputs,
+                                                             payroll_inputs))
                 except FinanceValidationError as exc:
                     view["error"] = exc.message
             result.append(view)
@@ -751,6 +761,8 @@ class TransfersMixin:
             self._require_known_accounts(cursor, voucher)
             voucher["voucher_type"] = "closing" if template["kind"] in CLOSING_KINDS else "transfer"
             due = self._depreciation_due(cursor, month, lock="FOR UPDATE") if template["kind"] == "depreciation" else None
+            if template["kind"] == "payroll_accrual":
+                self._check_payroll_accrual(cursor, month, voucher)
             voucher_id = self._insert_draft(cursor, voucher, request_id_value, actor, ref_type=REF_TYPE, ref_id=f"{template_id}:{month}")
             posted = self._submit_in_tx(cursor, voucher_id, actor)
             if due is not None:

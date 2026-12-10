@@ -112,6 +112,14 @@ def app():
     ("GET", "/finance/assets/categories", "finance:view"),
     ("POST", "/finance/assets/categories", SUPER_ADMIN),
     ("POST", "/finance/assets/categories/2/delete", SUPER_ADMIN),
+    ("GET", "/finance/payroll/sheet", "finance:view"),
+    ("POST", "/finance/payroll/sheets", "finance:operate"),
+    ("POST", "/finance/payroll/sheets/2026-10/pay", "finance:operate"),
+    ("POST", "/finance/payroll/employees/4", "finance:operate"),
+    ("POST", "/finance/payroll/settings", SUPER_ADMIN),
+    ("POST", "/finance/payroll/departments", SUPER_ADMIN),
+    ("POST", "/finance/payroll/items/2/delete", SUPER_ADMIN),
+    ("POST", "/finance/payroll/social", SUPER_ADMIN),
 ])
 def test_route_permissions(method, path, permission):
     assert console_permission(method, path) == permission
@@ -211,6 +219,24 @@ def test_route_permissions(method, path, permission):
     ("POST", "/finance/assets/categories/2/delete", ("_handle_finance_ledger_post", "asset_category_delete", "2")),
     ("POST", "/finance/assets/changes/5/voucher", ("_handle_finance_ledger_post", "asset_voucher", "5")),
     ("POST", "/finance/assets/changes/5/voucher-delete", ("_handle_finance_ledger_post", "asset_voucher_delete", "5")),
+    ("GET", "/finance/payroll/setup", ("_handle_finance_ledger_get", "payroll_setup")),
+    ("GET", "/finance/payroll/employees", ("_handle_finance_ledger_get", "payroll_employees")),
+    ("GET", "/finance/payroll/sheet", ("_handle_finance_ledger_get", "payroll_sheet")),
+    ("GET", "/finance/payroll/summary", ("_handle_finance_ledger_get", "payroll_summary")),
+    ("POST", "/finance/payroll/settings", ("_handle_finance_ledger_post", "payroll_settings_save")),
+    ("POST", "/finance/payroll/departments", ("_handle_finance_ledger_post", "department_save")),
+    ("POST", "/finance/payroll/departments/2/delete", ("_handle_finance_ledger_post", "department_delete", "2")),
+    ("POST", "/finance/payroll/items", ("_handle_finance_ledger_post", "payroll_item_save")),
+    ("POST", "/finance/payroll/items/2/delete", ("_handle_finance_ledger_post", "payroll_item_delete", "2")),
+    ("POST", "/finance/payroll/social", ("_handle_finance_ledger_post", "social_items_save")),
+    ("POST", "/finance/payroll/employees", ("_handle_finance_ledger_post", "employee_create")),
+    ("POST", "/finance/payroll/employees/4", ("_handle_finance_ledger_post", "employee_update", "4")),
+    ("POST", "/finance/payroll/employees/4/delete", ("_handle_finance_ledger_post", "employee_delete", "4")),
+    ("POST", "/finance/payroll/sheets", ("_handle_finance_ledger_post", "payroll_create")),
+    ("POST", "/finance/payroll/sheets/2026-10/save", ("_handle_finance_ledger_post", "payroll_save", "2026-10")),
+    ("POST", "/finance/payroll/sheets/2026-10/delete", ("_handle_finance_ledger_post", "payroll_delete", "2026-10")),
+    ("POST", "/finance/payroll/sheets/2026-10/pay", ("_handle_finance_ledger_post", "payroll_pay", "2026-10")),
+    ("POST", "/finance/payroll/sheets/2026-10/payment-delete", ("_handle_finance_ledger_post", "payroll_payment_delete", "2026-10")),
 ])
 def test_routes_dispatch(method, path, call):
     stub = Mock()

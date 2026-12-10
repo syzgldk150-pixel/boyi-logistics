@@ -19,7 +19,7 @@
     if (text) node.textContent = text;
     return node;
   };
-  const SYSTEM_KINDS = new Set(["vat", "surtax", "income_tax", "profit_loss", "year_end", "depreciation", "asset_clearing"]);
+  const SYSTEM_KINDS = new Set(["vat", "surtax", "income_tax", "profit_loss", "year_end", "depreciation", "asset_clearing", "payroll_accrual"]);
   const KIND_NOTE = {
     vat: "小规模纳税人：从本月含税收入里按征收率拆出增值税",
     surtax: "按增值税计提城建税、教育费附加、地方教育附加",
@@ -28,6 +28,7 @@
     year_end: "12 月把本年利润转入未分配利润",
     depreciation: "按固定资产卡片计提本月折旧（金额来自卡片，要改金额先在“固定资产”里做变动）",
     asset_clearing: "把固定资产清理余额转入营业外收入（净收益）或营业外支出（净损失）",
+    payroll_accrual: "按本月工资表分部门计提应发工资和公司承担的社保公积金（金额来自工资表，要改金额先在“工资”里改工资表）",
     mapping: "对应结转", formula: "公式结转",
   };
 
@@ -345,7 +346,7 @@
       payable_account: value("payable_account"), over_ratio: value("over_ratio"), over_rate: value("over_rate"),
       brackets: rows("brackets").map(({upto, ratio, rate}) => ({upto, ratio, rate}))};
     if (kind === "profit_loss") return {separate: form.elements.separate.checked};
-    if (kind === "year_end" || kind === "depreciation") return {};
+    if (kind === "year_end" || kind === "depreciation" || kind === "payroll_accrual") return {};
     if (kind === "asset_clearing") return {clearing_account: value("clearing_account"), gain_account: value("gain_account"), loss_account: value("loss_account")};
     if (kind === "mapping") return {source: {account_code: value("source_account"), value: value("source_value"), filter: value("source_filter")},
       targets: rows("targets").map(row => ({account_code: row.account_code, site_code: row.site_code || null,

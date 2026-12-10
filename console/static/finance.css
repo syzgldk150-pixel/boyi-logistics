@@ -344,3 +344,9 @@
 .finance-check[hidden], .finance-field[hidden], [data-asset-only][hidden] { display: none; }
 .finance-stack { display: grid; gap: 12px; }
 .finance-stack[hidden] { display: none; }
+/* 财务第⑤期工资（2026-12-10）：工资表逐格录入、只显示当前视图的工具。 */
+[data-payroll-only][hidden], [data-payroll-create][hidden], [data-payroll-add][hidden] { display: none; }
+.finance-payroll-table .finance-payroll-input { width: 96px; min-height: 32px; text-align: right; }
+.finance-negative { color: var(--status-danger); }
+fieldset.finance-stack { border: 0; padding: 0; margin: 0; }
+fieldset.finance-stack > legend { font-weight: 600; margin-bottom: 4px; }

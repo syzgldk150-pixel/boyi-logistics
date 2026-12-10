@@ -10,7 +10,7 @@
   const status = root.querySelector("[data-finance-status]");
   const $ = selector => root.querySelector(selector);
   const STATUS_TEXT = {draft: "草稿", submitted: "已提交", cancelled: "已作废", deleted: "已删除"};
-  const TYPE_TEXT = {manual: "记账", opening: "期初", business_doc: "业务单据", source_line: "来源流水", settlement: "核销", reversal: "冲销", closing: "结转", transfer: "期末结转", journal: "日记账", asset: "固定资产"};
+  const TYPE_TEXT = {manual: "记账", opening: "期初", business_doc: "业务单据", source_line: "来源流水", settlement: "核销", reversal: "冲销", closing: "结转", transfer: "期末结转", journal: "日记账", asset: "固定资产", payroll: "工资"};
   const ROOT_TEXT = {asset: "资产", liability: "负债", equity: "所有者权益", cost: "成本", profit_loss: "损益"};
   const ACCOUNT_TYPE_TEXT = {cash: "现金", bank: "银行", fund: "其他货币资金", transit: "资金在途", receivable: "应收类", payable: "应付类", suspense: "暂记", income: "收入", cost: "成本", expense: "费用", equity: "权益", other: "其他"};
   let accounts = [];

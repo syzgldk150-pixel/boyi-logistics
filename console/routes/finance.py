@@ -55,6 +55,11 @@ _GET = {
     "/finance/assets/report": "asset_report",
     "/finance/assets/reconcile": "asset_reconcile",
     "/finance/assets/opening-hint": "asset_opening_hint",
+    # 财务第⑤期工资（2026-12-10）：基础资料、员工、工资表、工资统计。
+    "/finance/payroll/setup": "payroll_setup",
+    "/finance/payroll/employees": "payroll_employees",
+    "/finance/payroll/sheet": "payroll_sheet",
+    "/finance/payroll/summary": "payroll_summary",
 }
 # ASCII route keys for the Boyi payment methods (寄付 / 到付 / 月结).
 DOC_RULE_KEYS = {"prepaid": "寄付", "collect": "到付", "monthly": "月结"}
@@ -91,6 +96,9 @@ _ASSET = re.compile(r"/finance/assets/(\d{1,18})")
 _ASSET_LEDGER = re.compile(r"/finance/assets/(\d{1,18})/ledger")
 _ASSET_ACTION = re.compile(r"/finance/assets/(\d{1,18})/(delete|change|dispose|undo)")
 _ASSET_CATEGORY_DELETE = re.compile(r"/finance/assets/categories/(\d{1,18})/delete")
+_PAYROLL_DELETE = re.compile(r"/finance/payroll/(departments|items)/(\d{1,18})/delete")
+_PAYROLL_EMPLOYEE = re.compile(r"/finance/payroll/employees/(\d{1,18})(/delete)?")
+_PAYROLL_SHEET_ACTION = re.compile(r"/finance/payroll/sheets/(\d{4}-\d{2})/(save|delete|pay|payment-delete)")
 _ASSET_CHANGE_VOUCHER = re.compile(r"/finance/assets/changes/(\d{1,18})/(voucher|voucher-delete)")
 _PERIOD_ACTION = re.compile(r"/finance/periods/(\d{4}-\d{2})/(close|reopen)")
 _BILL_PAGES = {"/modules/finance/ronghui-bills": "ronghui", "/modules/finance/yunda-bills": "yunda"}
@@ -180,7 +188,10 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
               "/finance/close-rules": "close_rules_save", "/finance/cash/fund-accounts": "fund_account_create",
               "/finance/cash/categories": "cash_category_save", "/finance/cash/settings": "cash_settings_save",
               "/finance/cash/journal": "cash_journal_create", "/finance/assets": "asset_create",
-              "/finance/assets/categories": "asset_category_save"}
+              "/finance/assets/categories": "asset_category_save", "/finance/payroll/settings": "payroll_settings_save",
+              "/finance/payroll/departments": "department_save", "/finance/payroll/items": "payroll_item_save",
+              "/finance/payroll/social": "social_items_save", "/finance/payroll/employees": "employee_create",
+              "/finance/payroll/sheets": "payroll_create"}
     if path in simple:
         app._handle_finance_ledger_post(handler, simple[path])
         return True
@@ -238,6 +249,19 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     match = _PERIOD_ACTION.fullmatch(path)
     if match:
         app._handle_finance_ledger_post(handler, f"period_{match.group(2)}", match.group(1))
+        return True
+    match = _PAYROLL_DELETE.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, {"departments": "department_delete", "items": "payroll_item_delete"}[match.group(1)],
+                                        match.group(2))
+        return True
+    match = _PAYROLL_EMPLOYEE.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "employee_delete" if match.group(2) else "employee_update", match.group(1))
+        return True
+    match = _PAYROLL_SHEET_ACTION.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "payroll_" + match.group(2).replace("-", "_"), match.group(1))
         return True
     match = _ASSET_CATEGORY_DELETE.fullmatch(path)
     if match:

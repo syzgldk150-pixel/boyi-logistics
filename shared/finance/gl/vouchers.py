@@ -425,6 +425,8 @@ class VouchersMixin:
             self._load_settings(cursor, lock="FOR SHARE")
             current = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
             self._require_editable(current, revision, deleting=True)
+            if current["ref_type"] == "transfer_template" and current["status"] == "submitted":
+                self._refuse_if_payroll_paid(cursor, current)
             if current["status"] == "draft":
                 cursor.execute("DELETE FROM finance_vouchers WHERE id=%s", (voucher_id,))
                 return {"id": voucher_id, "deleted": True}
@@ -450,6 +452,8 @@ class VouchersMixin:
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "结转凭证不能直接修改，请删除后在“期末结转”页重新生成。")
             if current["status"] == "submitted" and current["ref_type"] == "fixed_asset":
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "固定资产生成的凭证请在“固定资产”页撤销变动或删除凭证。")
+            if current["status"] == "submitted" and current["ref_type"] == "payroll":
+                raise FinanceError("VOUCHER_NOT_EDITABLE", "工资发放凭证请在“工资”页删除后重新发放。")
             if current["status"] == "submitted" and current["voucher_type"] == "journal":
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "日记账生成的凭证请在“日记账”里修改。")
             if current["status"] == "submitted":

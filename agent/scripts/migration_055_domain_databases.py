@@ -69,6 +69,9 @@ LATER_FINANCE_TABLES = (
     "finance_cash_settings",
     # 106: 固定资产（资产类别、卡片、变动、每月计提）。
     "finance_asset_categories", "finance_assets", "finance_asset_changes", "finance_asset_depreciation",
+    # 107: 工资（部门、员工、工资项目、社保公积金、科目设置、工资表）。
+    "finance_departments", "finance_employees", "finance_payroll_items", "finance_social_items", "finance_payroll_settings",
+    "finance_payrolls", "finance_payroll_lines",
 )
 
 
