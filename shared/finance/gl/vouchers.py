@@ -448,6 +448,8 @@ class VouchersMixin:
         if not (is_deletable(current) if deleting else is_hand_editable(current)):
             if current["status"] == "submitted" and current["ref_type"] == "transfer_template":
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "结转凭证不能直接修改，请删除后在“期末结转”页重新生成。")
+            if current["status"] == "submitted" and current["ref_type"] == "fixed_asset":
+                raise FinanceError("VOUCHER_NOT_EDITABLE", "固定资产生成的凭证请在“固定资产”页撤销变动或删除凭证。")
             if current["status"] == "submitted" and current["voucher_type"] == "journal":
                 raise FinanceError("VOUCHER_NOT_EDITABLE", "日记账生成的凭证请在“日记账”里修改。")
             if current["status"] == "submitted":

@@ -29,7 +29,8 @@ PL_BELOW = (("non_operating_income", "加：营业外收入", 1), ("non_operatin
 # 所得税费用（5801，财务第②期 2026-12-05 起计提）在利润总额之后扣除。
 AMOUNT_KEYS = tuple(key for key, _, _ in (*PL_LINES, *PL_BELOW)) + ("income_tax",)
 BS_ASSET_LINES = (("cash", "货币资金"), ("receivables", "应收账款"), ("prepayments", "预付账款"),
-                  ("other_receivables", "其他应收款"), ("other_assets", "其他资产"))
+                  ("other_receivables", "其他应收款"), ("fixed_assets", "固定资产账面价值"),
+                  ("fixed_assets_clearing", "固定资产清理"), ("other_assets", "其他资产"))
 BS_LIABILITY_LINES = (("payables", "应付账款"), ("advances_received", "预收账款"), ("payroll_payable", "应付职工薪酬"),
                       ("taxes_payable", "应交税费"), ("other_payables", "其他应付款"), ("other_liabilities", "其他负债"))
 BS_EQUITY_LINES = (("paid_in_capital", "实收资本"), ("retained_earnings", "未分配利润（含本年利润）"), ("other_equity", "其他权益"))

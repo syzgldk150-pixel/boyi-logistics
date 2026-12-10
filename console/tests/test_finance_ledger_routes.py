@@ -103,6 +103,15 @@ def app():
     ("POST", "/finance/cash/accounts/100201/statements/file/import", "finance:operate"),
     ("POST", "/finance/cash/accounts/100201/reconcile/auto", "finance:operate"),
     ("GET", "/finance/cash/reports/summary", "finance:view"),
+    # 财务第④期固定资产：资产类别只给超级管理员；卡片、变动、凭证按财务权限。
+    ("GET", "/finance/assets", "finance:view"),
+    ("GET", "/finance/assets/3/ledger", "finance:view"),
+    ("POST", "/finance/assets", "finance:operate"),
+    ("POST", "/finance/assets/3/dispose", "finance:operate"),
+    ("POST", "/finance/assets/changes/5/voucher", "finance:operate"),
+    ("GET", "/finance/assets/categories", "finance:view"),
+    ("POST", "/finance/assets/categories", SUPER_ADMIN),
+    ("POST", "/finance/assets/categories/2/delete", SUPER_ADMIN),
 ])
 def test_route_permissions(method, path, permission):
     assert console_permission(method, path) == permission
@@ -184,6 +193,24 @@ def test_route_permissions(method, path, permission):
     ("POST", "/finance/cash/accounts/100201/statements/generate", ("_handle_finance_ledger_post", "cash_statement_generate", "100201")),
     ("POST", "/finance/cash/accounts/100201/statements/file/preview", ("_handle_finance_statement_file", "100201", "preview")),
     ("POST", "/finance/cash/accounts/101203/statements/platform/import", ("_handle_finance_platform_statement", "101203", "import")),
+    ("GET", "/finance/assets", ("_handle_finance_ledger_get", "assets")),
+    ("GET", "/finance/assets/categories", ("_handle_finance_ledger_get", "asset_categories")),
+    ("GET", "/finance/assets/changes", ("_handle_finance_ledger_get", "asset_changes")),
+    ("GET", "/finance/assets/report", ("_handle_finance_ledger_get", "asset_report")),
+    ("GET", "/finance/assets/reconcile", ("_handle_finance_ledger_get", "asset_reconcile")),
+    ("GET", "/finance/assets/opening-hint", ("_handle_finance_ledger_get", "asset_opening_hint")),
+    ("GET", "/finance/assets/3", ("_handle_finance_ledger_get", "asset", "3")),
+    ("GET", "/finance/assets/3/ledger", ("_handle_finance_ledger_get", "asset_ledger", "3")),
+    ("POST", "/finance/assets", ("_handle_finance_ledger_post", "asset_create")),
+    ("POST", "/finance/assets/3", ("_handle_finance_ledger_post", "asset_update", "3")),
+    ("POST", "/finance/assets/3/delete", ("_handle_finance_ledger_post", "asset_delete", "3")),
+    ("POST", "/finance/assets/3/change", ("_handle_finance_ledger_post", "asset_change", "3")),
+    ("POST", "/finance/assets/3/dispose", ("_handle_finance_ledger_post", "asset_dispose", "3")),
+    ("POST", "/finance/assets/3/undo", ("_handle_finance_ledger_post", "asset_undo", "3")),
+    ("POST", "/finance/assets/categories", ("_handle_finance_ledger_post", "asset_category_save")),
+    ("POST", "/finance/assets/categories/2/delete", ("_handle_finance_ledger_post", "asset_category_delete", "2")),
+    ("POST", "/finance/assets/changes/5/voucher", ("_handle_finance_ledger_post", "asset_voucher", "5")),
+    ("POST", "/finance/assets/changes/5/voucher-delete", ("_handle_finance_ledger_post", "asset_voucher_delete", "5")),
 ])
 def test_routes_dispatch(method, path, call):
     stub = Mock()

@@ -60,6 +60,7 @@ def console_permission(method: str, path: str) -> str:
                      or path == "/finance/sources" or (path.startswith("/finance/sources/") and not path.endswith("/files"))
                      or _under(path, "/finance/transfer-templates") or path == "/finance/close-rules"
                      or _under(path, "/finance/cash/fund-accounts") or path in {"/finance/cash/categories", "/finance/cash/settings"}
+                     or _under(path, "/finance/assets/categories")
                      or (path.startswith("/finance/vouchers/") and path.endswith("/cancel"))
                      or path in {"/finance/delivery-bills/rules", "/finance/delivery-bills/settings"}
                      or (path.startswith("/finance/delivery-bills/rules/") and path.endswith(("/retire", "/value-added")))

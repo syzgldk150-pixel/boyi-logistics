@@ -4,7 +4,7 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-05
+updated: 2026-12-10
 ---
 
 # 数据库迁移
@@ -14,6 +14,8 @@ updated: 2026-12-05
 `103_finance_voucher_review.sql`（财务第①期凭证日常，2026-12-05）：`finance_vouchers` 状态加 `deleted`，加 `attachment_count`、`created_by_id`、`reviewed_by`／`reviewed_by_id`／`reviewed_at`、`deleted_by`／`deleted_at`；新建 `finance_voucher_templates`（凭证模板）与 `finance_opening_balances`（期初余额，按科目＋往来单位唯一，生成列 `party_key`）。只加列和新表，不改已有数据；两张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第①期：凭证日常”一节。
 
 `104_finance_period_transfers.sql`（财务第②期期末结转与结账，2026-12-05）：`finance_vouchers` 类型加 `transfer`，加标错列 `error_note`／`error_flagged_by`／`error_flagged_at`；新建 `finance_transfer_templates`（结转模版，编码与名称各自唯一，预置 S01 计提增值税、S02 计提附加税、S03 计提所得税、S09 结转损益、S10 年末结转）与 `finance_close_rules`（结账检查提醒阈值，单行）；补科目 `5403`、`5801`、`560206`–`560208`，`2221`／`5601` 只在未使用时改为上级并补明细。两张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第②期”一节。
+
+`106_finance_fixed_assets.sql`（财务第④期固定资产，2026-12-10）：凭证类型加 `asset`，结转模版 kind 加 `depreciation`、`asset_clearing`；新科目 `1601 固定资产`、`1602 累计折旧`、`1606 固定资产清理`，`5602`、`5711` 为上级时加 `560209 折旧费`、`571102 非流动资产处置净损失`；报表行 `fixed_assets`、`fixed_assets_clearing`；新建 `finance_asset_categories`（预置 5 类）、`finance_assets`、`finance_asset_changes`、`finance_asset_depreciation`；预置结转模版 S05 计提折旧、S06 结转固定资产清理与收支类型“处置资产收入”“资产清理费用”。四张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第④期”一节。
 
 `105_finance_cashier.sql`（财务第③期出纳，2026-12-05）：凭证类型加 `journal`，`finance_sources.kind` 与批次 `evidence_kind` 加 `import`；凭证行加 `cash_category_id`、`counterparty_name`；新建 `finance_cash_categories`（收支类型，预置 21 个）、`finance_fund_accounts`（资金账户，每个账户一个导入来源）、`finance_reconciliations`／`finance_reconciliation_items`（银行对账核对，生成列保证一行只在一组有效核对里）与 `finance_cash_settings`（核对设置，单行）；`1002` 只在没用过时改为上级。`finance_line_rules`、`finance_reviews` 留在库里不再使用。五张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第③期”一节。
 

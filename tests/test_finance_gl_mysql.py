@@ -15,6 +15,8 @@ pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reaso
 
 ACTOR = FinanceActor("7", "测试会计")
 CLEAN = (
+    "DELETE FROM finance_asset_depreciation", "DELETE FROM finance_asset_changes", "DELETE FROM finance_assets",
+    "DELETE FROM finance_asset_categories",
     "DELETE FROM finance_account_balances", "DELETE FROM finance_period_closes",
     "DELETE FROM finance_reconciliation_items", "DELETE FROM finance_reconciliations",
     "DELETE FROM finance_anomalies", "DELETE FROM finance_source_lines",
@@ -42,7 +44,8 @@ def _migration_104_seeds() -> list[str]:
     """The template and close-rule seeds of migration 104 and the cashier seeds of 105, so each test starts from the shipped defaults."""
 
     return (_migration_seeds("104_finance_period_transfers.sql", "-- ---------- 结转模板 ----------")
-            + _migration_seeds("105_finance_cashier.sql", "-- ---------- 出纳预置（测试重放的标记，勿改） ----------"))
+            + _migration_seeds("105_finance_cashier.sql", "-- ---------- 出纳预置（测试重放的标记，勿改） ----------")
+            + _migration_seeds("106_finance_fixed_assets.sql", "-- ---------- 固定资产预置（测试重放的标记，勿改） ----------"))
 
 
 @pytest.fixture(autouse=True)

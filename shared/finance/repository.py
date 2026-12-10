@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
 from shared.finance.db import fetchone, is_duplicate_key, json_text, request_sha256
+from shared.finance.assets.cards import AssetsMixin
+from shared.finance.assets.reports import AssetReportsMixin
 from shared.finance.close_checks import CloseChecksMixin
 from shared.finance.delivery_bill_repository import DeliveryBillsMixin
 from shared.finance.errors import FinanceError
@@ -45,7 +47,7 @@ class FinanceRepository(
     SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
     WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
     DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
-    CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin,
+    CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetsMixin, AssetReportsMixin,
 ):
     """General-ledger persistence; the only code that writes ``finance_*`` tables."""
 

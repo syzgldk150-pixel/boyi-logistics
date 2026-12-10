@@ -333,3 +333,14 @@
   .finance-bank-sides, .finance-balance-grid, .finance-chart-pair { grid-template-columns: 1fr; }
 }
 .finance-row--subtotal td { background: var(--fill-nodata); font-weight: 500; }
+
+/* 固定资产（财务第④期，2026-12-10） */
+.finance-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; }
+.finance-inline { display: flex; gap: 8px; align-items: center; }
+.finance-inline .review-input { flex: 1 1 auto; min-width: 0; }
+.finance-dialog-body--padded { padding-bottom: 20px; }
+@media (max-width: 900px) { .finance-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .finance-form-grid { grid-template-columns: 1fr; } }
+.finance-check[hidden], .finance-field[hidden], [data-asset-only][hidden] { display: none; }
+.finance-stack { display: grid; gap: 12px; }
+.finance-stack[hidden] { display: none; }

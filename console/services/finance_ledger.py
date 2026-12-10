@@ -151,6 +151,16 @@ class FinanceLedgerServiceMixin:
                                                     query=q("q") or None, direction=q("direction") or None,
                                                     category_id=self._finance_id(q("category"), "收支类型", optional=True)),
             "cash_analysis": lambda: ledger.cash_analysis(date_from=q("start"), date_to=q("end")),
+            # 财务第④期固定资产（2026-12-10）。
+            "assets": lambda: ledger.list_assets(q("month"), include_disposed=q("include_disposed") == "1", query=q("q") or None),
+            "asset": lambda: ledger.get_asset(int(target)),
+            "asset_ledger": lambda: ledger.asset_ledger(int(target), q("month")),
+            "asset_categories": ledger.list_asset_categories,
+            "asset_changes": lambda: ledger.list_asset_changes(q("month")),
+            "asset_report": lambda: ledger.depreciation_report(q("month"), by=q("by", "category")),
+            "asset_reconcile": lambda: ledger.asset_reconcile(q("month")),
+            "asset_opening_hint": lambda: ledger.opening_hint({key: q(key) for key in ("start_date", "entry_month", "method", "original_value",
+                                                                                     "months", "residual_rate")}),
         }
         self._finance_run(handler, work[action])
 
@@ -208,6 +218,16 @@ class FinanceLedgerServiceMixin:
             "cash_reconcile_auto": lambda: ledger.auto_reconcile(target, body, **common),
             "cash_reconcile_manual": lambda: ledger.manual_reconcile(target, body, **common),
             "cash_reconcile_cancel": lambda: ledger.cancel_reconciliations(target, body, **common),
+            "asset_create": lambda: ledger.create_asset(body, **common),
+            "asset_update": lambda: ledger.update_asset(int(target), body, **common),
+            "asset_delete": lambda: ledger.delete_asset(int(target), body, **common),
+            "asset_change": lambda: ledger.change_asset(int(target), body, **common),
+            "asset_dispose": lambda: ledger.dispose_asset(int(target), body, **common),
+            "asset_undo": lambda: ledger.undo_asset_change(int(target), body, **common),
+            "asset_category_save": lambda: ledger.save_asset_category(body, **common),
+            "asset_category_delete": lambda: ledger.delete_asset_category(int(target), body, **common),
+            "asset_voucher": lambda: ledger.generate_asset_voucher(int(target), body, **common),
+            "asset_voucher_delete": lambda: ledger.remove_asset_voucher(int(target), body, **common),
         }
         self._finance_run(handler, work[action])
 

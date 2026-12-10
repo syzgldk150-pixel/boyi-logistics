@@ -207,6 +207,9 @@ class PostingMixin:
         voucher = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
         if voucher["status"] != "submitted":
             raise FinanceError("VOUCHER_NOT_SUBMITTED", "只有已提交的凭证可以作废。")
+        if voucher["ref_type"] == "fixed_asset":
+            # 财务第④期：卡片状态跟着这张凭证，只能在固定资产页撤销。
+            raise FinanceError("VOUCHER_NOT_EDITABLE", "固定资产生成的凭证不能作废，请在“固定资产”页撤销变动（未审核时）。")
         if revision is not None and int(voucher["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
         self._reverse_gl(cursor, voucher, actor, "作废")

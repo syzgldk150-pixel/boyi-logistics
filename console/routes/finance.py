@@ -48,6 +48,13 @@ _GET = {
     "/finance/cash/reports/summary": "cash_summary",
     "/finance/cash/reports/flows": "cash_flows",
     "/finance/cash/reports/analysis": "cash_analysis",
+    # 财务第④期固定资产（2026-12-10）：卡片、类别、变动、折旧统计表、对账、期初累计折旧参考。
+    "/finance/assets": "assets",
+    "/finance/assets/categories": "asset_categories",
+    "/finance/assets/changes": "asset_changes",
+    "/finance/assets/report": "asset_report",
+    "/finance/assets/reconcile": "asset_reconcile",
+    "/finance/assets/opening-hint": "asset_opening_hint",
 }
 # ASCII route keys for the Boyi payment methods (寄付 / 到付 / 月结).
 DOC_RULE_KEYS = {"prepaid": "寄付", "collect": "到付", "monthly": "月结"}
@@ -80,6 +87,11 @@ _CASH_STATEMENT_PLATFORM = re.compile(r"/finance/cash/accounts/(\d{4,12})/statem
 _CASH_ACTIONS = {"statements/delete": "cash_statement_delete", "statements/generate": "cash_statement_generate",
                  "reconcile/auto": "cash_reconcile_auto", "reconcile/manual": "cash_reconcile_manual",
                  "reconcile/cancel": "cash_reconcile_cancel"}
+_ASSET = re.compile(r"/finance/assets/(\d{1,18})")
+_ASSET_LEDGER = re.compile(r"/finance/assets/(\d{1,18})/ledger")
+_ASSET_ACTION = re.compile(r"/finance/assets/(\d{1,18})/(delete|change|dispose|undo)")
+_ASSET_CATEGORY_DELETE = re.compile(r"/finance/assets/categories/(\d{1,18})/delete")
+_ASSET_CHANGE_VOUCHER = re.compile(r"/finance/assets/changes/(\d{1,18})/(voucher|voucher-delete)")
 _PERIOD_ACTION = re.compile(r"/finance/periods/(\d{4}-\d{2})/(close|reopen)")
 _BILL_PAGES = {"/modules/finance/ronghui-bills": "ronghui", "/modules/finance/yunda-bills": "yunda"}
 _BILL_QUERY = re.compile(r"/finance/platform-bills/(ronghui|yunda)")
@@ -145,6 +157,11 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     if match:
         app._handle_finance_ledger_get(handler, "period_status", query, match.group(1))
         return True
+    for pattern, action in ((_ASSET, "asset"), (_ASSET_LEDGER, "asset_ledger")):
+        match = pattern.fullmatch(path)
+        if match:
+            app._handle_finance_ledger_get(handler, action, query, match.group(1))
+            return True
     match = _EXPORT.fullmatch(path)
     if match:
         app._handle_finance_export(handler, match.group(1), query)
@@ -162,7 +179,8 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
               "/finance/transfer-templates": "transfer_template_save", "/finance/transfers/generate": "transfer_generate",
               "/finance/close-rules": "close_rules_save", "/finance/cash/fund-accounts": "fund_account_create",
               "/finance/cash/categories": "cash_category_save", "/finance/cash/settings": "cash_settings_save",
-              "/finance/cash/journal": "cash_journal_create"}
+              "/finance/cash/journal": "cash_journal_create", "/finance/assets": "asset_create",
+              "/finance/assets/categories": "asset_category_save"}
     if path in simple:
         app._handle_finance_ledger_post(handler, simple[path])
         return True
@@ -220,6 +238,22 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     match = _PERIOD_ACTION.fullmatch(path)
     if match:
         app._handle_finance_ledger_post(handler, f"period_{match.group(2)}", match.group(1))
+        return True
+    match = _ASSET_CATEGORY_DELETE.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "asset_category_delete", match.group(1))
+        return True
+    match = _ASSET_CHANGE_VOUCHER.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "asset_" + match.group(2).replace("-", "_"), match.group(1))
+        return True
+    match = _ASSET_ACTION.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, f"asset_{match.group(2)}", match.group(1))
+        return True
+    match = _ASSET.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "asset_update", match.group(1))
         return True
     match = _SOURCE_SUB.fullmatch(path)
     if match and match.group(2) == "files":

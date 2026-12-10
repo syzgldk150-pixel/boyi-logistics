@@ -64,10 +64,14 @@ CENT = Decimal("0.01")
 HUNDRED = Decimal("100")
 REF_TYPE = "transfer_template"
 KINDS = {"mapping": "对应结转", "formula": "公式结转", "profit_loss": "结转损益", "year_end": "年末结转",
-         "vat": "计提增值税", "surtax": "计提附加税", "income_tax": "计提所得税"}
+         "vat": "计提增值税", "surtax": "计提附加税", "income_tax": "计提所得税",
+         "depreciation": "计提折旧", "asset_clearing": "结转固定资产清理"}
 CLOSING_KINDS = ("profit_loss", "year_end")
 TAX_KINDS = ("vat", "surtax", "income_tax")
-BUILTIN_KINDS = CLOSING_KINDS + TAX_KINDS
+# 财务第④期（2026-12-10）：计提折旧按资产卡片算；结转固定资产清理把 1606 余额转营业外收支。
+ASSET_KINDS = ("depreciation", "asset_clearing")
+BUILTIN_KINDS = CLOSING_KINDS + TAX_KINDS + ASSET_KINDS
+_CLEARING_FIELDS = {"clearing_account": "清理科目", "gain_account": "净收益转入科目", "loss_account": "净损失转入科目"}
 CODE_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 SOURCE_VALUES = {"balance": "期末余额", "period_debit": "本期借方发生额", "period_credit": "本期贷方发生额"}
 SOURCE_FILTERS = {"none": "全部", "no_site": "只转未分网点的部分", "no_business_line": "只转未分业务线的部分"}
@@ -145,8 +149,12 @@ def parse_transfer_template(payload: Any, *, builtin_kind: str | None = None) ->
         if set(content) - {"separate"} or not isinstance(content.get("separate", False), bool):
             raise FinanceValidationError("结转损益选项无效。")
         content = {"separate": bool(content.get("separate", False))}
-    elif kind == "year_end":
+    elif kind in ("year_end", "depreciation"):
         content = {}
+    elif kind == "asset_clearing":
+        if set(content) != set(_CLEARING_FIELDS):
+            raise FinanceValidationError("结转固定资产清理的科目设置无效。")
+        content = {field: parse_account_code(content[field]) for field in _CLEARING_FIELDS}
     elif kind in TAX_KINDS:
         content = parse_tax_content(kind, content)
     elif kind == "mapping":
@@ -282,6 +290,11 @@ class TransfersMixin:
                     raise FinanceValidationError(f"{label} {code} 不存在。", code="ACCOUNT_NOT_FOUND")
                 if leaf and accounts[code]["is_group"]:
                     raise FinanceValidationError(f"{label} {code} 有下级科目，只能选末级科目。", code="ACCOUNT_NOT_LEAF")
+        elif template["kind"] == "asset_clearing":
+            for field, label in _CLEARING_FIELDS.items():
+                code = content[field]
+                if code not in accounts or accounts[code]["is_group"]:
+                    raise FinanceValidationError(f"{label} {code} 不存在或不是末级科目。", code="ACCOUNT_NOT_LEAF")
         elif template["kind"] == "formula":
             for index, line in enumerate(content["lines"], start=1):
                 code = line["account_code"]
@@ -410,7 +423,8 @@ class TransfersMixin:
         return sorted(c for c, a in accounts.items() if c.startswith(code) and c != code and not a["is_group"])
 
     def _measure_template(self, template: dict[str, Any], month: str, rows: list[dict[str, Any]],
-                          accounts: dict[str, dict[str, Any]], settings: dict[str, Any], tax_inputs: Any) -> dict[str, Any]:
+                          accounts: dict[str, dict[str, Any]], settings: dict[str, Any], tax_inputs: Any,
+                          asset_inputs: Any = None) -> dict[str, Any]:
         own_key = f"{int(template['id'])}:{month}"
         base = [r for r in rows if r["own"] != own_key]
         already: dict[Key, Decimal] = {}
@@ -436,6 +450,10 @@ class TransfersMixin:
             else:
                 profit_ytd, opening_tax = tax_inputs(template["content"]["expense_account"])
                 should = should_income_tax(template["content"], month, base, profit_ytd, opening_tax)
+        elif kind == "depreciation":
+            should = dict(asset_inputs()["lines"])
+        elif kind == "asset_clearing":
+            should = self._should_asset_clearing(template["content"], base, accounts)
         elif kind == "mapping":
             should = self._should_mapping(template["content"], base, accounts)
         else:
@@ -472,6 +490,20 @@ class TransfersMixin:
             pending_total = sum((abs(v) for v in diff.values()), ZERO)
         return {"should_total": amount_text(should_total), "already_total": amount_text(already_total),
                 "pending_total": amount_text(pending_total), "proposals": proposals}
+
+    @staticmethod
+    def _should_asset_clearing(content: dict[str, Any], base: list[dict[str, Any]], accounts: dict[str, dict[str, Any]]) -> dict[Key, Decimal]:
+        """1606 月末余额转出：借方余额（净损失）转营业外支出，贷方余额（净收益）转营业外收入."""
+
+        for field, label in _CLEARING_FIELDS.items():
+            if content[field] not in accounts or accounts[content[field]]["is_group"]:
+                raise FinanceValidationError(f"{label} {content[field]} 不存在或不是末级科目，请在“规则设置”里重新选择。")
+        clearing = content["clearing_account"]
+        balance = sum((r["d"] - r["c"] for r in base if r["account_code"] == clearing), ZERO)
+        if not balance:
+            return {}
+        target = content["loss_account"] if balance > 0 else content["gain_account"]
+        return {(clearing, None, None, None): -balance, (target, None, None, None): balance}
 
     @staticmethod
     def _check_template_accounts_known(template: dict[str, Any], accounts: dict[str, dict[str, Any]]) -> None:
@@ -628,6 +660,13 @@ class TransfersMixin:
         accounts = self._transfer_accounts(cursor)
         rows: list[dict[str, Any]] | None = None
         tax_inputs = self._income_tax_inputs(cursor, month)
+        asset_cache: dict[str, Any] = {}
+
+        def asset_inputs() -> dict[str, Any]:
+            if "due" not in asset_cache:
+                asset_cache["due"] = self._depreciation_due(cursor, month)
+            return asset_cache["due"]
+
         result = []
         for template in self._template_rows(cursor):
             view = self._template_view(template)
@@ -643,7 +682,7 @@ class TransfersMixin:
                     rows = self._transfer_rows(cursor, month)
                 view["measured"] = True
                 try:
-                    view.update(self._measure_template(template, month, rows, accounts, settings, tax_inputs))
+                    view.update(self._measure_template(template, month, rows, accounts, settings, tax_inputs, asset_inputs))
                 except FinanceValidationError as exc:
                     view["error"] = exc.message
             result.append(view)
@@ -711,8 +750,12 @@ class TransfersMixin:
             self._require_not_before_start(cursor, voucher)
             self._require_known_accounts(cursor, voucher)
             voucher["voucher_type"] = "closing" if template["kind"] in CLOSING_KINDS else "transfer"
+            due = self._depreciation_due(cursor, month, lock="FOR UPDATE") if template["kind"] == "depreciation" else None
             voucher_id = self._insert_draft(cursor, voucher, request_id_value, actor, ref_type=REF_TYPE, ref_id=f"{template_id}:{month}")
-            return self._submit_in_tx(cursor, voucher_id, actor)
+            posted = self._submit_in_tx(cursor, voucher_id, actor)
+            if due is not None:
+                self._record_depreciation(cursor, voucher, due, voucher_id)
+            return posted
 
         request_id_value = parse_request_id(request_id)
         comparable = {"template_id": template_id, "month": month, "basis": basis, "posting_date": voucher["posting_date"].isoformat(),
@@ -721,6 +764,27 @@ class TransfersMixin:
                                 for line in voucher["lines"]]}
         return self._write(request_id=request_id_value, action="transfer.generate", target_type="transfer_template", target_id=template_id,
                            payload=comparable, actor=actor, work=work)
+
+    @staticmethod
+    def _record_depreciation(cursor: Any, voucher: dict[str, Any], due: dict[str, Any], voucher_id: int) -> None:
+        """计提折旧凭证的金额要与卡片一致（按科目核对），再把每张卡片这次计提记下来."""
+
+        if due["later_months"]:
+            raise FinanceError("ASSET_DEPRECIATED", "卡片 " + "、".join(due["later_months"][:5]) + " 之后的月份已生成折旧，请先处理那些月份。")
+        expected: dict[str, Decimal] = {}
+        pending_lines: dict[str, Decimal] = {}
+        cursor.execute("SELECT id, expense_account, accum_account FROM finance_assets")
+        accounts = {int(r["id"]): r for r in fetchall(cursor)}
+        for asset_id, amount in due["pending"].items():
+            row = accounts[asset_id]
+            pending_lines[row["expense_account"]] = pending_lines.get(row["expense_account"], ZERO) + amount
+            pending_lines[row["accum_account"]] = pending_lines.get(row["accum_account"], ZERO) - amount
+        for line in voucher["lines"]:
+            expected[line["account_code"]] = expected.get(line["account_code"], ZERO) + line["debit"] - line["credit"]
+        if {k: v for k, v in expected.items() if v} != {k: v for k, v in pending_lines.items() if v}:
+            raise FinanceError("ASSET_DEPRECIATION_MISMATCH", "计提折旧凭证各科目的金额要与卡片算出的一致；要改金额请先改卡片（变动），再重新测算。")
+        cursor.executemany("INSERT INTO finance_asset_depreciation (asset_id, period_month, amount, voucher_id) VALUES (%s, %s, %s, %s)",
+                           [(asset_id, voucher["period_month"], format(amount, "f"), voucher_id) for asset_id, amount in due["pending"].items()])
 
     # ---------- close checks ----------
     def _transfer_checks(self, cursor: Any, month: str) -> list[dict[str, Any]]:

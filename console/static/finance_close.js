@@ -19,13 +19,15 @@
     if (text) node.textContent = text;
     return node;
   };
-  const SYSTEM_KINDS = new Set(["vat", "surtax", "income_tax", "profit_loss", "year_end"]);
+  const SYSTEM_KINDS = new Set(["vat", "surtax", "income_tax", "profit_loss", "year_end", "depreciation", "asset_clearing"]);
   const KIND_NOTE = {
     vat: "小规模纳税人：从本月含税收入里按征收率拆出增值税",
     surtax: "按增值税计提城建税、教育费附加、地方教育附加",
     income_tax: "按本年累计利润计提所得税（季末月做）",
     profit_loss: "把损益科目余额转入本年利润",
     year_end: "12 月把本年利润转入未分配利润",
+    depreciation: "按固定资产卡片计提本月折旧（金额来自卡片，要改金额先在“固定资产”里做变动）",
+    asset_clearing: "把固定资产清理余额转入营业外收入（净收益）或营业外支出（净损失）",
     mapping: "对应结转", formula: "公式结转",
   };
 
@@ -311,6 +313,10 @@
         percentInput("over_rate", "超过上限：税率（%）", content.over_rate));
     } else if (kind === "profit_loss") {
       items.push(checkbox("separate", "收入、支出分别生成凭证", content.separate));
+    } else if (kind === "asset_clearing") {
+      items.push(accountInput("clearing_account", "固定资产清理科目", content.clearing_account),
+        accountInput("gain_account", "净收益转入科目", content.gain_account),
+        accountInput("loss_account", "净损失转入科目", content.loss_account));
     } else if (kind === "mapping") {
       const source = content.source || {};
       items.push(accountInput("source_account", "转出科目（填上级则转它的各末级）", source.account_code),
@@ -339,7 +345,8 @@
       payable_account: value("payable_account"), over_ratio: value("over_ratio"), over_rate: value("over_rate"),
       brackets: rows("brackets").map(({upto, ratio, rate}) => ({upto, ratio, rate}))};
     if (kind === "profit_loss") return {separate: form.elements.separate.checked};
-    if (kind === "year_end") return {};
+    if (kind === "year_end" || kind === "depreciation") return {};
+    if (kind === "asset_clearing") return {clearing_account: value("clearing_account"), gain_account: value("gain_account"), loss_account: value("loss_account")};
     if (kind === "mapping") return {source: {account_code: value("source_account"), value: value("source_value"), filter: value("source_filter")},
       targets: rows("targets").map(row => ({account_code: row.account_code, site_code: row.site_code || null,
         business_line: row.business_line || null, party_id: row.party_id || null, ratio: row.ratio}))};

@@ -67,6 +67,8 @@ LATER_FINANCE_TABLES = (
     # 105: 出纳（资金账户、收支类型、银行对账、核对设置）。
     "finance_cash_categories", "finance_fund_accounts", "finance_reconciliations", "finance_reconciliation_items",
     "finance_cash_settings",
+    # 106: 固定资产（资产类别、卡片、变动、每月计提）。
+    "finance_asset_categories", "finance_assets", "finance_asset_changes", "finance_asset_depreciation",
 )
 
 

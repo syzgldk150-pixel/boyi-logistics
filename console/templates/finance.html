@@ -4,7 +4,7 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261205-cashier">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261210-assets2">{% endblock %}
 
 
 {% block content %}
@@ -21,6 +21,7 @@
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-cash" id="finance-tab-cash" data-tab="cash" tabindex="-1">日记账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-bank" id="finance-tab-bank" data-tab="bank" tabindex="-1">银行对账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-cashreports" id="finance-tab-cashreports" data-tab="cashreports" tabindex="-1">资金报表</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-assets" id="finance-tab-assets" data-tab="assets" tabindex="-1">固定资产</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-statements" id="finance-tab-statements" data-tab="statements" tabindex="-1">报表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-transfers" id="finance-tab-transfers" data-tab="transfers" tabindex="-1">期末结转</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-periods" id="finance-tab-periods" data-tab="periods" tabindex="-1">结账</button>
@@ -315,6 +316,29 @@
     <div class="table-wrap" data-cashreport-table-wrap><table class="finance-table" data-cashreport-table><thead data-cashreport-head></thead><tbody data-cashreport-rows></tbody><tfoot data-cashreport-foot></tfoot></table></div>
   </div>
 
+  <div class="finance-panel" role="tabpanel" id="finance-panel-assets" aria-labelledby="finance-tab-assets" data-panel="assets" hidden>
+    <div class="finance-toolbar">
+      <div class="finance-segment" role="group" aria-label="固定资产">
+        <button type="button" class="finance-segment-item" aria-pressed="true" data-asset-view="cards">资产卡片</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-asset-view="changes">变动·生成凭证</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-asset-view="report">折旧统计表</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-asset-view="ledger">明细账</button>
+      </div>
+      <label class="finance-field">月份 <input class="review-input" type="month" data-asset-month></label>
+      <label class="finance-field" data-asset-only="cards">关键字 <input class="review-input" type="search" maxlength="64" placeholder="编码、名称、部门、使用人" data-asset-query></label>
+      <label class="finance-check" data-asset-only="cards"><input type="checkbox" data-asset-include-disposed> 含以前月份已清理的</label>
+      <label class="finance-field" data-asset-only="report">统计方式 <select class="review-input" data-asset-report-by><option value="category">按类别汇总</option><option value="asset">按卡片明细</option></select></label>
+      <label class="finance-field" data-asset-only="ledger">资产 <select class="review-input" data-asset-ledger-asset></select></label>
+      <button type="button" class="ghost-btn" data-asset-refresh>查询</button>
+      {% if can_manage %}<button type="button" class="primary-btn" data-asset-new data-asset-only="cards">新增卡片</button>{% endif %}
+      <button type="button" class="ghost-btn" data-asset-reconcile>对账</button>
+      <button type="button" class="ghost-btn" data-export-target="[data-asset-table]">导出 CSV</button>
+    </div>
+    <p class="section-note" data-asset-note></p>
+    <dl class="finance-cash-totals" data-asset-totals></dl>
+    <div class="table-wrap"><table class="finance-table" data-asset-table><thead data-asset-head></thead><tbody data-asset-rows></tbody><tfoot data-asset-foot></tfoot></table></div>
+  </div>
+
   <div class="finance-panel" role="tabpanel" id="finance-panel-statements" aria-labelledby="finance-tab-statements" data-panel="statements" hidden>
     <div class="finance-toolbar">
       <label class="finance-field">报表
@@ -420,6 +444,15 @@
     <div class="table-wrap"><table class="finance-table">
       <thead><tr><th scope="col">名称</th><th scope="col">方向</th><th scope="col">对方科目</th><th scope="col">关键字</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
       <tbody data-category-rows></tbody>
+    </table></div>
+    <div class="finance-toolbar">
+      <h2 class="finance-subhead finance-subhead--plain">资产类别</h2>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-asset-category-new>新增资产类别</button>{% endif %}
+    </div>
+    <p class="section-note">新增固定资产卡片时按类别带出折旧方法、预计使用月份、残值率和科目，卡片上还可以改。预置年限按企业所得税法的最低折旧年限。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">编码</th><th scope="col">名称</th><th scope="col">折旧方法</th><th scope="col" class="num">预计使用月份</th><th scope="col" class="num">残值率</th><th scope="col">折旧费用科目</th><th scope="col">累计折旧科目</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody data-asset-category-rows></tbody>
     </table></div>
     <form class="finance-settings" data-cash-settings-form>
       <h2 class="finance-subhead finance-subhead--plain">核对设置</h2>
@@ -587,6 +620,120 @@
   </form>
 </dialog>
 
+<dialog class="finance-dialog" data-asset-dialog aria-labelledby="finance-asset-title">
+  <form method="dialog" class="finance-dialog-body" data-asset-form>
+    <header class="finance-dialog-head"><h2 id="finance-asset-title" data-asset-title>新增卡片</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <p class="section-note" data-asset-lock-note hidden>这张卡片已计提折旧或生成过凭证，这里只能改名称、规格型号、数量和备注；原值、部门、折旧参数请用“变动”。</p>
+    <div class="finance-form-grid">
+      <label class="finance-field">资产名称 <input class="review-input" name="name" maxlength="64" required data-asset-basic></label>
+      <label class="finance-field">资产编码（不填自动编号） <input class="review-input" name="code" maxlength="16"></label>
+      <label class="finance-field">资产类别 <select class="review-input" name="category_id" required></select></label>
+      <label class="finance-field">规格型号 <input class="review-input" name="spec" maxlength="64" data-asset-basic></label>
+      <label class="finance-field">数量 <input class="review-input" name="quantity" maxlength="16" data-asset-basic></label>
+      <label class="finance-field">使用部门 <input class="review-input" name="department" maxlength="64"></label>
+      <label class="finance-field">使用人 <input class="review-input" name="user_name" maxlength="64"></label>
+      <label class="finance-field">存放地点 <input class="review-input" name="location" maxlength="64"></label>
+      <label class="finance-field">开始使用日期 <input class="review-input" type="date" name="start_date" required></label>
+      <label class="finance-field">录入期间 <input class="review-input" type="month" name="entry_month" required></label>
+      <label class="finance-field">原值 <input class="review-input" name="original_value" inputmode="decimal" maxlength="20" required></label>
+      <label class="finance-field">折旧方法 <select class="review-input" name="method"><option value="straight_line">年限平均法</option><option value="double_declining">双倍余额递减法</option><option value="none">不提折旧</option></select></label>
+      <label class="finance-field">预计使用月份 <input class="review-input" type="number" name="months" min="1" max="1200" step="1" required></label>
+      <label class="finance-field">残值率（%） <input class="review-input" name="residual_rate" inputmode="decimal" maxlength="6" required></label>
+      <label class="finance-field">折旧费用科目 <select class="review-input" name="expense_account" required></select></label>
+      <label class="finance-field">累计折旧科目 <select class="review-input" name="accum_account" required></select></label>
+      <label class="finance-field" data-asset-opening hidden>期初累计折旧 <span class="finance-inline"><input class="review-input" name="opening_accumulated" inputmode="decimal" maxlength="20"><button type="button" class="ghost-btn" data-asset-hint>按卡片算参考值</button></span></label>
+    </div>
+    <p class="section-note" data-asset-kind-note></p>
+    <label class="finance-check" data-asset-recorded><input type="checkbox" name="purchase_recorded"> 购入已在日记账/凭证里记过（不再生成购入凭证）</label>
+    <label class="finance-field">备注 <input class="review-input" name="note" maxlength="255" data-asset-basic></label>
+    <p class="finance-status" role="status" aria-live="polite" data-asset-message></p>
+    <footer class="finance-dialog-actions" data-asset-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-asset-change-dialog aria-labelledby="finance-asset-change-title">
+  <form method="dialog" class="finance-dialog-body" data-asset-change-form>
+    <header class="finance-dialog-head"><h2 id="finance-asset-change-title" data-asset-change-title>变动</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <div class="finance-segment" role="group" aria-label="变动类型">
+      <button type="button" class="finance-segment-item" aria-pressed="true" data-asset-change-type="value">原值调整</button>
+      <button type="button" class="finance-segment-item" aria-pressed="false" data-asset-change-type="transfer">部门/人员/地点</button>
+      <button type="button" class="finance-segment-item" aria-pressed="false" data-asset-change-type="params">折旧参数</button>
+    </div>
+    <label class="finance-field">变动月份 <input class="review-input" type="month" name="month" required></label>
+    <div class="finance-stack" data-asset-change-part="value"><label class="finance-field">调整后原值 <input class="review-input" name="original_value" inputmode="decimal" maxlength="20"></label></div>
+    <div class="finance-stack" data-asset-change-part="transfer" hidden>
+      <label class="finance-field">资产类别 <select class="review-input" name="category_id"></select></label>
+      <label class="finance-field">使用部门 <input class="review-input" name="department" maxlength="64"></label>
+      <label class="finance-field">使用人 <input class="review-input" name="user_name" maxlength="64"></label>
+      <label class="finance-field">存放地点 <input class="review-input" name="location" maxlength="64"></label>
+    </div>
+    <div class="finance-stack" data-asset-change-part="params" hidden>
+      <label class="finance-field">折旧方法 <select class="review-input" name="method"><option value="straight_line">年限平均法</option><option value="double_declining">双倍余额递减法</option><option value="none">不提折旧</option></select></label>
+      <label class="finance-field">预计使用月份 <input class="review-input" type="number" name="months" min="1" max="1200" step="1"></label>
+      <label class="finance-field">残值率（%） <input class="review-input" name="residual_rate" inputmode="decimal" maxlength="6"></label>
+      <label class="finance-field">折旧费用科目 <select class="review-input" name="expense_account"></select></label>
+      <label class="finance-field">累计折旧科目 <select class="review-input" name="accum_account"></select></label>
+    </div>
+    <label class="finance-field">变动说明（选填） <input class="review-input" name="note" maxlength="255"></label>
+    <p class="section-note" data-asset-change-note></p>
+    <p class="finance-status" role="status" aria-live="polite" data-asset-change-message></p>
+    <footer class="finance-dialog-actions" data-asset-change-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-asset-dispose-dialog aria-labelledby="finance-asset-dispose-title">
+  <form method="dialog" class="finance-dialog-body" data-asset-dispose-form>
+    <header class="finance-dialog-head"><h2 id="finance-asset-dispose-title" data-asset-dispose-title>清理</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">清理月份 <input class="review-input" type="month" name="month" required></label>
+    <label class="finance-field">凭证日期（不填为月末） <input class="review-input" type="date" name="posting_date" data-native-date></label>
+    <label class="finance-field">清理说明（选填） <input class="review-input" name="note" maxlength="255" placeholder="如出售、报废、毁损"></label>
+    <p class="section-note">清理当月照提折旧：请先在“期末结转”生成本月计提折旧凭证。清理凭证为借 1606 固定资产清理（净值）、借累计折旧，贷 1601 固定资产（原值）；卖得的钱、清理费用用日记账的“处置资产收入”“资产清理费用”记入 1606，月末在“期末结转”结转固定资产清理。</p>
+    <p class="finance-status" role="status" aria-live="polite" data-asset-dispose-message></p>
+    <footer class="finance-dialog-actions" data-asset-dispose-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-asset-voucher-dialog aria-labelledby="finance-asset-voucher-title">
+  <form method="dialog" class="finance-dialog-body" data-asset-voucher-form>
+    <header class="finance-dialog-head"><h2 id="finance-asset-voucher-title" data-asset-voucher-title>生成凭证</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <p class="section-note" data-asset-voucher-note></p>
+    <label class="finance-field"><span data-asset-voucher-counter-label>贷方科目</span> <select class="review-input" name="counter_account" required></select></label>
+    <label class="finance-field">往来单位（科目要求时选） <select class="review-input" name="party_id"></select></label>
+    <label class="finance-field">凭证日期（不填为月末） <input class="review-input" type="date" name="posting_date" data-native-date></label>
+    <label class="finance-field">摘要（选填） <input class="review-input" name="summary" maxlength="255"></label>
+    <p class="finance-status" role="status" aria-live="polite" data-asset-voucher-message></p>
+    <footer class="finance-dialog-actions" data-asset-voucher-actions></footer>
+  </form>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-asset-reconcile-dialog aria-labelledby="finance-asset-reconcile-title">
+  <div class="finance-dialog-body finance-dialog-body--padded">
+    <header class="finance-dialog-head"><h2 id="finance-asset-reconcile-title" data-asset-reconcile-title>与总账对账</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">项目</th><th scope="col" class="num">卡片合计</th><th scope="col">总账科目</th><th scope="col" class="num">总账余额</th><th scope="col" class="num">差额</th><th scope="col">结果</th></tr></thead>
+      <tbody data-asset-reconcile-rows></tbody>
+    </table></div>
+    <p class="section-note">卡片合计：月末在账卡片（不含已清理的）的原值与累计折旧；总账余额：1601 固定资产、1602 累计折旧（含下级）到月末的余额。原始卡片的原值和累计折旧要在“期初余额”里录入 1601、1602 才对得上。</p>
+  </div>
+</dialog>
+
+<dialog class="finance-dialog finance-dialog--narrow" data-asset-category-dialog aria-labelledby="finance-asset-category-title">
+  <form method="dialog" class="finance-dialog-body" data-asset-category-form>
+    <header class="finance-dialog-head"><h2 id="finance-asset-category-title" data-asset-category-title>新增资产类别</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">类别编码 <input class="review-input" name="code" maxlength="16" required></label>
+    <label class="finance-field">类别名称 <input class="review-input" name="name" maxlength="32" required></label>
+    <label class="finance-field">折旧方法 <select class="review-input" name="method"><option value="straight_line">年限平均法</option><option value="double_declining">双倍余额递减法</option><option value="none">不提折旧</option></select></label>
+    <label class="finance-field">预计使用月份 <input class="review-input" type="number" name="months" min="1" max="1200" step="1" required></label>
+    <label class="finance-field">残值率（%） <input class="review-input" name="residual_rate" inputmode="decimal" maxlength="6" required></label>
+    <label class="finance-field">折旧费用科目 <select class="review-input" name="expense_account" required></select></label>
+    <label class="finance-field">累计折旧科目 <select class="review-input" name="accum_account" required></select></label>
+    <label class="finance-field">排序 <input class="review-input" type="number" name="sort_order" min="0" max="9999" step="1" value="100"></label>
+    <label class="finance-check"><input type="checkbox" name="is_active" checked> 启用</label>
+    <p class="finance-status" role="status" aria-live="polite" data-asset-category-message></p>
+    <footer class="finance-dialog-actions" data-asset-category-actions></footer>
+  </form>
+</dialog>
+
 <dialog class="finance-dialog finance-dialog--narrow" data-cash-entry-dialog aria-labelledby="finance-cash-entry-title">
   <form method="dialog" class="finance-dialog-body" data-cash-entry-form>
     <header class="finance-dialog-head"><h2 id="finance-cash-entry-title" data-cash-entry-title>记一笔</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
@@ -720,7 +867,8 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261205-cashier"></script>
+<script src="/static/finance.js?v=20261210-assets"></script>
 <script src="/static/finance_vouchers.js?v=20261205-transfer"></script>
-<script src="/static/finance_close.js?v=20261205-transfer"></script>
-<script src="/static/finance_cash.js?v=20261205-cashier"></script>{% endblock %}
+<script src="/static/finance_close.js?v=20261210-assets"></script>
+<script src="/static/finance_cash.js?v=20261205-cashier"></script>
+<script src="/static/finance_assets.js?v=20261210-assets"></script>{% endblock %}
