@@ -8,7 +8,9 @@ from typing import Any, Mapping
 from shared.finance.errors import FinanceValidationError
 from shared.finance.xlsx import write_xlsx
 
-EXPORT_KINDS = ("opening-balances", "trial-balance", "journal", "ledger", "profit-loss", "balance-sheet", "cash-flow", "waybill-margin", "aging", "statement")
+EXPORT_KINDS = ("opening-balances", "trial-balance", "journal", "ledger", "profit-loss", "balance-sheet", "cash-flow", "waybill-margin", "aging", "statement",
+                "aux-balance", "aux-ledger", "multi-column")
+_SIDES = ("opening_debit", "opening_credit", "period_debit", "period_credit", "closing_debit", "closing_credit")
 
 
 def _n(value: Any) -> Decimal | str:
@@ -27,6 +29,8 @@ def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple
     rows: list[list[Any]]
     if kind == "opening-balances":
         return repository.opening_balances_xlsx(blank=_q(params, "blank") == "1")
+    if kind in ("aux-balance", "aux-ledger", "multi-column"):
+        return _aux_export(repository, kind, params)
     if kind == "trial-balance":
         data = repository.trial_balance(_q(params, "month"), include_zero=_q(params, "include_zero") == "1")
         rows = [["科目代码", "科目名称", "期初借方", "期初贷方", "本期借方", "本期贷方", "期末借方", "期末贷方"]]
@@ -107,3 +111,49 @@ def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple
                   r["summary"], _n(r["increase"]), _n(r["decrease"]), _n(r["balance"])] for r in data["rows"]]
         name, widths = f"对账单-{data['party']['name']}-{data['start_date']}-{data['end_date']}", (12, 18, 20, 16, 30, 14, 14, 14)
     return f"{name}.xlsx", write_xlsx(name[:31], rows, widths=widths)
+
+
+def _ledger_line(row: dict[str, Any], *middle: Any) -> list[Any]:
+    """One 明细账 line; 期初、本月合计、本年累计 rows carry no voucher."""
+
+    return [row["posting_date"], row.get("voucher_no") or "", *middle, row["summary"],
+            _n(row.get("debit")), _n(row.get("credit")), row["direction"], _n(row["balance"])]
+
+
+def _aux_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple[str, bytes]:
+    """财务第⑥期辅助核算：辅助余额表（含多辅助）、辅助明细账、多栏账."""
+
+    common = {"start_month": _q(params, "start"), "end_month": _q(params, "end") or None,
+              "include_closing": _q(params, "include_closing") == "1"}
+    if kind == "aux-balance":
+        data = repository.aux_balance(_q(params, "category"), account=_q(params, "account") or None,
+                                      second=_q(params, "second") or None, **common)
+        names = data["category_names"]
+        ytd = _q(params, "ytd") == "1"
+        sides = _SIDES[:4] + (("ytd_debit", "ytd_credit") if ytd else ()) + _SIDES[4:]
+        head = ["期初借方", "期初贷方", "本期借方", "本期贷方", *(["本年累计借方", "本年累计贷方"] if ytd else []), "期末借方", "期末贷方"]
+        rows: list[list[Any]] = [[*names, "科目代码", "科目名称", *head]]
+        rows += [[*(r[f"label{i + 1}"] for i in range(len(names))), r["account_code"], r["account_name"], *(_n(r[k]) for k in sides)]
+                 for r in data["rows"]]
+        rows.append(["合计", *([""] * (len(names) + 1)), *(_n(data["totals"][k]) for k in sides)])
+        title = "多辅助余额表" if len(names) == 2 else "辅助余额表"
+        name = f"{title}-{'×'.join(names)}-{data['start_month']}-{data['end_month']}"
+        widths: tuple[int, ...] = (*([16] * len(names)), 12, 20, *([14] * len(head)))
+    elif kind == "aux-ledger":
+        data = repository.aux_ledger(_q(params, "category"), key=None if _q(params, "unassigned") == "1" else _q(params, "key"),
+                                     account=_q(params, "account") or None, **common)
+        rows = [["日期", "凭证号", "科目", "摘要", "借方", "贷方", "方向", "余额"]]
+        rows += [_ledger_line(r, f"{r['account_code']} {r['account_name']}" if r.get("account_code") else "") for r in data["rows"]]
+        name = f"辅助明细账-{data['category_name']}-{data['label']}-{data['start_month']}-{data['end_month']}"
+        widths = (12, 18, 22, 30, 14, 14, 6, 14)
+    else:
+        data = repository.multi_column_ledger(_q(params, "account"), columns=_q(params, "columns") or "children", **common)
+        columns = data["columns"]
+        rows = [["日期", "凭证号", "摘要", "借方", "贷方", "方向", "余额", *(f"{c['code']} {c['name']}" for c in columns)]]
+        for r in data["rows"]:
+            line = _ledger_line(r)
+            rows.append([*line, *(_n(r.get("columns", {}).get(c["code"])) for c in columns)])
+        name = f"多栏账-{data['account']['code']}-{data['start_month']}-{data['end_month']}"
+        widths = (12, 18, 30, 14, 14, 6, 14, *([14] * len(columns)))
+    safe = name.replace("/", "-").replace("\\", "-")
+    return f"{safe}.xlsx", write_xlsx(safe[:31], rows, widths=widths)

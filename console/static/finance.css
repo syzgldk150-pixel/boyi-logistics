@@ -212,7 +212,7 @@
 .finance-account-balance:empty { display: none; }
 .finance-aux-toggle { display: inline-flex; align-items: center; min-width: 24px; min-height: 24px; margin: 0 6px 4px; padding: 0 4px; border: 0; background: none; color: var(--text-muted); font-size: var(--fs-caption); cursor: pointer; }
 .finance-aux-toggle:hover { color: var(--text-primary); }
-.finance-aux { display: grid; grid-template-columns: 2fr 1.4fr 1fr 1fr; gap: 6px; padding: 0 8px 8px; }
+.finance-aux { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 0 8px 8px; }
 .finance-aux[hidden] { display: none; }
 .finance-aux .review-input { width: 100%; min-width: 0; height: 28px; min-height: 28px; padding: 0 6px; font-size: var(--fs-caption); }
 .finance-vline-remove { text-align: center; vertical-align: middle !important; }
@@ -350,3 +350,5 @@
 .finance-negative { color: var(--status-danger); }
 fieldset.finance-stack { border: 0; padding: 0; margin: 0; }
 fieldset.finance-stack > legend { font-weight: 600; margin-bottom: 4px; }
+/* 财务第⑥期辅助核算（2026-12-11）：只显示当前视图的条件。 */
+[data-aux-only][hidden] { display: none; }

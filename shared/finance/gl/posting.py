@@ -18,8 +18,23 @@ from shared.finance.models import VOUCHER_WORD, FinanceActor, expected_revision,
 
 _GL_COPY_COLUMNS = (
     "account_code, debit, credit, summary, site_code, source_id, business_line, fee_level, waybill_no,"
-    " party_id, source_line_id"
+    " party_id, project_id, source_line_id"
 )
+_GL_COPY_COUNT = len(_GL_COPY_COLUMNS.split(","))
+# 财务第⑥期（2026-12-10）：科目的必填辅助项（下级科目跟着上级走），只检查之后保存的手工凭证。
+AUX_REQUIREMENTS = (("requires_site", "site_code", "网点"), ("requires_business_line", "business_line", "业务线"),
+                    ("requires_project", "project_id", "项目"))
+
+
+def _required(accounts: dict[str, dict[str, Any]], account: dict[str, Any], flag: str) -> bool:
+    """A requirement set on the account or on any of its parents (下级科目跟着上级走)."""
+
+    node: dict[str, Any] | None = account
+    while node is not None:
+        if node[flag]:
+            return True
+        node = accounts.get(node["parent_code"]) if node["parent_code"] else None
+    return False
 
 
 class PostingMixin:
@@ -48,7 +63,7 @@ class PostingMixin:
         return f"{VOUCHER_WORD}-{period_month}-{number:04d}"
 
     @staticmethod
-    def _check_postable_accounts(cursor: Any, lines: list[dict[str, Any]]) -> None:
+    def _check_postable_accounts(cursor: Any, lines: list[dict[str, Any]], *, check_aux: bool = False) -> None:
         # The used accounts and every ancestor (parents are code prefixes), read
         # with shared locks so a concurrent freeze or restructure serializes.
         needed = set()
@@ -57,7 +72,8 @@ class PostingMixin:
                 needed.add(code)
                 code = code[:-2]
         cursor.execute(
-            "SELECT code, name, parent_code, is_group, is_active, frozen, requires_party, requires_waybill"
+            "SELECT code, name, parent_code, is_group, is_active, frozen, requires_party, requires_waybill,"
+            " requires_site, requires_business_line, requires_project"
             f" FROM finance_accounts WHERE code IN ({', '.join(['%s'] * len(needed))}) FOR SHARE",
             tuple(sorted(needed)),
         )
@@ -81,6 +97,24 @@ class PostingMixin:
                 raise FinanceError("DIMENSION_REQUIRED", f"{label}（{account['name']}）必须填写运单号。")
             if account["requires_party"] and not line["party_id"]:
                 raise FinanceError("DIMENSION_REQUIRED", f"{label}（{account['name']}）必须选择往来单位。")
+            if check_aux:
+                missing = [text for flag, field, text in AUX_REQUIREMENTS
+                           if not line[field] and _required(accounts, account, flag)]
+                if missing:
+                    raise FinanceError("DIMENSION_REQUIRED", f"{label}（{account['name']}）缺少{'、'.join(missing)}。",
+                                       details={"line_no": line["line_no"], "missing": missing})
+        project_ids = sorted({int(line["project_id"]) for line in lines if line["project_id"]})
+        if project_ids:
+            cursor.execute(
+                f"SELECT id, name, is_active FROM finance_projects WHERE id IN ({', '.join(['%s'] * len(project_ids))}) FOR SHARE",
+                tuple(project_ids),
+            )
+            projects = {int(row["id"]): row for row in fetchall(cursor)}
+            for project_id in project_ids:
+                if project_id not in projects:
+                    raise FinanceError("PROJECT_NOT_FOUND", f"项目 {project_id} 不存在。")
+                if not projects[project_id]["is_active"]:
+                    raise FinanceError("PROJECT_INACTIVE", f"项目“{projects[project_id]['name']}”已停用。")
         party_ids = sorted({int(line["party_id"]) for line in lines if line["party_id"]})
         if party_ids:
             cursor.execute(
@@ -152,14 +186,15 @@ class PostingMixin:
         if debit <= 0:
             raise FinanceError("VOUCHER_ZERO", "凭证金额不能为 0。")
         self._lock_open_period(cursor, period)
-        self._check_postable_accounts(cursor, lines)
+        # 必填网点/业务线/项目只管人工录的记账凭证；系统生成的凭证（期初、结转、工资、固定资产、日记账、开单确认）不受影响。
+        self._check_postable_accounts(cursor, lines, check_aux=voucher["voucher_type"] == "manual" and not voucher["ref_type"])
         cursor.executemany(
             "INSERT INTO finance_gl_entries (voucher_id, voucher_line_id, entry_kind, posting_date, period_month,"
-            f" {_GL_COPY_COLUMNS}, created_by) VALUES (%s, %s, 'original', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            f" {_GL_COPY_COLUMNS}, created_by) VALUES (%s, %s, 'original', %s, %s, {', '.join(['%s'] * (_GL_COPY_COUNT + 1))})",
             [
                 (voucher_id, line["id"], voucher["posting_date"], period, line["account_code"], line["debit"],
                  line["credit"], line["summary"], line["site_code"], line["source_id"], line["business_line"],
-                 line["fee_level"], line["waybill_no"], line["party_id"], line["source_line_id"], actor.label)
+                 line["fee_level"], line["waybill_no"], line["party_id"], line["project_id"], line["source_line_id"], actor.label)
                 for line in lines
             ],
         )
@@ -248,11 +283,11 @@ class PostingMixin:
             raise FinanceError("GL_READBACK_MISMATCH", "该凭证没有有效分录，无法处理。", http_status=500)
         cursor.executemany(
             "INSERT INTO finance_gl_entries (voucher_id, voucher_line_id, entry_kind, posting_date, period_month,"
-            f" {_GL_COPY_COLUMNS}, is_cancelled, created_by) VALUES (%s, %s, 'reversal', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            f" {_GL_COPY_COLUMNS}, is_cancelled, created_by) VALUES (%s, %s, 'reversal', %s, %s, {', '.join(['%s'] * (_GL_COPY_COUNT + 2))})",
             [
                 (voucher_id, row["voucher_line_id"], row["posting_date"], row["period_month"], row["account_code"],
                  row["credit"], row["debit"], f"{label}：{row['summary']}"[:255], row["site_code"], row["source_id"],
-                 row["business_line"], row["fee_level"], row["waybill_no"], row["party_id"], row["source_line_id"],
+                 row["business_line"], row["fee_level"], row["waybill_no"], row["party_id"], row["project_id"], row["source_line_id"],
                  1, actor.label)
                 for row in originals
             ],

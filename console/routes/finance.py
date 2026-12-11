@@ -60,6 +60,11 @@ _GET = {
     "/finance/payroll/employees": "payroll_employees",
     "/finance/payroll/sheet": "payroll_sheet",
     "/finance/payroll/summary": "payroll_summary",
+    # 财务第⑥期辅助核算（2026-12-10）：项目档案与辅助账簿。
+    "/finance/projects": "projects",
+    "/finance/aux/balance": "aux_balance",
+    "/finance/aux/ledger": "aux_ledger",
+    "/finance/aux/multi-column": "multi_column",
 }
 # ASCII route keys for the Boyi payment methods (寄付 / 到付 / 月结).
 DOC_RULE_KEYS = {"prepaid": "寄付", "collect": "到付", "monthly": "月结"}
@@ -96,6 +101,7 @@ _ASSET = re.compile(r"/finance/assets/(\d{1,18})")
 _ASSET_LEDGER = re.compile(r"/finance/assets/(\d{1,18})/ledger")
 _ASSET_ACTION = re.compile(r"/finance/assets/(\d{1,18})/(delete|change|dispose|undo)")
 _ASSET_CATEGORY_DELETE = re.compile(r"/finance/assets/categories/(\d{1,18})/delete")
+_PROJECT_DELETE = re.compile(r"/finance/projects/(\d{1,18})/delete")
 _PAYROLL_DELETE = re.compile(r"/finance/payroll/(departments|items)/(\d{1,18})/delete")
 _PAYROLL_EMPLOYEE = re.compile(r"/finance/payroll/employees/(\d{1,18})(/delete)?")
 _PAYROLL_SHEET_ACTION = re.compile(r"/finance/payroll/sheets/(\d{4}-\d{2})/(save|delete|pay|payment-delete)")
@@ -191,7 +197,7 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
               "/finance/assets/categories": "asset_category_save", "/finance/payroll/settings": "payroll_settings_save",
               "/finance/payroll/departments": "department_save", "/finance/payroll/items": "payroll_item_save",
               "/finance/payroll/social": "social_items_save", "/finance/payroll/employees": "employee_create",
-              "/finance/payroll/sheets": "payroll_create"}
+              "/finance/payroll/sheets": "payroll_create", "/finance/projects": "project_save"}
     if path in simple:
         app._handle_finance_ledger_post(handler, simple[path])
         return True
@@ -249,6 +255,10 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     match = _PERIOD_ACTION.fullmatch(path)
     if match:
         app._handle_finance_ledger_post(handler, f"period_{match.group(2)}", match.group(1))
+        return True
+    match = _PROJECT_DELETE.fullmatch(path)
+    if match:
+        app._handle_finance_ledger_post(handler, "project_delete", match.group(1))
         return True
     match = _PAYROLL_DELETE.fullmatch(path)
     if match:

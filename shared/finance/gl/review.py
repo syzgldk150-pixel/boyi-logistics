@@ -65,10 +65,11 @@ def parse_template(payload: Any) -> dict[str, Any]:
         if fee_level and fee_level not in FEE_LEVELS:
             raise FinanceValidationError(f"模板第 {index} 行费用层级无效。")
         line["fee_level"] = fee_level
-        party_id = raw.get("party_id")
-        if party_id not in (None, "") and (isinstance(party_id, bool) or not isinstance(party_id, int) or party_id <= 0):
-            raise FinanceValidationError(f"模板第 {index} 行往来单位无效。")
-        line["party_id"] = party_id or None
+        for field, label in (("party_id", "往来单位"), ("project_id", "项目")):
+            value = raw.get(field)
+            if value not in (None, "") and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+                raise FinanceValidationError(f"模板第 {index} 行{label}无效。")
+            line[field] = value or None
         lines.append(line)
     attachments = payload.get("attachment_count", 0)
     if isinstance(attachments, bool) or not isinstance(attachments, int) or not 0 <= attachments <= 999:

@@ -120,6 +120,11 @@ def app():
     ("POST", "/finance/payroll/departments", SUPER_ADMIN),
     ("POST", "/finance/payroll/items/2/delete", SUPER_ADMIN),
     ("POST", "/finance/payroll/social", SUPER_ADMIN),
+    ("GET", "/finance/projects", "finance:view"),
+    ("GET", "/finance/aux/balance", "finance:view"),
+    ("POST", "/finance/projects", "finance:operate"),
+    ("POST", "/finance/projects/3/delete", "finance:operate"),
+    ("POST", "/finance/accounts/6601", SUPER_ADMIN),
 ])
 def test_route_permissions(method, path, permission):
     assert console_permission(method, path) == permission
@@ -237,6 +242,12 @@ def test_route_permissions(method, path, permission):
     ("POST", "/finance/payroll/sheets/2026-10/delete", ("_handle_finance_ledger_post", "payroll_delete", "2026-10")),
     ("POST", "/finance/payroll/sheets/2026-10/pay", ("_handle_finance_ledger_post", "payroll_pay", "2026-10")),
     ("POST", "/finance/payroll/sheets/2026-10/payment-delete", ("_handle_finance_ledger_post", "payroll_payment_delete", "2026-10")),
+    ("GET", "/finance/projects", ("_handle_finance_ledger_get", "projects")),
+    ("GET", "/finance/aux/balance", ("_handle_finance_ledger_get", "aux_balance")),
+    ("GET", "/finance/aux/ledger", ("_handle_finance_ledger_get", "aux_ledger")),
+    ("GET", "/finance/aux/multi-column", ("_handle_finance_ledger_get", "multi_column")),
+    ("POST", "/finance/projects", ("_handle_finance_ledger_post", "project_save")),
+    ("POST", "/finance/projects/3/delete", ("_handle_finance_ledger_post", "project_delete", "3")),
 ])
 def test_routes_dispatch(method, path, call):
     stub = Mock()

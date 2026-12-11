@@ -217,7 +217,7 @@
     for (const line of voucher.lines || []) {
       const row = document.createElement("tr");
       cell(row, line.summary);
-      const extra = [line.party_name, line.waybill_no, line.site_code, line.business_line].filter(Boolean).join(" · ");
+      const extra = [line.party_name, line.project_name, line.waybill_no, line.site_code, line.business_line].filter(Boolean).join(" · ");
       cell(row, `${line.account_code} ${accountIndex.get(line.account_code)?.fullName || line.account_name || ""}${extra ? ` · ${extra}` : ""}`);
       cell(row, units(line.debit) ? money(line.debit) : "", "num");
       cell(row, units(line.credit) ? money(line.credit) : "", "num");
@@ -239,7 +239,7 @@
     if (voucherStatus.value) params.set("status", voucherStatus.value);
     if (voucherQuery.value.trim()) params.set("q", voucherQuery.value.trim());
     if (!blocks.children.length) blocks.replaceChildren(Object.assign(document.createElement("p"), {className: "finance-empty", textContent: "正在读取…"}));
-    await Promise.all([api.loadAccounts(), api.loadParties()]);
+    await Promise.all([api.loadAccounts(), api.loadParties(), api.loadProjects()]);
     indexAccounts();
     listed = await get(`/finance/vouchers?${params}`);
     const unreviewed = listed.filter(item => item.status === "submitted" && !item.reviewed_by).length;
@@ -496,8 +496,20 @@
       input.value = value || "";
       return input;
     };
+    // 财务第⑥期（2026-12-11）：分录可选项目（只列启用的；已选的停用项目照常显示）。
+    const project = document.createElement("select");
+    project.className = "review-input";
+    project.name = "project_id";
+    project.setAttribute("aria-label", "项目");
+    project.add(new Option("项目", ""));
+    (api.projects() || []).filter(item => item.is_active || item.id === line.project_id)
+      .forEach(item => project.add(new Option(api.projectLabel(item), String(item.id))));
+    if (line.project_id && ![...project.options].some(option => option.value === String(line.project_id))) {
+      project.add(new Option(line.project_name || `#${line.project_id}`, String(line.project_id)));
+    }
+    project.value = line.project_id ? String(line.project_id) : "";
     const parts = [party, field("waybill_no", "运单号", line.waybill_no, 128), field("site_code", "网点", line.site_code, 64),
-      field("business_line", "业务线", line.business_line, 64)];
+      field("business_line", "业务线", line.business_line, 64), project];
     parts.forEach(item => { item.disabled = !editable; item.addEventListener("input", markDirty); item.addEventListener("change", markDirty); });
     aux.append(...parts);
     return aux;
@@ -507,10 +519,19 @@
     const account = accountIndex.get(input.dataset.code);
     const aux = row.querySelector(".finance-aux");
     const hasValues = [...aux.querySelectorAll("input, select")].some(item => item.value);
-    const needed = Boolean(account && (account.requires_party || account.requires_waybill));
+    const required = account ? api.requiredAux(account) : new Set();
+    const needed = Boolean(account && (account.requires_party || account.requires_waybill || required.size));
     aux.hidden = !(needed || hasValues || row.dataset.auxOpen === "true");
     aux.querySelector("[name=party_id]").required = Boolean(account?.requires_party);
     aux.querySelector("[name=waybill_no]").required = Boolean(account?.requires_waybill);
+    for (const [flag, name, label] of [["requires_site", "site_code", "网点"], ["requires_business_line", "business_line", "业务线"],
+      ["requires_project", "project_id", "项目"]]) {
+      const control = aux.querySelector(`[name=${name}]`);
+      control.required = required.has(flag);
+      const text = required.has(flag) ? `${label}（必填）` : label;
+      control.setAttribute("aria-label", text);
+      if (control.tagName === "SELECT") control.options[0].textContent = text; else control.placeholder = text;
+    }
     row.querySelector(".finance-aux-toggle").hidden = !editable || !aux.hidden;
     const slot = row.querySelector(".finance-account-balance");
     slot.textContent = "";
@@ -611,8 +632,10 @@
     return [...lineRows.children].map(row => {
       const value = name => row.querySelector(`[name=${name}]`).value.trim();
       const party = value("party_id");
+      const project = value("project_id");
       return {summary: value("summary"), account_code: row.querySelector("[name=account]").dataset.code || "",
-        account_text: value("account"), party_id: party ? Number(party) : null, waybill_no: value("waybill_no") || null,
+        account_text: value("account"), party_id: party ? Number(party) : null, project_id: project ? Number(project) : null,
+        waybill_no: value("waybill_no") || null,
         site_code: value("site_code") || null, business_line: value("business_line") || null,
         debit: value("debit"), credit: value("credit")};
     });
@@ -666,6 +689,12 @@
       const account = accountIndex.get(line.account_code);
       if (account?.requires_party && !line.party_id) return `科目 ${accountText(line.account_code)} 必须选择往来单位。`;
       if (account?.requires_waybill && !line.waybill_no) return `科目 ${accountText(line.account_code)} 必须填写运单号。`;
+      // 同服务端：必填网点/业务线/项目只管人工录的记账凭证（期初、结转等系统凭证不查）。
+      if (transfer || current?.voucher_type === "opening" || current?.ref_type) continue;
+      const required = api.requiredAux(account);
+      const missing = [["requires_site", "site_code", "网点"], ["requires_business_line", "business_line", "业务线"],
+        ["requires_project", "project_id", "项目"]].filter(([flag, field]) => required.has(flag) && !line[field]).map(([, , label]) => label);
+      if (missing.length) return `第 ${lines.indexOf(line) + 1} 行科目 ${accountText(line.account_code)} 缺少${missing.join("、")}。`;
     }
     return "";
   }
@@ -799,7 +828,7 @@
   nextButton.addEventListener("click", () => navigate(navTargets().next).catch(error => sayIn(error.message)));
 
   async function showVoucher(voucher, preset = {}) {
-    await Promise.all([api.loadAccounts(), api.loadParties()]);
+    await Promise.all([api.loadAccounts(), api.loadParties(), api.loadProjects()]);
     if (!accountIndex.size) indexAccounts();
     current = voucher;
     transfer = preset.transfer || null;

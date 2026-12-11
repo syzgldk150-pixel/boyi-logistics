@@ -4,7 +4,7 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # 数据库迁移
@@ -16,6 +16,8 @@ updated: 2026-12-10
 `104_finance_period_transfers.sql`（财务第②期期末结转与结账，2026-12-05）：`finance_vouchers` 类型加 `transfer`，加标错列 `error_note`／`error_flagged_by`／`error_flagged_at`；新建 `finance_transfer_templates`（结转模版，编码与名称各自唯一，预置 S01 计提增值税、S02 计提附加税、S03 计提所得税、S09 结转损益、S10 年末结转）与 `finance_close_rules`（结账检查提醒阈值，单行）；补科目 `5403`、`5801`、`560206`–`560208`，`2221`／`5601` 只在未使用时改为上级并补明细。两张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第②期”一节。
 
 `106_finance_fixed_assets.sql`（财务第④期固定资产，2026-12-10）：凭证类型加 `asset`，结转模版 kind 加 `depreciation`、`asset_clearing`；新科目 `1601 固定资产`、`1602 累计折旧`、`1606 固定资产清理`，`5602`、`5711` 为上级时加 `560209 折旧费`、`571102 非流动资产处置净损失`；报表行 `fixed_assets`、`fixed_assets_clearing`；新建 `finance_asset_categories`（预置 5 类）、`finance_assets`、`finance_asset_changes`、`finance_asset_depreciation`；预置结转模版 S05 计提折旧、S06 结转固定资产清理与收支类型“处置资产收入”“资产清理费用”。四张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第④期”一节。
+
+`108_finance_aux_accounting.sql`（财务第⑥期辅助核算，2026-12-11）：新建 `finance_projects`（项目档案）；`finance_voucher_lines`、`finance_gl_entries` 加 `project_id`（外键、索引）；`finance_accounts` 加 `requires_site`、`requires_business_line`、`requires_project`（默认 0，不追溯以前的凭证）。新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第⑥期”一节。
 
 `107_finance_payroll.sql`（财务第⑤期工资，2026-12-10）：凭证类型加 `payroll`，结转模版 kind 加 `payroll_accrual`；`2211` 没用过时改为上级并加 `221101 工资`、`221102 社会保险费`、`221103 住房公积金`（“发工资”收支类型改记 `221101`），加 `224102 代扣个人社保公积金`、`222106 应交个人所得税`；新建 `finance_departments`（预置“办公室”）、`finance_employees`、`finance_payroll_items`（预置基本工资、津贴、绩效、扣款）、`finance_social_items`（七项，基数比例留空）、`finance_payroll_settings`、`finance_payrolls`、`finance_payroll_lines`；预置结转模版 S07 计提工资与四个交款收支类型。七张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第⑤期”一节。
 

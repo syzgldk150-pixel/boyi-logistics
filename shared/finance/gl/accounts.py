@@ -24,10 +24,13 @@ from shared.finance.models import (
 
 ACCOUNT_COLUMNS = (
     "code, name, parent_code, root_type, account_type, normal_balance, is_group, is_active, frozen,"
-    " requires_party, requires_waybill, cash_flow_category, revision"
+    " requires_party, requires_waybill, requires_site, requires_business_line, requires_project, cash_flow_category, revision"
 )
-_FLAGS = ("is_group", "is_active", "frozen", "requires_party", "requires_waybill")
-_EDITABLE = {"name", "is_active", "frozen", "requires_waybill", "requires_party", "cash_flow_category", "account_type"}
+# 财务第⑥期（2026-12-10）：必填网点 / 业务线 / 项目。下级科目跟着上级走（记账时沿上级查），改了不追溯以前的凭证。
+AUX_FLAGS = (("requires_site", "必填网点"), ("requires_business_line", "必填业务线"), ("requires_project", "必填项目"))
+_FLAGS = ("is_group", "is_active", "frozen", "requires_party", "requires_waybill", *(flag for flag, _label in AUX_FLAGS))
+_EDITABLE = {"name", "is_active", "frozen", "requires_waybill", "requires_party", "cash_flow_category", "account_type",
+             *(flag for flag, _label in AUX_FLAGS)}
 
 
 def account_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -101,7 +104,7 @@ class AccountsMixin:
         if not isinstance(payload, dict):
             raise FinanceValidationError("科目内容无效。")
         allowed = {"code", "name", "parent_code", "root_type", "account_type", "normal_balance",
-                   "cash_flow_category", "requires_waybill", "requires_party"}
+                   "cash_flow_category", "requires_waybill", "requires_party", *(flag for flag, _label in AUX_FLAGS)}
         if set(payload) - allowed:
             raise FinanceValidationError("科目内容包含不支持的字段。")
         code = parse_account_code(payload.get("code"))
@@ -112,6 +115,7 @@ class AccountsMixin:
             raise FinanceValidationError("下级科目代码应为上级代码加 2 位数字。", code="FINANCE_INVALID_ACCOUNT_CODE")
         requires_waybill = _flag(payload.get("requires_waybill", False), "必填运单号")
         requires_party = _flag(payload.get("requires_party", False), "必填往来单位")
+        aux_flags = {flag: int(_flag(payload.get(flag, False), label)) for flag, label in AUX_FLAGS}
         cash_flow = payload.get("cash_flow_category") or None
         if cash_flow is not None:
             _choice(cash_flow, CASH_FLOW_CATEGORIES, "现金流分类")
@@ -141,10 +145,12 @@ class AccountsMixin:
                     raise FinanceValidationError("下级科目的余额方向必须与上级一致。")
             cursor.execute(
                 "INSERT INTO finance_accounts (code, name, parent_code, root_type, account_type, normal_balance,"
-                " requires_waybill, requires_party, cash_flow_category) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " requires_waybill, requires_party, cash_flow_category, requires_site, requires_business_line, requires_project)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (code, name, parent_code, root_type, account_type, normal_balance, int(requires_waybill),
                  inherited_party if parent_code else int(requires_party),
-                 cash_flow if parent_code is None else (cash_flow or self._parent_cash_flow(cursor, parent_code))),
+                 cash_flow if parent_code is None else (cash_flow or self._parent_cash_flow(cursor, parent_code)),
+                 *aux_flags.values()),
             )
             cursor.execute(f"SELECT {ACCOUNT_COLUMNS} FROM finance_accounts WHERE code=%s", (code,))
             return account_view(fetchone(cursor))
@@ -170,7 +176,7 @@ class AccountsMixin:
         if "name" in changes:
             values["name"] = _name(changes["name"])
         for flag, label in (("is_active", "启用"), ("frozen", "冻结"), ("requires_waybill", "必填运单号"),
-                            ("requires_party", "必填往来单位")):
+                            ("requires_party", "必填往来单位"), *AUX_FLAGS):
             if flag in changes:
                 values[flag] = int(_flag(changes[flag], label))
         if "cash_flow_category" in changes:

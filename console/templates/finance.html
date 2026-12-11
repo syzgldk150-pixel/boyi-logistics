@@ -4,7 +4,7 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261210-payroll">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261211-aux">{% endblock %}
 
 
 {% block content %}
@@ -15,6 +15,7 @@
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-trial" id="finance-tab-trial" data-tab="trial" tabindex="-1">科目余额表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-ledger" id="finance-tab-ledger" data-tab="ledger" tabindex="-1">明细账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-journal" id="finance-tab-journal" data-tab="journal" tabindex="-1">序时账</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-aux" id="finance-tab-aux" data-tab="aux" tabindex="-1">辅助核算</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-opening" id="finance-tab-opening" data-tab="opening" tabindex="-1">期初余额</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-parties" id="finance-tab-parties" data-tab="parties" tabindex="-1">往来核销</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-aging" id="finance-tab-aging" data-tab="aging" tabindex="-1">账龄与对账单</button>
@@ -151,6 +152,35 @@
       <thead><tr><th scope="col">日期</th><th scope="col">凭证号</th><th scope="col">摘要</th><th scope="col">科目</th><th scope="col" class="num">借方</th><th scope="col" class="num">贷方</th><th scope="col">状态</th></tr></thead>
       <tbody data-journal-rows></tbody>
     </table></div>
+  </div>
+
+  <div class="finance-panel" role="tabpanel" id="finance-panel-aux" aria-labelledby="finance-tab-aux" data-panel="aux" hidden>
+    <div class="finance-toolbar">
+      <div class="finance-segment" role="group" aria-label="辅助核算">
+        <button type="button" class="finance-segment-item" aria-pressed="true" data-aux-view="balance">辅助余额表</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-aux-view="ledger">辅助明细账</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-aux-view="multi">多辅助余额表</button>
+        <button type="button" class="finance-segment-item" aria-pressed="false" data-aux-view="columns">多栏账</button>
+      </div>
+    </div>
+    <div class="finance-toolbar">
+      <label class="finance-field" data-aux-only="balance ledger multi">类别 <select class="review-input" data-aux-category>
+        <option value="party">往来单位</option><option value="site">网点</option><option value="business_line">业务线</option><option value="project">项目</option>
+      </select></label>
+      <label class="finance-field" data-aux-only="multi">交叉类别 <select class="review-input" data-aux-second>
+        <option value="party">往来单位</option><option value="site">网点</option><option value="business_line" selected>业务线</option><option value="project">项目</option>
+      </select></label>
+      <label class="finance-field" data-aux-only="ledger">对象 <select class="review-input" data-aux-key></select></label>
+      <label class="finance-field">科目 <select class="review-input" data-aux-account></select></label>
+      <label class="finance-field" data-aux-only="columns">分栏 <select class="review-input" data-aux-columns><option value="children">下级科目</option><option value="leaves">末级科目</option></select></label>
+      <label class="finance-field">期间 <input class="review-input" type="month" data-aux-start aria-label="开始月份"><input class="review-input" type="month" data-aux-end aria-label="结束月份"></label>
+      <label class="finance-check" data-aux-only="balance multi"><input type="checkbox" data-aux-ytd> 显示本年累计</label>
+      <label class="finance-check"><input type="checkbox" data-aux-closing> 包含结转损益</label>
+      <button type="button" class="ghost-btn" data-aux-refresh>查询</button>
+      <button type="button" class="ghost-btn" data-aux-export>导出 Excel</button>
+    </div>
+    <p class="section-note" data-aux-note></p>
+    <div class="table-wrap"><table class="finance-table finance-aux-table" data-aux-table><thead data-aux-head></thead><tbody data-aux-rows></tbody><tfoot data-aux-foot></tfoot></table></div>
   </div>
 
   <div class="finance-panel" role="tabpanel" id="finance-panel-parties" aria-labelledby="finance-tab-parties" data-panel="parties" hidden>
@@ -485,6 +515,15 @@
       <thead><tr><th scope="col">编码</th><th scope="col">名称</th><th scope="col">折旧方法</th><th scope="col" class="num">预计使用月份</th><th scope="col" class="num">残值率</th><th scope="col">折旧费用科目</th><th scope="col">累计折旧科目</th><th scope="col">状态</th>{% if is_super_admin %}<th scope="col">操作</th>{% endif %}</tr></thead>
       <tbody data-asset-category-rows></tbody>
     </table></div>
+    <div class="finance-toolbar">
+      <h2 class="finance-subhead finance-subhead--plain">项目</h2>
+      {% if can_manage %}<button type="button" class="ghost-btn" data-project-new>新增项目</button>{% endif %}
+    </div>
+    <p class="section-note">录凭证时分录可以选项目，“辅助核算”按项目出余额表和明细账。编码空着自动编号；记过账的项目不能删，不用时停用（停用后不能再选）。</p>
+    <div class="table-wrap"><table class="finance-table">
+      <thead><tr><th scope="col">编码</th><th scope="col">名称</th><th scope="col">备注</th><th scope="col">状态</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody data-project-rows></tbody>
+    </table></div>
     <h2 class="finance-subhead finance-subhead--plain">工资科目</h2>
     <form class="finance-settings" data-payroll-settings-form>
       <label class="finance-field">应付工资 <select class="review-input" name="wage_payable" required></select></label>
@@ -660,6 +699,13 @@
     </label>
     <label class="finance-check"><input type="checkbox" name="requires_waybill"> 记账必须填写运单号</label>
     <label class="finance-check"><input type="checkbox" name="requires_party"> 记账必须选往来单位（生成往来未清项；下级科目沿用上级设置）</label>
+    <fieldset class="finance-stack">
+      <legend>录凭证必填（下级科目跟着上级走；只管之后保存的凭证，以前的不补）</legend>
+      <label class="finance-check"><input type="checkbox" name="requires_site"> 网点</label>
+      <label class="finance-check"><input type="checkbox" name="requires_business_line"> 业务线</label>
+      <label class="finance-check"><input type="checkbox" name="requires_project"> 项目</label>
+      <p class="section-note" data-account-inherited hidden></p>
+    </fieldset>
     <label class="finance-check" data-edit-only><input type="checkbox" name="is_active"> 启用</label>
     <label class="finance-check" data-edit-only><input type="checkbox" name="frozen"> 冻结（暂停记账）</label>
     <p class="finance-status" role="status" aria-live="polite" data-account-message></p>
@@ -842,6 +888,18 @@
   </form>
 </dialog>
 
+<dialog class="finance-dialog finance-dialog--narrow" data-project-dialog aria-labelledby="finance-project-title">
+  <form method="dialog" class="finance-dialog-body" data-project-form>
+    <header class="finance-dialog-head"><h2 id="finance-project-title" data-project-title>新增项目</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <label class="finance-field">项目编码 <input class="review-input" name="code" maxlength="16" placeholder="空着自动编号"></label>
+    <label class="finance-field">项目名称 <input class="review-input" name="name" maxlength="64" required></label>
+    <label class="finance-field">备注 <input class="review-input" name="note" maxlength="255"></label>
+    <label class="finance-check"><input type="checkbox" name="is_active" checked> 启用</label>
+    <p class="finance-status" role="status" aria-live="polite" data-project-message></p>
+    <footer class="finance-dialog-actions" data-project-actions></footer>
+  </form>
+</dialog>
+
 <dialog class="finance-dialog finance-dialog--narrow" data-payroll-item-dialog aria-labelledby="finance-payroll-item-title">
   <form method="dialog" class="finance-dialog-body" data-payroll-item-form>
     <header class="finance-dialog-head"><h2 id="finance-payroll-item-title" data-payroll-item-title>新增工资项目</h2><button type="button" class="modal-close" data-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
@@ -1007,9 +1065,10 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261210-payroll"></script>
-<script src="/static/finance_vouchers.js?v=20261205-transfer"></script>
+<script src="/static/finance.js?v=20261211-aux"></script>
+<script src="/static/finance_vouchers.js?v=20261211-aux"></script>
 <script src="/static/finance_close.js?v=20261210-payroll"></script>
 <script src="/static/finance_cash.js?v=20261205-cashier"></script>
 <script src="/static/finance_assets.js?v=20261210-assets"></script>
-<script src="/static/finance_payroll.js?v=20261210-payroll2"></script>{% endblock %}
+<script src="/static/finance_payroll.js?v=20261210-payroll2"></script>
+<script src="/static/finance_aux.js?v=20261211-aux"></script>{% endblock %}

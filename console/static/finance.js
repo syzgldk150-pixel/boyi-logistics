@@ -93,6 +93,25 @@
     if (!parties || force) parties = await get("/finance/parties?include_inactive=1");
     return parties;
   }
+  // 财务第⑥期（2026-12-11）：项目档案，凭证分录与“辅助核算”共用。
+  let projects = null;
+  async function loadProjects(force = false) {
+    if (!projects || force) projects = await get("/finance/projects");
+    return projects;
+  }
+  const projectLabel = item => `${item.code} ${item.name}${item.is_active ? "" : " · 已停用"}`;
+  // 科目必填的辅助项：本科目或任一上级勾了就算（下级科目跟着上级走）。
+  const AUX_FLAGS = [["requires_site", "网点"], ["requires_business_line", "业务线"], ["requires_project", "项目"]];
+  function requiredAux(account) {
+    const byCode = new Map(accounts.map(item => [item.code, item]));
+    const found = new Set();
+    let node = account;
+    while (node) {
+      AUX_FLAGS.forEach(([flag]) => { if (node[flag]) found.add(flag); });
+      node = node.parent_code ? byCode.get(node.parent_code) : null;
+    }
+    return found;
+  }
   const PARTY_TYPE_TEXT = {customer: "客户", platform: "平台", sender: "寄件人", supplier: "供应商", employee: "员工", other: "其他"};
   const partyLabel = item => `${item.name}（${PARTY_TYPE_TEXT[item.party_type] || item.party_type}）${item.is_active ? "" : " · 已停用"}`;
   const postable = () => accounts.filter(item => !item.is_group && item.is_active && !item.frozen);
@@ -131,6 +150,7 @@
   const openVoucher = id => root.financeApi.openVoucher(id);
   root.financeApi = {main, root, request: fetch, canManage, superAdmin, $, get, send, units, money, cell, empty, say, button, today, thisMonth,
     loadAccounts, loadParties, accounts: () => accounts, parties: () => parties, partyLabel, accountLabel, postable,
+    loadProjects, projects: () => projects, projectLabel, requiredAux, AUX_FLAGS,
     loaders, loaded, activate, tabs, STATUS_TEXT, TYPE_TEXT, ROOT_TEXT};
 
 
@@ -1016,25 +1036,27 @@
     };
     return `/finance/exports/${kind}.xlsx?${new URLSearchParams(builders[kind]())}`;
   }
+  async function downloadExcel(url) {
+    const response = await fetch(url, {credentials: "same-origin", headers: {"X-Requested-With": "XMLHttpRequest"}});
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.message || "导出失败。");
+    }
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const match = /filename\*=UTF-8''([^;]+)/.exec(disposition);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = match ? decodeURIComponent(match[1]) : "财务导出.xlsx";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  root.financeApi.downloadExcel = downloadExcel;
   root.querySelectorAll("[data-excel]").forEach(control => control.addEventListener("click", async () => {
     const kind = control.dataset.excel;
     if (kind === "ledger" && !root.querySelector("[data-ledger-account]")?.value) { say("请先选择科目并查询。"); return; }
     if (kind === "statement" && !root.querySelector("[data-statement-party]")?.value) { say("请先选择往来单位。"); return; }
     control.disabled = true;
-    try {
-      const response = await fetch(excelUrl(kind), {credentials: "same-origin", headers: {"X-Requested-With": "XMLHttpRequest"}});
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.message || "导出失败。");
-      }
-      const disposition = response.headers.get("Content-Disposition") || "";
-      const match = /filename\*=UTF-8''([^;]+)/.exec(disposition);
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(await response.blob());
-      link.download = match ? decodeURIComponent(match[1]) : "财务导出.xlsx";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    } catch (error) { say(error.message); } finally { control.disabled = false; }
+    try { await downloadExcel(excelUrl(kind)); } catch (error) { say(error.message); } finally { control.disabled = false; }
   }));
 
   // ---------- accounts ----------
@@ -1055,7 +1077,8 @@
       name.style.paddingInlineStart = `${12 + (item.code.length - 4) * 8}px`;
       cell(row, ROOT_TEXT[item.root_type]); cell(row, ACCOUNT_TYPE_TEXT[item.account_type]);
       cell(row, item.normal_balance === "debit" ? "借" : "贷");
-      cell(row, [!item.is_active && "已停用", item.frozen && "已冻结", item.is_group && "有下级", item.requires_waybill && "需运单号", item.requires_party && "需往来单位"].filter(Boolean).join(" · ") || "可记账");
+      cell(row, [!item.is_active && "已停用", item.frozen && "已冻结", item.is_group && "有下级", item.requires_waybill && "需运单号", item.requires_party && "需往来单位",
+        ...AUX_FLAGS.filter(([flag]) => item[flag]).map(([, label]) => `需${label}`)].filter(Boolean).join(" · ") || "可记账");
       if (superAdmin) {
         const edit = document.createElement("button");
         edit.type = "button"; edit.className = "ghost-btn"; edit.textContent = "编辑";
@@ -1075,13 +1098,24 @@
     accountForm.account_type.value = item?.account_type || "";
     accountForm.requires_waybill.checked = Boolean(item?.requires_waybill);
     accountForm.requires_party.checked = Boolean(item?.requires_party);
+    AUX_FLAGS.forEach(([flag]) => { accountForm[flag].checked = Boolean(item?.[flag]); });
+    const syncInherited = () => {
+      const code = editing ? item.code : accountForm.code.value.trim();
+      const parent = code.length > 4 ? accounts.find(entry => entry.code === code.slice(0, -2)) : null;
+      const inherited = parent ? requiredAux(parent) : new Set();
+      const note = accountDialog.querySelector("[data-account-inherited]");
+      note.hidden = !inherited.size;
+      note.textContent = inherited.size
+        ? `上级科目已要求必填${AUX_FLAGS.filter(([flag]) => inherited.has(flag)).map(([, label]) => label).join("、")}，本科目跟着上级。` : "";
+    };
+    syncInherited();
     accountForm.is_active.checked = item ? item.is_active : true;
     accountForm.frozen.checked = Boolean(item?.frozen);
     accountDialog.querySelectorAll("[data-edit-only]").forEach(node => { node.hidden = !editing; });
     const syncTopOnly = () => accountDialog.querySelectorAll("[data-top-only]").forEach(node => {
       node.hidden = editing || accountForm.code.value.trim().length > 4;
     });
-    accountForm.code.oninput = syncTopOnly;
+    accountForm.code.oninput = () => { syncTopOnly(); syncInherited(); };
     syncTopOnly();
     say("", accountMessage);
     const actionsBox = accountDialog.querySelector("[data-account-actions]");
@@ -1101,6 +1135,7 @@
         const body = {expected_revision: item.revision, name: accountForm.name.value.trim(), is_active: accountForm.is_active.checked,
           frozen: accountForm.frozen.checked, requires_waybill: accountForm.requires_waybill.checked};
         if (accountForm.requires_party.checked !== item.requires_party) body.requires_party = accountForm.requires_party.checked;
+        AUX_FLAGS.forEach(([flag]) => { if (accountForm[flag].checked !== Boolean(item[flag])) body[flag] = accountForm[flag].checked; });
         if (accountForm.account_type.value && accountForm.account_type.value !== item.account_type) body.account_type = accountForm.account_type.value;
         return send(`/finance/accounts/${item.code}`, body);
       }, "科目已保存。"), "primary-btn"));
@@ -1108,6 +1143,7 @@
       actionsBox.append(button("新增", () => run(() => {
         const code = accountForm.code.value.trim();
         const body = {code, name: accountForm.name.value.trim(), requires_waybill: accountForm.requires_waybill.checked};
+        AUX_FLAGS.forEach(([flag]) => { if (accountForm[flag].checked) body[flag] = true; });
         if (accountForm.account_type.value) body.account_type = accountForm.account_type.value;
         if (code.length === 4) Object.assign(body, {root_type: accountForm.root_type.value, normal_balance: accountForm.normal_balance.value,
           requires_party: accountForm.requires_party.checked});

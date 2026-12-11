@@ -72,6 +72,8 @@ LATER_FINANCE_TABLES = (
     # 107: 工资（部门、员工、工资项目、社保公积金、科目设置、工资表）。
     "finance_departments", "finance_employees", "finance_payroll_items", "finance_social_items", "finance_payroll_settings",
     "finance_payrolls", "finance_payroll_lines",
+    # 108: 辅助核算的项目档案。
+    "finance_projects",
 )
 
 

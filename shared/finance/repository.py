@@ -14,6 +14,8 @@ from typing import Any, Callable, Iterator
 from shared.finance.db import fetchone, is_duplicate_key, json_text, request_sha256
 from shared.finance.assets.cards import AssetsMixin
 from shared.finance.assets.reports import AssetReportsMixin
+from shared.finance.auxiliary.projects import ProjectsMixin
+from shared.finance.auxiliary.reports import AuxiliaryReportsMixin
 from shared.finance.payroll.setup import PayrollSetupMixin
 from shared.finance.payroll.sheets import PayrollMixin
 from shared.finance.close_checks import CloseChecksMixin
@@ -50,7 +52,7 @@ class FinanceRepository(
     WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
     DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
     CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetsMixin, AssetReportsMixin,
-    PayrollSetupMixin, PayrollMixin,
+    PayrollSetupMixin, PayrollMixin, ProjectsMixin, AuxiliaryReportsMixin,
 ):
     """General-ledger persistence; the only code that writes ``finance_*`` tables."""
 

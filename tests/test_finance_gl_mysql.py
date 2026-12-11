@@ -30,6 +30,7 @@ CLEAN = (
     "DELETE FROM finance_party_ledger WHERE against_item_id IS NOT NULL", "DELETE FROM finance_party_ledger",
     "DELETE FROM finance_allocations", "UPDATE finance_voucher_lines SET party_id=NULL",
     "DELETE FROM finance_gl_entries", "DELETE FROM finance_voucher_lines", "DELETE FROM finance_vouchers",
+    "DELETE FROM finance_projects",
     "DELETE FROM finance_voucher_sequences", "DELETE FROM finance_periods", "DELETE FROM finance_events",
     "DELETE FROM finance_parties WHERE created_by <> 'migration_070'",
     "DELETE FROM finance_transfer_templates", "DELETE FROM finance_close_rules",
@@ -68,6 +69,7 @@ def repo(database):  # noqa: F811
         cursor.execute("DELETE FROM finance_accounts WHERE code IN ('100201', '100202')")
         cursor.execute("UPDATE finance_accounts SET is_group=0, requires_waybill=0, frozen=0, is_active=1 WHERE code IN ('1002', '540101')")
         cursor.execute("UPDATE finance_accounts SET is_active=1 WHERE code='5602'")
+        cursor.execute("UPDATE finance_accounts SET requires_site=0, requires_business_line=0, requires_project=0")
         cursor.execute("UPDATE finance_settings SET start_month=NULL, revision=1 WHERE id=1")
         connection.commit()
     return FinanceRepository(lambda: database._connection())

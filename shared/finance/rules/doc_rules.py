@@ -95,6 +95,7 @@ def reversal_of(voucher_lines: list[dict[str, Any]], *, posting_date: Any, perio
                       "credit": Decimal(line["debit"]), "summary": f"冲销：{line['summary']}"[:255],
                       "site_code": line.get("site_code"), "source_id": line.get("source_id"),
                       "business_line": line.get("business_line"), "fee_level": line.get("fee_level"),
-                      "waybill_no": line.get("waybill_no"), "party_id": line.get("party_id")})
+                      "waybill_no": line.get("waybill_no"), "party_id": line.get("party_id"),
+                      "project_id": line.get("project_id")})
     return {"voucher_type": "reversal", "posting_date": posting_date, "period_month": period_month,
             "summary": summary[:255], "lines": lines}
