@@ -4,7 +4,7 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261212-aux-fix">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261212-reports7">{% endblock %}
 
 
 {% block content %}
@@ -63,6 +63,29 @@
         </select>
       </label>
       <label class="finance-field finance-field--search">搜索 <input class="review-input" type="search" maxlength="64" placeholder="凭证号 / 摘要 / 科目 / 金额" data-voucher-query></label>
+      <details class="finance-filter-more">
+        <summary>组合筛选</summary>
+        <div class="finance-toolbar">
+          <label class="finance-field">截止月份 <input type="month" class="review-input" data-v-filter="end_month"></label>
+          <label class="finance-field">起始日期 <input type="date" class="review-input" data-v-filter="date_from"></label>
+          <label class="finance-field">截止日期 <input type="date" class="review-input" data-v-filter="date_to"></label>
+          <label class="finance-field">借方合计从 <input type="text" class="review-input" data-v-filter="amount_min"></label>
+          <label class="finance-field">至金额 <input type="text" class="review-input" data-v-filter="amount_max"></label>
+          <label class="finance-field">凭证序号从 <input type="number" class="review-input" data-v-filter="number_min"></label>
+          <label class="finance-field">至序号 <input type="number" class="review-input" data-v-filter="number_max"></label>
+          <label class="finance-field">制单人 <input type="text" class="review-input" data-v-filter="maker"></label>
+          <label class="finance-field">审核人 <input type="text" class="review-input" data-v-filter="reviewer"></label>
+          <label class="finance-field">科目代码 <input type="text" class="review-input" data-v-filter="account"></label>
+          <label class="finance-field">运单号 <input type="text" class="review-input" data-v-filter="waybill_no"></label>
+          <label class="finance-field">网点 <input type="text" class="review-input" data-v-filter="site_code"></label>
+          <label class="finance-field">业务线 <input type="text" class="review-input" data-v-filter="business_line"></label>
+          <label class="finance-field">往来单位 <select class="review-input" data-v-filter="party_id"><option value="">全部</option></select></label>
+          <label class="finance-field">项目 <select class="review-input" data-v-filter="project_id"><option value="">全部</option></select></label>
+          <label class="finance-field">凭证来源 <select class="review-input" data-v-filter="source"><option value="">全部来源</option><option value="manual">手工凭证</option><option value="journal">日记账</option><option value="statement_line">对账单生成</option><option value="boyi_waybill">开单</option><option value="fixed_asset">资产变动</option><option value="transfer_template">期末结转</option><option value="payroll">工资发放</option><option value="opening_balance">期初余额</option></select></label>
+          <button type="button" class="ghost-btn" data-v-filter-clear>清除组合条件</button>
+        </div>
+        <p class="section-note">默认查所选月，最多连续十二个月。科目、运单与辅助条件须匹配同一分录。</p>
+      </details>
       <button type="submit" class="ghost-btn" data-voucher-refresh>查询</button>
       {% if can_manage %}<button type="button" class="primary-btn" data-voucher-new>新建凭证</button>{% endif %}
     </form>
@@ -281,7 +304,7 @@
       <label class="finance-field">记录 <select class="review-input" data-daily-run></select></label>
       <button type="button" class="ghost-btn" data-daily-refresh>查询</button>
       {% if can_manage %}<button type="button" class="primary-btn" data-daily-check>重新核对</button>{% endif %}
-      <button type="button" class="ghost-btn" data-daily-alert hidden>飞书提醒</button>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-daily-alert hidden>飞书提醒</button>{% endif %}
     </div>
     <p class="section-note" data-daily-status></p>
     <div class="table-wrap"><table class="finance-table"><thead><tr><th>检查项</th><th>结果</th><th>核查明细</th></tr></thead><tbody data-daily-rows></tbody></table></div>
@@ -396,11 +419,27 @@
       <label class="finance-check" data-asset-only="cards"><input type="checkbox" data-asset-include-disposed> 含以前月份已清理的</label>
       <label class="finance-field" data-asset-only="report">统计方式 <select class="review-input" data-asset-report-by><option value="category">按类别汇总</option><option value="asset">按卡片明细</option></select></label>
       <label class="finance-field" data-asset-only="ledger">资产 <select class="review-input" data-asset-ledger-asset></select></label>
+      <label class="finance-field" data-asset-only="ledger">起始月 <input type="month" class="review-input" data-asset-ledger-start></label>
       <button type="button" class="ghost-btn" data-asset-refresh>查询</button>
       {% if can_manage %}<button type="button" class="primary-btn" data-asset-new data-asset-only="cards">新增卡片</button>{% endif %}
       <button type="button" class="ghost-btn" data-asset-reconcile>对账</button>
       <button type="button" class="ghost-btn" data-export-target="[data-asset-table]">导出 CSV</button>
     </div>
+    <div class="finance-toolbar">
+      {% if can_manage %}
+      <button type="button" class="ghost-btn" data-asset-only="cards" data-asset-template>下载存量模板</button>
+      <label class="ghost-btn finance-file-btn" data-asset-only="cards">试导存量资产<input type="file" accept=".xlsx" data-asset-import hidden></label>
+      {% endif %}
+      <button type="button" class="ghost-btn" data-asset-xlsx disabled>导出 Excel</button>
+      <button type="button" class="ghost-btn" data-asset-print disabled>打印 PDF</button>
+    </div>
+    {% if can_manage %}
+    <div data-asset-preview hidden>
+      <p class="section-note" role="status" data-asset-preview-note></p>
+      <div class="table-wrap"><table class="finance-table"><thead><tr><th scope="col">编码</th><th scope="col">名称</th><th scope="col">录入月</th><th scope="col">折旧方法</th><th scope="col">使用月份</th><th scope="col">原值</th><th scope="col">期初累计折旧</th></tr></thead><tbody></tbody></table></div>
+      <div class="finance-toolbar"><button type="button" class="primary-btn" data-asset-confirm disabled>确认整批导入</button><button type="button" class="ghost-btn" data-asset-cancel>取消试导</button></div>
+    </div>
+    {% endif %}
     <p class="section-note" data-asset-note></p>
     <dl class="finance-cash-totals" data-asset-totals></dl>
     <div class="table-wrap"><table class="finance-table" data-asset-table><thead data-asset-head></thead><tbody data-asset-rows></tbody><tfoot data-asset-foot></tfoot></table></div>
@@ -1015,6 +1054,8 @@
     <label class="finance-field" data-fund-edit-only>对账单期初余额 <input class="review-input" name="statement_opening_balance" inputmode="decimal" maxlength="20"></label>
     <label class="finance-check" data-fund-edit-only><input type="checkbox" name="statement_opening_negative"> 期初余额是负数（透支）</label>
     <label class="finance-field">排序 <input class="review-input" type="number" name="sort_order" step="1" min="-9999" max="9999" value="100"></label>
+    <label class="finance-field" data-fund-edit-only>每日对账范围 <select class="review-input" name="daily_scope"><option value="unconfirmed">待确认</option><option value="business">纳入经营专户</option><option value="excluded">排除个人或混用账户</option></select></label>
+    <label class="finance-field" data-fund-edit-only>对账负责人 <input class="review-input" name="daily_owner" maxlength="64"></label>
     <label class="finance-check" data-fund-edit-only><input type="checkbox" name="is_enabled"> 启用</label>
     <p class="finance-status" role="status" aria-live="polite" data-fund-message></p>
     <footer class="finance-dialog-actions" data-fund-actions></footer>
@@ -1116,10 +1157,10 @@
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/finance.js?v=20261212-report7"></script>
-<script src="/static/finance_vouchers.js?v=20261212-aux-fix"></script>
-<script src="/static/finance_close.js?v=20261212-aux-fix"></script>
-<script src="/static/finance_daily.js?v=20261212-daily7"></script>
-<script src="/static/finance_cash.js?v=20261212-cod7"></script>
-<script src="/static/finance_assets.js?v=20261212-aux-fix"></script>
-<script src="/static/finance_payroll.js?v=20261212-aux-fix"></script>
+<script src="/static/finance_vouchers.js?v=20261212-source7"></script>
+<script src="/static/finance_close.js?v=20261212-source7"></script>
+<script src="/static/finance_daily.js?v=20261212-alert7"></script>
+<script src="/static/finance_cash.js?v=20261212-source7"></script>
+<script src="/static/finance_assets.js?v=20261212-assets7"></script>
+<script src="/static/finance_payroll.js?v=20261212-source7"></script>
 <script src="/static/finance_aux.js?v=20261212-preset7"></script>{% endblock %}

@@ -28,7 +28,7 @@ BANK_PARENT = "1002"
 MAX_KEYWORDS = 500
 FUND_COLUMNS = (
     "f.id, f.account_code, f.kind, f.display_name, f.bank_name, f.account_no, f.import_source_id, f.statement_opening_date,"
-    " f.statement_opening_balance, f.import_mapping_json, f.platform_account_id, f.sort_order, f.is_enabled, f.revision,"
+    " f.statement_opening_balance, f.import_mapping_json, f.platform_account_id, f.sort_order, f.is_enabled, f.revision, f.daily_scope, f.daily_owner,"
     " f.updated_by, f.updated_at, a.name AS account_name, a.is_group, a.is_active AS account_active"
 )
 _CATEGORY_COLUMNS = "id, name, direction, counter_account, is_transfer, keywords, sort_order, is_active, revision, updated_by"
@@ -50,6 +50,7 @@ def fund_view(row: dict[str, Any]) -> dict[str, Any]:
             "account_name": row["account_name"], "import_source_id": int(row["import_source_id"]),
             "statement_opening_date": row["statement_opening_date"].isoformat() if row["statement_opening_date"] else None,
             "statement_opening_balance": None if balance is None else f"{Decimal(balance):.4f}",
+            "daily_scope": row["daily_scope"], "daily_owner": row["daily_owner"],
             "import_mapping": _json(row["import_mapping_json"]), "platform_account_id": row["platform_account_id"],
             "sort_order": int(row["sort_order"]), "is_enabled": bool(row["is_enabled"]), "revision": int(row["revision"]),
             "updated_by": row["updated_by"]}
@@ -199,7 +200,7 @@ class CashSetupMixin:
         _require_super_admin(actor, "资金账户")
         fund_id = int(fund_id)
         allowed = {"display_name", "bank_name", "account_no", "statement_opening_date", "statement_opening_balance",
-                   "statement_opening_negative", "platform_account_id", "sort_order", "is_enabled", "expected_revision"}
+                   "statement_opening_negative", "platform_account_id", "sort_order", "is_enabled", "expected_revision", "daily_scope", "daily_owner"}
         if not isinstance(payload, dict) or set(payload) - allowed:
             raise FinanceValidationError("资金账户内容无效。")
         revision = expected_revision(payload.get("expected_revision"))
@@ -232,15 +233,19 @@ class CashSetupMixin:
                 raise FinanceNotFoundError("资金账户不存在。", code="FUND_ACCOUNT_NOT_FOUND")
             if int(row["revision"]) != revision:
                 raise FinanceError("FINANCE_REVISION_CONFLICT", "资金账户已被他人修改，请刷新后重试。")
+            scope = payload.get("daily_scope", row["daily_scope"])
+            owner = optional_text(payload.get("daily_owner", row["daily_owner"]), "对账负责人", 64)
+            if scope not in ("business", "excluded", "unconfirmed"):
+                raise FinanceValidationError("每日对账范围无效。")
             if platform and row["kind"] != "platform":
                 raise FinanceValidationError("只有平台预付款账户可以绑定融辉账号。")
             cursor.execute(
                 "UPDATE finance_fund_accounts SET display_name=%s, bank_name=%s, account_no=%s, statement_opening_date=%s,"
-                " statement_opening_balance=%s, platform_account_id=%s, sort_order=%s, is_enabled=%s, updated_by=%s,"
+                " statement_opening_balance=%s, platform_account_id=%s, sort_order=%s, is_enabled=%s, daily_scope=%s, daily_owner=%s, updated_by=%s,"
                 " revision=revision+1 WHERE id=%s",
                 (name, optional_text(payload.get("bank_name"), "开户行", 64) or "",
                  optional_text(payload.get("account_no"), "账号", 64) or "", opening_date,
-                 None if opening_balance is None else format(opening_balance, "f"), platform, sort_order, int(enabled),
+                 None if opening_balance is None else format(opening_balance, "f"), platform, sort_order, int(enabled), scope, owner,
                  actor.label, fund_id),
             )
             if row["kind"] == "bank" and row["account_name"] != name:

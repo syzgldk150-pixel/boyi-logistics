@@ -35,7 +35,7 @@
     history = null;
     runs.replaceChildren();
     notes.replaceChildren();
-    alert.hidden = true;
+    if (alert) alert.hidden = true;
     info.textContent = "";
     empty(rows, 3, "正在查询…");
     try {
@@ -43,8 +43,10 @@
       if (request !== version) return;
       history = result;
       runs.replaceChildren(...result.runs.map(r => new Option(r.created + " · " + r.actor, r.id)));
-      alert.hidden = !superAdmin;
-      alert.textContent = result.notify ? "关闭飞书提醒" : "开启飞书提醒";
+      if (alert && superAdmin) {
+        alert.hidden = false;
+        alert.textContent = result.notify ? "关闭飞书提醒" : "开启飞书提醒";
+      }
       render();
     } catch (error) {
       if (request === version) empty(rows, 3, error.message);
@@ -64,7 +66,7 @@
   }
   $("[data-daily-check]")?.addEventListener("click", e => write(e.currentTarget, {}));
   $("[data-daily-add]")?.addEventListener("click", e => write(e.currentTarget, {id: Number(runs.value), note: $("[data-daily-note]").value.trim()}));
-  alert.addEventListener("click", async () => {
+  alert?.addEventListener("click", async () => {
     if (history && await window.boyiAsk("更改每日核对异常的飞书提醒设置？")) await write(alert, {notify: !history.notify});
   });
   if (location.hash === "#daily") activate($("[data-tab=daily]"));

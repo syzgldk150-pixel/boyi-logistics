@@ -152,6 +152,10 @@
   }
   const pick = item => ({measured: item.measured, should_total: item.should_total, already_total: item.already_total,
     pending_total: item.pending_total, proposals: item.proposals, error: item.error});
+  api.selectTransferSource = id => {
+    const item = measured?.templates.find(template => String(template.id) === id);
+    if (item) { group = SYSTEM_KINDS.has(item.kind) ? "system" : "custom"; renderCards(); }
+  };
   loaders.transfers = async () => {
     cards.replaceChildren(el("p", "finance-empty", "正在读取模板…"));
     measured = null;

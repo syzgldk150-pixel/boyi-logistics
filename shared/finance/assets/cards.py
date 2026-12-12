@@ -431,6 +431,21 @@ class AssetsMixin:
         used = max(0, months_between(dep_start(card["start_date"]), card["entry_month"]))
         return {"months_used": min(used, card["months"]), "accumulated": amount_text(theoretical_accumulated(card, used))}
 
+    def _insert_asset_card(self, cursor, card, actor):
+        cursor.execute(
+            "INSERT INTO finance_assets (code, name, category_id, spec, quantity, department, user_name, location, start_date, entry_month,"
+            " method, original_value, months, residual_rate, opening_accumulated, expense_account, accum_account, purchase_recorded,"
+            " note, created_by, updated_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (card["code"], card["name"], card["category_id"], card["spec"], card["quantity"], card["department"], card["user_name"],
+             card["location"], card["start_date"], card["entry_month"], card["method"], format(card["original_value"], "f"), card["months"],
+             format(card["residual_rate"], "f"), format(card["opening_accumulated"], "f"), card["expense_account"], card["accum_account"],
+             int(card["purchase_recorded"]), card["note"], actor.label, actor.label))
+        asset_id = int(cursor.lastrowid)
+        asset = self._asset_row(cursor, asset_id)
+        cursor.execute("INSERT INTO finance_asset_changes (asset_id, period_month, change_type, after_json, created_by)"
+                       " VALUES (%s, %s, 'add', %s, %s)", (asset_id, card["entry_month"], json_text(_snapshot(asset)), actor.label))
+        return asset_id
+
     def create_asset(self, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
         if not isinstance(payload, dict) or "expected_revision" in payload:
             raise FinanceValidationError("新建卡片的请求内容无效。")
@@ -442,18 +457,7 @@ class AssetsMixin:
             self._check_card(cursor, card, settings["start_month"])
             card["code"] = card["code"] or self._next_asset_code(cursor)
             self._require_unique_code(cursor, card["code"], 0)
-            cursor.execute(
-                "INSERT INTO finance_assets (code, name, category_id, spec, quantity, department, user_name, location, start_date, entry_month,"
-                " method, original_value, months, residual_rate, opening_accumulated, expense_account, accum_account, purchase_recorded,"
-                " note, created_by, updated_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (card["code"], card["name"], card["category_id"], card["spec"], card["quantity"], card["department"], card["user_name"],
-                 card["location"], card["start_date"], card["entry_month"], card["method"], format(card["original_value"], "f"), card["months"],
-                 format(card["residual_rate"], "f"), format(card["opening_accumulated"], "f"), card["expense_account"], card["accum_account"],
-                 int(card["purchase_recorded"]), card["note"], actor.label, actor.label))
-            asset_id = int(cursor.lastrowid)
-            asset = self._asset_row(cursor, asset_id)
-            cursor.execute("INSERT INTO finance_asset_changes (asset_id, period_month, change_type, after_json, created_by)"
-                           " VALUES (%s, %s, 'add', %s, %s)", (asset_id, card["entry_month"], json_text(_snapshot(asset)), actor.label))
+            asset_id = self._insert_asset_card(cursor, card, actor)
             return self._asset_detail(cursor, asset_id)
 
         return self._write(request_id=request_id, action="asset.create", target_type="asset", target_id="new", payload=payload,

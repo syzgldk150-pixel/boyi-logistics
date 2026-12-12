@@ -88,6 +88,15 @@
       return box;
     }));
   }
+  api.selectCashSource = async voucher => {
+    await loadFunds(true);
+    const line = voucher.lines.find(item => enabledFunds().some(fund => fund.account_code === item.account_code));
+    if (!line) throw new Error("这张凭证没有可查询的启用资金账户。");
+    fillFundSelect(cashAccount);
+    cashAccount.value = line.account_code;
+    cashStart.value = cashEnd.value = voucher.posting_date;
+    cashQuery.value = "";
+  };
   loaders.cash = async () => {
     await Promise.all([loadFunds(), loadCategories()]);
     fillFundSelect(cashAccount);
@@ -98,6 +107,7 @@
     if (!data.rows.length) { empty(cashRows, CASH_COLUMNS, "这段日期没有收支。"); return; }
     cashRows.replaceChildren(...data.rows.map(item => {
       const row = document.createElement("tr");
+      row.dataset.cashVoucher = item.voucher_id;
       cell(row, item.posting_date);
       cell(row, "").append(voucherLink(item.voucher_id, item.voucher_no));
       cell(row, item.summary); cell(row, dash(item.category_name));
@@ -801,7 +811,7 @@
       if (item.kind === "platform") sourceText.push(item.platform_account_id ? `融辉：${funds.platform_accounts.find(p => p.account_id === item.platform_account_id)?.label || item.platform_account_id}` : "融辉账号未选");
       item.connector_sources.forEach(source => sourceText.push(`连接器：${source.display_name}`));
       cell(row, sourceText.join("、"));
-      cell(row, item.is_enabled ? "启用" : "停用");
+      cell(row, item.is_enabled ? ({business:"经营专户", excluded:"日核对已排除"}[item.daily_scope] || "启用 · 待确认范围") : "停用");
       if (superAdmin) cell(row, "").append(button("编辑", async () => openFund(item), "ghost-btn", status));
       return row;
     }));
@@ -859,6 +869,8 @@
     fundForm.platform_account_id.replaceChildren(new Option("不绑定", ""), ...funds.platform_accounts.map(entry => new Option(entry.label, entry.account_id)));
     if (item) {
       fundForm.display_name.value = item.display_name; fundForm.bank_name.value = item.bank_name || ""; fundForm.account_no.value = item.account_no || "";
+      fundForm.daily_scope.value = item.daily_scope || "unconfirmed";
+      fundForm.daily_owner.value = item.daily_owner || "";
       fundForm.platform_account_id.value = item.platform_account_id || "";
       fundForm.statement_opening_date.value = item.statement_opening_date || "";
       const balance = item.statement_opening_balance;
@@ -875,6 +887,7 @@
           statement_opening_date: fundForm.statement_opening_date.value || null,
           statement_opening_balance: fundForm.statement_opening_balance.value.trim().replace(/,/g, "") || null,
           statement_opening_negative: fundForm.statement_opening_negative.checked,
+          daily_scope: fundForm.daily_scope.value, daily_owner: fundForm.daily_owner.value.trim(),
           platform_account_id: item.kind === "platform" ? (fundForm.platform_account_id.value || null) : null});
       } else {
         const body = {...common, kind: fundForm.kind.value};

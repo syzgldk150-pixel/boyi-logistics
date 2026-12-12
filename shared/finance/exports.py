@@ -5,11 +5,12 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Mapping
 
+from shared.finance.assets.imports import IMPORT_COLUMNS
 from shared.finance.auxiliary.reports import query_aux_report
 from shared.finance.errors import FinanceValidationError
 from shared.finance.xlsx import write_xlsx
 
-EXPORT_KINDS = ("opening-balances", "trial-balance", "journal", "ledger", "profit-loss", "balance-sheet", "cash-flow", "waybill-margin", "aging", "statement",
+EXPORT_KINDS = ("asset-template", "assets", "asset-ledger", "asset-report", "opening-balances", "trial-balance", "journal", "ledger", "profit-loss", "balance-sheet", "cash-flow", "waybill-margin", "aging", "statement",
                 "aux-balance", "aux-ledger", "multi-column")
 _SIDES = ("opening_debit", "opening_credit", "period_debit", "period_credit", "closing_debit", "closing_credit")
 
@@ -22,12 +23,88 @@ def _q(params: Mapping[str, str], name: str) -> str:
     return str(params.get(name) or "").strip()
 
 
+def _asset_export(repository, kind, params):
+    if kind == "asset-template":
+        return "存量资产导入模板.xlsx", write_xlsx(
+            "存量资产", [list(IMPORT_COLUMNS.values())], widths=[22] * len(IMPORT_COLUMNS)
+        )
+    month = _q(params, "month")
+    if kind == "asset-ledger":
+        key = _q(params, "id")
+        if not key.isdigit() or len(key) > 18:
+            raise FinanceValidationError("请选择资产。")
+        data = repository.asset_ledger(int(key), month, start=_q(params, "start"))
+        title = f"资产明细账-{data['asset']['code']}-{month}"
+        rows = [["月份", "摘要", "原值借方", "原值贷方", "原值余额", "折旧借方", "折旧贷方", "折旧余额", "净值"]]
+        rows += [
+            [
+                r["month"],
+                r["summary"],
+                *[
+                    _n(r[k])
+                    for k in (
+                        "original_debit",
+                        "original_credit",
+                        "original_balance",
+                        "accum_debit",
+                        "accum_credit",
+                        "accum_balance",
+                        "net_value",
+                    )
+                ],
+            ]
+            for r in data["rows"]
+        ]
+    else:
+        report = kind == "asset-report"
+        data = (
+            repository.depreciation_report(month, by=_q(params, "by") or "category")
+            if report
+            else repository.list_assets(
+                month, query=_q(params, "q"), include_disposed=_q(params, "include_disposed") == "1"
+            )
+        )
+        title = ("折旧统计-" if report else "资产卡片-") + month
+        keys = ("original_value", "accumulated_start", "this_month", "accumulated_end", "net_value", "year_to_date")
+        rows = [
+            [
+                "编码",
+                "名称",
+                "类别",
+                "部门",
+                "状态或数量",
+                "原值",
+                "期初累计折旧",
+                "本月折旧",
+                "期末累计折旧",
+                "净值",
+                "本年折旧",
+            ]
+        ]
+        for r in data["rows"]:
+            state = r.get("count", r.get("status_text", "已生成" if r.get("generated") else "未生成"))
+            rows.append(
+                [
+                    r["code"],
+                    r["name"],
+                    r.get("category_name", ""),
+                    r.get("department", ""),
+                    state,
+                    *[_n(r[k]) for k in keys],
+                ]
+            )
+        rows.append(["合计", "", "", "", "", *[_n(data["totals"].get(k)) for k in keys]])
+    return title + ".xlsx", write_xlsx(title[:31], rows, widths=[18] * len(rows[0]))
+
+
 def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple[str, bytes]:
     """Return ``(file name, xlsx bytes)`` for one report and its query parameters."""
 
     if kind not in EXPORT_KINDS:
         raise FinanceValidationError("导出类型无效。")
     rows: list[list[Any]]
+    if kind in ("assets","asset-template","asset-ledger","asset-report"):
+        return _asset_export(repository, kind, params)
     if kind == "opening-balances":
         return repository.opening_balances_xlsx(blank=_q(params, "blank") == "1")
     if kind in ("aux-balance", "aux-ledger", "multi-column"):

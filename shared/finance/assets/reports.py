@@ -45,6 +45,21 @@ def original_at(asset: dict[str, Any], changes: list[dict[str, Any]], month: str
     return value
 
 
+def effective_card(asset, changes, month):
+    """Undo only later changes for the selected period, without rewriting the live card."""
+    result = dict(asset)
+    for change in reversed(changes):
+        if change["period_month"] <= month:
+            continue
+        fields = {"value": ("original_value",),
+                  "params": ("method", "months", "residual_rate", "expense_account", "accum_account"),
+                  "transfer": ("category_id", "department", "user_name", "location")}
+        for field in fields.get(change["change_type"], ()):
+            value = change["before"][field]
+            result[field] = Decimal(value) if field in ("original_value", "residual_rate") else value
+    return result
+
+
 def on_books_at_end(asset: dict[str, Any], month: str) -> bool:
     return month >= asset["entry_month"] and not (asset["status"] == "disposed" and asset["disposed_month"] and asset["disposed_month"] <= month)
 
@@ -52,11 +67,12 @@ def on_books_at_end(asset: dict[str, Any], month: str) -> bool:
 class AssetReportsMixin:
     # ---------- per-month figures ----------
     def _asset_month(self, asset: dict[str, Any], changes: list[dict[str, Any]], records: dict[str, Decimal], month: str) -> dict[str, Any]:
+        asset = effective_card(asset, changes, month)
         before_month = {m: v for m, v in records.items() if m != month}
         should = month_amount(asset, month, before_month)
         generated = records.get(month, ZERO)
         this_month = generated if month in records and generated == should else should
-        original = original_at(asset, changes, month)
+        original = Decimal(asset["original_value"])
         accumulated_start = Decimal(asset["opening_accumulated"]) + sum((v for m, v in records.items() if m < month), ZERO)
         accumulated_end = accumulated_start + this_month
         year_prefix = month[:4]
@@ -108,11 +124,18 @@ class AssetReportsMixin:
             changes_by_asset: dict[int, list[dict[str, Any]]] = {}
             for change in self._asset_changes(cursor):
                 changes_by_asset.setdefault(int(change["asset_id"]), []).append(change)
+            cursor.execute("SELECT id,code,name FROM finance_asset_categories")
+            categories = {row["id"]: row for row in fetchall(cursor)}
             rows = []
             totals = {key: ZERO for key in ("original_value", "this_month", "accumulated_end", "net_value", "year_to_date")}
             for asset in assets.values():
                 if asset["entry_month"] > month:
                     continue
+                asset = effective_card(asset, changes_by_asset.get(asset["id"], []), month)
+                category = categories.get(asset["category_id"])
+                if not category:
+                    raise FinanceValidationError("找不到资产的历史类别，请检查类别档案。")
+                asset.update(category_code=category["code"], category_name=category["name"])
                 disposed_before = asset["status"] == "disposed" and asset["disposed_month"] < month
                 if disposed_before and not include_disposed:
                     continue
@@ -144,12 +167,16 @@ class AssetReportsMixin:
             fetchall(cursor)
         assets = self._asset_rows(cursor)
         records = self._depreciation_records(cursor)
+        changes = {}
+        for change in self._asset_changes(cursor):
+            changes.setdefault(change["asset_id"], []).append(change)
         lines: dict[Key, Decimal] = {}
         pending: dict[int, Decimal] = {}
         problems = []
         for asset in assets.values():
             if not in_books(asset, month):
                 continue
+            asset = effective_card(asset, changes.get(asset["id"], []), month)
             own = records.get(asset["id"], {})
             should = month_amount(asset, month, {m: v for m, v in own.items() if m != month})
             diff = should - own.get(month, ZERO)
@@ -186,14 +213,19 @@ class AssetReportsMixin:
         return {"month": listing["month"], "by": by, "rows": rows, "totals": totals}
 
     # ---------- 固定资产明细账 ----------
-    def asset_ledger(self, asset_id: int, month: Any) -> dict[str, Any]:
+    def asset_ledger(self, asset_id: int, month: Any, *, start=None) -> dict[str, Any]:
         """一张卡片从录入到所选月：原值借/贷/余额、累计折旧借/贷/余额、净值."""
 
         month = parse_month(month)
+        start = parse_month(start) if start else None
+        if start and start > month:
+            raise FinanceValidationError("开始月份不能晚于截止月份。")
         asset_id = int(asset_id)
 
         def work(cursor: Any) -> dict[str, Any]:
             asset = self._asset_row(cursor, asset_id)
+            if asset["entry_month"] > month:
+                raise FinanceValidationError("该期间尚未录入这张资产卡片。")
             changes = self._asset_changes(cursor, asset_id)
             records = self._depreciation_records(cursor, asset_id).get(asset_id, {})
             rows: list[dict[str, Any]] = []
@@ -249,7 +281,13 @@ class AssetReportsMixin:
                     add(current, "本月合计", month_totals["od"], month_totals["oc"], month_totals["ad"], month_totals["ac"], kind="month")
                     add(current, "本年累计", year_totals["od"], year_totals["oc"], year_totals["ad"], year_totals["ac"], kind="year")
                 current = add_months(current, 1)
-            return {"asset": self._card_view(asset), "month": month, "rows": rows}
+            if start:
+                previous = next((r for r in reversed(rows) if r["month"] < start), None)
+                rows = [r for r in rows if r["month"] >= start]
+                if previous:
+                    rows.insert(0, {**previous, "kind":"opening", "summary":"期初余额", "month":start,
+                                    "original_debit":"0.0000", "original_credit":"0.0000", "accum_debit":"0.0000", "accum_credit":"0.0000"})
+            return {"asset": self._card_view(effective_card(asset, changes, month)), "month": month, "rows": rows}
 
         return self._read(work)
 

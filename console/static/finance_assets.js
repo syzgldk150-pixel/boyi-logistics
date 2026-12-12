@@ -74,6 +74,7 @@
   const viewButtons = [...root.querySelectorAll("[data-asset-view]")];
   const ledgerSelect = $("[data-asset-ledger-asset]");
   let view = "cards";
+  let version = 0;
   function setHead(columns) {
     const row = document.createElement("tr");
     columns.forEach(([label, numeric]) => {
@@ -98,6 +99,10 @@
     values.forEach(value => cell(row, value === null ? "" : money(value), "num"));
     return row;
   }
+  api.selectAssetChanges = month => {
+    view = "changes"; monthInput.value = month;
+    if (previewBox) previewBox.hidden = true;
+  };
   function syncView() {
     viewButtons.forEach(item => item.setAttribute("aria-pressed", String(item.dataset.assetView === view)));
     root.querySelectorAll("[data-asset-only]").forEach(item => { item.hidden = item.dataset.assetOnly !== view; });
@@ -105,10 +110,11 @@
   viewButtons.forEach(item => item.addEventListener("click", () => {
     view = item.dataset.assetView;
     syncView();
+    if (previewBox) previewBox.hidden = view !== "cards" || !preview;
     loaders.assets().catch(error => say(error.message));
   }));
 
-  async function renderCards() {
+  async function renderCards(request) {
     const columns = [["资产编码"], ["资产名称"], ["类别"], ["使用部门"], ["开始使用"], ["录入期间"], ["折旧方法"], ["原值", true],
       ["已提/预计月份", true], ["本月折旧", true], ["期末累计折旧", true], ["净值", true], ["状态"]];
     if (canManage) columns.push(["操作"]);
@@ -116,6 +122,7 @@
     empty(rows, count, "正在读取…");
     const data = await get(`/finance/assets?${query({month: monthInput.value, q: $("[data-asset-query]").value.trim(),
       include_disposed: $("[data-asset-include-disposed]").checked ? "1" : ""})}`);
+    if (request !== version) return;
     note.textContent = "当月增加的资产下月起提折旧，当月清理的当月照提。本月折旧标“未生成”的，在“期末结转”生成计提折旧凭证后才入账。";
     setTotals([["原值", data.totals.original_value], ["本月折旧", data.totals.this_month], ["期末累计折旧", data.totals.accumulated_end],
       ["净值", data.totals.net_value], ["本年折旧", data.totals.year_to_date]]);
@@ -167,17 +174,19 @@
       .map(field => `${CHANGE_FIELDS[field]} ${fieldText(field, item.before[field])} → ${fieldText(field, item.after[field])}`);
     return parts.join("；") || "—";
   }
-  async function renderChanges() {
+  async function renderChanges(request) {
     const columns = [["月份"], ["资产"], ["变动类型"], ["变动内容"], ["凭证金额", true], ["凭证"], ["说明"], ["操作人"]];
     if (canManage) columns.push(["操作"]);
     const count = setHead(columns);
     empty(rows, count, "正在读取…");
     totalsBox.replaceChildren(); foot.replaceChildren();
     const data = await get(`/finance/assets/changes?${query({month: monthInput.value})}`);
+    if (request !== version) return;
     note.textContent = "新增卡片（购入）和原值调整在这里生成凭证；清理在清理时就生成了凭证。撤销只能撤这张卡片最近一次变动，它的凭证要未审核，会一并删除。";
     if (!data.changes.length) { empty(rows, count, "这个月没有变动。"); return; }
     rows.replaceChildren(...data.changes.map(item => {
       const row = document.createElement("tr");
+      row.dataset.changeId = item.id;
       cell(row, item.period_month); cell(row, `${item.asset_code} ${item.asset_name}`); cell(row, item.change_text);
       cell(row, changeText(item)); cell(row, item.amount ? money(item.amount) : "—", "num");
       const voucherCell = cell(row, "");
@@ -202,13 +211,14 @@
   }
 
   const REPORT_KEYS = ["original_value", "accumulated_start", "this_month", "accumulated_end", "net_value", "year_to_date"];
-  async function renderReport() {
+  async function renderReport(request) {
     const by = $("[data-asset-report-by]").value;
     const lead = by === "category" ? [["类别编码"], ["类别名称"], ["卡片数", true]] : [["资产编码"], ["资产名称"], ["类别"], ["使用部门"]];
     const count = setHead([...lead, ["原值", true], ["期初累计折旧", true], ["本月计提折旧", true], ["期末累计折旧", true], ["净值", true], ["本年计提折旧", true]]);
     empty(rows, count, "正在读取…");
     totalsBox.replaceChildren();
     const data = await get(`/finance/assets/report?${query({month: monthInput.value, by})}`);
+    if (request !== version) return;
     note.textContent = "本月计提折旧含还没生成凭证的应提数；期初累计折旧为本月初数。";
     if (!data.rows.length) { empty(rows, count, "这个月没有资产卡片。"); foot.replaceChildren(); return; }
     rows.replaceChildren(...data.rows.map(item => {
@@ -221,18 +231,20 @@
     foot.replaceChildren(footRow("合计", REPORT_KEYS.map(key => data.totals[key]), lead.length));
   }
 
-  async function renderLedger() {
+  async function renderLedger(request) {
     const count = setHead([["月份"], ["摘要"], ["原值借方", true], ["原值贷方", true], ["原值余额", true], ["累计折旧借方", true],
       ["累计折旧贷方", true], ["累计折旧余额", true], ["净值", true]]);
     totalsBox.replaceChildren(); foot.replaceChildren();
     const list = await get(`/finance/assets?${query({month: monthInput.value, include_disposed: "1"})}`);
+    if (request !== version) return;
     const previous = ledgerSelect.value;
     ledgerSelect.replaceChildren(...list.rows.map(item => new Option(`${item.code} ${item.name}`, String(item.id))));
     if (previous && list.rows.some(item => String(item.id) === previous)) ledgerSelect.value = previous;
     note.textContent = "一张卡片从录入到所选月份的原值、累计折旧变化；计提折旧只列已生成凭证的。";
     if (!ledgerSelect.value) { empty(rows, count, "这个月没有资产卡片。"); return; }
     empty(rows, count, "正在读取…");
-    const data = await get(`/finance/assets/${ledgerSelect.value}/ledger?${query({month: monthInput.value})}`);
+    const data = await get(`/finance/assets/${ledgerSelect.value}/ledger?${query({month: monthInput.value,start:startInput.value})}`);
+    if (request !== version) return;
     rows.replaceChildren(...data.rows.map(item => {
       const row = el("tr", item.kind === "event" ? "" : "finance-row--subtotal");
       cell(row, item.month); cell(row, item.summary);
@@ -243,15 +255,117 @@
       return row;
     }));
   }
-  ledgerSelect.addEventListener("change", () => renderLedger().catch(error => say(error.message)));
+  const startInput = $("[data-asset-ledger-start]");
+  startInput.addEventListener("change", () => loaders.assets().catch(error => say(error.message)));
+  const previewBox = $("[data-asset-preview]");
+  let preview = null;
+  let importVersion = 0;
+  const closePreview = () => {
+    importVersion++;
+    preview = null;
+    previewBox.hidden = true;
+    previewBox.querySelector("tbody").replaceChildren();
+  };
+  $("[data-asset-cancel]")?.addEventListener("click", closePreview);
+  $("[data-asset-template]")?.addEventListener("click", () => api.downloadExcel("/finance/exports/asset-template.xlsx").catch(error => say(error.message)));
+  $("[data-asset-import]")?.addEventListener("change", async event => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    closePreview();
+    const version = importVersion;
+    const confirm = $("[data-asset-confirm]");
+    confirm.disabled = true;
+    previewBox.hidden = false;
+    const info = $("[data-asset-preview-note]");
+    info.textContent = "正在检查存量资产，不会写入卡片或生成凭证。";
+    try {
+      const response = await api.request("/finance/assets/import", {
+        method: "POST", credentials: "same-origin", body: file,
+        headers: {"Content-Type": "application/octet-stream", "X-Requested-With": "XMLHttpRequest", "X-Browser-Request-UUID": crypto.randomUUID()},
+      });
+      const result = await response.json().catch(() => ({}));
+      if (version !== importVersion) return;
+      if (!response.ok || !result.ok) throw new Error(result.message || "试导失败，请检查模板。");
+      const data = result.data;
+      const tbody = previewBox.querySelector("tbody");
+      if (data.errors.length) {
+        info.textContent = `共 ${data.count} 行，${data.errors.length} 行需修改。请修正后重新试导。`;
+        data.errors.forEach(item => {
+          const row = el("tr");
+          cell(row, `第 ${item.line} 行`); cell(row, item.message).colSpan = 6;
+          tbody.append(row);
+        });
+        return;
+      }
+      info.textContent = `将登记 ${data.count} 张存量卡片，原值 ${money(data.original)}，期初累计折旧 ${money(data.accumulated)}。不生成购入凭证，请与总账期初核对。`;
+      data.cards.forEach(card => {
+        const row = el("tr");
+        for (const value of [card.code,card.name,card.entry_month,METHOD_TEXT[card.method],card.months,money(card.original_value),money(card.opening_accumulated)]) cell(row,value);
+        tbody.append(row);
+      });
+      preview = {digest:data.digest,rows:data.rows};
+      confirm.disabled = false;
+    } catch (error) { if (version === importVersion) info.textContent = error.message; }
+  });
+  $("[data-asset-confirm]")?.addEventListener("click", async event => {
+    if (!preview || event.currentTarget.disabled) return;
+    const control = event.currentTarget;
+    control.disabled = true;
+    $("[data-asset-import]").disabled = true;
+    $("[data-asset-cancel]").disabled = true;
+    try {
+      const result = await send("/finance/assets/import/confirm",preview);
+      monthInput.value = preview.rows[0].entry_month;
+      closePreview();
+      invalidate(); toast(`已登记 ${result.count} 张存量资产卡片。`);
+      await loaders.assets();
+    } catch (error) { say(error.message + " 请核对登记情况后重新试导。"); }
+    finally { $("[data-asset-import]").disabled = false; $("[data-asset-cancel]").disabled = false; }
+  });
+  const excel = $("[data-asset-xlsx]");
+  const print = $("[data-asset-print]");
+  excel.addEventListener("click", async () => {
+    const options = {month:monthInput.value};
+    if (view === "cards") Object.assign(options,{q:$("[data-asset-query]").value.trim(),include_disposed:$("[data-asset-include-disposed]").checked ? "1" : ""});
+    if (view === "ledger") Object.assign(options,{id:ledgerSelect.value,start:startInput.value});
+    if (view === "report") options.by = $("[data-asset-report-by]").value;
+    const name = {cards:"assets",report:"asset-report",ledger:"asset-ledger"}[view];
+    try { await api.downloadExcel(`/finance/exports/${name}.xlsx?${query(options)}`); } catch (error) { say(error.message); }
+  });
+  print.addEventListener("click", async () => {
+    try {
+      if (!window.BoyiTablePdf?.download) throw new Error("打印组件未加载，请刷新后重试。");
+      const title = {cards:"资产卡片",changes:"资产变动",report:"折旧统计表",ledger:"固定资产明细账"}[view];
+      const columns = [...head.querySelectorAll("th")].filter(th => th.textContent !== "操作").map(th => ({
+        label:th.textContent, width:/名称|摘要|变动内容/.test(th.textContent) ? 1.6 : 1, align:th.classList.contains("num") ? "right" : "left",
+      }));
+      const tableRows = [...rows.rows].map(row => [...row.cells].slice(0,columns.length).map(c => c.textContent));
+      const facts = [["截止月份",monthInput.value]];
+      if (view === "ledger") facts.push(["资产",ledgerSelect.selectedOptions[0].textContent],["起始月",startInput.value || "录入月"]);
+      if (view === "cards") facts.push(["关键字",$("[data-asset-query]").value.trim() || "全部"]);
+      const footCells = foot.rows[0]?.cells;
+      const totals = footCells ? [...footCells].flatMap(c => [c.textContent,...Array(c.colSpan-1).fill("")]) : null;
+      await window.BoyiTablePdf.download({title,columns,rows:tableRows,totals,facts,notes:[note.textContent]},`${title}-${monthInput.value}.pdf`);
+    } catch (error) { say(error.message); }
+  });
+  ledgerSelect.addEventListener("change", () => loaders.assets().catch(error => say(error.message)));
 
   loaders.assets = async () => {
+    const request = ++version;
+    print.disabled = excel.disabled = true;
+    excel.hidden = view === "changes";
+    foot.replaceChildren(); totalsBox.replaceChildren();
     syncView();
     await Promise.all([loadCategories(), loadAccounts()]);
-    if (view === "cards") await renderCards();
-    else if (view === "changes") await renderChanges();
-    else if (view === "report") await renderReport();
-    else await renderLedger();
+    if (request !== version) return;
+    if (view === "cards") await renderCards(request);
+    else if (view === "changes") await renderChanges(request);
+    else if (view === "report") await renderReport(request);
+    else await renderLedger(request);
+    if (request !== version) return;
+    excel.disabled = view === "ledger" && !ledgerSelect.value;
+    print.disabled = !rows.rows.length || Boolean(rows.querySelector(".finance-empty"));
   };
   $("[data-asset-refresh]").addEventListener("click", () => loaders.assets().catch(error => say(error.message)));
   monthInput.addEventListener("change", () => loaders.assets().catch(error => say(error.message)));

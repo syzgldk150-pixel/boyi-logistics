@@ -174,6 +174,47 @@
     batchButtons.forEach(item => { item.disabled = !selected.size; });
     blocks.querySelectorAll("[data-voucher-id]").forEach(block => block.classList.toggle("is-selected", selected.has(Number(block.dataset.voucherId))));
   }
+  const sourcePages = {
+    boyi_waybill:["waybills","开单"],fixed_asset:["assets","资产变动"],payroll:["payroll","工资表"],
+    transfer_template:["transfers","结转模板"],opening_balance:["opening","期初余额"],
+    statement_line:["cash","日记账"],journal:["cash","日记账"],
+  };
+  async function goSource(voucher, tab) {
+    const target = root.querySelector(`[data-tab="${tab}"]`);
+    if (!target) throw new Error("当前账号没有来源页权限。");
+    const month = voucher.period_month || voucher.posting_date.slice(0,7);
+    const ref = String(voucher.ref_id || "");
+    let selector;
+    if (tab === "waybills") {
+      $("[data-waybill-month]").value = month;
+      $("[data-waybill-status]").value = "";
+      selector = `[data-waybill-id="${CSS.escape(ref)}"]`;
+    } else if (tab === "assets") {
+      api.selectAssetChanges(month);
+      selector = `[data-change-id="${CSS.escape(ref.replace(/^change:/,""))}"]`;
+    } else if (tab === "transfers") {
+      $("[data-transfer-month]").value = month;
+      selector = `[data-template-id="${CSS.escape(ref.split(":")[0])}"]`;
+    } else if (tab === "payroll") {
+      if (!await api.selectPayrollMonth(month)) return;
+    } else if (tab === "cash") {
+      await api.selectCashSource(voucher);
+      selector = `[data-cash-voucher="${voucher.id}"]`;
+    } else if (tab === "opening") {
+      api.activate(target); return;
+    }
+    loaded.add(tab);
+    api.activate(target);
+    try { await loaders[tab](); } catch (error) { loaded.delete(tab); throw error; }
+    if (target.getAttribute("aria-selected") !== "true") return;
+    if (tab === "transfers") api.selectTransferSource(ref.split(":")[0]);
+    if (!selector) return;
+    const source = root.querySelector(`[data-panel="${tab}"] ${selector}`);
+    if (!source) throw new Error("当前期间没有找到对应原单，请核对来源记录。");
+    source.tabIndex = -1;
+    source.focus({preventScroll:true});
+    source.scrollIntoView({block:"center"});
+  }
   function renderBlock(voucher) {
     const block = document.createElement("article");
     block.className = "finance-vblock";
@@ -201,6 +242,8 @@
     people.textContent = `制单 ${voucher.created_by}${voucher.reviewed_by ? ` · 审核 ${voucher.reviewed_by}` : ""}`;
     const actions = document.createElement("span");
     actions.className = "finance-vblock-actions";
+    const source = sourcePages[voucher.ref_type || voucher.voucher_type];
+    if (Array.isArray(source)) actions.append(smallButton("查看" + source[1], () => goSource(voucher, source[0])));
     if (canManage && voucher.editable && voucher.status !== "deleted") {
       actions.append(smallButton("修改", () => openVoucher(voucher.id)));
     }
@@ -239,14 +282,35 @@
     block.append(head, table);
     return block;
   }
+  let listVersion = 0;
+  const extraFilters = [...root.querySelectorAll("[data-v-filter]")];
   loaders.vouchers = async () => {
+    const request = ++listVersion;
     const params = new URLSearchParams({month: voucherMonth.value || thisMonth(), lines: "1"});
+    extraFilters.forEach(node => { if (node.value.trim()) params.set(node.dataset.vFilter,node.value.trim()); });
     if (voucherStatus.value) params.set("status", voucherStatus.value);
     if (voucherQuery.value.trim()) params.set("q", voucherQuery.value.trim());
     if (!blocks.children.length) blocks.replaceChildren(Object.assign(document.createElement("p"), {className: "finance-empty", textContent: "正在读取…"}));
     await Promise.all([api.loadAccounts(), api.loadParties(), api.loadProjects()]);
     indexAccounts();
-    listed = await get(`/finance/vouchers?${params}`);
+    if (request !== listVersion) return;
+    for (const [key, items, describe] of [["party_id",api.parties(),api.partyLabel],["project_id",api.projects(),api.projectLabel]]) {
+      const select = $(`[data-v-filter="${key}"]`);
+      const current = select.value;
+      select.replaceChildren(new Option("全部",""),...items.map(item => new Option(describe(item),item.id)));
+      if (current && !items.some(item => String(item.id) === current)) select.add(new Option("已失效档案", current));
+      select.value = current;
+    }
+    let result;
+    try { result = await get(`/finance/vouchers?${params}`); }
+    catch (error) {
+      if (request !== listVersion) return;
+      listed = []; selected.clear(); updateSelection(); counts.textContent = "读取失败";
+      blocks.replaceChildren(Object.assign(document.createElement("p"), {className:"finance-empty",textContent:error.message}));
+      throw error;
+    }
+    if (request !== listVersion) return;
+    listed = result;
     const unreviewed = listed.filter(item => item.status === "submitted" && !item.reviewed_by).length;
     const drafts = listed.filter(item => item.status === "draft").length;
     counts.textContent = `${listed.length} 张${unreviewed ? ` · 未审核 ${unreviewed}` : ""}${drafts ? ` · 草稿 ${drafts}` : ""}`;
@@ -261,6 +325,9 @@
   $("[data-voucher-filters]").addEventListener("submit", event => { event.preventDefault(); reloadList(); });
   voucherMonth.addEventListener("change", () => { selected.clear(); reloadList(); });
   voucherStatus.addEventListener("change", reloadList);
+  $("[data-v-filter-clear]").addEventListener("click", () => {
+    extraFilters.forEach(node => { node.value = ""; }); selected.clear(); reloadList();
+  });
   selectAll.addEventListener("change", () => {
     if (selectAll.checked) listed.forEach(item => selected.add(item.id)); else selected.clear();
     blocks.querySelectorAll(".finance-vblock-head input[type=checkbox]").forEach(box => { box.checked = selectAll.checked; });

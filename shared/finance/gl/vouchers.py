@@ -197,6 +197,97 @@ def _comparable(voucher: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+LIST_FILTERS = (
+    "end_month",
+    "date_from",
+    "date_to",
+    "amount_min",
+    "amount_max",
+    "number_min",
+    "number_max",
+    "account",
+    "site_code",
+    "business_line",
+    "project_id",
+    "party_id",
+    "waybill_no",
+    "maker",
+    "reviewer",
+    "source",
+)
+
+
+def _list_filter(month, filters):
+    if set(filters) - set(LIST_FILTERS):
+        raise FinanceValidationError("未知凭证筛选条件。")
+    end = parse_month(filters.get("end_month") or month)
+    if end < month or (int(end[:4]) - int(month[:4])) * 12 + int(end[-2:]) - int(month[-2:]) > 11:
+        raise FinanceValidationError("凭证查询范围应为一至十二个月。")
+    where = ["v.period_month BETWEEN %s AND %s"]
+    values = [month, end]
+
+    def number(text, label):
+        if len(str(text)) > 18 or not str(text).isascii() or not str(text).isdigit() or not 0 < int(text) < 10**18:
+            raise FinanceValidationError(f"{label}无效。")
+        return int(text)
+
+    for expr, lo, hi, parse, label in (
+        ("v.posting_date", "date_from", "date_to", parse_date, "凭证日期"),
+        ("v.total_debit", "amount_min", "amount_max", parse_amount, "凭证金额"),
+        ("CAST(SUBSTRING_INDEX(v.voucher_no,'-',-1) AS UNSIGNED)", "number_min", "number_max", number, "凭证序号"),
+    ):
+        ends = []
+        for key, op in ((lo, ">="), (hi, "<=")):
+            if filters.get(key):
+                value = parse(filters[key], label)
+                where.append(f"{expr}{op}%s")
+                values.append(value)
+                ends.append(value)
+        if len(ends) == 2 and ends[0] > ends[1]:
+            raise FinanceValidationError(f"{label}范围颠倒。")
+    for field, column in (("maker", "created_by"), ("reviewer", "reviewed_by")):
+        if filters.get(field):
+            where.append(f"v.{column}=%s")
+            values.append(optional_text(filters[field], "人员", 128))
+    source = filters.get("source")
+    if source:
+        if source in ("manual", "journal"):
+            where.append("v.voucher_type=%s AND v.ref_type IS NULL")
+        elif source in (
+            "boyi_waybill",
+            "fixed_asset",
+            "payroll",
+            "statement_line",
+            "transfer_template",
+            "opening_balance",
+        ):
+            where.append("v.ref_type=%s")
+        else:
+            raise FinanceValidationError("凭证来源无效。")
+        values.append(source)
+    conditions = []
+    for field in ("account", "site_code", "business_line", "project_id", "party_id", "waybill_no"):
+        if not filters.get(field):
+            continue
+        if field == "account":
+            conditions.append("s.account_code LIKE %s")
+            values.append(parse_account_code(filters[field]) + "%")
+        else:
+            conditions.append(f"s.{field}=%s")
+            values.append(
+                number(filters[field], "档案")
+                if field.endswith("_id")
+                else optional_text(filters[field], "辅助条件", 64)
+            )
+    if conditions:
+        where.append(
+            "EXISTS (SELECT 1 FROM finance_voucher_lines s WHERE s.voucher_id=v.id AND "
+            + " AND ".join(conditions)
+            + ")"
+        )
+    return " AND ".join(where), values
+
+
 class VouchersMixin:
     @staticmethod
     def _voucher_row(cursor: Any, voucher_id: int, *, lock: str = "") -> dict[str, Any]:
@@ -293,7 +384,7 @@ class VouchersMixin:
     def get_voucher(self, voucher_id: int) -> dict[str, Any]:
         return self._read(lambda cursor: self._full_voucher(cursor, int(voucher_id)))
 
-    def list_vouchers(self, *, month: Any, status: Any = None, query: Any = None, with_lines: bool = False) -> list[dict[str, Any]]:
+    def list_vouchers(self, *, month: Any, status: Any = None, query: Any = None, with_lines: bool = False, filters=None) -> list[dict[str, Any]]:
         """One month's vouchers; deleted ones only when asked for. ``query`` matches 凭证号、摘要、科目或金额."""
 
         month = parse_month(month)
@@ -302,7 +393,7 @@ class VouchersMixin:
         text = optional_text(query, "搜索内容", 64)
 
         def work(cursor: Any) -> list[dict[str, Any]]:
-            condition, params = "v.period_month=%s", [month]
+            condition, params = _list_filter(month, filters or {})
             if status in ("unreviewed", "reviewed"):
                 condition += " AND v.status='submitted' AND v.reviewed_at IS " + ("NULL" if status == "unreviewed" else "NOT NULL")
             elif status == "flagged":
@@ -317,6 +408,8 @@ class VouchersMixin:
                 amount = text.replace(",", "")
                 try:
                     amount_value: Decimal | None = Decimal(amount) if amount else None
+                    if amount_value is not None and (not amount_value.is_finite() or abs(amount_value) >= Decimal("1e16")):
+                        amount_value = None
                 except ArithmeticError:
                     amount_value = None
                 condition += (

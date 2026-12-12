@@ -422,6 +422,11 @@
     }));
   }
 
+  api.selectPayrollMonth = async month => {
+    if (dirty && !await ask("工资表有未保存的修改，重新读取会丢掉，继续吗？")) return false;
+    dirty = false; monthInput.value = month; view = "sheet";
+    return true;
+  };
   loaders.payroll = async () => {
     syncView();
     if (view === "sheet") await renderSheet();

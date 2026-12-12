@@ -13,6 +13,7 @@ from __future__ import annotations
 from console.app_support import *  # noqa: F403
 from console.services.business_calls import call_business
 from shared.finance import FinanceActor, FinanceError, FinanceRepository, FinanceValidationError
+from shared.finance.gl.vouchers import LIST_FILTERS
 from shared.finance.auxiliary.reports import query_aux_report
 from shared.finance.exports import build_export
 
@@ -141,7 +142,8 @@ class FinanceLedgerServiceMixin:
             "settings": ledger.get_settings,
             "accounts": ledger.list_accounts,
             "vouchers": lambda: ledger.list_vouchers(month=q("month"), status=q("status") or None, query=q("q") or None,
-                                                     with_lines=q("lines") == "1"),
+                                                     with_lines=q("lines") == "1",
+                                                     **({"filters": {k:q(k) for k in LIST_FILTERS if q(k)}} if any(q(k) for k in LIST_FILTERS) else {})),
             "voucher_gaps": lambda: ledger.voucher_gaps(q("month")),
             "voucher_templates": ledger.list_voucher_templates,
             "opening_balances": ledger.get_opening_balances,
@@ -171,7 +173,7 @@ class FinanceLedgerServiceMixin:
             # 财务第④期固定资产（2026-12-10）。
             "assets": lambda: ledger.list_assets(q("month"), include_disposed=q("include_disposed") == "1", query=q("q") or None),
             "asset": lambda: ledger.get_asset(int(target)),
-            "asset_ledger": lambda: ledger.asset_ledger(int(target), q("month")),
+            "asset_ledger": lambda: ledger.asset_ledger(int(target), q("month"), **({"start": q("start")} if q("start") else {})),
             "asset_categories": ledger.list_asset_categories,
             "payroll_setup": ledger.payroll_setup,
             "payroll_employees": ledger.list_employees,
@@ -245,6 +247,7 @@ class FinanceLedgerServiceMixin:
             "cash_reconcile_auto": lambda: ledger.auto_reconcile(target, body, **common),
             "cash_reconcile_manual": lambda: ledger.manual_reconcile(target, body, **common),
             "cash_reconcile_cancel": lambda: ledger.cancel_reconciliations(target, body, **common),
+            "asset_import": lambda: ledger.import_assets(body, **common),
             "asset_create": lambda: ledger.create_asset(body, **common),
             "asset_update": lambda: ledger.update_asset(int(target), body, **common),
             "asset_delete": lambda: ledger.delete_asset(int(target), body, **common),
@@ -298,8 +301,8 @@ class FinanceLedgerServiceMixin:
         self._finance_run(handler, lambda: self._finance_ledger().upload_source_file(
             int(source_id), file_name=name, content_type=content_type, data=data, request_id=request_id, actor=actor))
 
-    def _handle_finance_opening_import(self, handler: BaseHTTPRequestHandler) -> None:
-        """Read an uploaded 期初余额 workbook into grid rows; nothing is saved (the body is the raw file)."""
+    def _handle_finance_opening_import(self, handler: BaseHTTPRequestHandler, *, assets=False) -> None:
+        """Read an uploaded 期初余额 or 固定资产 workbook into grid rows; nothing is saved (the body is the raw file)."""
 
         user = getattr(handler, "current_admin_user", None) or current_admin_user()
         if not isinstance(user, dict) or user.get("is_legacy_basic_auth") or int(user.get("id") or 0) <= 0:
@@ -315,7 +318,10 @@ class FinanceLedgerServiceMixin:
             self._finance_error(handler, 400, "INVALID_REQUEST", "文件为空或超过 20MB。")
             return
         data = handler.rfile.read(length)
-        self._finance_run(handler, lambda: self._finance_ledger().parse_opening_balances_xlsx(data))
+        if assets:
+            self._finance_run(handler, lambda: self._finance_ledger().preview_assets(data))
+        else:
+            self._finance_run(handler, lambda: self._finance_ledger().parse_opening_balances_xlsx(data))
 
     def _handle_finance_export(self, handler: BaseHTTPRequestHandler, kind: str, query: dict[str, list[str]]) -> None:
         """代账导出: one report as an xlsx download (read permission; no write)."""

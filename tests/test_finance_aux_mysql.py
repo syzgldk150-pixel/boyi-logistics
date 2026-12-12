@@ -239,6 +239,9 @@ def test_aux_http_workbooks_and_permissions(repo, finance_http):  # noqa: F811
     assert rows[0][:2] == ["网点", "业务线"] and "本年累计借方" not in rows[0]
     assert [r[:3] for r in rows[1:-1]] == [[r["label1"], r["label2"], r["account_code"]] for r in data["rows"]]
     assert rows[-1][6] == data["totals"]["period_debit"] == "147.1234"
+    data, rows = compare("aux-ledger", "辅助明细账", category="site", key="甲 & 乙", second="business_line", second_key="快运")
+    assert data["label"] == "甲 & 乙 × 快运"
+    assert rows[-2][3:5] == ["本月合计", "100.1234"] and rows[-1][7] == data["rows"][-1]["balance"]
     data, rows = compare("aux-ledger", "辅助明细账", category="site", key="甲 & 乙")
     assert rows[1][3:8] == ["期初余额", "", "", "平", "0.0000"]
     assert rows[-2][3:5] == ["本月合计", "140.1234"] and rows[-1][7] == data["rows"][-1]["balance"]

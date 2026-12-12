@@ -203,12 +203,16 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
               "/finance/close-rules": "close_rules_save", "/finance/cash/fund-accounts": "fund_account_create",
               "/finance/cash/categories": "cash_category_save", "/finance/cash/settings": "cash_settings_save",
               "/finance/cash/journal": "cash_journal_create", "/finance/assets": "asset_create",
+              "/finance/assets/import/confirm": "asset_import",
               "/finance/assets/categories": "asset_category_save", "/finance/payroll/settings": "payroll_settings_save",
               "/finance/payroll/departments": "department_save", "/finance/payroll/items": "payroll_item_save",
               "/finance/payroll/social": "social_items_save", "/finance/payroll/employees": "employee_create",
               "/finance/payroll/sheets": "payroll_create", "/finance/projects": "project_save"}
     if path in simple:
         app._handle_finance_ledger_post(handler, simple[path])
+        return True
+    if path == "/finance/assets/import":
+        app._handle_finance_opening_import(handler, assets=True)
         return True
     if path == "/finance/opening-balances/import":
         app._handle_finance_opening_import(handler)

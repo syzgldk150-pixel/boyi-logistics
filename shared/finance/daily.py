@@ -28,7 +28,8 @@ def _imports(c, day):
     c.execute(
         "SELECT b.id,b.status,b.row_count,b.inflow,b.outflow,b.opening_balance,b.closing_balance,b.checks_json,b.evidence_kind,s.display_name"
         " FROM finance_source_batches b JOIN finance_sources s ON s.id=b.source_id"
-        " WHERE b.status<>'superseded' AND b.period_start<=%s AND b.period_end>=%s ORDER BY b.id",
+        " JOIN finance_fund_accounts f ON f.account_code=s.fund_account AND f.is_enabled=1 AND f.daily_scope='business'"
+        " WHERE b.status<>'superseded'  AND b.period_start<=%s AND b.period_end>=%s ORDER BY b.id",
         (day, day),
     )
     for b in fetchall(c):
@@ -93,9 +94,20 @@ class DailyMixin:
             )
         for account in self._fund_rows(c, enabled_only=True):
             code = account["account_code"]
-            if account["kind"] == "cash":
+            if account["daily_scope"] == "excluded":
                 continue
-            name = "资金 · " + account["display_name"]
+            name = "资金 · " + account["display_name"] + " · " + (account["daily_owner"] or "未指定负责人")
+            if account["daily_scope"] != "business":
+                add(name, "未配置", "请确认是否为经营专户，个人或混用账户请排除。")
+                continue
+            if account["kind"] == "cash":
+                c.execute(
+                    "SELECT COALESCE(SUM(debit-credit),0) AS balance FROM finance_gl_entries"
+                    " WHERE account_code=%s AND is_cancelled=0 AND posting_date<=%s",
+                    (code, day),
+                )
+                add(name, "待盘点", f"账面 {fetchone(c)['balance']} · 未提供实盘数")
+                continue
             if account["kind"] == "platform" and not account["platform_account_id"]:
                 add(name, "未配置", "未绑定经营平台账户")
                 continue
@@ -185,7 +197,7 @@ class DailyMixin:
         return self._read(work)
 
     def _save_daily(self, c, day, actor, scheduled):
-        c.execute("SELECT start_month,daily_notify FROM finance_settings WHERE id=1")
+        c.execute("SELECT start_month,daily_notify FROM finance_settings WHERE id=1 FOR UPDATE")
         settings = fetchone(c)
         if not settings["start_month"] or str(day)[:7] < settings["start_month"]:
             if scheduled:
@@ -201,7 +213,10 @@ class DailyMixin:
             items = [dict(label="查询", state="查询失败", detail=e.code)]
         issues = [x for x in items if x["state"] != "正常"]
         digest = self._digest(issues)
-        c.execute("SELECT issue_hash FROM finance_daily_checks WHERE delivery='sent' ORDER BY id DESC LIMIT 1")
+        c.execute(
+            "SELECT issue_hash FROM finance_daily_checks WHERE delivery='sent' OR issue_hash=%s ORDER BY id DESC LIMIT 1",
+            (self._digest([]),),
+        )
         previous = fetchone(c)
         send = bool(
             settings["daily_notify"] and issues and scheduled and (not previous or previous["issue_hash"] != digest)

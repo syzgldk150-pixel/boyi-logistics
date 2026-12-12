@@ -48,6 +48,14 @@ def app():
 
 
 @pytest.mark.parametrize(("method", "path", "permission"), [
+    ("GET", "/finance/query-presets", "finance:view"),
+    ("POST", "/finance/query-presets", "finance:operate"),
+    ("GET", "/finance/daily-checks", "finance:view"),
+    ("POST", "/finance/daily-checks", "finance:operate"),
+    ("POST", "/finance/cash-flow/allocations", "finance:operate"),
+    ("POST", "/finance/cash-flow/allocations/24/review", SUPER_ADMIN),
+    ("POST", "/finance/assets/import", "finance:operate"),
+    ("POST", "/finance/assets/import/confirm", "finance:operate"),
     ("GET", "/finance/vouchers", "finance:view"),
     ("GET", "/finance/reports/trial-balance", "finance:view"),
     ("GET", "/finance/settings", "finance:view"),
@@ -357,6 +365,27 @@ def test_export_route_and_download_headers(app):
     handler = JsonHandler()
     app._handle_finance_export(handler, "nonsense", {})
     assert handler.status == 400
+
+
+def test_personal_filters_use_session_owner(app):
+    handler = JsonHandler()
+    app._finance_ledger_repository.query_presets.return_value = []
+    app._handle_finance_ledger_get(handler, "query_presets", {"owner": ["99"]})
+    app._finance_ledger_repository.query_presets.assert_called_once_with("7")
+    assert handler.status == 200
+
+
+def test_asset_preview_only_reads_and_checks_origin(app):
+    body = b"fake-workbook"
+    app._finance_ledger_repository.preview_assets.return_value = {"errors": [{"line": 2}]}
+    for host, status in (("http://console.test", 200), ("http://invalid.test", 403)):
+        handler = JsonHandler(origin=host, content_type="application/octet-stream")
+        handler.rfile = io.BytesIO(body)
+        handler.headers["Content-Length"] = str(len(body))
+        assert finance.handle_post(app, handler, "/finance/assets/import", "", {})
+        assert handler.status == status
+    app._finance_ledger_repository.preview_assets.assert_called_once_with(body)
+    app._finance_ledger_repository.import_assets.assert_not_called()
 
 
 def test_opening_import_route_reads_raw_workbook(app):

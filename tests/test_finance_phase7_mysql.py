@@ -238,7 +238,7 @@ def test_operating_month_to_year_end(clean, waybills):  # noqa: F811
         assert r.cash_flow(month)["balanced"] and r.balance_sheet(month)["balanced"]
 
 
-def test_daily_reports_and_safe_notification(clean):
+def test_daily_reports_and_safe_notification(clean, database):  # noqa: F811
     import datetime as dt
     from shared.finance.daily import ZONE
     from tests.test_finance_voucher_review_mysql import SUPER
@@ -248,6 +248,19 @@ def test_daily_reports_and_safe_notification(clean):
     when = dt.datetime(2026, 10, 17, 9, 0, tzinfo=ZONE)
     assert not r.run_daily(when, None)
     start(r)
+    account = bank(r, database)
+    assert account["daily_scope"] == "unconfirmed"
+    account = r.update_fund_account(
+        account["id"],
+        {
+            "display_name": account["display_name"],
+            "daily_owner": "核对员",
+            "daily_scope": "business",
+            "expected_revision": account["revision"],
+        },
+        actor=SUPER,
+        request_id=rid(),
+    )
     date = "2026-10-16"
     with pytest.raises(FinanceError):
         r.change_daily({"date": date, "notify": True}, request_id=rid(), actor=ACTOR)
@@ -263,7 +276,15 @@ def test_daily_reports_and_safe_notification(clean):
     history = r.daily_history(date)
     assert len(history["runs"]) == 2 and len(history["notes"]) == 1
     assert history["runs"][-1]["delivery"] == "sent"
-    assert any(i["state"] == "尚未导入" for i in history["runs"][0]["items"])
+    assert any(i["state"] == "尚未导入" and "核对员" in i["label"] for i in history["runs"][0]["items"])
+    r.update_fund_account(
+        account["id"],
+        {"display_name": account["display_name"], "daily_scope": "excluded", "expected_revision": account["revision"]},
+        actor=SUPER,
+        request_id=rid(),
+    )
+    r.change_daily({"date": date}, request_id=rid(), actor=ACTOR)
+    assert all("核对员" not in item["label"] for item in r.daily_history(date)["runs"][0]["items"])
 
 
 def test_margin_coverage(clean):
@@ -335,3 +356,79 @@ def test_combination_and_private_presets(clean):
         change({"action": "delete", **identity}, FinanceActor("99", "其他"))
     change({"action": "delete", **identity})
     assert r.query_presets(ACTOR.actor_id) == []
+
+
+def test_existing_asset_import_and_change_month(clean):
+    from shared.finance.assets.imports import IMPORT_COLUMNS
+    from shared.finance.exports import build_export
+    from shared.finance.errors import FinanceError
+    from shared.finance.xlsx import write_xlsx, read_xlsx_rows
+    from tests.test_finance_assets_mysql import category
+
+    r = clean
+    start(r)
+    code = category(r, "电子设备")["code"]
+    _, template = build_export(r, "asset-template", {})
+    header = read_xlsx_rows(template, max_cols=20)[0]
+    assert header == list(IMPORT_COLUMNS.values())
+    row = ["PC01", "电脑", code, "2026-05-21", "2026-10", "36000", "4000"]
+
+    def preview(*lines):
+        return r.preview_assets(write_xlsx("卡片", [header, *lines]))
+
+    assert preview(row, row)["errors"][0]["line"] == 3
+    assert preview(row, ["PC02", "设备", code, "2026-10-01", "2026-10", "110", "0"])["errors"]
+    pending = preview(row, ["PC02", *row[1:]])
+    assert not pending["errors"] and pending["original"] == "72000.0000"
+    body = {"rows": pending["rows"], "digest": pending["digest"]}
+    with pytest.raises(FinanceError):
+        r.import_assets({**body, "digest": "stale"}, request_id=rid(), actor=ACTOR)
+    assert r.list_assets("2026-10")["rows"] == []
+    uid = rid()
+    result = r.import_assets(body, request_id=uid, actor=ACTOR)
+    assert r.import_assets(body, request_id=uid, actor=ACTOR) == result and result["count"] == 2
+    assert not r.list_vouchers(month="2026-10")
+    assert preview(row)["errors"]
+    card = r.list_assets("2026-10")["rows"][0]
+    assert card["this_month"] != "0.0000"
+    r.change_asset(
+        card["id"],
+        {"type": "params", "month": "2026-12", "method": "none", "expected_revision": card["revision"]},
+        request_id=rid(),
+        actor=ACTOR,
+    )
+    assert r.list_assets("2026-10")["rows"][0]["this_month"] == card["this_month"]
+    assert r.list_assets("2026-12")["rows"][0]["this_month"] == "0.0000"
+    report = r.asset_ledger(card["id"], "2026-12", start="2026-11")
+    assert report["rows"][0]["kind"] == "opening" and report["rows"][0]["net_value"] == "32000.0000"
+    for kind in ("assets", "asset-report", "asset-ledger"):
+        _, book = build_export(r, kind, {"month": "2026-12", "id": str(card["id"]), "start": "2026-11"})
+        assert len(read_xlsx_rows(book)) >= 2
+
+
+def test_combined_voucher_filters(clean):
+    from shared.finance.errors import FinanceError
+
+    r = clean
+    start(r)
+    post(
+        r,
+        voucher(
+            ("560202", "120", "", {"site_code": "甲", "business_line": "专线"}),
+            ("1001", "", "120", {"site_code": "乙"}),
+        ),
+    )
+    post(r, voucher(("560202", "230", "", {"site_code": "甲"}), ("1001", "", "230"), date="2026-11-02"))
+
+    def find(**kw):
+        return r.list_vouchers(month="2026-10", filters={"end_month": "2026-11", **kw})
+
+    assert len(find()) == 2
+    assert (
+        len(find(account="5602", site_code="甲", amount_max="120", number_min="1", source="manual", maker=ACTOR.label))
+        == 1
+    )
+    assert not find(site_code="乙", account="5602")
+    assert len(find(amount_min="200", date_to="2026-11-03")) == 1
+    with pytest.raises(FinanceError):
+        find(amount_min="10", amount_max="9")
