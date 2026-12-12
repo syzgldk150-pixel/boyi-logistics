@@ -43,6 +43,19 @@ def lines_of(repo, batch_id):  # noqa: F811
 BASE = rows(("A1", "2026-10-03", "-12.5", "运费"), ("A2", "2026-10-03", "30", "到付回款"), ("A3", "2026-10-04", "-2", "短信费"))
 
 
+def test_production_connector_uses_a_finance_transaction(database, repo, monkeypatch):  # noqa: F811
+    from plugin_core_adapters.finance_source import build_production_finance_source_ports
+
+    monkeypatch.setenv("AGENT_DB_NAME", database.database)
+    start(repo)
+    online_source(repo)
+    ports = build_production_finance_source_ports()
+    assert ports.list_sources(PLUGIN) == repo.producer_sources(PLUGIN)
+    result = ports.submit_batch(PLUGIN, "1.0.0", batch(BASE), ("ref-1",))
+    assert result["status"] == "accepted" and result["row_count"] == len(BASE)
+    assert set(lines_of(repo, result["batch_id"])) == {row["source_key"] for row in BASE}
+
+
 def test_lines_are_stored_without_posting(repo):  # noqa: F811
     start(repo)
     online_source(repo)

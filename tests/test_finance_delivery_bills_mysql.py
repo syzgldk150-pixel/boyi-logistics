@@ -354,3 +354,80 @@ def test_rule_value_added_selection_saves_edits_and_guards_confirm(repo):
     assert repo.confirm_delivery_bill(fresh, request_id=rid(), actor=ACTOR)["payable_total"] == "17.7500"
     with pytest.raises(FinanceValidationError):
         repo.update_delivery_rule_value_added(created["id"], {"expected_revision": 2}, request_id=rid(), actor=ACTOR)
+
+
+def test_finance_rejects_autocommit_before_writing(database, repo):
+    row = bill(repo)["rows"][0]
+    unsafe = FinanceRepository(lambda: database._connection(autocommit=True))
+    with pytest.raises(RuntimeError, match="autocommit=False"):
+        unsafe.save_delivery_extra_fee(row, {"amount": "3", "reason": "测试"}, request_id=rid(), actor=ACTOR)
+    assert not repo.delivery_items(["R001"])
+
+
+def test_agent_pool_event_failure_rolls_back_and_retry_is_idempotent(database, repo, monkeypatch):
+    import pymysql
+    from shared.connection_pool import PooledConnectionFactory
+
+    # Exercise the same pooled factory as Agent, including return after rollback.
+    from main import _orchestration_connection
+    monkeypatch.setenv("AGENT_DB_NAME", database.database)
+    pool = PooledConnectionFactory(_orchestration_connection)
+    ledger = FinanceRepository(pool)
+    request_id = rid()
+    row = bill(repo)["rows"][0]
+    payload = {"amount": "3", "reason": "测试"}
+    original = pymysql.cursors.DictCursor.execute
+    pending = []
+
+    def fail_event(cursor, sql, *args, **kwargs):
+        if sql.startswith("INSERT INTO finance_events"):
+            original(cursor, "SELECT extra_fee FROM finance_delivery_bill_items WHERE tracking_number='R001'")
+            pending.append(cursor.fetchone()["extra_fee"])
+            raise RuntimeError("event write failed")
+        return original(cursor, sql, *args, **kwargs)
+
+    def save():
+        return ledger.save_delivery_extra_fee(row, payload, request_id=request_id, actor=ACTOR)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(pymysql.cursors.DictCursor, "execute", fail_event)
+            with pytest.raises(RuntimeError, match="event write failed"):
+                save()
+        assert pending == [3]
+        assert not repo.delivery_items(["R001"])
+        assert pool.idle_count() == 1
+        first = save()
+        assert save() == first and first["revision"] == 1
+        assert repo.delivery_items(["R001"])["R001"]["extra_fee"] == "3.0000"
+        with database._connection() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) AS n FROM finance_events WHERE request_id=%s", (request_id,))
+            assert cursor.fetchone()["n"] == 1
+    finally:
+        pool.close()
+
+
+def test_concurrent_confirm_one_revision_one_event(database, repo):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    add_rule(repo)
+    repo.save_delivery_extra_fee(bill(repo)["rows"][0], {"amount": "3", "reason": "测试"},
+                                 request_id=rid(), actor=ACTOR)
+    row = bill(repo)["rows"][0]
+    ready = Barrier(2, timeout=10)
+
+    def confirm(request_id):
+        ready.wait()
+        try:
+            return repo.confirm_delivery_bill(row, request_id=request_id, actor=ACTOR)["revision"]
+        except FinanceError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(confirm, [rid(), rid()]))
+    assert set(results) == {2, "DELIVERY_BILL_CHANGED"}
+    assert repo.delivery_items(["R001"])["R001"]["status"] == "confirmed"
+    with database._connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT COUNT(*) AS n FROM finance_events WHERE action='delivery_bill_confirm'")
+        assert cursor.fetchone()["n"] == 1

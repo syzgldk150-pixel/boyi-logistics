@@ -84,7 +84,7 @@ class LLMSettingsConsoleTests(unittest.TestCase):
             user=self._user("admin"),
         )
 
-        self.app._handle_llm_settings_post(handler, "save")
+        self.app.llm_settings.post(handler, "save")
 
         self.assertEqual(HTTPStatus.FORBIDDEN, self.sent_status)
         self.assertEqual([], self.agent_calls)
@@ -96,7 +96,7 @@ class LLMSettingsConsoleTests(unittest.TestCase):
             origin="https://untrusted.example",
         )
 
-        self.app._handle_llm_settings_post(handler, "save")
+        self.app.llm_settings.post(handler, "save")
 
         self.assertEqual(HTTPStatus.FORBIDDEN, self.sent_status)
         self.assertEqual("CSRF_ORIGIN_REJECTED", self.sent_payload["error_code"])
@@ -108,7 +108,7 @@ class LLMSettingsConsoleTests(unittest.TestCase):
             user=self._user("super_admin"),
         )
 
-        self.app._handle_llm_settings_post(handler, "save")
+        self.app.llm_settings.post(handler, "save")
 
         self.assertEqual(HTTPStatus.OK, self.sent_status)
         self.assertEqual("admin", self.agent_calls[0][2]["actor"])
@@ -116,7 +116,7 @@ class LLMSettingsConsoleTests(unittest.TestCase):
     def test_normal_admin_status_removes_key_hint_urls_versions_and_catalog(self):
         handler = _Handler(user=self._user("admin"))
 
-        self.app._handle_llm_settings_get(handler, "status")
+        self.app.llm_settings.get(handler, "status")
 
         data = self.sent_payload["data"]
         self.assertTrue(data["read_only"])
@@ -133,6 +133,15 @@ class LLMSettingsConsoleTests(unittest.TestCase):
         self.assertIn('list="llm-model-options"', template)
         self.assertNotIn('name="base_url"', template)
         self.assertIn("renderModelOptions", script)
+
+
+def test_core_http_methods_have_a_single_owner():
+    from console.services.auth import AuthServiceMixin
+    from console.services.http_io import ConsoleHTTPIO
+
+    for method, owner in (("_require_same_origin_write", AuthServiceMixin), ("_send_json", ConsoleHTTPIO),
+                          ("_read_request_body", ConsoleHTTPIO), ("_parse_json_body", ConsoleHTTPIO)):
+        assert [base for base in LocalDocFlowApp.__mro__ if method in vars(base)] == [owner]
 
 
 if __name__ == "__main__":

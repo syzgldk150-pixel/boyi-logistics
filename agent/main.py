@@ -7,11 +7,12 @@ import logging
 import os
 import re
 import secrets
+import signal
 import socket
 import sys
 import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from logging.handlers import TimedRotatingFileHandler
 from typing import Any
 
@@ -39,8 +40,6 @@ from shared.customer_service_ai import CustomerServiceAIError
 from shared.ai_tasks.audit import AITaskAuditRepository
 from shared.redaction import redact_text
 from shared.contracts import api_failure, api_success
-from shared.plugin_invocation_repository import PluginInvocationRepository
-from agent.automation_plugins.direct_invocation import DirectPluginInvocationService
 from agent.tms_runtime.routes import bind_direct_business_service
 from business_composition import build_business_service
 from shared.runtime_events import (
@@ -131,7 +130,6 @@ logger = logging.getLogger("agent")
 
 
 from agent.core import AgentCore
-from agent.direct_tool_router import is_reserved_feishu_command_text
 from agent.business_query import (
     AutomationOperationsQueryService,
     BusinessFinanceQueryService,
@@ -147,8 +145,6 @@ from agent.knowledge_watch_api import create_knowledge_watch_router
 from agent.review_api import create_review_router
 from agent.automation_plugins.production import (
     ProductionAutomationPluginRuntime,
-    build_production_automation_plugin_runtime,
-    production_cursor_secret,
 )
 from agent.automation_plugins.management_api import create_automation_plugin_management_router
 from agent.harness import HarnessError
@@ -167,7 +163,6 @@ from agent.orchestration.models import (
     ActorType,
     OrchestrationError,
 )
-from agent.orchestration.result_verifier import ResultVerifier
 from agent.llm_settings import (
     LLMCompatibilityService,
     LLMSettingsError,
@@ -177,12 +172,15 @@ from agent.http_security import INTERNAL_API_TOKEN_HEADER, authenticate_internal
 from agent.execution_boundary import EXECUTION_CAPABILITY_HEADER, authorize_tms_target
 from agent.phase7_resource_import import (
     import_phase7_resources,
-    repair_missing_fixed_automation_routes,
     sync_reviewed_phase7_resource_metadata,
 )
 from agent.runtime_config import load_agent_environment
 from harness_composition import build_read_only_harness_gateway, build_chat_text_queries
-from shared.connection_pool import PooledConnectionFactory
+from shared.async_work import drain_future, drain_thread
+from channel_composition import bind_dispatchers, start_channels
+from database_composition import open_database
+from plugin_composition import start_direct, start_plugins
+from scheduler_composition import prepare_scheduler
 from shared.identity_repository import IdentityRepository
 from agent.identity_access import authorize_console_request
 from agent.service_v2_process_runtime import (
@@ -194,13 +192,10 @@ from agent.service_v2_process_runtime import (
 from agent.scheduler import (
     begin_scheduler_release_activation,
     consume_scheduler_release_hold,
-    emergency_withdraw_automation_project_jobs,
-    init_scheduler,
     pause_scheduler_for_release,
     reload_scheduler,
     scheduler_release_hold_requested,
     scheduler_runtime_status,
-    sync_project_jobs,
 )
 from agent.tms_runtime import router as tms_router
 from agent.api_contracts import validation_failure
@@ -210,20 +205,13 @@ from agent.tms_runtime.monitoring import configure_feishu_operation
 from agent.tms_runtime.routes import ensure_account_list_cache
 from agent.tms_runtime.routes import update_account_list_cache_status
 from agent.tms_runtime.session_broker import get_session_broker
-from agent.workflow_resource_store import get_saved_workflow_resource, list_workflow_resources
-from agent.tool_executor import ToolExecutor
+from agent.workflow_resource_store import list_workflow_resources
 from feishu.bot import (
-    bind_agent_runtime,
     feishu_event_mode,
-    start_feishu_ws,
-    stop_feishu_ws,
     websocket_enabled,
     websocket_lease_active,
 )
 from feishu.message_handler import (
-    bind_automation_project_entrypoints,
-    bind_feishu_binding_runtime,
-    bind_service_v2_feishu_dispatcher,
     queue_bot_menu_payload,
     queue_im_message_payload,
 )
@@ -233,17 +221,10 @@ from feishu.notify import (
 )
 from tools.feishu_cli_tool import feishu_operation
 from tools.track_waybill_tool import run_track_waybill
-from plugin_core_adapters import build_production_host_primitive_handler_map
 from shared.orchestration_repository import (
     OrchestrationPersistenceError,
-    OrchestrationRepository,
 )
 from shared.business_module_repository import BusinessModuleLifecycleService, BusinessModuleRepository
-
-
-register_tms_session_alert(send_tms_session_disconnected_alert)
-register_finance_alert(send_finance_anomaly_alert)
-configure_feishu_operation(feishu_operation)
 
 
 agent_core: AgentCore | None = None
@@ -351,7 +332,7 @@ def _automation_plugin_health() -> dict[str, Any]:
         }
 
 
-def _orchestration_connection():
+def _orchestration_connection(*, lease: bool = False):
     """Return a transaction-scoped MySQL connection; runtime never runs DDL."""
 
     import pymysql
@@ -365,6 +346,7 @@ def _orchestration_connection():
         database=os.getenv("AGENT_DB_NAME", "agent_db"),
         charset="utf8mb4",
         autocommit=False,
+        **({"read_timeout": 10, "write_timeout": 10} if lease else {}),
         cursorclass=pymysql.cursors.DictCursor,
         **mysql_tls_options(os.getenv("AGENT_DB_SSL_CA")),
     )
@@ -697,8 +679,52 @@ async def _monitor_tms_session_alerts(stop_event: asyncio.Event) -> None:
             await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
 
 
+async def _cancel_task(task: asyncio.Task) -> None:
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+
+def _clear_services() -> None:
+    global AGENT_INTERNAL_API_TOKEN, CONSOLE_IDENTITY_VERIFIER, agent_core
+    global automation_plugin_runtime, automation_project_policy_service, customer_service_ai
+    global plugin_flow_editor, receipt_share_runtime, wechat_bot_runtime, agent_handbook_service, agent_review_service, fee_rule_repository
+    global fee_quote_waybill_reader, fee_draft_service, delivery_bill_finance, delivery_settlement_reader
+    global delivery_balance_types_reader
+    global handbook_try_runtime, knowledge_watch_service
+    global automation_project_entrypoints
+    global feishu_binding_service
+    AGENT_INTERNAL_API_TOKEN = ""
+    CONSOLE_IDENTITY_VERIFIER = agent_core = None
+    automation_plugin_runtime = automation_project_policy_service = customer_service_ai = None
+    plugin_flow_editor = receipt_share_runtime = wechat_bot_runtime = agent_handbook_service = None
+    agent_review_service = fee_rule_repository = fee_quote_waybill_reader = fee_draft_service = None
+    delivery_bill_finance = delivery_settlement_reader = delivery_balance_types_reader = None
+    handbook_try_runtime = knowledge_watch_service = None
+    automation_project_entrypoints = feishu_binding_service = None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Drain admitted work while its dependencies are still available. ExitStack
+    # continues running the other callbacks even if one component cannot stop.
+    services, calls = AsyncExitStack(), AsyncExitStack()
+    try:
+        await _start_agent(services, calls)
+        logger.info("Agent service started instance_id=%s", INSTANCE_ID)
+        read_metrics.start_writer(LOG_DIR)
+        sampler = asyncio.create_task(sample_loop(), name="read-performance")
+        services.push_async_callback(_cancel_task, sampler)
+        yield
+    finally:
+        try:
+            await drain_future(asyncio.create_task(calls.aclose()))
+        finally:
+            await drain_future(asyncio.create_task(services.aclose()))
+        logger.info("Agent service stopped")
+
+
+async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     global AGENT_INTERNAL_API_TOKEN, CONSOLE_IDENTITY_VERIFIER, agent_core
     global automation_plugin_runtime, automation_project_policy_service, customer_service_ai
     global plugin_flow_editor, receipt_share_runtime, wechat_bot_runtime, agent_handbook_service, agent_review_service, fee_rule_repository
@@ -709,15 +735,27 @@ async def lifespan(app: FastAPI):
     global feishu_binding_service
     load_agent_environment()
     setup_logging()
-    AGENT_INTERNAL_API_TOKEN = str(os.getenv("AGENT_INTERNAL_API_TOKEN", "") or "").strip()
+    internal_token = str(os.getenv("AGENT_INTERNAL_API_TOKEN", "") or "").strip()
     console_signing_secret = str(
         os.getenv("CONSOLE_AGENT_SIGNING_SECRET", "") or ""
     ).strip()
     validate_service_identity_secrets(
-        internal_api_token=AGENT_INTERNAL_API_TOKEN,
+        internal_api_token=internal_token,
         console_signing_secret=console_signing_secret,
     )
+    orchestration_connections, repository, lease = await open_database(
+        services, _orchestration_connection, lambda: signal.raise_signal(signal.SIGTERM),
+    )
+    services.callback(_clear_services)
+    AGENT_INTERNAL_API_TOKEN = internal_token
     CONSOLE_IDENTITY_VERIFIER = ConsoleIdentityVerifier(console_signing_secret)
+    for bind, callback in (
+        (register_tms_session_alert, send_tms_session_disconnected_alert),
+        (register_finance_alert, send_finance_anomaly_alert),
+        (configure_feishu_operation, feishu_operation),
+    ):
+        bind(callback)
+        services.callback(bind, None)
     agent_core = AgentCore(
         direct_tool_runners={
             "track_waybill": run_track_waybill,
@@ -727,60 +765,22 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
     logger.info("Agent service starting instance_id=%s pid=%s", INSTANCE_ID, os.getpid())
 
+    services.push_async_callback(runtime.close)
     await runtime.init()
-    # Identity checks and catalog/configuration transactions reuse idle connections:
-    # each fresh cross-region TLS connection costs about 0.27 s. Named locks still
-    # take the unpooled factory (see shared/connection_pool.py).
-    orchestration_connections = PooledConnectionFactory(_orchestration_connection)
-    repository = OrchestrationRepository(orchestration_connections)
-    mysql_version = await asyncio.to_thread(repository.validate_mysql8)
-    await asyncio.to_thread(repository.validate_schema)
-    logger.info("Orchestration persistence ready mysql=%s", mysql_version)
-
-    repaired_routes = await asyncio.to_thread(
-        repair_missing_fixed_automation_routes
-    )
-    if repaired_routes:
-        logger.warning(
-            "Missing fixed automation routes repaired count=%d routes=%s",
-            len(repaired_routes),
-            ",".join(sorted(repaired_routes)),
-        )
-
-    tool_executor = ToolExecutor()
     core_catalog = runtime.registry
-    account_manager = get_account_manager()
-    cursor_secret = production_cursor_secret(os.environ)
-    from agent.automation_plugins.reviewed_primitives import REVIEWED_HOST_PRIMITIVES
-    plugin_handlers = build_production_host_primitive_handler_map(
-        account_manager=account_manager,
-        cursor_secret=cursor_secret,
-        allowed_action_keys=REVIEWED_HOST_PRIMITIVES,
-    )
-    plugin_runtime = await asyncio.to_thread(
-        build_production_automation_plugin_runtime,
-        orchestration_repository=repository,
-        core_catalog=core_catalog,
-        core_executor=tool_executor,
-        account_manager=account_manager,
-        broker_handlers=plugin_handlers,
-        runtime_release_sha=_release_sha(),
-        environ=os.environ,
-        release_hold_provider=scheduler_release_hold_requested,
-        reserved_feishu_command=is_reserved_feishu_command_text,
-    )
-    await plugin_runtime.start()
+    plugin_runtime, account_manager = await start_plugins(services, runtime, repository, _release_sha())
     automation_plugin_runtime = plugin_runtime
-    catalog = plugin_runtime.composite_catalog
-    agent_core.configure_tool_catalog(catalog)
-    business_finance_query = BusinessFinanceQueryService(FinanceRepository(runtime.memory.connection_factory))
+    finance = FinanceRepository(orchestration_connections)
+    business_finance_query = BusinessFinanceQueryService(finance)
     ai_task_gateway = AITaskGateway(runtime.llm, AITaskAuditRepository(runtime.memory.connection_factory))
     # Quote from a screenshot (Feishu/WeChat): the active model reads the address through the same gateway.
     from agent.screenshot_quote import ScreenshotQuoteService
     from feishu.screenshot_quote import bind_screenshot_quote
     bind_screenshot_quote(ScreenshotQuoteService(ai_task_gateway))
+    services.callback(bind_screenshot_quote, None)
     customer_service_ai = build_customer_service_ai(runtime, ai_task_gateway)
     bind_customer_service_ai(customer_service_ai)
+    services.callback(bind_customer_service_ai, None)
     customer_service_ai_repository = CustomerServiceAIRepository(runtime.memory.connection_factory)
     plugin_flow_editor = PluginFlowEditor(ai_task_gateway, sample_providers={
         "customer_problem_auto_reply_v2": lambda: customer_service_ai_repository.flow_samples(limit=200),
@@ -792,24 +792,17 @@ async def lifespan(app: FastAPI):
         "query_business_finance": business_finance_query.run,
         "query_automation_operations": automation_operations_query.run,
     })
-    direct_invocations = DirectPluginInvocationService(
-        PluginInvocationRepository(repository),
-        plugin_runtime.execution_router,
-        ResultVerifier(plugin_runtime.runtime_repository),
-        release_hold_provider=scheduler_release_hold_requested,
-        saved_resource_provider=get_saved_workflow_resource,
-        account_validator=account_manager.require_active_binding_descriptor,
-    )
-    await direct_invocations.startup()
+    direct_invocations = await start_direct(services, calls, repository, plugin_runtime, account_manager, lease)
     runtime.configure_direct_readers({}, invocations=direct_invocations)
-    account_manager.set_credentials_change_guard(direct_invocations.begin_credentials_change)
     business_service = build_business_service(
         catalog=core_catalog, plugin_catalog=plugin_runtime.catalog, invocations=direct_invocations)
     bind_direct_business_service(business_service)
+    services.callback(bind_direct_business_service, None)
     # Customer share links: off unless the deployment's share settings file exists.
     receipt_share_runtime = build_receipt_share_runtime(
         connect=orchestration_connections.unpooled, read_lifecycle=direct_invocations, loop=loop)
     if receipt_share_runtime is not None:
+        services.push_async_callback(receipt_share_runtime.stop)
         receipt_share_runtime.start()
     project_policy_service = AutomationProjectPolicyService(
         repository,
@@ -819,45 +812,7 @@ async def lifespan(app: FastAPI):
         contribution_registry=plugin_runtime.contribution_registry,
         direct_invocations=direct_invocations,
     )
-    # Construct a stopped Scheduler and bind its strict projection callbacks
-    # before runtime generation recovery. A PENDING_PROJECTION generation may
-    # only be acknowledged after the exact Console/Scheduler contribution set
-    # has been refreshed; BLOCKED recovery must install its project tombstone
-    # before any physical trigger can run.
-    release_hold = scheduler_release_hold_requested()
-    scheduler = init_scheduler(
-        runtime,
-        automation_project_invoker=project_policy_service,
-        include_startup_catchup=False,
-    )
-    plugin_runtime.service_effect_driver.bind_scheduler_projection_refresher(
-        lambda: reload_scheduler(
-            runtime,
-            automation_project_invoker=project_policy_service,
-            strict=True,
-        )
-    )
-    plugin_runtime.service_effect_driver.bind_scheduler_project_emergency_withdrawer(
-        emergency_withdraw_automation_project_jobs,
-    )
-    plugin_runtime.service_effect_driver.bind_scheduler_project_syncer(
-        lambda automation_id: sync_project_jobs(
-            runtime,
-            automation_id,
-            automation_project_invoker=project_policy_service,
-        )
-    )
-    await asyncio.to_thread(plugin_runtime.reconcile)
-    await asyncio.to_thread(plugin_runtime.health)
-    default_full_auto = {"changed": 0}
-    if scheduler_release_hold_requested():
-        default_full_auto = await asyncio.to_thread(
-            project_policy_service.ensure_default_full_auto_policies
-        )
-    logger.info(
-        "Automation project durable full-auto defaults changed=%d",
-        default_full_auto.get("changed", 0),
-    )
+    scheduler, release_hold = await prepare_scheduler(services, runtime, project_policy_service, plugin_runtime)
     automation_project_policy_service = project_policy_service
     project_policy_service.identity_access = IdentityRepository(orchestration_connections)
     agent_core.identity_access = project_policy_service.identity_access
@@ -881,14 +836,12 @@ async def lifespan(app: FastAPI):
             contribution_registry=plugin_runtime.contribution_registry,
         ),
     )
-    bind_automation_project_entrypoints(automation_project_entrypoints)
-    bind_feishu_binding_runtime(feishu_binding_service)
     service_v2_feishu_dispatcher = ServiceV2FeishuDispatcher(
         policy_service=project_policy_service,
         contribution_registry=plugin_runtime.contribution_registry,
         resolve_actor=feishu_binding_service.resolve_actor,
     )
-    bind_service_v2_feishu_dispatcher(service_v2_feishu_dispatcher)
+    bind_dispatchers(services, automation_project_entrypoints, feishu_binding_service, service_v2_feishu_dispatcher)
     harness_gateway = build_read_only_harness_gateway(runtime, finance_summary=business_finance_query.run, invocations=direct_invocations)
     from agent.agent_actions.recorder import TurnRecorder
     from agent.agent_actions.trial import HandbookTrial
@@ -917,14 +870,16 @@ async def lifespan(app: FastAPI):
         notify_maintainers=notify_handbook_maintainers)
     from shared.fee_rule_repository import FeeRuleRepository
     fee_rule_repository = FeeRuleRepository(runtime.memory.connection_factory)
+    from feishu.review_requests import bind_review_service
     agent_review_service = _agent_review_service(runtime, project_policy_service, business_service)
+    services.callback(bind_review_service, None)
     knowledge_watch_service = _knowledge_watch_service(runtime, fee_rule_repository)
     fee_draft_service = _fee_draft_service(runtime, fee_rule_repository, ai_task_gateway)
     fee_quote_waybill_reader = _fee_quote_waybill_reader(business_service)
     # 财务 → 派件账单：融辉结算明细经普通业务接口读取，派件记录在 finance_db（迁移 093）。
     delivery_settlement_reader = settlement_reader_for(business_service)
     delivery_balance_types_reader = balance_types_reader_for(business_service)
-    delivery_bill_finance = FinanceRepository(runtime.memory.connection_factory)
+    delivery_bill_finance = finance
     agent_business_actions = _agent_business_actions(business_service, runtime, asyncio.get_running_loop(),
                                                      project_policy_service.identity_access)
     agent_business_actions.reviews = agent_review_service
@@ -943,30 +898,43 @@ async def lifespan(app: FastAPI):
         ).display_name,
     )
     handbook_try_runtime = process_service_v2_runtime
-    harness_runtime_status = await asyncio.to_thread(process_service_v2_runtime.start)
+    services.callback(process_service_v2_runtime.stop)
+    harness_runtime_status = await drain_thread(process_service_v2_runtime.start)
     runtime.configure_conversations(process_service_v2_runtime.conversations)
     logger.info("AI assistant runtime status=%s availability=%s", harness_runtime_status.status, harness_runtime_status.availability)
     runtime.configure_execution_runtime(plugin_runtime.execution_router)
-    bind_agent_runtime(runtime, loop)
 
-    async def handle_session_restored(account_id: str) -> None:
-        # A restored login only makes future calls available; ended calls stay ended.
-        await asyncio.to_thread(
-            plugin_runtime.reconcile_after_dependency_change,
-            account_id=account_id,
-        )
+    restored_tasks: set[asyncio.Task] = set()
+    closing = False
+
+    async def reconcile_account(account_id: str) -> None:
+        try:
+            await drain_thread(plugin_runtime.reconcile_after_dependency_change, account_id=account_id)
+        except Exception:
+            logger.exception("Session restoration reconciliation failed")
+
+    def reconcile(account_id: str) -> None:
+        if not closing:
+            task = asyncio.create_task(reconcile_account(account_id))
+            restored_tasks.add(task)
+            task.add_done_callback(restored_tasks.discard)
 
     def on_session_restored(payload: dict) -> bool:
         account_id = str((payload or {}).get("account_id") or "").strip()
-        if not account_id:
+        if not account_id or closing:
             return False
-        loop.call_soon_threadsafe(
-            asyncio.create_task,
-            handle_session_restored(account_id),
-        )
+        loop.call_soon_threadsafe(reconcile, account_id)
         return True
 
+    async def stop_reconciliation() -> None:
+        nonlocal closing
+        closing = True
+        register_account_session_restored(None)
+        if restored_tasks:
+            await asyncio.gather(*restored_tasks, return_exceptions=True)
+
     register_account_session_restored(on_session_restored)
+    services.push_async_callback(stop_reconciliation)
 
     scheduler.start(paused=release_hold)
     logger.info(
@@ -975,21 +943,14 @@ async def lifespan(app: FastAPI):
         "paused_for_release" if release_hold else "running",
     )
 
-    if websocket_enabled():
-        await start_feishu_ws(runtime)
-    else:
-        logger.info("Feishu webhook mode enabled: %s", feishu_event_mode())
-
-    # WeChat devices share the Feishu chat pipeline and identity checks.
-    wechat_bot_runtime = WeChatBotRuntime(
-        connect=orchestration_connections, lease_connect=_orchestration_connection,
-        identities=project_policy_service.identity_access)
-    wechat_bot_runtime.start()
+    wechat_bot_runtime = await start_channels(
+        services, runtime, orchestration_connections, project_policy_service.identity_access)
 
     tms_session_alert_stop = asyncio.Event()
-    tms_session_alert_task = None
     if _should_start_tms_session_alert_monitor():
         tms_session_alert_task = asyncio.create_task(_monitor_tms_session_alerts(tms_session_alert_stop))
+        services.push_async_callback(_cancel_task, tms_session_alert_task)
+        services.callback(tms_session_alert_stop.set)
     else:
         logger.info("TMS session alert monitor skipped because this instance does not hold the Feishu lease.")
 
@@ -1008,71 +969,21 @@ async def lifespan(app: FastAPI):
             logger.warning("Workflow resource catalog warm-up failed")
 
     resource_catalog_warm_task = asyncio.create_task(
-        asyncio.to_thread(warm_workflow_resource_catalog),
+        drain_thread(warm_workflow_resource_catalog),
         name="workflow-resource-catalog-warm-up",
     )
+
+    services.push_async_callback(_cancel_task, resource_catalog_warm_task)
 
     from agent.knowledge_watch import run_daily as run_daily_knowledge_scan
     knowledge_watch_task = asyncio.create_task(run_daily_knowledge_scan(knowledge_watch_service),
                                                name="knowledge-sources-daily-scan")
+    services.push_async_callback(_cancel_task, knowledge_watch_task)
     # 学习扫描（2026-12-04）：每天把同事在原站直接回复的问题件存成案例。
     from agent.customer_service_ai import run_daily_learning
     customer_learning_task = asyncio.create_task(run_daily_learning(customer_service_ai),
                                                  name="customer-service-learning-scan")
-
-    logger.info("Agent service started instance_id=%s", INSTANCE_ID)
-    read_metrics.start_writer(LOG_DIR)
-    sampler = asyncio.create_task(sample_loop(), name="read-performance")
-    try:
-        yield
-    finally:
-        sampler.cancel()
-        with suppress(asyncio.CancelledError):
-            await sampler
-    bind_screenshot_quote(None)
-    knowledge_watch_task.cancel()
-    customer_learning_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await knowledge_watch_task
-    with suppress(asyncio.CancelledError):
-        await customer_learning_task
-
-    logger.info("Agent service shutting down instance_id=%s", INSTANCE_ID)
-    if receipt_share_runtime is not None:
-        await receipt_share_runtime.stop()
-        receipt_share_runtime = None
-    process_service_v2_runtime.stop()
-    if tms_session_alert_task is not None:
-        tms_session_alert_stop.set()
-        tms_session_alert_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await tms_session_alert_task
-    if not resource_catalog_warm_task.done():
-        resource_catalog_warm_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await resource_catalog_warm_task
-    scheduler.shutdown(wait=False)
-    register_account_session_restored(None)
-    bind_automation_project_entrypoints(None)
-    if wechat_bot_runtime is not None:
-        await wechat_bot_runtime.stop()
-        wechat_bot_runtime = None
-    bind_feishu_binding_runtime(None)
-    bind_service_v2_feishu_dispatcher(None)
-    await stop_feishu_ws()
-    await direct_invocations.stop()
-    bind_direct_business_service(None)
-    await plugin_runtime.stop()
-    await runtime.close()
-    orchestration_connections.close()
-    automation_plugin_runtime = None
-    automation_project_entrypoints = None
-    feishu_binding_service = None
-    automation_project_policy_service = None
-    agent_core = None
-    CONSOLE_IDENTITY_VERIFIER = None
-    account_manager.set_credentials_change_guard(None)
-    logger.info("Agent service stopped")
+    services.push_async_callback(_cancel_task, customer_learning_task)
 
 
 app = FastAPI(title="Logistics Agent", version="0.1.0", lifespan=lifespan)

@@ -90,6 +90,8 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 
 ## 修改入口
 
+- HTTP 表单、JSON、重定向和响应压缩统一在 `services/http_io.py`，同源写校验只在 `services/auth.py` 定义。全局模型设置使用显式注入的 `LLMSettingsService`。运单列表只读分页和全筛选金额异常数，完整金额汇总仍由 `DocumentRepository.search_waybills` 提供。
+
 - 改首页、模块页、公共导航、页面文案：
   - `app.py`
   - `navigation.py`

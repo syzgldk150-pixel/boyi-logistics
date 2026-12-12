@@ -255,21 +255,6 @@ class TmsProxyServiceMixin:
         )
         return True
 
-    def _parse_json_body(self, handler: BaseHTTPRequestHandler) -> dict[str, Any]:
-        content_length = int(handler.headers.get("Content-Length", 0))
-        raw = handler.rfile.read(content_length) if content_length else b""
-        if not raw:
-            return {}
-        try:
-            body = json.loads(raw.decode("utf-8"))
-        except Exception:
-            return {}
-        return body if isinstance(body, dict) else {}
-
-    def _read_request_body(self, handler: BaseHTTPRequestHandler) -> bytes:
-        content_length = int(handler.headers.get("Content-Length", 0) or 0)
-        return handler.rfile.read(content_length) if content_length else b""
-
     def _yunda_live_remote_path(self, path: str, *, proxy_prefix: str = YUNDA_LIVE_PROXY_PREFIX) -> str:
         raw_path = str(path or "").strip()
         if raw_path.rstrip("/") == proxy_prefix:

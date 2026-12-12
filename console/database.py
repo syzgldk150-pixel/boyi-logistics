@@ -1844,14 +1844,15 @@ class DocumentRepository:
         *,
         page: int = 1,
         page_size: int = 50,
+        include_amounts: bool = True,
     ) -> dict[str, Any]:
-        """查询已经开单的运单列表，并返回按当前筛选条件计算的汇总。"""
+        """Return one page with either full totals or just the list's validity warning."""
         filters = filters or {}
         page = max(int(page or 1), 1)
         page_size = min(max(int(page_size or 50), 10), 100)
-        offset = (page - 1) * page_size
         where_sql, params = self._build_waybill_search_where(filters)
-        table = self._waybill_query_table(str(filters.get("source", "") or "").strip().lower())
+        source = str(filters.get("source", "") or "").strip().lower()
+        table = self._waybill_query_table(source)
 
         count_sql = f"SELECT COUNT(*) AS row_count FROM {table} WHERE {where_sql}"
         rows_sql = (
@@ -1861,12 +1862,12 @@ class DocumentRepository:
         )
         platform_amounts = (
             "NULL AS recorded_cost, NULL AS to_pay_amount"
-            if filters.get("source") in {"manual", "ocr"}
+            if source in {"manual", "ocr"}
             else "recorded_cost, to_pay_amount"
         )
         summary_sql = (
-            "SELECT source, created_at, open_date, freight_fee, transfer_fee, "
-            f"payment_method, cod_amount, {platform_amounts} FROM {table} WHERE {where_sql}"
+            "SELECT source, created_at, open_date, freight_fee, payment_method, cod_amount, "
+            f"{platform_amounts} FROM {table} WHERE {where_sql}"
         )
 
         with self.connect() as connection:
@@ -1874,22 +1875,25 @@ class DocumentRepository:
             # Keep count, page and summary in one repeatable-read snapshot.
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
-            cursor.execute(count_sql, params)
-            total_row = cursor.fetchone() or {"row_count": 0}
-            total = int(total_row.get("row_count") or 0)
+            if include_amounts:
+                cursor.execute(count_sql, params)
+                total = int(cursor.fetchone()["row_count"])
+                cursor.execute(summary_sql, params)
+                summary_rows = cursor.fetchall()
+            else:
+                summary = self._waybill_list_summary(cursor, table, where_sql, params, source, summary_sql)
+                total = summary["total"]
             total_pages = max((total + page_size - 1) // page_size, 1)
             page = min(page, total_pages)
             offset = (page - 1) * page_size
-
             cursor.execute(rows_sql, [*params, page_size, offset])
             rows = [self._row_to_waybill(row) for row in cursor.fetchall()]
 
-            cursor.execute(summary_sql, params)
-            summary_rows = cursor.fetchall()
-
+        if include_amounts:
+            summary = self._build_waybill_search_summary(summary_rows, total)
         return {
             "rows": rows,
-            "summary": self._build_waybill_search_summary(summary_rows, total),
+            "summary": summary,
             "pagination": {
                 "page": page,
                 "page_size": page_size,
@@ -1900,6 +1904,42 @@ class DocumentRepository:
                 "has_next": page < total_pages,
             },
         }
+
+    def _waybill_list_summary(self, cursor, table, where_sql, params, source, summary_sql):
+        """Count all matches and missing platform fields in the page's read snapshot.
+
+        Only plain, safely representable decimal text takes the SQL fast path.
+        All other formats go back through the existing source-specific Python
+        rules, including currency marks, exponents, invalid strings and COD.
+        """
+        def plain(field):
+            return f"COALESCE({field}, '') REGEXP '^([+-]?[0-9]{{1,24}}([.][0-9]{{1,6}})?)?$'"
+
+        local = f"WHEN {plain('freight_fee')} AND {plain('cod_amount')} THEN 0"
+        if source in {"manual", "ocr"}:
+            classification = f"CASE {local} ELSE -1 END"
+        else:
+            classification = (
+                "CASE WHEN source IN ('ronghui', 'yunda') THEN "
+                f"CASE WHEN {plain('recorded_cost')} AND {plain('to_pay_amount')} THEN "
+                "(COALESCE(OCTET_LENGTH(recorded_cost), 0) = 0) + "
+                "(COALESCE(OCTET_LENGTH(to_pay_amount), 0) = 0) ELSE -1 END "
+                f"{local} ELSE -1 END"
+            )
+        cursor.execute(
+            f"SELECT {classification} AS missing_fields, COUNT(*) AS n "
+            f"FROM {table} WHERE {where_sql} GROUP BY missing_fields", params,
+        )
+        counts = {int(row["missing_fields"]): int(row["n"]) for row in cursor.fetchall()}
+        invalid = counts.get(1, 0) + 2 * counts.get(2, 0)
+        if counts.get(-1):
+            cursor.execute(f"{summary_sql} AND ({classification}) = -1", params)
+            unusual = cursor.fetchall()
+            if len(unusual) != counts[-1]:
+                raise RuntimeError("运单金额核对行数不一致")
+            for row in unusual:
+                invalid += int(self._waybill_opening_cost(row)[1]) + int(self._waybill_pickup_payment(row)[1])
+        return {"total": sum(counts.values()), "invalid_money_count": invalid}
 
     def get_waybill_rows_by_keys(self, keys: list[tuple[str, int]]) -> list[dict[str, Any]]:
         """List rows of exactly these (source, id) keys, mapped like ``search_waybills``.

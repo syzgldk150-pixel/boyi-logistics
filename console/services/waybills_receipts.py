@@ -384,7 +384,9 @@ class WaybillsReceiptsServiceMixin:
 
         if has_active_filters and not live_pending and not (provider_query and source_refresh is None):
             try:
-                result = self.repository.search_waybills(filters, page=page, page_size=page_size)
+                result = self.repository.search_waybills(
+                    filters, page=page, page_size=page_size, include_amounts=False,
+                )
                 db_error = ""
             except Exception as exc:
                 result = empty_result()

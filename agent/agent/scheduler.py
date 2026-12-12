@@ -225,6 +225,16 @@ def init_scheduler(
     return _scheduler
 
 
+def shutdown_scheduler() -> None:
+    """Discard the stopped projection too if initialization failed before start."""
+    global _scheduler, _automation_project_invoker, _include_startup_catchup_for_process
+    scheduler, _scheduler = _scheduler, None
+    _automation_project_invoker = None
+    _include_startup_catchup_for_process = False
+    if scheduler is not None and scheduler.running:
+        scheduler.shutdown(wait=False)
+
+
 def _load_tasks_from_db(
     agent_core,
     *,

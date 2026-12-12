@@ -156,7 +156,7 @@ def _resolve_mysql_host() -> str:
     return "127.0.0.1"
 
 
-def _connect():
+def _connect(*, autocommit: bool = True):
     return pymysql.connect(
         host=_resolve_mysql_host(),
         port=_env_int_first(("AGENT_DB_PORT", "DOCFLOW_MYSQL_PORT"), 3306),
@@ -164,7 +164,7 @@ def _connect():
         password=_env_first(("AGENT_DB_PASS", "DOCFLOW_MYSQL_PASSWORD"), ""),
         database=_env_first(("AGENT_DB_NAME", "DOCFLOW_MYSQL_DATABASE"), "agent_db"),
         charset="utf8mb4",
-        autocommit=True,
+        autocommit=autocommit,
         cursorclass=pymysql.cursors.DictCursor,
         **mysql_tls_options(_env_first(("AGENT_DB_SSL_CA", "DOCFLOW_MYSQL_SSL_CA"), "")),
     )

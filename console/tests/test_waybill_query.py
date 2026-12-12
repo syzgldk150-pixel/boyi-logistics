@@ -104,7 +104,8 @@ class _WaybillRepo:
             },
         }
 
-    def search_waybills(self, filters, *, page, page_size):
+    def search_waybills(self, filters, *, page, page_size, include_amounts=True):
+        assert not include_amounts
         self.calls.append({"filters": dict(filters), "page": page, "page_size": page_size})
         return self.result
 

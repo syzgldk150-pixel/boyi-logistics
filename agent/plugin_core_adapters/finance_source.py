@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from agent.automation_plugins.finance_source_handlers import FinanceSourcePorts, build_finance_source_handler_map
-from plugin_core_adapters.waybill_query import waybill_connection
 from shared.finance import FinanceRepository
 
 
+def _finance_connection():
+    from tools.phase7_mysql_store import _connect
+    return _connect(autocommit=False)
+
+
 def build_production_finance_source_ports(*, connection_factory=None) -> FinanceSourcePorts:
-    repository = FinanceRepository(connection_factory or waybill_connection)
+    repository = FinanceRepository(connection_factory or _finance_connection)
     return FinanceSourcePorts(
         list_sources=repository.producer_sources,
         read_file=repository.read_source_file,

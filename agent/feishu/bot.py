@@ -29,7 +29,7 @@ def bind_agent_runtime(agent_core, agent_loop=None):
     """绑定飞书事件处理所需的 Agent 运行时上下文。"""
     global _agent_core, _agent_loop
     _agent_core = agent_core
-    if agent_loop is not None:
+    if agent_loop is not None or agent_core is None:
         _agent_loop = agent_loop
 
 

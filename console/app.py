@@ -13,7 +13,8 @@ from console.services.finance_ledger import FinanceLedgerServiceMixin
 from console.services.finance_platform_bills import FinancePlatformBillsServiceMixin
 from console.services.finance_delivery_bills import FinanceDeliveryBillsServiceMixin
 from console.services.monitoring_finance import MonitoringFinanceServiceMixin
-from console.services.llm_settings import LLMSettingsServiceMixin
+from console.services.llm_settings import LLMSettingsService
+from console.services.http_io import ConsoleHTTPIO
 from console.services.handbook import HandbookServiceMixin
 from console.services.reviews import ReviewsServiceMixin
 from console.services.complaint_cases import ComplaintCasesServiceMixin
@@ -56,7 +57,7 @@ class LocalDocFlowApp(
     AgentApiServiceMixin,
     ControlPlaneServiceMixin,
     HarnessServiceMixin,
-    LLMSettingsServiceMixin,
+    ConsoleHTTPIO,
     HandbookServiceMixin,
     ReviewsServiceMixin,
     MonitoringFinanceServiceMixin,
@@ -76,6 +77,14 @@ class LocalDocFlowApp(
     BusinessModulesServiceMixin,
     WarehouseMonitorServiceMixin,
 ):
+    @property
+    def llm_settings(self) -> LLMSettingsService:
+        return LLMSettingsService(
+            template_env=self.template_env, app_title=self.settings.app_title,
+            _agent_request=self._agent_request, _require_same_origin_write=self._require_same_origin_write,
+            _parse_json_body=self._parse_json_body, _send_json=self._send_json, _send_html=self._send_html,
+        )
+
     def __init__(self) -> None:
         self.settings = load_settings()
         self.template_store = TemplateStore(self.settings)

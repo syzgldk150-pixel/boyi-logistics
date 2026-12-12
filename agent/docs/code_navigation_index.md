@@ -109,6 +109,9 @@ updated: 2026-12-12
 
 ## 按目录理解职责
 
+- Agent 启停入口在 `main.py`。同一运行库独占与连接池见 `database_composition.py`，插件和 Direct 见 `plugin_composition.py`，计划投影见 `scheduler_composition.py`，飞书与微信启动见 `channel_composition.py`。关停、重入和启动失败回归见 `../tests/test_agent_lifecycle.py`。
+- Console 的 HTTP 请求解析和响应见 `../console/services/http_io.py`，写入来源校验见 `../console/services/auth.py`，模型设置由 `../console/app.py` 注入服务。列表金额异常统计与完整汇总见 `../console/database.py`。
+
 ### `console/`
 
 - 负责服务器控制台和本地控制台的页面、路由、表单、OCR 工作区，以及已合并插件生命周期与专属设置入口的自动化页。

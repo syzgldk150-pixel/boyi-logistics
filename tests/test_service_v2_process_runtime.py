@@ -137,15 +137,11 @@ def test_composition_root_owns_lifecycle_without_adding_an_http_transport() -> N
             "app = FastAPI"
         )
     ]
-    assert lifespan.index("ServiceV2ProcessRuntime(") < lifespan.index(
-        "process_service_v2_runtime.start"
-    )
-    assert lifespan.index("process_service_v2_runtime.start") < lifespan.index(
-        "    yield"
-    )
-    assert lifespan.index("    yield") < lifespan.index(
-        "process_service_v2_runtime.stop"
-    )
+    assert lifespan.index("await _start_agent(services, calls)") < lifespan.index("    yield")
+    assert lifespan.index("    yield") < lifespan.index("calls.aclose()") < lifespan.index("services.aclose()")
+    assert (lifespan.index("ServiceV2ProcessRuntime(")
+            < lifespan.index("services.callback(process_service_v2_runtime.stop)")
+            < lifespan.index("drain_thread(process_service_v2_runtime.start)"))
     assert '@app.post("/webhook/{path:path}")' in main_source
 
     ingress_source = (

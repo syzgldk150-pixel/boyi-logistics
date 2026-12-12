@@ -8,6 +8,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from shared.async_work import drain_future
+
 # User-facing direct reads get their own workers. The loop's default executor
 # has min(32, cpu+4) threads (6 on the 2-core ECS) and is shared with plugin
 # Broker/Host calls; a running collector filled it and queued page queries
@@ -25,5 +27,5 @@ async def call_blocking(function: Callable[..., Any], *args: Any, timeout_sec: f
         return await asyncio.wait_for(asyncio.shield(operation), timeout=timeout_sec)
     except (asyncio.TimeoutError, asyncio.CancelledError):
         # Cancelling the awaiter cannot stop a running requests/DB call.
-        await asyncio.gather(operation, return_exceptions=True)
+        await drain_future(asyncio.gather(operation, return_exceptions=True))
         raise

@@ -265,13 +265,13 @@ def test_windows_worker_routes_are_not_mounted(
 
 
 def test_main_wires_the_fixed_feishu_command_reservation_into_the_registry() -> None:
-    main_tree = ast.parse((REPOSITORY_ROOT / "agent" / "main.py").read_text("utf-8"))
+    main_tree = ast.parse((REPOSITORY_ROOT / "agent" / "plugin_composition.py").read_text("utf-8"))
     runtime_calls = [
         node
         for node in ast.walk(main_tree)
         if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "to_thread"
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "drain_thread"
         and node.args
         and isinstance(node.args[0], ast.Name)
         and node.args[0].id == "build_production_automation_plugin_runtime"

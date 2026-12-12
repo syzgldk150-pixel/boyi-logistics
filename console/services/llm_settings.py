@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from http import HTTPStatus
-from urllib.parse import urlparse
+from http.server import BaseHTTPRequestHandler
+from typing import Callable
 
-from console.app_support import *  # noqa: F403
+from jinja2 import Environment
+
+from console.app_support import current_admin_user
 
 
-class LLMSettingsServiceMixin:
+@dataclass(frozen=True)
+class LLMSettingsService:
+    template_env: Environment
+    app_title: str
+    _agent_request: Callable
+    _require_same_origin_write: Callable
+    _parse_json_body: Callable
+    _send_json: Callable
+    _send_html: Callable
+
     def _is_super_admin(self, handler: BaseHTTPRequestHandler) -> bool:
         user = getattr(handler, "current_admin_user", None) or current_admin_user() or {}
         return (
@@ -31,39 +44,22 @@ class LLMSettingsServiceMixin:
         )
         return False
 
-    def _require_same_origin_write(self, handler: BaseHTTPRequestHandler) -> bool:
-        host = str(handler.headers.get("Host") or "").strip().lower()
-        source = str(handler.headers.get("Origin") or handler.headers.get("Referer") or "").strip()
-        parsed = urlparse(source)
-        if host and parsed.scheme in {"http", "https"} and parsed.netloc.lower() == host:
-            return True
-        self._send_json(
-            handler,
-            HTTPStatus.FORBIDDEN,
-            {
-                "ok": False,
-                "error_code": "CSRF_ORIGIN_REJECTED",
-                "message": "The model settings write request did not pass same-origin validation.",
-            },
-        )
-        return False
-
     @staticmethod
     def _llm_actor(handler: BaseHTTPRequestHandler) -> str:
         user = getattr(handler, "current_admin_user", None) or current_admin_user() or {}
         return str(user.get("username") or user.get("display_name") or "").strip()
 
-    def _render_llm_settings(self, handler: BaseHTTPRequestHandler, query: dict) -> None:
+    def render(self, handler: BaseHTTPRequestHandler, query: dict) -> None:
         template = self.template_env.get_template("llm_settings.html")
         body = template.render(
-            app_title=self.settings.app_title,
+            app_title=self.app_title,
             is_super_admin=self._is_super_admin(handler),
             message=query.get("message", [""])[0],
             message_kind=query.get("kind", ["info"])[0],
         )
         self._send_html(handler, body)
 
-    def _handle_llm_settings_get(self, handler: BaseHTTPRequestHandler, action: str) -> None:
+    def get(self, handler: BaseHTTPRequestHandler, action: str) -> None:
         if action == "audit" and not self._require_llm_super_admin(handler):
             return
         endpoint = "/internal/v1/admin/llm/audit" if action == "audit" else "/internal/v1/admin/llm/config"
@@ -110,7 +106,7 @@ class LLMSettingsServiceMixin:
             }
         self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": payload})
 
-    def _handle_llm_settings_post(self, handler: BaseHTTPRequestHandler, action: str) -> None:
+    def post(self, handler: BaseHTTPRequestHandler, action: str) -> None:
         if not self._require_llm_super_admin(handler) or not self._require_same_origin_write(handler):
             return
         body = self._parse_json_body(handler)

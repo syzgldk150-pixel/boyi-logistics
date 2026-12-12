@@ -7,13 +7,13 @@ from typing import Any
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
     if path == "/settings/llm":
-        app._render_llm_settings(handler, query)
+        app.llm_settings.render(handler, query)
         return True
     if path == "/settings/llm/status":
-        app._handle_llm_settings_get(handler, "status")
+        app.llm_settings.get(handler, "status")
         return True
     if path == "/settings/llm/audit":
-        app._handle_llm_settings_get(handler, "audit")
+        app.llm_settings.get(handler, "audit")
         return True
     return False
 
@@ -28,6 +28,6 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
         "/settings/llm/credentials/clear": "clear",
     }.get(path)
     if action:
-        app._handle_llm_settings_post(handler, action)
+        app.llm_settings.post(handler, action)
         return True
     return False

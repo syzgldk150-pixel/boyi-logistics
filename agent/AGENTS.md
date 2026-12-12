@@ -103,6 +103,8 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 
 ## 直接调用与插件运行时
 
+- 启停由 `main.py` 的退出栈管理，数据库、插件、调度及消息渠道分别在 `database_composition.py`、`plugin_composition.py`、`scheduler_composition.py` 和 `channel_composition.py` 组合。Agent 须独占运行库对应的 MySQL 命名锁，清理中断调用前复核所有权，停服排空后释放。财务仓储只接收关闭自动提交的连接。
+
 - Webhook/Event 状态中的所有 `READY` 简称都必须解释为“持久注册与当前进程可信 `ServiceV2ManagedIngress` 绑定同时有效”的离线 backend；未绑定调用返回 `PROJECT_RUNTIME_PROJECTION_STALE`。该状态不代表公网入口、外部事件源或可靠投递。
 - EXT006 的结构边界固定为：`automation_plugins/production_snapshot.py` 只编译闭合 generation 快照，`automation_plugins/production_projection_identity.py` 只维护进程投影精确 CAS 身份，migration 034 的 activation journal/reverse/block 仓储只位于 `../shared/automation_plugin_generation_transition_repository.py`；禁止把这些职责复制回聚合模块。
 - EXT007 的 Service v2 离线开发入口固定为 `scripts/service_v2_plugin.py`，源码/打包、报告和真实本地模拟器职责分别位于 `agent/automation_plugins/developer_v2.py`、`developer_reports_v2.py` 与 `developer_simulator_v2.py`，Manifest 编辑器 Schema 位于 `extension_sdk/schemas/manifest-v2.schema.json`，完整边界见 `docs/service_v2_developer_tooling.md` 与 `../docs/plugin-platform-v2.md`。从仓库根目录以 `PYTHONPATH=agent python -m scripts.service_v2_plugin` 运行 `init/validate/package/inspect/permissions/diff/test`；源码根只允许 `manifest.json + payload/`，以及 Manifest 声明时固定的 `settings/` 静态设置页，必须先按名称拒绝敏感候选再读取，ZIP 必须确定性生成且不可覆盖。`validate/inspect/permissions/diff` 只作已验证工件的离线投影，`diff` 不声明项目兼容；`test` 只接受闭合场景并要求真实 `bwrap + prlimit`、无网络、最小环境、一次性本地 capability 和受信系统 Python 3.10，依赖环境未支持时显式失败。该工具链绝不连接生产、安装插件、创建 grant 或改变授权。

@@ -3,7 +3,7 @@ import io
 import unittest
 from pathlib import Path
 
-from console.services.documents import DocumentServiceMixin
+from console.app import LocalDocFlowApp
 
 
 CONSOLE_DIR = Path(__file__).resolve().parents[1]
@@ -33,7 +33,7 @@ class _Handler:
 
 class StaticAssetPerformanceTests(unittest.TestCase):
     def setUp(self):
-        self.service = object.__new__(DocumentServiceMixin)
+        self.service = object.__new__(LocalDocFlowApp)
 
     def test_versioned_static_asset_is_gzipped_and_immutable(self):
         handler = _Handler(

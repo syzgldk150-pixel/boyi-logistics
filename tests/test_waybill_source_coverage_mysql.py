@@ -647,3 +647,53 @@ def test_session_reuses_one_connection_and_reads_coverage_by_range(database):
         session.read_cached(source="ronghui", date_from=DAY, date_to=DAY)
     assert len(opened) == 1
     assert list(coverage) == [DAY] and coverage[DAY]["record_count"] == 1
+
+
+def test_list_mode_preserves_whole_filter_warning_and_page(manual_repository):
+    repo = manual_repository
+    for amount in ("0", "0.00", "￥1,234.50元", "1e2", "wrong", "9" * 30):
+        repo.create_manual_waybill({"open_date": "2026/09/16", "freight_fee": amount,
+                                    "payment_method": "到付", "receipt_required": "0"})
+    with repo.connect() as connection, connection.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO waybills (source, waybill_no, recorded_cost, to_pay_amount, receiver_address,"
+            " goods_name_lines, package_type_lines, quantity_lines, remark, created_at, updated_at)"
+            " VALUES (%s,%s,%s,%s,'','','','','',NOW(),NOW())",
+            [(source, f"fixture-{i}", cost, payment)
+             for source in ("ronghui", "yunda")
+             for i, (cost, payment) in enumerate([(None, None), ("", "0"), ("0", "0.00"), ("12.50", None),
+                                                   ("1e2", "￥10元"), ("wrong", None), ("-1.1", "2.50")])],
+        )
+    for filters in ({}, {"source": "manual"}, {"source": "ronghui"}, {"source": "yunda"},
+                    {"source": "ocr"}, {"q": "missing"}, {"q": "fixture-1"}):
+        full = repo.search_waybills(filters, page=5, page_size=10)
+        page = repo.search_waybills(filters, page=5, page_size=10, include_amounts=False)
+        assert page["rows"] == full["rows"]
+        assert page["pagination"] == full["pagination"]
+        assert page["summary"] == {k: full["summary"][k] for k in ("total", "invalid_money_count")}
+    assert repo.search_waybills({"source": "yunda"}, include_amounts=False)["summary"] == {
+        "total": 7, "invalid_money_count": 6,
+    }
+
+
+def test_list_mode_fetches_only_page_and_aggregates_for_plain_amounts(manual_repository, monkeypatch):
+    repo = manual_repository
+    with repo.connect() as connection, connection.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO waybills (source, waybill_no, recorded_cost, to_pay_amount, receiver_address,"
+            " goods_name_lines, package_type_lines, quantity_lines, remark, created_at, updated_at)"
+            " VALUES ('yunda',%s,%s,'0','','','','','',NOW(),NOW())",
+            [(f"fixture-{i}", str(i)) for i in range(250)],
+        )
+    fetched = []
+    original = pymysql.cursors.DictCursor.fetchall
+
+    def observe(cursor):
+        records = original(cursor)
+        fetched.append(len(records))
+        return records
+
+    monkeypatch.setattr(pymysql.cursors.DictCursor, "fetchall", observe)
+    page = repo.search_waybills({"source": "yunda"}, page=2, page_size=50, include_amounts=False)
+    assert page["summary"] == {"total": 250, "invalid_money_count": 0}
+    assert page["pagination"]["page"] == 2 and fetched == [1, 50]

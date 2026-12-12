@@ -75,6 +75,10 @@ class FinanceRepository(
 
     @staticmethod
     def _cursor_scope(connection: Any) -> Iterator[Any]:
+        # SELECT FOR UPDATE, the business rows and finance_events share one transaction.
+        # PyMySQL exposes the current server flag without an extra round trip.
+        if connection.get_autocommit():
+            raise RuntimeError("FinanceRepository requires autocommit=False")
         cursor = connection.cursor()
         try:
             # Each statement sees the latest committed rows instead of a snapshot

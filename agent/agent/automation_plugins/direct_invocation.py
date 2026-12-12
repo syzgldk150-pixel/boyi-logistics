@@ -6,6 +6,7 @@ import copy
 import inspect
 import threading
 import uuid
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ from shared.automation_project_authorization import canonical_sha256
 from shared.execution_resource_journal import EXECUTION_RESOURCE_KEYS
 from shared.plugin_invocation_repository import TERMINAL_INVOCATION_STATUSES, invocation_write_receipts
 from shared.redaction import redact_text
-from shared.async_work import drain_thread as _preflight_thread
+from shared.async_work import drain_future, drain_thread as _preflight_thread
 
 
 @dataclass(frozen=True)
@@ -179,18 +180,15 @@ class DirectPluginInvocationService:
             if set(account_ids) & self._changing_accounts:
                 raise OrchestrationError("ACCOUNT_EXECUTION_BUSY", "所需账号正在更新，请稍后重新查询")
             task = asyncio.create_task(handler())
-            self._active_reads[token] = {"task": task, "account_ids": frozenset(account_ids), "operation": operation}
+            # A chat adapter can own a different event loop from the stop caller.
+            drained = Future()
+            self._active_reads[token] = {"drained": drained, "account_ids": frozenset(account_ids), "operation": operation}
         try:
-            try:
-                return await asyncio.shield(task)
-            except asyncio.CancelledError:
-                # HTTP disconnect/caller cancellation cannot stop to_thread.
-                # Keep the read alive and counted until the actual port ends.
-                await asyncio.gather(task, return_exceptions=True)
-                raise
+            return await drain_future(task)
         finally:
             with self._lock:
                 self._active_reads.pop(token, None)
+            drained.set_result(None)
 
     def begin_credentials_change(self, account_id: str):
         """Serialize a credential mutation with actual active account users."""
@@ -379,12 +377,7 @@ class DirectPluginInvocationService:
             raw = await self.executor.execute(capability, arguments, trusted_invocation_context={"invocation_id": call_id, "_automation_project_invocation": invocation.to_dict()})
             request = InvocationVerificationRequest(str(capability["name"]), arguments, OperationType(str(capability["operation_type"])))
             verification = asyncio.create_task(asyncio.to_thread(self.verifier.verify, request, raw, capability))
-            try:
-                outcome = await asyncio.shield(verification)
-            except asyncio.CancelledError:
-                # The plugin has ended, but verification can still finalize
-                # durable receipts. Keep ownership until its actual result.
-                outcome = await verification
+            outcome = await drain_future(verification, preserve_result=True)
             result = outcome.result.to_dict() if outcome.result is not None else dict(raw)
             async def finish():
                 current = await asyncio.to_thread(self.repository.get, call_id)
@@ -395,13 +388,7 @@ class DirectPluginInvocationService:
                     await asyncio.to_thread(self._publish_result, call_id, invocation.automation_id, capability, arguments, outcome)
                 unknown = not outcome.accepted and await asyncio.to_thread(self.repository.has_unverified_write, call_id)
                 await asyncio.to_thread(self.repository.update, call_id, status="COMPLETED" if outcome.accepted else "WRITE_OUTCOME_UNKNOWN" if unknown else "FAILED", result=result, error_code=None if outcome.accepted else outcome.code, error_summary=None if outcome.accepted else outcome.message)
-            completion = asyncio.create_task(finish())
-            try:
-                await asyncio.shield(completion)
-            except asyncio.CancelledError:
-                # The plugin already ended. Drain its actual business commit
-                # and report its result; cancellation cannot undo that commit.
-                await completion
+            await drain_future(asyncio.create_task(finish()), preserve_result=True)
         except BaseException as exc:
             cancelled = isinstance(exc, asyncio.CancelledError)
             def settle_failure(error=exc):
@@ -500,14 +487,30 @@ class DirectPluginInvocationService:
     async def stop(self) -> None:
         with self._lock:
             self._closed = True
-            reads = [item["task"] for item in self._active_reads.values()]
+            reads = [item["drained"] for item in self._active_reads.values()]
+        # Live plugin tasks must be awaited on the loop that owns them.
+        loop = self._loop
+        if loop is not None and loop.is_running() and loop is not asyncio.get_running_loop():
+            future = asyncio.run_coroutine_threadsafe(self._drain(reads), loop)
+            await drain_future(asyncio.wrap_future(future))
+        else:
+            await drain_future(asyncio.create_task(self._drain(reads)))
+
+    async def _drain(self, reads: list[Future]) -> None:
         def drain_admission():
             with self._admission_lock:
                 pass
         await asyncio.to_thread(drain_admission)
-        await asyncio.gather(*(self.cancel(call_id) for call_id in tuple(self._active)), return_exceptions=True)
-        if reads:
-            await asyncio.gather(*(asyncio.shield(task) for task in reads), return_exceptions=True)
+        with self._lock:
+            active = dict(self._active)
+        results = await asyncio.gather(*(self.cancel(call_id) for call_id in active), return_exceptions=True)
+        # A failed CANCELLING update must not let shutdown close the broker
+        # underneath a worker that is still settling its result.
+        draining = [item["task"] for item in active.values() if item["task"] is not None]
+        await asyncio.gather(*draining, *(asyncio.wrap_future(read) for read in reads), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def call_business(self, *, operation: str, request_id: str, actor_id: str, source: str, arguments: Mapping, handler, verify=None, write: bool = True, resource_keys: tuple = (), account_ids: tuple[str, ...] = ()) -> dict:
         with self._lock:
@@ -520,14 +523,7 @@ class DirectPluginInvocationService:
                 await self._wait_for_admission(row["invocation_id"])
                 await self._mark_running(row["invocation_id"])
                 started = True
-                work = asyncio.create_task(handler())
-                try:
-                    result = await asyncio.shield(work)
-                except asyncio.CancelledError:
-                    # An HTTP request may already be accepted remotely. Keep
-                    # this scope occupied until the host operation really ends.
-                    await asyncio.gather(work, return_exceptions=True)
-                    raise
+                result = await drain_future(asyncio.create_task(handler()))
                 async def finish():
                     accepted = result.get("success") is not False and result.get("ok") is not False and str(result.get("status", "SUCCESS")).upper() not in {"ERROR", "FAILED"}
                     if verify is not None:
@@ -536,13 +532,7 @@ class DirectPluginInvocationService:
                             verified = await verified
                         accepted = accepted and (verified is True or getattr(verified, "accepted", False))
                     await asyncio.to_thread(self.repository.update, row["invocation_id"], status="COMPLETED" if accepted else "WRITE_OUTCOME_UNKNOWN" if write else "FAILED", result=result, error_code=None if accepted else "BUSINESS_VERIFICATION_FAILED")
-                completion = asyncio.create_task(finish())
-                try:
-                    await asyncio.shield(completion)
-                except asyncio.CancelledError:
-                    # The operation returned: preserve its verified result and
-                    # keep ownership until actual persistence has finished.
-                    await completion
+                await drain_future(asyncio.create_task(finish()), preserve_result=True)
             except BaseException as exc:
                 cancelled = isinstance(exc, asyncio.CancelledError)
                 await _preflight_thread(self.repository.update, row["invocation_id"], status="WRITE_OUTCOME_UNKNOWN" if write and started else "CANCELLED" if cancelled else "FAILED", error_code="WRITE_OUTCOME_UNKNOWN" if write and started else "CANCELLED" if cancelled else getattr(exc, "code", type(exc).__name__.upper()), error_summary=redact_text(exc))
