@@ -106,6 +106,7 @@ UPGRADE_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 </div>
 {dialog}
 </main>
+<script src="/static/console_ui.js"></script>
 <script src="/static/extensions.js"></script></body></html>"""
 
 

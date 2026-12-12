@@ -101,8 +101,10 @@ global.HTMLInputElement = class extends HTMLElement {{}};
 global.HTMLSelectElement = class extends HTMLElement {{}};
 global.Option = class {{}};
 global.File = class {{}};
-global.document = {{ querySelector: () => null, querySelectorAll: () => [] }};
+const page = {{ dataset: {{}}, querySelector: () => null, querySelectorAll: () => [] }};
+global.document = {{ querySelector: selector => selector === ".main-content:not([hidden])" ? page : null }};
 global.window = {{
+  ConsoleUI: {{ pageRequest: () => () => {{ throw new Error("unexpected request"); }} }},
   __EXTENSION_WIZARD_TEST__: true,
   crypto: {{ randomUUID: () => "00000000-0000-4000-8000-000000000001" }},
 }};
