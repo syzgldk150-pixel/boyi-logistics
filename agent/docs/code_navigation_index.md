@@ -144,7 +144,9 @@ updated: 2026-12-12
 
 ### `shared/finance/`
 
-- 财务领域包：当前只保留 `money.py` 的 Decimal 金额规则；总账、往来、接入与封账按 [财务模块说明](finance_module.md) 分期加入。
+- [财务模块说明](finance_module.md) 记录试账、权限和账表口径。`repository.py` 组合各领域服务，`gl/period_sql.py` 维护期初与本期，`periods.py` 核对关账快照。
+- 资金分类、银行核对、代收本金分别查 `cash/flow.py`、`cash/reconcile.py`、`cash/cod.py`。每日核对见 `daily.py`、`agent/main.py` 和 `console/static/finance_daily.js`。
+- 查询穿透与方案查 `auxiliary/reports.py`、`auxiliary/presets.py`。存量资产试导查 `assets/imports.py`，报表工作簿查 `exports.py`。Console 路由和服务在 `console/routes/finance.py`、`console/services/finance_ledger.py`。
 
 ### `console/ OCR 工作区`
 

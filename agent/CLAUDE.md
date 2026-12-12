@@ -287,6 +287,8 @@ docs/
 
 ## 财务数据来源
 
+单一 Agent 调度 `finance.daily-check` 核对上海时间 09:00 到期的上一业务日，发布暂停时不执行。只核对已确认的经营专户，异常提醒默认关闭。迁移 109–114 见 `docs/finance_module.md`。
+
 - 旧融辉统计查询抓取插件已随迁移 067 删除。新的财务数据只经用户自写的连接器（Service V2 插件）按标准流水契约 v1 提交给不绑账号的 `connector.boyi.finance_sources@1`，可调用 `list_sources`、`read_file`、`submit_batch` 三个操作。宿主只核对来源生产者、证据（本次调用的只读 HTTP 观测或待解析账单）和按声明的校验，记账规则全部在 `shared/finance/`。说明见 `../docs/finance_connector_contract.md` 与 `docs/finance_module.md`。
 
 ## 架构 V1：寄件查询与验收

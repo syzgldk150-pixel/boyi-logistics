@@ -27,6 +27,8 @@
 
 V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 为权威索引：所有插件都是功能插件，统一在自动化页（2026-12-04 迁移 102 退役最后一个“采集器”类插件，主程序不再接受采集器包）；AI contribution 可选；账号引用及平铺常用参数使用宿主简单设置；历史包回退须有本实例已提交版本证据。局部入口见 `agent/scripts/plugin_maintenance.py`（仓库根相对路径），整轮入口为 `agent/scripts/accept_low_maintenance_v32.py`。
 
+财务第⑦期（迁移 109–114）按 `agent/docs/finance_module.md` 核对。期初与真实收付分开，未确认的现金流阻止结账和正式导出。每日资金核对只纳入已确认的经营专户，飞书提醒默认关闭。
+
 本项目按用户已确认的单一 `main` 策略维护：开始先执行 `git status -sb` 并更新远端状态，保留工作区已有改动；在最新 `main` 上完成本次授权修改，验证后显式暂存、提交和推送 `origin/main`。不自动创建分支、Draft PR、恢复引用或备份标签；只有用户另行要求时才使用独立分支。禁止 `git add -A`、强推或覆盖他人提交。不得提交凭据、业务原始资料、运行态和输出报表；同步未完成时不得报告已交付。
 
 ## 固定执行流程
