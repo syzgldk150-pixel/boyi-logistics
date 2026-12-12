@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Mapping
 
+from shared.finance.auxiliary.reports import query_aux_report
 from shared.finance.errors import FinanceValidationError
 from shared.finance.xlsx import write_xlsx
 
@@ -123,31 +124,30 @@ def _ledger_line(row: dict[str, Any], *middle: Any) -> list[Any]:
 def _aux_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple[str, bytes]:
     """财务第⑥期辅助核算：辅助余额表（含多辅助）、辅助明细账、多栏账."""
 
-    common = {"start_month": _q(params, "start"), "end_month": _q(params, "end") or None,
-              "include_closing": _q(params, "include_closing") == "1"}
+    data = query_aux_report(repository, kind, params)
     if kind == "aux-balance":
-        data = repository.aux_balance(_q(params, "category"), account=_q(params, "account") or None,
-                                      second=_q(params, "second") or None, **common)
         names = data["category_names"]
         ytd = _q(params, "ytd") == "1"
         sides = _SIDES[:4] + (("ytd_debit", "ytd_credit") if ytd else ()) + _SIDES[4:]
         head = ["期初借方", "期初贷方", "本期借方", "本期贷方", *(["本年累计借方", "本年累计贷方"] if ytd else []), "期末借方", "期末贷方"]
         rows: list[list[Any]] = [[*names, "科目代码", "科目名称", *head]]
-        rows += [[*(r[f"label{i + 1}"] for i in range(len(names))), r["account_code"], r["account_name"], *(_n(r[k]) for k in sides)]
-                 for r in data["rows"]]
+        subtotals = {r["key1"]: r for r in data["subtotals"]} if len(names) == 1 else {}
+        for index, r in enumerate(data["rows"]):
+            rows.append([*(r[f"label{i + 1}"] for i in range(len(names))), r["account_code"], r["account_name"],
+                         *(_n(r[k]) for k in sides)])
+            if len(names) == 1 and (index + 1 == len(data["rows"]) or data["rows"][index + 1]["key1"] != r["key1"]):
+                subtotal = subtotals[r["key1"]]
+                rows.append([r["label1"], "", "小计", *(_n(subtotal[k]) for k in sides)])
         rows.append(["合计", *([""] * (len(names) + 1)), *(_n(data["totals"][k]) for k in sides)])
         title = "多辅助余额表" if len(names) == 2 else "辅助余额表"
         name = f"{title}-{'×'.join(names)}-{data['start_month']}-{data['end_month']}"
         widths: tuple[int, ...] = (*([16] * len(names)), 12, 20, *([14] * len(head)))
     elif kind == "aux-ledger":
-        data = repository.aux_ledger(_q(params, "category"), key=None if _q(params, "unassigned") == "1" else _q(params, "key"),
-                                     account=_q(params, "account") or None, **common)
         rows = [["日期", "凭证号", "科目", "摘要", "借方", "贷方", "方向", "余额"]]
         rows += [_ledger_line(r, f"{r['account_code']} {r['account_name']}" if r.get("account_code") else "") for r in data["rows"]]
         name = f"辅助明细账-{data['category_name']}-{data['label']}-{data['start_month']}-{data['end_month']}"
         widths = (12, 18, 22, 30, 14, 14, 6, 14)
     else:
-        data = repository.multi_column_ledger(_q(params, "account"), columns=_q(params, "columns") or "children", **common)
         columns = data["columns"]
         rows = [["日期", "凭证号", "摘要", "借方", "贷方", "方向", "余额", *(f"{c['code']} {c['name']}" for c in columns)]]
         for r in data["rows"]:

@@ -13,6 +13,7 @@ from __future__ import annotations
 from console.app_support import *  # noqa: F403
 from console.services.business_calls import call_business
 from shared.finance import FinanceActor, FinanceError, FinanceRepository, FinanceValidationError
+from shared.finance.auxiliary.reports import query_aux_report
 from shared.finance.exports import build_export
 
 FINANCE_JSON_MAX_BYTES = 512 * 1024
@@ -98,8 +99,15 @@ class FinanceLedgerServiceMixin:
         text = cls._finance_query(query, "ids")
         return [cls._finance_id(part, "模板编号") for part in text.split(",") if part.strip()] if text else []
 
+    def _report_params(self, query: dict[str, list[str]]) -> dict[str, str]:
+        # The report parser selects the fields. Never forward arbitrary keys as kwargs.
+        return {name: self._finance_query(query, name) for name in query}
+
     def _handle_finance_ledger_get(self, handler: BaseHTTPRequestHandler, action: str, query: dict[str, list[str]], target: str = "") -> None:
         ledger = self._finance_ledger()
+        if action in ("aux_balance", "aux_ledger", "multi_column"):
+            self._finance_run(handler, lambda: query_aux_report(ledger, action.replace("_", "-"), self._report_params(query)))
+            return
         q = lambda name, default="": self._finance_query(query, name, default)  # noqa: E731
         party = lambda optional=False: self._finance_id(q("party_id"), "往来单位", optional=optional)  # noqa: E731
         work: dict[str, Callable[[], Any]] = {
@@ -162,15 +170,6 @@ class FinanceLedgerServiceMixin:
             "payroll_summary": lambda: ledger.payroll_summary(q("year")),
             # 财务第⑥期辅助核算（2026-12-10）：项目档案、辅助余额表（第二类别即多辅助余额表）、辅助明细账、多栏账。
             "projects": lambda: ledger.list_projects(include_inactive=q("include_inactive", "1") == "1"),
-            "aux_balance": lambda: ledger.aux_balance(q("category"), start_month=q("start"), end_month=q("end") or None,
-                                                      account=q("account") or None, second=q("second") or None,
-                                                      include_closing=q("include_closing") == "1"),
-            "aux_ledger": lambda: ledger.aux_ledger(q("category"), key=None if q("unassigned") == "1" else q("key"),
-                                                    start_month=q("start"), end_month=q("end") or None,
-                                                    account=q("account") or None, include_closing=q("include_closing") == "1"),
-            "multi_column": lambda: ledger.multi_column_ledger(q("account"), start_month=q("start"), end_month=q("end") or None,
-                                                               columns=q("columns", "children"),
-                                                               include_closing=q("include_closing") == "1"),
             "asset_changes": lambda: ledger.list_asset_changes(q("month")),
             "asset_report": lambda: ledger.depreciation_report(q("month"), by=q("by", "category")),
             "asset_reconcile": lambda: ledger.asset_reconcile(q("month")),
@@ -308,8 +307,7 @@ class FinanceLedgerServiceMixin:
     def _handle_finance_export(self, handler: BaseHTTPRequestHandler, kind: str, query: dict[str, list[str]]) -> None:
         """代账导出: one report as an xlsx download (read permission; no write)."""
 
-        params = {name: self._finance_query(query, name) for name in
-                  ("month", "include_zero", "account", "start", "end", "split", "scope", "as_of", "kind", "party_id", "blank")}
+        params = self._report_params(query)
         try:
             filename, payload = build_export(self._finance_ledger(), kind, params)
         except FinanceError as exc:

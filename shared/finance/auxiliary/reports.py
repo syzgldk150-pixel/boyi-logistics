@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
-from typing import Any
+from typing import Any, Mapping
 
 from shared.finance.db import fetchall, fetchone
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
@@ -39,6 +39,26 @@ MAX_DETAIL_ROWS = 5000
 MAX_BALANCE_ROWS = 20000
 _SIDE_KEYS = ("opening_debit", "opening_credit", "period_debit", "period_credit", "ytd_debit", "ytd_credit",
               "closing_debit", "closing_credit")
+
+
+def query_aux_report(repository: Any, kind: str, params: Mapping[str, str]) -> dict[str, Any]:
+    """Keep the on-screen query and the downloaded workbook on the same filters."""
+    def q(name: str) -> str:
+        return str(params.get(name) or "").strip()
+
+    for flag in ("include_closing", "unassigned", "ytd"):
+        if q(flag) not in ("", "0", "1"):
+            raise FinanceValidationError(f"筛选参数 {flag} 只能是 0 或 1。")
+    common = {"start_month": q("start"), "end_month": q("end") or None, "include_closing": q("include_closing") == "1"}
+    if kind == "aux-balance":
+        return repository.aux_balance(q("category"), account=q("account") or None, second=q("second") or None, **common)
+    if kind == "aux-ledger":
+        if bool(q("key")) == (q("unassigned") == "1"):
+            raise FinanceValidationError("请选择一个辅助对象或“未指定”。", code="AUX_OBJECT_REQUIRED")
+        return repository.aux_ledger(q("category"), key=q("key") or None, account=q("account") or None, **common)
+    if kind == "multi-column":
+        return repository.multi_column_ledger(q("account"), columns=q("columns") or "children", **common)
+    raise FinanceValidationError("辅助报表类型无效。")
 
 
 def parse_category(value: Any) -> str:
@@ -160,8 +180,9 @@ class AuxiliaryReportsMixin:
             rows = []
             for row in raw:
                 code = row["account_code"]
-                if any(row[f"k{index}"] is None and (index, code) not in used and not self._requires(accounts, code, name)
-                       for index, name in enumerate(categories)):
+                # 交叉表只要任一维度适用就保留，另一维为空时归入“未指定”。
+                if not any((index, code) in used or self._requires(accounts, code, name)
+                           for index, name in enumerate(categories)):
                     continue
                 net_open = Decimal(row["opening"])
                 debit, credit = Decimal(row["period_debit"]), Decimal(row["period_credit"])
@@ -184,21 +205,25 @@ class AuxiliaryReportsMixin:
                 parts: list[Any] = []
                 for index in range(len(keys)):
                     key = item[f"key{index + 1}"]
-                    parts += [key is None, item[f"label{index + 1}"]]
+                    parts += [key is None, item[f"label{index + 1}"], key or ""]
                 return (*parts, item["account_code"])
 
             rows.sort(key=order)
             subtotals: dict[tuple[Any, ...], dict[str, Decimal]] = {}
+            samples = {}
             totals = {key: ZERO for key in _SIDE_KEYS}
             for item in rows:
-                group = subtotals.setdefault(tuple(item[f"key{index + 1}"] for index in range(len(keys))),
-                                             {key: ZERO for key in _SIDE_KEYS})
+                group_key = tuple(item[f"key{index + 1}"] for index in range(len(keys)))
+                if group_key not in subtotals:
+                    samples[group_key] = item
+                    subtotals[group_key] = {key: ZERO for key in _SIDE_KEYS}
+                group = subtotals[group_key]
                 for key in _SIDE_KEYS:
                     group[key] += Decimal(item[key])
                     totals[key] += Decimal(item[key])
             groups = []
             for group_key, sums in subtotals.items():
-                sample = next(item for item in rows if tuple(item[f"key{index + 1}"] for index in range(len(keys))) == group_key)
+                sample = samples[group_key]
                 entry = {f"key{index + 1}": group_key[index] for index in range(len(keys))}
                 entry.update({f"label{index + 1}": sample[f"label{index + 1}"] for index in range(len(keys))})
                 entry.update({key: _text(value) for key, value in sums.items()})

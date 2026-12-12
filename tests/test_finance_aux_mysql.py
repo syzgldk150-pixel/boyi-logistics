@@ -160,3 +160,100 @@ def test_multi_column_ledger_excludes_profit_loss_closing_by_default(repo):  # n
     assert leaf.value.code == "ACCOUNT_NOT_GROUP"
     name, content = build_export(repo, "multi-column", {"account": "5602", "start": "2026-10"})
     assert name.startswith("多栏账-5602") and content[:2] == b"PK"
+
+
+def test_multi_keeps_partial_dimensions_and_applicable_blanks(repo):  # noqa: F811
+    start(repo)
+    expense(repo, "560202", "10", site_code="甲")
+    expense(repo, "560202", "2")
+    expense(repo, "560203", "7", business_line="快运")
+    expense(repo, "560201", "3")
+    # No historical use, but a new inherited requirement makes this blank relevant.
+    require(repo, "5602", requires_site=True)
+    data = repo.aux_balance("site", second="business_line", start_month="2026-10")
+    reverse = repo.aux_balance("business_line", second="site", start_month="2026-10")
+    assert data["totals"] == reverse["totals"]
+    assert data["totals"]["period_debit"] == "22.0000"
+    assert {(r["key1"], r["key2"], r["account_code"]) for r in data["rows"]} == {
+        ("甲", None, "560202"), (None, None, "560202"), (None, "快运", "560203"), (None, None, "560201")}
+    assert [r["account_code"] for r in repo.aux_balance("business_line", start_month="2026-10")["rows"]] == ["560203"]
+
+
+@pytest.fixture
+def finance_http(repo):  # noqa: F811
+    """Real Console GET dispatch, permission check, repository and XLSX bytes; synthetic session only."""
+    import threading
+    from console.app import ConsoleHTTPServer, LocalDocFlowApp
+    from console.routes import finance
+
+    app = LocalDocFlowApp.__new__(LocalDocFlowApp)
+    app._finance_ledger_repository = repo
+    app.routes = finance
+    app._authenticated_user_from_request = lambda h: {"id": 7, "access_permissions": (
+        ["finance:view"] if h.headers.get("X-Test-View") == "1" else [])}
+    with ConsoleHTTPServer(("127.0.0.1", 0), app._build_handler()) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/finance/"
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def test_aux_http_workbooks_and_permissions(repo, finance_http):  # noqa: F811
+    import json
+    from urllib.error import HTTPError
+    from urllib.parse import urlencode, unquote
+    from urllib.request import Request, urlopen
+    from shared.finance.xlsx import read_xlsx_rows
+
+    start(repo)
+    repo.create_account({"code": "560298", "name": "示例分组"}, request_id=rid(), actor=ACTOR)
+    repo.create_account({"code": "56029801", "name": "示例末级"}, request_id=rid(), actor=ACTOR)
+    expense(repo, "56029801", "100.1234", site_code="甲 & 乙", business_line="快运")
+    expense(repo, "560203", "40", site_code="甲 & 乙")
+    expense(repo, "560203", "7")
+    generate(repo, "profit_loss")
+
+    def get(path, params, view=True):
+        req = Request(finance_http + path + "?" + urlencode(params), headers={"X-Test-View": str(int(view))})
+        return urlopen(req, timeout=10)
+
+    def compare(kind, title, **extra):
+        params = dict(start="2026-10", end="2026-10", account="5602", **extra)
+        with get("aux/" + kind.removeprefix("aux-"), params) as response:
+            data = json.load(response)["data"]
+        with get(f"exports/{kind}.xlsx", params) as response:
+            assert "spreadsheetml" in response.headers["Content-Type"]
+            filename = unquote(response.headers["Content-Disposition"])
+            assert title in filename and "2026-10-2026-10.xlsx" in filename
+            return data, read_xlsx_rows(response.read(), max_cols=256)
+
+    data, rows = compare("aux-balance", "辅助余额表", category="site", ytd="1")
+    assert rows[0][7:9] == ["本年累计借方", "本年累计贷方"]
+    assert rows[1][0] == "甲 & 乙" and rows[2][5] == "100.1234"
+    assert rows[3][2] == "小计" and rows[3][5] == data["subtotals"][0]["period_debit"] == "140.1234"
+    assert rows[-1][0] == "合计" and rows[-1][9] == data["totals"]["closing_debit"] == "147.1234"
+    data, rows = compare("aux-balance", "多辅助余额表", category="site", second="business_line")
+    assert rows[0][:2] == ["网点", "业务线"] and "本年累计借方" not in rows[0]
+    assert [r[:3] for r in rows[1:-1]] == [[r["label1"], r["label2"], r["account_code"]] for r in data["rows"]]
+    assert rows[-1][6] == data["totals"]["period_debit"] == "147.1234"
+    data, rows = compare("aux-ledger", "辅助明细账", category="site", key="甲 & 乙")
+    assert rows[1][3:8] == ["期初余额", "", "", "平", "0.0000"]
+    assert rows[-2][3:5] == ["本月合计", "140.1234"] and rows[-1][7] == data["rows"][-1]["balance"]
+    _, rows = compare("aux-ledger", "未指定", category="site", unassigned="1")
+    assert rows[-1][4] == "7.0000"
+    data, rows = compare("multi-column", "多栏账", columns="leaves", include_closing="1")
+    assert data["columns_mode"] == "leaves" and "56029801 示例末级" in rows[0]
+    assert rows[-2][3:6] == ["147.1234", "147.1234", "平"]
+    assert rows[-2][rows[0].index("56029801 示例末级")] == "0.0000"
+    for kind in ("aux-balance", "aux-ledger", "multi-column"):
+        with pytest.raises(HTTPError) as denied:
+            get(f"exports/{kind}.xlsx", {}, view=False)
+        assert denied.value.code == 403
+    for params in ({"start": "2026-10"}, {"category": "site", "start": "2026-10", "include_closing": "x"},
+                   {"category": "site", "start": "2026-10", "end": "2027-01"}):
+        with pytest.raises(HTTPError) as invalid:
+            get("exports/aux-balance.xlsx", params)
+        assert invalid.value.code == 400 and not json.load(invalid.value)["ok"]
