@@ -190,6 +190,7 @@
       <label class="finance-field">科目 <select class="review-input" data-party-account></select></label>
       <label class="finance-field">截止日期 <input class="review-input" type="date" data-party-as-of></label>
       <button type="button" class="ghost-btn" data-party-refresh>查询未清项</button>
+      {% if can_manage %}<button type="button" class="ghost-btn" data-party-suggest>按账龄建议核销</button>{% endif %}
       {% if can_manage %}
       <button type="button" class="ghost-btn" data-party-new>新建往来单位</button>
       <button type="button" class="ghost-btn" data-party-edit>编辑往来单位</button>
@@ -240,6 +241,7 @@
       <button type="button" class="ghost-btn" data-excel="statement">导出 Excel</button>
     </div>
     <p class="section-note" data-statement-summary></p>
+    <details data-statement-matches hidden><summary>本期有效核销（不重复计入余额）</summary><ul></ul></details>
     <div class="table-wrap"><table class="finance-table">
       <thead><tr><th scope="col">日期</th><th scope="col">凭证号</th><th scope="col">科目</th><th scope="col">运单号</th><th scope="col">摘要</th><th scope="col" class="num">增加</th><th scope="col" class="num">减少</th><th scope="col" class="num">余额</th></tr></thead>
       <tbody data-statement-rows></tbody>
@@ -439,6 +441,10 @@
         <select class="review-input" data-report-scope><option value="month">本月</option><option value="year">本年累计</option></select>
       </label>
       <label class="finance-field" data-statement-range hidden>日期 <input class="review-input" type="date" data-report-start data-date-range-end="[data-report-end]"><input class="review-input" type="date" data-report-end></label>
+      <label class="finance-field" data-statement-range hidden>网点 <input class="review-input" maxlength="64" data-margin="site_code"></label>
+      <label class="finance-field" data-statement-range hidden>业务线 <input class="review-input" maxlength="64" data-margin="business_line"></label>
+      <label class="finance-field" data-statement-range hidden>往来单位 <select class="review-input" data-margin="party_id"></select></label>
+      <label class="finance-field" data-statement-range hidden>项目 <select class="review-input" data-margin="project_id"></select></label>
       <button type="button" class="ghost-btn" data-report-refresh>查询</button>
       <button type="button" class="ghost-btn" data-export-target="[data-report-table]">导出 CSV</button>
       <button type="button" class="ghost-btn" data-excel="statements">导出 Excel</button>
@@ -451,6 +457,7 @@
       <div data-flow-rows></div>
     </div>
     <p class="section-note" data-report-note></p>
+    <div class="finance-toolbar" data-margin-pages hidden></div>
     <div class="table-wrap"><table class="finance-table" data-report-table><thead data-report-head></thead><tbody data-report-rows></tbody><tfoot data-report-foot></tfoot></table></div>
   </div>
 
@@ -1098,7 +1105,7 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261212-daily7"></script>
+<script src="/static/finance.js?v=20261212-report7"></script>
 <script src="/static/finance_vouchers.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_close.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_daily.js?v=20261212-daily7"></script>

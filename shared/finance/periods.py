@@ -18,7 +18,7 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
-from shared.finance.gl.period_sql import TOTALS
+from shared.finance.gl.period_sql import totals_sql
 from shared.finance.db import fetchall, fetchone, json_text
 from shared.finance.close_checks import CHECK_GROUPS
 from shared.finance.errors import FinanceError, FinanceValidationError
@@ -165,21 +165,54 @@ class PeriodCloseMixin:
         checks.append(_check("no_open_items", "没有未处理的流水异常", anomalies == 0, f"异常 {anomalies}" if anomalies else ""))
         return checks
 
-    def _snapshot_rows(self, cursor: Any, month: str) -> list[dict[str, Any]]:
+    def _snapshot_rows(self, cursor: Any, month: str, *, dimensions=False, legacy=False) -> list[dict[str, Any]]:
         start, end = month_bounds(month)
         cursor.execute(
-            TOTALS, (start, start, start, end),
+            totals_sql(dimensions=dimensions, legacy=legacy), (start, start, start, end),
         )
         rows = []
         for row in fetchall(cursor):
             opening, debit, credit = Decimal(row["opening"]), Decimal(row["period_debit"]), Decimal(row["period_credit"])
-            rows.append({"account_code": row["account_code"], "opening_net": opening, "period_debit": debit,
+            labels = {key:row[key] for key in ("site_code","business_line","project_id","party_id")} if dimensions else {}
+            rows.append({**labels, "account_code": row["account_code"], "opening_net": opening, "period_debit": debit,
                          "period_credit": credit, "closing_net": opening + debit - credit})
         return rows
 
     @staticmethod
     def _digest(value: Any) -> str:
         return hashlib.sha256(json_text(value).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _stored_dimensions(cursor, close_id):
+        cursor.execute(
+            "SELECT account_code,site_code,business_line,project_id,party_id,opening_net,period_debit,period_credit,closing_net"
+            " FROM finance_dimension_snapshots WHERE close_id=%s ORDER BY row_no",
+            (close_id,),
+        )
+        return fetchall(cursor)
+
+    def _save_dimensions(self, cursor, month, close_id, totals):
+        rows = self._snapshot_rows(cursor, month, dimensions=True)
+        amounts = ("opening_net", "period_debit", "period_credit", "closing_net")
+        keys = ("account_code", "site_code", "business_line", "project_id", "party_id", *amounts)
+        if rows:
+            cursor.executemany(
+                "INSERT INTO finance_dimension_snapshots(close_id,row_no,account_code,site_code,business_line,project_id,"
+                "party_id,opening_net,period_debit,period_credit,closing_net) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                [(close_id, i, *(r[k] for k in keys)) for i, r in enumerate(rows)],
+            )
+        stored = self._stored_dimensions(cursor, close_id)
+        grouped = {}
+        for row in stored:
+            group = grouped.setdefault(row["account_code"], dict.fromkeys(amounts, ZERO))
+            for key in amounts:
+                group[key] += row[key]
+        if stored != rows or grouped != {r["account_code"]: {k: r[k] for k in amounts} for r in totals}:
+            raise FinanceError("DIMENSION_SNAPSHOT_MISMATCH", "辅助余额快照与科目余额不一致。")
+        cursor.execute(
+            "UPDATE finance_period_closes SET report_version=7,dimension_hash=%s WHERE id=%s",
+            (self._digest(stored), close_id),
+        )
 
     def period_status(self, month: Any) -> dict[str, Any]:
         month = parse_month(month)
@@ -195,6 +228,7 @@ class PeriodCloseMixin:
                                "year_end_voucher_id": row["year_end_voucher_id"], "closed_by": row["closed_by"],
                                "closed_at": row["closed_at"].isoformat(sep=" ", timespec="seconds"),
                                "reopened_by": row["reopened_by"], "reopen_reason": row["reopen_reason"],
+                               "report_version": row["report_version"], "dimension_hash": row["dimension_hash"],
                                "trial_balance_sha256": row["trial_balance_sha256"]})
             snapshot_matches = None
             if period["status"] == "closed" and closes:
@@ -202,7 +236,12 @@ class PeriodCloseMixin:
                                " WHERE close_id=%s ORDER BY account_code", (closes[0]["id"],))
                 stored = [{**r, **{k: Decimal(r[k]) for k in ("opening_net", "period_debit", "period_credit", "closing_net")}}
                           for r in fetchall(cursor)]
-                snapshot_matches = stored == self._snapshot_rows(cursor, month)
+                latest = closes[0]
+                snapshot_matches = stored == self._snapshot_rows(cursor, month, legacy=not latest["report_version"])
+                if latest["report_version"]:
+                    dimensions = self._stored_dimensions(cursor, latest["id"])
+                    snapshot_matches = (snapshot_matches and self._digest(dimensions) == latest["dimension_hash"]
+                                        and dimensions == self._snapshot_rows(cursor, month, dimensions=True))
             checks = self._period_checks(cursor, month) if period["status"] != "closed" else []
             return {"month": month, "status": period["status"], "version": int(period["version"]), "checks": checks,
                     "groups": _groups(checks),
@@ -252,6 +291,7 @@ class PeriodCloseMixin:
                  actor.label),
             )
             close_id = int(cursor.lastrowid)
+            self._save_dimensions(cursor, month, close_id, snapshot)
             cursor.executemany(
                 "INSERT INTO finance_account_balances (close_id, account_code, opening_net, period_debit, period_credit, closing_net)"
                 " VALUES (%s, %s, %s, %s, %s, %s)",

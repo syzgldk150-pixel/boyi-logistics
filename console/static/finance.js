@@ -490,8 +490,14 @@
     allocationBalance.textContent = `已选：应收/应付 ${money(unitsText(positive))} · 收款/付款 ${money(unitsText(negative))}`;
     allocationBalance.className = `finance-badge ${positive && positive === negative ? "finance-badge--ok" : ""}`;
   }
+  const partyScope = () => JSON.stringify([partySelect.value, partyAccount.value, partyAsOf.value]);
+  let partyVersion = 0;
   loaders.parties = async () => {
+    const version = ++partyVersion;
+    delete openRows.dataset.scope;
     await preparePartyFilters();
+    if (version !== partyVersion) return;
+    const scope = partyScope();
     const partyId = partySelect.value;
     if (!partyId) {
       empty(openRows, canManage ? 9 : 7, "请选择往来单位。");
@@ -505,10 +511,13 @@
     const [data, allocations] = await Promise.all([
       get(`/finance/open-items?${params}`), get(`/finance/allocations?party_id=${encodeURIComponent(partyId)}`),
     ]);
+    if (version !== partyVersion || scope !== partyScope()) return;
+    openRows.dataset.scope = scope;
     if (!data.items.length) empty(openRows, canManage ? 9 : 7, "没有未清项。");
     else openRows.replaceChildren(...data.items.map(item => {
       const row = document.createElement("tr");
       row.dataset.itemId = item.item_id;
+      row.dataset.available = item.outstanding.replace(/^-/, "");
       row.dataset.sign = item.outstanding.startsWith("-") ? "-" : "+";
       if (canManage) {
         const pick = document.createElement("input");
@@ -523,7 +532,7 @@
       if (canManage) {
         const amount = document.createElement("input");
         amount.className = "review-input"; amount.dataset.amount = ""; amount.inputMode = "decimal";
-        amount.value = money(item.outstanding.replace(/^-/, "")).replace(/,/g, "");
+        amount.value = row.dataset.available;
         amount.setAttribute("aria-label", "本次核销金额");
         amount.addEventListener("input", updateAllocationBalance);
         cell(row, "", "num").append(amount);
@@ -556,9 +565,30 @@
       return row;
     }));
   };
+  partyAccount.addEventListener("change", () => loaders.parties().catch(error => say(error.message)));
+  $("[data-party-suggest]")?.addEventListener("click", () => {
+    if (!partyAccount.value || !partySelect.value || openRows.dataset.scope !== partyScope()) {
+      say("请先按往来单位和具体科目查询未清项。"); return;
+    }
+    const rows = [...openRows.querySelectorAll("tr[data-item-id]")];
+    const sum = sign => rows.reduce((v, row) => v + (row.dataset.sign === sign ? units(row.dataset.available) : 0n), 0n);
+    const limit = sum("+") < sum("-") ? sum("+") : sum("-");
+    const left = {"+": limit, "-": limit};
+    for (const row of rows) {
+      const value = units(row.dataset.available);
+      const sign = row.dataset.sign;
+      const amount = value < left[sign] ? value : left[sign];
+      left[sign] -= amount;
+      row.querySelector("[data-pick]").checked = amount > 0n;
+      row.querySelector("[data-amount]").value = unitsText(amount || value);
+    }
+    updateAllocationBalance();
+    say(limit ? "已按最早未清项优先分配，请复核后手工提交。" : "没有可互相核销的未清项。");
+  });
   $("[data-party-refresh]").addEventListener("click", () => loaders.parties().catch(error => say(error.message)));
   partySelect.addEventListener("change", () => loaders.parties().catch(error => say(error.message)));
   $("[data-allocation-submit]")?.addEventListener("click", async () => {
+    if (openRows.dataset.scope !== partyScope()) { say("请重新查询未清项。"); return; }
     const picked = [...openRows.querySelectorAll("tr[data-item-id]")].filter(row => row.querySelector("[data-pick]").checked);
     const accountsPicked = new Set(picked.map(row => row.children[3].textContent));
     if (!picked.length) { say("请勾选要核销的款项。"); return; }
@@ -688,10 +718,19 @@
     const partyId = $("[data-statement-party]").value;
     if (!partyId) { say("请选择往来单位。"); return; }
     const body = $("[data-statement-rows]");
+    const matches = $("[data-statement-matches]");
+    matches.hidden = true;
+    $("[data-statement-summary]").textContent = "";
     empty(body, 8, "正在读取…");
     try {
       const params = new URLSearchParams({party_id: partyId, start: $("[data-statement-start]").value, end: $("[data-statement-end]").value});
       statement = await get(`/finance/reports/statement?${params}`);
+      matches.hidden = !statement.allocations?.length;
+      matches.querySelector("ul").replaceChildren(...(statement.allocations || []).map(item => {
+        const li = document.createElement("li");
+        li.textContent = `#${item.id} · ${item.allocation_date} · ${item.account_code} · ${money(item.total_amount)} ${item.remark || ""}`;
+        return li;
+      }));
       const describe = balances => Object.entries(balances).map(([code, value]) => `${code} ${money(value)}`).join("；") || "0.00";
       $("[data-statement-summary]").textContent = `${statement.party.name}：期初 ${describe(statement.opening)}，期末 ${describe(statement.closing)}`;
       if (!statement.rows.length) empty(body, 8, "期间内没有往来。");
@@ -1035,7 +1074,15 @@
     display();
   }
   let reportVersion = 0;
-  loaders.statements = async () => {
+  let marginPage = 1;
+  function marginParams() {
+    const params = new URLSearchParams({start: $("[data-report-start]").value, end: $("[data-report-end]").value});
+    root.querySelectorAll("[data-margin]").forEach(node => { if (node.value.trim()) params.set(node.dataset.margin, node.value.trim()); });
+    return params;
+  }
+  loaders.statements = async (page = 1, ticket = null) => {
+    $("[data-margin-pages]").replaceChildren();
+    $("[data-margin-pages]").hidden = statementKind.value !== "waybill-margin";
     const version = ++reportVersion;
     $("[data-flow-section]").hidden = true;
     $("[data-flow-rows]").replaceChildren();
@@ -1053,6 +1100,7 @@
     const month = $("[data-report-month]").value || thisMonth();
     const split = $("[data-report-split]").value;
     $("[data-statement-scope]").hidden = !(kind === "profit-loss" && split);
+    try {
     if (kind === "profit-loss" && split) {
       const scope = $("[data-report-scope]").value;
       const data = await get(`/finance/reports/profit-loss?month=${month}&split=${split}&scope=${scope}`);
@@ -1125,20 +1173,62 @@
       badge(data.balanced, "与资金科目变动一致", "与资金科目变动不一致");
       $("[data-report-note]").textContent = "按资金科目对方科目的现金流分类归集；资金科目之间的划转（含资金在途）不计入。";
     } else {
-      const params = new URLSearchParams({start: $("[data-report-start]").value, end: $("[data-report-end]").value});
+      const [people, projectsList] = await Promise.all([loadParties(), loadProjects()]);
+      if (version !== reportVersion) return;
+      for (const [field, label, options, describe] of [["party_id", "全部单位", people, partyLabel], ["project_id", "全部项目", projectsList, projectLabel]]) {
+        const select = $(`[data-margin="${field}"]`);
+        const value = select.value;
+        select.replaceChildren(new Option(label, ""), ...options.map(item => new Option(describe(item), item.id)));
+        if (value && !options.some(item => String(item.id) === value)) throw new Error("当前筛选对象已不可用，请重新选择。");
+        select.value = value;
+      }
+      const params = marginParams();
+      params.set("page", page);
+      if (ticket !== null) { params.set("detail", "1"); params.set("waybill", ticket); }
       const data = await get(`/finance/reports/waybill-margin?${params}`);
       if (version !== reportVersion) return;
-      head(["运单号"], ["收入", "num"], ["运单级成本", "num"], ["毛利", "num"]);
-      if (!data.rows.length) empty(body, 4, "期间内没有带运单号的收入或成本。");
-      else body.replaceChildren(...data.rows.map(item => {
-        const row = document.createElement("tr");
-        cell(row, item.waybill_no); cell(row, money(item.revenue), "num"); cell(row, money(item.cost), "num"); cell(row, money(item.margin), "num");
-        return row;
-      }));
-      const total = document.createElement("tr");
-      cell(total, "合计"); cell(total, money(data.totals.revenue), "num"); cell(total, money(data.totals.cost), "num"); cell(total, money(data.totals.margin), "num");
-      foot.replaceChildren(total);
-      $("[data-report-note]").textContent = "按总账分录上的运单号汇总：收入类科目减成本类科目。";
+      const nav = $("[data-margin-pages]");
+      const go = (n, no) => loaders.statements(n, no);
+      if (ticket !== null) {
+        head(["日期"], ["凭证号"], ["科目"], ["摘要"], ["借方", "num"], ["贷方", "num"]);
+        body.replaceChildren(...data.entries.map(item => {
+          const row = document.createElement("tr");
+          cell(row, item.posting_date);
+          cell(row, "").append(button(item.voucher_no, () => openVoucher(item.voucher_id), "finance-link"));
+          cell(row, item.account_code); cell(row, item.summary);
+          cell(row, money(item.debit), "num"); cell(row, money(item.credit), "num");
+          return row;
+        }));
+        if (!data.entries.length) empty(body, 6, "该范围没有对应的分录。");
+        nav.append(button("返回毛利表", () => go(marginPage, null)));
+        $("[data-report-note]").textContent = `${ticket || "未归集"} · 总账分录。Excel 导出整个筛选范围的毛利表。`;
+      } else {
+        marginPage = page;
+        head(["运单号"], ["收入", "num"], ["运单级成本", "num"], ["毛利", "num"], ["毛利率", "num"]);
+        const line = (label, item, no = null) => {
+          const row = document.createElement("tr");
+          if (no === null) cell(row, label);
+          else cell(row, "").append(button(label, () => go(1, no), "finance-link"));
+          for (const field of ["revenue", "cost", "margin"]) cell(row, money(item[field]), "num");
+          const rate = no ? data.rates[no] : null;
+          cell(row, rate == null ? "—" : money(rate) + "%", "num");
+          return row;
+        };
+        body.replaceChildren(...data.rows.map(item => line(item.waybill_no, item, item.waybill_no)));
+        if (!data.rows.length) empty(body, 5, "期间内没有带运单号的收入或成本。");
+        foot.replaceChildren(line("已归集", data.totals), line("未归集", data.unassigned, data.unassigned_count ? "" : null), line("全部合计", data.coverage));
+        $("[data-report-note]").textContent = `共 ${data.total_count} 票，另有 ${data.unassigned_count} 条分录未归集。毛利仅扣除成本类科目。CSV 为当前页，Excel 为全部筛选结果。`;
+      }
+      if (page > 1) nav.append(button("上一页", () => go(page - 1, ticket)));
+      nav.append(`第 ${page} 页`);
+      if (ticket !== null ? data.more : page * data.page_size < data.total_count) nav.append(button("下一页", () => go(page + 1, ticket)));
+    }
+    } catch (error) {
+      if (version !== reportVersion) return;
+      empty(body, 4, "读取失败，请重新查询。");
+      $("[data-excel='statements']").disabled = true;
+      $("[data-export-target='[data-report-table]']").disabled = true;
+      throw error;
     }
   };
   $("[data-report-month]").addEventListener("change", () => loaders.statements().catch(error => say(error.message)));
@@ -1152,7 +1242,7 @@
     const value = selector => root.querySelector(selector)?.value || "";
     if (kind === "statements") {
       const report = statementKind.value;
-      if (report === "waybill-margin") return `/finance/exports/waybill-margin.xlsx?${new URLSearchParams({start: value("[data-report-start]"), end: value("[data-report-end]")})}`;
+      if (report === "waybill-margin") return `/finance/exports/waybill-margin.xlsx?${marginParams()}`;
       const params = new URLSearchParams({month: value("[data-report-month]") || thisMonth()});
       if (report === "profit-loss" && value("[data-report-split]")) { params.set("split", value("[data-report-split]")); params.set("scope", value("[data-report-scope]")); }
       return `/finance/exports/${report}.xlsx?${params}`;

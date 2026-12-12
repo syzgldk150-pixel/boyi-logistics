@@ -13,7 +13,7 @@ import datetime as dt
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from shared.finance.db import fetchall, fetchone
+from shared.finance.db import fetchall, fetchone, row_dict
 from shared.finance.errors import FinanceError, FinanceValidationError
 from shared.finance.models import month_bounds, parse_date, parse_month
 
@@ -32,7 +32,6 @@ BS_ASSET_LINES = (("cash", "货币资金"), ("receivables", "应收账款"), ("p
 BS_LIABILITY_LINES = (("payables", "应付账款"), ("advances_received", "预收账款"), ("payroll_payable", "应付职工薪酬"),
                       ("taxes_payable", "应交税费"), ("other_payables", "其他应付款"), ("other_liabilities", "其他负债"))
 BS_EQUITY_LINES = (("paid_in_capital", "实收资本"), ("retained_earnings", "未分配利润（含本年利润）"), ("other_equity", "其他权益"))
-MAX_MARGIN_ROWS = 2000
 SPLIT_DIMENSIONS = ("site_code", "business_line")
 
 
@@ -209,32 +208,104 @@ class StatementsMixin:
 
         return self._read(work)
 
-    def waybill_margin(self, *, start_date: Any, end_date: Any) -> dict[str, Any]:
+    def waybill_margin(self, *, start_date: Any, end_date: Any, filters=None, export=False) -> dict[str, Any]:
         start, end = parse_date(start_date, "开始日期"), parse_date(end_date, "结束日期")
         if end < start or (end - start).days >= 366:
             raise FinanceValidationError("日期范围无效（最多 366 天）。")
+        filters = filters or {}
+        page = str(filters.get("page") or "1")
+        if not page.isdigit() or len(page) > 7 or int(page) < 1:
+            raise FinanceValidationError("页码无效。")
+        where = [
+            "g.is_cancelled=0",
+            "g.posting_date BETWEEN %s AND %s",
+            "v.voucher_type NOT IN ('opening','closing')",
+            "a.account_type IN ('income','cost')",
+        ]
+        params = [start, end]
+        for key in ("site_code", "business_line", "party_id", "project_id"):
+            val = str(filters.get(key) or "").strip()
+            if not val:
+                continue
+            if key.endswith("_id"):
+                if not val.isdigit() or len(val) > 18 or int(val) < 1:
+                    raise FinanceValidationError("对象编号无效。")
+            where.append(f"g.{key}=%s")
+            params.append(val)
+        source = (
+            " FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code JOIN finance_vouchers v ON v.id=g.voucher_id WHERE "
+            + " AND ".join(where)
+        )
 
-        def work(cursor: Any) -> dict[str, Any]:
+        def totals(r, c):
+            return {"revenue": _text(r), "cost": _text(c), "margin": _text(r - c)}
+
+        def work(cursor):
+            size = 100
+            offset = (int(page) - 1) * size
+            if filters.get("detail") == "1":
+                no = filters.get("waybill") or ""
+                cursor.execute(
+                    "SELECT g.voucher_id,v.voucher_no,g.account_code,g.summary,g.debit,g.credit,g.posting_date"
+                    + source
+                    + " AND COALESCE(g.waybill_no,'')=%s ORDER BY g.posting_date,g.id LIMIT %s OFFSET %s",
+                    (*params, no, size + 1, offset),
+                )
+                facts = fetchall(cursor)
+                return {
+                    "entries": [
+                        {
+                            **r,
+                            "posting_date": str(r["posting_date"]),
+                            "debit": _text(r["debit"]),
+                            "credit": _text(r["credit"]),
+                        }
+                        for r in facts[:size]
+                    ],
+                    "more": len(facts) > size,
+                }
             cursor.execute(
-                "SELECT g.waybill_no,"
-                " COALESCE(SUM(CASE WHEN a.account_type='income' THEN g.credit - g.debit END), 0) AS revenue,"
-                " COALESCE(SUM(CASE WHEN a.account_type='cost' THEN g.debit - g.credit END), 0) AS cost"
-                " FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
-                " WHERE g.is_cancelled=0 AND g.waybill_no IS NOT NULL AND g.waybill_no <> '' AND g.posting_date BETWEEN %s AND %s"
-                " AND a.account_type IN ('income', 'cost') GROUP BY g.waybill_no ORDER BY g.waybill_no LIMIT %s",
-                (start, end, MAX_MARGIN_ROWS + 1),
+                "SELECT COALESCE(g.waybill_no,'') AS waybill_no,"
+                " SUM(IF(a.account_type='income',g.credit-g.debit,0)) AS revenue,"
+                " SUM(IF(a.account_type='cost',g.debit-g.credit,0)) AS cost,COUNT(*) AS n"
+                + source
+                + " GROUP BY COALESCE(g.waybill_no,'') ORDER BY COALESCE(g.waybill_no,'')",
+                tuple(params),
             )
-            rows = fetchall(cursor)
-            if len(rows) > MAX_MARGIN_ROWS:
-                raise FinanceError("REPORT_TOO_LARGE", f"超过 {MAX_MARGIN_ROWS} 票，请缩短日期范围。", http_status=422)
-            output, revenue, cost = [], ZERO, ZERO
-            for row in rows:
-                r, c = Decimal(row["revenue"]), Decimal(row["cost"])
-                revenue += r
-                cost += c
-                output.append({"waybill_no": row["waybill_no"], "revenue": _text(r), "cost": _text(c), "margin": _text(r - c)})
-            return {"start_date": start.isoformat(), "end_date": end.isoformat(), "rows": output,
-                    "totals": {"revenue": _text(revenue), "cost": _text(cost), "margin": _text(revenue - cost)}}
+            output, rates = [], {}
+            revenue = cost = missing_r = missing_c = ZERO
+            count = missing = 0
+            while True:
+                batch = cursor.fetchmany(500)
+                if not batch:
+                    break
+                for raw in batch:
+                    row = row_dict(cursor, raw)
+                    r, c = Decimal(row["revenue"]), Decimal(row["cost"])
+                    if not row["waybill_no"]:
+                        missing_r, missing_c, missing = r, c, int(row["n"])
+                        continue
+                    if export or offset <= count < offset + size:
+                        if export and count >= 100000:
+                            raise FinanceError("REPORT_TOO_LARGE", "导出超过十万票，请缩短期间。", http_status=422)
+                        output.append({"waybill_no": row["waybill_no"], **totals(r, c)})
+                        rates[row["waybill_no"]] = _text((r - c) * 100 / r) if r else None
+                    revenue += r
+                    cost += c
+                    count += 1
+            return {
+                "start_date": str(start),
+                "end_date": str(end),
+                "rows": output,
+                "rates": rates,
+                "total_count": count,
+                "page": int(page),
+                "page_size": size,
+                "totals": totals(revenue, cost),
+                "unassigned": totals(missing_r, missing_c),
+                "unassigned_count": missing,
+                "coverage": totals(revenue + missing_r, cost + missing_c),
+            }
 
         return self._read(work)
 

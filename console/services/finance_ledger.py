@@ -130,7 +130,7 @@ class FinanceLedgerServiceMixin:
             "daily_checks": lambda: ledger.daily_history(q("date")),
             "cod_report": lambda: ledger.cod_report(q("as_of")),
             "cash_flow": lambda: ledger.cash_flow(q("month")),
-            "waybill_margin": lambda: ledger.waybill_margin(start_date=q("start"), end_date=q("end")),
+            "waybill_margin": lambda: ledger.waybill_margin(start_date=q("start"), end_date=q("end"), filters=self._report_params(query)),
             "settings": ledger.get_settings,
             "accounts": ledger.list_accounts,
             "vouchers": lambda: ledger.list_vouchers(month=q("month"), status=q("status") or None, query=q("q") or None,

@@ -264,3 +264,17 @@ def test_daily_reports_and_safe_notification(clean):
     assert len(history["runs"]) == 2 and len(history["notes"]) == 1
     assert history["runs"][-1]["delivery"] == "sent"
     assert any(i["state"] == "尚未导入" for i in history["runs"][0]["items"])
+
+
+def test_margin_coverage(clean):
+    r = clean
+    start(r)
+    post(r, voucher(("1001", "300", ""), ("500101", "", "300", {"waybill_no": "DEMO-1"})))
+    post(r, voucher(("540101", "120", ""), ("1001", "", "120")))
+    m = r.waybill_margin(start_date="2026-10-01", end_date="2026-10-31")
+    assert m["totals"]["margin"] == "300.0000"
+    assert m["unassigned"]["cost"] == "120.0000" and m["coverage"]["cost"] == "120.0000"
+
+    detail = r.waybill_margin(start_date="2026-10-01", end_date="2026-10-31", filters={"detail": "1"})
+    assert [x["debit"] for x in detail["entries"]] == ["120.0000"]
+    assert m["rates"]["DEMO-1"] == "100.0000"

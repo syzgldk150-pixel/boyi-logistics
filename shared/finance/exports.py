@@ -93,10 +93,13 @@ def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple
         rows.append(["现金净增加额", "", "", _n(data["net_change"])])
         name, widths = f"现金流量表-{data['month']}", (28, 14, 14, 14)
     elif kind == "waybill-margin":
-        data = repository.waybill_margin(start_date=_q(params, "start"), end_date=_q(params, "end"))
-        rows = [["运单号", "收入", "运单级成本", "毛利"]] + [[r["waybill_no"], _n(r["revenue"]), _n(r["cost"]), _n(r["margin"])] for r in data["rows"]]
-        rows.append(["合计", _n(data["totals"]["revenue"]), _n(data["totals"]["cost"]), _n(data["totals"]["margin"])])
-        name, widths = f"单票毛利-{data['start_date']}-{data['end_date']}", (20, 14, 14, 14)
+        data = repository.waybill_margin(start_date=_q(params,"start"), end_date=_q(params,"end"),
+                   filters={field: _q(params,field) for field in ("site_code","business_line","party_id","project_id")}, export=True)
+        rows = [["运单号", "收入", "运单级成本", "毛利","毛利率（%）"]]
+        rows += [[r["waybill_no"],_n(r["revenue"]),_n(r["cost"]),_n(r["margin"]),_n(data["rates"][r["waybill_no"]])] for r in data["rows"]]
+        for key,label in (("totals","已归集合计"),("unassigned","未归集"),("coverage","全部收入与成本")):
+            rows.append([label,*[_n(data[key][field]) for field in ("revenue","cost","margin")],""])
+        name, widths = f"单票毛利-{data['start_date']}-{data['end_date']}", (20,14,14,14,14)
     elif kind == "aging":
         data = repository.aging(as_of=_q(params, "as_of"), kind=_q(params, "kind") or "receivable")
         keys = ("0_30", "31_60", "61_90", "over_90", "unapplied", "total")
@@ -112,6 +115,12 @@ def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple
         rows = [["日期", "凭证号", "科目", "运单号", "摘要", "增加", "减少", "余额"]]
         rows += [[r["posting_date"], r["voucher_no"] or "", f"{r['account_code']} {r['account_name']}", r["waybill_no"] or "",
                   r["summary"], _n(r["increase"]), _n(r["decrease"]), _n(r["balance"])] for r in data["rows"]]
+        for title, balances in (("期初",data.get("opening",{})), ("期末",data.get("closing",{}))):
+            rows += [[title, "", code, "", "", "", "", _n(value)] for code,value in balances.items()]
+        if data.get("allocations"):
+            rows.append(["核销日期", "核销编号", "科目", "", "备注", "核销金额（不计余额）"])
+            rows += [[item["allocation_date"], str(item["id"]), item["account_code"], "", item["remark"] or "", _n(item["total_amount"])]
+                     for item in data["allocations"]]
         name, widths = f"对账单-{data['party']['name']}-{data['start_date']}-{data['end_date']}", (12, 18, 20, 16, 30, 14, 14, 14)
     return f"{name}.xlsx", write_xlsx(name[:31], rows, widths=widths)
 

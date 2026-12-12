@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Any
 
 from shared.finance.db import fetchall, fetchone
+from shared.finance.gl.period_sql import CARRY, MOVEMENT
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.models import (
     FinanceActor,
@@ -417,8 +418,8 @@ class PartyLedgerMixin:
         def work(cursor: Any) -> dict[str, Any]:
             party = self._party_row(cursor, party_id)
             cursor.execute(
-                "SELECT account_code, COALESCE(SUM(amount), 0) AS net FROM finance_party_ledger"
-                " WHERE party_id=%s AND against_item_id IS NULL AND is_cancelled=0 AND posting_date < %s GROUP BY account_code",
+                "SELECT g.account_code, COALESCE(SUM(g.amount), 0) AS net FROM finance_party_ledger g JOIN finance_vouchers v ON v.id=g.voucher_id"
+                f" WHERE g.party_id=%s AND g.against_item_id IS NULL AND g.is_cancelled=0 AND {CARRY} GROUP BY g.account_code",
                 (party_id, start),
             )
             balances = {row["account_code"]: Decimal(row["net"]) for row in fetchall(cursor)}
@@ -427,7 +428,7 @@ class PartyLedgerMixin:
                 "SELECT l.posting_date, l.account_code, a.name AS account_name, v.voucher_no, l.voucher_id, l.waybill_no,"
                 " l.summary, l.amount FROM finance_party_ledger l JOIN finance_accounts a ON a.code=l.account_code"
                 " LEFT JOIN finance_vouchers v ON v.id=l.voucher_id"
-                " WHERE l.party_id=%s AND l.against_item_id IS NULL AND l.is_cancelled=0 AND l.posting_date BETWEEN %s AND %s"
+                f" WHERE {MOVEMENT} AND l.party_id=%s AND l.against_item_id IS NULL AND l.is_cancelled=0 AND l.posting_date BETWEEN %s AND %s"
                 " ORDER BY l.posting_date, l.id LIMIT 5001",
                 (party_id, start, end),
             )
@@ -443,9 +444,24 @@ class PartyLedgerMixin:
                              "voucher_id": entry["voucher_id"], "waybill_no": entry["waybill_no"], "summary": entry["summary"],
                              "increase": _text(amount if amount > 0 else ZERO), "decrease": _text(-amount if amount < 0 else ZERO),
                              "balance": _text(balances[entry["account_code"]])})
-            return {"party": {"id": party_id, "name": party["name"], "party_type": party["party_type"]},
-                    "start_date": start.isoformat(), "end_date": end.isoformat(), "opening": opening, "rows": rows,
-                    "closing": {code: _text(value) for code, value in sorted(balances.items()) if value}}
+            cursor.execute(
+                "SELECT id,allocation_date,account_code,total_amount,remark FROM finance_allocations"
+                " WHERE party_id=%s AND status='active' AND allocation_date BETWEEN %s AND %s ORDER BY allocation_date,id",
+                (party_id, start, end),
+            )
+            allocations = [
+                {**item, "allocation_date": str(item["allocation_date"]), "total_amount": _text(item["total_amount"])}
+                for item in fetchall(cursor)
+            ]
+            return {
+                "allocations": allocations,
+                "party": {"id": party_id, "name": party["name"], "party_type": party["party_type"]},
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "opening": opening,
+                "rows": rows,
+                "closing": {code: _text(value) for code, value in sorted(balances.items()) if value},
+            }
 
         return self._read(work)
 
