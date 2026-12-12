@@ -20,6 +20,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Any, Mapping
 
+from shared.finance.gl.period_sql import ACTIVITY, CARRY, MOVEMENT
 from shared.finance.db import fetchall, fetchone
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.gl.balances import ZERO, _direction, _sides, _text
@@ -134,8 +135,8 @@ class AuxiliaryReportsMixin:
         """SQL condition for an entry counted in the opening balance (params: start, year_start when excluding closing)."""
 
         if include_closing:
-            return "g.posting_date < %s"
-        return "g.posting_date < %s AND (a.root_type <> 'profit_loss' OR g.posting_date >= %s)"
+            return CARRY
+        return f"{CARRY} AND (a.root_type <> 'profit_loss' OR g.posting_date >= %s)"
 
     # ---------- 辅助余额表 / 多辅助余额表 ----------
     def aux_balance(self, category: Any, *, start_month: Any, end_month: Any = None, account: Any = None,
@@ -160,10 +161,10 @@ class AuxiliaryReportsMixin:
             cursor.execute(
                 f"SELECT {select_keys}, g.account_code,"
                 f" COALESCE(SUM(CASE WHEN {opening} THEN g.debit - g.credit END), 0) AS opening,"
-                " COALESCE(SUM(CASE WHEN g.posting_date >= %s THEN g.debit END), 0) AS period_debit,"
-                " COALESCE(SUM(CASE WHEN g.posting_date >= %s THEN g.credit END), 0) AS period_credit,"
-                " COALESCE(SUM(CASE WHEN g.posting_date >= %s THEN g.debit END), 0) AS ytd_debit,"
-                " COALESCE(SUM(CASE WHEN g.posting_date >= %s THEN g.credit END), 0) AS ytd_credit"
+                f" COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.debit END), 0) AS period_debit,"
+                f" COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.credit END), 0) AS period_credit,"
+                f" COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.debit END), 0) AS ytd_debit,"
+                f" COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.credit END), 0) AS ytd_credit"
                 " FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
                 " JOIN finance_vouchers v ON v.id=g.voucher_id"
                 f" WHERE {condition} AND g.posting_date <= %s"
@@ -268,8 +269,8 @@ class AuxiliaryReportsMixin:
             opening_params = [start] if include_closing else [start, year_start]
             cursor.execute(
                 "SELECT COALESCE(SUM(g.debit - g.credit), 0) AS net,"
-                " COALESCE(SUM(CASE WHEN g.posting_date >= %s THEN g.debit END), 0) AS ytd_debit,"
-                " COALESCE(SUM(CASE WHEN g.posting_date >= %s THEN g.credit END), 0) AS ytd_credit"
+                f" COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.debit END), 0) AS ytd_debit,"
+                f" COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.credit END), 0) AS ytd_credit"
                 " FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
                 f" JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {condition} AND {self._opening_case(include_closing)}",
                 (year_start, year_start, *params, *opening_params),
@@ -279,7 +280,7 @@ class AuxiliaryReportsMixin:
             cursor.execute(
                 "SELECT g.posting_date, g.voucher_id, v.voucher_no, g.account_code, a.name AS account_name, g.summary,"
                 " g.debit, g.credit FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
-                f" JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {condition} AND g.posting_date BETWEEN %s AND %s"
+                f" JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {condition} AND {MOVEMENT} AND g.posting_date BETWEEN %s AND %s"
                 " ORDER BY g.posting_date, v.voucher_no, g.id LIMIT %s",
                 (*params, start, end, MAX_DETAIL_ROWS + 1),
             )
@@ -328,11 +329,11 @@ class AuxiliaryReportsMixin:
             condition, params = self._aux_scope(account_code, include_closing)
             opening_params = [start] if include_closing else [start, year_start]
             cursor.execute(
-                "SELECT g.account_code, COALESCE(SUM(CASE WHEN g.posting_date < %s THEN 0 ELSE g.debit END), 0) AS ytd_debit,"
-                " COALESCE(SUM(CASE WHEN g.posting_date < %s THEN 0 ELSE g.credit END), 0) AS ytd_credit,"
+                f"SELECT g.account_code, COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.debit ELSE 0 END), 0) AS ytd_debit,"
+                f" COALESCE(SUM(CASE WHEN {ACTIVITY} THEN g.credit ELSE 0 END), 0) AS ytd_credit,"
                 f" COALESCE(SUM(CASE WHEN {self._opening_case(include_closing)} THEN g.debit - g.credit END), 0) AS net"
                 " FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
-                f" JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {condition} AND g.posting_date < %s GROUP BY g.account_code",
+                f" JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {condition} AND {CARRY} GROUP BY g.account_code",
                 (year_start, year_start, *opening_params, *params, start),
             )
             before = fetchall(cursor)
@@ -340,7 +341,7 @@ class AuxiliaryReportsMixin:
             cursor.execute(
                 "SELECT g.posting_date, g.voucher_id, v.voucher_no, g.account_code, a.name AS account_name, g.summary,"
                 " g.debit, g.credit FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
-                f" JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {condition} AND g.posting_date BETWEEN %s AND %s"
+                f" JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {condition} AND {MOVEMENT} AND g.posting_date BETWEEN %s AND %s"
                 " ORDER BY g.posting_date, v.voucher_no, g.id LIMIT %s",
                 (*params, start, end, MAX_DETAIL_ROWS + 1),
             )

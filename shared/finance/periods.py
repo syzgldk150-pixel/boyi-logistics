@@ -18,6 +18,7 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.gl.period_sql import TOTALS
 from shared.finance.db import fetchall, fetchone, json_text
 from shared.finance.close_checks import CHECK_GROUPS
 from shared.finance.errors import FinanceError, FinanceValidationError
@@ -162,15 +163,11 @@ class PeriodCloseMixin:
     def _snapshot_rows(self, cursor: Any, month: str) -> list[dict[str, Any]]:
         start, end = month_bounds(month)
         cursor.execute(
-            "SELECT account_code, COALESCE(SUM(CASE WHEN posting_date < %s THEN debit - credit END), 0) AS opening_net,"
-            " COALESCE(SUM(CASE WHEN posting_date >= %s THEN debit END), 0) AS period_debit,"
-            " COALESCE(SUM(CASE WHEN posting_date >= %s THEN credit END), 0) AS period_credit"
-            " FROM finance_gl_entries WHERE is_cancelled=0 AND posting_date <= %s GROUP BY account_code ORDER BY account_code",
-            (start, start, start, end),
+            TOTALS, (start, start, start, end),
         )
         rows = []
         for row in fetchall(cursor):
-            opening, debit, credit = Decimal(row["opening_net"]), Decimal(row["period_debit"]), Decimal(row["period_credit"])
+            opening, debit, credit = Decimal(row["opening"]), Decimal(row["period_debit"]), Decimal(row["period_credit"])
             rows.append({"account_code": row["account_code"], "opening_net": opening, "period_debit": debit,
                          "period_credit": credit, "closing_net": opening + debit - credit})
         return rows

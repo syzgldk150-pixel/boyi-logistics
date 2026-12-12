@@ -9,6 +9,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.gl.period_sql import CARRY, MOVEMENT, TOTALS
 from shared.finance.db import fetchall, fetchone
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.gl.accounts import ACCOUNT_COLUMNS
@@ -42,12 +43,7 @@ class ReportsMixin:
             cursor.execute(f"SELECT {ACCOUNT_COLUMNS} FROM finance_accounts ORDER BY code")
             accounts = {row["code"]: row for row in fetchall(cursor)}
             cursor.execute(
-                "SELECT account_code,"
-                " COALESCE(SUM(CASE WHEN posting_date < %s THEN debit - credit END), 0) AS opening,"
-                " COALESCE(SUM(CASE WHEN posting_date >= %s THEN debit END), 0) AS period_debit,"
-                " COALESCE(SUM(CASE WHEN posting_date >= %s THEN credit END), 0) AS period_credit"
-                " FROM finance_gl_entries WHERE is_cancelled=0 AND posting_date <= %s GROUP BY account_code",
-                (start, start, start, end),
+                TOTALS, (start, start, start, end),
             )
             totals = {code: {"opening": ZERO, "period_debit": ZERO, "period_credit": ZERO} for code in accounts}
             for row in fetchall(cursor):
@@ -113,8 +109,8 @@ class ReportsMixin:
                 raise FinanceNotFoundError(f"科目 {code} 不存在。", code="ACCOUNT_NOT_FOUND")
             pattern = code + "%"
             cursor.execute(
-                "SELECT COALESCE(SUM(debit - credit), 0) AS net FROM finance_gl_entries"
-                " WHERE is_cancelled=0 AND account_code LIKE %s AND posting_date < %s",
+                "SELECT COALESCE(SUM(g.debit - g.credit), 0) AS net FROM finance_gl_entries g JOIN finance_vouchers v ON v.id=g.voucher_id"
+                f" WHERE g.is_cancelled=0 AND g.account_code LIKE %s AND {CARRY}",
                 (pattern, start),
             )
             balance = Decimal(fetchone(cursor)["net"])
@@ -124,7 +120,7 @@ class ReportsMixin:
                 " g.debit, g.credit, g.waybill_no, g.site_code, g.source_id, g.business_line"
                 " FROM finance_gl_entries g JOIN finance_vouchers v ON v.id=g.voucher_id"
                 " JOIN finance_accounts a ON a.code=g.account_code"
-                " WHERE g.is_cancelled=0 AND g.account_code LIKE %s AND g.posting_date BETWEEN %s AND %s"
+                f" WHERE {MOVEMENT} AND g.is_cancelled=0 AND g.account_code LIKE %s AND g.posting_date BETWEEN %s AND %s"
                 " ORDER BY g.posting_date, v.voucher_no, g.id LIMIT %s",
                 (pattern, start, end, MAX_LEDGER_ROWS + 1),
             )

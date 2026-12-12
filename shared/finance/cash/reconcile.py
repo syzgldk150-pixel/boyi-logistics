@@ -16,6 +16,7 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.gl.period_sql import MOVEMENT
 from shared.finance.db import fetchall, fetchone
 from shared.finance.errors import FinanceError, FinanceValidationError
 from shared.finance.gl.vouchers import amount_text
@@ -59,7 +60,7 @@ class ReconcileMixin:
             " FROM finance_gl_entries g JOIN finance_vouchers v ON v.id=g.voucher_id"
             " LEFT JOIN finance_voucher_lines l ON l.id=g.voucher_line_id"
             " LEFT JOIN finance_cash_categories c ON c.id=l.cash_category_id"
-            f" WHERE g.account_code=%s AND g.is_cancelled=0 AND g.entry_kind='original'{lower} AND g.posting_date <= %s"
+            f" WHERE {MOVEMENT} AND g.account_code=%s AND g.is_cancelled=0 AND g.entry_kind='original'{lower} AND g.posting_date <= %s"
             f" ORDER BY g.posting_date, g.id {lock}",
             (account_code, *((start,) if start else ()), end),
         )
@@ -130,7 +131,7 @@ class ReconcileMixin:
             cursor.execute(
                 "SELECT g.id, g.debit, g.credit, g.account_code, g.is_cancelled, g.entry_kind,"
                 " (SELECT COUNT(*) FROM finance_reconciliation_items i WHERE i.gl_entry_id=g.id AND i.is_active=1) AS matched"
-                f" FROM finance_gl_entries g WHERE g.id IN ({', '.join(['%s'] * len(entry_ids))}) FOR UPDATE", tuple(entry_ids),
+                f" FROM finance_gl_entries g JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {MOVEMENT} AND g.id IN ({', '.join(['%s'] * len(entry_ids))}) FOR UPDATE", tuple(entry_ids),
             )
             entries = fetchall(cursor)
             if len(entries) != len(entry_ids) or any(
@@ -379,7 +380,8 @@ class ReconcileMixin:
         cursor.execute(
             "SELECT COUNT(*) AS n FROM finance_gl_entries g JOIN finance_fund_accounts f ON f.account_code=g.account_code"
             " AND f.is_enabled=1"
-            " WHERE g.is_cancelled=0 AND g.entry_kind='original' AND g.posting_date <= %s"
+            " JOIN finance_vouchers v ON v.id=g.voucher_id"
+            f" WHERE {MOVEMENT} AND g.is_cancelled=0 AND g.entry_kind='original' AND g.posting_date <= %s"
             " AND g.posting_date >= COALESCE(f.statement_opening_date, '1900-01-01')"
             " AND (f.statement_opening_date IS NOT NULL OR EXISTS (SELECT 1 FROM finance_source_lines l JOIN finance_sources s"
             "      ON s.id=l.source_id WHERE s.fund_account=f.account_code AND l.is_active=1))"

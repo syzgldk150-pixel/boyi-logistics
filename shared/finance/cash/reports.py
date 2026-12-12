@@ -13,6 +13,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.gl.period_sql import ACTIVITY, CARRY, MOVEMENT
 from shared.finance.cash.setup import FUND_KINDS
 from shared.finance.db import fetchall
 from shared.finance.errors import FinanceValidationError
@@ -35,13 +36,13 @@ class CashReportsMixin:
     def _fund_totals(cursor: Any, start: dt.date, end: dt.date) -> dict[str, dict[str, Any]]:
         cursor.execute(
             "SELECT f.account_code,"
-            " COALESCE(SUM(IF(g.posting_date < %s, g.debit - g.credit, 0)), 0) AS opening,"
-            " COALESCE(SUM(IF(g.posting_date >= %s, g.debit, 0)), 0) AS income,"
-            " COALESCE(SUM(IF(g.posting_date >= %s, g.credit, 0)), 0) AS expense,"
-            " COALESCE(SUM(g.posting_date >= %s AND g.debit > 0), 0) AS in_count,"
-            " COALESCE(SUM(g.posting_date >= %s AND g.credit > 0), 0) AS out_count"
+            f" COALESCE(SUM(IF({CARRY}, g.debit - g.credit, 0)), 0) AS opening,"
+            f" COALESCE(SUM(IF({ACTIVITY}, g.debit, 0)), 0) AS income,"
+            f" COALESCE(SUM(IF({ACTIVITY}, g.credit, 0)), 0) AS expense,"
+            f" COALESCE(SUM({ACTIVITY} AND g.debit > 0), 0) AS in_count,"
+            f" COALESCE(SUM({ACTIVITY} AND g.credit > 0), 0) AS out_count"
             " FROM finance_fund_accounts f LEFT JOIN finance_gl_entries g ON g.account_code=f.account_code AND g.is_cancelled=0"
-            " AND g.posting_date <= %s GROUP BY f.account_code",
+            " AND g.posting_date <= %s LEFT JOIN finance_vouchers v ON v.id=g.voucher_id GROUP BY f.account_code",
             (start, start, start, start, start, end),
         )
         return {row["account_code"]: row for row in fetchall(cursor)}
@@ -83,7 +84,7 @@ class CashReportsMixin:
         category = int(category_id) if category_id not in (None, "") else None
 
         def work(cursor: Any) -> dict[str, Any]:
-            conditions, params = ["g.is_cancelled=0", "g.posting_date BETWEEN %s AND %s"], [start, end]
+            conditions, params = [MOVEMENT, "g.is_cancelled=0", "g.posting_date BETWEEN %s AND %s"], [start, end]
             if code:
                 conditions.append("g.account_code=%s")
                 params.append(code)
@@ -139,7 +140,7 @@ class CashReportsMixin:
                 f"SELECT {bucket} AS bucket, SUM(g.debit) AS income, SUM(g.credit) AS expense"
                 " FROM finance_gl_entries g JOIN finance_fund_accounts f ON f.account_code=g.account_code"
                 " JOIN finance_vouchers v ON v.id=g.voucher_id"
-                " WHERE g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s"
+                f" WHERE {MOVEMENT} AND g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s"
                 " AND NOT EXISTS (SELECT 1 FROM finance_voucher_lines o JOIN finance_fund_accounts fo"
                 "   ON fo.account_code=o.account_code WHERE o.voucher_id=v.id AND o.id<>g.voucher_line_id)"
                 " GROUP BY bucket ORDER BY bucket",
@@ -152,7 +153,8 @@ class CashReportsMixin:
                 " SUM(g.debit + g.credit) AS amount"
                 " FROM finance_gl_entries g JOIN finance_fund_accounts f ON f.account_code=g.account_code"
                 " LEFT JOIN finance_voucher_lines l ON l.id=g.voucher_line_id LEFT JOIN finance_cash_categories c ON c.id=l.cash_category_id"
-                " WHERE g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s AND COALESCE(c.is_transfer, 0)=0"
+                " JOIN finance_vouchers v ON v.id=g.voucher_id"
+                f" WHERE {MOVEMENT} AND g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s AND COALESCE(c.is_transfer, 0)=0"
                 " GROUP BY side, name ORDER BY amount DESC",
                 (start, end),
             )

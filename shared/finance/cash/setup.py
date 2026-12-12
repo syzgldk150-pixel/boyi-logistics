@@ -16,6 +16,7 @@ import re
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.gl.period_sql import CARRY
 from shared.finance.db import fetchall, fetchone, json_text
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.models import FinanceActor, expected_revision, optional_text, parse_account_code, parse_amount, parse_date
@@ -348,7 +349,8 @@ class CashSetupMixin:
 
     # ---------- shared reads ----------
     @staticmethod
-    def _gl_balance_before(cursor: Any, account_code: str, day: dt.date) -> Decimal:
-        cursor.execute("SELECT COALESCE(SUM(debit - credit), 0) AS b FROM finance_gl_entries"
-                       " WHERE account_code=%s AND is_cancelled=0 AND posting_date < %s", (account_code, day))
+    def _gl_balance_before(cursor: Any, account_code: str, day: dt.date, *, opening: bool = False) -> Decimal:
+        limit = CARRY if opening else "g.posting_date < %s"
+        cursor.execute("SELECT COALESCE(SUM(g.debit - g.credit), 0) AS b FROM finance_gl_entries g JOIN finance_vouchers v ON v.id=g.voucher_id"
+                       f" WHERE g.account_code=%s AND g.is_cancelled=0 AND {limit}", (account_code, day))
         return Decimal(fetchone(cursor)["b"])

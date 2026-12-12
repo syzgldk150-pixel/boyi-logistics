@@ -219,8 +219,9 @@ class StatementsMixin:
         def work(cursor: Any) -> dict[str, Any]:
             accounts = self._accounts_with_lines(cursor)
             cursor.execute(
-                "SELECT voucher_id, source_line_id, account_code, debit, credit FROM finance_gl_entries"
-                " WHERE is_cancelled=0 AND posting_date BETWEEN %s AND %s ORDER BY voucher_id, id", (start, end),
+                "SELECT g.voucher_id, g.source_line_id, g.account_code, g.debit, g.credit FROM finance_gl_entries g"
+                " JOIN finance_vouchers v ON v.id=g.voucher_id WHERE v.voucher_type<>'opening'"
+                " AND g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s ORDER BY g.voucher_id, g.id", (start, end),
             )
             groups: dict[tuple[int, Any], list[dict[str, Any]]] = {}
             for row in fetchall(cursor):

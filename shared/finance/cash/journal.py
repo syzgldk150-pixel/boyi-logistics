@@ -14,6 +14,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.gl.period_sql import MOVEMENT
 from shared.finance.db import fetchall, fetchone
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.gl.vouchers import amount_text
@@ -166,7 +167,7 @@ class JournalMixin:
 
         def work(cursor: Any) -> dict[str, Any]:
             fund = self._fund_by_code(cursor, code)
-            opening = self._gl_balance_before(cursor, code, start)
+            opening = self._gl_balance_before(cursor, code, start, opening=True)
             cursor.execute(
                 "SELECT g.id AS entry_id, g.voucher_id, g.posting_date, g.debit, g.credit, g.summary, g.party_id, p.name AS party_name,"
                 " v.voucher_no, v.voucher_type, v.status, v.reviewed_at, v.revision, v.created_by,"
@@ -176,7 +177,7 @@ class JournalMixin:
                 " LEFT JOIN finance_voucher_lines l ON l.id=g.voucher_line_id"
                 " LEFT JOIN finance_cash_categories c ON c.id=l.cash_category_id"
                 " LEFT JOIN finance_parties p ON p.id=g.party_id"
-                " WHERE g.account_code=%s AND g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s"
+                f" WHERE {MOVEMENT} AND g.account_code=%s AND g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s"
                 " ORDER BY g.posting_date, g.id LIMIT %s",
                 (code, start, end, MAX_JOURNAL_ROWS + 1),
             )
