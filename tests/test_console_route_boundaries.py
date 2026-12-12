@@ -4,6 +4,7 @@ import unittest
 from http import HTTPStatus
 
 from console.routes import ConsoleRouteDispatcher
+from console.services.receipt_shares import ReceiptSharesServiceMixin
 
 
 class _Handler:
@@ -11,11 +12,16 @@ class _Handler:
 
 
 class _App:
+    _receipt_share_action_route = ReceiptSharesServiceMixin._receipt_share_action_route
+
     def __init__(self):
         self.calls: list[tuple[str, object]] = []
 
     def _render_waybills(self, _handler, query):
         self.calls.append(("waybills", query))
+
+    def _handle_receipt_share_action(self, _handler, share_id, action):
+        self.calls.append(("receipt_share", (share_id, action)))
 
     def _handle_tracking_query(self, _handler):
         self.calls.append(("tracking_query", None))
@@ -64,6 +70,11 @@ class ConsoleRouteBoundaryTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(self.dispatcher.handle_post(self.app, self.handler, path, path, {}))
         self.assertEqual([], self.app.calls)
+
+    def test_dispatches_receipt_share_action_only_to_receipt_boundary(self):
+        path = "/receipts/shares/41/refresh"
+        self.assertTrue(self.dispatcher.handle_post(self.app, self.handler, path, path, {}))
+        self.assertEqual([("receipt_share", (41, "refresh"))], self.app.calls)
 
     def test_dispatches_tracking_post_to_waybill_boundary(self):
         handled = self.dispatcher.handle_post(
