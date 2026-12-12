@@ -47,7 +47,7 @@ def query_aux_report(repository: Any, kind: str, params: Mapping[str, str]) -> d
     def q(name: str) -> str:
         return str(params.get(name) or "").strip()
 
-    for flag in ("include_closing", "unassigned", "ytd"):
+    for flag in ("include_closing", "unassigned", "second_unassigned", "ytd"):
         if q(flag) not in ("", "0", "1"):
             raise FinanceValidationError(f"筛选参数 {flag} 只能是 0 或 1。")
     common = {"start_month": q("start"), "end_month": q("end") or None, "include_closing": q("include_closing") == "1"}
@@ -56,6 +56,10 @@ def query_aux_report(repository: Any, kind: str, params: Mapping[str, str]) -> d
     if kind == "aux-ledger":
         if bool(q("key")) == (q("unassigned") == "1"):
             raise FinanceValidationError("请选择一个辅助对象或“未指定”。", code="AUX_OBJECT_REQUIRED")
+        if q("second") or q("second_key") or q("second_unassigned") == "1":
+            if not q("second") or bool(q("second_key")) == (q("second_unassigned") == "1"):
+                raise FinanceValidationError("请选择第二个辅助对象或“未指定”。")
+            common.update(second=q("second"), second_key=q("second_key") or None)
         return repository.aux_ledger(q("category"), key=q("key") or None, account=q("account") or None, **common)
     if kind == "multi-column":
         return repository.multi_column_ledger(q("account"), columns=q("columns") or "children", **common)
@@ -88,6 +92,19 @@ def _optional_account(value: Any) -> str | None:
 
 def _key_text(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+def object_key(category, key):
+    if key is None or key == "":
+        return None
+    text = str(key).strip()
+    if not text or len(text) > 64:
+        raise FinanceValidationError("对象名称无效。")
+    if category in ("party", "project"):
+        if not text.isascii() or not text.isdigit() or len(text) > 19 or int(text) < 1:
+            raise FinanceValidationError(f"{CATEGORIES[category][0]}无效。")
+        text = str(int(text))
+    return text
 
 
 class AuxiliaryReportsMixin:
@@ -241,31 +258,35 @@ class AuxiliaryReportsMixin:
 
     # ---------- 辅助明细账 ----------
     def aux_ledger(self, category: Any, *, key: Any, start_month: Any, end_month: Any = None, account: Any = None,
-                   include_closing: bool = False) -> dict[str, Any]:
+                   include_closing: bool = False, second=None, second_key=None) -> dict[str, Any]:
         """One object entry by entry. ``key`` is the party/project id or the site/业务线 text; ``None`` is 未指定."""
 
         category = parse_category(category)
         first, last, start, end, year_start = _range(start_month, end_month)
         account_code = _optional_account(account)
-        key_value = None if key in (None, "") else str(key).strip()
-        if key_value is not None and category in ("party", "project") and not key_value.isdigit():
-            raise FinanceValidationError(f"{CATEGORIES[category][0]}无效。")
-        if key_value is not None and len(key_value) > 64:
-            raise FinanceValidationError("对象名称过长。")
+        key_value = object_key(category, key)
+        pairs = [(category, key_value)]
+        if second:
+            second = parse_category(second)
+            if second == category:
+                raise FinanceValidationError("两个辅助类别不能相同。")
+            second_key = object_key(second, second_key)
+            pairs.append((second, second_key))
 
         def work(cursor: Any) -> dict[str, Any]:
             accounts = self._aux_accounts(cursor)
             if account_code and account_code not in accounts:
                 raise FinanceNotFoundError(f"科目 {account_code} 不存在。", code="ACCOUNT_NOT_FOUND")
             condition, params = self._aux_scope(account_code, include_closing)
-            expr = CATEGORIES[category][1]
-            if key_value is None:
-                condition += f" AND {expr} IS NULL"
-                if account_code is None:
-                    raise FinanceValidationError("看“未指定”的明细请先选科目。", code="AUX_ACCOUNT_REQUIRED")
-            else:
-                condition += f" AND {expr}=%s"
-                params.append(int(key_value) if category in ("party", "project") else key_value)
+            for name, value in pairs:
+                expr = CATEGORIES[name][1]
+                if value is None:
+                    condition += f" AND {expr} IS NULL"
+                    if account_code is None:
+                        raise FinanceValidationError("看“未指定”的明细请先选科目。", code="AUX_ACCOUNT_REQUIRED")
+                else:
+                    condition += f" AND {expr}=%s"
+                    params.append(int(value) if name in ("party", "project") else value)
             opening_params = [start] if include_closing else [start, year_start]
             cursor.execute(
                 "SELECT COALESCE(SUM(g.debit - g.credit), 0) AS net,"
@@ -287,15 +308,17 @@ class AuxiliaryReportsMixin:
             entries = fetchall(cursor)
             if len(entries) > MAX_DETAIL_ROWS:
                 raise FinanceError("LEDGER_TOO_LARGE", f"明细超过 {MAX_DETAIL_ROWS} 行，请缩短期间或限定科目。", http_status=422)
-            label = UNASSIGNED
-            if key_value is not None:
-                label = self._aux_labels(cursor, category, {key_value}).get(key_value)
+            labels = []
+            for name, value in pairs:
+                label = UNASSIGNED if value is None else self._aux_labels(cursor, name, {value}).get(value)
                 if label is None:
-                    raise FinanceNotFoundError(f"{CATEGORIES[category][0]}不存在。", code="AUX_OBJECT_NOT_FOUND")
+                    raise FinanceNotFoundError(f"{CATEGORIES[name][0]}不存在。", code="AUX_OBJECT_NOT_FOUND")
+                labels.append(label)
             rows = _ledger_rows(entries, opening, Decimal(head["ytd_debit"]), Decimal(head["ytd_credit"]), first, last,
                                 lambda entry: {"account_code": entry["account_code"], "account_name": entry["account_name"]})
             return {
-                "category": category, "category_name": CATEGORIES[category][0], "key": key_value, "label": label,
+                "category": category, "category_name": " × ".join(CATEGORIES[name][0] for name, _ in pairs),
+                "key": key_value, "label": " × ".join(labels), "second": second, "second_key": second_key,
                 "start_month": first, "end_month": last, "account": account_code,
                 "account_name": accounts[account_code]["name"] if account_code else None,
                 "include_closing": include_closing, "opening": {"direction": _direction(opening), "balance": _text(abs(opening))},

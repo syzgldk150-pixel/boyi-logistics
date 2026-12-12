@@ -171,6 +171,7 @@
       <label class="finance-field" data-aux-only="multi">交叉类别 <select class="review-input" data-aux-second>
         <option value="party">往来单位</option><option value="site">网点</option><option value="business_line" selected>业务线</option><option value="project">项目</option>
       </select></label>
+      <button type="button" class="ghost-btn" data-aux-clear-pair hidden></button>
       <label class="finance-field" data-aux-only="ledger">对象 <select class="review-input" data-aux-key></select></label>
       <label class="finance-field">科目 <select class="review-input" data-aux-account></select></label>
       <label class="finance-field" data-aux-only="columns">分栏 <select class="review-input" data-aux-columns><option value="children">下级科目</option><option value="leaves">末级科目</option></select></label>
@@ -179,6 +180,15 @@
       <label class="finance-check"><input type="checkbox" data-aux-closing> 包含结转损益</label>
       <button type="button" class="ghost-btn" data-aux-refresh>查询</button>
       <button type="button" class="ghost-btn" data-aux-export>导出 Excel</button>
+    </div>
+    <div class="finance-toolbar">
+      <label class="finance-field">个人方案 <select class="review-input" data-aux-presets><option value="">选择个人方案</option></select></label>
+      {% if can_manage %}
+      <button type="button" class="ghost-btn" data-preset-action="create">另存方案</button>
+      <button type="button" class="ghost-btn" data-preset-action="rename">重命名</button>
+      <button type="button" class="ghost-btn" data-preset-action="default">设为或取消默认</button>
+      <button type="button" class="ghost-btn" data-preset-action="delete">删除方案</button>
+      {% endif %}
     </div>
     <p class="section-note" data-aux-note></p>
     <div class="table-wrap"><table class="finance-table finance-aux-table" data-aux-table><thead data-aux-head></thead><tbody data-aux-rows></tbody><tfoot data-aux-foot></tfoot></table></div>
@@ -1112,4 +1122,4 @@
 <script src="/static/finance_cash.js?v=20261212-cod7"></script>
 <script src="/static/finance_assets.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_payroll.js?v=20261212-aux-fix"></script>
-<script src="/static/finance_aux.js?v=20261212-aux-fix"></script>{% endblock %}
+<script src="/static/finance_aux.js?v=20261212-preset7"></script>{% endblock %}

@@ -105,6 +105,13 @@ class FinanceLedgerServiceMixin:
 
     def _handle_finance_ledger_get(self, handler: BaseHTTPRequestHandler, action: str, query: dict[str, list[str]], target: str = "") -> None:
         ledger = self._finance_ledger()
+        if action == "query_presets":
+            user = getattr(handler, "current_admin_user", None) or current_admin_user()
+            if not isinstance(user, dict) or user.get("is_legacy_basic_auth") or int(user.get("id") or 0) <= 0:
+                self._finance_error(handler, 403, "MYSQL_ADMIN_SESSION_REQUIRED", "个人方案需要已登录的后台账号。")
+                return
+            self._finance_run(handler, lambda: ledger.query_presets(str(user["id"])))
+            return
         if action in ("aux_balance", "aux_ledger", "multi_column"):
             self._finance_run(handler, lambda: query_aux_report(ledger, action.replace("_", "-"), self._report_params(query)))
             return
@@ -188,6 +195,7 @@ class FinanceLedgerServiceMixin:
         ledger = self._finance_ledger()
         common = {"request_id": request_id, "actor": actor}
         work: dict[str, Callable[[], Any]] = {
+            "save_preset": lambda: ledger.change_preset(body, **common),
             "daily_write": lambda: ledger.change_daily(body, **common),
             "flow_review": lambda: ledger.allocate_flow(body, review_id=int(target), **common),
             "flow_submit": lambda: ledger.allocate_flow(body, **common),

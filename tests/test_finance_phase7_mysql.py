@@ -278,3 +278,60 @@ def test_margin_coverage(clean):
     detail = r.waybill_margin(start_date="2026-10-01", end_date="2026-10-31", filters={"detail": "1"})
     assert [x["debit"] for x in detail["entries"]] == ["120.0000"]
     assert m["rates"]["DEMO-1"] == "100.0000"
+
+
+def test_combination_and_private_presets(clean):
+    from itertools import permutations
+    from shared.finance.auxiliary.reports import query_aux_report
+    from shared.finance.errors import FinanceError
+    from shared.finance.exports import build_export
+    from shared.finance.models import FinanceActor
+    from shared.finance.xlsx import read_xlsx_rows
+    from tests.test_finance_aux_mysql import project
+
+    r = clean
+    start(r)
+    p = project(r, "线路一")
+    customer = r.create_party({"party_type": "customer", "name": "客户一"}, request_id=rid(), actor=ACTOR)
+    keys = {"party": str(customer["id"]), "project": str(p["id"]), "site": "示例网点", "business_line": "快运"}
+    dims = {"site_code": "示例网点", "business_line": "快运", "project_id": p["id"], "party_id": customer["id"]}
+    post(
+        r,
+        voucher(
+            ("560202", "100", "", dims),
+            ("560202", "40", "", {"site_code": "示例网点"}),
+            ("560202", "9", ""),
+            ("1001", "", "149"),
+        ),
+    )
+    opts = {"start": "2026-10", "end": "2026-10", "account": "560202"}
+    for a, b in permutations(keys, 2):
+        q = {**opts, "category": a, "second": b, "key": keys[a], "second_key": keys[b]}
+        data = query_aux_report(r, "aux-ledger", q)
+        assert [x["debit"] for x in data["rows"] if x["kind"] == "entry"] == ["100.0000"]
+        assert " × " in data["label"]
+    q = {**opts, "category": "site", "second": "business_line", "key": "示例网点", "second_unassigned": "1"}
+    rows = query_aux_report(r, "aux-ledger", q)["rows"]
+    assert [x["debit"] for x in rows if x["kind"] == "entry"] == ["40.0000"]
+    name, book = build_export(r, "aux-ledger", q)
+    assert "未指定" in name and "40" in str(read_xlsx_rows(book))
+    del q["key"]
+    assert [
+        x["debit"] for x in query_aux_report(r, "aux-ledger", {**q, "unassigned": "1"})["rows"] if x["kind"] == "entry"
+    ] == ["9.0000"]
+    with pytest.raises(FinanceError):
+        query_aux_report(r, "aux-ledger", {**q, "unassigned": "1", "second_key": "快运"})
+    filters = {**opts, "view": "multi", "category": "site", "second": "business_line"}
+
+    def change(body, who=ACTOR):
+        return r.change_preset(body, request_id=rid(), actor=who)
+
+    identity = change({"action": "create", "name": "我的网点", "filters": filters})
+    change({"action": "default", **identity})
+    change({"action": "rename", **identity, "name": "线路"})
+    assert r.query_presets(ACTOR.actor_id)[0]["is_default"]
+    assert r.query_presets("99") == []
+    with pytest.raises(FinanceError):
+        change({"action": "delete", **identity}, FinanceActor("99", "其他"))
+    change({"action": "delete", **identity})
+    assert r.query_presets(ACTOR.actor_id) == []

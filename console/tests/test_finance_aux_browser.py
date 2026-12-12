@@ -172,6 +172,16 @@ def test_multi_and_multi_column_views(browser):  # noqa: F811
         page.wait_for_selector("[data-aux-head] th:has-text('业务线')")
         assert "快运" in page.inner_text("[data-aux-rows]")
         assert any(path == "/finance/aux/balance" and query.get("second") == "business_line" for path, query in gets)
+        page.select_option("[data-aux-category]", "site")
+        page.click("[data-aux-rows] button:has-text('快运')")
+        page.wait_for_selector("[data-aux-rows] td:has-text('示例房租')")
+        assert page.is_visible("[data-aux-clear-pair]")
+        with page.expect_download():
+            page.click("[data-aux-export]")
+        for path in ("/finance/aux/ledger","/finance/exports/aux-ledger.xlsx"):
+            params = next(q for url, q in reversed(gets) if url == path)
+            assert params["account"] == "560202" and params["key"] == "示例网点A"
+            assert params["second"] == "business_line" and params["second_key"] == "快运"
         page.click("[data-aux-view=columns]")
         assert "请选一个有下级科目的科目" in page.inner_text("[data-aux-rows]")
         options = page.eval_on_selector_all("[data-aux-account] option", "nodes => nodes.map(n => n.value)")

@@ -64,6 +64,7 @@ _GET = {
     "/finance/payroll/summary": "payroll_summary",
     # 财务第⑥期辅助核算（2026-12-10）：项目档案与辅助账簿。
     "/finance/projects": "projects",
+    "/finance/query-presets": "query_presets",
     "/finance/aux/balance": "aux_balance",
     "/finance/aux/ledger": "aux_ledger",
     "/finance/aux/multi-column": "multi_column",
@@ -190,7 +191,8 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     if match:
         app._handle_finance_ledger_post(handler, "flow_review", match.group(1))
         return True
-    simple = {"/finance/daily-checks": "daily_write",
+    simple = {"/finance/query-presets": "save_preset",
+              "/finance/daily-checks": "daily_write",
               "/finance/cash-flow/allocations": "flow_submit", "/finance/settings": "settings", "/finance/accounts": "account_create", "/finance/vouchers": "voucher_create",
               "/finance/parties": "party_create", "/finance/allocations": "allocation_create",
               "/finance/allocations/auto-waybill": "allocation_auto", "/finance/allocations/daily": "allocation_daily",

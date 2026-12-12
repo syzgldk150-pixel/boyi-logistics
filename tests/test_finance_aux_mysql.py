@@ -341,6 +341,12 @@ def test_previous_closed_aux_difference_is_only_a_reminder(repo, database):  # n
         for table in ("finance_voucher_lines", "finance_gl_entries"):
             cursor.execute(f"UPDATE {table} SET site_code=NULL WHERE voucher_id=%s AND account_code='560202'", (closed["id"],))
         connection.commit()
+    # A new close must flag dimension-only changes even though the account totals still match.
+    assert not repo.period_status("2026-10")["snapshot_matches"]
+    # The corresponding legacy close only had per-account totals.
+    with database._connection() as connection, connection.cursor() as cursor:
+        cursor.execute("UPDATE finance_period_closes SET report_version=NULL, dimension_hash=NULL WHERE period_month='2026-10'")
+        connection.commit()
     expense(repo, "560202", "3", date="2026-11-10", site_code="本月网点")
     [current] = generate(repo, "profit_loss", "2026-11")
     assert current["total_credit"] == "3.0000" and len(current["lines"]) == 2

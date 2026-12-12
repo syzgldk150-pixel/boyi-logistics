@@ -26,7 +26,7 @@
   const NOTES = {
     balance: "按凭证里实际填的值分组，没填的归“未指定”（只列要求必填或填过这一项的科目）。点对象看所选范围的全部明细，点科目只看该科目。“未指定”按具体科目查看。",
     ledger: "逐笔列出所选对象的发生额和余额；看“未指定”的明细要先选科目。",
-    multi: "两个类别交叉，每个组合×科目一行。填了一项也列出，另一项显示“未指定”。",
+    multi: "两个类别交叉，每个组合×科目一行。填了一项也列出，另一项显示“未指定”。点对象或科目看该组合的科目明细。",
     columns: "所选科目的每个下级（或末级）科目一栏，金额按该栏科目的余额方向记正数。",
   };
   const CLOSING_NOTE = "默认不含结转损益的凭证，否则费用、收入科目每月都会被结平成零；不含时损益类科目的期初从当年 1 月算起。起止月份要在同一年。";
@@ -49,6 +49,7 @@
   startInput.value = thisMonth();
   endInput.value = thisMonth();
   let view = "balance";
+  let pair = null;
   let objectsFor = "";
   let revision = 0;
   api.invalidateAux = () => {
@@ -67,6 +68,7 @@
   }
   function setView(next) {
     view = next;
+    if (view !== "ledger") showPair(null);
     viewButtons.forEach(item => item.setAttribute("aria-pressed", String(item.dataset.auxView === view)));
     root.querySelectorAll("[data-aux-only]").forEach(node => { node.hidden = !node.dataset.auxOnly.split(" ").includes(view); });
     note.textContent = `${NOTES[view]}${CLOSING_NOTE}`;
@@ -119,18 +121,17 @@
       names.forEach((_, position) => {
         const label = item[`label${position + 1}`];
         const td = cell(row, "");
-        if (!multi && item.key1 !== null && (index === 0 || !sameGroup(data.rows[index - 1], item))) {
+        if (multi || (item.key1 !== null && (index === 0 || !sameGroup(data.rows[index - 1], item)))) {
           const link = el("button", "finance-link", label);
           link.type = "button";
           link.title = `看 ${label} 的明细账`;
-          link.addEventListener("click", () => drill(item));
+          link.addEventListener("click", () => drill(item, multi ? item.account_code : account.value));
           td.append(link);
         } else if (multi || index === 0 || !sameGroup(data.rows[index - 1], item)) td.textContent = label;
         else td.classList.add("finance-cont");
       });
       const code = `${item.account_code} ${item.account_name}`;
-      if (multi) cell(row, code);
-      else {
+      {
         const link = el("button", "finance-link", code);
         link.type = "button";
         link.title = `看 ${item.label1} 在 ${code} 的明细账`;
@@ -157,6 +158,7 @@
     foot.replaceChildren(total);
   }
   function drill(item, scope = account.value) {
+    showPair(view === "multi" ? {second:second.value,second_key:item.key2,label:item.label2} : null);
     setView("ledger");
     account.value = scope;
     objectsFor = "";
@@ -179,6 +181,7 @@
       ((await api.loadParties()) || []).forEach(item => { if (!seen.has(String(item.id))) seen.set(String(item.id), item.name); });
     }
     if (request !== revision) return;
+    if (pair && previous === UNASSIGNED && !seen.has(previous)) seen.set(previous, "未指定");
     keySelect.replaceChildren(new Option("请选择", ""), ...[...seen].map(([key, label]) => new Option(label, key)));
     keySelect.value = seen.has(previous) ? previous : "";
     objectsFor = signature;
@@ -206,7 +209,8 @@
     return row;
   }
   function ledgerParams() {
-    return params({category: category.value, ...(keySelect.value === UNASSIGNED
+    const extra = pair ? {second: pair.second, ...(pair.second_key === null ? {second_unassigned: "1"} : {second_key: pair.second_key})} : {};
+    return params({category: category.value, ...extra, ...(keySelect.value === UNASSIGNED
       ? {unassigned: "1"} : {key: keySelect.value.replace(/^~~/, "~")})});
   }
   async function renderLedger(request, selected) {
@@ -217,6 +221,7 @@
     if (!keySelect.value) { empty(rows, 8, `请选择${CATEGORY_TEXT[category.value]}。`); return; }
     const data = await get(`/finance/aux/ledger?${ledgerParams()}`);
     if (request !== revision) return;
+    if (pair && data.label) note.textContent = data.label + " · " + NOTES.ledger + CLOSING_NOTE;
     rows.replaceChildren(...data.rows.map(item => ledgerLine(item, [item.account_code ? `${item.account_code} ${item.account_name}` : ""])));
   }
 
@@ -234,6 +239,7 @@
   const exportButton = $("[data-aux-export]");
   async function refresh(selected, reloadAccounts = false) {
     const request = ++revision;
+    note.textContent = NOTES[view] + CLOSING_NOTE;
     exportButton.disabled = true;
     head.replaceChildren();
     empty(rows, 8, "正在读取…");
@@ -260,13 +266,101 @@
       empty(rows, 8, `读取失败：${error.message}`);
     }
   }
-  loaders.aux = () => refresh(undefined, true);
+  const presets = $("[data-aux-presets]");
+  let saved = [];
+  let presetsReady = false;
+  let presetRequest = 0;
+  function showPair(value) {
+    pair = value;
+    const clear = $("[data-aux-clear-pair]");
+    clear.hidden = !value;
+    clear.textContent = value ? `${CATEGORY_TEXT[value.second]} · ${value.label || value.second_key || "未指定"} × 清除` : "";
+  }
+  $("[data-aux-clear-pair]").addEventListener("click", () => { showPair(null); objectsFor = ""; refresh(); });
+  function filters() {
+    const result = {...range(), view, category: category.value, account: account.value, columns: columnsMode.value,
+      include_closing: closing.checked ? "1" : "0", ytd: ytd.checked ? "1" : "0"};
+    if (view === "multi") result.second = second.value;
+    if (view === "ledger") {
+      if (!keySelect.value) throw new Error("请选择辅助对象。");
+      result.key = keySelect.value === UNASSIGNED ? null : keySelect.value.replace(/^~~/, "~");
+      if (pair) { result.second = pair.second; result.second_key = pair.second_key; }
+    }
+    return result;
+  }
+  async function applyPreset(item) {
+    const data = item.filters;
+    category.value = data.category || "site";
+    if (data.second) second.value = data.second;
+    startInput.value = data.start; endInput.value = data.end;
+    ytd.checked = data.ytd === "1"; closing.checked = data.include_closing === "1";
+    columnsMode.value = data.columns || "children";
+    setView(data.view);
+    account.value = data.account || "";
+    if (data.account && !account.value) {
+      revision++; exportButton.disabled = true;
+      empty(rows, 8, "方案中的科目已不可用，请调整筛选。"); return;
+    }
+    showPair(view === "ledger" && data.second ? {second: data.second, second_key: data.second_key} : null);
+    keySelect.replaceChildren();
+    objectsFor = "";
+    await refresh(view === "ledger" ? optionValue(data.key) : undefined);
+  }
+  async function readPresets(selectId, initial = false) {
+    const id = ++presetRequest;
+    const current = revision;
+    const items = await get("/finance/query-presets");
+    if (id !== presetRequest) return;
+    saved = items;
+    presetsReady = true;
+    presets.replaceChildren(new Option("选择个人方案", ""), ...saved.map(it => new Option((it.is_default ? "默认 · " : "") + it.name, it.id)));
+    const standard = saved.find(it => it.is_default);
+    if (selectId) presets.value = String(selectId);
+    if (initial && current === revision && standard && !root.querySelector('[data-panel="aux"]').hidden) {
+      presets.value = String(standard.id);
+      await applyPreset(standard);
+    }
+  }
+  presets.addEventListener("change", () => {
+    const item = saved.find(it => String(it.id) === presets.value);
+    if (item) applyPreset(item).catch(error => say(error.message));
+  });
+  root.querySelectorAll("[data-preset-action]").forEach(node => node.addEventListener("click", async () => {
+    node.disabled = true;
+    try {
+      let action = node.dataset.presetAction;
+      const selected = saved.find(it => String(it.id) === presets.value);
+      if (action !== "create" && !selected) throw new Error("请先选择个人方案。");
+      if (action === "default" && selected.is_default) action = "unset";
+      const body = action === "create" ? {action, filters: filters()} : {action, id:selected.id};
+      if (action === "create" || action === "rename") {
+        body.name = await window.BoyiFeedback.prompt(action === "create" ? "保存当前筛选条件" : "重命名方案", {label:"个人方案名称",required:true,ok:"保存"});
+        if (!body.name) return;
+      }
+      if (action === "delete" && !await ask("确认删除当前个人方案？")) return;
+      const result = await send("/finance/query-presets",body);
+      await readPresets(action === "delete" ? null : result.id);
+      toast(action === "delete" ? "已删除个人方案。" : "已保存个人方案。");
+    } catch (error) { say(error.message); } finally { node.disabled = false; }
+  }));
+  loaders.aux = async () => {
+    const current = revision;
+    if (!presetsReady) {
+      try {
+        await loadAccounts();
+        if (current !== revision) return;
+        await readPresets(null, true);
+      } catch (error) { say("个人方案读取失败：" + error.message); }
+    }
+    if (current === revision) await refresh(undefined, true);
+  };
+
   viewButtons.forEach(item => item.addEventListener("click", () => { setView(item.dataset.auxView); refresh(); }));
   $("[data-aux-refresh]").addEventListener("click", () => { objectsFor = ""; refresh(); });
   [category, second, account, startInput, endInput, closing, columnsMode, ytd].forEach(control => {
     control.addEventListener("change", () => {
       objectsFor = "";
-      if (control === category) keySelect.replaceChildren();
+      if (control === category) { showPair(null); keySelect.replaceChildren(); }
       refresh();
     });
   });
