@@ -69,7 +69,7 @@
       .map(item => new Option(partyLabel(item), String(item.id))));
     select.value = selected ? String(selected) : "";
   }
-  const invalidate = () => { ["cash", "bank", "cashreports", "vouchers", "trial", "ledger", "journal"].forEach(tab => loaded.delete(tab)); };
+  const invalidate = () => { ["cash", "bank", "cashreports"].forEach(tab => loaded.delete(tab)); };
 
   // ---------- 日记账 ----------
   const cashAccount = $("[data-cash-account]");

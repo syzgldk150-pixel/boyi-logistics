@@ -12,10 +12,10 @@ from console.tests import test_handbook_console as handbook_console
 from console.tests.test_finance_vouchers_browser import ACCOUNTS, CONSOLE_DIR, ORIGIN, PARTIES, browser  # noqa: F401
 
 PROPOSAL = {"part": "all", "summary": "期末结转损益 2026-12", "lines": [
-    {"account_code": "6001", "summary": "期末结转损益 2026-12", "site_code": None, "business_line": None, "party_id": None,
-     "debit": "1200.0000", "credit": ""},
+    {"account_code": "6001", "summary": "期末结转损益 2026-12", "site_code": "示例甲", "business_line": "快运", "party_id": None, "project_id": 3,
+     "debit": "1200.1234", "credit": ""},
     {"account_code": "4001", "summary": "期末结转损益 2026-12", "site_code": None, "business_line": None, "party_id": None,
-     "debit": "", "credit": "1200.0000"}]}
+     "debit": "", "credit": "1200.1234"}]}
 
 
 def _template(tid, code, name, kind, kind_text, **extra):
@@ -113,6 +113,8 @@ def _open(browser, state):  # noqa: F811
         gets.append((path, query))
         if path == "/finance/accounts":
             return reply(route, ACCOUNTS)
+        if path == "/finance/projects":
+            return reply(route, [{"id": 3, "name": "已停用项目", "code": "000003", "is_active": False}])
         if path == "/finance/parties":
             return reply(route, PARTIES)
         if path == "/finance/transfers":
@@ -159,7 +161,9 @@ def test_transfer_measure_ticked_cards_then_generate_editable_voucher(browser): 
         assert path == "/finance/transfers/generate" and body["template_id"] == 4 and body["basis"] == "basis-4"
         assert body["month"] == "2026-12" and body["voucher"]["posting_date"] == "2026-12-31"
         assert [(line["account_code"], line["debit"], line["credit"]) for line in body["voucher"]["lines"]] == [
-            ("6001", "1200.00", ""), ("4001", "", "1200.00")]
+            ("6001", "1200.1234", ""), ("4001", "", "1200.1234")]
+        line = body["voucher"]["lines"][0]
+        assert (line["site_code"], line["business_line"], line["project_id"]) == ("示例甲", "快运", 3)
         page.locator("[data-voucher-dialog] [data-dialog-close]").first.click()
         page.wait_for_selector("[data-template-id='4'] .finance-transfer-vouchers")
         assert "记-2026-12-0009（未审核）" in page.inner_text("[data-template-id='4']")

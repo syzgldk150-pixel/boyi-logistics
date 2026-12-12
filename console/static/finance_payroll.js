@@ -33,7 +33,7 @@
     dialog.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", () => dialog.close()));
   }
   const KIND_TEXT = {add: "税前加项", deduct: "税前减项", after_tax: "税后减项"};
-  const invalidate = () => ["payroll", "vouchers", "trial", "ledger", "journal", "transfers", "periods", "statements"].forEach(tab => loaded.delete(tab));
+  const invalidate = () => loaded.delete("payroll");
   function fillAccounts(select, filter, selected) {
     const items = postable().filter(filter);
     if (selected && !items.some(item => item.code === selected)) {

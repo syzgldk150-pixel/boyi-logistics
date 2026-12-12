@@ -29,7 +29,8 @@
     return `${negative ? "-" : ""}${abs / 10000n}.${(abs % 10000n).toString().padStart(4, "0")}`;
   };
   const show = value => money(unitText(value));
-  const inputText = value => (value ? show(value).replace(/,/g, "") : "");
+  // 已记账及系统测算可精确到万分位。回填和失焦不能把原值舍入到分。
+  const inputText = value => (value ? (value % 100n ? unitText(value) : show(value).replace(/,/g, "")) : "");
   // 亿千百十万千百十元角分：11 格，按分取整显示。
   const DIGIT_HEAD = "亿千百十万千百十元角分";
   function paintDigits(target, value) {
@@ -109,6 +110,10 @@
     return list.filter(item => item.code.startsWith(text) || item.search.includes(text) || item.pinyin.includes(text)).slice(0, 50);
   }
   const balanceCache = new Map();
+  api.invalidateVoucherData = accountsChanged => {
+    balanceCache.clear();
+    if (accountsChanged) accountIndex.clear();
+  };
   async function balancesFor(month) {
     if (!balanceCache.has(month)) {
       balanceCache.set(month, get(`/finance/reports/trial-balance?month=${encodeURIComponent(month)}`).then(data => {
@@ -283,8 +288,6 @@
     } catch (error) { notify(error.message); }
   });
   function afterChange(message) {
-    ["trial", "ledger", "journal", "statements", "periods", "parties", "opening"].forEach(name => loaded.delete(name));
-    balanceCache.clear();
     if (message) window.BoyiFeedback?.toast ? window.BoyiFeedback.toast(message) : say(message);
     return reloadList();
   }
@@ -354,7 +357,8 @@
     input.disabled = !editable;
     const repaint = () => paintDigits(digits, signedUnits(input.value) || 0n);
     input.addEventListener("input", () => {
-      const cleaned = input.value.replace(/[^\d.]/g, "").replace(/^(\d*\.\d{0,2}).*$/, "$1");
+      const precision = transfer ? /^(\d*\.\d{0,4}).*$/ : /^(\d*\.\d{0,2}).*$/;
+      const cleaned = input.value.replace(/[^\d.]/g, "").replace(precision, "$1");
       if (cleaned !== input.value) input.value = cleaned;
       if (input.value) row.querySelector(`[name=${side === "debit" ? "credit" : "debit"}]`).value = "";
       markDirty();
@@ -1359,7 +1363,6 @@
     window.BoyiFeedback?.buttonBusy?.(openingSave, true);
     try {
       const result = await send("/finance/opening-balances", {rows});
-      loaded.delete("vouchers"); loaded.delete("trial"); loaded.delete("periods"); loaded.delete("statements");
       await loaders.opening();
       const text = result.trial.opening_balanced
         ? `期初余额已保存（${result.count} 行），期初凭证已记入总账，等待审核。`

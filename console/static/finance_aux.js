@@ -21,10 +21,12 @@
   const blankZero = text => (!text || /^-?0(\.0+)?$/.test(String(text)) ? "" : money(text));
   const CATEGORY_TEXT = {party: "往来单位", site: "网点", business_line: "业务线", project: "项目"};
   const UNASSIGNED = "~";
+  // 网点和业务线可以是任意文字，选项中的保留值也可能是真实名称。
+  const optionValue = key => key === null ? UNASSIGNED : String(key).replace(/^~/, "~~");
   const NOTES = {
-    balance: "按凭证里实际填的值分组，没填的归“未指定”（只列要求必填或填过这一项的科目）。点对象名称看它的明细账。",
+    balance: "按凭证里实际填的值分组，没填的归“未指定”（只列要求必填或填过这一项的科目）。点对象看所选范围的全部明细，点科目只看该科目。“未指定”按具体科目查看。",
     ledger: "逐笔列出所选对象的发生额和余额；看“未指定”的明细要先选科目。",
-    multi: "两个类别交叉，每个组合×科目一行。",
+    multi: "两个类别交叉，每个组合×科目一行。填了一项也列出，另一项显示“未指定”。",
     columns: "所选科目的每个下级（或末级）科目一栏，金额按该栏科目的余额方向记正数。",
   };
   const CLOSING_NOTE = "默认不含结转损益的凭证，否则费用、收入科目每月都会被结平成零；不含时损益类科目的期初从当年 1 月算起。起止月份要在同一年。";
@@ -48,6 +50,12 @@
   endInput.value = thisMonth();
   let view = "balance";
   let objectsFor = "";
+  let revision = 0;
+  api.invalidateAux = () => {
+    revision++;
+    objectsFor = "";
+    if (!$('[data-panel="aux"]').hidden) refresh();
+  };
 
   function fillAccounts() {
     const groupsOnly = view === "columns";
@@ -90,10 +98,11 @@
   // ---------- 辅助余额表 / 多辅助余额表 ----------
   const SIDES = ["opening", "period", "ytd", "closing"];
   const SIDE_TEXT = {opening: "期初余额", period: "本期发生额", ytd: "本年累计", closing: "期末余额"};
-  async function renderBalance(multi) {
+  async function renderBalance(multi, request) {
     const extra = {category: category.value};
     if (multi) extra.second = second.value;
     const data = await get(`/finance/aux/balance?${params(extra)}`);
+    if (request !== revision) return;
     const sides = SIDES.filter(side => side !== "ytd" || ytd.checked);
     const names = data.category_names;
     head.replaceChildren(
@@ -103,13 +112,14 @@
     const width = names.length + 1 + sides.length * 2;
     if (!data.rows.length) { empty(rows, width, "所选期间没有发生额。"); foot.replaceChildren(); return; }
     const sameGroup = (a, b) => names.every((_, index) => a[`key${index + 1}`] === b[`key${index + 1}`]);
+    const subtotals = new Map(data.subtotals.map(item => [item.key1, item]));
     const out = [];
     data.rows.forEach((item, index) => {
       const row = el("tr");
       names.forEach((_, position) => {
         const label = item[`label${position + 1}`];
         const td = cell(row, "");
-        if (!multi && (index === 0 || !sameGroup(data.rows[index - 1], item))) {
+        if (!multi && item.key1 !== null && (index === 0 || !sameGroup(data.rows[index - 1], item))) {
           const link = el("button", "finance-link", label);
           link.type = "button";
           link.title = `看 ${label} 的明细账`;
@@ -118,12 +128,20 @@
         } else if (multi || index === 0 || !sameGroup(data.rows[index - 1], item)) td.textContent = label;
         else td.classList.add("finance-cont");
       });
-      cell(row, `${item.account_code} ${item.account_name}`);
+      const code = `${item.account_code} ${item.account_name}`;
+      if (multi) cell(row, code);
+      else {
+        const link = el("button", "finance-link", code);
+        link.type = "button";
+        link.title = `看 ${item.label1} 在 ${code} 的明细账`;
+        link.addEventListener("click", () => drill(item, item.account_code));
+        cell(row, "").append(link);
+      }
       sides.forEach(side => { cell(row, blankZero(item[`${side}_debit`]), "num"); cell(row, blankZero(item[`${side}_credit`]), "num"); });
       out.push(row);
       const next = data.rows[index + 1];
       if (!multi && (!next || !sameGroup(next, item))) {
-        const subtotal = data.subtotals.find(group => sameGroup(group, item));
+        const subtotal = subtotals.get(item.key1);
         const total = el("tr", "finance-row--subtotal");
         names.forEach(() => cell(total, "", "finance-cont"));
         cell(total, "小计");
@@ -138,28 +156,29 @@
     sides.forEach(side => { cell(total, amount(data.totals[`${side}_debit`]), "num"); cell(total, amount(data.totals[`${side}_credit`]), "num"); });
     foot.replaceChildren(total);
   }
-  async function drill(item) {
+  function drill(item, scope = account.value) {
     setView("ledger");
-    account.value = item.account_code;
-    await loadObjects(true);
-    keySelect.value = item.key1 === null ? UNASSIGNED : item.key1;
-    await refresh();
+    account.value = scope;
+    objectsFor = "";
+    refresh(optionValue(item.key1));
   }
 
   // ---------- 辅助明细账 ----------
-  async function loadObjects(force = false) {
+  async function loadObjects(request, selected) {
     const signature = `${category.value}|${range().start}|${range().end}|${account.value}|${closing.checked}`;
-    if (!force && objectsFor === signature && keySelect.options.length) return;
-    const previous = keySelect.value;
+    if (objectsFor === signature && keySelect.options.length) return;
+    const previous = selected ?? keySelect.value;
     const data = await get(`/finance/aux/balance?${params({category: category.value})}`);
+    if (request !== revision) return;
     const seen = new Map();
-    data.rows.forEach(item => { if (!seen.has(item.key1 ?? UNASSIGNED)) seen.set(item.key1 ?? UNASSIGNED, item.label1); });
+    data.rows.forEach(item => seen.set(optionValue(item.key1), item.label1));
     // 期间里没有发生额的往来单位、项目也能选（看期初）。
     if (category.value === "project") {
       ((await api.loadProjects()) || []).forEach(item => { if (!seen.has(String(item.id))) seen.set(String(item.id), api.projectLabel(item)); });
     } else if (category.value === "party") {
       ((await api.loadParties()) || []).forEach(item => { if (!seen.has(String(item.id))) seen.set(String(item.id), item.name); });
     }
+    if (request !== revision) return;
     keySelect.replaceChildren(new Option("请选择", ""), ...[...seen].map(([key, label]) => new Option(label, key)));
     keySelect.value = seen.has(previous) ? previous : "";
     objectsFor = signature;
@@ -186,51 +205,73 @@
     columns.forEach(column => cell(row, blankZero(item.columns?.[column.code]), "num"));
     return row;
   }
-  async function renderLedger() {
-    await loadObjects();
+  function ledgerParams() {
+    return params({category: category.value, ...(keySelect.value === UNASSIGNED
+      ? {unassigned: "1"} : {key: keySelect.value.replace(/^~~/, "~")})});
+  }
+  async function renderLedger(request, selected) {
+    await loadObjects(request, selected);
+    if (request !== revision) return;
     head.replaceChildren(headRow(["日期"], ["凭证号"], ["科目"], ["摘要"], ["借方", {num: true}], ["贷方", {num: true}], ["方向"], ["余额", {num: true}]));
     foot.replaceChildren();
     if (!keySelect.value) { empty(rows, 8, `请选择${CATEGORY_TEXT[category.value]}。`); return; }
-    const extra = {category: category.value};
-    if (keySelect.value === UNASSIGNED) extra.unassigned = "1"; else extra.key = keySelect.value;
-    const data = await get(`/finance/aux/ledger?${params(extra)}`);
+    const data = await get(`/finance/aux/ledger?${ledgerParams()}`);
+    if (request !== revision) return;
     rows.replaceChildren(...data.rows.map(item => ledgerLine(item, [item.account_code ? `${item.account_code} ${item.account_name}` : ""])));
   }
 
   // ---------- 多栏账 ----------
-  async function renderColumns() {
+  async function renderColumns(request) {
     head.replaceChildren(); foot.replaceChildren();
     if (!account.value) { empty(rows, 7, "请选一个有下级科目的科目。"); return; }
     const data = await get(`/finance/aux/multi-column?${params({columns: columnsMode.value})}`);
+    if (request !== revision) return;
     head.replaceChildren(headRow(["日期"], ["凭证号"], ["摘要"], ["借方", {num: true}], ["贷方", {num: true}], ["方向"], ["余额", {num: true}],
       ...data.columns.map(column => [`${column.code} ${column.name}`, {num: true}])));
     rows.replaceChildren(...data.rows.map(item => ledgerLine(item, [], data.columns)));
   }
 
-  async function refresh() {
+  const exportButton = $("[data-aux-export]");
+  async function refresh(selected, reloadAccounts = false) {
+    const request = ++revision;
+    exportButton.disabled = true;
+    head.replaceChildren();
     empty(rows, 8, "正在读取…");
     foot.replaceChildren();
     try {
-      if (view === "balance") await renderBalance(false);
-      else if (view === "multi") await renderBalance(true);
-      else if (view === "ledger") await renderLedger();
-      else await renderColumns();
+      if (reloadAccounts || !api.accounts().length) {
+        await loadAccounts();
+        if (request !== revision) return;
+        setView(view);
+      }
+      if (view === "balance") await renderBalance(false, request);
+      else if (view === "multi") await renderBalance(true, request);
+      else if (view === "ledger") await renderLedger(request, selected);
+      else await renderColumns(request);
+      if (request === revision) {
+        loaded.add("aux");
+        exportButton.disabled = false;
+      }
     } catch (error) {
+      if (request !== revision) return;
+      loaded.delete("aux");
+      objectsFor = "";
       head.replaceChildren();
       empty(rows, 8, `读取失败：${error.message}`);
     }
   }
-  loaders.aux = async () => {
-    await loadAccounts();
-    setView(view);
-    await refresh();
-  };
+  loaders.aux = () => refresh(undefined, true);
   viewButtons.forEach(item => item.addEventListener("click", () => { setView(item.dataset.auxView); refresh(); }));
   $("[data-aux-refresh]").addEventListener("click", () => { objectsFor = ""; refresh(); });
-  [category, account, startInput, endInput, closing].forEach(control => control.addEventListener("change", () => { objectsFor = ""; }));
-  category.addEventListener("change", () => { keySelect.replaceChildren(); if (view === "ledger") refresh(); });
+  [category, second, account, startInput, endInput, closing, columnsMode, ytd].forEach(control => {
+    control.addEventListener("change", () => {
+      objectsFor = "";
+      if (control === category) keySelect.replaceChildren();
+      refresh();
+    });
+  });
   keySelect.addEventListener("change", () => refresh());
-  const exportButton = $("[data-aux-export]");
+
   exportButton.addEventListener("click", async () => {
     let url;
     if (view === "columns") {
@@ -238,9 +279,7 @@
       url = `/finance/exports/multi-column.xlsx?${params({columns: columnsMode.value})}`;
     } else if (view === "ledger") {
       if (!keySelect.value) { say(`请先选择${CATEGORY_TEXT[category.value]}。`); return; }
-      const extra = {category: category.value};
-      if (keySelect.value === UNASSIGNED) extra.unassigned = "1"; else extra.key = keySelect.value;
-      url = `/finance/exports/aux-ledger.xlsx?${params(extra)}`;
+      url = `/finance/exports/aux-ledger.xlsx?${ledgerParams()}`;
     } else {
       const extra = {category: category.value};
       if (view === "multi") extra.second = second.value;
@@ -248,7 +287,9 @@
       url = `/finance/exports/aux-balance.xlsx?${params(extra)}`;
     }
     exportButton.disabled = true;
-    try { await api.downloadExcel(url); } catch (error) { say(error.message); } finally { exportButton.disabled = false; }
+    const request = revision;
+    try { await api.downloadExcel(url); } catch (error) { say(error.message); }
+    finally { if (request === revision) exportButton.disabled = false; }
   });
 
   // ---------- 设置：项目档案 ----------
@@ -290,7 +331,6 @@
       try {
         await work();
         projectDialog.close();
-        ["vouchers", "aux"].forEach(tab => loaded.delete(tab));
         await renderProjects();
         toast(message);
       } catch (error) { say(error.message, projectMessage); }

@@ -81,6 +81,8 @@
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !payload.ok) throw new Error(payload.message || payload.error?.message || "操作未完成，请刷新后核对。");
+    if (/^\/finance\/(vouchers|opening-balances|waybills|accounts|parties|projects|transfers|periods|assets|payroll|cash|allocations|settings)(\/|$)/.test(url)
+        && !url.endsWith("/preview")) invalidateReports(url);
     return payload.data;
   }
 
@@ -121,6 +123,16 @@
   const loaders = {};
   const loaded = new Set();
   const tabs = [...root.querySelectorAll(".finance-tab[role=tab]")];
+  function invalidateReports(url = "") {
+    // 写成功后统一丢弃总账派生数据。各业务模块只维护自己的编辑状态。
+    for (const name of ["vouchers", "trial", "ledger", "journal", "aux", "parties", "aging", "statements",
+      "opening", "cash", "bank", "cashreports", "transfers", "periods"]) loaded.delete(name);
+    if (url.startsWith("/finance/accounts")) accounts = [];
+    if (url.startsWith("/finance/parties")) parties = null;
+    if (url.startsWith("/finance/projects")) projects = null;
+    root.financeApi.invalidateVoucherData?.(url.startsWith("/finance/accounts"));
+    root.financeApi.invalidateAux?.();
+  }
   function activate(tab) {
     tabs.forEach(item => {
       const selected = item === tab;
@@ -131,7 +143,7 @@
     say("");
     if (!loaded.has(tab.dataset.tab)) {
       loaded.add(tab.dataset.tab);
-      loaders[tab.dataset.tab]?.().catch(error => say(error.message));
+      loaders[tab.dataset.tab]?.().catch(error => { loaded.delete(tab.dataset.tab); say(error.message); });
     }
   }
   tabs.forEach((tab, index) => {
@@ -151,7 +163,7 @@
   root.financeApi = {main, root, request: fetch, canManage, superAdmin, $, get, send, units, money, cell, empty, say, button, today, thisMonth,
     loadAccounts, loadParties, accounts: () => accounts, parties: () => parties, partyLabel, accountLabel, postable,
     loadProjects, projects: () => projects, projectLabel, requiredAux, AUX_FLAGS,
-    loaders, loaded, activate, tabs, STATUS_TEXT, TYPE_TEXT, ROOT_TEXT};
+    loaders, loaded, activate, invalidateReports, tabs, STATUS_TEXT, TYPE_TEXT, ROOT_TEXT};
 
 
   // ---------- Boyi waybill confirmation ----------
@@ -164,7 +176,6 @@
   async function confirmItems(items) {
     const result = await send("/finance/waybills/confirm-batch", {items});
     const failed = result.results.filter(item => !item.ok);
-    loaded.delete("vouchers"); loaded.delete("trial"); loaded.delete("journal"); loaded.delete("parties");
     await loaders.waybills();
     say(failed.length
       ? `确认成功 ${result.succeeded} 张，失败 ${failed.length} 张：${failed.slice(0, 5).map(item => `${item.waybill_id} ${item.message}`).join("；")}`

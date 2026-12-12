@@ -93,6 +93,9 @@
         amounts.append(amountLine("本月应转", template.should_total), amountLine("已转", template.already_total),
           amountLine("这次要转", template.pending_total));
         card.append(amounts);
+        if (template.proposals.length > 1) {
+          card.append(el("p", "finance-transfer-note", `待生成 ${template.proposals.length} 张凭证。逐张确认，每次保存后重新测算。`));
+        }
       }
       if (template.vouchers.length) {
         const done = el("p", "finance-transfer-vouchers", "已生成：");
@@ -174,7 +177,6 @@
       templateId: template.id, month: measured.month, basis: template.basis, postingDate: measured.posting_date,
       summary: proposal.summary, lines: proposal.lines.map(line => ({...line, debit: line.debit || "", credit: line.credit || ""})),
       onSaved: () => {
-        ["periods"].forEach(name => loaded.delete(name));
         load([template.id]).catch(error => notify(error.message));
       },
     });
@@ -436,7 +438,7 @@
           el("span", "sr-only", item.ok ? "：通过" : (item.blocking ? "：不能结账" : "：提醒")));
         if (item.detail) text.append(el("span", "finance-close-detail", item.detail));
         li.append(icon, text);
-        if (!item.ok && item.group === "transfer") {
+        if (!item.ok && item.group === "transfer" && item.key !== "profit_loss_history") {
           const go = el("button", "ghost-btn", "去期末结转");
           go.type = "button";
           go.addEventListener("click", () => {

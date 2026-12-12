@@ -175,7 +175,7 @@
 .finance-attach { width: 72px; }
 .finance-keyhint { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
 .finance-keyhint kbd { padding: 0 4px; border: 1px solid var(--line-default); border-radius: var(--r-chip); background: var(--bg-subtle); font-family: var(--font-num); font-size: var(--fs-caption); }
-.finance-voucher-wrap { overflow-x: auto; }
+.finance-voucher-wrap { position: relative; overflow-x: auto; }
 .finance-voucher-grid { width: 100%; min-width: 860px; border-collapse: collapse; table-layout: fixed; border: 1px solid var(--line-total); }
 .finance-vcol-summary { width: 24%; }
 .finance-vcol-account { width: auto; }
@@ -214,6 +214,7 @@
 .finance-aux-toggle:hover { color: var(--text-primary); }
 .finance-aux { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 0 8px 8px; }
 .finance-aux[hidden] { display: none; }
+.finance-aux [name="project_id"] { grid-column: span 2; }
 .finance-aux .review-input { width: 100%; min-width: 0; height: 28px; min-height: 28px; padding: 0 6px; font-size: var(--fs-caption); }
 .finance-vline-remove { text-align: center; vertical-align: middle !important; }
 .finance-icon-btn { width: 28px; height: 28px; border: 0; border-radius: var(--r-small-button); background: none; color: var(--text-muted); font-size: 16px; cursor: pointer; }
@@ -245,6 +246,21 @@
   .finance-vblock-lines td:nth-child(1) { width: 34%; }
   .finance-aux { grid-template-columns: 1fr 1fr; }
   .finance-segment { flex-wrap: wrap; }
+}
+
+@media (max-width: 480px) {
+  .finance-voucher-dialog .finance-dialog-head {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    height: auto;
+    padding: 8px 16px;
+    gap: 8px;
+  }
+  .finance-voucher-dialog .finance-dialog-head h2 { white-space: nowrap; }
+  .finance-voucher-dialog .finance-dialog-head .finance-spacer { display: none; }
+  .finance-voucher-dialog .finance-dialog-head .modal-close { grid-area: 1 / 3; }
+  .finance-voucher-dialog [data-voucher-prev] { grid-area: 2 / 1; }
+  .finance-voucher-dialog [data-voucher-next] { grid-area: 2 / 2 / 3 / 4; justify-self: start; }
 }
 
 /* 期末结转与结账（财务第②期，2026-12-05，参照好会计）：模板卡片一张一个，结账检查按组列出。 */

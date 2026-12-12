@@ -4,7 +4,11 @@
 全部数据虚构；只验证页面行为，余额、明细与必填规则由 tests/test_finance_aux_mysql.py 覆盖。
 """
 import json
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
+from unittest.mock import Mock
+
+from shared.finance.exports import build_export
+from shared.finance.xlsx import read_xlsx_rows
 
 from console.tests.test_finance_close_browser import _render
 from console.tests.test_finance_vouchers_browser import ACCOUNTS, CONSOLE_DIR, ORIGIN, PARTIES, _account, _shot, browser  # noqa: F401
@@ -52,6 +56,15 @@ COLUMNS = {"account": {"code": "5602", "name": "管理费用", "normal_balance":
                     {**LEDGER["rows"][2], "columns": {"560202": "100.0000"}}, {**LEDGER["rows"][3], "columns": {"560202": "100.0000"}}]}
 
 
+def _ledger(query):
+    if query.get("account") == "560202":
+        return LEDGER
+    vehicle = {**LEDGER["rows"][1], "account_code": "560203", "account_name": "车辆", "summary": "示例车辆",
+               "debit": "40.0000", "balance": "140.0000", "voucher_id": 12, "voucher_no": "记-2026-12-0002"}
+    return {**LEDGER, "rows": [*LEDGER["rows"][:2], vehicle,
+                               *[{**r, "debit": "140.0000", "balance": "140.0000"} for r in LEDGER["rows"][2:]]]}
+
+
 def _open(browser):  # noqa: F811
     html = _render()
     context = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -76,13 +89,18 @@ def _open(browser):  # noqa: F811
         query = {key: values[0] for key, values in parse_qs(parsed.query, keep_blank_values=True).items()}
         gets.append((path, query))
         if path.startswith("/finance/exports/"):
-            return route.fulfill(status=200, body=b"PK", headers={"Content-Type": "application/octet-stream",
-                                                                  "Content-Disposition": "attachment; filename*=UTF-8''x.xlsx"})
+            ledger = Mock()
+            ledger.aux_ledger.return_value = _ledger(query)
+            ledger.aux_balance.return_value = MULTI if query.get("second") else BALANCE
+            ledger.multi_column_ledger.return_value = COLUMNS
+            name, content = build_export(ledger, path.split("/")[-1].removesuffix(".xlsx"), query)
+            return route.fulfill(status=200, body=content, headers={"Content-Type": "application/octet-stream",
+                                 "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
         if route.request.method == "POST":
             posts.append((path, json.loads(route.request.post_data or "{}")))
             return reply(route, {"id": 99, "revision": 1})
         data = {"/finance/accounts": AUX_ACCOUNTS, "/finance/parties": PARTIES, "/finance/projects": PROJECTS,
-                "/finance/aux/balance": MULTI if query.get("second") else BALANCE, "/finance/aux/ledger": LEDGER,
+                "/finance/aux/balance": MULTI if query.get("second") else BALANCE, "/finance/aux/ledger": _ledger(query),
                 "/finance/aux/multi-column": COLUMNS, "/finance/vouchers": [],
                 "/finance/settings": {"start_month": "2026-10", "start_month_locked": True, "suspense_account": None,
                                       "transit_account": None, "current_profit_account": None, "retained_earnings_account": None,
@@ -116,13 +134,32 @@ def test_balance_drills_into_ledger_and_exports(browser):  # noqa: F811
         assert page.get_attribute("[data-aux-view=ledger]", "aria-pressed") == "true"
         assert page.input_value("[data-aux-key]") == "示例网点A"
         path, query = next(item for item in reversed(gets) if item[0] == "/finance/aux/ledger")
-        assert query["key"] == "示例网点A" and query["account"] == "560202" and query["category"] == "site"
+        assert query["key"] == "示例网点A" and "account" not in query and query["category"] == "site"
+        assert "140.00" in page.inner_text("[data-aux-rows]")
         assert "本年累计" in page.inner_text("[data-aux-rows]")
         _shot(page, "finance-aux-ledger")
-        page.click("[data-aux-export]")
+        with page.expect_download() as downloading:
+            page.click("[data-aux-export]")
+        download = downloading.value
+        assert download.suggested_filename.startswith("辅助明细账-网点-示例网点A")
+        assert read_xlsx_rows(download.path().read_bytes())[-1][-1] == "140.0000"
         page.wait_for_function("performance.getEntriesByType('resource').some(e => e.name.includes('/finance/exports/aux-ledger.xlsx'))")
         export = next(item for item in reversed(gets) if item[0] == "/finance/exports/aux-ledger.xlsx")
-        assert export[1]["key"] == "示例网点A"
+        assert export[1]["key"] == "示例网点A" and "account" not in export[1]
+        page.click("[data-aux-view=balance]")
+        page.select_option("[data-aux-account]", "5602")
+        page.check("[data-aux-closing]")
+        page.locator("[data-aux-rows] button", has_text="示例网点A").click()
+        page.wait_for_selector("[data-aux-rows] td:has-text('示例车辆')")
+        assert gets[-1][1]["account"] == "5602" and gets[-1][1]["include_closing"] == "1"
+        page.click("[data-aux-view=balance]")
+        page.locator("[data-aux-rows] button", has_text="560202").first.click()
+        page.wait_for_selector("[data-aux-rows] td:has-text('示例房租')")
+        assert gets[-1][1]["account"] == "560202" and "示例车辆" not in page.inner_text("[data-aux-rows]")
+        page.click("[data-aux-view=balance]")
+        page.locator("[data-aux-rows] tr", has_text="未指定").locator("button").click()
+        page.wait_for_selector("[data-aux-rows] td:has-text('示例房租')")
+        assert gets[-1][1]["unassigned"] == "1" and gets[-1][1]["account"] == "560202"
         assert errors == []
 
 
@@ -153,10 +190,14 @@ def test_multi_and_multi_column_views(browser):  # noqa: F811
 def test_voucher_requires_site_from_parent_and_offers_projects(browser):  # noqa: F811
     context, page, errors, posts, _gets = _open(browser)
     with context:
+        page.set_viewport_size({"width": 320, "height": 844})
         page.click("#finance-tab-vouchers")
         page.click("[data-voucher-new]")
         dialog = page.locator("[data-voucher-dialog]")
         dialog.wait_for(state="visible")
+        assert dialog.locator("h2").evaluate("e => e.clientHeight < 2 * parseFloat(getComputedStyle(e).fontSize)")
+        assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth")
+        page.set_viewport_size({"width": 1440, "height": 900})
         page.keyboard.type("示例房租")
         page.keyboard.press("Enter")
         page.keyboard.type("560202")
@@ -223,3 +264,52 @@ def test_account_dialog_aux_flags_and_project_settings(browser):  # noqa: F811
         page.locator("[data-project-rows] tr", has_text="示例项目甲").get_by_role("button", name="编辑").click()
         assert project_dialog.get_by_role("button", name="删除").count() == 0
         assert errors == []
+
+
+def test_write_invalidates_cached_object_list_and_visible_ledger(browser):  # noqa: F811
+    context, page, errors, _posts, gets = _open(browser)
+    with context:
+        page.click("#finance-tab-aux")
+        page.select_option("[data-aux-category]", "site")
+        page.locator("[data-aux-rows] button", has_text="示例网点A").click()
+        page.wait_for_selector("[data-aux-rows] td:has-text('示例车辆')")
+        before = sum(path == "/finance/aux/balance" for path, _ in gets)
+        page.click("#finance-tab-vouchers")
+        page.route("**/finance/aux/ledger?*", lambda r: r.fulfill(json={"ok": True, "data": {
+            **LEDGER, "rows": [{**LEDGER["rows"][1], "summary": "刚记入的费用", "debit": "500.0000"}]}}))
+        page.evaluate("""async () => {
+            const api = document.querySelector('[data-finance-ledger]').financeApi;
+            await api.send('/finance/vouchers', {post:true});
+        }""")
+        page.click("#finance-tab-aux")
+        page.wait_for_selector("[data-aux-rows] td:has-text('刚记入的费用')")
+        assert "500.00" in page.inner_text("[data-aux-rows]")
+        assert sum(path == "/finance/aux/balance" for path, _ in gets) == before + 1
+        assert page.input_value("[data-aux-key]") == "示例网点A"
+        assert not errors
+
+
+def test_slow_balance_cannot_replace_new_view_and_failures_retry(browser):  # noqa: F811
+    context, page, errors, _posts, _gets = _open(browser)
+    with context:
+        page.click("#finance-tab-aux")
+        page.wait_for_selector("[data-aux-foot] td")
+        pending = []
+        page.route("**/finance/aux/balance?*", lambda route: pending.append(route), times=1)
+        with page.expect_request("**/finance/aux/balance?*"):
+            page.click("[data-aux-refresh]")
+        page.click("[data-aux-view=multi]")
+        page.wait_for_selector("[data-aux-rows] td:has-text('快运')")
+        assert pending
+        with page.expect_event("requestfinished", predicate=lambda req: req.url == pending[0].request.url):
+            pending[0].fulfill(json={"ok": True, "data": BALANCE})
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        assert "快运" in page.inner_text("[data-aux-rows]")
+        page.route("**/finance/aux/balance?*", lambda r: r.fulfill(status=403, json={"ok": False, "message": "没有权限"}), times=1)
+        page.click("[data-aux-refresh]")
+        page.wait_for_selector("[data-aux-rows] td:has-text('没有权限')")
+        assert not page.inner_text("[data-aux-foot]") and page.is_disabled("[data-aux-export]")
+        page.click("#finance-tab-vouchers")
+        page.click("#finance-tab-aux")
+        page.wait_for_selector("[data-aux-rows] td:has-text('快运')")
+        assert not errors

@@ -34,7 +34,7 @@
     dialog.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", () => dialog.close()));
   }
   const METHOD_TEXT = {straight_line: "年限平均法", double_declining: "双倍余额递减法", none: "不提折旧"};
-  const invalidate = () => ["assets", "vouchers", "trial", "ledger", "journal", "transfers", "periods", "statements"].forEach(tab => loaded.delete(tab));
+  const invalidate = () => loaded.delete("assets");
 
   // ---------- shared data ----------
   let categories = null;
