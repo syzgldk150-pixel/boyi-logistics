@@ -19,7 +19,7 @@ from tests.test_direct_plugin_invocation_mysql import _legacy_counts
 from tests.v32_acceptance.daily_concurrency import Accounts, BoundaryGate, DailyBoundary, ProblemBoundary
 from tests.v32_acceptance.daily_protocol import ACCOUNT_ID, CHILD_CODE
 from tests.v32_acceptance.daily_scan import ACTOR, setup_scan, signed_request
-from agent.plugin_conversations import PluginConversationService
+from agent.plugin_conversations import ConversationPluginRequest, PluginConversationService
 from tests.v32_acceptance.daily_stats import setup_stats
 from tests.v32_acceptance.decision_maintenance import setup_instance
 from tests.v32_acceptance.management_fixture import ManagementFixture
@@ -67,7 +67,9 @@ def test_statistics_scan_pickup_execute_in_parallel_without_a_queue(daily_reposi
                         turn = chat.turn(actor=ACTOR, source="console", request_id=str(uuid4()))
                         targets = [target for target in turn.choices.values() if target.automation_id == identity]
                         assert len(targets) == 1
-                        return turn.start_console(turn.select([(targets[0].handle, {})]))[0]
+                        (target, decision), = turn.select([(targets[0].handle, {})], message="请执行" + targets[0].title)
+                        assert decision.decision == "EXECUTE", decision.error_code
+                        return turn.start_console((ConversationPluginRequest(target, decision.arguments),))[0]
                     return signed_request(management, f"/internal/v1/automation-projects/{identity}/invoke", payload={"request_id": str(uuid4()), **fields})
                 def completed(receipt):
                     result = runtime.service.wait_sync(receipt["invocation_id"])

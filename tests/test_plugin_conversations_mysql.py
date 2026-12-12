@@ -75,6 +75,7 @@ def test_chat_rechecks_live_settings_and_rejects_model_overrides(direct_runtime)
     entry = management.catalog.require(identity)
     management.management.save_plugin_settings(identity, config={}, account_bindings={}, resource_bindings={},
         request_id=str(uuid4()), expected_project_configuration_version=entry.project_config_version, actor=ACTOR)
+    assert management.management.wait_for_settings_finalization(identity)
     management.targets.reconcile_project(identity)
     result = turn.start_console(selected)
     assert result[0]["status"] == "REJECTED" and "invocation_id" not in result[0]

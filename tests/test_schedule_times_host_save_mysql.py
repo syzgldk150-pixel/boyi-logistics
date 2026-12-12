@@ -60,6 +60,7 @@ def _install_scheduled_plugin(host, tmp_path):
         automation_id, config={}, account_bindings={}, resource_bindings={}, request_id=str(uuid4()),
         expected_project_configuration_version=entry.project_config_version, actor=ACTOR,
     )
+    assert host.management.wait_for_settings_finalization(automation_id)
     host.targets.reconcile_project(automation_id)
     entry = host.catalog.require(automation_id)
     host.management.set_enabled(automation_id, enabled=True, request_id=str(uuid4()),
@@ -219,6 +220,7 @@ def test_times_only_save_rewrites_rows_on_the_committed_generation(database, tmp
             project, config={}, account_bindings={}, resource_bindings={}, request_id=str(uuid4()),
             expected_project_configuration_version=entry.project_config_version, actor=ACTOR,
         )
+        assert host.management.wait_for_settings_finalization(project)
         host.targets.reconcile_project(project)
         # A page still holding the old version (its earlier save landed after it
         # stopped waiting) gets a coded, readable conflict instead of the raw one.

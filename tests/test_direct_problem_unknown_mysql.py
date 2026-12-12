@@ -115,6 +115,7 @@ def problem_runtime(direct_repository):  # noqa: F811
                                       'self_pickup_daxiang_s': [ACCOUNTS['account_id']]},
                     resource_bindings=entry.resource_bindings, request_id=str(uuid4()),
                     expected_project_configuration_version=entry.project_config_version, actor=ACTOR)
+                assert host.management.wait_for_settings_finalization(alias)
                 host.targets.reconcile_project(alias)
                 unrelated = setup_unrelated(host)
                 with DirectFixture(host, saved_resource_provider=sheets.resource_loader) as runtime:

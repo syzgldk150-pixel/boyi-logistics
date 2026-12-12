@@ -230,6 +230,7 @@ def test_real_v2_plugins_broker_and_mysql_latest_list_replaces_shared_sheet(v2_d
                 resource_bindings={"arrive_primary_sheet": "fixture-primary-resource",
                     "arrive_secondary_sheet": "fixture-secondary-resource"}, request_id=str(uuid4()),
                 expected_project_configuration_version=entry.project_config_version, actor=ACTOR)
+            assert host.management.wait_for_settings_finalization(project)
             host.targets.reconcile_project(project)
             following, _ = run_plugin("sync_arrive_list")
             assert following["data"]["statistics_sheets_preserved"] == []

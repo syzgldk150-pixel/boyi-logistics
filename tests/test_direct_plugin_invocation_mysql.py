@@ -330,9 +330,10 @@ def test_preflight_cancellation_drains_threads_before_releasing_ownership(bound_
         monkeypatch.setattr(runtime.service, "_account_validator", validate)
     else:
         original = runtime.service._prepare_arguments
-        def prepare(*args):
+        def prepare(invocation, capability, arguments):
             barrier()
-            return original(*args)
+            # DirectFixture does not require an argument hook. Preserve its normal pass-through after cancellation.
+            return original(invocation, capability, arguments) if original is not None else arguments
         monkeypatch.setattr(runtime.service, "_prepare_arguments", prepare)
     async def handler():
         business_calls.append(True)
