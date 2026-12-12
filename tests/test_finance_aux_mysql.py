@@ -8,7 +8,7 @@ import pytest
 from shared.finance import FinanceError
 from shared.finance.exports import build_export
 from tests.test_finance_gl_mysql import ACTOR, database, post, repo, require_loopback, rid, start, voucher  # noqa: F401
-from tests.test_finance_transfers_mysql import generate
+from tests.test_finance_transfers_mysql import generate, review_all, template
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
 
@@ -257,3 +257,120 @@ def test_aux_http_workbooks_and_permissions(repo, finance_http):  # noqa: F811
         with pytest.raises(HTTPError) as invalid:
             get("exports/aux-balance.xlsx", params)
         assert invalid.value.code == 400 and not json.load(invalid.value)["ok"]
+
+
+def test_profit_transfer_preserves_full_combination_and_blocks_offsetting_nets(repo):  # noqa: F811
+    start(repo)
+    party = repo.create_party({"party_type": "customer", "name": "辅助客户"}, request_id=rid(), actor=ACTOR)
+    first, second = project(repo, "项目甲"), project(repo, "项目乙")
+    dims = {"site_code": "网点甲", "business_line": "快运", "party_id": party["id"], "project_id": first["id"]}
+    other = {**dims, "project_id": second["id"]}
+    post(repo, voucher(("560202", "10.1234", "", dims), ("560202", "", "10.1234", other)))
+    review_all(repo, "2026-10")
+    with pytest.raises(FinanceError) as blocked:
+        repo.close_period("2026-10", {}, request_id=rid(), actor=ACTOR)
+    check = next(c for c in blocked.value.details["checks"] if c["key"] == "profit_loss_transferred")
+    assert check["blocking"] and not check["ok"]
+    assert all(text in check["detail"] for text in ("网点甲", "快运", "借 10.1234", "贷 10.1234", "560202"))
+    [zero_net] = generate(repo, "profit_loss")
+    assert len(zero_net["lines"]) == 2 and {r["project_id"] for r in zero_net["lines"]} == {first["id"], second["id"]}
+    assert all(r["party_id"] == party["id"] and r["site_code"] == "网点甲" for r in zero_net["lines"])
+    expense(repo, "560202", "24.2013", **dims)
+    expense(repo, "560202", "3", **{**other, "site_code": "网点乙", "business_line": "零担"})
+    expense(repo, "560202", "5")
+    profit = repo.profit_loss("2026-10")["net_profit"]
+    [delta] = generate(repo, "profit_loss")
+    assert len(delta["lines"]) == 4 and delta["total_debit"] == delta["total_credit"] == "32.2013"
+    assert repo.profit_loss("2026-10")["net_profit"] == profit
+    assert not generate(repo, "profit_loss")
+    for category in ("party", "site", "business_line", "project"):
+        closed = repo.aux_balance(category, start_month="2026-10", account="5602", include_closing=True)
+        assert closed["rows"] and all(r["closing_debit"] == r["closing_credit"] == "0.0000" for r in closed["rows"])
+    review_all(repo, "2026-10")
+    repo.close_period("2026-10", {}, request_id=rid(), actor=ACTOR)
+
+
+def test_inactive_objects_can_only_clear_exact_profit_batch(repo):  # noqa: F811
+    start(repo)
+    party = repo.create_party({"party_type": "customer", "name": "停用客户"}, request_id=rid(), actor=ACTOR)
+    item = project(repo, "停用项目")
+    dims = {"project_id": item["id"], "party_id": party["id"], "site_code": "甲"}
+    expense(repo, "560202", "5", **dims)
+    repo.save_project({"id": item["id"], "name": item["name"], "expected_revision": item["revision"], "is_active": False},
+                      request_id=rid(), actor=ACTOR)
+    repo.update_party(party["id"], {"is_active": False, "expected_revision": party["revision"]}, request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError):
+        expense(repo, "560202", "5", **dims)
+
+    def tamper(body):
+        for line in body["lines"]:
+            line["debit" if line.get("debit") else "credit"] = "6"
+        return body
+
+    with pytest.raises(FinanceError) as rejected:
+        generate(repo, "profit_loss", edit=tamper)
+    assert rejected.value.code in ("PROJECT_INACTIVE", "PARTY_INACTIVE")
+    [saved] = generate(repo, "profit_loss")
+    assert saved["total_credit"] == "5.0000" and not generate(repo, "profit_loss")
+
+
+def test_profit_transfer_batches_and_remeasures_after_deletion(repo):  # noqa: F811
+    start(repo)
+    for base in (0, 100):
+        lines = [("560202", "1", "", {"site_code": f"示例{i:03d}"}) for i in range(base, base + 100)]
+        post(repo, voucher(*lines, ("1001", "", "100")))
+    proposed = template(repo, "profit_loss")
+    assert [len(p["lines"]) for p in proposed["proposals"]] == [200, 2]
+    saved = generate(repo, "profit_loss")
+    assert [v["total_credit"] for v in saved] == ["199.0000", "1.0000"]
+    assert all(v["total_debit"] == v["total_credit"] for v in saved)
+    assert not template(repo, "profit_loss")["proposals"]
+    repo.delete_draft(saved[0]["id"], {"expected_revision": saved[0]["revision"]}, request_id=rid(), actor=ACTOR)
+    [again] = generate(repo, "profit_loss")
+    assert [r["site_code"] for r in again["lines"]] == [r["site_code"] for r in saved[0]["lines"]]
+
+
+def test_previous_closed_aux_difference_is_only_a_reminder(repo, database):  # noqa: F811
+    start(repo)
+    expense(repo, "560202", "9", site_code="历史网点")
+    [closed] = generate(repo, "profit_loss")
+    review_all(repo, "2026-10")
+    repo.close_period("2026-10", {}, request_id=rid(), actor=ACTOR)
+    # Simulate a pre-upgrade, dimensionless closing line in this fixture's synthetic database.
+    with database._connection() as connection, connection.cursor() as cursor:
+        for table in ("finance_voucher_lines", "finance_gl_entries"):
+            cursor.execute(f"UPDATE {table} SET site_code=NULL WHERE voucher_id=%s AND account_code='560202'", (closed["id"],))
+        connection.commit()
+    expense(repo, "560202", "3", date="2026-11-10", site_code="本月网点")
+    [current] = generate(repo, "profit_loss", "2026-11")
+    assert current["total_credit"] == "3.0000" and len(current["lines"]) == 2
+    review_all(repo, "2026-11")
+    status = repo.period_status("2026-11")
+    warning = next(c for c in status["checks"] if c["key"] == "profit_loss_history")
+    assert "历史网点" in warning["detail"] and not warning["blocking"] and status["can_close"]
+    assert repo.period_status("2026-10")["snapshot_matches"]
+
+
+def test_concurrent_aux_transfer_only_posts_once(repo):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    start(repo)
+    expense(repo, "560202", "15", site_code="并发网点")
+    measured = template(repo, "profit_loss")
+    proposal = measured["proposals"][0]
+    payload = {"template_id": measured["id"], "basis": measured["basis"], "month": "2026-10",
+               "voucher": {"posting_date": "2026-10-31", "summary": proposal["summary"], "lines": proposal["lines"]}}
+    barrier = Barrier(2)
+
+    def save():
+        barrier.wait(timeout=10)
+        try:
+            return repo.generate_transfer(payload, request_id=rid(), actor=ACTOR)["status"]
+        except FinanceError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(save) for _ in range(2)]
+        assert sorted(f.result(timeout=20) for f in results) == ["TRANSFER_BASIS_CHANGED", "submitted"]
+    assert template(repo, "profit_loss")["pending_total"] == "0.0000"

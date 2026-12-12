@@ -39,6 +39,7 @@ from typing import Any
 
 from shared.finance.db import fetchall, fetchone, json_text
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
+from shared.finance.gl.profit_loss_transfer import matches_proposal, measure_profit_loss, profit_checks
 from shared.finance.gl.tax_transfers import (
     parse_tax_content,
     should_income_tax,
@@ -436,11 +437,7 @@ class TransfersMixin:
                 already[key] = already.get(key, ZERO) + r["d"] - r["c"]
         kind = template["kind"]
         offset = None
-        if kind == "profit_loss":
-            should = self._should_balances(base, accounts, [c for c, a in accounts.items()
-                                                            if a["root_type"] == "profit_loss" and not a["is_group"]])
-            offset = settings["current_profit_account"]
-        elif kind == "year_end":
+        if kind == "year_end":
             should = self._should_balances(base, accounts, [settings["current_profit_account"]]) if month.endswith("-12") else {}
             offset = settings["retained_earnings_account"]
         elif kind in TAX_KINDS:
@@ -471,24 +468,16 @@ class TransfersMixin:
             already_total = sum((v for v in already.values() if v > 0), ZERO)
             pending_total = sum((v for v in diff.values() if v > 0), ZERO)
         else:
-            # Only the source accounts are compared; each part is balanced by its own 本年利润 / 未分配利润 line.
+            # 年末结转只比较本年利润，差额由未分配利润配平。
             sources = {k for k in set(should) | set(already) if k[0] != offset}
             diff = _signed_lines({k: should.get(k, ZERO) - already.get(k, ZERO) for k in sources})
-            parts: dict[str, dict[Key, Decimal]] = {}
-            separate = kind == "profit_loss" and template["content"].get("separate")
-            for key, value in diff.items():
-                part = ("income" if accounts[key[0]]["normal_balance"] == "credit" else "expense") if separate else "all"
-                parts.setdefault(part, {})[key] = value
             proposals = []
-            for part in ("income", "expense", "all"):
-                if part not in parts:
-                    continue
-                lines = dict(parts[part])
+            if diff:
+                lines = dict(diff)
                 net = sum(lines.values(), ZERO)
                 if net:
                     lines[(offset, None, None, None)] = -net
-                label = {"income": f"{summary}（收入）", "expense": f"{summary}（支出）", "all": summary}[part]
-                proposals.append({"part": part, "summary": label, "lines": self._proposal_lines(lines, label, {})})
+                proposals.append({"part": "all", "summary": summary, "lines": self._proposal_lines(lines, summary, {})})
             should_total = sum((abs(v) for k, v in should.items() if k[0] != offset), ZERO)
             already_total = sum((abs(v) for k, v in already.items() if k[0] != offset), ZERO)
             pending_total = sum((abs(v) for v in diff.values()), ZERO)
@@ -657,7 +646,7 @@ class TransfersMixin:
 
         return inputs
 
-    def _measure_all(self, cursor: Any, month: str, selected: set[int] | None = None) -> list[dict[str, Any]]:
+    def _measure_all(self, cursor: Any, month: str, selected: set[int] | None = None, *, reminders_only: bool = False) -> list[dict[str, Any]]:
         """Every template with its vouchers of the month; amounts only for ``selected`` (None = all)."""
 
         settings = self._load_settings(cursor)
@@ -678,6 +667,9 @@ class TransfersMixin:
 
         result = []
         for template in self._template_rows(cursor):
+            if reminders_only and (not template["is_active"] or template["kind"] in CLOSING_KINDS
+                                   or not applicable(template["kind"], template["content"], month)):
+                continue
             view = self._template_view(template)
             vouchers = self._own_vouchers(cursor, int(template["id"]), month)
             view["vouchers"] = [{"id": int(v["id"]), "voucher_no": v["voucher_no"], "reviewed": bool(v["reviewed_at"]),
@@ -687,12 +679,15 @@ class TransfersMixin:
             view.update({"measured": False, "should_total": None, "already_total": None, "pending_total": None, "proposals": [],
                          "error": None})
             if selected is None or int(template["id"]) in selected:
-                if rows is None:
-                    rows = self._transfer_rows(cursor, month)
                 view["measured"] = True
                 try:
-                    view.update(self._measure_template(template, month, rows, accounts, settings, tax_inputs, asset_inputs,
-                                                             payroll_inputs))
+                    if template["kind"] == "profit_loss":
+                        view.update(measure_profit_loss(cursor, template, month, settings["current_profit_account"]))
+                    else:
+                        if rows is None:
+                            rows = self._transfer_rows(cursor, month)
+                        view.update(self._measure_template(template, month, rows, accounts, settings, tax_inputs, asset_inputs,
+                                                           payroll_inputs))
                 except FinanceValidationError as exc:
                     view["error"] = exc.message
             result.append(view)
@@ -719,6 +714,19 @@ class TransfersMixin:
         return self._read(work)
 
     # ---------- generating ----------
+    def _exact_profit_clearance(self, cursor: Any, voucher: dict[str, Any], lines: list[dict[str, Any]]) -> bool:
+        """Called only on disabled objects, under the period write lock and before any GL insert."""
+        if voucher["voucher_type"] != "closing" or voucher["ref_type"] != REF_TYPE:
+            return False
+        month = voucher["period_month"]
+        for template in self._template_rows(cursor):
+            if (template["kind"] == "profit_loss" and template["is_active"] and template["is_builtin"]
+                    and voucher["ref_id"] == f"{template['id']}:{month}"):
+                offset = self._load_settings(cursor)["current_profit_account"]
+                proposals = measure_profit_loss(cursor, template, month, offset)["proposals"]
+                return matches_proposal(lines, proposals)
+        return False
+
     def generate_transfer(self, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
         """Save the (possibly edited) proposal of one template as an ordinary 未审核 voucher.
 
@@ -804,24 +812,16 @@ class TransfersMixin:
 
         _, end = month_bounds(month)
         settings = self._load_settings(cursor)
-        cursor.execute(
-            "SELECT g.account_code, a.name, COALESCE(SUM(g.debit - g.credit), 0) AS net FROM finance_gl_entries g"
-            " JOIN finance_accounts a ON a.code=g.account_code WHERE g.is_cancelled=0 AND g.posting_date <= %s"
-            " AND (a.root_type='profit_loss' OR g.account_code=%s) GROUP BY g.account_code, a.name HAVING net <> 0 ORDER BY g.account_code",
-            (end, settings["current_profit_account"]))
-        rows = fetchall(cursor)
-        pl = [f"{r['account_code']} {r['name']}" for r in rows if r["account_code"] != settings["current_profit_account"]]
-        checks = [{"key": "profit_loss_transferred", "group": "transfer", "label": "损益科目已结转（余额为 0）", "ok": not pl, "blocking": True,
-                   "detail": ("未结转：" + "、".join(pl[:5]) + (f" 等 {len(pl)} 个" if len(pl) > 5 else "")
-                              + "。请在“期末结转”页生成结转损益凭证") if pl else ""}]
+        checks = profit_checks(cursor, month)
         if month.endswith("-12"):
-            left = next((Decimal(r["net"]) for r in rows if r["account_code"] == settings["current_profit_account"]), ZERO)
+            cursor.execute(
+                "SELECT COALESCE(SUM(debit-credit), 0) AS net FROM finance_gl_entries"
+                " WHERE is_cancelled=0 AND posting_date <= %s AND account_code=%s", (end, settings["current_profit_account"]))
+            left = Decimal(fetchone(cursor)["net"])
             checks.append({"key": "year_end_transferred", "group": "transfer", "label": "本年利润已转入未分配利润", "ok": left == 0, "blocking": True,
                            "detail": f"本年利润余额 {abs(left):.2f}，请在“期末结转”页生成年末结转凭证" if left else ""})
         # One reminder per active template that applies this month (税金计提、自定义结转).
-        for template in self._measure_all(cursor, month):
-            if not template["is_active"] or template["kind"] in CLOSING_KINDS or not template["applicable"]:
-                continue
+        for template in self._measure_all(cursor, month, reminders_only=True):
             if template["error"]:
                 detail = template["error"]
             elif template["proposals"]:

@@ -39,9 +39,10 @@ def _required(accounts: dict[str, dict[str, Any]], account: dict[str, Any], flag
 
 class PostingMixin:
     @staticmethod
-    def _lock_open_period(cursor: Any, period_month: str) -> None:
+    def _lock_open_period(cursor: Any, period_month: str, *, exclusive: bool = False) -> None:
         cursor.execute("INSERT IGNORE INTO finance_periods (period_month) VALUES (%s)", (period_month,))
-        cursor.execute("SELECT status FROM finance_periods WHERE period_month=%s FOR SHARE", (period_month,))
+        lock = "FOR UPDATE" if exclusive else "FOR SHARE"
+        cursor.execute(f"SELECT status FROM finance_periods WHERE period_month=%s {lock}", (period_month,))
         if fetchone(cursor)["status"] != "open":
             raise FinanceError("PERIOD_CLOSED", f"{period_month} 已封账，不能再记账。")
 
@@ -62,8 +63,9 @@ class PostingMixin:
         )
         return f"{VOUCHER_WORD}-{period_month}-{number:04d}"
 
-    @staticmethod
-    def _check_postable_accounts(cursor: Any, lines: list[dict[str, Any]], *, check_aux: bool = False) -> None:
+    def _check_postable_accounts(self, cursor: Any, lines: list[dict[str, Any]], voucher: dict[str, Any]) -> None:
+        check_aux = voucher["voucher_type"] == "manual" and not voucher["ref_type"]
+        inactive = None
         # The used accounts and every ancestor (parents are code prefixes), read
         # with shared locks so a concurrent freeze or restructure serializes.
         needed = set()
@@ -114,7 +116,7 @@ class PostingMixin:
                 if project_id not in projects:
                     raise FinanceError("PROJECT_NOT_FOUND", f"项目 {project_id} 不存在。")
                 if not projects[project_id]["is_active"]:
-                    raise FinanceError("PROJECT_INACTIVE", f"项目“{projects[project_id]['name']}”已停用。")
+                    inactive = FinanceError("PROJECT_INACTIVE", f"项目“{projects[project_id]['name']}”已停用。")
         party_ids = sorted({int(line["party_id"]) for line in lines if line["party_id"]})
         if party_ids:
             cursor.execute(
@@ -126,7 +128,9 @@ class PostingMixin:
                 if party_id not in parties:
                     raise FinanceError("PARTY_NOT_FOUND", f"往来单位 {party_id} 不存在。")
                 if not parties[party_id]["is_active"]:
-                    raise FinanceError("PARTY_INACTIVE", f"往来单位“{parties[party_id]['name']}”已停用。")
+                    inactive = FinanceError("PARTY_INACTIVE", f"往来单位“{parties[party_id]['name']}”已停用。")
+        if inactive and not self._exact_profit_clearance(cursor, voucher, lines):
+            raise inactive
 
     def submit_voucher(self, voucher_id: int, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
         voucher_id = int(voucher_id)
@@ -185,9 +189,9 @@ class PostingMixin:
                                details={"total_debit": format(debit, "f"), "total_credit": format(credit, "f")})
         if debit <= 0:
             raise FinanceError("VOUCHER_ZERO", "凭证金额不能为 0。")
-        self._lock_open_period(cursor, period)
+        self._lock_open_period(cursor, period, exclusive=voucher["voucher_type"] == "closing")
         # 必填网点/业务线/项目只管人工录的记账凭证；系统生成的凭证（期初、结转、工资、固定资产、日记账、开单确认）不受影响。
-        self._check_postable_accounts(cursor, lines, check_aux=voucher["voucher_type"] == "manual" and not voucher["ref_type"])
+        self._check_postable_accounts(cursor, lines, voucher)
         cursor.executemany(
             "INSERT INTO finance_gl_entries (voucher_id, voucher_line_id, entry_kind, posting_date, period_month,"
             f" {_GL_COPY_COLUMNS}, created_by) VALUES (%s, %s, 'original', %s, %s, {', '.join(['%s'] * (_GL_COPY_COUNT + 1))})",
