@@ -336,50 +336,52 @@ class ReconcileMixin:
     def balance_reconciliation(self, *, account_code: Any, as_of: Any) -> dict[str, Any]:
         end = parse_date(as_of, "调节日期")
 
-        def work(cursor: Any) -> dict[str, Any]:
-            fund = self._fund_by_code(cursor, account_code)
-            code = fund["account_code"]
-            opening_date = fund["statement_opening_date"]
-            book = self._gl_balance_before(cursor, code, end + dt.timedelta(days=1))
-            lines = self._statement_rows(cursor, code, opening_date or dt.date(1900, 1, 1), end)
-            if opening_date is not None:
-                bank = Decimal(fund["statement_opening_balance"]) + sum((Decimal(r["amount"]) for r in lines), ZERO)
-                bank_basis = "opening"
-            else:
-                last = next((r for r in reversed(lines) if r["balance_after"] is not None), None)
-                bank = Decimal(last["balance_after"]) if last else None
-                bank_basis = "last_balance" if last else "unknown"
-            entries = self._entry_rows(cursor, code, opening_date, end)
-            other_side_after = self._matched_after(cursor, [int(r["reconciliation_id"]) for r in (*lines, *entries)
-                                                            if r["reconciliation_id"] is not None], end)
+        return self._read(lambda cursor: self._reconciliation_on(cursor, account_code, end))
 
-            def outstanding(row: dict[str, Any]) -> bool:
-                return row["reconciliation_id"] is None or int(row["reconciliation_id"]) in other_side_after
+    def _reconciliation_on(self, cursor: Any, account_code: str, end: dt.date) -> dict[str, Any]:
+        fund = self._fund_by_code(cursor, account_code)
+        code = fund["account_code"]
+        opening_date = fund["statement_opening_date"]
+        book = self._gl_balance_before(cursor, code, end + dt.timedelta(days=1))
+        lines = self._statement_rows(cursor, code, opening_date or dt.date(1900, 1, 1), end)
+        if opening_date is not None:
+            bank = Decimal(fund["statement_opening_balance"]) + sum((Decimal(r["amount"]) for r in lines), ZERO)
+            bank_basis = "opening"
+        else:
+            last = next((r for r in reversed(lines) if r["balance_after"] is not None), None)
+            bank = Decimal(last["balance_after"]) if last else None
+            bank_basis = "last_balance" if last else "unknown"
+        entries = self._entry_rows(cursor, code, opening_date, end)
+        other_side_after = self._matched_after(cursor, [int(r["reconciliation_id"]) for r in (*lines, *entries)
+                                                        if r["reconciliation_id"] is not None], end)
 
-            book_in = [r for r in entries if outstanding(r) and Decimal(r["debit"]) > 0]
-            book_out = [r for r in entries if outstanding(r) and Decimal(r["credit"]) > 0]
-            bank_in = [r for r in lines if outstanding(r) and Decimal(r["amount"]) > 0]
-            bank_out = [r for r in lines if outstanding(r) and Decimal(r["amount"]) < 0]
-            sum_book_in = sum((Decimal(r["debit"]) for r in book_in), ZERO)
-            sum_book_out = sum((Decimal(r["credit"]) for r in book_out), ZERO)
-            sum_bank_in = sum((Decimal(r["amount"]) for r in bank_in), ZERO)
-            sum_bank_out = -sum((Decimal(r["amount"]) for r in bank_out), ZERO)
-            adjusted_bank = None if bank is None else bank + sum_book_in - sum_book_out
-            adjusted_book = book + sum_bank_in - sum_bank_out
-            return {
-                "account_code": code, "display_name": fund["display_name"], "as_of": end.isoformat(),
-                "statement_opening_date": opening_date.isoformat() if opening_date else None, "bank_basis": bank_basis,
-                "bank_balance": amount_text(bank), "book_balance": amount_text(book),
-                "book_in_bank_not": {"total": amount_text(sum_book_in), "rows": [self._entry_view(r) for r in book_in]},
-                "book_out_bank_not": {"total": amount_text(sum_book_out), "rows": [self._entry_view(r) for r in book_out]},
-                "bank_in_book_not": {"total": amount_text(sum_bank_in), "rows": [statement_line_view(r) for r in bank_in]},
-                "bank_out_book_not": {"total": amount_text(sum_bank_out), "rows": [statement_line_view(r) for r in bank_out]},
-                "adjusted_bank": amount_text(adjusted_bank), "adjusted_book": amount_text(adjusted_book),
-                "balanced": adjusted_bank is not None and adjusted_bank == adjusted_book,
-                "difference": None if adjusted_bank is None else amount_text(adjusted_bank - adjusted_book),
-            }
+        def outstanding(row: dict[str, Any]) -> bool:
+            return row["reconciliation_id"] is None or int(row["reconciliation_id"]) in other_side_after
 
-        return self._read(work)
+        book_in = [r for r in entries if outstanding(r) and Decimal(r["debit"]) > 0]
+        book_out = [r for r in entries if outstanding(r) and Decimal(r["credit"]) > 0]
+        bank_in = [r for r in lines if outstanding(r) and Decimal(r["amount"]) > 0]
+        bank_out = [r for r in lines if outstanding(r) and Decimal(r["amount"]) < 0]
+        sum_book_in = sum((Decimal(r["debit"]) for r in book_in), ZERO)
+        sum_book_out = sum((Decimal(r["credit"]) for r in book_out), ZERO)
+        sum_bank_in = sum((Decimal(r["amount"]) for r in bank_in), ZERO)
+        sum_bank_out = -sum((Decimal(r["amount"]) for r in bank_out), ZERO)
+        adjusted_bank = None if bank is None else bank + sum_book_in - sum_book_out
+        adjusted_book = book + sum_bank_in - sum_bank_out
+        return {
+            "account_code": code, "display_name": fund["display_name"], "as_of": end.isoformat(),
+            "statement_opening_date": opening_date.isoformat() if opening_date else None, "bank_basis": bank_basis,
+            "bank_balance": amount_text(bank), "book_balance": amount_text(book),
+            "book_in_bank_not": {"total": amount_text(sum_book_in), "rows": [self._entry_view(r) for r in book_in]},
+            "book_out_bank_not": {"total": amount_text(sum_book_out), "rows": [self._entry_view(r) for r in book_out]},
+            "bank_in_book_not": {"total": amount_text(sum_bank_in), "rows": [statement_line_view(r) for r in bank_in]},
+            "bank_out_book_not": {"total": amount_text(sum_bank_out), "rows": [statement_line_view(r) for r in bank_out]},
+            "adjusted_bank": amount_text(adjusted_bank), "adjusted_book": amount_text(adjusted_book),
+            "balanced": adjusted_bank is not None and adjusted_bank == adjusted_book,
+            "difference": None if adjusted_bank is None else amount_text(adjusted_bank - adjusted_book),
+        }
+
+
 
     @staticmethod
     def _matched_after(cursor: Any, recon_ids: list[int], end: dt.date) -> set[int]:

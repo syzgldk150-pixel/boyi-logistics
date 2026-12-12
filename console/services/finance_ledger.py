@@ -127,6 +127,7 @@ class FinanceLedgerServiceMixin:
             "period_status": lambda: ledger.period_status(target),
             "profit_loss": lambda: ledger.profit_loss(q("month"), split=q("split") or None, scope=q("scope", "month")),
             "balance_sheet": lambda: ledger.balance_sheet(q("month")),
+            "daily_checks": lambda: ledger.daily_history(q("date")),
             "cod_report": lambda: ledger.cod_report(q("as_of")),
             "cash_flow": lambda: ledger.cash_flow(q("month")),
             "waybill_margin": lambda: ledger.waybill_margin(start_date=q("start"), end_date=q("end")),
@@ -187,6 +188,7 @@ class FinanceLedgerServiceMixin:
         ledger = self._finance_ledger()
         common = {"request_id": request_id, "actor": actor}
         work: dict[str, Callable[[], Any]] = {
+            "daily_write": lambda: ledger.change_daily(body, **common),
             "flow_review": lambda: ledger.allocate_flow(body, review_id=int(target), **common),
             "flow_submit": lambda: ledger.allocate_flow(body, **common),
             "settings": lambda: ledger.update_settings(body, **common),

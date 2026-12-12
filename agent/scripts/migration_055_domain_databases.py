@@ -74,6 +74,7 @@ LATER_FINANCE_TABLES = (
     "finance_payrolls", "finance_payroll_lines",
     # 108: 辅助核算的项目档案。
     "finance_projects",
+    "finance_daily_notes", "finance_daily_checks",
     "finance_cod_refs",
     "finance_flow_allocations",
 )

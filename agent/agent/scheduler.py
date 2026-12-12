@@ -949,7 +949,7 @@ def _reload_scheduler_locked(
             desired_job_ids.add(task_id)
 
         for job in list(_scheduler.get_jobs()):
-            if job.id not in desired_job_ids:
+            if job.id != "finance.daily-check" and job.id not in desired_job_ids:
                 _scheduler.remove_job(job.id)
     except Exception:
         _restore_scheduler_jobs(previous_jobs)

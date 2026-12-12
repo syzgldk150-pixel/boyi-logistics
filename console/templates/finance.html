@@ -21,6 +21,7 @@
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-aging" id="finance-tab-aging" data-tab="aging" tabindex="-1">账龄与对账单</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-cash" id="finance-tab-cash" data-tab="cash" tabindex="-1">日记账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-bank" id="finance-tab-bank" data-tab="bank" tabindex="-1">银行对账</button>
+    <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-daily" id="finance-tab-daily" data-tab="daily" tabindex="-1">每日对账</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-cashreports" id="finance-tab-cashreports" data-tab="cashreports" tabindex="-1">资金报表</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-assets" id="finance-tab-assets" data-tab="assets" tabindex="-1">固定资产</button>
     <button type="button" role="tab" class="finance-tab" aria-selected="false" aria-controls="finance-panel-payroll" id="finance-tab-payroll" data-tab="payroll" tabindex="-1">工资</button>
@@ -260,6 +261,23 @@
       <thead><tr><th scope="col">日期</th><th scope="col">凭证号</th><th scope="col">摘要</th><th scope="col">收支类型</th><th scope="col">对方户名</th><th scope="col">对方科目</th><th scope="col" class="num">收入</th><th scope="col" class="num">支出</th><th scope="col" class="num">余额</th><th scope="col">状态</th>{% if can_manage %}<th scope="col">操作</th>{% endif %}</tr></thead>
       <tbody data-cash-rows></tbody>
     </table></div>
+  </div>
+
+  <div class="finance-panel" role="tabpanel" id="finance-panel-daily" aria-labelledby="finance-tab-daily" data-panel="daily" hidden>
+    <div class="finance-toolbar">
+      <label class="finance-field">业务日 <input class="review-input" type="date" data-daily-date></label>
+      <label class="finance-field">记录 <select class="review-input" data-daily-run></select></label>
+      <button type="button" class="ghost-btn" data-daily-refresh>查询</button>
+      {% if can_manage %}<button type="button" class="primary-btn" data-daily-check>重新核对</button>{% endif %}
+      <button type="button" class="ghost-btn" data-daily-alert hidden>飞书提醒</button>
+    </div>
+    <p class="section-note" data-daily-status></p>
+    <div class="table-wrap"><table class="finance-table"><thead><tr><th>检查项</th><th>结果</th><th>核查明细</th></tr></thead><tbody data-daily-rows></tbody></table></div>
+    <div data-daily-notes></div>
+    {% if can_manage %}<div class="finance-toolbar">
+      <label class="finance-field">处理意见 <input type="text" class="review-input" maxlength="500" data-daily-note></label>
+      <button type="button" class="ghost-btn" data-daily-add>登记意见</button>
+    </div>{% endif %}
   </div>
 
   <div class="finance-panel" role="tabpanel" id="finance-panel-bank" aria-labelledby="finance-tab-bank" data-panel="bank" hidden>
@@ -1080,9 +1098,10 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261212-flow7"></script>
+<script src="/static/finance.js?v=20261212-daily7"></script>
 <script src="/static/finance_vouchers.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_close.js?v=20261212-aux-fix"></script>
+<script src="/static/finance_daily.js?v=20261212-daily7"></script>
 <script src="/static/finance_cash.js?v=20261212-cod7"></script>
 <script src="/static/finance_assets.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_payroll.js?v=20261212-aux-fix"></script>

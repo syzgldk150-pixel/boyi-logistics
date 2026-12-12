@@ -299,7 +299,8 @@ class StatementsImportMixin:
                 " inflow, outflow, content_sha256, evidence_kind, evidence_json, automation_id, plugin_version)"
                 " VALUES (%s, %s, %s, 'accepted', %s, %s, %s, %s, %s, %s, 'import', %s, %s, %s)",
                 (source_id, min(line["business_date"] for line in fresh), max(line["business_date"] for line in fresh),
-                 json_text({"kind": origin.get("kind"), "imported_by": actor.label}), json_text({}), len(fresh),
+                 json_text({"kind": origin.get("kind"), "imported_by": actor.label}),
+                 json_text({"valid": len(lines), "duplicates": len(lines)-len(fresh), "rejected": 0}), len(fresh),
                  format(inflow, "f"), format(outflow, "f"), content, json_text(origin), "console_import", ""),
             )
             batch_id = int(cursor.lastrowid)

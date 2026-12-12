@@ -449,27 +449,31 @@ class PartyLedgerMixin:
 
         return self._read(work)
 
-    def party_balance_check(self) -> list[dict[str, Any]]:
+    def party_balance_check(self, *, as_of: Any = None) -> list[dict[str, Any]]:
         """Rows where a party account's GL balance differs from its open items (should be empty)."""
 
-        def work(cursor: Any) -> list[dict[str, Any]]:
-            cursor.execute(
-                "SELECT g.party_id, g.account_code,"
-                " SUM(CASE a.normal_balance WHEN 'debit' THEN g.debit - g.credit ELSE g.credit - g.debit END) AS gl"
-                " FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
-                " WHERE g.is_cancelled=0 AND a.requires_party=1 GROUP BY g.party_id, g.account_code"
-            )
-            gl = {(row["party_id"], row["account_code"]): Decimal(row["gl"]) for row in fetchall(cursor)}
-            cursor.execute(
-                "SELECT party_id, account_code, SUM(amount) AS items FROM finance_party_ledger WHERE is_cancelled=0"
-                " GROUP BY party_id, account_code"
-            )
-            items = {(row["party_id"], row["account_code"]): Decimal(row["items"]) for row in fetchall(cursor)}
-            return [{"party_id": key[0], "account_code": key[1], "gl": _text(gl.get(key, ZERO)), "items": _text(items.get(key, ZERO))}
-                    for key in sorted(set(gl) | set(items), key=lambda k: (k[0] or 0, k[1]))
-                    if gl.get(key, ZERO) != items.get(key, ZERO)]
+        end = parse_date(as_of, "截止日期") if as_of else dt.date.max
+        return self._read(lambda cursor: self._party_diffs(cursor, end))
 
-        return self._read(work)
+    @staticmethod
+    def _party_diffs(cursor: Any, end: dt.date) -> list[dict[str, Any]]:
+        cursor.execute(
+            "SELECT g.party_id, g.account_code,"
+            " SUM(CASE a.normal_balance WHEN 'debit' THEN g.debit - g.credit ELSE g.credit - g.debit END) AS gl"
+            " FROM finance_gl_entries g JOIN finance_accounts a ON a.code=g.account_code"
+            " WHERE g.is_cancelled=0 AND a.requires_party=1 AND g.posting_date<=%s GROUP BY g.party_id, g.account_code", (end,)
+        )
+        gl = {(row["party_id"], row["account_code"]): Decimal(row["gl"]) for row in fetchall(cursor)}
+        cursor.execute(
+            "SELECT party_id, account_code, SUM(amount) AS items FROM finance_party_ledger WHERE is_cancelled=0"
+            " AND posting_date<=%s GROUP BY party_id, account_code", (end,)
+        )
+        items = {(row["party_id"], row["account_code"]): Decimal(row["items"]) for row in fetchall(cursor)}
+        return [{"party_id": key[0], "account_code": key[1], "gl": _text(gl.get(key, ZERO)), "items": _text(items.get(key, ZERO))}
+                for key in sorted(set(gl) | set(items), key=lambda k: (k[0] or 0, k[1]))
+                if gl.get(key, ZERO) != items.get(key, ZERO)]
+
+
 
 
 def _derived_uuid(base: str, index: int) -> str:

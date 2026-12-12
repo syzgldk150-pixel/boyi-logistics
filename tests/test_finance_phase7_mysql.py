@@ -236,3 +236,31 @@ def test_operating_month_to_year_end(clean, waybills):  # noqa: F811
         close(r, month)
         assert r.period_status(month)["snapshot_matches"]
         assert r.cash_flow(month)["balanced"] and r.balance_sheet(month)["balanced"]
+
+
+def test_daily_reports_and_safe_notification(clean):
+    import datetime as dt
+    from shared.finance.daily import ZONE
+    from tests.test_finance_voucher_review_mysql import SUPER
+    from shared.finance import FinanceError
+
+    r = clean
+    when = dt.datetime(2026, 10, 17, 9, 0, tzinfo=ZONE)
+    assert not r.run_daily(when, None)
+    start(r)
+    date = "2026-10-16"
+    with pytest.raises(FinanceError):
+        r.change_daily({"date": date, "notify": True}, request_id=rid(), actor=ACTOR)
+    r.change_daily({"date": date, "notify": True}, request_id=rid(), actor=SUPER)
+    sends = []
+    result = r.run_daily(when, lambda msg: sends.append(msg) or True)
+    assert result["issues"] and result["day"] == date
+    assert not r.run_daily(when, lambda msg: sends.append(msg))
+    r.run_daily(when + dt.timedelta(days=1), lambda msg: sends.append(msg))
+    assert len(sends) == 1 and "account" not in str(sends)
+    r.change_daily({"date": date, "id": result["id"], "note": "待补充账单"}, request_id=rid(), actor=ACTOR)
+    r.change_daily({"date": date}, request_id=rid(), actor=ACTOR)
+    history = r.daily_history(date)
+    assert len(history["runs"]) == 2 and len(history["notes"]) == 1
+    assert history["runs"][-1]["delivery"] == "sent"
+    assert any(i["state"] == "尚未导入" for i in history["runs"][0]["items"])

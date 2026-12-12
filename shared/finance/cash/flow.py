@@ -80,8 +80,10 @@ class FlowMixin:
     def cash_flow(self, month):
         return self._read(lambda c: self._flow_report(c, parse_month(month)))
 
-    def _flow_report(self, cursor, month, only=None):
+    def _flow_report(self, cursor, month, only=None, *, through=None):
         start, end = month_bounds(month)
+        if through is not None:
+            end = min(end, through)
         where = " AND g.voucher_id=%s" if only else ""
         cursor.execute(
             "SELECT g.id,g.voucher_id,g.source_line_id,g.posting_date,g.account_code,g.summary,g.debit-g.credit AS net,"

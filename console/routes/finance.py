@@ -43,6 +43,7 @@ _GET = {
     "/finance/cash/settings": "cash_settings",
     "/finance/cash/journal": "cash_journal",
     "/finance/cash/statements": "cash_statements",
+    "/finance/daily-checks": "daily_checks",
     "/finance/cash/cod": "cod_report",
     "/finance/cash/reconcile": "cash_reconcile",
     "/finance/cash/balance-table": "cash_balance_table",
@@ -189,7 +190,8 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     if match:
         app._handle_finance_ledger_post(handler, "flow_review", match.group(1))
         return True
-    simple = {"/finance/cash-flow/allocations": "flow_submit", "/finance/settings": "settings", "/finance/accounts": "account_create", "/finance/vouchers": "voucher_create",
+    simple = {"/finance/daily-checks": "daily_write",
+              "/finance/cash-flow/allocations": "flow_submit", "/finance/settings": "settings", "/finance/accounts": "account_create", "/finance/vouchers": "voucher_create",
               "/finance/parties": "party_create", "/finance/allocations": "allocation_create",
               "/finance/allocations/auto-waybill": "allocation_auto", "/finance/allocations/daily": "allocation_daily",
               "/finance/waybills/confirm-batch": "waybill_confirm_batch", "/finance/sources": "source_create",

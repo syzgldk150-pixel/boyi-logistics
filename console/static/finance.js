@@ -126,7 +126,7 @@
   function invalidateReports(url = "") {
     // 写成功后统一丢弃总账派生数据。各业务模块只维护自己的编辑状态。
     for (const name of ["vouchers", "trial", "ledger", "journal", "aux", "parties", "aging", "statements",
-      "opening", "cash", "bank", "cashreports", "transfers", "periods"]) loaded.delete(name);
+      "opening", "cash", "bank", "daily", "cashreports", "transfers", "periods"]) loaded.delete(name);
     if (url.startsWith("/finance/accounts")) accounts = [];
     if (url.startsWith("/finance/parties")) parties = null;
     if (url.startsWith("/finance/projects")) projects = null;

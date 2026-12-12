@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reaso
 
 ACTOR = FinanceActor("7", "测试会计")
 CLEAN = (
+    "DELETE FROM finance_daily_notes", "DELETE FROM finance_daily_checks",
     "DELETE FROM finance_cod_refs",
     "DELETE FROM finance_flow_allocations",
     "DELETE FROM finance_opening_balances",
@@ -74,7 +75,7 @@ def repo(database):  # noqa: F811
         cursor.execute("UPDATE finance_accounts SET is_group=0, requires_waybill=0, frozen=0, is_active=1 WHERE code IN ('1002', '540101')")
         cursor.execute("UPDATE finance_accounts SET is_active=1 WHERE code='5602'")
         cursor.execute("UPDATE finance_accounts SET requires_site=0, requires_business_line=0, requires_project=0")
-        cursor.execute("UPDATE finance_settings SET start_month=NULL, revision=1 WHERE id=1")
+        cursor.execute("UPDATE finance_settings SET start_month=NULL, daily_notify=0, revision=1 WHERE id=1")
         connection.commit()
     return FinanceRepository(lambda: database._connection())
 
