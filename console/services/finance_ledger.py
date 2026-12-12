@@ -186,6 +186,8 @@ class FinanceLedgerServiceMixin:
         ledger = self._finance_ledger()
         common = {"request_id": request_id, "actor": actor}
         work: dict[str, Callable[[], Any]] = {
+            "flow_review": lambda: ledger.allocate_flow(body, review_id=int(target), **common),
+            "flow_submit": lambda: ledger.allocate_flow(body, **common),
             "settings": lambda: ledger.update_settings(body, **common),
             "account_create": lambda: ledger.create_account(body, **common),
             "account_update": lambda: ledger.update_account(target, body, **common),

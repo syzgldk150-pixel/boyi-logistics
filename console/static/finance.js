@@ -81,7 +81,7 @@
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !payload.ok) throw new Error(payload.message || payload.error?.message || "操作未完成，请刷新后核对。");
-    if (/^\/finance\/(vouchers|opening-balances|waybills|accounts|parties|projects|transfers|periods|assets|payroll|cash|allocations|settings)(\/|$)/.test(url)
+    if (/^\/finance\/(vouchers|opening-balances|waybills|accounts|parties|projects|transfers|periods|assets|payroll|cash|cash-flow|allocations|settings)(\/|$)/.test(url)
         && !url.endsWith("/preview")) invalidateReports(url);
     return payload.data;
   }
@@ -432,7 +432,7 @@
           link.addEventListener("click", () => openVoucher(voucher.id).catch(error => say(error.message)));
           no.append(link);
         }
-        cell(row, line.summary); cell(row, `${line.account_code} ${line.account_name || ""}`);
+        cell(row, voucher.voucher_type === "opening" ? `期初 · ${line.summary}` : line.summary); cell(row, `${line.account_code} ${line.account_name || ""}`);
         cell(row, zeroBlank(line.debit), "num"); cell(row, zeroBlank(line.credit), "num");
         cell(row, index ? "" : STATUS_TEXT[voucher.status], index ? "finance-cont" : "");
         rows.push(row);
@@ -930,7 +930,119 @@
     element.textContent = ok ? good : bad;
     element.className = `finance-badge ${ok ? "finance-badge--ok" : "finance-badge--bad"}`;
   }
+  function showFlow(data) {
+    const section = $("[data-flow-section]");
+    section.hidden = false;
+    const view = $("[data-flow-view]");
+    const note = $("[data-flow-note]");
+    note.textContent = data.complete ? "已核对全部资金分录" :
+      `预览 · 待确认 ${data.pending_count} 笔，共 ${money(data.pending_amount)} 元。确认后才可正式导出和结账。`;
+    const categories = {operating: "经营活动", investing: "投资活动", financing: "筹资活动", transfer: "内部划转"};
+    const states = {submitted: "待管理员确认", pending: "待分配", returned: "已退回", revoked: "已撤销", approved: "已确认", auto: "自动归集"};
+    function display() {
+      const host = $("[data-flow-rows]");
+      host.replaceChildren();
+      const summary = view.value === "summary";
+      $("[data-report-table]").parentElement.hidden = !summary;
+      for (const target of ["[data-excel='statements']", "[data-export-target='[data-report-table]']"]) {
+        $(target).disabled = !data.complete || !summary;
+      }
+      if (summary) return;
+      const groups = new Map();
+      for (const entry of data.entries) {
+        if (view.value === "pending" && ["auto", "approved"].includes(entry.status)) continue;
+        if (!groups.has(entry.voucher_id)) groups.set(entry.voucher_id, []);
+        groups.get(entry.voucher_id).push(entry);
+      }
+      if (!groups.size) host.textContent = "没有符合条件的现金流分录。";
+      for (const [id, rows] of groups) {
+        const group = document.createElement("section");
+        const ref = rows.find(item => item.status !== "auto");
+        const editable = ref && ["pending", "returned", "revoked"].includes(ref.status) && (canManage || superAdmin);
+        const title = document.createElement("p");
+        title.append(button(rows[0].voucher_no, () => openVoucher(id), "finance-link"), "　", rows[0].date);
+        group.append(title);
+        const editors = [];
+        for (const entry of rows) {
+          const line = document.createElement("p");
+          line.textContent = [entry.account, entry.direction === "inflow" ? "流入" : "流出", entry.amount,
+            entry.summary, states[entry.status], entry.basis.join("、")].filter(Boolean).join("　");
+          group.append(line);
+          if (editable && entry.status !== "auto") {
+            const fields = document.createElement("div");
+            const add = part => {
+              const wrap = document.createElement("div");
+              wrap.className = "finance-toolbar";
+              const select = document.createElement("select");
+              select.className = "review-input";
+              select.setAttribute("aria-label", "现金流分类");
+              select.add(new Option("选择分类", ""));
+              for (const [value, label] of Object.entries(categories)) select.add(new Option(label, value));
+              select.value = part?.category || "";
+              const input = document.createElement("input");
+              input.className = "review-input";
+              input.inputMode = "decimal";
+              input.setAttribute("aria-label", "分配金额");
+              input.value = part?.amount || "";
+              wrap.append(select, input, button("移除", () => wrap.remove()));
+              fields.append(wrap);
+              editors.push({wrap, select, input, entry});
+            };
+            if (entry.parts.length) entry.parts.forEach(add);
+            else add({amount: entry.amount});
+            group.append(fields, button("拆分金额", () => add(null)));
+          } else {
+            const detail = document.createElement("p");
+            detail.className = "section-note";
+            detail.textContent = entry.parts.map(part => [categories[part.category], part.amount, part.basis].join(" · ")).join("　");
+            group.append(detail);
+          }
+        }
+        if (ref?.reason) {
+          const stamp = document.createElement("p");
+          stamp.textContent = ref.reason;
+          group.append(stamp);
+        }
+        if (editable || (superAdmin && ref)) {
+          const actions = document.createElement("div");
+          actions.className = "finance-toolbar";
+          const reason = document.createElement("input");
+          reason.className = "review-input";
+          reason.placeholder = "分配或复核依据";
+          reason.setAttribute("aria-label", reason.placeholder);
+          reason.maxLength = 255;
+          actions.append(reason);
+          function action(label, key) {
+            actions.append(button(label, async () => {
+              if (!reason.value.trim()) throw new Error("请先填写分配或复核依据。");
+              const body = {action: key, month: data.month, voucher_id: id, version: ref.version, fingerprint: ref.fingerprint, reason: reason.value.trim()};
+              if (editable) body.parts = editors.filter(item => item.wrap.isConnected).map(item => ({
+                entry_id: item.entry.entry_id, category: item.select.value, amount: item.input.value.trim()
+              }));
+              await send("/finance/cash-flow/allocations" + (editable ? "" : `/${ref.version}/review`), body);
+              await loaders.statements();
+            }));
+          }
+          if (editable) { action("提交分配", "submit"); if (superAdmin) action("直接确认", "confirm"); }
+          else if (ref.status === "submitted") { action("确认分配", "approve"); action("退回", "return"); }
+          else if (ref.status === "approved") action("撤销确认", "revoke");
+          group.append(actions);
+        }
+        host.append(group);
+      }
+    }
+    view.onchange = display;
+    display();
+  }
+  let reportVersion = 0;
   loaders.statements = async () => {
+    const version = ++reportVersion;
+    $("[data-flow-section]").hidden = true;
+    $("[data-flow-rows]").replaceChildren();
+    $("[data-flow-view]").onchange = null;
+    $("[data-report-table]").parentElement.hidden = false;
+    $("[data-excel='statements']").disabled = statementKind.value === "cash-flow";
+    $("[data-export-target='[data-report-table]']").disabled = statementKind.value === "cash-flow";
     const kind = statementKind.value;
     const body = $("[data-report-rows]");
     const foot = $("[data-report-foot]");
@@ -944,6 +1056,7 @@
     if (kind === "profit-loss" && split) {
       const scope = $("[data-report-scope]").value;
       const data = await get(`/finance/reports/profit-loss?month=${month}&split=${split}&scope=${scope}`);
+      if (version !== reportVersion) return;
       head(["项目"], ...data.columns.map(column => [column.label, "num"]), ["合计", "num"]);
       body.replaceChildren(...data.rows.map(item => {
         const row = document.createElement("tr");
@@ -956,6 +1069,7 @@
       $("[data-report-note]").textContent = `${data.start_date} 至 ${data.end_date}，按${split === "site_code" ? "网点" : "业务线"}拆分；“未指定”是分录上没有填写该维度的金额。网点和业务线来自来源设置、开单记账规则或手工凭证。`;
     } else if (kind === "profit-loss") {
       const data = await get(`/finance/reports/profit-loss?month=${month}`);
+      if (version !== reportVersion) return;
       head(["项目"], ["本月金额", "num"], ["本年累计", "num"]);
       body.replaceChildren(...data.rows.map(item => {
         const row = document.createElement("tr");
@@ -966,6 +1080,7 @@
       $("[data-report-note]").textContent = "小企业会计准则格式；不含期末结转凭证。所得税由代账公司计提，本表为 0。";
     } else if (kind === "balance-sheet") {
       const data = await get(`/finance/reports/balance-sheet?month=${month}`);
+      if (version !== reportVersion) return;
       head(["项目"], ["期末余额", "num"]);
       const rows = [];
       const section = (title, items, total, totalLabel) => {
@@ -988,6 +1103,8 @@
       $("[data-report-note]").textContent = `截至 ${data.as_of}。未结转的本年损益 ${money(data.unclosed_profit)} 已计入未分配利润。`;
     } else if (kind === "cash-flow") {
       const data = await get(`/finance/reports/cash-flow?month=${month}`);
+      if (version !== reportVersion) return;
+      showFlow(data);
       head(["项目"], ["流入", "num"], ["流出", "num"], ["净额", "num"]);
       const rows = [];
       data.rows.forEach(item => {
@@ -1010,6 +1127,7 @@
     } else {
       const params = new URLSearchParams({start: $("[data-report-start]").value, end: $("[data-report-end]").value});
       const data = await get(`/finance/reports/waybill-margin?${params}`);
+      if (version !== reportVersion) return;
       head(["运单号"], ["收入", "num"], ["运单级成本", "num"], ["毛利", "num"]);
       if (!data.rows.length) empty(body, 4, "期间内没有带运单号的收入或成本。");
       else body.replaceChildren(...data.rows.map(item => {
@@ -1023,6 +1141,7 @@
       $("[data-report-note]").textContent = "按总账分录上的运单号汇总：收入类科目减成本类科目。";
     }
   };
+  $("[data-report-month]").addEventListener("change", () => loaders.statements().catch(error => say(error.message)));
   $("[data-report-refresh]").addEventListener("click", () => loaders.statements().catch(error => say(error.message)));
 
   // ---------- period close ----------

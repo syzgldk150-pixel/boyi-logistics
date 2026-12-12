@@ -184,7 +184,11 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
 
 
 def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, list[str]]) -> bool:
-    simple = {"/finance/settings": "settings", "/finance/accounts": "account_create", "/finance/vouchers": "voucher_create",
+    match = re.fullmatch(r"/finance/cash-flow/allocations/([1-9][0-9]{0,17})/review", path)
+    if match:
+        app._handle_finance_ledger_post(handler, "flow_review", match.group(1))
+        return True
+    simple = {"/finance/cash-flow/allocations": "flow_submit", "/finance/settings": "settings", "/finance/accounts": "account_create", "/finance/vouchers": "voucher_create",
               "/finance/parties": "party_create", "/finance/allocations": "allocation_create",
               "/finance/allocations/auto-waybill": "allocation_auto", "/finance/allocations/daily": "allocation_daily",
               "/finance/waybills/confirm-batch": "waybill_confirm_batch", "/finance/sources": "source_create",

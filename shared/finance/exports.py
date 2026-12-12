@@ -84,6 +84,8 @@ def build_export(repository: Any, kind: str, params: Mapping[str, str]) -> tuple
         name, widths = f"资产负债表-{data['month']}", (28, 16)
     elif kind == "cash-flow":
         data = repository.cash_flow(_q(params, "month"))
+        if not data["complete"]:
+            raise FinanceValidationError("现金流尚未全部确认或净额不符，不能导出。", code="CASH_FLOW_INCOMPLETE")
         rows = [["项目", "流入", "流出", "净额"]]
         for r in data["rows"]:
             rows.append([f"{r['label']}现金流量", _n(r["inflow"]), _n(r["outflow"]), _n(r["net"])])

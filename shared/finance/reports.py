@@ -18,8 +18,6 @@ from shared.finance.errors import FinanceError, FinanceValidationError
 from shared.finance.models import month_bounds, parse_date, parse_month
 
 ZERO = Decimal("0")
-FUND_TYPES = ("cash", "bank", "fund", "transit")
-CASH_FLOW_CATEGORIES = ("operating", "investing", "financing")
 PL_LINES = (
     ("revenue", "一、营业收入", 1), ("cost", "减：营业成本", -1), ("taxes", "税金及附加", -1),
     ("selling_expense", "销售费用", -1), ("admin_expense", "管理费用", -1), ("finance_expense", "财务费用", -1),
@@ -211,61 +209,6 @@ class StatementsMixin:
 
         return self._read(work)
 
-    # ---------- cash flow (direct method) ----------
-    def cash_flow(self, month: Any) -> dict[str, Any]:
-        month = parse_month(month)
-        start, end = month_bounds(month)
-
-        def work(cursor: Any) -> dict[str, Any]:
-            accounts = self._accounts_with_lines(cursor)
-            cursor.execute(
-                "SELECT g.voucher_id, g.source_line_id, g.account_code, g.debit, g.credit FROM finance_gl_entries g"
-                " JOIN finance_vouchers v ON v.id=g.voucher_id WHERE v.voucher_type<>'opening'"
-                " AND g.is_cancelled=0 AND g.posting_date BETWEEN %s AND %s ORDER BY g.voucher_id, g.id", (start, end),
-            )
-            groups: dict[tuple[int, Any], list[dict[str, Any]]] = {}
-            for row in fetchall(cursor):
-                groups.setdefault((int(row["voucher_id"]), row["source_line_id"]), []).append(row)
-            flows = {category: {"inflow": ZERO, "outflow": ZERO} for category in CASH_FLOW_CATEGORIES}
-            by_account: dict[tuple[str, str], Decimal] = {}
-            fund_change = ZERO
-            for entries in groups.values():
-                fund = [e for e in entries if accounts[e["account_code"]]["account_type"] in FUND_TYPES]
-                fund_net = sum((Decimal(e["debit"]) - Decimal(e["credit"]) for e in fund), ZERO)
-                fund_change += fund_net
-                if fund_net == 0:
-                    continue
-                counters = [e for e in entries if accounts[e["account_code"]]["account_type"] not in FUND_TYPES]
-                weights = [(e, abs(Decimal(e["credit"]) - Decimal(e["debit"]))) for e in counters]
-                total_weight = sum((w for _, w in weights), ZERO)
-                if total_weight == 0:
-                    weights, total_weight = [({"account_code": "", "debit": 0, "credit": 0}, Decimal(1))], Decimal(1)
-                remaining = fund_net
-                for index, (entry, weight) in enumerate(weights):
-                    share = remaining if index == len(weights) - 1 else (fund_net * weight / total_weight).quantize(Decimal("0.0001"))
-                    remaining -= share
-                    account = accounts.get(entry["account_code"])
-                    category = (account or {}).get("cash_flow_category") or "operating"
-                    flows[category]["inflow" if share > 0 else "outflow"] += abs(share)
-                    top = account["top_code"] if account else "未分类"
-                    key = (category, f"{top} {accounts[top]['name']}" if account else "未分类")
-                    by_account[key] = by_account.get(key, ZERO) + share
-            rows = []
-            net_total = ZERO
-            labels = {"operating": "经营活动", "investing": "投资活动", "financing": "筹资活动"}
-            for category in CASH_FLOW_CATEGORIES:
-                net = flows[category]["inflow"] - flows[category]["outflow"]
-                net_total += net
-                rows.append({"category": category, "label": labels[category], "inflow": _text(flows[category]["inflow"]),
-                             "outflow": _text(flows[category]["outflow"]), "net": _text(net),
-                             "details": [{"account": name, "amount": _text(value)} for (cat, name), value in sorted(by_account.items())
-                                         if cat == category and value]})
-            return {"month": month, "rows": rows, "net_change": _text(net_total), "fund_balance_change": _text(fund_change),
-                    "balanced": net_total == fund_change}
-
-        return self._read(work)
-
-    # ---------- per-waybill margin ----------
     def waybill_margin(self, *, start_date: Any, end_date: Any) -> dict[str, Any]:
         start, end = parse_date(start_date, "开始日期"), parse_date(end_date, "结束日期")
         if end < start or (end - start).days >= 366:

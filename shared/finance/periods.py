@@ -114,6 +114,11 @@ class PeriodCloseMixin:
         if gaps:
             checks.append(_check("voucher_gaps", "凭证号有断号（可在凭证页整理断号）", False,
                                  "、".join(gaps[:5]) + (f" 等 {len(gaps)} 个" if len(gaps) > 5 else ""), blocking=False))
+        flow = self._flow_report(cursor, month)
+        pending = list(dict.fromkeys(r["voucher_no"] for r in flow["entries"] if r["status"] not in ("approved", "auto")))
+        checks.append(_check("cashflow_ready", "现金流全部确认且净额与资金变动相符", flow["complete"],
+                             f"待确认 {flow['pending_count']} 笔，金额 {flow['pending_amount']}，" + "、".join(pending[:10])
+                             if pending else ("" if flow["balanced"] else "现金流净额与资金变动不符")))
         checks.extend(self._transfer_checks(cursor, month))
         checks.extend(self._grouped_checks(cursor, month))
         # 财务第④期：固定资产卡片与总账对账（只提醒）。

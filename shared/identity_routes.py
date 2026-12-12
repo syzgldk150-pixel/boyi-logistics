@@ -53,6 +53,8 @@ def console_permission(method: str, path: str) -> str:
         return "handbook:view"  # old address, redirects to the module
     if _under(path, "/handbook"):
         return handbook_permission(path, read)
+    if not read and path.startswith("/finance/cash-flow/allocations/") and path.endswith("/review"):
+        return SUPER_ADMIN
     if not read and path.startswith("/finance/periods/") and path.endswith(("/close", "/reopen")):
         return SUPER_ADMIN
     # Ledger structure, the start month, cancelling posted vouchers, 结转模板与结账检查设置、资金账户/收支类型/核对设置（2026-12-05）.
