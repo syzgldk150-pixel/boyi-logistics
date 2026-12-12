@@ -12,11 +12,27 @@
   const alert = $("[data-daily-alert]");
   const previous = new Date(Date.now() + 8 * 3600000 - 86400000);
   day.value = previous.toISOString().slice(0, 10);
-  let history, version = 0;
+  const recheck = $("[data-daily-check]");
+  const add = $("[data-daily-add]");
+  const note = $("[data-daily-note]");
+  let history, version = 0, saving = false;
+  function controls() {
+    const ready = history && history.day === day.value;
+    runs.disabled = !ready || !runs.value || saving;
+    if (recheck) recheck.disabled = !ready || !history.start_month || day.value.slice(0, 7) < history.start_month || saving;
+    if (note) note.disabled = runs.disabled;
+    if (add) add.disabled = runs.disabled;
+    if (alert) alert.disabled = !ready || saving;
+  }
   function render() {
     const current = history?.runs.find(r => String(r.id) === runs.value);
+    if (note && note.dataset.run !== runs.value) {
+      note.value = "";
+      note.dataset.run = runs.value;
+    }
     notes.replaceChildren();
-    info.textContent = history?.start_month ? "每天 09:00 核对上一业务日。处理后请重新核对。" : "总账尚未启用。";
+    controls();
+    info.textContent = history?.start_month ? "每天 09:00 核对前一自然日。处理后请重新核对。" : "总账尚未启用。";
     if (!current) { empty(rows, 3, "该日暂无核对记录。"); return; }
     info.textContent += "　" + current.actor + " · " + ({sent: "已发送异常提醒", failed: "提醒发送失败", queued: "发送状态待核实", none: "未发送提醒"}[current.delivery] || "");
     rows.replaceChildren(...current.items.map(item => {
@@ -34,6 +50,7 @@
     const request = ++version;
     history = null;
     runs.replaceChildren();
+    controls();
     notes.replaceChildren();
     if (alert) alert.hidden = true;
     info.textContent = "";
@@ -49,25 +66,39 @@
       }
       render();
     } catch (error) {
-      if (request === version) empty(rows, 3, error.message);
+      if (request !== version) return;
+      history = null;
+      runs.replaceChildren();
+      if (alert) alert.hidden = true;
+      controls();
+      empty(rows, 3, error.message);
     }
   };
-  day.addEventListener("change", loaders.daily);
+  day.addEventListener("change", () => {
+    if (note) note.value = "";
+    loaders.daily();
+  });
   runs.addEventListener("change", render);
   $("[data-daily-refresh]").addEventListener("click", loaders.daily);
-  async function write(control, payload) {
-    if (!history || history.day !== day.value) return;
-    control.disabled = true;
+  async function write(payload) {
+    if (saving || !history || history.day !== day.value) return;
+    const submitted = history.day;
+    saving = true;
+    controls();
     try {
       await send("/finance/daily-checks", {date: day.value, ...payload});
-      if ($("[data-daily-note]")) $("[data-daily-note]").value = "";
+      if (submitted !== day.value) return;
+      if (note) note.value = "";
       await loaders.daily();
-    } catch (error) { say(error.message); } finally { control.disabled = false; }
+    } catch (error) { say(error.message); } finally { saving = false; controls(); }
   }
-  $("[data-daily-check]")?.addEventListener("click", e => write(e.currentTarget, {}));
-  $("[data-daily-add]")?.addEventListener("click", e => write(e.currentTarget, {id: Number(runs.value), note: $("[data-daily-note]").value.trim()}));
+  recheck?.addEventListener("click", () => write({}));
+  add?.addEventListener("click", () => write({id: Number(runs.value), note: note.value.trim()}));
   alert?.addEventListener("click", async () => {
-    if (history && await window.boyiAsk("更改每日核对异常的飞书提醒设置？")) await write(alert, {notify: !history.notify});
+    const current = history;
+    if (current && await window.boyiAsk("更改每日核对异常的飞书提醒设置？") && current === history) {
+      await write({notify: !current.notify});
+    }
   });
   if (location.hash === "#daily") activate($("[data-tab=daily]"));
 })();

@@ -4,7 +4,7 @@
 {% block body_class %}finance-page{% endblock %}
 {% block breadcrumb %}财务模块{% endblock %}
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261212-reports7">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261212-daily7c">{% endblock %}
 
 
 {% block content %}
@@ -307,7 +307,7 @@
       {% if is_super_admin %}<button type="button" class="ghost-btn" data-daily-alert hidden>飞书提醒</button>{% endif %}
     </div>
     <p class="section-note" data-daily-status></p>
-    <div class="table-wrap"><table class="finance-table"><thead><tr><th>检查项</th><th>结果</th><th>核查明细</th></tr></thead><tbody data-daily-rows></tbody></table></div>
+    <div class="table-wrap"><table class="finance-table"><thead><tr><th>检查项</th><th>结果</th><th>核查明细</th></tr></thead><tbody data-daily-rows aria-live="polite"></tbody></table></div>
     <div data-daily-notes></div>
     {% if can_manage %}<div class="finance-toolbar">
       <label class="finance-field">处理意见 <input type="text" class="review-input" maxlength="500" data-daily-note></label>
@@ -1156,10 +1156,10 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261212-report7"></script>
+<script src="/static/finance.js?v=20261212-daily7b"></script>
 <script src="/static/finance_vouchers.js?v=20261212-source7"></script>
 <script src="/static/finance_close.js?v=20261212-source7"></script>
-<script src="/static/finance_daily.js?v=20261212-alert7"></script>
+<script src="/static/finance_daily.js?v=20261212-daily7b"></script>
 <script src="/static/finance_cash.js?v=20261212-source7"></script>
 <script src="/static/finance_assets.js?v=20261212-assets7"></script>
 <script src="/static/finance_payroll.js?v=20261212-source7"></script>

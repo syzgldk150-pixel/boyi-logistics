@@ -69,7 +69,10 @@
   async function get(url) {
     const response = await fetch(url, {credentials: "same-origin", headers: {"X-Requested-With": "XMLHttpRequest"}});
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok || !payload.ok) throw new Error(payload.message || "读取失败，请稍后重试。");
+    if (!response.ok || !payload?.ok) {
+      const fallback = {401: "登录已失效，请重新登录。", 403: "没有查看权限，请联系管理员。"};
+      throw new Error(payload?.message || payload?.error?.message || fallback[response.status] || "读取失败，请稍后重试。");
+    }
     return payload.data;
   }
   async function send(url, body) {

@@ -91,6 +91,10 @@
 .finance-subhead { display: flex; align-items: center; height: 50px; margin: 0; padding: 0 16px; border: 1px solid var(--line-default); border-bottom: 0; border-radius: var(--r-card) var(--r-card) 0 0; background: var(--bg-surface); font-size: var(--fs-section); font-weight: 500 !important; }
 .finance-subhead + .table-wrap, .finance-subhead + * > .table-wrap:first-child { margin-top: calc(var(--card-gap) * -1); border-top-left-radius: 0; border-top-right-radius: 0; }
 .finance-table { min-width: 1062px; font-size: var(--fs-body); }
+#finance-panel-daily .finance-table { min-width: 0; }
+#finance-panel-daily .finance-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; padding-block: 8px; }
+#finance-panel-daily .finance-table th:nth-child(-n+2) { min-width: 72px; }
+#finance-panel-daily [data-daily-notes] { overflow-wrap: anywhere; }
 .finance-table th, .finance-table td { padding: 0 16px; }
 .finance-table thead th { height: 38px; background: var(--fill-nodata); color: var(--text-secondary); font-size: var(--fs-label); font-weight: 500; border-bottom: 1px solid var(--line-default); }
 .finance-table tbody td { height: 50px; border-bottom: 1px solid var(--line-row); color: var(--text-primary); }
@@ -243,6 +247,12 @@
 .finance-template-buttons { display: flex; gap: 8px; }
 
 .finance-segment { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-block); background: var(--bg-subtle); }
+/* 窄窗口和触屏沿用同一最小操作高度，覆盖未报告触摸指针的浏览器。 */
+@media (max-width: 480px) {
+  :is(.finance-ledger, .finance-dialog) :is(button, summary, select, .review-input, .finance-file-btn) {
+    min-height: 44px;
+  }
+}
 .finance-segment-item { height: 28px; padding: 0 12px; border: 0; border-radius: var(--r-control); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--fs-body); cursor: pointer; }
 .finance-segment-item[aria-pressed="true"] { background: var(--bg-surface); color: var(--text-primary); box-shadow: 0 1px 2px rgba(20, 23, 28, 0.08); }
 .finance-file-btn { display: inline-flex; align-items: center; cursor: pointer; }

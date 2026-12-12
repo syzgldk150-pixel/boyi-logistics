@@ -180,3 +180,58 @@ def test_cash_preview_and_daily_history(browser):  # noqa: F811
         page.click("#finance-tab-daily")
         page.wait_for_selector("[data-daily-rows] td:has-text('尚未导入')")
         assert not page.is_visible("[data-daily-alert]") and not errors and not posts
+
+
+def test_daily_status_visible_at_320_and_actions_follow_the_result(browser):  # noqa: F811
+    from urllib.parse import parse_qs, urlparse
+
+    ctx, page, errors, posts, _ = _open(browser, width=320)
+    with ctx:
+        status = 403
+
+        def serve(route):
+            day = parse_qs(urlparse(route.request.url).query)["date"][0]
+            if status in (403, 502):
+                return route.fulfill(status=status, json={"ok": False})
+            run = {
+                "id": status,
+                "created": "09:00",
+                "actor": "系统",
+                "delivery": "none",
+                "items": [{"label": "银行", "state": "尚未导入", "detail": "请核对" * 30}],
+            }
+            return answer(
+                route,
+                {
+                    "day": day,
+                    "start_month": "2020-01",
+                    "notify": False,
+                    "runs": [run] if status in (200, 201) else [],
+                    "notes": [],
+                },
+            )
+
+        page.route("**/finance/daily-checks?*", serve)
+        page.click("#finance-tab-daily")
+        table = page.locator("#finance-panel-daily .table-wrap")
+        for status, message in [(403, "没有查看权限"), (502, "读取失败"), (204, "暂无核对记录"), (200, "尚未导入")]:
+            if status != 403:
+                page.focus("[data-daily-refresh]")
+                page.keyboard.press("Enter")
+            page.wait_for_selector(f"[data-daily-rows] td:has-text('{message}')")
+            assert table.evaluate("e => e.scrollWidth <= e.clientWidth")
+            assert page.is_disabled("[data-daily-check]") == (status in (403, 502))
+            assert page.is_disabled("[data-daily-add]") == (status != 200)
+        for selector in ("#finance-tab-daily", "[data-daily-refresh]", "[data-daily-check]", "[data-daily-note]"):
+            assert page.locator(selector).bounding_box()["height"] >= 44
+        page.fill("[data-daily-note]", "仅适用于本次核对")
+        status = 201
+        page.click("[data-daily-refresh]")
+        page.wait_for_function("document.querySelector('[data-daily-run]').value === '201'")
+        assert not page.input_value("[data-daily-note]")
+        page.fill("[data-daily-note]", "不可转给另一业务日")
+        status = 502
+        page.fill("[data-daily-date]", "2024-02-01")
+        page.wait_for_selector("[data-daily-rows] td:has-text('读取失败')")
+        assert not page.input_value("[data-daily-note]") and not page.inner_text("[data-daily-run]")
+        assert page.is_disabled("[data-daily-add]") and not posts and not errors
