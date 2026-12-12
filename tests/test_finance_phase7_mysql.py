@@ -175,3 +175,64 @@ def test_cod_parts(clean, database, waybills, channel):  # noqa: F811
     )
     assert not r.party_balance_check()
     assert r.profit_loss("2026-10")["net_profit"] == "0.0000"
+
+
+def test_operating_month_to_year_end(clean, waybills):  # noqa: F811
+    from tests.test_finance_assets_mysql import new_card, purchase
+    from tests.test_finance_close_mysql import close
+    from tests.test_finance_waybill_posting_mysql import confirm
+    from tests.test_finance_payroll_mysql import fill, hire, items
+    from tests.test_finance_transfers_mysql import generate
+    from shared.finance.exports import build_export
+    from shared.finance.xlsx import read_xlsx_rows
+
+    r = clean
+    start(r)
+    r.save_opening_balances(
+        {"rows": [{"account_code": "1001", "balance": "50000"}, {"account_code": "3001", "balance": "50000"}]},
+        request_id=rid(),
+        actor=ACTOR,
+    )
+    confirm(r, waybills("DEMO-MONTH", freight_fee="1000"))
+    customer = next(p for p in r.list_parties(party_type="customer") if p["name"] == "寄付散客")
+    post(
+        r,
+        voucher(("1001", "1000", ""), ("112203", "", "1000", {"party_id": customer["id"], "waybill_no": "DEMO-MONTH"})),
+    )
+    r.auto_allocate_by_waybill(
+        {"party_id": customer["id"], "account_code": "112203", "allocation_date": "2026-10-31"},
+        request_id=rid(),
+        actor=ACTOR,
+    )
+    assert not r.party_balance_check()
+    post(r, voucher(("560201", "100", "", {"site_code": "网点甲", "business_line": "快运"}), ("1001", "", "100")))
+    purchase(r, new_card(r))
+    hire(r, "模拟员工", social_enabled=False)
+    r.create_payroll({"month": "2026-10"}, request_id=rid(), actor=ACTOR)
+    fill(r, "2026-10", {"模拟员工": {items(r)["基本工资"]: "500"}})
+    generate(r, "payroll_accrual")
+    october = "2026-10"
+    assert r.profit_loss(october)["net_profit"] == "400.0000"
+    assert flow(r, october)["net"] == "-35100.0000"
+    assert r.balance_sheet(october)["balanced"]
+    assert close(r, october)["net_profit"] == "400.0000"
+    assert r.period_status(october)["snapshot_matches"]
+    assert r.profit_loss(october)["net_profit"] == "400.0000"
+    before = r.trial_balance(october)
+    r.reopen_period(october, {"reason": "模拟反结账核对"}, request_id=rid(), actor=ACTOR)
+    assert close(r, october)["version"] == 2
+    assert r.trial_balance(october) == before
+    for kind in ("trial-balance", "profit-loss", "cash-flow", "balance-sheet"):
+        _, data = build_export(r, kind, {"month": october})
+        assert len(read_xlsx_rows(data, max_cols=256)) > 1
+    r.pay_payroll(
+        october,
+        {"fund_account": "1001", "posting_date": "2026-11-05", "expected_revision": r.get_payroll(october)["revision"]},
+        request_id=rid(),
+        actor=ACTOR,
+    )
+    for month in ("2026-11", "2026-12"):
+        assert generate(r, "depreciation", month)
+        close(r, month)
+        assert r.period_status(month)["snapshot_matches"]
+        assert r.cash_flow(month)["balanced"] and r.balance_sheet(month)["balanced"]
