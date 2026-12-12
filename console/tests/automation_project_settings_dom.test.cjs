@@ -123,7 +123,8 @@ class FakeCustomEvent {
 }
 
 const document = new FakeDocument();
-document.setQuery(".main-content:not([hidden]) .auto-page", new FakeElement("main"));
+let currentList = new FakeElement("main");
+document.setQuery(".main-content:not([hidden]) .auto-page", currentList);
 let reloadCalls = 0;
 let uuidCounter = 0;
 let pageRuntime = {closed: false};
@@ -261,10 +262,10 @@ async function settle() {
     "data-project-schedule-sha256",
     "a".repeat(64),
   );
-  document.dispatchEvent({ type: "change", target: saved.scheduleKind });
+  currentList.dispatchEvent({ type: "change", target: saved.scheduleKind });
   assert.equal(saved.runButton.disabled, true, "unsaved schedule edits block manual runs");
-  document.dispatchEvent({ type: "click", target: saved.button });
-  document.dispatchEvent({ type: "click", target: saved.button });
+  currentList.dispatchEvent({ type: "click", target: saved.button });
+  currentList.dispatchEvent({ type: "click", target: saved.button });
   await settle();
   assert.equal(fetchCalls, 1, "busy save button must not submit twice");
   assert.equal(saved.savedEvents(), 1);
@@ -279,15 +280,20 @@ async function settle() {
   assert.equal(saved.runButton.dataset.disabledForPluginConfig, undefined);
 
   // Closing a Console tab closes its request runtime. A newly imported page
-  // gets a new runtime while document-level delegation remains installed.
+  // gets a new list with its own handlers, including after a skeleton reload.
   pageRuntime.closed = true;
   pageRuntime = {closed: false};
-  document.setQuery(".main-content:not([hidden]) .auto-page", new FakeElement("main"));
+  const previousList = currentList;
+  currentList = new FakeElement("main");
+  document.setQuery(".main-content:not([hidden]) .auto-page", currentList);
   vm.runInThisContext(fs.readFileSync(scriptPath, "utf8"), {filename: scriptPath});
-  assert.equal(document.listeners.get("click").length, 1, "partial navigation must not duplicate document delegation");
+  assert.equal(document.listeners.has("click"), false, "a tab must not own document-wide save handlers");
+  for (const list of [previousList, currentList]) {
+    assert.equal(list.listeners.get("click").length, 1, "each imported list must handle each click exactly once");
+  }
   const refreshFailed = buildProject("refresh-failed");
-  document.dispatchEvent({ type: "change", target: refreshFailed.scheduleKind });
-  document.dispatchEvent({ type: "click", target: refreshFailed.button });
+  currentList.dispatchEvent({ type: "change", target: refreshFailed.scheduleKind });
+  currentList.dispatchEvent({ type: "click", target: refreshFailed.button });
   await settle();
   assert.equal(fetchCalls, 2, "new page save must use its live request runtime after the old tab closes");
   assert.equal("expected_schedule_sha256" in bodies[1], false, "a card without a saved schedule sends no CAS base");
@@ -298,7 +304,7 @@ async function settle() {
   assert.equal(refreshFailed.runButton.disabled, true, "an unconfirmed schedule keeps manual runs blocked");
 
   const rejected = buildProject("rejected");
-  document.dispatchEvent({ type: "click", target: rejected.button });
+  currentList.dispatchEvent({ type: "click", target: rejected.button });
   await settle();
   assert.equal(fetchCalls, 3);
   assert.equal(rejected.savedEvents(), 0);
@@ -331,7 +337,7 @@ async function settle() {
   const switchedOn = buildProject("switch-on");
   switchedOn.scheduleKind.value = "startup";
   switchedOn.toggle.checked = true;
-  document.dispatchEvent({ type: "change", target: switchedOn.toggle });
+  currentList.dispatchEvent({ type: "change", target: switchedOn.toggle });
   assert.equal(switchedOn.toggle.disabled, true, "the switch is locked while its save runs");
   await settle();
   assert.equal(switchBodies.length, 1, "turning the switch on saves without the save button");
@@ -358,20 +364,20 @@ async function settle() {
   field("data-plugin-schedule-window-start", "08:00");
   const windowEnd = field("data-plugin-schedule-window-end", "20:00");
   windowed.toggle.checked = true;
-  document.dispatchEvent({ type: "change", target: windowed.toggle });
+  currentList.dispatchEvent({ type: "change", target: windowed.toggle });
   await settle();
   assert.equal(switchBodies.length, 2, "the window save is the next request");
   assert.deepEqual(switchBodies[1].schedule, { kind: "interval", times: ["5", "08:00", "20:00"], enabled: true });
   switchOutcomes.unshift(response(200, { ok: true, data: { project_configuration_version: 3 }, message: "ok" }));
   windowEnd.value = "08:00";
   windowed.toggle.checked = true;
-  document.dispatchEvent({ type: "change", target: windowed.toggle });
+  currentList.dispatchEvent({ type: "change", target: windowed.toggle });
   await settle();
   assert.equal(switchBodies.length, 2, "an end time not after the start is not submitted");
   assert.equal(windowed.summary.dataset.kind, "error");
   windowMode.value = "all";
   windowed.toggle.checked = true;
-  document.dispatchEvent({ type: "change", target: windowed.toggle });
+  currentList.dispatchEvent({ type: "change", target: windowed.toggle });
   await settle();
   assert.deepEqual(switchBodies[2].schedule, { kind: "interval", times: ["5"], enabled: true });
   switchOutcomes.shift();
@@ -380,7 +386,7 @@ async function settle() {
   const refused = buildProject("switch-refused");
   refused.scheduleKind.value = "startup";
   refused.toggle.checked = true;
-  document.dispatchEvent({ type: "change", target: refused.toggle });
+  currentList.dispatchEvent({ type: "change", target: refused.toggle });
   await settle();
   assert.equal(switchBodies.length, 4);
   assert.equal(refused.toggle.checked, false, "a refused save puts the switch back");
@@ -390,7 +396,7 @@ async function settle() {
 
   const noTimes = buildProject("switch-without-schedule");
   noTimes.toggle.checked = true;
-  document.dispatchEvent({ type: "change", target: noTimes.toggle });
+  currentList.dispatchEvent({ type: "change", target: noTimes.toggle });
   await settle();
   assert.equal(switchBodies.length, 4, "a switch without a schedule is not submitted");
   assert.equal(noTimes.toggle.checked, false);
@@ -400,7 +406,7 @@ async function settle() {
   locked.scheduleKind.value = "startup";
   locked.button.disabled = true;
   locked.toggle.checked = true;
-  document.dispatchEvent({ type: "change", target: locked.toggle });
+  currentList.dispatchEvent({ type: "change", target: locked.toggle });
   await settle();
   assert.equal(switchBodies.length, 4, "a locked card does not save from the switch");
   assert.equal(locked.toggle.checked, false);

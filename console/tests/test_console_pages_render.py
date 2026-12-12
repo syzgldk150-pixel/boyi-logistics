@@ -42,7 +42,7 @@ def _app():
 
 PAGES = {
     "AI 助手": lambda app, handler: app._render_harness(handler, {}),
-    "智能模型": lambda app, handler: app._render_llm_settings(handler, {}),
+    "智能模型": lambda app, handler: app.llm_settings.render(handler, {}),
     "财务账簿": lambda app, handler: app._render_finance(handler, {}),
     "监控查询": lambda app, handler: app._render_warehouse_monitor(handler, {}),
     "系统管理": lambda app, handler: app._render_identity_accounts(handler, {}),

@@ -251,8 +251,10 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
                     expect(saved.first).to_be_visible(timeout=90000)
                     journey.snap("定时已保存")
 
-                # 5. 启用：刚在卡片上保存过定时，卡片记着的版本号已旧；要自动读最新版本再试，
-                #    一次点击就启用成功，不报错、不整页刷新（2026-12-03 用户：启用完为什么整页刷新）
+                # 5. 保存定时后卡片版本可能已旧。先读取最新版本，一次点击只发一次启用。
+                enable_posts = []
+                page.on("request", lambda req: enable_posts.append(1)
+                        if req.method == "POST" and urlparse(req.url).path.endswith("/enable") else None)
                 page.evaluate("document.querySelector('.main-content:not([hidden])').dataset.onboardingMark = '1'")
                 enable = journey.card().locator('[data-extension-action="enable"]')
                 expect(enable).to_be_enabled(timeout=60000)
@@ -264,6 +266,7 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
                 expect(journey.card().locator("[data-run-now]")).not_to_contain_text("启用后", timeout=30000)
                 # 只刷新卡片，不整页刷新（2026-12-03 用户：启用完整页刷新很突兀）
                 assert page.evaluate("document.querySelector('.main-content:not([hidden])').dataset.onboardingMark") == "1"
+                assert len(enable_posts) == 1
                 journey.snap("已启用")
 
                 # 6. 升级到下一个版本

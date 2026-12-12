@@ -1273,6 +1273,10 @@
       }
 
       const importedMain = document.importNode(nextMain, true);
+      // The HTML may arrive before the plugin and terminal handlers. A first
+      // click during that gap must never hit an unbound control.
+      const initializingList = importedMain.querySelector(".auto-page");
+      if (initializingList) initializingList.inert = true;
       importedMain.dataset.consoleMain = "";
       importedMain.dataset.consoleTabKey = tabKey;
       importedMain.hidden = true;
@@ -1311,6 +1315,7 @@
       activateTab(tabKey, { pushState: options.pushState !== false, skipScroll: true });
 
       await executeBodyScripts(nextDocument);
+      if (initializingList) initializingList.inert = false;
       if (sequence !== navigationSeq) {
         return;
       }

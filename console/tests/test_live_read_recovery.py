@@ -92,12 +92,24 @@ def test_catalog_recovers_in_place_without_zero_or_writes(app, browser):
         page.set_default_timeout(6500)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         context.route("**/*", serve)
+        page.add_init_script("""
+            const original = window.fetch;
+            window.fetch = async (url, options) => {
+              if (String(url).includes('/static/extensions.js')) {
+                await new Promise(resolve => { window.releaseScript = resolve; });
+              }
+              return original.call(window, url, options);
+            };
+        """)
         page.goto(ORIGIN + "/automations?open_task=quote_demo")
         page.locator("[data-list-retry]").wait_for()
         assert "暂时无法获取自动化任务" in page.inner_text("body")
         assert "暂无自动化任务" not in page.inner_text("body")
         assert not page.locator("[data-total-count]").count()
-        page.locator("[data-total-count]").wait_for()
+        page.wait_for_function("typeof window.releaseScript === 'function'")
+        assert page.locator(".auto-page[inert]").count() == 1
+        page.evaluate("window.releaseScript()")
+        page.locator(".auto-page:not([inert])").wait_for(state="attached")
         assert page.inner_text("[data-total-count]") == "2"
         assert reads == ["open_task=quote_demo"] * 2
         assert not writes and not errors
@@ -273,3 +285,40 @@ def test_late_pending_response_cannot_publish_a_partial_total(app, browser):
         assert len(delayed) == 1
         delayed[0].fulfill(json={"ok": True, "total": 0, "items": []})
         page.get_by_text("共 3 条待办", exact=True).wait_for()
+
+
+@pytest.mark.parametrize("readable", [False, True])
+def test_enable_checks_live_version_and_never_replays_a_conflict(browser, readable):
+    html = """<main class="main-content"><article data-automation-task-row data-task-id="sample">
+      <button data-run-now data-run-mode="start">执行</button>
+      <section data-extension-instance data-automation-id="sample" data-record-version="1">
+      <button data-extension-action="enable">启用</button><p data-extension-feedback></p>
+      </section></article></main>"""
+    calls = []
+
+    def serve(route):
+        req = route.request
+        if req.resource_type == "document":
+            return route.fulfill(content_type="text/html", body=html)
+        if req.method == "GET":
+            assert req.headers.get("x-boyi-automation-list") == "1"
+            calls.append("read")
+            return route.fulfill(status=200 if readable else 502, content_type="text/html",
+                                 body=html.replace('version="1"', 'version="2"'))
+        assert req.method == "POST" and urlparse(req.url).path.endswith("/sample/enable")
+        calls.append(req.post_data_json["expected_record_version"])
+        return route.fulfill(status=409, json={"ok": False, "error": {"code": "PLUGIN_INSTANCE_VERSION_CONFLICT"}})
+
+    with browser.new_context() as context:
+        context.route("**/*", serve)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.goto(ORIGIN + "/automations")
+        page.evaluate("window.ConsoleUI = {pageRequest: () => window.fetch.bind(window)}")
+        script = Path(__file__).resolve().parents[1] / "static" / "extensions.js"
+        page.add_script_tag(path=script)
+        page.add_script_tag(path=script)
+        page.locator("[data-extension-action]").click()
+        page.locator('[data-extension-feedback][data-kind="error"]').wait_for()
+        assert page.locator("[data-run-now]").is_disabled()
+        assert calls == (["read", 2] if readable else ["read"])

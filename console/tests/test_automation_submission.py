@@ -430,7 +430,11 @@ class AutomationSubmissionTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(False, captured["payload"]["running"])
+        self.assertIsNone(captured["payload"]["running"])
+        self.assertIsNone(captured["payload"]["pending"])
+        self.assertIsNone(captured["payload"]["total"])
+        self.assertFalse(captured["payload"]["retryable"])
+        self.assertEqual("INVOCATION_ID_REQUIRED", captured["payload"]["error_code"])
         self.assertEqual(HTTPStatus.BAD_REQUEST, captured["status"])
         self.assertNotIn("runtime", captured["payload"])
         self.assertIn("缺少本次执行标识", captured["payload"]["error"])

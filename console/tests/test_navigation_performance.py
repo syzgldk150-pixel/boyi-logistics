@@ -108,7 +108,7 @@ class NavigationPerformanceTests(unittest.TestCase):
         self.assertIn("/static/assets/fonts/InterVariable-Latin.woff2", template)
         self.assertIn("/static/assets/fonts/SourceHanSansCN-UI.woff2", template)
         self.assertIn("/static/vendor/feather-4.29.2.min.js", template)
-        self.assertIn("/static/console_ui.js?v=20261212-1", template)
+        self.assertIn("/static/console_ui.js?v=20261212-2", template)
         self.assertIn(
             "/static/style.css?v=20261204-interval",
             login_template,
@@ -116,7 +116,7 @@ class NavigationPerformanceTests(unittest.TestCase):
         self.assertIn("/static/assets/fonts/InterVariable-Latin.woff2", login_template)
         self.assertIn("/static/assets/fonts/SourceHanSansCN-UI.woff2", login_template)
         self.assertIn("/static/vendor/feather-4.29.2.min.js", login_template)
-        self.assertIn("/static/console_ui.js?v=20261212-1", login_template)
+        self.assertIn("/static/console_ui.js?v=20261212-2", login_template)
         self.assertNotIn("unpkg.com", template)
         self.assertNotIn("unpkg.com", login_template)
         self.assertNotIn("api.dicebear.com", template)

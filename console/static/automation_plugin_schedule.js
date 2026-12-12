@@ -223,10 +223,7 @@
     button.dataset.requestId = requestId;
     setBusy(button, true, "保存中…");
     try {
-      // Document-level delegation outlives the page that installed it. Bind
-      // this save to the page active when the operator clicks the button.
-      const saveRequest = window.ConsoleUI.pageRequest();
-      const response = await saveRequest(
+      const response = await fetch(
         `/automations/plugins/${encodeURIComponent(automationId)}/schedule`,
         {
           method: "POST",
@@ -367,9 +364,8 @@
   }
 
   function initializePluginConfigurationDelegation() {
-    const root = document.documentElement;
-    if (root?.dataset.pluginConfigurationDelegated === "true") return;
-    if (root) root.dataset.pluginConfigurationDelegated = "true";
+    // Each imported list has its own lifetime. Closing the old tab removes
+    // its nodes and cannot leave a global flag suppressing the next binding.
 
     const markFromControl = event => {
       const control = event.target instanceof Element ? event.target : null;
@@ -383,9 +379,9 @@
       }
       markPluginConfigurationDirty(context.instance);
     };
-    document.addEventListener("input", markFromControl);
-    document.addEventListener("change", markFromControl);
-    document.addEventListener("click", event => {
+    pageRoot.addEventListener("input", markFromControl);
+    pageRoot.addEventListener("change", markFromControl);
+    pageRoot.addEventListener("click", event => {
       const target = event.target instanceof Element ? event.target : null;
       const save = target?.closest("[data-plugin-configuration-save]");
       if (save instanceof HTMLButtonElement) {

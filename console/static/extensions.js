@@ -1,6 +1,10 @@
 (() => {
   "use strict";
 
+  const page = document.querySelector(".main-content:not([hidden])");
+  if (!page || page.dataset.extensionsBound) return;
+  page.dataset.extensionsBound = "true";
+  const pageRead = window.ConsoleUI.pageRequest();
   const MAX_NAME_LENGTH = 120;
   const SAFE_ENTRYPOINT = /^[a-z][a-z0-9_.-]{0,127}$/;
   const SAFE_KINDS = new Set([
@@ -162,8 +166,8 @@
   };
 
   const setupInstallWizard = () => {
-    const wizard = document.querySelector("[data-extension-wizard]");
-    const dialog = document.querySelector("[data-extension-dialog]");
+    const wizard = page.querySelector("[data-extension-wizard]");
+    const dialog = page.querySelector("[data-extension-dialog]");
     const inspectForm = wizard?.querySelector("[data-extension-inspect-form]");
     const finalForm = wizard?.querySelector("[data-extension-final-form]");
     if (!(wizard instanceof HTMLElement)
@@ -417,7 +421,7 @@
       fileInput?.focus();
     });
 
-    document.querySelectorAll("[data-extension-open]").forEach((button) => {
+    page.querySelectorAll("[data-extension-open]").forEach((button) => {
       button.addEventListener("click", () => {
         if (!dialog.open) dialog.showModal();
         window.requestAnimationFrame(() => fileInput?.focus());
@@ -436,7 +440,7 @@
   // One page-level upgrade dialog: the card's 升级 button opens it for that card,
   // the package is dropped or picked inside, and 确认升级 posts the same upgrade request.
   const upgradeDialog = (() => {
-    const dialog = document.querySelector("[data-extension-upgrade-dialog]");
+    const dialog = page.querySelector("[data-extension-upgrade-dialog]");
     if (typeof HTMLDialogElement === "undefined" || !(dialog instanceof HTMLDialogElement)) return null;
     const input = dialog.querySelector("[data-extension-upgrade]");
     const dropzone = dialog.querySelector("[data-extension-upgrade-dropzone]");
@@ -528,7 +532,7 @@
     };
   })();
 
-  document.querySelectorAll("[data-extension-instance]").forEach((card) => {
+  page.querySelectorAll("[data-extension-instance]").forEach((card) => {
     const feedback = card.querySelector("[data-extension-feedback]");
     const automationId = encodeURIComponent(card.dataset.automationId || "");
 
@@ -536,18 +540,35 @@
     const freshArticle = async (article) => {
       const taskId = article?.dataset.taskId;
       if (!taskId) return null;
-      const response = await fetch(window.location.href, {
-        credentials: "same-origin",
-        headers: { Accept: "text/html", "X-Requested-With": "ConsolePartialNavigation" },
-      });
-      if (!response.ok) return null;
-      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
-      return [...doc.querySelectorAll("[data-automation-task-row]")].find((row) => row.dataset.taskId === taskId) || null;
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 22000);
+      try {
+        const response = await pageRead(window.location.href, {
+          credentials: "same-origin", cache: "no-store", signal: controller.signal,
+          headers: { Accept: "text/html", "X-Requested-With": "ConsolePartialNavigation", "X-Boyi-Automation-List": "1" },
+        });
+        if (!response.ok || response.redirected) return null;
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        return [...doc.querySelectorAll("[data-automation-task-row]")].find((row) => row.dataset.taskId === taskId) || null;
+      } finally {
+        clearTimeout(deadline);
+      }
     };
+    const blockUnverifiedRun = () => {
+      const run = card.closest("[data-automation-task-row]")?.querySelector('[data-run-now][data-run-mode="start"]');
+      if (!run) return;  // Cancellation and status checks remain available.
+      run.disabled = true;
+      run.dataset.startDisabled = "等待确认项目状态";
+      run.title = "请重新读取任务列表后再执行。";
+    };
+
     const refreshCardRuntime = async (article) => {
+      const expectedVersion = card.dataset.recordVersion;
+      blockUnverifiedRun();
       try {
         const fresh = await freshArticle(article);
-        if (!fresh || !article.isConnected) return;
+        if (!article.isConnected || card.dataset.recordVersion !== expectedVersion) return;
+        if (!fresh) throw new Error("catalog unavailable");
         for (const selector of ["[data-run-now]", "[data-automation-project-governance]"]) {
           const now = article.querySelector(selector);
           const next = fresh.querySelector(selector);
@@ -558,7 +579,9 @@
         }
         window.ConsoleUI?.refreshIcons?.(article);
       } catch (_error) {
-        // 只是展示刷新，失败不影响已完成的启停。
+        if (card.isConnected && card.dataset.recordVersion === expectedVersion) {
+          setFeedback(feedback, "操作已完成，但暂时无法核对项目状态。请重新读取任务列表。", "warning");
+        }
       }
     };
 
@@ -575,8 +598,8 @@
         const article = card.closest("[data-automation-task-row]");
         const enabled = card.querySelector('[data-extension-action="disable"]') instanceof HTMLButtonElement;
         article?.remove();
-        const total = document.querySelector("[data-total-count]");
-        const enabledTotal = document.querySelector("[data-enabled-count]");
+        const total = page.querySelector("[data-total-count]");
+        const enabledTotal = page.querySelector("[data-enabled-count]");
         if (total instanceof HTMLElement) total.textContent = String(Math.max(0, Number(total.textContent || "0") - 1));
         if (enabled && enabledTotal instanceof HTMLElement) {
           enabledTotal.textContent = String(Math.max(0, Number(enabledTotal.textContent || "0") - 1));
@@ -635,7 +658,7 @@
           else setFeedback(feedback, "升级窗口未加载，请刷新后重试。", "error");
           return;
         }
-        const recordVersion = Number(card.dataset.recordVersion || "0");
+        let recordVersion = Number(card.dataset.recordVersion || "0");
         if (
           !["enable", "disable", "uninstall"].includes(action)
           || !automationId
@@ -652,6 +675,26 @@
           )
         ) return;
 
+        // A settings save can advance the version. Check once before a new
+        // enable/disable, never automatically replay the command on conflict.
+        if (action !== "uninstall" && !button.dataset.requestId) {
+          button.disabled = true;
+          setFeedback(feedback, "正在核对项目状态…");
+          const fresh = await freshArticle(card.closest("[data-automation-task-row]")).catch(() => null);
+          const next = fresh?.querySelector("[data-extension-instance]");
+          const allowed = next?.querySelector(`[data-extension-action="${action}"]`);
+          const version = Number(next?.dataset.recordVersion);
+          button.disabled = false;
+          if (!card.isConnected || page.hidden || button.dataset.extensionAction !== action ||
+              next?.dataset.automationId !== card.dataset.automationId || !allowed || allowed.disabled ||
+              !Number.isInteger(version) || version < recordVersion) {
+            blockUnverifiedRun();
+            setFeedback(feedback, "暂时无法确认当前项目可操作，请重新读取任务列表。", "error");
+            return;
+          }
+          recordVersion = version;
+          card.dataset.recordVersion = String(version);
+        }
         const requestId = button.dataset.requestId || secureRequestId();
         if (!requestId) {
           setFeedback(feedback, "浏览器未提供安全请求标识，操作未提交。", "error");
@@ -684,41 +727,23 @@
           const payload = await response.json().catch(() => null);
           if (!response.ok || payload?.ok !== true) {
             if ((payload?.error?.code || payload?.code) === "PLUGIN_INSTANCE_VERSION_CONFLICT") {
-              // 卡片记着的版本号是旧的（例如刚在卡片上保存了定时，或在设置页保存后回到这里）：
-              // 不整页刷新，读这张卡片最新的版本号；启用/暂停自动再试一次，卸载请用户再点（2026-12-03）。
               delete button.dataset.requestId;
-              const fresh = await freshArticle(card.closest("[data-automation-task-row]")).catch(() => null);
-              const freshCard = fresh?.querySelector("[data-extension-instance]");
-              const freshVersion = Number(freshCard?.dataset.recordVersion || "0");
-              const stillAllowed = fresh?.querySelector(`[data-extension-action="${CSS.escape(action)}"]`);
-              if (!freshCard || !Number.isInteger(freshVersion) || freshVersion <= recordVersion || !stillAllowed) {
-                setFeedback(feedback, "这个插件刚被修改过，请刷新页面后再操作。", "error");
-                button.disabled = false;
-                return;
-              }
-              card.dataset.recordVersion = String(freshVersion);
               button.disabled = false;
-              if (action !== "uninstall" && button.dataset.versionRetried !== "true") {
-                button.dataset.versionRetried = "true";
-                button.click();
-                return;
-              }
-              setFeedback(feedback, "这个插件刚被修改过，已读取最新状态，请再点一次。", "error");
+              blockUnverifiedRun();
+              setFeedback(feedback, "项目已被修改，本次操作未执行。请刷新后重新确认。", "error");
               return;
             }
             throw new Error(responseMessage(payload, "操作失败，请重试。"));
           }
           delete button.dataset.requestId;
-          delete button.dataset.versionRetried;
           updateLifecycleCard(action, payload);
           if (action !== "uninstall") button.disabled = false;
           if (["enable", "disable"].includes(action)) {
             // 启停会改变执行按钮和项目权限：只重读这一张卡片的这两处，不整页刷新（2026-12-03 用户：
-            // 启用完整页刷新很突兀）。读不到就保持现状，下次打开页面时自然是最新的。
+            // 启用完整页刷新很突兀）。读不到时保留操作回执并阻断新的运行。
             void refreshCardRuntime(card.closest("[data-automation-task-row]"));
           }
         } catch (error) {
-          delete button.dataset.versionRetried;
           setFeedback(
             feedback,
             error instanceof Error ? error.message : "操作失败，请重试。",
