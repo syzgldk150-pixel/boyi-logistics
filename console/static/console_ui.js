@@ -435,6 +435,8 @@
     applyReducedMotionState();
     document.body.classList.add("ui-ready");
     document.title = tab.documentTitle || tab.title;
+    const mobileTitle = document.querySelector(".mobile-brand-context");
+    if (mobileTitle) mobileTitle.textContent = tab.main.dataset.consoleTabTitle || tab.title;
   }
 
   // A modal dialog left open in a hidden tab would keep the whole page inert.
@@ -1242,22 +1244,20 @@
     try {
       const runtime = createPageRuntime();
       currentPageRuntime = runtime;
-      const response = await fetch(url.href, {
-        headers: {
-          Accept: "text/html",
-          "X-Requested-With": "ConsolePartialNavigation",
-        },
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+      let nextDocument = ["/automations", "/workspaces/automations"].includes(tabKey) ? options.automationDocument : null;
+      if (!nextDocument) {
+        const response = await fetch(url.href, {
+          headers: {
+            Accept: "text/html",
+            "X-Requested-With": "ConsolePartialNavigation",
+          },
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const html = await response.text();
+        if (sequence !== navigationSeq) return;
+        nextDocument = new DOMParser().parseFromString(html, "text/html");
       }
-
-      const html = await response.text();
-      if (sequence !== navigationSeq) {
-        return;
-      }
-      const nextDocument = new DOMParser().parseFromString(html, "text/html");
       const nextShell = nextDocument.querySelector(".app-shell");
       const nextMain = nextDocument.querySelector(".main-content");
       const shell = document.querySelector(".app-shell");

@@ -5,7 +5,6 @@
   // “处理” opens the customer-service page, which queries and opens that problem.
   // The message center (monitoring.js) owns the tab and asks this script to render rows.
   const TIER_TEXT = { L0: "新问题", L1: "AI 建议", L2: "按模板", L3: "AI 已自动回复" };
-  const REFRESH_MS = 60000;
 
   function escapeHtml(value) {
     return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -34,14 +33,13 @@
     if (!dashboard || dashboard.dataset.pendingBound === "true") return;
     dashboard.dataset.pendingBound = "true";
     const pageFetch = window.ConsoleUI?.pageRequest ? window.ConsoleUI.pageRequest() : window.fetch.bind(window);
-    let timer = null;
     let latest = null;
     let failure = "";
 
     const blocks = () => Array.from(page.querySelectorAll("[data-overview-pending]"));
     const publish = (available) => {
       dashboard.dispatchEvent(new CustomEvent("overview:pending", {
-        detail: { available, total: latest ? Number(latest.total || 0) : null, items: latest ? (latest.items || []) : [] },
+        detail: { available, total: latest?.total ?? null, items: latest?.items || [], failure },
       }));
     };
 
@@ -81,48 +79,50 @@
         const more = (latest.total || 0) > items.length ? `显示最早的 ${items.length} 条，共 ${latest.total} 条` : "";
         status.textContent = items.length
           ? ([more, latest.errors ? "部分账号这次没读到原平台，列表可能不全" : ""].filter(Boolean).join("；") || "实时读取原平台，按等待时间排序")
-          : "没有等待回复的问题件。";
+          : latest.errors ? "部分账号读取失败，待确认总数暂不可用。" : "没有等待回复的问题件。";
         status.dataset.status = latest.errors ? "warning" : "";
       }
       if (window.feather) window.feather.replace();
     }
 
-    async function load() {
-      if (!dashboard.isConnected) return;
-      try {
-        const response = await pageFetch("/customer-service/pending-summary", { headers: { Accept: "application/json" } });
-        if (response.status === 401 || response.status === 403) {
-          blocks().forEach((node) => { node.hidden = true; }); // No customer-service permission.
-          latest = null;
-          publish(false);
-          return;
-        }
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || !data.ok) throw new Error(data.message || "客服数据暂不可用");
-        latest = data;
-        failure = "";
-        const total = Number(data.total || 0);
-        blocks().forEach((node) => { node.hidden = false; });
-        page.querySelectorAll("[data-overview-pending-total]").forEach((node) => { node.textContent = String(total); });
-        page.querySelectorAll("[data-overview-pending-note]").forEach((node) => { node.textContent = `问题件 ${total}`; });
-        page.querySelectorAll("[data-overview-pending-more]").forEach((node) => {
-          node.textContent = `在问题件处理中查看全部 ${total} 条待确认 →`;
-        });
-        publish(true);
-      } catch (error) {
-        failure = error.message || "请稍后刷新";
-        blocks().forEach((node) => { node.hidden = false; });
-        page.querySelectorAll("[data-overview-pending-total]").forEach((node) => { node.textContent = "—"; });
-        publish(true);
-      } finally {
-        clearTimeout(timer);
-        if (dashboard.isConnected) timer = setTimeout(() => { if (!document.hidden) load(); else timer = setTimeout(load, REFRESH_MS); }, REFRESH_MS);
-      }
+    function display(visible, note) {
+      const count = latest?.total ?? "—";
+      blocks().forEach((node) => { node.hidden = !visible; });
+      page.querySelectorAll("[data-overview-pending-total]").forEach((node) => { node.textContent = String(count); });
+      page.querySelectorAll("[data-overview-pending-note]").forEach((node) => { node.textContent = note; });
+      page.querySelectorAll("[data-overview-pending-more]").forEach((node) => {
+        node.textContent = latest?.total == null ? "查看问题件处理 →" : `在问题件处理中查看全部 ${count} 条待确认 →`;
+      });
+      publish(visible);
     }
 
+    const live = window.BoyiLiveRead;
+    const reader = live.create(dashboard, {
+      read: async (signal) => live.json(await pageFetch("/customer-service/pending-summary", {
+        headers: { Accept: "application/json" }, cache: "no-store", signal
+      })),
+      slow(message) {
+        blocks().forEach((node) => { node.hidden = false; });
+        page.querySelectorAll("[data-overview-pending-note]").forEach((node) => { node.textContent = message; });
+      },
+      success(data) {
+        if (!Array.isArray(data.items) || (!data.errors && (!Number.isInteger(data.total) || data.total < 0))) {
+          throw live.failure(502);
+        }
+        latest = data.errors ? { ...data, total: null } : data;
+        failure = "";
+        display(true, data.errors ? "部分账号读取失败" : `问题件 ${data.total}`);
+        return !data.errors;
+      },
+      error(err, retry) {
+        latest = null;
+        failure = retry ? "读取失败，正在重试。" : err.message;
+        display(err.status !== 403, failure);
+      }
+    });
     dashboard.addEventListener("overview:pending-render", (event) => render(event.detail?.list, event.detail?.status, event.detail?.platform));
-    dashboard.addEventListener("overview:pending-reload", () => { load(); });
-    load();
+    dashboard.addEventListener("overview:pending-reload", reader.load);
+    reader.load();
   }
 
   if (document.readyState === "loading") {

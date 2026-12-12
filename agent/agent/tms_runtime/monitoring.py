@@ -327,9 +327,14 @@ def _source_snapshot(system: str, *, updated_at: str) -> dict[str, Any]:
     failures = [item for item in categories if item.get("count") is None]
     partial = [item for item in categories if item.get("status") == "partial"]
     included = [item for item in categories if item.get("include_in_total")]
-    total = sum(item["count"] for item in included) if included and all(item.get("count") is not None for item in included) else None
-    exceptions = [item for item in included if item.get("is_exception")]
-    exception_count = sum(item["count"] for item in exceptions) if included and all(item.get("count") is not None for item in exceptions) else None
+    # Partial categories keep the successful rows but cannot establish a total.
+    def complete_count(rows):
+        if not included or any(row.get("count") is None or row.get("status") == "partial" for row in rows):
+            return None
+        return sum(row["count"] for row in rows)
+
+    total = complete_count(included)
+    exception_count = complete_count([item for item in included if item.get("is_exception")])
     problems = [f"{item.get('title')}：{item.get('message')}" for item in failures + partial if item.get("message")]
     return {
         "system": system, "label": label, "status": "partial" if failures or partial else "ok",
@@ -483,7 +488,7 @@ def build_monitoring_snapshot(
         lock.release()
         with _CACHE_LOCK:
             refreshed = _SNAPSHOT_CACHE.get(cache_key)
-        if refreshed:
+        if refreshed and refreshed[0] >= now:
             age = time.time() - refreshed[0]
             return _with_cache_meta(refreshed[1], cached=True, stale=False, refreshing=False, cache_age_sec=age)
         lock.acquire()

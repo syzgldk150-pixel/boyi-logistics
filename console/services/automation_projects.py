@@ -4,7 +4,8 @@ import copy
 from shared.automation_schedule_interval import interval_times_valid
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from shared.read_performance import BUDGETS
 from types import SimpleNamespace
 from collections.abc import Mapping
 from console.app_support import *  # noqa: F403
@@ -125,9 +126,12 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
         *,
         refresh_resources: bool = False,
         prefer_stale: bool = False,
+        live: bool = False,
         module: str | None = None,
         summary: bool = False,
     ):
+        if live:
+            handler.catalog_http_status = None
         if refresh_resources:
             self._clear_automation_plugin_catalog_cache()
             return self._load_automation_plugin_catalog_uncached(
@@ -136,11 +140,9 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
             )
         user = getattr(handler, "current_admin_user", None)
         principal = self._mysql_console_principal(user)
-        # This read projection is identical for authenticated administrators of
-        # the same roles. Session authentication still runs on every request;
-        # execution and mutations always return to the authoritative Agent.
+        # Keep in-flight projections scoped to the verified actor as well as roles.
         cache_key = (
-            principal is not None,
+            (principal or {}).get("actor_id"),
             tuple(sorted(str(item) for item in (principal or {}).get("roles") or [])),
             module, summary,
         )
@@ -151,7 +153,7 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
         current = time.monotonic()
         with lock:
             cache = getattr(self, "_automation_catalog_cache", {})
-            cached = cache.get(cache_key)
+            cached = None if live else cache.get(cache_key)
             if cached is not None and cached[0] > current:
                 return copy.deepcopy(cached[1])
             stale = cached is not None and prefer_stale and (
@@ -159,7 +161,7 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
             )
             epoch = getattr(self, "_automation_catalog_cache_epoch", 0)
             inflight = getattr(self, "_automation_catalog_inflight", {})
-            flight_key = (epoch, cache_key)
+            flight_key = (epoch, cache_key, live)
             future = inflight.get(flight_key)
             owner = future is None
             if owner:
@@ -188,10 +190,16 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
                 ).start()
             return copy.deepcopy(cached[1])
         if not owner:
-            return copy.deepcopy(future.result(timeout=20))
+            try:
+                result, status = future.result(timeout=BUDGETS["catalog"][1])
+            except FutureTimeout:
+                return ([], [], [], frozenset(), "插件目录读取超时，请稍后重试。", False)
+            if status:
+                handler.catalog_http_status = status
+            return copy.deepcopy(result)
         return self._refresh_automation_plugin_catalog(
             handler, cache_key=cache_key, epoch=epoch, flight_key=flight_key,
-            future=future, module=module, summary=summary,
+            future=future, module=module, summary=summary, live=live,
         )
 
     def _refresh_automation_plugin_catalog(
@@ -205,6 +213,7 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
         module: str | None,
         summary: bool,
         background: bool = False,
+        live: bool = False,
     ):
         lock = self._automation_catalog_cache_lock
         try:
@@ -215,6 +224,10 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
                     # not just the stored cache. Never render a removed instance
                     # from the old in-flight request after an uninstall.
                     result = ([], [], [], frozenset(), "插件目录已变化，请刷新后继续。", result[5])
+                elif live:
+                    # A live read supersedes any earlier short-lived projection,
+                    # including a previously successful list after permission loss.
+                    getattr(self, "_automation_catalog_cache", {}).pop(cache_key, None)
                 elif not result[4]:
                     cache = getattr(self, "_automation_catalog_cache", {})
                     stored_at = time.monotonic()
@@ -229,7 +242,7 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
                     )
                     cache[cache_key] = (stored_at + fresh_for, copy.deepcopy(result), stored_at)
                     self._automation_catalog_cache = cache
-            future.set_result(copy.deepcopy(result))
+            future.set_result((copy.deepcopy(result), getattr(handler, "catalog_http_status", None)))
             return result
         except BaseException as exc:
             future.set_exception(exc)
@@ -262,6 +275,7 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
             principal and "super_admin" in list(principal.get("roles") or [])
         )
         if principal is None:
+            handler.catalog_http_status = 403
             return (
                 [],
                 [],
@@ -284,17 +298,17 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
         catalog_result = self._agent_request(
             "GET",
             catalog_endpoint,
-            timeout=15,
+            timeout=BUDGETS["catalog"][1],
             console_principal=principal,
         )
         if not catalog_result.get("ok"):
-            code = str(catalog_result.get("error_code") or "PLUGIN_CATALOG_UNAVAILABLE")
+            handler.catalog_http_status = catalog_result.get("status") or 502
             return (
                 [],
                 [],
                 [],
                 frozenset(),
-                f"插件目录当前不可用（{code}），所有项目已阻断运行。",
+                "插件目录暂时无法读取，请稍后重试。",
                 can_manage,
             )
         packages, instances, unsupported = normalize_automation_plugin_catalog(

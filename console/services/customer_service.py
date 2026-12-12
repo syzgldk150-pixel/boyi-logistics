@@ -651,15 +651,28 @@ class CustomerServiceMixin:
         context = self._control_plane_read_context(handler)
         if context is None:
             return
-        result = self._agent_request("GET", "/internal/v1/admin/customer-service/pending", timeout=60,
+        from shared.read_performance import BUDGETS
+
+        result = self._agent_request("GET", "/internal/v1/admin/customer-service/pending", timeout=BUDGETS["pending"][1],
             console_principal=context["_console_principal"])
         if not result.get("ok"):
-            self._customer_service_ai_failure(handler, result, "原平台问题件暂时读不到，请稍后重试。")
+            status = result.get("status")
+            error = result.get("error")
+            message = error.get("message") if isinstance(error, dict) else error
+            self._send_json(handler, status if status in {400, 401, 403, 422, 503} else 502, {
+                "ok": False, "total": None, "items": [], "error_code": result.get("error_code") or "PENDING_UNAVAILABLE",
+                "retryable": status not in {400, 401, 403, 422}, "message": message or "待确认问题件暂不可用。",
+            })
             return
-        data = result.get("data") or {}
-        self._send_json(handler, HTTPStatus.OK, {"ok": True, "total": int(data.get("total") or 0),
-            "items": list(data.get("items") or []), "errors": len(data.get("failures") or []),
-            "failures": list(data.get("failures") or [])})
+        data = result.get("data")
+        if (not isinstance(data, dict) or type(data.get("total")) is not int or data["total"] < 0
+                or not isinstance(data.get("items"), list) or not isinstance(data.get("failures", []), list)):
+            self._send_json(handler, 502, {"ok": False, "error_code": "INVALID_PENDING_SUMMARY", "total": None,
+                                          "items": [], "retryable": True, "message": "待确认数据不完整，请重试。"})
+            return
+        failures = data.get("failures", [])
+        self._send_json(handler, HTTPStatus.OK, {"ok": True, "total": None if failures else data["total"],
+            "items": data["items"], "errors": len(failures), "failures": failures})
 
     def _handle_customer_service_ai_templates(self, handler: BaseHTTPRequestHandler) -> None:
         context = self._control_plane_read_context(handler)

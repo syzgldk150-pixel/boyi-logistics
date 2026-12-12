@@ -26,6 +26,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from agent.ai_tasks import AITaskGateway
+from shared import read_performance as read_metrics
 from shared.ai_tasks import AITaskError, AITaskSpec
 from shared.customer_service_ai import (
     AUTO_MIN_ADOPTION,
@@ -588,14 +589,16 @@ class CustomerServiceAIService:
         """Problems the platform shows as waiting for our reply, oldest first, with their AI scenario."""
         if self._problems is None:
             raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台问题件读取当前不可用，请稍后重试。")
-        result = await self._problems.open_problems(list(self._problems.default_accounts), False)
+        with read_metrics.stage("external_ms"):
+            result = await self._problems.open_problems(list(self._problems.default_accounts), False)
         waiting = [record for record in result.get("records") or [] if problem_needs_reply(record)]
         waiting.sort(key=lambda record: str(record.get("updated_at") or record.get("registered_at") or ""))
         fields = ("account_id", "external_id", "source_direction", "platform", "account_label", "waybill_no",
                   "problem_type", "problem_text", "status", "registered_at", "updated_at")
         items = [{field: record.get(field) for field in fields} for record in waiting[:int(limit)]]
-        scenarios = {(row["account_id"], row["external_id"], row["source_direction"]): row["scenario"]
-                     for row in await self.status([_key(item) for item in items])} if items else {}
+        with read_metrics.stage("db_ms"):
+            scenarios = {(row["account_id"], row["external_id"], row["source_direction"]): row["scenario"]
+                         for row in await self.status([_key(item) for item in items])} if items else {}
         for item in items:
             item["ai_scenario"] = scenarios.get(_key(item))
         return {"total": len(waiting), "items": items, "failures": list(result.get("failures") or [])}

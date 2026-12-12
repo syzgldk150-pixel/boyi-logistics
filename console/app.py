@@ -2,6 +2,7 @@
 
 import os
 
+from shared import read_performance as read_metrics
 from console.app_support import *  # noqa: F403
 from console.services.agent_api import AgentApiServiceMixin
 from console.services.auth import AuthServiceMixin
@@ -153,6 +154,7 @@ class LocalDocFlowApp(
 
     def run(self) -> None:
         _validate_console_service_identity()
+        read_metrics.start_writer(self.settings.runtime_dir / "logs" / "reads")
         handler = self._build_handler()
         server = ConsoleHTTPServer((self.settings.host, self.settings.port), handler)
         print(
@@ -168,7 +170,24 @@ class LocalDocFlowApp(
 
         class RequestHandler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                app.handle_get(self)
+                route = read_metrics.route_name(self.path)
+                with read_metrics.trace(route, self.headers.get("X-Request-ID")) as record:
+                    self.read_trace = record
+                    try:
+                        app.handle_get(self)
+                    except (BrokenPipeError, ConnectionResetError):
+                        if record is None:
+                            raise
+                        record["status"] = 499
+                    finally:
+                        self.read_trace = None
+
+            def send_response(self, code, message=None):
+                super().send_response(code, message)
+                record = getattr(self, "read_trace", None)
+                if record is not None:
+                    record["status"] = int(code)
+                    self.send_header("X-Request-ID", record["id"])
 
             def do_POST(self) -> None:
                 app.handle_post(self)
@@ -220,7 +239,9 @@ class LocalDocFlowApp(
             return
         if self._active_original_page_proxy_disabled(handler, parsed.path):
             return
-        if not self._ensure_authorized(handler):
+        with read_metrics.stage("auth_ms"):
+            allowed = self._ensure_authorized(handler)
+        if not allowed:
             return
         if path.startswith("/original-pages/") and path.endswith("/launch"):
             provider = path[len("/original-pages/") : -len("/launch")].strip("/")

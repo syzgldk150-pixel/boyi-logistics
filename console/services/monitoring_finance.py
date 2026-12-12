@@ -1,6 +1,7 @@
 """Console application services grouped by business responsibility."""
 
 from console.app_support import *  # noqa: F403
+from shared.read_performance import BUDGETS
 
 
 class MonitoringFinanceServiceMixin:
@@ -15,7 +16,7 @@ class MonitoringFinanceServiceMixin:
         if prefer_cached == "1":
             params["prefer_cached"] = prefer_cached
         endpoint = "/internal/v1/admin/monitoring/snapshot?" + urlencode(params)
-        result = self._agent_request("GET", endpoint, timeout=75)
+        result = self._agent_request("GET", endpoint, timeout=BUDGETS["summary"][1])
         if result.get("ok") and isinstance(result.get("data"), dict):
             payload = result["data"]
             if "ok" not in payload:
@@ -24,6 +25,9 @@ class MonitoringFinanceServiceMixin:
         error = result.get("error")
         return {
             "ok": False,
+            "error_code": result.get("error_code") or "AGENT_UNAVAILABLE",
+            "retryable": result.get("status") not in {400, 401, 403, 422},
+            "status": result.get("status") or 502,
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "poll_interval_sec": 60,
             "message": error if isinstance(error, str) else json.dumps(error, ensure_ascii=False),
@@ -37,7 +41,9 @@ class MonitoringFinanceServiceMixin:
         }
 
     def _handle_monitoring_summary(self, handler: BaseHTTPRequestHandler, query: dict[str, list[str]]) -> None:
-        self._send_json(handler, HTTPStatus.OK, self._monitoring_snapshot_from_agent(query))
+        payload = self._monitoring_snapshot_from_agent(query)
+        status = payload.get("status") if not payload.get("ok") else None
+        self._send_json(handler, status if status in {400, 401, 403, 422} else HTTPStatus.OK, payload)
 
     def _handle_monitoring_items(self, handler: BaseHTTPRequestHandler, query: dict[str, list[str]]) -> None:
         system = str(query.get("system", [""])[0] or "").strip()
@@ -58,7 +64,7 @@ class MonitoringFinanceServiceMixin:
             "force": "1" if force_value in {"1", "true", "yes", "on"} else "0",
         }
         result = self._agent_request(
-            "GET", "/internal/v1/admin/monitoring/items?" + urlencode(params), timeout=75,
+            "GET", "/internal/v1/admin/monitoring/items?" + urlencode(params), timeout=BUDGETS["items"][1],
         )
         if result.get("ok") and isinstance(result.get("data"), dict):
             self._send_json(handler, HTTPStatus.OK, result["data"])
@@ -67,6 +73,7 @@ class MonitoringFinanceServiceMixin:
         status = result.get("status")
         self._send_json(handler, status if status in {400, 401, 403, 422} else HTTPStatus.BAD_GATEWAY, {
             "ok": False, "error_code": result.get("error_code") or "AGENT_UNAVAILABLE",
+            "retryable": status not in {400, 401, 403, 422},
             "message": error if isinstance(error, str) else json.dumps(error, ensure_ascii=False),
             "total": None, "items": [], "page": page, "page_size": 20,
         })

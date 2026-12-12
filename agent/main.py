@@ -25,6 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 from shared.finance import FinanceRepository
+from shared import read_performance as read_metrics
+from agent.read_performance import ReadMiddleware, sample_loop
 from agent.ai_tasks import AITaskGateway
 from agent.customer_service_ai import CustomerServiceAIService
 from agent.plugin_flow_editor import PluginFlowEditor, PluginFlowEditorError
@@ -1019,7 +1021,14 @@ async def lifespan(app: FastAPI):
                                                  name="customer-service-learning-scan")
 
     logger.info("Agent service started instance_id=%s", INSTANCE_ID)
-    yield
+    read_metrics.start_writer(LOG_DIR)
+    sampler = asyncio.create_task(sample_loop(), name="read-performance")
+    try:
+        yield
+    finally:
+        sampler.cancel()
+        with suppress(asyncio.CancelledError):
+            await sampler
     bind_screenshot_quote(None)
     knowledge_watch_task.cancel()
     customer_learning_task.cancel()
@@ -1282,6 +1291,18 @@ async def internal_unhandled_error(request: Request, exc: Exception):
 
 @app.middleware("http")
 async def require_internal_api_token(request: Request, call_next):
+    with read_metrics.stage("auth_ms"):
+        rejection = await _verify_request(request)
+    if rejection is not None:
+        return rejection
+    read_metrics.mark_dispatch()
+    return await call_next(request)
+
+
+app.add_middleware(ReadMiddleware)
+
+
+async def _verify_request(request: Request):
     request.state.console_principal = None
     execution_capability = str(
         request.headers.get(EXECUTION_CAPABILITY_HEADER) or ""
@@ -1290,7 +1311,7 @@ async def require_internal_api_token(request: Request, call_next):
         request,
         execution_capability,
     ):
-        return await call_next(request)
+        return None
 
     failure = authenticate_internal_request(
         path=request.url.path,
@@ -1353,13 +1374,14 @@ async def require_internal_api_token(request: Request, call_next):
         access = getattr(automation_project_policy_service, "identity_access", None)
         if access is not None:
             try:
+                read_metrics.mark_dispatch()
                 request.state.authorized_invocation = await asyncio.to_thread(
                     authorize_console_request, access, automation_project_policy_service,
                     principal, request.method, request.url.path,
                 )
             except OrchestrationError as exc:
                 return JSONResponse(status_code=403, content=api_failure(exc.code, str(exc)))
-    return await call_next(request)
+    return None
 
 
 def _admin_request_requires_console_principal(path: str) -> bool:

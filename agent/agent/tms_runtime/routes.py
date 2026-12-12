@@ -26,6 +26,7 @@ from agent.tms_runtime.monitoring import (
     build_monitoring_items,
     build_monitoring_snapshot,
 )
+from shared import read_performance as read_metrics
 from shared.manual_entry_contracts import (
     manual_proxy_request_allowed,
 )
@@ -630,7 +631,9 @@ def tms_yunda_session_clear():
 @router.get("/admin/monitoring/snapshot")
 def monitoring_snapshot(systems: str = "yunda,ronghui", force: bool = False, prefer_cached: bool = False):
     selected = [item.strip() for item in str(systems or "").split(",") if item.strip()]
-    return build_monitoring_snapshot(systems=selected, force=force, prefer_cached=prefer_cached)
+    read_metrics.worker_started()
+    with read_metrics.stage("external_ms"):
+        return build_monitoring_snapshot(systems=selected, force=force, prefer_cached=prefer_cached)
 
 
 @router.get("/admin/monitoring/daily-sign")
@@ -645,7 +648,9 @@ def monitoring_items(
     page: int = Query(default=1, ge=1, le=10_000),
     force: bool = False,
 ):
-    return build_monitoring_items(system=system, category_id=category_id, page=page, force=force)
+    read_metrics.worker_started()
+    with read_metrics.stage("external_ms"):
+        return build_monitoring_items(system=system, category_id=category_id, page=page, force=force)
 
 
 @router.get("/admin/monitoring/cases")

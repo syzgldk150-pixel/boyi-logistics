@@ -144,7 +144,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         app._handle_customer_service_pending_summary(_Handler())
         self.assertEqual(HTTPStatus.OK, app.sent_status)
         self.assertEqual("/internal/v1/admin/customer-service/pending", calls[0]["endpoint"])
-        self.assertEqual(3, app.sent_payload["total"])
+        self.assertIsNone(app.sent_payload["total"])
         self.assertEqual(scenario, app.sent_payload["items"][0]["ai_scenario"])
         self.assertEqual(1, app.sent_payload["errors"])
 
@@ -177,7 +177,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         self.assertIn("data-overview-pending hidden", portal)
         self.assertIn("/static/overview_pending.js", portal)
         self.assertIn("/customer-service/pending-summary", script)
-        self.assertIn("response.status === 403", script)
+        self.assertIn("err.status !== 403", script)
         self.assertIn("data-console-navigate", script)
 
     TEMPLATE_ID = "33333333-4444-4555-8666-777777777777"

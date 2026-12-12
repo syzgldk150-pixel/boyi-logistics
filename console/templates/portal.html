@@ -4,7 +4,7 @@
 {% block subtitle %}韵达 · 融辉 实时待办{% endblock %}
 
 {% block page_actions %}
-<a class="primary-btn btn--brand overview-todo-btn" href="/modules/customer-service" data-console-navigate data-overview-pending hidden>处理待办 <span class="overview-todo-count" data-overview-pending-total>0</span></a>
+<a class="primary-btn btn--brand overview-todo-btn" href="/modules/customer-service" data-console-navigate data-overview-pending hidden>处理待办 <span class="overview-todo-count" data-overview-pending-total>—</span></a>
 {% endblock %}
 
 {% block content %}
@@ -32,7 +32,7 @@
   .monitor-metrics { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); min-height: 56px; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); overflow: hidden; }
   .monitor-metric { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; column-gap: 8px; min-width: 0; min-height: 56px; padding: 8px 16px; border: 0; border-right: 1px solid var(--line-subtle); background: transparent; text-align: left; cursor: pointer; }
   .monitor-metric:last-child { border-right: 0; }
-  .monitor-metric[hidden] { display: none; }
+  .monitor-metric[hidden], .overview-todo-btn[hidden], .monitoring-refresh[hidden], [data-monitoring-reload][hidden] { display: none; }
   .monitor-metric:hover { background: var(--bg-subtle); }
   .monitor-metric.is-active { background: var(--bg-subtle); box-shadow: inset 0 -2px 0 var(--brand-red); }
   .monitor-metric span { grid-column: 1 / -1; color: var(--text-muted); font-size: var(--fs-caption); font-weight: 400 !important; }
@@ -354,6 +354,7 @@
 <script src="/static/problem_reply_form.js?v=20261205-livepaint"></script>
 <link rel="stylesheet" href="/static/problem_ai.css?v=20261202-undo">
 <script src="/static/problem_ai.js?v=20261204-live"></script>
-<script src="/static/monitoring.js?v=20261204-live"></script>
-<script src="/static/overview_pending.js?v=20261204-live"></script>
+<script src="/static/live_read.js?v=20261212-1"></script>
+<script src="/static/monitoring.js?v=20261212-2"></script>
+<script src="/static/overview_pending.js?v=20261212-1"></script>
 {% endblock %}

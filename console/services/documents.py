@@ -1403,4 +1403,6 @@ class DocumentServiceMixin:
             handler.send_header(name, value)
         handler.send_header("Content-Length", str(len(response_payload)))
         handler.end_headers()
-        handler.wfile.write(response_payload)
+        from shared.read_performance import stage
+        with stage("send_ms"):
+            handler.wfile.write(response_payload)

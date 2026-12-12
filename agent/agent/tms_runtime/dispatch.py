@@ -213,6 +213,66 @@ def _error_payload(exc: BaseException, *, override_type: str | None = None, over
     }
 
 
+# The stale import repair in _load_callable can replace package-level modules.
+_MODULE_LOAD_LOCK = threading.RLock()
+
+
+def _prepare_target(name: str, params: dict[str, Any], require_account: bool):
+    """Resolve local account state and load scripts away from the ASGI event loop."""
+    target = TARGETS[name]
+    input_params = dict(params)
+    required_account_field = TARGET_REQUIRED_ACCOUNT_FIELDS.get(name, "")
+    required_account_parts = required_account_field.split("_")
+    required_account_alias = required_account_parts[0] + "".join(
+        part.title() for part in required_account_parts[1:]
+    )
+    if required_account_field and not str(
+        input_params.get(required_account_field)
+        or input_params.get(required_account_alias)
+        or ""
+    ).strip():
+        raise TMSAuthStateError(
+            "AUTH_REQUIRED",
+            "该自动化必须由项目设置显式传入绑定账号，禁止选择默认账号。",
+        )
+    primary_role_binding = TARGET_PRIMARY_ACCOUNT_ROLE_FIELDS.get(name)
+    if primary_role_binding is not None:
+        effective_params = resolve_role_account_params(
+            input_params,
+            account_field=primary_role_binding["account_field"],
+            output_account_field=primary_role_binding["output_account_field"],
+            output_session_profile_field=primary_role_binding[
+                "output_session_profile_field"
+            ],
+        )
+    else:
+        default_system = TARGET_ACCOUNT_SYSTEMS.get(name, "")
+        if name == "tracking_query":
+            from agent.tms_runtime.scripts.tracking_query import _resolve_tracking_number, detect_tracking_provider
+            provider = str(input_params.get("provider") or "").strip().lower()
+            if provider not in {"ronghui", "yunda", "zhuanxian"}:
+                provider = detect_tracking_provider(_resolve_tracking_number(input_params))
+            default_system = provider if provider in {"ronghui", "yunda"} else ""
+        elif name == "customer_service_problem":
+            default_system = str(input_params.get("platform") or "")
+        effective_params = resolve_account_params(
+            input_params,
+            default_system=default_system,
+            default_purpose=TARGET_ACCOUNT_PURPOSES.get(name, ""),
+        )
+        if require_account and default_system and not effective_params.get("account_id"):
+            raise TMSAuthStateError("AUTH_REQUIRED", "该业务查询未能确定实际业务账号，请检查账号设置。")
+    for role_binding in TARGET_ACCOUNT_ROLE_FIELDS.get(name, []):
+        effective_params = resolve_role_account_params(
+            effective_params,
+            account_field=role_binding["account_field"],
+            output_session_profile_field=role_binding.get("output_session_profile_field", "session_profile"),
+        )
+    with _MODULE_LOAD_LOCK:
+        fn = _load_callable(target)
+    return fn, effective_params
+
+
 async def execute_target(name: str, req: TaskRequest, *, wait_for_stop: bool = False,
                          read_lifecycle: Any = None) -> tuple[int, dict[str, Any]]:
     semaphore = _SEMAPHORES[name]
@@ -229,56 +289,9 @@ async def execute_target(name: str, req: TaskRequest, *, wait_for_stop: bool = F
         started = time.time()
         original_page_cancelled = None
         try:
-            target = TARGETS[name]
-            input_params = dict(req.params)
-            required_account_field = TARGET_REQUIRED_ACCOUNT_FIELDS.get(name, "")
-            required_account_parts = required_account_field.split("_")
-            required_account_alias = required_account_parts[0] + "".join(
-                part.title() for part in required_account_parts[1:]
+            fn, effective_params = await call_blocking(
+                _prepare_target, name, req.params, read_lifecycle is not None, timeout_sec=req.timeout_sec,
             )
-            if required_account_field and not str(
-                input_params.get(required_account_field)
-                or input_params.get(required_account_alias)
-                or ""
-            ).strip():
-                raise TMSAuthStateError(
-                    "AUTH_REQUIRED",
-                    "该自动化必须由项目设置显式传入绑定账号，禁止选择默认账号。",
-                )
-            primary_role_binding = TARGET_PRIMARY_ACCOUNT_ROLE_FIELDS.get(name)
-            if primary_role_binding is not None:
-                effective_params = resolve_role_account_params(
-                    input_params,
-                    account_field=primary_role_binding["account_field"],
-                    output_account_field=primary_role_binding["output_account_field"],
-                    output_session_profile_field=primary_role_binding[
-                        "output_session_profile_field"
-                    ],
-                )
-            else:
-                default_system = TARGET_ACCOUNT_SYSTEMS.get(name, "")
-                if name == "tracking_query":
-                    from agent.tms_runtime.scripts.tracking_query import _resolve_tracking_number, detect_tracking_provider
-                    provider = str(input_params.get("provider") or "").strip().lower()
-                    if provider not in {"ronghui", "yunda", "zhuanxian"}:
-                        provider = detect_tracking_provider(_resolve_tracking_number(input_params))
-                    default_system = provider if provider in {"ronghui", "yunda"} else ""
-                elif name == "customer_service_problem":
-                    default_system = str(input_params.get("platform") or "")
-                effective_params = resolve_account_params(
-                    input_params,
-                    default_system=default_system,
-                    default_purpose=TARGET_ACCOUNT_PURPOSES.get(name, ""),
-                )
-                if read_lifecycle is not None and default_system and not effective_params.get("account_id"):
-                    raise TMSAuthStateError("AUTH_REQUIRED", "该业务查询未能确定实际业务账号，请检查账号设置。")
-            for role_binding in TARGET_ACCOUNT_ROLE_FIELDS.get(name, []):
-                effective_params = resolve_role_account_params(
-                    effective_params,
-                    account_field=role_binding["account_field"],
-                    output_session_profile_field=role_binding.get("output_session_profile_field", "session_profile"),
-                )
-            fn = _load_callable(target)
             if name == "yunda_waybill_proxy":
                 # to_thread survives wait_for cancellation. A queued raw page
                 # request must not start network I/O after this caller expires.

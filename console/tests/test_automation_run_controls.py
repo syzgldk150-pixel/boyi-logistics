@@ -195,8 +195,8 @@ class AutomationRunControlsTemplateTests(unittest.TestCase):
 
         catch_index = source.index('termStatus.textContent = "状态读取失败";')
         catch_block = source[catch_index : catch_index + 500]
-        self.assertIn("setTimeout(pollOutput, document.hidden ? 5000 : 3000)", catch_block)
-        self.assertIn("if (trackingRun)", catch_block)
+        self.assertIn("setTimeout(pollOutput, [2000, 5000, 15000][outputRetry++] || 60000)", catch_block)
+        self.assertIn("if (trackingRun && err.retryable !== false)", catch_block)
 
     def test_terminal_poll_lifecycle_executes_in_node(self):
         source = (Path(__file__).resolve().parents[1] / "templates" / "automation.html").read_text(
@@ -363,12 +363,12 @@ async function exercise(failure, conflict = false) {
   } else {
     await advance();
   }
-  assert.equal(feedback.at(-1).title, "状态暂不可用");
+  assert.equal(feedback.at(-1).title, "运行状态暂时无法确认");
   assert.equal(termStatus.textContent, "状态读取失败");
   assert.equal(context.runUiState.invocationId, "accepted-run");
   assert.equal(context.runUiState.pendingRun, true);
   assert.equal(runBtn.dataset.runMode, conflict ? "refresh" : "cancel", "failed polling must not expose another submit action");
-  assert.equal([...timers.values()][0].delay, 3000);
+  assert.equal([...timers.values()][0].delay, 2000);
 
   responses.push(response({...queue, status: "RUNNING", queued: false, running: true,
     execution_phase: "source_read", stage_description: "正在读取数据"}));

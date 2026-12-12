@@ -203,4 +203,7 @@ def test_ronghui_partial_category_surfaces_the_failed_account_on_the_platform():
         payload = monitoring._source_snapshot("ronghui", updated_at="2026-11-27 12:00:00")
     assert collect.call_args.args[0] is monitoring._open_session
     assert payload["status"] == "partial" and payload["status_label"] == "部分来源不可用"
-    assert "大祥S站账号" in payload["message"] and payload["total_count"] == 2
+    assert "大祥S站账号" in payload["message"]
+    assert payload["categories"][0]["count"] == 2
+    assert payload["total_count"] is payload["exception_count"] is None
+    assert monitoring._build_totals([payload])["total_pending"] is None

@@ -2,6 +2,7 @@
 
 from typing import Any, Mapping
 import re
+import time
 
 from console.app_support import *  # noqa: F403
 from console.services.automation_projects import *  # noqa: F403
@@ -24,6 +25,7 @@ from console.services.automation_preview_support import (
 from console.navigation import automation_quick_plugins_for_user
 from shared.plugin_invocation_repository import ACTIVE_INVOCATION_STATUSES, TERMINAL_INVOCATION_STATUSES
 from console.services.automation_invocation_output import invocation_output_lines, invocation_start_feedback
+from shared.read_performance import BUDGETS, stage
 from console.services.automation_invocation_history import AutomationInvocationHistoryMixin
 
 INVOCATION_STATUSES = ACTIVE_INVOCATION_STATUSES | TERMINAL_INVOCATION_STATUSES
@@ -281,36 +283,36 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
             == "ConsolePartialNavigation"
         )
 
+        live_list = request_headers.get("X-Boyi-Automation-List") == "1"
+        if (module == "automation" and getattr(handler, "command", "") == "GET" and not live_list
+                and ("text/html" in request_headers.get("Accept", "") or partial_navigation)):
+            template = self.template_env.get_template("automation_loading.html")
+            self._send_html(handler, template.render(app_title=self.settings.app_title, settings=self.settings))
+            return
+
         automation_db_warning = ""
         try:
-            scheduled_rows = self.repository.list_scheduled_tasks()
+            with stage("db_ms"):
+                scheduled_rows = self.repository.list_scheduled_tasks()
         except Exception as exc:
-            LOGGER.warning("Failed to load automations from repository: %s", exc)
+            LOGGER.warning("Automation schedule read failed: %s", type(exc).__name__)
             scheduled_rows = []
-            automation_db_warning = normalize_feedback_text(
-                f"自动化任务数据库当前不可达，任务列表已临时降级为空。详情：{exc}"
-            )
+            automation_db_warning = "任务数据库暂时无法读取，请稍后重试。"
+            if live_list:
+                self._send_json(handler, 503, {"ok": False, "error_code": "SCHEDULE_DB_UNAVAILABLE",
+                                               "message": automation_db_warning, "retryable": True})
+                return
 
-        # Keep-alive connections reuse the handler; never carry an old age.
-        handler.automation_catalog_snapshot_age_seconds = None
+        handler.catalog_http_status = None
         if query.get("refresh_resources") == ["1"]:
             plugin_catalog = self._load_automation_plugin_catalog(
                 handler, module=module, summary=True,
                 refresh_resources=True,
             )
         else:
-            # Sidebar clicks and full page loads both show the last safe
-            # snapshot at once and refresh it in the background.
             plugin_catalog = self._load_automation_plugin_catalog(
-                handler, module=module, summary=True,
-                prefer_stale=True,
+                handler, module=module, summary=True, live=True,
             )
-        snapshot_age = getattr(handler, "automation_catalog_snapshot_age_seconds", None)
-        automation_catalog_snapshot_notice = (
-            f"列表为约 {max(1, round(snapshot_age / 60))} 分钟前的状态，正在后台更新"
-            if isinstance(snapshot_age, (int, float)) and snapshot_age >= 300
-            else ""
-        )
         (
             automation_plugin_packages,
             automation_plugin_instances,
@@ -319,6 +321,15 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
             automation_plugin_warning,
             can_manage_plugins,
         ) = plugin_catalog
+        if automation_plugin_warning and live_list:
+            status = handler.catalog_http_status
+            forbidden = status in {401, 403}
+            self._send_json(handler, status if forbidden else 502, {
+                "ok": False, "error_code": "CATALOG_ACCESS_DENIED" if forbidden else "CATALOG_UNAVAILABLE",
+                "message": "登录已失效或没有查看权限。" if forbidden else "插件目录暂时无法读取。",
+                "retryable": not forbidden,
+            })
+            return
         plugin_instances_by_id = {
             str(item["automation_id"]): item for item in automation_plugin_instances
         }
@@ -698,7 +709,6 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
             automation_plugin_instances=automation_plugin_instances,
             unsupported_automation_ids=unsupported_automation_ids,
             automation_plugin_warning=automation_plugin_warning,
-            automation_catalog_snapshot_notice=automation_catalog_snapshot_notice,
             can_manage_plugins=can_manage_plugins,
             automation_plugin_filter=plugin_filter,
             automation_quick_ids=list(automation_quick_plugins_for_user(getattr(handler, "current_admin_user", None))) if module == "automation" else [],
@@ -1258,24 +1268,21 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
         started_at = str(query.get("started_at", [""])[0]).strip()
         invocation_id = str(query.get("invocation_id", [""])[0]).strip()
         if invocation_id:
+            deadline = time.monotonic() + BUDGETS["output"][1]
             result = self._agent_request(
                 "GET",
                 f"/internal/v1/automation-invocations/{quote(invocation_id, safe='')}",
-                timeout=5,
+                timeout=BUDGETS["output"][1],
                 console_principal=trusted_context["_console_principal"],
             )
             if not result.get("ok"):
-                self._send_json(
-                    handler,
-                    HTTPStatus.BAD_GATEWAY,
-                    {
-                        "lines": [],
-                        "running": False,
-                        "offset": 0,
-                        "total": 0,
-                        "error": "任务状态暂时无法读取，请稍后刷新。",
-                    },
-                )
+                status = result.get("status")
+                retryable = status not in {400, 401, 403, 404, 422}
+                self._send_json(handler, HTTPStatus.BAD_GATEWAY if retryable else status, {
+                    "ok": False, "lines": [], "running": None, "pending": None, "offset": 0, "total": None,
+                    "error_code": result.get("error_code") or "INVOCATION_UNAVAILABLE",
+                    "retryable": retryable, "error": "运行状态暂时无法确认。",
+                })
                 return
             data = result.get("data") if isinstance(result.get("data"), dict) else {}
             run = data
@@ -1293,8 +1300,8 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
             if (run.get("invocation_id") != invocation_id or not self._automation_project_id(task_id)
                     or run.get("automation_id") != task_id or status not in terminal_statuses | active_statuses):
                 self._send_json(handler, HTTPStatus.BAD_GATEWAY, {
-                    "lines": [], "running": False, "pending": False, "offset": 0, "total": 0,
-                    "error": "本次执行记录不完整或不匹配，请刷新后查看。",
+                    "ok": False, "lines": [], "running": None, "pending": None, "offset": 0, "total": None,
+                    "retryable": False, "error": "本次执行记录不完整或不匹配，请刷新后查看。",
                     "error_code": "INVALID_INVOCATION_RESULT",
                 })
                 return
@@ -1419,7 +1426,7 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
                             f"/internal/v1/automation-projects/{quote(task_id, safe='')}"
                             f"/scan-previews/{quote(invocation_id, safe='')}"
                         ),
-                        timeout=5,
+                        timeout=max(0.05, min(5, deadline - time.monotonic())),
                         console_principal=trusted_context["_console_principal"],
                     )
                     if preview_result.get("ok"):
@@ -1463,7 +1470,7 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
                             f"/internal/v1/automation-projects/{quote(task_id, safe='')}"
                             f"/selection-previews/{quote(invocation_id, safe='')}"
                         ),
-                        timeout=5,
+                        timeout=max(0.05, min(5, deadline - time.monotonic())),
                         console_principal=trusted_context["_console_principal"],
                     )
                     if preview_result.get("ok"):
@@ -1548,8 +1555,9 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
             self._send_json(handler, HTTPStatus.OK, payload)
             return
         self._send_json(handler, HTTPStatus.BAD_REQUEST, {
-            "error": "缺少本次执行标识，请从插件卡片发起新执行。",
-            "running": False, "pending": False, "lines": [], "offset": 0, "total": 0,
+            "ok": False, "error_code": "INVOCATION_ID_REQUIRED", "retryable": False,
+            "error": "缺少本次执行标识，请从执行记录中选择任务。",
+            "running": None, "pending": None, "lines": [], "offset": 0, "total": None,
         })
 
     def _collect_automation_task_submission(

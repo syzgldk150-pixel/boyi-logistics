@@ -241,7 +241,7 @@ class MonitoringConsoleTests(unittest.TestCase):
 
         self.assertIn("data-monitoring-dashboard", template)
         self.assertIn('/static/monitoring.js?v=', template)
-        self.assertIn("new EventSource('/monitoring/stream')", script)
+        self.assertNotIn("new EventSource(", script)
         self.assertIn("/monitoring/items?", script)
         self.assertNotIn("data-monitoring-daily-sign", template)
         self.assertNotIn("/monitoring/daily-sign", script)
@@ -251,17 +251,17 @@ class MonitoringConsoleTests(unittest.TestCase):
         self.assertNotIn("R13 实时未签明细", template)
         self.assertIn("AbortController", script)
         self.assertIn("addEventListener('click', (event)", script)
-        self.assertIn("prefer_cached=1", script)
+        self.assertIn("force=1&prefer_cached=0", script)
         self.assertIn("data-monitoring-agent-status", template)
         self.assertIn("renderSummaryUnavailable", script)
         self.assertIn("智能服务不可用", template)
         stylesheet = (CONSOLE_DIR / "static" / "style.css").read_text(encoding="utf-8")
         self.assertIn(".notice[hidden] { display: none !important; }", stylesheet)
-        self.assertIn("monitoringRequestTimeoutMs = 8000", script)
-        self.assertIn("monitoringItemsTimeoutMs = 75000", script)
-        self.assertIn("controller, true, monitoringItemsTimeoutMs", script)
-        self.assertIn("fetchMonitoringJson", script)
-        self.assertIn("signal: controller.signal", script)
+        helper = (CONSOLE_DIR / "static" / "live_read.js").read_text(encoding="utf-8")
+        self.assertIn("timeout = 55000", helper)
+        self.assertIn("8000", helper)
+        self.assertIn("fetchItemsJson", script)
+        self.assertIn("signal: child.signal", script)
         self.assertNotIn(">--<", template)
         self.assertNotIn("catch(() => undefined)", script)
 
@@ -286,16 +286,17 @@ class MonitoringConsoleTests(unittest.TestCase):
         self.assertIn("typeof value === 'number'", script)
         self.assertIn(" : '—'", script)
         self.assertIn("缓存已过期", script)
-        self.assertIn("以下为上次取得的内容，尚未更新", script)
+        self.assertNotIn("以下为上次取得的内容，尚未更新", script)
 
     def test_portal_pauses_background_refresh_and_preserves_selected_category(self):
         script = (CONSOLE_DIR / "static" / "monitoring.js").read_text(encoding="utf-8")
 
-        self.assertIn("visibilitychange", script)
+        helper = (CONSOLE_DIR / "static" / "live_read.js").read_text(encoding="utf-8")
+        self.assertIn("visibilitychange", helper)
         self.assertIn("Boolean(pageRoot?.hidden)", script)
         self.assertIn("onPageCleanup", script)
-        self.assertIn("source?.close()", script)
-        self.assertIn("window.clearInterval(summaryTimer)", script)
+        self.assertIn("active?.controller.abort()", helper)
+        self.assertIn("clearTimeout(timer)", helper)
         self.assertIn("item.items_supported && item.count !== 0", script)  # merged list skips empty categories
         self.assertIn("itemsRequest?.key === key && !force", script)
         self.assertIn("seq !== itemsRequestSeq", script)
@@ -334,6 +335,8 @@ class MonitoringConsoleTests(unittest.TestCase):
             requests.append(url)
             if url == "https://console.test/":
                 route.fulfill(body=template, content_type="text/html; charset=utf-8")
+            elif "/static/live_read.js?" in url:
+                route.fulfill(path=CONSOLE_DIR / "static" / "live_read.js", content_type="application/javascript")
             elif "/static/monitoring.js?" in url:
                 route.fulfill(body=script, content_type="application/javascript; charset=utf-8")
             elif "/monitoring/summary?" in url:
@@ -376,12 +379,13 @@ class MonitoringConsoleTests(unittest.TestCase):
                 self.assertEqual(0, page.locator("[data-monitoring-daily-sign]").count())
 
                 page.locator("[data-monitoring-refresh]").click()
-                page.wait_for_function(f"{ronghui_metric} === '5'")
+                page.wait_for_function(f"{ronghui_metric} === '4'")
                 self.assertIn("force=1", summary_requests[1])
-                self.assertIn("prefer_cached=0", summary_requests[2])
+                self.assertEqual(2, len(summary_requests))
+                self.assertIn("prefer_cached=0", summary_requests[1])
 
                 page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
-                page.wait_for_function(f"{ronghui_metric} === '6'")
+                page.wait_for_function(f"{ronghui_metric} === '5'")
                 self.assertFalse(any("/monitoring/daily-sign" in url for url in requests), requests)
 
 

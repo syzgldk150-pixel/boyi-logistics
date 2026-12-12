@@ -623,8 +623,10 @@ class AutomationControlPlaneCutoverTests(unittest.TestCase):
         )
 
         payload = app.sent[1]
-        self.assertFalse(payload["running"])
-        self.assertFalse(payload["pending"])
+        self.assertIsNone(payload["running"])
+        self.assertIsNone(payload["pending"])
+        self.assertIsNone(payload["total"])
+        self.assertFalse(payload["retryable"])
         self.assertEqual(HTTPStatus.BAD_GATEWAY, app.sent[0])
         self.assertEqual("INVALID_INVOCATION_RESULT", payload["error_code"])
 

@@ -76,7 +76,7 @@ def test_summary_policy_is_used_without_a_second_request_and_rejects_ambiguity(p
         assert tasks[1]["can_run_now"] is True
 
 
-def test_shared_display_cache_still_separates_roles_and_rechecks_session():
+def test_display_cache_is_scoped_to_actor_and_role_and_rechecks_session():
     service = LocalDocFlowApp.__new__(LocalDocFlowApp)
     service._mysql_console_principal = lambda user: user
     requests = []
@@ -87,10 +87,12 @@ def test_shared_display_cache_still_separates_roles_and_rechecks_session():
     def load(actor, roles):
         return service._load_automation_plugin_catalog(SimpleNamespace(current_admin_user={"actor_id": actor, "roles": roles}), module="finance", summary=True)
     load("admin-a", ["super_admin"])
-    load("admin-b", ["super_admin"])
+    load("admin-a", ["super_admin"])
     assert len(requests) == 1
-    load("admin-a", ["admin"])
+    load("admin-b", ["super_admin"])
     assert len(requests) == 2
+    load("admin-a", ["admin"])
+    assert len(requests) == 3
     service._clear_automation_plugin_catalog_cache()
     load("admin-b", ["super_admin"])
-    assert len(requests) == 3
+    assert len(requests) == 4

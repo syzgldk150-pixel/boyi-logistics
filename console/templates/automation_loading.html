@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}自动化 | {{ app_title }}{% endblock %}
+{% block body_class %}automation-page{% endblock %}
+{% block breadcrumb %}自动化{% endblock %}
+{% block subtitle %}脚本、定时任务与运行状态{% endblock %}
+{% block content %}
+<section data-automation-loading aria-busy="true">
+  <div class="automation-filter-notice" role="status" aria-live="polite">
+    <span data-list-message>正在读取自动化任务…</span>
+    <button type="button" data-list-retry class="ghost-btn" hidden>重新加载</button>
+    <a href="/login" data-list-login hidden>重新登录</a>
+  </div>
+  <div data-list-skeleton aria-hidden="true"><div class="module-loading-list">
+    {% for _ in range(3) %}
+    <article class="module-loading-card"><span></span><span></span><span></span></article>
+    {% endfor %}
+  </div></div>
+</section>
+{% endblock %}
+{% block scripts %}
+{{ super() }}
+<script src="/static/live_read.js?v=20261212-1"></script>
+<script src="/static/automation_loading.js?v=20261212-1"></script>
+{% endblock %}

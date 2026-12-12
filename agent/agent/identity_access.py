@@ -5,6 +5,7 @@ import re
 
 from agent.orchestration.models import Actor, ActorType, OrchestrationError
 from agent.automation_plugins.catalog_read_scope import catalog_read_scope
+from shared import read_performance as metrics
 from shared.identity_permissions import plugin_permission
 from shared.identity_routes import agent_permission
 from shared.release_identity import is_release_operation
@@ -25,7 +26,9 @@ def require_project_access(policy, actor, automation_id, *, entrypoint="", conne
         raise OrchestrationError("IDENTITY_PERMISSION_DENIED", "当前身份没有执行或查看此插件的权限。")
 
 
+@metrics.stage("access_db_ms")
 def authorize_console_request(access, policy, principal, method, path):
+    metrics.worker_started("auth_queue_ms")
     # The middleware already verified the internal token and request signature.
     # Release probes have no database account and authorize only their exact
     # operational endpoint. Every business request still resolves a live account.
@@ -57,9 +60,9 @@ def authorize_console_request(access, policy, principal, method, path):
             if row:
                 require_project_access(policy, actor, row["automation_id"], entrypoint="console")
                 return
-    permission = agent_permission(method, path)
-    allowed = access.allows(actor, permission)
     if path in {"/internal/v1/automation/plugins/catalog", "/internal/v1/automation-project-policies"}:
         allowed = any(access.allows(actor, p) for p in ("plugins.execute:view", "finance:view", "customer_service:view"))
+    else:
+        allowed = access.allows(actor, agent_permission(method, path))
     if not allowed:
         raise OrchestrationError("IDENTITY_PERMISSION_DENIED", "当前身份没有此功能权限。")

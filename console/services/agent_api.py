@@ -1,6 +1,11 @@
 """Single Console-to-Agent HTTP boundary."""
 
+import copy
+import threading
 import uuid
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+
+from shared import read_performance as read_metrics
 from urllib.parse import unquote, urlsplit
 
 from console.app_support import *  # noqa: F403
@@ -10,6 +15,33 @@ from shared.service_identity import (
 )
 
 _SESSION_USER_UNSET = object()
+_READ_LOCK = threading.Lock()
+_READS: dict[tuple, Future] = {}
+
+
+def _share_read(key, call, timeout):
+    # Only the concurrent readers share a result, never a later retry.
+    with _READ_LOCK:
+        future = _READS.get(key)
+        owner = future is None
+        if owner:
+            future = _READS[key] = Future()
+    if not owner:
+        try:
+            with read_metrics.stage("shared_wait_ms"):
+                return copy.deepcopy(future.result(timeout=timeout))
+        except FutureTimeout:
+            return {"ok": False, "status": 504, "error_code": "agent_timeout", "error": "读取超时，请重试。"}
+    try:
+        result = call()
+        future.set_result(result)
+        return result
+    except BaseException as error:
+        future.set_exception(error)
+        raise
+    finally:
+        with _READ_LOCK:
+            _READS.pop(key, None)
 
 
 def mysql_console_principal(
@@ -172,7 +204,21 @@ class AgentApiServiceMixin:
                     "error": str(exc),
                 }
 
+        if read_metrics.request_id():
+            headers["X-Request-ID"] = read_metrics.request_id()
         request = Request(url, data=body, headers=headers, method=method.upper())
+        route = read_metrics.route_name(endpoint)
+
+        def send():
+            with read_metrics.stage("agent_ms"):
+                return self._send_agent_json(request, endpoint, timeout)
+
+        if (method == "GET" and body is None and signed_principal and route in {"summary", "items", "pending", "output"}):
+            identity = json.dumps(signed_principal, sort_keys=True, ensure_ascii=False)
+            return _share_read((id(self), identity, endpoint), send, timeout or read_metrics.BUDGETS[route][1])
+        return send()
+
+    def _send_agent_json(self, request, endpoint, timeout):
         try:
             if timeout is None:
                 response_handle = urlopen(request)

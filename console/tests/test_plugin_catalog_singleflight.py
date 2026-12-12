@@ -122,6 +122,7 @@ def test_stale_partial_navigation_returns_snapshot_and_refreshes_once_in_backgro
     assert started.wait(3)
     # The background read keeps the identity captured by the triggering request.
     actor.current_admin_user["id"] = "changed-after-request"
+    actor = SimpleNamespace(current_admin_user={"id": "one", "role": "super_admin"})
     assert service._load_automation_plugin_catalog(
         actor, module="automation", summary=True, prefer_stale=True) == result("old")
     release.set()
@@ -186,3 +187,28 @@ def test_catalog_with_a_switching_instance_is_cached_only_briefly(monkeypatch):
     clock[0] += automation_projects.AUTOMATION_CATALOG_FRESH_SECONDS - 1
     load()
     assert len(calls) == 2
+
+
+def test_live_list_bypasses_even_fresh_catalog_and_keeps_same_role_actors_separate():
+    calls = []
+
+    def read(handler, **scope):
+        calls.append(handler.current_admin_user["id"])
+        if len(calls) == 3:
+            handler.catalog_http_status = 403
+            return ([], [], [], frozenset(), "没有查看权限", False)
+        return result(str(len(calls)))
+
+    service = make_service(read)
+    first = SimpleNamespace(current_admin_user={"id": "one", "role": "admin"})
+    second = SimpleNamespace(current_admin_user={"id": "two", "role": "admin"})
+    read_catalog = service._load_automation_plugin_catalog
+    scope = {"module": "automation", "summary": True}
+    assert read_catalog(first, **scope) == result("1")
+    assert read_catalog(second, **scope) == result("2")
+    assert read_catalog(first, live=True, **scope)[4] == "没有查看权限"
+    assert first.catalog_http_status == 403
+    assert read_catalog(first, live=True, **scope) == result("4")
+    assert calls == ["one", "two", "one", "one"]
+    assert not service._automation_catalog_inflight
+    assert read_catalog(first, **scope) == result("5")

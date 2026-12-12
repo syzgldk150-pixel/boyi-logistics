@@ -560,15 +560,22 @@ class AutomationPluginManagementService:
         self, *, actor: Actor, module: str | None = None, summary: bool = False,
         policy_projection: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        from contextlib import nullcontext
+        from contextlib import ExitStack, nullcontext
 
+        from shared import read_performance as metrics
+
+        metrics.worker_started()
         reader = getattr(self._catalog, "read_scope", None)
-        with reader() if callable(reader) else nullcontext():
-            result = self._catalog_projection(actor=actor, module=module, summary=summary)
+        with ExitStack() as stack:
+            with metrics.stage("catalog_lock_ms"):
+                stack.enter_context(reader() if callable(reader) else nullcontext())
+            with metrics.stage("catalog_ms"):
+                result = self._catalog_projection(actor=actor, module=module, summary=summary)
             if policy_projection is not None:
                 identities = [item["automation_id"] for item in result.get("instances", [])]
                 try:
-                    result["project_policies"] = policy_projection(identities)
+                    with metrics.stage("policy_db_ms"):
+                        result["project_policies"] = policy_projection(identities)
                 except Exception:
                     result["project_policies"] = {"items": [], "error_code": "PROJECT_POLICY_SERVICE_UNAVAILABLE"}
             return result

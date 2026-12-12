@@ -42,7 +42,7 @@ def test_items_route_forwards_only_source_category_page_and_force():
         "system": ["yunda"], "category_id": ["yunda:work_orders"], "page": ["2"], "force": ["1"],
     }
     assert payload is None
-    assert timeout == 75
+    assert timeout == 50
     assert app.sent_status == HTTPStatus.OK
     assert app.sent_payload == app.result["data"]
 

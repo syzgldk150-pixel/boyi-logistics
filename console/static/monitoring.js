@@ -40,12 +40,8 @@
       hint: '融辉“订单管理”等我方接的单、我方下单未揽收的代取件与韵达待接单的调拨件（待接单的后台会自动接单）' },
     'announcements': { label: '公告', tone: 'info', sum: ['ronghui:announcements'], note: [] }
   };
-  const monitoringRequestTimeoutMs = 8000;
-  const monitoringItemsTimeoutMs = 75000;
-  let source = null;
-  let summaryTimer = 0;
-  let refreshTimer = 0;
-  let refreshCooldown = false;
+  const live = window.BoyiLiveRead;
+  let itemRetryTimer, itemAttempt = 0, blocked = false;
   let latestSnapshotKey = '';
   let latestItemsSnapshotKey = '';
   let latestSnapshot = null;
@@ -53,14 +49,12 @@
   let activeOpenUrl = '';
   let currentPage = 1;
   let displayedItemsKey = '';
-  let displayedItemsUpdatedAt = '';
   let itemsRequest = null;
   let itemsRequestSeq = 0;
-  let summaryRequest = null;
   let disposed = false;
   // Message-center tabs: one source filter plus the customer-service “待确认” tab.
   let activeSource = 'all';
-  let pendingState = { available: false, total: null };
+  let pendingState = { loading: Boolean(els.pendingMetric), available: false, total: null };
   let pendingActive = false;
   // There are no category tabs (2026-11-19): the list always merges the pending problems and every
   // category with messages, narrowed only by the 全部/韵达/融辉 switch. A metric card can still narrow it to
@@ -217,34 +211,67 @@
     els.refresh.setAttribute('aria-busy', String(busy));
   }
 
-  async function fetchMonitoringJson(url, controller = new AbortController(), allowFailure = false, timeoutMs = monitoringRequestTimeoutMs) {
-    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  async function fetchItemsJson(url, controller) {
+    // Each category has its own deadline. Cancelling the tab still stops the whole group.
+    const child = new AbortController();
+    const abort = () => child.abort();
+    controller.signal.addEventListener('abort', abort, { once: true });
+    const timeout = setTimeout(abort, 55000);
+    const slow = setTimeout(() => {
+      if (itemsRequest?.controller === controller && !pageHidden()) setItemsStatus(live.slowText);
+    }, 8000);
     try {
-      const response = await pageFetch(url, { credentials: 'same-origin', signal: controller.signal });
-      const payload = await response.json();
-      if (!response.ok || (!allowFailure && payload?.ok === false)) throw new Error(payload?.message || '智能服务不可用');
+      const response = await pageFetch(url, { credentials: 'same-origin', signal: child.signal, cache: 'no-store' });
+      const payload = await live.json(response);
+      if (child.signal.aborted) throw live.failure(504);
       return payload;
     } finally {
-      window.clearTimeout(timeout);
+      clearTimeout(timeout);
+      clearTimeout(slow);
+      controller.signal.removeEventListener('abort', abort);
     }
   }
 
-  function renderSummaryUnavailable() {
-    if (disposed) return;
-    latestSnapshotKey = '';
-    els.metrics.forEach((node) => setText(node.querySelector('[data-monitoring-metric-value]'), '—'));
-    const lastUpdate = latestSnapshot?.updated_at ? `，上次同步 ${latestSnapshot.updated_at}` : '';
-    setText(els.updated, `同步失败${lastUpdate}`);
+  function retryItems(retry, load) {
+    clearTimeout(itemRetryTimer);
+    if (!retry) { itemAttempt = 0; return; }
+    if (!pageHidden() && !blocked) itemRetryTimer = setTimeout(load, live.delays[itemAttempt++] || 60000);
+  }
+
+  function renderSummaryUnavailable(error, retry) {
+    if (pageHidden()) return;
+    blocked = !retry;
+    latestSnapshot = null;
+    latestSnapshotKey = latestAllKey = latestItemsSnapshotKey = '';
+    allEntries = [];
+    allPages.clear();
+    activeCategory = null;
+    clearItems();
+    renderMetrics([]);
+    setSyncFlags(null);
+    setSourceAlert([]);
+    setText(els.updated, retry ? '同步失败，正在重试' : '同步已暂停');
     if (els.updated) els.updated.dataset.status = 'error';
     els.agentStatus.hidden = false;
-    if (!latestSnapshot) {
-      els.systems.replaceChildren(element('p', 'monitor-empty', '智能服务不可用，消息来源暂时无法获取。'));
-      setItemsStatus('消息暂时无法获取，请稍后刷新。', 'error');
+    const message = retry ? '监控数据暂时无法获取，正在重试。' : error.message;
+    setText(els.detailSubtitle, activeSource === 'all' ? '韵达 · 融辉 全部待办，按时间排序' : `${shortSource('', activeSource)} 全部待办，按时间排序`);
+    const notice = els.agentStatus.querySelector('.notice-copy span');
+    setText(notice, message);
+    if (notice && error.status === 401) {
+      const login = element('a', 'text-link', '重新登录');
+      login.href = '/login';
+      notice.append(' ', login);
+    }
+    if (els.refresh) els.refresh.hidden = blocked;
+    els.reload.hidden = blocked;
+    if (els.more) els.more.hidden = true;
+    if (els.create) { els.create.replaceChildren(); createSignature = ''; }
+    if (els.createPanel) { els.createPanel.hidden = true; els.createPanel.replaceChildren(); }
+    els.systems.replaceChildren(element('span', 'monitor-total', '待办总数 —'));
+    if (pendingActive) {
+      root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
     } else {
-      setSourceAlert([`同步失败，以下为上次取得的分类${lastUpdate}`], 'error');
-      const hasItems = els.items.childElementCount > 0;
-      const previousUpdate = hasItems ? `上次更新：${displayedItemsUpdatedAt || '时间未提供'}。` : '';
-      setItemsStatus(`同步失败，当前内容尚未更新。${previousUpdate}请稍后刷新。`, 'error', hasItems);
+      renderAll([retry ? '暂时无法读取各平台消息。' : message]);
     }
   }
 
@@ -268,6 +295,10 @@
   }
 
   function allTabCount(shown) {
+    if (pendingState.loading || !latestSnapshot || latestSnapshot.systems.some((system) =>
+      (activeSource === 'all' || activeSource === system.system) && ['partial', 'error', 'auth_required'].includes(system.status))) return null;
+    if (pendingState.available && (pendingState.total === null ||
+        (activeSource !== 'all' && pendingState.total > pendingItems.length))) return null;
     const counts = shown.map((item) => item.count);
     if (pendingState.available) counts.push(activeSource === 'all' ? pendingState.total : sourcePendingItems().length);
     return counts.every((value) => typeof value === 'number') ? counts.reduce((sum, value) => sum + value, 0) : null;
@@ -284,8 +315,11 @@
 
   function allCategories(snapshot) {
     return (Array.isArray(snapshot?.systems) ? snapshot.systems : []).flatMap((system) =>
-      (Array.isArray(system.categories) ? system.categories : []).map((item) => ({
-        ...item, system: system.system, source_label: system.label || system.system,
+      (Array.isArray(system.categories) && !system.stale && !['error', 'auth_required'].includes(system.status)
+        ? system.categories : []).filter((item) => !item.stale).map((item) => ({
+        ...item, count: item.status === 'partial' ? null : item.count,
+        items_supported: item.items_supported && !['error', 'auth_required'].includes(item.status),
+        system: system.system, source_label: system.label || system.system,
         source_status: system.status, source_message: system.message, source_updated_at: system.updated_at,
         stale: Boolean(item.stale || system.stale || snapshot.stale)
       }))
@@ -332,7 +366,7 @@
 
   function renderSnapshot(snapshot) {
     if (pageHidden()) return;
-    if (snapshot?.ok === false) { renderSummaryUnavailable(); return; }
+    if (!Array.isArray(snapshot?.systems) || !snapshot.systems.length || snapshot.stale) throw live.failure(502);
     const key = JSON.stringify(snapshot);
     if (key === latestSnapshotKey) return;
     latestSnapshotKey = key;
@@ -342,6 +376,11 @@
     setText(els.updated, updated);
     if (els.updated) els.updated.dataset.status = snapshot.stale ? 'stale' : 'ok';
     const categories = allCategories(snapshot);
+    if (snapshot.systems.some((row) => row.stale || ['partial', 'error', 'auth_required'].includes(row.status))) {
+      clearItems();
+      allEntries = [];
+      allPages.clear();
+    }
     const previousKey = categoryKey(activeCategory);
     const sourceCategories = categories.filter((item) => activeSource === 'all' || item.system === activeSource);
     activeCategory = pendingActive || allActive ? null : sourceCategories.find((item) => categoryKey(item) === previousKey) || null;
@@ -355,7 +394,10 @@
     setSyncFlags(snapshot);
     renderMetrics(categories);
     if (window.feather) window.feather.replace();
-    if (pendingActive) return;
+    if (pendingActive) {
+      root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
+      return;
+    }
     if (allActive || !activeCategory) {
       const allKey = JSON.stringify([snapshot.updated_at, activeSource, cardFilter]);
       if (allKey !== latestAllKey) { latestAllKey = allKey; fetchAll(); }
@@ -392,7 +434,7 @@
       chip.append(element('span', '', metricDefs[cardFilter]?.label || '分类'), element('span', 'monitor-filter-chip-x', '×'));
       nodes.push(chip);
     } else if (allActive) {
-      nodes.push(element('span', 'monitor-total', total === null ? '待办数量待确认' : `共 ${fmt(total)} 条待办`));
+      nodes.push(element('span', 'monitor-total', total === null ? '待办总数 —' : `共 ${fmt(total)} 条待办`));
     } else {
       // A metric card narrowed the list; the chip says to what and clears it.
       const chip = element('button', 'monitor-filter-chip');
@@ -404,7 +446,7 @@
       chip.append(element('span', '', label), element('span', 'monitor-filter-chip-x', '×'));
       nodes.push(chip);
     }
-    if (!snapshot?.systems?.length) nodes.push(element('p', 'monitor-empty', '当前没有可读取的消息来源。'));
+    if (snapshot && !snapshot.systems?.length) nodes.push(element('p', 'monitor-empty', '当前没有可读取的消息来源。'));
     els.systems.replaceChildren(...nodes);
     // 分类自带的原页工具栏（融辉投诉方登记/申诉登记“新增”、韵达工单“接单”）收成标题栏的次级“新建”菜单
     // （frontend-spec 70 §5，2026-12-01）；只列该分类在当前来源与卡片筛选下可见、且原页允许的动作。
@@ -477,13 +519,13 @@
   }
 
   function clearItems() {
+    clearTimeout(itemRetryTimer);
     dropExpandedCard();
     deferredRender = null;
     itemsRequest?.controller.abort();
     itemsRequest = null;
     itemsRequestSeq += 1;
     displayedItemsKey = '';
-    displayedItemsUpdatedAt = '';
     els.items.replaceChildren();
     els.pagination.hidden = true;
     els.next.dataset.hasMore = 'false';
@@ -1229,9 +1271,9 @@
     const controller = new AbortController();
     itemsRequest = { key, controller };
     const params = new URLSearchParams({ system: selected.system, category_id: selected.category_id, page: String(currentPage) });
-    if (force) params.set('force', '1');
+    params.set('force', '1');
     try {
-      const payload = await fetchMonitoringJson(`/monitoring/items?${params}`, controller, true, monitoringItemsTimeoutMs);
+      const payload = await fetchItemsJson(`/monitoring/items?${params}`, controller);
       if (seq !== itemsRequestSeq) return;
       setText(els.detailSubtitle, `${selected.source_label} · ${selected.title || '消息分类'} · ${payload.status_label || selected.status_label || '状态未确认'}`);
       if (payload.ok === false) throw new Error(payload.message || '该来源的消息读取失败');
@@ -1241,8 +1283,8 @@
       dropExpandedCard();
       swapItems(payload.items.map((item) => createMessageItem(item, expanded)));
       if (window.feather) window.feather.replace();
+      retryItems(false);
       displayedItemsKey = key;
-      displayedItemsUpdatedAt = String(payload.updated_at || '');
       const stale = Boolean(payload.stale || selected.stale);
       const updated = payload.updated_at ? `更新于 ${payload.updated_at}` : '更新时间未提供';
       const note = payload.items.length ? (payload.message || '') : (payload.message || '当前分类没有待处理消息或新回复。');
@@ -1253,8 +1295,10 @@
     } catch (error) {
       if (seq !== itemsRequestSeq || pageHidden()) return;
       const message = error?.name === 'AbortError' ? '消息读取超时，请刷新重试' : (error.message || '消息读取失败');
-      const previousUpdate = preserve ? `上次更新：${displayedItemsUpdatedAt || '时间未提供'}。` : '';
-      setItemsStatus(`${message}${preserve ? '；以下为上次取得的内容，尚未更新。' : '。'}${previousUpdate}`, 'error', preserve);
+      clearItems();
+      setItemsStatus(message, 'error');
+      if (error.status === 401 || error.status === 403) blocked = true;
+      retryItems(error.retryable !== false, fetchItems);
       els.next.dataset.hasMore = 'false';
     } finally {
       if (seq === itemsRequestSeq) {
@@ -1271,14 +1315,14 @@
 
   async function readCategoryPage(category, page, controller, force) {
     const params = new URLSearchParams({ system: category.system, category_id: category.category_id, page: String(page) });
-    if (force) params.set('force', '1');
+    params.set('force', '1');
     try {
-      const payload = await fetchMonitoringJson(`/monitoring/items?${params}`, controller, true, monitoringItemsTimeoutMs);
+      const payload = await fetchItemsJson(`/monitoring/items?${params}`, controller);
       if (payload.ok === false) throw new Error(payload.message || '读取失败');
       if (!Array.isArray(payload.items)) throw new Error('响应不完整');
       return { category, page, payload };
     } catch (error) {
-      return { category, page, error: error?.name === 'AbortError' ? '读取超时' : (error.message || '读取失败') };
+      return { category, page, retryable: error.retryable !== false, status: error.status, error: error?.name === 'AbortError' ? '读取超时' : (error.message || '读取失败') };
     }
   }
 
@@ -1301,18 +1345,22 @@
     const more = [...allPages.values()].some((entry) => entry.hasMore);
     if (els.more) els.more.hidden = !more;
     const notes = [];
-    if (!rows.length && !failed.length) notes.push('目前没有待处理消息。');
-    if (failed.length) notes.push(`以下来源读取失败：${failed.join('；')}`);
+    if (pendingState.loading && !cardFilter) notes.push('正在读取待确认问题件…');
+    if (pendingState.failure && !cardFilter) notes.push(pendingState.failure);
+    if (!rows.length && !failed.length && !notes.length && latestSnapshot?.systems.every(
+      (item) => !['error', 'partial', 'auth_required'].includes(item.status))) notes.push('目前没有待处理消息。');
+    if (failed.length) notes.push(latestSnapshot ? `以下来源读取失败：${failed.join('；')}` : failed.join('；'));
     setItemsStatus(notes.join('；'), failed.length ? 'error' : '');  // 副标题已写“按时间排序”，正常时不再多一行
   }
 
   function failures(results) {
-    return results.filter((result) => result.error)
-      .map(({ category, error }) => `${shortSource(category.source_label, category.system)}·${category.title || '消息分类'}${error}`);
+    return results.filter((result) => result.error || result.payload?.status === 'partial')
+      .map(({ category, error, payload }) => `${shortSource(category.source_label, category.system)}·${category.title || '消息分类'}${error || payload.message || '部分数据不可用'}`);
   }
 
   async function fetchAll(force = false) {
-    if (!allActive || pageHidden()) return;
+    if (!allActive || pageHidden() || blocked || !latestSnapshot) return;
+    clearTimeout(itemRetryTimer);
     itemsRequest?.controller.abort();
     const seq = ++itemsRequestSeq;
     const controller = new AbortController();
@@ -1336,7 +1384,17 @@
       payload.items.forEach((item) => allEntries.push({ item, category }));
       allPages.set(categoryKey(category), { category, page: 1, hasMore: payload.has_more === true });
     });
+    const denied = results.find((result) => [401, 403].includes(result.status));
+    if (denied) {
+      renderSummaryUnavailable(live.failure(denied.status), false);
+      return;
+    }
+    if (results.some((result) => result.error || result.payload?.status === 'partial')) {
+      dropExpandedCard();
+      deferredRender = null;
+    }
     renderAll(failures(results));
+    retryItems(results.some((result) => result.retryable), () => fetchAll(true));
     if (seq === itemsRequestSeq) {
       itemsRequest = null;
       setItemsBusy(false);
@@ -1355,10 +1413,12 @@
     const results = await Promise.all(pending.map((entry) => readCategoryPage(entry.category, entry.page + 1, controller, false)));
     if (els.more) els.more.disabled = false;
     if (seq !== itemsRequestSeq || pageHidden()) return;
+    const denied = results.find((result) => [401, 403].includes(result.status));
+    if (denied) { renderSummaryUnavailable(live.failure(denied.status), false); return; }
     const seen = new Set(allEntries.map(({ item, category }) => `${categoryKey(category)}:${item.id}`));
     results.forEach(({ category, page, payload }) => {
       const entry = allPages.get(categoryKey(category));
-      if (!payload) { entry.hasMore = false; return; }
+      if (!payload) return;
       payload.items.forEach((item) => {
         const key = `${categoryKey(category)}:${item.id}`;
         if (!seen.has(key)) { seen.add(key); allEntries.push({ item, category }); }
@@ -1367,6 +1427,7 @@
       entry.hasMore = payload.has_more === true;
     });
     renderAll(failures(results));
+    retryItems(results.some((result) => result.retryable), () => fetchAll(true));
     itemsRequest = null;
     setItemsBusy(false);
   }
@@ -1403,49 +1464,40 @@
     fetchAll();
   }
 
-  function preferCachedQueryValue(preferCached) {
-    return preferCached ? 'prefer_cached=1' : 'prefer_cached=0';
-  }
-
-  async function fetchSummary(force = false, preferCached = false) {
-    if (summaryRequest) return summaryRequest;
-    summaryRequest = fetchMonitoringJson(`/monitoring/summary?systems=yunda,ronghui&force=${force ? '1' : '0'}&${preferCachedQueryValue(preferCached)}`)
-      .then(renderSnapshot).catch(renderSummaryUnavailable).finally(() => { summaryRequest = null; });
-    return summaryRequest;
-  }
-
-  function startUpdates() {
-    if (pageHidden()) return;
-    fetchSummary(false, true);
-    if (window.EventSource && !source) {
-      source = new EventSource('/monitoring/stream');
-      source.addEventListener('snapshot', (event) => {
-        try { renderSnapshot(JSON.parse(event.data || '{}')); } catch (_) { renderSummaryUnavailable(); }
-      });
-      source.onerror = () => fetchSummary(false, true);
-    }
-    window.clearInterval(summaryTimer);
-    summaryTimer = window.setInterval(() => fetchSummary(false, true), 60000);
-  }
-
   function stopUpdates() {
-    source?.close();
-    source = null;
-    window.clearInterval(summaryTimer);
-    window.clearTimeout(refreshTimer);
+    clearTimeout(itemRetryTimer);
     itemsRequest?.controller.abort();
     itemsRequest = null;
     itemsRequestSeq += 1;
     setItemsBusy(false);
-    refreshCooldown = false;
     setRefreshing(false);
   }
+
+  const summary = live.create(root, {
+    read: async (signal) => {
+      if (blocked) throw live.failure(403);
+      return live.json(await pageFetch('/monitoring/summary?systems=yunda,ronghui&force=1&prefer_cached=0',
+        { credentials: 'same-origin', signal, cache: 'no-store' }));
+    },
+    pause: stopUpdates,
+    slow: (message) => setText(els.updated, message),
+    success(snapshot) {
+      if (!Array.isArray(snapshot.systems)) throw live.failure(502);
+      latestItemsSnapshotKey = latestSnapshotKey = latestAllKey = '';
+      renderSnapshot(snapshot);
+      return !snapshot.systems.some((system) => ['error', 'partial'].includes(system.status));
+    },
+    error: renderSummaryUnavailable
+  });
+
+  function fetchSummary() { return summary.load(); }
 
   els.open.addEventListener('click', () => {
     if (activeOpenUrl) window.open(activeOpenUrl, '_blank', 'noopener,noreferrer');
   });
   els.reload.addEventListener('click', () => {
     if (pendingActive) { root.dispatchEvent(new CustomEvent('overview:pending-reload')); return; }
+    if (!latestSnapshot) { fetchSummary(); return; }
     if (allActive) { fetchAll(true); return; }
     fetchItems(true);
   });
@@ -1466,7 +1518,7 @@
   els.pendingMetric?.addEventListener('click', selectPending);
   function onPendingState(event) {
     const detail = event.detail || {};
-    pendingState = { available: Boolean(detail.available), total: typeof detail.total === 'number' ? detail.total : null };
+    pendingState = { failure: detail.failure, available: Boolean(detail.available), total: typeof detail.total === 'number' ? detail.total : null };
     pendingItems = Array.isArray(detail.items) ? detail.items : [];
     if (!pendingState.available && pendingActive) {
       pendingActive = false;
@@ -1480,7 +1532,10 @@
       return;
     }
     renderTabs(latestSnapshot, allCategories(latestSnapshot));
-    if (allActive && latestSnapshot) fetchAll();
+    if (detail.failure && !pendingActive) {
+      els.items.querySelectorAll('.monitor-item--pending').forEach((node) => node.remove());
+    }
+    if (allActive && !itemsRequest && (latestSnapshot || lastFailures.length)) renderAll(lastFailures);
     if (pendingActive) root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
   }
   root.addEventListener('overview:pending', onPendingState);
@@ -1488,46 +1543,16 @@
   document.addEventListener('click', onDocumentClick);
   els.metrics.forEach((node) => node.addEventListener('click', () => selectCard(node.dataset.monitoringMetric)));
   els.refresh?.addEventListener('click', () => {
-    if (refreshCooldown) return;
-    refreshCooldown = true;
     setRefreshing(true);
-    Promise.allSettled([fetchSummary(true, true), allActive ? fetchAll(true) : fetchItems(true)]).finally(() => {
-      if (pageHidden()) return;
-      refreshTimer = window.setTimeout(() => {
-        fetchSummary(false, false);
-        refreshCooldown = false;
-        setRefreshing(false);
-      }, 1200);
-    });
+    root.dispatchEvent(new CustomEvent('overview:pending-reload'));
+    fetchSummary().finally(() => setRefreshing(false));
   });
-  function onVisibilityChange() {
-    if (pageHidden()) { stopUpdates(); return; }
-    latestItemsSnapshotKey = '';
-    latestSnapshotKey = '';
-    startUpdates();
-  }
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  const visibilityObserver = new MutationObserver(onVisibilityChange);
-  if (pageRoot) visibilityObserver.observe(pageRoot, { attributes: true, attributeFilter: ['hidden'] });
-  window.addEventListener('pagehide', stopUpdates);
-  function onPageShow(event) {
-    if (event.persisted) {
-      latestItemsSnapshotKey = '';
-      latestSnapshotKey = '';
-      startUpdates();
-    }
-  }
-  window.addEventListener('pageshow', onPageShow);
   window.ConsoleUI?.onPageCleanup(() => {
     disposed = true;
     stopUpdates();
-    visibilityObserver.disconnect();
     root.removeEventListener('overview:pending', onPendingState);
     document.removeEventListener('keydown', onKeydown);
     document.removeEventListener('click', onDocumentClick);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-    window.removeEventListener('pagehide', stopUpdates);
-    window.removeEventListener('pageshow', onPageShow);
   });
-  startUpdates();
+  fetchSummary();
 })();

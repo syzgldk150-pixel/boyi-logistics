@@ -80,6 +80,14 @@
   .waybill-pick input:checked { border-color: var(--text-primary); background: var(--text-primary); }
   .waybill-pick input:checked::before { transform: scale(1); }
   .waybill-pick input:disabled { cursor: not-allowed; }
+  @media (max-width: 767px) {
+    .auto-filter-row .automation-toolbar-field { height: 46px; }
+    .auto-filter-row :is(input, select),
+    .auto-card-actions :is(.auto-run-btn, .auto-expand-btn),
+    .auto-quick-dialog button, .auto-provider-tabs button, [data-invocation-refresh] {
+      min-width: 44px; min-height: 44px;
+    }
+  }
   @media (max-width: 639px) {
     .auto-quickbar { flex-wrap: wrap; }
     .auto-quickbar-hint { flex-basis: 100%; margin-left: 0; }
@@ -148,12 +156,6 @@
   </div>
   {% endif %}
 
-  {% if automation_catalog_snapshot_notice %}
-  <div class="automation-filter-notice" role="status" data-catalog-snapshot-notice>
-    <span>{{ automation_catalog_snapshot_notice }}</span>
-    <a href="{{ management_url }}">刷新</a>
-  </div>
-  {% endif %}
   {% if automation_plugin_warning %}
   <div class="auto-feedback auto-feedback--warning" role="status">
     <div class="auto-feedback-head">
@@ -213,6 +215,7 @@
         </select>
       </label>
     </div>
+    {% if not automation_plugin_warning and not automation_db_warning %}
     <div class="auto-stats-bar">
       <span class="auto-stat">
         <i data-feather="layers"></i>
@@ -223,6 +226,7 @@
         <strong data-enabled-count>{{ enabled_task_count }}</strong> 个已启用
       </span>
     </div>
+    {% endif %}
   </div>
 
   {% set resource_notice = namespace(message='') %}
@@ -655,7 +659,7 @@
   <div class="auto-empty" data-automation-empty hidden>
     <p class="empty-note">没有匹配的任务。</p>
   </div>
-  {% else %}
+  {% elif not automation_plugin_warning and not automation_db_warning %}
   <div class="auto-empty">
     <p class="empty-note">暂无自动化任务。</p>
   </div>
@@ -1431,6 +1435,7 @@
       const toolName = termDrawer.dataset.toolName;
       const taskId = termDrawer.dataset.taskId || "";
       let termPollTimer = null;
+      let outputRetry = 0;
       let termPollingInFlight = false;
       let termPollGeneration = 0;
       let termPollingRequested = false;
@@ -1533,7 +1538,6 @@
 
       fetchOutputState = async function(options = {}) {
         if (!toolName || runUiState.conflictUnresolved) return null;
-        const generation = termPollGeneration;
         const startedAt = options.startedAt ?? termDrawer.dataset.runStartedAt ?? "";
         const invocationId = String(
           options.invocationId || termDrawer.dataset.invocationId || runUiState.invocationId || ""
@@ -1552,7 +1556,7 @@
         if (startedAt) query.set("started_at", startedAt);
         if (invocationId) query.set("invocation_id", invocationId);
         const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+        const timeoutId = window.setTimeout(() => controller.abort(), 12000);
         try {
           const res = await fetch(`/automations/tasks/output?${query.toString()}`, {
             headers: {
@@ -1561,9 +1565,13 @@
             },
             signal: controller.signal,
           });
+          if (res.status === 401 || res.status === 403 || res.redirected) {
+            throw Object.assign(new Error(res.status === 403 ? "当前账号没有查看权限。" : "登录已失效，请重新登录。"), { retryable: false });
+          }
           const payload = await res.json();
           if (!res.ok || !payload || typeof payload !== "object" || (invocationId && payload.error)) {
-            throw new Error("任务状态暂时无法读取。");
+            const reason = payload?.retryable === false ? payload.error : "";
+            throw Object.assign(new Error(reason || "运行状态暂时无法确认。"), { retryable: payload?.retryable !== false });
           }
           if (invocationId && (payload.invocation_id !== invocationId || payload.automation_id !== taskId)) {
             throw new Error("执行记录与当前插件不匹配。");
@@ -1702,6 +1710,7 @@
         try {
           const data = await fetchOutputState();
           if (generation !== termPollGeneration || runUiState.conflictUnresolved) return;
+          outputRetry = 0;
           if (Array.isArray(data.lines)) {
             termBody.textContent = data.lines.length ? data.lines.join("\n") + "\n" : "";
             termScrollToBottom();
@@ -1790,6 +1799,7 @@
           if (generation !== termPollGeneration || runUiState.conflictUnresolved) return;
           if (termAttentionLatched) return;
           const trackingRun = runUiState.running || runUiState.pendingRun;
+          termBody.textContent = "";
           stopRunProgress();
           if (trackingRun) {
             // Keep the accepted Run identity and cancel action while its state is unknown.
@@ -1797,8 +1807,8 @@
           }
           renderFeedback(form, {
             kind: "warning",
-            title: "状态暂不可用",
-            message: trackingRun
+            title: "运行状态暂时无法确认",
+            message: err.retryable === false ? err.message : trackingRun
               ? "暂时无法读取本次任务状态，正在重试。请勿重复提交。"
               : "暂时无法读取任务状态，请稍后重新打开运行输出。",
             showTimer: false,
@@ -1809,8 +1819,8 @@
             termStatus.textContent = "状态读取失败";
             termStatus.className = "auto-terminal-status auto-terminal-status--error";
           }
-          if (trackingRun) {
-            termPollTimer = setTimeout(pollOutput, document.hidden ? 5000 : 3000);
+          if (trackingRun && err.retryable !== false) {
+            termPollTimer = setTimeout(pollOutput, [2000, 5000, 15000][outputRetry++] || 60000);
           }
         } finally {
           termPollingInFlight = false;
@@ -1833,6 +1843,7 @@
         if (runUiState.conflictUnresolved) return;
         termPollGeneration += 1;
         termPollingRequested = true;
+        outputRetry = 0;
         if (termPollTimer) { clearTimeout(termPollTimer); termPollTimer = null; }
         termAttentionLatched = false;
         termNeedsFinalRuntimePoll = false;
@@ -1860,6 +1871,7 @@
         const isOpen = termBtn.getAttribute("aria-expanded") === "true";
         rememberOutput(isOpen);
         if (isOpen) {
+          if (termPollingInFlight && termPollingRequested) return;
           if (runUiState.running || runUiState.pendingRun || !invocationSelect) startPolling();
           else loadRecentInvocations();
         } else if (!runUiState.running && !runUiState.pendingRun) {
