@@ -11,6 +11,7 @@ import json
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
+from shared.finance.cash.cod import CodMixin
 from shared.finance.cash.flow import FlowMixin
 from shared.finance.db import fetchone, is_duplicate_key, json_text, request_sha256
 from shared.finance.assets.cards import AssetsMixin
@@ -52,7 +53,7 @@ class FinanceRepository(
     SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
     WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
     DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
-    FlowMixin, CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetsMixin, AssetReportsMixin,
+    CodMixin, FlowMixin, CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetsMixin, AssetReportsMixin,
     PayrollSetupMixin, PayrollMixin, ProjectsMixin, AuxiliaryReportsMixin,
 ):
     """General-ledger persistence; the only code that writes ``finance_*`` tables."""

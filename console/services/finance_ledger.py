@@ -127,6 +127,7 @@ class FinanceLedgerServiceMixin:
             "period_status": lambda: ledger.period_status(target),
             "profit_loss": lambda: ledger.profit_loss(q("month"), split=q("split") or None, scope=q("scope", "month")),
             "balance_sheet": lambda: ledger.balance_sheet(q("month")),
+            "cod_report": lambda: ledger.cod_report(q("as_of")),
             "cash_flow": lambda: ledger.cash_flow(q("month")),
             "waybill_margin": lambda: ledger.waybill_margin(start_date=q("start"), end_date=q("end")),
             "settings": ledger.get_settings,

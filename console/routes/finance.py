@@ -43,6 +43,7 @@ _GET = {
     "/finance/cash/settings": "cash_settings",
     "/finance/cash/journal": "cash_journal",
     "/finance/cash/statements": "cash_statements",
+    "/finance/cash/cod": "cod_report",
     "/finance/cash/reconcile": "cash_reconcile",
     "/finance/cash/balance-table": "cash_balance_table",
     "/finance/cash/reports/summary": "cash_summary",

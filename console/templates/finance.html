@@ -271,7 +271,12 @@
         <button type="button" class="finance-segment-item" aria-pressed="false" data-bank-view="statements">对账单</button>
         <button type="button" class="finance-segment-item" aria-pressed="false" data-bank-view="balance">余额调节表</button>
       </div>
+      <button type="button" class="finance-segment-item" aria-pressed="false" data-bank-view="cod">代收货款</button>
       <button type="button" class="ghost-btn" data-bank-refresh>查询</button>
+    </div>
+    <div data-bank-section="cod" hidden>
+      <p class="section-note">所有经营账户截至所选结束日期的代收本金，未关联应收金额的记录请人工核实。</p>
+      <div class="table-wrap"><table class="finance-table"><thead><tr><th>运单号</th><th>往来单位</th><th>应代收</th><th>已收</th><th>已返</th><th>尚未返还</th><th>渠道</th><th>状态</th><th>凭证</th></tr></thead><tbody data-cod-rows></tbody></table></div>
     </div>
     <div data-bank-section="match">
       <div class="finance-toolbar">
@@ -280,6 +285,7 @@
         <button type="button" class="ghost-btn" data-bank-cancel disabled>取消核对所选</button>
         <button type="button" class="ghost-btn" data-bank-generate disabled>所选生成日记账</button>{% endif %}
         <label class="finance-check"><input type="checkbox" data-bank-open-only checked> 只看未核对</label>
+        <label class="finance-check"><input type="checkbox" data-bank-conflicts> 只看匹配冲突</label>
         <span class="section-note" data-bank-counts></span>
       </div>
       <p class="section-note" data-bank-rule></p>
@@ -950,6 +956,9 @@
     <label class="finance-field">金额 <input class="review-input" name="amount" inputmode="decimal" maxlength="20" required></label>
     <label class="finance-field">收支类型 <select class="review-input" name="category_id" required></select></label>
     <label class="finance-field" data-cash-transfer hidden>转入 / 转出的另一个资金账户 <select class="review-input" name="transfer_account"></select></label>
+    <label class="finance-field">运单号 <input class="review-input" name="waybill_no" maxlength="128" placeholder="可选，代收款必填"></label>
+    <label class="finance-field" data-cod-field hidden>收返渠道 <select name="cod_channel" class="review-input"><option value="">请选择</option><option value="platform">平台</option><option value="offline">线下</option></select></label>
+    <label class="finance-field" data-cod-field hidden>原始收付编号 <input name="trade_ref" maxlength="128" class="review-input" placeholder="同笔收付使用相同编号"></label>
     <label class="finance-field" data-cash-party hidden>往来单位 <select class="review-input" name="party_id"></select></label>
     <label class="finance-field">摘要 <input class="review-input" name="summary" maxlength="255" required></label>
     <label class="finance-field">对方户名（选填） <input class="review-input" name="counterparty_name" maxlength="255"></label>
@@ -1074,7 +1083,7 @@
 <script src="/static/finance.js?v=20261212-flow7"></script>
 <script src="/static/finance_vouchers.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_close.js?v=20261212-aux-fix"></script>
-<script src="/static/finance_cash.js?v=20261212-aux-fix"></script>
+<script src="/static/finance_cash.js?v=20261212-cod7"></script>
 <script src="/static/finance_assets.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_payroll.js?v=20261212-aux-fix"></script>
 <script src="/static/finance_aux.js?v=20261212-aux-fix"></script>{% endblock %}

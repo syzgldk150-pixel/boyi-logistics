@@ -14,6 +14,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.cash.cod import cod_fields, record_cod
 from shared.finance.gl.period_sql import MOVEMENT
 from shared.finance.db import fetchall, fetchone
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
@@ -32,7 +33,7 @@ from shared.finance.models import (
 )
 
 _JOURNAL_FIELDS = {"account_code", "posting_date", "summary", "direction", "amount", "category_id", "counterparty_name",
-                   "transfer_account", "party_id", "expected_revision"}
+                   "transfer_account", "party_id", "expected_revision", "waybill_no", "cod_channel", "trade_ref"}
 MAX_JOURNAL_ROWS = 2000
 
 
@@ -56,7 +57,7 @@ def parse_journal(payload: Any) -> dict[str, Any]:
         raise FinanceValidationError("往来单位无效。")
     posting_date = parse_date(payload.get("posting_date"), "日期")
     transfer = payload.get("transfer_account")
-    return {"account_code": parse_account_code(payload.get("account_code")), "posting_date": posting_date,
+    return {**cod_fields(payload), "account_code": parse_account_code(payload.get("account_code")), "posting_date": posting_date,
             "period_month": month_of(posting_date), "summary": summary, "direction": direction, "amount": amount,
             "category_id": category_id, "counterparty_name": optional_text(payload.get("counterparty_name"), "对方户名", 255),
             "transfer_account": parse_account_code(transfer) if transfer else None, "party_id": party_id}
@@ -95,7 +96,7 @@ class JournalMixin:
         amount = entry["amount"]
         fund_debit, fund_credit = (amount, Decimal("0")) if entry["direction"] == "in" else (Decimal("0"), amount)
         common = {"summary": entry["summary"], "site_code": None, "source_id": None, "business_line": None, "fee_level": None,
-                  "waybill_no": None, "cash_category_id": int(category["id"]), "counterparty_name": entry["counterparty_name"]}
+                  "waybill_no": entry.get("waybill_no"), "cash_category_id": int(category["id"]), "counterparty_name": entry["counterparty_name"]}
         lines = [
             {**common, "line_no": 1, "account_code": entry["account_code"], "debit": fund_debit, "credit": fund_credit,
              "party_id": None},
@@ -111,7 +112,9 @@ class JournalMixin:
         self._require_not_before_start(cursor, voucher)
         self._require_known_accounts(cursor, voucher)
         voucher_id = self._insert_draft(cursor, voucher, request_id, actor, ref_type=ref_type, ref_id=ref_id)
-        return self._submit_in_tx(cursor, voucher_id, actor)
+        result = self._submit_in_tx(cursor, voucher_id, actor)
+        record_cod(cursor, voucher_id, entry)
+        return result
 
     def create_journal(self, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
         entry = parse_journal(payload)
@@ -148,6 +151,7 @@ class JournalMixin:
             self._require_not_before_start(cursor, voucher)
             self._require_known_accounts(cursor, voucher)
             self._replace_lines(cursor, current, voucher, actor)
+            record_cod(cursor, voucher_id, entry)
             return self._full_voucher(cursor, voucher_id)
 
         return self._write(request_id=request_id, action="journal.update", target_type="voucher", target_id=voucher_id,
@@ -248,7 +252,7 @@ class JournalMixin:
             voucher = self._voucher_row(cursor, voucher_id)
             if voucher["voucher_type"] != "journal":
                 raise FinanceNotFoundError("这笔不是日记账。", code="NOT_JOURNAL")
-            cursor.execute("SELECT line_no, account_code, debit, credit, party_id, cash_category_id, counterparty_name"
+            cursor.execute("SELECT line_no, account_code, debit, credit, party_id, waybill_no, cash_category_id, counterparty_name"
                            " FROM finance_voucher_lines WHERE voucher_id=%s ORDER BY line_no", (voucher_id,))
             lines = fetchall(cursor)
             if len(lines) != 2:
@@ -256,6 +260,9 @@ class JournalMixin:
             fund, other = lines
             cursor.execute("SELECT is_transfer FROM finance_cash_categories WHERE id=%s", (fund["cash_category_id"],))
             category = fetchone(cursor) or {"is_transfer": 0}
+            cursor.execute("SELECT r.channel,r.trade_ref FROM finance_cod_refs r JOIN finance_gl_entries g ON r.entry_id=g.id"
+                           " WHERE g.voucher_id=%s AND g.is_cancelled=0", (voucher_id,))
+            cod = fetchone(cursor) or {}
             debit = Decimal(fund["debit"])
             return {"voucher_id": voucher_id, "voucher_no": voucher["voucher_no"], "revision": int(voucher["revision"]),
                     "account_code": fund["account_code"], "posting_date": voucher["posting_date"].isoformat(),
@@ -263,6 +270,7 @@ class JournalMixin:
                     "amount": amount_text(debit if debit > 0 else Decimal(fund["credit"])),
                     "category_id": fund["cash_category_id"], "counterparty_name": fund["counterparty_name"],
                     "transfer_account": other["account_code"] if category["is_transfer"] else None,
+                    "waybill_no": other["waybill_no"], "cod_channel": cod.get("channel"), "trade_ref": cod.get("trade_ref"),
                     "party_id": other["party_id"], "reviewed": bool(voucher.get("reviewed_at")), "status": voucher["status"]}
 
         return self._read(work)

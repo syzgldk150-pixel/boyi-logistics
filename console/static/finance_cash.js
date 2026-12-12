@@ -134,6 +134,7 @@
     segment(directionButtons, entryDirection);
     const category = categoryById(entryForm.category_id.value);
     entryDialog.querySelector("[data-cash-transfer]").hidden = !category?.is_transfer;
+    entryDialog.querySelectorAll("[data-cod-field]").forEach(field => { field.hidden = category?.counter_account !== "224101"; });
     entryDialog.querySelector("[data-cash-party]").hidden = !category?.requires_party;
     fillFundSelect(entryForm.transfer_account, {exclude: entryForm.account_code.value, blank: "请选择"});
   }
@@ -158,6 +159,7 @@
     entryForm.posting_date.value = current?.posting_date || today();
     entryForm.amount.value = current ? plain(current.amount) : "";
     entryForm.summary.value = current?.summary || "";
+    for (const key of ["waybill_no", "cod_channel", "trade_ref"]) entryForm.elements[key].value = current?.[key] || "";
     entryForm.counterparty_name.value = current?.counterparty_name || "";
     syncEntry();
     if (current?.transfer_account) entryForm.transfer_account.value = current.transfer_account;
@@ -170,6 +172,11 @@
         counterparty_name: entryForm.counterparty_name.value.trim()};
       if (category.is_transfer) body.transfer_account = entryForm.transfer_account.value;
       if (category.requires_party && entryForm.party_id.value) body.party_id = Number(entryForm.party_id.value);
+      if (entryForm.waybill_no.value.trim()) body.waybill_no = entryForm.waybill_no.value.trim();
+      if (category.counter_account === "224101") {
+        body.cod_channel = entryForm.cod_channel.value;
+        body.trade_ref = entryForm.trade_ref.value.trim();
+      }
       if (current) await send(`/finance/cash/journal/${voucherId}`, {...body, expected_revision: current.revision});
       else await send("/finance/cash/journal", body);
       entryDialog.close();
@@ -216,8 +223,10 @@
   function stateText(item) { return item.reconciled ? "已核对" : "未核对"; }
   function renderMatch() {
     const onlyOpen = openOnly.checked;
-    const statements = reconcile.statements.filter(item => !onlyOpen || !item.reconciled);
-    const entries = reconcile.entries.filter(item => !onlyOpen || !item.reconciled);
+    const conflictOnly = $("[data-bank-conflicts]").checked;
+    const statements = reconcile.statements.filter(item => (!onlyOpen || !item.reconciled) && (!conflictOnly || item.conflict));
+    const candidates = new Map(statements.flatMap(item => (item.conflict?.candidates || []).map(c => [c.id, c])));
+    const entries = conflictOnly ? [...candidates.values()] : reconcile.entries.filter(item => !onlyOpen || !item.reconciled);
     const statementBody = $("[data-bank-statement-rows]");
     const entryBody = $("[data-bank-entry-rows]");
     const columns = canManage ? 7 : 6;
@@ -228,7 +237,13 @@
       if (canManage) cell(row, "").append(checkbox(picked.lines, item.id, syncMatchButtons));
       cell(row, item.business_date); cell(row, dash(item.summary)); cell(row, dash(item.counterparty));
       cell(row, item.income ? money(item.income) : "", "num"); cell(row, item.expense ? money(item.expense) : "", "num");
-      cell(row, stateText(item));
+      const state = cell(row, stateText(item));
+      if (item.conflict) {
+        state.textContent = item.conflict.reason;
+        for (const c of item.conflict.candidates) {
+          state.append(el("div", "section-note", [c.posting_date, c.voucher_no, c.counterparty_name, c.summary, money(c.amount)].filter(Boolean).join(" · ")));
+        }
+      }
       return row;
     }));
     if (!entries.length) empty(entryBody, columns, onlyOpen ? "没有未核对的日记账。" : "这段日期没有日记账。");
@@ -348,7 +363,21 @@
   }
   async function loadBankView() {
     if (!bankAccount.value) return;
-    if (bankView === "match") await loadMatch();
+    if (bankView === "cod") {
+      const body = $("[data-cod-rows]");
+      empty(body, 9, "正在读取…");
+      const end = bankEnd.value || today();
+      const data = await get("/finance/cash/cod?as_of=" + encodeURIComponent(end));
+      if (bankView !== "cod" || end !== (bankEnd.value || today())) return;
+      body.replaceChildren(...data.rows.map(item => {
+        const row = el("tr");
+        for (const v of [item.waybill_no, item.party, ...[item.expected,item.received,item.paid,item.due].map(money),
+          item.channels.map(c => c === "platform" ? "平台" : "线下").join("、"), item.status]) cell(row, dash(v));
+        cell(row, "").append(...item.voucher_ids.map(id => voucherLink(id, "#" + id)));
+        return row;
+      }));
+      if (!data.rows.length) empty(body, 9, "暂无代收货款。");
+    } else if (bankView === "match") await loadMatch();
     else if (bankView === "statements") await loadStatementLines();
     else await loadBalance();
   }
@@ -372,6 +401,7 @@
   $("[data-bank-refresh]").addEventListener("click", reloadBank);
   bankAccount.addEventListener("change", reloadBank);
   bankAsOf.addEventListener("change", () => { if (bankView === "balance") reloadBank(); });
+  $("[data-bank-conflicts]").addEventListener("change", () => { if (reconcile) renderMatch(); });
   openOnly.addEventListener("change", () => { if (reconcile) renderMatch(); });
   const accountPath = action => `/finance/cash/accounts/${bankAccount.value}/${action}`;
   const afterMatch = async message => { invalidate(); loaded.add("bank"); await loadMatch(); toast(message); };
@@ -427,6 +457,13 @@
       fillCategorySelect(category, direction, line.suggested_category_id);
       cell(row, "").append(category);
       const extraCell = cell(row, "");
+      const waybill = el("input", "review-input");
+      waybill.placeholder = "运单号";
+      const ref = el("input", "review-input");
+      ref.placeholder = "原始收付编号";
+      const channel = el("select", "review-input");
+      channel.setAttribute("aria-label", "收返渠道");
+      channel.append(new Option("选择渠道", ""), new Option("平台", "platform"), new Option("线下", "offline"));
       const transfer = document.createElement("select");
       transfer.className = "review-input";
       transfer.setAttribute("aria-label", "另一个资金账户");
@@ -437,7 +474,8 @@
       fillPartySelect(party, null);
       const sync = () => {
         const chosen = categoryById(category.value);
-        extraCell.replaceChildren(...(chosen?.is_transfer ? [transfer] : chosen?.requires_party ? [party] : [document.createTextNode("—")]));
+        extraCell.replaceChildren(...(chosen?.is_transfer ? [transfer] : chosen?.requires_party ? [party] : []), waybill);
+        if (chosen?.counter_account === "224101") extraCell.append(channel, ref);
       };
       category.addEventListener("change", sync);
       sync();
@@ -445,6 +483,8 @@
         const chosen = categoryById(category.value);
         if (!chosen) throw new Error(`${line.business_date} ${line.summary || ""}：请选择收支类型。`);
         const item = {line_id: line.id, category_id: chosen.id};
+        if (waybill.value.trim()) item.waybill_no = waybill.value.trim();
+        if (chosen.counter_account === "224101") { item.trade_ref = ref.value.trim(); item.cod_channel = channel.value; }
         if (chosen.is_transfer) item.transfer_account = transfer.value;
         if (chosen.requires_party && party.value) item.party_id = Number(party.value);
         return item;

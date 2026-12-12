@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from tests.test_finance_waybill_posting_mysql import waybills, edit  # noqa: F401
 
 from tests.test_finance_gl_mysql import database, repo, require_loopback, post, start, rid, voucher, ACTOR  # noqa: F401
 from tests.test_finance_voucher_review_mysql import clean, opening_rows  # noqa: F401
@@ -119,3 +120,58 @@ def test_zero_net_and_transfer(clean):
     post(r, voucher(("1001", "500", ""), ("500101", "", "500"), ("560201", "500", ""), ("1001", "", "500")))
     post(r, voucher(("1001", "200", ""), ("101201", "", "200")))
     assert flow(r, "2026-10")["operating"] == ["500.0000", "500.0000"]
+
+
+@pytest.mark.parametrize("order", ["AB", "BA"])
+def test_tie(clean, database, order):
+    r = clean
+    start(r)
+    code = bank(r, database)["account_code"]
+    sample = b"\n".join(CSV.splitlines()[:3]) + b"\n"
+    info = r.preview_statement_file(code, file_name="示例.csv", data=sample)
+    imported = r.import_statement_file(
+        code, file_name="示例.csv", data=sample, mapping=info["mapping"], request_id=rid(), actor=ACTOR
+    )
+    assert imported["imported"] == 1
+    for mark in order:
+        journal(
+            r,
+            account_code=code,
+            posting_date="2026-10-03",
+            amount="500",
+            summary="货款" + mark,
+            counterparty_name="示例客户甲",
+        )
+    period = {"date_from": "2026-10-01", "date_to": "2026-10-31"}
+    result = r.auto_reconcile(code, period, request_id=rid(), actor=ACTOR)
+    view = r.reconcile_view(account_code=code, **period)
+    assert result["matched"] == 0 and len(result["conflicts"]) == 1
+    assert view["counts"] == {"statements_open": 1, "entries_open": 2}
+
+
+@pytest.mark.parametrize("channel", ["offline", "platform"])
+def test_cod_parts(clean, database, waybills, channel):  # noqa: F811
+    from tests.test_finance_cashier_mysql import category
+    from shared.finance import FinanceError
+
+    r = clean
+    start(r)
+    no = "DEMO-COD-" + channel
+    edit(database, waybills(no), cod_amount="1000")
+    pid = party(r)["id"]
+    common = dict(party_id=pid, waybill_no=no, cod_channel=channel)
+    journal(r, **common, amount="1000", category_id=category(r, "收代收货款")["id"], trade_ref="demo-1")
+    with pytest.raises(FinanceError):
+        journal(r, **common, amount="1000", category_id=category(r, "收代收货款")["id"], trade_ref="demo-1")
+    out = dict(**common, direction="out", category_id=category(r, "返代收货款")["id"])
+    journal(r, **out, amount="600", trade_ref="demo-2")
+    row = next(x for x in r.cod_report("2026-10-31")["rows"] if x["waybill_no"] == no)
+    assert row["due"] == "400.0000" and row["status"] == "部分返还"
+    with pytest.raises(FinanceError):
+        journal(r, **out, amount="401", trade_ref="demo-3")
+    journal(r, **out, amount="400", trade_ref="demo-4")
+    r.auto_allocate_by_waybill(
+        {"party_id": pid, "account_code": "224101", "allocation_date": "2026-10-31"}, request_id=rid(), actor=ACTOR
+    )
+    assert not r.party_balance_check()
+    assert r.profit_loss("2026-10")["net_profit"] == "0.0000"

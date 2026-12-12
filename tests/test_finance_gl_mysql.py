@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reaso
 
 ACTOR = FinanceActor("7", "测试会计")
 CLEAN = (
+    "DELETE FROM finance_cod_refs",
     "DELETE FROM finance_flow_allocations",
     "DELETE FROM finance_opening_balances",
     "DELETE FROM finance_payroll_lines", "DELETE FROM finance_payrolls", "DELETE FROM finance_employees",
@@ -52,7 +53,8 @@ def _migration_104_seeds() -> list[str]:
     return (_migration_seeds("104_finance_period_transfers.sql", "-- ---------- 结转模板 ----------")
             + _migration_seeds("105_finance_cashier.sql", "-- ---------- 出纳预置（测试重放的标记，勿改） ----------")
             + _migration_seeds("106_finance_fixed_assets.sql", "-- ---------- 固定资产预置（测试重放的标记，勿改） ----------")
-            + _migration_seeds("107_finance_payroll.sql", "-- ---------- 工资预置（测试重放的标记，勿改） ----------"))
+            + _migration_seeds("107_finance_payroll.sql", "-- ---------- 工资预置（测试重放的标记，勿改） ----------")
+            + _migration_seeds("110_finance_cod.sql", "-- COD categories"))
 
 
 @pytest.fixture(autouse=True)

@@ -16,6 +16,7 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
+from shared.finance.cash.cod import cod_fields
 from shared.finance.gl.period_sql import MOVEMENT
 from shared.finance.db import fetchall, fetchone
 from shared.finance.errors import FinanceError, FinanceValidationError
@@ -43,6 +44,42 @@ def _range(date_from: Any, date_to: Any) -> tuple[dt.date, dt.date]:
     if end < start or (end - start).days > 366:
         raise FinanceValidationError("日期范围最多一年。")
     return start, end
+
+
+def _proposals(lines, entries, settings):
+    """Evaluate the entire candidate graph before reserving a single pair."""
+    buckets = {}
+    for entry in entries:
+        if entry['reconciliation_id'] is None:
+            buckets.setdefault(Decimal(entry['debit']) - Decimal(entry['credit']), []).append(entry)
+    best, claims = {}, {}
+    for line in lines:
+        if line['reconciliation_id'] is not None:
+            continue
+        choices = []
+        top = None
+        for entry in buckets.get(Decimal(line['amount']), ()):
+            gap = abs((entry['posting_date'] - line['business_date']).days)
+            same = bool(line['counterparty']) and line['counterparty'] == entry['counterparty_name']
+            if gap > settings['date_window_days'] or (settings['require_counterparty'] and not same):
+                continue
+            rank = (gap, not same)
+            if top is None or rank < top:
+                top, choices = rank, []
+            if rank == top:
+                choices.append(entry)
+        if choices:
+            best[line['id']] = choices
+            for item in choices:
+                claims[item['id']] = claims.get(item['id'], 0) + 1
+    pairs, conflicts = {}, {}
+    for line_id, choices in best.items():
+        if len(choices) == 1 and claims[choices[0]['id']] == 1:
+            pairs[line_id] = choices[0]
+        else:
+            conflicts[line_id] = {"line_id": line_id, "reason": "多个同等候选" if len(choices)>1 else "多笔流水争用同一分录",
+                                  "candidates": [ReconcileMixin._entry_view(item) for item in choices]}
+    return pairs, conflicts
 
 
 class ReconcileMixin:
@@ -86,14 +123,20 @@ class ReconcileMixin:
             code = fund["account_code"]
             categories = [category_view(row) for row in self._category_rows(cursor)]
             statements = []
-            for row in self._statement_rows(cursor, code, start, end):
+            settings = self._cash_settings(cursor)["settings"]
+            window = dt.timedelta(days=settings["date_window_days"])
+            lines = self._statement_rows(cursor, code, start, end)
+            pool = self._entry_rows(cursor, code, start-window, end+window)
+            _, conflicts = _proposals(lines, pool, settings)
+            for row in lines:
                 view = statement_line_view(row)
+                view["conflict"] = conflicts.get(row["id"])
                 if not view["reconciled"]:
                     direction = "in" if Decimal(row["amount"]) > 0 else "out"
                     hit = suggest_category(categories, direction, f"{row['item_l1']} {row['counterparty']}")
                     view["suggested_category_id"] = hit["id"] if hit else None
                 statements.append(view)
-            entries = [self._entry_view(row) for row in self._entry_rows(cursor, code, start, end)]
+            entries = [self._entry_view(row) for row in pool if start <= row["posting_date"] <= end]
             return {"account_code": code, "date_from": start.isoformat(), "date_to": end.isoformat(),
                     "statements": statements, "entries": entries, "settings": self._cash_settings(cursor)["settings"],
                     "counts": {"statements_open": sum(not s["reconciled"] for s in statements),
@@ -119,7 +162,7 @@ class ReconcileMixin:
         entries: list[dict[str, Any]] = []
         if line_ids:
             cursor.execute(
-                "SELECT l.id, l.amount, l.is_active, s.fund_account,"
+                "SELECT l.id, l.amount, l.is_active, l.business_date, s.fund_account,"
                 " (SELECT COUNT(*) FROM finance_reconciliation_items i WHERE i.statement_line_id=l.id AND i.is_active=1) AS matched"
                 f" FROM finance_source_lines l JOIN finance_sources s ON s.id=l.source_id WHERE l.id IN ({', '.join(['%s'] * len(line_ids))})"
                 " FOR UPDATE", tuple(line_ids),
@@ -129,7 +172,7 @@ class ReconcileMixin:
                 raise FinanceError("RECONCILE_ITEM_INVALID", "所选对账单行不存在、已失效或不属于这个资金账户，请刷新。")
         if entry_ids:
             cursor.execute(
-                "SELECT g.id, g.debit, g.credit, g.account_code, g.is_cancelled, g.entry_kind,"
+                "SELECT g.id, g.debit, g.credit, g.account_code, g.is_cancelled, g.entry_kind, g.posting_date,"
                 " (SELECT COUNT(*) FROM finance_reconciliation_items i WHERE i.gl_entry_id=g.id AND i.is_active=1) AS matched"
                 f" FROM finance_gl_entries g JOIN finance_vouchers v ON v.id=g.voucher_id WHERE {MOVEMENT} AND g.id IN ({', '.join(['%s'] * len(entry_ids))}) FOR UPDATE", tuple(entry_ids),
             )
@@ -139,6 +182,8 @@ class ReconcileMixin:
                 raise FinanceError("RECONCILE_ITEM_INVALID", "所选日记账不存在、已改动或不属于这个资金账户，请刷新。")
         if any(int(r["matched"]) for r in (*lines, *entries)):
             raise FinanceError("RECONCILE_ALREADY_MATCHED", "有项目已经核对过，请刷新后再选。")
+        for period in sorted({month_of(r["business_date"]) for r in lines} | {month_of(r["posting_date"]) for r in entries}):
+            self._lock_open_period(cursor, period)
         return lines, entries
 
     def manual_reconcile(self, account_code: Any, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
@@ -175,30 +220,16 @@ class ReconcileMixin:
             lines = [r for r in self._statement_rows(cursor, code, start, end, lock="FOR UPDATE") if r["reconciliation_id"] is None]
             entries = [r for r in self._entry_rows(cursor, code, start - window, end + window, lock="FOR UPDATE")
                        if r["reconciliation_id"] is None]
-            used: set[int] = set()
-            pairs = 0
+            pairs, conflicts = _proposals(lines, entries, settings)
             for line in lines:
-                amount = Decimal(line["amount"])
-                best = None
-                for entry in entries:
-                    if int(entry["id"]) in used or Decimal(entry["debit"]) - Decimal(entry["credit"]) != amount:
-                        continue
-                    gap = abs((entry["posting_date"] - line["business_date"]).days)
-                    if gap > window.days:
-                        continue
-                    same_name = bool(line["counterparty"]) and line["counterparty"] == (entry["counterparty_name"] or "")
-                    if settings["require_counterparty"] and not same_name:
-                        continue
-                    rank = (gap, not same_name, int(entry["id"]))
-                    if best is None or rank < best[0]:
-                        best = (rank, entry)
-                if best is None:
-                    continue
-                entry = best[1]
-                used.add(int(entry["id"]))
-                self._insert_reconciliation(cursor, code, "auto", amount, [int(line["id"])], [int(entry["id"])], actor)
-                pairs += 1
-            return {"matched": pairs, "statements_left": len(lines) - pairs}
+                entry = pairs.get(line["id"])
+                if entry:
+                    self._locked_sides(cursor, code, [line["id"]], [entry["id"]])
+                    self._insert_reconciliation(cursor, code, "auto", Decimal(line["amount"]), [line["id"]], [entry["id"]], actor)
+            result = {"matched": len(pairs), "statements_left": len(lines) - len(pairs)}
+            if conflicts:
+                result["conflicts"] = list(conflicts.values())
+            return result
 
         return self._write(request_id=request_id, action="reconcile.auto", target_type="fund_account", target_id=str(account_code),
                            payload={"date_from": start.isoformat(), "date_to": end.isoformat()}, actor=actor, work=work)
@@ -234,6 +265,11 @@ class ReconcileMixin:
                 raise FinanceError("RECONCILE_ITEM_INVALID", "所选核对不属于这个资金账户。")
             ids = [int(r["id"]) for r in recons]
             marks = ", ".join(["%s"] * len(ids))
+            cursor.execute(f"SELECT l.business_date,g.posting_date FROM finance_reconciliation_items i"
+                           " LEFT JOIN finance_source_lines l ON l.id=i.statement_line_id LEFT JOIN finance_gl_entries g ON g.id=i.gl_entry_id"
+                           f" WHERE i.is_active=1 AND i.reconciliation_id IN ({marks})", tuple(ids))
+            for period in sorted({month_of(r["business_date"] or r["posting_date"]) for r in fetchall(cursor)}):
+                self._lock_open_period(cursor, period)
             cursor.execute(f"UPDATE finance_reconciliation_items SET is_active=0 WHERE reconciliation_id IN ({marks})", tuple(ids))
             cursor.execute(f"UPDATE finance_reconciliations SET status='cancelled', cancelled_by=%s, cancelled_at=CURRENT_TIMESTAMP(6)"
                            f" WHERE id IN ({marks})", (actor.label, *ids))
@@ -248,7 +284,7 @@ class ReconcileMixin:
         items = (payload or {}).get("items") if isinstance(payload, dict) and set(payload) <= {"items"} else None
         if not isinstance(items, list) or not items or len(items) > 200:
             raise FinanceValidationError("请选择要生成日记账的对账单行（一次最多 200 行）。")
-        allowed = {"line_id", "category_id", "summary", "counterparty_name", "transfer_account", "party_id"}
+        allowed = {"line_id", "category_id", "summary", "counterparty_name", "transfer_account", "party_id", "waybill_no", "cod_channel", "trade_ref"}
         for item in items:
             if not isinstance(item, dict) or set(item) - allowed or not isinstance(item.get("line_id"), int):
                 raise FinanceValidationError("生成日记账的内容无效。")
@@ -267,7 +303,7 @@ class ReconcileMixin:
                 amount = Decimal(line["amount"])
                 summary = optional_text(item.get("summary"), "摘要", 255) or line["item_l1"] or line["reference"] or "银行对账单"
                 counterparty = item.get("counterparty_name", line["counterparty"] or None)
-                entry = {"account_code": code, "posting_date": line["business_date"], "period_month": month_of(line["business_date"]),
+                entry = {**cod_fields(item), "account_code": code, "posting_date": line["business_date"], "period_month": month_of(line["business_date"]),
                          "summary": summary, "direction": "in" if amount > 0 else "out", "amount": abs(amount),
                          "category_id": item.get("category_id"), "party_id": item.get("party_id"),
                          "counterparty_name": optional_text(counterparty, "对方户名", 255),
