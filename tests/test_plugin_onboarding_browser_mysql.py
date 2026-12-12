@@ -184,11 +184,15 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
             # 像线上用户一样从概览点侧栏进自动化页（页签内打开），不直接整页打开
             console.login(page, next_path="/")
             page.locator(".sidebar a[href='/automations']").first.click()
-            expect(page.locator(".main-content:not([hidden]) [data-extension-open]")).to_be_visible(timeout=60000)
+            # 切页时先挂载 HTML，再加载安装向导脚本。等事件绑定完成后再点第一次。
+            automation = page.locator('.main-content:not([hidden])[data-automation-initialized="true"]')
+            install = automation.locator("[data-extension-open]")
+            expect(install).to_be_visible(timeout=60000)
 
             try:
                 # 1. 安装：拖入 ZIP（等同选择文件）→ 检查 → 填名称、勾选权限 → 安装
-                page.click("[data-extension-open]")
+                install.click()
+                expect(page.locator("[data-extension-dialog]")).to_be_visible()
                 page.set_input_files("[data-extension-inspect-form] .extension-package-input", str(first_zip))
                 expect(page.locator("[data-extension-inspection]")).to_be_visible(timeout=60000)
                 page.fill("[data-extension-instance-name]", instance_name)
@@ -215,6 +219,7 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
 
                 # 3. 点“返回自动化”回到原来那个页签（这里正是 12-03 启用报错的来路）
                 page.locator(".main-content:not([hidden])").get_by_role("link", name=re.compile("^返回")).click()
+                expect(automation).to_be_visible()
                 expect(journey.card()).to_be_visible()
                 journey.snap("回到列表")
 

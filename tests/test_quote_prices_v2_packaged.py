@@ -84,6 +84,14 @@ def packaged_host(tmp_path, monkeypatch, *, unavailable=(), wrong_yunda=False):
     return host, fixtures, calls, resolver, closed
 
 
+def _assert_yunda_price_modes(yunda, calls):
+    # For each delivery method the fixed price is the quote. The second calculation is informational only.
+    assert [row["label"] for row in yunda["quotes"]] == ["韵达自提（一口价）", "韵达派送（一口价）"]
+    assert yunda["details"][:2] == ["韵达自提（非一口价）：12.39元", "韵达派送（非一口价）：12.39元"]
+    for endpoint in ("yunda_weight", "yunda_price"):
+        assert [body["CheckFixedCost"] for _, name, body in calls if name == endpoint] == ["1", "0", "1", "0"]
+
+
 @pytest.mark.parametrize("entrypoint", ["console", "feishu"])
 @pytest.mark.parametrize("omit_volume", [False, True])
 def test_real_zip_three_platforms_use_exact_roles_and_observed_reads(tmp_path, monkeypatch, entrypoint, omit_volume):
@@ -106,6 +114,7 @@ def test_real_zip_three_platforms_use_exact_roles_and_observed_reads(tmp_path, m
     assert result["meta"]["write_outcome"] == "NOT_APPLIED"
     assert result["data"]["request"]["volume"] == ("0.1" if omit_volume else "1")
     assert result["data"]["request"].get("volume_defaulted", False) is omit_volume
+    _assert_yunda_price_modes(result["data"]["yunda"], calls)
     expected_volume = Decimal(result["data"]["request"]["volume"])
     for system, name, body in calls:
         if name == "ronghui_quote":
@@ -113,10 +122,10 @@ def test_real_zip_three_platforms_use_exact_roles_and_observed_reads(tmp_path, m
             assert Decimal(str(request["VOLUME"])) == expected_volume
         elif name == "yunda_weight":
             assert Decimal(str(body["vol"])) == expected_volume
-            assert body["CheckFixedCost"] == body["CheckHeavyWeight"] == "1"
+            assert body["CheckHeavyWeight"] == "1"
             assert body["CheckBulkCargo"] == "0"
         elif name == "yunda_price":
-            assert body["CheckFixedCost"] == body["CheckHeavyWeight"] == "1"
+            assert body["CheckHeavyWeight"] == "1"
             assert body["CheckBulkCargo"] == "0"
             assert body["SettlementTotalNumber"] == "1000.00"
         elif name in {"best_weight", "best_quote"}:
@@ -141,6 +150,7 @@ def test_real_zip_large_volume_uses_fixed_cost_and_fresh_chargeable_weight(tmp_p
     assert host.verified_outcome.accepted
     yunda = result["data"]["yunda"]
     assert yunda["status"] == "success" and len(yunda["quotes"]) == 2
+    _assert_yunda_price_modes(yunda, calls)
     assert yunda["warnings"] == []
     assert [line for line in yunda["details"] if "报价选项" in line] == [
         "韵达自提报价选项：仅一口价（韵重货不适用）",
@@ -148,9 +158,7 @@ def test_real_zip_large_volume_uses_fixed_cost_and_fresh_chargeable_weight(tmp_p
     ]
     for endpoint in ("yunda_weight", "yunda_price"):
         bodies = [body for _, name, body in calls if name == endpoint]
-        assert len(bodies) == 2
         for body in bodies:
-            assert body["CheckFixedCost"] == "1"
             assert body["CheckHeavyWeight"] == body["CheckBulkCargo"] == "0"
             if endpoint == "yunda_weight":
                 assert body["vol"] == "10"
