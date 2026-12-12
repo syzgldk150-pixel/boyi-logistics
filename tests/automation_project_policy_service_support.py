@@ -437,7 +437,10 @@ class AutomationProjectPolicyServiceTestBase(TestCase):
     def setUp(self) -> None:
         self.repository = _Repository()
         self.contract = _contract()
-        self.entry = SimpleNamespace(automation_id=AUTOMATION_ID, runtime_model="SERVICE_V2", plugin_id="policy_fixture", committed_snapshot={})
+        self.entry = SimpleNamespace(
+            automation_id=AUTOMATION_ID, runtime_model="SERVICE_V2", plugin_id="policy_fixture",
+            name="policy_fixture", display_name="Policy fixture", management=None, committed_snapshot={},
+        )
         self.direct = _DirectCalls(self.repository)
         def capability(_snapshot):
             return {"name": self.contract.tool_name, "operation_type": self.contract.operation_type,
