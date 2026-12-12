@@ -320,7 +320,8 @@ def test_customer_page_works_in_a_real_browser_under_its_security_policy(world):
             cursor.execute("UPDATE receipt_shares SET status = 'disabled' WHERE id = %s", (world.mine,))
         world.connection.commit()
         page.locator('[data-tab="receipt"]').click()
-        until(page, "document.body.textContent.includes('链接已失效')")
+        # A disabled share navigates to a new document. Wait for the error page, including the interval without a body.
+        playwright.expect(page.get_by_role("heading", name="链接已失效", exact=True)).to_be_visible(timeout=8000)
         browser.close()
     assert [item for item in problems if "404" not in item] == []
 

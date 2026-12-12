@@ -10,7 +10,7 @@ related:
   - ../scripts/service_v2_plugin.py
   - ../extension_sdk/schemas/manifest-v2.schema.json
 status: active
-updated: 2026-10-07
+updated: 2026-12-12
 ---
 
 # Service v2 离线开发工具
@@ -76,7 +76,7 @@ settings/                    # 可选
 
 源码按成员相对路径排序，以固定 ZIP 元数据和仓库 SDK 生成字节确定的包；相同输入产生相同包 identity。`package` 在内存中先完成 `verify_unsigned_plugin_zip_v2` 与 `ServiceV2ProjectContract.from_manifest`，再写输出目录中的临时文件，并以不覆盖方式公布最终文件。目标已存在、并发出现、写入失败或发布失败都会显式报错；失败只清理本次精确临时对象。
 
-Manifest 的编辑器 Schema 位于 `agent/extension_sdk/schemas/manifest-v2.schema.json`。它帮助编辑器补全闭合字段，但运行时权威仍是 `manifest_v2.py`、ZIP verifier 与 `ServiceV2ProjectContract`；通过编辑器 Schema 不能代替 `validate`。
+Manifest 的编辑器 Schema 位于 `agent/extension_sdk/schemas/manifest-v2.schema.json`。它帮助编辑器补全闭合字段，但运行时权威仍是 `manifest_v2.py`、ZIP verifier 与 `ServiceV2ProjectContract`；通过编辑器 Schema 不能代替 `validate`。没有 AI 入口时，编辑器允许 `contributes.harness` 使用空数组。声明了入口时，每一项仍需通过完整的字段和权限校验。
 
 Console/Feishu contribution 可选声明 `selection_preview_operation`；原 `operation` 是 execute，两者必须属于同一 service，且 preview 必须是 `read`、execute 必须是 `external_write`。同一包的 Console/Feishu selection 声明必须共享完全相同的 service/preview/execute 三元组；这三个 Host-owned 参数 `dry_run/selected_bill_codes/preview_fingerprint` 不能与插件配置字段重名，其他 contribution kind 也不能声明 selection 配对。
 

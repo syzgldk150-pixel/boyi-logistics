@@ -356,6 +356,7 @@ def test_harness_schema_is_closed_and_keeps_legacy_required_kinds() -> None:
         "harness",
     ]
     harness = contributes["properties"]["harness"]
+    assert harness.get("minItems", 0) == 0  # An installed plugin need not expose an AI tool.
     assert harness["items"] == {"$ref": "#/$defs/harness_contribution"}
     harness_definition = schema["$defs"]["harness_contribution"]
     assert harness_definition["additionalProperties"] is False
