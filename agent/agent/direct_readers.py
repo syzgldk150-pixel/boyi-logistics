@@ -37,6 +37,13 @@ async def invoke_registered_reader(*, catalog, name, arguments, handler, actor, 
     timeout = min(float(timeout_seconds), float(capability["timeout"]))
     async def read():
         with execution_capability_scope(name, ttl_seconds=max(1, int(timeout)) + 30):
+            if name == "query_business_finance" and identity_access is not None:
+                from agent.business_query import FINANCE_IDENTITY
+                token = FINANCE_IDENTITY.set(identity_access.for_actor(actor))
+                try:
+                    return await call_blocking(handler, validated, timeout_sec=timeout)
+                finally:
+                    FINANCE_IDENTITY.reset(token)
             return await call_blocking(handler, validated, timeout_sec=timeout)
     try:
         raw = await invocations.call_read(operation=name, handler=read) if invocations else await read()

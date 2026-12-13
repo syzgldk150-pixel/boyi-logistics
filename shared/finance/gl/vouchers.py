@@ -108,7 +108,7 @@ def is_deletable(row: dict[str, Any]) -> bool:
     and unreviewed 日记账 vouchers (财务第③期: edited in 日记账, deletable from either page)."""
 
     return is_hand_editable(row) or (row["status"] == "submitted" and not row.get("reviewed_at")
-                                     and (row["ref_type"] == "transfer_template" or row["voucher_type"] == "journal"))
+                                     and (row["ref_type"] == "transfer_template" or (row["voucher_type"] == "journal" and row["ref_type"] != "import")))
 
 
 def line_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -335,6 +335,8 @@ class VouchersMixin:
 
     def _require_not_before_start(self, cursor: Any, voucher: dict[str, Any]) -> None:
         start_month = self._load_settings(cursor, lock="FOR SHARE")["start_month"]
+        if not start_month and voucher.get("voucher_type") in ("business_doc","journal"):
+            raise FinanceError("BOOK_NOT_ENABLED","请先启用当前账套。")
         if start_month and voucher["period_month"] < start_month:
             raise FinanceError("BEFORE_START_MONTH", f"记账日期早于总账启用月 {start_month}。")
 

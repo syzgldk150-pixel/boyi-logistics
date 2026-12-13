@@ -98,7 +98,7 @@ def test_drafts_import_current_book_once(local_only, database):
     from shared.finance import FinanceActor, FinanceRepository, FinanceError
 
     actor = FinanceActor("7", "测试会计")
-    ledger = FinanceRepository(database._connection)
+    ledger = FinanceRepository(database._connection, book_id=1)
     with database._connection() as con, con.cursor() as cur:
         line_id = lines.save(
             cur,
@@ -256,7 +256,7 @@ def test_cross_month_charge_review_and_no_repeated_income(local_only, database):
     from tests.test_finance_intake_mysql import online_source, batch, rows, submit
     from tests.test_finance_waybill_posting_mysql import waybills
 
-    ledger = FinanceRepository(database._connection)
+    ledger = FinanceRepository(database._connection, book_id=1)
     actor = FinanceActor("7", "会计")
     make = waybills.__wrapped__(database)
     seed = next(make)

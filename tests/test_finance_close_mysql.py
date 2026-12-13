@@ -119,6 +119,8 @@ def test_failed_checks_refuse_the_close(repo, waybills):  # noqa: F811
     online_source(repo)
     submit(repo, batch(rows(("Z1", "2026-10-10", "8", "未知项目")), start_="2026-10-01", end="2026-10-31"))
     waybills("BYC001", open_date="2026-10-11")
+    assert next(c for c in repo.period_status("2026-10")["checks"] if c["key"]=="waybills_confirmed")["ok"]
+    repo.save_business("orders", {"own_no":"BYC001","open_date":"2026-10-11"},actor=ACTOR,request_id=rid())
     status = repo.period_status("2026-10")
     failed = {c["key"] for c in status["checks"] if not c["ok"]}
     assert {"no_drafts", "waybills_confirmed"} <= failed

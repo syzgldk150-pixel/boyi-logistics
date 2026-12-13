@@ -154,11 +154,28 @@ class PeriodCloseMixin:
         if unverifiable:
             checks.append(_check("fund_unverifiable", "部分资金科目无法对账（来源未声明期末余额）", False,
                                  "、".join(unverifiable), blocking=False))
-        # 8. every Boyi waybill opened in the month is confirmed.
-        counts = self._waybill_queue(cursor, month)["counts"]
-        waiting = counts["pending"] + counts["changed"] + counts["cancelled_posted"]
-        checks.append(_check("waybills_confirmed", "本月博益开单已全部确认记账", waiting == 0,
-                             f"待确认 {counts['pending']}、待重新确认 {counts['changed']}、待冲销 {counts['cancelled_posted']}" if waiting else ""))
+        from shared.finance.business import valid_cost, posted
+        cursor.execute("SELECT * FROM finance_business_orders WHERE book_id=%s AND open_date BETWEEN %s AND %s", (self.book_id,start,end))
+        waiting = []
+        for row in fetchall(cursor):
+            done = posted(cursor,row["id"])
+            for kind,label in (("revenue","收入"),("cost","成本")):
+                if row[kind] is None or (kind=="cost" and not valid_cost(cursor,row)):
+                    waiting.append(row["own_no"]+label+"未确认")
+                elif row[kind] and kind not in done:
+                    waiting.append(row["own_no"]+label+"未入账")
+            if row["issue"]:
+                waiting.append(row["own_no"]+row["issue"])
+        cursor.execute("SELECT COUNT(*) n FROM finance_cash_registrations r WHERE posting_date BETWEEN %s AND %s"
+                       " AND NOT EXISTS (SELECT 1 FROM finance_voucher_sources s WHERE s.kind='cash' AND s.source_id=r.id AND s.active=1)", (start,end))
+        cash=fetchone(cursor)["n"]
+        if cash:
+            waiting.append(f"出纳未处理 {cash} 笔")
+        from shared.finance.imports import pending_platform
+        unsettled = pending_platform(cursor,self.book_id,month=month)
+        if unsettled:
+            waiting.append(f"平台应付未结算 {len(unsettled)} 笔")
+        checks.append(_check("waybills_confirmed","本账套业务已确认并入账",not waiting,"、".join(waiting[:30])))
         # 9. no open anomaly.
         cursor.execute("SELECT COUNT(*) AS n FROM finance_anomalies WHERE status='open' AND (period_month IS NULL OR period_month <= %s)", (month,))
         anomalies = int(fetchone(cursor)["n"])

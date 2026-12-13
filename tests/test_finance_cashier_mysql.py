@@ -182,6 +182,10 @@ def test_import_reconcile_generate_and_balance_table(repo, database):  # noqa: F
     generated = repo.generate_journals(code, {"items": [{"line_id": line["id"], "category_id": line["suggested_category_id"]}
                                                         for line in open_lines[1:]]}, request_id=rid(), actor=ACTOR)
     assert len(generated["created"]) == 2
+    for item in generated["created"]:
+        data = {"kind": "cash", "items": [{"id": item["registration_id"], "revision": 1}]}
+        preview = repo.preview_import(data)[0]
+        repo.commit_import({**data, "digest": preview["digest"]}, request_id=rid(), actor=ACTOR)
     view = repo.reconcile_view(account_code=code, date_from="2026-10-01", date_to="2026-10-31")
     assert view["counts"] == {"statements_open": 0, "entries_open": 1}  # 期初那笔 1000 是对账单期初，未核对
     table = repo.balance_reconciliation(account_code=code, as_of="2026-10-31")

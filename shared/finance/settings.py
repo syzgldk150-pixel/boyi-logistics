@@ -79,6 +79,13 @@ class SettingsMixin:
                 earliest = fetchone(cursor)["earliest"]
                 if earliest is not None and f"{earliest:%Y-%m}" < changes["start_month"]:
                     raise FinanceError("START_MONTH_AFTER_DRAFTS", "存在早于该启用月的草稿凭证，请先修改或删除这些草稿。")
+                cursor.execute("SELECT id FROM finance_business_orders WHERE book_id=%s AND open_date<%s LIMIT 1",
+                               (self.book_id,changes["start_month"]+"-01"))
+                if cursor.fetchone():
+                    raise FinanceError("START_MONTH_AFTER_ORDERS","存在早于启用月的已分配开单，请先处理。")
+                cursor.execute("SELECT id FROM finance_cash_registrations WHERE posting_date<%s LIMIT 1",(changes["start_month"]+"-01",))
+                if cursor.fetchone():
+                    raise FinanceError("START_MONTH_AFTER_CASH","存在早于启用月的出纳登记，请先处理。")
             for field, (types, label) in DEFAULT_ACCOUNT_FIELDS.items():
                 if field not in changes:
                     continue

@@ -879,7 +879,7 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     # 财务 → 派件账单：融辉结算明细经普通业务接口读取，派件记录在 finance_db（迁移 093）。
     delivery_settlement_reader = settlement_reader_for(business_service)
     delivery_balance_types_reader = balance_types_reader_for(business_service)
-    delivery_bill_finance = finance
+    delivery_bill_finance = FinanceRepository(orchestration_connections, capability="delivery")
     agent_business_actions = _agent_business_actions(business_service, runtime, asyncio.get_running_loop(),
                                                      project_policy_service.identity_access)
     agent_business_actions.reviews = agent_review_service
@@ -942,7 +942,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
 
     def check_finance_day():
         if not scheduler_release_hold_requested():
-            finance.run_daily(finance_clock.datetime.now(ZONE), publish_finance_alert)
+            for book in finance.scheduled_books():
+                book.run_daily(finance_clock.datetime.now(ZONE), publish_finance_alert)
 
     # A clock tick also covers missed runs after a hold. The DB admits one scheduled check per business day.
     scheduler.add_job(check_finance_day, "cron", minute="0,15,30,45", id="finance.daily-check",

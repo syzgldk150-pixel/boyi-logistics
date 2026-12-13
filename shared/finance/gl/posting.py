@@ -253,7 +253,17 @@ class PostingMixin:
             raise FinanceError("VOUCHER_NOT_EDITABLE", "固定资产生成的凭证不能作废，请在“固定资产”页撤销变动（未审核时）。")
         if revision is not None and int(voucher["revision"]) != revision:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
+        if voucher["ref_type"] == "import":
+            cursor.execute(
+                "SELECT 1 FROM finance_voucher_sources s JOIN finance_order_charges f ON f.selected_order=s.source_id"
+                " JOIN finance_voucher_sources p ON p.kind='platform' AND p.active=1 AND p.source_id=f.id"
+                " WHERE s.book_id=%s AND s.voucher_id=%s AND s.kind='cost' AND s.active=1 LIMIT 1",
+                (self.book_id, voucher_id))
+            if cursor.fetchone():
+                raise FinanceError("SETTLEMENT_POSTED", "请先更正已关联的平台结算凭证。")
         self._reverse_gl(cursor, voucher, actor, "作废")
+        if voucher["ref_type"] == "import":
+            cursor.execute("UPDATE finance_voucher_sources SET active=0 WHERE book_id=%s AND voucher_id=%s", (self.book_id,voucher_id))
         cursor.execute(
             "UPDATE finance_vouchers SET status='cancelled', cancelled_by=%s, cancelled_at=CURRENT_TIMESTAMP(6),"
             " cancel_reason=%s, revision=revision+1 WHERE id=%s",

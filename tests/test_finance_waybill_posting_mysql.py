@@ -71,15 +71,15 @@ def test_every_waybill_waits_for_confirmation_and_blank_amounts_cannot_post(repo
     filled = waybills("BYT0002", freight_fee="20", transfer_fee="5.5")
     listing = repo.list_waybill_postings(month="2026-10")
     assert listing["counts"]["pending"] == 2 and gl(repo) == {}
-    assert row_of(repo, blank)["problems"] == ["运费和中转费都未填写，请先补录金额"]
+    assert row_of(repo, blank)["problems"] == ["请先补录运费总金额"]
     with pytest.raises(FinanceError) as refused:
         confirm(repo, blank)
     assert refused.value.code == "WAYBILL_NOT_READY"
     result = confirm(repo, filled)
-    assert result["status"] == "posted" and result["total_amount"] == "25.5000"
+    assert result["status"] == "posted" and result["total_amount"] == "20.0000"
     balance = gl(repo)
-    assert balance["112203"]["closing_debit"] == "25.5000"
-    assert balance["500101"]["closing_credit"] == "20.0000" and balance["500102"]["closing_credit"] == "5.5000"
+    assert balance["112203"]["closing_debit"] == "20.0000"
+    assert balance["500101"]["closing_credit"] == "20.0000" and "500102" not in balance
     jifu = next(p for p in repo.list_parties(party_type="customer") if p["name"] == "寄付散客")
     assert [i["waybill_no"] for i in repo.open_items(party_id=jifu["id"], as_of="2026-10-31")["items"]] == ["BYT0002"]
     # Amount filled in later through the waybill edit, then confirmed.

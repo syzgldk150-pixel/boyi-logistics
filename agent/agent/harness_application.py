@@ -866,7 +866,15 @@ class TrustedHarnessInvocationAdapter:
         if handler is None:
             raise _error("Fixed Harness handler is unavailable", "HARNESS_GATEWAY_UNAVAILABLE")
         try:
-            result = handler(safe_arguments)
+            if handle._handle_id == "finance.summary" and authority is not None:
+                from agent.business_query import FINANCE_IDENTITY
+                token = FINANCE_IDENTITY.set(authority.for_actor(self._actor))
+                try:
+                    result = handler(safe_arguments)
+                finally:
+                    FINANCE_IDENTITY.reset(token)
+            else:
+                result = handler(safe_arguments)
         except HarnessError:
             raise
         except Exception as exc:

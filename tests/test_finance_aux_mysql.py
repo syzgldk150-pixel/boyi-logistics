@@ -188,9 +188,19 @@ def finance_http(repo):  # noqa: F811
 
     app = LocalDocFlowApp.__new__(LocalDocFlowApp)
     app._finance_ledger_repository = repo
+    with repo._transaction(global_access=True) as c:
+        c.execute("INSERT INTO finance_book_members(book_id,user_id,role_code) VALUES(1,7,'reader')")
     app.routes = finance
     app._authenticated_user_from_request = lambda h: {"id": 7, "access_permissions": (
         ["finance:view"] if h.headers.get("X-Test-View") == "1" else [])}
+    session = app._authenticated_user_from_request
+
+    def authenticate(handler):
+        user = session(handler)
+        app._set_current_admin_user(handler, user)
+        return user
+
+    app._authenticated_user_from_request = authenticate
     with ConsoleHTTPServer(("127.0.0.1", 0), app._build_handler()) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -217,7 +227,7 @@ def test_aux_http_workbooks_and_permissions(repo, finance_http):  # noqa: F811
     generate(repo, "profit_loss")
 
     def get(path, params, view=True):
-        req = Request(finance_http + path + "?" + urlencode(params), headers={"X-Test-View": str(int(view))})
+        req = Request(finance_http + path + "?" + urlencode(params), headers={"X-Test-View": str(int(view)), "X-Finance-Book": "1"})
         return urlopen(req, timeout=10)
 
     def compare(kind, title, **extra):

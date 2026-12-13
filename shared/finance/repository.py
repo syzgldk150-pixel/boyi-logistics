@@ -16,6 +16,10 @@ from shared.finance.auxiliary.presets import PresetsMixin
 from shared.finance.daily import DailyMixin
 from shared.finance.cash.cod import CodMixin
 from shared.finance.cash.flow import FlowMixin
+from shared.finance.business import BusinessMixin
+from shared.finance.imports import ImportMixin
+from shared.finance.books import BooksMixin
+from shared.finance.book_scope import BookCursor, DeliveryCursor
 from shared.finance.db import fetchone, is_duplicate_key, json_text, request_sha256
 from shared.finance.assets.cards import AssetsMixin
 from shared.finance.assets.reports import AssetReportsMixin
@@ -54,7 +58,7 @@ ConnectionFactory = Callable[[], Any]
 
 
 class FinanceRepository(
-    LineHaulMixin, SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
+    BusinessMixin, ImportMixin, BooksMixin, LineHaulMixin, SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
     WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
     DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
     DailyMixin, CodMixin, FlowMixin, CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetImportMixin, AssetsMixin, AssetReportsMixin,
@@ -62,25 +66,25 @@ class FinanceRepository(
 ):
     """General-ledger persistence; the only code that writes ``finance_*`` tables."""
 
-    def __init__(self, connection_factory: ConnectionFactory) -> None:
+    def __init__(self, connection_factory: ConnectionFactory, *, book_id=None, principal=None, capability="ledger") -> None:
+        self.book_id, self.principal, self.capability = book_id, principal, capability
         if not callable(connection_factory):
             raise TypeError("connection_factory must be callable")
         self._connection_factory = connection_factory
 
     @contextmanager
-    def _transaction(self) -> Iterator[Any]:
+    def _transaction(self, *, write=False, global_access=False) -> Iterator[Any]:
         resource = self._connection_factory()
         if hasattr(resource, "__enter__") and hasattr(resource, "__exit__"):
             with resource as connection:
-                yield from self._cursor_scope(connection)
+                yield from self._cursor_scope(connection, write, global_access)
         else:
             try:
-                yield from self._cursor_scope(resource)
+                yield from self._cursor_scope(resource, write, global_access)
             finally:
                 resource.close()
 
-    @staticmethod
-    def _cursor_scope(connection: Any) -> Iterator[Any]:
+    def _cursor_scope(self, connection: Any, write, global_access) -> Iterator[Any]:
         # SELECT FOR UPDATE, the business rows and finance_events share one transaction.
         # PyMySQL exposes the current server flag without an extra round trip.
         if connection.get_autocommit():
@@ -90,7 +94,14 @@ class FinanceRepository(
             # Each statement sees the latest committed rows instead of a snapshot
             # taken at the transaction's first read; applies to this transaction only.
             cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            yield cursor
+            if not global_access:
+                self._book_lock(cursor, write)
+            if global_access:
+                yield cursor
+            elif self.capability=="delivery":
+                yield DeliveryCursor(cursor)
+            else:
+                yield BookCursor(cursor, self.book_id)
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -118,10 +129,10 @@ class FinanceRepository(
         if not isinstance(actor, FinanceActor):
             raise TypeError("actor must be a FinanceActor")
         request_id = parse_request_id(request_id)
-        digest = request_sha256(action, f"{target_type}:{target_id}", payload)
+        digest = request_sha256(action, f"{actor.actor_id}:{target_type}:{target_id}", payload) if self.book_id else request_sha256(action, f"{target_type}:{target_id}", payload)
         for attempt in (1, 2):
             try:
-                with self._transaction() as cursor:
+                with self._transaction(write=True) as cursor:
                     cursor.execute(
                         "SELECT action, request_sha256, result_json FROM finance_events WHERE request_id=%s",
                         (request_id,),

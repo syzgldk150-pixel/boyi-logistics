@@ -1,8 +1,7 @@
-"""日记账（财务第③期，2026-12-05 用户定“录日记账即生成凭证”）.
+"""资金明细与收支凭证规则。
 
-日记账就是总账里一个资金科目的明细：列出该科目的全部有效分录（日记账生成的、手工凭证里的都算），
-带月初余额和逐笔余额。在日记账录一笔＝按收支类型当即生成一张 journal 凭证（两行：资金科目一行、
-对方科目一行；内部转账的对方是另一资金账户），保存即记账、等待审核，与手工凭证同一记账通道。
+出纳经 Console 保存到待复核登记，会计通过 imports.py 将收支记入总账。
+此处保留历史凭证查询及分类校验。统一导入的凭证禁止由原日记账入口修改。
 
 - 收入记资金科目借方，支出记贷方；金额必须大于 0。
 - 日记账生成的凭证只能在日记账里改；已审核或已与银行对账单核对的不能改、不能删（先取消审核或核对）。
@@ -139,7 +138,7 @@ class JournalMixin:
         def work(cursor: Any) -> dict[str, Any]:
             self._load_settings(cursor, lock="FOR SHARE")
             current = self._voucher_row(cursor, voucher_id, lock="FOR UPDATE")
-            if current["voucher_type"] != "journal":
+            if current["voucher_type"] != "journal" or current.get("ref_type")=="import":
                 raise FinanceError("NOT_JOURNAL", "这笔不是日记账生成的凭证，请在凭证页修改。")
             if int(current["revision"]) != revision:
                 raise FinanceError("FINANCE_REVISION_CONFLICT", "这笔日记账已被他人修改，请刷新后重试。")

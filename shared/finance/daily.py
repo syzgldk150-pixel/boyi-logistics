@@ -267,7 +267,7 @@ class DailyMixin:
     def run_daily(self, now, notify):
         now = now.astimezone(ZONE)
         day = now.date() - dt.timedelta(days=1 if now.hour >= 9 else 2)
-        with self._transaction() as c:
+        with self._transaction(write=True) as c:
             result = self._save_daily(c, day, "每日自动核对", True)
         if result and result["send"]:
             sent = False
@@ -277,11 +277,11 @@ class DailyMixin:
                         "anomaly_type": "DAILY_CHECK",
                         "title": "财务对账异常",
                         "details": f"{day} · {result['issues']} 项异常或待核实",
-                        "admin_url": "/modules/finance#daily",
+                        "admin_url": f"/modules/finance/funds?book_id={self.book_id}#daily",
                     }
                 )
             finally:
-                with self._transaction() as c:
+                with self._transaction(write=True) as c:
                     c.execute(
                         "UPDATE finance_daily_checks SET delivery=%s WHERE id=%s",
                         ("sent" if sent else "failed", result["id"]),

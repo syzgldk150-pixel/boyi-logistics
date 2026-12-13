@@ -12,6 +12,9 @@ from zoneinfo import ZoneInfo
 from shared.plugin_invocation_repository import ACTIVE_INVOCATION_STATUSES, TERMINAL_INVOCATION_STATUSES
 
 
+from contextvars import ContextVar
+
+FINANCE_IDENTITY = ContextVar("finance_identity", default=None)
 MAX_QUERY_DAYS = 366
 _CHINA_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
@@ -88,7 +91,10 @@ class BusinessFinanceQueryService:
         if self._ledger is None:
             raise BusinessQueryError("BUSINESS_QUERY_UNAVAILABLE", "finance ledger reader is not configured")
         try:
-            raw = self._ledger.ledger_summary(start_date=start_date, end_date=end_date)
+            ledger = self._ledger
+            if callable(getattr(type(ledger), "identity_book", None)):
+                ledger = ledger.identity_book(FINANCE_IDENTITY.get())
+            raw = ledger.ledger_summary(start_date=start_date, end_date=end_date)
         except BusinessQueryError:
             raise
         except Exception as exc:  # noqa: BLE001 - never surface ledger internals

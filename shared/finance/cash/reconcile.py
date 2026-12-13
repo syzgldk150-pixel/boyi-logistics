@@ -3,7 +3,7 @@
 - 自动核对：对账单行与日记账分录方向、金额必须相同，日期相差不超过核对设置的天数（默认 3 天），
   设置要求时户名也须相同；同日、户名相同的优先；一对一。
 - 手工核对：选若干对账单行和若干日记账分录，两边合计相等即可（一对多、多对多）。
-- 对账单行没有对应日记账时，人勾选后“生成日记账”：按收支类型（按关键字预填，可改）生成日记账凭证并当即核对。
+- 对账单行没有对应日记账时，人勾选后“生成日记账”：先登记，待会计确认后生成凭证并核对。
 - 核对不改账；取消核对后两边回到未核对。已核对的日记账分录不能改、删、作废（总账在 _reverse_gl 里拦）。
 - 余额调节表：对账单余额＋企业已收银行未收−企业已付银行未付 ＝ 日记账余额＋银行已收企业未收−银行已付企业未付。
   “未达”指截至调节日还没有核对、或核对的另一边在调节日之后的项目；对账单期初日期之前的日记账不参与。
@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import datetime as dt
-import uuid
+from shared.finance.imports import register_cash
 from decimal import Decimal
 from typing import Any
 
@@ -279,7 +279,7 @@ class ReconcileMixin:
                            payload={"line_ids": line_ids, "entry_ids": entry_ids}, actor=actor, work=work)
 
     def generate_journals(self, account_code: Any, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
-        """对账单行 → 日记账（每行一张 journal 凭证）并当即核对；全部成功或全部不做。"""
+        """对账单行先登记，待会计确认记账时核对。"""
 
         items = (payload or {}).get("items") if isinstance(payload, dict) and set(payload) <= {"items"} else None
         if not isinstance(items, list) or not items or len(items) > 200:
@@ -313,20 +313,8 @@ class ReconcileMixin:
                     raise FinanceValidationError("往来单位无效。")
                 if isinstance(entry["category_id"], bool) or not isinstance(entry["category_id"], int):
                     raise FinanceValidationError(f"{line['business_date']} {summary}：请选择收支类型。", code="JOURNAL_CATEGORY_REQUIRED")
-                sub_request = str(uuid.uuid5(uuid.UUID(request), f"line:{line['id']}"))
-                try:
-                    voucher = self._create_journal_in_tx(cursor, entry, sub_request, actor, ref_type="statement_line",
-                                                         ref_id=str(line["id"]))
-                except FinanceError as exc:
-                    raise FinanceError(exc.code, f"{line['business_date']} {summary}：{exc.message}", details=exc.details,
-                                       http_status=exc.http_status) from None
-                cursor.execute("SELECT id FROM finance_gl_entries WHERE voucher_id=%s AND account_code=%s AND entry_kind='original'"
-                               " AND is_cancelled=0", (voucher["id"], code))
-                fund_rows = fetchall(cursor)
-                if len(fund_rows) != 1:
-                    raise FinanceError("GL_READBACK_MISMATCH", "生成的日记账读回不一致，已撤销。", http_status=500)
-                self._insert_reconciliation(cursor, code, "generated", amount, [int(line["id"])], [int(fund_rows[0]["id"])], actor)
-                created.append({"line_id": int(line["id"]), "voucher_id": int(voucher["id"]), "voucher_no": voucher["voucher_no"]})
+                saved = register_cash(self, cursor, entry, actor, statement=int(line["id"]))
+                created.append({"line_id": int(line["id"]), "registration_id": saved["id"]})
             return {"created": created}
 
         return self._write(request_id=request, action="statement.generate_journal", target_type="fund_account",

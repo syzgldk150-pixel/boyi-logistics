@@ -52,14 +52,14 @@ def waybill_amounts(row: dict[str, Any]) -> dict[str, Any]:
     freight, freight_problem = parse_fee(row.get("freight_fee"))
     transfer, transfer_problem = parse_fee(row.get("transfer_fee"))
     problems = [p for p in (freight_problem, transfer_problem) if p]
-    if freight is None and transfer is None and not problems:
-        problems.append("运费和中转费都未填写，请先补录金额")
+    if freight is None and not problems:
+        problems.append("请先补录运费总金额")
     method = str(row.get("payment_method") or "").strip()
     if method not in PAYMENT_METHODS:
         problems.append(f"结算方式“{method or '空'}”不是寄付、到付或月结")
     freight = freight or Decimal("0")
     transfer = transfer or Decimal("0")
-    return {"freight": freight, "transfer": transfer, "total": freight + transfer, "payment_method": method,
+    return {"freight": freight, "transfer": transfer, "total": freight, "payment_method": method,
             "problems": problems}
 
 
@@ -75,8 +75,7 @@ def build_voucher(
             "fee_level": "waybill", "waybill_no": waybill_no}
     lines = [{**base, "account_code": rule["receivable_account"], "debit": amounts["total"], "credit": Decimal("0"),
               "summary": summary, "party_id": party_id}]
-    for amount, account, label in ((amounts["freight"], rule["freight_income_account"], "运费"),
-                                   (amounts["transfer"], rule["transfer_income_account"], "中转费")):
+    for amount, account, label in ((amounts["freight"], rule["freight_income_account"], "运费"),):
         if amount > 0:
             lines.append({**base, "account_code": account, "debit": Decimal("0"), "credit": amount,
                           "summary": f"{summary} {label}"[:255], "party_id": None})

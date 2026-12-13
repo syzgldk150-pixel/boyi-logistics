@@ -44,7 +44,7 @@ def repo(database):  # noqa: F811
                           " no_fee_methods_json=JSON_ARRAY('自提'), revision=1 WHERE id=1"):
             cursor.execute(statement)
         connection.commit()
-    return FinanceRepository(lambda: database._connection())
+    return FinanceRepository(lambda: database._connection(), book_id=1)
 
 
 def rid() -> str:
@@ -372,7 +372,7 @@ def test_agent_pool_event_failure_rolls_back_and_retry_is_idempotent(database, r
     from main import _orchestration_connection
     monkeypatch.setenv("AGENT_DB_NAME", database.database)
     pool = PooledConnectionFactory(_orchestration_connection)
-    ledger = FinanceRepository(pool)
+    ledger = FinanceRepository(pool, book_id=1)
     request_id = rid()
     row = bill(repo)["rows"][0]
     payload = {"amount": "3", "reason": "测试"}
