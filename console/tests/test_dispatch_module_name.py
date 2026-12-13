@@ -83,13 +83,15 @@ class WaybillQueryModuleNameTests(unittest.TestCase):
 
 
 class SidebarNavigationOrderTests(unittest.TestCase):
-    def test_tracking_link_is_directly_below_sender_waybill_query(self):
+    def test_line_waybills_is_between_sender_waybill_query_and_tracking(self):
         routes = [item["route"] for item in CONSOLE_NAVIGATION]
         waybill_index = routes.index("/waybills")
         tracking_index = routes.index("/tracking")
         receipts_index = routes.index("/receipts")
 
-        self.assertEqual(waybill_index + 1, tracking_index)
+        line_index = routes.index("/line-waybills")
+        self.assertEqual(waybill_index + 1, line_index)
+        self.assertEqual(line_index + 1, tracking_index)
         self.assertEqual(tracking_index + 1, receipts_index)
 
 

@@ -36,6 +36,7 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
         "overview",
         "waybill_entry",
         "waybill_query",
+        "line_waybills",
         "tracking",
         "receipts",
         "customer_service",
@@ -67,6 +68,7 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
     assert [item["route"] for item in CONSOLE_NAVIGATION if item["group"] == "waybill"] == [
         "/ocr",
         "/waybills",
+        "/line-waybills",
         "/tracking",
         "/receipts",
         "/modules/customer-service",

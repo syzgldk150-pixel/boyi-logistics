@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}专线运单管理 | {{ app_title }}{% endblock %}
+{% block breadcrumb %}专线运单管理{% endblock %}
+{% block subtitle %}长沙专线 · 运单与分流{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/line_waybills.css?v=20261213-1">{% endblock %}
+{% block page_actions %}
+<button type="button" class="ghost-btn" data-lw="daily"><i data-feather="calendar"></i>每日汇总</button>
+{% if can_edit %}
+<button type="button" class="ghost-btn" data-lw="import"><i data-feather="upload"></i>导入 Excel</button>
+<button type="button" class="ghost-btn" data-lw="add"><i data-feather="plus"></i>新增运单</button>
+<button type="button" class="primary-btn" data-lw="scan"><i data-feather="camera"></i>连续扫描</button>
+{% endif %}
+{% endblock %}
+{% macro header(title) %}
+<header><h2 class="section-title">{{ title }}</h2><button class="icon-btn" type="button" aria-label="关闭" data-dismiss><i data-feather="x"></i></button></header>
+{% endmacro %}
+{% block content %}
+<section class="customer-service-page lw" id="lw" data-finance="{{ '1' if can_import else '0' }}" data-edit="{{ '1' if can_edit else '0' }}" data-trial="{{ '1' if scanbot else '0' }}">
+  <form class="customer-service-toolbar lw-filter" id="lw-filter">
+    <label class="customer-service-field"><span>开单日期</span><input type="date" name="start" data-date-range-end="#lw-end"><input id="lw-end" type="date" aria-label="截止日期" name="end"></label>
+    <label class="customer-service-field lw-search"><span>运单查询</span><input name="q" type="search" placeholder="自有单号、博益单号、下游单号、目的地或中转公司" autocomplete="off"></label>
+    <button class="primary-btn" type="submit"><i data-feather="search"></i>查询</button>
+    <button class="ghost-btn" type="reset">重置</button>
+  </form>
+  <section class="customer-service-list-panel" aria-label="专线运单列表">
+    <div class="lw-tabs">
+      {% for key,label in [('','全部运单'),('unbound','未绑定分流'),('bound','已完成分流'),('unscanned','未扫描存档'),('cost','成本待确认')] %}
+      <button type="button" data-filter="{{ key }}" aria-pressed="{{ 'true' if not key else 'false' }}">{{ label }}</button>
+      {% endfor %}
+      <span id="lw-count" aria-live="polite"></span>
+    </div>
+    <div class="customer-service-table-wrap lw-scroll">
+      <table class="customer-service-table lw-list">
+        <thead><tr>{% for text in ['开单日期','自有运单号','目的地','件数','运费收入','中转公司','下游单号','中转成本','原单','操作'] %}<th scope="col">{{ text }}</th>{% endfor %}</tr></thead>
+        <tbody id="lw-rows"></tbody>
+      </table>
+    </div>
+    <p id="lw-message" class="lw-empty" role="status">正在读取专线运单…</p>
+    <div class="lw-pager" hidden><button type="button" class="ghost-btn" data-prev>上一页</button><span></span><button type="button" class="ghost-btn" data-next>下一页</button></div>
+  </section>
+  {% if can_edit %}
+  <dialog class="lw-modal" id="lw-edit" aria-label="运单资料及分流">
+    {{ header('运单资料及分流') }}
+    <form id="lw-data">
+      <div class="lw-grid">
+        <label>博益电子单号（可选）<input name="boyi_no" placeholder="BY 开头的单号"></label>
+        <button class="ghost-btn" type="button" data-electronic>带入博益单资料</button>
+        <label>自有运单号<input name="own_no" required maxlength="64" placeholder="原单预印流水号"></label>
+        <label>开单日期<input name="open_date" type="date" required></label>
+        <label>目的地<input name="destination" maxlength="160"></label>
+        <label>件数<input name="pieces" inputmode="numeric"></label>
+        <label>中转公司及网点<select name="contact_id"><option value="">未绑定</option></select></label>
+        <label>下游单号<input name="downstream" maxlength="128"></label>
+        <p class="lw-wide" data-contact></p>
+        <label>到长沙日期<input name="arrival" type="date"></label>
+        <label>支付方式<input name="payment" placeholder="现付、提付、回单付或月结"></label>
+        <label>运费收入（元）<input inputmode="decimal" name="revenue"></label>
+        <label>中转成本（元）<input inputmode="decimal" name="cost"></label>
+      </div>
+      <label class="lw-check"><input type="checkbox" name="confirmed">已人工核对收入和成本，计入当日已确认合计</label>
+      <p class="lw-error" role="status"></p>
+      <footer><button class="ghost-btn" type="button" data-dismiss>取消</button><button class="primary-btn" type="submit">保存资料</button></footer>
+    </form>
+  </dialog>
+  <dialog class="lw-modal lw-large" id="lw-import" aria-label="导入专线运单">
+    {{ header('导入手写单 Excel') }}
+    <p>仅导入走长沙专线的票。以活动工作表左边的运单号匹配，右边的单号保留为下游单号。公式请先粘贴为值。</p>
+    <form class="lw-filter" id="lw-upload">
+      <label>Excel 工作表<input type="file" name="sheet" accept=".xlsx" required></label>
+      <label>指定开单日（无日期列时使用）<input type="date" name="open_date"></label>
+      <button type="submit" class="ghost-btn">预览导入</button>
+    </form>
+    <p data-stats></p>
+    <div class="lw-scroll" data-preview></div>
+    <p class="lw-error" role="status"></p>
+    <footer><button class="ghost-btn" type="button" data-dismiss>取消</button><button class="primary-btn" type="button" data-commit disabled>确认导入</button></footer>
+  </dialog>
+  <dialog class="lw-modal lw-large" id="lw-scan" aria-label="连续扫描">
+    {{ header('连续扫描') }}
+    <div class="lw-filter">
+      <label>开单日期<input name="open_date" type="date" required></label>
+      <button type="button" class="ghost-btn" data-pair>重新配对</button>
+      <label class="ghost-btn lw-file">选择照片<input type="file" accept="image/jpeg" aria-label="选择原单照片"></label>
+      <span data-counter>已存档 0 票</span>
+    </div>
+    <div class="lw-capture">
+      <div>
+        <h3>手机取景</h3>
+        <div class="lw-stage">
+          <video muted autoplay playsinline aria-label="实时取景"></video>
+          <img data-qr hidden alt="手机扫码连接电脑">
+        </div>
+        <p role="status" data-camera></p>
+        <button class="ghost-btn" type="button" data-approve hidden>确认连接</button>
+        <button class="primary-btn" type="button" data-shoot disabled>拍摄（空格键）</button>
+      </div>
+      <div>
+        <h3>扫描图</h3>
+        <div class="lw-stage"><canvas tabindex="0" aria-label="扫描图预览，调整四角时用数字键选择角点，方向键移动"></canvas></div>
+        <div class="lw-tools">
+          <button type="button" class="ghost-btn" data-corners disabled>调整四角</button>
+          <button type="button" class="ghost-btn" data-rotate disabled>旋转</button>
+          <button type="button" class="ghost-btn" data-region disabled>框选单号</button>
+          <button type="button" class="ghost-btn" data-read disabled>重新识别</button>
+          <button type="button" class="ghost-btn" data-raw disabled>查看原图</button>
+        </div>
+        <label>预印流水号<input name="own_no" inputmode="numeric" autocomplete="off" maxlength="62" placeholder="拍摄后核对或手动填写"></label>
+        <p data-result role="status">拍摄后自动裁正并识别右上角流水号。</p>
+      </div>
+    </div>
+    <p class="lw-error" role="alert"></p>
+    <footer><span data-recent></span><button class="ghost-btn" type="button" data-retake disabled>重拍</button><button type="button" class="primary-btn" data-save disabled>确认保存（Tab）</button></footer>
+  </dialog>
+  {% endif %}
+  <dialog class="lw-modal lw-large" id="lw-info" aria-label="运单详情">
+    {{ header('运单详情') }}
+    <div data-output></div>
+    <p class="lw-error" role="status"></p>
+  </dialog>
+</section>
+{% endblock %}
+{% block scripts %}
+{% if can_edit %}
+{% if scanbot %}<script src="/static/vendor/scanbot/ScanbotSDK.min.js?v=10.0.0"></script>{% endif %}
+<script src="/static/line_camera.js?v=20261213-2"></script>
+<script src="/static/line_scan.js?v=20261213-1"></script>
+{% endif %}
+<script src="/static/line_waybills.js?v=20261213-1"></script>
+{% endblock %}

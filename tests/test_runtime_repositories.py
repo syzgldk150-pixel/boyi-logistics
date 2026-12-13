@@ -280,7 +280,7 @@ class RuntimeRepositoryTests(unittest.TestCase):
         migrations = module.discover_migrations(project_root / "agent" / "migrations")
 
         self.assertEqual(
-            [f"{number:03d}" for number in range(1, 115)],
+            [f"{number:03d}" for number in range(1, 116)],
             [version for version, _ in migrations],
         )
         self.assertEqual(
@@ -295,8 +295,9 @@ class RuntimeRepositoryTests(unittest.TestCase):
                 "112_finance_dimension_snapshots.sql",
                 "113_finance_query_presets.sql",
                 "114_finance_daily_scope.sql",
+                "115_line_waybills.sql",
             ],
-            [path.name for version, path in migrations if "109" <= version <= "114"],
+            [path.name for version, path in migrations if "109" <= version <= "115"],
         )
         self.assertNotIn("load_dotenv", script_path.read_text(encoding="utf-8").split("def _connect", 1)[0])
         for _, path in migrations:

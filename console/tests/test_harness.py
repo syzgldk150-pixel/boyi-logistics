@@ -140,8 +140,9 @@ def _message_result() -> dict:
 def test_harness_is_a_fixed_core_module_after_the_warehouse_monitor_entry() -> None:
     menu_ids = tuple(item.menu_id for item in CONSOLE_MENU_REGISTRATIONS)
     assert len(BUSINESS_MODULE_CATALOG) == 16
-    # 16 个固定模块；财务模块另有“融辉对账单/韵达对账单/派件账单”三个子菜单，问题件处理另有“投诉/仲裁”。
-    assert len(CONSOLE_MENU_REGISTRATIONS) == 20
+    # 16 个模块，另有 3 个财务账单、投诉/仲裁及专线运单管理。
+    assert len(CONSOLE_MENU_REGISTRATIONS) == 21
+    assert menu_ids.index("line_waybills") == menu_ids.index("waybill_query") + 1
     assert menu_ids.index("warehouse_monitor") == menu_ids.index("automations") + 1
     assert menu_ids.index("harness") == menu_ids.index("warehouse_monitor") + 1
     harness_item = next(item for item in CONSOLE_NAVIGATION if item["route"] == "/harness")

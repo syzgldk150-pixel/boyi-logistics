@@ -87,6 +87,8 @@ def console_permission(method: str, path: str) -> str:
         return _level("waybill.write", read)
     if _under(path, "/dispatch"):
         return "dispatch:view"  # map-only planning, nothing is written
+    if _under(path, "/line-waybills"):
+        return _level("line_waybills", read)
     if _under(path, "/line-haul-contacts"):
         return _level("line_haul", read)
     if _under(path, "/warehouse-monitor"):

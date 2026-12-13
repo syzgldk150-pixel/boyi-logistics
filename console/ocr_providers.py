@@ -1315,3 +1315,22 @@ def _postprocess_results(results: dict[str, Any]) -> None:
             prefix, _, suffix = address_value.partition(destination_site)
             if prefix and re.search(r"[\u4e00-\u9fff]{2,}(市|区|县)$", prefix):
                 receiver_address_item["value"] = f"{destination_site}{suffix}".strip()
+
+
+def recognize_line_number(settings: Settings, jpeg_crop: bytes) -> str:
+    """Read a single operator-visible crop; never enter the document/review queue."""
+    endpoint = _normalize_endpoint(settings.qwen_endpoint)
+    if settings.qwen_provider_mode != "http_json" or not endpoint:
+        return ""
+    spec = {"name": "waybill_no", "label": "运单号"}
+    payload, summary = _build_targeted_region_payload(
+        field_spec=spec, crop_data_url=_image_bytes_to_data_url(jpeg_crop), model=settings.qwen_model)
+    headers = {"Content-Type": "application/json"}
+    if settings.qwen_api_key:
+        headers["Authorization"] = f"Bearer {settings.qwen_api_key}"
+    headers.update(settings.qwen_extra_headers)
+    result = _post_json(endpoint, payload, headers, min(15, settings.http_timeout_seconds))
+    fields, _ = _parse_subset_qwen_response(response=result, field_specs=[spec],
+        request_summary=summary, default_confidence=settings.confidence_threshold)
+    text = str(fields.get("waybill_no", {}).get("value") or "").strip()
+    return text if re.fullmatch(r"[0-9]{1,62}", text) else ""

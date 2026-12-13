@@ -1,0 +1,275 @@
+/* LAN-only WebRTC. Only the one-use invitation is in the URL fragment. */
+(() => {
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const maxBytes = 15 * 1024 * 1024;
+  async function signal(url, body) {
+    const response = await fetch(url, {
+      method: "POST", headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"},
+      body: JSON.stringify(body), signal: AbortSignal.timeout(12000)
+    });
+    const result = await response.json();
+    if (!result.ok) throw new Error(result.message || "连接失败，请重新扫码。");
+    return result;
+  }
+  const peer = () => new RTCPeerConnection({iceServers: []});
+  async function local(pc, description) {
+    await pc.setLocalDescription(description);
+    for (let i = 0; i < 60 && pc.iceGatheringState !== "complete"; i++) await delay(100);
+    return pc.localDescription.sdp;
+  }
+  async function photograph(track, video) {
+    if (window.ImageCapture && ImageCapture.prototype.takePhoto) {
+      try {
+        const photo = await new ImageCapture(track).takePhoto();
+        if (photo.type === "image/jpeg" && photo.size <= maxBytes) return photo;
+      } catch { /* Capture the local full-size video frame if still capture is unsupported. */ }
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    if (Math.max(canvas.width, canvas.height) < 1280) throw new Error("摄像头分辨率过低，请切换浏览器或设备。");
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    return new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.96));
+  }
+  async function sendPhoto(channel, blob, id) {
+    if (!blob || blob.size > maxBytes) throw new Error("照片过大或拍摄失败，请重拍。");
+    channel.send(JSON.stringify({id, size: blob.size}));
+    for (let pos = 0; pos < blob.size; pos += 16384) {
+      while (channel.readyState === "open" && channel.bufferedAmount > 524288) await delay(20);
+      if (channel.readyState !== "open") return;
+      channel.send(await blob.slice(pos, pos + 16384).arrayBuffer());
+    }
+  }
+  function phonePage() {
+    const [pair, invite] = location.hash.substring(1).split(".");
+    history.replaceState(null, "", location.pathname);
+    const video = document.querySelector("video"), status = document.querySelector("#phone-status");
+    const start = document.querySelector("#phone-open"), stop = document.querySelector("#phone-stop");
+    let phone, stream, pc, channel, stopped = false, connecting = false, busy = false, retries = 0;
+    const post = (op, data = {}) => signal("/line-camera/signal", {pair, phone, op, ...data});
+    const say = text => {status.textContent = text;};
+    function close(message) {
+      stopped = true;
+      pc?.close();
+      stream?.getTracks().forEach(track => track.stop());
+      video.srcObject = null;
+      stop.hidden = true;
+      start.hidden = true;
+      say(message);
+      if (phone) { post("end").catch(() => {}); phone = ""; }
+    }
+    async function connect() {
+      if (connecting || stopped || !stream || document.hidden || !navigator.onLine) return;
+      connecting = true;
+      try {
+        pc?.close();
+        const current = pc = peer();
+        const track = stream.getVideoTracks()[0];
+        const sender = current.addTrack(track, stream);
+        channel = current.createDataChannel("capture");
+        const link = channel;
+        link.onclose = () => {
+          if (!stopped && pc===current && !document.hidden) say("电脑已断开，正在检查连接。");
+        };
+        link.onopen = async () => {
+          if (stopped || current !== pc) return;
+          retries = 0;
+          say("已连接。请保持亮屏，在电脑上拍摄。");
+          const params = sender.getParameters();
+          if (params.encodings.length) {
+            params.encodings[0].maxBitrate = 1200000;
+            params.encodings[0].scaleResolutionDownBy = Math.max(1, video.videoWidth / 960);
+            await sender.setParameters(params).catch(() => {});
+          }
+        };
+        link.onmessage = async e => {
+          if (current !== pc) return;
+          if (e.data === "end") { close("电脑已关闭扫描。"); return; }
+          if (typeof e.data !== "string" || busy || document.hidden || !/^[\da-f-]{36}$/i.test(e.data)) return;
+          const id = e.data;
+          busy = true;
+          try {
+            if (track.muted || track.readyState !== "live" || video.readyState < 2) throw new Error("相机画面已暂停。");
+            await sendPhoto(link, await photograph(track, video), id);
+          } catch {
+            if (link.readyState === "open") link.send(JSON.stringify({id, error: true}));
+          } finally { busy = false; }
+        };
+        say("正在连接电脑，请保持网页打开。");
+        const offer = await post("offer", {sdp: await local(current, await current.createOffer())});
+        for (let i = 0; i < 24 && pc === current && !stopped; i++) {
+          const state = await post("state");
+          if (state.generation === offer.generation && state.sdp) {
+            await current.setRemoteDescription({type:"answer", sdp:state.sdp});
+            return;
+          }
+          await delay(700);
+        }
+        if (pc === current) throw new Error("未连接到电脑，请检查办公室网络。");
+      } catch (err) {
+        if (!stopped && !document.hidden) say("连接中断，请检查网络，或重新扫码。");
+      } finally { connecting = false; }
+    }
+    if (!pair || !invite || !navigator.mediaDevices || !window.RTCPeerConnection) {
+      say("请用系统浏览器打开电脑上的 HTTPS 配对二维码。");
+      start.disabled = true;
+      return;
+    }
+    start.onclick = async () => {
+      start.disabled = true;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{
+          facingMode:{ideal:"environment"}, width:{ideal:3840}, height:{ideal:2160}, frameRate:{ideal:15}
+        }});
+        video.srcObject = stream;
+        await video.play();
+        const claim = await post("claim", {invite});
+        phone = claim.phone;
+        start.hidden = true;
+        stop.hidden = false;
+        say("请在电脑上核对配对码 " + claim.pin + " 并确认连接。");
+        while (!stopped) {
+          if ((await post("state")).approved) break;
+          await delay(900);
+        }
+        if (stopped) return;
+        const pause = () => {
+          if (stopped) return;
+          if (channel?.readyState === "open") channel.send('{"paused":true}');
+          pc?.close(); pc = null;
+          say("画面已暂停，回到前台并保持联网。");
+        };
+        document.addEventListener("visibilitychange", () => document.hidden ? pause() : connect());
+        window.addEventListener("offline", pause);
+        window.addEventListener("online", connect);
+        stream.getVideoTracks()[0].onended = () => close("摄像头已关闭，请重新扫码。");
+        await connect();
+        while (!stopped) {
+          await delay(5000);
+          if (stopped || connecting || document.hidden || !navigator.onLine) continue;
+          if (channel?.readyState === "open" && !["failed","disconnected","closed"].includes(pc?.connectionState)) { retries = 0; continue; }
+          try { await post("state"); }
+          catch { close("配对已结束，请重新扫码。"); return; }
+          if (retries++ < 3) await connect();
+          else close("未能直连，请确认办公室网络允许设备互访后重新扫码。");
+        }
+      } catch (err) {
+        close(err.name === "NotAllowedError" ? "请允许相机权限并重新扫码。" : "连接失败，请重新扫码。");
+      }
+    };
+    stop.onclick = () => close("已断开。");
+    window.addEventListener("pagehide", () => close("已断开。"));
+  }
+
+  function desktop({video, qr, approve, say, ready, receive}) {
+    let pair, pc, channel, closed = false, generation = 0, request = "", timer;
+    const post = (op, data = {}) => signal("/line-waybills/camera", {op, pair, ...data});
+    // Wake the long idle poll as soon as the phone pauses or the data channel drops.
+    let wake;
+    function waitForSignal() {
+      return new Promise(resolve => {
+        const idle = channel?.readyState === "open" && video.srcObject;
+        const handle = setTimeout(resolve, idle ? 15000 : 900);
+        wake = () => { clearTimeout(handle); resolve(); };
+      }).finally(() => { wake = undefined; });
+    }
+    const reset = message => {
+      wake?.();
+      request = "";
+      clearTimeout(timer);
+      ready(false);
+      video.srcObject = null;
+      say(message);
+    };
+    function install(link) {
+      channel = link;
+      channel.binaryType = "arraybuffer";
+      let chunks = [], left = 0;
+      link.onopen = () => { if (link===channel && !closed) { ready(true); say("手机已连接"); } };
+      link.onclose = () => { if (link === channel && !closed) reset("画面已断开，等待手机重新连接。"); };
+      link.onmessage = event => {
+        if (link !== channel || closed) return;
+        if (typeof event.data === "string") {
+          let data;
+          try { data = JSON.parse(event.data); } catch { return; }
+          if (data.paused) { reset("手机画面已暂停，等待重新连接。"); return; }
+          if (!request || data.id !== request) return;
+          if (data.error || !Number.isInteger(data.size) || data.size < 1 || data.size > maxBytes) {
+            request = ""; clearTimeout(timer); say("拍摄失败，请检查相机和分辨率后重拍。"); ready(true); return;
+          }
+          left = data.size; chunks = [];
+        } else if (request && left > 0 && event.data.byteLength <= left) {
+          chunks.push(event.data);
+          left -= event.data.byteLength;
+          if (!left) {
+            clearTimeout(timer); request = "";
+            const blob = new Blob(chunks, {type:"image/jpeg"});
+            chunks = [];
+            receive(blob);
+          }
+        }
+      };
+    }
+    async function poll() {
+      try {
+        const created = await post("create");
+        pair = created.pair;
+        if (closed) { await post("end"); return; }
+        qr.src = created.qr;
+        qr.hidden = false;
+        let failures = 0;
+        while (!closed) {
+          let state;
+          try { state = await post("state"); failures = 0; }
+          catch (err) {
+            if (++failures > 2) throw err;
+            await delay(1500); continue;
+          }
+          if (closed) break;
+          if (state.pin) qr.hidden = true;
+          approve.hidden = !state.pin || state.approved;
+          if (!approve.hidden) {
+            approve.textContent = "确认连接 · " + state.pin;
+            say("请核对手机和电脑的配对码");
+          }
+          if (state.sdp && state.generation !== generation) {
+            generation = state.generation;
+            channel = null;
+            pc?.close();
+            const current = pc = peer();
+            current.ontrack = e => { if (current === pc && !closed) video.srcObject = e.streams[0]; };
+            current.ondatachannel = e => { if (current === pc && !closed) install(e.channel); };
+            current.onconnectionstatechange = () => {
+              if (!closed && pc === current && ["disconnected", "failed", "closed"].includes(current.connectionState))
+                reset("画面已断开，请检查手机网络。");
+            };
+            await current.setRemoteDescription({type:"offer", sdp:state.sdp});
+            await post("answer", {generation, sdp:await local(current, await current.createAnswer())});
+          }
+          if (!closed) await waitForSignal();
+        }
+      } catch (err) { if (!closed) { pc?.close(); reset(err.message + " 请重新配对。"); } }
+    }
+    approve.onclick = () => post("approve").catch(err => say(err.message));
+    poll();
+    return {
+      shoot() {
+        if (channel?.readyState !== "open" || request || !video.srcObject) return;
+        ready(false); say("正在接收原图…");
+        request = crypto.randomUUID();
+        channel.send(request);
+        timer = setTimeout(() => { request = ""; ready(channel.readyState === "open"); say("接收超时，请重拍。"); }, 25000);
+        return true;
+      },
+      close() {
+        closed = true; clearTimeout(timer); wake?.();
+        if (channel?.readyState === "open") channel.send("end");
+        pc?.close();
+        if (pair) post("end").catch(() => {});
+        video.srcObject = null;
+      }
+    };
+  }
+  if (document.body.classList.contains("lc-phone")) phonePage();
+  else window.LineCamera = desktop;
+})();

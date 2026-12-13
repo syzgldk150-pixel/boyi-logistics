@@ -48,12 +48,13 @@ from shared.finance.intake.batches import BatchIntakeMixin
 from shared.finance.periods import PeriodCloseMixin
 from shared.finance.reports import StatementsMixin
 from shared.finance.settings import SettingsMixin
+from shared.finance.line_haul import LineHaulMixin
 
 ConnectionFactory = Callable[[], Any]
 
 
 class FinanceRepository(
-    SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
+    LineHaulMixin, SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
     WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
     DeliveryBillsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
     DailyMixin, CodMixin, FlowMixin, CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetImportMixin, AssetsMixin, AssetReportsMixin,

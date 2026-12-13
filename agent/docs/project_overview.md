@@ -4,7 +4,7 @@ type: 架构文档
 tags: [项目总览, Agent控制平面, OCR, 价格获取, 财务工作台, 财务对账, 车辆调度, AI客服]
 related: [code_navigation_index.md, database_migrations.md, ocr/module_overview.md, finance_module.md, dispatch/module_overview.md, ai_service/module_overview.md]
 status: active
-updated: 2026-12-04
+updated: 2026-12-13
 ---
 
 # 物流 Agent 项目总览
@@ -68,7 +68,7 @@ updated: 2026-12-04
 | `customer_service` | 问题件处理（2026-12-02 由“客户服务”改名并归入“运单业务”；子页“投诉/仲裁” `/modules/customer-service/complaints`） | `/modules/customer-service` | 固定模块 |
 | `finance` | 财务模块（子菜单：财务账簿、融辉对账单、韵达对账单、派件账单） | `/modules/finance` | 固定模块 |
 | `dispatch` | 货拉拉调度 | `/dispatch` | 固定模块 |
-| `line_haul` | 专线分流 | `/line-haul-contacts` | 固定模块 |
+| `line_haul` | 专线分流维护长沙网点。运单业务下的[专线运单管理](../../docs/line_waybills.md)使用独立权限 | `/line-haul-contacts`、`/line-waybills` | 固定模块 |
 | `automations` | 自动化 | `/automations` | 固定模块 |
 | `warehouse_monitor` | 监控查询 | `/warehouse-monitor` | 固定模块 |
 | `harness` | AI 助手 | `/harness` | 固定模块（已注册只读接口、插件能力与显式分析） |

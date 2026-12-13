@@ -239,6 +239,9 @@ class LocalDocFlowApp(
         if self._handle_isolated_original_page_request(handler, parsed, method="GET"):
             return
 
+        if path == "/line-camera":
+            self._send_html(handler, self.template_env.get_template("line_camera.html").render())
+            return
         if path.startswith("/static/"):
             relpath = path[len("/static/") :]
             self._serve_static_file(handler, relpath)
@@ -381,6 +384,10 @@ class LocalDocFlowApp(
         path = parsed.path.rstrip("/") or "/"
 
         if self._handle_isolated_original_page_request(handler, parsed, method="POST"):
+            return
+        if path == "/line-camera/signal":
+            from console.line_camera import camera_request
+            camera_request(self, handler)
             return
         if path == "/login":
             self._handle_login(handler)
