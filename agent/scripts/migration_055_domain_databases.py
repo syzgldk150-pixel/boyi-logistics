@@ -43,6 +43,9 @@ LATER_WAYBILL_TABLES = (
 # Migration 067 retired every finance table listed above and those of 062/063;
 # the general-ledger tables of later migrations are added here as they land.
 LATER_FINANCE_TABLES = (
+    "finance_delivery_events", "finance_books", "finance_book_members", "finance_book_actions", "finance_book_archives", "finance_book_defaults",
+    "finance_legacy_order_keys", "finance_business_orders", "finance_business_links", "finance_order_charges", "finance_import_templates",
+    "finance_cash_registrations", "finance_import_jobs", "finance_voucher_sources", "finance_order_changes",
     "finance_line_charge_reviews",
     # 068: general-ledger core.
     "finance_accounts", "finance_settings", "finance_periods", "finance_voucher_sequences",
