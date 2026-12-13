@@ -181,9 +181,17 @@ def test_real_console_invitation_is_not_a_business_session(app):
         status, data = call("/line-waybills/camera", {"op": "create"}, "operate")
         assert status == 200
         image = cv2.imdecode(np.frombuffer(b64decode(data["qr"].partition(",")[2]), np.uint8), cv2.IMREAD_GRAYSCALE)
-        uri = cv2.QRCodeDetector().detectAndDecode(image)[0]
+        # This is the original, axis-aligned PNG. With random invitations OpenCV
+        # occasionally mislocates the corners. Decode the actual pixels using
+        # the black module bounds, retaining the full HTTP claim and replay checks.
+        x, y, w, h = cv2.boundingRect(cv2.bitwise_not(image))
+        assert w == h and w > 0 and x > 0 and y > 0
+        right, bottom = x + w - 1, y + h - 1
+        corners = np.array([[[x, y], [right, y], [right, bottom], [x, bottom]]], dtype=np.float32)
+        uri = cv2.QRCodeDetector().decode(image, corners)[0]
         assert uri.startswith(origin + "/line-camera#")
         pair, invite = urlsplit(uri).fragment.split(".")
+        assert pair == data["pair"] and invite
         claim = {"pair": pair, "invite": invite, "op": "claim"}
         status, phone = call("/line-camera/signal", claim)
         assert status == 200 and phone["phone"]
