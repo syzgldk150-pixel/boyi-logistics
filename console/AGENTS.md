@@ -357,3 +357,8 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 - `../docs/architecture_refactor_acceptance_mapping.md`：原 A/B/C 与 M01–M06 的驱动映射、短插件新链替换要求及冻结宿主维护演练入口。
 
 - 迁移 `051_separate_boyi_waybills.sql` 将历史 `source=manual` 行原样迁至 `boyi_waybills` 并从通用表移除；新博益单仅写独立表。寄件列表按来源和 ID 绑定详情，打印 query 与作废 form 显式传 `source=manual`，避免跨表同 ID 串单；来源筛选显示“博益开单”。
+
+## 财务账套与业务来源
+
+迁移 116–122 与岗位操作见[多账套手册](../docs/finance_books.md)。总账按请求绑定公司，后台任务只用已授权且明确的账套。新增账套表须同步复合键、运行库投影、`book_tables.py` 与隔离测试。开单和出纳登记经会计复核导入，禁用原直记入口。
+侧栏与旧链接共用 `static/finance_books.js`。接口见 `services/finance_workbench.py` 和 `services/finance_workbook.py`。账套选择按标签页保存，上传、导出与浏览查询都要带账套。

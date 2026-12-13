@@ -9,6 +9,8 @@ updated: 2026-12-13
 
 # 数据库迁移
 
+迁移 116–122 将既有账务归入原公司账套，按需留档并另建标准账套。结构扩展、外键重建、运行库投影和回退要求见[多账套迁移手册](../../docs/finance_books.md#迁移和回退)。
+
 `099_finance_delivery_settlement_to_pay.sql`（司机结算单列出到付，2026-12-03）给 `finance_delivery_driver_settlements` 加 `to_pay_total`、给 `finance_delivery_driver_settlement_lines` 加 `to_pay_amount`（都可为 NULL）：生成结算单时取每单确认时存下的融辉“派到付款”取反存入，只列出、不进应付；此前的结算单为 NULL（未记录）。只加列、不改数据。
 
 `103_finance_voucher_review.sql`（财务第①期凭证日常，2026-12-05）：`finance_vouchers` 状态加 `deleted`，加 `attachment_count`、`created_by_id`、`reviewed_by`／`reviewed_by_id`／`reviewed_at`、`deleted_by`／`deleted_at`；新建 `finance_voucher_templates`（凭证模板）与 `finance_opening_balances`（期初余额，按科目＋往来单位唯一，生成列 `party_key`）。只加列和新表，不改已有数据；两张新表登记在 `migration_055_domain_databases.py` 的财务库清单。规则见 [财务模块](finance_module.md) “第①期：凭证日常”一节。

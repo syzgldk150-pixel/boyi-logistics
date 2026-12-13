@@ -301,3 +301,7 @@ docs/
 - `scripts/acceptance_evidence.py` 为现有完整验收驱动校验当前 V2 运行结果、维护包摘要、冻结证据与原始性能分布；不另设验收平台。
 - `scripts/plugin_maintenance.py` 的 V2 局部测试前后核对实际可打包成员和所选测试摘要，打包再次验证；测试通过但源码变化不能生成可交付 ZIP。
 - 迁移 `053_problem_write_intents.sql` 仅新增问题件目标写入事实，接在运单回执迁移 `052_boyi_waybill_receipt_required.sql` 之后，已随生产发布执行。部署、回滚与独立包的相容边界见 `../docs/phase1_final_closeout.md`。
+
+## 财务账套与业务来源
+
+迁移 116–122 与岗位操作见[多账套手册](../docs/finance_books.md)。总账按请求绑定公司，后台任务只用已授权且明确的账套。新增账套表须同步复合键、运行库投影、`book_tables.py` 与隔离测试。开单和出纳登记经会计复核导入，禁用原直记入口。

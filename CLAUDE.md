@@ -154,3 +154,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - `shared/problem_write_intents.py` 与迁移 `053_problem_write_intents.sql` 保存精确问题件业务目标的写入事实；UNKNOWN/迟到风险仅阻止该目标的新写，权威拒绝才允许新请求，无队列、超时释放或自动重放。运单回执迁移 `052_boyi_waybill_receipt_required.sql` 保持原字节，新迁移不修改历史迁移。
 - `shared/async_work.py` 统一同步工作的重复取消排空；Direct 准入数据库事务与控制锁分开，实际资源写锁覆盖真实执行和核验期间。V2 Connector 在绑定解析后按物理资源或已审投影表协调，Host 回执记录实际持有的范围。
 - 插件局部测试与权威 ZIP 成员、清单和测试源码绑定；源码漂移拒绝打包。财务/客服迟到发布还须验证当前 Invocation 和生产者身份。隔离验收结果本身不构成 ECS 部署或真实 TMS/飞书写入的授权。
+
+## 财务账套与业务来源
+
+迁移 116–122 与岗位操作见[多账套手册](docs/finance_books.md)。总账按请求绑定公司，后台任务只用已授权且明确的账套。新增账套表须同步复合键、运行库投影、`book_tables.py` 与隔离测试。开单和出纳登记经会计复核导入，禁用原直记入口。

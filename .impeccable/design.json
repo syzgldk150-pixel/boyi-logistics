@@ -3,6 +3,11 @@
   "generatedAt": "2026-12-03T00:00:00+08:00",
   "title": "Design System: 博益物流控制台",
   "extensions": {
+    "financeBooks": {
+      "path": "/modules/finance",
+      "template": "console/templates/finance.html",
+      "navigation": "2026-12-13 用户要求将做账、拉账单与出纳工作分开。左侧按岗位拆分入口，财务账簿默认展示凭证管理，按做账、查账、财务报表、期末处理分组。账套和期间统一置顶，切换前处理未保存内容。金额右对齐，未确认、待计算和真实零额分别呈现。"
+    },
     "waybillQuery": {
       "path": "/waybills",
       "template": "console/templates/waybills.html",

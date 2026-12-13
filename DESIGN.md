@@ -296,3 +296,7 @@ PYTHONPATH=.:agent:console/tests python -m console.tests.ui_audit.accept --pages
 6. 能自动检查的规则加进 `console/tests/ui_audit/static_checks.py` 或 `antipatterns.js`（回归测试里各放一个样例），需要时在 `acceptance.json` 的 `always_zero` 增加门槛。
 
 `console/tests/test_design_consistency.py` 常驻检查第 1–4 项的令牌是否一致，不一致测试失败。普通页面修改不改规范文件。
+
+### 财务导航和账套切换
+
+2026-12-13 用户要求将做账、拉账单与出纳工作分开。左侧按岗位拆分入口，财务账簿默认展示凭证管理，按做账、查账、财务报表、期末处理分组。账套和期间统一置顶，切换前处理未保存内容。金额右对齐，未确认、待计算和真实零额分别呈现。
