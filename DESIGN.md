@@ -279,7 +279,7 @@ PYTHONPATH=.:agent:console/tests python -m console.tests.ui_audit.accept --pages
 |---|---|---|
 | 必须为 0 | 彩色侧边竖条、刷新时内容变淡、渐变文字、`transition: all`、浏览器自带弹窗、页面被撑宽、字号小于 12px、手机点按区小于 44px、看不见的勾选框/单选框（没有原生外观也没自己画框）、颜色对比度不足（axe color-contrast）、点按目标过小（axe target-size）；代码静态扫描的同类写法 | 一处都不许有，新旧都算 |
 | 不许新增 | 其余 axe 无障碍问题（WCAG 2.2 AA＋best-practice）和“建议看看”类问题（卡片套卡片、多个主按钮、文字被截断等） | 按“页面状态｜位置”和基线比，基线里没有的位置就是新增；基线只登记 2026-12-03 已有的旧问题，修好后用 `--update-baseline` 移出，只减不增 |
-| 测试 | Console 全部测试（含浏览器测试） | 除基线登记的已知失败外全部通过；已知失败修好后自动移出 |
+| 测试 | Console 全部测试（含浏览器测试） | 除基线登记的已知失败外全部通过；已知失败修好后用全量验收的 `--update-baseline` 移出（2026-12-13 核对） |
 | 规范一致 | `console/tests/ui_audit/consistency.py`：`DESIGN.md` 开头令牌、`.impeccable/design.json` 中的颜色、规格包 `tokens.json` 的颜色与字号都和 `style.css` 的 `:root` 一致 | 没有不一致 |
 
 **人工核对**（`验收结果.md` 里逐项打勾）：电脑、手机与窄屏截图布局正常；横屏与 200% 缩放下操作够得着；与参照页一致；用了 §7.1 的统一组件；加载／空／失败／无权限状态齐全；改到的交互逐个点过并截图；`?v=` 已更新；规范变更已同步；改到的页面有浏览器测试。
