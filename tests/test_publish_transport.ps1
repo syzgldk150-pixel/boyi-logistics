@@ -34,6 +34,26 @@ try {
     $ast = [Management.Automation.Language.Parser]::ParseFile($publisher, [ref]$tokens, [ref]$parseErrors)
     Assert-That ($parseErrors.Count -eq 0) "Publisher must parse in Windows PowerShell."
 
+    foreach ($set in @("ConsoleFiles", "ConsoleDirs", "AgentDirs")) {
+        $definition = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq ('$' + $set)
+        }, $true)
+        Assert-That ($null -ne $definition) "Release allowlist missing: $set"
+        $names = @($definition.Right.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.StringConstantExpressionAst]
+        }, $true) | ForEach-Object { $_.Value })
+        $required = switch ($set) {
+            "ConsoleFiles" { "permission_registry.py"; "navigation.py"; "line_import.py" }
+            "ConsoleDirs" { "services"; "routes"; "static"; "templates" }
+            "AgentDirs" { "migrations"; "scripts"; "plugin_core_adapters" }
+        }
+        foreach ($entry in $required) {
+            Assert-That ($names -contains $entry) "Missing finance release dependency in ${set}: $entry"
+        }
+    }
+
     & $publisher -CheckConnection -SshKeyPath $fixtureKey
     Assert-That ($global:PublishTestSshCalls.Count -eq 1) "Preflight must use exactly one SSH connection."
     $arguments = $global:PublishTestSshCalls[0]

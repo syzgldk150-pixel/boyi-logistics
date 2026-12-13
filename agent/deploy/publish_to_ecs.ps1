@@ -59,7 +59,7 @@ $ConsoleFiles = @(
     "AGENTS.md", "CLAUDE.md", "README.md", "app.py", "app_support.py", "check_syntax.py", "config.py",
     "console.service", "receipt-share.service", "receipt_share_server.py", "database.py", "known_issues.md",
     "line_camera.py", "line_import.py", "line_scan.py", "line_waybills.py",
-    "line_haul_contacts.py", "navigation.py", "ocr_providers.py", "preprocessing.py", "requirements.txt",
+    "line_haul_contacts.py", "navigation.py", "permission_registry.py", "ocr_providers.py", "preprocessing.py", "requirements.txt",
     "requirements.lock", "runtime_config.py", "start_backend.sh", "stop_backend.sh", "task_queue.py",
     "template_store.py"
 )
