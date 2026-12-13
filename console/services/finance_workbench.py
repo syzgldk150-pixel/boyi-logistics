@@ -89,6 +89,7 @@ def report(rows, kind):
 
 
 GET = {
+    "/finance/business/changes",
     "/finance/books",
     "/finance/business/orders",
     "/finance/business/export",
@@ -98,6 +99,7 @@ GET = {
     "/finance/imports/platform",
 }
 POST = {
+    "/finance/business/refresh",
     "/finance/business/batch",
     "/finance/books",
     "/finance/business/confirm",
@@ -123,6 +125,8 @@ def dispatch(app, handler, path, query, *, write):
         if path == "/finance/books":
             return app._finance_ledger().list_books(actor)
         month = app._finance_query(query, "month")
+        if path == "/finance/business/changes":
+            return scoped(app, handler).order_changes(app._finance_query(query, "id"))
         if path == "/finance/cash-registrations":
             return scoped(app, handler, "cash").cash_registrations(
                 month, date_from=app._finance_query(query, "start"), date_to=app._finance_query(query, "end")
@@ -130,7 +134,7 @@ def dispatch(app, handler, path, query, *, write):
         if path == "/finance/imports/history":
             return scoped(app, handler).import_history(month)
         if path == "/finance/imports/platform":
-            return scoped(app,handler).platform_payments(month)
+            return scoped(app, handler).platform_payments(month)
         if path == "/finance/imports/delivery":
             ledger = scoped(app, handler, "assign")
 

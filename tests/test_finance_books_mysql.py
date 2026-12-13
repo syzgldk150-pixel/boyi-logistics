@@ -9,6 +9,7 @@ import pytest
 
 from shared.finance import FinanceActor, FinanceError, FinanceRepository
 from tests.test_finance_gl_mysql import database, require_loopback, voucher  # noqa: F401
+from tests.test_finance_waybill_posting_mysql import waybills, edit  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
 ADMIN = FinanceActor("7", "测试", True)
@@ -297,3 +298,33 @@ def test_multiday_payment_and_refund(database):  # noqa: F811
 
     actual = r._read(check)
     assert (actual["220202"], actual["540101"], actual["1001"]) == (0, -80, 80)
+
+
+def test_collect_rechecks_source_and_prevents_missing_income(database, waybills):  # noqa: F811
+    r = new(database)
+    boyi = waybills("BY123456", freight_fee="150", transfer_fee="80")
+    result = save(r.save_business, "collect", {"date": "2026-10-05"})
+    assert result["created"] == 1 and not result["conflicts"]
+    row = r.daily_orders("2026-10", unassigned=True)[0]
+    assert (row["raw"]["revenue"], row["raw"]["cost"]) == ("150", "80")
+    assert row["revenue"] is None and row["cost"] is None
+    status = r.period_status("2026-10")
+    note = next(x for x in status["checks"] if x["key"] == "unassigned_orders")
+    assert not note["blocking"]
+    save(
+        r.save_business, "assignments", {"items": [{"id": row["id"], "revision": row["revision"]}], "target": r.book_id}
+    )
+    row = r.daily_orders("2026-10")[0]
+    with pytest.raises(FinanceError):
+        save(r.save_business, "batch", {"items": [{"id": row["id"], "revision": row["revision"], "revenue": ""}]})
+    save(r.save_business, "confirm", {"id": row["id"], "revision": row["revision"], "revenue": "150"})
+    row = r.daily_orders("2026-10")[0]
+    part = place(r, "revenue", [row])[0]
+    edit(database, boyi, freight_fee="180")
+    with pytest.raises(FinanceError):
+        save(r.commit_import, part)
+    assert r.daily_orders("2026-10")[0]["can_refresh"]
+    save(r.save_business, "refresh", {"id": row["id"], "revision": row["revision"]})
+    after = r.daily_orders("2026-10")[0]
+    assert not after["issue"] and after["revenue"] is None and after["raw"]["revenue"] == "180"
+    assert r.order_changes(row["id"])[0]["action"] == "refresh"

@@ -18,6 +18,68 @@ def require(ok, message):
         raise FinanceValidationError(message)
 
 
+def confirmed_amount(value, label):
+    require(value is not None and str(value).strip(), f"请填写{label}。")
+    return parse_amount(value, label)
+
+
+def source_differences(c, ids, *, lock=False):
+    """Compare the original source of each linked ticket, including merged tickets."""
+    changes = {}
+    if not ids:
+        return changes
+    lock_sql = " FOR SHARE" if lock else ""
+    for first in range(0, len(ids), 500):
+        chunk = ids[first : first + 500]
+        marks = ",".join(["%s"] * len(chunk))
+        c.execute(
+            f"SELECT order_id,source_key,original FROM finance_business_links WHERE order_id IN ({marks})"
+            " AND (source_key LIKE 'boyi::%%' OR source_key LIKE 'line::%%')" + lock_sql,
+            tuple(chunk),
+        )
+        links = fetchall(c)
+        for origin, table, fields in (
+            (
+                "boyi",
+                "boyi_waybills",
+                "waybill_no,open_date,sender_name,freight_fee,transfer_fee,linked_platform,linked_waybill_no,status",
+            ),
+            (
+                "line",
+                "line_waybills",
+                "own_no,boyi_id,open_date,destination,company,downstream,arrival,revenue,cost,voucher_id",
+            ),
+        ):
+            targets = [(x, json.loads(x["original"])) for x in links if x["source_key"].startswith(origin + "::")]
+            if not targets:
+                continue
+            keys = tuple(positive(old.get("id")) for _, old in targets)
+            slots = ",".join(["%s"] * len(keys))
+            c.execute(f"SELECT id,{fields} FROM {table} WHERE id IN ({slots})" + lock_sql, keys)
+            current = {v["id"]: v for v in fetchall(c)}
+            for link, old in targets:
+                new = current.get(old["id"])
+                changed = not new or any(json_text(new[k]) != json_text(old.get(k)) for k in fields.split(","))
+                if not changed:
+                    continue
+                valid = new and not is_cancelled(new) and not new.get("voucher_id")
+                editable = valid and all(
+                    json_text(new[k]) == json_text(old.get(k))
+                    for k in (
+                        ("open_date", "waybill_no", "linked_platform", "linked_waybill_no")
+                        if origin == "boyi"
+                        else ("open_date", "own_no", "boyi_id")
+                    )
+                )
+                update = None
+                if editable:
+                    update = dict(old, **new)
+                    if origin == "boyi":
+                        update.update(revenue=new["freight_fee"], cost=new["transfer_fee"], customer=new["sender_name"])
+                changes.setdefault(link["order_id"], []).append((link["source_key"], update))
+    return changes
+
+
 def selected(c, order, *, lock=False):
     if order["channel"] not in PLATFORMS or not order["downstream"] or not order["provider_account"]:
         return []
@@ -190,6 +252,24 @@ def charge(c, data, batch):
 
 
 class BusinessMixin:
+    def order_changes(self, order_id):
+        def read(c):
+            row = owned(c, order_id, self.book_id)
+            c.execute(
+                "SELECT actor,action,snapshot,created_at FROM finance_order_changes WHERE order_id=%s ORDER BY id DESC",
+                (row["id"],),
+            )
+            result = []
+            for change in fetchall(c):
+                data = json.loads(change.pop("snapshot"))
+                if data["book_id"] == self.book_id:
+                    result.append(
+                        dict(change, **{k: data[k] for k in ("revision", "own_no", "channel", "revenue", "cost")})
+                    )
+            return json.loads(json_text(result))
+
+        return self._read(read)
+
     def daily_orders(self, month, *, unassigned=False):
         start, end = month_bounds(parse_month(month))
 
@@ -201,6 +281,7 @@ class BusinessMixin:
                 (*args, start, end),
             )
             result = fetchall(c)
+            changed = source_differences(c, [r["id"] for r in result])
             clerk = False
             if self.principal and not self.principal.is_super_admin:
                 c.execute(
@@ -216,6 +297,9 @@ class BusinessMixin:
                 if row["charge_digest"] and not valid_cost(c, row):
                     row["cost"] = None
                     row["issue"] = "费用已变更，需要重新核对"
+                if row["id"] in changed:
+                    row["issue"] = "原始运单已变更，请核对"
+                    row["can_refresh"] = not row["posted"] and all(v for _, v in changed[row["id"]])
                 if clerk:
                     row.update(cost=None, cost_basis=None, charge_digest=None, posted={})
                 row["margin"] = None if None in (row["revenue"], row["cost"]) else row["revenue"] - row["cost"]
@@ -248,6 +332,11 @@ class BusinessMixin:
                         "INSERT INTO finance_import_templates(signature,mapping) VALUES(%s,%s) ON DUPLICATE KEY UPDATE mapping=VALUES(mapping)",
                         (signature, json_text(mapping)),
                     )
+                if action == "orders":
+                    require(
+                        all(x.get("origin") not in ("boyi", "line") or x.get("link_revision") for x in rows),
+                        "电子单和专线单请从原单归集。",
+                    )
                 if action == "orders" and not data.get("unassigned"):
                     start = self._load_settings(c)["start_month"]
                     for item in rows:
@@ -272,7 +361,8 @@ class BusinessMixin:
                         row["revenue"] is None and "revenue" not in posted(c, row["id"]),
                         "所选单据包含已确认收入，请刷新。",
                     )
-                    amount = parse_amount(item.get("revenue"), "总运费")
+                    require(not source_differences(c, [row["id"]], lock=True), "原始运单已变更，请先核实。")
+                    amount = confirmed_amount(item.get("revenue"), "总运费")
                     audit(c, row, actor, "confirm_revenue")
                     c.execute(
                         "UPDATE finance_business_orders SET revenue=%s,revision=revision+1 WHERE id=%s",
@@ -321,6 +411,30 @@ class BusinessMixin:
             row = owned(c, data.get("id"), self.book_id, positive(data.get("revision")))
             self._lock_open_period(c, row["open_date"].isoformat()[:7])
             done = posted(c, row["id"])
+            changes = source_differences(c, [row["id"]], lock=True).get(row["id"], [])
+            if action == "refresh":
+                require(changes and not done and all(v for _, v in changes), "请先处理原单冲突或更正已入账凭证。")
+                audit(c, row, actor, "refresh")
+                for key, item in changes:
+                    c.execute(
+                        "UPDATE finance_business_links SET original=%s WHERE order_id=%s AND source_key=%s",
+                        (json_text(item), row["id"], key),
+                    )
+                    if item["origin"] == row["origin"]:
+                        c.execute(
+                            "UPDATE finance_business_orders SET raw_json=%s,customer=%s WHERE id=%s",
+                            (json_text(item), item.get("customer") or row["customer"], row["id"]),
+                        )
+                c.execute(
+                    "UPDATE finance_order_charges SET selected_order=NULL WHERE selected_order=%s AND book_id=%s",
+                    (row["id"], self.book_id),
+                )
+                c.execute(
+                    "UPDATE finance_business_orders SET revenue=NULL,cost=NULL,charge_digest=NULL,issue='',revision=revision+1 WHERE id=%s",
+                    (row["id"],),
+                )
+                return {"id": row["id"]}
+            require(not changes, "原始运单已变更，请先核实。")
             if action == "link":
                 require(not done, "原票已入账。")
                 other = owned(c, data.get("other_id"), self.book_id, positive(data.get("other_revision")))
@@ -358,7 +472,7 @@ class BusinessMixin:
             revenue, cost, basis, digest = row["revenue"], row["cost"], row["cost_basis"], row["charge_digest"]
             if data.get("revenue") not in (None, ""):
                 require("revenue" not in done, "收入已入账。")
-                revenue = parse_amount(data["revenue"], "运费总金额")
+                revenue = confirmed_amount(data["revenue"], "运费总金额")
             if "cost" in data or "selected" in data:
                 require("cost" not in done, "成本已入账，请先更正。")
                 basis = str(data.get("basis") or "").strip()
@@ -388,7 +502,7 @@ class BusinessMixin:
                         )
                 else:
                     require(data.get("cost") not in (None, ""), "请输入实际中转成本。")
-                    cost = parse_amount(data["cost"], "中转费")
+                    cost = confirmed_amount(data["cost"], "中转费")
                 require(cost != 0 or basis, "零成本必须注明依据。")
             require(revenue is not None or cost is not None, "请至少确认一项金额。")
             audit(c, row, actor, "confirm")

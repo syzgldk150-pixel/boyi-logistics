@@ -222,7 +222,7 @@
     const platform=["ronghui","yunda","best"].includes(r.channel);
     const fields=[income], chosen=[];
     if(!r.posted.cost && r.channel!=="pending") fields.push(...(platform?[zeroLabel,basis]:[cost,basis]));
-    const detail=el("div",null,"finance-stack");
+    const detail=el("div",null,"finance-stack finance-charge-review");
     fields.push(detail);
     modal(r.own_no+" · 收支复核",fields,"确认所填项目",async()=>{
       const data={id:r.id,revision:r.revision,basis:basis.value};
@@ -233,12 +233,12 @@
       }
       await send("/finance/business/confirm",data); await showOrders();
     });
-    detail.append(note("来源单号 · "+r.links.join(" / ")+"\n原填中转费 "+num(r.raw.cost)+" · 实际渠道 "+channels[r.channel]));
+    detail.append(note("来源单号 · "+r.own_no+(r.downstream?" / "+r.downstream:"")+"\n原填中转费 "+num(r.raw.cost)+" · 实际渠道 "+channels[r.channel]));
     if(platform) {
-      const line=table(detail,["计入","扣款日","费用项目","实际流水","流水号"]);
+      const line=table(detail,["计入","费用项目","实际流水","扣款日","流水号"]);
       for(const f of r.charges) {
         const box=check(f.label); box.checked=f.selected_order===r.id; box.disabled=!!r.posted.cost;
-        chosen.push({id:f.id,box}); line(box,f.business_date,f.label,num(f.amount),f.line_key);
+        chosen.push({id:f.id,box}); line(box,f.label,num(f.amount),f.business_date,f.line_key);
       }
       if(!r.charges.length) detail.append(note("未取得匹配的实际扣款。可先确认收入。"));
       const total=note("");
@@ -333,18 +333,36 @@
         const box=check(r.own_no); box.checked=selected.has(r.id);
         box.onchange=()=>box.checked?selected.set(r.id,{id:r.id,revision:r.revision}):selected.delete(r.id);
         const ops=[action("原始资料",()=>modal(r.own_no,[note(JSON.stringify(r.raw,null,2))]))];
-        if(accounting()&&!pending) ops.push(action("复核收支",()=>confirmOrder(r)),action("关联",()=>bindOrder(r)));
+        if(!pending && ["admin","accountant","reader"].includes(book.role_code)) ops.push(action("修改记录",async()=>{
+          const entries=await get("/finance/business/changes?id="+r.id);
+          const content=modal(r.own_no+" · 修改前记录",[note(entries.length?"按修改时间倒序显示":"暂无修改记录。")]);
+          if(!entries.length)return;
+          const changes=table(content,["修改时间","人员编号","操作","原渠道","原收入","原成本"]);
+          const labels={confirm:"确认收支",assign:"分配",link:"关联",refresh:"更新原单",merge_target:"合并来源",confirm_revenue:"确认收入"};
+          for(const x of entries)changes(x.created_at,x.actor,labels[x.action]||x.action,channels[x.channel],num(x.revenue),num(x.cost));
+        }));
+        if(accounting()&&!pending) {
+          if(r.can_refresh)ops.push(action("更新原单",async()=>{
+            if(!await window.boyiAsk("将重新读取原单并清除本票原复核结果，继续吗？")) return;
+            await send("/finance/business/refresh",{id:r.id,revision:r.revision}); await showOrders();
+          }));
+          else ops.push(action("复核收支",()=>confirmOrder(r)),action("关联",()=>bindOrder(r)));
+        }
         row(box,r.id,r.open_date,r.own_no,r.customer,channels[r.channel],r.downstream,num(r.revenue),num(r.cost),num(r.margin),
           r.issue || Object.keys(r.posted).map(k=>kinds[k]).join("、") || (pending?"未分配":"未入账"),ops);
       }
     });
   }
+  let cashGeneration=0;
   async function showCash() {
     const host=$("[data-book-register]"), date=$("[data-cash-start]").value || month.value;
     const end=$("[data-cash-end]").value;
+    const stamp=++cashGeneration;
     const rows=await get("/finance/cash-registrations?"+new URLSearchParams({month:date.slice(0,7),start:date,end}));
+    if(stamp!==cashGeneration)return;
     const account=$("[data-cash-account]").value;
-    const visible=rows.filter(r=>r.account_code===account && r.posting_date>=date && r.posting_date<=$("[data-cash-end]").value);
+    const visible=rows.filter(r=>(r.account_code===account || r.transfer_account===account) && r.posting_date>=date && r.posting_date<=end)
+      .map(r=>r.account_code===account?r:{...r,direction:r.direction==="in"?"out":"in"});
     const filter=control("登记状态",{all:"全部登记",pending:"待复核",posted:"已入账",returned:"已退回"});
     const view=el("div");
     const render=()=>{
@@ -506,11 +524,12 @@
     books=await get("/finance/books");
     if(area==="books") {manage();return;}
     if(!books.length) {
+      $("[data-book-toolbar]").hidden=true;
       workspace.hidden=false;workspace.replaceChildren(note("当前账号没有可用账套，请联系管理员分配权限。"));return;
     }
     const id=params.get("book_id")||sessionStorage.getItem("finance.currentBook");
     book=books.find(x=>String(x.id)===id) || (!id && books.length===1?books[0]:null);
-    if(!book) { workspace.hidden=false; workspace.replaceChildren(note(id?"该账套不存在或您没有访问权限。":"请先选择本次工作的公司账套。"),action("选择账套",()=>location.assign("/modules/finance/books"))); return; }
+    if(!book) { $("[data-book-toolbar]").hidden=true; workspace.hidden=false; workspace.replaceChildren(note(id?"该账套不存在或您没有访问权限。":"请先选择本次工作的公司账套。"),action("选择账套",()=>location.assign("/modules/finance/books"))); return; }
     root.dataset.bookId=String(book.id);
     root.dataset.company=book.company;
     sessionStorage.setItem("finance.currentBook",String(book.id));

@@ -57,6 +57,7 @@ Console 延续原地址。除账套列表、管理及共享业务入口外，请
 | GET、POST /finance/business/orders | 查询日表及登记业务 |
 | GET /finance/business/export | daily、channels、fees、issues 四类 Excel |
 | POST /finance/business/preview、collect、assignments、link | 表格预览、按日归集、分配和人工合并 |
+| GET /finance/business/changes、POST /finance/business/refresh | 查看本公司修改前记录，重新读取同日未入账原单并清空旧复核 |
 | POST /finance/business/charges、confirm、batch | 写入扣款、单票复核、批量复核收入 |
 | GET、POST /finance/cash-registrations | 出纳查询、登记、更正和退回 |
 | GET /finance/imports/delivery、platform、history | 可导入派件、分日平台结算和凭证追溯 |

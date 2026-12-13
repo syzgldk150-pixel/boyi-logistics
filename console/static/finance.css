@@ -419,3 +419,17 @@ fieldset.finance-stack > legend { font-weight: 600; margin-bottom: 4px; }
 .finance-ledger .finance-book-fields input[type="checkbox"] { width: 18px; height: 18px; }
 .finance-ledger [data-book-groups]:empty { display: none; }
 .finance-ledger .finance-book-check { display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; }
+.finance-charge-review .finance-table { min-width: 0; }
+.finance-charge-review .finance-table :is(th,td) { padding-inline: 8px; white-space: normal; overflow-wrap: anywhere; }
+.finance-charge-review .finance-table :is(th,td):first-child { width: 52px; text-align: center; }
+.finance-charge-review .finance-table .num { white-space: nowrap; }
+@media (max-width: 640px) {
+  .finance-charge-review .finance-book-wrap { max-height: none; }
+  .finance-charge-review .finance-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .finance-charge-review .finance-table :is(table,tbody) { display: block; }
+  .finance-charge-review .finance-table tr { display: grid; grid-template-columns: 52px minmax(0,1fr) auto; align-items: center; border-bottom: 1px solid var(--line-row); }
+  .finance-charge-review .finance-table tbody td { height: auto; border: 0; padding-block: 6px; }
+  .finance-charge-review .finance-table tbody td:nth-child(n+4) { grid-column: 2/-1; color: var(--text-secondary); }
+  .finance-charge-review .finance-table tbody td:nth-child(4)::before { content: "扣款日 "; }
+  .finance-charge-review .finance-table tbody td:nth-child(5)::before { content: "流水号 "; }
+}

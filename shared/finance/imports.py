@@ -4,7 +4,7 @@ import json
 from decimal import Decimal
 
 from shared.finance.books import positive
-from shared.finance.business import owned, require, selected, valid_cost
+from shared.finance.business import owned, require, selected, valid_cost, source_differences
 from shared.finance.cash.cod import record_cod
 from shared.finance.cash.journal import parse_journal
 from shared.finance.db import fetchall, fetchone, json_text, request_sha256
@@ -273,6 +273,7 @@ class ImportMixin:
             voucher = pair(c, row, item, kind)
         else:
             row = owned(c, key, self.book_id)
+            require(not source_differences(c, [key], lock=True), "原始运单已变更，请重新核对。")
             require(not row["issue"], "请先处理原单差异。")
             if kind == "cost":
                 require(valid_cost(c, row), "请重新核实成本。")

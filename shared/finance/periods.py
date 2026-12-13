@@ -154,10 +154,14 @@ class PeriodCloseMixin:
         if unverifiable:
             checks.append(_check("fund_unverifiable", "部分资金科目无法对账（来源未声明期末余额）", False,
                                  "、".join(unverifiable), blocking=False))
-        from shared.finance.business import valid_cost, posted
+        from shared.finance.business import valid_cost, posted, source_differences
         cursor.execute("SELECT * FROM finance_business_orders WHERE book_id=%s AND open_date BETWEEN %s AND %s", (self.book_id,start,end))
         waiting = []
-        for row in fetchall(cursor):
+        orders=fetchall(cursor)
+        changes=source_differences(cursor,[r["id"] for r in orders],lock=True)
+        for row in orders:
+            if row["id"] in changes:
+                waiting.append(row["own_no"]+"原始单据有变更")
             done = posted(cursor,row["id"])
             for kind,label in (("revenue","收入"),("cost","成本")):
                 if row[kind] is None or (kind=="cost" and not valid_cost(cursor,row)):
@@ -176,6 +180,16 @@ class PeriodCloseMixin:
         if unsettled:
             waiting.append(f"平台应付未结算 {len(unsettled)} 笔")
         checks.append(_check("waybills_confirmed","本账套业务已确认并入账",not waiting,"、".join(waiting[:30])))
+        show_pending=self.principal is not None and self.principal.is_super_admin
+        if self.principal and not show_pending:
+            cursor.execute("SELECT can_assign FROM finance_book_members WHERE book_id=%s AND user_id=%s",
+                           (self.book_id,self.principal.actor_id))
+            show_pending=bool((fetchone(cursor) or {}).get("can_assign"))
+        if show_pending:
+            cursor.execute("SELECT COUNT(*) n FROM finance_business_orders WHERE book_id IS NULL AND open_date BETWEEN %s AND %s",(start,end))
+            count=fetchone(cursor)["n"]
+            if count:
+                checks.append(_check("unassigned_orders","未分配开单",False,f"未分配 {count} 票，请核对归属",blocking=False))
         # 9. no open anomaly.
         cursor.execute("SELECT COUNT(*) AS n FROM finance_anomalies WHERE status='open' AND (period_month IS NULL OR period_month <= %s)", (month,))
         anomalies = int(fetchone(cursor)["n"])
