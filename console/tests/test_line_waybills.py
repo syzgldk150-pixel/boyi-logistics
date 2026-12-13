@@ -85,6 +85,32 @@ def synthetic():
     return cv2.imencode(".jpg", image)[1].tobytes()
 
 
+def test_archive_uses_deployed_nas_loader_and_an_independent_directory(monkeypatch):
+    from urllib.parse import unquote
+
+    from console.services import line_waybills as service
+    from shared.receipt_nas_store import NasStoreError
+
+    keys = ("RECEIPT_NAS_URL", "RECEIPT_NAS_RW_USER", "RECEIPT_NAS_RW_PASS")
+    settings = dict(zip(keys, ("https://example.invalid", "testuser", "test-only")))
+    settings["RECEIPT_NAS_FOLDER"] = "/other"
+    for key in (*keys, "LINE_WAYBILL_NAS_FOLDER"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(service, "load_share_settings", lambda: settings)
+    store = service._store()
+    assert unquote(store._url("2026/12/13/000126_123/scan.jpg")) == (
+        "https://example.invalid/团队文件-物流共享资料/专线运单/2026/12/13/000126_123/scan.jpg"
+    )
+    monkeypatch.setenv("LINE_WAYBILL_NAS_FOLDER", "/测试专线")
+    assert unquote(service._store()._url("original.jpg")).endswith("/测试专线/original.jpg")
+    monkeypatch.setenv(keys[0], "https://override.invalid")
+    with pytest.raises(NasStoreError):
+        service._store()
+    monkeypatch.setenv(keys[1], "testuser")
+    monkeypatch.setenv(keys[2], "test-only")
+    assert service._store()._url("scan.jpg").startswith("https://override.invalid/")
+
+
 def test_perspective_and_color():
     corners, content = process(synthetic())
     assert len(corners) == 4

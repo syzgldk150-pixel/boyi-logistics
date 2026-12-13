@@ -19,12 +19,20 @@ from console.line_import import LineError, read_sheet
 from console.line_scan import process, validate
 from console.ocr_providers import recognize_line_number
 from shared.receipt_nas_store import NasStoreError
+from shared.receipt_share_settings import load_share_settings
 
 ROOT = "/line-waybills"
 
 
 def _store():
-    return lines.nas_store(os.environ)
+    # Treat the server and account as a unit. Never send a stored password to an overridden URL.
+    keys = ("RECEIPT_NAS_URL", "RECEIPT_NAS_RW_USER", "RECEIPT_NAS_RW_PASS")
+    settings = os.environ if any(k in os.environ for k in keys) else load_share_settings() or {}
+    config = {key: settings.get(key) for key in keys}
+    config["LINE_WAYBILL_NAS_FOLDER"] = os.environ.get("LINE_WAYBILL_NAS_FOLDER") or settings.get(
+        "LINE_WAYBILL_NAS_FOLDER"
+    )
+    return lines.nas_store(config)
 
 
 def _write(cur, action, data, actor):

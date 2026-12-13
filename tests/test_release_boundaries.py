@@ -1293,6 +1293,34 @@ class ReleaseBoundaryTests(unittest.TestCase):
         self.assertIn("restart:agent.service", events)
         self.assertIn("restart:console.service", events)
 
+    def test_console_release_includes_top_level_modules_for_lazy_routes(self):
+        publisher = (REPOSITORY_ROOT / "agent/deploy/publish_to_ecs.ps1").read_text(encoding="utf-8")
+        allowed = set(re.findall(r'"([^"\n]+)"', publisher.split("$ConsoleFiles = @(", 1)[1].split("\n)", 1)[0]))
+        root = REPOSITORY_ROOT / "console"
+        sources = [root / name for name in allowed if name.endswith(".py")]
+        for directory in ("routes", "services"):
+            sources.extend((root / directory).rglob("*.py"))
+        required = set()
+        for source in sources:
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    modules = (
+                        [f"console.{alias.name}" for alias in node.names]
+                        if node.module == "console"
+                        else [node.module or ""]
+                    )
+                else:
+                    continue
+                for module in modules:
+                    if module.startswith("console."):
+                        name = module.split(".")[1] + ".py"
+                        if (root / name).is_file():
+                            required.add(name)
+        self.assertTrue({"line_import.py", "line_scan.py", "line_camera.py", "line_waybills.py"} <= required)
+        self.assertEqual(set(), required - allowed, "Console imports missing from release whitelist")
+
     def test_release_includes_local_modules_imported_by_agent_entrypoint(self):
         publisher = (REPOSITORY_ROOT / "agent/deploy/publish_to_ecs.ps1").read_text(encoding="utf-8")
         allowed = set(re.findall(r'"([^"\n]+)"', publisher.split("$AgentFiles = @(", 1)[1].split("\n)", 1)[0]))

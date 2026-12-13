@@ -94,6 +94,8 @@ powershell -ExecutionPolicy Bypass `
 
 Agent 入口依赖的顶层组合模块 `business_composition.py`、`harness_composition.py`、`customer_service_ai_composition.py`、`receipt_share_composition.py` 与 `wechat_bot_composition.py` 必须随包发布；发布边界测试会沿 `main.py` 的本地顶层导入检查白名单，防止源码测试通过但安装后缺少启动模块。
 
+Console 顶层模块只发布 `$ConsoleFiles` 中的文件。新增路由依赖的模块（包括延迟导入和专线拍照、导入、裁正、运单逻辑）须同步入列。发布后验证已部署模块能导入，并检查 `/line-camera` 和未登录业务接口的权限响应。
+
 当前 V2 源码还要经过精确过滤：`scripts/release_scope.py` 的显式包清单决定发布 `service_v2_plugins/` 下的哪些包、`_shared/` 及根说明文件；构包后与远端编译前再次核验集合（`verify-staged`），缺包或出现未知目录均失败。
 
 以下内容始终排除：
