@@ -12,24 +12,38 @@ ROW = {"WORK_ORDER_CODE": "W1", "BILL_CODE": "B1", "WORK_TYPE": "咨询单", "WO
 
 
 class WorkOrderTests(unittest.TestCase):
-    def run_respond(self, after_state="待责任方处理", found_guid=True, details_count=0):
-        saved, state = [], {"saved": False}
+    def run_action(self, after_state="待责任方处理", found_guid=True, details_count=0, *, operation="respond",
+                   detail_error=None, after_error=None, after_rows=None, detail_code="W1"):
+        before = dict(ROW)
+        if operation == "finish":
+            before["WORK_STATE"] = "待责任方处理"
+        if operation == "appeal":
+            before.update(APPEAL_STATUS=0, VERDICT_DATE="2026-11-27 08:00:00")
+        saved = []
 
         def find(session, context, call_id, data, paged=False):
             if call_id == "FIND_TAB_WORK_ORDER":
-                return [{**ROW, "WORK_STATE": after_state}] if state["saved"] else [dict(ROW)]
+                if not saved:
+                    return [before]
+                if after_error:
+                    raise after_error
+                return after_rows if after_rows is not None else [{**ROW, "WORK_STATE": after_state}]
             if call_id == "FIND_TAB_WORK_ORDER_DETAILS":
                 if "HANDLE_STATE" in data:
                     return [{}] * details_count
-                return [{"GUID": saved[0][0][1][0]["GUID"] if found_guid else "other"}]
+                if detail_error:
+                    raise detail_error
+                return [{"GUID": saved[0][0][1][0]["GUID"] if found_guid else "other", "WORK_ORDER_CODE": detail_code}]
+            if call_id == "FIND_TAB_WORK_ORDER_TYPE":
+                return [{"IS_APPEAL": 1}]
             if call_id == "FIND_NOW":
                 return [{"SYSDATE": "2026-11-27 09:00:00"}]
             raise AssertionError(call_id)
 
         def save(session, context, tables, label):
             self.assertEqual("SUB", context["page_id"])
+            self.assertFalse(saved, "写后核验不能再次提交")
             saved.append(tables)
-            state["saved"] = True
             return {"success": True, "message": "数据保存成功"}
 
         with patch.object(base, "_read_user_info_cookie", return_value=USER), \
@@ -37,27 +51,78 @@ class WorkOrderTests(unittest.TestCase):
                 patch.object(processing, "_subpage_context", return_value={"page_id": "SUB", "url": "s"}), \
                 patch.object(processing, "_find", side_effect=find), patch.object(processing, "_save", side_effect=save):
             result = processing.run("ronghui", "process", object(), {
-                "kind": "work_order", "operation": "respond",
+                "kind": "work_order", "operation": operation,
                 "item": {"external_id": "W1", "BILL_CODE": "B1", "WORK_TYPE": "咨询单", "WORK_NAME": "催派"},
-                "payload": {"HANDLE_CONTENT": "已联系客户"}})
+                "payload": {"HANDLE_CONTENT1": "合成申诉"} if operation == "appeal" else {"HANDLE_CONTENT": "已联系客户"}})
         return result, saved
 
     def test_respond_saves_like_the_dialog_and_reads_back(self):
-        result, saved = self.run_respond()
+        result, saved = self.run_action()
         self.assertTrue(result["verified"])
         self.assertEqual("W1", result["external_id"])
         self.assertEqual(2, saved[0][0][1][0]["HANDLE_STATE"])
         self.assertEqual({"WORK_STATE": 3, "RESPONSE_DATE": "2026-11-27 09:00:00", "WORK_ORDER_CODE": "W1"}, saved[0][1][1][0])
 
-    def test_read_back_mismatch_is_unknown(self):
-        for kwargs in ({"after_state": "待责任方响应"}, {"found_guid": False}):
-            with self.assertRaises(base.CustomerServiceProblemError) as ctx:
-                self.run_respond(**kwargs)
-            self.assertEqual("WRITE_OUTCOME_UNKNOWN", ctx.exception.code)
+    def unknown_message(self, **kwargs):
+        with self.assertRaises(base.CustomerServiceProblemError) as ctx:
+            self.run_action(**kwargs)
+        self.assertEqual("WRITE_OUTCOME_UNKNOWN", ctx.exception.code)
+        message = str(ctx.exception)
+        self.assertIn("不要重复提交", message)
+        return message
+
+    def test_finish_reports_actual_state_and_record_independently(self):
+        result, saved = self.run_action(operation="finish", after_state="已完结")
+        self.assertTrue(result["verified"])
+        self.assertEqual(1, len(saved))
+        for extra in ({"found_guid": False}, {"detail_code": "W2"}):
+            message = self.unknown_message(operation="finish", after_state="已完结", **extra)
+            self.assertIn("原页工单状态为「已完结」", message)
+            self.assertIn("未匹配到本次处理记录", message)
+            self.assertNotIn("待责任方处理", message)
+        message = self.unknown_message(operation="finish", after_state="待责任方处理")
+        self.assertIn("原页工单状态为「待责任方处理」，未确认完结", message)
+        self.assertIn("已查到本次处理记录", message)
+
+    def test_other_operations_show_which_check_failed(self):
+        message = self.unknown_message(after_state="待责任方响应", found_guid=False)
+        self.assertIn("原页工单状态为「待责任方响应」，未确认响应", message)
+        self.assertIn("未匹配到本次处理记录", message)
+        message = self.unknown_message(operation="urge", after_state="待责任方响应")
+        self.assertIn("未确认催单次数增加", message)
+        self.assertIn("已查到本次处理记录", message)
+        message = self.unknown_message(operation="appeal", after_state="已完结")
+        self.assertIn("原页工单状态为「已完结」，未确认申诉状态更新", message)
+
+    def test_numeric_state_is_reported_without_guessing_a_label(self):
+        message = self.unknown_message(operation="finish", after_state=0)
+        self.assertIn("原页工单状态码为「0」", message)
+
+    def test_failed_history_query_still_reads_current_state(self):
+        message = self.unknown_message(operation="finish", after_state="已完结", detail_error=TimeoutError("raw response"))
+        self.assertIn("原页工单状态为「已完结」", message)
+        self.assertIn("本次处理记录查询失败", message)
+        self.assertNotIn("raw response", message)
+
+    def test_unavailable_state_never_falls_back_to_previous_or_requested_state(self):
+        for extra, reason in [
+            ({"after_rows": []}, "原页状态未知"),
+            ({"after_rows": [ROW, ROW]}, "原页状态未知"),
+            ({"after_rows": [{"WORK_ORDER_CODE": "W2", "WORK_STATE": "已完结"}]}, "原页状态未知"),
+            ({"after_rows": [{"WORK_ORDER_CODE": "W1"}]}, "原页未返回工单状态"),
+            ({"after_state": "<html>raw response</html>"}, "原页工单状态格式异常"),
+            ({"after_error": base.CustomerServiceProblemError("INVALID_RESPONSE", "raw response")}, "原页工单状态查询失败"),
+        ]:
+            with self.subTest(reason=reason):
+                message = self.unknown_message(operation="finish", **extra)
+                self.assertIn(reason, message)
+                self.assertIn("已查到本次处理记录", message)
+                for value in ("待责任方处理", "已完结", "raw response"):
+                    self.assertNotIn(value, message)
 
     def test_original_refusal_stops_before_saving(self):
         with self.assertRaises(base.CustomerServiceProblemError) as ctx:
-            self.run_respond(details_count=2)
+            self.run_action(details_count=2)
         self.assertEqual("REPLY_RULE_REJECTED", ctx.exception.code)
         self.assertIn("最多可响应2次", str(ctx.exception))
 

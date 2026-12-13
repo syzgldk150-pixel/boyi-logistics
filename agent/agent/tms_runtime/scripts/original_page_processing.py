@@ -105,16 +105,61 @@ def _work_order(session: Any, parent: dict[str, str], item: dict[str, Any], code
     rows = _find(session, parent, "FIND_TAB_WORK_ORDER", {"BILL_CODE": _text(item.get("BILL_CODE") or item.get("waybill_no")),
                                                           "WORK_TYPE": _text(item.get("WORK_TYPE")),
                                                           "WORK_NAME": _text(item.get("WORK_NAME"))})
+    if any(not isinstance(row, dict) for row in rows):
+        raise ProcessingError("INVALID_RESPONSE", "融辉工单列表格式异常。")
     matches = [row for row in rows if _text(row.get("WORK_ORDER_CODE")) == code]
     if len(matches) != 1:
         raise ProcessingError("PROBLEM_NOT_FOUND", "原系统找不到这张工单，请刷新后重试。")
     return matches[0], rows
 
 
+def _verify_work_order(session: Any, parent: dict[str, str], item: dict[str, Any], code: str,
+                       operation: str, before: dict[str, Any], guid: str) -> None:
+    """保存已获成功回执。分别回查两项，不能让一项失败掩盖另一项，也不能用提交前状态替代。"""
+    from shared.original_page_actions import work_order_saved
+
+    try:
+        details = _find(session, parent, "FIND_TAB_WORK_ORDER_DETAILS", {"WORK_ORDER_CODE": code})
+    except (base.CustomerServiceProblemError, base.TMSAuthStateError, OSError):
+        found = False
+        detail_note = "本次处理记录查询失败"
+    else:
+        found = any(isinstance(entry, dict) and _text(entry.get("GUID")) == guid
+                    and _text(entry.get("WORK_ORDER_CODE")) in ("", code) for entry in details)
+        detail_note = "已查到本次处理记录" if found else "未匹配到本次处理记录"
+
+    try:
+        after, _ = _work_order(session, parent, item, code)
+    except (base.CustomerServiceProblemError, base.TMSAuthStateError, OSError) as exc:
+        if getattr(exc, "code", "") == "PROBLEM_NOT_FOUND":
+            state_note = "未能按编号唯一匹配工单，原页状态未知"
+        else:
+            state_note = "原页工单状态查询失败"
+    else:
+        verified = work_order_saved(operation, before, after)
+        if found and verified:
+            return
+        raw_state = after.get("WORK_STATE")
+        state = "" if raw_state is None else str(raw_state).strip()
+        if not state:
+            state_note = "原页未返回工单状态"
+        elif re.fullmatch(r"[0-9]{1,4}", state):
+            state_note = f"原页工单状态码为「{state}」"
+        elif re.fullmatch(r"[\u4e00-\u9fff]{1,24}", state):
+            state_note = f"原页工单状态为「{state}」"
+        else:
+            state_note = "原页工单状态格式异常"
+        if not verified:
+            state_note += "，" + {"respond": "未确认响应", "finish": "未确认完结",
+                                  "urge": "未确认催单次数增加", "appeal": "未确认申诉状态更新"}[operation]
+    raise ProcessingError("WRITE_OUTCOME_UNKNOWN",
+                          f"融辉工单已提交。{state_note}。{detail_note}。请到原页核对，不要重复提交。")
+
+
 def _work_order_process(session: Any, operation: str, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     from shared.original_page_actions import (
         ActionRuleError, DATE_FORMAT, WORK_SUBPAGE_APPEAL, WORK_SUBPAGE_FOLLOW, validate_work_order,
-        work_order_detail_guid, work_order_saved, work_order_tables,
+        work_order_detail_guid, work_order_tables,
     )
 
     code = _text(item.get("external_id") or item.get("WORK_ORDER_CODE"))
@@ -143,10 +188,7 @@ def _work_order_process(session: Any, operation: str, item: dict[str, Any], payl
     guid = work_order_detail_guid(now, _text(user_info.get("loginSiteCode")))
     tables = work_order_tables(operation, row, fields, user_info, server_now, guid, now.astimezone(base.SHANGHAI_TZ))
     result = _save(session, dialog, tables, "融辉工单")
-    details = _find(session, parent, "FIND_TAB_WORK_ORDER_DETAILS", {"WORK_ORDER_CODE": code})
-    after, _ = _work_order(session, parent, item, code)
-    if not any(_text(entry.get("GUID")) == guid for entry in details) or not work_order_saved(operation, row, after):
-        raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "融辉工单已提交，但读回的处理记录或工单状态不一致，请到原系统核对，不要重复操作。")
+    _verify_work_order(session, parent, item, code, operation, row, guid)
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": code}
 
 
