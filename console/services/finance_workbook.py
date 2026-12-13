@@ -140,19 +140,26 @@ def preview(handler, ledger):
         data = handler.rfile.read(size)
         options = json.loads(bytes.fromhex(handler.headers.get("X-Workbook-Options", "7b7d")).decode())
 
-        def read(c):
-            c.execute("SELECT signature,mapping FROM finance_import_templates")
-            return {r["signature"]: json.loads(r["mapping"]) for r in c.fetchall()}
+        from shared.finance.business import imported_workbook
 
-        return parse_book(
+        def read(c):
+            action = "charges" if options.get("mode") == "fees" else "orders"
+            imported = imported_workbook(c, action, sha256(data).hexdigest())
+            c.execute("SELECT signature,mapping FROM finance_import_templates")
+            return imported, {r["signature"]: json.loads(r["mapping"]) for r in c.fetchall()}
+
+        imported, templates = ledger._read(read)
+        result = parse_book(
             data,
             mode=options.get("mode"),
             provider=options.get("provider"),
             account=options.get("account"),
             fallback=options.get("date"),
             mapping=options.get("mapping", {}),
-            templates=ledger._read(read),
+            templates=templates,
         )
+        result["already_imported"] = imported
+        return result
     except FinanceValidationError:
         raise
     except Exception as exc:

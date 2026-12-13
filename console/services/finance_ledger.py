@@ -336,7 +336,11 @@ class FinanceLedgerServiceMixin:
 
         params = self._report_params(query)
         try:
-            filename, payload = build_export(scoped(self,handler,"payroll" if kind.startswith("payroll") else "ledger"), kind, params)
+            ledger = scoped(self, handler, capability(kind))
+            if kind == "asset-template":
+                # The empty template is generated without any repository reads.
+                ledger._read(lambda _: None)
+            filename, payload = build_export(ledger, kind, params)
         except FinanceError as exc:
             self._finance_error(handler, exc.http_status, exc.code, exc.message)
             return

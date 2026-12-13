@@ -154,9 +154,11 @@
     return response;
   };
   async function download(kind) {
-    const url="/finance/business/export?"+new URLSearchParams({month:month.value,day:state.day,kind,unassigned:state.filter==="unassigned"?"1":"0"});
+    const pending=state.filter==="unassigned";
+    const url="/finance/business/export?"+new URLSearchParams({month:month.value,day:state.day,kind,
+      unassigned:pending?"1":"0",channel:state.channel,status:pending?"all":state.filter,search:state.search});
     const blob=await (await rawFetch(url)).blob(), a=el("a");
-    a.href=URL.createObjectURL(blob); a.download=book.name+"-"+month.value+"-"+kind+".xlsx"; a.click();
+    a.href=URL.createObjectURL(blob); a.download=book.company+"-"+(state.day||month.value)+"-"+kind+".xlsx"; a.click();
     setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
   function intake(best=false) {
@@ -200,7 +202,8 @@
         month.value=(first.open_date||first.business_date).slice(0,7);
         await showOrders();
       },true);
-      save.disabled=!result.rows.length || result.issues.length>0;
+      save.disabled=result.already_imported || !result.rows.length || result.issues.length>0;
+      if(result.already_imported) view.append(note("该文件已在本账套导入，请核对已有记录。"));
       view.append(bar(note("有效 "+result.rows.length+" 行 · 异常 "+result.issues.length+" 行 · 运费 "+num(result.revenue)+" · 中转费 "+num(result.cost)+" · 流水 "+num(result.amount)),save));
       if(result.issues.length) view.append(note(result.issues.join("\n")));
       const row=table(view,["工作表","行号","运单号","日期","下游单号","运费 / 费用","中转费"]);

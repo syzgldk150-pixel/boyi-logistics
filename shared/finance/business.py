@@ -1,6 +1,7 @@
 """Daily transport register. Source documents do not post to the general ledger."""
 
 import json
+import re
 from decimal import Decimal
 
 from shared.finance.books import denied, positive
@@ -251,6 +252,51 @@ def charge(c, data, batch):
     return {"id": c.lastrowid, "duplicate": False}
 
 
+def imported_workbook(c, action, digest):
+    if not digest:
+        return False
+    require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest), "表格校验值无效。")
+    c.execute(
+        "SELECT 1 FROM finance_events WHERE target_type='workbook' AND target_id=%s AND action=%s LIMIT 1",
+        (digest, "business." + action),
+    )
+    return bool(c.fetchone())
+
+
+def order_details(c, rows, include_charges):
+    """Load each order's associated records in batches; the caller has checked ownership."""
+    by_id = {r["id"]: r for r in rows}
+    for row in rows:
+        row.update(links=[], charges=[], posted={})
+    for i in range(0, len(rows), 500):
+        keys = tuple(r["id"] for r in rows[i : i + 500])
+        marks = ",".join(["%s"] * len(keys))
+        c.execute(
+            f"SELECT order_id,source_key FROM finance_business_links WHERE order_id IN ({marks}) ORDER BY source_key",
+            keys,
+        )
+        for link in fetchall(c):
+            by_id[link["order_id"]]["links"].append(link["source_key"])
+        c.execute(
+            "SELECT source_id,kind,voucher_id FROM finance_voucher_sources WHERE book_id=%s AND active=1 "
+            f"AND kind IN ('revenue','cost') AND source_id IN ({marks})",
+            (c.book_id, *keys),
+        )
+        for source in fetchall(c):
+            by_id[source["source_id"]]["posted"][source["kind"]] = source["voucher_id"]
+        if not include_charges:
+            continue
+        c.execute(
+            "SELECT o.id AS order_key,f.* FROM finance_order_charges f JOIN finance_business_orders o "
+            "ON f.book_id=o.book_id AND f.provider=o.channel AND f.account=o.provider_account AND f.waybill=o.downstream "
+            f"WHERE f.book_id=%s AND f.inactive=0 AND o.id IN ({marks}) ORDER BY f.id",
+            (c.book_id, *keys),
+        )
+        for fee in fetchall(c):
+            key = fee.pop("order_key")
+            by_id[key]["charges"].append(fee)
+
+
 class BusinessMixin:
     def order_changes(self, order_id):
         def read(c):
@@ -289,12 +335,11 @@ class BusinessMixin:
                     (self.book_id, self.principal.actor_id),
                 )
                 clerk = fetchone(c)["role_code"] == "clerk"
+            order_details(c, result, not (unassigned or clerk))
             for row in result:
                 row["raw"] = json.loads(row.pop("raw_json"))
-                row["posted"] = posted(c, row["id"])
-                row["charges"] = selected(c, row) if not (unassigned or clerk) else []
                 row["current_digest"] = fingerprint(row["charges"])
-                if row["charge_digest"] and not valid_cost(c, row):
+                if not (unassigned or clerk) and row["charge_digest"] and row["charge_digest"] != row["current_digest"]:
                     row["cost"] = None
                     row["issue"] = "费用已变更，需要重新核对"
                 if row["id"] in changed:
@@ -303,15 +348,16 @@ class BusinessMixin:
                 if clerk:
                     row.update(cost=None, cost_basis=None, charge_digest=None, posted={})
                 row["margin"] = None if None in (row["revenue"], row["cost"]) else row["revenue"] - row["cost"]
-                c.execute("SELECT source_key FROM finance_business_links WHERE order_id=%s", (row["id"],))
-                row["links"] = [x["source_key"] for x in fetchall(c)]
             return json.loads(json_text(result))
 
         return self._read(read)
 
     def save_business(self, action, data, *, actor, request_id):
+        file_hash = data.get("file_hash") if action in ("orders", "charges") else None
+
         def work(c):
             if action in ("orders", "charges"):
+                require(not imported_workbook(c, action, file_hash), "该文件已在本账套导入，请核对已有记录。")
                 rows = data.get("rows") or [data]
                 require(
                     isinstance(rows, list) and 0 < len(rows) <= 500 and all(isinstance(v, dict) for v in rows),
@@ -515,8 +561,8 @@ class BusinessMixin:
         return self._write(
             request_id=request_id,
             action="business." + action,
-            target_type="transport",
-            target_id="business",
+            target_type="workbook" if file_hash else "transport",
+            target_id=file_hash or "business",
             payload=data,
             actor=actor,
             work=work,

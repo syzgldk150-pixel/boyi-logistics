@@ -3,7 +3,7 @@
 import json
 from decimal import Decimal
 
-from shared.finance.books import positive
+from shared.finance.books import denied, positive
 from shared.finance.business import owned, require, selected, valid_cost, source_differences
 from shared.finance.cash.cod import record_cod
 from shared.finance.cash.journal import parse_journal
@@ -159,6 +159,13 @@ class ImportMixin:
 
     def save_registration(self, data, *, actor, request_id):
         def work(c):
+            if data.get("reason"):
+                if self.capability != "ledger" or not data.get("id"):
+                    denied()
+                require(
+                    isinstance(data["reason"], str) and 0 < len(data["reason"].strip()) <= 255,
+                    "请填写退回原因（最多 255 字）。",
+                )
             if data.get("id"):
                 key = positive(data["id"])
                 c.execute("SELECT * FROM finance_cash_registrations WHERE id=%s FOR UPDATE", (key,))
@@ -169,7 +176,7 @@ class ImportMixin:
                 )
                 self._lock_open_period(c, str(row["posting_date"])[:7])
                 if data.get("reason"):
-                    require(str(data["reason"]).strip(), "请填写退回原因。")
+                    require(not row["returned"], "该登记已退回，请刷新。")
                     c.execute(
                         "UPDATE finance_cash_registrations SET returned=%s,revision=revision+1 WHERE id=%s",
                         (data["reason"], key),

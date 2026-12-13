@@ -224,13 +224,35 @@ def test_console_book_http(database):  # noqa: F811
                     request(path, book=book)
                 assert refused.value.code == status
             order = {"open_date": "2026-01-12", "own_no": "000770", "channel": "line", "customer": "测试客户"}
-            result = request("business/orders", uid=8, body=order)
+            for path in (
+                "exports/assets.xlsx?month=2026-01",
+                "exports/asset-report.xlsx?month=2026-01",
+                "exports/asset-template.xlsx",
+            ):
+                with pytest.raises(HTTPError) as refused:
+                    request(path, uid=11)
+                assert refused.value.code == 403
+            with pytest.raises(HTTPError) as refused:
+                request("cash-registrations", body={"reason": "不能以退回权限新增流水"})
+            assert refused.value.code == 403
+            workbook = {"file_hash": "b" * 64, "rows": [order]}
+            result = request("business/orders", uid=8, body=workbook)
+            with pytest.raises(HTTPError) as repeated:
+                request("business/orders", uid=8, body=workbook)
+            assert repeated.value.code == 400
+            assert len(a.daily_orders("2026-01")) == 1
+            assert (
+                len(request("business/export?month=2026-01&kind=daily&search=077&channel=line&status=revenue", uid=11))
+                == 2
+            )
+            assert len(request("business/export?month=2026-01&kind=daily&channel=best", uid=11)) == 1
             item = {"id": result["rows"][0]["id"], "revision": 1, "revenue": "150.1234"}
             for uid in [8, 10, 11]:
                 with pytest.raises(HTTPError) as refused:
                     request("business/batch", uid=uid, body={"items": [item]})
                 assert refused.value.code == 403
             assert request("business/batch", body={"items": [item]})["count"] == 1
+            assert len(request("business/export?month=2026-01&kind=daily&status=revenue", uid=11)) == 1
             data = request("business/export?month=2026-01&kind=daily", uid=11)
             assert data[1][1] == "000770" and data[1][4] == "测试客户" and data[1][6] == "150.1234"
             assert not b.daily_orders("2026-01")

@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from console.app_support import current_admin_user
 from shared.finance import FinanceActor, FinanceError, FinanceValidationError
-from shared.finance.models import month_bounds, parse_month
+from shared.finance.models import month_bounds, parse_month, parse_date
 from shared.finance.db import fetchall, json_text
 from shared.finance.xlsx import write_xlsx
 
@@ -151,7 +151,30 @@ def dispatch(app, handler, path, query, *, write):
         pending = app._finance_query(query, "unassigned") == "1"
         rows = scoped(app, handler, "assign" if pending else "orders").daily_orders(month, unassigned=pending)
         day = app._finance_query(query, "day")
-        return [r for r in rows if not day or r["open_date"] == day]
+        if day and parse_date(day, "开单日").isoformat()[:7] != month:
+            raise FinanceValidationError("开单日与所选月份不符。")
+        channel = app._finance_query(query, "channel")
+        status = app._finance_query(query, "status", "all")
+        search = app._finance_query(query, "search")
+        from shared.finance.business import CHANNELS
+
+        if channel and channel not in CHANNELS:
+            raise FinanceValidationError("请选择有效的走货渠道。")
+        if status not in ("all", "revenue", "cost", "posted", "issues"):
+            raise FinanceValidationError("请选择有效的开单状态。")
+        return [
+            r
+            for r in rows
+            if (not day or r["open_date"] == day)
+            and (not channel or r["channel"] == channel)
+            and (not search or any(search in r[k] for k in ("own_no", "customer", "downstream")))
+            and (
+                status == "all"
+                or (status in ("revenue", "cost") and r[status] is None)
+                or (status == "posted" and r["posted"])
+                or (status == "issues" and (r["issue"] or r["margin"] is None))
+            )
+        ]
 
     if not write:
         if path.endswith("/export"):
