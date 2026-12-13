@@ -185,22 +185,9 @@ def dispatch(app, handler, path, query, *, write):
     params = {k: v[0] for k, v in query.items() if v}
     financial = app._is_super_admin_user(user) or "finance:operate" in user.get("access_permissions", ())
     try:
-        if not write and action == "review":
-            if not financial or not operate:
-                app._send_json(handler, 403, {"ok": False, "message": "请使用拥有专线和财务操作权限的账号。"})
-                return
-            app._finance_run(handler, lambda: app._finance_ledger().line_day_review(params.get("date")))
-            return
-        if write and action in ("draft", "charges"):
-            if not financial:
-                app._send_json(handler, 403, {"ok": False, "message": "导入账簿需要财务操作权限。"})
-                return
-            parsed = app._finance_write_body(handler)
-            if parsed:
-                data, actor, request_id = parsed
-                ledger = app._finance_ledger()
-                method = ledger.import_line_ticket if action == "draft" else ledger.review_line_charges
-                app._finance_run(handler, lambda: method(data, request_id=request_id, actor=actor))
+        if action in ("review","accounts","draft","charges"):
+            app._send_json(handler,409 if financial and operate else 403,
+                           {"ok":False,"message":"请在财务模块选择账套，复核开单并导入凭证。"})
             return
         if write:
             if action == "camera":
@@ -237,15 +224,6 @@ def dispatch(app, handler, path, query, *, write):
                 ),
             )
             return
-        elif action == "accounts":
-            if not financial or not operate:
-                app._send_json(handler, 403, {"ok": False, "message": "没有财务操作权限。"})
-                return
-            with app.repository.connect() as con, con.cursor() as cur:
-                cur.execute(
-                    "SELECT code,name,account_type FROM finance_accounts WHERE is_active=1 AND is_group=0 ORDER BY code"
-                )
-                result = {"rows": list(cur.fetchall())}
         elif action == "image":
             image = lines.retrieve(app.repository, int(params["id"]), params["kind"], _store)
             app._send_bytes(

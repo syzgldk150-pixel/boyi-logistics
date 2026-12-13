@@ -19,7 +19,7 @@ class JsonHandler:
         payload = {} if payload is None else payload
         body = json.dumps(payload).encode()
         self.current_admin_user = user if user is not None else {"id": 7, "username": "fixture", "display_name": "测试会计"}
-        self.headers = {"Host": "console.test", "Origin": origin, "Content-Type": content_type,
+        self.headers = {"X-Finance-Book": "1", "Host": "console.test", "Origin": origin, "Content-Type": content_type,
                         "Content-Length": str(len(body)),
                         "X-Browser-Request-UUID": payload.get("request_id", "") if header_id is None else header_id}
         self.rfile = io.BytesIO(body)
@@ -44,6 +44,7 @@ def app():
     app = LocalDocFlowApp.__new__(LocalDocFlowApp)
     app.settings = SimpleNamespace(agent_timeout_seconds=2)
     app._finance_ledger_repository = Mock()
+    app._finance_ledger_repository.for_book.return_value = app._finance_ledger_repository
     return app
 
 

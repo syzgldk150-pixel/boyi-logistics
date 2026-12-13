@@ -126,8 +126,37 @@ _DELIVERY_SETTLEMENT = re.compile(r"/finance/delivery-bills/driver-settlements/(
 _DELIVERY_SETTLEMENT_ACTION = re.compile(r"/finance/delivery-bills/driver-settlements/(\d{1,18})/(paid|void)")
 
 
-def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
-    if path == "/modules/finance":
+def handle_get(app, handler, path, _raw_path, query):
+    return _route(app,handler,path,_raw_path,query,False)
+
+
+def handle_post(app, handler, path, _raw_path, _query):
+    return _route(app,handler,path,_raw_path,_query,True)
+
+
+def _route(app,handler,path,raw,query,write):
+    from console.services.finance_workbench import dispatch
+    from shared.finance import FinanceError, FinanceValidationError
+    if not path.startswith(("/finance/","/modules/finance")):
+        return False
+    try:
+        if hasattr(handler,"finance_book_id"):
+            del handler.finance_book_id
+        if "book_id" in query:
+            values=query["book_id"]
+            if len(values)!=1 or handler.headers.get("X-Finance-Book",values[0])!=values[0]:
+                raise FinanceValidationError("账套标识不一致。")
+            handler.finance_book_id=values[0]
+        if dispatch(app,handler,path,query,write=write):
+            return True
+        return (_post if write else _get)(app,handler,path,raw,query)
+    except FinanceError as exc:
+        app._finance_error(handler,exc.http_status,exc.code,exc.message)
+        return True
+
+
+def _get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
+    if path in {"/modules/finance", "/modules/finance/books", "/modules/finance/orders", "/modules/finance/cashier", "/modules/finance/funds", "/modules/finance/payroll", "/modules/finance/assets", "/modules/finance/best-bills"}:
         app._render_finance(handler, query)
         return True
     if path in _BILL_PAGES:
@@ -186,7 +215,7 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     return False
 
 
-def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, list[str]]) -> bool:
+def _post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, list[str]]) -> bool:
     match = re.fullmatch(r"/finance/cash-flow/allocations/([1-9][0-9]{0,17})/review", path)
     if match:
         app._handle_finance_ledger_post(handler, "flow_review", match.group(1))

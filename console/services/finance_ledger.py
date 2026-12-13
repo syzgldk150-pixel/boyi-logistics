@@ -16,6 +16,7 @@ from shared.finance import FinanceActor, FinanceError, FinanceRepository, Financ
 from shared.finance.gl.vouchers import LIST_FILTERS
 from shared.finance.auxiliary.reports import query_aux_report
 from shared.finance.exports import build_export
+from console.services.finance_workbench import capability, scoped
 
 FINANCE_JSON_MAX_BYTES = 512 * 1024
 FINANCE_FILE_MAX_BYTES = 20 * 1024 * 1024
@@ -105,7 +106,9 @@ class FinanceLedgerServiceMixin:
         return {name: self._finance_query(query, name) for name in query}
 
     def _handle_finance_ledger_get(self, handler: BaseHTTPRequestHandler, action: str, query: dict[str, list[str]], target: str = "") -> None:
-        ledger = self._finance_ledger()
+        ledger = scoped(self,handler,capability(action))
+        if action in ("waybill_postings","sender_candidates") and not ledger.principal.is_super_admin:
+            ledger = scoped(self,handler,"assign")
         if action == "query_presets":
             user = getattr(handler, "current_admin_user", None) or current_admin_user()
             if not isinstance(user, dict) or user.get("is_legacy_basic_auth") or int(user.get("id") or 0) <= 0:
@@ -194,7 +197,12 @@ class FinanceLedgerServiceMixin:
         if parsed is None:
             return
         body, actor, request_id = parsed
-        ledger = self._finance_ledger()
+        ledger = scoped(self,handler,capability(action))
+        if action in ("waybill_confirm", "waybill_confirm_batch"):
+            self._finance_error(handler,409,"USE_DAILY_ORDERS","请在开单确认复核，再到业务数据导入记账。")
+            return
+        if action == "cash_journal_create":
+            ledger = scoped(self,handler,"cash")
         common = {"request_id": request_id, "actor": actor}
         work: dict[str, Callable[[], Any]] = {
             "save_preset": lambda: ledger.change_preset(body, **common),
@@ -239,7 +247,7 @@ class FinanceLedgerServiceMixin:
             "fund_account_update": lambda: ledger.update_fund_account(int(target), body, **common),
             "cash_category_save": lambda: ledger.save_cash_category(body, **common),
             "cash_settings_save": lambda: ledger.save_cash_settings(body, **common),
-            "cash_journal_create": lambda: ledger.create_journal(body, **common),
+            "cash_journal_create": lambda: ledger.save_registration(body, **common),
             "cash_journal_update": lambda: ledger.update_journal(int(target), body, **common),
             "cash_journal_delete": lambda: ledger.delete_draft(int(target), body, **common),
             "cash_statement_delete": lambda: ledger.delete_statement_lines(target, body, **common),
@@ -298,7 +306,7 @@ class FinanceLedgerServiceMixin:
         name = unquote(str(handler.headers.get("X-File-Name") or "")).strip()
         content_type = str(handler.headers.get("Content-Type") or "application/octet-stream").partition(";")[0].strip()
         actor = FinanceActor(str(user["id"]), str(user.get("display_name") or user.get("username") or ""))
-        self._finance_run(handler, lambda: self._finance_ledger().upload_source_file(
+        self._finance_run(handler, lambda: scoped(self,handler).upload_source_file(
             int(source_id), file_name=name, content_type=content_type, data=data, request_id=request_id, actor=actor))
 
     def _handle_finance_opening_import(self, handler: BaseHTTPRequestHandler, *, assets=False) -> None:
@@ -319,16 +327,16 @@ class FinanceLedgerServiceMixin:
             return
         data = handler.rfile.read(length)
         if assets:
-            self._finance_run(handler, lambda: self._finance_ledger().preview_assets(data))
+            self._finance_run(handler, lambda: scoped(self,handler).preview_assets(data))
         else:
-            self._finance_run(handler, lambda: self._finance_ledger().parse_opening_balances_xlsx(data))
+            self._finance_run(handler, lambda: scoped(self,handler).parse_opening_balances_xlsx(data))
 
     def _handle_finance_export(self, handler: BaseHTTPRequestHandler, kind: str, query: dict[str, list[str]]) -> None:
         """代账导出: one report as an xlsx download (read permission; no write)."""
 
         params = self._report_params(query)
         try:
-            filename, payload = build_export(self._finance_ledger(), kind, params)
+            filename, payload = build_export(scoped(self,handler,"payroll" if kind.startswith("payroll") else "ledger"), kind, params)
         except FinanceError as exc:
             self._finance_error(handler, exc.http_status, exc.code, exc.message)
             return
@@ -361,7 +369,7 @@ class FinanceLedgerServiceMixin:
             return
         data = handler.rfile.read(length)
         name = unquote(str(handler.headers.get("X-File-Name") or "")).strip()
-        ledger = self._finance_ledger()
+        ledger = scoped(self,handler,"funds")
         raw_mapping = str(handler.headers.get("X-Import-Mapping") or "")
         try:
             mapping = json.loads(unquote(raw_mapping)) if raw_mapping else None
@@ -375,10 +383,10 @@ class FinanceLedgerServiceMixin:
         self._finance_run(handler, lambda: ledger.import_statement_file(account_code, file_name=name, data=data, mapping=mapping,
                                                                         request_id=request_id, actor=actor))
 
-    def _platform_statement_table(self, account_code: str, start: str, end: str) -> tuple[list[list[str]], dict[str, Any]]:
+    def _platform_statement_table(self, ledger, account_code: str, start: str, end: str) -> tuple[list[list[str]], dict[str, Any]]:
         """融辉预付款“明细查询”整段读回成一张表（表头为原页列名），不入库；平台失败照原因报错。"""
 
-        fund = next((f for f in self._finance_ledger().list_fund_accounts()["accounts"] if f["account_code"] == account_code), None)
+        fund = next((f for f in ledger.list_fund_accounts()["accounts"] if f["account_code"] == account_code), None)
         if fund is None or fund["kind"] != "platform" or not fund["platform_account_id"]:
             raise FinanceValidationError("这个资金账户还没有绑定融辉账号，请超级管理员在“设置 → 资金账户”里选择。",
                                          code="PLATFORM_ACCOUNT_UNSET")
@@ -417,13 +425,13 @@ class FinanceLedgerServiceMixin:
         if parsed is None:
             return
         body, actor, request_id = parsed
-        ledger = self._finance_ledger()
+        ledger = scoped(self,handler,"funds")
 
         def work() -> Any:
             if set(body) - {"start", "end", "mapping"}:
                 raise FinanceValidationError("读取融辉明细的条件无效。")
             start, end = str(body.get("start") or ""), str(body.get("end") or "")
-            table, origin = self._platform_statement_table(account_code, start, end)
+            table, origin = self._platform_statement_table(ledger, account_code, start, end)
             if step == "preview":
                 return ledger.preview_statement_table(account_code, table, mapping=body.get("mapping"))
             return ledger.import_statement_table(account_code, table, mapping=body.get("mapping"), origin=origin,
