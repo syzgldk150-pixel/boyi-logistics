@@ -101,8 +101,11 @@
     await Promise.all([loadFunds(), loadCategories()]);
     fillFundSelect(cashAccount);
     if (!cashAccount.value) { cashTotals.replaceChildren(); empty(cashRows, CASH_COLUMNS, "还没有启用的资金账户，请超级管理员在“设置 → 资金账户”里添加。"); return; }
+    cashTotals.replaceChildren();
     empty(cashRows, CASH_COLUMNS, "正在读取…");
     const data = await get(`/finance/cash/journal?${query({account: cashAccount.value, start: cashStart.value, end: cashEnd.value, q: cashQuery.value.trim()})}`);
+    $("[data-book-register]").dataset.closing=String(data.closing_balance);
+    await api.showCash?.();
     totals(cashTotals, [["期初余额", data.opening_balance], ["本期收入", data.income], ["本期支出", data.expense], ["期末余额", data.closing_balance]]);
     if (!data.rows.length) { empty(cashRows, CASH_COLUMNS, "这段日期没有收支。"); return; }
     cashRows.replaceChildren(...data.rows.map(item => {
@@ -155,9 +158,10 @@
   }));
   entryForm.category_id.addEventListener("change", syncEntry);
   entryForm.account_code.addEventListener("change", syncEntry);
-  async function openEntry(voucherId = null) {
+  api.editRegistration = row => openEntry(null,row);
+  async function openEntry(voucherId = null, registration = null) {
     await Promise.all([loadFunds(), loadCategories(), loadParties()]);
-    const current = voucherId ? await get(`/finance/cash/journal/${voucherId}`) : null;
+    const current = voucherId ? await get(`/finance/cash/journal/${voucherId}`) : registration;
     entryForm.reset();
     say("", entryMessage);
     entryDialog.querySelector("[data-cash-entry-title]").textContent = current ? `修改日记账 ${current.voucher_no}` : "记一笔";
@@ -187,12 +191,26 @@
         body.cod_channel = entryForm.cod_channel.value;
         body.trade_ref = entryForm.trade_ref.value.trim();
       }
-      if (current) await send(`/finance/cash/journal/${voucherId}`, {...body, expected_revision: current.revision});
-      else await send("/finance/cash/journal", body);
+      if (registration) await send("/finance/cash-registrations",{id:registration.id,revision:registration.revision,entry:body,attachment:registration.attachment});
+      else if (current) await send(`/finance/cash/journal/${voucherId}`, {...body, expected_revision: current.revision});
+      else {
+        const file = entryForm.elements.receipt.files[0];
+        let attachment = null;
+        if (file) {
+          if (file.size > 290 * 1024) throw new Error("凭据请控制在 290 KB 以内。");
+          attachment = await new Promise((resolve,reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error("无法读取凭据。"));
+            reader.readAsDataURL(file);
+          });
+        }
+        await send("/finance/cash-registrations", {entry:body, attachment});
+      }
       entryDialog.close();
       invalidate();
       if (!root.querySelector("[data-panel=cash]").hidden) await loaders.cash();
-      toast(current ? "日记账已修改。" : "已记账，凭证已生成。");
+      toast(current ? "日记账已修改。" : "已登记，等待会计复核。");
     }, "primary-btn", entryMessage));
     entryDialog.showModal();
   }
@@ -505,7 +523,7 @@
       const items = editors.map(item => item.read());
       const result = await send(accountPath("statements/generate"), {items});
       generateDialog.close();
-      await afterMatch(`已生成 ${result.created.length} 笔日记账并核对。`);
+      await afterMatch(`已生成 ${result.created.length} 笔待复核流水。`);
     }, "primary-btn", generateMessage));
     generateDialog.showModal();
   });

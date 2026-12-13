@@ -1,0 +1,572 @@
+(() => {
+  "use strict";
+  const main = document.querySelector(".main-content:not([hidden])") || document;
+  const root = main.querySelector("[data-finance-ledger]");
+  const api = root?.financeApi;
+  if (!api || api.booksReady) return;
+  api.booksReady = true;
+  const {$, get, send, cell, button, activate, loaders, tabs, say, money, today, thisMonth, canManage, superAdmin} = api;
+  const workspace = $("[data-workspace]"), groups = $("[data-book-groups]");
+  const bookSelect = $("[data-book-select]"), month = $("[data-book-month]");
+  const params = new URLSearchParams(location.search);
+  const area = location.pathname.split("/")[3] || "ledger";
+  const channels = {pending:"待确定",line:"长沙专线",ronghui:"融辉",yunda:"韵达",best:"百世"};
+  const kinds = {revenue:"开单收入",cost:"运输成本",cash:"出纳流水",platform:"平台资金结算",delivery:"派件结算",history:"导入记录"};
+  const roles = {accountant:"会计",cashier:"出纳",clerk:"开单员",reader:"只读"};
+  const sections = {"做账":["vouchers","imports","parties"],"查账":["trial","ledger","journal","aux","aging"],
+    "财务报表":["statements"],"期末处理":["transfers","periods"],"账套设置":["accounts","opening","settings"]};
+  const external = {cashier:["cash"],funds:["bank","daily","cashreports"],assets:["assets"],payroll:["payroll"]};
+  const state = {kind:"revenue", day:params.get("day") || "", search:params.get("number") || "", filter:"all", channel:"", page:1};
+  let books = [], book, epoch = 0;
+  month.value = state.day.slice(0,7) || thisMonth();
+  const el = (tag, text, name) => {
+    const n = document.createElement(tag);
+    if (text != null) n.textContent = text;
+    if (name) n.className = name;
+    return n;
+  };
+  const bar = (...nodes) => { const box = el("div", null, "finance-toolbar"); box.append(...nodes); return box; };
+  const note = text => el("p", text, "section-note finance-book-note");
+  const action = (label, fn, primary=false, status) => button(label,fn,primary?"primary-btn":"ghost-btn",status);
+  function control(label, options, value, type="text") {
+    const input = el(options ? "select":"input", null, "review-input");
+    if (options) for (const [key, text] of Object.entries(options)) input.add(new Option(text,key));
+    else input.type = type;
+    if (value != null) input.value = value;
+    const wrap = el("label",label,"finance-field");
+    wrap.append(input);
+    input.wrap = wrap;
+    return input;
+  }
+  const check = label => {
+    const input = el("input"); input.type="checkbox"; input.setAttribute("aria-label",label); return input;
+  };
+  function table(host, headings) {
+    const box = el("div",null,"table-wrap finance-book-wrap"), t = el("table",null,"finance-table");
+    const h=t.createTHead().insertRow();
+    for (const text of headings) { const th=el("th",text); th.scope="col"; h.append(th); }
+    const body=t.createTBody(); box.append(t); host.append(box);
+    return (...values) => {
+      const tr=body.insertRow();
+      for (const v of values) {
+        if (v instanceof HTMLInputElement && v.type==="checkbox") {
+          const label=el("label",null,"finance-book-check");
+          label.append(v);cell(tr,"").append(label);
+        } else if (v instanceof Node) cell(tr,"").append(v);
+        else if (Array.isArray(v)) cell(tr,"").append(...v);
+        else cell(tr, v ?? "—", /^-?[\d,]+\.\d{2}$/.test(String(v)) ? "num" : "");
+      }
+    };
+  }
+  function modal(title, fields, label, submit) {
+    const dialog=el("dialog",null,"finance-dialog"), content=el("div",null,"finance-dialog-body");
+    const head=el("header",null,"finance-dialog-head"), heading=el("h2",title);
+    dialog.setAttribute("aria-label",title);
+    const status=el("p",null,"finance-status"); status.setAttribute("role","status");
+    const close=()=>dialog.close();
+    head.append(heading,action("关闭",close));
+    const body=el("div",null,"finance-book-fields");
+    for (const f of fields) body.append(f.wrap || f);
+    content.append(head,body,status);
+    if (submit) {
+      const footer=el("footer",null,"finance-dialog-actions");
+      footer.append(action("取消",close),action(label,async()=>{await submit(); close();},true,status));
+      content.append(footer);
+    }
+    const last=document.activeElement;
+    dialog.append(content); root.append(dialog);
+    dialog.onclose=()=>{dialog.remove();last?.focus();};
+    dialog.showModal();
+    return content;
+  }
+  function paginate(host, rows, display) {
+    const pages=Math.max(1,Math.ceil(rows.length/50));
+    state.page=Math.min(state.page,pages);
+    const view=el("div");
+    const render=()=>{
+      view.replaceChildren();
+      if (!rows.length) { view.append(note("当前条件下没有记录。")); return; }
+      display(view,rows.slice((state.page-1)*50,state.page*50));
+      if (pages>1) view.append(bar(action("上一页",()=>{state.page=Math.max(1,state.page-1);render();}),
+        note("第 "+state.page+" / "+pages+" 页"),action("下一页",()=>{state.page=Math.min(pages,state.page+1);render();})));
+    };
+    host.append(view); render();
+  }
+  function openBook(b) {
+    sessionStorage.setItem("finance.currentBook",String(b.id));
+    const page={clerk:"/orders",cashier:"/cashier"}[b.role_code] || "";
+    location.assign("/modules/finance"+page+"?book_id="+b.id);
+  }
+  function editBook(b) {
+    const c=control("公司名称",null,b?.company), n=control("账套名称",null,b?.name);
+    const tax=control("统一社会信用代码",null,b?.credit_code), memo=control("备注",null,b?.remark);
+    const start=control("启用月份（留空暂不启用）",null,b?.start_month,"month");
+    const fields=[c,n,tax,memo];
+    if (!b) fields.push(start);
+    modal(b?"编辑账套":"新增账套",fields,"保存",async()=>{
+      await send("/finance/books",{action:b?"update":"create",id:b?.id,revision:b?.revision,
+        company:c.value.trim(),name:n.value.trim(),credit_code:tax.value,remark:memo.value,start_month:start.value});
+      await boot();
+    });
+  }
+  function members(b) {
+    const uid=control("后台人员编号",null,"","number"), role=control("岗位",{...roles,remove:"取消授权"});
+    const assign=control("业务分配权限",{"0":"关闭","1":"允许会计分配"}), payroll=control("工资查阅",{"0":"岗位默认","1":"允许只读查阅"});
+    const content=modal(b.name+" · 人员授权",[uid,role,assign,payroll],"保存权限",async()=>{
+      await send("/finance/books/"+b.id+"/members",{revision:b.revision,user_id:uid.value,role:role.value,can_assign:assign.value==="1",can_payroll:payroll.value==="1"});
+      await boot();
+    });
+    const row=table(content,["人员编号","岗位","分配权限","操作"]);
+    for (const m of b.members || []) row(m.user_id,roles[m.role_code],m.can_assign?"允许":"—",action("调整",()=>{
+      uid.value=m.user_id; role.value=m.role_code; assign.value=m.can_assign; payroll.value=m.can_payroll;
+    }));
+  }
+  function manage() {
+    workspace.hidden=false; workspace.replaceChildren();
+    const summary=bar(note("共 "+books.length+" 个账套 · 已启用 "+books.filter(b=>!b.archived&&b.start_month).length+" 个"));
+    if (superAdmin) summary.append(action("新增账套",()=>editBook(),true));
+    workspace.append(summary);
+    const row=table(workspace,["账套名称","公司名称","编号","状态","启用月份","已结账至","岗位","操作"]);
+    for (const b of books) {
+      const ops=[action("进入账套",()=>openBook(b))];
+      if (superAdmin) {
+        ops.push(action("人员授权",()=>members(b)));
+        if (!b.archived) {
+          ops.push(action("编辑",()=>editBook(b)),action(b.start_month?"账套设置":"启用账套",()=>{
+            location.assign("/modules/finance?book_id="+b.id+"#settings");
+          }),action("归档",async()=>{
+            if (await window.boyiAsk("归档 "+b.name+" 后将只允许查询和导出，确定归档？")) {
+              await send("/finance/books",{action:"archive",id:b.id,revision:b.revision}); await boot();
+            }
+          }));
+        }
+      }
+      row(b.name,b.company,b.id,b.archived?"已归档":b.start_month?"已启用":"未启用",b.start_month,b.last_closed,roles[b.role_code] || "超级管理员",ops);
+    }
+  }
+  const writable=()=>canManage && book && !book.archived;
+  const accounting=()=>writable() && ["admin","accountant"].includes(book.role_code);
+  const allocating=()=>accounting() && (superAdmin || book.can_assign);
+  const num=v=>v==null?"—":money(v);
+  const rawFetch=async(url,opts)=>{
+    const response=await api.request(url,opts);
+    if(!response.ok) throw new Error((await response.json().catch(()=>({}))).message || "读取失败，请重试。");
+    return response;
+  };
+  async function download(kind) {
+    const url="/finance/business/export?"+new URLSearchParams({month:month.value,day:state.day,kind,unassigned:state.filter==="unassigned"?"1":"0"});
+    const blob=await (await rawFetch(url)).blob(), a=el("a");
+    a.href=URL.createObjectURL(blob); a.download=book.name+"-"+month.value+"-"+kind+".xlsx"; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+  function intake(best=false) {
+    ++epoch; workspace.hidden=false; workspace.replaceChildren();
+    const type=control("表格内容",{paper:"手写开单",platform:"平台开单",...(allocating()?{fees:"平台结算明细"}:{})},best?"fees":"paper");
+    const platform=control("走货平台",{"":"从中转公司识别",ronghui:"融辉",yunda:"韵达",best:"百世"},best?"best":"");
+    const account=control("业务账号"), date=control("指定开单日（可选）",null,"","date"), file=control("Excel 文件",null,"","file");
+    file.accept=".xlsx";
+    const view=el("div"); let mapping={};
+    async function preview() {
+      if (!file.files[0]) throw new Error("请选择 xlsx 表格。");
+      const n=++epoch; view.replaceChildren(note("正在检查表头与金额…"));
+      const options={mode:type.value,provider:platform.value,account:account.value,date:date.value,mapping};
+      const bytes=new TextEncoder().encode(JSON.stringify(options));
+      const response=await rawFetch("/finance/business/preview",{method:"POST",headers:{"X-Workbook-Options":Array.from(bytes,x=>x.toString(16).padStart(2,"0")).join("")},body:file.files[0]});
+      const result=(await response.json()).data;
+      if (n!==epoch) return;
+      view.replaceChildren(); mapping={};
+      for (const sheet of result.sheets) {
+        mapping[sheet.signature]=sheet.columns;
+        const details=el("details"), grid=el("div",null,"finance-book-fields");
+        details.append(el("summary",sheet.title+" · 调整字段映射"),grid);
+        for(const [key,label] of Object.entries(result.fields)) {
+          const pick=control(label,{"":"不使用",...Object.fromEntries(sheet.headers.map((h,i)=>[i,(i+1)+" · "+h]))},sheet.columns[key]??"");
+          pick.onchange=()=>{
+            if(pick.value==="") delete sheet.columns[key]; else sheet.columns[key]=Number(pick.value);
+            save.disabled=true;
+          };
+          grid.append(pick.wrap);
+        }
+        view.append(details);
+      }
+      const save=action("确认导入",async()=>{
+        const charges=options.mode==="fees";
+        const saved=await send("/finance/business/"+(charges?"charges":"orders"),{rows:result.rows,templates:mapping,file_hash:result.file_hash,
+          unassigned:!charges && allocating() && unassigned.checked});
+        say("已处理 "+saved.rows.length+" 行，重复 "+saved.duplicates+" 行。");
+        const first=result.rows[0];
+        state.filter=!charges && allocating() && unassigned.checked?"unassigned":"all";
+        state.day="";
+        month.value=(first.open_date||first.business_date).slice(0,7);
+        await showOrders();
+      },true);
+      save.disabled=!result.rows.length || result.issues.length>0;
+      view.append(bar(note("有效 "+result.rows.length+" 行 · 异常 "+result.issues.length+" 行 · 运费 "+num(result.revenue)+" · 中转费 "+num(result.cost)+" · 流水 "+num(result.amount)),save));
+      if(result.issues.length) view.append(note(result.issues.join("\n")));
+      const row=table(view,["工作表","行号","运单号","日期","下游单号","运费 / 费用","中转费"]);
+      for (const r of result.rows) row(r.sheet,r.row,r.own_no || r.waybill,r.open_date || r.business_date,r.downstream,r.revenue || r.amount,r.cost);
+    }
+    const unassigned=check("先归集到未分配"), label=el("label","先归集到未分配","finance-check");
+    label.prepend(unassigned); unassigned.checked=allocating(); label.hidden=!allocating() || type.value==="fees";
+    const reset=()=>{++epoch; mapping={};view.replaceChildren();label.hidden=!allocating() || type.value==="fees";};
+    for (const item of [type,platform,account,date,file]) item.onchange=reset;
+    workspace.append(bar(type.wrap,platform.wrap,account.wrap,date.wrap,file.wrap,label,action("检查表格",preview,true),action("返回开单表",showOrders)),
+      note("平台流水按实际收支符号导入，扣款为负、退回为正。单号和费用请在预览后确认。"),view);
+  }
+  function confirmOrder(r) {
+    const income=control("人工确认总运费",null,r.revenue??r.raw.revenue??"");
+    income.disabled=!!r.posted.revenue;
+    const cost=control("实际中转成本",null,r.cost??r.raw.cost??"");
+    const basis=control("成本依据（零成本必填）",null,r.cost_basis);
+    const zero=check("明确确认零成本"), zeroLabel=el("label","明确确认零成本","finance-check"); zeroLabel.prepend(zero);
+    const platform=["ronghui","yunda","best"].includes(r.channel);
+    const fields=[income], chosen=[];
+    if(!r.posted.cost && r.channel!=="pending") fields.push(...(platform?[zeroLabel,basis]:[cost,basis]));
+    const detail=el("div",null,"finance-stack");
+    fields.push(detail);
+    modal(r.own_no+" · 收支复核",fields,"确认所填项目",async()=>{
+      const data={id:r.id,revision:r.revision,basis:basis.value};
+      if(!income.disabled && income.value!=="") data.revenue=income.value;
+      if(!r.posted.cost && r.channel==="line" && cost.value!=="") data.cost=cost.value;
+      if(platform && !r.posted.cost && (zero.checked || chosen.some(v=>v.box.checked))) {
+        data.selected=chosen.filter(v=>v.box.checked).map(v=>v.id); data.zero=zero.checked; data.charge_digest=r.current_digest;
+      }
+      await send("/finance/business/confirm",data); await showOrders();
+    });
+    detail.append(note("来源单号 · "+r.links.join(" / ")+"\n原填中转费 "+num(r.raw.cost)+" · 实际渠道 "+channels[r.channel]));
+    if(platform) {
+      const line=table(detail,["计入","扣款日","费用项目","实际流水","流水号"]);
+      for(const f of r.charges) {
+        const box=check(f.label); box.checked=f.selected_order===r.id; box.disabled=!!r.posted.cost;
+        chosen.push({id:f.id,box}); line(box,f.business_date,f.label,num(f.amount),f.line_key);
+      }
+      if(!r.charges.length) detail.append(note("未取得匹配的实际扣款。可先确认收入。"));
+      const total=note("");
+      const recalc=()=>{
+        const chosenRows=r.charges.filter((_,i)=>chosen[i].box.checked);
+        const net=chosenRows.reduce((sum,x)=>sum+(x.amount.startsWith("-")?1n:-1n)*api.units(x.amount.replace(/^-/,"")),0n);
+        const a=net<0n?-net:net;
+        total.textContent=chosenRows.length?"选中 "+chosenRows.length+" 项 · 成本净额 "+money((net<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0")):"未选择扣款";
+      };
+      detail.append(total);
+      for(const x of chosen)x.box.onchange=recalc;
+      recalc();
+    }
+  }
+  function bindOrder(r) {
+    const channel=control("实际渠道",channels,r.channel), account=control("平台业务账号",null,r.provider_account);
+    const down=control("下游单号",null,r.downstream), other=control("关联已有业务编号（可选）");
+    modal("关联业务 · "+r.own_no,[channel,account,down,other],"确认关联并重新复核",async()=>{
+      if(other.value) {
+        const source=state.rows.find(x=>x.id===Number(other.value));
+        if(!source) throw new Error("请填写同月业务编号。");
+        await send("/finance/business/link",{id:r.id,revision:r.revision,other_id:source.id,other_revision:source.revision});
+      } else {
+        await send("/finance/business/orders",{...r.raw,open_date:r.open_date,own_no:r.own_no,origin:r.origin,channel:channel.value,
+          provider_account:account.value,downstream:down.value,link_revision:r.revision});
+      }
+      await showOrders();
+    });
+  }
+  async function showOrders() {
+    const n=++epoch;
+    workspace.hidden=false; workspace.replaceChildren(note("正在读取每日开单…"));
+    const pending=state.filter==="unassigned";
+    const rows=await get("/finance/business/orders?"+new URLSearchParams({month:month.value,unassigned:pending?"1":"0"}));
+    if(n!==epoch) return;
+    state.rows=rows;
+    const search=control("运单号或客户",null,state.search,"search"), date=control("开单日",null,state.day,"date");
+    const channel=control("走货渠道",{"":"全部",...channels},state.channel);
+    const filter=control("状态",{all:"全部开单",revenue:"收入待确认",cost:"成本待确认",issues:"异常处理",posted:"已入账",...(allocating()?{unassigned:"未分配"}:{})},state.filter);
+    const refresh=async()=>{
+      state.day=date.value; state.search=search.value.trim(); state.channel=channel.value; state.filter=filter.value; state.page=1;
+      if(state.day) month.value=state.day.slice(0,7);
+      await showOrders();
+    };
+    const tools=bar(date.wrap,channel.wrap,filter.wrap,search.wrap,action("查询",refresh,true));
+    if(writable()) tools.append(action("Excel 导入",()=>intake()));
+    if(allocating()) tools.append(action("归集当日电子单和专线单",async()=>{
+      const result=await send("/finance/business/collect",{date:date.value || today()});
+      state.filter="unassigned"; await refreshUnassigned();
+      say("归集 "+result.created+" 票，待核实 "+result.conflicts.length+" 票 "+result.conflicts.join("、"));
+    }));
+    async function refreshUnassigned(){ state.day=date.value || today();month.value=state.day.slice(0,7);await showOrders(); }
+    workspace.replaceChildren(tools);
+    const selected=new Map();
+    const visible=rows.filter(r=>(!state.day||r.open_date===state.day)&&(!state.channel||r.channel===state.channel)&&
+      (!state.search||[r.own_no,r.customer,r.downstream].some(v=>v.includes(state.search)))&&
+      (pending||state.filter==="all"||(["revenue","cost"].includes(state.filter)&&r[state.filter]==null)||
+        (state.filter==="issues"&&(r.issue||r.margin==null))||(state.filter==="posted"&&Object.keys(r.posted).length)));
+    const total=k=>{
+      const valid=visible.filter(r=>r[k]!=null);
+      if (!valid.length) return "—";
+      const value=valid.reduce((v,r)=>v+(r[k].startsWith("-")?-1n:1n)*api.units(r[k].replace(/^-/,"")),0n);
+      const a=value<0n?-value:value;
+      return money((value<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0"));
+    };
+    workspace.append(note("共 "+visible.length+" 票 · 收入已确认 "+visible.filter(r=>r.revenue!=null).length+" 票 "+total("revenue")+
+      " · 已确认成本 "+total("cost")+" · 成本待确认 "+visible.filter(r=>r.cost==null).length+" 票 · 已核毛利 "+total("margin")+
+      " · 完整毛利 "+(visible.some(r=>r.margin==null)?"待计算":total("margin"))));
+    const exportKind=control("导出当日或当月",{daily:"总开单表",channels:"渠道汇总",fees:"费用明细",issues:"异常清单"});
+    const toolbar=bar(exportKind.wrap,action("导出 Excel",()=>download(exportKind.value)));
+    if(allocating()) {
+      const target=control("分配到",Object.fromEntries(books.filter(x=>!x.archived&&(superAdmin||x.can_assign)).map(x=>[x.id,x.name])),book.id);
+      toolbar.append(target.wrap,action("分配所选",async()=>{
+        await send("/finance/business/assignments",{target:Number(target.value),items:Array.from(selected.values())});
+        await showOrders();
+      }));
+    }
+    if(accounting()&&!pending) toolbar.append(action("批量确认收入",()=>{
+      const picked=visible.filter(r=>selected.has(r.id));
+      if(!picked.length || picked.some(r=>r.revenue!=null)) throw new Error("请只选择待确认收入的运单。");
+      const values=picked.map(r=>control(r.open_date+" · "+r.own_no+" 总运费",null,r.raw.revenue??""));
+      modal("逐票核实运费收入",values,"确认 "+picked.length+" 票收入",async()=>{
+        const items=picked.map((r,i)=>({id:r.id,revision:r.revision,revenue:values[i].value}));
+        await send("/finance/business/batch",{items});
+        await showOrders();
+      });
+    }));
+    workspace.append(toolbar);
+    paginate(workspace,visible,(host,list)=>{
+      const row=table(host,["选择","编号","开单日期","自有单号","客户","走货渠道","下游单号","运费收入","成本","毛利","入账情况","操作"]);
+      for (const r of list) {
+        const box=check(r.own_no); box.checked=selected.has(r.id);
+        box.onchange=()=>box.checked?selected.set(r.id,{id:r.id,revision:r.revision}):selected.delete(r.id);
+        const ops=[action("原始资料",()=>modal(r.own_no,[note(JSON.stringify(r.raw,null,2))]))];
+        if(accounting()&&!pending) ops.push(action("复核收支",()=>confirmOrder(r)),action("关联",()=>bindOrder(r)));
+        row(box,r.id,r.open_date,r.own_no,r.customer,channels[r.channel],r.downstream,num(r.revenue),num(r.cost),num(r.margin),
+          r.issue || Object.keys(r.posted).map(k=>kinds[k]).join("、") || (pending?"未分配":"未入账"),ops);
+      }
+    });
+  }
+  async function showCash() {
+    const host=$("[data-book-register]"), date=$("[data-cash-start]").value || month.value;
+    const end=$("[data-cash-end]").value;
+    const rows=await get("/finance/cash-registrations?"+new URLSearchParams({month:date.slice(0,7),start:date,end}));
+    const account=$("[data-cash-account]").value;
+    const visible=rows.filter(r=>r.account_code===account && r.posting_date>=date && r.posting_date<=$("[data-cash-end]").value);
+    const filter=control("登记状态",{all:"全部登记",pending:"待复核",posted:"已入账",returned:"已退回"});
+    const view=el("div");
+    const render=()=>{
+      view.replaceChildren();
+      const row=table(view,["日期","摘要","收入","支出","运单号","状态","操作"]);
+      for (const r of visible.filter(v=>filter.value==="all"||filter.value===v.status)) {
+        const ops=[];
+        if(r.attachment) ops.push(action("查看凭据",()=>{
+          const image=el("img"); image.alt="收付款凭据"; image.src=r.attachment; image.style.maxWidth="100%"; modal("收付款凭据",[image]);
+        }));
+        if(!r.voucher_id && writable() && ["cashier","admin"].includes(book.role_code) && !r.statement_id) {
+          ops.push(action("修改",()=>api.editRegistration(r)));
+        }
+        if(accounting() && r.status==="pending") ops.push(action("退回",()=>{
+          const reason=control("退回原因");
+          modal("退回修改",[reason],"退回",async()=>{
+            if(!reason.value.trim()) throw new Error("请说明退回原因。");
+            await send("/finance/cash-registrations",{id:r.id,revision:r.revision,reason:reason.value}); await showCash();
+          });
+        }));
+        row(r.posting_date,r.summary,r.direction==="in"?money(r.amount):"—",r.direction==="out"?money(r.amount):"—",
+          r.waybill_no,r.returned || (r.voucher_id?"已入账":"待复核"),ops);
+      }
+    };
+    const delta=visible.filter(x=>x.status==="pending").reduce((sum,r)=>sum+(r.direction==="in"?1n:-1n)*api.units(r.amount),0n);
+    const scaled=v=>{ const a=v<0n?-v:v; return money((v<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0")); };
+    const gl=host.dataset.closing;
+    const ending=gl?(gl.startsWith("-")?-1n:1n)*api.units(gl.replace(/^-/,"")):null;
+    host.replaceChildren(bar(filter.wrap,note("登记余额 "+(ending===null?"—":scaled(ending+delta))+" · 未入账净额 "+scaled(delta))),view);
+    filter.onchange=render;
+    render();
+  }
+  api.showCash=showCash;
+  async function importPage() {
+    const n=++epoch, kind=state.kind, host=$("[data-panel=imports]");
+    const toolbar=bar();
+    for (const [key,label] of Object.entries(kinds)) {
+      if(key==="delivery"&&!allocating()) continue;
+      toolbar.append(action(label,()=>{state.kind=key;state.page=1;return importPage();},key===kind));
+    }
+    host.replaceChildren(toolbar,note("正在读取业务…"));
+    const endpoint=kind==="history"?"imports/history":kind==="cash"?"cash-registrations":kind==="delivery"?"imports/delivery":kind==="platform"?"imports/platform":"business/orders";
+    const data=await get("/finance/"+endpoint+"?month="+month.value);
+    if(n!==epoch) return;
+    host.replaceChildren(toolbar);
+    if(kind==="history"){
+      paginate(host,data,(div,rows)=>{
+        const row=table(div,["日期","来源","来源编号","金额","分录起始行","凭证","状态"]);
+        for(const r of rows) row(r.posting_date,kinds[r.kind],r.source_id,num(r.amount),r.line_no,action(r.voucher_no,()=>api.openVoucher(r.id)),
+          !r.active?"已冲销":r.reviewed_at?"已审核":"待审核");
+      });
+      return;
+    }
+    const records=data.filter(r=>{
+      if(kind==="cash") return r.status==="pending"&&(!state.search||[r.summary,r.waybill_no,r.counterparty_name].some(v=>v?.includes(state.search)));
+      if(kind==="delivery") return true;
+      if(kind==="platform") return !state.search || [r.own_no,r.line_key,r.label].some(v=>v.includes(state.search));
+      if(state.search&&!r.own_no.includes(state.search)) return false;
+      return !r.posted[kind] && !r.issue && r[kind]!=null && api.units(r[kind])>0n;
+    });
+    const filter=control("来源单号或摘要",null,state.search,"search");
+    host.append(bar(filter.wrap,action("查询",()=>{state.search=filter.value;return importPage();})));
+    if(!records.length){
+      host.append(note("该期间没有符合条件的待导入业务。"));
+      if(kind==="revenue"||kind==="cost") host.append(action("前往开单确认",()=>location.assign("/modules/finance/orders?"+new URLSearchParams({day:state.day,number:state.search}))));
+      return;
+    }
+    if(kind==="platform")host.append(note("只列本期已计提应付、未结算的费用。选择应付及资金科目，退款时自动互换借贷方向。"));
+    const chosen=new Map(), preview=el("div"), controls=bar();
+    const merge=control("生成方式",{"0":"逐笔生成","1":"同日同类合并"});
+    const options={};
+    if(kind!=="cash") {
+      const [accounts,parties,projects]=await Promise.all([api.loadAccounts(),api.loadParties(),api.loadProjects()]);
+      if(n!==epoch) return;
+      const choices=Object.fromEntries(accounts.filter(x=>x.is_active&&!x.is_group).map(x=>[x.code,api.accountLabel(x)]));
+      options.debit=control("借方科目",{"":"请选择",...choices},kind==="revenue"?"112203":kind==="platform"?"220201":"540101");
+      options.credit=control("贷方科目",{"":"请选择",...choices},kind==="revenue"?"500101":kind==="platform"?"":"220202");
+      options.party_id=control("往来单位",{"":"请选择",...Object.fromEntries(parties.filter(x=>x.is_active).map(x=>[x.id,x.name]))},"");
+      options.project_id=control("项目",{"":"未指定",...Object.fromEntries(projects.filter(x=>x.is_active).map(x=>[x.id,x.name]))},"");
+      options.site_code=control("网点"); options.business_line=control("业务线");
+      for (const v of Object.values(options)) controls.append(v.wrap);
+    }
+    const selectedCount=note("尚未选择业务");
+    const update=()=>{
+      preview.replaceChildren();
+      const sum=Array.from(chosen.values()).reduce((v,r)=>v+(kind==="platform"&&!r.refund?-1n:1n)*api.units(String(r.amount??r.payable_total??r[kind]??r.cost)),0n);
+      const a=sum<0n?-sum:sum;
+      selectedCount.textContent="已选择 "+chosen.size+" 笔 · 合计 "+money((sum<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0"));
+    };
+    controls.append(merge.wrap,selectedCount);
+    controls.onchange=update;
+    host.append(controls);
+    paginate(host,records,(wrap,rows)=>{
+      const add=table(wrap,["选择","业务日期","来源编号","单号或摘要","金额","往来单位","凭据"]);
+      for(const r of rows) {
+        const box=check("选择 "+r.id); box.checked=chosen.has(r.id);
+        box.onchange=()=>{if(box.checked)chosen.set(r.id,r);else chosen.delete(r.id);update();};
+        const proof=r.attachment?action("核对凭据",()=>{const img=el("img");img.alt="收付款凭据";img.src=r.attachment;img.style.maxWidth="100%";modal("收付款凭据",[img]);}):"—";
+        add(box,r.posting_date||r.open_date||r.arrival_to,r.id,kind==="platform"?[r.own_no,r.line_key,r.label,r.refund?"退款":"扣款","应付 "+r.payable].join(" · "):r.own_no||r.summary||"派件结算",num(r.signed_amount??r.amount??r.payable_total??r[kind]??r.cost),r.customer||r.counterparty_name,proof);
+      }
+    });
+    if(accounting()) controls.append(action("预览凭证",async()=>{
+      const items=Array.from(chosen.values(),r=>{
+        const item={id:r.id,revision:r.revision};
+        for(const [k,input] of Object.entries(options)) if(input.value) item[k]=k.endsWith("_id")?Number(input.value):input.value;
+        return item;
+      });
+      if(!items.length) throw new Error("请选择需要导入的业务。");
+      const merged=merge.value==="1";
+      const parts=await send("/finance/imports/preview",{kind,items,merge:merged});
+      let saved=0;
+      const draw=()=>{
+        preview.replaceChildren();
+        if(!parts.length) {api.invalidateReports("/finance/vouchers");say("已记账 "+saved+" 张凭证，等待审核。");return importPage();}
+        const p=parts[0], v=p.voucher;
+        preview.append(note(book.company+" · "+p.day+" · "+v.summary+" · 剩余 "+parts.length+" 张"));
+        const add=table(preview,["序号","科目","摘要","运单","借方","贷方"]);
+        for(const line of v.lines) add(line.line_no,line.account_code,line.summary,line.waybill_no,num(line.debit),num(line.credit));
+        preview.append(action("确认本张记账",async()=>{
+          await send("/finance/imports/commit",{kind,items:p.items,merge:merged,digest:p.digest});
+          parts.shift(); saved++; api.invalidateReports("/finance/vouchers"); await draw();
+        },true));
+      };
+      if(n===epoch) await draw();
+    },true));
+    host.append(preview);
+  }
+  loaders.imports=importPage;
+  function choose(key) {
+    const tab=tabs.find(t=>t.dataset.tab===key);
+    if(tab) activate(tab);
+  }
+  api.showGroup=key=>{
+    ++epoch;
+    const outside=Object.entries(external).find(([,items])=>items.includes(key));
+    if(outside && outside[0]!==area) {
+      location.assign("/modules/finance/"+outside[0]+"?book_id="+book.id+"#"+key); return;
+    }
+    const name=Object.keys(sections).find(k=>sections[k].includes(key));
+    if(name && area!=="ledger"){
+      location.assign("/modules/finance?book_id="+book.id+"#"+key);return;
+    }
+    const visible=outside?outside[1]:sections[name]||[];
+    const bar=root.querySelector(".finance-tabs");
+    bar.hidden=visible.length<=1;
+    for (const t of tabs) {
+      t.hidden=!visible.includes(t.dataset.tab);
+      t.style.order=String(visible.indexOf(t.dataset.tab));
+    }
+    for(const item of groups.children) item.className=item.textContent===name?"primary-btn":"ghost-btn";
+  };
+  async function boot() {
+    const titles={books:"账套管理",orders:"开单确认",cashier:"出纳日记账",funds:"资金对账",payroll:"工资管理",assets:"固定资产","best-bills":"百世对账单",ledger:"财务账簿"};
+    const heading=main.querySelector("h1");
+    if(heading && titles[area]) heading.textContent=titles[area];
+    root.querySelectorAll("[data-panel]").forEach(p=>p.hidden=true);
+    groups.replaceChildren();
+    $("[data-book-toolbar]").hidden=area==="books";
+    books=await get("/finance/books");
+    if(area==="books") {manage();return;}
+    if(!books.length) {
+      workspace.hidden=false;workspace.replaceChildren(note("当前账号没有可用账套，请联系管理员分配权限。"));return;
+    }
+    const id=params.get("book_id")||sessionStorage.getItem("finance.currentBook");
+    book=books.find(x=>String(x.id)===id) || (!id && books.length===1?books[0]:null);
+    if(!book) { workspace.hidden=false; workspace.replaceChildren(note(id?"该账套不存在或您没有访问权限。":"请先选择本次工作的公司账套。"),action("选择账套",()=>location.assign("/modules/finance/books"))); return; }
+    root.dataset.bookId=String(book.id);
+    root.dataset.company=book.company;
+    sessionStorage.setItem("finance.currentBook",String(book.id));
+    bookSelect.replaceChildren(...books.map(b=>new Option(b.name,b.id)));
+    bookSelect.value=book.id;
+    const message=book.archived?"已归档，仅可查阅":book.start_month?"启用月 "+book.start_month:"总账未启用";
+    $("[data-book-state]").textContent=message+" · "+(book.last_closed?"已结账至 "+book.last_closed:"尚未结账");
+    const role=book.role_code;
+    bookSelect.onchange=()=>location.assign(location.pathname+"?book_id="+bookSelect.value);
+    const pages={clerk:["orders"],cashier:["cashier","funds"]};
+    if((pages[role]&&!pages[role].includes(area)) || (["payroll","assets"].includes(area) && role==="reader"&&!book.can_payroll)) {
+      workspace.hidden=false;workspace.replaceChildren(note("当前账套没有该岗位权限。"));return;
+    }
+    bookSelect.onchange=async()=>{
+      if((main.querySelector("dialog[open]")||root.dataset.dirty) && !await window.boyiAsk("离开将放弃当前未保存的资料，确定切换账套？")) {
+        bookSelect.value=book.id;return;
+      }
+      const url=new URL(location.href);
+      url.searchParams.set("book_id",bookSelect.value);
+      location.assign(url.href);
+    };
+    const settings=$("[data-book-settings]");
+    settings.hidden=!["admin","accountant","reader"].includes(role);
+    settings.onclick=()=>choose("settings");
+    for(const input of root.querySelectorAll('input[type="month"]:not([data-book-month])')) {
+      if(input.name!=="start_month" && input.closest("[data-panel]")) input.value=month.value;
+    }
+    month.onchange=()=>{
+      if(!month.value)return;
+      const url=new URL(location.href);
+      url.searchParams.set("day",month.value+"-01");
+      url.searchParams.set("period",month.value);
+      url.hash=tabs.find(t=>t.getAttribute("aria-selected")==="true")?.dataset.tab || "";
+      location.assign(url.href);
+    };
+    root.addEventListener("input",event=>{ if(event.target.closest("form")) root.dataset.dirty="1"; });
+    if(area==="orders") {await showOrders();return;}
+    if(area==="best-bills") {
+      if(!allocating()) {workspace.hidden=false;workspace.replaceChildren(note("保存平台明细需要当前公司的业务分配权限。"));return;}
+      intake(true);return;
+    }
+    if(area==="ledger") for(const [name,items] of Object.entries(sections)) {
+      if(name!=="账套设置") groups.append(action(name,()=>choose(items[0])));
+    }
+    const target=location.hash.slice(1);
+    if(params.has("source") && external[area]?.includes(target)) {
+      const voucher=target==="cash"?await get("/finance/vouchers/"+encodeURIComponent(params.get("source"))):
+        {period_month:month.value,ref_id:params.get("source")};
+      await api.focusVoucherSource(voucher,target);
+      return;
+    }
+    if(target==="waybills") {location.replace("/modules/finance/orders");return;}
+    if(area==="cashier" && (!writable() || role==="accountant")) $("[data-cash-new]")?.setAttribute("hidden","");
+    choose(tabs.some(t=>t.dataset.tab===target)?target:external[area]?.[0] || "vouchers");
+  }
+  if(params.has("period")) state.day="";
+  month.value=params.get("period")||month.value;
+  boot().catch(error=>{say(error.message);workspace.hidden=false;workspace.replaceChildren(action("重新加载",boot));});
+})();

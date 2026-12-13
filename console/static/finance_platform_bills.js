@@ -128,6 +128,7 @@
 
   // -- loading / empty / failure states (spec 50, rules 16) ------------------------------------------
   function hideExtras() {
+    $("[data-bill-save]").hidden = true;
     els.context.hidden = true; els.strip.hidden = true; els.pager.hidden = true; els.exportBtn.disabled = true; exportRows = null;
   }
   function skeleton() {
@@ -505,7 +506,70 @@
     els.exportBtn.disabled = false;
   }
 
+  const persist=$("[data-bill-save]");
+  persist.addEventListener("click",async()=>{
+    if(!result?.rows?.length || !current || current.action!=="detail") return;
+    const snapshot=result, accountId=current.params.account_id, rows=result.rows, columns=result.columns;
+    const dialog=document.createElement("dialog");
+    dialog.className="finance-dialog";
+    dialog.setAttribute("aria-label","保存实际扣款明细");
+    const body=document.createElement("div"); body.className="finance-dialog-body";
+    const title=document.createElement("h2");title.textContent="保存已加载的 "+rows.length+" 条明细";
+    const tip=document.createElement("p");tip.className="section-note";tip.textContent="核对平台账号和字段后保存。扣款为负数，退款为正数。不会自动生成凭证。";
+    const status=document.createElement("p");status.setAttribute("role","status");
+    const close=document.createElement("button");close.type="button";close.className="ghost-btn";close.textContent="关闭";close.onclick=()=>dialog.close();
+    const save=document.createElement("button");save.type="button";save.className="primary-btn";save.textContent="确认保存";save.disabled=true;
+    body.append(title,tip);
+    const pick=(name)=>{
+      const label=document.createElement("label");label.className="finance-field";label.textContent=name;
+      const select=document.createElement("select");select.className="review-input";
+      label.append(select);body.append(label);return select;
+    };
+    const book=pick("归集操作账套");
+    const fields={};
+    for(const [key,labels] of Object.entries({waybill:["运单号","运单编号","运单号码"],line_key:["流水号","流水编号","明细ID","交易流水号"],
+      label:["费用项目","结算类型","费用名称","二级费用"],business_date:["业务日期","结算时间","发生时间","交易时间"],amount:["发生金额","实际金额","金额","发生额"]})) {
+      const select=pick(labels[0]);select.add(new Option("请选择",""));
+      const matches=columns.filter(col=>labels.includes(col.title));
+      for(const col of columns)select.add(new Option(col.title,col.field));
+      if(matches.length===1) select.value=matches[0].field;
+      fields[key]=select;
+    }
+    const actions=document.createElement("footer");actions.className="finance-dialog-actions";actions.append(close,save);body.append(status,actions);
+    dialog.append(body);root.append(dialog);dialog.onclose=()=>{dialog.remove();persist.focus();};dialog.showModal();
+    try {
+      const response=await fetch("/finance/books"), payload=await response.json();
+      if(!payload.ok)throw new Error(payload.message || "无法读取账套。");
+      for(const b of payload.data)if(!b.archived&&(b.role_code==="admin"||b.can_assign))book.add(new Option(b.name,b.id));
+      if(!book.value)throw new Error("没有业务来源分配权限。");
+      if(rows.length>500)throw new Error("一次最多保存 500 条，请缩小查询范围。");
+      save.disabled=false;
+    }catch(error){status.textContent=error.message;}
+    save.onclick=async()=>{
+      save.disabled=true;
+      try {
+        if(result!==snapshot || accountId!==account())throw new Error("查询已变更，请重新选择。");
+        const lines=rows.map(raw=>{
+          const item={provider:platform,account:accountId,raw};
+          for(const [key,select] of Object.entries(fields)){
+            if(!select.value || raw[select.value]==null)throw new Error("请核对每项字段。");
+            item[key]=String(raw[select.value]).trim();
+          }
+          item.business_date=item.business_date.slice(0,10);
+          return item;
+        });
+        const uuid=crypto.randomUUID();
+        const response=await fetch("/finance/business/charges",{method:"POST",headers:{"X-Finance-Book":book.value,"Content-Type":"application/json","X-Browser-Request-UUID":uuid},
+          body:JSON.stringify({request_id:uuid,rows:lines})});
+        const payload=await response.json();
+        if(!payload.ok)throw new Error(payload.message || "保存未完成。");
+        status.textContent="已处理 "+payload.data.rows.length+" 条，重复 "+payload.data.duplicates+" 条。请到开单确认核对。";
+      }catch(error){status.textContent=error.message;save.disabled=false;}
+    };
+  });
+
   function render() {
+    persist.hidden=current.action!=="detail"||!result?.rows?.length;
     hideExtras();
     if (platform === "ronghui" && current.action === "summary") renderRonghuiSummary();
     else if (platform === "ronghui" && current.action === "balance") renderBalance();

@@ -4,7 +4,14 @@
   const root = main.querySelector("[data-finance-ledger]");
   if (!root || root.dataset.initialized) return;
   root.dataset.initialized = "true";
-  const fetch = window.ConsoleUI?.pageRequest ? window.ConsoleUI.pageRequest() : window.fetch.bind(window);
+  const requestPage = window.ConsoleUI?.pageRequest ? window.ConsoleUI.pageRequest() : window.fetch.bind(window);
+  const fetch = (url, options = {}) => {
+    if (!url.startsWith("/finance/") || url === "/finance/books") return requestPage(url, options);
+    if (!root.dataset.bookId) throw new Error("请选择可用账套。");
+    const headers = new Headers(options.headers || {});
+    headers.set("X-Finance-Book", root.dataset.bookId);
+    return requestPage(url, {...options, headers});
+  };
   const canManage = root.dataset.canManage === "true";
   const superAdmin = root.dataset.superAdmin === "true";
   const status = root.querySelector("[data-finance-status]");
@@ -137,6 +144,8 @@
     root.financeApi.invalidateAux?.();
   }
   function activate(tab) {
+    if(tab.dataset.tab==="waybills") { location.assign("/modules/finance/orders"); return; }
+    root.financeApi?.showGroup?.(tab.dataset.tab);
     tabs.forEach(item => {
       const selected = item === tab;
       item.setAttribute("aria-selected", String(selected));
@@ -149,12 +158,13 @@
       loaders[tab.dataset.tab]?.().catch(error => { loaded.delete(tab.dataset.tab); say(error.message); });
     }
   }
-  tabs.forEach((tab, index) => {
+  tabs.forEach(tab => {
     tab.addEventListener("click", () => activate(tab));
     tab.addEventListener("keydown", event => {
       const step = {ArrowRight: 1, ArrowLeft: -1}[event.key];
       if (!step) return;
-      const next = tabs[(index + step + tabs.length) % tabs.length];
+      const visible = tabs.filter(item => !item.hidden);
+      const next = visible[(visible.indexOf(tab) + step + visible.length) % visible.length];
       next.focus();
       activate(next);
     });
@@ -756,7 +766,7 @@
     const blob = new Blob(["﻿" + lines.join("\r\n")], {type: "text/csv;charset=utf-8"});
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `对账单-${statement.party.name}-${statement.start_date}-${statement.end_date}.csv`;
+    link.download = root.dataset.company+"-"+`对账单-${statement.party.name}-${statement.start_date}-${statement.end_date}.csv`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
@@ -937,7 +947,7 @@
     const blob = new Blob(["﻿" + lines.join("\r\n")], {type: "text/csv;charset=utf-8"});
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `${tab}-${today()}.csv`;
+    link.download = root.dataset.company+"-"+`${tab}-${today()}.csv`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }));
@@ -1269,7 +1279,7 @@
     const match = /filename\*=UTF-8''([^;]+)/.exec(disposition);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(await response.blob());
-    link.download = match ? decodeURIComponent(match[1]) : "财务导出.xlsx";
+    link.download = (root.dataset.company ? root.dataset.company+"-" : "") + (match ? decodeURIComponent(match[1]) : "财务导出.xlsx");
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
@@ -1408,5 +1418,5 @@
     catch (error) { say(error.message); await loaders.settings().catch(() => {}); }
   });
 
-  activate(tabs[0]);
+
 })();

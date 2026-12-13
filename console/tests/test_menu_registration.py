@@ -41,9 +41,16 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
         "receipts",
         "customer_service",
         "complaints",
+        "finance_books",
         "finance",
+        "finance_orders",
+        "finance_cashier",
+        "finance_funds",
+        "finance_payroll",
+        "finance_assets",
         "finance_ronghui_bills",
         "finance_yunda_bills",
+        "finance_best_bills",
         "finance_delivery_bills",
         "dispatch",
         "line_haul",
@@ -75,9 +82,16 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
         "/modules/customer-service/complaints",
     ]
     assert [item["route"] for item in CONSOLE_NAVIGATION if item["group"] == "finance"] == [
+        "/modules/finance/books",
         "/modules/finance",
+        "/modules/finance/orders",
+        "/modules/finance/cashier",
+        "/modules/finance/funds",
+        "/modules/finance/payroll",
+        "/modules/finance/assets",
         "/modules/finance/ronghui-bills",
         "/modules/finance/yunda-bills",
+        "/modules/finance/best-bills",
         "/modules/finance/delivery-bills",
     ]
     assert all(not item["group"] or item["group"] in NAVIGATION_GROUPS for item in CONSOLE_NAVIGATION)

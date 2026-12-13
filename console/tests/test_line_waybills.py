@@ -149,6 +149,8 @@ def test_workbench_scan_and_preview(app, browser):
             f = CONSOLE_DIR / path[1:]
             if f.is_file():
                 return route.fulfill(path=f)
+        if path == "/modules/finance":
+            return route.fulfill(content_type="text/html",body="业务数据导入")
         if path == "/line-waybills":
             return route.fulfill(content_type="text/html", body=document)
         if path == "/line-waybills/list":
@@ -260,19 +262,10 @@ def test_workbench_scan_and_preview(app, browser):
         page.locator("#lw-scan").wait_for(state="hidden")
         page.locator('[data-lw="daily"]').first.click()
         page.get_by_text("导入账簿", exact=True).click()
-        for name, value in [("ledger", "current"), ("receipt", "1001"), ("income", "500101")]:
-            page.locator(f"#lw-info select[name={name}]").select_option(value)
-        page.get_by_text("确认生成凭证草稿", exact=True).click()
-        page.get_by_text("核对每日总开单及平台扣款", exact=True).click()
-        assert changes[-1]["ledger"] == "current"
-        page.get_by_text("核对 1 项", exact=True).click()
-        page.locator("#lw-info input[type=checkbox]").check()
-        assert "19.0040" in page.locator("#lw-info form p").last.inner_text()
-        page.get_by_text("确认所选成本", exact=True).click()
-        page.get_by_text("核对 1 项", exact=True).wait_for()
-        assert changes[-1]["selected"] == [7]
+        page.wait_for_url("**/modules/finance?**#imports")
+        assert "number="+ROW["own_no"] in page.url
+        assert changes.count("scan")==1 and not any(isinstance(x,dict) and "ledger" in x for x in changes)
         assert not errors
-        page.keyboard.press("Escape")
 
 
 def test_single_region_ocr(monkeypatch):

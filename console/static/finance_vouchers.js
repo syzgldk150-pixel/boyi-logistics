@@ -184,6 +184,12 @@
     if (!target) throw new Error("当前账号没有来源页权限。");
     const month = voucher.period_month || voucher.posting_date.slice(0,7);
     const ref = String(voucher.ref_id || "");
+    const destination={assets:"assets",payroll:"payroll",cash:"cashier"}[tab];
+    if (destination && location.pathname!=="/modules/finance/"+destination) {
+      const query=new URLSearchParams({book_id:root.dataset.bookId,period:month,source:tab==="cash"?voucher.id:ref});
+      location.assign("/modules/finance/"+destination+"?"+query+"#"+tab);
+      return;
+    }
     let selector;
     if (tab === "waybills") {
       $("[data-waybill-month]").value = month;
@@ -215,6 +221,7 @@
     source.focus({preventScroll:true});
     source.scrollIntoView({block:"center"});
   }
+  api.focusVoucherSource=goSource;
   function renderBlock(voucher) {
     const block = document.createElement("article");
     block.className = "finance-vblock";
@@ -255,7 +262,10 @@
         : smallButton("审核", () => reviewIds([voucher.id], "review")));
     }
     if (voucher.status === "submitted") actions.append(smallButton("打印", () => printVouchers([voucher])));
-    head.append(check, date, link, attach, stateChip(voucher), people, actions);
+    const checkArea = document.createElement("label");
+    checkArea.className = "finance-book-check";
+    checkArea.append(check);
+    head.append(checkArea, date, link, attach, stateChip(voucher), people, actions);
     const table = document.createElement("table");
     table.className = "finance-vblock-lines";
     const caption = document.createElement("caption");
@@ -1053,6 +1063,11 @@
     ctx.textAlign = "center";
     ctx.font = pfont(38, true);
     ctx.fillText("记 账 凭 证", PW / 2, top + 36);
+    ctx.save();
+    ctx.font=pfont(20,false);
+    ctx.textAlign="left";
+    ctx.fillText(root.dataset.company || "",left,top+36,width*0.32);
+    ctx.restore();
     ctx.fillRect(PW / 2 - 130, top + 62, 260, 3);
     ctx.fillRect(PW / 2 - 130, top + 70, 260, 3);
     ctx.font = pfont(22, false);

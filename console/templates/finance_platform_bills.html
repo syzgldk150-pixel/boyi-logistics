@@ -4,7 +4,7 @@
 {% block body_class %}finance-page platform-bills-page{% endblock %}
 {% block breadcrumb %}{{ title }}{% endblock %}
 {% block subtitle %}财务模块 · {% if platform == 'ronghui' %}融辉{% else %}韵达{% endif %}平台原始结算数据，只读{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261213-books8"><link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">{% endblock %}
 
 {% block content %}
 {# frontend-spec ㉓a/㉓b/㉓c and rules 16: module tabs 44 → filter card 76 → result card (view tabs 46, account bar 34,
@@ -48,6 +48,7 @@
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="branches">分部预付款</button>
         {% endif %}
       </div>
+      <button type="button" class="ghost-btn" data-bill-save hidden>保存结算明细</button>
       <button type="button" class="ghost-btn pb-views__export" data-bill-export disabled>导出 CSV</button>
     </div>
     <nav class="pb-trail" aria-label="下钻路径" data-bill-trail hidden></nav>
@@ -69,4 +70,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261203-dp1"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261213-books8"></script>{% endblock %}

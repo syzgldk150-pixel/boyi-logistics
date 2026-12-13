@@ -98,7 +98,12 @@ def _open(browser, *, width=1440):
         path = parsed.path
         if parsed.netloc != "console.test":
             return route.abort()
-        if path == "/modules/finance":
+        if path == "/finance/books":
+            return route.fulfill(json={"ok": True, "data": [{"id": 1, "name": "测试账套", "company": "测试公司",
+                                                            "start_month": "2026-01", "role_code":"admin"}]})
+        if path == "/finance/cash-registrations" and route.request.method == "GET":
+            return route.fulfill(json={"ok": True, "data": []})
+        if path in ("/modules/finance", "/modules/finance/funds", "/modules/finance/cashier", "/modules/finance/assets", "/modules/finance/payroll"):
             return route.fulfill(content_type="text/html", body=html)
         if path.startswith("/static/"):
             file = CONSOLE_DIR / path.lstrip("/")
@@ -152,6 +157,7 @@ def _accept_confirm(page):
 def test_voucher_list_blocks_review_and_print(browser):
     context, page, errors, posts, gets = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("做账", exact=True).click()
         page.click("#finance-tab-vouchers")
         page.wait_for_selector(".finance-vblock")
         assert page.locator(".finance-vblock").count() == 3
@@ -180,6 +186,7 @@ def test_voucher_list_blocks_review_and_print(browser):
 def test_voucher_dialog_keyboard_entry_and_save(browser):
     context, page, errors, posts, _ = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("做账", exact=True).click()
         page.click("#finance-tab-vouchers")
         page.wait_for_selector(".finance-vblock")
         page.click("[data-voucher-new]")
@@ -231,6 +238,7 @@ def test_voucher_dialog_keyboard_entry_and_save(browser):
 def test_voucher_dialog_blocks_unbalanced_save_but_allows_draft(browser):
     context, page, errors, posts, _ = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("做账", exact=True).click()
         page.click("#finance-tab-vouchers")
         page.wait_for_selector(".finance-vblock")
         page.click("[data-voucher-new]")
@@ -255,6 +263,7 @@ def test_voucher_dialog_blocks_unbalanced_save_but_allows_draft(browser):
 def test_reviewed_voucher_is_read_only(browser):
     context, page, errors, _, _ = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("做账", exact=True).click()
         page.click("#finance-tab-vouchers")
         page.wait_for_selector(".finance-vblock")
         page.locator(".finance-vblock").nth(1).locator(".finance-vblock-no").click()
@@ -273,6 +282,7 @@ def test_reviewed_voucher_is_read_only(browser):
 def test_opening_balances_grid_rolls_up_and_saves(browser):
     context, page, errors, posts, _ = _open(browser)
     with context:
+        page.click("[data-book-settings]")
         page.click("#finance-tab-opening")
         page.wait_for_selector("[data-opening-rows] tr")
         assert page.inner_text("[data-opening-month]") == "2026-07"

@@ -3,7 +3,7 @@
   const root = (document.querySelector(".main-content:not([hidden])") || document).querySelector("[data-finance-ledger]");
   if (!root?.financeApi || root.dataset.dailyReady) return;
   root.dataset.dailyReady = "true";
-  const {$, get, send, loaders, activate, say, empty, cell, superAdmin} = root.financeApi;
+  const {$, get, send, loaders, say, empty, cell, superAdmin} = root.financeApi;
   const day = $("[data-daily-date]");
   const runs = $("[data-daily-run]");
   const rows = $("[data-daily-rows]");
@@ -100,5 +100,4 @@
       await write({notify: !current.notify});
     }
   });
-  if (location.hash === "#daily") activate($("[data-tab=daily]"));
 })();

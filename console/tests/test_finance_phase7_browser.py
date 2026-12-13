@@ -103,7 +103,7 @@ def test_margin_and_missing_cost_detail(browser):  # noqa: F811
             )
 
         page.route("**/finance/reports/waybill-margin?*", serve)
-        page.click("#finance-tab-statements")
+        page.get_by_role("button", name="财务报表", exact=True).click()
         page.select_option("[data-statement-kind]", "waybill-margin")
         page.wait_for_selector("[data-report-rows] button:has-text('A-01')")
         assert "70.00" in page.inner_text("[data-report-foot]") and "78.00%" in page.inner_text("[data-report-rows]")
@@ -148,7 +148,7 @@ def test_cash_preview_and_daily_history(browser):  # noqa: F811
                 },
             ),
         )
-        page.click("#finance-tab-statements")
+        page.get_by_role("button", name="财务报表", exact=True).click()
         page.select_option("[data-statement-kind]", "cash-flow")
         page.wait_for_selector("[data-flow-note]:has-text('待确认')")
         assert page.is_disabled("[data-excel=statements]")
@@ -177,7 +177,7 @@ def test_cash_preview_and_daily_history(browser):  # noqa: F811
                 },
             ),
         )
-        page.click("#finance-tab-daily")
+        page.goto("https://console.test/modules/finance/funds#daily")
         page.wait_for_selector("[data-daily-rows] td:has-text('尚未导入')")
         assert not page.is_visible("[data-daily-alert]") and not errors and not posts
 
@@ -212,7 +212,7 @@ def test_daily_status_visible_at_320_and_actions_follow_the_result(browser):  # 
             )
 
         page.route("**/finance/daily-checks?*", serve)
-        page.click("#finance-tab-daily")
+        page.goto("https://console.test/modules/finance/funds#daily")
         table = page.locator("#finance-panel-daily .table-wrap")
         for status, message in [(403, "没有查看权限"), (502, "读取失败"), (204, "暂无核对记录"), (200, "尚未导入")]:
             if status != 403:

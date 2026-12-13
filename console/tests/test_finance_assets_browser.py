@@ -50,7 +50,12 @@ def _open(browser):  # noqa: F811
         path = parsed.path
         if parsed.netloc != "console.test":
             return route.abort()
-        if path == "/modules/finance":
+        if path == "/finance/books":
+            return route.fulfill(json={"ok": True, "data": [{"id": 1, "name": "测试账套", "company": "测试公司",
+                                                            "start_month": "2026-01", "role_code":"admin"}]})
+        if path == "/finance/cash-registrations" and route.request.method == "GET":
+            return route.fulfill(json={"ok": True, "data": []})
+        if path in ("/modules/finance", "/modules/finance/funds", "/modules/finance/cashier", "/modules/finance/assets", "/modules/finance/payroll"):
             return route.fulfill(content_type="text/html", body=html)
         if path.startswith("/static/"):
             file = CONSOLE_DIR / path.lstrip("/")
@@ -99,7 +104,8 @@ def _open(browser):  # noqa: F811
 def test_cards_list_new_card_change_and_dispose(browser):  # noqa: F811
     context, page, errors, posts, gets = _open(browser)
     with context:
-        page.click("#finance-tab-assets")
+        page.goto(f"{ORIGIN}/modules/finance/assets#assets")
+        page.wait_for_selector("[data-panel=assets]")
         page.wait_for_selector("[data-asset-rows] tr td:has-text('示例货车')")
         row = page.locator("[data-asset-rows] tr").first
         assert "950.00（未生成）" in row.inner_text() and "46,100.00" in row.inner_text()
@@ -156,7 +162,8 @@ def test_cards_list_new_card_change_and_dispose(browser):  # noqa: F811
 def test_changes_report_ledger_reconcile_and_categories(browser):  # noqa: F811
     context, page, errors, posts, gets = _open(browser)
     with context:
-        page.click("#finance-tab-assets")
+        page.goto(f"{ORIGIN}/modules/finance/assets#assets")
+        page.wait_for_selector("[data-panel=assets]")
         page.wait_for_selector("[data-asset-rows] tr td:has-text('示例货车')")
         page.click("[data-asset-view=changes]")
         page.wait_for_selector("[data-asset-rows] button:has-text('生成凭证')")
@@ -184,7 +191,8 @@ def test_changes_report_ledger_reconcile_and_categories(browser):  # noqa: F811
         assert "不平衡" in dialog.inner_text() and "950.00" in dialog.inner_text()
         dialog.locator("[data-dialog-close]").click()
 
-        page.click("#finance-tab-settings")
+        page.goto(f"{ORIGIN}/modules/finance#settings")
+        page.wait_for_selector("[data-panel=settings]")
         page.wait_for_selector("[data-asset-category-rows] td:has-text('电子设备')")
         rows = page.locator("[data-asset-category-rows] tr")
         assert rows.nth(0).locator("button", has_text="删除").count() == 0  # 已有卡片用的类别不能删

@@ -81,7 +81,12 @@ def _open(browser):  # noqa: F811
         path = parsed.path
         if parsed.netloc != "console.test":
             return route.abort()
-        if path == "/modules/finance":
+        if path == "/finance/books":
+            return route.fulfill(json={"ok": True, "data": [{"id": 1, "name": "测试账套", "company": "测试公司",
+                                                            "start_month": "2026-01", "role_code":"admin"}]})
+        if path == "/finance/cash-registrations" and route.request.method == "GET":
+            return route.fulfill(json={"ok": True, "data": []})
+        if path in ("/modules/finance", "/modules/finance/funds", "/modules/finance/cashier", "/modules/finance/assets", "/modules/finance/payroll"):
             return route.fulfill(content_type="text/html", body=html)
         if path.startswith("/static/"):
             file = CONSOLE_DIR / path.lstrip("/")
@@ -119,6 +124,7 @@ def _open(browser):  # noqa: F811
 def test_balance_drills_into_ledger_and_exports(browser):  # noqa: F811
     context, page, errors, _posts, gets = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("查账", exact=True).click()
         page.click("#finance-tab-aux")
         page.wait_for_selector("[data-aux-rows] tr")
         page.select_option("[data-aux-category]", "site")
@@ -141,7 +147,7 @@ def test_balance_drills_into_ledger_and_exports(browser):  # noqa: F811
         with page.expect_download() as downloading:
             page.click("[data-aux-export]")
         download = downloading.value
-        assert download.suggested_filename.startswith("辅助明细账-网点-示例网点A")
+        assert download.suggested_filename.startswith("测试公司-辅助明细账-网点-示例网点A")
         assert read_xlsx_rows(download.path().read_bytes())[-1][-1] == "140.0000"
         page.wait_for_function("performance.getEntriesByType('resource').some(e => e.name.includes('/finance/exports/aux-ledger.xlsx'))")
         export = next(item for item in reversed(gets) if item[0] == "/finance/exports/aux-ledger.xlsx")
@@ -166,6 +172,7 @@ def test_balance_drills_into_ledger_and_exports(browser):  # noqa: F811
 def test_multi_and_multi_column_views(browser):  # noqa: F811
     context, page, errors, _posts, gets = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("查账", exact=True).click()
         page.click("#finance-tab-aux")
         page.wait_for_selector("[data-aux-rows] tr")
         page.click("[data-aux-view=multi]")
@@ -201,6 +208,7 @@ def test_voucher_requires_site_from_parent_and_offers_projects(browser):  # noqa
     context, page, errors, posts, _gets = _open(browser)
     with context:
         page.set_viewport_size({"width": 320, "height": 844})
+        page.locator("[data-book-groups]").get_by_text("做账", exact=True).click()
         page.click("#finance-tab-vouchers")
         page.click("[data-voucher-new]")
         dialog = page.locator("[data-voucher-dialog]")
@@ -246,6 +254,7 @@ def test_voucher_requires_site_from_parent_and_offers_projects(browser):  # noqa
 def test_account_dialog_aux_flags_and_project_settings(browser):  # noqa: F811
     context, page, errors, posts, _gets = _open(browser)
     with context:
+        page.click("[data-book-settings]")
         page.click("#finance-tab-accounts")
         page.wait_for_selector("[data-account-rows] tr td:has-text('需网点')")
         page.locator("[data-account-rows] tr", has_text="560203").get_by_role("button", name="编辑").click()
@@ -258,6 +267,7 @@ def test_account_dialog_aux_flags_and_project_settings(browser):  # noqa: F811
         path, body = posts[-1]
         assert path == "/finance/accounts/560203" and body["requires_project"] is True and "requires_site" not in body
 
+        page.click("[data-book-settings]")
         page.click("#finance-tab-settings")
         page.wait_for_selector("[data-project-rows] td:has-text('示例项目乙')")
         assert "已停用" in page.inner_text("[data-project-rows]")
@@ -279,11 +289,13 @@ def test_account_dialog_aux_flags_and_project_settings(browser):  # noqa: F811
 def test_write_invalidates_cached_object_list_and_visible_ledger(browser):  # noqa: F811
     context, page, errors, _posts, gets = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("查账", exact=True).click()
         page.click("#finance-tab-aux")
         page.select_option("[data-aux-category]", "site")
         page.locator("[data-aux-rows] button", has_text="示例网点A").click()
         page.wait_for_selector("[data-aux-rows] td:has-text('示例车辆')")
         before = sum(path == "/finance/aux/balance" for path, _ in gets)
+        page.locator("[data-book-groups]").get_by_text("做账", exact=True).click()
         page.click("#finance-tab-vouchers")
         page.route("**/finance/aux/ledger?*", lambda r: r.fulfill(json={"ok": True, "data": {
             **LEDGER, "rows": [{**LEDGER["rows"][1], "summary": "刚记入的费用", "debit": "500.0000"}]}}))
@@ -291,6 +303,7 @@ def test_write_invalidates_cached_object_list_and_visible_ledger(browser):  # no
             const api = document.querySelector('[data-finance-ledger]').financeApi;
             await api.send('/finance/vouchers', {post:true});
         }""")
+        page.locator("[data-book-groups]").get_by_text("查账", exact=True).click()
         page.click("#finance-tab-aux")
         page.wait_for_selector("[data-aux-rows] td:has-text('刚记入的费用')")
         assert "500.00" in page.inner_text("[data-aux-rows]")
@@ -302,6 +315,7 @@ def test_write_invalidates_cached_object_list_and_visible_ledger(browser):  # no
 def test_slow_balance_cannot_replace_new_view_and_failures_retry(browser):  # noqa: F811
     context, page, errors, _posts, _gets = _open(browser)
     with context:
+        page.locator("[data-book-groups]").get_by_text("查账", exact=True).click()
         page.click("#finance-tab-aux")
         page.wait_for_selector("[data-aux-foot] td")
         pending = []
@@ -319,7 +333,9 @@ def test_slow_balance_cannot_replace_new_view_and_failures_retry(browser):  # no
         page.click("[data-aux-refresh]")
         page.wait_for_selector("[data-aux-rows] td:has-text('没有权限')")
         assert not page.inner_text("[data-aux-foot]") and page.is_disabled("[data-aux-export]")
+        page.locator("[data-book-groups]").get_by_text("做账", exact=True).click()
         page.click("#finance-tab-vouchers")
+        page.locator("[data-book-groups]").get_by_text("查账", exact=True).click()
         page.click("#finance-tab-aux")
         page.wait_for_selector("[data-aux-rows] td:has-text('快运')")
         assert not errors

@@ -392,3 +392,30 @@ fieldset.finance-stack { border: 0; padding: 0; margin: 0; }
 fieldset.finance-stack > legend { font-weight: 600; margin-bottom: 4px; }
 /* 财务第⑥期辅助核算（2026-12-11）：只显示当前视图的条件。 */
 [data-aux-only][hidden] { display: none; }
+
+/* 账套工作区 */
+.finance-ledger [hidden] { display: none !important; }
+.finance-ledger [data-book-select] { max-width: min(66vw, 420px); }
+.finance-ledger [data-book-groups] { gap: 6px; }
+.finance-ledger [data-book-groups] button { min-height: 38px; }
+.finance-ledger [data-workspace], .finance-ledger [data-panel="imports"],
+.finance-ledger [data-book-register] { display: grid; gap: 16px; min-width: 0; }
+.finance-ledger .finance-book-wrap { overflow: auto; max-height: 64vh; }
+.finance-ledger .finance-book-wrap .num { text-align: right; }
+.finance-book-wrap :is(th,td):first-child { position: sticky; left: 0; background: var(--surface); }
+.finance-book-wrap th:first-child { z-index: 1; }
+.finance-book-wrap td button { margin-inline-end: 6px; }
+.finance-ledger .finance-book-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.finance-ledger .finance-book-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,200px),1fr)); gap: 12px; }
+.finance-ledger .finance-book-fields :is(input,select) { width: 100%; min-width: 0; }
+.finance-ledger .finance-book-wrap input[type="checkbox"] { width: 18px; height: 18px; }
+@media (max-width: 720px), (max-height: 420px) {
+  .finance-ledger [data-book-groups]:not(:empty) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .finance-ledger [data-book-groups] button, .finance-ledger .finance-book-wrap button { min-height: 44px; }
+  .finance-ledger [data-book-toolbar] label { flex: 1 1 140px; min-width: 0; }
+  .finance-ledger [data-book-toolbar] :is(input,select) { width: 100%; min-width: 0; }
+}
+.finance-ledger .finance-book-fields .finance-stack { grid-column: 1/-1; min-width: 0; }
+.finance-ledger .finance-book-fields input[type="checkbox"] { width: 18px; height: 18px; }
+.finance-ledger [data-book-groups]:empty { display: none; }
+.finance-ledger .finance-book-check { display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; }

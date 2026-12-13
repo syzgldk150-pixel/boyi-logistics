@@ -69,7 +69,12 @@ def _open(browser):  # noqa: F811
         path = parsed.path
         if parsed.netloc != "console.test":
             return route.abort()
-        if path == "/modules/finance":
+        if path == "/finance/books":
+            return route.fulfill(json={"ok": True, "data": [{"id": 1, "name": "测试账套", "company": "测试公司",
+                                                            "start_month": "2026-01", "role_code":"admin"}]})
+        if path == "/finance/cash-registrations" and route.request.method == "GET":
+            return route.fulfill(json={"ok": True, "data": []})
+        if path in ("/modules/finance", "/modules/finance/funds", "/modules/finance/cashier", "/modules/finance/assets", "/modules/finance/payroll"):
             return route.fulfill(content_type="text/html", body=html)
         if path.startswith("/static/"):
             file = CONSOLE_DIR / path.lstrip("/")
@@ -108,7 +113,8 @@ def _sheet(page, month):
 def test_sheet_edit_save_add_and_detail(browser):  # noqa: F811
     context, page, errors, posts = _open(browser)
     with context:
-        page.click("#finance-tab-payroll")
+        page.goto(f"{ORIGIN}/modules/finance/payroll#payroll")
+        page.wait_for_selector("[data-panel=payroll]")
         _sheet(page, "2026-12")
         page.wait_for_selector("[data-payroll-rows] tr td:has-text('示例员工甲')")
         assert "8,522.00" in page.inner_text("[data-payroll-totals]")
@@ -139,7 +145,8 @@ def test_sheet_edit_save_add_and_detail(browser):  # noqa: F811
 def test_accrued_sheet_pays_and_empty_month_creates(browser):  # noqa: F811
     context, page, errors, posts = _open(browser)
     with context:
-        page.click("#finance-tab-payroll")
+        page.goto(f"{ORIGIN}/modules/finance/payroll#payroll")
+        page.wait_for_selector("[data-panel=payroll]")
         _sheet(page, "2026-11")
         page.wait_for_selector("[data-payroll-note] button:has-text('记-2026-11-0009')")
         assert not page.is_visible("[data-payroll-save]") and page.is_visible("[data-payroll-pay]")
@@ -165,7 +172,8 @@ def test_accrued_sheet_pays_and_empty_month_creates(browser):  # noqa: F811
 def test_employees_summary_and_settings(browser):  # noqa: F811
     context, page, errors, posts = _open(browser)
     with context:
-        page.click("#finance-tab-payroll")
+        page.goto(f"{ORIGIN}/modules/finance/payroll#payroll")
+        page.wait_for_selector("[data-panel=payroll]")
         page.click("[data-payroll-view=employees]")
         page.wait_for_selector("[data-payroll-rows] td:has-text('示例员工乙')")
         assert page.is_visible("[data-employee-new]") and not page.is_visible("[data-payroll-month]")
@@ -187,7 +195,8 @@ def test_employees_summary_and_settings(browser):  # noqa: F811
         page.wait_for_selector("[data-payroll-rows] td:has-text('办公室')")
         assert "8,522.00" in page.inner_text("[data-payroll-totals]")
 
-        page.click("#finance-tab-settings")
+        page.goto(f"{ORIGIN}/modules/finance#settings")
+        page.wait_for_selector("[data-panel=settings]")
         page.wait_for_selector("[data-social-rows] tr[data-social-code=pension]")
         assert page.input_value("[data-payroll-settings-form] [name=tax_account]") == "222106"
         assert page.is_disabled("[data-social-rows] tr[data-social-code=injury] [name=personal_rate]")

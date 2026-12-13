@@ -96,7 +96,12 @@ def _open(browser):  # noqa: F811
         path = parsed.path
         if parsed.netloc != "console.test":
             return route.abort()
-        if path == "/modules/finance":
+        if path == "/finance/books":
+            return route.fulfill(json={"ok": True, "data": [{"id": 1, "name": "测试账套", "company": "测试公司",
+                                                            "start_month": "2026-01", "role_code":"admin"}]})
+        if path == "/finance/cash-registrations" and route.request.method == "GET":
+            return route.fulfill(json={"ok": True, "data": []})
+        if path in ("/modules/finance", "/modules/finance/funds", "/modules/finance/cashier", "/modules/finance/assets", "/modules/finance/payroll"):
             return route.fulfill(content_type="text/html", body=html)
         if path.startswith("/static/"):
             file = CONSOLE_DIR / path.lstrip("/")
@@ -138,7 +143,8 @@ def _open(browser):  # noqa: F811
 def test_journal_lists_running_balance_and_records_a_transfer(browser):  # noqa: F811
     context, page, errors, posts, gets, _ = _open(browser)
     with context:
-        page.click("#finance-tab-cash")
+        page.goto(f"{ORIGIN}/modules/finance/cashier#cash")
+        page.wait_for_selector("[data-panel=cash]")
         page.wait_for_selector("[data-cash-rows] tr:nth-child(2)")
         assert page.input_value("[data-cash-account]") == "1001"
         page.select_option("[data-cash-account]", "100201")
@@ -160,9 +166,10 @@ def test_journal_lists_running_balance_and_records_a_transfer(browser):  # noqa:
         page.fill("[data-cash-entry-form] [name=amount]", "50")
         page.fill("[data-cash-entry-form] [name=summary]", "现金存入银行")
         dialog.locator(".finance-dialog-actions button", has_text="保存").click()
-        page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('已记账')")
+        page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('已登记')")
         path, body = posts[-1]
-        assert path == "/finance/cash/journal"
+        assert path == "/finance/cash-registrations"
+        body = body["entry"]
         assert {key: body[key] for key in ("account_code", "direction", "amount", "category_id", "transfer_account", "summary")} == {
             "account_code": "100201", "direction": "in", "amount": "50", "category_id": 2, "transfer_account": "1001",
             "summary": "现金存入银行"}
@@ -172,7 +179,8 @@ def test_journal_lists_running_balance_and_records_a_transfer(browser):  # noqa:
 def test_bank_reconcile_manual_generate_import_and_balance_table(browser):  # noqa: F811
     context, page, errors, posts, gets, raw = _open(browser)
     with context:
-        page.click("#finance-tab-bank")
+        page.goto(f"{ORIGIN}/modules/finance/funds#bank")
+        page.wait_for_selector("[data-panel=bank]")
         page.select_option("[data-bank-account]", "100201")
         page.wait_for_function("() => document.querySelector('[data-bank-counts]').textContent.includes('对账单 2 笔')")
         assert page.locator("[data-bank-statement-rows] tr").count() == 2  # 只看未核对
@@ -190,7 +198,7 @@ def test_bank_reconcile_manual_generate_import_and_balance_table(browser):  # no
         generate.wait_for(state="visible")
         assert generate.locator("select").first.input_value() == "1"  # 按关键字建议的收支类型
         generate.locator(".finance-dialog-actions button").click()
-        page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('已生成 1 笔日记账')")
+        page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('已生成 1 笔待复核流水')")
         assert posts[-1][0] == "/finance/cash/accounts/100201/statements/generate"
         assert posts[-1][1]["items"] == [{"line_id": 32, "category_id": 1}]
 
@@ -221,7 +229,8 @@ def test_bank_reconcile_manual_generate_import_and_balance_table(browser):  # no
 def test_cash_reports_and_settings(browser):  # noqa: F811
     context, page, errors, posts, gets, _ = _open(browser)
     with context:
-        page.click("#finance-tab-cashreports")
+        page.goto(f"{ORIGIN}/modules/finance/funds#cashreports")
+        page.wait_for_selector("[data-panel=cashreports]")
         page.wait_for_selector("[data-cashreport-rows] tr.finance-row--subtotal")
         assert "银行小计" in page.inner_text("[data-cashreport-rows]") and "380.00" in page.inner_text("[data-cashreport-foot]")
         page.click("[data-cashreport-view=analysis]")
@@ -229,7 +238,8 @@ def test_cash_reports_and_settings(browser):  # noqa: F811
         assert page.is_hidden("[data-cashreport-table-wrap]")
         assert "其他（凭证录入）" in page.inner_text("[data-cashreport-analysis]")
 
-        page.click("#finance-tab-settings")
+        page.goto(f"{ORIGIN}/modules/finance#settings")
+        page.wait_for_selector("[data-panel=settings]")
         page.wait_for_selector("[data-fund-rows] tr:nth-child(2)")
         assert "2026-12-01 -50.50" in page.inner_text("[data-fund-rows]")
         page.locator("[data-fund-rows] tr").nth(1).locator("button", has_text="编辑").click()

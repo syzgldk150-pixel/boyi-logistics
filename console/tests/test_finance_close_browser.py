@@ -90,7 +90,12 @@ def _open(browser, state):  # noqa: F811
         path = parsed.path
         if parsed.netloc != "console.test":
             return route.abort()
-        if path == "/modules/finance":
+        if path == "/finance/books":
+            return route.fulfill(json={"ok": True, "data": [{"id": 1, "name": "测试账套", "company": "测试公司",
+                                                            "start_month": "2026-01", "role_code":"admin"}]})
+        if path == "/finance/cash-registrations" and route.request.method == "GET":
+            return route.fulfill(json={"ok": True, "data": []})
+        if path in ("/modules/finance", "/modules/finance/funds", "/modules/finance/cashier", "/modules/finance/assets", "/modules/finance/payroll"):
             return route.fulfill(content_type="text/html", body=html)
         if path.startswith("/static/"):
             file = CONSOLE_DIR / path.lstrip("/")
@@ -138,6 +143,7 @@ def _open(browser, state):  # noqa: F811
 def test_transfer_measure_ticked_cards_then_generate_editable_voucher(browser):  # noqa: F811
     context, page, errors, posts, gets = _open(browser, {"items": ITEMS})
     with context:
+        page.locator("[data-book-groups]").get_by_text("期末处理", exact=True).click()
         page.click("#finance-tab-transfers")
         page.wait_for_selector(".finance-transfer-card")
         assert gets[-1][1]["ids"] == ""  # 打开页签只列模板，不测算
@@ -177,6 +183,7 @@ def test_close_page_checks_in_groups_then_closes(browser):  # noqa: F811
     state = {"items": ITEMS}
     context, page, errors, posts, gets = _open(browser, state)
     with context:
+        page.locator("[data-book-groups]").get_by_text("期末处理", exact=True).click()
         page.click("#finance-tab-periods")
         page.wait_for_function("() => document.querySelector('[data-period-groups]').textContent.includes('马上检查')")
         assert page.is_hidden("[data-period-decide]")
@@ -190,6 +197,7 @@ def test_close_page_checks_in_groups_then_closes(browser):  # noqa: F811
         transfer.locator("button", has_text="去期末结转").click()
         assert page.get_attribute("#finance-tab-transfers", "aria-selected") == "true"
         state["items"] = [dict(item, ok=True) if item["blocking"] else item for item in ITEMS]
+        page.locator("[data-book-groups]").get_by_text("期末处理", exact=True).click()
         page.click("#finance-tab-periods")
         page.click("[data-period-refresh]")
         page.wait_for_function("() => !document.querySelector('[data-period-close]').disabled")

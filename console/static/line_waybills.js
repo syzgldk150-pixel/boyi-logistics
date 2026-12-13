@@ -170,101 +170,17 @@
     root.querySelectorAll("[data-filter]").forEach(other=>other.setAttribute("aria-pressed",String(other===el)));
     load(1);
   });
-  async function importDraft(row,date) {
-    const ver=++infoVersion;
-    open(info,"导入财务账簿 · "+row.own_no);
-    output.replaceChildren(node("p","正在读取可用科目…"));
-    try {
-      const accounts=(await api("accounts")).rows;
-      if (infoVersion!==ver) return;
-      const form=node("form"), grid=node("div",null,"lw-grid");
-      const field=(title,key,choices)=>{
-        const label=node("label",title), choose=node("select");
-        choose.name=key; choose.required=true;
-        choose.add(new Option("请选择",""));
-        for(const [code,name] of choices) choose.add(new Option(name,code));
-        label.append(choose);grid.append(label);
-      };
-      field("目标账簿","ledger",[["current","当前财务账簿"]]);
-      const account=(label,key,types)=>field(label,key,accounts.filter(a=>types.includes(a.account_type)).map(a=>[a.code,a.code+" "+a.name]));
-      if (!row.boyi_id && Number(row.revenue)>0) {
-        account("借方 · 收款或应收 "+money(row.revenue),"receipt",["cash","bank","fund","receivable"]);
-        account("贷方 · 运费收入 "+money(row.revenue),"income",["income"]);
-      }
-      if (Number(row.cost)>0) {
-        account("借方 · 中转成本 "+money(row.cost),"cost",["cost","expense"]);
-        account("贷方 · 付款或应付 "+money(row.cost),"settlement",["cash","bank","fund","payable"]);
-      }
-      const submit=node("button","确认生成凭证草稿","primary-btn");
-      submit.type="submit";
-      const foot=node("footer");foot.append(button("返回汇总",()=>daily(date)),submit);
-      form.append(grid,node("p",row.boyi_id?"博益单收入须先在开单确认核对。本次仅导入专线成本。":"生成草稿后请在凭证页复核科目和辅助信息，再提交记账。"),foot);
-      output.replaceChildren(form);
-      const request_id=crypto.randomUUID();
-      form.onsubmit=e=>{
-        e.preventDefault();
-        guarded(info,submit,async()=>{
-          const data=Object.fromEntries(new FormData(form));
-          const result=await api("draft",{...data,id:row.id,revision:row.revision,request_id});
-          tell("已生成凭证草稿 #"+result.data.voucher_id);
-          load();await daily(date);
-        });
-      };
-    }catch(e){if (infoVersion===ver) {output.replaceChildren();err(info,e.message);}}
+  function importDraft(row,date) {
+    const query=new URLSearchParams({day:date,number:row.own_no});
+    location.assign("/modules/finance?"+query+"#imports");
   }
   function accounting(row,date) {
     if (row.voucher_status && row.voucher_status!=="deleted") return (row.voucher_status==="draft"?"草稿":"凭证")+" #"+row.voucher_id;
     if (row.confirmed && root.dataset.finance==="1") return button("导入账簿",()=>importDraft(row,date));
     return "未导入";
   }
-  async function review(date) {
-    const v=++infoVersion;
-    open(info,"每日总开单核对 · "+date);
-    output.replaceChildren(node("p","正在匹配平台扣款…"));
-    try {
-      const d=(await api("review?date="+date)).data;
-      if (infoVersion!==v) return;
-      const showCharges=r=>{
-        const checks=node("form");
-        const back=button("返回汇总",()=>review(date));
-        checks.append(back,node("h3",r.channel+" · "+r.number),
-          node("p","勾选本票实际扣款和退款。负数为扣款，正数为退回。其他票及无关项目请勿勾选。"));
-        const chosen=()=>[...checks.querySelectorAll("input:checked")].map(c=>Number(c.value));
-        const total=node("p"), submit=node("button","确认所选成本","primary-btn");
-        const update=()=>{
-          const selected=chosen();
-          submit.disabled=!selected.length;
-          let amount=0n;
-          for(const c of r.charges.filter(c=>selected.includes(c.id))){
-            const [integer,cents=""]=c.amount.replace("-","").split(".");
-            amount+=(c.amount.startsWith("-")?1n:-1n)*BigInt(integer+cents.padEnd(4,"0"));
-          }
-          const digits=(amount<0n?-amount:amount).toString().padStart(5,"0");
-          total.textContent=selected.length?"本票净成本 "+(amount<0n?"-":"")+digits.slice(0,-4)+"."+digits.slice(-4)+" 元":"尚未选择扣款项目";
-        };
-        for(const item of r.charges){
-          const label=node("label",null,"lw-check"), check=node("input");
-          check.type="checkbox";check.value=item.id;check.checked=r.selected.includes(item.id);check.onchange=update;
-          label.append(check,item.date+"　"+item.label+"　"+item.amount+" 元");checks.append(label);
-        }
-        update();checks.append(total,submit);
-        checks.onsubmit=e=>{
-          e.preventDefault();
-          guarded(info,submit,async()=>{
-            await api("charges",{request_id:crypto.randomUUID(),date,id:r.id,revision:r.revision,fingerprint:r.fingerprint,selected:chosen()});
-            await review(date);
-          });
-        };
-        err(info);output.replaceChildren(checks);
-      };
-      output.replaceChildren(button("返回专线汇总",()=>daily(date)),
-        node("p","只汇总已登记专线和博益开单。关联票只计一次，平台费用取已导入财务流水，未匹配的成本待确认。"),
-        node("p","已确认收入 "+money(d.revenue)+"（待核 "+d.revenue_pending+" 票）　已确认成本 "+money(d.cost)+"（待核 "+d.cost_pending+" 票）"));
-      if (!d.rows.length) output.append(node("p","该日没有开单记录。"));
-      else output.append(table(["来源","自有单号","平台单号","收入","成本","扣款核对"],
-        d.rows.map(r=>[r.channel,r.own_no,r.number,money(r.revenue),money(r.cost),r.conflict?"同号多票，请核对":
-          r.charges?.length?button("核对 "+r.charges.length+" 项",()=>showCharges(r)):r.number?"未匹配":"—"])));
-    }catch(e){if (infoVersion===v){output.replaceChildren();err(info,e.message);}}
+  function review(date) {
+    location.assign("/modules/finance/orders?day="+encodeURIComponent(date));
   }
   async function daily(date=today()) {
     const v=++infoVersion;
