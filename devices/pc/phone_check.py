@@ -3,9 +3,10 @@
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
-from hfp_trial import Admission, Board, load_prompts, open_board
+from hfp_trial import WAIT_SECONDS, Admission, Board, load_prompts, open_board, prompt
 
 
 def main():
@@ -25,21 +26,23 @@ def main():
 
     label("iPhone 来电测试", font=("Microsoft YaHei UI", 16, "bold"))
     label(
-        "输入另一部手机的 11 位来电号码。仅接听匹配的来电一次。\n本机核对号码，不保存录音，不发短信。",
+        "填拨出电话的那张 SIM 卡号码（11 位），请勿填 iPhone 号码。\n仅匹配一次，其他来电跳过。本机核对，不录音、不发短信。",
         font=("Microsoft YaHei UI", 11),
     )
     field = tk.Entry(window, font=("Consolas", 17), width=32, justify="center")
     field.pack(fill="x", pady=9, ipady=5)
     status = label("请先填写来电号码，暂时不要拨打。", font=("Microsoft YaHei UI", 11), fg="#1d4267")
+    counter = label("", font=("Microsoft YaHei UI", 11, "bold"), fg="#216849")
+    current = None
     started = False
     finished = False
 
     def show(text):
-        print(text, flush=True)
+        print(time.strftime("%H:%M:%S"), text, flush=True)
         messages.put(text)
 
     def worker(gate):
-        nonlocal finished
+        nonlocal finished, current
         try:
             with open_board() as port:
                 board = Board(port)
@@ -47,7 +50,9 @@ def main():
                     show("蓝牙连接未确认，请检查手机。")
                     return
                 try:
-                    ok = prompt_test(board, gate)
+                    gate.begun = time.monotonic()
+                    current = gate
+                    ok = prompt(board, gate, voices, show, cancel.is_set)
                     if ok:
                         show("检测到双向音频，已收到挂机回执。")
                     else:
@@ -60,11 +65,6 @@ def main():
             show("测试已停止，请检查手机和 USB 连接。")
         finally:
             finished = True
-
-    def prompt_test(board, gate):
-        from hfp_trial import prompt
-
-        return prompt(board, gate, voices, show, cancel.is_set)
 
     def begin():
         nonlocal started
@@ -89,9 +89,14 @@ def main():
     def update():
         while not messages.empty():
             status.configure(text=messages.get_nowait())
+        if current and not current.matched and not finished:
+            left = max(0, WAIT_SECONDS - int(time.monotonic() - current.begun))
+            counter.configure(text=f"剩余 {left} 秒  ·  仅接听本次填写的号码")
+        else:
+            counter.configure(text="")
         if finished:
             button.configure(text="关闭", command=close, state="normal")
-            window.after(18000, close)
+            window.after(60000, close)
             return
         window.after(120, update)
 

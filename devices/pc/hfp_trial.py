@@ -11,6 +11,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+WAIT_SECONDS = 100
+
+
 class Board:
     def __init__(self, port):
         self.port = port
@@ -133,6 +136,8 @@ class Admission:
         if not self.expected:
             raise ValueError("请输入授权测试手机号")
         self.matched = False
+        self.ignored = False
+        self.await_idle = False
         self.rate = 0
         self.ring = self.number = None
         self.accepted = False
@@ -147,9 +152,19 @@ class Admission:
         now = time.monotonic()
         if self.finished:
             return []
-        if not self.matched and now - self.begun > 100:
+        if not self.matched and now - self.begun >= WAIT_SECONDS:
             self.finished = True
             self.reason = "等待超时，未接听来电。"
+            return []
+        if event.startswith("STATE 0 "):
+            event = "LOST"
+        # An unrelated call cannot consume this slot. Require both its end
+        # and a fresh idle heartbeat before accepting any new evidence.
+        if not self.matched and event in {"MISSED", "END"}:
+            self.ring = self.number = None
+            self.await_idle = True
+            self.ignored = False
+            self.reason = "该来电已结束，等待线路空闲。"
             return []
         if event in {"END", "MISSED", "LOST"}:
             self.finished = True
@@ -163,6 +178,11 @@ class Admission:
             return [event] if self.matched else []
         if self.manual:
             return [event + " 0"] if event.startswith("STATE ") else []
+        if self.await_idle:
+            if event == "STATE 1 0 0":
+                self.await_idle = False
+                self.reason = "已恢复空闲，继续等指定号码。"
+            return [event + " 0"] if event.startswith("STATE ") else []
         if event.startswith("STATE "):
             # iPhone may already have opened SCO for the ringtone, before
             # answer. Some gateways don't repeat RATE when the call begins.
@@ -171,17 +191,26 @@ class Admission:
                 self.rate = rate
                 return [event + " 0", f"RATE {rate}"]
             return [event + " 0"]
+        if self.ignored:
+            return []
         if event == "RING" and not self.matched:
             self.ring = now
-        if event.startswith("NUMBER "):
-            if mobile(event[7:]) != self.expected:
-                self.finished = True
-                self.reason = "来电号码无法匹配，未接听。"
+            self.reason = "收到响铃，正在本机核对来电号码。"
+        if event == "NUMBER" or event.startswith("NUMBER "):
+            number = mobile(event[7:])
+            if number != self.expected:
+                self.ring = self.number = None
+                self.finished = self.matched
+                self.ignored = True
+                self.reason = "号码不一致，跳过本次来电。" if number else "来电号码不完整，跳过本次来电。"
                 return []
             self.number = now
+            if self.ring is None:
+                self.reason = "号码符合，等待蓝牙来电信号。"
         if not self.matched:
             if self.ring is not None and self.number is not None and abs(self.ring - self.number) < 6:
                 self.matched = True
+                self.reason = ""
                 return ["RING", "NUMBER " + self.expected]
             return []
         if event == "ACTIVE" and self.accepted:
@@ -258,21 +287,29 @@ def prompt(board, gate, voices, show=print, cancelled=lambda: False):
     start = done = accepted = hang = None
     rate = offset = received = sent = heard = 0
     drained = False
-    has_rung = False
+    missing_id = False
     gate.begun = time.monotonic()
-    show("现在可以拨打 iPhone，100 秒内有效。")
+    show(f"现在可以拨打 iPhone，{WAIT_SECONDS} 秒内有效。")
     while not gate.finished:
         if cancelled():
             raise InterruptedError()
         for event in board.events():
-            if event == "RING" and not has_rung:
-                has_rung = True
-                show("已收到响铃，正在本机核对来电号码。")
-            for item in gate.observe(event):
+            before = gate.reason
+            items = gate.observe(event)
+            if gate.reason and gate.reason != before and not gate.finished:
+                show(gate.reason)
+            if gate.ring is None:
+                missing_id = False
+            elif not gate.matched and not missing_id and time.monotonic() - gate.ring >= 3:
+                missing_id = True
+                show("蓝牙已报告响铃，尚未提供号码，暂不接听。")
+            for item in items:
                 if item == "RING":
                     board.send(gate.command("ANSWER"))
                     accepted = time.monotonic()
                     show("测试号码已匹配，正在接听。")
+                elif item == "ACTIVE":
+                    show("手机已确认接听。")
                 elif item.startswith("RATE "):
                     if rate and rate != int(item[5:]):
                         raise RuntimeError("采样率改变")

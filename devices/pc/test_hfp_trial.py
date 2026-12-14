@@ -15,9 +15,66 @@ class LineTest(unittest.TestCase):
         self.assertIsNone(gate.command("ANSWER"))
         self.assertEqual(gate.observe("RING"), [])
         self.assertEqual(gate.observe("NUMBER 1" + "5" + "0" * 9), [])
-        self.assertTrue(gate.finished)
+        self.assertFalse(gate.finished)
         self.assertIsNone(gate.command("ANSWER"))
         self.assertEqual(gate.observe("PCM AAAA"), [])
+        self.assertEqual(gate.observe("NUMBER " + CALLER), [])
+        self.assertIsNone(gate.command("ANSWER"))
+        gate.observe("MISSED")
+        gate.observe("RING")
+        gate.observe("NUMBER " + CALLER)
+        self.assertIsNone(gate.command("ANSWER"))
+        gate.observe("STATE 1 0 0")
+        gate.observe("RING")
+        self.assertIsNone(gate.command("ANSWER"))
+        self.assertEqual(gate.observe("NUMBER 86" + CALLER), ["RING", "NUMBER " + CALLER])
+        self.assertEqual(gate.command("ANSWER"), "TESTANSWER")
+        self.assertIsNone(gate.command("ANSWER"))
+
+    def test_two_missed_rings_and_one_valid_caller_over_serial(self):
+        from unittest.mock import Mock
+
+        port = Mock()
+        other = "1" + "5" + "0" * 9
+        stream = (
+            f"@RING\n@NUMBER {other}\n@MISSED\n@STATE 1 0 0\n"
+            "@RING\n@MISSED\n@STATE 1 0 0\n"
+            f"@RING\n@NUMBER +86 {CALLER[:3]} {CALLER[3:7]} {CALLER[7:]}\n@ACTIVE\n@END\n"
+        ).encode()
+        port.read.side_effect = [stream[i : i + 7] for i in range(0, len(stream), 7)]
+        port.in_waiting = 7
+        port.write.side_effect = len
+        progress = []
+        gate = Admission(CALLER)
+        with redirect_stdout(io.StringIO()):
+            self.assertFalse(prompt(Board(port), gate, {}, progress.append))
+        commands = [call.args[0] for call in port.write.call_args_list]
+        self.assertEqual([c for c in commands if c != b"@PING\n"], [b"@TESTANSWER\n"])
+        self.assertTrue(gate.ended)
+        self.assertNotIn(other, "".join(progress))
+        self.assertNotIn(CALLER, "".join(progress))
+
+    def test_skip_does_not_extend_deadline(self):
+        with patch("hfp_trial.time.monotonic") as clock:
+            clock.return_value = 0
+            gate = Admission(CALLER)
+            clock.return_value = 97
+            for event in ("RING", "NUMBER private", "MISSED", "STATE 1 0 0", "RING"):
+                gate.observe(event)
+            clock.return_value = 100
+            self.assertEqual(gate.observe("NUMBER " + CALLER), [])
+            self.assertTrue(gate.finished)
+            self.assertIsNone(gate.command("ANSWER"))
+
+    def test_no_cross_call_number(self):
+        gate = Admission(CALLER)
+        gate.observe("NUMBER " + CALLER)
+        gate.observe("MISSED")
+        gate.observe("STATE 1 0 0")
+        gate.observe("RING")
+        self.assertIsNone(gate.command("ANSWER"))
+        gate.observe("STATE 0 0 0")
+        self.assertTrue(gate.finished)
 
     def test_whitelisted_once(self):
         for reverse in (True, False):
@@ -138,7 +195,7 @@ class LineTest(unittest.TestCase):
             gate.observe(event)
             self.assertIsNone(gate.command("ANSWER"))
             self.assertEqual(gate.observe("NUMBER " + CALLER), [])
-            self.assertTrue(gate.finished)
+            self.assertEqual(gate.finished, event != "MISSED")
 
 
 if __name__ == "__main__":
