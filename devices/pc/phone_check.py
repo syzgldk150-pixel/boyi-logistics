@@ -6,7 +6,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from hfp_trial import WAIT_SECONDS, Admission, Board, load_prompts, open_board, prompt
+from hfp_trial import WAIT_SECONDS, Admission, AudioFault, Board, load_prompts, open_board, prompt
 
 
 def main():
@@ -60,6 +60,8 @@ def main():
                 finally:
                     if gate.accepted and not gate.finished and not gate.manual:
                         board.send("TAKE")
+        except AudioFault as exc:
+            show(str(exc) + "\n测试已停止，请检查手机通话状态。")
         except Exception as exc:
             print("TEST_STOPPED", type(exc).__name__, flush=True)
             show("测试已停止，请检查手机和 USB 连接。")

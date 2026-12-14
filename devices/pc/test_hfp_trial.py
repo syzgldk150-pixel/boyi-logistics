@@ -2,9 +2,9 @@ import base64
 import io
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from hfp_trial import Admission, Board, mobile, prompt
+from hfp_trial import Admission, AudioFault, Board, loopback, mobile, prompt
 
 CALLER = "1" + "3" + "0" * 9
 
@@ -32,8 +32,6 @@ class LineTest(unittest.TestCase):
         self.assertIsNone(gate.command("ANSWER"))
 
     def test_two_missed_rings_and_one_valid_caller_over_serial(self):
-        from unittest.mock import Mock
-
         port = Mock()
         other = "1" + "5" + "0" * 9
         stream = (
@@ -119,6 +117,55 @@ class LineTest(unittest.TestCase):
         self.assertEqual(gate.observe("STATE 1 1 8000"), ["STATE 1 1 8000 0", "RATE 8000"])
         self.assertEqual(gate.observe("STATE 1 1 8000"), ["STATE 1 1 8000 0"])
 
+    def test_loopback_duplex_idle_and_mismatch(self):
+        audio = bytes(range(160)) * 4
+        echo = "ECO " + base64.b64encode(audio[:320] * 2).decode()
+        board = Mock(profile="TEST", state=(1, 0, 0))
+        board.events.return_value = ["STATE 1 0 0", echo, echo]
+        with redirect_stdout(io.StringIO()):
+            loopback(board, {16000: audio})
+        board.send.assert_called_once_with("LOOP " + base64.b64encode(audio).decode())
+        board.events.return_value = ["ECO AAAA"]
+        with self.assertRaises(AudioFault):
+            loopback(board, {16000: audio})
+        board.events.return_value = ["RING"]
+        with self.assertRaises(AudioFault):
+            loopback(board, {16000: audio})
+        board.send.reset_mock()
+        board.state = (1, 1, 0)
+        with self.assertRaises(AudioFault):
+            loopback(board, {16000: audio})
+        board.send.assert_not_called()
+
+    def test_error_diagnostics_do_not_echo_input(self):
+        port = Mock(in_waiting=90)
+        port.write.side_effect = len
+        board = Board(port)
+        for code in ("PLAY_FULL", "PLAY_FRAME", "CALLBACK", "USB_QUEUE", CALLER):
+            port.read.return_value = ("@ERROR " + code + "\n").encode()
+            with self.assertRaises(AudioFault) as err:
+                list(board.events())
+            self.assertNotIn(CALLER, str(err.exception))
+
+    def test_no_play_before_actual_sco_and_no_play_on_stall(self):
+        with patch("hfp_trial.time.monotonic") as clock:
+            clock.return_value = 1
+            gate = Admission(CALLER)
+            board = Mock()
+
+            def events():
+                if not gate.accepted:
+                    return ["RING", "NUMBER " + CALLER]
+                if not gate.active:
+                    return ["ACTIVE", "RATE 16000"]
+                clock.return_value = 6
+                return ["STATE 1 1 16000"]
+
+            board.events.side_effect = events
+            with self.assertRaises(AudioFault):
+                prompt(board, gate, {16000: bytes(640)}, lambda _: None)
+            board.send.assert_called_once_with("TESTANSWER")
+
     def test_stale_calls(self):
         with patch("hfp_trial.time.monotonic") as clock:
             clock.return_value = 1
@@ -162,7 +209,7 @@ class LineTest(unittest.TestCase):
                     series = iter(
                         [
                             ["RING", "NUMBER " + CALLER],
-                            ["ACTIVE", "STATE 1 1 %d" % rate],
+                            ["ACTIVE", "STATE 1 1 %d" % rate, frame],
                             [frame, "DONE 1"],
                             [frame],
                             [],

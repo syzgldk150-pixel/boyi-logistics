@@ -20,6 +20,8 @@
 static QueueHandle_t reports;
 static esp_bd_addr_t peer;
 static volatile bool linked, active, owned, handoff, lost;
+static volatile bool invalid_rx;
+static size_t played_len;
 static volatile int setup, rate;
 static volatile uint32_t pair_until, heartbeat, last_dial;
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
@@ -112,12 +114,11 @@ static void switch_profile(bool testing, bool pair) {
 }
 static void clear_audio(void) {
     portENTER_CRITICAL(&lock);
-    head = used = drain = 0;
+    head = used = drain = played_len = 0;
     portEXIT_CRITICAL(&lock);
 }
 // Record the actual uplink samples consumed by the HF callback, including silence.
 static uint8_t played[320];
-static size_t played_len;
 static uint32_t outgoing(uint8_t *buf, uint32_t n) {
     if (n > sizeof(played) || !active || !owned || handoff) return 0;
     unsigned complete = 0;
@@ -140,11 +141,15 @@ static uint32_t outgoing(uint8_t *buf, uint32_t n) {
 }
 static void incoming(const uint8_t *buf, uint32_t n) {
     if (!owned || !active || handoff || !rate) return;
-    if (!n || n>sizeof(played)) { lost=true; return; }
+    // CVSD can deliver an empty receive slot. Keep the uplink running.
+    if (!n) { esp_hf_client_outgoing_data_ready(); return; }
+    if (n>sizeof(played) || (n%2)) { invalid_rx=true; return; }
     report_t r = {.len=n};
     memcpy(r.rx,buf,n);
+    portENTER_CRITICAL(&lock);
     if (played_len==n) memcpy(r.tx,played,n);
     played_len=0;
+    portEXIT_CRITICAL(&lock);
     if (!xQueueSend(reports,&r,0)) lost=true;
     esp_hf_client_outgoing_data_ready();
 }
@@ -215,7 +220,10 @@ static void hf_event(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_t *p
                 esp_hf_client_disconnect_audio(peer);
                 break;
             }
-            esp_hf_client_register_data_callback(incoming,outgoing);
+            if (esp_hf_client_register_data_callback(incoming,outgoing)!=ESP_OK) {
+                report("ERROR CALLBACK");
+                break;
+            }
             report(rate==8000?"RATE 8000":"RATE 16000");
         } else if (p->audio_stat.state==ESP_HF_CLIENT_AUDIO_STATE_DISCONNECTED) {
             rate=0;
@@ -235,6 +243,34 @@ static void pairing(esp_bt_gap_cb_event_t evt, esp_bt_gap_cb_param_t *p) {
         set_pair_window(false);
     }
 }
+// Only the UART task calls this decoder. Keep the buffers off the main stack.
+static uint8_t pcm[640];
+static size_t decode_audio(const char *payload) {
+    size_t n=0;
+    if(mbedtls_base64_decode(pcm,sizeof(pcm),&n,(const uint8_t *)payload,strlen(payload)) || !n || n%2) {
+        report("ERROR PLAY_FRAME");
+        return 0;
+    }
+    return n;
+}
+static void loopback(const char *payload) {
+    // Exercise the real UART decoder, queue and duplex encoder, never SCO.
+    // Neither this synthetic signal nor any captured samples enter the call.
+    if(!trial || !linked || active || setup || owned || handoff || rate) {
+        report("ERROR BUSY");
+        return;
+    }
+    size_t n=decode_audio(payload);
+    if(!n) return;
+    static report_t r;
+    r.text[0]='L';
+    for(size_t i=0;i<n;i+=sizeof(r.rx)) {
+        r.len=n-i>sizeof(r.rx)?sizeof(r.rx):n-i;
+        memcpy(r.rx,pcm+i,r.len);
+        memcpy(r.tx,pcm+i,r.len);
+        if(!xQueueSend(reports,&r,0)) { lost=true; return; }
+    }
+}
 static void command(char *s) {
     if (!strcmp(s,"PING")) {
         heartbeat=now_ms();
@@ -249,6 +285,7 @@ static void command(char *s) {
     if (!strcmp(s,"TESTPAIR")) { switch_profile(true,true); return; }
     if (!strcmp(s,"TEST")) { switch_profile(true,false); return; }
     if (!strcmp(s,"MAIN")) { switch_profile(false,false); return; }
+    if (!strncmp(s,"LOOP ",5)) { loopback(s+5); return; }
     if (!linked) return;
     if (trial && (!strncmp(s,"DIAL ",5) || !strcmp(s,"ANSWER"))) {
         report("ERROR TEST_ONLY"); return;
@@ -266,14 +303,16 @@ static void command(char *s) {
     } else if (!strcmp(s,"HANG") && owned && !handoff && (active || setup>1)) {
         if(esp_hf_client_reject_call()!=ESP_OK) report("ERROR HANG");
     } else if (owned && active && !handoff && !strncmp(s,"PLAY ",5)) {
-        uint8_t pcm[640]; size_t n=0;
-        if(mbedtls_base64_decode(pcm,sizeof(pcm),&n,(uint8_t*)s+5,strlen(s+5)) || (n%2)) { lost=true; return; }
+        size_t n=decode_audio(s+5);
+        if(!n) return;
         portENTER_CRITICAL(&lock);
-        if (used+n<=CAP) {
+        bool full=used+n>CAP;
+        if (!full) {
             for(size_t i=0;i<n;i++) audio[(head+used+i)%CAP]=pcm[i];
             used+=n;
-        } else lost=true;
+        }
         portEXIT_CRITICAL(&lock);
+        if(full) { clear_audio(); report("ERROR PLAY_FULL"); }
     } else if (owned && active && !strncmp(s,"DRAIN ",6)) {
         unsigned id=strtoul(s+6,NULL,10);
         portENTER_CRITICAL(&lock); drain=id; portEXIT_CRITICAL(&lock);
@@ -286,7 +325,7 @@ static void send_reports(void *arg) {
         if (!xQueueReceive(reports,&r,portMAX_DELAY)) continue;
         if (r.len) {
             size_t n=0;
-            memcpy(line,"@PCM ",5);
+            memcpy(line,r.text[0]=='L'?"@ECO ":"@PCM ",5);
             uint8_t pair[640]; memcpy(pair,r.rx,r.len); memcpy(pair+r.len,r.tx,r.len);
             mbedtls_base64_encode((uint8_t*)line+5,sizeof(line)-6,&n,pair,r.len*2);
             line[5+n]='\n';
@@ -304,9 +343,12 @@ void app_main(void) {
                        .stop_bits=UART_STOP_BITS_1,.flow_ctrl=UART_HW_FLOWCTRL_DISABLE,.source_clk=UART_SCLK_DEFAULT};
     ESP_ERROR_CHECK(uart_param_config(UART_PORT,&cfg));
     ESP_ERROR_CHECK(uart_driver_install(UART_PORT,8192,4096,0,NULL,0));
+    // Leave 80 bytes of FIFO headroom while Bluetooth is servicing SCO.
+    ESP_ERROR_CHECK(uart_set_rx_full_threshold(UART_PORT,48));
     reports=xQueueCreate(36,sizeof(report_t));
     if (!reports || xTaskCreate(send_reports,"usb-tx",5120,NULL,6,NULL)!=pdPASS) abort();
     esp_bt_controller_config_t bt=BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+    bt.bt_sco_datapath=BTDM_CONTROLLER_SCO_DATA_PATH_HCI;
     ESP_ERROR_CHECK(esp_bt_controller_init(&bt));
     ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT));
     ESP_ERROR_CHECK(esp_bluedroid_init());
@@ -318,17 +360,24 @@ void app_main(void) {
     esp_hf_client_register_callback(hf_event);
     ESP_ERROR_CHECK(esp_hf_client_init());
     esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE,ESP_BT_NON_DISCOVERABLE);
-    char line[960]; size_t n=0;
+    static char line[960]; size_t n=0;
+    bool discard=false;
     uint32_t last=0;
     while(true) {
         uint8_t buf[128];
         int count=uart_read_bytes(UART_PORT,buf,sizeof(buf),pdMS_TO_TICKS(20));
         for(int i=0;i<count;i++) {
-            if(buf[i]=='\n') { line[n]=0; if(n && line[0]=='@') command(line+1); n=0; }
-            else if(n<sizeof(line)-1) line[n++]=(char)buf[i];
+            if(buf[i]=='\n') {
+                line[n]=0;
+                if(discard) report("ERROR UART_FRAME");
+                else if(n && line[0]=='@') command(line+1);
+                n=0; discard=false;
+            } else if(n<sizeof(line)-1 && buf[i]) line[n++]=(char)buf[i];
+            else discard=true;
         }
         uint32_t ms=now_ms();
-        if(lost) { lost=false; report("ERROR AUDIO"); clear_audio(); }
+        if(lost) { lost=false; report("ERROR USB_QUEUE"); clear_audio(); }
+        if(invalid_rx) { invalid_rx=false; report("ERROR RX_SIZE"); clear_audio(); }
         if(pair_until && (int32_t)(ms-pair_until)>0) set_pair_window(false);
         if(setup_ended && ms-setup_ended>650 && !active && !setup) {
             setup_ended=0; owned=false; report("MISSED");

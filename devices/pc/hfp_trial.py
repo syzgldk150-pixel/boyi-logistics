@@ -14,6 +14,25 @@ from urllib.parse import urlsplit
 WAIT_SECONDS = 100
 
 
+class AudioFault(RuntimeError):
+    """Only fixed diagnostic messages may be shown in the test window."""
+
+
+BOARD_ERRORS = {
+    "AUDIO": "开发板音频异常，固件未区分原因。",
+    "UART_FRAME": "USB 串口帧损坏。",
+    "USB_QUEUE": "开发板回传队列已满。",
+    "RX_SIZE": "蓝牙接收帧长度异常。",
+    "CALLBACK": "蓝牙音频回调注册失败。",
+    "PLAY_FRAME": "开发板无法解码播报帧。",
+    "PLAY_FULL": "播报缓冲区已满，蓝牙未及时取走声音。",
+    "ROUTE": "手机音频切换失败。",
+    "BUSY": "线路占用，请在手机上确认状态。",
+    "ANSWER": "蓝牙接听指令失败。",
+    "HANG": "蓝牙挂机指令失败。",
+}
+
+
 class Board:
     def __init__(self, port):
         self.port = port
@@ -27,7 +46,7 @@ class Board:
 
     def send(self, text):
         if not re.fullmatch(
-            r"(?:PING|INFO|TEST|TESTPAIR|MAIN|TESTANSWER|TAKE|HANG|STOP|DRAIN [0-9]{1,9}|PLAY [A-Za-z0-9+/=]{1,860})",
+            r"(?:PING|INFO|TEST|TESTPAIR|MAIN|TESTANSWER|TAKE|HANG|STOP|DRAIN [0-9]{1,9}|(?:PLAY|LOOP) [A-Za-z0-9+/=]{1,860})",
             text,
         ):
             raise ValueError("不支持的测试指令")
@@ -55,7 +74,7 @@ class Board:
                 _, self.profile, n, w = message.split()
                 self.bonds, self.window = int(n), w == "1"
             if message.startswith("ERROR "):
-                raise RuntimeError("开发板拒绝操作，请检查主机连接和占线状态")
+                raise AudioFault(BOARD_ERRORS.get(message[6:], "开发板拒绝操作，请检查连接。"))
             yield message
         if len(self.buf) > 1024:
             raise ValueError("串口数据无效")
@@ -280,11 +299,39 @@ def bridge(board, gate, url, token):
                     board.send(command)
 
 
+def loopback(board, voices):
+    """Check both simulated channels at real-time speed. No phone control."""
+    if board.profile != "TEST" or board.state != (1, 0, 0):
+        raise AudioFault("需要空闲的临时线路。")
+    for rate, raw in sorted(voices.items()):
+        start = time.monotonic()
+        sent = checked = 0
+        while checked < len(raw):
+            elapsed = time.monotonic() - start
+            if elapsed > len(raw) / (2 * rate) + 3:
+                raise AudioFault("未收到完整回环，检查固件版本和 USB 连接。")
+            if sent < len(raw) and sent / (2 * rate) <= elapsed:
+                frame = raw[sent : sent + rate // 25]
+                board.send("LOOP " + base64.b64encode(frame).decode("ascii"))
+                sent += len(frame)
+            for event in board.events():
+                if event == "STATE 1 0 0":
+                    continue
+                if not event.startswith("ECO "):
+                    raise AudioFault("线路状态改变，已停止回环检查。")
+                pair = base64.b64decode(event[4:], validate=True)
+                size = len(pair) // 2
+                if not size or len(pair) % 4 or checked + size > sent or pair != raw[checked : checked + size] * 2:
+                    raise AudioFault("回环数据与发出的声音不一致。")
+                checked += size
+        print(f"{rate} Hz，发送 {sent} 字节，双通道回传 {checked * 2} 字节，逐字节一致。", flush=True)
+
+
 def prompt(board, gate, voices, show=print, cancelled=lambda: False):
     # Offline self-test. Count sound activity in memory, discard every frame.
     import array
 
-    start = done = accepted = hang = None
+    start = done = accepted = hang = active_at = last_frame = None
     rate = offset = received = sent = heard = 0
     drained = False
     missing_id = False
@@ -309,12 +356,13 @@ def prompt(board, gate, voices, show=print, cancelled=lambda: False):
                     accepted = time.monotonic()
                     show("测试号码已匹配，正在接听。")
                 elif item == "ACTIVE":
+                    active_at = time.monotonic()
                     show("手机已确认接听。")
                 elif item.startswith("RATE "):
-                    if rate and rate != int(item[5:]):
-                        raise RuntimeError("采样率改变")
+                    if offset and rate != int(item[5:]):
+                        raise AudioFault("播报期间通话采样率改变。")
                     rate = int(item[5:])
-                    show("已连接通话音频，请听完提示后说一、二、三。")
+                    show(f"蓝牙语音已协商为 {rate} Hz。")
                 elif item == "DONE 1":
                     done = time.monotonic()
                     show("提示播完，请说话，约 5 秒后自动挂机。")
@@ -323,8 +371,13 @@ def prompt(board, gate, voices, show=print, cancelled=lambda: False):
                     size = len(samples) // 2
                     if not size or len(samples) % 2:
                         raise ValueError("音频长度无效")
+                    if not received:
+                        show("已收到蓝牙音频，请听完提示后说一、二、三。")
+                    last_frame = time.monotonic()
                     received += size
                     if any(abs(x) > 100 for x in samples[size:]):
+                        if not sent:
+                            show("已检测到蓝牙送出的提示音。请听完后说一、二、三。")
                         sent += size
                     if done and sum(x * x for x in samples[:size]) > size * 150**2:
                         heard += size
@@ -341,10 +394,13 @@ def prompt(board, gate, voices, show=print, cancelled=lambda: False):
             raise TimeoutError("未确认接听")
         if not gate.active:
             continue
-        if rate and not drained:
+        if not hang and now - (last_frame if last_frame is not None else active_at) > 4:
+            raise AudioFault("蓝牙音频中断。" if received else "已接通，但开发板没有收到通话音频。")
+        if rate and received and not drained:
             if start is None:
                 start = now
-            if offset / (2 * rate) < now - start + 0.08:
+            # Never enqueue more than 80 ms ahead of the actual SCO clock.
+            if offset / (2 * rate) < min(now - start, received / rate) + 0.08:
                 frame = voices[rate][offset : offset + rate // 25]
                 board.send("PLAY " + base64.b64encode(frame).decode("ascii"))
                 offset += len(frame)
@@ -392,18 +448,18 @@ def load_prompts(folder):
 
 def main():
     parser = argparse.ArgumentParser(description="博益 ESP32 临时电话验收")
-    parser.add_argument("mode", choices=("status", "pair", "main", "test", "bridge", "probe"))
+    parser.add_argument("mode", choices=("status", "pair", "main", "test", "bridge", "probe", "loopback"))
     parser.add_argument("--prompts", type=Path)
     parser.add_argument("--url")
     args = parser.parse_args()
     gate = None
+    if args.mode in ("test", "loopback"):
+        if not args.prompts:
+            parser.error("test 或 loopback 需要 --prompts 目录")
+        voices = load_prompts(args.prompts)
     if args.mode in ("test", "bridge"):
         gate = Admission(getpass.getpass("本次授权来电的完整手机号码（不回显） "))
-        if args.mode == "test":
-            if not args.prompts:
-                parser.error("test 需要 --prompts 目录")
-            voices = load_prompts(args.prompts)
-        else:
+        if args.mode == "bridge":
             if not args.url:
                 parser.error("bridge 需要 --url")
             token = getpass.getpass("设备凭据（不回显） ")
@@ -412,6 +468,8 @@ def main():
         if not board.select(args.mode):
             print("连接未确认，请检查蓝牙状态。")
             return 1
+        if args.mode == "loopback":
+            loopback(board, voices)
         if gate:
             try:
                 if args.mode == "test":
@@ -427,6 +485,9 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except AudioFault as exc:
+        print(str(exc))
+        raise SystemExit(1) from None
     except (Exception, KeyboardInterrupt) as exc:
         print("测试中止，请检查 USB、蓝牙和手机通话状态。", type(exc).__name__)
         raise SystemExit(1) from None
