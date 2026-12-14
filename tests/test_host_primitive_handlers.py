@@ -179,6 +179,7 @@ def test_production_map_registers_only_available_closed_primitives() -> None:
         ("browser.invoke", "auto_respond.receive"),
         ("browser.invoke", "auto_respond.respond"),
         ("network.request", "auto_respond.notify"),
+        ("network.request", "auto_respond.notify_wechat"),
         ("ledger.invoke", "sync_daily_send_orders.lock.acquire"),
         ("ledger.invoke", "sync_daily_send_orders.lock.release"),
         ("ledger.invoke", "daily_sign.problem_event.upsert"),

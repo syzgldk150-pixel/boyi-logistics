@@ -2,7 +2,7 @@
 module: 首页消息监控
 type: 业务说明
 status: active
-updated: 2026-12-12
+updated: 2026-12-14
 ---
 
 # 首页消息与收到工单
@@ -80,15 +80,19 @@ updated: 2026-12-12
 
 ## 工单自动响应（2026-12-04）
 
-用户定：融辉、韵达收到的工单自动先“响应”，响应后用常用的飞书机器人（与登录提醒同一推送目标）推送；韵达要先“接单”到本账号名下才能“立即响应”，用户定先自动接单再响应。按自动接单的做法拆成两个独立插件：`auto_respond_ronghui_work_orders_v2`、`auto_respond_yunda_work_orders_v2`。
+融辉和韵达分别使用 `auto_respond_ronghui_work_orders_v2` 和 `auto_respond_yunda_work_orders_v2`。后台选账号并启用定时，默认表达式为 `*/5 * * * *`。手动检查和定时执行同一流程。
 
-- 回复内容是插件实例的必填设置“回复内容”（融辉最多 500 字、韵达最多 200 字），不写进插件包：仓库公开，不能带具体人名电话。没填时本轮直接失败并提示去“设置”填写。
-- 插件（ZIP）决定：回复写什么、提醒怎么写、记住哪些已处理过（`storage.kv`）、登录失效连续几轮后提醒（默认 5）、读取或接单失败连续几轮后提醒（默认 3）；每轮最多响应 50 张，多出的下一轮再响应。两包共用同一份 `payload/respond_engine.py`、`payload/main.py`，`action.py` 里只有身份、名称、是否先接单和字数上限。
-- 主程序 Connector `connector.boyi.auto_respond@1`（`agent/agent/automation_plugins/auto_respond_handlers.py`，端口 `agent/plugin_core_adapters/auto_respond.py`）：
-  - `pending`：融辉 `monitoring_ronghui.pending_work_response_items_for_account`（“收到工单 · 待响应”，WORK_STATE 2，操作场账号只留邵阳操作场的）；韵达 `monitoring_yunda.pending_work_order_items`（“收到的待处理工单”最近 3 天，读详情）。只返回原页“响应”/“立即响应”按钮可点的条目（韵达详情 `compStatus` 为已接单 10、账号有按钮权限）。
+- 韵达 1.1.0 先接单，再逐张提交“立即响应”，内容固定为“已联系投诉人响应工单诉求”。升级保留旧设置 `reply_text`，不再使用或要求填写。只提交立即响应，工作人员向派件员核实后自行决定预计解决时间并进行首次回复。
+- 韵达每张工单确认响应成功后先保存处理记录，再分别推送飞书和微信。通知包含工单号、运单号、类型、诉求和人工跟进提示。飞书沿用登录提醒目标。微信只发给唯一有效、未限制功能的超级管理员设备，目标不唯一、已解绑或身份不符时不发送。两个渠道分别记录确认数，通知失败不重做响应。
+- 融辉继续用实例必填的“回复内容”（最多 500 字）响应并汇总发飞书，不接单、不发微信。两个包的 `payload/respond_engine.py`、`payload/main.py` 保持一致。
+- 插件每轮最多响应 50 张。原页规则拦下、写入结果不明时提醒人工，未开始的登录问题默认连续 5 轮后提醒，读取或接单失败默认连续 3 轮后提醒。每个实例用 `storage.kv` 保存处理记录。
+- 主程序通过 `connector.boyi.auto_respond@1` 提供以下动作（`agent/agent/automation_plugins/auto_respond_handlers.py` 和 `agent/plugin_core_adapters/auto_respond.py`）。
+  - `pending` 只返回当前可响应的工单。融辉查“收到工单 · 待响应”（WORK_STATE 2，操作场账号只留邵阳操作场）。韵达复用消息中心最近三天的工单列表，详情 `compStatus=10` 且“立即响应”可用才进入响应流程。2026-12-14 核对原页，`compDealPageQuery` 只传分页参数会成功返回空表，必须带 `startTime` 和 `endTime`，从前天 00:00:00 到今天 23:59:59。催单仍用原来的 `userId` 查询。
   - `receive`（只韵达）：`original_page_processing` 的 `cssp/receive_all`，读本站加急、普通待接单量，非零的整池接到该账号，读回待接单量减少才算成功。先按 `/cssp/sys/menu/newTree` 的按钮权限跳过账号没有权限的那一类（与消息中心按钮同口径；2026-12-06 线上 `yunda_default` 没有“加急工单接单”权限，查加急量被拒 code 805，导致普通接单从未执行），两类都没权限明确失败；权限读不到时两类都试。
-  - `respond`：融辉走工具栏“响应”（`work_order/respond`，处理内容 = 回复内容，原页“单个工单最多可响应2次”照查），韵达走“立即响应”（`cssp/prompt_resp`，`contact=complainant` 时外呼人身份“投诉人”、姓名电话取本次读到的详情 `comper/comperPhone`，与原页默认值相同；电话为空等原页校验不过的记为需要手动）。结果与自动接单相同：`responded / manual / gone / not_started / failed`，写入结果不能确认的不重试。
-- 定时同自动接单：插件声明 `*/5 * * * *`，后台可选“每隔几分钟”；安装后要选账号、填回复内容、设定时并启用。
+  - `respond` 复用消息中心的写入动作。融辉走 `work_order/respond`。韵达走 `cssp/prompt_resp`，写前重读详情，按投诉人带出姓名和电话，原站返回成功并读回同一工单 `compStatus=2` 才算成功。接单后立即刷新，新增候选少于接单数时分别等 1 秒和 2 秒再读列表，仍不足时飞书提醒核对。只重查列表，不重复接单。
+  - `notify` 发飞书，`notify_wechat` 为韵达的微信发送动作。接单异常或响应未核实只发飞书核对提醒，不发微信成功通知。
+
+升级时先暂停并排空韵达实例，更新 Agent，再将原实例升级到 1.1.0 并核对账号、定时和启用状态。融辉 1.0.1 仅同步共用文件，无需为韵达变更升级融辉实例。
 
 ## 后台自动接单（2026-12-02）
 

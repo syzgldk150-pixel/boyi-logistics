@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 from agent.automation_plugins.auto_respond_handlers import RESPOND_SPECS, AutoRespondPorts, build_auto_respond_handler_map
 
@@ -38,7 +38,8 @@ def _notify(text: str) -> bool:
 
 
 def build_production_auto_respond_handler_map(*, cursor_secret: bytes, describe_account: Callable[[str], Mapping[str, Any]],
-                                              customer_action: Callable[[Mapping[str, Any]], Mapping[str, Any]]):
+                                              customer_action: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+                                              notify_wechat: Callable[[str], Awaitable[bool]] | None = None):
     def _process(descriptor: Mapping[str, Any], kind: str, operation: str, item: Mapping[str, Any],
                  payload: Mapping[str, Any]) -> Mapping[str, Any]:
         return customer_action({
@@ -60,7 +61,7 @@ def build_production_auto_respond_handler_map(*, cursor_secret: bytes, describe_
 
     return build_auto_respond_handler_map(
         AutoRespondPorts(describe_account=describe_account, read_pending=_read_pending, receive=receive,
-                         respond=respond, notify=_notify),
+                         respond=respond, notify=_notify, notify_wechat=notify_wechat),
         cursor_secret=cursor_secret,
     )
 

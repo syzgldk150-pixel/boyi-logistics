@@ -11,7 +11,7 @@
   重新读取工单、按原页检查、提交并读回（``original_page_processing``）；韵达外呼人按原页默认用投诉人。
   登录失效等写入前就停下的记为 ``not_started``，原页规则拦下的记为 ``manual``，写入结果不能确认的记为
   ``failed``，从不自动重试。
-* ``notify``（外部写）：把插件写好的提醒发到与登录提醒相同的飞书推送目标。
+* ``notify`` 发到登录提醒的飞书推送目标，``notify_wechat`` 只供韵达推送给唯一有效、未限制的超级管理员微信。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import base64
 import hashlib
 import hmac
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 from agent.automation_plugins.core_adapter import CoreBrokerHandler, CoreBrokerInvocationContext
 from agent.automation_plugins.errors import PluginExecutionError
@@ -32,6 +32,7 @@ PENDING_ACTION = ("browser.invoke", "auto_respond.pending")
 RECEIVE_ACTION = ("browser.invoke", "auto_respond.receive")
 RESPOND_ACTION = ("browser.invoke", "auto_respond.respond")
 NOTIFY_ACTION = ("network.request", "auto_respond.notify")
+WECHAT_ACTION = ("network.request", "auto_respond.notify_wechat")
 # 原页“响应”按钮：融辉工单工具栏“响应”，韵达工单详情“立即响应”
 RESPOND_SPECS = {"ronghui": ("work_order", "respond"), "yunda": ("cssp", "prompt_resp")}
 MAX_ITEMS_PER_ACCOUNT = 200
@@ -48,6 +49,7 @@ class AutoRespondPorts:
     receive: Callable[[Mapping[str, Any]], Mapping[str, Any]]
     respond: Callable[[Mapping[str, Any], Mapping[str, str], str], Mapping[str, Any]]
     notify: Callable[[str], bool]
+    notify_wechat: Callable[[str], Awaitable[bool]] | None = None
 
 
 def _error(message: str, code: str) -> PluginExecutionError:
@@ -219,13 +221,18 @@ class _Handlers:
         return {"state": state, "message": message,
                 "evidence_ref": self._evidence(context, "auto-respond-respond", proof)}
 
-    def notify(self, context: CoreBrokerInvocationContext, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-        self._require(context, NOTIFY_ACTION)
+    @staticmethod
+    def _notice_text(arguments: Mapping[str, Any]) -> str:
         if not isinstance(arguments, Mapping) or set(arguments) != {"text"}:
             raise _error("auto-respond notice arguments are invalid", "BROKER_ARGUMENT_INVALID")
         text = arguments["text"]
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_NOTICE:
             raise _error("auto-respond notice text is invalid", "BROKER_ARGUMENT_INVALID")
+        return text
+
+    def notify(self, context: CoreBrokerInvocationContext, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        self._require(context, NOTIFY_ACTION)
+        text = self._notice_text(arguments)
         if context.mark_write_started is not None:
             context.mark_write_started()
         try:
@@ -235,18 +242,36 @@ class _Handlers:
         proof = {"text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "sent": sent}
         return {"sent": sent, "evidence_ref": self._evidence(context, "auto-respond-notify", proof)}
 
+    def notify_wechat(self, context: CoreBrokerInvocationContext, arguments: Mapping[str, Any]):
+        self._require(context, WECHAT_ACTION)
+        text = self._notice_text(arguments)
+        if any(self._descriptor(key)["system"] != "yunda" for key in self._accounts(context)):
+            raise _error("WeChat work-order notices require Yunda", "BROKER_ACCOUNT_MISMATCH")
+        return self._send_wechat(context, text)
+
+    async def _send_wechat(self, context: CoreBrokerInvocationContext, text: str) -> Mapping[str, Any]:
+        if context.mark_write_started is not None:
+            context.mark_write_started()
+        send = self._ports.notify_wechat
+        try:
+            sent = send is not None and await send(text) is True
+        except Exception:
+            sent = False
+        proof = {"text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "sent": sent}
+        return {"sent": sent, "evidence_ref": self._evidence(context, "auto-respond-wechat", proof)}
+
     def handler_map(self) -> dict[tuple[str, str], CoreBrokerHandler]:
         return {PENDING_ACTION: self.pending, RECEIVE_ACTION: self.receive,
-                RESPOND_ACTION: self.respond, NOTIFY_ACTION: self.notify}
+                RESPOND_ACTION: self.respond, NOTIFY_ACTION: self.notify, WECHAT_ACTION: self.notify_wechat}
 
 
 def auto_respond_broker_action_keys() -> frozenset[tuple[str, str]]:
-    return frozenset({PENDING_ACTION, RECEIVE_ACTION, RESPOND_ACTION, NOTIFY_ACTION})
+    return frozenset({PENDING_ACTION, RECEIVE_ACTION, RESPOND_ACTION, NOTIFY_ACTION, WECHAT_ACTION})
 
 
 def build_auto_respond_handler_map(ports: AutoRespondPorts, *, cursor_secret: bytes) -> dict[tuple[str, str], CoreBrokerHandler]:
     return _Handlers(ports, secret=cursor_secret).handler_map()
 
 
-__all__ = ["AutoRespondPorts", "NOTIFY_ACTION", "PENDING_ACTION", "RECEIVE_ACTION", "RESPOND_ACTION", "ROLE", "TOOL",
+__all__ = ["AutoRespondPorts", "NOTIFY_ACTION", "WECHAT_ACTION", "PENDING_ACTION", "RECEIVE_ACTION", "RESPOND_ACTION", "ROLE", "TOOL",
            "auto_respond_broker_action_keys", "build_auto_respond_handler_map", "candidate_from_item"]

@@ -4,7 +4,7 @@ type: 维护入口
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-04
+updated: 2026-12-14
 ---
 
 # 当前插件维护入口
@@ -60,7 +60,7 @@ updated: 2026-12-04
 | `auto_accept_ronghui_orders_v2` | 融辉订单自动接单 | 后台“自动化”（定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#后台自动接单2026-12-02) |
 | `auto_accept_yunda_transfers_v2` | 韵达调拨件自动接单 | 后台“自动化”（定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#后台自动接单2026-12-02) |
 | `auto_respond_ronghui_work_orders_v2` | 融辉工单自动响应 | 后台“自动化”（回复内容必填，定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04) |
-| `auto_respond_yunda_work_orders_v2` | 韵达工单自动响应（先接单再响应） | 后台“自动化”（回复内容必填，定时默认关闭，可选每隔几分钟） | [消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04) |
+| `auto_respond_yunda_work_orders_v2` | 韵达工单自动响应（接单、立即响应、飞书和微信提醒） | 后台“自动化”（固定响应语，首次回复由人工处理，定时默认关闭） | [消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04) |
 
 ## 源码归属
 

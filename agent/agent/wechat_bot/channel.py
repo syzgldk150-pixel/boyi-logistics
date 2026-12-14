@@ -312,16 +312,40 @@ class WeChatChannelRuntime:
                                       image=image, context_token=context[1] if context else None)
         logger.info("wechat outbound image | device=%s | bytes=%d", device_id, len(image))
 
+    async def send_admin_notice(self, text: str) -> bool:
+        """Only the unique, active, unrestricted super-admin device may receive work orders."""
+        if self._stopping or not text.strip():
+            return False
+        devices = await asyncio.to_thread(self._devices.list_devices)
+        targets = [row["device_id"] for row in devices
+                   if row["effective"] and row["super_admin"] and row["allowed_permissions"] is None]
+        if len(targets) != 1:
+            logger.warning("WeChat notice requires exactly one eligible administrator device")
+            return False
+        device_id = targets[0]
+        active = await asyncio.to_thread(self._devices.get_active, device_id)
+        if not active:
+            return False
+        return await self._send_text(device_id, text, expected_owner=active)
+
     async def send(self, receive_id: str, text: str) -> None:
         device_id = parse_wechat_actor_id(receive_id)
         if device_id is None:
             logger.error("WeChat reply target is not a device")
             return
+        await self._send_text(device_id, text)
+
+    async def _send_text(self, device_id: str, text: str, *, expected_owner: dict | None = None) -> bool:
         credentials = self._tokens.load(device_id)
         context = self._contexts.get(device_id)
         if not credentials:
             logger.error("WeChat reply dropped: device has no token device_id=%s", device_id)
-            return
+            return False
+        if expected_owner is not None and (
+            any(credentials[key] != expected_owner[key] for key in ("ilink_bot_id", "owner_user_id"))
+            or (context and context[0] != expected_owner["owner_user_id"])
+        ):
+            return False
         to_user = context[0] if context else credentials["owner_user_id"]
         context_token = context[1] if context else None
         for chunk in split_text(keep_line_breaks(text)):
@@ -330,5 +354,6 @@ class WeChatChannelRuntime:
                                              text=chunk, context_token=context_token)
             except ILinkError as exc:
                 logger.error("WeChat reply failed device_id=%s code=%s", device_id, exc.code)
-                return
+                return False
         logger.info("wechat outbound | device=%s | chars=%d", device_id, len(str(text or "")))
+        return True

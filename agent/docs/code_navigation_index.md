@@ -4,7 +4,7 @@ type: 索引文档
 tags: [代码定位, 修改入口, 路由, 文档索引, Agent, Console]
 related: [project_overview.md, database_migrations.md, rules_and_definitions.md]
 status: active
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 物流 Agent 代码定位索引
@@ -37,6 +37,8 @@ updated: 2026-12-13
 | 寄件数据库查询及平台补查 | `../console/services/waybills_receipts.py`、`../console/routes/waybills.py`、`agent/send_waybills_business.py`、`plugin_core_adapters/waybill_query_scope.py`、`../shared/waybill_source_coverage.py` | Console GET 只读库；主动查询渲染列表后，经同源管理员 POST `/waybills/source-refresh` 补查，同一来源与日期范围单飞且成功结果复用 2 分钟。Agent 两平台各自复用连接并行补查，以显式事务批量发布；范围证明和局部补查见 [寄件查询](../../docs/direct_waybill_query.md)，局部结果不冒充整日完整 |
 
 验收与冻结宿主维护演练统一见 [架构 V1 验收映射](../../docs/architecture_refactor_acceptance_mapping.md)。
+
+工单自动响应见 `service_v2_plugins/auto_respond_*_work_orders_v2/payload/respond_engine.py`、`agent/automation_plugins/auto_respond_handlers.py` 和 `plugin_core_adapters/auto_respond.py`。韵达按日期查单、接单后立即响应并核验，再发飞书和微信（`agent/wechat_bot/channel.py`）。首次回复留给人工。见[消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04)。
 
 ## 常见需求 -> 代码入口
 

@@ -13,7 +13,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Collection, Mapping, NoReturn, Sequence
+from typing import Any, Awaitable, Callable, Collection, Mapping, NoReturn, Sequence
 from zoneinfo import ZoneInfo
 
 from agent.connector_namespaces import (
@@ -2271,6 +2271,7 @@ def build_production_host_primitive_handler_map(
     account_manager: AutomationAccountManager | None = None,
     allowed_action_keys: Collection[tuple[str, str]] | None = None,
     capability_authorizer: CapabilityAuthorizer | None = None,
+    notify_wechat: Callable[[str], Awaitable[bool]] | None = None,
 ) -> dict[tuple[str, str], CoreBrokerHandler]:
     """Return the production-safe handler map available in this release.
 
@@ -2398,6 +2399,7 @@ def build_production_host_primitive_handler_map(
             AUTO_RESPOND_TOOL,
             build_production_auto_respond_handler_map(
                 cursor_secret=cursor_secret,
+                notify_wechat=notify_wechat,
                 describe_account=lambda account_id: _describe_active_account(manager, account_id),
                 customer_action=lambda arguments: _customer_action(arguments, account_manager=manager),
             ),

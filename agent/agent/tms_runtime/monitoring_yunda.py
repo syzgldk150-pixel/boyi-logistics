@@ -317,12 +317,20 @@ def _cssp_user_id(session: Any) -> str:
     return _text(user["userId"])
 
 
+def work_order_time_params() -> dict[str, str]:
+    """工单处理页必须带查询起止时间。只有分页参数时 CSSP 会成功返回空表。"""
+    start, end = _recent_range()
+    return {"startTime": f"{start} 00:00:00", "endTime": f"{end} 23:59:59"}
+
+
 def _work_order_rows(session: Any, category_id: str, page: int, page_size: int, *, user_id: str | None = None) -> tuple[list[dict], int]:
     user_id = user_id if user_id is not None else _cssp_user_id(session)
     endpoint = "/cssp/comp/sysComplaintSearch/compDealPageQuery" if category_id == "yunda:work_orders" else "/cssp/collaboration/sysCollaborationManage/cuiPageQuery"
     params = {"offset": (page - 1) * page_size, "limit": page_size}
     if category_id == "yunda:work_order_replies":
         params["userId"] = user_id
+    else:
+        params.update(work_order_time_params())
     payload = _request(session, "get", CSSP_ORIGIN + endpoint, params=params, headers={"Referer": WORK_ORDER_PAGE})
     return _rows(payload)
 

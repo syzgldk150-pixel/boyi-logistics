@@ -927,7 +927,8 @@ def _cssp_process(session: Any, operation: str, item: dict[str, Any], payload: d
 
     complaint_id = _text(item.get("external_id"))
     detail = _cssp_detail(session, complaint_id)
-    if operation == "prompt_resp" and payload.get("contact") == "complainant":
+    auto_prompt = operation == "prompt_resp" and payload.get("contact") == "complainant"
+    if auto_prompt:
         # 工单自动响应（2026-12-04）：外呼人按原页默认——身份“投诉人”，姓名电话取本次读到的详情。
         payload = {"putboundIdentity": "投诉人", "customerName": _text(detail.get("comper")),
                    "callNumber": _text(detail.get("comperPhone")), "dealContent": payload.get("dealContent")}
@@ -935,9 +936,25 @@ def _cssp_process(session: Any, operation: str, item: dict[str, Any], payload: d
         fields = validate_cssp(operation, detail, payload, dt.datetime.now(base.SHANGHAI_TZ))
     except ActionRuleError as exc:
         raise _rule(exc) from None
-    before = _cssp_history_size(session, complaint_id)
     params = {**fields["params"], "complaintId": complaint_id}
     endpoint = CSSP_OPERATIONS[operation][1]
+    if auto_prompt:
+        # 只有同一工单变为“已响应”才通知。写后登录失效或详情消失不能归为尚未写入。
+        try:
+            result = _cssp(session, "post", endpoint, params=params)
+            _cssp_ok(result, "韵达工单立即响应")
+            if result.get("code") is None:
+                raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "韵达未返回响应结果码。")
+            after_detail = _cssp_detail(session, complaint_id)
+        except (ProcessingError, base.TMSAuthStateError, OSError) as exc:
+            if isinstance(exc, ProcessingError) and exc.code == "SOURCE_WRITE_FAILED":
+                raise
+            raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "立即响应提交结果不明，请到韵达核对。") from None
+        if _text(after_detail.get("compStatus")) != "2":
+            raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "立即响应已提交，未确认工单已响应，请到韵达核对。")
+        return {"ok": True, "verified": True, "external_id": complaint_id}
+
+    before = _cssp_history_size(session, complaint_id)
     if operation == "reply_handling":
         # replyHandling.do 以表单提交（字段 + 多个 files）。
         files = [("files", _staged(descriptor)) for descriptor in fields["files"]]
@@ -978,8 +995,11 @@ def _cssp_people_search(session: Any, item: dict[str, Any], payload: dict[str, A
 
 
 def _cssp_belongs_to(session: Any, complaint_id: str, waybill: str, user_code: str, user_name: str) -> bool:
+    from agent.tms_runtime.monitoring_yunda import work_order_time_params
+
+    params = {"offset": 0, "limit": 50, "listIds": waybill} if waybill else {"offset": 0, "limit": 200}
     rows = _cssp(session, "get", "/cssp/comp/sysComplaintSearch/compDealPageQuery",
-                 params={"offset": 0, "limit": 50, "listIds": waybill} if waybill else {"offset": 0, "limit": 200})
+                 params={**params, **work_order_time_params()})
     items = rows.get("rows") if isinstance(rows, dict) else rows
     row = next((entry for entry in (items or []) if isinstance(entry, dict) and _text(entry.get("complaintId")) == complaint_id), None)
     if row is None:

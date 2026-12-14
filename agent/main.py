@@ -768,7 +768,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     services.push_async_callback(runtime.close)
     await runtime.init()
     core_catalog = runtime.registry
-    plugin_runtime, account_manager = await start_plugins(services, runtime, repository, _release_sha())
+    plugin_runtime, account_manager = await start_plugins(
+        services, runtime, repository, _release_sha(),
+        notify_wechat=lambda text: _wechat_bot().channel.send_admin_notice(text),
+    )
     automation_plugin_runtime = plugin_runtime
     finance = FinanceRepository(orchestration_connections)
     business_finance_query = BusinessFinanceQueryService(finance)

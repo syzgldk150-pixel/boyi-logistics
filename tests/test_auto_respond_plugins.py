@@ -10,7 +10,7 @@ import pytest
 
 from agent.automation_plugins.auto_respond_connectors_v2 import build_auto_respond_connectors
 from agent.automation_plugins.auto_respond_handlers import (
-    NOTIFY_ACTION, PENDING_ACTION, RECEIVE_ACTION, RESPOND_ACTION, ROLE, TOOL, AutoRespondPorts,
+    NOTIFY_ACTION, PENDING_ACTION, RECEIVE_ACTION, RESPOND_ACTION, ROLE, TOOL, WECHAT_ACTION, AutoRespondPorts,
     build_auto_respond_handler_map,
 )
 from agent.automation_plugins.connector_registry import ConnectorRegistry
@@ -23,6 +23,7 @@ from tests.test_automation_plugin_connector_runtime_v2 import _AccountResolver
 
 ROOT = Path(__file__).resolve().parents[1] / "agent/service_v2_plugins"
 PACKAGES = ("auto_respond_ronghui_work_orders_v2", "auto_respond_yunda_work_orders_v2")
+PROMPT = "已联系投诉人响应工单诉求"
 REPLY = "已联系投诉人响应工单诉求。处理人：测试员13800000000"
 
 
@@ -32,10 +33,10 @@ def test_both_packages_ship_the_same_engine_and_entrypoint():
         assert first == second, name
 
 
-def test_reply_text_is_a_required_setting_not_in_the_package():
+def test_only_ronghui_requires_configured_text_and_neither_package_contains_personal_details():
     for package in PACKAGES:
         manifest = json.loads((ROOT / package / "manifest.json").read_text())
-        assert manifest["config_schema"]["required"] == ["reply_text"]
+        assert manifest["config_schema"]["required"] == (["reply_text"] if "ronghui" in package else [])
         # 公开仓库：回复内容（含手机号）只在实例设置里，包里不带具体人名电话
         packaged = json.dumps(manifest, ensure_ascii=False) + "".join(
             path.read_text() for path in (ROOT / package / "payload").glob("*.py"))
@@ -59,6 +60,9 @@ class FakeHost:
         self.calls = []
         self.responded = []
         self.notices = []
+        self.wechat = []
+        self.wechat_sent = True
+        self.snapshots = []
         self.state = None
         self.version = 0
         self.sent = True
@@ -77,20 +81,27 @@ class FakeHost:
         body = arguments["arguments"]
         self.calls.append(action)
         if action == "pending":
+            if self.snapshots:
+                self.items = self.snapshots.pop(0)
             data = {"accounts": deepcopy(self.accounts), "items": deepcopy(self.items)}
         elif action == "receive":
             data = dict(self.receive_result)
         elif action == "respond":
             self.responded.append((body["external_id"], body["text"], body["bill_code"]))
             data = self.outcomes.get(body["external_id"], {"state": "responded", "message": ""})
+        elif action == "notify_wechat":
+            self.wechat.append(body["text"])
+            data = {"sent": self.wechat_sent}
         else:
+            assert action == "notify"
             self.notices.append(body["text"])
             data = {"sent": self.sent}
         return BrokerCallResult(data, host_evidence_ref=f"{action}-{len(self.calls)}")
 
 
 def run(host, arguments=None, *, receive_first=False, reply_max=500):
-    return respond_engine.run({"reply_text": REPLY, **(arguments or {})}, host.broker, label="融辉工单",
+    label = "韵达工单" if receive_first else "融辉工单"
+    return respond_engine.run({"reply_text": REPLY, **(arguments or {})}, host.broker, label=label,
                               receive_first=receive_first, reply_max=reply_max)
 
 
@@ -130,10 +141,67 @@ def test_not_started_retries_then_reports_once():
 
 
 def test_yunda_receives_first_then_reads_again_and_responds():
-    host = FakeHost([item("C1")], system="yunda", receive={"state": "received", "received": 2, "message": ""})
+    host = FakeHost([], system="yunda", receive={"state": "received", "received": 2, "message": ""})
+    host.snapshots = [[], [item("C1"), item("C2")]]
     _, result = run(host, receive_first=True, reply_max=200)
-    assert host.calls == ["pending", "receive", "pending", "respond", "notify"]
-    assert result["data"]["received"] == 2 and "已接 2 张" in host.notices[0]
+    assert host.calls == ["pending", "receive", "pending"] + ["respond", "notify", "notify_wechat"] * 2
+    assert result["data"]["received"] == result["data"]["feishu_sent"] == result["data"]["wechat_sent"] == 2
+    assert host.responded == [("C1", PROMPT, "YD100"), ("C2", PROMPT, "YD100")]
+    assert host.notices == host.wechat
+    for key, notice in zip(("C1", "C2"), host.wechat, strict=True):
+        assert all(part in notice for part in (key, "YD100", "客户催件", "派件员", "人工首次回复", PROMPT))
+        assert REPLY not in notice
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_yunda_only_rechecks_the_list_if_received_order_is_delayed(monkeypatch, visible):
+    monkeypatch.setattr(respond_engine.time, "sleep", lambda seconds: None)
+    host = FakeHost([], system="yunda", receive={"state": "received", "received": 1})
+    host.snapshots = [[], [], [item("C1")] if visible else []]
+    _, result = run(host, receive_first=True)
+    assert host.calls.count("receive") == 1
+    assert host.calls.count("pending") == (3 if visible else 4)
+    assert host.calls.count("respond") == len(host.wechat) == int(visible)
+    if not visible:
+        assert "核对状态和权限" in host.notices[0] and result["warnings"]
+        assert "已立即响应" not in host.notices[0]
+
+
+@pytest.mark.parametrize("feishu,wechat", [(False, True), (True, False), (False, False)])
+def test_yunda_channel_failure_never_repeats_the_response(feishu, wechat):
+    host = FakeHost([item("C1")], system="yunda")
+    host.sent, host.wechat_sent = feishu, wechat
+    _, result = run(host, receive_first=True)
+    assert result["data"]["feishu_sent"] == int(feishu) and result["data"]["wechat_sent"] == int(wechat)
+    assert result["warnings"] and not result["data"]["notified"] and host.notices == host.wechat
+    run(host, receive_first=True)
+    assert len(host.responded) == len(host.notices) == len(host.wechat) == 1
+
+
+def test_uncertain_feishu_delivery_does_not_block_wechat_or_trigger_resubmission():
+    host = FakeHost([item("C1")], system="yunda")
+    broker = host.broker
+
+    def raise_on_feishu(operation, **kw):
+        if kw["action"] == "notify":
+            raise TimeoutError
+        return broker(operation, **kw)
+
+    host.broker = raise_on_feishu
+    _, result = run(host, receive_first=True)
+    assert result["error"]["code"] == "WRITE_OUTCOME_UNKNOWN"
+    assert result["data"]["responded"] == result["data"]["wechat_sent"] == 1
+    run(host, receive_first=True)
+    assert len(host.responded) == len(host.wechat) == 1
+
+
+def test_yunda_unverified_response_never_sends_success_notices():
+    host = FakeHost([item("C1")], system="yunda", outcomes={"C1": {"state": "failed", "message": "待核对"}})
+    _, result = run(host, receive_first=True)
+    assert result["status"] == "FAILED" and not host.wechat
+    assert "待核对" in host.notices[0] and "已立即响应" not in host.notices[0]
+    run(host, receive_first=True)
+    assert len(host.responded) == 1
 
 
 def test_yunda_nothing_to_receive_reads_once():
@@ -194,6 +262,11 @@ class Ports:
         self.responds = []
         self.receives = []
         self.notices = []
+        self.wechat = []
+
+    async def notify_wechat(self, text):
+        self.wechat.append(text)
+        return True
 
     def describe(self, account_id):
         return {"account_id": account_id, "system": self.system, "session_profile": f"profile-{account_id}"}
@@ -215,7 +288,8 @@ class Ports:
     def build(self):
         return build_auto_respond_handler_map(AutoRespondPorts(
             describe_account=self.describe, read_pending=self.read, receive=self.receive, respond=self.respond,
-            notify=lambda text: self.notices.append(text) or True), cursor_secret=b"k" * 32)
+            notify=lambda text: self.notices.append(text) or True, notify_wechat=self.notify_wechat),
+            cursor_secret=b"k" * 32)
 
 
 def ctx(action, accounts=("acct-b", "acct-a")):
@@ -283,6 +357,10 @@ def test_context_and_notice_validation():
     with pytest.raises(PluginExecutionError):
         handlers[NOTIFY_ACTION](ctx(NOTIFY_ACTION), {"text": "x" * 4001})
     assert handlers[NOTIFY_ACTION](ctx(NOTIFY_ACTION), {"text": "提醒"})["sent"] is True
+    with pytest.raises(PluginExecutionError, match="require Yunda"):
+        handlers[WECHAT_ACTION](ctx(WECHAT_ACTION), {"text": "提醒"})
+    with pytest.raises(PluginExecutionError, match="arguments"):
+        Ports("yunda").build()[WECHAT_ACTION](ctx(WECHAT_ACTION), {"text": "提醒", "recipient": "other"})
 
 
 # -- 生产端口：交给消息中心同一处理入口的参数 ----------------------------------------------------
@@ -340,8 +418,10 @@ def test_real_zip_responds_and_notifies_through_the_host_connector(tmp_path, mon
     ports = Ports(system)
     ports.pending = {"isolated-acct": [message_item("X1", "isolated-acct", platform=system)]}
     ports.describe = lambda account_id: {"account_id": account_id, "system": system, "session_profile": "isolated"}
+    ports.results["receive"] = {"ok": True, "verified": True, "received": {"receive": 0}}
     registry = ConnectorRegistry(build_auto_respond_connectors(ports.build()))
-    context = CoreBrokerInvocationContext(automation_id=f"isolated-{system}", plugin_version="1.0.0",
+    version = json.loads((ROOT / package / "manifest.json").read_text())["version"]
+    context = CoreBrokerInvocationContext(automation_id=f"isolated-{system}", plugin_version=version,
         tool_name=package, operation="service.invoke", action="run", role="__system__",
         account_bindings={"respond_source": ("isolated-acct",)})
     KVPackagedHost.documents = {}
@@ -349,8 +429,109 @@ def test_real_zip_responds_and_notifies_through_the_host_connector(tmp_path, mon
     result = host.execute({"reply_text": REPLY}, operation="run", entrypoint="scheduler")
     assert result["status"] == "SUCCESS", result
     assert result["meta"]["write_outcome"] == "WRITE_VERIFIED"
-    assert [entry[0] for entry in ports.responds] == ["isolated-acct"] and REPLY in ports.notices[0]
+    expected = PROMPT if system == "yunda" else REPLY
+    assert [(entry[0], entry[2]) for entry in ports.responds] == [("isolated-acct", expected)]
+    assert expected in ports.notices[0]
+    assert ports.wechat == (ports.notices if system == "yunda" else [])
+    if system == "yunda":
+        assert result["data"]["wechat_sent"] == result["data"]["feishu_sent"] == 1
     assert ports.receives == (["isolated-acct"] if system == "yunda" else [])
     assert "isolated-acct" not in json.dumps(result, ensure_ascii=False)
     result = host.execute({"reply_text": REPLY}, operation="run", entrypoint="console")
-    assert result["status"] == "SUCCESS" and len(ports.responds) == 1
+    assert result["status"] == "SUCCESS" and len(ports.responds) == len(ports.notices) == 1
+    assert len(ports.wechat) == int(system == "yunda")
+
+
+@pytest.mark.parametrize("readback", [2, 10, "lost_session"])
+def test_yunda_zip_from_dated_list_through_original_page_and_notifications(tmp_path, monkeypatch, readback):
+    """Only the upstream HTTP and message transports are simulated. A dateless query silently returns no rows."""
+    from types import SimpleNamespace
+
+    from agent.automation_plugins.developer_v2 import build_service_v2_package
+    from agent.tms_runtime import monitoring, monitoring_window, monitoring_yunda
+    from agent.tms_runtime.scripts import customer_service_problem
+    from plugin_core_adapters import auto_respond
+
+    events = []
+    sent = []
+    waiting = True
+    submitted = False
+
+    def response(data, status=200):
+        return SimpleNamespace(status_code=status, json=lambda: data)
+
+    def get(url, **kwargs):
+        if url.endswith("/getUser"):
+            return response({"code": 0, "User": {"userId": "synthetic-user"}})
+        if url.endswith("/newTree"):
+            return response({"data": [{"attributes": {"type": "3", "perms": "comp:sysCompDeal:" + name}}
+                                      for name in ("receive", "promptResp", "firstReply")]})
+        if url.endswith("/compDealPageQuery"):
+            params = kwargs["params"]
+            events.append("list")
+            rows = []
+            if not waiting and params.get("startTime") and params.get("endTime"):
+                rows = [{"complaintId": "C1", "listId": "SYNTHETIC-1", "compTime": str(monitoring_window.today())}]
+            return response({"rows": rows, "total": len(rows)})
+        if url.endswith("/compInfo/C1"):
+            events.append("readback" if submitted else "detail")
+            if submitted and readback == "lost_session":
+                return response({}, status=401)
+            return response({"complaintId": "C1", "compStatus": readback if submitted else 10,
+                             "comper": "合成投诉人", "comperPhone": "00001", "compContent": "请核实派送进度"})
+        raise AssertionError("unexpected read")
+
+    def post(url, **kwargs):
+        nonlocal waiting, submitted
+        if url.endswith("/receiveNumQuery"):
+            return response(int(waiting))
+        if url.endswith("/receive.do"):
+            assert waiting and kwargs["params"] == {"receiveNum": 1}
+            waiting = False
+            events.append("receive")
+        elif url.endswith("/promptResp.do"):
+            assert not waiting and not submitted
+            assert kwargs["params"] == {"complaintId": "C1", "putboundIdentity": "投诉人",
+                                        "customerName": "合成投诉人", "callNumber": "00001", "dealContent": PROMPT}
+            submitted = True
+            events.append("prompt")
+        else:
+            raise AssertionError("unexpected write")
+        return response({"code": 0})
+
+    def notify(text):
+        events.append("feishu")
+        sent.append(text)
+        return True
+
+    async def wechat(text):
+        events.append("wechat")
+        sent.append(text)
+        return True
+
+    session = SimpleNamespace(get=get, post=post)
+    monkeypatch.setattr(monitoring, "_open_session", lambda profile: session)
+    monkeypatch.setattr(customer_service_problem, "_build_session", lambda platform, params: session)
+    monkeypatch.setattr(auto_respond, "_notify", notify)
+    monkeypatch.setattr("tests.service_v2_production_protocol_support.build_plugin_zip", build_service_v2_package)
+    handlers = auto_respond.build_production_auto_respond_handler_map(
+        cursor_secret=b"k" * 32, notify_wechat=wechat, customer_action=customer_service_problem.run_once,
+        describe_account=lambda key: {"account_id": key, "system": "yunda", "session_profile": "isolated"})
+    registry = ConnectorRegistry(build_auto_respond_connectors(handlers))
+    context = CoreBrokerInvocationContext(automation_id="isolated-yunda", plugin_version="1.1.0", tool_name=PACKAGES[1],
+        operation="service.invoke", action="run", role="__system__",
+        account_bindings={"respond_source": (monitoring_yunda.YUNDA_ACCOUNT_ID,)})
+    KVPackagedHost.documents = {}
+    host = KVPackagedHost(tmp_path, PACKAGES[1], registry, context, account_resolver=_AccountResolver(system="yunda"))
+    result = host.execute({}, operation="run", entrypoint="scheduler")
+    assert events[:7] == ["list", "receive", "list", "detail", "detail", "prompt", "readback"]
+    if readback == 2:
+        assert result["status"] == "SUCCESS" and result["data"]["responded"] == 1
+        assert events[7:] == ["feishu", "wechat"] and sent[0] == sent[1]
+        assert "请核实派送进度" in sent[0] and "SYNTHETIC-1" in sent[0]
+    else:
+        assert result["status"] == "FAILED" and result["data"]["failed"] == 1
+        assert events[7:] == ["feishu"] and "不会自动重试" in sent[0]
+    host.execute({}, operation="run", entrypoint="console")
+    assert events.count("prompt") == events.count("feishu") == 1
+    assert events.count("wechat") == int(readback == 2)

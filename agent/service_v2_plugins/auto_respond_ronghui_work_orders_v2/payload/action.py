@@ -5,7 +5,7 @@
 """
 
 PLUGIN_ID = "auto_respond_ronghui_work_orders_v2"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.0.1"
 SERVICE_NAME = "plugin.auto_respond_ronghui_work_orders_v2.respond@1"
 LABEL = "融辉工单"
 RECEIVE_FIRST = False

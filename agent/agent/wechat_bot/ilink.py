@@ -254,8 +254,8 @@ class ILinkClient:
         except httpx.TimeoutException:
             raise ILinkError("ILINK_SEND_TIMEOUT", "发送消息超时，消息可能未送达") from None
         ret = data.get("ret")
-        if ret not in (None, 0):
-            raise ILinkError("ILINK_SEND_FAILED", f"发送消息失败 ret={ret}")
+        if type(ret) is not int or ret != 0 or data.get("errcode") not in (None, 0):
+            raise ILinkError("ILINK_SEND_FAILED", f"发送消息失败 ret={ret if type(ret) is int else 'unknown'}")
 
     async def send_image(self, base_url: str, token: str, *, to_user_id: str, image: bytes,
                          context_token: str | None) -> None:

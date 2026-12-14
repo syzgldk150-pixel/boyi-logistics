@@ -209,6 +209,10 @@ def test_send_failure_and_timeout_are_explicit():
     with pytest.raises(ILinkError, match="ret=-2"):
         asyncio.run(run(lambda request: httpx.Response(200, json={"ret": -2, "errmsg": "secret detail"})))
 
+    for invalid in ({}, {"ret": 0, "errcode": -2}):
+        with pytest.raises(ILinkError):
+            asyncio.run(run(lambda request: httpx.Response(200, json=invalid)))
+
     def timeout(request):
         raise httpx.ReadTimeout("slow", request=request)
 
@@ -500,6 +504,28 @@ def test_channel_accepts_only_the_owner_once_with_stable_event_id(tmp_path):
     actor = wechat_actor_id(DEVICE)
     assert delivered == [(actor, "查单号 1234567890123", f"{actor}:3")]
     assert ilink.sent == [("owner-1@im.wechat", "目前只支持文字和语音消息，请用文字描述要办理的事情。", "ctx-9")]
+
+
+@pytest.mark.parametrize("scenario", ["only_admin", "ambiguous", "restricted", "revoked", "wrong_owner", "rejected"])
+def test_work_order_notice_uses_only_one_current_unrestricted_admin(tmp_path, scenario):
+    from agent.wechat_bot.ilink import ILinkError
+
+    runtime, ilink = _channel(tmp_path, [])
+    admin = {"device_id": DEVICE, "effective": True, "super_admin": True, "allowed_permissions": None}
+    rows = [dict(admin, device_id=str(uuid.uuid4()), super_admin=False), admin]
+    if scenario == "ambiguous":
+        rows.append(dict(admin, device_id=str(uuid.uuid4())))
+    if scenario == "restricted":
+        admin["allowed_permissions"] = []
+    runtime._devices.list_devices = lambda: rows
+    runtime._devices.get_active = lambda key: None if scenario == "revoked" else runtime._devices.active_devices()[0]
+    runtime._contexts[DEVICE] = ("other" if scenario == "wrong_owner" else "owner-1@im.wechat", "ctx")
+    if scenario == "rejected":
+        async def fail(*args, **kwargs):
+            raise ILinkError("ILINK_SEND_FAILED", "未发送")
+        ilink.send_text = fail
+    assert asyncio.run(runtime.send_admin_notice("测试提醒")) is (scenario == "only_admin")
+    assert ilink.sent == ([("owner-1@im.wechat", "测试提醒", "ctx")] if scenario == "only_admin" else [])
 
 
 def test_channel_replies_echo_context_token_and_split_long_text(tmp_path):

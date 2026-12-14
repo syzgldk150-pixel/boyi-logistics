@@ -315,7 +315,9 @@ class YundaSourceTests(FixedToday):
         ]
         result = source.collect_items(current, "yunda:work_orders", 1)
         self.assertEqual("ok", result["status"])
-        self.assertEqual({"offset": 0, "limit": source.FETCH_PAGE_SIZE}, current.get.call_args_list[1].kwargs["params"])
+        self.assertEqual({"offset": 0, "limit": source.FETCH_PAGE_SIZE,
+                          "startTime": "2026-11-16 00:00:00", "endTime": "2026-11-18 23:59:59"},
+                         current.get.call_args_list[1].kwargs["params"])
         self.assertEqual(8, current.get.call_args_list[2].kwargs["timeout"])
         self.assertEqual("请处理虚构记录", result["items"][0]["content"])
         self.assertEqual("已响应待首回", result["items"][0]["status_label"])

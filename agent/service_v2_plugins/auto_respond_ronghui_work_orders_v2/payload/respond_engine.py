@@ -1,10 +1,10 @@
 """一轮工单自动响应（融辉、韵达两个插件共用同一份文件，测试核对两份完全一致）。
 
-插件决定：回复写什么（实例设置“回复内容”）、隔多久跑（后台定时）、提醒怎么写、记住哪些已经处理过；
+插件决定：回复写什么（韵达固定响应语，融辉取实例设置）、隔多久跑（后台定时）、提醒怎么写、记住哪些已经处理过；
 主程序（``connector.boyi.auto_respond@1``）负责读原站、接单、按原页规则响应并读回、发飞书。
 
 * 韵达（``RECEIVE_FIRST``）每轮先把本站待接单全部接到所选账号，再读“已接单”的工单逐张“立即响应”。
-* 响应成功的发一条飞书提醒（每张工单一次）。
+* 韵达每张工单响应核验成功后分别发飞书和微信，首次回复留给人工。融辉仍汇总发飞书。
 * 原页规则拦下的（``manual``，例如外呼电话不对、已响应满 2 次）不响应，只提醒一次。
 * 写入已开始却不能确认的（``failed``）提醒一次，从不重试；写入前就停下的（``not_started``，
   例如登录失效）下一轮再试，连续 ``max_not_started_passes`` 轮仍没开始才提醒。
@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timezone
 
 CONNECTOR = "connector.boyi.auto_respond@1"
 STATE_KEY = "state"
+YUNDA_PROMPT = "已联系投诉人响应工单诉求"
 MAX_NOTICE_ITEMS = 20
 MAX_RESPONDS_PER_RUN = 50  # 与 manifest 的 respond 调用上限一致；多出的下一轮再响应
 MAX_NOTICE_CHARS = 3800
@@ -83,8 +85,9 @@ class _Client:
 
     def save(self, state, version):
         self.write_started = True
-        self._ref(self.broker("storage.kv", action="put", role="__system__",
-                              arguments={"key": STATE_KEY, "value": state, "expected_version": version}))
+        result = self._ref(self.broker("storage.kv", action="put", role="__system__",
+                                       arguments={"key": STATE_KEY, "value": state, "expected_version": version}))
+        return result["version"]
 
 
 def _describe(label, item):
@@ -140,21 +143,52 @@ def _receive(client, accounts, problems):
     return received
 
 
+def _after_receive(client, previous, received):
+    """接单池只返回数量。列表有延迟时仅重读，不重复接单或用旧列表猜测新单。"""
+    existing = {(item["slot"], item["external_id"]) for item in previous["items"]}
+    for delay in (0, 1, 2):
+        if delay:
+            time.sleep(delay)
+        pending = client.call("pending", {})
+        current = {(item["slot"], item["external_id"]) for item in pending["items"]}
+        if len(current - existing) >= received or any(not a["ok"] for a in pending["accounts"]):
+            break
+    return pending, len(current - existing)
+
+
+def _yunda_notice(item):
+    return ("【韵达工单已立即响应，待人工首次回复】\n"
+            f"运单号：{item.get('waybill_no') or '原站未提供'}\n工单号：{item['external_id']}\n"
+            f"类型：{item['title']}\n响应内容：{YUNDA_PROMPT}\n"
+            f"请先向派件员核实情况，再在韵达填写预计解决时间和首次回复。\n"
+            f"工单诉求：{item.get('content') or '原站未提供'}")
+
+
 def run(arguments, broker, *, label, receive_first, reply_max):
     client = _Client(broker)
     counts = {"pending": 0, "received": 0, "responded": 0, "manual": 0, "failed": 0, "gone": 0,
               "retry_later": 0, "skipped": 0}
     warnings = []
     try:
+        if receive_first:
+            arguments = {**arguments, "reply_text": YUNDA_PROMPT}
+            counts.update(feishu_sent=0, wechat_sent=0)
         options = settings(arguments, reply_max)
         state, version = client.load()
         before = repr(state)
         pending = client.call("pending", {})
         problems = []
+        receipt_warning = ""
         if receive_first:
             counts["received"] = _receive(client, pending["accounts"], problems)
             if counts["received"]:
-                pending = client.call("pending", {})  # 刚接到名下的工单也在这一轮响应
+                pending, visible = _after_receive(client, pending, counts["received"])
+                if any(not a["ok"] for a in pending["accounts"]):
+                    receipt_warning = "接单后读取工单失败，请到韵达核对是否已立即响应。"
+                elif visible < counts["received"]:
+                    receipt_warning = f"接单后仅新增 {visible} 张可立即响应工单，请到韵达核对状态和权限。"
+                if receipt_warning:
+                    warnings.append(receipt_warning)
         accounts = pending["accounts"]
         items = pending["items"]
         counts["pending"] = len(items)
@@ -189,7 +223,22 @@ def run(arguments, broker, *, label, receive_first, reply_max):
             state["tries"].pop(key, None)
             state["handled"][key] = outcome["state"]
             counts[outcome["state"]] += 1
-            if outcome["state"] != "gone":
+            if receive_first and outcome["state"] == "responded":
+                # 先记录本张响应，再发双端提醒。一个渠道失败不影响另一个，也不能重新提交响应。
+                version = client.save(state, version)
+                before = repr(state)
+                notice = _yunda_notice(item)
+                notification_error = None
+                for action, counter in (("notify", "feishu_sent"), ("notify_wechat", "wechat_sent")):
+                    try:
+                        if client.call(action, {"text": notice}).get("sent") is True:
+                            counts[counter] += 1
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        notification_error = exc
+                        warnings.append(f"{'飞书' if action == 'notify' else '微信'}提醒结果不明，工单已响应。")
+                if notification_error is not None:
+                    raise RespondRunError("WRITE_OUTCOME_UNKNOWN") from notification_error
+            elif outcome["state"] != "gone":
                 outcomes.append({**outcome, "item": item})
         problems += [a["error"] or "读取失败" for a in failed_accounts]
         state["failing"] = state["failing"] + 1 if problems else 0
@@ -201,17 +250,31 @@ def run(arguments, broker, *, label, receive_first, reply_max):
                 problem = f"【工单自动响应】{label}已连续 {state['failing']} 轮读取或接单出问题：{detail}"
         if repr(state) != before:
             client.save(state, version)  # 先记住，再提醒：提醒失败也不会重复响应或重复提醒
-        text = build_notice(label, outcomes, options["reply_text"], counts["received"], problem)
-        notified = False
+        deliveries = []
+        if receive_first and counts["responded"]:
+            deliveries.extend(counts[key] == counts["responded"] for key in ("feishu_sent", "wechat_sent"))
+            if counts["feishu_sent"] < counts["responded"]:
+                warnings.append("部分响应成功的工单未确认飞书送达，请检查飞书推送目标。")
+            if counts["wechat_sent"] < counts["responded"]:
+                warnings.append("部分响应成功的工单未确认微信送达，请检查超级管理员微信设备及会话。")
+        text = build_notice(label, outcomes, options["reply_text"],
+                            counts["received"] if receipt_warning or not counts["responded"] else 0,
+                            "\n".join(filter(None, (receipt_warning, problem))))
         if text:
-            notified = client.call("notify", {"text": text}).get("sent") is True
-            if not notified:
+            sent = client.call("notify", {"text": text}).get("sent") is True
+            if not sent:
                 warnings.append("飞书提醒没有发出，请检查后台“登录提醒”的飞书推送目标。")
+            deliveries.append(sent)
+        notified = bool(deliveries) and all(deliveries)
         if not client.refs:
             raise RespondRunError("HOST_EVIDENCE_MISSING")
         message = (f"待响应 {counts['pending']} 张：自动响应 {counts['responded']}，需手动 {counts['manual']}，"
                    f"未成功 {counts['failed']}，已不在待响应 {counts['gone']}，下轮再试 {counts['retry_later']}"
                    + (f"；本轮接单 {counts['received']} 张" if receive_first else ""))
+        if receive_first and counts["responded"]:
+            message += f"；响应成功提醒：飞书 {counts['feishu_sent']} 张，微信 {counts['wechat_sent']} 张"
+        if receipt_warning:
+            message += "；" + receipt_warning
         data = {**counts, "notified": notified, "message": message}
         status = "FAILED" if counts["failed"] or (accounts and len(failed_accounts) == len(accounts)) else "SUCCESS"
         error = None

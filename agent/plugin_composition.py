@@ -22,7 +22,7 @@ from shared.plugin_invocation_repository import PluginInvocationRepository
 logger = logging.getLogger("agent.plugins")
 
 
-async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha):
+async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha, *, notify_wechat=None):
     repaired_routes = await drain_thread(
         repair_missing_fixed_automation_routes
     )
@@ -41,6 +41,7 @@ async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha)
         account_manager=account_manager,
         cursor_secret=cursor_secret,
         allowed_action_keys=REVIEWED_HOST_PRIMITIVES,
+        notify_wechat=notify_wechat,
     )
     plugin_runtime = await drain_thread(
         build_production_automation_plugin_runtime,
