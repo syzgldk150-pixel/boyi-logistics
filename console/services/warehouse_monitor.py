@@ -45,6 +45,19 @@ class WarehouseMonitorServiceMixin:
         sig = hmac.new(self.settings.warehouse_video_token.encode(), f"open:{exp}".encode(), hashlib.sha256).hexdigest()
         return f"{self.settings.warehouse_video_lan_url}/open?{urlencode({'exp': exp, 'sig': sig})}"
 
+    def _warehouse_find_link(self, row: dict[str, Any], exp: int) -> str:
+        """逐件绑定扫码时间。片段不进入局域网访问日志，回放签名不能启动分析。"""
+        code = str(row.get("raw_code") or "")
+        scan = str(row.get("scanned_at") or "")
+        if not self._warehouse_video_configured() or not _CODE_RE.fullmatch(code) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", scan
+        ):
+            return ""
+        message = f"find:v1:{code}:{scan}:{exp}".encode()
+        sig = hmac.new(self.settings.warehouse_video_token.encode(), message, hashlib.sha256).hexdigest()
+        fragment = urlencode({"code": code, "scan": scan, "exp": exp, "sig": sig})
+        return f"{self.settings.warehouse_video_lan_url}/find#{fragment}"
+
     def _warehouse_monitor_context(self, handler: Any) -> dict[str, Any] | None:
         principal = self._mysql_console_principal(getattr(handler, "current_admin_user", None))
         if principal is None:
@@ -82,4 +95,6 @@ class WarehouseMonitorServiceMixin:
             return
         data = dict(result.get("data") or {})
         data["video_link"] = self._warehouse_video_link()
+        exp = int(time.time()) + _VIDEO_LINK_SECONDS
+        data["rows"] = [dict(row, find_link=self._warehouse_find_link(row, exp)) for row in data["rows"]]
         self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": data})

@@ -4,7 +4,7 @@
 {% block breadcrumb %}监控查询{% endblock %}
 {% block subtitle %}按单号或日期查看录像，仅在仓库局域网内播放{% endblock %}
 {% block main_class %}warehouse-monitor-main{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/warehouse_monitor.css?v=20261202-fs12">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/warehouse_monitor.css?v=20261214-find">{% endblock %}
 
 {% block content %}
 {# frontend-spec ㊳a：按单号查与按日期看并成一张查询卡，用“或”分隔；回放器在仓库笔记本的回放页（新标签页打开，局域网内播放）。 #}
@@ -47,7 +47,7 @@
   <div data-wm-summary></div>
   <div class="wm-location">
     <h2 class="section-title"><i data-feather="map-pin" aria-hidden="true"></i>仓库位置</h2>
-    <p class="wm-location-text" data-wm-location>目的网点：—。库区对应关系尚未配置，暂不推定库区。</p>
+    <p class="wm-location-text" data-wm-location>目的网点：—。实际位置请按条码查找并核对画面。</p>
   </div>
   <div class="wm-pieces">
     <h2 class="section-title"><i data-feather="list" aria-hidden="true"></i>扫描记录</h2>
@@ -57,12 +57,12 @@
         <tbody data-wm-rows></tbody>
       </table>
     </div>
-    <p class="wm-hint">“看录像”在新标签页打开仓库笔记本的回放页，由它在局域网内直接从录像机读取，录像不经过服务器；链接 15 分钟内有效。</p>
+    <p class="wm-hint">按条码选择“AI 查找货物”，仓库电脑会将所需的无声画面发给 OpenAI 分析。普通回放仅在局域网内播放。链接 15 分钟内有效。</p>
   </div>
 </section>
 
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/warehouse_monitor.js?v=20261119-spec38a"></script>
+<script src="/static/warehouse_monitor.js?v=20261214-find"></script>
 {% endblock %}

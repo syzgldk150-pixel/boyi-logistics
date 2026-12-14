@@ -63,7 +63,7 @@
       summaryItem("最早扫描时间", earliest || "未记录")
     );
     summary.replaceChildren(list);
-    locationText.textContent = "目的网点：" + (destinations.join("、") || "—") + "。库区对应关系尚未配置，暂不推定库区。";
+    locationText.textContent = "目的网点：" + (destinations.join("、") || "—") + "。实际位置请按条码查找并核对画面。";
 
     rowsBody.replaceChildren();
     rows.forEach(function (row) {
@@ -78,6 +78,15 @@
       if (!row.scanned_at) timeCell.className = "wm-missing";
       const actionCell = document.createElement("td");
       if (row.scanned_at && link) actionCell.append(videoAnchor(link, row));
+      if (row.find_link && row.scanned_at && link) {
+        const finder = document.createElement("a");
+        finder.className = "ghost-btn";
+        finder.href = row.find_link;
+        finder.target = "_blank";
+        finder.rel = "noopener noreferrer";
+        finder.textContent = "AI 查找货物";
+        actionCell.append(finder);
+      }
       tr.append(timeCell, actionCell);
       rowsBody.append(tr);
     });
@@ -96,6 +105,9 @@
   }
 
   function search(code) {
+    if (submitBtn.disabled) return;
+    result.hidden = true;
+    rowsBody.replaceChildren();
     submitBtn.disabled = true;
     showFeedback("正在查询扫描记录…", "info");
     requestJson("/warehouse-monitor/lookup?code=" + encodeURIComponent(code)).then(function (data) {

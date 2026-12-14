@@ -197,3 +197,20 @@ def test_day_view_link_is_signed_needs_a_session_and_configuration(monkeypatch):
     anonymous = _App(principal=None)
     anonymous._handle_warehouse_monitor_video_link(_Handler())
     assert anonymous.sent[-1][0] == HTTPStatus.FORBIDDEN
+
+
+def test_find_links_bind_each_scanned_piece_and_never_sign_missing_times():
+    at = "2026-12-14 10:00:00"
+    rows = [{"raw_code": "R1000000000" + suffix, "scanned_at": stamp}
+            for suffix, stamp in [("0001", at), ("0002", at), ("0003", "")]]
+    app = _App(agent_result={"ok": True, "data": {"rows": rows}})
+    app._handle_warehouse_monitor_lookup(_Handler(), {"code": ["R1000000000"]})
+    links = [row["find_link"] for row in app.sent[-1][1]["data"]["rows"]]
+    assert links[2] == "" and links[0] != links[1]
+    for i in (0, 1):
+        url = urlsplit(links[i])
+        assert url.path == "/find" and not url.query
+        params = parse_qs(url.fragment)
+        assert params["code"] == [rows[i]["raw_code"]] and params["scan"] == [at]
+        message = f"find:v1:{rows[i]['raw_code']}:{at}:{params['exp'][0]}"
+        assert params["sig"] == [hmac.new(b"x" * 40, message.encode(), hashlib.sha256).hexdigest()]
