@@ -147,7 +147,20 @@ def test_viewer_cannot_bypass_operation_permissions():
         )
     )
     with TestClient(app) as c:
-        for op in ("play", "upload", "publish", "callback", "check", "settings", "confirm", "sms", "redial"):
+        for op in (
+            "play",
+            "upload",
+            "publish",
+            "callback",
+            "check",
+            "settings",
+            "confirm",
+            "sms",
+            "redial",
+            "pair",
+            "devices",
+            "revoke",
+        ):
             assert c.post("/internal/v1/admin/ai-service/" + op, json={}).status_code == 403
 
 
@@ -219,6 +232,7 @@ def store():
             q.execute(f"CREATE DATABASE {db} CHARACTER SET utf8mb4")
             q.execute(f"USE {db}")
             sql = (Path(__file__).parents[1] / "migrations" / "123_ai_service.sql").read_text()
+            sql += (Path(__file__).parents[1] / "migrations" / "124_voice_workstation.sql").read_text()
             for stmt in sql.split(";"):
                 if stmt.strip():
                     q.execute(stmt)
@@ -580,3 +594,172 @@ def test_conflicting_or_uncertain_tracking_times_are_not_disclosed():
     payload["route_rows"][0]["time"] = "未知"
     with pytest.raises(ValueError):
         public_route(payload, CODES[0])
+
+
+def test_workstation_private_ws_and_matching_credentials(store, tmp_path):
+    from agent.ai_service.workstation import private_peer
+
+    def peer(host, scheme):
+        return SimpleNamespace(client=SimpleNamespace(host=host), url=SimpleNamespace(scheme=scheme))
+
+    assert not private_peer(peer("203.0.113.1", "wss"))
+    assert not private_peer(peer("100.90.10.1", "ws"))
+    assert private_peer(peer("100.90.10.1", "wss"))
+
+    async def scenario():
+        async def lookup(provider, code):
+            assert code == CODES[0]
+            return {"tracking_number": code, "route_rows": [{"status": "已签收", "time": "2026-12-14 16:40"}]}
+
+        s = Service(
+            store,
+            gateway=None,
+            source=None,
+            accounts=lambda: [],
+            track=lookup,
+            vault=Vault(tmp_path, base64.b64encode(secrets.token_bytes(32))),
+            speech=None,
+            device_key="",
+            notify=lambda *_: True,
+            console_url="https://example.invalid",
+            authorize=lambda _: False,
+            workstation_access=lambda actor: actor == "9",
+            hold=lambda: False,
+        )
+        w = s.trial
+        draft = await action(
+            s, "9", "draft", {"knowledge": Knowledge(address=SITE, hours="上午", phone="00000000").model_dump()}
+        )
+        await action(s, "9", "publish", {"id": draft["id"], "revision": 0})
+        await action(s, "9", "settings", {"config": Settings(notify_id="ou_example").model_dump(), "revision": 1})
+        code = (await action(s, "9", "pair", {}))["code"]
+        store.run("UPDATE voice_workstation SET expires=%s", utc() - timedelta(seconds=1))
+        with pytest.raises(ValueError):
+            w.authenticate("PAIR", code)
+        code = (await action(s, "9", "pair", {}))["code"]
+        key = w.authenticate("PAIR", code)
+        with pytest.raises(ValueError):
+            w.authenticate("PAIR", code)
+        assert w.authenticate("JOIN", key) == "9"
+        with pytest.raises(ValueError):
+            await action(s, "9", "pair", {})
+        assert (await action(s, "9", "devices", {}))["paired"]
+        device = w.ws = Device()
+        await w.event("PING")
+        tag = uid()[:16] + " "
+
+        async def send(msg):
+            await w.event(tag + msg)
+
+        await send("RING " + PHONE)
+        assert device.events[-1] == tag + "ANSWER"
+        await send("ACTIVE")
+        await send("RATE 16000")
+        await asyncio.sleep(0.04)
+        assert device.events[-1].startswith(tag + "SAY 1 您好")
+        await send("PCM " + base64.b64encode(bytes(640)).decode())
+        assert w.call.frames.empty()
+        await send("DONE 1")
+        await asyncio.sleep(0.04)
+        await send("BEGIN")
+        await send("FINAL " + CODES[0])
+        await asyncio.sleep(0.05)
+        assert "我听到的单号" in device.events[-1]
+        await send("FINAL 确认")
+        await asyncio.sleep(0.07)
+        assert "已签收" in device.events[-1]
+        await send("MANUAL")
+        await send("END")
+        row = store.status(CODES[0])["calls"][0]
+        assert row["direction"] == "TRIAL" and row["media_state"] == "PARTIAL"
+        assert row["media"] and not s.socket and not s.call
+        await action(s, "9", "link", {"id": row["id"], "bill": CODES[1]})
+        assert store.status(CODES[1])["calls"][0]["media"] == row["media"]
+        with pytest.raises(ValueError):
+            await action(s, "9", "block", {"id": row["id"]})
+        await send("RING " + PHONE)
+        await send("MISSED")
+        assert not any(store.status()["counts"].values())
+        await action(s, "9", "revoke", {})
+        with pytest.raises(ValueError):
+            w.authenticate("JOIN", key)
+        assert not w.online
+        await s.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_workstation_ws_enrollment_and_revocation(store, tmp_path):
+    access = {"9"}
+    app = FastAPI()
+    service = Service(
+        store,
+        gateway=None,
+        source=None,
+        accounts=lambda: [],
+        track=None,
+        vault=Vault(tmp_path, base64.b64encode(secrets.token_bytes(32))),
+        speech=FakeNLS(),
+        device_key="",
+        notify=lambda *_: False,
+        console_url="https://example.invalid",
+        authorize=lambda _: False,
+        workstation_access=access.__contains__,
+        hold=lambda: False,
+    )
+    app.state.voice = service
+    app.include_router(router(lambda _: SimpleNamespace(actor_id="9"), lambda *_: True))
+    endpoint = "wss://testserver/voice/v1/local"
+    path = "/internal/v1/admin/ai-service/"
+    with TestClient(app, client=("100.90.20.1", 51388)) as client:
+
+        def invoke(op, **payload):
+            reply = client.post(path + op, json=payload)
+            assert reply.status_code == 200
+            return reply.json()["data"]
+
+        code = invoke("pair")["code"]
+        with client.websocket_connect(endpoint) as ws:
+            ws.send_text("PAIR " + code)
+            action_name, key = ws.receive_text().split()
+            assert action_name == "BOUND" and len(key) == 64
+        with client.websocket_connect(endpoint) as ws:
+            ws.send_text("PAIR " + code)
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
+        with client.websocket_connect(endpoint) as ws:
+            ws.send_text("JOIN " + key)
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
+        draft = invoke("draft", knowledge=Knowledge(address=SITE, hours="上午", phone="00000000").model_dump())
+        invoke("publish", id=draft["id"], revision=0)
+        invoke("settings", config=Settings(notify_id="ou_example").model_dump(), revision=1)
+        with client.websocket_connect(endpoint) as ws:
+            ws.send_text("JOIN " + key)
+            assert ws.receive_text() == "READY"
+            ws.send_text("PING")
+            assert ws.receive_text() == "PONG"
+            assert invoke("devices")["online"]
+            with client.websocket_connect(endpoint) as duplicate:
+                duplicate.send_text("JOIN " + key)
+                with pytest.raises(WebSocketDisconnect):
+                    duplicate.receive_text()
+            tag = uid()[:16] + " "
+            ws.send_text(tag + "RING " + PHONE)
+            assert ws.receive_text() == tag + "ANSWER"
+            ws.send_text(tag + "RATE 8000")
+            ws.send_text(tag + "ACTIVE")
+            assert ws.receive_text().startswith(tag + "SAY 1 ")
+            ws.send_text(tag + "PCM " + base64.b64encode(bytes(320)).decode())
+            ws.send_text(tag + "END")
+            ws.send_text("PING")
+            assert ws.receive_text() == "PONG"
+            assert store.status()["calls"][0]["media_state"] == "SAVED"
+            assert invoke("revoke")["revoked"]
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
+        assert not invoke("devices")["online"]
+        with client.websocket_connect(endpoint) as ws:
+            ws.send_text("JOIN " + key)
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_text()

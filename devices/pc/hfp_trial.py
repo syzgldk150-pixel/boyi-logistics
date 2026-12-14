@@ -79,13 +79,13 @@ class Board:
         if len(self.buf) > 1024:
             raise ValueError("串口数据无效")
 
-    def select(self, mode):
+    def select(self, mode, *, cancelled=lambda: False):
         self.send("INFO")
         start = time.monotonic()
         seen = False
         requested = False
         confirmations = 0
-        while time.monotonic() - start < 85:
+        while time.monotonic() - start < 85 and not cancelled():
             for event in self.events():
                 if not self.profile or self.state is None:
                     continue
@@ -150,7 +150,8 @@ def mobile(value):
 class Admission:
     """No unrelated caller identifiers or sound may leave the local computer."""
 
-    def __init__(self, caller):
+    def __init__(self, caller, *, window=WAIT_SECONDS):
+        self.window = window
         self.expected = mobile(caller)
         if not self.expected:
             raise ValueError("请输入授权测试手机号")
@@ -171,7 +172,7 @@ class Admission:
         now = time.monotonic()
         if self.finished:
             return []
-        if not self.matched and now - self.begun >= WAIT_SECONDS:
+        if not self.matched and now - self.begun >= self.window:
             self.finished = True
             self.reason = "等待超时，未接听来电。"
             return []

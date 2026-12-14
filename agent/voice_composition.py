@@ -79,6 +79,10 @@ def create_voice(factory, gateway, access, hold):
             Actor(ActorType.CONSOLE_ADMIN, actor, authenticated_by="mysql_admin_session"), "ai_service:operate"
         )
 
+    def workstation_access(actor):
+        principal = Actor(ActorType.CONSOLE_ADMIN, actor, authenticated_by="mysql_admin_session")
+        return all(access.allows(principal, key) for key in ("ai_service:view", "voice.device:operate"))
+
     def notify(target, text):
         return send_text_sync(target, text, receive_id_type="open_id")
 
@@ -89,6 +93,7 @@ def create_voice(factory, gateway, access, hold):
         accounts=pickup_accounts,
         track=track,
         authorize=authorize,
+        workstation_access=workstation_access,
         notify=notify,
         hold=hold,
         vault=Vault(os.getenv("VOICE_MEDIA_DIR", ""), os.getenv("VOICE_MEDIA_KEY", "")),

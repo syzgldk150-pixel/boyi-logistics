@@ -19,9 +19,9 @@
     <a href="#{{ key }}" data-view="{{ key }}">{{ label }}</a>
     {% endfor %}
   </nav>
-  <div id="voice-wait" role="alert" hidden>客户正在等待人工接听，请在工作手机上点击“人工接手当前电话”。</div>
+  <div id="voice-wait" role="alert" hidden>客户正在等待人工接听，请在工作手机或语音工作站上接手当前电话。</div>
   <div id="voice-error" role="alert" hidden></div>
   <div id="voice-body" aria-live="polite">正在获取客服数据…</div>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/ai_service.js?v=20261214-2"></script>{% endblock %}
+{% block scripts %}<script src="/static/ai_service.js?v=20261214-3"></script>{% endblock %}

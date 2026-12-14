@@ -22,6 +22,9 @@ def test_voice_roles_and_render():
         "status": "ai_service:view",
         "confirm": "ai_service:operate",
         "settings": "voice.device:operate",
+        "devices": "voice.device:operate",
+        "pair": "voice.device:operate",
+        "revoke": "voice.device:operate",
         "accounts": "voice.device:operate",
         "play": "voice.media:view",
         "upload": "voice.media:operate",
@@ -86,6 +89,10 @@ def test_voice_browser_confirmation_search_and_failure():
         if url.path.startswith("/ai-service/"):
             name = url.path.split("/")[-1]
             requests.append((name, route.request.post_data_json))
+            if name == "devices":
+                return route.fulfill(json={"ok": True, "data": {"online": False, "paired": None}})
+            if name == "pair":
+                return route.fulfill(json={"ok": True, "data": {"code": "A" * 16}})
             if name == "accounts":
                 return route.fulfill(
                     json={"ok": True, "data": {"accounts": [{"id": "example", "name": "测试业务账号"}]}}
@@ -105,6 +112,14 @@ def test_voice_browser_confirmation_search_and_failure():
             page.route("**/*", serve)
             page.goto("https://console.test/modules/ai-service")
             page.locator(".v-counts").wait_for()
+            page.locator('[data-view="device"]').click()
+            page.get_by_role("button", name="生成配对码").click()
+            page.locator("dialog.bf-confirm").get_by_role("button", name="确认", exact=True).click()
+            page.get_by_text("一次性配对码", exact=False).wait_for()
+            page.get_by_role("button", name="撤销授权").click()
+            page.locator("dialog.bf-confirm").get_by_role("button", name="确认", exact=True).click()
+            page.get_by_text("一次性配对码", exact=False).wait_for(state="hidden")
+            assert len([1 for n, _ in requests if n == "revoke"]) == 1
             page.locator('[data-view="settings"]').click()
             page.get_by_label("业务账号").select_option("example")
             assert page.get_by_label("业务账号").input_value() == "example"

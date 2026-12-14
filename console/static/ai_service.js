@@ -70,6 +70,8 @@
   function line(d){
     $("device").textContent=!d.connected?"设备离线":!d.bluetooth?"手机已连接，蓝牙未就绪":d.busy?"正在通话":"线路空闲";
     $("wait").hidden=!d.waiting;
+    const station=body.querySelector("[data-workstation]");
+    if(station)station.textContent=d.trial_online?(d.trial_busy?"测试通话中":"已连接"):"未连接";
   }
   function showHome(){
     const stats=el("section","v-panel v-counts");
@@ -118,7 +120,7 @@
     if(!list.length)b.append(el("p","v-empty","暂无记录"));
     for(const c of list){
       const detail=el("details"), info=el("summary");
-      info.append(stamp(c.started)+"　"+(c.direction==="OUT"?"去电":"来电")+"　"+c.phone+"　",badge(c.state),"　"+(c.links.join("、")||"未关联单号"));
+      info.append(stamp(c.started)+"　"+(c.direction==="TRIAL"?"测试来电":c.direction==="OUT"?"去电":"来电")+"　"+c.phone+"　",badge(c.state),"　"+(c.links.join("、")||"未关联单号"));
       if(c.todo)info.append("　",badge(c.todo,"v-warn"));
       detail.append(info);
       const a=actions();
@@ -171,7 +173,7 @@
             if(result)await perform("finish",{id:c.id,result});
           },true));
         }
-        if(c.phone!=="未知号码")tools.append(button("停止联系",()=>perform("block",{id:c.id},"屏蔽该号码的后续外呼与短信？")));
+        if(c.direction!=="TRIAL"&&c.phone!=="未知号码")tools.append(button("停止联系",()=>perform("block",{id:c.id},"屏蔽该号码的后续外呼与短信？")));
       }
       if(tools.childElementCount)detail.append(tools);
       if(tasks&&list.length<4)detail.open=true;
@@ -246,6 +248,37 @@
     test.append(controls,answer);
     for(const panel of [grid,kb])panel.oninput=()=>{dirty=true;};
   }
+  async function workstation(){
+    const panel=box("本地语音工作站","测试来电单独归档，不计入正式统计。请在电脑上手动开启接听，测试线路不能外呼或发送短信。");
+    const state=p("正在检查授权…"), code=p("");
+    code.setAttribute("role","status");
+    panel.append(state);
+    try{
+      const d=await api("devices");
+      if(!panel.isConnected)return;
+      if(typeof d.online!=="boolean"||!("paired" in d))throw new Error("未收到工作站状态，请刷新重试。");
+      state.textContent=d.paired?"已授权于 "+stamp(d.paired):"尚未绑定电脑";
+      const status=badge(d.online?(d.busy?"测试通话中":"已连接"):"未连接");
+      status.dataset.workstation="yes";
+      const buttons=actions(status);
+      if(!d.paired)buttons.append(button("生成配对码",async()=>{
+        if(!await confirmAction("配对码仅供本人在工作站输入。生成后旧配对码立即失效，继续？"))return;
+        code.textContent="";
+        const result=await api("pair");
+        if(!panel.isConnected)return;
+        if(!/^[A-F0-9]{16}$/.test(result.code))throw new Error("未能获取有效配对码，请重新生成。");
+        code.textContent="一次性配对码 "+result.code+"，5 分钟内有效。";
+        const current=code.textContent;
+        setTimeout(()=>{if(code.textContent===current)code.textContent="配对码已过期，请刷新核对授权。";},300000);
+      },true));
+      buttons.append(button("撤销授权",async()=>{
+        if(!await confirmAction("将立即中断工作站连接并作废配对码。请先在手机上接手正在进行的通话。确认撤销？"))return;
+        code.textContent="";
+        await perform("revoke",{});
+      }));
+      panel.append(buttons,code);
+    }catch(e){state.textContent=e.message;}
+  }
   function device(){
     const d=data.device;
     const b=box("工作手机与开发板","安卓手机通过 USB 连接 ESP32，并将系统电话音频路由到 Boyi Voice。");
@@ -254,6 +287,7 @@
     }
     b.append(p(d.rate?"当前通话采样率 "+d.rate+" Hz":"当前没有蓝牙通话音频"));
     if(roles.device)b.append(actions(button("检查线路",async()=>{await api("check");await new Promise(ok=>setTimeout(ok,1000));await refresh();},true)));
+    if(roles.device)workstation();
     const stop=box("停止联系名单","已屏蔽的号码不再自动拨号或发送短信。");
     for(const x of data.blocked)stop.append(row(strong(x.phone),p(x.reason),p(stamp(x.created))));
     if(!data.blocked.length)stop.append(p("暂无屏蔽记录"));
@@ -296,7 +330,7 @@
     for(const url of urls)URL.revokeObjectURL(url);
     urls.clear();body.replaceChildren();line(data.device);warn(data.device.warning);
     $("gates").textContent=["incoming","outbound","sms"].map((key,i)=>["自动接听","外呼","短信"][i]+(data.config[key]?"已开":"已关")).join(" · ");
-    const pages={home:showHome,batches:showBatches,sessions,incoming:()=>calls(data.calls.filter(c=>c.direction==="IN"),"最近来电"),
+    const pages={home:showHome,batches:showBatches,sessions,incoming:()=>calls(data.calls.filter(c=>["TRIAL","IN"].includes(c.direction)),"最近来电"),
       tasks:()=>calls(data.calls.filter(c=>c.todo),"人工跟进",true),book:()=>book(),device,settings};
     pages[view]();
   }
@@ -329,7 +363,11 @@
     try{
       line(await api("signal"));
       if(["home","tasks","incoming","batches"].includes(view)&&++ticks%4===0&&!root.querySelector("details[open],input:checked,:focus-within"))await refresh();
-    }catch(e){$("device").textContent="无法获取线路状态";}
+    }catch(e){
+      $("device").textContent="无法获取线路状态";
+      const station=body.querySelector("[data-workstation]");
+      if(station)station.textContent="连接状态未知";
+    }
   },2500);
   refresh();
 })();

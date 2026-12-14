@@ -1,0 +1,104 @@
+<Window x:Class="BoyiVoice.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="博益语音工作站" Height="735" Width="1050" MinHeight="548" MinWidth="810" WindowStartupLocation="CenterScreen"
+ Background="#F4F7F6" Foreground="#173C39" FontFamily="Microsoft YaHei UI" FontSize="15">
+ <Grid>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <DockPanel Background="#123D39" LastChildFill="True">
+    <StackPanel DockPanel.Dock="Top" Margin="24,29,12,32">
+      <TextBlock Foreground="White" FontSize="22" FontWeight="Bold" LineHeight="32">博益物流</TextBlock>
+      <TextBlock Foreground="#B5DBD2" FontSize="14">AI 语音工作站</TextBlock>
+    </StackPanel>
+    <TextBlock DockPanel.Dock="Bottom" Foreground="#B5DBD2" Margin="24,8,8,24" FontSize="13">本机试用版　1.0</TextBlock>
+    <ListBox Name="Nav" SelectionChanged="Navigate" BorderThickness="0" Background="Transparent" Margin="12,0" SelectedIndex="0">
+      <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem">
+         <Setter Property="Foreground" Value="#EDF9F5"/><Setter Property="Cursor" Value="Hand"/>
+         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+           <Border x:Name="Tile" Padding="18,13" CornerRadius="7" Margin="0,2" Background="Transparent"><ContentPresenter/></Border>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#22534D"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tile" Property="Background" Value="#367067"/><Setter Property="FontWeight" Value="Bold"/></Trigger>
+           </ControlTemplate.Triggers>
+         </ControlTemplate></Setter.Value></Setter>
+       </Style>
+      </ListBox.ItemContainerStyle>
+      <ListBoxItem>工作台</ListBoxItem><ListBoxItem>语音测试</ListBoxItem><ListBoxItem>电话测试</ListBoxItem><ListBoxItem>本次对话</ListBoxItem><ListBoxItem>设备与配对</ListBoxItem><ListBoxItem>诊断与设置</ListBoxItem>
+    </ListBox>
+  </DockPanel>
+  <Grid Grid.Column="1" Margin="28,22,28,24">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,15">
+    <Button Name="Stop" DockPanel.Dock="Right" Click="StopClick" Content="停止测试 / 交还手机" Background="#974434" IsEnabled="False" Margin="12,0,0,0"/>
+    <StackPanel VerticalAlignment="Center"><TextBlock Name="Status" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite">正在启动独立语音引擎…</TextBlock>
+     <TextBlock Name="Device" Foreground="#506963" FontSize="13">自动接听关闭　·　正式外呼与短信关闭</TextBlock></StackPanel>
+   </DockPanel>
+   <Border Grid.Row="1" Background="White" BorderBrush="#DEE9E5" BorderThickness="1" CornerRadius="13" Padding="26,21">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Name="Scroll">
+    <Grid Name="Pages">
+     <StackPanel>
+      <TextBlock Style="{StaticResource Title}">从一次本地演练开始</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">电脑就能完成试听和模拟查单。连接手机前，请先用耳机检查识别、播报和打断效果。</TextBlock>
+      <Border Background="#EAF5F1" CornerRadius="10" Padding="21,18" Margin="0,0,0,18">
+       <StackPanel>
+        <TextBlock FontWeight="SemiBold" FontSize="17">离线演练</TextBlock>
+        <TextBlock Margin="0,7,0,15">说“我要查运单”，再报一二三四五六七八。听完复述后说“确认”，也可以在播报中插话。</TextBlock>
+        <WrapPanel><Button Content="开始麦克风演练" Click="MicClick" Tag="run"/><Button Content="先试听女声" Background="#365F5B" Click="PreviewClick" Tag="run"/></WrapPanel>
+       </StackPanel>
+      </Border>
+      <TextBlock FontWeight="SemiBold" FontSize="17">用 iPhone 或安卓手机试接听</TextBlock>
+      <TextBlock Style="{StaticResource Hint}" Margin="0,7,0,15">用数据线把 ESP32 接到电脑，手机蓝牙连接 Boyi Voice。输入本人授权的来电号码后，才会接听该号码的测试来电。</TextBlock>
+      <WrapPanel><Button Content="前往电话测试" Click="PhoneTab" Background="#365F5B"/></WrapPanel>
+     </StackPanel>
+     <StackPanel Visibility="Collapsed">
+      <TextBlock Style="{StaticResource Title}">语音测试</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">使用默认音频设备。请佩戴耳机，避免扬声器回声触发打断。演练不保存录音。</TextBlock>
+      <TextBlock>试听文字或演练问题</TextBlock>
+      <TextBox Name="Prompt" MinHeight="82" MaxLength="160" AutomationProperties.Name="试听文字或演练问题">您好，这里是博益物流智能客服。请问您需要查询运单吗？</TextBox>
+      <WrapPanel><Button Content="朗读文字" Click="SpeakClick" Tag="run"/><Button Content="模拟提问" Click="AskClick" Tag="run"/><Button Content="开启麦克风对话" Click="MicClick" Tag="run"/></WrapPanel>
+      <TextBlock Margin="0,18,0,5" FontWeight="SemiBold">支持的演练场景</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">模拟查单、确认单号、转人工、打断、结束通话。演练单号 12345678 仅用于测试。真实业务需要在电话测试中明确选择连接后台。</TextBlock>
+     </StackPanel>
+     <StackPanel Visibility="Collapsed">
+      <TextBlock Style="{StaticResource Title}">电话测试</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">保持手机空闲，确认蓝牙已连接 Boyi Voice。请用另一部手机拨入这台手机，等顶部提示开始等待后再拨号。</TextBlock>
+      <TextBlock>允许接听的来电手机号</TextBlock>
+      <PasswordBox Name="Caller" MaxLength="20" AutomationProperties.Name="允许接听的来电手机号"/>
+      <CheckBox Name="Online" Margin="0,0,0,10" Content="本次连接后台，使用已发布知识、查单与加密录音"/>
+      <TextBlock Style="{StaticResource Hint}">默认仅离线演练，不上传、不录音。勾选后，授权来电的号码、对话及声音将传给后台，可能触发飞书人工提醒。</TextBlock>
+      <CheckBox Name="Consent" Margin="0,0,0,15" Content="我已取得测试许可，并了解此模式的数据处理方式"/>
+      <WrapPanel><Button Content="开启 30 分钟接听" Click="ArmClick" Tag="run"/></WrapPanel>
+      <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0">仅限指定号码，可多次拨入。到时、休眠、断线或停止后请在手机确认通话，恢复后需要手动重新开启。</TextBlock>
+     </StackPanel>
+     <StackPanel Visibility="Collapsed">
+      <TextBlock Style="{StaticResource Title}">本次对话</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">文字仅在本窗口显示。开启后台模式后，已归档的会话请在后台按单号查询。</TextBlock>
+      <TextBox Name="History" Height="225" IsReadOnly="True" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="对话内容"/>
+      <WrapPanel><Button Content="清空窗口记录" Click="ClearClick" Background="#365F5B"/></WrapPanel>
+     </StackPanel>
+     <StackPanel Visibility="Collapsed">
+      <TextBlock Style="{StaticResource Title}">设备与配对</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">仅后台模式需要配对。在 AI 客服的设备管理页生成一次性配对码。授权仅限本机当前 Windows 用户。</TextBlock>
+      <TextBlock>专网工作站地址</TextBlock>
+      <TextBox Name="Endpoint" AutomationProperties.Name="专网工作站地址" MaxLength="200"/>
+      <TextBlock>一次性配对码</TextBlock>
+      <PasswordBox Name="Code" MaxLength="16" AutomationProperties.Name="一次性配对码"/>
+      <WrapPanel><Button Content="绑定工作站" Click="PairClick" Tag="run"/><Button Content="移除本机授权" Click="ForgetClick" Tag="run" Background="#365F5B"/></WrapPanel>
+      <TextBlock Style="{StaticResource Hint}" Margin="0,9,0,0">仅连接博益私有网络，需要后台已启用专用入口。移除本机授权后仍需在后台撤销，才能重新绑定。</TextBlock>
+     </StackPanel>
+     <StackPanel Visibility="Collapsed">
+      <TextBlock Style="{StaticResource Title}">诊断与设置</TextBlock>
+      <TextBlock Name="Hardware" Margin="0,0,0,7">等待引擎检测</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">中文女声 · CosyVoice 300M SFT　/　流式识别 · FunASR　/　语音检测 · Silero VAD</TextBlock>
+      <WrapPanel><Button Content="检查设备" Click="CheckClick" Tag="run"/><Button Content="重启引擎" Click="RestartClick" Background="#365F5B"/></WrapPanel>
+      <TextBlock Name="Report" Margin="0,8,0,18"/>
+      <TextBlock FontWeight="SemiBold" Margin="0,0,0,6">运行和卸载</TextBlock>
+      <TextBlock Style="{StaticResource Hint}">按需开启，不随系统启动。关闭窗口后释放显卡、麦克风和串口。移除时退出程序，删除解压目录和压缩包即可。已归档的云端会话由后台独立管理。</TextBlock>
+     </StackPanel>
+    </Grid>
+    </ScrollViewer>
+   </Border>
+   <StackPanel Grid.Row="2" Margin="1,14,1,0"><TextBlock Name="Latest" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">对话内容会显示在这里</TextBlock>
+     <TextBlock Name="Partial" Foreground="#356E64" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">离线演练只使用模拟数据</TextBlock></StackPanel>
+  </Grid>
+ </Grid>
+</Window>

@@ -342,7 +342,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 
 ## 固定业务模块
 
-- AI 客服独立入口为 `/modules/ai-service`。页面、路由和静态文件统一使用 `ai_service`，录音、发布、设备和业务操作分别鉴权。
+- AI 客服独立入口为 `/modules/ai-service`。页面、路由和静态文件统一使用 `ai_service`，录音、发布、设备和业务操作分别鉴权。工作站配对与撤销归设备权限，测试来电单独标记。
 - 17 个固定模块不再由旧数据库生命周期状态、版本或 Agent 可达性控制；导航、页面、API 与新调用 只依赖代码注册、既有登录/角色权限和各业务自身前置条件。不得重新引入生命周期状态门禁，也不得改变现有模块权限。
 - 插件管理不是固定业务模块，只在“自动化”页投影 Agent 真实 Catalog 中的 `SERVICE_V2` 包；不得把固定模块包装成插件，也不得虚构尚未实现的 Connector 类型。
 - `/settings/modules` 只重定向到 `/settings/accounts`；旧 `/settings/modules/data`、详情和 audit 路径仅为真实 MySQL `super_admin` 保留签名只读兼容，生命周期 POST 不再路由。原 `/settings/system-status` 页面、菜单与 `console.menu.system_status.view` 权限已删除（返回 404）。

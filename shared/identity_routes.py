@@ -40,7 +40,7 @@ def voice_permission(path: str) -> str:
     action = path.rsplit("/", 1)[-1]
     if action in {"publish"}:
         return "voice.publish:operate"
-    if action in {"settings", "check", "accounts"}:
+    if action in {"settings", "check", "accounts", "pair", "revoke", "devices"}:
         return "voice.device:operate"
     if action in {"play", "upload", "hold"}:
         return _level("voice.media", action == "play")

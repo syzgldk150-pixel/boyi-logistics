@@ -10,6 +10,7 @@ from datetime import datetime
 
 from fastapi import WebSocketDisconnect
 from .line import Call
+from .workstation import Workstation
 from .policy import LOCAL, PHONE, candidates, day_start, masked, utc
 from .store import decode, encode, uid
 
@@ -32,6 +33,7 @@ class Service:
         authorize,
         hold,
         accounts,
+        workstation_access=None,
     ):
         self.accounts = accounts
         self.store, self.gateway, self.source, self.track = store, gateway, source, track
@@ -44,6 +46,7 @@ class Service:
         self.last_seen = self.last_store = self.rate = 0
         self.last_error = ""
         self.batch = None
+        self.trial = Workstation(self, workstation_access)
 
     def background(self, coro):
         task = asyncio.create_task(coro)
@@ -73,7 +76,9 @@ class Service:
             speech=self.speech.ready,
             configured=len(self.device_key) >= 32,
             warning=self.last_error,
-            waiting=bool(self.call and self.call.waiting and not self.call.manual),
+            waiting=any(c and c.waiting and not c.manual for c in (self.call, self.trial.call)),
+            trial_online=self.trial.online,
+            trial_busy=bool(self.trial.call),
         )
 
     async def send(self, msg):
@@ -346,7 +351,8 @@ class Service:
         await asyncio.to_thread(save)
 
     async def alert(self, call, reason, callback=False):
-        text = f"【博益 AI 客服】{'回电待办' if callback else '紧急接管'} · {masked(call.phone)}\n{reason}\n{self.console_url}/modules/ai-service#tasks"
+        label = "博益 AI 客服 · 测试来电" if call.local_audio else "博益 AI 客服"
+        text = f"【{label}】{'回电待办' if callback else '紧急接管'} · {masked(call.phone)}\n{reason}\n{self.console_url}/modules/ai-service#tasks"
         try:
             ok = bool(
                 call.cfg.notify_id
@@ -476,6 +482,8 @@ class Service:
                 pass
 
     async def shutdown(self):
+        if self.trial.ws:
+            await self.trial.ws.close()
         if self.socket:
             await self.socket.close()
         for t in list(self.pending):

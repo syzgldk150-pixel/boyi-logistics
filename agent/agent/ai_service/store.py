@@ -227,7 +227,7 @@ class Store:
             counts = tx.one(
                 """SELECT COUNT(CASE WHEN direction='IN' AND (answered IS NOT NULL OR handover IS NOT NULL) THEN 1 END) AS incoming,
                 COUNT(CASE WHEN direction='OUT' THEN 1 END) AS outgoing,
-                COUNT(CASE WHEN state='MISSED' THEN 1 END) AS missed FROM voice_calls WHERE started>=%s""",
+                COUNT(CASE WHEN state='MISSED' THEN 1 END) AS missed FROM voice_calls WHERE direction<>'TRIAL' AND started>=%s""",
                 day_start(),
             )
             counts.update(
@@ -236,7 +236,12 @@ class Store:
                     day_start(),
                 )
             )
-            counts.update(tx.one("SELECT COUNT(*) AS todo FROM voice_followups WHERE state<>'DONE'"))
+            counts.update(
+                tx.one(
+                    """SELECT COUNT(*) AS todo FROM voice_followups f JOIN voice_calls c ON c.id=f.call_id
+                    WHERE f.state<>'DONE' AND c.direction<>'TRIAL'"""
+                )
+            )
             batches = tx.all(
                 "SELECT * FROM voice_batches WHERE state IN ('DRAFT','RUNNING','PAUSED') ORDER BY created DESC"
             )

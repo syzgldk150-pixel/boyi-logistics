@@ -83,7 +83,10 @@ def edit(service, actor, op, data):
             tx.audit(actor, op, key)
             return {"phone": row["phone"]}
         elif op == "block":
-            phone = tx.one("SELECT phone FROM voice_calls WHERE id=%s", key)["phone"]
+            call = tx.one("SELECT phone,direction FROM voice_calls WHERE id=%s", key)
+            phone = call["phone"]
+            if call["direction"] == "TRIAL":
+                raise ValueError("测试通话不能加入正式屏蔽名单")
             if not PHONE.fullmatch(phone):
                 raise ValueError("没有可屏蔽的手机号码")
             tx.run("INSERT IGNORE INTO voice_blocklist VALUES(%s,'员工停止联系',%s)", phone, utc())
@@ -118,6 +121,15 @@ async def action(s, actor, op, data):
     key = data.get("id", "")
     if not isinstance(key, str) or (key and not re.fullmatch("[a-f0-9]{32}", key)):
         raise ValueError("记录编号无效")
+    if op in {"pair", "revoke", "devices"}:
+        async with s.trial.lock:
+            if op == "devices":
+                return await asyncio.to_thread(s.trial.device)
+            result = await asyncio.to_thread(s.trial.edit, op, actor)
+            if op == "revoke" and s.trial.ws:
+                s.trial.last = 0
+                await s.trial.ws.close()
+            return result
     if op == "status":
         q = data.get("bill", "").strip()
         if q:
@@ -204,6 +216,10 @@ def router(admin, access):
             return JSONResponse(
                 api_failure("VOICE_UNAVAILABLE", "客服服务或数据来源暂不可用，请核实设备及账号状态。"), 503
             )
+
+    @routes.websocket("/voice/v1/local")
+    async def workstation(websocket: WebSocket):
+        await websocket.app.state.voice.trial.connect(websocket)
 
     @routes.websocket("/voice/v1/device")
     async def device(websocket: WebSocket):

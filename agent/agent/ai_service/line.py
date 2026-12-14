@@ -13,6 +13,7 @@ from .store import encode, uid
 class Call:
     def __init__(self, service, cid, phone, outbound, cfg, book, item=None):
         self.s = service
+        self.local_audio = getattr(service, "local_audio", False) is True
         self.id, self.phone, self.outbound, self.item = cid, phone, outbound, item
         self.cfg, self.book = cfg, book
         self.dialog = Dialog(book, service.gateway, service.track, cid)
@@ -51,10 +52,11 @@ class Call:
         return await asyncio.to_thread(self.s.store.run, sql, *args)
 
     def start_audio(self):
-        if not self.active or not self.rate or self.manual or self.reader or self.done:
+        if not self.active or not self.rate or self.manual or self.reader or self.done or self.tape or self.privacy:
             return
         self.tape = Tape(self.rate)
-        self.reader = self.spawn(self.listen())
+        if not self.local_audio:
+            self.reader = self.spawn(self.listen())
         self.turn = self.spawn(
             self.say(Reply(NOTICE + (self.book.arrival if self.outbound else self.book.greeting), "notice"))
         )
@@ -80,7 +82,7 @@ class Call:
             self.spawn(self.handoff("录音达到单段上限，需人工接手"))
             return
         self.tape.append(rx, raw[len(rx) :])
-        if not self.reader.done():
+        if self.reader and not self.reader.done():
             self.frames.put_nowait(rx)
 
     async def interrupt(self):
@@ -123,7 +125,7 @@ class Call:
         else:
             if result.action == "refused":
                 self.refused = True
-                if PHONE.fullmatch(self.phone):
+                if not self.local_audio and PHONE.fullmatch(self.phone):
                     await self.sql(
                         "INSERT IGNORE INTO voice_blocklist VALUES (%s,'客户拒收或错号',%s)", self.phone, utc()
                     )
@@ -136,28 +138,32 @@ class Call:
         serial = self.serial
         self.spoken.clear()
         try:
-            size = self.rate // 25
-            offset = 0
-            start = None
-            async for buf in self.s.speech.synthesize(result.text, self.rate):
-                if not size or len(buf) % 2:
-                    raise ValueError("合成帧错误")
-                if start is None:
-                    start = time.monotonic()
-                for p in range(0, len(buf), size):
-                    if serial != self.serial or self.manual or self.done:
-                        return
-                    frame = buf[p : p + size]
-                    await self.s.send("PLAY " + base64.b64encode(frame).decode())
-                    offset += len(frame)
-                    deadline = start + offset / (2 * self.rate)
-                    await asyncio.sleep(max(0, deadline - time.monotonic() - 0.10))
-                    if time.monotonic() - deadline > 0.04:
-                        start = time.monotonic() - offset / (2 * self.rate)
-            if not offset:
-                raise ValueError("未收到合成音频")
-            await self.s.send("DRAIN " + str(serial))
-            await asyncio.wait_for(self.spoken.wait(), 5)
+            if self.local_audio:
+                await self.s.send(f"SAY {serial} {result.text.replace(chr(10), ' ').replace(chr(13), ' ')}")
+                await asyncio.wait_for(self.spoken.wait(), 90)
+            else:
+                size = self.rate // 25
+                offset = 0
+                start = None
+                async for buf in self.s.speech.synthesize(result.text, self.rate):
+                    if not size or len(buf) % 2:
+                        raise ValueError("合成帧错误")
+                    if start is None:
+                        start = time.monotonic()
+                    for p in range(0, len(buf), size):
+                        if serial != self.serial or self.manual or self.done:
+                            return
+                        frame = buf[p : p + size]
+                        await self.s.send("PLAY " + base64.b64encode(frame).decode())
+                        offset += len(frame)
+                        deadline = start + offset / (2 * self.rate)
+                        await asyncio.sleep(max(0, deadline - time.monotonic() - 0.10))
+                        if time.monotonic() - deadline > 0.04:
+                            start = time.monotonic() - offset / (2 * self.rate)
+                if not offset:
+                    raise ValueError("未收到合成音频")
+                await self.s.send("DRAIN " + str(serial))
+                await asyncio.wait_for(self.spoken.wait(), 5)
             if self.manual or self.done or self.serial != serial:
                 return
             self.update(result.text, "客服")

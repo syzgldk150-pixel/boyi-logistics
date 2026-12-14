@@ -158,7 +158,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 | Agent 自动化能力 | `agent/ + feishu/ + tools/` | `docs/agent_automation/` | 飞书机器人承载的全部能力都在此（直接插件/reader / 预览确认 / 账号登录） |
 | 自动化插件平台 | `agent/automation_plugins/`、`service_v2_plugins/`、`plugin_core_adapters/` | `../docs/plugin-platform-v2.md`、`service_v2_plugins/README.md` | 生产只运行 Service V2 ZIP、Host API 与 Direct Invocation；R7 车线每日打卡独立 V2 包见 `docs/r7_vehicle_checkin.md` |
 | 客服 AI 辅助与插件处理流程（内部，AI 阶段 0–5） | `agent/ai_tasks/`、`agent/customer_service_ai.py`、`agent/tms_runtime/problem_live.py`、`agent/plugin_flow_editor.py`、`../shared/ai_tasks/`、`../shared/customer_service_ai.py`、`../shared/plugin_flow.py`、`service_v2_plugins/customer_problem_auto_reply_v2/` | `docs/customer_service/module_overview.md`、`../docs/plugin-platform-v2.md` | 已发布（迁移 074–077）：共用 AI 任务网关；客服建议、案例库、模板、授权自动回复；插件积木流程与一句话调整。自动回复插件尚未在生产启用。2026-12-04 起问题件只认原平台（实时读取、迁移 101、学习扫描、自动回复 1.2.0 飞书通知；采集插件、数据源页与采集表随迁移 102 删除），已于 2026-12-04 发布 |
-| AI客服 | `agent/ai_service/`、`voice_composition.py` | `docs/ai_service/` | 电话客服单线试点，设备源码在仓库根目录 `devices/`，接听、外呼及短信默认关闭 |
+| AI客服 | `agent/ai_service/`、`voice_composition.py` | `docs/ai_service/` | 电话客服单线试点，设备源码在仓库根目录 `devices/`，本地工作站使用独立的测试线路，接听、外呼及短信默认关闭 |
 | 通用规范 | — | `docs/common/` | 活跃 |
 
 ---
