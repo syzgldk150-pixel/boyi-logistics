@@ -1,0 +1,145 @@
+import base64
+import io
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+from hfp_trial import Admission, Board, mobile, prompt
+
+CALLER = "1" + "3" + "0" * 9
+
+
+class LineTest(unittest.TestCase):
+    def test_unmatched_incoming(self):
+        gate = Admission(CALLER)
+        self.assertIsNone(gate.command("ANSWER"))
+        self.assertEqual(gate.observe("RING"), [])
+        self.assertEqual(gate.observe("NUMBER 1" + "5" + "0" * 9), [])
+        self.assertTrue(gate.finished)
+        self.assertIsNone(gate.command("ANSWER"))
+        self.assertEqual(gate.observe("PCM AAAA"), [])
+
+    def test_whitelisted_once(self):
+        for reverse in (True, False):
+            gate = Admission(CALLER)
+            events = ["RING", "NUMBER +86" + CALLER]
+            if reverse:
+                events.reverse()
+            self.assertEqual(gate.observe(events[0]), [])
+            self.assertEqual(gate.observe(events[1]), ["RING", "NUMBER " + CALLER])
+            self.assertEqual(gate.observe("STATE 1 1 0"), ["STATE 1 1 0 0"])
+            self.assertEqual(gate.observe("PCM AAAA"), [])
+            self.assertEqual(gate.command("ANSWER"), "TESTANSWER")
+            self.assertIsNone(gate.command("ANSWER"))
+            self.assertIsNone(gate.command("HANG"))
+            self.assertEqual(gate.observe("ACTIVE"), ["ACTIVE"])
+            self.assertEqual(gate.observe("RATE 16000"), ["RATE 16000"])
+            self.assertEqual(gate.observe("PCM AAAA"), ["PCM AAAA"])
+            self.assertEqual(gate.command("PLAY AAAA"), "PLAY AAAA")
+            self.assertEqual(gate.observe("TAKEN"), ["TAKEN"])
+            self.assertIsNone(gate.command("HANG"))
+            self.assertIsNone(gate.command("PLAY AAAA"))
+            self.assertEqual(gate.observe("PCM AAAA"), [])
+
+    def test_refuse_outbound_and_injection(self):
+        gate = Admission(CALLER)
+        gate.active = True
+        self.assertIsNone(gate.command("TESTPAIR"))
+        for msg in ["SMS id", "DIAL " + CALLER, "HANG\n@DIAL", "PLAY .", "PLAY " + "X" * 900]:
+            self.assertIsNone(gate.command(msg))
+            with self.assertRaises(ValueError):
+                Board(None).send(msg)
+        self.assertEqual(mobile("private"), "")
+        self.assertEqual(mobile("+86 " + CALLER), CALLER)
+
+    def test_in_band_ringtone(self):
+        gate = Admission(CALLER)
+        gate.observe("RING")
+        self.assertEqual(gate.observe("RATE 8000"), [])
+        gate.observe("NUMBER " + CALLER)
+        gate.command("ANSWER")
+        gate.observe("ACTIVE")
+        self.assertEqual(gate.observe("STATE 1 1 8000"), ["STATE 1 1 8000 0", "RATE 8000"])
+        self.assertEqual(gate.observe("STATE 1 1 8000"), ["STATE 1 1 8000 0"])
+
+    def test_stale_calls(self):
+        with patch("hfp_trial.time.monotonic") as clock:
+            clock.return_value = 1
+            gate = Admission(CALLER)
+            gate.observe("RING")
+            clock.return_value = 12
+            self.assertEqual(gate.observe("NUMBER " + CALLER), [])
+            self.assertIsNone(gate.command("ANSWER"))
+            clock.return_value = 102
+            self.assertEqual(gate.observe("RING"), [])
+            self.assertTrue(gate.finished)
+
+    def test_national_prefix_is_exact(self):
+        for prefix in ("+86", "0086", "86", ""):
+            self.assertEqual(mobile(prefix + CALLER), CALLER)
+        for prefix in ("+1", "001", "+8686", "0", "00", "86x"):
+            self.assertFalse(mobile(prefix + CALLER))
+
+    def test_manual_silences_and_waits_for_end(self):
+        gate = Admission(CALLER)
+        gate.observe("RING")
+        gate.observe("NUMBER " + CALLER)
+        gate.command("ANSWER")
+        gate.observe("ACTIVE")
+        self.assertEqual(gate.observe("TAKEN"), ["TAKEN"])
+        self.assertFalse(gate.finished)
+        self.assertEqual(gate.observe("STATE 1 1 0"), ["STATE 1 1 0 0"])
+        self.assertIsNone(gate.command("HANG"))
+        self.assertEqual(gate.observe("PCM AAAA"), [])
+        self.assertEqual(gate.observe("END"), ["END"])
+        self.assertTrue(gate.finished)
+
+    def test_offline_sound_and_hang_receipt(self):
+        for rate in (8000, 16000):
+            for final_event, success in [("END", True), ("LOST", False)]:
+                with self.subTest(rate=rate, event=final_event):
+                    clock = [10]
+                    commands = []
+                    voice = b"\xff\x01" * (rate // 50)
+                    frame = "PCM " + base64.b64encode(voice[:320] + voice[:320]).decode()
+                    series = iter(
+                        [
+                            ["RING", "NUMBER " + CALLER],
+                            ["ACTIVE", "STATE 1 1 %d" % rate],
+                            [frame, "DONE 1"],
+                            [frame],
+                            [],
+                            ["TAKEN", final_event],
+                        ]
+                    )
+
+                    class FakeBoard:
+                        def send(self, command):
+                            commands.append(command)
+
+                        def events(self):
+                            clock[0] += 3
+                            return next(series)
+
+                    progress = []
+                    output = io.StringIO()
+                    with patch("hfp_trial.time.monotonic", side_effect=lambda: clock[0]), redirect_stdout(output):
+                        ok = prompt(FakeBoard(), Admission(CALLER), {rate: voice}, progress.append)
+                    self.assertEqual(ok, success)
+                    self.assertNotIn(CALLER, output.getvalue() + "".join(progress))
+                    self.assertEqual(
+                        commands, ["TESTANSWER", "PLAY " + base64.b64encode(voice).decode(), "DRAIN 1", "HANG"]
+                    )
+
+    def test_missing_caller_or_manual_pickup_is_never_answered(self):
+        for event in ("MANUAL", "MISSED", "LOST"):
+            gate = Admission(CALLER)
+            gate.observe("RING")
+            gate.observe(event)
+            self.assertIsNone(gate.command("ANSWER"))
+            self.assertEqual(gate.observe("NUMBER " + CALLER), [])
+            self.assertTrue(gate.finished)
+
+
+if __name__ == "__main__":
+    unittest.main()
