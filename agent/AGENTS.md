@@ -158,7 +158,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 | Agent 自动化能力 | `agent/ + feishu/ + tools/` | `docs/agent_automation/` | 飞书机器人承载的全部能力都在此（直接插件/reader / 预览确认 / 账号登录） |
 | 自动化插件平台 | `agent/automation_plugins/`、`service_v2_plugins/`、`plugin_core_adapters/` | `../docs/plugin-platform-v2.md`、`service_v2_plugins/README.md` | 生产只运行 Service V2 ZIP、Host API 与 Direct Invocation；R7 车线每日打卡独立 V2 包见 `docs/r7_vehicle_checkin.md` |
 | 客服 AI 辅助与插件处理流程（内部，AI 阶段 0–5） | `agent/ai_tasks/`、`agent/customer_service_ai.py`、`agent/tms_runtime/problem_live.py`、`agent/plugin_flow_editor.py`、`../shared/ai_tasks/`、`../shared/customer_service_ai.py`、`../shared/plugin_flow.py`、`service_v2_plugins/customer_problem_auto_reply_v2/` | `docs/customer_service/module_overview.md`、`../docs/plugin-platform-v2.md` | 已发布（迁移 074–077）：共用 AI 任务网关；客服建议、案例库、模板、授权自动回复；插件积木流程与一句话调整。自动回复插件尚未在生产启用。2026-12-04 起问题件只认原平台（实时读取、迁移 101、学习扫描、自动回复 1.2.0 飞书通知；采集插件、数据源页与采集表随迁移 102 删除），已于 2026-12-04 发布 |
-| AI客服 | `agent/ + feishu/`（规划中） | `docs/ai_service/` | 暂未开发；待启动后从 Agent 自动化能力剥离客户对话能力 |
+| AI客服 | `agent/ai_service/`、`voice_composition.py` | `docs/ai_service/` | 电话客服单线试点，设备源码在仓库根目录 `devices/`，接听、外呼及短信默认关闭 |
 | 通用规范 | — | `docs/common/` | 活跃 |
 
 ---
@@ -181,7 +181,7 @@ docs/
 ├── business_module_lifecycle.md      # 固定模块与旧生命周期只读兼容
 ├── rules_and_definitions.md          # 业务规则与术语
 ├── ai_service/
-│   └── module_overview.md           # planned：AI客服定位与上下游
+│   └── module_overview.md           # AI 客服启用边界与联调
 ├── agent_automation/
 │   └── module_overview.md           # 模块文档：飞书直接插件/reader / 预览确认 / 账号登录
 ├── customer_service/
@@ -260,7 +260,7 @@ docs/
 
 ## 固定模块与旧生命周期只读兼容
 
-- `shared/business_modules.py` 定义 16 个固定模块身份；固定模块的新调用 不再查询或锁定旧生命周期行，其可用性只受代码路由、调用方身份权限和各业务自身前置条件约束。`migrations/027_business_module_lifecycle.sql`、历史表和 Lite 审计继续保留且不得改写；历史迁移固定保留 14 行 seed，不得为 Harness 或监控查询改写；`/internal/v1/admin/modules` 只保留签名管理员读取目录、详情和审计，生命周期 POST 已移除。迁移合同仍在 seed 前精确校验结构且只补齐历史缺行。
+- `shared/business_modules.py` 定义 17 个固定模块身份；固定模块的新调用 不再查询或锁定旧生命周期行，其可用性只受代码路由、调用方身份权限和各业务自身前置条件约束。`migrations/027_business_module_lifecycle.sql`、历史表和 Lite 审计继续保留且不得改写；历史迁移固定保留 14 行 seed，不得为 Harness 或监控查询改写；`/internal/v1/admin/modules` 只保留签名管理员读取目录、详情和审计，生命周期 POST 已移除。迁移合同仍在 seed 前精确校验结构且只补齐历史缺行。
 - `query_automation_operations` 的查询与 direct reader 接线位于 `agent/business_query.py` / `main.py`，只接受闭合中国业务日期，按同一只读快照聚合当前 Invocation 状态和新鲜度；未知写不计成功。飞书“经营摘要/经营情况”在 `direct_tool_router.py` / `core.py`，复用财务日期与管理员绑定；金额、客户收入和异常历史均不得猜测。
 
 

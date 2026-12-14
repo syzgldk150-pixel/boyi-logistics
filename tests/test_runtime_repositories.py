@@ -280,7 +280,7 @@ class RuntimeRepositoryTests(unittest.TestCase):
         migrations = module.discover_migrations(project_root / "agent" / "migrations")
 
         self.assertEqual(
-            [f"{number:03d}" for number in range(1, 123)],
+            [f"{number:03d}" for number in range(1, 124)],
             [version for version, _ in migrations],
         )
         self.assertEqual(

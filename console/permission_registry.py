@@ -71,6 +71,7 @@ CONSOLE_PERMISSION_REGISTRATIONS = register_console_permissions(
         ConsolePermissionRegistration("console.menu.line_waybills.view", "line_waybills", "查看专线运单管理", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.tracking.view", "tracking", "查看物流跟踪", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.receipts.view", "receipts", "查看回单管理", _ALL_ADMIN_ROLES),
+        ConsolePermissionRegistration("console.menu.ai_service.view", "ai_service", "查看 AI 客服", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.customer_service.view", "customer_service", "查看问题件处理", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.complaints.view", "complaints", "查看投诉/仲裁", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.finance_books.view", "finance_books", "查看账套管理", _ALL_ADMIN_ROLES),

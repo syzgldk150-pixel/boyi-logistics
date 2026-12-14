@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 数据库迁移
+
+`123_ai_service.sql` 在运行库新增 12 张 `voice_*` 表和一行默认关闭的设置。先执行顺序迁移，再启动 Agent。回退程序前先停批次、结束通话，保留表及加密媒体目录。详见 [AI 客服](ai_service/module_overview.md)。
 
 迁移 116–122 将既有账务归入原公司账套，按需留档并另建标准账套。结构扩展、外键重建、运行库投影和回退要求见[多账套迁移手册](../../docs/finance_books.md#迁移和回退)。
 

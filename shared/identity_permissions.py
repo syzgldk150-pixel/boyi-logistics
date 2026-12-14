@@ -27,6 +27,10 @@ from shared.plugin_management import management_for
 CONSOLE_MODULES = {
     "business.query": ("业务查询", "寄件运单、物流轨迹和回单查询", False),
     "waybill.write": ("运单录入", "可见：打开录单与 OCR 页面；可操作：开单、修改、绑定平台运单", True),
+    "ai_service": ("AI 客服", "查看会话和名单，可操作时可发起通知、处理待办和起草知识", True),
+    "voice.publish": ("客服知识发布", "发布或恢复已审核的对客知识", True),
+    "voice.media": ("客服录音", "可见时可回放，可操作时可补传或保留录音", True),
+    "voice.device": ("客服设备管理", "设置线路、通知时间、业务账号和提醒对象", True),
     "customer_service": ("问题件处理", "含投诉/仲裁。可见：查看问题件、投诉与仲裁；可操作：回复、登记、处理投诉仲裁、审核回单", True),
     "receipt.share": ("客户共享", "可见：查看共享链接；可操作：维护规则，生成、停用、重置链接", True),
     "dispatch": ("货拉拉调度", "线路规划与询价", False),

@@ -1,4 +1,4 @@
-"""Immutable, code-owned catalog for the sixteen fixed Console modules.
+"""Immutable, code-owned catalog for the seventeen fixed Console modules.
 
 Legacy lifecycle records remain readable for audit compatibility only. They
 never supply a module implementation, menu entry, permission, runtime
@@ -122,15 +122,15 @@ def register_business_modules(items: Iterable[BusinessModuleCode]) -> tuple[Busi
     """Validate the exact source-owned module set once, at import time."""
 
     catalog = tuple(items)
-    if len(catalog) != 16:
-        raise ValueError("business module catalog must contain exactly 16 current menu identities")
+    if len(catalog) != 17:
+        raise ValueError("business module catalog must contain exactly 17 current menu identities")
     if any(not isinstance(item, BusinessModuleCode) for item in catalog):
         raise TypeError("business module catalog entries must be BusinessModuleCode")
     codes = tuple(item.module_code for item in catalog)
     if len(set(codes)) != len(codes):
         raise ValueError("business module codes must be unique")
     if set(codes) != {
-        "overview", "waybill_entry", "waybill_query", "tracking", "receipts", "customer_service",
+        "overview", "waybill_entry", "waybill_query", "tracking", "receipts", "customer_service", "ai_service",
         "finance", "dispatch", "line_haul", "automations", "warehouse_monitor", "harness", "handbook",
         "automation_accounts", "llm_settings", "system_settings",
     }:
@@ -157,6 +157,7 @@ BUSINESS_MODULE_CATALOG = register_business_modules(
         _module("waybill_query", "/waybills", "寄件运单查询", disable_allowed=True, api_prefixes=("/waybills",), tool_names=("query_waybill",)),
         _module("tracking", "/tracking", "物流跟踪", disable_allowed=True, api_prefixes=("/tracking",), internal_extensions=("tracking.ronghui.source_adapter", "tracking.yunda.source_adapter", "tracking.line_haul.source_adapter"), tool_names=("track_waybill",)),
         _module("receipts", "/receipts", "回单管理", disable_allowed=True, api_prefixes=("/receipts",), tool_names=("receipts_sync", "receipts_audit")),
+        _module("ai_service", "/modules/ai-service", "AI 客服", disable_allowed=True, api_prefixes=("/ai-service",)),
         _module("customer_service", "/modules/customer-service", "问题件处理", disable_allowed=True, api_prefixes=("/customer-service",), internal_extensions=("customer_service.ronghui.problem_source_adapter", "customer_service.yunda.problem_source_adapter"), tool_names=("customer_service_problem_query", "customer_service_problem_detail", "customer_service_problem_fetch_attachment", "customer_service_problem_mark_read", "customer_service_problem_reply", "customer_service_problem_publish", "customer_service_problem_upload_attachment", "customer_service_problem_process", "customer_service_problem_lookup"), sub_menus=(("complaints", "/modules/customer-service/complaints"),)),
         _module("finance", "/modules/finance", "财务模块", disable_allowed=True, api_prefixes=("/finance",), internal_extensions=("finance.general_ledger",), tool_names=("query_business_finance",), sub_menus=(("finance_books", "/modules/finance/books"), ("finance_orders", "/modules/finance/orders"), ("finance_cashier", "/modules/finance/cashier"), ("finance_funds", "/modules/finance/funds"), ("finance_payroll", "/modules/finance/payroll"), ("finance_assets", "/modules/finance/assets"), ("finance_best_bills", "/modules/finance/best-bills"), ("finance_ronghui_bills", "/modules/finance/ronghui-bills"), ("finance_yunda_bills", "/modules/finance/yunda-bills"), ("finance_delivery_bills", "/modules/finance/delivery-bills"))),
         _module("dispatch", "/dispatch", "货拉拉调度", disable_allowed=True, api_prefixes=("/dispatch",)),

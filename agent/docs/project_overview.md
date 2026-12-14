@@ -4,7 +4,7 @@ type: 架构文档
 tags: [项目总览, Agent控制平面, OCR, 价格获取, 财务工作台, 财务对账, 车辆调度, AI客服]
 related: [code_navigation_index.md, database_migrations.md, ocr/module_overview.md, finance_module.md, dispatch/module_overview.md, ai_service/module_overview.md]
 status: active
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 物流 Agent 项目总览
@@ -56,7 +56,7 @@ updated: 2026-12-13
 ## 项目定位
 
 `物流 Agent` 是统一承接物流业务数据、流程和服务的 Agent + Console 双服务项目，不是单一 OCR
-工具。`shared/business_modules.py` 是当前 16 个 Console 菜单身份的唯一不可变代码目录：
+工具。`shared/business_modules.py` 是当前 17 个 Console 菜单身份的唯一不可变代码目录：
 
 | 模块代码 | 菜单 | 主页面 | 运行身份 |
 |---|---|---|---|
@@ -65,6 +65,7 @@ updated: 2026-12-13
 | `waybill_query` | 寄件运单查询 | `/waybills` | 固定模块 |
 | `tracking` | 物流跟踪 | `/tracking` | 固定模块 |
 | `receipts` | 回单管理 | `/receipts` | 固定模块 |
+| `ai_service` | AI 客服 | `/modules/ai-service` | 固定模块 |
 | `customer_service` | 问题件处理（2026-12-02 由“客户服务”改名并归入“运单业务”；子页“投诉/仲裁” `/modules/customer-service/complaints`） | `/modules/customer-service` | 固定模块 |
 | `finance` | 财务模块（子菜单：财务账簿、融辉对账单、韵达对账单、派件账单） | `/modules/finance` | 固定模块 |
 | `dispatch` | 货拉拉调度 | `/dispatch` | 固定模块 |
@@ -103,7 +104,7 @@ updated: 2026-12-13
 - OCR、运单、跟踪、回单、客服、调度、自动化、账号、智能模型和系统管理均沿既有页面与服务边界运行。
 - 财务模块：旧融辉账户收支账本与统计查询抓取插件已由迁移 067（2026-11）退役，按《小企业会计准则》分期重建为权责发生制总账，数据来源改由连接器提交。
 - `车辆调度` 当前为 `map_only`：高德地图、路线规划与本地试算；没有真实货拉拉派单、车辆或平台接口。
-- 面向客户的独立 AI 客服模块仍未建立；现有固定命令、受限只读查询和客服工作台分别由 `agent/`、`feishu/` 与 Console 既有链路承载。
+- [AI 客服](ai_service/module_overview.md) 管理单线电话接听、到货通知和单号会话。真机联调期间保持对客开关关闭。
 - Agent 公开面只保留精简 `/health`、飞书事件入口和带独立 Webhook Token 的 `/webhook/*`；主要管理与业务代理接口位于 `/internal/v1/*`。`/chat`、`/run-tool` 等旧入口只作为继续鉴权的 deprecated 兼容层，不得新增调用方。
 - 调度模板、TMS 兼容接口和共享登录态仍由 Agent 承载；Console 通过受控内部接口访问，不把 `/tms/*` 当作新的控制平面写入口。
 - Phase 7 迁移所需的飞书表格、Webhook 等资源配置统一保存在 Agent MySQL 的 `workflow_resources` 表中，不再依赖 N8N sqlite；Console 只读取闭合安全 descriptor，不直接读取 Token、表格 ID、范围、路径或原始配置。

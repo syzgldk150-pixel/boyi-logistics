@@ -140,6 +140,7 @@ from agent.fee_drafts_api import create_fee_drafts_router
 from agent.fee_rules_api import create_fee_quotes_router, create_fee_rules_router
 from agent.delivery_bills_api import balance_types_reader_for, create_delivery_bills_router, settlement_reader_for
 from agent.handbook_api import create_handbook_router
+from agent.ai_service.api import router as voice_router
 from agent.handbook_try_api import create_handbook_try_router
 from agent.knowledge_watch_api import create_knowledge_watch_router
 from agent.review_api import create_review_router
@@ -951,6 +952,14 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     # A clock tick also covers missed runs after a hold. The DB admits one scheduled check per business day.
     scheduler.add_job(check_finance_day, "cron", minute="0,15,30,45", id="finance.daily-check",
                       coalesce=True, max_instances=1, replace_existing=True, misfire_grace_time=900)
+    from voice_composition import create_voice
+
+    app.state.voice = create_voice(runtime.memory.connection_factory, ai_task_gateway,
+                                   project_policy_service.identity_access, scheduler_release_hold_requested)
+    await asyncio.to_thread(app.state.voice.store.recover)
+    services.push_async_callback(app.state.voice.shutdown)
+    scheduler.add_job(app.state.voice.clock, "cron", minute="*", id="voice.pickup-preview",
+                      coalesce=True, max_instances=1, replace_existing=True, misfire_grace_time=35)
     scheduler.start(paused=release_hold)
     logger.info(
         "APScheduler started with %d jobs state=%s",
@@ -1002,6 +1011,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
 
 
 app = FastAPI(title="Logistics Agent", version="0.1.0", lifespan=lifespan)
+app.include_router(voice_router(
+    lambda request: _require_console_admin_request(request),
+    lambda actor, permission: _automation_project_policies().identity_access.allows(actor, permission),
+))
 app.include_router(tms_router, deprecated=True)
 app.include_router(tms_router, prefix="/internal/v1")
 app.include_router(

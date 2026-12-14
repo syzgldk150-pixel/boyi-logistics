@@ -36,6 +36,17 @@ def _level(module: str, read: bool) -> str:
     return f"{module}:{'view' if read else 'operate'}"
 
 
+def voice_permission(path: str) -> str:
+    action = path.rsplit("/", 1)[-1]
+    if action in {"publish"}:
+        return "voice.publish:operate"
+    if action in {"settings", "check", "accounts"}:
+        return "voice.device:operate"
+    if action in {"play", "upload", "hold"}:
+        return _level("voice.media", action == "play")
+    return _level("ai_service", action in {"status", "signal", "version", "try"})
+
+
 def console_permission(method: str, path: str) -> str:
     path = path.rstrip("/") or "/"
     read = method.upper() in {"GET", "HEAD"} or path in _READ_POSTS
@@ -73,6 +84,10 @@ def console_permission(method: str, path: str) -> str:
         return SUPER_ADMIN
     if _under(path, "/finance") or _under(path, "/modules/finance"):
         return _level("finance", read)
+    if path == "/modules/ai-service":
+        return "ai_service:view"
+    if _under(path, "/ai-service"):
+        return voice_permission(path)
     if _under(path, "/customer-service") or _under(path, "/modules/customer-service"):
         return _level("customer_service", read)
     if path == "/receipts/shares/access-code":
@@ -155,6 +170,8 @@ def agent_permission(method: str, path: str) -> str:
         return business_permission(path.rsplit("/", 1)[-1])
     if _under(path, "/internal/v1/admin/accounts"):
         return _level("accounts.manage", read)
+    if _under(path, "/internal/v1/admin/ai-service"):
+        return voice_permission(path)
     if _under(path, "/internal/v1/admin/customer-service"):
         reads = {"/internal/v1/admin/customer-service/ai/suggest", "/internal/v1/admin/customer-service/ai/status",
                  "/internal/v1/admin/customer-service/ai/stats"}

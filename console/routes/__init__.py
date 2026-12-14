@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import (
+    ai_service,
     auth,
     automation,
     business_modules,
@@ -33,6 +34,7 @@ class ConsoleRouteDispatcher:
 
     _ROUTERS = (
         auth,
+        ai_service,
         business_modules,
         harness,
         handbook,

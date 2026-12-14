@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}AI 客服 | {{ app_title }}{% endblock %}
+{% block breadcrumb %}AI 客服{% endblock %}
+{% block subtitle %}电话咨询与自提到货通知{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/ai_service.css?v=20261214-1">{% endblock %}
+{% block page_actions %}
+<button id="voice-refresh" class="ghost-btn" type="button"><i data-feather="refresh-cw"></i>刷新</button>
+{% if voice_roles.operate %}<button class="primary-btn" id="voice-preview" type="button"><i data-feather="list"></i>生成通知名单</button>{% endif %}
+{% endblock %}
+{% block content %}
+<section class="voice" id="voice-root" data-roles="{{ voice_roles | tojson | forceescape }}">
+  <div class="voice-line">
+    <strong><i data-feather="phone-call"></i> 工作线路</strong>
+    <span id="voice-device">正在读取设备状态</span>
+    <span id="voice-gates"></span>
+  </div>
+  <nav class="voice-tabs" aria-label="客服功能">
+    {% for key,label in [('home','客服工作台'),('batches','到货通知'),('sessions','客户会话'),('incoming','来电记录'),('tasks','人工待办'),('book','知识库'),('device','设备管理'),('settings','客服设置')] %}
+    <a href="#{{ key }}" data-view="{{ key }}">{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <div id="voice-wait" role="alert" hidden>客户正在等待人工接听，请在工作手机上点击“人工接手当前电话”。</div>
+  <div id="voice-error" role="alert" hidden></div>
+  <div id="voice-body" aria-live="polite">正在获取客服数据…</div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/ai_service.js?v=20261214-2"></script>{% endblock %}

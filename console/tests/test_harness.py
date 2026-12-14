@@ -139,9 +139,9 @@ def _message_result() -> dict:
 
 def test_harness_is_a_fixed_core_module_after_the_warehouse_monitor_entry() -> None:
     menu_ids = tuple(item.menu_id for item in CONSOLE_MENU_REGISTRATIONS)
-    assert len(BUSINESS_MODULE_CATALOG) == 16
-    # 16 个模块，另有 10 个财务子菜单、投诉/仲裁及专线运单管理。
-    assert len(CONSOLE_MENU_REGISTRATIONS) == 28
+    assert len(BUSINESS_MODULE_CATALOG) == 17
+    # 17 个模块，另有 10 个财务子菜单、投诉/仲裁及专线运单管理。
+    assert len(CONSOLE_MENU_REGISTRATIONS) == 29
     assert menu_ids.index("line_waybills") == menu_ids.index("waybill_query") + 1
     assert menu_ids.index("warehouse_monitor") == menu_ids.index("automations") + 1
     assert menu_ids.index("harness") == menu_ids.index("warehouse_monitor") + 1

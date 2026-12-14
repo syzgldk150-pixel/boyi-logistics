@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' version '8.8.2' }
+android {
+    namespace 'cn.boyi.phone'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'cn.boyi.phone'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation 'com.github.mik3y:usb-serial-for-android:3.9.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}

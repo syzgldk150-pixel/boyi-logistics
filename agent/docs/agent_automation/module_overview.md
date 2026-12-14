@@ -4,7 +4,7 @@ type: 模块文档
 tags: [Agent自动化, 飞书触发器, 直达指令, pending状态机, 登录恢复, TMS自动化]
 related: [../project_overview.md, ../code_navigation_index.md, ../ai_service/module_overview.md]
 status: active
-updated: 2026-11-08
+updated: 2026-12-14
 ---
 
 ## 当前执行边界
@@ -28,7 +28,7 @@ Console 手动和定时直接启动对应插件，记录 Invocation，完成后�
 
 飞书接入负责固定指令、登录和预览确认及结果回复。插件通过注入的 `AutomationProjectEntrypoints` 绑定当前 committed generation 并直接执行，**不经过 LLM**；单号查询调用已注册 direct reader。报价源码通过 V2 项目接入，交付状态见下方“报价”。自然对话进入 Agent 的既有接口和数据分析能力，不能自动变成后台执行队列。
 
-> 当前飞书机器人承载的全部能力都归属本模块。AI客服模块（面向客户的对话能力）尚未启动开发，待开发后会把客户对话相关的能力从这里剥离过去。
+> 飞书机器人的内部自动化能力归属本模块。[AI 客服](../ai_service/module_overview.md) 独立处理电话会话，复用飞书通知发送脱敏接管提醒。
 
 ## 核心子能力
 

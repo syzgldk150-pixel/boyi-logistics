@@ -161,7 +161,7 @@ updated: 2026-12-14
 ### `agent/ + feishu/`
 
 - 飞书接入负责消息分流、预览确认、账号登录和结果回复；固定命令直接调用插件或 reader，自然对话进入最小 Agent 接口能力。详见 `agent_automation/module_overview.md`。
-- AI客服模块（面向客户对话）当前**未开发**，待启动后再把客户能力从 Agent 自动化中剥离。内部问题件的 AI 辅助已在客服模块实现（见上表“客服 AI 建议…”与“插件处理流程”两行）。
+- [AI 客服](ai_service/module_overview.md) 由 `agent/ai_service/`、`voice_composition.py`、Console 的 `ai_service` 路由及仓库根目录 `devices/` 组成。内部问题件的 AI 辅助已在客服模块实现（见上表“客服 AI 建议…”与“插件处理流程”两行）。
 
 ### `console/ 调度工作区`
 

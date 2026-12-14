@@ -97,6 +97,7 @@ CONSOLE_MENU_REGISTRATIONS = register_console_menus(
         ConsoleMenuRegistration("line_waybills", "/line-waybills", "专线运单管理", "专线运单", "layers", "primary", group="waybill"),
         ConsoleMenuRegistration("tracking", "/tracking", "物流跟踪", "跟踪", "search", "primary", group="waybill"),
         ConsoleMenuRegistration("receipts", "/receipts", "回单管理", "回单", "image", "primary", group="waybill"),
+        ConsoleMenuRegistration("ai_service", "/modules/ai-service", "AI 客服", "AI 客服", "phone-call", "primary", group="waybill"),
         ConsoleMenuRegistration("customer_service", "/modules/customer-service", "问题件处理", "问题件", "headphones", "primary", group="waybill"),
         ConsoleMenuRegistration("complaints", "/modules/customer-service/complaints", "投诉/仲裁", "投诉", "alert-octagon", "primary", group="waybill"),
         ConsoleMenuRegistration("finance_books", "/modules/finance/books", "账套管理", "账套管理", "layers", "primary", group="finance"),
@@ -122,7 +123,7 @@ CONSOLE_MENU_REGISTRATIONS = register_console_menus(
     )
 )
 
-# The static registration is the sixteen fixed module identities. The visible
+# The static registration is the seventeen fixed module identities. The visible
 # projection omits registrations marked as internal-only.
 CONSOLE_NAVIGATION: tuple[dict[str, str], ...] = tuple(
     registration.to_navigation_item()
