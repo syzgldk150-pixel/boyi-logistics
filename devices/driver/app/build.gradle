@@ -1,0 +1,52 @@
+plugins { id 'com.android.application' version '8.8.2' }
+
+// The driver and the Console use the same brand assets, font faces and design tokens.
+def consoleDir = rootProject.file('../../console/static')
+def sharedAssets = layout.buildDirectory.dir('generated/driver/assets')
+def sharedRes = layout.buildDirectory.dir('generated/driver/res')
+def prepareDesign = tasks.register('prepareDriverDesign') {
+    inputs.files(fileTree(consoleDir) {
+        include 'style.css', 'assets/fonts/*', 'assets/boyi-logistics-logo-*.webp', 'vendor/*'
+    })
+    outputs.dirs(sharedAssets, sharedRes)
+    doLast {
+        def out = sharedAssets.get().asFile
+        copy {
+            from consoleDir
+            into out
+            include 'assets/fonts/InterVariable-Latin.woff2', 'assets/fonts/SourceHanSansCN-*.woff2',
+                'assets/fonts/LICENSES.md', 'assets/boyi-logistics-logo-7e1f2994.webp',
+                'vendor/feather-4.29.2.min.js', 'vendor/zxing-library-0.23.0.min.js',
+                'vendor/FEATHER-LICENSE.txt', 'vendor/ZXING-LICENSE.txt'
+        }
+        copy {
+            from new File(consoleDir, 'assets/boyi-logistics-logo-7e1f2994.webp')
+            into new File(sharedRes.get().asFile, 'drawable-nodpi')
+            rename { 'boyi.webp' }
+        }
+        def css = new File(consoleDir, 'style.css').getText('UTF-8')
+        def start = css.indexOf(':root {')
+        def end = css.indexOf('}', start)
+        if (start < 0 || end < 0) throw new GradleException('Console design tokens not found')
+        new File(out, 'boyi.css').setText(css.substring(0, end + 1), 'UTF-8')
+    }
+}
+android {
+    namespace 'cn.boyi.driver'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'cn.boyi.driver'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+    sourceSets.main.assets.srcDir(sharedAssets)
+    sourceSets.main.res.srcDir(sharedRes)
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes { debug { debuggable false } }
+}
+tasks.named('preBuild').configure { dependsOn prepareDesign }

@@ -1,0 +1,176 @@
+package cn.boyi.driver;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.*;
+import android.speech.tts.TextToSpeech;
+import java.util.Locale;
+import android.view.*;
+import android.webkit.*;
+import java.io.*;
+import java.util.concurrent.*;
+import org.json.JSONObject;
+
+/** All privileged calls originate in packaged resources. External maps open outside this WebView. */
+public final class MainActivity extends Activity {
+    private static final String HOST = "driver.boyi.invalid";
+    private WebView web;
+    private PermissionRequest camera;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private Office office;
+    private TextToSpeech audio;
+    private boolean speechReady;
+    private static boolean local(Uri u) {
+        return "https".equals(u.getScheme()) && HOST.equals(u.getAuthority());
+    }
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        office = new Office(getSharedPreferences("office", MODE_PRIVATE));
+        audio = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS && audio != null)
+                speechReady = audio.setLanguage(Locale.SIMPLIFIED_CHINESE) >= 0;
+        });
+        web = new WebView(this);
+        web.setBackgroundColor(Color.WHITE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        setContentView(web);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            web.setOnApplyWindowInsetsListener((v, in) -> {
+                android.graphics.Insets b = in.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(b.left, b.top, b.right, b.bottom);
+                return WindowInsets.CONSUMED;
+            });
+            web.requestApplyInsets();
+        }
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setGeolocationEnabled(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                return true;
+            }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                Uri u = r.getUrl();
+                String p = u.getPath();
+                if (local(u) && p != null && p.startsWith("/") && !p.contains("..")) {
+                    String ext = p.substring(p.lastIndexOf('.') + 1);
+                    String mime = switch (ext) {
+                        case "html" -> "text/html"; case "js" -> "application/javascript"; case "css" -> "text/css";
+                        case "woff2" -> "font/woff2"; case "webp" -> "image/webp"; default -> null;
+                    };
+                    if (mime != null) try {
+                        return new WebResourceResponse(mime, ext.equals("webp") || ext.equals("woff2") ? null : "UTF-8",
+                                getAssets().open(p.substring(1)));
+                    } catch (IOException ignored) { }
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 404, "Not found", null, null);
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest req) {
+                if (!local(req.getOrigin()) || req.getResources().length != 1 ||
+                        !PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(req.getResources()[0]) || camera != null) {
+                    req.deny();
+                } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    req.grant(req.getResources());
+                } else {
+                    camera = req;
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, 10);
+                }
+            }
+            @Override public void onPermissionRequestCanceled(PermissionRequest req) {
+                if (req == camera) camera = null;
+            }
+        });
+        web.addJavascriptInterface(new Bridge(), "Driver");
+        web.loadUrl("https://" + HOST + "/index.html");
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] p, int[] grants) {
+        super.onRequestPermissionsResult(code, p, grants);
+        if (code == 10 && camera != null) {
+            if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) camera.grant(camera.getResources());
+            else camera.deny();
+            camera = null;
+        }
+    }
+    public final class Bridge {
+        @JavascriptInterface public void send(int seq, String command, String json) {
+            io.execute(() -> {
+                String out;
+                try {
+                    out = office.call(command, new JSONObject(json)).toString();
+                } catch (Exception e) {
+                    out = "{\"error\":\"未连接办公室，请检查同一局域网或重新配对\"}";
+                }
+                final String reply = out;
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) web.evaluateJavascript("window.onOffice(" + seq + "," + JSONObject.quote(reply) + ")", null);
+                });
+            });
+        }
+        @JavascriptInterface public boolean open(String text) {
+            if (text.length() > 4096) return false;
+            Uri u = Uri.parse(text);
+            boolean phone = text.matches("tel:[+0-9-]{3,22}");
+            if (!phone && !("https".equals(u.getScheme()) && "uri.amap.com".equals(u.getAuthority())
+                    && ("/marker".equals(u.getPath()) || "/navigation".equals(u.getPath()) || "/search".equals(u.getPath()))))
+                return false;
+            try {
+                startActivity(new Intent(phone ? Intent.ACTION_DIAL : Intent.ACTION_VIEW, u));
+                return true;
+            } catch (RuntimeException e) { return false; }
+        }
+        @JavascriptInterface public void speak(String event) {
+            String phrase = switch (event) {
+                case "claim" -> "已领取";
+                case "partial" -> "已领取，货物还没有到齐";
+                case "receipt" -> "请再拍一张回单";
+                case "saved" -> "照片已保存";
+                case "duplicate" -> "这票已经领取了";
+                default -> "";
+            };
+            runOnUiThread(() -> {
+                if (speechReady && !phrase.isEmpty())
+                    audio.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "driver");
+            });
+        }
+        @JavascriptInterface public void buzz() {
+            Vibrator motor = (Vibrator)getSystemService(VIBRATOR_SERVICE);
+            if (motor != null) motor.vibrate(VibrationEffect.createOneShot(85, VibrationEffect.DEFAULT_AMPLITUDE));
+        }
+    }
+    @Override public void onBackPressed() {
+        web.evaluateJavascript("typeof driverBack==='function' && driverBack()", consumed -> {
+            if (!"true".equals(consumed)) moveTaskToBack(true);
+        });
+    }
+    @Override protected void onPause() {
+        web.evaluateJavascript("window.stopLive && stopLive()", null);
+        web.onPause();
+        super.onPause();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        web.onResume();
+        web.evaluateJavascript("window.resumeDriver && resumeDriver()", null);
+    }
+    @Override protected void onDestroy() {
+        io.shutdownNow();
+        speechReady = false;
+        if (audio != null) { audio.shutdown(); audio = null; }
+        web.removeJavascriptInterface("Driver");
+        web.destroy();
+        super.onDestroy();
+    }
+}

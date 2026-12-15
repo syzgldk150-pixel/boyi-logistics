@@ -1,0 +1,54 @@
+'use strict';
+// No simulated records ever enter office calls.
+function demoRun() {
+  const seed = [
+    ['6832','示例建材市场 3 栋','五金配件',5,5,true,111.468,27.24],
+    ['5076','示例工业园 2 号门','机械配件',5,3,false,111.481,27.232],
+    ['2190','示例五金城东门','日用品',2,2,false,111.459,27.226],
+    ['3147','示例家具城 A 座','平板家具',1,1,true,111.452,27.241],
+    ['3891','示例五金城东门','配件',3,3,false,111.459,27.226],
+    ['5012','示例仓库北门','灯具',4,4,false,111.47,27.212],
+  ];
+  return {profile:'demo', name:'体验司机', rows:seed.map(([id,address,goods,total,arrived,receipt,lng,lat]) =>
+    ({no:'R0000000'+id,address,goods,total,arrived,receipt,lng,lat,owner:'',print:'',proof:false,hasForm:false,version:1}))};
+}
+function matchCode(text, rows) {
+  const code = text.trim().toUpperCase();
+  if (!/^[A-Z0-9-]{5,40}$/.test(code) || code.startsWith('H')) return null;
+  const candidates = rows.filter(r => r.no === code ||
+    (code.length === r.no.length + 4 && code.startsWith(r.no) && /^\d{4}$/.test(code.slice(-4))));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+const complete = r => Number.isInteger(r.total) && r.total > 0 && r.arrived === r.total;
+const point = r => Number.isFinite(r.lng) && Number.isFinite(r.lat) && r.lng > 0 && r.lat > 0;
+function stops(rows, first) {
+  const groups = new Map();
+  for (const r of rows) {
+    const key = JSON.stringify([r.address,r.lng,r.lat]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const todo = [...groups.values()];
+  const start = todo.findIndex(g => g.some(r => r.no === first));
+  const route = todo.splice(start < 0 ? 0 : start, 1);
+  // A spatial suggestion only. Keep unknown positions, never invent a road distance or ETA.
+  while (todo.length) {
+    const last = route[route.length - 1][0];
+    const d2 = ([r]) => !point(r) ? Infinity : !point(last) ? 0 :
+      ((r.lng-last.lng)*Math.cos(last.lat*Math.PI/180))**2 + (r.lat-last.lat)**2;
+    let best = 0;
+    for (let i=1; i<todo.length; i++) if (d2(todo[i]) < d2(todo[best])) best=i;
+    route.push(todo.splice(best,1)[0]);
+  }
+  return route;
+}
+function amapUrl(rows) {
+  if (rows.length === 1) {
+    const r=rows[0];
+    if (!point(r)) return 'https://uri.amap.com/search?keyword='+encodeURIComponent(r.address)+'&city='+encodeURIComponent('邵阳')+'&src=boyi&callnative=1';
+    return 'https://uri.amap.com/navigation?to='+encodeURIComponent([r.lng,r.lat,'送货点'].join(','))+'&mode=car&coordinate=gaode&src=boyi&callnative=1';
+  }
+  if (!rows.length || rows.length>10 || !rows.every(point)) throw Error('请检查地图点位');
+  return 'https://uri.amap.com/marker?markers='+encodeURIComponent(rows.map((r,i)=>[r.lng,r.lat,'第'+(i+1)+'站'].join(',')).join('|'))+'&src=boyi&callnative=0';
+}
+if (typeof module !== 'undefined') module.exports={demoRun,matchCode,complete,stops,amapUrl};
