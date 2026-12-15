@@ -213,9 +213,14 @@ class AgentApiServiceMixin:
             with read_metrics.stage("agent_ms"):
                 return self._send_agent_json(request, endpoint, timeout)
 
-        if (method == "GET" and body is None and signed_principal and route in {"summary", "items", "pending", "output"}):
+        # Opening a problem fetches the same account list for detail, contact and seen status.
+        # Share only overlapping signed reads. Never share a refresh or the subsequent business calls.
+        account_read = endpoint == "/internal/v1/admin/accounts?prefer_cached=1" and timeout is not None
+        if (method == "GET" and body is None and signed_principal
+                and (account_read or route in {"summary", "items", "pending", "output"})):
             identity = json.dumps(signed_principal, sort_keys=True, ensure_ascii=False)
-            return _share_read((id(self), identity, endpoint), send, timeout or read_metrics.BUDGETS[route][1])
+            budget = timeout if account_read else timeout or read_metrics.BUDGETS[route][1]
+            return _share_read((id(self), identity, endpoint, budget), send, budget)
         return send()
 
     def _send_agent_json(self, request, endpoint, timeout):

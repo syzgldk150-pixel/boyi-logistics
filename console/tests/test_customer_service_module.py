@@ -602,6 +602,16 @@ class CustomerServiceModuleTests(unittest.TestCase):
         ]
         self.assertEqual({"keep", "other-account"}, {row["external_id"] for row in rows if app._customer_service_should_include_problem_row(row)})
 
+    def test_problem_reply_stops_before_any_submission_if_account_check_times_out(self):
+        app = self._build_app()
+        app._fetch_automation_accounts = lambda **kwargs: ([], "业务账号读取超时")
+        app._agent_request = lambda *args, **kwargs: self.fail("no write is allowed without an account")
+        handler = _Handler(b'{}', {"Content-Type": "application/json", "X-Browser-Request-UUID": BROWSER_REQUEST_UUID})
+        app._handle_customer_service_problem_agent_action(handler, "reply")
+        self.assertEqual(app.sent_status, HTTPStatus.BAD_GATEWAY)
+        self.assertIn("本次回复未提交", app.sent_payload["message"])
+        self.assertIn("超时", app.sent_payload["message"])
+
     def test_problem_reply_calls_precise_direct_business(self):
         app = self._build_app()
         calls = []

@@ -741,3 +741,41 @@ def test_learning_scan_waits_until_half_past_nine_china_time():
 
     asyncio.run(flow())
     assert Boom.calls >= 1  # a failed scan is logged and the loop keeps waiting for the next day
+
+
+@pytest.mark.parametrize("templates", [[], [ACTIVE], [{**ACTIVE, "auto_enabled": True, "locked": True}],
+                                      [{**ACTIVE, "auto_enabled": True, "status": "review"}]])
+def test_auto_draft_without_an_authorized_template_does_no_evidence_or_model_work(templates):
+    problems = FakeProblems()
+    service, repo, _ = _service(_answer(), problems=problems, repo=TemplateRepo(templates))
+    result = asyncio.run(service.auto_draft("s1", "e1", "received"))
+    assert not result["eligible"] and not result["suggestion_id"] and "授权" in result["reason"]
+    assert not problems.reads and not service._gateway._llm.calls and not repo.saved
+
+
+def test_authorized_auto_draft_still_reads_evidence_and_checks_the_result():
+    template = {**ACTIVE, "auto_enabled": True, "locked": False}
+    service, repo, _ = _service(_answer(scenario="urge"), repo=TemplateRepo([template]))
+    result = asyncio.run(service.auto_draft("s1", "e1", "received"))
+    assert not result["eligible"] and "模板" in result["reason"]
+    assert result["suggestion_id"] and len(repo.saved) == len(service._gateway._llm.calls) == 1
+
+
+def test_balance_pause_precedes_evidence_but_keeps_manual_reply_recording_and_reask_checks():
+    problems = FakeProblems()
+    service, repo, _ = _service(_answer(), repo=AutoRepo(), problems=problems)
+    llm = service._gateway._llm
+    llm.public_status = lambda: {"configured": True, "balance_blocked": True}
+    for invoke in (lambda: service.suggest("s1", "e1", "received"),
+                   lambda: service.auto_draft("s1", "e1", "received"),
+                   lambda: service.distill("urge"), service.learn_from_platform):
+        with pytest.raises(CustomerServiceAIError, match="余额不足") as error:
+            asyncio.run(invoke())
+        assert error.value.code == "CS_AI_UNAVAILABLE"
+    assert not problems.reads and not llm.calls
+    asyncio.run(service.auto_candidates(["s1"], limit=5))
+    assert repo.revoke_calls == [[("s1", "e1", "received")]]
+    asyncio.run(service.record_case(request_id="manual", account_id="s1", external_id="e1",
+                                    source_direction="received", reply_text="收到", prob_status="已处理",
+                                    suggestion_id=None, actor_id="operator"))
+    assert repo.cases[0]["reply_text"] == "收到" and not llm.calls

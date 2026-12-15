@@ -19,6 +19,7 @@ import time
 import uuid
 from typing import Any, Mapping, Sequence
 
+from agent.llm_client import ModelBalanceError
 from shared.ai_tasks import AITaskError, AITaskResult, AITaskSpec
 from shared.redaction import redact_sensitive, redact_text
 
@@ -44,6 +45,10 @@ class AITaskGateway:
         self._llm = llm
         self._audit = audit
         self._clock = clock
+
+    def balance_warning(self) -> str:
+        """Allow expensive evidence reads to stop before they start."""
+        return ModelBalanceError.message if self._llm.public_status().get("balance_blocked") else ""
 
     async def run(
         self,
@@ -71,6 +76,9 @@ class AITaskGateway:
             raise AITaskError("AI_UNAVAILABLE", "尚未启用 AI 模型，请先在“智能模型”中启用。", run_id=run_id)
         audit.update(provider=runtime.get("provider"), model=runtime.get("model"),
                      config_version_id=runtime.get("config_version_id"))
+        if runtime.get("balance_blocked"):
+            await self._finish(audit, started, status="UNAVAILABLE", error_code="AI_INSUFFICIENT_BALANCE")
+            raise AITaskError("AI_INSUFFICIENT_BALANCE", ModelBalanceError.message, run_id=run_id)
         user_text = json.dumps(redact_sensitive(dict(payload)), ensure_ascii=False, sort_keys=True, default=str)
         digest = hashlib.sha256(user_text.encode("utf-8"))
         parts: list[dict[str, Any]] = []
@@ -99,6 +107,12 @@ class AITaskGateway:
                     ),
                     timeout=float(spec.timeout_seconds),
                 )
+            except ModelBalanceError as exc:
+                if not exc.attempted:
+                    audit["attempts"] -= 1
+                await self._finish(audit, started, status="FAILED" if exc.attempted else "UNAVAILABLE",
+                                   error_code="AI_INSUFFICIENT_BALANCE", error_message=str(exc))
+                raise AITaskError("AI_INSUFFICIENT_BALANCE", str(exc), run_id=run_id) from exc
             except Exception as exc:  # noqa: BLE001 - provider errors never reach the page verbatim
                 reason = "timeout" if isinstance(exc, asyncio.TimeoutError) else (str(exc) or type(exc).__name__)
                 logger.warning("AI task %s failed: %s", spec.task_id, redact_text(reason)[:200])

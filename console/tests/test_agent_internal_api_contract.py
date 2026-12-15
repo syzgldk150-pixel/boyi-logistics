@@ -203,6 +203,48 @@ class AgentInternalApiContractTests(unittest.TestCase):
         self.assertEqual("42", verified["actor_id"])
         self.assertEqual(["admin"], verified["roles"])
 
+    def test_only_matching_signed_cached_account_reads_share_the_same_wait(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from threading import Event
+
+        app = self._app()
+        entered, waiter, release = Event(), Event(), Event()
+        path = "/internal/v1/admin/accounts?prefer_cached=1"
+
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                waiter.set()
+                return super().result(timeout)
+
+        def send(request, endpoint, timeout):
+            if not entered.is_set():
+                entered.set()
+                assert release.wait(5)
+            return {"ok": True, "data": {"accounts": []}}
+
+        def read(actor="1", url=path, budget=12):
+            principal = {"actor_type": "console_admin", "actor_id": actor, "roles": ["admin"],
+                         "display_name": "Operator", "authenticated_by": "mysql_admin_session"}
+            return app._agent_request("GET", url, timeout=budget, console_principal=principal)
+
+        with patch.dict(os.environ, {"CONSOLE_AGENT_SIGNING_SECRET": "separate-signing-secret"}), \
+                patch("console.services.agent_api.Future", ObservedFuture), \
+                patch.object(app, "_send_agent_json", side_effect=send) as calls, ThreadPoolExecutor(2) as pool:
+            first = pool.submit(read)
+            try:
+                self.assertTrue(entered.wait(3))
+                second = pool.submit(read)
+                self.assertTrue(waiter.wait(3))
+                self.assertTrue(read(actor="2")["ok"])
+                self.assertTrue(read(url="/internal/v1/admin/accounts?force=1")["ok"])
+                self.assertTrue(read(budget=4)["ok"])
+                self.assertEqual(calls.call_count, 4)
+            finally:
+                release.set()
+            self.assertIsNot(first.result()["data"], second.result()["data"])
+            self.assertTrue(read()["ok"])
+            self.assertEqual(calls.call_count, 5)
+
     def test_admin_endpoint_rejects_basic_or_missing_mysql_session(self):
         for session_user in (
             None,

@@ -476,6 +476,8 @@ class CustomerServiceMixin:
         body = self._parse_json_body(handler)
         _accounts, account_map, warning = self._customer_service_account_maps(force=False)
         if warning:
+            if action == "reply":
+                warning = f"业务账号核对失败，本次回复未提交。{warning}"
             self._send_json(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "message": warning})
             return
         account, error = self._resolve_customer_service_action_account(body, account_map)

@@ -215,10 +215,16 @@ class CustomerServiceAIService:
             raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台读到的不是这条问题件，请刷新后重试。")
         return record
 
+    def _check_balance(self) -> None:
+        warning = self._gateway.balance_warning()
+        if warning:
+            raise CustomerServiceAIError("CS_AI_UNAVAILABLE", warning)
+
     async def suggest(self, account_id: str, external_id: str, source_direction: str, *, waybill_no: str = "",
                       registered_at: str = "", actor_id: str | None = None) -> dict[str, Any]:
         ref = problem_ref(account_id, external_id, source_direction, waybill_no=waybill_no, registered_at=registered_at)
         key = (ref["account_id"], ref["external_id"], ref["source_direction"])
+        self._check_balance()
         problem = await self._problem(ref)
         scenarios = await asyncio.to_thread(self._repository.scenarios)
         candidates = await asyncio.to_thread(self._repository.similar_case_candidates, problem)
@@ -282,7 +288,8 @@ class CustomerServiceAIService:
         try:
             outcome = await self._gateway.run(spec, payload, subject_ref="cs_problem:" + "|".join(key), actor_id=actor_id)
         except AITaskError as exc:
-            code = {"AI_UNAVAILABLE": "CS_AI_UNAVAILABLE", "AI_INVALID": "CS_AI_INVALID"}.get(exc.code, "CS_AI_FAILED")
+            code = {"AI_UNAVAILABLE": "CS_AI_UNAVAILABLE", "AI_INSUFFICIENT_BALANCE": "CS_AI_UNAVAILABLE",
+                    "AI_INVALID": "CS_AI_INVALID"}.get(exc.code, "CS_AI_FAILED")
             message = {"CS_AI_UNAVAILABLE": exc.message,
                        "CS_AI_INVALID": "AI 这次没能给出合格的建议，请直接人工处理。"}.get(code, "AI 建议暂时无法生成，请稍后重试或直接人工处理。")
             raise CustomerServiceAIError(code, message) from exc
@@ -354,7 +361,7 @@ class CustomerServiceAIService:
                                         outcome="ADOPTED" if use == "adopted" else "EDITED", actor_id=actor_id)
             except Exception as exc:  # noqa: BLE001 - the case itself is stored; the audit outcome is secondary
                 logger.warning("AI outcome audit failed: %s", redact_text(str(exc) or type(exc).__name__)[:200])
-        if not result["replayed"] and suggestion is not None:
+        if not result["replayed"] and suggestion is not None and not self._gateway.balance_warning():
             self._schedule_distill(suggestion["scenario_id"])
         return {**result, "suggestion_use": use}
 
@@ -375,6 +382,7 @@ class CustomerServiceAIService:
 
     async def distill(self, scenario_id: str) -> dict[str, Any]:
         """Ask the model whether recent cases agree; store a draft template for a person to review."""
+        self._check_balance()
         scenarios = {row["scenario_id"]: row for row in await asyncio.to_thread(self._repository.scenarios)}
         scenario = scenarios.get(scenario_id)
         if scenario is None or scenario["locked"]:
@@ -497,6 +505,11 @@ class CustomerServiceAIService:
     async def auto_draft(self, account_id: str, external_id: str, source_direction: str, *, waybill_no: str = "",
                          registered_at: str = "") -> dict[str, Any]:
         """Advice for one problem plus whether an automatic reply is allowed. Never writes to a platform."""
+        # Candidate scans still check for re-asks. Only spend effort on a draft that could be sent.
+        self._check_balance()
+        templates = await asyncio.to_thread(self._repository.templates, ("active",))
+        if not any(row.get("auto_enabled") and not row["locked"] for row in templates):
+            return {"eligible": False, "reason": "没有已授权且可自动处理的模板", "suggestion_id": ""}
         advice = await self.suggest(account_id, external_id, source_direction, waybill_no=waybill_no,
                                     registered_at=registered_at, actor_id="automation")
         scenario = advice["scenario"]
@@ -621,6 +634,7 @@ class CustomerServiceAIService:
 
     async def learn_from_platform(self, *, days: int = 3, limit: int = LEARN_SCAN_LIMIT) -> dict[str, Any]:
         """Store replies our site sent directly on the original site as cases, once per problem."""
+        self._check_balance()
         if self._problems is None:
             raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台问题件读取当前不可用，请稍后重试。")
         result = await self._problems.own_replies(int(days))
@@ -630,6 +644,7 @@ class CustomerServiceAIService:
         scenarios = await asyncio.to_thread(self._repository.scenarios)
         stored, failed, touched = 0, 0, set()
         for record in fresh[:int(limit)]:
+            self._check_balance()
             try:
                 classified = await self._classify(record, scenarios)
             except Exception as exc:  # noqa: BLE001 - one problem never stops the scan

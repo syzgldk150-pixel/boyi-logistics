@@ -21,6 +21,16 @@ from shared.redaction import redact_text
 logger = logging.getLogger("agent")
 
 
+class ModelBalanceError(RuntimeError):
+    """Payment was refused for the active model. No automatic probes."""
+
+    message = "模型服务余额不足，AI 调用已暂停。充值后请在智能模型中测试并启用新配置。"
+
+    def __init__(self, *, attempted: bool) -> None:
+        self.attempted = attempted
+        super().__init__(self.message)
+
+
 class LLMClient:
     """Use exactly one selected provider/model; never switch on failure."""
 
@@ -95,6 +105,9 @@ class LLMClient:
         expected_config_version_id: int | None = None,
         response_format: dict[str, Any] | None = None,
     ) -> dict:
+        descriptor = self._descriptor
+        if descriptor and descriptor.get("balance_blocked"):
+            raise ModelBalanceError(attempted=False)
         # Decrypt/read the key only for this request.  The long-lived client
         # stores only the non-secret descriptor.
         config = await asyncio.to_thread(self.config_snapshot)
@@ -106,9 +119,19 @@ class LLMClient:
             raise RuntimeError("the active model changed before this request started")
         if expected_config_version_id is not None and expected_config_version_id != config.config_version_id:
             raise RuntimeError("the active configuration version changed before this request started")
+        # Another request may have exhausted the balance while we were reading the configuration.
+        if descriptor and descriptor.get("balance_blocked"):
+            raise ModelBalanceError(attempted=False)
         try:
             result = await self._call(config, messages, tools, response_format=response_format)
         except Exception as exc:
+            if getattr(exc, "status_code", None) == 402 or getattr(exc, "code", None) == "insufficient_balance":
+                # Never let a late reply disable a newly activated configuration.
+                if (descriptor is not None and descriptor is self._descriptor
+                        and descriptor["provider"] == config.provider and descriptor["model_id"] == config.model_id
+                        and descriptor.get("config_version_id") == config.config_version_id):
+                    descriptor["balance_blocked"] = True
+                raise ModelBalanceError(attempted=True) from None
             self._last_error = redact_text(str(exc) or type(exc).__name__)[:200]
             logger.warning(
                 "LLM request failed provider=%s model=%s error=%s",
@@ -175,6 +198,7 @@ class LLMClient:
 
     def public_status(self) -> dict[str, Any]:
         config = self._descriptor
+        blocked = bool(config and config.get("balance_blocked"))
         return {
             "configured": config is not None,
             "provider": config.get("provider") if config else None,
@@ -182,8 +206,9 @@ class LLMClient:
             "source": config.get("source") if config else None,
             "config_version_id": config.get("config_version_id") if config else None,
             "last_call_at": self._last_call,
-            "health": "error" if self._last_error else ("ready" if config else "not_configured"),
-            "last_error": self._last_error,
+            "health": "error" if blocked or self._last_error else ("ready" if config else "not_configured"),
+            "balance_blocked": blocked,
+            "last_error": ModelBalanceError.message if blocked else self._last_error,
         }
 
     def status(self, provider: str) -> str:

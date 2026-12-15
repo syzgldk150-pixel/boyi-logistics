@@ -178,3 +178,104 @@ def test_audit_repository_writes_one_row_and_records_outcomes():
         repo.record_run({"run_id": "r2", "task_id": "t", "prompt_version": "1", "subject_ref": "s", "status": "DONE"})
     with pytest.raises(ValueError):
         repo.record_outcome("r1", outcome="LIKED", actor_id="a")
+
+
+def test_provider_balance_blocks_followups_and_other_errors_do_not(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from agent.llm_client import LLMClient, ModelBalanceError
+    from agent.llm_settings import RuntimeLLMConfig
+
+    monkeypatch.setattr("agent.llm_client.environment_runtime_config", lambda: None)
+    client = LLMClient()
+    config = RuntimeLLMConfig("deepseek", "fake-model", "", "database", 9)
+    repo = Mock()
+    repo.runtime_descriptor.return_value = ({"provider": config.provider, "model_id": config.model_id,
+                                             "source": "database", "config_version_id": 9}, True)
+    repo.active_config.return_value = config
+    asyncio.run(client.bind_repository(repo))
+    audit = FakeAudit()
+    gateway = AITaskGateway(client, audit)
+    denied = RuntimeError("private provider diagnostics")
+    denied.status_code = 402
+    call = AsyncMock(side_effect=[TimeoutError(), denied, {"content": '{"label":"a"}'}])
+    monkeypatch.setattr(client, "_call", call)
+
+    with pytest.raises(AITaskError) as timeout:
+        _run(gateway)
+    assert timeout.value.code == "AI_FAILED" and not gateway.balance_warning()
+    for _ in range(2):
+        with pytest.raises(AITaskError) as blocked:
+            _run(gateway)
+        assert blocked.value.code == "AI_INSUFFICIENT_BALANCE" and "余额不足" in blocked.value.message
+    with pytest.raises(ModelBalanceError):
+        asyncio.run(client.chat([]))
+    assert [(r["status"], r["attempts"]) for r in audit.runs] == [("FAILED", 1), ("FAILED", 1), ("UNAVAILABLE", 0)]
+    assert "private provider" not in str(audit.runs) and client.public_status()["health"] == "error"
+    assert call.await_count == repo.active_config.call_count == 2
+
+    repo.runtime_descriptor.return_value = ({**repo.runtime_descriptor.return_value[0],
+                                             "config_version_id": 10, "balance_blocked": False}, True)
+    repo.active_config.return_value = RuntimeLLMConfig("deepseek", "fake-model", "", "database", 10)
+    asyncio.run(client.reload_config())
+    assert not gateway.balance_warning() and _run(gateway).result == {"label": "a"}
+
+
+def test_late_payment_error_does_not_pause_a_new_activation(monkeypatch):
+    from unittest.mock import Mock
+    from agent.llm_client import LLMClient, ModelBalanceError
+    from agent.llm_settings import RuntimeLLMConfig
+
+    monkeypatch.setattr("agent.llm_client.environment_runtime_config", lambda: None)
+    repo = Mock()
+    repo.active_config.return_value = RuntimeLLMConfig("deepseek", "fake", "", "database", 7)
+    repo.runtime_descriptor.side_effect = [({"provider": "deepseek", "model_id": "fake",
+                                            "config_version_id": v}, True) for v in (7, 8)]
+    client = LLMClient()
+
+    async def late_error(*args, **kwargs):
+        await client.reload_config()
+        exc = RuntimeError()
+        exc.code = "insufficient_balance"
+        raise exc
+
+    monkeypatch.setattr(client, "_call", late_error)
+    asyncio.run(client.bind_repository(repo))
+    with pytest.raises(ModelBalanceError):
+        asyncio.run(client.chat([]))
+    assert client.public_status()["config_version_id"] == 8 and not client.public_status()["balance_blocked"]
+
+
+def test_restore_balance_from_last_attempt_for_this_activation_only():
+    import sqlite3
+    from agent.llm_settings import LLMSettingsRepository
+
+    # Only the public descriptor columns are present. Exercise the production SELECT.
+    rows = []
+
+    def connect():
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+            CREATE TABLE llm_config_versions(id, provider, model_id, credential_id, activated_at, status);
+            INSERT INTO llm_config_versions VALUES(7,'deepseek','fake',4,100,'active');
+            CREATE TABLE llm_provider_credentials(id, revoked_at);
+            INSERT INTO llm_provider_credentials VALUES(4,NULL);
+            CREATE TABLE ai_task_runs(config_version_id, created_at, status, error_code, error_message,
+                                      attempts, provider, model, run_id INTEGER PRIMARY KEY);
+        """)
+        db.executemany("INSERT INTO ai_task_runs VALUES(?,?,?,?,?,?,'deepseek','fake',NULL)", rows)
+        return db
+
+    def blocked():
+        descriptor, _ = LLMSettingsRepository(connect).runtime_descriptor()
+        return descriptor["balance_blocked"]
+
+    rows.extend([(7, 99, "FAILED", "AI_INSUFFICIENT_BALANCE", "", 1),
+                 (6, 101, "FAILED", "AI_INSUFFICIENT_BALANCE", "", 1)])
+    assert not blocked()
+    rows.extend([(7, 102, "FAILED", "AI_FAILED", "Error code: 402 Insufficient Balance", 1),
+                 (7, 103, "UNAVAILABLE", "AI_INSUFFICIENT_BALANCE", "", 0)])
+    assert blocked()
+    rows.append((7, 104, "SUCCEEDED", None, None, 1))
+    assert not blocked()
+    rows.append((7, 105, "FAILED", "AI_INSUFFICIENT_BALANCE", "", 1))
+    assert blocked()

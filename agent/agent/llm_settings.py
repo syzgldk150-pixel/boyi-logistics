@@ -440,7 +440,15 @@ class LLMSettingsRepository:
             try:
                 cursor.execute(
                     """
-                    SELECT v.id, v.provider, v.model_id, c.revoked_at
+                    SELECT v.id, v.provider, v.model_id, c.revoked_at,
+                           (SELECT a.status='FAILED' AND (
+                               a.error_code='AI_INSUFFICIENT_BALANCE' OR
+                               (a.error_code='AI_FAILED' AND a.error_message LIKE '%402%'
+                                AND a.error_message LIKE '%Insufficient Balance%'))
+                            FROM ai_task_runs a
+                            WHERE a.config_version_id=v.id AND a.provider=v.provider AND a.model=v.model_id
+                              AND a.created_at >= v.activated_at AND a.attempts>0
+                            ORDER BY a.created_at DESC, a.run_id DESC LIMIT 1) AS balance_blocked
                     FROM llm_config_versions v
                     INNER JOIN llm_provider_credentials c ON c.id = v.credential_id
                     WHERE v.status = 'active'
@@ -460,6 +468,7 @@ class LLMSettingsRepository:
             "source": "database",
             "config_version_id": int(active["id"]),
             "credential_available": active.get("revoked_at") is None,
+            "balance_blocked": bool(active.get("balance_blocked")),
         }
         return descriptor, ever_activated
 
