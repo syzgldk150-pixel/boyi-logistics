@@ -264,7 +264,7 @@
         ${row.to_pay_amount == null ? '<td class="num db-c-topay db-c-topay--none"><span class="pb-null">—</span></td>'
           : `<td class="num db-c-topay" data-label="到付" title="融辉结算明细“派到付款”">${esc(money(row.to_pay_amount))}</td>`}
         ${amountCell(row.payable_total).replace("<td ", '<td data-label="应付合计" ').replace('class="num"', 'class="num db-c-pay"')}
-        <td class="pb-cell--pair db-c-driver" data-label="司机">${row.driver_name ? `<span>${esc(row.driver_name)}</span>` : '<span class="pb-null">未分配</span>'}${row.settlement_id != null ? `<small>结算单 #${esc(row.settlement_id)}</small>` : ""}</td>
+        <td class="pb-cell--pair db-c-driver" data-label="司机">${row.driver_name ? `<span>${esc(row.driver_name)}</span>` : row.suggested_driver ? `<span class="pb-null">未分配</span><small>派送记录 · ${esc(row.suggested_driver.name)}</small>` : '<span class="pb-null">未分配</span>'}${row.settlement_id != null ? `<small>结算单 #${esc(row.settlement_id)}</small>` : ""}</td>
         <td class="db-c-status">${status}${row.problems.length ? `<small class="db-problem">${esc(row.problems[0])}</small>` : ""}</td></tr>`;
     }).join("");
     els.body.innerHTML = `<div class="pb-table-wrap db-table-wrap"><table class="pb-table db-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;

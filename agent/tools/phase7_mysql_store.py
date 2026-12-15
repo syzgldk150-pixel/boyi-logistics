@@ -11,6 +11,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable
 
 import pymysql
+from shared.waybill_codes import (
+    is_receipt_like_tracking as is_receipt_like_tracking,
+    is_child_like_tracking as is_child_like_tracking,
+    main_tracking_from_scan_code as main_tracking_from_scan_code,
+    should_include_waybill_tracking as should_include_waybill_tracking,
+)
 from shared.mysql_connection import mysql_tls_options
 from shared.runtime_repositories import WAYBILL_FIELDS as RUNTIME_WAYBILL_FIELDS, WaybillRepository
 from shared.scan_snapshot_recovery import (
@@ -22,8 +28,6 @@ from shared.scan_snapshot_recovery import (
 
 _DECIMAL_2 = Decimal("0.01")
 _DECIMAL_3 = Decimal("0.001")
-_R_CHILD_TRACKING_RE = re.compile(r"^(?:R\d{11}|RC\d{10})\d{4}$")
-_RONGHUI_NUMERIC_CHILD_TRACKING_RE = re.compile(r"^200\d{11}$")
 _MASK_ONLY_RE = re.compile(r"^[*＊Xx]+$")
 
 CONSOLE_WAYBILL_FIELDS = list(RUNTIME_WAYBILL_FIELDS)
@@ -185,50 +189,6 @@ def _is_masked_text(value: Any) -> bool:
 
 def _now_mysql() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def is_receipt_like_tracking(value: Any) -> bool:
-    text = _clean_text(value)
-    if not text:
-        return False
-    return text.upper().startswith("H")
-
-
-def is_child_like_tracking(value: Any, known_tracking_numbers: set[str] | None = None) -> bool:
-    text = _clean_text(value)
-    if not text or len(text) <= 4:
-        return False
-    if is_receipt_like_tracking(text):
-        return False
-    if _R_CHILD_TRACKING_RE.fullmatch(text):
-        return True
-    if _RONGHUI_NUMERIC_CHILD_TRACKING_RE.fullmatch(text):
-        return True
-    if known_tracking_numbers is None:
-        return False
-    return text[:-4] in known_tracking_numbers
-
-
-def main_tracking_from_scan_code(value: Any, known_tracking_numbers: set[str] | None = None) -> str | None:
-    text = _clean_text(value)
-    if not text or is_receipt_like_tracking(text):
-        return None
-    if is_child_like_tracking(text, known_tracking_numbers):
-        return text[:-4]
-    return text
-
-
-def should_include_waybill_tracking(
-    value: Any,
-    *,
-    include_receipt_like: bool = False,
-    include_child_like: bool = False,
-) -> bool:
-    if not include_receipt_like and is_receipt_like_tracking(value):
-        return False
-    if not include_child_like and is_child_like_tracking(value):
-        return False
-    return True
 
 
 def has_waybill_detail(record: dict[str, Any] | None) -> bool:

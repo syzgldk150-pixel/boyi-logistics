@@ -366,3 +366,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 
 迁移 116–122 与岗位操作见[多账套手册](../docs/finance_books.md)。总账按请求绑定公司，后台任务只用已授权且明确的账套。新增账套表须同步复合键、运行库投影、`book_tables.py` 与隔离测试。开单和出纳登记经会计复核导入，禁用原直记入口。
 侧栏与旧链接共用 `static/finance_books.js`。接口见 `services/finance_workbench.py` 和 `services/finance_workbook.py`。账套选择按标签页保存，上传、导出与浏览查询都要带账套。
+
+## 司机派送
+
+`/dispatch/drivers` 使用 `driver.delivery` 权限，司机账号绑定现有财务司机。仅 `/api/driver/v1/` 下的指定 POST 操作由 `services/driver_delivery.py` 单独鉴权，设备不能使用后台权限。设置账号及自动提交限超级管理员。

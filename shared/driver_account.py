@@ -1,0 +1,101 @@
+"""Single-driver read model. Finance confirmation and settlement lines are authoritative."""
+
+import json
+from decimal import Decimal
+from shared.finance.delivery_bills import to_pay_from_types
+
+
+def money(value):
+    return None if value is None else format(Decimal(str(value)), "f")
+
+
+def statement(cur, did):
+    cur.execute(
+        """SELECT t.tracking_number,t.estimate,t.calculated_at,t.details,p.created_at,
+           (t.calculated_at>UTC_TIMESTAMP()-INTERVAL 35 MINUTE) fresh,
+           i.driver_id assigned,i.status billing FROM driver_tasks t
+           JOIN driver_proofs p ON p.id=t.proof_id AND p.driver_id=t.driver_id
+           LEFT JOIN finance_delivery_bill_items i ON i.tracking_number=t.tracking_number COLLATE utf8mb4_unicode_ci
+           WHERE t.driver_id=%s ORDER BY p.created_at DESC""",
+        (did,),
+    )
+    records = {}
+    for r in cur.fetchall():
+        estimate = json.loads(r["estimate"] or "{}") if r["fresh"] else {}
+        if r["assigned"] not in (None, did) or (r["billing"] == "confirmed" and r["assigned"] != did):
+            estimate = {"reason": "财务归属待核"}
+        records[r["tracking_number"]] = dict(
+            no=r["tracking_number"],
+            date=str(r["created_at"])[:10],
+            state="待核",
+            freightPay=json.loads(r["details"] or "{}").get("pay"),
+            **estimate,
+        )
+    cur.execute(
+        """SELECT i.tracking_number,i.arrival_date,i.settlement_id,i.delivery_fee,i.extra_fee,
+        i.value_added_total,i.payable_total,i.ronghui_detail_json,s.status settled,
+        l.delivery_fee line_delivery,l.extra_fee line_extra,l.value_added_total line_value,
+        l.payable_total line_payable,l.to_pay_amount line_collect
+        FROM finance_delivery_bill_items i
+        LEFT JOIN finance_delivery_driver_settlements s ON i.settlement_id=s.id AND s.driver_id=i.driver_id
+        LEFT JOIN finance_delivery_driver_settlement_lines l ON l.settlement_id=s.id AND l.tracking_number=i.tracking_number
+        WHERE i.driver_id=%s AND i.status='confirmed'""",
+        (did,),
+    )
+    for r in cur.fetchall():
+        no = r["tracking_number"]
+        link = r["settlement_id"]
+        status = r["settled"]
+        detail = json.loads(r["ronghui_detail_json"] or "null")
+        amounts = (
+            (r["line_delivery"], r["line_value"], r["line_extra"], r["line_payable"], r["line_collect"])
+            if link
+            else (
+                r["delivery_fee"],
+                r["value_added_total"],
+                r["extra_fee"],
+                r["payable_total"],
+                to_pay_from_types(detail) if isinstance(detail, list) else None,
+            )
+        )
+        entry = dict(
+            no=no,
+            date=str(r["arrival_date"]),
+            state="已付款" if status == "paid" else "已结算" if link else "已确认",
+            bill=link,
+        )
+        if (
+            (link and status not in ("settled", "paid"))
+            or any(x is None for x in amounts[1:4])
+            or sum((x for x in amounts[:3] if x is not None), Decimal("0")) != amounts[3]
+        ):
+            entry.update(state="待核", reason="结算归属或明细待核")
+        else:
+            entry.update(zip(("delivery", "value", "extra", "payable", "collect"), map(money, amounts)))
+        records[no] = entry
+    items = sorted(records.values(), key=lambda x: (x["date"], x["no"]), reverse=True)
+    due = [r for r in items if r["state"] in ("已确认", "已结算")]
+    pending = [r for r in items if r["state"] == "待核"]
+
+    def total(group, key):
+        return money(sum((Decimal(r[key]) for r in group if r.get(key) is not None), Decimal(0)))
+
+    def subtotal(group, key):
+        if group and all(r.get(key) is None for r in group):
+            return None
+        return total(group, key)
+
+    return {
+        "items": items,
+        "balance": total(due, "payable"),
+        "delivery": total(due, "delivery"),
+        "value": total(due, "value"),
+        "extra": total(due, "extra"),
+        "collect": subtotal(due, "collect"),
+        "missingCollect": sum(r["collect"] is None for r in due),
+        "pending": subtotal(pending, "payable"),
+        "preview": {key: subtotal(pending, key) for key in ("delivery", "value", "extra", "collect")}
+        if pending
+        else None,
+        "missing": sum(r.get("payable") is None for r in pending),
+    }

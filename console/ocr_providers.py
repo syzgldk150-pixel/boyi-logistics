@@ -1317,7 +1317,7 @@ def _postprocess_results(results: dict[str, Any]) -> None:
                 receiver_address_item["value"] = f"{destination_site}{suffix}".strip()
 
 
-def recognize_line_number(settings: Settings, jpeg_crop: bytes) -> str:
+def recognize_line_number(settings: Settings, jpeg_crop: bytes, *, delivery: bool = False) -> str:
     """Read a single operator-visible crop; never enter the document/review queue."""
     endpoint = _normalize_endpoint(settings.qwen_endpoint)
     if settings.qwen_provider_mode != "http_json" or not endpoint:
@@ -1333,4 +1333,6 @@ def recognize_line_number(settings: Settings, jpeg_crop: bytes) -> str:
     fields, _ = _parse_subset_qwen_response(response=result, field_specs=[spec],
         request_summary=summary, default_confidence=settings.confidence_threshold)
     text = str(fields.get("waybill_no", {}).get("value") or "").strip()
+    if delivery:
+        return text.upper() if re.fullmatch(r"(?i)(R\d{11}|RC\d{10}|200\d{7})(?:\d{4})?", text) else ""
     return text if re.fullmatch(r"[0-9]{1,62}", text) else ""

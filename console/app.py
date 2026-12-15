@@ -385,6 +385,10 @@ class LocalDocFlowApp(
 
         if self._handle_isolated_original_page_request(handler, parsed, method="POST"):
             return
+        if path.startswith("/api/driver/v1/"):
+            from console.services.driver_delivery import handle
+            handle(self, handler, path, public=True)
+            return
         if path == "/line-camera/signal":
             from console.line_camera import camera_request
             camera_request(self, handler)

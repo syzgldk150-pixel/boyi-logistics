@@ -1,0 +1,238 @@
+"""Single-consumer delivery jobs. Commit intent before work. Never replay an uncertain write."""
+
+import asyncio
+import json
+import uuid
+from contextlib import contextmanager
+from functools import partial
+
+from pymysql.cursors import DictCursor
+
+from agent.driver_fees import calculate
+from agent.tms_runtime import driver_delivery as tms
+from shared.driver_dispatch import DriverError, check, complete, current, event, rows, settings
+from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+
+@contextmanager
+def transaction(factory):
+    with factory() as con:
+        con.begin()
+        try:
+            with con.cursor(DictCursor) as cur:
+                yield cur
+            con.commit()
+        except BaseException:
+            con.rollback()
+            raise
+
+
+def reserve(db, kind):
+    printing = kind == "print"
+    with db() as cur:
+        if printing:
+            cur.execute("""UPDATE driver_print_jobs j JOIN driver_tasks t ON j.tracking_number=t.tracking_number
+                AND j.revision=t.revision SET j.state='unknown',t.print_state='unknown',j.reason='超时，请先核对出纸'
+                WHERE j.state='sending' AND j.updated_at<NOW()-INTERVAL 5 MINUTE""")
+            cur.execute(
+                "SELECT * FROM driver_print_jobs WHERE state='waiting' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"
+            )
+        else:
+            cur.execute("""UPDATE driver_proofs SET state='unknown',reason='提交超时，请核实，未自动重提'
+                WHERE state='sending' AND updated_at<NOW()-INTERVAL 5 MINUTE""")
+            cur.execute("""SELECT * FROM driver_proofs WHERE state IN ('ready','verify')
+                ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED""")
+        job = cur.fetchone()
+        if not job:
+            return None
+        no = job["tracking_number"]
+        try:
+            row = current(cur, no, job["revision"], job["driver_id"])
+            job.update(name=row["name"], total=row["total"])
+            if job["state"] != "verify":
+                cur.execute(
+                    "SELECT id FROM finance_delivery_drivers WHERE id=%s AND status='active'", (job["driver_id"],)
+                )
+                check(cur.fetchone() and not row["signed"] and not row["issue"], "司机停用、已签收或派送异常")
+                if printing:
+                    check(row["print"] == "waiting" and not row["proof"], "运单已变化，未打印")
+                else:
+                    check(
+                        settings(cur)["automatic"]
+                        and job["verified_code"]
+                        and row["proofId"] == job["id"]
+                        and complete(row)
+                        and not row["partialClaim"]
+                        and row["receipt"] is bool(job["receipt_image"]),
+                        "自动提交关闭或单据条件变化，需核实",
+                    )
+        except DriverError as exc:
+            if printing:
+                cur.execute("UPDATE driver_print_jobs SET state='failed',reason=%s WHERE id=%s", (str(exc), job["id"]))
+                cur.execute(
+                    "UPDATE driver_tasks SET print_state='failed' WHERE tracking_number=%s AND revision=%s",
+                    (no, job["revision"]),
+                )
+            else:
+                cur.execute("UPDATE driver_proofs SET state='review',reason=%s WHERE id=%s", (str(exc), job["id"]))
+            return None
+        if printing:
+            cur.execute("UPDATE driver_print_jobs SET state='sending' WHERE id=%s", (job["id"],))
+            cur.execute("UPDATE driver_tasks SET print_state='sending' WHERE tracking_number=%s", (no,))
+        else:
+            cur.execute("UPDATE driver_proofs SET state='sending' WHERE id=%s", (job["id"],))
+        return job
+
+
+def finish(db, kind, job, result):
+    no = job["tracking_number"]
+    state = result.get("state", "unknown")
+    reason = result.get("reason", "")
+    with db() as cur:
+        if kind == "print":
+            cur.execute(
+                "UPDATE driver_print_jobs SET state=%s,reason=%s WHERE id=%s AND state='sending'",
+                (state, reason, job["id"]),
+            )
+            if cur.rowcount:
+                cur.execute(
+                    "UPDATE driver_tasks SET print_state=%s WHERE tracking_number=%s AND revision=%s",
+                    (state, no, job["revision"]),
+                )
+        else:
+            cur.execute(
+                """UPDATE driver_proofs SET state=%s,reason=%s,signed_at=IF(%s,NOW(),signed_at),
+              receipt_at=IF(%s,NOW(),receipt_at) WHERE id=%s AND state='sending'""",
+                (state, reason, bool(result.get("signed")), bool(result.get("received")), job["id"]),
+            )
+        event(cur, "driver:" + str(job["driver_id"]), kind + "_result", no, state + " " + reason)
+
+
+async def run_once(db, invocations, kind):
+    job = await asyncio.to_thread(reserve, db, kind)
+    if not job:
+        return False
+    no = job["tracking_number"]
+
+    async def execute():
+        try:
+            if kind == "print":
+                return await asyncio.to_thread(tms.print_one, no)
+            if job["state"] == "verify":
+                return await asyncio.to_thread(tms.verify, no, bool(job["receipt_image"]))
+            return await asyncio.to_thread(tms.submit, job)
+        except DriverError as exc:
+            return {"state": "failed" if kind == "print" else "review", "reason": str(exc), "verified": False}
+        except Exception:
+            return {"state": "unknown", "reason": "未收到完整确认，请人工核实，未自动重试", "verified": False}
+
+    try:
+        if job["state"] == "verify":
+            result = await invocations.call_read(
+                operation="driver-verify", account_ids=(SETTLEMENT_ACCOUNT_ID,), handler=execute
+            )
+        else:
+            recorded = await invocations.call_business(
+                operation="driver-" + kind,
+                request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, "driver/" + kind + "/" + str(job["id"]))),
+                actor_id="driver:" + str(job["driver_id"]),
+                source="console",
+                arguments={"tracking_number": no, "task": str(job["id"])},
+                write=True,
+                handler=execute,
+                verify=lambda response: response.get("verified") is True,
+                account_ids=(SETTLEMENT_ACCOUNT_ID,),
+                resource_keys=(("business", "driver-" + kind, SETTLEMENT_ACCOUNT_ID, no),),
+            )
+            result = recorded.get("result") or {}
+        if not result.get("state"):
+            raise ValueError("未确认")
+    except Exception:
+        result = {"state": "unknown", "reason": "结果不明，请人工核实，未自动重试"}
+    await asyncio.to_thread(finish, db, kind, job, result)
+    return True
+
+
+def enrich(db):
+    with db() as cur:
+        cur.execute("""SELECT tracking_number,revision FROM driver_tasks WHERE driver_id IS NOT NULL
+          AND proof_id IS NULL AND (checked_at IS NULL OR checked_at<UTC_TIMESTAMP()-INTERVAL 2 HOUR)
+          AND COALESCE(JSON_EXTRACT(details,'$.signed')=true,0)=0 ORDER BY checked_at LIMIT 3""")
+        jobs = cur.fetchall()
+    if not jobs:
+        return
+    for job in jobs:
+        no = job["tracking_number"]
+        try:
+            facts = tms.query(tms.session()[0], no)
+        except Exception:
+            facts = {"error": "融辉详情待核"}
+        with db() as cur:
+            cur.execute(
+                """UPDATE driver_tasks SET details=%s,checked_at=UTC_TIMESTAMP() WHERE tracking_number=%s
+                       AND revision=%s AND proof_id IS NULL""",
+                (json.dumps(facts), no, job["revision"]),
+            )
+
+
+def install(scheduler, factory, invocations, finance, arrivals_reader, hold):
+    db = partial(transaction, factory)
+
+    async def process(kind):
+        for _ in range(10):
+            if hold() or not await run_once(db, invocations, kind):
+                break
+
+    async def details():
+        if not hold():
+            await invocations.call_read(
+                operation="driver-details",
+                account_ids=(SETTLEMENT_ACCOUNT_ID,),
+                handler=lambda: asyncio.to_thread(enrich, db),
+            )
+
+    async def prices():
+        if not hold():
+            await calculate(db, finance, arrivals_reader, invocations)
+
+    def locate():
+        if not hold():
+            from shared.driver_maps import locate_pending
+
+            locate_pending(db, rows)
+
+    for name, seconds, handler, args in [
+        ("print", 3, process, ["print"]),
+        ("sign", 8, process, ["sign"]),
+        ("detail", 15, details, []),
+        ("prices", 60, prices, []),
+        ("maps", 45, locate, []),
+    ]:
+        scheduler.add_job(
+            handler,
+            "interval",
+            seconds=seconds,
+            id="driver." + name,
+            args=args,
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+            misfire_grace_time=seconds,
+        )
+
+
+def suggestions(factory, codes):
+    if not codes:
+        return {}
+    with transaction(factory) as cur:
+        marks = ",".join(["%s"] * len(codes))
+        cur.execute(
+            """SELECT t.tracking_number,f.id,f.name FROM driver_tasks t
+            JOIN driver_proofs p ON t.proof_id=p.id AND t.driver_id=p.driver_id
+            JOIN finance_delivery_drivers f ON f.id=t.driver_id AND f.status='active'
+            WHERE t.tracking_number IN ("""
+            + marks
+            + ")",
+            tuple(codes),
+        )
+        return {r["tracking_number"]: {"id": r["id"], "name": r["name"]} for r in cur.fetchall()}

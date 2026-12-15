@@ -7,6 +7,10 @@ from typing import Any
 
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
+    if path == "/dispatch/drivers" or path.startswith("/dispatch/drivers/"):
+        from console.services.driver_delivery import handle
+        handle(app, handler, path)
+        return True
     if path == "/line-waybills" or path.startswith("/line-waybills/"):
         from console.services.line_waybills import dispatch
         dispatch(app, handler, path, query, write=False)
@@ -52,6 +56,10 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
 
 
 def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, list[str]]) -> bool:
+    if path == "/dispatch/drivers" or path.startswith("/dispatch/drivers/"):
+        from console.services.driver_delivery import handle
+        handle(app, handler, path)
+        return True
     if path.startswith("/line-waybills/"):
         from console.services.line_waybills import dispatch
         dispatch(app, handler, path, _query, write=True)

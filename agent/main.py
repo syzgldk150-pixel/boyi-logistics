@@ -952,6 +952,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     # A clock tick also covers missed runs after a hold. The DB admits one scheduled check per business day.
     scheduler.add_job(check_finance_day, "cron", minute="0,15,30,45", id="finance.daily-check",
                       coalesce=True, max_instances=1, replace_existing=True, misfire_grace_time=900)
+    from agent.driver_worker import install as install_driver_delivery
+
+    install_driver_delivery(scheduler, runtime.memory.connection_factory, direct_invocations, delivery_bill_finance,
+                            _station_code_arrivals, scheduler_release_hold_requested)
     from voice_composition import create_voice
 
     app.state.voice = create_voice(runtime.memory.connection_factory, ai_task_gateway,
@@ -1084,6 +1088,7 @@ app.include_router(
     create_delivery_bills_router(
         finance_provider=lambda: delivery_bill_finance,
         arrivals_reader=lambda start, end, through: _station_arrivals(start, end, through),
+        delivery_suggestions=lambda codes: _delivery_suggestions(codes),
         code_arrivals_reader=lambda codes, through: _station_code_arrivals(codes, through),
         settlement_reader=lambda start, end, actor: delivery_settlement_reader(start, end, actor),
         admin_provider=lambda request: _require_console_admin_request(request),
@@ -1780,6 +1785,12 @@ def _station_arrivals(start, end, through):
     from tools.daily_sign_store import list_station_arrivals
 
     return list_station_arrivals(start, end, through=through)
+
+
+def _delivery_suggestions(codes):
+    from agent.driver_worker import suggestions
+
+    return suggestions(_runtime().memory.connection_factory, codes)
 
 
 def _station_code_arrivals(codes, through):

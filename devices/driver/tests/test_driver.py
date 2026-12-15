@@ -45,7 +45,7 @@ class DriverTests(unittest.TestCase):
           window.drawCode=text=>{
             ctx.fillStyle='white'; ctx.fillRect(0,0,c.width,c.height);
             if(!text) return;
-            if (text.startsWith('BOYI1|')) {
+            if (text.startsWith('BOYI2|')) {
               const qr=new ZXing.QRCodeWriter().encode(text,ZXing.BarcodeFormat.QR_CODE,300,300,new Map());
               ctx.fillStyle='black';
               for(let y=0;y<300;y++)for(let x=0;x<300;x++)if(qr.get(x,y))ctx.fillRect(330+x,210+y,1,1);
@@ -140,22 +140,63 @@ class DriverTests(unittest.TestCase):
         self.tap("review")
         expect(self.p.locator(".evidence")).to_have_count(2)
         self.tap("close")
+        self.tap("account")
+        expect(self.p.locator(".warning")).to_contain_text("练习账单")
+        expect(self.p.locator(".wallet").nth(1)).to_contain_text("¥13.00")
+        expect(self.p.locator(".balance")).to_have_text("¥15.00")
+        self.tab("more")
         self.tap("reset")
         self.tap("clear")
         self.p.get_by_text("我的派送").wait_for()
         self.assertEqual(self.p.evaluate("pending.length"), 0)
 
+    def test_login_statement_issue_and_logout(self):
+        self.p.add_init_script("""window.Driver={vault:s=>s,buzz(){},logout(){},
+          send(id,action,body){
+            const entry=demoRun().rows[0];entry.owner="me";entry.receipt=false;entry.pay="60.00";entry.cod="120.00";
+            const server={name:"示例司机",profile:"driver-v2-1",rows:[entry]};
+            if(action==="issue"){window.issue=JSON.parse(body).reason;entry.issue=issue;}
+            if(action==="account"){
+              const amounts={delivery:"10.0000",value:"3.0000",extra:"2.0000",collect:"60.0000"};
+              onOffice(id,JSON.stringify({...amounts,balance:"15.0000",pending:"0.0000",missing:0,items:[
+                {...amounts,state:"已确认",no:entry.no,date:"2026-12-15",payable:"15.0000"}]}));
+            }else onOffice(id,JSON.stringify(server));
+          }};""")
+        self.p.reload()
+        self.snap("welcome")
+        self.p.locator("#user").fill("example")
+        self.p.locator("#pass").fill("synthetic-only")
+        self.snap("login")
+        self.tap("enter")
+        self.p.get_by_text("我的派送").wait_for()
+        self.p.locator("#notice").evaluate("el=>el.hidden=true")
+        expect(self.p.locator(".tag", has_text="到付运费 ¥60.00")).to_have_count(1)
+        expect(self.p.locator(".tag", has_text="代收货款 ¥120.00")).to_have_count(1)
+        self.snap("delivery")
+        self.tap("account")
+        expect(self.p.locator(".balance")).to_have_text("¥15.00")
+        self.snap("statement")
+        self.tab("basket")
+        self.tap("issue")
+        self.tap("reason")
+        expect(self.p.locator(".tag", has_text="联系不上")).to_have_count(1)
+        self.tab("more")
+        self.tap("logout")
+        self.tap("exitAccount")
+        self.p.locator("#user").wait_for()
+        self.assertIsNone(self.p.evaluate("localStorage.getItem('runV2')"))
+
     def test_pairing_code(self):
         self.p.evaluate("""() => {
-            window.currentCode='BOYI1|synthetic';
-            window.Driver={send(id,action,body){
+            window.currentCode='BOYI2|synthetic';
+            window.Driver={vault:s=>s,send(id,action,body){
               if(action==='pair' && JSON.parse(body).qr===currentCode)
                 onOffice(id, JSON.stringify({rows:[],name:'联调司机',profile:'desk'}));
               else onOffice(id, JSON.stringify({error:'未连接'}));
             }};
         }""")
         self.tap("pair")
-        self.p.get_by_text("联调司机").wait_for()
+        self.p.get_by_text("联调司机", exact=True).wait_for()
         self.tab("pool")
         expect(self.p.locator(".empty")).to_contain_text("没有符合条件")
 
@@ -167,7 +208,7 @@ class DriverTests(unittest.TestCase):
           window.serverState=structuredClone(state);
           window.offline=true;
           window.sentCount=0;
-          window.Driver={buzz(){}, send(id,action,body){
+          window.Driver={vault:s=>s,buzz(){}, send(id,action,body){
             let reply=serverState;
             if (offline) reply={error:'未连接办公室'};
             else if (action==='proof') {

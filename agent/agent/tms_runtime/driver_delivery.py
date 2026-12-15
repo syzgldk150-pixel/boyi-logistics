@@ -1,0 +1,340 @@
+"""Read Ronghui's delivery copy and restrict printing to the office's existing C-Lodop."""
+
+import datetime as dt
+import ipaddress
+import os
+import shutil
+from contextlib import contextmanager
+from urllib.parse import urlparse
+
+from agent.tms_runtime import platform_waybill_print as labels
+from agent.tms_runtime.scripts import query_waybill_detail as detail
+from agent.tms_runtime.scripts import ronghui_tms_tracking as tracking
+from agent.tms_runtime.scripts import receipts_sync
+from agent.tms_runtime.waybill_photos import (
+    RONGHUI_SIGN_PIC_CALL_ID,
+    RONGHUI_SIGN_PIC_TYPE,
+    _ronghui_headers,
+    _ronghui_sign_url,
+)
+from shared.driver_dispatch import DriverError, STATION, ZONE, check, digest
+from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+# Exact sections reviewed on the station's pages, including the original static artwork.
+COPY_HASH = "d0281b3ece107566d505dd53f02ede6083014fa90cb46749278795f67b664efa"
+UPLOAD_HASH = "b09d2cf566eb338297cb8ebb42f8c6432793e50871ee5a6221336d99b84a8a5d"
+TMS = labels.RONGHUI_ORIGIN
+
+
+def session():
+    profile = labels._session_profile("ronghui", SETTLEMENT_ACCOUNT_ID)
+    return labels._ronghui_session(profile), profile
+
+
+def query(s, no):
+    response = s.post(
+        detail.DETAIL_URL,
+        data={"billCode": no, "isView": "true"},
+        headers=detail._build_headers(),
+        allow_redirects=False,
+        timeout=12,
+    )
+    response.raise_for_status()
+    candidates = response.json()["result"]["data"]
+    check(
+        isinstance(candidates, list) and len(candidates) == 1 and candidates[0].get("BILL_CODE") == no, "融辉运单不唯一"
+    )
+    source = candidates[0]
+    check(source.get("DESTINATION") == STATION and source.get("DISPATCH_MODE") == "派送", "运单站点或派送方式已变化")
+    mapped = detail._map_row(source, no)
+    scans = tracking.fetch_main_route_rows(s, no, tracking_url=TMS + "/widget/home")
+    scans = [e for e in scans if e.get("BILL_CODE") == no]
+    check(scans, "融辉主单轨迹待核")
+    signed = detail._sign_status_fields(scans)["is_signed"]
+    receipt = (
+        True
+        if source.get("R_BILLCODE") or str(source.get("BL_INDENTURE")) == "1"
+        else (False if str(source.get("BL_INDENTURE")) == "0" else None)
+    )
+    pay = source.get("TOPAYMENT")
+    return dict(
+        address=mapped["recipient_address"],
+        phone=mapped["recipient_phone"],
+        receipt=receipt,
+        pay=str(pay) if pay is not None else None,
+        signed=signed,
+        quantity=source.get("PIECE_NUMBER"),
+        hold=source.get("WAITNOTIFY_SEND_TEXT") == "是" and source.get("WAITNOTIFY_SEND_STATUS_TEXT") == "未放货",
+        collect=source.get("GOODS_PAYMENT"),
+    )
+
+
+@contextmanager
+def browser():
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        app = pw.chromium.launch(
+            executable_path=shutil.which("chromium-browser") or shutil.which("chromium"), timeout=15000
+        )
+        try:
+            yield app
+        finally:
+            app.close()
+
+
+def delivery_calls(app, html, row, no):
+    # The authenticated document is never loaded into the printer browser. In an offline
+    # context run only the reviewed, fingerprinted printQS drawing function.
+    labels.ronghui_print_code(html)
+    script = labels._segment(html, "function printQS(", "function printKH(")
+    check(digest(script) == COPY_HASH, "融辉签收联模板已变化，需核对")
+    data = labels.ronghui_label_data(row, dt.datetime.now(ZONE))
+    check(data["BILL_CODE"] == no, "打印单号不符")
+    page = app.new_page()
+    try:
+        page.context.set_offline(True)
+        calls = page.evaluate(
+            """d=>{const mini={get:()=>({getValue:()=>'0'})};
+          const calls=[['PRINT_INITA',['0mm','0mm','80mm','100mm','print']],
+                       ['SET_PRINT_PAGESIZE',[0,'75mm','90mm','CreateCustomPage']]];
+          """
+            + script
+            + """
+          printQS(d,'签收联',new Proxy({},{get:(_,name)=>(...args)=>calls.push([name,args])}));
+          calls.push(['SET_PREVIEW_WINDOW',[1,2,0,550,800,'']]);return calls;}""",
+            data,
+        )
+    finally:
+        page.context.close()
+    labels._check_calls(calls)
+    check(
+        any(k == "ADD_PRINT_TEXT" and args[-1] == "签收联" for k, args in calls)
+        and any(k == "ADD_PRINT_BARCODE" and args[-1] == no for k, args in calls),
+        "未核实签收联或主单条码",
+    )
+    return calls
+
+
+def spool(app, calls):
+    host = os.getenv("BOYI_DRIVER_PRINT_HOST", "")
+    check(host and ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10"), "门店打印服务未配置")
+    origin = f"http://{host}:8000"
+    page = app.new_page()
+    page.set_default_timeout(9000)
+
+    def restrict(route):
+        if route.request.url == origin + "/driver-view":
+            route.fulfill(body="<html><body></body></html>", content_type="text/html")
+        elif route.request.url.startswith(origin + "/"):
+            route.continue_()
+        else:
+            route.abort()
+
+    page.route("**/*", restrict)
+    page.goto(origin + "/driver-view")
+    page.add_script_tag(url=origin + "/CLodopfuncs.js")
+    page.wait_for_function("()=>typeof getCLodop==='function' && getCLodop() && getCLodop().VERSION")
+    selected = page.evaluate(
+        """calls=>{
+      const l=getCLodop(), names=Array.from({length:l.GET_PRINTER_COUNT()},(_,i)=>l.GET_PRINTER_NAME(i));
+      if(names.filter(n=>n==='HPRT N31C').length!==1)return false;
+      for(const [name,args] of calls)l[name](...args);
+      return l.SET_PRINTER_INDEX(names.indexOf('HPRT N31C'))!==false;
+    }""",
+        calls,
+    )
+    check(selected, "门店未找到唯一的汉印 N31C，未打印")
+    page.evaluate(
+        """()=>{const l=getCLodop();l.On_Return=(_task,ok)=>{window.received=ok===true||ok===1||ok==='true'||ok==='1'};l.PRINT()}"""
+    )
+    page.wait_for_function("()=>typeof window.received==='boolean'", timeout=15000)
+    return page.evaluate("()=>window.received")
+
+
+def print_one(no):
+    s, profile = session()
+    facts = query(s, no)
+    check(facts["signed"] is False and not facts["hold"], "已签收或尚未放货，未打印")
+    page = labels._ronghui_print_page(s, 12)
+    row = labels._ronghui_row(s, page, no, 12)
+    with browser() as app:
+        if not spool(app, delivery_calls(app, page["html"], row, no)):
+            return {"state": "unknown", "reason": "未收到打印确认，请检查出纸", "verified": False}
+    try:
+        recorded = labels.ronghui_record_print(profile, no, timeout_sec=12).get("verified") is True
+    except Exception:
+        recorded = False
+    return {"state": "queued", "reason": "" if recorded else "打印机已接收，融辉打印次数待核", "verified": recorded}
+
+
+def _has_picture(s, no, kind):
+    # A sender's earlier receipt attachment cannot prove a delivery receipt upload.
+    matches = receipts_sync._fetch_ronghui_find_all(
+        s,
+        RONGHUI_SIGN_PIC_CALL_ID,
+        data={"BILL_CODE": no, "PIC_TYPE": kind},
+        headers=_ronghui_headers(),
+        timeout_sec=12,
+    )
+    return any(
+        row.get("BILL_CODE") == no and str(row.get("PIC_TYPE", kind)) == kind and _ronghui_sign_url(row.get("SAVE_POS"))
+        for row in matches
+    )
+
+
+def verify(no, want_receipt):
+    s, _ = session()
+    facts = query(s, no)
+    signed = bool(facts["signed"] and _has_picture(s, no, RONGHUI_SIGN_PIC_TYPE))
+    received = False
+    if want_receipt or facts["receipt"]:
+        try:
+            received = _has_picture(s, no, receipts_sync._ronghui_process_pic_type("派方登记"))
+        except Exception:
+            # Keep the independently verified signature, leave the receipt for manual review.
+            pass
+    ok = signed and (not (want_receipt or facts["receipt"]) or received) and facts["receipt"] is not None
+    return dict(
+        state="signed" if ok else "unknown",
+        signed=signed,
+        received=received,
+        verified=ok,
+        reason="" if ok else "请核对融辉轨迹、签收照和回单，未重提",
+    )
+
+
+def _entry(s):
+    response = s.get(labels.RONGHUI_MENU_URL, headers={"X-Requested-With": "XMLHttpRequest"}, timeout=10)
+    matches = [
+        n["url"]
+        for n, path in labels._walk_menu(response.json()["result"]["data"])
+        if path[-1] == "签收录入" and n.get("url")
+    ]
+    check(len(matches) == 1, "签收录入页面待核")
+    url = labels.urljoin(TMS, matches[0])
+    check(url.startswith(TMS + "/widget/home"), "签收页面来源不符")
+    return url
+
+
+def submit(job):
+    """One normal, explicitly confirmed doorstep delivery. Never remove an existing scan."""
+    no = job["tracking_number"]
+    s, profile = session()
+    facts = query(s, no)
+    need = job["receipt_image"] is not None
+    check(
+        facts["signed"] is False
+        and not facts["hold"]
+        and facts["receipt"] is need
+        and facts["pay"] is not None
+        and float(facts["pay"]) == 0
+        and facts["collect"] is not None
+        and float(facts["collect"]) == 0
+        and int(facts["quantity"]) == job["total"],
+        "签收条件变化或有代收款，请人工复核",
+    )
+    url = _entry(s)
+    with browser() as app:
+        ctx = app.new_context(service_workers="block")
+        ctx.add_cookies(
+            [
+                {"name": c.name, "value": c.value, "url": TMS}
+                for c in s.cookies
+                if c.domain.lstrip(".") in ("tms.ronghuiwl.com", "ronghuiwl.com")
+            ]
+        )
+        page = ctx.new_page()
+        page.set_default_timeout(12000)
+        allowed = []
+        sent = []
+        uploads = []
+
+        def guard(route):
+            req = route.request
+            path = urlparse(req.url).path
+            if not req.url.startswith(TMS + "/"):
+                route.abort()
+                return
+            if req.method == "GET" and (
+                path == "/widget/home"
+                or path.endswith((".js", ".css", ".woff", ".woff2", ".png", ".gif", ".jpg", ".ico", ".svg", ".ttf"))
+            ):
+                route.continue_()
+            elif path.startswith("/dataQuery/") and req.method in ("GET", "POST"):
+                route.continue_()
+            elif path == "/file/upload" and req.method == "POST" and uploads:
+                uploads.pop()
+                route.continue_()
+            elif path == "/dataOperation/saveTables" and req.method == "POST" and allowed:
+                from urllib.parse import unquote_plus
+                import re
+
+                body = unquote_plus(req.post_data or "")
+                keys = re.findall(r'"operationKey"\s*:\s*"([^"]+)"', body)
+                codes = re.findall(r'"BILL_CODE"\s*:\s*"([^"]+)"', body)
+                if keys == [allowed[0]] and codes == [no] and "TAB_SIGN_DEL" not in body:
+                    sent.append(allowed.pop(0))
+                    route.continue_()
+                else:
+                    route.abort()
+            else:
+                route.abort()
+
+        page.route("**/*", guard)
+        response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        check(
+            response
+            and digest(labels._segment(response.text(), "function uploadMethod()", "function deleteRow("))
+            == UPLOAD_HASH,
+            "融辉签收页已变化，需复核",
+        )
+        page.wait_for_function("()=>window.mini && mini.get('BILL_CODE') && mini.get('datagrid')")
+        page.evaluate("""no=>{const b=mini.get('BILL_CODE');b.setValue(no);b.doValueChanged()}""", no)
+        check(
+            page.evaluate(
+                "()=>typeof RETURNBILL!=='undefined' && RETURNBILL!=null && RETURNBILL!=='' ? Number(RETURNBILL) : -1"
+            )
+            == int(need),
+            "融辉回单要求变化",
+        )
+        # Match the real site roster by exact unique name. No inferred employee code.
+        employee = page.evaluate(
+            """async name=>{
+          const c=mini.get('DISPATCH_NAME_CODE');
+          const res=await fetch(c.getUrl(),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'pageIndex=0&pageSize=500'});
+          const json=await res.json(),rows=json.data||json.result?.data;
+          if(!Array.isArray(rows)||Number(json.total??json.result?.total)!==rows.length)return false;
+          const a=rows.filter(x=>x.EMPLOYEE_NAME===name && x.EMPLOYEE_CODE);
+          if(a.length!==1)return false;
+          c.setValue(a[0].EMPLOYEE_CODE);c.setText(name);
+          mini.get('SIGN_MAN').setValue('本人');mini.get('SIGN_VENUE').setValue('送货入户');
+          return mini.get('STATE_NAME').getValue()==='签收';
+        }""",
+            job["name"],
+        )
+        check(employee, "融辉派件员不唯一或签收条件不符")
+        for field, image in (("FILE_NAME", job["sign_image"]), ("FILE_NAME1", job["receipt_image"])):
+            if image:
+                uploads.append(field)
+                page.locator("#" + field + " input[type=file]").set_input_files(
+                    {"name": field + ".jpg", "mimeType": "image/jpeg", "buffer": image}
+                )
+        page.evaluate("()=>checkData()")
+        page.wait_for_function("()=>mini.get('datagrid').getData().length===1")
+        check(
+            page.evaluate(
+                """([no,name,need])=>{const r=mini.get('datagrid').getData()[0];
+          return r.BILL_CODE===no && r.DISPATCH_NAME===name && r.STATE_NAME==='签收' &&
+            r.SIGN_MAN==='本人' && r.SIGN_VENUE==='送货入户' && !!r.SAVE_POS && !!r.SAVE_POS_R===need;
+        }""",
+                [no, job["name"], need],
+            ),
+            "融辉签收内容有差异",
+        )
+        allowed.extend(["TAB_SIGN_ADD", "TAB_PIC_SCAN_ADD"] + (["TAB_PIC_SCAN_ADD"] if need else []))
+        page.evaluate("()=>uploadMethod()")
+        page.wait_for_timeout(1500)
+        if allowed:
+            return {"state": "unknown", "reason": "平台未完成所有写入，请人工核实", "verified": False}
+    return verify(no, need)

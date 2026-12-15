@@ -9,19 +9,42 @@ const tag = (s,kind='') => `<span class="tag ${kind}">${esc(s)}</span>`;
 const tail = r => '尾号 '+r.no.slice(-4);
 const mine = r => r.owner==='me';
 const local = () => state.profile==='demo';
-let state = JSON.parse(localStorage.getItem('run') || 'null') || demoRun();
+function vault(value,encrypt) {
+  const output=window.Driver?.vault?.(value,encrypt);
+  if (!output) throw Error('手机加密存储不可用，请联系办公室');
+  return output;
+}
+let state=demoRun(), account=null, road=null, locked=false, welcome=false;
+function recover() {
+  const cache=localStorage.getItem('runV2');
+  if (cache) state=JSON.parse(vault(cache,false));
+  else {
+    const previous=JSON.parse(localStorage.getItem('run')||'null');
+    if (previous?.profile==='demo') state=previous;
+    else if (previous) networkError='旧版清单已隔离，旧照片请联系办公室核对';
+    welcome=!!window.Driver;
+  }
+}
 let tab='home', filter='all', query='', order=localStorage.getItem('first')||'', chosen=null;
 let busy=false, syncing=false, noticeTimer, networkError='', pending=[], initialized=false;
 let cameraMode='', target='', preview='', signImage='', media=null, backTo='home';
-const persist = () => localStorage.setItem('run',JSON.stringify(state));
+const persist = () => {
+  if (local()) localStorage.setItem('run',JSON.stringify(state));
+  else localStorage.setItem('runV2',vault(JSON.stringify(state),true));
+};
 const find = no => state.rows.find(r=>r.no===no);
 const own = () => state.rows.filter(mine);
 const hasLocal = r => pending.some(p=>p.no===r.no);
 const delivered = r => r.proof || hasLocal(r);
-const ready = () => own().filter(r=>complete(r) && !delivered(r));
-const route = () => stops(ready(),order);
+const ready = () => own().filter(r=>complete(r) && !r.issue && !delivered(r));
+const planKey = list => JSON.stringify(list.map(g=>[g[0].no,g[0].lng,g[0].lat]));
+const route = () => {
+  const list=stops(ready(),order);
+  if (!road || planKey(list)!==road.key) return list;
+  return road.ids.map(no=>list.find(g=>g[0].no===no));
+};
 const available = () => state.rows.filter(r=>!r.owner);
-const selected = () => own().filter(r=>!r.print && !delivered(r) && (!chosen || chosen.has(r.no)));
+const selected = () => own().filter(r=>!r.issue && !r.print && !delivered(r) && (!chosen || chosen.has(r.no)));
 const speak = event => { if (localStorage.getItem('mute')!=='1') window.Driver?.speak?.(event); };
 function flash(message,fail=false) {
   const node=$('#notice');
@@ -50,13 +73,17 @@ async function request(action, data={}) {
     waiters.set(++seq,resolve);
     Driver.send(seq,action,JSON.stringify(data));
   });
+  if (reply.expired) {locked=true;account=null;road=null;render();}
   if (reply.error) throw Error(reply.error);
   return reply;
 }
 function update(reply, pairing=false) {
   if (!Array.isArray(reply.rows) || !reply.profile || reply.profile==='demo' ||
       (!pairing && reply.profile!==state.profile)) throw Error('办公室返回的清单不匹配，请重新绑定');
-  state=reply;
+  if (!pairing && reply.rows.some(r=>mine(r)&&complete(r)&&!complete(find(r.no)||{}))) {
+    speak('arrived');flash('有新到齐的货物，请查看领取区');
+  }
+  locked=false;state=reply;
   state.updated=Date.now();
   persist();
   networkError='';
@@ -68,6 +95,7 @@ const proofDB = new Promise((resolve,reject)=>{
   db.onerror=()=>reject(Error('相机存储不可用'));
 });
 async function storeProof(method,value) {
+  if (method==='put' && !local()) value={id:value.id,encrypted:vault(JSON.stringify(value),true)};
   const db=await proofDB;
   return new Promise((resolve,reject)=>{
     const tx=db.transaction('pending',method==='getAll'?'readonly':'readwrite');
@@ -78,10 +106,11 @@ async function storeProof(method,value) {
   });
 }
 async function loadPending() {
-  pending=(await storeProof('getAll')).filter(p=>p.profile===state.profile);
+  pending=(await storeProof('getAll')).filter(p=>!local() || !p.encrypted)
+    .map(p=>p.encrypted?JSON.parse(vault(p.encrypted,false)):p).filter(p=>p.profile===state.profile);
 }
 async function sync() {
-  if (local() || syncing || busy || cameraMode || sheet.open || document.hidden) return;
+  if (locked || local() || syncing || busy || cameraMode || sheet.open || document.hidden) return;
   syncing=true;
   try {
     const list=await request('list');
@@ -89,7 +118,7 @@ async function sync() {
     for (const p of pending) {
       if (cameraMode || document.hidden) break;
       const row=find(p.no);
-      if (!row || !mine(row) || row.version!==p.version || !complete(row)) {
+      if (row && !row.proof && (!mine(row) || row.version!==p.version || !complete(row))) {
         networkError='有照片的单据已变化，请联系办公室核对';
         continue;
       }
@@ -97,9 +126,9 @@ async function sync() {
         const ack=await request('proof',p);
         if (ack.id!==p.id) throw Error('办公室未确认照片');
         await storeProof('delete',p.id);
-        row.proof=true;
+        if (row) {row.proof=true;row.proofState=ack.state;}
         persist();
-      } catch (e) { networkError=e.message; break; }
+      } catch (e) { networkError=e.message; if (locked) break; }
     }
     await loadPending();
   } catch (e) { networkError=e.message; }
@@ -108,7 +137,7 @@ async function sync() {
 function base(body) {
   const tabs=[['home','首页','home'],['pool','待派','package'],['basket','领取区','inbox'],['route','路线','map'],['more','更多','grid']];
   return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div>
-    ${local()?btn('pair','体验模式 · 绑定','link mode','link-2'):btn('refresh',state.name,'link','refresh-cw')}</header>
+    ${local()?btn('login','体验 · 登录','link mode','log-in'):btn('refresh',state.name,'link','refresh-cw')}</header>
     <main>${local()?'':`<div class="sync ${networkError?'warning':''}">${networkError?esc(networkError)+' · 以下为手机保存的清单':('大祥S站 · '+new Date(state.updated).toLocaleString('zh-CN',{hour12:false})+' 同步')}${pending.length?' · '+pending.length+' 票照片待传':''}</div>`}${body}</main>
     <nav>${tabs.map(([t,n,i])=>`<button data-act="tab" data-id="${t}" ${t===tab?'aria-current="page"':''}><span>${ico(i,22)}</span>${n}</button>`).join('')}</nav>`;
 }
@@ -118,7 +147,7 @@ function arrive(r) {
 }
 function info(r) {
   return `<h3>${esc(r.address)}</h3><div class="meta">${tail(r)}<b>·</b>${esc(r.goods || '品名待核')}</div>
-    <div class="tags">${arrive(r)}${r.receipt===false?'':tag(r.receipt?'需要回单':'回单待核','warn')}${r.pay?tag('到付 ¥'+r.pay,'warn'):''}</div>`;
+    <div class="tags">${arrive(r)}${r.issue?tag(r.issue,'warn'):''}${r.r13?tag(r.due?'应签 '+r.due.slice(5):'应签','warn'):''}${r.receipt===false?'':tag(r.receipt?'需要回单':'回单待核','warn')}${Number(r.pay)>0?tag('到付运费 ¥'+r.pay,'warn'):''}${Number(r.cod)>0?tag('代收货款 ¥'+r.cod,'warn'):''}${!local()&&r.owner&&(r.pay==null||r.cod==null)?tag('收款金额待核','warn'):''}</div>`;
 }
 function callNav(r) {
   return `<div class="actions">${btn('call','打电话','','phone',r.no,!r.phone)}${btn('nav',point(r)?'导航':'查地址','primary','navigation',r.no)}</div>`;
@@ -133,10 +162,13 @@ function home() {
     `<section class="card overview"><div class="stats">${stats.map(([l,n])=>`<div><strong>${n}</strong>${l}</div>`).join('')}</div>
     ${btn('photo','拍照签收','brandBtn huge wide','camera')}</section>
     <div class="actions shortcuts">${btn('scan','扫码领货','','maximize')}${btn('tab','待派货物','','package','pool')}</div>
+    ${list.some(r=>r.issue||['unknown','failed'].includes(r.print))?btn('tab','查看需要核对的货物','wide gap','alert-circle','basket'):''}
     ${next?`<section class="card next"><div class="row"><h2>${ico('map-pin')} 下一站</h2>${tag(next.length+' 票')}</div>
        ${info(next[0])}${callNav(next[0])}</section>${btn('tab','查看我的路线','wide','map','route')}`:
     `<section class="card empty">${ico('truck',38)}<h2>${list.length?'暂无可送的货物':'开始领取今天的货物'}</h2>
      <p>${list.length?'未到齐的货物可在领取区查看。':'扫货物条码加入领取区，装好车后一起打印。'}</p>${btn('tab','查看领取区','wide','inbox','basket')}</section>`}
+    ${btn('account','我的账户与对账','wide gap','credit-card')}
+    ${local()?btn('pair','扫描后台绑定码','link wide','maximize'):''}
     ${local()?'<p class="hint">体验数据仅保存在此手机，不发出真实打印或签收。</p>':''}`;
 }
 function listCards() {
@@ -154,19 +186,25 @@ function pool() {
     <div id="cards">${listCards()}</div>`;
 }
 function printText(r) {
-  if (hasLocal(r)) return '照片待传';
-  if (r.proof) return local()?'体验已拍照':'照片已交办公室';
-  return {queued:'已交打印机',unknown:'出纸待核',demo:'已模拟打印'}[r.print] || '待打印';
+  if (hasLocal(r)) return local()?'体验已拍照':'照片待传';
+  if (r.proof) {
+    if (local()) return '体验已拍照';
+    if (r.signed) return '融辉已签收'+(r.receipt?(r.receiptSent?' · 回单已核':' · 回单待核'):'');
+    return ({review:'照片待核对',unknown:'提交结果待核',pilot:'已上传 · 试跑待核',checked:'已核对 · 待签收',ready:'待提交融辉',sending:'提交中'})[r.proofState]||'照片已上传';
+  }
+  return {waiting:'排队中',sending:'打印中',failed:'未打印',queued:'打印机已接收',unknown:'出纸待核',demo:'已模拟打印'}[r.print] || '待打印';
 }
 function basket() {
   const rows=own(), count=selected().length;
-  const canPrint=rows.filter(r=>!r.print&&!delivered(r));
+  const canPrint=rows.filter(r=>!r.issue&&!r.print&&!delivered(r));
   return title('领取区',btn('scan','继续扫码','link','maximize'))+
     (rows.length?`<div class="row"><label class="check"><input type="checkbox" id="all" ${count&&count===canPrint.length?'checked':''} ${canPrint.length?'':'disabled'}>全选待打印</label><span class="minor">已选 ${count} 票</span></div>
     ${rows.sort((a,b)=>Number(!!a.print||delivered(a))-Number(!!b.print||delivered(b))).map(r=>`<section class="card">
-    <div class="row">${(!r.print && !delivered(r))?`<label class="check"><input type="checkbox" data-pick="${esc(r.no)}" ${(!chosen||chosen.has(r.no))?'checked':''}>待打印</label>`:tag(printText(r),r.print==='unknown'||hasLocal(r)?'warn':'ok')}
+    <div class="row">${(!r.issue && !r.print && !delivered(r))?`<label class="check"><input type="checkbox" data-pick="${esc(r.no)}" ${(!chosen||chosen.has(r.no))?'checked':''}>待打印</label>`:tag(printText(r),r.print==='unknown'||hasLocal(r)?'warn':'ok')}
       ${delivered(r)?'':btn('release','退回待派','link quiet','',r.no)}</div>${info(r)}
-    ${delivered(r)?'':`<div class="actions">${r.print?btn('again','补打','','printer',r.no):''}${complete(r)?btn('photo','拍签收单','','camera',r.no):''}</div>`}</section>`).join('')}
+    ${delivered(r)?'':`<div class="actions">${r.print&&!['waiting','sending'].includes(r.print)?btn('again','补打','','printer',r.no):''}${complete(r)&&!r.issue?btn('photo','拍签收单','','camera',r.no):''}</div>`}
+      ${r.printReason?`<p class="warning">${esc(r.printReason)}</p>`:''}
+      ${!delivered(r)?btn('issue',r.issue?'恢复派送':'未送达','link wide','alert-circle',r.no):''}</section>`).join('')}
     <div class="dock">${btn('batch','批量打印（'+count+' 票）','primary wide','printer','',!count)}</div>`:
       `<section class="card empty">${ico('inbox',36)}<h2>还没有领取货物</h2>${btn('scan','扫码领货','wide primary','maximize')}</section>`);
 }
@@ -175,25 +213,41 @@ function routes() {
   const waiting=own().filter(r=>!complete(r)&&!delivered(r)).length;
   return title('我的路线',btn('map','地图','link','map'))+
     `<p class="minor">${seq.length} 站 · ${ready().length} 票待送 · ${waiting} 票未齐或待核</p>
-    <p class="hint">按点位远近建议顺序，可点“先送这里”调整。道路和限行以导航核实为准。</p>
+    <p class="hint">${road&&road.key===planKey(stops(ready(),order))?'按高德驾车距离建议顺序。':'按点位远近建议顺序。'}可点“先送这里”调整，限行以导航为准。</p>
+    ${!local()&&seq.length>1?btn('road','按道路距离排路线','wide gap','navigation'):''}
     ${seq.map((group,i)=>`<section class="card"><div class="row"><h2>${ico('map-pin')} ${i===0?'下一站':'第 '+(i+1)+' 站'}</h2>
       ${i?btn('first','先送这里','link','arrow-up',group[0].no):tag(group.length+' 票')}</div>
-      <h3>${esc(group[0].address)}</h3>${group.map(r=>`<div class="row delivery"><span>${tail(r)} · ${r.total} 件${r.receipt?' · 回单':''}${r.pay?' · 到付 ¥'+esc(r.pay):''}</span>${btn('photo','拍照','link','camera',r.no)}</div>`).join('')}
+      <h3>${esc(group[0].address)}</h3>${group.map(r=>`<div class="row delivery"><span>${tail(r)} · ${r.total} 件${r.receipt?' · 回单':''}${Number(r.pay)>0?' · 到付 ¥'+esc(r.pay):''}${Number(r.cod)>0?' · 代收货款 ¥'+esc(r.cod):''}</span>${btn('photo','拍照','link','camera',r.no)}</div>`).join('')}
       ${callNav(group[0])}</section>`).join('')||btn('tab','去领取货物','wide primary','package','pool')}`;
 }
 function more() {
-  return title('更多')+`<section class="card"><h2>${esc(state.name)} · ${local()?'体验模式':'大祥S站'}</h2>
-    <p>${local()?'体验模式使用虚构运单，可用示例条码练习。':'领货和打印请连接办公室网络。照片会在 APP 打开且连回办公室后传送。'}</p>
+  return title('更多')+btn('account','我的账户与对账','wide brandBtn','credit-card')+(local()?btn('login','账号登录','wide gap','log-in'):'')+`<section class="card"><h2>${esc(state.name)} · ${local()?'体验模式':'大祥S站'}</h2>
+    <p>${local()?'体验模式使用虚构运单，可用示例条码练习。':'手机联网即可领货和打印。照片保存在本机，联网并打开 APP 后自动上传。'}</p>
     ${btn('pair',local()?'扫码绑定办公室':'重新绑定办公室','wide primary','link-2')}
     ${local()?btn('reset','重置体验数据','wide gap','refresh-ccw'):btn('refresh','同步清单和照片','wide gap','refresh-cw')}</section>
     <section class="card"><div class="row"><h2>语音提示</h2>${btn('voice',localStorage.getItem('mute')==='1'?'开启语音':'关闭语音','',localStorage.getItem('mute')==='1'?'volume-x':'volume-2')}</div></section>
+    <section class="card"><div class="row"><h2>连续拍单</h2>${btn('continuous',localStorage.getItem('continuous')==='1'?'关闭连拍':'开启连拍','','camera')}</div><p>同一站送多票时，保存一票后继续拍下一票。</p></section>
     <section class="card"><h2>签收照片</h2>
-    <p>${local()?'体验照片只留在手机，重置体验时清除。':'办公室收到照片后，仍需在融辉完成签收。'}</p>
-    ${pending.map(p=>`<div class="row"><span>${esc(p.no)} · ${local()?'已保存':'待传'}</span>${btn('review','查看','link','',p.no)}</div>`).join('')||'<p>无待传照片</p>'}</section>
-    <p class="hint">博益派送 0.1.0 · 内部试用版</p>`;
+    <p>${local()?'体验照片只留在手机，重置体验时清除。':'已上传和融辉签收分别显示，待核对的单据由办公室处理。'}</p>
+    ${pending.map(p=>`<div class="row"><span>${esc(p.no||'待认单')} · ${local()?'已保存':'待传'}</span>${btn('review','查看','link','',p.id)}</div>`).join('')||'<p>无待传照片</p>'}</section>
+    ${local()?'':btn('logout','退出账号','wide gap','log-out')}
+    <p class="hint">博益派送 2.0.0 · 内部试用版</p>`;
+}
+function welcomeScreen() {
+  return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div></header>
+    <main class="start"><h1>司机登录</h1><p>邵阳大祥S站</p>
+    <section class="card">${networkError?`<p class="warning">${esc(networkError)}</p>`:''}
+    <label class="search">${ico('user')}<input id="user" autocomplete="username" placeholder="司机账号" maxlength="40"></label>
+    <label class="search">${ico('lock')}<input id="pass" type="password" autocomplete="current-password" placeholder="密码" maxlength="128"></label>
+    ${btn('enter','登录','wide brandBtn gap','log-in')}
+    ${btn('pair','扫描后台绑定码','wide gap','maximize')}</section>
+    ${btn('practice','先用示例练习','link wide','package')}</main>`;
 }
 function render() {
   if (cameraMode) return;
+  if (welcome) {root.innerHTML=welcomeScreen();return;}
+  if (locked) {root.innerHTML=`<main>${title('司机登录')}<section class="card"><p>登录已失效，请重新登录。待传照片留在本机。</p>${btn('login','重新登录','wide primary')}</section></main>`;return;}
+  if(tab==='account' && account){root.innerHTML=base(wallet());return;}
   root.innerHTML=base(({home,pool,basket,route:routes,more})[tab]());
 }
 function go(t) {
@@ -214,12 +268,13 @@ function mapChoices(groups) {
 function outside(url) {
   if (!window.Driver || !Driver.open(url)) flash('请在手机上检查地图或拨号应用',true);
 }
-async function transact(action,rows,reprint=false) {
+async function transact(action,rows,reprint=false,reason='') {
   if (syncing) throw Error('正在同步，请稍后再试');
   if (!rows.length || !rows.every(Boolean)) throw Error('请重新检查待处理的运单');
   const orders=rows.map(r=>({no:r.no,version:r.version}));
   if (local()) {
     for (const r of rows) {
+      if (action==='issue') r.issue=reason;
       if (action==='claim') r.owner='me';
       if (action==='release') { r.owner=''; r.print=''; }
       if (action==='print') r.print='demo';
@@ -227,9 +282,9 @@ async function transact(action,rows,reprint=false) {
     persist();
   } else {
     try {
-      const reply=await request(action,{orders,reprint});
+      const reply=await request(action,{orders,reprint,reason,requestId:randomId()});
       update(reply);
-      if (reply.message) flash(reply.message,true);
+      if (reply.message) flash(reply.message);
       return reply.message || '';
     } catch(e) {
       networkError=e.message;
@@ -267,11 +322,15 @@ function openProof(no) {
 async function handle(action,id) {
   const r=find(id);
   switch(action) {
+    case 'login': case 'enter': case 'logout': case 'exitAccount': case 'account': case 'issue': case 'reason': case 'road':
+      await extraAction(action,id);break;
+    case 'practice': welcome=false;go('home');break;
     case 'close': sheet.close(); break;
     case 'tab': go(id);break;
     case 'filter': filter=id; render();break;
+    case 'continuous': localStorage.setItem('continuous',localStorage.getItem('continuous')==='1'?'0':'1');render();break;
     case 'voice': localStorage.setItem('mute',localStorage.getItem('mute')==='1'?'0':'1');render();break;
-    case 'refresh': setTimeout(sync,0); break;
+    case 'refresh': if(tab==='account')await extraAction('account','');else setTimeout(sync,0); break;
     case 'scan': camera('scan'); break;
     case 'pair':
       if (syncing) throw Error('正在同步，请稍后再试');
@@ -296,11 +355,11 @@ async function handle(action,id) {
       sheet.close();outside(url);break;
     }
     case 'nav': if (sheet.open) sheet.close();outside(amapUrl(r?[r]:[]));break;
-    case 'first': order=id;localStorage.setItem('first',id);go('route');break;
+    case 'first': road=null;order=id;localStorage.setItem('first',id);go('route');break;
     case 'call': if (r.phone) outside('tel:'+r.phone);break;
     case 'photo': openProof(id);break;
     case 'review': {
-      const p=pending.find(x=>x.no===id);
+      const p=pending.find(x=>x.id===id);
       modal('已存照片',`<img class="evidence" alt="签收单" src="${esc(p.sign)}">${p.receipt?`<img class="evidence" alt="回单" src="${esc(p.receipt)}">`:''}`);break;
     }
     case 'reset': ask('重置体验数据？','只会清除本机虚构运单和对应的体验照片。','clear','确认重置');break;
@@ -341,8 +400,88 @@ window.driverBack=()=>{
   return true;
 };
 window.addEventListener('DOMContentLoaded', async()=>{
-  try {await loadPending();initialized=true;render();await sync();}
+  try {recover();await loadPending();initialized=true;render();await sync();}
   catch(e) {root.textContent='本机存储暂不可用，请检查剩余空间后重新打开。';}
 });
+setInterval(()=>{
+  if (!local() && own().some(r=>['waiting','sending'].includes(r.print))) sync();
+},6000);
 setInterval(sync,45000);
 window.addEventListener('online',sync);
+
+function randomId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function signedIn(result) {
+  update(result,true);welcome=false;
+  await loadPending();
+  chosen=road=account=null;filter='all';query=order='';
+  localStorage.removeItem('first');
+  go('home');flash('已登录 '+state.name);setTimeout(sync,0);
+}
+// Practice statements are created only in the offline demo, never on a failed request.
+function practiceStatement() {
+  const sample={delivery:'10.00',value:'3.00',extra:'2.00',collect:'60.00',payable:'15.00'};
+  const forms=own().filter(delivered);
+  const example=n=>({delivery:(10*n).toFixed(2),value:(3*n).toFixed(2),extra:'0.00',collect:'0.00',payable:(13*n).toFixed(2)});
+  const preview=example(forms.length);
+  return {...sample,balance:sample.payable,pending:preview.payable,preview:forms.length?preview:null,items:[
+    ...forms.map(r=>({...example(1),no:r.no,date:'本次练习',state:'待核'})),
+    {...sample,no:'示例运单 001',date:'往期示例',state:'已确认'}
+  ]};
+}
+function wallet() {
+  const amount=v=>v==null?'待计算':'¥'+esc(String(v).replace(/(\.\d\d)0+$/,'$1'));
+  const parts=r=>`<div class="row"><span>派费</span><strong>${amount(r.delivery)}</strong></div>
+      <div class="row"><span>增值服务</span><strong>${amount(r.value)}</strong></div>
+      ${Number(r.extra)?`<div class="row"><span>其他增值费</span><strong>${amount(r.extra)}</strong></div>`:''}
+      <div class="row"><span>到付代收</span><strong>${amount(r.collect)}</strong></div>`;
+  return title('我的账户',btn('account','刷新','link','refresh-cw'))+
+    (local()?'<p class="warning">练习账单 · 虚构金额。每拍一票示例单，待核增加派费 10 元和增值服务 3 元。</p>':'')+
+    `<section class="card wallet"><h2>应付余额</h2><strong class="balance">${amount(account.balance)}</strong>
+     ${parts(account)}
+     <p class="hint">仅含已确认未付款的单。到付代收单列，不抵扣余额。${account.missingCollect?esc(account.missingCollect)+' 票到付未记录。':''}</p></section>
+    <section class="card wallet"><div class="row"><h2>待核金额</h2><strong>${amount(account.pending)}</strong></div>
+    ${account.preview?parts(account.preview):''}
+    <p class="hint">暂未计入余额。${account.missing?esc(account.missing)+' 票待计算。':''}</p></section>
+    <h2>逐票明细</h2>${account.items.map(r=>`<section class="card wallet"><div class="row"><h3>${esc(r.no)}</h3>${tag(r.state,r.state==='待核'?'warn':'ok')}</div>
+    <p class="minor">${esc(r.date)}${r.bill?' · 结算单 #'+esc(r.bill):''}</p>${parts(r)}
+    <div class="row"><b>应付</b><strong>${amount(r.payable)}</strong></div>
+    ${r.freightPay!=null&&r.collect==null?`<p>运单到付 ${amount(r.freightPay)} · 待对账</p>`:''}
+    ${r.reason?`<p class="warning">${esc(r.reason)}</p>`:''}</section>`).join('')||'<p class="hint">暂无派费记录</p>'}`;
+}
+async function extraAction(action,id) {
+  switch(action) {
+    case 'login': modal('司机登录',`<label class="search"><input id="user" autocomplete="username" placeholder="司机账号" maxlength="40"></label><label class="search"><input id="pass" type="password" autocomplete="current-password" placeholder="密码" maxlength="128"></label>${btn('enter','登录','wide primary gap','log-in')}`);break;
+    case 'enter': {
+      if(syncing) throw Error('正在同步，请稍后再试');
+      const result=await request('login',{login:$('#user').value.trim(),password:$('#pass').value,expected:pending.length&&!local()?state.profile:''});
+      await signedIn(result);break;
+    }
+    case 'logout':
+      if(syncing || pending.length) throw Error('请先同步照片再退出');
+      ask('退出司机账号？','已上传的单据和账单仍保留在后台。','exitAccount','确认退出');break;
+    case 'exitAccount':
+      if(syncing||pending.length) throw Error('请等照片传完');
+      await request('logout');Driver.logout();welcome=true;localStorage.removeItem('runV2');localStorage.removeItem('first');account=road=chosen=null;
+      state=demoRun();order=query='';networkError='';filter='all';await loadPending();go('home');break;
+    case 'account':
+      account=null;
+      try {account=local()?practiceStatement():await request('account');go('account');}
+      catch(e){tab='more';throw e;}
+      break;
+    case 'issue':
+      if (find(id).issue) {await transact('issue',[find(id)]);render();break;}
+      modal('未送达原因',['联系不上','客户拒收','改天送','地址有误','货物异常'].map(x=>btn('reason',x,'wide gap','',id+'|'+x)).join(''));break;
+    case 'reason': {
+      const [no,reason]=id.split('|');sheet.close();await transact('issue',[find(no)],false,reason);render();break;
+    }
+    case 'road': {
+      const sorted=stops(ready(),order);
+      const ids=sorted.map(g=>g[0].no);
+      const answer=await request('route',{ids});
+      if(answer.ids.length!==ids.length||ids.some(n=>!answer.ids.includes(n))) throw Error('路线已变化，请同步');
+      road={...answer,key:planKey(sorted)};render();break;
+    }
+  }
+}

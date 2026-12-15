@@ -1,0 +1,183 @@
+"""Station-scoped delivery projections. All writes use the caller's MySQL transaction."""
+
+import datetime as dt
+import hashlib
+import json
+import re
+
+from shared.waybill_codes import should_include_waybill_tracking
+
+from shared.finance.delivery_bills import STATION_NAME as STATION
+
+ZONE = dt.timezone(dt.timedelta(hours=8))
+ISSUES = ("联系不上", "客户拒收", "改天送", "地址有误", "货物异常")
+BUSY = ("waiting", "sending")
+
+
+class DriverError(ValueError):
+    pass
+
+
+class Unbound(DriverError):
+    pass
+
+
+def check(ok, message="数据已变化，请刷新后重试"):
+    if not ok:
+        raise DriverError(message)
+
+
+def digest(value):
+    return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
+
+
+def event(cur, actor, action, no=None, detail=""):
+    cur.execute(
+        "INSERT INTO driver_events(actor,action,tracking_number,detail) VALUES(%s,%s,%s,%s)",
+        (actor, action, no, str(detail)),
+    )
+
+
+def settings(cur):
+    cur.execute("SELECT warning_minutes,automatic FROM driver_settings WHERE id=1")
+    result = cur.fetchone()
+    check(result, "派送参数缺失，请联系管理员")
+    return {"warning": result["warning_minutes"], "automatic": bool(result["automatic"])}
+
+
+def complete(row):
+    return bool(row["total"] and row["total"] > 0 and row["arrived"] == row["total"])
+
+
+def rows(cur, driver=None, *, numbers=()):
+    """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
+    today = dt.datetime.now(ZONE).date()
+    params = [today]
+    clause = ""
+    if numbers:
+        clause = " AND a.tracking_number IN (" + ",".join(["%s"] * len(numbers)) + ")"
+        params.extend(numbers)
+    params.append(STATION)
+    cur.execute(
+        """WITH snapshots AS (
+        SELECT a.tracking_number,a.destination_station,a.delivery_method,a.expected_quantity,
+            a.arrived_quantity,a.recipient_address,a.goods_name,r.business_date,r.completed_at,
+            ROW_NUMBER() OVER(PARTITION BY a.tracking_number ORDER BY r.business_date DESC,r.id DESC) seq
+        FROM arrival_stat_runs r JOIN arrival_stat_items a ON a.run_id=r.run_id
+        WHERE r.is_active=1 AND r.status='success' AND r.business_date<=%s"""
+        + clause
+        + """
+    )
+    SELECT a.*,w.recipient_phone,w.receipt_number,w.recipient_address address2,w.goods_name goods2,
+        d.tms_signed,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
+        t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,
+        f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
+        (SELECT j.reason FROM driver_print_jobs j WHERE j.tracking_number=a.tracking_number
+         ORDER BY j.id DESC LIMIT 1) print_reason,
+        EXISTS(SELECT 1 FROM waybill_sign_events s WHERE s.tracking_number=a.tracking_number
+               AND s.is_main_waybill=1 AND s.scan_type='签收'
+               AND s.scanned_at>=COALESCE(d.first_arrival_date,'1000-01-01')) sign_event
+    FROM snapshots a
+    LEFT JOIN daily_sign_ledger d ON d.tracking_number=a.tracking_number
+    LEFT JOIN waybill_data w ON w.tracking_number=a.tracking_number
+    LEFT JOIN driver_tasks t ON t.tracking_number=a.tracking_number
+    LEFT JOIN finance_delivery_drivers f ON f.id=t.driver_id
+    LEFT JOIN driver_proofs p ON p.id=t.proof_id
+    WHERE a.seq=1 AND a.destination_station=%s AND a.delivery_method='派送'
+    ORDER BY a.business_date,a.tracking_number""",
+        tuple(params),
+    )
+    result = []
+    for item in cur.fetchall():
+        no = item["tracking_number"]
+        if not re.fullmatch(r"[A-Z0-9-]{5,40}", no) or not should_include_waybill_tracking(no):
+            continue
+        owner = item["driver_id"]
+        if driver and owner and owner != driver:
+            continue
+        extra = json.loads(item["details"] or "{}")
+        signed = bool(
+            item["tms_signed"]
+            or item["sign_event"]
+            or item["r13_sign_at"]
+            or extra.get("signed")
+            or item["signed_at"]
+            or item["proof_state"] == "signed"
+        )
+        if signed and (not owner or (not numbers and item["business_date"] != today and not item["proof_id"])):
+            continue
+        if signed and not numbers and item["proof_state"] == "signed" and item["business_date"] != today:
+            continue
+        if not owner and not (item["arrived_quantity"] or 0) > 0:
+            continue
+        address = (extra.get("address") or item["recipient_address"] or item["address2"] or "").strip()
+        geo = json.loads(item["location"] or "{}")
+        if not address or geo.get("address") != address:
+            geo = {}
+        due = item["r13_plan_sign_at"] if item["r13_current"] else None
+        receipt = extra.get("receipt")
+        if item["receipt_number"] and item["receipt_number"].strip():
+            receipt = True
+        phone = extra.get("phone") or item["recipient_phone"] or ""
+        # Historical pay_on_arrival may contain GOODS_PAYMENT (COD), not TOPAYMENT (freight).
+        pay, cod = extra.get("pay"), extra.get("collect")
+        row = dict(
+            no=no,
+            address=address or "地址待核",
+            goods=item["goods_name"] or item["goods2"] or "",
+            total=item["expected_quantity"],
+            arrived=item["arrived_quantity"],
+            date=str(item["business_date"]),
+            receipt=receipt,
+            phone=phone if owner and re.fullmatch(r"\+?[\d -]{5,25}", phone) else "",
+            pay=str(pay) if owner and pay is not None else None,
+            cod=str(cod) if owner and cod is not None else None,
+            lng=geo.get("lng"),
+            lat=geo.get("lat"),
+            owner="me" if driver and owner else "",
+            version=item["revision"] or 1,
+            print=item["print_state"] or "",
+            printReason=item["print_reason"] or "",
+            due=str(due)[:16] if due else "",
+            r13=bool(item["r13_current"]),
+            issue=item["issue"] or "",
+            proof=bool(item["proof_id"]) or signed,
+            signed=signed,
+            proofState=item["proof_state"] or "",
+            receiptSent=bool(item["receipt_at"]),
+            hasReceipt=bool(item["has_receipt"]),
+            partialClaim=bool(item["partial_claim"]),
+        )
+        if driver is None:
+            row.update(driverId=owner, name=item["name"], proofId=item["proof_id"], reason=item["reason"] or "")
+        result.append(row)
+    return result
+
+
+def lock_task(cur, no):
+    check(isinstance(no, str) and re.fullmatch(r"[A-Z0-9-]{5,40}", no), "运单号格式不符")
+    cur.execute(
+        "INSERT INTO driver_tasks (tracking_number) VALUES (%s) ON DUPLICATE KEY UPDATE tracking_number=tracking_number",
+        (no,),
+    )
+    cur.execute("SELECT * FROM driver_tasks WHERE tracking_number=%s FOR UPDATE", (no,))
+    return cur.fetchone()
+
+
+def current(cur, no, revision, driver=None):
+    task = lock_task(cur, no)
+    check(task["revision"] == revision and (not driver or task["driver_id"] == driver), "领取状态已变化，请同步清单")
+    found = rows(cur, numbers=[no])
+    check(len(found) == 1, "该票不在大祥 S 站派送范围，请核对到货和签收状态")
+    row = found[0]
+    check(row["version"] == revision and task["driver_id"] == row["driverId"])
+    return row
+
+
+def assign(cur, row, target):
+    check(not row["proof"] and row["print"] not in BUSY, "已签收、已交照片或正在打印，不能改派")
+    cur.execute(
+        """UPDATE driver_tasks SET driver_id=%s,revision=revision+1,partial_claim=%s,
+        issue='',details=NULL,checked_at=NULL,estimate=NULL,calculated_at=NULL WHERE tracking_number=%s""",
+        (target, bool(target and not complete(row)), row["no"]),
+    )

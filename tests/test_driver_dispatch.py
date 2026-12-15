@@ -1,0 +1,500 @@
+"""Exercise real delivery SQL only on the local disposable Unix socket, no TMS or printer."""
+
+import asyncio
+import base64
+import datetime as dt
+import io
+import json
+import os
+import re
+import secrets
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from functools import partial
+from pathlib import Path
+
+import pymysql
+import pytest
+
+from agent.driver_fees import estimates
+from agent.driver_worker import run_once, transaction, suggestions
+from agent.tms_runtime import driver_delivery as tms
+from console.services.driver_delivery import admin, dashboard, mobile
+from shared.driver_dispatch import DriverError, STATION, Unbound
+from shared.driver_maps import road_order
+from shared.finance.delivery_bills import parse_rule_form
+
+ROOT = Path(__file__).resolve().parents[1]
+NO = "R00000006832"
+PART = "R00000005076"
+
+
+def test_price_matches_driver_rule():
+    class Finance:
+        def delivery_rules(self):
+            result = []
+            for i, price in enumerate(("8", "10")):
+                form = dict(
+                    effective_from="2026-01-01",
+                    rounding="exact",
+                    segments=[dict(first_weight="30", first_price=price, extra_price="0.5", **{"from": "0"})],
+                )
+                result.append(
+                    dict(
+                        id=i + 1,
+                        driver_id=i or None,
+                        status="active",
+                        content=parse_rule_form(form)["content"],
+                        revision=1,
+                        **form,
+                    )
+                )
+            return result
+
+        def delivery_driver_names(self):
+            return {1: "示例"}
+
+        def delivery_items(self, codes):
+            return {NO: {"extra_fee": "2"}}
+
+    platform = {
+        "rows": [
+            dict(
+                BILL_CODE=NO,
+                BALANCE_TYPE=k,
+                BALANCE_CUR_MONEY=v,
+                BALANCE_DATE="2026-11-05",
+                SETTLEMENT_WEIGHT="45.5",
+                PIECE_NUMBER="2",
+                BL_DEL="否",
+            )
+            for k, v in (("付派送费", "42"), ("付卸货费", "12"), ("派到付款", "-300"))
+        ]
+    }
+    arrivals = dict(
+        arrivals=[dict(tracking_number=NO, arrival_date="2026-11-05", delivery_method="派送")],
+        missing_dates=[],
+        known=[NO],
+    )
+    params = dict(include_types=[], exclude_types=[], value_added_types=["付卸货费"], no_fee_methods=["自提"])
+    result = estimates(Finance(), arrivals, platform, {NO: 1}, params, (dt.date(2026, 11, 5), dt.date(2026, 11, 8)))[NO]
+    assert [Decimal(result[k]) for k in ("delivery", "value", "extra", "payable", "collect")] == [
+        Decimal("17.75"),
+        12,
+        2,
+        Decimal("31.75"),
+        300,
+    ]
+    assert result["rule"] == 2
+    with pytest.raises(ValueError):
+        estimates(Finance(), arrivals, {}, {NO: 1}, params, ())
+
+
+def test_road(monkeypatch):
+    pts = [
+        dict(no=str(n), owner="me", proof=False, issue="", lng=111 + n / 100, lat=27, total=1, arrived=1)
+        for n in (1, 2, 3)
+    ]
+
+    def fake(api, **p):
+        assert api == "distance" and p["type"] == 1 and len(p["origins"].split("|")) == 2
+        return {
+            "results": [
+                {"origin_id": 1, "distance": 100 if "111.02" in p["destination"] else 10},
+                {"origin_id": 2, "distance": 50},
+            ]
+        }
+
+    monkeypatch.setattr("shared.driver_maps.amap", fake)
+    monkeypatch.setattr("shared.driver_maps.time.sleep", lambda _: None)
+    assert road_order(pts, {"ids": ["1", "2", "3"]}) == {"ids": ["1", "3", "2"]}
+    with pytest.raises(DriverError):
+        road_order(pts, {"ids": ["1", "4"]})
+
+
+@pytest.fixture
+def db():
+    sock = ROOT / ".task_tmp/driver-v2/test.sock"
+    if os.getenv("DRIVER_DISPOSABLE_DB") != "1" or not sock.is_socket():
+        pytest.skip("Set DRIVER_DISPOSABLE_DB=1 with an isolated local MySQL socket")
+    name = "driver_test_" + secrets.token_hex(5)
+    connect = partial(pymysql.connect, user="root", unix_socket=str(sock), charset="utf8mb4", autocommit=True)
+    with connect() as con, con.cursor() as c:
+        c.execute("CREATE DATABASE " + name + " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+    factory = partial(connect, database=name)
+    with transaction(factory) as c:
+        for filename in (
+            "005_agent_runtime_state",
+            "010_daily_sign_ledger",
+            "097_finance_delivery_drivers",
+            "126_driver_dispatch",
+        ):
+            sql = (ROOT / "agent/migrations" / (filename + ".sql")).read_text().replace("{{finance_db}}.", "")
+            for query in re.sub(r"(?m)^--.*$", "", sql).split(";"):
+                if (
+                    re.match(
+                        r"(?is)^\s*CREATE TABLE IF NOT EXISTS (waybill_data|arrival_stat_\w+|waybill_sign_events|daily_sign_\w+|finance_delivery_drivers|driver_\w+)\s*\(",
+                        query,
+                    )
+                    or "INSERT IGNORE INTO driver_settings" in query
+                ):
+                    c.execute(query)
+        c.execute(
+            "CREATE TABLE finance_delivery_bill_items (tracking_number VARCHAR(64) PRIMARY KEY, driver_id INT,status VARCHAR(20),arrival_date DATE, settlement_id INT, delivery_fee DECIMAL(20,4),value_added_total DECIMAL(20,4),extra_fee DECIMAL(20,4),payable_total DECIMAL(20,4),ronghui_detail_json JSON)"
+        )
+        c.execute("CREATE TABLE finance_delivery_driver_settlements (id INT,driver_id INT,status VARCHAR(12))")
+        c.execute(
+            "CREATE TABLE finance_delivery_driver_settlement_lines (settlement_id INT,tracking_number VARCHAR(64),delivery_fee DECIMAL(20,4),value_added_total DECIMAL(20,4),extra_fee DECIMAL(20,4),payable_total DECIMAL(20,4),to_pay_amount DECIMAL(20,4))"
+        )
+        c.execute("INSERT INTO finance_delivery_drivers(name,created_by) VALUES ('示例甲','test'),('示例乙','test')")
+        c.execute("""INSERT INTO arrival_stat_runs(run_id,business_date,status,is_active,fingerprint)
+            VALUES ('old','2026-01-01','success',1,'1'),('new','2026-01-02','success',1,'2')""")
+        for code, method, num in [
+            (NO, "派送", 2),
+            (PART, "派送", 1),
+            ("R00000008888", "自提", 2),
+            ("H00000001111", "派送", 2),
+            (NO + "0001", "派送", 2),
+            ("R00000009999", "派送", 2),
+        ]:
+            c.execute(
+                """INSERT INTO arrival_stat_items(run_id,tracking_number,destination_station,expected_quantity,arrived_quantity,delivery_method)
+              VALUES ('old',%s,%s,2,%s,%s)""",
+                (code, STATION, num, method),
+            )
+        c.execute("""INSERT INTO arrival_stat_items(run_id,tracking_number,destination_station,expected_quantity,arrived_quantity,delivery_method)
+              VALUES ('new','R00000009999','其他站',2,2,'派送')""")
+    try:
+        yield factory
+    finally:
+        with connect() as con, con.cursor() as c:
+            c.execute("DROP DATABASE " + name)
+
+
+def client(db, n):
+    with transaction(db) as c:
+        ticket = admin(c, "activate", {"driver": n}, "admin", True)["qr"].split("|")[1]
+        reply = mobile(c, "pair", {"ticket": ticket}, "")
+    with pytest.raises(Unbound), transaction(db) as c:
+        mobile(c, "pair", {"ticket": ticket}, "")
+
+    def call(action, **data):
+        with transaction(db) as c:
+            return mobile(c, action, data, "Bearer " + reply["session"])
+
+    return call
+
+
+def test_accounts_and_claims(db):
+    first, second = client(db, 1), client(db, 2)
+    assert {r["no"] for r in first("list")["rows"]} == {PART, NO}
+
+    def attempt(call):
+        try:
+            call("claim", orders=[{"no": NO, "version": 1}])
+            return True
+        except DriverError:
+            return False
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(attempt, [first, second])) == [False, True]
+    with transaction(db) as c:
+        secret = secrets.token_hex(10)
+        admin(c, "account", {"driver": 1, "login": "demo-1", "password": secret}, "admin", True)
+        assert mobile(c, "login", {"login": "demo-1", "password": secret}, "")["profile"] == "driver-v2-1"
+        assert "error" in mobile(c, "login", {"login": "demo-1", "password": secret + "!"}, "")
+        admin(c, "revoke", {"driver": 1}, "admin", True)
+        assert "error" in mobile(c, "login", {"login": "demo-1", "password": secret}, "")
+    with pytest.raises(Unbound):
+        first("list")
+
+
+def test_flow(db, monkeypatch):
+    z = pytest.importorskip("zxingcpp")
+    from PIL import Image
+
+    call, other = client(db, 1), client(db, 2)
+    claimed = call("claim", orders=[dict(no=n, version=1) for n in (NO, PART)])["rows"]
+    assert all(r["owner"] == "me" for r in claimed)
+    assert not other("list")["rows"]
+    key = secrets.token_hex(16)
+    orders = [dict(no=n, version=2) for n in (NO, PART)]
+    with transaction(db) as c:
+        c.execute("SELECT COUNT(*) n FROM driver_print_jobs")
+        assert c.fetchone()["n"] == 0
+    for _ in range(2):
+        call("print", orders=orders, requestId=key)
+    with pytest.raises(DriverError):
+        call("print", orders=orders, requestId=secrets.token_hex(16))
+    output = []
+
+    class Journal:
+        async def call_business(self, **params):
+            return {"result": await params["handler"]()}
+
+    def send(no):
+        output.append(no)
+        if no == PART:
+            raise TimeoutError()
+        return dict(state="queued", verified=True)
+
+    monkeypatch.setattr(tms, "print_one", send)
+    for _ in range(3):
+        asyncio.run(run_once(partial(transaction, db), Journal(), "print"))
+    assert sorted(output) == sorted([NO, PART])
+    with transaction(db) as c:
+        board = dashboard(c)
+        assert {r["no"]: r["print"] for r in board["rows"]} == {PART: "unknown", NO: "queued"}
+        c.execute(
+            "UPDATE driver_tasks SET details=%s WHERE tracking_number=%s",
+            (json.dumps(dict(receipt=False, pay="0", collect="0")), NO),
+        )
+    image = Image.new("L", (960, 720), "white")
+    barcode = Image.fromarray(z.write_barcode(z.BarcodeFormat.Code128, NO, width=800, height=220))
+    image.paste(barcode, (60, 100))
+    buf = io.BytesIO()
+    image.save(buf, "JPEG")
+    payload = dict(
+        id=secrets.token_hex(16),
+        no=NO,
+        version=2,
+        handover="本人入户",
+        sign="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(),
+    )
+    with pytest.raises(DriverError):
+        other("proof", **payload)
+    assert call("proof", **payload)["state"] == "pilot"
+    assert call("proof", **payload)["id"] == payload["id"]
+    assert suggestions(db, [NO])[NO]["id"] == 1
+    assert not asyncio.run(run_once(partial(transaction, db), Journal(), "sign"))
+    assert call("account")["missing"] == 1
+    with transaction(db) as c:
+        c.execute(
+            "UPDATE driver_tasks SET estimate=%s,calculated_at=UTC_TIMESTAMP() WHERE tracking_number=%s",
+            (json.dumps(dict(delivery="10", value="3", extra="2", collect="75", payable="15")), NO),
+        )
+    preview = call("account")
+    assert Decimal(preview["pending"]) == 15 and Decimal(preview["balance"]) == 0
+    assert Decimal(preview["preview"]["collect"]) == 75 and len(preview["items"]) == 1
+    with transaction(db) as c:
+        c.execute(
+            """INSERT INTO finance_delivery_bill_items VALUES (%s,1,'confirmed','2026-01-01',NULL,10,3,2,15,%s)""",
+            (NO, json.dumps([{"type": "派到付款", "amount": "-75"}])),
+        )
+    statement = call("account")
+    assert len(statement["items"]) == 1 and Decimal(statement["balance"]) == 15 and Decimal(statement["collect"]) == 75
+    assert not other("account")["items"]
+    with transaction(db) as c:
+        c.execute("UPDATE finance_delivery_bill_items SET driver_id=2")
+    conflict = call("account")
+    assert Decimal(conflict["balance"]) == 0 and conflict["items"][0]["reason"] == "财务归属待核"
+    with transaction(db) as c:
+        c.execute("UPDATE finance_delivery_bill_items SET driver_id=1")
+        c.execute("INSERT INTO finance_delivery_driver_settlements VALUES (1,1,'settled')")
+        c.execute("INSERT INTO finance_delivery_driver_settlement_lines VALUES (1,%s,10,3,2,15,75)", (NO,))
+        c.execute("UPDATE finance_delivery_bill_items SET settlement_id=1")
+    assert Decimal(call("account")["balance"]) == 15
+    with transaction(db) as c:
+        c.execute("UPDATE finance_delivery_driver_settlements SET status='paid'")
+    assert Decimal(call("account")["balance"]) == 0
+
+
+def test_unreadable_paper_and_partial_update(db):
+    pytest.importorskip("zxingcpp")
+    from PIL import Image, ImageDraw
+
+    call = client(db, 1)
+    call("claim", orders=[dict(no=PART, version=1)])
+    with transaction(db) as c:
+        c.execute(
+            """INSERT INTO arrival_stat_items(run_id,tracking_number,destination_station,expected_quantity,arrived_quantity,delivery_method)
+              VALUES ('new',%s,%s,2,2,'派送')""",
+            (PART, STATION),
+        )
+    record = next(r for r in call("list")["rows"] if r["no"] == PART)
+    assert record["version"] == 2 and record["partialClaim"] and record["arrived"] == 2
+    picture = Image.new("L", (720, 720), "white")
+    ImageDraw.Draw(picture).ellipse((30, 50, 400, 450), outline="black", width=10)
+    buf = io.BytesIO()
+    picture.save(buf, "JPEG")
+    pid = secrets.token_hex(16)
+    result = call(
+        "proof", no="", version=0, id=pid, sign="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    )
+    assert result["state"] == "unmatched"
+    with transaction(db) as c:
+        assert dashboard(c)["inbox"][0]["id"] == pid
+        admin(c, "match", dict(no=PART, version=2, proofId=pid), "test-admin", False)
+        board = dashboard(c)
+        assert not board["inbox"]
+        selected = next(x for x in board["rows"] if x["no"] == PART)
+        assert selected["proofState"] == "review"
+        with pytest.raises(DriverError):
+            admin(c, "settings", dict(automatic=True, warning=90, confirm="核对后启用"), "test-admin", True)
+
+
+def test_auto_sign_unknown_never_repeats(db, monkeypatch):
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    pid = secrets.token_hex(16)
+    with transaction(db) as c:
+        c.execute("UPDATE driver_settings SET automatic=1 WHERE id=1")
+        c.execute(
+            "UPDATE driver_tasks SET details=%s,proof_id=%s WHERE tracking_number=%s",
+            (json.dumps(dict(receipt=False, pay="0", collect="0")), pid, NO),
+        )
+        c.execute(
+            """INSERT INTO driver_proofs(id,tracking_number,driver_id,revision,sign_image,sign_digest,verified_code,state)
+            VALUES(%s,%s,1,2,'fixture',%s,1,'ready')""",
+            (pid, NO, "a" * 64),
+        )
+    attempts = []
+
+    def lost(job):
+        attempts.append(job["id"])
+        raise TimeoutError()
+
+    monkeypatch.setattr(tms, "submit", lost)
+
+    class Journal:
+        async def call_business(self, **kwargs):
+            return {"result": await kwargs["handler"]()}
+
+    for _ in range(2):
+        asyncio.run(run_once(partial(transaction, db), Journal(), "sign"))
+    assert attempts == [pid]
+    assert next(r for r in call("list")["rows"] if r["no"] == NO)["proofState"] == "unknown"
+    call("logout")
+    with pytest.raises(Unbound):
+        call("list")
+
+
+def test_real_console_http_boundary(db):
+    from contextlib import contextmanager
+    from http.server import ThreadingHTTPServer
+    from types import SimpleNamespace
+    from threading import Thread
+
+    import requests
+    from console.app import LocalDocFlowApp
+
+    @contextmanager
+    def connect():
+        with db(cursorclass=pymysql.cursors.DictCursor) as con:
+            con.begin()
+            try:
+                yield con
+                con.commit()
+            except BaseException:
+                con.rollback()
+                raise
+
+    app = object.__new__(LocalDocFlowApp)
+    app.repository = SimpleNamespace(connect=connect)
+    app.settings = SimpleNamespace()
+    app._handle_isolated_original_page_request = lambda *args, **kwargs: False
+    with transaction(db) as c:
+        pwd = secrets.token_hex(12)
+        admin(c, "account", {"driver": 1, "login": "example", "password": pwd}, "admin", True)
+    with ThreadingHTTPServer(("127.0.0.1", 0), app._build_handler()) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+
+            def post(action, body=None, headers=None):
+                return requests.post(
+                    f"http://127.0.0.1:{server.server_port}/api/driver/v1/" + action,
+                    json=body or {},
+                    headers=headers or {},
+                    timeout=5,
+                    allow_redirects=False,
+                )
+
+            assert post("list").status_code == 401
+            assert post("settings").status_code >= 400
+            assert post("dashboard").status_code >= 400
+            assert (
+                post("login", dict(login="example", password=pwd), {"Origin": "https://example.invalid"}).status_code
+                >= 400
+            )
+            response = post("login", dict(login="example", password=pwd))
+            assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+            session = response.json().pop("session")
+            headers = {"Authorization": "Bearer " + session}
+            response = post("claim", {"orders": [{"no": NO, "version": 1}]}, headers)
+            assert response.status_code == 200
+            row = next(r for r in response.json()["rows"] if r["no"] == NO)
+            assert row["owner"] == "me" and row["version"] == 2
+            assert not {"driverId", "password", "session", "login_name", "proofId"} & set(row)
+            assert post("account", {"driver": 2}, headers).json()["items"] == []
+            assert post("logout", {}, headers).status_code == 200
+            assert post("list", {}, headers).status_code == 401
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def test_sign_and_receipt_require_matching_picture_types(monkeypatch):
+    monkeypatch.setattr(tms, "session", lambda: (object(), None))
+    monkeypatch.setattr(tms, "query", lambda *_: {"signed": True, "receipt": True})
+    answer = {"BILL_CODE": NO, "PIC_TYPE": "0", "SAVE_POS": "/unauth/download/example"}
+
+    def pictures(s, call_id, *, data, **kwargs):
+        assert call_id == "FIND_PIC_SCAN_BY_BILL_CODE" and data["BILL_CODE"] == NO
+        if data["PIC_TYPE"] == "1":
+            return [dict(answer, BILL_CODE=NO, PIC_TYPE=1)]
+        assert data["PIC_TYPE"] == "6"
+        return [answer]
+
+    monkeypatch.setattr(tms.receipts_sync, "_fetch_ronghui_find_all", pictures)
+    result = tms.verify(NO, True)
+    assert result["signed"] and not result["received"] and not result["verified"]
+    answer.update(BILL_CODE=PART, PIC_TYPE="6")
+    assert not tms.verify(NO, True)["verified"]
+    answer.update(BILL_CODE=NO)
+    assert tms.verify(NO, True)["verified"]
+
+
+def test_original_slip_and_office_selection_offline(monkeypatch):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as runtime:
+        if not Path(runtime.chromium.executable_path).is_file():
+            pytest.skip("Chromium needed for offline rendering")
+        app = runtime.chromium.launch()
+        try:
+            # For this page only, inject a fake office object instead of fetching any network script.
+            original = pw.Page.add_script_tag
+            names = ["Office", "HPRT N31C"]
+
+            def inject(page, *, url):
+                assert url == "http://100.64.0.1:8000/CLodopfuncs.js"
+                return original(
+                    page,
+                    content="""const printers="""
+                    + json.dumps(names)
+                    + """;
+                const fake={GET_PRINTER_COUNT:()=>printers.length,GET_PRINTER_NAME:i=>printers[i],
+                  SET_PRINTER_INDEX:i=>{window.selected=i;return true},
+                  PRINT:()=>{if(window.selected!==1)throw Error('unexpected printer');fake.On_Return(1,true)}};
+                const printer=new Proxy(fake,{get:(t,k)=>k==='VERSION'?'test':t[k]||(()=>{})});
+                function getCLodop(){return printer}""",
+                )
+
+            monkeypatch.setattr(pw.Page, "add_script_tag", inject)
+            monkeypatch.setenv("BOYI_DRIVER_PRINT_HOST", "100.64.0.1")
+            monkeypatch.setattr(tms.labels, "ronghui_print_code", lambda html: None)
+            script = "function printQS(d,title,l){l.ADD_PRINT_TEXT(1,1,10,10,title);l.ADD_PRINT_BARCODE(1,1,10,10,'128A',d.BILL_CODE)}"
+            monkeypatch.setattr(tms, "COPY_HASH", tms.digest(script))
+            row = {"BILL_CODE": NO}
+            html = script + "function printKH(){}"
+            calls = tms.delivery_calls(app, html, row, NO)
+            assert tms.spool(app, calls)
+            names.append("HPRT N31C")
+            with pytest.raises(DriverError):
+                tms.spool(app, calls)
+            with pytest.raises(DriverError):
+                tms.delivery_calls(app, html.replace("128A", "128B"), row, NO)
+            with pytest.raises(DriverError):
+                tms.delivery_calls(app, html, row, PART)
+        finally:
+            app.close()

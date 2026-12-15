@@ -102,6 +102,8 @@ def console_permission(method: str, path: str) -> str:
         return "business.query:view" if read else "waybill.write:operate"
     if any(_under(path, p) for p in ("/ocr", "/workspaces/ocr", "/upload", "/documents", "/templates", "/original-pages", "/waybill-entry")):
         return _level("waybill.write", read)
+    if _under(path, "/dispatch/drivers"):
+        return _level("driver.delivery", read)
     if _under(path, "/dispatch"):
         return "dispatch:view"  # map-only planning, nothing is written
     if _under(path, "/line-waybills"):

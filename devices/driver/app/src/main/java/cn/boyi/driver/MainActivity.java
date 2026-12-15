@@ -105,13 +105,20 @@ public final class MainActivity extends Activity {
         }
     }
     public final class Bridge {
+        @JavascriptInterface public String vault(String data, boolean encrypt) {
+            try { return office.protect(data,"local",encrypt); }
+            catch (Exception e) { return ""; }
+        }
+        @JavascriptInterface public void logout() {
+            getSharedPreferences("office", MODE_PRIVATE).edit().remove("deviceV2").apply();
+        }
         @JavascriptInterface public void send(int seq, String command, String json) {
             io.execute(() -> {
                 String out;
                 try {
                     out = office.call(command, new JSONObject(json)).toString();
                 } catch (Exception e) {
-                    out = "{\"error\":\"未连接办公室，请检查同一局域网或重新配对\"}";
+                    out = "{\"error\":\"暂时连不上博益后台，请检查网络后同步\"}";
                 }
                 final String reply = out;
                 runOnUiThread(() -> {
@@ -134,6 +141,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void speak(String event) {
             String phrase = switch (event) {
                 case "claim" -> "已领取";
+                case "arrived" -> "有货物已到齐，请查看领取区";
                 case "partial" -> "已领取，货物还没有到齐";
                 case "receipt" -> "请再拍一张回单";
                 case "saved" -> "照片已保存";

@@ -1,0 +1,39 @@
+.dd,.dd * { min-width:0; }
+.dd .customer-service-toolbar,.dd-tabs,.dd header,.dd-actions,.dd-line { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.dd .customer-service-toolbar { align-items:end; }
+.dd .customer-service-toolbar label:first-child { flex:1 1 240px; }
+.dd #dd-sync,.dd small,.dd dialog p { color:var(--text-secondary);font-size:13px;line-height:1.65; }
+.dd #dd-sync { max-width:460px; margin-left:auto; }
+.dd-tabs { gap:4px 20px;padding:0 18px;border-bottom:1px solid var(--line-default); }
+.dd-tabs button,.dd-text { background:transparent;cursor:pointer; border:0;color:var(--text-secondary);font:inherit;min-height:44px;padding:0 2px; }
+.dd-tabs [aria-pressed=true] { color:var(--brand-red);font-weight:600; box-shadow:inset 0 -2px currentColor; }
+.dd-text { color:var(--status-info);font-weight:500; }
+.dd table { width:100%;border-collapse:collapse; font-size:13px; }
+.dd th,.dd td { padding:11px 16px; border-bottom:1px solid var(--line-default); text-align:left; overflow-wrap:anywhere; line-height:1.6; }
+.dd th { background:var(--bg-subtle);color:var(--text-secondary);font-weight:500; }
+.dd small { display:block; }
+.dd td:first-child { font-weight:600; }
+.dd tbody tr:hover { background:var(--bg-subtle); }
+.dd .dd-warn,.dd #dd-error { color:var(--status-danger); }
+.dd .dd-good { color:var(--status-success); }
+.dd-empty { text-align:center;color:var(--text-muted);padding:48px 15px; }
+.dd dialog { background:var(--bg-surface);color:var(--text-primary);border:none;border-radius:var(--r-modal);padding:20px;margin:auto;width:min(680px,94vw);max-height:92dvh;overflow:auto; }
+.dd dialog::backdrop { background:var(--overlay); }
+.dd header,.dd-line { justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line-default); }
+.dd dialog label { display:grid;gap:6px;margin:14px 0;font-size:14px; }
+.dd dialog input,.dd select { background:var(--bg-surface);border:1px solid var(--line-strong);border-radius:var(--r-control);color:inherit;min-height:38px;padding:0 10px;max-width:100%;font:inherit; }
+.dd .dd-actions { margin:14px 0; }
+.dd dialog img,.dd canvas { max-width:100%;margin:12px auto;display:block; }
+.dd #dd-error:empty { display:none; }
+@media(max-width:1000px){
+ .dd table,.dd tbody,.dd tr,.dd td { display:block; }
+ .dd tr { border-bottom:1px solid var(--line-strong);padding:10px 0; }
+ .dd thead { display:none; }
+ .dd td { border:0; padding:4px 14px; display:grid;grid-template-columns:80px minmax(0,1fr); align-items:start; }
+ .dd td::before { content:attr(data-label);color:var(--text-secondary);font-weight:400; }
+ .dd .dd-tabs { column-gap:12px; }
+ .dd button,.dd select,.dd input { min-height:44px; }
+ .dd dialog { padding:14px; }
+}
+
+.dd dialog header .icon-btn { min-width:44px; min-height:44px; }

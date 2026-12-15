@@ -139,6 +139,7 @@ def create_delivery_bills_router(
     *,
     finance_provider: Callable[[], Any],
     arrivals_reader: Callable[[dt.date, dt.date, dt.date], dict[str, Any]],
+    delivery_suggestions: Callable[[list[str]], dict[str, Any]] | None = None,
     code_arrivals_reader: Callable[[list[str], dt.date], dict[str, Any]] | None = None,
     settlement_reader: Callable[[dt.date, dt.date, Any], Awaitable[dict[str, Any]]],
     admin_provider: Callable[[Request], Any],
@@ -179,6 +180,11 @@ def create_delivery_bills_router(
                           missing_dates=inputs["missing_dates"], settings=inputs["settings"],
                           rules=repository.delivery_rules(), items=repository.delivery_items(codes),
                           codes=inputs.get("codes"), drivers=repository.delivery_driver_names())
+        if delivery_suggestions:
+            suggested = delivery_suggestions(codes)
+            for line in bill["rows"]:
+                if line.get("driver_id") is None and line.get("status") != "confirmed":
+                    line["suggested_driver"] = suggested.get(line["tracking_number"])
         snapshot.bill = bill
         return view(snapshot)
 
