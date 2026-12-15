@@ -43,6 +43,17 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         self.assertEqual(BROWSER_REQUEST_UUID, calls[0]["payload"]["request_id"])
         self.assertEqual("9", calls[0]["principal"]["actor_id"])
 
+    def test_only_explicit_boolean_can_force_regeneration(self):
+        app, calls = self._app(lambda endpoint: {"ok": True, "data": {"suggestion_id": "s"}})
+        for invalid in ("true", 1, None):
+            app._handle_customer_service_ai_suggest(_handler({"item": ITEM, "force_regenerate": invalid}))
+            self.assertEqual(HTTPStatus.BAD_REQUEST, app.sent_status)
+        self.assertFalse(calls)
+        app._handle_customer_service_ai_suggest(_handler({"item": {**ITEM, "force_regenerate": True}}))
+        self.assertNotIn("force_regenerate", calls[0]["payload"])
+        app._handle_customer_service_ai_suggest(_handler({"item": ITEM, "force_regenerate": True}))
+        self.assertIs(calls[1]["payload"]["force_regenerate"], True)
+
     def test_suggest_without_an_account_is_refused_before_the_agent(self):
         app, calls = self._app(lambda endpoint: self.fail("must not call the Agent"))
         app._handle_customer_service_ai_suggest(_handler({"item": {"external_id": "problem-1"}}))

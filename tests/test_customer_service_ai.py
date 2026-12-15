@@ -1,6 +1,8 @@
 """Customer-service AI phase 1: advice validation, the Agent service and the case repository (fake model, no database)."""
 from __future__ import annotations
 
+import threading
+
 import asyncio
 import json
 
@@ -85,6 +87,25 @@ class FakeRepo:
     def __init__(self, candidates=()):
         self.saved, self.cases, self.suggestions = [], [], {}
         self.candidates = list(candidates)
+        self.lease = threading.Lock()
+        self.runs = {}
+
+    def suggestion_lease(self, identity):
+        assert self.lease.acquire(timeout=3)
+        return self.lease
+
+    def latest_advice(self, identity):
+        for row in reversed(self.saved):
+            if tuple(row[k] for k in ("platform", "account_id", "external_id", "source_direction")) == identity:
+                run = self.runs[row["suggestion_id"]]
+                return {**row, **run, "result_json": run.get("result"), "reuse_json": row.get("reuse"),
+                        "knowledge_json": row["knowledge"], "evidence_json": row["evidence"]}
+
+    def save_reuse_metadata(self, suggestion_id, metadata):
+        next(row for row in self.saved if row["suggestion_id"] == suggestion_id)["reuse"] = metadata
+
+    def cases_by_ids(self, ids):
+        return [row for row in self.candidates if row["case_id"] in ids]
 
     def similar_case_candidates(self, problem):
         return [dict(item) for item in self.candidates]
@@ -140,7 +161,8 @@ class FakeAudit:
         self.outcomes = []
 
     def record_run(self, run):
-        pass
+        if hasattr(self, "runs"):
+            self.runs[run["run_id"]] = run
 
     def record_outcome(self, run_id, *, outcome, actor_id):
         self.outcomes.append((run_id, outcome, actor_id))
@@ -193,6 +215,7 @@ class FakeProblems:
 def _service(answer, repo=None, audit=None, problems=None):
     repo = repo or FakeRepo()
     audit = audit or FakeAudit()
+    audit.runs = repo.runs
     problems = problems or FakeProblems()
     service = CustomerServiceAIService(
         repo, AITaskGateway(FakeLLM(answer), audit),
@@ -629,9 +652,9 @@ from agent.customer_service_ai import run_daily_learning, seconds_until  # noqa:
 def test_advice_reads_the_problem_live_and_reports_a_platform_failure():
     problems = FakeProblems()
     service, _, _ = _service(_answer(scenario="urge"), problems=problems)
-    asyncio.run(service.suggest("s1", "e1", "received", waybill_no="YD4312891203", registered_at="2026-11-08 10:00"))
+    asyncio.run(service.suggest("s1", "e1", "received", waybill_no=PROBLEM["waybill_no"], registered_at="2026-11-08 10:00"))
     assert problems.reads[0] == ({"account_id": "s1", "external_id": "e1", "source_direction": "received",
-                                  "waybill_no": "YD4312891203", "registered_at": "2026-11-08 10:00"}, False)
+                                  "waybill_no": PROBLEM["waybill_no"], "registered_at": "2026-11-08 10:00"}, True)
     with pytest.raises(CustomerServiceAIError) as missing:
         asyncio.run(service.suggest("s1", "gone", "received", waybill_no="YD1"))
     assert missing.value.code == "PROBLEM_READ_FAILED" and "查不到" in missing.value.message
@@ -756,6 +779,7 @@ def test_auto_draft_without_an_authorized_template_does_no_evidence_or_model_wor
 def test_authorized_auto_draft_still_reads_evidence_and_checks_the_result():
     template = {**ACTIVE, "auto_enabled": True, "locked": False}
     service, repo, _ = _service(_answer(scenario="urge"), repo=TemplateRepo([template]))
+    service._providers = (EvidenceProvider("物流轨迹", _tracking),)
     result = asyncio.run(service.auto_draft("s1", "e1", "received"))
     assert not result["eligible"] and "模板" in result["reason"]
     assert result["suggestion_id"] and len(repo.saved) == len(service._gateway._llm.calls) == 1
@@ -779,3 +803,394 @@ def test_balance_pause_precedes_evidence_but_keeps_manual_reply_recording_and_re
                                     source_direction="received", reply_text="收到", prob_status="已处理",
                                     suggestion_id=None, actor_id="operator"))
     assert repo.cases[0]["reply_text"] == "收到" and not llm.calls
+
+
+# ---- Unchanged live problems, shared manual and scheduled advice (migration 125) ----
+
+_REUSE_KEY = ("s1", "e1", "received")
+_AUTO_TEMPLATE = {**ACTIVE, "auto_enabled": True, "locked": False}
+_AUTO_ANSWER = _answer(scenario="urge", reply="您好，该件 11-08 21:05 已到达大祥站，今天会安排派送，请保持电话畅通。")
+
+
+def _reusable_service(repo=None, problems=None, answer=None):
+    repo = repo or TemplateRepo([_AUTO_TEMPLATE])
+    service, repo, _ = _service(answer or _AUTO_ANSWER, repo=repo, problems=problems)
+    service._providers = (EvidenceProvider("物流轨迹", _tracking),)
+    return service, repo, service._gateway._llm
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_one_hundred_reads_call_once_across_operators_restart_and_automation(automatic):
+    async def flow():
+        service, repo, llm = _reusable_service()
+        checks = AutoRepo()
+        repo.revoke_for_reasks, repo.auto_status = checks.revoke_for_reasks, checks.auto_status
+        for i in range(100):
+            if automatic:
+                listing = await service.auto_candidates(["s1"], limit=5)
+                candidate, = listing["items"]
+                item = await service.auto_draft(candidate["account_id"], candidate["external_id"],
+                                                candidate["source_direction"], waybill_no=candidate["waybill_no"])
+                assert item["eligible"] and len(checks.revoke_calls) == i + 1
+            else:
+                item = await service.suggest(*_REUSE_KEY, actor_id=str(i % 2))
+                assert item["reused"] is bool(i)
+            assert item["suggestion_id"] == repo.saved[0]["suggestion_id"]
+        assert len(llm.calls) == len(repo.runs) == len(repo.saved) == 1
+        restarted, _, new_llm = _reusable_service(repo)
+        manual = await restarted.suggest(*_REUSE_KEY, actor_id="another")
+        scheduled = await restarted.auto_draft(*_REUSE_KEY)
+        assert manual["reused"] and manual["suggestion_id"] == scheduled["suggestion_id"]
+        assert len(repo.runs) == 1 and not new_llm.calls and not repo.cases
+        forced = await restarted.suggest(*_REUSE_KEY, force_regenerate=True)
+        assert forced["suggestion_id"] != manual["suggestion_id"] and not forced["reused"]
+        assert (await restarted.suggest(*_REUSE_KEY))["suggestion_id"] == forced["suggestion_id"]
+        assert len(repo.runs) == 2 and len(new_llm.calls) == 1
+
+    asyncio.run(flow())
+
+
+def test_twenty_simultaneous_readers_share_one_lookup_draft_and_audit_even_with_a_cancelled_waiter():
+    async def flow():
+        problems = FakeProblems()
+        service, repo, llm = _reusable_service(problems=problems)
+        entered, resume = asyncio.Event(), asyncio.Event()
+        reads = []
+
+        async def tracking(problem):
+            reads.append(True)
+            entered.set()
+            await resume.wait()
+            return await _tracking(problem)
+
+        service._providers = (EvidenceProvider("物流轨迹", tracking),)
+        owner = asyncio.create_task(service.suggest(*_REUSE_KEY))
+        await asyncio.wait_for(entered.wait(), 3)
+        readers = [asyncio.create_task(service.auto_draft(*_REUSE_KEY) if i % 2 else service.suggest(*_REUSE_KEY))
+                   for i in range(20)]
+        await asyncio.sleep(0.03)
+        readers[-1].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await readers.pop()
+        resume.set()
+        results = await asyncio.gather(owner, *readers)
+        assert len(results) == 20 and len({r["suggestion_id"] for r in results}) == 1
+        assert len(problems.reads) == len(reads) == len(llm.calls) == len(repo.saved) == len(repo.runs) == 1
+        assert not repo.lease.locked() and not service._flights._pending
+
+    asyncio.run(flow())
+
+
+def test_business_changes_regenerate_once_poll_timestamps_and_refresh_do_not():
+    async def flow():
+        problems = FakeProblems()
+        service, repo, llm = _reusable_service(problems=problems)
+        row = problems.records[0]
+        extra = {"物流轨迹": "已到站", "仓库扫描": "已扫描", "运单库": "同城派送"}
+
+        async def facts(problem):
+            return [*(await _tracking(problem)), *({"source": k, "text": v} for k, v in extra.items())]
+
+        service._providers = (EvidenceProvider("业务依据", facts),)
+        first = await service.suggest(*_REUSE_KEY)
+        row.update(updated_at="2030-12-02", account_label="新的显示名称")
+        assert (await service.suggest(*_REUSE_KEY))["suggestion_id"] == first["suggestion_id"]
+        for count, (obj, field, value) in enumerate([
+                (row, "problem_text", "新增追问，什么时候能送到"), (extra, "物流轨迹", "已到达下一站"),
+                (extra, "仓库扫描", "新的出库扫描"), (extra, "运单库", "改为自提"),
+                (row, "status", "未回复"), (repo._templates[0], "version", 3)], 2):
+            obj[field] = value
+            assert not (await service.suggest(*_REUSE_KEY))["reused"]
+            assert (await service.suggest(*_REUSE_KEY))["reused"]
+            assert len(llm.calls) == count
+        row["status"] = "已回复"
+        with pytest.raises(CustomerServiceAIError, match="无需回复"):
+            await service.auto_draft(*_REUSE_KEY)
+        assert len(llm.calls) == 7
+
+    asyncio.run(flow())
+
+
+def test_knowledge_directory_verification_prevents_repeated_body_reads_and_fails_closed():
+    async def flow():
+        service, repo, llm = _reusable_service()
+        version = "a"
+        reads = []
+
+        async def revision():
+            if version == "offline":
+                raise TimeoutError()
+            return version
+
+        async def knowledge(problem):
+            reads.append(version)
+            return [{"text": "规则", "document_id": "synthetic", "updated_at": version}]
+
+        service._knowledge = EvidenceProvider("飞书知识库", knowledge, revision=revision)
+        original = await service.suggest(*_REUSE_KEY)
+        assert (await service.suggest(*_REUSE_KEY))["knowledge"] == original["knowledge"]
+        assert reads == ["a"]
+        version = "b"
+        assert not (await service.suggest(*_REUSE_KEY))["reused"]
+        version = "offline"
+        with pytest.raises(CustomerServiceAIError, match="无法核对"):
+            await service.suggest(*_REUSE_KEY)
+        assert reads == ["a", "b"] and len(llm.calls) == 2
+        version = "b"
+        service._providers = (EvidenceProvider("物流轨迹", _broken),)
+        with pytest.raises(CustomerServiceAIError, match="无法核对"):
+            await service.auto_draft(*_REUSE_KEY)
+        assert len(repo.saved) == 2 and not repo.lease.locked()
+
+    asyncio.run(flow())
+
+
+def test_reuse_preserves_cited_examples_and_never_borrows_another_operators_case_order():
+    async def flow():
+        repo = FakeRepo(CANDIDATES)
+        service, _, llm = _reusable_service(repo, answer=_answer(scenario="urge", case_refs=["C1"]))
+        first = await service.suggest(*_REUSE_KEY)
+        repo.similar_case_candidates = lambda _: pytest.fail("must use original case ids")
+        second = await service.suggest(*_REUSE_KEY)
+        assert first["cases"] == second["cases"] and second["cases"][0]["cited"]
+        assert len(llm.calls) == 1
+        meta = json.dumps(repo.saved[0]["reuse"], ensure_ascii=False)
+        assert first["cases"][0]["reply"] not in meta and PROBLEM["problem_text"] not in meta
+
+    asyncio.run(flow())
+
+
+def test_legacy_requires_matching_input_successful_audit_model_and_prompt_version():
+    async def flow():
+        service, repo, llm = _reusable_service()
+        first = await service.suggest(*_REUSE_KEY)
+        repo.saved[-1]["reuse"] = None
+        assert (await service.suggest(*_REUSE_KEY))["suggestion_id"] == first["suggestion_id"]
+        assert repo.saved[-1]["reuse"]["fingerprint"] and len(llm.calls) == 1
+        for field, value in (("input_sha256", "invalid"), ("status", "FAILED"), ("model", "other"),
+                             ("config_version_id", 2), ("prompt_version", "old"), ("result", {"scenario": "unknown"})):
+            if field == "input_sha256":
+                repo.saved[-1]["reuse"] = None
+            repo.runs[repo.saved[-1]["suggestion_id"]][field] = value
+            assert not (await service.suggest(*_REUSE_KEY))["reused"]
+        assert len(llm.calls) == 7
+
+    asyncio.run(flow())
+
+
+def test_distinct_accounts_directions_and_platforms_do_not_share():
+    async def flow():
+        problems = FakeProblems([PROBLEM, {**PROBLEM, "account_id": "s2"}, {**PROBLEM, "source_direction": "other"}])
+        service, repo, llm = _reusable_service(problems=problems)
+        for key in (_REUSE_KEY, ("s2", "e1", "received"), ("s1", "e1", "other")):
+            assert not (await service.suggest(*key))["reused"]
+            assert (await service.suggest(*key))["reused"]
+        problems.records[0]["platform"] = "ronghui"
+        assert not (await service.suggest(*_REUSE_KEY))["reused"]
+        assert len(llm.calls) == len(repo.saved) == 4
+
+    asyncio.run(flow())
+
+
+def test_stale_evidence_newer_draft_or_revoked_permission_cannot_trigger_writes():
+    async def flow():
+        problems = FakeProblems()
+        service, repo, llm = _reusable_service(problems=problems)
+        first = await service.auto_draft(*_REUSE_KEY)
+        ref = first["suggestion_id"]
+        assert (await service.auto_reply_plan(ref))["reply_text"] == _AUTO_ANSWER["reply"]
+        problems.records[0]["problem_text"] = "客户又有新问题"
+        with pytest.raises(CustomerServiceAIError, match="核验"):
+            await service.auto_reply_plan(ref)
+        newer = await service.auto_draft(*_REUSE_KEY)
+        with pytest.raises(CustomerServiceAIError, match="建议已变更"):
+            await service.auto_reply_plan(ref)
+        repo._templates[0]["auto_enabled"] = False
+        with pytest.raises(CustomerServiceAIError, match="模板"):
+            await service.auto_reply_plan(newer["suggestion_id"])
+        assert not (await service.auto_draft(*_REUSE_KEY))["eligible"]
+        assert len(llm.calls) == 2
+
+    asyncio.run(flow())
+
+
+def test_duplicate_evidence_is_removed_before_tokenization():
+    async def flow():
+        service, _, llm = _reusable_service()
+
+        async def repeated(problem):
+            return (await _tracking(problem)) * 5
+
+        service._providers = (EvidenceProvider("物流轨迹", repeated),)
+        await service.suggest(*_REUSE_KEY)
+        text = llm.calls[0][1]["content"]
+        payload = json.loads(text)
+        assert len(payload["evidence"]) == 2
+        original = payload["evidence"][1]
+        payload["evidence"] += [{**original, "id": f"E{i}"} for i in range(3, 7)]
+        before = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        assert len(text) < len(before)
+        print(f"synthetic_payload_chars before={len(before)} after={len(text)}")
+
+    asyncio.run(flow())
+
+
+def test_force_button_retry_and_ordinary_refresh_do_not_charge_again():
+    async def flow():
+        service, repo, llm = _reusable_service()
+        original = await service.suggest(*_REUSE_KEY)
+        click = dict(force_regenerate=True, request_id="test-click")
+        regenerated = await service.suggest(*_REUSE_KEY, **click)
+        assert original["suggestion_id"] != regenerated["suggestion_id"]
+        assert (await service.suggest(*_REUSE_KEY))["reused"]
+        assert (await service.suggest(*_REUSE_KEY, **click))["suggestion_id"] == regenerated["suggestion_id"]
+        assert len(llm.calls) == len(repo.saved) == 2
+        assert "test-click" not in json.dumps(repo.saved[-1]["reuse"])
+        assert not (await service.suggest(*_REUSE_KEY, force_regenerate=True, request_id="next"))["reused"]
+        assert len(llm.calls) == 3
+
+    asyncio.run(flow())
+
+
+def test_owner_cancellation_during_lock_acquisition_releases_connection_and_pending_entry():
+    async def flow():
+        service, repo, llm = _reusable_service()
+        entered, resume = threading.Event(), threading.Event()
+        acquire = repo.suggestion_lease
+
+        def slow_acquire(identity):
+            entered.set()
+            assert resume.wait(3)
+            return acquire(identity)
+
+        repo.suggestion_lease = slow_acquire
+        task = asyncio.create_task(service.suggest(*_REUSE_KEY))
+        assert await asyncio.to_thread(entered.wait, 3)
+        task.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not llm.calls and not repo.lease.locked() and not service._flights._pending
+        assert not (await service.suggest(*_REUSE_KEY))["reused"]
+
+    asyncio.run(flow())
+
+
+def test_invalid_model_result_is_not_reused_and_partial_advice_cannot_be_used_by_automation():
+    async def flow():
+        service, repo, llm = _reusable_service(answer={"scenario": "bad"})
+        with pytest.raises(CustomerServiceAIError):
+            await service.suggest(*_REUSE_KEY)
+        assert len(llm.calls) == 2 and not repo.saved and not repo.lease.locked()
+        llm.answer = _AUTO_ANSWER
+        service._providers += (EvidenceProvider("运单库", _broken),)
+        partial = await service.suggest(*_REUSE_KEY)
+        assert partial["unavailable"] and repo.saved[-1]["reuse"]["incomplete"]
+        with pytest.raises(CustomerServiceAIError):
+            await service.auto_draft(*_REUSE_KEY)
+        with pytest.raises(CustomerServiceAIError):
+            await service.auto_reply_plan(partial["suggestion_id"])
+        assert len(llm.calls) == 3
+        service._providers = service._providers[:1]
+        complete = await service.suggest(*_REUSE_KEY)
+        assert not complete["reused"] and not complete["unavailable"]
+        assert len(llm.calls) == 4
+
+    asyncio.run(flow())
+
+
+def test_no_payment_attempt_after_402_even_if_the_operator_forces_a_draft(monkeypatch):
+    from agent.llm_client import ModelBalanceError
+
+    async def flow():
+        service, repo, llm = _reusable_service()
+        calls = []
+
+        async def refuse(*args, **kwargs):
+            calls.append(True)
+            monkeypatch.setattr(llm, "public_status", lambda: {"configured": True, "balance_blocked": True})
+            raise ModelBalanceError(attempted=True)
+
+        monkeypatch.setattr(llm, "chat", refuse)
+        for force in (False, False, True):
+            with pytest.raises(CustomerServiceAIError, match="余额不足"):
+                await service.suggest(*_REUSE_KEY, force_regenerate=force)
+        assert len(calls) == len(repo.runs) == 1 and not repo.saved
+
+    asyncio.run(flow())
+
+
+def test_unrelated_rule_changes_do_not_invalidate_but_relevant_changes_do():
+    async def flow():
+        service, repo, llm = _reusable_service()
+        await service.suggest(*_REUSE_KEY)
+        repo._templates.append({**_AUTO_TEMPLATE, "scenario_id": "damage", "template_id": "other", "locked": True})
+        assert (await service.suggest(*_REUSE_KEY))["reused"]
+        repo._templates[0]["conditions"] = ["修改后的业务条件"]
+        assert not (await service.suggest(*_REUSE_KEY))["reused"]
+        assert len(llm.calls) == 2
+
+    asyncio.run(flow())
+
+
+def test_knowledge_revocation_during_automatic_lookup_precedes_the_paid_call():
+    service, repo, model = _reusable_service()
+
+    async def regulation_changed(problem):
+        repo._templates[0]["status"] = "review"
+        return []
+
+    service._knowledge = EvidenceProvider("知识库", regulation_changed)
+    with pytest.raises(CustomerServiceAIError, match="授权已变更"):
+        asyncio.run(service.auto_draft(*_REUSE_KEY))
+    assert not model.calls and not repo.saved
+
+
+def test_composition_checks_directory_versions_deduplicates_scans_and_rejects_failed_sources(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import customer_service_ai_composition as wiring
+
+    async def flow():
+        # Exercise the real production provider adapters without opening any network or data connection.
+        problems, repo = FakeProblems(), FakeRepo()
+        model, audit = FakeLLM(_answer(scenario="urge", reply=None, evidence_refs=[])), FakeAudit()
+        audit.runs = repo.runs
+        scans = {"rows": [{"scanned_at": "08:05", "raw_code": "sample", "code_type": "主", "destination": "站"}] * 4}
+        tracking = {"tracking_number": "sample", "route_rows": []}
+        document = {"space": "内部", "node_token": "node", "obj_token": "object", "obj_type": "docx",
+                    "title": "模拟制度", "edit_time": "1"}
+        searches = []
+
+        def search(*args):
+            searches.append(True)
+            return {"ok": True, "scope_complete": True, "items": []}
+
+        source = SimpleNamespace(list_documents=lambda: [document], search=search)
+        monkeypatch.setattr(wiring, "FeishuKnowledgeSource", lambda: source)
+        monkeypatch.setattr(wiring, "WaybillRepository", lambda _: SimpleNamespace(get_by_number=lambda _: None))
+        monkeypatch.setattr(wiring, "CustomerServiceAIRepository", lambda _: repo)
+        monkeypatch.setattr(wiring, "build_problem_source", problems.source)
+        monkeypatch.setattr(wiring, "execution_capability_scope", lambda *args, **kwargs: nullcontext())
+        monkeypatch.setattr(wiring, "list_scan_times_for_tracking", lambda _: scans)
+        monkeypatch.setattr(wiring, "run_track_waybill", lambda _: tracking)
+        runtime = SimpleNamespace(memory=SimpleNamespace(connection_factory=lambda: pytest.fail("unexpected connection")))
+        service = wiring.build_customer_service_ai(runtime, AITaskGateway(model, audit))
+        item = await service.suggest(*_REUSE_KEY)
+        assert item["evidence"][1]["text"].count("扫描") == 1
+        assert (await service.suggest(*_REUSE_KEY))["reused"] and len(searches) == 1
+        document["edit_time"] = "2"
+        assert (await service.suggest(*_REUSE_KEY))["reused"] and len(searches) == 2
+        assert (await service.suggest(*_REUSE_KEY))["reused"] and len(searches) == 2
+        document["edit_time"] = ""
+        assert (await service.suggest(*_REUSE_KEY))["reused"] and len(searches) == 3
+        tracking["error"] = "synthetic failure"
+        with pytest.raises(CustomerServiceAIError, match="物流轨迹"):
+            await service.suggest(*_REUSE_KEY)
+        tracking.pop("error")
+        scans.clear()
+        with pytest.raises(CustomerServiceAIError, match="仓库扫描"):
+            await service.suggest(*_REUSE_KEY)
+        assert len(model.calls) == 1
+
+    asyncio.run(flow())

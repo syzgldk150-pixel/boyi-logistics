@@ -606,8 +606,14 @@ class CustomerServiceMixin:
             self._send_json(handler, HTTPStatus.BAD_REQUEST,
                 {"ok": False, "message": "这条问题件缺少业务账号或原平台编号，请刷新后重试。"})
             return
+        if not isinstance(body.get("force_regenerate", False), bool):
+            self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "message": "重新生成参数无效。"})
+            return
+        payload = {"request_id": request_id, **ref}
+        if body.get("force_regenerate"):
+            payload["force_regenerate"] = True
         result = self._agent_request("POST", "/internal/v1/admin/customer-service/ai/suggest",
-            payload={"request_id": request_id, **ref}, timeout=150, console_principal=context["_console_principal"])
+            payload=payload, timeout=150, console_principal=context["_console_principal"])
         if not result.get("ok"):
             self._customer_service_ai_failure(handler, result, "AI 建议暂不可用，请直接人工处理。")
             return

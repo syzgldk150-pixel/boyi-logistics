@@ -272,6 +272,19 @@ class Repo:
     def get_suggestion(self, suggestion_id):
         return self.suggestion
 
+    def latest_advice(self, identity):
+        from agent.customer_advice_reuse import VERSION, fingerprint
+        problem = {**self.problem, "account_id": KEY[0], "external_id": KEY[1], "source_direction": KEY[2]}
+        evidence = [{"id": "E1", "source": "问题件", "text": "单号 YD1；类型 催件；平台状态 待处理；内容：t"}]
+        from agent.customer_service_ai import PROMPT_VERSION, TASK_ID
+        return {**self.suggestion, "status": "SUCCEEDED", "task_id": TASK_ID, "prompt_version": PROMPT_VERSION,
+                "provider": "test", "model": "fake", "config_version_id": 1,
+                "reuse_json": {"version": VERSION, "fingerprint": fingerprint(
+                    problem, evidence, [], self.scenarios()[0], self.template)}}
+
+    def scenarios(self):
+        return [{"scenario_id": "urge", "tier": "L3", "locked": False}]
+
     def templates(self, statuses=()):
         return [self.template] if self.template else []
 
@@ -295,7 +308,9 @@ SUGGESTION = {"suggestion_id": SID, "account_id": "acc-1", "waybill_no": "YD1", 
 
 
 def _service(repo):
-    return CustomerServiceAIService(repo, gateway=None, problems=repo.problem_source())
+    from types import SimpleNamespace
+    gateway = SimpleNamespace(model_identity=lambda: ("test", "fake", 1))
+    return CustomerServiceAIService(repo, gateway=gateway, problems=repo.problem_source())
 
 
 @pytest.mark.parametrize(("stat", "blocked"), [

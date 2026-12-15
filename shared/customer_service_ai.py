@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from shared.account_execution_locks import acquire_account_execution_locks
+
 ConnectionFactory = Callable[[], Any]
 
 TIER_NEW, TIER_ADVICE, TIER_TEMPLATE, TIER_AUTO = "L0", "L1", "L2", "L3"
@@ -308,17 +310,43 @@ class CustomerServiceAIRepository:
             rows = _rows(cursor)
         return [{**row, "locked": bool(row["locked"]), "case_count": int(row["case_count"])} for row in rows]
 
+    def suggestion_lease(self, identity: tuple[str, ...]):
+        # Dedicated connection, disjoint from real account locks. Never keep a transaction
+        # or a row lock open during a knowledge lookup or a model request.
+        scope = "cs-advice:" + json.dumps(identity, ensure_ascii=False, separators=(",", ":"))
+        return acquire_account_execution_locks(self._connection_factory, None, [scope], timeout_seconds=2)
+
+    def latest_advice(self, identity: tuple[str, ...]) -> dict[str, Any] | None:
+        """Only inspect the newest suggestion, even when its audit is missing or invalid."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "SELECT g.suggestion_id, g.scenario_id, g.tier, g.confidence, g.reply_text, g.reason,"
+                " g.waybill_no, g.evidence_json, g.knowledge_json, g.reuse_json,"
+                " a.task_id, a.prompt_version, a.status, a.input_sha256, a.result_json,"
+                " a.provider, a.model, a.config_version_id"
+                " FROM cs_suggestions g LEFT JOIN ai_task_runs a ON a.run_id=g.suggestion_id"
+                " WHERE g.platform=%s AND g.account_id=%s AND g.external_id=%s AND g.source_direction=%s"
+                " ORDER BY g.created_at DESC, g.suggestion_id DESC LIMIT 1", identity)
+            rows = _rows(cursor)
+        return rows[0] if rows else None
+
+    def save_reuse_metadata(self, suggestion_id: str, metadata: Mapping[str, Any]) -> None:
+        with self._cursor() as cursor:
+            cursor.execute("UPDATE cs_suggestions SET reuse_json=%s WHERE suggestion_id=%s",
+                           (json.dumps(metadata), suggestion_id))
+
     def save_suggestion(self, row: Mapping[str, Any]) -> None:
         with self._cursor() as cursor:
             cursor.execute(
                 "INSERT INTO cs_suggestions (suggestion_id, account_id, platform, external_id, source_direction,"
-                " waybill_no, scenario_id, tier, confidence, reply_text, reason, evidence_json, knowledge_json, actor_id)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " waybill_no, scenario_id, tier, confidence, reply_text, reason, evidence_json, knowledge_json, actor_id, reuse_json)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (row["suggestion_id"], row["account_id"], str(row.get("platform") or "")[:16], row["external_id"],
                  row["source_direction"],
                  str(row["waybill_no"])[:100], row["scenario_id"], row["tier"], row["confidence"], row.get("reply_text"),
                  str(row["reason"])[:500], json.dumps(row["evidence"], ensure_ascii=False),
-                 json.dumps(row["knowledge"], ensure_ascii=False), row.get("actor_id")),
+                 json.dumps(row["knowledge"], ensure_ascii=False), row.get("actor_id"),
+                 json.dumps(row["reuse"]) if row.get("reuse") else None),
             )
 
     def get_suggestion(self, suggestion_id: str) -> dict[str, Any] | None:
@@ -448,8 +476,9 @@ class CustomerServiceAIRepository:
         if not ids:
             return []
         with self._cursor() as cursor:
-            cursor.execute("SELECT case_id, problem_text, reply_text, suggestion_use, created_at FROM cs_cases"
-                           " WHERE case_id IN (" + ",".join(["%s"] * len(ids)) + ") ORDER BY created_at DESC", ids)
+            cursor.execute("SELECT c.case_id, c.problem_text, c.reply_text, c.suggestion_use, c.created_at,"
+                           " s.name AS scenario_name FROM cs_cases c LEFT JOIN cs_scenarios s ON s.scenario_id=c.scenario_id"
+                           " WHERE c.case_id IN (" + ",".join(["%s"] * len(ids)) + ") ORDER BY c.created_at DESC", ids)
             return [{**row, "created_at": str(row["created_at"])[:16]} for row in _rows(cursor)]
 
     def drafting_eligible(self, scenario_id: str) -> bool:

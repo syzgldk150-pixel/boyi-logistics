@@ -13,6 +13,7 @@ import asyncio
 from typing import Any, Mapping
 
 from agent.ai_tasks import AITaskGateway
+from agent.customer_advice_reuse import digest
 from agent.customer_service_ai import CustomerServiceAIService, EvidenceProvider, ProblemSource
 from agent.direct_tool_router import format_track_waybill_reply
 from agent.execution_boundary import execution_capability_scope
@@ -86,10 +87,8 @@ def build_customer_service_ai(runtime: Any, gateway: AITaskGateway) -> CustomerS
         number = problem.get("waybill_no")
         if not number:
             return []
-        try:
-            row = await asyncio.to_thread(waybills.get_by_number, number)
-        except ValueError:
-            return [{"source": "运单库", "text": "运单库中该单号有多条记录，未使用。"}]
+        # An ambiguous match must not become a stable piece of evidence.
+        row = await asyncio.to_thread(waybills.get_by_number, number)
         text = _waybill_text(row)
         return [{"source": "运单库", "text": text}] if text else []
 
@@ -98,12 +97,14 @@ def build_customer_service_ai(runtime: Any, gateway: AITaskGateway) -> CustomerS
         if not number:
             return []
         result = await asyncio.to_thread(list_scan_times_for_tracking, number)
-        rows = result.get("rows") or []
+        rows = result.get("rows")
+        if not isinstance(rows, list):
+            raise ValueError("扫描记录返回异常")
         if not rows:
             return [{"source": "仓库扫描", "text": "近期仓库扫描记录中没有该单号。"}]
         lines = [f"{row['scanned_at'] or row['snapshot_date']} 扫描 {row['raw_code']}（{row['code_type']}）目的地 {row['destination']}"
-                 for row in rows[-10:]]
-        return [{"source": "仓库扫描", "text": "；".join(lines)}]
+                 for row in rows]
+        return [{"source": "仓库扫描", "text": "；".join(list(dict.fromkeys(lines))[-10:])}]
 
     def _track(number: str) -> dict[str, Any]:
         with execution_capability_scope("track_waybill", ttl_seconds=60):
@@ -114,17 +115,28 @@ def build_customer_service_ai(runtime: Any, gateway: AITaskGateway) -> CustomerS
         if not number:
             return []
         payload = await asyncio.to_thread(_track, number)
-        text = format_track_waybill_reply({"success": not payload.get("error"), "data": payload,
-                                           "error": payload.get("error")})
+        if not payload or payload.get("error") or payload.get("success") is False:
+            raise ValueError("物流轨迹读取失败")
+        text = format_track_waybill_reply({"success": True, "data": payload})
         return [{"source": "物流轨迹", "text": text}]
+
+    async def directory_revision() -> str:
+        # Verify the entire authorized directory, including additions and removals. Missing
+        # edit times require a full search. Never store a directory or document body here.
+        documents = await asyncio.to_thread(knowledge_source.list_documents)
+        fields = ("space", "node_token", "obj_token", "obj_type", "title", "edit_time")
+        if (not documents or not all(all(row.get(key) for key in fields) for row in documents)
+                or any(row["edit_time"] == "0" for row in documents)):
+            return ""
+        return digest(sorted(tuple(row[key] for key in fields) for row in documents))
 
     async def knowledge(problem: Mapping[str, Any]) -> list[dict[str, str]]:
         query = str(problem.get("problem_type") or "").strip()
         if not query:
             return []
         result = await asyncio.to_thread(knowledge_source.search, query[:50], 3)
-        if not result.get("ok"):
-            return []
+        if not result.get("ok") or not result.get("scope_complete") or not isinstance(result.get("items"), list):
+            raise ValueError("知识库检索未完成")
         # document_id and its edit time let approved templates notice a later change of the regulation.
         return [{"source": f"{item.get('space') or '知识库'} · {item.get('title')}", "text": _excerpt(str(item.get("body") or ""), query),
                  "url": item.get("url") or "", "document_id": item.get("document_id") or item.get("source_id") or "",
@@ -138,7 +150,7 @@ def build_customer_service_ai(runtime: Any, gateway: AITaskGateway) -> CustomerS
             EvidenceProvider("仓库扫描", scans, 10),
             EvidenceProvider("物流轨迹", tracking, 30),
         ),
-        knowledge=EvidenceProvider("飞书知识库", knowledge, 30),
+        knowledge=EvidenceProvider("飞书知识库", knowledge, 30, revision=directory_revision),
         audit=AITaskAuditRepository(connection_factory),
         problems=build_problem_source(),
     )

@@ -340,12 +340,26 @@ def test_problem_reply_shows_ai_suggestion_and_learns(app, browser):
                                                               "external_id": "Y-PROB-1", "source_direction": "query",
                                                               "waybill_no": "SYNTHETIC-1",
                                                               "registered_at": "2026-01-02 08:00:00"}}
+        assert len(suggests) == 1
+        page.fill(".monitor-reply textarea", "手写草稿")
+        page.keyboard.press("Escape")
+        page.locator(".monitor-ai").wait_for(state="detached")
+        page.click(".monitor-reply-toggle")
+        page.locator(".problem-ai-reply-text").wait_for()
+        assert suggests[1][1] == suggests[0][1]
+        assert page.input_value(".monitor-reply textarea") == "手写草稿"
+        page.get_by_role("button", name="重新生成", exact=True).click()
+        page.locator(".problem-ai-reply-text").wait_for()
+        assert suggests[2][0] != suggests[1][0]
+        assert suggests[2][1] == {**suggests[0][1], "force_regenerate": True}
+        assert page.input_value(".monitor-reply textarea") == "手写草稿"
+        page.click(".problem-ai-reply .problem-ai-btn")
         page.click(".reply-form-save")
         page.locator(".monitor-reply-learned").wait_for()
         assert replies[0]["ai_suggestion_id"] == "33333333-4444-4555-8666-777777777777"
         assert replies[0]["payload"]["reply_text"] == "合成：已联系收件人，明天上午派送"
         assert "已存入案例库" in page.inner_text(".monitor-reply-learned")
-        assert len(suggests) == 1
+        assert len(suggests) == 3
         assert not errors
 
 

@@ -933,7 +933,7 @@
   const problemFileCache = new Map();  // replyKey -> {state: 'loading'|'ok'|'error', items, error}
 
   // AI 建议回复（用户 2026-12-02）：与客户服务共用 problem_ai.js 同一个组件和接口；起草的回复填进空的回复框，
-  // 发送时带上建议编号，回复和客户服务一样存进案例库供 AI 学习。卡片重绘时沿用同一结果，不重复请求。
+  // 发送时带上建议编号。展开期间重绘沿用同一结果，收起再打开时由服务端核对变化并复用建议。
   const aiControllers = new Map();  // replyKey -> ProblemAI controller
 
   function aiSuggestion(item) {
@@ -950,12 +950,13 @@
     }, {
       fetch: pageFetch,
       replyText: () => replyDrafts.get(key)?.values.reply_text || '',
-      fillReply: (text) => {
+      fillReply: (text, explicit) => {
         const draft = replyDrafts.get(key);
         if (!draft) return;
         draft.values.reply_text = text;
         const area = replyBox();
         if (area) { area.value = text; area.dispatchEvent(new Event('input', { bubbles: true })); }
+        draft.autoFilled = explicit ? null : text;
       },
     }));
     return box;
@@ -1110,7 +1111,17 @@
     if (expandedEntry?.operation !== 'reply') return true;
     const draft = replyDrafts.get(expandedEntry.replyKey);
     if (draft?.values?.sending) return false;
-    if (draft) draft.open = false;
+    const key = expandedEntry.replyKey;
+    const controller = aiControllers.get(key);
+    if (draft) {
+      draft.open = false;
+      // Reopening verifies fresh evidence on the server. Preserve human edits and unknown write retries.
+      if (!draft.uuid && !draft.values.error && draft.autoFilled && draft.autoFilled === draft.values.reply_text) {
+        draft.values.reply_text = '';
+      }
+    }
+    controller?.cancel();
+    aiControllers.delete(key);
     return true;
   }
 
@@ -1169,6 +1180,7 @@
       onSave: () => sendReply(item, key, draft, form),
       onCancel: () => { if (expandedEntry?.operation === 'reply') collapseItem(); }
     });
+    fields.querySelector('.reply-form-text')?.addEventListener('input', () => { draft.autoFilled = null; });
     form.append(fields);
     return form;
   }

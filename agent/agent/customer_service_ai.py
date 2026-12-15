@@ -17,6 +17,7 @@ model, never counted as advice adoption). Nothing here writes to a platform.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import uuid
@@ -25,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
+from agent import customer_advice_reuse as reuse
 from agent.ai_tasks import AITaskGateway
 from shared import read_performance as read_metrics
 from shared.ai_tasks import AITaskError, AITaskSpec
@@ -116,6 +118,7 @@ class EvidenceProvider:
     name: str
     fetch: EvidenceFetch
     timeout_seconds: float = 30.0
+    revision: Callable[[], Awaitable[str]] | None = None
 
 
 KnowledgeFetch = Callable[[Mapping[str, Any]], Awaitable[list[dict[str, str]]]]
@@ -144,6 +147,10 @@ def problem_ref(account_id: Any, external_id: Any, source_direction: Any, *, way
     key = problem_key(account_id, external_id, source_direction)
     return {"account_id": key[0], "external_id": key[1], "source_direction": key[2],
             "waybill_no": str(waybill_no or "").strip()[:100], "registered_at": str(registered_at or "").strip()[:32]}
+
+
+def _auto_authorized(templates: Sequence[Mapping[str, Any]]) -> bool:
+    return any(row.get("auto_enabled") and not row["locked"] for row in templates)
 
 
 def _key(record: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -187,6 +194,7 @@ class CustomerServiceAIService:
         self._providers = tuple(evidence_providers)
         self._knowledge = knowledge
         self._audit = audit
+        self._flights = reuse.AdviceFlights()
         self._background: set[asyncio.Task[Any]] = set()
 
     async def _collect(self, provider: EvidenceProvider, problem: Mapping[str, Any]) -> tuple[list[dict[str, str]], str]:
@@ -221,21 +229,54 @@ class CustomerServiceAIService:
             raise CustomerServiceAIError("CS_AI_UNAVAILABLE", warning)
 
     async def suggest(self, account_id: str, external_id: str, source_direction: str, *, waybill_no: str = "",
-                      registered_at: str = "", actor_id: str | None = None) -> dict[str, Any]:
+                      registered_at: str = "", actor_id: str | None = None, force_regenerate: bool = False,
+                      request_id: str = "") -> dict[str, Any]:
         ref = problem_ref(account_id, external_id, source_direction, waybill_no=waybill_no, registered_at=registered_at)
-        key = (ref["account_id"], ref["external_id"], ref["source_direction"])
         self._check_balance()
-        problem = await self._problem(ref)
-        scenarios = await asyncio.to_thread(self._repository.scenarios)
-        candidates = await asyncio.to_thread(self._repository.similar_case_candidates, problem)
-        similar = rank_similar_cases(problem, candidates)
-        cases = [{"id": f"C{index}", "case_id": int(case["case_id"]), "scenario": case.get("scenario_name") or "未分类",
-                  "problem": mask_phones(case["problem_text"])[:300], "reply": str(case["reply_text"])[:300],
-                  "used_ai": case.get("suggestion_use") in ("adopted", "edited"),
-                  "created_at": str(case.get("created_at") or "")[:16], "similarity": case["similarity"]}
-                 for index, case in enumerate(similar, start=1)]
-        providers = list(self._providers) + ([self._knowledge] if self._knowledge is not None else [])
-        gathered = await asyncio.gather(*(self._collect(provider, problem) for provider in providers))
+
+        async def produce():
+            problem = await self._problem(ref, fresh=bool(ref["waybill_no"]))
+            if not problem_needs_reply(problem) and not force_regenerate:
+                raise CustomerServiceAIError("AUTO_NOT_NEEDED", "这条问题件当前无需回复。")
+            identity = (problem["platform"], *_key(problem))
+            async with reuse.serialized(self._repository, identity):
+                self._check_balance()
+                latest = await asyncio.to_thread(self._repository.latest_advice, identity)
+                force_id = reuse.digest(request_id) if force_regenerate and request_id else ""
+                return await self._advice(problem, actor_id, latest, force_regenerate, force_id)
+
+        # The platform is resolved from the bound account, never from a browser-supplied provider.
+        return await self._flights.run((*_key(ref), ref["waybill_no"], force_regenerate), produce)
+
+    def _matches_active_model(self, row) -> bool:
+        return bool(row and row["status"] == "SUCCEEDED" and row["task_id"] == TASK_ID
+                    and row["prompt_version"] == PROMPT_VERSION
+                    and (row["provider"], row["model"], row["config_version_id"]) == self._gateway.model_identity())
+
+    async def _sources(self, problem, latest):
+        providers = list(self._providers)
+        revision = ""
+        if self._knowledge is not None:
+            providers.append(self._knowledge)
+
+        async def collect(provider):
+            nonlocal revision
+            if provider is self._knowledge and provider.revision and problem.get("problem_type"):
+                try:
+                    marker = await asyncio.wait_for(provider.revision(), timeout=provider.timeout_seconds)
+                except Exception:  # Cannot assume an inaccessible or incomplete directory is unchanged.
+                    return [], f"{provider.name}：无法核对文档版本"
+                if marker:
+                    revision = reuse.digest([problem["problem_type"], marker])
+                    meta = _json_value(latest["reuse_json"]) if latest and latest.get("reuse_json") else {}
+                    if (meta.get("version") == reuse.VERSION and meta.get("directory") == revision
+                            and self._matches_active_model(latest)):
+                        items = _json_value(latest["knowledge_json"])
+                        if reuse.digest(items) == meta.get("knowledge_hash"):
+                            return items, ""
+            return await self._collect(provider, problem)
+
+        gathered = await asyncio.gather(*(collect(provider) for provider in providers))
         evidence: list[dict[str, str]] = [{
             "id": "E1", "source": "问题件",
             "text": mask_phones(
@@ -251,9 +292,17 @@ class CustomerServiceAIService:
                 unavailable.append(note)
             target = knowledge if provider is self._knowledge else evidence
             prefix = "K" if provider is self._knowledge else "E"
-            for item in items[:5]:
-                entry = {"id": f"{prefix}{len(target) + 1}", "source": str(item.get("source") or provider.name),
-                         "text": mask_phones(item.get("text"))[:1500]}
+            seen = set()
+            for item in items:
+                source = str(item.get("source") or provider.name)
+                text = mask_phones(item.get("text"))[:1500]
+                fact = (source, text, item.get("document_id"), item.get("updated_at"))
+                if fact in seen:
+                    continue
+                seen.add(fact)
+                if len(seen) > 5:
+                    break
+                entry = {"id": f"{prefix}{len(target) + 1}", "source": source, "text": text}
                 for extra in ("url", "document_id", "updated_at"):
                     if item.get(extra):
                         entry[extra] = str(item[extra])[:300]
@@ -263,9 +312,38 @@ class CustomerServiceAIService:
         if seen_documents:
             # A cited regulation changed: its templates leave service until a person re-confirms them.
             await asyncio.to_thread(self._repository.flag_knowledge_change, seen_documents)
+        return evidence, knowledge, unavailable, revision
+
+    async def _advice(self, problem, actor_id, latest, force_regenerate, force_id):
+        key = _key(problem)
+        evidence, knowledge, unavailable, revision = await self._sources(problem, latest)
+        if unavailable and (latest or actor_id == "automation"):
+            raise CustomerServiceAIError("PROBLEM_READ_FAILED", "、".join(unavailable) + "。无法核对最新依据，请稍后再试。")
+        scenarios = await asyncio.to_thread(self._repository.scenarios)
         templates = {row["scenario_id"]: row for row in
                      await asyncio.to_thread(self._repository.templates, ("active",))}
+        # A changed regulation can revoke the last eligible template during the lookup itself.
+        if actor_id == "automation" and not _auto_authorized(list(templates.values())):
+            raise CustomerServiceAIError("AUTO_NOT_ALLOWED", "模板授权已变更，本次未调用模型。")
         scenario_map = {row["scenario_id"]: row for row in scenarios}
+        previous = latest if not unavailable and self._matches_active_model(latest) else None
+        meta = _json_value(previous["reuse_json"]) if previous else None
+        retry = force_id and meta and meta.get("force_id") == force_id
+        if previous and ((force_regenerate and not retry) or previous["scenario_id"] not in scenario_map
+                         or previous["waybill_no"] != problem["waybill_no"]):
+            previous = None
+        cases = None
+        if previous and meta is not None:
+            sid = previous["scenario_id"]
+            current = reuse.fingerprint(problem, evidence, knowledge, scenario_map[sid], templates.get(sid))
+            if (meta.get("version") == reuse.VERSION and meta.get("fingerprint") == current
+                    and isinstance(meta.get("cases"), list)):
+                cases = await reuse.original_cases(self._repository, meta["cases"])
+            if cases is None:
+                previous = None
+        if cases is None:
+            candidates = await asyncio.to_thread(self._repository.similar_case_candidates, problem)
+            cases = reuse.case_examples(rank_similar_cases(problem, candidates))
         evidence_text = "\n".join(item["text"] for item in evidence)
         spec = AITaskSpec(
             task_id=TASK_ID, prompt_version=PROMPT_VERSION, system_prompt=_SYSTEM_PROMPT,
@@ -285,8 +363,17 @@ class CustomerServiceAIService:
                            "reply_template": row["reply_template"]} for row in templates.values()],
             "scenarios": [{"id": row["scenario_id"], "name": row["name"], "hint": row["hint"]} for row in scenarios],
         }
+        # A pre-migration row cannot prove equivalence without the complete original, redacted input.
+        if previous and meta is None:
+            input_hash = hashlib.sha256(self._gateway.text_input(payload).encode("utf-8")).hexdigest()
+            if (input_hash != previous["input_sha256"] or _json_value(previous["evidence_json"]) != evidence
+                    or _json_value(previous["knowledge_json"]) != knowledge):
+                previous = None
+        outcome = reuse.validated_outcome(previous, spec) if previous else None
+        reused = outcome is not None
         try:
-            outcome = await self._gateway.run(spec, payload, subject_ref="cs_problem:" + "|".join(key), actor_id=actor_id)
+            if outcome is None:
+                outcome = await self._gateway.run(spec, payload, subject_ref="cs_problem:" + "|".join(key), actor_id=actor_id)
         except AITaskError as exc:
             code = {"AI_UNAVAILABLE": "CS_AI_UNAVAILABLE", "AI_INSUFFICIENT_BALANCE": "CS_AI_UNAVAILABLE",
                     "AI_INVALID": "CS_AI_INVALID"}.get(exc.code, "CS_AI_FAILED")
@@ -303,13 +390,29 @@ class CustomerServiceAIService:
             # L2 only when an approved template exists and this reply actually follows it;
             # L3 when that template is also authorized to reply automatically.
             tier = (TIER_AUTO if template.get("auto_enabled") else TIER_TEMPLATE) if applied else TIER_ADVICE
-        await asyncio.to_thread(self._repository.save_suggestion, {
-            "suggestion_id": outcome.run_id, "account_id": key[0], "platform": problem["platform"],
-            "external_id": key[1], "source_direction": key[2],
-            "waybill_no": problem["waybill_no"], "scenario_id": scenario["scenario_id"], "tier": tier,
-            "confidence": result["confidence"], "reply_text": result["reply"], "reason": result["reason"],
-            "evidence": evidence, "knowledge": knowledge, "actor_id": actor_id,
-        })
+        metadata = {"version": reuse.VERSION, "incomplete": True} if unavailable else {
+            "version": reuse.VERSION, "fingerprint": reuse.fingerprint(problem, evidence, knowledge, scenario, template),
+            "cases": reuse.case_links(cases), "directory": revision, "knowledge_hash": reuse.digest(knowledge),
+        }
+        # A retransmission of the same explicit button click is not a second paid regeneration.
+        if reused and meta and meta.get("force_id"):
+            metadata["force_id"] = meta["force_id"]
+        elif force_id:
+            metadata["force_id"] = force_id
+        if reused:
+            if metadata != meta:
+                await asyncio.to_thread(self._repository.save_reuse_metadata, outcome.run_id, metadata)
+            # A previously human-only suggestion cannot acquire automatic authority by being read again.
+            if previous["tier"] != TIER_AUTO and tier == TIER_AUTO:
+                tier = TIER_TEMPLATE
+        else:
+            await asyncio.to_thread(self._repository.save_suggestion, {
+                "suggestion_id": outcome.run_id, "account_id": key[0], "platform": problem["platform"],
+                "external_id": key[1], "source_direction": key[2],
+                "waybill_no": problem["waybill_no"], "scenario_id": scenario["scenario_id"], "tier": tier,
+                "confidence": result["confidence"], "reply_text": result["reply"], "reason": result["reason"],
+                "evidence": evidence, "knowledge": knowledge, "actor_id": actor_id, "reuse": metadata,
+            })
         cited = set(result["evidence_refs"]) | set(result["knowledge_refs"])
         return {
             "suggestion_id": outcome.run_id,
@@ -327,7 +430,7 @@ class CustomerServiceAIService:
             "knowledge": [{**item, "cited": item["id"] in cited} for item in knowledge],
             "cases": [{**item, "cited": item["id"] in set(result["case_refs"])} for item in cases],
             "unavailable": unavailable,
-            "model": outcome.model,
+            "model": outcome.model, "reused": reused,
         }
 
     async def record_case(self, *, request_id: str, account_id: str, external_id: str, source_direction: str,
@@ -508,13 +611,15 @@ class CustomerServiceAIService:
         # Candidate scans still check for re-asks. Only spend effort on a draft that could be sent.
         self._check_balance()
         templates = await asyncio.to_thread(self._repository.templates, ("active",))
-        if not any(row.get("auto_enabled") and not row["locked"] for row in templates):
+        if not _auto_authorized(templates):
             return {"eligible": False, "reason": "没有已授权且可自动处理的模板", "suggestion_id": ""}
         advice = await self.suggest(account_id, external_id, source_direction, waybill_no=waybill_no,
                                     registered_at=registered_at, actor_id="automation")
         scenario = advice["scenario"]
         reason = ""
-        if scenario["locked"]:
+        if advice["unavailable"]:
+            reason = "依据未读取完整，必须人工处理"
+        elif scenario["locked"]:
             reason = "涉及赔付或责任认定，必须人工处理"
         elif scenario["tier"] != TIER_AUTO or advice.get("template") is None:
             reason = "这类问题没有已授权自动处理且被采用的模板"
@@ -545,6 +650,21 @@ class CustomerServiceAIService:
         if not problem_needs_reply(problem):
             raise CustomerServiceAIError("AUTO_NOT_NEEDED", "这条问题件已不需要回复。")
         key = _key(problem)
+        latest = await asyncio.to_thread(self._repository.latest_advice, (problem["platform"], *key))
+        if not self._matches_active_model(latest) or latest["suggestion_id"] != suggestion_id:
+            raise CustomerServiceAIError("AUTO_NOT_ALLOWED", "建议已变更或无法核验。")
+        evidence, knowledge, unavailable, _ = await self._sources(problem, latest)
+        scenario = next((s for s in await asyncio.to_thread(self._repository.scenarios)
+                         if s["scenario_id"] == suggestion["scenario_id"]), None)
+        current = await asyncio.to_thread(self._repository.templates, ("active",))
+        template = next((t for t in current if t["template_id"] == templates[0]["template_id"] and t["auto_enabled"]), None)
+        # A forced refresh can finish during the live lookups. Do not authorize its predecessor.
+        latest = await asyncio.to_thread(self._repository.latest_advice, (problem["platform"], *key))
+        meta = _json_value((latest or {}).get("reuse_json")) or {}
+        if (unavailable or not template or not scenario or scenario["locked"] or meta.get("version") != reuse.VERSION
+                or not self._matches_active_model(latest) or latest["suggestion_id"] != suggestion_id
+                or meta.get("fingerprint") != reuse.fingerprint(problem, evidence, knowledge, scenario, template)):
+            raise CustomerServiceAIError("AUTO_NOT_ALLOWED", "问题件、处理规则或回复依据已变化或无法核验，请重新检查。")
         return {"key": key, "suggestion_id": suggestion["suggestion_id"], "template_id": templates[0]["template_id"],
                 "account_id": key[0], "platform": problem["platform"], "waybill_no": problem["waybill_no"],
                 "status": problem["status"], "registered_at": str(problem.get("registered_at") or ""),

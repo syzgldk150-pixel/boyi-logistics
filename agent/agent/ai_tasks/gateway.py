@@ -46,6 +46,15 @@ class AITaskGateway:
         self._audit = audit
         self._clock = clock
 
+    def model_identity(self) -> tuple[Any, Any, Any]:
+        status = self._llm.public_status()
+        return status.get("provider"), status.get("model"), status.get("config_version_id")
+
+    @staticmethod
+    def text_input(payload: Mapping[str, Any]) -> str:
+        """Canonical input used both for an audit and for checking pre-fingerprint advice."""
+        return json.dumps(redact_sensitive(dict(payload)), ensure_ascii=False, sort_keys=True, default=str)
+
     def balance_warning(self) -> str:
         """Allow expensive evidence reads to stop before they start."""
         return ModelBalanceError.message if self._llm.public_status().get("balance_blocked") else ""
@@ -79,7 +88,7 @@ class AITaskGateway:
         if runtime.get("balance_blocked"):
             await self._finish(audit, started, status="UNAVAILABLE", error_code="AI_INSUFFICIENT_BALANCE")
             raise AITaskError("AI_INSUFFICIENT_BALANCE", ModelBalanceError.message, run_id=run_id)
-        user_text = json.dumps(redact_sensitive(dict(payload)), ensure_ascii=False, sort_keys=True, default=str)
+        user_text = self.text_input(payload)
         digest = hashlib.sha256(user_text.encode("utf-8"))
         parts: list[dict[str, Any]] = []
         for image in images:

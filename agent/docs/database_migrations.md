@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # 数据库迁移
+
+`125_cs_suggestion_reuse.sql` 在运行库 `cs_suggestions` 增加可空 JSON 列 `reuse_json`，用途见[同一问题件复用建议](customer_service/module_overview.md#同一问题件复用建议)。新程序启动前按顺序迁移。既有记录保留 NULL，不批量改写。旧程序写入时可以省略新列，回退程序可保留该列。
 
 `124_voice_workstation.sql` 在运行库新增单行工作站绑定表，只保存配对码与设备凭据摘要、发起人和有效时间。测试来电在原通话表用 `TRIAL` 标记，独立于正式线路。回退前先停用测试窗口并撤销授权，保留通话、录音及绑定表。
 

@@ -41,7 +41,7 @@
   //   fetch(url, init)   the page's request function (defaults to window.fetch)
   //   auto               start at once (default true); otherwise show a "生成 AI 建议" button
   //   replyText()        the reply box's current text
-  //   fillReply(text)    put text into the reply box
+  //   fillReply(text, explicit)   put text into the reply box, distinguishing a click from automatic fill
   //   onResult(data)     called with the suggestion (or null while loading / on failure)
   //   fetchImpl          alias of fetch
   function mount(box, item, options = {}) {
@@ -53,7 +53,7 @@
     const fill = (text, force) => {
       const current = String(options.replyText?.() || "").trim();
       if (!force && current) return false;
-      options.fillReply?.(text);
+      options.fillReply?.(text, force);
       return true;
     };
 
@@ -86,7 +86,7 @@
       }
       const data = state.data || {};
       const scenario = data.scenario || {};
-      const nodes = [head(button("重新生成", load)),
+      const nodes = [head(button("重新生成", () => load(true))),
         el("p", "customer-service-ai-meta", `判断为「${tierLabel(scenario)}」，把握 ${Math.round(Number(data.confidence || 0) * 100)}%。${data.reason || ""}`)];
       if (data.reply) {
         const draft = el("div", "problem-ai-reply");
@@ -107,7 +107,7 @@
               line.replaceChildren(el("span", "", "回复框已经改过，不能撤销了。"));
               return;
             }
-            options.fillReply?.(previous);
+            options.fillReply?.(previous, true);
             line.replaceChildren(el("span", "", "已恢复原来的内容。"));
           });
           line.append(undo);
@@ -148,7 +148,7 @@
       box.replaceChildren(...nodes);
     }
 
-    async function load() {
+    async function load(force = false) {
       const request = ++state.request;
       state.status = "loading";
       state.data = null;
@@ -158,7 +158,7 @@
         const response = await fetchImpl("/customer-service/problems/ai-suggest", {
           method: "POST", credentials: "same-origin",
           headers: { "Content-Type": "application/json", Accept: "application/json", "X-Browser-Request-UUID": requestId() },
-          body: JSON.stringify({ item: identity(item) }),
+          body: JSON.stringify({ item: identity(item), ...(force === true ? { force_regenerate: true } : {}) }),
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok || data.ok === false) throw new Error(data.message || data.error?.message || `AI 建议暂不可用（${response.status}）`);

@@ -2180,6 +2180,7 @@ class CustomerServiceProblemRef(BaseModel):
 
 class CustomerServiceAISuggestRequest(CustomerServiceProblemRef):
     request_id: uuid.UUID
+    force_regenerate: bool = Field(default=False, strict=True)
 
 
 class CustomerServiceAICaseRequest(CustomerServiceProblemRef):
@@ -2233,7 +2234,8 @@ async def internal_customer_service_ai_suggest(req: CustomerServiceAISuggestRequ
     try:
         result = await customer_service_ai.suggest(req.account_id, req.external_id, req.source_direction,
                                                    waybill_no=req.waybill_no, registered_at=req.registered_at,
-                                                   actor_id=principal.actor_id)
+                                                   actor_id=principal.actor_id, force_regenerate=req.force_regenerate,
+                                                   request_id=str(req.request_id))
     except CustomerServiceAIError as exc:
         return _customer_service_ai_failure(exc)
     return api_success(result)
