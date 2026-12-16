@@ -48,7 +48,8 @@ def test_permissions():
     assert console_permission("POST", "/finance/delivery-bills/rules/trial") == "finance:operate"
     for path in ("/finance/delivery-bills/rules", "/finance/delivery-bills/settings", "/finance/delivery-bills/rules/3/retire",
                  "/finance/delivery-bills/rules/3/value-added", "/finance/delivery-bills/rules/3/effective-date",
-                 "/finance/delivery-bills/rules/3/effective-date/preview"):
+                 "/finance/delivery-bills/rules/3/effective-date/preview",
+                 "/finance/delivery-bills/rules/reprice", "/finance/delivery-bills/rules/reprice/preview"):
         assert console_permission("POST", path) == SUPER_ADMIN
         assert agent_permission("POST", "/internal/v1/admin" + path) == SUPER_ADMIN
     for suffix in ("driver-manual", "driver-edits"):
@@ -75,7 +76,8 @@ def test_routes_dispatch():
     for suffix in ("effective-date", "effective-date/preview"):
         assert finance.handle_post(mock, object(), "/finance/delivery-bills/rules/12/" + suffix, "", {})
         assert mock._handle_delivery_bills_post.call_args.args[1:] == ("rules/" + suffix, "12")
-    for action in ("query", "confirm", "revoke", "rules", "rules/trial", "settings", "driver-edits", "driver-manual"):
+    for action in ("query", "confirm", "revoke", "rules", "rules/trial", "settings", "driver-edits", "driver-manual",
+                   "rules/reprice", "rules/reprice/preview"):
         assert finance.handle_post(mock, object(), f"/finance/delivery-bills/{action}", "", {})
         assert mock._handle_delivery_bills_post.call_args.args[1] == action
     assert finance.handle_post(mock, object(), "/finance/delivery-bills/rules/12/retire", "", {})

@@ -117,7 +117,7 @@ _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rul
                  "/finance/delivery-bills/driver-settlements": "settlements",
                  "/finance/delivery-bills/driver-settlements/candidates": "candidates",
                  "/finance/delivery-bills/ronghui-types": "ronghui_types"}
-_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|drivers|driver-drafts|driver-edits|driver-manual|driver-settlements|rules|rules/trial|settings)")
+_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|drivers|driver-drafts|driver-edits|driver-manual|driver-settlements|rules|rules/trial|rules/reprice|rules/reprice/preview|settings)")
 _DELIVERY_RETIRE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/retire")
 _DELIVERY_RULE_UPDATE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/(value-added|effective-date|effective-date/preview)")
 # 司机与司机结算单（2026-12-01）：改司机、结算单标记付款/作废、读一张结算单。

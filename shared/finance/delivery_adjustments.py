@@ -199,11 +199,13 @@ class DeliveryAdjustmentsMixin:
                 cursor.execute("UPDATE finance_delivery_bill_items SET arrival_date=%s,settlement_weight=%s,delivery_fee=%s,"
                                " value_added_total=%s,extra_fee=%s,extra_fee_reason=%s,driver_to_pay=%s,payable_total=%s,"
                                " extra_fee_by=IF(%s,%s,extra_fee_by),extra_fee_at=IF(%s,NOW(6),extra_fee_at),"
+                               " manual_json=JSON_SET(COALESCE(manual_json,JSON_OBJECT()),'$.driver_fee_manual',"
+                               " IF(%s,1,COALESCE(JSON_EXTRACT(manual_json,'$.driver_fee_manual'),driver_edited))),"
                                " driver_edited=%s,fees_updated_by=%s,fees_updated_at=NOW(6),revision=revision+1"
                                " WHERE tracking_number=%s",
                                (after["arrival_date"], after["settlement_weight"], after["delivery_fee"], after["value_added_total"],
                                 after["extra_fee"], after["extra_fee_reason"], patch.get("to_pay_amount", row["driver_to_pay"]),
-                                total, extra, actor.label, extra, driver_edited, actor.label, code))
+                                total, extra, actor.label, extra, "delivery_fee" in patch, driver_edited, actor.label, code))
                 changes.append({"tracking_number": code, "before": _audit({k: before[k] for k in patch}),
                                 "after": _audit(patch), "payable_total": str(total)})
             if draft:

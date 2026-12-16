@@ -76,7 +76,8 @@ def console_permission(method: str, path: str) -> str:
                      or _under(path, "/finance/assets/categories")
                      or any(_under(path, f"/finance/payroll/{part}") for part in ("settings", "departments", "items", "social"))
                      or (path.startswith("/finance/vouchers/") and path.endswith("/cancel"))
-                     or path in {"/finance/delivery-bills/rules", "/finance/delivery-bills/settings"}
+                     or path in {"/finance/delivery-bills/rules", "/finance/delivery-bills/settings",
+                                 "/finance/delivery-bills/rules/reprice", "/finance/delivery-bills/rules/reprice/preview"}
                      or (path.startswith("/finance/delivery-bills/rules/") and path.endswith((
                          "/retire", "/value-added", "/effective-date", "/effective-date/preview")))
                      or (path.startswith("/finance/delivery-bills/driver-settlements/") and path.endswith(("/void", "/edit")))):

@@ -35,6 +35,7 @@ from shared.finance.delivery_bills import (
 from shared.finance.delivery_drafts import (
     DeliveryDraftsMixin, draft_list, draft_number, draft_owners, lock_draft, occupied, return_to_draft, settlement_items,
 )
+from shared.finance.delivery_reprice import DeliveryRepriceMixin
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.models import FinanceActor, expected_revision, parse_request_id
 from shared.finance.money import quantize_storage
@@ -80,7 +81,7 @@ def _rule_view(row: Mapping[str, Any]) -> dict[str, Any]:
             "retired_by": row.get("retired_by"), "retired_at": _iso(row.get("retired_at")), "revision": int(row["revision"])}
 
 
-class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin):
+class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, DeliveryRepriceMixin):
     """派件账单的读写；``self._read`` / ``self._write`` 来自 ``FinanceRepository``。"""
 
     # -- 读 --------------------------------------------------------------------------------
@@ -199,22 +200,37 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin):
             raise FinanceValidationError("派送费规则内容无效。")
         driver_id = parse_driver_id(form.get("driver_id"), allow_none=True)
         value_added = parse_value_added(form.get("value_added"))
-        rule = parse_rule_form({key: value for key, value in form.items() if key not in {"driver_id", "value_added"}})
+        replacing = "replace_id" in form or "expected_revision" in form
+        if replacing:
+            old_id = form.get("replace_id")
+            if type(old_id) is not int or not 0 < old_id < 10**18:
+                raise FinanceValidationError("请先选择要替换的规则。")
+            old_revision = expected_revision(form.get("expected_revision"))
+        rule = parse_rule_form({k: v for k, v in form.items()
+                                if k not in {"driver_id", "value_added", "replace_id", "expected_revision"}})
 
         def work(cursor: Any) -> dict[str, Any]:
             if driver_id is not None:
                 self._driver_row(cursor, driver_id, active=True)
-            cursor.execute("SELECT id FROM finance_delivery_fee_rules WHERE status='active' AND effective_from=%s"
+            cursor.execute("SELECT id,revision FROM finance_delivery_fee_rules WHERE status='active' AND effective_from=%s"
                            " AND driver_scope=%s FOR UPDATE", (rule["effective_from"], driver_id or 0))
-            if fetchone(cursor):
-                raise FinanceError("DELIVERY_RULE_DATE_TAKEN", "这个执行日期已有在用的派送费规则，请先作废旧版或换个日期。")
+            current = fetchone(cursor)
+            if replacing:
+                if not current or current["id"] != old_id or current["revision"] != old_revision:
+                    raise FinanceError("DELIVERY_RULE_CHANGED", "同日规则已变化，请重新打开后核对。")
+                # 保留旧版及历史引用。新版本插入失败时旧版同时回滚。
+                cursor.execute("UPDATE finance_delivery_fee_rules SET status='retired',retired_by=%s,"
+                               " retired_at=NOW(6),revision=revision+1 WHERE id=%s", (actor.label, old_id))
+            elif current:
+                raise FinanceError("DELIVERY_RULE_DATE_TAKEN", "这个执行日期已有在用的派送费规则，请重新打开后确认替换。")
             cursor.execute("INSERT INTO finance_delivery_fee_rules (driver_id, effective_from, segments_json, rounding,"
                            " content_json, value_added_json, note, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                            (driver_id, rule["effective_from"], json_text(segments_text(rule["segments"])), rule["rounding"],
                             json_text(rule["content"]), None if value_added is None else json_text(value_added),
                             rule["note"], actor.label))
             rule_id = int(cursor.lastrowid)
-            return {"id": rule_id, "driver_id": driver_id, "effective_from": rule["effective_from"].isoformat()}
+            return {"id": rule_id, "driver_id": driver_id, "effective_from": rule["effective_from"].isoformat(),
+                    **({"replaced_id": old_id} if replacing else {})}
 
         return self._write(request_id=request_id, action="delivery_rule_create", target_type="delivery_fee_rule",
                            target_id=f"{driver_id or 0}:{rule['effective_from'].isoformat()}", payload=dict(form),
@@ -445,6 +461,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin):
                 raise occupied(owner)
             cursor.execute("UPDATE finance_delivery_bill_items SET status='open', ronghui_amount=NULL, ronghui_detail_json=NULL,"
                            " settlement_weight=NULL, pieces=NULL, delivery_fee=NULL, delivery_rule_id=NULL,driver_to_pay=NULL,driver_edited=0,"
+                           " manual_json=JSON_REMOVE(manual_json,'$.driver_fee_manual'),"
                            " delivery_steps_json=NULL, value_added_total=0, payable_total=NULL, confirmed_by=NULL,"
                            " confirmed_at=NULL,"
                            " revision=revision+1 WHERE tracking_number=%s", (tracking_number,))

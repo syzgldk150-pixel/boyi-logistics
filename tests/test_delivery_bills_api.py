@@ -485,3 +485,24 @@ def test_no_arrivals_skips_platform_without_reading_other_dates(setup):
     assert not state["reads"] and not bill["settlement_read"]
     assert bill["summary"]["arrival_count"] == 0
     assert bill["missing_dates"] == ["2026-11-01"]
+
+
+def test_repricing_requires_super_admin_and_passes_no_amounts(setup):
+    limited, _, _ = setup
+    for action in ("rules/reprice", "rules/reprice/preview"):
+        assert limited.post(f"{BASE}/{action}", json={"driver_id": 3}).status_code == 500
+    finance = FakeFinance()
+    finance.preview_delivery_reprice = lambda data: {"preview_hash": "preview", "scope": data}
+    finance.reprice_delivery_fees = lambda data, request_id, actor: {
+        "scope": data, "request_id": request_id, "operator": actor.actor_id}
+    app = FastAPI()
+    app.include_router(create_delivery_bills_router(
+        finance_provider=lambda: finance, arrivals_reader=None, settlement_reader=None,
+        admin_provider=lambda request: None,
+        super_admin_provider=lambda request: SimpleNamespace(actor_id="1", display_name="超管", roles=("super_admin",))))
+    client = TestClient(app)
+    preview = client.post(f"{BASE}/rules/reprice/preview", json={"driver_id": 3, "request_id": "p"}).json()["data"]
+    assert preview["scope"] == {"driver_id": 3}
+    data = {"confirmed": True, "driver_id": 3, "preview_hash": preview["preview_hash"]}
+    result = client.post(f"{BASE}/rules/reprice", json={"request_id": "q", **data}).json()["data"]
+    assert result == {"scope": data, "operator": "1", "request_id": "q"}

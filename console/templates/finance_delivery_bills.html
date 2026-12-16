@@ -6,7 +6,7 @@
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261216-manual">
 <link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261216-edit">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261216-reprice">{% endblock %}
 
 {% block content %}
 {# 派件账单（2026-11-24）：每日到货表全部原目的站 ∩ 大祥S站融辉结算明细里已有“付派送费”的单。
@@ -133,8 +133,8 @@
       {% if can_manage %}
       <form class="db-rule-form" data-db-rule-form novalidate>
         <div class="db-rule-form__head">
-          <h3>{{ '新增一版' if is_super_admin else '试算一版' }}</h3>
-          <p class="db-hint">已按现在用的规则填好，{{ '改好后填执行日期保存；到货表日期在执行日期及以后、还没确认的单按新的一版算' if is_super_admin else '改数字就能看到算出来的钱，不会保存' }}。</p>
+          <h3>{{ '新增或替换一版' if is_super_admin else '试算一版' }}</h3>
+          <p class="db-hint">已按现在用的规则填好，{{ '填写相同执行日期可确认替换旧版。保存后可在上方重算未付款派费' if is_super_admin else '改数字就能看到算出来的钱，不会保存' }}。</p>
         </div>
         <table class="pb-table db-mini db-segments" aria-label="公斤段">
           <thead><tr><th>重量范围</th><th>起步价（元）</th><th>起步价含（kg）</th><th>超出单价（元/kg）</th><th>算出来</th><th><span class="sr-only">操作</span></th></tr></thead>
@@ -214,4 +214,4 @@
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
 <script src="/static/delivery_manual.js?v=20261216-manual"></script>
-<script src="/static/finance_delivery_bills.js?v=20261216-edit"></script>{% endblock %}
+<script src="/static/finance_delivery_bills.js?v=20261216-reprice"></script>{% endblock %}

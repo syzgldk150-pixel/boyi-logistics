@@ -617,7 +617,8 @@
     const driverName = scope ? ruleScope.selectedOptions[0]?.textContent.replace(/^司机：/, "") : "";
     ruleScopeHint.hidden = !scope;
     ruleScopeHint.textContent = scope ? `分给“${driverName}”的单，到货表日期在这里某一版执行日期及以后的按这里算；早于第一版或这里没有在用的版本，就用默认规则。` : "";
-    box.innerHTML = (active.length ? active.map((rule) => ruleCard(rule, current)).join("")
+    box.innerHTML = (superAdmin ? `<div class="db-grid-tools"><button type="button" class="ghost-btn" data-db-reprice>${scope ? "重算这位司机的派费" : "重算所有司机派费"}</button>
+      <span class="db-hint">按已保存规则先看差额，确认后更新。手填派费始终保留。</span></div>` : "") + (active.length ? active.map((rule) => ruleCard(rule, current)).join("")
       : scope ? `<p class="db-hint">“${esc(driverName)}”还没有单独的规则，用的是默认规则。要单独设，在下面按默认规则改好后保存。</p>`
         : '<p class="db-alert">还没有在用的派送费规则，账单里的派送费算不出来，也不能确认。</p>')
       + (retired.length ? `<details class="db-rule-retired"><summary>已作废的版本（${retired.length}）</summary>${retired.map((rule) => ruleCard(rule, current)).join("")}</details>` : "")
@@ -658,6 +659,87 @@
       status.textContent = `${error.message.replace(/[。.]$/, "")}。可以直接输入类型名，要和融辉结算明细里的一字不差。`;
     }
   }
+  // 预览跨草稿、未付款单；只向后台提交范围与本次预览摘要。
+  let reloadDriverPanel = async () => {};
+  async function previewReprice(driverId) {
+    if (!superAdmin || $("[data-db-reprice-dialog]")) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "db-dialog db-dialog--wide";
+    dialog.dataset.dbRepriceDialog = "";
+    dialog.setAttribute("aria-label", "重算派费");
+    dialog.innerHTML = `<header class="db-dialog__head"><h2>重算派费</h2>
+      <button type="button" class="ghost-btn" data-db-close>关闭</button></header>
+      <div class="db-dialog__body" aria-live="polite"><p>正在逐单核对派费…</p></div>
+      <footer class="db-dialog__foot"></footer>`;
+    const path = "/finance/delivery-bills/rules/reprice";
+    const body = { driver_id: driverId };
+    const area = $(".db-dialog__body", dialog);
+    const foot = $("footer", dialog);
+    const close = $("[data-db-close]", dialog);
+    let saving = false;
+    close.onclick = () => dialog.close();
+    dialog.addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    root.append(dialog);
+    dialog.showModal();
+    function fail(error) {
+      area.innerHTML = `<p class="db-error" role="alert">${esc(error.message)}</p>`;
+      foot.innerHTML = '<button class="ghost-btn" type="button">重新预览</button>';
+      $("button", foot).onclick = read;
+    }
+    async function read() {
+      foot.replaceChildren();
+      area.textContent = "正在逐单核对派费…";
+      try {
+        const p = await request(path + "/preview", { method: "POST", body });
+        if (!dialog.open) return;
+        if (!p?.preview_hash || p.driver_id !== driverId || !Array.isArray(p.changes) ||
+            !Array.isArray(p.excluded) || !Array.isArray(p.settlements) || p.updated !== p.changes.length ||
+            p.updated + p.unchanged + p.excluded.length !== p.total ||
+            ![p.before, p.after, p.delta, p.fee_before, p.fee_after].every(v => NUMERIC.test(v))) {
+          throw new Error("预览数据不完整，请重新核对。");
+        }
+        const exact = value => /\.\d{2}\d*[1-9]0*$/.test(String(value)) ? weight(value) : money(value);
+        const who = driverId == null ? "全部司机（含未分配）" : `司机“${p.driver_name}”`;
+        const diff = `${Number(p.delta) > 0 ? "+" : ""}${exact(p.delta)}`;
+        area.innerHTML = `<h3>${esc(who)} · 已确认 ${p.total} 单</h3>
+          <p class="db-hint">按每单到货日期、结算重量和已保存的规则计算。包含全部草稿、未分组和未付款结算单，不受列表勾选或日期筛选限制。增值费和到付不变。</p>
+          <p>更新 ${p.updated} 单，原样保留 ${p.unchanged} 单，跳过 ${p.excluded.length} 单。</p>
+          <dl class="db-facts"><div><dt>可调整范围派送费</dt><dd>${exact(p.fee_before)} → ${exact(p.fee_after)} 元</dd></div>
+          <div><dt>应付合计（差额 ${diff} 元）</dt><dd><b>${exact(p.before)} → ${exact(p.after)} 元</b></dd></div></dl>
+          ${p.settlements.length ? '<h3>同步更新未付款结算单</h3>' + p.settlements.map(s =>
+            `<div>#${esc(s.id)}　应付 ${exact(s.before)} → ${exact(s.after)} 元</div>`).join("") : ""}
+          ${p.changes.length ? `<div class="pb-table-wrap db-table-wrap db-table-wrap--short" tabindex="0" aria-label="派送费调整明细">
+          <table class="pb-table db-mini"><thead><tr><th>运单号</th><th>司机 / 分组</th><th>到货日期</th><th>适用规则</th><th>原派费</th><th>新派费</th></tr></thead>
+          <tbody>${p.changes.map(c => `<tr><td>${esc(c.tracking_number)}</td><td>${esc(c.driver_name)} · ${esc(c.group)}</td>
+          <td>${esc(c.arrival_date)}</td><td>${esc(c.rule)}</td><td data-label="原派费">${exact(c.before)}</td><td data-label="新派费">${exact(c.after)}</td></tr>`).join("")}</tbody></table></div>`
+            : '<p class="db-hint">没有需要更新的派费。</p>'}
+          ${p.excluded.length ? `<details class="db-pending"><summary>跳过的 ${p.excluded.length} 单及原因</summary>
+            ${p.excluded.map(c => `<p>${esc(c.tracking_number)} · ${esc(c.reason)}</p>`).join("")}</details>` : ""}
+          <p class="db-hint">手填派费、手工补录、已付款和已入账的单据始终保留。关闭预览不会改动金额。</p>`;
+        if (!p.updated) return;
+        foot.innerHTML = '<button type="button" class="primary-btn" data-db-reprice-apply>确认重算派费</button>';
+        const apply = $("button", foot);
+        apply.onclick = async () => {
+          if (saving) return;
+          saving = true;
+          close.disabled = apply.disabled = true;
+          try {
+            if (!await boyiAsk(`${who}将更新 ${p.updated} 单，应付 ${exact(p.before)} → ${exact(p.after)} 元（差额 ${diff} 元）。\n同步更新 ${p.settlements.length} 张未付款结算单。已核对新规则和逐单明细，确认重算？`, { ok: "确认重算", tone: "danger" }) || !dialog.open) return;
+            const done = await request(path, { method: "POST", write: true, body: { ...body, confirmed: true, preview_hash: p.preview_hash } });
+            if (done?.preview_hash !== p.preview_hash || done.updated !== p.updated) throw new Error("未收到完整结果，请重新预览核对。");
+            dialog.close();
+            tell(`已重算 ${done.updated} 单，应付差额 ${diff} 元。`);
+            if (els.rules.open) loadRules();
+            if (els.drivers?.open) reloadDriverPanel();
+            if (bill) load();
+          } catch (error) { if (dialog.open) fail(error); }
+          finally { saving = false; close.disabled = apply.disabled = false; }
+        };
+      } catch (error) { if (dialog.open) fail(error); }
+    }
+    await read();
+  }
   function openRules(scope = "") {
     ruleError("");
     ruleScope.value = scope;
@@ -670,6 +752,10 @@
   }
   $("[data-db-open-rules]").addEventListener("click", () => openRules(""));
   $("[data-db-rules-list]").addEventListener("click", async (event) => {
+    if (superAdmin && event.target.closest("[data-db-reprice]")) {
+      await previewReprice(ruleScope.value ? Number(ruleScope.value) : null);
+      return;
+    }
     const card = event.target.closest("[data-db-rule-card]");
     const editor = card?.querySelector("[data-db-date-edit]");
     if (editor && event.target.closest("[data-db-date-open], [data-db-date-cancel]")) {
@@ -698,7 +784,8 @@
         if (!ok || !els.rules.open || !editor.isConnected || editor.hidden) return;
         await request(path, { method: "POST", write: true, body: { ...body, preview_hash: impact.preview_hash } });
         if (editor.isConnected && els.rules.open) await loadRules();
-        tell("执行日期已修改，已确认金额保持不变。");
+        tell("执行日期已修改。要更新已确认金额，请点重算派费。");
+        if (els.rules.open) $("[data-db-reprice]", els.rules)?.focus();
       } catch (failure) { error.textContent = failure.message; error.hidden = false; }
       finally { editor.inert = false; dateSave.disabled = false; }
       return;
@@ -869,16 +956,21 @@
     if (vaMissing) { ruleError(vaMissing); return; }
     const scope = ruleScope.value;
     const whom = scope ? `司机“${ruleScope.selectedOptions[0]?.textContent.replace(/^司机：/, "")}”单独的` : "默认";
-    if (!await boyiAsk(`保存 ${data.effective_from} 起执行的${whom}派送费规则？到货表日期在这天及以后、还没确认的${scope ? "、分给这位司机的" : ""}单都按这一版算。`)) return;
+    const old = scopeRules(scope).find(r => r.status === "active" && r.effective_from === data.effective_from);
+    const prompt = old ? `替换 ${data.effective_from} 起执行的${whom}派送费规则？旧版留档，原来确认的 ${old.confirmed_count} 单金额暂时不变。`
+      : `保存 ${data.effective_from} 起执行的${whom}派送费规则？`;
+    const body = { segments: readSegments(), rounding: data.rounding, effective_from: data.effective_from,
+      note: data.note?.trim() || null, driver_id: scope ? Number(scope) : null, value_added: valueAdded,
+      ...(old ? { replace_id: old.id, expected_revision: old.revision } : {}) };
+    if (!await boyiAsk(prompt + "\n保存后可预览并确认重算未付款派费。", { ok: old ? "确认替换" : "确认保存" })) return;
     try {
-      await request("/finance/delivery-bills/rules", { method: "POST", write: true,
-        body: { segments: readSegments(), rounding: data.rounding, effective_from: data.effective_from, note: data.note?.trim() || null,
-          driver_id: scope ? Number(scope) : null, value_added: valueAdded } });
+      await request("/finance/delivery-bills/rules", { method: "POST", write: true, body });
       ruleForm.reset();
       editorTouched = false;
       $("[data-db-rule-trial-result]").textContent = "";
       await loadRules();
-      tell("派送费规则已保存，请重新查询账单。");
+      tell("派送费规则已保存。要更新已确认金额，请点重算派费。");
+      if (els.rules.open) $("[data-db-reprice]", els.rules)?.focus();
     } catch (error) { ruleError(error.message); }
   });
   }
@@ -1083,6 +1175,7 @@
         </div>` : ""}
         ${canManage ? `<div class="db-grid-tools">
           <button type="button" class="ghost-btn" data-db-manual>新增结算行</button>
+          ${superAdmin ? '<button type="button" class="ghost-btn" data-db-reprice>重算这位司机的派费</button>' : ""}
           ${rows ? '<span class="db-hint">双击或按回车修改，手机点按。日期和重量改后请核对派送费。</span>' : ""}</div>` : ""}
         <div class="db-cand-head"><h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元${candidates.totals.to_pay != null ? `，到付 ${esc(money(candidates.totals.to_pay))} 元` : ""}）</h4>
           ${canManage && candidates.confirmed.length ? `<button type="button" class="ghost-btn" data-db-refresh-amounts title="按融辉最新结算明细和当前派送费规则重算所选单，其他增值费照旧">刷新金额</button>` : ""}</div>
@@ -1127,6 +1220,10 @@
       if (id != null) await openDriver(id);
     }
 
+    reloadDriverPanel = async () => {
+      lastRefresh = null;
+      await refresh();
+    };
     $("[data-db-open-drivers]").addEventListener("click", async () => {
       els.drivers.showModal();
       list.innerHTML = '<p class="db-hint">正在读取…</p>';
@@ -1374,7 +1471,9 @@
         if (button.matches("[data-db-grid-save]")) { await saveGrid(); return; }
         if (button.matches("[data-db-grid-cancel]")) { if (!gridBusy) cancelGrid(); return; }
         if (opened.size) return;
-        if (button.matches("[data-db-manual]")) {
+        if (button.matches("[data-db-reprice]")) {
+          await previewReprice(current);
+        } else if (button.matches("[data-db-manual]")) {
           draftBusy = true;
           try {
             const saved = await window.DeliveryManual.add({ driver, draft: activeDraft, request });

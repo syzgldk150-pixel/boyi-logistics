@@ -143,6 +143,8 @@ def test_self_pickup_confirms_without_delivery_fee(repo):
     item = repo.delivery_items(["R001"])["R001"]
     assert item["status"] == "confirmed" and item["delivery_fee"] is None and item["delivery_rule_id"] is None
     assert item["payable_total"] == "12.0000"
+    preview = repo.preview_delivery_reprice({"driver_id": None})
+    assert preview["updated"] == 0 and preview["excluded"] == [{"tracking_number": "R001", "reason": "原单不计派送费"}]
     again = bill(repo, method="自提")["rows"][0]
     assert again["status"] == "confirmed" and again["payable_total"] == "12.0000" and again["delivery_fee"] is None
     # 仓储仍按行口径核对：标成“不算派送费”却带着派送费的行被拒绝。
@@ -544,6 +546,10 @@ def test_posted_settlement_cannot_return_to_draft(repo, database):
         c.execute("INSERT INTO finance_voucher_sources(book_id,voucher_id,line_no,kind,source_id,amount,source_revision)"
                   " VALUES(1,%s,1,'delivery',%s,17.75,1)", (voucher["id"], key))
         conn.commit()
+    add_rule(repo, driver_id=driver, start="88")
+    delivery = FinanceRepository(lambda: database._connection(), capability="delivery")
+    preview = delivery.preview_delivery_reprice({"driver_id": driver})
+    assert not preview["updated"] and "有效凭证" in preview["excluded"][0]["reason"]
     with pytest.raises(FinanceError, match="财务凭证"):
         repo.change_driver_settlement(key, "edit", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
     assert repo.driver_settlement(key)["status"] == "settled"
@@ -716,3 +722,165 @@ def test_manual_driver_write_uses_delivery_capability_and_rejects_duplicates(dat
                            ("arrival_date", "2026-11-31"), ("to_pay_amount", ""), ("value_added_total", "1.23456")):
         with pytest.raises(FinanceValidationError):
             repo.add_manual_delivery({**payload, field: invalid}, request_id=rid(), actor=ACTOR)
+
+
+def _reprice_body(preview):
+    return {"driver_id": preview["driver_id"], "preview_hash": preview["preview_hash"], "confirmed": True}
+
+
+def test_reprice_scope_settlements_drafts_handwritten_and_replay(repo, database):
+    repo = FinanceRepository(lambda: database._connection(), capability="delivery")
+    driver, items = _saved_deliveries(repo, 7)
+    changes = [
+        {**items[0], "changes": {"to_pay_amount": "19", "extra_fee": "4", "extra_fee_reason": "卸货",
+                                "value_added_total": "8"}},
+        {**items[1], "changes": {"delivery_fee": "0"}},
+        {**items[2], "changes": {"settlement_weight": "60"}},
+    ]
+    repo.edit_delivery_candidates({"driver_id": driver, "items": changes}, request_id=rid(), actor=ACTOR)
+    for row in items[:3]:
+        row["revision"] += 1
+    # 再改到付，仍须保留已手填的 0 元派费。
+    repo.edit_delivery_candidates({"driver_id": driver, "items": [{**items[1], "changes": {"to_pay_amount": "8"}}]},
+                                  request_id=rid(), actor=ACTOR)
+    items[1]["revision"] += 1
+    first = _settle(repo, driver, items[:2])["id"]
+    paid = _settle(repo, driver, items[3:4])["id"]
+    repo.change_driver_settlement(paid, "paid", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+    paid_before = repo.driver_settlement(paid)
+    left = _draft(repo, driver, "create", name="甲", items=items[2:3])
+    right = _draft(repo, driver, "create", name="乙", items=items[4:6])
+    repo.add_manual_delivery({"driver_id": driver, "tracking_number": "M003", "confirmed": True,
+                              "arrival_date": "2026-12-01", "settlement_weight": "40", "delivery_fee": "11",
+                              "value_added_total": "4.5", "extra_fee": "0", "extra_fee_reason": "", "to_pay_amount": "9"},
+                             request_id=rid(), actor=ACTOR)
+    other = repo.create_delivery_driver({"name": "次司机"}, request_id=rid(), actor=ACTOR)["id"]
+    add_rule(repo, driver_id=driver, start="20")
+    preview = repo.preview_delivery_reprice({"driver_id": driver})
+    assert repo.preview_delivery_reprice({"driver_id": other})["total"] == 0
+    assert preview["total"] == 8 and preview["updated"] == 5
+    assert {i["tracking_number"] for i in preview["excluded"]} == {"R002", "M003", "R004"}
+    assert Decimal(preview["delta"]) == Decimal("57.25")
+    assert len(preview["settlements"]) == 1 and preview["settlements"][0]["id"] == first
+    original = repo.driver_settlement(first)
+    assert original["payable_total"] == "29.7500"
+    body, request = _reprice_body(preview), rid()
+    for bad in ({**body, "confirmed": False}, {**body, "driver_id": None}, {**body, "changes": []},
+                {**body, "preview_hash": "x"}):
+        with pytest.raises(FinanceError):
+            repo.reprice_delivery_fees(bad, request_id=rid(), actor=ACTOR)
+    assert repo.driver_settlement(first) == original
+    result = repo.reprice_delivery_fees(body, request_id=request, actor=ACTOR)
+    assert result == preview == repo.reprice_delivery_fees(body, request_id=request, actor=ACTOR)
+    assert repo.driver_settlement(paid) == paid_before
+    saved = repo.driver_settlement(first)
+    assert saved["payable_total"] == "39.7500" and saved["delivery_total"] == "27.7500"
+    assert saved["to_pay_total"] == "27.0000" and saved["revision"] == 2
+    assert {r["tracking_number"]: r["delivery_fee"] for r in saved["lines"]} == {"R001": "27.7500", "R002": "0.0000"}
+    assert saved["extra_fee_total"] == "4.0000" and saved["value_added_total"] == "8.0000"
+    assert repo.delivery_items(["R003"])["R003"]["delivery_fee"] == "35.0000"
+    assert repo.delivery_items(["M003"])["M003"]["delivery_fee"] == "11.0000"
+    assert {r["id"]: r["revision"] for r in repo.driver_settlement_candidates(driver)["drafts"]} == {
+        left["id"]: left["revision"] + 1, right["id"]: right["revision"] + 1}
+    assert repo.preview_delivery_reprice({"driver_id": None})["updated"] == 0
+    with pytest.raises(FinanceError):
+        repo.change_driver_settlement(first, "paid", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+
+
+def test_reprice_rejects_stale_payment_rule_and_confirmation(repo):
+    driver, items = _saved_deliveries(repo, 2)
+    sid = _settle(repo, driver, items[1:])["id"]
+    rule = add_rule(repo, start="12", driver_id=driver)
+    scope = {"driver_id": driver}
+    preview = repo.preview_delivery_reprice(scope)
+    repo.change_driver_settlement(sid, "paid", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError, match="重新预览"):
+        repo.reprice_delivery_fees(_reprice_body(preview), request_id=rid(), actor=ACTOR)
+    preview = repo.preview_delivery_reprice(scope)
+    assert preview["updated"] == 1
+    replace = {**scope, "effective_from": "2026-11-01", "rounding": "exact",
+               "segments": [{"from": "0", "first_weight": "30", "first_price": "11", "extra_price": "0.5"}],
+               "replace_id": rule["id"], "expected_revision": 1}
+    with pytest.raises(FinanceError):
+        repo.create_delivery_rule({**replace, "driver_id": None}, request_id=rid(), actor=ACTOR)
+    new = repo.create_delivery_rule(replace, request_id=rid(), actor=ACTOR)
+    assert new["replaced_id"] == rule["id"] != new["id"]
+    with pytest.raises(FinanceError):
+        repo.create_delivery_rule(replace, request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError, match="重新预览"):
+        repo.reprice_delivery_fees(_reprice_body(preview), request_id=rid(), actor=ACTOR)
+    assert repo.delivery_items(["R001"])["R001"]["delivery_fee"] == "17.7500"
+    latest = repo.preview_delivery_reprice(scope)
+    assert Decimal(latest["delta"]) == 1
+    repo.edit_delivery_candidates({**scope, "items": [{**items[0], "changes": {"delivery_fee": "7"}}]},
+                                  request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError, match="重新预览"):
+        repo.reprice_delivery_fees(_reprice_body(latest), request_id=rid(), actor=ACTOR)
+    assert repo.delivery_items(["R001"])["R001"]["delivery_fee"] == "7.0000"
+
+
+def test_same_day_replacement_retains_used_version_and_reprices_by_date(repo):
+    driver, _ = _saved_deliveries(repo, 3)
+    old = repo.delivery_rules()[0]
+    form = {"effective_from": old["effective_from"], "rounding": old["rounding"],
+            "segments": [{**old["segments"][0], "first_price": "7"}, old["segments"][1]],
+            "expected_revision": old["revision"], "replace_id": old["id"]}
+    saved = repo.create_delivery_rule(form, request_id=rid(), actor=ACTOR)
+    assert saved["replaced_id"] == old["id"]
+    own = add_rule(repo, effective="2026-12-01", start="18", driver_id=driver)
+    versions = {r["id"]: r for r in repo.delivery_rules()}
+    assert versions[old["id"]]["status"] == "retired" and versions[old["id"]]["confirmed_count"] == 3
+    assert versions[old["id"]]["content"] == old["content"]
+    preview = repo.preview_delivery_reprice({"driver_id": None})
+    assert preview["updated"] == 3 and Decimal(preview["delta"]) == 13
+    assert [c["rule_id"] for c in preview["changes"]] == [saved["id"], own["id"], own["id"]]
+    assert repo.delivery_items(["R001"])["R001"]["delivery_rule_id"] == old["id"]
+    repo.reprice_delivery_fees(_reprice_body(preview), request_id=rid(), actor=ACTOR)
+    assert repo.delivery_items(["R001"])["R001"]["delivery_fee"] == "14.7500"
+    assert repo.delivery_items(["R002"])["R002"]["delivery_fee"] == "25.7500"
+
+
+def test_repricing_corrupt_settlement_is_refused_and_race_pays_only_reviewed_total(repo, database):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    repo = FinanceRepository(lambda: database._connection(), capability="delivery")
+    driver, items = _saved_deliveries(repo, 3)
+    sid = _settle(repo, driver, items[:2])["id"]
+    add_rule(repo, start="20", driver_id=driver)
+    preview = repo.preview_delivery_reprice({"driver_id": driver})
+
+    def change_sum(delta):
+        with database._connection() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE finance_delivery_driver_settlements SET delivery_total=delivery_total+%s WHERE id=%s",
+                        (delta, sid))
+            conn.commit()
+
+    change_sum(1)
+    with pytest.raises(FinanceError, match="明细不符"):
+        repo.reprice_delivery_fees(_reprice_body(preview), request_id=rid(), actor=ACTOR)
+    assert repo.delivery_items(["R003"])["R003"]["delivery_fee"] == "17.7500"
+    change_sum(-1)
+    ready = Barrier(2)
+
+    def run(action):
+        ready.wait(timeout=10)
+        try:
+            if action == "paid":
+                repo.change_driver_settlement(sid, "paid", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+            else:
+                repo.reprice_delivery_fees(_reprice_body(preview), request_id=rid(), actor=ACTOR)
+            return action
+        except FinanceError as exc:
+            assert exc.code in {"DELIVERY_REPRICE_CHANGED", "DELIVERY_SETTLEMENT_CHANGED"}
+            return "stale"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(run, ("paid", "reprice")))
+    assert outcomes.count("stale") == 1
+    current = repo.driver_settlement(sid)
+    assert current["revision"] == 2
+    if "paid" in outcomes:
+        assert (current["status"], current["payable_total"]) == ("paid", "35.5000")
+    else:
+        assert (current["status"], current["payable_total"]) == ("settled", "55.5000")

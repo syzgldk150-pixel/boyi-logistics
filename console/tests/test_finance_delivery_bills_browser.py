@@ -201,6 +201,14 @@ def _open(browser, posts):
                                                         "affected": 4, "confirmed": 3, "preview_hash": "abc"},
                      "rules/5/effective-date": {"id": 5, "revision": 2},
                      "driver-edits": {"updated": 1},
+                     "rules/reprice/preview": {
+                         "driver_id": body.get("driver_id"), "driver_name": "张师傅", "preview_hash": "v1",
+                         "total": 3, "updated": 1, "unchanged": 1, "before": "60", "after": "63", "delta": "3",
+                         "fee_before": "50", "fee_after": "53", "settlements": [{"id": 8, "before": "25", "after": "28"}],
+                         "changes": [{"tracking_number": "R001", "driver_name": "张师傅", "group": "结算单 #8",
+                                      "arrival_date": "2026-11-04", "rule": "默认 2026-11-01", "before": "15", "after": "18"}],
+                         "excluded": [{"tracking_number": "R003", "reason": "保留手填派费"}]},
+                     "rules/reprice": {"updated": 1, "preview_hash": "v1"},
                      "rules/5/value-added": {"id": 5, "revision": 2, "rules": [_saved_rule()], **VA_INFO},
                      "drivers": {"id": 3, "name": body.get("name"), "status": "active", "revision": 1, "drivers": [DRIVER]},
                      "assign": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
@@ -758,3 +766,47 @@ def test_rule_date_and_editable_driver_cells(browser):
         page.click("[data-db-grid-cancel]")
         assert "45.5" in page.inner_text('[data-db-cell="settlement_weight"]')
         assert not errors
+
+
+def test_reprice_preview_cancel_replace_and_confirm(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-open-rules]")
+        page.wait_for_selector("[data-db-rule-card]")
+        page.fill("[data-db-rule-form] [name=effective_from]", "2026-11-01")
+        page.fill("[data-db-segment]:first-child [data-field=first_price]", "8")
+        page.click("[data-db-rule-save]")
+        page.wait_for_selector("text=派送费规则已保存")
+        saved = next(body for path, body, _ in posts if path == "rules")
+        assert (saved["replace_id"], saved["expected_revision"]) == (5, 1)
+        assert not any(path.startswith("rules/reprice") for path, *_ in posts)
+        page.click("[data-db-rules] [data-db-reprice]")
+        page.wait_for_selector("[data-db-reprice-apply]")
+        assert next(body for path, body, _ in posts if path == "rules/reprice/preview")["driver_id"] is None
+        page.keyboard.press("Escape")
+        page.wait_for_selector("[data-db-reprice-dialog]", state="detached")
+        assert not any(path == "rules/reprice" for path, *_ in posts)
+        page.click("[data-db-rules] [data-db-close]")
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.click("[data-db-drivers] [data-db-reprice]")
+        dialog = page.locator("[data-db-reprice-dialog]")
+        dialog.locator("[data-db-reprice-apply]").wait_for()
+        assert "60.00 → 63.00" in dialog.inner_text() and "结算单 #8" in dialog.inner_text()
+        dialog.locator("summary").click()
+        assert "保留手填派费" in dialog.inner_text()
+        for width, height in [(1440, 900), (390, 844), (320, 640), (667, 375), (720, 450)]:
+            page.set_viewport_size({"width": width, "height": height})
+            table = dialog.locator(".db-table-wrap")
+            table.scroll_into_view_if_needed()
+            assert table.evaluate("el => el.clientHeight >= 60 && el.clientWidth > 0")
+            assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            if SHOTS:
+                page.screenshot(path=str(Path(SHOTS) / f"reprice-{width}.png"))
+        dialog.locator("[data-db-reprice-apply]").click()
+        page.wait_for_selector("[data-db-reprice-dialog]", state="detached")
+        writes = [body for path, body, _ in posts if path == "rules/reprice"]
+        assert len(writes) == 1 and writes[0]["driver_id"] == 3 and writes[0]["confirmed"] is True
+        assert writes[0]["preview_hash"] == "v1" and not errors

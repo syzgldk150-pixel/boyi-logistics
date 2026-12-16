@@ -621,6 +621,21 @@ def create_delivery_bills_router(
 
         return await run(lambda: run_in_threadpool(work))
 
+    @router.post("/rules/reprice/preview")
+    async def preview_reprice(request: Request):
+        super_admin_provider(request)
+        body = _dict(await request.json())
+        body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().preview_delivery_reprice(body)))
+
+    @router.post("/rules/reprice")
+    async def reprice(request: Request):
+        actor = super_admin_provider(request)
+        body = _dict(await request.json())
+        request_id = body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().reprice_delivery_fees(
+            body, request_id=request_id, actor=_finance_actor(actor))))
+
     @router.post("/rules/{rule_id}/effective-date/preview")
     async def preview_rule_date(rule_id: int, request: Request):
         super_admin_provider(request)

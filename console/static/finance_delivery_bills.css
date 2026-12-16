@@ -258,3 +258,17 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-rule-card header button, .db-date-edit button, .db-drivers [data-db-cell] { min-height: 44px; min-width: 44px; }
   .db-drivers [data-db-cell] .db-search { font-size: 16px; }
 }
+
+[data-db-reprice-dialog] .db-dialog__body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow-wrap: anywhere; }
+[data-db-reprice-dialog] .db-table-wrap { overflow: auto; padding-bottom: 0; }
+[data-db-reprice-dialog] .db-mini :is(th, td) { white-space: nowrap; }
+[data-db-reprice-dialog] p { margin: 0; }
+@media (max-width: 600px) {
+  [data-db-reprice-dialog] .db-mini, [data-db-reprice-dialog] .db-mini tbody { display: block; width: 100%; min-width: 0; }
+  [data-db-reprice-dialog] .db-mini thead { display: none; }
+  [data-db-reprice-dialog] .db-mini tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--line-default); }
+  [data-db-reprice-dialog] .db-mini tbody td { height: auto; white-space: normal; border: 0; padding: 0; }
+  [data-db-reprice-dialog] .db-mini td:nth-child(-n+2) { grid-column: 1 / -1; }
+  [data-db-reprice-dialog] .db-mini td[data-label]::before { content: attr(data-label) " "; color: var(--text-secondary); }
+  [data-db-reprice-dialog] summary { min-height: 44px; }
+}
