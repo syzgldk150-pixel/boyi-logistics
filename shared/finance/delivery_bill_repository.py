@@ -87,13 +87,13 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
 
     def delivery_settings(self) -> dict[str, Any]:
         def read(cursor: Any) -> dict[str, Any]:
-            cursor.execute("SELECT lookahead_days, include_types_json, exclude_types_json, value_added_types_json,"
+            cursor.execute("SELECT include_types_json, exclude_types_json, value_added_types_json,"
                            " no_fee_methods_json, revision, updated_by, updated_at"
                            " FROM finance_delivery_bill_settings WHERE id=1")
             row = fetchone(cursor)
             if row is None:
                 raise FinanceError("DELIVERY_SETTINGS_MISSING", "派件账单设置缺失，请检查迁移 093 是否已执行。", http_status=503)
-            return {"lookahead_days": int(row["lookahead_days"]), "include_types": _load(row["include_types_json"]) or [],
+            return {"include_types": _load(row["include_types_json"]) or [],
                     "exclude_types": _load(row["exclude_types_json"]) or [],
                     "value_added_types": _load(row["value_added_types_json"]) or [],
                     "no_fee_methods": _load(row["no_fee_methods_json"]) or [], "revision": int(row["revision"]),
@@ -180,10 +180,10 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
                 raise FinanceError("DELIVERY_SETTINGS_MISSING", "派件账单设置缺失，请检查迁移 093 是否已执行。", http_status=503)
             if int(row["revision"]) != revision:
                 raise FinanceError("DELIVERY_SETTINGS_CHANGED", "设置已被别人修改，请刷新后重试。")
-            cursor.execute("UPDATE finance_delivery_bill_settings SET lookahead_days=%s, include_types_json=%s,"
+            cursor.execute("UPDATE finance_delivery_bill_settings SET include_types_json=%s,"
                            " exclude_types_json=%s, value_added_types_json=%s, no_fee_methods_json=%s,"
                            " revision=revision+1, updated_by=%s WHERE id=1",
-                           (settings["lookahead_days"], json_text(settings["include_types"]),
+                           (json_text(settings["include_types"]),
                             json_text(settings["exclude_types"]), json_text(settings["value_added_types"]),
                             json_text(settings["no_fee_methods"]), actor.label))
             return {**settings, "revision": revision + 1}

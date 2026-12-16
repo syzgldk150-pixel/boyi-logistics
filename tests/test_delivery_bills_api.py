@@ -27,7 +27,7 @@ class FakeFinance:
                        "confirmed_count": 0}]
 
     def delivery_settings(self):
-        return {"lookahead_days": 10, "include_types": [], "exclude_types": [],
+        return {"include_types": [], "exclude_types": [],
                 "value_added_types": ["付上楼费收入", "付卸货费"], "no_fee_methods": ["自提"], "revision": 1}
 
     def delivery_rules(self):
@@ -74,7 +74,8 @@ def settlement_rows():
     def row(code, kind, money, weight="45.5"):
         return {"BILL_CODE": code, "BALANCE_TYPE": kind, "BALANCE_CUR_MONEY": money, "BALANCE_DATE": "2026-11-05 08:00:00",
                 "SETTLEMENT_WEIGHT": weight, "PIECE_NUMBER": "2", "BL_DEL": "否"}
-    return [row("R001", "付派送费", "40.5"), row("R001", "付回单服务费", "3"), row("R001", "付上楼费收入", "12"),
+    return [row("R001", "付派送费", "40.5"), row("R001", "付回单服务费", "3"),
+            {**row("R001", "付上楼费收入", "12"), "BALANCE_DATE": "2026-12-20"},
             row("R002", "付派送费", "18", "20")]
 
 
@@ -83,13 +84,16 @@ def setup():
     finance = FakeFinance()
     state = {"settlement_error": None, "reads": []}
 
-    async def settlement_reader(start, end, actor):
-        state["reads"].append((start.isoformat(), end.isoformat()))
+    async def settlement_reader(codes, actor):
+        state["reads"].append(list(codes))
         if state["settlement_error"]:
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", state["settlement_error"], http_status=502)
-        return {"rows": settlement_rows(), "fetched_at": "2026-11-24 12:00:00"}
+        return {"rows": [r for r in settlement_rows() if r["BILL_CODE"] in codes],
+                "fetched_at": "2026-12-28 12:00:00"}
 
     def arrivals_reader(start, end, through):
+        if state.get("empty_arrivals"):
+            return {"arrivals": [], "known": ["OLD"], "missing_dates": [start.isoformat()]}
         return {"arrivals": [{"tracking_number": "R001", "arrival_date": "2026-11-04", "goods_name": "家具", "delivery_method": "派送"},
                              {"tracking_number": "R002", "arrival_date": "2026-11-04", "goods_name": "百货", "delivery_method": "自提"},
                              {"tracking_number": "R003", "arrival_date": "2026-11-05", "goods_name": "床垫", "delivery_method": "派送"}],
@@ -97,7 +101,7 @@ def setup():
 
     def code_arrivals_reader(codes, through):
         state["code_reads"] = (list(codes), through.isoformat())
-        rows = {"R001": "2026-11-02", "R002": "2026-11-04"}
+        rows = {"R001": "2026-11-02", "R002": "2026-11-04", "R010": "2026-01-12"}
         found = [{"tracking_number": code, "arrival_date": rows[code], "goods_name": "", "delivery_method": "派送"}
                  for code in codes if code in rows]
         return {"arrivals": found, "known": sorted(item["tracking_number"] for item in found), "missing_dates": []}
@@ -123,7 +127,8 @@ def query(client):
 def test_query_composes_settled_rows_and_confirms_server_rows_only(setup):
     client, finance, state = setup
     bill = query(client)
-    assert state["reads"][0][0] == "2026-11-01"  # 结算日期从到货表起始日开始，往后多查 N 天（不超过今天）
+    assert state["reads"] == [["R001", "R002", "R003"]]
+    assert "settlement_window" not in bill
     assert [row["tracking_number"] for row in bill["rows"]] == ["R001", "R002"]
     assert bill["summary"]["unsettled_count"] == 1 and bill["rows"][0]["ronghui_amount"] == "55.5000"
     row = bill["rows"][0]
@@ -148,16 +153,17 @@ def test_query_composes_settled_rows_and_confirms_server_rows_only(setup):
 
 def test_query_by_codes_ignores_dates_and_keeps_upload_order(setup, monkeypatch):
     import agent.delivery_bills_api as api
-    monkeypatch.setattr(api, "_today", lambda: __import__("datetime").date(2026, 11, 29))
+    monkeypatch.setattr(api, "_today", lambda: __import__("datetime").date(2026, 12, 28))
     client, finance, state = setup
-    # 日期给了也不看：R001、R002 的到货表日期不在 11-15，照样列出；融辉结算按 11-02 至 11-04＋10 天读。
+    # 日期给了也不看：R001、R002 的到货表日期不在 11-15，照样列出。
     response = client.post(f"{BASE}/query", json={"start": "2026-11-15", "end": "2026-11-15",
                                                    "codes": ["r002", "R001", "R404"]})
     assert response.status_code == 200, response.text
     bill = response.json()["data"]
-    assert state["code_reads"] == (["R002", "R001", "R404"], "2026-11-29")
-    assert state["reads"][-1] == ("2026-11-02", "2026-11-14")
+    assert state["code_reads"] == (["R002", "R001", "R404"], "2026-12-28")
+    assert state["reads"][-1] == ["R002", "R001", "R404"]
     assert bill["by_codes"] and bill["settlement_read"]
+    assert bill["rows"][1]["value_added_total"] == "12.0000"
     assert (bill["start"], bill["end"]) == ("2026-11-02", "2026-11-04")
     assert [row["tracking_number"] for row in bill["rows"]] == ["R002", "R001"]
     assert bill["codes"]["count"] == 3 and [item["tracking_number"] for item in bill["codes"]["absent"]] == ["R404"]
@@ -326,7 +332,7 @@ def test_refresh_reconfirms_changed_confirmed_rows_only(setup, monkeypatch):
     """2026-12-03 用户：先保存（已确认）后又补申请了增值费，点刷新要补上；定为全部按最新重算。
     已确认没结算、金额变了的重新确认；已进结算单的、不在账单的只说明原因。"""
     import agent.delivery_bills_api as api
-    monkeypatch.setattr(api, "_today", lambda: __import__("datetime").date(2026, 11, 29))
+    monkeypatch.setattr(api, "_today", lambda: __import__("datetime").date(2026, 12, 28))
     client, finance, _state = setup
     # R001 确认时融辉还没有上楼费：增值费 0、应付只有派送费 17.75；R002 已进结算单 #9。
     finance.items["R001"] = {"status": "confirmed", "delivery_fee": "17.75", "delivery_rule_id": 5, "delivery_steps": [],
@@ -347,6 +353,7 @@ def test_refresh_reconfirms_changed_confirmed_rows_only(setup, monkeypatch):
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     outcome = {item["tracking_number"]: item for item in data["results"]}
+    assert _state["reads"] == [["R001", "R002", "R404"]]
     assert outcome["R001"]["outcome"] == "refreshed"
     # 重算：上楼费 12 进增值费，其他增值费 2 照旧，应付 17.75 + 12 + 2。
     assert outcome["R001"]["before"]["payable_total"] == "17.7500"
@@ -433,3 +440,39 @@ def test_ronghui_types_come_live_from_platform_with_recent_first():
     state["fail"] = True
     response = client.get(f"{BASE}/ronghui-types")
     assert response.status_code == 502 and "登录已失效" in response.text
+
+
+def test_scan_and_widely_spaced_upload_include_late_income(setup):
+    client, _, state = setup
+    for codes in (["R001"], ["R010", "R001"]):
+        reply = client.post(f"{BASE}/query", json={"codes": codes})
+        assert reply.status_code == 200, reply.text
+        bill = reply.json()["data"]
+        assert state["reads"][-1] == codes and "settlement_window" not in bill
+        assert bill["rows"][0]["value_added_total"] == "12.0000"
+        assert bill["rows"][0]["payable_total"] == "29.7500"
+        assert bill["summary"]["unsettled_count"] == len(codes) - 1
+
+
+def test_settlement_reader_forwards_codes_only():
+    import asyncio
+    from agent.delivery_bills_api import settlement_reader_for
+    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+    async def invoke(operation, params, **kwargs):
+        assert operation == "delivery-bill-settlements"
+        assert params == {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["R001"]}
+        return {"ok": True, "data": {"rows": []}}
+
+    reader = settlement_reader_for(SimpleNamespace(invoke=invoke))
+    result = asyncio.run(reader(["R001"], SimpleNamespace(actor_id="7", roles=("admin",))))
+    assert result == {"rows": []}
+
+
+def test_no_arrivals_skips_platform_without_reading_other_dates(setup):
+    client, _, state = setup
+    state["empty_arrivals"] = True
+    bill = query(client)
+    assert not state["reads"] and not bill["settlement_read"]
+    assert bill["summary"]["arrival_count"] == 0
+    assert bill["missing_dates"] == ["2026-11-01"]

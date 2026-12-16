@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import datetime as dt
 import io
 import json
 import os
@@ -77,7 +76,7 @@ def test_price_matches_driver_rule():
         known=[NO],
     )
     params = dict(include_types=[], exclude_types=[], value_added_types=["付卸货费"], no_fee_methods=["自提"])
-    result = estimates(Finance(), arrivals, platform, {NO: 1}, params, (dt.date(2026, 11, 5), dt.date(2026, 11, 8)))[NO]
+    result = estimates(Finance(), arrivals, platform, {NO: 1}, params)[NO]
     assert [Decimal(result[k]) for k in ("delivery", "value", "extra", "payable", "collect")] == [
         Decimal("17.75"),
         12,
@@ -87,7 +86,48 @@ def test_price_matches_driver_rule():
     ]
     assert result["rule"] == 2
     with pytest.raises(ValueError):
-        estimates(Finance(), arrivals, {}, {NO: 1}, params, ())
+        estimates(Finance(), arrivals, {}, {NO: 1}, params)
+
+
+def test_driver_estimates_query_codes_across_months(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from agent import driver_fees
+    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+    requests, saved = [], []
+
+    class Cursor:
+        def execute(self, sql, args=None):
+            if args:
+                saved.append((args[1], json.loads(args[0])))
+
+        def fetchall(self):
+            return [dict(tracking_number=code, driver_id=1, proof_id=i) for i, code in enumerate(("A1", "A2", "A3"))]
+
+    @contextmanager
+    def connection():
+        yield Cursor()
+
+    def arrivals(codes, today):
+        return {"arrivals": [{"tracking_number": "A1", "arrival_date": "2026-01-01"},
+                             {"tracking_number": "A2", "arrival_date": "2026-11-01"}]}
+
+    async def read(**kwargs):
+        assert kwargs["operation"] == "delivery-bill-settlements"
+        return await kwargs["handler"]()
+
+    async def settlements(params, timeout):
+        requests.append(params)
+        return {"rows": []}
+
+    monkeypatch.setattr(driver_fees, "delivery_bill_settlements_async", settlements)
+    monkeypatch.setattr(driver_fees, "estimates", lambda *args: {c: {"payable": "10"} for c in args[3]})
+    asyncio.run(driver_fees.calculate(connection, SimpleNamespace(delivery_settings=dict), arrivals,
+                                      SimpleNamespace(call_read=read)))
+    assert requests == [{"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["A1", "A2"]}]
+    assert saved[:2] == [("A1", {"payable": "10"}), ("A2", {"payable": "10"})]
+    assert "未找到" in saved[2][1]["reason"]
 
 
 def test_road(monkeypatch):

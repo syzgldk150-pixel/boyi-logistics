@@ -173,7 +173,7 @@
     els.context.hidden = false;
     const arrivalLabel = bill.by_codes ? "到货表日期（按单号）" : "到货表日期";
     els.context.innerHTML = `<span><em>网点</em>${esc(bill.station)}</span><span><em>${arrivalLabel}</em>${bill.by_codes && !bill.settlement_read ? "—" : `${esc(bill.start)} 至 ${esc(bill.end)}`}</span>
-      <span><em>融辉结算日期</em>${esc(bill.settlement_window.start)} 至 ${esc(bill.settlement_window.end)}</span>
+      <span><em>融辉结算</em>${bill.settlement_read ? "按运单号查询，不限结算日期" : "无到货运单，未查询"}</span>
       <span><em>融辉读取时间</em>${esc(bill.fetched_at || "—")}</span>
       ${bill.codes ? `<span><em>单号</em>只看上传的 ${bill.codes.count} 个</span>` : ""}`;
     renderStrip();
@@ -182,7 +182,7 @@
     if (bill.codes?.absent.length) notices.push(`<p data-tone="warn">上传的单号里有 ${bill.codes.absent.length} 个不在这次账单里。<button type="button" class="pb-link" data-db-show="absent">查看</button></p>`);
     if (bill.missing_dates.length) notices.push(`<p data-tone="warn">每日到货表缺这些日期的统计：${esc(bill.missing_dates.join("、"))}，这几天的单不会出现在账单里。</p>`);
     if (summary.unsettled_count) notices.push(`<p>到货表里还有 ${summary.unsettled_count} 单融辉未结算派送费，不进账单。<button type="button" class="pb-link" data-db-show="unsettled">查看</button></p>`);
-    if (bill.missing_in_arrival.length) notices.push(`<p data-tone="warn">融辉在这段日期结算了 ${bill.missing_in_arrival.length} 单派送费，但每日到货表里没有这些单。<button type="button" class="pb-link" data-db-show="missing">查看</button></p>`);
+    if (bill.missing_in_arrival.length) notices.push(`<p data-tone="warn">融辉已结算 ${bill.missing_in_arrival.length} 单派送费，但每日到货表里没有这些单。<button type="button" class="pb-link" data-db-show="missing">查看</button></p>`);
     if (summary.blocked_count) notices.push(`<p data-tone="warn">${summary.blocked_count} 单现在不能确认（看“需处理”）。</p>`);
     els.notices.hidden = !notices.length;
     els.notices.innerHTML = notices.join("");
@@ -229,7 +229,7 @@
     for (const code of [...picked]) if (!bill.rows.some((row) => row.tracking_number === code && canPick(row))) picked.delete(code);
     if (!bill.rows.length) {
       stateBlock("empty", bill.codes ? "上传的单号里没有融辉已结算的派件单" : "这段日期没有融辉已结算的派件单",
-        "融辉结算一般比到货表晚 0–6 天，最近几天的单可能还没结算。");
+        "融辉结算后可重新查询，结算日期不限。");
       updatePicked();
       return;
     }
@@ -435,7 +435,7 @@
     const body = $("[data-db-list-body]", els.list);
     if (kind === "absent") {
       title.textContent = `上传了但不在账单里的单号（${bill.codes.absent.length} 个）`;
-      body.innerHTML = `<p class="db-hint">按单号查询不看日期：每单按它在每日到货表里第一次出现的日期计${bill.settlement_read ? `，融辉结算按 ${esc(bill.settlement_window.start)} 至 ${esc(bill.settlement_window.end)} 读取` : ""}。</p>
+      body.innerHTML = `<p class="db-hint">按单号查询时，到货日取该单首次出现在每日到货表的日期。融辉明细不限结算日期。</p>
         <table class="pb-table db-mini"><thead><tr><th>单号</th><th>原因</th></tr></thead><tbody>
         ${bill.codes.absent.map((row) => `<tr><td>${esc(row.tracking_number)}</td><td>${esc(row.reason)}</td></tr>`).join("")}</tbody></table>`;
     } else if (kind === "unsettled") {
@@ -1291,7 +1291,6 @@
       try {
         const data = await request("/finance/delivery-bills/settings");
         revision = data.revision;
-        form.lookahead_days.value = data.lookahead_days;
         form.include_types.value = data.include_types.join("\n");
         form.exclude_types.value = data.exclude_types.join("\n");
         form.value_added_types.value = data.value_added_types.join("\n");
@@ -1301,10 +1300,9 @@
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const lines = (value) => value.split("\n").map((item) => item.trim()).filter(Boolean);
-      const days = form.lookahead_days.value.trim();
       try {
         await request("/finance/delivery-bills/settings", { method: "POST", write: true, body: {
-          lookahead_days: /^\d+$/.test(days) ? Number(days) : days, include_types: lines(form.include_types.value),
+          include_types: lines(form.include_types.value),
           exclude_types: lines(form.exclude_types.value), value_added_types: lines(form.value_added_types.value),
           no_fee_methods: lines(form.no_fee_methods.value), expected_revision: revision } });
         els.settings.close();

@@ -122,11 +122,11 @@ def test_writes_forward_only_allowed_fields_with_the_browser_request_id(app):
     assert kwargs["payload"] == {"snapshot_id": "s", "items": [{"tracking_number": "R1"}],
                                  "request_id": "11111111-2222-4333-8444-555555555555"}
 
-    app._finance_write_body = lambda handler: ({"lookahead_days": 5, "include_types": [], "exclude_types": [],
+    app._finance_write_body = lambda handler: ({"include_types": [], "exclude_types": [],
                                                 "value_added_types": ["付上楼费收入"], "no_fee_methods": ["自提"],
                                                 "expected_revision": 3, "other": 1}, object(), "sid")
     app._handle_delivery_bills_post(Handler(), "settings")
-    assert calls[-1][2]["payload"] == {"lookahead_days": 5, "include_types": [], "exclude_types": [],
+    assert calls[-1][2]["payload"] == {"include_types": [], "exclude_types": [],
                                        "value_added_types": ["付上楼费收入"], "no_fee_methods": ["自提"],
                                        "expected_revision": 3, "request_id": "sid"}
 

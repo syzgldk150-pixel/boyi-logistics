@@ -11,7 +11,6 @@ from shared.finance.delivery_bills import (
     parse_value_added,
     value_added_basis,
     value_added_types_for,
-    date_chunks,
     delivery_fee,
     describe_rule,
     parse_codes,
@@ -23,7 +22,6 @@ from shared.finance.delivery_bills import (
     segment_examples,
     select_delivery_rule,
     settlement_entries,
-    settlement_window,
     summarize_settlement,
     _type_view,
     type_counted,
@@ -156,12 +154,6 @@ def test_settlement_rows_fail_closed_on_changed_page():
         settlement_entries([settle("R1", "付派送费", "1", deleted="未知")])
 
 
-def test_settlement_window_and_chunks():
-    assert settlement_window(D(2026, 11, 1), D(2026, 11, 30), 10, D(2026, 12, 31)) == (D(2026, 11, 1), D(2026, 12, 10))
-    assert settlement_window(D(2026, 11, 1), D(2026, 11, 24), 10, D(2026, 11, 24)) == (D(2026, 11, 1), D(2026, 11, 24))
-    assert date_chunks(D(2026, 11, 1), D(2026, 12, 10)) == [(D(2026, 11, 1), D(2026, 12, 1)), (D(2026, 12, 2), D(2026, 12, 10))]
-
-
 def test_value_added_and_other_income_split_counted_types():
     # 2026-11-26：增值费＝设置里的增值费结算类型；其余计入的（付派送费除外）是其他收入；不计入的两边都不算。
     grouped = settlement_entries([
@@ -179,20 +171,20 @@ def test_value_added_and_other_income_split_counted_types():
 
 
 def test_settings_validation():
-    parsed = parse_settings({"lookahead_days": 10, "include_types": ["收工单罚款"], "exclude_types": []})
-    assert parsed["lookahead_days"] == 10
+    parsed = parse_settings({"include_types": ["收工单罚款"], "exclude_types": []})
+    assert "lookahead_days" not in parsed
     assert parsed["value_added_types"] == ["付上楼费收入", "付卸货费", "付清点费收入"] and parsed["no_fee_methods"] == ["自提"]
-    custom = parse_settings({"lookahead_days": 3, "include_types": [], "exclude_types": [],
+    custom = parse_settings({"include_types": [], "exclude_types": [],
                              "value_added_types": ["付上楼费收入"], "no_fee_methods": ["自提", "预约自提"]})
     assert custom["value_added_types"] == ["付上楼费收入"] and custom["no_fee_methods"] == ["自提", "预约自提"]
     for bad in ({"lookahead_days": 40, "include_types": [], "exclude_types": []},
                 {"lookahead_days": True, "include_types": [], "exclude_types": []},
-                {"lookahead_days": 5, "include_types": ["a"], "exclude_types": ["a"]},
-                {"lookahead_days": 5, "include_types": [], "exclude_types": [], "other": 1},
-                {"lookahead_days": 5, "include_types": [], "exclude_types": [], "value_added_types": ["付派送费"]},
-                {"lookahead_days": 5, "include_types": [], "exclude_types": [], "value_added_types": ["付派送费折让"]},
-                {"lookahead_days": 5, "include_types": [], "exclude_types": ["付卸货费"], "value_added_types": ["付卸货费"]},
-                {"lookahead_days": 5, "include_types": [], "exclude_types": [], "no_fee_methods": [""]}):
+                {"include_types": ["a"], "exclude_types": ["a"]},
+                {"include_types": [], "exclude_types": [], "other": 1},
+                {"include_types": [], "exclude_types": [], "value_added_types": ["付派送费"]},
+                {"include_types": [], "exclude_types": [], "value_added_types": ["付派送费折让"]},
+                {"include_types": [], "exclude_types": ["付卸货费"], "value_added_types": ["付卸货费"]},
+                {"include_types": [], "exclude_types": [], "no_fee_methods": [""]}):
         with pytest.raises(FinanceValidationError):
             parse_settings(bad)
 
@@ -215,7 +207,7 @@ def test_build_bill_only_settled_waybills_with_totals():
     ])
     # 迁移 093 时期人工保存的增值费（open 行）不再计入，增值费只看融辉结算明细。
     items = {"R003": {"status": "open", "value_added_total": "99.0000", "revision": 2, "lines": [{"fee_name": "上楼费"}]}}
-    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    bill = build_bill(arrivals=arrivals(), settlements=settlements,
                       known_arrivals=["R001", "R002", "R003"], missing_dates=["2026-11-20"],
                       settings=SETTINGS, rules=[rule()], items=items)
     rows = {row["tracking_number"]: row for row in bill["rows"]}
@@ -244,17 +236,17 @@ def test_uploaded_codes_limit_bill_keep_upload_order_and_explain_absent():
     ])
     codes = parse_codes([" r003", "R001", "R001", "R009", "R007", "R005", "R008", ""])
     assert codes == ["R003", "R001", "R009", "R007", "R005", "R008"]
-    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    bill = build_bill(arrivals=arrivals(), settlements=settlements,
                       known_arrivals=["R001", "R003", "R007"], missing_dates=[], settings=SETTINGS, rules=[rule()],
                       items={}, codes=codes)
     assert [row["tracking_number"] for row in bill["rows"]] == ["R003", "R001"]  # 按上传顺序，不按日期
-    assert bill["unsettled"] == [] and [row["tracking_number"] for row in bill["missing_in_arrival"]] == ["R009"]
+    assert bill["unsettled"] == [] and [row["tracking_number"] for row in bill["missing_in_arrival"]] == ["R009", "R008"]
     assert bill["summary"]["arrival_count"] == 2 and bill["summary"]["ronghui_total"] == "58.5000"
     assert bill["codes"]["count"] == 6
     reasons = {item["tracking_number"]: item["reason"] for item in bill["codes"]["absent"]}
-    assert list(reasons) == ["R007", "R005", "R008"]
-    assert "不在所选范围" in reasons["R007"] and "每日到货表" in reasons["R005"] and "付派送费" in reasons["R008"]
-    assert build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    assert list(reasons) == ["R007", "R005"]
+    assert "不在所选范围" in reasons["R007"] and "每日到货表" in reasons["R005"]
+    assert build_bill(arrivals=arrivals(), settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=[rule()], items={})["codes"] is None
 
 
@@ -269,7 +261,7 @@ def test_self_pickup_has_no_delivery_fee_and_still_confirms():
     settlements = settlement_entries([
         settle("R002", "付派送费", "6", weight=""), settle("R002", "付上楼费收入", "20"),
     ])
-    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    bill = build_bill(arrivals=arrivals(), settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=[], items={})
     row = bill["rows"][0]
     assert row["tracking_number"] == "R002" and row["no_delivery_fee"]
@@ -278,8 +270,7 @@ def test_self_pickup_has_no_delivery_fee_and_still_confirms():
     assert row["payable_total"] == "20.0000" and row["can_confirm"]
     assert "不算派送费" in row["delivery_steps"][0]
     # 预约自提按设置决定。
-    other = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30),
-                       arrivals=[{**arrivals()[1], "delivery_method": "预约自提"}], settlements=settlements,
+    other = build_bill(arrivals=[{**arrivals()[1], "delivery_method": "预约自提"}], settlements=settlements,
                        known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=[rule()], items={})["rows"][0]
     assert not other["no_delivery_fee"] and not other["can_confirm"]
     assert "缺少结算重量" in other["problems"][0]
@@ -290,7 +281,7 @@ def test_build_bill_without_rule_blocks_confirmation_and_keeps_confirmed_amounts
     confirmed = {"R003": {"status": "confirmed", "value_added_total": "0", "revision": 1, "delivery_fee": "9.0000",
                           "delivery_rule_id": 7, "delivery_steps": ["旧规则"], "payable_total": "9.0000",
                           "ronghui_amount": "28.0000", "lines": []}}
-    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    bill = build_bill(arrivals=arrivals(), settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=SETTINGS,
                       rules=[rule(effective="2026-12-01")], items=confirmed)
     rows = {row["tracking_number"]: row for row in bill["rows"]}
@@ -305,7 +296,7 @@ def test_latest_rule_on_or_before_arrival_date_applies():
     settlements = settlement_entries([settle("R001", "付派送费", "40", weight="10")])
     rules = [rule(effective="2026-10-01", start="8", rule_id=1), rule(effective="2026-11-04", start="12", rule_id=2),
              rule(effective="2026-11-10", start="99", rule_id=3)]
-    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals()[:1], settlements=settlements,
+    bill = build_bill(arrivals=arrivals()[:1], settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=SETTINGS,
                       rules=rules, items={})
     row = bill["rows"][0]
@@ -314,7 +305,7 @@ def test_latest_rule_on_or_before_arrival_date_applies():
 
 def test_fingerprint_changes_with_saved_state():
     settlements = settlement_entries([settle("R001", "付派送费", "40")])
-    kwargs = dict(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals()[:1], settlements=settlements,
+    kwargs = dict(arrivals=arrivals()[:1], settlements=settlements,
                   known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=[rule()])
     first = build_bill(**kwargs, items={})["rows"][0]["fingerprint"]
     second = build_bill(**kwargs, items={"R001": {"status": "open", "value_added_total": "5", "revision": 1}})["rows"][0]
@@ -335,14 +326,14 @@ def test_driver_rule_applies_when_set_otherwise_default():
     assert select_delivery_rule(rules, D(2026, 11, 6))["id"] == 1  # 没分配
     settlements = settlement_entries([settle("R001", "付派送费", "40", weight="10"), settle("R003", "付派送费", "30", weight="10")])
     items = {"R001": {"status": "open", "revision": 1, "driver_id": 9}}
-    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    bill = build_bill(arrivals=arrivals(), settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=rules, items=items,
                       drivers={9: "张师傅"})
     rows = {row["tracking_number"]: row for row in bill["rows"]}
     assert rows["R001"]["driver_name"] == "张师傅" and rows["R001"]["delivery_rule_id"] == 2
     assert rows["R001"]["delivery_fee"] == "20.0000" and "张师傅" in rows["R001"]["delivery_steps"][0]
     assert rows["R003"]["driver_id"] is None and rows["R003"]["delivery_rule_id"] == 1
-    moved = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    moved = build_bill(arrivals=arrivals(), settlements=settlements,
                        known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=rules,
                        items={"R001": {"status": "open", "revision": 2, "driver_id": None}})
     assert moved["rows"][0]["fingerprint"] != rows["R001"]["fingerprint"]
@@ -364,7 +355,7 @@ def test_extra_fee_counts_in_payable_and_is_locked_after_confirmation():
     settlements = settlement_entries([settle("R001", "付派送费", "40.5"), settle("R001", "付上楼费收入", "12"),
                                       settle("R003", "付派送费", "18", weight="20", pieces="1")])
     items = {"R001": {"status": "open", "extra_fee": "8.5000", "extra_fee_reason": "搬上 6 楼", "revision": 3, "lines": []}}
-    bill = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    bill = build_bill(arrivals=arrivals(), settlements=settlements,
                       known_arrivals=["R001", "R003"], missing_dates=[], settings=SETTINGS, rules=[rule()], items=items)
     rows = {row["tracking_number"]: row for row in bill["rows"]}
     assert rows["R001"]["extra_fee"] == "8.5000" and rows["R001"]["extra_fee_reason"] == "搬上 6 楼"
@@ -373,7 +364,7 @@ def test_extra_fee_counts_in_payable_and_is_locked_after_confirmation():
     assert bill["summary"]["extra_fee_total"] == "8.5000" and bill["summary"]["payable_total"] == "48.2500"
     before = rows["R001"]["fingerprint"]
     items["R001"]["extra_fee"] = "9.0000"
-    again = build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals(), settlements=settlements,
+    again = build_bill(arrivals=arrivals(), settlements=settlements,
                        known_arrivals=["R001", "R003"], missing_dates=[], settings=SETTINGS, rules=[rule()], items=items)
     assert again["rows"][0]["fingerprint"] != before
 
@@ -423,7 +414,7 @@ def test_rule_selection_decides_value_added_per_row():
     ])
     chosen = {**rule(), "revision": 3,
               "value_added": [{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]}
-    kwargs = dict(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals()[:2], settlements=settlements,
+    kwargs = dict(arrivals=arrivals()[:2], settlements=settlements,
                   known_arrivals=[], missing_dates=[], settings=SETTINGS, items={})
     rows = {row["tracking_number"]: row for row in build_bill(**kwargs, rules=[chosen])["rows"]}
     # 只勾了上楼费：卸货费算其他收入；自提单也按同一版规则分增值费。

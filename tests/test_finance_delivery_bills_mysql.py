@@ -1,7 +1,6 @@
 """派件账单存储（迁移 093–095 + shared.finance.delivery_bill_repository）on the isolated loopback MySQL. 数据虚构。"""
 from __future__ import annotations
 
-import datetime as dt
 import json
 import os
 from uuid import uuid4
@@ -15,7 +14,6 @@ from tests.mysql_migrated_database import database  # noqa: F401
 pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
 
 ACTOR = FinanceActor("7", "测试会计")
-D = dt.date
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +38,7 @@ def repo(database):  # noqa: F811
                           "DELETE FROM finance_delivery_bill_items", "DELETE FROM finance_delivery_driver_settlements",
                           "DELETE FROM finance_delivery_fee_rules", "DELETE FROM finance_delivery_drivers",
                           "DELETE FROM finance_events",
-                          "UPDATE finance_delivery_bill_settings SET lookahead_days=10, include_types_json=JSON_ARRAY(),"
+                          "UPDATE finance_delivery_bill_settings SET include_types_json=JSON_ARRAY(),"
                           " exclude_types_json=JSON_ARRAY(), value_added_types_json=JSON_ARRAY('付上楼费收入', '付卸货费'),"
                           " no_fee_methods_json=JSON_ARRAY('自提'), revision=1 WHERE id=1"):
             cursor.execute(statement)
@@ -68,7 +66,7 @@ def bill(repo, method="派送", unloading="12", fresh=False):
     settlements = settlement_entries([line("付派送费", "40.5"), line("派到付款", "-300"), line("付卸货费", unloading),
                                       line("付代收货款手续费", "2")])
     arrivals = [{"tracking_number": "R001", "arrival_date": "2026-11-04", "goods_name": "家具", "delivery_method": method}]
-    return build_bill(start=D(2026, 11, 1), end=D(2026, 11, 30), arrivals=arrivals, settlements=settlements,
+    return build_bill(arrivals=arrivals, settlements=settlements,
                       known_arrivals=[], missing_dates=[], settings=repo.delivery_settings(),
                       rules=repo.delivery_rules(),
                       items=(as_unconfirmed if fresh else dict)(repo.delivery_items(["R001"])),
@@ -77,16 +75,16 @@ def bill(repo, method="派送", unloading="12", fresh=False):
 
 def test_settings_seed_and_revision(repo):
     settings = repo.delivery_settings()
-    assert settings["lookahead_days"] == 10 and settings["include_types"] == [] and settings["revision"] == 1
+    assert "lookahead_days" not in settings and settings["include_types"] == [] and settings["revision"] == 1
     assert settings["value_added_types"] == ["付上楼费收入", "付卸货费"] and settings["no_fee_methods"] == ["自提"]
-    saved = repo.save_delivery_settings({"lookahead_days": 7, "include_types": ["收工单罚款"], "exclude_types": [],
+    saved = repo.save_delivery_settings({"include_types": ["收工单罚款"], "exclude_types": [],
                                          "value_added_types": ["付上楼费收入"], "no_fee_methods": ["自提", "预约自提"],
                                          "expected_revision": 1}, request_id=rid(), actor=ACTOR)
     stored = repo.delivery_settings()
     assert saved["revision"] == 2 and stored["include_types"] == ["收工单罚款"]
     assert stored["value_added_types"] == ["付上楼费收入"] and stored["no_fee_methods"] == ["自提", "预约自提"]
     with pytest.raises(FinanceError) as stale:
-        repo.save_delivery_settings({"lookahead_days": 7, "include_types": [], "exclude_types": [],
+        repo.save_delivery_settings({"include_types": [], "exclude_types": [],
                                      "expected_revision": 1}, request_id=rid(), actor=ACTOR)
     assert stale.value.code == "DELIVERY_SETTINGS_CHANGED"
 

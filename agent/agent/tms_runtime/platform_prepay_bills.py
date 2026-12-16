@@ -478,16 +478,23 @@ def yunda_bills(session_profile: str, query: dict[str, Any], *, timeout_sec: int
 # --------------------------------------------------------------------------- 派件账单
 
 
-# 派件账单一次要读全结算明细：每页 500 行，最多读这么多页（约 2 万行）。
+# 原站按运单查询每批上限 2000 单，每页 500 行。每批沿用分页保护，读不全则整次失败。
+SETTLEMENT_CODE_BATCH = 2000
 SETTLEMENT_MAX_PAGES = 40
 
 
-def ronghui_settlement_rows(session_profile: str, start: str, end: str, *, timeout_sec: int) -> dict[str, Any]:
-    """融辉“结算明细查询”按结算日期读全（只读）：派件账单按运单号汇总用。
+def ronghui_settlement_rows(session_profile: str, codes: list[str], *, timeout_sec: int) -> dict[str, Any]:
+    """按运单号读大祥 S 站全部结算明细，批次共用同一页面，不传日期条件。"""
+    from shared.finance.delivery_bills import parse_codes
+    from shared.finance.errors import FinanceValidationError
 
-    与“融辉对账单 · 明细查询”是同一页面、同一接口与条件，只是读完全部分页；平台 total 与实际读到的
-    行数对不上、或超过可读范围时明确失败，不返回部分数据。
-    """
+    # 到货表筛出的单量不受上传文件大小限制，先全局去重再分批。
+    try:
+        wanted_codes = parse_codes(codes, max_codes=None)
+    except FinanceValidationError as exc:
+        raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "派件账单运单号无效。") from exc
+    if not wanted_codes or any(not isinstance(code, str) or not code.strip() for code in codes):
+        raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "派件账单运单号不能为空。")
     session = get_session_broker(session_profile).open_capability_session("ronghui_home", validate=False)
     page = _ronghui_page(session, timeout_sec)
     info = _read_user_info(session)
@@ -501,20 +508,35 @@ def ronghui_settlement_rows(session_profile: str, start: str, end: str, *, timeo
     needed = {"BILL_CODE", "BALANCE_TYPE", "BALANCE_CUR_MONEY_TEXT", "BALANCE_DATE", "SETTLEMENT_WEIGHT", "PIECE_NUMBER"}
     if not needed <= fields:
         raise PlatformBillError("PLATFORM_PAGE_CHANGED", "融辉“结算明细查询”缺少运单编号、结算类型、金额等列，页面已变化，需重新核对。")
-    span = json.dumps({"start": f"{start} 00:00:00", "end": f"{end} 23:59:59"})
-    form = {"DATE_TYPE": "BALANCE_DATE", "DATE": span, "BALANCE_DATE": span, "CODE": "", "SOURCE_TYPE": "",
-            "CONFIRM_STATUS": "", "CONFIRM_STATUSNEW": "", "SITE_NAME_CODE": site_code}
-    rows: list[Any] = []
-    total = 0
-    for index in range(SETTLEMENT_MAX_PAGES):
-        part = _ronghui_rows(session, page, call_id, {**form, "pageIndex": index, "pageSize": 500}, timeout_sec)
-        rows.extend(part["rows"])
-        total = part["total"]
-        if len(rows) >= total or not part["rows"]:
-            break
-    if len(rows) != total:
-        raise PlatformBillError("PLATFORM_DATA_TOO_LARGE", f"融辉结算明细共 {total} 行，只读到 {len(rows)} 行，请缩短日期范围后重试。")
-    return {"site_code": site_code, "site_name": str(info.get("loginSiteName") or ""), "rows": rows, "total": total}
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for pos in range(0, len(wanted_codes), SETTLEMENT_CODE_BATCH):
+        batch = wanted_codes[pos:pos + SETTLEMENT_CODE_BATCH]
+        wanted = set(batch)
+        form = {"searchOrderType": "BILL_CODE", "CODE": "\n".join(batch), "BILL_CODE": ",".join(batch),
+                "SOURCE_TYPE": "", "CONFIRM_STATUS": "", "CONFIRM_STATUSNEW": "", "SITE_NAME_CODE": site_code}
+        offset = len(rows)
+        total = None
+        for index in range(SETTLEMENT_MAX_PAGES):
+            part = _ronghui_rows(session, page, call_id, {**form, "pageIndex": index, "pageSize": 500}, timeout_sec)
+            if total is None:
+                total = part["total"]
+            if total != part["total"] or total < 0:
+                raise PlatformBillError("PLATFORM_DATA_INVALID", "融辉结算明细总行数异常或已变化，请重新查询。")
+            for row in part["rows"]:
+                if (not isinstance(row, dict) or str(row.get("BILL_CODE") or "").strip().upper() not in wanted
+                        or str(row.get("SITE_NAME_CODE") or "") != site_code):
+                    raise PlatformBillError("PLATFORM_DATA_INVALID", "融辉结算明细返回的运单号或网点与查询不符。")
+                order = str(row.get("BALANCE_ORDER") or "").strip()
+                if not order or order in seen:
+                    raise PlatformBillError("PLATFORM_DATA_INVALID", "融辉结算流水号缺失或重复，请重新查询。")
+                seen.add(order)
+                rows.append(row)
+            if len(rows) - offset >= total or not part["rows"]:
+                break
+        if len(rows) - offset != total:
+            raise PlatformBillError("PLATFORM_DATA_INVALID", "融辉结算明细与平台总行数不符，请重新查询。")
+    return {"site_code": site_code, "site_name": str(info.get("loginSiteName") or ""), "rows": rows, "total": len(rows)}
 
 
 # 原站“结算明细查询”页“结算类型”下拉的数据源（2026-12-06 线上核实：419 个类型，与结算明细的结算类型同名）。
@@ -596,31 +618,18 @@ async def delivery_bill_balance_types_async(params: dict[str, Any], timeout_sec:
 
 
 async def delivery_bill_settlements_async(params: dict[str, Any], timeout_sec: int) -> dict[str, Any]:
-    """只读业务接口 ``delivery-bill-settlements``：派件账单固定用大祥S站账号，按结算日期分段（每段≤31 天）读全。"""
-    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID, date_chunks
+    """派件账单只允许大祥 S 站，按单号读取，禁止日期查询或空单号查询。"""
+    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
-    if not isinstance(params, dict) or set(params) != {"account_id", "start", "end"} \
+    if not isinstance(params, dict) or set(params) != {"account_id", "codes"} \
             or params.get("account_id") != SETTLEMENT_ACCOUNT_ID:
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "派件账单结算明细查询参数无效。")
-    try:
-        first, last = dt.date.fromisoformat(str(params["start"])), dt.date.fromisoformat(str(params["end"]))
-    except ValueError as exc:
-        raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "日期无效。") from exc
-    if last < first or (last - first).days > 3 * MAX_SPAN_DAYS:
-        raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "结算日期范围无效。")
-    read_timeout = min(int(timeout_sec), 40)
 
     def read() -> dict[str, Any]:
         profile = _platform_call("ronghui", lambda: _session_profile("ronghui", SETTLEMENT_ACCOUNT_ID))
-        rows: list[Any] = []
-        site = {}
-        for chunk_start, chunk_end in date_chunks(first, last):
-            part = _platform_call("ronghui", lambda a=chunk_start, b=chunk_end: ronghui_settlement_rows(
-                profile, a.isoformat(), b.isoformat(), timeout_sec=read_timeout))
-            rows.extend(part["rows"])
-            site = {"site_code": part["site_code"], "site_name": part["site_name"]}
-        return {"account_id": SETTLEMENT_ACCOUNT_ID, **site, "start": first.isoformat(), "end": last.isoformat(),
-                "rows": rows, "fetched_at": _now()}
+        part = _platform_call("ronghui", lambda: ronghui_settlement_rows(
+            profile, params["codes"], timeout_sec=min(int(timeout_sec), 40)))
+        return {"account_id": SETTLEMENT_ACCOUNT_ID, **part, "fetched_at": _now()}
 
     return await call_blocking(read, timeout_sec=timeout_sec)
 

@@ -1,6 +1,5 @@
 """财务“派件账单”页面在 Chromium 里对合成的 Agent 回复（数据虚构）：汇总、勾选确认、增值费与其他收入、
 自提不算派送费、隐藏融辉金额、设置、派送费规则。"""
-import datetime as dt
 import json
 import os
 from decimal import Decimal
@@ -47,14 +46,14 @@ def _bill(items=None, codes=None, drivers=None):
     arrivals = [{"tracking_number": "R001", "arrival_date": "2026-11-04", "goods_name": "家具", "delivery_method": "派送"},
                 {"tracking_number": "R002", "arrival_date": "2026-11-04", "goods_name": "百货", "delivery_method": "自提"},
                 {"tracking_number": "R003", "arrival_date": "2026-11-05", "goods_name": "床垫", "delivery_method": "派送"}]
-    bill = build_bill(start=dt.date(2026, 11, 1), end=dt.date(2026, 11, 24), arrivals=arrivals,
+    bill = build_bill(arrivals=arrivals,
                       settlements=settlement_entries(rows), known_arrivals=["R001", "R002", "R003"],
                       missing_dates=["2026-11-20"], settings=SETTINGS,
                       rules=[{"id": 5, "effective_from": "2026-11-01", "status": "active", "content": content}],
                       items=items or {}, codes=codes, drivers=drivers)
     return {**bill, "snapshot_id": "snap-1", "station": "邵阳大祥S站", "start": "2026-11-01", "end": "2026-11-24",
-            "settlement_window": {"start": "2026-11-01", "end": "2026-11-24"}, "fetched_at": "2026-11-24 12:00:00",
-            "settings": {"lookahead_days": 10, **SETTINGS}}
+            "settlement_read": True, "by_codes": bool(codes), "fetched_at": "2026-11-24 12:00:00",
+            "settings": dict(SETTINGS)}
 
 
 # 规则与试算的回复用真实的 shared 规则函数生成（数字虚构），页面上的“算出来”与 Agent 同一算法。
@@ -180,7 +179,7 @@ def _open(browser, posts):
             data = DRIVER_GETS[parsed.path](parsed)
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
         if parsed.path == "/finance/delivery-bills/settings" and route.request.method == "GET":
-            data = {"lookahead_days": 10, **SETTINGS, "revision": 4}
+            data = {**SETTINGS, "revision": 4}
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
         if parsed.path.startswith("/finance/delivery-bills/"):
             action = parsed.path.removeprefix("/finance/delivery-bills/")
@@ -232,6 +231,7 @@ def test_bill_summary_rows_and_notices(browser):
         page.click("[data-db-query]")
         page.wait_for_selector(".db-table")
         strip = page.inner_text("[data-db-strip]")
+        assert "按运单号查询，不限结算日期" in page.inner_text("[data-db-context]")
         assert "2 单" in strip and "到货表 3 单" in strip and "1,289.00" in strip and "29.75" in strip
         assert "其他收入" in strip and "1,259.25" in strip
         table = page.inner_text(".db-table")
@@ -349,6 +349,7 @@ def test_settings_send_value_added_types_and_no_fee_methods(browser):
         page.click("[data-db-settings-form] button[type=submit]")
         page.wait_for_function("!document.querySelector('[data-db-settings]').open")
         action, body, request_id = posts[-1]
+        assert "lookahead_days" not in body and not page.locator("[name=lookahead_days]").count()
         assert action == "settings" and body["no_fee_methods"] == ["自提", "预约自提"]
         assert body["value_added_types"] == ["付上楼费收入", "付卸货费"] and body["expected_revision"] == 4
         assert body["request_id"] == request_id

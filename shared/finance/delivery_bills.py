@@ -49,19 +49,17 @@ def to_pay_from_types(types: Any) -> Decimal:
             total += Decimal(str(item.get("amount") or "0"))
     return -total if total else Decimal("0")
 MAX_SPAN_DAYS = 31
-MAX_LOOKAHEAD_DAYS = 31
 MAX_BATCH = 200
 MAX_TYPES = 60
 MAX_METHODS = 10
 DEFAULT_VALUE_ADDED_TYPES = ("付上楼费收入", "付卸货费", "付清点费收入")
 DEFAULT_NO_FEE_METHODS = ("自提",)
-SETTINGS_FIELDS = ("lookahead_days", "include_types", "exclude_types", "value_added_types", "no_fee_methods")
+SETTINGS_FIELDS = ("include_types", "exclude_types", "value_added_types", "no_fee_methods")
 MAX_AMOUNT = Decimal("1000000")
 ROUNDINGS = {"exact": "按实际重量", "ceil_kg": "不足 1 公斤按 1 公斤"}
 RULE_FIELDS = ("effective_from", "segments", "rounding", "note")
 SEGMENT_FIELDS = ("from", "first_weight", "first_price", "extra_price")
 MAX_SEGMENTS = 20
-MAX_SETTLEMENT_DAYS = 3 * MAX_SPAN_DAYS  # 融辉结算明细一次最多读这么多天（按 31 天分段）
 MAX_CODES = 5000  # 批量上传单号（2026-11-29）：一次最多只看这么多单
 _CODE_RE = re.compile(r"^[A-Z0-9-]{1,64}$")
 MAX_DRIVER_NAME = 40
@@ -112,22 +110,7 @@ def bill_range(start: Any, end: Any) -> tuple[dt.date, dt.date]:
     return first, last
 
 
-def settlement_window(start: dt.date, end: dt.date, lookahead_days: int, today: dt.date) -> tuple[dt.date, dt.date]:
-    """融辉结算日期的查询范围：到货表起始日到“结束日＋N 天”（不超过今天）。"""
-    last = min(end + dt.timedelta(days=lookahead_days), max(today, start))
-    return start, last
-
-
-def date_chunks(start: dt.date, end: dt.date, span: int = MAX_SPAN_DAYS) -> list[tuple[dt.date, dt.date]]:
-    chunks, cursor = [], start
-    while cursor <= end:
-        last = min(cursor + dt.timedelta(days=span - 1), end)
-        chunks.append((cursor, last))
-        cursor = last + dt.timedelta(days=1)
-    return chunks
-
-
-def parse_codes(value: Any) -> list[str] | None:
+def parse_codes(value: Any, *, max_codes: int | None = MAX_CODES) -> list[str] | None:
     """批量上传的单号清单：去空白、转大写、去重保持顺序；None/空列表表示不限单号。"""
     if value is None:
         return None
@@ -144,8 +127,8 @@ def parse_codes(value: Any) -> list[str] | None:
         if code not in seen:
             seen.add(code)
             codes.append(code)
-    if len(codes) > MAX_CODES:
-        raise _invalid(f"一次最多上传 {MAX_CODES} 个单号，当前 {len(codes)} 个。")
+    if max_codes is not None and len(codes) > max_codes:
+        raise _invalid(f"一次最多上传 {max_codes} 个单号，当前 {len(codes)} 个。")
     return codes or None
 
 
@@ -209,9 +192,6 @@ def _type_list(value: Any, label: str, *, limit: int = MAX_TYPES, what: str = "�
 def parse_settings(payload: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, Mapping) or set(payload) - set(SETTINGS_FIELDS):
         raise _invalid("设置内容无效。")
-    days = payload.get("lookahead_days")
-    if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= MAX_LOOKAHEAD_DAYS:
-        raise _invalid(f"往后多查的天数必须是 0 到 {MAX_LOOKAHEAD_DAYS} 的整数。")
     include = _type_list(payload.get("include_types", []), "额外计入的结算类型")
     exclude = _type_list(payload.get("exclude_types", []), "不计入的结算类型")
     if set(include) & set(exclude):
@@ -223,7 +203,7 @@ def parse_settings(payload: Mapping[str, Any]) -> dict[str, Any]:
         raise _invalid("增值费结算类型不能同时设为不计入。")
     methods = _type_list(payload.get("no_fee_methods", list(DEFAULT_NO_FEE_METHODS)), "不算派送费的配送方式",
                          limit=MAX_METHODS, what="配送方式")
-    return {"lookahead_days": days, "include_types": include, "exclude_types": exclude,
+    return {"include_types": include, "exclude_types": exclude,
             "value_added_types": value_added_types, "no_fee_methods": methods}
 
 
@@ -579,7 +559,7 @@ def _type_view(types: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
              "counted": item["counted"], "part": item.get("part", "")} for item in types]
 
 
-def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, Any]],
+def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                settlements: Mapping[str, Sequence[Mapping[str, Any]]], known_arrivals: Iterable[str],
                missing_dates: Sequence[str], settings: Mapping[str, Any], rules: Sequence[Mapping[str, Any]],
                items: Mapping[str, Mapping[str, Any]], codes: Sequence[str] | None = None,
@@ -693,10 +673,10 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
     known = set(known_arrivals) | arrival_codes
     missing_in_arrival = []
     for code, entries in sorted(settlements.items(), key=lambda pair: order.get(pair[0], 0) if wanted is not None else pair[0]):
-        summary = summarize_settlement(entries, include, exclude, value_added_types)
-        if code in known or not summary["settled"]:
+        if code in known:
             continue
-        if start.isoformat() <= summary["settled_on"] <= end.isoformat():
+        summary = summarize_settlement(entries, include, exclude, value_added_types)
+        if summary["settled"]:
             missing_in_arrival.append({"tracking_number": code, "settled_on": summary["settled_on"],
                                        "ronghui_amount": _text(summary["amount"])})
     code_view = None
@@ -709,9 +689,9 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
             if code in known:
                 reason = "到货表日期不在所选范围内"
             elif code in settlements:
-                reason = "每日到货表里没有这单；融辉结算明细里有，但没有“付派送费”或结算日期不在查询范围内"
+                reason = "每日到货表里没有这单，融辉明细里也没有“付派送费”"
             else:
-                reason = "每日到货表（目的站本站）里没有这单，查询范围内融辉也没有它的结算"
+                reason = "每日到货表（目的站本站）里没有这单"
             absent.append({"tracking_number": code, "reason": reason})
         code_view = {"count": len(codes), "absent": absent}
     return {

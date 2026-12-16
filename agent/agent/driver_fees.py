@@ -10,11 +10,10 @@ from shared.finance.delivery_bills import (
     SETTLEMENT_ACCOUNT_ID,
     build_bill,
     settlement_entries,
-    settlement_window,
 )
 
 
-def estimates(finance, arrivals, platform, owners, settings, window):
+def estimates(finance, arrivals, platform, owners, settings):
     codes = list(owners)
     original = finance.delivery_items(codes)
     inputs = {
@@ -26,8 +25,6 @@ def estimates(finance, arrivals, platform, owners, settings, window):
     if not isinstance(platform.get("rows"), list):
         raise ValueError("结算查询响应不完整")
     report = build_bill(
-        start=window[0],
-        end=window[1],
         arrivals=arrivals["arrivals"],
         settlements=settlement_entries(platform["rows"]),
         known_arrivals=arrivals["known"],
@@ -91,26 +88,16 @@ async def calculate(connection, finance, arrivals_reader, invocations):
         settings = await asyncio.to_thread(finance.delivery_settings)
         owners = {r["tracking_number"]: r["driver_id"] for r in batch}
         arrivals = await asyncio.to_thread(arrivals_reader, list(owners), today)
-        groups = {}
-        for row in arrivals["arrivals"]:
-            day = dt.date.fromisoformat(row["arrival_date"])
-            groups.setdefault((day.year, day.month), []).append(row)
+        chosen = {row["tracking_number"]: owners[row["tracking_number"]] for row in arrivals["arrivals"]}
         result = {}
-        for group in groups.values():
-            days = [dt.date.fromisoformat(r["arrival_date"]) for r in group]
-            window = settlement_window(min(days), max(days), settings["lookahead_days"], today)
-            params = {"account_id": SETTLEMENT_ACCOUNT_ID, "start": window[0].isoformat(), "end": window[1].isoformat()}
+        if chosen:
+            params = {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": list(chosen)}
             platform = await invocations.call_read(
                 operation="delivery-bill-settlements",
                 account_ids=(SETTLEMENT_ACCOUNT_ID,),
-                handler=lambda p=params: delivery_bill_settlements_async(p, 150),
+                handler=lambda: delivery_bill_settlements_async(params, 150),
             )
-            chosen = {x["tracking_number"]: owners[x["tracking_number"]] for x in group}
-            result.update(
-                await asyncio.to_thread(
-                    estimates, finance, {**arrivals, "arrivals": group}, platform, chosen, settings, window
-                )
-            )
+            result = await asyncio.to_thread(estimates, finance, arrivals, platform, chosen, settings)
     except Exception:
         result = {r["tracking_number"]: {"reason": "结算或计费查询失败，等待重新核对"} for r in batch}
     await asyncio.to_thread(save, result)

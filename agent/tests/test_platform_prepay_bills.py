@@ -1,5 +1,6 @@
 """融辉/韵达对账单原样读取：参数边界、页面列解析、平台响应解包（虚构数据）。"""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -250,3 +251,69 @@ def test_ronghui_balance_types_lists_all_types_and_recent_amounts(monkeypatch):
     _ronghui(monkeypatch, [])
     with pytest.raises(DirectBusinessError, match="页面已变化"):
         bills.ronghui_balance_types("p", "2026-09-05", "2026-12-06", timeout_sec=5)
+
+
+def _settlement_session(monkeypatch, pages):
+    extra = ("BILL_CODE", "BALANCE_TYPE", "BALANCE_CUR_MONEY_TEXT", "BALANCE_DATE", "SETTLEMENT_WEIGHT", "PIECE_NUMBER")
+    columns = "".join(f'<div header="{field}" field="{field}"></div>' for field in extra)
+    monkeypatch.setitem(globals(), "PAGE", PAGE.replace('<div header="流水号"', columns + '<div header="流水号"'))
+    return _ronghui(monkeypatch, pages)
+
+
+def _detail(code, order):
+    return {"BILL_CODE": code, "BALANCE_ORDER": order, "SITE_NAME_CODE": "10001"}
+
+
+def test_settlements_by_code_no_dates_paged_and_batched(monkeypatch):
+    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+    codes = [f"R{i}" for i in range(2001)]
+    session = _settlement_session(monkeypatch, [
+        {"total": 2, "data": [_detail("R0", "A")]},
+        {"total": 2, "data": [_detail("R0", "B")]},
+        {"total": 1, "data": [_detail("R2000", "C")]},
+    ])
+    monkeypatch.setattr(bills, "_session_profile", lambda *args: "fake")
+    result = asyncio.run(bills.delivery_bill_settlements_async(
+        {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": codes + [" r0 "]}, 10))
+    assert [r["BALANCE_ORDER"] for r in result["rows"]] == ["A", "B", "C"]
+    forms = [post[2] for post in session.posts]
+    assert [f["pageIndex"] for f in forms] == [0, 1, 0]
+    assert [f["BILL_CODE"].split(",") for f in forms] == [codes[:2000], codes[:2000], codes[-1:]]
+    for form in forms:
+        assert form["CODE"].splitlines() == form["BILL_CODE"].split(",")
+        assert form["SITE_NAME_CODE"] == "10001" and form["searchOrderType"] == "BILL_CODE"
+        assert not {"DATE", "BALANCE_DATE", "FINANCE_DATE", "DATE_TYPE"} & form.keys()
+
+
+@pytest.mark.parametrize("pages", [
+    [{"total": 1, "data": [_detail("R2", "A")]}],
+    [{"total": 1, "data": [{**_detail("R1", "A"), "SITE_NAME_CODE": "999"}]}],
+    [{"total": 1, "data": [_detail("R1", "")]}],
+    [{"total": 2, "data": [_detail("R1", "A")]}, {"total": 2, "data": [_detail("R1", "A")]}],
+    [{"total": 2, "data": [_detail("R1", "A")]}, {"total": 1, "data": []}],
+    [{"total": 2, "data": [_detail("R1", "A")]}, {"total": 2, "data": []}],
+    [{"total": 0, "data": [_detail("R1", "A")]}],
+])
+def test_settlements_reject_unrelated_or_incomplete_pages(monkeypatch, pages):
+    _settlement_session(monkeypatch, pages)
+    with pytest.raises(bills.PlatformBillError, match="融辉结算"):
+        bills.ronghui_settlement_rows("fake", ["R1"], timeout_sec=10)
+
+
+def test_settlements_no_unfiltered_request_or_partial_batches(monkeypatch):
+    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+    session = _settlement_session(monkeypatch, [
+        {"total": 1, "data": [_detail("R1", "A")]}, {"success": False, "message": "示例失败"}])
+    with pytest.raises(bills.PlatformBillError):
+        asyncio.run(bills.delivery_bill_settlements_async(
+            {"account_id": SETTLEMENT_ACCOUNT_ID, "start": "2026-11-01", "end": "2026-11-03"}, 10))
+    for codes in ([], [""], ["R1", " "], ["R1,R2"], [None]):
+        with pytest.raises(bills.PlatformBillError):
+            bills.ronghui_settlement_rows("fake", codes, timeout_sec=10)
+    assert not session.posts
+    monkeypatch.setattr(bills, "SETTLEMENT_CODE_BATCH", 1)
+    with pytest.raises(bills.PlatformBillError, match="示例失败"):
+        bills.ronghui_settlement_rows("fake", ["R1", "R2"], timeout_sec=10)
+    assert len(session.posts) == 2

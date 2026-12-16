@@ -38,7 +38,7 @@ _POSTS = {
     "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note", "draft_id", "draft_revision"), 60, True),
     "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id", "value_added"), 20, True),
     "rules/trial": ("/rules/trial", ("rule", "settlement_weight"), 20, False),
-    "settings": ("/settings", ("lookahead_days", "include_types", "exclude_types", "value_added_types",
+    "settings": ("/settings", ("include_types", "exclude_types", "value_added_types",
                                "no_fee_methods", "expected_revision"), 20, True),
 }
 _STATUSES = (400, 403, 404, 409, 422, 502, 503)

@@ -171,8 +171,7 @@
     <header class="db-dialog__head"><h2 id="db-settings-title">派件账单设置</h2>
       <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
     <form class="db-dialog__body" data-db-settings-form novalidate>
-      <label class="pb-field">融辉结算日期比到货表结束日往后多查（天，0–31） <input name="lookahead_days" inputmode="numeric"></label>
-      <p class="db-hint">实测结算日期比到货表日期晚 0–6 天；默认 10 天。</p>
+      <p class="db-hint">日期只筛选到货运单。系统按运单号读取融辉结算明细，不限结算日期。</p>
       <label class="pb-field">额外计入融辉结算金额的结算类型（每行一个） <textarea name="include_types" rows="3"></textarea></label>
       <label class="pb-field">不计入的结算类型（每行一个） <textarea name="exclude_types" rows="3"></textarea></label>
       <p class="db-hint">默认计入以“付”开头的全部结算类型（融辉付给网点的派件收入）；派到付款、罚款等不以“付”开头的不计入。</p>
@@ -213,4 +212,4 @@
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/finance_delivery_bills.js?v=20261216-drafts"></script>{% endblock %}
+<script src="/static/finance_delivery_bills.js?v=20261216-by-code"></script>{% endblock %}
