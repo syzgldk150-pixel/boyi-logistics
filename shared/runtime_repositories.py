@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 from shared.logistics_tables import waybill_table
 
@@ -278,7 +278,11 @@ class WorkflowResourceRepository:
         self._connection_factory = connection_factory
         self._cursor_factory = cursor_factory
 
-    def list_records(self, *, include_config: bool = True) -> list[dict[str, Any]]:
+    def list_records(
+        self, *, include_config: bool = True, resource_keys: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if resource_keys is not None and not resource_keys:
+            return []
         columns = (
             "resource_key, config_json, source, configuration_version, "
             "config_sha256, "
@@ -292,7 +296,15 @@ class WorkflowResourceRepository:
         )
         with _connection(self._connection_factory) as connection:
             with _cursor(connection, self._cursor_factory) as cursor:
-                cursor.execute(f"SELECT {columns} FROM workflow_resources ORDER BY resource_key ASC")
+                query = f"SELECT {columns} FROM workflow_resources"
+                if resource_keys is None:
+                    cursor.execute(query + " ORDER BY resource_key ASC")
+                else:
+                    placeholders = ", ".join(["%s"] * len(resource_keys))
+                    cursor.execute(
+                        query + f" WHERE resource_key IN ({placeholders}) ORDER BY resource_key ASC",
+                        tuple(resource_keys),
+                    )
                 rows = list(cursor.fetchall() or [])
         for row in rows:
             if include_config:

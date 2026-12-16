@@ -27,7 +27,7 @@ def test_batch_generation_listing_matches_individual_rows(database, tmp_path, mo
 
     with ManagementFixture(connection_factory=connect, runtime_root=tmp_path / "host",
                            enable_directory_faults=False) as host:
-        host.seed_instances(per_module=1)
+        host.seed_instances(per_module=3)
         entries = host.catalog.list()
         project = next(entry.automation_id for entry in entries
                        if entry.plugin_id == "v32_list_automation")
@@ -53,6 +53,14 @@ def test_batch_generation_listing_matches_individual_rows(database, tmp_path, mo
             assert any(row["effects"] for row in actual)
             assert any(row["coeffects"] for row in actual)
             assert any(row["state"] == "DISPOSED" for row in actual)
+            ids = tuple(entry.automation_id for entry in entries)
+            assert len(ids) >= 3
+            statements.clear()
+            batch = uow.automation_plugins.generation_histories(ids)
+            results = {key: batch.project(key) for key in ids}
+            assert len(statements) == 4
+            assert results == {key: uow.automation_plugins.list_generation_rows(key) for key in ids}
+            assert results[project] == actual
         statements.clear()
         for row in actual:
             assert host.runtime_repository.list_active_generation_leases(project, row["generation"]) == ()
@@ -61,14 +69,17 @@ def test_batch_generation_listing_matches_individual_rows(database, tmp_path, mo
         class PerCallReads:
             """The original read behavior, with no operation-scoped transaction."""
             def __getattr__(self, key):
-                if key == "read_scope":
+                if key in {"read_scope", "generation_reader", "runtime_pointer_reader", "lease_outcome_reader"}:
                     raise AttributeError(key)
                 return getattr(host.runtime_repository, key)
 
         expected_health = runtime_generation_health(PerCallReads(), expected_automation_ids=(project,))
         connections.clear()
+        statements.clear()
         health = runtime_generation_health(host.runtime_repository, expected_automation_ids=(project,))
         assert health == expected_health
+        # Runtime pointers, four histories and the lease summary, regardless of project count.
+        assert len([sql for sql in statements if sql.strip().upper().startswith("SELECT")]) == 6
         assert len(connections) == 1
 
         # A later operation must see newly committed configuration, not a

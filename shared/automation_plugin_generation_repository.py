@@ -33,7 +33,7 @@ from shared.automation_write_attempt_repository import record_generation_write_a
 from shared.automation_plugin_generation_runtime_repository import (
     get_generation_row as _get_generation_row,
     get_project_runtime_row as _get_project_runtime_row,
-    list_generation_rows as _list_generation_rows,
+    GenerationHistoryRows,
     list_project_runtime_rows as _list_project_runtime_rows,
     set_project_dependency_scheduler_gate as _set_project_dependency_scheduler_gate,
 )
@@ -250,31 +250,12 @@ class AutomationPluginGenerationRepositoryMixin(
             row["activation_phase"] = transition.get("phase")
         return row
 
-    def list_generation_rows(
-        self,
-        automation_id: str,
-    ) -> list[dict[str, Any]]:
-        rows = _list_generation_rows(self, automation_id)
-        with self.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT generation, transition_token, phase
-                FROM automation_project_generation_transitions
-                WHERE automation_id=%s
-                """,
-                (automation_id,),
-            )
-            transitions = {
-                int(item["generation"]): item for item in _rows(cursor)
-            }
-        for row in rows:
-            transition = transitions.get(int(row.get("generation") or 0))
-            if transition is not None:
-                row["activation_transition_token"] = transition.get(
-                    "transition_token"
-                )
-                row["activation_phase"] = transition.get("phase")
-        return rows
+    def generation_histories(self, automation_ids: Sequence[str]) -> GenerationHistoryRows:
+        return GenerationHistoryRows(self, automation_ids)
+
+    def list_generation_rows(self, automation_id: str) -> list[dict[str, Any]]:
+        identity = _required_text(automation_id, "automation_id")
+        return self.generation_histories((identity,)).project(identity)
 
     def allocate_target_generation_row(
         self,
@@ -2181,17 +2162,23 @@ class AutomationPluginGenerationRepositoryMixin(
             return cursor.fetchone() is not None
 
     def generation_lease_outcome_rows(self, automation_id: str) -> list[dict[str, Any]]:
-        """Return distinct project generations with active or unknown-write leases."""
+        return self.generation_lease_outcomes_for_projects((automation_id,))
 
+    def generation_lease_outcomes_for_projects(self, automation_ids: Sequence[str]) -> list[dict[str, Any]]:
+        """Read only the generation identities that still need lease or unknown-write checks."""
+        ids = tuple(_required_text(key, "automation_id") for key in automation_ids)
+        if not ids:
+            return []
+        markers = ",".join("%s" for _ in ids)
         with self.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT generation, outcome FROM automation_project_generation_leases
-                WHERE automation_id=%s
+                f"""
+                SELECT automation_id, generation, outcome FROM automation_project_generation_leases
+                WHERE automation_id IN ({markers})
                   AND outcome IN ('RUNNING', 'VERIFYING', 'WRITE_OUTCOME_UNKNOWN')
-                GROUP BY generation, outcome
+                GROUP BY automation_id, generation, outcome
                 """,
-                (_required_text(automation_id, "automation_id"),),
+                ids,
             )
             return _rows(cursor)
 

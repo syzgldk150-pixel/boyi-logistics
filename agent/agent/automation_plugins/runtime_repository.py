@@ -593,16 +593,17 @@ class MySQLAutomationPluginRuntimeAdapter:
             row = uow.automation_plugins.get_project_runtime_row(automation_id)
             return _runtime_from_row(row) if row is not None else None
 
-    def list_project_runtime_ids(self) -> Sequence[str]:
-        """Read runtime identities without parsing state or generation records."""
-
+    def runtime_pointer_reader(self):
+        """Keep raw IDs for global duplicate checks and parse each row independently."""
         with catalog_read_transaction(self._orchestration) as uow:
-            return tuple(
-                str(row.get("automation_id") or "").strip()
-                if isinstance(row, Mapping)
-                else ""
-                for row in uow.automation_plugins.list_project_runtime_rows()
-            )
+            rows = tuple(uow.automation_plugins.list_project_runtime_rows())
+        ids = tuple(str(row.get("automation_id") or "").strip() if isinstance(row, Mapping) else ""
+                    for row in rows)
+        by_id = dict(zip(ids, rows, strict=True))
+        return ids, lambda key: _runtime_from_row(by_id[key])
+
+    def list_project_runtime_ids(self) -> Sequence[str]:
+        return self.runtime_pointer_reader()[0]
 
     def list_project_runtimes(self) -> Sequence[ProjectRuntimeRecord]:
         with catalog_read_transaction(self._orchestration) as uow:
@@ -619,6 +620,16 @@ class MySQLAutomationPluginRuntimeAdapter:
         with catalog_read_transaction(self._orchestration) as uow:
             row = uow.automation_plugins.get_generation_row(automation_id, generation)
             return generation_from_row(row) if row is not None else None
+
+    def generation_reader(self, automation_ids: Sequence[str]):
+        """Batch journals for a read-only restore/health pass, never for writes."""
+        with catalog_read_transaction(self._orchestration) as uow:
+            batch = uow.automation_plugins.generation_histories(automation_ids)
+
+        def read(automation_id: str) -> tuple[RuntimeGenerationRecord, ...]:
+            return tuple(generation_from_row(row) for row in batch.project(automation_id))
+
+        return read
 
     def list_project_generations(
         self,
@@ -875,16 +886,25 @@ class MySQLAutomationPluginRuntimeAdapter:
                 )
             )
 
+    def lease_outcome_reader(self, automation_ids: Sequence[str]):
+        grouped = {key: [] for key in automation_ids}
+        with catalog_read_transaction(self._orchestration) as uow:
+            for row in uow.automation_plugins.generation_lease_outcomes_for_projects(automation_ids):
+                grouped[row["automation_id"]].append(row)
+
+        def read(key: str) -> tuple[frozenset[int], frozenset[int]]:
+            active: set[int] = set()
+            unknown: set[int] = set()
+            for row in grouped[key]:
+                generation = int(row["generation"])
+                (unknown if row["outcome"] == "WRITE_OUTCOME_UNKNOWN" else active).add(generation)
+            return frozenset(active), frozenset(unknown)
+
+        return read
+
     def generation_lease_outcomes(self, automation_id: str) -> tuple[frozenset[int], frozenset[int]]:
         """Return (generations with active leases, generations with unknown writes)."""
-        with catalog_read_transaction(self._orchestration) as uow:
-            rows = uow.automation_plugins.generation_lease_outcome_rows(automation_id)
-        active: set[int] = set()
-        unknown: set[int] = set()
-        for row in rows:
-            generation = int(row["generation"])
-            (unknown if row["outcome"] == "WRITE_OUTCOME_UNKNOWN" else active).add(generation)
-        return frozenset(active), frozenset(unknown)
+        return self.lease_outcome_reader((automation_id,))(automation_id)
 
     def reserve_generation_dispose(
         self,

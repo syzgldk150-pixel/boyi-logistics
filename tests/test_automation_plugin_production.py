@@ -611,3 +611,23 @@ def test_cursor_secret_is_stable_and_fail_closed() -> None:
     assert production_cursor_secret({CURSOR_SECRET_ENV: secret}) == secret.encode()
     with pytest.raises(Exception, match=CURSOR_SECRET_ENV):
         production_cursor_secret({})
+
+@pytest.mark.parametrize("held", [True, False])
+def test_release_rechecks_physical_scheduler_after_last_dependency_gate(held):
+    events = []
+    driver = production_module.ProductionRuntimeEffectDriver(broker_handler_keys=())
+    driver.restore_from_repository = lambda repository: events.append("restore")
+
+    def refresh():
+        events.append("verify")
+        return {"initialized": True, "invalid_tasks": []}
+
+    driver.bind_scheduler_projection_refresher(refresh)
+    runtime = SimpleNamespace(
+        service_effect_driver=driver,
+        runtime_repository=object(),
+        release_hold_provider=lambda: held,
+        target_service=SimpleNamespace(reconcile_all=lambda: (events.append("gate"),)),
+    )
+    ProductionAutomationPluginRuntime.reconcile(runtime)
+    assert events == ["restore", "gate"] + (["verify"] if held else [])

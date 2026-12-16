@@ -6,7 +6,11 @@ import json
 import os
 from pathlib import Path
 
-from agent.workflow_resource_store import get_workflow_resource, upsert_workflow_resource
+from agent.workflow_resource_store import (
+    get_saved_workflow_resources,
+    get_workflow_resource,
+    upsert_workflow_resource,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -198,9 +202,19 @@ def repair_missing_fixed_automation_routes() -> list[str]:
     """
 
     repaired: list[str] = []
-    for resource_key, config in BUILTIN_RESOURCES.items():
-        if config.get("resource_kind") not in {"feishu_route", "webhook_route"}:
+    keys = tuple(
+        key for key, config in BUILTIN_RESOURCES.items()
+        if config.get("resource_kind") in {"feishu_route", "webhook_route"}
+    )
+    saved = get_saved_workflow_resources(keys)
+    for resource_key in keys:
+        config = BUILTIN_RESOURCES[resource_key]
+        prior = saved.get(resource_key)
+        if prior is not None and (
+            config["resource_kind"] == "webhook_route" or prior.get("route_key") == config.get("route_key")
+        ):
             continue
+        # Re-read repair candidates before merging any operator-maintained fields.
         current = get_workflow_resource(resource_key)
         if current is None:
             upsert_workflow_resource(

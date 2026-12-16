@@ -305,25 +305,45 @@ def get_generation_row(
         return row
 
 
-def list_generation_rows(
-    repository: Any,
-    automation_id: str,
-) -> list[dict[str, Any]]:
-    """Return every persisted generation with its coeffect/effect journals."""
+class GenerationHistoryRows:
+    """One read-only snapshot; validate each project's complete history on access."""
 
-    safe_automation_id = _required_text(automation_id, "automation_id")
-    with repository.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT * FROM automation_project_generations
-            WHERE automation_id=%s
-            ORDER BY generation
-            """,
-            (safe_automation_id,),
-        )
+    def __init__(self, repository: Any, automation_ids: Sequence[str]) -> None:
+        ids = tuple(_required_text(value, "automation_id") for value in automation_ids)
+        self._data = {key: {} for key in ids}
+        if len(self._data) != len(ids):
+            raise OrchestrationPersistenceError("duplicate project identity")
+        self._fields = {
+            "generations": repository._GENERATION_JSON_FIELDS,
+            "coeffects": repository._COEFFECT_JSON_FIELDS,
+            "effects": repository._EFFECT_JSON_FIELDS,
+        }
+        if not ids:
+            return
+        markers = ",".join("%s" for _ in ids)
+        with repository.cursor() as cursor:
+            for field, table, columns, order in (
+                ("generations", "automation_project_generations", "*", ""),
+                ("coeffects", "automation_project_generation_coeffects", "*", ", coeffect_kind, coeffect_key"),
+                ("effects", "automation_project_generation_effects", "*", ", effect_sequence, effect_id"),
+                ("transitions", "automation_project_generation_transitions",
+                 "automation_id, generation, transition_token, phase", ""),
+            ):
+                cursor.execute(
+                    f"SELECT {columns} FROM {table} WHERE automation_id IN ({markers}) "
+                    f"ORDER BY automation_id, generation{order}", ids,
+                )
+                for row in _rows(cursor):
+                    key = row["automation_id"]
+                    if key not in self._data:
+                        raise OrchestrationPersistenceError("unexpected generation owner")
+                    self._data[key].setdefault(field, []).append(row)
+
+    def project(self, automation_id: str) -> list[dict[str, Any]]:
+        data = self._data[automation_id]
         result = [
-            _validated_generation_row(_decode_row(row, repository._GENERATION_JSON_FIELDS))
-            for row in _rows(cursor)
+            _validated_generation_row(_decode_row(dict(row), self._fields["generations"]))
+            for row in data.get("generations", ())
         ]
         by_generation = {int(row["generation"]): row for row in result}
         if len(by_generation) != len(result):
@@ -331,20 +351,15 @@ def list_generation_rows(
         for row in result:
             row["coeffects"] = []
             row["effects"] = []
-        # Read all journals in the same transaction. Startup used to issue
-        # three additional queries for every historical generation on every
-        # reconciliation pass, even when every generation was unchanged.
-        for table, field, order, json_fields in (
-            ("automation_project_generation_coeffects", "coeffects", "coeffect_kind, coeffect_key", repository._COEFFECT_JSON_FIELDS),
-            ("automation_project_generation_effects", "effects", "effect_sequence, effect_id", repository._EFFECT_JSON_FIELDS),
-        ):
-            cursor.execute(
-                f"SELECT * FROM {table} WHERE automation_id=%s ORDER BY generation, {order}",
-                (safe_automation_id,),
-            )
-            for child in _rows(cursor):
+        for field in ("coeffects", "effects"):
+            for child in data.get(field, ()):
                 parent = by_generation.get(int(child["generation"]))
                 if parent is None:
                     raise ConcurrentUpdateError("runtime generation changed during reconciliation listing")
-                parent[field].append(_decode_row(child, json_fields) or {})
+                parent[field].append(_decode_row(dict(child), self._fields[field]) or {})
+        for transition in data.get("transitions", ()):
+            parent = by_generation.get(int(transition["generation"]))
+            if parent is not None:
+                parent["activation_transition_token"] = transition.get("transition_token")
+                parent["activation_phase"] = transition.get("phase")
         return result

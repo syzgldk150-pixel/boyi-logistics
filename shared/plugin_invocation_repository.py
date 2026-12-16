@@ -96,6 +96,26 @@ class PluginInvocationRepository:
         """Called only after exclusive service startup; never dispatches work."""
         with self._repository.unit_of_work() as uow:
             with uow.automation_plugins.cursor() as cursor:
+                # The exclusive Agent lease is already held and admission has
+                # not opened. Read one covering-index snapshot of all three
+                # domains. Even an orphaned lease or receipt requires the
+                # original, ordered settlement transaction below.
+                cursor.execute("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM automation_plugin_invocations
+                        WHERE status IN ('STARTING','RUNNING','CANCELLING')
+                    ) OR EXISTS (
+                        SELECT 1 FROM automation_project_generation_leases
+                        WHERE outcome IN ('RUNNING','VERIFYING')
+                    ) OR EXISTS (
+                        SELECT 1 FROM automation_write_attempt_receipts
+                        WHERE outcome='STARTED'
+                    ) AS needs_recovery
+                """)
+                state = _row_dict(cursor, cursor.fetchone())
+                if state is not None and state["needs_recovery"] == 0:
+                    uow.commit()
+                    return
                 cursor.execute("UPDATE automation_plugin_invocations AS i SET i.status=CASE WHEN i.plugin_id IS NULL OR EXISTS (SELECT 1 FROM automation_write_attempt_receipts r WHERE r.invocation_id=i.invocation_id) THEN 'WRITE_OUTCOME_UNKNOWN' ELSE 'FAILED' END,i.error_code='SERVICE_INTERRUPTED',i.error_summary='Previous service stopped; this call will not be resumed',i.finished_at=UTC_TIMESTAMP(6),i.updated_at=UTC_TIMESTAMP(6) WHERE i.owner_id<>%s AND i.status IN ('STARTING','RUNNING','CANCELLING')", (owner_id,))
                 cursor.execute("UPDATE automation_project_generation_leases l JOIN automation_plugin_invocations i ON i.invocation_id=l.invocation_id SET l.outcome=CASE WHEN i.status='WRITE_OUTCOME_UNKNOWN' THEN 'WRITE_OUTCOME_UNKNOWN' ELSE 'FAILED_BEFORE_WRITE' END,l.released_at=UTC_TIMESTAMP(6),l.updated_at=UTC_TIMESTAMP(6) WHERE i.owner_id<>%s AND i.status IN ('FAILED','WRITE_OUTCOME_UNKNOWN') AND l.outcome IN ('RUNNING','VERIFYING')", (owner_id,))
                 cursor.execute("UPDATE automation_write_attempt_receipts r JOIN automation_plugin_invocations i ON i.invocation_id=r.invocation_id SET r.outcome='WRITE_OUTCOME_UNKNOWN',r.updated_at=UTC_TIMESTAMP(6) WHERE i.owner_id<>%s AND i.status='WRITE_OUTCOME_UNKNOWN' AND r.outcome='STARTED'", (owner_id,))

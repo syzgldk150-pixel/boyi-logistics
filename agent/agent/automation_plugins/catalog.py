@@ -716,6 +716,11 @@ class PluginCatalog:
     def persisted_automation_ids(self) -> tuple[str, ...]:
         """Return visible project identities without compiling project manifests."""
 
+        # Discovery includes unavailable projects. Their rows are validated in
+        # reconcile_project, where each failure can be isolated by identity.
+        reader = getattr(self._repository, "list_instance_ids", None)
+        if callable(reader):
+            return tuple(sorted(self._validate_project_identities(tuple(reader()))))
         projects, unavailable_projects = self._partition_projects()
         return tuple(
             sorted(

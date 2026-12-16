@@ -1152,7 +1152,12 @@ def _runtime_generation_health(
 
     raw_id_reader = getattr(repository, "list_project_runtime_ids", None)
     if callable(raw_id_reader):
-        raw_ids = tuple(str(item or "").strip() for item in raw_id_reader())
+        pointer_reader = getattr(repository, "runtime_pointer_reader", None)
+        if callable(pointer_reader):
+            raw_ids, read_project = pointer_reader()
+        else:
+            raw_ids = tuple(str(item or "").strip() for item in raw_id_reader())
+            read_project = repository.get_project_runtime
         if any(not automation_id for automation_id in raw_ids) or len(set(raw_ids)) != len(
             raw_ids
         ):
@@ -1167,7 +1172,7 @@ def _runtime_generation_health(
         blockers: dict[str, tuple[str, ...]] = {}
         for automation_id in automation_ids:
             try:
-                project = repository.get_project_runtime(automation_id)
+                project = read_project(automation_id)
             except AutomationPluginError as exc:
                 if exc.code == "PLUGIN_IDENTITY_CONFLICT":
                     raise
@@ -1208,6 +1213,11 @@ def _runtime_generation_health(
     committed_count = 0
     active_lease_count = 0
     archival_unknown_generation_count = 0
+    batch_reader = getattr(repository, "generation_reader", None)
+    generations_for = batch_reader(tuple(by_id)) if callable(batch_reader) else None
+    lease_reader = getattr(repository, "lease_outcome_reader", None)
+    outcome_reader = (lease_reader(tuple(by_id)) if callable(lease_reader)
+                      else getattr(repository, "generation_lease_outcomes", None))
     for automation_id, project in sorted(by_id.items()):
         reasons: set[str] = set()
         project_committed = False
@@ -1223,7 +1233,7 @@ def _runtime_generation_health(
                 reasons.add("TARGET_NOT_COMMITTED")
             else:
                 project_committed = True
-            generations = tuple(repository.list_project_generations(automation_id))
+            generations = tuple((generations_for or repository.list_project_generations)(automation_id))
             committed_rows = [
                 generation
                 for generation in generations
@@ -1243,9 +1253,7 @@ def _runtime_generation_health(
                     "ACTIVATION_"
                     f"{committed_rows[0].activation_phase.value}"
                 )
-            # One read per project instead of two per historical generation;
-            # generations with active leases still use the exact per-generation reader.
-            outcome_reader = getattr(repository, "generation_lease_outcomes", None)
+            # Active leases still use the exact per-generation reader.
             lease_outcomes = outcome_reader(automation_id) if callable(outcome_reader) else None
             for generation in generations:
                 number = generation.snapshot.generation

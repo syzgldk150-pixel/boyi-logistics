@@ -322,19 +322,16 @@ def test_host_saved_times_load_and_execute_after_runtime_restart(database, tmp_p
         assert current.project_schedule["times"] == ["09:30"]
         assert _rows(restarted, project) == rows
 
-        def persisted_tasks():
-            with restarted.repository.unit_of_work() as uow, uow.automation_plugins.cursor() as cursor:
-                cursor.execute("SELECT * FROM scheduled_tasks WHERE automation_id=%s AND enabled=1", (project,))
-                tasks = list(cursor.fetchall())
-            for task in tasks:
-                task["tool_params"] = json.loads(task["tool_params"])
-            return tasks
+        from agent.memory import Memory
 
+        memory = Memory()
+        memory.bind_schedule_reads(restarted.repository)
+        assert [row["id"] for row in memory.list_enabled_scheduled_tasks(automation_id=project)] == [rows[0]["id"]]
         scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
         monkeypatch.setattr(scheduler_module, "_scheduler", scheduler)
         monkeypatch.setattr(scheduler_module, "_automation_project_job_tombstones", set())
         monkeypatch.setattr(scheduler_module, "_include_startup_catchup_for_process", False)
-        core = SimpleNamespace(memory=SimpleNamespace(list_enabled_scheduled_tasks=persisted_tasks), registry=None)
+        core = SimpleNamespace(memory=memory, registry=None)
         reloaded = scheduler_module.reload_scheduler(core, automation_project_invoker=restarted.policy, strict=True)
         assert reloaded["invalid_tasks"] == []
         assert reloaded["job_ids"] == [rows[0]["id"]]

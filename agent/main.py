@@ -771,6 +771,7 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     services.push_async_callback(runtime.close)
     with release_phase("runtime_init"):
         await runtime.init()
+    runtime.memory.bind_schedule_reads(repository)
     core_catalog = runtime.registry
     with release_phase("start_plugins"):
         plugin_runtime, account_manager = await start_plugins(

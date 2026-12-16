@@ -211,6 +211,23 @@ class RuntimeRepositoryTests(unittest.TestCase):
         self.assertEqual("2026-08-08 01:00:00", row["updated_at"])
         self.assertEqual(("phase7.source",), cursor.calls[0][1])
 
+    def test_filtered_resource_read_is_bounded_and_checks_integrity(self):
+        cursor = _Cursor(rows=[{
+            "resource_key": "fixed", "configuration_version": 1, "config_json": '{"route_key":"a"}',
+            "config_sha256": "a" * 64, "computed_config_sha256": "a" * 64,
+        }])
+        repository = WorkflowResourceRepository(lambda: _Connection(cursor))
+        self.assertEqual([], repository.list_records(resource_keys=()))
+        self.assertEqual([], cursor.calls)
+        rows = repository.list_records(resource_keys=("fixed", "missing"))
+        self.assertEqual({"route_key": "a"}, rows[0]["config"])
+        self.assertEqual(1, len(cursor.calls))
+        self.assertIn("WHERE resource_key IN (%s, %s)", cursor.calls[0][0])
+        self.assertEqual(("fixed", "missing"), cursor.calls[0][1])
+        cursor.rows[0]["computed_config_sha256"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "revision is invalid"):
+            repository.list_records(resource_keys=("fixed",))
+
     def test_workflow_resource_upsert_bumps_revision_only_for_changed_state(self):
         cursor = _Cursor()
         repository = WorkflowResourceRepository(lambda: _Connection(cursor))
@@ -280,10 +297,14 @@ class RuntimeRepositoryTests(unittest.TestCase):
         migrations = module.discover_migrations(project_root / "agent" / "migrations")
 
         self.assertEqual(
-            [f"{number:03d}" for number in range(1, 126)],
+            [f"{number:03d}" for number in range(1, 130)],
             [version for version, _ in migrations],
         )
-        self.assertEqual("125_cs_suggestion_reuse.sql", migrations[-1][1].name)
+        self.assertEqual(
+            ["125_cs_suggestion_reuse.sql", "126_driver_dispatch.sql", "127_driver_contacts.sql",
+             "128_finance_delivery_drafts.sql", "129_finance_delivery_adjustments.sql"],
+            [path.name for _, path in migrations[-5:]],
+        )
         self.assertEqual(
             ["050_normalize_local_waybill_dates.sql", "051_separate_boyi_waybills.sql", "052_boyi_waybill_receipt_required.sql", "053_problem_write_intents.sql", "054_boyi_waybill_sender_address.sql"],
             [path.name for version, path in migrations if version in {"050", "051", "052", "053", "054"}],

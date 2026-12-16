@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import json
 import os
 import stat
 from datetime import datetime, timedelta
@@ -28,6 +29,10 @@ _automation_project_invoker: Any | None = None
 _include_startup_catchup_for_process = False
 _scheduler_reload_lock = RLock()
 _automation_project_job_tombstones: set[str] = set()
+_FIXED_JOBS = frozenset({
+    "finance.daily-check", "driver.print", "driver.sign", "driver.detail",
+    "driver.prices", "driver.maps", "voice.pickup-preview",
+})
 FIRE_TIME_LOOKBACK_SECONDS = 3600
 EXTERNAL_WRITE_MISFIRE_GRACE_SECONDS = 60
 AUTOMATION_JOB_OWNER_MARKER = "_boyi_automation_owner_v1"
@@ -621,6 +626,9 @@ def _add_job(
         if automation_owner is not None
         else {}
     )
+    # APScheduler keeps this function object while a job is pending or paused.
+    # Retain the binding only on that job, never in a separate scheduler cache.
+    job_func.release_binding = (agent_core, automation_project_invoker, trigger, repr(trigger))
     _scheduler.add_job(
         job_func,
         trigger,
@@ -887,6 +895,33 @@ def reload_scheduler(
         )
 
 
+def _same_held_jobs(jobs, plan, agent_core, invoker) -> bool:
+    """Compare freshly validated rows to the actual callbacks before reusing them."""
+    by_id = {job.id: job for job in jobs if job.id not in _FIXED_JOBS}
+    if len(by_id) != len(plan) or len({job.id for job in jobs}) != len(jobs):
+        return False
+    for task, is_startup in plan:
+        job = by_id.get(str(task["id"]))
+        if is_startup or job is None:
+            return False
+        binding = getattr(job.func, "release_binding", None)
+        owner = _task_automation_owner(task)
+        if (not binding or binding[0] is not agent_core or binding[1] is not invoker
+                or binding[2] is not job.trigger or binding[3] != repr(job.trigger)
+                or job.args or job.kwargs != {AUTOMATION_JOB_OWNER_MARKER: owner}
+                or job.executor != "default" or job.max_instances != 1 or job.coalesce is not True
+                or job.misfire_grace_time != EXTERNAL_WRITE_MISFIRE_GRACE_SECONDS
+                or (not job.pending and job.next_run_time is None)):
+            return False
+        # Compare the live callback's arguments (including JSON number/boolean types).
+        expected = (str(task["tool_name"]), task.get("tool_params") or {}, job.id,
+                    str(task["cron_expression"]), _task_configuration_version(task),
+                    owner, task["automation_generation"], None)
+        if json.dumps(job.func.__defaults__, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            return False
+    return True
+
+
 def _reload_scheduler_locked(
     agent_core,
     *,
@@ -917,7 +952,14 @@ def _reload_scheduler_locked(
     if strict and invalid_tasks:
         _log_invalid_scheduled_tasks(invalid_tasks)
         raise ScheduledTaskReloadError(invalid_tasks)
-    previous_jobs = [_snapshot_scheduler_job(job) for job in _scheduler.get_jobs()]
+    jobs = _scheduler.get_jobs()
+    if (strict and scheduler_release_hold_requested() and _scheduler.state in (STATE_STOPPED, STATE_PAUSED)
+            and _same_held_jobs(jobs, plan, agent_core, _automation_project_invoker)):
+        _log_retired_scheduled_tasks(retired_task_ids)
+        logger.info("Release scheduler verified unchanged jobs=%d", len(plan))
+        return {"initialized": True, "jobs": len(jobs), "job_ids": [job.id for job in jobs],
+                "invalid_tasks": []}
+    previous_jobs = [_snapshot_scheduler_job(job) for job in jobs]
     desired_job_ids: set[str] = set()
     registration_failures: list[dict[str, str]] = []
     try:
@@ -949,8 +991,7 @@ def _reload_scheduler_locked(
             desired_job_ids.add(task_id)
 
         for job in list(_scheduler.get_jobs()):
-            if job.id not in {"finance.daily-check", "driver.print", "driver.sign", "driver.detail",
-                              "driver.prices", "driver.maps"} and job.id not in desired_job_ids:
+            if job.id not in _FIXED_JOBS and job.id not in desired_job_ids:
                 _scheduler.remove_job(job.id)
     except Exception:
         _restore_scheduler_jobs(previous_jobs)

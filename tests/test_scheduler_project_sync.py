@@ -142,3 +142,78 @@ def test_driver_uses_project_sync_unless_a_projection_switch_is_pending():
     driver._pending_projection_transitions[(OTHER, 2)] = ("activate", ())
     driver.refresh_project_schedule(PROJECT)
     assert synced == [PROJECT] and full == [True], "a pending switch must take the full refresh"
+
+
+@pytest.mark.parametrize("field,replacement", [
+    ("configuration_version", 6), ("automation_generation", 4),
+    ("cron_expression", "30 10 * * *"), ("tool_params", {"flag": 1}),
+])
+def test_release_reuses_only_identical_validated_jobs(scheduler, monkeypatch, field, replacement):
+    monkeypatch.setattr(scheduler_module, "scheduler_release_hold_requested", lambda: True)
+    monkeypatch.setattr(scheduler_module, "_automation_project_invoker", None)
+    row = _task("held", PROJECT, "15 12 * * *")
+    row["tool_params"] = {"flag": True}
+    core = _core([row])
+    _register(core, row)
+    initial = scheduler.get_job("held")
+    scheduler.add_job(lambda: None, DateTrigger(), id="voice.pickup-preview",
+                      max_instances=1, coalesce=True, misfire_grace_time=35)
+    for _ in range(3):
+        result = scheduler_module.reload_scheduler(core, strict=True)
+        assert result["invalid_tasks"] == []
+        assert scheduler.get_job("held") is initial
+    assert core.memory.filters == [None] * 3
+    row[field] = replacement
+    scheduler_module.reload_scheduler(core, strict=True)
+    assert scheduler.get_job("held") is not initial
+    assert scheduler.get_job("voice.pickup-preview") is not None
+    core.memory.rows = []
+    scheduler_module.reload_scheduler(core, strict=True)
+    assert scheduler.get_job("held") is None
+
+
+def test_held_refresh_fails_on_bad_row_and_repairs_changed_live_trigger(scheduler, monkeypatch):
+    from apscheduler.triggers.cron import CronTrigger
+
+    monkeypatch.setattr(scheduler_module, "scheduler_release_hold_requested", lambda: True)
+    monkeypatch.setattr(scheduler_module, "_automation_project_invoker", None)
+    task = _task("held", PROJECT, "0 9 * * *")
+    core = _core([task])
+    _register(core, task)
+    previous = scheduler.get_job("held")
+    task["automation_generation"] = 0
+    with pytest.raises(scheduler_module.ScheduledTaskReloadError):
+        scheduler_module.reload_scheduler(core, strict=True)
+    assert scheduler.get_job("held") is previous
+    task["automation_generation"] = 3
+    scheduler.modify_job("held", trigger=CronTrigger(hour=1))
+    scheduler_module.reload_scheduler(core, strict=True)
+    assert scheduler.get_job("held") is not previous
+    previous = scheduler.get_job("held")
+    monkeypatch.setattr(scheduler_module, "scheduler_release_hold_requested", lambda: False)
+    scheduler_module.reload_scheduler(core, strict=True)
+    assert scheduler.get_job("held") is not previous
+
+
+def test_paused_scheduler_reuse_preserves_next_run_and_refreshes_new_invoker(scheduler, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(scheduler_module, "scheduler_release_hold_requested", lambda: True)
+    monkeypatch.setattr(scheduler_module, "_automation_project_invoker", None)
+    task = _task("held", PROJECT, "0 9 * * *")
+    core = _core([task])
+    _register(core, task)
+
+    async def exercise():
+        scheduler.start(paused=True)
+        try:
+            previous = scheduler.get_job("held")
+            next_run = previous.next_run_time
+            scheduler_module.reload_scheduler(core, strict=True)
+            assert scheduler.get_job("held") is previous and previous.next_run_time == next_run
+            scheduler_module.reload_scheduler(core, strict=True, automation_project_invoker=object())
+            assert scheduler.get_job("held") is not previous
+        finally:
+            scheduler.shutdown(wait=False)
+            await asyncio.sleep(0)
+    asyncio.run(exercise())

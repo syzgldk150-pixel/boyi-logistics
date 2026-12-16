@@ -104,6 +104,17 @@ def get_saved_workflow_resource(resource_key: str) -> dict | None:
     }}
 
 
+def get_saved_workflow_resources(resource_keys: tuple[str, ...]) -> dict[str, dict]:
+    """Read just the requested, integrity-checked configs without live resolution."""
+    configs = {}
+    for row in _repository().list_records(resource_keys=resource_keys):
+        key = row["resource_key"]
+        if key not in resource_keys or key in configs:
+            raise RuntimeError("工作流资源标识不匹配或重复")
+        configs[key] = dict(row["config"])
+    return configs
+
+
 def list_workflow_resources() -> list[dict]:
     return _repository().list_records(include_config=False)
 

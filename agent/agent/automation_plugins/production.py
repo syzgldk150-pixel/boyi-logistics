@@ -41,6 +41,7 @@ from agent.automation_plugins.catalog import (
     PluginCatalogEntry,
     project_capability_from_snapshot,
 )
+from agent.automation_plugins.catalog_read_scope import catalog_read_transaction
 from agent.automation_plugins.core_adapter import (
     AccountManagerSessionResolver,
     RegisteredCoreAutomationBrokerAdapter,
@@ -225,6 +226,7 @@ class ProductionRuntimeEffectDriver:
         contribution_registry: ManagedContributionRegistry | None = None,
         projection_lock: Any | None = None,
         project_enabled: Callable[[str], bool] | None = None,
+        prefetch_projects: Callable[[Sequence[str]], None] | None = None,
     ) -> None:
         shared_projection_lock = projection_lock or RLock()
         self._integrity = FilesystemPluginIntegrityVerifier()
@@ -237,6 +239,7 @@ class ProductionRuntimeEffectDriver:
         self._service_registry_restored = False
         self._projection_lock = shared_projection_lock
         self._project_enabled = project_enabled
+        self._prefetch_projects = prefetch_projects
         self._scheduler_projection_refresher: (
             Callable[[], Mapping[str, Any]] | None
         ) = None
@@ -376,6 +379,11 @@ class ProductionRuntimeEffectDriver:
             automation_id,
             evidence,
         )
+
+    def verify_held_scheduler(self) -> None:
+        # The last project's dependency gate can change after its activation.
+        with self._projection_lock:
+            self._refresh_scheduler_projection()
 
     def _refresh_scheduler_projection(self, automation_id: str = "*") -> Mapping[str, Any] | None:
         refresher = self._scheduler_projection_refresher
@@ -781,10 +789,14 @@ class ProductionRuntimeEffectDriver:
             RuntimeGenerationState.DRAINING,
             RuntimeGenerationState.DISPOSING,
         }
+        if self._prefetch_projects is not None:
+            self._prefetch_projects(automation_ids)
+        batch_reader = getattr(repository, "generation_reader", None)
+        generations_for = batch_reader(automation_ids) if callable(batch_reader) else repository.list_project_generations
         for automation_id in sorted(automation_ids):
             if not self._is_project_enabled(automation_id):
                 inactive_projects.add(automation_id)
-            for generation in repository.list_project_generations(automation_id):
+            for generation in generations_for(automation_id):
                 if generation.state not in eligible_states:
                     continue
                 snapshot = generation.snapshot
@@ -1455,7 +1467,7 @@ class MySQLRuntimeTargetService:
         self,
         automation_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        with self._orchestration.unit_of_work() as uow:
+        with catalog_read_transaction(self._orchestration) as uow:
             config = uow.automation_plugins.get_project_config(automation_id)
             policy = uow.automation_projects.get_policy(automation_id)
         if not isinstance(config, Mapping) or not isinstance(policy, Mapping):
@@ -1734,9 +1746,19 @@ class MySQLRuntimeTargetService:
         defer_scheduler_enable: bool = False,
         defer_predecessor_dispose: bool = False,
     ) -> object:
-        entry = self._require_entry(automation_id)
-        runtime = self._runtime.get_project_runtime(automation_id)
-        generations = tuple(self._runtime.list_project_generations(automation_id))
+        # Close the per-project snapshot before any gate, recovery or CAS.
+        # A later project can then observe changes committed by its provider.
+        read_scope = getattr(self._runtime, "read_scope", None)
+        with read_scope() if callable(read_scope) else nullcontext():
+            entry = self._require_entry(automation_id)
+            runtime = self._runtime.get_project_runtime(automation_id)
+            generations = tuple(self._runtime.list_project_generations(automation_id))
+            stable_rows = None
+            if (runtime is not None and entry.state != "UNINSTALLING"
+                    and runtime.reconcile_state == RuntimeReconcileState.STABLE
+                    and runtime.committed_generation is not None
+                    and runtime.target_generation == runtime.committed_generation):
+                stable_rows = self._desired_rows(automation_id)
         if not entry.enabled and not entry.configured and runtime is None and not generations:
             # A signed action may be installed before the administrator binds
             # accounts/configuration.  It has no executable generation and is
@@ -1816,7 +1838,7 @@ class MySQLRuntimeTargetService:
                 ):
                     return None
 
-        config, policy = self._desired_rows(automation_id)
+        config, policy = stable_rows if stable_rows is not None else self._desired_rows(automation_id)
         next_generation = max(by_number, default=0) + 1
         if not generations and runtime is not None:
             next_generation = max(1, runtime.target_generation)
@@ -2152,6 +2174,7 @@ class ProductionAutomationPluginRuntime:
     lifecycle_service: AutomationPluginService
     configuration_service: AutomationProjectConfigurationService
     management: AutomationPluginManagementService
+    release_hold_provider: Callable[[], bool] | None = None
     _sandbox_canary: SandboxCanaryResult | None = None
     _health_snapshot: dict[str, Any] | None = None
     _started: bool = False
@@ -2177,7 +2200,11 @@ class ProductionAutomationPluginRuntime:
         service_driver = getattr(self, "service_effect_driver", None)
         if isinstance(service_driver, ProductionRuntimeEffectDriver):
             service_driver.restore_from_repository(self.runtime_repository)
-        return tuple(self.target_service.reconcile_all())
+        results = tuple(self.target_service.reconcile_all())
+        if (isinstance(service_driver, ProductionRuntimeEffectDriver)
+                and self.release_hold_provider is not None and self.release_hold_provider()):
+            service_driver.verify_held_scheduler()
+        return results
 
     def reconcile_after_dependency_change(
         self,
@@ -2415,6 +2442,7 @@ def build_production_automation_plugin_runtime(
         contribution_registry=contribution_registry,
         projection_lock=runtime_projection_lock,
         project_enabled=lambda automation_id: catalog.require_in_one_snapshot(automation_id).enabled,
+        prefetch_projects=catalog_repository.prefetch_catalog_instances,
     )
     reconciler = AutomationRuntimeReconciler(
         repository=runtime_repository,
@@ -2497,6 +2525,7 @@ def build_production_automation_plugin_runtime(
         lifecycle_service=lifecycle_service,
         configuration_service=configuration_service,
         management=management,
+        release_hold_provider=release_hold_provider,
     )
 
 

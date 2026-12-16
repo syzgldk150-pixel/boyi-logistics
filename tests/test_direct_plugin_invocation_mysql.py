@@ -593,3 +593,22 @@ def test_status_authorization_and_projection_share_one_live_connection(direct_ru
     assert denied.value.code == "IDENTITY_PERMISSION_DENIED"
     assert len(connections) == 1
     assert all(not connection.open for connection in connections)
+
+def test_clean_restart_checks_every_domain_before_skipping_settlement(direct_repository, monkeypatch):
+    import pymysql
+    from shared.plugin_invocation_repository import PluginInvocationRepository
+
+    statements = []
+    execute = pymysql.cursors.Cursor.execute
+
+    def record(self, query, args=None):
+        statements.append(" ".join(query.split()))
+        return execute(self, query, args)
+
+    monkeypatch.setattr(pymysql.cursors.Cursor, "execute", record)
+    PluginInvocationRepository(direct_repository).close_interrupted("new-owner")
+    probe, = [sql for sql in statements if "AS needs_recovery" in sql]
+    assert "status IN ('STARTING','RUNNING','CANCELLING')" in probe
+    assert "outcome IN ('RUNNING','VERIFYING')" in probe
+    assert "outcome='STARTED'" in probe
+    assert not any(sql.startswith("UPDATE ") for sql in statements)

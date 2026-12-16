@@ -139,6 +139,11 @@ def test_missing_fixed_route_repair_creates_only_absent_reviewed_routes() -> Non
     with (
         patch.object(
             phase7_resource_import,
+            "get_saved_workflow_resources",
+            side_effect=lambda keys: {k: load_resource(k) for k in keys if k != missing_key},
+        ),
+        patch.object(
+            phase7_resource_import,
             "get_workflow_resource",
             side_effect=load_resource,
         ),
@@ -164,6 +169,11 @@ def test_fixed_route_repair_reconciles_wrong_feishu_route_key_and_preserves_fiel
         "_meta": {"configuration_version": 7},
     }
     with (
+        patch.object(
+            phase7_resource_import,
+            "get_saved_workflow_resources",
+            side_effect=lambda keys: {k: current if k == route_key else phase7_resource_import.BUILTIN_RESOURCES[k] for k in keys},
+        ),
         patch.object(
             phase7_resource_import,
             "get_workflow_resource",
@@ -198,15 +208,15 @@ def test_fixed_route_repair_leaves_correct_feishu_route_unchanged() -> None:
     with (
         patch.object(
             phase7_resource_import,
-            "get_workflow_resource",
-            side_effect=lambda key: current
-            if key == route_key
-            else phase7_resource_import.BUILTIN_RESOURCES.get(key),
+            "get_saved_workflow_resources",
+            side_effect=lambda keys: {k: current if k == route_key else phase7_resource_import.BUILTIN_RESOURCES[k] for k in keys},
         ),
+        patch.object(phase7_resource_import, "get_workflow_resource") as lookup,
         patch.object(phase7_resource_import, "upsert_workflow_resource") as upsert,
     ):
         repaired = phase7_resource_import.repair_missing_fixed_automation_routes()
 
+    lookup.assert_not_called()
     assert repaired == []
     assert all(
         call_args.args[0] != route_key for call_args in upsert.call_args_list

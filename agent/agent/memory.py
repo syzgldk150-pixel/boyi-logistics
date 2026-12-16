@@ -4,6 +4,7 @@ import os
 import json
 import time
 import logging
+from contextlib import contextmanager
 from typing import Any, Optional
 
 import pymysql
@@ -79,6 +80,7 @@ class Memory:
     def __init__(self):
         self._pool = None
         self._scheduled_tasks: ScheduledTaskRepository | None = None
+        self._schedule_reads: ScheduledTaskRepository | None = None
 
     def init(self):
         """Initialize database access; schema changes are deployment migrations."""
@@ -283,8 +285,17 @@ class Memory:
         """列出定时任务定义"""
         return self._scheduled_task_repository().list_tasks()
 
+    def bind_schedule_reads(self, repository) -> None:
+        """Borrow a pooled, independent read transaction for each fresh registration plan."""
+        @contextmanager
+        def read_connection():
+            with repository.unit_of_work() as uow:
+                yield uow.connection
+
+        self._schedule_reads = ScheduledTaskRepository(read_connection, cursor_factory=pymysql.cursors.DictCursor)
+
     def list_enabled_scheduled_tasks(self, *, automation_id: str | None = None) -> list[dict]:
-        return self._scheduled_task_repository().list_tasks(
+        return (self._schedule_reads or self._scheduled_task_repository()).list_tasks(
             enabled_only=True,
             automation_id=automation_id,
         )
