@@ -49,6 +49,29 @@ def sender_contacts(source, scans):
     )
 
 
+# The Ronghui main-route endpoint accepts five comma-separated waybills per request.
+ROUTE_BATCH_SIZE = 5
+
+
+def _main_scans(scans, no):
+    own = [r for r in scans if r.get("BILL_CODE") == no]
+    if any(not isinstance(r.get("SCAN_TYPE"), str) or not r["SCAN_TYPE"].strip() for r in own):
+        return []
+    return own
+
+
+def sign_statuses(s, numbers):
+    """Only exact main scans count. A missing or malformed route stays unresolved."""
+    check(0 < len(numbers) <= ROUTE_BATCH_SIZE, "签收查询批次不符")
+    scans = tracking.fetch_main_route_rows(s, ",".join(numbers), tracking_url=TMS + "/widget/home")
+    result = {}
+    for no in numbers:
+        own = _main_scans(scans, no)
+        if own:
+            result[no] = detail._sign_status_fields(own)["is_signed"]
+    return result
+
+
 def query(s, no):
     response = s.post(
         detail.DETAIL_URL,
@@ -66,7 +89,7 @@ def query(s, no):
     check(source.get("DESTINATION") == STATION and source.get("DISPATCH_MODE") == "派送", "运单站点或派送方式已变化")
     mapped = detail._map_row(source, no)
     scans = tracking.fetch_main_route_rows(s, no, tracking_url=TMS + "/widget/home")
-    scans = [e for e in scans if e.get("BILL_CODE") == no]
+    scans = _main_scans(scans, no)
     check(scans, "融辉主单轨迹待核")
     signed = detail._sign_status_fields(scans)["is_signed"]
     receipt = (

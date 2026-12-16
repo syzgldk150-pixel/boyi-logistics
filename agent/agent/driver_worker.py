@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import time
 import uuid
 from contextlib import contextmanager
 from functools import partial
@@ -153,32 +155,85 @@ async def run_once(db, invocations, kind):
     return True
 
 
+def _save_signs(db, batch, statuses):
+    # Keep cargo, claim and proof fields intact. Never undo a signature with a late response.
+    changes = []
+    for job in batch:
+        no = job["tracking_number"]
+        patch = {"sign_attempt_at": int(time.time()), "sign_error": no not in statuses}
+        if no in statuses:
+            patch["signed"] = statuses[no]
+        changes.append((no, job["revision"], json.dumps(patch)))
+    with db() as cur:
+        cur.executemany(
+            """INSERT INTO driver_tasks (tracking_number,revision,details) VALUES (%s,%s,%s)
+            ON DUPLICATE KEY UPDATE details=IF(
+                revision=VALUES(revision) AND proof_id IS NULL AND COALESCE(details->>'$.signed','false') <> 'true',
+                JSON_MERGE_PATCH(COALESCE(details,JSON_OBJECT()),VALUES(details)),details)""",
+            sorted(changes),
+        )
+
+
+def _sync_signs(db, jobs):
+    # Bound each scheduler pass. Committed batches survive process restarts.
+    pending = sorted((j for j in jobs if j["sign_due"]), key=lambda j: j["sign_attempt_at"])[:100]
+    if not pending:
+        return
+    session = None
+    try:
+        for start in range(0, len(pending), tms.ROUTE_BATCH_SIZE):
+            batch = pending[start:start + tms.ROUTE_BATCH_SIZE]
+            if start:
+                time.sleep(0.25)
+            try:
+                if session is None:
+                    session = tms.session()[0]
+                statuses = tms.sign_statuses(session, [j["tracking_number"] for j in batch])
+            except Exception as exc:
+                logging.warning("司机派送融辉签收查询失败，保留待核，原因类型 %s", type(exc).__name__)
+                _save_signs(db, batch, {})
+                break
+            _save_signs(db, batch, statuses)
+            if len(statuses) != len(batch):
+                logging.warning("司机派送融辉主单轨迹缺失或不完整，%d 票待核", len(batch) - len(statuses))
+                if not statuses:
+                    break
+    finally:
+        if session is not None:
+            session.close()
+
+
 def enrich(db):
     with db() as cur:
-        # Populate public cards only while the station has activated devices. Claimed jobs go first.
         cur.execute("""SELECT 1 FROM driver_devices d JOIN finance_delivery_drivers f ON d.driver_id=f.id
             WHERE f.status='active' AND d.device_hash IS NOT NULL AND d.valid_until>UTC_TIMESTAMP() LIMIT 1""")
-        if not cur.fetchone():
-            return
+        bound = bool(cur.fetchone())
         jobs = rows(cur, for_refresh=True)
-    if not jobs:
-        return
-    for job in jobs:
+    # Only cargo cards require a device. A successful detail query already checked its main route.
+    cards = [job for job in jobs if job["detail_due"]][:3] if bound else []
+    for job in cards:
         no = job["tracking_number"]
         try:
             facts = tms.query(tms.session()[0], no)
+            facts["sign_attempt_at"] = int(time.time())
+            job["sign_due"] = False
         except Exception:
             facts = {"error": "融辉详情待核"}
         with db() as cur:
             # A driver may have claimed or released the order during the platform request.
             task = lock_task(cur, no)
-            if task["revision"] != job["revision"] or task["proof_id"]:
+            if (
+                task["revision"] != job["revision"]
+                or task["proof_id"]
+                or json.loads(task["details"] or "{}").get("signed")
+            ):
                 continue
             cur.execute(
                 """UPDATE driver_tasks SET details=%s,checked_at=UTC_TIMESTAMP() WHERE tracking_number=%s
                        AND revision=%s AND proof_id IS NULL""",
                 (json.dumps(facts), no, job["revision"]),
             )
+    _sync_signs(db, jobs)
 
 
 def install(scheduler, factory, invocations, finance, arrivals_reader, hold):

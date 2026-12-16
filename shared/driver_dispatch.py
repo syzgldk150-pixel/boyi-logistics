@@ -80,7 +80,9 @@ def numeric_text(value):
 
 def rows(cur, driver=None, *, numbers=(), for_refresh=False):
     """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
-    today = dt.datetime.now(ZONE).date()
+    now = dt.datetime.now(ZONE)
+    today = now.date()
+    detail_cutoff = now.astimezone(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=2)
     params = [today]
     clause = ""
     if numbers:
@@ -90,7 +92,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
     order = " ORDER BY a.business_date,a.tracking_number"
     if for_refresh:
         order = """ AND t.proof_id IS NULL
-          AND (t.checked_at IS NULL OR t.checked_at < UTC_TIMESTAMP()-INTERVAL 2 HOUR)
+          AND COALESCE(t.details->>'$.signed', 'false') <> 'true'
           ORDER BY t.driver_id IS NULL, t.checked_at, a.business_date DESC, a.tracking_number"""
     cur.execute(
         """WITH snapshots AS (
@@ -104,7 +106,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
     )
     SELECT a.*,w.recipient_name,w.recipient_phone,w.settlement_weight,w.receipt_number,w.recipient_address address2,w.goods_name goods2,
         d.tms_signed,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
-        t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,
+        t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,t.checked_at,
         f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
         (SELECT j.reason FROM driver_print_jobs j WHERE j.tracking_number=a.tracking_number AND j.state<>'cancelled'
          ORDER BY j.id DESC LIMIT 1) print_reason,
@@ -147,9 +149,17 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
             continue
         if for_refresh:
             if not signed:
-                result.append({"tracking_number": no, "revision": item["revision"] or 1})
-                if len(result) == 3:
-                    break
+                # A route check doesn't populate the cargo card or postpone its first refresh.
+                attempt = extra.get("sign_attempt_at", 0)
+                result.append(
+                    dict(
+                        tracking_number=no,
+                        revision=item["revision"] or 1,
+                        detail_due=not item["checked_at"] or item["checked_at"] < detail_cutoff,
+                        sign_due=attempt <= now.timestamp() - (300 if extra.get("sign_error") else 600),
+                        sign_attempt_at=attempt,
+                    )
+                )
             continue
         address = (extra.get("address") or item["recipient_address"] or item["address2"] or "").strip()
         geo = json.loads(item["location"] or "{}")
@@ -181,7 +191,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
             phoneHint="尾号 " + dial[-4:] if not owner and len(dial) >= 8 else "",
             pay=numeric_text(pay),
             cod=numeric_text(cod),
-            detailError=bool(extra.get("error")),
+            detailError=bool(extra.get("error") or extra.get("sign_error")),
             lng=geo.get("lng"),
             lat=geo.get("lat"),
             owner="me" if driver and owner else "",

@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
+from unittest.mock import Mock
 
 import pymysql
 import pytest
@@ -225,6 +226,115 @@ def client(db, n):
             return mobile(c, action, data, "Bearer " + reply["session"])
 
     return call
+
+
+def test_route_batch_requires_exact_main_scans(monkeypatch):
+    fetch = Mock(return_value=[
+        dict(BILL_CODE=NO, SCAN_TYPE="到达"),
+        dict(BILL_CODE=NO + "0001", SCAN_TYPE="签收"),
+        dict(BILL_CODE=PART, SCAN_TYPE="签收"),
+        dict(BILL_CODE="R00000001000", SCAN_TYPE="签收"),
+        dict(BILL_CODE="R00000002000", SCAN_TYPE=None),
+        dict(BILL_CODE="R000000030000001", SCAN_TYPE="签收"),
+    ])
+    monkeypatch.setattr(tms.tracking, "fetch_main_route_rows", fetch)
+    codes = [NO, PART, "R00000002000", "R00000003000"]
+    assert tms.sign_statuses(None, codes) == {NO: False, PART: True}
+    assert fetch.call_args.args[1] == ",".join(codes)
+
+
+def test_history_batches_continue_from_committed_progress(db, monkeypatch):
+    from agent import driver_worker
+
+    connect = partial(transaction, db)
+    codes = [f"R{n:011d}" for n in range(10000, 10101)]
+    with connect() as cur:
+        cur.executemany(
+            """INSERT INTO arrival_stat_items(run_id,tracking_number,destination_station,
+            expected_quantity,arrived_quantity,delivery_method) VALUES('old',%s,%s,1,1,'派送')""",
+            [(code, STATION) for code in codes],
+        )
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    monkeypatch.setattr(driver_worker.time, "sleep", lambda _: None)
+    batches = []
+
+    def check_batch(s, numbers):
+        batches.append(numbers)
+        return {no: True for no in numbers}
+
+    monkeypatch.setattr(tms, "sign_statuses", check_batch)
+    driver_worker.enrich(connect)
+    with connect() as cur:
+        assert len(dashboard(cur)["rows"]) == 3
+    driver_worker.enrich(connect)
+    with connect() as cur:
+        assert not dashboard(cur)["rows"]
+    assert [len(b) for b in batches] == [5] * 20 + [3]
+    assert sorted(n for b in batches for n in b) == sorted(codes + [NO, PART])
+
+
+def test_unbound_history_sync_and_later_binding(db, monkeypatch):
+    from agent.driver_worker import enrich
+
+    session = Mock()
+    monkeypatch.setattr(tms, "session", lambda: (session, None))
+    cargo = Mock(return_value={"signed": False, "goods": "示例配件"})
+    monkeypatch.setattr(tms, "query", cargo)
+    statuses = Mock(return_value={NO: True, PART: False})
+    monkeypatch.setattr(tms, "sign_statuses", statuses)
+    connect = partial(transaction, db)
+    with connect() as cur:
+        cur.execute("INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)", (PART, '{"weight":"7.8"}'))
+    enrich(connect)
+    enrich(connect)
+    assert set(statuses.call_args.args[1]) == {NO, PART} and statuses.call_count == 1
+    session.close.assert_called_once()
+    cargo.assert_not_called()
+    with connect() as cur:
+        remaining = dashboard(cur)["rows"]
+        assert [(r["no"], r["weight"]) for r in remaining] == [(PART, "7.8")]
+    call = client(db, 1)
+    with pytest.raises(DriverError):
+        call("claim", orders=[dict(no=NO, version=1)])
+    enrich(connect)
+    cargo.assert_called_once_with(session, PART)
+    assert [r["no"] for r in call("list")["rows"]] == [PART]
+
+
+def test_sign_failure_partial_response_and_retry(db, monkeypatch):
+    from agent.driver_worker import enrich
+
+    connect = partial(transaction, db)
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    statuses = Mock(side_effect=[TimeoutError(), {NO: True}, {PART: True}])
+    monkeypatch.setattr(tms, "sign_statuses", statuses)
+    for expected in [{NO, PART}, {PART}, set()]:
+        enrich(connect)
+        with connect() as cur:
+            current = dashboard(cur)["rows"]
+            assert {r["no"] for r in current} == expected
+            assert all(r["detailError"] and not r["signed"] for r in current)
+            cur.execute("UPDATE driver_tasks SET details=JSON_SET(details,'$.sign_attempt_at',0)")
+    assert statuses.call_args.args[1] == [PART]
+
+
+def test_late_sign_check_cannot_overwrite_claim_or_proof(db, monkeypatch):
+    from agent.driver_worker import enrich
+
+    connect = partial(transaction, db)
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+
+    def race(session, numbers):
+        with connect() as cur:
+            cur.execute("INSERT INTO driver_tasks(tracking_number,revision,driver_id) VALUES(%s,2,1)", (NO,))
+            cur.execute("INSERT INTO driver_tasks(tracking_number,proof_id) VALUES(%s,'photo')", (PART,))
+        return {no: True for no in numbers}
+
+    monkeypatch.setattr(tms, "sign_statuses", race)
+    enrich(connect)
+    with connect() as cur:
+        cur.execute("SELECT COUNT(*) n FROM driver_tasks WHERE details IS NULL")
+        assert cur.fetchone()["n"] == 2
 
 
 def test_accounts_and_claims(db):
@@ -577,7 +687,8 @@ def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
     )
     assert (card(first, PART)["total"], card(first, PART)["arrived"]) == (2, 1)
     calls = []
-    monkeypatch.setattr(tms, "session", lambda: (object(), None))
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    monkeypatch.setattr(tms, "sign_statuses", lambda s, numbers: {PART: False})
 
     def fake(s, no):
         calls.append(no)
