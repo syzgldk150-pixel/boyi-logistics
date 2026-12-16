@@ -33,7 +33,7 @@ def statement(cur, did):
         )
     cur.execute(
         """SELECT i.tracking_number,i.arrival_date,i.settlement_id,i.delivery_fee,i.extra_fee,
-        i.value_added_total,i.payable_total,i.ronghui_detail_json,s.status settled,
+        i.value_added_total,i.payable_total,i.ronghui_detail_json,i.driver_to_pay,s.status settled,
         l.delivery_fee line_delivery,l.extra_fee line_extra,l.value_added_total line_value,
         l.payable_total line_payable,l.to_pay_amount line_collect
         FROM finance_delivery_bill_items i
@@ -55,7 +55,9 @@ def statement(cur, did):
                 r["value_added_total"],
                 r["extra_fee"],
                 r["payable_total"],
-                to_pay_from_types(detail) if isinstance(detail, list) else None,
+                r["driver_to_pay"] if r["driver_to_pay"] is not None else (
+                    to_pay_from_types(detail) if isinstance(detail, list) else None
+                ),
             )
         )
         entry = dict(

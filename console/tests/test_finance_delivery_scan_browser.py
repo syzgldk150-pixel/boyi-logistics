@@ -101,6 +101,8 @@ def _open(browser, posts, html=None):
         if action == "query":
             # R002 已分给李师傅；R003 到货表有、融辉没结算（不在账单里）。
             data = _bill(codes=body["codes"], items={"R002": {"status": "open", "revision": 1, "driver_id": 4}}, drivers=drivers)
+        elif action == "driver-manual":
+            data = {"tracking_number": body["tracking_number"], "payable_total": "15.50"}
         elif action == "assign":
             data = {"results": [{"tracking_number": item["tracking_number"], "ok": True} for item in body["items"]],
                     "succeeded": len(body["items"]), "failed": 0, "driver_id": 3,
@@ -179,6 +181,8 @@ def test_camera_scan_beeps_and_lists_code_with_driver_fee(browser):
         assert page.get_attribute("[data-ds-flash]", "data-tone") == "ok"
         page.wait_for_function(f"!document.querySelector(\"[data-ds-item='{code}']\").dataset.wait")
         assert "不在账单里" in _item(page, code).inner_text()
+        assert "需人工确认" in page.inner_text("[data-ds-toast]")
+        assert page.get_attribute("[data-ds-toast]", "data-tone") == "warn"
         # 画面下方叠着最新一单：单号和不能结算的原因
         assert code in page.inner_text("[data-ds-last]") and page.get_attribute("[data-ds-last]", "data-ok") == "false"
         assert posts[0] == ("query", {"codes": [code], "request_id": posts[0][1]["request_id"]})
@@ -443,3 +447,30 @@ def test_draft_read_failure_preserves_local_scans_and_can_retry(browser):
         page.wait_for_selector("[data-ds-draft-hint]:has-text('按月')")
         assert "29.75" in _item(page, "R001").inner_text()
         assert not errors
+
+
+def test_manual_scan_requires_explicit_confirmation(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.select_option("[data-ds-driver]", "3")
+        page.fill("[data-ds-manual] input", "R003")
+        page.click("[data-ds-manual] button")
+        page.wait_for_selector("[data-ds-manual-add]")
+        assert "人工确认" in _item(page, "R003").inner_text()
+        assert page.is_disabled("[data-ds-save]")
+        page.click("[data-ds-manual-add]")
+        page.click("[data-manual-close]")
+        assert not any(action == "driver-manual" for action, _ in posts)
+        page.click("[data-ds-manual-add]")
+        dialog = page.locator(".delivery-manual")
+        assert dialog.locator("[name=tracking_number]").input_value() == "R003"
+        assert dialog.locator("[name=arrival_date]").input_value()
+        for field, value in (("settlement_weight", "35"), ("delivery_fee", "15.5"), ("value_added_total", "0"),
+                             ("extra_fee", "0"), ("to_pay_amount", "50")):
+            dialog.locator(f"[name={field}]").fill(value)
+        dialog.locator("[type=submit]").click()
+        page.wait_for_selector("[data-ds-result][data-tone=ok]")
+        written = [body for action, body in posts if action == "driver-manual"]
+        assert len(written) == 1 and written[0]["confirmed"] is True and written[0]["driver_id"] == 3
+        assert "15.50" in page.inner_text("[data-ds-result]") and not errors

@@ -302,10 +302,23 @@
       const bill = await request("/finance/delivery-bills/query", { method: "POST", body: { codes: batch } });
       const rows = new Map((bill.rows || []).map((row) => [row.tracking_number, row]));
       const absent = new Map((bill.codes?.absent || []).map((item) => [item.tracking_number, item.reason]));
+      const unsettled = new Map((bill.unsettled || []).map((row) => [row.tracking_number, row]));
+      const missing = new Set((bill.missing_in_arrival || []).map((row) => row.tracking_number));
+      let manualCount = 0;
       for (const code of batch) {
         if (entries.get(code) !== asked.get(code)) continue; // 查询期间已移除或切换草稿
         if (rows.has(code)) entries.set(code, { code, state: "row", row: rows.get(code), snapshot: bill.snapshot_id });
-        else entries.set(code, { code, state: "absent", reason: absent.get(code) || "不在派件账单里" });
+        else if (absent.has(code) || unsettled.has(code) || missing.has(code)) {
+          const reason = absent.get(code) || (missing.has(code) ? "融辉已有派费，到货表缺单" : "大祥S站没有这单的付派送费");
+          entries.set(code, { code, state: "absent", reason, date: unsettled.get(code)?.arrival_date });
+          manualCount += 1;
+        } else entries.set(code, { code, state: "error", reason: "账单核对结果不完整，请重试。" });
+      }
+      if (manualCount) {
+        // 读码成功与结算核对是两个结果，保留刚扫到的单号，另响低音提醒人工核实。
+        const subject = batch.length === 1 ? `扫到 ${batch[0]}，` : `${manualCount} 单`;
+        beep(330, 0.12, 0.15);
+        toast(`${subject}需人工确认，请核对后手动存入。`, "warn");
       }
     } catch (error) {
       for (const code of batch) if (entries.get(code) === asked.get(code)) entries.set(code, { code, state: "error", reason: error.message });
@@ -320,13 +333,13 @@
   function classify(entry, driver) {
     if (entry.state === "loading") return { ok: false, wait: true, tag: "查询中…" };
     if (entry.state === "error") return { ok: false, tag: "查询失败", reason: entry.reason, retry: true };
-    if (entry.state === "absent") return { ok: false, tag: "不在账单里", reason: entry.reason };
+    if (entry.state === "absent") return { ok: false, tag: "不在账单里", reason: entry.reason + "，需人工确认" };
     const row = entry.row;
     if (row.settlement_id != null) return { ok: false, tag: "已结算", reason: `已在结算单 #${row.settlement_id} 里` };
     const mine = driver && driver.id != null && row.driver_id === driver.id;
     if (row.driver_id != null && !mine) return { ok: false, tag: "已分给别人", reason: `已分给 ${row.driver_name || "别的司机"}` };
     if (row.draft_id && !entry.saved) return { ok: false, tag: "已有草稿", reason: `已在「${row.draft_name}」中` };
-    if (entry.saved) return { ok: true, tag: "已存入草稿" };
+    if (entry.saved) return { ok: true, tag: row.entry_source === "manual" ? "手工单 · 已存入草稿" : "已存入草稿" };
     if (row.status === "confirmed") return { ok: true, tag: "已确认" };
     if (!row.can_confirm) {
       const why = (row.problems || []).join("；") || "这单现在不能确认";
@@ -378,6 +391,7 @@
           ${entry.editing && extraEditable(entry) ? extraForm(entry) : ""}` : ""}
         <div class="ds-item-sub"><span class="ds-tag" data-ok="${verdict.ok}">${esc(verdict.tag)}</span>
           ${verdict.reason ? `<span class="ds-reason">${esc(verdict.reason)}</span>` : ""}
+          ${canManage && entry.state === "absent" ? `<button type="button" class="ds-link" data-ds-manual-add="${esc(entry.code)}">手动存入</button>` : ""}
           ${verdict.retry ? `<button type="button" class="ds-link" data-ds-retry="${esc(entry.code)}">重试</button>` : ""}
           ${!entry.editing && extraEditable(entry) ? `<button type="button" class="ds-link" data-ds-extra="${esc(entry.code)}">其他增值费</button>` : ""}
           ${!entry.saved || canManage ? `<button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="${entry.saved ? "移出" : "删除"} ${esc(entry.code)}">${entry.saved ? "移出" : "删除"}</button>` : ""}</div></li>`);
@@ -454,8 +468,29 @@
     setTimeout(() => item.classList.remove("is-new"), 1200);
   }
 
-  els.list.addEventListener("click", (event) => {
+  els.list.addEventListener("click", async (event) => {
     if (running) return;
+    const manual = event.target.closest("[data-ds-manual-add]");
+    if (manual && canManage && !draftLoading && !draftProblem) {
+      const entry = entries.get(manual.dataset.dsManualAdd);
+      const driver = chosenDriver();
+      if (!driver?.id) { toast("请先选一位已有司机。", "warn"); return; }
+      if (entry?.state !== "absent") return;
+      running = true;
+      stopCamera();
+      draw();
+      try {
+        const saved = await window.DeliveryManual.add({ driver, draft, code: entry.code, date: entry.date, request });
+        if (!saved) return;
+        if (draft) await readDraft(draft.id);
+        else entries.delete(entry.code);
+        els.result.hidden = false;
+        els.result.dataset.tone = "ok";
+        els.result.textContent = `${entry.code} 已手动存入${draft ? `「${draft.name}」` : `${driver.name}的未分组运单`}，应付 ${saved.payable_total} 元。`;
+      } catch (failure) { showDraftError(failure); }
+      finally { running = false; draw(); }
+      return;
+    }
     const remove = event.target.closest("[data-ds-remove]");
     if (remove) {
       const entry = entries.get(remove.dataset.dsRemove);

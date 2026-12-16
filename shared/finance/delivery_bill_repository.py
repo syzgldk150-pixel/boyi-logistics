@@ -21,6 +21,7 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from shared.finance.db import fetchall, fetchone, json_text
+from shared.finance.delivery_adjustments import DeliveryAdjustmentsMixin, driver_to_pay
 from shared.finance.delivery_bills import (
     MAX_BATCH,
     parse_driver_id,
@@ -30,7 +31,6 @@ from shared.finance.delivery_bills import (
     parse_settings,
     parse_value_added,
     segments_text,
-    to_pay_from_types,
 )
 from shared.finance.delivery_drafts import (
     DeliveryDraftsMixin, draft_list, draft_number, draft_owners, lock_draft, occupied, return_to_draft, settlement_items,
@@ -43,7 +43,7 @@ _ITEM_COLUMNS = (
     "tracking_number, arrival_date, status, billing_date, fee_kinds_json, values_json, manual_json, fee_result_json,"
     " value_added_total, extra_fee, extra_fee_reason, extra_fee_by, extra_fee_at, fees_updated_by, fees_updated_at, ronghui_amount, settlement_weight, pieces, delivery_fee,"
     " delivery_rule_id, delivery_steps_json, payable_total, confirmed_by, confirmed_at, revision,"
-    " driver_id, assigned_by, assigned_at, settlement_id"
+    " driver_id, assigned_by, assigned_at, settlement_id, entry_source, driver_to_pay, driver_edited"
 )
 _RULE_COLUMNS = (
     "id, driver_id, effective_from, segments_json, rounding, content_json, value_added_json, status, note, created_by,"
@@ -80,7 +80,7 @@ def _rule_view(row: Mapping[str, Any]) -> dict[str, Any]:
             "retired_by": row.get("retired_by"), "retired_at": _iso(row.get("retired_at")), "revision": int(row["revision"])}
 
 
-class DeliveryBillsMixin(DeliveryDraftsMixin):
+class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin):
     """派件账单的读写；``self._read`` / ``self._write`` 来自 ``FinanceRepository``。"""
 
     # -- 读 --------------------------------------------------------------------------------
@@ -149,6 +149,8 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
     @staticmethod
     def _item_view(row: Mapping[str, Any]) -> dict[str, Any]:
         return {"tracking_number": row["tracking_number"], "arrival_date": _iso(row["arrival_date"]), "status": row["status"],
+                "entry_source": row["entry_source"], "driver_to_pay": _amount(row.get("driver_to_pay")),
+                "driver_edited": bool(row["driver_edited"]),
                 "billing_date": _iso(row["billing_date"]), "fee_kinds": _load(row["fee_kinds_json"]) or [],
                 "values": _load(row["values_json"]) or {}, "manual": _load(row["manual_json"]) or {},
                 "fee_result": _load(row["fee_result_json"]), "value_added_total": _amount(row["value_added_total"]),
@@ -273,7 +275,7 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
 
     @staticmethod
     def _lock_item(cursor: Any, tracking_number: str) -> dict[str, Any] | None:
-        cursor.execute("SELECT status, revision, value_added_total, extra_fee, driver_id, settlement_id, delivery_rule_id"
+        cursor.execute("SELECT status, revision, value_added_total, extra_fee, driver_id, settlement_id, delivery_rule_id, entry_source, driver_edited"
                        " FROM finance_delivery_bill_items WHERE tracking_number=%s FOR UPDATE", (tracking_number,))
         return fetchone(cursor)
 
@@ -299,6 +301,8 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
         def work(cursor: Any) -> dict[str, Any]:
             item = self._lock_item(cursor, tracking_number)
             if reconfirm:
+                if item and (item["entry_source"] == "manual" or item["driver_edited"]):
+                    raise FinanceError("DELIVERY_MANUAL_LOCKED", "手工单或已手改的结算行不能自动重算。")
                 if item is None or item["status"] != "confirmed":
                     raise FinanceError("DELIVERY_BILL_NOT_CONFIRMED", "这单还没有确认，不需要刷新。")
                 if item["settlement_id"] is not None:
@@ -434,11 +438,13 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
             if item["settlement_id"] is not None:
                 raise FinanceError("DELIVERY_BILL_SETTLED",
                                    f"这单已在司机结算单 #{item['settlement_id']} 里，不能撤销确认；要改请先作废那张结算单。")
+            if item["entry_source"] == "manual":
+                raise FinanceError("DELIVERY_MANUAL_LOCKED", "手工结算行请在司机结算列表修改。")
             owner = draft_owners(cursor, [tracking_number]).get(tracking_number)
             if owner:
                 raise occupied(owner)
             cursor.execute("UPDATE finance_delivery_bill_items SET status='open', ronghui_amount=NULL, ronghui_detail_json=NULL,"
-                           " settlement_weight=NULL, pieces=NULL, delivery_fee=NULL, delivery_rule_id=NULL,"
+                           " settlement_weight=NULL, pieces=NULL, delivery_fee=NULL, delivery_rule_id=NULL,driver_to_pay=NULL,driver_edited=0,"
                            " delivery_steps_json=NULL, value_added_total=0, payable_total=NULL, confirmed_by=NULL,"
                            " confirmed_at=NULL,"
                            " revision=revision+1 WHERE tracking_number=%s", (tracking_number,))
@@ -654,12 +660,13 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
             for row in fetchall(cursor):
                 view = self._item_view(row)
                 line = {key: view[key] for key in ("tracking_number", "arrival_date", "pieces", "settlement_weight",
+                                                   "entry_source", "driver_edited",
                                                    "delivery_fee", "value_added_total", "extra_fee", "extra_fee_reason",
                                                    "payable_total", "confirmed_by",
                                                    "confirmed_at", "assigned_by", "assigned_at", "revision")}
                 if row["status"] == "confirmed":
                     # 到付与生成结算单同一取法：确认时存下的融辉“派到付款”取反，只列出、不进应付（2026-12-08）。
-                    to_pay = to_pay_from_types(_load(row.get("ronghui_detail_json")))
+                    to_pay = driver_to_pay(row)
                     line["to_pay_amount"] = _amount(to_pay)
                     totals["to_pay"] += to_pay
                     confirmed.append(line)
@@ -711,8 +718,8 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
             for index in range(0, len(codes), 500):
                 chunk = codes[index:index + 500]
                 marks = ",".join(["%s"] * len(chunk))
-                cursor.execute(f"SELECT {_ITEM_COLUMNS} FROM finance_delivery_bill_items WHERE tracking_number IN ({marks})"
-                               " ORDER BY tracking_number FOR UPDATE", tuple(chunk))
+                cursor.execute(f"SELECT {_ITEM_COLUMNS}, ronghui_detail_json FROM finance_delivery_bill_items"
+                               f" WHERE tracking_number IN ({marks}) ORDER BY tracking_number FOR UPDATE", tuple(chunk))
                 rows.update({row["tracking_number"]: row for row in fetchall(cursor)})
             problems = []
             for code in codes:
@@ -734,15 +741,8 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
                 if owners:
                     raise occupied(next(iter(owners.values())))
             selected = [rows[code] for code in codes]
-            # 到付取确认时存下的融辉分项（只列出、不进应付，2026-12-03）。
-            to_pay_by_code: dict[str, Decimal] = {}
-            for index in range(0, len(codes), 500):
-                chunk = codes[index:index + 500]
-                marks = ",".join(["%s"] * len(chunk))
-                cursor.execute(f"SELECT tracking_number, ronghui_detail_json FROM finance_delivery_bill_items"
-                               f" WHERE tracking_number IN ({marks})", tuple(chunk))
-                for detail in fetchall(cursor):
-                    to_pay_by_code[detail["tracking_number"]] = to_pay_from_types(_load(detail["ronghui_detail_json"]))
+            # 人工录入的到付只影响司机结算，融辉原明细保持不变。
+            to_pay_by_code = {row["tracking_number"]: driver_to_pay(row) for row in selected}
             to_pay_total = sum(to_pay_by_code.values(), Decimal("0"))
             delivery = sum((Decimal(str(row["delivery_fee"] or 0)) for row in selected), Decimal("0"))
             value_added = sum((Decimal(str(row["value_added_total"] or 0)) for row in selected), Decimal("0"))
@@ -764,7 +764,7 @@ class DeliveryBillsMixin(DeliveryDraftsMixin):
                                [(settlement_id, row["tracking_number"], row["arrival_date"], row["pieces"],
                                  row["settlement_weight"], row["delivery_fee"], row["value_added_total"],
                                  row["extra_fee"] or 0, row["extra_fee_reason"] or "", row["payable_total"],
-                                 to_pay_by_code.get(row["tracking_number"], Decimal("0")), row["confirmed_by"],
+                                 to_pay_by_code[row["tracking_number"]], row["confirmed_by"],
                                  row["confirmed_at"]) for row in selected])
             for index in range(0, len(codes), 500):
                 chunk = codes[index:index + 500]

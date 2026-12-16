@@ -77,7 +77,7 @@ async def calculate(connection, finance, arrivals_reader, invocations):
                     """UPDATE driver_tasks SET estimate=%s,calculated_at=UTC_TIMESTAMP()
                     WHERE tracking_number=%s AND driver_id=%s AND proof_id=%s""",
                     (
-                        json.dumps(result.get(no, {"reason": "未找到大祥 S 站到货日期"})),
+                        json.dumps(result.get(no, {"reason": "未找到每日到货表日期"})),
                         no,
                         task["driver_id"],
                         task["proof_id"],

@@ -4,11 +4,12 @@
 {% block body_class %}finance-page platform-bills-page delivery-bills-page{% endblock %}
 {% block breadcrumb %}派件账单{% endblock %}
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261216-drafts">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261216-manual">
+<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261216-edit">{% endblock %}
 
 {% block content %}
-{# 派件账单（2026-11-24）：每日到货表里大祥S站的单 ∩ 融辉结算明细里已有“付派送费”的单。
+{# 派件账单（2026-11-24）：每日到货表全部原目的站 ∩ 大祥S站融辉结算明细里已有“付派送费”的单。
    每次查询都实时读融辉，Agent 组好账单后在本次查询内（30 分钟）确认；页面不计算金额。
    2026-11-26：增值费、其他收入取融辉结算明细；配送方式为自提等的单不算派送费。 #}
 <section class="pb db" data-delivery-bills data-can-manage="{{ 'true' if can_manage else 'false' }}"
@@ -212,4 +213,5 @@
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/finance_delivery_bills.js?v=20261216-by-code"></script>{% endblock %}
+<script src="/static/delivery_manual.js?v=20261216-manual"></script>
+<script src="/static/finance_delivery_bills.js?v=20261216-edit"></script>{% endblock %}

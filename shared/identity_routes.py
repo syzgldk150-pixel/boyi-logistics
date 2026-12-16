@@ -77,7 +77,8 @@ def console_permission(method: str, path: str) -> str:
                      or any(_under(path, f"/finance/payroll/{part}") for part in ("settings", "departments", "items", "social"))
                      or (path.startswith("/finance/vouchers/") and path.endswith("/cancel"))
                      or path in {"/finance/delivery-bills/rules", "/finance/delivery-bills/settings"}
-                     or (path.startswith("/finance/delivery-bills/rules/") and path.endswith(("/retire", "/value-added")))
+                     or (path.startswith("/finance/delivery-bills/rules/") and path.endswith((
+                         "/retire", "/value-added", "/effective-date", "/effective-date/preview")))
                      or (path.startswith("/finance/delivery-bills/driver-settlements/") and path.endswith(("/void", "/edit")))):
         return SUPER_ADMIN
     if not read and (path == "/finance/books" or path.startswith("/finance/books/")):
@@ -182,8 +183,10 @@ def agent_permission(method: str, path: str) -> str:
         return "customer_service:view"  # 投诉/仲裁页的完整列表：只读
     if _under(path, "/internal/v1/admin/receipt-shares"):
         return "receipt.share:operate"
+    if _under(path, "/internal/v1/admin/finance/delivery-bills"):
+        return console_permission(method, path.removeprefix("/internal/v1/admin"))
     if _under(path, "/internal/v1/admin/finance"):
-        return _level("finance", read or path == "/internal/v1/admin/finance/delivery-bills/query")
+        return _level("finance", read)
     if path == "/internal/v1/admin/handbook-try":
         return "handbook:view"  # 试问 only reads: the same answer the robot would give, nothing sent or written
     if _under(path, "/internal/v1/admin/fee-quotes"):

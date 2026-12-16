@@ -197,6 +197,10 @@ def _open(browser, posts):
                      "confirm": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
                                  "succeeded": 2, "failed": 0, "bill": _bill()},
                      "rules": {"rule_id": 6, **{"rules": [_saved_rule()]}},
+                     "rules/5/effective-date/preview": {"previous": "2026-11-01", "effective_from": body.get("effective_from"),
+                                                        "affected": 4, "confirmed": 3, "preview_hash": "abc"},
+                     "rules/5/effective-date": {"id": 5, "revision": 2},
+                     "driver-edits": {"updated": 1},
                      "rules/5/value-added": {"id": 5, "revision": 2, "rules": [_saved_rule()], **VA_INFO},
                      "drivers": {"id": 3, "name": body.get("name"), "status": "active", "revision": 1, "drivers": [DRIVER]},
                      "assign": {"results": [{"tracking_number": "R001", "ok": True}, {"tracking_number": "R002", "ok": True}],
@@ -705,4 +709,52 @@ def test_edit_unpaid_returns_to_named_draft(browser):
         page.wait_for_function("document.querySelectorAll('dialog[open] [data-bf-input]').length === 0")
         assert calls[-1]["action"] == "extra" and calls[-1]["amount"] == "5.25"
         assert calls[-1]["reason"] == "搬运" and calls[-1]["items"] == [{"tracking_number": "R001", "revision": 3}]
+        assert not errors
+
+
+def test_rule_date_and_editable_driver_cells(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-open-rules]")
+        page.click("[data-db-date-open]")
+        page.locator("[data-db-date-edit] input[type=date]").evaluate(
+            """input => {input.value = '2026-10-01'; input.dispatchEvent(new Event('change', {bubbles:true}));}""")
+        page.click("[data-db-date-save]")
+        page.wait_for_selector("[data-db-date-open]:visible")
+        # 保存后自动试算可能先于断言完成，按动作核对两次日期请求。
+        dates = [p for p in posts if p[0].startswith("rules/5/effective-date")]
+        assert [p[0] for p in dates] == ["rules/5/effective-date/preview", "rules/5/effective-date"]
+        assert dates[1][1]["preview_hash"] == "abc" and dates[1][1]["expected_revision"] == 1
+        page.click("[data-db-rules] [data-db-close]")
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        cells = page.locator("[data-db-cell]")
+        cells.first.wait_for()
+        assert cells.count() == 6
+        page.dblclick('[data-db-cell="delivery_fee"]')
+        fee = page.locator('[data-db-cell="delivery_fee"] input')
+        fee.fill("18.25")
+        fee.press("Tab")
+        page.fill('[data-db-cell="value_added_total"] input', "12.75")
+        page.dblclick('[data-db-cell="to_pay_amount"]')
+        page.fill('[data-db-cell="to_pay_amount"] input', "25")
+        assert page.inner_text("[data-db-line-total]") == "31.00"
+        assert "25.00" in page.inner_text(".db-settle-bar") and page.is_disabled("[data-db-settle]")
+        page.dblclick('[data-db-cell="extra_fee"]')
+        page.locator('[data-db-cell="extra_fee"] input').first.fill("2.50")
+        assert page.is_disabled("[data-db-grid-save]")
+        page.fill("[data-db-reason]", "搬运")
+        assert page.inner_text("[data-db-line-total]") == "33.50"
+        page.click("[data-db-grid-save]")
+        page.wait_for_selector("[data-db-grid-tools]", state="hidden")
+        edits = [p[1] for p in posts if p[0] == "driver-edits"]
+        assert len(edits) == 1 and edits[0]["items"] == [{
+            "tracking_number": "R001", "revision": 3,
+            "changes": {"delivery_fee": "18.25", "value_added_total": "12.75", "extra_fee": "2.50",
+                        "extra_fee_reason": "搬运", "to_pay_amount": "25"}}]
+        page.dblclick('[data-db-cell="settlement_weight"]')
+        page.fill('[data-db-cell="settlement_weight"] input', "50")
+        page.click("[data-db-grid-cancel]")
+        assert "45.5" in page.inner_text('[data-db-cell="settlement_weight"]')
         assert not errors

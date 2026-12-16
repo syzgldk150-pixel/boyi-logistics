@@ -1781,7 +1781,7 @@ def _agent_business_actions(business_service, runtime, loop, identity_access):
 
 
 def _station_arrivals(start, end, through):
-    """派件账单：每日到货表里邵阳大祥S站的单（tools 只能由组合根注入）。"""
+    """派件账单：全部原目的站的首次到货日期，本站归属由融辉派费确定（tools 只能由组合根注入）。"""
     from tools.daily_sign_store import list_station_arrivals
 
     return list_station_arrivals(start, end, through=through)

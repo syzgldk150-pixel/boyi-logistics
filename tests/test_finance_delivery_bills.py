@@ -446,3 +446,17 @@ def test_settlement_remarks_are_shown_per_type_but_not_part_of_amounts():
     assert summary["remarks"] == {"付其他费用": ["【自动扣款】拆托费"], "付清点费收入": ["【自动扣款】码放费"]}
     assert summary["value_added"] == Decimal("35")
     assert all("remarks" not in item for item in _type_view(summary["types"]))
+
+
+def test_station_ownership_uses_actual_delivery_settlement_even_after_transfer():
+    all_sites = [{**a, "destination_station": "其他原目的站"} for a in arrivals()]
+    entries = settlement_entries([settle("R001", "付派送费", "20.53"), settle("R002", "付上楼费收入", "2"),
+                                  {**settle("R003", "付派送费", "18"), "BL_DEL": "是"}])
+    inputs = dict(arrivals=all_sites, settlements=entries, known_arrivals=[], missing_dates=[], settings=SETTINGS,
+                  rules=[rule()], items={})
+    monthly = build_bill(**inputs)
+    assert [r["tracking_number"] for r in monthly["rows"]] == ["R001"]
+    assert monthly["summary"]["arrival_count"] == 1 and monthly["unsettled"] == []
+    scanned = build_bill(**inputs, codes=["R003", "R001", "R002"])
+    assert scanned["codes"]["absent"] == [] and scanned["rows"] == monthly["rows"]
+    assert [r["tracking_number"] for r in scanned["unsettled"]] == ["R003", "R002"]

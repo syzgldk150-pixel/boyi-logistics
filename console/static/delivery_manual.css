@@ -1,0 +1,14 @@
+.delivery-manual { width: min(540px, calc(100vw - 24px)); max-height: 90dvh; padding: 0; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--line-subtle); border-radius: var(--r-control); }
+.delivery-manual form { display: grid; gap: 12px; padding: 18px; font-size: var(--fs-body); }
+.delivery-manual :is(h2, p) { margin: 0; overflow-wrap: anywhere; }
+.delivery-manual h2 { font-size: 18px; }
+.delivery-manual [role="alert"] { color: var(--status-danger); }
+.delivery-manual-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.delivery-manual label { display: grid; min-width: 0; gap: 4px; }
+.delivery-manual input { width: 100%; min-width: 0; height: 36px; padding: 4px 8px; border-radius: var(--r-control); border: 1px solid var(--line-strong); background: var(--bg-surface); color: inherit; font: inherit; }
+.delivery-manual footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (max-width: 767px) {
+  .delivery-manual :is(input, button) { min-height: 44px; font-size: 16px; }
+  .delivery-manual form { padding: 14px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  .delivery-manual-grid label:nth-child(-n+2), .delivery-manual-grid label:last-child { grid-column: 1 / -1; }
+}

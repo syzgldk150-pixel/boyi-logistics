@@ -263,12 +263,21 @@ def test_station_arrivals_for_codes_takes_first_date_per_code(monkeypatch):
     assert result["arrivals"] == [{"tracking_number": "R00024795592", "arrival_date": "2026-11-13", "goods_name": "家具",
                                    "package_type": "", "delivery_method": "派送"}]
     assert result["known"] == ["R00024795592"] and result["missing_dates"] == []
+    assert "i.destination_station =" not in queries[0][0]
+    ranged = store.list_station_arrivals(dt.date(2026, 11, 1), dt.date(2026, 11, 30), through=dt.date(2026, 11, 30))
+    assert "i.destination_station =" not in queries[2][0] and len(ranged["arrivals"]) == 1
     assert queries[0][1][-2:] == ("R00024795592", "R1") and "IN (%s,%s)" in queries[0][0]
     assert store.list_station_arrivals_for_codes([], through=dt.date(2026, 11, 29))["arrivals"] == []
 
 
 def test_driver_draft_endpoints(setup):
     client, finance, _ = setup
+    for action, method in (("driver-manual", "add_manual_delivery"), ("driver-edits", "edit_delivery_candidates")):
+        setattr(finance, method, lambda data, request_id, actor: {"data": data, "request_id": request_id})
+        assert client.post(f"{BASE}/{action}", json={"request_id": "abc", "driver_id": 3}).json()["data"] == {
+            "request_id": "abc", "data": {"driver_id": 3}}
+    for suffix in ("effective-date", "effective-date/preview"):
+        assert client.post(f"{BASE}/rules/1/{suffix}", json={}).status_code == 500
     finance.change_delivery_draft = lambda data, request_id, actor: {"data": data, "request_id": request_id}
     body = {"driver_id": 3, "action": "create", "name": "测试月"}
     assert client.post(f"{BASE}/driver-drafts", json={**body, "request_id": "abc"}).json()["data"] == {

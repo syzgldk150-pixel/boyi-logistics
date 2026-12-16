@@ -5,7 +5,7 @@ The request middleware already checked the live identity against
 GET, operate for POST); changing the 派送费 rule or the settings also needs a super
 administrator, re-checked here.
 
-A query composes the bill once: the 每日到货表 rows of 邵阳大祥S站 (``arrivals_reader``,
+A query composes the bill once: the 每日到货表 rows across original destinations (``arrivals_reader``,
 injected because this package may not import ``tools``), the Ronghui 结算明细 of the 大祥S站
 account read live through the ordinary business service (``delivery-bill-settlements``,
 which also records the account use), the 派送费 rule versions and what people saved
@@ -14,7 +14,8 @@ snapshot: confirming, saving 增值费 and revoking name the snapshot and act on
 server composed, never on amounts sent by the browser; after each write the snapshot is
 rebuilt from the same platform data and fresh database state. Since 2026-11-26 增值费 and
 其他收入 come straight from the 融辉 结算明细 (the 结算类型 lists are in the settings) and
-配送方式 such as 自提 carry no 派送费; nothing is entered by hand any more.
+配送方式 such as 自提 carry no automatic 派送费. Explicit driver edits and manually confirmed
+driver-only entries are audited separately and never replace Ronghui receipts.
 Since 2026-12-03 a row can carry a manual 其他增值费 (``/extra-fee``: amount ≥ 0 with a reason, counted in the
 payable, editable only before confirmation).
 Since 2026-12-03 ``/refresh`` re-reads 融辉 for given 单号 and re-confirms the confirmed, unsettled rows with the
@@ -435,6 +436,22 @@ def create_delivery_bills_router(
         return await run(lambda: run_in_threadpool(lambda: finance().change_delivery_draft(
             body, request_id=request_id, actor=_finance_actor(actor))))
 
+    @router.post("/driver-manual")
+    async def manual_candidate(request: Request):
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+        request_id = body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().add_manual_delivery(
+            body, request_id=request_id, actor=_finance_actor(actor))))
+
+    @router.post("/driver-edits")
+    async def edit_candidates(request: Request):
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+        request_id = body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().edit_delivery_candidates(
+            body, request_id=request_id, actor=_finance_actor(actor))))
+
     @router.get("/driver-settlements/candidates")
     async def settlement_candidates(request: Request, driver_id: str = "", start: str = "", end: str = "",
                                     draft_id: str = ""):
@@ -603,6 +620,21 @@ def create_delivery_bills_router(
             return {**result, **rules_view()}
 
         return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/rules/{rule_id}/effective-date/preview")
+    async def preview_rule_date(rule_id: int, request: Request):
+        super_admin_provider(request)
+        body = _dict(await request.json())
+        body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().preview_delivery_rule_date(rule_id, body)))
+
+    @router.post("/rules/{rule_id}/effective-date")
+    async def change_rule_date(rule_id: int, request: Request):
+        actor = super_admin_provider(request)
+        body = _dict(await request.json())
+        request_id = body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().update_delivery_rule_date(
+            rule_id, body, request_id=request_id, actor=_finance_actor(actor))))
 
     @router.post("/rules/{rule_id}/value-added")
     async def rule_value_added(rule_id: int, request: Request):

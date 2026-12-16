@@ -4,12 +4,13 @@
 {% block body_class %}finance-page delivery-scan-page{% endblock %}
 {% block breadcrumb %}扫码分单结算{% endblock %}
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261216-drafts">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261216-manual">
+<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261216-drafts">{% endblock %}
 
 {% block content %}
 {# 手机扫码分单结算（用户 2026-12-02）：连续扫主单条形码 → 每单实时显示派费（应付司机＝派送费＋增值费，
    由 Agent 按单号查派件账单得出）→ 选司机 → 分给司机、确认、生成这位司机的结算单。
-   不在账单里、已分给别的司机、已在结算单里、确认不了的单只列出来，不处理。 #}
+   不在账单的单须人工核实再手动存入，查询失败、已分给其他司机或已经结算的单不能直接保存。 #}
 <section class="ds" data-delivery-scan data-can-manage="{{ 'true' if can_manage else 'false' }}">
   <a class="ds-back" href="/modules/finance/delivery-bills">‹ 返回派件账单</a>
 
@@ -80,4 +81,5 @@
 <script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/finance_delivery_scan.js?v=20261216-drafts"></script>{% endblock %}
+<script src="/static/delivery_manual.js?v=20261216-manual"></script>
+<script src="/static/finance_delivery_scan.js?v=20261216-manual"></script>{% endblock %}

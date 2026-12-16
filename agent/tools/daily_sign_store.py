@@ -990,8 +990,8 @@ def _business_day(value: Any) -> date:
     return date.fromisoformat(str(value)[:10])
 
 
-def list_station_arrivals(start: date, end: date, *, through: date, station: str = TARGET_STATION) -> dict[str, Any]:
-    """财务“派件账单”：每日到货表（到货统计的生效成功运行）里目的站为 ``station`` 的单。只读。
+def list_station_arrivals(start: date, end: date, *, through: date) -> dict[str, Any]:
+    """财务“派件账单”：每日到货表只提供首次到货信息，归属按融辉实际付派送费判断。
 
     历史未齐单会在之后几天的统计里继续出现，每单只按第一次出现的日期计。返回第一次出现在
     ``start``–``end`` 的单（到货表日期）、截至 ``through`` 出现过的全部单号（核对“融辉已结算但
@@ -1005,14 +1005,13 @@ def list_station_arrivals(start: date, end: date, *, through: date, station: str
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT i.tracking_number, r.business_date, i.goods_name, i.package_type, i.delivery_method
+                SELECT i.tracking_number, r.business_date, i.goods_name, i.package_type, i.delivery_method, i.destination_station
                 FROM arrival_stat_items i
                 JOIN arrival_stat_runs r ON r.run_id = i.run_id
                 WHERE r.status = 'success' AND r.is_active = TRUE AND r.business_date <= %s
-                  AND i.destination_station = %s
                 ORDER BY r.business_date, r.id
                 """,
-                (through, station),
+                (through,),
             )
             first: dict[str, dict[str, Any]] = {}
             for row in cursor.fetchall() or []:
@@ -1021,6 +1020,7 @@ def list_station_arrivals(start: date, end: date, *, through: date, station: str
                     first[code] = {
                         "tracking_number": code,
                         "arrival_date": _business_day(row.get("business_date")),
+                        "destination_station": clean_text(row.get("destination_station")),
                         "goods_name": clean_text(row.get("goods_name")),
                         "package_type": clean_text(row.get("package_type")),
                         "delivery_method": clean_text(row.get("delivery_method")),
@@ -1048,8 +1048,8 @@ def list_station_arrivals(start: date, end: date, *, through: date, station: str
     }
 
 
-def list_station_arrivals_for_codes(codes: list[str], *, through: date, station: str = TARGET_STATION) -> dict[str, Any]:
-    """派件账单按单号查询（2026-11-29）：这些单在每日到货表（目的站 ``station``）里第一次出现的日期，
+def list_station_arrivals_for_codes(codes: list[str], *, through: date) -> dict[str, Any]:
+    """派件账单按单号查询（2026-11-29）：这些单在每日到货表（全部原始目的站）里第一次出现的日期，
     不限日期范围；返回同 :func:`list_station_arrivals`，``missing_dates`` 为找到的最早到最晚日期之间缺统计的日期。"""
     wanted = sorted({clean_text(code).upper() for code in codes if clean_text(code)})
     if not wanted:
@@ -1068,10 +1068,10 @@ def list_station_arrivals_for_codes(codes: list[str], *, through: date, station:
                     FROM arrival_stat_items i
                     JOIN arrival_stat_runs r ON r.run_id = i.run_id
                     WHERE r.status = 'success' AND r.is_active = TRUE AND r.business_date <= %s
-                      AND i.destination_station = %s AND i.tracking_number IN ({','.join(['%s'] * len(part))})
+                      AND i.tracking_number IN ({','.join(['%s'] * len(part))})
                     ORDER BY r.business_date, r.id
                     """,
-                    (through, station, *part),
+                    (through, *part),
                 )
                 for row in cursor.fetchall() or []:
                     code = clean_text(row.get("tracking_number")).upper()

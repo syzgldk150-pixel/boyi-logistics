@@ -178,7 +178,7 @@
       ${bill.codes ? `<span><em>单号</em>只看上传的 ${bill.codes.count} 个</span>` : ""}`;
     renderStrip();
     const notices = [];
-    if (bill.by_codes && !bill.settlement_read) notices.push('<p data-tone="warn">上传的单号在每日到货表（目的站本站）里都没有，所以没有去读融辉结算。</p>');
+    if (bill.by_codes && !bill.settlement_read) notices.push('<p data-tone="warn">上传的单号在每日到货表里都没有，所以没有去读融辉结算。</p>');
     if (bill.codes?.absent.length) notices.push(`<p data-tone="warn">上传的单号里有 ${bill.codes.absent.length} 个不在这次账单里。<button type="button" class="pb-link" data-db-show="absent">查看</button></p>`);
     if (bill.missing_dates.length) notices.push(`<p data-tone="warn">每日到货表缺这些日期的统计：${esc(bill.missing_dates.join("、"))}，这几天的单不会出现在账单里。</p>`);
     if (summary.unsettled_count) notices.push(`<p>到货表里还有 ${summary.unsettled_count} 单融辉未结算派送费，不进账单。<button type="button" class="pb-link" data-db-show="unsettled">查看</button></p>`);
@@ -445,7 +445,7 @@
           <td>${row.types.length ? row.types.map((item) => `${esc(item.type)} ${esc(money(item.amount))}`).join("；") : "—"}</td></tr>`).join("")}</tbody></table>`;
     } else {
       title.textContent = `融辉已结算但每日到货表没有（${bill.missing_in_arrival.length} 单）`;
-      body.innerHTML = `<p class="db-hint">这些单在融辉有“付派送费”，但每日到货表（目的站${esc(bill.station)}）里任何日期都没有，派件账单不会列出，请核对到货统计。</p>
+      body.innerHTML = `<p class="db-hint">这些单在融辉有“付派送费”，但每日到货表里任何日期都没有，派件账单不会列出，请核对到货统计。</p>
         <table class="pb-table db-mini"><thead><tr><th>单号</th><th>派送费结算日期</th><th>融辉结算金额</th></tr></thead><tbody>
         ${bill.missing_in_arrival.map((row) => `<tr><td>${esc(row.tracking_number)}</td><td>${esc(row.settled_on)}</td><td class="num">${esc(money(row.ronghui_amount))}</td></tr>`).join("")}</tbody></table>`;
     }
@@ -500,7 +500,13 @@
     const retire = superAdmin && rule.status === "active" && !rule.confirmed_count
       ? `<button type="button" class="pb-link" data-db-retire="${rule.id}" data-revision="${rule.revision}">作废</button>` : "";
     return `<article class="db-rule-card" data-db-rule-card>
-      <header><b>${esc(rule.effective_from)} 起执行</b>${badge}${retire}</header>
+      <header><b>${esc(rule.effective_from)} 起执行</b>${badge}${superAdmin && rule.status === "active"
+        ? `<button type="button" class="pb-link" data-db-date-open>修改执行日期</button>` : ""}${retire}</header>
+      ${superAdmin && rule.status === "active" ? `<div class="db-date-edit" data-db-date-edit hidden>
+        <label class="pb-field">新执行日期<input type="date" value="${esc(rule.effective_from)}" required></label>
+        <button type="button" class="primary-btn" data-db-date-save="${rule.id}" data-revision="${rule.revision}">查看影响并保存</button>
+        <button type="button" class="ghost-btn" data-db-date-cancel>取消</button>
+        <span class="db-error" role="alert" hidden></span></div>` : ""}
       ${ruleTable(rule)}
       <p class="db-va-summary">${vaSummary(rule)}${superAdmin && rule.status === "active"
         ? ` <button type="button" class="pb-link" data-db-va-open="${rule.id}">修改</button>` : ""}</p>
@@ -664,6 +670,39 @@
   }
   $("[data-db-open-rules]").addEventListener("click", () => openRules(""));
   $("[data-db-rules-list]").addEventListener("click", async (event) => {
+    const card = event.target.closest("[data-db-rule-card]");
+    const editor = card?.querySelector("[data-db-date-edit]");
+    if (editor && event.target.closest("[data-db-date-open], [data-db-date-cancel]")) {
+      const opener = $("[data-db-date-open]", card);
+      editor.hidden = !editor.hidden;
+      opener.hidden = !editor.hidden;
+      $(".db-error", editor).hidden = true;
+      if (editor.hidden) opener.focus();
+      else $("button:not([hidden]), input:not([hidden])", editor)?.focus();
+      return;
+    }
+    const dateSave = event.target.closest("[data-db-date-save]");
+    if (dateSave && !dateSave.disabled) {
+      const input = $("input[type=date]", editor);
+      const error = $(".db-error", editor);
+      const path = `/finance/delivery-bills/rules/${dateSave.dataset.dbDateSave}/effective-date`;
+      const body = { effective_from: input.value, expected_revision: Number(dateSave.dataset.revision) };
+      error.hidden = true;
+      editor.inert = true;
+      dateSave.disabled = true;
+      try {
+        const impact = await request(path + "/preview", { method: "POST", body });
+        if (!els.rules.open || !editor.isConnected || editor.hidden) return;
+        if (!impact?.preview_hash || impact.effective_from !== body.effective_from) throw new Error("影响范围读取失败，请重试。");
+        const ok = await boyiAsk(`执行日期从 ${impact.previous} 调整为 ${impact.effective_from}？\n已保存运单中，${impact.affected} 单适用的规则会变化，其中 ${impact.confirmed} 单已确认。已确认的金额保持不变，未确认的单下次查询按新日期计算。`, { ok: "确认修改" });
+        if (!ok || !els.rules.open || !editor.isConnected || editor.hidden) return;
+        await request(path, { method: "POST", write: true, body: { ...body, preview_hash: impact.preview_hash } });
+        if (editor.isConnected && els.rules.open) await loadRules();
+        tell("执行日期已修改，已确认金额保持不变。");
+      } catch (failure) { error.textContent = failure.message; error.hidden = false; }
+      finally { editor.inert = false; dateSave.disabled = false; }
+      return;
+    }
     const open = event.target.closest("[data-db-va-open]");
     const list = $("[data-db-rules-list]");
     if (open) {
@@ -985,13 +1024,24 @@
     function draftOptions() {
       return (candidates.drafts || []).map((draft) => `<option value="${draft.id}" ${draft.id === activeDraft?.id ? "selected" : ""}>${esc(draft.name)} · ${draft.item_count} 单</option>`).join("");
     }
+    const editLabels = { arrival_date: "到货表日期", settlement_weight: "结算重量", delivery_fee: "派送费",
+      value_added_total: "增值费", extra_fee: "其他增值费", to_pay_amount: "到付" };
+    function gridCell(row, key) {
+      const value = row[key] ?? (key === "extra_fee" ? "0" : null);
+      const text = value == null ? "—" : key === "arrival_date" ? value : key === "settlement_weight" ? `${weight(value)} kg` : money(value);
+      const edit = canManage ? `data-db-cell="${key}" tabindex="0" aria-label="${esc(row.tracking_number)} ${editLabels[key]} ${esc(text)}"` : "";
+      const extra = activeDraft && canManage && key === "extra_fee"
+        ? ` <button class="pb-link" type="button" data-db-draft-action="extra" data-code="${esc(row.tracking_number)}" aria-label="修改 ${esc(row.tracking_number)} 其他增值费">修改</button>` : "";
+      return `<td class="num" ${edit}>${esc(text)}${extra}</td>`;
+    }
     function drawDriver(driver, history) {
       const totals = chosenTotals();
       const all = candidates.confirmed.length > 0 && candidates.confirmed.every((row) => chosen.has(row.tracking_number));
-      const rows = candidates.confirmed.map((row) => `<tr>
+      const rows = candidates.confirmed.map((row, index) => `<tr data-db-line="${index}">
         ${canManage ? `<td class="db-pick"><label><input type="checkbox" data-db-choose="${esc(row.tracking_number)}" aria-label="结算 ${esc(row.tracking_number)}" ${chosen.has(row.tracking_number) ? "checked" : ""}></label></td>` : ""}
-        <td>${esc(row.tracking_number)}</td><td>${esc(row.arrival_date)}</td><td class="num">${esc(weight(row.settlement_weight))} kg</td>
-        ${amountCell(row.delivery_fee)}${amountCell(row.value_added_total)}${activeDraft && canManage ? `<td class="num"><button class="pb-link" type="button" data-db-draft-action="extra" data-code="${esc(row.tracking_number)}" aria-label="修改 ${esc(row.tracking_number)} 其他增值费">${esc(money(row.extra_fee))} 修改</button></td>` : amountCell(row.extra_fee ?? 0)}${amountCell(row.payable_total)}${amountCell(row.to_pay_amount ?? 0)}</tr>`).join("");
+        <td>${esc(row.tracking_number)}${row.entry_source === "manual" ? ' <span class="db-badge">手工单</span>' : row.driver_edited ? ' <span class="db-badge">已手改</span>' : ""}</td>
+        ${["arrival_date", "settlement_weight", "delivery_fee", "value_added_total", "extra_fee"].map((key) => gridCell(row, key)).join("")}
+        <td class="num" data-db-line-total>${esc(money(row.payable_total))}</td>${gridCell(row, "to_pay_amount")}</tr>`).join("");
       const pending = candidates.pending.length ? `<details class="db-pending" data-scroll-region data-scroll-label="待确认运单"><summary data-tone="warn">还有 ${candidates.pending.length} 单分给了这位司机但没确认，不会结算</summary>
         <p class="db-hint">在账单里按司机筛选这位司机，确认后再来结算。</p>
         <table class="pb-table db-mini"><thead><tr><th>单号</th><th>到货表日期</th><th>分配</th></tr></thead><tbody>
@@ -1031,8 +1081,16 @@
             ${candidates.drafts?.length ? `<label class="pb-field">追加到<select data-db-add-to aria-label="追加到草稿"><option value="">选择已有草稿</option>${draftOptions()}</select></label>
             <button type="button" class="ghost-btn" data-db-draft-action="add">加入所选单</button>` : ""}`}
         </div>` : ""}
+        ${canManage ? `<div class="db-grid-tools">
+          <button type="button" class="ghost-btn" data-db-manual>新增结算行</button>
+          ${rows ? '<span class="db-hint">双击或按回车修改，手机点按。日期和重量改后请核对派送费。</span>' : ""}</div>` : ""}
         <div class="db-cand-head"><h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元${candidates.totals.to_pay != null ? `，到付 ${esc(money(candidates.totals.to_pay))} 元` : ""}）</h4>
           ${canManage && candidates.confirmed.length ? `<button type="button" class="ghost-btn" data-db-refresh-amounts title="按融辉最新结算明细和当前派送费规则重算所选单，其他增值费照旧">刷新金额</button>` : ""}</div>
+        <div class="db-grid-tools" data-db-grid-tools hidden>
+          <button type="button" class="primary-btn" data-db-grid-save>保存修改</button>
+          <button type="button" class="ghost-btn" data-db-grid-cancel>取消修改</button>
+          <span class="db-hint" data-db-grid-count aria-live="polite"></span>
+          <span class="db-error" data-db-grid-error role="alert" hidden></span></div>
         ${lastRefresh && lastRefresh.driver === current ? window.DeliveryRefresh.html(lastRefresh.result) : ""}
         ${candidates.confirmed.length ? `<div class="pb-table-wrap db-table-wrap db-table-wrap--short"><table class="pb-table db-mini"><thead><tr>
           ${canManage ? `<th class="db-pick"><label><input type="checkbox" data-db-choose-all aria-label="全选可结算的单" ${all ? "checked" : ""}></label></th>` : ""}
@@ -1111,6 +1169,149 @@
       if (all) all.checked = candidates.confirmed.every((row) => chosen.has(row.tracking_number));
       if (box.dataset.dbChooseAll !== undefined) $$("[data-db-choose]", mainBox).forEach((item) => { item.checked = box.checked; });
     });
+    // 编辑过程中保留原始行和版本，保存前不提交，不允许切换司机或直接生成结算单。
+    const opened = new Map();
+    let gridBusy = false;
+    const controls = () => $$("[data-db-grid-tools] button", mainBox);
+    function lockGrid(locked) {
+      for (const control of $$("button, select, input", els.drivers)) {
+        if (control.closest("[data-db-grid-tools], [data-db-cell] input, .bdp")) continue;
+        if (locked && !control.disabled) { control.disabled = true; control.dataset.gridLock = ""; }
+        else if (!locked && control.hasAttribute("data-grid-lock")) {
+          control.disabled = false;
+          delete control.dataset.gridLock;
+        }
+      }
+      $("[data-db-grid-tools]", mainBox).hidden = !locked;
+    }
+    function gridError(message) {
+      const node = $("[data-db-grid-error]", mainBox);
+      node.textContent = message;
+      node.hidden = !message;
+    }
+    function gridPreview() {
+      const edits = new Map();
+      let problem = "";
+      for (const [cell, original] of opened) {
+        const { row, input, reason } = original;
+        const field = cell.dataset.dbCell;
+        const raw = input.value.trim();
+        const date = field === "arrival_date";
+        const amount = date ? null : window.DeliveryManual.amount(raw);
+        const invalid = date ? !raw : amount === null;
+        const changed = date ? raw !== row[field] : (row[field] == null && field !== "extra_fee") || amount !== units(row[field]);
+        if (reason) reason.hidden = amount == null || amount === 0n;
+        if (invalid || (reason && !reason.hidden && !reason.value.trim())) {
+          problem ||= `${row.tracking_number} ${invalid ? `请检查${editLabels[field]}` : "请填写其他增值费原因"}。`;
+          continue;
+        }
+        if (!changed && !(reason && !reason.hidden && reason.value.trim() !== (row.extra_fee_reason || ""))) continue;
+        if (!edits.has(row)) edits.set(row, {});
+        edits.get(row)[field] = raw;
+        if (reason) edits.get(row).extra_fee_reason = reason.hidden ? "" : reason.value.trim();
+      }
+      let payable = 0n, toPay = 0n, selected = 0n, selectedToPay = 0n;
+      const items = [];
+      for (const row of candidates.confirmed) {
+        const patch = edits.get(row);
+        const merged = { ...row, ...patch };
+        const sum = units(merged.delivery_fee) + units(merged.value_added_total) + units(merged.extra_fee);
+        if (patch) items.push({ tracking_number: row.tracking_number, revision: row.revision, changes: patch });
+        payable += sum; toPay += units(merged.to_pay_amount);
+        if (chosen.has(row.tracking_number)) { selected += sum; selectedToPay += units(merged.to_pay_amount); }
+      }
+      for (const [cell, { row }] of opened) {
+        const merged = { ...row, ...edits.get(row) };
+        $("[data-db-line-total]", cell.parentElement).textContent = problem ? "待计算"
+          : money(fromUnits(units(merged.delivery_fee) + units(merged.value_added_total) + units(merged.extra_fee)));
+      }
+      $(".db-cand-head h4", mainBox).textContent = problem ? "可结算金额待计算" :
+        `可结算（${candidates.confirmed.length} 单，合计 ${money(fromUnits(payable))} 元，到付 ${money(fromUnits(toPay))} 元）`;
+      $(".db-settle-bar span", mainBox).innerHTML = problem ? "待计算" :
+        settleBarText({ count: chosen.size, payable: selected, toPay: selectedToPay });
+      $("[data-db-grid-count]", mainBox).textContent = `已修改 ${items.length} 单，尚未保存`;
+      $("[data-db-grid-save]", mainBox).disabled = gridBusy || !items.length || Boolean(problem);
+      gridError(problem);
+      return { items, problem, payable, toPay };
+    }
+    function editCell(cell) {
+      if (!canManage || draftBusy || gridBusy || !cell || !candidates) return;
+      if (opened.has(cell)) { opened.get(cell).input.focus(); return; }
+      const field = cell.dataset.dbCell;
+      const row = candidates.confirmed[Number(cell.parentElement.dataset.dbLine)];
+      const date = field === "arrival_date";
+      const value = row[field] ?? (field === "extra_fee" ? "0" : "");
+      if (!opened.size) lockGrid(true);
+      const html = gridCell(row, field);
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      cell.innerHTML = `<input class="db-search" ${date ? 'type="date"' : 'inputmode="decimal"'} aria-label="${esc(row.tracking_number)} ${editLabels[field]}" value="${esc(date ? value : weight(value))}">`
+        + (field === "extra_fee" ? `<input class="db-search" data-db-reason maxlength="200" placeholder="其他增值费原因" aria-label="其他增值费原因" value="${esc(row.extra_fee_reason || "")}">` : "");
+      const input = $("input", cell);
+      opened.set(cell, { row, input, html: template.content.firstElementChild.innerHTML, reason: $("[data-db-reason]", cell) });
+      cell.addEventListener("input", gridPreview);
+      cell.addEventListener("change", gridPreview);
+      gridPreview();
+      input.focus();
+      if (!date) input.select();
+    }
+    mainBox.addEventListener("dblclick", (event) => {
+      if (!event.target.closest("button, input")) editCell(event.target.closest("[data-db-cell]"));
+    });
+    mainBox.addEventListener("click", (event) => {
+      if (window.matchMedia("(pointer: coarse)").matches && event.target.matches("[data-db-cell]")) editCell(event.target);
+    });
+    mainBox.addEventListener("keydown", (event) => {
+      const cell = event.target.closest("[data-db-cell]");
+      if (!cell || event.isComposing || event.repeat || event.target.closest("button")) return;
+      if (event.key === "Enter" && event.target === cell) { event.preventDefault(); editCell(cell); return; }
+      if (!opened.has(cell) || !["Enter", "Tab"].includes(event.key) || gridBusy) return;
+      const reason = opened.get(cell).reason;
+      if (reason && !reason.hidden && event.target !== reason && !event.shiftKey) {
+        event.preventDefault(); reason.focus(); return;
+      }
+      const cells = event.key === "Enter" ? $$(`[data-db-cell="${cell.dataset.dbCell}"]`, mainBox) : $$("[data-db-cell]", mainBox);
+      const next = cells[cells.indexOf(cell) + (event.shiftKey ? -1 : 1)];
+      if (next || event.key === "Enter") {
+        event.preventDefault();
+        if (next) editCell(next); else $("[data-db-grid-save]", mainBox).focus();
+      }
+    });
+    function cancelGrid() {
+      for (const [cell, { html, row }] of opened) {
+        cell.innerHTML = html;
+        cell.removeEventListener("input", gridPreview);
+        cell.removeEventListener("change", gridPreview);
+        $("[data-db-line-total]", cell.parentElement).textContent = money(row.payable_total);
+      }
+      opened.clear();
+      lockGrid(false);
+      $(".db-cand-head h4", mainBox).textContent = `可结算（${candidates.confirmed.length} 单，合计 ${money(candidates.totals.payable)} 元，到付 ${money(candidates.totals.to_pay)} 元）`;
+      $(".db-settle-bar span", mainBox).innerHTML = settleBarText(chosenTotals());
+    }
+    els.drivers.addEventListener("cancel", (event) => {
+      if (opened.size) { event.preventDefault(); if (!gridBusy) cancelGrid(); }
+    });
+    async function saveGrid() {
+      if (gridBusy || !opened.size) return;
+      const { items, problem, payable, toPay } = gridPreview();
+      if (problem || !items.length) return;
+      const id = current;
+      const scope = activeDraft ? { draft_id: activeDraft.id, draft_revision: activeDraft.revision } : {};
+      gridBusy = true;
+      controls().forEach((button) => { button.disabled = true; });
+      const table = $("[data-db-line]", mainBox).closest("table");
+      table.inert = true;
+      try {
+        if (!await boyiAsk(`保存 ${items.length} 单修改？当前列表应付共 ${money(fromUnits(payable))} 元，到付共 ${money(fromUnits(toPay))} 元。只修改司机结算记录，不回写融辉。`, { ok: "保存修改" })) return;
+        await request("/finance/delivery-bills/driver-edits", { method: "POST", write: true, body: { driver_id: id, ...scope, items } });
+        cancelGrid();
+        lastRefresh = null;
+        tell(`已保存 ${items.length} 单修改。`);
+        await refresh(id);
+      } catch (error) { gridError(error.message); }
+      finally { gridBusy = false; table.inert = false; controls().forEach((button) => { button.disabled = false; }); }
+    }
     async function changeDraft(action, button) {
       if (draftBusy || !canManage || !candidates) return;
       const id = current;
@@ -1170,7 +1371,20 @@
       const driver = drivers.find((item) => item.id === current);
       try {
         if (draftBusy) return;
-        if (button.dataset.dbDraftAction) {
+        if (button.matches("[data-db-grid-save]")) { await saveGrid(); return; }
+        if (button.matches("[data-db-grid-cancel]")) { if (!gridBusy) cancelGrid(); return; }
+        if (opened.size) return;
+        if (button.matches("[data-db-manual]")) {
+          draftBusy = true;
+          try {
+            const saved = await window.DeliveryManual.add({ driver, draft: activeDraft, request });
+            if (saved && current === driver.id && els.drivers.open) {
+              tell(`${saved.tracking_number} 已存入，手工单应付 ${money(saved.payable_total)} 元。`);
+              range.start = ""; range.end = ""; lastRefresh = null;
+              await refresh();
+            }
+          } finally { draftBusy = false; }
+        } else if (button.dataset.dbDraftAction) {
           await changeDraft(button.dataset.dbDraftAction, button);
         } else if (button.matches("[data-db-cand-apply]")) {
           range.start = $("[data-db-cand-start]", mainBox).value; range.end = $("[data-db-cand-end]", mainBox).value;

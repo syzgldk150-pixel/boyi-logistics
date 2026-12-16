@@ -34,6 +34,10 @@ _POSTS = {
     # 刷新金额（2026-12-03）：按单号重读融辉，已确认没结算的单按最新数据重新确认
     "refresh": ("/refresh", ("codes",), 110, True),
     "drivers": ("/drivers", ("name",), 20, True),
+    "driver-manual": ("/driver-manual", ("driver_id", "draft_id", "draft_revision", "tracking_number", "confirmed",
+                                         "arrival_date", "settlement_weight", "delivery_fee", "value_added_total",
+                                         "extra_fee", "extra_fee_reason", "to_pay_amount"), 30, True),
+    "driver-edits": ("/driver-edits", ("driver_id", "draft_id", "draft_revision", "items"), 60, True),
     "driver-drafts": ("/driver-drafts", ("driver_id", "action", "draft_id", "expected_revision", "name", "items", "amount", "reason"), 60, True),
     "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note", "draft_id", "draft_revision"), 60, True),
     "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id", "value_added"), 20, True),
@@ -124,6 +128,11 @@ class FinanceDeliveryBillsServiceMixin:
     def _handle_delivery_bills_post(self, handler: BaseHTTPRequestHandler, action: str, item_id: str | None = None) -> None:
         if action == "rules/retire":
             agent_path, fields, timeout, with_request = f"/rules/{quote(str(item_id), safe='')}/retire", ("expected_revision",), 20, True
+        elif action in {"rules/effective-date", "rules/effective-date/preview"}:
+            preview = action.endswith("/preview")
+            agent_path = f"/rules/{quote(str(item_id), safe='')}/effective-date" + ("/preview" if preview else "")
+            fields = ("expected_revision", "effective_from") + (() if preview else ("preview_hash",))
+            timeout, with_request = 30, not preview
         elif action == "rules/value-added":
             agent_path, fields, timeout, with_request = (f"/rules/{quote(str(item_id), safe='')}/value-added",
                                                          ("expected_revision", "value_added"), 20, True)

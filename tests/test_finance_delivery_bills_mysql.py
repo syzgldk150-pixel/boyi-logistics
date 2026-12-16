@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -609,3 +610,109 @@ def test_unpaid_edit_checks_each_snapshot_even_when_total_still_matches(repo, da
         repo.change_driver_settlement(key, "edit", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
     assert repo.driver_settlement(key)["status"] == "settled"
     assert not repo.driver_settlement_candidates(driver)["drafts"]
+
+
+def test_date_preview_scope_overlap_stale_and_confirmed_amounts(repo):
+    driver, items = _saved_deliveries(repo)
+    first = add_rule(repo, effective="2026-11-25", driver_id=driver)
+    add_rule(repo, effective="2026-12-01", driver_id=driver)
+    data = {"expected_revision": 1, "effective_from": "2026-12-02"}
+    preview = repo.preview_delivery_rule_date(first["id"], data)
+    # 12 月 1 日已有另一版规则，移动日期只影响 11 月 30 日那单。
+    assert preview["affected"] == preview["confirmed"] == 1
+    with pytest.raises(FinanceError, match="已有在用"):
+        repo.preview_delivery_rule_date(first["id"], {**data, "effective_from": "2026-12-01"})
+    with pytest.raises(FinanceError, match="影响范围"):
+        repo.update_delivery_rule_date(first["id"], {**data, "preview_hash": "stale"}, request_id=rid(), actor=ACTOR)
+    before = repo.driver_settlement_candidates(driver)
+    payload = {**data, "preview_hash": preview["preview_hash"]}
+    request_id = rid()
+    updated = repo.update_delivery_rule_date(first["id"], payload, request_id=request_id, actor=ACTOR)
+    assert updated["revision"] == 2 and updated["previous"] == "2026-11-25"
+    assert repo.update_delivery_rule_date(first["id"], payload, request_id=request_id, actor=ACTOR) == updated
+    assert repo.driver_settlement_candidates(driver) == before
+    with pytest.raises(FinanceError, match="规则已变化"):
+        repo.update_delivery_rule_date(first["id"], payload, request_id=rid(), actor=ACTOR)
+    assert len(items) == 2
+
+
+def test_driver_edits_and_manual_row_are_atomic_and_reach_settlement(repo):
+    driver, items = _saved_deliveries(repo)
+    draft = _draft(repo, driver, "create", name="测试", items=items)
+    values = {"arrival_date": "2026-11-02", "settlement_weight": "60.5", "delivery_fee": "20",
+              "value_added_total": "4.5", "extra_fee": "1.25", "extra_fee_reason": "搬运", "to_pay_amount": "50"}
+    scope = {"driver_id": driver, "draft_id": draft["id"], "draft_revision": draft["revision"]}
+    manual = {**scope, **values, "tracking_number": "manual001", "confirmed": True}
+    with pytest.raises(FinanceValidationError):
+        repo.add_manual_delivery({**manual, "confirmed": False}, request_id=rid(), actor=ACTOR)
+    key = rid()
+    saved = repo.add_manual_delivery(manual, request_id=key, actor=ACTOR)
+    assert repo.add_manual_delivery(manual, request_id=key, actor=ACTOR) == saved
+    assert saved["tracking_number"] == "MANUAL001"
+    scope["draft_revision"] += 1
+    with pytest.raises(FinanceError, match="已有记录"):
+        repo.add_manual_delivery({**manual, **scope}, request_id=rid(), actor=ACTOR)
+    data = {**scope, "items": [{**items[0], "changes": values}, {**items[1], "changes": {"to_pay_amount": "0"}}]}
+    with pytest.raises(FinanceError):
+        repo.edit_delivery_candidates({"driver_id": driver, "items": data["items"]}, request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError):
+        repo.edit_delivery_candidates({**data, "items": [data["items"][0], {**data["items"][1], "revision": 99}]},
+                                      request_id=rid(), actor=ACTOR)
+    assert repo.delivery_items(["R001"])["R001"]["arrival_date"] == "2026-11-30"
+    with pytest.raises(FinanceValidationError):
+        repo.edit_delivery_candidates({**scope, "items": [{**items[0], "changes": {"payable_total": "0"}}]},
+                                      request_id=rid(), actor=ACTOR)
+    edited = repo.edit_delivery_candidates(data, request_id=rid(), actor=ACTOR)
+    assert edited["updated"] == 2
+    assert Decimal(edited["changes"][0]["before"]["to_pay_amount"]) == Decimal("300")
+    result = repo.driver_settlement_candidates(driver, draft_id=draft["id"])
+    rows = {r["tracking_number"]: r for r in result["confirmed"]}
+    assert len(rows) == 3 and rows["R001"]["payable_total"] == rows["MANUAL001"]["payable_total"] == "25.7500"
+    assert rows["MANUAL001"]["entry_source"] == "manual" and rows["R001"]["driver_edited"]
+    assert rows["R001"]["arrival_date"] == "2026-11-02" and rows["R001"]["settlement_weight"] == "60.5000"
+    assert result["totals"]["to_pay"] == "100.0000"
+    assert repo.delivery_items(["MANUAL001"])["MANUAL001"]["ronghui_amount"] is None
+    settlement = _settle(repo, driver, [{"tracking_number": code, "revision": r["revision"]} for code, r in rows.items()],
+                         result["drafts"][0])
+    detail = repo.driver_settlement(settlement["id"])
+    assert detail["to_pay_total"] == "100.0000" and detail["payable_total"] == result["totals"]["payable"]
+    with pytest.raises(FinanceError):
+        repo.edit_delivery_candidates({"driver_id": driver, "items": [{**items[0], "revision": rows["R001"]["revision"],
+                                                                       "changes": {"delivery_fee": "99"}}]},
+                                      request_id=rid(), actor=ACTOR)
+
+
+def test_ungrouped_driver_edits_preserve_override_and_protect_refresh(repo):
+    driver, items = _saved_deliveries(repo, 1)
+    payload = {"driver_id": driver, "items": [{**items[0], "changes": {"delivery_fee": "22", "to_pay_amount": "0"}}]}
+    key = rid()
+    result = repo.edit_delivery_candidates(payload, request_id=key, actor=ACTOR)
+    assert result == repo.edit_delivery_candidates(payload, request_id=key, actor=ACTOR)
+    current = bill(repo)["rows"]
+    assert current[0]["to_pay_amount"] == "0.0000" and current[0]["delivery_fee"] == "22.0000"
+    writes, report = refresh_plan(["R001"], current, bill(repo, fresh=True)["rows"])
+    assert not writes and report[0]["outcome"] == "skipped"
+
+
+def test_manual_driver_write_uses_delivery_capability_and_rejects_duplicates(database, repo):
+    from concurrent.futures import ThreadPoolExecutor
+
+    driver = repo.create_delivery_driver({"name": "补录司机"}, request_id=rid(), actor=ACTOR)["id"]
+    payload = {"tracking_number": "XM011", "driver_id": driver, "confirmed": True, "arrival_date": "2026-11-01",
+               "settlement_weight": "18.5", "delivery_fee": "11", "value_added_total": "0", "extra_fee": "0",
+               "extra_fee_reason": "", "to_pay_amount": "0"}
+
+    def save():
+        store = FinanceRepository(lambda: database._connection(), capability="delivery")
+        try:
+            return store.add_manual_delivery(payload, request_id=rid(), actor=ACTOR)["tracking_number"]
+        except FinanceError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(lambda _: save(), range(2))) == ["DELIVERY_ALREADY_EXISTS", "XM011"]
+    assert len(repo.driver_settlement_candidates(driver)["confirmed"]) == 1
+    for field, invalid in (("extra_fee", "1"), ("delivery_fee", "-1"), ("settlement_weight", "1e2"),
+                           ("arrival_date", "2026-11-31"), ("to_pay_amount", ""), ("value_added_total", "1.23456")):
+        with pytest.raises(FinanceValidationError):
+            repo.add_manual_delivery({**payload, field: invalid}, request_id=rid(), actor=ACTOR)

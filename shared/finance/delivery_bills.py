@@ -2,7 +2,7 @@
 
 2026-11-24 用户定的口径：
 
-- 账单行＝每日到货表（到货统计，``arrival_stat_*``）里目的站为邵阳大祥S站的单，且在融辉
+- 账单行＝每日到货表（到货统计，``arrival_stat_*``）里出现过的单（不限原目的站），且在融辉
   “预付款管理 / 结算明细查询”（大祥S站账号）里已有“付派送费”记录（只算融辉已结算的单）。
   到货表日期取该单第一次出现在每日到货表的日期；派送、自提、预约自提全部都算。
 - “融辉结算金额”＝该单所有以“付”开头的结算类型之和（融辉付给网点的派件收入：派送费、折让、
@@ -539,6 +539,8 @@ def refresh_plan(codes: Sequence[str], current: Sequence[Mapping[str, Any]],
         elif row.get("settlement_id") is not None:
             results.append({"tracking_number": code, "outcome": "skipped",
                             "message": f"已在司机结算单 #{row['settlement_id']} 里，不能刷新；要改请先作废那张结算单。"})
+        elif row.get("entry_source") == "manual" or row.get("driver_edited"):
+            results.append({"tracking_number": code, "outcome": "skipped", "message": "手工单或已手改，保留人工核对的金额。"})
         elif not again[code].get("can_confirm"):
             reason = "；".join(again[code].get("problems") or ()) or "按最新数据现在不能确认。"
             results.append({"tracking_number": code, "outcome": "failed", "message": f"没有刷新：{reason}"})
@@ -564,7 +566,7 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                missing_dates: Sequence[str], settings: Mapping[str, Any], rules: Sequence[Mapping[str, Any]],
                items: Mapping[str, Mapping[str, Any]], codes: Sequence[str] | None = None,
                drivers: Mapping[int, str] | None = None) -> dict[str, Any]:
-    """账单行与汇总。``arrivals`` 是日期范围内第一次出现在每日到货表的大祥S站单（已去重）；
+    """账单行与汇总。``arrivals`` 是日期范围内第一次出现在每日到货表的单（已去重）；
     ``known_arrivals`` 是融辉已结算单号里在每日到货表任何日期出现过的；``items`` 是已保存的记录。
     ``codes``（批量上传的单号）给了就只看这些单：账单行、未结算、到货表缺单和汇总都只算清单里的，
     清单里没进任何一类的单列在 ``codes.absent`` 并写明原因。``drivers`` 是司机编号到名字（2026-12-01 分给司机），
@@ -596,7 +598,9 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
         base = {"tracking_number": code, "arrival_date": day.isoformat(), "goods_name": arrival.get("goods_name") or "",
                 "delivery_method": method, "package_type": arrival.get("package_type") or ""}
         if not summary["settled"]:
-            unsettled.append({**base, "types": _type_view(summary["types"])})
+            # 日期查询只提醒本站原定到货的待结算单。明确上传/扫描的单号始终给出核对结果。
+            if wanted is not None or arrival.get("destination_station", STATION_NAME) == STATION_NAME:
+                unsettled.append({**base, "types": _type_view(summary["types"])})
             continue
         problems = list(summary["problems"])
         confirmed = item.get("status") == "confirmed"
@@ -609,7 +613,17 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
             steps = list(item.get("delivery_steps") or [])
             value_total = Decimal(str(item.get("value_added_total") or "0"))
             payable = Decimal(str(item["payable_total"]))
-            if Decimal(str(item["ronghui_amount"])) != summary["amount"]:
+            if item.get("entry_source") == "manual" or item.get("driver_edited"):
+                base["arrival_date"] = item["arrival_date"]
+                summary["settlement_weight"] = (None if item.get("settlement_weight") is None
+                                                else Decimal(str(item["settlement_weight"])))
+                if item.get("driver_to_pay") is not None:
+                    summary["to_pay"] = Decimal(str(item["driver_to_pay"]))
+                steps = ["司机结算行已由人工核对，派送费取保存金额。"]
+                no_fee = fee is None
+            if item.get("entry_source") == "manual":
+                problems.append("这单已有手工结算行，融辉现已结算，请核对原单，勿重复结算。")
+            elif Decimal(str(item["ronghui_amount"])) != summary["amount"]:
                 problems.append(f"融辉结算金额与确认时（{_text(Decimal(str(item['ronghui_amount'])))}）不同，请核对。")
             ready = True
         else:
@@ -649,6 +663,7 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                "difference": _text(summary["amount"] - payable) if payable is not None else None,
                "item_revision": item.get("revision"), "confirmed_by": item.get("confirmed_by"),
                "confirmed_at": item.get("confirmed_at"), "problems": problems,
+               "entry_source": item.get("entry_source", "ronghui"), "driver_edited": bool(item.get("driver_edited")),
                "draft_id": item.get("draft_id"), "draft_name": item.get("draft_name"),
                "driver_id": driver_id, "driver_name": (drivers or {}).get(driver_id) if driver_id is not None else None,
                "settlement_id": item.get("settlement_id"),
@@ -691,14 +706,14 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
             elif code in settlements:
                 reason = "每日到货表里没有这单，融辉明细里也没有“付派送费”"
             else:
-                reason = "每日到货表（目的站本站）里没有这单"
+                reason = "每日到货表里没有这单"
             absent.append({"tracking_number": code, "reason": reason})
         code_view = {"count": len(codes), "absent": absent}
     return {
         "codes": code_view,
         "rows": rows, "unsettled": unsettled, "missing_in_arrival": missing_in_arrival,
         "missing_dates": list(missing_dates),
-        "summary": {"arrival_count": len(arrivals), "settled_count": len(rows), "unsettled_count": len(unsettled),
+        "summary": {"arrival_count": len(rows) + len(unsettled), "settled_count": len(rows), "unsettled_count": len(unsettled),
                     "confirmed_count": counts["confirmed"], "pending_count": counts["pending"],
                     "blocked_count": counts["blocked"], "ronghui_total": _text(totals["ronghui"]),
                     "delivery_total": _text(totals["delivery"]), "value_added_total": _text(totals["value_added"]),

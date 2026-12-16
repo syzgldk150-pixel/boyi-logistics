@@ -182,7 +182,7 @@ def db():
                 ):
                     c.execute(query)
         c.execute(
-            "CREATE TABLE finance_delivery_bill_items (tracking_number VARCHAR(64) PRIMARY KEY, driver_id INT,status VARCHAR(20),arrival_date DATE, settlement_id INT, delivery_fee DECIMAL(20,4),value_added_total DECIMAL(20,4),extra_fee DECIMAL(20,4),payable_total DECIMAL(20,4),ronghui_detail_json JSON)"
+            "CREATE TABLE finance_delivery_bill_items (tracking_number VARCHAR(64) PRIMARY KEY, driver_id INT,status VARCHAR(20),arrival_date DATE, settlement_id INT, delivery_fee DECIMAL(20,4),value_added_total DECIMAL(20,4),extra_fee DECIMAL(20,4),payable_total DECIMAL(20,4),ronghui_detail_json JSON,driver_to_pay DECIMAL(20,4))"
         )
         c.execute("CREATE TABLE finance_delivery_driver_settlements (id INT,driver_id INT,status VARCHAR(12))")
         c.execute(
@@ -320,12 +320,15 @@ def test_flow(db, monkeypatch):
     assert Decimal(preview["preview"]["collect"]) == 75 and len(preview["items"]) == 1
     with transaction(db) as c:
         c.execute(
-            """INSERT INTO finance_delivery_bill_items VALUES (%s,1,'confirmed','2026-01-01',NULL,10,3,2,15,%s)""",
+            """INSERT INTO finance_delivery_bill_items VALUES (%s,1,'confirmed','2026-01-01',NULL,10,3,2,15,%s,NULL)""",
             (NO, json.dumps([{"type": "派到付款", "amount": "-75"}])),
         )
     statement = call("account")
     assert len(statement["items"]) == 1 and Decimal(statement["balance"]) == 15 and Decimal(statement["collect"]) == 75
     assert not other("account")["items"]
+    with transaction(db) as c:
+        c.execute("UPDATE finance_delivery_bill_items SET driver_to_pay=0")
+    assert Decimal(call("account")["collect"]) == 0
     with transaction(db) as c:
         c.execute("UPDATE finance_delivery_bill_items SET driver_id=2")
     conflict = call("account")
@@ -336,6 +339,7 @@ def test_flow(db, monkeypatch):
         c.execute("INSERT INTO finance_delivery_driver_settlement_lines VALUES (1,%s,10,3,2,15,75)", (NO,))
         c.execute("UPDATE finance_delivery_bill_items SET settlement_id=1")
     assert Decimal(call("account")["balance"]) == 15
+    assert Decimal(call("account")["collect"]) == 75
     with transaction(db) as c:
         c.execute("UPDATE finance_delivery_driver_settlements SET status='paid'")
     assert Decimal(call("account")["balance"]) == 0

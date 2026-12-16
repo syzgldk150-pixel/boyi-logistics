@@ -257,7 +257,17 @@ def _settlement_session(monkeypatch, pages):
     extra = ("BILL_CODE", "BALANCE_TYPE", "BALANCE_CUR_MONEY_TEXT", "BALANCE_DATE", "SETTLEMENT_WEIGHT", "PIECE_NUMBER")
     columns = "".join(f'<div header="{field}" field="{field}"></div>' for field in extra)
     monkeypatch.setitem(globals(), "PAGE", PAGE.replace('<div header="流水号"', columns + '<div header="流水号"'))
-    return _ronghui(monkeypatch, pages)
+    session = _ronghui(monkeypatch, pages)
+    monkeypatch.setattr(bills, "_read_user_info", lambda _: {"loginSiteCode": "10001", "loginSiteName": "邵阳大祥S站"})
+    return session
+
+
+def test_delivery_settlements_reject_another_login_station(monkeypatch):
+    session = _settlement_session(monkeypatch, [])
+    monkeypatch.setattr(bills, "_read_user_info", lambda _: {"loginSiteCode": "10002", "loginSiteName": "其他网点"})
+    with pytest.raises(bills.PlatformBillError, match="登录网点"):
+        bills.ronghui_settlement_rows("fake", ["R1"], timeout_sec=10)
+    assert not session.posts
 
 
 def _detail(code, order):

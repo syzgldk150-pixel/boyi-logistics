@@ -47,8 +47,13 @@ def test_permissions():
     assert console_permission("POST", "/finance/delivery-bills/confirm") == "finance:operate"
     assert console_permission("POST", "/finance/delivery-bills/rules/trial") == "finance:operate"
     for path in ("/finance/delivery-bills/rules", "/finance/delivery-bills/settings", "/finance/delivery-bills/rules/3/retire",
-                 "/finance/delivery-bills/rules/3/value-added"):
+                 "/finance/delivery-bills/rules/3/value-added", "/finance/delivery-bills/rules/3/effective-date",
+                 "/finance/delivery-bills/rules/3/effective-date/preview"):
         assert console_permission("POST", path) == SUPER_ADMIN
+        assert agent_permission("POST", "/internal/v1/admin" + path) == SUPER_ADMIN
+    for suffix in ("driver-manual", "driver-edits"):
+        path = "/finance/delivery-bills/" + suffix
+        assert console_permission("POST", path) == agent_permission("POST", "/internal/v1/admin" + path) == "finance:operate"
     assert agent_permission("GET", "/internal/v1/admin/finance/delivery-bills") == "finance:view"
     assert agent_permission("POST", "/internal/v1/admin/finance/delivery-bills/confirm") == "finance:operate"
     assert business_permission("delivery-bill-settlements") == "finance:view"
@@ -67,7 +72,10 @@ def test_routes_dispatch():
     assert mock._handle_delivery_bills_get.call_args.args[1] == "bill"
     assert finance.handle_get(mock, object(), "/finance/delivery-bills/rules", "", {})
     assert mock._handle_delivery_bills_get.call_args.args[1] == "rules"
-    for action in ("query", "confirm", "revoke", "rules", "rules/trial", "settings"):
+    for suffix in ("effective-date", "effective-date/preview"):
+        assert finance.handle_post(mock, object(), "/finance/delivery-bills/rules/12/" + suffix, "", {})
+        assert mock._handle_delivery_bills_post.call_args.args[1:] == ("rules/" + suffix, "12")
+    for action in ("query", "confirm", "revoke", "rules", "rules/trial", "settings", "driver-edits", "driver-manual"):
         assert finance.handle_post(mock, object(), f"/finance/delivery-bills/{action}", "", {})
         assert mock._handle_delivery_bills_post.call_args.args[1] == action
     assert finance.handle_post(mock, object(), "/finance/delivery-bills/rules/12/retire", "", {})

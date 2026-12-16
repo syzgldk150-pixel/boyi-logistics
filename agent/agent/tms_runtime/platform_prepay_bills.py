@@ -485,7 +485,7 @@ SETTLEMENT_MAX_PAGES = 40
 
 def ronghui_settlement_rows(session_profile: str, codes: list[str], *, timeout_sec: int) -> dict[str, Any]:
     """按运单号读大祥 S 站全部结算明细，批次共用同一页面，不传日期条件。"""
-    from shared.finance.delivery_bills import parse_codes
+    from shared.finance.delivery_bills import STATION_NAME, parse_codes
     from shared.finance.errors import FinanceValidationError
 
     # 到货表筛出的单量不受上传文件大小限制，先全局去重再分批。
@@ -499,6 +499,8 @@ def ronghui_settlement_rows(session_profile: str, codes: list[str], *, timeout_s
     page = _ronghui_page(session, timeout_sec)
     info = _read_user_info(session)
     site_code = str(info.get("loginSiteCode") or "")
+    if str(info.get("loginSiteName") or "").strip() != STATION_NAME:
+        raise PlatformBillError("PLATFORM_DATA_INVALID", "融辉当前登录网点不是邵阳大祥S站，请核对业务账号。")
     if not site_code:
         raise PlatformBillError("AUTH_REQUIRED", "融辉账号登录信息缺少网点编号，请到“业务账号”重新登录。")
     grid_id, call_id = RONGHUI_GRIDS["detail"]
