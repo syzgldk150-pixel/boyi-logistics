@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from console.tests import test_handbook_console as handbook_console
+from shared.finance.delivery_bills import parse_rule_form
 from console.tests.test_finance_delivery_bills_browser import CANDIDATES, CONSOLE_DIR, DRIVER, ORIGIN, _bill
 
 # 摄像头替身：getUserMedia 返回画布视频流，画布上是 window.__barcode 的 Code 128 条形码（没有就是白底）。
@@ -62,7 +63,7 @@ def _render(permissions=("finance:view", "finance:operate")):
     return app.sent_html
 
 
-def _open(browser, posts, html=None):
+def _open(browser, posts, html=None, *, driver_rules=()):
     html = html or _render()
     context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
     context.add_init_script(FAKE_CAMERA)
@@ -100,15 +101,16 @@ def _open(browser, posts, html=None):
         drivers = {3: "张师傅", 4: "李师傅"}
         if action == "query":
             # R002 已分给李师傅；R003 到货表有、融辉没结算（不在账单里）。
-            data = _bill(codes=body["codes"], items={"R002": {"status": "open", "revision": 1, "driver_id": 4}}, drivers=drivers)
+            data = _bill(codes=body["codes"], items={"R002": {"status": "open", "revision": 1, "driver_id": 4}},
+                         drivers=drivers, preview_driver_id=body.get("preview_driver_id"), driver_rules=driver_rules)
         elif action == "driver-manual":
             data = {"tracking_number": body["tracking_number"], "payable_total": "15.50"}
         elif action == "assign":
             data = {"results": [{"tracking_number": item["tracking_number"], "ok": True} for item in body["items"]],
                     "succeeded": len(body["items"]), "failed": 0, "driver_id": 3,
-                    "bill": _bill(codes=["R001"], items=assigned, drivers=drivers)}
+                    "bill": _bill(codes=["R001"], items=assigned, drivers=drivers, driver_rules=driver_rules)}
         elif action == "confirm":
-            bill = _bill(codes=["R001"], items=assigned, drivers=drivers)
+            bill = _bill(codes=["R001"], items=assigned, drivers=drivers, driver_rules=driver_rules)
             bill["rows"] = [{**row, "status": "confirmed", "revision": 3} if row["tracking_number"] == "R001" else row
                             for row in bill["rows"]]
             data = {"results": [{"tracking_number": "R001", "ok": True}], "succeeded": 1, "failed": 0, "bill": bill}
@@ -218,6 +220,7 @@ def test_unusable_codes_are_listed_and_only_usable_ones_settle(browser):
         assert "已分给 李师傅" in _item(page, "R002").inner_text()
         assert page.is_disabled("[data-ds-go]") and "先选择司机" in page.inner_text("[data-ds-go-note]")
         page.select_option("[data-ds-driver]", "3")
+        page.wait_for_selector("[data-ds-save]:enabled")
         assert not page.is_visible("[data-ds-new-name]") and not page.is_visible("[data-ds-result]")
         assert page.inner_text("[data-ds-count]") == "1" and page.inner_text("[data-ds-sum]") == "29.75"
         page.click("[data-ds-go]")
@@ -253,6 +256,116 @@ def test_save_assigns_and_confirms_without_settlement(browser):
         # 保存后还能接着在手机上直接结算
         assert not page.is_disabled("[data-ds-go]")
         assert errors == []
+
+
+def _driver_rule(price="22"):
+    form = {"effective_from": "2026-06-08", "rounding": "exact", "segments": [
+        {"from": "0", "first_weight": "60", "first_price": price, "extra_price": "0.2"}]}
+    return {**form, "content": parse_rule_form(form)["content"], "status": "active", "id": 9, "driver_id": 3}
+
+
+def test_driver_preview_before_save_and_after_switch(browser):
+    posts = []
+    context, page, errors = _open(browser, posts, driver_rules=[_driver_rule()])
+    with context:
+        page.select_option("[data-ds-driver]", "3")
+        page.fill("[data-ds-manual] input", "R001")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_selector("[data-ds-save]:enabled")
+        assert posts[0][1]["preview_driver_id"] == 3
+        text = _item(page, "R001").inner_text()
+        assert "待分配" in text and "到货 2026-11-04 · 司机规则 2026-06-08 起" in text
+        assert "派送费 22.00" in page.inner_text("[data-ds-last]")
+        assert page.inner_text("[data-ds-sum]") == "34.00"
+        for driver, total in [("4", "29.75"), ("", "29.75"), ("3", "34.00")]:
+            page.select_option("[data-ds-driver]", driver)
+            page.wait_for_function("!document.querySelector('[data-ds-item][data-wait]')")
+            assert page.inner_text("[data-ds-sum]") == total
+        assert [(action, body.get("preview_driver_id")) for action, body in posts] == [
+            ("query", 3), ("query", 4), ("query", None), ("query", 3)]
+        page.click("[data-ds-save]")
+        page.wait_for_selector("[data-ds-result][data-tone='ok']")
+        assert posts[-3][1]["preview_driver_id"] == posts[-2][1]["driver_id"] == 3
+        assert [action for action, _ in posts[-3:]] == ["query", "assign", "confirm"]
+        assert "34.00" in page.inner_text("[data-ds-result]")
+        assert not errors
+
+
+def test_camera_uses_selected_driver_and_blocks_price_change_during_assignment(browser):
+    posts = []
+    context, page, errors = _open(browser, posts, driver_rules=[_driver_rule()])
+    with context:
+        page.select_option("[data-ds-driver]", "3")
+        page.click("[data-ds-start]")
+        page.wait_for_selector(".ds.is-scanning")
+        code = "EXAMPLE001"
+
+        def query(route):
+            body = route.request.post_data_json
+            data = _bill(codes=["R001"], preview_driver_id=body.get("preview_driver_id"), driver_rules=[_driver_rule()])
+            data["rows"][0]["tracking_number"] = code
+            route.fulfill(json={"ok": True, "data": data})
+
+        def assign(route):
+            data = _bill(codes=["R001"], items={"R001": {"driver_id": 3}}, driver_rules=[_driver_rule("23")])
+            data["rows"][0]["tracking_number"] = code
+            route.fulfill(json={"ok": True, "data": {"bill": data, "results": [{"ok": True}]}})
+
+        page.route("**/query", query)
+        page.route("**/assign", assign)
+        page.evaluate("code => { window.__barcode = code; }", code)
+        page.wait_for_selector("[data-ds-save]:enabled")
+        assert "派送费 22.00" in page.inner_text("[data-ds-last]")
+        page.click("[data-ds-save]")
+        page.wait_for_selector("[data-ds-result][data-tone='warn']")
+        assert "已暂停" in page.inner_text("[data-ds-result]")
+        assert page.inner_text("[data-ds-sum]") == "35.00"
+        assert not any(action == "confirm" for action, _ in posts)
+        assert not errors
+
+
+def test_driver_switch_drops_late_lookup_and_retry_uses_new_driver(browser):
+    posts, held = [], []
+    context, page, errors = _open(browser, posts, driver_rules=[_driver_rule()])
+    with context:
+        page.route("**/query", lambda route: held.append(route), times=1)
+        page.select_option("[data-ds-driver]", "4")
+        page.fill("[data-ds-manual] input", "R001")
+        with page.expect_request("**/query"):
+            page.press("[data-ds-manual] input", "Enter")
+        page.select_option("[data-ds-driver]", "3")
+        assert held[0].request.post_data_json["preview_driver_id"] == 4
+        assert page.is_disabled("[data-ds-save]")
+        page.route("**/query", lambda r: r.fulfill(json={"ok": True, "data": _bill(codes=["R001"])}), times=1)
+        held[0].fulfill(json={"ok": True, "data": _bill(codes=["R001"], preview_driver_id=4)})
+        page.wait_for_selector("[data-ds-retry]")
+        assert "未取得所选司机" in _item(page, "R001").inner_text() and page.is_disabled("[data-ds-save]")
+        page.click("[data-ds-retry]")
+        page.wait_for_selector("[data-ds-save]:enabled")
+        assert posts[-1][1]["preview_driver_id"] == 3
+        assert page.inner_text("[data-ds-sum]") == "34.00"
+        assert not errors
+
+
+def test_changed_scan_quote_pauses_before_assign_and_displays_new_amount(browser):
+    rules, posts = [_driver_rule()], []
+    context, page, errors = _open(browser, posts, driver_rules=rules)
+    with context:
+        page.select_option("[data-ds-driver]", "3")
+        page.fill("[data-ds-manual] input", "R001")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_selector("[data-ds-save]:enabled")
+        assert page.inner_text("[data-ds-sum]") == "34.00"
+        rules[0] = _driver_rule("26")
+        page.click("[data-ds-save]")
+        page.wait_for_selector("[data-ds-result][data-tone='warn']")
+        assert "已暂停" in page.inner_text("[data-ds-result]")
+        assert page.inner_text("[data-ds-sum]") == "38.00"
+        assert [action for action, _ in posts] == ["query", "query"]
+        page.click("[data-ds-save]")
+        page.wait_for_selector("[data-ds-result][data-tone='ok']")
+        assert "38.00" in page.inner_text("[data-ds-result]")
+        assert not errors
 
 
 def test_clear_happens_at_once_and_can_be_undone(browser):

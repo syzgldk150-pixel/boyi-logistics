@@ -476,7 +476,10 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
     @staticmethod
     def _driver_row(cursor: Any, driver_id: int, *, active: bool = False) -> dict[str, Any]:
         cursor.execute("SELECT id, name, status, revision FROM finance_delivery_drivers WHERE id=%s FOR SHARE", (driver_id,))
-        row = fetchone(cursor)
+        return DeliveryBillsMixin._check_driver(fetchone(cursor), active=active)
+
+    @staticmethod
+    def _check_driver(row: dict[str, Any] | None, *, active: bool) -> dict[str, Any]:
         if row is None:
             raise FinanceNotFoundError("没有找到这位司机。", code="DELIVERY_DRIVER_NOT_FOUND")
         if active and row["status"] != "active":
@@ -886,9 +889,12 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
         return self._write(request_id=request_id, action=f"delivery_settlement_{action}", target_type="delivery_settlement",
                            target_id=settlement_id, payload=dict(payload), actor=actor, work=work)
 
-    def delivery_driver_names(self) -> dict[int, str]:
+    def delivery_driver_names(self, *, require_active: int | None = None) -> dict[int, str]:
         def read(cursor: Any) -> dict[int, str]:
-            cursor.execute("SELECT id, name FROM finance_delivery_drivers")
-            return {int(row["id"]): row["name"] for row in fetchall(cursor)}
+            cursor.execute("SELECT id, name, status FROM finance_delivery_drivers")
+            drivers = {int(row["id"]): row for row in fetchall(cursor)}
+            if require_active is not None:
+                self._check_driver(drivers.get(require_active), active=True)
+            return {key: row["name"] for key, row in drivers.items()}
 
         return self._read(read)

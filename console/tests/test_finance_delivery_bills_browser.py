@@ -26,7 +26,7 @@ SETTINGS = {"include_types": [], "exclude_types": [], "value_added_types": ["付
             "no_fee_methods": ["自提"]}
 
 
-def _bill(items=None, codes=None, drivers=None):
+def _bill(items=None, codes=None, drivers=None, *, preview_driver_id=None, driver_rules=()):
     content = parse_rule_form({"effective_from": "2026-11-01", "rounding": "exact", "segments": [
         {"from": "0", "first_weight": "30", "first_price": "10", "extra_price": "0.5"}]})["content"]
     rows = [
@@ -49,9 +49,10 @@ def _bill(items=None, codes=None, drivers=None):
     bill = build_bill(arrivals=arrivals,
                       settlements=settlement_entries(rows), known_arrivals=["R001", "R002", "R003"],
                       missing_dates=["2026-11-20"], settings=SETTINGS,
-                      rules=[{"id": 5, "effective_from": "2026-11-01", "status": "active", "content": content}],
-                      items=items or {}, codes=codes, drivers=drivers)
-    return {**bill, "snapshot_id": "snap-1", "station": "邵阳大祥S站", "start": "2026-11-01", "end": "2026-11-24",
+                      rules=[{"id": 5, "effective_from": "2026-11-01", "status": "active", "content": content},
+                             *driver_rules],
+                      items=items or {}, codes=codes, drivers=drivers, preview_driver_id=preview_driver_id)
+    return {**bill, "preview_driver_id": preview_driver_id, "snapshot_id": "snap-1", "station": "邵阳大祥S站", "start": "2026-11-01", "end": "2026-11-24",
             "settlement_read": True, "by_codes": bool(codes), "fetched_at": "2026-11-24 12:00:00",
             "settings": dict(SETTINGS)}
 
@@ -77,7 +78,7 @@ DRIVER = {"id": 3, "name": "张师傅", "status": "active", "revision": 1, "unse
 CANDIDATES = {"driver": {"id": 3, "name": "张师傅", "status": "active"},
               "confirmed": [{"tracking_number": "R001", "arrival_date": "2026-11-04", "pieces": 2, "settlement_weight": "45.5000",
                              "delivery_fee": "17.7500", "value_added_total": "12.0000", "payable_total": "29.7500",
-                             "to_pay_amount": "300.0000",
+                             "to_pay_amount": "300.0000", "extra_fee": "0.0000",
                              "confirmed_by": "会计", "confirmed_at": "2026-11-25 10:00:00", "assigned_by": "会计",
                              "assigned_at": "2026-11-25 09:00:00", "revision": 3}],
               "pending": [{"tracking_number": "R002", "arrival_date": "2026-11-04", "assigned_by": "会计",

@@ -565,7 +565,7 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                settlements: Mapping[str, Sequence[Mapping[str, Any]]], known_arrivals: Iterable[str],
                missing_dates: Sequence[str], settings: Mapping[str, Any], rules: Sequence[Mapping[str, Any]],
                items: Mapping[str, Mapping[str, Any]], codes: Sequence[str] | None = None,
-               drivers: Mapping[int, str] | None = None) -> dict[str, Any]:
+               drivers: Mapping[int, str] | None = None, preview_driver_id: int | None = None) -> dict[str, Any]:
     """账单行与汇总。``arrivals`` 是日期范围内第一次出现在每日到货表的单（已去重）；
     ``known_arrivals`` 是融辉已结算单号里在每日到货表任何日期出现过的；``items`` 是已保存的记录。
     ``codes``（批量上传的单号）给了就只看这些单：账单行、未结算、到货表缺单和汇总都只算清单里的，
@@ -591,7 +591,11 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
         item = items.get(code) or {}
         driver_id = item.get("driver_id")
         # 适用的派送费规则也决定哪些结算类型算增值费（2026-12-04）；自提单不算派送费，但增值费照样按它分。
-        rule = select_delivery_rule(rules, day, driver_id)
+        # 扫码预览只改变待分配单的计价范围，真实归属留给分配和确认时校验。
+        pricing_driver = driver_id
+        if driver_id is None and item.get("status") != "confirmed" and item.get("settlement_id") is None:
+            pricing_driver = preview_driver_id
+        rule = select_delivery_rule(rules, day, pricing_driver)
         summary = summarize_settlement(settlements.get(code, ()), include, exclude,
                                        value_added_types_for(rule, settings))
         method = arrival.get("delivery_method") or ""
@@ -668,6 +672,9 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                "driver_id": driver_id, "driver_name": (drivers or {}).get(driver_id) if driver_id is not None else None,
                "settlement_id": item.get("settlement_id"),
                "can_confirm": not confirmed and ready and not summary["problems"]}
+        if not confirmed and rule_id is not None:
+            row["delivery_rule_effective_from"] = str(rule["effective_from"])
+            row["delivery_rule_driver_id"] = rule.get("driver_id")
         row["fingerprint"] = fingerprint(row)
         rows.append(row)
         totals["ronghui"] += summary["amount"]

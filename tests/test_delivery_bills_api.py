@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agent.delivery_bills_api import create_delivery_bills_router
+from shared.finance.delivery_bill_repository import DeliveryBillsMixin
 from shared.finance.delivery_bills import parse_rule_form
 from shared.finance.errors import FinanceError
 
@@ -42,11 +43,15 @@ class FakeFinance:
             self.items[row["tracking_number"]] = {"status": "confirmed", "delivery_fee": row["delivery_fee"],
                                                   "delivery_rule_id": row["delivery_rule_id"], "delivery_steps": [],
                                                   "payable_total": row["payable_total"], "ronghui_amount": row["ronghui_amount"],
-                                                  "value_added_total": "0", "revision": 1, "lines": []}
+                                                  "value_added_total": row["value_added_total"], "revision": 1, "lines": [],
+                                                  "extra_fee": row["extra_fee"], "driver_id": row["driver_id"]}
         return {"results": [{"tracking_number": row["tracking_number"], "ok": True} for row in rows],
                 "succeeded": len(rows), "failed": 0}
 
-    def delivery_driver_names(self):
+    def delivery_driver_names(self, *, require_active=None):
+        if require_active is not None:
+            driver = next((d for d in self.delivery_drivers() if d["id"] == require_active), None)
+            DeliveryBillsMixin._check_driver(driver, active=True)
         return {3: "张师傅"}
 
     def delivery_drivers(self):
@@ -101,7 +106,7 @@ def setup():
 
     def code_arrivals_reader(codes, through):
         state["code_reads"] = (list(codes), through.isoformat())
-        rows = {"R001": "2026-11-02", "R002": "2026-11-04", "R010": "2026-01-12"}
+        rows = {"R001": "2026-11-02", "R002": "2026-11-04", "R010": "2026-01-12", **state.get("dates", {})}
         found = [{"tracking_number": code, "arrival_date": rows[code], "goods_name": "", "delivery_method": "派送"}
                  for code in codes if code in rows]
         return {"arrivals": found, "known": sorted(item["tracking_number"] for item in found), "missing_dates": []}
@@ -185,6 +190,66 @@ def test_query_by_codes_ignores_dates_and_keeps_upload_order(setup, monkeypatch)
     assert extra.status_code == 400
     no_dates = client.post(f"{BASE}/query", json={"codes": []})
     assert no_dates.status_code == 400  # 没有单号就按日期查，日期必填
+
+
+def test_scan_preview_uses_arrival_and_driver_until_assigned_and_confirmed(setup):
+    client, finance, state = setup
+    state["dates"] = {"R001": "2026-11-06", "R002": "2026-11-07"}
+    for number, day, price in [(6, "2026-06-08", "28"), (7, "2026-11-07", "19")]:
+        form = {"effective_from": day, "rounding": "exact", "segments": [
+            {"from": "0", "first_weight": "60", "first_price": price, "extra_price": "0.3"}]}
+        finance.rules.append({**form, "driver_id": 3, "status": "active", "id": number, "revision": 1,
+                              "content": parse_rule_form(form)["content"], "value_added": []})
+    codes = ["R001", "R002"]
+    bill = client.post(f"{BASE}/query", json={"codes": codes, "preview_driver_id": 3}).json()["data"]
+    assert bill["preview_driver_id"] == 3
+    assert [(r["driver_id"], r["delivery_rule_id"], r["delivery_fee"], r["value_added_total"])
+            for r in bill["rows"]] == [(None, 6, "28.0000", "0.0000"), (None, 7, "19.0000", "0.0000")]
+    assert [r["delivery_rule_effective_from"] for r in bill["rows"]] == ["2026-06-08", "2026-11-07"]
+    assert not finance.items and not hasattr(finance, "assigned")
+
+    def selection(current):
+        return {"request_id": "x", "snapshot_id": current["snapshot_id"],
+                "items": [{"tracking_number": r["tracking_number"], "fingerprint": r["fingerprint"]}
+                          for r in current["rows"]]}
+
+    assert client.post(f"{BASE}/confirm", json=selection(bill)).json()["data"]["failed"] == 2
+    assert client.post(f"{BASE}/assign", json={**selection(bill), "driver_id": 4}).status_code == 400
+    assert not finance.confirmed_rows and not finance.items
+    extra = {"request_id": "x", "snapshot_id": bill["snapshot_id"], "tracking_number": "R001",
+             "fingerprint": bill["rows"][0]["fingerprint"], "amount": "3.50", "reason": "搬运"}
+    bill = client.post(f"{BASE}/extra-fee", json=extra).json()["data"]["bill"]
+    assert bill["rows"][0]["driver_id"] is None and bill["rows"][0]["payable_total"] == "31.5000"
+    assigned = client.post(f"{BASE}/assign", json={**selection(bill), "driver_id": 3}).json()["data"]["bill"]
+    saved = client.post(f"{BASE}/confirm", json=selection(assigned)).json()["data"]["bill"]
+    for result in [assigned, saved]:
+        assert [r["driver_id"] for r in result["rows"]] == [3, 3]
+        assert [r["payable_total"] for r in result["rows"]] == ["31.5000", "19.0000"]
+        assert result["summary"]["payable_total"] == bill["summary"]["payable_total"] == "50.5000"
+    assert len(finance.confirmed_rows) == 2 and state["reads"] == [codes]
+
+
+def test_scan_preview_validates_driver_and_preserves_saved_owner(setup):
+    client, finance, _ = setup
+    payload = {"codes": ["R001", "R002"], "preview_driver_id": 3}
+    for invalid in (True, None, 0, "bad"):
+        assert client.post(f"{BASE}/query", json={**payload, "preview_driver_id": invalid}).status_code == 400
+    assert client.post(f"{BASE}/query", json={"preview_driver_id": 3}).status_code == 400
+    assert client.post(f"{BASE}/query", json={**payload, "preview_driver_id": 99}).status_code == 404
+    finance.delivery_drivers = lambda: [{"id": 3, "name": "张师傅", "status": "disabled"}]
+    assert client.post(f"{BASE}/query", json=payload).status_code == 409
+    finance.delivery_drivers = lambda: [{"id": 3, "name": "张师傅", "status": "active"}]
+    finance.rules.append({**finance.rules[0], "driver_id": 3, "id": 8})
+    finance.items["R001"] = {"status": "open", "driver_id": 4, "revision": 1}
+    finance.items["R002"] = {"status": "confirmed", "driver_id": None, "delivery_rule_id": 5, "revision": 2,
+                             "delivery_fee": "9", "payable_total": "9", "ronghui_amount": "18"}
+    bill = client.post(f"{BASE}/query", json=payload).json()["data"]
+    assert [(r["driver_id"], r["delivery_rule_id"], r["delivery_fee"]) for r in bill["rows"]] == [
+        (4, 5, "17.7500"), (None, 5, "9.0000")]
+    attempted = client.post(f"{BASE}/assign", json={"request_id": "x", "driver_id": 3, "snapshot_id": bill["snapshot_id"],
+                            "items": [{"tracking_number": "R001", "fingerprint": bill["rows"][0]["fingerprint"]}]})
+    assert attempted.json()["data"]["results"][0]["error_code"] == "DELIVERY_DRIVER_MISMATCH"
+    assert finance.items["R001"]["driver_id"] == 4 and not hasattr(finance, "assigned")
 
 
 def test_manual_value_added_endpoints_are_gone(setup):

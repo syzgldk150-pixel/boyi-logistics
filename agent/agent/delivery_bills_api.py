@@ -172,11 +172,13 @@ def create_delivery_bills_router(
         inputs = snapshot.inputs
         repository = finance()
         codes = [item["tracking_number"] for item in inputs["arrivals"]]
+        preview_driver_id = inputs["preview_driver_id"]
         bill = build_bill(arrivals=inputs["arrivals"],
                           settlements=inputs["settlements"], known_arrivals=inputs["known"],
                           missing_dates=inputs["missing_dates"], settings=inputs["settings"],
                           rules=repository.delivery_rules(), items=repository.delivery_items(codes),
-                          codes=inputs.get("codes"), drivers=repository.delivery_driver_names())
+                          codes=inputs.get("codes"), preview_driver_id=preview_driver_id,
+                          drivers=repository.delivery_driver_names(require_active=preview_driver_id))
         if delivery_suggestions:
             suggested = delivery_suggestions(codes)
             for line in bill["rows"]:
@@ -190,11 +192,13 @@ def create_delivery_bills_router(
         return {**snapshot.bill, "snapshot_id": snapshot.id, "station": STATION_NAME,
                 "start": inputs["start"].isoformat(), "end": inputs["end"].isoformat(),
                 "fetched_at": inputs["fetched_at"], "settings": inputs["settings"],
-                "by_codes": bool(inputs.get("codes")), "settlement_read": inputs["settlement_read"]}
+                "by_codes": bool(inputs.get("codes")), "settlement_read": inputs["settlement_read"],
+                "preview_driver_id": inputs["preview_driver_id"]}
 
     # -- 账单 ------------------------------------------------------------------------------
 
-    async def compose(actor: Any, start: Any, end: Any, codes: list[str] | None) -> dict[str, Any]:
+    async def compose(actor: Any, start: Any, end: Any, codes: list[str] | None,
+                      preview_driver_id: int | None = None) -> dict[str, Any]:
         """日期只筛选到货运单。扫码、上传、刷新及日期账单共用按单号查结算的入口。"""
         if codes:
             if code_arrivals_reader is None:
@@ -214,7 +218,7 @@ def create_delivery_bills_router(
         if not isinstance(platform, dict) or not isinstance(platform.get("rows"), list):
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", "融辉结算明细响应不完整。", http_status=502)
         snapshot = _Snapshot({
-            "start": first, "end": last, "settings": settings, "codes": codes,
+            "start": first, "end": last, "settings": settings, "codes": codes, "preview_driver_id": preview_driver_id,
             "settlement_read": read, "settlements": settlement_entries(platform["rows"]),
             "arrivals": arrivals["arrivals"], "known": arrivals["known"], "missing_dates": arrivals["missing_dates"],
             "fetched_at": str(platform.get("fetched_at") or ""),
@@ -235,9 +239,15 @@ def create_delivery_bills_router(
 
         async def work() -> dict[str, Any]:
             body = _dict(await request.json())
-            if set(body) - {"start", "end", "codes"}:
+            if set(body) - {"start", "end", "codes", "preview_driver_id"}:
                 raise FinanceValidationError("查询内容无效。")
-            return await compose(actor, body.get("start"), body.get("end"), parse_codes(body.get("codes")))
+            codes = parse_codes(body.get("codes"))
+            preview_driver_id = None
+            if "preview_driver_id" in body:
+                if not codes:
+                    raise FinanceValidationError("按司机预览派送费时请提供单号。")
+                preview_driver_id = parse_driver_id(body["preview_driver_id"])
+            return await compose(actor, body.get("start"), body.get("end"), codes, preview_driver_id)
 
         return await run(work)
 
@@ -260,6 +270,11 @@ def create_delivery_bills_router(
                         raise FinanceValidationError("确认内容无效。")
                     code = _code(item.get("tracking_number"))
                     row = snapshot.row(code)
+                    preview_driver_id = snapshot.inputs["preview_driver_id"]
+                    if preview_driver_id is not None and row.get("driver_id") != preview_driver_id:
+                        stale.append({"tracking_number": code, "ok": False, "error_code": "DELIVERY_DRIVER_MISMATCH",
+                                      "message": "请先将运单分给预览时选择的司机，再确认。"})
+                        continue
                     if row["fingerprint"] != item.get("fingerprint"):
                         stale.append({"tracking_number": code, "ok": False, "error_code": "DELIVERY_BILL_CHANGED",
                                       "message": "这单的内容已变化，请看最新数据后再确认。"})
@@ -373,6 +388,9 @@ def create_delivery_bills_router(
             if not isinstance(items, list) or not 1 <= len(items) <= MAX_BATCH:
                 raise FinanceValidationError(f"一次最多分配 {MAX_BATCH} 单。")
             snapshot = snapshots.get(body.get("snapshot_id"))
+            preview_driver_id = snapshot.inputs["preview_driver_id"]
+            if preview_driver_id is not None and driver_id != preview_driver_id:
+                raise FinanceValidationError("分配司机与预览不一致，请重新扫码查询。")
             with snapshot.lock:
                 rows, stale = [], []
                 for item in items:
@@ -380,6 +398,10 @@ def create_delivery_bills_router(
                         raise FinanceValidationError("分配内容无效。")
                     code = _code(item.get("tracking_number"))
                     row = snapshot.row(code)
+                    if preview_driver_id is not None and row.get("driver_id") not in (None, preview_driver_id):
+                        stale.append({"tracking_number": code, "ok": False, "error_code": "DELIVERY_DRIVER_MISMATCH",
+                                      "message": "这单已分给其他司机，不能通过扫码预览改派。"})
+                        continue
                     if row["fingerprint"] != item.get("fingerprint"):
                         stale.append({"tracking_number": code, "ok": False, "error_code": "DELIVERY_BILL_CHANGED",
                                       "message": "这单的内容已变化，请看最新数据后再分。"})

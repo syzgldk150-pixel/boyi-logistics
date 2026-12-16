@@ -146,6 +146,11 @@ def test_writes_forward_only_allowed_fields_with_the_browser_request_id(app):
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/query"
     assert calls[-1][2]["payload"] == {"start": "2026-11-01", "end": "2026-11-29", "codes": ["R2", "R1"]}
 
+    app._finance_write_body = lambda handler: ({"codes": ["R1"], "preview_driver_id": 3, "driver_id": 4,
+                                                "delivery_fee": "1"}, object(), "qid")
+    app._handle_delivery_bills_post(Handler(), "query")
+    assert calls[-1][2]["payload"] == {"codes": ["R1"], "preview_driver_id": 3}
+
     app._finance_write_body = lambda handler: ({"expected_revision": 2}, object(), "rid")
     app._handle_delivery_bills_post(Handler(), "rules/retire", "12")
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/rules/12/retire"
