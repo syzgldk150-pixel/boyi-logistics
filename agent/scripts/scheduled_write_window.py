@@ -31,9 +31,6 @@ SCHEDULED_WRITE_WINDOW_AFTER_MINUTES = 45
 SCHEDULED_WRITE_OPERATION_TYPES = frozenset(
     {"external_write", "financial_write", "destructive"}
 )
-_QUARTER_HOUR_DAILY_TIMES = tuple(
-    f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 15, 30, 45)
-)
 _PROJECT_TABLES = (
     "automation_projects",
     "automation_project_policies",
@@ -88,11 +85,13 @@ def load_schedule_contract() -> dict[str, Any]:
             submodule_search_locations=[str(shared_dir)],
         )
         # The repository package owns the module initialization order.
-        importlib.import_module("shared.automation_plugin_repository")
+        repository = importlib.import_module("shared.automation_plugin_repository")
         runtime = importlib.import_module("shared.automation_plugin_generation_runtime_repository")
         material = importlib.import_module("shared.automation_schedule_material")
         support = importlib.import_module("shared.orchestration_repository_support")
         return {
+            "normalize": repository._normalized_project_schedule,
+            "expressions": repository._schedule_expressions,
             "scheduler_contribution_binding": runtime.scheduler_contribution_binding,
             "schedule_generation_shape": material.schedule_generation_shape,
             "persistence_error_class": support.OrchestrationPersistenceError,
@@ -370,43 +369,18 @@ def _decode_json(value: Any, *, code: str) -> Any:
     raise ScheduledWriteWindowError(code)
 
 
-def normalized_schedule_expressions(value: Any) -> tuple[tuple[str, ...], bool]:
+def normalized_schedule_expressions(
+    value: Any, contract: Mapping[str, Any] | None = None,
+) -> tuple[tuple[str, ...], bool]:
     schedule = _decode_json(value, code="PROJECT_SCHEDULE_CONFIG_INVALID")
-    if not isinstance(schedule, dict) or set(schedule) != {"kind", "times", "enabled"}:
-        raise ScheduledWriteWindowError("PROJECT_SCHEDULE_CONFIG_INVALID")
-    kind = schedule.get("kind")
-    times = schedule.get("times")
-    enabled = schedule.get("enabled")
-    if (
-        kind not in {"none", "daily_times", "startup"}
-        or type(enabled) is not bool
-        or not isinstance(times, list)
-        or any(type(item) is not str for item in times)
-    ):
-        raise ScheduledWriteWindowError("PROJECT_SCHEDULE_CONFIG_INVALID")
-    if kind == "none":
-        if times or enabled:
-            raise ScheduledWriteWindowError("PROJECT_SCHEDULE_CONFIG_INVALID")
-        return (), False
-    if kind == "startup":
-        if times:
-            raise ScheduledWriteWindowError("PROJECT_SCHEDULE_CONFIG_INVALID")
-        return ("@startup",), enabled
-    if not times or times != sorted(times) or len(times) != len(set(times)):
-        raise ScheduledWriteWindowError("PROJECT_SCHEDULE_CONFIG_INVALID")
-    for item in times:
-        if (
-            len(item) != 5
-            or item[2] != ":"
-            or not item[:2].isdigit()
-            or not item[3:].isdigit()
-            or not 0 <= int(item[:2]) <= 23
-            or not 0 <= int(item[3:]) <= 59
-        ):
-            raise ScheduledWriteWindowError("PROJECT_SCHEDULE_CONFIG_INVALID")
-    if tuple(times) == _QUARTER_HOUR_DAILY_TIMES:
-        return ("*/15 * * * *",), enabled
-    return tuple(f"{int(item[3:])} {int(item[:2])} * * *" for item in times), enabled
+    rules = contract if contract is not None else load_schedule_contract()
+    try:
+        normalized = rules["normalize"](schedule)
+        if normalized != schedule:
+            raise ValueError("noncanonical schedule")
+        return rules["expressions"](normalized), normalized["enabled"]
+    except (TypeError, ValueError) as exc:
+        raise ScheduledWriteWindowError("PROJECT_SCHEDULE_CONFIG_INVALID") from exc
 
 
 def _staged_runtime(row: Mapping[str, Any]) -> bool:
@@ -450,8 +424,8 @@ def _validate_schedule_projections(
             continue
         metadata = snapshot.get("execution_metadata") or {}
         desired = _decode_json(project.get("desired_schedule_json"), code="PROJECT_SCHEDULE_CONFIG_INVALID")
-        expressions, _enabled = normalized_schedule_expressions(desired)
-        normalized_schedule_expressions(metadata.get("schedule"))
+        expressions, _enabled = normalized_schedule_expressions(desired, contract)
+        normalized_schedule_expressions(metadata.get("schedule"), contract)
         digest = hashlib.sha256(json.dumps(
             desired, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
@@ -551,6 +525,21 @@ def is_within_daily_schedule_window(
     if before_minutes < 0 or after_minutes < 0:
         raise ValueError("scheduled write window minutes must be non-negative")
     local_now = now.astimezone(SCHEDULED_WRITE_TIMEZONE)
+    # Only canonical host rows reach here after exact projection validation.
+    # Include intervals crossing midnight and the separate closing-hour row.
+    if isinstance(cron_expression, str) and cron_expression.startswith("*/"):
+        from apscheduler.triggers.cron import CronTrigger
+
+        try:
+            if not re.fullmatch(r"\*/[1-9]\d? (?:\*|\d{1,2}(?:-\d{1,2})?) \* \* \*", cron_expression):
+                raise ValueError("unexpected interval expression")
+            trigger = CronTrigger.from_crontab(cron_expression, timezone=SCHEDULED_WRITE_TIMEZONE)
+            first = trigger.get_next_fire_time(None, local_now - timedelta(minutes=after_minutes))
+        except ValueError as exc:
+            raise ScheduledWriteWindowError("SCHEDULED_WRITE_CRON_INVALID") from exc
+        if first is None:
+            raise ScheduledWriteWindowError("SCHEDULED_WRITE_CRON_INVALID")
+        return first <= local_now + timedelta(minutes=before_minutes)
     scheduled_hour, scheduled_minute = divmod(daily_schedule_minutes(cron_expression), 60)
     today = local_now.replace(hour=scheduled_hour, minute=scheduled_minute, second=0, microsecond=0)
     return any(

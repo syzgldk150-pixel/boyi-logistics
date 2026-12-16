@@ -35,6 +35,8 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 - Console：`/home/boyce/console`，`console.service`
 - Shared：`/home/boyce/shared`
 
+普通发布对定时配置复用共享仓储规则，逐项核对代次、配置摘要和完整任务行。按分钟间隔的写任务同时检查时段内的每次触发及单独的结束整点。写入前 60 分钟至写入后 45 分钟均为受保护时间；配置不一致与临近写入分别报告。
+
 ## 紧急发布
 
 用户说“紧急发布”，即表示授权本次发布跳过定时写窗口，无需再次确认：

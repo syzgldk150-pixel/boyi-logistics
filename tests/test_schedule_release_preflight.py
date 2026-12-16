@@ -141,3 +141,40 @@ def test_v2_projection_query_detects_entirely_missing_tasks_mysql(preflight, dat
             uow.commit()
         with pytest.raises(preflight.ScheduledWriteWindowError, match="PROJECT_SCHEDULE_ROWS_MISMATCH"):
             validate(host)
+
+
+def test_interval_projection_uses_exact_host_rows_and_protects_both_boundaries(preflight):
+    from datetime import datetime
+
+    rows = _v2_rows(preflight)
+    desired = {"kind": "interval", "times": ["5", "08:00", "20:00"], "enabled": True}
+    rows[0].update(desired_schedule_json=desired, desired_schedule_sha256=_canonical_sha256(desired),
+                   cron_expression="*/5 8-19 * * *")
+    rows[0]["snapshot_json"]["execution_metadata"]["schedule"] = desired
+    rows.append(dict(rows[0], task_id="end", cron_expression="0 20 * * *"))
+    crons = _v2_validate(preflight, rows)
+    assert crons == ("*/5 8-19 * * *", "0 20 * * *")
+
+    def blocked(hour, minute):
+        now = datetime(2026, 12, 17, hour, minute, tzinfo=preflight.SCHEDULED_WRITE_TIMEZONE)
+        return any(preflight.is_within_daily_schedule_window(
+            now, cron, before_minutes=60, after_minutes=45) for cron in crons)
+
+    assert not blocked(6, 59)
+    assert blocked(7, 0) and blocked(11, 32) and blocked(20, 45)
+    assert not blocked(20, 46)
+    with pytest.raises(preflight.ScheduledWriteWindowError, match="ROWS_MISMATCH"):
+        _v2_validate(preflight, rows[:-1])
+    for invalid in (["15"], ["0"], ["5", "20:00", "08:00"]):
+        with pytest.raises(preflight.ScheduledWriteWindowError, match="CONFIG_INVALID"):
+            preflight.normalized_schedule_expressions(dict(desired, times=invalid))
+
+
+def test_interval_includes_previous_and_next_day(preflight):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 17, 0, 2, tzinfo=preflight.SCHEDULED_WRITE_TIMEZONE)
+    check = preflight.is_within_daily_schedule_window
+    assert check(now, "*/10 * * * *", before_minutes=0, after_minutes=2)
+    assert not check(now, "*/10 * * * *", before_minutes=7, after_minutes=1)
+    assert check(now, "*/15 * * * *", before_minutes=13, after_minutes=0)
