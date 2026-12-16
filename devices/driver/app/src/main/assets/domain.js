@@ -17,6 +17,7 @@ function demoRun() {
   return {profile:'demo', name:'体验司机', rows:seed.map(([id,address,goods,total,arrived,receipt,lng,lat],i) => {
     const [recipient,weight,pay,cod]=examples[i];
     return {no:'R0000000'+id,address,goods,total,arrived,receipt,lng,lat,owner:'',print:'',proof:false,version:1,
+      sender:'示例陈师傅',senderPhones:['1000001'+id],senderSite:'示例东城站',senderSitePhones:i===5?[]:['0000002'+id],
       recipient,phone:'1000000'+id,phoneHint:'尾号 '+id,weight,method:'派送',pay,cod};
   })};
 }

@@ -114,10 +114,7 @@ async function loadPending() {
     .map(p=>p.encrypted?JSON.parse(vault(p.encrypted,false)):p).filter(p=>p.profile===state.profile);
   contacts=saved.filter(p=>p.kind==='dial'||p.kind==='contact').sort((a,b)=>a.at-b.at||Number(a.kind==='contact')-Number(b.kind==='contact'));
   pending=saved.filter(p=>!p.kind);
-  for(const row of own()) {
-    const report=waitingReport(row);
-    if(report&&!row.proof)row.issue=report.reason;
-  }
+  applyPendingReports();
 }
 async function sync() {
   if (locked || local() || syncing || busy || cameraMode || sheet.open || document.hidden) return;
@@ -173,13 +170,11 @@ function charge(label,value) {
   return `<div class="charge ${valid&&Number(raw)===0?'zero':''}"><span>${label}</span><strong>${esc(text)}</strong></div>`;
 }
 function info(r) {
-  const prompt=mine(r)?'电话待核':r.phoneHint?'电话'+r.phoneHint:'领取后看电话';
-  const phone=mine(r)&&r.phone?btn('call',r.phone,'link contact-number','phone',r.no):`<span class="minor">${esc(prompt)}</span>`;
   const weight=r.weight==null||String(r.weight).trim()===''?'待核':esc(String(r.weight).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''))+' kg';
   return `<div class="cargo">
     <div class="cargo-id"><span>运单号 <bdi>${esc(r.no)}</bdi></span>${arrive(r)}</div>
     <h3>${esc(r.address||'地址待核')}</h3>
-    <div class="contact"><span><small>收货人</small> <b>${shown(r.recipient)}</b></span>${phone}</div>
+    ${contactRows(r)}
     <div class="cargo-goods"><small>货物名称</small> <b>${shown(r.goods)}</b></div>
     <div class="cargo-metrics"><span><small>派送方式</small> ${shown(r.method)}</span><span><small>结算重量</small> ${weight}</span></div>
     <div class="cargo-count">${quantity(r)}</div>
@@ -196,7 +191,7 @@ function releaseButton(r,scan=false) {
   return btn('release',scan?'撤销本次接单':'取消接单','link cancel-job','corner-up-left',r.no);
 }
 function callNav(r) {
-  return `<div class="actions">${btn('call','打电话','','phone',r.no,!r.phone)}${btn('nav',point(r)?'导航':'查地址','primary','navigation',r.no)}</div>`;
+  return `<div class="actions">${btn('call','打给收货人','','phone',r.no,!r.phone)}${btn('nav',point(r)?'导航':'查地址','primary','navigation',r.no)}</div>`;
 }
 function title(text,side='') {return `<div class="row heading"><h1>${text}</h1>${side}</div>`;}
 function home() {
@@ -280,7 +275,7 @@ function more() {
     <p>${local()?'体验照片只留在手机，重置体验时清除。':'已上传和融辉签收分别显示，待核对的单据由办公室处理。'}</p>
     ${pending.map(p=>`<div class="row"><span>${esc(p.no||'待认单')} · ${local()?'已保存':'待传'}</span>${btn('review','查看','link','',p.id)}</div>`).join('')||'<p>无待传照片</p>'}</section>
     ${local()?'':btn('logout','退出账号','wide gap','log-out')}
-    <p class="hint">博益派送 2.0.1 · 内部试用版</p>`;
+    <p class="hint">博益派送 2.0.2 · 内部试用版</p>`;
 }
 function welcomeScreen() {
   return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div></header>
@@ -429,7 +424,7 @@ async function handle(action,id) {
     }
     case 'nav': if (sheet.open) sheet.close();outside(amapUrl(r?[r]:[]));break;
     case 'first': road=null;order=id;localStorage.setItem('first',id);go('route');break;
-    case 'call': await dial(r);break;
+    case 'call': await dial(id);break;
     case 'pickScreen': $('#contact-file').click();break;
     case 'removeScreen': delete contactDraft.screen;$('#contact-preview').hidden=true;$('#contact-preview').removeAttribute('src');
       $('[data-act="pickScreen"]').textContent='选择通话截图';$('[data-act="removeScreen"]').remove();break;

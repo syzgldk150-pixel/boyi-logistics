@@ -5,10 +5,27 @@ const hasUploads=()=>pending.length>0||contacts.length>0;
 const waitingReport=r=>contacts.find(c=>c.kind==='contact'&&c.no===r.no&&c.version===r.version);
 const contactReasons=['电话不通','收货人要求延迟派送','联系不上','客户拒收','改天送','地址有误','货物异常'];
 
+const contactLabels={recipient:'收货人',sender:'发货人',senderSite:'发货网点'};
+function numbersFor(r,role) {
+  if(!mine(r))return [];
+  const numbers=role==='recipient'?[r.phone]:r[role+'Phones'];
+  return Array.isArray(numbers)?numbers.filter(n=>typeof n==='string'&&/^\+?[0-9]{5,15}$/.test(n)):[];
+}
+function contactRows(r) {
+  return (mine(r)?Object.keys(contactLabels):['recipient']).map(role=>{
+    const prompt=mine(r)?'电话待核':r.phoneHint?'电话'+r.phoneHint:'领取后看电话';
+    const phones=numbersFor(r,role).map((number,i)=>btn('call',number,'link contact-number','phone',r.no+'|'+role+'|'+i));
+    return `<div class="contact"><span><small>${contactLabels[role]}</small> <b>${esc(r[role])}</b></span>
+      <div class="numbers">${phones.join('')||`<span class="minor">${esc(prompt)}</span>`}</div></div>`;
+  }).join('');
+}
+function issueLabel(entry) {
+  return entry.target&&entry.target!=='recipient'?contactLabels[entry.target]+' · '+entry.reason:entry.reason;
+}
 function applyPendingReports() {
   for (const row of own()) {
     const report=waitingReport(row);
-    if(report&&!row.proof)row.issue=report.reason;
+    if(report&&!row.proof)row.issue=issueLabel(report);
   }
 }
 async function flushContacts() {
@@ -40,24 +57,26 @@ async function saveContact(entry) {
   await loadPending();
   sendContacts();
 }
-function contactChoices(r,afterDial=false) {
-  const reasons=afterDial?contactReasons.slice(0,2):contactReasons;
+function contactChoices(r,role) {
+  const reasons=role?contactReasons.slice(0,role==='recipient'?2:1):contactReasons;
   return reasons.map(reason=>btn('reason',reason,'wide gap','',r.no+'|'+reason)).join('');
 }
-async function dial(r) {
-  if(!r||!mine(r)||!r.phone)throw Error('暂无可拨打的电话');
-  const entry=contactEvent(r,'dial');
-  entry.opened=!local()&&!!window.Driver?.open('tel:'+r.phone.replace(/\s/g,''));
+async function dial(id) {
+  const [no,role='recipient',index='0']=id.split('|'),r=find(no);
+  const phone=r&&Object.keys(contactLabels).includes(role)&&numbersFor(r,role)[Number(index)];
+  if(!phone)throw Error('暂无可拨打的电话');
+  const entry={...contactEvent(r,'dial'),target:role};
+  entry.opened=!local()&&!!window.Driver?.open('tel:'+phone);
   let warning='';
   try {await saveContact(entry);}
   catch {warning='本机未能保存拨号记录，请检查存储空间。';}
   if(locked)return;
-  contactDraft={no:r.no,dialId:warning?null:entry.id};
+  contactDraft={no,version:r.version,target:role,dialId:warning?null:entry.id};
   const hint=local()?'练习模式不会拨出电话':entry.opened?'通话结束后，可在这里登记异常。':'未能打开拨号，请检查手机。';
-  modal('联系收货人',`<p>${esc(r.recipient)} · ${esc(r.phone)}<br>${esc(r.no)}</p>
+  modal('联系'+contactLabels[role],`<p>${shown(r[role])} · ${esc(phone)}<br>${esc(no)}</p>
     <p>${hint}</p>${warning?`<p class="warning">${warning}</p>`:''}
     ${btn('close','返回派送','primary wide','check')}
-    ${!delivered(r)&&!waitingReport(r)?contactChoices(r,true):''}`);
+    ${!delivered(r)&&!waitingReport(r)?contactChoices(r,role):''}`);
 }
 function chooseReason(r) {
   contactDraft=null;
@@ -66,14 +85,15 @@ function chooseReason(r) {
 function editReport(id) {
   const [no,reason]=id.split('|'),r=find(no);
   if(!r||!mine(r)||delivered(r)||waitingReport(r)||!contactReasons.includes(reason))throw Error('请同步核对这票货物');
-  const dialId=contactDraft?.no===no?contactDraft.dialId:null;
-  contactDraft={...contactEvent(r,'contact'),dialId,reason};
-  modal(reason,`<section class="contact-report"><b>${esc(no)}</b>
-    <p>${shown(r.recipient)} · ${esc(r.address)}</p>
+  if(contactDraft&&(contactDraft.no!==no||contactDraft.version!==r.version))throw Error('接单已变化，请同步清单');
+  const role=contactDraft?.target||'recipient';
+  contactDraft={...contactEvent(r,'contact'),target:role,dialId:contactDraft?.dialId||null,reason};
+  modal(issueLabel(contactDraft),`<section class="contact-report"><b>${esc(no)}</b>
+    <p>${shown(r[role])} · ${esc(r.address)}</p>
     <input hidden type="file" id="contact-file" accept="image/png,image/jpeg,image/webp">
     <img id="contact-preview" alt="通话截图预览" hidden>
     <div class="actions">${btn('pickScreen','选择通话截图','wide','image')}</div>
-    <p class="hint">截图选填。请只保留本次联系信息，遮住其他人的号码。</p>
+    <p class="hint">截图选填，请遮住无关号码。提交后暂停这票派送，可在领取区恢复。</p>
     <p id="contact-error" role="alert"></p>
     ${btn('saveReport',local()?'模拟提交':'提交给办公室','wide primary','check',no)}</section>`);
 }
@@ -110,7 +130,7 @@ async function saveReport(no) {
     throw Error('派送状态已变化，请同步核对');
   entry.at=Date.now();
   await saveContact(entry);
-  r.issue=entry.reason;persist();
+  r.issue=issueLabel(entry);persist();
   contactDraft=null;
   go('basket');
   flash(local()?'已模拟登记，未上传':'已保存在手机，联网后同步给办公室');

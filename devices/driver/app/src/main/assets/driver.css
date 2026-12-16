@@ -120,7 +120,10 @@ dialog .row{margin-bottom:8px}
 .cargo-id,.contact,.cargo-metrics,.cargo-end {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
 .cargo-id bdi {font:650 17px/1.5 var(--font-num);color:var(--text-primary)}
 .cargo-id {margin-bottom:6px}
-.contact {margin:4px 0 7px;min-height:40px}
+.contact {min-height:44px;gap:0 8px}
+.contact>span {flex:1 1 auto;min-width:0}
+.contact .numbers {display:grid;justify-items:end;margin-left:auto;max-width:100%}
+.contact+.contact {border-top:1px solid var(--line-default)}
 .contact-number {font-size:18px;font-weight:650;padding-inline:0}
 .cargo-goods {padding-top:9px;border-top:1px solid var(--line-default)}
 .cargo-metrics,.cargo-count {margin-top:4px}

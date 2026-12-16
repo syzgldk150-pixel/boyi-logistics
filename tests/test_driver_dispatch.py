@@ -543,6 +543,10 @@ def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
             "pay": "0.00",
             "collect": "125.90",
             "recipient": "示例新收件人",
+            "sender": "示例发货人",
+            "senderPhones": ["10000016832"],
+            "senderSite": "示例东城站",
+            "senderSitePhones": ["00000026832"],
             "weight": "45.65",
             "goods": "灯具",
             "signed": False,
@@ -553,19 +557,25 @@ def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
     assert set(calls) == {NO, PART}
     assert card(first, PART)["detailError"] and card(first, PART)["pay"] is None
     assert card(first)["pay"] == "0.00" and card(first)["cod"] == "125.90"
+    origin = {"sender", "senderPhones", "senderSite", "senderSitePhones"}
+    assert origin.isdisjoint(card(first))
     first("claim", orders=[dict(no=NO, version=1)])
     mine = card(first)
     assert mine["phone"] == "10000006832" and mine["recipient"] == "示例新收件人"
     assert mine["goods"] == "灯具" and mine["weight"] == "45.65"
+    assert (mine["sender"], mine["senderPhones"]) == ("示例发货人", ["10000016832"])
+    assert (mine["senderSite"], mine["senderSitePhones"]) == ("示例东城站", ["00000026832"])
     assert all(r["no"] != NO for r in other("list")["rows"])
     with pytest.raises(DriverError):
         other("release", orders=[dict(no=NO, version=2)])
     first("release", orders=[dict(no=NO, version=2)])
     assert not card(first)["phone"] and not card(first)["owner"]
+    assert origin.isdisjoint(card(first)) and origin.isdisjoint(card(other))
     other("claim", orders=[dict(no=NO, version=3)])
     with pytest.raises(DriverError):
         first("release", orders=[dict(no=NO, version=2)])
     assert card(other)["owner"] == "me"
+    assert card(other)["senderPhones"] == mine["senderPhones"]
     with transaction(db) as c:
         c.execute("UPDATE driver_tasks SET print_state='sending' WHERE tracking_number=%s", (NO,))
     with pytest.raises(DriverError):
@@ -642,6 +652,37 @@ def test_dial_replay_reassignment_and_screenshot(db):
         assert cur.fetchone()["n"] == 0
 
 
+def test_dial_origin_targets_and_legacy_totals(db):
+    from console.services.driver_delivery import history
+
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    tap = dict(no=NO, version=2, at=1767225600123, kind="dial", opened=True, id=secrets.token_hex(16))
+    call("contact", **tap)
+    sender = dict(tap, id=secrets.token_hex(16), target="sender")
+    site = dict(tap, id=secrets.token_hex(16), target="senderSite", opened=False)
+    for event in (sender, site, site):
+        assert call("contact", **event)["id"] == event["id"]
+    for wrong in ("recipient", "sender", "another", ["senderSite"]):
+        with pytest.raises(DriverError):
+            call("contact", **dict(site, target=wrong))
+    report = dict(site, id=secrets.token_hex(16), kind="contact", dialId=site["id"], reason="电话不通")
+    with pytest.raises(DriverError):
+        call("contact", **dict(report, dialId=sender["id"]))
+    with pytest.raises(DriverError):
+        call("contact", **dict(report, reason="收货人要求延迟派送"))
+    assert call("contact", **report)["active"]
+    with transaction(db) as cur:
+        log = history(cur, NO)
+        assert (log["dials"][0]["count"], log["dials"][0]["opened"]) == (3, 2)
+        assert {e["detail"] for e in log["events"] if e["action"] in ("dial", "contact")} == {
+            "收货人 · 已打开拨号",
+            "发货人 · 已打开拨号",
+            "发货网点 · 未打开拨号",
+            "发货网点 · 电话不通",
+        }
+
+
 def test_cancel_only_waiting_job_and_keep_receipt_of_prior_print(db):
     call = client(db, 1)
     call("claim", orders=[dict(no=NO, version=1)])
@@ -675,6 +716,10 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
         BILL_CODE=NO,
         DESTINATION=STATION,
         DISPATCH_MODE="派送",
+        SEND_MAN="示例发货人",
+        SEND_MAN_PHONE="100 0001-6832，10000016832 / 100****0000",
+        SEND_SITE="示例东城站",
+        REGISTER_SITE="示例登记站",
         ACCEPT_MAN="示例收货人",
         ACCEPT_MAN_PHONE="10000006832",
         ACCEPT_MAN_ADDRESS="示例园区",
@@ -694,10 +739,36 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
     monkeypatch.setattr(
         tms.tracking,
         "fetch_main_route_rows",
-        lambda *a, **kw: [{"BILL_CODE": NO + "0001", "SCAN_TYPE": "签收"}, {"BILL_CODE": NO, "SCAN_TYPE": "到达"}],
+        lambda *a, **kw: [
+            dict(BILL_CODE=NO + "0001", SCAN_TYPE="签收", SCAN_SITE="示例东城站", SCAN_SITE_PHONE="00000029999"),
+            dict(
+                BILL_CODE=NO,
+                SCAN_TYPE="到达",
+                SCAN_SITE="示例中转站",
+                SCAN_SITE_PHONE="00000020000",
+                PRE_OR_NEXT_STATION="示例东城站",
+                PRE_OR_NEXT_STATION_PHONE="0000-0026832",
+            ),
+            dict(
+                BILL_CODE=NO,
+                SCAN_TYPE="发车",
+                SCAN_SITE="示例东城站",
+                SCAN_SITE_PHONE="00000026832、00000026833",
+                PRE_OR_NEXT_STATION="示例中转站",
+                PRE_OR_NEXT_STATION_PHONE="00000020001",
+            ),
+            dict(BILL_CODE=NO, SCAN_TYPE="发车", SCAN_SITE="示例东城站二部", SCAN_SITE_PHONE="00000020002"),
+        ],
     )
     facts = tms.query(SimpleNamespace(post=post), NO)
     assert facts["signed"] is False
+    assert (facts["sender"], facts["senderPhones"]) == ("示例发货人", ["10000016832"])
+    assert (facts["senderSite"], facts["senderSitePhones"]) == ("示例东城站", ["00000026832", "00000026833"])
+    order["SEND_SITE"] = "示例西城站"
+    assert tms.query(SimpleNamespace(post=post), NO)["senderSitePhones"] == []
+    del order["SEND_SITE"], order["REGISTER_SITE"], order["SEND_MAN_PHONE"]
+    missing = tms.query(SimpleNamespace(post=post), NO)
+    assert missing["senderSite"] == "" and missing["senderPhones"] == missing["senderSitePhones"] == []
     assert (facts["recipient"], facts["phone"], facts["goods"], facts["address"]) == (
         "示例收货人",
         "10000006832",

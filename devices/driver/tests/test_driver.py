@@ -341,10 +341,61 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".tag", has_text="收货人要求延迟派送")).to_have_count(1)
         self.snap("reported")
 
+    def test_origin_phones_and_audit_targets(self):
+        self.tab("pool")
+        expect(self.p.locator(".cargo").first).not_to_contain_text("发货网点")
+        self.tap("claim")
+        self.tab("basket")
+        self.p.evaluate("document.querySelector('#notice').hidden=true")
+        expect(self.p.locator(".contact")).to_have_count(3)
+        expect(self.p.locator(".contact").nth(1)).to_contain_text("示例陈师傅")
+        expect(self.p.locator(".contact").nth(2)).to_contain_text("示例东城站")
+        self.snap("origin-contacts")
+        self.tab("home")
+        self.p.get_by_text("打给收货人", exact=True).click()
+        expect(self.p.locator("#sheetTitle")).to_have_text("联系收货人")
+        self.tap("close")
+        self.tab("basket")
+        self.tap("call", 1)
+        expect(self.p.locator("#sheet")).to_contain_text("练习模式不会拨出电话")
+        self.tap("close")
+        self.p.evaluate("""()=>{
+          window.opened=[]; window.uploads=[];
+          window.Driver={vault:s=>s,open(url){opened.push(url);return true},send(id,action,body){
+            if(action!=='contact')return onOffice(id,JSON.stringify({error:'模拟断网'}));
+            const item=JSON.parse(body);uploads.push(item);
+            onOffice(id,JSON.stringify({id:item.id,active:true}));
+          }};
+          state.profile="synthetic";state.updated=Date.now();
+          own()[0].senderSitePhones.push("00000026833");
+          render();
+        }""")
+        self.tap("call", 1)
+        expect(self.p.locator("#sheetTitle")).to_have_text("联系发货人")
+        expect(self.p.locator("#sheet")).not_to_contain_text("收货人要求延迟派送")
+        self.tap("close")
+        self.tap("call", 3)
+        expect(self.p.locator("#sheetTitle")).to_have_text("联系发货网点")
+        expect(self.p.locator("#sheet")).to_contain_text("00000026833")
+        self.snap("site-call")
+        self.tap("reason")
+        expect(self.p.locator("#sheetTitle")).to_have_text("发货网点 · 电话不通")
+        self.tap("saveReport")
+        self.p.wait_for_function("()=>!contactSend&&contacts.length===0&&uploads.length===3")
+        self.assertEqual(self.p.evaluate("opened"), ["tel:10000016832", "tel:00000026833"])
+        self.assertEqual(self.p.evaluate("uploads.map(x=>x.target)"), ["sender", "senderSite", "senderSite"])
+        self.assertTrue(self.p.evaluate("uploads[2].dialId===uploads[1].id"))
+        self.assertFalse(self.p.evaluate("uploads.some(x=>opened.some(url=>JSON.stringify(x).includes(url.slice(4))))"))
+        expect(self.p.locator(".tag", has_text="发货网点 · 电话不通")).to_have_count(1)
+
     def test_long_names_zero_and_unknown(self):
         self.p.evaluate("""()=>{const r=state.rows[0];r.address="示例地址".repeat(12);r.goods="超长品名".repeat(7);
           r.recipient="示例收货人".repeat(8);r.weight="0.00";r.pay="0.0000";r.cod=null;r.owner="me";
+          r.sender="示例超长发货单位".repeat(4);r.senderSite="示例超长发货网点".repeat(4);
+          r.senderPhones=["+8610000016832"];r.senderSitePhones=[];
           r.phone="+8610000006832";go('basket')}""")
+        expect(self.p.locator(".contact").last).to_contain_text("电话待核")
+        expect(self.p.locator(".contact").last.locator("button")).to_have_count(0)
         expect(self.p.locator(".charge").first).to_contain_text("¥0.00")
         expect(self.p.locator(".charge").last).to_contain_text("待核")
         expect(self.p.locator(".cargo")).to_contain_text("0 kg")

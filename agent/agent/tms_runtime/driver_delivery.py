@@ -17,7 +17,7 @@ from agent.tms_runtime.waybill_photos import (
     _ronghui_headers,
     _ronghui_sign_url,
 )
-from shared.driver_dispatch import DriverError, STATION, ZONE, check, digest
+from shared.driver_dispatch import DriverError, STATION, ZONE, check, dial_numbers, digest
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
 # Exact sections reviewed on the station's pages, including the original static artwork.
@@ -29,6 +29,24 @@ TMS = labels.RONGHUI_ORIGIN
 def session():
     profile = labels._session_profile("ronghui", SETTLEMENT_ACCOUNT_ID)
     return labels._ronghui_session(profile), profile
+
+
+def sender_contacts(source, scans):
+    """Use only pairs naming this waybill's origin. A transit scan can name two different sites."""
+    info = tracking._normalize_api_detail_row(source, source["BILL_CODE"])
+    site = info["sender_site"]
+    numbers = []
+    if site:
+        for scan in scans:
+            for field in ("SCAN_SITE", "PRE_OR_NEXT_STATION"):
+                if str(scan.get(field) or "").strip() == site:
+                    numbers.append(scan.get(field + "_PHONE"))
+    return dict(
+        sender=info["sender_name"],
+        senderPhones=dial_numbers(info["sender_phone"]),
+        senderSite=site,
+        senderSitePhones=dial_numbers(*numbers),
+    )
 
 
 def query(s, no):
@@ -61,6 +79,7 @@ def query(s, no):
         address=mapped["recipient_address"],
         recipient=mapped["recipient_name"],
         phone=mapped["recipient_phone"],
+        **sender_contacts(source, scans),
         weight=mapped["settlement_weight"],
         goods=mapped["goods_name"],
         receipt=receipt,

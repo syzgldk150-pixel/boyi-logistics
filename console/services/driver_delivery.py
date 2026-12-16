@@ -287,6 +287,9 @@ def _change(cur, driver, action, data):
         )
 
 
+DIAL_TARGETS = {"recipient": "收货人", "sender": "发货人", "senderSite": "发货网点"}
+
+
 def contact(cur, did, data):
     """Store the device action once, even when the acknowledgement is lost."""
     uid, no = _id(data.get("id")), data.get("no")
@@ -296,6 +299,9 @@ def contact(cur, did, data):
     at = dt.datetime.fromtimestamp(stamp // 1000, ZONE).replace(tzinfo=None, microsecond=(stamp % 1000) * 1000)
     kind = data.get("kind")
     check(kind in ("dial", "contact"))
+    target = data.get("target", "recipient")  # 2.0.1 could only dial the recipient.
+    check(isinstance(target, str) and target in DIAL_TARGETS, "请选择联系对象")
+    prefix = "" if target == "recipient" else DIAL_TARGETS[target] + " · "
     parent = None
     picture = None
     if kind == "dial":
@@ -304,10 +310,12 @@ def contact(cur, did, data):
     else:
         note = data.get("reason")
         check(note in ISSUES, "请选择异常原因")
+        check(not prefix or note == "电话不通", "联系对象与原因不符")
         if data.get("dialId"):
             parent = _id(data["dialId"])
         if data.get("screen"):
             picture, _ = _jpeg(data["screen"], screenshot=True)
+    note = prefix + note
 
     cur.execute(
         """SELECT e.action,e.task_driver_id,e.task_revision,e.tracking_number,e.detail,e.tapped_at,
@@ -347,8 +355,8 @@ def contact(cur, did, data):
     if parent:
         cur.execute(
             """SELECT id FROM driver_events WHERE client_id=%s AND action='dial' AND task_driver_id=%s
-            AND task_revision=%s AND tracking_number=%s""",
-            (parent, did, version, no),
+            AND task_revision=%s AND tracking_number=%s AND detail IN (%s,%s)""",
+            (parent, did, version, no, prefix + "已打开拨号", prefix + "未打开拨号"),
         )
         check(cur.fetchone(), "请先同步本票的拨号记录")
     active = False
@@ -370,7 +378,7 @@ def contact(cur, did, data):
 def history(cur, no):
     cur.execute(
         """SELECT e.task_driver_id,COALESCE(f.name,e.actor) name, COUNT(*) attempts,
-        SUM(e.detail='已打开拨号') opened,MAX(e.tapped_at) last_tap
+        SUM(SUBSTRING_INDEX(e.detail,' · ',-1)='已打开拨号') opened,MAX(e.tapped_at) last_tap
         FROM driver_events e LEFT JOIN finance_delivery_drivers f ON f.id=e.task_driver_id
         WHERE e.action='dial' AND (%s='' OR e.tracking_number=%s)
         GROUP BY e.task_driver_id,f.name,e.actor ORDER BY last_tap DESC""",
@@ -394,6 +402,8 @@ def history(cur, no):
     events = []
     for row in cur.fetchall():
         tapped = row.pop("tapped_at")
+        if row["action"] == "dial" and row["detail"] in ("已打开拨号", "未打开拨号"):
+            row["detail"] = DIAL_TARGETS["recipient"] + " · " + row["detail"]
         events.append(dict(row, created_at=str(row["created_at"]), tappedAt=str(tapped)[:19] if tapped else ""))
     return {"events": events, "dials": dials}
 

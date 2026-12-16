@@ -49,6 +49,22 @@ def complete(row):
     return bool(row["total"] and row["total"] > 0 and row["arrived"] == row["total"])
 
 
+def dial_numbers(*values):
+    """Expose only complete dial strings. Never join a list of numbers into a single call."""
+    result = []
+    for value in values:
+        for part in re.split(r"[,，、;；/|\r\n]+", str(value or "")):
+            groups = part.split()
+            # Two complete numbers may also be separated by spaces, unlike a formatted mobile number.
+            if not all(re.fullmatch(r"\+?[0-9-]{7,}", group) for group in groups):
+                groups = [part]
+            for group in groups:
+                number = re.sub(r"[\s()（）-]", "", group)
+                if re.fullmatch(r"\+?[0-9]{5,15}", number) and number not in result:
+                    result.append(number)
+    return result
+
+
 def numeric_text(value):
     """Keep the platform precision and distinguish an unknown value from a real zero."""
     try:
@@ -143,10 +159,8 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
         receipt = extra.get("receipt")
         if item["receipt_number"] and item["receipt_number"].strip():
             receipt = True
-        phone = str(extra.get("phone") or item["recipient_phone"] or "").strip()
-        dial = re.sub(r"[\s()-]", "", phone)
-        if not re.fullmatch(r"\+?[0-9]{5,21}", dial):
-            dial = ""
+        phones = dial_numbers(extra.get("phone") or item["recipient_phone"])
+        dial = phones[0] if len(phones) == 1 else ""
         weight = extra.get("weight")
         if weight is None or weight == "":
             weight = item["settlement_weight"]
@@ -184,6 +198,14 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
             hasReceipt=bool(item["has_receipt"]),
             partialClaim=bool(item["partial_claim"]),
         )
+        # Only the assigned driver's device receives origin contacts, including after reassignment.
+        if driver and owner == driver:
+            row.update(
+                sender=extra.get("sender") or "",
+                senderPhones=extra.get("senderPhones") or [],
+                senderSite=extra.get("senderSite") or "",
+                senderSitePhones=extra.get("senderSitePhones") or [],
+            )
         if driver is None:
             row.update(driverId=owner, name=item["name"], proofId=item["proof_id"], reason=item["reason"] or "")
         result.append(row)
