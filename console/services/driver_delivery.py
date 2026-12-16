@@ -44,6 +44,7 @@ ACTIONS = {
     "login",
     "route",
     "account",
+    "contact",
 }
 MAX_PHOTO = 4_000_000
 
@@ -96,14 +97,19 @@ def _login(cur, action, data, auth):
     raise Unbound("绑定码已过期或设备已停用，请联系办公室")
 
 
-def _jpeg(data):
+def _jpeg(data, *, screenshot=False):
     check(isinstance(data, str) and data.startswith("data:image/jpeg;base64,"), "请拍摄清晰的照片")
     try:
         raw = base64.b64decode(data.split(",", 1)[1], validate=True)
         check(0 < len(raw) <= MAX_PHOTO, "单张照片超过 4 MB，请重拍")
         with Image.open(io.BytesIO(raw)) as image:
-            check(image.format == "JPEG" and min(image.size) >= 320 and max(image.size) <= 2400, "请拍全纸张后重试")
+            check(
+                image.format == "JPEG" and min(image.size) >= (150 if screenshot else 320) and max(image.size) <= 2400,
+                "请重新选择清晰的通话截图" if screenshot else "请拍全纸张后重试",
+            )
             image.load()
+            if screenshot:
+                return raw, set()
             gray = image.convert("L")
             lo, hi = gray.getextrema()
             check(hi - lo >= 55, "照片太暗或模糊，请重拍")
@@ -209,6 +215,15 @@ def _change(cur, driver, action, data):
     for order in sorted(orders, key=lambda x: x["no"]):
         no = order["no"]
         version = order.get("version")
+        note = ""
+        # Lock the same print job first as the dispatch worker. A sending job cannot be withdrawn.
+        if action == "release":
+            cur.execute(
+                """SELECT id FROM driver_print_jobs WHERE tracking_number=%s AND revision=%s
+                AND driver_id=%s AND state='waiting' FOR UPDATE""",
+                (no, version, driver),
+            )
+            queued = cur.fetchall()
         row = current(cur, no, version, None if action == "claim" else driver)
         check(not row["proof"], "已签收或已提交照片")
         if action == "claim":
@@ -216,11 +231,29 @@ def _change(cur, driver, action, data):
             check((row["arrived"] or 0) > 0, "到货件数待核")
             assign(cur, row, driver)
         elif action == "release":
+            if "print" in order:
+                check(order["print"] == row["print"], "打印状态已变化，请同步并核实出纸再取消")
+            if row["print"] == "waiting":
+                check(len(queued) == 1, "打印已开始或状态已变化，请同步后核对")
+                cur.execute(
+                    "UPDATE driver_print_jobs SET state='cancelled' WHERE id=%s AND state='waiting'", (queued[0]["id"],)
+                )
+                check(cur.rowcount == 1)
+                cur.execute(
+                    """SELECT state FROM driver_print_jobs WHERE tracking_number=%s AND state<>'cancelled'
+                            ORDER BY id DESC LIMIT 1 FOR UPDATE""",
+                    (no,),
+                )
+                previous = cur.fetchone()
+                row["print"] = previous["state"] if previous else ""
+                cur.execute("UPDATE driver_tasks SET print_state=%s WHERE tracking_number=%s", (row["print"], no))
+                note = "已撤回排队打印"
             assign(cur, row, None)
         elif action == "issue":
             reason = data.get("reason")
             check(reason in (*ISSUES, ""), "请选择异常原因")
             cur.execute("UPDATE driver_tasks SET issue=%s WHERE tracking_number=%s", (reason, no))
+            note = reason or "恢复派送"
         elif action == "print":
             key = _id(data.get("requestId"))
             reprint = data.get("reprint") is True
@@ -240,6 +273,7 @@ def _change(cur, driver, action, data):
                 (key, no, driver, version, reprint),
             )
             cur.execute("UPDATE driver_tasks SET print_state='waiting' WHERE tracking_number=%s", (no,))
+            note = "补打" if reprint else ""
         else:
             raise DriverError("不支持此操作")
         event(
@@ -247,8 +281,121 @@ def _change(cur, driver, action, data):
             actor,
             action,
             no,
-            data.get("reason", "") if action == "issue" else "补打" if action == "print" and reprint else "",
+            note,
+            driver=driver,
+            revision=version + 1 if action == "claim" else version,
         )
+
+
+def contact(cur, did, data):
+    """Store the device action once, even when the acknowledgement is lost."""
+    uid, no = _id(data.get("id")), data.get("no")
+    version, stamp = data.get("version"), data.get("at")
+    check(isinstance(no, str) and re.fullmatch(r"[A-Z0-9-]{5,40}", no) and type(version) is int and version > 0)
+    check(type(stamp) is int and 0 < stamp < 4_102_444_800_000, "请核对手机时间")
+    at = dt.datetime.fromtimestamp(stamp // 1000, ZONE).replace(tzinfo=None, microsecond=(stamp % 1000) * 1000)
+    kind = data.get("kind")
+    check(kind in ("dial", "contact"))
+    parent = None
+    picture = None
+    if kind == "dial":
+        check(type(data.get("opened")) is bool and not data.get("screen"))
+        note = "已打开拨号" if data["opened"] else "未打开拨号"
+    else:
+        note = data.get("reason")
+        check(note in ISSUES, "请选择异常原因")
+        if data.get("dialId"):
+            parent = _id(data["dialId"])
+        if data.get("screen"):
+            picture, _ = _jpeg(data["screen"], screenshot=True)
+
+    cur.execute(
+        """SELECT e.action,e.task_driver_id,e.task_revision,e.tracking_number,e.detail,e.tapped_at,
+        e.dial_id,SHA2(i.jpeg,256) image_hash FROM driver_events e
+        LEFT JOIN driver_event_images i ON i.event_id=e.id WHERE e.client_id=%s FOR UPDATE""",
+        (uid,),
+    )
+    prior = cur.fetchone()
+    if prior:
+        check(
+            (
+                prior["action"],
+                prior["task_driver_id"],
+                prior["task_revision"],
+                prior["tracking_number"],
+                prior["detail"],
+                prior["tapped_at"],
+                prior["dial_id"],
+                prior["image_hash"],
+            )
+            == (kind, did, version, no, note, at, parent, digest(picture) if picture else None),
+            "联系记录编号重复",
+        )
+        return {"id": uid}
+
+    cur.execute("SELECT driver_id,revision,proof_id FROM driver_tasks WHERE tracking_number=%s FOR UPDATE", (no,))
+    task = cur.fetchone()
+    current_owner = bool(task and task["driver_id"] == did and task["revision"] == version)
+    if not current_owner:
+        # A late offline report belongs to the original assignee. Do not change a later dispatch.
+        cur.execute(
+            """SELECT id FROM driver_events WHERE tracking_number=%s AND task_driver_id=%s
+            AND task_revision=%s AND action IN ('claim','assign','retake') LIMIT 1""",
+            (no, did, version),
+        )
+        check(cur.fetchone(), "该票没有本人的接单记录")
+    if parent:
+        cur.execute(
+            """SELECT id FROM driver_events WHERE client_id=%s AND action='dial' AND task_driver_id=%s
+            AND task_revision=%s AND tracking_number=%s""",
+            (parent, did, version, no),
+        )
+        check(cur.fetchone(), "请先同步本票的拨号记录")
+    active = False
+    if kind == "contact" and current_owner and not task["proof_id"]:
+        matched = rows(cur, numbers=[no])
+        if len(matched) == 1 and not matched[0]["proof"]:
+            cur.execute("UPDATE driver_tasks SET issue=%s WHERE tracking_number=%s", (note, no))
+            active = True
+    cur.execute(
+        """INSERT INTO driver_events(actor,action,tracking_number,detail,task_driver_id,task_revision,
+        client_id,tapped_at,dial_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (f"driver:{did}", kind, no, note, did, version, uid, at, parent),
+    )
+    if picture:
+        cur.execute("INSERT INTO driver_event_images(event_id,jpeg) VALUES(%s,%s)", (cur.lastrowid, picture))
+    return {"id": uid, "active": active}
+
+
+def history(cur, no):
+    cur.execute(
+        """SELECT e.task_driver_id,COALESCE(f.name,e.actor) name, COUNT(*) attempts,
+        SUM(e.detail='已打开拨号') opened,MAX(e.tapped_at) last_tap
+        FROM driver_events e LEFT JOIN finance_delivery_drivers f ON f.id=e.task_driver_id
+        WHERE e.action='dial' AND (%s='' OR e.tracking_number=%s)
+        GROUP BY e.task_driver_id,f.name,e.actor ORDER BY last_tap DESC""",
+        (no, no),
+    )
+    dials = [
+        {"name": r["name"], "count": r["attempts"], "opened": int(r["opened"]), "last": str(r["last_tap"])[:19]}
+        for r in cur.fetchall()
+    ]
+    cur.execute(
+        """SELECT e.id,e.action,e.tracking_number,e.created_at,e.tapped_at,
+        EXISTS(SELECT 1 FROM driver_event_images i WHERE i.event_id=e.id) hasImage,
+        CASE WHEN e.action='assign' THEN COALESCE(target.name,'退回公共待派') ELSE e.detail END detail,
+        COALESCE(f.name,e.actor) actor
+        FROM driver_events e LEFT JOIN finance_delivery_drivers f ON CONCAT('driver:',f.id)=BINARY e.actor
+        LEFT JOIN finance_delivery_drivers target ON CAST(target.id AS CHAR)=BINARY e.detail AND e.action='assign'
+        WHERE e.tracking_number IS NOT NULL AND (%s='' OR e.tracking_number=%s)
+        ORDER BY e.id DESC LIMIT 200""",
+        (no, no),
+    )
+    events = []
+    for row in cur.fetchall():
+        tapped = row.pop("tapped_at")
+        events.append(dict(row, created_at=str(row["created_at"]), tappedAt=str(tapped)[:19] if tapped else ""))
+    return {"events": events, "dials": dials}
 
 
 def mobile(cur, action, data, auth, *, config=None):
@@ -285,6 +432,8 @@ def mobile(cur, action, data, auth, *, config=None):
         match = main_tracking_from_scan_code(detected, eligible)
         check(match in eligible, "未识别出本人待送单，可交办公室认单")
         return {"no": match}
+    elif action == "contact":
+        return contact(cur, did, data)
     elif action == "proof":
         return _proof(cur, did, data)
     elif action == "route":
@@ -316,10 +465,15 @@ def dashboard(cur):
         "SELECT MAX(completed_at) stamp FROM daily_sign_sync_runs WHERE status='success' AND r13_complete=1 AND degraded=0"
     )
     sign = cur.fetchone()["stamp"]
+    tasks = rows(cur)
+    cur.execute("""SELECT tracking_number,COUNT(*) n FROM driver_events WHERE action='dial' GROUP BY tracking_number""")
+    totals = {r["tracking_number"]: r["n"] for r in cur.fetchall()}
+    for task in tasks:
+        task["dialCount"] = totals.get(task["no"], 0)
     return {
         "drivers": people,
         "inbox": inbox,
-        "rows": rows(cur),
+        "rows": tasks,
         "arrival": str(stamp or "尚无成功快照"),
         "r13": str(sign or "应签未同步"),
         **settings(cur),
@@ -449,7 +603,15 @@ def admin(cur, op, data, actor, superuser):
         check(cur.rowcount == 1)
     else:
         raise DriverError("不支持此操作")
-    event(cur, actor, op, no, did or ("人工认单" if op == "match" else ""))
+    event(
+        cur,
+        actor,
+        op,
+        no,
+        did or ("人工认单" if op == "match" else ""),
+        driver=did if op == "assign" else row["driverId"],
+        revision=row["version"] + 1 if op in ("assign", "retake") else row["version"],
+    )
     return {}
 
 
@@ -472,7 +634,17 @@ def handle(app, handler, path, *, public=False):
         if post:
             size = int(handler.headers.get("Content-Length", 0))
             check(
-                0 < size <= (12_000_000 if op == "proof" else 4_000_000 if op == "recognize" else 32768)
+                0
+                < size
+                <= (
+                    12_000_000
+                    if op == "proof"
+                    else 5_500_000
+                    if op == "contact"
+                    else 4_000_000
+                    if op == "recognize"
+                    else 32768
+                )
                 and handler.headers.get("Content-Type", "").split(";")[0] == "application/json",
                 "请求格式或大小不符",
             )
@@ -497,17 +669,16 @@ def handle(app, handler, path, *, public=False):
                 from urllib.parse import parse_qs, urlparse
 
                 no = parse_qs(urlparse(handler.path).query).get("no", [""])[0]
+                result = history(cur, no)
+            elif op.startswith("contact-image/"):
                 cur.execute(
-                    """SELECT e.action,e.tracking_number,e.created_at,
-                    CASE WHEN e.action='assign' THEN COALESCE(target.name,'退回公共待派') ELSE e.detail END detail,
-                    COALESCE(f.name,e.actor) actor
-                    FROM driver_events e LEFT JOIN finance_delivery_drivers f ON CONCAT('driver:',f.id)=BINARY e.actor
-                    LEFT JOIN finance_delivery_drivers target ON CAST(target.id AS CHAR)=BINARY e.detail AND e.action='assign'
-                    WHERE e.tracking_number IS NOT NULL AND (%s='' OR e.tracking_number=%s)
-                    ORDER BY e.id DESC LIMIT 200""",
-                    (no, no),
+                    """SELECT i.jpeg FROM driver_event_images i JOIN driver_events e ON e.id=i.event_id
+                    WHERE i.event_id=%s AND e.action='contact'""",
+                    (int(op.split("/")[1]),),
                 )
-                result = {"events": [dict(i, created_at=str(i["created_at"])) for i in cur.fetchall()]}
+                attached = cur.fetchone()
+                check(attached, "没有这张通话截图")
+                result = {"image": "data:image/jpeg;base64," + base64.b64encode(attached["jpeg"]).decode()}
             elif op.startswith("proof/"):
                 pid = _id(op.split("/", 1)[1])
                 cur.execute("SELECT sign_image,receipt_image FROM driver_proofs WHERE id=%s", (pid,))

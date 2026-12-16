@@ -128,6 +128,7 @@ def db():
             "010_daily_sign_ledger",
             "097_finance_delivery_drivers",
             "126_driver_dispatch",
+            "127_driver_contacts",
         ):
             sql = (ROOT / "agent/migrations" / (filename + ".sql")).read_text().replace("{{finance_db}}.", "")
             for query in re.sub(r"(?m)^--.*$", "", sql).split(";"):
@@ -137,6 +138,7 @@ def db():
                         query,
                     )
                     or "INSERT IGNORE INTO driver_settings" in query
+                    or query.lstrip().startswith("ALTER TABLE driver_events")
                 ):
                     c.execute(query)
         c.execute(
@@ -426,6 +428,11 @@ def test_real_console_http_boundary(db):
             row = next(r for r in response.json()["rows"] if r["no"] == NO)
             assert row["owner"] == "me" and row["version"] == 2
             assert not {"driverId", "password", "session", "login_name", "proofId"} & set(row)
+            tap = dict(kind="dial", id=secrets.token_hex(16), no=NO, version=2, at=1767225600000, opened=True)
+            assert post("contact", tap).status_code == 401
+            assert post("contact", tap, headers).json()["id"] == tap["id"]
+            assert post("contact-image/1", {}, headers).status_code >= 400
+            assert post("history", {}, headers).status_code >= 400
             assert post("account", {"driver": 2}, headers).json()["items"] == []
             assert post("logout", {}, headers).status_code == 200
             assert post("list", {}, headers).status_code == 401
@@ -498,3 +505,208 @@ def test_original_slip_and_office_selection_offline(monkeypatch):
                 tms.delivery_calls(app, html, row, PART)
         finally:
             app.close()
+
+
+def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
+    from agent.driver_worker import enrich
+
+    with transaction(db) as cur:
+        cur.execute(
+            """INSERT INTO waybill_data(tracking_number, goods_name, recipient_name,recipient_phone,
+            recipient_address,settlement_weight,actual_weight,pay_on_arrival)
+            VALUES(%s,'配件','示例收货人','100 0000-6832','示例园区',45.50,101,999)""",
+            (NO,),
+        )
+    first, other = client(db, 1), client(db, 2)
+
+    def card(call, no=NO):
+        return next(r for r in call("list")["rows"] if r["no"] == no)
+
+    public = card(first)
+    assert public["phone"] == "" and public["phoneHint"] == "尾号 6832" and public["recipient"] == "示例收货人"
+    assert public["pay"] is None and public["cod"] is None
+    assert (public["weight"], public["goods"], public["method"], public["address"]) == (
+        "45.50",
+        "配件",
+        "派送",
+        "示例园区",
+    )
+    assert (card(first, PART)["total"], card(first, PART)["arrived"]) == (2, 1)
+    calls = []
+    monkeypatch.setattr(tms, "session", lambda: (object(), None))
+
+    def fake(s, no):
+        calls.append(no)
+        if no == PART:
+            raise TimeoutError()
+        return {
+            "pay": "0.00",
+            "collect": "125.90",
+            "recipient": "示例新收件人",
+            "weight": "45.65",
+            "goods": "灯具",
+            "signed": False,
+        }
+
+    monkeypatch.setattr(tms, "query", fake)
+    enrich(partial(transaction, db))
+    assert set(calls) == {NO, PART}
+    assert card(first, PART)["detailError"] and card(first, PART)["pay"] is None
+    assert card(first)["pay"] == "0.00" and card(first)["cod"] == "125.90"
+    first("claim", orders=[dict(no=NO, version=1)])
+    mine = card(first)
+    assert mine["phone"] == "10000006832" and mine["recipient"] == "示例新收件人"
+    assert mine["goods"] == "灯具" and mine["weight"] == "45.65"
+    assert all(r["no"] != NO for r in other("list")["rows"])
+    with pytest.raises(DriverError):
+        other("release", orders=[dict(no=NO, version=2)])
+    first("release", orders=[dict(no=NO, version=2)])
+    assert not card(first)["phone"] and not card(first)["owner"]
+    other("claim", orders=[dict(no=NO, version=3)])
+    with pytest.raises(DriverError):
+        first("release", orders=[dict(no=NO, version=2)])
+    assert card(other)["owner"] == "me"
+    with transaction(db) as c:
+        c.execute("UPDATE driver_tasks SET print_state='sending' WHERE tracking_number=%s", (NO,))
+    with pytest.raises(DriverError):
+        other("release", orders=[dict(no=NO, version=4)])
+    with transaction(db) as c:
+        c.execute("UPDATE driver_tasks SET print_state='queued' WHERE tracking_number=%s", (NO,))
+    other("release", orders=[dict(no=NO, version=4)])
+    assert card(first)["print"] == "queued" and not card(first)["owner"]
+
+
+def test_dial_replay_reassignment_and_screenshot(db):
+    from console.services.driver_delivery import history
+    from PIL import Image, ImageDraw
+
+    first, other = client(db, 1), client(db, 2)
+    first("claim", orders=[dict(no=NO, version=1)])
+    item = dict(no=NO, version=2, at=1767225600123, kind="dial", opened=True, id=secrets.token_hex(16))
+    with pytest.raises(DriverError):
+        other("contact", **item)
+    for _ in range(2):
+        assert first("contact", **item)["id"] == item["id"]
+    with pytest.raises(DriverError):
+        first("contact", **dict(item, opened=False))
+    first("contact", **dict(item, id=secrets.token_hex(16), opened=False))
+    screenshot = Image.new("RGB", (320, 540), "white")
+    ImageDraw.Draw(screenshot).text((20, 90), "EXAMPLE CALL", fill="black")
+    buf = io.BytesIO()
+    screenshot.save(buf, "JPEG")
+    report = dict(
+        no=NO,
+        version=2,
+        at=item["at"] + 8000,
+        kind="contact",
+        dialId=item["id"],
+        reason="电话不通",
+        id=secrets.token_hex(16),
+        screen="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(),
+    )
+    with pytest.raises(DriverError):
+        first("contact", **dict(report, dialId=secrets.token_hex(16)))
+    with pytest.raises(DriverError):
+        first("contact", **dict(report, screen="not an image"))
+    assert first("contact", **report)["active"]
+    assert first("contact", **report)["id"] == report["id"]
+    with transaction(db) as cur:
+        board = dashboard(cur)
+        found = next(r for r in board["rows"] if r["no"] == NO)
+        assert found["issue"] == "电话不通" and found["dialCount"] == 2 and not found["proof"]
+        events = history(cur, NO)
+        assert len(events["dials"]) == 1
+        assert (events["dials"][0]["count"], events["dials"][0]["opened"]) == (2, 1)
+        attached = [e for e in events["events"] if e["hasImage"]]
+        assert len(attached) == 1 and attached[0]["actor"] == "示例甲" and attached[0]["detail"] == "电话不通"
+        cur.execute("SELECT jpeg FROM driver_event_images WHERE event_id=%s", (attached[0]["id"],))
+        assert cur.fetchone()["jpeg"] == buf.getvalue()
+        assert not history(cur, PART)["dials"]
+        assert "data:image" not in json.dumps(events)
+    assert not first("account")["items"]
+    first("issue", orders=[dict(no=NO, version=2)], reason="")
+    first("release", orders=[dict(no=NO, version=2)])
+    other("claim", orders=[dict(no=NO, version=3)])
+    first("contact", **dict(item, id=secrets.token_hex(16)))
+    late = dict(report, id=secrets.token_hex(16), reason="收货人要求延迟派送", screen="")
+    assert not first("contact", **late)["active"]
+    assert not next(r for r in other("list")["rows"] if r["no"] == NO)["issue"]
+    other("contact", **dict(item, id=secrets.token_hex(16), version=4))
+    with pytest.raises(DriverError):
+        other("contact", **dict(late, id=secrets.token_hex(16), version=4))
+    with transaction(db) as cur:
+        records = history(cur, "")
+        assert {d["name"]: d["count"] for d in records["dials"]} == {"示例甲": 3, "示例乙": 1}
+        assert [e for e in records["events"] if e["hasImage"]] == attached
+        cur.execute("SELECT COUNT(*) n FROM driver_proofs")
+        assert cur.fetchone()["n"] == 0
+
+
+def test_cancel_only_waiting_job_and_keep_receipt_of_prior_print(db):
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    first = [dict(no=NO, version=2)]
+    call("print", orders=first, requestId=secrets.token_hex(16))
+    released = call("release", orders=first)
+    row = next(r for r in released["rows"] if r["no"] == NO)
+    assert row["version"] == 3 and not row["print"] and not row["owner"]
+    assert not asyncio.run(run_once(partial(transaction, db), object(), "print"))
+    call("claim", orders=[dict(no=NO, version=3)])
+    again = [dict(no=NO, version=4)]
+    call("print", orders=again, requestId=secrets.token_hex(16))
+    with transaction(db) as c:
+        c.execute("UPDATE driver_print_jobs SET state='queued' WHERE state='waiting'")
+        c.execute("UPDATE driver_tasks SET print_state='queued' WHERE tracking_number=%s", (NO,))
+    with pytest.raises(DriverError, match="打印状态已变化"):
+        call("release", orders=[dict(again[0], print="waiting")])
+    call("print", orders=again, requestId=secrets.token_hex(16), reprint=True)
+    result = call("release", orders=[dict(again[0], print="waiting")])
+    row = next(r for r in result["rows"] if r["no"] == NO)
+    assert row["print"] == "queued" and not row["owner"]
+    with transaction(db) as cur:
+        cur.execute("SELECT state FROM driver_print_jobs ORDER BY id")
+        assert [item["state"] for item in cur.fetchall()] == ["cancelled", "queued", "cancelled"]
+
+
+def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
+    from types import SimpleNamespace
+
+    order = dict(
+        BILL_CODE=NO,
+        DESTINATION=STATION,
+        DISPATCH_MODE="派送",
+        ACCEPT_MAN="示例收货人",
+        ACCEPT_MAN_PHONE="10000006832",
+        ACCEPT_MAN_ADDRESS="示例园区",
+        GOODS_NAME="配件",
+        SETTLEMENT_WEIGHT="35.40",
+        BILL_WEIGHT="18.20",
+        PIECE_NUMBER=3,
+        TOPAYMENT="0.00",
+        GOODS_PAYMENT="127.53",
+        BL_INDENTURE=0,
+    )
+
+    def post(url, **options):
+        assert options["data"]["billCode"] == NO and options["timeout"] > 0
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"result": {"data": [order]}})
+
+    monkeypatch.setattr(
+        tms.tracking,
+        "fetch_main_route_rows",
+        lambda *a, **kw: [{"BILL_CODE": NO + "0001", "SCAN_TYPE": "签收"}, {"BILL_CODE": NO, "SCAN_TYPE": "到达"}],
+    )
+    facts = tms.query(SimpleNamespace(post=post), NO)
+    assert facts["signed"] is False
+    assert (facts["recipient"], facts["phone"], facts["goods"], facts["address"]) == (
+        "示例收货人",
+        "10000006832",
+        "配件",
+        "示例园区",
+    )
+    assert (facts["weight"], facts["quantity"], facts["pay"], facts["collect"]) == ("35.40", 3, "0.00", "127.53")
+    del order["SETTLEMENT_WEIGHT"]
+    assert tms.query(SimpleNamespace(post=post), NO)["weight"] is None
+    order["DISPATCH_MODE"] = "自提"
+    with pytest.raises(DriverError):
+        tms.query(SimpleNamespace(post=post), NO)

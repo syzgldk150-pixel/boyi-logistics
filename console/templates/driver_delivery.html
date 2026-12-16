@@ -4,7 +4,7 @@
 {% block subtitle %}邵阳大祥S站 · 领取、打印与签收{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/driver_delivery.css?v=2">{% endblock %}
 {% block page_actions %}
-<button type="button" class="ghost-btn" data-dd="log"><i data-feather="clock"></i>操作记录</button>
+<button type="button" class="ghost-btn" data-dd="log"><i data-feather="clock"></i>操作与拨号记录</button>
 {% if superuser %}<button type="button" class="ghost-btn" data-dd="settings"><i data-feather="settings"></i>派送设置</button>
 <button type="button" class="primary-btn" data-dd="account"><i data-feather="users"></i>司机账号</button>{% endif %}
 {% endblock %}
@@ -28,5 +28,5 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/vendor/zxing-library-0.23.0.min.js"></script>
-<script src="/static/driver_delivery.js?v=2"></script>
+<script src="/static/driver_delivery.js?v=3"></script>
 {% endblock %}

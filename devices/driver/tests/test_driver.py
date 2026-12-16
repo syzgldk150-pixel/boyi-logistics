@@ -155,6 +155,9 @@ class DriverTests(unittest.TestCase):
           send(id,action,body){
             const entry=demoRun().rows[0];entry.owner="me";entry.receipt=false;entry.pay="60.00";entry.cod="120.00";
             const server={name:"示例司机",profile:"driver-v2-1",rows:[entry]};
+            if(action==="contact"){const item=JSON.parse(body);window.issue=item.reason;
+              return onOffice(id,JSON.stringify({id:item.id,active:true}));}
+            if(window.issue)entry.issue=window.issue;
             if(action==="issue"){window.issue=JSON.parse(body).reason;entry.issue=issue;}
             if(action==="account"){
               const amounts={delivery:"10.0000",value:"3.0000",extra:"2.0000",collect:"60.0000"};
@@ -170,15 +173,16 @@ class DriverTests(unittest.TestCase):
         self.tap("enter")
         self.p.get_by_text("我的派送").wait_for()
         self.p.locator("#notice").evaluate("el=>el.hidden=true")
-        expect(self.p.locator(".tag", has_text="到付运费 ¥60.00")).to_have_count(1)
-        expect(self.p.locator(".tag", has_text="代收货款 ¥120.00")).to_have_count(1)
+        expect(self.p.locator(".charge").nth(0)).to_contain_text("¥60.00")
+        expect(self.p.locator(".charge").nth(1)).to_contain_text("¥120.00")
         self.snap("delivery")
         self.tap("account")
         expect(self.p.locator(".balance")).to_have_text("¥15.00")
         self.snap("statement")
         self.tab("basket")
         self.tap("issue")
-        self.tap("reason")
+        self.tap("reason", 2)
+        self.tap("saveReport")
         expect(self.p.locator(".tag", has_text="联系不上")).to_have_count(1)
         self.tab("more")
         self.tap("logout")
@@ -243,6 +247,110 @@ class DriverTests(unittest.TestCase):
         for width, height in [(320, 640), (667, 375), (412, 890)]:
             self.p.set_viewport_size({"width": width, "height": height})
             self.snap(f"pool-{width}")
+
+    def test_cancel_scan_and_keep_signed_paper(self):
+        self.tap("scan")
+        self.p.evaluate("drawCode('R000000068320001')")
+        self.p.get_by_text("已加入领取区").wait_for()
+        self.tap("cargo")
+        expect(self.p.locator("#sheet")).to_contain_text("45.5 kg")
+        expect(self.p.locator("#sheet")).to_contain_text("10000006832")
+        self.tap("close")
+        self.tap("release")
+        self.snap("cancel")
+        self.tap("close")
+        self.assertEqual(self.p.evaluate("own().length"), 1)
+        self.tap("release")
+        self.tap("doRelease")
+        expect(self.p.locator("#cameraMsg")).to_contain_text("已取消接单")
+        self.p.evaluate("async()=>{lastTime=0;await readFrame();await readFrame()}")
+        self.assertEqual(self.p.evaluate("own().length"), 0)
+        self.tap("exit")
+        self.tab("pool")
+        self.p.fill("#query", "王师傅")
+        expect(self.p.locator(".cargo")).to_have_count(1)
+        expect(self.p.locator(".contact")).not_to_contain_text("10000006832")
+        self.tap("one")
+        self.tap("release")
+        self.tap("doRelease")
+        self.tab("pool")
+        self.tap("one")
+        expect(self.p.locator("#sheet")).to_contain_text("已申请过打印")
+        self.tap("claimAgain")
+        expect(self.p.locator(".card .tag", has_text="已模拟打印")).to_have_count(1)
+        self.p.evaluate("()=>{own()[0].proof=true;render()}")
+        expect(self.p.locator('button[data-act="release"]')).to_have_count(0)
+
+    def test_delivery_contacts_and_offline_screenshot(self):
+        import io
+        from PIL import Image, ImageDraw
+
+        screenshot = Image.new("RGB", (600, 900), "white")
+        ink = ImageDraw.Draw(screenshot)
+        ink.rectangle((20, 120, 580, 350), outline="#aaaaaa", width=2)
+        ink.text((65, 165), "100 0000 6832", fill="black", font_size=40)
+        ink.text((65, 245), "EXAMPLE    09:11    Outgoing", fill="black", font_size=30)
+        buf = io.BytesIO()
+        screenshot.save(buf, "PNG")
+        file = {"name": "example.png", "mimeType": "image/png", "buffer": buf.getvalue()}
+        self.p.add_init_script("""window.onlineForTest=false;window.uploads=[];window.opened=[];
+          const records={};
+          window.Driver={vault:s=>s,buzz(){},open(url){opened.push(url);return true},
+            send(id,action,body){
+              const item=JSON.parse(body);
+              if(action==="contact"){uploads.push(item);if(onlineForTest)records[item.id]=item;}
+              if(!onlineForTest&&action!=='login')return onOffice(id,JSON.stringify({error:'模拟断网'}));
+              if(action==='contact')return onOffice(id,JSON.stringify({id:item.id,active:true}));
+              const r=demoRun().rows[0];r.owner='me';
+              r.issue=Object.values(records).find(x=>x.kind==='contact')?.reason??'';
+              onOffice(id,JSON.stringify({name:'示例司机',profile:'synthetic',rows:[r]}));
+            }};""")
+        self.p.reload()
+        self.p.locator("#user").fill("example")
+        self.p.locator("#pass").fill("synthetic-only")
+        self.tap("enter")
+        self.p.wait_for_function("()=> !syncing && !!document.querySelector('.contact-number')")
+        self.tab("basket")
+        self.tap("call")
+        self.snap("contact")
+        self.assertEqual(self.p.evaluate("opened"), ["tel:10000006832"])
+        self.p.get_by_text("收货人要求延迟派送", exact=True).click()
+        self.p.locator("#contact-file").set_input_files(file)
+        self.p.locator("#contact-preview").wait_for()
+        self.tap("removeScreen")
+        expect(self.p.locator("#contact-preview")).to_be_hidden()
+        self.p.locator("#contact-file").set_input_files(file)
+        self.p.locator("#contact-preview").wait_for()
+        self.snap("screen")
+        self.tap("saveReport")
+        self.p.wait_for_function("()=>contacts.length===2&&!contactSend")
+        expect(self.p.locator(".tag", has_text="收货人要求延迟派送")).to_have_count(1)
+        self.assertEqual(self.p.evaluate("pending.length"), 0)
+        self.p.reload()
+        self.p.wait_for_function("()=>initialized&&!syncing&&contacts.length===2")
+        self.p.evaluate("async()=>{onlineForTest=true;uploads=[];await sync();await sync()}")
+        self.assertEqual(self.p.evaluate("uploads.map(x=>x.kind)"), ["dial", "contact"])
+        self.assertTrue(
+            self.p.evaluate(
+                "uploads[1].screen.startsWith('data:image/jpeg;base64,')&&uploads[1].dialId===uploads[0].id"
+            )
+        )
+        self.assertTrue(self.p.evaluate("uploads[0].opened && !JSON.stringify(uploads).includes('10000006832')"))
+        self.assertEqual(self.p.evaluate("contacts.length"), 0)
+        self.tab("basket")
+        expect(self.p.locator(".tag", has_text="收货人要求延迟派送")).to_have_count(1)
+        self.snap("reported")
+
+    def test_long_names_zero_and_unknown(self):
+        self.p.evaluate("""()=>{const r=state.rows[0];r.address="示例地址".repeat(12);r.goods="超长品名".repeat(7);
+          r.recipient="示例收货人".repeat(8);r.weight="0.00";r.pay="0.0000";r.cod=null;r.owner="me";
+          r.phone="+8610000006832";go('basket')}""")
+        expect(self.p.locator(".charge").first).to_contain_text("¥0.00")
+        expect(self.p.locator(".charge").last).to_contain_text("待核")
+        expect(self.p.locator(".cargo")).to_contain_text("0 kg")
+        for width, height in [(320, 640), (390, 844), (667, 375), (720, 450)]:
+            self.p.set_viewport_size(dict(width=width, height=height))
+            self.snap("cargo-" + str(width))
 
 
 if __name__ == "__main__":

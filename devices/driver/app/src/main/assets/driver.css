@@ -114,3 +114,42 @@ dialog .row{margin-bottom:8px}
 #user,#pass{border:0;background:transparent;min-height:50px;width:100%}
 .controls .handover{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px}
 .handover input{width:22px;height:22px}
+
+.cargo {font-size:17px;font-variant-numeric:tabular-nums}
+.cargo small,.cargo-id,.charge span {font-size:15px;color:var(--text-secondary)}
+.cargo-id,.contact,.cargo-metrics,.cargo-end {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
+.cargo-id bdi {font:650 17px/1.5 var(--font-num);color:var(--text-primary)}
+.cargo-id {margin-bottom:6px}
+.contact {margin:4px 0 7px;min-height:40px}
+.contact-number {font-size:18px;font-weight:650;padding-inline:0}
+.cargo-goods {padding-top:9px;border-top:1px solid var(--line-default)}
+.cargo-metrics,.cargo-count {margin-top:4px}
+.cargo-count {font-weight:600}
+.charges {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-radius:var(--r-control);background:var(--bg-subtle);margin-top:10px;padding:9px 0}
+.charge {padding:0 12px}
+.charge+.charge {border-left:1px solid var(--line-default)}
+.charge strong {display:block;font:700 21px/1.45 var(--font-num);color:var(--status-warn-text)}
+.charge.zero strong {color:var(--text-secondary);font-weight:550}
+.cargo .tags:empty,.cargo-end:empty {display:none}
+.cancel-job {color:var(--brand-red);font-size:16px}
+.cargo-end {justify-content:flex-end;margin-top:4px}
+.delivery {padding-top:12px}
+.delivery:last-child {border-bottom:0}
+.camera-order {font-size:16px}
+.camera-order .row {flex-wrap:wrap}
+.camera-order .row b {font-family:var(--font-num)}
+.camera-order .row .link {padding:2px}
+#contact-preview {max-height:31vh;object-fit:contain;width:100%;margin:8px 0}
+#contact-preview[hidden],#contact-error:empty {display:none}
+#contact-error {color:var(--status-danger)}
+.contact-report {padding:10px 0 0}
+.contact-report .actions {flex-wrap:wrap}
+.contact-report button {min-height:48px}
+@media(max-width:359px) {
+  .cargo {font-size:16px}
+  .cargo-id bdi,.contact-number {font-size:16px}
+  .cargo-id {gap:5px}
+  .cargo small,.cargo-id,.charge span {font-size:14px}
+  .charge {padding:0 9px}
+  .charge strong {font-size:19px}
+}

@@ -10,7 +10,7 @@ from pymysql.cursors import DictCursor
 
 from agent.driver_fees import calculate
 from agent.tms_runtime import driver_delivery as tms
-from shared.driver_dispatch import DriverError, check, complete, current, event, rows, settings
+from shared.driver_dispatch import DriverError, check, complete, current, event, lock_task, rows, settings
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
 
@@ -155,10 +155,12 @@ async def run_once(db, invocations, kind):
 
 def enrich(db):
     with db() as cur:
-        cur.execute("""SELECT tracking_number,revision FROM driver_tasks WHERE driver_id IS NOT NULL
-          AND proof_id IS NULL AND (checked_at IS NULL OR checked_at<UTC_TIMESTAMP()-INTERVAL 2 HOUR)
-          AND COALESCE(JSON_EXTRACT(details,'$.signed')=true,0)=0 ORDER BY checked_at LIMIT 3""")
-        jobs = cur.fetchall()
+        # Populate public cards only while the station has activated devices. Claimed jobs go first.
+        cur.execute("""SELECT 1 FROM driver_devices d JOIN finance_delivery_drivers f ON d.driver_id=f.id
+            WHERE f.status='active' AND d.device_hash IS NOT NULL AND d.valid_until>UTC_TIMESTAMP() LIMIT 1""")
+        if not cur.fetchone():
+            return
+        jobs = rows(cur, for_refresh=True)
     if not jobs:
         return
     for job in jobs:
@@ -168,6 +170,10 @@ def enrich(db):
         except Exception:
             facts = {"error": "融辉详情待核"}
         with db() as cur:
+            # A driver may have claimed or released the order during the platform request.
+            task = lock_task(cur, no)
+            if task["revision"] != job["revision"] or task["proof_id"]:
+                continue
             cur.execute(
                 """UPDATE driver_tasks SET details=%s,checked_at=UTC_TIMESTAMP() WHERE tracking_number=%s
                        AND revision=%s AND proof_id IS NULL""",

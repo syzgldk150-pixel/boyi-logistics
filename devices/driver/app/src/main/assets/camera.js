@@ -1,6 +1,6 @@
 'use strict';
-let unknownImage='',numberCrop='';
-let timer=0, generation=0, lastRead='', lastTime=0, qrReader, barReader, scanning=false;
+let unknownImage='',numberCrop='', ignoredScan='';
+let blankFrames=0, timer=0, generation=0, lastRead='', lastTime=0, qrReader, barReader, scanning=false;
 const frame=document.createElement('canvas');
 function decode(source,qr=false) {
   const z=window.ZXing;
@@ -27,7 +27,7 @@ function stopLive() {
   media=null;
 }
 function camera(mode,no='') {
-  unknownImage=numberCrop='';backTo=tab;cameraMode=mode;target=no;signImage='';preview='';lastRead='';
+  unknownImage=numberCrop=ignoredScan='';backTo=tab;cameraMode=mode;target=no;signImage='';preview='';lastRead='';
   showCamera();
 }
 function exitCamera() {
@@ -37,6 +37,11 @@ function exitCamera() {
 }
 function cameraMsg(html) {
   const box=$('#cameraMsg'); if (box) box.innerHTML=html;
+}
+function cameraSummary(r) {
+  return `<div class="camera-order"><div class="row"><b>${esc(r.no)}</b>${btn('cargo','货物详情','link','list',r.no)}</div>
+    <div>${shown(r.recipient)} · ${shown(r.goods)} · ${quantity(r)}</div><div>${esc(r.address)}</div>
+    ${cameraMode==='scan'?releaseButton(r,true):''}</div>`;
 }
 function scanFooter() {
   return btn('typed','输入单号','','edit-3')+btn('tab','领取区（'+own().length+'）','primary','inbox','basket');
@@ -50,7 +55,7 @@ function showCamera() {
     <p class="tip">${instruction}</p>
     <div class="view ${scan?'line':''}">${preview?`<img alt="检查照片" src="${esc(preview)}">`:
        '<video autoplay playsinline muted></video><div class="finder"></div>'}</div>
-    <div class="controls"><div id="cameraMsg" role="status">${r?info(r):pair?'绑定码由后台生成，五分钟有效':scan?'识别后自动加入领取区，不立即打印':'对准单号，自动识别'}</div>
+    <div class="controls"><div id="cameraMsg" role="status">${r?cameraSummary(r):pair?'绑定码由后台生成，五分钟有效':scan?'识别后自动加入领取区，不立即打印':'对准单号，自动识别'}</div>
     <div id="permission"></div>
     ${preview&&!local()&&(ret||r.receipt===false)?'<label class="handover"><input id="personal" type="checkbox">本人签收，送货入户</label>':''}
     ${preview?`<div class="actions">${btn('retake','重拍','','rotate-ccw')}${btn('accept',!ret&&r.receipt!==false?'下一张回单':'确认保存','primary',!ret&&r.receipt!==false?'camera':'check')}</div>`:
@@ -79,7 +84,8 @@ async function startLive() {
 }
 async function takeCode(text) {
   const row=await claim(matchCode(text,state.rows));
-  cameraMsg(`<div class="positive">${ico('check-circle')} 已加入领取区</div>${info(row)}`);
+  ignoredScan=row.no;
+  cameraMsg(`<div class="positive">${ico('check-circle')} 已加入领取区</div>${cameraSummary(row)}`);
   $('#scanBtns').innerHTML=scanFooter();
 }
 async function readFrame() {
@@ -87,12 +93,21 @@ async function readFrame() {
   if (scanning||busy||!media||!v||v.readyState<2||sheet.open) return;
   capture(v,cameraMode==='scan');
   const code=decode(frame,cameraMode==='pair');
+  if (cameraMode==='scan' && ignoredScan) {
+    if (!code) {
+      if (++blankFrames>=5) ignoredScan='';
+      return;
+    }
+    blankFrames=0;
+    if (matchCode(code,state.rows)?.no===ignoredScan) return;
+    ignoredScan='';
+  }
   if (!code || (code===lastRead && Date.now()-lastTime<3500)) return;
   lastRead=code; lastTime=Date.now();
   if (cameraMode==='sign') {
     const r=matchCode(code,ready());
     if (r && (!target || target===r.no)) {
-      cameraMsg(`<div class="positive">${ico('check-circle')} 已识别 · ${tail(r)}</div>${info(r)}`);
+      cameraMsg(`<div class="positive">${ico('check-circle')} 已识别 · ${tail(r)}</div>${cameraSummary(r)}`);
     } else cameraMsg('单号与待送运单不符，请对准本票签收单');
     return;
   }
@@ -100,7 +115,7 @@ async function readFrame() {
   try {
     if (cameraMode==='pair') {
       if (!code.startsWith('BOYI2|')) throw Error('请扫描办公室配对码');
-      const result=await request('pair',{qr:code,expected:pending.length && !local()?state.profile:''});
+      const result=await request('pair',{qr:code,expected:hasUploads() && !local()?state.profile:''});
       await signedIn(result);
     } else await takeCode(code);
   } catch(e) {cameraMsg(`<p class="warning">${esc(e.message)}</p>`);}
@@ -139,7 +154,7 @@ async function cameraAction(action,id) {
         const row=ready().find(r=>r.no===reply.no);
         if(!row)throw Error('未唯一识别本人的待送单');
         target=row.no;preview=unknownImage;sheet.close();showCamera();
-        cameraMsg(`<p class="warning">请确认识别的单号</p>${info(row)}`);
+        cameraMsg(`<p class="warning">请确认识别的单号</p>${cameraSummary(row)}`);
       } catch(e) {$('#ocrResult').textContent=e.message;}
       break;
     }
@@ -172,7 +187,7 @@ async function cameraAction(action,id) {
       const row=find(target);
       if (!row || !mine(row) || !complete(row) || delivered(row)) throw Error('该单当前不可拍摄，请同步');
       preview=frame.toDataURL('image/jpeg',.89);showCamera();
-      if (!code && cameraMode==='sign') cameraMsg(`<p class="warning">条码未读清，请确认运单</p>${info(row)}`);
+      if (!code && cameraMode==='sign') cameraMsg(`<p class="warning">条码未读清，请确认运单</p>${cameraSummary(row)}`);
       break;
     }
     case 'retake': preview='';showCamera();break;
@@ -186,7 +201,7 @@ async function cameraAction(action,id) {
       if (action==='accept' && cameraMode==='sign' && r.receipt!==false) {
         signImage=preview;preview='';cameraMode='receipt';showCamera();
         if (r.receipt) speak('receipt');
-        if (r.receipt===null) cameraMsg(`<p class="warning">回单要求待核，若有回单请再拍一张。</p>${info(r)}${btn('noSecond','没有回单，交办公室核实','wide gap')}`);
+        if (r.receipt===null) cameraMsg(`<p class="warning">回单要求待核，若有回单请再拍一张。</p>${cameraSummary(r)}${btn('noSecond','没有回单，交办公室核实','wide gap')}`);
         return;
       }
       const id=randomId();

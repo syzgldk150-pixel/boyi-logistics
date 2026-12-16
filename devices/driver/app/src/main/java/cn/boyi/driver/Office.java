@@ -43,7 +43,7 @@ final class Office {
         return new String(aes.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),UTF_8);
     }
     JSONObject call(String action, JSONObject data) throws Exception {
-        if (!action.matches("recognize|logout|login|pair|list|claim|release|print|proof|issue|account|route")) throw new IOException();
+        if (!action.matches("recognize|logout|login|pair|list|claim|release|print|proof|issue|account|route|contact")) throw new IOException();
         boolean pairing = action.equals("pair") || action.equals("login");
         if (action.equals("pair")) {
             String[] parts = data.getString("qr").split("\\|",-1);
@@ -58,7 +58,7 @@ final class Office {
             conn.setUseCaches(false);
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(6500);
-            conn.setReadTimeout(action.equals("proof") || action.equals("route") ? 40000 : 18000);
+            conn.setReadTimeout(action.equals("proof") || action.equals("route") || action.equals("contact") ? 40000 : 18000);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type","application/json");
             if (!pairing) conn.setRequestProperty("Authorization","Bearer "+protect(session,"session",false));

@@ -9,8 +9,16 @@ function demoRun() {
     ['3891','示例五金城东门','配件',3,3,false,111.459,27.226],
     ['5012','示例仓库北门','灯具',4,4,false,111.47,27.212],
   ];
-  return {profile:'demo', name:'体验司机', rows:seed.map(([id,address,goods,total,arrived,receipt,lng,lat]) =>
-    ({no:'R0000000'+id,address,goods,total,arrived,receipt,lng,lat,owner:'',print:'',proof:false,hasForm:false,version:1}))};
+  const examples = [
+    ['王师傅','45.5','60.00','120.00'],['李经理','128','0.00','0.00'],
+    ['黄女士','25.75','0.00','68.50'],['张先生','63','25.00','0.00'],
+    ['陈女士','13.5',null,'0.00'],['周师傅',null,'0.00',null]
+  ];
+  return {profile:'demo', name:'体验司机', rows:seed.map(([id,address,goods,total,arrived,receipt,lng,lat],i) => {
+    const [recipient,weight,pay,cod]=examples[i];
+    return {no:'R0000000'+id,address,goods,total,arrived,receipt,lng,lat,owner:'',print:'',proof:false,version:1,
+      recipient,phone:'1000000'+id,phoneHint:'尾号 '+id,weight,method:'派送',pay,cod};
+  })};
 }
 function matchCode(text, rows) {
   const code = text.trim().toUpperCase();

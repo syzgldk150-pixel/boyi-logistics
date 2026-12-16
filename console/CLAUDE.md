@@ -369,4 +369,4 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 
 ## 司机派送
 
-`/dispatch/drivers` 使用 `driver.delivery` 权限，司机账号绑定现有财务司机。仅 `/api/driver/v1/` 下的指定 POST 操作由 `services/driver_delivery.py` 单独鉴权，设备不能使用后台权限。设置账号及自动提交限超级管理员。
+「司机派送」在「运单业务」分组的「回单管理」之后，`/dispatch/drivers` 使用 `driver.delivery` 权限，司机账号绑定现有财务司机。仅 `/api/driver/v1/` 下的指定 POST 操作由 `services/driver_delivery.py` 单独鉴权，设备不能使用后台权限。设置账号及自动提交限超级管理员。司机联系事件按本人接单版本核验并去重，通话截图与签收照隔离。拨号点击不表示接通。

@@ -59,7 +59,10 @@ def query(s, no):
     pay = source.get("TOPAYMENT")
     return dict(
         address=mapped["recipient_address"],
+        recipient=mapped["recipient_name"],
         phone=mapped["recipient_phone"],
+        weight=mapped["settlement_weight"],
+        goods=mapped["goods_name"],
         receipt=receipt,
         pay=str(pay) if pay is not None else None,
         signed=signed,

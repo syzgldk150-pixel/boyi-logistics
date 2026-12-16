@@ -60,7 +60,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - `shared/`：共享领域模型、金额规则、接口契约与仓储抽象；不得读取环境变量或产生导入副作用。
 - `shared/plugin_json.py`：已验证插件定义和运行数据的原样 JSON 存储及摘要；日志脱敏不得修改业务配置、参数、代次快照或租约数据。
 - `tests/`：跨模块共享测试；模块测试仍保留在各自目录。
-- `devices/driver/`：[博益派送安卓端](devices/driver/README.md)只安装 APK，使用现有 Console、Agent、财务司机和门店 C-Lodop。默认只收图核对，结果不明不重打、不重签。
+- `devices/driver/`：[博益派送安卓端](devices/driver/README.md)只安装 APK，使用现有 Console、Agent、财务司机和门店 C-Lodop。默认只收图核对，结果不明不重打、不重签。拨号点击与接通分开，异常截图仅用于办公室核实。
 
 原始业务表格/PDF、财务元数据、OCR 原图、生成报表和运行态不属于源码仓库。所有配置凭据只通过环境变量或部署环境注入，禁止写入代码或文档。
 

@@ -20,6 +20,7 @@ public final class MainActivity extends Activity {
     private static final String HOST = "driver.boyi.invalid";
     private WebView web;
     private PermissionRequest camera;
+    private ValueCallback<Uri[]> imageSelection;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private Office office;
     private TextToSpeech audio;
@@ -78,6 +79,21 @@ public final class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (!local(Uri.parse(view.getUrl())) || imageSelection != null
+                        || params.getMode() != FileChooserParams.MODE_OPEN) return false;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("image/*").putExtra(Intent.EXTRA_MIME_TYPES,
+                                new String[]{"image/png","image/jpeg","image/webp"});
+                imageSelection = callback;
+                try {
+                    startActivityForResult(pick, 11);
+                } catch (RuntimeException e) {
+                    imageSelection = null;
+                    callback.onReceiveValue(null);
+                }
+                return true;
+            }
             @Override public void onPermissionRequest(PermissionRequest req) {
                 if (!local(req.getOrigin()) || req.getResources().length != 1 ||
                         !PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(req.getResources()[0]) || camera != null) {
@@ -95,6 +111,14 @@ public final class MainActivity extends Activity {
         });
         web.addJavascriptInterface(new Bridge(), "Driver");
         web.loadUrl("https://" + HOST + "/index.html");
+    }
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != 11 || imageSelection == null) return;
+        ValueCallback<Uri[]> chosen = imageSelection;
+        imageSelection = null;
+        Uri image = result == RESULT_OK && data != null ? data.getData() : null;
+        chosen.onReceiveValue(image != null && "content".equals(image.getScheme()) ? new Uri[]{image} : null);
     }
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] grants) {
         super.onRequestPermissionsResult(code, p, grants);
@@ -174,6 +198,7 @@ public final class MainActivity extends Activity {
         web.evaluateJavascript("window.resumeDriver && resumeDriver()", null);
     }
     @Override protected void onDestroy() {
+        if (imageSelection != null) {imageSelection.onReceiveValue(null); imageSelection = null;}
         io.shutdownNow();
         speechReady = false;
         if (audio != null) { audio.shutdown(); audio = null; }

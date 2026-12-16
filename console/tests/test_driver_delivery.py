@@ -3,6 +3,7 @@
 from urllib.parse import urlsplit
 
 from console.tests.test_manual_saved_print_flow import CONSOLE_DIR, ORIGIN, app as app, browser as browser
+from console.navigation import CONSOLE_NAVIGATION, NAVIGATION_GROUPS
 from shared.identity_routes import console_permission
 
 
@@ -14,13 +15,24 @@ def test_delivery_routes():
 
 def test_driver_desk(app, browser):
     document = app.template_env.get_template("driver_delivery.html").render(
-        app_title="博益", can_edit=True, superuser=True
+        app_title="博益",
+        can_edit=True,
+        superuser=True,
+        console_navigation=CONSOLE_NAVIGATION,
+        navigation_groups=NAVIGATION_GROUPS,
     )
     row = dict(
         no="R00000006832",
         date="2026-12-15",
         name="示例司机",
         driverId=1,
+        recipient="示例收货人",
+        phone="10000006832",
+        weight="45.5",
+        method="派送",
+        pay="0.00",
+        cod="120.00",
+        dialCount=3,
         total=5,
         arrived=3,
         address="示例工业园二号门",
@@ -51,9 +63,44 @@ def test_driver_desk(app, browser):
                     warning=60,
                 )
             )
+        if path.endswith("/contact-image/42"):
+            from PIL import Image, ImageDraw
+            from io import BytesIO
+            import base64
+
+            image = Image.new("RGB", (340, 460), "white")
+            ImageDraw.Draw(image).text((30, 80), "EXAMPLE CALL   09:11", fill="black")
+            buffer = BytesIO()
+            image.save(buffer, "JPEG")
+            return route.fulfill(
+                json={"image": "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()}
+            )
         if path.endswith("/history"):
             return route.fulfill(
-                json={"events": [dict(actor="示例司机", action="claim", detail="", created_at="09:12")]}
+                json={
+                    "events": [
+                        dict(
+                            id=42,
+                            actor="示例司机",
+                            action="contact",
+                            detail="电话不通",
+                            created_at="09:13",
+                            tracking_number=row["no"],
+                            hasImage=True,
+                        ),
+                        dict(
+                            actor="示例司机",
+                            action="dial",
+                            detail="已打开拨号",
+                            created_at="09:12",
+                            tappedAt="09:11:05",
+                        ),
+                    ],
+                    "dials": [
+                        dict(name="示例司机", count=2, opened=1, last="09:11:05"),
+                        dict(name="示例乙", count=1, opened=1, last="08:20:10"),
+                    ],
+                }
             )
         if path.endswith("/assign"):
             calls.append(route.request.post_data_json)
@@ -67,8 +114,28 @@ def test_driver_desk(app, browser):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.set_default_timeout(5000)
         page.goto(ORIGIN + "/dispatch/drivers")
+        group = page.locator('[data-nav-group="waybill"]')
+        assert group.locator("[data-nav-group-toggle] .nav-label").inner_text() == "运单业务"
+        links = group.locator(".nav-link .nav-label").all_text_contents()
+        assert links[links.index("回单管理") + 1] == "司机派送"
+        assert group.locator('a[href="/dispatch/drivers"]').count() == 1
+        mobile = page.locator("[data-mobile-more-route] span").all_text_contents()
+        assert mobile[mobile.index("回单管理") + 1] == "司机派送"
         page.get_by_text("未到齐", exact=True).wait_for()
+        page.get_by_text("本单拨号 3 次").wait_for()
+        page.get_by_text("操作与拨号记录").click()
+        page.get_by_text("示例司机 · 点击 2 次").wait_for()
+        page.keyboard.press("Escape")
         page.get_by_text("查看详情").click()
+        page.get_by_text("本单拨号记录").wait_for()
+        page.get_by_text("示例乙 · 点击 1 次").wait_for()
+        page.get_by_text("示例收货人", exact=False).wait_for()
+        page.get_by_text("代收货款 ¥120.00", exact=False).wait_for()
+        page.get_by_text("打开拨号界面不代表已接通", exact=False).wait_for()
+        page.get_by_text("查看通话截图").click()
+        page.get_by_alt_text("司机提交的通话截图").wait_for()
+        page.get_by_text("收起通话截图").click()
+        assert not page.get_by_alt_text("司机提交的通话截图").count()
         page.get_by_text("分配或改派").click()
         page.get_by_text("确认分配").click()
         page.locator("#dd-dialog").wait_for(state="hidden")

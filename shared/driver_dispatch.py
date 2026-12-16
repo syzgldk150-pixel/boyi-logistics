@@ -5,12 +5,12 @@ import hashlib
 import json
 import re
 
+from shared.finance.delivery_bills import STATION_NAME as STATION
+from shared.finance.money import to_decimal
 from shared.waybill_codes import should_include_waybill_tracking
 
-from shared.finance.delivery_bills import STATION_NAME as STATION
-
 ZONE = dt.timezone(dt.timedelta(hours=8))
-ISSUES = ("联系不上", "客户拒收", "改天送", "地址有误", "货物异常")
+ISSUES = ("电话不通", "收货人要求延迟派送", "联系不上", "客户拒收", "改天送", "地址有误", "货物异常")
 BUSY = ("waiting", "sending")
 
 
@@ -31,10 +31,10 @@ def digest(value):
     return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
 
 
-def event(cur, actor, action, no=None, detail=""):
+def event(cur, actor, action, no=None, detail="", *, driver=None, revision=None):
     cur.execute(
-        "INSERT INTO driver_events(actor,action,tracking_number,detail) VALUES(%s,%s,%s,%s)",
-        (actor, action, no, str(detail)),
+        "INSERT INTO driver_events(actor,action,tracking_number,detail,task_driver_id,task_revision) VALUES(%s,%s,%s,%s,%s,%s)",
+        (actor, action, no, str(detail), driver, revision),
     )
 
 
@@ -49,7 +49,20 @@ def complete(row):
     return bool(row["total"] and row["total"] > 0 and row["arrived"] == row["total"])
 
 
-def rows(cur, driver=None, *, numbers=()):
+def numeric_text(value):
+    """Keep the platform precision and distinguish an unknown value from a real zero."""
+    try:
+        number = to_decimal(value)
+    except ValueError:
+        return None
+    return (
+        format(number, "f")
+        if number >= 0 and -12 <= number.as_tuple().exponent <= 16 and number.adjusted() <= 16
+        else None
+    )
+
+
+def rows(cur, driver=None, *, numbers=(), for_refresh=False):
     """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
     today = dt.datetime.now(ZONE).date()
     params = [today]
@@ -58,6 +71,11 @@ def rows(cur, driver=None, *, numbers=()):
         clause = " AND a.tracking_number IN (" + ",".join(["%s"] * len(numbers)) + ")"
         params.extend(numbers)
     params.append(STATION)
+    order = " ORDER BY a.business_date,a.tracking_number"
+    if for_refresh:
+        order = """ AND t.proof_id IS NULL
+          AND (t.checked_at IS NULL OR t.checked_at < UTC_TIMESTAMP()-INTERVAL 2 HOUR)
+          ORDER BY t.driver_id IS NULL, t.checked_at, a.business_date DESC, a.tracking_number"""
     cur.execute(
         """WITH snapshots AS (
         SELECT a.tracking_number,a.destination_station,a.delivery_method,a.expected_quantity,
@@ -68,11 +86,11 @@ def rows(cur, driver=None, *, numbers=()):
         + clause
         + """
     )
-    SELECT a.*,w.recipient_phone,w.receipt_number,w.recipient_address address2,w.goods_name goods2,
+    SELECT a.*,w.recipient_name,w.recipient_phone,w.settlement_weight,w.receipt_number,w.recipient_address address2,w.goods_name goods2,
         d.tms_signed,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
         t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,
         f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
-        (SELECT j.reason FROM driver_print_jobs j WHERE j.tracking_number=a.tracking_number
+        (SELECT j.reason FROM driver_print_jobs j WHERE j.tracking_number=a.tracking_number AND j.state<>'cancelled'
          ORDER BY j.id DESC LIMIT 1) print_reason,
         EXISTS(SELECT 1 FROM waybill_sign_events s WHERE s.tracking_number=a.tracking_number
                AND s.is_main_waybill=1 AND s.scan_type='签收'
@@ -84,7 +102,8 @@ def rows(cur, driver=None, *, numbers=()):
     LEFT JOIN finance_delivery_drivers f ON f.id=t.driver_id
     LEFT JOIN driver_proofs p ON p.id=t.proof_id
     WHERE a.seq=1 AND a.destination_station=%s AND a.delivery_method='派送'
-    ORDER BY a.business_date,a.tracking_number""",
+    """
+        + order,
         tuple(params),
     )
     result = []
@@ -110,6 +129,12 @@ def rows(cur, driver=None, *, numbers=()):
             continue
         if not owner and not (item["arrived_quantity"] or 0) > 0:
             continue
+        if for_refresh:
+            if not signed:
+                result.append({"tracking_number": no, "revision": item["revision"] or 1})
+                if len(result) == 3:
+                    break
+            continue
         address = (extra.get("address") or item["recipient_address"] or item["address2"] or "").strip()
         geo = json.loads(item["location"] or "{}")
         if not address or geo.get("address") != address:
@@ -118,20 +143,31 @@ def rows(cur, driver=None, *, numbers=()):
         receipt = extra.get("receipt")
         if item["receipt_number"] and item["receipt_number"].strip():
             receipt = True
-        phone = extra.get("phone") or item["recipient_phone"] or ""
+        phone = str(extra.get("phone") or item["recipient_phone"] or "").strip()
+        dial = re.sub(r"[\s()-]", "", phone)
+        if not re.fullmatch(r"\+?[0-9]{5,21}", dial):
+            dial = ""
+        weight = extra.get("weight")
+        if weight is None or weight == "":
+            weight = item["settlement_weight"]
         # Historical pay_on_arrival may contain GOODS_PAYMENT (COD), not TOPAYMENT (freight).
         pay, cod = extra.get("pay"), extra.get("collect")
         row = dict(
             no=no,
             address=address or "地址待核",
-            goods=item["goods_name"] or item["goods2"] or "",
+            goods=extra.get("goods") or item["goods_name"] or item["goods2"] or "",
+            recipient=extra.get("recipient") or item["recipient_name"] or "",
+            weight=numeric_text(weight),
+            method=item["delivery_method"],
             total=item["expected_quantity"],
             arrived=item["arrived_quantity"],
             date=str(item["business_date"]),
             receipt=receipt,
-            phone=phone if owner and re.fullmatch(r"\+?[\d -]{5,25}", phone) else "",
-            pay=str(pay) if owner and pay is not None else None,
-            cod=str(cod) if owner and cod is not None else None,
+            phone=dial if owner else "",
+            phoneHint="尾号 " + dial[-4:] if not owner and len(dial) >= 8 else "",
+            pay=numeric_text(pay),
+            cod=numeric_text(cod),
+            detailError=bool(extra.get("error")),
             lng=geo.get("lng"),
             lat=geo.get("lat"),
             owner="me" if driver and owner else "",
@@ -178,6 +214,6 @@ def assign(cur, row, target):
     check(not row["proof"] and row["print"] not in BUSY, "已签收、已交照片或正在打印，不能改派")
     cur.execute(
         """UPDATE driver_tasks SET driver_id=%s,revision=revision+1,partial_claim=%s,
-        issue='',details=NULL,checked_at=NULL,estimate=NULL,calculated_at=NULL WHERE tracking_number=%s""",
+        issue='',checked_at=NULL,estimate=NULL,calculated_at=NULL WHERE tracking_number=%s""",
         (target, bool(target and not complete(row)), row["no"]),
     )
