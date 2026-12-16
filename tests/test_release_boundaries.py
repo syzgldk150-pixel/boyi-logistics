@@ -630,6 +630,7 @@ class ReleaseBoundaryTests(unittest.TestCase):
 
         self.assertEqual(0, completed.returncode, completed.stderr)
         self.assertIn("sync_scope:console", completed.stdout)
+        self.assertRegex(completed.stdout, r"release_timing phase=check_health elapsed_ms=\d+")
         for forbidden in (
             "preflight_running_protected_writes",
             "preflight_scheduled_write_window",
@@ -870,7 +871,12 @@ class ReleaseBoundaryTests(unittest.TestCase):
             '$remoteStage = "${RemoteDeployRoot}/${releaseId}"',
             publish_loop,
         )
-        self.assertIn('& scp @scpArgs -r $PayloadRoot "${remoteSpec}:${remoteStage}"', publish_loop)
+        self.assertNotIn("scp @scpArgs -r", publish_loop)
+        self.assertIn("scp @scpArgs $archivePath", publish_loop)
+        self.assertLess(publish_loop.index("mkdir -m 700"), publish_loop.index("scp @scpArgs"))
+        self.assertLess(publish_loop.index("scp @scpArgs"), publish_loop.index("- unpack "))
+        self.assertLess(publish_loop.index("- unpack "), publish_loop.index("Invoke-Remote $remoteReleaseCommand"))
+        self.assertIn("$($bundle.sha256)", publish_loop)
         self.assertIn("'$publishTarget' '$skipRestartValue' '$skipHealthValue'", publish_loop)
         self.assertLess(
             publish_loop.index("Invoke-Remote $remoteReleaseCommand"),

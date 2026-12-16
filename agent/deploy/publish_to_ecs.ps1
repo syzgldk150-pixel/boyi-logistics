@@ -25,7 +25,7 @@ $RepoRoot = Split-Path -Parent $AgentRoot
 $StateDir = Join-Path $ScriptDir "state"
 $StateFile = Join-Path $StateDir "publish_state.json"
 $TaskTempRoot = Join-Path $RepoRoot ".task_tmp"
-$ReleaseScopeHelper = Join-Path $AgentRoot "scripts/release_scope.py"
+$ArchiveHelper = Join-Path $ScriptDir "release_archive.py"
 $remoteSpec = "${RemoteUser}@${RemoteHost}"
 $sshArgs = @(
     "-i", $SshKeyPath,
@@ -92,15 +92,35 @@ function Assert-PathExists([string]$PathValue) {
 }
 
 function Invoke-Git([string[]]$Arguments) {
-    $output = & git -c core.filemode=false -C $RepoRoot @Arguments 2>&1
+    $root = Convert-ToWslUbuntuPath $RepoRoot
+    $output = & wsl.exe -d Ubuntu --cd $root --exec /usr/bin/git @Arguments
     if ($LASTEXITCODE -ne 0) {
-        throw "Git command failed: git $($Arguments -join ' ')`n$($output -join [Environment]::NewLine)"
+        throw "WSL Git command failed: $($Arguments[0])"
     }
     return @($output)
 }
 
+function Add-ReleaseTiming([string]$Phase, [long]$Milliseconds) {
+    $timings.Add([ordered]@{ target=$publishTarget; phase=$Phase; elapsed_ms=$Milliseconds })
+    Write-Host "release_timing phase=$Phase elapsed_ms=$Milliseconds"
+}
+
+function Start-ReleasePhase([string]$Phase) {
+    if ($script:activePhase) {
+        Add-ReleaseTiming $script:activePhase ($watch.ElapsedMilliseconds - $script:phaseStart)
+    }
+    $script:activePhase = $Phase
+    $script:phaseStart = $watch.ElapsedMilliseconds
+}
+
 function Invoke-Remote([string]$CommandText) {
-    & ssh @sshArgs $remoteSpec $CommandText
+    & ssh @sshArgs $remoteSpec $CommandText | ForEach-Object {
+        if ($_ -cmatch '^release_timing phase=([a-z_:]+) elapsed_ms=([0-9]+)$') {
+            Add-ReleaseTiming $Matches[1] ([long]$Matches[2])
+        } else {
+            Write-Output $_
+        }
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Remote command failed"
     }
@@ -180,22 +200,6 @@ function Convert-ToWslUbuntuPath([string]$PathValue) {
     throw "Release scope paths must remain inside the configured Ubuntu workspace."
 }
 
-function Invoke-ReleaseScopeHelper(
-    [string]$RepositoryRoot,
-    [string[]]$Arguments
-) {
-    $linuxHelper = Convert-ToWslUbuntuPath $ReleaseScopeHelper
-    $linuxRoot = Convert-ToWslUbuntuPath $RepositoryRoot
-    $output = @(
-        & wsl.exe -d Ubuntu --exec /usr/bin/python3 `
-            $linuxHelper --repository-root $linuxRoot @Arguments
-    )
-    if ($LASTEXITCODE -ne 0) {
-        throw "Release scope validation failed."
-    }
-    return $output
-}
-
 function Test-BlockedPublishPath([string]$RepoRelativePath) {
     $normalized = $RepoRelativePath.Replace("\", "/")
     $parts = @($normalized -split "/" | Where-Object { $_ })
@@ -227,27 +231,6 @@ function Test-BlockedPublishPath([string]$RepoRelativePath) {
     return $false
 }
 
-function Copy-TrackedFile(
-    [string]$RepoRelativePath,
-    [string]$Scope,
-    [string]$ScopeRelativePath,
-    [string]$PayloadRoot,
-    [hashtable]$ManifestEntries
-) {
-    if (Test-BlockedPublishPath $RepoRelativePath) {
-        return
-    }
-    $source = Join-Path $RepoRoot ($RepoRelativePath.Replace("/", [IO.Path]::DirectorySeparatorChar))
-    Assert-PathExists $source
-    $destination = Join-Path (Join-Path $PayloadRoot $Scope) ($ScopeRelativePath.Replace("/", [IO.Path]::DirectorySeparatorChar))
-    $parent = Split-Path -Parent $destination
-    if (-not (Test-Path -LiteralPath $parent)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
-    Copy-Item -LiteralPath $source -Destination $destination -Force
-    $ManifestEntries[$Scope].Add($ScopeRelativePath.Replace("\", "/"))
-}
-
 function Write-Utf8NoBomLines([string]$PathValue, [string[]]$Lines) {
     $encoding = [Text.UTF8Encoding]::new($false)
     $content = if ($Lines.Count -gt 0) {
@@ -265,34 +248,34 @@ function Write-Utf8NoBomLines([string]$PathValue, [string[]]$Lines) {
 }
 
 function Build-Payload([string]$PayloadRoot) {
-    Assert-PathExists $ReleaseScopeHelper
+    Assert-PathExists $ArchiveHelper
     $manifestEntries = @{
         agent = [Collections.Generic.List[string]]::new()
         console = [Collections.Generic.List[string]]::new()
         shared = [Collections.Generic.List[string]]::new()
     }
-    foreach ($scope in @("agent", "console", "shared", "_manifests")) {
-        New-Item -ItemType Directory -Path (Join-Path $PayloadRoot $scope) -Force | Out-Null
-    }
+    New-Item -ItemType Directory -Path (Join-Path $PayloadRoot "_manifests") -Force | Out-Null
 
-    $trackedFiles = @(Invoke-Git @("ls-files"))
+    $trackedFiles = @(Invoke-Git @("ls-tree", "-r", "--name-only", $releaseSha, "--", "agent", "console", "shared"))
     foreach ($repoPathRaw in $trackedFiles) {
+        if ($repoPathRaw.StartsWith('"')) { throw "Quoted release paths are unsupported." }
+        if (Test-BlockedPublishPath $repoPathRaw) { continue }
         $repoPath = ([string]$repoPathRaw).Replace("\", "/")
         if ($repoPath.StartsWith("agent/", [StringComparison]::Ordinal)) {
             $relative = $repoPath.Substring(6)
             if (Test-AllowedRelativePath $relative $AgentFiles $AgentDirs) {
-                Copy-TrackedFile $repoPath "agent" $relative $PayloadRoot $manifestEntries
+                $manifestEntries["agent"].Add($relative)
             }
         }
         elseif ($repoPath.StartsWith("console/", [StringComparison]::Ordinal)) {
             $relative = $repoPath.Substring(8)
             if (Test-AllowedRelativePath $relative $ConsoleFiles $ConsoleDirs) {
-                Copy-TrackedFile $repoPath "console" $relative $PayloadRoot $manifestEntries
+                $manifestEntries["console"].Add($relative)
             }
         }
         elseif ($repoPath.StartsWith("shared/", [StringComparison]::Ordinal)) {
             $relative = $repoPath.Substring(7)
-            Copy-TrackedFile $repoPath "shared" $relative $PayloadRoot $manifestEntries
+            $manifestEntries["shared"].Add($relative)
         }
     }
 
@@ -304,27 +287,19 @@ function Build-Payload([string]$PayloadRoot) {
         Write-Utf8NoBomLines (Join-Path $PayloadRoot "_manifests/$scope.txt") $entries
     }
 
-    $scopeResult = @(
-        Invoke-ReleaseScopeHelper $PayloadRoot @("verify-staged")
-    )
-    if ($scopeResult.Count -ne 1 -or $scopeResult[0] -cne "release_source_scope=ok") {
-        throw "Staged plugin source returned an invalid validation result."
+    $linuxHelper = Convert-ToWslUbuntuPath $ArchiveHelper
+    $linuxRoot = Convert-ToWslUbuntuPath $RepoRoot
+    $linuxWork = Convert-ToWslUbuntuPath $TaskTempDir
+    $output = & wsl.exe -d Ubuntu --exec /usr/bin/python3 -B $linuxHelper build $linuxRoot $linuxWork $releaseSha
+    if ($LASTEXITCODE -ne 0) { throw "Release archive build failed." }
+    $bundle = $output | ConvertFrom-Json
+    if ($bundle.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $bundle.count -lt 6) {
+        throw "Invalid release archive metadata."
     }
+    return $bundle
 }
 
-function Get-Sha256Hex([string]$PathValue) {
-    $stream = [IO.File]::OpenRead($PathValue)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        return (($sha.ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) -join "")
-    }
-    finally {
-        $sha.Dispose()
-        $stream.Dispose()
-    }
-}
-
-function Get-ReleaseFingerprints() {
+function Get-ReleaseFingerprints($Files) {
     $sharedEntries = [Collections.Generic.List[string]]::new()
     $agentEntries = [Collections.Generic.List[string]]::new()
     $consoleEntries = [Collections.Generic.List[string]]::new()
@@ -343,12 +318,9 @@ function Get-ReleaseFingerprints() {
     )
     $sharedConsolePaths = @("console/requirements.txt", "console/requirements.lock")
 
-    foreach ($file in Get-ChildItem -LiteralPath $PayloadRoot -Recurse -File | Sort-Object FullName) {
-        $relative = $file.FullName.Substring($PayloadRoot.Length).TrimStart("\", "/").Replace("\", "/")
-        if ($relative.StartsWith("_manifests/", [StringComparison]::Ordinal)) {
-            continue
-        }
-        $entry = "${relative}=$(Get-Sha256Hex $file.FullName)"
+    foreach ($file in $Files.PSObject.Properties) {
+        $relative = $file.Name
+        $entry = "$relative=$($file.Value)"
         if ($relative.StartsWith("shared/", [StringComparison]::Ordinal) -or
             ($sharedAgentPaths | Where-Object {
                 $relative -ceq $_ -or ($_.EndsWith("/") -and $relative.StartsWith($_, [StringComparison]::Ordinal))
@@ -441,47 +413,54 @@ function Resolve-Targets([hashtable]$State, [hashtable]$Fingerprints) {
     }
 }
 
-Assert-Command "ssh"
-Assert-Command "ssh-keygen"
-Assert-PathExists $RepoRoot
-Assert-PathExists $SshKeyPath
-Assert-SshHostKey
-
-Write-Host "Checking ECS connection over Tailscale: $remoteSpec"
-Invoke-Remote 'test "$(id -un)" = boyce && test "$(systemctl show agent.service -p WorkingDirectory --value)" = /home/boyce/agent && test "$(systemctl show console.service -p WorkingDirectory --value)" = /home/boyce/console'
-if ($CheckConnection) {
-    Write-Host "ECS connection, host identity, user and service directories verified. No release performed."
-    return
-}
-
-Assert-Command "git"
-Assert-Command "wsl.exe"
-Assert-Command "scp"
-$releaseSha = Assert-CleanPublishedCommit
-if (Test-LocalTcpListener 9000) {
-    throw "A local Agent is listening on 127.0.0.1:9000. Stop it before publishing."
-}
-
-$releaseId = "release-$($releaseSha.Substring(0, 12))-$(Get-Date -Format 'yyyyMMddHHmmss')"
-$TaskTempDir = Join-Path $TaskTempRoot $releaseId
-$PayloadRoot = Join-Path $TaskTempDir $releaseId
+$watch = [Diagnostics.Stopwatch]::StartNew()
+$timings = [Collections.Generic.List[object]]::new()
+$activePhase = ""
+$publishTarget = $Target
+$releaseSha = ""
+$TaskTempDir = ""
 $remoteStage = ""
 $remoteStageCreated = $false
-$remoteStageBaseTime = Get-Date
-$remoteStageSequence = 0
-
+$bundle = $null
+$outcome = "failed"
 try {
-    New-Item -ItemType Directory -Path $PayloadRoot -Force | Out-Null
-    Build-Payload $PayloadRoot
-
-    $fingerprints = Get-ReleaseFingerprints
+    Start-ReleasePhase "connection"
+    Assert-Command "ssh"
+    Assert-Command "ssh-keygen"
+    Assert-PathExists $RepoRoot
+    Assert-PathExists $SshKeyPath
+    Assert-SshHostKey
+    Write-Host "Checking ECS connection over Tailscale: $remoteSpec"
+    Invoke-Remote 'test "$(id -un)" = boyce && test "$(systemctl show agent.service -p WorkingDirectory --value)" = /home/boyce/agent && test "$(systemctl show console.service -p WorkingDirectory --value)" = /home/boyce/console'
+    if ($CheckConnection) {
+        Write-Host "ECS connection, host identity, user and service directories verified. No release performed."
+        return
+    }
+    Start-ReleasePhase "git_preflight"
+    Assert-Command "wsl.exe"
+    Assert-Command "scp"
+    $releaseSha = Assert-CleanPublishedCommit
+    if ($releaseSha -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid Git commit." }
+    if (Test-LocalTcpListener 9000) {
+        throw "A local Agent is listening on 127.0.0.1:9000. Stop it before publishing."
+    }
+    Start-ReleasePhase "build"
+    $releaseId = "release-$($releaseSha.Substring(0, 12))-$(Get-Date -Format 'yyyyMMddHHmmss')"
+    $remoteStageBaseTime = Get-Date
+    $remoteStageSequence = 0
+    $TaskTempDir = Join-Path $TaskTempRoot "$releaseId-$([Guid]::NewGuid().ToString('N'))"
+    $archivePath = Join-Path $TaskTempDir "payload.tar.gz"
+    $bundle = Build-Payload (Join-Path $TaskTempDir "tree")
+    $fingerprints = Get-ReleaseFingerprints $bundle.files
     $state = Load-State
     $targetsToPublish = @(Resolve-Targets $state $fingerprints)
     if ($targetsToPublish.Count -eq 0) {
+        $outcome = "unchanged"
         Write-Host "No changed source scope detected. Nothing to publish."
-        exit 0
+        return
     }
-
+    $unpacker = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ArchiveHelper))
+    Start-ReleasePhase "prepare_remote"
     $skipRestartValue = if ($SkipRestart) { "1" } else { "0" }
     $skipHealthValue = if ($SkipHealthCheck) { "1" } else { "0" }
     Invoke-Remote "test `"`$(id -un)`" = boyce && test -d /home/boyce && mkdir -p '$RemoteDeployRoot'"
@@ -493,13 +472,17 @@ try {
         $remoteStageSequence += 1
         $remoteStageReleaseId = "release-$($releaseSha.Substring(0, 12))-$remoteStageTimestamp"
         $remoteStage = "${RemoteDeployRoot}/${remoteStageReleaseId}"
-        Invoke-Remote "test ! -e '$remoteStage'"
-        & scp @scpArgs -r $PayloadRoot "${remoteSpec}:${remoteStage}"
+        Invoke-Remote "umask 077 && mkdir -m 700 -- '$remoteStage'"
+        $remoteStageCreated = $true
+        Start-ReleasePhase "upload"
+        & scp @scpArgs $archivePath "${remoteSpec}:$remoteStage/payload.tar.gz"
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to upload staged $publishTarget release"
         }
-        $remoteStageCreated = $true
-
+        Start-ReleasePhase "verify_unpack"
+        $runtime = if ($publishTarget -eq "console") { "console" } else { "agent" }
+        Invoke-Remote "set -o pipefail && printf %s '$unpacker' | base64 -d | /home/boyce/$runtime/.venv/bin/python -I -B - unpack '$remoteStage' '$($bundle.sha256)'"
+        Start-ReleasePhase "remote_total"
         $remoteReleaseCommand = "bash '$remoteStage/agent/deploy/remote_release.sh' '$remoteStage' '$releaseSha' '$publishTarget' '$skipRestartValue' '$skipHealthValue'"
         if ($EmergencyUserAuthorizedScheduledWindowOverride) {
             Write-Warning "Emergency scheduled-window override requested: emergency_user_authorized=true"
@@ -513,6 +496,7 @@ try {
         }
         Invoke-Remote $remoteReleaseCommand
         $remoteStageCreated = $false
+        Start-ReleasePhase "record_state"
 
         $publishedFingerprintScopes = if ($publishTarget -eq "shared") {
             @("agent", "console", "shared")
@@ -528,9 +512,30 @@ try {
         $state["lastReleaseSha"] = $releaseSha
         Save-State $state
         Write-Host "Publish completed: $publishTarget @ $releaseSha"
+        Start-ReleasePhase ""
     }
+    $outcome = "success"
 }
 finally {
+    if (-not $CheckConnection) {
+        Start-ReleasePhase ""
+        $report = [ordered]@{
+            at=[DateTimeOffset]::Now.ToString("o"); sha=$releaseSha; target=$Target
+            outcome=$outcome; total_ms=$watch.ElapsedMilliseconds; timings=$timings.ToArray()
+        }
+        if ($null -ne $bundle) {
+            $report["files"] = $bundle.count
+            $report["archive_bytes"] = $bundle.bytes
+        }
+        Write-Host "release_summary status=$outcome total_ms=$($report.total_ms)"
+        try {
+            New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
+            $history = Join-Path $StateDir "publish_timings.jsonl"
+            [IO.File]::AppendAllText($history, ($report | ConvertTo-Json -Compress -Depth 5) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        } catch {
+            Write-Warning "Could not append release timing history."
+        }
+    }
     if (
         $remoteStageCreated -and
         $remoteStage.StartsWith("/home/boyce/.boyi-deploy/release-")
@@ -540,7 +545,7 @@ finally {
         # this stage may contain the only recovery material.
         Write-Warning "Remote release failed; verify whether recovery material remains at: $remoteStage"
     }
-    if (Test-Path -LiteralPath $TaskTempDir) {
+    if ($TaskTempDir -and (Test-Path -LiteralPath $TaskTempDir)) {
         $resolvedTemp = (Resolve-Path -LiteralPath $TaskTempDir).ProviderPath
         $resolvedRoot = (Resolve-Path -LiteralPath $TaskTempRoot).ProviderPath
         if ($resolvedTemp.StartsWith($resolvedRoot, [StringComparison]::OrdinalIgnoreCase)) {

@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 
 import pymysql
+from agent.release_timing import MeasuredConnection
 from shared.mysql_connection import mysql_tls_options
 
 from shared.runtime_repositories import WorkflowResourceRepository
@@ -29,7 +30,7 @@ class WorkflowResourceCatalog(list):
 
 
 def _connect():
-    return pymysql.connect(
+    return MeasuredConnection(
         host=os.getenv("AGENT_DB_HOST", "127.0.0.1"),
         port=int(os.getenv("AGENT_DB_PORT", "3306")),
         user=os.getenv("AGENT_DB_USER", "agent"),

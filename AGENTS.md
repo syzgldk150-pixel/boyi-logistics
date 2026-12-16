@@ -108,6 +108,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - 迁移 `035` 只闭合已过期、关联 Run 为 `FAILED_TERMINAL/GENERATION_LEASE_INVALID` 且没有任何 write-attempt receipt 的遗留 generation lease，并将其幂等标记为 `FAILED_BEFORE_WRITE`；不能放宽任一证据条件，也不能处理可能已经跨过外部写边界的租约。
 - 保存或清除账号凭据必须登记实际在用账号，与本次 Direct 插件、普通查询及写操作互斥；有调用仍使用该账号或无法核实状态时明确拒绝修改，不能覆盖正在使用的登录态。账号、来源与项目绑定仍由宿主核验，客户端不得自报；持久 PROJECT_FULL_AUTO 管理员意图不随凭据变化改写。缺账号或登录态直接结束本次调用，登录恢复不续跑。
 - 生产发布持有远端互斥锁并保存本次源码、数据库、依赖环境与迁移/marker 前镜像；release hold 同时停止新普通查询、新插件调用和定时触发，等待已开始的读取、写入与业务落库真正结束后才停服务。新进程在 marker 存续时保持 hold，健康（含 Direct 调用为零）、签名身份、迁移与依赖检查通过后才激活 Direct 调用及 Scheduler。marker 删除仍是发布提交点；删除前异常保留 marker，激活请求发出后不得自动回滚可能已开始执行的业务。历史 bootstrap 只撤销本次产生的状态，并依既有发布脚本按逆序恢复，不改写已执行迁移字节。
+- 核心发布在 WSL 从已核验提交生成白名单、文件指纹和单个压缩包，Windows SCP 传输后先校验 SHA-256 与清单再执行远端发布。按目标保留回滚材料；计时只记录阶段、耗时和计数，不记录 SQL、业务参数或凭据。
 - 发布器默认按变更选择 Console-only、Agent-only 或 shared/migration；只有共享代码、迁移、迁移运行器或依赖锁变化才协调两个服务。每条路径只重启和回滚自己负责的服务，同时保留远端发布锁、受保护写门禁、迁移 checksum、精确回滚材料、激活标记与对应健康检查。
 - Console 管理员操作必须有真实 MySQL 会话、同源校验和服务端签名；Basic Auth 不具备写权限。飞书身份只经 `FeishuBindingService` 的一次性绑定码绑定，实时复核当前有效绑定及其继承权限；权限管理仍要求超级管理员。
 

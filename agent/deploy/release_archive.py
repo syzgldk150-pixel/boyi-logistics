@@ -1,0 +1,137 @@
+"""Build in WSL, or verify and unpack in a new, private remote stage (stdlib only)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+SCOPES = ("agent", "console", "shared")
+ARCHIVE = "payload.tar.gz"
+
+
+def check_path(name: str) -> None:
+    parts = name.split("/")
+    if (any(part in {"", ".", ".."} for part in parts) or "\\" in name
+            or any(ord(char) < 32 for char in name)
+            or parts[0] not in (*SCOPES, "_manifests") or len(parts) < 2):
+        raise ValueError("invalid archive path")
+    lower = parts[-1].lower()
+    if (lower.startswith((".env", "credentials", "secrets")) or lower in {"id_ed25519", "id_rsa"}
+            or lower.endswith((".key", ".pem", ".p12", ".pfx", ".env", ".ppk"))):
+        raise ValueError("forbidden release member")
+
+
+def read_members(root: Path) -> list[str]:
+    members = []
+    for scope in SCOPES:
+        manifest = f"_manifests/{scope}.txt"
+        data = (root / manifest).read_bytes()
+        if b"\r" in data or not data.endswith(b"\n"):
+            raise ValueError("invalid manifest encoding")
+        members.append(manifest)
+        for relative in data[:-1].decode("utf-8").split("\n"):
+            name = f"{scope}/{relative}"
+            check_path(name)
+            members.append(name)
+    if len(set(members)) != len(members):
+        raise ValueError("duplicate manifest path")
+    return members
+
+
+def digest(path: Path) -> str:
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(block)
+    return result.hexdigest()
+
+
+def build(repo: Path, work: Path, commit: str) -> dict:
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError("invalid commit")
+    payload = work / "tree"
+    members = read_members(payload)
+    tree = subprocess.check_output(
+        ["git", "ls-tree", "-rz", commit, "--", *SCOPES], cwd=repo, timeout=30,
+    )
+    blobs = {}
+    for row in tree.rstrip(b"\0").split(b"\0"):
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        if kind == b"blob" and mode in (b"100644", b"100755"):
+            blobs[name.decode("utf-8")] = (mode, oid)
+    files = {}
+    # Read immutable Git objects, never a working file that can change after preflight.
+    with subprocess.Popen(["git", "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as git:
+        for name in members:
+            if name.startswith("_manifests/"):
+                continue
+            if name not in blobs:
+                raise ValueError("release member is not a regular committed file")
+            mode, oid = blobs[name]
+            git.stdin.write(oid + b"\n")
+            git.stdin.flush()
+            actual, kind, size = git.stdout.readline().split()
+            data = git.stdout.read(int(size))
+            if actual != oid or kind != b"blob" or len(data) != int(size) or git.stdout.read(1) != b"\n":
+                raise ValueError("invalid Git object stream")
+            path = payload / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with path.open("xb") as dest:
+                dest.write(data)
+            path.chmod(0o755 if mode == b"100755" else 0o644)
+            files[name] = hashlib.sha256(data).hexdigest()
+        git.stdin.close()
+        if git.wait(timeout=10):
+            raise ValueError("reading committed files failed")
+    check = subprocess.check_output(
+        [sys.executable, "-B", str(repo / "agent/scripts/release_scope.py"),
+         "--repository-root", str(payload), "verify-staged"], timeout=30,
+    )
+    if check.strip() != b"release_source_scope=ok":
+        raise ValueError("invalid staged plugin scope")
+    archive = work / ARCHIVE
+    with tarfile.open(archive, "x:gz", compresslevel=6) as bundle:
+        for name in members:
+            bundle.add(payload / name, arcname=name, recursive=False)
+    shutil.rmtree(payload)
+    return dict(files=files, sha256=digest(archive), count=len(members), bytes=archive.stat().st_size)
+
+
+def unpack(stage: Path, expected: str) -> None:
+    archive = stage / ARCHIVE
+    if stage.is_symlink() or set(stage.iterdir()) != {archive} or archive.is_symlink() or not archive.is_file():
+        raise ValueError("expected a private empty stage with one archive")
+    if digest(archive) != expected:
+        raise ValueError("archive checksum mismatch")
+    # Only write regular files in this reserved stage. Never call tar.extractall.
+    seen = set()
+    with tarfile.open(archive, "r|gz") as bundle:
+        for entry in bundle:
+            check_path(entry.name)
+            if entry.name in seen or entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                raise ValueError("duplicate or non-regular member")
+            seen.add(entry.name)
+            path = stage / entry.name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with bundle.extractfile(entry) as source, path.open("xb") as dest:
+                shutil.copyfileobj(source, dest)
+            path.chmod(0o755 if entry.mode & 0o111 else 0o644)
+    if seen != set(read_members(stage)):
+        raise ValueError("archive differs from manifests")
+    archive.unlink()
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "build":
+        print(json.dumps(build(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])))
+    elif sys.argv[1] == "unpack":
+        unpack(Path(sys.argv[2]), sys.argv[3])
+    else:
+        raise SystemExit("invalid archive operation")

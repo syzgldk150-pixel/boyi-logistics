@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 from shared.finance import FinanceRepository
 from shared import read_performance as read_metrics
+from agent.release_timing import MeasuredConnection, release_phase
 from agent.read_performance import ReadMiddleware, sample_loop
 from agent.ai_tasks import AITaskGateway
 from agent.customer_service_ai import CustomerServiceAIService
@@ -339,7 +340,7 @@ def _orchestration_connection(*, lease: bool = False):
     import pymysql
     from shared.mysql_connection import mysql_tls_options
 
-    return pymysql.connect(
+    return MeasuredConnection(
         host=os.getenv("AGENT_DB_HOST", "127.0.0.1"),
         port=int(os.getenv("AGENT_DB_PORT", "3306")),
         user=os.getenv("AGENT_DB_USER", "agent"),
@@ -744,9 +745,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         internal_api_token=internal_token,
         console_signing_secret=console_signing_secret,
     )
-    orchestration_connections, repository, lease = await open_database(
-        services, _orchestration_connection, lambda: signal.raise_signal(signal.SIGTERM),
-    )
+    with release_phase("open_database"):
+        orchestration_connections, repository, lease = await open_database(
+            services, _orchestration_connection, lambda: signal.raise_signal(signal.SIGTERM),
+        )
     services.callback(_clear_services)
     AGENT_INTERNAL_API_TOKEN = internal_token
     CONSOLE_IDENTITY_VERIFIER = ConsoleIdentityVerifier(console_signing_secret)
@@ -767,12 +769,14 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     logger.info("Agent service starting instance_id=%s pid=%s", INSTANCE_ID, os.getpid())
 
     services.push_async_callback(runtime.close)
-    await runtime.init()
+    with release_phase("runtime_init"):
+        await runtime.init()
     core_catalog = runtime.registry
-    plugin_runtime, account_manager = await start_plugins(
-        services, runtime, repository, _release_sha(),
-        notify_wechat=lambda text: _wechat_bot().channel.send_admin_notice(text),
-    )
+    with release_phase("start_plugins"):
+        plugin_runtime, account_manager = await start_plugins(
+            services, runtime, repository, _release_sha(),
+            notify_wechat=lambda text: _wechat_bot().channel.send_admin_notice(text),
+        )
     automation_plugin_runtime = plugin_runtime
     finance = FinanceRepository(orchestration_connections)
     business_finance_query = BusinessFinanceQueryService(finance)
@@ -796,7 +800,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         "query_business_finance": business_finance_query.run,
         "query_automation_operations": automation_operations_query.run,
     })
-    direct_invocations = await start_direct(services, calls, repository, plugin_runtime, account_manager, lease)
+    with release_phase("direct_recovery"):
+        direct_invocations = await start_direct(services, calls, repository, plugin_runtime, account_manager, lease)
     runtime.configure_direct_readers({}, invocations=direct_invocations)
     business_service = build_business_service(
         catalog=core_catalog, plugin_catalog=plugin_runtime.catalog, invocations=direct_invocations)
@@ -816,7 +821,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         contribution_registry=plugin_runtime.contribution_registry,
         direct_invocations=direct_invocations,
     )
-    scheduler, release_hold = await prepare_scheduler(services, runtime, project_policy_service, plugin_runtime)
+    with release_phase("scheduler_prepare"):
+        scheduler, release_hold = await prepare_scheduler(services, runtime, project_policy_service, plugin_runtime)
     automation_project_policy_service = project_policy_service
     project_policy_service.identity_access = IdentityRepository(orchestration_connections)
     agent_core.identity_access = project_policy_service.identity_access
@@ -903,7 +909,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     )
     handbook_try_runtime = process_service_v2_runtime
     services.callback(process_service_v2_runtime.stop)
-    harness_runtime_status = await drain_thread(process_service_v2_runtime.start)
+    with release_phase("assistant"):
+        harness_runtime_status = await drain_thread(process_service_v2_runtime.start)
     runtime.configure_conversations(process_service_v2_runtime.conversations)
     logger.info("AI assistant runtime status=%s availability=%s", harness_runtime_status.status, harness_runtime_status.availability)
     runtime.configure_execution_runtime(plugin_runtime.execution_router)
@@ -971,8 +978,9 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         "paused_for_release" if release_hold else "running",
     )
 
-    wechat_bot_runtime = await start_channels(
-        services, runtime, orchestration_connections, project_policy_service.identity_access)
+    with release_phase("channels"):
+        wechat_bot_runtime = await start_channels(
+            services, runtime, orchestration_connections, project_policy_service.identity_access)
 
     tms_session_alert_stop = asyncio.Event()
     if _should_start_tms_session_alert_monitor():
@@ -2127,8 +2135,10 @@ async def internal_activate_scheduler_after_release(request: Request):
         try:
             release_marker_present = scheduler_release_hold_requested()
             plugin_runtime = _automation_plugins()
-            await asyncio.to_thread(plugin_runtime.reconcile)
-            plugin_status = await asyncio.to_thread(plugin_runtime.health)
+            with release_phase("activate_reconcile"):
+                await asyncio.to_thread(plugin_runtime.reconcile)
+            with release_phase("activate_health"):
+                plugin_status = await asyncio.to_thread(plugin_runtime.health)
             if plugin_status.get("ok") is not True:
                 raise RuntimeError("Automation plugin service integrity check failed")
             scheduler_status = begin_scheduler_release_activation(_release_sha())

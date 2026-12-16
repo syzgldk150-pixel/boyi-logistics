@@ -7,6 +7,7 @@ import logging
 from typing import Any, Optional
 
 import pymysql
+from agent.release_timing import MeasuredConnection
 from shared.mysql_connection import mysql_tls_options
 from shared.redaction import redact_sensitive
 
@@ -102,7 +103,7 @@ class Memory:
                      self._connect_params["database"])
 
     def _conn(self):
-        return pymysql.connect(**self._connect_params)
+        return MeasuredConnection(**self._connect_params)
 
     @property
     def connection_factory(self):

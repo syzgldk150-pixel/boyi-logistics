@@ -1484,6 +1484,7 @@ rollback() {
   trap - ERR
   set +e
   [[ "${exit_code}" -ne 0 ]] || exit_code=1
+  release_lap
   echo "release_error stage=${RELEASE_STAGE} line=${failed_line} command=${failed_command}" >&2
   if [[ "${MUTATION_STARTED}" == "1" ]]; then
     echo "Release failed; stopping selected runtime services before rollback" >&2
@@ -1570,92 +1571,131 @@ rollback() {
   exit "${exit_code}"
 }
 
+# Linux uptime is monotonic; wall clock corrections must not skew release durations.
+release_lap() {
+  local seconds fraction unused now
+  IFS='. ' read -r seconds fraction unused < /proc/uptime || return 0
+  now=$((10#$seconds * 1000 + 10#$fraction * 10))
+  if [[ -n "$LAST_PHASE_MS" ]]; then
+    printf 'release_timing phase=%s elapsed_ms=%d\n' "$RELEASE_STAGE" "$((now - LAST_PHASE_MS))"
+  fi
+  LAST_PHASE_MS=$now
+}
+LAST_PHASE_MS=""
+
 run_release() {
+  release_lap
   RELEASE_STAGE="acquire_release_lock"
   acquire_release_lock
   trap rollback ERR
+  release_lap
   RELEASE_STAGE="validate_environment"
   validate_environment
   if [[ "${AGENT_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="preflight_service_identity_configuration"
     preflight_service_identity_configuration
     if [[ "${EMERGENCY_SCHEDULED_WINDOW_OVERRIDE}" == "1" ]]; then
       echo "emergency_scheduled_window_override=authorized emergency_user_authorized=true scope=scheduled_write_window_proximity_only residual_race_user_authorized=true"
+      release_lap
       RELEASE_STAGE="preflight_running_protected_writes_before_emergency_window_override"
       preflight_running_protected_writes
     fi
+    release_lap
     RELEASE_STAGE="preflight_scheduled_write_window"
     preflight_scheduled_write_window
   fi
+  release_lap
   RELEASE_STAGE="backup_managed_sources"
   mkdir -p "${BACKUP_DIR}"
   backup_managed_sources
+  release_lap
   RELEASE_STAGE="static_preflight"
   run_static_preflight
   if [[ "${COORDINATED_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="build_release_virtualenvs"
     build_release_virtualenvs
   fi
   if [[ "${AGENT_RELEASE}" == "1" ]]; then
     # Agent mutations can cross into an external-write schedule. Recheck the
     # window after static/dependency work and immediately before quiescence.
+    release_lap
     RELEASE_STAGE="preflight_scheduled_write_window_before_mutation"
     preflight_scheduled_write_window
     if [[ "${EMERGENCY_SCHEDULED_WINDOW_OVERRIDE}" == "1" || -n "${RECOVER_RELEASE_HOLD_SHA}" ]]; then
+      release_lap
       RELEASE_STAGE="capture_domain_database_split_state"
       capture_domain_database_split_state
+      release_lap
       RELEASE_STAGE="create_pre_mutation_scheduler_release_hold"
       create_scheduler_release_hold
+      release_lap
       RELEASE_STAGE="preflight_running_protected_writes_immediately_before_quiesce"
       preflight_running_protected_writes
     else
+      release_lap
       RELEASE_STAGE="preflight_running_protected_writes"
       preflight_running_protected_writes
+      release_lap
       RELEASE_STAGE="capture_domain_database_split_state"
       capture_domain_database_split_state
     fi
   fi
   MUTATION_STARTED=1
+  release_lap
   RELEASE_STAGE="quiesce_runtime_services"
   quiesce_runtime_services
   if [[ "${AGENT_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="verify_protected_writes_quiesced"
     preflight_running_protected_writes
   fi
   for scope in "${SCOPES[@]}"; do
+    release_lap
     RELEASE_STAGE="sync_scope:${scope}"
     sync_scope "${scope}"
   done
   if [[ "${COORDINATED_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="apply_migrations"
     MIGRATIONS_ATTEMPTED=1
     apply_migrations
   fi
+  release_lap
   RELEASE_STAGE="install_service_units"
   install_service_units
   if [[ "${COORDINATED_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="activate_release_virtualenvs"
     activate_release_virtualenvs
   fi
   if [[ "${AGENT_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="write_release_sha"
     mkdir -p "${ROOTS[agent]}/runtime"
     printf '%s\n' "${RELEASE_SHA}" >"${ROOTS[agent]}/runtime/release_sha"
+    release_lap
     RELEASE_STAGE="write_automation_plugin_runtime_environment"
     write_automation_plugin_runtime_environment
+    release_lap
     RELEASE_STAGE="create_scheduler_release_hold"
     ensure_scheduler_release_hold
   fi
+  release_lap
   RELEASE_STAGE="restart_services"
   NEW_RUNTIME_START_ATTEMPTED=1
   restart_services
+  release_lap
   RELEASE_STAGE="check_health"
   check_health
   if [[ "${COORDINATED_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="check_service_identity_smoke"
     check_service_identity_smoke
   fi
   if [[ "${COORDINATED_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="record_dependency_hashes"
     record_active_dependency_hashes
   fi
@@ -1665,6 +1705,7 @@ run_release() {
   MUTATION_STARTED=0
   trap - ERR
   if [[ "${AGENT_RELEASE}" == "1" ]]; then
+    release_lap
     RELEASE_STAGE="activate_scheduler_after_release"
     if ! activate_scheduler_after_release; then
       echo "release_activation_incomplete stage_root=${STAGE_ROOT} scheduler_state_requires_recovery=1" >&2
@@ -1672,12 +1713,15 @@ run_release() {
     fi
     SCHEDULER_RELEASE_HOLD_CREATED=0
   fi
+  release_lap
   RELEASE_STAGE="cleanup_successful_release"
   cleanup_successful_release
+  release_lap
   RELEASE_STAGE="restart_receipt_share"
   if ! restart_receipt_share_if_changed; then
     echo "WARNING: release ${RELEASE_SHA} is live, but the customer share site (${RECEIPT_SHARE_SERVICE}) did not come back; check journalctl -u ${RECEIPT_SHARE_SERVICE} now" >&2
   fi
+  release_lap
   echo "Release completed: ${RELEASE_SHA} (${TARGETS_CSV})"
 }
 

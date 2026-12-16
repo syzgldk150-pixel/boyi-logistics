@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-04
+updated: 2026-12-17
 ---
 
 # 发布到 ECS
@@ -13,10 +13,10 @@ updated: 2026-12-04
 
 V2 业务插件通过后台独立 ZIP 安装或升级。仅改文档或 Host 源码时不重建业务插件；修改插件算法时按[插件维护入口](../service_v2_plugins/README.md)测试、打包并升级对应实例。核心部署不等于已安装插件升级。
 
-提交、推送及必要检查通过后，Windows 标准发布入口：
+提交、推送及必要检查通过后，Windows 标准发布入口使用 PowerShell 7。使用同一 PowerShell 版本和排序区域可保持本地历史指纹可比。Git 在 WSL Ubuntu 内运行，SSH 与 SCP 使用 Windows 系统客户端。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass `
+pwsh.exe -NoProfile -ExecutionPolicy Bypass `
   -File "\\wsl.localhost\Ubuntu\home\deng\projects\boyi-logistics\agent\deploy\publish_to_ecs.ps1" `
   -Target auto
 ```
@@ -40,7 +40,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 用户说“紧急发布”，即表示授权本次发布跳过定时写窗口，无需再次确认：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass `
+pwsh.exe -NoProfile -ExecutionPolicy Bypass `
   -File "\\wsl.localhost\Ubuntu\home\deng\projects\boyi-logistics\agent\deploy\publish_to_ecs.ps1" `
   -Target auto -EmergencyUserAuthorizedScheduledWindowOverride
 ```
@@ -48,7 +48,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 - 开关只跳过两次计划任务临近时间检查，远端记录 `scheduled_write_window=skipped emergency_user_authorized=true`；受保护写必须为 0，备份、迁移、服务静默、健康检查与失败回滚全部照旧。
 - 发布期间定时任务处于 release hold，落在这段时间的定时执行被跳过、不补跑（原客服问题件采集的发布后补跑已随迁移 102 删除，2026-12-04）。
 - 发布要求工作区干净：用户未提交的改动只用 `git stash push -u -- <路径>` 临时收起，发布结束（无论成败）立即 `git stash pop`，不得提交或丢弃。
-- Windows `git.exe` 访问 GitHub 被重置时，按 [Git 工作流](../../docs/git_workflow.md#网络预检) 只为本次 PowerShell 进程设置 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7890` 后重试。
+- WSL Git 访问 GitHub 失败时按[网络预检](../../docs/git_workflow.md#网络预检)核对连接。
 - 普通“发布”“同步 ECS”仍使用 `-Target auto`；被定时写窗口拦下时停止并告知用户，由用户决定等待或改为紧急发布。
 
 ## Tailscale 连接检查
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass `
 脚本采用失败关闭策略，以下任一条件不满足都会停止：
 
 1. Tailscale SSH 连接与远端用户、工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。与本次发布无关的本地改动需先备份并暂存（如 `git stash push -u -- <路径>`），发布后再恢复。
-2. 脚本会先 `git fetch`，本地 `HEAD` 必须与远程 upstream 完全一致。Windows git 访问 GitHub 被重置（`SSL_ERROR_SYSCALL`、`Connection was reset`）时，脚本在连接服务器之前退出、ECS 无变化；按 [Git 工作流的网络预检](../../docs/git_workflow.md#网络预检) 只为本次 PowerShell 进程设置 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7890` 后重跑。
+2. WSL Git 先更新远端引用，HEAD 必须与 upstream 完全一致。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
 3. 本地 `127.0.0.1:9000` 不得有 Agent 监听，避免与 ECS 同时消费飞书任务。
 4. Windows `known_hosts` 必须已有以 `123.57.106.70` 标识的、经过核验的 A 服务器主机密钥；发布器通过 HostKeyAlias 复用该记录。
 5. SSH 只允许固定私钥、公钥认证、`BatchMode=yes`、`IdentitiesOnly=yes` 和 `StrictHostKeyChecking=yes`；不允许 root、密码回退或跳过主机校验。
@@ -90,7 +90,7 @@ powershell -ExecutionPolicy Bypass `
 
 ## 源码白名单
 
-发布包只从 `git ls-files` 取得已提交文件，再按 Agent、Console、Shared 明确白名单构建。未跟踪文件即使位于项目目录中也不会上传。
+发布包只从已核验 SHA 的 Git 树读取普通文件，再按 Agent、Console、Shared 明确白名单构建。未跟踪文件即使位于项目目录中也不会上传。
 
 Agent 入口依赖的顶层组合模块 `business_composition.py`、`harness_composition.py`、`customer_service_ai_composition.py`、`receipt_share_composition.py` 、`wechat_bot_composition.py` 与 `voice_composition.py` 必须随包发布；发布边界测试会沿 `main.py` 的本地顶层导入检查白名单，防止源码测试通过但安装后缺少启动模块。
 
@@ -106,6 +106,12 @@ Console 顶层模块只发布 `$ConsoleFiles` 中的文件。新增路由依赖�
 - 压缩包和其他生成物。
 
 Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外。
+
+## 压缩传输与计时
+
+发布器将白名单清单交给同目录的 release_archive.py。WSL 通过 Git 批量读取已提交内容，验证插件范围，计算指纹并生成一次 gzip 压缩的 tar 文件。每个目标预留独立的远端私有目录，单文件上传后由本机提供的解包程序通过已有服务 Python 执行。程序先比对本地计算的 SHA-256，仅允许相对路径的普通文件且要求三个清单与实际成员完全相符。验证通过才运行远端脚本，上传失败、成员异常或校验失败不会停服务或更新本地发布状态。传输异常时先核实该次暂存目录，不得批量清理。
+
+本地 agent/deploy/state/publish_timings.jsonl 每次记录脱敏的 SHA、目标、状态、总毫秒数、文件数和包大小。remote_total 包含远端子阶段，不能重复相加。Agent 日志 release_phase 记录启动和激活各步骤的耗时、编排与记忆及工作流资源连接的查询计数和累计查询毫秒数。嵌套阶段独立计数，计时有包含关系。业务暂停从停止接收业务到激活成功单独统计，受保护写等待、环境重建和实际 DDL 另列。连接检查不生成发布历史。
 
 ## 事务式发布流程
 

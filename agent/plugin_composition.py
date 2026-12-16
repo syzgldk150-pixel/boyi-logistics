@@ -5,6 +5,7 @@ import logging
 import os
 from contextlib import AsyncExitStack
 
+from agent.release_timing import release_phase
 from agent.automation_plugins.direct_invocation import DirectPluginInvocationService
 from agent.automation_plugins.production import build_production_automation_plugin_runtime, production_cursor_secret
 from agent.automation_plugins.reviewed_primitives import REVIEWED_HOST_PRIMITIVES
@@ -23,9 +24,10 @@ logger = logging.getLogger("agent.plugins")
 
 
 async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha, *, notify_wechat=None):
-    repaired_routes = await drain_thread(
-        repair_missing_fixed_automation_routes
-    )
+    with release_phase("fixed_routes"):
+        repaired_routes = await drain_thread(
+            repair_missing_fixed_automation_routes
+        )
     if repaired_routes:
         logger.warning(
             "Missing fixed automation routes repaired count=%d routes=%s",
@@ -43,21 +45,23 @@ async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha,
         allowed_action_keys=REVIEWED_HOST_PRIMITIVES,
         notify_wechat=notify_wechat,
     )
-    plugin_runtime = await drain_thread(
-        build_production_automation_plugin_runtime,
-        orchestration_repository=repository,
-        core_catalog=core_catalog,
-        core_executor=tool_executor,
-        account_manager=account_manager,
-        broker_handlers=plugin_handlers,
-        runtime_release_sha=release_sha,
-        environ=os.environ,
-        release_hold_provider=scheduler_release_hold_requested,
-        reserved_feishu_command=is_reserved_feishu_command_text,
-    )
+    with release_phase("build_plugins"):
+        plugin_runtime = await drain_thread(
+            build_production_automation_plugin_runtime,
+            orchestration_repository=repository,
+            core_catalog=core_catalog,
+            core_executor=tool_executor,
+            account_manager=account_manager,
+            broker_handlers=plugin_handlers,
+            runtime_release_sha=release_sha,
+            environ=os.environ,
+            release_hold_provider=scheduler_release_hold_requested,
+            reserved_feishu_command=is_reserved_feishu_command_text,
+        )
     # A sandbox check can fail after the broker has already started.
     stack.push_async_callback(plugin_runtime.stop)
-    await plugin_runtime.start()
+    with release_phase("broker_sandbox"):
+        await plugin_runtime.start()
     runtime.configure_tool_catalog(plugin_runtime.composite_catalog)
     return plugin_runtime, account_manager
 
