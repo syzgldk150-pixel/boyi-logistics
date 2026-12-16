@@ -78,7 +78,7 @@ def console_permission(method: str, path: str) -> str:
                      or (path.startswith("/finance/vouchers/") and path.endswith("/cancel"))
                      or path in {"/finance/delivery-bills/rules", "/finance/delivery-bills/settings"}
                      or (path.startswith("/finance/delivery-bills/rules/") and path.endswith(("/retire", "/value-added")))
-                     or (path.startswith("/finance/delivery-bills/driver-settlements/") and path.endswith("/void"))):
+                     or (path.startswith("/finance/delivery-bills/driver-settlements/") and path.endswith(("/void", "/edit")))):
         return SUPER_ADMIN
     if not read and (path == "/finance/books" or path.startswith("/finance/books/")):
         return SUPER_ADMIN

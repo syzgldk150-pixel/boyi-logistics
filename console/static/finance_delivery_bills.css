@@ -121,10 +121,32 @@ select.db-driver-filter { width: 140px; padding-right: 24px; }
 .db-driver-add .ghost-btn { flex: none; height: 30px; font-size: var(--fs-caption); }
 .db-check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--text-secondary); }
 .db-check input { appearance: auto; }
-.db-drivers__main { display: grid; gap: 10px; min-width: 0; }
+.db-drivers__main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.db-drivers .db-table-wrap, .db-drivers .db-history-wrap { max-width: 100%; min-width: 0; overflow: auto; padding-bottom: 0; }
+.db-drivers .db-mini :is(th, td) { white-space: nowrap; }
+.db-drivers__main .db-pending { min-width: 0; overflow: auto; }
+.db-drivers__main .db-driver-head { flex-wrap: wrap; }
+.db-drivers__main .db-driver-head h3 { overflow-wrap: anywhere; }
+.db-drivers__main .db-cand-filter .pb-field { min-width: 0; max-width: 100%; }
+.db-drivers__main .db-settle-bar .db-search { min-width: 0; max-width: 100%; }
+.db-drivers__main .db-cand-head h4 { overflow-wrap: anywhere; }
 .db-drivers__main h4 { margin: 8px 0 0; font-size: var(--fs-body); font-weight: 500; }
 .db-driver-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .db-driver-head h3 { margin: 0; }
+.db-draft-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.db-draft-tools .pb-field { min-width: 0; max-width: 100%; }
+.db-draft-tools select { max-width: 100%; width: min(280px, 100%); min-width: 0; }
+.db-draft-note { display: block; max-width: 200px; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .db-draft-tools :is(select, button),
+  .pb.db .pb-filters :is(.ghost-btn, .primary-btn),
+  .db-dialog :is(.ghost-btn, .primary-btn, .db-driver-add input, [data-db-segment] input) {
+    min-height: 44px; min-width: 44px;
+  }
+  .db-draft-tools .pb-field { width: 100%; }
+  .db-drivers .db-pick label { display: grid; place-items: center; min-width: 44px; min-height: 44px; }
+  .db-drivers .db-pending summary { min-height: 44px; padding-block: 12px; }
+}
 .db-link-row { display: inline-flex; flex-wrap: wrap; gap: 10px; }
 .db-cand-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .db-cand-filter .ghost-btn { height: var(--control-h); font-size: var(--fs-caption); }
@@ -137,7 +159,9 @@ select.db-driver-filter { width: 140px; padding-right: 24px; }
 .db-pending[open] { display: grid; gap: 6px; }
 .db-rule-scope select { max-width: 320px; }
 @media (max-width: 900px) {
-  .db-drivers { grid-template-columns: 1fr; }
+  .db-drivers { grid-template-columns: minmax(0, 1fr); }
+  .db-drivers__main :is(.pb-link, .ghost-btn, .primary-btn, .db-search) { min-height: 44px; min-width: 44px; }
+  .db-drivers__main .db-settle-bar .db-search { width: 100%; }
   .db-drivers__list { position: static; }
 }
 

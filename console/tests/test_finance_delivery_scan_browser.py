@@ -3,7 +3,8 @@
 摄像头用画布视频代替：画布上画 ZXing 编出的真 Code 128 条形码，页面按真实像素解码。"""
 import json
 import os
-from urllib.parse import urlparse
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -33,7 +34,7 @@ FAKE_CAMERA = """
     }
     requestAnimationFrame(draw);
   };
-  navigator.mediaDevices.getUserMedia = async () => { draw(); return canvas.captureStream(15); };
+  if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { draw(); return canvas.captureStream(15); };
 })();
 """
 
@@ -73,7 +74,7 @@ def _open(browser, posts, html=None):
     # 2026-12-02 起页面用后台样式确认框（BoyiFeedback.confirm）代替浏览器 confirm()，测试里同样自动点“确定”。
     page.add_init_script("""new MutationObserver(() => {
       const ok = document.querySelector('.bf-confirm[open]:not(.is-leaving):not([data-auto]) [data-bf-ok]');
-      if (ok) { ok.closest('dialog').dataset.auto = '1'; ok.click(); }
+      if (ok && !ok.closest('dialog').querySelector('input')) { ok.closest('dialog').dataset.auto = '1'; ok.click(); }
     }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });""")
     assigned = {"R001": {"status": "open", "revision": 1, "driver_id": 3}}
 
@@ -135,6 +136,34 @@ def _open(browser, posts, html=None):
 
 def _item(page, code):
     return page.locator(f"[data-ds-item='{code}']")
+
+
+def test_camera_denied_retry_and_background_release(browser):
+    context, page, errors = _open(browser, [])
+    with context:
+        page.evaluate("""() => {
+          window.fakeStream = navigator.mediaDevices.getUserMedia;
+          navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("denied", "NotAllowedError"); };
+        }""")
+        page.click("[data-ds-start]")
+        assert "没有摄像头权限" in page.inner_text("[data-ds-cam-error]")
+        page.evaluate("() => { navigator.mediaDevices.getUserMedia = window.fakeStream; }")
+        page.click("[data-ds-start]")
+        page.wait_for_selector(".ds.is-scanning")
+        page.evaluate("""() => {
+          window.track = document.querySelector('[data-ds-video]').srcObject.getTracks()[0];
+          Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+          delete document.hidden;
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        assert page.evaluate("window.track.readyState") == "ended"
+        page.click("[data-ds-start]")
+        page.wait_for_selector(".ds.is-scanning")
+        page.evaluate("() => { window.track = document.querySelector('[data-ds-video]').srcObject.getTracks()[0]; }")
+        page.click("[data-ds-stop]")
+        assert page.evaluate("window.track.readyState") == "ended"
+        assert not errors
 
 
 def test_camera_scan_beeps_and_lists_code_with_driver_fee(browser):
@@ -309,3 +338,108 @@ def test_refresh_amounts_after_save_updates_the_row(browser):
         if shots:
             page.screenshot(path=f"{shots}/delivery_scan_refresh.png", full_page=True)
         assert errors == []
+
+
+def test_monthly_drafts_save_resume_and_settle(browser):
+    """打开已保存的草稿只读确认行，切换月份保留原单，提交版本号和单号。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    drafts = {}
+    calls = []
+
+    def api(route):
+        parsed = urlparse(route.request.url)
+        if parsed.path.endswith("/candidates"):
+            draft_id = int(parse_qs(parsed.query).get("draft_id", [0])[0])
+            data = {**CANDIDATES, "drafts": list(drafts.values()),
+                    "confirmed": CANDIDATES["confirmed"] if draft_id and drafts[draft_id]["item_count"] else []}
+        else:
+            body = route.request.post_data_json
+            calls.append(body)
+            if body["action"] == "create":
+                key = len(drafts) + 1
+                drafts[key] = {"name": body["name"], "revision": 1, "id": key, "item_count": 0}
+            else:
+                key = body["draft_id"]
+                assert drafts[key]["revision"] == body["expected_revision"]
+                drafts[key]["revision"] += 1
+                if body["action"] == "add":
+                    drafts[key]["item_count"] = len(body["items"])
+                elif body["action"] == "rename":
+                    drafts[key]["name"] = body["name"]
+            data = drafts[key]
+        route.fulfill(json={"ok": True, "data": data})
+
+    def name_draft(action, name):
+        page.click(f"[data-ds-draft-action={action}]")
+        page.fill("dialog[open] [data-bf-input]", name)
+        page.click("dialog[open] [data-bf-ok]")
+        page.wait_for_selector("dialog[open] [data-bf-input]", state="detached")
+        page.wait_for_function("name => document.querySelector('[data-ds-draft-hint]').textContent.includes(name)", arg=name)
+
+    with context:
+        page.route("**/driver-drafts", api)
+        page.route("**/driver-settlements/candidates?*", api)
+        page.select_option("[data-ds-driver]", "3")
+        name_draft("create", "十二月待补")
+        page.fill("[data-ds-manual] input", "R001")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_selector("[data-ds-save]:enabled")
+        assert page.is_disabled("[data-ds-go]")
+        page.click("[data-ds-save]")
+        page.wait_for_selector("text=已存入草稿")
+        assert calls[-1]["items"][0]["tracking_number"] == "R001"
+        assert not any(action == "driver-settlements" for action, _ in posts)
+        name_draft("create", "十一月")
+        assert page.locator("[data-ds-item]").count() == 0
+        name_draft("rename", "十一月补单")
+        rename = page.locator("[data-ds-draft-action=rename]")
+        rename.focus()
+        page.keyboard.press("Enter")
+        page.wait_for_selector("dialog[open] [data-bf-input]")
+        page.keyboard.press("Escape")
+        page.wait_for_selector("dialog[open] [data-bf-input]", state="detached")
+        assert rename.evaluate("el => el === document.activeElement")
+        page.select_option("[data-ds-draft]", "1")
+        page.wait_for_selector("[data-ds-go]:enabled")
+        assert "29.75" in _item(page, "R001").inner_text()
+        assert page.is_disabled("[data-ds-clear]")
+        for width, height in ((390, 844), (320, 740), (720, 450), (667, 375)):
+            page.set_viewport_size({"width": width, "height": height})
+            for part, offset in (("top", 0), ("middle", 0.5), ("bottom", 1)):
+                page.evaluate("""ratio => {
+                  const shell = document.querySelector('.app-shell');
+                  shell.scrollTop = (shell.scrollHeight - shell.clientHeight) * ratio;
+                }""", offset)
+                assert page.evaluate("""() => {
+                  const rect = (s) => document.querySelector(s).getBoundingClientRect();
+                  const shell = document.querySelector('.app-shell');
+                  return shell.scrollWidth <= shell.clientWidth && rect('.app-shell').bottom <= rect('.mobile-bottom-nav').top + 1
+                    && rect('.ds-driver').bottom < rect('.ds-actions').top
+                    && rect('.ds-actions').bottom <= rect('.ds-list').top
+                    && Math.abs(rect('.ds-actions').left - rect('.ds-driver').left) < 1
+                    && Math.abs(rect('.ds-actions').right - rect('.ds-driver').right) < 1;
+                }""")
+                if os.getenv("DRAFT_SHOTS"):
+                    page.screenshot(path=str(Path(os.environ["DRAFT_SHOTS"]) / f"scan-{width}-{part}.png"))
+            assert page.locator("[data-ds-item]").bounding_box()["y"] < height - 68
+        page.click("[data-ds-go]")
+        page.wait_for_selector("text=已生成结算单 #12")
+        assert posts[-1][1]["draft_id"] == 1 and posts[-1][1]["draft_revision"] == 2
+        assert posts[-1][1]["items"] == [{"tracking_number": "R001", "revision": 3}]
+        assert not errors
+
+
+def test_draft_read_failure_preserves_local_scans_and_can_retry(browser):
+    context, page, errors = _open(browser, [])
+    with context:
+        page.route("**/driver-settlements/candidates?*", lambda r: r.fulfill(
+            status=503, json={"ok": False, "message": "草稿服务暂不可用"}), times=1)
+        page.fill("[data-ds-manual] input", "R001")
+        page.click("[data-ds-manual] button")
+        page.select_option("[data-ds-driver]", "3")
+        page.wait_for_selector("[data-ds-draft-hint]:has-text('暂不可用')")
+        page.click("[data-ds-draft-action=reload]")
+        page.wait_for_selector("[data-ds-draft-hint]:has-text('按月')")
+        assert "29.75" in _item(page, "R001").inner_text()
+        assert not errors

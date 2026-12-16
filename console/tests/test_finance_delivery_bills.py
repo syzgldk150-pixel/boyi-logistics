@@ -168,7 +168,10 @@ def test_driver_routes_permissions_and_forwarding(app):
         assert mock._handle_delivery_bills_get.call_args.args[1] == action
     assert finance.handle_get(mock, object(), "/finance/delivery-bills/driver-settlements/9", "", {})
     assert mock._handle_delivery_bills_get.call_args.args[1:] == ("settlement", {}, "9")
-    for action in ("assign", "drivers", "driver-settlements"):
+    assert console_permission("POST", "/finance/delivery-bills/driver-settlements/4/edit") == SUPER_ADMIN
+    assert console_permission("POST", "/finance/delivery-bills/driver-drafts") == "finance:operate"
+    assert agent_permission("POST", "/internal/v1/admin/finance/delivery-bills/driver-drafts") == "finance:operate"
+    for action in ("assign", "drivers", "driver-settlements", "driver-drafts"):
         assert finance.handle_post(mock, object(), f"/finance/delivery-bills/{action}", "", {})
         assert mock._handle_delivery_bills_post.call_args.args[1] == action
     assert finance.handle_post(mock, object(), "/finance/delivery-bills/drivers/3", "", {})
@@ -185,6 +188,8 @@ def test_driver_routes_permissions_and_forwarding(app):
                              {"payload": {"snapshot_id": "s", "items": [], "driver_id": 3, "request_id": "aid"},
                               "timeout": 60, "console_principal": {"actor_id": "7"}})
     app._finance_write_body = lambda handler: ({"expected_revision": 2, "status": "x"}, object(), "vid")
+    app._handle_delivery_bills_post(Handler(), "driver-settlements/edit", "4")
+    assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/driver-settlements/4/edit"
     app._handle_delivery_bills_post(Handler(), "driver-settlements/void", "4")
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/driver-settlements/4/void"
     assert calls[-1][2]["payload"] == {"expected_revision": 2, "request_id": "vid"}
@@ -192,6 +197,13 @@ def test_driver_routes_permissions_and_forwarding(app):
     app._handle_delivery_bills_post(Handler(), "drivers/update", "3")
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/drivers/3"
 
+    app._finance_write_body = lambda handler: ({"driver_id": 3, "draft_id": 7, "action": "delete", "expected_revision": 8,
+                                                 "payable_total": "90"}, object(), "d")
+    app._handle_delivery_bills_post(Handler(), "driver-drafts")
+    assert calls[-1][2]["payload"] == {"driver_id": 3, "draft_id": 7, "action": "delete", "expected_revision": 8,
+                                      "request_id": "d"}
+    app._handle_delivery_bills_get(Handler(), "candidates", {"driver_id": ["3"], "draft_id": ["7"]})
+    assert calls[-1][1].endswith("/candidates?driver_id=3&draft_id=7")
     app._handle_delivery_bills_get(Handler(), "candidates", {"driver_id": ["3"], "start": ["2026-11-01"], "end": [""]})
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/driver-settlements/candidates?driver_id=3&start=2026-11-01"
     bad = Handler()

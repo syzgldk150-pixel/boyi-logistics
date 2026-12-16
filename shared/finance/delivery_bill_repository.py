@@ -23,7 +23,6 @@ from typing import Any, Mapping, Sequence
 from shared.finance.db import fetchall, fetchone, json_text
 from shared.finance.delivery_bills import (
     MAX_BATCH,
-    MAX_SETTLEMENT_ITEMS,
     parse_driver_id,
     parse_driver_name,
     parse_extra_fee,
@@ -32,6 +31,9 @@ from shared.finance.delivery_bills import (
     parse_value_added,
     segments_text,
     to_pay_from_types,
+)
+from shared.finance.delivery_drafts import (
+    DeliveryDraftsMixin, draft_list, draft_number, draft_owners, lock_draft, occupied, return_to_draft, settlement_items,
 )
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.models import FinanceActor, expected_revision, parse_request_id
@@ -78,7 +80,7 @@ def _rule_view(row: Mapping[str, Any]) -> dict[str, Any]:
             "retired_by": row.get("retired_by"), "retired_at": _iso(row.get("retired_at")), "revision": int(row["revision"])}
 
 
-class DeliveryBillsMixin:
+class DeliveryBillsMixin(DeliveryDraftsMixin):
     """派件账单的读写；``self._read`` / ``self._write`` 来自 ``FinanceRepository``。"""
 
     # -- 读 --------------------------------------------------------------------------------
@@ -126,6 +128,9 @@ class DeliveryBillsMixin:
                                tuple(chunk))
                 for row in fetchall(cursor):
                     items[row["tracking_number"]] = self._item_view(row)
+                for code, owner in draft_owners(cursor, chunk).items():
+                    if code in items:
+                        items[code].update(draft_id=owner["id"], draft_name=owner["name"])
                 cursor.execute("SELECT tracking_number, position, fee_kind, fee_name, rule_id, version_label, outcome,"
                                " system_amount, amount, counted, note FROM finance_delivery_bill_fee_lines"
                                f" WHERE tracking_number IN ({marks}) ORDER BY tracking_number, position", tuple(chunk))
@@ -429,6 +434,9 @@ class DeliveryBillsMixin:
             if item["settlement_id"] is not None:
                 raise FinanceError("DELIVERY_BILL_SETTLED",
                                    f"这单已在司机结算单 #{item['settlement_id']} 里，不能撤销确认；要改请先作废那张结算单。")
+            owner = draft_owners(cursor, [tracking_number]).get(tracking_number)
+            if owner:
+                raise occupied(owner)
             cursor.execute("UPDATE finance_delivery_bill_items SET status='open', ronghui_amount=NULL, ronghui_detail_json=NULL,"
                            " settlement_weight=NULL, pieces=NULL, delivery_fee=NULL, delivery_rule_id=NULL,"
                            " delivery_steps_json=NULL, value_added_total=0, payable_total=NULL, confirmed_by=NULL,"
@@ -584,6 +592,12 @@ class DeliveryBillsMixin:
                 if current == driver_id:
                     results.append({"tracking_number": code, "ok": True, "unchanged": True})
                     continue
+                if item and item["status"] == "confirmed":
+                    owner = draft_owners(cursor, [code]).get(code)
+                    if owner:
+                        error = occupied(owner)
+                        fail(error.code, error.message)
+                        continue
                 if item is not None and item["status"] == "confirmed" and item["delivery_rule_id"] is not None:
                     arrival = dt.date.fromisoformat(row["arrival_date"])
                     if self._applicable_rule(cursor, arrival, driver_id) != int(item["delivery_rule_id"]):
@@ -611,11 +625,21 @@ class DeliveryBillsMixin:
     # -- 司机结算单 ---------------------------------------------------------------------------
 
     def driver_settlement_candidates(self, driver_id: int, start: dt.date | None = None,
-                                     end: dt.date | None = None) -> dict[str, Any]:
+                                     end: dt.date | None = None, draft_id: int | None = None) -> dict[str, Any]:
         """司机名下还没结算的单：已确认的可以结算（金额是确认时记下的），没确认的列出来提醒。只读库，不读融辉。"""
         def read(cursor: Any) -> dict[str, Any]:
             driver = self._driver_row(cursor, driver_id)
+            drafts = draft_list(cursor, driver_id)
             where, params = ["driver_id=%s", "settlement_id IS NULL"], [driver_id]
+            if draft_id is not None:
+                if not any(d["id"] == draft_id for d in drafts):
+                    raise FinanceNotFoundError("该司机名下找不到这份草稿，请重新选择。")
+                if start or end:
+                    raise FinanceValidationError("查看草稿时请清除日期筛选。")
+                where.append("tracking_number IN (SELECT tracking_number FROM finance_delivery_draft_items WHERE draft_id=%s)")
+                params.append(draft_id)
+            else:
+                where.append("tracking_number NOT IN (SELECT tracking_number FROM finance_delivery_draft_items)")
             if start is not None:
                 where.append("arrival_date>=%s")
                 params.append(start)
@@ -647,7 +671,7 @@ class DeliveryBillsMixin:
                     pending.append({key: line[key] for key in ("tracking_number", "arrival_date", "assigned_by",
                                                                "assigned_at")})
             return {"driver": {"id": int(driver["id"]), "name": driver["name"], "status": driver["status"]},
-                    "confirmed": confirmed, "pending": pending,
+                    "confirmed": confirmed, "pending": pending, "drafts": drafts,
                     "totals": {"count": len(confirmed), **{key: _amount(value) for key, value in totals.items()}}}
 
         return self._read(read)
@@ -655,23 +679,14 @@ class DeliveryBillsMixin:
     def create_driver_settlement(self, payload: Mapping[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
         """生成结算单：``items`` 是 ``[{tracking_number, revision}]``（页面看到的版本）；每单都必须仍是这位司机、
         已确认、没结算、版本没变，否则整张不生成。生成后这些单锁定（不能改分配、不能撤销确认）。"""
-        if not isinstance(payload, Mapping) or set(payload) - {"driver_id", "items", "note"}:
+        if not isinstance(payload, Mapping) or set(payload) - {"driver_id", "items", "note", "draft_id", "draft_revision"}:
             raise FinanceValidationError("结算内容无效。")
         driver_id = parse_driver_id(payload.get("driver_id"))
-        items = payload.get("items")
-        if not isinstance(items, list) or not 1 <= len(items) <= MAX_SETTLEMENT_ITEMS:
-            raise FinanceValidationError(f"请选择要结算的单（一次最多 {MAX_SETTLEMENT_ITEMS} 单）。")
-        wanted: dict[str, int] = {}
-        for item in items:
-            if not isinstance(item, Mapping) or set(item) != {"tracking_number", "revision"}:
-                raise FinanceValidationError("结算内容无效。")
-            code = str(item["tracking_number"] or "").strip().upper()
-            revision = item["revision"]
-            if not code or len(code) > 64 or not code.replace("-", "").isalnum() or code in wanted:
-                raise FinanceValidationError("结算单里的单号无效或重复。")
-            if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
-                raise FinanceValidationError("结算内容无效，请刷新后重试。")
-            wanted[code] = revision
+        wanted = settlement_items(payload.get("items"))
+        draft_id = draft_number(payload["draft_id"]) if "draft_id" in payload else None
+        draft_revision = expected_revision(payload.get("draft_revision")) if draft_id else None
+        if not draft_id and "draft_revision" in payload:
+            raise FinanceValidationError("缺少草稿编号。")
         note = payload.get("note")
         if note is not None and (not isinstance(note, str) or len(note.strip()) > 200):
             raise FinanceValidationError("备注不能超过 200 个字符。")
@@ -679,6 +694,18 @@ class DeliveryBillsMixin:
 
         def work(cursor: Any) -> dict[str, Any]:
             driver = self._driver_row(cursor, driver_id)
+            saved_note = note
+            if draft_id:
+                draft, members = lock_draft(cursor, driver_id, draft_id, draft_revision)
+                name = draft["name"]
+                source = draft["source_settlement_id"]
+                if source and not name.startswith(f"修改 #{source}"):
+                    name = f"原单 #{source} · {name}"
+                if set(wanted) != members:
+                    raise FinanceError("DELIVERY_DRAFT_CHANGED", "请核对完整草稿后整份结算，暂不结算的运单请先移出。")
+                saved_note = name + (f" · {note}" if note else "")
+                if len(saved_note) > 200:
+                    raise FinanceValidationError("草稿名称与备注合计不能超过 200 个字符。")
             codes = sorted(wanted)
             rows: dict[str, dict[str, Any]] = {}
             for index in range(0, len(codes), 500):
@@ -702,6 +729,10 @@ class DeliveryBillsMixin:
                 more = f" 等 {len(problems)} 单" if len(problems) > 5 else ""
                 raise FinanceError("DELIVERY_SETTLEMENT_ITEMS_CHANGED",
                                    "这些单不能结算：" + "；".join(problems[:5]) + more + "。请刷新后重新选择。")
+            if not draft_id:
+                owners = draft_owners(cursor, codes)
+                if owners:
+                    raise occupied(next(iter(owners.values())))
             selected = [rows[code] for code in codes]
             # 到付取确认时存下的融辉分项（只列出、不进应付，2026-12-03）。
             to_pay_by_code: dict[str, Decimal] = {}
@@ -724,7 +755,7 @@ class DeliveryBillsMixin:
                            " value_added_total, extra_fee_total, payable_total, to_pay_total, arrival_from, arrival_to, note,"
                            " created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                            (driver_id, len(selected), delivery, value_added, extra, payable, to_pay_total, min(days), max(days),
-                            note, actor.label))
+                            saved_note, actor.label))
             settlement_id = int(cursor.lastrowid)
             cursor.executemany("INSERT INTO finance_delivery_driver_settlement_lines (settlement_id, tracking_number,"
                                " arrival_date, pieces, settlement_weight, delivery_fee, value_added_total, extra_fee,"
@@ -740,12 +771,15 @@ class DeliveryBillsMixin:
                 marks = ",".join(["%s"] * len(chunk))
                 cursor.execute(f"UPDATE finance_delivery_bill_items SET settlement_id=%s, revision=revision+1"
                                f" WHERE tracking_number IN ({marks})", (settlement_id, *chunk))
+            if draft_id:
+                cursor.execute("DELETE FROM finance_delivery_drafts WHERE id=%s", (draft_id,))
             return {"id": settlement_id, "driver_id": driver_id, "driver_name": driver["name"], "item_count": len(selected),
                     "payable_total": _amount(payable)}
 
         return self._write(request_id=request_id, action="delivery_settlement_create", target_type="delivery_settlement",
                            target_id=driver_id, payload={"driver_id": driver_id, "items": sorted(wanted.items()),
-                                                         "note": note}, actor=actor, work=work)
+                                                         "note": note, **({"draft_id": draft_id, "draft_revision": draft_revision}
+                                                                          if draft_id else {})}, actor=actor, work=work)
 
     @staticmethod
     def _settlement_view(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -797,15 +831,16 @@ class DeliveryBillsMixin:
 
     def change_driver_settlement(self, settlement_id: int, action: str, payload: Mapping[str, Any], *, request_id: Any,
                                  actor: FinanceActor) -> dict[str, Any]:
-        """``paid``：标记已付款（已结算 → 已付款）；``void``：作废（这些单解锁，可再撤销确认或改分配）。"""
-        if action not in ("paid", "void"):
+        """``paid`` 标记付款，``void`` 作废并释放运单，``edit`` 将未付款单退回具名草稿并保留原单快照。"""
+        if action not in ("paid", "void", "edit"):
             raise FinanceValidationError("结算单操作无效。")
         if not isinstance(payload, Mapping) or set(payload) - {"expected_revision"}:
             raise FinanceValidationError("结算单操作无效。")
         revision = expected_revision(payload.get("expected_revision"))
 
         def work(cursor: Any) -> dict[str, Any]:
-            cursor.execute("SELECT status, revision FROM finance_delivery_driver_settlements WHERE id=%s FOR UPDATE",
+            cursor.execute("SELECT status, revision, driver_id, item_count, payable_total, note"
+                           " FROM finance_delivery_driver_settlements WHERE id=%s FOR UPDATE",
                            (settlement_id,))
             row = fetchone(cursor)
             if row is None:
@@ -820,12 +855,16 @@ class DeliveryBillsMixin:
                 cursor.execute("UPDATE finance_delivery_driver_settlements SET status='paid', paid_by=%s,"
                                " paid_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE id=%s", (actor.label, settlement_id))
                 return {"id": settlement_id, "status": "paid", "revision": revision + 1}
+            draft_id = return_to_draft(cursor, settlement_id, row, actor) if action == "edit" else None
             cursor.execute("UPDATE finance_delivery_bill_items SET settlement_id=NULL, revision=revision+1"
                            " WHERE settlement_id=%s", (settlement_id,))
             released = int(cursor.rowcount or 0)
+            if draft_id and released != row["item_count"]:
+                raise FinanceError("DELIVERY_DRAFT_MISMATCH", "退回单数不符，已回滚。")
             cursor.execute("UPDATE finance_delivery_driver_settlements SET status='void', voided_by=%s,"
                            " voided_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE id=%s", (actor.label, settlement_id))
-            return {"id": settlement_id, "status": "void", "revision": revision + 1, "released": released}
+            return {"id": settlement_id, "status": "void", "revision": revision + 1, "released": released,
+                    **({"draft_id": draft_id} if draft_id else {})}
 
         return self._write(request_id=request_id, action=f"delivery_settlement_{action}", target_type="delivery_settlement",
                            target_id=settlement_id, payload=dict(payload), actor=actor, work=work)

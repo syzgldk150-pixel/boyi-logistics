@@ -4,7 +4,7 @@
 {% block body_class %}finance-page delivery-scan-page{% endblock %}
 {% block breadcrumb %}扫码分单结算{% endblock %}
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261203-refresh">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261216-drafts">{% endblock %}
 
 {% block content %}
 {# 手机扫码分单结算（用户 2026-12-02）：连续扫主单条形码 → 每单实时显示派费（应付司机＝派送费＋增值费，
@@ -20,6 +20,16 @@
     <label class="ds-field" data-ds-new-wrap hidden>新司机名字
       <input type="text" name="name" maxlength="40" autocomplete="off" data-ds-new-name placeholder="例如 张师傅">
     </label>
+    <div class="ds-drafts" data-ds-drafts hidden>
+      <label class="ds-field">结算草稿<select data-ds-draft aria-label="结算草稿"><option value="">不分组</option></select></label>
+      <button type="button" class="ds-btn" data-ds-draft-action="create">新建草稿</button>
+      <div class="ds-draft-links">
+        <button type="button" class="ds-link" data-ds-draft-action="reload">重读草稿</button>
+        <button type="button" class="ds-link" data-ds-draft-action="rename" hidden>重命名</button>
+        <button type="button" class="ds-link" data-ds-draft-action="delete" hidden>删除草稿</button>
+      </div>
+      <p class="ds-hint" data-ds-draft-hint role="status"></p>
+    </div>
     <p class="ds-hint" data-ds-driver-note hidden></p>
   </div>
 
@@ -52,9 +62,6 @@
     <button type="button" class="ds-btn ds-refresh" data-ds-refresh hidden>刷新金额</button>
   </div>
 
-  <ol class="ds-list" data-ds-list aria-label="已扫的单"></ol>
-  <p class="ds-empty" data-ds-empty>还没有扫到单。</p>
-
   <div class="ds-actions">
     <button type="button" class="ds-btn" data-ds-clear>清空</button>
     <button type="button" class="ds-btn" data-ds-save disabled>先保存</button>
@@ -63,6 +70,9 @@
   <p class="ds-hint ds-actions-note" data-ds-go-note></p>
 
   <div class="ds-card ds-result" data-ds-result role="status" aria-live="polite" hidden></div>
+
+  <ol class="ds-list" data-ds-list aria-label="已扫的单"></ol>
+  <p class="ds-empty" data-ds-empty>还没有扫到单。</p>
 </section>
 {% endblock %}
 
@@ -70,4 +80,4 @@
 <script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/finance_delivery_scan.js?v=20261203-refresh"></script>{% endblock %}
+<script src="/static/finance_delivery_scan.js?v=20261216-drafts"></script>{% endblock %}

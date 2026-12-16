@@ -669,6 +669,7 @@ def build_bill(*, start: dt.date, end: dt.date, arrivals: Sequence[Mapping[str, 
                "difference": _text(summary["amount"] - payable) if payable is not None else None,
                "item_revision": item.get("revision"), "confirmed_by": item.get("confirmed_by"),
                "confirmed_at": item.get("confirmed_at"), "problems": problems,
+               "draft_id": item.get("draft_id"), "draft_name": item.get("draft_name"),
                "driver_id": driver_id, "driver_name": (drivers or {}).get(driver_id) if driver_id is not None else None,
                "settlement_id": item.get("settlement_id"),
                "can_confirm": not confirmed and ready and not summary["problems"]}

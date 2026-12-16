@@ -261,6 +261,20 @@ def test_station_arrivals_for_codes_takes_first_date_per_code(monkeypatch):
     assert store.list_station_arrivals_for_codes([], through=dt.date(2026, 11, 29))["arrivals"] == []
 
 
+def test_driver_draft_endpoints(setup):
+    client, finance, _ = setup
+    finance.change_delivery_draft = lambda data, request_id, actor: {"data": data, "request_id": request_id}
+    body = {"driver_id": 3, "action": "create", "name": "测试月"}
+    assert client.post(f"{BASE}/driver-drafts", json={**body, "request_id": "abc"}).json()["data"] == {
+        "data": body, "request_id": "abc"}
+    finance.driver_settlement_candidates = lambda driver, first, last, draft: {"id": draft, "driver": driver}
+    assert client.get(f"{BASE}/driver-settlements/candidates?driver_id=3&draft_id=7").json()["data"] == {"id": 7, "driver": 3}
+    assert client.get(f"{BASE}/driver-settlements/candidates?driver_id=3&draft_id=0").status_code == 400
+    # 夹具里的普通管理员没有退回未付款结算单的权限。
+    finance.change_driver_settlement = lambda *args, **kwargs: {"unexpected": True}
+    assert client.post(f"{BASE}/driver-settlements/1/edit", json={"expected_revision": 1}).status_code == 500
+
+
 def test_assign_rows_to_driver_and_driver_pages(setup):
     """2026-12-01：快照里的行分给司机；分完重建账单带司机名；作废结算单只允许超级管理员。"""
     client, finance, _state = setup

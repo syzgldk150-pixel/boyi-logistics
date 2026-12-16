@@ -34,7 +34,8 @@ _POSTS = {
     # 刷新金额（2026-12-03）：按单号重读融辉，已确认没结算的单按最新数据重新确认
     "refresh": ("/refresh", ("codes",), 110, True),
     "drivers": ("/drivers", ("name",), 20, True),
-    "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note"), 60, True),
+    "driver-drafts": ("/driver-drafts", ("driver_id", "action", "draft_id", "expected_revision", "name", "items", "amount", "reason"), 60, True),
+    "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note", "draft_id", "draft_revision"), 60, True),
     "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id", "value_added"), 20, True),
     "rules/trial": ("/rules/trial", ("rule", "settlement_weight"), 20, False),
     "settings": ("/settings", ("lookahead_days", "include_types", "exclude_types", "value_added_types",
@@ -98,9 +99,9 @@ class FinanceDeliveryBillsServiceMixin:
         if action in {"candidates", "settlements"}:
             # 司机结算（2026-12-01）只读库：司机编号与可选的到货表日期范围原样校验后转发。
             params = {}
-            for key in ("driver_id", "start", "end") if action == "candidates" else ("driver_id",):
+            for key in ("driver_id", "start", "end", "draft_id") if action == "candidates" else ("driver_id",):
                 value = str(((query or {}).get(key) or [""])[0]).strip()
-                if value and not (_ID.fullmatch(value) if key == "driver_id" else _ISO_DATE.fullmatch(value)):
+                if value and not (_ID.fullmatch(value) if key in {"driver_id", "draft_id"} else _ISO_DATE.fullmatch(value)):
                     self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error_code": "INVALID_QUERY",
                                                                       "message": "查询条件无效。"})
                     return
@@ -129,7 +130,7 @@ class FinanceDeliveryBillsServiceMixin:
         elif action == "drivers/update":
             agent_path, fields, timeout, with_request = (f"/drivers/{quote(str(item_id), safe='')}",
                                                          ("name", "status", "expected_revision"), 20, True)
-        elif action in {"driver-settlements/paid", "driver-settlements/void"}:
+        elif action in {"driver-settlements/paid", "driver-settlements/void", "driver-settlements/edit"}:
             agent_path = f"/driver-settlements/{quote(str(item_id), safe='')}/{action.rsplit('/', 1)[1]}"
             fields, timeout, with_request = ("expected_revision",), 20, True
         else:

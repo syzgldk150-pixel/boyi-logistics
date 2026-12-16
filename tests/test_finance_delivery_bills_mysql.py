@@ -35,7 +35,8 @@ def test_migrations_seed_value_added_types(database):  # noqa: F811 - runs first
 @pytest.fixture
 def repo(database):  # noqa: F811
     with database._connection() as connection, connection.cursor() as cursor:
-        for statement in ("DELETE FROM finance_delivery_driver_settlement_lines", "DELETE FROM finance_delivery_bill_fee_lines",
+        for statement in ("DELETE FROM finance_delivery_drafts",
+                          "DELETE FROM finance_delivery_driver_settlement_lines", "DELETE FROM finance_delivery_bill_fee_lines",
                           "DELETE FROM finance_delivery_bill_items", "DELETE FROM finance_delivery_driver_settlements",
                           "DELETE FROM finance_delivery_fee_rules", "DELETE FROM finance_delivery_drivers",
                           "DELETE FROM finance_events",
@@ -431,3 +432,182 @@ def test_concurrent_confirm_one_revision_one_event(database, repo):
     with database._connection() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT COUNT(*) AS n FROM finance_events WHERE action='delivery_bill_confirm'")
         assert cursor.fetchone()["n"] == 1
+
+
+def _saved_deliveries(repo, count=2):
+    add_rule(repo)
+    driver = repo.create_delivery_driver({"name": "月结司机"}, request_id=rid(), actor=ACTOR)["id"]
+    seed = bill(repo, unloading="0")["rows"][0]
+    items = []
+    for index in range(count):
+        row = {**seed, "tracking_number": f"R{index+1:03d}", "arrival_date": "2026-11-30" if not index else "2026-12-01"}
+        repo.assign_delivery_drivers([row], driver, request_id=rid(), actor=ACTOR)
+        row.update(item_revision=1, driver_id=driver)
+        result = repo.confirm_delivery_bill(row, request_id=rid(), actor=ACTOR)
+        items.append({"tracking_number": row["tracking_number"], "revision": result["revision"]})
+    return driver, items
+
+
+def _draft(repo, driver, action, target=None, request_id=None, **extra):
+    body = {"action": action, "driver_id": driver, **extra}
+    if target:
+        body.update(draft_id=target["id"], expected_revision=target["revision"])
+    return repo.change_delivery_draft(body, request_id=request_id or rid(), actor=ACTOR)
+
+
+def _settle(repo, driver, items, draft=None):
+    payload = {"driver_id": driver, "items": items}
+    if draft:
+        payload.update(draft_id=draft["id"], draft_revision=draft["revision"])
+    return repo.create_driver_settlement(payload, request_id=rid(), actor=ACTOR)
+
+
+def test_named_drafts_keep_saved_rows_and_prevent_double_settlement(repo, database):
+    repo = FinanceRepository(lambda: database._connection(), capability="delivery")
+    driver, items = _saved_deliveries(repo)
+    other = repo.create_delivery_driver({"name": "另一位司机"}, request_id=rid(), actor=ACTOR)["id"]
+    old = repo.driver_settlement_candidates(driver)
+    assert old["drafts"] == [] and len(old["confirmed"]) == 2
+    request = rid()
+    nov = _draft(repo, driver, "create", name="十一月", items=items[:1], request_id=request)
+    assert nov == _draft(repo, driver, "create", name="十一月", items=items[:1], request_id=request)
+    dec = _draft(repo, driver, "create", name="十二月")
+    with pytest.raises(FinanceError, match="同名"):
+        _draft(repo, driver, "create", name=" 十二月 ")
+    with pytest.raises(FinanceError, match="十一月"):
+        _draft(repo, driver, "add", dec, items=items)
+    assert not repo.driver_settlement_candidates(driver, draft_id=dec["id"])["confirmed"]
+    with pytest.raises(FinanceError):
+        _draft(repo, other, "create", name="跨司机", items=items)
+    with pytest.raises(FinanceError):
+        repo.driver_settlement_candidates(other, draft_id=nov["id"])
+    assert repo.driver_settlement_candidates(driver)["confirmed"] == old["confirmed"][1:]
+    assert bill(repo)["rows"][0]["draft_name"] == "十一月"
+    with pytest.raises(FinanceError, match="十一月"):
+        _settle(repo, driver, items)
+    with pytest.raises(FinanceError, match="完整草稿"):
+        _settle(repo, driver, items, nov)
+    with pytest.raises(FinanceError, match="十一月"):
+        repo.revoke_delivery_bill("R001", {"expected_revision": 2}, request_id=rid(), actor=ACTOR)
+    assert repo.assign_delivery_drivers([bill(repo)["rows"][0]], other, request_id=rid(), actor=ACTOR)["failed"] == 1
+    dec2 = _draft(repo, driver, "add", dec, items=items[1:])
+    with pytest.raises(FinanceError, match="已变更"):
+        _draft(repo, driver, "delete", dec)
+    renamed = _draft(repo, driver, "rename", dec2, name="十二月补扫")
+    assert _draft(repo, driver, "remove", renamed, items=items[1:])["item_count"] == 0
+    assert _draft(repo, driver, "delete", nov)["released"] == 1
+    after = repo.driver_settlement_candidates(driver)
+    assert after["confirmed"] == old["confirmed"] and after["totals"] == old["totals"]
+
+
+def test_refresh_edit_unpaid_preserves_snapshot_and_locks_paid(repo):
+    driver, items = _saved_deliveries(repo)
+    nov = _draft(repo, driver, "create", name="十一月", items=items[:1])
+    writes, _ = refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])
+    assert repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)["R001"]["ok"]
+    with pytest.raises(FinanceError, match="已被别人修改"):
+        _settle(repo, driver, items[:1], nov)
+    saved = repo.driver_settlement_candidates(driver, draft_id=nov["id"])["confirmed"][0]
+    assert saved["payable_total"] == "29.7500"
+    old_id = _settle(repo, driver, [{"tracking_number": "R001", "revision": saved["revision"]}], nov)["id"]
+    original = repo.driver_settlement(old_id)
+    assert original["note"] == "十一月"
+    request = rid()
+    back = repo.change_driver_settlement(old_id, "edit", {"expected_revision": 1}, request_id=request, actor=ACTOR)
+    assert back == repo.change_driver_settlement(old_id, "edit", {"expected_revision": 1}, request_id=request, actor=ACTOR)
+    assert back["released"] == 1 and repo.driver_settlement(old_id)["status"] == "void"
+    edit = repo.driver_settlement_candidates(driver, draft_id=back["draft_id"])
+    target = edit["drafts"][0]
+    line = {"tracking_number": "R001", "revision": edit["confirmed"][0]["revision"]}
+    with pytest.raises(FinanceError):
+        _draft(repo, driver, "extra", target, items=[line], amount="5", reason="")
+    target = _draft(repo, driver, "extra", target, items=[line], amount="5", reason="等候")
+    target = _draft(repo, driver, "add", target, items=items[1:])
+    new_lines = repo.driver_settlement_candidates(driver, draft_id=target["id"])["confirmed"]
+    replacement = _settle(repo, driver, [{k: row[k] for k in ("tracking_number", "revision")} for row in new_lines], target)
+    assert replacement["payable_total"] == "52.5000" and replacement["item_count"] == 2
+    assert repo.driver_settlement(old_id)["lines"] == original["lines"]
+    assert repo.driver_settlement_candidates(driver)["drafts"] == []
+    repo.change_driver_settlement(replacement["id"], "paid", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+    with pytest.raises(FinanceError, match="未付款"):
+        repo.change_driver_settlement(replacement["id"], "edit", {"expected_revision": 2}, request_id=rid(), actor=ACTOR)
+    assert repo.driver_settlement(replacement["id"])["status"] == "paid"
+
+
+def test_posted_settlement_cannot_return_to_draft(repo, database):
+    driver, items = _saved_deliveries(repo, 1)
+    key = _settle(repo, driver, items)["id"]
+    voucher = repo.create_draft({"voucher_type": "manual", "posting_date": "2026-11-30", "summary": "测试来源",
+                                 "lines": [{"account_code": "1001", "debit": "17.75", "credit": ""},
+                                           {"account_code": "500101", "debit": "", "credit": "17.75"}]},
+                                request_id=rid(), actor=ACTOR)
+    with database._connection() as conn, conn.cursor() as c:
+        c.execute("INSERT INTO finance_voucher_sources(book_id,voucher_id,line_no,kind,source_id,amount,source_revision)"
+                  " VALUES(1,%s,1,'delivery',%s,17.75,1)", (voucher["id"], key))
+        conn.commit()
+    with pytest.raises(FinanceError, match="财务凭证"):
+        repo.change_driver_settlement(key, "edit", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+    assert repo.driver_settlement(key)["status"] == "settled"
+    assert repo.delivery_items(["R001"])["R001"]["settlement_id"] == key
+    assert repo.driver_settlement_candidates(driver)["drafts"] == []
+
+
+def test_concurrent_draft_claims_are_exclusive(repo, database):
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo = FinanceRepository(lambda: database._connection(), capability="delivery")
+    driver, items = _saved_deliveries(repo, 1)
+    targets = [_draft(repo, driver, "create", name=name) for name in ("批次甲", "批次乙")]
+
+    def claim(target):
+        try:
+            _draft(repo, driver, "add", target, items=items)
+            return "saved"
+        except FinanceError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(claim, targets)) == ["DELIVERY_DRAFT_OCCUPIED", "saved"]
+    assert sorted(d["item_count"] for d in repo.driver_settlement_candidates(driver)["drafts"]) == [0, 1]
+
+
+def test_payment_and_edit_cannot_both_succeed(repo, database):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    repo = FinanceRepository(lambda: database._connection(), capability="delivery")
+    driver, items = _saved_deliveries(repo, 2)
+    key = _settle(repo, driver, items)["id"]
+    start = Barrier(2)
+
+    def change(action):
+        start.wait(timeout=10)
+        try:
+            return repo.change_driver_settlement(key, action, {"expected_revision": 1},
+                                                 request_id=rid(), actor=ACTOR)["status"]
+        except FinanceError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(change, ("edit", "paid")))
+    status = repo.driver_settlement(key)["status"]
+    assert status in ("void", "paid")
+    assert sorted(results) == ["DELIVERY_SETTLEMENT_CHANGED", status]
+    assert [d["item_count"] for d in repo.driver_settlement_candidates(driver)["drafts"]] == (
+        [2] if status == "void" else [])
+    assert {r["settlement_id"] for r in repo.delivery_items(["R001", "R002"]).values()} == (
+        {None} if status == "void" else {key})
+
+
+def test_unpaid_edit_checks_each_snapshot_even_when_total_still_matches(repo, database):
+    driver, items = _saved_deliveries(repo, 2)
+    key = _settle(repo, driver, items)["id"]
+    with database._connection() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE finance_delivery_driver_settlement_lines"
+                    " SET payable_total=payable_total+IF(tracking_number='R001',1,-1) WHERE settlement_id=%s", (key,))
+        assert cur.rowcount == 2
+        conn.commit()
+    with pytest.raises(FinanceError, match="不一致"):
+        repo.change_driver_settlement(key, "edit", {"expected_revision": 1}, request_id=rid(), actor=ACTOR)
+    assert repo.driver_settlement(key)["status"] == "settled"
+    assert not repo.driver_settlement_candidates(driver)["drafts"]

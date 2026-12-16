@@ -11,6 +11,7 @@
   const $ = (selector) => root.querySelector(selector);
   const canManage = root.dataset.canManage === "true";
   const els = {
+    draftBox: $("[data-ds-drafts]"), draft: $("[data-ds-draft]"), draftHint: $("[data-ds-draft-hint]"),
     driver: $("[data-ds-driver]"), newWrap: $("[data-ds-new-wrap]"), newName: $("[data-ds-new-name]"),
     driverNote: $("[data-ds-driver-note]"), video: $("[data-ds-video]"), flash: $("[data-ds-flash]"),
     idle: $("[data-ds-idle]"), start: $("[data-ds-start]"), stop: $("[data-ds-stop]"), camError: $("[data-ds-cam-error]"),
@@ -123,6 +124,14 @@
   }
   function syncDriver() {
     const driver = chosenDriver();
+    closeUndo();
+    for (const [code, entry] of entries) if (entry.saved) entries.delete(code);
+    draft = null;
+    drafts = [];
+    draftProblem = "";
+    draftSeq += 1; draftLoading = false;
+    els.draftBox.hidden = !driver?.id;
+    if (driver?.id) readDraft(null).catch(showDraftError);
     els.newWrap.hidden = els.driver.value !== "new";
     const own = driver && driver.own_rule_count > 0;
     els.driverNote.hidden = !own;
@@ -141,7 +150,128 @@
   let undoClear = null; // “已清空 N 单 · 撤销”提示
   function closeUndo() { undoClear?.close(); undoClear = null; }
 
+  // 草稿中的单直接读确认记录，不请求融辉。续扫成功后才把新单从临时列表移入草稿。
+  let drafts = [];
+  let draft = null;
+  let renderedDrafts = null;
+  let draftSeq = 0;
+  let draftLoading = false;
+  let draftProblem = "";
+  const newEntries = () => [...entries.values()].filter((e) => !e.saved);
+  function draftPost(action, fields = {}) {
+    drawDrafts();
+    return request("/finance/delivery-bills/driver-drafts", {
+      method: "POST", body: { action, driver_id: chosenDriver().id,
+        ...(action === "create" ? {} : { draft_id: draft.id, expected_revision: draft.revision }), ...fields }
+    });
+  }
+
+  function drawDrafts() {
+    const busy = running || draftLoading;
+    els.driver.disabled = running || Boolean(draft && newEntries().length);
+    els.draft.disabled = busy;
+    if (renderedDrafts !== drafts) {
+      els.draft.replaceChildren(new Option("不分组", ""),
+        ...drafts.map((d) => new Option(`${d.name} · ${d.item_count} 单`, String(d.id))));
+      renderedDrafts = drafts;
+    }
+    els.draft.value = String(draft?.id || "");
+    for (const button of els.draftBox.querySelectorAll("[data-ds-draft-action]")) {
+      const action = button.dataset.dsDraftAction;
+      button.hidden = action !== "reload" && (!canManage || (action !== "create" && !draft));
+      button.disabled = busy;
+    }
+    els.draftHint.textContent = draftProblem || (draftLoading ? "正在读取草稿…" : draft
+      ? `「${draft.name}」已存 ${draft.item_count} 单，另有 ${newEntries().length} 单未存入。可续扫，等增值费到账后刷新金额。`
+      : "按月分开保存时，先新建或选择草稿。之前保存的单可在电脑端归入草稿。");
+    els.save.textContent = draft ? "保存草稿" : "先保存";
+    els.go.textContent = draft ? "生成结算单" : "分给司机并结算";
+    els.clear.textContent = draft ? "清空新扫" : "清空";
+    els.clear.disabled = running || !newEntries().length;
+    els.start.disabled = running;
+    els.manual.querySelector("button").disabled = running;
+  }
+
+  function showDraftError(error) {
+    draftProblem = `${error.message} 请重读草稿核对，未存入的单保留在本页。`;
+    toast(draftProblem, "warn");
+    draw();
+  }
+  async function readDraft(id) {
+    const driver = chosenDriver();
+    if (!driver?.id) return;
+    const seq = ++draftSeq;
+    draftLoading = true; draftProblem = ""; draw();
+    try {
+      const query = new URLSearchParams({ driver_id: String(driver.id) });
+      if (id) query.set("draft_id", String(id));
+      const data = await request(`/finance/delivery-bills/driver-settlements/candidates?${query}`);
+      if (seq !== draftSeq) return;
+      const next = id ? data.drafts?.find((d) => d.id === id) : null;
+      if (id && (!next || next.item_count !== data.confirmed.length)) throw new Error("草稿已变化。");
+      const unsaved = newEntries();
+      closeUndo();
+      entries.clear();
+      drafts = data.drafts || [];
+      draft = next;
+      if (next) for (const line of data.confirmed) {
+        const row = { ...line, item_revision: line.revision, status: "confirmed", driver_id: driver.id,
+          draft_id: next.id, draft_name: next.name, no_delivery_fee: line.delivery_fee == null };
+        entries.set(line.tracking_number, { code: line.tracking_number, state: "row", saved: true, row });
+      }
+      for (const entry of unsaved) if (!entries.has(entry.code)) entries.set(entry.code, entry);
+    } catch (error) {
+      if (seq === draftSeq) throw error;
+    } finally {
+      if (seq === draftSeq) { draftLoading = false; draw(); }
+    }
+  }
+
+  async function manageDraft(action, value) {
+    if (running || draftLoading || !chosenDriver()?.id) return;
+    if (!canManage && !["open", "reload"].includes(action)) return;
+    // 弹窗需要记住仍可聚焦的触发按钮，发出请求时再禁用控件。
+    running = true; stopCamera();
+    try {
+      if (["create", "open", "delete"].includes(action) && draft && newEntries().length) {
+        toast("还有未存入的单，请先保存草稿，或处理未完成的运单后再切换。", "warn");
+        return;
+      }
+      let id = draft?.id;
+      if (action === "create" || action === "rename") {
+        const name = await window.BoyiFeedback.prompt(action === "create" ? "新建结算草稿" : "重命名结算草稿",
+          { label: "草稿名称", value: action === "rename" ? draft.name : "", maxLength: 60, required: true, ok: "保存" });
+        if (!name?.trim()) return;
+        const result = await draftPost(action, { name: name.trim() });
+        id = result.id;
+      } else if (action === "delete") {
+        if (!await boyiAsk(`删除「${draft.name}」？${draft.item_count} 单将回到司机名下的未分组列表，保留确认金额。`)) return;
+        await draftPost(action);
+        id = null;
+      } else if (action === "remove") {
+        if (!await boyiAsk(`从「${draft.name}」移出 ${value.code}？运单和确认金额都会保留。`)) return;
+        await draftPost(action, { items: [{ tracking_number: value.code, revision: value.row.item_revision }] });
+      } else if (action === "open") id = value;
+      els.result.hidden = true;
+      els.toast.hidden = true;
+      await readDraft(id);
+    } catch (error) {
+      if (error.code === "FINANCE_NOT_FOUND") {
+        await readDraft(null).catch(showDraftError);
+      }
+      showDraftError(error);
+    } finally {
+      running = false; draw();
+    }
+  }
+  els.draft.addEventListener("change", () => manageDraft("open", Number(els.draft.value) || null));
+  els.draftBox.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-ds-draft-action]");
+    if (button) manageDraft(button.dataset.dsDraftAction);
+  });
+
   function addCode(raw, fromCamera) {
+    if (running) return false;
     const code = String(raw || "").trim().toUpperCase();
     if (!(fromCamera ? SCAN_CODE : CODE).test(code)) {
       if (fromCamera) return false; // 摄像头读到的碎片不提示
@@ -167,17 +297,18 @@
     if (lookingUp || !waiting.length) return;
     lookingUp = true;
     const batch = waiting.splice(0, 200);
+    const asked = new Map(batch.map((code) => [code, entries.get(code)]));
     try {
       const bill = await request("/finance/delivery-bills/query", { method: "POST", body: { codes: batch } });
       const rows = new Map((bill.rows || []).map((row) => [row.tracking_number, row]));
       const absent = new Map((bill.codes?.absent || []).map((item) => [item.tracking_number, item.reason]));
       for (const code of batch) {
-        if (!entries.has(code)) continue; // 查询期间被删掉了
+        if (entries.get(code) !== asked.get(code)) continue; // 查询期间已移除或切换草稿
         if (rows.has(code)) entries.set(code, { code, state: "row", row: rows.get(code), snapshot: bill.snapshot_id });
         else entries.set(code, { code, state: "absent", reason: absent.get(code) || "不在派件账单里" });
       }
     } catch (error) {
-      for (const code of batch) if (entries.has(code)) entries.set(code, { code, state: "error", reason: error.message });
+      for (const code of batch) if (entries.get(code) === asked.get(code)) entries.set(code, { code, state: "error", reason: error.message });
     } finally {
       lookingUp = false;
       draw();
@@ -194,6 +325,8 @@
     if (row.settlement_id != null) return { ok: false, tag: "已结算", reason: `已在结算单 #${row.settlement_id} 里` };
     const mine = driver && driver.id != null && row.driver_id === driver.id;
     if (row.driver_id != null && !mine) return { ok: false, tag: "已分给别人", reason: `已分给 ${row.driver_name || "别的司机"}` };
+    if (row.draft_id && !entry.saved) return { ok: false, tag: "已有草稿", reason: `已在「${row.draft_name}」中` };
+    if (entry.saved) return { ok: true, tag: "已存入草稿" };
     if (row.status === "confirmed") return { ok: true, tag: "已确认" };
     if (!row.can_confirm) {
       const why = (row.problems || []).join("；") || "这单现在不能确认";
@@ -225,6 +358,7 @@
 
   function draw() {
     const driver = chosenDriver();
+    drawDrafts();
     let count = 0; let sum = 0n; let loading = 0; let missingFee = 0;
     const items = [];
     for (const entry of [...entries.values()].reverse()) { // 最新扫的在最上面
@@ -246,7 +380,7 @@
           ${verdict.reason ? `<span class="ds-reason">${esc(verdict.reason)}</span>` : ""}
           ${verdict.retry ? `<button type="button" class="ds-link" data-ds-retry="${esc(entry.code)}">重试</button>` : ""}
           ${!entry.editing && extraEditable(entry) ? `<button type="button" class="ds-link" data-ds-extra="${esc(entry.code)}">其他增值费</button>` : ""}
-          <button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="删除 ${esc(entry.code)}">删除</button></div></li>`);
+          ${!entry.saved || canManage ? `<button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="${entry.saved ? "移出" : "删除"} ${esc(entry.code)}">${entry.saved ? "移出" : "删除"}</button>` : ""}</div></li>`);
     }
     els.list.innerHTML = items.join("");
     const latest = [...entries.values()].pop();
@@ -273,14 +407,17 @@
       : !count ? "没有可以结算的单。" : "";
     els.refresh.hidden = !canManage || !refreshable().length;
     els.refresh.disabled = running || loading > 0;
-    els.go.disabled = Boolean(problem) || running;
-    els.save.disabled = Boolean(problem) || running;
-    els.goNote.textContent = problem;
+    const pending = newEntries();
+    const busy = running || draftLoading || Boolean(draft && draftProblem);
+    els.go.disabled = Boolean(problem) || busy || Boolean(draft && pending.length);
+    els.save.disabled = Boolean(problem) || busy || !pending.some((entry) => classify(entry, driver).ok);
+    els.goNote.textContent = problem || (draft && pending.length ? "先保存新扫的单，再整份生成结算单。" : "");
   }
 
   // 已确认（先保存过）、还没进结算单的单：可以刷新金额。
   function refreshable() {
-    return [...entries.values()].filter((entry) => entry.state === "row" && entry.row.status === "confirmed"
+    return [...entries.values()].filter((entry) => (draft ? entry.saved : !entry.row?.draft_id)
+      && entry.state === "row" && entry.row.status === "confirmed"
       && entry.row.settlement_id == null).map((entry) => entry.code);
   }
   els.refresh.addEventListener("click", async () => {
@@ -292,15 +429,17 @@
     try {
       const result = await window.DeliveryRefresh.run(codes, (url, body) => request(url, { method: "POST", body }), (bill) => {
         for (const row of bill.rows || []) {
-          if (entries.has(row.tracking_number)) entries.set(row.tracking_number, { code: row.tracking_number, state: "row", row, snapshot: bill.snapshot_id });
+          if (!draft && entries.has(row.tracking_number)) entries.set(row.tracking_number, { code: row.tracking_number, state: "row", row, snapshot: bill.snapshot_id });
         }
       });
+      if (draft) await readDraft(draft.id);
       toast(window.DeliveryRefresh.summary(result), result.failed ? "warn" : "ok");
       els.result.hidden = false;
       els.result.dataset.tone = result.failed ? "warn" : "ok";
       els.result.innerHTML = window.DeliveryRefresh.html(result);
     } catch (error) {
-      toast(`刷新没有完成：${error.message}`, "warn");
+      if (draft) showDraftError(error);
+      else toast(`刷新没有完成：${error.message}`, "warn");
     } finally {
       running = false;
       window.BoyiFeedback?.buttonBusy(els.refresh, false);
@@ -316,8 +455,11 @@
   }
 
   els.list.addEventListener("click", (event) => {
+    if (running) return;
     const remove = event.target.closest("[data-ds-remove]");
     if (remove) {
+      const entry = entries.get(remove.dataset.dsRemove);
+      if (entry?.saved) { manageDraft("remove", entry); return; }
       entries.delete(remove.dataset.dsRemove);
       const index = waiting.indexOf(remove.dataset.dsRemove);
       if (index >= 0) waiting.splice(index, 1);
@@ -378,6 +520,7 @@
   });
   els.manual.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (running) return;
     unlockAudio();
     const input = els.manual.elements.code;
     for (const part of input.value.split(/[\s,，;；]+/).filter(Boolean)) addCode(part, false);
@@ -385,10 +528,10 @@
   });
   // 清空：直接清，提示里给“撤销”（2026-12-02 用户定“直接做加撤销”，不再先弹确认框）。
   els.clear.addEventListener("click", () => {
-    if (!entries.size) return;
-    const saved = [...entries.values()];
+    const saved = newEntries();
+    if (running || !saved.length) return;
     const resultHidden = els.result.hidden;
-    entries.clear();
+    for (const entry of saved) entries.delete(entry.code);
     waiting.length = 0;
     els.result.hidden = true;
     draw();
@@ -467,6 +610,7 @@
       await els.video.play().catch(() => {});
       root.classList.add("is-scanning");
       els.idle.hidden = true; els.stop.hidden = false;
+      els.video.parentElement.scrollIntoView({ block: "nearest" });
       clearInterval(timer);
       timer = setInterval(scanFrame, 160);
     } catch (error) {
@@ -492,23 +636,71 @@
   // -- 分给司机 → 确认 → 生成结算单 --------------------------------------------------------------------------
   function chunks(list, size = 200) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; }
 
+  async function finishSettlement(driver, lines, failures) {
+    const settlement = await request("/finance/delivery-bills/driver-settlements", { method: "POST", body: {
+      driver_id: driver.id, ...(draft ? { draft_id: draft.id, draft_revision: draft.revision } : { note: "手机扫码" }),
+      items: lines.map((row) => ({ tracking_number: row.tracking_number, revision: row.revision })) } });
+    if (draft) {
+      drafts = drafts.filter((d) => d.id !== draft.id);
+      draft = null;
+      entries.clear();
+    }
+    els.result.hidden = false;
+    const settled = new Set(lines.map((row) => row.tracking_number));
+    for (const code of settled) {
+      const entry = entries.get(code);
+      if (entry?.row) entry.row = { ...entry.row, settlement_id: settlement.id };
+    }
+    els.result.dataset.tone = failures.length ? "warn" : "ok";
+    els.result.innerHTML = `<h2>已生成结算单 #${esc(settlement.id)}</h2>
+      <p>${esc(driver.name)}：${esc(settlement.item_count)} 单，应付 <b>${esc(money(units(settlement.payable_total)))}</b> 元。</p>
+      <p><button type="button" class="ghost-btn" data-ds-settlement-pdf>导出 PDF 结算单</button></p>
+      <p class="ds-hint">PDF 可直接转发给司机作为结账依据；在电脑上“派件账单 → 司机结算”里可以看明细、导出、标记已付款。</p>
+      ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
+        `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}`;
+    signal("ok", `结算单 #${settlement.id} 已生成`);
+    // 2026-12-03：生成后可直接导出派件运费结算单 PDF（读结算单快照，与电脑上同一份）。
+    els.result.querySelector("[data-ds-settlement-pdf]")?.addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      window.BoyiFeedback?.buttonBusy(button, true);
+      try {
+        const detail = await request(`/finance/delivery-bills/driver-settlements/${settlement.id}`);
+        await window.BoyiDeliverySettlementPdf.download(detail);
+      } catch (error) {
+        window.boyiNotify ? window.boyiNotify(`PDF 没能生成：${error?.message || error}`) : signal("error", "PDF 没能生成");
+      } finally {
+        window.BoyiFeedback?.buttonBusy(button, false);
+      }
+    });
+  }
+
   // settle=false 是“先保存”（用户 2026-12-02 定）：分给司机并确认，不生成结算单，之后在电脑上“司机结算”里结算。
   async function process(settle) {
     let driver = chosenDriver();
-    if (!driver || running) return;
-    const codes = [...entries.values()].filter((entry) => classify(entry, driver).ok).map((entry) => entry.code);
+    if (!driver || !canManage || running || draftLoading || (draft && draftProblem)) return;
+    if (draft && settle && newEntries().length) return;
+    const codes = [...entries.values()].filter((entry) => (settle || !entry.saved) && classify(entry, driver).ok).map((entry) => entry.code);
     if (!codes.length) return;
     const sum = codes.reduce((total, code) => total + (units(entries.get(code).row.payable_total) ?? 0n), 0n);
-    const question = settle
+    const question = draft ? (settle
+      ? `将「${draft.name}」整份生成结算单？司机${driver.name}，共 ${codes.length} 单，应付 ${money(sum)} 元。生成后需先退回草稿才能刷新金额。`
+      : `将 ${codes.length} 单分给${driver.name}，确认后加入「${draft.name}」？未能确认的单仍留在扫描列表。`)
+      : settle
       ? `把 ${codes.length} 单分给“${driver.name}”、确认，并生成结算单（派费合计约 ${money(sum)} 元）？\n`
-        + "确认后金额固定；生成结算单后这些单不能改司机、不能撤销确认（作废结算单才解锁）。"
+        + "生成后运单锁定，未付款、未入账时超级管理员可在电脑端退回草稿修改。"
       : `先保存：把 ${codes.length} 单分给“${driver.name}”并确认（派费合计约 ${money(sum)} 元），暂不生成结算单？\n`
         + "之后在电脑上“派件账单 → 司机结算”里点这位司机就能看到并结算；想改可以先撤销确认。";
-    if (!await boyiAsk(question)) return;
-    running = true; stopCamera(); draw();
+    running = true; stopCamera();
+    if (!await boyiAsk(question)) { running = false; draw(); return; }
+    draw();
     const failures = [];
     const step = (text) => { els.result.hidden = false; els.result.dataset.tone = ""; els.result.innerHTML = `<p>${esc(text)}</p>`; };
     try {
+      if (draft && settle) {
+        step("正在生成草稿结算单…");
+        await finishSettlement(driver, codes.map((code) => entries.get(code).row), failures);
+        return;
+      }
       if (driver.isNew) {
         step("正在新建司机…");
         const created = await request("/finance/delivery-bills/drivers", { method: "POST", body: { name: driver.name } });
@@ -554,6 +746,22 @@
       if (!settle) {
         const saved = usable.filter((code) => rows.get(code)?.driver_id === driver.id && rows.get(code)?.status === "confirmed");
         if (!saved.length) throw new Error("这些单都没能确认，没有保存。");
+        if (draft) {
+          const id = draft.id;
+          const result = await draftPost("add", { items: saved.map((code) => ({
+            tracking_number: code, revision: rows.get(code).item_revision
+          })) });
+          await readDraft(id);
+          if (!draft || draft.id !== result.id || !saved.every((code) => entries.get(code)?.saved)) {
+            throw new Error("保存后草稿内容已变更，请重读草稿。");
+          }
+          const left = newEntries().length;
+          els.result.dataset.tone = left ? "warn" : "ok";
+          els.result.innerHTML = `<h2>「${esc(draft.name)}」已存入 ${saved.length} 单</h2>
+            <p>共 ${draft.item_count} 单，还没有生成结算单。${left ? `另有 ${left} 单未存入，请检查列表。` : "可以新建草稿继续扫码。"}</p>`;
+          signal("ok", `已存入 ${saved.length} 单`);
+          return;
+        }
         const savedSum = saved.reduce((total, code) => total + (units(rows.get(code).payable_total) ?? 0n), 0n);
         els.result.dataset.tone = failures.length ? "warn" : "ok";
         els.result.innerHTML = `<h2>已保存 ${esc(saved.length)} 单</h2>
@@ -569,37 +777,10 @@
       const wanted = new Set(usable);
       const lines = (candidates.confirmed || []).filter((row) => wanted.has(row.tracking_number));
       if (!lines.length) throw new Error("这些单都没能确认，没有生成结算单。");
-      const settlement = await request("/finance/delivery-bills/driver-settlements", { method: "POST", body: {
-        driver_id: driver.id, note: "手机扫码",
-        items: lines.map((row) => ({ tracking_number: row.tracking_number, revision: row.revision })) } });
-      const settled = new Set(lines.map((row) => row.tracking_number));
-      for (const code of settled) {
-        const entry = entries.get(code);
-        if (entry?.row) entry.row = { ...entry.row, settlement_id: settlement.id };
-      }
-      els.result.dataset.tone = failures.length ? "warn" : "ok";
-      els.result.innerHTML = `<h2>已生成结算单 #${esc(settlement.id)}</h2>
-        <p>${esc(driver.name)}：${esc(settlement.item_count)} 单，应付 <b>${esc(money(units(settlement.payable_total)))}</b> 元。</p>
-        <p><button type="button" class="ghost-btn" data-ds-settlement-pdf>导出 PDF 结算单</button></p>
-        <p class="ds-hint">PDF 可直接转发给司机作为结账依据；在电脑上“派件账单 → 司机结算”里可以看明细、导出、标记已付款。</p>
-        ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
-          `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}`;
-      signal("ok", `结算单 #${settlement.id} 已生成`);
-      // 2026-12-03：生成后可直接导出派件运费结算单 PDF（读结算单快照，与电脑上同一份）。
-      els.result.querySelector("[data-ds-settlement-pdf]")?.addEventListener("click", async (event) => {
-        const button = event.currentTarget;
-        window.BoyiFeedback?.buttonBusy(button, true);
-        try {
-          const detail = await request(`/finance/delivery-bills/driver-settlements/${settlement.id}`);
-          await window.BoyiDeliverySettlementPdf.download(detail);
-        } catch (error) {
-          window.boyiNotify ? window.boyiNotify(`PDF 没能生成：${error?.message || error}`) : signal("error", "PDF 没能生成");
-        } finally {
-          window.BoyiFeedback?.buttonBusy(button, false);
-        }
-      });
+      await finishSettlement(driver, lines, failures);
     } catch (error) {
       els.result.hidden = false;
+      if (draft) showDraftError(error);
       els.result.dataset.tone = "error";
       els.result.innerHTML = `<h2>没有完成</h2><p>${esc(error.message)}</p>
         ${failures.length ? `<ul>${failures.slice(0, 20).map((item) => `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}

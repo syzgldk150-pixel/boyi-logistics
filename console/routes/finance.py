@@ -117,13 +117,13 @@ _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rul
                  "/finance/delivery-bills/driver-settlements": "settlements",
                  "/finance/delivery-bills/driver-settlements/candidates": "candidates",
                  "/finance/delivery-bills/ronghui-types": "ronghui_types"}
-_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|drivers|driver-settlements|rules|rules/trial|settings)")
+_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|drivers|driver-drafts|driver-settlements|rules|rules/trial|settings)")
 _DELIVERY_RETIRE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/retire")
 _DELIVERY_RULE_VALUE_ADDED = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/value-added")
 # 司机与司机结算单（2026-12-01）：改司机、结算单标记付款/作废、读一张结算单。
 _DELIVERY_DRIVER = re.compile(r"/finance/delivery-bills/drivers/(\d{1,18})")
 _DELIVERY_SETTLEMENT = re.compile(r"/finance/delivery-bills/driver-settlements/(\d{1,18})")
-_DELIVERY_SETTLEMENT_ACTION = re.compile(r"/finance/delivery-bills/driver-settlements/(\d{1,18})/(paid|void)")
+_DELIVERY_SETTLEMENT_ACTION = re.compile(r"/finance/delivery-bills/driver-settlements/(\d{1,18})/(paid|void|edit)")
 
 
 def handle_get(app, handler, path, _raw_path, query):

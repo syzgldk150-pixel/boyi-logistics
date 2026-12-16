@@ -156,7 +156,7 @@ def _open(browser, posts):
     # 2026-12-02 起页面用后台样式确认框（BoyiFeedback.confirm）代替浏览器 confirm()，测试里同样自动点“确定”。
     page.add_init_script("""new MutationObserver(() => {
       const ok = document.querySelector('.bf-confirm[open]:not(.is-leaving):not([data-auto]) [data-bf-ok]');
-      if (ok) { ok.closest('dialog').dataset.auto = '1'; ok.click(); }
+      if (ok && !ok.closest('dialog').querySelector('input')) { ok.closest('dialog').dataset.auto = '1'; ok.click(); }
     }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });""")
 
     def serve(route):
@@ -619,3 +619,89 @@ def test_rule_type_options_come_from_ronghui_with_recent_amounts(browser):
         page.wait_for_function("document.querySelector('[data-db-va-types-status]').dataset.tone === 'warn'")
         assert "账号登录已失效。可以直接输入类型名" in status.inner_text()
         assert errors == []
+
+
+def test_existing_confirmations_can_be_grouped_and_released(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    actions = []
+    drafts = []
+
+    def serve(route):
+        if route.request.method == "GET":
+            grouped = "draft_id=8" in route.request.url
+            data = {**CANDIDATES, "drafts": drafts, "confirmed": CANDIDATES["confirmed"] if grouped or not drafts else []}
+        else:
+            body = route.request.post_data_json
+            actions.append(body)
+            if body["action"] == "create":
+                data = {"id": 8, "revision": 1, "name": body["name"], "item_count": len(body["items"])}
+                drafts.append(data)
+            else:
+                drafts.clear()
+                data = {"id": 8, "released": 1}
+        route.fulfill(json={"ok": True, "data": data})
+
+    with context:
+        page.route("**/driver-drafts", serve)
+        page.route("**/driver-settlements/candidates?*", serve)
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.click("[data-db-draft-action=save]")
+        page.fill("dialog[open] [data-bf-input]", "十一月 <核对>")
+        page.click("dialog[open] [data-bf-ok]")
+        page.wait_for_selector("[data-db-draft-action=delete]")
+        page.wait_for_selector("dialog[open] [data-bf-input]", state="detached")
+        assert actions[0]["items"] == [{"tracking_number": "R001", "revision": 3}]
+        assert page.input_value("[data-db-draft]") == "8"
+        assert page.locator("[data-db-choose]").count() == 1
+        if os.getenv("DRAFT_SHOTS"):
+            for width, height in ((1440, 900), (720, 450), (667, 375), (390, 844), (320, 740)):
+                page.set_viewport_size({"width": width, "height": height})
+                page.screenshot(path=str(Path(os.environ["DRAFT_SHOTS"]) / f"draft-{width}.png"))
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert page.locator(".db-drivers").evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.click("[data-db-draft-action=delete]")
+        page.wait_for_selector("[data-db-draft-action=save]")
+        assert actions[-1]["action"] == "delete" and actions[-1]["expected_revision"] == 1
+        assert page.locator("[data-db-choose='R001']").is_checked()
+        assert not errors
+
+
+def test_edit_unpaid_returns_to_named_draft(browser):
+    context, page, errors = _open(browser, [])
+    calls = []
+
+    def serve(route):
+        if route.request.method == "GET":
+            data = {**CANDIDATES, "drafts": [{"id": 9, "name": "修改 #11", "revision": 1, "item_count": 1}] if calls else []}
+        else:
+            calls.append(route.request.post_data_json)
+            data = {"id": 11, "released": 1, "draft_id": 9}
+        route.fulfill(json={"ok": True, "data": data})
+
+    with context:
+        page.route("**/driver-settlements/11/edit", serve)
+        page.route("**/driver-drafts", serve)
+        page.route("**/driver-settlements/candidates?*", serve)
+        page.route("**/driver-settlements?*", lambda route: route.fulfill(json={"ok": True, "data": {
+            "settlements": [{**SETTLEMENT, "status": "void" if calls else "settled"},
+                            {**SETTLEMENT, "id": 12, "status": "paid"}]}}))
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.wait_for_selector("[data-db-settlement-edit='11']")
+        assert not page.locator("[data-db-settlement-edit='12']").count()
+        page.click("[data-db-settlement-edit='11']")
+        page.wait_for_selector("[data-db-draft-action=extra]")
+        assert page.input_value("[data-db-draft]") == "9"
+        assert len(calls) == 1 and calls[0]["expected_revision"] == 1
+        assert not page.locator("[data-db-settlement-edit]").count()
+        page.click("[data-db-draft-action=extra]")
+        for value in ("5.25", "搬运"):
+            prompt = page.locator("dialog[open]:not(.is-leaving)").filter(has=page.locator("[data-bf-input]"))
+            prompt.locator("[data-bf-input]").fill(value)
+            prompt.locator("[data-bf-ok]").click()
+        page.wait_for_function("document.querySelectorAll('dialog[open] [data-bf-input]').length === 0")
+        assert calls[-1]["action"] == "extra" and calls[-1]["amount"] == "5.25"
+        assert calls[-1]["reason"] == "搬运" and calls[-1]["items"] == [{"tracking_number": "R001", "revision": 3}]
+        assert not errors

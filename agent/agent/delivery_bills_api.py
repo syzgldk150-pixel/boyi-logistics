@@ -455,8 +455,17 @@ def create_delivery_bills_router(
 
         return await run(lambda: run_in_threadpool(work))
 
+    @router.post("/driver-drafts")
+    async def change_draft(request: Request):
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+        request_id = body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().change_delivery_draft(
+            body, request_id=request_id, actor=_finance_actor(actor))))
+
     @router.get("/driver-settlements/candidates")
-    async def settlement_candidates(request: Request, driver_id: str = "", start: str = "", end: str = ""):
+    async def settlement_candidates(request: Request, driver_id: str = "", start: str = "", end: str = "",
+                                    draft_id: str = ""):
         admin_provider(request)
 
         def work() -> dict[str, Any]:
@@ -465,7 +474,9 @@ def create_delivery_bills_router(
             if first and last and last < first:
                 raise FinanceValidationError("结束日期不能早于开始日期。")
             driver = parse_driver_id(driver_id)
-            return finance().driver_settlement_candidates(driver, first, last)
+            if draft_id and (not draft_id.isascii() or not draft_id.isdigit() or not 1 <= len(draft_id) <= 18 or int(draft_id) < 1):
+                raise FinanceValidationError("草稿编号无效。")
+            return finance().driver_settlement_candidates(driver, first, last, int(draft_id) if draft_id else None)
 
         return await run(lambda: run_in_threadpool(work))
 
@@ -507,6 +518,14 @@ def create_delivery_bills_router(
                                                       actor=_finance_actor(actor))
 
         return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/driver-settlements/{settlement_id}/edit")
+    async def settlement_edit(settlement_id: int, request: Request):
+        actor = super_admin_provider(request)
+        body = _dict(await request.json())
+        request_id = body.pop("request_id", None)
+        return await run(lambda: run_in_threadpool(lambda: finance().change_driver_settlement(
+            settlement_id, "edit", body, request_id=request_id, actor=_finance_actor(actor))))
 
     @router.post("/driver-settlements/{settlement_id}/void")
     async def settlement_void(settlement_id: int, request: Request):

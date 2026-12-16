@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # 数据库迁移
+
+`128_finance_delivery_drafts.sql` 只在财务库新增 `finance_delivery_drafts` 和 `finance_delivery_draft_items`，并在运行库建立对应视图。司机名下草稿名唯一，单号唯一，删除分组仅级联删除成员关系。迁移不回填或改写已有扫码、确认、结算记录。发布前备份，升级后核对原单数、金额和结算归属。旧版不识别草稿占用，回退前应暂停派件结算写入，保留两表和视图并核对活跃草稿。操作见[财务模块](finance_module.md)。
 
 `127_driver_contacts.sql` 在运行库 `driver_events` 增加接单归属、接单版本、客户端事件编号、手机点击时间和关联拨号编号，并新增 `driver_event_images` 存储司机自选的通话截图。保留已有派送事件，不回填历史拨号。先备份，迁移后更新 Agent、Console 和安卓端。程序回退时保留字段和截图，不删除记录。详见[联系异常和拨号说明](../../devices/driver/README.md)。
 
