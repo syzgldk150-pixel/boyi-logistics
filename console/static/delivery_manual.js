@@ -21,7 +21,7 @@
         <p>请核对实际派送情况。此单只用于司机结算，不计入融辉收入。没有的费用请填 0。</p>
         <div class="delivery-manual-grid">
           <label>运单号<input name="tracking_number" maxlength="64" autocomplete="off" required></label>
-          <label>到货日期<input type="date" name="arrival_date" required></label>
+          <label>计费日期<input type="date" name="arrival_date" required></label>
           ${Object.entries(fields).map(([key, label]) => `<label>${label}<input name="${key}" inputmode="decimal" required autocomplete="off"></label>`).join("")}
           <label>其他增值费原因<input name="extra_fee_reason" maxlength="200" placeholder="有此项时必填"></label>
         </div>
@@ -54,7 +54,7 @@
         body.tracking_number = body.tracking_number.trim().toUpperCase();
         error.hidden = true;
         try {
-          if (!body.tracking_number || !body.arrival_date) throw new Error("请填写单号和到货日期。");
+          if (!body.tracking_number || !body.arrival_date) throw new Error("请填写单号和计费日期。");
           for (const key of Object.keys(fields)) {
             body[key] = body[key].trim();
             if (amount(body[key]) == null) throw new Error(`请填写${fields[key]}，限 0 至 100 万，最多 4 位小数。`);

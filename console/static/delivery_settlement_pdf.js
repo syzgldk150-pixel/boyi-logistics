@@ -27,10 +27,16 @@
   const minute = (value) => String(value || "").replace("T", " ").slice(0, 16);
   const STATUS = { settled: ["已结算，未付款", "warn"], paid: ["已付款", "ok"], void: ["已作废", "danger"] };
 
+  function dateSource(row) {
+    if (row.date_source === "settlement") return "融辉结算日";
+    if (row.date_source === "manual" || row.entry_source === "manual") return "人工指定";
+    return row.date_source === "arrival" ? "首次到货日" : "原记录";
+  }
+
   function spec(data) {
     const [label, tone] = STATUS[data.status] || [data.status, ""];
     const facts = [["司机", data.driver_name], ["结算单号", `#${data.id}`],
-      ["到货表日期", `${data.arrival_from} 至 ${data.arrival_to}`], ["单数", String(data.item_count)],
+      ["计费日期", `${data.arrival_from} 至 ${data.arrival_to}`], ["单数", String(data.item_count)],
       ["生成", `${data.created_by || ""} ${minute(data.created_at)}`.trim()]];
     if (data.status === "paid") facts.push(["付款", `${data.paid_by || ""} ${minute(data.paid_at)}`.trim()]);
     if (data.status === "void") facts.push(["作废", `${data.voided_by || ""} ${minute(data.voided_at)}`.trim()]);
@@ -39,12 +45,12 @@
       title: "派件运费结算单",
       status: { text: label, tone },
       facts,
-      columns: [{ label: "序号", width: 0.6, align: "right" }, { label: "单号", width: 1.7 }, { label: "到货表日期", width: 1.3 },
+      columns: [{ label: "序号", width: 0.6, align: "right" }, { label: "单号", width: 1.7 }, { label: "计费日期", width: 1.3 },
         { label: "件数", width: 0.7, align: "right" }, { label: "结算重量", width: 1.1, align: "right" },
         { label: "派送费", width: 1, align: "right" }, { label: "增值费", width: 1, align: "right" },
         { label: "其他增值费", width: 1.6, align: "right" }, { label: "应付合计", width: 1.1, align: "right" },
         { label: "到付", width: 1, align: "right" }],
-      rows: (data.lines || []).map((line, index) => [String(index + 1), line.tracking_number, line.arrival_date,
+      rows: (data.lines || []).map((line, index) => [String(index + 1), line.tracking_number, { text: line.arrival_date, sub: dateSource(line) },
         String(line.pieces ?? "—"), `${weight(line.settlement_weight)} kg`, line.delivery_fee == null ? "—" : money(line.delivery_fee),
         money(line.value_added_total), { text: money(line.extra_fee ?? 0), sub: line.extra_fee_reason || "" },
         money(line.payable_total), toPay(line.to_pay_amount)]),
@@ -64,6 +70,7 @@
   window.BoyiDeliverySettlementPdf = {
     spec,
     filename,
+    dateSource,
     download: (data) => window.BoyiTablePdf.download(spec(data), filename(data)),
   };
 })();

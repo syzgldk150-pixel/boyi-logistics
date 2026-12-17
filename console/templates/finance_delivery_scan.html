@@ -5,10 +5,10 @@
 {% block breadcrumb %}扫码分单结算{% endblock %}
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261216-manual">
-<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261216-drafts">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261217-pricing2">{% endblock %}
 
 {% block content %}
-{# 选司机 → 连续扫主单条形码 → Agent 按所选司机和首次到货日预览 → 核对后分配、确认、结算。
+{# 选司机 → 连续扫主单条形码 → Agent 按所选司机和计费日期预览 → 核对后分配、确认、结算。
    不在账单的单须人工核实再手动存入，查询失败、已分给其他司机或已经结算的单不能直接保存。 #}
 <section class="ds" data-delivery-scan data-can-manage="{{ 'true' if can_manage else 'false' }}">
   <a class="ds-back" href="/modules/finance/delivery-bills">‹ 返回派件账单</a>
@@ -37,14 +37,13 @@
     <video data-ds-video playsinline muted autoplay aria-label="摄像头画面"></video>
     <div class="ds-aim" aria-hidden="true"></div>
     <div class="ds-flash" data-ds-flash aria-hidden="true"></div>
-    {# 最新扫到的一单直接叠在画面下方：单号＋派费（或查询中/不能结算的原因），扫码时不用低头看列表。 #}
-    <div class="ds-last" data-ds-last aria-hidden="true" hidden></div>
     <div class="ds-cam-idle" data-ds-idle>
       <button type="button" class="ds-btn ds-btn--primary ds-btn--big" data-ds-start>打开摄像头扫码</button>
       <p class="ds-hint">对准主单上的条形码，扫到会“嘀”一声并变绿；可以一直扫下去。</p>
     </div>
     <button type="button" class="ds-btn ds-cam-stop" data-ds-stop hidden>停止扫码</button>
   </div>
+  <div class="ds-last" data-ds-last aria-hidden="true" hidden></div>
   <p class="ds-cam-error" data-ds-cam-error role="alert" hidden></p>
   <p class="ds-toast" data-ds-toast role="status" aria-live="polite" hidden></p>
 
@@ -78,7 +77,7 @@
 
 {% block scripts %}<script src="/static/vendor/zxing-library-0.23.0.min.js"></script>
 <script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
+<script src="/static/delivery_settlement_pdf.js?v=20261217-historical"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/delivery_manual.js?v=20261216-manual"></script>
-<script src="/static/finance_delivery_scan.js?v=20261216-driver-preview"></script>{% endblock %}
+<script src="/static/delivery_manual.js?v=20261217-pricing"></script>
+<script src="/static/finance_delivery_scan.js?v=20261217-historical"></script>{% endblock %}

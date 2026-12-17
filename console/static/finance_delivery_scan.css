@@ -87,7 +87,7 @@
 .ds-item-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--text-secondary); }
 .ds-tag { padding: 2px 8px; border-radius: 999px; background: var(--status-success-soft); color: var(--status-success); font-size: 12px; }
 .ds-tag[data-ok="false"] { background: var(--status-warn-soft); color: var(--status-warn-text); }
-.ds-reason { flex: 1; min-width: 0; }
+.ds-reason { flex: 1 1 12em; min-width: 0; }
 .ds-link, .ds-remove { min-width: 44px; min-height: 32px; padding: 0 8px; border: none; background: none; color: var(--status-info); font-size: 13px; cursor: pointer; }
 .ds-remove { margin-left: auto; color: var(--text-tertiary); }
 .ds-empty { margin: 0; text-align: center; color: var(--text-tertiary); font-size: 14px; padding: 16px 0; }
@@ -111,7 +111,7 @@
 @media (max-width: 767px) and (max-height: 480px) {
   .delivery-scan-page .mobile-brand-bar { position: static; }
   .delivery-scan-page .app-shell { scroll-padding-top: 8px; }
-  .ds.is-scanning .ds-cam { max-height: 64dvh; }
+  .ds.is-scanning .ds-cam { max-height: 46dvh; }
 }
 .ds-result[data-tone="ok"] { border-color: var(--status-success-dot); background: var(--status-success-soft); }
 .ds-result[data-tone="warn"] { border-color: var(--status-warn); background: var(--status-warn-surface); }
@@ -125,12 +125,12 @@
 }
 
 /* 画面下方的最新一单（2026-12-02）：绿底是可以结算，黄底写原因。 */
-.ds-last { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 2; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
-  gap: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(47, 125, 90, 0.92); color: #fff; font-size: 15px; pointer-events: none; }
+.ds-last { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; overflow-wrap: anywhere;
+  gap: 4px 10px; padding: 10px 12px; border-radius: 8px; background: rgba(47, 125, 90, 0.92); color: #fff; font-size: 15px; pointer-events: none; }
 .ds-last[data-ok="false"] { background: rgba(126, 84, 22, 0.92); }
 .ds-last b { font-size: 17px; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
-.ds-last span { text-align: right; }
-.ds:not(.is-scanning) .ds-last { display: none; }
+.ds-last > span { text-align: left; }
+.ds-last[hidden], .ds:not(.is-scanning) .ds-last { display: none; }
 .ds.is-scanning .ds-cam-stop { bottom: auto; top: 10px; }
 /* 其他增值费录入（2026-12-03）：手机上金额、原因各占一行，输入框 16px 防 iOS 放大。 */
 .ds-extra-reason { margin: 0; font-size: 13px; color: var(--text-secondary); word-break: break-all; }

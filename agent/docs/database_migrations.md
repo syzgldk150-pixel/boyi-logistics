@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 数据库迁移
+
+`130_finance_delivery_date_source.sql` 在财务库 `finance_delivery_bill_items` 和 `finance_delivery_driver_settlement_lines` 各加一个可空的 `date_source`。计费日沿用 `arrival_date`，来源为首次到货、融辉结算或人工指定。旧记录保持 NULL，不回填日期和金额，不写到货统计。发布前备份，执行迁移并核对运行库同名视图均包含新列，再发布 Agent 和 Console。回退时保留两列及已有数据，暂停旧版无法识别的历史单写入。详见[派件账单](finance_module.md)。
 
 `128_finance_delivery_drafts.sql` 只在财务库新增 `finance_delivery_drafts` 和 `finance_delivery_draft_items`，并在运行库建立对应视图。司机名下草稿名唯一，单号唯一，删除分组仅级联删除成员关系。迁移不回填或改写已有扫码、确认、结算记录。发布前备份，升级后核对原单数、金额和结算归属。旧版不识别草稿占用，回退前应暂停派件结算写入，保留两表和视图并核对活跃草稿。操作见[财务模块](finance_module.md)。
 

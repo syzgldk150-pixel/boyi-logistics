@@ -83,6 +83,12 @@ class _Response:
 
 
 class _RonghuiSession:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
     def __init__(self, pages):
         self.pages, self.posts = pages, []
         self.cookies = []
@@ -93,7 +99,7 @@ class _RonghuiSession:
                 {"text": "结算明细查询", "url": "/widget/home?authenticationKey=K1&pageId=P1"}]}]}})
         return _Response(PAGE)
 
-    def post(self, url, *, headers, data, timeout):
+    def post(self, url, *, headers, data, timeout, allow_redirects=False):
         self.posts.append((url, headers, dict(data)))
         return _Response(self.pages.pop(0))
 
@@ -327,3 +333,60 @@ def test_settlements_no_unfiltered_request_or_partial_batches(monkeypatch):
     with pytest.raises(bills.PlatformBillError, match="示例失败"):
         bills.ronghui_settlement_rows("fake", ["R1", "R2"], timeout_sec=10)
     assert len(session.posts) == 2
+
+
+@pytest.mark.parametrize("detail,expected", [
+    ([{"BILL_CODE": "R1", "DISPATCH_MODE": "自提", "ACCEPT_MAN": "示例"}], "自提"),
+    ([{"BILL_CODE": "R2", "DISPATCH_MODE": "派送"}], "唯一匹配"),
+    ([{"BILL_CODE": "R1", "DISPATCH_MODE": "派送"}] * 2, "唯一匹配"),
+    ([{"BILL_CODE": "R1"}], "缺少配送方式"),
+    (None, "查询失败"),
+])
+def test_only_resolve_exact_paid_missing_waybill(monkeypatch, detail, expected):
+    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+
+    lines = [{**_detail(code, str(i)), "BALANCE_TYPE": "付派送费" if i != 2 else "付卸货费",
+              "BL_DEL": "是" if i == 3 else "否"} for i, code in enumerate(["R1", "R2", "R3", "R4", "R5", "R5"])]
+    session = _settlement_session(monkeypatch, [{"total": len(lines), "data": lines},
+                                                {"success": True, "result": {"data": detail}}])
+    monkeypatch.setattr(bills, "_session_profile", lambda *args: "fake")
+    params = {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["R1", "R2", "R3", "R4", "R5"],
+              "missing_arrival_codes": ["R1", "R3", "R4", "R5"]}
+    result = asyncio.run(bills.delivery_bill_settlements_async(params, 10))
+    assert len(session.posts) == 2 and session.posts[1][2] == {"billCode": "R1"}
+    methods = result["delivery_methods"]
+    assert list(methods) == ["R1"]
+    if expected == "自提":
+        assert methods["R1"] == {"delivery_method": expected}
+    else:
+        assert expected in methods["R1"]["error"]
+    with pytest.raises(bills.PlatformBillError, match="超出查询范围"):
+        asyncio.run(bills.delivery_bill_settlements_async({**params, "missing_arrival_codes": ["X"]}, 10))
+
+
+def test_delivery_methods_isolate_partial_failure_and_deadline(monkeypatch):
+    import time
+
+    import requests
+
+    from shared.finance.delivery_bills import STATION_NAME
+
+    class Details(_RonghuiSession):
+        def post(self, url, *, headers, data, timeout, allow_redirects=False):
+            assert not allow_redirects and 0 < timeout <= 12
+            code = data["billCode"]
+            if code == "R2":
+                raise requests.Timeout()
+            return _Response({"success": True, "result": {"data": [{"BILL_CODE": code, "DISPATCH_MODE": " 派送 "}]}})
+
+    monkeypatch.setattr(bills, "get_session_broker", lambda _: SimpleNamespace(
+        open_capability_session=lambda capability, validate: Details([])))
+    monkeypatch.setattr(bills, "_read_user_info", lambda _: {"loginSiteCode": "10001", "loginSiteName": STATION_NAME})
+    codes = ["R1", "R2", "R3", "R4", "R5"]
+    methods = bills._delivery_methods("fake", "10001", codes, time.monotonic() + 20)
+    assert "查询失败" in methods.pop("R2")["error"]
+    assert methods == {code: {"delivery_method": "派送"} for code in codes if code != "R2"}
+    expired = bills._delivery_methods("fake", "10001", ["R1"], time.monotonic() - 1)
+    assert "超时" in expired["R1"]["error"]
+    with pytest.raises(bills.PlatformBillError, match="网点"):
+        bills._delivery_methods("fake", "99999", ["R1"], time.monotonic() + 20)

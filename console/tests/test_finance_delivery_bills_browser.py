@@ -46,7 +46,11 @@ def _bill(items=None, codes=None, drivers=None, *, preview_driver_id=None, drive
     arrivals = [{"tracking_number": "R001", "arrival_date": "2026-11-04", "goods_name": "家具", "delivery_method": "派送"},
                 {"tracking_number": "R002", "arrival_date": "2026-11-04", "goods_name": "百货", "delivery_method": "自提"},
                 {"tracking_number": "R003", "arrival_date": "2026-11-05", "goods_name": "床垫", "delivery_method": "派送"}]
+    if codes and "SYN009" in codes:
+        rows.extend([{**rows[-1], "BILL_CODE": "SYN009"},
+                     {**rows[2], "BILL_CODE": "SYN009", "BALANCE_DATE": "2026-12-09"}])
     bill = build_bill(arrivals=arrivals,
+                      delivery_methods={"SYN009": {"delivery_method": "派送"}},
                       settlements=settlement_entries(rows), known_arrivals=["R001", "R002", "R003"],
                       missing_dates=["2026-11-20"], settings=SETTINGS,
                       rules=[{"id": 5, "effective_from": "2026-11-01", "status": "active", "content": content},
@@ -811,3 +815,26 @@ def test_reprice_preview_cancel_replace_and_confirm(browser):
         writes = [body for path, body, _ in posts if path == "rules/reprice"]
         assert len(writes) == 1 and writes[0]["driver_id"] == 3 and writes[0]["confirmed"] is True
         assert writes[0]["preview_hash"] == "v1" and not errors
+
+def test_uploaded_history_shows_source_and_exports_it(browser):
+    context, page, errors = _open(browser, [])
+    with context:
+        page.click("[data-db-open-codes]")
+        page.fill("[data-db-codes-input]", "SYN009 R001")
+        page.click("[data-db-codes-apply]")
+        page.wait_for_selector("[data-db-row=SYN009]")
+        assert "按融辉结算日计费" in page.inner_text("[data-db-row=SYN009]")
+        assert "到货表 1 单" in page.inner_text("[data-db-strip]")
+        assert "1 单按融辉结算日计费" in page.inner_text("[data-db-notices]")
+        page.set_viewport_size({"width": 320, "height": 640})
+        assert page.locator("[data-db-row=SYN009] .db-c-code").evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.click("[data-db-row=SYN009] .db-code")
+        assert "2026-11-06 · 按融辉结算日计费" in page.inner_text("[data-db-detail-body]")
+        page.click("[data-db-detail] [data-db-close]")
+        with page.expect_download() as event:
+            page.click("[data-db-export]")
+        csv = event.value.path().read_text(encoding="utf-8-sig")
+        assert '"计费日期","日期来源"' in csv and '"2026-11-06","融辉结算日"' in csv
+        assert '"2026-11-04","首次到货日"' in csv
+        assert not errors

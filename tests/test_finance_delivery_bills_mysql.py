@@ -64,10 +64,12 @@ def bill(repo, method="派送", unloading="12", fresh=False, *, preview_driver_i
     def line(kind, money, weight="45.5"):
         return {"BILL_CODE": "R001", "BALANCE_TYPE": kind, "BALANCE_CUR_MONEY": money, "BALANCE_DATE": "2026-11-05",
                 "SETTLEMENT_WEIGHT": weight, "PIECE_NUMBER": "2", "BL_DEL": "否"}
-    settlements = settlement_entries([line("付派送费", "40.5"), line("派到付款", "-300"), line("付卸货费", unloading),
+    late_fee = {**line("付卸货费", unloading), "BALANCE_DATE": "2026-12-15" if day is None else "2026-11-05"}
+    settlements = settlement_entries([line("付派送费", "40.5"), line("派到付款", "-300"), late_fee,
                                       line("付代收货款手续费", "2")])
     arrivals = [{"tracking_number": "R001", "arrival_date": day, "goods_name": "家具", "delivery_method": method}]
-    return build_bill(arrivals=arrivals, settlements=settlements,
+    return build_bill(arrivals=arrivals if day else [], settlements=settlements, codes=["R001"] if not day else None,
+                      delivery_methods={"R001": {"delivery_method": method}} if not day else {},
                       known_arrivals=[], missing_dates=[], settings=repo.delivery_settings(),
                       rules=repo.delivery_rules(),
                       items=(as_unconfirmed if fresh else dict)(repo.delivery_items(["R001"])),
@@ -487,6 +489,39 @@ def _settle(repo, driver, items, draft=None):
     return repo.create_driver_settlement(payload, request_id=rid(), actor=ACTOR)
 
 
+def test_historical_bill_keeps_fee_date_through_draft_refresh_and_settlement(repo):
+    driver = repo.create_delivery_driver({"name": "示例司机"}, request_id=rid(), actor=ACTOR)["id"]
+    add_rule(repo)
+    add_rule(repo, effective="2026-11-05", start="22", driver_id=driver)
+    add_rule(repo, effective="2026-11-06", start="14", driver_id=driver)
+    quote, = bill(repo, day=None, preview_driver_id=driver, unloading="0")["rows"]
+    assert quote["delivery_fee"] == "29.7500" and quote["driver_id"] is None
+    assert repo.assign_delivery_drivers([quote], driver, request_id=rid(), actor=ACTOR)["succeeded"] == 1
+    assigned, = bill(repo, day=None, unloading="0")["rows"]
+    repo.confirm_delivery_bill(assigned, request_id=rid(), actor=ACTOR)
+    saved = repo.delivery_items(["R001"])["R001"]
+    items = [{"tracking_number": "R001", "revision": saved["revision"]}]
+    draft = _draft(repo, driver, "create", name="历史运单", items=items)
+    current = bill(repo, day=None)["rows"]
+    assert current[0]["payable_total"] == "29.7500"
+    fresh = bill(repo, day=None, fresh=True)["rows"]
+    writes, _ = refresh_plan(["R001"], current, fresh)
+    assert repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)["R001"]["ok"]
+    candidate, = repo.driver_settlement_candidates(driver, draft_id=draft["id"])["confirmed"]
+    assert candidate["value_added_total"] == "12.0000" and candidate["payable_total"] == "41.7500"
+    items[0]["revision"] = candidate["revision"]
+    settled = _settle(repo, driver, items, draft)
+    assert settled["item_count"] == 1 and settled["payable_total"] == "41.7500"
+    line, = repo.driver_settlement(settled["id"])["lines"]
+    for row in (quote, assigned, saved, candidate, line):
+        assert str(row["arrival_date"]) == "2026-11-05" and row["date_source"] == "settlement"
+        assert row["delivery_fee"] == "29.7500"
+    writes, results = refresh_plan(["R001"], bill(repo, day=None)["rows"], fresh)
+    assert not writes and results[0]["outcome"] == "skipped"
+    with pytest.raises(FinanceError):
+        _settle(repo, driver, items)
+
+
 def test_named_drafts_keep_saved_rows_and_prevent_double_settlement(repo, database):
     repo = FinanceRepository(lambda: database._connection(), capability="delivery")
     driver, items = _saved_deliveries(repo)
@@ -699,6 +734,8 @@ def test_driver_edits_and_manual_row_are_atomic_and_reach_settlement(repo):
     rows = {r["tracking_number"]: r for r in result["confirmed"]}
     assert len(rows) == 3 and rows["R001"]["payable_total"] == rows["MANUAL001"]["payable_total"] == "25.7500"
     assert rows["MANUAL001"]["entry_source"] == "manual" and rows["R001"]["driver_edited"]
+    assert rows["MANUAL001"]["date_source"] == rows["R001"]["date_source"] == "manual"
+    assert rows["R002"]["date_source"] == "arrival"
     assert rows["R001"]["arrival_date"] == "2026-11-02" and rows["R001"]["settlement_weight"] == "60.5000"
     assert result["totals"]["to_pay"] == "100.0000"
     assert repo.delivery_items(["MANUAL001"])["MANUAL001"]["ronghui_amount"] is None
@@ -885,6 +922,13 @@ def test_repricing_corrupt_settlement_is_refused_and_race_pays_only_reviewed_tot
         repo.reprice_delivery_fees(_reprice_body(preview), request_id=rid(), actor=ACTOR)
     assert repo.delivery_items(["R003"])["R003"]["delivery_fee"] == "17.7500"
     change_sum(-1)
+    with database._connection() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE finance_delivery_driver_settlement_lines SET date_source='settlement' WHERE settlement_id=%s", (sid,))
+        conn.commit()
+        with pytest.raises(FinanceError, match="明细不符"):
+            repo.preview_delivery_reprice({"driver_id": driver})
+        cur.execute("UPDATE finance_delivery_driver_settlement_lines SET date_source='arrival' WHERE settlement_id=%s", (sid,))
+        conn.commit()
     ready = Barrier(2)
 
     def run(action):

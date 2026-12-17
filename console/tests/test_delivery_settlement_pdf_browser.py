@@ -94,3 +94,12 @@ def test_old_settlement_without_to_pay_still_builds(page):
     assert spec["columns"][-1]["label"] == "到付" and spec["signatures"] == ["司机签字", "经办人", "日期"]
     assert page.evaluate("(data) => window.BoyiDeliverySettlementPdf.filename(data)", {"id": 3, "driver_name": "a/b"}) \
         == "派件运费结算单_3_a_b.pdf"
+
+def test_pricing_source_in_pdf(page):
+    data = settlement(2)
+    data["lines"][0]["date_source"] = "settlement"
+    data["lines"][1]["date_source"] = "arrival"
+    spec = page.evaluate("(data) => window.BoyiDeliverySettlementPdf.spec(data)", data)
+    assert spec["columns"][2]["label"] == "计费日期"
+    assert [row[2]["sub"] for row in spec["rows"]] == ["融辉结算日", "首次到货日"]
+    assert build(page, data).startswith(b"%PDF-1.4")

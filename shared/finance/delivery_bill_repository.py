@@ -5,7 +5,7 @@
 确认时锁住该单的记录、核对版本，并在库里重新选一次派送费规则，与查询时看到的不一致就拒绝。
 2026-11-26 起增值费取融辉结算明细（Agent 组账单时算好，确认时随行记下），不再人工保存；不算派送费的
 配送方式（开单自提）确认时派送费与规则都为空。迁移 093 的增值费人工选择列与明细表保留旧数据，不再写入。
-本期不记账；确认记录保留金额、规则版本与计算过程。
+确认记录保留金额、规则版本与计算过程。迁移 130 在账单和结算明细保存计费日期来源，沿用 arrival_date 存计费日。
 2026-12-01（迁移 097）：司机只登记名字；账单里的单可分给司机（没确认的也行），每个司机可单独设派送费规则，
 没设用默认；司机结算单只算已确认的单（金额取确认时记下的应付），生成后这些单锁定，作废结算单才解锁；不进总账。
 2026-12-03（迁移 098）：每单可人工录入“其他增值费”（≥0，大于 0 须写原因，默认 0），算进应付；只能在确认前改，
@@ -41,7 +41,7 @@ from shared.finance.models import FinanceActor, expected_revision, parse_request
 from shared.finance.money import quantize_storage
 
 _ITEM_COLUMNS = (
-    "tracking_number, arrival_date, status, billing_date, fee_kinds_json, values_json, manual_json, fee_result_json,"
+    "tracking_number, arrival_date, date_source, status, billing_date, fee_kinds_json, values_json, manual_json, fee_result_json,"
     " value_added_total, extra_fee, extra_fee_reason, extra_fee_by, extra_fee_at, fees_updated_by, fees_updated_at, ronghui_amount, settlement_weight, pieces, delivery_fee,"
     " delivery_rule_id, delivery_steps_json, payable_total, confirmed_by, confirmed_at, revision,"
     " driver_id, assigned_by, assigned_at, settlement_id, entry_source, driver_to_pay, driver_edited"
@@ -150,7 +150,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
     @staticmethod
     def _item_view(row: Mapping[str, Any]) -> dict[str, Any]:
         return {"tracking_number": row["tracking_number"], "arrival_date": _iso(row["arrival_date"]), "status": row["status"],
-                "entry_source": row["entry_source"], "driver_to_pay": _amount(row.get("driver_to_pay")),
+                "date_source": row["date_source"], "entry_source": row["entry_source"], "driver_to_pay": _amount(row.get("driver_to_pay")),
                 "driver_edited": bool(row["driver_edited"]),
                 "billing_date": _iso(row["billing_date"]), "fee_kinds": _load(row["fee_kinds_json"]) or [],
                 "values": _load(row["values_json"]) or {}, "manual": _load(row["manual_json"]) or {},
@@ -349,18 +349,18 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
             payable = (fee or Decimal("0")) + value_added + extra
             if Decimal(row["payable_total"]) != payable:
                 raise FinanceError("DELIVERY_BILL_CHANGED", "这单的应付金额已变化，请重新查询后再确认。")
-            confirm = (Decimal(row["ronghui_amount"]), json_text(row["ronghui_types"]),
+            confirm = (row["date_source"], Decimal(row["ronghui_amount"]), json_text(row["ronghui_types"]),
                        None if row["settlement_weight"] is None else Decimal(row["settlement_weight"]), row.get("pieces"),
                        fee, rule_id, json_text(row["delivery_steps"]), value_added, payable, actor.label)
             if item is None:
                 cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number, arrival_date, status,"
-                               " ronghui_amount, ronghui_detail_json, settlement_weight, pieces, delivery_fee, delivery_rule_id,"
+                               " date_source, ronghui_amount, ronghui_detail_json, settlement_weight, pieces, delivery_fee, delivery_rule_id,"
                                " delivery_steps_json, value_added_total, payable_total, confirmed_by, confirmed_at)"
-                               " VALUES (%s, %s, 'confirmed', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP(6))",
+                               " VALUES (%s, %s, 'confirmed', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP(6))",
                                (tracking_number, arrival, *confirm))
                 revision = 1
             else:
-                cursor.execute("UPDATE finance_delivery_bill_items SET status='confirmed', arrival_date=%s, ronghui_amount=%s,"
+                cursor.execute("UPDATE finance_delivery_bill_items SET status='confirmed', arrival_date=%s, date_source=%s, ronghui_amount=%s,"
                                " ronghui_detail_json=%s, settlement_weight=%s, pieces=%s, delivery_fee=%s, delivery_rule_id=%s,"
                                " delivery_steps_json=%s, value_added_total=%s, payable_total=%s, confirmed_by=%s,"
                                " confirmed_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE tracking_number=%s",
@@ -422,14 +422,15 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
             if item is not None and item["status"] == "confirmed":
                 raise FinanceError("DELIVERY_BILL_CONFIRMED", "这单已确认，其他增值费已锁定；要改请先撤销确认。")
             if item is None:
-                cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number, arrival_date, status, extra_fee,"
-                               " extra_fee_reason, extra_fee_by, extra_fee_at) VALUES (%s, %s, 'open', %s, %s, %s,"
-                               " CURRENT_TIMESTAMP(6))", (tracking_number, arrival, amount, reason, actor.label))
+                cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number, arrival_date, date_source, status, extra_fee,"
+                               " extra_fee_reason, extra_fee_by, extra_fee_at) VALUES (%s, %s, %s, 'open', %s, %s, %s,"
+                               " CURRENT_TIMESTAMP(6))", (tracking_number, arrival, row["date_source"], amount, reason, actor.label))
                 revision = 1
             else:
-                cursor.execute("UPDATE finance_delivery_bill_items SET extra_fee=%s, extra_fee_reason=%s, extra_fee_by=%s,"
+                cursor.execute("UPDATE finance_delivery_bill_items SET arrival_date=%s, date_source=%s,"
+                               " extra_fee=%s, extra_fee_reason=%s, extra_fee_by=%s,"
                                " extra_fee_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE tracking_number=%s",
-                               (amount, reason, actor.label, tracking_number))
+                               (arrival, row["date_source"], amount, reason, actor.label, tracking_number))
                 revision = int(item["revision"]) + 1
             return {"tracking_number": tracking_number, "revision": revision, "extra_fee": format(amount, "f"),
                     "extra_fee_reason": reason}
@@ -488,7 +489,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
 
     @staticmethod
     def _applicable_rule(cursor: Any, day: dt.date, driver_id: int | None) -> int | None:
-        """库里按到货表日期选规则（与 ``select_delivery_rule`` 同一口径）：司机自己的优先，没有用默认。"""
+        """库里按计费日期选规则（与 ``select_delivery_rule`` 同一口径）：司机自己的优先，没有用默认。"""
         scopes = ([driver_id] if driver_id is not None else []) + [None]
         for scope in scopes:
             cursor.execute("SELECT id FROM finance_delivery_fee_rules WHERE status='active' AND driver_scope=%s"
@@ -631,14 +632,15 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                              "这单已确认，换司机后派送费规则不同；请先撤销确认再分。")
                         continue
                 if item is None:
-                    cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number, arrival_date, status,"
-                                   " driver_id, assigned_by, assigned_at) VALUES (%s, %s, 'open', %s, %s,"
+                    cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number, arrival_date, date_source, status,"
+                                   " driver_id, assigned_by, assigned_at) VALUES (%s, %s, %s, 'open', %s, %s,"
                                    " CURRENT_TIMESTAMP(6))",
-                                   (code, dt.date.fromisoformat(row["arrival_date"]), driver_id, actor.label))
+                                   (code, dt.date.fromisoformat(row["arrival_date"]), row["date_source"], driver_id, actor.label))
                 else:
                     cursor.execute("UPDATE finance_delivery_bill_items SET driver_id=%s, assigned_by=%s,"
+                                   " arrival_date=IF(status='open',%s,arrival_date),date_source=IF(status='open',%s,date_source),"
                                    " assigned_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE tracking_number=%s",
-                                   (driver_id, actor.label, code))
+                                   (driver_id, actor.label, row["arrival_date"], row["date_source"], code))
                 results.append({"tracking_number": code, "ok": True})
             succeeded = sum(1 for item in results if item["ok"])
             return {"driver_id": driver_id, "driver_name": name, "results": results, "succeeded": succeeded,
@@ -679,7 +681,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                       "to_pay": Decimal("0")}
             for row in fetchall(cursor):
                 view = self._item_view(row)
-                line = {key: view[key] for key in ("tracking_number", "arrival_date", "pieces", "settlement_weight",
+                line = {key: view[key] for key in ("tracking_number", "arrival_date", "date_source", "pieces", "settlement_weight",
                                                    "entry_source", "driver_edited",
                                                    "delivery_fee", "value_added_total", "extra_fee", "extra_fee_reason",
                                                    "payable_total", "confirmed_by",
@@ -695,7 +697,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                     totals["extra"] += Decimal(str(row["extra_fee"] or 0))
                     totals["payable"] += Decimal(str(row["payable_total"]))
                 else:
-                    pending.append({key: line[key] for key in ("tracking_number", "arrival_date", "assigned_by",
+                    pending.append({key: line[key] for key in ("tracking_number", "arrival_date", "date_source", "assigned_by",
                                                                "assigned_at")})
             return {"driver": {"id": int(driver["id"]), "name": driver["name"], "status": driver["status"]},
                     "confirmed": confirmed, "pending": pending, "drafts": drafts,
@@ -778,10 +780,10 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                             saved_note, actor.label))
             settlement_id = int(cursor.lastrowid)
             cursor.executemany("INSERT INTO finance_delivery_driver_settlement_lines (settlement_id, tracking_number,"
-                               " arrival_date, pieces, settlement_weight, delivery_fee, value_added_total, extra_fee,"
+                               " arrival_date, date_source, pieces, settlement_weight, delivery_fee, value_added_total, extra_fee,"
                                " extra_fee_reason, payable_total, to_pay_amount, confirmed_by, confirmed_at)"
-                               " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                               [(settlement_id, row["tracking_number"], row["arrival_date"], row["pieces"],
+                               " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                               [(settlement_id, row["tracking_number"], row["arrival_date"], row["date_source"], row["pieces"],
                                  row["settlement_weight"], row["delivery_fee"], row["value_added_total"],
                                  row["extra_fee"] or 0, row["extra_fee_reason"] or "", row["payable_total"],
                                  to_pay_by_code[row["tracking_number"]], row["confirmed_by"],
@@ -834,12 +836,12 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
             row = fetchone(cursor)
             if row is None:
                 raise FinanceNotFoundError("没有找到这张结算单。", code="DELIVERY_SETTLEMENT_NOT_FOUND")
-            cursor.execute("SELECT tracking_number, arrival_date, pieces, settlement_weight, delivery_fee, value_added_total,"
+            cursor.execute("SELECT tracking_number, arrival_date, date_source, pieces, settlement_weight, delivery_fee, value_added_total,"
                            " extra_fee, extra_fee_reason, payable_total, to_pay_amount, confirmed_by, confirmed_at"
                            " FROM finance_delivery_driver_settlement_lines"
                            " WHERE settlement_id=%s ORDER BY arrival_date, tracking_number", (settlement_id,))
             lines = [{"tracking_number": line["tracking_number"], "arrival_date": _iso(line["arrival_date"]),
-                      "pieces": line["pieces"], "settlement_weight": _amount(line["settlement_weight"]),
+                      "date_source": line["date_source"], "pieces": line["pieces"], "settlement_weight": _amount(line["settlement_weight"]),
                       "delivery_fee": _amount(line["delivery_fee"]), "value_added_total": _amount(line["value_added_total"]),
                       "extra_fee": _amount(line["extra_fee"]), "extra_fee_reason": line["extra_fee_reason"] or "",
                       "payable_total": _amount(line["payable_total"]), "to_pay_amount": _amount(line.get("to_pay_amount")),

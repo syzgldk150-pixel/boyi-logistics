@@ -72,7 +72,7 @@ def _read_scope(cursor, driver, *, lock):
         posted.update(r["active_id"] for r in fetchall(cursor))
     cursor.execute("SELECT id,name,driver_id,revision FROM finance_delivery_drafts" + where + " ORDER BY id" + suffix, args)
     drafts = {r["id"]: r for r in fetchall(cursor)}
-    cursor.execute("SELECT i.tracking_number,i.arrival_date,i.driver_id,i.revision,i.entry_source,i.driver_edited,"
+    cursor.execute("SELECT i.tracking_number,i.arrival_date,i.date_source,i.driver_id,i.revision,i.entry_source,i.driver_edited,"
                    " JSON_UNQUOTE(JSON_EXTRACT(i.manual_json,'$.driver_fee_manual')) AS fee_manual,"
                    " i.settlement_id,i.delivery_fee,i.settlement_weight,i.delivery_rule_id,i.payable_total,"
                    " i.value_added_total,i.extra_fee,m.draft_id FROM finance_delivery_bill_items i"
@@ -122,7 +122,7 @@ def _plan(cursor, driver, *, lock):
         if not reason:
             rule = select_delivery_rule(rules, row["arrival_date"], owner)
             if rule is None:
-                reason = "到货日期没有适用的派送费规则"
+                reason = "计费日期没有适用的派送费规则"
         if reason:
             excluded.append({"tracking_number": code, "reason": reason})
             continue
@@ -141,7 +141,7 @@ def _plan(cursor, driver, *, lock):
         group = f"结算单 #{key}" if key else (drafts[draft]["name"] if draft else "未分组")
         rule_name = ("司机" if rule["driver_id"] else "默认") + f" {rule['effective_from']}"
         changes.append({"tracking_number": code, "driver_name": names.get(owner, "未分配"),
-                        "arrival_date": str(row["arrival_date"]), "group": group, "rule": rule_name,
+                        "arrival_date": str(row["arrival_date"]), "date_source": row["date_source"], "group": group, "rule": rule_name,
                         "old_rule_id": row["delivery_rule_id"], "rule_id": rule["id"],
                         "before": str(old), "after": str(fee), "settlement_id": key, "draft_id": draft})
         updates.append((row, fee, row["payable_total"] + diff, rule["id"], [f"按{rule_name}起执行的派送费规则重算。", *steps]))
@@ -160,7 +160,7 @@ def _plan(cursor, driver, *, lock):
     return result, updates
 
 def _check_lines(cursor, head, items, *, lock):
-    cursor.execute("SELECT tracking_number,arrival_date,settlement_weight,delivery_fee,value_added_total,extra_fee,"
+    cursor.execute("SELECT tracking_number,arrival_date,date_source,settlement_weight,delivery_fee,value_added_total,extra_fee,"
                    " payable_total FROM finance_delivery_driver_settlement_lines WHERE settlement_id=%s"
                    " ORDER BY tracking_number" + (" FOR UPDATE" if lock else ""), (head["id"],))
     lines = fetchall(cursor)
@@ -208,6 +208,6 @@ def _apply(cursor, result, updates, actor):
         cursor.execute("SELECT id,item_count,delivery_total,value_added_total,extra_fee_total,payable_total"
                        " FROM finance_delivery_driver_settlements WHERE id=%s", (group["id"],))
         header = fetchall(cursor)[0]
-        cursor.execute("SELECT tracking_number,arrival_date,settlement_weight,delivery_fee,value_added_total,"
+        cursor.execute("SELECT tracking_number,arrival_date,date_source,settlement_weight,delivery_fee,value_added_total,"
                        " extra_fee,payable_total FROM finance_delivery_bill_items WHERE settlement_id=%s", (group["id"],))
         _check_lines(cursor, header, {r["tracking_number"]: r for r in fetchall(cursor)}, lock=False)

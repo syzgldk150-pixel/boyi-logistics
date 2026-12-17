@@ -177,7 +177,7 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-views__right { flex-wrap: wrap; width: 100%; gap: 8px; }
   .db-views__right .db-search { flex: 1 1 140px; width: auto; height: 44px; font-size: 16px; }
   .db-views__right .pb-views__export { height: 44px; }
-  .db-table-wrap { overflow: visible; }
+  .db-table-wrap { overflow: visible; max-height: none; }
   .db-table, .db-table tbody { display: block; width: 100%; min-width: 0; }
   .db-table thead { display: block; }
   .db-table thead tr { display: flex; align-items: center; }
@@ -187,7 +187,7 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-table tbody tr { display: grid; grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas: "pick code status" ". goods weight" ". deliv va" ". ronghui other" ". topay extra" ". driver pay";
     gap: 6px 12px; padding: 12px; border-top: 1px solid var(--line-default); height: auto; }
-  .db-table tbody td { display: block; padding: 0; border: 0 !important; min-width: 0; text-align: left; height: auto;
+  .main-content .db-table tbody td { display: block; padding: 0; overflow-wrap: anywhere; white-space: normal; border: 0 !important; min-width: 0; text-align: left; height: auto;
     background: none !important; box-shadow: none !important; }
   .db-table tbody td[data-label]::before { content: attr(data-label); display: block; color: var(--text-tertiary); font-size: 12px; font-weight: 400; }
   .db-table .db-c-pick { grid-area: pick; align-self: start; }

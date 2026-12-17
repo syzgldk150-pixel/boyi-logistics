@@ -23,6 +23,8 @@ latest data and current rules (as if revoked and confirmed again; the 其他增�
 Since 2026-12-01 rows of the snapshot can be given to a 司机 (``/assign``; a driver may have their own 派送费 rule,
 otherwise the default applies), and 司机结算单 are made from the database alone (confirmed rows only, the amounts
 recorded at confirmation); voiding a 结算单 needs a super administrator.
+For explicit waybill queries and refreshes, a missing arrival can be priced using the date of a unique
+付派送费 entry and the verified dispatch method. Date-range queries still use only actual arrivals.
 Rules and arithmetic live in ``shared.finance.delivery_bills``.
 """
 from __future__ import annotations
@@ -140,7 +142,7 @@ def create_delivery_bills_router(
     arrivals_reader: Callable[[dt.date, dt.date, dt.date], dict[str, Any]],
     delivery_suggestions: Callable[[list[str]], dict[str, Any]] | None = None,
     code_arrivals_reader: Callable[[list[str], dt.date], dict[str, Any]] | None = None,
-    settlement_reader: Callable[[list[str], Any], Awaitable[dict[str, Any]]],
+    settlement_reader: Callable[..., Awaitable[dict[str, Any]]],
     admin_provider: Callable[[Request], Any],
     super_admin_provider: Callable[[Request], Any],
     handbook_fees_provider: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
@@ -171,10 +173,11 @@ def create_delivery_bills_router(
     def rebuild(snapshot: _Snapshot) -> dict[str, Any]:
         inputs = snapshot.inputs
         repository = finance()
-        codes = [item["tracking_number"] for item in inputs["arrivals"]]
+        codes = inputs.get("codes") or [item["tracking_number"] for item in inputs["arrivals"]]
         preview_driver_id = inputs["preview_driver_id"]
         bill = build_bill(arrivals=inputs["arrivals"],
                           settlements=inputs["settlements"], known_arrivals=inputs["known"],
+                          delivery_methods=inputs["delivery_methods"],
                           missing_dates=inputs["missing_dates"], settings=inputs["settings"],
                           rules=repository.delivery_rules(), items=repository.delivery_items(codes),
                           codes=inputs.get("codes"), preview_driver_id=preview_driver_id,
@@ -189,8 +192,13 @@ def create_delivery_bills_router(
 
     def view(snapshot: _Snapshot) -> dict[str, Any]:
         inputs = snapshot.inputs
+        if inputs.get("codes"):
+            days = [row["arrival_date"] for key in ("rows", "unsettled") for row in snapshot.bill[key]]
+            start, end = min(days, default=None), max(days, default=None)
+        else:
+            start, end = inputs["start"].isoformat(), inputs["end"].isoformat()
         return {**snapshot.bill, "snapshot_id": snapshot.id, "station": STATION_NAME,
-                "start": inputs["start"].isoformat(), "end": inputs["end"].isoformat(),
+                "start": start, "end": end,
                 "fetched_at": inputs["fetched_at"], "settings": inputs["settings"],
                 "by_codes": bool(inputs.get("codes")), "settlement_read": inputs["settlement_read"],
                 "preview_driver_id": inputs["preview_driver_id"]}
@@ -203,21 +211,25 @@ def create_delivery_bills_router(
         if codes:
             if code_arrivals_reader is None:
                 raise FinanceError("FINANCE_UNAVAILABLE", "按单号查询当前不可用。", http_status=503)
-            today = _today()
-            arrivals = await run_in_threadpool(code_arrivals_reader, codes, today)
-            days = [dt.date.fromisoformat(item["arrival_date"]) for item in arrivals["arrivals"]]
-            first, last = min(days, default=today), max(days, default=today)
+            arrivals = await run_in_threadpool(code_arrivals_reader, codes, _today())
+            first = last = None
         else:
             first, last = bill_range(start, end)
             arrivals = await run_in_threadpool(arrivals_reader, first, last, last)
         settings = await run_in_threadpool(finance().delivery_settings)
-        # 上传清单中未到货的单也要核对是否已有派费。整批无到货时仍只报缺单，不发空查询。
+        # 按日期查仍只读到货清单，按单号查则连整批缺到货记录的单也要核对融辉。
         requested = codes or [item["tracking_number"] for item in arrivals["arrivals"]]
-        read = bool(arrivals["arrivals"])
-        platform = await settlement_reader(requested, actor) if read else {"rows": [], "fetched_at": ""}
+        known = set(arrivals["known"]) | {item["tracking_number"] for item in arrivals["arrivals"]}
+        missing = [code for code in codes or () if code not in known]
+        read = bool(requested)
+        platform = await settlement_reader(requested, actor, missing_arrival_codes=missing) if read else {"rows": []}
         if not isinstance(platform, dict) or not isinstance(platform.get("rows"), list):
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", "融辉结算明细响应不完整。", http_status=502)
+        methods = platform.get("delivery_methods", {})
+        if not isinstance(methods, dict) or not set(methods).issubset(missing):
+            raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", "融辉配送方式响应与查询单号不符。", http_status=502)
         snapshot = _Snapshot({
+            "delivery_methods": methods,
             "start": first, "end": last, "settings": settings, "codes": codes, "preview_driver_id": preview_driver_id,
             "settlement_read": read, "settlements": settlement_entries(platform["rows"]),
             "arrivals": arrivals["arrivals"], "known": arrivals["known"], "missing_dates": arrivals["missing_dates"],
@@ -311,12 +323,23 @@ def create_delivery_bills_router(
                     repository = finance()
                     fresh = build_bill(arrivals=inputs["arrivals"],
                                        settlements=inputs["settlements"], known_arrivals=inputs["known"],
+                                       delivery_methods=inputs["delivery_methods"],
                                        missing_dates=inputs["missing_dates"], settings=inputs["settings"],
                                        rules=repository.delivery_rules(),
                                        items=as_unconfirmed(repository.delivery_items(codes)), codes=codes,
                                        drivers=repository.delivery_driver_names())
                     rebuild(snapshot)
                     rows, results = refresh_plan(codes, snapshot.bill["rows"], fresh["rows"])
+                    reasons = {r["tracking_number"]: r["reason"] for r in snapshot.bill["missing_in_arrival"] if r.get("reason")}
+                    absent = {r["tracking_number"]: r["reason"] for r in snapshot.bill["codes"]["absent"]}
+                    absent.update({r["tracking_number"]: "融辉大祥S站尚未结算这单的付派送费。"
+                                   for r in snapshot.bill["unsettled"]})
+                    for result in results:
+                        code = result["tracking_number"]
+                        if code in reasons:
+                            result.update(outcome="failed", message=reasons[code])
+                        elif code in absent:
+                            result["message"] = absent[code]
                     written = repository.refresh_delivery_bills(rows, request_id=body.get("request_id"),
                                                                 actor=_finance_actor(actor)) if rows else {}
                     for result in results:
@@ -756,13 +779,16 @@ def balance_types_reader_for(business_service: Any) -> Callable[[Any], Awaitable
     return read
 
 
-def settlement_reader_for(business_service: Any) -> Callable[[list[str], Any], Awaitable[dict[str, Any]]]:
+def settlement_reader_for(business_service: Any) -> Callable[..., Awaitable[dict[str, Any]]]:
     """融辉结算明细经普通业务接口读取（登记账号使用、按本人身份）；失败原样说明原因，不给旧数据。"""
 
-    async def read(codes: list[str], actor: Any) -> dict[str, Any]:
+    async def read(codes: list[str], actor: Any, *, missing_arrival_codes: list[str] | None = None) -> dict[str, Any]:
+        params = {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": codes}
+        if missing_arrival_codes:
+            params["missing_arrival_codes"] = missing_arrival_codes
         try:
             result = await business_service.invoke(
-                "delivery-bill-settlements", {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": codes},
+                "delivery-bill-settlements", params,
                 principal={"actor_id": actor.actor_id, "roles": list(actor.roles)}, request_id=str(uuid.uuid4()),
                 timeout_sec=SETTLEMENT_TIMEOUT)
         except DirectBusinessError as exc:

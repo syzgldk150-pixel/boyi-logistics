@@ -28,6 +28,8 @@ import datetime as dt
 import html as html_lib
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -619,18 +621,89 @@ async def delivery_bill_balance_types_async(params: dict[str, Any], timeout_sec:
     return await call_blocking(read, timeout_sec=timeout_sec)
 
 
+def _delivery_methods(profile: str, site_code: str, codes: list[str], deadline: float) -> dict[str, dict[str, str]]:
+    """仅补查缺到货单的配送方式。每个线程独立使用同一网点的会话，不解密客户信息。"""
+    import requests
+
+    from agent.tms_runtime.scripts import ronghui_tms_tracking as tracking
+    from shared.finance.delivery_bills import STATION_NAME
+
+    def read_group(group: list[str]) -> dict[str, dict[str, str]]:
+        with get_session_broker(profile).open_capability_session("ronghui_home", validate=False) as session:
+            return read_methods(session, group)
+
+    def read_methods(session: requests.Session, group: list[str]) -> dict[str, dict[str, str]]:
+        results = {}
+        info = _read_user_info(session)
+        if str(info.get("loginSiteCode") or "") != site_code or str(info.get("loginSiteName") or "").strip() != STATION_NAME:
+            raise PlatformBillError("PLATFORM_DATA_INVALID", "读取配送方式时登录网点发生变化，请重新查询。")
+        headers = tracking._tracking_page_headers(RONGHUI_ORIGIN + "/widget/home")
+        for code in group:
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                results[code] = {"error": "补查配送方式超时，请分批重试。"}
+                continue
+            try:
+                response = session.post(tracking.BILL_DETAIL_URL, data={"billCode": code}, headers=headers,
+                                        allow_redirects=False, timeout=min(remaining, 12))
+                response.raise_for_status()
+                payload = response.json()
+                data = payload.get("result") if isinstance(payload, dict) and payload.get("success") is True else None
+                rows = data.get("data") if isinstance(data, dict) else None
+                if not isinstance(rows, list):
+                    raise ValueError("invalid waybill response")
+            except (requests.RequestException, ValueError):
+                results[code] = {"error": "融辉运单详情查询失败，请重试。"}
+                continue
+            if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("BILL_CODE") != code:
+                results[code] = {"error": "融辉未返回唯一匹配的运单，请核对配送方式。"}
+                continue
+            method = rows[0].get("DISPATCH_MODE")
+            if not isinstance(method, str) or not method.strip():
+                results[code] = {"error": "融辉运单详情缺少配送方式，请核对。"}
+                continue
+            results[code] = {"delivery_method": method.strip()}
+        return results
+
+    if not codes:
+        return {}
+    if len(codes) == 1:
+        return read_group(codes)
+    workers = min(4, len(codes))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        groups = pool.map(read_group, (codes[i::workers] for i in range(workers)))
+        return {code: result for group in groups for code, result in group.items()}
+
+
 async def delivery_bill_settlements_async(params: dict[str, Any], timeout_sec: int) -> dict[str, Any]:
     """派件账单只允许大祥 S 站，按单号读取，禁止日期查询或空单号查询。"""
-    from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+    from shared.finance.delivery_bills import DELIVERY_FEE_TYPE, SETTLEMENT_ACCOUNT_ID, parse_codes
+    from shared.finance.errors import FinanceValidationError
 
-    if not isinstance(params, dict) or set(params) != {"account_id", "codes"} \
+    if not isinstance(params, dict) or set(params) - {"missing_arrival_codes"} != {"account_id", "codes"} \
             or params.get("account_id") != SETTLEMENT_ACCOUNT_ID:
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "派件账单结算明细查询参数无效。")
+    try:
+        missing = parse_codes(params.get("missing_arrival_codes")) or []
+        if missing and not set(missing).issubset(parse_codes(params["codes"]) or []):
+            raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "补查配送方式的单号超出查询范围。")
+    except FinanceValidationError as exc:
+        raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "补查配送方式的单号无效。") from exc
+    deadline = time.monotonic() + timeout_sec - 1
 
     def read() -> dict[str, Any]:
         profile = _platform_call("ronghui", lambda: _session_profile("ronghui", SETTLEMENT_ACCOUNT_ID))
         part = _platform_call("ronghui", lambda: ronghui_settlement_rows(
             profile, params["codes"], timeout_sec=min(int(timeout_sec), 40)))
+        if missing:
+            from collections import Counter
+
+            fees = Counter(str(row["BILL_CODE"]).strip().upper() for row in part["rows"]
+                           if str(row.get("BALANCE_TYPE") or "").strip() == DELIVERY_FEE_TYPE
+                           and str(row.get("BL_DEL") or "").strip() in {"否", ""})
+            candidates = [code for code in missing if fees[code] == 1]
+            part["delivery_methods"] = _platform_call("ronghui", lambda: _delivery_methods(
+                profile, part["site_code"], candidates, deadline))
         return {"account_id": SETTLEMENT_ACCOUNT_ID, **part, "fetched_at": _now()}
 
     return await call_blocking(read, timeout_sec=timeout_sec)

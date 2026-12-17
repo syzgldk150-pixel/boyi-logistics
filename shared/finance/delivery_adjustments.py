@@ -41,9 +41,9 @@ def _values(changes):
         if key != "arrival_date" and not re.fullmatch(r"\d{1,7}(?:\.\d{1,4})?", value):
             raise FinanceValidationError("重量和金额须为非负数，最多保留 4 位小数。")
         if key == "arrival_date":
-            parsed[key] = parse_day(value, "到货日期")
+            parsed[key] = parse_day(value, "计费日期")
             if parsed[key].year < 1000:
-                raise FinanceValidationError("到货日期无效。")
+                raise FinanceValidationError("计费日期无效。")
         elif key == "extra_fee":
             parsed[key], parsed["extra_fee_reason"] = parse_extra_fee({"amount": value, "reason": changes["extra_fee_reason"]})
         else:
@@ -143,11 +143,11 @@ class DeliveryAdjustmentsMixin:
                     raise FinanceValidationError("草稿已满，请另建草稿。")
             if self._lock_item(cursor, code):
                 raise FinanceError("DELIVERY_ALREADY_EXISTS", "这单已有记录，请核对原司机、草稿或结算单，不能重复存入。")
-            cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number,entry_source,arrival_date,status,"
+            cursor.execute("INSERT INTO finance_delivery_bill_items (tracking_number,entry_source,arrival_date,date_source,status,"
                            " driver_id,assigned_by,assigned_at,settlement_weight,delivery_fee,value_added_total,"
                            " extra_fee,extra_fee_reason,extra_fee_by,extra_fee_at,driver_to_pay,payable_total,"
                            " confirmed_by,confirmed_at,delivery_steps_json) VALUES"
-                           " (%s,'manual',%s,'confirmed',%s,%s,NOW(6),%s,%s,%s,%s,%s,%s,NOW(6),%s,%s,%s,NOW(6),%s)",
+                           " (%s,'manual',%s,'manual','confirmed',%s,%s,NOW(6),%s,%s,%s,%s,%s,%s,NOW(6),%s,%s,%s,NOW(6),%s)",
                            (code, data["arrival_date"], driver, actor.label, data["settlement_weight"], data["delivery_fee"],
                             data["value_added_total"], data["extra_fee"], data["extra_fee_reason"], actor.label,
                             data["to_pay_amount"], total, actor.label, json_text(["人工核实后补录的司机结算行。"])))
@@ -196,14 +196,15 @@ class DeliveryAdjustmentsMixin:
                 total = _payable(after)
                 extra = "extra_fee" in patch
                 driver_edited = row["driver_edited"] or bool(set(patch) - {"extra_fee", "extra_fee_reason"})
-                cursor.execute("UPDATE finance_delivery_bill_items SET arrival_date=%s,settlement_weight=%s,delivery_fee=%s,"
+                cursor.execute("UPDATE finance_delivery_bill_items SET arrival_date=%s,date_source=IF(%s,'manual',date_source),"
+                               " settlement_weight=%s,delivery_fee=%s,"
                                " value_added_total=%s,extra_fee=%s,extra_fee_reason=%s,driver_to_pay=%s,payable_total=%s,"
                                " extra_fee_by=IF(%s,%s,extra_fee_by),extra_fee_at=IF(%s,NOW(6),extra_fee_at),"
                                " manual_json=JSON_SET(COALESCE(manual_json,JSON_OBJECT()),'$.driver_fee_manual',"
                                " IF(%s,1,COALESCE(JSON_EXTRACT(manual_json,'$.driver_fee_manual'),driver_edited))),"
                                " driver_edited=%s,fees_updated_by=%s,fees_updated_at=NOW(6),revision=revision+1"
                                " WHERE tracking_number=%s",
-                               (after["arrival_date"], after["settlement_weight"], after["delivery_fee"], after["value_added_total"],
+                               (after["arrival_date"], "arrival_date" in patch, after["settlement_weight"], after["delivery_fee"], after["value_added_total"],
                                 after["extra_fee"], after["extra_fee_reason"], patch.get("to_pay_amount", row["driver_to_pay"]),
                                 total, extra, actor.label, extra, "delivery_fee" in patch, driver_edited, actor.label, code))
                 changes.append({"tracking_number": code, "before": _audit({k: before[k] for k in patch}),

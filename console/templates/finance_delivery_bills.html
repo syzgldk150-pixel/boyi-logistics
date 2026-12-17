@@ -6,10 +6,10 @@
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261216-manual">
 <link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261216-reprice">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261217-pricing">{% endblock %}
 
 {% block content %}
-{# 派件账单（2026-11-24）：每日到货表全部原目的站 ∩ 大祥S站融辉结算明细里已有“付派送费”的单。
+{# 派件账单（2026-11-24）：日期查询按首次到货筛选，按单号查询也可核对未进到货表的融辉派费。
    每次查询都实时读融辉，Agent 组好账单后在本次查询内（30 分钟）确认；页面不计算金额。
    2026-11-26：增值费、其他收入取融辉结算明细；配送方式为自提等的单不算派送费。 #}
 <section class="pb db" data-delivery-bills data-can-manage="{{ 'true' if can_manage else 'false' }}"
@@ -178,7 +178,7 @@
       <p class="db-hint">默认计入以“付”开头的全部结算类型（融辉付给网点的派件收入）；派到付款、罚款等不以“付”开头的不计入。</p>
       <label class="pb-field">算作增值费（给司机）的结算类型（每行一个） <textarea name="value_added_types" rows="3"></textarea></label>
       <p class="db-hint">计入融辉结算金额的类型里，除“付派送费”和这里列出的，其余都算“其他收入”（不给司机）。</p>
-      <label class="pb-field">不算派送费的配送方式（每行一个，按到货表“配送方式”原文） <textarea name="no_fee_methods" rows="2"></textarea></label>
+      <label class="pb-field">不算派送费的配送方式（每行一个，按到货表或融辉“配送方式”原文） <textarea name="no_fee_methods" rows="2"></textarea></label>
       <p class="db-hint">默认“自提”（开单自提）：派送费留空，应付只含增值费；“预约自提”要一起不算就加一行。</p>
       <p class="db-error" data-db-settings-error role="alert" hidden></p>
       <div class="db-actions"><button type="submit" class="primary-btn">保存设置</button></div>
@@ -190,7 +190,7 @@
     <header class="db-dialog__head"><h2 id="db-codes-title">批量单号</h2>
       <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
     <div class="db-dialog__body">
-      <p class="db-hint">粘贴单号（每行一个，或用空格、逗号隔开），或上传 Excel / CSV / TXT 文件（有“单号”表头就取那一列，没有就取第一列）。查询时只列这些单，不看上面的日期：每单按它在每日到货表里的日期计。</p>
+      <p class="db-hint">粘贴单号（每行一个，或用空格、逗号隔开），或上传 Excel / CSV / TXT 文件（有“单号”表头就取那一列，没有就取第一列）。查询只看这些单，不受上方日期限制。优先按首次到货日计费，缺少到货记录时按融辉“付派送费”的结算日计费。</p>
       <label class="pb-field">上传文件 <input type="file" accept=".xlsx,.csv,.txt" data-db-codes-file></label>
       <label class="pb-field">单号 <textarea rows="10" data-db-codes-input spellcheck="false" placeholder="每行一个单号"></textarea></label>
       <p class="db-hint" data-db-codes-count role="status">还没有单号。</p>
@@ -211,7 +211,7 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/delivery_settlement_pdf.js?v=20261203-pdf"></script>
+<script src="/static/delivery_settlement_pdf.js?v=20261217-historical"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/delivery_manual.js?v=20261216-manual"></script>
-<script src="/static/finance_delivery_bills.js?v=20261216-reprice"></script>{% endblock %}
+<script src="/static/delivery_manual.js?v=20261217-pricing"></script>
+<script src="/static/finance_delivery_bills.js?v=20261217-historical"></script>{% endblock %}

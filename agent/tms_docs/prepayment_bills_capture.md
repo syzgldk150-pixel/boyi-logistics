@@ -3,10 +3,10 @@ module: 财务模块
 type: external_page_snapshot
 status: snapshot
 captured_at: 2026-11-18
-verified_at: 2026-12-16
+verified_at: 2026-12-17
 verification_scope: ecs_saved_sessions_read_only
 uncertainty: low
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 融辉 / 韵达预付款对账单接口核实（2026-11-18）
@@ -51,6 +51,12 @@ updated: 2026-12-16
 - 在 ECS 用大祥S站账号已保存的登录态只读核实（10-24～11-23 结算日期，1152 行）：“明细查询”表格列含 `BILL_CODE`（运单编号）、`BALANCE_TYPE`（结算类型）、`BALANCE_CUR_MONEY_TEXT`（金额，行数据另有同值的 `BALANCE_CUR_MONEY`）、`BALANCE_DATE`（结算日期）、`FINANCE_DATE`、`SETTLEMENT_WEIGHT`（结算重量）、`PIECE_NUMBER`（件数）、`BL_DEL`（删除状态“否/是”）、`SIGN_DISPATCH_MAN`（签收派件人，大祥S站全为网点管理员，平台里没有司机信息）。
 - 每单最多一笔“付派送费”；同单还可能有付回单服务费、付到付款手续费、派到付款（负数，代收到付款转给融辉）、付上楼费收入、付派送费折让等。系统费、大货服务基金、充值、财务服务费等行没有运单号。结算日期比每日到货表日期晚 0–6 天。
 - 派件账单的取数实现见 `../agent/tms_runtime/platform_prepay_bills.py` 的 `ronghui_settlement_rows`；口径见 `../docs/finance_module.md`。
+
+## 2026-12-17 缺到货记录的单号
+
+大祥 S 站只读核验了按单号返回的结算时间和配送方式。取未删除且 `BALANCE_TYPE` 完全等于“付派送费”的唯一明细，`BALANCE_DATE` 为结算时间，按原值的日期选派费规则。`FINANCE_DATE` 是账单日期。其他明细的补结时间不改变规则日期。
+
+通过同一网点已保存的会话向 `billEntity/getBillByCode` 提交 `billCode`。确认 `success=true`、`result.data` 只有一行且 `BILL_CODE` 完全匹配，仅投影 `DISPATCH_MODE`。无唯一匹配、配送方式空白、请求失败分别提示，不解密或保存客户信息。详见[派件账单](../docs/finance_module.md)。
 
 ## 2026-12-16 派件账单按运单查询
 

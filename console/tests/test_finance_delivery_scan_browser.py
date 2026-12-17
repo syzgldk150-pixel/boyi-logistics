@@ -185,7 +185,7 @@ def test_camera_scan_beeps_and_lists_code_with_driver_fee(browser):
         assert "不在账单里" in _item(page, code).inner_text()
         assert "需人工确认" in page.inner_text("[data-ds-toast]")
         assert page.get_attribute("[data-ds-toast]", "data-tone") == "warn"
-        # 画面下方叠着最新一单：单号和不能结算的原因
+        # 画面下方显示最新一单的单号和不能结算的原因
         assert code in page.inner_text("[data-ds-last]") and page.get_attribute("[data-ds-last]", "data-ok") == "false"
         assert posts[0] == ("query", {"codes": [code], "request_id": posts[0][1]["request_id"]})
         # 镜头一直停在同一张单上不会重复添加
@@ -587,3 +587,51 @@ def test_manual_scan_requires_explicit_confirmation(browser):
         written = [body for action, body in posts if action == "driver-manual"]
         assert len(written) == 1 and written[0]["confirmed"] is True and written[0]["driver_id"] == 3
         assert "15.50" in page.inner_text("[data-ds-result]") and not errors
+
+
+def test_historical_scan_prices_and_reprices_without_manual_input(browser):
+    posts = []
+    context, page, errors = _open(browser, posts, driver_rules=[_driver_rule()])
+    with context:
+        page.select_option("[data-ds-driver]", "3")
+        page.click("[data-ds-start]")
+        page.wait_for_selector(".ds.is-scanning")
+        page.evaluate("window.__barcode = 'SYN009'")
+        page.wait_for_selector("[data-ds-save]:enabled")
+        text = _item(page, "SYN009").inner_text()
+        assert "按融辉结算日计费 2026-11-06" in text and "司机规则" in text
+        assert "手动存入" not in text and "按融辉结算日计费 2026-11-06" in page.inner_text("[data-ds-last]")
+        assert page.locator("[data-ds-last]").evaluate(
+            "el => el.getBoundingClientRect().top >= document.querySelector('.ds-aim').getBoundingClientRect().bottom")
+        assert "派送费 22.00 · 增值费 12.00" in page.inner_text("[data-ds-last]")
+        assert page.inner_text("[data-ds-sum]") == "34.00"
+        page.click("[data-ds-stop]")
+        page.select_option("[data-ds-driver]", "4")
+        page.wait_for_function("document.querySelector('[data-ds-sum]').textContent === '22.00'")
+        page.fill("[data-ds-manual] input", "R001 SYN009")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_function("document.querySelector('[data-ds-count]').textContent === '2'")
+        assert page.inner_text("[data-ds-sum]") == "51.75"
+        assert page.locator("[data-ds-item]").count() == 2
+        assert not errors
+
+
+def test_unpriced_history_shows_station_fee_and_excludes_payable(browser):
+    context, page, errors = _open(browser, [])
+    with context:
+        def missing_rule(route):
+            bill = _bill(codes=["SYN009"])
+            bill["rows"][0].update(delivery_fee=None, payable_total=None, can_confirm=False,
+                                   problems=["计费日期没有适用的派送费规则。"])
+            route.fulfill(json={"ok": True, "data": bill})
+
+        page.route("**/finance/delivery-bills/query", missing_rule)
+        page.fill("[data-ds-manual] input", "SYN009")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_selector("[data-ds-manual-add]")
+        text = _item(page, "SYN009").inner_text()
+        assert "融辉付给网点 25.00 元" in text and "待计算" in text and "12.00" in text
+        page.set_viewport_size({"width": 320, "height": 640})
+        assert _item(page, "SYN009").locator(".ds-reason").bounding_box()["width"] >= 150
+        assert page.inner_text("[data-ds-count]") == "0" and page.is_disabled("[data-ds-save]")
+        assert not errors

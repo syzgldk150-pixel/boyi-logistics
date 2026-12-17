@@ -133,7 +133,7 @@
     els.draftBox.hidden = !driver?.id;
     els.newWrap.hidden = els.driver.value !== "new";
     els.driverNote.hidden = !driver?.id;
-    els.driverNote.textContent = "待分配的单按所选司机和首次到货日预览，保存时才分配。";
+    els.driverNote.textContent = "按所选司机和首次到货日预览。无到货记录时按融辉结算日计费。";
     if (reprice) {
       els.result.hidden = true;
       // 换司机时替换待查对象，旧请求即使稍后返回，也不能覆盖新司机的价格。
@@ -322,14 +322,14 @@
       const rows = new Map((bill.rows || []).map((row) => [row.tracking_number, row]));
       const absent = new Map((bill.codes?.absent || []).map((item) => [item.tracking_number, item.reason]));
       const unsettled = new Map((bill.unsettled || []).map((row) => [row.tracking_number, row]));
-      const missing = new Set((bill.missing_in_arrival || []).map((row) => row.tracking_number));
+      const missing = new Map((bill.missing_in_arrival || []).map((row) => [row.tracking_number, row]));
       let manualCount = 0;
       for (const code of batch) {
         if (entries.get(code) !== asked.get(code)) continue; // 查询期间已移除或切换草稿
         if (rows.has(code)) entries.set(code, { code, state: "row", row: rows.get(code), snapshot: bill.snapshot_id });
         else if (absent.has(code) || unsettled.has(code) || missing.has(code)) {
-          const reason = absent.get(code) || (missing.has(code) ? "融辉已有派费，到货表缺单" : "大祥S站没有这单的付派送费");
-          entries.set(code, { code, state: "absent", reason, date: unsettled.get(code)?.arrival_date });
+          const reason = absent.get(code) || missing.get(code)?.reason || "大祥S站没有这单的付派送费";
+          entries.set(code, { code, state: "absent", reason, retry: missing.has(code), date: unsettled.get(code)?.arrival_date });
           manualCount += 1;
         } else entries.set(code, { code, state: "error", reason: "账单核对结果不完整，请重试。" });
       }
@@ -352,7 +352,7 @@
   function classify(entry, driver) {
     if (entry.state === "loading") return { ok: false, wait: true, tag: "查询中…" };
     if (entry.state === "error") return { ok: false, tag: "查询失败", reason: entry.reason, retry: true };
-    if (entry.state === "absent") return { ok: false, tag: "不在账单里", reason: entry.reason + "，需人工确认" };
+    if (entry.state === "absent") return { ok: false, tag: "不在账单里", reason: entry.reason.replace(/[。.]$/, "") + "，需人工确认", retry: entry.retry };
     const row = entry.row;
     if (row.settlement_id != null) return { ok: false, tag: "已结算", reason: `已在结算单 #${row.settlement_id} 里` };
     const mine = driver && driver.id != null && row.driver_id === driver.id;
@@ -371,9 +371,24 @@
   // （融辉结算明细里设置为增值费的类型，默认付上楼费收入/付卸货费/付清点费收入，没有为 0）、
   // 其他增值费（人工录入，默认 0，算进派费）。
   function amountParts(row) {
-    const delivery = row.no_delivery_fee ? "自提不算" : money(units(row.delivery_fee));
+    const delivery = row.no_delivery_fee ? "自提不算" : row.delivery_fee == null ? "待计算" : money(units(row.delivery_fee));
     return [["到付", money(units(row.to_pay_amount) ?? 0n)], ["派送费", delivery],
       ["增值费", money(units(row.value_added_total) ?? 0n)], ["其他增值费", money(units(row.extra_fee) ?? 0n)]];
+  }
+  function pricingNote(row) {
+    const date = row.date_source === "settlement" ? `按融辉结算日计费 ${row.arrival_date}`
+      : row.date_source === "manual" ? `人工指定日期 ${row.arrival_date}` : `到货 ${row.arrival_date}`;
+    const rule = row.delivery_rule_effective_from
+      ? ` · ${row.delivery_rule_driver_id == null ? "默认" : "司机"}规则 ${row.delivery_rule_effective_from} 起` : "";
+    return row.arrival_date ? `<p class="ds-hint">${esc(date + rule)}</p>` : "";
+  }
+  function siteFee(row) {
+    if (row.no_delivery_fee || row.delivery_fee != null || row.ronghui_delivery_fee == null) return "";
+    return `融辉付给网点 ${money(units(row.ronghui_delivery_fee))} 元`;
+  }
+  function canAddManual(entry) {
+    return entry.state === "absent" || (entry.state === "row" && entry.row.date_source === "settlement"
+      && entry.row.status === "pending" && !entry.row.can_confirm && entry.row.item_revision == null);
   }
   // 其他增值费只能在确认前、没进结算单时改（与电脑上的派件账单同一规则）。
   function extraEditable(entry) {
@@ -406,12 +421,13 @@
           <span class="ds-fee">${verdict.wait ? "…" : fee == null ? "—" : `${money(fee)}`}<small>${verdict.wait || fee == null ? "" : " 元"}</small></span></div>
         ${entry.state === "row" ? `<dl class="ds-amounts">${amountParts(entry.row).map(([label, value]) =>
           `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>
-          ${entry.row.delivery_rule_effective_from ? `<p class="ds-hint">到货 ${esc(entry.row.arrival_date)} · ${entry.row.delivery_rule_driver_id == null ? "默认" : "司机"}规则 ${esc(entry.row.delivery_rule_effective_from)} 起</p>` : ""}
+          ${pricingNote(entry.row)}
+          ${siteFee(entry.row) ? `<p class="ds-hint">${esc(siteFee(entry.row))}</p>` : ""}
           ${entry.row.extra_fee_reason ? `<p class="ds-extra-reason">其他增值费原因：${esc(entry.row.extra_fee_reason)}</p>` : ""}
           ${entry.editing && extraEditable(entry) ? extraForm(entry) : ""}` : ""}
         <div class="ds-item-sub"><span class="ds-tag" data-ok="${verdict.ok}">${esc(verdict.tag)}</span>
           ${verdict.reason ? `<span class="ds-reason">${esc(verdict.reason)}</span>` : ""}
-          ${canManage && entry.state === "absent" ? `<button type="button" class="ds-link" data-ds-manual-add="${esc(entry.code)}">手动存入</button>` : ""}
+          ${canManage && canAddManual(entry) ? `<button type="button" class="ds-link" data-ds-manual-add="${esc(entry.code)}">手动存入</button>` : ""}
           ${verdict.retry ? `<button type="button" class="ds-link" data-ds-retry="${esc(entry.code)}">重试</button>` : ""}
           ${!entry.editing && extraEditable(entry) ? `<button type="button" class="ds-link" data-ds-extra="${esc(entry.code)}">其他增值费</button>` : ""}
           ${!entry.saved || canManage ? `<button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="${entry.saved ? "移出" : "删除"} ${esc(entry.code)}">${entry.saved ? "移出" : "删除"}</button>` : ""}</div></li>`);
@@ -421,10 +437,13 @@
     els.last.hidden = !latest;
     if (latest) {
       const verdict = classify(latest, driver);
-      const fee = latest.state === "row" ? units(latest.row.payable_total) : null;
+      const facts = latest.state === "row" ? [
+        ...amountParts(latest.row).map(([label, value]) => `${label} ${value}`),
+        latest.row.date_source === "settlement" ? "按融辉结算日计费 " + latest.row.arrival_date : "", siteFee(latest.row)
+      ].filter(Boolean) : [];
       els.last.dataset.ok = String(verdict.ok);
       els.last.innerHTML = `<b>${esc(latest.code)}</b><span>${verdict.wait ? "查询派费中…"
-        : latest.state === "row" ? amountParts(latest.row).map(([label, value]) => `<span class="ds-last-part">${esc(label)} ${esc(value)}</span>`).join(" · ")
+        : facts.length ? facts.map((fact) => `<span class="ds-last-part">${esc(fact)}</span>`).join(" · ")
         : esc(verdict.reason || verdict.tag)}</span>`;
     }
     els.empty.hidden = entries.size > 0;
@@ -496,12 +515,12 @@
       const entry = entries.get(manual.dataset.dsManualAdd);
       const driver = chosenDriver();
       if (!driver?.id) { toast("请先选一位已有司机。", "warn"); return; }
-      if (entry?.state !== "absent") return;
+      if (!entry || !canAddManual(entry)) return;
       running = true;
       stopCamera();
       draw();
       try {
-        const saved = await window.DeliveryManual.add({ driver, draft, code: entry.code, date: entry.date, request });
+        const saved = await window.DeliveryManual.add({ driver, draft, code: entry.code, date: entry.date || entry.row?.arrival_date, request });
         if (!saved) return;
         if (draft) await readDraft(draft.id);
         else entries.delete(entry.code);
@@ -668,7 +687,7 @@
       await els.video.play().catch(() => {});
       root.classList.add("is-scanning");
       els.idle.hidden = true; els.stop.hidden = false;
-      els.video.parentElement.scrollIntoView({ block: "nearest" });
+      els.video.parentElement.scrollIntoView({ block: "start" });
       clearInterval(timer);
       timer = setInterval(scanFrame, 160);
     } catch (error) {
@@ -733,7 +752,7 @@
   }
 
   function sameFees(before, after) {
-    return before.arrival_date === after.arrival_date
+    return before.arrival_date === after.arrival_date && (before.date_source ?? "arrival") === (after.date_source ?? "arrival")
       && ["delivery_fee", "value_added_total", "extra_fee", "payable_total"].every(
         (key) => units(before[key]) === units(after[key]));
   }
@@ -788,7 +807,7 @@
         }
         if (changed.length) {
           els.result.dataset.tone = "warn";
-          els.result.textContent = `${changed.length} 单的到货日期、金额或账单状态有变化（${changed.slice(0, 3).join("、")}）。已暂停，请核对最新列表后再提交。`;
+          els.result.textContent = `${changed.length} 单的计费日期、来源、金额或账单状态有变化（${changed.slice(0, 3).join("、")}）。已暂停，请核对最新列表后再提交。`;
           return false;
         }
         return true;
@@ -854,7 +873,7 @@
       const lines = (candidates.confirmed || []).filter((row) => wanted.has(row.tracking_number));
       if (!lines.length) throw new Error("这些单都没能确认，没有生成结算单。");
       if (lines.length !== wanted.size || lines.some((line) => !sameFees(preview.get(line.tracking_number), line))) {
-        throw new Error("待结算单数、金额或到货日期已变化，未生成结算单。请重新查询后核对。");
+        throw new Error("待结算单数、金额或计费日期来源已变化，未生成结算单。请重新查询后核对。");
       }
       await finishSettlement(driver, lines, failures);
     } catch (error) {

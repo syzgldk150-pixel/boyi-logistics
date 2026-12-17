@@ -1099,7 +1099,7 @@ app.include_router(
         arrivals_reader=lambda start, end, through: _station_arrivals(start, end, through),
         delivery_suggestions=lambda codes: _delivery_suggestions(codes),
         code_arrivals_reader=lambda codes, through: _station_code_arrivals(codes, through),
-        settlement_reader=lambda codes, actor: delivery_settlement_reader(codes, actor),
+        settlement_reader=lambda codes, actor, **options: delivery_settlement_reader(codes, actor, **options),
         admin_provider=lambda request: _require_console_admin_request(request),
         super_admin_provider=lambda request: _require_console_super_admin_request(request),
         handbook_fees_provider=lambda: fee_rule_repository.approved() if fee_rule_repository is not None else [],
