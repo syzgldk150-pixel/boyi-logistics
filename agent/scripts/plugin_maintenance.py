@@ -24,6 +24,7 @@ PLUGIN_TESTS = {
         "tests/test_sync_scan_codes_service_v2_package.py",
         "tests/test_production_v2_packaged_protocol.py::test_scan_real_zip_console_preview_stays_read_only",
         "tests/test_production_v2_packaged_protocol.py::test_scan_zip_formal_uses_host_confirmed_plan_and_fresh_readback",
+        "tests/test_production_v2_packaged_protocol.py::test_scan_zip_station_errors_keep_snapshot_and_only_upload_resolved_bills",
     ),
     "sync_arrival_stats_v2": (
         "tests/test_plugin_business_boundary.py::test_arrival_classification_changes_only_in_package_and_empty_projection_clears",

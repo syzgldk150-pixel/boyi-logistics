@@ -74,6 +74,7 @@ from feishu.selection_preview import (
     parse_split_selection as _parse_split_selection,
     scan_confirmation_ttl as _scan_confirmation_ttl,
     scan_preview_error_message as _scan_preview_error_message,
+    scan_formal_replies,
     scan_preview_reply as _scan_preview_reply,
     scan_preview_ttl as _scan_preview_ttl,
     selection_confirmation_ttl as _selection_confirmation_ttl,
@@ -890,7 +891,6 @@ async def _confirm_scan_preview_and_reply(
     if result is None:
         return
     run_id = str(result.get("invocation_id") or "").strip()
-    error_code = str(result.get("error_code") or "").strip()
     if not run_id:
         unknown = {**locked_pending, "confirmation_state": "unknown"}
         _store_scan_confirmation_pending(pending_key, unknown)
@@ -900,19 +900,9 @@ async def _confirm_scan_preview_and_reply(
             reply_type="scan_preview_confirmation_unknown",
         )
         return
-    if error_code:
-        reply = _scan_preview_error_message(error_code)
-        reply_type = f"scan_preview_formal_error:{error_code}"
-    else:
-        reply, reply_type = _automation_result_reply(
-            task_name="正式扫描",
-            result=result,
-        )
-    await _reply_text(
-        chat_id,
-        reply,
-        reply_type=reply_type,
-    )
+    replies, reply_type = scan_formal_replies(result)
+    for reply in replies:
+        await _reply_text(chat_id, reply, reply_type=reply_type)
     clear_pending(pending_key, volatile_only=True)
 
 

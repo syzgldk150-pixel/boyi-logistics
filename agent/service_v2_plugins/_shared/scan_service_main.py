@@ -184,6 +184,7 @@ def _validated_counts(
             "batches",
             "scanned",
             "skipped_signed_count",
+            "station_error_count",
         )
     }
     skipped = data.get("skipped_signed_codes")
@@ -194,6 +195,20 @@ def _validated_counts(
         or len(skipped) != counts["skipped_signed_count"]
     ):
         raise ValueError("scan skipped identities are inconsistent")
+    errors = data.get("station_errors")
+    if (
+        not isinstance(errors, list)
+        or len(errors) != counts["station_error_count"]
+        or any(
+            not isinstance(row, dict) or set(row) != {"bill_code", "station_name", "reason"}
+            or any(not isinstance(value, str) or not value.strip() for value in row.values())
+            for row in errors
+        )
+    ):
+        raise ValueError("scan station error details are inconsistent")
+    excluded = skipped + [row["bill_code"] for row in errors]
+    if len(excluded) != len(set(excluded)):
+        raise ValueError("scan excluded identities overlap")
     if counts["candidate_items"] != (
         counts["scheduled_items"] + counts["omitted_items"]
     ):
@@ -209,11 +224,11 @@ def _validated_counts(
     elif counts["batches"] > counts["scheduled_items"]:
         raise ValueError("scan batch count is inconsistent")
     if operation == PREVIEW_OPERATION:
-        if counts["scanned"] != 0 or counts["skipped_signed_count"] != 0:
+        if counts["scanned"] or excluded:
             raise ValueError("scan preview contains execution counts")
     elif operation == EXECUTE_OPERATION:
         if counts["scheduled_items"] != (
-            counts["scanned"] + counts["skipped_signed_count"]
+            counts["scanned"] + len(excluded)
         ):
             raise ValueError("scan execution count conservation failed")
     else:
@@ -360,6 +375,7 @@ def _validated_formal_proof(
         or details.get("scanned") != counts["scanned"]
         or details.get("skipped_signed_count")
         != counts["skipped_signed_count"]
+        or details.get("station_error_count") != counts["station_error_count"]
     ):
         raise ValueError("scan formal count proof is invalid")
     _digest(details.get("projection_snapshot_sha256"), "projection snapshot digest")

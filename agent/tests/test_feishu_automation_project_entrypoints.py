@@ -1079,6 +1079,52 @@ def test_unknown_scan_confirmation_locks_out_new_event_identity():
     assert "正式扫描已完成" in replies[-1][0]
 
 
+@pytest.mark.parametrize("unknown", [True, False])
+def test_scan_confirmation_reports_verified_counts_and_every_station_exception_or_unknown(unknown):
+    preview_id = "11111111-1111-4111-8111-111111111111"
+    errors = [{"bill_code": f"R12345678901{i:04d}", "station_name": "测试站", "reason": "融辉未找到同名下一站"}
+              for i in range(100)]
+    data = {"phase": "formal", "scheduled_items": 402, "scanned": 301, "skipped_signed_count": 1,
+            "station_error_count": len(errors), "station_errors": errors, "omitted_items": 0}
+    status = "WRITE_OUTCOME_UNKNOWN" if unknown else "COMPLETED"
+    service = _FakeProjectEntrypoints(results=[
+        {"success": True, "status": "COMPLETED", "invocation_id": preview_id,
+         "scan_preview": {**_scan_preview(preview_id), "selection_count": 402}},
+        {"success": not unknown, "status": status, "invocation_id": "22222222-2222-4222-8222-222222222222",
+         "error_code": status if unknown else None, "result": {"data": data}},
+    ])
+    replies = []
+    pending = {}
+
+    def remember(chat_id, value, **kwargs):
+        pending.clear()
+        pending.update(value)
+
+    with (
+        patch("feishu.bot.get_agent_core", return_value=_FakeAgent()),
+        patch.object(message_handler, "_AUTOMATION_PROJECT_ENTRYPOINTS", service),
+        patch.object(message_handler, "get_pending", side_effect=lambda *_: pending or None),
+        patch.object(message_handler, "set_pending", side_effect=remember),
+        patch.object(message_handler, "clear_pending", side_effect=lambda *a, **kw: pending.clear()),
+        patch.object(message_handler, "_reply_text", side_effect=_reply_recorder(replies)),
+    ):
+        _run_verified_text("扫描", event_id="test-scan-preview")
+        _run_verified_text("确认", event_id="test-scan-confirm")
+    assert len(service.calls) == 2 and not pending
+    assert all(len(text.encode("utf-8")) <= message_handler.FEISHU_SAFE_TEXT_BYTES for text, _ in replies)
+    message = "\n".join(text for text, _ in replies)
+    assert "事项中心" not in message and "WRITE_OUTCOME_UNKNOWN" not in message
+    if unknown:
+        assert "避免重复提交" in message and "自动化页面" in message
+        assert "已扫描并核实" not in message and errors[0]["bill_code"] not in message
+    else:
+        assert "已扫描并核实 301 件" in message and "异常跳过 100 件" in message
+        assert "已签收或今日已扫跳过 1 件" in message and "核实是否错到" in message
+        assert sum(kw["reply_type"] == "scan_formal_with_exceptions" for _, kw in replies) > 1
+        for error in errors:
+            assert message.count(error["bill_code"] + "｜测试站｜融辉未找到同名下一站") == 1
+
+
 def test_scan_confirmation_post_acceptance_timeout_reports_background_run():
     preview_invocation_id = "11111111-1111-4111-8111-111111111111"
     service = _FakeProjectEntrypoints(

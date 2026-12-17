@@ -508,6 +508,7 @@ def _site_send_read_page(
 def _scan_next_submit(
     descriptor: Mapping[str, Any],
     items: list[dict[str, str]],
+    skip_station_errors: bool = False,
 ) -> Mapping[str, Any]:
     """Execute one exact batch through the 发件扫描 page's HTTP calls.
 
@@ -523,6 +524,7 @@ def _scan_next_submit(
     try:
         raw = scan_next.run_flow(
             items=items,
+            skip_station_errors=skip_station_errors,
             session_profile=_required_profile(descriptor),
         )
     except Exception as exc:

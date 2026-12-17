@@ -26,6 +26,7 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
 - `plugin_flow_editor.py` 是插件“一句话改流程”（阶段 5）：规则在 `../../shared/plugin_flow.py`（声明、校验、条件、改动计数、试运行），本模块经共用 AI 任务网关（`plugin.edit_flow`）让模型只在插件声明的积木内给出方案，必须通过校验且最多改 3 步，超出积木范围返回开发需求；不保存配置。保存走插件设置（`automation_plugins/configuration.py` 保存时再校验）。接口 `/internal/v1/automation/instances/{id}/flow`、`/flow/ai-edit`、`/flow/dry-run`。回归见 `../../tests/test_plugin_flow.py`。
 
 - 当前扫描／自提／分批公共预览合同为版本 3：`preview_state` 明确区分 `AVAILABLE/CONSUMED/EXPIRED`，`can_confirm` 只能在 AVAILABLE 时为真。已使用优先于到期状态，正式处理结果仍读取对应 Invocation；不改变签名插件的业务预览绑定或一次性消费边界。
+- 扫描插件显式要求跳过选站异常时，只有融辉完整返回且同名网点编号有零个或多个的子单可列入异常。回执须绑定异常单号和原因，核对实扫、已签收或已扫、异常三个集合无重叠且覆盖本批。响应异常、上传失败和回读不明仍停止。
 - 扫描批次计划由已安装插件独立生成；Host 校验预览结构、候选集合及批次数量约束，原样绑定插件提交的批次数与计划摘要，不按宿主默认值重新分批。插件在首个写入前重读来源并校验完整计划，Host 仍核验实际写回执与独立读后证据。
 - 预览生成与确认的 UTC 时钟允许共享合同中的 3 秒短时回拨容差；超出该窗口的未来时间及真正到期的预览仍拒绝。隔离复现见 `../../tests/test_direct_preview_state.py`。
 - 融辉打卡的只读能力检查只接受已核验的“交接任务管理”精确菜单名称，仍要求唯一入口与真实页面标记（`FIND_TAB_SHIFT_HANDOVER_TASK`/`TAB_SHIFT_HANDOVER_TASK_UPT`）；不使用包含匹配或任意首条菜单。

@@ -40,11 +40,43 @@ def test_real_scan_classification_produces_preview_through_production_connector(
     assert host.calls == [("scan_ronghui","read_page")]
 
 
+@pytest.mark.parametrize("problem", ["foreign", "overlap", "missing", "duplicate", "tampered"])
+def test_scan_station_exception_receipt_is_bound_to_the_original_batch(problem):
+    items = [{"bill_code": "R123456789010001", "station_name": "测试站"}]
+    code = items[0]["bill_code"]
+
+    def submit(account, requested, skip_station_errors):
+        assert requested == items and skip_station_errors is True
+        errors = [{"bill_code": "other" if problem == "foreign" else code, "reason": "ambiguous"}]
+        detail = {"items": items, "stations": [], "total_scanned": 0,
+                  "skipped_signed_codes": [code] if problem == "overlap" else []}
+        if problem != "missing":
+            detail["station_errors"] = errors * (2 if problem == "duplicate" else 1)
+        return {"ok": True, "stage": "done", "write_started_at": "2026-09-11T00:00:00+00:00",
+                "write_finished_at": "2026-09-11T00:00:05+00:00", "detail": detail}
+
+    host = _host(scan_next_submit=submit)
+    args = {"items": items, "skip_station_errors": True}
+    if problem != "tampered":
+        with pytest.raises(ConnectorInvocationError) as failure:
+            host.invoke("scan_ronghui", "submit", args)
+        assert failure.value.code == "WRITE_OUTCOME_UNKNOWN"
+    else:
+        submitted = host.invoke("scan_ronghui", "submit", args)
+        proof = {key: submitted[key] for key in ("operation_id", "items_sha256", "scanned", "submitted",
+                                                 "skipped_signed_codes", "station_errors")}
+        proof["station_errors"][0]["reason"] = "not_found"
+        with pytest.raises(ConnectorInvocationError) as failure:
+            host.invoke("scan_ronghui", "verify", proof)
+        assert failure.value.code == "BROKER_SOURCE_IDENTITY_MISMATCH"
+
+
 @pytest.mark.parametrize("verified",[True,False])
 def test_scan_submit_is_followed_by_actual_fresh_ledger_verification(verified):
     items = [{"bill_code":"R123456789010001","station_name":"A站"}]
     calls = []
-    def submit(account, requested):
+    def submit(account, requested, skip_station_errors):
+        assert not skip_station_errors
         assert account["account_id"] == "scan-account" and requested == items
         calls.append("submit")
         return {"ok":True,"stage":"done","write_started_at":"2026-09-11T00:00:00+00:00",

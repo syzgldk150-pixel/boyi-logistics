@@ -220,6 +220,14 @@ def _is_signed(session: Any, page: dict[str, str], bill_code: str) -> bool:
     return bool(_query_rows(session, "FIND_WAYBILL_SIGN_STATE", {"BILL_CODE": bill_code}, page))
 
 
+class StationMatchError(RuntimeError):
+    """A complete station lookup proved the name has no unique match."""
+
+    def __init__(self, station: str, count: int):
+        self.reason = "not_found" if count == 0 else "ambiguous"
+        super().__init__(f"下一站需唯一精确匹配: {station}，实际 {count} 个")
+
+
 def _station_code(session: Any, page: dict[str, str], station_name: str, site_type: str) -> str:
     call_id = CENTER_STATION_LOOKUP_CALL_ID if site_type == CENTER_SITE_TYPE else STATION_LOOKUP_CALL_ID
     response = session.get(
@@ -235,21 +243,31 @@ def _station_code(session: Any, page: dict[str, str], station_name: str, site_ty
     )
     payload = _json_payload(response, call_id)
     rows = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(rows, list):
-        raise RuntimeError(f"下一站查询响应结构异常: {call_id}")
+    if (
+        not isinstance(rows, list)
+        or payload.get("success", True) is not True
+        or type(payload.get("total")) is not int
+        or payload["total"] != len(rows)
+        or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("SITE_NAME"), str)
+            or not row["SITE_NAME"].strip()
+            or type(row.get("SITE_CODE")) not in (str, int)
+            or not str(row["SITE_CODE"] or "").strip()
+            for row in rows
+        )
+    ):
+        raise RuntimeError(f"下一站查询响应结构异常或结果不完整: {call_id}")
     # The lookup can list the same site more than once (2026-10-21: 邵阳武冈站
     # twice with one SITE_CODE); one name must still resolve to one site code.
     codes = {
-        str(row.get("SITE_CODE") or "").strip()
+        str(row["SITE_CODE"]).strip()
         for row in rows
-        if isinstance(row, dict) and str(row.get("SITE_NAME") or "").strip() == station_name
+        if row["SITE_NAME"].strip() == station_name
     }
     if len(codes) != 1:
-        raise RuntimeError(f"下一站需唯一精确匹配: {station_name}，实际 {len(codes)} 个")
-    code = codes.pop()
-    if not code:
-        raise RuntimeError(f"下一站缺少网点编号: {station_name}")
-    return code
+        raise StationMatchError(station_name, len(codes))
+    return codes.pop()
 
 
 def query_send_scan_records(session: Any, *, site_code: str, bill_codes: list[str]) -> list[dict[str, Any]]:
@@ -378,6 +396,7 @@ def run_flow(
     session_profile: str = DEFAULT_SESSION_PROFILE,
     station_name: str = DEFAULT_STATION_NAME,
     bill_code: str = DEFAULT_BILL_CODE,
+    skip_station_errors: bool = False,
 ) -> Dict[str, Any]:
     profile = str(session_profile).strip()
     if not profile:
@@ -387,6 +406,7 @@ def run_flow(
     scan_items: list[Dict[str, str]] = []
     station_results: list[Dict[str, Any]] = []
     skipped_signed_codes: list[str] = []
+    station_errors: list[dict[str, str]] = []
     current_station = ""
     current_bill_code = ""
     try:
@@ -421,7 +441,17 @@ def run_flow(
             current_station = station
             current_bill_code = ""
             stage = "select_station"
-            station_code = _station_code(session, page, station, login["loginSiteType"])
+            try:
+                station_code = _station_code(session, page, station, login["loginSiteType"])
+            except StationMatchError as exc:
+                if not skip_station_errors:
+                    raise
+                for item in group:
+                    if item["bill_code"] in sent_today:
+                        skipped_signed_codes.append(item["bill_code"])
+                    else:
+                        station_errors.append({"bill_code": item["bill_code"], "reason": exc.reason})
+                continue
             log(f"下一站: {station} ({station_code})")
             rows: list[dict[str, Any]] = []
             for item in group:
@@ -472,6 +502,7 @@ def run_flow(
                 "items": scan_items,
                 "stations": station_results,
                 "total_scanned": sum(result["count"] for result in station_results),
+                "station_errors": station_errors,
                 "skipped_signed_codes": list(skipped_signed_codes),
                 "skipped_signed_count": len(skipped_signed_codes),
             },

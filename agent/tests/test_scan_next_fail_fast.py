@@ -76,7 +76,7 @@ class _Session:
 
 
 class ScanNextHttpTests(unittest.TestCase):
-    def _run(self, items, session=None, user_info=None):
+    def _run(self, items, session=None, user_info=None, *, skip_station_errors=False):
         session = session or _Session()
         auth = Mock()
         auth.return_value.login_and_get_session.return_value = session
@@ -86,7 +86,7 @@ class ScanNextHttpTests(unittest.TestCase):
             patch.object(scan_next, "_resolve_menu_page_context", return_value=PAGE) as page_context,
             patch.object(scan_next, "log"),
         ):
-            result = scan_next.run_flow(items=items, session_profile="ronghui_account_a")
+            result = scan_next.run_flow(items=items, session_profile="ronghui_account_a", skip_station_errors=skip_station_errors)
         return result, session, auth, page_context
 
     @staticmethod
@@ -230,6 +230,35 @@ class ScanNextHttpTests(unittest.TestCase):
                 self.assertEqual(result["detail"]["bill_code"], "")
                 self.assertEqual(session.uploads, [])
 
+    def test_station_exceptions_skip_only_affected_bills_even_before_another_station(self):
+        stations = {**STATIONS, "重名站": [
+            {"SITE_NAME": "重名站", "SITE_CODE": "A"}, {"SITE_NAME": "重名站", "SITE_CODE": "B"},
+        ]}
+        session = _Session(stations=stations, signed={"20000000000005"})
+        items = self._items(*[(name, f"2{i:013d}") for i, name in enumerate(
+            ["错到站", "错到站", "甲站", "重名站", "乙站", "乙站"], 1)])
+        result, _, _, _ = self._run(items, session, skip_station_errors=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["detail"]["station_errors"], [
+            {"bill_code": "20000000000001", "reason": "not_found"},
+            {"bill_code": "20000000000002", "reason": "not_found"},
+            {"bill_code": "20000000000004", "reason": "ambiguous"},
+        ])
+        self.assertEqual(result["detail"]["skipped_signed_codes"], ["20000000000005"])
+        self.assertEqual([row["BILL_CODE"] for save in session.uploads for row in save["params"][0]["data"]],
+                         ["20000000000003", "20000000000006"])
+
+    def test_bad_lookup_response_or_network_failure_never_counts_as_station_exception(self):
+        for response in ({"data": [], "total": 1}, {"data": [], "total": 0, "success": False},
+                         {"data": [{}], "total": 1}, {"data": []}, TimeoutError()):
+            with self.subTest(response=response):
+                session = _Session()
+                session.get = Mock(side_effect=[response if isinstance(response, Exception) else _Response(response)])
+                result, _, _, _ = self._run(self._items(("甲站", "20000000000001")), session, skip_station_errors=True)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["stage"], "select_station")
+                self.assertEqual(session.uploads, [])
+
     def test_same_site_listed_twice_by_the_lookup_is_one_station(self):
         session = _Session(stations={"甲站": STATIONS["甲站"] * 2})
         result, session, _, _ = self._run(self._items(("甲站", "20000000000001")), session)
@@ -311,7 +340,7 @@ class ScanNextHttpTests(unittest.TestCase):
     def test_rejected_upload_fails_and_keeps_earlier_station_results(self):
         session = _Session(saves=[{"success": True, "message": "ok"}, {"success": False, "message": "单号重复"}])
         result, session, _, _ = self._run(
-            self._items(("甲站", "20000000000001"), ("乙站", "20000000000002")), session
+            self._items(("甲站", "20000000000001"), ("乙站", "20000000000002")), session, skip_station_errors=True
         )
 
         self.assertFalse(result["ok"])

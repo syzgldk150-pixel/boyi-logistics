@@ -23,6 +23,11 @@ def build_scan_connectors(reviewed):
     receipt = {"operation_id":{"type":"string","minLength":1,"maxLength":2048},
         "items_sha256":digest,"submitted":COUNT,"scanned":COUNT,"skipped_signed_codes":array(code,maximum=200)}
 
+    station_errors = array(obj({"bill_code": code, "reason": {"type": "string", "pattern": "^(not_found|ambiguous)$"}}), maximum=200)
+
+    def receipt_schema(fields):
+        return obj({**fields, "station_errors": station_errors}, list(fields))
+
     def operation(name, action, effect, input_schema, output_schema, *, projection=False):
         return ConnectorOperation(name=name,effect=effect,input_schema=input_schema,output_schema=output_schema,
             handler=reviewed_connector_handler(reviewed,tool=SCAN_TOOL,
@@ -36,10 +41,11 @@ def build_scan_connectors(reviewed):
                     obj({"target_date":DATE,"page_size":{"type":"integer","minimum":1,"maximum":200},"cursor":CURSOR},["target_date","page_size"]),
                     obj({"items":array(obj({field:TEXT for field in _SCAN_SOURCE_FIELDS}),maximum=200),"next_cursor":CURSOR,"pagination_complete":BOOL})),
                 operation("submit","ronghui.scan_next.submit",Effect.EXTERNAL_WRITE,
-                    obj({"items":{**array(obj({"bill_code":code,"station_name":TEXT}),maximum=200),"minItems":1}}),
-                    obj({**receipt,"postcondition":{"type":"string","pattern":"^uploaded_and_table_cleared$"}})),
-                operation("verify","ronghui.scan_next.verify",Effect.READ,obj(receipt),
-                    obj({**{key:value for key,value in receipt.items() if key!="operation_id"},"verified":BOOL,
+                    obj({"items":{**array(obj({"bill_code":code,"station_name":TEXT}),maximum=200),"minItems":1},
+                         "skip_station_errors": BOOL}, ["items"]),
+                    receipt_schema({**receipt,"postcondition":{"type":"string","pattern":"^uploaded_and_table_cleared$"}})),
+                operation("verify","ronghui.scan_next.verify",Effect.READ,receipt_schema(receipt),
+                    receipt_schema({**{key:value for key,value in receipt.items() if key!="operation_id"},"verified":BOOL,
                         "postcondition":{"type":"string","pattern":"^server_ledger_verified$"},"readback_count":COUNT})),
             )),
         ConnectorDescriptor(service="connector.boyi.scan_projection@1",title="扫描快照",binding_kind=Kind.HOST_INTERNAL,account_role=None,allowed_systems=(),

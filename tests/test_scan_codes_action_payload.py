@@ -176,6 +176,7 @@ def test_scan_action_owns_classification_batching_verification_and_commit_order(
                 "items_sha256": digest,
                 "submitted": len(items),
                 "scanned": len(items) - len(skipped),
+                "station_errors": [],
                 "skipped_signed_codes": skipped,
                 "evidence_ref": f"evidence:submit:{digest}",
             }
@@ -185,6 +186,7 @@ def test_scan_action_owns_classification_batching_verification_and_commit_order(
                 "items_sha256": arguments["items_sha256"],
                 "submitted": arguments["submitted"],
                 "scanned": arguments["scanned"],
+                "station_errors": [],
                 "skipped_signed_codes": arguments["skipped_signed_codes"],
                 "postcondition": "server_ledger_verified",
                 "readback_count": arguments["scanned"],
@@ -514,6 +516,7 @@ def test_scan_stops_before_next_batch_when_postcondition_proof_changes():
                 "items_sha256": digest,
                 "submitted": 1,
                 "scanned": 1,
+                "station_errors": [],
                 "skipped_signed_codes": [],
                 "evidence_ref": "evidence:submit",
             }
@@ -523,6 +526,7 @@ def test_scan_stops_before_next_batch_when_postcondition_proof_changes():
                 "items_sha256": "0" * 64,
                 "submitted": 1,
                 "scanned": 1,
+                "station_errors": [],
                 "skipped_signed_codes": [],
                 "postcondition": "uploaded_and_table_cleared",
                 "evidence_ref": "evidence:verify",

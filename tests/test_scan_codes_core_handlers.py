@@ -524,7 +524,8 @@ def test_scan_next_verify_requires_a_fresh_context_bound_server_read():
     submit_calls = 0
     verify_calls = 0
 
-    def submit(descriptor, requested):
+    def submit(descriptor, requested, skip_station_errors):
+        assert not skip_station_errors
         nonlocal submit_calls
         submit_calls += 1
         assert descriptor["session_profile"] == "scan-profile"
@@ -622,7 +623,8 @@ def test_scan_next_operation_token_stays_within_signed_payload_limit_for_full_ba
         for index in range(50)
     ]
 
-    def submit(_descriptor, requested):
+    def submit(_descriptor, requested, skip_station_errors):
+        assert not skip_station_errors
         return {
             "ok": True,
             "stage": "done",
@@ -697,7 +699,7 @@ def test_scan_next_submit_rejects_ack_without_closed_postcondition(raw):
     handlers = build_host_primitive_handler_map(
         HostPrimitivePorts(
             describe_account=_descriptor,
-            scan_next_submit=lambda descriptor, items: raw,
+            scan_next_submit=lambda descriptor, items, skip_station_errors: raw,
             scan_next_verify=lambda descriptor, items, started, finished: {
                 "ok": True,
                 "verified": True,
@@ -764,6 +766,7 @@ def test_production_scan_next_calls_low_level_run_flow_and_never_whole_tool():
 
     assert result["scanned"] == 1
     assert run_flow.call_args.kwargs == {
+        "skip_station_errors": False,
         "items": items,
         "session_profile": "scan-profile",
     }

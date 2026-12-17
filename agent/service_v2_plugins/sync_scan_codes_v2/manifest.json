@@ -3,8 +3,8 @@
   "runtime_model": "service_v2",
   "plugin_id": "sync_scan_codes_v2",
   "name": "扫描",
-  "version": "2.0.4",
-  "description": "分页读取扫描数据并生成预览；确认后重读来源、逐批提交、核验并保存扫描快照。",
+  "version": "2.0.5",
+  "description": "确认后保存到货快照。跳过下一站无匹配或重名的子单，逐批提交并核实其余发件扫描，列出异常单号和原因。",
   "host_api": {
     "minimum": "2.0.0",
     "maximum_exclusive": "3.0.0"

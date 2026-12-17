@@ -112,7 +112,7 @@ DeliveryProjectionPort = Callable[
     [list[str], str], Mapping[str, Any]
 ]
 ScanNextSubmitPort = Callable[
-    [Mapping[str, Any], list[dict[str, str]]], Mapping[str, Any]
+    [Mapping[str, Any], list[dict[str, str]], bool], Mapping[str, Any]
 ]
 ScanNextVerifyPort = Callable[
     [Mapping[str, Any], list[dict[str, str]], str, str], Mapping[str, Any]
@@ -1725,7 +1725,10 @@ class _HostPrimitiveHandlers:
         port = self._ports.scan_next_submit
         if port is None:
             raise _error("scan-next primitive is unavailable", "BROKER_ACTION_UNAVAILABLE")
-        values = _strict_arguments(arguments, {"items"})
+        values = _strict_arguments(arguments, {"items", "skip_station_errors"})
+        skip_station_errors = values.get("skip_station_errors", False)
+        if type(skip_station_errors) is not bool:
+            raise _error("invalid station error policy", "BROKER_ARGUMENT_INVALID")
         items = _strict_record_list(
             values.get("items"),
             fields=_SCAN_NEXT_FIELDS,
@@ -1747,7 +1750,7 @@ class _HostPrimitiveHandlers:
         self._authorize_capability(descriptor, "ronghui_scan")
         self._mark_write_started(context)
         try:
-            raw = port(descriptor, normalized)
+            raw = port(descriptor, normalized, skip_station_errors)
         except PluginExecutionError as exc:
             if exc.code == "WRITE_OUTCOME_UNKNOWN":
                 raise
@@ -1851,12 +1854,22 @@ class _HostPrimitiveHandlers:
             _text(value, "skipped_signed_code", maximum=128)
             for value in skipped_raw
         ]
+        station_errors = detail.get("station_errors", None if skip_station_errors else [])
         if (
-            "" in skipped_codes
-            or len(scanned_codes) != len(set(scanned_codes))
-            or len(skipped_codes) != len(set(skipped_codes))
-            or set(scanned_codes) & set(skipped_codes)
-            or set(scanned_codes) | set(skipped_codes) != set(requested)
+            not isinstance(station_errors, list)
+            or (station_errors and not skip_station_errors)
+            or any(
+                not isinstance(row, dict) or set(row) != {"bill_code", "reason"}
+                or not isinstance(row["bill_code"], str)
+                or row["reason"] not in ("not_found", "ambiguous")
+                for row in station_errors
+            )
+        ):
+            raise _error("invalid station error proof", "WRITE_OUTCOME_UNKNOWN")
+        accounted = scanned_codes + skipped_codes + [row["bill_code"] for row in station_errors]
+        if (
+            len(accounted) != len(requested)
+            or set(accounted) != set(requested)
             or total_scanned != len(scanned_codes)
         ):
             raise _error(
@@ -1881,7 +1894,7 @@ class _HostPrimitiveHandlers:
             "submitted": len(normalized),
             "scanned": len(scanned_codes),
             "skipped_sha256": hashlib.sha256(
-                canonical_json_bytes(skipped_codes)
+                canonical_json_bytes([skipped_codes, station_errors])
             ).hexdigest(),
             "postcondition": "uploaded_and_table_cleared",
             "scanned_items": scanned_items,
@@ -1896,6 +1909,7 @@ class _HostPrimitiveHandlers:
             "submitted": len(normalized),
             "scanned": len(scanned_codes),
             "skipped_signed_codes": skipped_codes,
+            **({"station_errors": station_errors} if skip_station_errors else {}),
             "postcondition": "uploaded_and_table_cleared",
         }
         return {
@@ -1923,6 +1937,7 @@ class _HostPrimitiveHandlers:
                 "submitted",
                 "scanned",
                 "skipped_signed_codes",
+                "station_errors",
             },
         )
         proof = self._codec.decode(
@@ -1951,8 +1966,11 @@ class _HostPrimitiveHandlers:
             _text(value, "skipped_signed_code", maximum=128)
             for value in skipped_raw
         ]
+        station_errors = values.get("station_errors", [])
+        if not isinstance(station_errors, list):
+            raise _error("invalid station errors", "BROKER_ARGUMENT_INVALID")
         skipped_sha256 = hashlib.sha256(
-            canonical_json_bytes(skipped_codes)
+            canonical_json_bytes([skipped_codes, station_errors])
         ).hexdigest()
         if (
             proof.get("v") != 2
@@ -1961,7 +1979,7 @@ class _HostPrimitiveHandlers:
             or proof.get("scanned") != scanned
             or proof.get("skipped_sha256") != skipped_sha256
             or proof.get("postcondition") != "uploaded_and_table_cleared"
-            or scanned + len(skipped_codes) != submitted
+            or scanned + len(skipped_codes) + len(station_errors) != submitted
         ):
             raise _error(
                 "scan-next verification proof changed",
@@ -2062,6 +2080,7 @@ class _HostPrimitiveHandlers:
             "submitted": submitted,
             "scanned": scanned,
             "skipped_signed_codes": skipped_codes,
+            **({"station_errors": station_errors} if "station_errors" in values else {}),
             "postcondition": "server_ledger_verified",
             "readback_count": scanned,
         }

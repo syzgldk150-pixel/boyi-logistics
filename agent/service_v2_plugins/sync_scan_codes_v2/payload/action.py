@@ -469,16 +469,22 @@ def _batch_plan(
     return batches, len(items) - scheduled
 
 
+_STATION_REASONS = {
+    "not_found": "融辉未找到同名下一站",
+    "ambiguous": "融辉同名下一站对应多个网点编号",
+}
+
+
 def _submitted_batch(
     items: list[dict[str, str]],
     broker: Callable[..., object],
-) -> tuple[int, list[str], list[str]]:
+) -> tuple[int, list[str], list[dict[str, str]], list[str]]:
     submit = _object(
         broker(
             "browser.invoke",
             action="ronghui.scan_next.submit",
             role=_ACCOUNT_ROLE,
-            arguments={"items": items},
+            arguments={"items": items, "skip_station_errors": True},
         ),
         "scan-next submit result",
     )
@@ -488,6 +494,7 @@ def _submitted_batch(
     submitted = submit.get("submitted")
     scanned = submit.get("scanned")
     skipped = submit.get("skipped_signed_codes")
+    station_errors = submit.get("station_errors")
     if (
         not operation_id
         or items_sha256 != expected_sha256
@@ -497,18 +504,26 @@ def _submitted_batch(
         or isinstance(scanned, bool)
         or not isinstance(scanned, int)
         or not isinstance(skipped, list)
+        or not isinstance(station_errors, list)
+        or any(
+            not isinstance(row, dict) or set(row) != {"bill_code", "reason"}
+            or not isinstance(row["bill_code"], str)
+            or not isinstance(row["reason"], str) or row["reason"] not in _STATION_REASONS
+            for row in station_errors
+        )
     ):
         raise ValueError("scan-next submit proof is invalid")
     skipped_codes = [
         _text(item, "skipped_signed_code", maximum=128)
         for item in skipped
     ]
-    requested_codes = {item["bill_code"] for item in items}
+    destinations = {item["bill_code"]: item["station_name"] for item in items}
+    excluded = skipped_codes + [row["bill_code"] for row in station_errors]
     if (
-        "" in skipped_codes
-        or len(skipped_codes) != len(set(skipped_codes))
-        or not set(skipped_codes).issubset(requested_codes)
-        or scanned + len(skipped_codes) != len(items)
+        scanned < 0
+        or len(excluded) != len(set(excluded))
+        or not set(excluded).issubset(destinations)
+        or scanned + len(excluded) != len(items)
     ):
         raise ValueError("scan-next submitted identities are inconsistent")
     verify = _object(
@@ -522,6 +537,7 @@ def _submitted_batch(
                 "submitted": submitted,
                 "scanned": scanned,
                 "skipped_signed_codes": skipped_codes,
+                "station_errors": station_errors,
             },
         ),
         "scan-next verification",
@@ -532,6 +548,7 @@ def _submitted_batch(
         or verify.get("submitted") != submitted
         or verify.get("scanned") != scanned
         or verify.get("skipped_signed_codes") != skipped_codes
+        or verify.get("station_errors") != station_errors
         or verify.get("postcondition") != "server_ledger_verified"
         or verify.get("readback_count") != scanned
     ):
@@ -539,6 +556,11 @@ def _submitted_batch(
     return (
         scanned,
         skipped_codes,
+        [
+            {"bill_code": row["bill_code"], "station_name": destinations[row["bill_code"]],
+             "reason": _STATION_REASONS[row["reason"]]}
+            for row in station_errors
+        ],
         [
             broker_evidence_ref(submit, "scan-next submit"),
             broker_evidence_ref(verify, "scan-next verification"),
@@ -618,6 +640,7 @@ def run_action(
 
     scanned = 0
     skipped_signed_codes: list[str] = []
+    station_errors: list[dict[str, str]] = []
     projection_evidence_ref: str | None = None
     submit_evidence_refs: list[str] = []
     verification_evidence_refs: list[str] = []
@@ -645,8 +668,9 @@ def run_action(
         projection_evidence_ref = broker_evidence_ref(projection, "scan snapshot")
         evidence_refs.append(projection_evidence_ref)
         for batch in batches:
-            batch_scanned, skipped, batch_refs = _submitted_batch(batch, broker)
+            batch_scanned, skipped, errors, batch_refs = _submitted_batch(batch, broker)
             scanned += batch_scanned
+            station_errors.extend(errors)
             skipped_signed_codes.extend(skipped)
             evidence_refs.extend(batch_refs)
             submit_evidence_refs.append(batch_refs[0])
@@ -673,6 +697,8 @@ def run_action(
         "scanned": scanned,
         "skipped_signed_count": len(skipped_signed_codes),
         "skipped_signed_codes": skipped_signed_codes,
+        "station_error_count": len(station_errors),
+        "station_errors": station_errors,
         "evidence": {
             "source": "service_v2_plugin",
             "observed_at": observed_at,
@@ -735,6 +761,7 @@ def run_action(
                 "scheduled_items": scheduled,
                 "scanned": scanned,
                 "skipped_signed_count": len(skipped_signed_codes),
+                "station_error_count": len(station_errors),
                 "submit_evidence_refs": submit_evidence_refs,
                 "verification_evidence_refs": verification_evidence_refs,
                 "external_write_attempted": bool(batches),

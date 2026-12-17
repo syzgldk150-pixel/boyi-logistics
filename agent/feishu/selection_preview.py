@@ -9,6 +9,7 @@ from typing import Any
 from agent.feishu_command_contract import is_scan_cancel_text, is_scan_confirm_text
 from agent.orchestration.models import OrchestrationError
 from agent.orchestration.scan_preview_binding import normalize_preview_invocation_id
+from feishu.automation_messages import automation_result_reply
 from shared.automation_preview_contract import PREVIEW_CONTRACT_VERSION, valid_preview_state, selection_limit
 
 
@@ -24,7 +25,7 @@ SCAN_PREVIEW_ERROR_MESSAGES = {
     "SCAN_PREVIEW_EXPIRED": "扫描预览已超过十五分钟，请重新发送“扫描”。",
     "SCAN_PREVIEW_STALE": "扫描数据已变化，请重新发送“扫描”后再确认。",
     "PROJECT_INVOCATION_STALE": "扫描项目配置已变化，请重新发送“扫描”。",
-    "SCAN_PREVIEW_ALREADY_CONSUMED": "该预览已提交过正式请求，请前往事项中心查看原任务。",
+    "SCAN_PREVIEW_ALREADY_CONSUMED": "该预览已提交过正式请求，请在自动化页面查看本次执行记录。",
     "REQUEST_ID_REUSED": "本次飞书事件标识已被使用，请重新发送“确认”。",
     "SCAN_PREVIEW_FORMAL_EXECUTION_DISABLED": "正式扫描尚未开放，本次没有写入第三方系统。",
     "SCAN_PREVIEW_CONTEXT_REQUIRED": "服务端扫描合同缺少预览上下文，正式执行已阻断。",
@@ -260,8 +261,55 @@ def scan_preview_error_message(error_code: Any) -> str:
     code = str(error_code or "").strip()
     return SCAN_PREVIEW_ERROR_MESSAGES.get(
         code,
-        "扫描请求结果暂时无法确定，请前往事项中心查看原任务。",
+        "扫描结果暂时无法确认，请在自动化页面核对本次执行记录，避免重复提交。",
     )
+
+
+def scan_formal_replies(result: dict[str, Any]) -> tuple[list[str], str]:
+    """Report only this invocation's verified counts and individual station exceptions."""
+    code = str(result.get("error_code") or "").strip()
+    if result.get("status") == "WRITE_OUTCOME_UNKNOWN" or code == "WRITE_OUTCOME_UNKNOWN":
+        return [
+            "正式扫描已停止，可能已有部分写入，尚未核实最终结果。"
+            "请在自动化页面查看本次执行记录，并核对融辉发件扫描记录，避免重复提交。"
+        ], "automation_project_write_outcome_unknown"
+    if code in SCAN_PREVIEW_ERROR_MESSAGES:
+        return [scan_preview_error_message(code)], f"scan_preview_formal_error:{code}"
+    payload = result.get("result")
+    data = payload.get("data") if isinstance(payload, dict) else result.get("output")
+    if result.get("status") != "COMPLETED" or not isinstance(data, dict) or "station_errors" not in data:
+        if code and result.get("status") == "COMPLETED":
+            return [scan_preview_error_message(code)], "scan_preview_confirmation_unknown"
+        text, kind = automation_result_reply(task_name="正式扫描", result=result)
+        return [text], kind
+    errors = data["station_errors"]
+    counts = [data.get(key) for key in (
+        "scheduled_items", "scanned", "skipped_signed_count", "station_error_count", "omitted_items"
+    )]
+    scheduled, scanned, skipped, failed, omitted = counts
+    if (
+        code or any(type(value) is not int or value < 0 for value in counts)
+        or not isinstance(errors, list) or len(errors) != failed
+        or scheduled != scanned + skipped + failed
+        or any(
+            not isinstance(row, dict) or any(
+                not isinstance(row.get(key), str) or not row[key].strip() or len(row[key]) > limit
+                for key, limit in (("bill_code", 128), ("station_name", 256), ("reason", 128))
+            ) for row in errors
+        )
+        or len({row["bill_code"] for row in errors}) != failed
+    ):
+        return [scan_preview_error_message("")], "scan_preview_confirmation_unknown"
+    title = "正式扫描已结束" if failed or omitted else "正式扫描已完成"
+    lines = [f"{title}，已扫描并核实 {scanned} 件。", f"已签收或今日已扫跳过 {skipped} 件，异常跳过 {failed} 件。"]
+    if omitted:
+        lines.append(f"另有 {omitted} 件未排入本次扫描。")
+    if errors:
+        lines.append("以下子单未做发件扫描，请核实是否错到。")
+        for row in errors:
+            bill, station, reason = (" ".join(row[key].split()) for key in ("bill_code", "station_name", "reason"))
+            lines.append(f"{bill}｜{station}｜{reason}")
+    return split_text_chunks(lines), "scan_formal_with_exceptions" if failed else "automation_project_completed"
 
 
 def scan_preview_ttl(projection: dict[str, Any]) -> int:

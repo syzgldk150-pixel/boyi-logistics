@@ -49,28 +49,39 @@ def test_scan_real_zip_console_preview_stays_read_only(tmp_path, entrypoint):
     assert not host.receipts
 
 
-@pytest.mark.parametrize("entrypoint", ["console", "webhook"])
+@pytest.mark.parametrize("entrypoint", ["console", "webhook", "feishu"])
 def test_scan_zip_formal_uses_host_confirmed_plan_and_fresh_readback(tmp_path, entrypoint):
     row = {"bill_code":"R123456789010001","destination":"A站","scan_type":"到货",
            "scan_time":"2026-09-11 08:00:00","scan_site":"大祥S站"}
+    rows = [row]
+    if entrypoint == "feishu":
+        rows = [{**row, "bill_code": f"R12345678901{i:04d}", "destination": "A错到站" if i == 1 else "B站"}
+                for i in range(1, 403)]
+
+    def source(account, day, page, size):
+        records = rows[page * size:(page + 1) * size]
+        return {"items": records, "returned": len(records), "total": len(rows), "total_authoritative": True}
+
     writes = []
     def snapshot(records, day):
         writes.append(("snapshot",records))
         return {"ok":True,"verified":True,"record_count":len(records),"readback_count":len(records),
             "identities_sha256":hashlib.sha256(canonical_json_bytes(sorted(records,key=lambda row:row["raw_code"]))).hexdigest()}
-    def submit(_account,items):
-        writes.append(("scan",items))
+    def submit(_account,items,skip_station_errors):
+        assert skip_station_errors is True
+        scanned = [item for item in items if item["station_name"] != "A错到站"]
+        errors = [{"bill_code": item["bill_code"], "reason": "not_found"} for item in items if item not in scanned]
+        writes.append(("scan",scanned))
         return {"ok":True,"stage":"done","write_started_at":"2026-09-11T00:00:00+00:00",
             "write_finished_at":"2026-09-11T00:00:05+00:00","detail":{"items":items,
-            "stations":[{"station_name":"A站","count":len(items),"bill_codes":[item["bill_code"] for item in items]}],
-            "total_scanned":len(items),"skipped_signed_codes":[]}}
+            "stations":[{"station_name":scanned[0]["station_name"],"count":len(scanned),"bill_codes":[item["bill_code"] for item in scanned]}],
+            "total_scanned":len(scanned),"skipped_signed_codes":[],"station_errors":errors}}
     def verify(_account,items,start,end):
         assert items == writes[-1][1]
         writes.append(("readback",items))
         return {"ok":True,"verified":True,"record_count":len(items),
                 "identities_sha256":hashlib.sha256(canonical_json_bytes(items)).hexdigest()}
-    fixture = _host(scan_read_page=lambda *_:{"items":[row],"returned":1,"total":1,"total_authoritative":True},
-        replace_scan_snapshot=snapshot,scan_next_submit=submit,scan_next_verify=verify)
+    fixture = _host(scan_read_page=source, replace_scan_snapshot=snapshot,scan_next_submit=submit,scan_next_verify=verify)
     host = PackagedConnectorHost(tmp_path,"sync_scan_codes_v2",fixture.registry,fixture.context)
     arguments = {"target_date":"2026-09-11"}
     preview = host.execute({**arguments,"dry_run":True},operation="preview",entrypoint=entrypoint)
@@ -78,8 +89,68 @@ def test_scan_zip_formal_uses_host_confirmed_plan_and_fresh_readback(tmp_path, e
     formal = _confirm(host,preview,arguments,scan=True)
     result = host.execute(formal,operation="execute",entrypoint=entrypoint)
     assert result["status"] == "SUCCESS", (result, writes)
-    assert [item[0] for item in writes] == ["snapshot","scan","readback"]
-    assert len(host.receipts) == 2  # Each actual write starts exactly once.
+    batches = 3 if entrypoint == "feishu" else 1
+    assert [item[0] for item in writes] == ["snapshot"] + ["scan", "readback"] * batches
+    assert len(host.receipts) == 1 + batches
+    if entrypoint == "feishu":
+        assert [len(batch) for op, batch in writes if op == "readback"] == [199, 200, 2]
+        assert result["data"]["scanned"] == 401
+        assert result["data"]["station_error_count"] == 1
+        assert result["data"]["station_errors"][0]["bill_code"] == rows[0]["bill_code"]
+
+
+@pytest.mark.parametrize("batch_size, include_valid", [(1, True), (200, True), (200, False)])
+def test_scan_zip_station_errors_keep_snapshot_and_only_upload_resolved_bills(tmp_path, batch_size, include_valid):
+    from unittest.mock import patch
+    from plugin_core_adapters.host_primitives import _scan_next_submit, _scan_next_verify
+    from tests.v32_acceptance.daily_protocol import CHILD_CODE, STATION, DailyProtocol
+    from feishu.selection_preview import scan_formal_replies
+
+    class StationLookup(DailyProtocol):
+        def handle(self, path, query, arguments):
+            if query.get("id") == ["FIND_SCAN_SEND_SITE_COMBOBOX_NEW"] and query.get("key") == ["A错到站"]:
+                return {"data": [], "total": 0}
+            return super().handle(path, query, arguments)
+
+    missed = "R123456789010002"
+    rows = [{"bill_code": missed, "destination": "A错到站", "scan_type": "到货",
+             "scan_time": "2026-09-11 08:00:00", "scan_site": "测试站"}]
+    if include_valid:
+        rows.append({**rows[0], "bill_code": CHILD_CODE, "destination": STATION})
+    snapshots = []
+
+    def snapshot(records, day):
+        snapshots.append(records)
+        return {"ok": True, "verified": True, "record_count": len(records), "readback_count": len(records),
+                "identities_sha256": hashlib.sha256(canonical_json_bytes(sorted(records, key=lambda r: r["raw_code"]))).hexdigest()}
+
+    def descriptor(account):
+        assert account == "scan-account"
+        return {"account_id": account, "system": "ronghui", "session_profile": "v32-daily-profile"}
+
+    with StationLookup() as boundary, boundary.authentication_boundaries(), patch(
+        "tests.test_scan_connectors_v2._descriptor", descriptor
+    ):
+        fixture = _host(scan_read_page=lambda *_: {"items": rows, "returned": len(rows), "total": len(rows),
+                                                   "total_authoritative": True},
+                        replace_scan_snapshot=snapshot, scan_next_submit=_scan_next_submit, scan_next_verify=_scan_next_verify)
+        host = PackagedConnectorHost(tmp_path, "sync_scan_codes_v2", fixture.registry, fixture.context)
+        args = {"target_date": "2026-09-11", "batch_size": batch_size}
+        preview = host.execute({**args, "dry_run": True}, operation="preview", entrypoint="feishu")
+        assert not boundary.requests and not snapshots
+        formal = _confirm(host, preview, args, scan=True)
+        result = host.execute(formal, operation="execute", entrypoint="feishu")
+        assert result["status"] == "SUCCESS", result
+        assert host.verified_outcome.accepted
+        assert len(snapshots) == 1 and {row["raw_code"] for row in snapshots[0]} == {row["bill_code"] for row in rows}
+        assert [row["BILL_CODE"] for row in boundary.ledger] == ([CHILD_CODE] if include_valid else [])
+        data = result["data"]
+        assert data["scanned"] == int(include_valid) and data["skipped_signed_count"] == 0
+        assert data["station_error_count"] == 1
+        assert data["station_errors"] == [{"bill_code": missed, "station_name": "A错到站", "reason": "融辉未找到同名下一站"}]
+        messages, _ = scan_formal_replies({"status": "COMPLETED", "result": result})
+        assert missed in messages[0] and "A错到站" in messages[0] and "未找到同名下一站" in messages[0]
+        assert f"已扫描并核实 {int(include_valid)} 件" in messages[0]
 
 
 def test_self_pickup_zip_preview_selects_both_accounts_and_confirms_real_operations(tmp_path):
