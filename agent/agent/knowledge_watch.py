@@ -86,7 +86,10 @@ async def run_daily(service: KnowledgeWatchService, *, clock: Callable[[], datet
     while True:
         await asyncio.sleep(seconds_until_next(clock()))
         try:
-            await asyncio.to_thread(service.scan, source="daily")
+            from agent.release_activity import activity
+            with activity("knowledge_scan") as ready:
+                if ready:
+                    await asyncio.to_thread(service.scan, source="daily")
         except KnowledgeWatchError as exc:
             logger.warning("daily knowledge scan skipped: %s", exc.code)
 

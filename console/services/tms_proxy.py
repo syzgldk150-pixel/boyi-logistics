@@ -1,6 +1,7 @@
 """Console application services grouped by business responsibility."""
 
 from console.app_support import *  # noqa: F403
+from console.services.original_page_grants import GrantStore
 from shared.manual_entry_contracts import canonical_manual_proxy_path, manual_proxy_request_allowed
 
 
@@ -8,7 +9,7 @@ class TmsProxyServiceMixin:
     _ORIGINAL_PAGE_TICKET_TTL_SECONDS = 30
     _ORIGINAL_PAGE_CAPABILITY_TTL_SECONDS = 30 * 60
 
-    def _original_page_state(self) -> tuple[threading.Lock, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    def _original_page_state(self) -> tuple[threading.Lock, dict | GrantStore, dict | GrantStore]:
         lock = getattr(self, "_original_page_state_lock", None)
         if lock is None:
             lock = threading.Lock()
@@ -21,10 +22,15 @@ class TmsProxyServiceMixin:
     def _request_host(handler: BaseHTTPRequestHandler) -> str:
         return str(handler.headers.get("Host") or "").strip().lower().split(":", 1)[0]
 
-    def _active_admin_session_for_original_page(self, session_id: str) -> dict[str, Any] | None:
-        if not session_id:
+    def _active_admin_session_for_original_page(
+        self, session_id: str, session_digest: str = ""
+    ) -> dict[str, Any] | None:
+        if session_digest:
+            session = self.repository.get_admin_session(session_digest, by_digest=True)
+        elif session_id:
+            session = self.repository.get_admin_session(session_id)
+        else:
             return None
-        session = self.repository.get_admin_session(session_id)
         if not session or not bool(session.get("is_active")):
             return None
         if self._coerce_datetime(session.get("expires_at")) <= datetime.now():
@@ -35,6 +41,9 @@ class TmsProxyServiceMixin:
         lock, tickets, capabilities = self._original_page_state()
         with lock:
             for store in (tickets, capabilities):
+                if isinstance(store, GrantStore):
+                    store.prune(now)
+                    continue
                 expired = [key for key, value in store.items() if float(value.get("expires_at") or 0) <= now]
                 for key in expired:
                     store.pop(key, None)
@@ -103,7 +112,9 @@ class TmsProxyServiceMixin:
             self._send_text(handler, HTTPStatus.UNAUTHORIZED, "原页授权已失效，请从运单录入重新打开。")
             return
         session_id = str(ticket_state.get("session_id") or "")
-        session = self._active_admin_session_for_original_page(session_id)
+        session = self._active_admin_session_for_original_page(
+            session_id, str(ticket_state.get("session_digest") or "")
+        )
         if not session:
             self._send_text(handler, HTTPStatus.UNAUTHORIZED, "后台登录会话已失效，请重新登录。")
             return
@@ -113,7 +124,7 @@ class TmsProxyServiceMixin:
         with lock:
             capabilities[capability] = {
                 "provider": provider,
-                "session_id": session_id,
+                "session_id": str(session.get("session_id") or session_id),
                 "expires_at": expires_at,
             }
         max_age = max(1, int(expires_at - now))
@@ -135,7 +146,9 @@ class TmsProxyServiceMixin:
         lock, _, capabilities = self._original_page_state()
         with lock:
             state = dict(capabilities.get(capability) or {})
-        session = self._active_admin_session_for_original_page(str(state.get("session_id") or ""))
+        session = self._active_admin_session_for_original_page(
+            str(state.get("session_id") or ""), str(state.get("session_digest") or "")
+        )
         if (
             not state
             or state.get("provider") != provider

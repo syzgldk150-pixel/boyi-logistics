@@ -23,9 +23,9 @@ from shared.plugin_invocation_repository import PluginInvocationRepository
 logger = logging.getLogger("agent.plugins")
 
 
-async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha, *, notify_wechat=None):
+async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha, *, notify_wechat=None, release=None):
     with release_phase("fixed_routes"):
-        repaired_routes = await drain_thread(
+        repaired_routes = () if release and release.standby else await drain_thread(
             repair_missing_fixed_automation_routes
         )
     if repaired_routes:
@@ -57,16 +57,19 @@ async def start_plugins(stack: AsyncExitStack, runtime, repository, release_sha,
             environ=os.environ,
             release_hold_provider=scheduler_release_hold_requested,
             reserved_feishu_command=is_reserved_feishu_command_text,
+            **({"resource_provider": release.workflow_resource} if release else {}),
         )
     # A sandbox check can fail after the broker has already started.
     stack.push_async_callback(plugin_runtime.stop)
     with release_phase("broker_sandbox"):
         await plugin_runtime.start()
+    if release and release.standby:
+        plugin_runtime.runtime_repository.verify_scheduler_only = True
     runtime.configure_tool_catalog(plugin_runtime.composite_catalog)
     return plugin_runtime, account_manager
 
 
-async def start_direct(stack: AsyncExitStack, calls: AsyncExitStack, repository, plugin_runtime, account_manager, lease):
+async def start_direct(stack: AsyncExitStack, calls: AsyncExitStack, repository, plugin_runtime, account_manager, lease, *, recover=True):
     direct_invocations = DirectPluginInvocationService(
         PluginInvocationRepository(repository),
         plugin_runtime.execution_router,
@@ -75,9 +78,12 @@ async def start_direct(stack: AsyncExitStack, calls: AsyncExitStack, repository,
         saved_resource_provider=get_saved_workflow_resource,
         account_validator=account_manager.require_active_binding_descriptor,
     )
-    await drain_thread(lease.check)
     calls.push_async_callback(direct_invocations.stop)
-    await direct_invocations.startup()
+    if recover:
+        await drain_thread(lease.check)
+        await direct_invocations.startup()
+    else:
+        direct_invocations.set_release_frozen(True)
     account_manager.set_credentials_change_guard(direct_invocations.begin_credentials_change)
     stack.callback(account_manager.set_credentials_change_guard, None)
     return direct_invocations

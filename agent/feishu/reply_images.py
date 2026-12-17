@@ -17,6 +17,8 @@ import logging
 import os
 from typing import Any, Awaitable, Callable, Iterable
 
+from feishu.release_delivery import send_tracked
+
 logger = logging.getLogger(__name__)
 
 PageRenderer = Callable[[str, int], bytes]
@@ -53,7 +55,7 @@ def bind_channel_image_sender(prefix: str, sender: ImageSender | None) -> None:
     _CHANNEL_IMAGE_SENDERS[prefix] = sender
 
 
-def _send_feishu_image_sync(receive_id: str, image: bytes, receive_id_type: str = "chat_id") -> None:
+def _send_feishu_image_sync(receive_id: str, image: bytes, receive_id_type: str = "chat_id") -> bool:
     import lark_oapi as lark
     from lark_oapi.api.im.v1 import (
         CreateImageRequest, CreateImageRequestBody, CreateMessageRequest, CreateMessageRequestBody,
@@ -71,6 +73,7 @@ def _send_feishu_image_sync(receive_id: str, image: bytes, receive_id_type: str 
         .content(json.dumps({"image_key": image_key})).build()).build())
     if not sent.success():
         raise RuntimeError(f"飞书图片发送失败（code={sent.code}）")
+    return True
 
 
 async def _send_image(receive_id: str, image: bytes) -> None:
@@ -78,7 +81,7 @@ async def _send_image(receive_id: str, image: bytes) -> None:
         if receive_id.startswith(prefix):
             await sender(receive_id, image)
             return
-    await asyncio.to_thread(_send_feishu_image_sync, receive_id, image)
+    await asyncio.to_thread(send_tracked, _send_feishu_image_sync, receive_id, image)
 
 
 def _reason(exc: BaseException) -> str:

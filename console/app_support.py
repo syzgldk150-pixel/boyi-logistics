@@ -1046,13 +1046,16 @@ class DocumentService:
             "total_ms": 0.0,
         }
 
-        self.repository.update_document(
+        if not self.repository.update_document(
             document_id,
+            expected_status="queued",
             status="processing",
             fields=fields,
             raw_ocr=raw_ocr,
             error_message="",
-        )
+        ):
+            # A second worker must never repeat a claimed or finished OCR call.
+            return
 
         try:
             preprocess_started_at = time.perf_counter()
@@ -1128,13 +1131,15 @@ class DocumentService:
 
         fields = self._build_initial_fields(template_spec)
         queue_attempts = int(document.get("raw_ocr", {}).get("queue", {}).get("attempts", 0))
-        self.repository.update_document(
+        if not self.repository.update_document(
             document_id,
+            expected_status=document["status"],
             fields=fields,
             raw_ocr=self._build_empty_raw_ocr(queue_attempts=queue_attempts),
             status="queued",
             error_message="",
-        )
+        ):
+            return ActionResult(ok=False, message="Document status changed. Refresh before reprocessing.")
         queued = self._enqueue_document(document_id)
         if not queued:
             message = "Reprocess failed: task queue is unavailable."

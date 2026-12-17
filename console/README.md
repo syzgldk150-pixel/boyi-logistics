@@ -14,7 +14,7 @@ Console 是 `boyi-logistics` 单仓中的 Web 控制台。它与 `agent/`、`sha
 - Console 源码：`/home/deng/projects/boyi-logistics/console`
 - Agent 源码：`/home/deng/projects/boyi-logistics/agent`
 - 共享契约与仓储：`/home/deng/projects/boyi-logistics/shared`
-- ECS 分拆部署目录：Console 为 `/home/boyce/console`，Agent 为 `/home/boyce/agent`
+- ECS 的配置与运行目录保留在 `/home/boyce/console` 和 `/home/boyce/agent`。V3 槽位从 `/home/boyce/releases/<SHA>/` 加载本次发布的代码。
 
 开发、测试和 Git 操作都从单仓根目录理解文件关系；不要再使用旧的并列仓路径。
 
@@ -141,9 +141,17 @@ wsl bash -lc 'cd /home/deng/projects/boyi-logistics/console && ./start_backend.s
 
 ## 生产与发布
 
-生产入口为 `https://boyi.homes`；Console 只监听 `127.0.0.1:8765`，由受控 Nginx 反向代理。统一发布入口为 [publish_to_ecs.ps1](../agent/deploy/publish_to_ecs.ps1)，完整命令见[发布手册](../agent/deploy/publish_to_ecs.md)。
+生产入口为 `https://boyi.homes`。Console 仅监听回环地址，由 Nginx 反向代理。统一发布入口为 [publish_to_ecs.ps1](../agent/deploy/publish_to_ecs.ps1)，完整命令见[发布手册](../agent/deploy/publish_to_ecs.md)。
 
-默认 `auto` 模式按变更范围选择 Console-only、Agent-only 或共享/迁移发布。发布成功后仍保留当次精确回滚包、上一版共享环境和数据库快照，直到业务验收完成；之后才允许独立清理。
+默认 `-Target auto` 按变更范围选择服务。普通和紧急发布均需验证在途业务与版本兼容性，遇到冲突保留旧服务。首次改造若需停服，须单独安排维护窗口。验收完成前保留精确回滚包、共享环境、数据库快照以及旧页面引用的静态目录。
+
+### V3 双槽运行约定
+
+- 槽位由部署器启动 `python -B -m console.app`，从 `BOYI_RELEASE_PORT` 读取端口，当前 A/B 为 `8765` 和 `8767`。Console 通过稳定的 `127.0.0.1:9000` 访问 Agent。未配置槽位时沿用本地启动方式。
+- `BOYI_CONSOLE_RUNTIME_DIR` 指向已有 `/home/boyce/console/runtime`，`BOYI_CONSOLE_CONFIG_DIR` 指向已有 `/home/boyce/console/config`。首次改造时先确认 `runtime/state/active_template.txt` 指向 `config/templates/` 中有效的 OCR 模板。候选只校验数据库结构、共享目录、模板、会话签名和服务认证配置，启动期间不建管理员、不启动 OCR、不回放历史任务。
+- 两槽共用 MySQL 管理员会话和固定的 `DOCFLOW_SESSION_SECRET`。原页票据与授权的摘要只保存在部署控制目录内的私有 `console-grants/`，兑换时原子消费一次，每次使用仍检查有效会话和权限。发布包不得覆盖运行文件、授权状态或配置。更换签名配置或数据库时应先安排维护并核对会话迁移。
+- `BOYI_CONSOLE_ASSET_ROOT` 指向 `/home/boyce/releases`。页面按 SHA 请求已激活版本的静态资源，支持旧页跨槽继续加载。请求准入最多等待 5 秒，超时明确返回 503，不自动重放写入。只有空闲监控流可以断开重连。在途操作、未完成 OCR 或无法核实状态均阻止普通切换。
+- 运行 `tests/test_v3_console_runtime.py` 验证跨槽登录、一次性授权、请求排空与激活。额外设置 `V3_NGINX` 为本地 Nginx 可执行文件的绝对路径后，`tests/test_v3_rehearsal.py` 可在临时端口演练真实代理切换、模拟业务写入和回滚。演练结果不能替代生产验证。
 
 更详细且具约束力的规则见 `console/AGENTS.md` 或 `console/CLAUDE.md`。
 

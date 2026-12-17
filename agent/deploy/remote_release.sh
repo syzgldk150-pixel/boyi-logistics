@@ -528,6 +528,10 @@ build_release_virtualenvs() {
       echo "Active shared dependency environment failed verification: ${release_venv}" >&2
       return 1
     fi
+    if [[ -e "${DEPLOY_ROOT}/v3/current.json" || "${BOYI_SLOT_OPERATION:-}" != "" ]]; then
+      echo "Refusing to overwrite an existing slot environment" >&2
+      return 1
+    fi
     rm -rf -- "${release_venv}"
   elif [[ -e "${release_venv}" ]]; then
     echo "Shared dependency environment path is not a directory: ${release_venv}" >&2
@@ -1124,7 +1128,7 @@ check_service_identity_smoke() {
   }
 
   BOYI_IDENTITY_ENV_FILE="${IDENTITY_ENV_FILE}" \
-    BOYI_DEPLOYED_ROOT="/home/boyce" \
+    BOYI_PROBE_PORT="${2:-9000}" BOYI_DEPLOYED_ROOT="${1:-/home/boyce}" \
     "${console_python}" - <<'PY'
 import json
 import os
@@ -1194,7 +1198,7 @@ try:
     )
     headers["X-Agent-Internal-Token"] = internal_token
     request = Request(
-        f"http://127.0.0.1:9000{request_target}",
+        f"http://127.0.0.1:{int(os.getenv('BOYI_PROBE_PORT', '9000'))}{request_target}",
         headers=headers,
         method="GET",
     )
@@ -1587,6 +1591,10 @@ run_release() {
   release_lap
   RELEASE_STAGE="acquire_release_lock"
   acquire_release_lock
+  if [[ -e "${DEPLOY_ROOT}/v3/current.json" || -L "${DEPLOY_ROOT}/v3/current.json" ]]; then
+    echo "maintenance=blocked reason=MANAGED_SLOTS" >&2
+    return 1
+  fi
   trap rollback ERR
   release_lap
   RELEASE_STAGE="validate_environment"
@@ -1726,5 +1734,9 @@ run_release() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  [[ "${BOYI_MAINTENANCE_WINDOW:-}" == "confirmed" ]] || {
+    echo "maintenance=blocked reason=WINDOW_NOT_CONFIRMED" >&2
+    exit 2
+  }
   run_release
 fi

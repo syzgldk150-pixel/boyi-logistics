@@ -14,7 +14,7 @@ from shared.async_work import drain_thread
 logger = logging.getLogger("agent.scheduler")
 
 
-async def prepare_scheduler(stack: AsyncExitStack, runtime, project_policy_service, plugin_runtime):
+async def prepare_scheduler(stack: AsyncExitStack, runtime, project_policy_service, plugin_runtime, *, prewarm=False):
     stack.callback(shutdown_scheduler)
     # Construct a stopped Scheduler and bind its strict projection callbacks
     # before runtime generation recovery. A PENDING_PROJECTION generation may
@@ -50,7 +50,7 @@ async def prepare_scheduler(stack: AsyncExitStack, runtime, project_policy_servi
     with release_phase("startup_health"):
         await drain_thread(plugin_runtime.health)
     default_full_auto = {"changed": 0}
-    if scheduler_release_hold_requested():
+    if not prewarm and scheduler_release_hold_requested():
         with release_phase("default_policies"):
             default_full_auto = await drain_thread(
                 project_policy_service.ensure_default_full_auto_policies

@@ -61,6 +61,7 @@ class ReceiptShareRuntime:
             connect=connect, nas=nas_store_from_settings(settings, role="RW"),
             read_photos=self._read_photos, fetch_image=self._fetch_image)
         self._task: asyncio.Task | None = None
+        self.release_frozen = False
         self._pending: set[asyncio.Task] = set()
 
     # Called from the refresh worker thread; platform reads run on the event loop's read lifecycle.
@@ -81,8 +82,13 @@ class ReceiptShareRuntime:
             return base64.b64decode(future.result(timeout=PLATFORM_READ_TIMEOUT_SECONDS + 30)["content_base64"])
         return b""  # not an allowed source: rejected as "not a picture" by the refresher
 
+    def release_busy(self) -> bool:
+        return self._lock.locked() or any(not task.done() for task in self._pending)
+
     async def refresh(self, share_id: int | None = None) -> list[Any]:
         async with self._lock:
+            if self.release_frozen:
+                raise RuntimeError("Receipt refresh paused for handover")
             outcomes = await asyncio.to_thread(self._refresher.refresh, share_id=share_id)
         for outcome in outcomes:
             logger.info("Receipt share refreshed share=%s state=%s waybills=%s new_images=%s items=%s backlog=%s",

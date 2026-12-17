@@ -197,14 +197,16 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    runtime_dir = MODULE_DIR / "runtime"
+    managed = "BOYI_RELEASE_SLOT" in os.environ
+    runtime_dir = Path(os.environ["BOYI_CONSOLE_RUNTIME_DIR"]) if managed else MODULE_DIR / "runtime"
+    config_dir = Path(os.environ["BOYI_CONSOLE_CONFIG_DIR"]) if managed else MODULE_DIR / "config"
     state_dir = runtime_dir / "state"
-    template_default = MODULE_DIR / "config" / "waybill_template.json"
-    templates_dir = MODULE_DIR / "config" / "templates"
+    template_default = config_dir / "waybill_template.json"
+    templates_dir = config_dir / "templates"
     agent_port = _env_int("AGENT_PORT", 9000)
     return Settings(
-        host=os.getenv("DOCFLOW_HOST", "127.0.0.1"),
-        port=_env_int("DOCFLOW_PORT", 8765),
+        host="127.0.0.1" if managed else os.getenv("DOCFLOW_HOST", "127.0.0.1"),
+        port=int(os.environ["BOYI_RELEASE_PORT"]) if managed else _env_int("DOCFLOW_PORT", 8765),
         app_title=os.getenv("DOCFLOW_APP_TITLE", "物流智能本地控制台"),
         runtime_dir=runtime_dir,
         state_dir=state_dir,
@@ -219,7 +221,7 @@ def load_settings() -> Settings:
         mysql_password=os.getenv("DOCFLOW_MYSQL_PASSWORD", os.getenv("AGENT_DB_PASS", "")),
         mysql_database=os.getenv("DOCFLOW_MYSQL_DATABASE", os.getenv("AGENT_DB_NAME", "")),
         mysql_ssl_ca=os.getenv("DOCFLOW_MYSQL_SSL_CA", os.getenv("AGENT_DB_SSL_CA", "")),
-        agent_base_url=(
+        agent_base_url="http://127.0.0.1:9000" if managed else (
             os.getenv("DOCFLOW_AGENT_BASE_URL", "").strip()
             or f"http://127.0.0.1:{agent_port}"
         ),

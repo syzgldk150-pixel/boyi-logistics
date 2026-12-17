@@ -5,6 +5,7 @@ BACKEND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${BACKEND_DIR}/.." && pwd)"
 PYTHON_EXE="${BACKEND_DIR}/.venv/bin/python"
 APP_PATH="${BACKEND_DIR}/app.py"
+CONSOLE_PYTHONPATH="${ROOT_DIR}:${ROOT_DIR}/agent"
 AGENT_START_SCRIPT="${ROOT_DIR}/agent/start_agent.sh"
 TUNNEL_HELPER="${ROOT_DIR}/agent/dev_local_tunnel.sh"
 SESSION_NAME="${CONSOLE_TMUX_SESSION:-codex-console}"
@@ -93,7 +94,7 @@ if [[ "${MODE}" == "foreground" ]]; then
   echo "Open http://127.0.0.1:${PORT}"
   echo "Press Ctrl+C to stop the server."
   cd "${BACKEND_DIR}"
-  exec "${PYTHON_EXE}" -u "${APP_PATH}"
+  exec env PYTHONPATH="${CONSOLE_PYTHONPATH}" "${PYTHON_EXE}" -u "${APP_PATH}"
 fi
 
 if ! command -v tmux >/dev/null 2>&1; then
@@ -106,7 +107,7 @@ stop_stale_processes
 sleep 1
 
 tmux new-session -d -s "${SESSION_NAME}" \
-  "cd '${BACKEND_DIR}' && exec '${PYTHON_EXE}' -u '${APP_PATH}' > '${BACKEND_DIR}/runtime/console-local.log' 2>&1"
+  "cd '${BACKEND_DIR}' && exec env PYTHONPATH='${CONSOLE_PYTHONPATH}' '${PYTHON_EXE}' -u '${APP_PATH}' > '${BACKEND_DIR}/runtime/console-local.log' 2>&1"
 
 if ! wait_for_health; then
   echo "[ERROR] console failed to become healthy at ${health_url}"

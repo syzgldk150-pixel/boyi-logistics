@@ -1130,11 +1130,26 @@ class DocumentServiceMixin:
         self._serve_file(handler, self.settings.runtime_dir, relpath)
 
     def _serve_static_file(self, handler: BaseHTTPRequestHandler, relpath: str) -> None:
-        normalized_path = relpath.replace("\\", "/")
+        root = MODULE_DIR / "static"
+        release = getattr(self, "release", None)
         request_path = str(getattr(handler, "path", "") or "")
-        versioned_request = "v" in parse_qs(urlparse(request_path).query, keep_blank_values=True)
+        query = parse_qs(urlparse(request_path).query, keep_blank_values=True)
+        versions = query.get("release", []) if release else []
+        if relpath.startswith("_release/"):
+            sha, _, relpath = relpath.removeprefix("_release/").partition("/")
+            versions.append(sha)
+        version = ""
+        if versions:
+            version = versions[0]
+            resolved = release.static_root(version) if release and len(versions) == 1 else None
+            if resolved is None:
+                self._send_text(handler, HTTPStatus.NOT_FOUND, "File not found.")
+                return
+            root = resolved
+        normalized_path = relpath.replace("\\", "/")
         immutable_asset = (
-            versioned_request
+            version
+            or "v" in query
             or normalized_path.startswith("vendor/")
             or normalized_path == "assets/boyi-logistics-logo-7e1f2994.webp"
         )
@@ -1143,7 +1158,7 @@ class DocumentServiceMixin:
             if immutable_asset
             else "public, max-age=3600, stale-while-revalidate=86400"
         )
-        self._serve_file(handler, MODULE_DIR / "static", relpath, cache_control=cache_control)
+        self._serve_file(handler, root, relpath, cache_control=cache_control, asset_version=version)
 
     def _serve_file(
         self,
@@ -1152,6 +1167,7 @@ class DocumentServiceMixin:
         relpath: str,
         *,
         cache_control: str | None = None,
+        asset_version: str = "",
     ) -> None:
         root = root.resolve()
         target = (root / Path(unquote(relpath))).resolve()
@@ -1182,6 +1198,8 @@ class DocumentServiceMixin:
         mime_type, _ = mimetypes.guess_type(str(target))
         with target.open("rb") as handle:
             payload = handle.read()
+        if asset_version:
+            payload = self.release.pin_dependencies(asset_version, target.name, payload)
         self._send_bytes(
             handler,
             HTTPStatus.OK,

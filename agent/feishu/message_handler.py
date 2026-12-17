@@ -45,6 +45,7 @@ from shared.automation_preview_contract import (
     normalize_scan_preview_projection as normalize_scan_preview_public_projection,
 )
 from agent.pending_actions import clear_pending, get_pending, set_pending
+from feishu import release_delivery
 from agent.orchestration.agent_confirmation import (
     AGENT_CONFIRMATION_REQUIRED,
     CONFIRMATION_TTL_SECONDS,
@@ -2903,7 +2904,7 @@ async def _reply_text(
         reply_type,
         len(str(text or "")),
     )
-    await asyncio.to_thread(_reply_text_sync, receive_id, text, receive_id_type)
+    await asyncio.to_thread(release_delivery.send_tracked, _reply_text_sync, receive_id, text, receive_id_type)
 
 
 def _extract_text(raw_content: Any) -> str:
@@ -2950,7 +2951,9 @@ def _reply_text_sync(receive_id: str, text: str, receive_id_type: str = "chat_id
 
     resp = client.im.v1.message.create(req)
     if not resp.success():
-        logger.error("发送消息失败: code=%s, msg=%s", resp.code, resp.msg)
+        logger.error("发送消息失败: code=%s", resp.code)
+        return False
+    return True
 
 
 def _submit_to_agent_loop(coro) -> Future:
@@ -2963,24 +2966,8 @@ def _submit_to_agent_loop(coro) -> Future:
 
 
 def _submit_with_future_callback(coro) -> None:
-    future = _submit_to_agent_loop(coro)
-    future.add_done_callback(_log_future_exception)
+    release_delivery.submit(_submit_to_agent_loop, coro)
 
 
 def _schedule_local_task(coro) -> None:
-    task = asyncio.create_task(coro)
-    task.add_done_callback(_log_task_exception)
-
-
-def _log_future_exception(future: Future):
-    try:
-        future.result()
-    except Exception as e:
-        logger.error("飞书异步任务失败: %s", str(e)[:200])
-
-
-def _log_task_exception(task: asyncio.Task):
-    try:
-        task.result()
-    except Exception as e:
-        logger.error("飞书本地异步任务失败: %s", str(e)[:200])
+    release_delivery.submit(asyncio.create_task, coro)

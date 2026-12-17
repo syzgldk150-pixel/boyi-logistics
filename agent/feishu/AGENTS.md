@@ -77,7 +77,7 @@
   - `error` 中若只是韵达/融辉校验接口读超时、连接重置、DNS/网络暂时不可达等瞬时网络失败，只回写后台账号状态和日志，不发送“登录态已断开”飞书告警
   - 平台 5xx/429 与百世快运的 `error`（百世菜单接口没能确认登录态，掉线才是 `expired`）连续 `TMS_SESSION_SERVER_ERROR_ALERT_ROUNDS` 轮才提醒一次，文案写“校验连续 N 次失败、登录态可能仍有效”，不叫人扫码；推迟与发送日志带脱敏原因（2026-12-05）
   - 提醒目标优先使用配置的告警接收人，其次使用最近一次与机器人对话的群聊
-- **Feishu 单实例消费**：WebSocket 启动前由 `feishu/bot.py` 获取 MySQL `GET_LOCK('logistics_agent_feishu_ws_consumer', 0)` 租约；拿不到租约的实例不得消费飞书事件。MySQL 不可用时只允许本机文件锁兜底。
+- **Feishu 单实例消费**：WebSocket 启动前由 `feishu/bot.py` 获取 MySQL `GET_LOCK('logistics_agent_feishu_ws_consumer', 0)` 租约；拿不到租约的实例不得消费飞书事件。单实例模式下 MySQL 不可用时只允许本机文件锁兜底。双槽模式禁止绕过或降级消费租约。SDK 消费线程退出前不得释放租约，长连接缺少交付排空凭据时不得自动切换。Webhook 事件、发送与待确认操作由 release_delivery.py 计入发布阻断。
 
 ## 排查顺序
 

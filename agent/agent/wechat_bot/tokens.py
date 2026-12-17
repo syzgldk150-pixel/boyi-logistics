@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agent.wechat_bot.receipts import ReceiptJournal
+
 _DEVICE_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "state" / "wechat_bot"
 
@@ -16,6 +18,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "state" / "wechat_bot"
 class WeChatTokenStore:
     def __init__(self, root: Path = DEFAULT_ROOT):
         self._root = Path(root)
+        self.receipts = ReceiptJournal(self._root)
 
     def _dir(self, device_id: str) -> Path:
         if not _DEVICE_ID_RE.fullmatch(str(device_id)):
@@ -59,9 +62,14 @@ class WeChatTokenStore:
         return data
 
     def load_cursor(self, device_id: str) -> str:
-        data = self._read(self._dir(device_id) / "cursor.json") or {}
-        value = data.get("get_updates_buf")
-        return value if isinstance(value, str) else ""
+        path = self._dir(device_id) / "cursor.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return ""
+        if not isinstance(data, dict) or not isinstance(data.get("get_updates_buf"), str) or not data["get_updates_buf"]:
+            raise ValueError("invalid WeChat cursor")
+        return data["get_updates_buf"]
 
     def save_cursor(self, device_id: str, buf: str) -> None:
         self._write(self._dir(device_id) / "cursor.json", {"get_updates_buf": buf})

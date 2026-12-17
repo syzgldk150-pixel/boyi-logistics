@@ -48,6 +48,14 @@ def websocket_lease_active() -> bool:
     return _lease_conn is not None or _lease_lock_fd is not None
 
 
+def websocket_delivery_unverified() -> bool:
+    # SDK start() has no drain acknowledgement. Even an idle thread can have
+    # received an event that has not reached the application callback yet.
+    configured = bool(os.getenv("FEISHU_APP_ID") or os.getenv("FEISHU_APP_SECRET"))
+    return bool((websocket_enabled() and configured) or websocket_lease_active()
+                or _running or (_ws_thread is not None and _ws_thread.is_alive()))
+
+
 def _db_connect_for_lease():
     import pymysql
 
@@ -92,9 +100,13 @@ def _acquire_local_lease(owner: str) -> bool:
 def _acquire_ws_lease() -> bool:
     global _lease_conn, _lease_owner
     if str(os.getenv("FEISHU_WS_LEASE_DISABLED") or "").strip().lower() in {"1", "true", "yes"}:
+        if os.getenv("BOYI_RELEASE_SLOT"):
+            logger.error("双槽模式禁止禁用飞书消费租约")
+            return False
         logger.warning("Feishu WebSocket 租约已禁用")
         return True
     owner = f"{socket.gethostname()}:{os.getpid()}"
+    conn = None
     try:
         conn = _db_connect_for_lease()
         with conn.cursor() as cur:
@@ -110,7 +122,12 @@ def _acquire_ws_lease() -> bool:
         logger.warning("Feishu WebSocket MySQL 租约已被其他实例持有，跳过启动 owner=%s", owner)
         return False
     except Exception as exc:
-        logger.warning("Feishu WebSocket MySQL 租约获取失败，降级本机锁: %s", str(exc)[:160])
+        if conn is not None:
+            conn.close()
+        if os.getenv("BOYI_RELEASE_SLOT"):
+            logger.error("双槽模式获取飞书消费租约失败，未启动消费者")
+            return False
+        logger.warning("Feishu WebSocket MySQL 租约获取失败，降级本机锁: %s", type(exc).__name__)
         _lease_owner = owner
         return _acquire_local_lease(owner)
 
@@ -159,7 +176,7 @@ async def start_feishu_ws(agent_core):
         logger.warning("飞书 App ID/Secret 未配置，跳过飞书连接")
         return
 
-    if _running and _ws_thread and _ws_thread.is_alive():
+    if _ws_thread and _ws_thread.is_alive():
         logger.info("飞书 WebSocket 已在运行，跳过重复启动")
         return
 
@@ -201,6 +218,9 @@ async def stop_feishu_ws():
     _running = False
     if _agent_core:
         _agent_core.set_feishu_connected(False)
+    if _ws_thread is not None and _ws_thread.is_alive():
+        logger.warning("飞书线程尚未退出，租约由消费线程持有至退出")
+        return
     _release_ws_lease()
     logger.info("飞书 WebSocket 已断开")
 

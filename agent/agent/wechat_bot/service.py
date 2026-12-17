@@ -95,6 +95,10 @@ class WeChatBotService:
         self._on_revoked = on_revoked
         self._logins: dict[str, LoginSession] = {}
 
+    def release_pending_count(self) -> int:
+        return sum(s.status not in {"confirmed", "failed"} or (s.task is not None and not s.task.done())
+                   for s in self._logins.values())
+
     def bind_channel(self, *, on_bound, on_revoked) -> None:
         self._on_bound, self._on_revoked = on_bound, on_revoked
 

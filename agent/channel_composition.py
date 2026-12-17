@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 
-from feishu.bot import bind_agent_runtime, start_feishu_ws, stop_feishu_ws, websocket_enabled
+from feishu.bot import bind_agent_runtime, start_feishu_ws, stop_feishu_ws, websocket_delivery_unverified, websocket_enabled
 from feishu.message_handler import (
     bind_automation_project_entrypoints, bind_feishu_binding_runtime, bind_service_v2_feishu_dispatcher,
 )
@@ -21,13 +21,19 @@ def bind_dispatchers(stack: AsyncExitStack, entrypoints, bindings, dispatcher) -
         stack.callback(bind, None)
 
 
-async def start_channels(stack: AsyncExitStack, runtime, pool, identities) -> WeChatBotRuntime:
+async def start_channels(stack: AsyncExitStack, runtime, pool, identities, *, prepare_only=False, candidate=False) -> WeChatBotRuntime:
+    if candidate and (not prepare_only or websocket_delivery_unverified()):
+        raise RuntimeError("Cannot prove Feishu delivery safety before candidate activation")
     bind_agent_runtime(runtime, asyncio.get_running_loop())
     stack.callback(bind_agent_runtime, None)
-    if websocket_enabled():
+    if not candidate and websocket_enabled():
         stack.push_async_callback(stop_feishu_ws)
         await start_feishu_ws(runtime)
     wechat = WeChatBotRuntime(connect=pool, lease_connect=pool.unpooled, identities=identities)
     stack.push_async_callback(wechat.stop)
-    wechat.start()
+    if prepare_only:
+        if not await wechat.channel.prepare_for_activation():
+            raise RuntimeError("WeChat consumer lease unavailable for managed Agent")
+    else:
+        wechat.start()
     return wechat

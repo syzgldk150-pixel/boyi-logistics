@@ -37,6 +37,7 @@ class Workstation:
         self.gateway, self.track, self.vault = service.gateway, service.track, service.vault
         self.background, self.alert = service.background, service.alert
         self.lock = asyncio.Lock()
+        self.reader = None
         self.ws = self.call = None
         self.last = 0
         self.last_error = ""
@@ -185,7 +186,11 @@ class Workstation:
                 self.last = started = checked = time.monotonic()
             await ws.send_text("READY")
             while self.ws is ws and self.online and time.monotonic() - started < 1810:
-                frame = await asyncio.wait_for(ws.receive_text(), 7)
+                self.reader = asyncio.create_task(ws.receive_text())
+                try:
+                    frame = await asyncio.wait_for(self.reader, 7)
+                finally:
+                    self.reader = None
                 if len(frame) > 1200 or "\n" in frame or "\r" in frame:
                     break
                 if time.monotonic() - checked > 5 or " RING " in frame:

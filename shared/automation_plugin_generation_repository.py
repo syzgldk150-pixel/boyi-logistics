@@ -204,9 +204,10 @@ class AutomationPluginGenerationRepositoryMixin(
         automation_id: str,
         *,
         dependency_ready: bool,
+        verify_only: bool = False,
     ) -> dict[str, Any]:
         return _set_project_dependency_scheduler_gate(
-            self, automation_id, dependency_ready=dependency_ready
+            self, automation_id, dependency_ready=dependency_ready, verify_only=verify_only
         )
 
     def get_project_runtime_row(

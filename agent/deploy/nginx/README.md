@@ -2,10 +2,12 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-12
+updated: 2026-12-18
 ---
 
 # Nginx 生产边界
+
+[双槽首次接管](../slots/README.md)从主站模板生成 5 处共用 boyi_console 上游的配置。由管理员在已确认窗口备份并安装。接管后不得直接用以下原单服务模板覆盖主站。仅允许固定路由助手切换 A/B，9000 只监听环回，禁止重试上游写请求，8766 分享站点保持独立。
 
 当前生产站点使用 `boyi.homes.conf`。主站 `https://boyi.homes` 保留 `SAMEORIGIN`，只有
 `https://www.boyi.homes/original/` 代理到 Console，供韵达/融辉原页在独立 origin 内运行；

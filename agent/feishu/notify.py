@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from feishu.release_delivery import send_tracked
+
 logger = logging.getLogger("feishu")
 
 _STATE_DIR = Path(__file__).resolve().parent / "state"
@@ -113,6 +115,10 @@ def send_text_sync(receive_id: str, text: str, receive_id_type: str = "chat_id")
         logger.warning("Feishu app credentials are missing; proactive alert skipped.")
         return False
 
+    return send_tracked(_send_configured, receive_id, text, receive_id_type, app_id, app_secret)
+
+
+def _send_configured(receive_id, text, receive_id_type, app_id, app_secret) -> bool:
     try:
         import lark_oapi as lark
         from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody

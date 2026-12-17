@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -134,3 +135,25 @@ def clear_pending(
         return None
     _, action = entry
     return dict(action)
+
+
+def release_pending_count() -> int:
+    """Read without pruning or writing. An unreadable snapshot cannot prove an idle channel."""
+    with _lock:
+        now = time.time()
+        pending = {key for records in (_volatile_pending, _pending)
+                   for key, (deadline, _) in records.items() if deadline >= now}
+        try:
+            with open(_state_file(), encoding="utf-8") as stream:
+                stored = json.load(stream)
+        except FileNotFoundError:
+            return len(pending)
+        if not isinstance(stored, dict):
+            raise ValueError("invalid pending action snapshot")
+        for key, entry in stored.items():
+            deadline = float(entry["expires_at"])
+            if not math.isfinite(deadline) or not isinstance(entry["action"], dict):
+                raise ValueError("invalid pending action record")
+            if deadline >= now:
+                pending.add(key)
+        return len(pending)

@@ -23,7 +23,7 @@ class DocumentTaskQueue:
         self._queued_ids: set[int] = set()
         self._processing_ids: set[int] = set()
         self._workers: list[threading.Thread] = []
-        self._stop_event = threading.Event()
+        self._stopping = False
 
     def start(self) -> None:
         if self._workers:
@@ -38,19 +38,22 @@ class DocumentTaskQueue:
             self._workers.append(worker)
 
     def stop(self) -> None:
-        self._stop_event.set()
-        for _ in self._workers:
-            self._queue.put(None)
+        with self._lock:
+            self._stopping = True
+            # Sentinels follow every accepted job. Do not silently abandon an
+            # upload or replace a worker still executing a provider call.
+            for _ in self._workers:
+                self._queue.put(None)
         for worker in self._workers:
-            worker.join(timeout=2)
+            worker.join()
         self._workers.clear()
 
     def enqueue(self, document_id: int) -> bool:
         with self._lock:
-            if document_id in self._queued_ids or document_id in self._processing_ids:
+            if self._stopping or document_id in self._queued_ids or document_id in self._processing_ids:
                 return False
             self._queued_ids.add(document_id)
-        self._queue.put(document_id)
+            self._queue.put(document_id)
         return True
 
     def snapshot(self) -> QueueSnapshot:
@@ -64,11 +67,8 @@ class DocumentTaskQueue:
             )
 
     def _worker_loop(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                document_id = self._queue.get(timeout=0.5)
-            except queue.Empty:
-                continue
+        while True:
+            document_id = self._queue.get()
             if document_id is None:
                 self._queue.task_done()
                 break

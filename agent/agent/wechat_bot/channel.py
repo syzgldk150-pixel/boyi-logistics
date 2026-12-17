@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import OrderedDict
+from contextvars import ContextVar
+from functools import wraps
 from typing import Any, Awaitable, Callable
 
-from agent.wechat_bot.ilink import LONG_POLL_TIMEOUT_SECONDS, STALE_TOKEN_ERRCODE, ILinkClient, ILinkError
+from agent.wechat_bot.ilink import LONG_POLL_TIMEOUT_SECONDS, STALE_TOKEN_ERRCODE, ILinkClient, ILinkError, PollTimeout
+from agent.wechat_bot.receipts import UnconfirmedDelivery
 from agent.wechat_bot.tokens import WeChatTokenStore
+from shared.async_work import drain_thread
 from shared.wechat_bot import (
     MESSAGE_TYPE_USER,
     first_image_item,
@@ -39,10 +42,35 @@ BACKOFF_DELAY_SECONDS = 30.0
 MAX_CONSECUTIVE_FAILURES = 3
 STALE_PAUSE_SECONDS = 3600.0
 ORPHAN_TOKEN_GRACE_SECONDS = 600.0
-SEEN_MESSAGES_PER_DEVICE = 200
+DRAIN_TIMEOUT_SECONDS = 1.5
 UNSUPPORTED_MEDIA_REPLY = "目前只支持文字和语音消息，请用文字描述要办理的事情。"
 
 Deliver = Callable[[str, str, str], Awaitable[None]]  # (actor_id, text, event_id)
+
+
+_delivery_failure = ContextVar("wechat_delivery_failure", default=None)
+
+
+def _tracked_send(function):
+    @wraps(function)
+    async def tracked(self, *args, **kwargs):
+        if self._released or self._closing:
+            self._failed_sends += 1
+            raise UnconfirmedDelivery("WeChat consumer released")
+        self._sending += 1
+        sent = False
+        try:
+            result = await function(self, *args, **kwargs)
+            sent = result is not False
+            return result
+        finally:
+            self._sending -= 1
+            if not sent:
+                self._failed_sends += 1
+                failed = _delivery_failure.get()
+                if failed is not None:
+                    failed.set()
+    return tracked
 
 
 class WeChatConsumerLease:
@@ -77,8 +105,13 @@ class WeChatConsumerLease:
         if self._connection is None:
             return False
         try:
-            self._connection.ping(reconnect=False)
-            return True
+            with self._connection.cursor() as cursor:
+                cursor.execute("SELECT IS_USED_LOCK(%s)=CONNECTION_ID() AS owned", (LEASE_NAME,))
+                row = cursor.fetchone()
+            if (row.get("owned") if isinstance(row, dict) else row[0]) == 1:
+                return True
+            self._drop()
+            return False
         except Exception:
             self._drop()
             return False
@@ -91,15 +124,18 @@ class WeChatConsumerLease:
             except Exception:
                 pass
 
-    def release(self) -> None:
+    def release(self) -> bool:
         if self._connection is None:
-            return
+            return False
         try:
             with self._connection.cursor() as cursor:
-                cursor.execute("SELECT RELEASE_LOCK(%s)", (LEASE_NAME,))
+                cursor.execute("SELECT RELEASE_LOCK(%s) AS released", (LEASE_NAME,))
+                row = cursor.fetchone()
+            return (row.get("released") if isinstance(row, dict) else row[0]) == 1
         except Exception:
-            pass
-        self._drop()
+            return False
+        finally:
+            self._drop()
 
 
 class WeChatChannelRuntime:
@@ -115,7 +151,12 @@ class WeChatChannelRuntime:
         self._pollers: dict[str, asyncio.Task] = {}
         self._states: dict[str, str] = {}
         self._contexts: dict[str, tuple[str, str]] = {}  # device_id -> (to_user_id, context_token)
-        self._seen: dict[str, OrderedDict[str, None]] = {}
+        self._reconcile_lock = asyncio.Lock()
+        self._lease_lock = asyncio.Lock()
+        self._paused = self._released = self._closing = False
+        self._sending = self._failed_sends = self._batches = 0
+        self._uncertain: set[str] = set()
+        self._receiving: dict[tuple[str, str], asyncio.Task] = {}
         self._handlers: set[asyncio.Task] = set()
         self._reconcile_task: asyncio.Task | None = None
         self._stopping = False
@@ -131,11 +172,12 @@ class WeChatChannelRuntime:
             self._reconcile_task.cancel()
             await asyncio.gather(self._reconcile_task, return_exceptions=True)
         for device_id in list(self._pollers):
-            await self._stop_poller(device_id, notify=True)
+            await self._stop_poller(device_id, notify=not self._released)
         for task in list(self._handlers):
             task.cancel()
         await asyncio.gather(*self._handlers, return_exceptions=True)
-        await asyncio.to_thread(self._lease.release)
+        async with self._lease_lock:
+            await drain_thread(self._lease.release)
 
     async def _reconcile_loop(self) -> None:
         while not self._stopping:
@@ -146,7 +188,13 @@ class WeChatChannelRuntime:
             await asyncio.sleep(RECONCILE_INTERVAL_SECONDS)
 
     async def reconcile(self) -> None:
-        held = await asyncio.to_thread(self._lease.alive) or await asyncio.to_thread(self._lease.acquire)
+        async with self._reconcile_lock:
+            if not self._paused and not self._stopping:
+                await self._reconcile()
+
+    async def _reconcile(self) -> None:
+        async with self._lease_lock:
+            held = await drain_thread(self._lease.alive) or await drain_thread(self._lease.acquire)
         if not held:
             for device_id in list(self._pollers):
                 await self._stop_poller(device_id, notify=False)
@@ -162,8 +210,70 @@ class WeChatChannelRuntime:
                 # covers a binding whose token is saved just before its row commits.
                 self._tokens.delete(device_id)
         for device_id, row in active.items():
+            if device_id in self._uncertain:
+                continue
             if device_id not in self._pollers or self._pollers[device_id].done():
                 self._pollers[device_id] = asyncio.create_task(self._poll(dict(row)), name=f"wechat-poll-{device_id}")
+
+    async def prepare_for_activation(self) -> bool:
+        """Lease-only step on a candidate that already holds the Agent lock."""
+        async with self._lease_lock:
+            if self._reconcile_task is not None or self._pollers or self._stopping or self._paused:
+                return False
+            if await drain_thread(self._tokens.receipts.outstanding):
+                return False
+            return await drain_thread(self._lease.acquire) and await drain_thread(self._lease.alive)
+
+    async def release_ready(self) -> bool:
+        async with self._lease_lock:
+            # Unconfirmed messages are business blockers, separate from lock
+            # ownership. They must not prevent the incumbent from serving again.
+            return not (self._paused or self._stopping or self._closing) and await drain_thread(self._lease.alive)
+
+    async def release_blockers(self) -> dict[str, int]:
+        receipts = await asyncio.to_thread(self._tokens.receipts.outstanding)
+        counts = {
+            "wechat_batches": self._batches,
+            "wechat_delivery": len(self._handlers),
+            "wechat_receipts": receipts,
+            "wechat_unconfirmed": len(self._uncertain),
+            "wechat_connectivity": sum(state in {"error", "session_expired"} for state in self._states.values()),
+            "wechat_sending": self._sending,
+            "wechat_failed_send": self._failed_sends,
+            "wechat_reconcile": int(self._reconcile_lock.locked()),
+        }
+        return {k: v for k, v in counts.items() if v}
+
+    async def freeze_for_handover(self) -> dict[str, int]:
+        if self._released:
+            return {}
+        if blockers := await self.release_blockers():
+            return blockers
+        # Give every outstanding long poll a chance to end naturally. Cancelling
+        # an HTTP receive cannot prove whether iLink has delivered a batch.
+        self._paused = True
+        if self._pollers:
+            done, waiting = await asyncio.wait(list(self._pollers.values()), timeout=DRAIN_TIMEOUT_SECONDS)
+            if waiting or any(t.cancelled() or t.exception() or t.result() is False for t in done):
+                return {"wechat_poll": len(waiting) or 1}
+        if blockers := await self.release_blockers():
+            return blockers
+        async with self._lease_lock:
+            self._closing = True
+            if self._sending or not await drain_thread(self._lease.release):
+                return {"wechat_lease": 1}
+            self._released = True
+        self._pollers.clear()
+        return {}
+
+    async def resume_after_handover(self) -> None:
+        if not self._paused:
+            return
+        self._paused = self._released = self._closing = False
+        await self.reconcile()
+        async with self._lease_lock:
+            if not await drain_thread(self._lease.alive):
+                raise RuntimeError("WeChat consumer ownership unverified")
 
     async def device_bound(self, device_id: str) -> None:
         await self.reconcile()
@@ -171,7 +281,6 @@ class WeChatChannelRuntime:
     async def device_revoked(self, device_id: str) -> None:
         await self._stop_poller(device_id, notify=True)
         self._contexts.pop(device_id, None)
-        self._seen.pop(device_id, None)
         self._states.pop(device_id, None)
         self._tokens.delete(device_id)
 
@@ -195,20 +304,25 @@ class WeChatChannelRuntime:
             logger.warning("WeChat device state not saved device_id=%s", device_id)
 
     # -- polling ---------------------------------------------------------
-    async def _poll(self, row: dict) -> None:
+    async def _poll(self, row: dict) -> bool | None:
         device_id = row["device_id"]
         credentials = self._tokens.load(device_id)
         if not credentials or credentials["ilink_bot_id"] != row["ilink_bot_id"]:
             logger.error("WeChat device has no matching bot token device_id=%s", device_id)
             await self._set_state(device_id, "session_expired")
-            return
+            return False
         base_url, token = credentials["base_url"], credentials["token"]
         await self._set_state(device_id, "connecting")
         await self._client.notify(base_url, token, start=True)
-        buf = self._tokens.load_cursor(device_id)
+        try:
+            buf = self._tokens.load_cursor(device_id)
+        except (ValueError, OSError):
+            self._uncertain.add(device_id)
+            logger.error("WeChat cursor unavailable, delivery paused")
+            return False
         timeout = LONG_POLL_TIMEOUT_SECONDS
         failures = 0
-        while not self._stopping:
+        while not self._stopping and not self._paused:
             try:
                 response = await self._client.get_updates(base_url, token, buf, timeout=timeout)
             except ILinkError as exc:
@@ -218,6 +332,8 @@ class WeChatChannelRuntime:
                 await asyncio.sleep(BACKOFF_DELAY_SECONDS if failures >= MAX_CONSECUTIVE_FAILURES else RETRY_DELAY_SECONDS)
                 failures = 0 if failures >= MAX_CONSECUTIVE_FAILURES else failures
                 continue
+            if isinstance(response, PollTimeout) and self._paused:
+                return False
             suggested = response.get("longpolling_timeout_ms")
             if isinstance(suggested, int) and suggested > 0:
                 timeout = min(max(suggested / 1000.0, 5.0), 120.0)
@@ -235,16 +351,39 @@ class WeChatChannelRuntime:
                 failures = 0 if failures >= MAX_CONSECUTIVE_FAILURES else failures
                 continue
             failures = 0
-            await self._set_state(device_id, "online")
-            new_buf = response.get("get_updates_buf")
-            if isinstance(new_buf, str) and new_buf and new_buf != buf:
-                buf = new_buf
-                self._tokens.save_cursor(device_id, buf)
-            for message in response.get("msgs") or ():
-                if isinstance(message, dict):
-                    await self._accept(row, message)
+            self._batches += 1
+            try:
+                if self._lease is not None and response.get("msgs"):
+                    async with self._lease_lock:
+                        if not await drain_thread(self._lease.alive):
+                            raise UnconfirmedDelivery("WeChat lease lost")
+                await self._set_state(device_id, "online")
+                messages = response.get("msgs", [])
+                if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+                    raise UnconfirmedDelivery("Invalid WeChat batch")
+                new_buf = response.get("get_updates_buf")
+                if messages and (not isinstance(new_buf, str) or not new_buf):
+                    raise UnconfirmedDelivery("WeChat batch missing cursor")
+                handlers = []
+                for message in messages:
+                    task = await self._accept(row, message, strict=True)
+                    if task is not None:
+                        handlers.append(task)
+                if handlers:
+                    results = await asyncio.gather(*handlers, return_exceptions=True)
+                    if any(isinstance(result, BaseException) for result in results):
+                        raise UnconfirmedDelivery("Incomplete WeChat batch")
+                if isinstance(new_buf, str) and new_buf and new_buf != buf:
+                    await drain_thread(self._tokens.save_cursor, device_id, new_buf)
+                    buf = new_buf
+            except Exception as exc:
+                self._uncertain.add(device_id)
+                logger.error("WeChat batch not acknowledged: %s", type(exc).__name__)
+                return
+            finally:
+                self._batches -= 1
 
-    async def _accept(self, row: dict, message: dict) -> None:
+    async def _accept(self, row: dict, message: dict, *, strict=False) -> asyncio.Task | None:
         device_id = row["device_id"]
         if message.get("message_type") != MESSAGE_TYPE_USER:
             return
@@ -254,14 +393,34 @@ class WeChatChannelRuntime:
             return
         message_id = str(message.get("message_id") or "").strip()
         if not message_id or len(message_id) > 64:
+            if strict:
+                raise UnconfirmedDelivery("WeChat message missing a stable id")
             logger.warning("WeChat message without a stable id ignored device_id=%s", device_id)
             return
-        seen = self._seen.setdefault(device_id, OrderedDict())
-        if message_id in seen:
+        key = (device_id, message_id)
+        if key in self._receiving:
+            return self._receiving[key]
+        receipt = await drain_thread(self._tokens.receipts.claim, device_id, message_id)
+        if receipt is None:
             return
-        seen[message_id] = None
-        while len(seen) > SEEN_MESSAGES_PER_DEVICE:
-            seen.popitem(last=False)
+        task = asyncio.create_task(self._handle(receipt, row, message), name=f"wechat-message-{device_id}")
+        self._handlers.add(task)
+        self._receiving[key] = task
+        task.add_done_callback(lambda done: self._receiving.pop(key, None))
+        task.add_done_callback(self._handler_done)
+        return task
+
+    async def _handle(self, receipt: bytes, row: dict, message: dict):
+        failed = asyncio.Event()
+        _delivery_failure.set(failed)
+        await self._dispatch(row, message)
+        if failed.is_set():
+            raise UnconfirmedDelivery("WeChat reply unconfirmed")
+        await drain_thread(self._tokens.receipts.confirm, receipt)
+
+    async def _dispatch(self, row: dict, message: dict):
+        device_id, sender = row["device_id"], row["owner_user_id"]
+        message_id = str(message["message_id"]).strip()
         context_token = message.get("context_token")
         if isinstance(context_token, str) and context_token:
             self._contexts[device_id] = (sender, context_token)
@@ -273,17 +432,11 @@ class WeChatChannelRuntime:
         if not text:
             image = first_image_item(message)
             if image is not None and self._deliver_image is not None:
-                task = asyncio.create_task(self._deliver_picture(actor_id, image, f"{actor_id}:{message_id}"),
-                                           name=f"wechat-image-{device_id}")
-                self._handlers.add(task)
-                task.add_done_callback(self._handler_done)
+                await self._deliver_picture(actor_id, image, f"{actor_id}:{message_id}")
             elif has_unsupported_media(message):
                 await self.send(actor_id, UNSUPPORTED_MEDIA_REPLY)
             return
-        task = asyncio.create_task(self._deliver(actor_id, text, f"{actor_id}:{message_id}"),
-                                   name=f"wechat-message-{device_id}")
-        self._handlers.add(task)
-        task.add_done_callback(self._handler_done)
+        await self._deliver(actor_id, text, f"{actor_id}:{message_id}")
 
     async def _deliver_picture(self, actor_id: str, image_item: dict, event_id: str) -> None:
         try:
@@ -300,6 +453,7 @@ class WeChatChannelRuntime:
             logger.error("WeChat message handling failed: %s", type(task.exception()).__name__)
 
     # -- replies ---------------------------------------------------------
+    @_tracked_send
     async def send_image(self, receive_id: str, image: bytes) -> None:
         """Send one picture back to the device's owner; raises ILinkError so the caller can say why."""
         device_id = parse_wechat_actor_id(receive_id)
@@ -314,8 +468,15 @@ class WeChatChannelRuntime:
 
     async def send_admin_notice(self, text: str) -> bool:
         """Only the unique, active, unrestricted super-admin device may receive work orders."""
-        if self._stopping or not text.strip():
+        if self._stopping or self._closing or not text.strip():
             return False
+        self._sending += 1
+        try:
+            return await self._admin_notice(text)
+        finally:
+            self._sending -= 1
+
+    async def _admin_notice(self, text: str) -> bool:
         devices = await asyncio.to_thread(self._devices.list_devices)
         targets = [row["device_id"] for row in devices
                    if row["effective"] and row["super_admin"] and row["allowed_permissions"] is None]
@@ -335,6 +496,7 @@ class WeChatChannelRuntime:
             return
         await self._send_text(device_id, text)
 
+    @_tracked_send
     async def _send_text(self, device_id: str, text: str, *, expected_owner: dict | None = None) -> bool:
         credentials = self._tokens.load(device_id)
         context = self._contexts.get(device_id)

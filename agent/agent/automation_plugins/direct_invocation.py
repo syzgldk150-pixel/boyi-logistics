@@ -82,10 +82,31 @@ class DirectPluginInvocationService:
             issuer.host_operation_guard = self.host_operation
         self._changing_accounts: set[str] = set()
         self._closed = False
+        self._release_frozen = False
         try:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
             self._loop = None
+
+    def release_counts(self) -> dict[str, int]:
+        with self._lock:
+            counts = {
+                "direct_admission": int(self._admission_lock.locked()),
+                "direct_pending": len(self._pending),
+                "direct_active": len(self._active),
+                "direct_reads": len(self._active_reads),
+                "direct_external": len(self._held_operations),
+                "credential_changes": len(self._changing_accounts),
+            }
+            return {key: value for key, value in counts.items() if value}
+
+    def set_release_frozen(self, frozen: bool) -> None:
+        # An already admitted operation may still need providers, reads or a
+        # final receipt. Never interrupt that work to expedite a handover.
+        with self._lock:
+            if frozen and self.release_counts():
+                raise RuntimeError("Direct work is still in progress")
+            self._release_frozen = frozen
 
     async def startup(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -175,7 +196,7 @@ class DirectPluginInvocationService:
         """One immediate read, with drain/account ownership but no stored record."""
         token = uuid.uuid4().hex
         with self._lock:
-            if self._closed or self._hold() is not False:
+            if self._closed or self._release_frozen or self._hold() is not False:
                 raise OrchestrationError("PLUGIN_RELEASE_HELD", "系统正在更新，请稍后重新查询")
             if set(account_ids) & self._changing_accounts:
                 raise OrchestrationError("ACCOUNT_EXECUTION_BUSY", "所需账号正在更新，请稍后重新查询")
@@ -195,6 +216,8 @@ class DirectPluginInvocationService:
         if not isinstance(account_id, str) or not account_id:
             raise ValueError("credential change account is required")
         with self._lock:
+            if self._release_frozen:
+                raise OrchestrationError("PLUGIN_RELEASE_HELD", "正在进行发布交接，请稍后修改")
             if account_id in self._changing_accounts or any(account_id in item["account_ids"] for item in (*self._active.values(), *self._active_reads.values(), *self._pending.values())):
                 raise OrchestrationError("ACCOUNT_EXECUTION_BUSY", "该账号正在执行，请待本次结束后修改")
             self._changing_accounts.add(account_id)
@@ -291,6 +314,9 @@ class DirectPluginInvocationService:
         # Serialize admission transactions without holding the event loop's
         # resource/control lock over synchronous database I/O.
         with self._admission_lock:
+            with self._lock:
+                if self._release_frozen:
+                    raise OrchestrationError("PLUGIN_RELEASE_HELD", "正在进行发布交接，请稍后再试")
             replay = self.repository.by_request(row["request_key_sha256"])
             if replay is not None:
                 if replay["request_sha256"] != row["request_sha256"]:

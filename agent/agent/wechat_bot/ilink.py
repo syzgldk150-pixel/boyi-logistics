@@ -41,6 +41,10 @@ MAX_IMAGE_BYTES = 10_000_000
 CDN_UPLOAD_ATTEMPTS = 3
 
 
+class PollTimeout(dict):
+    """An empty local timeout keeps its cursor but is not a provider acknowledgement."""
+
+
 class ILinkError(RuntimeError):
     """A failed iLink call. The message never contains tokens or bodies."""
 
@@ -234,7 +238,7 @@ class ILinkClient:
                                     {"get_updates_buf": buf, "base_info": _base_info()},
                                     token=token, timeout=timeout, label="接收消息")
         except httpx.TimeoutException:
-            return {"ret": 0, "msgs": [], "get_updates_buf": buf}  # Normal long-poll end.
+            return PollTimeout(ret=0, msgs=[], get_updates_buf=buf)
 
     async def send_text(self, base_url: str, token: str, *, to_user_id: str, text: str,
                         context_token: str | None) -> None:

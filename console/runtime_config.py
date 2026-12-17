@@ -18,8 +18,11 @@ def load_console_environment() -> None:
 
     from dotenv import load_dotenv
 
-    project_root = MODULE_DIR.parent / "agent"
-    for candidate in (MODULE_DIR / ".env", project_root / ".env"):
+    app_dir = MODULE_DIR
+    if "BOYI_RELEASE_SLOT" in os.environ:
+        app_dir = Path(os.environ["BOYI_CONSOLE_RUNTIME_DIR"]).parent
+    project_root = app_dir.parent / "agent"
+    for candidate in (app_dir / ".env", project_root / ".env"):
         if candidate.exists():
             load_dotenv(candidate)
     from console.config import OCR_MODULE_DIR

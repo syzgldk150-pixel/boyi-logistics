@@ -29,6 +29,9 @@ from shared.finance import FinanceRepository
 from shared import read_performance as read_metrics
 from agent.release_timing import MeasuredConnection, release_phase
 from agent.read_performance import ReadMiddleware, sample_loop
+from agent.release_activity import activity, admission, scheduled
+from release_composition import AgentRelease, SlotAdmission
+from shared.release_slot import SlotIdentity
 from agent.ai_tasks import AITaskGateway
 from agent.customer_service_ai import CustomerServiceAIService
 from agent.plugin_flow_editor import PluginFlowEditor, PluginFlowEditorError
@@ -194,6 +197,7 @@ from agent.service_v2_process_runtime import (
 from agent.scheduler import (
     begin_scheduler_release_activation,
     consume_scheduler_release_hold,
+    hold_scheduler_for_slot,
     pause_scheduler_for_release,
     reload_scheduler,
     scheduler_release_hold_requested,
@@ -596,6 +600,10 @@ async def _monitor_tms_session_alerts(stop_event: asyncio.Event) -> None:
     interval_sec = _tms_session_monitor_interval_sec()
 
     while not stop_event.is_set():
+        if not admission.enter("tms_monitor"):
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
+            continue
         try:
             account_manager = get_account_manager()
             accounts = await asyncio.to_thread(
@@ -676,6 +684,8 @@ async def _monitor_tms_session_alerts(stop_event: asyncio.Event) -> None:
                         )
         except Exception:
             logger.warning("TMS session alert monitor failed", exc_info=True)
+        finally:
+            admission.leave("tms_monitor")
 
         with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
@@ -711,7 +721,11 @@ async def lifespan(app: FastAPI):
     # Drain admitted work while its dependencies are still available. ExitStack
     # continues running the other callbacks even if one component cannot stop.
     services, calls = AsyncExitStack(), AsyncExitStack()
+    identity = SlotIdentity.from_env("agent")
+    app.state.release = release = AgentRelease(identity) if identity else None
     try:
+        if release:
+            services.callback(hold_scheduler_for_slot, False)
         await _start_agent(services, calls)
         logger.info("Agent service started instance_id=%s", INSTANCE_ID)
         read_metrics.start_writer(LOG_DIR)
@@ -720,9 +734,12 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         try:
+            if release:
+                await drain_thread(release.control.close)
             await drain_future(asyncio.create_task(calls.aclose()))
         finally:
             await drain_future(asyncio.create_task(services.aclose()))
+            app.state.release = None
         logger.info("Agent service stopped")
 
 
@@ -745,9 +762,14 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         internal_api_token=internal_token,
         console_signing_secret=console_signing_secret,
     )
+    release = getattr(app.state, "release", None)
+    standby = bool(release and release.standby)
+    if release and release.identity.sha != _release_sha():
+        raise RuntimeError("Managed Agent SHA does not match the release")
     with release_phase("open_database"):
         orchestration_connections, repository, lease = await open_database(
             services, _orchestration_connection, lambda: signal.raise_signal(signal.SIGTERM),
+            standby=standby if release else None,
         )
     services.callback(_clear_services)
     AGENT_INTERNAL_API_TOKEN = internal_token
@@ -769,13 +791,17 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     logger.info("Agent service starting instance_id=%s pid=%s", INSTANCE_ID, os.getpid())
 
     services.push_async_callback(runtime.close)
+    if release:
+        release.bind_database(orchestration_connections, lease, runtime)
+        if standby:
+            await release.before_preparation(get_account_manager())
     with release_phase("runtime_init"):
         await runtime.init()
     runtime.memory.bind_schedule_reads(repository)
     core_catalog = runtime.registry
     with release_phase("start_plugins"):
         plugin_runtime, account_manager = await start_plugins(
-            services, runtime, repository, _release_sha(),
+            services, runtime, repository, _release_sha(), release=release,
             notify_wechat=lambda text: _wechat_bot().channel.send_admin_notice(text),
         )
     automation_plugin_runtime = plugin_runtime
@@ -802,7 +828,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         "query_automation_operations": automation_operations_query.run,
     })
     with release_phase("direct_recovery"):
-        direct_invocations = await start_direct(services, calls, repository, plugin_runtime, account_manager, lease)
+        direct_invocations = await start_direct(
+            services, calls, repository, plugin_runtime, account_manager, lease, recover=not standby)
     runtime.configure_direct_readers({}, invocations=direct_invocations)
     business_service = build_business_service(
         catalog=core_catalog, plugin_catalog=plugin_runtime.catalog, invocations=direct_invocations)
@@ -813,7 +840,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         connect=orchestration_connections.unpooled, read_lifecycle=direct_invocations, loop=loop)
     if receipt_share_runtime is not None:
         services.push_async_callback(receipt_share_runtime.stop)
-        receipt_share_runtime.start()
+        if not release:
+            receipt_share_runtime.start()
     project_policy_service = AutomationProjectPolicyService(
         repository,
         plugin_runtime.catalog,
@@ -823,7 +851,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         direct_invocations=direct_invocations,
     )
     with release_phase("scheduler_prepare"):
-        scheduler, release_hold = await prepare_scheduler(services, runtime, project_policy_service, plugin_runtime)
+        scheduler, release_hold = await prepare_scheduler(
+            services, runtime, project_policy_service, plugin_runtime, prewarm=standby)
     automation_project_policy_service = project_policy_service
     project_policy_service.identity_access = IdentityRepository(orchestration_connections)
     agent_core.identity_access = project_policy_service.identity_access
@@ -930,12 +959,21 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
             task = asyncio.create_task(reconcile_account(account_id))
             restored_tasks.add(task)
             task.add_done_callback(restored_tasks.discard)
+            task.add_done_callback(lambda _: admission.leave("account_restoration"))
+        else:
+            admission.leave("account_restoration")
 
     def on_session_restored(payload: dict) -> bool:
         account_id = str((payload or {}).get("account_id") or "").strip()
         if not account_id or closing:
             return False
-        loop.call_soon_threadsafe(reconcile, account_id)
+        if not admission.enter("account_restoration"):
+            return False
+        try:
+            loop.call_soon_threadsafe(reconcile, account_id)
+        except BaseException:
+            admission.leave("account_restoration")
+            raise
         return True
 
     async def stop_reconciliation() -> None:
@@ -953,9 +991,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     import datetime as finance_clock
 
     def check_finance_day():
-        if not scheduler_release_hold_requested():
-            for book in finance.scheduled_books():
-                book.run_daily(finance_clock.datetime.now(ZONE), publish_finance_alert)
+        with activity("finance") as allowed:
+            if allowed and not scheduler_release_hold_requested():
+                for book in finance.scheduled_books():
+                    book.run_daily(finance_clock.datetime.now(ZONE), publish_finance_alert)
 
     # A clock tick also covers missed runs after a hold. The DB admits one scheduled check per business day.
     scheduler.add_job(check_finance_day, "cron", minute="0,15,30,45", id="finance.daily-check",
@@ -968,21 +1007,44 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
 
     app.state.voice = create_voice(runtime.memory.connection_factory, ai_task_gateway,
                                    project_policy_service.identity_access, scheduler_release_hold_requested)
-    await asyncio.to_thread(app.state.voice.store.recover)
+    if not standby:
+        await asyncio.to_thread(app.state.voice.store.recover)
     services.push_async_callback(app.state.voice.shutdown)
-    scheduler.add_job(app.state.voice.clock, "cron", minute="*", id="voice.pickup-preview",
+    scheduler.add_job(scheduled("voice_clock")(app.state.voice.clock), "cron", minute="*", id="voice.pickup-preview",
                       coalesce=True, max_instances=1, replace_existing=True, misfire_grace_time=35)
-    scheduler.start(paused=release_hold)
+    if release:
+        release.observe_scheduler(scheduler)
+    scheduler.start(paused=release_hold or bool(release))
     logger.info(
         "APScheduler started with %d jobs state=%s",
         len(scheduler.get_jobs()),
-        "paused_for_release" if release_hold else "running",
+        "paused_for_release" if release_hold or release else "running",
     )
 
-    with release_phase("channels"):
-        wechat_bot_runtime = await start_channels(
-            services, runtime, orchestration_connections, project_policy_service.identity_access)
+    async def prepare_wechat():
+        with release_phase("channels"):
+            return await start_channels(
+                services, runtime, orchestration_connections, project_policy_service.identity_access,
+                prepare_only=bool(release), candidate=standby)
 
+    def start_managed_business(wechat):
+        global wechat_bot_runtime
+        wechat_bot_runtime = wechat
+        wechat.start()
+        if receipt_share_runtime:
+            receipt_share_runtime.start()
+        _start_background(services, customer_service_ai, knowledge_watch_service)
+
+    if release:
+        await release.ready(accounts=account_manager, plugins=plugin_runtime, direct=direct_invocations,
+                            voice=app.state.voice, receipts=receipt_share_runtime, restored=restored_tasks,
+                            activate=start_managed_business, prepare_wechat=prepare_wechat)
+    else:
+        wechat_bot_runtime = await prepare_wechat()
+        _start_background(services, customer_service_ai, knowledge_watch_service)
+
+
+def _start_background(services, customer_service_ai, knowledge_watch_service):
     tms_session_alert_stop = asyncio.Event()
     if _should_start_tms_session_alert_monitor():
         tms_session_alert_task = asyncio.create_task(_monitor_tms_session_alerts(tms_session_alert_stop))
@@ -995,8 +1057,11 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         try:
             from agent.workflow_resource_store import list_workflow_resource_descriptors
 
-            updated_metadata = sync_reviewed_phase7_resource_metadata()
-            list_workflow_resource_descriptors()
+            with activity("resource_metadata") as allowed:
+                if not allowed:
+                    return
+                updated_metadata = sync_reviewed_phase7_resource_metadata()
+                list_workflow_resource_descriptors()
             if updated_metadata:
                 logger.info(
                     "Workflow resource metadata synchronized count=%d",
@@ -1253,6 +1318,7 @@ async def require_internal_api_token(request: Request, call_next):
 
 
 app.add_middleware(ReadMiddleware)
+app.add_middleware(SlotAdmission)
 
 
 async def _verify_request(request: Request):
@@ -2659,7 +2725,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "main:app",
         host=os.getenv("AGENT_HOST", "127.0.0.1"),
-        port=int(os.getenv("AGENT_PORT", "9000")),
+        port=int(os.getenv("BOYI_RELEASE_PORT") or os.getenv("AGENT_PORT", "9000")),
         log_level=LOG_LEVEL.lower(),
         access_log=False,
     )

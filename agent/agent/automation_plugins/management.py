@@ -189,6 +189,11 @@ class AutomationPluginManagementService:
             )
         self.wait_for_settings_finalization()
 
+    def pending_settings_count(self) -> int:
+        """Include settings workers that outlive their admitting HTTP request."""
+        with self._finalize_lock:
+            return sum(not future.done() for future in self._finalize_pending.values())
+
     def wait_for_settings_finalization(
         self,
         automation_id: str | None = None,

@@ -11,6 +11,7 @@ from functools import partial
 from pymysql.cursors import DictCursor
 
 from agent.driver_fees import calculate
+from agent.release_activity import activity, scheduled
 from agent.tms_runtime import driver_delivery as tms
 from shared.driver_dispatch import DriverError, check, complete, current, event, lock_task, rows, settings
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
@@ -110,6 +111,7 @@ def finish(db, kind, job, result):
         event(cur, "driver:" + str(job["driver_id"]), kind + "_result", no, state + " " + reason)
 
 
+@scheduled("driver_job")
 async def run_once(db, invocations, kind):
     job = await asyncio.to_thread(reserve, db, kind)
     if not job:
@@ -244,6 +246,7 @@ def install(scheduler, factory, invocations, finance, arrivals_reader, hold):
             if hold() or not await run_once(db, invocations, kind):
                 break
 
+    @scheduled("driver_details")
     async def details():
         if not hold():
             await invocations.call_read(
@@ -252,12 +255,15 @@ def install(scheduler, factory, invocations, finance, arrivals_reader, hold):
                 handler=lambda: asyncio.to_thread(enrich, db),
             )
 
+    @scheduled("driver_prices")
     async def prices():
         if not hold():
             await calculate(db, finance, arrivals_reader, invocations)
 
     def locate():
-        if not hold():
+        with activity("driver_location") as accepted:
+            if not accepted or hold():
+                return
             from shared.driver_maps import locate_pending
 
             locate_pending(db, rows)

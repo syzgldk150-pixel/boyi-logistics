@@ -50,9 +50,9 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 
 - 当用户提到“同步 ECS”“发版”“发布到 ECS”“部署到 ECS”时，默认先使用固定脚本，不要先到处搜索其它发布命令：
   - `deploy/publish_to_ecs.ps1 -Target auto`；完整命令见 [ECS 发布手册](deploy/publish_to_ecs.md)。
-- 这个脚本是标准发布入口，默认 `auto` 模式按已提交变更选择 `agent`、`console` 或 `shared/migration` 路径，并只重启、检查本次路径负责的服务。只有共享代码、迁移、迁移运行器或任一依赖锁变化才协调 Agent 与 Console；`-Target all` 是 `shared` 的兼容别名。
-- 只有在用户明确要求显式目标、`-SkipRestart`、`-SkipHealthCheck` 等特殊参数时，才偏离 `auto`。
-- 用户说“紧急发布”即授权本次跳过定时写窗口：直接运行 `deploy/publish_to_ecs.ps1 -Target auto -EmergencyUserAuthorizedScheduledWindowOverride`，不再二次确认；该开关只跳过计划任务临近时间检查，受保护写为 0、备份、迁移、健康检查与回滚门禁照旧，详见 [ECS 发布手册](deploy/publish_to_ecs.md#紧急发布)。普通“发布/同步 ECS”仍走 `-Target auto`，被窗口拦下时告知用户。
+- 默认 `-Target auto` 按当前双槽指纹选择 Agent、Console 或 shared，两个服务均变更时整批交接。详见 [双槽流程](deploy/slots/README.md)。`-Target all` 仍是 shared 的兼容别名。
+- `-CheckOnly` 只读检查。缺少基础设施、业务未完成、消息交付不明、余量不足或版本不兼容时停止，禁止自动降级。首次接管和维护停服必须另有明确窗口，禁止跳过健康检查。
+- 用户说“紧急发布”即授权本次放宽计划时间，直接使用 `deploy/publish_to_ecs.ps1 -Target auto -EmergencyUserAuthorizedScheduledWindowOverride`。门禁、受保护写、备份、真实锁与回执检查保持不变，详见 [ECS 发布手册](deploy/publish_to_ecs.md#紧急发布)。普通发布仍走 `-Target auto`。
 - 生产控制台固定入口为 `https://boyi.homes`；Nginx 配置、ACME 启动配置和续期 reload 钩子统一维护在 `deploy/nginx/`，公网不得直接暴露 Console `8765` 端口。
 - 数据库结构由 `migrations/` 的顺序 SQL 和 `scripts/run_migrations.py` 管理；运行期模块不得新增 `CREATE TABLE`、`ALTER TABLE` 或吞掉迁移异常，详见 `docs/database_migrations.md`。
 - V3.2 扫描未知写恢复使用 041 的原快照 journal 和日期所有者 CAS；核心/数据库更新、保留与回滚边界见 `../docs/scan_recovery_v32.md`。
@@ -140,7 +140,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - 迁移 `035` 只允许把“租约已过期、关联 Run 为 `FAILED_TERMINAL/GENERATION_LEASE_INVALID`、且不存在任何 write-attempt receipt”的 `RUNNING/VERIFYING` generation lease 收敛为 `FAILED_BEFORE_WRITE`；任一证据缺失都必须保持原状态，禁止把可能跨过写边界的租约当作写前失败。
 - enabled_entrypoints 仍是签名入口清单的任意子集，允许空集；关闭入口必须由后端拒绝，关闭 Scheduler 保留时间配置但不注册 Job。飞书 actor 只从真实事件与当前有效 Console 超级管理员绑定产生，绑定码和管理员校验由 `orchestration/feishu_binding_service.py` 维护。
 - 保存或清除账号凭据必须登记实际在用账号，与本次 Direct 插件、普通查询及写操作互斥；有调用仍使用该账号或无法核实状态时明确拒绝修改，不能覆盖正在使用的登录态。账号、来源与项目绑定仍由宿主核验，客户端不得自报；持久 PROJECT_FULL_AUTO 管理员意图不随凭据变化改写。缺账号或登录态直接结束本次调用，登录恢复不续跑。
-- 生产发布持有远端互斥锁并保存本次源码、数据库、依赖环境与迁移/marker 前镜像；release hold 同时停止新普通查询、新插件调用和定时触发，等待已开始的读取、写入与业务落库真正结束后才停服务。新进程在 marker 存续时保持 hold，健康（含 Direct 调用为零）、签名身份、迁移与依赖检查通过后才激活 Direct 调用及 Scheduler。marker 删除仍是发布提交点；删除前异常保留 marker，激活请求发出后不得自动回滚可能已开始执行的业务。历史 bootstrap 只撤销本次产生的状态，并依既有发布脚本按逆序恢复，不改写已执行迁移字节。
+- 原单服务维护发布持有远端互斥锁并保存本次源码、数据库、依赖环境与迁移/marker 前镜像；release hold 同时停止新普通查询、新插件调用和定时触发，等待已开始的读取、写入与业务落库真正结束后才停服务。新进程在 marker 存续时保持 hold，健康（含 Direct 调用为零）、签名身份、迁移与依赖检查通过后才激活 Direct 调用及 Scheduler。marker 删除仍是发布提交点；删除前异常保留 marker，激活请求发出后不得自动回滚可能已开始执行的业务。历史 bootstrap 只撤销本次产生的状态，并依既有发布脚本按逆序恢复，不改写已执行迁移字节。
 - 打卡（V2 `clockin_daxiang_v2`、`clockin_daxiang_s_v2`，经已审核的 `ronghui.clock.precheck/submit/verify` 动作调用 `clock_in` 原语）为精确账号/会话配置的外部写：原页为“交接任务管理”：账号必须是该网点目的分拨的登录账号，precheck/submit 均要求当天唯一正班“待打卡”任务（`交件到港`→交件、`接件离港`→接件），按页面“代打卡”以 `TAB_SHIFT_HANDOVER_TASK_UPT` 提交分拨代打；每次提交 ACK 后必须通过 `FIND_TAB_SHIFT_HANDOVER_TASK` 做独立新鲜读回，并唯一匹配网点、交接类型、已打卡、分拨代打、本账号打卡人、打卡结果（及时/迟到）、实际到港时间与 GUID；零条、多条、不完整或不可达均记为未知写且禁止重试。财务启动不补拉历史；采集使用明确的插件调用入口，不能绕过当前项目权限。发布前必须按当前有效策略快照计算外部写静默窗口，窗口内停止发布。
 
 ## 快速定位入口

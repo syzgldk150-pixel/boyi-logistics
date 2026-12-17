@@ -1,0 +1,48 @@
+---
+module: deployment
+type: operations
+status: active
+updated: 2026-12-18
+---
+
+# 单机双槽发布与首次接管
+
+[Windows 发布入口](../publish_to_ecs.md)仍使用 PowerShell 7，所有选项由同一脚本解析。普通、紧急、回滚都禁止自动转维护。首次安装会占用当前 Agent 的 9000 端口，必须另行确认维护日期、时区、时段和负责人。
+
+## 操作选择
+
+| 目的 | 传给 publish_to_ecs.ps1 的选项 | 行为 |
+|---|---|---|
+| 检查连接 | `-CheckConnection` | 核实主机身份、账号和工作目录 |
+| 检查能否交接 | `-CheckOnly -Target auto` | 不上传、不改本地发布记录。未安装则只报告设施缺失、内存和业务状态未核实。已安装时 auto 保守检查两端，可指定 console |
+| 只生成首次安装材料 | `-PrepareSlots` | 备好完整候选代码，输出本次暂存目录内的 `_infrastructure`，不执行服务切换 |
+| 日常发布 | `-Target auto` | 默认与 `-Strategy bluegreen` 采用相同安全条件。未安装、正在交接、证据缺失或忙碌均阻止发布 |
+| 紧急修复 | `-Target auto -EmergencyUserAuthorizedScheduledWindowOverride` | 仅在用户明确要求紧急发布时用。计划写入保护范围从前 60 后 45 分钟缩到前后各 1 分钟。受保护写、执行锁、渠道、资源和健康条件不变 |
+| 回到上一版 | `-Rollback` | 读取 previous.json，对上次改变的服务重新预热、重新交接，使用新 epoch。不会逆转数据、插件安装或外部操作 |
+| 核对中断 | `-ResolveHandover` | 在同一发布锁内依据 journal、系统 PID、Unix 对端及真实锁归属收敛。不能确认就保留现场，不重复激活 |
+| 明确维护 | `-Strategy maintenance -MaintenanceWindowConfirmed -Target shared` | 仅用于已约定窗口、处于原单服务布局的主机。双槽已接管时必须先按下文离线退出，禁止旧发布器操作运行中的槽位 |
+
+## 首次安装
+
+1. 对齐 Git 与上游，完成质量检查和隔离演练。核实 ECS 用户为 boyce，agent.service 和 console.service 的工作目录分别为 /home/boyce/agent 和 /home/boyce/console。确认没有遗留 hold、本机 Agent、另一次发布或不可恢复的数据库迁移，核实可恢复数据库快照、当前提交、依赖和受管文件备份。无需复制任何凭据。Console 原运行目录必须已有当前模板标记、对应模板和稳定的会话签名配置。确保 Console 与 Agent 通过原有配置加载器连接各自的库。
+2. 在现有服务运行时执行 `-PrepareSlots`。安装包仅暂存。若待执行 SQL、共享依赖或独立的 receipt-share 受管文件有变化，先按原有明确维护流程处理再备包。检查 /home/boyce/releases/下的目标 SHA，核对生成文件与本次发布版本。只接受 9001、9002、8767 空闲的主机，8766 始终留给 receipt-share。确认应用能沿用 /home/boyce/.boyi-venvs 下的锁定环境和 /home/boyce/.boyi-automation-plugins 中已安装的插件。
+3. 由管理员复核生成的四个 service、两个站点文件、boyi-slot-route、boyi-slots.sudoers 和 control。路由助手由系统 Python 3 独立运行，要求 /usr/sbin/nginx、/usr/bin/systemctl 和 /run/nginx.pid；确认 /etc/nginx/conf.d/*.conf 已被 http 上下文加载。先用 `visudo -cf` 校验规则，确认实际命令路径、现有授权及主站模板没有未经处理的本机差异。备份两个服务的实际 unit、drop-in、原 enabled 状态、主站实际文件与链接、受影响的 Nginx 配置及 sudoers。保留还原清单，不覆盖同名的非本项目文件。
+4. **以下操作仅限确认的维护窗口。** 由管理员和 boyce 共同按原维护手册暂停新工作、核对业务已结束，并在整个操作持有 /home/boyce/.boyi-deploy/release.lock 的独占 flock。停止旧 Console 和 Agent，确认旧进程、MySQL 运行锁和消息消费者均已退出。窗口外以及业务状态无法确认时禁止执行。首次接管不能靠旧版提供 V3 的交接证据。
+5. 以 boyce 将已审查的 control 目录原子放到 /home/boyce/.boyi-deploy/v3，要求目标原先不存在、目录 0700、JSON 0600。管理员将四个 unit 放在 /etc/systemd/system，所有者 root、0644。将助手安装到 /usr/local/sbin/boyi-slot-route，root 所有且 0755；校验后将规则安装为 /etc/sudoers.d/boyi-slots，root 所有且 0440。将 00-boyi-slots.conf 安装到 /etc/nginx/conf.d，将 boyi.homes.conf 安装到 sites-enabled/boyi.homes.conf 实际指向的受管站点，均由 root 管理。保留原主站证书、域名隔离及独立 r 站点。
+6. 管理员执行 `systemctl daemon-reload`，enable 四个 unit，启动 agent.service 与 console.service。启动器只恢复已提交的槽位，未分配的 unit 直接退出。验证 9001 的 /health、8765 的 /login、两侧进程与 A 槽注册一致。执行 `nginx -t` 成功后再 reload。用 boyce 执行 `sudo -n /usr/local/sbin/boyi-slot-route --check`，检查 9000 的 /_boyi_slot_pair 返回 AA，/_boyi_console_slot 经上游返回 8765，对主站登录页、www 原页入口、语音设备、微信、飞书接收及定时状态做无写入验证。运行 `-CheckOnly` 记录阻断项。业务忙与飞书交付证据不足会阻止下次自动交接，须和启动失败区分。
+7. 初装失败时先确认是否已经启动真实业务。若工作已启动，核对数据库执行事实、消息回执和持锁连接，保持单写，不自动重放或回退。仅在业务排空、能证明安全且仍处于维护窗口时停止并禁用四个槽位，确认均退出后保留 v3 目录为离线备份，将四个 unit、站点、路由助手与授权按备份清单还原。先使 Nginx 释放 9000，再启动原服务，复核原 SHA、签名健康、业务及渠道。已安装双槽后如需维护迁移，也先按此顺序离线退出，再执行显式维护发布和重新接管，勿把过时单服务代码直接连到新库。
+
+## 安全边界与处置
+
+- 所有操作使用原发布锁。Git 内容从受管清单构建，远端校验压缩包及源码摘要。当前两槽的指纹是 auto 的依据，发布在加锁后复核读取时的注册表摘要。Agent 和 Console 同时有变更时整批切换。已验证代码按 SHA 独立保存，运行期只共享 Agent 的 runtime、agent/state、agent/tms_runtime/state、feishu/state，Console 的 runtime、config 及跨槽原页授权。候选阶段禁止启动真实调度、消息轮询、崩溃结清和 OCR。共享数据库不能有待迁移项或历史校验差异。
+- 启动前 MemAvailable 至少 1024 MiB，磁盘可用至少 5 GiB。发布期间每 200 毫秒采样，准备及激活前保护线 350 MiB。阈值须用实际长连接、OCR、浏览器任务峰值压测后校准。采样无法保证内核绝不出现瞬时压力。激活意图落盘后禁止因低内存自动启动第二个写者。
+- 控制端只接收同 UID、限定目录、与服务/槽/SHA/epoch/进程启动标识及修订号匹配的请求。先拦截新请求，再复查 Direct、插件租约、外部写、财务/调度、司机发送、通话、语音待办、确认与消息交付。飞书 SDK 长连接没有可核验的排空回执，启用时禁止 Agent 自动交接。微信长轮询没有在 1.5 秒内交回完整批次或存在未确认发送时也中止；待确认记录留在共享 wechat_bot/delivery.sqlite3，核对来源与实际结果后人工处置，禁止盲目重发。Console 独立发布不会释放 Agent 的执行权。
+- 旧 Agent 交出命名锁后，候选获取锁、承接计划、核对签名健康才允许激活。Nginx 等待旧 worker 停止接入，确认路由后再放行 Console。只允许未进入业务的环回请求向已核实的新 Agent 转交一次，等待上限 5 秒，每侧最多 128 个等候者。等待超限会明确失败。旧 worker、在途请求或 OCR 未排空时保留旧进程，按阶段核验后再回收。
+- 已激活且丢失响应时先核对两端实际 owner、会话、微信租约和业务启动标识。不能确认时停止后续操作，保存 handover.json、current.json、previous.json、槽位文件、调度交接记录和当次 _rollback。禁止手删锁文件、重试激活或启动另一进程抢占。未激活时须确认候选已退出后才让旧 Agent 重新取得执行权。若出现 unknown 状态、PID 或启动身份漂移，人工核验后按维护预案恢复。
+- 业务验收前保留两侧 SHA、引用的环境、旧静态资源、共享运行态和备份。不得把旧版清理脚本直接用于 releases 或 v3。管理脚本不会自动安装或覆盖系统配置。
+
+## 可重复验收
+
+运行 `tests/test_v3_slots.py`、`tests/test_v3_agent_runtime.py`、渠道、Console 及现有发布回归。仅在专用本机 MySQL 8 实例 127.0.0.1:33330 使用项目隔离测试设置并显式开启 RUN_MYSQL_INTEGRATION=1、V3_ISOLATED_MYSQL=1，执行 `tests/test_v3_agent_mysql.py` 和 `tests/test_v3_transfer.py`。给 V3_NGINX 指定本机 Nginx 可执行文件，再执行 `pytest -qs tests/test_v3_rehearsal.py`。该演练使用临时高端口、模拟业务进程和真实 Nginx，覆盖 10 次普通、10 次紧急和 2 次回滚。
+
+生产验收须连续完成 3 次真实普通业务版本发布，每次记录 SHA、范围、链路、包大小、上传、交接、总耗时、内存最低点、用户请求错误、重复写入、消息连续性与回收结果。只读、跳过、失败、紧急、回滚及演练均不得计入。按模式分别统计，目标为正常链路上传不超过 10 秒、交接 P95 不超过 5 秒、日常总耗时约两分钟。未达标先核对阻断阶段及真实业务负载，不放宽业务门禁。

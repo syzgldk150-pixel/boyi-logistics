@@ -301,8 +301,10 @@ class AccountRecord:
 
 class AutomationAccountManager:
     def __init__(self) -> None:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        self._migrate_legacy_price_session()
+        self.release_read_only = os.getenv("BOYI_RELEASE_ROLE") == "candidate"
+        if not self.release_read_only:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            self._migrate_legacy_price_session()
         self._auto_login_locks: dict[str, threading.Lock] = {}
         self._auto_login_locks_guard = threading.Lock()
         self._credentials_change_guard: (
@@ -510,6 +512,8 @@ class AutomationAccountManager:
         )
 
     def _save_accounts(self, rows: list[dict[str, Any]]) -> None:
+        if getattr(self, "release_read_only", False):
+            raise RuntimeError("Read-only prewarm requires normalized account settings")
         _write_json(ACCOUNTS_PATH, rows)
 
     def _set_auto_login_state(

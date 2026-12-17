@@ -794,10 +794,19 @@ def _scheduler_release_hold_value() -> str | None:
         raise RuntimeError("Scheduler release hold cannot be read") from exc
 
 
+_slot_held = False
+
+
+def hold_scheduler_for_slot(held: bool) -> None:
+    """Per-process only. A candidate must never pause the other running slot."""
+    global _slot_held
+    _slot_held = held
+
+
 def scheduler_release_hold_requested() -> bool:
     """Fail closed when the deployment-owned hold marker is present."""
 
-    return _scheduler_release_hold_value() is not None
+    return _slot_held or _scheduler_release_hold_value() is not None
 
 
 def scheduler_runtime_status() -> dict[str, Any]:

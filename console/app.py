@@ -1,6 +1,7 @@
 """Console composition root and HTTP lifecycle."""
 
 import os
+import signal
 
 from shared import read_performance as read_metrics
 from console.app_support import *  # noqa: F403
@@ -34,6 +35,8 @@ from console.navigation import (
     NAVIGATION_GROUPS,
 )
 from shared.service_identity import validate_service_identity_secrets
+from shared.release_slot import SlotIdentity
+from console.services.release import ConsoleRelease, ReleaseLoader, admitted
 
 
 def _validate_console_service_identity() -> None:
@@ -86,16 +89,19 @@ class LocalDocFlowApp(
         )
 
     def __init__(self) -> None:
+        identity = SlotIdentity.from_env("console")
         self.settings = load_settings()
-        self.template_store = TemplateStore(self.settings)
+        self.template_store = TemplateStore(self.settings, prepared=identity is not None)
         self.repository = DocumentRepository(self.settings)
         self.repository.initialize()
-        self._session_secret = self.settings.session_secret or secrets.token_hex(32)
-        if not self.settings.session_secret:
-            print(
-                "DOCFLOW_SESSION_SECRET is not set; using a temporary session secret for this process."
-            )
-        self._ensure_seed_admin_user()
+        self._session_secret = self.settings.session_secret
+        if identity is None:
+            if not self._session_secret:
+                self._session_secret = secrets.token_hex(32)
+                print(
+                    "DOCFLOW_SESSION_SECRET is not set; using a temporary session secret for this process."
+                )
+            self._ensure_seed_admin_user()
         self.service = DocumentService(
             self.settings,
             self.repository,
@@ -104,10 +110,14 @@ class LocalDocFlowApp(
         )
         self.task_queue = DocumentTaskQueue(self.settings.ocr_worker_count, self.service.process_document)
         self.service.attach_task_queue(self.task_queue)
-        self.task_queue.start()
-        self.recovered_documents = []  # self.service.recover_pending_documents()  # TEMP: skip DB
+        self.release = ConsoleRelease(self, identity) if identity else None
+        if self.release is None:
+            self.task_queue.start()
+        # Never replay uncertain work from a previous process during startup.
+        self.recovered_documents = []
+        templates = MODULE_DIR / "templates"
         self.template_env = Environment(
-            loader=FileSystemLoader(MODULE_DIR / "templates"),
+            loader=ReleaseLoader(templates, identity.sha) if identity else FileSystemLoader(templates),
             autoescape=select_autoescape(["html", "xml"]),
         )
         self.template_env.filters["tojson_pretty"] = lambda value: json.dumps(
@@ -128,8 +138,8 @@ class LocalDocFlowApp(
         # ticket and the resulting capability server-side so the Console session
         # cookie is never shared with that independent origin.
         self._original_page_state_lock = threading.Lock()
-        self._original_page_tickets: dict[str, dict[str, Any]] = {}
-        self._original_page_capabilities: dict[str, dict[str, Any]] = {}
+        self._original_page_tickets = self.release.tickets if self.release else {}
+        self._original_page_capabilities = self.release.capabilities if self.release else {}
         self.routes = ConsoleRouteDispatcher()
 
     def _prepare_management_templates(self) -> None:
@@ -163,7 +173,6 @@ class LocalDocFlowApp(
 
     def run(self) -> None:
         _validate_console_service_identity()
-        read_metrics.start_writer(self.settings.runtime_dir / "logs" / "reads")
         handler = self._build_handler()
         server = ConsoleHTTPServer((self.settings.host, self.settings.port), handler)
         print(
@@ -172,12 +181,38 @@ class LocalDocFlowApp(
         )
         if self.recovered_documents:
             print(f"Recovered queued documents: {self.recovered_documents}")
-        server.serve_forever()
+        previous_signal = None
+        try:
+            if self.release is None:
+                read_metrics.start_writer(self.settings.runtime_dir / "logs" / "reads")
+            else:
+                # systemd sends SIGTERM after the old slot has been drained.
+                # Wait for handlers and unlink this process's control socket.
+                server.daemon_threads = False
+                if self.release.identity.role == "active":
+                    self.release.transition("activate")
+                if threading.current_thread() is threading.main_thread():
+                    def shutdown(signum, frame):
+                        threading.Thread(target=server.shutdown, daemon=True).start()
+
+                    previous_signal = signal.signal(signal.SIGTERM, shutdown)
+                self.release.control.start()
+            server.serve_forever()
+        finally:
+            if self.release:
+                self.release.close()
+            server.server_close()
+            self.task_queue.stop()
+            if previous_signal is not None:
+                signal.signal(signal.SIGTERM, previous_signal)
 
     def _build_handler(self):
         app = self
 
         class RequestHandler(BaseHTTPRequestHandler):
+            release = getattr(app, "release", None)
+
+            @admitted
             def do_GET(self) -> None:
                 route = read_metrics.route_name(self.path)
                 with read_metrics.trace(route, self.headers.get("X-Request-ID")) as record:
@@ -198,15 +233,19 @@ class LocalDocFlowApp(
                     record["status"] = int(code)
                     self.send_header("X-Request-ID", record["id"])
 
+            @admitted
             def do_POST(self) -> None:
                 app.handle_post(self)
 
+            @admitted
             def do_PUT(self) -> None:
                 app.handle_proxy_write(self, "PUT")
 
+            @admitted
             def do_PATCH(self) -> None:
                 app.handle_proxy_write(self, "PATCH")
 
+            @admitted
             def do_DELETE(self) -> None:
                 app.handle_proxy_write(self, "DELETE")
 

@@ -2,6 +2,8 @@
 
 Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一预览上限校验，缺失即失败。问题件查询必须显式绑定类型、责任方、说明摘要和顺延标志；分批快照接受插件提交的完整分类，Host 不重算业务规则。
 
+双槽候选只读预热，禁止中断结清、调度、渠道消费及业务写入。交接时核验调用、待确认事项、真实 MySQL 所有权和渠道租约。激活结果不明时禁止重复执行。跨包组合放在 `../release_composition.py`、`../release_channels.py`，核心包只使用 `release_safety.py`、`release_activity.py`、`release_forward.py` 和中立协议。
+
 ## 当前身份与统一对话边界
 
 微信个人号（官方 iLink Bot）：`wechat_bot/` 不依赖飞书，`ilink.py` 按腾讯官方插件 2.4.10 的请求格式调用，`tokens.py` 只在 `state/wechat_bot/` 以 0600 保存令牌与游标，`service.py` 负责扫码绑定与解绑，`channel.py` 持 MySQL 命名锁轮询并只接受扫码人本人的消息。细节见[维护说明](../../docs/identity_and_unified_chat.md)。

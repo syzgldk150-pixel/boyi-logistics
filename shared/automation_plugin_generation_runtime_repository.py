@@ -104,14 +104,29 @@ def set_project_dependency_scheduler_gate(
     automation_id: str,
     *,
     dependency_ready: bool,
+    verify_only: bool = False,
 ) -> dict[str, Any]:
     """Gate physical task rows while retaining the committed desired intent."""
 
     project_id = _required_text(automation_id, "automation_id")
     if type(dependency_ready) is not bool:
         raise ValueError("dependency_ready must be bool")
+    suffix = "" if verify_only else " FOR UPDATE"
     with repository.cursor() as cursor:
+        def verify(enabled: bool):
+            cursor.execute(
+                "SELECT COUNT(*) AS task_count, COUNT(CASE WHEN NOT (enabled <=> %s) THEN 1 END) AS mismatches "
+                "FROM scheduled_tasks WHERE automation_id=%s",
+                (enabled, project_id),
+            )
+            row = _row_dict(cursor, cursor.fetchone())
+            if not row or row.get("mismatches") != 0:
+                raise OrchestrationPersistenceError("stored scheduler gate differs from the required state")
+            return {"automation_id": project_id, "scheduler_enabled": enabled, "task_count": int(row["task_count"])}
+
         if not dependency_ready:
+            if verify_only:
+                return verify(False)
             cursor.execute(
                 "UPDATE scheduled_tasks SET enabled=FALSE WHERE automation_id=%s",
                 (project_id,),
@@ -122,10 +137,10 @@ def set_project_dependency_scheduler_gate(
                 "task_count": int(getattr(cursor, "rowcount", 0) or 0),
             }
         cursor.execute(
-            """
+            f"""
             SELECT automation_id, enabled, target_generation,
                    committed_generation, reconcile_state
-            FROM automation_projects WHERE automation_id=%s FOR UPDATE
+            FROM automation_projects WHERE automation_id=%s{suffix}
             """,
             (project_id,),
         )
@@ -133,11 +148,11 @@ def set_project_dependency_scheduler_gate(
         if project is None:
             raise OrchestrationPersistenceError("dependency gate project does not exist")
         cursor.execute(
-            """
+            f"""
             SELECT configured, config_sha256, compiled_invocations_sha256,
                    enabled_entrypoints_json, desired_schedule_json,
                    compiled_invocations_json
-            FROM automation_project_configs WHERE automation_id=%s FOR UPDATE
+            FROM automation_project_configs WHERE automation_id=%s{suffix}
             """,
             (project_id,),
         )
@@ -157,11 +172,11 @@ def set_project_dependency_scheduler_gate(
             and bool(config.get("configured"))
         ):
             cursor.execute(
-                """
+                f"""
                 SELECT generation, state, project_config_sha256,
                        compiled_invocations_sha256, snapshot_json
                 FROM automation_project_generations
-                WHERE automation_id=%s AND generation=%s FOR UPDATE
+                WHERE automation_id=%s AND generation=%s{suffix}
                 """,
                 (project_id, committed),
             )
@@ -204,6 +219,8 @@ def set_project_dependency_scheduler_gate(
                         and scheduler_enabled
                         and expressions
                     )
+        if verify_only:
+            return verify(physical_enabled)
         cursor.execute(
             "UPDATE scheduled_tasks SET enabled=%s WHERE automation_id=%s",
             (physical_enabled, project_id),

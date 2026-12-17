@@ -34,7 +34,7 @@ try {
     $ast = [Management.Automation.Language.Parser]::ParseFile($publisher, [ref]$tokens, [ref]$parseErrors)
     Assert-That ($parseErrors.Count -eq 0) "Publisher must parse in Windows PowerShell."
 
-    foreach ($set in @("ConsoleFiles", "ConsoleDirs", "AgentDirs")) {
+    foreach ($set in @("ConsoleFiles", "ConsoleDirs", "AgentFiles", "AgentDirs")) {
         $definition = $ast.Find({
             param($node)
             $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq ('$' + $set)
@@ -45,7 +45,8 @@ try {
             $node -is [Management.Automation.Language.StringConstantExpressionAst]
         }, $true) | ForEach-Object { $_.Value })
         $required = switch ($set) {
-            "ConsoleFiles" { "permission_registry.py"; "navigation.py"; "line_import.py" }
+            "AgentFiles" { "release_composition.py"; "release_channels.py" }
+            "ConsoleFiles" { "__init__.py"; "permission_registry.py"; "navigation.py"; "line_import.py" }
             "ConsoleDirs" { "services"; "routes"; "static"; "templates" }
             "AgentDirs" { "migrations"; "scripts"; "plugin_core_adapters" }
         }
@@ -66,6 +67,26 @@ try {
     Assert-That ($arguments[-1].Contains('/home/boyce/agent')) "Preflight must check Agent's working directory."
     Assert-That ($arguments[-1].Contains('/home/boyce/console')) "Preflight must check Console's working directory."
     Assert-That ($arguments[-1] -notmatch 'mkdir|restart|remote_release') "Connection check must remain read-only."
+
+    $global:PublishTestSshCalls.Clear()
+    & $publisher -CheckOnly -SshKeyPath $fixtureKey -Target console -EmergencyUserAuthorizedScheduledWindowOverride
+    Assert-That ($global:PublishTestSshCalls.Count -eq 2) "Check-only must verify identity and inspect without staging."
+    $probe = $global:PublishTestSshCalls[1][-1]
+    Assert-That ($probe -match 'manage check --scope console --emergency 1') "Read-only scope and mode missing."
+    Assert-That ($probe -notmatch 'mkdir|restart|publish.sh|remote_release| rollback| resolve') "Read-only check requested a mutation."
+    foreach ($invalid in @(
+        @{ Strategy="maintenance" },
+        @{ Strategy="bluegreen"; MaintenanceWindowConfirmed=$true },
+        @{ Rollback=$true; CheckOnly=$true },
+        @{ ResolveHandover=$true; EmergencyUserAuthorizedScheduledWindowOverride=$true },
+        @{ SkipRestart=$true },
+        @{ SkipHealthCheck=$true }
+    )) {
+        $global:PublishTestSshCalls.Clear()
+        $blocked = $false
+        try { & $publisher @invalid -SshKeyPath $fixtureKey } catch { $blocked = $true }
+        Assert-That ($blocked -and $global:PublishTestSshCalls.Count -eq 0) "Unsafe combination reached SSH."
+    }
 
     # Execute the real SCP option initializer without entering deployment.
     $SshKeyPath = $fixtureKey

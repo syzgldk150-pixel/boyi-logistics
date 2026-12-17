@@ -1,0 +1,320 @@
+"""Host bindings. The production service account can select only fixed units/routes."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess as sp
+import threading
+import time
+
+from shared.release_slot import ReleaseBlocked, private_directory, slot_request
+from .coordinator import SERVICES, atomic_json, manifest, read_json
+from .route import PORTS
+
+HOME = Path("/home/boyce")
+ROOT = HOME / ".boyi-deploy/v3"
+RELEASES = HOME / "releases"
+PROXY = "/usr/local/sbin/boyi-slot-route"
+
+
+def unit(service, slot):
+    if service not in SERVICES or slot not in ("A", "B"):
+        raise ReleaseBlocked("invalid_unit")
+    return service + ("-green" if slot == "B" else "") + ".service"
+
+
+def run(*args, timeout=25, env=None):
+    try:
+        return sp.run([str(x) for x in args], timeout=timeout, check=True, env=env,
+                      stdout=sp.PIPE, stderr=sp.DEVNULL, stdin=sp.DEVNULL, text=True).stdout.strip()
+    except (sp.SubprocessError, OSError):
+        raise ReleaseBlocked("host_operation_failed") from None
+
+
+def request(port, path, *, expected=(200,), upstream=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", path, headers={"Host": "boyi.homes", "Connection": "close"})
+        response = conn.getresponse()
+        data = response.read(65536)
+        if upstream is not None and response.getheader("X-Boyi-Upstream") != f"127.0.0.1:{upstream}":
+            raise ReleaseBlocked("wrong_console_route")
+        if response.status not in expected:
+            raise ReleaseBlocked("probe_failed")
+        return data
+    finally:
+        conn.close()
+
+
+def memory_mib():
+    info = Path("/proc/meminfo").read_text()
+    return int(re.search(r"^MemAvailable:\s+(\d+) kB$", info, re.M)[1]) // 1024
+
+
+def check_budget(available, free_bytes, *, start):
+    if available < (1024 if start else 350):
+        raise ReleaseBlocked("insufficient_memory")
+    if free_bytes < 5 * 1024**3:
+        raise ReleaseBlocked("insufficient_disk")
+
+
+def code_digest(directory, scope):
+    """Verify the deployed allowlist, including the file names, never local configuration."""
+    from deploy.release_archive import check_path
+    hasher = hashlib.sha256()
+    for relative in (directory / "_manifests" / (scope + ".txt")).read_text().splitlines():
+        name = scope + "/" + relative
+        check_path(name)
+        path = directory / name
+        if path.resolve() != path or not path.is_file():
+            raise ReleaseBlocked("unsafe_payload")
+        hasher.update(name.encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return hasher.hexdigest()
+
+
+def materialize(stage, sha, venv):
+    """The immutable code tree is distinct from slot state and can be reused by SHA."""
+    if not re.fullmatch("[0-9a-f]{40}", sha):
+        raise ReleaseBlocked("invalid_release_sha")
+    venv = venv.resolve(strict=True)
+    if not venv.is_relative_to(HOME / ".boyi-venvs") or not (venv / "bin/python").is_file():
+        raise ReleaseBlocked("unverified_environment")
+    dest = RELEASES / sha
+    meta = {name: code_digest(stage, name) for name in (*SERVICES, "shared")}
+    meta["venv"] = str(venv)
+    if "BOYI_SCOPE_FINGERPRINTS" in os.environ:
+        hashes = os.environ["BOYI_SCOPE_FINGERPRINTS"].split(",")
+        if len(hashes) != 3 or not all(re.fullmatch("[0-9a-f]{64}", value) for value in hashes):
+            raise ReleaseBlocked("invalid_scope_fingerprints")
+        meta["fingerprints"] = dict(zip(("agent", "console", "shared"), hashes))
+    RELEASES.mkdir(mode=0o700, exist_ok=True)
+    if RELEASES.resolve() != RELEASES:
+        raise ReleaseBlocked("unsafe_release_directory")
+    if not dest.exists():
+        candidate = RELEASES / (".incoming-" + stage.name)
+        candidate.mkdir(mode=0o700)
+        for name in (*SERVICES, "shared", "_manifests"):
+            shutil.copytree(stage / name, candidate / name, symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        for relative in ("agent/runtime", "agent/agent/state", "agent/agent/tms_runtime/state", "agent/feishu/state"):
+            origin = HOME / relative
+            if not origin.is_dir():
+                origin.mkdir(mode=0o700, exist_ok=True)
+            if origin.resolve() != origin:
+                raise ReleaseBlocked("unsafe_runtime_path")
+            (candidate / relative).symlink_to(origin, target_is_directory=True)
+        atomic_json(candidate / "release.json", meta)
+        candidate.rename(dest)
+    if read_json(dest / "release.json") != meta:
+        raise ReleaseBlocked("release_tree_conflict")
+    return dest
+
+
+def verify_tree(target):
+    directory = RELEASES / target.sha
+    digest = read_json(directory / "release.json")
+    for name in (target.service, "shared"):
+        if code_digest(directory, name) != digest[name]:
+            raise ReleaseBlocked("release_digest_mismatch")
+    return digest
+
+
+def inactive(target):
+    fields = run("systemctl", "show", unit(target.service, target.slot), "-p", "ActiveState",
+                 "-p", "MainPID", "-p", "ControlPID", "-p", "LoadState").splitlines()
+    return ({"ControlPID=0", "MainPID=0", "LoadState=loaded"} <= set(fields)
+            and bool(set(fields) & {"ActiveState=inactive", "ActiveState=failed"}))
+
+
+class Host:
+    def __init__(self, stage, sha, venv, emergency=False):
+        self.stage, self.sha, self.venv = stage, sha, venv
+        self.emergency = emergency
+        self.low_memory = threading.Event()
+        self.minimum_mib = None
+
+    @contextmanager
+    def watch_memory(self):
+        stop = threading.Event()
+
+        def sample():
+            while not stop.wait(.2):
+                try:
+                    available = memory_mib()
+                    self.minimum_mib = available if self.minimum_mib is None else min(self.minimum_mib, available)
+                    if available >= 350:
+                        continue
+                except Exception:
+                    pass
+                self.low_memory.set()
+                break
+
+        thread = threading.Thread(target=sample, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+
+    def check_resources(self, *, start):
+        if self.low_memory.is_set():
+            raise ReleaseBlocked("insufficient_memory")
+        check_budget(memory_mib(), shutil.disk_usage(HOME).free, start=start)
+        if (ROOT.parent / "scheduler-release.pause").exists():
+            raise ReleaseBlocked("existing_hold")
+
+    @staticmethod
+    def check_observation(target, status):
+        if target.service != "agent":
+            return
+        proof = status["evidence"]
+        expected = status["state"] in ("active", "frozen", "prepared")
+        if (proof.get("owns_lock") is not expected or
+                (status["state"] in ("active", "prepared") and proof.get("wechat_ready") is not True) or
+                (expected and (type(proof.get("session_id")) is not int
+                               or proof["session_id"] != proof.get("owner_id"))) or
+                proof.get("business_started") is not (status["state"] in ("active", "frozen"))):
+            raise ReleaseBlocked("unconfirmed_writer")
+
+    def check_pid(self, target, pid):
+        if int(run("systemctl", "show", unit(target.service, target.slot), "-p", "MainPID", "--value")) != pid:
+            raise ReleaseBlocked("slot_pid_mismatch")
+
+    def check_infrastructure(self):
+        run("sudo", "-n", PROXY, "--check")
+        for name in SERVICES:
+            for slot in ("A", "B"):
+                service = unit(name, slot)
+                if run("systemctl", "show", service, "-p", "WorkingDirectory", "--value") != str(HOME / name):
+                    raise ReleaseBlocked("wrong_slot_directory")
+                for action in ("start", "stop"):
+                    run("sudo", "-n", "-l", "/usr/bin/systemctl", action, service)
+        for a in "AB":
+            for b in "AB":
+                run("sudo", "-n", "-l", PROXY, a, b)
+
+    def prepare(self, before, after, services):
+        private_directory(ROOT)
+        for target in before.values():
+            verify_tree(target)
+        if self.stage is not None:
+            materialize(self.stage, self.sha, self.venv)
+            (self.stage / "_rollback").mkdir(exist_ok=True, mode=0o700)
+            atomic_json(self.stage / "_rollback/slot-manifest.json", manifest(before))
+        data = {k: verify_tree(t) for k, t in after.items()}
+        if data["agent"]["shared"] != data["console"]["shared"] or data["agent"]["venv"] != data["console"]["venv"]:
+            raise ReleaseBlocked("incompatible_shared_runtime")
+        self.code = RELEASES / after["agent"].sha
+        self.python = Path(data["agent"]["venv"]) / "bin/python"
+        if self.stage is None:
+            self.verify_rollback_environment(after)
+        # No pending DDL, no unknown historical migration, including rollback.
+        if self._migration("--check") != "migration_check=ok pending=0":
+            raise ReleaseBlocked("migration_requires_maintenance")
+        if "agent" in services:
+            self.preflight("agent")
+
+    def verify_rollback_environment(self, after):
+        verifier = self.code / "agent/scripts/verify_locked_environment.py"
+        for key, target in after.items():
+            run(self.python, "-B", verifier, RELEASES / target.sha / key / "requirements.lock",
+                "--python-version", "3.10")
+
+    def _migration(self, *args):
+        env = dict(os.environ, MIGRATION_ENV_FILE=str(HOME / "agent/.env"),
+                   PYTHONPATH=str(self.code) + ":" + str(self.code / "agent"))
+        return run(self.python, "-B", self.code / "agent/scripts/run_migrations.py", *args, env=env)
+
+    def _schedule(self, minutes_before, minutes_after):
+        result = self._migration("--check-scheduled-write-window",
+                                 "--scheduled-write-window-before-minutes", str(minutes_before),
+                                 "--scheduled-write-window-after-minutes", str(minutes_after))
+        if not re.fullmatch(r"scheduled_write_window=ok checked_schedules=\d+", result):
+            raise ReleaseBlocked("scheduled_write_guard")
+
+    def _writes(self):
+        if self._migration("--check-running-protected-writes") != "protected_write_quiesce=ok running_writes=0":
+            raise ReleaseBlocked("protected_writes")
+
+    def preflight(self, scope):
+        if scope != "console":
+            self._writes()
+            # Emergency narrows the wide window only. Always verify the actual
+            # schedules, including both sides of the nearest minute boundary.
+            self._schedule(*((1, 1) if self.emergency else (60, 45)))
+            self.checked = time.monotonic()
+
+    def last_guard(self):
+        self._writes()
+        self.check_resources(start=False)
+        if time.monotonic() - self.checked > 15:
+            raise ReleaseBlocked("expired_schedule_check")
+
+    is_inactive = staticmethod(inactive)
+
+    def assert_inactive(self, target):
+        if not inactive(target):
+            raise ReleaseBlocked("slot_still_live")
+
+    def start(self, target):
+        self.assert_inactive(target)
+        if target.address.exists():
+            node = target.address.lstat()
+            if (target.address.is_symlink() or not target.address.is_socket() or node.st_uid != os.geteuid()):
+                raise ReleaseBlocked("bad_control_node")
+            target.address.unlink()
+        atomic_json(ROOT / f"{target.service}-{target.slot}.json", target.target())
+        run("sudo", "-n", "systemctl", "start", unit(target.service, target.slot))
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            self.check_resources(start=False)
+            if target.address.is_socket():
+                try:
+                    slot_request(target)
+                    return
+                except (ConnectionRefusedError, FileNotFoundError):
+                    pass
+            if inactive(target):
+                raise ReleaseBlocked("warmup_failed")
+            time.sleep(.2)
+        raise ReleaseBlocked("warmup_timeout")
+
+    def stop(self, target):
+        run("sudo", "-n", "systemctl", "stop", unit(target.service, target.slot), timeout=90)
+
+    def signed_health(self, target):
+        port = PORTS["agent"][target.slot]
+        if json.loads(request(port, "/health")).get("release_sha") != target.sha:
+            raise ReleaseBlocked("wrong_release_sha")
+        answer = run("bash", self.code / "agent/deploy/slots/probe.sh", self.code, target.sha, port)
+        if answer != "service_identity_smoke=ok":
+            raise ReleaseBlocked("candidate_identity_failed")
+
+    def route(self, slots):
+        run("sudo", "-n", PROXY, slots["agent"].slot, slots["console"].slot)
+
+    def verify_route(self, slots):
+        claim = slots["agent"].slot + slots["console"].slot
+        if request(9000, "/_boyi_slot_pair").decode().strip() != claim:
+            raise ReleaseBlocked("route_not_confirmed")
+
+    def verify_live(self, slots):
+        if json.loads(request(9000, "/health")).get("release_sha") != slots["agent"].sha:
+            raise ReleaseBlocked("wrong_active_sha")
+        request(9000, "/_boyi_console_slot", expected=(200, 302, 303),
+                upstream=PORTS["console"][slots["console"].slot])
+
+    def drain_connections(self):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            if "nginx: worker process is shutting down" not in run("ps", "-C", "nginx", "-o", "args="):
+                return
+            time.sleep(.25)
+        raise ReleaseBlocked("previous_connections_not_drained")

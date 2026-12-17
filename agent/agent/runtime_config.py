@@ -18,5 +18,6 @@ def load_agent_environment() -> None:
 
     from dotenv import load_dotenv
 
-    load_dotenv(PROJECT_ROOT / ".env")
-    os.environ.update(database_target_environment(PROJECT_ROOT / "runtime" / "database-target.json"))
+    root = Path("/home/boyce/agent") if os.getenv("BOYI_RELEASE_SLOT") else PROJECT_ROOT
+    load_dotenv(root / ".env")
+    os.environ.update(database_target_environment(root / "runtime" / "database-target.json"))

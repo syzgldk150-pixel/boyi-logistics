@@ -769,11 +769,12 @@ class DocumentRepository:
                 ),
             )
 
-    def get_admin_session(self, session_id: str) -> dict[str, Any] | None:
+    def get_admin_session(self, session_id: str, *, by_digest: bool = False) -> dict[str, Any] | None:
+        match = "SHA2(s.session_id, 256)" if by_digest else "s.session_id"
         with self.connect() as connection:
             cursor = connection.cursor()
             cursor.execute(
-                """
+                f"""
                 SELECT
                     s.session_id,
                     s.user_id,
@@ -797,7 +798,7 @@ class DocumentRepository:
                 JOIN admin_users u ON u.id = s.user_id
                 JOIN persons p ON p.person_id = u.person_id
                 LEFT JOIN access_roles r ON r.role_id = p.access_role_id
-                WHERE s.session_id = %s
+                WHERE {match} = %s
                 """,
                 (str(session_id or ""),),
             )
@@ -878,9 +879,19 @@ class DocumentRepository:
             cursor.execute(sql, params)
             return int(cursor.lastrowid)
 
-    def update_document(self, document_id: int, **updates: Any) -> None:
+    def pending_ocr_count(self) -> int:
+        with self.connect() as connection:
+            cursor = connection.cursor()
+            cursor.execute(
+                "SELECT COUNT(*) AS pending FROM documents WHERE status IN ('uploaded','queued','processing')"
+            )
+            return int(cursor.fetchone()["pending"])
+
+    def update_document(
+        self, document_id: int, *, expected_status: str | None = None, **updates: Any
+    ) -> bool:
         if not updates:
-            return
+            return False
         serialized: dict[str, Any] = {}
         for key, value in updates.items():
             if key in {"fields", "raw_ocr"}:
@@ -895,9 +906,13 @@ class DocumentRepository:
         )
         sql = f"UPDATE documents SET {assignments} WHERE id = {self.placeholder}"
         params = list(serialized.values()) + [document_id]
+        if expected_status is not None:
+            sql += f" AND status = {self.placeholder}"
+            params.append(expected_status)
         with self.connect() as connection:
             cursor = connection.cursor()
             cursor.execute(sql, params)
+            return cursor.rowcount == 1
 
     def list_documents(self, limit: int = 200) -> list[dict[str, Any]]:
         sql = f"SELECT * FROM documents ORDER BY created_at DESC LIMIT {self.placeholder}"

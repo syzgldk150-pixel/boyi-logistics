@@ -6,6 +6,13 @@ param(
     [string]$SshKeyPath = "C:\Users\DENG\.ssh\codex_ecs_ed25519",
     [ValidatePattern("^[0-9a-f]{40}$")]
     [string]$RecoverReleaseHoldSha,
+    [ValidateSet("auto", "bluegreen", "maintenance")]
+    [string]$Strategy = "auto",
+    [switch]$CheckOnly,
+    [switch]$Rollback,
+    [switch]$ResolveHandover,
+    [switch]$PrepareSlots,
+    [switch]$MaintenanceWindowConfirmed,
     [switch]$CheckConnection,
     [switch]$SkipRestart,
     [switch]$SkipHealthCheck,
@@ -48,7 +55,7 @@ $AgentFiles = @(
     "AGENTS.md", "CLAUDE.md", "README.md", "main.py", "requirements.txt", "requirements.lock",
     "agent.service", "business_composition.py", "harness_composition.py", "customer_service_ai_composition.py", "receipt_share_composition.py", "wechat_bot_composition.py", "voice_composition.py",
     "database_composition.py", "plugin_composition.py", "channel_composition.py", "scheduler_composition.py",
-    "start_agent.sh", "stop_agent.sh",
+    "release_composition.py", "release_channels.py", "start_agent.sh", "stop_agent.sh",
     "dev_local_tunnel.sh"
 )
 $AgentDirs = @(
@@ -56,7 +63,7 @@ $AgentDirs = @(
     "tools", "plugin_core_adapters", "migrations", "scripts"
 )
 $ConsoleFiles = @(
-    "AGENTS.md", "CLAUDE.md", "README.md", "app.py", "app_support.py", "check_syntax.py", "config.py",
+    "__init__.py", "AGENTS.md", "CLAUDE.md", "README.md", "app.py", "app_support.py", "check_syntax.py", "config.py",
     "console.service", "receipt-share.service", "receipt_share_server.py", "database.py", "known_issues.md",
     "line_camera.py", "line_import.py", "line_scan.py", "line_waybills.py",
     "line_haul_contacts.py", "navigation.py", "permission_registry.py", "ocr_providers.py", "preprocessing.py", "requirements.txt",
@@ -117,6 +124,10 @@ function Invoke-Remote([string]$CommandText) {
     & ssh @sshArgs $remoteSpec $CommandText | ForEach-Object {
         if ($_ -cmatch '^release_timing phase=([a-z_:]+) elapsed_ms=([0-9]+)$') {
             Add-ReleaseTiming $Matches[1] ([long]$Matches[2])
+        } elseif ($_ -cmatch '^slot_registry=([0-9a-f]{64})$') {
+            $script:observedRegistry = $Matches[1]
+        } elseif ($_ -cmatch '^slot_minimum_mib=([0-9]+)$') {
+            $script:minimumMib = [long]$Matches[1]
         } else {
             Write-Output $_
         }
@@ -413,6 +424,39 @@ function Resolve-Targets([hashtable]$State, [hashtable]$Fingerprints) {
     }
 }
 
+function Get-TailscaleRoute {
+    if ($RemoteHost -cne "100.107.181.3" -or -not (Get-Command "tailscale.exe" -ErrorAction SilentlyContinue)) {
+        return "unknown"
+    }
+    try {
+        $lines = @(& tailscale.exe ping --c=2 --timeout=2s $RemoteHost 2>$null)
+        if ($lines -match 'via (?!DERP|peer-relay)[^ ]+:\d+') { return "direct" }
+        if ($lines -match 'via (DERP|peer-relay)') { return "relay" }
+    } catch { return "unknown" }
+    return "unknown"
+}
+
+$operations = @($CheckConnection, $CheckOnly, $Rollback, $ResolveHandover, $PrepareSlots) | Where-Object { $_ }
+if (@($operations).Count -gt 1) { throw "Select only one release operation." }
+$maintenance = $Strategy -eq "maintenance"
+if ($maintenance -ne [bool]$MaintenanceWindowConfirmed -or ($maintenance -and @($operations).Count)) {
+    throw "Planned downtime requires both -Strategy maintenance and -MaintenanceWindowConfirmed."
+}
+if ($SkipRestart -or $SkipHealthCheck -or ($RecoverReleaseHoldSha -and -not $maintenance)) {
+    throw "Release checks cannot be skipped. Legacy hold recovery requires a maintenance window."
+}
+if (($Rollback -or $ResolveHandover -or $PrepareSlots) -and ($Target -notin @("auto", "shared", "all"))) {
+    throw "This operation determines its own complete scope."
+}
+if ($EmergencyUserAuthorizedScheduledWindowOverride -and ($ResolveHandover -or $PrepareSlots -or $CheckConnection)) {
+    throw "A scheduling override is not applicable to this operation."
+}
+$operation = if ($Rollback) { "rollback" } elseif ($ResolveHandover) { "resolve" } elseif ($PrepareSlots) { "prepare" } else { "publish" }
+$releaseMode = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "emergency" } else { "normal" }
+$emergencyValue = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "1" } else { "0" }
+$observedRegistry = ""
+$minimumMib = $null
+$route = "unknown"
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $timings = [Collections.Generic.List[object]]::new()
 $activePhase = ""
@@ -436,14 +480,40 @@ try {
         Write-Host "ECS connection, host identity, user and service directories verified. No release performed."
         return
     }
+    $manager = "/home/boyce/agent/.venv/bin/python -I -B $RemoteDeployRoot/v3/launch.py manage"
+    $registryFile = "$RemoteDeployRoot/v3/current.json"
+    if ($CheckOnly) {
+        $scope = if ($Target -in @("auto", "all")) { "shared" } else { $Target }
+        $legacyCheck = 'echo slot_infrastructure=absent action=maintenance_required business_state=unverified; grep ^MemAvailable: /proc/meminfo'
+        Invoke-Remote "if test -f '$registryFile'; then $manager check --scope $scope --emergency $emergencyValue; else $legacyCheck; fi"
+        return
+    }
+    if (-not $ResolveHandover -and (Test-LocalTcpListener 9000)) {
+        throw "A local Agent is listening on 127.0.0.1:9000. Stop it before publishing."
+    }
+    if ($Rollback -or $ResolveHandover) {
+        Start-ReleasePhase "remote_total"
+        Invoke-Remote "$manager $operation --emergency $emergencyValue"
+        if (-not $observedRegistry) { throw "Missing recovery confirmation." }
+        Save-State @{}
+        $outcome = "success"
+        return
+    }
+    if (-not $maintenance -and -not $PrepareSlots) {
+        $registryLine = [string](Invoke-Remote "if test -f '$registryFile'; then $manager versions; else echo unavailable; fi")
+        if ($registryLine -cnotmatch '^([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})$') {
+            throw "Blue-green slots unavailable. Run -CheckOnly and schedule initial installation. No downtime fallback."
+        }
+        $expectedRegistry = $Matches[1]
+        $liveHashes = @{agentHash=$Matches[2]; consoleHash=$Matches[3]; sharedHash=$Matches[4]}
+    } else {
+        Invoke-Remote "test ! -e '$registryFile' && test ! -L '$registryFile'"
+    }
     Start-ReleasePhase "git_preflight"
     Assert-Command "wsl.exe"
     Assert-Command "scp"
     $releaseSha = Assert-CleanPublishedCommit
     if ($releaseSha -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid Git commit." }
-    if (Test-LocalTcpListener 9000) {
-        throw "A local Agent is listening on 127.0.0.1:9000. Stop it before publishing."
-    }
     Start-ReleasePhase "build"
     $releaseId = "release-$($releaseSha.Substring(0, 12))-$(Get-Date -Format 'yyyyMMddHHmmss')"
     $remoteStageBaseTime = Get-Date
@@ -453,7 +523,13 @@ try {
     $bundle = Build-Payload (Join-Path $TaskTempDir "tree")
     $fingerprints = Get-ReleaseFingerprints $bundle.files
     $state = Load-State
+    if (-not $maintenance -and -not $PrepareSlots) {
+        $state = $liveHashes
+    }
     $targetsToPublish = @(Resolve-Targets $state $fingerprints)
+    if ($PrepareSlots -or (-not $maintenance -and $targetsToPublish.Count -gt 1)) {
+        $targetsToPublish = @("shared")
+    }
     if ($targetsToPublish.Count -eq 0) {
         $outcome = "unchanged"
         Write-Host "No changed source scope detected. Nothing to publish."
@@ -474,6 +550,8 @@ try {
         $remoteStage = "${RemoteDeployRoot}/${remoteStageReleaseId}"
         Invoke-Remote "umask 077 && mkdir -m 700 -- '$remoteStage'"
         $remoteStageCreated = $true
+        Start-ReleasePhase "transport_probe"
+        $route = Get-TailscaleRoute
         Start-ReleasePhase "upload"
         & scp @scpArgs $archivePath "${remoteSpec}:$remoteStage/payload.tar.gz"
         if ($LASTEXITCODE -ne 0) {
@@ -484,6 +562,13 @@ try {
         Invoke-Remote "set -o pipefail && printf %s '$unpacker' | base64 -d | /home/boyce/$runtime/.venv/bin/python -I -B - unpack '$remoteStage' '$($bundle.sha256)'"
         Start-ReleasePhase "remote_total"
         $remoteReleaseCommand = "bash '$remoteStage/agent/deploy/remote_release.sh' '$remoteStage' '$releaseSha' '$publishTarget' '$skipRestartValue' '$skipHealthValue'"
+        if ($maintenance) {
+            $remoteReleaseCommand = "BOYI_MAINTENANCE_WINDOW=confirmed $remoteReleaseCommand"
+        } else {
+            $expected = if ($PrepareSlots) { "absent" } else { $expectedRegistry }
+            $scopeDigests = $fingerprints["agent"] + "," + $fingerprints["console"] + "," + $fingerprints["shared"]
+            $remoteReleaseCommand = "BOYI_SCOPE_FINGERPRINTS=$scopeDigests BOYI_EXPECTED_REGISTRY=$expected BOYI_SLOT_OPERATION=$operation bash '$remoteStage/agent/deploy/slots/publish.sh' '$remoteStage' '$releaseSha' '$publishTarget' '0' '0'"
+        }
         if ($EmergencyUserAuthorizedScheduledWindowOverride) {
             Write-Warning "Emergency scheduled-window override requested: emergency_user_authorized=true"
             $remoteReleaseCommand += " '--emergency-scheduled-window-override=emergency_user_authorized'"
@@ -496,6 +581,11 @@ try {
         }
         Invoke-Remote $remoteReleaseCommand
         $remoteStageCreated = $false
+        if ($PrepareSlots) { $outcome = "prepared"; return }
+        if (-not $maintenance) {
+            if (-not $observedRegistry) { throw "Missing committed slot registry." }
+            $state["slotRegistry"] = $observedRegistry
+        } else { $state.Remove("slotRegistry") }
         Start-ReleasePhase "record_state"
 
         $publishedFingerprintScopes = if ($publishTarget -eq "shared") {
@@ -517,21 +607,30 @@ try {
     $outcome = "success"
 }
 finally {
-    if (-not $CheckConnection) {
+    if (-not $CheckConnection -and -not $CheckOnly) {
         Start-ReleasePhase ""
         $report = [ordered]@{
             at=[DateTimeOffset]::Now.ToString("o"); sha=$releaseSha; target=$Target
+            mode=$releaseMode; strategy=$Strategy; operation=$operation; tailscale=$route
             outcome=$outcome; total_ms=$watch.ElapsedMilliseconds; timings=$timings.ToArray()
         }
+        if ($null -ne $minimumMib) { $report["minimum_available_mib"] = $minimumMib }
         if ($null -ne $bundle) {
             $report["files"] = $bundle.count
             $report["archive_bytes"] = $bundle.bytes
+            $uploads = @($timings | Where-Object { $_.phase -eq "upload" })
+            if ($uploads.Count -gt 0 -and $uploads[-1].elapsed_ms -gt 0) {
+                $report["upload_mbps"] = [Math]::Round($bundle.bytes * 8.0 / $uploads[-1].elapsed_ms / 1000, 2)
+            }
         }
         Write-Host "release_summary status=$outcome total_ms=$($report.total_ms)"
         try {
             New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
             $history = Join-Path $StateDir "publish_timings.jsonl"
-            [IO.File]::AppendAllText($history, ($report | ConvertTo-Json -Compress -Depth 5) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+            $line = ($report | ConvertTo-Json -Compress -Depth 5) + [Environment]::NewLine
+            [IO.File]::AppendAllText($history, $line, [Text.UTF8Encoding]::new($false))
+            $modeHistory = Join-Path $StateDir "publish_timings_$releaseMode.jsonl"
+            [IO.File]::AppendAllText($modeHistory, $line, [Text.UTF8Encoding]::new($false))
         } catch {
             Write-Warning "Could not append release timing history."
         }

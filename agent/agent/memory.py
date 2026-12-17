@@ -78,6 +78,7 @@ def _json_for_storage(value: Any) -> str:
 
 class Memory:
     def __init__(self):
+        self.release_read_only = False
         self._pool = None
         self._scheduled_tasks: ScheduledTaskRepository | None = None
         self._schedule_reads: ScheduledTaskRepository | None = None
@@ -105,7 +106,11 @@ class Memory:
                      self._connect_params["database"])
 
     def _conn(self):
-        return MeasuredConnection(**self._connect_params)
+        connection = MeasuredConnection(**self._connect_params)
+        if self.release_read_only:
+            from agent.release_safety import read_only_session
+            return read_only_session(connection)
+        return connection
 
     @property
     def connection_factory(self):

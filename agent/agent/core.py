@@ -72,6 +72,8 @@ class AgentCore:
                 LLMSettingsRepository(self.memory.connection_factory)
             )
         except Exception as exc:
+            if getattr(self.memory, "release_read_only", False):
+                raise
             logger.error("MySQL connection failed; conversation memory is unavailable: %s", exc)
 
     def reload_runtime_config(self) -> dict[str, Any]:

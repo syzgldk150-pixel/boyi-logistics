@@ -2,12 +2,14 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # 发布到 ECS
 
 ## 当前发行方式
+
+默认发布走 [V3 单机双槽](slots/README.md)。先运行 `-CheckOnly` 检查生产条件。首次用 `-PrepareSlots` 生成离线安装材料，实际接管 9000 端口需另行明确维护窗口。未安装时普通和紧急发布均停止。已接管后每个服务独立选择 A 或 B，Agent 与 Console 同时修改时只上传一次并协调交接。切换前保留旧进程，失败先核实实际锁归属。恢复用 `-ResolveHandover`，安全回滚用 `-Rollback`。
 
 核心发布只包含 Git 已提交的 Agent、Console、Shared 源码和 `agent/scripts/release_scope.py` 列出的当前 Service V2 包源码；没有签名、退役索引或公钥目录，也不恢复任何 V1 动作包。
 
@@ -25,7 +27,7 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 
 远端回滚材料按下文保留。
 
-客户共享对外服务 `receipt-share.service` 不在回滚范围内：发布提交成功后，其加载的源码或 Console 虚拟环境有变化时由发布脚本自动重启并检查（输出 `receipt_share_restart=`），失败只告警不回滚，细节见[客户共享说明](../../docs/receipt_share.md)。
+双槽路径不改变独立的回单分享站点。相关源码或依赖变化需要明确维护。原单服务维护流程中，客户共享对外服务 `receipt-share.service` 不在回滚范围内：发布提交成功后，其加载的源码或 Console 虚拟环境有变化时由发布脚本自动重启并检查（输出 `receipt_share_restart=`），失败只告警不回滚，细节见[客户共享说明](../../docs/receipt_share.md)。
 
 生产目标固定为：
 
@@ -39,7 +41,7 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 
 ## 紧急发布
 
-用户说“紧急发布”，即表示授权本次发布跳过定时写窗口，无需再次确认：
+用户说“紧急发布”即授权本次放宽定时写临近时间检查。
 
 ```powershell
 pwsh.exe -NoProfile -ExecutionPolicy Bypass `
@@ -47,9 +49,9 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
   -Target auto -EmergencyUserAuthorizedScheduledWindowOverride
 ```
 
-- 开关只跳过两次计划任务临近时间检查，远端记录 `scheduled_write_window=skipped emergency_user_authorized=true`；受保护写必须为 0，备份、迁移、服务静默、健康检查与失败回滚全部照旧。
-- 发布期间定时任务处于 release hold，落在这段时间的定时执行被跳过、不补跑（原客服问题件采集的发布后补跑已随迁移 102 删除，2026-12-04）。
-- 发布要求工作区干净：用户未提交的改动只用 `git stash push -u -- <路径>` 临时收起，发布结束（无论成败）立即 `git stash pop`，不得提交或丢弃。
+- V3 对紧急发布仍核对计划有效性、前后各一分钟的临近触发和运行中的受保护写。所有业务、锁、版本、备份与健康条件保持不变。原单服务维护路径仅跳过计划临近时间检查。
+- 双槽在交接时保留实际的下次调度时刻，候选不提前启动调度。原单服务维护发布期间定时任务处于 release hold，落在这段时间的定时执行被跳过、不补跑（原客服问题件采集的发布后补跑已随迁移 102 删除，2026-12-04）。
+- 从干净且已推送的提交构包。保留他人的未提交改动，禁止自动清理或提交。
 - WSL Git 访问 GitHub 失败时按[网络预检](../../docs/git_workflow.md#网络预检)核对连接。
 - 普通“发布”“同步 ECS”仍使用 `-Target auto`；被定时写窗口拦下时停止并告知用户，由用户决定等待或改为紧急发布。
 
@@ -94,7 +96,7 @@ powershell -ExecutionPolicy Bypass `
 
 发布包只从已核验 SHA 的 Git 树读取普通文件，再按 Agent、Console、Shared 明确白名单构建。未跟踪文件即使位于项目目录中也不会上传。
 
-Agent 入口依赖的顶层组合模块 `business_composition.py`、`harness_composition.py`、`customer_service_ai_composition.py`、`receipt_share_composition.py` 、`wechat_bot_composition.py` 与 `voice_composition.py` 必须随包发布；发布边界测试会沿 `main.py` 的本地顶层导入检查白名单，防止源码测试通过但安装后缺少启动模块。
+Agent 入口依赖的顶层组合模块 `release_composition.py`、`release_channels.py`、 `business_composition.py`、`harness_composition.py`、`customer_service_ai_composition.py`、`receipt_share_composition.py` 、`wechat_bot_composition.py` 与 `voice_composition.py` 必须随包发布；发布边界测试会沿 `main.py` 的本地顶层导入检查白名单，防止源码测试通过但安装后缺少启动模块。
 
 Console 顶层模块只发布 `$ConsoleFiles` 中的文件。新增路由依赖的模块（包括延迟导入和专线拍照、导入、裁正、运单逻辑）须同步入列。发布后验证已部署模块能导入，并检查 `/line-camera` 和未登录业务接口的权限响应。
 
@@ -113,11 +115,11 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 
 发布器将白名单清单交给同目录的 release_archive.py。WSL 通过 Git 批量读取已提交内容，验证插件范围，计算指纹并生成一次 gzip 压缩的 tar 文件。每个目标预留独立的远端私有目录，单文件上传后由本机提供的解包程序通过已有服务 Python 执行。程序先比对本地计算的 SHA-256，仅允许相对路径的普通文件且要求三个清单与实际成员完全相符。验证通过才运行远端脚本，上传失败、成员异常或校验失败不会停服务或更新本地发布状态。传输异常时先核实该次暂存目录，不得批量清理。
 
-本地 agent/deploy/state/publish_timings.jsonl 每次记录脱敏的 SHA、目标、状态、总毫秒数、文件数和包大小。remote_total 包含远端子阶段，不能重复相加。Agent 日志 release_phase 记录启动和激活各步骤的耗时、编排与记忆及工作流资源连接的查询计数和累计查询毫秒数。嵌套阶段独立计数，计时有包含关系。业务暂停从停止接收业务到激活成功单独统计，受保护写等待、环境重建和实际 DDL 另列。连接检查不生成发布历史。
+本地 agent/deploy/state/publish_timings.jsonl 每次记录脱敏的 SHA、目标、状态、总毫秒数、文件数和包大小。remote_total 包含远端子阶段，不能重复相加。Agent 日志 release_phase 记录启动和激活各步骤的耗时、编排与记忆及工作流资源连接的查询计数和累计查询毫秒数。嵌套阶段独立计数，计时有包含关系。业务暂停从停止接收业务到激活成功单独统计，受保护写等待、环境重建和实际 DDL 另列。连接检查不生成发布历史。 同步按模式写入 `publish_timings_normal.jsonl` 和 `publish_timings_emergency.jsonl`。上传前限定两次 Tailscale ping，只记录直连、中继或未知，以及上传速率。单次探测不代表长期链路表现。
 
 ## 事务式发布流程
 
-固定顺序如下：
+以下原单服务流程仅适用于明确授权的 `-Strategy maintenance -MaintenanceWindowConfirmed`。双槽安装后禁止直接覆盖运行服务，按[接管与退出步骤](slots/README.md)操作。
 
 1. 先通过 Tailscale 校验 SSH 主机身份、远端用户和两个服务工作目录，再检查 Git 工作区和远程提交。
 2. 检查本地 Agent 已停止。
@@ -139,7 +141,7 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 
 ## 回滚材料清理
 
-成功发布后保留的回滚材料只在业务验收后、经用户明确同意，作为独立的有界操作清理；发布脚本不会自动删除。清理范围与核对：
+双槽额外保留两版本目录、静态资源、交接记录与依赖引用，不得按旧版规则清理。成功发布后保留的回滚材料只在业务验收后、经用户明确同意，作为独立的有界操作清理；发布脚本不会自动删除。清理范围与核对：
 
 - 删除对象：`/home/boyce/.boyi-deploy/release-<sha>-<时间>/`（每次发布的暂存树及其中 `_rollback/` 精确回滚包），以及 `/home/boyce/.boyi-venvs/` 下不再被任何服务引用的旧 `runtime-deps-<hash>` 环境。
 - 保留对象：Agent/Console 当前使用的环境（`readlink -f /home/boyce/agent/.venv` 与 `/home/boyce/console/.venv` 指向的目录）、`.boyi-deploy/release.lock`、`receipt-share.fingerprint`，以及 `agent/runtime/migration-backups/` 下迁移导出的业务数据文件（不是回滚包）。
@@ -161,7 +163,7 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 
 通常使用 `auto`。共享变更存在时不能用较小目标绕过迁移或依赖更新。
 
-`-SkipRestart` 和 `-SkipHealthCheck` 仅用于用户明确授权的维护场景。常规生产发布不得跳过重启或健康检查。
+发布入口拒绝 `-SkipRestart` 和 `-SkipHealthCheck`。下文 hold 仅适用于原单服务维护流程。
 
 迁移后启动失败而旧运行器禁止恢复时，保持两个服务停止和原发布 hold；修复版本走同一 shared 发布流程，额外传入 `-RecoverReleaseHoldSha "<失败发布的40位SHA>"`。发布器持有远端发布锁，仅在原 hold 的身份精确匹配、Agent/Console 均为 inactive 且主进程与控制进程均已退出时原子接管 hold；全程不删除 hold 或启动旧运行器。仍执行全部备份、写入静止、迁移和健康检查。再次失败继续保留 hold 与新旧恢复材料，不自动开放原先已暂停的服务。
 

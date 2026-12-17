@@ -795,7 +795,11 @@ async def run_daily_learning(service: CustomerServiceAIService, *,
     while True:
         await asyncio.sleep(seconds_until(clock()))
         try:
-            outcome = await service.learn_from_platform()
+            from agent.release_activity import activity
+            with activity("customer_learning") as ready:
+                if not ready:
+                    continue
+                outcome = await service.learn_from_platform()
             logger.info("customer service learning scan: read=%s new=%s stored=%s failed=%s postponed=%s account_failures=%s",
                         outcome["read"], outcome["new"], outcome["stored"], outcome["failed"], outcome["postponed"],
                         len(outcome["failures"]))

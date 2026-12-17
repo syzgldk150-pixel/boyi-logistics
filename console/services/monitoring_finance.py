@@ -132,7 +132,11 @@ class MonitoringFinanceServiceMixin:
             if once:
                 break
             interval = max(int(payload.get("poll_interval_sec") or 60), 30)
-            time.sleep(interval)
+            release = getattr(self, "release", None)
+            if release is None:
+                time.sleep(interval)
+            elif not release.wait_for_next_snapshot(handler, interval):
+                break
 
     def _handle_monitoring_detail_link(self, handler: BaseHTTPRequestHandler, query: dict[str, list[str]]) -> None:
         def first(name: str) -> str:

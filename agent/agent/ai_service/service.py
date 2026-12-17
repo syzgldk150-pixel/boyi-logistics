@@ -41,6 +41,7 @@ class Service:
         self.console_url, self.authorize, self.hold = console_url, authorize, hold
         self.socket = self.call = self.worker = None
         self.lock = asyncio.Lock()
+        self.reader = None
         self.pending = set()
         self.bluetooth = self.busy = self.sms_ready = False
         self.last_seen = self.last_store = self.rate = 0
@@ -356,7 +357,9 @@ class Service:
         try:
             ok = bool(
                 call.cfg.notify_id
-                and await asyncio.wait_for(asyncio.to_thread(self.notify, call.cfg.notify_id, text), 8)
+                and await asyncio.wait_for(
+                    asyncio.shield(self.background(asyncio.to_thread(self.notify, call.cfg.notify_id, text))), 8
+                )
             )
         except Exception:
             ok = False
@@ -459,7 +462,11 @@ class Service:
         try:
             await ws.accept()
             while True:
-                msg = await asyncio.wait_for(ws.receive_text(), 8)
+                self.reader = asyncio.create_task(ws.receive_text())
+                try:
+                    msg = await asyncio.wait_for(self.reader, 8)
+                finally:
+                    self.reader = None
                 if len(msg) > 1200 or "\n" in msg:
                     raise ValueError("设备消息无效")
                 await self.event(msg)

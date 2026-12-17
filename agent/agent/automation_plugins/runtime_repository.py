@@ -583,6 +583,7 @@ class MySQLAutomationPluginRuntimeAdapter:
         if not callable(getattr(orchestration_repository, "unit_of_work", None)):
             raise TypeError("orchestration_repository must expose unit_of_work()")
         self._orchestration = orchestration_repository
+        self.verify_scheduler_only = False
 
     def read_scope(self):
         """Share one snapshot for a bounded, read-only runtime inspection."""
@@ -840,6 +841,11 @@ class MySQLAutomationPluginRuntimeAdapter:
         *,
         dependency_ready: bool,
     ) -> Mapping[str, Any]:
+        if self.verify_scheduler_only:
+            with self._orchestration.unit_of_work() as uow:
+                return uow.automation_plugins.set_project_dependency_scheduler_gate(
+                    automation_id, dependency_ready=dependency_ready, verify_only=True,
+                )
         result = self._write(
             "set_project_dependency_scheduler_gate",
             automation_id,

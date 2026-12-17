@@ -1,6 +1,7 @@
 import copy
 import json
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -41,14 +42,36 @@ def _blank_template_spec() -> dict[str, Any]:
     }
 
 
+def _replace_text(path: Path, text: str) -> None:
+    # Readers in the other slot must see one complete version.
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class TemplateStore:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, prepared: bool = False) -> None:
         self.settings = settings
         self.templates_dir = settings.templates_dir
         self.state_path = settings.template_state_path
+        if prepared:
+            self.validate_prepared()
+            return
         self.templates_dir.mkdir(parents=True, exist_ok=True)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self._bootstrap_templates()
+
+    def validate_prepared(self) -> None:
+        # A missing or invalid shared selection must not switch OCR templates.
+        name = self._read_active_template_name()
+        if not name:
+            raise RuntimeError("Shared Console OCR template is not initialized")
+        self.get_template_spec(name)
 
     def _bootstrap_templates(self) -> None:
         existing = list(self.templates_dir.glob("*.json"))
@@ -100,7 +123,7 @@ class TemplateStore:
     def set_active_template_name(self, template_name: str) -> None:
         safe_name = _safe_template_name(template_name)
         self.get_template_spec(safe_name)
-        self.state_path.write_text(safe_name, encoding="utf-8")
+        _replace_text(self.state_path, safe_name)
 
     def get_active_template_spec(self) -> dict[str, Any]:
         return self.get_template_spec(self.get_active_template_name())
@@ -149,5 +172,4 @@ class TemplateStore:
     def _write_template_file(self, template_name: str, spec: dict[str, Any]) -> None:
         safe_name = _safe_template_name(template_name)
         path = self.templates_dir / f"{safe_name}.json"
-        with path.open("w", encoding="utf-8") as handle:
-            json.dump(spec, handle, ensure_ascii=False, indent=2)
+        _replace_text(path, json.dumps(spec, ensure_ascii=False, indent=2))
