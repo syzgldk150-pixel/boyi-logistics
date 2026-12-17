@@ -279,6 +279,7 @@ def test_self_pickup_has_no_delivery_fee_and_still_confirms():
         settle("R002", "付派送费", "6", weight=""), settle("R002", "付上楼费收入", "20"),
     ])
     bill = build_bill(arrivals=arrivals(), settlements=settlements,
+                      delivery_methods={"R002": {"delivery_method": "自提"}},
                       known_arrivals=[], missing_dates=[], settings=SETTINGS, rules=[], items={})
     row = bill["rows"][0]
     assert row["tracking_number"] == "R002" and row["no_delivery_fee"]
@@ -432,6 +433,7 @@ def test_rule_selection_decides_value_added_per_row():
     chosen = {**rule(), "revision": 3,
               "value_added": [{"fee_kind": "k1", "fee_name": "上楼费", "ronghui_type": "付上楼费收入"}]}
     kwargs = dict(arrivals=arrivals()[:2], settlements=settlements,
+                  delivery_methods={"R002": {"delivery_method": "自提"}},
                   known_arrivals=[], missing_dates=[], settings=SETTINGS, items={})
     rows = {row["tracking_number"]: row for row in build_bill(**kwargs, rules=[chosen])["rows"]}
     # 只勾了上楼费：卸货费算其他收入；自提单也按同一版规则分增值费。

@@ -86,6 +86,10 @@ def test_price_matches_driver_rule():
         300,
     ]
     assert result["rule"] == 2
+    pickup = {**arrivals, "arrivals": [{**arrivals["arrivals"][0], "delivery_method": "自提"}]}
+    changed = {**platform, "delivery_methods": {NO: {"delivery_method": "派送"}}}
+    assert estimates(Finance(), pickup, changed, {NO: 1}, params)[NO] == result
+    assert "reason" in estimates(Finance(), pickup, platform, {NO: 1}, params)[NO]
     history = dict(arrivals=[], missing_dates=[], known=[])
     priced = estimates(Finance(), history, {**platform, "delivery_methods": {NO: {"delivery_method": "派送"}}},
                        {NO: 1}, params)[NO]
@@ -120,8 +124,8 @@ def test_driver_estimates_query_codes_across_months(monkeypatch):
         yield Cursor()
 
     def arrivals(codes, today):
-        return {"known": ["A1", "A2"], "arrivals": [{"tracking_number": "A1", "arrival_date": "2026-01-01"},
-                             {"tracking_number": "A2", "arrival_date": "2026-11-01"}]}
+        return {"known": ["A1", "A2"], "arrivals": [{"tracking_number": "A1", "arrival_date": "2026-01-01", "delivery_method": "自提"},
+                             {"tracking_number": "A2", "arrival_date": "2026-11-01", "delivery_method": "派送"}]}
 
     async def read(**kwargs):
         assert kwargs["operation"] == "delivery-bill-settlements"
@@ -133,10 +137,10 @@ def test_driver_estimates_query_codes_across_months(monkeypatch):
 
     monkeypatch.setattr(driver_fees, "delivery_bill_settlements_async", settlements)
     monkeypatch.setattr(driver_fees, "estimates", lambda *args: {c: {"payable": "10"} for c in args[3]})
-    asyncio.run(driver_fees.calculate(connection, SimpleNamespace(delivery_settings=dict), arrivals,
+    asyncio.run(driver_fees.calculate(connection, SimpleNamespace(delivery_settings=lambda: {"no_fee_methods": ["自提"]}), arrivals,
                                       SimpleNamespace(call_read=read)))
     assert requests == [{"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["A1", "A2", "A3"],
-                         "missing_arrival_codes": ["A3"]}]
+                         "method_check_codes": ["A1", "A3"]}]
     assert saved[:2] == [("A1", {"payable": "10"}), ("A2", {"payable": "10"})]
     assert saved[2] == ("A3", {"payable": "10"})
 

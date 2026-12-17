@@ -90,13 +90,14 @@ def setup():
     finance = FakeFinance()
     state = {"settlement_error": None, "reads": []}
 
-    async def settlement_reader(codes, actor, *, missing_arrival_codes):
-        state["missing"] = missing_arrival_codes
+    async def settlement_reader(codes, actor, *, method_check_codes):
+        state["checks"] = method_check_codes
         state["reads"].append(list(codes))
         if state["settlement_error"]:
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", state["settlement_error"], http_status=502)
+        methods = state.get("methods", {"R002": {"delivery_method": "自提"}})
         return {"rows": [r for r in state.get("rows", settlement_rows()) if r["BILL_CODE"] in codes],
-                "delivery_methods": state.get("methods", {}),
+                "delivery_methods": {code: methods[code] for code in method_check_codes if code in methods},
                 "fetched_at": "2026-12-28 12:00:00"}
 
     def arrivals_reader(start, end, through):
@@ -110,7 +111,8 @@ def setup():
     def code_arrivals_reader(codes, through):
         state["code_reads"] = (list(codes), through.isoformat())
         rows = {"R001": "2026-11-02", "R002": "2026-11-04", "R010": "2026-01-12", **state.get("dates", {})}
-        found = [{"tracking_number": code, "arrival_date": rows[code], "goods_name": "", "delivery_method": "派送"}
+        found = [{"tracking_number": code, "arrival_date": rows[code], "goods_name": "",
+                  "delivery_method": state.get("arrival_methods", {}).get(code, "派送")}
                  for code in codes if code in rows and code not in state.get("no_arrival", ())]
         return {"arrivals": found, "known": sorted(item["tracking_number"] for item in found), "missing_dates": []}
 
@@ -136,6 +138,7 @@ def test_query_composes_settled_rows_and_confirms_server_rows_only(setup):
     client, finance, state = setup
     bill = query(client)
     assert state["reads"] == [["R001", "R002", "R003"]]
+    assert state["checks"] == ["R002"]
     assert "settlement_window" not in bill
     assert [row["tracking_number"] for row in bill["rows"]] == ["R001", "R002"]
     assert bill["summary"]["unsettled_count"] == 1 and bill["rows"][0]["ronghui_amount"] == "55.5000"
@@ -157,6 +160,67 @@ def test_query_composes_settled_rows_and_confirms_server_rows_only(setup):
     missing = client.post(f"{BASE}/confirm", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
                                                    "items": [{"tracking_number": "R003", "fingerprint": "f"}]})
     assert missing.status_code == 409 and missing.json()["error"]["code"] == "DELIVERY_BILL_NOT_IN_SNAPSHOT"
+
+
+def test_pickup_changed_to_delivery_uses_first_arrival_and_verified_method(setup):
+    client, finance, state = setup
+    state.update(arrival_methods={"R002": "自提"}, methods={"R002": {"delivery_method": "派送"}})
+    finance.rules.append({**finance.rules[0], "id": 6, "effective_from": "2026-11-05"})
+    monthly = query(client)
+    scanned = client.post(f"{BASE}/query", json={"codes": ["R002", "R001", "R002"]}).json()["data"]
+    assert state["checks"] == ["R002"]
+    row = scanned["rows"][0]
+    assert row["fingerprint"] == monthly["rows"][1]["fingerprint"]
+    assert row["date_source"] == "arrival" and row["arrival_date"] == "2026-11-04"
+    assert row["delivery_method"] == "派送" and not row["no_delivery_fee"] and row["can_confirm"]
+    assert row["delivery_rule_id"] == 5 and row["delivery_fee"] == row["payable_total"] == "10.0000"
+    assert row["ronghui_delivery_fee"] == "18.0000" and scanned["summary"]["payable_total"] == "39.7500"
+    assert "自提" in row["delivery_steps"][0] and "派送" in row["delivery_steps"][0]
+    result = client.post(f"{BASE}/confirm", json={"request_id": "x", "snapshot_id": scanned["snapshot_id"],
+                         "items": [{"tracking_number": "R002", "fingerprint": row["fingerprint"]}]}).json()["data"]
+    saved = result["bill"]["rows"][0]
+    assert saved["delivery_fee"] == "10.0000" and not saved["no_delivery_fee"]
+    assert len(state["reads"]) == 2  # 同一快照确认时不再查平台。
+
+
+@pytest.mark.parametrize("detail", [{}, {"R002": {"error": "融辉配送方式查询失败。"}},
+                                    {"R002": {"delivery_method": " "}}])
+def test_pickup_recheck_failure_blocks_only_that_waybill(setup, detail):
+    client, _, state = setup
+    state["methods"] = detail
+    bill = query(client)
+    normal, blocked = bill["rows"]
+    assert normal["can_confirm"] and bill["summary"]["payable_total"] == normal["payable_total"]
+    assert blocked["ronghui_delivery_fee"] == "18.0000" and "配送方式" in blocked["problems"][0]
+    assert not blocked["no_delivery_fee"] and not blocked["can_confirm"]
+    assert blocked["delivery_fee"] is blocked["payable_total"] is None
+
+
+def test_pickup_change_cannot_use_a_later_rule_or_overwrite_confirmation(setup):
+    client, finance, state = setup
+    state.update(arrival_methods={"R002": "自提"}, methods={"R002": {"delivery_method": "派送"}})
+    finance.rules[0]["effective_from"] = "2026-11-05"
+    row = query(client)["rows"][1]
+    assert row["delivery_method"] == "派送" and not row["no_delivery_fee"]
+    assert not row["can_confirm"] and row["payable_total"] is None and "规则" in row["problems"][0]
+    finance.items["R002"] = {"status": "confirmed", "delivery_fee": None, "delivery_rule_id": None,
+                             "payable_total": "0", "ronghui_amount": "18", "value_added_total": "0", "revision": 1}
+    written = []
+
+    def refresh(rows, **kwargs):
+        written.extend(rows)
+        return {r["tracking_number"]: {"ok": True} for r in rows}
+
+    finance.refresh_delivery_bills = refresh
+    finance.rules[0]["effective_from"] = "2026-11-04"
+    saved = query(client)["rows"][1]
+    assert saved["payable_total"] == "0.0000" and "确认时" in saved["problems"][0] and not written
+    body = {"request_id": "r", "codes": ["R002"]}
+    state["methods"] = {}
+    assert client.post(f"{BASE}/refresh", json=body).json()["data"]["failed"] == 1 and not written
+    state["methods"] = {"R002": {"delivery_method": "派送"}}
+    assert client.post(f"{BASE}/refresh", json=body).json()["data"]["refreshed"] == 1
+    assert len(written) == 1 and written[0]["delivery_fee"] == "10.0000"
 
 
 def test_query_by_codes_ignores_dates_and_keeps_upload_order(setup, monkeypatch):
@@ -185,7 +249,7 @@ def test_query_by_codes_ignores_dates_and_keeps_upload_order(setup, monkeypatch)
     reads = len(state["reads"])
     none = client.post(f"{BASE}/query", json={"codes": ["R404"]}).json()["data"]
     assert none["settlement_read"] and len(state["reads"]) == reads + 1
-    assert state["reads"][-1] == state["missing"] == ["R404"]
+    assert state["reads"][-1] == state["checks"] == ["R404"]
     assert none["start"] is None and none["end"] is None
     assert none["rows"] == [] and none["codes"]["absent"][0]["tracking_number"] == "R404"
 
@@ -204,7 +268,7 @@ def test_historical_only_and_mixed_scan_use_fee_date_and_keep_ownership(setup):
     finance.rules.append({**finance.rules[0], "id": 6, "effective_from": "2026-11-06", "value_added": []})
     for codes in (["R001"], ["R001", "R002", "R001"]):
         bill = client.post(f"{BASE}/query", json={"codes": codes, "preview_driver_id": 3}).json()["data"]
-        assert state["missing"] == ["R001"]
+        assert state["checks"] == ["R001"]
         assert state["reads"][-1] == list(dict.fromkeys(codes))
         assert bill["missing_in_arrival"] == [] and bill["codes"]["absent"] == []
         assert bill["summary"]["arrival_count"] == len(set(codes)) - 1
@@ -650,13 +714,13 @@ def test_settlement_reader_forwards_codes_only(missing):
         assert operation == "delivery-bill-settlements"
         expected = {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["R001"]}
         if missing:
-            expected["missing_arrival_codes"] = missing
+            expected["method_check_codes"] = missing
         assert params == expected
         return {"ok": True, "data": {"rows": []}}
 
     reader = settlement_reader_for(SimpleNamespace(invoke=invoke))
     result = asyncio.run(reader(["R001"], SimpleNamespace(actor_id="7", roles=("admin",)),
-                                missing_arrival_codes=missing))
+                                method_check_codes=missing))
     assert result == {"rows": []}
 
 
@@ -696,6 +760,7 @@ def test_manual_preview_reads_platform_without_fetching_rules(setup):
     finance.delivery_rules = lambda: pytest.fail("人工填费不得加载计费规则")
     data = client.post(f"{BASE}/query", json={"codes": ["R001", "R002", "NO1"], "preview_driver_id": 3,
                                               "manual_pricing": True}).json()["data"]
+    assert state["checks"] == []
     row, arrival, missing = data["manual_rows"]
     assert row["date_source"] == "settlement" and row["arrival_date"] == "2026-11-05"
     assert row["ronghui_amount"] == "55.5000" and row["ronghui_delivery_fee"] == "40.5000"

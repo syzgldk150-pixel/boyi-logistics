@@ -616,6 +616,27 @@ def test_historical_scan_prices_and_reprices_without_manual_input(browser):
         assert not errors
 
 
+def test_scan_pickup_changed_to_delivery_uses_driver_price(browser):
+    context, page, errors = _open(browser, [])
+    with context:
+        def changed(route):
+            body = route.request.post_data_json
+            bill = _bill(codes=["R002"], preview_driver_id=body["preview_driver_id"],
+                         driver_rules=[_driver_rule()], current_method="派送")
+            bill["rows"][0]["tracking_number"] = "SYN002"
+            route.fulfill(json={"ok": True, "data": bill})
+
+        page.route("**/finance/delivery-bills/query", changed)
+        page.select_option("[data-ds-driver]", "3")
+        page.click("[data-ds-start]")
+        page.wait_for_selector(".ds.is-scanning")
+        page.evaluate("window.__barcode = 'SYN002'")
+        page.wait_for_selector("[data-ds-save]:enabled")
+        assert "派送费 22.00" in page.inner_text("[data-ds-last]")
+        assert "自提不算" not in _item(page, "SYN002").inner_text()
+        assert page.inner_text("[data-ds-sum]") == "22.00" and not errors
+
+
 def test_unpriced_history_shows_station_fee_and_excludes_payable(browser):
     context, page, errors = _open(browser, [])
     with context:

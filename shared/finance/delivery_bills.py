@@ -13,8 +13,8 @@
   ＋增值费。
 - 2026-11-26 用户改口径：增值费以融辉结算明细为准，取设置里的“增值费结算类型”（默认“付上楼费收入”
   “付卸货费”“付清点费收入”，算给司机），不再人工按业务手册选；融辉结算金额里其余计入的类型（付派送费除外，如代收
-  货款手续费、到付款手续费、等通知放货费、围板箱服务费；以“付派送费”开头的如付派送费折让属于派送费，不算）是“其他收入”，单独一列，不给司机。到货表配送
-  方式在“不算派送费的配送方式”里的单（默认“自提”＝开单自提）派送费留空，仍可确认，应付只含增值费。
+  货款手续费、到付款手续费、等通知放货费、围板箱服务费；以“付派送费”开头的如付派送费折让属于派送费，不算）是“其他收入”，单独一列，不给司机。到货时为免派费方式
+  的单先复核融辉当前配送方式，仍属免派费方式才留空派送费。改派单保留首次到货日，按司机规则计费。
 
 计算全部走 ``shared.fee_engine``（与业务手册同一引擎）；金额用 ``Decimal``，存四位、显示两位。
 """
@@ -307,6 +307,29 @@ def _first_fee_day(fees: Sequence[Mapping[str, Any]]) -> str:
     return min((entry["date"] for entry in fees), default="")
 
 
+def method_check_codes(codes: Sequence[str], arrivals: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
+    """缺到货记录或到货时免派费的单需核对融辉现行配送方式。平台只对已付派费的单查询详情。"""
+    known = set(arrivals["known"])
+    exempt = set(settings["no_fee_methods"])
+    recheck = set()
+    for row in arrivals["arrivals"]:
+        code = row["tracking_number"]
+        known.add(code)
+        if row.get("delivery_method") in exempt:
+            recheck.add(code)
+    return [code for code in codes if code not in known or code in recheck]
+
+
+def _verified_method(detail: Mapping[str, str] | None) -> tuple[str, str]:
+    if isinstance(detail, Mapping):
+        if detail.get("error"):
+            return "", detail["error"]
+        method = detail.get("delivery_method")
+        if isinstance(method, str) and method.strip():
+            return method.strip(), ""
+    return "", "融辉配送方式缺失，请重新查询。"
+
+
 def historical_pricing(
     codes: Sequence[str], known: set[str], settlements: Mapping[str, Sequence[Mapping[str, Any]]],
     methods: Mapping[str, Mapping[str, str]],
@@ -324,13 +347,12 @@ def historical_pricing(
         except FinanceValidationError:
             errors[code] = "融辉“付派送费”的结算日期缺失或无效。"
             continue
-        detail = methods.get(code)
-        method = detail.get("delivery_method") if isinstance(detail, Mapping) else None
-        if not isinstance(method, str) or not method.strip() or detail.get("error"):
-            errors[code] = (detail.get("error") if isinstance(detail, Mapping) else None) or "融辉配送方式缺失，请重新查询。"
+        method, error = _verified_method(methods.get(code))
+        if error:
+            errors[code] = error
             continue
         pricing.append({"tracking_number": code, "arrival_date": day.isoformat(), "date_source": "settlement",
-                        "delivery_method": method.strip()})
+                        "delivery_method": method})
     return pricing, errors
 
 
@@ -695,12 +717,24 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
             continue
         base["date_source"] = source
         problems = list(summary["problems"])
+        # 到货日仍决定规则版本。开单自提后来改派的，以同票融辉详情确定当前配送方式。
+        original_method = method
+        method_error = ""
+        if code in arrival_codes and method in no_fee_methods and not manual and not item.get("driver_edited"):
+            method, method_error = _verified_method((delivery_methods or {}).get(code))
+            base["delivery_method"] = method
+            if method_error:
+                problems.append(method_error)
         no_fee = method in no_fee_methods
         # 其他增值费（2026-12-03）：人工录入、默认 0，算进应付；确认时随确认记下的应付一起锁定。
         extra = Decimal(str(item.get("extra_fee") or "0"))
         if confirmed:
             fee = None if item.get("delivery_fee") is None else Decimal(str(item["delivery_fee"]))
             rule_id = item.get("delivery_rule_id")
+            if fee is not None:
+                no_fee = False
+            elif method and original_method != method and not no_fee:
+                problems.append(f"融辉已改为“{method}”，确认时未计派送费，请核对已确认金额。")
             steps = list(item.get("delivery_steps") or [])
             value_total = Decimal(str(item.get("value_added_total") or "0"))
             payable = Decimal(str(item["payable_total"]))
@@ -733,7 +767,9 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
             fee = rule_id = None
             steps: list[str] = []
             value_total = summary["value_added"]
-            if no_fee:
+            if method_error:
+                ready = False
+            elif no_fee:
                 steps = [f"配送方式为“{method}”，不算派送费。"]
                 ready = True
             else:
@@ -748,6 +784,8 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                         name = (drivers or {}).get(rule["driver_id"]) or f"#{rule['driver_id']}"
                         steps.insert(0, f"用司机“{name}”单独的派送费规则（{rule['effective_from']} 起执行）。")
                 ready = fee is not None
+            if method and original_method != method:
+                steps.insert(0, f"到货时为“{original_method}”，融辉当前为“{method}”，计费日期仍按首次到货日。")
             payable = (fee or ZERO) + value_total + extra if ready else None
         site_fee = next((part["amount"] for part in summary["types"] if part["type"] == DELIVERY_FEE_TYPE), None)
         row = {**base, "ronghui_delivery_fee": _text(site_fee), "status": "confirmed" if confirmed else "pending", "no_delivery_fee": no_fee,

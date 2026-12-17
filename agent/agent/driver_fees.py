@@ -9,6 +9,7 @@ from shared.driver_dispatch import ZONE
 from shared.finance.delivery_bills import (
     SETTLEMENT_ACCOUNT_ID,
     build_bill,
+    method_check_codes,
     settlement_entries,
 )
 
@@ -54,7 +55,7 @@ def estimates(finance, arrivals, platform, owners, settings):
         if no not in inputs:
             continue
         if not row["can_confirm"]:
-            result[no] = {"reason": "重量或派费规则待核"}
+            result[no] = {"reason": "配送方式、重量或派费规则待核"}
         else:
             result[no] = dict(
                 delivery=row["delivery_fee"],
@@ -104,9 +105,8 @@ async def calculate(connection, finance, arrivals_reader, invocations):
         settings = await asyncio.to_thread(finance.delivery_settings)
         owners = {r["tracking_number"]: r["driver_id"] for r in batch}
         arrivals = await asyncio.to_thread(arrivals_reader, list(owners), today)
-        known = set(arrivals["known"]) | {row["tracking_number"] for row in arrivals["arrivals"]}
         params = {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": list(owners),
-                  "missing_arrival_codes": [code for code in owners if code not in known]}
+                  "method_check_codes": method_check_codes(list(owners), arrivals, settings)}
         platform = await invocations.call_read(
             operation="delivery-bill-settlements",
             account_ids=(SETTLEMENT_ACCOUNT_ID,),

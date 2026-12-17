@@ -622,7 +622,7 @@ async def delivery_bill_balance_types_async(params: dict[str, Any], timeout_sec:
 
 
 def _delivery_methods(profile: str, site_code: str, codes: list[str], deadline: float) -> dict[str, dict[str, str]]:
-    """仅补查缺到货单的配送方式。每个线程独立使用同一网点的会话，不解密客户信息。"""
+    """核对缺到货记录或原免派费单的当前配送方式。每个线程独立使用同一网点的会话，不解密客户信息。"""
     import requests
 
     from agent.tms_runtime.scripts import ronghui_tms_tracking as tracking
@@ -680,12 +680,12 @@ async def delivery_bill_settlements_async(params: dict[str, Any], timeout_sec: i
     from shared.finance.delivery_bills import DELIVERY_FEE_TYPE, SETTLEMENT_ACCOUNT_ID, parse_codes
     from shared.finance.errors import FinanceValidationError
 
-    if not isinstance(params, dict) or set(params) - {"missing_arrival_codes"} != {"account_id", "codes"} \
+    if not isinstance(params, dict) or set(params) - {"method_check_codes"} != {"account_id", "codes"} \
             or params.get("account_id") != SETTLEMENT_ACCOUNT_ID:
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "派件账单结算明细查询参数无效。")
     try:
-        missing = parse_codes(params.get("missing_arrival_codes")) or []
-        if missing and not set(missing).issubset(parse_codes(params["codes"]) or []):
+        checks = parse_codes(params.get("method_check_codes"), max_codes=None) or []
+        if checks and not set(checks).issubset(parse_codes(params["codes"], max_codes=None) or []):
             raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "补查配送方式的单号超出查询范围。")
     except FinanceValidationError as exc:
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "补查配送方式的单号无效。") from exc
@@ -695,11 +695,11 @@ async def delivery_bill_settlements_async(params: dict[str, Any], timeout_sec: i
         profile = _platform_call("ronghui", lambda: _session_profile("ronghui", SETTLEMENT_ACCOUNT_ID))
         part = _platform_call("ronghui", lambda: ronghui_settlement_rows(
             profile, params["codes"], timeout_sec=min(int(timeout_sec), 40)))
-        if missing:
+        if checks:
             paid = {str(row["BILL_CODE"]).strip().upper() for row in part["rows"]
                     if str(row.get("BALANCE_TYPE") or "").strip() == DELIVERY_FEE_TYPE
                     and str(row.get("BL_DEL") or "").strip() in {"否", ""}}
-            candidates = [code for code in missing if code in paid]
+            candidates = [code for code in checks if code in paid]
             part["delivery_methods"] = _platform_call("ronghui", lambda: _delivery_methods(
                 profile, part["site_code"], candidates, deadline))
         return {"account_id": SETTLEMENT_ACCOUNT_ID, **part, "fetched_at": _now()}

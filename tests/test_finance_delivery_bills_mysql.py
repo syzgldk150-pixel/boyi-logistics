@@ -79,7 +79,7 @@ def bill(repo, method="派送", unloading="12", fresh=False, *, preview_driver_i
     settlements = settlement_entries(rows)
     arrivals = [{"tracking_number": "R001", "arrival_date": day, "goods_name": "家具", "delivery_method": method}]
     return build_bill(arrivals=arrivals if day else [], settlements=settlements, codes=["R001"] if not day else None,
-                      delivery_methods={"R001": {"delivery_method": method}} if not day else {},
+                      delivery_methods={"R001": {"delivery_method": method}} if not day or method == "自提" else {},
                       known_arrivals=[], missing_dates=[], settings=repo.delivery_settings(),
                       rules=repo.delivery_rules(),
                       items=(as_unconfirmed if fresh else dict)(repo.delivery_items(["R001"])),

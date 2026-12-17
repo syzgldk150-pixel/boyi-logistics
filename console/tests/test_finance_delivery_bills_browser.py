@@ -26,7 +26,7 @@ SETTINGS = {"include_types": [], "exclude_types": [], "value_added_types": ["付
             "no_fee_methods": ["自提"]}
 
 
-def _bill(items=None, codes=None, drivers=None, *, preview_driver_id=None, driver_rules=()):
+def _bill(items=None, codes=None, drivers=None, *, preview_driver_id=None, driver_rules=(), current_method="自提"):
     content = parse_rule_form({"effective_from": "2026-11-01", "rounding": "exact", "segments": [
         {"from": "0", "first_weight": "30", "first_price": "10", "extra_price": "0.5"}]})["content"]
     rows = [
@@ -50,7 +50,7 @@ def _bill(items=None, codes=None, drivers=None, *, preview_driver_id=None, drive
         rows.extend([{**rows[-1], "BILL_CODE": "SYN009"},
                      {**rows[2], "BILL_CODE": "SYN009", "BALANCE_DATE": "2026-12-09"}])
     bill = build_bill(arrivals=arrivals,
-                      delivery_methods={"SYN009": {"delivery_method": "派送"}},
+                      delivery_methods={"SYN009": {"delivery_method": "派送"}, "R002": {"delivery_method": current_method}},
                       settlements=settlement_entries(rows), known_arrivals=["R001", "R002", "R003"],
                       missing_dates=["2026-11-20"], settings=SETTINGS,
                       rules=[{"id": 5, "effective_from": "2026-11-01", "status": "active", "content": content},

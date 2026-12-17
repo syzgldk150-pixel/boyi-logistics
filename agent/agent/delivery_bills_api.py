@@ -14,8 +14,9 @@ snapshot: confirming, saving 增值费 and revoking name the snapshot and act on
 server composed, never on amounts sent by the browser; after each write the snapshot is
 rebuilt from the same platform data and fresh database state. Since 2026-11-26 增值费 and
 其他收入 come straight from the 融辉 结算明细 (the 结算类型 lists are in the settings) and
-配送方式 such as 自提 carry no automatic 派送费. Explicit driver edits and manually confirmed
-driver-only entries are audited separately and never replace Ronghui receipts.
+an initially exempt 配送方式 such as 自提 is rechecked against the current waybill before pricing.
+Explicit driver edits and manually confirmed driver-only entries are audited separately
+and never replace Ronghui receipts.
 Since 2026-12-03 a row can carry a manual 其他增值费 (``/extra-fee``: amount ≥ 0 with a reason, counted in the
 payable, editable only before confirmation).
 Since 2026-12-03 ``/refresh`` re-reads 融辉 for given 单号 and re-confirms the confirmed, unsettled rows with the
@@ -55,6 +56,7 @@ from shared.finance.delivery_bills import (
     bill_range,
     build_bill,
     manual_pricing_rows,
+    method_check_codes,
     delivery_fee,
     describe_rule,
     segment_examples,
@@ -226,14 +228,13 @@ def create_delivery_bills_router(
         settings = await run_in_threadpool(finance().delivery_settings)
         # 按日期查仍只读到货清单，按单号查则连整批缺到货记录的单也要核对融辉。
         requested = codes or [item["tracking_number"] for item in arrivals["arrivals"]]
-        known = set(arrivals["known"]) | {item["tracking_number"] for item in arrivals["arrivals"]}
-        missing = [code for code in codes or () if code not in known]
+        checks = [] if manual_pricing else method_check_codes(requested, arrivals, settings)
         read = bool(requested)
-        platform = await settlement_reader(requested, actor, missing_arrival_codes=[] if manual_pricing else missing) if read else {"rows": []}
+        platform = await settlement_reader(requested, actor, method_check_codes=checks) if read else {"rows": []}
         if not isinstance(platform, dict) or not isinstance(platform.get("rows"), list):
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", "融辉结算明细响应不完整。", http_status=502)
         methods = platform.get("delivery_methods", {})
-        if not isinstance(methods, dict) or not set(methods).issubset(missing):
+        if not isinstance(methods, dict) or not set(methods).issubset(checks):
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", "融辉配送方式响应与查询单号不符。", http_status=502)
         snapshot = _Snapshot({
             "delivery_methods": methods, "manual_pricing": manual_pricing,
@@ -332,7 +333,7 @@ def create_delivery_bills_router(
             repo = finance()
             opts = {"request_id": body.get("request_id"), "actor": _finance_actor(actor)}
             try:
-                result = await settlement_reader(codes, actor, missing_arrival_codes=[])
+                result = await settlement_reader(codes, actor, method_check_codes=[])
                 if not isinstance(result, dict) or not isinstance(result.get("rows"), list):
                     raise FinanceValidationError("融辉明细响应异常。")
             except (DirectBusinessError, FinanceError, TimeoutError, OSError):
@@ -845,10 +846,10 @@ def balance_types_reader_for(business_service: Any) -> Callable[[Any], Awaitable
 def settlement_reader_for(business_service: Any) -> Callable[..., Awaitable[dict[str, Any]]]:
     """融辉结算明细经普通业务接口读取（登记账号使用、按本人身份）；失败原样说明原因，不给旧数据。"""
 
-    async def read(codes: list[str], actor: Any, *, missing_arrival_codes: list[str] | None = None) -> dict[str, Any]:
+    async def read(codes: list[str], actor: Any, *, method_check_codes: list[str] | None = None) -> dict[str, Any]:
         params = {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": codes}
-        if missing_arrival_codes:
-            params["missing_arrival_codes"] = missing_arrival_codes
+        if method_check_codes:
+            params["method_check_codes"] = method_check_codes
         try:
             result = await business_service.invoke(
                 "delivery-bill-settlements", params,

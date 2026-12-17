@@ -342,7 +342,7 @@ def test_settlements_no_unfiltered_request_or_partial_batches(monkeypatch):
     ([{"BILL_CODE": "R1"}], "缺少配送方式"),
     (None, "查询失败"),
 ])
-def test_only_resolve_exact_paid_missing_waybill(monkeypatch, detail, expected):
+def test_only_resolve_exact_paid_waybill_requested_for_method_check(monkeypatch, detail, expected):
     from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
     # R1 两笔有效派费只补查一次。R2 已有到货，R3 只有卸货费，R4 已删除，R5 无明细。
@@ -352,7 +352,7 @@ def test_only_resolve_exact_paid_missing_waybill(monkeypatch, detail, expected):
                                                 {"success": True, "result": {"data": detail}}])
     monkeypatch.setattr(bills, "_session_profile", lambda *args: "fake")
     params = {"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["R1", "R2", "R3", "R4", "R5"],
-              "missing_arrival_codes": ["R1", "R3", "R4", "R5"]}
+              "method_check_codes": ["R1", "R3", "R4", "R5"]}
     result = asyncio.run(bills.delivery_bill_settlements_async(params, 10))
     assert len(session.posts) == 2 and session.posts[1][2] == {"billCode": "R1"}
     methods = result["delivery_methods"]
@@ -362,7 +362,7 @@ def test_only_resolve_exact_paid_missing_waybill(monkeypatch, detail, expected):
     else:
         assert expected in methods["R1"]["error"]
     with pytest.raises(bills.PlatformBillError, match="超出查询范围"):
-        asyncio.run(bills.delivery_bill_settlements_async({**params, "missing_arrival_codes": ["X"]}, 10))
+        asyncio.run(bills.delivery_bill_settlements_async({**params, "method_check_codes": ["X"]}, 10))
 
 
 def test_delivery_methods_isolate_partial_failure_and_deadline(monkeypatch):
