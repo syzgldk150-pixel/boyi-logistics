@@ -4,7 +4,7 @@
 
 - 账单行＝每日到货表（到货统计，``arrival_stat_*``）里出现过的单（不限原目的站），且在融辉
   “预付款管理 / 结算明细查询”（大祥S站账号）里已有“付派送费”记录（只算融辉已结算的单）。
-  按单号查询时，缺到货记录的单按唯一有效“付派送费”的结算日和融辉配送方式计费。
+  按单号查询时，缺到货记录的单按有效“付派送费”的首次结算日和融辉配送方式计费。
 - “融辉结算金额”＝该单所有以“付”开头的结算类型之和（融辉付给网点的派件收入：派送费、折让、
   回单服务费、到付/代收手续费、上楼/卸货/清点等增值收入），不算派到付款与罚款；设置里可加例外。
 - 应付（给司机）＝派送费（按融辉结算重量分公斤段，每段有自己的起步价（含若干公斤）与超出单价；
@@ -302,6 +302,11 @@ def settlement_entries(rows: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 
+def _first_fee_day(fees: Sequence[Mapping[str, Any]]) -> str:
+    """补结不改变计费日期。日期已规范为 ISO 日或空串，任一无效时无法确定首日。"""
+    return min((entry["date"] for entry in fees), default="")
+
+
 def historical_pricing(
     codes: Sequence[str], known: set[str], settlements: Mapping[str, Sequence[Mapping[str, Any]]],
     methods: Mapping[str, Mapping[str, str]],
@@ -314,11 +319,8 @@ def historical_pricing(
         fees = [entry for entry in settlements.get(code, ()) if entry["type"] == DELIVERY_FEE_TYPE]
         if not fees:
             continue
-        if len(fees) != 1:
-            errors[code] = "融辉有多笔“付派送费”，请核对后处理。"
-            continue
         try:
-            day = parse_day(fees[0]["date"], "“付派送费”结算日期")
+            day = parse_day(_first_fee_day(fees), "“付派送费”结算日期")
         except FinanceValidationError:
             errors[code] = "融辉“付派送费”的结算日期缺失或无效。"
             continue
@@ -370,23 +372,27 @@ def summarize_settlement(entries: Sequence[Mapping[str, Any]], include: Iterable
     problems: list[str] = []
     weight = pieces = None
     weight_missing = False
-    if len(fee_rows) > 1:
-        problems.append("融辉对这单有多笔“付派送费”，请到融辉核对。")
-    if len(fee_rows) == 1:
+    if fee_rows:
+        # 同票各笔金额已按类型相加。重量、件数是整票数据，不能随补结累加或任选一笔。
         try:
-            weight = to_decimal(fee_rows[0]["weight"])
+            weights = {to_decimal(row["weight"]) for row in fee_rows}
         except (MissingAmountError, InvalidAmountError):
-            weight = None
-        if weight is None or weight < 0:
+            weights = set()
+        if not weights or min(weights) < 0:
             weight_missing = True
-            weight = None
+        elif len(weights) > 1:
+            problems.append("融辉多笔“付派送费”的结算重量不一致，请核对。")
+        else:
+            weight, = weights
         try:
-            pieces = int(str(fee_rows[0]["pieces"]).strip())
+            counts = {int(str(row["pieces"]).strip()) for row in fee_rows}
+            if len(counts) == 1:
+                pieces, = counts
         except (TypeError, ValueError):
             pieces = None
     return {
         "amount": total, "value_added": value_added_total, "other_income": other_total, "to_pay": to_pay,
-        "settled": bool(fee_rows), "settled_on": fee_rows[0]["date"] if len(fee_rows) == 1 else "",
+        "settled": bool(fee_rows), "settled_on": _first_fee_day(fee_rows),
         "settlement_weight": weight, "weight_missing": weight_missing, "pieces": pieces, "problems": problems,
         "remarks": remarks,
         "types": sorted(({**item, "amount": item["amount"]} for item in types.values()),
@@ -544,7 +550,7 @@ def fingerprint(row: Mapping[str, Any]) -> str:
 
 
 # 刷新金额时比较的项（2026-12-03）：这些都和确认时记下的一样就不重写。
-REFRESH_COMPARED = ("arrival_date", "date_source", "ronghui_amount", "settlement_weight", "pieces", "delivery_rule_id", "delivery_fee",
+REFRESH_COMPARED = ("arrival_date", "date_source", "settlement_weight", "pieces", "delivery_rule_id", "delivery_fee",
                     "value_added_total", "payable_total")
 
 
@@ -579,8 +585,10 @@ def refresh_plan(codes: Sequence[str], current: Sequence[Mapping[str, Any]],
         elif not again[code].get("can_confirm"):
             reason = "；".join(again[code].get("problems") or ()) or "按最新数据现在不能确认。"
             results.append({"tracking_number": code, "outcome": "failed", "message": f"没有刷新：{reason}"})
-        elif all(row.get(key) == again[code].get(key) for key in REFRESH_COMPARED) and \
-                row.get("ronghui_types") == again[code].get("ronghui_types"):
+        # 账单两次展示的都是融辉最新实结。补款可能只改变网点收入，须和确认时的金额比。
+        elif (row["confirmed_ronghui_amount"] == again[code]["ronghui_amount"]
+              and all(row.get(key) == again[code].get(key) for key in REFRESH_COMPARED)
+              and row.get("ronghui_types") == again[code].get("ronghui_types")):
             results.append({"tracking_number": code, "outcome": "unchanged", "message": "金额没有变化。"})
         else:
             writes.append(again[code])
@@ -708,8 +716,11 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                     problems.append("这单已有手工结算行，融辉现已结算，请核对原单，勿重复结算。")
                 elif Decimal(str(item["ronghui_amount"])) != summary["amount"]:
                     problems.append("融辉实结金额已变化，请在财务核对，司机手填费用保持不变。")
-            elif Decimal(str(item["ronghui_amount"])) != summary["amount"]:
-                problems.append(f"融辉结算金额与确认时（{_text(Decimal(str(item['ronghui_amount'])))}）不同，请核对。")
+            else:
+                confirmed_amount = to_decimal(item["ronghui_amount"])
+                base["confirmed_ronghui_amount"] = _text(confirmed_amount)
+                if confirmed_amount != summary["amount"]:
+                    problems.append(f"融辉结算金额与确认时（{base['confirmed_ronghui_amount']}）不同，请核对。")
             ready = True
         elif manual:
             fee = None if item.get("delivery_fee") is None else Decimal(str(item["delivery_fee"]))

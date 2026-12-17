@@ -345,8 +345,9 @@ def test_settlements_no_unfiltered_request_or_partial_batches(monkeypatch):
 def test_only_resolve_exact_paid_missing_waybill(monkeypatch, detail, expected):
     from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
+    # R1 两笔有效派费只补查一次。R2 已有到货，R3 只有卸货费，R4 已删除，R5 无明细。
     lines = [{**_detail(code, str(i)), "BALANCE_TYPE": "付派送费" if i != 2 else "付卸货费",
-              "BL_DEL": "是" if i == 3 else "否"} for i, code in enumerate(["R1", "R2", "R3", "R4", "R5", "R5"])]
+              "BL_DEL": "是" if i == 3 else "否"} for i, code in enumerate(["R1", "R2", "R3", "R4", "R1"])]
     session = _settlement_session(monkeypatch, [{"total": len(lines), "data": lines},
                                                 {"success": True, "result": {"data": detail}}])
     monkeypatch.setattr(bills, "_session_profile", lambda *args: "fake")

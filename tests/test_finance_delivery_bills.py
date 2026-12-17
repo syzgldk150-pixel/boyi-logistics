@@ -145,6 +145,23 @@ def test_settlement_rows_group_by_waybill_and_skip_unrelated():
     assert summary["to_pay"] == Decimal("300")  # 到付＝派到付款的相反数，不进融辉结算金额
 
 
+@pytest.mark.parametrize("weight,reason", [("47", "重量不一致"), ("", "缺少结算重量"),
+                                            ("-1", "缺少结算重量"), ("无效", "缺少结算重量")])
+def test_split_fee_requires_reliable_weight_for_driver_only(weight, reason):
+    settlements = settlement_entries([
+        settle("R001", "付派送费", "30"), settle("R001", "付派送费", "1.25", weight=weight),
+        settle("R003", "付派送费", "20"),
+    ])
+    bill = build_bill(arrivals=arrivals(), settlements=settlements, known_arrivals=[], missing_dates=[],
+                      settings=SETTINGS, rules=[rule()], items={})
+    blocked, valid = bill["rows"]
+    assert blocked["ronghui_delivery_fee"] == "31.2500" and blocked["settlement_weight"] is None
+    assert not blocked["can_confirm"] and reason in blocked["problems"][0]
+    assert blocked["delivery_fee"] is blocked["payable_total"] is None
+    assert valid["can_confirm"] and bill["summary"]["blocked_count"] == 1
+    assert bill["summary"]["payable_total"] == valid["payable_total"]
+
+
 def test_settlement_rows_fail_closed_on_changed_page():
     with pytest.raises(FinanceValidationError):
         settlement_entries([{"BILL_CODE": "R1", "BALANCE_TYPE": "付派送费"}])

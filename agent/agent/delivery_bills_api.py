@@ -23,8 +23,8 @@ latest data and current rules (as if revoked and confirmed again; the 其他增�
 Since 2026-12-01 rows of the snapshot can be given to a 司机 (``/assign``; a driver may have their own 派送费 rule,
 otherwise the default applies), and 司机结算单 are made from the database alone (confirmed rows only, the amounts
 recorded at confirmation); voiding a 结算单 needs a super administrator.
-For explicit waybill queries and refreshes, a missing arrival can be priced using the date of a unique
-付派送费 entry and the verified dispatch method. Date-range queries still use only actual arrivals.
+For explicit waybill queries and refreshes, a missing arrival can be priced using the earliest
+付派送费 settlement date and the verified dispatch method. Date-range queries still use only actual arrivals.
 Rules and arithmetic live in ``shared.finance.delivery_bills``.
 """
 from __future__ import annotations

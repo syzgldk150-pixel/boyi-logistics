@@ -55,9 +55,8 @@ def income_rows(codes, rows, settings):
         )
         facts[code][ref] = (e["type"], stamp, e["amount"], int(counted))
     for code, group in facts.items():
-        n = sum(e[0] == DELIVERY_FEE_TYPE for e in group.values())
-        if n != 1:
-            issues.setdefault(code, "融辉尚未结算派送费" if not n else "多笔付派送费，需人工核对")
+        if not any(e[0] == DELIVERY_FEE_TYPE for e in group.values()):
+            issues.setdefault(code, "融辉尚未结算派送费")
     return facts, issues
 
 

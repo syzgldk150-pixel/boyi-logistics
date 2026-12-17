@@ -94,14 +94,17 @@ def test_driver_cost_income_and_clearing(database):  # noqa: F811
     assert not pull("delivery_clear") and not pull("delivery")
     from shared.finance.driver_finance import unresolved_income
 
-    # 同一票跨月补结两笔，断网时待制证会隐藏收入，仍须按实际结算月拦截所属账套结账。
+    # 同一票跨月补结派费、增值费和折让，断网时待制证会隐藏收入，仍须按实际结算月拦截所属账套结账。
     later = base + [
         fact("f4", "3", "付卸货费", "2026-12-01"),
         fact("f5", "4", "付上楼费收入", "2026-12-31"),
         fact("f6", "-1", "付派送费折让", "2026-12-31"),
         fact("f7", "-10", "派到付款", "2026-12-31"),
+        fact("f8", "1.25", "付派送费", "2026-12-31"),
     ]
-    assert sync(later)["added"] == 3
+    assert sync(later)["added"] == 4
+    assert sync(later)["added"] == 0
+    assert Decimal(profit_report(r, "2026-11")["totals"]["income"]) == Decimal("95.25")
     assert save_income(d, ["R001"], [], actor=ADMIN, request_id=str(uuid4()), failed=True)["issues"]
     assert not pull("delivery_income")
     assert r._read(lambda c: unresolved_income(c, "2026-12")) == 1
@@ -109,7 +112,7 @@ def test_driver_cost_income_and_clearing(database):  # noqa: F811
     assert not sync(later)["issues"]
     assert r._read(lambda c: unresolved_income(c, "2026-12")) == 0
     pending = pull("delivery_income")
-    assert len(pending) == 2
+    assert len(pending) == 3
     for row in pending:
         post(r, "delivery_income", row, "112203", "500101")
     assert sync([fact("f1", "80")])["issues"]

@@ -696,12 +696,10 @@ async def delivery_bill_settlements_async(params: dict[str, Any], timeout_sec: i
         part = _platform_call("ronghui", lambda: ronghui_settlement_rows(
             profile, params["codes"], timeout_sec=min(int(timeout_sec), 40)))
         if missing:
-            from collections import Counter
-
-            fees = Counter(str(row["BILL_CODE"]).strip().upper() for row in part["rows"]
-                           if str(row.get("BALANCE_TYPE") or "").strip() == DELIVERY_FEE_TYPE
-                           and str(row.get("BL_DEL") or "").strip() in {"否", ""})
-            candidates = [code for code in missing if fees[code] == 1]
+            paid = {str(row["BILL_CODE"]).strip().upper() for row in part["rows"]
+                    if str(row.get("BALANCE_TYPE") or "").strip() == DELIVERY_FEE_TYPE
+                    and str(row.get("BL_DEL") or "").strip() in {"否", ""}}
+            candidates = [code for code in missing if code in paid]
             part["delivery_methods"] = _platform_call("ronghui", lambda: _delivery_methods(
                 profile, part["site_code"], candidates, deadline))
         return {"account_id": SETTLEMENT_ACCOUNT_ID, **part, "fetched_at": _now()}

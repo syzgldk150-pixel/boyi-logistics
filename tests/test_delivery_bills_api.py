@@ -230,11 +230,51 @@ def test_historical_only_and_mixed_scan_use_fee_date_and_keep_ownership(setup):
     assert (saved["arrival_date"], saved["date_source"]) == ("2026-11-05", "settlement")
 
 
+@pytest.mark.parametrize("historical", [False, True])
+def test_split_delivery_fee_prices_one_waybill_and_keeps_first_pricing_day(setup, historical):
+    client, finance, state = setup
+    fee = {**settlement_rows()[0], "BALANCE_CUR_MONEY": "30", "BALANCE_ORDER": "base"}
+    # 补结先返回，且已经跨过规则变更日。重量的文本精度不同，实际重量相同。
+    state["rows"] = [
+        {**fee, "BALANCE_CUR_MONEY": "1.25", "BALANCE_DATE": "2026-12-01",
+         "SETTLEMENT_WEIGHT": "45.50", "BALANCE_ORDER": "extra"},
+        fee,
+        {**fee, "BALANCE_TYPE": "付到付款手续费", "BALANCE_CUR_MONEY": "2.30", "BALANCE_ORDER": "service"},
+        {**fee, "BALANCE_TYPE": "派到付款", "BALANCE_CUR_MONEY": "-100", "BALANCE_ORDER": "cod"},
+        {**fee, "BL_DEL": "是", "SETTLEMENT_WEIGHT": "90", "BALANCE_DATE": "2026-10-10", "BALANCE_ORDER": "deleted"},
+    ]
+    if historical:
+        state.update(no_arrival=["R001"], methods={"R001": {"delivery_method": "派送"}})
+    finance.rules.append({**finance.rules[0], "id": 6, "effective_from": "2026-11-06"})
+    day, source = ("2026-11-05", "settlement") if historical else ("2026-11-02", "arrival")
+    bill = client.post(f"{BASE}/query", json={"codes": ["R001"], "preview_driver_id": 3}).json()["data"]
+    row, = bill["rows"]
+    assert not bill["missing_in_arrival"] and row["can_confirm"] and not row["problems"]
+    assert (row["arrival_date"], row["date_source"], row["settled_on"]) == (day, source, "2026-11-05")
+    assert (row["settlement_weight"], row["pieces"], row["delivery_rule_id"]) == ("45.5000", 2, 5)
+    assert row["ronghui_delivery_fee"] == "31.2500" and row["ronghui_types"][0]["count"] == 2
+    assert row["ronghui_amount"] == "33.5500" and row["other_income"] == "2.3000"
+    assert row["delivery_fee"] == row["payable_total"] == "17.7500" and row["to_pay_amount"] == "100.0000"
+    assert bill["summary"]["settled_count"] == 1 and bill["summary"]["payable_total"] == "17.7500"
+    manual = client.post(f"{BASE}/query", json={"codes": ["R001"], "manual_pricing": True}).json()["data"]
+    line, = manual["manual_rows"]
+    assert (line["arrival_date"], line["date_source"]) == (day, source)
+    assert line["ronghui_delivery_fee"] == "31.2500" and line["delivery_fee"] is None
+    for action, extra in (("assign", {"driver_id": 3}), ("confirm", {})):
+        result = client.post(f"{BASE}/{action}", json={"request_id": "test", "snapshot_id": bill["snapshot_id"],
+                             "items": [{"tracking_number": "R001", "fingerprint": row["fingerprint"]}], **extra}).json()["data"]
+        assert result["succeeded"] == 1
+        row, = result["bill"]["rows"]
+    saved, = finance.confirmed_rows
+    assert saved["ronghui_delivery_fee"] == "31.2500" and saved["payable_total"] == "17.7500"
+
+
 def test_missing_arrival_blocks_unreliable_detail_but_keeps_other_rows(setup):
     client, finance, state = setup
     state["no_arrival"] = ["R001"]
     state["methods"] = {"R001": {"error": "融辉运单详情查询失败，请重试。"}}
-    for rows, reason in ((settlement_rows(), "查询失败"), (settlement_rows() + settlement_rows()[:1], "多笔"),
+    for rows, reason in ((settlement_rows(), "查询失败"),
+                         (settlement_rows() + [{**settlement_rows()[0], "BALANCE_DATE": ""}], "结算日期"),
                          ([{**r, "BALANCE_DATE": "2026-11-05 25:61:00"} for r in settlement_rows()], "结算日期"),
                          ([{**r, "BALANCE_DATE": "2026-02-30"} for r in settlement_rows()], "结算日期")):
         state["rows"] = rows

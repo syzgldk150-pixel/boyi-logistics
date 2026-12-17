@@ -68,13 +68,15 @@ def add_rule(repo, effective="2026-11-01", start="10", driver_id=None):
     return repo.create_delivery_rule(form, request_id=rid(), actor=ACTOR)
 
 
-def bill(repo, method="派送", unloading="12", fresh=False, *, preview_driver_id=None, day="2026-11-04"):
+def bill(repo, method="派送", unloading="12", fresh=False, *, preview_driver_id=None, day="2026-11-04", top_up=None):
     def line(kind, money, weight="45.5"):
         return {"BILL_CODE": "R001", "BALANCE_TYPE": kind, "BALANCE_CUR_MONEY": money, "BALANCE_DATE": "2026-11-05",
                 "SETTLEMENT_WEIGHT": weight, "PIECE_NUMBER": "2", "BL_DEL": "否"}
     late_fee = {**line("付卸货费", unloading), "BALANCE_DATE": "2026-12-15" if day is None else "2026-11-05"}
-    settlements = settlement_entries([line("付派送费", "40.5"), line("派到付款", "-300"), late_fee,
-                                      line("付代收货款手续费", "2")])
+    rows = [line("付派送费", "40.5"), line("派到付款", "-300"), late_fee, line("付代收货款手续费", "2")]
+    if top_up is not None:
+        rows.insert(0, {**line("付派送费", top_up), "BALANCE_DATE": "2026-12-16"})
+    settlements = settlement_entries(rows)
     arrivals = [{"tracking_number": "R001", "arrival_date": day, "goods_name": "家具", "delivery_method": method}]
     return build_bill(arrivals=arrivals if day else [], settlements=settlements, codes=["R001"] if not day else None,
                       delivery_methods={"R001": {"delivery_method": method}} if not day else {},
@@ -362,6 +364,24 @@ def test_refresh_reconfirms_with_latest_value_added_and_keeps_extra_fee(repo):
         repo.confirm_delivery_bill(stale, request_id=rid(), actor=ACTOR, reconfirm=True)
     assert settled.value.code == "DELIVERY_BILL_SETTLED"
     assert "#" in refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["message"]
+
+
+def test_refresh_saves_later_site_fee_once_when_driver_pay_is_unchanged(repo):
+    add_rule(repo)
+    original, = bill(repo, day=None)["rows"]
+    repo.confirm_delivery_bill(original, request_id=rid(), actor=ACTOR)
+    current = bill(repo, day=None, top_up="1.25")["rows"]
+    fresh = bill(repo, day=None, top_up="1.25", fresh=True)["rows"]
+    assert current[0]["ronghui_delivery_fee"] == "41.7500"
+    assert repo.delivery_items(["R001"])["R001"]["ronghui_amount"] == "54.5000"
+    writes, results = refresh_plan(["R001"], current, fresh)
+    assert results[0]["outcome"] == "refresh" and results[0]["before"] == results[0]["after"]
+    assert repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)["R001"]["ok"]
+    saved = repo.delivery_items(["R001"])["R001"]
+    assert saved["ronghui_amount"] == "55.7500" and saved["payable_total"] == original["payable_total"]
+    assert saved["settlement_weight"] == "45.5000" and saved["pieces"] == 2 and saved["arrival_date"] == "2026-11-05"
+    refreshed = bill(repo, day=None, top_up="1.25")["rows"]
+    assert refresh_plan(["R001"], refreshed, fresh)[1][0]["outcome"] == "unchanged"
 
 
 def test_rule_value_added_selection_saves_edits_and_guards_confirm(repo):
