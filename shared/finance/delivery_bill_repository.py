@@ -6,7 +6,7 @@
 2026-11-26 起增值费取融辉结算明细（Agent 组账单时算好，确认时随行记下），不再人工保存；不算派送费的
 配送方式（开单自提）确认时派送费与规则都为空。迁移 093 的增值费人工选择列与明细表保留旧数据，不再写入。
 确认记录保留金额、规则版本与计算过程。迁移 130 在账单和结算明细保存计费日期来源，沿用 arrival_date 存计费日。
-2026-12-01（迁移 097）：司机只登记名字；账单里的单可分给司机（没确认的也行），每个司机可单独设派送费规则，
+2026-12-01（迁移 097，131 扩展司机类型与业务范围）：账单里的单可分给司机（没确认的也行），每个司机可单独设派送费规则，
 没设用默认；司机结算单只算已确认的单（金额取确认时记下的应付），生成后这些单锁定，作废结算单才解锁；不进总账。
 2026-12-03（迁移 098）：每单可人工录入“其他增值费”（≥0，大于 0 须写原因，默认 0），算进应付；只能在确认前改，
 撤销确认不清掉它；结算单另记其他增值费合计与每单金额、原因。
@@ -33,7 +33,8 @@ from shared.finance.delivery_bills import (
     segments_text,
 )
 from shared.finance.delivery_drafts import (
-    DeliveryDraftsMixin, draft_list, draft_number, draft_owners, lock_draft, occupied, return_to_draft, settlement_items,
+    DeliveryDraftsMixin, check_claimed_fees, draft_list, draft_number, draft_owners, lock_draft, occupied,
+    return_to_draft, settlement_items,
 )
 from shared.finance.delivery_reprice import DeliveryRepriceMixin
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
@@ -66,6 +67,13 @@ def _iso(value: Any) -> str | None:
 
 def _amount(value: Any) -> str | None:
     return None if value is None else format(quantize_storage(value), "f")
+
+
+def _profile(payload):
+    values = {"driver_type": ("fixed", "temporary"), "service_role": ("both", "delivery", "pickup")}
+    if any(key in payload and payload[key] not in allowed for key, allowed in values.items()):
+        raise FinanceValidationError("请选择有效的司机类型和业务范围。")
+    return {key: payload[key] for key in values if key in payload}
 
 
 def _derived(base: str, label: str) -> str:
@@ -291,7 +299,8 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
 
     @staticmethod
     def _lock_item(cursor: Any, tracking_number: str) -> dict[str, Any] | None:
-        cursor.execute("SELECT status, revision, value_added_total, extra_fee, driver_id, settlement_id, delivery_rule_id, entry_source, driver_edited"
+        cursor.execute("SELECT status, revision, value_added_total, extra_fee, extra_fee_reason, driver_id, settlement_id,"
+                       " delivery_rule_id, entry_source, driver_edited"
                        " FROM finance_delivery_bill_items WHERE tracking_number=%s FOR UPDATE", (tracking_number,))
         return fetchone(cursor)
 
@@ -316,8 +325,10 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
 
         def work(cursor: Any) -> dict[str, Any]:
             item = self._lock_item(cursor, tracking_number)
+            if item and item["entry_source"] == "manual":
+                raise FinanceError("DELIVERY_MANUAL_LOCKED", "手工单请在司机结算里填写费用。")
             if reconfirm:
-                if item and (item["entry_source"] == "manual" or item["driver_edited"]):
+                if item and item["driver_edited"]:
                     raise FinanceError("DELIVERY_MANUAL_LOCKED", "手工单或已手改的结算行不能自动重算。")
                 if item is None or item["status"] != "confirmed":
                     raise FinanceError("DELIVERY_BILL_NOT_CONFIRMED", "这单还没有确认，不需要刷新。")
@@ -346,6 +357,8 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
             extra = Decimal("0") if item is None else Decimal(str(item["extra_fee"] or 0))
             if Decimal(row.get("extra_fee") or "0") != extra:
                 raise FinanceError("DELIVERY_BILL_CHANGED", "这单的其他增值费已变化，请重新查询后再确认。")
+            if item:
+                check_claimed_fees(cursor, driver_now, {tracking_number: (extra, item["extra_fee_reason"])})
             payable = (fee or Decimal("0")) + value_added + extra
             if Decimal(row["payable_total"]) != payable:
                 raise FinanceError("DELIVERY_BILL_CHANGED", "这单的应付金额已变化，请重新查询后再确认。")
@@ -416,6 +429,8 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
         def work(cursor: Any) -> dict[str, Any]:
             item = self._lock_item(cursor, tracking_number)
             self._check_revision(item, row.get("item_revision"))
+            if item and item["entry_source"] == "manual":
+                raise FinanceError("DELIVERY_MANUAL_LOCKED", "手工单请在司机结算里填写费用。")
             if item is not None and item["settlement_id"] is not None:
                 raise FinanceError("DELIVERY_BILL_SETTLED",
                                    f"这单已在司机结算单 #{item['settlement_id']} 里，不能改其他增值费；要改请先作废那张结算单。")
@@ -427,6 +442,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                                " CURRENT_TIMESTAMP(6))", (tracking_number, arrival, row["date_source"], amount, reason, actor.label))
                 revision = 1
             else:
+                check_claimed_fees(cursor, item["driver_id"], {tracking_number: (amount, reason)})
                 cursor.execute("UPDATE finance_delivery_bill_items SET arrival_date=%s, date_source=%s,"
                                " extra_fee=%s, extra_fee_reason=%s, extra_fee_by=%s,"
                                " extra_fee_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE tracking_number=%s",
@@ -476,7 +492,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
 
     @staticmethod
     def _driver_row(cursor: Any, driver_id: int, *, active: bool = False) -> dict[str, Any]:
-        cursor.execute("SELECT id, name, status, revision FROM finance_delivery_drivers WHERE id=%s FOR SHARE", (driver_id,))
+        cursor.execute("SELECT id, name, status, service_role, revision FROM finance_delivery_drivers WHERE id=%s FOR SHARE", (driver_id,))
         return DeliveryBillsMixin._check_driver(fetchone(cursor), active=active)
 
     @staticmethod
@@ -485,6 +501,8 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
             raise FinanceNotFoundError("没有找到这位司机。", code="DELIVERY_DRIVER_NOT_FOUND")
         if active and row["status"] != "active":
             raise FinanceError("DELIVERY_DRIVER_DISABLED", f"司机“{row['name']}”已停用，请先启用。")
+        if active and row.get("service_role") == "pickup":
+            raise FinanceError("DELIVERY_DRIVER_ROLE", "这位司机仅接货，请先在司机档案开通派件。")
         return row
 
     @staticmethod
@@ -511,7 +529,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
     def delivery_drivers(self) -> list[dict[str, Any]]:
         """全部司机，带名下未结算的单数（已确认 / 没确认）、已确认未结算的应付合计和单独规则的版本数。"""
         def read(cursor: Any) -> list[dict[str, Any]]:
-            cursor.execute("SELECT id, name, status, created_by, created_at, updated_by, updated_at, revision"
+            cursor.execute("SELECT id, name, status, driver_type, service_role, created_by, created_at, updated_by, updated_at, revision"
                            " FROM finance_delivery_drivers ORDER BY status, name")
             drivers = fetchall(cursor)
             cursor.execute("SELECT driver_id, status, COUNT(*) AS n, SUM(payable_total) AS payable"
@@ -529,6 +547,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                 bucket = counts.get(int(row["id"]), {})
                 confirmed = bucket.get("confirmed", (0, None))
                 result.append({"id": int(row["id"]), "name": row["name"], "status": row["status"],
+                               "driver_type": row["driver_type"], "service_role": row["service_role"],
                                "created_by": row["created_by"], "created_at": _iso(row["created_at"]),
                                "updated_by": row.get("updated_by"), "updated_at": _iso(row.get("updated_at")),
                                "revision": int(row["revision"]), "unsettled_confirmed": confirmed[0],
@@ -540,35 +559,38 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
         return self._read(read)
 
     def create_delivery_driver(self, payload: Mapping[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
-        if not isinstance(payload, Mapping) or set(payload) - {"name"}:
+        if not isinstance(payload, Mapping) or set(payload) - {"name", "driver_type", "service_role"}:
             raise FinanceValidationError("司机内容无效。")
         name = parse_driver_name(payload.get("name"))
+        profile = {"driver_type": "fixed", "service_role": "both", **_profile(payload)}
 
         def work(cursor: Any) -> dict[str, Any]:
             cursor.execute("SELECT id FROM finance_delivery_drivers WHERE name=%s FOR UPDATE", (name,))
             if fetchone(cursor):
                 raise FinanceError("DELIVERY_DRIVER_NAME_TAKEN", f"已有叫“{name}”的司机。")
-            cursor.execute("INSERT INTO finance_delivery_drivers (name, created_by) VALUES (%s, %s)", (name, actor.label))
-            return {"id": int(cursor.lastrowid), "name": name, "status": "active", "revision": 1}
+            cursor.execute("INSERT INTO finance_delivery_drivers (name, created_by, driver_type, service_role)"
+                           " VALUES (%s,%s,%s,%s)", (name, actor.label, profile["driver_type"], profile["service_role"]))
+            return {"id": int(cursor.lastrowid), "name": name, **profile, "status": "active", "revision": 1}
 
         return self._write(request_id=request_id, action="delivery_driver_create", target_type="delivery_driver",
-                           target_id=name, payload={"name": name}, actor=actor, work=work)
+                           target_id=name, payload={**payload, "name": name}, actor=actor, work=work)
 
     def update_delivery_driver(self, driver_id: int, payload: Mapping[str, Any], *, request_id: Any,
                                actor: FinanceActor) -> dict[str, Any]:
-        """改名或停用/启用；停用后不能再分新单，已分的单和结算单不受影响。"""
-        if not isinstance(payload, Mapping) or set(payload) - {"name", "status", "expected_revision"}:
+        """编辑姓名、类型、业务范围与启停状态。已分的单和结算单不受影响。"""
+        if not isinstance(payload, Mapping) or set(payload) - {"name", "status", "driver_type", "service_role", "expected_revision"}:
             raise FinanceValidationError("司机内容无效。")
         revision = expected_revision(payload.get("expected_revision"))
         name = parse_driver_name(payload["name"]) if "name" in payload else None
         status = payload.get("status")
         if status is not None and status not in ("active", "disabled"):
             raise FinanceValidationError("司机状态无效。")
-        if name is None and status is None:
+        profile = _profile(payload)
+        if name is None and status is None and not profile:
             raise FinanceValidationError("没有要修改的内容。")
 
         def work(cursor: Any) -> dict[str, Any]:
-            cursor.execute("SELECT name, status, revision FROM finance_delivery_drivers WHERE id=%s FOR UPDATE", (driver_id,))
+            cursor.execute("SELECT name, status, revision, driver_type, service_role FROM finance_delivery_drivers WHERE id=%s FOR UPDATE", (driver_id,))
             row = fetchone(cursor)
             if row is None:
                 raise FinanceNotFoundError("没有找到这位司机。", code="DELIVERY_DRIVER_NOT_FOUND")
@@ -581,9 +603,11 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                 if fetchone(cursor):
                     raise FinanceError("DELIVERY_DRIVER_NAME_TAKEN", f"已有叫“{new_name}”的司机。")
             new_status = status or row["status"]
-            cursor.execute("UPDATE finance_delivery_drivers SET name=%s, status=%s, updated_by=%s, revision=revision+1"
-                           " WHERE id=%s", (new_name, new_status, actor.label, driver_id))
-            return {"id": driver_id, "name": new_name, "status": new_status, "revision": revision + 1}
+            updated = {"driver_type": row["driver_type"], "service_role": row["service_role"], **profile}
+            cursor.execute("UPDATE finance_delivery_drivers SET name=%s,status=%s,driver_type=%s,service_role=%s,"
+                           " updated_by=%s,revision=revision+1 WHERE id=%s",
+                           (new_name, new_status, updated["driver_type"], updated["service_role"], actor.label, driver_id))
+            return {"id": driver_id, "name": new_name, **updated, "status": new_status, "revision": revision + 1}
 
         return self._write(request_id=request_id, action="delivery_driver_update", target_type="delivery_driver",
                            target_id=driver_id, payload=dict(payload), actor=actor, work=work)
@@ -618,6 +642,15 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                 current = None if item is None or item["driver_id"] is None else int(item["driver_id"])
                 if current == driver_id:
                     results.append({"tracking_number": code, "ok": True, "unchanged": True})
+                    continue
+                if item:
+                    try:
+                        check_claimed_fees(cursor, driver_id, {code: (item["extra_fee"], item["extra_fee_reason"])})
+                    except FinanceError as exc:
+                        fail(exc.code, exc.message)
+                        continue
+                if item and item["entry_source"] == "manual" and (item["status"] == "open" or driver_id is None):
+                    fail("DELIVERY_MANUAL_LOCKED", "手工单须保留司机，待填单请在司机结算中处理。")
                     continue
                 if item and item["status"] == "confirmed":
                     owner = draft_owners(cursor, [code]).get(code)
@@ -676,13 +709,13 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                 params.append(end)
             cursor.execute(f"SELECT {_ITEM_COLUMNS}, ronghui_detail_json FROM finance_delivery_bill_items"
                            f" WHERE {' AND '.join(where)} ORDER BY arrival_date, tracking_number", tuple(params))
-            confirmed, pending = [], []
+            confirmed, pending, manual_pending = [], [], []
             totals = {"delivery": Decimal("0"), "value_added": Decimal("0"), "extra": Decimal("0"), "payable": Decimal("0"),
                       "to_pay": Decimal("0")}
             for row in fetchall(cursor):
                 view = self._item_view(row)
                 line = {key: view[key] for key in ("tracking_number", "arrival_date", "date_source", "pieces", "settlement_weight",
-                                                   "entry_source", "driver_edited",
+                                                   "entry_source", "driver_edited", "ronghui_amount",
                                                    "delivery_fee", "value_added_total", "extra_fee", "extra_fee_reason",
                                                    "payable_total", "confirmed_by",
                                                    "confirmed_at", "assigned_by", "assigned_at", "revision")}
@@ -696,11 +729,13 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                     totals["value_added"] += Decimal(str(row["value_added_total"] or 0))
                     totals["extra"] += Decimal(str(row["extra_fee"] or 0))
                     totals["payable"] += Decimal(str(row["payable_total"]))
+                elif row["entry_source"] == "manual":
+                    manual_pending.append({**line, "to_pay_amount": _amount(driver_to_pay(row)), "manual_pending": True})
                 else:
                     pending.append({key: line[key] for key in ("tracking_number", "arrival_date", "date_source", "assigned_by",
                                                                "assigned_at")})
             return {"driver": {"id": int(driver["id"]), "name": driver["name"], "status": driver["status"]},
-                    "confirmed": confirmed, "pending": pending, "drafts": drafts,
+                    "confirmed": confirmed, "pending": pending, "manual_pending": manual_pending, "drafts": drafts,
                     "totals": {"count": len(confirmed), **{key: _amount(value) for key, value in totals.items()}}}
 
         return self._read(read)
@@ -743,6 +778,11 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                 cursor.execute(f"SELECT {_ITEM_COLUMNS}, ronghui_detail_json FROM finance_delivery_bill_items"
                                f" WHERE tracking_number IN ({marks}) ORDER BY tracking_number FOR UPDATE", tuple(chunk))
                 rows.update({row["tracking_number"]: row for row in fetchall(cursor)})
+            marks = ",".join(["%s"] * len(codes))
+            cursor.execute("SELECT book_id FROM finance_delivery_income WHERE book_id IS NOT NULL"
+                           f" AND tracking_number IN ({marks}) FOR UPDATE", tuple(codes))
+            if len({r["book_id"] for r in fetchall(cursor)}) > 1:
+                raise FinanceValidationError("平台收入已归属不同公司，请按公司拆开结算。")
             problems = []
             for code in codes:
                 row = rows.get(code)
@@ -763,6 +803,9 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                 if owners:
                     raise occupied(next(iter(owners.values())))
             selected = [rows[code] for code in codes]
+            check_claimed_fees(cursor, driver_id, {
+                code: (rows[code]["extra_fee"], rows[code]["extra_fee_reason"]) for code in codes
+            })
             # 人工录入的到付只影响司机结算，融辉原明细保持不变。
             to_pay_by_code = {row["tracking_number"]: driver_to_pay(row) for row in selected}
             to_pay_total = sum(to_pay_by_code.values(), Decimal("0"))
@@ -812,13 +855,13 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                 "payable_total": _amount(row["payable_total"]), "to_pay_total": _amount(row.get("to_pay_total")),
                 "arrival_from": _iso(row["arrival_from"]),
                 "arrival_to": _iso(row["arrival_to"]), "note": row.get("note"), "created_by": row["created_by"],
-                "created_at": _iso(row["created_at"]), "paid_by": row.get("paid_by"), "paid_at": _iso(row.get("paid_at")),
+                "created_at": _iso(row["created_at"]), "paid_by": row.get("paid_by"), "paid_at": _iso(row.get("paid_at")), "payment_date": _iso(row.get("payment_date")),
                 "voided_by": row.get("voided_by"), "voided_at": _iso(row.get("voided_at")),
                 "revision": int(row["revision"])}
 
     _SETTLEMENT_SELECT = ("SELECT s.id, s.driver_id, d.name AS driver_name, s.status, s.item_count, s.delivery_total,"
                           " s.value_added_total, s.extra_fee_total, s.payable_total, s.to_pay_total, s.arrival_from, s.arrival_to, s.note, s.created_by,"
-                          " s.created_at, s.paid_by, s.paid_at, s.voided_by, s.voided_at, s.revision"
+                          " s.created_at, s.paid_by, s.paid_at, s.payment_date, s.voided_by, s.voided_at, s.revision"
                           " FROM finance_delivery_driver_settlements s JOIN finance_delivery_drivers d ON d.id=s.driver_id")
 
     def driver_settlements(self, driver_id: int | None = None, limit: int = 200) -> list[dict[str, Any]]:
@@ -853,7 +896,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
 
     def change_driver_settlement(self, settlement_id: int, action: str, payload: Mapping[str, Any], *, request_id: Any,
                                  actor: FinanceActor) -> dict[str, Any]:
-        """``paid`` 标记付款，``void`` 作废并释放运单，``edit`` 将未付款单退回具名草稿并保留原单快照。"""
+        """``paid`` 旧入口拒绝写入，``void`` 作废并释放运单，``edit`` 将未付款单退回具名草稿并保留原单快照。"""
         if action not in ("paid", "void", "edit"):
             raise FinanceValidationError("结算单操作无效。")
         if not isinstance(payload, Mapping) or set(payload) - {"expected_revision"}:
@@ -872,11 +915,16 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
             if row["status"] == "void":
                 raise FinanceError("DELIVERY_SETTLEMENT_VOID", "这张结算单已作废。")
             if action == "paid":
-                if row["status"] == "paid":
-                    raise FinanceError("DELIVERY_SETTLEMENT_PAID", "这张结算单已标记付款。")
-                cursor.execute("UPDATE finance_delivery_driver_settlements SET status='paid', paid_by=%s,"
-                               " paid_at=CURRENT_TIMESTAMP(6), revision=revision+1 WHERE id=%s", (actor.label, settlement_id))
-                return {"id": settlement_id, "status": "paid", "revision": revision + 1}
+                raise FinanceValidationError("请在财务账套登记实际付款日期、资金账户和流水。")
+            if row["status"]=="paid":
+                raise FinanceError("DELIVERY_SETTLEMENT_PAID","结算单已付款，只有未付款结算单可直接作废或修改。")
+            cursor.execute("SELECT id FROM finance_driver_adjustments WHERE source_settlement_id=%s LIMIT 1 FOR UPDATE",(settlement_id,))
+            if fetchone(cursor):
+                raise FinanceError("DELIVERY_ADJUSTED","已产生司机补差，请核对关联单据。")
+            if action=="void":
+                cursor.execute("SELECT 1 FROM finance_voucher_sources WHERE kind='delivery' AND active_id=%s FOR UPDATE",(settlement_id,))
+                if fetchone(cursor):
+                    raise FinanceError("DELIVERY_SETTLEMENT_POSTED","已有有效财务凭证，请先处理原凭证。")
             draft_id = return_to_draft(cursor, settlement_id, row, actor) if action == "edit" else None
             cursor.execute("UPDATE finance_delivery_bill_items SET settlement_id=NULL, revision=revision+1"
                            " WHERE settlement_id=%s", (settlement_id,))
@@ -893,7 +941,7 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
 
     def delivery_driver_names(self, *, require_active: int | None = None) -> dict[int, str]:
         def read(cursor: Any) -> dict[int, str]:
-            cursor.execute("SELECT id, name, status FROM finance_delivery_drivers")
+            cursor.execute("SELECT id, name, status, service_role FROM finance_delivery_drivers")
             drivers = {int(row["id"]): row for row in fetchall(cursor)}
             if require_active is not None:
                 self._check_driver(drivers.get(require_active), active=True)

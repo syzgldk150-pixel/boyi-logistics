@@ -117,7 +117,7 @@ _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rul
                  "/finance/delivery-bills/driver-settlements": "settlements",
                  "/finance/delivery-bills/driver-settlements/candidates": "candidates",
                  "/finance/delivery-bills/ronghui-types": "ronghui_types"}
-_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|drivers|driver-drafts|driver-edits|driver-manual|driver-settlements|rules|rules/trial|rules/reprice|rules/reprice/preview|settings)")
+_DELIVERY_POST = re.compile(r"/finance/delivery-bills/(query|confirm|revoke|assign|extra-fee|refresh|income-sync|drivers|driver-claims|driver-drafts|driver-edits|driver-manual|driver-settlements|rules|rules/trial|rules/reprice|rules/reprice/preview|settings)")
 _DELIVERY_RETIRE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/retire")
 _DELIVERY_RULE_UPDATE = re.compile(r"/finance/delivery-bills/rules/(\d{1,18})/(value-added|effective-date|effective-date/preview)")
 # 司机与司机结算单（2026-12-01）：改司机、结算单标记付款/作废、读一张结算单。
@@ -136,6 +136,7 @@ def handle_post(app, handler, path, _raw_path, _query):
 
 def _route(app,handler,path,raw,query,write):
     from console.services.finance_workbench import dispatch
+    from console.services.finance_pickups import dispatch_pickups
     from shared.finance import FinanceError, FinanceValidationError
     if not path.startswith(("/finance/","/modules/finance")):
         return False
@@ -147,6 +148,8 @@ def _route(app,handler,path,raw,query,write):
             if len(values)!=1 or handler.headers.get("X-Finance-Book",values[0])!=values[0]:
                 raise FinanceValidationError("账套标识不一致。")
             handler.finance_book_id=values[0]
+        if dispatch_pickups(app,handler,path,query,write=write):
+            return True
         if dispatch(app,handler,path,query,write=write):
             return True
         return (_post if write else _get)(app,handler,path,raw,query)

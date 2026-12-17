@@ -9,11 +9,11 @@ def money(value):
     return None if value is None else format(Decimal(str(value)), "f")
 
 
-def statement(cur, did):
+def statement(cur, did, *, with_payment_dates=False):
     cur.execute(
         """SELECT t.tracking_number,t.estimate,t.calculated_at,t.details,p.created_at,
            (t.calculated_at>UTC_TIMESTAMP()-INTERVAL 35 MINUTE) fresh,
-           i.driver_id assigned,i.status billing FROM driver_tasks t
+           i.driver_id assigned,i.status billing,i.entry_source,i.driver_edited,i.arrival_date FROM driver_tasks t
            JOIN driver_proofs p ON p.id=t.proof_id AND p.driver_id=t.driver_id
            LEFT JOIN finance_delivery_bill_items i ON i.tracking_number=t.tracking_number COLLATE utf8mb4_unicode_ci
            WHERE t.driver_id=%s ORDER BY p.created_at DESC""",
@@ -24,18 +24,23 @@ def statement(cur, did):
         estimate = json.loads(r["estimate"] or "{}") if r["fresh"] else {}
         if r["assigned"] not in (None, did) or (r["billing"] == "confirmed" and r["assigned"] != did):
             estimate = {"reason": "财务归属待核"}
+        elif r["billing"] == "open" and (r["entry_source"] == "manual" or r["driver_edited"]):
+            estimate = {"reason": "手工费用待填" if r["entry_source"] == "manual" else "人工调整待确认",
+                        "date": str(r["arrival_date"]) if r["arrival_date"] else None}
+        pricing_date = estimate.pop("date", None)
         records[r["tracking_number"]] = dict(
             no=r["tracking_number"],
-            date=str(r["created_at"])[:10],
+            date=pricing_date or str(r["created_at"])[:10],
             state="待核",
             freightPay=json.loads(r["details"] or "{}").get("pay"),
             **estimate,
         )
+    payment_column = ",s.payment_date,i.date_source" if with_payment_dates else ""
     cur.execute(
-        """SELECT i.tracking_number,i.arrival_date,i.settlement_id,i.delivery_fee,i.extra_fee,
+        f"""SELECT i.tracking_number,i.arrival_date,i.settlement_id,i.delivery_fee,i.extra_fee,
         i.value_added_total,i.payable_total,i.ronghui_detail_json,i.driver_to_pay,s.status settled,
         l.delivery_fee line_delivery,l.extra_fee line_extra,l.value_added_total line_value,
-        l.payable_total line_payable,l.to_pay_amount line_collect
+        l.payable_total line_payable,l.to_pay_amount line_collect{payment_column}
         FROM finance_delivery_bill_items i
         LEFT JOIN finance_delivery_driver_settlements s ON i.settlement_id=s.id AND s.driver_id=i.driver_id
         LEFT JOIN finance_delivery_driver_settlement_lines l ON l.settlement_id=s.id AND l.tracking_number=i.tracking_number
@@ -66,6 +71,9 @@ def statement(cur, did):
             state="已付款" if status == "paid" else "已结算" if link else "已确认",
             bill=link,
         )
+        if with_payment_dates:
+            entry["paymentDate"] = str(r["payment_date"]) if r["payment_date"] else None
+            entry["dateSource"] = r["date_source"]
         if (
             (link and status not in ("settled", "paid"))
             or any(x is None for x in amounts[1:4])

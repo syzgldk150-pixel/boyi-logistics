@@ -212,7 +212,7 @@ def test_driver_routes_permissions_and_forwarding(app):
     app._handle_delivery_bills_post(Handler(), "drivers/update", "3")
     assert calls[-1][1] == "/internal/v1/admin/finance/delivery-bills/drivers/3"
 
-    app._finance_write_body = lambda handler: ({"driver_id": 3, "draft_id": 7, "action": "delete", "expected_revision": 8,
+    app._finance_write_body = lambda handler, **kwargs: ({"driver_id": 3, "draft_id": 7, "action": "delete", "expected_revision": 8,
                                                  "payable_total": "90"}, object(), "d")
     app._handle_delivery_bills_post(Handler(), "driver-drafts")
     assert calls[-1][2]["payload"] == {"driver_id": 3, "draft_id": 7, "action": "delete", "expected_revision": 8,
@@ -248,3 +248,33 @@ def test_ronghui_types_are_forwarded_for_viewers(app):
     failed = Handler()
     app._handle_delivery_bills_get(failed, "ronghui_types", {})
     assert failed.status == 502 and "登录已失效" in failed.result()["message"]
+
+
+def test_delivery_grid_forwards_full_batch_once_and_preserves_other_body_limits(app):
+    from uuid import uuid4
+
+    request_id = str(uuid4())
+    app._require_same_origin_write = lambda handler: True
+    app._agent_request = Mock(return_value={"ok": True, "data": {"updated": 5000}})
+    changes = {"arrival_date": "2026-12-17", "settlement_weight": "1000000.0000", "delivery_fee": "1000000.0000",
+               "value_added_total": "1000000.0000", "extra_fee": "1000000.0000", "extra_fee_reason": "搬" * 200,
+               "to_pay_amount": "1000000.0000"}
+    rows = [{"tracking_number": f"R{i:063}", "revision": 4294967295, "changes": changes} for i in range(5000)]
+    payload = json.dumps({"driver_id": 3, "request_id": request_id, "items": rows}, ensure_ascii=False).encode()
+    assert 512 * 1024 < len(payload) < 8 * 1024**2
+
+    def post(action, length):
+        handler = Handler()
+        handler.headers = {"Content-Type": "application/json", "Content-Length": str(length),
+                           "X-Browser-Request-UUID": request_id}
+        handler.rfile = io.BytesIO(payload)
+        app._handle_delivery_bills_post(handler, action)
+        return handler.result()
+
+    assert post("driver-edits", len(payload))["ok"]
+    assert app._agent_request.call_count == 1 and app._agent_request.call_args.kwargs["payload"]["items"] == rows
+    for action, limit in (("driver-edits", 8192), ("driver-manual", 8192), ("driver-drafts", 1024),
+                          ("driver-settlements", 1024), ("extra-fee", 512), ("confirm", 512)):
+        failure = post(action, limit * 1024 + 1)
+        assert not failure["ok"] and f"{limit}KB" in failure["message"]
+    assert app._agent_request.call_count == 1

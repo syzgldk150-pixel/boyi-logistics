@@ -373,3 +373,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 ## 司机派送
 
 「司机派送」在「运单业务」分组的「回单管理」之后，`/dispatch/drivers` 使用 `driver.delivery` 权限，司机账号绑定现有财务司机。仅 `/api/driver/v1/` 下的指定 POST 操作由 `services/driver_delivery.py` 单独鉴权，设备不能使用后台权限。设置账号及自动提交限超级管理员。司机联系事件按本人接单版本核验并去重，通话截图与签收照隔离。拨号明细区分收货人、发货人和发货网点，记录中不保存号码，点击不表示接通。
+
+## 司机费用与财务对账
+
+派件账单和手机扫码支持人工填费、待填草稿与批量原位修改。费用申请使用 driver_claims.js。财务账簿的接货及发货费用使用 finance_pickups.js，司机付款、派件毛利及制证从 finance_books.js 进入，沿用账套权限。详见[财务账簿](../docs/finance_books.md)。

@@ -159,10 +159,20 @@ class DriverTests(unittest.TestCase):
               return onOffice(id,JSON.stringify({id:item.id,active:true}));}
             if(window.issue)entry.issue=window.issue;
             if(action==="issue"){window.issue=JSON.parse(body).reason;entry.issue=issue;}
-            if(action==="account"){
+            if(action==="apply-fee" || action==="reconcile"){
+              const item=JSON.parse(body);
+              if(action==="apply-fee") window.fee=item;
+              else window.response=item;
+              return onOffice(id,JSON.stringify({id:42}));
+            }
+            if(action==="monthly"){
+              const {month}=JSON.parse(body);
               const amounts={delivery:"10.0000",value:"3.0000",extra:"2.0000",collect:"60.0000"};
-              onOffice(id,JSON.stringify({...amounts,balance:"15.0000",pending:"0.0000",missing:0,items:[
-                {...amounts,state:"已确认",no:entry.no,date:"2026-12-15",payable:"15.0000"}]}));
+              onOffice(id,JSON.stringify({month,digest:"example",summary:{opening:"0.0000",accrued:"15.0000",
+                paid:"0.0000",closing:"15.0000",outstanding:"15.0000"},unknownPayments:[],
+                claims:window.fee?[{...window.fee,state:"待审核",date:"2026-12-15"}]:[],
+                responses:window.response?[{...window.response,current:true,date:"2026-12-16"}]:[],items:[
+                {...amounts,kind:"delivery",name:"派件",state:"已确认",no:entry.no,date:"2026-12-15",payable:"15.0000"}]}));
             }else onOffice(id,JSON.stringify(server));
           }};""")
         self.p.reload()
@@ -179,6 +189,31 @@ class DriverTests(unittest.TestCase):
         self.tap("account")
         expect(self.p.locator(".balance")).to_have_text("¥15.00")
         self.snap("statement")
+        self.tap("feeForm")
+        self.tap("feeSubmit")
+        expect(self.p.locator("#feeError")).to_contain_text("申请原因")
+        self.p.locator("#feeName").fill("上楼费")
+        self.p.locator("#feeAmount").fill("18")
+        self.p.locator("#feeReason").fill("送到三楼")
+        photo = {"name":"fee.png", "mimeType":"image/png", "buffer":self.p.screenshot()}
+        self.p.locator("#feePhoto").set_input_files(photo)
+        expect(self.p.locator("#feePreview")).to_be_visible()
+        self.tap("feeRemove")
+        expect(self.p.locator("#feePreview")).to_be_hidden()
+        self.p.locator("#feePhoto").set_input_files(photo)
+        expect(self.p.locator("#feePreview")).to_be_visible()
+        self.snap("fee-form")
+        self.tap("feeSubmit")
+        expect(self.p.locator(".wallet").last).to_contain_text("待审核")
+        self.assertNotIn("driver_id", self.p.evaluate("Object.keys(window.fee)"))
+        self.assertTrue(self.p.evaluate("window.fee.photo.startsWith('data:image/jpeg;base64,')"))
+        self.tap("monthDispute")
+        self.p.locator("#feeReason").fill("请核对本月增值费")
+        self.tap("monthSubmit")
+        expect(self.p.locator(".wallet").first).to_contain_text("异议待回复")
+        self.snap("month-dispute")
+        self.assertEqual(self.p.evaluate("window.response.digest"), "example")
+        expect(self.p.locator('[data-act="monthConfirm"]')).to_be_disabled()
         self.tab("basket")
         self.tap("issue")
         self.tap("reason", 2)

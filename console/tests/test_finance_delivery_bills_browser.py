@@ -205,7 +205,7 @@ def _open(browser, posts):
                      "rules/5/effective-date/preview": {"previous": "2026-11-01", "effective_from": body.get("effective_from"),
                                                         "affected": 4, "confirmed": 3, "preview_hash": "abc"},
                      "rules/5/effective-date": {"id": 5, "revision": 2},
-                     "driver-edits": {"updated": 1},
+                     "driver-edits": {"updated": 1, "changes": [{"tracking_number": "R001", "payable_total": "33.5000"}]},
                      "rules/reprice/preview": {
                          "driver_id": body.get("driver_id"), "driver_name": "张师傅", "preview_hash": "v1",
                          "total": 3, "updated": 1, "unchanged": 1, "before": "60", "after": "63", "delta": "3",
@@ -837,4 +837,65 @@ def test_uploaded_history_shows_source_and_exports_it(browser):
         csv = event.value.path().read_text(encoding="utf-8-sig")
         assert '"计费日期","日期来源"' in csv and '"2026-11-06","融辉结算日"' in csv
         assert '"2026-11-04","首次到货日"' in csv
+        assert not errors
+
+
+def test_manual_batch_and_grid_save_keep_original_cells_and_position(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        manual = {"tracking_number": "M1234", "date_source": "settlement", "arrival_date": "2026-08-26",
+                  "entry_source": "manual", "delivery_fee": None, "value_added_total": None,
+                  "extra_fee": "0.0000", "ronghui_amount": "50.7000", "to_pay_amount": "0", "payable_total": None,
+                  "manual_pending": True, "revision": 1, "settlement_weight": "5.0000"}
+
+        def serve(route):
+            action = urlparse(route.request.url).path.split("/")[-1]
+            body = route.request.post_data_json if route.request.method == "POST" else {}
+            if action == "query" and body.get("manual_pricing"):
+                data = {"manual_rows": [manual], "snapshot_id": "manual-1", "preview_driver_id": body["preview_driver_id"]}
+            elif action == "driver-manual":
+                data = {"driver_id": 3, "items": [manual]}
+            elif action == "candidates":
+                data = {**CANDIDATES, "manual_pending": [manual]}
+            elif action == "driver-edits":
+                data = {"updated": 2, "changes": [{"tracking_number": "M1234", "payable_total": "17.00"},
+                                                    {"tracking_number": "R001", "payable_total": "32.00"}]}
+            else:
+                return route.fallback()
+            posts.append((action, body))
+            return route.fulfill(json={"ok": True, "data": data})
+
+        page.route("**/finance/delivery-bills/**", serve)
+        page.click("[data-db-open-codes]:visible")
+        page.select_option("[data-db-pricing]", "manual")
+        page.select_option("[data-db-manual-driver]", "3")
+        page.fill("[data-db-codes-input]", "M1234")
+        page.click("[data-db-codes-apply]")
+        page.wait_for_selector('[data-db-line="0"]')
+        first = page.locator('[data-db-line="0"] [data-db-cell="delivery_fee"]')
+        assert first.inner_text() == "待填"
+        page.wait_for_function("!document.querySelector('[data-db-drivers]').getAnimations().length")
+        position = first.bounding_box()
+        page.evaluate("window.originalGrid = document.querySelector('[data-db-line]').closest('table')")
+        date = page.locator('[data-db-line="0"] [data-db-cell="arrival_date"]')
+        date.dblclick()
+        assert date.locator(".bdp-trigger").is_visible()
+        assert first.bounding_box() == position
+        date.locator(".bdp-trigger").press("Escape")
+        assert date.locator(".bdp").count() == 0
+        first.dblclick()
+        assert first.bounding_box() == position
+        first.locator("input").fill("17")
+        first.locator("input").press("Tab")
+        page.fill('[data-db-line="0"] [data-db-cell="value_added_total"] input', "0")
+        page.dblclick('[data-db-line="1"] [data-db-cell="delivery_fee"]')
+        page.fill('[data-db-line="1"] [data-db-cell="delivery_fee"] input', "20")
+        assert first.bounding_box() == position
+        assert not any(p[0] == "driver-edits" for p in posts)
+        page.click("[data-db-grid-save]")
+        page.wait_for_selector("[data-db-grid-tools]", state="hidden")
+        assert page.evaluate("window.originalGrid === document.querySelector('[data-db-line]').closest('table')")
+        assert len(next(body for action, body in posts if action == "driver-edits")["items"]) == 2
+        assert "49.00" in page.inner_text(".db-settle-bar") and "2" in page.inner_text(".db-settle-bar")
         assert not errors

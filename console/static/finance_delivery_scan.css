@@ -146,3 +146,6 @@
 .ds-result table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 13px; }
 .ds-result th, .ds-result td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; }
 .ds-result .db-refresh-notes { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+.ds-mode { display: flex; align-items: end; gap: 8px; }
+.ds-mode .ds-field { min-width: 0; flex: 1; }
+.ds-mode :is(input, select) { min-width: 0; }

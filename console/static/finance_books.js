@@ -13,7 +13,7 @@
   const channels = {pending:"待确定",line:"长沙专线",ronghui:"融辉",yunda:"韵达",best:"百世"};
   const kinds = {revenue:"开单收入",cost:"运输成本",cash:"出纳流水",platform:"平台资金结算",delivery:"派件结算",history:"导入记录"};
   const roles = {accountant:"会计",cashier:"出纳",clerk:"开单员",reader:"只读"};
-  const sections = {"做账":["vouchers","imports","parties"],"查账":["trial","ledger","journal","aux","aging"],
+  const sections = {"做账":["vouchers","imports","pickups","parties"],"查账":["trial","ledger","journal","aux","aging"],
     "财务报表":["statements"],"期末处理":["transfers","periods"],"账套设置":["accounts","opening","settings"]};
   const external = {cashier:["cash"],funds:["bank","daily","cashreports"],assets:["assets"],payroll:["payroll"]};
   const state = {kind:"revenue", day:params.get("day") || "", search:params.get("number") || "", filter:"all", channel:"", page:1};
@@ -148,6 +148,7 @@
   const accounting=()=>writable() && ["admin","accountant"].includes(book.role_code);
   const allocating=()=>accounting() && (superAdmin || book.can_assign);
   const num=v=>v==null?"—":money(v);
+  const exactMoney=v=>v==null?"—":/\.\d{2}\d*[1-9]0*$/.test(String(v))?String(v):money(v);
   const rawFetch=async(url,opts)=>{
     const response=await api.request(url,opts);
     if(!response.ok) throw new Error((await response.json().catch(()=>({}))).message || "读取失败，请重试。");
@@ -308,7 +309,7 @@
       return money((value<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0"));
     };
     workspace.append(note("共 "+visible.length+" 票 · 收入已确认 "+visible.filter(r=>r.revenue!=null).length+" 票 "+total("revenue")+
-      " · 已确认成本 "+total("cost")+" · 成本待确认 "+visible.filter(r=>r.cost==null).length+" 票 · 已核毛利 "+total("margin")+
+      " · 原运输成本 "+total("cost")+" · 接货等发货费用 "+total("pickup_cost")+" · 已确认总成本 "+total("total_cost")+" · 成本待确认 "+visible.filter(r=>r.cost==null).length+" 票 · 已核毛利 "+total("margin")+
       " · 完整毛利 "+(visible.some(r=>r.margin==null)?"待计算":total("margin"))));
     const exportKind=control("导出当日或当月",{daily:"总开单表",channels:"渠道汇总",fees:"费用明细",issues:"异常清单"});
     const toolbar=bar(exportKind.wrap,action("导出 Excel",()=>download(exportKind.value)));
@@ -331,7 +332,7 @@
     }));
     workspace.append(toolbar);
     paginate(workspace,visible,(host,list)=>{
-      const row=table(host,["选择","编号","开单日期","自有单号","客户","走货渠道","下游单号","运费收入","成本","毛利","入账情况","操作"]);
+      const row=table(host,["选择","编号","开单日期","自有单号","客户","走货渠道","下游单号","运费收入","原运输成本","接货等发货费用","总成本","毛利","入账情况","操作"]);
       for (const r of list) {
         const box=check(r.own_no); box.checked=selected.has(r.id);
         box.onchange=()=>box.checked?selected.set(r.id,{id:r.id,revision:r.revision}):selected.delete(r.id);
@@ -344,6 +345,11 @@
           const labels={confirm:"确认收支",assign:"分配",link:"关联",refresh:"更新原单",merge_target:"合并来源",confirm_revenue:"确认收入"};
           for(const x of entries)changes(x.created_at,x.actor,labels[x.action]||x.action,channels[x.channel],num(x.revenue),num(x.cost));
         }));
+        if(r.pickup_allocations?.length) ops.push(action("发货费用",()=>{
+          const content=modal(r.own_no+" · 发货费用",[note("已计入本票总成本。")]);
+          const line=table(content,["费用单号","趟次或业务编号","业务日","费用名称","分摊金额"]);
+          for(const f of r.pickup_allocations) line(f.pickup_id,f.reference,f.business_date,f.fee_name,num(f.amount));
+        }));
         if(accounting()&&!pending) {
           if(r.can_refresh)ops.push(action("更新原单",async()=>{
             if(!await window.boyiAsk("将重新读取原单并清除本票原复核结果，继续吗？")) return;
@@ -351,7 +357,7 @@
           }));
           else ops.push(action("复核收支",()=>confirmOrder(r)),action("关联",()=>bindOrder(r)));
         }
-        row(box,r.id,r.open_date,r.own_no,r.customer,channels[r.channel],r.downstream,num(r.revenue),num(r.cost),num(r.margin),
+        row(box,r.id,r.open_date,r.own_no,r.customer,channels[r.channel],r.downstream,num(r.revenue),num(r.cost),num(r.pickup_cost),num(r.total_cost),num(r.margin),
           r.issue || Object.keys(r.posted).map(k=>kinds[k]).join("、") || (pending?"未分配":"未入账"),ops);
       }
     });
@@ -399,16 +405,135 @@
     render();
   }
   api.showCash=showCash;
+  const driverKinds={delivery:"派件结算",delivery_clear:"派费核销",adjustment:"司机补差",pickup:"接货付款",
+    pickup_cost:"接货转成本",delivery_income:"派件收入"};
+  Object.assign(kinds,driverKinds);
+  const driverQuery={driver:"",number:"",day:"",key:params.get("source_id")||"",payment:params.get("driver_payment")||"delivery"};
+  if(params.has("driver_payment")) state.kind="payments";
+  if(params.get("driver_view")==="profit") state.kind="profit";
+  async function paymentList(host,n,toolbar){
+    const kind=driverQuery.payment;
+    const type=control("单据类型",{delivery:"派件结算",adjustment:"司机补差"},kind);
+    const id=control("单据编号",null,driverQuery.key,"search");
+    const query=new URLSearchParams({kind,id:driverQuery.key});
+    const {rows,funds}=await get("/finance/driver-payments?"+query);
+    if(n!==epoch)return;
+    const refresh=()=>{driverQuery.payment=type.value;driverQuery.key=id.value.trim();state.page=1;return importPage();};
+    host.replaceChildren(toolbar,bar(type.wrap,id.wrap,action("查询",refresh,true),
+      action("全部待付",()=>{id.value="";return refresh();})),note("仅登记已实际付出的款项，不发起转账。历史已付单可补录付款信息。接货请在“接货及发货费用”登记付款。"));
+    function pay(row){
+      const day=control("实际付款日",null,today(),"date");
+      const fund=control("资金账户",{"":"请选择",...Object.fromEntries(funds.map(x=>[x.account_code,x.display_name+" · "+x.account_code]))});
+      const reference=control("流水号或现金凭单编号");
+      reference.maxLength=128;
+      const proof=control("付款凭据（可选）",null,null,"file");
+      proof.accept="image/jpeg,image/png";
+      const label=row.status==="paid"?"补录付款信息":"登记实际付款";
+      const confirmText=book.company+" · "+row.driver_name+" · "+kinds[kind]+" #"+row.id+" · 一次付清 "+exactMoney(row.amount)+" 元";
+      modal(label,[note(confirmText),day,fund,reference,proof],"确认登记",async()=>{
+        if(!day.value || !fund.value || !reference.value.trim())throw new Error("请填写实际付款日期、资金账户和流水号。");
+        const file=proof.files[0];
+        if(file && (file.size>290*1024 || !["image/png","image/jpeg"].includes(file.type)))throw new Error("请上传 290 KB 以内的 PNG 或 JPG 凭据。");
+        const attachment=file?await new Promise((resolve,reject)=>{
+          const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error("凭据读取失败。"));reader.readAsDataURL(file);
+        }):null;
+        await send("/finance/driver-payments",{kind,id:row.id,revision:row.revision,payment_date:day.value,
+          amount:row.amount,account_code:fund.value,reference:reference.value.trim(),attachment});
+        say("已登记 "+row.driver_name+" 的付款。请按实际付款月导入凭证，已计提派费请使用派费核销。");
+        driverQuery.key="";
+        await importPage();
+      });
+    }
+    if(!rows.length){host.append(note("无待付款单据，请核对编号、公司或已付记录。"));return;}
+    paginate(host,rows,(box,page)=>{
+      const add=table(box,["单据编号","司机","业务日期","应付金额","状态","操作"]);
+      for(const row of page)add(row.id,row.driver_name,row.business_date,exactMoney(row.amount),
+        row.status==="paid"?"已付，日期待核":"待付款",action(row.status==="paid"?"补录信息":"登记付款",()=>pay(row)));
+    });
+  }
+  async function profitPage(host,n,toolbar){
+    const number=control("运单号",null,driverQuery.number,"search"), driver=control("司机姓名",null,driverQuery.driver,"search");
+    const day=control("计费日",null,driverQuery.day,"date");
+    const query=new URLSearchParams({month:month.value,number:driverQuery.number,driver:driverQuery.driver,day:driverQuery.day});
+    const {rows,totals:t}=await get("/finance/delivery-profit?"+query);
+    if(n!==epoch)return;
+    const search=()=>{driverQuery.number=number.value.trim();driverQuery.driver=driver.value.trim();driverQuery.day=day.value;state.page=1;return importPage();};
+    const details=row=>{
+      const wrap=el("div",null,"finance-income-lines");
+      if(row.issue)wrap.append(note(row.issue+"。下列平台明细为已保存记录，请核对后再使用。"));
+      const line=table(wrap,["融辉结算时间","流水号","费用名称","金额","计入收入","凭证"]);
+      const voucher=id=>id?action("查看 #"+id,()=>api.openVoucher(id)):"未入账";
+      for(const d of row.details) line(d.balance_date.replace("T"," "),d.balance_order,d.balance_type,exactMoney(d.amount),d.included?"是":"否",d.included?voucher(d.voucher_id):"—");
+      const cost=table(wrap,["司机费用","应付","结算单","实际付款日","凭证"]);
+      cost("派送费",exactMoney(row.delivery_fee),row.settlement_id,row.payment_date,voucher(row.cost_voucher));
+      cost("增值费",exactMoney(row.value_added_total),"同单","—","—");
+      cost("其他增值费",exactMoney(row.extra_fee),"同单","—","—");
+      for(const extra of row.adjustments) cost(extra.fee_name,exactMoney(extra.amount),"补差 #"+extra.id,extra.payment_date,voucher(extra.voucher_id));
+      wrap.append(note("资金账户 "+(row.account_code||"待核")+" · 付款流水 "+(row.reference||"待核")));
+      modal(row.tracking_number+" · 收支明细",[wrap]);
+    };
+    const sync=async list=>{
+      const codes=list.map(r=>r.tracking_number);
+      let checked=0,issues=0;
+      try {
+        for(let i=0;i<codes.length;i+=200){
+          if(epoch!==n)return;
+          const result=await send("/finance/delivery-bills/income-sync",{codes:codes.slice(i,i+200)});
+          checked+=result.checked;issues+=result.issues.length;
+          say("已核对 "+checked+" / "+codes.length+" 票，待核 "+issues+" 票");
+        }
+      } catch(error) {
+        if(n===epoch)host.replaceChildren(toolbar,note("本次同步未完成，已核对 "+checked+" 票。"+error.message),
+          action("重新读取已保存记录",importPage));
+        return;
+      }
+      if(n===epoch)await importPage();
+    };
+    host.replaceChildren(toolbar,bar(number.wrap,driver.wrap,day.wrap,action("查询",search,true)));
+    host.append(note("按计费月份查看整票累计收入和成本，含跨月补结。总账按各笔实际入账日归期。"));
+    if(!rows.length){host.append(note("该期间没有匹配的派件。"));return;}
+    host.append(bar(action("同步筛选结果的融辉实结",()=>sync(rows)),
+      note(t.ready?"已核算 "+t.ready+" / "+t.count+" 票 · 收入 "+exactMoney(t.income)+" 元 · 司机成本 "+exactMoney(t.cost)+" 元 · 毛利 "+exactMoney(t.profit)+" 元":
+        "已核算 0 / "+t.count+" 票 · 收入、司机成本及毛利待核算")));
+    paginate(host,rows,(box,page)=>{
+      const add=table(box,["计费日","运单号","司机","平台收入","司机成本","派件毛利","状态","操作"]);
+      for(const row of page)add(row.arrival_date,row.tracking_number,row.driver_name,exactMoney(row.income),exactMoney(row.cost),
+        row.profit==null?"待核算":exactMoney(row.profit),row.issue||(row.payment_date?"已付款":row.settlement_id?"已结算":"已确认"),
+        [action("明细",()=>details(row)),action("同步",()=>sync([row]))]);
+    });
+  }
   async function importPage() {
     const n=++epoch, kind=state.kind, host=$("[data-panel=imports]");
     const toolbar=bar();
+    toolbar.classList.add("finance-source-switch");
+    const selectKind=key=>{state.kind=key;state.search="";state.page=1;return importPage();};
+    const driverOptions=Object.entries(driverKinds).filter(([key])=>allocating() || key.startsWith("pickup"));
+    const driverKind=Object.hasOwn(driverKinds,kind);
+    const driverNav=driverKind||kind==="payments"||kind==="profit";
     for (const [key,label] of Object.entries(kinds)) {
-      if(key==="delivery"&&!allocating()) continue;
-      toolbar.append(action(label,()=>{state.kind=key;state.page=1;return importPage();},key===kind));
+      if(Object.hasOwn(driverKinds,key)) continue;
+      toolbar.append(action(label,()=>selectKind(key),key===kind));
+    }
+    toolbar.append(action("司机收付与毛利",()=>selectKind(allocating()?"payments":"pickup"),driverNav));
+    if(driverNav){
+      if(!allocating() && !kind.startsWith("pickup")){host.replaceChildren(toolbar,note("请选择有业务分配权限的账套。"));return;}
+      const links=bar();
+      links.classList.add("finance-driver-actions");
+      if(allocating())links.append(action("登记付款",()=>selectKind("payments"),kind==="payments"),
+        action("派件毛利",()=>selectKind("profit"),kind==="profit"));
+      const source=control("待制证来源",{"":"请选择",...Object.fromEntries(driverOptions)},driverKind?kind:"");
+      source.onchange=()=>{if(source.value)selectKind(source.value).catch(error=>say(error.message));};
+      links.append(source.wrap);
+      toolbar.append(links);
     }
     host.replaceChildren(toolbar,note("正在读取业务…"));
-    const endpoint=kind==="history"?"imports/history":kind==="cash"?"cash-registrations":kind==="delivery"?"imports/delivery":kind==="platform"?"imports/platform":"business/orders";
-    const data=await get("/finance/"+endpoint+"?month="+month.value);
+    if(kind==="payments"||kind==="profit"){
+      try {await (kind==="payments"?paymentList:profitPage)(host,n,toolbar);}
+      catch(error){if(n===epoch)host.replaceChildren(toolbar,note(error.message),action("重试",importPage));}
+      return;
+    }
+    const endpoint=kind==="history"?"imports/history":kind==="cash"?"cash-registrations":driverKind?"imports/driver":kind==="platform"?"imports/platform":"business/orders";
+    const data=await get("/finance/"+endpoint+"?month="+month.value+(driverKind?"&kind="+kind:""));
     if(n!==epoch) return;
     host.replaceChildren(toolbar);
     if(kind==="history"){
@@ -421,7 +546,7 @@
     }
     const records=data.filter(r=>{
       if(kind==="cash") return r.status==="pending"&&(!state.search||[r.summary,r.waybill_no,r.counterparty_name].some(v=>v?.includes(state.search)));
-      if(kind==="delivery") return true;
+      if(driverKind) return !state.search||[r.own_no,r.customer,r.reference,r.label].some(x=>x?.includes(state.search));
       if(kind==="platform") return !state.search || [r.own_no,r.line_key,r.label].some(v=>v.includes(state.search));
       if(state.search&&!r.own_no.includes(state.search)) return false;
       return !r.posted[kind] && !r.issue && r[kind]!=null && api.units(r[kind])>0n;
@@ -434,6 +559,14 @@
       return;
     }
     if(kind==="platform")host.append(note("只列本期已计提应付、未结算的费用。选择应付及资金科目，退款时自动互换借贷方向。"));
+    if(driverKind)host.append(note({
+      delivery:"已付款按实际付款日入账，贷方自动使用付款账户。未付款仅允许计提应付，付款后请使用派费核销。",
+      delivery_clear:"自动沿用原应付科目、往来单位和实际付款账户，核销时不再增加成本。",
+      delivery_income:"按融辉结算日逐笔入账。选择收款或应收科目和收入科目，负数折让自动反向。",
+      adjustment:"按实际付款日导入，贷方自动使用付款账户。",
+      pickup:"已分摊按发货单计入成本，未分摊请先选暂挂科目。贷方自动使用付款账户。",
+      pickup_cost:"沿用原暂挂科目，借方按分摊金额列入各发货单成本。"
+    }[kind]));
     const chosen=new Map(), preview=el("div"), controls=bar();
     const merge=control("生成方式",{"0":"逐笔生成","1":"同日同类合并"});
     const options={};
@@ -446,14 +579,18 @@
       options.party_id=control("往来单位",{"":"请选择",...Object.fromEntries(parties.filter(x=>x.is_active).map(x=>[x.id,x.name]))},"");
       options.project_id=control("项目",{"":"未指定",...Object.fromEntries(projects.filter(x=>x.is_active).map(x=>[x.id,x.name]))},"");
       options.site_code=control("网点"); options.business_line=control("业务线");
+      if(driverKind)options.debit.value="";
+      if(kind==="delivery_income")options.credit.value="500101";
+      if(["adjustment","pickup","delivery_clear","pickup_cost"].includes(kind))options.credit.wrap.hidden=true;
+      if(kind==="delivery_clear")options.debit.wrap.hidden=true;
       for (const v of Object.values(options)) controls.append(v.wrap);
     }
     const selectedCount=note("尚未选择业务");
     const update=()=>{
       preview.replaceChildren();
-      const sum=Array.from(chosen.values()).reduce((v,r)=>v+(kind==="platform"&&!r.refund?-1n:1n)*api.units(String(r.amount??r.payable_total??r[kind]??r.cost)),0n);
+      const sum=Array.from(chosen.values()).reduce((v,r)=>v+((kind==="platform"&&!r.refund)||(kind==="delivery_income"&&r.signed_amount?.startsWith("-"))?-1n:1n)*api.units(String(r.amount??r.payable_total??r[kind]??r.cost)),0n);
       const a=sum<0n?-sum:sum;
-      selectedCount.textContent="已选择 "+chosen.size+" 笔 · 合计 "+money((sum<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0"));
+      selectedCount.textContent="已选择 "+chosen.size+" 笔 · 合计 "+exactMoney((sum<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0"));
     };
     controls.append(merge.wrap,selectedCount);
     controls.onchange=update;
@@ -464,13 +601,17 @@
         const box=check("选择 "+r.id); box.checked=chosen.has(r.id);
         box.onchange=()=>{if(box.checked)chosen.set(r.id,r);else chosen.delete(r.id);update();};
         const proof=r.attachment?action("核对凭据",()=>{const img=el("img");img.alt="收付款凭据";img.src=r.attachment;img.style.maxWidth="100%";modal("收付款凭据",[img]);}):"—";
-        add(box,r.posting_date||r.open_date||r.arrival_to,r.id,kind==="platform"?[r.own_no,r.line_key,r.label,r.refund?"退款":"扣款","应付 "+r.payable].join(" · "):r.own_no||r.summary||"派件结算",num(r.signed_amount??r.amount??r.payable_total??r[kind]??r.cost),r.customer||r.counterparty_name,proof);
+        add(box,r.posting_date||r.open_date||r.arrival_to,r.id,kind==="platform"?[r.own_no,r.line_key,r.label,r.refund?"退款":"扣款","应付 "+r.payable].join(" · "):driverKind?[r.own_no,r.label,r.status==="settled"?"计提应付":"",r.waiting?"待分摊暂挂":"",r.account_code,r.reference,r.proof_ref].filter(Boolean).join(" · "):r.own_no||r.summary||"派件结算",(driverKind?exactMoney:num)(r.signed_amount??r.amount??r.payable_total??r[kind]??r.cost),r.customer||r.counterparty_name,proof);
       }
     });
     if(accounting()) controls.append(action("预览凭证",async()=>{
       const items=Array.from(chosen.values(),r=>{
         const item={id:r.id,revision:r.revision};
         for(const [k,input] of Object.entries(options)) if(input.value) item[k]=k.endsWith("_id")?Number(input.value):input.value;
+        if(driverKind && r.account_code)item.credit=r.account_code;
+        if(kind==="delivery_clear")item.debit=r.payable;
+        if(kind==="pickup_cost")item.credit=r.suspense;
+        if((kind==="delivery_clear"||kind==="pickup_cost")&&r.party_id)item.party_id=r.party_id;
         return item;
       });
       if(!items.length) throw new Error("请选择需要导入的业务。");
@@ -483,7 +624,7 @@
         const p=parts[0], v=p.voucher;
         preview.append(note(book.company+" · "+p.day+" · "+v.summary+" · 剩余 "+parts.length+" 张"));
         const add=table(preview,["序号","科目","摘要","运单","借方","贷方"]);
-        for(const line of v.lines) add(line.line_no,line.account_code,line.summary,line.waybill_no,num(line.debit),num(line.credit));
+        for(const line of v.lines) add(line.line_no,line.account_code,line.summary,line.waybill_no,exactMoney(line.debit),exactMoney(line.credit));
         preview.append(action("确认本张记账",async()=>{
           await send("/finance/imports/commit",{kind,items:p.items,merge:merged,digest:p.digest});
           parts.shift(); saved++; api.invalidateReports("/finance/vouchers"); await draw();
@@ -494,6 +635,7 @@
     host.append(preview);
   }
   loaders.imports=importPage;
+  api.installPickups?.({el,bar,note,action,control,check,table,modal,accounting,month,rawFetch});
   function choose(key) {
     const tab=tabs.find(t=>t.dataset.tab===key);
     if(tab) activate(tab);

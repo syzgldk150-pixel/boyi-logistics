@@ -596,6 +596,38 @@ def _type_view(types: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
              "counted": item["counted"], "part": item.get("part", "")} for item in types]
 
 
+def manual_pricing_rows(*, codes, arrivals, settlements, settings, items, drivers):
+    """只查实际结算，不加载司机规则。没有可信日期时留给经办人核实，不采用扫码日。"""
+    arrival_days = {row["tracking_number"]: parse_day(row["arrival_date"], "到货日期").isoformat()
+                    for row in arrivals}
+    rows = []
+    for code in codes:
+        item = items.get(code, {})
+        summary = summarize_settlement(settlements.get(code, ()), settings["include_types"],
+                                       settings["exclude_types"], settings["value_added_types"])
+        day = arrival_days.get(code) or summary["settled_on"] or None
+        source = ("arrival" if code in arrival_days else "settlement") if day else None
+        messages = list(summary["problems"])
+        if not summary["settled"]:
+            messages.append("融辉暂无付派送费。")
+        if not day:
+            messages.append("计费日期待填。")
+        fee = next((part for part in summary["types"] if part["type"] == DELIVERY_FEE_TYPE), None)
+        rows.append({
+            "tracking_number": code, "arrival_date": day, "date_source": source,
+            "settlement_weight": _text(summary["settlement_weight"]), "pieces": summary["pieces"],
+            "ronghui_amount": _text(summary["amount"]) if summary["settled"] else None,
+            "ronghui_delivery_fee": _text(fee["amount"]) if fee else None,
+            "ronghui_types": _type_view(summary["types"]), "to_pay_amount": _text(summary["to_pay"]),
+            "driver_id": item.get("driver_id"), "driver_name": drivers.get(item.get("driver_id")),
+            "settlement_id": item.get("settlement_id"), "draft_id": item.get("draft_id"),
+            "draft_name": item.get("draft_name"), "item_revision": item.get("revision"),
+            "entry_source": "manual", "status": "pending", "delivery_fee": None, "value_added_total": None,
+            "extra_fee": "0.0000", "payable_total": None, "problems": messages,
+        })
+    return rows
+
+
 def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                settlements: Mapping[str, Sequence[Mapping[str, Any]]], known_arrivals: Iterable[str],
                missing_dates: Sequence[str], settings: Mapping[str, Any], rules: Sequence[Mapping[str, Any]],
@@ -641,7 +673,8 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
         pricing_driver = driver_id
         if driver_id is None and item.get("status") != "confirmed" and item.get("settlement_id") is None:
             pricing_driver = preview_driver_id
-        rule = select_delivery_rule(rules, day, pricing_driver)
+        manual = item.get("entry_source") == "manual"
+        rule = None if manual else select_delivery_rule(rules, day, pricing_driver)
         summary = summarize_settlement(settlements.get(code, ()), include, exclude,
                                        value_added_types_for(rule, settings))
         method = arrival.get("delivery_method") or ""
@@ -670,11 +703,21 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
                     summary["to_pay"] = Decimal(str(item["driver_to_pay"]))
                 steps = ["司机结算行已由人工核对，派送费取保存金额。"]
                 no_fee = fee is None
-            if item.get("entry_source") == "manual":
-                problems.append("这单已有手工结算行，融辉现已结算，请核对原单，勿重复结算。")
+            if manual:
+                if item.get("ronghui_amount") is None:
+                    problems.append("这单已有手工结算行，融辉现已结算，请核对原单，勿重复结算。")
+                elif Decimal(str(item["ronghui_amount"])) != summary["amount"]:
+                    problems.append("融辉实结金额已变化，请在财务核对，司机手填费用保持不变。")
             elif Decimal(str(item["ronghui_amount"])) != summary["amount"]:
                 problems.append(f"融辉结算金额与确认时（{_text(Decimal(str(item['ronghui_amount'])))}）不同，请核对。")
             ready = True
+        elif manual:
+            fee = None if item.get("delivery_fee") is None else Decimal(str(item["delivery_fee"]))
+            value_total = None if item.get("value_added_total") is None else Decimal(str(item["value_added_total"]))
+            rule_id = payable = None
+            ready = no_fee = False
+            steps = ["人工填费，不套用派送费规则。"]
+            problems.append("手工单待填，请在司机结算中核对计费日期、派送费和增值费。")
         else:
             fee = rule_id = None
             steps: list[str] = []
@@ -724,10 +767,11 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
         row["fingerprint"] = fingerprint(row)
         rows.append(row)
         totals["ronghui"] += summary["amount"]
-        if fee is not None:
-            totals["delivery"] += fee
-        totals["value_added"] += value_total
-        totals["extra"] += extra
+        if not manual or confirmed:
+            if fee is not None:
+                totals["delivery"] += fee
+            totals["value_added"] += value_total
+            totals["extra"] += extra
         totals["other_income"] += summary["other_income"]
         if summary["to_pay"] is not None:
             totals["to_pay"] += summary["to_pay"]

@@ -7,8 +7,10 @@ from urllib.parse import quote
 
 from console.app_support import current_admin_user
 from shared.finance import FinanceActor, FinanceError, FinanceValidationError
-from shared.finance.models import month_bounds, parse_month, parse_date
-from shared.finance.db import fetchall, json_text
+from shared.finance.models import parse_month, parse_date
+from shared.finance.db import json_text
+from shared.finance.driver_finance import DRIVER_KINDS, driver_sources, payment_queue, register_driver_payment
+from shared.finance.delivery_income import profit_report
 from shared.finance.xlsx import write_xlsx
 
 
@@ -50,9 +52,9 @@ def report(rows, kind):
     def amount(value):
         return Decimal(value) if value is not None else None
 
-    data = [["开单日期", "自有单号", "开单来源", "渠道", "客户", "下游单号", "收入", "成本", "毛利", "异常"]]
+    data = [["开单日期", "自有单号", "开单来源", "渠道", "客户", "下游单号", "收入", "原运输成本", "毛利", "异常", "接货等发货费用", "总成本"]]
     if kind == "fees":
-        data = [["渠道", "业务账号", "运单号", "扣款日", "流水标识", "费用名称", "实际金额", "计入成本"]]
+        data = [["渠道", "业务账号", "运单号", "业务日", "流水或趟次", "费用名称", "平台实际金额", "计入成本", "发货分摊金额"]]
         for row in rows:
             for x in row["charges"]:
                 data.append(
@@ -64,15 +66,20 @@ def report(rows, kind):
                         x["line_key"],
                         x["label"],
                         amount(x["amount"]),
-                        "是" if x["selected_order"] == row["id"] else "否",
+                        "是" if x["selected_order"] == row["id"] else "否", None,
                     ]
                 )
+            for fee in row["pickup_allocations"]:
+                data.append([
+                    "发货", "", row["own_no"], fee["business_date"], fee["reference"],
+                    fee["fee_name"], None, "是", amount(fee["amount"]),
+                ])
     elif kind == "channels":
-        data = [["渠道", "票数", "已确认收入", "已确认成本", "完整毛利"]]
+        data = [["渠道", "票数", "已确认收入", "原运输成本", "接货等发货费用", "已确认总成本", "完整毛利"]]
         for channel in sorted({r["channel"] for r in rows}):
             group = [r for r in rows if r["channel"] == channel]
             totals = []
-            for col in ("revenue", "cost", "margin"):
+            for col in ("revenue", "cost", "pickup_cost", "total_cost", "margin"):
                 values = [amount(r[col]) for r in group if r[col] is not None]
                 totals.append(sum(values) if values and (col != "margin" or len(values) == len(group)) else None)
             data.append([channel, len(group), *totals])
@@ -83,7 +90,7 @@ def report(rows, kind):
             data.append(
                 [row[k] for k in ("open_date", "own_no", "origin", "channel", "customer", "downstream")]
                 + [amount(row[k]) for k in ("revenue", "cost", "margin")]
-                + [row["issue"]]
+                + [row["issue"], amount(row.get("pickup_cost")), amount(row.get("total_cost"))]
             )
     return labels[kind], write_xlsx(labels[kind], data)
 
@@ -96,6 +103,9 @@ GET = {
     "/finance/cash-registrations",
     "/finance/imports/history",
     "/finance/imports/delivery",
+    "/finance/imports/driver",
+    "/finance/driver-payments",
+    "/finance/delivery-profit",
     "/finance/imports/platform",
 }
 POST = {
@@ -110,6 +120,7 @@ POST = {
     "/finance/business/collect",
     "/finance/business/preview",
     "/finance/cash-registrations",
+    "/finance/driver-payments",
     "/finance/imports/preview",
     "/finance/imports/commit",
 }
@@ -135,19 +146,14 @@ def dispatch(app, handler, path, query, *, write):
             return scoped(app, handler).import_history(month)
         if path == "/finance/imports/platform":
             return scoped(app, handler).platform_payments(month)
-        if path == "/finance/imports/delivery":
-            ledger = scoped(app, handler, "assign")
-
-            def settlements(c):
-                c.execute(
-                    "SELECT id,arrival_to,payable_total,revision FROM finance_delivery_driver_settlements d WHERE status<>'void'"
-                    " AND arrival_to BETWEEN %s AND %s AND NOT EXISTS(SELECT 1 FROM finance_voucher_sources s"
-                    " WHERE s.kind='delivery' AND s.source_id=d.id AND s.active=1)",
-                    month_bounds(parse_month(month)),
-                )
-                return json.loads(json_text(fetchall(c)))
-
-            return ledger._read(settlements)
+        if path == "/finance/driver-payments":
+            return payment_queue(scoped(app,handler,"assign"),app._finance_query(query,"kind"),app._finance_query(query,"id"))
+        if path == "/finance/delivery-profit":
+            return profit_report(scoped(app,handler,"assign"),month,app._finance_query(query,"number"),app._finance_query(query,"driver"),app._finance_query(query,"day"))
+        if path in ("/finance/imports/delivery","/finance/imports/driver"):
+            kind="delivery" if path.endswith("/delivery") else app._finance_query(query,"kind")
+            ledger=scoped(app,handler,"ledger" if kind in ("pickup","pickup_cost") else "assign")
+            return ledger._read(lambda c:json.loads(json_text(driver_sources(c,kind,month=month))))
         pending = app._finance_query(query, "unassigned") == "1"
         rows = scoped(app, handler, "assign" if pending else "orders").daily_orders(month, unassigned=pending)
         day = app._finance_query(query, "day")
@@ -209,8 +215,10 @@ def dispatch(app, handler, path, query, *, write):
             return app._finance_ledger().manage_book(body, **common)
         if path == "/finance/cash-registrations":
             return scoped(app, handler, "ledger" if body.get("reason") else "cash").save_registration(body, **common)
+        if path == "/finance/driver-payments":
+            return register_driver_payment(scoped(app,handler,"assign"),body,**common)
         if path.startswith("/finance/imports/"):
-            ledger = scoped(app, handler, "assign" if body.get("kind") == "delivery" else "ledger")
+            ledger = scoped(app, handler, "assign" if body.get("kind") in DRIVER_KINDS.keys()-{"pickup","pickup_cost"} else "ledger")
             return ledger.preview_import(body) if path.endswith("preview") else ledger.commit_import(body, **common)
         action = path.rsplit("/", 1)[1]
         cap = (

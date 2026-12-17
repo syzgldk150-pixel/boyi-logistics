@@ -12,3 +12,7 @@
   .delivery-manual form { padding: 14px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
   .delivery-manual-grid label:nth-child(-n+2), .delivery-manual-grid label:last-child { grid-column: 1 / -1; }
 }
+.delivery-manual select { min-width: 0; width: 100%; min-height: 36px; color: inherit; font: inherit; padding: 4px 8px; border: 1px solid var(--line-strong); background: var(--bg-surface); border-radius: var(--r-control); }
+@media (max-width: 767px) {
+  .delivery-manual select { min-height: 44px; font-size: 16px; }
+}

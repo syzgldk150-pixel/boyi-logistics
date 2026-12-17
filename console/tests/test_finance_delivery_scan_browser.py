@@ -635,3 +635,182 @@ def test_unpriced_history_shows_station_fee_and_excludes_payable(browser):
         assert _item(page, "SYN009").locator(".ds-reason").bounding_box()["width"] >= 150
         assert page.inner_text("[data-ds-count]") == "0" and page.is_disabled("[data-ds-save]")
         assert not errors
+
+
+def test_manual_scan_and_auto_share_total_and_settlement(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        code = "R00021818181"
+        manual = {"tracking_number": code, "date_source": "settlement", "arrival_date": "2026-08-26",
+                  "entry_source": "manual", "status": "pending", "delivery_fee": None, "value_added_total": None,
+                  "extra_fee": "0.0000", "ronghui_amount": "50.7000", "to_pay_amount": None, "payable_total": None}
+
+        def serve(route):
+            action = urlparse(route.request.url).path.split("/")[-1]
+            body = route.request.post_data_json if route.request.method == "POST" else {}
+            if action == "query" and body.get("manual_pricing"):
+                data = {"manual_rows": [manual], "snapshot_id": "manual-1", "preview_driver_id": body["preview_driver_id"]}
+            elif action == "driver-manual":
+                data = {"driver_id": 3, "items": [{"tracking_number": code, "revision": 1, "manual_pending": False,
+                                                    "payable_total": "18.2500"}]}
+            elif action == "candidates" and any(p[0] == "driver-manual" for p in posts):
+                data = {**CANDIDATES, "confirmed": [*CANDIDATES["confirmed"], {**manual, "revision": 1,
+                    "delivery_fee": "18.2500", "value_added_total": "0.0000", "payable_total": "18.2500"}]}
+            elif action == "driver-settlements":
+                data = {"id": 23, "item_count": 2, "payable_total": "48.0000"}
+            else:
+                return route.fallback()
+            posts.append((action, body))
+            return route.fulfill(json={"ok": True, "data": data})
+
+        page.route("**/finance/delivery-bills/**", serve)
+        page.select_option("[data-ds-driver]", "3")
+        page.select_option("[data-ds-pricing]", "manual")
+        page.click("[data-ds-start]")
+        page.evaluate(f"window.__barcode = '{code}'")
+        page.wait_for_selector("[data-ds-fill]")
+        assert "融辉实结 50.70" in page.inner_text("[data-ds-last]")
+        assert "待填" in page.inner_text("[data-ds-last]") and page.inner_text("[data-ds-count]") == "0"
+        assert page.is_enabled("[data-ds-save]") and page.is_disabled("[data-ds-go]")
+        page.click("[data-ds-fill]")
+        page.fill('.delivery-manual input[name="delivery_fee"]', "18.25")
+        page.fill('.delivery-manual input[name="value_added_total"]', "0")
+        page.click('.delivery-manual button[type="submit"]')
+        page.wait_for_function("document.querySelector('[data-ds-sum]').textContent === '18.25'")
+        assert page.inner_text("[data-ds-sum]") == "18.25"
+        page.select_option("[data-ds-pricing]", "auto")
+        page.fill("[data-ds-manual] input", "R001")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_function("document.querySelector('[data-ds-count]').textContent === '2'")
+        assert page.inner_text("[data-ds-sum]") == "48.00"
+        page.click("[data-ds-go]")
+        page.wait_for_selector("[data-ds-result][data-tone='ok']")
+        assert "48.00" in page.inner_text("[data-ds-result]")
+        assert next(body for action, body in posts if action == "driver-manual")["items"] == [
+            {"tracking_number": code, "changes": {"delivery_fee": "18.25", "value_added_total": "0"}}]
+        assert next(body for action, body in posts if action == "driver-settlements")["items"] == [
+            {"tracking_number": "R001", "revision": 3}, {"tracking_number": code, "revision": 1}]
+        assert not errors
+
+
+def test_manual_pending_draft_can_resume_and_confirm_zero(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        draft = {"id": 41, "name": "十二月外调", "revision": 1, "item_count": 0}
+        row = {"tracking_number": "MAN123", "date_source": "arrival", "arrival_date": "2026-12-09",
+               "entry_source": "manual", "delivery_fee": None, "value_added_total": None,
+               "extra_fee": "0.0000", "ronghui_amount": None, "payable_total": None, "manual_pending": True,
+               "revision": 1}
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            action = parsed.path.split("/")[-1]
+            body = route.request.post_data_json if route.request.method == "POST" else {}
+            if action == "query":
+                data = {"manual_rows": [row], "snapshot_id": "manual", "preview_driver_id": 3}
+            elif action == "driver-manual":
+                draft.update(revision=2, item_count=1)
+                data = {"driver_id": 3, "items": [row]}
+            elif action == "candidates":
+                lines = [row] if draft["item_count"] and "draft_id" in parsed.query else []
+                data = {**CANDIDATES, "drafts": [draft], "manual_pending": lines if row["manual_pending"] else [],
+                        "confirmed": [] if row["manual_pending"] else lines}
+            elif action == "driver-edits":
+                draft.update(revision=3)
+                row.update(manual_pending=False, delivery_fee="0", value_added_total="8", payable_total="8", revision=2)
+                data = {"updated": 1, "changes": [row]}
+            else:
+                return route.fallback()
+            posts.append((action, body))
+            return route.fulfill(json={"ok": True, "data": data})
+
+        page.route("**/finance/delivery-bills/**", serve)
+        page.select_option("[data-ds-driver]", "3")
+        page.select_option("[data-ds-draft]", "41")
+        page.select_option("[data-ds-pricing]", "manual")
+        page.fill("[data-ds-manual] input", "MAN123")
+        page.press("[data-ds-manual] input", "Enter")
+        page.click("[data-ds-save]:enabled")
+        page.wait_for_selector("text=已保存 · 待填")
+        assert page.is_disabled("[data-ds-go]") and page.inner_text("[data-ds-count]") == "0"
+        saved = next(body for action, body in posts if action == "driver-manual")
+        assert saved["draft_id"] == 41 and saved["draft_revision"] == 1 and saved["items"][0]["changes"] == {}
+        page.select_option("[data-ds-draft]", "")
+        page.wait_for_selector("[data-ds-fill]", state="detached")
+        page.select_option("[data-ds-draft]", "41")
+        page.click("[data-ds-fill]")
+        page.fill('.delivery-manual input[name="delivery_fee"]', "0")
+        page.fill('.delivery-manual input[name="value_added_total"]', "8")
+        page.click('.delivery-manual button[type="submit"]')
+        page.wait_for_selector("[data-ds-go]:enabled")
+        edits = next(body for action, body in posts if action == "driver-edits")
+        assert edits["draft_id"] == 41 and edits["draft_revision"] == 2
+        assert edits["items"][0]["changes"] == {"delivery_fee": "0", "value_added_total": "8"}
+        assert page.inner_text("[data-ds-sum]") == "8.00" and not errors
+
+
+def test_manual_retry_without_platform_data_and_partial_mixed_save(browser):
+    """换司机断网保留手填值。混扫先存手工单、自动查询失败后只重试后者。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        code = "MAN8899"
+        manual = {"tracking_number": code, "entry_source": "manual", "arrival_date": None, "date_source": None,
+                  "ronghui_amount": None, "delivery_fee": None, "value_added_total": None, "extra_fee": "0",
+                  "payable_total": None, "problems": ["融辉暂无付派送费。", "计费日期待填。"]}
+        attempts, stored = [], []
+
+        def serve(route):
+            action = urlparse(route.request.url).path.split("/")[-1]
+            body = route.request.post_data_json if route.request.method == "POST" else {}
+            if action == "query" and body.get("manual_pricing"):
+                attempts.append(body["preview_driver_id"])
+                if len(attempts) == 2:
+                    return route.abort("internetdisconnected")
+                data = {"manual_rows": [manual], "snapshot_id": "m1", "preview_driver_id": attempts[-1]}
+            elif action == "driver-manual":
+                stored.append(body)
+                data = {"driver_id": 3, "items": [{"tracking_number": code, "revision": 1, "manual_pending": False,
+                                                    "payable_total": "19.0000"}]}
+            elif action == "query" and stored and len(attempts) == 4:
+                attempts.append("automatic query interrupted")
+                return route.abort("internetdisconnected")
+            else:
+                return route.fallback()
+            return route.fulfill(json={"ok": True, "data": data})
+
+        page.route("**/finance/delivery-bills/**", serve)
+        page.select_option("[data-ds-driver]", "4")
+        page.select_option("[data-ds-pricing]", "manual")
+        page.fill("[data-ds-manual] input", code)
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_selector("[data-ds-fill]")
+        assert "融辉暂无派送结算" in _item(page, code).inner_text()
+        assert page.is_disabled("[data-ds-go]") and page.inner_text("[data-ds-count]") == "0"
+        page.click("[data-ds-fill]")
+        for field, value in (("arrival_date", "2026-08-26"), ("delivery_fee", "18.5"), ("value_added_total", "0.5")):
+            page.fill(f'.delivery-manual input[name="{field}"]', value)
+        page.click('.delivery-manual button[type="submit"]')
+        page.wait_for_function("document.querySelector('[data-ds-sum]').textContent === '19.00'")
+        page.select_option("[data-ds-driver]", "3")
+        page.wait_for_selector("[data-ds-retry]")
+        assert "网络中断" in _item(page, code).inner_text() and page.is_disabled("[data-ds-save]")
+        page.select_option("[data-ds-pricing]", "auto")
+        page.fill("[data-ds-manual] input", "R001")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_function("document.querySelector('[data-ds-sum]').textContent === '29.75'")
+        assert "1 单查询失败" in page.inner_text("[data-ds-total-note]")
+        page.click("[data-ds-retry]")
+        page.wait_for_function("document.querySelector('[data-ds-sum]').textContent === '48.75'")
+        assert attempts == [4, 3, 3]
+        page.click("[data-ds-save]:enabled")
+        page.wait_for_selector("[data-ds-result][data-tone='error']")
+        assert "人工填费已保存 1 单" in page.inner_text("[data-ds-result]")
+        assert stored[0]["items"][0]["changes"] == {
+            "delivery_fee": "18.5", "value_added_total": "0.5", "arrival_date": "2026-08-26"}
+        page.click("[data-ds-save]:enabled")
+        page.wait_for_selector("[data-ds-result][data-tone='ok']")
+        assert len(stored) == 1 and [action for action, _ in posts[-3:]] == ["query", "assign", "confirm"]
+        assert not errors

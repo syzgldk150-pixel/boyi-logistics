@@ -29,6 +29,36 @@ def settlement_items(items: Any) -> dict[str, int]:
     return wanted
 
 
+def check_claimed_fees(cursor, driver_id, fees):
+    """在原单锁内核对已申报的司机归属和直接记入原单的核准费用。独立补差不占用原单金额。"""
+    codes = sorted(fees)
+    for start in range(0, len(codes), 500):
+        batch = codes[start:start + 500]
+        marks = ",".join(["%s"] * len(batch))
+        cursor.execute(
+            "SELECT c.id,c.tracking_number,c.driver_id,c.kind,c.approved_amount,c.fee_name,c.review_note"
+            f" FROM finance_driver_claims c WHERE c.tracking_number IN ({marks})"
+            " AND ((c.kind='platform' AND c.status='declared') OR (c.kind='other' AND c.status='credited'"
+            " AND NOT EXISTS(SELECT 1 FROM finance_driver_adjustments a WHERE a.claim_id=c.id)))",
+            tuple(batch),
+        )
+        for claim in fetchall(cursor):
+            code = claim["tracking_number"]
+            if claim["kind"] == "platform":
+                if claim["driver_id"] != driver_id:
+                    raise FinanceError(
+                        "DELIVERY_CLAIM_LOCKED",
+                        f"{code} 的增值费申请 #{claim['id']} 已登记平台申报，请保留原申请司机以便核对实结和补差。",
+                    )
+                continue
+            reason = f"申请 #{claim['id']} {claim['fee_name']} · {claim['review_note']}"
+            if claim["driver_id"] != driver_id or fees.get(code) != (claim["approved_amount"], reason):
+                raise FinanceError(
+                    "DELIVERY_CLAIM_LOCKED",
+                    f"{code} 已核准其他增值费申请 #{claim['id']}，请保留申请司机、核准金额和原说明。",
+                )
+
+
 def lock_draft(cursor, driver_id, draft_id, revision):
     cursor.execute("SELECT id, name, revision, source_settlement_id FROM finance_delivery_drafts WHERE id=%s AND driver_id=%s FOR UPDATE",
                    (draft_id, driver_id))
@@ -154,8 +184,9 @@ class DeliveryDraftsMixin:
                 part = codes[start:start + 500]
                 marks = ",".join(["%s"] * len(part))
                 cursor.execute("SELECT tracking_number,revision FROM finance_delivery_bill_items"
-                               " WHERE driver_id=%s AND status='confirmed' AND settlement_id IS NULL"
-                               f" AND tracking_number IN ({marks}) ORDER BY tracking_number FOR UPDATE", (driver, *part))
+                               " WHERE driver_id=%s AND (status='confirmed' OR (entry_source='manual' AND %s))"
+                               " AND settlement_id IS NULL"
+                               f" AND tracking_number IN ({marks}) ORDER BY tracking_number FOR UPDATE", (driver, action != "extra", *part))
                 actual = {r["tracking_number"]: r["revision"] for r in fetchall(cursor)}
                 if any(actual.get(code) != wanted[code] for code in part):
                     raise FinanceError("DELIVERY_DRAFT_ITEMS_CHANGED", "运单归属、状态或金额已变更，请刷新后核对。")
@@ -169,6 +200,7 @@ class DeliveryDraftsMixin:
                 code = codes[0]
                 if code not in members:
                     raise FinanceError("DELIVERY_DRAFT_CHANGED", "该单不在草稿里，请刷新后核对。")
+                check_claimed_fees(cursor, driver, {code: (amount, reason)})
                 cursor.execute("UPDATE finance_delivery_bill_items SET payable_total=payable_total-extra_fee+%s,"
                                " extra_fee=%s,extra_fee_reason=%s,extra_fee_by=%s,extra_fee_at=CURRENT_TIMESTAMP(6),"
                                " revision=revision+1 WHERE tracking_number=%s", (amount, amount, reason, actor.label, code))

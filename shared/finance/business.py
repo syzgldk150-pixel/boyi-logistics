@@ -127,6 +127,11 @@ def posted(c, oid):
     return {r["kind"]: r["voucher_id"] for r in fetchall(c)}
 
 
+def no_pickup_allocations(c, oid):
+    c.execute("SELECT id FROM finance_driver_pickup_allocations WHERE order_id=%s LIMIT 1 FOR UPDATE", (oid,))
+    require(not c.fetchone(), "开单已分摊接货等发货费用，不可改派或合并。")
+
+
 def register(c, data, actor, book_id):
     origin = data.get("origin", "paper")
     require(origin in ("paper", "boyi", "line", *PLATFORMS), "开单来源无效。")
@@ -168,6 +173,7 @@ def register(c, data, actor, book_id):
             return {"id": oid, "duplicate": True}
         require(data.get("link_revision") == row["revision"], "单号已存在，请在原业务中核对后关联，不能覆盖。")
         require(not posted(c, oid), "已有入账记录，请先更正。")
+        no_pickup_allocations(c, oid)
         require(origin == row["origin"] and number == row["own_no"], "请通过业务关联操作合并其他来源。")
         c.execute(
             "UPDATE finance_order_charges SET selected_order=NULL WHERE selected_order=%s AND book_id=%s",
@@ -267,7 +273,7 @@ def order_details(c, rows, include_charges):
     """Load each order's associated records in batches; the caller has checked ownership."""
     by_id = {r["id"]: r for r in rows}
     for row in rows:
-        row.update(links=[], charges=[], posted={})
+        row.update(links=[], charges=[], posted={}, pickup_allocations=[], pickup_cost=Decimal("0") if include_charges else None)
     for i in range(0, len(rows), 500):
         keys = tuple(r["id"] for r in rows[i : i + 500])
         marks = ",".join(["%s"] * len(keys))
@@ -286,6 +292,16 @@ def order_details(c, rows, include_charges):
             by_id[source["source_id"]]["posted"][source["kind"]] = source["voucher_id"]
         if not include_charges:
             continue
+        c.execute(
+            "SELECT a.order_id,a.amount,p.id AS pickup_id,p.fee_name,p.business_date,p.reference,p.allocated_at"
+            " FROM finance_driver_pickup_allocations a JOIN finance_driver_pickups p ON p.id=a.pickup_id"
+            f" WHERE a.order_id IN ({marks}) AND p.status IN ('confirmed','settled','paid') ORDER BY a.id",
+            keys,
+        )
+        for allocation in fetchall(c):
+            row = by_id[allocation["order_id"]]
+            row["pickup_allocations"].append(allocation)
+            row["pickup_cost"] += allocation["amount"]
         c.execute(
             "SELECT o.id AS order_key,f.* FROM finance_order_charges f JOIN finance_business_orders o "
             "ON f.book_id=o.book_id AND f.provider=o.channel AND f.account=o.provider_account AND f.waybill=o.downstream "
@@ -347,7 +363,8 @@ class BusinessMixin:
                     row["can_refresh"] = not row["posted"] and all(v for _, v in changed[row["id"]])
                 if clerk:
                     row.update(cost=None, cost_basis=None, charge_digest=None, posted={})
-                row["margin"] = None if None in (row["revenue"], row["cost"]) else row["revenue"] - row["cost"]
+                row["total_cost"] = None if None in (row["cost"], row["pickup_cost"]) else row["cost"] + row["pickup_cost"]
+                row["margin"] = None if None in (row["revenue"], row["total_cost"]) else row["revenue"] - row["total_cost"]
             return json.loads(json_text(result))
 
         return self._read(read)
@@ -435,6 +452,7 @@ class BusinessMixin:
                 for item in items:
                     row = owned(c, item["id"], self.book_id, positive(item.get("revision")), allow_unassigned=True)
                     require(not posted(c, row["id"]), "已记账，请先在原账套更正。")
+                    no_pickup_allocations(c, row["id"])
                     for owner in {target, row["book_id"]} - {None}:
                         ledger = c.scoped(owner)
                         period = row["open_date"].isoformat()[:7]
@@ -488,6 +506,8 @@ class BusinessMixin:
                     other["id"] != row["id"] and not posted(c, other["id"]) and other["open_date"] == row["open_date"],
                     "只能合并同日未入账的不同记录。",
                 )
+                no_pickup_allocations(c, row["id"])
+                no_pickup_allocations(c, other["id"])
                 audit(c, row, actor, "merge_target")
                 audit(c, other, actor, "merge")
                 if row["channel"] == "pending" and other["channel"] != "pending":
@@ -533,6 +553,12 @@ class BusinessMixin:
                         len(ids) == len(chosen) and all(v["selected_order"] in (None, row["id"]) for v in chosen),
                         "费用已被使用或无法匹配。",
                     )
+                    if chosen and row["channel"]=="ronghui" and row["provider_account"]=="ronghui_daxiang_s":
+                        refs=tuple(v["line_key"] for v in chosen)
+                        marks=",".join(["%s"]*len(refs))
+                        c.execute("SELECT id FROM finance_delivery_income WHERE included=1 AND balance_order IN ("+marks+")"
+                                  " AND book_id IS NOT NULL FOR UPDATE",refs)
+                        require(not fetchone(c),"已归集为派件收入的流水不能再计入发货成本。")
                     cost = -sum((v["amount"] for v in chosen), Decimal(0))
                     require(
                         not (data.get("zero") and chosen) and cost >= 0 and (chosen or data.get("zero") is True),

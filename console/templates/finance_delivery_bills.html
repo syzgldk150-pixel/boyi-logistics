@@ -4,9 +4,10 @@
 {% block body_class %}finance-page platform-bills-page delivery-bills-page{% endblock %}
 {% block breadcrumb %}派件账单{% endblock %}
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261216-manual">
+{% block head %}<link rel="stylesheet" href="/static/driver_claims.css?v=20261217-claims3">
+<link rel="stylesheet" href="/static/delivery_manual.css?v=20261217-driver3">
 <link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261217-pricing">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261217-driver3">{% endblock %}
 
 {% block content %}
 {# 派件账单（2026-11-24）：日期查询按首次到货筛选，按单号查询也可核对未进到货表的融辉派费。
@@ -29,6 +30,9 @@
     <button type="submit" class="primary-btn pb-filters__go" data-db-query>查询</button>
     <div class="db-tools">
       <button type="button" class="ghost-btn" data-db-open-drivers>司机结算</button>
+      {% if can_manage %}<button type="button" class="ghost-btn" data-db-open-claims>费用申请</button>{% endif %}
+      <a class="ghost-btn" href="/modules/finance#pickups">接货及其他费用</a>
+      <a class="ghost-btn" href="/modules/finance?driver_view=profit#imports">派件毛利</a>
       <button type="button" class="ghost-btn" data-db-open-rules>派送费规则</button>
       {% if is_super_admin %}<button type="button" class="ghost-btn" data-db-open-settings>设置</button>{% endif %}
     </div>
@@ -87,7 +91,10 @@
       <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
     <form class="db-dialog__body" data-db-assign-form novalidate>
       <label class="pb-field">司机 <select name="driver" data-db-assign-driver></select></label>
-      <label class="pb-field" data-db-assign-new hidden>新司机的名字 <input name="name" maxlength="40" autocomplete="off"></label>
+      <div data-db-assign-new hidden>
+        <label class="pb-field">新司机的名字 <input name="name" maxlength="40" autocomplete="off"></label>
+        <label class="pb-field">司机类型 <select name="driver_type"><option value="fixed">固定司机</option><option value="temporary">外调临时司机</option></select></label>
+      </div>
       <p class="db-hint">没确认的单分给司机后，按这位司机的派送费规则算（没单独设就用默认规则）。已确认的单换司机后规则不同的要先撤销确认；已进结算单的单不能改。</p>
       <p class="db-error" data-db-assign-error role="alert" hidden></p>
       <div class="db-actions"><button type="submit" class="primary-btn" data-db-assign-submit>分给这位司机</button></div>
@@ -106,6 +113,8 @@
         {% if can_manage %}
         <form class="db-driver-add" data-db-driver-add novalidate>
           <input name="name" maxlength="40" placeholder="新司机的名字" aria-label="新司机的名字" autocomplete="off">
+          <select name="driver_type" aria-label="司机类型"><option value="fixed">固定司机</option><option value="temporary">外调临时司机</option></select>
+          <select name="service_role" aria-label="业务范围"><option value="both">派件和接货</option><option value="delivery">仅派件</option><option value="pickup">仅接货</option></select>
           <button type="submit" class="ghost-btn">新增司机</button>
         </form>
         {% endif %}
@@ -191,6 +200,12 @@
       <button type="button" class="ghost-btn" data-db-close aria-label="关闭">关闭</button></header>
     <div class="db-dialog__body">
       <p class="db-hint">粘贴单号（每行一个，或用空格、逗号隔开），或上传 Excel / CSV / TXT 文件（有“单号”表头就取那一列，没有就取第一列）。查询只看这些单，不受上方日期限制。优先按首次到货日计费，缺少到货记录时按融辉“付派送费”的结算日计费。</p>
+      {% if can_manage %}<div class="db-draft-tools">
+        <label class="pb-field">录入方式<select data-db-pricing><option value="auto">自动计费</option><option value="manual">人工填费</option></select></label>
+        <label class="pb-field" data-db-manual-target hidden>司机<select data-db-manual-driver></select></label>
+      </div>
+      <p class="db-hint" data-db-manual-hint hidden>只查融辉实结，存入后在司机结算表里双击填写派费和增值费。</p>
+      {% endif %}
       <label class="pb-field">上传文件 <input type="file" accept=".xlsx,.csv,.txt" data-db-codes-file></label>
       <label class="pb-field">单号 <textarea rows="10" data-db-codes-input spellcheck="false" placeholder="每行一个单号"></textarea></label>
       <p class="db-hint" data-db-codes-count role="status">还没有单号。</p>
@@ -213,5 +228,6 @@
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261217-historical"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/delivery_manual.js?v=20261217-pricing"></script>
-<script src="/static/finance_delivery_bills.js?v=20261217-historical"></script>{% endblock %}
+<script src="/static/delivery_manual.js?v=20261217-driver3"></script>
+<script src="/static/driver_claims.js?v=20261217-claims3"></script>
+<script src="/static/finance_delivery_bills.js?v=20261217-driver4"></script>{% endblock %}

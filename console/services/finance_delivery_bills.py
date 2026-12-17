@@ -25,19 +25,22 @@ _BASE = "/internal/v1/admin/finance/delivery-bills"
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Console path suffix -> (Agent path suffix, allowed body fields, timeout seconds, carries a request id)
 _POSTS = {
-    "query": ("/query", ("start", "end", "codes", "preview_driver_id"), 100, False),  # 批量上传单号后查询，只读
+    "query": ("/query", ("start", "end", "codes", "preview_driver_id", "manual_pricing"), 100, False),  # 批量上传单号后查询，只读
     "confirm": ("/confirm", ("snapshot_id", "items"), 60, True),
     "revoke": ("/revoke", ("snapshot_id", "tracking_number", "expected_revision"), 30, True),
     "assign": ("/assign", ("snapshot_id", "items", "driver_id"), 60, True),  # 分给司机（2026-12-01）
     # 其他增值费（2026-12-03）：人工录入金额与原因，确认前可改
     "extra-fee": ("/extra-fee", ("snapshot_id", "tracking_number", "fingerprint", "amount", "reason"), 30, True),
     # 刷新金额（2026-12-03）：按单号重读融辉，已确认没结算的单按最新数据重新确认
+    "income-sync": ("/income-sync", ("codes",), 110, True),
     "refresh": ("/refresh", ("codes",), 110, True),
-    "drivers": ("/drivers", ("name",), 20, True),
-    "driver-manual": ("/driver-manual", ("driver_id", "draft_id", "draft_revision", "tracking_number", "confirmed",
+    "drivers": ("/drivers", ("name", "driver_type", "service_role"), 20, True),
+    "driver-manual": ("/driver-manual", ("driver_id", "draft_id", "draft_revision", "tracking_number", "confirmed", "snapshot_id", "items",
                                          "arrival_date", "settlement_weight", "delivery_fee", "value_added_total",
-                                         "extra_fee", "extra_fee_reason", "to_pay_amount"), 30, True),
-    "driver-edits": ("/driver-edits", ("driver_id", "draft_id", "draft_revision", "items"), 60, True),
+                                         "extra_fee", "extra_fee_reason", "to_pay_amount"), 110, True),
+    "driver-edits": ("/driver-edits", ("driver_id", "draft_id", "draft_revision", "items"), 110, True),
+    "driver-claims": ("/driver-claims", ("action", "driver_id", "tracking_number", "month", "id", "revision",
+                                         "amount", "note", "balance_type", "date", "basis", "checked"), 45, True),
     "driver-drafts": ("/driver-drafts", ("driver_id", "action", "draft_id", "expected_revision", "name", "items", "amount", "reason"), 60, True),
     "driver-settlements": ("/driver-settlements", ("driver_id", "items", "note", "draft_id", "draft_revision"), 60, True),
     "rules": ("/rules", ("effective_from", "segments", "rounding", "note", "driver_id", "value_added", "replace_id", "expected_revision"), 20, True),
@@ -47,6 +50,10 @@ _POSTS = {
     "settings": ("/settings", ("include_types", "exclude_types", "value_added_types",
                                "no_fee_methods", "expected_revision"), 20, True),
 }
+# 最多 5000 行，单号最多 64 字符，原因最多 200 字符（JSON 转义至多 6 字节/字符）。
+# 草稿分组与整单结算只含单号、版本。按路由放宽长度，禁止将一次原子保存拆成多次请求。
+_BATCH_BODY_BYTES = {"driver-edits": 8 * 1024**2, "driver-manual": 8 * 1024**2,
+                     "driver-drafts": 1024**2, "driver-settlements": 1024**2}
 _STATUSES = (400, 403, 404, 409, 422, 502, 503)
 _ID = re.compile(r"^\d{1,18}$")
 
@@ -140,13 +147,14 @@ class FinanceDeliveryBillsServiceMixin:
                                                          ("expected_revision", "value_added"), 20, True)
         elif action == "drivers/update":
             agent_path, fields, timeout, with_request = (f"/drivers/{quote(str(item_id), safe='')}",
-                                                         ("name", "status", "expected_revision"), 20, True)
+                                                         ("name", "status", "driver_type", "service_role", "expected_revision"), 20, True)
         elif action in {"driver-settlements/paid", "driver-settlements/void", "driver-settlements/edit"}:
             agent_path = f"/driver-settlements/{quote(str(item_id), safe='')}/{action.rsplit('/', 1)[1]}"
             fields, timeout, with_request = ("expected_revision",), 20, True
         else:
             agent_path, fields, timeout, with_request = _POSTS[action]
-        written = self._finance_write_body(handler)
+        written = (self._finance_write_body(handler, max_bytes=_BATCH_BODY_BYTES[action])
+                   if action in _BATCH_BODY_BYTES else self._finance_write_body(handler))
         if written is None:
             return
         body, _actor, request_id = written

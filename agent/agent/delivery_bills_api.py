@@ -54,6 +54,7 @@ from shared.finance.delivery_bills import (
     STATION_NAME,
     bill_range,
     build_bill,
+    manual_pricing_rows,
     delivery_fee,
     describe_rule,
     segment_examples,
@@ -175,6 +176,12 @@ def create_delivery_bills_router(
         repository = finance()
         codes = inputs.get("codes") or [item["tracking_number"] for item in inputs["arrivals"]]
         preview_driver_id = inputs["preview_driver_id"]
+        if inputs.get("manual_pricing"):
+            rows = manual_pricing_rows(codes=codes, arrivals=inputs["arrivals"], settlements=inputs["settlements"],
+                                       settings=inputs["settings"], items=repository.delivery_items(codes),
+                                       drivers=repository.delivery_driver_names(require_active=preview_driver_id))
+            snapshot.bill = {"manual_rows": rows}
+            return {**snapshot.bill, "snapshot_id": snapshot.id, "preview_driver_id": preview_driver_id}
         bill = build_bill(arrivals=inputs["arrivals"],
                           settlements=inputs["settlements"], known_arrivals=inputs["known"],
                           delivery_methods=inputs["delivery_methods"],
@@ -206,7 +213,7 @@ def create_delivery_bills_router(
     # -- 账单 ------------------------------------------------------------------------------
 
     async def compose(actor: Any, start: Any, end: Any, codes: list[str] | None,
-                      preview_driver_id: int | None = None) -> dict[str, Any]:
+                      preview_driver_id: int | None = None, *, manual_pricing: bool = False) -> dict[str, Any]:
         """日期只筛选到货运单。扫码、上传、刷新及日期账单共用按单号查结算的入口。"""
         if codes:
             if code_arrivals_reader is None:
@@ -222,14 +229,14 @@ def create_delivery_bills_router(
         known = set(arrivals["known"]) | {item["tracking_number"] for item in arrivals["arrivals"]}
         missing = [code for code in codes or () if code not in known]
         read = bool(requested)
-        platform = await settlement_reader(requested, actor, missing_arrival_codes=missing) if read else {"rows": []}
+        platform = await settlement_reader(requested, actor, missing_arrival_codes=[] if manual_pricing else missing) if read else {"rows": []}
         if not isinstance(platform, dict) or not isinstance(platform.get("rows"), list):
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", "融辉结算明细响应不完整。", http_status=502)
         methods = platform.get("delivery_methods", {})
         if not isinstance(methods, dict) or not set(methods).issubset(missing):
             raise FinanceError("DELIVERY_SETTLEMENT_UNAVAILABLE", "融辉配送方式响应与查询单号不符。", http_status=502)
         snapshot = _Snapshot({
-            "delivery_methods": methods,
+            "delivery_methods": methods, "manual_pricing": manual_pricing,
             "start": first, "end": last, "settings": settings, "codes": codes, "preview_driver_id": preview_driver_id,
             "settlement_read": read, "settlements": settlement_entries(platform["rows"]),
             "arrivals": arrivals["arrivals"], "known": arrivals["known"], "missing_dates": arrivals["missing_dates"],
@@ -251,7 +258,7 @@ def create_delivery_bills_router(
 
         async def work() -> dict[str, Any]:
             body = _dict(await request.json())
-            if set(body) - {"start", "end", "codes", "preview_driver_id"}:
+            if set(body) - {"start", "end", "codes", "preview_driver_id", "manual_pricing"}:
                 raise FinanceValidationError("查询内容无效。")
             codes = parse_codes(body.get("codes"))
             preview_driver_id = None
@@ -259,7 +266,11 @@ def create_delivery_bills_router(
                 if not codes:
                     raise FinanceValidationError("按司机预览派送费时请提供单号。")
                 preview_driver_id = parse_driver_id(body["preview_driver_id"])
-            return await compose(actor, body.get("start"), body.get("end"), codes, preview_driver_id)
+            manual = body.get("manual_pricing", False)
+            if not isinstance(manual, bool) or (manual and not codes):
+                raise FinanceValidationError("人工填费请先输入运单号。")
+            return await compose(actor, body.get("start"), body.get("end"), codes, preview_driver_id,
+                                 manual_pricing=manual)
 
         return await run(work)
 
@@ -282,6 +293,10 @@ def create_delivery_bills_router(
                         raise FinanceValidationError("确认内容无效。")
                     code = _code(item.get("tracking_number"))
                     row = snapshot.row(code)
+                    if row.get("entry_source") == "manual":
+                        stale.append({"tracking_number": code, "ok": False, "error_code": "DELIVERY_MANUAL_LOCKED",
+                                      "message": "手工单请在司机结算中核实和填写费用。"})
+                        continue
                     preview_driver_id = snapshot.inputs["preview_driver_id"]
                     if preview_driver_id is not None and row.get("driver_id") != preview_driver_id:
                         stale.append({"tracking_number": code, "ok": False, "error_code": "DELIVERY_DRIVER_MISMATCH",
@@ -301,6 +316,31 @@ def create_delivery_bills_router(
                 return {**result, "bill": rebuild(snapshot)}
 
         return await run(lambda: run_in_threadpool(work))
+
+    @router.post("/income-sync")
+    async def sync_income(request: Request):
+        """按本次明确指定的单号同步融辉收入，绝不向平台申报费用。"""
+        from shared.finance.delivery_income import save_income
+
+        actor = admin_provider(request)
+
+        async def work():
+            body = _dict(await request.json())
+            codes = parse_codes(body.get("codes"), max_codes=MAX_BATCH)
+            if not codes or set(body) - {"request_id", "codes"}:
+                raise FinanceValidationError("请指定需要核对的运单。")
+            repo = finance()
+            opts = {"request_id": body.get("request_id"), "actor": _finance_actor(actor)}
+            try:
+                result = await settlement_reader(codes, actor, missing_arrival_codes=[])
+                if not isinstance(result, dict) or not isinstance(result.get("rows"), list):
+                    raise FinanceValidationError("融辉明细响应异常。")
+            except (DirectBusinessError, FinanceError, TimeoutError, OSError):
+                await run_in_threadpool(save_income, repo, codes, [], failed=True, **opts)
+                raise
+            return await run_in_threadpool(save_income, repo, codes, result["rows"], **opts)
+
+        return await run(work)
 
     @router.post("/refresh")
     async def refresh(request: Request):
@@ -473,6 +513,19 @@ def create_delivery_bills_router(
 
         return await run(lambda: run_in_threadpool(work))
 
+    @router.post("/driver-claims")
+    async def claims(request: Request):
+        from shared.finance.driver_claims import office
+
+        actor = admin_provider(request)
+        body = _dict(await request.json())
+        request_id = body.pop("request_id", None)
+        person = _finance_actor(actor)
+        if body.get("action") == "month":
+            super_admin_provider(request)
+            person = FinanceActor(person.actor_id, person.name, is_super_admin=True)
+        return await run(lambda: run_in_threadpool(lambda: office(finance(), body, person, request_id)))
+
     @router.post("/driver-drafts")
     async def change_draft(request: Request):
         actor = admin_provider(request)
@@ -486,8 +539,18 @@ def create_delivery_bills_router(
         actor = admin_provider(request)
         body = _dict(await request.json())
         request_id = body.pop("request_id", None)
-        return await run(lambda: run_in_threadpool(lambda: finance().add_manual_delivery(
-            body, request_id=request_id, actor=_finance_actor(actor))))
+
+        def work():
+            if "items" not in body:
+                return finance().add_manual_delivery(body, request_id=request_id, actor=_finance_actor(actor))
+            snapshot = snapshots.get(body.get("snapshot_id"))
+            if (not snapshot.inputs.get("manual_pricing")
+                    or snapshot.inputs["preview_driver_id"] != parse_driver_id(body.get("driver_id"))):
+                raise FinanceValidationError("请重新按所选司机查询人工填费单。")
+            return finance().add_manual_batch(body, snapshot.bill["manual_rows"], request_id=request_id,
+                                              actor=_finance_actor(actor))
+
+        return await run(lambda: run_in_threadpool(work))
 
     @router.post("/driver-edits")
     async def edit_candidates(request: Request):

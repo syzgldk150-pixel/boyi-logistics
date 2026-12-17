@@ -9,10 +9,10 @@ from typing import Any, Mapping
 
 from shared.finance.db import fetchall, fetchone, json_text
 from shared.finance.delivery_bills import (
-    MAX_BATCH, MAX_SETTLEMENT_ITEMS, _money, parse_codes, parse_day, parse_driver_id, parse_extra_fee,
+    MAX_SETTLEMENT_ITEMS, _money, parse_codes, parse_day, parse_driver_id, parse_extra_fee,
     select_delivery_rule, to_pay_from_types,
 )
-from shared.finance.delivery_drafts import draft_number, draft_owners, lock_draft, settlement_items
+from shared.finance.delivery_drafts import check_claimed_fees, draft_number, draft_owners, lock_draft, settlement_items
 from shared.finance.errors import FinanceError, FinanceNotFoundError, FinanceValidationError
 from shared.finance.models import FinanceActor, expected_revision
 
@@ -62,6 +62,12 @@ def _scope(payload, fields):
 
 def _payable(values):
     return (values["delivery_fee"] or Decimal("0")) + values["value_added_total"] + values["extra_fee"]
+
+
+def _manual_total(values):
+    if any(values.get(key) is None for key in ("arrival_date", "delivery_fee", "value_added_total")):
+        return None
+    return _payable(values)
 
 
 def _audit(values):
@@ -162,12 +168,74 @@ class DeliveryAdjustmentsMixin:
         return self._write(request_id=request_id, action="delivery_manual_add", target_type="delivery_bill",
                            target_id=code, payload=payload, actor=actor, work=work)
 
+    def add_manual_batch(self, payload, previews, *, request_id, actor):
+        """人工计费与平台实结分开落库。允许先保存待填行，完整行在人工确认后才参与结算。"""
+        driver, draft, revision = _scope(payload, {"items", "snapshot_id", "confirmed"})
+        items = payload["items"]
+        if payload["confirmed"] is not True or not isinstance(items, list) or not 1 <= len(items) <= MAX_SETTLEMENT_ITEMS:
+            raise FinanceValidationError(f"请人工核对后一次存入 1 至 {MAX_SETTLEMENT_ITEMS} 单。")
+        by_code = {row["tracking_number"]: row for row in previews}
+        lines = {}
+        for item in items:
+            if not isinstance(item, Mapping) or set(item) != {"tracking_number", "changes"}:
+                raise FinanceValidationError("人工填费内容无效。")
+            codes = parse_codes([item["tracking_number"]])
+            if not codes or codes[0] in lines or codes[0] not in by_code:
+                raise FinanceValidationError("单号重复或不在本次查询中，请重新核对。")
+            code = codes[0]
+            row = by_code[code]
+            if row.get("item_revision") is not None:
+                raise FinanceError("DELIVERY_ALREADY_EXISTS", f"{code} 已有记录，请核对原单，不能重复存入。")
+            patch = {} if item["changes"] == {} else _values(item["changes"])
+            data = {**row, "extra_fee": Decimal("0"), "extra_fee_reason": "", **patch}
+            if "arrival_date" in patch:
+                data["date_source"] = "manual"
+            lines[code] = data
+
+        def work(cursor):
+            self._driver_row(cursor, driver, active=True)
+            if draft:
+                _, members = lock_draft(cursor, driver, draft, revision)
+                if len(members) + len(lines) > MAX_SETTLEMENT_ITEMS:
+                    raise FinanceValidationError("草稿已满，请另建草稿。")
+            saved = []
+            for code, data in sorted(lines.items()):
+                if self._lock_item(cursor, code):
+                    raise FinanceError("DELIVERY_ALREADY_EXISTS", f"{code} 已有记录，整批未保存，请重新核对。")
+                total = _manual_total(data)
+                ready = total is not None
+                cursor.execute("INSERT INTO finance_delivery_bill_items"
+                               " (tracking_number,entry_source,arrival_date,date_source,status,driver_id,assigned_by,"
+                               " assigned_at,settlement_weight,pieces,delivery_fee,value_added_total,extra_fee,"
+                               " extra_fee_reason,extra_fee_by,extra_fee_at,driver_to_pay,payable_total,confirmed_by,"
+                               " confirmed_at,ronghui_amount,ronghui_detail_json,delivery_steps_json)"
+                               " VALUES (%s,'manual',%s,%s,%s,%s,%s,NOW(6),%s,%s,%s,%s,%s,%s,%s,IF(%s,NOW(6),NULL),"
+                               " %s,%s,%s,IF(%s,NOW(6),NULL),%s,%s,%s)",
+                               (code, data["arrival_date"], data["date_source"], "confirmed" if ready else "open",
+                                driver, actor.label, data["settlement_weight"], data["pieces"], data["delivery_fee"],
+                                data["value_added_total"], data["extra_fee"], data["extra_fee_reason"],
+                                actor.label if data["extra_fee"] else None, bool(data["extra_fee"]),
+                                data["to_pay_amount"], total, actor.label if ready else None, ready,
+                                data["ronghui_amount"], json_text(data["ronghui_types"]), json_text(["司机人工填费。"])))
+                saved.append({"tracking_number": code, "revision": 1, "manual_pending": not ready,
+                              "payable_total": str(total) if ready else None})
+            if draft:
+                cursor.executemany("INSERT INTO finance_delivery_draft_items (draft_id,tracking_number) VALUES (%s,%s)",
+                                   [(draft, code) for code in sorted(lines)])
+                cursor.execute("UPDATE finance_delivery_drafts SET revision=revision+1,updated_by=%s WHERE id=%s",
+                               (actor.label, draft))
+            return {"driver_id": driver, "draft_id": draft, "items": saved,
+                    "pending": sum(1 for item in saved if item["manual_pending"])}
+
+        return self._write(request_id=request_id, action="delivery_manual_batch", target_type="delivery_driver",
+                           target_id=driver, payload=payload, actor=actor, work=work)
+
     def edit_delivery_candidates(self, payload: Mapping[str, Any], *, request_id: Any, actor: FinanceActor):
         driver, draft, revision = _scope(payload, {"items"})
         items = payload["items"]
-        if not isinstance(items, list) or not 1 <= len(items) <= MAX_BATCH or any(
+        if not isinstance(items, list) or not 1 <= len(items) <= MAX_SETTLEMENT_ITEMS or any(
                 not isinstance(item, Mapping) or set(item) != {"tracking_number", "revision", "changes"} for item in items):
-            raise FinanceValidationError(f"请一次修改 1 到 {MAX_BATCH} 单。")
+            raise FinanceValidationError(f"请一次修改 1 到 {MAX_SETTLEMENT_ITEMS} 单。")
         wanted = settlement_items([{k: item[k] for k in ("tracking_number", "revision")} for item in items])
         patches = {code: _values(item["changes"]) for code, item in zip(wanted, items)}
         codes = sorted(wanted)
@@ -180,20 +248,28 @@ class DeliveryAdjustmentsMixin:
                     raise FinanceError("DELIVERY_DRAFT_CHANGED", "运单已不在本草稿，未保存。")
             marks = ",".join(["%s"] * len(codes))
             cursor.execute("SELECT tracking_number,revision,arrival_date,settlement_weight,delivery_fee,value_added_total,"
-                           " extra_fee,extra_fee_reason,payable_total,driver_to_pay,ronghui_detail_json,driver_edited"
-                           " FROM finance_delivery_bill_items WHERE driver_id=%s AND status='confirmed'"
+                           " extra_fee,extra_fee_reason,payable_total,driver_to_pay,ronghui_detail_json,driver_edited,"
+                           " status,entry_source FROM finance_delivery_bill_items WHERE driver_id=%s"
+                           " AND (status='confirmed' OR entry_source='manual')"
                            f" AND settlement_id IS NULL AND tracking_number IN ({marks}) ORDER BY tracking_number FOR UPDATE",
                            (driver, *codes))
             rows = fetchall(cursor)
             if {r["tracking_number"]: r["revision"] for r in rows} != wanted or (not draft and draft_owners(cursor, codes)):
                 raise FinanceError("DELIVERY_BILL_CHANGED", "单据归属、版本或结算状态已变，整批未保存，请刷新核对。")
+            fees = {}
+            for row in rows:
+                code = row["tracking_number"]
+                patch = patches[code]
+                fees[code] = (patch.get("extra_fee", row["extra_fee"]), patch.get("extra_fee_reason", row["extra_fee_reason"]))
+            check_claimed_fees(cursor, driver, fees)
             changes = []
             for row in rows:
                 code = row["tracking_number"]
                 before = {**row, "to_pay_amount": driver_to_pay(row)}
                 patch = patches[code]
                 after = {**before, **patch}
-                total = _payable(after)
+                total = _manual_total(after) if row["entry_source"] == "manual" else _payable(after)
+                confirm = row["status"] == "open" and total is not None
                 extra = "extra_fee" in patch
                 driver_edited = row["driver_edited"] or bool(set(patch) - {"extra_fee", "extra_fee_reason"})
                 cursor.execute("UPDATE finance_delivery_bill_items SET arrival_date=%s,date_source=IF(%s,'manual',date_source),"
@@ -202,13 +278,16 @@ class DeliveryAdjustmentsMixin:
                                " extra_fee_by=IF(%s,%s,extra_fee_by),extra_fee_at=IF(%s,NOW(6),extra_fee_at),"
                                " manual_json=JSON_SET(COALESCE(manual_json,JSON_OBJECT()),'$.driver_fee_manual',"
                                " IF(%s,1,COALESCE(JSON_EXTRACT(manual_json,'$.driver_fee_manual'),driver_edited))),"
+                               " status=IF(%s,'confirmed',status),confirmed_by=IF(%s,%s,confirmed_by),"
+                               " confirmed_at=IF(%s,NOW(6),confirmed_at),"
                                " driver_edited=%s,fees_updated_by=%s,fees_updated_at=NOW(6),revision=revision+1"
                                " WHERE tracking_number=%s",
                                (after["arrival_date"], "arrival_date" in patch, after["settlement_weight"], after["delivery_fee"], after["value_added_total"],
                                 after["extra_fee"], after["extra_fee_reason"], patch.get("to_pay_amount", row["driver_to_pay"]),
-                                total, extra, actor.label, extra, "delivery_fee" in patch, driver_edited, actor.label, code))
+                                total, extra, actor.label, extra, "delivery_fee" in patch, confirm, confirm, actor.label,
+                                confirm, driver_edited, actor.label, code))
                 changes.append({"tracking_number": code, "before": _audit({k: before[k] for k in patch}),
-                                "after": _audit(patch), "payable_total": str(total)})
+                                "after": _audit(patch), "payable_total": str(total) if total is not None else None})
             if draft:
                 cursor.execute("UPDATE finance_delivery_drafts SET revision=revision+1,updated_by=%s WHERE id=%s",
                                (actor.label, draft))

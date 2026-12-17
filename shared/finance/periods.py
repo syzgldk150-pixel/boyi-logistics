@@ -176,6 +176,14 @@ class PeriodCloseMixin:
         if cash:
             waiting.append(f"出纳未处理 {cash} 笔")
         from shared.finance.imports import pending_platform
+        from shared.finance.driver_finance import DRIVER_KINDS, driver_sources, unresolved_income
+        unresolved=unresolved_income(cursor,month)
+        if unresolved:
+            waiting.append(f"派件实结异常待核 {unresolved} 票")
+        for kind, label in DRIVER_KINDS.items():
+            pending = driver_sources(cursor, kind, month=month, assigned_only=True)
+            if pending:
+                waiting.append(f"{label}待入账 {len(pending)} 笔")
         unsettled = pending_platform(cursor,self.book_id,month=month)
         if unsettled:
             waiting.append(f"平台应付未结算 {len(unsettled)} 笔")

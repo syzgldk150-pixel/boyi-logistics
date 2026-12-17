@@ -97,32 +97,38 @@ function editReport(id) {
     <p id="contact-error" role="alert"></p>
     ${btn('saveReport',local()?'模拟提交':'提交给办公室','wide primary','check',no)}</section>`);
 }
+async function imageForOffice(file,minEdge) {
+  const url=URL.createObjectURL(file);
+  try {
+    if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>16000000)throw Error();
+    const image=new Image();image.src=url;await image.decode();
+    const scale=Math.min(1,1920/Math.max(image.naturalWidth,image.naturalHeight));
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.round(image.naturalWidth*scale);canvas.height=Math.round(image.naturalHeight*scale);
+    if(Math.min(canvas.width,canvas.height)<minEdge)throw Error();
+    const context=canvas.getContext('2d');
+    context.fillStyle='white';context.fillRect(0,0,canvas.width,canvas.height);
+    context.drawImage(image,0,0,canvas.width,canvas.height);
+    const jpeg=canvas.toDataURL('image/jpeg',0.89);
+    if(!jpeg.startsWith('data:image/jpeg;')||jpeg.length>5300000)throw Error();
+    return jpeg;
+  } finally {URL.revokeObjectURL(url);}
+}
 async function prepareScreen(input) {
   const file=input.files?.[0], draft=contactDraft;
   if(!file||!draft)return;
   const submit=$('[data-act="saveReport"]'), pick=$('[data-act="pickScreen"]'), error=$('#contact-error');
   submit.disabled=pick.disabled=true;
   error.textContent='';
-  const url=URL.createObjectURL(file);
   try {
-    if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>16000000)throw Error();
-    const image=new Image();image.src=url;await image.decode();
+    const jpeg=await imageForOffice(file,150);
     if(draft!==contactDraft||!input.isConnected)return;
-    const scale=Math.min(1,1920/Math.max(image.naturalWidth,image.naturalHeight));
-    const canvas=document.createElement('canvas');
-    canvas.width=Math.round(image.naturalWidth*scale);canvas.height=Math.round(image.naturalHeight*scale);
-    if(Math.min(canvas.width,canvas.height)<150)throw Error();
-    const context=canvas.getContext('2d');
-    context.fillStyle='white';context.fillRect(0,0,canvas.width,canvas.height);
-    context.drawImage(image,0,0,canvas.width,canvas.height);
-    const jpeg=canvas.toDataURL('image/jpeg',0.89);
-    if(!jpeg.startsWith('data:image/jpeg;')||jpeg.length>5300000)throw Error();
     draft.screen=jpeg;
     $('#contact-preview').src=jpeg;$('#contact-preview').hidden=false;
     pick.textContent='重新选择';
     if(!$('[data-act="removeScreen"]'))pick.insertAdjacentHTML('afterend',btn('removeScreen','移除截图','link'));
   } catch {error.textContent='截图无法使用，请重新选择清晰的图片。';}
-  finally {URL.revokeObjectURL(url);input.value='';submit.disabled=pick.disabled=false;}
+  finally {input.value='';submit.disabled=pick.disabled=false;}
 }
 async function saveReport(no) {
   const r=find(no),entry=contactDraft;

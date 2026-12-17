@@ -46,6 +46,8 @@ updated: 2026-11-24
 迁移 `059_boyi_waybill_platform_link.sql` 给 `waybill_db.boyi_waybills` 增加可空的绑定平台与平台运单号两列，执行后重建视图；运行库 `boyi_waybills` 视图随之投影，`waybills` 联合视图不含这两列。
 迁移 `060_platform_waybill_fields.sql` 给融辉、韵达实体表增加 `recorded_cost`、`to_pay_amount`、`sender_address`、`receipt_required`、`receipt_number`，重建运行视图并使旧平台覆盖证明失效。费用只由原页重新采集填入；Boyi 行的新平台专用费用与回单编号在联合视图中为 NULL，Boyi 已有地址和回单标记仍用原列。原始运费、代收货款、到付款和录单成本独立保存，字段来源见[寄件字段与金额](direct_waybill_query.md#寄件字段与金额2026-10-14)。
 
+迁移 131–134 在财务库扩展司机结算。接货、开单分摊及支付流水按账套查询，派件、增值申请和平台核对明细沿用共享业务来源，在制证和付款时核实归属。相关表通过运行库显式视图访问，不在运单实体库或历史到货表回填费用。详见[迁移手册](../agent/docs/database_migrations.md)和[财务账簿](finance_books.md)。
+
 迁移 `062_finance_period_close.sql`、`063_finance_platform_captures.sql` 曾在 `finance_db` 增加封账与统计查询抓取表；迁移 `067_retire_finance_statement_ledger.sql` 已退役 `finance_db` 中全部旧财务表及其运行库视图（删除前逐行导出），总账重建的新表由后续迁移加入，并在 `scripts/migration_055_domain_databases.py` 的 `LATER_FINANCE_TABLES` 登记以投影视图。迁移 `068_finance_gl_core.sql` 建立总账内核 8 张表并预置《小企业会计准则》科目，迁移 `069_finance_party.sql` 增加往来 3 张表，迁移 `071_finance_intake.sql` 增加连接器接入 8 张表（Agent 迁移账号与 Console 账号都要读写；Agent 连接器经运行库视图写入批次、流水和凭证），迁移 `070_finance_doc_posting.sql` 增加博益开单记账 2 张表（确认时以 `FOR UPDATE` 锁 `waybill_db.boyi_waybills` 的对应行，Console 账号须保留该库的 UPDATE 权限），表结构见[财务模块说明](../agent/docs/finance_module.md#p1-总账内核)；发布前须分别核验 Console 账号对这些视图与 `finance_db` 实体表的 SELECT、INSERT、UPDATE、DELETE 权限（Console 直接读写总账）。
 
 同实例迁移或灾备必须覆盖三个库、跨库外键和视图，单独导出 `agent_db` 不再包含业务实体数据。

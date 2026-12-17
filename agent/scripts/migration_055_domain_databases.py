@@ -62,6 +62,10 @@ LATER_FINANCE_TABLES = (
     # 093: 派件账单（派送费规则、每单确认与增值费明细、设置）。
     "finance_delivery_fee_rules", "finance_delivery_bill_items", "finance_delivery_bill_fee_lines",
     "finance_delivery_bill_settings",
+    # 132–134: 发货费用、司机申请与对账、司机收付和派件收入。
+    "finance_driver_pickups", "finance_driver_pickup_allocations", "finance_driver_pickup_settlements", "finance_driver_pickup_payments",
+    "finance_driver_claims", "finance_driver_adjustments", "finance_driver_reconciliations",
+    "finance_driver_payments", "finance_delivery_income", "finance_delivery_income_checks",
     # 097: 派件账单司机与司机结算单。
     "finance_delivery_drafts", "finance_delivery_draft_items",
     "finance_delivery_drivers", "finance_delivery_driver_settlements", "finance_delivery_driver_settlement_lines",

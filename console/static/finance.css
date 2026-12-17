@@ -433,3 +433,13 @@ fieldset.finance-stack > legend { font-weight: 600; margin-bottom: 4px; }
   .finance-charge-review .finance-table tbody td:nth-child(4)::before { content: "扣款日 "; }
   .finance-charge-review .finance-table tbody td:nth-child(5)::before { content: "流水号 "; }
 }
+
+/* Keep multi-column drill-downs scrollable inside the company workbench dialog. */
+.finance-income-lines { grid-column: 1 / -1; min-width: 0; display: grid; gap: 12px; }
+.finance-income-lines .finance-book-wrap { min-width: 0; }
+.finance-income-lines .finance-book-wrap :is(td,th):first-child { position: static; }
+@media (max-width: 767px) {
+  .finance-ledger .finance-source-switch > button,
+  .finance-ledger .finance-driver-actions > button { flex: 1 1 40%; min-height: 44px; }
+  .finance-ledger .finance-driver-actions { flex-basis: 100%; min-width: 0; }
+}

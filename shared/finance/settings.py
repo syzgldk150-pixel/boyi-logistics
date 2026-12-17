@@ -83,6 +83,10 @@ class SettingsMixin:
                                (self.book_id,changes["start_month"]+"-01"))
                 if cursor.fetchone():
                     raise FinanceError("START_MONTH_AFTER_ORDERS","存在早于启用月的已分配开单，请先处理。")
+                cursor.execute("SELECT id FROM finance_driver_pickups WHERE status<>'void' AND business_date<%s LIMIT 1",
+                               (changes["start_month"]+"-01",))
+                if cursor.fetchone():
+                    raise FinanceError("START_MONTH_AFTER_PICKUPS","存在早于启用月的接货等发货费用，请先处理。")
                 cursor.execute("SELECT id FROM finance_cash_registrations WHERE posting_date<%s LIMIT 1",(changes["start_month"]+"-01",))
                 if cursor.fetchone():
                     raise FinanceError("START_MONTH_AFTER_CASH","存在早于启用月的出纳登记，请先处理。")

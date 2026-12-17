@@ -648,3 +648,57 @@ def test_repricing_requires_super_admin_and_passes_no_amounts(setup):
     data = {"confirmed": True, "driver_id": 3, "preview_hash": preview["preview_hash"]}
     result = client.post(f"{BASE}/rules/reprice", json={"request_id": "q", **data}).json()["data"]
     assert result == {"scope": data, "operator": "1", "request_id": "q"}
+
+
+def test_manual_preview_reads_platform_without_fetching_rules(setup):
+    client, finance, state = setup
+    state["no_arrival"] = ["R001"]
+    finance.delivery_rules = lambda: pytest.fail("人工填费不得加载计费规则")
+    data = client.post(f"{BASE}/query", json={"codes": ["R001", "R002", "NO1"], "preview_driver_id": 3,
+                                              "manual_pricing": True}).json()["data"]
+    row, arrival, missing = data["manual_rows"]
+    assert row["date_source"] == "settlement" and row["arrival_date"] == "2026-11-05"
+    assert row["ronghui_amount"] == "55.5000" and row["ronghui_delivery_fee"] == "40.5000"
+    assert arrival["date_source"] == "arrival" and arrival["arrival_date"] == "2026-11-04"
+    assert missing["arrival_date"] is None and missing["ronghui_amount"] is None
+    assert all(r["delivery_fee"] is r["value_added_total"] is r["payable_total"] is None for r in data["manual_rows"])
+    finance.add_manual_batch = lambda body, rows, request_id, actor: {"platform": rows[0]["ronghui_amount"]}
+    body = {"driver_id": 3, "items": [{"tracking_number": "R001", "changes": {}}], "confirmed": True,
+            "snapshot_id": data["snapshot_id"]}
+    assert client.post(f"{BASE}/driver-manual", json=body).json()["data"] == {"platform": "55.5000"}
+    assert client.post(f"{BASE}/driver-manual", json={**body, "driver_id": 4}).status_code == 400
+
+
+def test_pending_manual_line_never_becomes_automatic_when_platform_pays(setup):
+    client, finance, _ = setup
+    finance.items["R001"] = {"status": "open", "entry_source": "manual", "driver_id": 3, "revision": 4,
+                             "delivery_fee": "31.00", "value_added_total": None, "payable_total": None}
+    bill = client.post(f"{BASE}/query", json={"codes": ["R001"], "preview_driver_id": 3}).json()["data"]
+    line = bill["rows"][0]
+    assert not line["can_confirm"] and line["delivery_rule_id"] is None
+    assert line["delivery_fee"] == "31.0000" and line["value_added_total"] is None and line["payable_total"] is None
+    assert bill["summary"]["payable_total"] == bill["summary"]["delivery_total"] == "0.0000"
+    result = client.post(f"{BASE}/confirm", json={"request_id": "x", "snapshot_id": bill["snapshot_id"],
+                         "items": [{"tracking_number": "R001", "fingerprint": line["fingerprint"]}]})
+    assert result.json()["data"]["failed"] == 1 and not finance.confirmed_rows
+
+
+def test_income_sync_only_persists_queried_platform_rows(setup, monkeypatch):
+    from shared.finance import delivery_income
+    client, finance, state = setup
+    saved = []
+
+    def record(repo, codes, rows, *, actor, request_id, failed=False):
+        assert repo is finance and actor.actor_id == "7"
+        saved.append((codes, rows, request_id, failed))
+        return {"checked": len(codes), "issues": [], "added": len(rows)}
+
+    monkeypatch.setattr(delivery_income, "save_income", record)
+    invalid = client.post(f"{BASE}/income-sync", json={"codes": ["R001"], "amount": 999, "request_id": "fake"})
+    assert invalid.status_code == 400 and not saved
+    ok = client.post(f"{BASE}/income-sync", json={"codes": ["R001"], "request_id": "check1"})
+    assert ok.json()["data"]["added"] == 3
+    assert saved == [(["R001"], settlement_rows()[:3], "check1", False)]
+    state["settlement_error"] = "平台暂时不可用"
+    error = client.post(f"{BASE}/income-sync", json={"codes": ["R001"], "request_id": "check2"})
+    assert error.status_code == 502 and saved[-1] == (["R001"], [], "check2", True)

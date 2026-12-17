@@ -291,7 +291,7 @@ function render() {
   if (cameraMode) return;
   if (welcome) {root.innerHTML=welcomeScreen();return;}
   if (locked) {root.innerHTML=`<main>${title('司机登录')}<section class="card"><p>登录已失效，请重新登录。待传照片留在本机。</p>${btn('login','重新登录','wide primary')}</section></main>`;return;}
-  if(tab==='account' && account){root.innerHTML=base(wallet());return;}
+  if(tab==='account' && account){root.innerHTML=base(account.month?monthlyWallet():wallet());return;}
   root.innerHTML=base(({home,pool,basket,route:routes,more})[tab]());
 }
 function go(t) {
@@ -368,6 +368,8 @@ async function handle(action,id) {
   switch(action) {
     case 'login': case 'enter': case 'logout': case 'exitAccount': case 'account': case 'issue': case 'reason': case 'road':
       await extraAction(action,id);break;
+    case 'monthQuery': case 'feeItems': case 'feeHistory': case 'feeForm': case 'feePick': case 'feeRemove': case 'feeSubmit':
+    case 'monthDispute': case 'monthConfirm': case 'monthSubmit': await feeAction(action,id);break;
     case 'practice': welcome=false;go('home');break;
     case 'close': sheet.close(); break;
     case 'tab': go(id);break;
@@ -449,7 +451,8 @@ document.addEventListener('click',async e=>{
   busy=true;el.setAttribute('aria-busy','true');
   try {await handle(el.dataset.act,el.dataset.id||'');}
   catch(e) {
-    if (el.dataset.act==='saveReport'&&sheet.open&&$('#contact-error')) $('#contact-error').textContent=e.message;
+    if (sheet.open && $('#feeError')) $('#feeError').textContent=e.message;
+    else if (el.dataset.act==='saveReport'&&sheet.open&&$('#contact-error')) $('#contact-error').textContent=e.message;
     else {if (sheet.open) sheet.close();flash(e.message,true); if (!cameraMode) render();}
   }
   finally {busy=false;el.removeAttribute('aria-busy');}
@@ -542,9 +545,11 @@ async function extraAction(action,id) {
       await request('logout');Driver.logout();welcome=true;localStorage.removeItem('runV2');localStorage.removeItem('first');account=road=chosen=null;
       state=demoRun();order=query='';networkError='';filter='all';await loadPending();go('home');break;
     case 'account':
-      account=null;
-      try {account=local()?practiceStatement():await request('account');go('account');}
-      catch(e){tab='more';throw e;}
+      if (local()) {account=practiceStatement();go('account');}
+      else {
+        if(tab!=='account') feePanel='items';
+        await getMonth(tab==='account'&&account?.month?account.month:feeMonth());
+      }
       break;
     case 'issue':
       if (find(id).issue) {await transact('issue',[find(id)]);render();break;}

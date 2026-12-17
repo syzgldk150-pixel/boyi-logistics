@@ -48,7 +48,8 @@ class FinanceLedgerServiceMixin:
             return
         self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": data})
 
-    def _finance_write_body(self, handler: BaseHTTPRequestHandler) -> tuple[dict[str, Any], FinanceActor, str] | None:
+    def _finance_write_body(self, handler: BaseHTTPRequestHandler, *,
+                            max_bytes: int = FINANCE_JSON_MAX_BYTES) -> tuple[dict[str, Any], FinanceActor, str] | None:
         user = getattr(handler, "current_admin_user", None) or current_admin_user()
         if not isinstance(user, dict) or user.get("is_legacy_basic_auth") or int(user.get("id") or 0) <= 0:
             self._finance_error(handler, 403, "MYSQL_ADMIN_SESSION_REQUIRED", "财务写操作需要已登录的后台账号。")
@@ -60,8 +61,8 @@ class FinanceLedgerServiceMixin:
             length = int(handler.headers.get("Content-Length") or "0")
         except (TypeError, ValueError):
             length = -1
-        if media_type != "application/json" or length < 0 or length > FINANCE_JSON_MAX_BYTES:
-            self._finance_error(handler, 400, "INVALID_JSON", "请求内容必须是不超过 512KB 的 JSON。")
+        if media_type != "application/json" or length < 0 or length > max_bytes:
+            self._finance_error(handler, 400, "INVALID_JSON", f"请求内容必须是不超过 {max_bytes // 1024}KB 的 JSON。")
             return None
         try:
             body = json.loads(handler.rfile.read(length).decode("utf-8")) if length else {}

@@ -44,6 +44,9 @@ ACTIONS = {
     "login",
     "route",
     "account",
+    "monthly",
+    "apply-fee",
+    "reconcile",
     "contact",
 }
 MAX_PHOTO = 4_000_000
@@ -97,7 +100,7 @@ def _login(cur, action, data, auth):
     raise Unbound("绑定码已过期或设备已停用，请联系办公室")
 
 
-def _jpeg(data, *, screenshot=False):
+def _jpeg(data, *, screenshot=False, fee_photo=False):
     check(isinstance(data, str) and data.startswith("data:image/jpeg;base64,"), "请拍摄清晰的照片")
     try:
         raw = base64.b64decode(data.split(",", 1)[1], validate=True)
@@ -105,9 +108,14 @@ def _jpeg(data, *, screenshot=False):
         with Image.open(io.BytesIO(raw)) as image:
             check(
                 image.format == "JPEG" and min(image.size) >= (150 if screenshot else 320) and max(image.size) <= 2400,
-                "请重新选择清晰的通话截图" if screenshot else "请拍全纸张后重试",
+                "请重新选择清晰的通话截图" if screenshot else "请重新选择清晰的现场照片" if fee_photo else "请拍全纸张后重试",
             )
             image.load()
+            if fee_photo:
+                clean = io.BytesIO()
+                image.convert("RGB").save(clean, format="JPEG", quality=90)
+                check(clean.tell() <= MAX_PHOTO, "照片超过 4 MB，请重新选择")
+                return clean.getvalue(), set()
             if screenshot:
                 return raw, set()
             gray = image.convert("L")
@@ -429,6 +437,13 @@ def mobile(cur, action, data, auth, *, config=None):
         cur.execute("UPDATE driver_devices SET device_hash=NULL,valid_until=NULL WHERE driver_id=%s", (did,))
         event(cur, f"driver:{did}", "logout")
         return {"ok": True}
+    elif action in {"monthly", "apply-fee", "reconcile"}:
+        from shared.driver_monthly import mobile_ledger
+
+        if action == "apply-fee" and "photo" in data:
+            photo, _ = _jpeg(data["photo"], fee_photo=True)
+            data = {**data, "photo": photo}
+        return mobile_ledger(cur, did, action, data)
     elif action == "account":
         from shared.driver_account import statement
 
@@ -650,7 +665,7 @@ def handle(app, handler, path, *, public=False):
                     12_000_000
                     if op == "proof"
                     else 5_500_000
-                    if op == "contact"
+                    if op in ("contact", "apply-fee")
                     else 4_000_000
                     if op == "recognize"
                     else 32768

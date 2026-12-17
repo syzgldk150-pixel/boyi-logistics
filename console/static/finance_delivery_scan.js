@@ -12,6 +12,7 @@
   const canManage = root.dataset.canManage === "true";
   const els = {
     draftBox: $("[data-ds-drafts]"), draft: $("[data-ds-draft]"), draftHint: $("[data-ds-draft-hint]"),
+    pricing: $("[data-ds-pricing]"), driverType: $("[data-ds-driver-type]"),
     driver: $("[data-ds-driver]"), newWrap: $("[data-ds-new-wrap]"), newName: $("[data-ds-new-name]"),
     driverNote: $("[data-ds-driver-note]"), video: $("[data-ds-video]"), flash: $("[data-ds-flash]"),
     idle: $("[data-ds-idle]"), start: $("[data-ds-start]"), stop: $("[data-ds-stop]"), camError: $("[data-ds-cam-error]"),
@@ -53,7 +54,11 @@
       headers["X-Browser-Request-UUID"] = requestId;
       payload = JSON.stringify({ ...(body || {}), request_id: requestId });
     }
-    const response = await fetch(url, { method, credentials: "same-origin", headers, body: payload });
+    const response = await fetch(url, { method, credentials: "same-origin", headers, body: payload }).catch(() => {
+      throw new Error(method === "POST" && !url.endsWith("/query")
+        ? "网络中断，提交结果未知，请先在司机结算中核对。"
+        : "网络中断，未取得查询结果，请恢复连接后重试。");
+    });
     const data = await response.json().catch(() => ({}));
     if (response.status === 403) throw new Error(data.message || "当前账号没有权限进行这个操作。");
     if (!response.ok || !data.ok) {
@@ -112,9 +117,9 @@
   async function loadDrivers() {
     try {
       const data = await request("/finance/delivery-bills/drivers");
-      drivers = (data.drivers || []).filter((driver) => driver.status === "active");
+      drivers = (data.drivers || []).filter((driver) => driver.status === "active" && driver.service_role !== "pickup");
       els.driver.innerHTML = '<option value="">请选择司机</option>'
-        + drivers.map((driver) => `<option value="${driver.id}">${esc(driver.name)}</option>`).join("")
+        + drivers.map((driver) => `<option value="${driver.id}">${esc(driver.name)}${driver.driver_type === "temporary" ? "（临时）" : ""}</option>`).join("")
         + (canManage ? '<option value="new">＋ 新司机…</option>' : "");
     } catch (error) {
       els.driver.innerHTML = '<option value="">司机读取失败</option>';
@@ -122,6 +127,14 @@
     }
     syncDriver();
   }
+  function pricingHint() {
+    const manual = els.pricing?.value === "manual";
+    els.driverNote.hidden = !manual && !chosenDriver()?.id;
+    els.driverNote.textContent = manual
+      ? "接下来只查融辉实结。扫码后点“填写费用”，也可先保存待填单，切换方式不影响已扫单。"
+      : "按所选司机和首次到货日预览。无到货记录时按融辉结算日计费。";
+  }
+  els.pricing?.addEventListener("change", pricingHint);
   function syncDriver(reprice = false) {
     const driver = chosenDriver();
     closeUndo();
@@ -132,15 +145,14 @@
     draftSeq += 1; draftLoading = false;
     els.draftBox.hidden = !driver?.id;
     els.newWrap.hidden = els.driver.value !== "new";
-    els.driverNote.hidden = !driver?.id;
-    els.driverNote.textContent = "按所选司机和首次到货日预览。无到货记录时按融辉结算日计费。";
+    pricingHint();
     if (reprice) {
       els.result.hidden = true;
       // 换司机时替换待查对象，旧请求即使稍后返回，也不能覆盖新司机的价格。
       waiting.length = 0;
       for (const [code, entry] of entries) {
         if (entry.state === "absent" || entry.row?.driver_id != null || entry.row?.status === "confirmed") continue;
-        entries.set(code, { code, state: "loading" });
+        entries.set(code, { code, state: "loading", manual: entry.manual, changes: entry.changes });
         waiting.push(code);
       }
       lookup();
@@ -179,6 +191,7 @@
   function drawDrafts() {
     const busy = running || draftLoading;
     els.driver.disabled = running || Boolean(draft && newEntries().length);
+    if (els.pricing) els.pricing.disabled = running;
     els.draft.disabled = busy;
     if (renderedDrafts !== drafts) {
       els.draft.replaceChildren(new Option("不分组", ""),
@@ -218,15 +231,16 @@
       const data = await request(`/finance/delivery-bills/driver-settlements/candidates?${query}`);
       if (seq !== draftSeq) return;
       const next = id ? data.drafts?.find((d) => d.id === id) : null;
-      if (id && (!next || next.item_count !== data.confirmed.length)) throw new Error("草稿已变化。");
+      const lines = [...data.confirmed, ...(data.manual_pending || [])];
+      if (id && (!next || next.item_count !== lines.length)) throw new Error("草稿已变化。");
       const unsaved = newEntries();
       closeUndo();
       entries.clear();
       drafts = data.drafts || [];
       draft = next;
-      if (next) for (const line of data.confirmed) {
-        const row = { ...line, item_revision: line.revision, status: "confirmed", driver_id: driver.id,
-          draft_id: next.id, draft_name: next.name, no_delivery_fee: line.delivery_fee == null };
+      if (next) for (const line of lines) {
+        const row = { ...line, item_revision: line.revision, status: line.manual_pending ? "pending" : "confirmed", driver_id: driver.id,
+          draft_id: next.id, draft_name: next.name, no_delivery_fee: !line.manual_pending && line.delivery_fee == null };
         entries.set(line.tracking_number, { code: line.tracking_number, state: "row", saved: true, row });
       }
       for (const entry of unsaved) if (!entries.has(entry.code)) entries.set(entry.code, entry);
@@ -294,7 +308,7 @@
       return false;
     }
     closeUndo(); // 清空后又扫了新单，就不再提供“撤销清空”，免得新旧单混在一起
-    entries.set(code, { code, state: "loading" });
+    entries.set(code, { code, state: "loading", manual: els.pricing?.value === "manual" });
     waiting.push(code);
     signal("ok", `扫到 ${code}`);
     draw();
@@ -315,9 +329,22 @@
   async function lookup() {
     if (lookingUp || !waiting.length) return;
     lookingUp = true;
-    const batch = waiting.splice(0, 200);
+    const manual = Boolean(entries.get(waiting[0])?.manual);
+    let n = 1;
+    while (n < waiting.length && n < 200 && Boolean(entries.get(waiting[n])?.manual) === manual) n++;
+    const batch = waiting.splice(0, n);
     const asked = new Map(batch.map((code) => [code, entries.get(code)]));
     try {
+      if (manual) {
+        const bill = await window.DeliveryManual.query(request, batch, chosenDriver()?.id);
+        for (const row of bill.manual_rows) {
+          const code = row.tracking_number;
+          if (entries.get(code) !== asked.get(code)) continue;
+          const changes = asked.get(code)?.changes || {};
+          entries.set(code, { code, state: "row", manual: true, changes, row: window.DeliveryManual.preview(row, changes) });
+        }
+        return;
+      }
       const bill = await queryCodes(batch, chosenDriver());
       const rows = new Map((bill.rows || []).map((row) => [row.tracking_number, row]));
       const absent = new Map((bill.codes?.absent || []).map((item) => [item.tracking_number, item.reason]));
@@ -340,7 +367,7 @@
         toast(`${subject}需人工确认，请核对后手动存入。`, "warn");
       }
     } catch (error) {
-      for (const code of batch) if (entries.get(code) === asked.get(code)) entries.set(code, { code, state: "error", reason: error.message });
+      for (const code of batch) if (entries.get(code) === asked.get(code)) entries.set(code, { ...asked.get(code), code, state: "error", reason: error.message });
     } finally {
       lookingUp = false;
       draw();
@@ -358,6 +385,10 @@
     const mine = driver && driver.id != null && row.driver_id === driver.id;
     if (row.driver_id != null && !mine) return { ok: false, tag: "已分给别人", reason: `已分给 ${row.driver_name || "别的司机"}` };
     if (row.draft_id && !entry.saved) return { ok: false, tag: "已有草稿", reason: `已在「${row.draft_name}」中` };
+    if (entry.manual && row.item_revision != null) return { ok: false, tag: "已有记录", reason: "请核对司机结算，不能重复存入。" };
+    if (row.manual_pending) return { ok: false, fill: true, tag: entry.saved || entry.stored ? "已保存 · 待填" : "人工费待填",
+      reason: (row.problems || []).filter((msg) => !msg.includes("日期待填") || !row.arrival_date).join(" ") };
+    if (entry.manual) return { ok: true, tag: "人工填费 · 待保存" };
     if (entry.saved) return { ok: true, tag: row.entry_source === "manual" ? "手工单 · 已存入草稿" : "已存入草稿" };
     if (row.status === "confirmed") return { ok: true, tag: "已确认" };
     if (!row.can_confirm) {
@@ -371,9 +402,9 @@
   // （融辉结算明细里设置为增值费的类型，默认付上楼费收入/付卸货费/付清点费收入，没有为 0）、
   // 其他增值费（人工录入，默认 0，算进派费）。
   function amountParts(row) {
-    const delivery = row.no_delivery_fee ? "自提不算" : row.delivery_fee == null ? "待计算" : money(units(row.delivery_fee));
+    const delivery = row.no_delivery_fee ? "自提不算" : row.delivery_fee == null ? (row.entry_source === "manual" ? "待填" : "待计算") : money(units(row.delivery_fee));
     return [["到付", money(units(row.to_pay_amount) ?? 0n)], ["派送费", delivery],
-      ["增值费", money(units(row.value_added_total) ?? 0n)], ["其他增值费", money(units(row.extra_fee) ?? 0n)]];
+      ["增值费", row.entry_source === "manual" && row.value_added_total == null ? "待填" : money(units(row.value_added_total) ?? 0n)], ["其他增值费", money(units(row.extra_fee) ?? 0n)]];
   }
   function pricingNote(row) {
     const date = row.date_source === "settlement" ? `按融辉结算日计费 ${row.arrival_date}`
@@ -383,16 +414,18 @@
     return row.arrival_date ? `<p class="ds-hint">${esc(date + rule)}</p>` : "";
   }
   function siteFee(row) {
+    if (row.entry_source === "manual") return row.ronghui_amount == null ? "融辉暂无派送结算" : `融辉实结 ${money(units(row.ronghui_amount))} 元`;
     if (row.no_delivery_fee || row.delivery_fee != null || row.ronghui_delivery_fee == null) return "";
     return `融辉付给网点 ${money(units(row.ronghui_delivery_fee))} 元`;
   }
   function canAddManual(entry) {
+    if (entry.manual || entry.row?.entry_source === "manual") return false;
     return entry.state === "absent" || (entry.state === "row" && entry.row.date_source === "settlement"
       && entry.row.status === "pending" && !entry.row.can_confirm && entry.row.item_revision == null);
   }
   // 其他增值费只能在确认前、没进结算单时改（与电脑上的派件账单同一规则）。
   function extraEditable(entry) {
-    return canManage && entry.state === "row" && entry.row.status !== "confirmed" && entry.row.settlement_id == null;
+    return canManage && entry.state === "row" && entry.row.entry_source !== "manual" && entry.row.status !== "confirmed" && entry.row.settlement_id == null;
   }
   function extraForm(entry) {
     const row = entry.row;
@@ -427,6 +460,7 @@
           ${entry.editing && extraEditable(entry) ? extraForm(entry) : ""}` : ""}
         <div class="ds-item-sub"><span class="ds-tag" data-ok="${verdict.ok}">${esc(verdict.tag)}</span>
           ${verdict.reason ? `<span class="ds-reason">${esc(verdict.reason)}</span>` : ""}
+          ${canManage && (verdict.fill || (entry.manual && verdict.ok)) ? `<button type="button" class="ds-link" data-ds-fill="${esc(entry.code)}">填写费用</button>` : ""}
           ${canManage && canAddManual(entry) ? `<button type="button" class="ds-link" data-ds-manual-add="${esc(entry.code)}">手动存入</button>` : ""}
           ${verdict.retry ? `<button type="button" class="ds-link" data-ds-retry="${esc(entry.code)}">重试</button>` : ""}
           ${!entry.editing && extraEditable(entry) ? `<button type="button" class="ds-link" data-ds-extra="${esc(entry.code)}">其他增值费</button>` : ""}
@@ -452,26 +486,32 @@
     const notes = [`已扫 ${entries.size} 单`];
     if (loading) notes.push(`${loading} 单正在查派费`);
     if (missingFee) notes.push(`${missingFee} 单派费还算不出来（不计入合计）`);
+    const failedCount = [...entries.values()].filter((entry) => entry.state === "error").length;
+    if (failedCount) notes.push(`${failedCount} 单查询失败，未计入合计`);
+    const fillCount = [...entries.values()].filter((entry) => classify(entry, driver).fill).length;
+    if (fillCount) notes.push(`${fillCount} 单待填，未计入合计`);
     els.totalNote.textContent = notes.join(" · ");
     const problem = !canManage ? "当前账号只能查看，不能分给司机和结算。"
       : !driver ? "先选择司机。"
       : driver.isNew && !driver.name ? "请填写新司机的名字。"
       : loading ? "等派费查完再结算。"
       : missingFee ? "请重新查询缺少应付金额的单。"
-      : !count ? "没有可以结算的单。" : "";
+      : !count && !fillCount ? "没有可以结算的单。" : "";
     els.refresh.hidden = !canManage || !refreshable().length;
     els.refresh.disabled = running || loading > 0;
     const pending = newEntries();
     const busy = running || draftLoading || Boolean(draft && draftProblem);
-    els.go.disabled = Boolean(problem) || busy || Boolean(draft && pending.length);
-    els.save.disabled = Boolean(problem) || busy || !pending.some((entry) => classify(entry, driver).ok);
-    els.goNote.textContent = problem || (draft && pending.length ? "先保存新扫的单，再整份生成结算单。" : "");
+    els.go.disabled = Boolean(problem) || busy || Boolean(fillCount) || Boolean(draft && pending.length);
+    els.save.disabled = Boolean(problem) || busy || !pending.some((entry) =>
+      !entry.stored && (classify(entry, driver).ok || classify(entry, driver).fill));
+    els.goNote.textContent = problem || (fillCount ? "待填单可先保存，补齐计费日期、派送费和增值费后再结算。"
+      : draft && pending.length ? "先保存新扫的单，再整份生成结算单。" : "");
   }
 
   // 已确认（先保存过）、还没进结算单的单：可以刷新金额。
   function refreshable() {
     return [...entries.values()].filter((entry) => (draft ? entry.saved : !entry.row?.draft_id)
-      && entry.state === "row" && entry.row.status === "confirmed"
+      && entry.state === "row" && entry.row.entry_source !== "manual" && entry.row.status === "confirmed"
       && entry.row.settlement_id == null).map((entry) => entry.code);
   }
   els.refresh.addEventListener("click", async () => {
@@ -510,6 +550,40 @@
 
   els.list.addEventListener("click", async (event) => {
     if (running) return;
+    const fill = event.target.closest("[data-ds-fill]");
+    if (fill && canManage && !draftLoading && !draftProblem) {
+      const entry = entries.get(fill.dataset.dsFill);
+      if (!entry) return;
+      running = true;
+      stopCamera();
+      draw();
+      try {
+        const changes = await window.DeliveryManual.fill(entry.row);
+        if (!changes || !Object.keys(changes).length) return;
+        if (entry.saved || entry.stored) {
+          const driver = chosenDriver();
+          if (!driver?.id || driver.id !== entry.row.driver_id) throw new Error("司机归属已变化，请核对。");
+          const next = window.DeliveryManual.preview(entry.row, changes);
+          if (!await boyiAsk(`保存 ${entry.code} 的修改？${next.manual_pending ? "该单仍待填。" : "确认后应付 " + money(units(next.payable_total)) + " 元。"}`)) return;
+          const result = await request("/finance/delivery-bills/driver-edits", { method: "POST", body: {
+            driver_id: driver.id, ...(entry.saved ? { draft_id: draft.id, draft_revision: draft.revision } : {}),
+            items: [{ tracking_number: entry.code, revision: entry.row.item_revision, changes }] } });
+          if (entry.saved) await readDraft(draft.id);
+          else {
+            const saved = result.changes?.[0];
+            if (!saved || saved.tracking_number !== entry.code || units(saved.payable_total) !== units(next.payable_total))
+              throw new Error("保存结果已变化，请在司机结算里重新核对。");
+            entry.row = { ...next, status: next.manual_pending ? "pending" : "confirmed",
+              revision: entry.row.item_revision + 1, item_revision: entry.row.item_revision + 1 };
+          }
+        } else {
+          entry.changes = { ...entry.changes, ...changes };
+          entry.row = window.DeliveryManual.preview(entry.row, changes);
+        }
+      } catch (error) { if (entry.saved) showDraftError(error); else toast(error.message, "warn"); }
+      finally { running = false; draw(); }
+      return;
+    }
     const manual = event.target.closest("[data-ds-manual-add]");
     if (manual && canManage && !draftLoading && !draftProblem) {
       const entry = entries.get(manual.dataset.dsManualAdd);
@@ -551,7 +625,7 @@
     }
     const retry = event.target.closest("[data-ds-retry]");
     if (retry) {
-      entries.set(retry.dataset.dsRetry, { code: retry.dataset.dsRetry, state: "loading" });
+      entries.set(retry.dataset.dsRetry, { ...entries.get(retry.dataset.dsRetry), state: "loading" });
       waiting.push(retry.dataset.dsRetry);
       draw();
       lookup();
@@ -762,11 +836,21 @@
     let driver = chosenDriver();
     if (!driver || !canManage || running || draftLoading || (draft && draftProblem)) return;
     if (draft && settle && newEntries().length) return;
-    const codes = [...entries.values()].filter((entry) => (settle || !entry.saved) && classify(entry, driver).ok).map((entry) => entry.code);
-    if (!codes.length) return;
-    const preview = new Map(codes.map((code) => [code, entries.get(code).row]));
-    const sum = codes.reduce((total, code) => total + units(preview.get(code).payable_total), 0n);
-    const question = draft ? (settle
+    const selected = [...entries.values()].filter((entry) => (settle || (!entry.saved && !entry.stored))
+      && (classify(entry, driver).ok || (!settle && classify(entry, driver).fill)));
+    if (!selected.length || (settle && [...entries.values()].some((entry) => classify(entry, driver).fill))) return;
+    const allCodes = selected.map((entry) => entry.code);
+    const manual = selected.filter((entry) => entry.manual);
+    const codes = selected.filter((entry) => !entry.manual && !entry.stored).map((entry) => entry.code);
+    const preview = new Map(selected.map((entry) => [entry.code, entry.row]));
+    const sum = selected.reduce((total, entry) => total + (units(entry.row.payable_total) ?? 0n), 0n);
+    const incomplete = selected.filter((entry) => entry.row.manual_pending).length;
+    const failures = [...entries.values()].filter((entry) => entry.state === "error")
+      .map((entry) => ({ tracking_number: entry.code, stage: "查询", message: entry.reason }));
+    const skipped = failures.length ? `另有 ${failures.length} 单查询失败，未包含在本次操作中。` : "";
+    const question = manual.length || selected.some((entry) => entry.stored)
+      ? `${settle ? "生成结算单" : "保存运单"}给${driver.name}？共 ${selected.length} 单，可结算 ${selected.length - incomplete} 单，应付 ${money(sum)} 元。${incomplete ? "另有 " + incomplete + " 单待填，不计入金额。" : ""}${draft ? "将存入「" + draft.name + "」。" : ""}`
+      : draft ? (settle
       ? `将「${draft.name}」整份生成结算单？司机${driver.name}，共 ${codes.length} 单，应付 ${money(sum)} 元。生成后需先退回草稿才能刷新金额。`
       : `将 ${codes.length} 单分给${driver.name}，应付 ${money(sum)} 元，确认后加入「${draft.name}」？未能确认的单仍留在扫描列表。`)
       : settle
@@ -775,9 +859,9 @@
       : `先保存：把 ${codes.length} 单分给“${driver.name}”并确认（派费合计约 ${money(sum)} 元），暂不生成结算单？\n`
         + "之后在电脑上“派件账单 → 司机结算”里点这位司机就能看到并结算；想改可以先撤销确认。";
     running = true; stopCamera();
-    if (!await boyiAsk(question)) { running = false; draw(); return; }
+    if (!await boyiAsk(question + skipped)) { running = false; draw(); return; }
     draw();
-    const failures = [];
+    let manualSaved = "";
     const step = (text) => { els.result.hidden = false; els.result.dataset.tone = ""; els.result.innerHTML = `<p>${esc(text)}</p>`; };
     try {
       if (draft && settle) {
@@ -787,12 +871,41 @@
       }
       if (driver.isNew) {
         step("正在新建司机…");
-        const created = await request("/finance/delivery-bills/drivers", { method: "POST", body: { name: driver.name } });
+        const created = await request("/finance/delivery-bills/drivers", { method: "POST", body: { name: driver.name, driver_type: els.driverType.value, service_role: "delivery" } });
         await loadDrivers();
         els.driver.value = String(created.id); syncDriver();
         driver = chosenDriver() || { id: created.id, name: driver.name };
       }
-      step(`正在重新读取这 ${codes.length} 单的账单（要实时读融辉，十几秒）…`);
+      if (manual.length) {
+        step("正在复核人工填费单的融辉实结和归属…");
+        const data = await window.DeliveryManual.query(request, manual.map((entry) => entry.code), driver.id);
+        let changed = false;
+        for (const [index, row] of data.manual_rows.entries()) {
+          const entry = manual[index];
+          const next = window.DeliveryManual.preview(row, entry.changes);
+          if (row.item_revision != null || !sameFees(entry.row, next)
+              || ["to_pay_amount", "ronghui_amount", "settlement_weight"].some((key) => units(next[key]) !== units(entry.row[key]))) changed = true;
+          entry.row = next;
+        }
+        if (changed) throw new Error("人工单的日期、实结金额、重量或归属有变化，请重新核对。");
+        const saved = await window.DeliveryManual.store(request, driver, draft, data,
+          manual.map((entry) => ({ tracking_number: entry.code, changes: entry.changes })));
+        manualSaved = `人工填费已保存 ${manual.length} 单。`;
+        for (const entry of manual) {
+          const line = saved.get(entry.code);
+          entry.manual = false;
+          entry.stored = true;
+          entry.row = { ...entry.row, ...line, item_revision: line.revision, driver_id: driver.id,
+            status: line.manual_pending ? "pending" : "confirmed" };
+        }
+        if (draft) await readDraft(draft.id);
+        if (!codes.length && !settle) {
+          step(`已保存 ${manual.length} 单${draft ? "到「" + draft.name + "」" : ""}，${incomplete} 单待填，应付 ${money(sum)} 元。${skipped}`);
+          els.result.dataset.tone = failures.length ? "warn" : "ok";
+          return;
+        }
+      }
+      if (codes.length) step(`正在重新读取这 ${codes.length} 单的账单（要实时读融辉，十几秒）…`);
       // 每次分配都会重建服务端快照。用初次展示的逐单金额核对，不能只比较总数。
       let bill, rows;
       const updateBill = (next) => {
@@ -807,12 +920,12 @@
         }
         if (changed.length) {
           els.result.dataset.tone = "warn";
-          els.result.textContent = `${changed.length} 单的计费日期、来源、金额或账单状态有变化（${changed.slice(0, 3).join("、")}）。已暂停，请核对最新列表后再提交。`;
+          els.result.textContent = `${manualSaved}${changed.length} 单的计费日期、来源、金额或账单状态有变化（${changed.slice(0, 3).join("、")}）。已暂停，请核对最新列表后再提交。`;
           return false;
         }
         return true;
       };
-      if (!updateBill(await queryCodes(codes, driver))) return;
+      if (codes.length && !updateBill(await queryCodes(codes, driver))) return;
       const toAssign = codes.filter((code) => rows.get(code).driver_id == null);
       if (toAssign.length) {
         step(`正在把 ${toAssign.length} 单分给 ${driver.name}…`);
@@ -840,7 +953,7 @@
       }
       if (!settle) {
         const saved = codes.filter((code) => rows.get(code)?.driver_id === driver.id && rows.get(code)?.status === "confirmed");
-        if (!saved.length) throw new Error("这些单都没能确认，没有保存。");
+        if (!saved.length) throw new Error("自动计费的运单未能确认，请核对归属和金额。");
         if (draft) {
           const id = draft.id;
           const result = await draftPost("add", { items: saved.map((code) => ({
@@ -852,24 +965,24 @@
           }
           const left = newEntries().length;
           els.result.dataset.tone = left ? "warn" : "ok";
-          els.result.innerHTML = `<h2>「${esc(draft.name)}」已存入 ${saved.length} 单</h2>
+          els.result.innerHTML = `<h2>「${esc(draft.name)}」已存入 ${saved.length + manual.length} 单</h2>
             <p>共 ${draft.item_count} 单，还没有生成结算单。${left ? `另有 ${left} 单未存入，请检查列表。` : "可以新建草稿继续扫码。"}</p>`;
-          signal("ok", `已存入 ${saved.length} 单`);
+          signal("ok", `已存入 ${saved.length + manual.length} 单`);
           return;
         }
         const savedSum = saved.reduce((total, code) => total + (units(rows.get(code).payable_total) ?? 0n), 0n);
         els.result.dataset.tone = failures.length ? "warn" : "ok";
-        els.result.innerHTML = `<h2>已保存 ${esc(saved.length)} 单</h2>
-          <p>${esc(driver.name)}：已分给他并确认，应付合计 <b>${esc(money(savedSum))}</b> 元，还没有生成结算单。</p>
+        els.result.innerHTML = `<h2>已保存 ${esc(saved.length + manual.length)} 单</h2>
+          <p>${esc(driver.name)}：${incomplete ? incomplete + " 单待填，" : "已分给他并确认，"}应付合计 <b>${esc(money(savedSum + manual.reduce((n, e) => n + (units(e.row.payable_total) ?? 0n), 0n)))}</b> 元，还没有生成结算单。</p>
           <p class="ds-hint">在电脑上“派件账单 → 司机结算”里点“${esc(driver.name)}”就能看到这些单，勾选后生成结算单；也可以在账单里按司机筛选查看。</p>
           ${failures.length ? `<p>${failures.length} 单没处理成：</p><ul>${failures.slice(0, 20).map((item) =>
             `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}`;
-        signal("ok", `已保存 ${saved.length} 单`);
+        signal("ok", `已保存 ${saved.length + manual.length} 单`);
         return;
       }
       step("正在生成结算单…");
       const candidates = await request(`/finance/delivery-bills/driver-settlements/candidates?${new URLSearchParams({ driver_id: String(driver.id) })}`);
-      const wanted = new Set(codes);
+      const wanted = new Set(allCodes);
       const lines = (candidates.confirmed || []).filter((row) => wanted.has(row.tracking_number));
       if (!lines.length) throw new Error("这些单都没能确认，没有生成结算单。");
       if (lines.length !== wanted.size || lines.some((line) => !sameFees(preview.get(line.tracking_number), line))) {
@@ -880,9 +993,9 @@
       els.result.hidden = false;
       if (draft) showDraftError(error);
       els.result.dataset.tone = "error";
-      els.result.innerHTML = `<h2>没有完成</h2><p>${esc(error.message)}</p>
+      els.result.innerHTML = `<h2>没有完成</h2><p>${esc(manualSaved + error.message)}</p>
         ${failures.length ? `<ul>${failures.slice(0, 20).map((item) => `<li>${esc(item.tracking_number)}（${esc(item.stage)}）：${esc(item.message)}</li>`).join("")}</ul>` : ""}
-        <p class="ds-hint">已经分配或确认的单保留着，可以再点一次，或到电脑上的派件账单里核对。</p>`;
+        <p class="ds-hint">已分配或确认的单会保留。请先核对司机结算，再重试未完成的部分。</p>`;
     } finally {
       running = false;
       draw();

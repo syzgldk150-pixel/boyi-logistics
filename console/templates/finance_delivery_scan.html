@@ -4,8 +4,8 @@
 {% block body_class %}finance-page delivery-scan-page{% endblock %}
 {% block breadcrumb %}扫码分单结算{% endblock %}
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261216-manual">
-<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261217-pricing2">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261217-driver3">
+<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261217-driver3">{% endblock %}
 
 {% block content %}
 {# 选司机 → 连续扫主单条形码 → Agent 按所选司机和计费日期预览 → 核对后分配、确认、结算。
@@ -14,12 +14,20 @@
   <a class="ds-back" href="/modules/finance/delivery-bills">‹ 返回派件账单</a>
 
   <div class="ds-card ds-driver">
+    <div class="ds-mode">
     <label class="ds-field">司机
       <select data-ds-driver aria-label="司机"><option value="">正在读取司机…</option></select>
     </label>
-    <label class="ds-field" data-ds-new-wrap hidden>新司机名字
+    {% if can_manage %}<label class="ds-field">录入方式
+      <select data-ds-pricing><option value="auto">自动计费</option><option value="manual">人工填费</option></select>
+    </label>{% endif %}
+    </div>
+    <div class="ds-mode" data-ds-new-wrap hidden>
+    <label class="ds-field">新司机名字
       <input type="text" name="name" maxlength="40" autocomplete="off" data-ds-new-name placeholder="例如 张师傅">
     </label>
+    <label class="ds-field">司机类型<select data-ds-driver-type><option value="fixed">固定司机</option><option value="temporary">外调临时司机</option></select></label>
+    </div>
     <div class="ds-drafts" data-ds-drafts hidden>
       <label class="ds-field">结算草稿<select data-ds-draft aria-label="结算草稿"><option value="">不分组</option></select></label>
       <button type="button" class="ds-btn" data-ds-draft-action="create">新建草稿</button>
@@ -79,5 +87,5 @@
 <script src="/static/table_pdf.js?v=20261205-portrait"></script>
 <script src="/static/delivery_settlement_pdf.js?v=20261217-historical"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
-<script src="/static/delivery_manual.js?v=20261217-pricing"></script>
-<script src="/static/finance_delivery_scan.js?v=20261217-historical"></script>{% endblock %}
+<script src="/static/delivery_manual.js?v=20261217-driver3"></script>
+<script src="/static/finance_delivery_scan.js?v=20261217-driver4"></script>{% endblock %}

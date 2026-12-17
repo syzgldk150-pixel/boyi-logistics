@@ -86,6 +86,15 @@ def test_price_matches_driver_rule():
         300,
     ]
     assert result["rule"] == 2
+    history = dict(arrivals=[], missing_dates=[], known=[])
+    priced = estimates(Finance(), history, {**platform, "delivery_methods": {NO: {"delivery_method": "派送"}}},
+                       {NO: 1}, params)[NO]
+    assert priced["date"] == "2026-11-05" and priced["dateSource"] == "settlement"
+    assert priced["payable"] == result["payable"]
+    self_pickup = estimates(Finance(), history, {**platform, "delivery_methods": {NO: {"delivery_method": "自提"}}},
+                            {NO: 1}, params)[NO]
+    assert self_pickup["delivery"] is None and Decimal(self_pickup["payable"]) == 14
+    assert "reason" in estimates(Finance(), history, platform, {NO: 1}, params)[NO]
     with pytest.raises(ValueError):
         estimates(Finance(), arrivals, {}, {NO: 1}, params)
 
@@ -111,7 +120,7 @@ def test_driver_estimates_query_codes_across_months(monkeypatch):
         yield Cursor()
 
     def arrivals(codes, today):
-        return {"arrivals": [{"tracking_number": "A1", "arrival_date": "2026-01-01"},
+        return {"known": ["A1", "A2"], "arrivals": [{"tracking_number": "A1", "arrival_date": "2026-01-01"},
                              {"tracking_number": "A2", "arrival_date": "2026-11-01"}]}
 
     async def read(**kwargs):
@@ -126,9 +135,10 @@ def test_driver_estimates_query_codes_across_months(monkeypatch):
     monkeypatch.setattr(driver_fees, "estimates", lambda *args: {c: {"payable": "10"} for c in args[3]})
     asyncio.run(driver_fees.calculate(connection, SimpleNamespace(delivery_settings=dict), arrivals,
                                       SimpleNamespace(call_read=read)))
-    assert requests == [{"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["A1", "A2"]}]
+    assert requests == [{"account_id": SETTLEMENT_ACCOUNT_ID, "codes": ["A1", "A2", "A3"],
+                         "missing_arrival_codes": ["A3"]}]
     assert saved[:2] == [("A1", {"payable": "10"}), ("A2", {"payable": "10"})]
-    assert "未找到" in saved[2][1]["reason"]
+    assert saved[2] == ("A3", {"payable": "10"})
 
 
 def test_road(monkeypatch):
@@ -183,7 +193,7 @@ def db():
                 ):
                     c.execute(query)
         c.execute(
-            "CREATE TABLE finance_delivery_bill_items (tracking_number VARCHAR(64) PRIMARY KEY, driver_id INT,status VARCHAR(20),arrival_date DATE, settlement_id INT, delivery_fee DECIMAL(20,4),value_added_total DECIMAL(20,4),extra_fee DECIMAL(20,4),payable_total DECIMAL(20,4),ronghui_detail_json JSON,driver_to_pay DECIMAL(20,4))"
+            "CREATE TABLE finance_delivery_bill_items (tracking_number VARCHAR(64) PRIMARY KEY, driver_id INT,status VARCHAR(20),arrival_date DATE, settlement_id INT, delivery_fee DECIMAL(20,4),value_added_total DECIMAL(20,4),extra_fee DECIMAL(20,4),payable_total DECIMAL(20,4),ronghui_detail_json JSON,driver_to_pay DECIMAL(20,4),entry_source VARCHAR(16),driver_edited BOOLEAN)"
         )
         c.execute("CREATE TABLE finance_delivery_driver_settlements (id INT,driver_id INT,status VARCHAR(12))")
         c.execute(
@@ -430,9 +440,14 @@ def test_flow(db, monkeypatch):
     assert Decimal(preview["preview"]["collect"]) == 75 and len(preview["items"]) == 1
     with transaction(db) as c:
         c.execute(
-            """INSERT INTO finance_delivery_bill_items VALUES (%s,1,'confirmed','2026-01-01',NULL,10,3,2,15,%s,NULL)""",
+            """INSERT INTO finance_delivery_bill_items VALUES (%s,1,'open','2026-01-01',NULL,10,3,2,15,%s,NULL,'manual',0)""",
             (NO, json.dumps([{"type": "派到付款", "amount": "-75"}])),
         )
+    manual = call("account")
+    assert manual["pending"] is None and manual["items"][0]["reason"] == "手工费用待填"
+    assert manual["items"][0]["date"] == "2026-01-01"
+    with transaction(db) as c:
+        c.execute("UPDATE finance_delivery_bill_items SET status='confirmed',entry_source='ronghui'")
     statement = call("account")
     assert len(statement["items"]) == 1 and Decimal(statement["balance"]) == 15 and Decimal(statement["collect"]) == 75
     assert not other("account")["items"]

@@ -9,6 +9,7 @@ from shared.finance.cash.cod import record_cod
 from shared.finance.cash.journal import parse_journal
 from shared.finance.db import fetchall, fetchone, json_text, request_sha256
 from shared.finance.errors import FinanceError
+from shared.finance.driver_finance import DRIVER_KINDS, bind_driver_source, driver_candidate
 from shared.finance.gl.vouchers import parse_voucher
 from shared.finance.models import month_bounds, parse_month, parse_date
 
@@ -16,7 +17,7 @@ KINDS = {
     "revenue": "开单收入",
     "cost": "运输成本",
     "cash": "出纳流水",
-    "delivery": "派件结算",
+    **DRIVER_KINDS,
     "platform": "平台资金结算",
 }
 
@@ -37,6 +38,18 @@ def register_cash(repo, c, entry, actor, statement=None, attachment=None):
     if statement:
         c.execute("SELECT id FROM finance_cash_registrations WHERE statement_id=%s", (statement,))
         require(not c.fetchone(), "该银行流水已有登记。")
+        if entry["direction"] == "out":
+            c.execute(
+                "SELECT p.id FROM finance_driver_payments p JOIN finance_source_lines l ON l.id=%s"
+                " LEFT JOIN finance_delivery_driver_settlements d ON p.kind='delivery' AND d.id=p.source_id AND d.book_id=p.book_id"
+                " LEFT JOIN finance_driver_adjustments a ON p.kind='adjustment' AND a.id=p.source_id AND a.book_id=p.book_id"
+                " LEFT JOIN finance_driver_pickup_settlements t ON p.kind='pickup' AND t.id=p.source_id"
+                " WHERE p.account_code=%s AND l.amount<0 AND TRIM(l.reference)<>''"
+                " AND CAST(TRIM(l.reference) AS BINARY)=CAST(p.reference AS BINARY)"
+                " AND COALESCE(d.payable_total,a.amount,t.payable_total)=-l.amount LIMIT 1 FOR UPDATE",
+                (statement, entry["account_code"]),
+            )
+            require(not fetchone(c), "该银行支出已登记司机付款，请核对付款凭证，不能重复生成日记账。")
     common = (entry["posting_date"], entry["account_code"], entry["direction"], entry["amount"])
     c.execute(
         "INSERT INTO finance_cash_registrations(posting_date,account_code,direction,amount,payload,statement_id,actor)"
@@ -67,7 +80,12 @@ def pair(c, row, options, kind):
     valid = {
         "revenue": ({"receivable"}, {"income"}),
         "cost": ({"cost", "expense"}, {"payable"} | funds),
-        "delivery": ({"cost", "expense"}, {"payable"} | funds),
+        "delivery": ({"cost", "expense"}, funds if row.get("payment_date") else {"payable"}),
+        "delivery_clear": ({"payable"}, funds),
+        "adjustment": ({"cost", "expense"}, funds),
+        "delivery_income": ({"receivable", "fund"}, {"income"}),
+        "pickup": ({"receivable","suspense"} if row.get("waiting") else {"cost","expense"}, funds),
+        "pickup_cost": ({"cost","expense"}, {"receivable","suspense"}),
         "platform": ({"payable"}, funds),
     }
     sides = valid[kind]
@@ -93,11 +111,13 @@ def pair(c, row, options, kind):
                 "summary": summary,
             }
         )
+    if row.get("allocated"):
+        lines = [dict(lines[0], waybill_no=a["own_no"], debit=a["amount"]) for a in row["allocated"]] + [lines[1]]
     if row.get("refund"):
         lines[0]["credit"] = lines[0].pop("debit")
         lines[1]["debit"] = lines[1].pop("credit")
         lines.reverse()
-        summary = "平台退款 " + row["own_no"]
+        summary = ("派件收入调整 " if kind=="delivery_income" else "平台退款 ") + row["own_no"]
         for line in lines:
             line["summary"] = summary
     voucher = parse_voucher({"posting_date": str(day), "summary": summary, "lines": lines})
@@ -268,16 +288,9 @@ class ImportMixin:
                 "请使用原计提凭证的应付科目和往来单位。",
             )
             voucher = pair(c, row, item, kind)
-        elif kind == "delivery":
-            c.execute(
-                "SELECT id,revision,payable_total amount,arrival_to open_date FROM finance_delivery_driver_settlements"
-                " WHERE id=%s AND status<>'void' FOR UPDATE",
-                (key,),
-            )
-            row = fetchone(c)
-            require(row, "未找到有效的派件结算单。")
-            row["own_no"] = "派件" + str(key)
-            voucher = pair(c, row, item, kind)
+        elif kind in DRIVER_KINDS:
+            row=driver_candidate(c,kind,key,item)
+            voucher=pair(c,row,item,kind)
         else:
             row = owned(c, key, self.book_id)
             require(not source_differences(c, [key], lock=True), "原始运单已变更，请重新核对。")
@@ -319,7 +332,7 @@ class ImportMixin:
                 or separate
                 or result[-1]["separate"]
                 or result[-1]["day"] != day
-                or len(result[-1]["voucher"]["lines"]) >= 200
+                or len(result[-1]["voucher"]["lines"]) + len(v["lines"]) > 200
             ):
                 result.append(
                     {"day": day, "kind": kind, "voucher": v, "items": [item], "separate": separate, "rows": [row]}
@@ -363,12 +376,15 @@ class ImportMixin:
                 "INSERT INTO finance_import_jobs(voucher_id,digest,actor) VALUES(%s,%s,%s)",
                 (vid, part["digest"], actor.actor_id),
             )
-            for i, row in enumerate(part["rows"]):
+            source_line = 1
+            for row in part["rows"]:
+                bind_driver_source(c,kind,row["id"])
                 c.execute(
                     "INSERT INTO finance_voucher_sources(book_id,voucher_id,line_no,kind,source_id,amount,source_revision)"
                     " VALUES(%s,%s,%s,%s,%s,%s,%s)",
-                    (self.book_id, vid, 2 * i + 1, kind, row["id"], row["amount"], row["revision"]),
+                    (self.book_id, vid, source_line, kind, row["id"], row["amount"], row["revision"]),
                 )
+                source_line += len(row.get("allocated") or [None]) + 1
                 if kind == "cash" and len(part["rows"]) == 1:
                     record_cod(c, vid, row["entry"])
                     if row["statement_id"]:

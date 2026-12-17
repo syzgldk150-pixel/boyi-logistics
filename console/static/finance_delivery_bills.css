@@ -1,6 +1,10 @@
 /* 派件账单 · reuses the 对账单 shell (finance_platform_bills.css) and adds the row picker, notices and dialogs. */
-.db-tools { display: flex; gap: 8px; }
+.db-tools { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; min-width: 0; }
 .db-tools .ghost-btn { height: var(--control-h); font-size: var(--fs-caption); }
+@media (max-width: 767px) {
+  .db-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+  .db-tools .ghost-btn { min-width: 0; padding-inline: 5px; text-align: center; }
+}
 .db-views__right { display: flex; align-items: center; gap: 10px; }
 .db-search { height: 30px; width: 180px; padding: 0 10px; border: 1px solid var(--line-strong, #d6d9df); border-radius: var(--r-control); font: inherit; font-size: var(--fs-caption); font-family: var(--font-num); }
 .db-notices { display: grid; gap: 4px; padding: 8px 16px; border-bottom: 1px solid var(--line-subtle); font-size: var(--fs-caption); color: var(--text-secondary); }
@@ -107,7 +111,7 @@
 .db-bulk__actions { display: flex; gap: 8px; }
 .db-bulk .ghost-btn { height: 30px; font-size: var(--fs-caption); }
 select.db-driver-filter { width: 140px; padding-right: 24px; }
-.db-dialog--full { width: min(1180px, calc(100vw - 32px)); height: calc(100vh - 48px); }
+.db-dialog--full { width: min(1380px, calc(100vw - 32px)); height: calc(100vh - 48px); }
 .db-drivers { grid-template-columns: 260px minmax(0, 1fr); align-items: start; gap: 18px; }
 .db-drivers__list { display: grid; gap: 10px; min-width: 0; position: sticky; top: 0; z-index: 2; background: var(--bg-surface); }
 .db-driver-items { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -251,8 +255,6 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
 .db-date-edit .pb-field { max-width: 100%; }
 .db-drivers [data-db-cell] { cursor: text; }
 .db-drivers [data-db-cell]:is(:hover, :focus-visible, :focus-within) { outline: 1px solid var(--text-primary); outline-offset: -2px; }
-.db-drivers [data-db-cell] .db-search { width: 100px; font-family: var(--font-num); }
-.db-drivers [data-db-cell] [data-db-reason] { width: 150px; }
 .db-drivers [data-db-grid-error] { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 767px) {
   .db-rule-card header button, .db-date-edit button, .db-drivers [data-db-cell] { min-height: 44px; min-width: 44px; }
@@ -271,4 +273,35 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   [data-db-reprice-dialog] .db-mini td:nth-child(-n+2) { grid-column: 1 / -1; }
   [data-db-reprice-dialog] .db-mini td[data-label]::before { content: attr(data-label) " "; color: var(--text-secondary); }
   [data-db-reprice-dialog] summary { min-height: 44px; }
+}
+
+/* 固定原有单元格与表格上方操作区的尺寸，编辑器覆盖在原文字上。 */
+.db-driver-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.db-driver-add input { width: 100%; }
+.db-driver-add select { height: 30px; min-width: 0; font-size: var(--fs-caption); color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--line-strong); border-radius: var(--r-control); }
+.db-grid-slot { display: grid; align-items: center; min-height: 36px; }
+.db-grid-slot > * { grid-area: 1 / 1; min-width: 0; }
+.db-grid-slot:has([data-db-grid-tools]:not([hidden])) > .db-hint { visibility: hidden; }
+.db-drivers .db-grid-slot [data-db-grid-tools] { align-items: center; }
+.db-grid-slot [data-db-grid-count] { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.db-grid-slot [data-db-grid-error]:not([hidden]) { max-width: 100%; }
+.db-drivers [data-db-cell] { position: relative; min-width: 92px; }
+.db-drivers [data-db-cell="arrival_date"] { min-width: 150px; }
+.db-drivers [data-db-cell="extra_fee"] { min-width: 136px; }
+.db-drivers [data-db-line-total] { min-width: 106px; }
+.db-drivers [data-db-cell] .db-search { position: absolute; inset: 0; width: 100%; height: 100%; text-align: right; padding: 2px 8px; box-sizing: border-box; background: var(--bg-surface); border-radius: 0; color: var(--text-primary); font-size: inherit; }
+.db-drivers [data-db-cell] .db-search:focus { outline: 2px solid var(--status-info); outline-offset: -2px; }
+.db-drivers [data-db-cell]:has([data-db-reason]:not([hidden])) .db-search:first-of-type { width: 43%; }
+.db-drivers [data-db-cell] [data-db-reason] { left: 43%; width: 57%; text-align: left; }
+.db-drivers [data-db-cell] [data-db-reason][hidden], .db [data-db-manual-target][hidden] { display: none; }
+.db-drivers [data-db-cell]:has(input) > :is(span:not(.bdp), button, small) { visibility: hidden; }
+.db-drivers [data-db-cell] > .bdp { position: absolute; inset: 0; }
+.db-drivers [data-db-cell] .bdp-trigger { height: 100%; min-width: 0; min-height: 0; padding-inline: 8px; border-radius: 0; }
+.db-drivers [data-db-cell] .db-search:not(:focus) { background: var(--bg-subtle); }
+.db-drivers .db-cand-head h4 { margin: 0; }
+.db-drivers .db-cand-head { min-height: 36px; }
+.db-drivers [data-db-line] { height: 44px; }
+@media (max-width: 767px) {
+  .db-driver-add select, .db-grid-slot { min-height: 44px; }
+  .db-drivers [data-db-cell] .db-search, .db-driver-add select { font-size: 16px; }
 }
