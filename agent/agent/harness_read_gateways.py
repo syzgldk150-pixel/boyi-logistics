@@ -217,7 +217,7 @@ class ReadOnlyHarnessGateway:
             or payload.get("waybill_no")
             or payload.get("bill_code") or ""
         ).strip()
-        if actual and actual != number:
+        if payload.get("found") is False or (actual and actual != number):
             return {"可用": True, "找到": False, "运单号": number}
         routes = []
         for row in payload.get("route_rows", ()) if isinstance(payload.get("route_rows"), list) else ():
@@ -231,7 +231,7 @@ class ReadOnlyHarnessGateway:
                         or row.get("create_time")
                         or row.get("operate_time")
                     ),
-                    "网点": _text(row.get("site_name") or row.get("scan_site"), limit=120),
+                    "网点": _text(row.get("site_name") or row.get("scan_site") or row.get("scan_station"), limit=120),
                     "状态": _status(row.get("status") or row.get("status_text")),
                     "说明": _text(
                         row.get("description") or row.get("content") or row.get("message"),

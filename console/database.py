@@ -252,8 +252,7 @@ MANUAL_WAYBILL_EDIT_LABELS = {
     "receipt_required": "需要回单",
 }
 MANUAL_WAYBILL_EDIT_FIELDS = tuple(MANUAL_WAYBILL_EDIT_LABELS)
-# Platform waybill a Boyi manual waybill may be linked to for tracking. Best
-# tracking is not connected yet; the link is still saved and shown.
+# Platforms available for a Boyi waybill's live tracking link.
 WAYBILL_LINK_PLATFORMS = {"ronghui": "融辉", "yunda": "韵达", "best": "百世"}
 # Linked platforms whose synced waybills carry a route status; Best has none.
 _LINKED_ROUTE_PLATFORMS = ("ronghui", "yunda")
@@ -2301,10 +2300,13 @@ class DocumentRepository:
         linked_no = str(data.get("linked_waybill_no") or "")
         data["linked_text"] = waybill_link_text(linked_platform, linked_no)
         data["linked_status_note"] = self._linked_status_note(data, status)
+        tracking = {"tracking_number": data.get("waybill_no", "")}
         if linked_platform and linked_no:
-            data["tracking_url"] = "/tracking?" + urlencode({"tracking_number": linked_no, "provider": linked_platform})
-        else:
-            data["tracking_url"] = f"/tracking?tracking_number={data.get('waybill_no', '')}"
+            tracking = {"tracking_number": linked_no, "provider": linked_platform}
+        elif data.get("source") in WAYBILL_LINK_PLATFORMS:
+            # A known source takes precedence over numeric prefix detection.
+            tracking["provider"] = data["source"]
+        data["tracking_url"] = "/tracking?" + urlencode(tracking)
         return data
 
     @staticmethod

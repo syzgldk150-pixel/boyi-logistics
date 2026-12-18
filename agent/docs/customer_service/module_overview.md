@@ -4,7 +4,7 @@ type: 模块文档
 tags: [客服系统, 问题件, 融辉, 韵达, 原页接口, Console, Agent]
 related: [../code_navigation_index.md, ../project_overview.md]
 status: active
-updated: 2026-12-15
+updated: 2026-12-18
 ---
 
 # 客服系统模块说明
@@ -97,7 +97,7 @@ updated: 2026-12-15
 方案见用户确认的《博益 AI 能力接入方案》阶段 1；共用 AI 调用入口见 [代码定位索引](../code_navigation_index.md) 的“AI 任务网关”。
 
 - 打开需要处理的问题件时，Console 经 `/customer-service/problems/ai-suggest` 调 Agent `/internal/v1/admin/customer-service/ai/suggest`（`customer_service` 权限）。浏览器只交业务账号、原平台编号、方向、辅助定位的运单号和登记时间以及可选的重新生成标记，Agent 到原平台读这条问题件，不信任浏览器提交的问题内容；读到的不是这一条时拒绝。
-- 依据由组合根 `agent/customer_service_ai_composition.py` 注入，全部只读：本地运单（隐去姓名、电话，地址中的数字隐去）、近期仓库扫描、实时物流轨迹、飞书知识库（按问题类型在两个授权空间做原文检索，摘录命中段落）。单个来源失败时的首次人工建议与复用规则见[同一问题件复用建议](#同一问题件复用建议)。
+- 依据由组合根 `agent/customer_service_ai_composition.py` 注入，全部只读：本地运单（隐去姓名、电话，地址中的数字隐去）、近期仓库扫描、按问题件来源平台查询的实时物流轨迹（同号段不跨平台推断）、飞书知识库（按问题类型在两个授权空间做原文检索，摘录命中段落）。单个来源失败时的首次人工建议与复用规则见[同一问题件复用建议](#同一问题件复用建议)。
 - 模型只能从 `cs_scenarios` 的固定场景中选择，并起草回复；回复中的时间、单号必须能在依据中找到，不能出现“保证、一定、绝对”等承诺，否则不采用（`shared/customer_service_ai.py` 的 `validate_suggestion`）。每次调用都记入 `ai_task_runs`，建议保存在 `cs_suggestions`。
 - 场景分档：案例少于 3 个的场景为“新问题”（L0），AI 只整理依据、不代写回复（草稿保留在记录里）；满 3 个后为“AI 建议”（L1），回复框预先填好草稿，只在回复框为空时填入。破损、丢件/赔付为锁定场景，AI 只给参考，永远不会进入自动处理。
 - 回复仍由人点“回复处理”经原有直接业务接口发出，回复链路和写后核验不变。回复成功后，Console 再调 `/internal/v1/admin/customer-service/ai/cases` 把这次回复存为案例（`cs_cases`，按浏览器请求 UUID 幂等；账号用服务端为这次回复核定的业务账号），并记下 AI 建议是被采纳、修改还是没用上；存案例失败只提示，不撤销已发出的回复。

@@ -13,6 +13,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 from agent.tracking_number_validation import validate_tracking_number
+from shared.redaction import redact_text
 from tools.feishu_cli_tool import _spreadsheet_sheet_ref_map, feishu_operation
 from tools.phase7_sync_common import get_workflow_resource, tms_auth_error_result
 from tools.phase7_mysql_store import get_waybill_tracking_cache
@@ -464,16 +465,13 @@ def run_track_waybill(params: dict[str, Any]) -> dict[str, Any]:
         return validation.error_result()
     tracking_number = validation.tracking_number
 
-    request_params = dict(params)
-    request_params["tracking_number"] = tracking_number
-    if validation.provider and not request_params.get("provider"):
-        request_params["provider"] = validation.provider
+    request_params = {**params, **validation.params()}
     # Routes must not depend on customer decryption, which Ronghui refuses when
     # the login site has not scanned the bill; the masked recipient is filled
     # afterwards from the cache or query_waybill_detail (kept masked if refused).
     # Yunda decrypts with getOriginalData and keeps the route when that fails,
     # so its recipient phone and address are read decrypted in the same query.
-    if str(request_params.get("provider") or "").strip().lower() != "yunda":
+    if validation.provider not in {"yunda", "best"}:
         request_params.setdefault("decrypt_masked", False)
     request_body = {
         "params": request_params,
@@ -482,15 +480,30 @@ def run_track_waybill(params: dict[str, Any]) -> dict[str, Any]:
     }
     tms_result = call_http_service("/tms/tracking_query", request_body)
     if auth_error := tms_auth_error_result(tms_result):
+        if validation.provider == "best":
+            return {"error": auth_error["error"], "error_code": auth_error["error_code"], "provider": "best"}
         return auth_error
-    payload = _extract_payload(tms_result)
-    if payload is None:
-        return {"error": "tracking_query 返回格式异常", "raw": tms_result}
-    if payload.get("ok") is False or payload.get("error"):
-        return {
-            "error": str(payload.get("error") or payload.get("message") or "单号查询失败"),
-            "raw": payload,
-        }
+    payload = _extract_payload(tms_result) or {}
+    # dispatch can return a failed envelope with an empty data object.
+    if isinstance(tms_result, dict) and (
+        tms_result.get("ok") is False or tms_result.get("error") or payload.get("ok") is False or payload.get("error")
+    ):
+        error = tms_result.get("error") or payload.get("error")
+        code = tms_result.get("error_code") or payload.get("error_code")
+        if isinstance(error, dict):
+            code = error.get("code") or code
+            error = error.get("message")
+        reason = error or tms_result.get("message") or payload.get("message") or "单号查询失败"
+        return {"error": redact_text(reason)[:300], **({"error_code": code} if code else {})}
+    if not payload:
+        return {"error": "tracking_query 返回格式异常"}
+    if validation.provider == "best" or payload.get("type") == "best":
+        if payload.get("type") != validation.provider or payload.get("tracking_number") != tracking_number:
+            return {"error": "查询返回的平台或单号与请求不一致。"}
+        if not isinstance(payload.get("route_rows"), list):
+            return {"error": "百世快运返回的轨迹格式异常。"}
+        # Existing local caches and arrival sheets are keyed by number only.
+        return payload
     enriched = _merge_waybill_cache(payload, tracking_number)
     enriched = _merge_feishu_arrival_if_needed(enriched, tracking_number)
     return _merge_waybill_detail_if_needed(enriched, tracking_number, params)

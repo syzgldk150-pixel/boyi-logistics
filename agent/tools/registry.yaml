@@ -91,7 +91,7 @@ tools:
         - observed_at
     postconditions:
       - authoritative_result_returned
-    description: "单号物流轨迹查询：融辉 R/RC/200 单号、韵达纯数字单号、000 专线单号统一入口"
+    description: "单号物流轨迹查询：融辉 R/RC/200 单号、百世快运主单和子单、韵达数字单号、000 专线单号统一入口"
     input_schema:
       type: object
       additionalProperties: false
@@ -101,8 +101,8 @@ tools:
           description: "要查询的单号，如 R00014513348、977808459"
         provider:
           type: string
-          enum: [ronghui, yunda, zhuanxian]
-          description: "可选，指定物流系统；不传时按单号自动识别"
+          enum: [ronghui, yunda, best, zhuanxian]
+          description: "可选，百世快运用 best，韵达用 yunda。不传时按单号自动识别"
       required: [tracking_number]
     output_schema:
       type: object

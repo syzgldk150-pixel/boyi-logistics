@@ -1173,10 +1173,12 @@ def test_composition_checks_directory_versions_deduplicates_scans_and_rejects_fa
         monkeypatch.setattr(wiring, "build_problem_source", problems.source)
         monkeypatch.setattr(wiring, "execution_capability_scope", lambda *args, **kwargs: nullcontext())
         monkeypatch.setattr(wiring, "list_scan_times_for_tracking", lambda _: scans)
-        monkeypatch.setattr(wiring, "run_track_waybill", lambda _: tracking)
+        tracking_calls = []
+        monkeypatch.setattr(wiring, "run_track_waybill", lambda params: tracking_calls.append(params) or tracking)
         runtime = SimpleNamespace(memory=SimpleNamespace(connection_factory=lambda: pytest.fail("unexpected connection")))
         service = wiring.build_customer_service_ai(runtime, AITaskGateway(model, audit))
         item = await service.suggest(*_REUSE_KEY)
+        assert tracking_calls[0]["provider"] == PROBLEM["platform"]
         assert item["evidence"][1]["text"].count("扫描") == 1
         assert (await service.suggest(*_REUSE_KEY))["reused"] and len(searches) == 1
         document["edit_time"] = "2"

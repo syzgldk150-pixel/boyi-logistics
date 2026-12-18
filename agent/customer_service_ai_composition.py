@@ -106,15 +106,17 @@ def build_customer_service_ai(runtime: Any, gateway: AITaskGateway) -> CustomerS
                  for row in rows]
         return [{"source": "仓库扫描", "text": "；".join(list(dict.fromkeys(lines))[-10:])}]
 
-    def _track(number: str) -> dict[str, Any]:
+    def _track(number: str, platform: str) -> dict[str, Any]:
         with execution_capability_scope("track_waybill", ttl_seconds=60):
-            return run_track_waybill({"tracking_number": number, "timeout_sec": 20, "client_timeout_sec": 22})
+            # A problem already identifies its carrier. Numeric ranges can overlap.
+            return run_track_waybill({"tracking_number": number, "provider": platform,
+                                      "timeout_sec": 20, "client_timeout_sec": 22})
 
     async def tracking(problem: Mapping[str, Any]) -> list[dict[str, str]]:
         number = problem.get("waybill_no")
         if not number:
             return []
-        payload = await asyncio.to_thread(_track, number)
+        payload = await asyncio.to_thread(_track, number, problem["platform"])
         if not payload or payload.get("error") or payload.get("success") is False:
             raise ValueError("物流轨迹读取失败")
         text = format_track_waybill_reply({"success": True, "data": payload})

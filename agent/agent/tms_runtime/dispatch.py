@@ -249,10 +249,12 @@ def _prepare_target(name: str, params: dict[str, Any], require_account: bool):
         default_system = TARGET_ACCOUNT_SYSTEMS.get(name, "")
         if name == "tracking_query":
             from agent.tms_runtime.scripts.tracking_query import _resolve_tracking_number, detect_tracking_provider
-            provider = str(input_params.get("provider") or "").strip().lower()
-            if provider not in {"ronghui", "yunda", "zhuanxian"}:
-                provider = detect_tracking_provider(_resolve_tracking_number(input_params))
-            default_system = provider if provider in {"ronghui", "yunda"} else ""
+            provider = detect_tracking_provider(_resolve_tracking_number(input_params), input_params.get("provider"))
+            default_system = provider if provider in {"ronghui", "yunda", "best"} else ""
+            if provider == "best" and any(input_params.get(key) for key in (
+                "session_profile", "account_id", "accountId", "account_purpose", "accountPurpose",
+            )):
+                raise TMSAuthStateError("ACCOUNT_BINDING_INVALID", "百世查单使用后台默认账号，不能指定其他会话。")
         elif name == "customer_service_problem":
             default_system = str(input_params.get("platform") or "")
         effective_params = resolve_account_params(
@@ -260,6 +262,8 @@ def _prepare_target(name: str, params: dict[str, Any], require_account: bool):
             default_system=default_system,
             default_purpose=TARGET_ACCOUNT_PURPOSES.get(name, ""),
         )
+        if default_system == "best" and not effective_params.get("account_id"):
+            raise TMSAuthStateError("ACCOUNT_NOT_FOUND", "请先在后台业务账号中启用百世快运账号并扫码登录。")
         if require_account and default_system and not effective_params.get("account_id"):
             raise TMSAuthStateError("AUTH_REQUIRED", "该业务查询未能确定实际业务账号，请检查账号设置。")
     for role_binding in TARGET_ACCOUNT_ROLE_FIELDS.get(name, []):

@@ -4,7 +4,7 @@ type: 模块文档
 tags: [Agent自动化, 飞书触发器, 直达指令, pending状态机, 登录恢复, TMS自动化]
 related: [../project_overview.md, ../code_navigation_index.md, ../ai_service/module_overview.md]
 status: active
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 ## 当前执行边界
@@ -238,10 +238,12 @@ Feishu WebSocket 启动前会尝试获取 MySQL 租约 `logistics_agent_feishu_w
 ## 单号查询
 
 - `track_waybill` 直达查询由 `agent/direct_readers.py` 与组合根注入 reader 执行，复用 `tools/track_waybill_tool.py` 的协议封装，不创建 Command/Run。
-- 文本入口在 `agent/direct_tool_router.py`：裸单号、`查单号 <单号>`、`查物流 <单号>`、`韵达 <单号>`；先经 `agent/tracking_number_validation.py` 本地格式预检，格式错误直接回复 `单号查询失败：单号格式错误...`，不启动工具、不进入 LLM、不访问外部接口。`R/RC/200` 识别为融辉，`000` 识别为专线，其它纯数字识别为韵达。
+- 飞书、微信和后台助手可以直接发送单号，也支持 `查单号 <单号>`、`查物流 <单号>`、`百世 <单号>`、`韵达 <单号>`。`agent/direct_tool_router.py` 先用 `agent/tracking_number_validation.py` 校验格式，错误直接提示。指定平台或从后台已绑定的运单进入时，按指定平台查询。
+- 裸单号按 `R/RC/200` 识别融辉，`000` 识别专线。百世快运自动识别范围由 `shared/tracking_numbers.py` 统一维护，包括 8 开头的 10 位主单、82 开头的 11 位主单和 14 位子单。其他数字默认查韵达。其他号段的 10 位、11 位或 14 位百世单可加“百世”前缀。一次只查一个平台，查不到不会转到其他平台。
+- 百世快运复用业务账号页设置的百世默认账号及微信扫码登录态。`agent/tms_runtime/scripts/best_waybill_tracking.py` 向百世 V5 的 `/ltlv5-war/web/transOrder/searchTransOrderTrace` 提交只含本票单号的 `codeList`。仅接受成功响应里唯一匹配的记录。主单核对 `transOrderVo.code`，按 `scanList[].scanCode` 拆分主单轨迹和 `subCodeList` 中各件的最新扫描。直接查子单只展示该件扫描，不套用整票签收状态。收货资料仅取本次原站结果，不读其他平台的同号缓存。成功返回空列表表示未查到单号，有单无扫描则保留运单摘要。登录失效需在后台重新扫码，接口异常、字段缺失或单号不一致会明确报错。
 - 融辉：扫描轨迹、运单详情和子单详情均来自融辉 TMS 原页/接口适配器。扫描接口必须携带“快件跟踪”菜单页 `authenticationKey/pageId` 和真实 `Referer`；`FIND_SACN_TRACK_BY_CODE_MAIN` 为空但普通扫描接口有同一主单 `BILL_CODE` 行时，按精确主单号筛选普通扫描行。实时到货进度从 `FIND_SACN_TRACK_BY_CODE` 取每个子单最新扫描，按完整主单前缀、四位数字子单后缀、当前到达网点及明确到达类扫描（`到件`/`到达`/`卸车`）去重统计，优先于数据库和飞书历史缓存；缺少明确到达值时显示“无数据”，只有来源明确的零值才显示 `0 件`。
 - 韵达：只调用 `ky_inms/public/index.php/system/mail/list.html`，无浏览器回退或旧端点探测；同一响应的 `logistics` 节点映射为 `waybill_stub`/`waybill_info` 供 Console 运单详情展示。`list.html` 返回脱敏收寄件人/电话时追加原页“小眼睛”接口 `system/mail/getOriginalData.html`，用明文 `Sender_*`/`Buyer_*` 字段覆盖，失败时保留 `list.html` 的轨迹和详情。目的网点字段名为 `Buyer_Destination_Dot_Code`/`Destination_Dot_Code` 但值是网点名称时按名称处理；货物信息摘要包含派送方式。查询复用项目绑定的韵达账号登录态和 `/admin/accounts/{account_id}/*` 恢复流程。
-- 回复格式由 `format_track_waybill_reply` 生成：首行 `查询单号：xxx`，后续为 `【时间 状态】描述`；默认展示全部轨迹，超过飞书文本长度时保留最新记录并提示截断。飞书摘要的其他展示规则见 `agent/feishu/CLAUDE.md`。
+- 回复格式由 `format_track_waybill_reply` 生成：首行显示查询单号，随后展示最新路由、最初开单路由和货物摘要。百世显示最新和最早扫描，只有一条时只展示一次。飞书摘要的其他展示规则见 `agent/feishu/CLAUDE.md`。
 
 ## 分批及有发未到问题件
 

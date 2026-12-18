@@ -3,29 +3,12 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
+from agent.tms_runtime.scripts import best_waybill_tracking
 from agent.tms_runtime.scripts import ronghui_tms_tracking
 from agent.tms_runtime.scripts import yunda_waybill_tracking
-
-
-RONGHUI_RE = re.compile(r"^(RC|R\d|200)", re.IGNORECASE)
-
-
-def _clean_str(value: Any) -> str:
-    if value is None:
-        return ""
-    return str(value).strip()
-
-
-def normalize_tracking_number(value: Any) -> str:
-    text = _clean_str(value)
-    if text.startswith("="):
-        text = text[1:].strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
-        text = text[1:-1].strip()
-    return re.sub(r"\s+", "", text)
+from agent.tracking_number_validation import infer_tracking_provider, normalize_tracking_number
 
 
 def _resolve_tracking_number(params: dict[str, Any]) -> str:
@@ -54,17 +37,11 @@ def _resolve_tracking_number(params: dict[str, Any]) -> str:
     return ""
 
 
-def detect_tracking_provider(tracking_number: str) -> str:
-    code = normalize_tracking_number(tracking_number)
-    if not code:
-        return ""
-    if RONGHUI_RE.match(code):
-        return "ronghui"
-    if code.startswith("000"):
-        return "zhuanxian"
-    if re.fullmatch(r"\d+", code):
-        return "yunda"
-    return ""
+def detect_tracking_provider(tracking_number: str, provider: Any = "") -> str:
+    hint = str(provider or "").strip().lower()
+    if hint in {"ronghui", "yunda", "best", "zhuanxian"}:
+        return hint
+    return infer_tracking_provider(tracking_number)
 
 
 def _zhuanxian_response(tracking_number: str) -> dict[str, Any]:
@@ -87,10 +64,9 @@ def query_tracking(params: dict[str, Any]) -> dict[str, Any]:
     if not tracking_number:
         return {"ok": False, "error": "缺少运单号"}
 
-    provider = str(params.get("provider") or "").strip().lower()
-    if provider not in {"ronghui", "yunda", "zhuanxian"}:
-        provider = detect_tracking_provider(tracking_number)
-
+    provider = detect_tracking_provider(tracking_number, params.get("provider"))
+    if provider == "best":
+        return best_waybill_tracking.run_once({**params, "tracking_number": tracking_number})
     if provider == "ronghui":
         return ronghui_tms_tracking.run_once({**params, "tracking_number": tracking_number})
     if provider == "yunda":
@@ -102,7 +78,7 @@ def query_tracking(params: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "ok": False,
-        "error": "无法识别单号类型，请输入 R/RC/200 开头的融辉单号、纯数字韵达单号或 000 开头的专线单号",
+        "error": "无法识别单号类型，请输入 R/RC/200 开头的融辉单号、百世快运单号、纯数字韵达单号或 000 开头的专线单号",
     }
 
 

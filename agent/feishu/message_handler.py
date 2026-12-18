@@ -54,6 +54,7 @@ from agent.orchestration.agent_confirmation import (
 )
 from agent.orchestration.models import Actor, ActorType, OrchestrationError
 from agent.tms_runtime.account_contracts import PRICE_SESSION_PROFILE
+from agent.tracking_number_validation import validate_tracking_number
 from feishu.fixed_entrypoint_router import (
     dispatch_fixed_feishu_command,
     invoke_fixed_preview,
@@ -1035,10 +1036,11 @@ def _auth_session_for_tool(tool_name: str, params: dict[str, Any] | None = None)
     if normalized == "get_price":
         return "price"
     if normalized == "track_waybill":
-        provider = str(params.get("provider") or "").strip().lower()
-        tracking_number = str(params.get("tracking_number") or "").strip()
-        if provider == "yunda" or (tracking_number.isdigit() and not tracking_number.startswith(("000", "200"))):
-            return "yunda"
+        provider = validate_tracking_number(
+            params.get("tracking_number"), provider_hint=params.get("provider")
+        ).provider
+        if provider in {"best", "yunda"}:
+            return provider
     if normalized == "sync_yunda_dispatch_forecast" or normalized.startswith("yunda_"):
         return "yunda"
     if normalized == "self_pickup_problem_upload":
@@ -1113,6 +1115,8 @@ def _auth_session_for_result(
         if account_id and account_id.replace("_", "").replace("-", "").isalnum():
             return f"{ACCOUNT_AUTH_SESSION_PREFIX}{account_id}"
         provider = str(item.get("provider") or "").strip().lower()
+        if provider == "best":
+            return "best"
         if provider in {"yunda", "韵达"}:
             return "yunda"
         if provider in {"ronghui", "融辉", "price", "大祥"}:
@@ -1664,8 +1668,13 @@ async def _handle_auth_result(
     resume_params: dict[str, Any],
 ) -> bool:
     state = _auth_state(result)
+    if not state:
+        return False
     auth_session = _auth_session_for_result(resume_tool, resume_params, result)
-    if state and await _auth_session_currently_authenticated(auth_session):
+    if auth_session == "best":
+        # Best uses WeChat QR login. Keep the reader's instructions and skip SMS recovery.
+        return False
+    if await _auth_session_currently_authenticated(auth_session):
         logger.warning(
             "Suppressing auth recovery because forced admin status is authenticated. tool=%s session=%s state=%s",
             resume_tool,

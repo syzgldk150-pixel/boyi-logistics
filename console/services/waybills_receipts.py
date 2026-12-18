@@ -5,6 +5,7 @@ import ssl
 from console.app_support import *  # noqa: F403
 from console.services.business_calls import call_business
 from console.services.waybill_printing import PLATFORM_LABEL_SOURCES, build_waybill_print_data, platform_print_target
+from shared.tracking_numbers import BEST_TRACKING_PATTERN
 
 
 # One live provider query per (source, date range) at a time; identical
@@ -76,6 +77,7 @@ class WaybillsReceiptsServiceMixin:
             initial_tracking_number=query.get("tracking_number", [""])[0].strip(),
             # Set by a Boyi waybill's linked platform waybill; unknown values are ignored.
             initial_provider=self._tracking_provider(query.get("provider", [""])[0]),
+            best_tracking_pattern=BEST_TRACKING_PATTERN,
             message=query.get("message", [""])[0],
             message_kind=query.get("kind", ["info"])[0],
         )
@@ -1613,11 +1615,6 @@ class WaybillsReceiptsServiceMixin:
             self._send_json(handler, HTTPStatus.BAD_REQUEST, {"error": "请输入运单号"})
             return
         provider = self._tracking_provider(body.get("provider"))
-        if provider == "best":
-            self._send_json(handler, HTTPStatus.UNPROCESSABLE_ENTITY, {
-                "error": f"百世运单 {tracking_number} 的轨迹查询暂未接入，请先在百世系统中查询。",
-            })
-            return
         # The tracking page asks for routes first with `decrypt_masked: false`,
         # so a refused customer decryption never hides the routes.
         params = {"tracking_number": tracking_number, "decrypt_masked": body.get("decrypt_masked") is not False}

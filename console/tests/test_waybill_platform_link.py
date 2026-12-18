@@ -90,7 +90,16 @@ def test_linked_row_tracks_the_platform_number():
     assert plain["linked_text"] == "" and plain["tracking_url"] == "/tracking?tracking_number=BY00008"
 
 
-def test_tracking_query_passes_linked_provider_and_stops_for_best():
+def test_tracking_link_keeps_known_provider_even_when_number_matches_another_platform():
+    repository = DocumentRepository.__new__(DocumentRepository)
+    row = repository._row_to_waybill({"id": 7, "source": "yunda", "waybill_no": "82900000001"})
+    assert parse_qs(urlparse(row["tracking_url"]).query) == {"tracking_number": ["82900000001"], "provider": ["yunda"]}
+    row = repository._row_to_waybill({"id": 8, "source": "manual", "waybill_no": "BY00008",
+                                      "linked_platform": "best", "linked_waybill_no": "82900000001"})
+    assert parse_qs(urlparse(row["tracking_url"]).query) == {"tracking_number": ["82900000001"], "provider": ["best"]}
+
+
+def test_tracking_query_passes_linked_provider_to_business_service():
     app = build_app()
     with patch("console.services.waybills_receipts.call_business",
                return_value={"ok": True, "data": {"ok": True}}) as call:
@@ -98,10 +107,13 @@ def test_tracking_query_passes_linked_provider_and_stops_for_best():
         app._handle_tracking_query(handler)
         assert call.call_args.args[2] == {"tracking_number": "4321098765", "decrypt_masked": True, "provider": "yunda"}
 
-        best = JsonHandler({"tracking_number": "BEST0001", "provider": "best"})
+        tracking = {"type": "best", "tracking_number": "82900000001", "route_rows": []}
+        call.return_value = {"ok": True, "data": tracking}
+        best = JsonHandler({"tracking_number": "82900000001", "provider": "best", "account_id": "untrusted"})
         app._handle_tracking_query(best)
-        assert best.status == 422 and "百世" in best.result()["error"]
-        assert call.call_count == 1
+        assert best.status == 200 and best.result() == tracking
+        assert call.call_args.args[2] == {"tracking_number": "82900000001", "decrypt_masked": True, "provider": "best"}
+        assert call.call_count == 2
 
         plain = JsonHandler({"tracking_number": "R12345678901", "provider": "unknown"})
         app._handle_tracking_query(plain)

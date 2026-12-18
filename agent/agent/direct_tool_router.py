@@ -18,7 +18,8 @@ PRICE_PREFIX_RE = re.compile(r"^\s*(?:三平台报价|报价|价格)(?:查询)?\
 QUOTE_PLUGIN_COMMAND = "三平台报价"
 PRICE_SPLIT_RE = re.compile(r"[，,；;]")
 TRACKING_QUERY_RE = re.compile(
-    r"^\s*(?P<prefix>查(?:单号|运单|物流|快递)|单号查询|运单查询|物流查询|韵达|融辉)\s*[:：]?\s*(?P<code>[A-Za-z0-9]+)\s*$",
+    r"^\s*(?P<prefix>查(?:单号|运单|物流|快递)|单号查询|运单查询|物流查询|韵达|融辉|查?百世(?:快运)?(?:单号|运单|物流)?)"
+    r"\s*[:：]?\s*(?P<code>[A-Za-z0-9]+)\s*$",
     re.IGNORECASE,
 )
 BARE_TRACKING_RE = re.compile(
@@ -838,7 +839,8 @@ def _format_route_summary(title: str, row: dict[str, Any], payload_type: str) ->
         lines.append(f"网点信息：{station}")
     lines.append(f"扫描时间：{scan_time or '无数据'}")
     lines.append(f"路由信息：{description}")
-    lines.append(f"货物跟踪查询电话：{contact or '无数据'}")
+    if contact or payload_type != "best":
+        lines.append(f"货物跟踪查询电话：{contact or '无数据'}")
     return "\n".join(lines)
 
 
@@ -1085,6 +1087,26 @@ def format_track_waybill_reply(result: dict[str, Any]) -> str:
         payload.get("route_rows")
         or payload.get("tracks")
     )
+    payload_type = _clean_reply_text(payload.get("type"))
+    if payload_type == "best":
+        if payload.get("found") is False:
+            lines.append(f"百世快运未查到该单号，请核对单号。如为韵达件，请发送“韵达 {tracking_number}”。")
+            return "\n\n".join(lines)
+        lines[0] += "（百世快运）"
+        if rows:
+            # Multiple events can share a timestamp. Preserve all tied scans.
+            newest, oldest = rows[0].get("scan_time"), rows[-1].get("scan_time")
+            for row in rows:
+                when = row.get("scan_time")
+                if when == newest or when == oldest:
+                    title = "最新路由" if when == newest else "最早路由"
+                    lines.append(_format_route_summary(title, row, payload_type))
+        else:
+            lines.append("百世快运暂无扫描记录。")
+        if _waybill_stub(payload):
+            lines.append(_format_waybill_summary(payload))
+        return _fit_feishu_text(lines, len(rows))
+
     if not rows:
         contact = payload.get("contact")
         if isinstance(contact, dict) and contact.get("note"):
@@ -1093,7 +1115,6 @@ def format_track_waybill_reply(result: dict[str, Any]) -> str:
         lines.append("暂无路由信息")
         return "\n\n".join(lines)
 
-    payload_type = _clean_reply_text(payload.get("type"))
     opening_route = _oldest_opening_route(rows)
     for index, row in enumerate(_latest_route_rows_for_reply(rows, payload_type)):
         lines.append(_format_route_summary(_latest_route_title(index), row, payload_type))

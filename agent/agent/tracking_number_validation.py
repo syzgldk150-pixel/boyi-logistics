@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from shared.tracking_numbers import BEST_CHILD_LENGTH, BEST_MAIN_LENGTHS, BEST_TRACKING_PATTERN
+
 INVALID_TRACKING_NUMBER_CODE = "INVALID_TRACKING_NUMBER"
 RONGHUI_R_LENGTH_ERROR = "单号格式错误：R 开头融辉单号应为 R+11位主单或 R+15位子单，请检查是否多输/少输数字。"
 
@@ -51,6 +53,8 @@ def normalize_tracking_number(value: Any) -> str:
 
 def _provider_from_hint(value: Any) -> str:
     hint = _clean_str(value).lower()
+    if "百世" in hint or hint == "best":
+        return "best"
     if "韵达" in hint or "yunda" in hint:
         return "yunda"
     if "融辉" in hint or "ronghui" in hint or hint == "r7":
@@ -68,6 +72,8 @@ def infer_tracking_provider(tracking_number: Any) -> str:
         return "ronghui"
     if code.startswith("000"):
         return "zhuanxian"
+    if re.fullmatch(BEST_TRACKING_PATTERN, code):
+        return "best"
     if re.fullmatch(r"\d+", code):
         return "yunda"
     return ""
@@ -133,8 +139,12 @@ def validate_tracking_number(tracking_number: Any, *, provider_hint: Any = "") -
 
     if provider == "ronghui":
         return _validate_ronghui(code)
+    if provider == "best":
+        if code.isdigit() and len(code) in (*BEST_MAIN_LENGTHS, BEST_CHILD_LENGTH):
+            return TrackingNumberValidation(code, "best")
+        return _invalid(code, "best", "单号格式错误：百世快运单号应为 10 位、11 位主单或 14 位子单，请检查数字。")
     if provider == "yunda":
         return _validate_yunda(code)
     if provider == "zhuanxian":
         return _validate_zhuanxian(code)
-    return _invalid(code, "", "单号格式错误：无法识别单号类型，请输入 R/RC/200 开头的融辉单号、纯数字韵达单号或 000 开头的专线单号。")
+    return _invalid(code, "", "单号格式错误：无法识别单号类型，请输入 R/RC/200 开头的融辉单号、百世快运单号、纯数字韵达单号或 000 开头的专线单号。")

@@ -75,7 +75,7 @@
     color: var(--muted);
     text-align: center;
   }
-  .tracking-state .feather { width: 40px; height: 40px; stroke-width: 1.5; opacity: 0.6; }
+  .tracking-state > .feather { width: 40px; height: 40px; stroke-width: 1.5; opacity: 0.6; }
   .tracking-state p { margin: 0; font-size: var(--fs-body); font-weight: 500; }
   .tracking-state--error .feather { color: var(--danger); opacity: 1; }
   .tracking-state--loading .tracking-spinner {
@@ -324,7 +324,6 @@
     background: var(--canvas);
     color: var(--accent);
     margin-bottom: -1px;
-    padding-bottom: 12px;
   }
   .shipment-tab-panel { padding-top: 0; }
   .shipment-hero-stats {
@@ -792,7 +791,7 @@
   .tracking-recent-label { color: var(--text-muted); font-size: var(--fs-label); font-weight: 400; }
   .tracking-recent-chip { min-height: 26px; height: 26px; padding: 0 10px; border-color: var(--line-default); border-radius: var(--r-control); font: 400 var(--fs-label)/1 var(--font-num); color: var(--text-primary); }
   .tracking-state { min-height: 420px; justify-content: center; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); padding: 32px 16px; gap: 6px; }
-  .tracking-state .feather { width: 40px; height: 40px; stroke-width: 1.1; opacity: 1; color: var(--text-tertiary); }
+  .tracking-state > .feather { width: 40px; height: 40px; stroke-width: 1.1; opacity: 1; color: var(--text-tertiary); }
   .tracking-state p { color: var(--text-muted); font-size: var(--fs-label); font-weight: 400; }
   .tracking-state p:first-of-type { color: var(--text-primary); font-size: var(--fs-section); font-weight: 500; }
   .tracking-result-panel { padding: 0; border-color: var(--line-default); border-radius: var(--r-card); box-shadow: none; overflow: hidden; }
@@ -815,6 +814,7 @@
   .tracking-table th { height: 38px; padding: 0 16px; background: var(--fill-nodata); color: var(--text-secondary); font-size: var(--fs-label); border-bottom: 1px solid var(--line-default); vertical-align: middle; }
   .tracking-table td { height: 58px; padding: 10px 16px; border-bottom-color: var(--line-row); color: var(--text-primary); vertical-align: middle; line-height: 1.5; }
   .tracking-table .mono { font-family: var(--font-num); }
+  #shipmentChildren .tracking-table .mono { white-space: normal; overflow-wrap: anywhere; }
   .tracking-table tr.is-latest td { background: transparent; font-weight: 400; }
   .tracking-table tr.is-latest td:first-child { font-weight: 500; }
   /* 手机（≤767px）：轨迹表不再挤成多列，每条记录一张卡片——时间、网点一行，描述整段换行显示，其余列带列名。 */
@@ -836,6 +836,17 @@
     }
     .tracking-table .route-latest-tag { margin-left: 6px; }
     .tracking-table td[data-empty]:not([data-key="scan_time"]) { display: none; }
+  }
+  @media (max-width: 639px) {
+    /* Leave room for the full number and badge. Wrap the button on narrower phones. */
+    .tracking-input-row { flex-wrap: wrap; gap: 8px; }
+    .tracking-input-wrap { flex: 1 1 220px; gap: 6px; padding: 0 10px; }
+    .tracking-input-wrap .feather { display: none; }
+    .tracking-type-badge { padding: 0 4px; }
+    .tracking-search-btn { flex: 1 0 88px; padding: 0 12px; }
+    .tracking-result-panel--shipment .shipment-tabs { gap: 8px; padding: 0 52px 0 8px; }
+    .tracking-result-panel--shipment .tracking-result-close { top: 1px; right: 4px; }
+    .shipment-tab { font-size: var(--fs-label); }
   }
   .route-latest-tag { height: 18px; line-height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--brand-accent-soft); color: var(--brand-red); font-size: var(--fs-tiny); }
   .tracking-empty { color: var(--text-muted); font-weight: 400; }
@@ -902,7 +913,7 @@
 
 <section class="tracking-page">
   <div class="tracking-search-box">
-    <p class="tracking-search-desc tracking-search-desc--lead">输入运单号自动识别类型，支持融辉单号、韵达单号与专线单号查询</p>
+    <p class="tracking-search-desc tracking-search-desc--lead">输入运单号，自动识别融辉、韵达、百世快运和专线</p>
     <div class="tracking-input-row">
       <div class="tracking-input-wrap">
         <i data-feather="search"></i>
@@ -1042,11 +1053,14 @@
 
   var allSections = [stateEmpty, stateLoading, stateError, resultShipment, resultTimeline, resultContact];
 
+  var bestTrackingPattern = new RegExp({{ best_tracking_pattern | tojson }});
+
   function detectType(v) {
     v = v.trim();
     if (!v) return null;
     if (/^RC/i.test(v) || /^R\d/i.test(v) || /^200/.test(v)) return 'ronghui';
     if (/^000/.test(v)) return 'zhuanxian';
+    if (bestTrackingPattern.test(v)) return 'best';
     if (/^\d+$/.test(v)) return 'yunda';
     return null;
   }
@@ -1218,7 +1232,7 @@
     if (!type) {
       showSection(stateError);
       document.getElementById('errorMsg').textContent =
-        '无法识别单号类型，请输入 R/RC/200 开头的融辉单号、纯数字韵达单号或 000 开头的专线单号';
+        '无法识别单号类型，请输入融辉、韵达、百世快运或专线运单号。';
       feather.replace();
       return;
     }
@@ -1243,6 +1257,11 @@
         return;
       }
 
+      if (type === 'best' && (result.data.type !== 'best' || !Array.isArray(result.data.route_rows))) {
+        showSection(stateError);
+        document.getElementById('errorMsg').textContent = '百世快运轨迹返回格式异常，请稍后重试。';
+        return;
+      }
       syncLocation(trackingNumber, provider);
       rememberRecent(trackingNumber, provider);
       if (result.data.type === 'ronghui_tms' || result.data.type === 'ronghui') {
@@ -1253,11 +1272,8 @@
         if (deferDecrypt && result.data.detail_masked === true) {
           loadDecryptedDetails(token, trackingNumber, provider, result.data);
         }
-      } else if (result.data.type === 'yunda') {
-        renderShipmentResult(result.data, {
-          label: '韵达单号',
-          badgeClass: 'tracking-type-badge tracking-type-badge--yd'
-        });
+      } else if (result.data.type === 'yunda' || result.data.type === 'best') {
+        renderShipmentResult(result.data);
       } else if (result.data.type === 'zhuanxian') {
         renderContact(result.data);
       }
@@ -1324,7 +1340,7 @@
     });
     html += '</tr></thead><tbody>';
     rows.forEach(function(row, rowIndex) {
-      var isLatest = rowIndex === options.latestIndex;
+      var isLatest = options.latestTime ? row.scan_time === options.latestTime : rowIndex === options.latestIndex;
       html += isLatest ? '<tr class="is-latest">' : '<tr>';
       columns.forEach(function(col) {
         var cls = col.mono ? ' class="mono"' : (col.wide ? ' class="wide"' : '');
@@ -1953,6 +1969,14 @@
   }
 
   function routeColumnsForShipment(data) {
+    if (data && data.type === 'best') {
+      return [
+        { label: '扫描网点', key: 'scan_station', width: 180 },
+        { label: '扫描时间', key: 'scan_time', mono: true, width: 300 },
+        { label: '扫描类型', key: 'scan_type', width: 150 },
+        { label: '跟踪记录', key: 'description', wide: true, width: 432 }
+      ];
+    }
     if (data && (data.type === 'ronghui_tms' || data.type === 'ronghui')) {
       return [
         { label: '扫描网点', key: 'scan_station', width: 144 },
@@ -2012,9 +2036,12 @@
   function renderShipmentResult(data, options) {
     options = options || {};
     var routeRows = newestFirst(data.route_rows || []);
-    renderTable(document.getElementById('shipmentRoutes'), routeColumnsForShipment(data), routeRows, '暂无路由信息', {
-      latestIndex: routeRows.length > 1 ? latestRouteIndex(routeRows) : -1
-    });
+    var emptyText = data.type === 'best' && data.found === false ? '百世快运未查到该单号，暂无数据。' : '暂无路由信息';
+    // BEST may report several different events in the same latest second.
+    var latest = data.type === 'best'
+      ? { latestTime: routeRows.length ? routeRows[0].scan_time : '' }
+      : { latestIndex: routeRows.length > 1 ? latestRouteIndex(routeRows) : -1 };
+    renderTable(document.getElementById('shipmentRoutes'), routeColumnsForShipment(data), routeRows, emptyText, latest);
     var model = renderShipmentDetails(data);
     renderShipmentChildren(data);
     renderHeroStats(model);
@@ -2088,9 +2115,18 @@
   document.getElementById('closeShipment').addEventListener('click', resetUI);
   document.getElementById('closeTimeline').addEventListener('click', resetUI);
   document.getElementById('closeContact').addEventListener('click', resetUI);
-  document.querySelectorAll('[data-shipment-tab]').forEach(function(tab) {
+  var shipmentTabs = Array.from(document.querySelectorAll('[data-shipment-tab]'));
+  shipmentTabs.forEach(function(tab, index) {
     tab.addEventListener('click', function() {
       activateShipmentTab(tab.getAttribute('data-shipment-tab'));
+    });
+    tab.addEventListener('keydown', function(event) {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      var step = event.key === 'ArrowLeft' ? -1 : 1;
+      var next = shipmentTabs[(index + step + shipmentTabs.length) % shipmentTabs.length];
+      next.click();
+      next.focus();
     });
   });
 

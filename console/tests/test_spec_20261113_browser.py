@@ -77,8 +77,9 @@ def test_waybill_rows_are_checked_and_exported(app, browser):
         assert not errors
 
 
-def render_tracking(app):
-    return app.template_env.get_template("tracking.html").render(app_title="离线合成测试", initial_tracking_number="")
+def render_tracking(app, query=None):
+    app._render_tracking(object(), query or {})
+    return app._send_html.call_args.args[1]
 
 
 SIGNED_RONGHUI = {
@@ -161,6 +162,86 @@ def test_signed_tracking_shows_sign_block_and_viewer(app, browser):
         page.keyboard.press("Escape")
         page.wait_for_function("!document.getElementById('signViewer').open")
         assert not errors
+
+
+def test_best_tracking_routes_details_children_and_no_record(app, browser):
+    requests, photos = [], []
+    number = "82900000001"
+    child = number + "001"
+    with browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            if parsed.netloc != "console.test":
+                return route.abort()
+            if parsed.path == "/tracking":
+                return route.fulfill(content_type="text/html", body=render_tracking(app, parse_qs(parsed.query)))
+            if parsed.path == "/tracking/query":
+                body = route.request.post_data_json
+                requests.append(body)
+                code = body["tracking_number"]
+                if code == child:
+                    return route.fulfill(json={"type": "best", "tracking_number": child, "found": False, "route_rows": []})
+                if code != number:
+                    return route.fulfill(status=502, json={"error": "百世快运登录失效，请重新扫码。"})
+                return route.fulfill(json={
+                    "type": "best", "tracking_number": number, "summary": {"status": "已签收"},
+                    "waybill_stub": {"goods_name": "合成货物", "pieces": 2, "disp_site": "合成目的站"},
+                    "route_rows": [
+                        {"scan_time": "2026-01-01 08:00:00", "scan_station": "合成始发站",
+                         "scan_type": "开单", "description": "已开单"},
+                        {"scan_time": "2026-01-02 09:00:00", "scan_station": "合成目的站",
+                         "scan_type": "到件", "description": "已到件"},
+                        {"scan_time": "2026-01-02 09:00:00", "scan_station": "合成目的站",
+                         "scan_type": "签收", "description": "已签收"},
+                    ],
+                    "child_detail_rows": [{"child_waybill_no": child, "scan_type": "签收"}],
+                })
+            if parsed.path == "/waybills/photos":
+                photos.append(parsed.path)
+            if not serve_static(route, parsed):
+                route.fulfill(status=404, body="")
+
+        page.route("**/*", serve)
+        page.goto(f"{ORIGIN}/tracking")
+        page.fill("#trackingInput", "8100000001")
+        assert page.inner_text("#typeBadge") == "百世单号"
+        page.fill("#trackingInput", "81000000001")
+        assert page.inner_text("#typeBadge") == "韵达单号"
+        page.fill("#trackingInput", number)
+        assert page.inner_text("#typeBadge") == "百世单号"
+        page.press("#trackingInput", "Enter")
+        latest = page.locator("#shipmentRoutes tr.is-latest")
+        latest.first.wait_for()
+        assert requests == [{"tracking_number": number}]
+        assert latest.locator('[data-key="scan_time"]').all_inner_texts() == ["2026-01-02 09:00:00最新"] * 2
+        assert set(latest.locator('[data-key="scan_type"]').all_inner_texts()) == {"到件", "签收"}
+        assert latest.locator('[data-key="scan_station"]').all_inner_texts() == ["合成目的站"] * 2
+        page.press('[data-shipment-tab="routes"]', "ArrowRight")
+        assert page.is_visible("#shipmentDetails") and "合成货物" in page.inner_text("#shipmentDetails")
+        assert not photos and page.locator("[data-sign-section]").count() == 0
+        page.keyboard.press("ArrowRight")
+        assert page.is_visible("#shipmentChildren") and child in page.inner_text("#shipmentChildren")
+        page.fill("#trackingInput", child)
+        assert page.inner_text("#typeBadge") == "百世单号"
+        for width in (390, 320):
+            page.set_viewport_size({"width": width, "height": 640})
+            assert page.locator("#trackingInput").evaluate("input => input.scrollWidth <= input.clientWidth")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.click("#searchBtn")
+        page.locator("#shipmentRoutes .tracking-empty").wait_for()
+        assert "百世快运未查到该单号" in page.inner_text("#shipmentRoutes")
+        assert "合成货物" not in page.text_content("#shipmentDetails")
+        # A linked number keeps its explicit carrier even outside the automatic range.
+        page.goto(f"{ORIGIN}/tracking?tracking_number=99900000001&provider=best")
+        page.locator("#stateError").wait_for()
+        assert requests[-1] == {"tracking_number": "99900000001", "provider": "best"}
+        assert page.inner_text("#typeBadge") == "百世单号"
+        assert "登录失效" in page.inner_text("#errorMsg")
+        page.fill("#trackingInput", "900000004")
+        assert page.inner_text("#typeBadge") == "韵达单号"
 
 
 def test_unsigned_tracking_has_no_sign_block(app, browser):

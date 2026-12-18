@@ -1,0 +1,158 @@
+"""Read a single BEST V5 waybill or parcel under the managed BEST account."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import requests
+
+from agent.tms_runtime.account_contracts import require_session_profile
+from agent.tms_runtime.errors import TMSAuthStateError
+from agent.tms_runtime.session_best_adapter import BEST_ORIGIN, best_payload
+from agent.tms_runtime.session_broker import get_session_broker
+from agent.tracking_number_validation import validate_tracking_number
+from shared.tracking_numbers import BEST_CHILD_LENGTH, BEST_CHILD_SUFFIX_LENGTH
+
+TRACE_URL = BEST_ORIGIN + "/ltlv5-war/web/transOrder/searchTransOrderTrace"
+
+
+class BestTrackingError(ValueError):
+    """A safe, local explanation. Never include the upstream payload."""
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise BestTrackingError("百世快运返回的运单字段格式异常。")
+    return str(value).strip()
+
+
+def _waybill_stub(order: dict[str, Any]) -> dict[str, str]:
+    fields = {
+        "waybill_no": "code", "send_site": "sendSiteName", "disp_site": "dispSiteName",
+        "recipient_name": "acceptPerson", "recipient_phone": "acceptPhone", "recipient_address": "acceptAddress",
+        "goods_name": "cargo", "package_type": "pack", "delivery_method": "serviceMode",
+        "payment_type": "paymentType",
+    }
+    stub = {key: value for key, source in fields.items() if (value := _text(order.get(source)))}
+    for key, source, unit in (("pieces", "amount", "件"), ("weight", "actualWeight", "kg"), ("volume", "cubic", "m³")):
+        if value := _text(order.get(source)):
+            stub[key] = f"{value} {unit}"
+    return stub
+
+
+def _route(scan: dict[str, Any]) -> dict[str, str]:
+    when = _text(scan.get("scanDate"))
+    station = _text(scan.get("scanSiteName"))
+    kind = _text(scan.get("scanTypeName"))
+    if not station or not kind:
+        raise BestTrackingError("百世快运扫描记录缺少网点或扫描类型。")
+    try:
+        datetime.strptime(when, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        raise BestTrackingError("百世快运扫描时间缺失或格式异常。") from None
+    description = f"【{station}】{kind}"
+    other = _text(scan.get("siteName"))
+    if other and kind == "发件":
+        description = f"【{station}】发往【{other}】"
+    elif other and kind == "到件":
+        description += f"，上一站【{other}】"
+    return {"scan_time": when, "scan_station": station, "scan_type": kind, "status": kind, "description": description}
+
+
+def build_tracking_result(payload: dict[str, Any], number: str) -> dict[str, Any]:
+    """Only voList=[] is a confirmed miss. A parcel has scans but no order details."""
+    items = payload.get("voList")
+    if not isinstance(items, list):
+        raise BestTrackingError("百世快运未返回有效的运单列表。")
+    result = {"ok": True, "type": "best", "tracking_number": number, "found": bool(items),
+              "route_rows": [], "child_detail_rows": []}
+    if not items:
+        return {**result, "summary": {"route_count": 0, "status": "无数据"}}
+    if len(items) != 1 or not isinstance(items[0], dict) or items[0].get("code") != number:
+        raise BestTrackingError("百世快运返回的单号不匹配或不唯一，未采用查询结果。")
+    item = items[0]
+    main = number[:-BEST_CHILD_SUFFIX_LENGTH] if len(number) == BEST_CHILD_LENGTH else number
+    order = item.get("transOrderVo")
+    if number == main or order is not None:
+        if not isinstance(order, dict) or order.get("code") != main:
+            raise BestTrackingError("百世快运主单详情缺失或单号不匹配。")
+    children = []
+    if number == main:
+        result["waybill_stub"] = _waybill_stub(order)
+        children = order.get("subCodeList", [])
+        if (not isinstance(children, list) or any(
+            not isinstance(code, str) or not code.startswith(main)
+            or len(code) != len(main) + BEST_CHILD_SUFFIX_LENGTH or not code.isascii() or not code.isdigit()
+            for code in children
+        ) or len(set(children)) != len(children)):
+            raise BestTrackingError("百世快运子单列表不完整、重复或与主单不符。")
+
+    scans = item.get("scanList")
+    if not isinstance(scans, list):
+        raise BestTrackingError("百世快运未返回有效的扫描列表。")
+    routes = []
+    by_child = {code: [] for code in children}
+    for scan in scans:
+        if not isinstance(scan, dict) or scan.get("code") != main:
+            raise BestTrackingError("百世快运扫描记录的主单号缺失或不匹配。")
+        scanned = scan.get("scanCode")
+        if scanned == number:
+            routes.append(_route(scan))
+        elif isinstance(scanned, str) and scanned in by_child:
+            by_child[scanned].append(_route(scan))
+        else:
+            raise BestTrackingError("百世快运扫描条码不属于本次查询，未采用查询结果。")
+
+    routes.sort(key=lambda row: row["scan_time"], reverse=True)
+    latest_time = routes[0]["scan_time"] if routes else ""
+    latest = [row for row in routes if row["scan_time"] == latest_time]
+    status = _text(order.get("stateName")) if number == main else ""
+    status = status or "、".join(dict.fromkeys(row["scan_type"] for row in latest))
+    # Keep simultaneous last scans visible instead of choosing an arbitrary one.
+    child_rows = []
+    for code, rows in by_child.items():
+        if not rows:
+            child_rows.append({"child_waybill_no": code})
+            continue
+        last_time = max(row["scan_time"] for row in rows)
+        child_rows.extend({"child_waybill_no": code, **row} for row in rows if row["scan_time"] == last_time)
+    return {
+        **result, "route_rows": routes, "child_detail_rows": child_rows, "status": status,
+        "summary": {"route_count": len(routes), "status": status, "latest_time": latest_time,
+                    "latest_description": "；".join(dict.fromkeys(row["description"] for row in latest))},
+    }
+
+
+def _failure(message: str) -> dict[str, Any]:
+    return {"ok": False, "error": message, "message": message}
+
+
+def run_once(params: dict[str, Any]) -> dict[str, Any]:
+    checked = validate_tracking_number(params.get("tracking_number"), provider_hint="best")
+    if not checked.ok:
+        return {**_failure(checked.error), "error_code": checked.error_code}
+    profile = require_session_profile(params)
+    if not profile.startswith("best_"):
+        raise TMSAuthStateError("ACCOUNT_BINDING_INVALID", "百世快运的业务账号会话不匹配。")
+    try:
+        payload = get_session_broker(profile).request_original_page(
+            "POST", TRACE_URL, json={"codeList": [checked.tracking_number]},
+            headers={"Origin": BEST_ORIGIN, "Referer": BEST_ORIGIN + "/", "X-Requested-With": "XMLHttpRequest"},
+            timeout=15, request_timeout=(5, 15), allow_redirects=False, response_consumer=best_payload,
+        )
+        return build_tracking_result(payload, checked.tracking_number)
+    except TMSAuthStateError as exc:
+        if exc.code in {"AUTH_REQUIRED", "AUTH_PENDING_CODE"}:
+            raise TMSAuthStateError(exc.code, "请在后台业务账号中用微信扫码登录百世快运，再重新查询。") from None
+        if exc.code == "AUTH_UNAVAILABLE":
+            return _failure("百世快运查单接口暂不可用或响应异常，请稍后重试。")
+        raise
+    except (TimeoutError, requests.Timeout):
+        return _failure("百世快运查单超时，请稍后重试。")
+    except requests.RequestException:
+        return _failure("百世快运查单连接失败，请稍后重试。")
+    except BestTrackingError as exc:
+        return _failure(str(exc))
