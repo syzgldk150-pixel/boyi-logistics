@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # 发布到 ECS
@@ -12,6 +12,8 @@ updated: 2026-12-18
 [可选 V4 构建与传输](v4/README.md) 使用 `-TestV4Transport` 验证链路，`-UseV4Builder` 配合 `-PrepareSlots` 或 `-Target auto`。B 故障中止本次操作，不能自动转入维护发布。
 
 默认发布走 [V3 单机双槽](slots/README.md)。先运行 `-CheckOnly` 检查生产条件。首次用 `-PrepareSlots` 生成离线安装材料，实际接管 9000 端口需另行明确维护窗口。未安装时普通和紧急发布均停止。已接管后每个服务独立选择 A 或 B，Agent 与 Console 同时修改时只上传一次并协调交接。切换前保留旧进程，失败先核实实际锁归属。恢复用 `-ResolveHandover`，安全回滚用 `-Rollback`。
+
+首次接管之前，`-CheckOnly -Target auto` 与 Agent、shared 检查会按 WSL 当前 HEAD 核对北京的离线版本，使用原数据库加载器执行[在途任务检查](../../docs/v4_history.md)。缺少匹配版本会显示 `release_activity=unverified`。存在未完成任务时显示 `release_activity=blocked`。仅当在途任务检查通过时显示 `release_activity=clear`，其他维护条件仍须单独复核。这些命令不构包、不上传、不重启，不会自动使用另一个版本。
 
 核心发布只包含 Git 已提交的 Agent、Console、Shared 源码和 `agent/scripts/release_scope.py` 列出的当前 Service V2 包源码；没有签名、退役索引或公钥目录，也不恢复任何 V1 动作包。
 

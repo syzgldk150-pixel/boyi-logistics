@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # 单机双槽发布与首次接管
@@ -15,14 +15,14 @@ updated: 2026-12-18
 
 首次准备额外生成 `_infrastructure/optional-gateways`，只供离线审查。每个接收器固定使用受审查版本和依赖目录。仅在已确认的维护窗口内，完成旧消费者安全退出及相应状态目录准备后，才可以接管。对应的 `.conf` 须同时用于两个 Agent 的 systemd drop-in，禁止只改一个槽。未采用的接收器与 drop-in 不安装。不得把这两个接收器随每次 Agent 发布一起重启。回退前要保留收件箱并核对未结事件、实际持锁者和执行事实。
 
-在停止原服务前运行 [结果核查](../../../docs/v4_history.md)，仍有未结交付、外部未知或证据不符时，保留旧服务。不得用历史版本、年龄或计数下降代替核验。另见[启动内存测量](../../../docs/v4_memory.md)。
+在停止原服务前运行[在途任务检查](../../../docs/v4_history.md)。任务终结后立即退出发布计数，无需核对历史结果。仍有运行中调用、未释放租约或正在写入时保留旧服务。另见[启动内存测量](../../../docs/v4_memory.md)。
 
 ## 操作选择
 
 | 目的 | 传给 publish_to_ecs.ps1 的选项 | 行为 |
 |---|---|---|
 | 检查连接 | `-CheckConnection` | 核实主机身份、账号和工作目录 |
-| 检查能否交接 | `-CheckOnly -Target auto` | 不上传、不改本地发布记录。未安装则只报告设施缺失、内存和业务状态未核实。已安装时 auto 保守检查两端，可指定 console |
+| 检查能否交接 | `-CheckOnly -Target auto` | 不上传、不改本地发布记录。未安装时报告设施缺失、内存与未核实的业务状态。若有与 HEAD 匹配的暂存树，Agent 和 shared 范围还会检查在途任务。已安装时 auto 保守检查两端，可指定 console |
 | 只生成首次安装材料 | `-PrepareSlots` | 备好完整候选代码，输出本次暂存目录内的 `_infrastructure`，不执行服务切换 |
 | 日常发布 | `-Target auto` | 默认与 `-Strategy bluegreen` 采用相同安全条件。未安装、正在交接、证据缺失或忙碌均阻止发布 |
 | 紧急修复 | `-Target auto -EmergencyUserAuthorizedScheduledWindowOverride` | 仅在用户明确要求紧急发布时用。计划写入保护范围从前 60 后 45 分钟缩到前后各 1 分钟。受保护写、执行锁、渠道、资源和健康条件不变 |

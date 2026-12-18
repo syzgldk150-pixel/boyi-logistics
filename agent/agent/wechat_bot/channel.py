@@ -54,19 +54,17 @@ _delivery_failure = ContextVar("wechat_delivery_failure", default=None)
 def _tracked_send(function):
     @wraps(function)
     async def tracked(self, *args, **kwargs):
-        if self._released or self._closing:
-            self._failed_sends += 1
-            raise UnconfirmedDelivery("WeChat consumer released")
         self._sending += 1
         sent = False
         try:
+            if self._released or self._closing:
+                raise UnconfirmedDelivery("WeChat consumer released")
             result = await function(self, *args, **kwargs)
             sent = result is not False
             return result
         finally:
             self._sending -= 1
             if not sent:
-                self._failed_sends += 1
                 failed = _delivery_failure.get()
                 if failed is not None:
                     failed.set()
@@ -167,7 +165,7 @@ class WeChatChannelRuntime:
         self._reconcile_lock = asyncio.Lock()
         self._lease_lock = asyncio.Lock()
         self._paused = self._released = self._closing = False
-        self._sending = self._failed_sends = self._batches = 0
+        self._sending = self._batches = 0
         self._uncertain: set[str] = set()
         self._receiving: dict[tuple[str, str], asyncio.Task] = {}
         self._handlers: set[asyncio.Task] = set()
@@ -252,7 +250,6 @@ class WeChatChannelRuntime:
             "wechat_unconfirmed": len(self._uncertain),
             "wechat_connectivity": sum(state in {"error", "session_expired"} for state in self._states.values()),
             "wechat_sending": self._sending,
-            "wechat_failed_send": self._failed_sends,
             "wechat_reconcile": int(self._reconcile_lock.locked()),
         }
         return {k: v for k, v in counts.items() if v}

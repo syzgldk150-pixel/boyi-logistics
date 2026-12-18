@@ -2,7 +2,7 @@
 
 Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一预览上限校验，缺失即失败。问题件查询必须显式绑定类型、责任方、说明摘要和顺延标志；分批快照接受插件提交的完整分类，Host 不重算业务规则。
 
-双槽候选只读预热，禁止中断结清、调度、渠道消费及业务写入。交接时核验调用、待确认事项、真实 MySQL 所有权和渠道租约。激活结果不明时禁止重复执行。跨包组合放在 `../release_composition.py`、`../release_channels.py`，核心发布检查使用 `release_safety.py`、`release_history.py`、`release_activity.py`、`release_forward.py` 和中立协议。按[只读核查](../../docs/v4_history.md)分流已证明的内部保存和打印前拒绝，其余结果不明继续阻断。常驻收件通过 `channel_inbox.py`、`channel_reader.py` 与[渠道交接](../../docs/v4_channels.md)核对，只有激活后的唯一 Agent 可以取件。
+双槽候选只读预热，禁止中断结清、调度、渠道消费及业务写入。交接时核验调用、待确认事项、真实 MySQL 所有权和渠道租约。激活结果不明时禁止重复执行。跨包组合放在 `../release_composition.py`、`../release_channels.py`，核心发布检查使用 `release_safety.py`、`release_history.py`、`release_activity.py`、`release_forward.py` 和中立协议。按[在途任务检查](../../docs/v4_history.md)独立计数。任务失败等终态在收尾后立即退出，历史调用、已释放租约和已终结回执不参与发布核对。仍在执行、未释放或未完成的消费继续保护。常驻收件通过 `channel_inbox.py`、`channel_reader.py` 与[渠道交接](../../docs/v4_channels.md)核对，只有激活后的唯一 Agent 可以取件。
 
 ## 当前身份与统一对话边界
 

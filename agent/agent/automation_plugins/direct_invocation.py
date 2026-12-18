@@ -310,6 +310,18 @@ class DirectPluginInvocationService:
                 self._held_operations.pop(token, None)
                 self._operation_changed.set()
 
+    def _settle_unstarted(self, call_id: str, cancelled: bool) -> None:
+        # Keep ownership through the terminal write. A failed write must remain
+        # visible as a nonterminal database record, never as a successful call.
+        try:
+            self.repository.update(call_id, status="CANCELLED" if cancelled else "FAILED",
+                                   error_code="CANCELLED" if cancelled else "INVOCATION_RUNTIME_UNAVAILABLE",
+                                   error_summary="执行启动前已取消" if cancelled else "执行服务启动失败，本次调用未执行")
+        finally:
+            with self._lock:
+                self._active.pop(call_id, None)
+            self._wake_waiters()
+
     def _reserve(self, *, row: dict, keys: tuple, coroutine_factory, account_ids: frozenset = frozenset(), admission_guard=None) -> dict:
         # Serialize admission transactions without holding the event loop's
         # resource/control lock over synchronous database I/O.
@@ -322,6 +334,10 @@ class DirectPluginInvocationService:
                 if replay["request_sha256"] != row["request_sha256"]:
                     raise OrchestrationError("IDEMPOTENCY_CONFLICT", "同一请求不能更换参数")
                 return self._public(replay)
+            try:
+                caller_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                caller_loop = None
             held = self._hold() is not False
             with self._lock:
                 # Bound live requests separately; waiting never increases the
@@ -330,6 +346,10 @@ class DirectPluginInvocationService:
                 rejected = self._closed or held or busy
                 row["status"] = "FAILED" if rejected else "STARTING"
                 if not rejected:
+                    loop = self._loop or caller_loop
+                    if loop is None or not loop.is_running() or loop.is_closed():
+                        raise OrchestrationError("INVOCATION_RUNTIME_UNAVAILABLE", "执行服务尚未启动")
+                    self._loop = loop
                     self._pending[row["invocation_id"]] = {"account_ids": account_ids}
             try:
                 stored = self.repository.create(row, admission_guard=admission_guard)
@@ -349,21 +369,60 @@ class DirectPluginInvocationService:
                 reason = "EXECUTION_RESOURCE_BUSY" if busy else "PLUGIN_RELEASE_HELD"
                 message = '当前等待请求过多，请稍后重试' if busy else '系统正在更新，请稍后重试'
                 return self._public(self.repository.update(row["invocation_id"], status="FAILED", error_code=reason, error_summary=message))
-            loop = self._loop
-            if loop is None:
-                loop = self._loop = asyncio.get_running_loop()
+            call_id = row["invocation_id"]
+
+            def settle_unstarted(active, cancelled):
+                # These callbacks run serially on the owner loop. If its executor
+                # is already shut down, close this never-started call inline,
+                # outside the control lock. Do not submit the business work again.
+                try:
+                    future = loop.run_in_executor(None, self._settle_unstarted, call_id, cancelled)
+                except RuntimeError:
+                    self._settle_unstarted(call_id, cancelled)
+                else:
+                    with self._lock:
+                        active["task"] = future
+
+            def settle_if_cancelled(task):
+                # Both real workers release ownership in finally. Only a task
+                # cancelled before its first instruction can still own the row.
+                if not task.cancelled():
+                    return
+                with self._lock:
+                    active = self._active.get(call_id)
+                    if active is None or active["task"] is not task:
+                        return
+                settle_unstarted(active, True)
+
             def launch():
                 with self._lock:
-                    active = self._active.get(row["invocation_id"])
-                    if active is not None:
-                        active["task"] = loop.create_task(coroutine_factory())
-            try:
-                if asyncio.get_running_loop() is loop:
-                    launch()
-                else:
+                    active = self._active.get(call_id)
+                    if active is None or active["task"] is not None:
+                        return
+                    cancelled = bool(active.get("cancel_requested"))
+                    if not cancelled:
+                        work = None
+                        try:
+                            work = coroutine_factory()
+                            task = loop.create_task(work)
+                        except BaseException as exc:
+                            if inspect.iscoroutine(work):
+                                work.close()
+                            cancelled = isinstance(exc, asyncio.CancelledError)
+                        else:
+                            active["task"] = task
+                            task.add_done_callback(settle_if_cancelled)
+                            return
+                settle_unstarted(active, cancelled)
+
+            if caller_loop is loop:
+                launch()
+            else:
+                try:
                     loop.call_soon_threadsafe(launch)
-            except RuntimeError:
-                loop.call_soon_threadsafe(launch)
+                except BaseException:
+                    self._settle_unstarted(call_id, False)
+                    raise
             return self._public(stored)
 
     def start(self, *, invocation, capability: Mapping, arguments: Mapping, source: str, actor_id: str, request_key: str, preview_invocation_id: str | None = None, admission_guard=None) -> dict:
@@ -489,7 +548,7 @@ class DirectPluginInvocationService:
             await asyncio.sleep(0)
         task = active["task"]
         if task is not None and not task.done():
-            if first_cancel:
+            if first_cancel and isinstance(task, asyncio.Task):
                 task.cancel()
             self._operation_changed.set()
         # Deliver cancellation before waiting for database I/O. Otherwise a
@@ -499,15 +558,11 @@ class DirectPluginInvocationService:
         await asyncio.to_thread(self.repository.update, invocation_id, status="CANCELLING")
         if task is not None and not task.done():
             await asyncio.gather(asyncio.shield(task), return_exceptions=True)
-        # Cancellation before the coroutine's first instruction has no
-        # finalizer; settle that never-started call explicitly.
-        with self._lock:
-            never_started = invocation_id in self._active and (task is None or task.cancelled())
-            if never_started:
-                self._active.pop(invocation_id, None)
-        if never_started:
-            await asyncio.to_thread(self.repository.update, invocation_id, status="CANCELLED", error_code="CANCELLED", error_summary="执行启动前已取消")
-            self._wake_waiters()
+        # The owner callback, independent of this caller, settles pre-start
+        # cancellation even if CANCELLING failed or the caller disconnected.
+        settlement = active["task"]
+        if settlement is not None and settlement is not task:
+            await asyncio.shield(settlement)
         return await asyncio.to_thread(self.get, invocation_id)
 
     async def stop(self) -> None:

@@ -6,7 +6,7 @@ import logging
 from pymysql.cursors import DictCursor
 
 from agent.channel_inbox import GatewayUnavailable
-from agent.release_activity import admission
+from agent.release_activity import admission, delivery_scope
 from shared.async_work import drain_future, drain_thread
 
 logger = logging.getLogger("agent.channels")
@@ -45,12 +45,10 @@ class ChannelReader:
                 return False
             key, kind, fields = event
             confirmed = False
-            previous = admission.counts().get(self.name + "_send_unconfirmed", 0)
             try:
-                await drain_future(asyncio.create_task(self.deliver(kind, fields)))
-                counts = admission.counts()
-                confirmed = (counts.get(self.name + "_send_unconfirmed", 0) == previous
-                             and not counts.get(self.name + "_send"))
+                with delivery_scope() as delivery:
+                    await drain_future(asyncio.create_task(self.deliver(kind, fields)))
+                    confirmed = delivery.confirmed()
             finally:
                 await drain_thread(self.inbox.settle, key, confirmed=confirmed)
             return True

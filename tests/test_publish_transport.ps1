@@ -26,7 +26,14 @@ function global:ssh {
 }
 function global:git { throw "Connection check must not run Git." }
 function global:scp { throw "Connection check must not upload files." }
-function global:wsl.exe { throw "Connection check must not construct a release." }
+function global:wsl.exe {
+    if ($args.Count -eq 8 -and ($args[0..2] -join " ") -ceq "-d Ubuntu --cd" -and
+            ($args[4..7] -join " ") -ceq "--exec /usr/bin/git rev-parse HEAD") {
+        $global:LASTEXITCODE = 0
+        return ("a" * 40)
+    }
+    throw "Connection check must not construct a release."
+}
 
 try {
     $tokens = $null
@@ -74,6 +81,16 @@ try {
     $probe = $global:PublishTestSshCalls[1][-1]
     Assert-That ($probe -match 'manage check --scope console --emergency 1') "Read-only scope and mode missing."
     Assert-That ($probe -notmatch 'mkdir|restart|publish.sh|remote_release| rollback| resolve') "Read-only check requested a mutation."
+    Assert-That ($probe -notmatch 'scripts.release_history') "Console-only checks must not run the Agent audit."
+    $global:PublishTestSshCalls.Clear()
+    & $publisher -CheckOnly -SshKeyPath $fixtureKey -Target auto
+    $probe = $global:PublishTestSshCalls[1][-1]
+    if ($repo.StartsWith("\\wsl.localhost\Ubuntu\") -or $repo.StartsWith("\\wsl$\Ubuntu\")) {
+        Assert-That ($probe -match "scripts.release_history --prepared-sha 'a{40}' --breakdown") "Missing pinned activity check."
+        Assert-That ($probe -match 'release_activity=blocked') "Missing blocker handling."
+    }
+    Assert-That ($probe -match 'release_activity=unverified') "Missing inconclusive audit handling."
+    Assert-That ($probe -notmatch 'mkdir|restart|publish.sh|remote_release| rollback| resolve') "Activity check requested a mutation."
     foreach ($invalid in @(
         @{ Strategy="maintenance" },
         @{ Strategy="bluegreen"; MaintenanceWindowConfirmed=$true },

@@ -98,7 +98,7 @@ def test_slot_never_falls_back_to_unlocked_or_local_feishu(monkeypatch):
     fallback.assert_not_called()
 
 
-def test_feishu_counts_before_scheduling_and_blocks_failed_delivery(isolated):
+def test_feishu_counts_before_scheduling_and_releases_finished_delivery(isolated):
     async def run():
         wait = asyncio.Event()
         message_handler._schedule_local_task(wait.wait())
@@ -111,7 +111,10 @@ def test_feishu_counts_before_scheduling_and_blocks_failed_delivery(isolated):
             message_handler._schedule_local_task(wait.wait())
         isolated.thaw()
         assert release_delivery.send_tracked(lambda: False) is False
-        assert isolated.freeze() == {"feishu_send_unconfirmed": 1}
+        assert isolated.counts() == {}
+        with pytest.raises(OSError):
+            release_delivery.send_tracked(Mock(side_effect=OSError()))
+        assert isolated.freeze() == {}
 
     asyncio.run(run())
 
@@ -208,5 +211,75 @@ def test_fresh_blocker_or_read_failure_after_poll_resumes_old_consumer():
         with pytest.raises(OSError):
             await channels.freeze_channels(**args)
         assert channel.resume_after_handover.await_count == 2
+
+    asyncio.run(run())
+
+
+def test_feishu_callback_failure_and_scheduling_error_do_not_accumulate(isolated):
+    async def run():
+        async def fail():
+            raise OSError()
+
+        with pytest.raises(RuntimeError):
+            release_delivery.submit(Mock(side_effect=RuntimeError()), fail())
+        assert not isolated.counts()
+        release_delivery.submit(asyncio.create_task, fail())
+        assert isolated.counts() == {"feishu_events": 1}
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not isolated.freeze()
+
+    asyncio.run(run())
+
+
+def test_cancelled_feishu_waiter_does_not_release_the_real_sender(isolated):
+    started, finish = threading.Event(), threading.Event()
+
+    def send():
+        started.set()
+        assert finish.wait(3)
+        return False
+
+    async def run():
+        task = asyncio.create_task(asyncio.to_thread(release_delivery.send_tracked, send))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert isolated.freeze() == {"feishu_send": 1}
+        finally:
+            finish.set()
+
+    asyncio.run(run())  # waits for executor threads to finish
+    assert not isolated.freeze()
+
+
+def test_cancelled_sdk_proxy_keeps_real_callback_counted_through_cleanup(isolated):
+    async def run():
+        loop = asyncio.get_running_loop()
+        started, closing, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        proxies = []
+
+        async def handler():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                closing.set()
+                await finish.wait()
+
+        def schedule(coro):
+            proxies.append(asyncio.run_coroutine_threadsafe(coro, loop))
+            return proxies[0]
+
+        release_delivery.submit(schedule, handler())
+        await asyncio.wait_for(started.wait(), 2)
+        assert proxies[0].cancel()
+        await asyncio.wait_for(closing.wait(), 2)
+        assert isolated.freeze() == {"feishu_events": 1}
+        finish.set()
+        await asyncio.sleep(0)
+        assert not isolated.freeze()
 
     asyncio.run(run())

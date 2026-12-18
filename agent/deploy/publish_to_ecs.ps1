@@ -501,6 +501,21 @@ try {
     if ($CheckOnly) {
         $scope = if ($Target -in @("auto", "all")) { "shared" } else { $Target }
         $legacyCheck = 'echo slot_infrastructure=absent action=maintenance_required business_state=unverified; grep ^MemAvailable: /proc/meminfo'
+        if ($scope -ne "console" -and ($RepoRoot.StartsWith("\\wsl.localhost\Ubuntu\", [StringComparison]::OrdinalIgnoreCase) -or
+                $RepoRoot.StartsWith("\\wsl$\Ubuntu\", [StringComparison]::OrdinalIgnoreCase))) {
+            $revision = [string](Invoke-Git @("rev-parse", "HEAD") | Select-Object -First 1)
+            if ($revision -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid Git commit." }
+            $offline = "/home/boyce/releases/$revision"
+            # Never select the newest directory or invoke an installed Agent from a different revision.
+            $legacyCheck += "; if test -f '$offline/release.json' && grep -q -- '--prepared-sha' '$offline/agent/scripts/release_history.py'; then " +
+                "cd '$offline' || exit 2; PYTHONPATH='$offline/agent:$offline' PYTHONNOUSERSITE=1 " +
+                "MIGRATION_ENV_FILE=/home/boyce/agent/.env /home/boyce/agent/.venv/bin/python -B " +
+                "-m scripts.release_history --prepared-sha '$revision' --breakdown; " +
+                'case $? in 0) echo release_activity=clear;; 1) echo release_activity=blocked;; *) exit 2;; esac; ' +
+                'else echo release_activity=unverified reason=matching_revision_not_prepared; fi'
+        } elseif ($scope -ne "console") {
+            $legacyCheck += "; echo release_activity=unverified reason=revision_unavailable"
+        }
         Invoke-Remote "if test -f '$registryFile'; then $manager check --scope $scope --emergency $emergencyValue; else $legacyCheck; fi"
         return
     }

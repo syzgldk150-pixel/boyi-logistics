@@ -1,8 +1,9 @@
 """Count work before scheduling it, including events submitted by the SDK thread."""
 import logging
+import threading
 import time
 
-from agent.release_activity import admission
+from agent.release_activity import admission, current_delivery
 
 logger = logging.getLogger("agent.feishu")
 
@@ -12,32 +13,58 @@ def submit(schedule, coro):
         coro.close()
         raise RuntimeError("Feishu admission paused")
 
-    def done(future):
-        failed = future.cancelled() or future.exception() is not None
-        admission.leave("feishu_events", uncertain=failed)
-        if failed:
-            logger.error("飞书事件未确认完成，禁止发布交接")
+    # run_coroutine_threadsafe returns a proxy. Its cancellation callback
+    # can run before the real coroutine finishes its async cleanup.
+    owner = threading.Lock()
 
+    async def run():
+        if not owner.acquire(blocking=False):
+            return
+        try:
+            return await coro
+        finally:
+            admission.leave("feishu_events")
+
+    def finish_unstarted():
+        if owner.acquire(blocking=False):
+            coro.close()
+            admission.leave("feishu_events")
+
+    def done(future):
+        finish_unstarted()
+        if future.cancelled() or future.exception() is not None:
+            logger.error("飞书事件处理失败或已取消，未自动重试")
+
+    wrapped = run()
     try:
-        future = schedule(coro)
+        future = schedule(wrapped)
     except BaseException:
-        coro.close()
-        admission.leave("feishu_events", uncertain=True)
+        wrapped.close()
+        finish_unstarted()
         raise
     future.add_done_callback(done)
 
 
 def send_tracked(send, *args):
     # Count the actual worker thread. Cancelling its waiter cannot cancel a network write.
-    if not admission.enter("feishu_send"):
-        raise RuntimeError("Feishu admission paused")
+    delivery = current_delivery.get()
+    if delivery is not None:
+        delivery.begin()
+    entered = admission.enter("feishu_send")
     confirmed = False
     try:
+        if not entered:
+            raise RuntimeError("Feishu admission paused")
         result = send(*args)
         confirmed = result is True
         return result
     finally:
-        admission.leave("feishu_send", uncertain=not confirmed)
+        if delivery is not None:
+            delivery.finish(confirmed)
+        if entered:
+            admission.leave("feishu_send")
+        if not confirmed:
+            logger.warning("飞书发送未确认，未自动重试")
 
 
 def blockers():

@@ -14,6 +14,7 @@ from apscheduler.schedulers.base import STATE_PAUSED, STATE_RUNNING
 from starlette.responses import JSONResponse
 
 from agent.release_forward import can_forward, confirmed_port, forward_once
+from agent.release_history import release_generation_ready
 from agent.release_safety import configuration_snapshot, durable_blockers
 from agent.scheduler import hold_scheduler_for_slot, scheduler_release_hold_requested
 from agent.workflow_resource_store import get_workflow_resource
@@ -167,7 +168,7 @@ class AgentRelease:
         self.activate, self.prepare_wechat = activate, prepare_wechat
         health = plugins.health_snapshot()
         if (health.get("ok") is not True or health.get("release_sha") != self.identity.sha
-                or health.get("reconciliation_errors") or health.get("generations", {}).get("healthy") is not True):
+                or health.get("reconciliation_errors") or not release_generation_ready(health.get("generations"))):
             raise RuntimeError("Agent plugin preflight failed")
         if self.standby:
             if self.scheduler.state != STATE_PAUSED or not await self._matches_snapshot():

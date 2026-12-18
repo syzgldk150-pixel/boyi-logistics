@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -306,5 +307,38 @@ def test_pinned_sdk_blocks_broken_frames_and_unassembled_events_across_restarts(
         inbox.initialize()
         inbox.heartbeat(12)
         assert inbox.snapshot().unfinished == int(fault != "complete")
+
+    asyncio.run(run())
+
+
+def test_concurrent_gateway_deliveries_keep_their_own_ack_and_worker_result(inbox, monkeypatch):
+    started, finish = threading.Event(), threading.Event()
+    failed = inbox.receive("message", message("failed"))
+    good = inbox.receive("message", message("good"))
+
+    def fail():
+        started.set()
+        assert finish.wait(3)
+        return False
+
+    async def handle(kind, fields):
+        send = fail if fields["event_id"] == "failed" else lambda: True
+        await asyncio.to_thread(release_delivery.send_tracked, send)
+
+    monkeypatch.setattr(gateway_reader, "dispatch", handle)
+
+    async def run():
+        first = asyncio.create_task(application(inbox).deliver_one())
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert await application(inbox).deliver_one()
+            assert inbox.phase(good) == "done" and inbox.phase(failed) == "claimed"
+            assert channel_reader.admission.counts() == {"feishu_gateway_event": 1, "feishu_send": 1}
+        finally:
+            finish.set()
+        assert await first
+        assert inbox.phase(failed) == "unknown" and inbox.snapshot().unfinished == 1
+        assert channel_reader.admission.counts() == {}
+        assert inbox.claim() is None
 
     asyncio.run(run())

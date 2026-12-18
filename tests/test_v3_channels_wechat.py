@@ -265,3 +265,25 @@ def test_http_timeout_during_drain_is_not_delivery_evidence(tmp_path):
         assert await active.release_ready()
 
     asyncio.run(run())
+
+
+def test_finished_standalone_wechat_failure_is_not_an_unconfirmed_batch(tmp_path):
+    async def run():
+        consumer = runtime(tmp_path)
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def fail(*args, **kwargs):
+            started.set()
+            await finish.wait()
+            raise ILinkError("OFFLINE", "offline")
+
+        consumer._client.send_text.side_effect = fail
+        task = asyncio.create_task(consumer._send_text(DEVICE, "isolated"))
+        await asyncio.wait_for(started.wait(), 2)
+        assert await consumer.freeze_for_handover() == {"wechat_sending": 1}
+        finish.set()
+        assert await task is False
+        consumer._client.send_text.assert_awaited_once()
+        assert not await consumer.freeze_for_handover()
+
+    asyncio.run(run())
