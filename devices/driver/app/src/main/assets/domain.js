@@ -17,6 +17,12 @@ function demoRun() {
   return {profile:'demo', name:'体验司机', rows:seed.map(([id,address,goods,total,arrived,receipt,lng,lat],i) => {
     const [recipient,weight,pay,cod]=examples[i];
     return {no:'R0000000'+id,address,goods,total,arrived,receipt,lng,lat,owner:'',print:'',proof:false,version:1,
+      problems:i===0?[
+        {type:'预约派送',registered:'今天 10:20',site:'示例东城站',noticeSite:'示例大祥站',registrar:'示例客服',
+          reason:'收货人要求下午三点后送达，请提前电话联系。',status:'未处理完毕'},
+        {type:'地址核实',registered:'今天 09:10',site:'示例大祥站',noticeSite:'示例东城站',
+          reason:'请确认收货入口。',reply:'已确认从市场东门进入。',replied:'今天 09:35',status:'已处理完毕'}
+      ]:i===5?null:[],problemError:i===5,
       sender:'示例陈师傅',senderPhones:['1000001'+id],senderSite:'示例东城站',senderSitePhones:i===5?[]:['0000002'+id],
       recipient,phone:'1000000'+id,phoneHint:'尾号 '+id,weight,method:'派送',pay,cod};
   })};

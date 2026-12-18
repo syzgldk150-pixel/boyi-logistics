@@ -166,6 +166,10 @@ def _save_signs(db, batch, statuses):
         if no in statuses:
             patch["signed"] = statuses[no]
         changes.append((no, job["revision"], json.dumps(patch)))
+    _merge_checks(db, changes)
+
+
+def _merge_checks(db, changes):
     with db() as cur:
         cur.executemany(
             """INSERT INTO driver_tasks (tracking_number,revision,details) VALUES (%s,%s,%s)
@@ -205,6 +209,32 @@ def _sync_signs(db, jobs):
             session.close()
 
 
+def _sync_problems(db, jobs):
+    # A failed call clears that batch's details. Never publish a failed read as zero problems.
+    due = sorted(
+        (job for job in jobs if job["problem_attempt_at"] <= time.time() - 300),
+        key=lambda job: job["problem_attempt_at"],
+    )[: tms.ROUTE_BATCH_SIZE]
+    if not due:
+        return
+    session = None
+    try:
+        session = tms.session()[0]
+        records = tms.problem_lists(session, [job["tracking_number"] for job in due])
+    except Exception as exc:
+        logging.warning("司机派送问题件查询失败，原因类型 %s", type(exc).__name__)
+        records = {}
+    finally:
+        if session is not None:
+            session.close()
+    changes = []
+    for job in due:
+        no = job["tracking_number"]
+        patch = {"problem_attempt_at": int(time.time()), "problems": records.get(no)}
+        changes.append((no, job["revision"], json.dumps(patch)))
+    _merge_checks(db, changes)
+
+
 def enrich(db):
     with db() as cur:
         cur.execute("""SELECT 1 FROM driver_devices d JOIN finance_delivery_drivers f ON d.driver_id=f.id
@@ -224,18 +254,21 @@ def enrich(db):
         with db() as cur:
             # A driver may have claimed or released the order during the platform request.
             task = lock_task(cur, no)
-            if (
-                task["revision"] != job["revision"]
-                or task["proof_id"]
-                or json.loads(task["details"] or "{}").get("signed")
-            ):
+            prior = json.loads(task["details"] or "{}")
+            if task["revision"] != job["revision"] or task["proof_id"] or prior.get("signed"):
                 continue
+            # Cargo and problem tabs refresh independently.
+            for key in ("problem_attempt_at", "problems"):
+                if key in prior:
+                    facts[key] = prior[key]
             cur.execute(
                 """UPDATE driver_tasks SET details=%s,checked_at=UTC_TIMESTAMP() WHERE tracking_number=%s
                        AND revision=%s AND proof_id IS NULL""",
                 (json.dumps(facts), no, job["revision"]),
             )
     _sync_signs(db, jobs)
+    if bound:
+        _sync_problems(db, jobs)
 
 
 def install(scheduler, factory, invocations, finance, arrivals_reader, hold):

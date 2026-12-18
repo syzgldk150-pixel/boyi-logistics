@@ -242,6 +242,84 @@ def client(db, n):
     return call
 
 
+def test_tracking_problem_rows_require_complete_exact_results(monkeypatch):
+    session = Mock()
+    monkeypatch.setattr(tms.tracking, "resolve_tracking_page_url", lambda s: "https://example.invalid/tracking")
+    first = dict(
+        GUID="first",
+        BILL_CODE=NO,
+        REGISTER_DATE="2026-12-17 13:17",
+        REGISTER_SITE="示例站",
+        TYPE="预约派送",
+        PROBLEM_CAUSE="下午送达",
+        REVERSION="收到",
+        BL_CHECKOK=1,
+        FILE_PATH="not exposed",
+    )
+    second = dict(first, GUID="second", REGISTER_DATE="2026-12-18 09:05", TYPE="核对地址", BL_CHECKOK=0)
+    response = session.post.return_value
+    response.json.return_value = [first, second, first]
+    result = tms.problem_lists(session, [NO, PART])
+    assert session.post.call_args.kwargs["data"] == {"BILL_CODE": NO + "," + PART}
+    assert session.post.call_args.kwargs["headers"]["Referer"] == "https://example.invalid/tracking"
+    assert result[PART] == []
+    assert [r["type"] for r in result[NO]] == ["核对地址", "预约派送"]
+    assert result[NO][1]["status"] == "已处理完毕" and result[NO][1]["reply"] == "收到"
+    assert "not exposed" not in str(result)
+    for invalid in (
+        {"success": False},
+        {},
+        [None],
+        [dict(first, BILL_CODE=NO + "0001")],
+        [first, dict(first, TYPE="另一类型")],
+    ):
+        response.json.return_value = invalid
+        with pytest.raises(DriverError):
+            tms.problem_lists(session, [NO])
+
+
+def test_driver_problem_cards_are_scoped_and_refresh_independently(db, monkeypatch):
+    from agent.driver_worker import enrich
+
+    connect = partial(transaction, db)
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    monkeypatch.setattr(tms, "query", lambda *a: {"signed": False, "pay": "0", "collect": None, "goods": "配件"})
+    monkeypatch.setattr(tms, "sign_statuses", lambda s, nos: {no: False for no in nos})
+    source = Mock(
+        return_value={
+            NO: [dict(type="示例异常", reason="示例联系 199 0000 0000", reply="通知 0000-12345678")],
+            PART: [],
+        }
+    )
+    monkeypatch.setattr(tms, "problem_lists", source)
+    first, other = client(db, 1), client(db, 2)
+
+    def card(call, no=NO):
+        return next(r for r in call("list")["rows"] if r["no"] == no)
+
+    assert card(first)["problems"] is None
+    enrich(connect)
+    enrich(connect)
+    assert source.call_count == 1
+    public = card(first)
+    assert public["problemTime"] and not public["problemError"]
+    assert public["cod"] is None and public["pay"] == "0"
+    assert "199" not in str(public["problems"]) and "12345678" not in str(public["problems"])
+    assert card(first, PART)["problems"] == []
+    first("claim", orders=[dict(no=NO, version=1)])
+    assert card(first)["problems"] == source.return_value[NO]
+    assert not any(r["no"] == NO for r in other("list")["rows"])
+    first("release", orders=[dict(no=NO, version=2)])
+    assert card(other)["problems"] == public["problems"]
+    with connect() as cur:
+        cur.execute("UPDATE driver_tasks SET details=JSON_SET(details,'$.problem_attempt_at',0)")
+    source.side_effect = TimeoutError()
+    enrich(connect)
+    failed = card(other)
+    assert failed["problemError"] and failed["problems"] is None and failed["goods"] == "配件"
+    assert failed["pay"] == "0" and not failed["detailError"]
+
+
 def test_route_batch_requires_exact_main_scans(monkeypatch):
     fetch = Mock(return_value=[
         dict(BILL_CODE=NO, SCAN_TYPE="到达"),
@@ -292,6 +370,7 @@ def test_unbound_history_sync_and_later_binding(db, monkeypatch):
 
     session = Mock()
     monkeypatch.setattr(tms, "session", lambda: (session, None))
+    monkeypatch.setattr(tms, "problem_lists", lambda s, nos: {no: [] for no in nos})
     cargo = Mock(return_value={"signed": False, "goods": "示例配件"})
     monkeypatch.setattr(tms, "query", cargo)
     statuses = Mock(return_value={NO: True, PART: False})
@@ -708,6 +787,7 @@ def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
     calls = []
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
     monkeypatch.setattr(tms, "sign_statuses", lambda s, numbers: {PART: False})
+    monkeypatch.setattr(tms, "problem_lists", lambda s, nos: {no: [] for no in nos})
 
     def fake(s, no):
         calls.append(no)

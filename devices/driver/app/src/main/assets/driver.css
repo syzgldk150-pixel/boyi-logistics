@@ -19,6 +19,8 @@ svg,img{display:block;flex-shrink:0}
 header,nav,.row,.brand,.tags,.meta,.positive,.search,.actions,.filters,h2,.stats,.shutterRow{display:flex;align-items:center;gap:8px}
 header,.row{justify-content:space-between}
 header{padding:7px 16px;min-height:60px;border-bottom:1px solid var(--line-default);background:var(--bg-surface)}
+#root>header{position:sticky;top:0;z-index:4}
+html{scroll-padding-top:68px}
 .brand{font-size:21px;font-weight:700;letter-spacing:-.5px;white-space:nowrap}
 .brand img{width:35px;height:35px;object-fit:cover;object-position:left}
 .mode{font-size:14px;color:var(--status-warn-text)}
@@ -42,9 +44,16 @@ p{color:var(--text-secondary);margin:10px 0}
 .hint{line-height:1.6;margin:12px 2px}
 .card{background:var(--bg-surface);border:1px solid var(--line-default);border-radius:var(--r-card);box-shadow:var(--shadow);padding:var(--card-pad);margin-bottom:var(--card-gap)}
 .stats{margin:4px 0 19px;gap:0}
-.stats div{text-align:center;color:var(--text-secondary);flex:1;font-size:16px;line-height:1.4;font-weight:500}
+.stats button{border:0;border-radius:0;padding:4px 0;display:block;text-align:center;color:var(--text-secondary);flex:1;font-size:16px;line-height:1.4;font-weight:500}
 .stats strong{display:block;color:var(--text-primary);font:700 34px/1.3 var(--font-num);margin-bottom:3px}
-.stats div+div{border-left:1px solid var(--line-default)}
+.stats button+button{border-left:1px solid var(--line-default)}
+.stats button span{display:flex;align-items:center;justify-content:center;gap:1px}
+.stats button:active{background:var(--bg-selected)}
+.print-feedback{margin:0 0 12px}
+.print-feedback p{color:inherit;margin:0 0 8px;font-weight:600}
+.print-feedback button{min-height:48px}
+.print-feedback p:last-child{margin:0}
+.print-state{flex-wrap:wrap;margin-bottom:6px}
 .huge{font-size:23px;min-height:66px;gap:11px}
 .huge svg,.shutter svg{width:28px;height:28px}
 .actions{gap:10px;margin-top:15px}
@@ -125,6 +134,15 @@ dialog .row{margin-bottom:8px}
 .contact .numbers {display:grid;justify-items:end;margin-left:auto;max-width:100%}
 .contact+.contact {border-top:1px solid var(--line-default)}
 .contact-number {font-size:18px;font-weight:650;padding-inline:0}
+.problems{margin-top:10px;border-top:1px solid var(--line-default)}
+.problems summary{cursor:pointer;list-style:none;min-height:48px;display:flex;align-items:center;gap:8px;color:var(--text-secondary);font-weight:550}
+.problems summary::-webkit-details-marker{display:none}
+.problems summary span{margin-left:auto}
+.problems[open] summary span{transform:rotate(180deg)}
+.has-problems summary{color:var(--status-warn-text);font-weight:700}
+.problems article{background:var(--bg-subtle);border-radius:var(--r-control);padding:12px;margin-bottom:8px;white-space:normal}
+.problems article div{margin-top:4px;white-space:pre-line}
+.problems article .minor{margin:0 0 6px}
 .cargo-goods {padding-top:9px;border-top:1px solid var(--line-default)}
 .cargo-metrics,.cargo-count {margin-top:4px}
 .cargo-count {font-weight:600}

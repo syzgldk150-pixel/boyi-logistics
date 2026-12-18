@@ -47,7 +47,13 @@ const route = () => {
   return road.ids.map(no=>list.find(g=>g[0].no===no));
 };
 const available = () => state.rows.filter(r=>!r.owner);
-const selected = () => own().filter(r=>!r.issue && !r.print && !delivered(r) && (!chosen || chosen.has(r.no)));
+let scope='all';
+const scopeNames={all:'已领取',saved:'已拍照',pending:'待送达',check:'需要核对'};
+const needsCheck=r=>!!r.issue||['unknown','failed'].includes(r.print);
+const inScope=(r,key)=>key==='saved'?delivered(r):key==='pending'?!delivered(r):key==='check'?needsCheck(r):true;
+const basketRows=()=>own().filter(r=>inScope(r,scope));
+const freshPrint=r=>!r.issue&&!r.print&&!delivered(r);
+const selected=()=>basketRows().filter(r=>freshPrint(r)&&(!chosen||chosen.has(r.no)));
 const speak = event => { if (localStorage.getItem('mute')!=='1') window.Driver?.speak?.(event); };
 function flash(message,fail=false) {
   const node=$('#notice');
@@ -169,6 +175,22 @@ function charge(label,value) {
   const text=valid?'¥'+yuan+'.'+fen.padEnd(2,'0').replace(/^(\d{2}\d*?)0+$/,'$1'):'待核';
   return `<div class="charge ${valid&&Number(raw)===0?'zero':''}"><span>${label}</span><strong>${esc(text)}</strong></div>`;
 }
+function problemInfo(r) {
+  const found=Array.isArray(r.problems), items=found?r.problems:[];
+  const headline=!found?'问题件待核':items.length?'有问题件 · '+items.length+' 条':'未登记问题件';
+  const stamp=r.problemTime?`<div class="minor">融辉查询时间 ${esc(r.problemTime)}</div>`:'';
+  const lines=[['title','主题'],['category','归属类型'],['reason','问题原因'],['site','登记网点'],['registrar','登记人'],
+    ['noticeSite','通知网点'],['status','处理状态'],['viewed','查看状态'],['replyStatus','回复状态'],
+    ['reply','回复内容'],['replier','回复人'],['replied','回复时间'],['result','处理结果'],['remark','备注'],['picture','是否有图']];
+  const body=items.map((item,index)=>`<article>
+    <b>${index+1}. ${shown(item.type)}</b><div class="minor">${shown(item.registered)}</div>
+    ${lines.filter(([key])=>item[key]).map(([key,name])=>`<div><small>${name}</small> ${esc(item[key])}</div>`).join('')}
+    </article>`).join('');
+  const empty=found?'本票未查到融辉问题件。':r.problemError?'融辉问题件查询失败，请稍后同步或联系办公室。':'尚未同步融辉问题件，请稍后刷新。';
+  return `<details class="problems ${items.length?'has-problems':''}" data-bill="${esc(r.no)}">
+    <summary>${ico('file-text',19)}${headline}<span>${ico('chevron-down',20)}</span></summary>
+    ${body||`<p>${empty}</p>`}${stamp}</details>`;
+}
 function info(r) {
   const weight=r.weight==null||String(r.weight).trim()===''?'待核':esc(String(r.weight).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''))+' kg';
   return `<div class="cargo">
@@ -181,6 +203,7 @@ function info(r) {
     <div class="charges">${charge('到付运费',r.pay)}${charge('代收货款',r.cod)}</div>
     ${r.detailError?'<p class="warning">融辉详情读取失败，请核实后再收款。</p>':''}
     <div class="tags">${r.issue?tag(r.issue,'warn'):''}${r.r13?tag(r.due?'应签 '+r.due.slice(5):'应签','warn'):''}${r.receipt===false?'':tag(r.receipt?'需要回单':'回单待核','warn')}</div>
+    ${problemInfo(r)}
   </div>`;
 }
 const printing = r => r.print==='sending';
@@ -197,13 +220,15 @@ function title(text,side='') {return `<div class="row heading"><h1>${text}</h1>$
 function home() {
   const next=route()[0];
   const list=own();
-  const saved=list.filter(delivered).length;
-  const stats=[['已领取',list.length],['已拍照',saved],['待送达',list.length-saved]];
+  const stats=['all','saved','pending'].map(key=>{
+    const n=list.filter(r=>inScope(r,key)).length;
+    return `<button type="button" data-act="details" data-id="${key}" aria-label="${scopeNames[key]} ${n} 票，查看明细"><strong>${n}</strong><span>${scopeNames[key]}${ico('chevron-right',15)}</span></button>`;
+  }).join('');
   return title('我的派送','<span class="minor">邵阳大祥S站</span>')+
-    `<section class="card overview"><div class="stats">${stats.map(([l,n])=>`<div><strong>${n}</strong>${l}</div>`).join('')}</div>
+    `<section class="card overview"><div class="stats">${stats}</div>
     ${btn('photo','拍照签收','brandBtn huge wide','camera')}</section>
     <div class="actions shortcuts">${btn('scan','扫码领货','','maximize')}${btn('tab','待派货物','','package','pool')}</div>
-    ${list.some(r=>r.issue||['unknown','failed'].includes(r.print))?btn('tab','查看需要核对的货物','wide gap','alert-circle','basket'):''}
+    ${list.some(needsCheck)?btn('details','查看需要核对的货物','wide gap','alert-circle','check'):''}
     ${next?`<section class="card next"><div class="row"><h2>${ico('map-pin')} 下一站</h2>${tag(next.length+' 票')}</div>
        ${info(next[0])}${callNav(next[0])}<div class="cargo-end">${releaseButton(next[0])}</div></section>${btn('tab','查看我的路线','wide','map','route')}`:
     `<section class="card empty">${ico('truck',38)}<h2>${list.length?'暂无可送的货物':'开始领取今天的货物'}</h2>
@@ -234,21 +259,37 @@ function printText(r) {
     if (r.signed) return '融辉已签收'+(r.receipt?(r.receiptSent?' · 回单已核':' · 回单待核'):'');
     return ({review:'照片待核对',unknown:'提交结果待核',pilot:'已上传 · 试跑待核',checked:'已核对 · 待签收',ready:'待提交融辉',sending:'提交中'})[r.proofState]||'照片已上传';
   }
-  return {waiting:'排队中',sending:'打印中',failed:'未打印',queued:'打印机已接收',unknown:'出纸待核',demo:'已模拟打印'}[r.print] || '待打印';
+  return {waiting:'排队中',sending:'打印中',failed:'打印失败',queued:'打印机已接收',unknown:'出纸待核',demo:'已模拟打印'}[r.print] || '待打印';
+}
+function printFeedback(r) {
+  if(delivered(r))return '';
+  const failed=r.print==='failed', uncertain=r.print==='unknown';
+  const reason=r.printReason||(failed?'打印没有完成，请先核对出纸。':uncertain?'请先检查是否已出纸，避免重复打印。':'');
+  if(!reason&&!failed&&!uncertain)return '';
+  const retry=!r.issue&&(failed||uncertain)?btn('again',failed?'重新打印':'核对后补打','wide primary','printer',r.no):'';
+  return `<div class="print-feedback warning"><p>${esc(reason)}</p>${retry}</div>`;
+}
+function basketCard(r) {
+  const mark=freshPrint(r)?`<label class="check"><input type="checkbox" data-pick="${esc(r.no)}" ${(!chosen||chosen.has(r.no))?'checked':''}>待打印</label>`:
+    tag(printText(r),needsCheck(r)||hasLocal(r)?'warn':['waiting','sending'].includes(r.print)?'':'ok');
+  const again=!r.issue&&['queued','demo'].includes(r.print)?btn('again','补打','','printer',r.no):'';
+  return `<section class="card">
+    <div class="row print-state">${mark}${releaseButton(r)}</div>${printFeedback(r)}${info(r)}
+    ${delivered(r)?'':`<div class="actions">${again}${complete(r)&&!r.issue?btn('photo','拍签收单','','camera',r.no):''}</div>`}
+    ${!delivered(r)&&!waitingReport(r)?btn('issue',r.issue?'恢复派送':'未送达 · 登记原因','link wide','alert-circle',r.no):''}</section>`;
 }
 function basket() {
-  const rows=own(), count=selected().length;
-  const canPrint=rows.filter(r=>!r.issue&&!r.print&&!delivered(r));
-  return title('领取区',btn('scan','继续扫码','link','maximize'))+
-    (rows.length?`<div class="row"><label class="check"><input type="checkbox" id="all" ${count&&count===canPrint.length?'checked':''} ${canPrint.length?'':'disabled'}>全选待打印</label><span class="minor">已选 ${count} 票</span></div>
-    ${rows.sort((a,b)=>Number(!!a.print||delivered(a))-Number(!!b.print||delivered(b))).map(r=>`<section class="card">
-    <div class="row">${(!r.issue && !r.print && !delivered(r))?`<label class="check"><input type="checkbox" data-pick="${esc(r.no)}" ${(!chosen||chosen.has(r.no))?'checked':''}>待打印</label>`:tag(printText(r),r.print==='unknown'||hasLocal(r)||r.issue?'warn':'ok')}
-      ${releaseButton(r)}</div>${info(r)}
-    ${delivered(r)?'':`<div class="actions">${r.print&&!['waiting','sending'].includes(r.print)?btn('again','补打','','printer',r.no):''}${complete(r)&&!r.issue?btn('photo','拍签收单','','camera',r.no):''}</div>`}
-      ${r.printReason?`<p class="warning">${esc(r.printReason)}</p>`:''}
-      ${!delivered(r)&&!waitingReport(r)?btn('issue',r.issue?'恢复派送':'未送达 · 登记原因','link wide','alert-circle',r.no):''}</section>`).join('')}
-    <div class="dock">${btn('batch','批量打印（'+count+' 票）','primary wide','printer','',!count)}</div>`:
-      `<section class="card empty">${ico('inbox',36)}<h2>还没有领取货物</h2>${btn('scan','扫码领货','wide primary','maximize')}</section>`);
+  const rows=basketRows(), count=selected().length, printable=rows.filter(freshPrint).length;
+  const heading=scope==='all'?title('领取区',btn('scan','继续扫码','link','maximize')):
+    title(scopeNames[scope]+'（'+rows.length+' 票）',btn('tab','查看全部','link','','basket'));
+  if(!rows.length)return heading+(scope==='all'?
+    `<section class="card empty">还没有领取货物${btn('scan','扫码领货','wide primary gap','maximize')}</section>`:
+    `<section class="card empty">暂无${scopeNames[scope]}的货物${btn('tab','返回首页','wide gap','home','home')}</section>`);
+  const select=printable?`<div class="row"><label class="check"><input type="checkbox" id="all" ${count===printable?'checked':''}>全选待打印</label><span class="minor">已选 ${count} 票</span></div>`:'';
+  const priority=r=>delivered(r)?3:needsCheck(r)?0:freshPrint(r)?1:2;
+  const dock=printable?`<div class="dock">${count?btn('batch','批量打印（'+count+' 票）','primary wide','printer'):
+    btn('pickAll','选择全部待打印（'+printable+' 票）','wide','check-square')}</div>`:'';
+  return heading+select+rows.sort((a,b)=>priority(a)-priority(b)).map(basketCard).join('')+dock;
 }
 function routes() {
   const seq=route();
@@ -275,7 +316,7 @@ function more() {
     <p>${local()?'体验照片只留在手机，重置体验时清除。':'已上传和融辉签收分别显示，待核对的单据由办公室处理。'}</p>
     ${pending.map(p=>`<div class="row"><span>${esc(p.no||'待认单')} · ${local()?'已保存':'待传'}</span>${btn('review','查看','link','',p.id)}</div>`).join('')||'<p>无待传照片</p>'}</section>
     ${local()?'':btn('logout','退出账号','wide gap','log-out')}
-    <p class="hint">博益派送 2.0.2 · 内部试用版</p>`;
+    <p class="hint">博益派送 2.1.1 · 内部试用版</p>`;
 }
 function welcomeScreen() {
   return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div></header>
@@ -292,13 +333,16 @@ function render() {
   if (welcome) {root.innerHTML=welcomeScreen();return;}
   if (locked) {root.innerHTML=`<main>${title('司机登录')}<section class="card"><p>登录已失效，请重新登录。待传照片留在本机。</p>${btn('login','重新登录','wide primary')}</section></main>`;return;}
   if(tab==='account' && account){root.innerHTML=base(account.month?monthlyWallet():wallet());return;}
+  const expanded=new Set(Array.from(root.querySelectorAll('.problems[open]'),el=>el.dataset.bill));
   root.innerHTML=base(({home,pool,basket,route:routes,more})[tab]());
+  for(const el of root.querySelectorAll('.problems'))el.open=expanded.has(el.dataset.bill);
 }
-function go(t) {
+function go(t,view='all') {
   if (sheet.open) sheet.close();
   stopLive();
   preview=''; signImage=''; cameraMode=''; target='';
-  tab=t;
+  for(const el of root.querySelectorAll('.problems[open]'))el.open=false;
+  tab=t;scope=view;
   render(); window.scrollTo(0,0);
 }
 function mapChoices(groups) {
@@ -349,10 +393,15 @@ async function claim(r) {
 }
 async function printRows(rows,reprint=false) {
   if (rows.length>50) throw Error('请每批选择不超过 50 票');
-  const message=await transact('print',rows,reprint);
+  if(!rows.length||rows.some(r=>!r||!mine(r)||r.issue||delivered(r)||
+      (reprint?!['failed','unknown','queued','demo'].includes(r.print):!freshPrint(r))))throw Error('打印状态已变化，请同步后核对');
+  if(!local())flash('正在提交 '+rows.length+' 票打印，请稍候');
+  let message;
+  try {message=await transact('print',rows,reprint);}
+  catch(e) {if(tab!=='basket')go('basket');throw e;}
   chosen=null;
   go('basket');
-  if (!message) flash(local()?'已模拟打印 '+rows.length+' 票，未实际出纸':'已交打印机，请核对实际出纸');
+  if (!message) flash(local()?'已模拟打印 '+rows.length+' 票，未实际出纸':'已提交 '+rows.length+' 票，请查看打印状态');
 }
 function openProof(no) {
   const r=find(no);
@@ -373,6 +422,8 @@ async function handle(action,id) {
     case 'practice': welcome=false;go('home');break;
     case 'close': sheet.close(); break;
     case 'tab': go(id);break;
+    case 'details': go('basket',id);break;
+    case 'pickAll': chosen=null;render();break;
     case 'filter': filter=id; render();break;
     case 'continuous': localStorage.setItem('continuous',localStorage.getItem('continuous')==='1'?'0':'1');render();break;
     case 'voice': localStorage.setItem('mute',localStorage.getItem('mute')==='1'?'0':'1');render();break;

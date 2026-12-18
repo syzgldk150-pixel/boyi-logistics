@@ -11,6 +11,7 @@ import android.speech.tts.TextToSpeech;
 import java.util.Locale;
 import android.view.*;
 import android.webkit.*;
+import android.widget.FrameLayout;
 import java.io.*;
 import java.util.concurrent.*;
 import org.json.JSONObject;
@@ -38,17 +39,21 @@ public final class MainActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(Color.WHITE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        setContentView(web);
+        // Insets must shrink the WebView viewport itself, including fixed HTML navigation.
+        FrameLayout content = new FrameLayout(this);
+        content.setBackgroundColor(Color.WHITE);
+        content.addView(web, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
-            web.setOnApplyWindowInsetsListener((v, in) -> {
+            content.setOnApplyWindowInsetsListener((v, in) -> {
                 android.graphics.Insets b = in.getInsets(WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 v.setPadding(b.left, b.top, b.right, b.bottom);
                 return WindowInsets.CONSUMED;
             });
-            web.requestApplyInsets();
         }
+        setContentView(content);
+        content.requestApplyInsets();
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);

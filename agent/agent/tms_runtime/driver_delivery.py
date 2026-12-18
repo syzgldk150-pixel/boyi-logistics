@@ -19,6 +19,7 @@ from agent.tms_runtime.waybill_photos import (
 )
 from shared.driver_dispatch import DriverError, STATION, ZONE, check, dial_numbers, digest
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
+from shared.ronghui_customer_problem_fields import normalize_problem_rows
 
 # Exact sections reviewed on the station's pages, including the original static artwork.
 COPY_HASH = "d0281b3ece107566d505dd53f02ede6083014fa90cb46749278795f67b664efa"
@@ -69,6 +70,60 @@ def sign_statuses(s, numbers):
         own = _main_scans(scans, no)
         if own:
             result[no] = detail._sign_status_fields(own)["is_signed"]
+    return result
+
+
+def problem_lists(s, numbers):
+    """The problem tab in 快件跟踪 uses the tracking page's headers, not the registration page."""
+    check(0 < len(numbers) <= ROUTE_BATCH_SIZE and len(set(numbers)) == len(numbers), "问题件查询批次不符")
+    result = {no: [] for no in numbers}
+    response = s.post(
+        TMS + "/dataQuery/findAllByCallId?id=FIND_PROBLEM_BY_CODE",
+        data={"BILL_CODE": ",".join(numbers)},
+        headers=tracking._tracking_page_headers(tracking.resolve_tracking_page_url(s)),
+        allow_redirects=False,
+        timeout=12,
+    )
+    response.raise_for_status()
+    rows = response.json()
+    check(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), "问题件列表读取失败")
+    seen = {}
+    for item in normalize_problem_rows(
+        "ronghui", rows, account_id=SETTLEMENT_ACCOUNT_ID, account_label="", source_direction="tracking"
+    ):
+        no, uid, raw = item["waybill_no"], item["external_id"], item["raw"]
+        check(no in result and uid and item["problem_type"] and item["created_at"], "问题件单号或登记信息待核")
+        if uid in seen:
+            check(seen[uid] == raw, "问题件登记信息不一致")
+            continue
+        seen[uid] = raw
+        fields = {
+            "noticeSite": "SEND_SITE",
+            "registrar": "REGISTER_MAN",
+            "title": "PROBLEM_TITLE",
+            "category": "OWNER_PROBELM_TYPE",
+            "reply": "REVERSION",
+            "replier": "REVERSION_MAN",
+            "replyStatus": "REVERSION_STR",
+            "result": "DEAL_RESULT",
+            "remark": "REMARK",
+            "viewed": "BL_SEE_STR",
+            "picture": "WN_PIC",
+        }
+        record = {key: str(raw[field]).strip() for key, field in fields.items() if raw.get(field) is not None}
+        record.update(
+            type=item["problem_type"],
+            reason=item["problem_text"],
+            site=item["registered_site"],
+            registered=item["created_at"],
+            replied=item["updated_at"],
+            status=str(
+                raw.get("BL_CHECKOK_STR") or {"0": "未处理完毕", "1": "已处理完毕"}.get(str(raw.get("BL_CHECKOK")), "")
+            ),
+        )
+        result[no].append(record)
+    for entries in result.values():
+        entries.sort(key=lambda entry: entry["registered"], reverse=True)
     return result
 
 

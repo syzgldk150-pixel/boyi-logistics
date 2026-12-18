@@ -65,6 +65,13 @@ def dial_numbers(*values):
     return result
 
 
+def public_problem_text(value):
+    # Free-text problem reasons and replies may contain a telephone number with separators.
+    return re.sub(
+        r"(?<!\d)(?:\+?86[ -]?)?(?:1[3-9](?:[ -]?\d){9}|0\d{2,3}[ -]?\d{7,8})(?!\d)", "〔电话已隐藏〕", str(value)
+    )
+
+
 def numeric_text(value):
     """Keep the platform precision and distinguish an unknown value from a real zero."""
     try:
@@ -158,6 +165,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
                         detail_due=not item["checked_at"] or item["checked_at"] < detail_cutoff,
                         sign_due=attempt <= now.timestamp() - (300 if extra.get("sign_error") else 600),
                         sign_attempt_at=attempt,
+                        problem_attempt_at=extra.get("problem_attempt_at", 0),
                     )
                 )
             continue
@@ -208,7 +216,19 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
             hasReceipt=bool(item["has_receipt"]),
             partialClaim=bool(item["partial_claim"]),
         )
-        # Only the assigned driver's device receives origin contacts, including after reassignment.
+        # Public cards expose ticket history without phone numbers in free-text replies.
+        if driver:
+            checked = extra.get("problem_attempt_at")
+            records = extra.get("problems")
+            row["problemTime"] = dt.datetime.fromtimestamp(checked, ZONE).strftime("%m-%d %H:%M") if checked else ""
+            row["problemError"] = bool(checked and not isinstance(records, list))
+            row["problems"] = None
+            if checked and isinstance(records, list):
+                row["problems"] = (
+                    records
+                    if owner == driver
+                    else [{key: public_problem_text(value) for key, value in record.items()} for record in records]
+                )
         if driver and owner == driver:
             row.update(
                 sender=extra.get("sender") or "",

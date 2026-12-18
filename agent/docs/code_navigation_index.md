@@ -28,7 +28,7 @@ updated: 2026-12-18
 
 | 入口 | 当前实现 | 结果与迁移边界 |
 |---|---|---|
-| [司机派送与司机对账](../../devices/driver/README.md) | `../console/services/driver_delivery.py`、`agent/driver_worker.py`、`agent/tms_runtime/driver_delivery.py`、`agent/driver_fees.py` | 迁移 126、127，司机独立鉴权，取消领取和拨号对象可追溯，发货网点电话按主单轨迹匹配，通话截图与签收照分开，派费复用派件账单 |
+| [司机派送与司机对账](../../devices/driver/README.md) | `../console/services/driver_delivery.py`、`agent/driver_worker.py`、`agent/tms_runtime/driver_delivery.py`、`agent/driver_fees.py` | 迁移 126、127，司机独立鉴权，取消领取和拨号对象可追溯，发货网点电话按主单轨迹匹配，通话截图与签收照分开，融辉快件跟踪问题件按主单展开，派费复用派件账单 |
 | 后台实时读取和延迟诊断 | `../shared/read_performance.py`、`agent/read_performance.py`、`agent/tms_runtime/dispatch.py`、`../console/static/live_read.js`、`../console/static/automation_loading.js` | [诊断日志与验收](../deploy/nginx/README.md) |
 | 首页消息正文与收到工单 | `agent/tms_runtime/monitoring.py`、`agent/tms_runtime/monitoring_ronghui.py`、`agent/tms_runtime/monitoring_yunda.py`、`../console/services/monitoring_finance.py`、`../console/static/monitoring.js` | 沿用超级管理员及固定 `default/yunda` 会话，分类和正文独立读取，每页 20 条；未知数量为 `null`，不同口径不重复合计，刷新与查看不标已读、不处理工单。融辉待接单订单与韵达调拨件由两个自动接单插件（`service_v2_plugins/auto_accept_*_v2`，主程序接口 `automation_plugins/auto_accept_handlers.py`）接单并推送飞书（2026-12-03 拆出）。韵达消息/CSSP 在后台重新登录时初始化；原页协议及验收见 [消息监控说明](../../docs/monitoring_messages.md)。 |
 | 投诉/仲裁子页（问题件处理下） | `../console/templates/complaint_cases.html` `../console/static/complaint_cases.js` `../console/static/complaint_cases.css` `../console/services/complaint_cases.py` `../console/routes/customer_service.py` `../console/static/complaint_form.js` `../console/static/arbitration_form.js` `../console/tests/test_complaint_cases_browser.py` | 与首页消息中心同一读取（`agent/tms_runtime/monitoring*.py`）与原页处理；见 `../../docs/monitoring_messages.md` |
