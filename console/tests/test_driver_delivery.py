@@ -43,6 +43,7 @@ def test_driver_desk(app, browser):
         r13=True,
     )
     calls = []
+    incomplete = False
 
     def serve(route):
         path = urlsplit(route.request.url).path
@@ -53,6 +54,8 @@ def test_driver_desk(app, browser):
         if path == "/dispatch/drivers":
             return route.fulfill(content_type="text/html", body=document)
         if path.endswith("/data"):
+            if incomplete:
+                return route.fulfill(json={"ok": True, "data": {}})
             return route.fulfill(
                 json=dict(
                     rows=[row],
@@ -102,7 +105,9 @@ def test_driver_desk(app, browser):
                     ],
                 }
             )
-        if path.endswith("/assign"):
+        if path.endswith("/proof/mock-photo"):
+            return route.fulfill(json={"images": []})
+        if path.endswith(("/assign", "/retake")):
             calls.append(route.request.post_data_json)
             return route.fulfill(json={})
         return route.fulfill(status=404)
@@ -122,6 +127,7 @@ def test_driver_desk(app, browser):
         mobile = page.locator("[data-mobile-more-route] span").all_text_contents()
         assert mobile[mobile.index("回单管理") + 1] == "司机派送"
         page.get_by_text("未到齐", exact=True).wait_for()
+        page.get_by_text("收款核实 1", exact=True).click()
         page.get_by_text("本单拨号 3 次").wait_for()
         page.get_by_text("操作与拨号记录").click()
         page.get_by_text("示例司机 · 点击 2 次").wait_for()
@@ -137,13 +143,29 @@ def test_driver_desk(app, browser):
         page.get_by_text("收起通话截图").click()
         assert not page.get_by_alt_text("司机提交的通话截图").count()
         page.get_by_text("分配或改派").click()
+        row.update(proofId="mock-photo", proofState="review", receipt=True, receiptCode="H00000006832")
         page.get_by_text("确认分配").click()
         page.locator("#dd-dialog").wait_for(state="hidden")
         assert calls == [dict(no=row["no"], version=2, driver=0)]
+        page.get_by_text("查看照片", exact=True).click()
+        page.get_by_text("需要回单 · H00000006832", exact=False).wait_for()
+        page.get_by_text("要求重拍", exact=True).click()
+        page.locator("#dd-retakeReason").fill("漏拍签名")
+        page.get_by_text("确认退回").click()
+        page.locator("#dd-dialog").wait_for(state="hidden")
+        assert calls[-1] == dict(no=row["no"], version=2, proofId="mock-photo", reason="漏拍签名")
         page.locator('[data-dd="account"]').first.click()
         page.locator("#dd-login").wait_for()
         page.keyboard.press("Escape")
         for width, height in [(390, 844), (320, 650), (667, 375), (720, 450)]:
             page.set_viewport_size(dict(width=width, height=height))
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
+        incomplete = True
+        page.locator("#dd-filter").evaluate("form => form.requestSubmit()")
+        page.get_by_text("派送数据不完整", exact=False).wait_for()
+        assert not page.locator("#dd-body tr").count()
+        page.locator("#dd-filter input").first.fill("示例")
+        incomplete = False
+        page.get_by_role("button", name="刷新", exact=True).click()
+        page.get_by_text("本单拨号 3 次").wait_for()
         assert not errors

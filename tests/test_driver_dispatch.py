@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import datetime as dt
 import io
 import json
 import os
@@ -20,7 +21,7 @@ from agent.driver_fees import estimates
 from agent.driver_worker import run_once, transaction, suggestions
 from agent.tms_runtime import driver_delivery as tms
 from console.services.driver_delivery import admin, dashboard, mobile
-from shared.driver_dispatch import DriverError, STATION, Unbound
+from shared.driver_dispatch import DriverError, STATION, Unbound, ZONE, digest, proof_identity
 from shared.driver_maps import road_order
 from shared.finance.delivery_bills import parse_rule_form
 
@@ -576,15 +577,23 @@ def test_unreadable_paper_and_partial_update(db):
         "proof", no="", version=0, id=pid, sign="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
     )
     assert result["state"] == "unmatched"
+    inbox = call("list")["unmatched"]
+    assert len(inbox) == 1 and inbox[0]["id"] == pid and inbox[0]["at"]
+    assert not client(db, 2)("list")["unmatched"]
     with transaction(db) as c:
         assert dashboard(c)["inbox"][0]["id"] == pid
         admin(c, "match", dict(no=PART, version=2, proofId=pid), "test-admin", False)
         board = dashboard(c)
         assert not board["inbox"]
         selected = next(x for x in board["rows"] if x["no"] == PART)
-        assert selected["proofState"] == "review"
+        assert selected["proofState"] == "review" and selected["hasProof"]
         with pytest.raises(DriverError):
             admin(c, "settings", dict(automatic=True, warning=90, confirm="核对后启用"), "test-admin", True)
+    assert not call("list")["unmatched"]
+    retry = call(
+        "proof", no="", version=0, id=pid, sign="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    )
+    assert retry == {"state": "review", "id": pid}
 
 
 def test_auto_sign_unknown_never_repeats(db, monkeypatch):
@@ -685,6 +694,9 @@ def test_real_console_http_boundary(db):
             assert post("contact", tap, headers).json()["id"] == tap["id"]
             assert post("contact-image/1", {}, headers).status_code >= 400
             assert post("history", {}, headers).status_code >= 400
+            assert post("history", dict(no=NO, version=2), headers).json()["events"][0]["action"] == "dial"
+            invalid = post("proof", dict(no=NO, version=2, id=secrets.token_hex(16), sign="invalid"), headers)
+            assert invalid.status_code == 409 and invalid.json()["code"] == "RETAKE"
             assert post("account", {"driver": 2}, headers).json()["items"] == []
             assert post("logout", {}, headers).status_code == 200
             assert post("list", {}, headers).status_code == 401
@@ -874,6 +886,12 @@ def test_dial_replay_reassignment_and_screenshot(db):
         first("contact", **dict(report, screen="not an image"))
     assert first("contact", **report)["active"]
     assert first("contact", **report)["id"] == report["id"]
+    own = first("history", no=NO, version=2)["events"]
+    assert len(own) == 3 and own[0]["action"] == "contact" and own[0]["hasImage"]
+    assert all(set(entry) == {"action", "detail", "at", "hasImage"} for entry in own)
+    assert "data:image" not in json.dumps(own)
+    with pytest.raises(DriverError):
+        other("history", no=NO, version=2)
     with transaction(db) as cur:
         board = dashboard(cur)
         found = next(r for r in board["rows"] if r["no"] == NO)
@@ -984,6 +1002,7 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
         TOPAYMENT="0.00",
         GOODS_PAYMENT="127.53",
         BL_INDENTURE=0,
+        R_BILLCODE=" HR000133 ",
     )
 
     def post(url, **options):
@@ -1012,10 +1031,14 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
                 PRE_OR_NEXT_STATION_PHONE="00000020001",
             ),
             dict(BILL_CODE=NO, SCAN_TYPE="发车", SCAN_SITE="示例东城站二部", SCAN_SITE_PHONE="00000020002"),
+            dict(BILL_CODE=NO, SCAN_TYPE="到达", SCAN_SITE=STATION, SCAN_SITE_PHONE="00000020003"),
+            dict(BILL_CODE=PART, SCAN_TYPE="到达", SCAN_SITE=STATION, SCAN_SITE_PHONE="00000020004"),
         ],
     )
     facts = tms.query(SimpleNamespace(post=post), NO)
     assert facts["signed"] is False
+    assert facts["receipt"] is True and facts["receiptCode"] == "HR000133"
+    assert facts["officePhones"] == ["00000020003"]
     assert (facts["sender"], facts["senderPhones"]) == ("示例发货人", ["10000016832"])
     assert (facts["senderSite"], facts["senderSitePhones"]) == ("示例东城站", ["00000026832", "00000026833"])
     order["SEND_SITE"] = "示例西城站"
@@ -1035,3 +1058,208 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
     order["DISPATCH_MODE"] = "自提"
     with pytest.raises(DriverError):
         tms.query(SimpleNamespace(post=post), NO)
+
+
+def _paper(*codes):
+    """Distinct grayscale documents, using actual Code128 pixels instead of mocked decoder results."""
+    z = pytest.importorskip("zxingcpp")
+    from PIL import Image, ImageDraw
+
+    sheet = Image.new("L", (1100, 900), "white")
+    ImageDraw.Draw(sheet).line((100, 800, 920, 835), fill="black", width=8)
+    for pos, text in enumerate(codes):
+        code = Image.fromarray(z.write_barcode(z.BarcodeFormat.Code128, text, width=900, height=160))
+        sheet.paste(code, (80, 60 + pos * 240))
+    buf = io.BytesIO()
+    sheet.save(buf, "JPEG", quality=95)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.mark.parametrize("main", [NO, "RC0000000001", "2000000001"])
+def test_strict_driver_proof_identity(main):
+    h = "HR000077"
+    assert proof_identity(main, h, {main, main + "0001"}, {h}) == (True, True)
+    assert proof_identity(main, h, {main}, set()) == (True, False)
+    assert proof_identity(main, h, {main}, {main}) == (True, False)
+    assert proof_identity(main, "", {main}, {h})[1] is False
+    assert proof_identity(main, h, set(), {h}) == (False, True)
+    for mixed in (PART, PART + "0001", main + "ABCD"):
+        with pytest.raises(DriverError) as captured:
+            proof_identity(main, h, {main, mixed})
+        assert captured.value.code == "RETAKE"
+    with pytest.raises(DriverError, match="先拍签收单"):
+        proof_identity(main, h, {h})
+    for wrong in ({PART}, {PART + "0001", h}, {"HR000078"}, {h, "HR000078"}):
+        with pytest.raises(DriverError) as captured:
+            proof_identity(main, h, {main}, wrong)
+        assert captured.value.code == "RETAKE"
+    with pytest.raises(DriverError):
+        proof_identity("", "", {main + "0001", PART})
+
+
+def _claimed_with_receipt(db, receipt_code="HR000077"):
+    call = client(db, 1)
+    with transaction(db) as cur:
+        cur.execute("UPDATE driver_settings SET automatic=1")
+        cur.execute(
+            """INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)""",
+            (
+                NO,
+                json.dumps(
+                    dict(receipt=True, receiptCode=receipt_code, officePhones=["00000020003"], pay=0, collect=0)
+                ),
+            ),
+        )
+    row = next(r for r in call("list")["rows"] if r["no"] == NO)
+    assert not {"receiptCode", "officePhones"} & set(row)
+    result = call("claim", orders=[dict(no=NO, version=1)])
+    assert result["proofProtocol"] == 2
+    row = next(r for r in result["rows"] if r["no"] == NO)
+    assert row["receiptCode"] == receipt_code and row["officePhones"] == ["00000020003"]
+    return call
+
+
+def test_recognition_prefers_codes_and_rejects_ambiguous_crop(db, monkeypatch):
+    call = _claimed_with_receipt(db)
+    ocr = Mock(return_value=NO + "0001")
+    monkeypatch.setattr("console.ocr_providers.recognize_line_number", ocr)
+    assert call("recognize", crop=_paper(NO + "0001"))["no"] == NO
+    with pytest.raises(DriverError, match="多票"):
+        call("recognize", crop=_paper(NO, PART))
+    with pytest.raises(DriverError, match="回单号不符"):
+        call("recognize", crop=_paper(NO, "HR000078"))
+    ocr.assert_not_called()
+    assert call("recognize", crop=_paper())["no"] == NO
+    ocr.assert_called_once()
+    for value in (PART, NO + "ABCD", "HR000077", ""):
+        ocr.return_value = value
+        with pytest.raises(DriverError) as rejected:
+            call("recognize", crop=_paper())
+        assert rejected.value.code == "OCR_CONFLICT"
+
+
+def test_mixed_photos_rejected_and_agent_rechecks_live_receipt(db, monkeypatch):
+    call = _claimed_with_receipt(db)
+    normal = dict(
+        id=secrets.token_hex(16), no=NO, version=2, sign=_paper(NO), receipt=_paper("HR000077"), handover="本人入户"
+    )
+    for invalid in [
+        dict(receipt=None),
+        dict(receipt=normal["sign"]),
+        dict(sign=_paper(NO, PART)),
+        dict(receipt=_paper("HR000078")),
+        dict(receipt=_paper("HR000077", PART + "0002")),
+        dict(sign=_paper(PART + "0001")),
+        dict(sign=_paper(NO + "ABCD")),
+    ]:
+        with pytest.raises(DriverError) as rejected:
+            call("proof", **{**normal, **invalid})
+        assert rejected.value.code == "RETAKE"
+    with pytest.raises(DriverError) as stale:
+        call("proof", **dict(normal, version=1))
+    assert stale.value.code == "STALE_TASK"
+    assert call("proof", **normal)["state"] == "ready"
+    assert call("proof", **normal)["state"] == "ready"
+    with pytest.raises(DriverError) as submitted:
+        call("proof", **dict(normal, id=secrets.token_hex(16)))
+    assert submitted.value.code == "PROOF_EXISTS"
+    assert call("history", no=NO, version=2)["events"][0]["action"] == "proof"
+    with transaction(db) as cur:
+        cur.execute("SELECT * FROM driver_proofs")
+        job = cur.fetchone()
+        assert not cur.fetchone()
+    tms.validate_photos(job, {"receiptCode": "HR000077"})
+    with pytest.raises(DriverError):
+        tms.validate_photos(dict(job, sign_digest="a" * 64), {"receiptCode": "HR000077"})
+    facts = dict(signed=False, hold=False, receipt=True, receiptCode="HR000078", pay=0, collect=0, quantity=2)
+    monkeypatch.setattr(tms, "session", lambda: (object(), object()))
+    monkeypatch.setattr(tms, "query", lambda s, no: facts)
+    monkeypatch.setattr(tms, "_entry", lambda *_: pytest.fail("must verify again before opening upload page"))
+    with pytest.raises(DriverError, match="回单号"):
+        tms.submit(dict(job, total=2))
+
+
+@pytest.mark.parametrize("source", ["ocr", "preview", "manual", "no_code", "no_mapping"])
+def test_assisted_proof_and_missing_receipt_identity_require_review(db, source):
+    call = _claimed_with_receipt(db, "" if source == "no_mapping" else "HR000077")
+    pid = secrets.token_hex(16)
+    payload = dict(
+        id=pid,
+        no=NO,
+        version=2,
+        sign=_paper(NO),
+        handover="本人入户",
+        receipt=_paper() if source == "no_code" else _paper("HR000077"),
+        source="barcode" if source.startswith("no_") else source,
+    )
+    assert call("proof", **payload)["state"] == "review"
+    before = next(r for r in call("list")["rows"] if r["no"] == NO)
+    assert before["hasProof"] and not before["signed"]
+    with transaction(db) as cur:
+        admin(cur, "retake", dict(no=NO, proofId=pid, version=2, reason="请拍清签名"), "admin", False)
+    row = next(r for r in call("list")["rows"] if r["no"] == NO)
+    assert row["version"] == 3 and row["retakeReason"] == "请拍清签名" and row["proofState"] == "retake"
+    assert not row["proof"] and not row["hasProof"]
+    assert call("history", no=NO, version=3)["events"][0]["detail"] == "办公室要求重拍 · 请拍清签名"
+    with pytest.raises(DriverError):
+        call("history", no=NO, version=2)
+    assert (
+        call(
+            "proof",
+            **dict(payload, id=secrets.token_hex(16), version=3, sign=_paper(NO + "0001"), receipt=_paper(NO + "0002")),
+        )["state"]
+        == "review"
+    )
+    assert not next(r for r in call("list")["rows"] if r["no"] == NO)["retakeReason"]
+
+
+def test_print_receipts_are_request_scoped_and_history_is_current_assignment_only(db):
+    a, b = client(db, 1), client(db, 2)
+    a("claim", orders=[dict(no=NO, version=1)])
+    order = dict(no=NO, version=2)
+    key = secrets.token_hex(16)
+    batch = dict(orders=[order], requestId=key)
+    a("print", **batch)
+    receipt = a("print-status", **batch)
+    assert receipt == {"requestId": key, "rows": [dict(**order, found=True, print="waiting", printReason="")]}
+    missing = a("print-status", orders=[order], requestId=secrets.token_hex(16))
+    assert missing["rows"] == [dict(**order, found=False, print="", printReason="")]
+    with pytest.raises(DriverError):
+        b("print-status", **batch)
+    assert [r["action"] for r in a("history", **order)["events"]] == ["print"]
+    a("release", orders=[order])
+    b("claim", orders=[dict(no=NO, version=3)])
+    assert not b("history", no=NO, version=4)["events"]
+    assert not b("print-status", orders=[dict(no=NO, version=4)], requestId=key)["rows"][0]["found"]
+    for action, args in (("print-status", batch), ("history", order)):
+        with pytest.raises(DriverError) as stale:
+            a(action, **args)
+        assert stale.value.code == "STALE_TASK"
+    with transaction(db) as cur:
+        cur.execute("SELECT state FROM driver_print_jobs")
+        assert cur.fetchall() == [{"state": "cancelled"}]
+
+
+def test_driver_due_threshold_and_external_signature_do_not_invent_photo(db):
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    now = dt.datetime.now(ZONE).replace(tzinfo=None)
+    with transaction(db) as cur:
+        cur.execute("UPDATE arrival_stat_runs SET business_date=%s WHERE run_id='old'", (now.date(),))
+        cur.execute("UPDATE driver_settings SET warning_minutes=20")
+        cur.execute(
+            "INSERT INTO daily_sign_ledger(tracking_number,r13_current,r13_plan_sign_at) VALUES(%s,1,%s)",
+            (NO, now + dt.timedelta(minutes=25)),
+        )
+
+    def row():
+        return next(r for r in call("list")["rows"] if r["no"] == NO)
+
+    assert not row()["dueSoon"]
+    with transaction(db) as cur:
+        cur.execute("UPDATE driver_settings SET warning_minutes=30")
+    assert row()["dueSoon"]
+    with transaction(db) as cur:
+        cur.execute("UPDATE daily_sign_ledger SET tms_signed=1")
+    signed = row()
+    assert signed["signed"] and signed["proof"] and not signed["hasProof"] and not signed["dueSoon"]

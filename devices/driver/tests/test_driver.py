@@ -14,6 +14,14 @@ ASSETS = BASE / "app/build/intermediates/assets/debug/mergeDebugAssets"
 
 
 class Quiet(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        translated = Path(super().translate_path(path))
+        if os.getenv("DRIVER_ASSETS") == "source":
+            source = BASE / "app/src/main/assets" / translated.relative_to(ASSETS)
+            if source.is_file():
+                return str(source)
+        return str(translated)
+
     def log_message(self, *_args):
         pass
 
@@ -86,10 +94,10 @@ class DriverTests(unittest.TestCase):
 
     def test_stats_and_safe_scroll(self):
         self.p.evaluate("""()=>{
-          state.rows.forEach(r=>r.owner="me"); state.rows[1].proof=true;
+          state.rows.forEach(r=>r.owner="me"); state.rows[1].proof=true; state.rows[1].signed=true;
           state.rows[2].issue="电话不通";render()
         }""")
-        expect(self.p.locator(".stats strong")).to_have_text(["6", "1", "5"])
+        expect(self.p.locator(".stats strong")).to_have_text(["6", "1", "4", "1"])
         self.snap("counts")
         self.p.locator(".stats strong").first.click()
         expect(self.p.locator(".cargo")).to_have_count(6)
@@ -104,7 +112,7 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".dock")).to_have_count(0)
         self.tab("home")
         self.tap("details", 2)
-        expect(self.p.locator(".cargo")).to_have_count(5)
+        expect(self.p.locator(".cargo")).to_have_count(4)
         expect(self.p.locator("[data-pick]")).to_have_count(4)
         self.p.locator("#all").uncheck()
         expect(self.p.locator("[data-act=batch]")).to_have_count(0)
@@ -114,13 +122,13 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".cargo")).to_have_count(6)
         self.p.evaluate("()=>{state=demoRun();go('home')}")
         self.tap("details", 1)
-        expect(self.p.locator("main")).to_contain_text("暂无已拍照的货物")
+        expect(self.p.locator("main")).to_contain_text("暂无已签收的货物")
 
     def test_failed_print_recovery_and_unknown(self):
         self.p.evaluate("""()=>{
           const r=state.rows[0];r.owner="me";r.print="failed";r.printReason="门店打印服务未配置";render()
         }""")
-        self.p.get_by_text("查看需要核对的货物").click()
+        self.tap("details", 3)
         expect(self.p.locator(".print-state .warn")).to_have_text("打印失败")
         expect(self.p.locator(".print-feedback")).to_contain_text("门店打印服务未配置")
         expect(self.p.locator(".dock,#all")).to_have_count(0)
@@ -161,7 +169,7 @@ class DriverTests(unittest.TestCase):
         expect(info.locator("article").first).not_to_be_visible()
         self.tap("claim")
         self.tab("basket")
-        expect(self.p.locator("details.problems summary")).to_contain_text("有问题件 · 2 条")
+        expect(self.p.locator("details.problems:not(.sender) summary")).to_contain_text("有问题件 · 2 条")
 
     def test_batch(self):
         self.snap("home")
@@ -208,9 +216,10 @@ class DriverTests(unittest.TestCase):
         self.tap("photo")
         self.p.get_by_text("已识别", exact=False).wait_for()
         self.tap("shoot")
-        self.tap("accept")
         self.p.get_by_text("拍回单", exact=True).wait_for()
         expect(self.p.locator("video")).to_have_js_property("readyState", 4)
+        self.p.evaluate("drawCode('R000000068320001')")
+        self.p.wait_for_timeout(250)
         self.tap("shoot")
         self.tap("accept")
         self.p.get_by_text("我的派送").wait_for()
@@ -233,7 +242,7 @@ class DriverTests(unittest.TestCase):
         self.p.add_init_script("""window.Driver={vault:s=>s,buzz(){},logout(){},
           send(id,action,body){
             const entry=demoRun().rows[0];entry.owner="me";entry.receipt=false;entry.pay="60.00";entry.cod="120.00";
-            const server={name:"示例司机",profile:"driver-v2-1",rows:[entry]};
+            const server={name:"示例司机",profile:"driver-v2-1",proofProtocol:2,rows:[entry]};
             if(action==="contact"){const item=JSON.parse(body);window.issue=item.reason;
               return onOffice(id,JSON.stringify({id:item.id,active:true}));}
             if(window.issue)entry.issue=window.issue;
@@ -322,7 +331,7 @@ class DriverTests(unittest.TestCase):
         self.p.evaluate("""() => {
           const r=demoRun().rows[0];
           r.owner='me'; r.receipt=false;
-          state={name:'试用司机', profile:'synthetic', rows:[r], updated:Date.now()};
+          state={name:'试用司机', profile:'synthetic', proofProtocol:2, rows:[r], updated:Date.now()};
           window.serverState=structuredClone(state);
           window.offline=true;
           window.sentCount=0;
@@ -461,15 +470,18 @@ class DriverTests(unittest.TestCase):
         self.tap("claim")
         self.tab("basket")
         self.p.evaluate("document.querySelector('#notice').hidden=true")
+        expect(self.p.locator(".contact").nth(1)).to_be_hidden()
+        self.p.locator(".sender summary").click()
         expect(self.p.locator(".contact")).to_have_count(3)
         expect(self.p.locator(".contact").nth(1)).to_contain_text("示例陈师傅")
         expect(self.p.locator(".contact").nth(2)).to_contain_text("示例东城站")
         self.snap("origin-contacts")
         self.tab("home")
-        self.p.get_by_text("打给收货人", exact=True).click()
+        self.p.locator(".stop-ticket .contact-number").first.click()
         expect(self.p.locator("#sheetTitle")).to_have_text("联系收货人")
         self.tap("close")
         self.tab("basket")
+        self.p.locator(".sender summary").click()
         self.tap("call", 1)
         expect(self.p.locator("#sheet")).to_contain_text("练习模式不会拨出电话")
         self.tap("close")

@@ -134,12 +134,13 @@ public final class MainActivity extends Activity {
         }
     }
     public final class Bridge {
+        @JavascriptInterface public boolean hasSession(String profile) { return office.hasSession(profile); }
         @JavascriptInterface public String vault(String data, boolean encrypt) {
             try { return office.protect(data,"local",encrypt); }
             catch (Exception e) { return ""; }
         }
         @JavascriptInterface public void logout() {
-            getSharedPreferences("office", MODE_PRIVATE).edit().remove("deviceV2").apply();
+            getSharedPreferences("office", MODE_PRIVATE).edit().remove("deviceV2").remove("driverProfileV2").apply();
         }
         @JavascriptInterface public void send(int seq, String command, String json) {
             io.execute(() -> {
@@ -170,6 +171,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void speak(String event) {
             String phrase = switch (event) {
                 case "claim" -> "已领取";
+                case "recognized" -> "已识别";
                 case "arrived" -> "有货物已到齐，请查看领取区";
                 case "partial" -> "已领取，货物还没有到齐";
                 case "receipt" -> "请再拍一张回单";
@@ -179,7 +181,7 @@ public final class MainActivity extends Activity {
             };
             runOnUiThread(() -> {
                 if (speechReady && !phrase.isEmpty())
-                    audio.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "driver");
+                    audio.speak(phrase, "receipt".equals(event) ? TextToSpeech.QUEUE_ADD : TextToSpeech.QUEUE_FLUSH, null, "driver");
             });
         }
         @JavascriptInterface public void buzz() {

@@ -95,6 +95,41 @@ def summarize(rows, start, end):
     }
 
 
+def daily_account(rows, today):
+    """今日按计费日，余额和待确认跨月。收款只列示，不计入司机应付。"""
+    booked = [r for r in rows if r["date"] <= today]
+    delivered = [r for r in booked if r["date"] == today and r["kind"] == "delivery"]
+    confirmed = [r for r in delivered if r["state"] != "待核"]
+    pending = [r for r in booked if r["state"] == "待核"]
+    unpaid = [r for r in booked if r["state"] in ("已确认", "已结算")]
+    estimated = [r for r in pending if r.get("payable") is not None]
+
+    def total(group, *fields):
+        if any(r.get(k) is None for r in group for k in fields):
+            return None
+        return money(sum((Decimal(str(r[k])) for r in group for k in fields), ZERO))
+
+    # 仅当账单已核并且其他分项反算通过时，空派费才表示免派费。
+    charged = [r for r in confirmed if r["delivery"] is not None]
+    return {
+        "date": today,
+        "count": len(delivered),
+        "confirmedCount": len(confirmed),
+        "delivery": total(charged, "delivery") if confirmed else None,
+        "value": total(confirmed, "value", "extra") if confirmed else None,
+        "collect": total(delivered, "collect") if delivered else None,
+        "cod": total(delivered, "cod") if delivered else None,
+        "missingCollect": sum(r.get("collect") is None for r in delivered),
+        "missingCod": sum(r.get("cod") is None for r in delivered),
+        "pendingCount": len(pending),
+        "pendingMissing": len(pending) - len(estimated),
+        "pending": total(pending, "payable") if pending else None,
+        "knownPending": total(estimated, "payable") if estimated else None,
+        "balance": total(unpaid, "payable") if len(booked) > len(pending) else None,
+        "balanceCount": len(unpaid),
+    }
+
+
 def driver_month(cur, did, month):
     from shared.finance.driver_pickups import driver_pickup_rows
 
@@ -109,6 +144,14 @@ def driver_month(cur, did, month):
     )
     rows.extend(_line(r, "adjustment") for r in fetchall(cur))
     report = summarize(rows, start, end)
+    # 货款来自签收运单快照，不属于财务应付或月账版本。先按原财务字段生成摘要。
+    for row in rows:
+        if row["kind"] == "delivery":
+            row["cod"] = account["codByNo"].get(row["no"])
+    today = dt.datetime.now(ZONE).date()
+    if start <= today <= end:
+        report["today"] = daily_account(rows, today.isoformat())
+        report["carry"] = [r for r in rows if r["state"] != "已付款" and r["date"] < start.isoformat()]
     cur.execute(
         """SELECT id,tracking_number,kind,fee_name,amount,reason,status,review_note,approved_amount,created_at
         FROM finance_driver_claims WHERE driver_id=%s ORDER BY id DESC""",

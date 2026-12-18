@@ -2,6 +2,7 @@
 
 import json
 from decimal import Decimal
+from shared.driver_dispatch import numeric_text
 from shared.finance.delivery_bills import to_pay_from_types
 
 
@@ -14,12 +15,13 @@ def statement(cur, did, *, with_payment_dates=False):
         """SELECT t.tracking_number,t.estimate,t.calculated_at,t.details,p.created_at,
            (t.calculated_at>UTC_TIMESTAMP()-INTERVAL 35 MINUTE) fresh,
            i.driver_id assigned,i.status billing,i.entry_source,i.driver_edited,i.arrival_date FROM driver_tasks t
-           JOIN driver_proofs p ON p.id=t.proof_id AND p.driver_id=t.driver_id
+           JOIN driver_proofs p ON p.id=t.proof_id AND p.driver_id=t.driver_id AND p.tracking_number=t.tracking_number
            LEFT JOIN finance_delivery_bill_items i ON i.tracking_number=t.tracking_number COLLATE utf8mb4_unicode_ci
            WHERE t.driver_id=%s ORDER BY p.created_at DESC""",
         (did,),
     )
     records = {}
+    cod_by_no = {}
     for r in cur.fetchall():
         estimate = json.loads(r["estimate"] or "{}") if r["fresh"] else {}
         if r["assigned"] not in (None, did) or (r["billing"] == "confirmed" and r["assigned"] != did):
@@ -27,12 +29,16 @@ def statement(cur, did, *, with_payment_dates=False):
         elif r["billing"] == "open" and (r["entry_source"] == "manual" or r["driver_edited"]):
             estimate = {"reason": "手工费用待填" if r["entry_source"] == "manual" else "人工调整待确认",
                         "date": str(r["arrival_date"]) if r["arrival_date"] else None}
+        # 运单 collect 是货款，派件账单 collect 是到付运费，两者不能互相补值。
+        details = json.loads(r["details"] or "{}")
+        if with_payment_dates and r["assigned"] in (None, did):
+            cod_by_no[r["tracking_number"]] = numeric_text(details.get("collect"))
         pricing_date = estimate.pop("date", None)
         records[r["tracking_number"]] = dict(
             no=r["tracking_number"],
             date=pricing_date or str(r["created_at"])[:10],
             state="待核",
-            freightPay=json.loads(r["details"] or "{}").get("pay"),
+            freightPay=details.get("pay"),
             **estimate,
         )
     payment_column = ",s.payment_date,i.date_source" if with_payment_dates else ""
@@ -96,6 +102,7 @@ def statement(cur, did, *, with_payment_dates=False):
         return total(group, key)
 
     return {
+        **({"codByNo": cod_by_no} if with_payment_dates else {}),
         "items": items,
         "balance": total(due, "payable"),
         "delivery": total(due, "delivery"),

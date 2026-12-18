@@ -1,5 +1,11 @@
 'use strict';
-let unknownImage='',numberCrop='', ignoredScan='';
+let ignoredScan='', liveCode='', liveTime=0, liveMessage='', announced='', lastAnnouncement=0;
+let shot={};
+const proofCamera=()=>cameraMode==='sign'||cameraMode==='receipt';
+const freshLive=()=>Date.now()-liveTime<1100?liveCode:'';
+function clearLiveCode() {
+  liveCode='';liveTime=0;liveMessage='';
+}
 let blankFrames=0, timer=0, generation=0, lastRead='', lastTime=0, qrReader, barReader, scanning=false;
 const frame=document.createElement('canvas');
 function decode(source,qr=false) {
@@ -22,12 +28,14 @@ function capture(video,crop) {
   frame.getContext('2d',{willReadFrequently:true}).drawImage(video,0,(h-height)/2,w,height,0,0,frame.width,frame.height);
 }
 function stopLive() {
-  generation++; clearInterval(timer);
+  generation++; clearInterval(timer);clearLiveCode();
+  if (proofCamera() && !preview) cameraMsg(liveHint());
   media?.getTracks().forEach(t=>t.stop());
   media=null;
 }
 function camera(mode,no='') {
-  unknownImage=numberCrop=ignoredScan='';backTo=tab;cameraMode=mode;target=no;signImage='';preview='';lastRead='';
+  shot={};announced=ignoredScan='';blankFrames=0;lastRead='';
+  backTo=tab;cameraMode=mode;target=no;signImage='';preview='';
   showCamera();
 }
 function exitCamera() {
@@ -48,22 +56,19 @@ function scanFooter() {
 }
 function showCamera() {
   stopLive();
-  const scan=cameraMode==='scan',pair=cameraMode==='pair',ret=cameraMode==='receipt',r=find(target);
-  const name=pair?'绑定办公室':scan?'连续扫码':ret?'拍回单':'拍照签收';
-  const instruction=pair?'请对准博益后台的绑定码':scan?'对准货物的一维条码，扫完继续下一件':ret?'请拍全回单，第 2 张':'请拍全签收单、条码和客户签名';
+  if (proofCamera()) return showProofCamera();
+  const scan=cameraMode==='scan',pair=cameraMode==='pair';
+  const name=pair?'绑定办公室':'连续扫码';
+  const instruction=pair?'请对准博益后台的绑定码':'对准货物的一维条码，扫完继续下一件';
   root.innerHTML=`<div class="camera"><header>${btn('exit','返回','link','chevron-left')}<h2>${name}</h2>${local()?tag('体验','warn'):'<span></span>'}</header>
     <p class="tip">${instruction}</p>
-    <div class="view ${scan?'line':''}">${preview?`<img alt="检查照片" src="${esc(preview)}">`:
-       '<video autoplay playsinline muted></video><div class="finder"></div>'}</div>
-    <div class="controls"><div id="cameraMsg" role="status">${r?cameraSummary(r):pair?'绑定码由后台生成，五分钟有效':scan?'识别后自动加入领取区，不立即打印':'对准单号，自动识别'}</div>
+    <div class="view ${scan?'line':''}"><video autoplay playsinline muted></video><div class="finder"></div></div>
+    <div class="controls"><div id="cameraMsg" role="status">${pair?'绑定码由后台生成，五分钟有效':'识别后自动加入领取区，不立即打印'}</div>
     <div id="permission"></div>
-    ${preview&&!local()&&(ret||r.receipt===false)?'<label class="handover"><input id="personal" type="checkbox">本人签收，送货入户</label>':''}
-    ${preview?`<div class="actions">${btn('retake','重拍','','rotate-ccw')}${btn('accept',!ret&&r.receipt!==false?'下一张回单':'确认保存','primary',!ret&&r.receipt!==false?'camera':'check')}</div>`:
-      scan?`<div class="actions" id="scanBtns">${scanFooter()}</div>`:pair?'':`<div class="shutterRow">${btn('shoot','拍照','shutter','camera')}</div>`}
-    ${local()&&scan?btn('examples','用示例条码练习','link wide','bar-chart-2'):''}
-    ${!preview&&!scan&&!ret&&!pair?btn('choose','手动选单','link wide','list'):''}</div></div>`;
+    ${scan?`<div class="actions" id="scanBtns">${scanFooter()}</div>`:''}
+    ${local()&&scan?btn('examples','用示例条码练习','link wide','bar-chart-2'):''}</div></div>`;
   window.scrollTo(0,0);
-  if (!preview) startLive();
+  startLive();
 }
 async function startLive() {
   stopLive(); const ticket=generation;
@@ -75,7 +80,7 @@ async function startLive() {
     media=stream;video.srcObject=media;await video.play();
     if (generation!==ticket) return;
     $('#permission').textContent='';
-    if (cameraMode!=='receipt') timer=setInterval(readFrame,300);
+    timer=setInterval(readFrame,300);
   } catch {
     if (generation!==ticket) return;
     stopLive();
@@ -90,8 +95,12 @@ async function takeCode(text) {
 }
 async function readFrame() {
   const v=$('video');
-  if (scanning||busy||!media||!v||v.readyState<2||sheet.open) return;
+  if (scanning||busy||!media||!v||v.readyState<2||sheet.open) {
+    if (proofCamera() && liveMessage && !freshLive()) {clearLiveCode();cameraMsg(liveHint());}
+    return;
+  }
   capture(v,cameraMode==='scan');
+  if (proofCamera()) return readProofFrame();
   const code=decode(frame,cameraMode==='pair');
   if (cameraMode==='scan' && ignoredScan) {
     if (!code) {
@@ -104,13 +113,6 @@ async function readFrame() {
   }
   if (!code || (code===lastRead && Date.now()-lastTime<3500)) return;
   lastRead=code; lastTime=Date.now();
-  if (cameraMode==='sign') {
-    const r=matchCode(code,ready());
-    if (r && (!target || target===r.no)) {
-      cameraMsg(`<div class="positive">${ico('check-circle')} 已识别 · ${tail(r)}</div>${cameraSummary(r)}`);
-    } else cameraMsg('单号与待送运单不符，请对准本票签收单');
-    return;
-  }
   scanning=busy=true;
   try {
     if (cameraMode==='pair') {
@@ -124,7 +126,7 @@ async function readFrame() {
 async function cameraAction(action,id) {
   switch(action) {
     case 'exit': exitCamera();break;
-    case 'leave': go(backTo);setTimeout(sync,0);break;
+    case 'leave': shot={};go(backTo);setTimeout(sync,0);break;
     case 'retry': await startLive();break;
     case 'examples':
       modal('选择示例条码',state.rows.map(r=>btn('example',tail(r)+' · '+r.address,'wide gap','',r.no)).join(''));break;
@@ -137,83 +139,7 @@ async function cameraAction(action,id) {
       sheet.close();
       await takeCode(code); break;
     }
-    case 'choose':modal('选择本次签收的运单',ready().map(r=>btn('pick',tail(r)+' · '+r.address,'wide gap','',r.no)).join(''));break;
-    case 'pick':sheet.close();target=id;showCamera();break;
-    case 'askDesk': {
-      if(!unknownImage||local())return;
-      const id=randomId();
-      await storeProof('put',{id,no:'',version:0,profile:state.profile,sign:unknownImage,receipt:null});
-      unknownImage=numberCrop='';
-      await loadPending();speak('saved');go('home');
-      flash('照片已保存，联网后交办公室认单');setTimeout(sync,0);break;
-    }
-    case 'readNumber': {
-      if(!unknownImage||local())return;
-      try {
-        const reply=await request('recognize',{crop:numberCrop});
-        const row=ready().find(r=>r.no===reply.no);
-        if(!row)throw Error('未唯一识别本人的待送单');
-        target=row.no;preview=unknownImage;sheet.close();showCamera();
-        cameraMsg(`<p class="warning">请确认识别的单号</p>${cameraSummary(row)}`);
-      } catch(e) {$('#ocrResult').textContent=e.message;}
-      break;
-    }
-    case 'shoot': {
-      const v=$('video');
-      if (!media||!v||v.readyState<2) throw Error('请等待相机开启');
-      capture(v,false);
-      const code=decode(frame);
-      if (cameraMode==='sign') {
-        const match=code?matchCode(code,ready()):null;
-        if (code && (!match || (target&&match.no!==target))) throw Error('条码与本票不符，请重新拍摄');
-        if (!match && !target) {
-          if(local())throw Error('未读清条码，请靠近重拍或手动选单');
-          unknownImage=frame.toDataURL('image/jpeg',.89);
-          const crop=document.createElement('canvas');
-          crop.width=frame.width;crop.height=Math.max(320,Math.floor(frame.height*.45));
-          crop.getContext('2d').drawImage(frame,0,(crop.height-frame.height)/2);
-          numberCrop=crop.toDataURL('image/jpeg',.85);
-          modal('没读清条码',`<img class="evidence" alt="待核照片" src="${esc(unknownImage)}">
-            <p id="ocrResult">可将照片中间的单号区域交给后台识别。</p>
-            ${btn('readNumber','识别单号','wide primary','search')}${btn('askDesk','交办公室认单','wide gap','send')}
-            ${btn('close','重新拍摄','wide gap','camera')}`);
-          return;
-        }
-        target=match?.no||target;
-      } else if (code) {
-        const other=matchCode(code,state.rows);
-        if (other && other.no!==target) throw Error('回单指向另一票，请核对');
-      }
-      const row=find(target);
-      if (!row || !mine(row) || !complete(row) || delivered(row)) throw Error('该单当前不可拍摄，请同步');
-      preview=frame.toDataURL('image/jpeg',.89);showCamera();
-      if (!code && cameraMode==='sign') cameraMsg(`<p class="warning">条码未读清，请确认运单</p>${cameraSummary(row)}`);
-      break;
-    }
-    case 'retake': preview='';showCamera();break;
-    case 'noSecond':
-      if (!signImage || find(target)?.receipt!==null) return;
-      preview=signImage;signImage='';
-      // The office checks the unknown requirement. This never marks a platform signature.
-    case 'accept': {
-      const r=find(target);
-      if (!preview || !r || !mine(r) || delivered(r) || !complete(r)) throw Error('运单或照片发生变化，请核对');
-      if (action==='accept' && cameraMode==='sign' && r.receipt!==false) {
-        signImage=preview;preview='';cameraMode='receipt';showCamera();
-        if (r.receipt) speak('receipt');
-        if (r.receipt===null) cameraMsg(`<p class="warning">回单要求待核，若有回单请再拍一张。</p>${cameraSummary(r)}${btn('noSecond','没有回单，交办公室核实','wide gap')}`);
-        return;
-      }
-      const id=randomId();
-      await storeProof('put',{id,no:r.no,version:r.version,profile:state.profile,
-        sign:signImage||preview,receipt:signImage?preview:null,handover:$('#personal')?.checked?'本人入户':'线下核实'});
-      await loadPending();
-      window.Driver?.buzz();speak('saved');go('home');
-      if (localStorage.getItem('continuous')==='1' && ready().length) camera('sign');
-      flash(local()?'体验照片已保存，未上传融辉':'照片已加密保存，联网后传给博益后台');
-      setTimeout(sync,0);
-      break;
-    }
+    default: if (proofCamera()) await proofAction(action,id);
   }
 }
 window.resumeDriver=()=>{
@@ -222,3 +148,307 @@ window.resumeDriver=()=>{
   else if (!cameraMode) sync();
 };
 document.addEventListener('visibilitychange',()=>document.hidden?stopLive():resumeDriver());
+
+// ZXing 的整图解码命中第一个码便返回。沿多条扫描线继续读到行尾，
+// 同一主单的子码只算一票，按下快门后再对两个方向加密采样。
+function photoCodes(source,final=false) {
+  const z=window.ZXing, found=new Set();
+  const hints=new Map([[z.DecodeHintType.POSSIBLE_FORMATS,[z.BarcodeFormat.CODE_128,z.BarcodeFormat.CODE_39]]]);
+  const reader=new z.MultiFormatOneDReader(hints);
+  function scanLine(y,line) {
+    for (let pass=0;pass<4;pass++) {
+      let result;
+      try {result=reader.decodeRow(y,line,hints);} catch {return;}
+      found.add(result.getText().trim().toUpperCase());
+      const points=result.getResultPoints(),end=Math.ceil(points[points.length-1].getX());
+      if (!(end>0 && end<line.getSize()-64)) return;
+      // The last result point lies inside the stop symbol. Clear through its
+      // trailing quiet zone, otherwise ZXing can mistake the residue for a new start.
+      const limit=Math.min(line.getSize(),end+Math.ceil(2*(end-points[0].getX())/result.getText().length));
+      let cut=end,widest=0;
+      for (let x=end;x<limit;) {
+        const white=line.getNextUnset(x),next=line.getNextSet(white);
+        if (next-white>widest) {widest=next-white;cut=white;}
+        x=next+1;
+      }
+      if (cut>=line.getSize()-64) return;
+      line.getBitArray().fill(0,0,Math.floor(cut/32));
+      for (let x=cut-cut%32;x<cut;x++) if (line.get(x)) line.flip(x);
+    }
+  }
+  function scan(canvas) {
+    const bitmap=new z.BinaryBitmap(new z.HybridBinarizer(new z.HTMLCanvasElementLuminanceSource(canvas)));
+    const lines=final?48:18;
+    for (let i=1;i<lines;i++) {
+      const y=Math.floor(canvas.height*i/lines);
+      let row;
+      try {row=bitmap.getBlackRow(y,null);} catch {continue;}
+      scanLine(y,row.clone());
+      row.reverse();scanLine(y,row);
+    }
+  }
+  scan(source);
+  if (final) {
+    const rotated=document.createElement('canvas');
+    rotated.width=source.height;rotated.height=source.width;
+    const ctx=rotated.getContext('2d');
+    ctx.translate(rotated.width,0);ctx.rotate(Math.PI/2);ctx.drawImage(source,0,0);
+    scan(rotated);
+    if (!found.size) {
+      const single=decode(source);
+      if (single) found.add(single.trim().toUpperCase());
+    }
+  }
+  return [...found];
+}
+function documentCodes(codes) {
+  const mains=new Set(),receipts=new Set();
+  for (const text of codes) {
+    const main=/^((?:R\d{11}|RC\d{10}|200\d{7}))(?:\d{4})?$/.exec(text);
+    if (main) mains.add(main[1]);
+    else if (/^H[A-Z0-9-]+$/.test(text)) receipts.add(text);
+  }
+  return {mains:[...mains],receipts:[...receipts]};
+}
+function blockedReason(row) {
+  if (!row) return '未在清单中找到该单，请核对单号';
+  if (row.signed) return '这票已经签收，请换下一票';
+  if (!mine(row)) return row.owner?'这票已被其他司机领取':'这票还未领取，请先领货';
+  if (delivered(row)) return '这票已经拍过，请换下一票';
+  if (!complete(row)) return '货物还未到齐，暂不能签收';
+  return row.issue?'这票有异常，请先联系办公室':'';
+}
+function identifyPhoto(codes) {
+  const {mains,receipts}=documentCodes(codes);
+  if (mains.length>1) return {error:'画面里有多票运单，请只拍一票'};
+  const no=mains[0],h=receipts[0];
+  if (cameraMode==='receipt') {
+    const r=find(target);
+    if (receipts.length>1 || (no && no!==target) ||
+        (h && r?.receiptCode && r.receiptCode!==h) ||
+        (h && state.rows.some(row=>row.no!==target && row.receiptCode===h))) {
+      return {error:'回单与本票不符，请换成本票回单'};
+    }
+    const error=blockedReason(r);
+    if (error) return {error};
+    return h && r.receiptCode===h?{key:h,row:r}:{};
+  }
+  if (!no) return {error:h?'这是回单，请先拍签收单':''};
+  const row=matchCode(no,state.rows);
+  const error=blockedReason(row);
+  if (error) return {error};
+  if (receipts.length>1 || (h&&row.receiptCode&&row.receiptCode!==h))
+    return {error:'签收单上的回单号不一致，请只拍本票'};
+  if (target && target!==no) return {error:'拍错运单，请对准本票签收单'};
+  return {key:no,row};
+}
+function announceProof(key) {
+  if (key!==announced || Date.now()-lastAnnouncement>4500) {
+    window.Driver?.buzz?.();speak('recognized');
+  }
+  announced=key;lastAnnouncement=Date.now();
+}
+function liveHint() {
+  if (cameraMode==='receipt') return '请拍全回单和条码';
+  const r=find(target);
+  return r?`<div class="proof-focus">${esc(r.no)} · ${shown(r.recipient)}</div>请对准本票签收单`:'对准签收单，自动识别';
+}
+function readProofFrame() {
+  const {key,row,error}=identifyPhoto(photoCodes(frame));
+  liveCode=key||'';liveTime=Date.now();
+  const message=key||error||'empty';
+  if (message===liveMessage) return;
+  liveMessage=message;
+  if (key) {
+    announceProof(key);
+    const detail=cameraMode==='sign'?`<div class="live-cargo">
+      <b>${shown(row.recipient)}</b><span>${shown(row.goods)}</span><strong>${row.total} 件</strong>
+      </div><div class="live-address">${shown(row.address)}</div>`:'';
+    cameraMsg(`<div class="positive">${ico('check-circle')} 已识别 · ${esc(tail(row))}</div>${detail}`);
+  } else cameraMsg(error?`<strong class="warning">${esc(error)}</strong>`:liveHint());
+}
+
+function proofSummary(row) {
+  const phone=String(row.phone||'').replace(/\D/g,'');
+  const hint=phone.length>=4?'电话尾号 '+phone.slice(-4):row.phoneHint||'电话待核';
+  const need=row.receipt===true?'需要回单':row.receipt===false?'无需回单':'回单待核';
+  return `<div class="proof-summary">
+    <div class="row"><bdi>${esc(row.no)}</bdi>${tag(need,row.receipt===false?'':'warn')}</div>
+    <div class="row"><b>${shown(row.recipient)}</b><span>${esc(hint)}</span></div>
+    <strong>${shown(row.address)}</strong>
+    <div>${shown(row.goods)} · ${quantity(row)}</div>
+    ${charges(row)}
+    ${row.detailError?'<p class="warning">费用详情读取失败，请联系办公室核实。</p>':''}
+  </div>`;
+}
+function photoTile(type,label,img) {
+  return `<div><button type="button" data-act="zoomProof" data-id="${type}" aria-label="放大${label}"><img alt="${label}" src="${esc(img)}"></button>
+    ${btn('retake','重拍'+label,'wide','rotate-ccw',type)}</div>`;
+}
+function showProofCamera() {
+  const ret=cameraMode==='receipt', r=find(target);
+  const name=ret?'拍回单':'拍照签收';
+  const title=preview?shot.problem?'核对照片':'确认签收':name;
+  const header=`<header>${btn('exit','返回','link','chevron-left')}<h2>${title}</h2>${local()?tag('体验','warn'):'<span></span>'}</header>`;
+  const warning=message=>`<p class="warning" role="status">${esc(message)}</p>`;
+  let body;
+  if (!preview) {
+    const instruction=ret?(r?.receipt===null?'回单要求待核，有回单请再拍一张':'第 2 张 · 请拍全回单和条码'):'请拍全签收单、条码和客户签名';
+    const help=ret && !shot.receipt && r?.receipt===null?btn('noSecond','没有回单，交办公室核实','wide gap'):'';
+    body=`<p class="tip">${instruction}</p>
+      <div class="view"><video autoplay playsinline muted></video><div class="finder"></div></div>
+      <div class="controls">
+        ${ret&&r?`<div class="proof-focus">${esc(r.no)} · ${shown(r.recipient)}</div>`:''}
+        <div id="cameraMsg" class="${ret?'':'sign-hint'}" role="status">${liveHint()}</div>
+        <div id="permission"></div>
+        <div class="shutterRow">${btn('shoot','拍照','shutter','camera')}</div>
+        ${ret?btn('retake','重拍签收单','link wide','rotate-ccw','sign'):''}${help}
+      </div>`;
+  } else if (shot.problem) {
+    body=`<div class="view"><img alt="待核照片" src="${esc(preview)}"></div>
+      <div class="controls">${warning(shot.problem)}
+      ${btn('retake','重新拍摄','wide primary','camera',cameraMode)}
+      ${shot.desk?btn('askDesk','交办公室认单','wide gap','send'):''}
+      ${shot.retry?btn('readNumber','再试一次文字识别','link wide','search'):''}</div>`;
+  } else {
+    const reasons=[];
+    if (shot.source==='ocr') reasons.push('仅识别到文字，交办公室核对。');
+    if (shot.source==='manual'||shot.source==='preview') reasons.push('照片条码不清，交办公室核对。');
+    if (shot.uncertain) reasons.push(shot.receipt?'回单归属无法确认，交办公室核对。':'回单要求待核，交办公室核实。');
+    body=`<div class="proof-photos">${photoTile('sign','签收单',signImage)}${shot.receipt?photoTile('receipt','回单',shot.receipt):''}</div>
+      <div class="controls">${proofSummary(r)}${reasons.length?warning(reasons.join('')):''}
+      <div class="proof-submit">
+        ${btn('accept','本人签收并入户 · 确认上传','brandBtn wide','check')}
+        ${btn('otherHandover','其他签收情况','wide')}
+      </div></div>`;
+  }
+  root.innerHTML=`<div class="camera proof-camera ${preview?'frozen':''}">${header}${body}</div>`;
+  window.scrollTo(0,0);
+  if (!preview) startLive();
+}
+function rejectPhoto(message,desk=false,retry=false) {
+  shot.problem=message;
+  shot.desk=desk && !local() && !signImage;
+  shot.retry=retry && !local();
+  showCamera();
+}
+function matchSign(row,source) {
+  const error=blockedReason(row);
+  if (error) return rejectPhoto(error);
+  if ((target && target!==row.no) || (shot.hint && shot.hint!==row.no)) {
+    return rejectPhoto('识别出的单号不一致，请重新拍摄或交办公室核实。',true);
+  }
+  if (shot.version!=null && shot.version!==row.version) return rejectPhoto('运单已更新，请退出并同步后重新拍摄');
+  if (shot.receipt && preview===shot.receipt) return rejectPhoto('两张照片相同，请另拍签收单');
+  target=row.no;
+  shot.source=source;
+  shot.version=row.version;
+  shot.problem='';
+  signImage=preview;
+  if (row.receipt!==false && !shot.receipt && !shot.skipped) {
+    cameraMode='receipt';preview='';
+    speak('receipt');
+  }
+  showCamera();
+}
+async function recognizePhoto() {
+  const row=find(shot.hint||target);
+  let message='条码未读清，请重拍或交办公室核实。';
+  if (!local() && navigator.onLine) {
+    const crop=document.createElement('canvas');
+    crop.width=frame.width;crop.height=Math.min(frame.height,Math.max(320,Math.floor(frame.height*.45)));
+    crop.getContext('2d').drawImage(frame,0,(crop.height-frame.height)/2);
+    const ticket=shot,photo=preview,profile=state.profile;
+    rejectPhoto('条码未读清，正在识别单号文字…');
+    try {
+      const reply=await request('recognize',{crop:crop.toDataURL('image/jpeg',.85)});
+      if (ticket!==shot || cameraMode!=='sign' || !preview) return;
+      const recognized=typeof reply.no==='string'?matchCode(reply.no,state.rows):null;
+      if (!recognized) return rejectPhoto('文字未能匹配唯一运单，请重拍或交办公室核实。',true);
+      return matchSign(recognized,'ocr');
+    } catch(e) {
+      if (e.expired) {
+        // The login gate has already cleared the view. A draft never uploads on its own.
+        await saveCapture({id:randomId(),profile,no:'',version:0,sign:photo,receipt:null,
+          blocked:'DRAFT',error:'登录失效，请先核对照片',manual:true,source:'manual'});
+        await loadPending();
+        shot={};flash('登录已失效，照片已暂存，请登录后在更多中核对。',true);
+        return;
+      }
+      if (ticket!==shot || cameraMode!=='sign' || !preview) return;
+      if (e.code==='OCR_CONFLICT'||e.code==='RETAKE') return rejectPhoto(e.message,true);
+      message='未能识别单号。'+e.message;
+    }
+  } else if (!navigator.onLine) message='手机离线，照片可先保存，联网后交办公室认单。';
+  // A recent preview or an explicitly selected task is only a review hint.
+  if (row && !blockedReason(row)) return matchSign(row,shot.hint?'preview':'manual');
+  rejectPhoto(message,true,true);
+}
+
+async function shootProof() {
+  const video=$('video');
+  if (!media||!video||video.readyState<2) throw Error('请等待相机开启');
+  const hint=freshLive();
+  capture(video,false);
+  preview=frame.toDataURL('image/jpeg',.89);
+  stopLive();
+  shot.problem='';
+  const result=identifyPhoto(photoCodes(frame,true));
+  if (result.error) return rejectPhoto(result.error);
+  if (cameraMode==='sign') {
+    shot.hint=hint;
+    if (!result.row) return recognizePhoto();
+    if (!hint) announceProof(result.key);
+    return matchSign(result.row,'barcode');
+  }
+  if (preview===signImage) return rejectPhoto('两张照片相同，请另拍回单');
+  if (result.key && !hint) announceProof(result.key);
+  shot.receipt=preview;
+  shot.uncertain=!result.key || find(target)?.receipt!==true;
+  showCamera();
+}
+async function finishProof(desk,personal) {
+  if (!preview || (desk?!shot.desk:!!shot.problem)) return;
+  const r=find(target);
+  if (!desk && (!signImage || blockedReason(r) || shot.version!==r.version || (r.receipt===true && !shot.receipt))) {
+    throw Error('运单或照片发生变化，请核对');
+  }
+  const manual=desk || !personal || shot.source!=='barcode' || !!shot.uncertain;
+  const capture=shot;
+  if (!capture.id) capture.id=randomId();
+  try {
+    await saveCapture({id:capture.id,no:desk?'':r.no,version:desk?0:r.version,profile:state.profile,
+      sign:desk?preview:signImage,receipt:desk?null:capture.receipt||null,
+      source:desk?'manual':capture.source,manual,handover:personal?'本人入户':'线下核实'});
+  } catch(e) {capture.id='';throw e;}
+  await loadPending();
+  window.Driver?.buzz?.();speak('saved');
+  shot={};
+  go('home');
+  if (!desk && localStorage.getItem('continuous')==='1' && ready().length) camera('sign');
+  flash(local()?'体验照片已保存，未上传融辉':manual?'照片已加密保存，联网后交办公室核对':'照片已加密保存，联网后自动上传');
+  setTimeout(sync,0);
+}
+async function proofAction(action,id) {
+  switch(action) {
+    case 'shoot': await shootProof();break;
+    case 'retake':
+      if (id==='receipt' && !signImage) return;
+      cameraMode=id==='receipt'?'receipt':'sign';
+      shot.problem='';preview='';showCamera();break;
+    case 'zoomProof':
+      modal(id==='sign'?'签收单':'回单',`<img class="evidence" alt="放大照片" src="${esc(id==='sign'?signImage:shot.receipt)}">`);
+      break;
+    case 'noSecond':
+      if (!signImage || find(target)?.receipt!==null || shot.receipt) return;
+      shot.uncertain=shot.skipped=true;preview=signImage;showCamera();break;
+    case 'readNumber':
+      if (preview && shot.retry) await recognizePhoto();
+      break;
+    case 'askDesk': await finishProof(true,false);break;
+    case 'accept': await finishProof(false,true);break;
+    case 'otherHandover':
+      ask('其他签收情况','代收、未入户等情况将交办公室核实。','reviewHandover','确认上传，交办公室核实');break;
+    case 'reviewHandover': await finishProof(false,false);break;
+  }
+}

@@ -11,11 +11,11 @@ function numbersFor(r,role) {
   const numbers=role==='recipient'?[r.phone]:r[role+'Phones'];
   return Array.isArray(numbers)?numbers.filter(n=>typeof n==='string'&&/^\+?[0-9]{5,15}$/.test(n)):[];
 }
-function contactRows(r) {
-  return (mine(r)?Object.keys(contactLabels):['recipient']).map(role=>{
+function contactRows(r,roles=['recipient']) {
+  return roles.map(role=>{
     const prompt=mine(r)?'电话待核':r.phoneHint?'电话'+r.phoneHint:'领取后看电话';
     const phones=numbersFor(r,role).map((number,i)=>btn('call',number,'link contact-number','phone',r.no+'|'+role+'|'+i));
-    return `<div class="contact"><span><small>${contactLabels[role]}</small> <b>${esc(r[role])}</b></span>
+    return `<div class="contact"><span><small>${contactLabels[role]}</small> <b>${shown(r[role])}</b></span>
       <div class="numbers">${phones.join('')||`<span class="minor">${esc(prompt)}</span>`}</div></div>`;
   }).join('');
 }
@@ -32,14 +32,31 @@ async function flushContacts() {
   if(local()||locked) return;
   if(contactSend) return contactSend;
   contactSend=(async()=>{
-    while(contacts.length&&!locked) {
-      const entry=contacts[0];
-      const reply=await request('contact',entry);
-      if(reply.id!==entry.id)throw Error('联系记录尚未确认');
-      await storeProof('delete',entry.id);
-      contacts=contacts.filter(c=>c.id!==entry.id);
-      if(entry.kind==='contact' && reply.active===false)flash('已记录，派送状态已变化，请同步核对');
+    const held=new Set();
+    let problem;
+    // Keep dial -> report order per assignment. A rejected ticket cannot stall a different ticket.
+    for(const entry of contacts.slice()) {
+      if(locked)break;
+      const key=entry.no+'|'+entry.version;
+      if(entry.blocked||held.has(key)) {
+        held.add(key);
+        if(!entry.blocked&&entry.dialId&&contacts.some(c=>c.id===entry.dialId&&c.blocked))
+          await rejectUpload(entry,'CONFLICT','对应拨号记录未获确认，请联系办公室');
+        continue;
+      }
+      try {
+        const reply=await request('contact',entry);
+        if(reply.id!==entry.id)throw Error('联系记录尚未确认');
+        await storeProof('delete',entry.id);
+        contacts=contacts.filter(c=>c.id!==entry.id);
+        if(entry.kind==='contact' && reply.active===false)flash('已记录，派送状态已变化，请同步核对');
+      } catch(e) {
+        held.add(key);problem=e;
+        if(e.code)await rejectUpload(entry,e.code,e.message);
+        if(e.expired)break;
+      }
     }
+    if(problem)throw problem;
   })();
   try {await contactSend;} finally {contactSend=null;}
 }
@@ -58,7 +75,7 @@ async function saveContact(entry) {
   sendContacts();
 }
 function contactChoices(r,role) {
-  const reasons=role?contactReasons.slice(0,role==='recipient'?2:1):contactReasons;
+  const reasons=role&&role!=='recipient'?contactReasons.slice(0,1):contactReasons;
   return reasons.map(reason=>btn('reason',reason,'wide gap','',r.no+'|'+reason)).join('');
 }
 async function dial(id) {

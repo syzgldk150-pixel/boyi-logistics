@@ -15,7 +15,9 @@ BUSY = ("waiting", "sending")
 
 
 class DriverError(ValueError):
-    pass
+    def __init__(self, message, *, code="CONFLICT"):
+        super().__init__(message)
+        self.code = code
 
 
 class Unbound(DriverError):
@@ -25,6 +27,52 @@ class Unbound(DriverError):
 def check(ok, message="数据已变化，请刷新后重试"):
     if not ok:
         raise DriverError(message)
+
+
+def receipt_code(value):
+    """Only the original Ronghui R_BILLCODE may identify the second document."""
+    text = str(value or "").strip().upper()
+    return text if re.fullmatch(r"H[A-Z0-9-]{4,39}", text) else ""
+
+
+def read_proof_codes(gray):
+    import zxingcpp
+
+    return {
+        code.text.strip().upper()
+        for code in zxingcpp.read_barcodes(gray)
+        if code.format in (zxingcpp.BarcodeFormat.Code128, zxingcpp.BarcodeFormat.Code39)
+    }
+
+
+_STANDARD_WAYBILL = re.compile(r"(R[0-9]{11}|RC[0-9]{10}|200[0-9]{7})(?:[0-9]{4})?")
+
+
+def proof_identity(no, expected, sign_codes, receipt_codes=None):
+    """Reject conflicting IDs. A missing ID can only go to the review desk."""
+    expected = receipt_code(expected)
+    all_codes = sign_codes | (receipt_codes or set())
+    receipts = {code for code in all_codes if code.startswith("H")}
+    if len(receipts) > 1 or (expected and receipts - {expected}):
+        raise DriverError("回单号不符，请核对后重新拍摄", code="RETAKE")
+
+    def own(code):
+        return code == no or bool(no and re.fullmatch(re.escape(no) + r"[0-9]{4}", code))
+
+    mains = {m.group(1) for code in all_codes if (m := _STANDARD_WAYBILL.fullmatch(code))}
+    if len(mains) > 1:
+        raise DriverError("照片包含多票运单，请每票单独拍摄", code="RETAKE")
+    if sign_codes and sign_codes <= receipts:
+        raise DriverError("这是回单，请先拍签收单", code="RETAKE")
+    if not no:
+        return False, False
+    if mains - {no} or any(not own(code) for code in sign_codes - receipts):
+        raise DriverError("照片条码与运单不符，请核实后重拍", code="RETAKE")
+    sign_ok = any(own(code) for code in sign_codes) and (not receipts.intersection(sign_codes) or bool(expected))
+    receipt_ok = receipt_codes is None or bool(
+        expected and expected in receipt_codes and all(own(code) for code in receipt_codes - receipts)
+    )
+    return sign_ok, receipt_ok
 
 
 def digest(value):
@@ -90,6 +138,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
     now = dt.datetime.now(ZONE)
     today = now.date()
     detail_cutoff = now.astimezone(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=2)
+    warning = settings(cur)["warning"] if driver else None
     params = [today]
     clause = ""
     if numbers:
@@ -115,6 +164,9 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
         d.tms_signed,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
         t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,t.checked_at,
         f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
+        (SELECT e.detail FROM driver_events e WHERE e.tracking_number=t.tracking_number
+         AND e.task_driver_id=t.driver_id AND e.task_revision=t.revision AND e.action='retake'
+         ORDER BY e.id DESC LIMIT 1) retake_reason,
         (SELECT j.reason FROM driver_print_jobs j WHERE j.tracking_number=a.tracking_number AND j.state<>'cancelled'
          ORDER BY j.id DESC LIMIT 1) print_reason,
         EXISTS(SELECT 1 FROM waybill_sign_events s WHERE s.tracking_number=a.tracking_number
@@ -174,6 +226,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
         if not address or geo.get("address") != address:
             geo = {}
         due = item["r13_plan_sign_at"] if item["r13_current"] else None
+        retake = item["retake_reason"] if not signed and not item["proof_id"] else None
         receipt = extra.get("receipt")
         if item["receipt_number"] and item["receipt_number"].strip():
             receipt = True
@@ -211,13 +264,18 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
             issue=item["issue"] or "",
             proof=bool(item["proof_id"]) or signed,
             signed=signed,
-            proofState=item["proof_state"] or "",
+            hasProof=bool(item["proof_id"]),
+            proofState=item["proof_state"] or ("retake" if retake is not None else ""),
+            retakeReason=(retake or "办公室要求重拍，请拍清单号和签名") if retake is not None else "",
             receiptSent=bool(item["receipt_at"]),
             hasReceipt=bool(item["has_receipt"]),
             partialClaim=bool(item["partial_claim"]),
         )
         # Public cards expose ticket history without phone numbers in free-text replies.
         if driver:
+            row["dueSoon"] = bool(
+                due and not signed and due <= now.replace(tzinfo=None) + dt.timedelta(minutes=warning)
+            )
             checked = extra.get("problem_attempt_at")
             records = extra.get("problems")
             row["problemTime"] = dt.datetime.fromtimestamp(checked, ZONE).strftime("%m-%d %H:%M") if checked else ""
@@ -229,8 +287,11 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
                     if owner == driver
                     else [{key: public_problem_text(value) for key, value in record.items()} for record in records]
                 )
+        if owner and (not driver or owner == driver):
+            row["receiptCode"] = receipt_code(extra.get("receiptCode"))
         if driver and owner == driver:
             row.update(
+                officePhones=extra.get("officePhones") or [],
                 sender=extra.get("sender") or "",
                 senderPhones=extra.get("senderPhones") or [],
                 senderSite=extra.get("senderSite") or "",

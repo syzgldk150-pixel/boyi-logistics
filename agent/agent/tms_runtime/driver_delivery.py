@@ -1,6 +1,7 @@
 """Read Ronghui's delivery copy and restrict printing to the office's existing C-Lodop."""
 
 import datetime as dt
+import io
 import ipaddress
 import os
 import shutil
@@ -17,7 +18,17 @@ from agent.tms_runtime.waybill_photos import (
     _ronghui_headers,
     _ronghui_sign_url,
 )
-from shared.driver_dispatch import DriverError, STATION, ZONE, check, dial_numbers, digest
+from shared.driver_dispatch import (
+    DriverError,
+    STATION,
+    ZONE,
+    check,
+    dial_numbers,
+    digest,
+    proof_identity,
+    read_proof_codes,
+    receipt_code,
+)
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 from shared.ronghui_customer_problem_fields import normalize_problem_rows
 
@@ -36,17 +47,25 @@ def sender_contacts(source, scans):
     """Use only pairs naming this waybill's origin. A transit scan can name two different sites."""
     info = tracking._normalize_api_detail_row(source, source["BILL_CODE"])
     site = info["sender_site"]
-    numbers = []
-    if site:
-        for scan in scans:
-            for field in ("SCAN_SITE", "PRE_OR_NEXT_STATION"):
-                if str(scan.get(field) or "").strip() == site:
-                    numbers.append(scan.get(field + "_PHONE"))
+
+    def phones_for(name):
+        if not name:
+            return []
+        return dial_numbers(
+            *(
+                scan.get(field + "_PHONE")
+                for scan in scans
+                for field in ("SCAN_SITE", "PRE_OR_NEXT_STATION")
+                if str(scan.get(field) or "").strip() == name
+            )
+        )
+
     return dict(
         sender=info["sender_name"],
         senderPhones=dial_numbers(info["sender_phone"]),
         senderSite=site,
-        senderSitePhones=dial_numbers(*numbers),
+        senderSitePhones=phones_for(site),
+        officePhones=phones_for(STATION),
     )
 
 
@@ -161,6 +180,7 @@ def query(s, no):
         weight=mapped["settlement_weight"],
         goods=mapped["goods_name"],
         receipt=receipt,
+        receiptCode=receipt_code(source.get("R_BILLCODE")),
         pay=str(pay) if pay is not None else None,
         signed=signed,
         quantity=source.get("PIECE_NUMBER"),
@@ -317,6 +337,28 @@ def _entry(s):
     return url
 
 
+def validate_photos(job, facts):
+    """Re-read stored images, including jobs queued before receipt validation existed."""
+    from PIL import Image
+
+    def codes(kind):
+        raw = job[kind + "_image"]
+        check(raw and digest(raw) == job[kind + "_digest"], "签收照片校验失败，请人工复核")
+        try:
+            with Image.open(io.BytesIO(raw)) as image:
+                return read_proof_codes(image.convert("L"))
+        except (ValueError, OSError, Image.DecompressionBombError) as exc:
+            raise DriverError("签收照片无法读取，请人工复核") from exc
+
+    sign, receipt = proof_identity(
+        job["tracking_number"],
+        facts.get("receiptCode"),
+        codes("sign"),
+        codes("receipt") if job["receipt_image"] is not None else None,
+    )
+    check(sign and receipt, "无法确认签收单或回单与原运单一致，请人工复核")
+
+
 def submit(job):
     """One normal, explicitly confirmed doorstep delivery. Never remove an existing scan."""
     no = job["tracking_number"]
@@ -334,6 +376,7 @@ def submit(job):
         and int(facts["quantity"]) == job["total"],
         "签收条件变化或有代收款，请人工复核",
     )
+    validate_photos(job, facts)
     url = _entry(s)
     with browser() as app:
         ctx = app.new_context(service_workers="block")

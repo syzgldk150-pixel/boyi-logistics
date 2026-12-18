@@ -6,15 +6,16 @@
   const button=(id,text,style='ghost-btn',no='')=>`<button type="button" class="${style}" data-dd="${id}" data-no="${esc(no)}">${esc(text)}</button>`;
   const field=(label,id,value='',type='text')=>`<label>${label}<input type="${type}" id="dd-${id}" value="${esc(value)}" autocomplete="off"></label>`;
   const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'未打印'};
-  const proof={pilot:'试跑待核',review:'人工核对',checked:'试跑已核',ready:'待提交',sending:'提交中',verify:'回查中',unknown:'结果待核',signed:'已核实'};
+  const proof={retake:'待司机重拍',pilot:'试跑待核',review:'人工核对',checked:'试跑已核',ready:'待提交',sending:'提交中',verify:'回查中',unknown:'结果待核',signed:'已核实'};
   const actions={contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'领取',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
   let data,active='全部',current,loading=false,writing=false;
   const value=name=>$('#dd-'+name).value;
   const options=()=>data.drivers.map(d=>`<option value="${d.id}">${esc(d.name)}${d.bound?' · 已登录':''}</option>`).join('');
   const late=r=>!r.signed&&r.due&&Date.parse(r.due.replace(' ','T')+':00+08:00')-Date.now()<=data.warning*60000;
-  const abnormal=r=>r.issue||r.reason||r.printReason||['unknown','review'].includes(r.proofState)||['unknown','failed'].includes(r.print);
+  const checkMoney=r=>!r.signed&&[r.pay,r.cod].some(v=>!/^0+(?:\.0+)?$/.test(String(v??'').trim()));
+  const abnormal=r=>r.issue||r.retakeReason||r.reason||r.printReason||['unknown','review'].includes(r.proofState)||['unknown','failed'].includes(r.print);
   const tabs={'全部':()=>true,'待领取':r=>!r.driverId,'派送中':r=>r.driverId&&!r.proof&&!r.issue,'应签未签':r=>r.r13&&!r.signed,
-    '临期与逾期':late,'待核照片':r=>r.proofId&&r.proofState!=='signed','异常':abnormal,'已签收':r=>r.signed};
+    '临期与逾期':late,'收款核实':checkMoney,'打印异常':r=>['unknown','failed'].includes(r.print),'需重拍':r=>!!r.retakeReason,'待核照片':r=>r.proofId&&r.proofState!=='signed','异常':abnormal,'已签收':r=>r.signed};
   async function request(action,payload) {
     const resp=await fetch(base+action,{method:payload?'POST':'GET',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:payload?JSON.stringify(payload):undefined,cache:'no-store',signal:AbortSignal.timeout(20000)});
     const result=await resp.json();
@@ -32,7 +33,7 @@
       const fields=[esc(r.no)+`<small>${esc(r.date)}</small>`,esc(r.goods)+`<small>${esc(r.address)}</small>`,
         `${r.arrived??'—'} / ${r.total??'—'}${!r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''}`,
         esc(r.name||'待领取')+`<small>本单拨号 ${esc(r.dialCount??'待核')} 次</small>`,print[r.print]||'待打印',
-        `<span class="${abnormal(r)?'dd-warn':r.signed?'dd-good':''}">${esc(r.issue||(r.signed?'已签收':proof[r.proofState]||(r.driverId?'派送中':'待派')))}</span><small>${esc(r.reason||r.printReason)}</small>`,
+        `<span class="${abnormal(r)?'dd-warn':r.signed?'dd-good':''}">${esc(r.issue||(r.signed?'已签收':proof[r.proofState]||(r.driverId?'派送中':'待派')))}</span><small>${esc(r.retakeReason||r.reason||r.printReason)}</small>`,
         `<span class="${late(r)?'dd-warn':''}">${esc(r.due||(r.r13?'待核时间':'—'))}</span>`,
         button('detail',r.proofId?'查看照片':'查看详情','dd-text',r.no)];
       return `<tr>${fields.map((v,i)=>`<td data-label="${cols[i]}"><div>${v}</div></td>`).join('')}</tr>`;
@@ -44,12 +45,23 @@
     try {
       const result=await request('data');
       if(box.open)return;
+      if(!Array.isArray(result?.drivers)||!Array.isArray(result?.rows)||typeof result.automatic!=='boolean'||
+         !Number.isInteger(result.warning)||!result.arrival||!result.r13)
+        throw Error('派送数据不完整，请刷新重试。');
       data=result;
       const driver=filter.elements.driver,old=driver.value;
       driver.innerHTML='<option value="">全部司机</option>'+options();driver.value=old;
       $('#dd-sync').textContent=`${data.automatic?'正常单自动提交':'试跑核对'} · 到货 ${data.arrival} · 应签 ${data.r13} · 每分钟刷新`;
       render();
-    } catch(e){$('#dd-sync').textContent='读取失败，列表未更新。'+e.message;}
+    } catch(e){
+      data=null;
+      $('#dd-tabs').replaceChildren();
+      $('#dd-body').replaceChildren();
+      filter.elements.driver.innerHTML='<option value="">全部司机</option>';
+      const reason=e.name==='TimeoutError'?'请求超时，请刷新重试。':
+        e instanceof TypeError||e instanceof SyntaxError?'网络或响应异常，请刷新重试。':e.message;
+      $('#dd-sync').textContent='读取失败。'+reason;
+    }
     finally {loading=false;}
   }
   function modal(title,html) {
@@ -91,7 +103,7 @@
     modal(no,`<p>派送司机 ${esc(r.name||'待领取')} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${r.total??'—'} 件，已到 ${r.arrived??'—'} 件</p>
       <p>收货人 ${esc(r.recipient||'待核')} · ${esc(r.phone||r.phoneHint||'电话待核')}<br>${esc(r.address)}</p>
       <p>结算重量 ${r.weight==null?'待核':esc(r.weight)+' kg'} · 到付运费 ${amount(r.pay)} · 代收货款 ${amount(r.cod)}</p>
-      <p>${esc(r.reason||r.issue||r.printReason)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单':'无需回单'} ${r.partialClaim?' · 领取时未到齐':''}</p>
+      <p>${esc(r.retakeReason||r.reason||r.issue||r.printReason)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 领取时未到齐':''}</p>
       ${pictures.map((src,i)=>`<img alt="${i?'回单':'签收单'}" src="${esc(src)}">`).join('')}
       ${edit?`<div class="dd-actions">${r.proofId&&r.proofState==='pilot'?button('checked','试跑核对通过','primary-btn'):''}
       ${r.proofId&&!['ready','sending','signed','verify'].includes(r.proofState)?button('verify','只回查融辉'):''}
@@ -133,12 +145,12 @@
     if(op==='disable')return modal('停用登录',`<p>${esc(data.drivers.find(d=>d.id===who()).name)} 的手机将退出登录，保留运单和账单。</p>`+button('revoke','确认停用','primary-btn',who()));
     if(op==='transfer')return modal('分配或改派',choice('派送司机','<option value="">退回公共待派</option>')+button('assign','确认分配','primary-btn'));
     if(op==='point')return modal('校正高德位置',field('经度','lng',current.lng)+field('纬度','lat',current.lat)+button('location','保存位置','primary-btn'));
-    if(op==='askRetake')return modal('要求重拍',`<p>保留原图和记录，将这票退回司机重拍。</p>`+button('retake','确认退回','primary-btn'));
+    if(op==='askRetake')return modal('要求重拍',`<p>保留原图和记录，将这票退回司机重拍。</p><label>重拍原因（可选）<input id="dd-retakeReason" maxlength="100" placeholder="例如签名未拍全"></label>`+button('retake','确认退回','primary-btn'));
     if(op==='statement'){
       const summary=await request('statement/'+who());
       const show=v=>v==null?'待计算':'¥'+esc(v);
       return modal('司机对账 · '+data.drivers.find(d=>d.id===who()).name,
-        `<p>应付余额 ${show(summary.balance)} · 到付代收 ${show(summary.collect)} · 待核 ${show(summary.pending)} · ${summary.missing} 票待计算</p>`+
+        `<p>应付余额 ${show(summary.balance)} · 到付运费 ${show(summary.collect)} · 待核 ${show(summary.pending)} · ${summary.missing} 票待计算</p>`+
         summary.items.map(r=>`<div class="dd-line"><strong>${esc(r.no)} · ${esc(r.state)}</strong><span>应付 ${show(r.payable)}</span>
         <small>派费 ${show(r.delivery)} · 增值服务 ${show(r.value)} · 其他增值 ${show(r.extra)} · 到付 ${show(r.collect)}</small></div>`).join(''));
     }
@@ -154,7 +166,7 @@
     else if(op==='revoke')await request(op,{driver:Number(no)});
     else if(op==='saveConfig')await request('settings',{automatic:value('auto')==='1',warning:Number(value('warning')),confirm:value('confirm')});
     else await request(op,{no:current.no,version:current.version,proofId:current.proofId,
-      ...(op==='assign'?{driver:who()}:op==='location'?{lng:value('lng'),lat:value('lat')}:{})});
+      ...(op==='retake'?{reason:value('retakeReason').trim()}:op==='assign'?{driver:who()}:op==='location'?{lng:value('lng'),lat:value('lat')}:{})});
     box.close();window.BoyiFeedback?.toast('已保存');await refresh();
   }
   document.addEventListener('click',async e=>{

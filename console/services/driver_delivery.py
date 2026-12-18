@@ -24,10 +24,11 @@ from shared.driver_dispatch import (
     current,
     digest,
     event,
+    proof_identity,
+    read_proof_codes,
     rows,
     settings,
 )
-from shared.waybill_codes import main_tracking_from_scan_code
 
 PUBLIC = "/api/driver/v1/"
 DESK = "/dispatch/drivers"
@@ -36,6 +37,8 @@ ACTIONS = {
     "logout",
     "claim",
     "print",
+    "print-status",
+    "history",
     "list",
     "pair",
     "release",
@@ -121,13 +124,7 @@ def _jpeg(data, *, screenshot=False, fee_photo=False):
             gray = image.convert("L")
             lo, hi = gray.getextrema()
             check(hi - lo >= 55, "照片太暗或模糊，请重拍")
-            import zxingcpp
-
-            codes = {
-                code.text.strip().upper()
-                for code in zxingcpp.read_barcodes(gray)
-                if code.format in (zxingcpp.BarcodeFormat.Code128, zxingcpp.BarcodeFormat.Code39)
-            }
+            codes = read_proof_codes(gray)
     except DriverError:
         raise
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
@@ -136,32 +133,60 @@ def _jpeg(data, *, screenshot=False, fee_photo=False):
 
 
 def _proof(cur, driver, data):
-    pid = _id(data.get("id"))
-    no = data.get("no")
-    sign, codes = _jpeg(data.get("sign"))
-    second, other = _jpeg(data["receipt"]) if data.get("receipt") else (None, set())
+    no, version = data.get("no"), data.get("version")
+    try:
+        pid = _id(data.get("id"))
+    except DriverError as exc:
+        raise DriverError(str(exc), code="INVALID_PROOF") from exc
+    if not isinstance(no, str) or type(version) is not int or (not no and version != 0):
+        raise DriverError("照片缺少运单或版本，请联系办公室", code="INVALID_PROOF")
+    try:
+        sign, codes = _jpeg(data.get("sign"))
+        second, other = _jpeg(data["receipt"]) if data.get("receipt") else (None, None)
+    except DriverError as exc:
+        raise DriverError(str(exc), code="RETAKE") from exc
     a, b = digest(sign), digest(second) if second else None
-    check(a != b, "回单与签收照相同，请重新拍摄")
-    cur.execute("SELECT * FROM driver_proofs WHERE id=%s FOR UPDATE", (pid,))
+    if a == b:
+        raise DriverError("回单与签收照相同，请重新拍摄", code="RETAKE")
+    cur.execute(
+        """SELECT tracking_number,driver_id,sign_digest,receipt_digest,revision,state
+        FROM driver_proofs WHERE id=%s FOR UPDATE""",
+        (pid,),
+    )
     prior = cur.fetchone()
     if prior:
-        check(
-            (
-                prior["tracking_number"],
-                prior["driver_id"],
-                prior["sign_digest"],
-                prior["receipt_digest"],
-                prior["revision"],
-            )
-            == (no, driver, a, b, data.get("version")),
-            "照片编号已被使用",
-        )
-        return {"id": pid}
-    if no == "" and data.get("version") == 0:
-        owned = [r for r in rows(cur, driver) if r["owner"] and complete(r) and not r["proof"]]
-        check(owned and second is None, "没有可核对的待送单")
+        # The desk may have matched an unidentified photo before its first acknowledgement arrived.
+        same_task = (prior["tracking_number"], prior["revision"]) == (no, version)
+        if (prior["driver_id"], prior["sign_digest"], prior["receipt_digest"]) != (driver, a, b) or (
+            not same_task and no
+        ):
+            raise DriverError("照片编号已被使用，请与办公室核对", code="INVALID_PROOF")
+        return {"id": pid, "state": prior["state"]}
+    if no:
+        try:
+            row = current(cur, no, version, driver)
+        except DriverError as exc:
+            raise DriverError(str(exc), code="STALE_TASK") from exc
+        if row["proof"]:
+            raise DriverError("该票已签收或已收图，请与办公室核对", code="PROOF_EXISTS")
+        if not complete(row) or row["issue"]:
+            raise DriverError("未到齐或有派送异常，请核实后再提交", code="TASK_BLOCKED")
+        if row["receipt"] is True and not second:
+            raise DriverError("这票还需要一张回单", code="RETAKE")
+    cur.execute(
+        """SELECT id FROM driver_proofs WHERE sign_digest IN (%s,%s) OR receipt_digest IN (%s,%s) LIMIT 1""",
+        (a, b, a, b),
+    )
+    if cur.fetchone():
+        raise DriverError("照片已提交过，请核对后重新拍摄", code="RETAKE")
+    if not no:
+        proof_identity("", "", codes)
+        owned = [r for r in rows(cur, driver) if r["owner"] and complete(r) and not r["proof"] and not r["issue"]]
+        if not owned or second is not None:
+            raise DriverError("没有可核对的待送单", code="TASK_BLOCKED")
         cur.execute("SELECT COUNT(*) n FROM driver_proofs WHERE driver_id=%s AND state='unmatched'", (driver,))
-        check(cur.fetchone()["n"] < len(owned), "待认单照片已达到待送票数，请办公室核对")
+        if cur.fetchone()["n"] >= len(owned):
+            raise DriverError("待认单照片已达到待送票数，请办公室核对", code="TASK_BLOCKED")
         cur.execute(
             """INSERT INTO driver_proofs
             (id,tracking_number,driver_id,revision,sign_image,sign_digest,verified_code,state,reason)
@@ -169,25 +194,14 @@ def _proof(cur, driver, data):
             (pid, driver, sign, a),
         )
         return {"id": pid, "state": "unmatched"}
-    row = current(cur, no, data.get("version"), driver)
-    check(complete(row) and not row["proof"] and not row["issue"], "运单已变化，照片保留在手机，请联系办公室")
-    check(row["receipt"] is not True or second, "这票还需要一张回单")
-    normalized = {main_tracking_from_scan_code(c, {no}) for c in codes}
-    other_mains = {
-        main_tracking_from_scan_code(c, {no})
-        for c in other
-        if re.fullmatch(r"(?:R\d{11}|RC\d{10}|200\d{7})(?:\d{4})?", c)
-    }
-    check(not normalized - {no, None} and not other_mains - {no, None}, "照片条码与运单不符，请核实后重拍")
-    verified = normalized == {no}
-    cur.execute(
-        """SELECT id FROM driver_proofs WHERE sign_digest IN (%s,%s) OR receipt_digest IN (%s,%s) LIMIT 1""",
-        (a, b, a, b),
-    )
-    check(not cur.fetchone(), "照片已用于另一票，请联系办公室")
+    verified, verified_receipt = proof_identity(no, row["receiptCode"], codes, other)
     reasons = []
     if not verified:
         reasons.append("条码待核")
+    if not verified_receipt:
+        reasons.append("回单号待核")
+    if data.get("manual") or data.get("source", "barcode") != "barcode":
+        reasons.append("辅助认单待核")
     if data.get("handover") != "本人入户":
         reasons.append("交付情况待核")
     if row["receipt"] is None or bool(second) != row["receipt"]:
@@ -206,11 +220,11 @@ def _proof(cur, driver, data):
         (pid, no, driver, row["version"], sign, second, a, b, verified, state, "、".join(reasons)),
     )
     cur.execute("UPDATE driver_tasks SET proof_id=%s WHERE tracking_number=%s", (pid, no))
-    event(cur, f"driver:{driver}", "proof", no, state)
+    event(cur, f"driver:{driver}", "proof", no, state, driver=driver, revision=version)
     return {"id": pid, "state": state}
 
 
-def _change(cur, driver, action, data):
+def _orders(data):
     orders = data.get("orders")
     check(
         isinstance(orders, list)
@@ -219,8 +233,19 @@ def _change(cur, driver, action, data):
         "请选择 1 至 50 票",
     )
     check(len({o["no"] for o in orders}) == len(orders), "同一票不能重复选择")
+    check(
+        all(
+            re.fullmatch(r"[A-Z0-9-]{5,40}", o["no"]) and type(o.get("version")) is int and o["version"] > 0
+            for o in orders
+        ),
+        "运单或版本有误，请同步",
+    )
+    return orders
+
+
+def _change(cur, driver, action, data):
     actor = f"driver:{driver}"
-    for order in sorted(orders, key=lambda x: x["no"]):
+    for order in sorted(_orders(data), key=lambda x: x["no"]):
         no = order["no"]
         version = order.get("version")
         note = ""
@@ -416,13 +441,132 @@ def history(cur, no):
     return {"events": events, "dials": dials}
 
 
+def _print_status(cur, driver, data):
+    key = _id(data.get("requestId"))
+    orders = _orders(data)
+    numbers = [o["no"] for o in orders]
+    cur.execute(
+        """SELECT t.tracking_number,t.revision,j.state,j.reason FROM driver_tasks t
+        LEFT JOIN driver_print_jobs j ON j.tracking_number=t.tracking_number AND j.driver_id=t.driver_id
+            AND j.revision=t.revision AND j.request_id=%s
+        WHERE t.driver_id=%s AND t.tracking_number IN ("""
+        + ",".join(["%s"] * len(numbers))
+        + ")",
+        (key, driver, *numbers),
+    )
+    jobs = {(row["tracking_number"], row["revision"]): row for row in cur.fetchall()}
+    result = []
+    for order in orders:
+        no, version = order["no"], order["version"]
+        job = jobs.get((no, version))
+        if not job:
+            raise DriverError("领取状态已变化，请同步清单", code="STALE_TASK")
+        result.append(
+            dict(
+                no=no,
+                version=version,
+                found=job["state"] is not None,
+                print=job["state"] or "",
+                printReason=job["reason"] or "",
+            )
+        )
+    return {"requestId": key, "rows": result}
+
+
+def _local_time(stamp):
+    return dt.datetime.fromtimestamp(int(stamp), ZONE).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _driver_history(cur, driver, data):
+    """Return only this assignment. No other driver identities, screenshots or platform credentials."""
+    order = _orders({"orders": [data]})[0]
+    key = (order["no"], driver, order["version"])
+    cur.execute("""SELECT 1 FROM driver_tasks WHERE tracking_number=%s AND driver_id=%s AND revision=%s""", key)
+    if not cur.fetchone():
+        raise DriverError("领取状态已变化，请同步清单", code="STALE_TASK")
+    cur.execute(
+        """SELECT e.action,e.detail,e.tapped_at,UNIX_TIMESTAMP(e.created_at) stamp,
+            EXISTS(SELECT 1 FROM driver_event_images i WHERE i.event_id=e.id) has_image
+        FROM driver_events e WHERE e.tracking_number=%s AND e.task_driver_id=%s AND e.task_revision=%s
+        AND e.action IN ('dial','contact','issue','resolve','retake') ORDER BY e.id DESC""",
+        key,
+    )
+    events = []
+    for record in cur.fetchall():
+        action, detail = record["action"], record["detail"]
+        if action == "dial" and detail in ("已打开拨号", "未打开拨号"):
+            detail = "收货人 · " + detail
+        elif action == "resolve":
+            action, detail = "issue", "办公室已恢复派送"
+        elif action == "retake":
+            action, detail = "proof", "办公室要求重拍" + (" · " + detail if detail else "")
+        at = record["tapped_at"]
+        events.append(
+            dict(
+                action=action,
+                at=str(at)[:19] if at else _local_time(record["stamp"]),
+                detail=detail,
+                hasImage=bool(record["has_image"]),
+            )
+        )
+    cur.execute(
+        """SELECT reprint,state,reason,UNIX_TIMESTAMP(updated_at) stamp FROM driver_print_jobs
+        WHERE tracking_number=%s AND driver_id=%s AND revision=%s ORDER BY id DESC""",
+        key,
+    )
+    print_labels = {
+        "waiting": "排队中",
+        "sending": "正在发送",
+        "cancelled": "已取消",
+        "queued": "打印机已接收，请核对出纸",
+        "failed": "打印失败",
+        "unknown": "打印结果待核",
+    }
+    for job in cur.fetchall():
+        label = ("补打" if job["reprint"] else "打印") + " · " + print_labels.get(job["state"], "状态待核")
+        events.append(
+            dict(
+                action="print",
+                at=_local_time(job["stamp"]),
+                hasImage=False,
+                detail=label + (" · " + job["reason"] if job["reason"] else ""),
+            )
+        )
+    cur.execute(
+        """SELECT state,UNIX_TIMESTAMP(updated_at) stamp,receipt_image IS NOT NULL has_receipt
+        FROM driver_proofs WHERE tracking_number=%s AND driver_id=%s AND revision=%s""",
+        key,
+    )
+    proof_labels = {
+        "review": "办公室待核",
+        "pilot": "试跑待核",
+        "checked": "试跑已核对",
+        "ready": "待提交融辉",
+        "sending": "正在提交或核验",
+        "unknown": "结果待核",
+        "signed": "已签收",
+        "verify": "待回查融辉",
+    }
+    for proof in cur.fetchall():
+        label = ("签收照和回单" if proof["has_receipt"] else "签收照") + "已收图"
+        events.append(
+            dict(
+                action="proof",
+                at=_local_time(proof["stamp"]),
+                hasImage=False,
+                detail=label + " · " + proof_labels.get(proof["state"], "状态待核"),
+            )
+        )
+    return {"events": sorted(events, key=lambda e: e["at"], reverse=True)}
+
+
 def mobile(cur, action, data, auth, *, config=None):
     driver = _login(cur, action, data, auth)
     if not driver:
         return {"error": "账号或密码错误，连续 5 次失败后请等 15 分钟"}
     did = driver["id"]
     profile = f"driver-v2-{did}"
-    result = {"profile": profile, "name": driver["name"]}
+    result = {"profile": profile, "name": driver["name"], "proofProtocol": 2}
     if action in ("pair", "login"):
         check(data.get("expected", "") in ("", profile), "手机还有其他司机的照片，请先联系办公室")
         token = secrets.token_urlsafe(32)
@@ -448,15 +592,27 @@ def mobile(cur, action, data, auth, *, config=None):
         from shared.driver_account import statement
 
         return statement(cur, did)
+    elif action == "history":
+        return _driver_history(cur, did, data)
+    elif action == "print-status":
+        return _print_status(cur, did, data)
     elif action == "recognize":
         from console.ocr_providers import recognize_line_number
 
-        raw, _ = _jpeg(data.get("crop"))
-        detected = recognize_line_number(config, raw, delivery=True)
-        eligible = {r["no"] for r in rows(cur, did) if r["owner"] and complete(r) and not r["proof"] and not r["issue"]}
-        match = main_tracking_from_scan_code(detected, eligible)
-        check(match in eligible, "未识别出本人待送单，可交办公室认单")
-        return {"no": match}
+        raw, codes = _jpeg(data.get("crop"))
+        # A server-side barcode read can save an OCR request. It still only suggests a
+        # candidate, since the full photo must be verified on receipt.
+        detected = codes or {recognize_line_number(config, raw, delivery=True)}
+        eligible = {r["no"]: r for r in rows(cur, did) if r["owner"] and complete(r) and not r["proof"] and not r["issue"]}
+        candidates = {
+            no for no in eligible
+            if any(code == no or (code.startswith(no) and re.fullmatch(r"[0-9]{4}", code[len(no):])) for code in detected)
+        }
+        if len(candidates) != 1:
+            raise DriverError("未识别出本人唯一待送单，可交办公室认单", code="OCR_CONFLICT")
+        no = candidates.pop()
+        proof_identity(no, eligible[no]["receiptCode"], detected)
+        return {"no": no}
     elif action == "contact":
         return contact(cur, did, data)
     elif action == "proof":
@@ -468,6 +624,12 @@ def mobile(cur, action, data, auth, *, config=None):
     elif action != "list":
         _change(cur, did, action, data)
     result["rows"] = rows(cur, did)
+    cur.execute(
+        """SELECT id,UNIX_TIMESTAMP(created_at) stamp FROM driver_proofs
+        WHERE driver_id=%s AND state='unmatched' ORDER BY created_at DESC""",
+        (did,),
+    )
+    result["unmatched"] = [dict(id=r["id"], at=_local_time(r["stamp"])) for r in cur.fetchall()]
     if action == "print":
         result["message"] = "已登记打印任务，请在领取区查看进度并核对出纸"
     return result
@@ -579,7 +741,7 @@ def admin(cur, op, data, actor, superuser):
             "只能关联该司机本人已到齐、未签收的运单",
         )
         _, codes = _jpeg("data:image/jpeg;base64," + base64.b64encode(proof["sign_image"]).decode())
-        check(not {main_tracking_from_scan_code(c, {no}) for c in codes} - {None, no}, "条码与认领单号不符，请核实")
+        proof_identity(no, row["receiptCode"], codes)
         cur.execute(
             """UPDATE driver_proofs SET tracking_number=%s,revision=%s,state='review',
             reason='人工认单，请核对签收及回单' WHERE id=%s""",
@@ -613,6 +775,8 @@ def admin(cur, op, data, actor, superuser):
         )
         if op == "retake":
             check(not row["signed"] and row["proofState"] in ("pilot", "review", "checked"), "请先核对融辉结果")
+            reason = data.get("reason", "")
+            check(isinstance(reason, str) and len(reason) <= 100, "重拍原因请保持在 100 字内")
             cur.execute(
                 "UPDATE driver_tasks SET proof_id=NULL,estimate=NULL,calculated_at=NULL,revision=revision+1 WHERE tracking_number=%s",
                 (no,),
@@ -633,7 +797,7 @@ def admin(cur, op, data, actor, superuser):
         actor,
         op,
         no,
-        did or ("人工认单" if op == "match" else ""),
+        reason.strip() if op == "retake" else did or ("人工认单" if op == "match" else ""),
         driver=did if op == "assign" else row["driverId"],
         revision=row["version"] + 1 if op in ("assign", "retake") else row["version"],
     )
@@ -720,7 +884,7 @@ def handle(app, handler, path, *, public=False):
     except Unbound as exc:
         app._send_json(handler, 401, {"error": str(exc)})
     except DriverError as exc:
-        app._send_json(handler, 409, {"error": str(exc)})
+        app._send_json(handler, 409, {"error": str(exc), "code": exc.code})
     except (ValueError, KeyError, TypeError, IntegrityError):
         app._send_json(handler, 400, {"error": "输入有误或单据重复，请同步核对"})
     except Exception:

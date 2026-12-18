@@ -108,7 +108,15 @@ def finish(db, kind, job, result):
               receipt_at=IF(%s,NOW(),receipt_at) WHERE id=%s AND state='sending'""",
                 (state, reason, bool(result.get("signed")), bool(result.get("received")), job["id"]),
             )
-        event(cur, "driver:" + str(job["driver_id"]), kind + "_result", no, state + " " + reason)
+        event(
+            cur,
+            "driver:" + str(job["driver_id"]),
+            kind + "_result",
+            no,
+            state + " " + reason,
+            driver=job["driver_id"],
+            revision=job["revision"],
+        )
 
 
 @scheduled("driver_job")

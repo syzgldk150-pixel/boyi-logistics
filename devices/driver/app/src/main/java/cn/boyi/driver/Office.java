@@ -42,8 +42,13 @@ final class Office {
         aes.updateAAD(purpose.getBytes(UTF_8));
         return new String(aes.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),UTF_8);
     }
+    boolean hasSession(String profile) {
+        // Older installations have no recorded profile. A successful list refresh binds it.
+        if (profile == null || profile.isEmpty() || prefs.getString("deviceV2","").isEmpty()) return false;
+        return profile.equals(prefs.getString("driverProfileV2",profile));
+    }
     JSONObject call(String action, JSONObject data) throws Exception {
-        if (!action.matches("recognize|logout|login|pair|list|claim|release|print|proof|issue|account|monthly|apply-fee|reconcile|route|contact")) throw new IOException();
+        if (!action.matches("recognize|logout|login|pair|list|claim|release|print|print-status|history|proof|issue|account|monthly|apply-fee|reconcile|route|contact")) throw new IOException();
         boolean pairing = action.equals("pair") || action.equals("login");
         if (action.equals("pair")) {
             String[] parts = data.getString("qr").split("\\|",-1);
@@ -52,7 +57,7 @@ final class Office {
             data = new JSONObject().put("ticket", parts[1]).put("expected",data.optString("expected"));
         }
         String session = prefs.getString("deviceV2","");
-        if (!pairing && session.isEmpty()) return new JSONObject().put("error","请先登录司机账号");
+        if (!pairing && session.isEmpty()) return new JSONObject().put("error","请先登录司机账号").put("expired",true);
         HttpsURLConnection conn = (HttpsURLConnection)new URL("https://boyi.homes/api/driver/v1/"+action).openConnection();
         try {
             conn.setUseCaches(false);
@@ -68,7 +73,9 @@ final class Office {
             try (OutputStream stream = conn.getOutputStream()) { stream.write(body); }
             int status = conn.getResponseCode();
             if (status == 401 && !pairing) {
-                prefs.edit().remove("deviceV2").apply();
+                // Finish revocation before replying to the WebView, including on process restart.
+                if (!prefs.edit().remove("deviceV2").remove("driverProfileV2").commit())
+                    prefs.edit().remove("deviceV2").remove("driverProfileV2").apply();
                 return new JSONObject().put("error","登录已失效，请重新登录").put("expired",true);
             }
             if (status != 200 && status!=401 && status!=400 && status!=409 && status!=503) throw new IOException();
@@ -84,9 +91,13 @@ final class Office {
             JSONObject result = new JSONObject(out.toString("UTF-8"));
             if (status!=200 && !result.has("error")) throw new IOException();
             if (pairing && !result.has("error")) {
-                if (!prefs.edit().clear().putString("deviceV2",protect(result.getString("session"),"session",true)).commit())
+                if (!prefs.edit().clear().putString("deviceV2",protect(result.getString("session"),"session",true))
+                        .putString("driverProfileV2",result.getString("profile")).commit())
                     throw new IOException();
             }
+            if (status == 409 && !result.has("code")) result.put("code","CONFLICT");
+            if (action.equals("list") && status==200 && !result.has("error") && !prefs.contains("driverProfileV2"))
+                prefs.edit().putString("driverProfileV2",result.getString("profile")).apply();
             result.remove("session");
             return result;
         } finally { conn.disconnect(); }

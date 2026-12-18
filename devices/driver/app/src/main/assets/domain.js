@@ -35,16 +35,32 @@ function matchCode(text, rows) {
   return candidates.length === 1 ? candidates[0] : null;
 }
 const complete = r => Number.isInteger(r.total) && r.total > 0 && r.arrived === r.total;
-const point = r => Number.isFinite(r.lng) && Number.isFinite(r.lat) && r.lng > 0 && r.lat > 0;
+const point = r => Number.isFinite(r.lng) && Number.isFinite(r.lat) && r.lng > 0 && r.lat > 0 &&
+  r.lng <= 180 && r.lat <= 90;
+const hasAddress = r => !!r.address?.trim() && r.address.trim()!=='地址待核';
 function stops(rows, first) {
   const groups = new Map();
   for (const r of rows) {
-    const key = JSON.stringify([r.address,r.lng,r.lat]);
+    // Missing addresses must not merge unrelated parcels. Keep building and unit numbers intact.
+    const key = hasAddress(r) ? 'address:'+r.address.trim().replace(/\s+/g,' ') : 'bill:'+r.no;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   }
   const todo = [...groups.values()];
-  const start = todo.findIndex(g => g.some(r => r.no === first));
+  for (const group of todo) {
+    const known=group.filter(point);
+    if (!known.length) continue;
+    // Use one unambiguous coordinate per address. A conflict should invite an address search.
+    const first=known[0];
+    if (known.some(r=>r.lng!==first.lng || r.lat!==first.lat)) {
+      group[0]={...group[0],lng:null,lat:null,conflictingPoint:true};
+    } else if (!point(group[0])) {
+      const index=group.indexOf(first);
+      [group[0],group[index]]=[group[index],group[0]];
+    }
+  }
+  let start = todo.findIndex(g => g.some(r => r.no === first));
+  if(start<0) start=todo.findIndex(g=>point(g[0]));
   const route = todo.splice(start < 0 ? 0 : start, 1);
   // A spatial suggestion only. Keep unknown positions, never invent a road distance or ETA.
   while (todo.length) {
@@ -57,13 +73,21 @@ function stops(rows, first) {
   }
   return route;
 }
-function amapUrl(rows) {
-  if (rows.length === 1) {
-    const r=rows[0];
-    if (!point(r)) return 'https://uri.amap.com/search?keyword='+encodeURIComponent(r.address)+'&city='+encodeURIComponent('邵阳')+'&src=boyi&callnative=1';
-    return 'https://uri.amap.com/navigation?to='+encodeURIComponent([r.lng,r.lat,'送货点'].join(','))+'&mode=car&coordinate=gaode&src=boyi&callnative=1';
-  }
+function amapMarkers(rows) {
   if (!rows.length || rows.length>10 || !rows.every(point)) throw Error('请检查地图点位');
-  return 'https://uri.amap.com/marker?markers='+encodeURIComponent(rows.map((r,i)=>[r.lng,r.lat,'第'+(i+1)+'站'].join(',')).join('|'))+'&src=boyi&callnative=0';
+  const label=(r,i)=>'第'+(r.stopNumber||i+1)+'站';
+  if (rows.length===1) {
+    const r=rows[0];
+    return 'https://uri.amap.com/marker?position='+r.lng+','+r.lat+'&name='+encodeURIComponent(label(r,0))+'&src=boyi';
+  }
+  return 'https://uri.amap.com/marker?markers='+encodeURIComponent(rows.map((r,i)=>
+    [r.lng,r.lat,label(r,i)].join(',')).join('|'))+'&src=boyi&callnative=0';
 }
-if (typeof module !== 'undefined') module.exports={demoRun,matchCode,complete,stops,amapUrl};
+function amapUrl(rows) {
+  if (rows.length!==1) return amapMarkers(rows);
+  const r=rows[0];
+  if (point(r)) return 'https://uri.amap.com/navigation?to='+encodeURIComponent([r.lng,r.lat,'送货点'].join(','))+'&mode=car&coordinate=gaode&src=boyi&callnative=1';
+  if (!hasAddress(r)) throw Error('地址待核，请联系办公室');
+  return 'https://uri.amap.com/search?keyword='+encodeURIComponent(r.address)+'&city='+encodeURIComponent('邵阳')+'&src=boyi&callnative=1';
+}
+if (typeof module !== 'undefined') module.exports={demoRun,matchCode,complete,stops,amapUrl,amapMarkers};
