@@ -12,6 +12,7 @@ from PIL import Image
 from pymysql.err import IntegrityError
 
 from console.app_support import current_admin_user, hash_admin_password, verify_admin_password
+from console.services.driver_route import prepare_route, route_settings, save_route_settings
 from shared.driver_dispatch import (
     BUSY,
     ISSUES,
@@ -597,7 +598,7 @@ def _driver_history(cur, driver, data):
     return {"events": sorted(events, key=lambda e: e["at"], reverse=True)}
 
 
-def mobile(cur, action, data, auth, *, config=None):
+def mobile(cur, action, data, auth, *, config=None, defer_route=False):
     driver = _login(cur, action, data, auth)
     if not driver:
         return {"error": "账号或密码错误，连续 5 次失败后请等 15 分钟"}
@@ -655,12 +656,12 @@ def mobile(cur, action, data, auth, *, config=None):
     elif action == "proof":
         return _proof(cur, did, data)
     elif action == "route":
-        from shared.driver_maps import road_order
-
-        return road_order(rows(cur, did), data)
+        job = prepare_route(cur, did, data)
+        return job if defer_route else job()
     elif action != "list":
         _change(cur, did, action, data)
     result["rows"] = rows(cur, did)
+    result.update(routeProtocol=1, routeSettings=route_settings(cur))
     cur.execute(
         """SELECT id,UNIX_TIMESTAMP(created_at) stamp FROM driver_proofs
         WHERE driver_id=%s AND state='unmatched' ORDER BY created_at DESC""",
@@ -703,6 +704,7 @@ def dashboard(cur):
         "drivers": people,
         "inbox": inbox,
         "reports": reports,
+        "routeSettings": route_settings(cur),
         "rows": tasks,
         "arrival": str(stamp or "尚无成功快照"),
         "r13": str(sign or "应签未同步"),
@@ -799,6 +801,8 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
         if auto and not settings(cur)["automatic"]:
             cur.execute("SELECT id FROM driver_events WHERE action='checked' LIMIT 1")
             check(cur.fetchone() and data.get("confirm") == "核对后启用", "请先完成试跑核对，再输入“核对后启用”")
+        if "routeSettings" in data:
+            save_route_settings(cur, data["routeSettings"])
         cur.execute("UPDATE driver_settings SET warning_minutes=%s,automatic=%s WHERE id=1", (warning, auto))
         if not auto:
             cur.execute("UPDATE driver_proofs SET state='pilot' WHERE state='ready'")
@@ -912,6 +916,8 @@ def handle(app, handler, path, *, public=False):
                     if op in ("contact", "apply-fee")
                     else 4_000_000
                     if op == "recognize"
+                    else 512 * 1024
+                    if op == "route"
                     else 32768
                 )
                 and handler.headers.get("Content-Type", "").split(";")[0] == "application/json",
@@ -924,7 +930,7 @@ def handle(app, handler, path, *, public=False):
             return
         with app.repository.connect() as con, con.cursor() as cur:
             if public:
-                result = mobile(cur, op, data, handler.headers.get("Authorization", ""), config=app.settings)
+                result = mobile(cur, op, data, handler.headers.get("Authorization", ""), config=app.settings, defer_route=True)
             elif post:
                 result = admin(cur, op, data, f"admin:{user['id']}", superuser, can_publish=can_publish)
             elif op == "data":
@@ -960,6 +966,9 @@ def handle(app, handler, path, *, public=False):
                 }
             else:
                 raise DriverError("页面不存在")
+        if public and op == "route":
+            # GPS conversion, driving queries and route optimization must not hold the device row lock.
+            result = result()
         app._send_json(handler, 200, result)
     except Unbound as exc:
         app._send_json(handler, 401, {"error": str(exc)})

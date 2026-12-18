@@ -83,3 +83,32 @@
   .profile-total{font-size:31px}
   .profile-enter,.profile-heading>span{font-size:15px}
 }
+
+/* One trip, with the same stops and tap targets on narrow handsets. */
+.trip-summary,.trip-part,.trip-totals,.trip-choose,.trip-held .row{flex-wrap:wrap}
+.trip-summary strong,.trip-totals strong{font:700 22px/1.35 var(--font-num)}
+.trip-summary p{font-size:15px;margin:2px 0 0}
+.trip-select{min-height:48px;padding:8px 12px}
+.trip-return,.trip-choose,.trip-totals{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.trip-return{width:100%;margin:12px 0 0;border:0;border-top:1px solid var(--line-default);background:none;padding:10px 0 0;border-radius:0}
+.trip-return span{padding:5px 12px;border-radius:var(--radius-pill);background:var(--bg-subtle);color:var(--text-secondary)}
+.trip-return[aria-checked=true] span{background:var(--brand-red);color:var(--text-on-dark)}
+.trip-totals{margin:12px 0 4px;color:var(--brand-red);font-weight:650}
+.trip-go{margin-top:8px;font-size:19px}
+.trip-part{margin:6px 0 -6px;font-weight:650}
+.trip-verify{margin:8px 0 0}
+.trip-later-button{margin-top:12px;min-height:50px;font-size:17px}
+.trip-late-card{margin-bottom:8px}
+.trip-late-card p{color:var(--status-warn-text)}
+.trip-choose{padding:2px 0 6px;font-weight:650}
+.trip-choose output{color:var(--brand-red)}
+.trip-list{max-height:48vh;overflow-y:auto;overscroll-behavior:contain}
+.trip-option{padding:6px 0 10px;border-top:1px solid var(--line-default)}
+.trip-option label,.trip-later{display:flex;align-items:center;gap:12px;min-height:46px;font-size:18px;font-weight:650;cursor:pointer}
+.trip-option input,.trip-later input{flex:none;accent-color:var(--brand-red)}
+.trip-option .trip-item{margin-left:35px;color:var(--text-secondary);font-size:16px;font-weight:500;min-height:26px}
+.trip-option .trip-item:has(input){min-height:46px}
+.trip-limits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#tripBar{width:100%;height:14px;accent-color:var(--brand-red)}
+.route-stop{scroll-margin-top:6px}
+#sheet button[hidden]{display:none}

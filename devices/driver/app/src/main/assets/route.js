@@ -4,14 +4,15 @@ const routeCache = () => local()?'practiceRoute22':'driverRoute22';
 // Coordinates can be corrected mid-trip. They invalidate navigation, not the driver's order.
 const routeMember = r => JSON.stringify([r.no,r.version,stopAddress(r)]);
 const planKey = groups => JSON.stringify(groups.map(g=>g.map(r=>
-  [r.no,r.version,r.address,r.lng,r.lat,r.conflictingPoint,r.total,r.arrived])));
+  [r.no,r.version,r.address,r.lng,r.lat,r.conflictingPoint,r.sharedPoint,r.total,r.arrived])));
 let routeView=null, mapView=null;
-function clearRoutePlan() {
+function clearRoutePlan(keepEncrypted=false) {
+  forgetTripView();
   road=routeView=mapView=null;
   order='';
   localStorage.removeItem('first');
   localStorage.removeItem('practiceRoute22');
-  localStorage.removeItem('driverRoute22');
+  if(!keepEncrypted)localStorage.removeItem('driverRoute22');
 }
 function loadRoutePlan() {
   if (road?.profile===state.profile) return road;
@@ -51,7 +52,7 @@ function saveRoutePlan(groups,kind,explicit=false) {
   road=next;
 }
 function route() {
-  const groups=stops(routeReady(),order);
+  const groups=tripStops();
   const plan=loadRoutePlan();
   if (!groups.length) {
     if (plan) localStorage.removeItem(routeCache());
@@ -66,7 +67,7 @@ function route() {
   // from the next server list), keep the remaining trip instead of starting from row one.
   if (sameTrip && kind==='preview') {
     const present=new Set(state.rows.map(r=>r.no));
-    if (own().some(r=>delivered(r)&&ranks.has(routeMember(r))) ||
+    if (own().some(r=>(delivered(r)||laterPhoto(r))&&ranks.has(routeMember(r))) ||
         plan.keys.some(key=>!present.has(JSON.parse(key)[0]))) kind='started';
   }
   if (kind!=='preview') groups.sort((a,b)=>rank(a)-rank(b));
@@ -101,36 +102,40 @@ function routeTicket(r) {
   return `<div class="delivery"><div class="row"><bdi>${esc(r.no)}</bdi>${issue}</div>
     ${stopTicket(r)}</div>`;
 }
+function laterButton(r) {
+  return btn('later','本站已送，稍后拍照','wide trip-later-button','check-circle',r.no);
+}
+function onTripNumber(group,index) {
+  const slot=trip().run?.slots.findIndex(row=>group.some(r=>row.includes(routeMember(r))));
+  return slot>=0?slot+1:index+1;
+}
 function routeStation(group,index,total) {
   const r=group[0], located=point(r);
   return `<section class="card route-stop" data-stop="${esc(r.no)}">
-    <div class="row"><h2>${ico('map-pin')} 第 ${index+1} 站 · ${group.length} 票</h2>
+    <div class="row"><h2>${ico('map-pin')} 第 ${onTripNumber(group,index)} 站 · ${group.length} 票</h2>
       ${btn('nav',located?'高德导航':hasAddress(r)?'查地址':'地址待核','link',located?'navigation':'search',r.no,!located&&!hasAddress(r))}</div>
     <h3>${esc(r.address||'地址待核')}</h3>
-    ${located?'':`<p class="minor">${r.conflictingPoint?'同址坐标不一致':'未定位'}，${hasAddress(r)?'请核对高德搜索结果':'请联系办公室核实地址'}</p>`}
+    ${located?'':`<p class="minor">${pointIssue(r)}，${hasAddress(r)?'请核对高德搜索结果':'请联系办公室核实地址'}</p>`}
     ${total>1?`<div class="route-sort">${index?btn('first','先送这里','link','',r.no):tag('下一站','ok')}
       ${btn('stopUp','上移','link','arrow-up',r.no,index===0)}
       ${btn('stopDown','下移','link','arrow-down',r.no,index===total-1)}</div>`:''}
-    ${group.map(routeTicket).join('')}</section>`;
+    ${group.map(routeTicket).join('')}${laterButton(r)}</section>`;
 }
 function routes() {
-  const groups=displayRoute(),tickets=groups.flat();
-  const waiting=own().filter(r=>!delivered(r)&&!toRetake(r)&&!inScope(r,'pending'));
+  const groups=displayRoute();
+  const waiting=own().filter(r=>!delivered(r)&&!toRetake(r)&&!canDeliver(r));
   const paused=waiting.length?`<section class="card route-paused">
     <div class="row"><h2>暂停派送 · ${waiting.length} 票</h2>${btn('details','查看异常','link','chevron-right','check')}</div>
     ${waiting.map(r=>`<div class="row"><span>${esc(r.no)}<br>${esc(r.issue||'件数未齐或待核')}</span>
       ${btn('cargo','查看','link','',r.no)}</div>`).join('')}</section>`:'';
-  const limit=roadLimit(groups);
   const located=groups.filter(([r])=>point(r)).length;
-  const mode=road?.kind==='manual'?'已按你的顺序安排':road?.kind==='amap'?'按上次高德驾车距离排序':
+  const mode=road?.kind==='smart'?'沿用上次规划的顺序':road?.kind==='manual'?'已按你的顺序安排':road?.kind==='amap'?'按上次高德驾车距离排序':
     road?.kind==='started'?'保留出发时的建议顺序':!located?'目前按清单顺序':
     located<groups.length?'按点位远近建议顺序，未定位站点排在后面':'按点位远近建议顺序';
   return title('我的路线',btn('map','地图','link','map','',!groups.length))+
-    `<p class="route-count">${groups.length} 站 · ${tickets.length} 票待送${waiting.length?' · '+waiting.length+' 票暂停':''}</p>`+
-    (groups.length>1?`<p class="minor">${mode}。</p>
-      ${!local()?(limit?`<p class="minor">${limit}</p>`:btn('road','从第一站起按道路距离排序','wide route-road','navigation')):''}`:'')+
+    tripPanel(groups,mode)+heldPanel()+
     groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
-    (groups.length||waiting.length?'':`<section class="card empty"><h2>暂无待送货物</h2>
+    (routeReady().length||waiting.length||trip().back||own().some(laterPhoto)?'':`<section class="card empty"><h2>暂无待送货物</h2>
       <p>${own().length?'在「已接单」查看派送进度。':'在「待派」接单后可规划路线。'}</p></section>`);
 }
 
@@ -154,12 +159,12 @@ function routeOverview(points) {
       <text y="5" text-anchor="middle">${p.index}${p.count>1?'+':''}</text></g>`).join('')}</svg>
     <p class="minor">位置示意 · 上北下南${labels.length<points.length?' · + 表示附近还有站点':''}。实际道路请看高德。</p>`;
 }
-function locatedStops(groups) {
-  return groups.map(([r],i)=>({lng:r.lng,lat:r.lat,stopNumber:i+1})).filter(point);
+function locatedStops(groups,source) {
+  return groups.map((g,i)=>({lng:g[0].lng,lat:g[0].lat,stopNumber:source==='pool'?i+1:onTripNumber(g,i)})).filter(point);
 }
 function mapChoices(groups,source) {
   const rows=groups.map(([r])=>r);
-  const located=locatedStops(groups);
+  const located=locatedStops(groups,source);
   mapView=routeSnapshot(groups,source);
   const partial=groups.map(g=>g.filter(r=>!complete(r)).length);
   const batches=[];
@@ -171,7 +176,7 @@ function mapChoices(groups,source) {
   modal('配送地图',`<p>共 ${groups.length} 站 · 已定位 ${located.length} 站 · 未定位 ${rows.length-located.length} 站</p>
     ${routeOverview(located)}${batches.join('')}
     ${rows.length?'':'<p>暂无可显示的配送站点</p>'}
-    ${rows.map((r,i)=>`<div class="row map-stop"><div><strong>第 ${i+1} 站 · ${groups[i].length} 票</strong>
+    ${rows.map((r,i)=>`<div class="row map-stop"><div><strong>第 ${source==='pool'?i+1:onTripNumber(groups[i],i)} 站 · ${groups[i].length} 票</strong>
       ${point(r)?'':tag('未定位','warn')}${partial[i]?tag(partial[i]+' 票未齐或待核','warn'):''}<br>${esc(r.address||'地址待核')}</div>
       ${btn('nav',point(r)?'导航':hasAddress(r)?'查地址':'待核','link','',r.no,!point(r)&&!hasAddress(r))}</div>`).join('')}`);
 }
@@ -180,7 +185,7 @@ async function routeAction(action,id) {
   if (action==='map') return mapChoices(currentStops(routeView),'route');
   if (action==='points') {
     const groups=currentStops(sheet.open?mapView:null);
-    const located=locatedStops(groups);
+    const located=locatedStops(groups,mapView.source);
     const url=amapMarkers(located.slice(+id*10,+id*10+10));
     sheet.close();
     return outside(url);
@@ -215,6 +220,7 @@ async function routeAction(action,id) {
   if (index<0||next<0||next>=groups.length) throw Error('站点已变化，请刷新路线');
   groups.splice(next,0,...groups.splice(index,1));
   saveRoutePlan(groups,'manual',true);
+  if(trip().run)changeTrip({run:null});
   render();
   document.querySelectorAll('.route-stop')[next]?.scrollIntoView({block:'start'});
   flash('已调到第 '+(next+1)+' 站');

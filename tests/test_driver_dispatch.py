@@ -190,6 +190,7 @@ def db():
             "126_driver_dispatch",
             "127_driver_contacts",
             "135_driver_problem_reports",
+            "136_driver_route_settings",
         ):
             sql = (ROOT / "agent/migrations" / (filename + ".sql")).read_text().replace("{{finance_db}}.", "")
             for query in re.sub(r"(?m)^--.*$", "", sql).split(";"):
@@ -199,6 +200,7 @@ def db():
                         query,
                     )
                     or "INSERT IGNORE INTO driver_settings" in query
+                    or "INSERT IGNORE INTO driver_route_settings" in query
                     or query.lstrip().startswith("ALTER TABLE driver_events")
                 ):
                     c.execute(query)
@@ -676,7 +678,7 @@ def test_auto_sign_unknown_never_repeats(db, monkeypatch):
         call("list")
 
 
-def test_real_console_http_boundary(db):
+def test_real_console_http_boundary(db, monkeypatch):
     from contextlib import contextmanager
     from http.server import ThreadingHTTPServer
     from types import SimpleNamespace
@@ -733,6 +735,29 @@ def test_real_console_http_boundary(db):
             row = next(r for r in response.json()["rows"] if r["no"] == NO)
             assert row["owner"] == "me" and row["version"] == 2
             assert not {"driverId", "password", "session", "login_name", "proofId"} & set(row)
+            assert response.json()["routeProtocol"] == 1
+            assert response.json()["routeSettings"] == {"capacity": 6, "station": None}
+            coord = dict(lng=111.23, lat=27.45)
+            with transaction(db) as c:
+                c.execute("UPDATE arrival_stat_items SET recipient_address='示例甲路' WHERE tracking_number=%s", (NO,))
+                admin(c, "location", dict(**coord, no=NO, version=2), "test", True)
+            job = dict(stops=[dict(**coord, orders=[dict(no=NO, version=2)])], returnToStation=False)
+            assert post("route", dict(**job, step="check")).status_code == 401
+            assert post("route", dict(**job, step="check"), headers).json()["ok"]
+            assert post("route", dict(**job, step="check", padding=" " * 33000), headers).status_code == 200
+            assert post("route", dict(**job, step="check", padding=" " * 524288), headers).status_code == 409
+
+            def converted(x, y):
+                # A second connection must acquire the authenticated device lock immediately.
+                with transaction(db) as c:
+                    c.execute("SELECT driver_id FROM driver_devices WHERE driver_id=1 FOR UPDATE NOWAIT")
+                    assert c.fetchone()["driver_id"] == 1
+                return coord
+
+            monkeypatch.setattr("shared.driver_trip.phone_origin", converted)
+            query = dict(**job, origin=dict(lng=111.22, lat=27.44, coordsys="gps"), step="column", dest=1)
+            column = post("route", query, headers)
+            assert column.status_code == 200 and column.json()["distances"] == [0, 0]
             tap = dict(kind="dial", id=secrets.token_hex(16), no=NO, version=2, at=1767225600000, opened=True)
             assert post("contact", tap).status_code == 401
             assert post("contact", tap, headers).json()["id"] == tap["id"]
@@ -1499,3 +1524,41 @@ def test_problem_invocation_rejected_before_execution(db, code, started, state):
     with transaction(db) as cur:
         ticket, = dashboard(cur)["reports"]
         assert ticket["state"] == state
+
+def test_route_depot_and_selected_delivery_checks(db):
+    call, other = client(db, 1), client(db, 2)
+    station = dict(lng=111.2345678, lat=27.1234567)
+    coords = dict(lng=111.32, lat=27.18)
+    payload = dict(automatic=False, warning=60, routeSettings=dict(station=station, capacity=50))
+    with pytest.raises(DriverError), transaction(db) as c:
+        admin(c, "settings", payload, "test", False)
+    with transaction(db) as c:
+        admin(c, "settings", payload, "test", True)
+        admin(c, "settings", dict(automatic=False, warning=45), "legacy", True)
+        assert dashboard(c)["routeSettings"] == payload["routeSettings"]
+        c.execute("UPDATE arrival_stat_items SET recipient_address='示例乙路' WHERE tracking_number=%s", (NO,))
+    for invalid in [dict(station=station, capacity=0), dict(station=station, capacity=True),
+                    dict(station=None, capacity=51), dict(station=dict(lng=111), capacity=1),
+                    dict(station=dict(lat=111, lng=27), capacity=3)]:
+        with pytest.raises(DriverError), transaction(db) as c:
+            admin(c, "settings", {**payload, "routeSettings": invalid}, "test", True)
+    result = call("claim", orders=[dict(no=NO, version=1)])
+    assert result["routeSettings"] == payload["routeSettings"]
+    with transaction(db) as c:
+        admin(c, "location", dict(no=NO, version=2, **coords), "test", True)
+    check = dict(step="check", stops=[dict(**coords, orders=[dict(no=NO, version=2)])],
+                 returnToStation=True, station=station)
+    assert call("route", **check)["ok"]
+    assert call("route", **{**check, "stops": []})["ok"]
+    with pytest.raises(DriverError):
+        other("route", **check)
+    with transaction(db) as c:
+        c.execute("UPDATE driver_tasks SET issue='改天送' WHERE tracking_number=%s", (NO,))
+    with pytest.raises(DriverError) as err:
+        call("route", **check)
+    assert err.value.code == "ROUTE_CHANGED"
+    with transaction(db) as c:
+        admin(c, "settings", {**payload, "routeSettings": dict(station=None, capacity=1)}, "test", True)
+    assert call("list")["routeSettings"] == dict(station=None, capacity=1)
+    with pytest.raises(DriverError):
+        call("route", **{**check, "stops": []})

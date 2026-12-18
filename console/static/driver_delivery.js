@@ -80,11 +80,40 @@
     if(data.drivers.length){const fill=()=>{$('#dd-login').value=data.drivers.find(d=>d.id===who())?.login_name||'';$('#dd-password').value='';};
       $('#dd-driver').onchange=fill;fill();}
   }
+  function routeFields() {
+    const settings=data.routeSettings;
+    if(!settings)return '<p>未读取到导航设置，请刷新后核对。</p>';
+    const point=settings.station;
+    return `<section class="dd-route-settings" aria-labelledby="dd-route-title">
+      <h3 id="dd-route-title" class="section-title">多点导航</h3>
+      <p>请从高德地图核实网点车辆入口的 GCJ-02 坐标。两项都留空时，司机无法选择送完回站。</p>
+      <div class="dd-station">
+        ${field('入口经度','station-lng',point?.lng)}${field('入口纬度','station-lat',point?.lat)}
+      </div>
+      ${field('每段导航点数（含终点）','capacity',settings.capacity,'number')}
+      <p>可填 1 至 50，以司机手机的高德地图实测为准。如果导航漏点，请调小点数。</p>
+    </section>`;
+  }
+  function routeConfig() {
+    if(!data.routeSettings)return {};
+    const x=value('station-lng').trim(),y=value('station-lat').trim(),capacity=Number(value('capacity'));
+    if(!Number.isInteger(capacity)||capacity<1||capacity>50)throw Error('每段导航点数应为 1 至 50 的整数。');
+    if(!x&&!y)return {routeSettings:{station:null,capacity}};
+    if(!x||!y)throw Error('入口经度和纬度需一起填写，或同时留空。');
+    const lng=Number(x),lat=Number(y);
+    if(![x,y].every(v=>/^\d+(?:\.\d{1,7})?$/.test(v))||!(lng>73&&lng<136&&lat>3&&lat<54))
+      throw Error('请核实高德入口经纬度，最多保留七位小数。');
+    return {routeSettings:{station:{lng,lat},capacity}};
+  }
   function config() {
     modal('派送设置',field('提前多少分钟提醒应签','warning',data.warning,'number')+
       `<label>签收方式<select id="dd-auto"><option value="0">试跑核对，办公室签收</option><option value="1">核对后自动提交正常单</option></select></label>`+
-      field('首次开启前，完成试跑并输入“核对后启用”','confirm')+button('saveConfig','保存设置','primary-btn'));
+      field('首次开启前，完成试跑并输入“核对后启用”','confirm')+routeFields()+button('saveConfig','保存设置','primary-btn'));
     $('#dd-auto').value=data.automatic?'1':'0';
+    if(data.routeSettings){
+      for(const input of box.querySelectorAll('.dd-station input'))input.inputMode='decimal';
+      Object.assign($('#dd-capacity'),{min:'1',max:'50',step:'1'});
+    }
   }
   const problemStatus=state=>problemStates[state]||'状态待核';
   const confirmed=r=>r.driver_confirmed===true||r.driver_confirmed===1;
@@ -242,7 +271,7 @@
     }
     if(op==='saveAccount')await request('account',{driver:who(),login:value('login'),password:value('password')});
     else if(op==='revoke')await request(op,{driver:Number(no)});
-    else if(op==='saveConfig')await request('settings',{automatic:value('auto')==='1',warning:Number(value('warning')),confirm:value('confirm')});
+    else if(op==='saveConfig')await request('settings',{automatic:value('auto')==='1',warning:Number(value('warning')),confirm:value('confirm'),...routeConfig()});
     else await request(op,{no:current.no,version:current.version,proofId:current.proofId,
       ...(op==='retake'?{reason:value('retakeReason').trim()}:op==='assign'?{driver:who()}:op==='location'?{lng:value('lng'),lat:value('lat')}:{})});
     box.close();window.BoyiFeedback?.toast('已保存');await refresh();

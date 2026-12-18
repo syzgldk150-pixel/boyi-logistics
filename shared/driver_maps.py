@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -17,18 +18,31 @@ def amap(api, **params):
             "https://restapi.amap.com/v3/" + api + "?" + urlencode(dict(params, key=key)), timeout=3
         ) as response:
             return json.load(response)
-    except Exception:
-        raise DriverError("高德查询失败，路线未变更") from None
+    except Exception as exc:
+        # Permit one bounded retry only for a transient read failure. Never forward an API URL.
+        transient = isinstance(exc, (TimeoutError, ConnectionError)) or (
+            isinstance(exc, URLError) and isinstance(exc.reason, (TimeoutError, ConnectionError))
+        )
+        if isinstance(exc, HTTPError):
+            transient = exc.code in (502, 503, 504)
+        code = "ROUTE_TRANSIENT" if transient and api in ("distance", "assistant/coordinate/convert") else "CONFLICT"
+        raise DriverError("高德查询失败，路线未变更", code=code) from None
 
 
-def _results(data, field):
+def check_amap(data):
     check(
         isinstance(data, dict)
         and str(data.get("status")) == "1"
         and data.get("info", "OK") == "OK"
-        and str(data.get("infocode", "10000")) == "10000"
-        and isinstance(data.get(field), list)
-        and ("count" not in data or str(data["count"]) == str(len(data[field]))),
+        and str(data.get("infocode", "10000")) == "10000",
+        "高德返回异常，请稍后再试",
+    )
+
+
+def _results(data, field):
+    check_amap(data)
+    check(
+        isinstance(data.get(field), list) and ("count" not in data or str(data["count"]) == str(len(data[field]))),
         "高德返回异常，请稍后再试",
     )
     return data[field]
@@ -127,8 +141,24 @@ def locate_pending(connection, projection):
 def _positive(value):
     if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
         value = int(value)
-    check(type(value) is int and value > 0, "道路距离数据异常，请核对")
+    check(type(value) is int and 0 < value <= 2_147_483_647, "道路距离数据异常，请核对")
     return value
+
+
+def driving_legs(origins, destination, *, with_time):
+    """Restore API origin order. The legacy distance-only client doesn't need durations."""
+    check(1 <= len(origins) <= 100, "高德单次支持 1 至 100 个起点")
+    result = amap("distance", origins="|".join(origins), destination=destination, type=1)
+    lines = _results(result, "results")
+    check(len(lines) == len(origins), "道路距离不完整")
+    legs = [None] * len(origins)
+    for line in lines:
+        check(isinstance(line, dict) and "info" not in line and "code" not in line, "有站点无法驾车到达，请核对")
+        index = _positive(line.get("origin_id")) - 1
+        check(_positive(line.get("dest_id")) == 1 and index < len(origins), "道路距离与站点不符")
+        check(legs[index] is None, "道路距离包含重复站点")
+        legs[index] = (_positive(line.get("distance")), _positive(line.get("duration")) if with_time else None)
+    return legs
 
 
 def road_order(rows, data):
@@ -163,16 +193,9 @@ def road_order(rows, data):
     matrix = {}
     for dest in ids[1:]:
         sources = [x for x in ids if x != dest]
-        result = amap("distance", origins="|".join(stops[x] for x in sources), destination=stops[dest], type=1)
-        lines = _results(result, "results")
-        check(len(lines) == len(sources), "道路距离不完整")
-        for line in lines:
-            check(isinstance(line, dict) and "info" not in line and "code" not in line, "有站点无法驾车到达，请核对")
-            index = _positive(line.get("origin_id")) - 1
-            check(_positive(line.get("dest_id")) == 1 and index < len(sources), "道路距离与站点不符")
-            pair = (sources[index], dest)
-            check(pair not in matrix, "道路距离包含重复站点")
-            matrix[pair] = _positive(line.get("distance"))
+        legs = driving_legs([stops[x] for x in sources], stops[dest], with_time=False)
+        for source, (distance, _) in zip(sources, legs, strict=True):
+            matrix[source, dest] = distance
         time.sleep(0.22)
     route = [ids[0]]
     rest = ids[1:]

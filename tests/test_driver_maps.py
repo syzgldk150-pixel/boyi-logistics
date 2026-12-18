@@ -342,3 +342,22 @@ def test_no_key_no_network_no_fabricated_distance(monkeypatch, store):
     assert not store.writes
     with pytest.raises(DriverError, match="尚未配置"):
         route()
+
+
+@pytest.mark.parametrize(
+    "api,exception,code",
+    [
+        ("distance", TimeoutError(), "ROUTE_TRANSIENT"),
+        ("assistant/coordinate/convert", ConnectionResetError(), "ROUTE_TRANSIENT"),
+        ("distance", ValueError(), "CONFLICT"),
+        ("geocode/geo", TimeoutError(), "CONFLICT"),
+    ],
+)
+def test_only_transient_trip_reads_are_retried(monkeypatch, api, exception, code):
+    def fail(*args, **kwargs):
+        raise exception
+
+    monkeypatch.setattr(maps, "urlopen", fail)
+    with pytest.raises(DriverError) as exc:
+        maps.amap(api)
+    assert exc.value.code == code

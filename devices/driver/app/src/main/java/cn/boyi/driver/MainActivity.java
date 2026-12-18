@@ -14,6 +14,8 @@ import android.webkit.*;
 import android.widget.FrameLayout;
 import java.io.*;
 import java.util.concurrent.*;
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /** All privileged calls originate in packaged resources. External maps open outside this WebView. */
@@ -24,6 +26,8 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> imageSelection;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private Office office;
+    private RouteLocation location;
+    private volatile boolean foreground;
     private TextToSpeech audio;
     private boolean speechReady;
     private static boolean local(Uri u) {
@@ -37,6 +41,11 @@ public final class MainActivity extends Activity {
                 speechReady = audio.setLanguage(Locale.SIMPLIFIED_CHINESE) >= 0;
         });
         web = new WebView(this);
+        location = new RouteLocation(this, (id, data) -> {
+            if (!isDestroyed() && !isFinishing())
+                web.evaluateJavascript("window.onDriverLocation && window.onDriverLocation("
+                        + id + "," + data + ")", null);
+        });
         web.setBackgroundColor(Color.WHITE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         // Insets must shrink the WebView viewport itself, including fixed HTML navigation.
@@ -127,7 +136,9 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] grants) {
         super.onRequestPermissionsResult(code, p, grants);
-        if (code == 10 && camera != null) {
+        if (code == RouteLocation.PERMISSION) {
+            location.permissionResult();
+        } else if (code == 10 && camera != null) {
             if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) camera.grant(camera.getResources());
             else camera.deny();
             camera = null;
@@ -140,6 +151,7 @@ public final class MainActivity extends Activity {
             catch (Exception e) { return ""; }
         }
         @JavascriptInterface public void logout() {
+            runOnUiThread(location::cancelActive);
             getSharedPreferences("office", MODE_PRIVATE).edit().remove("deviceV2").remove("driverProfileV2").apply();
         }
         @JavascriptInterface public void send(int seq, String command, String json) {
@@ -148,13 +160,50 @@ public final class MainActivity extends Activity {
                 try {
                     out = office.call(command, new JSONObject(json)).toString();
                 } catch (Exception e) {
-                    out = "{\"error\":\"暂时连不上博益后台，请检查网络后同步\"}";
+                    boolean retryable = command.equals("route") && (e instanceof java.net.SocketTimeoutException
+                            || e instanceof java.net.SocketException || e instanceof java.net.UnknownHostException);
+                    out = retryable ? "{\"code\":\"ROUTE_TRANSIENT\",\"error\":\"网络不稳，请重试路线规划\"}"
+                            : "{\"error\":\"暂时连不上博益后台，请检查网络后同步\"}";
                 }
                 final String reply = out;
                 runOnUiThread(() -> {
                     if (!isDestroyed()) web.evaluateJavascript("window.onOffice(" + seq + "," + JSONObject.quote(reply) + ")", null);
                 });
             });
+        }
+        @JavascriptInterface public void locate(int id) {
+            runOnUiThread(() -> location.locate(id, camera != null));
+        }
+        @JavascriptInterface public void cancelLocation(int id) {
+            runOnUiThread(() -> location.cancel(id));
+        }
+        @JavascriptInterface public String openRoute(String json) {
+            if (!foreground) return "请返回派送页面再打开高德地图";
+            final String uri;
+            try {
+                if (json == null || json.length() > 16_384) throw new IllegalArgumentException();
+                JSONArray data = new JSONArray(json);
+                if (data.length() < 1 || data.length() > DriverRoute.MAX_POINTS)
+                    throw new IllegalArgumentException();
+                DriverRoute.Point[] points = new DriverRoute.Point[data.length()];
+                for (int i = 0; i < points.length; i++) {
+                    JSONObject row = data.getJSONObject(i);
+                    Object depot = row.opt("depot");
+                    if (depot != null && !(depot instanceof Boolean)) throw new IllegalArgumentException();
+                    points[i] = new DriverRoute.Point(row.get("lng"), row.get("lat"),
+                            row.opt("stopNumber"), Boolean.TRUE.equals(depot));
+                }
+                uri = DriverRoute.uri(points);
+            } catch (JSONException | IllegalArgumentException invalid) {
+                return "站号或坐标有误，请重新核对本段路线";
+            }
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+                        .addCategory(Intent.CATEGORY_DEFAULT).setPackage(DriverRoute.PACKAGE));
+                return "";
+            } catch (RuntimeException e) {
+                return "无法打开高德地图，请检查是否已安装或更新高德地图";
+            }
         }
         @JavascriptInterface public boolean open(String text) {
             if (text.length() > 4096) return false;
@@ -195,6 +244,8 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onPause() {
+        foreground = false;
+        location.pause();
         web.evaluateJavascript("window.stopLive && stopLive()", null);
         web.onPause();
         super.onPause();
@@ -202,9 +253,16 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         web.onResume();
+        foreground = true;
+        location.resume();
         web.evaluateJavascript("window.resumeDriver && resumeDriver()", null);
     }
+    @Override protected void onStop() {
+        location.cancelActive();
+        super.onStop();
+    }
     @Override protected void onDestroy() {
+        location.close();
         if (imageSelection != null) {imageSelection.onReceiveValue(null); imageSelection = null;}
         io.shutdownNow();
         speechReady = false;

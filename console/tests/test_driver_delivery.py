@@ -69,6 +69,7 @@ def test_driver_desk(app, browser):
         r13=True,
     )
     calls = []
+    route_settings = dict(station=None, capacity=6)
     incomplete = False
 
     def serve(route):
@@ -93,6 +94,7 @@ def test_driver_desk(app, browser):
                                   state="review", driver_confirmed=False, guid="", attempt=0)],
                     automatic=False,
                     warning=60,
+                    routeSettings=route_settings,
                 )
             )
         if path.endswith("/contact-image/42"):
@@ -129,6 +131,10 @@ def test_driver_desk(app, browser):
             )
         if path.endswith("/proof/mock-photo"):
             return route.fulfill(json={"images": []})
+        if path.endswith("/settings"):
+            calls.append(route.request.post_data_json)
+            route_settings.update(calls[-1]["routeSettings"])
+            return route.fulfill(json={})
         if path.endswith(("/assign", "/retake", "/closeProblem")):
             calls.append(route.request.post_data_json)
             return route.fulfill(json={})
@@ -149,6 +155,38 @@ def test_driver_desk(app, browser):
         mobile = page.locator("[data-mobile-more-route] span").all_text_contents()
         assert mobile[mobile.index("回单管理") + 1] == "司机派送"
         page.get_by_text("未到齐", exact=True).wait_for()
+        page.locator("[data-dd=settings]").first.click()
+        expect(page.locator("#dd-capacity")).to_have_value("6")
+        expect(page.locator("#dd-station-lng")).to_have_value("")
+        page.locator("#dd-station-lng").fill("111.234567")
+        page.locator("[data-dd=saveConfig]").click()
+        expect(page.locator("#dd-error")).to_contain_text("一起填写")
+        page.locator("#dd-station-lat").fill("27.234567")
+        page.locator("#dd-capacity").fill("51")
+        page.locator("[data-dd=saveConfig]").click()
+        expect(page.locator("#dd-error")).to_contain_text("1 至 50")
+        assert not calls
+        page.locator("#dd-capacity").fill("3")
+        with page.expect_response("**/dispatch/drivers/data"):
+            page.locator("[data-dd=saveConfig]").click()
+        page.locator("#dd-dialog").wait_for(state="hidden")
+        assert calls.pop() == dict(automatic=False, warning=60, confirm="",
+                                   routeSettings=dict(station=dict(lng=111.234567, lat=27.234567), capacity=3))
+        page.locator("[data-dd=settings]").first.click()
+        expect(page.locator("#dd-capacity")).to_have_value("3")
+        expect(page.locator("#dd-station-lng")).to_have_value("111.234567")
+        for width, height in [(1440, 900), (390, 844), (320, 650), (667, 375), (720, 450)]:
+            page.set_viewport_size(dict(width=width, height=height))
+            assert page.locator("#dd-dialog").evaluate("el=>el.scrollWidth<=el.clientWidth")
+            page.locator("#dd-dialog").evaluate("el=>el.scrollTop=el.scrollHeight")
+            _screenshot(page, f"route-settings-{width}")
+        page.set_viewport_size(dict(width=1440, height=900))
+        page.locator("#dd-station-lat").fill("")
+        page.locator("#dd-station-lng").fill("")
+        with page.expect_response("**/dispatch/drivers/data"):
+            page.locator("[data-dd=saveConfig]").click()
+        page.locator("#dd-dialog").wait_for(state="hidden")
+        assert calls.pop()["routeSettings"] == dict(station=None, capacity=3)
         page.get_by_text("司机问题件 1", exact=True).click()
         page.get_by_text("核对详情", exact=True).click()
         page.get_by_alt_text("待核对的通话截图").wait_for()
@@ -279,6 +317,9 @@ def test_driver_problem_reports(app, browser):
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             assert dialog.evaluate("box=>box.scrollWidth<=box.clientWidth")
             if width <= 767:
+                assert page.locator("#dd-tabs button").evaluate_all(
+                    "items=>items.length>0&&items.every(el=>el.offsetWidth>=44&&el.offsetHeight>=44)"
+                )
                 assert page.locator("dialog[open] button").evaluate_all("""items=>items.every(el=>{
                     const b=el.getBoundingClientRect();
                     return b.width>=44 && b.height>=44 && b.x>=0 && b.right<=innerWidth;

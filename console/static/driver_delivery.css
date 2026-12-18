@@ -32,7 +32,8 @@
  .dd td { border:0; padding:4px 14px; display:grid;grid-template-columns:80px minmax(0,1fr); align-items:start; }
  .dd td::before { content:attr(data-label);color:var(--text-secondary);font-weight:400; }
  .dd .dd-tabs { column-gap:12px; }
- .dd button,.dd select,.dd input { min-height:44px; }
+ .dd .dd-tabs button { min-width:44px; }
+ .dd button,.dd select,.dd input,.dd dialog input { min-height:44px; }
  .dd dialog { padding:14px; }
 }
 
@@ -52,3 +53,12 @@
   .dd .dd-report-line button { margin-left:auto; }
   .dd dialog { padding-bottom:max(14px,env(safe-area-inset-bottom)); }
 }
+
+.dd .dd-route-settings { margin:18px 0; padding-top:16px; border-top:1px solid var(--line-default); }
+.dd .dd-route-settings p { margin:6px 0; }
+.dd .dd-station { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:0 14px; }
+.dd .dd-route-settings label { margin:8px 0; }
+.dd .dd-route-settings input { width:100%;box-sizing:border-box; }
+
+/* Include the shared navigation sheet when the driver desk requests reduced motion. */
+body.reduce-motion:has(#dd) * { transition-duration:0s !important; }
