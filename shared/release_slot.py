@@ -177,7 +177,8 @@ class SlotControl:
     def _status(self):
         proof = self._evidence() if self._evidence else {}
         if not isinstance(proof, dict) or any(
-                key not in {"owner_id", "session_id", "owns_lock", "business_started", "wechat_ready"}
+                key not in {"owner_id", "session_id", "owns_lock", "business_started", "wechat_ready", "channel_modes"}
+                or (key == "channel_modes" and (type(value) is not int or not 0 <= value <= 3))
                 or (value is not None and type(value) not in (bool, int))
                 for key, value in proof.items()):
             raise ReleaseBlocked("invalid_evidence")

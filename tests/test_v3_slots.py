@@ -141,3 +141,14 @@ def test_host_rejects_forged_writer_or_missing_channel(tmp_path):
     for field, value in (("owner_id", 5), ("business_started", False), ("wechat_ready", False)):
         with pytest.raises(ReleaseBlocked):
             host.Host.check_observation(target, {"state": "active", "evidence": dict(proof, **{field: value})})
+
+
+@pytest.mark.parametrize("old_mode,new_mode", [(None, None), (0, None), (False, 0), (1, 2), (4, 4)])
+def test_channel_mode_evidence_is_explicit_and_consistent(tmp_path, old_mode, new_mode):
+    manager = Coordinator(tmp_path, None)
+    old = identity(tmp_path)
+    new = replace(old, slot="B")
+    manager.status = {old.address: {"evidence": {"channel_modes": old_mode}},
+                      new.address: {"evidence": {"channel_modes": new_mode}}}
+    with pytest.raises(ReleaseBlocked, match="channel_modes_mismatch"):
+        manager._same_channels({"agent": old}, {"agent": new})

@@ -1,0 +1,26 @@
+# Offline template only. Replace both reviewed placeholders before installation.
+[Unit]
+Description=Boyi standalone WeChat poller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=boyce
+Group=boyce
+UMask=0077
+WorkingDirectory=/home/boyce/releases/@SHA@/agent
+Environment=PYTHONPATH=/home/boyce/releases/@SHA@:/home/boyce/releases/@SHA@/agent
+Environment=PYTHONNOUSERSITE=1
+Environment=BOYI_WECHAT_GATEWAY=1
+Environment=BOYI_GATEWAY_SERVICE=wechat
+ExecStart=/home/boyce/.boyi-venvs/@VENV@/bin/python -B -m agent.wechat_bot.gateway
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/boyce/agent/agent/state/wechat_bot
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

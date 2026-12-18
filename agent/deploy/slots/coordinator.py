@@ -97,6 +97,14 @@ class Coordinator:
         if hasattr(self.platform, "check_observation"):
             self.platform.check_observation(target, data)
 
+    def _same_channels(self, before, after):
+        # Managed Agents must explicitly prove the same consumer topology.
+        # In particular, missing evidence on both sides is not agreement.
+        modes = [self.status[slots["agent"].address]["evidence"].get("channel_modes")
+                 for slots in (before, after)]
+        if any(type(v) is not int or not 0 <= v <= 3 for v in modes) or modes[0] != modes[1]:
+            raise ReleaseBlocked("channel_modes_mismatch")
+
     def check(self, scope):
         if self.journal.exists():
             prior = read_json(self.journal)
@@ -152,6 +160,8 @@ class Coordinator:
             for key in freeze_order:
                 self._inspect(before[key], "active")
             self.platform.check_resources(start=False)
+            if "agent" in services:
+                self._same_channels(before, after)
             self._record("freezing")
             transfer_start = time.monotonic()
             for key in freeze_order:
@@ -163,6 +173,8 @@ class Coordinator:
                 require_ready(self._do(after["console"], "promote"), "prepared")
             if "agent" in services:
                 self.platform.last_guard()
+                self._inspect(after["agent"], "standby")
+                self._same_channels(before, after)
                 self._record("releasing")
                 require_ready(self._do(before["agent"], "release"), "released", idle=False)
                 self._inspect(before["agent"], "released", idle=False)

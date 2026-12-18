@@ -1,6 +1,7 @@
 """Build in WSL, or verify and unpack in a new, private remote stage (stdlib only)."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import re
@@ -101,7 +102,12 @@ def build(repo: Path, work: Path, commit: str) -> dict:
         for name in members:
             bundle.add(payload / name, arcname=name, recursive=False)
     shutil.rmtree(payload)
-    return dict(files=files, sha256=digest(archive), count=len(members), bytes=archive.stat().st_size)
+    raw = hashlib.sha256()
+    with gzip.open(archive, "rb") as stream:
+        for block in iter(lambda: stream.read(1024**2), b""):
+            raw.update(block)
+    return dict(files=files, sha256=digest(archive), tar_sha256=raw.hexdigest(),
+                count=len(members), bytes=archive.stat().st_size)
 
 
 def unpack(stage: Path, expected: str) -> None:

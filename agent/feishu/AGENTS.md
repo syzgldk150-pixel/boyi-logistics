@@ -25,6 +25,8 @@
 - 飞书 actor 只由 `FeishuBindingService.resolve_actor()`（`agent/orchestration/feishu_binding_service.py`） 从真实事件发送者构造：当前仍有效的 Console 超级管理员绑定投影为 `FEISHU_USER` 且角色为 `admin/super_admin`，其他已验证事件角色为空；消息、动态 contribution 或调用方不得自行提交角色。旧审批决定协议仅作历史核验；普通消息和 Dispatcher 不能伪造批准身份，也不能据此创建新的插件审批/执行队列。
 - 登录和验证码流程仍由账号管理接口处理。百世微信扫码引导到后台业务账号页，不建立短信验证码 pending，也不参与纯数字验证码的待选账号匹配。登录成功只更新账号状态；不恢复旧调用、不重新提交原工具。
 
+[常驻飞书接收器](../../docs/v4_channels.md) 仅在明确启用时独占 SDK。收件落盘后才允许成功应答。独立模式禁止同启原接收器。租约、连接和未结交付无法核实则不切换。
+
 ## 修改入口
 
 - 机器人连不上、长连接状态异常：

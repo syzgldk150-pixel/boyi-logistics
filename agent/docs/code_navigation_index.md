@@ -41,6 +41,10 @@ updated: 2026-12-18
 
 工单自动响应见 `service_v2_plugins/auto_respond_*_work_orders_v2/payload/respond_engine.py`、`agent/automation_plugins/auto_respond_handlers.py` 和 `plugin_core_adapters/auto_respond.py`。韵达按日期查单、接单后立即响应并核验，再发飞书和微信（`agent/wechat_bot/channel.py`）。首次回复留给人工。见[消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04)。
 
+## 发布与运行资源
+
+[协同构建](../deploy/v4/README.md)、[执行记录核查](../../docs/v4_history.md)、[常驻渠道](../../docs/v4_channels.md) 与 [Agent 内存测量](../../docs/v4_memory.md) 共用 [双槽维护流程](../deploy/slots/README.md)。
+
 ## 常见需求 -> 代码入口
 
 | 需求类型 | 优先查看文件 | 说明 |

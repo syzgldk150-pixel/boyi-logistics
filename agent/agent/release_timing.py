@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+import psutil
 from pymysql.connections import Connection
 
 logger = logging.getLogger("agent.release")
@@ -22,6 +23,14 @@ class Counters:
 _current: ContextVar[Counters | None] = ContextVar("release_phase", default=None)
 
 
+def _pss_kib() -> int | None:
+    try:
+        return psutil.Process().memory_full_info().pss // 1024
+    except (psutil.Error, OSError, AttributeError, NotImplementedError):
+        # Timing is diagnostic only. Resource admission still uses host MemAvailable.
+        return None
+
+
 @contextmanager
 def release_phase(name: str):
     start = time.monotonic_ns()
@@ -33,11 +42,14 @@ def release_phase(name: str):
         status = "ok"
     finally:
         _current.reset(token)
-        logger.info(
-            "release_phase=%s status=%s elapsed_ms=%d connections=%d queries=%d query_ms=%d",
-            name, status, (time.monotonic_ns() - start) // 1_000_000,
-            counters.connections, counters.queries, counters.query_ns // 1_000_000,
-        )
+        if logger.isEnabledFor(logging.INFO):
+            elapsed_ms = (time.monotonic_ns() - start) // 1_000_000
+            pss = _pss_kib()
+            logger.info(
+                "release_phase=%s status=%s elapsed_ms=%d connections=%d queries=%d query_ms=%d pss_kib=%s",
+                name, status, elapsed_ms, counters.connections, counters.queries, counters.query_ns // 1_000_000,
+                pss if pss is not None else "unavailable",
+            )
 
 
 class MeasuredConnection(Connection):

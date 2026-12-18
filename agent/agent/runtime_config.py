@@ -18,6 +18,7 @@ def load_agent_environment() -> None:
 
     from dotenv import load_dotenv
 
-    root = Path("/home/boyce/agent") if os.getenv("BOYI_RELEASE_SLOT") else PROJECT_ROOT
+    pinned = os.getenv("BOYI_RELEASE_SLOT") or os.getenv("BOYI_GATEWAY_SERVICE") in {"feishu", "wechat"}
+    root = Path("/home/boyce/agent") if pinned else PROJECT_ROOT
     load_dotenv(root / ".env")
     os.environ.update(database_target_environment(root / "runtime" / "database-target.json"))

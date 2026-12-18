@@ -13,6 +13,7 @@ import subprocess as sp
 import threading
 import time
 
+from deploy.v4.transport import clock as clock_bound
 from shared.release_slot import ReleaseBlocked, private_directory, slot_request
 from .coordinator import SERVICES, atomic_json, manifest, read_json
 from .route import PORTS
@@ -163,10 +164,20 @@ class Host:
             stop.set()
             thread.join()
 
+    @staticmethod
+    def check_clock():
+        try:
+            clock_bound()
+        except (OSError, KeyError, ValueError, IndexError, sp.SubprocessError):
+            raise ReleaseBlocked("clock_not_verified") from None
+
     def check_resources(self, *, start):
         if self.low_memory.is_set():
             raise ReleaseBlocked("insufficient_memory")
         check_budget(memory_mib(), shutil.disk_usage(HOME).free, start=start)
+        if start or time.monotonic() - getattr(self, "_clock_time", float("-inf")) >= 5:
+            self.check_clock()
+            self._clock_time = time.monotonic()
         if (ROOT.parent / "scheduler-release.pause").exists():
             raise ReleaseBlocked("existing_hold")
 

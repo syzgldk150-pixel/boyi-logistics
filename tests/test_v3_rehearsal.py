@@ -62,7 +62,7 @@ def worker():
     def evidence():
         owner_id = writer.read_text().strip()
         return {"owner_id": int(owner_id) if owner_id else None, "session_id": os.getpid(),
-                "owns_lock": owner, "business_started": started, "wechat_ready": owner}
+                "owns_lock": owner, "business_started": started, "wechat_ready": owner, "channel_modes": 3}
 
     def transition(action):
         nonlocal owner, started
@@ -204,6 +204,10 @@ class IsolatedHost(host.Host):
         self.pool = pool
         self.writes = []
         self.next = None
+
+    def check_clock(self):
+        # This host has no production NTP service. V4 tests cover the actual gate.
+        return None
 
     def verify_rollback_environment(self, after):
         assert self.python == self.venv / "bin/python"

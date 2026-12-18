@@ -9,6 +9,8 @@ param(
     [ValidateSet("auto", "bluegreen", "maintenance")]
     [string]$Strategy = "auto",
     [switch]$CheckOnly,
+    [switch]$UseV4Builder,
+    [switch]$TestV4Transport,
     [switch]$Rollback,
     [switch]$ResolveHandover,
     [switch]$PrepareSlots,
@@ -121,7 +123,8 @@ function Start-ReleasePhase([string]$Phase) {
 }
 
 function Invoke-Remote([string]$CommandText) {
-    & ssh @sshArgs $remoteSpec $CommandText | ForEach-Object {
+    $sshExecutable = if ($UseV4Builder -or $TestV4Transport) { "$env:WINDIR\System32\OpenSSH\ssh.exe" } else { "ssh" }
+    & $sshExecutable @sshArgs $remoteSpec $CommandText | ForEach-Object {
         if ($_ -cmatch '^release_timing phase=([a-z_:]+) elapsed_ms=([0-9]+)$') {
             Add-ReleaseTiming $Matches[1] ([long]$Matches[2])
         } elseif ($_ -cmatch '^slot_registry=([0-9a-f]{64})$') {
@@ -436,7 +439,20 @@ function Get-TailscaleRoute {
     return "unknown"
 }
 
-$operations = @($CheckConnection, $CheckOnly, $Rollback, $ResolveHandover, $PrepareSlots) | Where-Object { $_ }
+if ($UseV4Builder -or $TestV4Transport) {
+    if ($CheckOnly -or $CheckConnection -or $Rollback -or $ResolveHandover -or $Strategy -eq "maintenance") {
+        throw "V4 transport is only for isolated trials, preparation and blue-green publishing."
+    }
+    if ($RemoteHost -cne "100.107.181.3" -or $SshKeyPath -cne "C:\Users\DENG\.ssh\codex_ecs_ed25519") {
+        throw "V4 requires the pinned ECS address and identity."
+    }
+    $controlChanges = @(Invoke-Git @("status", "--porcelain", "--untracked-files=all", "--",
+        "agent/deploy/publish_to_ecs.ps1", "agent/deploy/v4", "agent/deploy/release_archive.py",
+        "agent/scripts/release_scope.py"))
+    if ($controlChanges.Count) { throw "Commit V4 control files before using either server." }
+    . (Join-Path $ScriptDir 'v4/transport.ps1')
+}
+$operations = @($TestV4Transport, $CheckConnection, $CheckOnly, $Rollback, $ResolveHandover, $PrepareSlots) | Where-Object { $_ }
 if (@($operations).Count -gt 1) { throw "Select only one release operation." }
 $maintenance = $Strategy -eq "maintenance"
 if ($maintenance -ne [bool]$MaintenanceWindowConfirmed -or ($maintenance -and @($operations).Count)) {
@@ -448,10 +464,10 @@ if ($SkipRestart -or $SkipHealthCheck -or ($RecoverReleaseHoldSha -and -not $mai
 if (($Rollback -or $ResolveHandover -or $PrepareSlots) -and ($Target -notin @("auto", "shared", "all"))) {
     throw "This operation determines its own complete scope."
 }
-if ($EmergencyUserAuthorizedScheduledWindowOverride -and ($ResolveHandover -or $PrepareSlots -or $CheckConnection)) {
+if ($EmergencyUserAuthorizedScheduledWindowOverride -and ($TestV4Transport -or $ResolveHandover -or $PrepareSlots -or $CheckConnection)) {
     throw "A scheduling override is not applicable to this operation."
 }
-$operation = if ($Rollback) { "rollback" } elseif ($ResolveHandover) { "resolve" } elseif ($PrepareSlots) { "prepare" } else { "publish" }
+$operation = if ($TestV4Transport) { "transport-trial" } elseif ($Rollback) { "rollback" } elseif ($ResolveHandover) { "resolve" } elseif ($PrepareSlots) { "prepare" } else { "publish" }
 $releaseMode = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "emergency" } else { "normal" }
 $emergencyValue = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "1" } else { "0" }
 $observedRegistry = ""
@@ -499,20 +515,28 @@ try {
         $outcome = "success"
         return
     }
-    if (-not $maintenance -and -not $PrepareSlots) {
+    if (-not $TestV4Transport -and -not $maintenance -and -not $PrepareSlots) {
         $registryLine = [string](Invoke-Remote "if test -f '$registryFile'; then $manager versions; else echo unavailable; fi")
         if ($registryLine -cnotmatch '^([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})$') {
             throw "Blue-green slots unavailable. Run -CheckOnly and schedule initial installation. No downtime fallback."
         }
         $expectedRegistry = $Matches[1]
         $liveHashes = @{agentHash=$Matches[2]; consoleHash=$Matches[3]; sharedHash=$Matches[4]}
-    } else {
+    } elseif (-not $TestV4Transport) {
         Invoke-Remote "test ! -e '$registryFile' && test ! -L '$registryFile'"
     }
     Start-ReleasePhase "git_preflight"
     Assert-Command "wsl.exe"
     Assert-Command "scp"
-    $releaseSha = Assert-CleanPublishedCommit
+    if ($TestV4Transport) {
+        Invoke-Git @("fetch", "--quiet", "origin", "main") | Out-Null
+        $releaseSha = [string](Invoke-Git @("rev-parse", "HEAD") | Select-Object -First 1)
+        if ($releaseSha -cne [string](Invoke-Git @("rev-parse", "origin/main") | Select-Object -First 1)) {
+            throw "Transport trial requires HEAD equal to origin/main."
+        }
+    } else {
+        $releaseSha = Assert-CleanPublishedCommit
+    }
     if ($releaseSha -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid Git commit." }
     Start-ReleasePhase "build"
     $releaseId = "release-$($releaseSha.Substring(0, 12))-$(Get-Date -Format 'yyyyMMddHHmmss')"
@@ -521,6 +545,12 @@ try {
     $TaskTempDir = Join-Path $TaskTempRoot "$releaseId-$([Guid]::NewGuid().ToString('N'))"
     $archivePath = Join-Path $TaskTempDir "payload.tar.gz"
     $bundle = Build-Payload (Join-Path $TaskTempDir "tree")
+    if ($TestV4Transport) {
+        Start-ReleasePhase "transport_trial"
+        $null = Invoke-V4Transport -Bundle $bundle -File $archivePath -Trial
+        $outcome = "transport-verified"
+        return
+    }
     $fingerprints = Get-ReleaseFingerprints $bundle.files
     $state = Load-State
     if (-not $maintenance -and -not $PrepareSlots) {
@@ -552,14 +582,20 @@ try {
         $remoteStageCreated = $true
         Start-ReleasePhase "transport_probe"
         $route = Get-TailscaleRoute
-        Start-ReleasePhase "upload"
-        & scp @scpArgs $archivePath "${remoteSpec}:$remoteStage/payload.tar.gz"
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to upload staged $publishTarget release"
+        $deliveryHash = "$($bundle.sha256)"
+        if ($UseV4Builder) {
+            Start-ReleasePhase "assisted_upload"
+            $deliveryHash = Invoke-V4Transport -Bundle $bundle -File $archivePath -Stage $remoteStage
+        } else {
+            Start-ReleasePhase "upload"
+            & scp @scpArgs $archivePath "${remoteSpec}:$remoteStage/payload.tar.gz"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to upload staged $publishTarget release"
+            }
         }
         Start-ReleasePhase "verify_unpack"
         $runtime = if ($publishTarget -eq "console") { "console" } else { "agent" }
-        Invoke-Remote "set -o pipefail && printf %s '$unpacker' | base64 -d | /home/boyce/$runtime/.venv/bin/python -I -B - unpack '$remoteStage' '$($bundle.sha256)'"
+        Invoke-Remote "set -o pipefail && printf %s '$unpacker' | base64 -d | /home/boyce/$runtime/.venv/bin/python -I -B - unpack '$remoteStage' '$deliveryHash'"
         Start-ReleasePhase "remote_total"
         $remoteReleaseCommand = "bash '$remoteStage/agent/deploy/remote_release.sh' '$remoteStage' '$releaseSha' '$publishTarget' '$skipRestartValue' '$skipHealthValue'"
         if ($maintenance) {
@@ -608,6 +644,7 @@ try {
 }
 finally {
     if (-not $CheckConnection -and -not $CheckOnly) {
+        if ($TestV4Transport) { $releaseMode = "trial" }
         Start-ReleasePhase ""
         $report = [ordered]@{
             at=[DateTimeOffset]::Now.ToString("o"); sha=$releaseSha; target=$Target

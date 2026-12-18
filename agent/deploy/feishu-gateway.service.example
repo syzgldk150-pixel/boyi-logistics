@@ -1,0 +1,26 @@
+# Offline template only. Replace both reviewed placeholders before installation.
+[Unit]
+Description=Boyi standalone Feishu event receiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=boyce
+Group=boyce
+UMask=0077
+WorkingDirectory=/home/boyce/releases/@SHA@/agent
+Environment=PYTHONPATH=/home/boyce/releases/@SHA@:/home/boyce/releases/@SHA@/agent
+Environment=PYTHONNOUSERSITE=1
+Environment=BOYI_FEISHU_GATEWAY=1
+Environment=BOYI_GATEWAY_SERVICE=feishu
+ExecStart=/home/boyce/.boyi-venvs/@VENV@/bin/python -B -m feishu.gateway
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/boyce/agent/feishu/state
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

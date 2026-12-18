@@ -6,8 +6,9 @@ import asyncio
 from pymysql.cursors import DictCursor
 
 from agent.pending_actions import release_pending_count
+from agent.wechat_bot import gateway as wechat_gateway
 from agent.release_activity import activity, admission
-from feishu import release_delivery
+from feishu import gateway_reader, release_delivery
 from shared.async_work import drain_future
 
 __all__ = ["activity", "channel_blockers", "freeze_channels", "thaw_channels"]
@@ -34,10 +35,11 @@ def _stored_blockers(connect):
     with connect() as conn, conn.cursor(DictCursor) as cursor:
         cursor.execute(_CHANNEL_SQL)
         counts = cursor.fetchone()
+        gateway = {**gateway_reader.blockers(cursor), **wechat_gateway.blockers(cursor)}
     if (not isinstance(counts, dict) or counts.keys() != _CHANNEL_QUERIES.keys()
             or any(type(v) is not int or v < 0 for v in counts.values())):
         raise RuntimeError("incomplete channel snapshot")
-    return dict(counts)
+    return {**counts, **gateway}
 
 
 def _voice_blockers(voice):

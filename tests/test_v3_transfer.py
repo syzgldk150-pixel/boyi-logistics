@@ -111,7 +111,8 @@ class DrillHost:
         def evidence():
             if target.service != "agent":
                 return {}
-            return {**lease.evidence(self.connect), "business_started": started, "wechat_ready": wechat_ready}
+            return {**lease.evidence(self.connect), "business_started": started, "wechat_ready": wechat_ready,
+                    "channel_modes": getattr(self, "new_modes", 0) if target.role == "candidate" else 0}
 
         def transition(action):
             nonlocal started, wechat_ready
@@ -309,3 +310,18 @@ def test_interrupted_activation_requires_confirmed_absence_of_effects(drill, sta
         assert manager.resolve()["phase"] == "aborted"
         host.verify_live(before)
         assert len(host.leases) == 1 and not host.activations
+
+
+def test_channel_change_aborts_before_freeze_or_lease_release(drill):
+    manager, host = drill
+    before = manager.current()
+    host.new_modes = 1
+    with pytest.raises(ReleaseBlocked, match="channel_modes_mismatch"):
+        manager.run("b" * 40, "agent")
+    assert not host.activations
+    assert read_json(manager.journal)["phase"] == "aborted"
+    assert manifest(manager.current()) == manifest(before)
+    assert host.waiter is None  # No request had to wait for a transfer.
+    for target in before.values():
+        assert slot_request(target)["accepting"]
+    host.assert_owner(before["agent"])

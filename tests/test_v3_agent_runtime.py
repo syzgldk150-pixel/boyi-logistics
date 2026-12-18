@@ -178,6 +178,7 @@ def make_runtime(identity, ownership, *, next_run):
     release.voice = release.receipts = None
     release.restored = set()
     release.snapshot = "snapshot"
+    release.channel_modes = slots._channel_modes()
     job = SimpleNamespace(id="timer", next_run_time=next_run)
     job.modify = lambda **kw: setattr(job, "next_run_time", kw["next_run_time"])
     scheduler = SimpleNamespace(state=STATE_PAUSED, get_jobs=lambda: [job])
@@ -197,8 +198,10 @@ def make_runtime(identity, ownership, *, next_run):
     return release
 
 
-@pytest.mark.parametrize("fault", ["none", "busy", "settings", "channel", "reacquire", "drift", "wechat", "stale", "stale_activate"])
+@pytest.mark.parametrize("fault", ["none", "busy", "settings", "channel", "reacquire", "drift", "wechat", "stale", "stale_activate", "channel_mode", "mode_drift"])
 def test_control_protocol_drain_restore_and_lost_ack_evidence(tmp_path, monkeypatch, fault):
+    monkeypatch.setenv("BOYI_FEISHU_GATEWAY", "0")
+    monkeypatch.setenv("BOYI_WECHAT_GATEWAY", "0")
     monkeypatch.setattr(slots, "channel_blockers", AsyncMock(return_value={}))
     monkeypatch.setattr(slots, "freeze_channels", AsyncMock(return_value={"busy": 1} if fault == "channel" else {}))
     monkeypatch.setattr(slots, "thaw_channels", AsyncMock())
@@ -242,12 +245,18 @@ def test_control_protocol_drain_restore_and_lost_ack_evidence(tmp_path, monkeypa
         phase("transferring")
         if fault == "drift":
             new.snapshot = "stale"
+        if fault == "channel_mode":
+            # Simulate a different mode reported by the incumbent after freeze.
+            path = tmp_path / "agent-schedule-cutover.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "channel_modes": 3}))
+        if fault == "mode_drift":
+            new.channel_modes = 1
         if fault == "stale":
             phase("aborting")
-        if fault in ("drift", "stale"):
+        if fault in ("drift", "stale", "channel_mode", "mode_drift"):
             with pytest.raises(ReleaseBlocked):
                 await send(new, "promote")
-        if fault in ("reacquire", "drift", "stale"):
+        if fault in ("reacquire", "drift", "stale", "channel_mode", "mode_drift"):
             assert not ownership
             await send(old, "reacquire")
             assert ownership == [2] and not old.control.accepting
@@ -255,7 +264,7 @@ def test_control_protocol_drain_restore_and_lost_ack_evidence(tmp_path, monkeypa
             assert old.scheduler.state == STATE_RUNNING and not old.direct._release_frozen
             return
         proof = (await send(new, "promote"))["evidence"]
-        assert proof == dict(owner_id=4, session_id=4, owns_lock=True, business_started=False, wechat_ready=True)
+        assert proof == dict(owner_id=4, session_id=4, owns_lock=True, business_started=False, wechat_ready=True, channel_modes=0)
         assert (await send(old, "status"))["evidence"]["owner_id"] == 4
         assert not new.control.accepting and not new.activate.called
         assert new.scheduler.get_jobs()[0].next_run_time == next_run

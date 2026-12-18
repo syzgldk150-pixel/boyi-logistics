@@ -120,7 +120,8 @@ def test_real_candidate_lifespan_uses_read_only_preparation(database, monkeypatc
     monkeypatch.setattr(main, "_start_background", Mock())
     start_consumer = Mock()
 
-    async def prepare_channel(stack, runtime, pool, identities, *, prepare_only, candidate):
+    async def prepare_channel(stack, runtime, pool, identities, *, prepare_only, candidate, agent_lease):
+        assert agent_lease is main.app.state.release.lease
         assert prepare_only and candidate
         channel = WeChatChannelRuntime(
             devices=SimpleNamespace(active_devices=lambda: []),
@@ -166,7 +167,7 @@ def test_real_candidate_lifespan_uses_read_only_preparation(database, monkeypatc
                            old=dict(agent=old.target()), new=dict(agent=identity.target()))
             (identity.root / "handover.json").write_text(json.dumps(journal), encoding="utf-8")
             next_run = datetime.now(timezone.utc) + timedelta(hours=1)
-            schedule = dict(old=old.target(), new=identity.target(),
+            schedule = dict(old=old.target(), new=identity.target(), channel_modes=0,
                             jobs={job.id: next_run.isoformat() for job in release.scheduler.get_jobs()})
             (identity.root / "agent-schedule-cutover.json").write_text(json.dumps(schedule), encoding="utf-8")
             status = await asyncio.to_thread(slot_request, identity)

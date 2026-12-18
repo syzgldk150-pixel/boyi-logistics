@@ -33,8 +33,21 @@ def bind_agent_runtime(agent_core, agent_loop=None):
         _agent_loop = agent_loop
 
 
+def gateway_enabled() -> bool:
+    flag = os.getenv("BOYI_FEISHU_GATEWAY", "0").strip()
+    if flag not in ("0", "1"):
+        raise RuntimeError("Invalid Feishu gateway setting")
+    if flag == "1" and os.getenv("FEISHU_EVENT_MODE", "websocket").strip().lower() not in ("", "websocket", "ws"):
+        raise RuntimeError("Feishu gateway requires exclusive WebSocket ingress")
+    return flag == "1"
+
+
 def feishu_event_mode() -> str:
+    if gateway_enabled():
+        return "gateway"
     mode = str(os.getenv("FEISHU_EVENT_MODE", "websocket") or "websocket").strip().lower()
+    if mode == "gateway":
+        raise RuntimeError("Use BOYI_FEISHU_GATEWAY for standalone ingress")
     return mode or "websocket"
 
 
@@ -66,6 +79,7 @@ def _db_connect_for_lease():
         password=os.getenv("AGENT_DB_PASS", ""),
         database=os.getenv("AGENT_DB_NAME", "agent_db"),
         charset="utf8mb4",
+        **(dict(connect_timeout=5, read_timeout=3, write_timeout=3) if gateway_enabled() else {}),
         autocommit=True,
         **mysql_tls_options(os.getenv("AGENT_DB_SSL_CA")),
     )

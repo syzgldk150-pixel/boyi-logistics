@@ -10,6 +10,7 @@ import datetime
 import json
 import time
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -591,6 +592,7 @@ def test_poll_saves_cursor_and_refuses_mismatched_token(tmp_path, monkeypatch):
                  "item_list": [{"type": 1, "text_item": {"text": "统计"}}]}]}
 
     runtime._client = _OneBatch()
+    runtime._lease = SimpleNamespace(alive=lambda: True)
     row = {"device_id": DEVICE, "ilink_bot_id": "bot-1@im.bot", "owner_user_id": "owner-1@im.wechat"}
 
     async def run():

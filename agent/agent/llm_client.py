@@ -7,12 +7,10 @@ import logging
 import time
 from typing import Any, Optional
 
-from openai import AsyncOpenAI
-
 from agent.llm_settings import (
     LLMSettingsRepository,
-    PROVIDERS,
     RuntimeLLMConfig,
+    create_model_client,
     environment_runtime_config,
 )
 from shared.redaction import redact_text
@@ -152,12 +150,7 @@ class LLMClient:
         *,
         response_format: dict[str, Any] | None,
     ) -> dict:
-        provider = PROVIDERS[config.provider]
-        client = AsyncOpenAI(
-            api_key=config.api_key,
-            base_url=provider["base_url"],
-            timeout=provider["timeout"],
-        )
+        client = await create_model_client(config)
         kwargs: dict[str, Any] = {
             "model": config.model_id,
             "messages": messages,

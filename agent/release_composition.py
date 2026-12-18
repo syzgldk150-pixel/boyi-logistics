@@ -85,6 +85,15 @@ class SlotAdmission:
                            headers={"Retry-After": "1"})(scope, receive, send)
 
 
+def _channel_modes() -> int:
+    # Capture after the Agent runtime environment has been loaded. Only these
+    # two flags are exposed to the control socket, never any channel settings.
+    from agent.wechat_bot.gateway import enabled as wechat_gateway
+    from feishu.bot import gateway_enabled as feishu_gateway
+
+    return int(feishu_gateway()) | (int(wechat_gateway()) << 1)
+
+
 class AgentRelease:
     """One instance per managed Agent. All component transitions run on its ASGI loop."""
 
@@ -121,6 +130,7 @@ class AgentRelease:
 
     def bind_database(self, pool, lease, runtime):
         self.pool, self.lease, self.runtime = pool, lease, runtime
+        self.channel_modes = _channel_modes()
         runtime.memory.release_read_only = self.standby
         if scheduler_release_hold_requested():
             raise RuntimeError("Cannot mix legacy and managed scheduler holds")
@@ -168,7 +178,8 @@ class AgentRelease:
         self.control.start()
 
     async def _matches_snapshot(self):
-        return self.snapshot == await drain_thread(configuration_snapshot, self.pool, self.accounts)
+        return (self.channel_modes == _channel_modes()
+                and self.snapshot == await drain_thread(configuration_snapshot, self.pool, self.accounts))
 
     @contextmanager
     def _channel_reader(self):
@@ -190,6 +201,7 @@ class AgentRelease:
                 drain_thread(self.lease.evidence, self.pool), self.wechat.channel.release_ready())
         evidence["business_started"] = self.business_started
         evidence["wechat_ready"] = ready
+        evidence["channel_modes"] = self.channel_modes
         return evidence
 
     async def blockers(self):
@@ -199,7 +211,7 @@ class AgentRelease:
         if self.standby:
             checks.append(self._matches_snapshot())
         stored, channels, *proofs = await asyncio.gather(*checks)
-        if self.standby and not proofs[-1]:
+        if (self.standby and not proofs[-1]) or self.channel_modes != _channel_modes():
             stored["configuration_changed"] = 1
         if self.released and self.waiting > self.forwarding:
             stored["waiting_requests"] = self.waiting - self.forwarding
@@ -242,6 +254,7 @@ class AgentRelease:
         # Preserve the actual next occurrence. Resuming a scheduler paused
         # throughout prewarm would otherwise repeat jobs already run by the owner.
         data = self._handover("releasing")
+        data["channel_modes"] = self.channel_modes
         data["jobs"] = {job.id: job.next_run_time.isoformat() if job.next_run_time else None
                         for job in self.scheduler.get_jobs()}
         with tempfile.NamedTemporaryFile(dir=self.identity.root, delete=False) as stream:
@@ -256,6 +269,8 @@ class AgentRelease:
         data = json.loads((self.identity.root / "agent-schedule-cutover.json").read_text(encoding="utf-8"))
         if {k: data[k] for k in ("old", "new")} != self._handover("transferring"):
             raise RuntimeError("Stale scheduler transfer")
+        if type(data.get("channel_modes")) is not int or data["channel_modes"] != self.channel_modes:
+            raise RuntimeError("Incompatible channel ownership during handover")
         jobs = {job.id: job for job in self.scheduler.get_jobs()}
         if set(data["jobs"]) != set(jobs):
             raise RuntimeError("Scheduler job set changed during prewarm")

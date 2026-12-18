@@ -36,6 +36,21 @@ def read_lock(path: Path) -> dict[str, tuple[str, str]]:
     return locked
 
 
+def check_deferred_imports(locked: dict[str, tuple[str, str]]) -> list[str]:
+    """Probe the same symbols in the short-lived deployment process before handover."""
+    problems = []
+    for module, symbols in (("openai", ("AsyncOpenAI",)), ("openpyxl", ("Workbook", "load_workbook"))):
+        if module not in locked:
+            continue
+        try:
+            package = importlib.import_module(module)
+            if not all(callable(getattr(package, name)) for name in symbols):
+                raise TypeError("invalid runtime API")
+        except Exception as exc:
+            problems.append(f"{module}: runtime import failed ({type(exc).__name__})")
+    return problems
+
+
 def verify(lock_path: Path, python_version: str) -> list[str]:
     actual_python = f"{sys.version_info.major}.{sys.version_info.minor}"
     problems: list[str] = []
@@ -47,13 +62,14 @@ def verify(lock_path: Path, python_version: str) -> list[str]:
         for distribution in importlib.metadata.distributions()
         if distribution.metadata.get("Name")
     }
-    for name, (display_name, expected_version) in read_lock(lock_path).items():
+    locked = read_lock(lock_path)
+    for name, (display_name, expected_version) in locked.items():
         actual_version = installed.get(name)
         if actual_version is None:
             problems.append(f"{display_name}: missing (expected {expected_version})")
         elif actual_version != expected_version:
             problems.append(f"{display_name}: expected {expected_version}, installed {actual_version}")
-    return problems
+    return problems or check_deferred_imports(locked)
 
 
 def main() -> int:

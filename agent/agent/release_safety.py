@@ -59,16 +59,6 @@ def configuration_snapshot(pool, account_manager) -> str:
 
 
 def durable_blockers(pool) -> dict[str, int]:
-    with closing(pool()) as conn, conn.cursor() as cursor:
-        cursor.execute("""
-            SELECT (SELECT COUNT(*) FROM automation_plugin_invocations
-                    WHERE status IN ('STARTING','RUNNING','CANCELLING','WRITE_OUTCOME_UNKNOWN')) AS invocation_rows,
-                   (SELECT COUNT(*) FROM automation_project_generation_leases
-                    WHERE outcome IN ('RUNNING','VERIFYING','WRITE_OUTCOME_UNKNOWN')) AS execution_leases,
-                   (SELECT COUNT(*) FROM automation_write_attempt_receipts
-                    WHERE outcome IN ('STARTED','WRITE_OUTCOME_UNKNOWN')) AS external_writes
-        """)
-        row = cursor.fetchone()
-        conn.rollback()
-    return {name: int(row[name]) for name in ("invocation_rows", "execution_leases", "external_writes")
-            if int(row[name])}
+    from agent.release_history import release_history
+
+    return release_history(pool)["blockers"]

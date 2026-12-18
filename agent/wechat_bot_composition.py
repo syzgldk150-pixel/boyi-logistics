@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from agent.wechat_bot import gateway
 from agent.wechat_bot.channel import WeChatChannelRuntime, WeChatConsumerLease
 from agent.wechat_bot.ilink import ILinkClient
 from agent.wechat_bot.service import WeChatBotService
@@ -25,13 +26,16 @@ logger = logging.getLogger("agent.wechat_bot")
 
 class WeChatBotRuntime:
     def __init__(self, *, connect: Callable[[], Any], lease_connect: Callable[[], Any],
-                 identities: IdentityRepository, tokens: WeChatTokenStore | None = None):
+                 identities: IdentityRepository, tokens: WeChatTokenStore | None = None, agent_lease=None):
         self.client = ILinkClient()
         self.devices = WeChatDeviceRepository(connect)
         self.tokens = tokens or WeChatTokenStore()
-        self.channel = WeChatChannelRuntime(
-            devices=self.devices, tokens=self.tokens, client=self.client,
-            lease=WeChatConsumerLease(lease_connect), deliver=self._deliver, deliver_image=self._deliver_image)
+        args = dict(devices=self.devices, tokens=self.tokens, client=self.client,
+                    deliver=self._deliver, deliver_image=self._deliver_image)
+        if gateway.enabled():
+            self.channel = gateway.Sender(inbox=gateway.configured(), pool=connect, agent_lease=agent_lease, **args)
+        else:
+            self.channel = WeChatChannelRuntime(lease=WeChatConsumerLease(lease_connect), **args)
         self.service = WeChatBotService(
             devices=self.devices, identities=identities, client=self.client, tokens=self.tokens,
             on_bound=self.channel.device_bound, on_revoked=self.channel.device_revoked)

@@ -12,8 +12,6 @@ import io
 import math
 from typing import Sequence
 
-from openpyxl import Workbook, load_workbook
-
 SITE_COLUMN = "来源网点"
 SHEET_TITLE = "寄件数据"
 MAX_COLUMNS = 64
@@ -116,6 +114,8 @@ def merge_site_rows(
 
 
 def build_workbook(columns: list[str], rows: list[list[Cell]]) -> bytes:
+    from openpyxl import Workbook
+
     book = Workbook()
     sheet = book.active
     sheet.title = SHEET_TITLE
@@ -138,6 +138,8 @@ def build_workbook(columns: list[str], rows: list[list[Cell]]) -> bytes:
 
 
 def read_workbook(content: bytes) -> tuple[list[str], list[list[Cell]]]:
+    from openpyxl import load_workbook
+
     try:
         book = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     except Exception as exc:

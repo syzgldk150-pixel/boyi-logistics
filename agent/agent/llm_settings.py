@@ -7,6 +7,7 @@ public status or audit methods.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime as dt
 import json
@@ -14,13 +15,15 @@ import os
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 import pymysql
 from Crypto.Cipher import AES
-from openai import AsyncOpenAI
 
 from shared.redaction import redact_text
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 
 PROVIDERS: dict[str, dict[str, Any]] = {
@@ -613,22 +616,31 @@ class LLMSettingsRepository:
         return [{**row, "api_key_changed": bool(row.get("api_key_changed"))} for row in rows]
 
 
+def _load_client_type() -> type[AsyncOpenAI]:
+    from openai import AsyncOpenAI
+
+    return AsyncOpenAI
+
+
+async def create_model_client(config: RuntimeLLMConfig) -> AsyncOpenAI:
+    # Keep cold SDK import off the event loop. Create the request-scoped
+    # client only once the import completes, so cancellation cannot orphan it.
+    provider = PROVIDERS[config.provider]
+    client_type = await asyncio.to_thread(_load_client_type)
+    return client_type(
+        api_key=config.api_key,
+        base_url=provider["base_url"],
+        timeout=provider["timeout"],
+    )
+
+
 class LLMCompatibilityService:
     def __init__(self, repository: LLMSettingsRepository) -> None:
         self.repository = repository
 
-    @staticmethod
-    def _client(config: RuntimeLLMConfig) -> AsyncOpenAI:
-        provider = PROVIDERS[config.provider]
-        return AsyncOpenAI(
-            api_key=config.api_key,
-            base_url=provider["base_url"],
-            timeout=provider["timeout"],
-        )
-
     async def refresh_models(self, config_id: int) -> list[str]:
         config = self.repository.candidate_config(config_id)
-        client = self._client(config)
+        client = await create_model_client(config)
         try:
             response = await client.models.list()
             model_ids = sorted({str(item.id).strip() for item in response.data if str(item.id).strip()})
@@ -643,7 +655,7 @@ class LLMCompatibilityService:
 
     async def test_candidate(self, config_id: int) -> dict[str, Any]:
         config = self.repository.candidate_config(config_id)
-        client = self._client(config)
+        client = await create_model_client(config)
         started = time.perf_counter()
         checks = {"chat": False, "tool_call": False, "finance_json": False}
         error = ""

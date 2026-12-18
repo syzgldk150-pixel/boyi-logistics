@@ -182,7 +182,7 @@ from agent.phase7_resource_import import (
 from agent.runtime_config import load_agent_environment
 from harness_composition import build_read_only_harness_gateway, build_chat_text_queries
 from shared.async_work import drain_future, drain_thread
-from channel_composition import bind_dispatchers, start_channels
+from channel_composition import bind_dispatchers, prepare_gateway, start_channels
 from database_composition import open_database
 from plugin_composition import start_direct, start_plugins
 from scheduler_composition import prepare_scheduler
@@ -214,6 +214,7 @@ from agent.tms_runtime.session_broker import get_session_broker
 from agent.workflow_resource_store import list_workflow_resources
 from feishu.bot import (
     feishu_event_mode,
+    gateway_enabled,
     websocket_enabled,
     websocket_lease_active,
 )
@@ -1021,16 +1022,20 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         "paused_for_release" if release_hold or release else "running",
     )
 
+    gateway = await prepare_gateway(services, runtime, orchestration_connections, lease)
+
     async def prepare_wechat():
         with release_phase("channels"):
             return await start_channels(
                 services, runtime, orchestration_connections, project_policy_service.identity_access,
-                prepare_only=bool(release), candidate=standby)
+                prepare_only=bool(release), candidate=standby, agent_lease=lease)
 
     def start_managed_business(wechat):
         global wechat_bot_runtime
         wechat_bot_runtime = wechat
         wechat.start()
+        if gateway is not None:
+            gateway.start()
         if receipt_share_runtime:
             receipt_share_runtime.start()
         _start_background(services, customer_service_ai, knowledge_watch_service)
@@ -1041,6 +1046,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
                             activate=start_managed_business, prepare_wechat=prepare_wechat)
     else:
         wechat_bot_runtime = await prepare_wechat()
+        if gateway is not None:
+            gateway.start()
         _start_background(services, customer_service_ai, knowledge_watch_service)
 
 
@@ -1550,6 +1557,8 @@ def _feishu_event_type(payload: dict) -> str:
 
 @app.post("/feishu/webhook/event")
 async def feishu_event_webhook(request: Request):
+    if gateway_enabled():
+        raise HTTPException(status_code=409, detail="Feishu gateway owns ingress")
     try:
         payload = await request.json()
     except Exception as exc:
