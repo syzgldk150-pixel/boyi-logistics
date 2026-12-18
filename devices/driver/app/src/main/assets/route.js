@@ -53,9 +53,8 @@ function roadLimit(groups) {
   return '';
 }
 function routeTicket(r) {
-  const issue=r.problems?.length?tag('问题件 '+r.problems.length+' 条','warn'):!Array.isArray(r.problems)?tag('问题件待核','warn'):'';
+  const issue=r.problems?.length?tag('问题件 '+r.problems.length+' 条','warn'):'';
   return `<div class="delivery"><div class="row"><bdi>${esc(r.no)}</bdi>${issue}</div>
-    ${r.detailError?'<p class="warning">详情读取失败，收款前请核实</p>':''}
     ${stopTicket(r)}</div>`;
 }
 function routeStation(group,index,total) {
@@ -86,7 +85,7 @@ function routes() {
       ${!local()?(limit?`<p class="minor">${limit}</p>`:btn('road','从第一站起按道路距离排序','wide route-road','navigation')):''}`:'')+
     groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
     (groups.length||waiting.length?'':`<section class="card empty"><h2>暂无待送货物</h2>
-      ${own().length?btn('details','查看已领取','wide','','all'):btn('tab','去领取货物','wide primary','package','pool')}</section>`);
+      <p>${own().length?'在「已接单」查看派送进度。':'在「待派」接单后可规划路线。'}</p></section>`);
 }
 
 // Equirectangular projection for a local overview. The navigation app supplies the actual roads.

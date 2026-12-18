@@ -37,3 +37,18 @@
 }
 
 .dd dialog header .icon-btn { min-width:44px; min-height:44px; }
+
+.dd .dd-report,.dd .dd-report-line,.dd #dd-error,.dd dialog .dd-line { overflow-wrap:anywhere; }
+.dd .dd-report-line>span { flex:1 1 210px; }
+.dd .dd-report-line button { flex:none; }
+.dd .dd-report>p { margin:9px 0; }
+.dd .dd-description { white-space:pre-wrap; }
+.dd .dd-report .dd-warn { color:var(--status-danger); }
+.dd .dd-evidence { font-size:14px;line-height:1.6; }
+.dd .dd-report .dd-actions:empty { display:none; }
+.dd .dd-report .dd-actions { justify-content:flex-end; }
+@media(max-width:767px){
+  .dd .dd-report .dd-actions button { flex:1 1 104px;min-width:104px;min-height:44px; }
+  .dd .dd-report-line button { margin-left:auto; }
+  .dd dialog { padding-bottom:max(14px,env(safe-area-inset-bottom)); }
+}

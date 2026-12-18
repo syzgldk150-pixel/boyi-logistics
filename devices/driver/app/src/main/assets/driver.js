@@ -48,7 +48,7 @@ const canDeliver = r => complete(r) && !r.issue && !delivered(r);
 const ready = () => own().filter(canDeliver);
 const available = () => state.rows.filter(r=>!r.owner);
 let scope='all';
-const scopeNames={all:'已领取',signed:'已签收',pending:'待送达',check:'异常',saved:'已拍照',uploads:'待上传',due:'应签临期',retake:'需重拍',processing:'已上传待核实'};
+const scopeNames={all:'已接单',signed:'已签收',pending:'待送达',check:'异常',saved:'已拍照',uploads:'待上传',due:'应签临期',retake:'需重拍',processing:'已上传待核实'};
 const needsCheck=r=>!!(r.issue||toRetake(r)||printCheck(r)||['unknown','failed'].includes(r.print)||
   ['review','unknown','retake'].includes(r.proofState)||(!r.signed&&!complete(r))||
   [...contacts,...pending].some(p=>p.blocked&&matchesTask(p,r)));
@@ -84,7 +84,7 @@ function modal(title, content) {
 function ask(title,info,action,label,no) {
   modal(title,`<p>${esc(info)}</p>${btn(action,label,'primary wide','',no)}`);
 }
-let seq=0;
+let seq=0, loginGeneration=0;
 const waiters=new Map();
 window.onOffice=(id,text)=>{
   const done=waiters.get(id);
@@ -92,11 +92,15 @@ window.onOffice=(id,text)=>{
 };
 async function request(action, data={}) {
   if (!window.Driver) throw Error('请在安卓 APP 中连接办公室');
+  const requestProfile=state.profile, session=loginGeneration;
   const reply=await new Promise(resolve=>{
     waiters.set(++seq,resolve);
     Driver.send(seq,action,JSON.stringify(data));
   });
+  if (session!==loginGeneration||requestProfile!==state.profile)throw Error('账号已变化，请重新同步');
   if (reply.expired) {
+    loginGeneration++;
+    profileSummary=null;
     localStorage.setItem('loginExpired','1');
     const draft=action!=='recognize'&&proofCamera()&&!shot.id&&(signImage||preview)?{
       id:randomId(),profile:state.profile,no:signImage?target:'',version:signImage?shot.version:0,
@@ -117,9 +121,9 @@ function update(reply, pairing=false) {
   if (!Array.isArray(reply.rows) || !reply.profile || reply.profile==='demo' ||
       (!pairing && reply.profile!==state.profile)) throw Error('办公室返回的清单不匹配，请重新绑定');
   if (!pairing && reply.rows.some(r=>mine(r)&&complete(r)&&!complete(find(r.no)||{}))) {
-    speak('arrived');flash('有新到齐的货物，请查看领取区');
+    speak('arrived');flash('有新到齐的货物，请查看「已接单」');
   }
-  if(pairing) localStorage.removeItem('loginExpired');
+  if(pairing){loginGeneration++;profileSummary=null;localStorage.removeItem('loginExpired');}
   if(!pairing||reply.profile===state.profile) reply.printChecks=state.printChecks||[];
   locked=false;state=reply;
   applyPendingReports();
@@ -152,13 +156,11 @@ async function loadPending() {
   applyPendingReports();
 }
 function base(body) {
-  const photos=pending.filter(p=>!p.blocked).length, reports=contacts.filter(p=>!p.blocked).length;
-  const rejected=pending.length+contacts.length-photos-reports;
-  const tabs=[['home','首页','home'],['pool','待派','package'],['basket','领取区','inbox'],['route','路线','map'],['more','更多','grid']];
+  const tabs=[['home','首页','home'],['pool','待派','package'],['basket','已接单','inbox'],['route','路线','map'],['more','我的','user']];
   return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div>
-    ${local()?btn('login','体验 · 登录','link mode','log-in'):btn('refresh',state.name,'link','refresh-cw')}</header>
-    <main class="${tab==='home'?'home-main':''}">${local()||tab==='account'?'':`<div class="sync ${networkError?'warning':''}">${networkError?esc(networkError)+' · 以下为手机保存的清单':('大祥S站 · '+new Date(state.updated).toLocaleString('zh-CN',{hour12:false})+' 同步')}${photos?' · '+photos+' 票照片待传':''}${reports?' · '+reports+' 条联系记录待传':''}${rejected?' · '+rejected+' 条需处理':''}</div>`}${body}</main>
-    <nav>${tabs.map(([t,n,i])=>`<button data-act="tab" data-id="${t}" ${t===tab?'aria-current="page"':''}><span>${ico(i,22)}</span>${n}</button>`).join('')}</nav>`;
+    ${['more','account'].includes(tab)?'':local()?btn('login','体验 · 登录','link mode','log-in'):btn('refresh',state.name,'link','refresh-cw')}</header>
+    <main class="${tab==='home'?'home-main':''}">${local()||['more','account'].includes(tab)?'':`<div class="sync ${networkError?'warning':''}">${networkError?esc(networkError)+' · 以下为手机保存的清单':('大祥S站 · '+new Date(state.updated).toLocaleString('zh-CN',{hour12:false})+' 同步')}</div>`}${body}</main>
+    <nav>${tabs.map(([t,n,i])=>`<button data-act="tab" data-id="${t}" ${t===(tab==='account'?'more':tab)?'aria-current="page"':''}><span>${ico(i,22)}</span>${n}</button>`).join('')}</nav>`;
 }
 const shown = value => value==null || String(value).trim()==='' ? '待核' : esc(value);
 function quantity(r) {
@@ -177,9 +179,14 @@ function charge(label,value) {
   const text=valid?'¥'+yuan+'.'+fen.padEnd(2,'0').replace(/^(\d{2}\d*?)0+$/,'$1'):'待核';
   return `<div class="charge ${valid&&Number(raw)===0?'zero':''}"><span>${label}</span><strong>${esc(text)}</strong></div>`;
 }
+function codCharge(value) {
+  const raw=String(value??'').trim();
+  return /^\d+(?:\.\d+)?$/.test(raw)&&/[1-9]/.test(raw)?charge('代收货款',raw):'';
+}
 function problemInfo(r) {
-  const found=Array.isArray(r.problems), items=found?r.problems:[];
-  const headline=!found?'问题件待核':items.length?'有问题件 · '+items.length+' 条':'未登记问题件';
+  const items=r.problems;
+  if (!Array.isArray(items)||!items.length) return r.problemError?'<p class="minor">问题件同步失败，请稍后刷新</p>':'';
+  const headline='有问题件 · '+items.length+' 条';
   const stamp=r.problemTime?`<div class="minor">融辉查询时间 ${esc(r.problemTime)}</div>`:'';
   const lines=[['title','主题'],['category','归属类型'],['reason','问题原因'],['site','登记网点'],['registrar','登记人'],
     ['noticeSite','通知网点'],['status','处理状态'],['viewed','查看状态'],['replyStatus','回复状态'],
@@ -188,17 +195,16 @@ function problemInfo(r) {
     <b>${index+1}. ${shown(item.type)}</b><div class="minor">${shown(item.registered)}</div>
     ${lines.filter(([key])=>item[key]).map(([key,name])=>`<div><small>${name}</small> ${esc(item[key])}</div>`).join('')}
     </article>`).join('');
-  const empty=found?'本票未查到融辉问题件。':r.problemError?'融辉问题件查询失败，请稍后同步或联系办公室。':'尚未同步融辉问题件，请稍后刷新。';
-  return `<details class="problems ${items.length?'has-problems':''}" data-bill="${esc(r.no)}">
+  return `<details class="problems has-problems" data-bill="${esc(r.no)}">
     <summary>${ico('file-text',19)}${headline}<span>${ico('chevron-down',20)}</span></summary>
-    ${body||`<p>${empty}</p>`}${stamp}</details>`;
+    ${body}${stamp}</details>`;
 }
 function charges(r) {
-  const missing=[r.pay,r.cod].some(v=>!/^\d+(?:\.\d+)?$/.test(String(v??'').trim()));
+  const missing=[r.pay,...(r.cod==null||r.cod===''?[]:[r.cod])].some(v=>!/^\d+(?:\.\d+)?$/.test(String(v??'').trim()));
   const office=mine(r)&&(r.officePhones||[]).map((n,i)=>/^\+?\d{5,15}$/.test(n)?
     btn('office','联系办公室'+(r.officePhones.length>1?' '+n:''),'link','phone',r.no+'|'+i):'').join('');
-  return `<div class="charges">${charge('到付运费',r.pay)}${charge('代收货款',r.cod)}</div>
-    ${missing&&mine(r)?`<div class="collection-hint">收款金额待核，请先联系办公室。${office||'本站电话待核'}</div>`:''}`;
+  return `<div class="charges">${charge('到付运费',r.pay)}${codCharge(r.cod)}</div>
+    ${missing&&mine(r)?`<div class="collection-hint">收款信息不完整，请先联系办公室。${office||'本站电话待核'}</div>`:''}`;
 }
 function reminders(r) {
   return `<div class="tags">
@@ -217,7 +223,7 @@ function senderInfo(r) {
   ${btn('history','拨号、异常、打印及签收记录','history link wide','clock',r.no)}`;
 }
 async function showHistory(r) {
-  if(!r||!mine(r))throw Error('请同步后查看本人领取的运单');
+  if(!r||!mine(r))throw Error('请同步后查看本人已接的运单');
   const list=local()?{events:[]} :await request('history',{no:r.no,version:r.version});
   if(!Array.isArray(list.events))throw Error('记录读取失败，请重试');
   const labels={dial:'拨号',contact:'联系异常',issue:'派送状态',print:'打印',proof:'签收照片'};
@@ -225,7 +231,7 @@ async function showHistory(r) {
     .map(p=>({action:p.kind||'proof',at:p.at?new Date(p.at).toLocaleString('zh-CN',{hour12:false}):'',
       detail:p.error||(local()?'练习记录':'本机待上传')}));
   const events=[...localEvents,...list.events];
-  modal('本次领取记录',`<h3>${esc(r.no)}</h3><p>拨号记录仅表示点击或打开拨号界面。</p>
+  modal('本次接单记录',`<h3>${esc(r.no)}</h3><p>拨号记录仅表示点击或打开拨号界面。</p>
     ${events.map(e=>`<article class="upload-item"><b>${esc(labels[e.action]||'操作')}</b>
       · ${esc(e.detail)}${e.hasImage?' · 已附截图':''}<div class="minor">${esc(e.at)}</div></article>`).join('')||
       (local()?'练习模式不上传真实操作':'暂无操作记录')}`);
@@ -259,7 +265,7 @@ function stopTicket(r) {
     <div class="stop-quantity"><b>${esc(r.goods||'货名待核')} · ${r.total} 件</b>
       ${btn('cargo',tail(r)+' 详情','link quiet','',r.no)}</div>
     ${charges(r)}${reminders(r)}
-    <div class="stop-tools">${btn('photo',toRetake(r)?'重新拍照':'拍这一票','link','camera',r.no)}${releaseButton(r)}</div>
+    ${r.detailError?'<p class="warning">详情同步失败，收款前请联系办公室。</p>':''}
   </article>`;
 }
 function home() {
@@ -276,7 +282,6 @@ function home() {
   }).join('');
   return `<h1 class="sr-only">我的派送</h1><section class="card overview"><div class="stats">${stats}</div>
     ${btn('photo','拍照签收','brandBtn huge wide','camera')}</section>
-    <div class="actions shortcuts">${btn('scan','扫码领货','','maximize')}${btn('tab','批量打印','','printer','basket')}</div>
     ${!local()&&state.proofProtocol!==2&&!pending.length?'<p class="warning">后台待升级，签收照片将先保存在手机。</p>':''}
     ${alerts}${transferStatus()}
     ${next?`<section class="card next">
@@ -284,24 +289,21 @@ function home() {
         ${btn('nav',point(next[0])?'开始导航':'查地址','primary nav-start','navigation',next[0].no)}</div>
       <h3>${esc(next[0].address||'地址待核')}</h3>
       ${next.map(stopTicket).join('')}</section>
-      ${btn('tab','查看我的路线','wide','map','route')}`:
-    `<section class="card empty">${ico('truck',38)}<h2>${list.length?'暂无可送的货物':'开始领取今天的货物'}</h2>
-     <p>${list.length?'请到领取区查看未到齐、暂停派送或已交照片的货物。':'扫货物条码加入领取区，装好车后一起打印。'}</p>
-     ${btn('tab',list.length?'查看领取区':'查看待派货物','wide','package',list.length?'basket':'pool')}</section>`}
-    ${btn('account','我的账户与对账','wide gap','credit-card')}
-    ${local()?btn('pair','扫描后台绑定码','link wide','maximize'):''}
+    `:
+    `<section class="card empty">${ico('truck',38)}<h2>${list.length?'暂无可送的货物':'还没有接单'}</h2>
+     <p>${list.length?'在「已接单」查看未到齐、暂停派送或已交照片的货物。':'到「待派」扫码或点单接单，再到「已接单」批量打印。'}</p></section>`}
     ${local()?'<p class="hint">体验数据仅保存在此手机，不发出真实打印或签收。</p>':''}`;
 }
 function listCards() {
   const rows=available().filter(r=>(filter==='all'||(filter==='partial'?!complete(r):complete(r))) &&
       [r.address,r.no,r.goods,r.recipient,r.phoneHint].join(' ').toUpperCase().includes(query.trim().toUpperCase()));
   return rows.map(r=>`<section class="card">${info(r)}<div class="actions">
-    ${btn('claim','仅领取','','',r.no)}${btn('one',r.print?'领取并补打':'领取并打印','primary','printer',r.no)}</div></section>`).join('') ||
+    ${btn('claim','仅接单','','',r.no)}${btn('one',r.print?'接单并补打':'接单并打印','primary','printer',r.no)}</div></section>`).join('') ||
     '<section class="card empty">没有符合条件的待派单</section>';
 }
 function pool() {
-  return title('待派货物',btn('poolmap','地图','link','map'))+
-    `${btn('scan','扫码领货','wide brandBtn','maximize')}
+  return `<h1 class="sr-only">待派货物</h1>
+    <div class="actions pool-tools">${btn('scan','扫码接单','brandBtn','maximize')}${btn('poolmap','地图','','map')}</div>
     <label class="search">${ico('search')}<input id="query" type="search" placeholder="单号、姓名、电话尾号、地址或品名" aria-label="查找货物" value="${esc(query)}"></label>
     <div class="filters">${[['all','全部 '+available().length],['full','已到齐'],['partial','未到齐']].map(([k,t])=>btn('filter',t,k===filter?'active':'','',k)).join('')}</div>
     <div id="cards">${listCards()}</div>`;
@@ -339,35 +341,23 @@ function basketCard(r) {
     <div class="row print-state">${mark}${releaseButton(r)}</div>
     ${redo?`<div class="print-feedback warning"><p>${esc(tail(r))} · ${esc(redo)}</p>${canDeliver(r)?btn('photo','重新拍照','wide primary','camera',r.no):''}</div>`:printFeedback(r)}
     ${info(r)}
-    ${delivered(r)?'':`<div class="actions">${again}${!redo&&canDeliver(r)?btn('photo','拍签收单','primary','camera',r.no):''}</div>`}
+    ${again?`<div class="actions">${again}</div>`:''}
     ${!delivered(r)&&!waitingReport(r)?btn('issue',r.issue?'恢复派送':'未送达 · 登记原因','link wide','alert-circle',r.no):''}</section>`;
 }
 function basket() {
   const rows=basketRows(), count=selected().length, printable=rows.filter(freshPrint).length;
-  const heading=scope==='all'?title('领取区',btn('scan','继续扫码','link','maximize')):
+  const heading=scope==='all'?title('已接单',tag(rows.length+' 票')):
     title(scopeNames[scope]+'（'+rows.length+' 票）',btn('tab','查看全部','link','','basket'));
   if(!rows.length)return heading+(scope==='all'?
-    `<section class="card empty">还没有领取货物${btn('scan','扫码领货','wide primary gap','maximize')}</section>`:
-    `<section class="card empty">暂无${scopeNames[scope]}的货物${btn('tab','返回首页','wide gap','home','home')}</section>`);
+    `<section class="card empty">还没有接单，请到「待派」扫码或点单。</section>`:
+    `<section class="card empty">暂无${scopeNames[scope]}的货物</section>`);
   const select=printable?`<div class="row"><label class="check"><input type="checkbox" id="all" ${count===printable?'checked':''}>全选待打印</label><span class="minor">已选 ${count} 票</span></div>`:'';
   const priority=r=>toRetake(r)?-1:needsCheck(r)?0:delivered(r)?3:freshPrint(r)?1:2;
   const dock=printable?`<div class="dock">${count?btn('batch',count>50?'分 '+Math.ceil(count/50)+' 批打印（'+count+' 票）':'批量打印（'+count+' 票）','primary wide','printer'):
     btn('pickAll','选择全部待打印（'+printable+' 票）','wide','check-square')}</div>`:'';
   return heading+select+rows.sort((a,b)=>priority(a)-priority(b)).map(basketCard).join('')+dock;
 }
-function more() {
-  return title('更多')+btn('account','我的账户与对账','wide brandBtn','credit-card')+(local()?btn('login','账号登录','wide gap','log-in'):'')+`<section class="card"><h2>${esc(state.name)} · ${local()?'体验模式':'大祥S站'}</h2>
-    <p>${local()?'体验模式使用虚构运单，可用示例条码练习。':'手机联网即可领货和打印。照片保存在本机，联网并打开 APP 后自动上传。'}</p>
-    ${btn('pair',local()?'扫码绑定办公室':'重新绑定办公室','wide primary','link-2')}
-    ${local()?btn('reset','重置体验数据','wide gap','refresh-ccw'):btn('refresh','同步清单和照片','wide gap','refresh-cw')}</section>
-    <section class="card"><div class="row"><h2>语音提示</h2>${btn('voice',localStorage.getItem('mute')==='1'?'开启语音':'关闭语音','',localStorage.getItem('mute')==='1'?'volume-x':'volume-2')}</div></section>
-    <section class="card"><div class="row"><h2>连续拍单</h2>${btn('continuous',localStorage.getItem('continuous')==='1'?'关闭连拍':'开启连拍','','camera')}</div><p>同一站送多票时，保存一票后继续拍下一票。</p></section>
-    <section class="card"><h2>照片和联系记录</h2>
-    <p>${local()?'体验照片只留在手机，重置体验时清除。':'已上传和融辉签收分别显示，待核对的单据由办公室处理。'}</p>
-    ${pendingList()}</section>
-    ${local()?'':btn('logout','退出账号','wide gap','log-out')}
-    <p class="hint">博益派送 2.2.0 · 内部试用版</p>`;
-}
+function more() {return profilePage();}
 function welcomeScreen() {
   return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div></header>
     <main class="start"><h1>司机登录</h1><p>邵阳大祥S站</p>
@@ -394,6 +384,8 @@ function go(t,view='all') {
   for(const el of root.querySelectorAll('.problems[open]'))el.open=false;
   tab=t;scope=view;
   render(); window.scrollTo(0,0);
+  if (t==='more') refreshProfile();
+  else profileSummary=null;
 }
 function outside(url) {
   if (!window.Driver || !Driver.open(url)) flash('请在手机上检查地图或拨号应用',true);
@@ -440,12 +432,14 @@ async function transact(action,rows,reprint=false,reason='',batch=null) {
 }
 async function claim(r) {
   if (!r) throw Error('待派清单里没有这个条码，请核对');
-  if (r.owner) { speak('duplicate');throw Error(mine(r)?'这票已在领取区':'已被其他司机领取'); }
+  if (r.owner) { speak('duplicate');throw Error(mine(r)?'这票已接单':'已被其他司机接单'); }
   await transact('claim',[r]);
+  const accepted=find(r.no);
+  if (!accepted || !mine(accepted)) throw Error('接单未确认，请同步后查看');
   if (chosen) chosen.add(r.no);
   window.Driver?.buzz();
   speak(complete(r)?'claim':'partial');
-  return find(r.no);
+  return accepted;
 }
 async function printRows(rows,reprint=false) {
   if(!rows.length||rows.some(r=>!r||!mine(r)||r.issue||delivered(r)||printCheck(r)||
@@ -476,9 +470,9 @@ async function printRows(rows,reprint=false) {
 }
 function openProof(no) {
   const r=find(no);
-  if (no && (!r || !mine(r) || !canDeliver(r))) throw Error('请确认货物已领取、到齐且未拍过');
+  if (no && (!r || !mine(r) || !canDeliver(r))) throw Error('请确认货物已接单、到齐且未拍过');
   if (!ready().length) {
-    ask('暂无可签收的货物','先领货，到齐后再拍照。已拍的单据在领取区查看。','tab','去待派列表','pool');
+    flash('暂无可签收的货物，请在「待派」接单，货物到齐后再拍照。',true);
     return;
   }
   camera('sign',no);
@@ -498,21 +492,38 @@ async function handle(action,id) {
     case 'filter': filter=id; render();break;
     case 'continuous': localStorage.setItem('continuous',localStorage.getItem('continuous')==='1'?'0':'1');render();break;
     case 'voice': localStorage.setItem('mute',localStorage.getItem('mute')==='1'?'0':'1');render();break;
-    case 'refresh': if(tab==='account')await extraAction('account','');else setTimeout(sync,0); break;
+    case 'refresh':
+      if(tab==='more')refreshProfile();
+      setTimeout(sync,0); break;
+    case 'transfers':
+      go('more');$('#transfers')?.scrollIntoView({block:'start'});break;
     case 'scan': camera('scan'); break;
     case 'pair':
       if (syncing) throw Error('正在同步，请稍后再试');
       camera('pair'); break;
+    case 'claimCall':
+      if(!r||r.owner)throw Error('接单状态已变化，请先同步');
+      ask('接单后拨打电话？',r.no+' · '+r.recipient+' · '+r.address+'。接单成功后打开拨号，不会打印。','confirmCall','接单并拨号',id);
+      break;
+    case 'confirmCall': {
+      sheet.close();
+      const row=await claim(r);
+      go('basket');
+      if(!row||!mine(row))throw Error('接单未确认，请同步后查看');
+      if(!numbersFor(row,'recipient').length)throw Error('已接单，暂无可拨打的收货电话');
+      await dial(row.no);
+      break;
+    }
     case 'one':
     case 'claim': {
-      if(!r||r.owner)throw Error('此单已被领取或已移出待派，请查看最新清单');
+      if(!r||r.owner)throw Error('此单已被接单或已移出待派，请查看最新清单');
       if (action==='one' && r.print) {
-        ask('领取并补打？',r.no+' 已申请过打印。请先核实纸单，避免重复出纸。','claimAgain','确认领取并补打',id);
+        ask('接单并补打？',r.no+' 已申请过打印。请先核实纸单，避免重复出纸。','claimAgain','确认接单并补打',id);
         break;
       }
       const row=await claim(r);render();
       if (action==='one') await printRows([row]);
-      else flash('已加入领取区');
+      else flash('接单成功');
       break;
     }
     case 'claimAgain': {
@@ -521,7 +532,7 @@ async function handle(action,id) {
     case 'release': {
       if(!r||!mine(r)||delivered(r)||waitingReport(r)||printCheck(r)||printing(r))throw Error('请同步核对该票的签收和打印状态');
       modal('确认取消接单？',`<h3>${esc(r.no)}</h3><p>${esc(r.recipient)} · ${esc(r.address)}</p>
-        <p>取消后回到公共待派，其他司机可以领取。${r.print==='waiting'?'同时撤回还在排队的打印任务。':r.print?'请把已打印的纸单交回办公室。':''}</p>
+        <p>取消后回到公共待派，其他司机可以接单。${r.print==='waiting'?'同时撤回还在排队的打印任务。':r.print?'请把已打印的纸单交回办公室。':''}</p>
         <div class="actions">${btn('close','保留接单')}${btn('doRelease','确认取消','primary','',id)}</div>`);
       break;
     }
@@ -573,7 +584,7 @@ async function handle(action,id) {
     case 'call': await dial(id);break;
     case 'pickScreen': $('#contact-file').click();break;
     case 'removeScreen': delete contactDraft.screen;$('#contact-preview').hidden=true;$('#contact-preview').removeAttribute('src');
-      $('[data-act="pickScreen"]').textContent='选择通话截图';$('[data-act="removeScreen"]').remove();break;
+      $('[data-act="pickScreen"]').textContent=reportText(contactDraft)?'选择通话截图（必填）':'选择通话截图';$('[data-act="removeScreen"]').remove();break;
     case 'saveReport': await saveReport(id);break;
     case 'photo': openProof(id);break;
     case 'review': {
@@ -618,6 +629,7 @@ window.driverBack=()=>{
   if (busy) return true;
   if (sheet.open) sheet.close();
   else if (cameraMode) exitCamera();
+  else if (tab==='account') go('more');
   else if (tab!=='home') go('home');
   else return false;
   return true;
@@ -687,7 +699,7 @@ async function extraAction(action,id) {
       ask('退出司机账号？','已上传的单据和账单仍保留在后台。','exitAccount','确认退出');break;
     case 'exitAccount':
       if(syncing||hasUploads()||state.printChecks?.length) throw Error('请先同步待处理记录');
-      await request('logout');Driver.logout();welcome=true;localStorage.removeItem('runV2');localStorage.removeItem('loginExpired');localStorage.removeItem('first');account=road=chosen=null;
+      await request('logout');Driver.logout();loginGeneration++;profileSummary=null;welcome=true;localStorage.removeItem('runV2');localStorage.removeItem('loginExpired');localStorage.removeItem('first');account=road=chosen=null;
       clearRoutePlan();state=demoRun();order=query='';networkError='';filter='all';await loadPending();go('home');break;
     case 'account': await openAccount();break;
     case 'issue':

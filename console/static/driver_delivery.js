@@ -7,14 +7,16 @@
   const field=(label,id,value='',type='text')=>`<label>${label}<input type="${type}" id="dd-${id}" value="${esc(value)}" autocomplete="off"></label>`;
   const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'未打印'};
   const proof={retake:'待司机重拍',pilot:'试跑待核',review:'人工核对',checked:'试跑已核',ready:'待提交',sending:'提交中',verify:'回查中',unknown:'结果待核',signed:'已核实'};
-  const actions={contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'领取',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
+  const actions={contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'接单',problem:'问题件审核',problem_result:'问题件回查',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
+  const canPublish=$('#dd').dataset.publish==='1';
+  const problemStates={review:'待办公室处理',ready:'等待上传融辉',sending:'正在处理',failed:'上传失败',unknown:'结果不明，禁止重传',verify:'等待回查',verified:'融辉已核实',closed:'已结束'};
   let data,active='全部',current,loading=false,writing=false;
   const value=name=>$('#dd-'+name).value;
   const options=()=>data.drivers.map(d=>`<option value="${d.id}">${esc(d.name)}${d.bound?' · 已登录':''}</option>`).join('');
   const late=r=>!r.signed&&r.due&&Date.parse(r.due.replace(' ','T')+':00+08:00')-Date.now()<=data.warning*60000;
   const checkMoney=r=>!r.signed&&[r.pay,r.cod].some(v=>!/^0+(?:\.0+)?$/.test(String(v??'').trim()));
   const abnormal=r=>r.issue||r.retakeReason||r.reason||r.printReason||['unknown','review'].includes(r.proofState)||['unknown','failed'].includes(r.print);
-  const tabs={'全部':()=>true,'待领取':r=>!r.driverId,'派送中':r=>r.driverId&&!r.proof&&!r.issue,'应签未签':r=>r.r13&&!r.signed,
+  const tabs={'全部':()=>true,'待接单':r=>!r.driverId,'派送中':r=>r.driverId&&!r.proof&&!r.issue,'应签未签':r=>r.r13&&!r.signed,
     '临期与逾期':late,'收款核实':checkMoney,'打印异常':r=>['unknown','failed'].includes(r.print),'需重拍':r=>!!r.retakeReason,'待核照片':r=>r.proofId&&r.proofState!=='signed','异常':abnormal,'已签收':r=>r.signed};
   async function request(action,payload) {
     const resp=await fetch(base+action,{method:payload?'POST':'GET',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:payload?JSON.stringify(payload):undefined,cache:'no-store',signal:AbortSignal.timeout(20000)});
@@ -26,13 +28,13 @@
     if(!data)return;
     const term=filter.elements.query.value.trim().toUpperCase(),driver=filter.elements.driver.value;
     const all=data.rows.filter(r=>(!driver||String(r.driverId)===driver)&&[r.no,r.address,r.goods,r.recipient].join(' ').toUpperCase().includes(term));
-    $('#dd-tabs').innerHTML=((data.inbox||[]).length?button('inbox','待认单 '+data.inbox.length,'dd-warn'):'')+Object.keys(tabs).map(k=>`<button type="button" data-dd="filter" data-no="${k}" aria-pressed="${k===active}">${k} ${all.filter(tabs[k]).length}</button>`).join('');
+    $('#dd-tabs').innerHTML=((data.reports||[]).length?button('reports','司机问题件 '+data.reports.length,'dd-warn'):'')+((data.inbox||[]).length?button('inbox','待认单 '+data.inbox.length,'dd-warn'):'')+Object.keys(tabs).map(k=>`<button type="button" data-dd="filter" data-no="${k}" aria-pressed="${k===active}">${k} ${all.filter(tabs[k]).length}</button>`).join('');
     const rows=all.filter(tabs[active]).sort((a,b)=>Number(!!late(b))-Number(!!late(a))||(a.due||'末').localeCompare(b.due||'末'));
     const cols=['运单 / 到货日','货物与收货地址','到货件数','司机','签收联','签收进度','应签时间','操作'];
     $('#dd-body').innerHTML=rows.length?`<table><thead><tr>${cols.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>{
       const fields=[esc(r.no)+`<small>${esc(r.date)}</small>`,esc(r.goods)+`<small>${esc(r.address)}</small>`,
         `${r.arrived??'—'} / ${r.total??'—'}${!r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''}`,
-        esc(r.name||'待领取')+`<small>本单拨号 ${esc(r.dialCount??'待核')} 次</small>`,print[r.print]||'待打印',
+        esc(r.name||'待接单')+`<small>本单拨号 ${esc(r.dialCount??'待核')} 次</small>`,print[r.print]||'待打印',
         `<span class="${abnormal(r)?'dd-warn':r.signed?'dd-good':''}">${esc(r.issue||(r.signed?'已签收':proof[r.proofState]||(r.driverId?'派送中':'待派')))}</span><small>${esc(r.retakeReason||r.reason||r.printReason)}</small>`,
         `<span class="${late(r)?'dd-warn':''}">${esc(r.due||(r.r13?'待核时间':'—'))}</span>`,
         button('detail',r.proofId?'查看照片':'查看详情','dd-text',r.no)];
@@ -84,6 +86,73 @@
       field('首次开启前，完成试跑并输入“核对后启用”','confirm')+button('saveConfig','保存设置','primary-btn'));
     $('#dd-auto').value=data.automatic?'1':'0';
   }
+  const problemStatus=state=>problemStates[state]||'状态待核';
+  const confirmed=r=>r.driver_confirmed===true||r.driver_confirmed===1;
+  const allowProblem=(r,op)=>{
+    if(!canPublish||!Number.isSafeInteger(r.id)||r.id<=0||!Number.isSafeInteger(r.attempt)||r.attempt<0||!r.tracking_number)return false;
+    if(op==='verifyProblem')return r.state==='unknown';
+    if(op==='closeProblem')return r.state==='review'||r.state==='failed';
+    return op==='publishProblem'&&r.state==='failed'&&confirmed(r)&&(r.guid===''||r.guid===null);
+  };
+  async function contactPhoto(id) {
+    const result=await request('contact-image/'+encodeURIComponent(id));
+    if(typeof result.image!=='string'||!result.image.startsWith('data:image/jpeg;base64,'))throw Error('通话截图内容无效，请重新核对');
+    const img=new Image();
+    img.src=result.image;
+    try {await img.decode();} catch {throw Error('通话截图无法显示，请重新核对');}
+    return img;
+  }
+  async function showReport(r) {
+    const retry=allowProblem(r,'publishProblem');
+    modal('司机问题件详情',`<div class="dd-report" data-report="${esc(r.id)}">
+      <p>${esc(r.tracking_number)} · ${esc(r.name)} · ${esc(r.created_at)}</p>
+      <h3 class="section-title">${esc(r.problem_type)} · ${esc(problemStatus(r.state))}</h3>
+      <p>融辉归属　${esc(r.owner_type||'待核')}</p>
+      <p class="dd-description">${esc(r.description)}</p>
+      ${r.reason?`<p class="dd-warn">${r.state==='failed'?'失败原因　':''}${esc(r.reason)}</p>`:''}
+      <div class="dd-evidence" role="status">正在读取通话截图…</div>
+      <div class="dd-actions">
+        ${allowProblem(r,'verifyProblem')?button('verifyProblem','只回查融辉','primary-btn',r.id):''}
+        ${allowProblem(r,'closeProblem')?button('closeProblem','结束审核','ghost-btn',r.id):''}
+      </div></div>`);
+    box.scrollTop=0;
+    const evidence=$('.dd-evidence');
+    try {
+      const image=await contactPhoto(r.id);
+      if(!box.open||!evidence.isConnected)return;
+      image.alt='待核对的通话截图';
+      evidence.replaceChildren(image);
+      if(retry)$('#dd-content .dd-actions').insertAdjacentHTML('afterbegin',button('publishProblem','核对后重试','primary-btn',r.id));
+    } catch(error) {
+      if(!box.open||!evidence.isConnected)return;
+      evidence.textContent='读取通话截图失败。'+error.message;
+      evidence.classList.add('dd-warn');
+    }
+  }
+  async function problemAction(r,op) {
+    const panel=$('#dd-content .dd-report');
+    if(!panel||panel.dataset.report!==String(r.id)||!allowProblem(r,op))throw Error('当前记录不可操作，请刷新核对');
+    if(op==='publishProblem') {
+      if(!panel.querySelector('.dd-evidence img'))throw Error('请先核对原始通话截图');
+      const ok=await window.boyiAsk(`运单 ${r.tracking_number}。请确认司机说明和通话截图无误，且融辉还没有登记本次问题件。重试将沿用原说明和同一张截图。`,
+        {title:'重试上传融辉？',ok:'确认重试'});
+      if(!ok)return;
+    }
+    if(op==='closeProblem'&&!await window.boyiAsk('保留本次联系记录和截图，不再上传融辉。此操作不会恢复派送。',
+        {title:'结束本次审核？',ok:'确认结束'}))return;
+    if(!box.open||!panel.isConnected)return;
+    try {
+      await request(op,{eventId:r.id,no:r.tracking_number,attempt:r.attempt});
+    } catch(error) {
+      // A failed response is not proof that the office did not accept a retry.
+      panel.querySelector('.dd-actions')?.remove();
+      const reason=error.name==='TimeoutError'?'请求超时':error instanceof TypeError||error instanceof SyntaxError?'网络或响应异常':error.message;
+      throw Error(reason+'。请关闭后刷新核对结果，避免重复操作。');
+    }
+    box.close();
+    window.BoyiFeedback?.toast(op==='closeProblem'?'已结束审核':op==='verifyProblem'?'已申请回查融辉':'已申请重试，请稍后核对融辉结果');
+    return refresh();
+  }
   async function journal(no) {
     const log=await request('history'+(no?'?no='+encodeURIComponent(no):''));
     const totals=log.dials||[];
@@ -91,8 +160,9 @@
       <p>按司机累计点击次数，时间来自手机。打开拨号界面不代表已接通。</p>
       ${totals.map(d=>`<div class="dd-line"><strong>${esc(d.name)} · 点击 ${esc(d.count)} 次</strong><span>打开拨号 ${esc(d.opened)} 次</span><small>最近 ${esc(d.last)}</small></div>`).join('')||'<p>暂无拨号记录</p>'}
       <h3 class="section-title">最近 200 条操作</h3>`;
-    return summary+(log.events.map(e=>`<div class="dd-line"><span>${esc(e.actor)} · ${esc(actions[e.action]||e.action)} ${esc(print[e.detail]||proof[e.detail]||e.detail)}</span>
+    return summary+(log.events.map(e=>`<div class="dd-line"><span>${esc(e.actor)} · ${esc(actions[e.action]||e.action)} ${esc(e.action==='problem_result'?(problemStates[e.detail]||e.detail):(print[e.detail]||proof[e.detail]||e.detail))}</span>
       <small>${esc(e.tracking_number)} · ${esc(e.tappedAt||e.created_at)}</small>
+      ${e.problemType?`<div>${esc(e.problemType)} · ${esc(problemStatus(e.problemState))}<br>${esc(e.description)}</div>`:''}
       ${e.hasImage?button('screen','查看通话截图','dd-text',e.id):''}</div>`).join('')||'暂无操作记录');
   }
   async function detail(no) {
@@ -100,10 +170,10 @@
     const history=await journal(no);
     const pictures=r.proofId?(await request('proof/'+r.proofId)).images:[];
     const amount=v=>v==null?'待核':'¥'+esc(v);
-    modal(no,`<p>派送司机 ${esc(r.name||'待领取')} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${r.total??'—'} 件，已到 ${r.arrived??'—'} 件</p>
+    modal(no,`<p>派送司机 ${esc(r.name||'待接单')} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${r.total??'—'} 件，已到 ${r.arrived??'—'} 件</p>
       <p>收货人 ${esc(r.recipient||'待核')} · ${esc(r.phone||r.phoneHint||'电话待核')}<br>${esc(r.address)}</p>
       <p>结算重量 ${r.weight==null?'待核':esc(r.weight)+' kg'} · 到付运费 ${amount(r.pay)} · 代收货款 ${amount(r.cod)}</p>
-      <p>${esc(r.retakeReason||r.reason||r.issue||r.printReason)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 领取时未到齐':''}</p>
+      <p>${esc(r.retakeReason||r.reason||r.issue||r.printReason)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 接单时未到齐':''}</p>
       ${pictures.map((src,i)=>`<img alt="${i?'回单':'签收单'}" src="${esc(src)}">`).join('')}
       ${edit?`<div class="dd-actions">${r.proofId&&r.proofState==='pilot'?button('checked','试跑核对通过','primary-btn'):''}
       ${r.proofId&&!['ready','sending','signed','verify'].includes(r.proofState)?button('verify','只回查融辉'):''}
@@ -114,14 +184,22 @@
   async function handle(op,no) {
     if(op==='close'){box.close();return;}
     if(!data)return refresh();
+    if(op==='reports')return modal('司机问题件',data.reports.map(r=>
+      `<div class="dd-line dd-report-line"><span>${esc(r.tracking_number)} · ${esc(r.name)}<br>${esc(r.problem_type)} · ${esc(problemStatus(r.state))}</span>
+      ${button('report','核对详情','dd-text',r.id)}</div>`).join(''));
+    if(['report','publishProblem','verifyProblem','closeProblem'].includes(op)){
+      const r=data.reports.find(x=>String(x.id)===no);
+      if(!r)throw Error('记录已变化，请刷新后查看');
+      if(op==='report'){showReport(r);return;}
+      return problemAction(r,op);
+    }
     if(op==='screen'){
       const trigger=$('#dd-content [data-dd="screen"][data-no="'+no+'"]');
       const image=trigger.parentElement.querySelector('img');
       if(image){image.remove();trigger.textContent='查看通话截图';return;}
-      const result=await request('contact-image/'+no);
+      const preview=await contactPhoto(no);
       if(!box.open||!trigger.isConnected)return;
-      const preview=document.createElement('img');
-      preview.alt='司机提交的通话截图';preview.src=result.image;
+      preview.alt='司机提交的通话截图';
       trigger.parentElement.append(preview);trigger.textContent='收起通话截图';
       return;
     }
@@ -174,7 +252,10 @@
     writing=true;el.disabled=true;
     try{await handle(el.dataset.dd,el.dataset.no);}
     catch(error){$(box.open?'#dd-error':'#dd-sync').textContent=error.message;}
-    finally{writing=false;el.disabled=false;}
+    finally{
+      writing=false;el.disabled=false;
+      if(box.open&&el.isConnected&&['publishProblem','closeProblem'].includes(el.dataset.dd))el.focus({preventScroll:true});
+    }
   });
   box.addEventListener('close',()=>{$('#dd-content').replaceChildren();});
   filter.onsubmit=e=>{e.preventDefault();refresh();};filter.oninput=render;

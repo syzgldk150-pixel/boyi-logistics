@@ -1,10 +1,34 @@
 """Synthetic delivery desk and privilege checks. No access to the station or a printer."""
 
+import base64
+import os
+from io import BytesIO
+from pathlib import Path
 from urllib.parse import urlsplit
+
+from PIL import Image, ImageDraw
 
 from console.tests.test_manual_saved_print_flow import CONSOLE_DIR, ORIGIN, app as app, browser as browser
 from console.navigation import CONSOLE_NAVIGATION, NAVIGATION_GROUPS
 from shared.identity_routes import console_permission
+
+
+def _screenshot(page, name):
+    if directory := os.getenv("DRIVER_SHOTS"):
+        page.evaluate("document.fonts.ready")
+        page.screenshot(path=Path(directory) / f"desk-{name}.png", animations="disabled")
+
+
+def _sample_image():
+    # Only an artificial image is ever attached to these local browser fixtures.
+    image = Image.new("RGB", (300, 164), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((2, 2, 297, 161), outline="gray")
+    draw.text((30, 55), "EXAMPLE CALL   09:11", fill="black")
+    draw.text((30, 92), "NO ANSWER      SAMPLE", fill="black")
+    buffer = BytesIO()
+    image.save(buffer, "JPEG")
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
 def test_delivery_routes():
@@ -14,6 +38,8 @@ def test_delivery_routes():
 
 
 def test_driver_desk(app, browser):
+    from playwright.sync_api import expect
+
     document = app.template_env.get_template("driver_delivery.html").render(
         app_title="博益",
         can_edit=True,
@@ -62,22 +88,15 @@ def test_driver_desk(app, browser):
                     drivers=[dict(id=1, name="示例司机", bound=True)],
                     arrival="12-15 08:45",
                     r13="12-15 09:00",
+                    reports=[dict(id=42, name="示例司机", tracking_number=row["no"], created_at="09:13",
+                                  description="电话未接通", problem_type="联系不上收件人", owner_type="客户原因",
+                                  state="review", driver_confirmed=False, guid="", attempt=0)],
                     automatic=False,
                     warning=60,
                 )
             )
         if path.endswith("/contact-image/42"):
-            from PIL import Image, ImageDraw
-            from io import BytesIO
-            import base64
-
-            image = Image.new("RGB", (340, 460), "white")
-            ImageDraw.Draw(image).text((30, 80), "EXAMPLE CALL   09:11", fill="black")
-            buffer = BytesIO()
-            image.save(buffer, "JPEG")
-            return route.fulfill(
-                json={"image": "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()}
-            )
+            return route.fulfill(json={"image": _sample_image()})
         if path.endswith("/history"):
             return route.fulfill(
                 json={
@@ -90,6 +109,9 @@ def test_driver_desk(app, browser):
                             created_at="09:13",
                             tracking_number=row["no"],
                             hasImage=True,
+                            problemType="联系不上收件人",
+                            problemState="closed",
+                            description="电话未接通",
                         ),
                         dict(
                             actor="示例司机",
@@ -107,7 +129,7 @@ def test_driver_desk(app, browser):
             )
         if path.endswith("/proof/mock-photo"):
             return route.fulfill(json={"images": []})
-        if path.endswith(("/assign", "/retake")):
+        if path.endswith(("/assign", "/retake", "/closeProblem")):
             calls.append(route.request.post_data_json)
             return route.fulfill(json={})
         return route.fulfill(status=404)
@@ -127,10 +149,21 @@ def test_driver_desk(app, browser):
         mobile = page.locator("[data-mobile-more-route] span").all_text_contents()
         assert mobile[mobile.index("回单管理") + 1] == "司机派送"
         page.get_by_text("未到齐", exact=True).wait_for()
+        page.get_by_text("司机问题件 1", exact=True).click()
+        page.get_by_text("核对详情", exact=True).click()
+        page.get_by_alt_text("待核对的通话截图").wait_for()
+        expect(page.locator(".dd-report")).to_contain_text("客户原因")
+        expect(page.locator("#dd-ownerType,[data-dd=publishProblem],[data-dd=verifyProblem]")).to_have_count(0)
+        page.locator("[data-dd=closeProblem]").click()
+        assert not calls
+        page.get_by_text("确认结束", exact=True).click()
+        page.locator("#dd-dialog").wait_for(state="hidden")
+        assert calls.pop() == dict(eventId=42, no=row["no"], attempt=0)
         page.get_by_text("收款核实 1", exact=True).click()
         page.get_by_text("本单拨号 3 次").wait_for()
         page.get_by_text("操作与拨号记录").click()
         page.get_by_text("示例司机 · 点击 2 次").wait_for()
+        expect(page.locator("#dd-content")).to_contain_text("联系不上收件人 · 已结束")
         page.keyboard.press("Escape")
         page.get_by_text("查看详情").click()
         page.get_by_text("本单拨号记录").wait_for()
@@ -168,4 +201,161 @@ def test_driver_desk(app, browser):
         incomplete = False
         page.get_by_role("button", name="刷新", exact=True).click()
         page.get_by_text("本单拨号 3 次").wait_for()
+        assert not errors
+
+
+def test_driver_problem_reports(app, browser):
+    """A retry may only reference the already confirmed event and its immutable synthetic screenshot."""
+    from playwright.sync_api import expect
+
+    report = dict(
+        id=72, name="示例司机", tracking_number="R00000003147", created_at="09:13",
+        description="客户要求延迟至次日派送。<示例说明>", problem_type="客户要求延迟派送", owner_type="客户原因",
+        state="failed", driver_confirmed=1, guid="", attempt=3, reason="融辉已拒绝本次登记，请办公室核对",
+    )
+    published = []
+    can_publish = True
+    invalid_photo = False
+    write_error = False
+    errors = []
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path.startswith("/static/"):
+            file = CONSOLE_DIR / path[1:]
+            if file.is_file():
+                return route.fulfill(path=file)
+        if path == "/dispatch/drivers":
+            document = app.template_env.get_template("driver_delivery.html").render(
+                app_title="博益", can_edit=True, superuser=False, can_publish=can_publish,
+                console_navigation=CONSOLE_NAVIGATION, navigation_groups=NAVIGATION_GROUPS,
+            )
+            return route.fulfill(content_type="text/html", body=document)
+        if path.endswith("/data"):
+            return route.fulfill(json=dict(
+                rows=[], drivers=[], automatic=False, warning=60, arrival="12-15 08:45", r13="12-15 09:00",
+                reports=[report],
+            ))
+        if path.endswith("/contact-image/72"):
+            if invalid_photo:
+                return route.fulfill(status=404, json={"error": "没有这张通话截图"})
+            return route.fulfill(json={"image": _sample_image()})
+        if path.endswith(("/publishProblem", "/verifyProblem", "/closeProblem")):
+            published.append((path.rsplit("/", 1)[-1], route.request.post_data_json))
+            if write_error:
+                return route.fulfill(status=409, json={"error": "问题件已变化"})
+            return route.fulfill(json={})
+        if path.endswith("/history"):
+            return route.fulfill(json={"events": [
+                dict(actor="办公室", action="problem_result", detail="问题件和截图已核实",
+                     tracking_number=report["tracking_number"], created_at="09:16"),
+                dict(actor="示例司机", action="contact", detail="改天送", problemType=report["problem_type"],
+                     problemState="verified", description=report["description"],
+                     tracking_number=report["tracking_number"], created_at="09:13"),
+            ]})
+        return route.fulfill(status=404)
+
+    with browser.new_context(viewport={"width": 1440, "height": 900}, reduced_motion="reduce") as context:
+        context.route("**/*", serve)
+        page = context.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.set_default_timeout(5000)
+        dialog = page.locator("#dd-dialog")
+        retry = dialog.locator("[data-dd=publishProblem]")
+        verify = dialog.locator("[data-dd=verifyProblem]")
+        close = dialog.locator("[data-dd=closeProblem]")
+
+        def show():
+            page.goto(ORIGIN + "/dispatch/drivers")
+            page.locator("[data-dd=reports]").click()
+            page.locator("[data-dd=report]").click()
+            if invalid_photo:
+                expect(dialog).to_contain_text("读取通话截图失败")
+            else:
+                expect(dialog.get_by_alt_text("待核对的通话截图")).to_be_visible()
+            expect(dialog.locator("input,textarea,select")).to_have_count(0)
+
+        def check_fit(width):
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            assert dialog.evaluate("box=>box.scrollWidth<=box.clientWidth")
+            if width <= 767:
+                assert page.locator("dialog[open] button").evaluate_all("""items=>items.every(el=>{
+                    const b=el.getBoundingClientRect();
+                    return b.width>=44 && b.height>=44 && b.x>=0 && b.right<=innerWidth;
+                })""")
+
+        show()
+        expect(dialog).to_contain_text("融辉归属　客户原因")
+        expect(dialog).to_contain_text("失败原因　融辉已拒绝本次登记")
+        expect(dialog).to_contain_text("<示例说明>")
+        expect(verify).to_have_count(0)
+        expect(close).to_be_visible()
+        for width, height in [(1440, 900), (390, 844), (320, 650), (667, 375), (720, 450)]:
+            page.set_viewport_size(dict(width=width, height=height))
+            retry.scroll_into_view_if_needed()
+            check_fit(width)
+            _screenshot(page, f"problem-failed-{width}")
+            retry.click()
+            confirm = page.locator(".bf-confirm")
+            expect(confirm).to_contain_text("同一张截图")
+            expect(confirm).to_contain_text(report["tracking_number"])
+            check_fit(width)
+            _screenshot(page, f"problem-confirm-{width}")
+            page.keyboard.press("Escape")
+            expect(confirm).to_have_count(0)
+            expect(retry).to_be_focused()
+            assert not published
+        retry.click()
+        page.get_by_text("确认重试", exact=True).click()
+        expect(dialog).not_to_be_visible()
+        payload = dict(eventId=72, no=report["tracking_number"], attempt=3)
+        assert published == [("publishProblem", payload)]
+        assert type(published[0][1]["eventId"]) is int and type(published[0][1]["attempt"]) is int
+
+        page.set_viewport_size(dict(width=390, height=844))
+        report.update(state="unknown", reason="截图上传未确认，请办公室核对，未重传")
+        show()
+        expect(retry).to_have_count(0)
+        expect(close).to_have_count(0)
+        expect(verify).to_be_visible()
+        _screenshot(page, "problem-unknown")
+        verify.click()
+        expect(dialog).not_to_be_visible()
+        assert published.pop() == ("verifyProblem", payload)
+
+        for state in ("ready", "sending", "verify"):
+            report.update(state=state, reason="")
+            show()
+            expect(dialog.locator(".dd-actions button")).to_have_count(0)
+        report.update(state="failed", driver_confirmed=False, reason="示例失败")
+        show()
+        expect(retry).to_have_count(0)
+        report.update(driver_confirmed=True, guid="synthetic-existing-record")
+        show()
+        expect(retry).to_have_count(0)
+        expect(dialog).not_to_contain_text(report["guid"])
+        report.update(guid="")
+        invalid_photo = True
+        show()
+        expect(retry).to_have_count(0)
+        invalid_photo = False
+        write_error = True
+        show()
+        retry.click()
+        page.get_by_text("确认重试", exact=True).click()
+        expect(dialog.locator("#dd-error")).to_contain_text("问题件已变化")
+        expect(retry).to_have_count(0)
+        assert published == [("publishProblem", payload)] * 2
+
+        can_publish = False
+        for state in ("review", "failed", "unknown"):
+            report["state"] = state
+            show()
+            expect(dialog.locator(".dd-actions button")).to_have_count(0)
+        _screenshot(page, "problem-readonly")
+        page.keyboard.press("Escape")
+        page.locator("[data-dd=log]").first.click()
+        expect(dialog).to_contain_text("问题件回查 问题件和截图已核实")
+        expect(dialog).to_contain_text("客户要求延迟派送 · 融辉已核实")
+        _screenshot(page, "problem-history")
         assert not errors

@@ -283,6 +283,26 @@ class CameraTests(unittest.TestCase):
         self.assertTrue(self.p.evaluate("locked && pending[0].blocked==='DRAFT' && !cameraMode && !media"))
         self.assertTrue(self.p.evaluate("async()=>!!(await storeProof('getAll'))[0].encrypted"))
 
+    def test_camera_hides_absent_cod_and_keeps_unknown_freight_actionable(self):
+        self.p.evaluate("Object.assign(find(firstNo),{cod:null,pay:null,officePhones:['10000002345']})")
+        self.start()
+        self.frame("R00000006832")
+        self.tap("shoot")
+        detail=self.p.locator(".proof-summary")
+        expect(detail).not_to_contain_text("代收货款")
+        expect(detail.locator(".charge")).to_have_count(1)
+        expect(detail.locator(".charge")).to_contain_text("待核")
+        expect(detail.locator("[data-act=office]")).to_be_visible()
+        self.tap("retake")
+        self.wait_camera()
+        self.p.evaluate("Object.assign(find(firstNo),{cod:'0.000',pay:'0.00'})")
+        self.frame("R00000006832")
+        self.tap("shoot")
+        expect(detail.locator(".charge")).to_have_count(1)
+        expect(detail.locator(".charge")).to_contain_text("¥0.00")
+        expect(detail).not_to_contain_text("代收货款")
+        expect(detail.locator("[data-act=office]")).to_have_count(0)
+
     def test_same_code_types_and_version_change_before_approval(self):
         self.assertEqual(
             self.p.evaluate("""documentCodes(['R00000006832','R000000068320002',

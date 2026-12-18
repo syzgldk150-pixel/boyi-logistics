@@ -23,15 +23,16 @@ def problem_target(site_code, plan):
 
 
 class ProblemWriteIntents:
-    def __init__(self, connection_factory):
+    def __init__(self, connection_factory, *, cursor_factory=None):
         self._connect = connection_factory
+        self._cursor_args = () if cursor_factory is None else (cursor_factory,)
 
     def reserve(self, target):
         attempt = str(uuid4())
         with self._connect() as connection:
             connection.begin()
             try:
-                with connection.cursor() as cursor:
+                with connection.cursor(*self._cursor_args) as cursor:
                     cursor.execute('''INSERT IGNORE INTO ronghui_problem_write_intents
                         (target_sha256,attempt_id,outcome,created_at,updated_at)
                         VALUES(%s,%s,'STARTED',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))''', (target, attempt))

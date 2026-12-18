@@ -8,14 +8,95 @@ function feeMoney(value,unknown='待核') {
   return '¥'+whole+'.'+fraction.padEnd(2,'0').replace(/^(\d{2}\d*?)0+$/,'$1');
 }
 const feeRow = (label,value) => `<div class="row"><span>${esc(label)}</span><strong>${feeMoney(value)}</strong></div>`;
-const feeMonth = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7);
+// The profile only needs a summary. Keep it separate from the selected month and its confirmation digest.
+const feeDay=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+const feeMonth=()=>feeDay().slice(0,7);
+let profileSummary=null;
+function profileBalance() {
+  const top=(label,link)=>`<span class="row"><span>${label}</span><span class="profile-enter">${link}${ico('chevron-right',20)}</span></span>`;
+  const total=value=>`<strong class="profile-total">${value}</strong>`;
+  const pair=(pending,label,delivery)=>`<span class="profile-pair">
+    <span>待确认<strong>${pending}</strong></span><span>${label}<strong>${delivery}</strong></span></span>`;
+  if (local()) {
+    const practice=practiceStatement();
+    return top('练习余额 · 虚构金额','查看练习账单')+total(feeMoney(practice.balance))+
+      pair(feeMoney(practice.pending),'本次练习派费',feeMoney(practice.preview?.delivery,'无数据'));
+  }
+  const data=profileSummary;
+  if (!data||data.profile!==state.profile||data.loading) {
+    return top('我的账户','查看账单')+'<span class="profile-hint">正在读取账单…</span>';
+  }
+  if (data.error||data.date!==feeDay()) {
+    return top('账单读取失败','重新查看')+
+      `<span class="profile-hint">${esc(data.error||'日期已更换，请重新同步')}</span>`;
+  }
+  const t=data.today;
+  if (!t) return data.outstanding==null?top('我的账户','查看月账'):
+    top('截至本月发生、目前未付','查看月账')+total(feeMoney(data.outstanding));
+  return top('可结算余额','查看账单')+total(feeMoney(t.balance,t.balanceCount?'待核':'无数据'))+
+    pair(feeMoney(t.pending,t.pendingCount?'待计算':'无数据'),'今日派费',feeMoney(t.delivery,t.confirmedCount?'待核':'无数据'))+
+    (t.pendingMissing?`<span class="profile-hint">${t.pendingMissing} 票待计算，暂未计入余额</span>`:'');
+}
+function profileSwitch(action,label,icon,checked) {
+  return `<button type="button" class="profile-switch" role="switch" data-act="${action}" aria-checked="${checked}" aria-label="${label}">
+    ${ico(icon)}<span>${label}</span><span class="profile-state">${checked?'已开启':'已关闭'}</span>
+    <span class="profile-track" aria-hidden="true"></span></button>`;
+}
+function profilePage() {
+  const practice=local();
+  const syncTime=state.updated?new Date(state.updated).toLocaleString('zh-CN',{
+    month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+  const status=practice?'练习照片只保存在手机，重置后清除。':
+    networkError?esc(networkError):syncTime?'清单上次同步 '+esc(syncTime):'联网后可同步清单和照片';
+  return `<div class="row heading profile-heading"><h1>我的</h1>
+    <span>${esc(state.name)} · ${practice?'体验模式':'邵阳大祥S站'}</span></div>
+    <button type="button" class="card profile-balance" data-act="account" aria-live="polite">${profileBalance()}</button>
+    <section class="card profile-options" aria-label="派送设置">
+      ${profileSwitch('voice','语音提示','volume-2',localStorage.getItem('mute')!=='1')}
+      ${profileSwitch('continuous','连续拍单','camera',localStorage.getItem('continuous')==='1')}
+      <p class="minor">同一站有多票，保存后接着拍下一票。</p>
+    </section>
+    <section class="card profile-transfers" id="transfers">
+      <div class="row"><h2>上传记录</h2>${practice?'':btn('refresh','手动同步','link','refresh-cw')}</div>
+      <p class="${!practice&&networkError?'warning':'minor'}">${status}</p>
+      ${pendingList()}
+    </section>
+    <section class="card profile-options" aria-label="账号设置">
+      ${practice?btn('login','账号登录','profile-setting','log-in'):''}
+      ${btn('pair',practice?'扫码绑定办公室':'重新绑定办公室','profile-setting','link-2')}
+      ${practice?btn('reset','重置体验数据','profile-setting','refresh-ccw'):btn('logout','退出账号','profile-setting','log-out')}
+    </section>
+    <p class="profile-version minor">博益派送 2.2.1 · 内部试用版</p>`;
+}
+function updateProfileBalance() {
+  const button=$('.profile-balance');
+  if (button) button.innerHTML=profileBalance();
+}
+async function refreshProfile() {
+  if (tab!=='more'||locked||local()) {profileSummary=null;return;}
+  const current={profile:state.profile,date:feeDay(),loading:true};
+  profileSummary=current;
+  updateProfileBalance();
+  const active=()=>profileSummary===current&&tab==='more'&&state.profile===current.profile&&!locked;
+  try {
+    const result=await readMonth(current.date.slice(0,7));
+    if (!active()) return;
+    current.today=result.today;
+    current.outstanding=result.summary.outstanding;
+  } catch (error) {
+    if (!active()) return;
+    current.error=error.message||'请检查网络后重新同步';
+  }
+  current.loading=false;
+  updateProfileBalance();
+}
 const responseNames = {confirmed:'已确认', disputed:'异议待回复', resolved:'异议已回复'};
 let feePanel='items',feePage='today',feeQuery=0;
 function validDailyReport(result) {
   const t=result.today;
   if (!t) return true;
   const counts=['count','confirmedCount','pendingCount','pendingMissing','balanceCount','missingCod','missingCollect'];
-  if (!Array.isArray(result.carry)||typeof t.date!=='string'||!t.date.startsWith(result.month+'-')||
+  if (!Array.isArray(result.carry)||t.date!==feeDay()||!t.date.startsWith(result.month+'-')||
       !counts.every(key=>Number.isSafeInteger(t[key])&&t[key]>=0)) return false;
   const today=result.items.filter(r=>r.date===t.date&&r.kind==='delivery');
   const all=result.items.concat(result.carry).filter(r=>r.date<=t.date);
@@ -23,6 +104,14 @@ function validDailyReport(result) {
     all.filter(r=>r.state==='待核').length===t.pendingCount &&
     all.filter(r=>r.state==='已确认'||r.state==='已结算').length===t.balanceCount &&
     t.missingCod<=t.count && t.missingCollect<=t.count && t.pendingMissing<=t.pendingCount;
+}
+async function readMonth(month) {
+  const result=await request('monthly',{month});
+  if (!result||result.month!==month||!result.digest||!result.summary||typeof result.summary!=='object'||
+      !['items','claims','responses','unknownPayments'].every(name=>Array.isArray(result[name]))||
+      !validDailyReport(result))
+    throw Error('账单不完整，请重新查询');
+  return result;
 }
 async function openAccount() {
   if (local()) {account=practiceStatement();go('account');return;}
@@ -39,12 +128,8 @@ async function getMonth(month,saved='') {
   account={month,loading:true,saved};
   go('account');
   try {
-    const result=await request('monthly',{month});
+    const result=await readMonth(month);
     if (!active()) return;
-    if (result.month!==month||!result.digest||!result.summary||
-        !['items','claims','responses','unknownPayments'].every(name=>Array.isArray(result[name]))||
-        !validDailyReport(result))
-      throw Error('账单不完整，请重新查询');
     account=result;
     // A previous office release only has a monthly statement. Never simulate a daily summary.
     if (!result.today) feePage='month';
@@ -65,7 +150,7 @@ function feeLine(r) {
     <p class="minor">${esc(r.date)}${r.dateSource==='settlement'?' · 按融辉结算日计费':''}${r.bill?' · 结算单 #'+esc(r.bill):''}${r.paymentDate?' · '+esc(r.paymentDate)+' 付款':''}</p>
     ${delivery?(r.delivery==null&&r.payable!=null?'<p>免派送费</p>':feeRow('派费',r.delivery))+feeRow('增值服务费',r.value)+feeRow('其他增值费',r.extra):''}
     ${feeRow(r.state==='待核'?'预估应付':'应付金额',r.payable)}
-    ${delivery?`<div class="charges">${charge('到付运费',r.collect)}${charge('代收货款',r.cod)}</div>
+    ${delivery?`<div class="charges">${charge('到付运费',r.collect)}${codCharge(r.cod)}</div>
       ${r.collect==null&&r.freightPay!=null?`<p class="minor">运单到付 ${feeMoney(r.freightPay)}，财务账单待核</p>`:''}`:''}
     ${r.reason?`<p class="warning">${esc(r.reason)}</p>`:''}
     ${delivery?btn('feeForm','申请增值费','wide fee-apply','plus',r.no):''}</section>`;
@@ -87,23 +172,24 @@ function dailyWallet() {
   };
   const part=(label,value,count)=>`<div><span>${label}</span><strong>${feeMoney(value,count?'待核':'无数据')}</strong></div>`;
   const lines=data[feePanel]||data.items;
+  const showCod=!t.missingCod&&!!codCharge(t.cod);
   const label=({items:'今日派件',pending:'待确认费用',balance:'未付款'})[feePanel];
   return `<section class="card wallet fee-current">
     <div class="row"><h2>可结算余额</h2>${btn('feeItems','未付 '+t.balanceCount+' 笔','link','chevron-right','balance')}</div>
     <strong class="balance">${feeMoney(t.balance,t.balanceCount?'待核':'无数据')}</strong>
-    <p class="minor">含往月已确认未付款的派件、接货和补差。</p>
+    <p class="minor">含往月未付的派件、接货和补差。</p>
     <div class="row">${btn('feeItems','待确认费用 '+t.pendingCount+' 票','link','chevron-right','pending')}
       <strong>${feeMoney(t.pending,t.pendingCount?'待计算':'无数据')}</strong></div>
     ${t.pendingCount?`<p class="minor">预估费用未计入余额。${t.pendingMissing?(t.knownPending!=null?'已算 '+feeMoney(t.knownPending)+'，':'')+t.pendingMissing+' 票待计算。':''}</p>`:''}
     </section>
     <section class="card wallet fee-current">
     <div class="row"><h2>今日派件 · ${t.count} 票</h2><span class="minor">${esc(t.date)}</span></div>
-    <p class="minor">按计费日统计，已确认 ${t.confirmedCount} 票。</p>
     <div class="fee-pair">${part('今日派费',t.delivery,t.confirmedCount)}${part('增值服务费',t.value,t.confirmedCount)}</div>
+    <p class="minor">按计费日统计，已确认 ${t.confirmedCount} 票。</p>
     <h2 class="fee-inflow">收款核对</h2>
-    <div class="fee-pair">${part('到付运费',t.collect,t.count)}${part('代收货款',t.cod,t.count)}</div>
-    <p class="minor">到付按派件账单，货款按运单。两项都不计入收入。</p>
-    ${t.missingCollect||t.missingCod?`<p class="warning">${[t.missingCollect?'到付运费 '+t.missingCollect+' 票':'',t.missingCod?'代收货款 '+t.missingCod+' 票':''].filter(Boolean).join('、')}待核，请查看逐票明细。</p>`:''}
+    <div class="fee-pair">${part('到付运费',t.collect,t.count)}${showCod?part('代收货款',t.cod,t.count):''}</div>
+    <p class="minor">到付按派件账单，收款不计入收入。${!showCod&&data.items.some(r=>codCharge(r.cod))?'货款请逐票核对。':''}</p>
+    ${t.missingCollect?`<p class="warning">到付运费 ${t.missingCollect} 票待核，请查看逐票明细。</p>`:''}
     </section>
     <div id="feeLines" class="filters fee-switch">${btn('feeItems','今日逐票',feePanel==='items'?'active':'','','items')}
       ${btn('feeHistory','全部申请 '+account.claims.length,feePanel==='claims'?'active':'')}</div>`+
@@ -125,7 +211,7 @@ function monthWallet() {
     ${unknownPayments.length?`<p class="warning">${esc(s.unverifiedCount)} 笔历史付款日期待核，共 ${feeMoney(s.unverifiedPaid)}。已从当前未付金额中扣除。</p>
       ${feeRow('本月已核实付款',s.knownPaid)}<details><summary>查看待核记录</summary>${unknownPayments.map(r=>`<p>${esc(r.no)} · ${feeMoney(r.payable)}</p>`).join('')}</details>`:''}
     ${feeRow('截至本月发生、目前未付',s.outstanding)}
-    <p class="hint">派件按计费日，接货按接货日，补差按核定日。付款按实际付款日扣减。待确认费用、到付运费和代收货款单列。</p>
+    <p class="hint">派件按计费日，接货按接货日，补差按核定日。付款按实际付款日扣减。待确认费用和收款不计入月末应付。</p>
     ${alerts}<div class="actions">${btn('monthConfirm',replied?'已确认':'确认月账','primary','check','',!!replied||unresolved||!!unknownPayments.length||!nonempty||s.closing==null)}
     ${btn('monthDispute','提出异议','','message-square','',unresolved)}</div></section>
     <div id="feeLines" class="filters fee-switch">${btn('feeItems','逐笔明细 '+items.length,feePanel==='items'?'active':'')}
@@ -138,7 +224,7 @@ function monthlyWallet() {
   const monthOnly=account.month===feeMonth()&&!account.today&&!account.error;
   const tabs=`<div class="filters fee-switch">${btn('feeToday','今日账户',feePage==='today'?'active':'','','',monthOnly)}
     ${btn('feeMonthly','按月对账',feePage==='month'?'active':'')}</div>`;
-  if (account.error) return header+tabs+`<section class="card fee-ledger-message">
+  if (account.error) return title('我的账户')+tabs+`<section class="card fee-ledger-message">
     ${account.saved?`<h2>${esc(account.saved)}</h2><p>无需重复提交，刷新即可核对。</p>`:''}
     <p class="warning">${esc(account.month)} 账单刷新失败。${esc(account.error)}</p>
     ${btn('account','重新刷新','primary wide','refresh-cw')}</section>`;

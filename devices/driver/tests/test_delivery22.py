@@ -43,12 +43,13 @@ class DeliveryTests(unittest.TestCase):
         self.p.evaluate("""()=>{
           const a=state.rows[0],b=state.rows[2];
           Object.assign(a,{address:'示例高新产业园北门研发中心三号楼二层收货区',r13:true,due:'2026-12-18 21:30'});
-          Object.assign(b,{owner:'me',address:a.address,lng:a.lng,lat:a.lat,cod:null,officePhones:['10000002345']});
+          Object.assign(b,{owner:'me',address:a.address,lng:a.lng,lat:a.lat,pay:null,cod:null,officePhones:['10000002345']});
           render();
         }""")
         expect(self.p.locator(".stop-ticket")).to_have_count(2)
         expect(self.p.locator(".stop-ticket").first).to_contain_text("¥120.00")
         expect(self.p.locator(".stop-ticket").last).to_contain_text("待核")
+        expect(self.p.locator(".stop-ticket").last).not_to_contain_text("代收货款")
         expect(self.p.locator(".next [data-act=nav]")).to_be_in_viewport()
         self.assertTrue(self.p.evaluate("""()=>
           $('.stop-ticket .tags').getBoundingClientRect().bottom <= $('nav').getBoundingClientRect().top"""))
@@ -64,6 +65,92 @@ class DeliveryTests(unittest.TestCase):
         expect(self.p.locator("#sheet")).to_contain_text("已附截图")
         expect(self.p.locator("#sheet")).to_contain_text("核对出纸")
         self.snap("my-history")
+
+    def test_claim_call_requires_confirmation_and_current_assignment(self):
+        self.station("""
+          if(action==='claim') {
+            if(window.claimMode==='conflict')return answer({error:'其他司机已经接单'});
+            const row=demoOffice.rows[2];
+            if(window.claimMode==='ok') {
+              row.owner='me';row.version++;row.phone='10000112190';
+            }
+            return answer(demoOffice);
+          }
+          if(action==='contact')return answer({id:req.id});
+        """)
+        self.p.evaluate("""()=>{
+          state.rows[2].phone=demoOffice.rows[2].phone=null;
+          window.opened=[];Driver.open=url=>{opened.push(url);return true};go('pool');
+        }""")
+        target=self.p.locator('[data-act=claimCall][data-id="R00000002190"]')
+        expect(target).to_have_text("尾号 2190 · 接单后拨打")
+        expect(self.p.locator("#cards [data-act=call]")).to_have_count(0)
+        expect(self.p.locator("#cards")).not_to_contain_text("10000112190")
+        target.click()
+        expect(self.p.locator("#sheet")).to_contain_text("不会打印")
+        self.tap("close")
+        self.assertEqual(self.p.evaluate("[calls.length,opened.length]"), [0,0])
+        for mode,message in [("conflict","其他司机已经接单"),("stale","接单未确认")]:
+            self.p.evaluate("mode=>window.claimMode=mode",mode)
+            target.click()
+            self.tap("confirmCall")
+            expect(self.p.locator("#notice")).to_contain_text(message)
+            self.assertEqual(self.p.evaluate("opened.length"),0)
+            self.assertTrue(self.p.evaluate("calls.every(c=>c[0]==='claim')"))
+        self.p.evaluate("window.claimMode='ok'")
+        target.click()
+        self.tap("confirmCall")
+        expect(self.p.locator("#sheetTitle")).to_have_text("联系收货人")
+        self.p.wait_for_function("()=>!contactSend")
+        self.assertEqual(self.p.evaluate("opened"),["tel:10000112190"])
+        self.assertEqual(self.p.evaluate("calls.map(c=>c[0])"),["claim","claim","claim","contact"])
+        self.assertTrue(self.p.evaluate("""()=>{
+          const item=calls[3][1];
+          return item.kind==='dial' && item.version===2 && item.no==='R00000002190' &&
+            item.opened && !JSON.stringify(calls).includes('10000112190');
+        }"""))
+
+    def test_cod_only_for_positive_amounts_and_failed_problem_read(self):
+        self.station()
+        self.p.evaluate("""()=>{
+          Object.assign(own()[0],{pay:'0.0000',cod:null,problems:[],problemError:false});
+          go('basket');
+        }""")
+        cargo=self.p.locator(".cargo").first
+        for cod in [None,"","0","0.0000"]:
+            self.p.evaluate("value=>{own()[0].cod=value;render()}",cod)
+            expect(cargo.locator(".charge")).to_have_count(1)
+            expect(cargo.locator(".charge")).to_contain_text("¥0.00")
+            expect(cargo).not_to_contain_text("代收货款")
+            expect(cargo).not_to_contain_text("问题件")
+        self.p.evaluate("()=>{Object.assign(own()[0],{cod:'0.0100',problemError:true,problems:null});render()}")
+        expect(cargo.locator(".charge")).to_have_count(2)
+        expect(cargo.locator(".charge").last).to_contain_text("¥0.01")
+        expect(cargo).to_contain_text("问题件同步失败")
+        self.p.evaluate("()=>{own()[0].cod='异常';render()}")
+        expect(cargo).not_to_contain_text("代收货款")
+        expect(cargo.locator(".collection-hint")).to_contain_text("联系办公室")
+
+    def test_one_transfer_reminder_opens_profile_records(self):
+        self.station()
+        expect(self.p.locator("[data-act=transfers]")).to_have_count(0)
+        self.p.evaluate("""()=>{
+          pending=[{id:"synthetic",no:"",blocked:"DRAFT",error:"待核照片"}];
+          contacts=[contactEvent(own()[0],'dial')];
+          state.unmatched=[{id:"waiting",at:"演示时间"}];
+          render();
+        }""")
+        notice=self.p.locator("[data-act=transfers]")
+        expect(notice).to_have_count(1)
+        for text in ["本机待上传 1 条","上传未成功 1 条","待办公室认单 1 张"]:
+            expect(notice).to_contain_text(text)
+        self.p.set_viewport_size({"width":320,"height":568})
+        self.tap("transfers")
+        expect(self.p.locator("#transfers h2")).to_be_in_viewport()
+        expect(self.p.locator("nav [aria-current]")).to_have_text("我的")
+        for text in ["待核照片","拨号记录","演示时间"]:
+            expect(self.p.locator("#transfers")).to_contain_text(text)
+        self.snap("transfers-small")
 
     def test_print_split_lost_response_and_original_request(self):
         self.station("""

@@ -15,6 +15,9 @@ from console.app_support import current_admin_user, hash_admin_password, verify_
 from shared.driver_dispatch import (
     BUSY,
     ISSUES,
+    PROBLEM_OWNER,
+    PROBLEM_STATES,
+    PROBLEM_TYPES,
     ZONE,
     DriverError,
     Unbound,
@@ -23,6 +26,7 @@ from shared.driver_dispatch import (
     complete,
     current,
     digest,
+    ensure_not_publishing,
     event,
     proof_identity,
     read_proof_codes,
@@ -260,7 +264,7 @@ def _change(cur, driver, action, data):
         row = current(cur, no, version, None if action == "claim" else driver)
         check(not row["proof"], "已签收或已提交照片")
         if action == "claim":
-            check(not row["driverId"], "已有人领取，请同步清单")
+            check(not row["driverId"], "已有人接单，请同步清单")
             check((row["arrived"] or 0) > 0, "到货件数待核")
             assign(cur, row, driver)
         elif action == "release":
@@ -283,6 +287,7 @@ def _change(cur, driver, action, data):
                 note = "已撤回排队打印"
             assign(cur, row, None)
         elif action == "issue":
+            ensure_not_publishing(cur, no)
             reason = data.get("reason")
             check(reason in (*ISSUES, ""), "请选择异常原因")
             cur.execute("UPDATE driver_tasks SET issue=%s WHERE tracking_number=%s", (reason, no))
@@ -348,12 +353,24 @@ def contact(cur, did, data):
             parent = _id(data["dialId"])
         if data.get("screen"):
             picture, _ = _jpeg(data["screen"], screenshot=True)
+    problem_type = PROBLEM_TYPES.get(note) if kind == "contact" and target == "recipient" else None
+    confirmed = data.get("submitProblem", False)
+    description = data.get("description")
+    check(type(confirmed) is bool, "请确认问题件上报方式")
+    if confirmed or "description" in data:
+        check(problem_type and picture, "此类问题件需提供收货人通话截图")
+        check(isinstance(description, str) and 0 < len(description.strip()) <= 200, "请填写 200 字以内的问题说明")
+        description = description.strip()
+        check(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", description), "说明中包含无效字符")
+    # Older apps only record a contact. They cannot authorize publishing a screenshot.
+    ack = {"id": uid, "problemReportProtocol": 1} if description else {"id": uid}
     note = prefix + note
 
     cur.execute(
         """SELECT e.action,e.task_driver_id,e.task_revision,e.tracking_number,e.detail,e.tapped_at,
-        e.dial_id,SHA2(i.jpeg,256) image_hash FROM driver_events e
-        LEFT JOIN driver_event_images i ON i.event_id=e.id WHERE e.client_id=%s FOR UPDATE""",
+        e.dial_id,SHA2(i.jpeg,256) image_hash,p.description,p.driver_confirmed FROM driver_events e
+        LEFT JOIN driver_event_images i ON i.event_id=e.id
+        LEFT JOIN driver_problem_reports p ON p.event_id=e.id WHERE e.client_id=%s FOR UPDATE""",
         (uid,),
     )
     prior = cur.fetchone()
@@ -372,7 +389,9 @@ def contact(cur, did, data):
             == (kind, did, version, no, note, at, parent, digest(picture) if picture else None),
             "联系记录编号重复",
         )
-        return {"id": uid}
+        check(prior["description"] == description and bool(prior["driver_confirmed"]) == confirmed,
+              "联系记录内容已变化，请核对")
+        return ack
 
     cur.execute("SELECT driver_id,revision,proof_id FROM driver_tasks WHERE tracking_number=%s FOR UPDATE", (no,))
     task = cur.fetchone()
@@ -394,6 +413,7 @@ def contact(cur, did, data):
         check(cur.fetchone(), "请先同步本票的拨号记录")
     active = False
     if kind == "contact" and current_owner and not task["proof_id"]:
+        ensure_not_publishing(cur, no)
         matched = rows(cur, numbers=[no])
         if len(matched) == 1 and not matched[0]["proof"]:
             cur.execute("UPDATE driver_tasks SET issue=%s WHERE tracking_number=%s", (note, no))
@@ -403,9 +423,19 @@ def contact(cur, did, data):
         client_id,tapped_at,dial_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (f"driver:{did}", kind, no, note, did, version, uid, at, parent),
     )
+    event_id = cur.lastrowid
     if picture:
-        cur.execute("INSERT INTO driver_event_images(event_id,jpeg) VALUES(%s,%s)", (cur.lastrowid, picture))
-    return {"id": uid, "active": active}
+        cur.execute("INSERT INTO driver_event_images(event_id,jpeg) VALUES(%s,%s)", (event_id, picture))
+    if description:
+        state = "ready" if active and confirmed else "review"
+        cur.execute(
+            """INSERT INTO driver_problem_reports
+            (event_id,problem_type,description,driver_confirmed,owner_type,state,operator,reason)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (event_id, problem_type, description, confirmed, PROBLEM_OWNER, state, f"driver:{did}",
+             "" if active else "接单状态已变化，仅留存记录"),
+        )
+    return {**ack, "active": active}
 
 
 def history(cur, no):
@@ -424,9 +454,11 @@ def history(cur, no):
     cur.execute(
         """SELECT e.id,e.action,e.tracking_number,e.created_at,e.tapped_at,
         EXISTS(SELECT 1 FROM driver_event_images i WHERE i.event_id=e.id) hasImage,
-        CASE WHEN e.action='assign' THEN COALESCE(target.name,'退回公共待派') ELSE e.detail END detail,
+        p.problem_type problemType,p.state problemState,p.description,
+        CASE WHEN e.action='assign'  THEN COALESCE(target.name,'退回公共待派') ELSE e.detail END detail,
         COALESCE(f.name,e.actor) actor
-        FROM driver_events e LEFT JOIN finance_delivery_drivers f ON CONCAT('driver:',f.id)=BINARY e.actor
+        FROM driver_events e LEFT JOIN driver_problem_reports p ON p.event_id=e.id
+        LEFT JOIN finance_delivery_drivers f ON CONCAT('driver:',f.id)=BINARY e.actor
         LEFT JOIN finance_delivery_drivers target ON CAST(target.id AS CHAR)=BINARY e.detail AND e.action='assign'
         WHERE e.tracking_number IS NOT NULL AND (%s='' OR e.tracking_number=%s)
         ORDER BY e.id DESC LIMIT 200""",
@@ -460,7 +492,7 @@ def _print_status(cur, driver, data):
         no, version = order["no"], order["version"]
         job = jobs.get((no, version))
         if not job:
-            raise DriverError("领取状态已变化，请同步清单", code="STALE_TASK")
+            raise DriverError("接单状态已变化，请同步清单", code="STALE_TASK")
         result.append(
             dict(
                 no=no,
@@ -483,11 +515,13 @@ def _driver_history(cur, driver, data):
     key = (order["no"], driver, order["version"])
     cur.execute("""SELECT 1 FROM driver_tasks WHERE tracking_number=%s AND driver_id=%s AND revision=%s""", key)
     if not cur.fetchone():
-        raise DriverError("领取状态已变化，请同步清单", code="STALE_TASK")
+        raise DriverError("接单状态已变化，请同步清单", code="STALE_TASK")
     cur.execute(
         """SELECT e.action,e.detail,e.tapped_at,UNIX_TIMESTAMP(e.created_at) stamp,
             EXISTS(SELECT 1 FROM driver_event_images i WHERE i.event_id=e.id) has_image
-        FROM driver_events e WHERE e.tracking_number=%s AND e.task_driver_id=%s AND e.task_revision=%s
+        ,p.problem_type,p.description,p.state problem_state
+        FROM driver_events e LEFT JOIN driver_problem_reports p ON p.event_id=e.id
+        WHERE e.tracking_number=%s AND e.task_driver_id=%s AND e.task_revision=%s
         AND e.action IN ('dial','contact','issue','resolve','retake') ORDER BY e.id DESC""",
         key,
     )
@@ -500,6 +534,9 @@ def _driver_history(cur, driver, data):
             action, detail = "issue", "办公室已恢复派送"
         elif action == "retake":
             action, detail = "proof", "办公室要求重拍" + (" · " + detail if detail else "")
+        if record.get("problem_type"):
+            status = PROBLEM_STATES[record["problem_state"]]
+            detail = f"{record['problem_type']} · {status} · {record['description']}"
         at = record["tapped_at"]
         events.append(
             dict(
@@ -566,7 +603,7 @@ def mobile(cur, action, data, auth, *, config=None):
         return {"error": "账号或密码错误，连续 5 次失败后请等 15 分钟"}
     did = driver["id"]
     profile = f"driver-v2-{did}"
-    result = {"profile": profile, "name": driver["name"], "proofProtocol": 2}
+    result = {"profile": profile, "name": driver["name"], "proofProtocol": 2, "problemReportProtocol": 1}
     if action in ("pair", "login"):
         check(data.get("expected", "") in ("", profile), "手机还有其他司机的照片，请先联系办公室")
         token = secrets.token_urlsafe(32)
@@ -631,7 +668,7 @@ def mobile(cur, action, data, auth, *, config=None):
     )
     result["unmatched"] = [dict(id=r["id"], at=_local_time(r["stamp"])) for r in cur.fetchall()]
     if action == "print":
-        result["message"] = "已登记打印任务，请在领取区查看进度并核对出纸"
+        result["message"] = "已登记打印任务，请在「已接单」查看进度并核对出纸"
     return result
 
 
@@ -655,11 +692,17 @@ def dashboard(cur):
     tasks = rows(cur)
     cur.execute("""SELECT tracking_number,COUNT(*) n FROM driver_events WHERE action='dial' GROUP BY tracking_number""")
     totals = {r["tracking_number"]: r["n"] for r in cur.fetchall()}
+    cur.execute("""SELECT p.event_id id,p.problem_type,p.description,p.owner_type,p.state,p.attempt,p.reason,p.driver_confirmed,p.guid,
+        e.tracking_number,e.created_at,f.name FROM driver_problem_reports p JOIN driver_events e ON e.id=p.event_id
+        JOIN finance_delivery_drivers f ON e.task_driver_id=f.id
+        WHERE p.state NOT IN ('verified','closed') ORDER BY e.created_at,e.id""")
+    reports = [dict(r, created_at=str(r["created_at"])) for r in cur.fetchall()]
     for task in tasks:
         task["dialCount"] = totals.get(task["no"], 0)
     return {
         "drivers": people,
         "inbox": inbox,
+        "reports": reports,
         "rows": tasks,
         "arrival": str(stamp or "尚无成功快照"),
         "r13": str(sign or "应签未同步"),
@@ -672,7 +715,42 @@ def _driver(cur, did):
     check(cur.fetchone(), "请选择在用司机")
 
 
-def admin(cur, op, data, actor, superuser):
+PROBLEM_ACTIONS = {"publishProblem", "verifyProblem", "closeProblem"}
+
+
+def _problem_action(cur, op, data, actor):
+    key = data.get("eventId")
+    check(type(key) is int and key > 0 and type(data.get("attempt")) is int)
+    cur.execute(
+        """SELECT p.*,e.tracking_number,e.task_driver_id,e.task_revision,e.detail
+        FROM driver_problem_reports p JOIN driver_events e ON e.id=p.event_id
+        WHERE p.event_id=%s AND e.action='contact' FOR UPDATE""", (key,)
+    )
+    row = cur.fetchone()
+    check(row and row["tracking_number"] == data.get("no") and row["attempt"] == data["attempt"],
+          "问题件已变化，请刷新核对")
+    if op == "verifyProblem":
+        check(row["state"] == "unknown", "只有结果不明的任务可以回查")
+        state, note = "verify", "只回查融辉"
+    elif op == "closeProblem":
+        check(row["state"] in ("review", "failed"), "请先核对融辉结果")
+        state, note = "closed", "办公室结束审核，未上传"
+    else:
+        check(row["state"] == "failed" and row["driver_confirmed"] and not row["guid"], "不允许重复上传")
+        task = current(cur, row["tracking_number"], row["task_revision"], row["task_driver_id"])
+        check(not task["proof"] and task["issue"] == row["detail"], "运单已恢复或派送状态变化")
+        state, note = "ready", "办公室确认重试"
+    cur.execute("""UPDATE driver_problem_reports SET state=%s,attempt=attempt+1,operator=%s,reason=''
+                   WHERE event_id=%s""", (state, actor, key))
+    event(cur, actor, "problem", row["tracking_number"], note, driver=row["task_driver_id"], revision=row["task_revision"])
+    return {}
+
+
+def admin(cur, op, data, actor, superuser, *, can_publish=False):
+    if op in PROBLEM_ACTIONS:
+        check(superuser or can_publish, "需要问题件处理操作权限")
+        return _problem_action(cur, op, data, actor)
+
     did = data.get("driver")
     if op == "account":
         check(superuser, "请由超级管理员设置账号")
@@ -751,6 +829,7 @@ def admin(cur, op, data, actor, superuser):
     elif op == "assign":
         assign(cur, row, did or None)
     elif op == "resolve":
+        ensure_not_publishing(cur, no)
         check(not row["proof"])
         cur.execute("UPDATE driver_tasks SET issue='' WHERE tracking_number=%s", (no,))
     elif op == "location":
@@ -817,6 +896,7 @@ def handle(app, handler, path, *, public=False):
                 return
             superuser = app._is_super_admin_user(user)
             edit = superuser or "driver.delivery:operate" in user.get("access_permissions", ())
+            can_publish = superuser or (edit and "customer_service:operate" in user.get("access_permissions", ()))
             if post and (not app._require_same_origin_write(handler)):
                 return
             check(not post or edit, "没有派送操作权限")
@@ -840,13 +920,13 @@ def handle(app, handler, path, *, public=False):
             data = app._parse_json_body(handler)
         if not post and not op:
             page = app.template_env.get_template("driver_delivery.html")
-            app._send_html(handler, page.render(app_title=app.settings.app_title, can_edit=edit, superuser=superuser))
+            app._send_html(handler, page.render(app_title=app.settings.app_title, can_edit=edit, superuser=superuser, can_publish=can_publish))
             return
         with app.repository.connect() as con, con.cursor() as cur:
             if public:
                 result = mobile(cur, op, data, handler.headers.get("Authorization", ""), config=app.settings)
             elif post:
-                result = admin(cur, op, data, f"admin:{user['id']}", superuser)
+                result = admin(cur, op, data, f"admin:{user['id']}", superuser, can_publish=can_publish)
             elif op == "data":
                 result = dashboard(cur)
             elif op.startswith("statement/"):

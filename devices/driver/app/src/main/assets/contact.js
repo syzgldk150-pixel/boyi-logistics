@@ -3,8 +3,17 @@
 let contacts=[], contactSend=null, contactDraft=null;
 const hasUploads=()=>pending.length>0||contacts.length>0;
 const waitingReport=r=>contacts.find(c=>c.kind==='contact'&&c.no===r.no&&c.version===r.version);
-const contactReasons=['电话不通','收货人要求延迟派送','联系不上','客户拒收','改天送','地址有误','货物异常'];
-
+const problemDescriptions={
+  '电话不通':'收货人电话不通，暂未送达。',
+  '收货人要求延迟派送':'收货人要求延迟派送，暂未送达。'
+};
+const officeReasons=['客户拒收','地址有误','货物异常'];
+const contactReasons=[...Object.keys(problemDescriptions),...officeReasons];
+const reportText=entry=>entry.target==='recipient'?problemDescriptions[entry.reason]||'':'';
+// Older clients saved contact-only notes without authorising an external problem report.
+const problemReport=entry=>entry?.kind==='contact' && (entry.submitProblem===true || typeof entry.description==='string');
+const waitingForProblemUpgrade=entry=>problemReport(entry) && state.problemReportProtocol!==1;
+const upgradeHint='说明和截图已加密保存在手机，等待后台升级。';
 const contactLabels={recipient:'收货人',sender:'发货人',senderSite:'发货网点'};
 function numbersFor(r,role) {
   if(!mine(r))return [];
@@ -12,11 +21,16 @@ function numbersFor(r,role) {
   return Array.isArray(numbers)?numbers.filter(n=>typeof n==='string'&&/^\+?[0-9]{5,15}$/.test(n)):[];
 }
 function contactRows(r,roles=['recipient']) {
-  return roles.map(role=>{
-    const prompt=mine(r)?'电话待核':r.phoneHint?'电话'+r.phoneHint:'领取后看电话';
+  return roles.filter(role=>mine(r)||role==='recipient').map(role=>{
+    const suffix=String(r.phoneHint||'').replace(/\D/g,'').slice(-4);
+    const prompt=mine(r)?'电话待核':'接单后查看电话';
+    const claimCall=!r.owner && suffix.length===4?
+      btn('claimCall','尾号 '+suffix+' · 接单后拨打','link claim-call','phone',r.no):'';
+    const held=role==='recipient'&&mine(r)&&waitingForProblemUpgrade(waitingReport(r));
     const phones=numbersFor(r,role).map((number,i)=>btn('call',number,'link contact-number','phone',r.no+'|'+role+'|'+i));
     return `<div class="contact"><span><small>${contactLabels[role]}</small> <b>${shown(r[role])}</b></span>
-      <div class="numbers">${phones.join('')||`<span class="minor">${esc(prompt)}</span>`}</div></div>`;
+      <div class="numbers">${phones.join('')||claimCall||`<span class="minor">${esc(prompt)}</span>`}</div></div>
+      ${held?`<p class="warning">${upgradeHint}</p>`:''}`;
   }).join('');
 }
 function issueLabel(entry) {
@@ -32,11 +46,15 @@ async function flushContacts() {
   if(local()||locked) return;
   if(contactSend) return contactSend;
   contactSend=(async()=>{
-    const held=new Set();
+    const held=new Set(),seen=new Set();
     let problem;
     // Keep dial -> report order per assignment. A rejected ticket cannot stall a different ticket.
-    for(const entry of contacts.slice()) {
-      if(locked)break;
+    while(!locked) {
+      // A driver may finish the report while its dial is still being acknowledged.
+      const entry=contacts.find(item=>!seen.has(item.id));
+      if(!entry)break;
+      seen.add(entry.id);
+      if(waitingForProblemUpgrade(entry))continue;
       const key=entry.no+'|'+entry.version;
       if(entry.blocked||held.has(key)) {
         held.add(key);
@@ -47,12 +65,14 @@ async function flushContacts() {
       try {
         const reply=await request('contact',entry);
         if(reply.id!==entry.id)throw Error('联系记录尚未确认');
+        if(problemReport(entry) && reply.problemReportProtocol!==1)
+          throw Error('后台尚未确认问题说明和截图，记录已保留在手机，请联系办公室核对');
         await storeProof('delete',entry.id);
         contacts=contacts.filter(c=>c.id!==entry.id);
         if(entry.kind==='contact' && reply.active===false)flash('已记录，派送状态已变化，请同步核对');
       } catch(e) {
         held.add(key);problem=e;
-        if(e.code)await rejectUpload(entry,e.code,e.message);
+        if(e.code&&e.code!=='PROBLEM_BUSY')await rejectUpload(entry,e.code,e.message);
         if(e.expired)break;
       }
     }
@@ -75,8 +95,11 @@ async function saveContact(entry) {
   sendContacts();
 }
 function contactChoices(r,role) {
-  const reasons=role&&role!=='recipient'?contactReasons.slice(0,1):contactReasons;
-  return reasons.map(reason=>btn('reason',reason,'wide gap','',r.no+'|'+reason)).join('');
+  const choices=(heading,reasons,group='')=>`<p class="minor reason-heading">${heading}</p>
+    <div class="contact-choices ${group}">${reasons.map(reason=>btn('reason',reason,'wide','',r.no+'|'+reason)).join('')}</div>`;
+  if(role&&role!=='recipient')return choices('交办公室处理',['电话不通']);
+  return choices('提交融辉问题件 · 需通话截图',Object.keys(problemDescriptions),'report-reasons')+
+    choices('交办公室处理',officeReasons);
 }
 async function dial(id) {
   const [no,role='recipient',index='0']=id.split('|'),r=find(no);
@@ -96,6 +119,7 @@ async function dial(id) {
     ${!delivered(r)&&!waitingReport(r)?contactChoices(r,role):''}`);
 }
 function chooseReason(r) {
+  if(!r||!mine(r)||delivered(r)||waitingReport(r))throw Error('请同步核对这票货物');
   contactDraft=null;
   modal('选择未送达原因',`<p>${esc(r.no)} · ${esc(r.recipient)}</p>${contactChoices(r)}`);
 }
@@ -104,16 +128,36 @@ function editReport(id) {
   if(!r||!mine(r)||delivered(r)||waitingReport(r)||!contactReasons.includes(reason))throw Error('请同步核对这票货物');
   if(contactDraft&&(contactDraft.no!==no||contactDraft.version!==r.version))throw Error('接单已变化，请同步清单');
   const role=contactDraft?.target||'recipient';
+  if(role!=='recipient' && reason!=='电话不通')throw Error('请核对联系对象');
   contactDraft={...contactEvent(r,'contact'),target:role,dialId:contactDraft?.dialId||null,reason};
-  modal(issueLabel(contactDraft),`<section class="contact-report"><b>${esc(no)}</b>
-    <p>${shown(r[role])} · ${esc(r.address)}</p>
+  const text=reportText(contactDraft);
+  const upgrade=text&&!local()&&state.problemReportProtocol!==1;
+  const submit=local()?'模拟提交（不上传）':text?'提交融辉问题件':'提交给办公室';
+  const note=!text?'截图选填。提交后暂停派送，可在已接单中恢复。':
+    local()?'练习模式不会上传说明或截图。':'将把说明和截图上传融辉，提交后暂停派送。';
+  modal(issueLabel(contactDraft),`<section class="contact-report">
+    <b>${esc(no)} · ${shown(r[role])}</b>
+    <p class="minor">${shown(r.address)}</p>
+    ${text?`<label for="contact-description" class="report-label">
+        <b>问题说明（可修改）</b><span id="contact-length">${[...text].length}/200</span>
+      </label>
+      <textarea id="contact-description" rows="2" required aria-describedby="report-help contact-error">${esc(text)}</textarea>
+      <div id="report-help" class="minor">可用手机键盘语音输入，最多 200 字。</div>`:''}
     <input hidden type="file" id="contact-file" accept="image/png,image/jpeg,image/webp">
     <img id="contact-preview" alt="通话截图预览" hidden>
-    <div class="actions">${btn('pickScreen','选择通话截图','wide','image')}</div>
-    <p class="hint">截图选填，请遮住无关号码。提交后暂停这票派送，可在领取区恢复。</p>
+    <div class="actions">${btn('pickScreen',text?'选择通话截图（必填）':'选择通话截图','wide','image')}</div>
+    <p class="hint">${esc(note)}请遮住截图中的无关号码。</p>
+    ${upgrade?'<p class="warning">后台待升级。点击提交后先加密保存在手机，升级后自动提交融辉。</p>':''}
     <p id="contact-error" role="alert"></p>
-    ${btn('saveReport',local()?'模拟提交':'提交给办公室','wide primary','check',no)}</section>`);
+    ${btn('saveReport',submit,'wide primary','check',no)}</section>`);
+  sheet.scrollTop=0;
 }
+document.addEventListener('input',event=>{
+  if(event.target.id!=='contact-description')return;
+  const count=[...event.target.value.trim()].length;
+  $('#contact-length').textContent=count+'/200';
+  $('#contact-error').textContent=count>200?'问题说明最多 200 字，请精简。':'';
+});
 async function imageForOffice(file,minEdge) {
   const url=URL.createObjectURL(file);
   try {
@@ -137,6 +181,12 @@ async function prepareScreen(input) {
   const submit=$('[data-act="saveReport"]'), pick=$('[data-act="pickScreen"]'), error=$('#contact-error');
   submit.disabled=pick.disabled=true;
   error.textContent='';
+  // Never send an earlier screenshot if the replacement fails to decode.
+  delete draft.screen;
+  $('#contact-preview').hidden=true;
+  $('#contact-preview').removeAttribute('src');
+  $('[data-act="removeScreen"]')?.remove();
+  pick.textContent=reportText(draft)?'选择通话截图（必填）':'选择通话截图';
   try {
     const jpeg=await imageForOffice(file,150);
     if(draft!==contactDraft||!input.isConnected)return;
@@ -144,6 +194,7 @@ async function prepareScreen(input) {
     $('#contact-preview').src=jpeg;$('#contact-preview').hidden=false;
     pick.textContent='重新选择';
     if(!$('[data-act="removeScreen"]'))pick.insertAdjacentHTML('afterend',btn('removeScreen','移除截图','link'));
+    submit.scrollIntoView({block:'nearest'});
   } catch {error.textContent='截图无法使用，请重新选择清晰的图片。';}
   finally {input.value='';submit.disabled=pick.disabled=false;}
 }
@@ -151,12 +202,23 @@ async function saveReport(no) {
   const r=find(no),entry=contactDraft;
   if(!entry||entry.no!==no||!r||entry.version!==r.version||!mine(r)||delivered(r)||waitingReport(r))
     throw Error('派送状态已变化，请同步核对');
+  if(reportText(entry)) {
+    const text=$('#contact-description')?.value.trim();
+    if(!text)throw Error('请填写问题说明，可用手机键盘语音输入。');
+    if([...text].length>200)throw Error('问题说明最多 200 字，请精简。');
+    if(/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text))throw Error('问题说明中有无效字符，请修改。');
+    if(!entry.screen)throw Error('请先选择通话截图，再提交问题件。');
+    entry.description=text;
+    // Only this explicit submission authorises forwarding. Never infer consent when replaying old notes.
+    if(!local())entry.submitProblem=true;
+  }
   entry.at=Date.now();
   await saveContact(entry);
   r.issue=issueLabel(entry);persist();
   contactDraft=null;
   go('basket');
-  flash(local()?'已模拟登记，未上传':'已保存在手机，联网后同步给办公室');
+  flash(local()?'已模拟登记，未上传':waitingForProblemUpgrade(entry)?upgradeHint:
+    problemReport(entry)?'已加密保存在手机，待提交融辉。请在「已接单」查看记录核实结果。':'已保存在手机，联网后同步给办公室');
 }
 document.addEventListener('change',e=>{if(e.target.id==='contact-file')prepareScreen(e.target);});
 sheet.addEventListener('close',()=>{if(!sheet.open){contactDraft=null;sheet.replaceChildren();}});

@@ -153,8 +153,10 @@ class DriverTests(unittest.TestCase):
         self.p.set_viewport_size({"width": 390, "height": 844})
         info = self.p.locator("details.problems").first
         expect(info.locator("summary")).to_contain_text("有问题件 · 2 条")
-        expect(self.p.locator("details.problems").nth(1)).to_contain_text("未登记问题件")
-        expect(self.p.locator("details.problems").last).to_contain_text("问题件待核")
+        expect(self.p.locator("details.problems")).to_have_count(1)
+        expect(self.p.locator("#cards .cargo").nth(1)).not_to_contain_text("问题件")
+        expect(self.p.locator("#cards .cargo").last).to_contain_text("问题件同步失败")
+        expect(self.p.locator("#cards .cargo").last.locator("details")).to_have_count(0)
         self.snap("problem-closed")
         info.locator("summary").click()
         expect(info.locator("article")).to_have_count(2)
@@ -171,6 +173,27 @@ class DriverTests(unittest.TestCase):
         self.tab("basket")
         expect(self.p.locator("details.problems:not(.sender) summary")).to_contain_text("有问题件 · 2 条")
 
+    def test_only_pool_offers_scan_and_home_stats_are_actions(self):
+        self.p.evaluate("""()=>{state.rows[0].owner='me';render()}""")
+        expect(self.p.locator(".stats [data-act=details] span")).to_have_text(["已接单","已签收","待送达","异常"])
+        expect(self.p.locator("[data-act=photo]")).to_have_count(1)
+        expect(self.p.locator("main [data-act=tab],main [data-act=account]")).to_have_count(0)
+        for section in ["home","basket","route","more","pool"]:
+            self.tab(section)
+            expect(self.p.locator("[data-act=scan]")).to_have_count(int(section=="pool"))
+            expect(self.p.locator("[data-act=account]")).to_have_count(int(section=="more"))
+        expect(self.p.locator("[data-act=scan]")).to_have_text("扫码接单")
+        expect(self.p.locator("#cards [data-act=call]")).to_have_count(0)
+        self.tap("scan")
+        expect(self.p.locator("#scanBtns [data-id=basket]")).to_contain_text("去打印（1 票）")
+        self.tap("exit")
+        self.p.evaluate("()=>{state.rows[0].print='queued';render()}")
+        self.tap("scan")
+        expect(self.p.locator("#scanBtns [data-id=basket]")).to_have_text("查看已接单")
+        self.tap("exit")
+        self.p.evaluate("()=>{state.rows[0].owner='';go('basket')}")
+        expect(self.p.locator("[data-act=scan]")).to_have_count(0)
+
     def test_batch(self):
         self.snap("home")
         self.tab("pool")
@@ -178,11 +201,11 @@ class DriverTests(unittest.TestCase):
         self.tap("scan")
         self.tap("examples")
         self.tap("example", 1)
-        self.p.get_by_text("已加入领取区").wait_for()
+        self.p.get_by_text("接单成功").wait_for()
         self.tap("typed")
         self.p.fill("#manual", "R000000050760001")
         self.tap("add")
-        expect(self.p.locator("#notice")).to_contain_text("已在领取区")
+        expect(self.p.locator("#notice")).to_contain_text("这票已接单")
         self.p.evaluate("document.querySelector('#notice').hidden=true")
         self.tap("examples")
         self.tap("example", 0)
@@ -205,10 +228,11 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".card")).to_have_count(1)
 
     def test_real_barcode_decoding(self):
+        self.tab("pool")
         self.tap("scan")
         expect(self.p.locator("video")).to_have_js_property("readyState", 4)
         self.p.evaluate("drawCode('R000000068320001')")
-        self.p.get_by_text("已加入领取区").wait_for()
+        self.p.get_by_text("接单成功").wait_for()
         self.tap("tab")
         self.assertEqual(self.p.evaluate("testStream.getTracks()[0].readyState"), "ended")
         self.tab("home")
@@ -242,9 +266,9 @@ class DriverTests(unittest.TestCase):
         self.p.add_init_script("""window.Driver={vault:s=>s,buzz(){},logout(){},
           send(id,action,body){
             const entry=demoRun().rows[0];entry.owner="me";entry.receipt=false;entry.pay="60.00";entry.cod="120.00";
-            const server={name:"示例司机",profile:"driver-v2-1",proofProtocol:2,rows:[entry]};
+            const server={name:"示例司机",profile:"driver-v2-1",proofProtocol:2,problemReportProtocol:1,rows:[entry]};
             if(action==="contact"){const item=JSON.parse(body);window.issue=item.reason;
-              return onOffice(id,JSON.stringify({id:item.id,active:true}));}
+              return onOffice(id,JSON.stringify({id:item.id,active:true,problemReportProtocol:1}));}
             if(window.issue)entry.issue=window.issue;
             if(action==="issue"){window.issue=JSON.parse(body).reason;entry.issue=issue;}
             if(action==="apply-fee" || action==="reconcile"){
@@ -274,6 +298,7 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".charge").nth(0)).to_contain_text("¥60.00")
         expect(self.p.locator(".charge").nth(1)).to_contain_text("¥120.00")
         self.snap("delivery")
+        self.tab("more")
         self.tap("account")
         expect(self.p.locator(".balance")).to_have_text("¥15.00")
         self.snap("statement")
@@ -304,9 +329,14 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator('[data-act="monthConfirm"]')).to_be_disabled()
         self.tab("basket")
         self.tap("issue")
-        self.tap("reason", 2)
+        self.p.locator("#sheet").get_by_role("button", name="电话不通", exact=True).click()
         self.tap("saveReport")
-        expect(self.p.locator(".tag", has_text="联系不上")).to_have_count(1)
+        expect(self.p.locator("#contact-error")).to_contain_text("通话截图")
+        self.p.locator("#contact-file").set_input_files(photo)
+        expect(self.p.locator("#contact-preview")).to_be_visible()
+        self.tap("saveReport")
+        self.p.wait_for_function("()=>!contactSend&&contacts.length===0")
+        expect(self.p.locator(".tag", has_text="电话不通")).to_have_count(1)
         self.tab("more")
         self.tap("logout")
         self.tap("exitAccount")
@@ -322,6 +352,7 @@ class DriverTests(unittest.TestCase):
               else onOffice(id, JSON.stringify({error:'未连接'}));
             }};
         }""")
+        self.tab("more")
         self.tap("pair")
         self.p.get_by_text("联调司机", exact=True).wait_for()
         self.tab("pool")
@@ -361,6 +392,7 @@ class DriverTests(unittest.TestCase):
         self.tap("one", 2)
         expect(self.p.locator(".card .tag", has_text="已模拟打印")).to_have_count(1)
         self.p.evaluate("() => {navigator.mediaDevices.getUserMedia=async()=>{throw Error('denied')}}")
+        self.tab("pool")
         self.tap("scan")
         self.p.get_by_text("重试相机").wait_for()
         self.tap("exit")
@@ -372,9 +404,10 @@ class DriverTests(unittest.TestCase):
             self.snap(f"pool-{width}")
 
     def test_cancel_scan_and_keep_signed_paper(self):
+        self.tab("pool")
         self.tap("scan")
         self.p.evaluate("drawCode('R000000068320001')")
-        self.p.get_by_text("已加入领取区").wait_for()
+        self.p.get_by_text("接单成功").wait_for()
         self.tap("cargo")
         expect(self.p.locator("#sheet")).to_contain_text("45.5 kg")
         expect(self.p.locator("#sheet")).to_contain_text("10000006832")
@@ -423,10 +456,10 @@ class DriverTests(unittest.TestCase):
               const item=JSON.parse(body);
               if(action==="contact"){uploads.push(item);if(onlineForTest)records[item.id]=item;}
               if(!onlineForTest&&action!=='login')return onOffice(id,JSON.stringify({error:'模拟断网'}));
-              if(action==='contact')return onOffice(id,JSON.stringify({id:item.id,active:true}));
+              if(action==='contact')return onOffice(id,JSON.stringify({id:item.id,active:true,problemReportProtocol:1}));
               const r=demoRun().rows[0];r.owner='me';
               r.issue=Object.values(records).find(x=>x.kind==='contact')?.reason??'';
-              onOffice(id,JSON.stringify({name:'示例司机',profile:'synthetic',rows:[r]}));
+              onOffice(id,JSON.stringify({name:'示例司机',profile:'synthetic',problemReportProtocol:1,rows:[r]}));
             }};""")
         self.p.reload()
         self.p.locator("#user").fill("example")
@@ -435,9 +468,11 @@ class DriverTests(unittest.TestCase):
         self.p.wait_for_function("()=> !syncing && !!document.querySelector('.contact-number')")
         self.tab("basket")
         self.tap("call")
+        expect(self.p.locator("#sheet .report-reasons button")).to_have_count(2)
         self.snap("contact")
         self.assertEqual(self.p.evaluate("opened"), ["tel:10000006832"])
         self.p.get_by_text("收货人要求延迟派送", exact=True).click()
+        self.p.locator("#contact-description").fill("收货人要求延迟派送，明日再联系。")
         self.p.locator("#contact-file").set_input_files(file)
         self.p.locator("#contact-preview").wait_for()
         self.tap("removeScreen")
@@ -458,6 +493,8 @@ class DriverTests(unittest.TestCase):
                 "uploads[1].screen.startsWith('data:image/jpeg;base64,')&&uploads[1].dialId===uploads[0].id"
             )
         )
+        self.assertTrue(self.p.evaluate("uploads[1].submitProblem===true"))
+        self.assertEqual(self.p.evaluate("uploads[1].description"), "收货人要求延迟派送，明日再联系。")
         self.assertTrue(self.p.evaluate("uploads[0].opened && !JSON.stringify(uploads).includes('10000006832')"))
         self.assertEqual(self.p.evaluate("contacts.length"), 0)
         self.tab("basket")
@@ -523,8 +560,12 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".contact").last).to_contain_text("电话待核")
         expect(self.p.locator(".contact").last.locator("button")).to_have_count(0)
         expect(self.p.locator(".charge").first).to_contain_text("¥0.00")
-        expect(self.p.locator(".charge").last).to_contain_text("待核")
+        expect(self.p.locator(".charge")).to_have_count(1)
+        expect(self.p.locator(".cargo")).not_to_contain_text("代收货款")
         expect(self.p.locator(".cargo")).to_contain_text("0 kg")
+        self.p.evaluate("()=>{own()[0].pay=null;render()}")
+        expect(self.p.locator(".charge")).to_contain_text("待核")
+        expect(self.p.locator(".collection-hint")).to_contain_text("联系办公室")
         for width, height in [(320, 640), (390, 844), (667, 375), (720, 450)]:
             self.p.set_viewport_size(dict(width=width, height=height))
             self.snap("cargo-" + str(width))

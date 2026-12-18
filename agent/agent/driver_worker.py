@@ -11,6 +11,7 @@ from functools import partial
 from pymysql.cursors import DictCursor
 
 from agent.driver_fees import calculate
+from agent.driver_reports import process_report
 from agent.release_activity import activity, scheduled
 from agent.tms_runtime import driver_delivery as tms
 from shared.driver_dispatch import DriverError, check, complete, current, event, lock_task, rows, settings
@@ -282,6 +283,11 @@ def enrich(db):
 def install(scheduler, factory, invocations, finance, arrivals_reader, hold):
     db = partial(transaction, factory)
 
+    @scheduled("driver_problem")
+    async def report():
+        if not hold():
+            await process_report(db, factory, invocations)
+
     async def process(kind):
         for _ in range(10):
             if hold() or not await run_once(db, invocations, kind):
@@ -313,6 +319,7 @@ def install(scheduler, factory, invocations, finance, arrivals_reader, hold):
         ("print", 3, process, ["print"]),
         ("sign", 8, process, ["sign"]),
         ("detail", 15, details, []),
+        ("problem", 8, report, []),
         ("prices", 60, prices, []),
         ("maps", 45, locate, []),
     ]:

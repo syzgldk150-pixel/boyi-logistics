@@ -31,7 +31,7 @@ _scheduler_reload_lock = RLock()
 _automation_project_job_tombstones: set[str] = set()
 _FIXED_JOBS = frozenset({
     "finance.daily-check", "driver.print", "driver.sign", "driver.detail",
-    "driver.prices", "driver.maps", "voice.pickup-preview",
+    "driver.prices", "driver.maps", "driver.problem", "voice.pickup-preview",
 })
 FIRE_TIME_LOOKBACK_SECONDS = 3600
 EXTERNAL_WRITE_MISFIRE_GRACE_SECONDS = 60

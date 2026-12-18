@@ -170,13 +170,13 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public void speak(String event) {
             String phrase = switch (event) {
-                case "claim" -> "已领取";
+                case "claim" -> "已接单";
                 case "recognized" -> "已识别";
-                case "arrived" -> "有货物已到齐，请查看领取区";
-                case "partial" -> "已领取，货物还没有到齐";
+                case "arrived" -> "有货物已到齐，请查看「已接单」";
+                case "partial" -> "已接单，货物还没有到齐";
                 case "receipt" -> "请再拍一张回单";
                 case "saved" -> "照片已保存";
-                case "duplicate" -> "这票已经领取了";
+                case "duplicate" -> "这票已经接单了";
                 default -> "";
             };
             runOnUiThread(() -> {

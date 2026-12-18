@@ -52,7 +52,8 @@ function cameraSummary(r) {
     ${cameraMode==='scan'?releaseButton(r,true):''}</div>`;
 }
 function scanFooter() {
-  return btn('typed','输入单号','','edit-3')+btn('tab','领取区（'+own().length+'）','primary','inbox','basket');
+  const amount=own().filter(freshPrint).length;
+  return btn('typed','输入单号','','edit-3')+btn('tab',amount?'去打印（'+amount+' 票）':'查看已接单','primary','inbox','basket');
 }
 function showCamera() {
   stopLive();
@@ -63,7 +64,7 @@ function showCamera() {
   root.innerHTML=`<div class="camera"><header>${btn('exit','返回','link','chevron-left')}<h2>${name}</h2>${local()?tag('体验','warn'):'<span></span>'}</header>
     <p class="tip">${instruction}</p>
     <div class="view ${scan?'line':''}"><video autoplay playsinline muted></video><div class="finder"></div></div>
-    <div class="controls"><div id="cameraMsg" role="status">${pair?'绑定码由后台生成，五分钟有效':'识别后自动加入领取区，不立即打印'}</div>
+    <div class="controls"><div id="cameraMsg" role="status">${pair?'绑定码由后台生成，五分钟有效':'扫码自动接单，扫完可批量打印'}</div>
     <div id="permission"></div>
     ${scan?`<div class="actions" id="scanBtns">${scanFooter()}</div>`:''}
     ${local()&&scan?btn('examples','用示例条码练习','link wide','bar-chart-2'):''}</div></div>`;
@@ -90,7 +91,7 @@ async function startLive() {
 async function takeCode(text) {
   const row=await claim(matchCode(text,state.rows));
   ignoredScan=row.no;
-  cameraMsg(`<div class="positive">${ico('check-circle')} 已加入领取区</div>${cameraSummary(row)}`);
+  cameraMsg(`<div class="positive">${ico('check-circle')} 接单成功</div>${cameraSummary(row)}`);
   $('#scanBtns').innerHTML=scanFooter();
 }
 async function readFrame() {
@@ -131,7 +132,7 @@ async function cameraAction(action,id) {
     case 'examples':
       modal('选择示例条码',state.rows.map(r=>btn('example',tail(r)+' · '+r.address,'wide gap','',r.no)).join(''));break;
     case 'typed':
-      modal('输入完整运单号',`<label class="search"><input id="manual" placeholder="主单或子单号" maxlength="40" autocomplete="off"></label>${btn('add','加入领取区','wide primary')}`);
+      modal('输入完整运单号',`<label class="search"><input id="manual" placeholder="主单或子单号" maxlength="40" autocomplete="off"></label>${btn('add','确认接单','wide primary')}`);
       $('#manual').focus();break;
     case 'example':
     case 'add': {
@@ -213,7 +214,7 @@ function documentCodes(codes) {
 function blockedReason(row) {
   if (!row) return '未在清单中找到该单，请核对单号';
   if (row.signed) return '这票已经签收，请换下一票';
-  if (!mine(row)) return row.owner?'这票已被其他司机领取':'这票还未领取，请先领货';
+  if (!mine(row)) return row.owner?'这票已被其他司机接单':'这票还未接单，请先接单';
   if (delivered(row)) return '这票已经拍过，请换下一票';
   if (!complete(row)) return '货物还未到齐，暂不能签收';
   return row.issue?'这票有异常，请先联系办公室':'';
@@ -372,7 +373,7 @@ async function recognizePhoto() {
         await saveCapture({id:randomId(),profile,no:'',version:0,sign:photo,receipt:null,
           blocked:'DRAFT',error:'登录失效，请先核对照片',manual:true,source:'manual'});
         await loadPending();
-        shot={};flash('登录已失效，照片已暂存，请登录后在更多中核对。',true);
+        shot={};flash('登录已失效，照片已暂存，请登录后在「我的」中核对。',true);
         return;
       }
       if (ticket!==shot || cameraMode!=='sign' || !preview) return;

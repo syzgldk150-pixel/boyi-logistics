@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # 数据库迁移
+
+`135_driver_problem_reports.sql` 在运行库新增 `driver_problem_reports`，按事件编号关联 127 的通话截图。依赖 053 的问题件写入记录。仅记录司机明确提交的两类问题件及其审核、登记、回查结果，不回填历史截图。发布前备份，先迁移再更新 Agent 和 Console。回退前停止问题件任务，保留原表和截图，处理中断或结果不明的登记须回查，禁止重新入队。
 
 司机结算升级 131–134 按编号顺序执行，实体放在财务库，迁移器对运行库重建显式视图。先核对财务库备份及两个服务的视图权限。旧版无法识别未填草稿、独立补差和付款归属。有新业务写入后不得直接退回旧代码处理这些单据，先停写并核对新增行、凭证及付款流水，保留单号和付款证据后再按发布手册恢复。
 

@@ -59,9 +59,10 @@ p{color:var(--text-secondary);margin:10px 0}
 .actions{gap:10px;margin-top:15px}
 .actions:empty{display:none}
 .actions button{flex:1}
+.pool-tools{margin:0}
+.pool-tools button{font-size:18px}
+.pool-tools .brandBtn{flex:2}
 .actions button:nth-child(2).primary{flex:1.42}
-.shortcuts{margin:0 0 14px}
-.shortcuts button{min-height:59px;font-size:18px}
 .empty{text-align:center;padding:26px 17px}
 .empty h2{justify-content:center;margin:10px 0}
 .empty>svg{margin:0 auto 8px;color:var(--text-tertiary)}
@@ -198,17 +199,13 @@ dialog .row{margin-bottom:8px}
 .stats strong{font-size:30px;margin-bottom:1px}
 .stats .alert-value,.charge:not(.zero) strong{color:var(--status-danger)}
 .stats button span{font-size:15px}
-.shortcuts{margin-bottom:10px}
-.shortcuts button{min-height:52px}
 .next{padding:12px 15px}
 .next>.row{flex-wrap:wrap;margin-bottom:8px}
 .next .nav-start{padding:8px 12px;font-size:16px;min-height:46px}
 .stop-ticket+.stop-ticket,.upload-item+.upload-item{border-top:1px solid var(--line-default);margin-top:10px;padding-top:10px}
-.stop-quantity,.stop-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 6px}
+.stop-quantity{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 6px}
 .stop-ticket .charges{margin-top:3px}
 .stop-quantity .quiet{font-size:15px}
-.stop-tools{margin-top:6px}
-.stop-tools .cancel-job{color:var(--text-secondary)}
 .cargo .contact-number{color:var(--text-primary)}
 .cargo-goods{margin-top:10px}
 .cargo .sender,.cargo .history{margin-top:0;border-top:1px solid var(--line-default)}
@@ -237,3 +234,6 @@ html{scroll-padding-bottom:calc(155px + env(safe-area-inset-bottom))}
   #root>header{position:static}
   .dock{position:static}
 }
+
+.charges>.charge:only-child{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#transfers{scroll-margin-top:8px}

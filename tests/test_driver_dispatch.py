@@ -181,16 +181,18 @@ def db():
     with transaction(factory) as c:
         for filename in (
             "005_agent_runtime_state",
+            "053_problem_write_intents",
             "010_daily_sign_ledger",
             "097_finance_delivery_drivers",
             "126_driver_dispatch",
             "127_driver_contacts",
+            "135_driver_problem_reports",
         ):
             sql = (ROOT / "agent/migrations" / (filename + ".sql")).read_text().replace("{{finance_db}}.", "")
             for query in re.sub(r"(?m)^--.*$", "", sql).split(";"):
                 if (
                     re.match(
-                        r"(?is)^\s*CREATE TABLE IF NOT EXISTS (waybill_data|arrival_stat_\w+|waybill_sign_events|daily_sign_\w+|finance_delivery_drivers|driver_\w+)\s*\(",
+                        r"(?is)^\s*CREATE TABLE IF NOT EXISTS (ronghui_problem_write_intents|waybill_data|arrival_stat_\w+|waybill_sign_events|daily_sign_\w+|finance_delivery_drivers|driver_\w+)\s*\(",
                         query,
                     )
                     or "INSERT IGNORE INTO driver_settings" in query
@@ -1263,3 +1265,195 @@ def test_driver_due_threshold_and_external_signature_do_not_invent_photo(db):
         cur.execute("UPDATE daily_sign_ledger SET tms_signed=1")
     signed = row()
     assert signed["signed"] and signed["proof"] and not signed["hasProof"] and not signed["dueSoon"]
+
+
+def _call_evidence(reason="电话不通"):
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (230, 420), "white").save(buf, "JPEG")
+    return dict(id=secrets.token_hex(16), no=NO, version=2, at=1767225600000, kind="contact", target="recipient",
+                description="示例说明，稍后再联系。", reason=reason, submitProblem=True,
+                screen="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode())
+
+
+class _ProblemInvocations:
+    async def call_business(self, **kw):
+        assert kw["operation"] == "driver-problem" and kw["actor_id"] in {"driver:1", "admin:2"}
+        assert set(kw["arguments"]) == {"tracking_number", "event"}
+        result = await kw["handler"]()
+        assert kw["verify"](result) == (result["state"] == "verified")
+        return {"result": result}
+
+    async def call_read(self, **kw):
+        assert kw["operation"] == "driver-problem-verify"
+        return await kw["handler"]()
+
+
+def _run_problem(db):
+    from agent.driver_reports import process_report
+
+    return asyncio.run(process_report(partial(transaction, db), db, _ProblemInvocations()))
+
+
+@pytest.mark.parametrize("reason,kind", [("电话不通", "联系不上收件人"), ("联系不上", "联系不上收件人"),
+                                        ("改天送", "客户要求延迟派送"), ("收货人要求延迟派送", "客户要求延迟派送")])
+def test_problem_requires_proof_consent_and_ownership(db, monkeypatch, reason, kind):
+    from agent.tms_runtime import driver_problem
+
+    call, other = client(db, 1), client(db, 2)
+    assert call("list")["problemReportProtocol"] == 1
+    call("claim", orders=[dict(no=NO, version=1)])
+    entry = _call_evidence(reason)
+    with pytest.raises(DriverError):
+        other("contact", **entry)
+    for delta in [dict(screen=""), dict(description=" "), dict(description="字" * 201),
+                  dict(reason="地址有误"), dict(target="sender"), dict(submitProblem=1)]:
+        with pytest.raises(DriverError):
+            call("contact", **dict(entry, **delta))
+    replies = [call("contact", **entry) for _ in range(2)]
+    assert all(r["problemReportProtocol"] == 1 for r in replies)
+    for delta in [dict(description="另一条说明"), dict(submitProblem=False)]:
+        with pytest.raises(DriverError):
+            call("contact", **dict(entry, **delta))
+    with transaction(db) as cur:
+        ticket, = dashboard(cur)["reports"]
+        assert ticket["state"] == "ready" and ticket["problem_type"] == kind and ticket["owner_type"] == "客户原因"
+        assert ticket["description"] == entry["description"] and "jpeg" not in ticket
+
+    def execute(job, intents):
+        assert job["jpeg"] == base64.b64decode(entry["screen"].split(",")[1])
+        assert job["tracking_number"] == NO and job["driver_confirmed"] and job["problem_type"] == kind
+        with pytest.raises(DriverError, match="正在核实融辉问题件"):
+            call("issue", orders=[dict(no=NO, version=2)], reason="")
+        key = digest("synthetic-test-problem")
+        intents.settle(key, intents.reserve(key), "VERIFIED")
+        return dict(state="verified", verified=True, guid="example-guid", reason="已核实")
+    mock = Mock(side_effect=execute)
+    monkeypatch.setattr(driver_problem, "publish", mock)
+    assert _run_problem(db) and not _run_problem(db)
+    assert mock.call_count == 1
+    assert "融辉已核实" in call("history", no=NO, version=2)["events"][0]["detail"]
+    with transaction(db) as cur:
+        assert not dashboard(cur)["reports"]
+        cur.execute("SELECT COUNT(*) n FROM driver_proofs")
+        assert cur.fetchone()["n"] == 0
+
+
+def test_problem_unknown_only_reads_and_cannot_replay(db, monkeypatch):
+    from agent.tms_runtime import driver_problem
+
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    entry = _call_evidence()
+    call("contact", **entry)
+    mock = Mock(return_value=dict(state="unknown", guid="example-guid", reason="未确认", verified=False))
+    monkeypatch.setattr(driver_problem, "publish", mock)
+    assert _run_problem(db) and not _run_problem(db)
+    with transaction(db) as cur:
+        ticket, = dashboard(cur)["reports"]
+        assert ticket["state"] == "unknown"
+        data = dict(eventId=ticket["id"], no=NO, attempt=0)
+        for action in ("publishProblem", "closeProblem"):
+            with pytest.raises(DriverError):
+                admin(cur, action, data, "admin:2", True)
+        with pytest.raises(DriverError):
+            admin(cur, "verifyProblem", data, "admin:2", False)
+        admin(cur, "verifyProblem", data, "admin:2", False, can_publish=True)
+        with pytest.raises(DriverError):
+            admin(cur, "verifyProblem", data, "admin:2", True)
+    verify = Mock(return_value=dict(state="verified", verified=True, guid="example-guid"))
+    monkeypatch.setattr(driver_problem, "verify", verify)
+    assert _run_problem(db) and not _run_problem(db)
+    assert mock.call_count == verify.call_count == 1 and verify.call_args.args[0]["guid"] == "example-guid"
+    assert call("contact", **entry)["id"] == entry["id"]
+    assert not _run_problem(db)
+
+
+def test_problem_old_or_reassigned_only_keeps_evidence(db, monkeypatch):
+    from agent.tms_runtime import driver_problem
+
+    call, other = client(db, 1), client(db, 2)
+    call("claim", orders=[dict(no=NO, version=1)])
+    old = _call_evidence()
+    old.pop("submitProblem")
+    assert call("contact", **old)["active"]
+    assert not _run_problem(db)
+    call("contact", **_call_evidence())
+    call("issue", orders=[dict(no=NO, version=2)], reason="")
+    call("release", orders=[dict(no=NO, version=2)])
+    other("claim", orders=[dict(no=NO, version=3)])
+    assert not call("contact", **_call_evidence())["active"]
+    publish = Mock()
+    monkeypatch.setattr(driver_problem, "publish", publish)
+    assert not _run_problem(db) and not publish.called
+    with transaction(db) as cur:
+        reports = dashboard(cur)["reports"]
+        assert len(reports) == 3 and all(r["state"] == "review" for r in reports)
+        assert not next(r for r in dashboard(cur)["rows"] if r["no"] == NO)["issue"]
+        for r in reports:
+            data = dict(eventId=r["id"], no=NO, attempt=0)
+            with pytest.raises(DriverError):
+                admin(cur, "publishProblem", data, "admin:2", True)
+            admin(cur, "closeProblem", data, "admin:2", True)
+        assert not dashboard(cur)["reports"]
+
+
+def test_problem_retry_only_after_known_failure(db, monkeypatch):
+    from agent.tms_runtime import driver_problem
+
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    call("contact", **_call_evidence())
+    publish = Mock(side_effect=[dict(state="failed", verified=False, reason="未登记"),
+                                dict(state="verified", verified=True, guid="example-guid")])
+    monkeypatch.setattr(driver_problem, "publish", publish)
+    assert _run_problem(db) and not _run_problem(db)
+    with transaction(db) as cur:
+        ticket, = dashboard(cur)["reports"]
+        data = dict(eventId=ticket["id"], no=NO, attempt=0)
+        admin(cur, "publishProblem", data, "admin:2", True)
+        with pytest.raises(DriverError):
+            admin(cur, "publishProblem", data, "admin:2", True)
+    assert _run_problem(db) and not _run_problem(db)
+    assert publish.call_count == 2
+    with transaction(db) as cur:
+        assert not dashboard(cur)["reports"]
+
+
+def test_unknown_problem_blocks_new_description_and_other_driver(db, monkeypatch):
+    from agent.tms_runtime import driver_problem
+
+    first, second = client(db, 1), client(db, 2)
+    first("claim", orders=[dict(no=NO, version=1)])
+    first("contact", **_call_evidence())
+    publish = Mock(return_value=dict(state="unknown", verified=False))
+    monkeypatch.setattr(driver_problem, "publish", publish)
+    assert _run_problem(db)
+    first("release", orders=[dict(no=NO, version=2)])
+    second("claim", orders=[dict(no=NO, version=3)])
+    second("contact", **dict(_call_evidence("联系不上"), version=4, description="更新说明"))
+    assert not _run_problem(db)
+    with transaction(db) as cur:
+        assert {r["state"] for r in dashboard(cur)["reports"]} == {"unknown", "review"}
+    assert publish.call_count == 1
+
+
+@pytest.mark.parametrize("code,started,state", [("PLUGIN_RELEASE_HELD", None, "failed"),
+                                                  ("EXECUTION_RESOURCE_BUSY", None, "failed"),
+                                                  ("EXECUTION_RESOURCE_BUSY", "started", "unknown"),
+                                                  ("WRITE_OUTCOME_UNKNOWN", None, "unknown")])
+def test_problem_invocation_rejected_before_execution(db, code, started, state):
+    from agent.driver_reports import process_report
+
+    class Rejected:
+        async def call_business(self, **kw):
+            return dict(status="FAILED", error_code=code, started_at=started)
+
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    call("contact", **_call_evidence())
+    assert asyncio.run(process_report(partial(transaction, db), db, Rejected()))
+    with transaction(db) as cur:
+        ticket, = dashboard(cur)["reports"]
+        assert ticket["state"] == state

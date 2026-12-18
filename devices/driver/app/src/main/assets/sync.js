@@ -100,7 +100,12 @@ async function sync() {
     if(locked)return;
     const list=await request('list');
     if(locked)return;
+    const upgraded=state.problemReportProtocol!==1&&list.problemReportProtocol===1;
     update(list);
+    if(upgraded&&contacts.some(problemReport)){
+      try {await flushContacts();} catch(e){contactError=e.message;}
+      if(locked)return;
+    }
     if(contactError)networkError=contactError;
     for(const batch of state.printChecks||[]) {
       batch.orders=batch.orders.filter(o=>own().some(r=>matchesTask(o,r)));
@@ -127,9 +132,10 @@ function transferStatus() {
   const blocked=[...pending,...contacts].filter(p=>p.blocked);
   const toSend=[...pending,...contacts].filter(p=>!p.blocked);
   const waiting=state.unmatched||[];
-  return (toSend.length?btn('tab','本机待上传 '+toSend.length+' 条','wide notice-action','upload-cloud','more'):'')+
-    (blocked.length?btn('tab','上传未成功 '+blocked.length+' 条 · 查看原因','wide notice-action','alert-circle','more'):'')+
-    (waiting.length?btn('tab','待办公室认单 '+waiting.length+' 张','wide notice-action','clock','more'):'');
+  const text=[blocked.length?'上传未成功 '+blocked.length+' 条':'',
+    toSend.length?'本机待上传 '+toSend.length+' 条':'',
+    waiting.length?'待办公室认单 '+waiting.length+' 张':''].filter(Boolean).join(' · ');
+  return text?btn('transfers',text,'wide notice-action',blocked.length?'alert-circle':'upload-cloud'):'';
 }
 function pendingList() {
   const records=[...pending,...contacts].map(p=>{
@@ -137,7 +143,7 @@ function pendingList() {
     const retry=p.blocked==='RETAKE'&&row&&mine(row)&&matchesTask(p,row)&&canDeliver(row);
     const name=p.kind==='dial'?'拨号记录':p.kind==='contact'?'联系异常':'签收照片';
     return '<article class="upload-item"><b>'+esc(p.no||'待认单')+' · '+name+'</b>'+
-      (p.blocked?'<p class="warning">'+esc(p.error)+'</p>':tag(local()?'已保存':'待传','warn'))+
+      (p.blocked?'<p class="warning">'+esc(p.error)+'</p>':tag(local()?'已保存':waitingForProblemUpgrade(p)?'后台升级后补传':'待传','warn'))+
       '<div class="actions">'+(!p.kind?btn('review',p.blocked==='DRAFT'?'核对照片':'查看照片','','image',p.id):'')+
       (retry?btn('photo','重新拍照','primary','camera',p.no):
         p.blocked?btn('settled','已线下核实','','check',p.id):'')+'</div></article>';

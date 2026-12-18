@@ -10,6 +10,18 @@ from shared.finance.money import to_decimal
 from shared.waybill_codes import should_include_waybill_tracking
 
 ZONE = dt.timezone(dt.timedelta(hours=8))
+PROBLEM_TYPES = {
+    "电话不通": "联系不上收件人",
+    "联系不上": "联系不上收件人",
+    "收货人要求延迟派送": "客户要求延迟派送",
+    "改天送": "客户要求延迟派送",
+}
+PROBLEM_OWNER = "客户原因"
+PROBLEM_STATES = {
+    "review": "待办公室处理", "ready": "等待上传融辉", "sending": "正在处理",
+    "failed": "未上传，已交办公室", "unknown": "结果不明，待办公室核对", "verify": "等待回查",
+    "verified": "融辉已核实", "closed": "已结束",
+}
 ISSUES = ("电话不通", "收货人要求延迟派送", "联系不上", "客户拒收", "改天送", "地址有误", "货物异常")
 BUSY = ("waiting", "sending")
 
@@ -315,7 +327,7 @@ def lock_task(cur, no):
 
 def current(cur, no, revision, driver=None):
     task = lock_task(cur, no)
-    check(task["revision"] == revision and (not driver or task["driver_id"] == driver), "领取状态已变化，请同步清单")
+    check(task["revision"] == revision and (not driver or task["driver_id"] == driver), "接单状态已变化，请同步清单")
     found = rows(cur, numbers=[no])
     check(len(found) == 1, "该票不在大祥 S 站派送范围，请核对到货和签收状态")
     row = found[0]
@@ -323,7 +335,16 @@ def current(cur, no, revision, driver=None):
     return row
 
 
+def ensure_not_publishing(cur, no):
+    # Caller has locked driver_tasks. The worker takes the same lock before changing a report to sending.
+    cur.execute("""SELECT p.event_id FROM driver_problem_reports p JOIN driver_events e ON p.event_id=e.id
+                WHERE e.tracking_number=%s AND p.state='sending' LIMIT 1 FOR UPDATE""", (no,))
+    if cur.fetchone():
+        raise DriverError("正在核实融辉问题件，请稍后再操作", code="PROBLEM_BUSY")
+
+
 def assign(cur, row, target):
+    ensure_not_publishing(cur, row["no"])
     check(not row["proof"] and row["print"] not in BUSY, "已签收、已交照片或正在打印，不能改派")
     cur.execute(
         """UPDATE driver_tasks SET driver_id=%s,revision=revision+1,partial_claim=%s,

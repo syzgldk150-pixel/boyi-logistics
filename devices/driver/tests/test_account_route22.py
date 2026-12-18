@@ -21,7 +21,7 @@ class AccountRouteTests(unittest.TestCase):
 
     def station(self):
         self.p.evaluate("""()=>{
-          state.profile='synthetic';state.updated=Date.now();
+          state.profile='synthetic';state.name='示例司机';state.updated=Date.now();
           window.calls=[];
           window.Driver={
             vault:(s,encrypt)=>encrypt?btoa(encodeURIComponent(s)):decodeURIComponent(atob(s)),
@@ -37,7 +37,7 @@ class AccountRouteTests(unittest.TestCase):
               if (action==='monthly'){
                 if (window.failRead) return answer({error:'测试网络断开'});
                 const month=body.month;
-                const r={kind:'delivery',state:'已确认',date:month+'-01',no:'R101',name:'派件',payable:'13.2175',
+                const r={kind:'delivery',state:'已确认',date:month===feeMonth()?feeDay():month+'-01',no:'R101',name:'派件',payable:'13.2175',
                   value:'3.0000',extra:'0.1000',delivery:'10.1175',collect:'60.0000',cod:'105.70'};
                 const report={month,digest:'digest-'+month,claims:[],responses:[],unknownPayments:[],items:[r],
                   summary:{opening:'20.00',paid:'0.00',outstanding:'33.2175',accrued:'13.2175',closing:'33.2175'}};
@@ -49,8 +49,19 @@ class AccountRouteTests(unittest.TestCase):
                     delivery:null,value:null,extra:null});
                   report.carry=[{...r,no:'R103',date:'2009-11-30',payable:'20.00',delivery:'16.90'}];
                 }
+                if (window.codComplete&&report.today) {
+                  report.items[1].cod='0.0000';
+                  report.today.cod=report.items[0].cod;
+                  report.today.missingCod=0;
+                }
+                if(window.zeroFees){
+                  report.items=[{...r,payable:'0',delivery:'0',value:'0',extra:'0',collect:'0',cod:'0',state:'已付款'}];
+                  report.carry=[];
+                  report.today={...report.today,count:1,delivery:'0',value:'0',collect:'0',cod:'0',missingCod:0,
+                    pendingCount:0,pendingMissing:0,balance:'0',balanceCount:0};
+                }
                 if(window.badCounts)report.today.count++;
-                if(window.monthlyOnly){delete report.today;delete report.carry;}
+                if(window.monthlyOnly){delete report.today;delete report.carry;report.summary.outstanding='27.40';}
                 if(window.delayMonth===month){window.completeQuery=()=>answer(report);return}
                 return answer(report);
               }
@@ -58,6 +69,7 @@ class AccountRouteTests(unittest.TestCase):
                 if(window.failRefresh)window.failRead=true;
                 return answer({id:71});
               }
+              if (action==='list'&&window.syncedName)return answer({...state,name:window.syncedName});
               return answer(state);
             }};
           go('home');
@@ -66,14 +78,17 @@ class AccountRouteTests(unittest.TestCase):
     def test_account_shows_earned_pending_and_collections_by_ticket(self):
         self.station()
         self.p.set_viewport_size({"width": 320, "height": 640})
+        self.tab("more")
         self.tap("account")
         expect(self.p.locator(".balance")).to_have_text("¥33.2175")
         expect(self.p.locator(".fee-current").first).to_contain_text("1 票待计算")
-        expect(self.p.locator(".fee-pair strong")).to_have_text(["¥10.1175", "¥3.10", "¥60.00", "待核"])
-        expect(self.p.locator(".fee-current").last).to_contain_text("代收货款 1 票待核")
+        expect(self.p.locator(".fee-pair strong")).to_have_text(["¥10.1175", "¥3.10", "¥60.00"])
+        expect(self.p.locator(".fee-current").last).not_to_contain_text("代收货款")
         expect(self.p.locator(".fee-ticket")).to_have_count(2)
-        expect(self.p.locator(".fee-ticket .charge strong")).to_have_text(["¥60.00", "¥105.70", "¥0.00", "待核"])
+        expect(self.p.locator(".fee-ticket .charge strong")).to_have_text(["¥60.00", "¥105.70", "¥0.00"])
         self.snap("account-daily-small")
+        self.p.locator(".fee-current").last.evaluate("el=>el.scrollIntoView({block:'start'})")
+        self.snap("account-cod-partial")
         self.p.locator('[data-id="balance"]').click()
         expect(self.p.locator(".fee-ticket h3")).to_have_text(["R101", "R103"])
         self.p.locator('[data-act="feeItems"][data-id="pending"]').click()
@@ -82,9 +97,24 @@ class AccountRouteTests(unittest.TestCase):
         expect(self.p.locator(".fee-ticket")).to_have_count(2)
         self.snap("account-month-small")
 
+    def test_cod_positive_total_and_real_zero_are_distinct(self):
+        self.station()
+        self.p.evaluate("window.codComplete=true")
+        self.tab("more")
+        self.tap("account")
+        expect(self.p.locator(".fee-pair strong")).to_have_text(["¥10.1175", "¥3.10", "¥60.00", "¥105.70"])
+        expect(self.p.locator(".fee-ticket").first).to_contain_text("代收货款")
+        expect(self.p.locator(".fee-ticket").last).not_to_contain_text("代收货款")
+        expect(self.p.locator(".fee-ticket").last).to_contain_text("¥0.00")
+        self.p.locator(".fee-current").last.evaluate("el=>el.scrollIntoView({block:'start'})")
+        self.snap("account-cod-positive")
+        self.tap("feeMonthly")
+        expect(self.p.locator(".fee-ticket").last).not_to_contain_text("代收货款")
+
     def test_inconsistent_totals_are_not_displayed_and_old_office_explains_month_only(self):
         self.station()
         self.p.evaluate("window.badCounts=true")
+        self.tab("more")
         self.tap("account")
         expect(self.p.locator(".balance")).to_have_count(0)
         expect(self.p.locator("main")).to_contain_text("账单不完整")
@@ -96,6 +126,7 @@ class AccountRouteTests(unittest.TestCase):
 
     def test_input_month_never_confirms_old_statement_or_replays_after_success(self):
         self.station()
+        self.tab("more")
         self.tap("account")
         self.tap("feeMonthly")
         self.p.evaluate("window.delayMonth='2018-03'")
@@ -104,7 +135,7 @@ class AccountRouteTests(unittest.TestCase):
         expect(self.p.locator('[data-act="monthConfirm"]')).to_have_count(0)
         self.p.evaluate("completeQuery()")
         expect(self.p.locator("#feeMonth")).to_have_value("2018-03")
-        self.tap("refresh")
+        self.tap("account")
         expect(self.p.locator("main")).to_contain_text("正在查询 2018-03")
         self.p.evaluate("()=>{window.delayMonth=null;completeQuery()}")
         self.tap("monthConfirm")
@@ -113,7 +144,7 @@ class AccountRouteTests(unittest.TestCase):
         self.tap("monthSubmit")
         expect(self.p.locator("#feeError")).to_contain_text("重新核对")
         self.tap("close")
-        self.tap("refresh")
+        self.tap("account")
         self.p.evaluate("window.failRefresh=true")
         self.tap("monthConfirm")
         self.tap("monthSubmit")
