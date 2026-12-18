@@ -1,49 +1,93 @@
 'use strict';
 // Real driver preferences contain order numbers and addresses and share the account cache's vault.
 const routeCache = () => local()?'practiceRoute22':'driverRoute22';
-const routeMember = r => JSON.stringify([r.no,r.version,r.address,r.lng,r.lat]);
-const planKey = groups => JSON.stringify(groups.map(g=>g.map(routeMember)));
+// Coordinates can be corrected mid-trip. They invalidate navigation, not the driver's order.
+const routeMember = r => JSON.stringify([r.no,r.version,stopAddress(r)]);
+const planKey = groups => JSON.stringify(groups.map(g=>g.map(r=>
+  [r.no,r.version,r.address,r.lng,r.lat,r.conflictingPoint,r.total,r.arrived])));
+let routeView=null, mapView=null;
 function clearRoutePlan() {
-  road=null;
+  road=routeView=mapView=null;
   order='';
   localStorage.removeItem('first');
   localStorage.removeItem('practiceRoute22');
   localStorage.removeItem('driverRoute22');
-  mapChoices.rows=[];
 }
 function loadRoutePlan() {
   if (road?.profile===state.profile) return road;
+  road=null;
   localStorage.removeItem('first');
   const saved=localStorage.getItem(routeCache());
   if (!saved) return null;
   try {
     const plan=JSON.parse(local()?saved:vault(saved,false));
-    if (plan.profile===state.profile && Array.isArray(plan.keys)) return road=plan;
+    if (plan.profile===state.profile && Array.isArray(plan.keys)) {
+      // 2.2 also stored longitude and latitude after the first three fields.
+      plan.keys=plan.keys.map(key=>{
+        const [no,version,address]=JSON.parse(key);
+        return routeMember({no,version,address});
+      });
+      return road=plan;
+    }
   } catch {
     flash('上次的路线顺序无法读取，请重新安排',true);
   }
   localStorage.removeItem(routeCache());
   return null;
 }
-function saveRoutePlan(groups,kind) {
-  const next={profile:state.profile,kind,keys:groups.flat().map(routeMember)};
+function saveRoutePlan(groups,kind,explicit=false) {
+  const keys=groups.flat().map(routeMember);
+  if (road?.profile===state.profile && road.kind===kind && keys.length===road.keys.length &&
+      keys.every((key,i)=>key===road.keys[i])) return;
+  const next={profile:state.profile,kind,keys};
   const text=JSON.stringify(next);
-  localStorage.setItem(routeCache(),local()?text:vault(text,true));
+  try {
+    localStorage.setItem(routeCache(),local()?text:vault(text,true));
+  } catch {
+    // The home screen must remain usable if the device cannot persist an automatic suggestion.
+    if (explicit) throw Error('路线未能保存，请检查手机存储空间');
+    flash('路线仅在本次打开时有效，请检查手机存储空间',true);
+  }
   road=next;
 }
 function route() {
-  const groups=stops(ready(),order);
+  const groups=stops(routeReady(),order);
   const plan=loadRoutePlan();
-  if (!plan) return groups;
-  const ranks=new Map(plan.keys.map((key,i)=>[key,i]));
-  // Signing or releasing one parcel must not reset the other stops, including a shared address.
-  const rank=g=>g.reduce((best,r)=>Math.min(best,ranks.get(routeMember(r))??Infinity),Infinity);
-  if (!groups.some(g=>Number.isFinite(rank(g)))) {
+  if (!groups.length) {
+    if (plan) localStorage.removeItem(routeCache());
     road=null;
-    localStorage.removeItem(routeCache());
     return groups;
   }
-  return groups.sort((a,b)=>rank(a)-rank(b));
+  const ranks=new Map(plan?.keys.map((key,i)=>[key,i]));
+  const rank=g=>g.reduce((best,r)=>Math.min(best,ranks.get(routeMember(r))??Infinity),Infinity);
+  const sameTrip=groups.some(g=>Number.isFinite(rank(g)));
+  let kind=sameTrip?plan.kind:'preview';
+  // Recompute while loading the van. Once a stop is delivered (even offline or removed
+  // from the next server list), keep the remaining trip instead of starting from row one.
+  if (sameTrip && kind==='preview') {
+    const present=new Set(state.rows.map(r=>r.no));
+    if (own().some(r=>delivered(r)&&ranks.has(routeMember(r))) ||
+        plan.keys.some(key=>!present.has(JSON.parse(key)[0]))) kind='started';
+  }
+  if (kind!=='preview') groups.sort((a,b)=>rank(a)-rank(b));
+  saveRoutePlan(groups,kind);
+  return groups;
+}
+function routeSnapshot(groups,source) {
+  return {profile:state.profile,tab,source,key:planKey(groups)};
+}
+function displayRoute() {
+  const groups=route();
+  routeView=routeSnapshot(groups,'route');
+  return groups;
+}
+const poolStops=()=>stops(available().filter(r=>!delivered(r)));
+function currentStops(view) {
+  const message='站点已更新，请核对后重新操作';
+  if (!view || locked || view.profile!==state.profile || view.tab!==tab) throw Error(message);
+  const groups=view.source==='pool'?poolStops():route();
+  if (view.key!==planKey(groups)) throw Error(message);
+  return groups;
 }
 function roadLimit(groups) {
   if (groups.length<2) return '两站以上可按道路距离排序';
@@ -70,18 +114,20 @@ function routeStation(group,index,total) {
     ${group.map(routeTicket).join('')}</section>`;
 }
 function routes() {
-  const groups=route(),tickets=groups.flat();
-  const waiting=own().filter(r=>!delivered(r)&&!inScope(r,'pending'));
+  const groups=displayRoute(),tickets=groups.flat();
+  const waiting=own().filter(r=>!delivered(r)&&!toRetake(r)&&!inScope(r,'pending'));
   const paused=waiting.length?`<section class="card route-paused">
     <div class="row"><h2>暂停派送 · ${waiting.length} 票</h2>${btn('details','查看异常','link','chevron-right','check')}</div>
     ${waiting.map(r=>`<div class="row"><span>${esc(r.no)}<br>${esc(r.issue||'件数未齐或待核')}</span>
       ${btn('cargo','查看','link','',r.no)}</div>`).join('')}</section>`:'';
   const limit=roadLimit(groups);
-  const previous=new Set(road?.keys);
-  const mode=!road?'按点位远近建议顺序':road.kind==='amap'?'按高德驾车距离建议顺序':'已按你的顺序安排';
+  const located=groups.filter(([r])=>point(r)).length;
+  const mode=road?.kind==='manual'?'已按你的顺序安排':road?.kind==='amap'?'按上次高德驾车距离排序':
+    road?.kind==='started'?'保留出发时的建议顺序':!located?'目前按清单顺序':
+    located<groups.length?'按点位远近建议顺序，未定位站点排在后面':'按点位远近建议顺序';
   return title('我的路线',btn('map','地图','link','map','',!groups.length))+
     `<p class="route-count">${groups.length} 站 · ${tickets.length} 票待送${waiting.length?' · '+waiting.length+' 票暂停':''}</p>`+
-    (groups.length>1?`<p class="minor">${mode}${road&&tickets.some(r=>!previous.has(routeMember(r)))?'，新增站点排在最后':''}。</p>
+    (groups.length>1?`<p class="minor">${mode}。</p>
       ${!local()?(limit?`<p class="minor">${limit}</p>`:btn('road','从第一站起按道路距离排序','wide route-road','navigation')):''}`:'')+
     groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
     (groups.length||waiting.length?'':`<section class="card empty"><h2>暂无待送货物</h2>
@@ -108,10 +154,13 @@ function routeOverview(points) {
       <text y="5" text-anchor="middle">${p.index}${p.count>1?'+':''}</text></g>`).join('')}</svg>
     <p class="minor">位置示意 · 上北下南${labels.length<points.length?' · + 表示附近还有站点':''}。实际道路请看高德。</p>`;
 }
-function mapChoices(groups) {
-  const rows=groups.map(([r],i)=>({...r,stopNumber:i+1}));
-  const located=rows.filter(point).map(({lng,lat,stopNumber})=>({lng,lat,stopNumber}));
-  mapChoices.rows=located;
+function locatedStops(groups) {
+  return groups.map(([r],i)=>({lng:r.lng,lat:r.lat,stopNumber:i+1})).filter(point);
+}
+function mapChoices(groups,source) {
+  const rows=groups.map(([r])=>r);
+  const located=locatedStops(groups);
+  mapView=routeSnapshot(groups,source);
   const partial=groups.map(g=>g.filter(r=>!complete(r)).length);
   const batches=[];
   for (let i=0;i<located.length;i+=10) {
@@ -127,23 +176,27 @@ function mapChoices(groups) {
       ${btn('nav',point(r)?'导航':hasAddress(r)?'查地址':'待核','link','',r.no,!point(r)&&!hasAddress(r))}</div>`).join('')}`);
 }
 async function routeAction(action,id) {
-  if (action==='poolmap') return mapChoices(stops(available()));
-  if (action==='map') return mapChoices(route());
+  if (action==='poolmap') return mapChoices(poolStops(),'pool');
+  if (action==='map') return mapChoices(currentStops(routeView),'route');
   if (action==='points') {
-    const url=amapMarkers(mapChoices.rows.slice(+id*10,+id*10+10));
+    const groups=currentStops(sheet.open?mapView:null);
+    const located=locatedStops(groups);
+    const url=amapMarkers(located.slice(+id*10,+id*10+10));
     sheet.close();
     return outside(url);
   }
   if (action==='nav') {
-    const row=find(id);
-    if (!row) throw Error('这票货物已变更，请刷新清单');
-    const groups=mine(row)?route():stops(available());
-    const station=groups.find(g=>g.some(r=>r.no===id))?.[0];
-    const url=amapUrl([station||row]);
+    const view=sheet.open?mapView:routeView;
+    const groups=currentStops(view);
+    const station=groups.find(([r])=>r.no===id)?.[0];
+    if (!station) throw Error('站点已更新，请核对后重新操作');
+    const url=amapUrl([station]);
     if (sheet.open) sheet.close();
-    return outside(url);
+    const opened=outside(url);
+    if (opened && point(station) && view.source==='route' && road?.kind==='preview') saveRoutePlan(groups,'started');
+    return opened;
   }
-  const groups=route();
+  const groups=currentStops(routeView);
   if (action==='road') {
     const reason=roadLimit(groups);
     if (local()||reason) throw Error(reason||'请登录后使用高德道路排序');
@@ -153,7 +206,7 @@ async function routeAction(action,id) {
     const sorted=answer.ids;
     if (!Array.isArray(sorted)||sorted[0]!==ids[0]||sorted.length!==ids.length||
         new Set(sorted).size!==ids.length||!sorted.every(no=>ids.includes(no))) throw Error('规划结果不完整，路线未变更');
-    saveRoutePlan(sorted.map(no=>groups[ids.indexOf(no)]),'amap');
+    saveRoutePlan(sorted.map(no=>groups[ids.indexOf(no)]),'amap',true);
     render();
     return;
   }
@@ -161,7 +214,7 @@ async function routeAction(action,id) {
   const next=action==='first'?0:index+(action==='stopUp'?-1:1);
   if (index<0||next<0||next>=groups.length) throw Error('站点已变化，请刷新路线');
   groups.splice(next,0,...groups.splice(index,1));
-  saveRoutePlan(groups,'manual');
+  saveRoutePlan(groups,'manual',true);
   render();
   document.querySelectorAll('.route-stop')[next]?.scrollIntoView({block:'start'});
   flash('已调到第 '+(next+1)+' 站');

@@ -38,11 +38,12 @@ const complete = r => Number.isInteger(r.total) && r.total > 0 && r.arrived === 
 const point = r => Number.isFinite(r.lng) && Number.isFinite(r.lat) && r.lng > 0 && r.lat > 0 &&
   r.lng <= 180 && r.lat <= 90;
 const hasAddress = r => !!r.address?.trim() && r.address.trim()!=='地址待核';
+const stopAddress = r => hasAddress(r) ? r.address.trim().replace(/\s+/g,' ') : '';
 function stops(rows, first) {
   const groups = new Map();
   for (const r of rows) {
     // Missing addresses must not merge unrelated parcels. Keep building and unit numbers intact.
-    const key = hasAddress(r) ? 'address:'+r.address.trim().replace(/\s+/g,' ') : 'bill:'+r.no;
+    const key = hasAddress(r) ? 'address:'+stopAddress(r) : 'bill:'+r.no;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   }

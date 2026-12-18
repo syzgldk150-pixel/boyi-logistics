@@ -42,10 +42,16 @@ const find = no => state.rows.find(r=>r.no===no);
 const own = () => state.rows.filter(mine);
 const matchesTask = (item,r) => item.no===r.no&&item.version===r.version;
 const hasLocal = r => pending.some(p=>matchesTask(p,r)&&!p.blocked);
-const toRetake = r => r.retakeReason || pending.find(p=>matchesTask(p,r)&&p.blocked==='RETAKE')?.error;
 const delivered = r => r.signed || r.hasProof || r.proof || hasLocal(r);
+function toRetake(r) {
+  if (delivered(r)) return '';
+  const rejected=pending.find(p=>matchesTask(p,r)&&p.blocked==='RETAKE');
+  return r.retakeReason || rejected?.error || (rejected || r.proofState==='retake'?'请重新拍照':'');
+}
 const canDeliver = r => complete(r) && !r.issue && !delivered(r);
+// A returned photo can be taken again without sending the driver back to that address.
 const ready = () => own().filter(canDeliver);
+const routeReady = () => own().filter(r=>inScope(r,'pending'));
 const available = () => state.rows.filter(r=>!r.owner);
 let scope='all';
 const scopeNames={all:'已接单',signed:'已签收',pending:'待送达',check:'异常',saved:'已拍照',uploads:'待上传',due:'应签临期',retake:'需重拍',processing:'已上传待核实'};
@@ -55,7 +61,7 @@ const needsCheck=r=>!!(r.issue||toRetake(r)||printCheck(r)||['unknown','failed']
 function inScope(r,key) {
   switch(key) {
     case 'signed': return !!r.signed;
-    case 'pending': return canDeliver(r);
+    case 'pending': return canDeliver(r)&&!toRetake(r);
     case 'check': return needsCheck(r);
     case 'uploads': return hasLocal(r);
     case 'processing': return !r.signed&&(r.hasProof||r.proof);
@@ -269,7 +275,7 @@ function stopTicket(r) {
   </article>`;
 }
 function home() {
-  const next=route()[0],list=own();
+  const next=displayRoute()[0],list=own();
   const count=key=>list.filter(r=>inScope(r,key)).length;
   const stats=['all','signed','pending','check'].map(key=>{
     const n=count(key);
@@ -286,12 +292,14 @@ function home() {
     ${alerts}${transferStatus()}
     ${next?`<section class="card next">
       <div class="row"><h2>${ico('map-pin')} 下一站 · ${next.length} 票</h2>
-        ${btn('nav',point(next[0])?'开始导航':'查地址','primary nav-start','navigation',next[0].no)}</div>
+        ${point(next[0])||hasAddress(next[0])?
+          btn('nav',point(next[0])?'开始导航':'查地址','primary nav-start',point(next[0])?'navigation':'search',next[0].no):
+          tag('请联系办公室核实地址','warn')}</div>
       <h3>${esc(next[0].address||'地址待核')}</h3>
       ${next.map(stopTicket).join('')}</section>
     `:
     `<section class="card empty">${ico('truck',38)}<h2>${list.length?'暂无可送的货物':'还没有接单'}</h2>
-     <p>${list.length?'在「已接单」查看未到齐、暂停派送或已交照片的货物。':'到「待派」扫码或点单接单，再到「已接单」批量打印。'}</p></section>`}
+     <p>${list.some(toRetake)?'有照片需要重拍，请点上方「需重拍」查看原因。':list.length?'在「已接单」查看未到齐、暂停派送或已交照片的货物。':'到「待派」扫码或点单接单，再到「已接单」批量打印。'}</p></section>`}
     ${local()?'<p class="hint">体验数据仅保存在此手机，不发出真实打印或签收。</p>':''}`;
 }
 function listCards() {
@@ -388,7 +396,9 @@ function go(t,view='all') {
   else profileSummary=null;
 }
 function outside(url) {
-  if (!window.Driver || !Driver.open(url)) flash('请在手机上检查地图或拨号应用',true);
+  const opened=!!window.Driver?.open(url);
+  if (!opened) flash('请在手机上检查地图或拨号应用',true);
+  return opened;
 }
 async function transact(action,rows,reprint=false,reason='',batch=null) {
   if (syncing) throw Error('正在同步，请稍后再试');

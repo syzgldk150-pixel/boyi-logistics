@@ -21,8 +21,8 @@ from agent.driver_fees import estimates
 from agent.driver_worker import run_once, transaction, suggestions
 from agent.tms_runtime import driver_delivery as tms
 from console.services.driver_delivery import admin, dashboard, mobile
-from shared.driver_dispatch import DriverError, STATION, Unbound, ZONE, digest, proof_identity
-from shared.driver_maps import road_order
+from shared.driver_dispatch import DriverError, STATION, Unbound, ZONE, digest, proof_identity, rows as driver_rows
+from shared.driver_maps import locate_pending, road_order
 from shared.finance.delivery_bills import parse_rule_form
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,9 +155,12 @@ def test_road(monkeypatch):
     def fake(api, **p):
         assert api == "distance" and p["type"] == 1 and len(p["origins"].split("|")) == 2
         return {
+            "status": "1",
+            "info": "OK",
+            "infocode": "10000",
             "results": [
-                {"origin_id": 1, "distance": 100 if "111.02" in p["destination"] else 10},
-                {"origin_id": 2, "distance": 50},
+                {"origin_id": 1, "dest_id": 1, "distance": 100 if "111.02" in p["destination"] else 10},
+                {"origin_id": 2, "dest_id": 1, "distance": 50},
             ]
         }
 
@@ -243,6 +246,45 @@ def client(db, n):
             return mobile(c, action, data, "Bearer " + reply["session"])
 
     return call
+
+
+def test_geocoding_isolates_bad_address_and_preserves_office_correction(db, monkeypatch):
+    # Exercise the real arrival projection and locked writeback on the disposable MySQL socket.
+    connect = partial(transaction, db)
+    with connect() as cur:
+        for no, address in [(PART, "示例路甲"), (NO, "示例路乙")]:
+            cur.execute("UPDATE arrival_stat_items SET recipient_address=%s WHERE tracking_number=%s", (address, no))
+    calls = []
+
+    def fake(api, *, address, city):
+        assert api == "geocode/geo" and city == "邵阳市"
+        calls.append(address)
+        if address == "示例路甲":
+            raise DriverError("模拟高德查询失败")
+        if address == "示例路丙":
+            with connect() as cur:
+                admin(cur, "location", dict(no=NO, version=1, lng=111.56, lat=27.2), "desk", True)
+        return {"status": "1", "info": "OK", "count": "1", "geocodes": [
+            {"city": "邵阳市", "level": "门牌号", "location": "111.45,27.25"}
+        ]}
+
+    monkeypatch.setenv("AMAP_WEB_SERVICE_KEY", "mock")
+    monkeypatch.setattr("shared.driver_maps.amap", fake)
+    monkeypatch.setattr("shared.driver_maps.time.sleep", lambda _: None)
+    locate_pending(connect, driver_rows)
+    locate_pending(connect, driver_rows)
+    assert calls == ["示例路甲", "示例路乙"]
+    with connect() as cur:
+        by_no = {r["no"]: r for r in driver_rows(cur)}
+        assert by_no[PART]["lng"] is None and by_no[PART]["lat"] is None
+        assert (by_no[NO]["lng"], by_no[NO]["lat"]) == (111.45, 27.25)
+        cur.execute("UPDATE arrival_stat_items SET recipient_address='示例路丙' WHERE tracking_number=%s", (NO,))
+    # The changed address is eligible right away, but a simultaneous manual pin takes precedence.
+    locate_pending(connect, driver_rows)
+    assert calls == ["示例路甲", "示例路乙", "示例路丙"]
+    with connect() as cur:
+        corrected = driver_rows(cur, numbers=[NO])[0]
+        assert (corrected["lng"], corrected["lat"]) == (111.56, 27.2)
 
 
 def test_tracking_problem_rows_require_complete_exact_results(monkeypatch):

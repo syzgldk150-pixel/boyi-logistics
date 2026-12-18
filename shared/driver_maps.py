@@ -6,7 +6,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from shared.driver_dispatch import DriverError, check, complete, lock_task
+from shared.driver_dispatch import DriverError, check, complete, current
 
 
 def amap(api, **params):
@@ -16,71 +16,163 @@ def amap(api, **params):
         with urlopen(
             "https://restapi.amap.com/v3/" + api + "?" + urlencode(dict(params, key=key)), timeout=3
         ) as response:
-            payload = json.load(response)
-        check(payload.get("status") == "1", "高德暂时无法规划，请稍后再试")
-        return payload
+            return json.load(response)
     except Exception:
         raise DriverError("高德查询失败，路线未变更") from None
+
+
+def _results(data, field):
+    check(
+        isinstance(data, dict)
+        and str(data.get("status")) == "1"
+        and data.get("info", "OK") == "OK"
+        and str(data.get("infocode", "10000")) == "10000"
+        and isinstance(data.get(field), list)
+        and ("count" not in data or str(data["count"]) == str(len(data[field]))),
+        "高德返回异常，请稍后再试",
+    )
+    return data[field]
+
+
+def _awaiting_delivery(row):
+    return not (
+        row["proof"]
+        or row.get("signed")
+        or row.get("hasProof")
+        or row.get("retakeReason")
+        or row.get("proofState") == "retake"
+    )
+
+
+def _unlocated(row):
+    return (
+        row["lng"] is None
+        and row["lat"] is None
+        and row["address"]
+        and row["address"] != "地址待核"
+        and _awaiting_delivery(row)
+    )
+
+
+def _candidates(cur, projection):
+    cur.execute("""SELECT tracking_number,location,geo_at,geo_at>UTC_TIMESTAMP()-INTERVAL 10 MINUTE AS cooling
+                   FROM driver_tasks WHERE geo_at>UTC_TIMESTAMP()-INTERVAL 1 DAY""")
+    recent = {r["tracking_number"]: r for r in cur.fetchall()}
+    fresh, retries = [], []
+    for row in projection(cur):
+        if not _unlocated(row):
+            continue
+        task = recent.get(row["no"])
+        old = json.loads(task["location"] or "{}") if task else {}
+        if old.get("address") != row["address"] or old.get("version") != row["version"]:
+            fresh.append(row.copy())
+        elif old.get("retry") and not task["cooling"]:
+            retries.append(row.copy())
+    # An outage or repeatedly malformed address must not consume every subsequent batch.
+    retries.sort(key=lambda r: recent[r["no"]]["geo_at"])
+    return (fresh + retries)[:10]
+
+
+def _locate(address):
+    points = _results(amap("geocode/geo", address=address, city="邵阳市"), "geocodes")
+    if len(points) != 1:
+        return {}
+    point = points[0]
+    check(isinstance(point, dict))
+    if point.get("city") != "邵阳市" or point.get("level") not in (
+        "门牌号",
+        "兴趣点",
+        "小区",
+        "建筑物",
+        "园区",
+        "村庄",
+    ):
+        return {}
+    check(isinstance(point.get("location"), str))
+    lng, lat = map(float, point["location"].split(","))
+    if 109 < lng < 113 and 25 < lat < 29:
+        return {"lng": lng, "lat": lat}
+    return {}
 
 
 def locate_pending(connection, projection):
     if not os.getenv("AMAP_WEB_SERVICE_KEY"):
         return
     with connection() as cur:
-        cur.execute("SELECT tracking_number FROM driver_tasks WHERE geo_at>UTC_TIMESTAMP()-INTERVAL 1 DAY")
-        seen = {r["tracking_number"] for r in cur.fetchall()}
-        candidates = [
-            r
-            for r in projection(cur)
-            if not r["lng"] and r["address"] != "地址待核" and not r["proof"] and r["no"] not in seen
-        ][:10]
+        candidates = _candidates(cur, projection)
     for row in candidates:
-        address = row["address"]
+        address, no, revision = row["address"], row["no"], row["version"]
+        geo = dict(address=address, version=revision)
         try:
-            points = amap("geocode/geo", address=address, city="邵阳市")["geocodes"]
-            geo = None
-            if (
-                len(points) == 1
-                and points[0].get("city") == "邵阳市"
-                and points[0].get("level") in ("门牌号", "兴趣点", "小区", "建筑物", "园区", "村庄")
-            ):
-                lng, lat = map(float, points[0]["location"].split(","))
-                if 109 < lng < 113 and 25 < lat < 29:
-                    geo = json.dumps(dict(address=address, lng=lng, lat=lat))
-        except (DriverError, ValueError, KeyError, TypeError):
-            return
-        with connection() as cur:
-            task = lock_task(cur, row["no"])
-            old = json.loads(task["location"] or "{}")
-            if old.get("address") != address:
+            geo.update(_locate(address))
+        except ValueError:  # Includes DriverError from the API and malformed coordinate strings.
+            geo["retry"] = True
+        finally:
+            time.sleep(0.25)
+        try:
+            with connection() as cur:
+                live = current(cur, no, revision)
+                if not _unlocated(live) or live["address"] != address or live["driverId"] != row["driverId"]:
+                    continue
                 cur.execute(
-                    "UPDATE driver_tasks SET location=%s,geo_at=UTC_TIMESTAMP() WHERE tracking_number=%s",
-                    (geo, row["no"]),
+                    """UPDATE driver_tasks SET location=%s,geo_at=UTC_TIMESTAMP()
+                       WHERE tracking_number=%s AND revision=%s AND proof_id IS NULL""",
+                    (json.dumps(geo), no, revision),
                 )
-        time.sleep(0.25)
+        except DriverError:
+            # An assignment change or an order leaving the station invalidates this lookup only.
+            continue
+
+
+def _positive(value):
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
+        value = int(value)
+    check(type(value) is int and value > 0, "道路距离数据异常，请核对")
+    return value
 
 
 def road_order(rows, data):
-    ids = data.get("ids")
-    check(isinstance(ids, list) and 2 <= len(ids) <= 10 and len(set(ids)) == len(ids), "道路排序支持 2 至 10 站")
-    stops = {
-        r["no"]: f"{r['lng']:.6f},{r['lat']:.6f}"
-        for r in rows
-        if r["owner"] == "me" and r["lng"] and r["lat"] and complete(r) and not r["proof"] and not r["issue"]
-    }
-    check(all(n in stops for n in ids), "请先核实所有站点的坐标")
+    ids = data.get("ids") if isinstance(data, dict) else None
+    check(
+        isinstance(ids, list)
+        and 2 <= len(ids) <= 10
+        and all(isinstance(n, str) and n.strip() for n in ids)
+        and len(set(ids)) == len(ids),
+        "道路排序支持 2 至 10 站",
+    )
+    stops = {}
+    for row in rows:
+        no = row["no"]
+        if no not in ids:
+            continue
+        lng, lat = row["lng"], row["lat"]
+        check(
+            no not in stops
+            and row["owner"] == "me"
+            and complete(row)
+            and _awaiting_delivery(row)
+            and not row["issue"]
+            and type(lng) in (int, float)
+            and 73 < lng < 136
+            and type(lat) in (int, float)
+            and 3 < lat < 54,
+            "请先核实所有站点的坐标和派送状态",
+        )
+        stops[no] = f"{lng:.6f},{lat:.6f}"
+    check(len(set(stops.values())) == len(ids), "站点坐标缺失或重合，请先核实")
     matrix = {}
     for dest in ids[1:]:
         sources = [x for x in ids if x != dest]
         result = amap("distance", origins="|".join(stops[x] for x in sources), destination=stops[dest], type=1)
-        for line in result.get("results", []):
-            index = int(line["origin_id"]) - 1
-            check(
-                0 <= index < len(sources) and not line.get("info") and int(line["distance"]) > 0,
-                "有站点无法驾车到达，请核对",
-            )
-            matrix[sources[index], dest] = int(line["distance"])
-        check(all((s, dest) in matrix for s in sources), "道路距离不完整")
+        lines = _results(result, "results")
+        check(len(lines) == len(sources), "道路距离不完整")
+        for line in lines:
+            check(isinstance(line, dict) and "info" not in line and "code" not in line, "有站点无法驾车到达，请核对")
+            index = _positive(line.get("origin_id")) - 1
+            check(_positive(line.get("dest_id")) == 1 and index < len(sources), "道路距离与站点不符")
+            pair = (sources[index], dest)
+            check(pair not in matrix, "道路距离包含重复站点")
+            matrix[pair] = _positive(line.get("distance"))
         time.sleep(0.22)
     route = [ids[0]]
     rest = ids[1:]

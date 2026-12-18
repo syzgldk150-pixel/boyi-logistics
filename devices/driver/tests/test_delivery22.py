@@ -217,6 +217,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.p.evaluate("[contacts.length, pending.length, calls.filter(c=>c[0]==='contact').length]"),
                          [1, 1, 2])
         self.assertTrue(self.p.evaluate("ready().includes(own()[0])"))
+        self.assertFalse(self.p.evaluate("routeReady().includes(own()[0])"))
+        self.assertEqual(self.p.evaluate("route().flat().map(r=>r.no)"), ["R00000002190"])
         self.tab("basket")
         expect(self.p.locator(".card").first).to_contain_text("签名不清晰")
         expect(self.p.get_by_text("重新拍照", exact=True)).to_be_in_viewport()
@@ -226,6 +228,44 @@ class DeliveryTests(unittest.TestCase):
           await loadPending();
         }""")
         self.assertEqual(self.p.evaluate("pending.map(p=>p.sign)"), ["new"])
+
+    def test_retake_alert_does_not_send_driver_back_to_customer(self):
+        self.station()
+        self.p.evaluate('''()=>{
+          state.rows[0].retakeReason='请拍全签字栏';
+          state.rows[0].proofState='retake';
+          go('home')
+        }''')
+        expect(self.p.locator(".stats strong")).to_have_text(["1", "0", "0", "1"])
+        expect(self.p.locator(".next")).to_have_count(0)
+        expect(self.p.locator("[data-act=nav]")).to_have_count(0)
+        self.snap("route-retake-home")
+        self.tab("route")
+        expect(self.p.locator(".route-stop,.route-paused")).to_have_count(0)
+        self.tab("home")
+        self.p.get_by_role("button", name="需重拍 1 票").click()
+        expect(self.p.locator("main")).to_contain_text("请拍全签字栏")
+        expect(self.p.get_by_role("button", name="重新拍照")).to_be_enabled()
+        self.p.evaluate('''async()=>{
+          await saveCapture({id:randomId(),profile:state.profile,no:own()[0].no,version:own()[0].version,sign:'new'});
+          await loadPending();go('home');
+        }''')
+        expect(self.p.locator('[data-act=details][data-id=retake],.next')).to_have_count(0)
+
+    def test_no_navigation_until_an_address_or_location_is_available(self):
+        self.station()
+        self.p.set_viewport_size({"width": 320, "height": 568})
+        self.p.evaluate('''()=>{
+          Object.assign(own()[0], {address:'地址待核',lng:null,lat:null});
+          go('home');
+        }''')
+        expect(self.p.locator(".next")).to_contain_text("请联系办公室核实地址")
+        expect(self.p.locator(".next [data-act=nav]")).to_have_count(0)
+        self.snap("route-address-missing")
+        self.p.evaluate("()=>{own()[0].address='示例路 3 号';render()}")
+        expect(self.p.locator(".next [data-act=nav]")).to_have_text("查地址")
+        self.tap("nav")
+        self.assertIn("/search?keyword=示例路 3 号", self.p.evaluate("decodeURIComponent(lastURL)"))
 
     def test_session_loss_during_second_photo_keeps_draft(self):
         self.station("""if(action==='list'&&calls.length===1)return answer({expired:true,error:'登录已失效'});""")
