@@ -33,7 +33,8 @@ def check_amap(data):
     check(
         isinstance(data, dict)
         and str(data.get("status")) == "1"
-        and data.get("info", "OK") == "OK"
+        # AMap returns "ok" for GPS conversion and "OK" for driving distances.
+        and data.get("info", "OK") in ("OK", "ok")
         and str(data.get("infocode", "10000")) == "10000",
         "高德返回异常，请稍后再试",
     )

@@ -31,11 +31,12 @@ def point(i):
     return {"lng": 111 + i / 1000, "lat": 27, "no": f"SYNTH{i}", "recipient": "模拟站点"}
 
 
-def test_gps_conversion_precision_and_minimal_payload(monkeypatch):
+@pytest.mark.parametrize("info", ["ok", "OK"])
+def test_gps_conversion_precision_and_minimal_payload(monkeypatch, info):
     def fake(api, **payload):
         assert api == "assistant/coordinate/convert"
         assert payload == {"locations": "111.123457,27.000000", "coordsys": "gps"}
-        return {"status": "1", "info": "OK", "locations": "111.123999510,26.997983001"}
+        return {"status": "1", "info": info, "infocode": "10000", "locations": "111.123999510,26.997983001"}
 
     monkeypatch.setattr(maps, "amap", fake)
     origin = trip.phone_origin(111.1234567, 27)
