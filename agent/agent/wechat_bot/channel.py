@@ -71,6 +71,18 @@ def _tracked_send(function):
     return tracked
 
 
+def _confirmed_poll(response: dict) -> bool:
+    """iLink can omit both success codes, including on an empty long poll."""
+    cursor = response.get("get_updates_buf")
+    if "ret" not in response:
+        # Only the complete batch envelope can establish implicit success.
+        return ("errcode" not in response and isinstance(response.get("msgs"), list)
+                and isinstance(cursor, str) and bool(cursor.strip()))
+    return (type(response["ret"]) is int and response["ret"] == 0
+            and ("msgs" in response or bool(cursor))
+            and ("get_updates_buf" not in response or isinstance(cursor, str)))
+
+
 class WeChatConsumerLease:
     """MySQL named lock held on one raw (never pooled) connection."""
 
@@ -369,11 +381,7 @@ class WeChatChannelRuntime:
             failures = 0
             self._batches += 1
             try:
-                if self._persistent_poll and (
-                    type(ret) is not int or ret != 0
-                    or ("msgs" not in response and not response.get("get_updates_buf"))
-                    or ("get_updates_buf" in response and not isinstance(response["get_updates_buf"], str))
-                ):
+                if self._persistent_poll and not _confirmed_poll(response):
                     raise UnconfirmedDelivery("Missing WeChat poll confirmation")
                 if self._lease is not None and response.get("msgs"):
                     async with self._lease_lock:

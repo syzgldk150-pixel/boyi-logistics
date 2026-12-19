@@ -65,13 +65,14 @@ def setup(tmp_path, monkeypatch):
                            inbox=store, owner=owner)
 
 
-async def poll_one(setup, *, images=False):
+async def poll_one(setup, *, images=False, implicit=False):
     async def get(*args, **kwargs):
         setup.gateway._stopping = True
         item = ({"type": 2, "image_item": {"unused": True}} if images
                 else {"type": 1, "text_item": {"text": "isolated inbound"}})
         message = dict(message_id="stable", from_user_id="owner", message_type=1, item_list=[item])
-        return {"ret": 0, "get_updates_buf": "cursor-2", "msgs": [message, message]}
+        batch = {"get_updates_buf": "cursor-2", "msgs": [message, message]}
+        return batch if implicit else dict(batch, ret=0)
 
     setup.client.get_updates = get
     await setup.gateway._poll(ROW)
@@ -91,14 +92,15 @@ async def receive(setup, **kwargs):
 
 
 @pytest.mark.parametrize("images", [False, True])
-def test_persistent_poll_waits_for_activated_agent_and_deduplicates_batch(setup, images):
+@pytest.mark.parametrize("implicit", [False, True])
+def test_persistent_poll_waits_for_activated_agent_and_deduplicates_batch(setup, images, implicit):
     async def run():
         assert await setup.sender.prepare_for_activation()
         assert setup.sender.reader.task is None
         # Freeze the old slot before an event arrives. The same long poll and
         # MySQL owner remain in place while the new slot prepares.
         assert await setup.sender.freeze_for_handover() == {}
-        task = await receive(setup, images=images)
+        task = await receive(setup, images=images, implicit=implicit)
         assert not await setup.sender.reader.deliver_one()
         assert (await setup.gateway.release_blockers())["wechat_batches"] == 1
         assert (await setup.sender.release_blockers())["wechat_receipts"] == 1
@@ -203,6 +205,33 @@ def test_standalone_roles_cannot_bootstrap_in_agent_or_implicit_mode(monkeypatch
         with pytest.raises(GatewayUnavailable):
             feishu_gateway.main() if role == "feishu" else asyncio.run(gateway.serve())
     loader.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [None, {"ret": None}, {"ret": False}, {"errcode": None},
+                                     {"msgs": None}, {"get_updates_buf": ""}, {"get_updates_buf": 1},
+                                     {"get_updates_buf": " "}, "no_messages", "no_cursor"])
+def test_implicit_poll_success_requires_a_complete_batch(setup, change):
+    async def run():
+        batch = {"msgs": [], "get_updates_buf": "next"}
+        if change == "no_messages":
+            del batch["msgs"]
+        elif change == "no_cursor":
+            del batch["get_updates_buf"]
+        elif change:
+            batch.update(change)
+
+        async def poll(*args, **kwargs):
+            setup.gateway._stopping = True
+            return batch
+
+        setup.client.get_updates = poll
+        await setup.gateway._poll(ROW)
+        assert setup.tokens.cursor == ("next" if change is None else "")
+        assert setup.inbox.snapshot().unfinished == int(change is not None)
+        assert setup.inbox.snapshot().waiting == 0
+        assert setup.tokens.receipts.outstanding() == 0
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("fault", ["lease", "device", "timeout", "invalid"])
