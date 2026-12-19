@@ -5,11 +5,13 @@ infer that an offline gateway has released its on-disk restart dependencies.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 from pathlib import Path
 import re
 import stat
+from typing import NamedTuple
 
 from shared.release_slot import ReleaseBlocked
 from .coordinator import read_json
@@ -138,17 +140,84 @@ def _services(home, refs, bundles):
     return active
 
 
+def _start_ticks(process):
+    fields = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+    return None if fields[0] in (b"Z", b"X") else int(fields[19])
+
+
 def _identity(process):
     # Only the process state and kernel start ticks, never cmdline or environ.
     try:
         if process.stat().st_uid != os.geteuid():
             return None
-        fields = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-        return None if fields[0] in (b"Z", b"X") else int(fields[19])
+        return _start_ticks(process)
     except (FileNotFoundError, ProcessLookupError):
         if process.exists():
             raise
         return None
+
+
+class _SessionProcess(NamedTuple):
+    pid: int
+    start: int
+    name: str
+    parent: int
+    uid: int
+    group: str
+
+
+def _session_process(pid):
+    process = _PROC / str(pid)
+    start = _start_ticks(process)
+    _require(start is not None and start > 0)
+    fields = {}
+    for line in (process / "status").read_text().splitlines():
+        key, _, value = line.partition(":")
+        if key in ("Name", "PPid", "Uid"):
+            _require(key not in fields)
+            fields[key] = value.strip()
+    uid = process.stat().st_uid
+    _require(fields["Uid"].split() == [str(uid)] * 4)
+    groups = set()
+    for line in (process / "cgroup").read_text().splitlines():
+        index, controllers, path = line.split(":", 2)
+        if (index == "0" and not controllers) or (index.isdecimal() and controllers == "name=systemd"):
+            groups.add(path)
+    _require(len(groups) == 1)
+    return _SessionProcess(pid, start, fields["Name"], int(fields["PPid"]), uid, groups.pop())
+
+
+def _verify_session_helper(process, start):
+    # A nondumpable login helper can run as boyce with root-owned proc links.
+    # Prove its exact ancestry against PID 1's service manager. This exception
+    # applies only to this PID: every child is still scanned independently.
+    uid = os.geteuid()
+    link = (process / "cwd").lstat()
+    _require(uid > 0 and link.st_uid == 0 and stat.S_ISLNK(link.st_mode))
+    helper = _session_process(int(process.name))
+    _require(helper.start == start and helper.uid == uid and helper.parent > 1)
+    parent = _session_process(helper.parent)
+    chain = [helper, parent]
+    prefix = f"/user.slice/user-{uid}.slice"
+    if helper.name == "(sd-pam)":
+        service = f"user@{uid}.service"
+        group = f"{prefix}/{service}"
+        _require(parent.name == "systemd" and parent.uid == uid and parent.parent == 1
+                 and helper.group == parent.group == group + "/init.scope")
+    else:
+        _require(helper.name == parent.name == "sshd" and parent.uid == 0 and parent.parent > 1
+                 and helper.group == parent.group
+                 and re.fullmatch(re.escape(prefix) + r"/session-[1-9][0-9]*\.scope", helper.group))
+        service = "sshd.service"
+        group = "/system.slice/sshd.service"
+        master = _session_process(parent.parent)
+        _require(master.name == "sshd" and master.uid == 0 and master.parent == 1 and master.group == group)
+        chain.append(master)
+    _require(all(child.start >= ancestor.start for child, ancestor in zip(chain, chain[1:])))
+    result = run("systemctl", "show", "--no-pager", "--property=MainPID,ControlGroup", service, timeout=5)
+    _require(sorted(result.splitlines()) == [f"ControlGroup={group}", f"MainPID={chain[-1].pid}"])
+    _require(all(node == _session_process(node.pid) for node in reversed(chain)))
+    _require((process / "cwd").lstat().st_uid == 0 and _identity(process) == start)
 
 
 def _process_paths(process, prefix, executable):
@@ -190,7 +259,12 @@ def _processes(home, refs, active, bundles):
             continue
         pid = int(process.name)
         try:
-            cwd = Path(os.readlink(process / "cwd"))
+            try:
+                cwd = Path(os.readlink(process / "cwd"))
+            except PermissionError as exc:
+                _require(exc.errno in (errno.EACCES, errno.EPERM) and pid not in active and pid != os.getpid())
+                _verify_session_helper(process, start)
+                continue
             root = _root(home, cwd)
             if root:
                 refs.add(root)

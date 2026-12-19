@@ -229,3 +229,41 @@ def test_cli_cleanup_is_not_a_second_transaction(env, monkeypatch, mode, capsys)
     if sweep.called:
         assert "slot_transaction=complete" in output and "slot_cleanup=deferred" in output
         assert "private exception" not in output
+
+
+@pytest.mark.parametrize("case", ["release", "nested", "archive", "missing", "malformed", "sibling"])
+def test_same_filesystem_bind_mount_or_missing_evidence_never_deleted(env, case, monkeypatch):
+    from io import BytesIO
+    from pathlib import Path
+    from deploy.slots import static_archive
+
+    base = b"10 9 0:1 / / rw - ext4 /dev/test rw\n"
+    if case == "archive":
+        static_archive.archive_static(env.home, OLD)
+        env.old.rename(env.home / "elsewhere")
+        data = read_json(env.archive / "archive.json")
+        monkeypatch.setattr(static_archive.time, "time_ns", lambda: data["retired_ns"] + 8 * 86400 * 10**9)
+        mount = env.archive / "static"
+    else:
+        mount = {"release": env.old, "sibling": env.home / "releases" / (OLD + "x")}.get(
+            case, env.old / "shared/bind path")
+    path = os.fsencode(mount).replace(b" ", b"\\040")
+    table = base + b"11 10 0:1 /src " + path + b" rw - ext4 /dev/test rw\n"
+    original = Path.open
+
+    def opener(self, *args, **kwargs):
+        if str(self) != "/proc/self/mountinfo":
+            return original(self, *args, **kwargs)
+        if case == "missing":
+            raise PermissionError()
+        return BytesIO(b"invalid\n" if case == "malformed" else table)
+
+    monkeypatch.setattr(Path, "open", opener)
+    if case == "archive":
+        with pytest.raises(ReleaseBlocked):
+            static_archive.prune_static(env.home, set())
+        assert (env.archive / "static/style.css").exists()
+    else:
+        result = retirement.retire(env.manager)
+        assert result["releases"] == int(case == "sibling")
+        assert env.old.exists() == (case != "sibling")

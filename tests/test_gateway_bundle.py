@@ -190,3 +190,44 @@ def test_digest_reads_only_pinned_git_objects_and_both_locks(monkeypatch):
     assert set(calls) == set(files) | set(locks)
     with pytest.raises(ValueError, match="invalid_gateway_identity"):
         bundle.source_digest("feishu", "HEAD")
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_verified_unit_survives_template_change_or_removal(tmp_path, monkeypatch, kind):
+    _, package, digest = _fixture(tmp_path, kind)
+    monkeypatch.setattr(bundle, "_probe", lambda *args: None)
+    meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    original = package / f"boyi-{kind}-gateway.service"
+    installed = original.read_bytes()
+    future = tmp_path / f"{kind}-gateway.service.example"
+    future.write_bytes(b"# Future installation comment\n" + (bundle.TEMPLATES / future.name).read_bytes())
+    monkeypatch.setattr(bundle, "TEMPLATES", tmp_path)
+    assert bundle.render_unit(kind, SHA, Path(meta["venv"]), home=tmp_path).encode() != installed
+    assert bundle.verify_bundle(package, home=tmp_path, expected=digest) == meta
+    future.unlink()
+    assert bundle.prepare_bundle(kind, SHA, digest, home=tmp_path) == meta
+    assert original.read_bytes() == installed
+    original.write_bytes(b"# Changed inside the bundle\n" + installed)
+    with pytest.raises(ValueError, match="gateway_unit_mismatch"):
+        bundle.verify_bundle(package, home=tmp_path)
+
+
+@pytest.mark.parametrize("extra", [
+    "ReadWritePaths=/tmp",
+    "WorkingDirectory=/tmp",
+    "Environment=PYTHONPATH=/tmp",
+    "EnvironmentFile=/tmp/other",
+    "ExecStartPre=/bin/true",
+    "[Service]\nUser=root",
+    "ProtectSystem=false",
+])
+def test_rehashed_unit_cannot_add_overrides_or_paths(tmp_path, monkeypatch, extra):
+    _, package, digest = _fixture(tmp_path, "wechat")
+    monkeypatch.setattr(bundle, "_probe", lambda *args: None)
+    meta = bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
+    unit = package / "boyi-wechat-gateway.service"
+    unit.write_text(unit.read_text().replace("[Install]", extra + "\n[Install]"))
+    meta["unit_sha256"] = hashlib.sha256(unit.read_bytes()).hexdigest()
+    (package / "gateway.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="invalid_gateway_template"):
+        bundle.verify_bundle(package, home=tmp_path, expected=digest)

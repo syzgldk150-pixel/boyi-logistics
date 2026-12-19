@@ -20,7 +20,7 @@ from deploy.release_archive import SCOPES, read_members
 from shared.release_slot import ReleaseBlocked, private_directory
 from .coordinator import atomic_json, identities, manifest, read_json
 from .gateway_bundle import owner_mode
-from .host import code_digest, verify_tree
+from .host import code_digest, require_unmounted, verify_tree
 from .release_references import collect_references
 from .static_archive import archive_static, prune_static
 
@@ -46,7 +46,8 @@ def _check_tree(home, tree, digests, *, stage):
     """Never descend into a linked state directory, credential file or log."""
     private_directory(tree)
     device = tree.stat().st_dev
-    _require(not tree.is_mount() and shutil.rmtree.avoids_symlink_attacks)
+    require_unmounted(tree)
+    _require(shutil.rmtree.avoids_symlink_attacks)
     _require((tree / "_manifests").resolve(strict=True) == tree / "_manifests")
     for scope in SCOPES:
         _regular(home, tree / f"_manifests/{scope}.txt")
@@ -64,7 +65,7 @@ def _check_tree(home, tree, digests, *, stage):
             if name in links:
                 _require(path.is_symlink() and path.readlink() == home / name)
             elif stat.S_ISDIR(info.st_mode):
-                _require(not path.is_mount() and owner_mode(info, home=home))
+                _require(owner_mode(info, home=home))
                 if not stage and name == "agent/logs":
                     # Move as a whole, outside of the tree being deleted.
                     continue
@@ -140,6 +141,7 @@ def _discard(home, root, path, *, stage):
     """Rename before removal. A failed removal leaves a private quarantine."""
     _require(path.parent == (root.parent if stage else home / "releases"))
     private_directory(path)
+    require_unmounted(path)
     quarantine = Path(tempfile.mkdtemp(prefix=".retiring-", dir=root))
     retired = quarantine / path.name
     path.rename(retired)

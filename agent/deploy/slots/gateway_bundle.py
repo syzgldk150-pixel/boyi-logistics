@@ -87,27 +87,40 @@ def source_digest(kind, sha):
     return _source(kind, sha, _members(kind, blob), {p: _hash(blob(p)) for p in LOCKS})["source_digest"]
 
 
-def render_unit(kind, sha, venv, *, home=HOME, templates=TEMPLATES):
+def _validate_unit_v1(text, home, kind, sha, venv):
+    """Freeze the v1 directives independently of future installation templates."""
+    root = home / "gateways" / kind / sha
+    description = {"feishu": "Feishu event receiver", "wechat": "WeChat poller"}[kind]
+    directives = (
+        "[Unit]", f"Description=Boyi standalone {description}",
+        "After=network-online.target", "Wants=network-online.target",
+        "[Service]", "Type=simple", "User=boyce", "Group=boyce", "UMask=0077",
+        f"WorkingDirectory={root}/agent",
+        f"Environment=PYTHONPATH={root}:{root}/agent",
+        "Environment=PYTHONNOUSERSITE=1",
+        f"Environment=BOYI_{kind.upper()}_GATEWAY=1",
+        f"Environment=BOYI_GATEWAY_SERVICE={kind}",
+        f"ExecStart={venv}/bin/python -B -m {ENTRY[kind]}",
+        "NoNewPrivileges=true", "PrivateTmp=true", "ProtectSystem=strict",
+        f"ReadWritePaths={home / STATE[kind]}",
+        "Restart=on-failure", "RestartSec=5",
+        "[Install]", "WantedBy=multi-user.target",
+    )
+    # No extra sections, continuations, environment overrides or additional paths.
+    lines = tuple(line for line in text.split("\n") if line and not line.startswith("#"))
+    _require(lines == directives and "/releases/" not in text
+             and not any(c in text for c in ("\x00", "\r", "\\")), "invalid_gateway_template")
+
+
+def render_unit(kind, sha, venv, *, home=HOME, templates=None):
     _identity(kind, sha)
     _require(venv.parent == home / ".boyi-venvs" and re.fullmatch("runtime-deps-[a-f0-9]{64}", venv.name),
              "invalid_gateway_venv")
-    template = templates / f"{kind}-gateway.service.example"
+    template = (TEMPLATES if templates is None else templates) / f"{kind}-gateway.service.example"
     _require(not template.is_symlink(), "invalid_gateway_template")
     text = template.read_text(encoding="utf-8").replace(str(HOME), str(home))
     text = text.replace("@SHA@", sha).replace("@VENV@", venv.name)
-    root = home / "gateways" / kind / sha
-    lines = text.splitlines()
-    for expected in (
-        f"WorkingDirectory={root}/agent",
-        f"Environment=PYTHONPATH={root}:{root}/agent",
-        f"ExecStart={venv}/bin/python -B -m {ENTRY[kind]}",
-        f"ReadWritePaths={home / STATE[kind]}",
-        f"Environment=BOYI_GATEWAY_SERVICE={kind}",
-        f"Environment=BOYI_{kind.upper()}_GATEWAY=1",
-        "User=boyce", "ProtectSystem=strict",
-    ):
-        _require(lines.count(expected) == 1, "invalid_gateway_template")
-    _require(text.count("ExecStart=") == 1 and "/releases/" not in text, "invalid_gateway_template")
+    _validate_unit_v1(text, home, kind, sha, venv)
     return text
 
 
@@ -166,24 +179,21 @@ def _environment(home, locks):
     return venv
 
 
-def _metadata(home, kind, sha, data, locks):
-    meta = _source(kind, sha, data, locks)
-    venv = _environment(home, locks)
-    unit = render_unit(kind, sha, venv, home=home).encode()
-    meta.update(venv=str(venv), unit_sha256=_hash(unit))
-    return meta, unit
-
-
 def _verify(directory, home, kind, sha, expected):
     _directory(directory, private=True)
     meta = json.loads(_file(directory / "gateway.json", private=True))
     _require(isinstance(meta, dict), "invalid_gateway_metadata")
     data = _members(kind, lambda name: _file(directory / name, private=True))
-    generated, unit = _metadata(home, kind, sha, data, meta.get("locks"))
+    unit_name = f"boyi-{kind}-gateway.service"
+    unit = _file(directory / unit_name, private=True)
+    unit_digest = _hash(unit)
+    _require(unit_digest == meta.get("unit_sha256"), "gateway_unit_mismatch")
+    venv = _environment(home, meta.get("locks"))
+    _validate_unit_v1(unit.decode("utf-8"), home, kind, sha, venv)
+    generated = _source(kind, sha, data, meta["locks"])
+    generated.update(venv=str(venv), unit_sha256=unit_digest)
     _require(_encode(meta) == _encode(generated) and (expected is None or expected == meta["source_digest"]),
              "gateway_digest_mismatch")
-    unit_name = f"boyi-{kind}-gateway.service"
-    _require(_file(directory / unit_name, private=True) == unit, "gateway_unit_mismatch")
     state = home / STATE[kind]
     _directory(state, private=True)
     link = directory / STATE[kind]
@@ -292,8 +302,11 @@ def prepare_bundle(kind, sha, expected, *, home=HOME):
         source = json.loads(_file(release / "release.json", private=True))
         data = _members(kind, lambda name: _file(release / name, home=home))
         locks = {p: _hash(_file(release / p, home=home)) for p in LOCKS}
-        _require(_source(kind, sha, data, locks)["source_digest"] == expected, "gateway_digest_mismatch")
-        meta, unit = _metadata(home, kind, sha, data, locks)
+        meta = _source(kind, sha, data, locks)
+        _require(meta["source_digest"] == expected, "gateway_digest_mismatch")
+        venv = _environment(home, locks)
+        unit = render_unit(kind, sha, venv, home=home).encode()
+        meta.update(venv=str(venv), unit_sha256=_hash(unit))
         _require(isinstance(source, dict) and source.get("venv") == meta["venv"]
                  and all(isinstance(source.get(k), str) and re.fullmatch("[a-f0-9]{64}", source[k])
                          for k in ("agent", "console", "shared")), "gateway_source_metadata_mismatch")

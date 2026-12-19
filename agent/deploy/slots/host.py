@@ -65,6 +65,27 @@ def check_budget(available, free_bytes, *, start):
         raise ReleaseBlocked("insufficient_disk")
 
 
+def require_unmounted(tree: Path):
+    """st_dev alone cannot distinguish same-device bind mounts on Linux."""
+    if not tree.is_absolute() or tree.resolve(strict=True) != tree:
+        raise ReleaseBlocked("unsafe_cleanup_path")
+    try:
+        found_root = False
+        with Path("/proc/self/mountinfo").open("rb") as mounts:
+            for line in mounts:
+                fields = line.split()
+                if len(fields) < 10 or b"-" not in fields[6:] or not fields[4].startswith(b"/"):
+                    raise ReleaseBlocked("mount_table_unverified")
+                raw = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[4])
+                found_root |= raw == b"/"
+                if Path(os.fsdecode(raw)).is_relative_to(tree):
+                    raise ReleaseBlocked("mounted_cleanup_path")
+        if not found_root:
+            raise ReleaseBlocked("mount_table_unverified")
+    except (OSError, ValueError):
+        raise ReleaseBlocked("mount_table_unverified") from None
+
+
 def code_digest(directory, scope):
     """Verify the deployed allowlist, including the file names, never local configuration."""
     from deploy.release_archive import check_path

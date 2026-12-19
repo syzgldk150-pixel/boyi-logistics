@@ -298,3 +298,135 @@ def test_mismatched_transition_blocks_sweep(census, reason, monkeypatch):
         fragment.chmod(0o664)
     with pytest.raises(ReleaseBlocked):
         refs.collect_references(c.home)
+
+
+def _session(c, monkeypatch, kind, hierarchy="v1", *, denied="cwd", managed=False):
+    """Emulate kernel ownership separately from the uid of fixture files."""
+    uid = os.geteuid() or 1000
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+    prefix = f"/user.slice/user-{uid}.slice"
+    pam = kind == "(sd-pam)"
+    service = f"user@{uid}.service" if pam else "sshd.service"
+    service_group = f"{prefix}/{service}" if pam else "/system.slice/sshd.service"
+    session_group = service_group + "/init.scope" if pam else prefix + "/session-48966.scope"
+    cgroup = "1:name=systemd:" if hierarchy == "v1" else "0::"
+    base = os.getpid() + 800
+    owners = {}
+
+    def register(pid, name, parent, owner, group):
+        directory = c.proc / str(pid)
+        if not directory.exists():
+            _process(c.proc, pid, c.home)
+        owners[directory] = owner
+        (directory / "status").write_text(
+            f"Name:\t{name}\nState:\tS (sleeping)\nPPid:\t{parent}\nUid:\t{owner}\t{owner}\t{owner}\t{owner}\n"
+        )
+        (directory / "cgroup").write_text(f"4:cpu:/example\n{cgroup}{group}\n")
+        return directory
+
+    master = register(base, "systemd" if pam else "sshd", 1, uid if pam else 0,
+                      session_group if pam else service_group)
+    parent = master if pam else register(base + 1, "sshd", base, 0, session_group)
+    pid = int(c.units["agent"]["MainPID"]) if managed else base + 2
+    helper = register(pid, kind, int(parent.name), uid, session_group)
+    owners[helper / "cwd"] = 0
+    worker = register(base + 3, "python", pid, uid, session_group)
+    release = _release(c.home, "e")
+    (worker / "fd/4").symlink_to(release / "agent")
+    original_stat = Path.stat
+    original_link = os.readlink
+    original_run = refs.run
+    state = SimpleNamespace(helper=helper, parent=parent, master=master, worker=worker, owners=owners,
+                            uid=uid, release=release, check=None, calls=0,
+                            unit=f"MainPID={base}\nControlGroup={service_group}")
+
+    def fake_stat(path, *args, **kwargs):
+        info = original_stat(path, *args, **kwargs)
+        if path.is_relative_to(c.home) or path.is_relative_to(c.proc):
+            return os.stat_result((*info[:4], owners.get(path, uid), *info[5:]))
+        return info
+
+    def readlink(path, *args, **kwargs):
+        if path == helper / denied:
+            raise PermissionError(13, "proc read denied")
+        return original_link(path, *args, **kwargs)
+
+    def show(*args, timeout):
+        if args[-1] == service:
+            assert args == ("systemctl", "show", "--no-pager", "--property=MainPID,ControlGroup", service)
+            assert timeout == 5
+            state.calls += 1
+            if state.check:
+                state.check()
+            return state.unit
+        return original_run(*args, timeout=timeout)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(os, "readlink", readlink)
+    monkeypatch.setattr(refs, "run", show)
+    return state
+
+
+@pytest.mark.parametrize("kind", ["(sd-pam)", "sshd"])
+@pytest.mark.parametrize("hierarchy", ["v1", "v2"])
+def test_only_verified_login_helper_is_exempt_and_children_still_count(census, monkeypatch, kind, hierarchy):
+    session = _session(census, monkeypatch, kind, hierarchy)
+    assert session.release in refs.collect_references(census.home)
+    assert session.calls == 1
+
+
+@pytest.mark.parametrize(("kind", "reason"), [
+    ("(sd-pam)", "user-cwd"), ("sshd", "managed"), ("(sd-pam)", "not-cwd"),
+    ("sshd", "name"), ("(sd-pam)", "parent-name"), ("sshd", "parent-uid"),
+    ("(sd-pam)", "saved-uid"), ("sshd", "master-group"), ("sshd", "master-name"),
+    ("(sd-pam)", "parent-ppid"), ("sshd", "master-ppid"), ("(sd-pam)", "helper-group"),
+    ("sshd", "not-session"), ("sshd", "cgroup-conflict"), ("(sd-pam)", "systemd-pid"),
+    ("sshd", "systemd-group"), ("(sd-pam)", "changed-helper"), ("sshd", "changed-parent"),
+    ("sshd", "changed-master"), ("sshd", "unknown-child"),
+])
+def test_unproven_login_helper_or_child_blocks_cleanup(census, monkeypatch, kind, reason):
+    session = _session(census, monkeypatch, kind, managed=reason == "managed",
+                       denied="exe" if reason == "not-cwd" else "cwd")
+
+    def replace(path, old, new):
+        data = path.read_text()
+        assert old in data
+        path.write_text(data.replace(old, new))
+
+    if reason == "user-cwd":
+        session.owners[session.helper / "cwd"] = session.uid
+    elif reason == "name":
+        replace(session.helper / "status", "sshd", "python")
+    elif reason == "parent-name":
+        replace(session.parent / "status", "systemd", "python")
+    elif reason == "parent-uid":
+        session.owners[session.parent] = session.uid
+        replace(session.parent / "status", "Uid:\t0\t0\t0\t0", "Uid:" + f"\t{session.uid}" * 4)
+    elif reason == "saved-uid":
+        replace(session.helper / "status", "Uid:" + f"\t{session.uid}" * 4,
+                "Uid:" + f"\t{session.uid}" * 2 + f"\t0\t{session.uid}")
+    elif reason == "master-group":
+        replace(session.master / "cgroup", "/system.slice/", "/user.slice/")
+    elif reason == "master-name":
+        replace(session.master / "status", "sshd", "python")
+    elif reason in ("parent-ppid", "master-ppid"):
+        replace(session.master / "status", "PPid:\t1", "PPid:\t2")
+    elif reason == "helper-group":
+        replace(session.helper / "cgroup", "/init.scope", "/other.scope")
+    elif reason == "not-session":
+        for directory in (session.helper, session.parent):
+            replace(directory / "cgroup", "/session-48966", "/app-42")
+    elif reason == "cgroup-conflict":
+        with (session.helper / "cgroup").open("a") as output:
+            output.write("0::/inconsistent\n")
+    elif reason == "systemd-pid":
+        session.unit = session.unit.replace(f"MainPID={session.master.name}", "MainPID=1")
+    elif reason == "systemd-group":
+        session.unit = session.unit.replace("/system.slice", "/other.slice")
+    elif reason.startswith("changed-"):
+        node = getattr(session, reason.removeprefix("changed-"))
+        session.check = lambda: replace(node / "stat", "12345", "12346")
+    elif reason == "unknown-child":
+        (session.worker / "maps").unlink()
+    with pytest.raises(ReleaseBlocked):
+        refs.collect_references(census.home)

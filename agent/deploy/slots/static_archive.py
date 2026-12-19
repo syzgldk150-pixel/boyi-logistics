@@ -18,7 +18,7 @@ from deploy.release_archive import check_path, digest
 from shared.release_slot import ReleaseBlocked, private_directory
 
 from .coordinator import atomic_json, identities, read_json
-from .host import code_digest
+from .host import code_digest, require_unmounted
 
 _RETENTION_NS = 7 * 24 * 3600 * 10**9
 _SHA = re.compile("[0-9a-f]{40}")
@@ -206,10 +206,12 @@ def prune_static(home: Path, protected_shas: set[str], *, dry_run=False, limit=N
             if (not _SHA.fullmatch(sha) or sha in protected
                     or os.path.lexists(home / "releases" / sha)):
                 continue
+            require_unmounted(archive)
             data = _verified(archive, sha, expiring_before=now - _RETENTION_NS)
             if data is None or _served(root, sha) != data["served_ns"]:
                 continue
             if not dry_run:
+                require_unmounted(archive)
                 with tempfile.TemporaryDirectory(dir=archives, prefix=".expired-") as tmp:
                     archive.rename(Path(tmp) / sha)
             removed.append(sha)
