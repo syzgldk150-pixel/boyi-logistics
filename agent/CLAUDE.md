@@ -51,7 +51,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - 当用户提到“同步 ECS”“发版”“发布到 ECS”“部署到 ECS”时，默认先使用固定脚本，不要先到处搜索其它发布命令：
   - `deploy/publish_to_ecs.ps1 -Target auto`；完整命令见 [ECS 发布手册](deploy/publish_to_ecs.md)。
 - 默认 `-Target auto` 按当前双槽指纹选择 Agent、Console 或 shared，两个服务均变更时整批交接。详见 [双槽流程](deploy/slots/README.md)。`-Target all` 仍是 shared 的兼容别名。
-- `-CheckOnly` 只读检查。缺少基础设施、业务未完成、消息交付不明、余量不足或版本不兼容时停止，禁止自动降级。首次接管和维护停服必须另有明确窗口，禁止跳过健康检查。
+- `-CheckOnly` 只读检查。缺少基础设施、业务未完成、消息交付不明、余量不足或版本不兼容时停止，禁止自动降级。首次接管和维护停服必须另有明确窗口，禁止跳过健康检查。独立接收器的旧版故障标记须通过[在线归档升级](../docs/v4_channels.md#接收故障归档)核实，禁止直接清位、改回执或重放。
 - 用户说“紧急发布”即授权本次放宽计划时间，直接使用 `deploy/publish_to_ecs.ps1 -Target auto -EmergencyUserAuthorizedScheduledWindowOverride`。门禁、受保护写、备份、真实锁与回执检查保持不变，详见 [ECS 发布手册](deploy/publish_to_ecs.md#紧急发布)。普通发布仍走 `-Target auto`。
 - 生产控制台固定入口为 `https://boyi.homes`；Nginx 配置、ACME 启动配置和续期 reload 钩子统一维护在 `deploy/nginx/`，公网不得直接暴露 Console `8765` 端口。
 - 数据库结构由 `migrations/` 的顺序 SQL 和 `scripts/run_migrations.py` 管理；运行期模块不得新增 `CREATE TABLE`、`ALTER TABLE` 或吞掉迁移异常，详见 `docs/database_migrations.md`。

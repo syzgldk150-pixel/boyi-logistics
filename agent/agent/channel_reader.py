@@ -2,11 +2,13 @@
 import asyncio
 from contextlib import closing
 import logging
+import time
 
 from pymysql.cursors import DictCursor
 
+from agent.channel_history import FailureTracker
 from agent.channel_inbox import GatewayUnavailable
-from agent.release_activity import admission, delivery_scope
+from agent.release_activity import activity, admission, delivery_scope
 from shared.async_work import drain_future, drain_thread
 
 logger = logging.getLogger("agent.channels")
@@ -22,6 +24,7 @@ class ChannelReader:
         self.paused = False
         self.task = None
         self.stopping = False
+        self.faults = FailureTracker(inbox)
 
     def check(self):
         with closing(self.pool()) as conn, conn.cursor(DictCursor) as cursor:
@@ -55,16 +58,34 @@ class ChannelReader:
         finally:
             admission.leave(label)
 
+    def _observe_failure(self):
+        self.lease.check()
+        state = self.check()
+        return self.faults.observe(state.owner)
+
     async def _run(self):
         failing = False
+        review_after = 0.0
         while not self.stopping:
             try:
                 state = await drain_thread(self.inbox.snapshot)
                 self.connected(not (state.waiting or state.unfinished))
+                if (state.failed and state.unfinished == 1 and not state.waiting
+                        and not self.paused and not self.stopping):
+                    if time.monotonic() >= review_after:
+                        review_after = time.monotonic() + 1
+                        with activity(self.name + "_fault_review") as admitted:
+                            if admitted and await drain_thread(self._observe_failure):
+                                logger.info("%s 接收器已恢复，异常已归档，历史交付结果未变", self.name)
+                            elif not admitted:
+                                self.faults.reset()
+                else:
+                    self.faults.reset()
                 if state.waiting and await self.deliver_one():
                     continue
                 failing = False
             except Exception:
+                self.faults.reset()
                 self.connected(False)
                 if not failing:
                     logger.error("%s 收件状态或处理结果未核实，禁止发布交接", self.name)

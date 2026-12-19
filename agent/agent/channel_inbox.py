@@ -46,6 +46,7 @@ class Snapshot:
     owner: int
     waiting: int
     unfinished: int
+    failed: bool = False
 
 
 class Inbox:
@@ -123,18 +124,19 @@ class Inbox:
                 raise GatewayUnavailable("Missing gateway identity")
 
     def record_failure(self):
-        # Sticky even after gateway restart. A rejected callback is not proof
-        # of a future redelivery. Never clear it as a side effect of deployment.
+        # Count repeated marks even before the active reader can observe them.
         with self._db(write=True) as db:
             db.execute("UPDATE channel SET failed=1")
 
     def snapshot(self) -> Snapshot:
         with self._db() as db:
-            row = db.execute("SELECT owner,pid,born,stamp,failed+busy FROM channel WHERE protocol=? AND app=?",
+            row = db.execute("SELECT owner,pid,born,stamp,failed,busy FROM channel WHERE protocol=? AND app=?",
                              (_PROTOCOL, self._identity)).fetchone()
             if row is None:
                 raise GatewayUnavailable("Incompatible channel gateway")
-            owner, pid, born, stamp, failed = row
+            owner, pid, born, stamp, failed, busy = row
+            if failed not in (0, 1) or busy not in (0, 1):
+                raise GatewayUnavailable("Invalid channel flags")
             if (type(owner) is not int or owner <= 0 or type(pid) is not int or pid <= 0
                     or not isinstance(stamp, float) or not 0 <= time.monotonic() - stamp < _MAX_HEARTBEAT_AGE
                     or _birth(pid) != born):
@@ -142,7 +144,7 @@ class Inbox:
             counts = dict(db.execute("SELECT phase,count(*) FROM deliveries "
                                      "WHERE phase IN ('waiting','claimed','unknown') GROUP BY phase"))
             return Snapshot(owner, counts.get("waiting", 0),
-                            failed + counts.get("claimed", 0) + counts.get("unknown", 0))
+                            failed + busy + counts.get("claimed", 0) + counts.get("unknown", 0), bool(failed))
 
     def observe_owner(self, cursor, lock_name: str):
         state = self.snapshot()
