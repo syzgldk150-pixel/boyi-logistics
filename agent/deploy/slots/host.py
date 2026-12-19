@@ -36,11 +36,27 @@ def unit(service, slot):
     return service + ("-green" if slot == "B" else "") + ".service"
 
 
-def run(*args, timeout=25, env=None):
+_WRITE_GUARDS = {
+    "--check-scheduled-write-window": ("scheduled_write_window", "SCHEDULED_WRITE_WINDOW_ACTIVE"),
+    "--check-running-protected-writes": ("protected_write_quiesce", "PROTECTED_WRITE_RUNNING"),
+}
+
+
+def run(*args, timeout=25, env=None, guard=None):
     try:
         return sp.run([str(x) for x in args], timeout=timeout, check=True, env=env,
-                      stdout=sp.PIPE, stderr=sp.DEVNULL, stdin=sp.DEVNULL, text=True).stdout.strip()
-    except (sp.SubprocessError, OSError):
+                      stdout=sp.PIPE, stderr=sp.PIPE if guard else sp.DEVNULL,
+                      stdin=sp.DEVNULL, text=True).stdout.strip()
+    except sp.CalledProcessError as exc:
+        # A value-free, exact refusal is different from a failed host command.
+        # Never include stderr, arguments or a database exception in the report.
+        if guard in _WRITE_GUARDS and exc.returncode == 1:
+            check, reason = _WRITE_GUARDS[guard]
+            match = re.fullmatch(rf"{check}=blocked reason={reason} count=([1-9][0-9]{{0,9}})\n?", exc.stderr or "")
+            if match:
+                raise ReleaseBlocked(f"{reason.lower()} count={match[1]}") from None
+        raise ReleaseBlocked("host_operation_failed") from None
+    except (sp.SubprocessError, OSError, UnicodeError):
         raise ReleaseBlocked("host_operation_failed") from None
 
 
@@ -382,7 +398,8 @@ class Host:
     def _migration(self, *args):
         env = dict(os.environ, MIGRATION_ENV_FILE=str(HOME / "agent/.env"),
                    PYTHONPATH=str(self.code) + ":" + str(self.code / "agent"))
-        return run(self.python, "-B", self.code / "agent/scripts/run_migrations.py", *args, env=env)
+        guard = args[0] if args and args[0] in _WRITE_GUARDS else None
+        return run(self.python, "-B", self.code / "agent/scripts/run_migrations.py", *args, env=env, guard=guard)
 
     def _schedule(self, minutes_before, minutes_after):
         result = self._migration("--check-scheduled-write-window",

@@ -85,3 +85,28 @@ def test_memory_veto_never_restarts_or_stops_a_service(tmp_path, scope, emergenc
         manager.run("a" * 40, scope)
     platform.check_resources.assert_called_once_with(start=True, scope=scope)
     assert len(platform.method_calls) == 1 and not manager.journal.exists()
+
+
+@pytest.mark.parametrize("flag,line,reason", [
+    ("--check-scheduled-write-window", "scheduled_write_window=blocked reason=SCHEDULED_WRITE_WINDOW_ACTIVE count=3\n",
+     "scheduled_write_window_active count=3"),
+    ("--check-running-protected-writes", "protected_write_quiesce=blocked reason=PROTECTED_WRITE_RUNNING count=1",
+     "protected_write_running count=1"),
+    ("--check", "scheduled_write_window=blocked reason=SCHEDULED_WRITE_WINDOW_ACTIVE count=3", "host_operation_failed"),
+    ("--check-scheduled-write-window", "scheduled_write_window=blocked reason=SCHEDULED_WRITE_WINDOW_ACTIVE count=0",
+     "host_operation_failed"),
+    ("--check-scheduled-write-window", "scheduled_write_window=blocked reason=SCHEDULED_WRITE_WINDOW_ACTIVE count=1\nextra",
+     "host_operation_failed"),
+    ("--check-running-protected-writes", "database diagnostic", "host_operation_failed"),
+])
+def test_remote_write_guard_reports_only_exact_known_vetoes(monkeypatch, flag, line, reason):
+    platform = host.Host(None, None, None, False)
+    platform.code = ROOT
+    platform.python = "isolated"
+    runner = Mock(side_effect=host.sp.CalledProcessError(1, ["simulated"], stderr=line))
+    monkeypatch.setattr(host.sp, "run", runner)
+    with pytest.raises(ReleaseBlocked) as error:
+        platform._migration(flag)
+    assert str(error.value) == reason
+    runner.assert_called_once()
+    assert runner.call_args.kwargs["stderr"] == (host.sp.DEVNULL if flag == "--check" else host.sp.PIPE)
