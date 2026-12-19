@@ -8,7 +8,9 @@ from pathlib import Path
 import tempfile
 import time
 
-from shared.release_slot import ReleaseBlocked, SlotIdentity, private_directory, slot_request
+from shared.release_slot import (
+    ReleaseBlocked, SlotIdentity, SlotRefused, driver_poll_only, private_directory, safe_counts, slot_request,
+)
 
 SERVICES = ("agent", "console")
 
@@ -70,6 +72,7 @@ class Coordinator:
         self.journal = root / "handover.json"
         self.previous = root / "previous.json"
         self.timings = {}
+        self.failure = None
         self._transfer = None
 
     def _finish_handover(self):
@@ -97,11 +100,28 @@ class Coordinator:
     def _do(self, target, action):
         key = target.address
         old = self.status[key]
-        answer = slot_request(target, action, previous=old, timeout=120)
-        if answer["revision"] != old["revision"] + 1:
-            raise ReleaseBlocked("stale_acknowledgement")
+        try:
+            answer = slot_request(target, action, previous=old, timeout=120)
+            if answer["revision"] != old["revision"] + 1:
+                raise ReleaseBlocked("stale_acknowledgement")
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, SlotRefused) else "unconfirmed_control_request"
+            self._failure(target, action, reason, getattr(exc, "counts", None))
+            raise
         self.status[key] = answer
         return answer
+
+    def _failure(self, target, action, reason, counts):
+        # Do not overwrite the original failure if recovery also fails.
+        if self.failure is None:
+            self.failure = dict(service=target.service, action=action, reason=reason, counts=safe_counts(counts))
+
+    def _ready(self, target, data, state, idle=True):
+        try:
+            require_ready(data, state, idle=idle)
+        except ReleaseBlocked as exc:
+            self._failure(target, "inspect", str(exc), data.get("blockers"))
+            raise
 
     def _inspect(self, target, state, idle=True):
         data = slot_request(target, timeout=15)
@@ -109,7 +129,7 @@ class Coordinator:
         if before and (before["boot"], before["revision"]) != (data["boot"], data["revision"]):
             raise ReleaseBlocked("slot_changed")
         self.status[target.address] = data
-        require_ready(data, state, idle=idle)
+        self._ready(target, data, state, idle=idle)
         self.platform.check_pid(target, data["pid"])
         if hasattr(self.platform, "check_observation"):
             self.platform.check_observation(target, data)
@@ -122,10 +142,8 @@ class Coordinator:
             data = self.status[target.address]
             counts = data["blockers"]
             if (target.service != "agent" or attempt == 4 or data["waiting"]
-                    or not counts.get("driver_job")
-                    or set(counts) - {"driver_job", "scheduler_jobs"}
-                    or counts.get("scheduler_jobs") != counts["driver_job"]):
-                require_ready(data, "active")
+                    or not driver_poll_only(counts)):
+                self._ready(target, data, "active")
                 return
             time.sleep(.35)
 
@@ -144,7 +162,8 @@ class Coordinator:
                 raise ReleaseBlocked("handover_needs_verification")
         slots = self.current()
         self.status = {}
-        self.platform.check_resources(start=True)
+        self.failure = None
+        self.platform.check_resources(start=True, scope=scope)
         self.platform.verify_route(slots)
         for key in SERVICES:
             # Any Agent handover gates Console admission too. Console-only
@@ -186,7 +205,7 @@ class Coordinator:
                 self.platform.assert_inactive(candidate)
                 # Materializing the release may have consumed the headroom
                 # observed before prepare. Never journal an unstarted slot.
-                self.platform.check_resources(start=not started)
+                self.platform.check_resources(start=not started, scope=scope)
                 started.append(candidate)
                 self.record["started"].append(key)
                 self._record("preparing")
@@ -213,7 +232,7 @@ class Coordinator:
             self._transfer = (epoch, self.record["candidate_boots"], time.monotonic())
             for key in freeze_order:
                 gated.append(before[key])
-                require_ready(self._do(before[key], "freeze"), "frozen")
+                self._ready(before[key], self._do(before[key], "freeze"), "frozen")
             for old in gated:
                 self._inspect(old, "frozen")
             self._lap("slot_freeze")
@@ -262,6 +281,8 @@ class Coordinator:
             self._record("complete")
             return self.record
         except BaseException:
+            if self.failure:
+                self.record["failure"] = {**self.failure, "phase": self.record["phase"]}
             if not activation_sent:
                 self._abort(before, started, gated)
             # A missing acknowledgement is not proof of failure. Preserve all

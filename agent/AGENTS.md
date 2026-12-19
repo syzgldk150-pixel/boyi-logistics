@@ -48,16 +48,15 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 
 - 发布连接默认使用 Tailscale `boyce@100.107.181.3`；SSH 与 SCP 均以 `HostKeyAlias=123.57.106.70` 校验既有服务器身份，不连接旧公网 SSH。`deploy/publish_to_ecs.ps1 -CheckConnection` 只核验连接、身份和两个服务工作目录，不构包、上传或重启；正常发布也先执行同一预检。
 
-- 当用户提到“同步 ECS”“发版”“发布到 ECS”“部署到 ECS”时，默认先使用固定脚本，不要先到处搜索其它发布命令：
-  - `deploy/publish_to_ecs.ps1 -Target auto`；完整命令见 [ECS 发布手册](deploy/publish_to_ecs.md)。
 - 默认 `-Target auto` 按当前双槽指纹选择 Agent、Console 或 shared，两个服务均变更时整批交接。详见 [双槽流程](deploy/slots/README.md)。`-Target all` 仍是 shared 的兼容别名。
 - `-CheckOnly` 只读检查。缺少基础设施、业务未完成、消息交付不明、余量不足或版本不兼容时停止，禁止自动降级。首次接管和维护停服必须另有明确窗口，禁止跳过健康检查。独立接收器的旧版故障标记须通过[在线归档升级](../docs/v4_channels.md#接收故障归档)核实，禁止直接清位、改回执或重放。
-- 用户说“紧急发布”即授权本次放宽计划时间，直接使用 `deploy/publish_to_ecs.ps1 -Target auto -EmergencyUserAuthorizedScheduledWindowOverride`。门禁、受保护写、备份、真实锁与回执检查保持不变，详见 [ECS 发布手册](deploy/publish_to_ecs.md#紧急发布)。普通发布仍走 `-Target auto`。
+- 用户说“紧急发布”即授权本次放宽计划时间，预检和发布都加 `-EmergencyUserAuthorizedScheduledWindowOverride`，双槽计划保护缩到前后各一分钟。门禁、受保护写、备份、真实锁与回执检查保持不变，详见 [ECS 发布手册](deploy/publish_to_ecs.md#紧急发布)。普通发布仍走 `-Target auto`。
 - 生产控制台固定入口为 `https://boyi.homes`；Nginx 配置、ACME 启动配置和续期 reload 钩子统一维护在 `deploy/nginx/`，公网不得直接暴露 Console `8765` 端口。
 - 数据库结构由 `migrations/` 的顺序 SQL 和 `scripts/run_migrations.py` 管理；运行期模块不得新增 `CREATE TABLE`、`ALTER TABLE` 或吞掉迁移异常，详见 `docs/database_migrations.md`。
 - V3.2 扫描未知写恢复使用 041 的原快照 journal 和日期所有者 CAS；核心/数据库更新、保留与回滚边界见 `../docs/scan_recovery_v32.md`。
 - 生产库为阿里云 RDS，binlog 保留期由 RDS 实例参数固定为 30 天（2026-10-07 核实 `binlog_expire_logs_seconds=2592000`）；迁移 `032` 只校验该参数且不扩大应用数据库账号权限。`deploy/mysql/zz-boyi-binlog-retention.cnf` 只适用于自建 MySQL（原 ECS 本机库已于 2026-09-28 退役）；禁止直接删除 binlog 文件。
 - 核心发布在 WSL 从已核验提交生成白名单、文件指纹和单个压缩包，北京校验 SHA-256 与清单后再执行远端发布。按目标保留回滚材料；计时只记录阶段、耗时和计数，不记录 SQL、业务参数或凭据。
+- 统一使用 PowerShell 7 的 `agent/deploy/publish_to_ecs.ps1`。依次运行 `-CheckConnection`、`-CheckOnly -Target auto`、`-Target auto`。预检和发布按同一范围比较，纯说明文档不触发自动切换。紧急授权仅缩短计划窗口。禁止为满足内存门槛重启或停服。资源不足时保留旧服务并中止，任何另行重启或停服必须事先取得用户明确确认。
 - [V4 协同发布](deploy/v4/README.md) 普通和紧急双槽发布默认经马来西亚 B 增量传输，故障中止，不自动直传或停服。用 `-TestV4Transport` 隔离演练。Windows 固定身份的 OpenSSH 负责两端控制。B 只接收 Git 白名单与内容缓存，北京核验 WSL 原始 tar 摘要后才能暂存。两机时间无可靠证据或误差界达到一秒即阻断。生产渠道、客户资料和运行态始终留在北京。
 - 未安装双槽时，`-CheckOnly` 可使用与本地 HEAD 一致的已暂存版本只读检查在途任务。终态任务收尾即退出，不核对历史业务结果，不删除记录或自动重放。详见[在途任务检查](../docs/v4_history.md)。
 - [执行历史清理](deploy/retention/README.md) 每日 03:30 只精简到期详情，保留防重标识、未知写回执与租约及业务所需证据，不改变任务状态。

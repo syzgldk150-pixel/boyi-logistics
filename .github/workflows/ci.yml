@@ -14,6 +14,11 @@ jobs:
       - name: Check Windows publisher transport without network or credentials
         shell: powershell
         run: ./tests/test_publish_transport.ps1
+      - name: Verify release decisions and failure reporting on PowerShell 7
+        shell: pwsh
+        run: |
+          ./tests/test_publish_transport.ps1
+          ./tests/test_release_metrics.ps1
 
   agent-quality:
     # The plugin runtime requires the distro's trusted Python 3.10 at /usr.

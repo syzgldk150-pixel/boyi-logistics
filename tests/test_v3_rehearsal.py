@@ -404,7 +404,7 @@ def test_twenty_complete_releases_with_continuous_traffic_and_rollback(monkeypat
                             record = coordinator.run(sha, "shared", rollback=rollback)
                         break
                     except ReleaseBlocked as exc:
-                        if (attempt == 3 or str(exc) not in ("business_busy", "unconfirmed_control_request")
+                        if (attempt == 3 or str(exc) not in ("business_busy", "slot_busy", "late_admission")
                                 or len(platform.writes) != index):
                             raise
                         if coordinator.journal.exists():

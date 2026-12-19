@@ -113,6 +113,7 @@ def test_post_release_stats_separate_modes_unknown_and_trials_and_use_real_bytes
 def test_memory_continues_observing_after_low_watermark(monkeypatch):
     platform = host.Host(None, None, None)
     readings = iter([1025, 349, 290, 800])
+    monkeypatch.setattr(host._PagingWatch, "observe", lambda self: None)
     monkeypatch.setattr(Path, "read_text", lambda p: f"MemAvailable: {next(readings)*1024} kB\n"
                         "SwapTotal: 128 kB\nSwapFree: 96 kB\n")
     with platform.watch_memory():
@@ -217,8 +218,14 @@ def test_memory_is_rechecked_immediately_before_each_candidate(tmp_path, monkeyp
     monkeypatch.setattr(manager, "_inspect", inspect)
     # Initial check, then immediately before first start, after first warmup,
     # and immediately before the second start.
-    readings = iter([1100, 1100, 355, 349] if second else [1100, 900])
-    platform.check_resources.side_effect = lambda start: host.check_budget(next(readings), 6 * 1024**3, start=start)
+    readings = iter([1100, 850, 355, 349] if second else [1100, 849])
+
+    def check_resources(*, start, scope=None):
+        if start:
+            assert scope == "shared"
+        host.check_budget(next(readings), 6 * 1024**3, start=start, scope=scope)
+
+    platform.check_resources.side_effect = check_resources
     with pytest.raises(ReleaseBlocked, match="insufficient_memory"):
         manager.run("b" * 40, "shared")
     assert platform.prepare.call_count == 1
@@ -238,6 +245,7 @@ def test_final_pressure_preserves_committed_registry_and_reports_failed_budget(t
     atomic_json(manager.registry, {"simulated": True})
     monkeypatch.setattr(manager, "run", Mock(return_value={"phase": "complete", "scope": "shared", "handover_ms": 8}))
     values = iter([1100, last_mib])
+    monkeypatch.setattr(host._PagingWatch, "observe", lambda self: None)
 
     def reading(path):
         value = next(values)

@@ -45,6 +45,8 @@ updated: 2026-12-19
 
 [发布器](../deploy/publish_to_ecs.md)默认采用 [V4 马来西亚增量传输](../deploy/v4/README.md)和[北京单机双槽交接](../deploy/slots/README.md)。排查时按需查看[执行记录](../../docs/v4_history.md)、[常驻渠道](../../docs/v4_channels.md)与 [Agent 内存测量](../../docs/v4_memory.md)。
 
+自动范围的说明文件分类见 `deploy/release_archive.py`，内存预算见 `deploy/slots/host.py`，冻结临界区与拒绝原因见 `shared/release_slot.py` 和 `deploy/slots/coordinator.py`。改动时同步[内存与交接手册](../deploy/slots/README.md#启动内存)及 `tests/test_release_policy_contract.py`。
+
 ## 常见需求 -> 代码入口
 
 | 需求类型 | 优先查看文件 | 说明 |

@@ -152,6 +152,9 @@ function Invoke-Remote([string]$CommandText) {
         } elseif ($_ -cmatch '^slot_transaction=(complete|aborted)$') {
             $script:slotTransaction = $Matches[1]
             Write-Output $_
+        } elseif ($_ -cmatch '^slot_failure service=(agent|console) action=(inspect|freeze|thaw|release|reacquire|promote|activate) reason=([a-z_]{1,48}) counts=(unknown|[a-z_]{1,48}:[0-9]{1,10}(?:,[a-z_]{1,48}:[0-9]{1,10}){0,47})$') {
+            $script:slotFailure = [ordered]@{ service=$Matches[1]; action=$Matches[2]; reason=$Matches[3]; counts=$Matches[4] }
+            Write-Output $_
         } elseif ($_ -ceq 'slot_memory_acceptance=failed') {
             $script:slotMemoryAcceptance = "failed"
             Write-Output $_
@@ -303,16 +306,13 @@ function Write-Utf8NoBomLines([string]$PathValue, [string[]]$Lines) {
     }
 }
 
-function Build-Payload([string]$PayloadRoot) {
-    Assert-PathExists $ArchiveHelper
+function Get-ReleaseMembers([string]$Commit) {
     $manifestEntries = @{
         agent = [Collections.Generic.List[string]]::new()
         console = [Collections.Generic.List[string]]::new()
         shared = [Collections.Generic.List[string]]::new()
     }
-    New-Item -ItemType Directory -Path (Join-Path $PayloadRoot "_manifests") -Force | Out-Null
-
-    $trackedFiles = @(Invoke-Git @("ls-tree", "-r", "--name-only", $releaseSha, "--", "agent", "console", "shared"))
+    $trackedFiles = @(Invoke-Git @("ls-tree", "-r", "--name-only", $Commit, "--", "agent", "console", "shared"))
     foreach ($repoPathRaw in $trackedFiles) {
         if ($repoPathRaw.StartsWith('"')) { throw "Quoted release paths are unsupported." }
         if (Test-BlockedPublishPath $repoPathRaw) { continue }
@@ -340,7 +340,17 @@ function Build-Payload([string]$PayloadRoot) {
         if ($entries.Count -eq 0) {
             throw "Publish whitelist produced an empty scope: $scope"
         }
-        Write-Utf8NoBomLines (Join-Path $PayloadRoot "_manifests/$scope.txt") $entries
+        $manifestEntries[$scope] = $entries
+    }
+    return $manifestEntries
+}
+
+function Build-Payload([string]$PayloadRoot) {
+    Assert-PathExists $ArchiveHelper
+    $manifestEntries = Get-ReleaseMembers $releaseSha
+    New-Item -ItemType Directory -Path (Join-Path $PayloadRoot "_manifests") -Force | Out-Null
+    foreach ($scope in @("agent", "console", "shared")) {
+        Write-Utf8NoBomLines (Join-Path $PayloadRoot "_manifests/$scope.txt") $manifestEntries[$scope]
     }
 
     $linuxHelper = Convert-ToWslUbuntuPath $ArchiveHelper
@@ -394,11 +404,11 @@ function Get-ReleaseFingerprints($Files) {
 
     $result = @{}
     foreach ($scope in @("agent", "console", "shared")) {
-        $entries = switch ($scope) {
+        $entries = @(switch ($scope) {
             "agent" { $agentEntries }
             "console" { $consoleEntries }
             "shared" { $sharedEntries }
-        }
+        })
         if ($entries.Count -eq 0) {
             throw "Release fingerprint scope is empty: $scope"
         }
@@ -413,6 +423,46 @@ function Get-ReleaseFingerprints($Files) {
         }
     }
     return $result
+}
+
+function Get-LiveRelease([string]$IfAbsent = "echo unavailable") {
+    # Old managers already verify both trees and return the registry digest. Bind the
+    # two git revisions to that same snapshot without changing the versions protocol.
+    $lines = @(Invoke-Remote "if test -f '$registryFile'; then $manager versions && base64 -w0 '$registryFile'; else $IfAbsent; fi")
+    if ($lines.Count -gt 0 -and $lines[0].StartsWith("slot_infrastructure=absent ")) {
+        foreach ($line in $lines) { Write-Host $line }
+        return
+    }
+    if ($lines.Count -ne 2 -or $lines[0] -cnotmatch '^([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})$') {
+        throw "Blue-green slots unavailable. Run -CheckOnly and schedule initial installation. No downtime fallback."
+    }
+    $snapshot = @{
+        registry=$Matches[1]
+        hashes=@{agentHash=$Matches[2]; consoleHash=$Matches[3]; sharedHash=$Matches[4]}
+    }
+    $raw = [Convert]::FromBase64String($lines[1])
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = (($sha.ComputeHash($raw) | ForEach-Object { $_.ToString("x2") }) -join "") }
+    finally { $sha.Dispose() }
+    if ($digest -cne $snapshot.registry) { throw "Slot registry changed during scope inspection." }
+    $slots = [Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json
+    foreach ($service in @("agent", "console")) {
+        $revision = $slots.$service.sha
+        if ($revision -isnot [string] -or $revision -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid active release SHA." }
+        $snapshot[$service] = $revision
+    }
+    return $snapshot
+}
+
+function Get-ComparisonFingerprints([hashtable]$Live, [string]$Commit, $Files = $null) {
+    # A check reads the same allowlist from git without building or staging a bundle.
+    $candidate = if ($null -eq $Files) { @{members=(Get-ReleaseMembers $Commit)} } else { @{files=$Files} }
+    $linuxHelper = Convert-ToWslUbuntuPath $ArchiveHelper
+    $linuxRoot = Convert-ToWslUbuntuPath $RepoRoot
+    $output = $candidate | ConvertTo-Json -Compress -Depth 5 |
+        & wsl.exe -d Ubuntu --exec /usr/bin/python3 -I -B $linuxHelper compare $linuxRoot $Commit $Live.agent $Live.console
+    if ($LASTEXITCODE -ne 0) { throw "Cannot verify the scope from the active and candidate Git commits." }
+    return Get-ReleaseFingerprints ($output | ConvertFrom-Json)
 }
 
 function Load-State() {
@@ -526,6 +576,7 @@ $slotMemory = [ordered]@{}
 $observedScope = ""
 $slotTransaction = ""
 $slotMemoryAcceptance = ""
+$slotFailure = $null
 $targetsToPublish = @()
 $completedTargets = [Collections.Generic.List[string]]::new()
 $transferDetails = [ordered]@{}
@@ -557,6 +608,7 @@ try {
     $registryFile = "$RemoteDeployRoot/v3/current.json"
     if ($CheckOnly) {
         $scope = if ($Target -in @("auto", "all")) { "shared" } else { $Target }
+        $revision = $null
         $legacyCheck = 'echo slot_infrastructure=absent action=maintenance_required business_state=unverified; grep ^MemAvailable: /proc/meminfo'
         if ($scope -ne "console" -and ($RepoRoot.StartsWith("\\wsl.localhost\Ubuntu\", [StringComparison]::OrdinalIgnoreCase) -or
                 $RepoRoot.StartsWith("\\wsl$\Ubuntu\", [StringComparison]::OrdinalIgnoreCase))) {
@@ -573,7 +625,21 @@ try {
         } elseif ($scope -ne "console") {
             $legacyCheck += "; echo release_activity=unverified reason=revision_unavailable"
         }
-        Invoke-Remote "if test -f '$registryFile'; then $manager check --scope $scope --emergency $emergencyValue; else $legacyCheck; fi"
+        if ($Target -eq "auto" -and $revision) {
+            $live = Get-LiveRelease $legacyCheck
+            if ($null -eq $live) { return }
+            $compared = Get-ComparisonFingerprints $live $revision
+            $selected = @(Resolve-Targets $live.hashes $compared)
+            if ($selected.Count -eq 0) {
+                Write-Host "slot_check=unchanged sha=$revision"
+                return
+            }
+            $scope = if ($selected.Count -gt 1) { "shared" } else { $selected[0] }
+            Write-Host "slot_check_scope=$scope sha=$revision"
+            Invoke-Remote "echo '$($live.registry)  $registryFile' | sha256sum --check --status && $manager check --scope $scope --emergency $emergencyValue"
+        } else {
+            Invoke-Remote "if test -f '$registryFile'; then $manager check --scope $scope --emergency $emergencyValue; else $legacyCheck; fi"
+        }
         return
     }
     if (-not $ResolveHandover -and (Test-LocalTcpListener 9000)) {
@@ -593,12 +659,8 @@ try {
         return
     }
     if (-not $TestV4Transport -and -not $maintenance -and -not $PrepareSlots) {
-        $registryLine = [string](Invoke-Remote "if test -f '$registryFile'; then $manager versions; else echo unavailable; fi")
-        if ($registryLine -cnotmatch '^([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})$') {
-            throw "Blue-green slots unavailable. Run -CheckOnly and schedule initial installation. No downtime fallback."
-        }
-        $expectedRegistry = $Matches[1]
-        $liveHashes = @{agentHash=$Matches[2]; consoleHash=$Matches[3]; sharedHash=$Matches[4]}
+        $live = Get-LiveRelease
+        $expectedRegistry = $live.registry
     } elseif (-not $TestV4Transport) {
         Invoke-Remote "test ! -e '$registryFile' && test ! -L '$registryFile'"
     }
@@ -630,11 +692,16 @@ try {
         return
     }
     $fingerprints = Get-ReleaseFingerprints $bundle.files
-    $state = Load-State
-    if (-not $maintenance -and -not $PrepareSlots) {
-        $state = $liveHashes
+    $compared = $fingerprints
+    if ($maintenance -or $PrepareSlots) {
+        $state = Load-State
+    } else {
+        $state = $live.hashes
+        if ($Target -eq "auto") {
+            $compared = Get-ComparisonFingerprints $live $releaseSha $bundle.files
+        }
     }
-    $targetsToPublish = @(Resolve-Targets $state $fingerprints)
+    $targetsToPublish = @(Resolve-Targets $state $compared)
     if ($PrepareSlots -or (-not $maintenance -and $targetsToPublish.Count -gt 1)) {
         $targetsToPublish = @("shared")
     }
@@ -741,6 +808,7 @@ finally {
             outcome=$outcome; total_ms=$watch.ElapsedMilliseconds; timings=$timings.ToArray()
         }
         if ($slotTransaction) { $report["slot_transaction"] = $slotTransaction }
+        if ($slotFailure) { $report["slot_failure"] = $slotFailure }
         if ($slotMemoryAcceptance) { $report["slot_memory_acceptance"] = $slotMemoryAcceptance }
         if ($null -ne $minimumMib) { $report["minimum_available_mib"] = $minimumMib }
         if ($slotMemory.Count) { $report["slot_memory"] = $slotMemory }

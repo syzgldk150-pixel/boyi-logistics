@@ -45,12 +45,18 @@ python -I -B agent/scripts/probe_agent_memory.py --samples 5 --with-dependencies
 ## 交接验收
 
 1. 隔离环境使用[双槽手册](../agent/deploy/slots/README.md)中的真实 MySQL 候选测试，核实预热阶段无业务写入。Agent 的 `release_phase` 日志在各阶段末尾增加 `pss_kib`，可对比数据库初始化、插件构建、调度器准备和渠道激活后的进程占用。无法读取时记录 `unavailable`，不计为零。采样只覆盖当前进程，不能相加计算整机用量。
-2. 生产门槛仍由宿主机实际 `MemAvailable` 决定。启动前至少 1,024 MiB，运行期间保护线 350 MiB。必须另测旧槽及候选槽并存时的实际最低可用内存、子进程、Swap、消息长连接、OCR 和浏览器业务峰值。离线入口测量不能证明完整候选达到 300 MiB 目标或线上可用内存达标。
+2. 生产门槛由北京宿主机实际 `MemAvailable` 和[本次发布范围](../agent/deploy/slots/README.md#启动内存)决定。运行保护线为 350 MiB。必须另测旧槽及候选槽并存时的实际最低可用内存、子进程、Swap、消息长连接、OCR 和浏览器业务峰值。离线入口测量不能证明完整候选达到 300 MiB 目标或线上可用内存达标。
 3. 定向回归覆盖 `tests/test_v4_memory.py`、`tests/test_ai_task_gateway.py`、`tests/test_send_data_export.py`、`tests/test_release_archive.py` 和 `tests/test_v3_agent_runtime.py`。
+
+## 启动预算依据
+
+12 月 19 日上线前回看 `publish_timings.jsonl`，按完整记录去重，取交接开始到最低可用内存的降幅。两次成功的联合发布为 250、241 MiB，两次单独 Agent 为 149、152 MiB。另一次搜索版本在交接前中止，降幅 188 MiB，不能计为成功样本。此前没有独立 Console 的同口径生产记录。联合交接记录里的候选 Console 进程 PSS 约 55 MiB，未覆盖全部子进程。
+
+按 Console 600 MiB、Agent 750 MiB、联合 850 MiB 试行。扣除运行保护线后分别有 250、400、500 MiB 余量。历史样本少，不能据此承诺业务峰值安全。后续按范围分别记录正常与紧急发布的启动值、最低值、换页速率、长连接、OCR 及浏览器负载，结合隔离演练复核。生产环境只做低频只读观察。禁止为满足内存门槛重启或停服。
 
 ## 双槽运行采样
 
-宿主机从交接协调器启动到退出采样，包括其内部的异常核实。开始、结束各采一次，中间每 200 毫秒读取 MemAvailable。低于 350 MiB 或采样失败会保留原阻断信号，继续观察后续低点。启动门槛仍为 1,024 MiB。准备完毕后、启动首个候选之前再次核验启动门槛。已发出激活的情况下不会因采样结果自动重启第二个写者。已核实切换完成但内存采样不合格时，记为 `completed-memory-warning`，保留实际版本状态，排查资源后再安排后续发布。
+宿主机从交接协调器启动到退出采样，包括其内部的异常核实。开始、结束各采一次，中间每 200 毫秒读取 MemAvailable。低于 350 MiB 或采样失败会保留原阻断信号，继续观察后续低点。初检和首个候选启动前各做一轮稳定性检查。连续换页压力、内核新增 OOM 及监测异常均会锁定本次风险状态。已发出激活的情况下不会因采样结果自动重启第二个写者。已核实切换完成但内存采样不合格时，记为 `completed-memory-warning`，保留实际版本状态，排查资源后再安排后续发布。
 
 - `minimum_available_mib` 为样本最低值。`slot_memory.start_mib`、`end_mib`、`samples` 是首末可用量和有效样本个数。`swap_max_kib` 是已用 Swap 样本最高值，未区分进程或换页速率。出现 `sampling_error=1` 说明观测有缺口。
 - 在控制请求和 systemd 对应主 PID 验证后，分四个服务槽采样，每槽最多每秒一次。例如 `agent_b_rss_hwm_kib` 是该进程自启动以来的 VmHWM，`agent_b_pss_max_kib` 是已取得的 PSS 样本最高值。旧进程可能在本次交接前已有峰值。未取得的数值不填零。

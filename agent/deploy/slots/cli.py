@@ -11,12 +11,13 @@ import sys
 
 from shared.release_slot import ReleaseBlocked, slot_request
 from .coordinator import Coordinator, identities, manifest, read_json
-from .host import HOME, ROOT, Host, memory_mib, verify_tree
+from .host import DEFAULT_START_MIB, HOME, ROOT, START_MIB_BY_SCOPE, Host, memory_mib, verify_tree
 from .provision import prepare
 
 
 def check(manager, scope):
-    print(f"slot_infrastructure=installed available_mib={memory_mib()}")
+    required = START_MIB_BY_SCOPE.get(scope, DEFAULT_START_MIB)
+    print(f"slot_infrastructure=installed available_mib={memory_mib()} scope={scope} required_mib={required}")
     if manager.journal.exists():
         print("handover_phase=" + read_json(manager.journal)["phase"])
     slots = manager.current()
@@ -62,6 +63,14 @@ def _cleanup(manager):
         print("slot_cleanup=deferred reason=retirement_unverified")
 
 
+def report_failure(manager):
+    failure = getattr(manager, "failure", None)
+    if failure:
+        counts = ",".join(f"{key}:{n}" for key, n in sorted(failure["counts"].items())) or "unknown"
+        print("slot_failure service={service} action={action} reason={reason}".format(**failure)
+              + f" counts={counts}", flush=True)
+
+
 def execute(args, manager):
     recovered = False
     if args.operation == "versions":
@@ -98,6 +107,7 @@ def execute(args, manager):
                     if result["phase"] != "complete":
                         raise ReleaseBlocked("activation_declined_incumbent_restored")
         finally:
+            report_failure(manager)
             if manager.platform.minimum_mib is not None:
                 print(f"slot_minimum_mib={manager.platform.minimum_mib}")
             for key, value in manager.platform.memory_stats.items():

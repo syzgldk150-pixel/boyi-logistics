@@ -1,6 +1,7 @@
 """Offline policy, startup fencing and ambiguous control failures."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,14 +21,123 @@ def identity(path, service="agent"):
     return SlotIdentity(service, "A", "a" * 40, "active", path, 1)
 
 
-@pytest.mark.parametrize("start,limit", [(True, 1024), (False, 350)])
-def test_capacity_is_mandatory_for_both_modes(start, limit):
+@pytest.mark.parametrize("scope,initial", [
+    ("console", 600), ("agent", 750), ("shared", 850), (None, 1024), ("unexpected", 1024),
+])
+@pytest.mark.parametrize("start", [True, False])
+def test_capacity_is_mandatory_for_every_scope(start, scope, initial):
     disk = 5 * 1024**3
-    host.check_budget(limit, disk, start=start)
+    limit = initial if start else 350
+    host.check_budget(limit, disk, start=start, scope=scope)
     with pytest.raises(ReleaseBlocked, match="memory"):
-        host.check_budget(limit - 1, disk, start=start)
+        host.check_budget(limit - 1, disk, start=start, scope=scope)
     with pytest.raises(ReleaseBlocked, match="disk"):
-        host.check_budget(limit, disk - 1, start=start)
+        host.check_budget(limit, disk - 1, start=start, scope=scope)
+
+
+@pytest.fixture
+def memory_trace(monkeypatch, tmp_path):
+    # No real process, disk, system clock or swap samples in these decisions.
+    trace = SimpleNamespace(t=0, available=[903] * 3, incoming=[90210] * 3,
+                            outgoing=[18432] * 3, killed=[8] * 3)
+
+    def read(path):
+        i = int(trace.t * 4)
+        if path == Path("/proc/meminfo"):
+            return f"MemAvailable: {trace.available[i] * 1024} kB\nSwapTotal: 4194304 kB\nSwapFree: 32 kB\n"
+        assert path == Path("/proc/vmstat")
+        return f"pswpin {trace.incoming[i]}\npswpout {trace.outgoing[i]}\noom_kill {trace.killed[i]}\n"
+
+    monkeypatch.setattr(host, "ROOT", tmp_path / "control")
+    monkeypatch.setattr(host, "time", SimpleNamespace(monotonic=lambda: trace.t,
+                                                     sleep=lambda delay: setattr(trace, "t", trace.t + delay)))
+    monkeypatch.setattr(host, "os", SimpleNamespace(sysconf=lambda key: 4096))
+    monkeypatch.setattr(host.shutil, "disk_usage", lambda path: SimpleNamespace(free=5 * 1024**3))
+    monkeypatch.setattr(host.Host, "check_clock", lambda self: None)
+    monkeypatch.setattr(Path, "read_text", read)
+    return trace
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+@pytest.mark.parametrize("scope,available", [
+    ("console", 600), ("agent", 750), ("shared", 850), ("shared", 903), (None, 1024),
+])
+def test_start_requires_three_stable_samples_even_with_old_swap_use(memory_trace, emergency, scope, available):
+    memory_trace.available = [available] * 3
+    # One 4 MiB burst followed by a quiet interval is not sustained swap pressure.
+    memory_trace.incoming = [0, 1024, 1024]
+    platform = host.Host(None, None, None, emergency)
+    platform.check_resources(start=True, scope=scope)
+    assert memory_trace.t == .5
+    memory_trace.available[-1] = 350
+    platform.check_resources(start=False)
+    assert memory_trace.t == .5
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+@pytest.mark.parametrize("change,reason", [
+    ({"available": [903, 849, 906]}, "insufficient_memory"),
+    ({"available": [914, 893, 850]}, "available_memory_dropping"),
+    ({"available": [903, 960, 896]}, "available_memory_dropping"),
+    ({"incoming": [0, 512, 512], "outgoing": [0, 0, 512]}, "sustained_swap_pressure"),
+    ({"killed": [8, 8, 9]}, "oom_during_release"),
+    ({"killed": [8, 7, 8]}, "memory_sample_unverified"),
+    ({"incoming": [1024, 1, 0]}, "memory_sample_unverified"),
+    ({"outgoing": [0, None, 1]}, "memory_sample_unverified"),
+])
+def test_preflight_stops_on_pressure_or_missing_counters(memory_trace, emergency, change, reason):
+    vars(memory_trace).update(change)
+    platform = host.Host(None, None, None, emergency)
+    with pytest.raises(ReleaseBlocked, match=reason):
+        platform.check_resources(start=True, scope="shared")
+    assert memory_trace.t <= .5
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"incoming": [0, 1024, 2048]}, "sustained_swap_pressure"),
+    ({"killed": [8, 9, 9]}, "oom_during_release"),
+    ({"outgoing": [1, 2, None]}, "memory_sample_unverified"),
+])
+def test_runtime_pressure_is_latched_before_activation(memory_trace, change, reason):
+    vars(memory_trace).update(change)
+    platform = host.Host(None, None, None)
+    with platform.watch_memory():
+        memory_trace.t = .25
+        platform._sample_memory()
+        memory_trace.t = .5
+        platform._sample_memory()
+    assert platform.minimum_mib == 903 and platform.low_memory.is_set()
+    with pytest.raises(ReleaseBlocked, match=reason):
+        platform.check_resources(start=False)
+
+
+@pytest.mark.parametrize("start,below_limit", [(True, 849), (False, 349)])
+def test_memory_is_current_after_slow_clock_check(memory_trace, monkeypatch, start, below_limit):
+    platform = host.Host(None, None, None)
+    monkeypatch.setattr(platform, "check_clock", lambda: setattr(memory_trace, "available", [below_limit] * 3))
+    with pytest.raises(ReleaseBlocked, match="insufficient_memory"):
+        platform.check_resources(start=start, scope="shared")
+
+
+@pytest.mark.parametrize("scope", ["console", "agent", "shared"])
+def test_rollback_uses_actual_changed_scope_at_first_memory_gate(tmp_path, monkeypatch, scope):
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    platform = Mock(spec=host.Host, minimum_mib=None, memory_stats={})
+    platform.watch_memory.return_value = nullcontext()
+    platform.check_resources.side_effect = ReleaseBlocked("insufficient_memory")
+    manager = Coordinator(tmp_path, platform)
+    current = {name: identity(tmp_path, name) for name in ("agent", "console")}
+    previous = {key: replace(value, sha="b" * 40) if scope in ("shared", key) else value
+                for key, value in current.items()}
+    atomic_json(manager.registry, manifest(current))
+    atomic_json(manager.previous, manifest(previous))
+    args = SimpleNamespace(operation="rollback", scope="console", sha=None)
+    with pytest.raises(ReleaseBlocked, match="insufficient_memory"):
+        cli.execute(args, manager)
+    platform.check_resources.assert_called_once_with(start=True, scope=scope)
+    platform.prepare.assert_not_called()
+    platform.start.assert_not_called()
+    assert not manager.journal.exists()
 
 
 @pytest.mark.parametrize("emergency,window", [(True, (1, 1)), (False, (60, 45))])

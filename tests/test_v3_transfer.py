@@ -83,8 +83,9 @@ class DrillHost:
         assert sum(lease.connection is not None and lease.connection.open
                    for lease in self.leases.values()) == 1
 
-    def check_resources(self, *, start):
-        pass
+    def check_resources(self, *, start, scope=None):
+        if start:
+            assert scope == "agent"
 
     def check_pid(self, target, pid):
         assert pid == os.getpid() and target.address in self.controls

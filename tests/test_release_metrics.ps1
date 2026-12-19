@@ -34,8 +34,11 @@ $fn = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefi
 $callback = $fn.Find({ param($n) $n -is [Management.Automation.Language.ScriptBlockExpressionAst] }, $true)
 $inputRows = @('slot_memory samples=21', 'slot_memory console_a_pss_max_kib=12345',
     'slot_memory swap_max_kib=53', 'slot_minimum_mib=456', 'slot_scope=console',
+    'slot_failure service=agent action=freeze reason=slot_busy counts=driver_job:1,scheduler_jobs:1',
     'release_timing phase=slot_route elapsed_ms=80')
 $inputRows | ForEach-Object -Process ($callback.ScriptBlock.GetScriptBlock())
+if ($slotFailure.service -ne 'agent' -or $slotFailure.action -ne 'freeze' -or $slotFailure.reason -ne 'slot_busy' -or
+    $slotFailure.counts -ne 'driver_job:1,scheduler_jobs:1') { throw 'Missing slot refusal diagnostics.' }
 Add-ReleaseTiming 'builder_upload' 15 2000
 if ($minimumMib -ne 456 -or $observedScope -ne 'console' -or $slotMemory.Count -ne 3 -or
     $slotMemory['console_a_pss_max_kib'] -ne 12345 -or $slotMemory['samples'] -ne 21 -or
@@ -106,7 +109,7 @@ $publishTail += $publishCall.Parent.Parent.Parent.Statements[-1]
 $publishFixture = Get-OfflineStatements $publishTail
 $recoveryFixture = Get-OfflineStatements @($recoveryCall.Parent.Statements | Where-Object { $_.Extent.StartOffset -gt $recoveryCall.Extent.EndOffset })
 $reportFixture = Get-OfflineStatements @($report.Parent.Statements | Where-Object {
-    $_ -eq $report -or $_.Extent.Text -match '^if \(\$slot(Transaction|MemoryAcceptance)\)'
+    $_ -eq $report -or $_.Extent.Text -match '^if \(\$slot(Transaction|MemoryAcceptance|Failure)\)'
 })
 $PrepareSlots = $false
 $registry = 'c' * 64
@@ -125,6 +128,7 @@ foreach ($case in @(
 )) {
     $operation = $case.action
     $slotTransaction = $slotMemoryAcceptance = $observedScope = $observedRegistry = ""
+    $slotFailure = if ($case.expected -eq "failed") { @{service="agent"; action="freeze"; reason="slot_busy"; counts="driver_job:1"} } else { $null }
     $savedState = $null
     $state = @{}
     $outcome = 'failed'
@@ -149,6 +153,7 @@ foreach ($case in @(
     }
     . $reportFixture
     $json = $report | ConvertTo-Json -Depth 5 -Compress | ConvertFrom-Json
+    if ($slotFailure -and $json.slot_failure.reason -ne "slot_busy") { throw "Refusal was lost in release report." }
     if ($json.outcome -ne $case.expected -or $rejected -ne ($case.expected -eq 'failed')) { throw "Wrong $operation outcome: $($json.outcome)" }
     if ($case.phase -and $json.slot_transaction -ne $case.phase) { throw "Missing $operation transaction marker." }
     if ($rejected) {

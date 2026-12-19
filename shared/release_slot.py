@@ -13,6 +13,7 @@ import socketserver
 import stat
 import struct
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,46 @@ from typing import Callable
 
 class ReleaseBlocked(RuntimeError):
     """A safe, non-sensitive release failure code."""
+
+
+# A negative reply is diagnostic only. Never interpret it as acknowledgement
+# or blindly repeat a command. Only fixed codes/counts can leave the socket.
+_REFUSALS = frozenset({
+    "slot_busy", "late_admission", "transition_failed", "wrong_slot", "stale_operation",
+    "invalid_transition", "invalid_service", "slot_stopped", "invalid_evidence", "control_failed",
+})
+_BLOCKERS = frozenset({
+    "driver_job", "driver_problem", "driver_details", "driver_prices", "driver_location",
+    "scheduler_jobs", "admitted_requests", "status_unavailable", "tms_monitor", "feishu_send",
+    "voice_calls", "voice_live", "wechat_sending", "preview_confirmation", "ocr_processing",
+    "ocr_pending_rows", "ocr_queued", "catalog_refresh", "direct_reads", "direct_active",
+    "direct_pending", "direct_admission", "direct_external", "credential_changes", "invocation_rows",
+    "execution_leases", "external_writes", "feishu_inbox_unverified", "wechat_inbox_unverified",
+    "configuration_changed", "voice_device_busy", "driver_print", "driver_proof", "other",
+})
+
+
+def safe_counts(counts):
+    if not isinstance(counts, dict):
+        return {}
+    known = {key: n for key, n in counts.items()
+             if key in _BLOCKERS and type(n) is int and 0 < n <= 2147483647}
+    # Count omitted categories, without printing their user-defined names.
+    if len(known) != len(counts):
+        known["other"] = len(counts) - len(known)
+    return known
+
+
+class SlotRefused(ReleaseBlocked):
+    def __init__(self, reason, counts=None):
+        super().__init__(reason if reason in _REFUSALS else "control_failed")
+        self.counts = safe_counts(counts)
+
+
+def driver_poll_only(counts):
+    jobs = counts.get("driver_job")
+    return (set(counts) == {"driver_job", "scheduler_jobs"} and type(jobs) is int and jobs > 0
+            and type(counts["scheduler_jobs"]) is int and counts["scheduler_jobs"] == jobs)
 
 
 def private_directory(path: Path) -> None:
@@ -94,7 +135,10 @@ class _Handler(socketserver.StreamRequestHandler):
             self.connection.settimeout(5)
             response = self.server.manager.command(_receive(self.rfile))
         except Exception as exc:
-            response = {"error": str(exc) if isinstance(exc, ReleaseBlocked) else "control_failed"}
+            reason = str(exc) if isinstance(exc, ReleaseBlocked) else "control_failed"
+            response = {"error": reason if reason in _REFUSALS else "control_failed"}
+            if isinstance(exc, SlotRefused) and exc.counts:
+                response["counts"] = exc.counts
         try:
             self.wfile.write(_wire(response))
         except OSError:
@@ -202,8 +246,19 @@ class SlotControl:
                 raise ReleaseBlocked("invalid_transition")
             if action in ("release", "reacquire") and self.identity.service != "agent":
                 raise ReleaseBlocked("invalid_service")
-            if action in ("freeze", "release", "promote") and self._counts():
-                raise ReleaseBlocked("slot_busy")
+            if action in ("freeze", "release", "promote"):
+                counts = self._counts()
+                # A 3-second driver poll can start after the controller's last
+                # observation. Wait only before closing admission or changing
+                # revision. Never retry a transition or waive a nonzero count.
+                if action == "freeze" and self.identity.service == "agent":
+                    for _ in range(3):
+                        if not driver_poll_only(counts) or self._waiting:
+                            break
+                        time.sleep(.1)
+                        counts = self._counts()
+                if counts:
+                    raise SlotRefused("slot_busy", counts)
             if action == "freeze":
                 self._gate(False)
                 with self._condition:
@@ -282,6 +337,11 @@ def slot_request(target: SlotIdentity, action: str = "status", *, previous: dict
         sock.sendall(_wire(payload))
         with sock.makefile("rb") as reader:
             reply = _receive(reader)
+    # Older slots only returned {"error": code}. Accept this as a veto
+    # from the observed process, never as proof of state or lock ownership.
+    if (previous is not None and pid == previous.get("pid") and isinstance(reply.get("error"), str)
+            and reply["error"] in _REFUSALS and set(reply) <= {"error", "counts"}):
+        raise SlotRefused(reply["error"], reply.get("counts"))
     if ("error" in reply or any(reply.get(k) != v for k, v in target.target().items())
             or reply.get("pid") != pid or not isinstance(reply.get("blockers"), dict)
             or (previous is not None and reply["boot"] != previous["boot"])):

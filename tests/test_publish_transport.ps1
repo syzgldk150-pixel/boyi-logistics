@@ -23,6 +23,7 @@ function global:ssh-keygen {
 function global:ssh {
     $global:PublishTestSshCalls.Add(@($args))
     $global:LASTEXITCODE = $global:PublishTestSshExit
+    if ($args[-1].Contains("manage versions")) { "slot_infrastructure=absent action=maintenance_required" }
 }
 function global:git { throw "Connection check must not run Git." }
 function global:scp { throw "Connection check must not upload files." }
@@ -179,6 +180,59 @@ try {
             Assert-That ((Assert-CleanPublishedCommit) -ceq ("b" * 40)) "Unexpected change to direct publish requirements."
             $UseV4Builder = $true
         }
+    }
+
+    # Exercise the actual dual-slot snapshot parser and auto check without a network,
+    # a working tree, archive creation or the local release-state cache.
+    & {
+        foreach ($name in @("Get-LiveRelease", "Resolve-Targets", "Get-ReleaseFingerprints", "Get-ComparisonFingerprints")) {
+            $definition = $ast.Find({
+                param($node)
+                $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+            }, $true)
+            . ([scriptblock]::Create($definition.Extent.Text))
+        }
+        $registryFile = $manager = $ArchiveHelper = $RepoRoot = "fixture"
+        $revision = "a" * 40
+        $before = [pscustomobject]@{"agent/main.py"="x"; "console/app.py"="y"; "shared/api.py"="z"}
+        $hash = Get-ReleaseFingerprints $before
+        $slots = @{agent=@{sha="b" * 40}; console=@{sha="c" * 40}}
+        $raw = [Text.Encoding]::UTF8.GetBytes(($slots | ConvertTo-Json -Compress))
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = (($sha.ComputeHash($raw) | ForEach-Object { $_.ToString("x2") }) -join "") }
+        finally { $sha.Dispose() }
+        function Invoke-Remote($CommandText) {
+            Assert-That ($CommandText.Contains("versions") -and $CommandText.Contains("base64")) "Single verified snapshot required."
+            "$digest $($hash.agent) $($hash.console) $($hash.shared)"
+            [Convert]::ToBase64String($raw)
+        }
+        function Get-ReleaseMembers($Commit) { Assert-That ($Commit -eq $revision) "Wrong HEAD."; @{agent=@("main.py")} }
+        function Convert-ToWslUbuntuPath($PathValue) { return "/fixture" }
+        function wsl.exe {
+            Assert-That (($args[-5] -eq "compare") -and ($args[-3] -ceq $revision) -and
+                ($args[-2] -ceq $slots.agent.sha) -and ($args[-1] -ceq $slots.console.sha)) "Comparison must use both live SHAs."
+            $json = $input | ConvertFrom-Json
+            Assert-That ($null -ne $json.PSObject.Properties[$expectedKind]) "Wrong comparison source."
+            $global:LASTEXITCODE = 0
+            $comparedFiles | ConvertTo-Json -Compress
+        }
+        $live = Get-LiveRelease
+        $target = "auto"
+        $comparedFiles = $before.PSObject.Copy()
+        $expectedKind = "members"
+        $checked = Get-ComparisonFingerprints $live $revision
+        Assert-That (@(Resolve-Targets $live.hashes $checked).Count -eq 0) "Manuals alone cannot select a service."
+        $comparedFiles.'console/app.py' = "search"
+        foreach ($expectedKind in @("members", "files")) {
+            $files = if ($expectedKind -eq "files") { $before }
+            $checked = Get-ComparisonFingerprints $live $revision $files
+            $selected = @(Resolve-Targets $live.hashes $checked)
+            Assert-That ($selected.Count -eq 1 -and $selected[0] -eq "console") "Check and publish must select the same service."
+        }
+        $raw[0] = 0
+        $blocked = $false
+        try { $null = Get-LiveRelease } catch { $blocked = $_.Exception.Message.Contains("registry changed") }
+        Assert-That $blocked "A registry change during scope detection must abort."
     }
 
     foreach ($set in @("ConsoleFiles", "ConsoleDirs", "AgentFiles", "AgentDirs")) {

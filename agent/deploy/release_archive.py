@@ -52,11 +52,18 @@ def digest(path: Path) -> str:
     return result.hexdigest()
 
 
-def build(repo: Path, work: Path, commit: str) -> dict:
+def is_reference_document(name: str) -> bool:
+    """Only reviewed, non-executable manuals. Prompts, knowledge and plugin files are inputs."""
+    return bool(re.fullmatch(
+        r"(?:agent/(?:docs|deploy)/.+|(?:agent|console)/(?:AGENTS|CLAUDE|README)"
+        r"|agent/(?:agent|tools|feishu)/(?:AGENTS|CLAUDE)|console/known_issues)\.md", name
+    ))
+
+
+def git_hashes(repo: Path, commit: str, members=None, *, docs_for=None, payload=None) -> dict:
+    """Read committed allowlisted bytes. Only an actual build writes staging files."""
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("invalid commit")
-    payload = work / "tree"
-    members = read_members(payload)
     tree = subprocess.check_output(
         ["git", "ls-tree", "-rz", commit, "--", *SCOPES], cwd=repo, timeout=30,
     )
@@ -66,6 +73,8 @@ def build(repo: Path, work: Path, commit: str) -> dict:
         mode, kind, oid = header.split()
         if kind == b"blob" and mode in (b"100644", b"100755"):
             blobs[name.decode("utf-8")] = (mode, oid)
+    if docs_for is not None:
+        members = [name for name in blobs if name.startswith(docs_for + "/") and is_reference_document(name)]
     files = {}
     # Read immutable Git objects, never a working file that can change after preflight.
     with subprocess.Popen(["git", "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE,
@@ -73,6 +82,7 @@ def build(repo: Path, work: Path, commit: str) -> dict:
         for name in members:
             if name.startswith("_manifests/"):
                 continue
+            check_path(name)
             if name not in blobs:
                 raise ValueError("release member is not a regular committed file")
             mode, oid = blobs[name]
@@ -82,15 +92,38 @@ def build(repo: Path, work: Path, commit: str) -> dict:
             data = git.stdout.read(int(size))
             if actual != oid or kind != b"blob" or len(data) != int(size) or git.stdout.read(1) != b"\n":
                 raise ValueError("invalid Git object stream")
-            path = payload / name
-            path.parent.mkdir(exist_ok=True, parents=True)
-            with path.open("xb") as dest:
-                dest.write(data)
-            path.chmod(0o755 if mode == b"100755" else 0o644)
+            if payload is not None:
+                path = payload / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                with path.open("xb") as dest:
+                    dest.write(data)
+                path.chmod(0o755 if mode == b"100755" else 0o644)
             files[name] = hashlib.sha256(data).hexdigest()
         git.stdin.close()
         if git.wait(timeout=10):
             raise ValueError("reading committed files failed")
+    return files
+
+
+def comparison_files(repo: Path, commit: str, agent: str, console: str, candidate: dict) -> dict:
+    # Existing immutable releases include manuals in their fingerprints. Compare the candidate
+    # runtime with each active service's own manuals, using the same full fingerprint algorithm.
+    # The comparison result must never be written into release.json or used to build a package.
+    if "members" in candidate:
+        members = [f"{s}/{path}" for s in SCOPES for path in candidate["members"][s]]
+        files = git_hashes(repo, commit, members)
+    else:
+        files = candidate["files"]
+    compared = {name: value for name, value in files.items() if not is_reference_document(name)}
+    for service, revision in (("agent", agent), ("console", console)):
+        compared.update(git_hashes(repo, revision, docs_for=service))
+    return compared
+
+
+def build(repo: Path, work: Path, commit: str) -> dict:
+    payload = work / "tree"
+    members = read_members(payload)
+    files = git_hashes(repo, commit, members, payload=payload)
     check = subprocess.check_output(
         [sys.executable, "-B", str(repo / "agent/scripts/release_scope.py"),
          "--repository-root", str(payload), "verify-staged"], timeout=30,
@@ -137,6 +170,8 @@ def unpack(stage: Path, expected: str) -> None:
 if __name__ == "__main__":
     if sys.argv[1] == "build":
         print(json.dumps(build(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])))
+    elif sys.argv[1] == "compare":
+        print(json.dumps(comparison_files(Path(sys.argv[2]), *sys.argv[3:6], json.load(sys.stdin))))
     elif sys.argv[1] == "unpack":
         unpack(Path(sys.argv[2]), sys.argv[3])
     else:

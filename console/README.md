@@ -143,7 +143,7 @@ wsl bash -lc 'cd /home/deng/projects/boyi-logistics/console && ./start_backend.s
 
 生产入口为 `https://boyi.homes`。Console 仅监听回环地址，由 Nginx 反向代理。统一发布入口为 [publish_to_ecs.ps1](../agent/deploy/publish_to_ecs.ps1)，完整命令见[发布手册](../agent/deploy/publish_to_ecs.md)。
 
-默认 `-Target auto` 按变更范围选择服务。普通和紧急发布均需验证在途业务与版本兼容性，遇到冲突保留旧服务。首次改造若需停服，须单独安排维护窗口。验收完成前保留精确回滚包、共享环境、数据库快照以及旧页面引用的静态目录。
+PowerShell 7 依次执行 `-CheckConnection`、`-CheckOnly -Target auto`、`-Target auto`。普通和紧急发布默认经马来西亚 B 增量传输，在北京按[实际发布范围](../agent/deploy/slots/README.md#启动内存)交接。页面变更附带纯说明文档时仅切换 Console。受保护业务未结束时保留旧服务。禁止为满足内存门槛重启或停服。另行重启或停服须提前取得用户明确确认。验收后保留最近一次完整回滚和仍有引用的版本，旧页面静态资源至少保留 7 天。
 
 ### V3 双槽运行约定
 

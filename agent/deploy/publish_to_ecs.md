@@ -9,15 +9,17 @@ updated: 2026-12-19
 
 ## 当前发行方式
 
-日常发布依次执行 `-CheckConnection`、`-CheckOnly -Target auto`、`-Target auto`。前两步只检查北京 A。正式发布确认输出中出现 `release_transport=v4 builder=boyi-b`，再核对 `slot_transaction=complete`、本次变更服务的活动槽和提交号。传输成功只说明包已送达。若提示内存告警或应答中断，先按[双槽交接手册](slots/README.md)确认切换结果，禁止直接重发。
+日常发布依次执行 `-CheckConnection`、`-CheckOnly -Target auto`、`-Target auto`。前两步只连接北京 A，自动范围还读取本地 Git。若显示 `slot_check=unchanged`，本次没有需要切换的服务，并未执行完整业务预检。正式发布确认输出中出现 `release_transport=v4 builder=boyi-b`，再核对 `slot_transaction=complete`、本次变更服务的活动槽和提交号。传输成功只说明包已送达。若提示内存告警或应答中断，先按[双槽交接手册](slots/README.md)确认切换结果，禁止直接重发。
 
 普通和紧急双槽发布默认走 [V4 马来西亚增量传输](v4/README.md)，`-Target auto` 和指定目标均无需加 `-UseV4Builder`。用 `-TestV4Transport` 隔离验证两段链路。构建机故障中止本次发布，不自动直传或转入维护。明确选择本次直传可指定 `-UseV4Builder:$false`。只读检查、回滚、交接恢复与维护发布均不依赖构建机。`-PrepareSlots` 仍需显式添加 `-UseV4Builder` 才经构建机。
 
 北京 A 使用 [V3 单机双槽](slots/README.md)切换服务。先运行 `-CheckOnly` 检查生产条件。首次用 `-PrepareSlots` 生成离线安装材料，实际接管 9000 端口需另行明确维护窗口。未安装时普通和紧急发布均停止。已接管后每个服务独立选择 A 或 B，Agent 与 Console 同时修改时只上传一次并协调交接。切换前保留旧进程，失败先核实实际锁归属。恢复用 `-ResolveHandover`，安全回滚用 `-Rollback`。
 
+禁止为满足内存门槛重启或停服。余量不足时保留原服务，停止本次操作。不得清缓存、清 Swap、杀进程或绕过门槛。另行重启或停服必须事先取得用户明确确认。旧 TMS 一次性迁移入口已停用。首次升级前线上检查与回滚仍执行当前 Agent 自带的规则，详见[启动内存](slots/README.md#启动内存)。
+
 首次接管之前，`-CheckOnly -Target auto` 与 Agent、shared 检查会按 WSL 当前 HEAD 核对北京的离线版本，使用原数据库加载器执行[在途任务检查](../../docs/v4_history.md)。缺少匹配版本会显示 `release_activity=unverified`。存在未完成任务时显示 `release_activity=blocked`。仅当在途任务检查通过时显示 `release_activity=clear`，其他维护条件仍须单独复核。这些命令不构包、不上传、不重启，不会自动使用另一个版本。
 
-核心发布只包含 Git 已提交的 Agent、Console、Shared 源码和 `agent/scripts/release_scope.py` 列出的当前 Service V2 包源码；没有签名、退役索引或公钥目录，也不恢复任何 V1 动作包。
+核心发布只包含 Git 已提交的 Agent、Console、Shared 受管文件（含白名单中的文档）和 `agent/scripts/release_scope.py` 列出的当前 Service V2 包源码；没有签名、退役索引或公钥目录，也不恢复任何 V1 动作包。
 
 V2 业务插件通过后台独立 ZIP 安装或升级。仅改文档或 Host 源码时不重建业务插件；修改插件算法时按[插件维护入口](../service_v2_plugins/README.md)测试、打包并升级对应实例。核心部署不等于已安装插件升级。
 
@@ -47,7 +49,7 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 
 ## 紧急发布
 
-用户说“紧急发布”即授权本次放宽定时写临近时间检查。
+用户说“紧急发布”即授权本次放宽定时写临近时间检查。先执行 `-CheckConnection` 和 `-CheckOnly -Target auto -EmergencyUserAuthorizedScheduledWindowOverride`，预检通过后执行下方命令。
 
 ```powershell
 pwsh.exe -NoProfile -ExecutionPolicy Bypass `
@@ -130,7 +132,7 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 - 同一发布多目标顺序执行时，按实际选定的目标组合分组。后续目标失败仍保留原组合，完成列表单独记录。同名阶段按本次总耗时统计。阶段可以缺失，不能补零。每组每项独立统计样本数、中位数和范围，至少 20 个样本才计算 P95，否则返回 null。总耗时、远端总时长、交接和分段存在包含关系，不得相加。阶段定义见[双槽手册](slots/README.md#交接观测)。已完成的双槽发布和回滚另列 `missing_handover_samples`。组内缺少任何一次交接耗时就不报告该项 P95。
 - `slot_transaction` 记录远端核实的事务终态。独立恢复至旧槽记为 `restored`。切换已完成、激活后内存跌破保护线或采样失败时，保留已确认版本及完成范围，结果记为 `completed-memory-warning`。先核实内存、路由和持锁者，禁止为补记成功而再次发布。两类结果均不计入连续正常发布。
 
-## 事务式发布流程
+## 原单服务维护流程（双槽已接管时禁用）
 
 以下原单服务流程仅适用于明确授权的 `-Strategy maintenance -MaintenanceWindowConfirmed`。双槽安装后禁止直接覆盖运行服务，按[接管与退出步骤](slots/README.md)操作。
 
@@ -164,6 +166,13 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 - 删除后对应版本不能再一键回滚，出问题只能向前修复。2026-11-15 已按用户要求删除当时全部 39 个回滚包和旧环境 `runtime-deps-a23cd…`。
 
 ## 发布范围
+
+自动模式的只读检查和正式发布均使用 Git 对象，与线上两个服务各自的版本及完整指纹比较。纯说明文档不触发自动切换。只在比较时换回对应线上版本的说明文件摘要，构包、校验和登记仍使用完整清单与原始摘要。缺少 Git 对象或注册表变化时中止，不能猜测线上版本。
+
+以下文件仅作说明。`agent/docs/` 和 `agent/deploy/` 下的 Markdown，Agent、Console 顶层的 `AGENTS.md`、`CLAUDE.md` 和 `README.md`，`agent/agent/`、`agent/tools/`、`agent/feishu/` 下的两份指令文件，以及 `console/known_issues.md`。提示词、知识、业务手册、插件包、静态资源、迁移和共享代码仍参与比较。显式目标仍会请求发布指定服务。
+
+例如只改 `agent/docs/finance_module.md` 时不切换。若还改了 Console 页面且没有其他运行变化，则仅切换 Console。候选服务开始前检查[分范围预算](slots/README.md#启动内存)。交接受阻时，先查看 `slot_failure` 的服务、动作、原因和已知计数，再核验当前槽位、执行锁和实际路由，不能依据失败码自动重放。
+
 
 默认 `-Target auto` 使用三个独立指纹：Agent、Console、shared/migration。shared 指纹包含
 `shared/`、数据库迁移、迁移运行器以及两边依赖清单；只要它变化，`auto` 就优先选择 shared

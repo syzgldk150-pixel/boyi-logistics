@@ -1,7 +1,9 @@
 """Offline archive acceptance and release instrumentation."""
 import asyncio
+import hashlib
 import io
 import logging
+import subprocess
 import tarfile
 
 import pytest
@@ -29,6 +31,71 @@ def make_archive(stage, *, extra=None, link=False, omit=False):
                 member.size = 0
             stream.addfile(member, io.BytesIO(data))
     return archive.digest(path)
+
+
+@pytest.mark.parametrize("path", [
+    "agent/docs/finance_module.md", "agent/docs/common/finance_data_baseline.md",
+    "agent/deploy/slots/README.md", "agent/deploy/publish_to_ecs.md", "agent/CLAUDE.md",
+    "agent/tools/AGENTS.md", "console/AGENTS.md", "console/README.md", "console/known_issues.md",
+])
+def test_reviewed_manuals_are_reference_material(path):
+    assert archive.is_reference_document(path)
+
+
+@pytest.mark.parametrize("path", [
+    "agent/main.py", "agent/deploy/slots/host.py", "agent/docs/loader.py", "console/app.py",
+    "agent/knowledge/README.md", "agent/prompts/system.md", "agent/tms_docs/tms_index.md",
+    "agent/service_v2_plugins/README.md", "agent/service_v2_plugins/one/AGENTS.md",
+    "console/static/browser_extensions/ronghui/README.md", "agent/migrations/notes.md",
+    "shared/README.md", "agent/requirements.lock", "console/requirements.txt",
+])
+def test_runtime_files_are_never_hidden_as_reference_material(path):
+    assert not archive.is_reference_document(path)
+
+
+def test_scope_uses_each_active_tree_without_modifying_payload_or_workspace(tmp_path):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, timeout=10, text=True).strip()
+
+    def change(files):
+        for name, content in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if content is None:
+                path.unlink()
+            else:
+                path.write_text(content)
+        git("add", "--", *files)
+        return git("write-tree")
+
+    git("init", "-q")
+    finance = "agent/docs/finance_module.md"
+    old_note = "agent/docs/old.md"
+    new_note = "agent/docs/new.md"
+    agent = change({finance: "active", old_note: "removed", "agent/main.py": "service",
+                    "agent/prompts/system.md": "rules", "shared/api.py": "contract",
+                    "console/app.py": "app", "console/README.md": "inactive"})
+    console = change({finance: "inactive", "console/README.md": "live"})
+    candidate = change({finance: "updated", old_note: None, new_note: "added",
+                        "console/README.md": "changed", "console/app.py": "search"})
+    members = {"agent": ["main.py", "docs/new.md", "docs/finance_module.md", "prompts/system.md"],
+               "console": ["app.py", "README.md"], "shared": ["api.py"]}
+    names = [f"{s}/{p}" for s, paths in members.items() for p in paths]
+    full = archive.git_hashes(tmp_path, candidate, names)
+    original = full.copy()
+    (tmp_path / "agent/main.py").write_text("uncommitted")
+    observed = archive.comparison_files(tmp_path, candidate, agent, console, {"members": members})
+    assert observed == archive.comparison_files(tmp_path, candidate, agent, console, {"files": full})
+    assert full == original and old_note not in full and new_note in full
+    assert new_note not in observed
+    for name, text in ((finance, "active"), (old_note, "removed"), ("console/README.md", "live"),
+                       ("agent/main.py", "service"), ("agent/prompts/system.md", "rules"),
+                       ("shared/api.py", "contract"), ("console/app.py", "search")):
+        assert observed[name] == hashlib.sha256(text.encode()).hexdigest()
+    assert (tmp_path / "agent/main.py").read_text() == "uncommitted"
+    assert not (tmp_path / archive.ARCHIVE).exists()
+    with pytest.raises(subprocess.CalledProcessError):
+        archive.comparison_files(tmp_path, candidate, "f" * 40, console, {"files": full})
 
 
 def test_verified_stage_matches_every_manifest(tmp_path):

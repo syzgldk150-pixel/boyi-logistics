@@ -23,6 +23,12 @@ ROOT = HOME / ".boyi-deploy/v3"
 RELEASES = HOME / "releases"
 PROXY = "/usr/local/sbin/boyi-slot-route"
 
+START_MIB_BY_SCOPE = {"console": 600, "agent": 750, "shared": 850}
+DEFAULT_START_MIB = 1024
+RUNNING_MIN_MIB = 350
+START_DROP_MIB = 64
+SWAP_MIB_PER_SECOND = 8
+
 
 def unit(service, slot):
     if service not in SERVICES or slot not in ("A", "B"):
@@ -53,16 +59,74 @@ def request(port, path, *, expected=(200,), upstream=None):
         conn.close()
 
 
-def memory_mib():
-    info = Path("/proc/meminfo").read_text()
-    return int(re.search(r"^MemAvailable:\s+(\d+) kB$", info, re.M)[1]) // 1024
+def memory_mib(info=None):
+    try:
+        if info is None:
+            info = Path("/proc/meminfo").read_text()
+        value, = re.findall(r"^MemAvailable:[ \t]+([0-9]+) kB$", info, re.M)
+        return int(value) // 1024
+    except (OSError, ValueError):
+        raise ReleaseBlocked("memory_sample_unverified") from None
 
 
-def check_budget(available, free_bytes, *, start):
-    if available < (1024 if start else 350):
+def check_budget(available, free_bytes, *, start, scope=None):
+    minimum = START_MIB_BY_SCOPE.get(scope, DEFAULT_START_MIB) if start else RUNNING_MIN_MIB
+    if available < minimum:
         raise ReleaseBlocked("insufficient_memory")
     if free_bytes < 5 * 1024**3:
         raise ReleaseBlocked("insufficient_disk")
+
+
+class _PagingWatch:
+    """Compare kernel counter deltas, never historical OOMs or allocated swap."""
+    def __init__(self):
+        self.previous = None
+        self.busy = False
+
+    def observe(self):
+        try:
+            raw = Path("/proc/vmstat").read_text()
+            fields = re.findall(r"^(pswpin|pswpout|oom_kill)[ \t]+([0-9]+)$", raw, re.M)
+            if len(fields) != 3:
+                raise ValueError
+            counters = dict(fields)
+            incoming, outgoing, killed = (int(counters[k]) for k in ("pswpin", "pswpout", "oom_kill"))
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if page_size <= 0:
+                raise ValueError
+        except (OSError, ValueError, KeyError):
+            raise ReleaseBlocked("memory_sample_unverified") from None
+        now = time.monotonic()
+        if self.previous is not None:
+            then, old_in, old_out, old_killed = self.previous
+            if incoming < old_in or outgoing < old_out or killed < old_killed or now < then:
+                raise ReleaseBlocked("memory_sample_unverified")
+            if killed > old_killed:
+                raise ReleaseBlocked("oom_during_release")
+            # The final watcher sample can be just microseconds after the last tick.
+            if now - then < .1:
+                return
+            moved = (incoming - old_in + outgoing - old_out) * page_size
+            busy = moved >= SWAP_MIB_PER_SECOND * 1024**2 * (now - then)
+            if busy and self.busy:
+                raise ReleaseBlocked("sustained_swap_pressure")
+            self.busy = busy
+        self.previous = now, incoming, outgoing, killed
+
+
+def _check_start_budget(scope):
+    # Only wait before the first candidate, never while admission is frozen.
+    paging = _PagingWatch()
+    high = 0
+    for sample in range(3):
+        if sample:
+            time.sleep(.25)
+        available = memory_mib()
+        check_budget(available, shutil.disk_usage(HOME).free, start=True, scope=scope)
+        paging.observe()
+        high = max(high, available)
+        if high - available >= START_DROP_MIB:
+            raise ReleaseBlocked("available_memory_dropping")
 
 
 def require_unmounted(tree: Path):
@@ -159,6 +223,7 @@ class Host:
         self.stage, self.sha, self.venv = stage, sha, venv
         self.emergency = emergency
         self.low_memory = threading.Event()
+        self._memory_reason = "insufficient_memory"
         self.minimum_mib = None
         self.memory_stats = {}
         self._observed_at = {}
@@ -187,21 +252,26 @@ class Host:
     def _sample_memory(self):
         try:
             raw = Path("/proc/meminfo").read_text()
-            available = int(re.search(r"^MemAvailable:\s+(\d+) kB$", raw, re.M)[1]) // 1024
+            available = memory_mib(raw)
             self.minimum_mib = available if self.minimum_mib is None else min(self.minimum_mib, available)
             stats = self.memory_stats
             stats.setdefault("start_mib", available)
             stats["end_mib"] = available
             stats["samples"] = stats.get("samples", 0) + 1
-            if available < 350:
+            if available < RUNNING_MIN_MIB:
                 self.low_memory.set()
             swap = dict(re.findall(r"^(SwapTotal|SwapFree):\s+(\d+) kB$", raw, re.M))
             if len(swap) == 2:
                 used = int(swap["SwapTotal"]) - int(swap["SwapFree"])
                 stats["swap_max_kib"] = max(stats.get("swap_max_kib", 0), used)
-        except Exception:
+            self._paging.observe()
+        except Exception as exc:
+            if isinstance(exc, ReleaseBlocked) and str(exc) in ("oom_during_release", "sustained_swap_pressure"):
+                self._memory_reason = str(exc)
+            else:
+                self._memory_reason = "memory_sample_unverified"
+                self.memory_stats["sampling_error"] = 1
             self.low_memory.set()
-            self.memory_stats["sampling_error"] = 1
 
     @contextmanager
     def watch_memory(self):
@@ -215,6 +285,7 @@ class Host:
         self.memory_stats = {}
         self._observed_at = {}
         self._tracking = True
+        self._paging = _PagingWatch()
         self._sample_memory()
         thread = threading.Thread(target=sample, daemon=True)
         thread.start()
@@ -233,13 +304,20 @@ class Host:
         except (OSError, KeyError, ValueError, IndexError, sp.SubprocessError):
             raise ReleaseBlocked("clock_not_verified") from None
 
-    def check_resources(self, *, start):
+    def check_resources(self, *, start, scope=None):
         if self.low_memory.is_set():
-            raise ReleaseBlocked("insufficient_memory")
-        check_budget(memory_mib(), shutil.disk_usage(HOME).free, start=start)
+            raise ReleaseBlocked(self._memory_reason)
+        # Clock verification can block on two external commands. Never start a
+        # candidate or hand over ownership against a pre-verification sample.
         if start or time.monotonic() - getattr(self, "_clock_time", float("-inf")) >= 5:
             self.check_clock()
             self._clock_time = time.monotonic()
+        if start:
+            _check_start_budget(scope)
+        else:
+            check_budget(memory_mib(), shutil.disk_usage(HOME).free, start=False)
+        if self.low_memory.is_set():
+            raise ReleaseBlocked(self._memory_reason)
         if (ROOT.parent / "scheduler-release.pause").exists():
             raise ReleaseBlocked("existing_hold")
 
