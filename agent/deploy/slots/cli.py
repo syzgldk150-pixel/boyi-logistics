@@ -52,7 +52,18 @@ def versions(manager):
           hashes["console"]["console"], hashes["agent"]["shared"])
 
 
+def _cleanup(manager):
+    # Never convert a completed activation into a retry or a rollback.
+    try:
+        from .retirement import retire
+        counts = retire(manager)
+        print("slot_cleanup=complete " + " ".join(f"{k}={n}" for k, n in counts.items()))
+    except Exception:
+        print("slot_cleanup=deferred reason=retirement_unverified")
+
+
 def execute(args, manager):
+    recovered = False
     if args.operation == "versions":
         return versions(manager)
     if args.operation in ("publish", "check", "rollback"):
@@ -82,6 +93,7 @@ def execute(args, manager):
                     if (not getattr(manager, "record", None)
                             or manager.record["phase"] not in ("activating", "routing", "committed")):
                         raise
+                    recovered = True
                     result = manager.resolve()
                     if result["phase"] != "complete":
                         raise ReleaseBlocked("activation_declined_incumbent_restored")
@@ -101,7 +113,10 @@ def execute(args, manager):
     if args.operation != "resolve" and "handover_ms" in result:
         print(f"release_timing phase=handover elapsed_ms={result['handover_ms']}")
     print("slot_transaction=" + result["phase"])
-    print("slot_registry=" + hashlib.sha256(manager.registry.read_bytes()).hexdigest())
+    print("slot_registry=" + hashlib.sha256(manager.registry.read_bytes()).hexdigest(), flush=True)
+    if (args.operation == "publish" and result["phase"] == "complete"
+            and not recovered and not manager.platform.low_memory.is_set()):
+        _cleanup(manager)
 
 
 def main():

@@ -312,7 +312,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 - 生产入口固定为 `https://boyi.homes`，`www.boyi.homes` 与 HTTP 请求统一跳转到根域名 HTTPS；Nginx 配置维护在 `../agent/deploy/nginx/`。
 - Console 仅监听回环地址，经 Nginx 反向代理，并设置 `DOCFLOW_COOKIE_SECURE=1`。原服务端口为 `8765`，V3 槽位从 `BOYI_RELEASE_PORT` 获取端口，Agent 稳定入口为回环端口 `9000`。公网不得直接开放槽位端口。
 - V3 双槽共用 `BOYI_CONSOLE_RUNTIME_DIR`、`BOYI_CONSOLE_CONFIG_DIR`、MySQL 会话及固定签名配置。`services/release.py` 只在激活后放行请求、启动 OCR 和指标写入。候选只校验已初始化的 OCR 模板，不创建账号或重放任务。原页票据只在私有控制目录保存带签名的摘要，跨槽兑换一次，每次仍核验实际会话与权限。
-- 保留 `BOYI_CONSOLE_ASSET_ROOT/<SHA>/console/static` 供旧页面读取。所有请求先经过同一准入检查，最长等 5 秒，不重放写入。仅允许空闲监控流重连。排空必须覆盖在途请求、后台目录刷新、OCR 队列与未完成的数据库记录，查询失败或状态不确定时中止切换。
+- 保持 `BOYI_CONSOLE_ASSET_ROOT` 指向版本根。已激活版本退役时先校验并独立归档静态资源至 `~/static-archive/<SHA>/static`，从退役起至少保留 7 天。旧页面只读取有激活标记的同一 SHA。所有请求先经过同一准入检查，最长等 5 秒，不重放写入。仅允许空闲监控流重连。排空必须覆盖在途请求、后台目录刷新、OCR 队列与未完成的数据库记录，查询失败或状态不确定时中止切换。
 - 现有 `DOCFLOW_BASIC_AUTH_USER` / `DOCFLOW_BASIC_AUTH_PASS` 只作为兼容或应急入口。
 
 ## 不要先读的内容

@@ -1,0 +1,47 @@
+---
+module: deployment
+type: operations
+status: active
+updated: 2026-12-19
+---
+
+# 飞书、微信接收器独立目录
+
+日常 Agent 发布保留接收器进程、消费锁、依赖环境及共享状态。首次迁移沿用每个接收器各自正在运行的完整 Git SHA。两者可以不同，也可以与当前 Agent 不同。
+
+## 准备和复核
+
+1. 只读核对线上接收器的 systemd 实际工作目录、进程工作目录、唯一消费锁、当前 SHA 和依赖环境。存在差异先排查。首次装机先完成[渠道接管准备](../../../docs/v4_channels.md)，包括归属正确的私有状态目录。首次双槽离线套件中的 `optional-gateways` 只提供 unit 与 drop-in 模板，须先生成相应独立包。
+2. 在 WSL 仓库根目录设置 `kind` 为 `feishu` 或 `wechat`，将核验到的完整 40 位 SHA 赋给 `sha`。下列命令从该提交读取白名单文件和 Agent、Console 两份依赖锁，输出 64 位摘要。它忽略工作区文件和 Git 替换对象。
+
+```bash
+python3 -I -B agent/deploy/slots/gateway_bundle.py source-digest --kind "$kind" --sha "$sha"
+```
+
+3. 使用已经过核验的当前版本管理脚本 `agent/deploy/slots/gateway_bundle.py` 和同一版本的 `agent/deploy/{feishu,wechat}-gateway.service.example`，保持其相对路径。旧接收器代码树无需包含新管理脚本。在 ECS 以 boyce 操作，`tool` 指向核验后的脚本，`digest` 使用上一步结果。分别准备和验证每个渠道。
+
+```bash
+python=/home/boyce/agent/.venv/bin/python
+"$python" -I -B "$tool" prepare --kind "$kind" --sha "$sha" --source-digest "$digest"
+"$python" -I -B "$tool" verify  --kind "$kind" --sha "$sha" --source-digest "$digest"
+```
+
+`prepare` 非阻塞获取现有发布锁，从指定的 `/home/boyce/releases/<sha>` 核验并复制白名单成员，核对依赖锁联合摘要、原 release 指定的环境和环境标记。通过隔离导入后才原子创建 `/home/boyce/gateways/<kind>/<sha>/`。已有同名目录只验证，不覆盖。任一异常均不改线上 unit。核对输出的 `import_checked=true`、`services_changed=0`、版本、环境和 unit 摘要。仅检查已有包时，`verify` 可省略摘要，此时不执行包内代码。验证不依赖原发布目录。
+
+包内 `gateway.json` 记录格式版本、渠道、来源 SHA、文件和依赖锁摘要、来源摘要、依赖环境与 unit 摘要。目录中只有受管代码、必要的 SQLite 结构定义、候选 unit、元数据和指向原渠道状态的单个链接。飞书保留 `/home/boyce/agent/feishu/state`，微信保留 `/home/boyce/agent/agent/state/wechat_bot`。无凭据与业务数据副本。导入探测不加载业务配置，不连接数据库或消息服务，也不执行迁移。
+
+## 已独立运行的接收器只更新下次启动目录
+
+仅用于已有两个常驻接收器、已核实消费锁、原版与独立包源码和依赖完全相同的目录迁移。先在发布锁内核对槽位、收件、回执、实际 PID 和启动时间。比对已安装 unit 与该提交的模板摘要，确认无额外覆盖。保留原 unit 和目录，并用 systemd-analyze verify 离线检查候选。只允许改变注释、WorkingDirectory 和 PYTHONPATH。
+
+经核对后逐一原子替换对应主 unit，执行 `systemctl daemon-reload` 仅刷新下次启动配置。禁止在此步骤执行 stop、restart、start 或向接收进程发送信号。各次核对配置生效、同一 PID 与启动标识、原工作目录、心跳、消费会话和收件箱。若核验失败，先确认实际进程及持锁状态。确认原进程未变时可还原旧 unit，重新加载配置。检测到进程变更或归属不明先保留两套目录，禁止盲目重启。
+
+此时进程仍从旧目录运行，发布清理同时保护新旧目录。下次自然启动后，须核实实际进程目录已进入独立包、消费锁和渠道健康，再由后续成功发布按[保留规则](README.md#发布后清理)清理无引用的旧版本。空闲快照不能证明 SDK 已停止收帧或长轮询已完整返回，禁止以此为由主动中断。
+
+## 经确认后切换
+
+候选 `boyi-<kind>-gateway.service` 供离线审查。与原服务逐项比较，迁移只改变工作目录、Python 模块搜索路径及注释。**重启接收器或停服前须取得用户确认。** 每次只迁移一个渠道，保留可恢复的原 unit、代码目录与依赖环境。
+
+按[渠道交接要求](../../../docs/v4_channels.md)核查在途交付、发送、预览、通话、回执、心跳和锁。无法证明安全时继续运行原服务。获准后，先确认旧进程已退出且消费锁已释放，再启用候选 unit。核对唯一进程和持锁会话、工作目录、心跳、收件箱、未完成计数、双槽渠道模式与 Agent 健康。发生异常先查实际进程和持锁者，确认候选退出和释放消费锁后才可恢复原 unit。禁止并行启动或自动重发。
+
+发布清理须保留运行中、已配置及已准备的接收器和关联虚拟环境。旧版本仍被进程、配置或回滚引用时继续保留。独立包的后续升级另行准备与确认。

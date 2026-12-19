@@ -1,6 +1,8 @@
 """Console application services grouped by business responsibility."""
 
 from email.utils import formatdate
+import hashlib
+import os
 
 from console.app_support import *  # noqa: F403
 from console.database import normalize_waybill_link, waybill_link_text
@@ -1141,11 +1143,9 @@ class DocumentServiceMixin:
         version = ""
         if versions:
             version = versions[0]
-            resolved = release.static_root(version) if release and len(versions) == 1 else None
-            if resolved is None:
+            if not release or len(versions) != 1 or not version:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "File not found.")
                 return
-            root = resolved
         normalized_path = relpath.replace("\\", "/")
         immutable_asset = (
             version
@@ -1169,35 +1169,40 @@ class DocumentServiceMixin:
         cache_control: str | None = None,
         asset_version: str = "",
     ) -> None:
-        root = root.resolve()
-        target = (root / Path(unquote(relpath))).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError:
-            self._send_text(handler, HTTPStatus.NOT_FOUND, "File not found.")
-            return
-        if not target.exists() or not target.is_file():
+        name = unquote(relpath)
+        expected = None
+        if asset_version:
+            target = Path(name)
+            handle, expected = self.release.open_static(asset_version, name) or (None, None)
+        else:
+            root = root.resolve()
+            target = (root / Path(name)).resolve()
+            handle = target.open("rb") if target.is_relative_to(root) and target.is_file() else None
+        if handle is None:
             self._send_text(handler, HTTPStatus.NOT_FOUND, "File not found.")
             return
         extra_headers: dict[str, str] = {}
-        if cache_control:
-            stat = target.stat()
-            etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
-            extra_headers = {
-                "ETag": etag,
-                "Last-Modified": formatdate(stat.st_mtime, usegmt=True),
-            }
-            request_headers = getattr(handler, "headers", {}) or {}
-            if str(request_headers.get("If-None-Match", "") or "").strip() == etag:
-                handler.send_response(HTTPStatus.NOT_MODIFIED)
-                handler.send_header("Cache-Control", cache_control)
-                for name, value in extra_headers.items():
-                    handler.send_header(name, value)
-                handler.end_headers()
-                return
-        mime_type, _ = mimetypes.guess_type(str(target))
-        with target.open("rb") as handle:
+        with handle:
+            if cache_control:
+                stat = os.fstat(handle.fileno())
+                etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+                extra_headers = {
+                    "ETag": etag,
+                    "Last-Modified": formatdate(stat.st_mtime, usegmt=True),
+                }
+                request_headers = getattr(handler, "headers", {}) or {}
+                if str(request_headers.get("If-None-Match", "") or "").strip() == etag:
+                    handler.send_response(HTTPStatus.NOT_MODIFIED)
+                    handler.send_header("Cache-Control", cache_control)
+                    for key, value in extra_headers.items():
+                        handler.send_header(key, value)
+                    handler.end_headers()
+                    return
             payload = handle.read()
+        if expected and hashlib.sha256(payload).hexdigest() != expected:
+            self._send_text(handler, HTTPStatus.NOT_FOUND, "File not found.")
+            return
+        mime_type, _ = mimetypes.guess_type(str(target))
         if asset_version:
             payload = self.release.pin_dependencies(asset_version, target.name, payload)
         self._send_bytes(

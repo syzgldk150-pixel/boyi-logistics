@@ -1,4 +1,4 @@
-# Offline template only. Replace both reviewed placeholders before installation.
+# Offline template only. Prepare and verify the standalone receiver bundle first.
 [Unit]
 Description=Boyi standalone WeChat poller
 After=network-online.target
@@ -9,8 +9,8 @@ Type=simple
 User=boyce
 Group=boyce
 UMask=0077
-WorkingDirectory=/home/boyce/releases/@SHA@/agent
-Environment=PYTHONPATH=/home/boyce/releases/@SHA@:/home/boyce/releases/@SHA@/agent
+WorkingDirectory=/home/boyce/gateways/wechat/@SHA@/agent
+Environment=PYTHONPATH=/home/boyce/gateways/wechat/@SHA@:/home/boyce/gateways/wechat/@SHA@/agent
 Environment=PYTHONNOUSERSITE=1
 Environment=BOYI_WECHAT_GATEWAY=1
 Environment=BOYI_GATEWAY_SERVICE=wechat

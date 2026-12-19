@@ -2,9 +2,11 @@
 
 from functools import wraps
 import hmac
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import threading
 
 from jinja2 import FileSystemLoader
@@ -12,6 +14,9 @@ from shared import read_performance as read_metrics
 from shared.release_slot import ReleaseBlocked, SlotControl, SlotIdentity, private_directory
 
 from console.services.original_page_grants import GrantStore
+
+
+STATIC_ARCHIVE_PROTOCOL = 1
 
 
 class ReleaseLoader(FileSystemLoader):
@@ -112,13 +117,80 @@ class ConsoleRelease:
             raise ReleaseBlocked("console_shared_state_mismatch")
 
     def static_root(self, sha: str):
+        source = self._static_source(sha)
+        return source[0] if source else None
+
+    def _static_source(self, sha: str):
         if not re.fullmatch("[0-9a-f]{40}", sha):
             return None
-        root = self.assets / sha / "console" / "static"
-        if (not (self.directory / f"served-{sha}").is_file()
-                or root.resolve() != root or not root.is_dir()):
+        try:
+            private_directory(self.directory)
+            marker = (self.directory / f"served-{sha}").lstat()
+            if (not stat.S_ISREG(marker.st_mode) or marker.st_mode & 0o077 or marker.st_nlink != 1
+                    or marker.st_uid != os.geteuid() or marker.st_size):
+                return None
+            root = self.assets / sha / "console" / "static"
+            if root.is_dir() and root.resolve() == root:
+                return root, None
+            if sha == self.identity.sha:
+                return None
+            # This sibling is independent of the shared-state proof and contains
+            # only verified archives of versions that actually served a page.
+            archive = self.assets.parent / "static-archive" / sha
+            private_directory(archive.parent)
+            private_directory(archive)
+            journal = archive / "archive.json"
+            info = journal.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_nlink != 1
+                    or info.st_uid != os.geteuid() or info.st_size > 65536):
+                return None
+            data = json.loads(journal.read_bytes())
+            root = archive / "static"
+            if (isinstance(data, dict) and data.get("protocol") == STATIC_ARCHIVE_PROTOCOL
+                    and data.get("sha") == sha and data.get("served_ns") == marker.st_mtime_ns
+                    and isinstance(data.get("files"), dict)
+                    and root.is_dir() and root.resolve() == root):
+                return root, data["files"]
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return None
+
+    def open_static(self, sha: str, name: str):
+        """Pin a descriptor before sending headers, even if retirement races this GET."""
+        parts = name.split("/")
+        if any(part in ("", ".", "..") for part in parts) or "\\" in name or "\x00" in name:
             return None
-        return root
+        for _ in range(2):
+            source = self._static_source(sha)
+            if source is None:
+                return None
+            root, files = source
+            expected = files.get(name) if files is not None else None
+            if files is not None and (not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)):
+                return None
+            try:
+                flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+                parent = os.open(root, flags)
+                try:
+                    for part in parts[:-1]:
+                        child = os.open(part, flags, dir_fd=parent)
+                        os.close(parent)
+                        parent = child
+                    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                finally:
+                    os.close(parent)
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid():
+                    return os.fdopen(fd, "rb"), expected
+                os.close(fd)
+                if info.st_nlink:
+                    return None
+            except FileNotFoundError:
+                # Only retry the file lookup for this SHA. No HTTP request is replayed.
+                continue
+            except OSError:
+                return None
+        return None
 
     @staticmethod
     def pin_dependencies(sha: str, filename: str, payload: bytes) -> bytes:

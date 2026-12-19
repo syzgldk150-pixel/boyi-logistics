@@ -110,13 +110,14 @@ def test_gateway_units_are_offline_only_and_revision_bound(tmp_path):
     (code / "agent").symlink_to(Path(__file__).resolve().parents[1] / "agent")
     kit = tmp_path / "kit"
     kit.mkdir()
-    venv = provision.HOME / ".boyi-venvs/runtime-deps-test"
+    venv = provision.HOME / ".boyi-venvs" / ("runtime-deps-" + "a" * 64)
     provision.gateway_kit(code, venv, kit)
     assert [p.name for p in kit.iterdir()] == ["optional-gateways"]
     for kind in ("feishu", "wechat"):
         folder = kit / "optional-gateways"
         text = (folder / f"boyi-{kind}-gateway.service").read_text()
-        assert f"/releases/{code.name}/agent" in text and f"{venv}/bin/python" in text
+        assert f"/gateways/{kind}/{code.name}/agent" in text and f"{venv}/bin/python" in text
+        assert "/releases/" not in text
         assert "User=boyce" in text and "@SHA@" not in text and "@VENV@" not in text
         assert f"BOYI_{kind.upper()}_GATEWAY=1" in (folder / f"{kind}.conf").read_text()
     with pytest.raises(ReleaseBlocked, match="invalid_gateway_venv"):

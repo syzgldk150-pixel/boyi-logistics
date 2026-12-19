@@ -79,7 +79,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - TMS SessionBroker 只保留稳定门面；provider 执行、adapter、状态持久化和响应验证分别位于 `session_provider_base.py`、`session_adapters.py`（百世微信扫码为 `session_best_adapter.py`）、`session_persistence.py` 和 `session_validation_service.py`，调度器只依赖公开接口。
 - TMS 登录浏览器必须在按账号隔离的 staged 子进程中运行，总期限由非敏感配置 `TMS_BROWSER_ACTION_TIMEOUT_SECONDS` 控制且默认 120 秒；同账号并发登录或执行立即 `BLOCKED_LOGIN`，不同账号互不阻塞，token/epoch 不匹配的迟到结果不得提交。通用 Broker 只做本地账号/资源绑定检查；业务动作直接访问真实目标并由响应登录页进入 `BLOCKED_LOGIN`，完整 capability 矩阵只用于后台监控且不得成为执行门禁。
 - `agent/agent/` 不得依赖 `tools` 或 `feishu`；跨包回调和事件必须由 `agent/main.py` 组合注入，或通过 `shared/runtime_events.py` 的中立契约发布。
-- 生产与 CI 固定使用 Python 3.10；服务依赖必须在各自 `requirements.txt` 和 `requirements.lock` 精确固定。Agent 与 Console 共用一个按两份锁文件联合 SHA-256 标识、并分别通过精确依赖校验的 `runtime-deps-<hash>` 虚拟环境；只有任一锁文件内容变化或环境校验失败时才构建新环境并在健康检查前原子切换。失败时从当次暂存目录恢复旧环境和源码；成功后也必须保留当次远端精确回滚包、上一版虚拟环境和数据库快照，直到业务验收完成后再以独立有界操作清理。
+- 生产与 CI 固定使用 Python 3.10；服务依赖必须在各自 `requirements.txt` 和 `requirements.lock` 精确固定。Agent 与 Console 共用一个按两份锁文件联合 SHA-256 标识、并分别通过精确依赖校验的 `runtime-deps-<hash>` 虚拟环境；只有任一锁文件内容变化或环境校验失败时才构建新环境并在健康检查前原子切换。失败时从当次暂存目录恢复旧环境和源码；双槽成功发布保留当前组合、最近一次完整回滚组合及依赖。旧页面静态资源在代码退役后至少保留 7 天。维护回滚包和数据库快照仍需单独验收与清理。
 - 提交前运行 Ruff、工具清单、仓库卫生、文档链接/元数据/镜像同步、内部 API 契约与导入边界检查，GitHub Actions 也必须覆盖这些检查。跟踪文本统一 UTF-8 无 BOM，单个 Python 文件不得超过 3,000 行。
 - `.env` 只允许由服务或脚本入口通过显式 bootstrap 加载一次；库模块、测试导入和共享模块不得读取 `.env`、创建运行目录或连接数据库。
 
@@ -136,7 +136,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 ## 本地与生产隔离
 
 - ECS 是飞书机器人、定时任务和生产自动化的唯一长期运行源；本地 WSL 仅用于开发调试和临时验证。
-- 部署前必须确认本地 Agent 已停止，并确认远端用户、工作目录、Git SHA、当次回滚材料、迁移预检、健康检查及失败回滚链路；发布成功后继续保留当次远端暂存树、精确回滚包、上一版虚拟环境和数据库快照，直到业务验收完成，再以独立、有界管理动作清理。
+- 部署前必须确认本地 Agent 已停止，并确认远端用户、工作目录、Git SHA、当次回滚材料、迁移预检、健康检查及失败回滚链路；按[双槽保留规则](agent/deploy/slots/README.md#发布后清理)清理已验收且无引用的更早版本。飞书、微信[独立接收器](agent/deploy/slots/GATEWAYS.md)沿用原状态和固定环境，重启或停服须提前确认。
 - 生产 Console 只监听 `127.0.0.1:8765`；Agent 默认只监听 `127.0.0.1:9000`，公网入口必须经受控代理和鉴权。
 
 ## Agent 内部接口安全基线

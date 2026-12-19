@@ -5,6 +5,7 @@ import shutil
 
 from shared.release_slot import ReleaseBlocked, SlotIdentity
 from .coordinator import SERVICES, atomic_json, manifest
+from .gateway_bundle import render_unit
 from .host import HOME, ROOT, materialize, unit, verify_tree
 from .route import render
 
@@ -34,15 +35,15 @@ def gateway_kit(code, venv, kit):
     """Build opt-in units only. Existing consumers keep their current ownership."""
     if not re.fullmatch(r"[a-f0-9]{40}", code.name):
         raise ReleaseBlocked("invalid_gateway_revision")
-    if venv.parent != HOME / ".boyi-venvs" or not re.fullmatch(r"[A-Za-z0-9._-]+", venv.name):
+    if venv.parent != HOME / ".boyi-venvs" or not re.fullmatch(r"runtime-deps-[a-f0-9]{64}", venv.name):
         raise ReleaseBlocked("invalid_gateway_venv")
     directory = kit / "optional-gateways"
     directory.mkdir(mode=0o700)
     for kind in ("feishu", "wechat"):
-        template = (code / f"agent/deploy/{kind}-gateway.service.example").read_text()
-        if template.count("ExecStart=") != 1 or "@SHA@" not in template or "@VENV@" not in template:
-            raise ReleaseBlocked("invalid_gateway_template")
-        unit_data = template.replace("@SHA@", code.name).replace("@VENV@", venv.name)
+        try:
+            unit_data = render_unit(kind, code.name, venv, home=HOME, templates=code / "agent/deploy")
+        except (OSError, ValueError) as exc:
+            raise ReleaseBlocked("invalid_gateway_template") from exc
         (directory / f"boyi-{kind}-gateway.service").write_text(unit_data)
         # Only for both Agent units, never Console. A missing gateway is a blocker.
         (directory / f"{kind}.conf").write_text(

@@ -150,7 +150,7 @@ wsl bash -lc 'cd /home/deng/projects/boyi-logistics/console && ./start_backend.s
 - 槽位由部署器启动 `python -B -m console.app`，从 `BOYI_RELEASE_PORT` 读取端口，当前 A/B 为 `8765` 和 `8767`。Console 通过稳定的 `127.0.0.1:9000` 访问 Agent。未配置槽位时沿用本地启动方式。
 - `BOYI_CONSOLE_RUNTIME_DIR` 指向已有 `/home/boyce/console/runtime`，`BOYI_CONSOLE_CONFIG_DIR` 指向已有 `/home/boyce/console/config`。首次改造时先确认 `runtime/state/active_template.txt` 指向 `config/templates/` 中有效的 OCR 模板。候选只校验数据库结构、共享目录、模板、会话签名和服务认证配置，启动期间不建管理员、不启动 OCR、不回放历史任务。
 - 两槽共用 MySQL 管理员会话和固定的 `DOCFLOW_SESSION_SECRET`。原页票据与授权的摘要只保存在部署控制目录内的私有 `console-grants/`，兑换时原子消费一次，每次使用仍检查有效会话和权限。发布包不得覆盖运行文件、授权状态或配置。更换签名配置或数据库时应先安排维护并核对会话迁移。
-- `BOYI_CONSOLE_ASSET_ROOT` 指向 `/home/boyce/releases`。页面按 SHA 请求已激活版本的静态资源，支持旧页跨槽继续加载。请求准入最多等待 5 秒，超时明确返回 503，不自动重放写入。只有空闲监控流可以断开重连。在途操作、未完成 OCR 或无法核实状态均阻止普通切换。
+- `BOYI_CONSOLE_ASSET_ROOT` 指向 `/home/boyce/releases`。页面按 SHA 请求已激活版本的静态资源，支持旧页跨槽继续加载。已激活版本退役前，发布程序核对发布清单和静态文件摘要，将资源原子归档到 `/home/boyce/static-archive/<SHA>/static`。旧版本目录移除后，Console 凭原激活标记读取对应归档。归档从最后一次退役起至少保留 7 天，期满后仅清理无活动引用且原版本目录已移除的归档。请求准入最多等待 5 秒，超时明确返回 503，不自动重放写入。只有空闲监控流可以断开重连。在途操作、未完成 OCR 或无法核实状态均阻止普通切换。
 - 运行 `tests/test_v3_console_runtime.py` 验证跨槽登录、一次性授权、请求排空与激活。额外设置 `V3_NGINX` 为本地 Nginx 可执行文件的绝对路径后，`tests/test_v3_rehearsal.py` 可在临时端口演练真实代理切换、模拟业务写入和回滚。演练结果不能替代生产验证。
 
 更详细且具约束力的规则见 `console/AGENTS.md` 或 `console/CLAUDE.md`。

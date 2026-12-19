@@ -1,0 +1,192 @@
+"""The staged receiver can be verified and imported without its old release or any live state."""
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+from deploy.slots import gateway_bundle as bundle
+
+
+REPO = Path(__file__).resolve().parents[1]
+SHA = "b" * 40
+
+
+def _fixture(home, kind, *, sha=SHA, read=lambda path: (REPO / path).read_bytes()):
+    release = home / "releases" / sha
+    release.mkdir(mode=0o700, parents=True)
+    (home / ".boyi-deploy").mkdir(mode=0o700)
+    (home / ".boyi-deploy/release.lock").touch(mode=0o600)
+    (home / bundle.STATE[kind]).mkdir(mode=0o700, parents=True)
+    data = bundle._members(kind, read)
+    locks = {name: read(name) for name in bundle.LOCKS}
+    for name, contents in (data | locks).items():
+        member = release / name
+        member.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        member.write_bytes(contents)
+        member.chmod(0o644)
+    hashes = {k: hashlib.sha256(v).hexdigest() for k, v in locks.items()}
+    key = hashlib.sha256("".join(f"{k.split('/')[0]}={v}\n" for k, v in hashes.items()).encode()).hexdigest()
+    venv = home / ".boyi-venvs" / ("runtime-deps-" + key)
+    (venv / "bin").mkdir(mode=0o700, parents=True)
+    venv.chmod(0o700)
+    (venv / ".boyi-requirements.sha256").write_text(key + "\n")
+    (venv / ".boyi-requirements.sha256").chmod(0o600)
+    python = venv / "bin/python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o700)
+    info = dict.fromkeys(("agent", "console", "shared"), "e" * 64)
+    info["venv"] = str(venv)
+    bundle._write(release / "release.json", json.dumps(info).encode())
+    digest = bundle._source(kind, sha, data, hashes)["source_digest"]
+    return release, home / "gateways" / kind / sha, digest
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_receiver_survives_release_removal_and_preserves_state(tmp_path, kind):
+    release, package, digest = _fixture(tmp_path, kind)
+    state = tmp_path / bundle.STATE[kind]
+    before = state / "sentinel"
+    before.write_bytes(b"unchanged")
+    # A source file outside the receiver's allowlist must never enter the package.
+    (release / "agent/unused.py").write_text("raise RuntimeError()")
+    meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert meta["kind"] == kind and meta["sha"] == SHA and meta["source_digest"] == digest
+    assert (package / bundle.STATE[kind]).readlink() == state
+    assert not (package / "agent/unused.py").exists()
+    assert not (package / "agent/requirements.lock").exists()
+    unit = (package / f"boyi-{kind}-gateway.service").read_text()
+    assert f"WorkingDirectory={package}/agent\n" in unit
+    assert f"Environment=PYTHONPATH={package}:{package}/agent\n" in unit
+    assert f"ReadWritePaths={state}\n" in unit
+    assert "/releases/" not in unit
+    ino = package.stat().st_ino
+    release.rename(tmp_path / "detached")
+    assert bundle.verify_bundle(package, home=tmp_path, expected=digest) == meta
+    assert bundle.prepare_bundle(kind, SHA, digest, home=tmp_path) == meta
+    assert package.stat().st_ino == ino
+    assert list(state.iterdir()) == [before] and before.read_bytes() == b"unchanged"
+    assert not list(package.rglob("__pycache__"))
+
+
+@pytest.mark.parametrize("member", ["agent/feishu/gateway.py", *bundle.LOCKS])
+def test_source_drift_blocked_before_import(tmp_path, member, monkeypatch):
+    release, package, digest = _fixture(tmp_path, "feishu")
+    (release / member).write_bytes(b"different")
+    monkeypatch.setattr(bundle, "_probe", lambda *args: pytest.fail("untrusted import"))
+    with pytest.raises(ValueError, match="gateway_digest_mismatch"):
+        bundle.prepare_bundle("feishu", SHA, digest, home=tmp_path)
+    assert not package.exists()
+
+
+@pytest.mark.parametrize("failure", ["source_link", "target_link", "source_venv", "marker", "import"])
+def test_unsafe_or_failed_preparation_never_overwrites_existing_data(tmp_path, failure, monkeypatch):
+    release, package, digest = _fixture(tmp_path, "feishu")
+    if failure == "source_link":
+        gateway = release / "agent/feishu/gateway.py"
+        real = tmp_path / "other.py"
+        gateway.rename(real)
+        gateway.symlink_to(real)
+    if failure == "target_link":
+        package.parent.mkdir(mode=0o700, parents=True)
+        package.symlink_to(release, target_is_directory=True)
+    if failure == "source_venv":
+        (release / "release.json").write_text('{"venv":"/untrusted"}')
+    if failure == "marker":
+        next((tmp_path / ".boyi-venvs").glob("*/.boyi-requirements.sha256")).write_text("0" * 64)
+    if failure == "import":
+        def failed_probe(*args):
+            raise ValueError("offline_import_failed")
+        monkeypatch.setattr(bundle, "_probe", failed_probe)
+    with pytest.raises(ValueError):
+        bundle.prepare_bundle("feishu", SHA, digest, home=tmp_path)
+    assert (release / "agent/feishu/gateway.py").is_file()
+    assert not list(package.parent.glob(".prepare-*"))
+    assert not package.exists() or package.is_symlink()
+
+
+@pytest.mark.parametrize("tamper", ["unit", "source", "state_link", "extra", "metadata"])
+def test_unexpected_package_drift_blocks_cleanup(tmp_path, tamper, monkeypatch):
+    _, package, digest = _fixture(tmp_path, "feishu")
+    monkeypatch.setattr(bundle, "_probe", lambda *args: None)
+    bundle.prepare_bundle("feishu", SHA, digest, home=tmp_path)
+    if tamper == "state_link":
+        link = package / bundle.STATE["feishu"]
+        link.unlink()
+        link.symlink_to(tmp_path)
+    else:
+        name = {"unit": "boyi-feishu-gateway.service", "source": "agent/feishu/bot.py",
+                "extra": "agent/local.py", "metadata": "gateway.json"}[tamper]
+        (package / name).write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        bundle.verify_bundle(package, home=tmp_path)
+
+
+def test_exclusive_release_lock_and_exact_identity(tmp_path):
+    _, package, digest = _fixture(tmp_path, "wechat")
+    with (tmp_path / ".boyi-deploy/release.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
+    with pytest.raises(ValueError, match="invalid_gateway_identity"):
+        bundle.prepare_bundle("wechat", "../" + SHA, digest, home=tmp_path)
+    with pytest.raises(ValueError, match="invalid_gateway_identity"):
+        bundle.prepare_bundle("../wechat", SHA, digest, home=tmp_path)
+    assert not package.exists()
+
+
+
+def test_historical_group_write_only_for_exclusive_home_and_private_group(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    uid, gid = bundle.os.geteuid(), bundle.os.getegid()
+    user = SimpleNamespace(pw_name="testowner", pw_uid=uid, pw_gid=gid)
+    group = SimpleNamespace(gr_name=user.pw_name, gr_gid=gid, gr_mem=[])
+    monkeypatch.setattr(bundle.pwd, "getpwuid", lambda _: user)
+    monkeypatch.setattr(bundle.grp, "getgrgid", lambda _: group)
+    monkeypatch.setattr(bundle.pwd, "getpwall", lambda: [user])
+    monkeypatch.setattr(bundle.grp, "getgrall", lambda: [group])
+    tmp_path.chmod(0o700)
+    f = tmp_path / "lock"
+    f.touch()
+    f.chmod(0o664)
+    assert bundle.owner_mode(f.stat(), home=tmp_path)
+    assert not bundle.owner_mode(f.stat(), home=tmp_path, private=True)
+    group.gr_mem.append("untrusted")
+    assert not bundle.owner_mode(f.stat(), home=tmp_path)
+    group.gr_mem.clear()
+    tmp_path.chmod(0o750)
+    assert not bundle.owner_mode(f.stat(), home=tmp_path)
+    tmp_path.chmod(0o700)
+    f.chmod(0o666)
+    assert not bundle.owner_mode(f.stat(), home=tmp_path)
+    f.chmod(0o664)
+    monkeypatch.setattr(bundle.pwd, "getpwall", lambda: [user, SimpleNamespace(pw_uid=uid + 1, pw_gid=gid)])
+    assert not bundle.owner_mode(f.stat(), home=tmp_path)
+
+
+def test_digest_reads_only_pinned_git_objects_and_both_locks(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def git(args, **kwargs):
+        assert args[:3] == ["git", "--no-replace-objects", "cat-file"]
+        assert kwargs["check"] and kwargs["timeout"] > 0
+        if args[3] == "-t":
+            assert args[4:] == [SHA]
+            return SimpleNamespace(stdout=b"commit\n")
+        assert args[3] == "blob" and args[4].startswith(SHA + ":")
+        name = args[4].split(":", 1)[1]
+        calls.append(name)
+        return SimpleNamespace(stdout=name.encode())
+
+    monkeypatch.setattr(bundle.subprocess, "run", git)
+    files = {p: p.encode() for p in (*bundle.COMMON, *bundle.MEMBERS["feishu"])}
+    locks = {p: hashlib.sha256(p.encode()).hexdigest() for p in bundle.LOCKS}
+    assert bundle.source_digest("feishu", SHA) == bundle._source("feishu", SHA, files, locks)["source_digest"]
+    assert set(calls) == set(files) | set(locks)
+    with pytest.raises(ValueError, match="invalid_gateway_identity"):
+        bundle.source_digest("feishu", "HEAD")

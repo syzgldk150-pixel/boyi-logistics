@@ -1,0 +1,238 @@
+"""Read-only, local reference census for lock-held post-release cleanup.
+
+The deployment registry and handover journal are checked by the caller.  Never
+infer that an offline gateway has released its on-disk restart dependencies.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+
+from shared.release_slot import ReleaseBlocked
+from .coordinator import read_json
+from .gateway_bundle import verify_bundle
+from .host import run
+
+
+_PROC = Path("/proc")
+_UNIT_DIR = Path("/etc/systemd/system")
+_UNIT_UID = 0
+_SERVICES = {
+    "agent": "agent", "agent-green": "agent",
+    "console": "console", "console-green": "console",
+    "boyi-feishu-gateway": "feishu", "boyi-wechat-gateway": "wechat",
+    "receipt-share": "console", "boyi-history-retention": "agent",
+}
+_PROPERTIES = ("Id", "LoadState", "NeedDaemonReload", "ActiveState", "User",
+               "WorkingDirectory", "MainPID", "ControlPID", "FragmentPath", "DropInPaths")
+
+
+def _require(valid):
+    if not valid:
+        raise ReleaseBlocked("release_references_unverified")
+
+
+def _root(home, path):
+    """Return an exact managed root, never a parent or partial SHA match."""
+    if not path.is_relative_to(home):
+        return None
+    parts = path.relative_to(home).parts
+    _require(".." not in parts)
+    if len(parts) < 2:
+        return None
+    area, name = parts[:2]
+    if (area == ".boyi-venvs" or area == "releases" and re.fullmatch("[0-9a-f]{40}", name)
+            or area == ".boyi-deploy" and name.startswith("release-")):
+        return home / area / name
+    if area == "gateways" and len(parts) >= 3 and name in ("feishu", "wechat"):
+        return home / area / name / parts[2]
+    return None
+
+
+def _directory(path):
+    _require(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir())
+    return path
+
+
+def _venv(home, value):
+    path = _directory(Path(value))
+    _require(path.parent == home / ".boyi-venvs" and (path / "bin/python").is_file())
+    return path
+
+
+def _installed_unit(fields, meta):
+    # Hash only the fixed, root-owned receiver file. Never query Environment
+    # or ExecStart, follow unit links, or expose untrusted unit text.
+    unit = _UNIT_DIR / fields["Id"]
+    _require(fields["FragmentPath"] == str(unit) and not fields["DropInPaths"])
+    info = unit.lstat()
+    _require(stat.S_ISREG(info.st_mode) and info.st_uid == _UNIT_UID and info.st_nlink == 1
+             and not info.st_mode & 0o022 and 0 < info.st_size <= 16384 and unit.resolve(strict=True) == unit)
+    _require(hashlib.sha256(unit.read_bytes()).hexdigest() == meta["unit_sha256"])
+
+
+def _configured(home, refs):
+    """Include prepared receivers, even before switching the live systemd unit."""
+    bundles = {}
+    base = home / "gateways"
+    if base.exists() or base.is_symlink():
+        for kind in _directory(base).iterdir():
+            _require(kind.name in ("feishu", "wechat"))
+            for package in _directory(kind).iterdir():
+                _require(re.fullmatch("[a-f0-9]{40}", package.name))
+                refs.add(_directory(package))
+                meta = verify_bundle(package, home=home)
+                _require(meta["kind"] == kind.name and meta["sha"] == package.name)
+                refs.add(_venv(home, meta["venv"]))
+                bundles[package] = meta
+    for name in ("agent", "console"):
+        refs.add(_venv(home, (home / name / ".venv").resolve(strict=True)))
+    # Only follow known deployment links. Never walk business storage or
+    # configuration directories looking for Python environment references.
+    for relative in ("agent", "console", "shared", ".boyi-maintenance/retention/current",
+                     ".boyi-deploy/v3/launch.py", "agent/runtime", "agent/agent/state",
+                     "agent/agent/tms_runtime/state", "agent/feishu/state",
+                     "console/static", "console/runtime"):
+        link = home / relative
+        if link.is_symlink() and (root := _root(home, link.resolve(strict=True))):
+            refs.add(root)
+    return bundles
+
+
+def _services(home, refs, bundles):
+    # --all preserves empty DropInPaths. No process command lines or service environments.
+    output = run("systemctl", "show", "--no-pager", "--all", "--property=" + ",".join(_PROPERTIES),
+                 *(name + ".service" for name in _SERVICES), timeout=10)
+    observed, active = set(), {}
+    for block in output.split("\n\n"):
+        lines = block.splitlines()
+        fields = dict(line.split("=", 1) for line in lines)
+        _require(len(lines) == len(_PROPERTIES) and fields.keys() == set(_PROPERTIES))
+        name = fields["Id"].removesuffix(".service")
+        _require(name in _SERVICES and name not in observed and fields["Id"] == name + ".service"
+                 and fields["LoadState"] == "loaded" and fields["NeedDaemonReload"] == "no"
+                 and fields["ControlPID"] == "0" and fields["User"] == "boyce")
+        observed.add(name)
+        pid = int(fields["MainPID"])
+        _require((fields["ActiveState"], pid > 0) in (("active", True), ("inactive", False)) and pid >= 0)
+        directory = _directory(Path(fields["WorkingDirectory"]))
+        kind = _SERVICES[name]
+        if kind in ("feishu", "wechat"):
+            package = directory.parent
+            _require(directory.name == "agent" and re.fullmatch("[a-f0-9]{40}", package.name))
+            if package.parent == home / "releases":
+                refs.add(package)
+            else:
+                _require(package.parent == home / "gateways" / kind and package in bundles)
+                _installed_unit(fields, bundles[package])
+        else:
+            _require(directory == home / kind)
+        if pid:
+            _require(pid not in active)
+            # Slot launcher chdirs into its own code tree before exec.
+            active[pid] = kind if name in ("agent", "agent-green", "console", "console-green") else directory
+    _require(observed == set(_SERVICES))
+    return active
+
+
+def _identity(process):
+    # Only the process state and kernel start ticks, never cmdline or environ.
+    try:
+        if process.stat().st_uid != os.geteuid():
+            return None
+        fields = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+        return None if fields[0] in (b"Z", b"X") else int(fields[19])
+    except (FileNotFoundError, ProcessLookupError):
+        if process.exists():
+            raise
+        return None
+
+
+def _process_paths(process, prefix, executable):
+    yield executable
+    for fd in (process / "fd").iterdir():
+        try:
+            yield os.readlink(fd)
+        except FileNotFoundError:
+            # The process already closed this particular handle.
+            continue
+    # The Python interpreter can be a symlink to /usr/bin/python. Loaded
+    # extension modules retain the actual venv path after closing their fds.
+    with (process / "maps").open("rb") as source:
+        for line in source:
+            if prefix in line:
+                yield os.fsdecode(line.rstrip(b"\n").split(None, 5)[5])
+
+
+def _check_transition(home, cwd, expected, bundles, executable, paths):
+    # daemon-reload can update a receiver's *next* start without restarting
+    # the incumbent. Only this one-way, same-kind/revision/runtime state is safe.
+    package = expected.parent
+    _require(package in bundles and cwd == home / "releases" / package.name / "agent")
+    old = read_json(_directory(cwd).parent / "release.json")
+    venv = _venv(home, old["venv"])
+    _require(str(venv) == bundles[package]["venv"]
+             and Path(executable) == (venv / "bin/python").resolve(strict=True))
+    _require({p for p in paths if p.parent == home / ".boyi-venvs"} == {venv})
+
+
+def _processes(home, refs, active, bundles):
+    prefix = os.fsencode(home) + b"/"
+    own_process_seen = False
+    for process in _PROC.iterdir():
+        if not process.name.isdecimal():
+            continue
+        start = _identity(process)
+        if start is None:
+            continue
+        pid = int(process.name)
+        try:
+            cwd = Path(os.readlink(process / "cwd"))
+            root = _root(home, cwd)
+            if root:
+                refs.add(root)
+            executable = os.readlink(process / "exe")
+            paths = set()
+            for value in _process_paths(process, prefix, executable):
+                if value.startswith("/") and (used := _root(home, Path(value.removesuffix(" (deleted)")))):
+                    paths.add(used)
+            refs.update(paths)
+            if pid in active:
+                expected = active[pid]
+                if expected in ("agent", "console"):
+                    _require(root and root.parent == home / "releases")
+                    _require(cwd == (root / "agent" if expected == "agent" else root))
+                elif cwd != expected:
+                    _check_transition(home, cwd, expected, bundles, executable, paths)
+            end = _identity(process)
+        except (FileNotFoundError, ProcessLookupError):
+            if _identity(process) is None:
+                continue
+            raise
+        if end is not None:
+            _require(start == end)
+            own_process_seen |= pid == os.getpid()
+            active.pop(pid, None)
+    _require(own_process_seen and not active)
+
+
+def collect_references(home: Path) -> set[Path]:
+    """Protect restart targets and runtime references or decline the entire sweep."""
+    try:
+        _directory(home)
+        refs = set()
+        bundles = _configured(home, refs)
+        active = _services(home, refs, bundles)
+        _processes(home, refs, active.copy(), bundles)
+        _require(active == _services(home, refs, bundles))
+        for root in tuple(refs):
+            if root.parent == home / "releases":
+                refs.add(_venv(home, read_json(_directory(root) / "release.json")["venv"]))
+        return refs
+    except ReleaseBlocked:
+        raise
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, ImportError):
+        raise ReleaseBlocked("release_references_unverified") from None

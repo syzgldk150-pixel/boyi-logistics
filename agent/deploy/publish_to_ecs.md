@@ -152,7 +152,9 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 
 ## 回滚材料清理
 
-双槽额外保留两版本目录、静态资源、交接记录与依赖引用，不得按旧版规则清理。成功发布后保留的回滚材料只在业务验收后、经用户明确同意，作为独立的有界操作清理；发布脚本不会自动删除。清理范围与核对：
+双槽使用[发布后清理](slots/README.md#发布后清理)。保留当前组合和最近一次完整回滚。更早版本无进程或配置引用才可自动清理，旧页面资源从退役起至少保留 7 天。飞书和微信按[独立目录手册](slots/GATEWAYS.md)维护。日常发布不会重启接收器。
+
+以下仅适用于原单服务维护发布。成功发布后保留的回滚材料在业务验收后经用户明确同意，作为独立的有界操作清理。
 
 - 删除对象：`/home/boyce/.boyi-deploy/release-<sha>-<时间>/`（每次发布的暂存树及其中 `_rollback/` 精确回滚包），以及 `/home/boyce/.boyi-venvs/` 下不再被任何服务引用的旧 `runtime-deps-<hash>` 环境。
 - 保留对象：Agent/Console 当前使用的环境（`readlink -f /home/boyce/agent/.venv` 与 `/home/boyce/console/.venv` 指向的目录）、`.boyi-deploy/release.lock`、`receipt-share.fingerprint`，以及 `agent/runtime/migration-backups/` 下迁移导出的业务数据文件（不是回滚包）。

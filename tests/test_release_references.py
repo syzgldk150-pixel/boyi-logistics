@@ -1,0 +1,300 @@
+"""Offline census of restart and runtime dependencies. Never inspect the real host."""
+import hashlib
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from deploy.slots import release_references as refs
+from deploy.slots.coordinator import atomic_json
+from shared.release_slot import ReleaseBlocked
+
+
+def _env(home, ch):
+    root = home / ".boyi-venvs" / ("runtime-deps-" + ch * 64)
+    (root / "bin").mkdir(parents=True)
+    (root / "bin/python").touch()
+    return root
+
+
+def _release(home, ch):
+    directory = home / "releases" / (ch * 40)
+    directory.mkdir(mode=0o700, parents=True)
+    (directory / "agent").mkdir()
+    (directory / "console").mkdir()
+    atomic_json(directory / "release.json", {"venv": str(_env(home, ch))})
+    return directory
+
+
+def _process(proc, pid, cwd):
+    process = proc / str(pid)
+    (process / "fd").mkdir(parents=True)
+    (process / "stat").write_text(f"{pid} (a ) process) S " + "0 " * 18 + "12345\n")
+    (process / "cwd").symlink_to(cwd)
+    (process / "exe").symlink_to(proc / "python")
+    (process / "maps").touch()
+    return process
+
+
+@pytest.fixture
+def census(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    proc = tmp_path / "proc"
+    monkeypatch.setattr(refs, "_PROC", proc)
+    systemd = tmp_path / "systemd"
+    systemd.mkdir()
+    monkeypatch.setattr(refs, "_UNIT_DIR", systemd)
+    monkeypatch.setattr(refs, "_UNIT_UID", os.geteuid())
+    stable = _env(home, "0")
+    for role in ("agent", "console"):
+        (home / role).mkdir()
+        (home / role / ".venv").symlink_to(stable)
+    live = _release(home, "a")
+    old = _release(home, "b")
+    _process(proc, os.getpid(), home)
+    units = {}
+    for name, role in refs._SERVICES.items():
+        receiver = role in ("wechat", "feishu")
+        working = old / "agent" if receiver else home / role
+        running = name in ("agent", "console-green", "boyi-feishu-gateway", "receipt-share")
+        pid = os.getpid() + len(units) + 100 if running else 0
+        if running:
+            cwd = {"agent": live / "agent", "console-green": live}.get(name, working)
+            _process(proc, pid, cwd)
+        units[name] = dict(Id=name + ".service", User="boyce", LoadState="loaded",
+                           ActiveState="active" if running else "inactive", NeedDaemonReload="no",
+                           MainPID=str(pid), ControlPID="0", WorkingDirectory=str(working),
+                           FragmentPath=str(systemd / (name + ".service")), DropInPaths="")
+
+    def show(*args, timeout):
+        assert args[:3] == ("systemctl", "show", "--no-pager") and 0 < timeout <= 10
+        assert args[3] == "--all" and args[4].startswith("--property=")
+        assert set(args[4].split("=")[1].split(",")) == {
+            "Id", "User", "LoadState", "ActiveState", "NeedDaemonReload",
+            "MainPID", "ControlPID", "WorkingDirectory", "FragmentPath", "DropInPaths",
+        }
+        assert set(args[5:]) == {
+            "agent.service", "agent-green.service", "console.service", "console-green.service",
+            "boyi-feishu-gateway.service", "boyi-wechat-gateway.service", "receipt-share.service",
+            "boyi-history-retention.service",
+        }
+        return "\n\n".join("\n".join(f"{k}={v}" for k, v in fields.items()) for fields in units.values())
+
+    monkeypatch.setattr(refs, "run", show)
+    bundles = {}
+    monkeypatch.setattr(refs, "verify_bundle", lambda path, *, home: bundles[path])
+    return SimpleNamespace(home=home, proc=proc, units=units, stable=stable, live=live, old=old,
+                           bundles=bundles)
+
+
+def _install(c, kind, sha, env, *, configure=True):
+    package = c.home / "gateways" / kind / sha
+    (package / "agent").mkdir(parents=True)
+    unit = c.units[f"boyi-{kind}-gateway"]
+    body = f"WorkingDirectory={package}/agent\nExecStart={env}/bin/python -B -m {kind}.gateway\n".encode()
+    c.bundles[package] = dict(kind=kind, sha=sha, venv=str(env), unit_sha256=hashlib.sha256(body).hexdigest())
+    if configure:
+        unit["WorkingDirectory"] = str(package / "agent")
+        Path(unit["FragmentPath"]).write_bytes(body)
+    return package
+
+
+def test_runtime_references_and_inactive_restart_targets(census):
+    c = census
+    offline = _release(c.home, "c")
+    c.units["boyi-wechat-gateway"]["WorkingDirectory"] = str(offline / "agent")
+    unused = _release(c.home, "d")
+    stage = c.home / ".boyi-deploy/release-task"
+    stage.mkdir(parents=True)
+    linked = _release(c.home, "e")
+    (c.home / ".boyi-maintenance/retention").mkdir(parents=True)
+    (c.home / ".boyi-maintenance/retention/current").symlink_to(linked)
+    worker = _process(c.proc, os.getpid() + 500, c.home)
+    (worker / "fd/4").symlink_to(stage / "file with spaces (deleted)")
+    exe = _env(c.home, "1")
+    (worker / "exe").unlink()
+    (worker / "exe").symlink_to(exe / "bin/python")
+    mapped = _env(c.home, "2")
+    (worker / "maps").write_text(f"0-1 r-xp 00000000 08:00 1 {mapped}/lib/native ext.so\n")
+    fd_only = _release(c.home, "f")
+    (worker / "fd/5").symlink_to(fd_only / "agent")
+    observed = refs.collect_references(c.home)
+    assert unused not in observed
+    assert observed == {
+        c.live, c.old, offline, linked, stage, fd_only, exe, mapped, c.stable,
+        *(c.home / ".boyi-venvs" / ("runtime-deps-" + ch * 64) for ch in "abcef"),
+    }
+
+
+def test_independent_receivers_keep_offline_and_prepared_environments(census):
+    c = census
+    packages = {}
+    for kind, ch in (("feishu", "a"), ("wechat", "b"), ("wechat", "c")):
+        env = _env(c.home, str(len(packages) + 1))
+        directory = _install(c, kind, ch * 40, env, configure=ch != "c")
+        packages[directory] = env
+        if ch == "c":
+            continue
+        unit = c.units[f"boyi-{kind}-gateway"]
+        if unit["MainPID"] != "0":
+            cwd = c.proc / unit["MainPID"] / "cwd"
+            cwd.unlink()
+            cwd.symlink_to(directory / "agent")
+    observed = refs.collect_references(c.home)
+    assert set(packages) | set(packages.values()) <= observed
+    assert c.old not in observed
+    assert c.home / ".boyi-venvs" / ("runtime-deps-" + "b" * 64) not in observed
+    (c.home / "gateways/wechat/.incoming").mkdir()
+    with pytest.raises(ReleaseBlocked):
+        refs.collect_references(c.home)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("User", "root"), ("LoadState", "not-found"), ("NeedDaemonReload", "yes"),
+    ("ControlPID", "100"), ("ActiveState", "activating"), ("MainPID", "0"),
+    ("Id", "agent.service"), ("WorkingDirectory", "/"),
+])
+def test_unverified_service_blocks_sweep(census, field, value):
+    census.units["boyi-feishu-gateway"][field] = value
+    with pytest.raises(ReleaseBlocked):
+        refs.collect_references(census.home)
+
+
+@pytest.mark.parametrize("reason", [
+    "missing-service", "missing-process", "unreadable-process", "changed-pid", "runtime-mismatch",
+    "slot-mismatch", "missing-release-metadata", "venv-escape", "missing-interpreter", "dangling-link",
+])
+def test_uncertainty_blocks_whole_sweep(census, reason, monkeypatch):
+    c = census
+    gateway = c.units["boyi-feishu-gateway"]
+    main = c.proc / gateway["MainPID"]
+    if reason == "missing-service":
+        del c.units["boyi-history-retention"]
+    elif reason == "missing-process":
+        gateway["MainPID"] = "99999999"
+    elif reason == "unreadable-process":
+        (main / "maps").unlink()
+    elif reason == "changed-pid":
+        old_run = refs.run
+
+        def changing(*args, **kwargs):
+            output = old_run(*args, **kwargs)
+            gateway["MainPID"] = "99999999"
+            return output
+
+        monkeypatch.setattr(refs, "run", changing)
+    elif reason == "runtime-mismatch":
+        gateway["WorkingDirectory"] = str(c.live / "agent")
+    elif reason == "slot-mismatch":
+        cwd = c.proc / c.units["console-green"]["MainPID"] / "cwd"
+        cwd.unlink()
+        cwd.symlink_to(c.home)
+    elif reason == "missing-release-metadata":
+        (c.old / "release.json").unlink()
+    elif reason == "venv-escape":
+        atomic_json(c.old / "release.json", {"venv": str(c.home)})
+    elif reason == "missing-interpreter":
+        (c.stable / "bin/python").unlink()
+    elif reason == "dangling-link":
+        (c.home / "agent/runtime").symlink_to(c.home / "missing")
+    with pytest.raises(ReleaseBlocked):
+        refs.collect_references(c.home)
+
+
+def test_incomplete_proc_visibility_and_identity_change(census, monkeypatch):
+    original = refs._identity
+    calls = []
+
+    def reused(directory):
+        start = original(directory)
+        if directory.name == str(os.getpid()):
+            calls.append(start)
+            return start + len(calls)
+        return start
+
+    monkeypatch.setattr(refs, "_identity", reused)
+    with pytest.raises(ReleaseBlocked):
+        refs.collect_references(census.home)
+    monkeypatch.setattr(refs, "_identity", lambda process: None)
+    with pytest.raises(ReleaseBlocked):
+        refs.collect_references(census.home)
+
+
+def _transition(c, kind):
+    venv = c.home / ".boyi-venvs" / ("runtime-deps-" + "b" * 64)
+    package = _install(c, kind, c.old.name, venv)
+    unit = c.units[f"boyi-{kind}-gateway"]
+    other = "wechat" if kind == "feishu" else "feishu"
+    _install(c, other, c.live.name, c.stable)
+    other_unit = c.units[f"boyi-{other}-gateway"]
+    if kind == "wechat":
+        unit.update(ActiveState="active", MainPID=other_unit["MainPID"])
+        other_unit.update(ActiveState="inactive", MainPID="0")
+    process = c.proc / unit["MainPID"]
+    # The venv interpreter may resolve to a system Python. Its loaded
+    # extension module supplies the venv-specific runtime evidence.
+    (venv / "bin/python").unlink()
+    (c.proc / "python").touch()
+    (venv / "bin/python").symlink_to(c.proc / "python")
+    (process / "maps").write_text(f"0-1 r-xp 00000000 08:00 1 {venv}/lib/module.so\n")
+    return package, process, venv, unit
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_next_start_keeps_both_roots_until_incumbent_exits(census, kind):
+    c = census
+    package, process, venv, _ = _transition(c, kind)
+    assert {c.old, package, venv} <= refs.collect_references(c.home)
+    (process / "cwd").unlink()
+    (process / "cwd").symlink_to(package / "agent")
+    observed = refs.collect_references(c.home)
+    assert c.old not in observed
+    assert {package, venv} <= observed
+
+
+@pytest.mark.parametrize("reason", [
+    "wrong-release", "wrong-kind", "wrong-package-sha", "wrong-env", "wrong-exe",
+    "missing-runtime-evidence", "other-runtime", "unexpected-cwd",
+    "fragment", "drop-in", "unit-digest", "unit-symlink", "unit-owner", "unit-mode",
+])
+def test_mismatched_transition_blocks_sweep(census, reason, monkeypatch):
+    c = census
+    package, process, venv, unit = _transition(c, "feishu")
+    fragment = Path(unit["FragmentPath"])
+    if reason == "wrong-release":
+        (process / "cwd").unlink()
+        (process / "cwd").symlink_to(c.live / "agent")
+    elif reason == "wrong-kind":
+        c.bundles[package]["kind"] = "wechat"
+    elif reason == "wrong-package-sha":
+        c.bundles[package]["sha"] = c.live.name
+    elif reason == "wrong-env":
+        atomic_json(c.old / "release.json", {"venv": str(c.stable)})
+    elif reason == "wrong-exe":
+        (process / "exe").unlink()
+        (process / "exe").symlink_to(c.home / "unknown")
+    elif reason == "missing-runtime-evidence":
+        (process / "maps").write_text("")
+    elif reason == "other-runtime":
+        (process / "fd/5").symlink_to(c.stable / "bin/python")
+    elif reason == "unexpected-cwd":
+        (process / "cwd").unlink()
+        (process / "cwd").symlink_to(c.old / "console")
+    elif reason == "fragment":
+        unit["FragmentPath"] = str(c.home / fragment.name)
+    elif reason == "drop-in":
+        unit["DropInPaths"] = str(c.home / "override.conf")
+    elif reason == "unit-digest":
+        fragment.write_text(f"WorkingDirectory={package}/agent\nEnvironment=PYTHONPATH={c.old}\n")
+    elif reason == "unit-symlink":
+        copy = fragment.with_suffix(".copy")
+        fragment.rename(copy)
+        fragment.symlink_to(copy)
+    elif reason == "unit-owner":
+        monkeypatch.setattr(refs, "_UNIT_UID", os.geteuid() + 1)
+    elif reason == "unit-mode":
+        fragment.chmod(0o664)
+    with pytest.raises(ReleaseBlocked):
+        refs.collect_references(c.home)

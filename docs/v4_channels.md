@@ -56,10 +56,14 @@ updated: 2026-12-19
 - **首次升级**使用[独立管理脚本](../agent/scripts/upgrade_channel_history.py)和[本机 SQLite 迁移](../agent/migrations/sqlite/001_channel_history.sql)。该子目录不在 MySQL 顺序迁移扫描范围。两常驻接收器已接管后，以服务用户在实际 Agent 发布树运行 `python -B -m scripts.upgrade_channel_history --agent-sha <当前完整SHA> --feishu-pid <已核实PID> --wechat-pid <已核实PID>`，使用该版本锁定的 Python 及发布模块路径。旧树缺少入口时，从同一份验证提交按原相对路径另行暂存这两个文件及 `agent/agent/channel_history.py`，在隔离管理进程中显式加载新模块和入口，其他依赖仍使用已核验的在役版本。不得覆盖运行树。
 - 默认只读核实槽位、服务、接收器、锁和两份库。确认目标与结果后，同组参数加 `--apply` 才会持发布锁在线安装本机审计并观察旧标记。每库分别提交，可复查后幂等续办。重复执行不会认领归属不明的旧事件。升级中断时保留原服务，重新只读核对各库、PID、锁与故障状态。旧程序能继续使用原协议，回退代码保留审计表与触发器。完成后仍须独立运行完整 `-CheckOnly -Target auto`，紧急模式仅收窄计划窗口。
 
+## 代码目录独立
+
+日常发布不轮换接收器。按[独立包手册](../agent/deploy/slots/GATEWAYS.md)逐个核验接收器版本与依赖，使用 `/home/boyce/gateways/<kind>/<sha>`，原地沿用状态、收件箱、游标、回执和消费锁。仅改变下次启动路径时同时保护旧进程和新配置，直到实际进程退出旧目录。重启或停服须提前确认。
+
 ## 首次安装及退出
 
 1. 先完成 [双槽手册](../agent/deploy/slots/README.md) 中的备份与离线核验。旧 Agent 仍接收真实消息时，禁止另启生产接收器。首次改造、退出或升级常驻进程涉及中断时须事先取得维护确认，仅有维护时间并不能证明消息安全。原长连接没有可核验的排空证明时，不自动切换。
-2. 复核 [飞书 unit 模板](../agent/deploy/feishu-gateway.service.example) 与 [微信 unit 模板](../agent/deploy/wechat-gateway.service.example)。将占位符替换为核验过的不可变代码 SHA 和对应锁定环境目录名。启用期间必须保留它们，日常 Agent 发版不轮换接收器。稳定目录 `/home/boyce/agent/feishu/state`、`/home/boyce/agent/agent/state/wechat_bot` 须由 boyce 独占。systemd 在 Python 启动前检查 `ReadWritePaths`，先检查两个目录及上级路径的真实归属。只对尚不存在的目录执行 `install -d -m 0700 -o boyce -g boyce <目录>`。已有状态先备份，保留原文件，禁止覆盖已有数据或预建空的 `gateway` 子目录。环境通过原加载器提供。禁用消费锁、本机锁兜底、跨机复制状态均不可用。
+2. 复核 [飞书 unit 模板](../agent/deploy/feishu-gateway.service.example) 与 [微信 unit 模板](../agent/deploy/wechat-gateway.service.example)。用独立包工具生成并核对各自的 unit 与依赖环境。启用期间必须保留它们，日常 Agent 发版不轮换接收器。稳定目录 `/home/boyce/agent/feishu/state`、`/home/boyce/agent/agent/state/wechat_bot` 须由 boyce 独占。systemd 在 Python 启动前检查 `ReadWritePaths`，先检查两个目录及上级路径的真实归属。只对尚不存在的目录执行 `install -d -m 0700 -o boyce -g boyce <目录>`。已有状态先备份，保留原文件，禁止覆盖已有数据或预建空的 `gateway` 子目录。环境通过原加载器提供。禁用消费锁、本机锁兜底、跨机复制状态均不可用。
 3. 只有旧消费者已安全退出且实际消费锁已释放，才允许独立服务按模板启动。分别核对唯一飞书、微信消费租约，读取心跳与未完成计数。两个 Agent 槽的 systemd 配置必须同步设置对应的 `BOYI_FEISHU_GATEWAY=1`、`BOYI_WECHAT_GATEWAY=1`。仅接收器设置 `BOYI_GATEWAY_SERVICE` 角色。对比双槽状态证据 `channel_modes`（飞书独立加 1，微信独立加 2），两槽不一致、模式在预热后变化或交接记录与候选不符时禁止切换。飞书须为 WebSocket 模式。切换任一开关前再次核对旧消费者。未启用独立模式时，旧式飞书 SDK 仍然阻断自动交接。
 4. 接收器可以独立启动，只有活跃 Agent 处理业务。核对实际持锁会话、签名健康、待交付计数、订阅、用户会话与调度执行权。真实消息、发送和语音验收需在允许的测试范围内单独进行，保持足够内存余量。Agent 回复消息时仍可能按需加载 SDK，预热节省量不得直接当成运行峰值。
 5. 退出时先核对两层回执、调用和外部发送，确保不存在未核实交付，确认用户允许涉及中断的操作。停止变更后核对真实持锁者，防止重复接收。只能在原接收器确认退出后恢复与之互斥的旧模式。遇到 `claimed`、`unknown`、缺失文件、身份不匹配或失败标记，保留原状态、按外部回执与业务事实单独核实，不得删库、清计数、重复激活或发消息试错。

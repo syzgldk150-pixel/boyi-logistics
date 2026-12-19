@@ -1,0 +1,231 @@
+"""Retirement is an optional post-commit action, never an activation retry."""
+from contextlib import nullcontext
+import os
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from deploy.slots import cli, host, retirement
+from deploy.slots.coordinator import Coordinator, atomic_json, read_json
+from shared.release_slot import ReleaseBlocked
+
+LIVE, LAST, OLD, OTHER = (ch * 40 for ch in "abcd")
+
+
+def _pair(agent, console, slot, epoch):
+    return {s: dict(service=s, slot=slot, sha=sha, epoch=epoch)
+            for s, sha in (("agent", agent), ("console", console))}
+
+
+def _tree(env, sha, *, capable=True):
+    stage = env.root.parent / ("release-" + sha[:12] + "-20261219000000")
+    stage.mkdir(mode=0o700)
+    (stage / "_manifests").mkdir()
+    for scope, names in {
+        "console": ("static/style.css", "static/console_ui.js", "services/release.py"),
+        "agent": ("agent/tms_runtime/tasks.py", "feishu/gateway.py"),
+        "shared": ("module.py",)
+    }.items():
+        for name in names:
+            path = stage / scope / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("STATIC_ARCHIVE_PROTOCOL = 1\n" if capable and name == "services/release.py" else name)
+        (stage / f"_manifests/{scope}.txt").write_text("".join(name + "\n" for name in names))
+    release = host.materialize(stage, sha, env.venv)
+    (stage / "_rollback").mkdir(mode=0o700)
+    atomic_json(stage / "_rollback/slot-manifest.json", env.manager.record["old"])
+    return release, stage
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    for relative in retirement._LINKS:
+        (tmp_path / relative).mkdir(mode=0o700, parents=True)
+    root = tmp_path / ".boyi-deploy/v3"
+    root.mkdir(parents=True, mode=0o700)
+    (root / "console-grants").mkdir(mode=0o700)
+    venv = tmp_path / ".boyi-venvs" / ("runtime-deps-" + "f" * 64)
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin/python").touch()
+    monkeypatch.setattr(host, "HOME", tmp_path)
+    monkeypatch.setattr(host, "RELEASES", tmp_path / "releases")
+    monkeypatch.setattr(retirement, "collect_references", lambda home: set())
+    platform = Mock(sha=LIVE, assert_inactive=Mock())
+    manager = Coordinator(root, platform)
+    manager.status = {}
+    def inspect(target, *args, **kwargs):
+        manager.status.setdefault(target.address, dict(blockers={}, evidence={"channel_modes": 3}))
+    manager._inspect = Mock(side_effect=inspect)
+    old = _pair(LAST, OTHER, "A", 2)
+    new = _pair(LIVE, LIVE, "B", 3)
+    manager.record = dict(old=old, new=new, phase="complete", scope="shared")
+    atomic_json(manager.journal, manager.record)
+    atomic_json(manager.previous, old)
+    atomic_json(manager.registry, new)
+    e = SimpleNamespace(home=tmp_path, manager=manager, root=root, venv=venv,
+                        archive=tmp_path / "static-archive" / OLD)
+    e.live, platform.stage = _tree(e, LIVE)
+    e.last, _ = _tree(e, LAST)
+    e.other, _ = _tree(e, OTHER)
+    e.old, e.stage = _tree(e, OLD)
+    e.marker = root / "console-grants" / ("served-" + OLD)
+    e.marker.touch(mode=0o600)
+    return e
+
+
+def test_archive_before_removing_only_unused_release_and_keep_logs(env):
+    logs = env.old / "agent/logs"
+    logs.mkdir()
+    (logs / "preserved.log").write_text("fixture")
+    for link in retirement._LINKS:
+        (env.home / link / "untouched").touch()
+    assert retirement.retire(env.manager, dry_run=True)["releases"] == 1
+    assert env.old.exists() and not env.archive.exists()
+    assert not (env.manager.platform.stage / retirement._RECEIPT).exists()
+    result = retirement.retire(env.manager)
+    assert result["releases"] == result["archived"] == 1
+    assert not env.old.exists() and (env.archive / "static/style.css").is_file()
+    assert len(list((env.root / "retired-logs").glob("*/preserved.log"))) == 1
+    assert all((env.home / link / "untouched").exists() for link in retirement._LINKS)
+    assert all(x.is_dir() for x in (env.live, env.last, env.other, env.venv, env.stage))
+    assert retirement.retire(env.manager)["releases"] == 0
+    assert read_json(env.manager.previous) == env.manager.record["old"]
+
+
+def test_failed_removal_cannot_age_the_archive_early(env, monkeypatch):
+    from deploy.slots import static_archive
+
+    static_archive.archive_static(env.home, OLD)
+    metadata = env.archive / "archive.json"
+    when = read_json(metadata)["retired_ns"] + 8 * 86400 * 10**9
+    monkeypatch.setattr(static_archive.time, "time_ns", lambda: when)
+    assert retirement.retire(env.manager)["archived"] == 1
+    assert read_json(metadata)["retired_ns"] == when
+
+
+def test_partial_publish_and_legacy_gateway_references(env, monkeypatch):
+    current = _pair(LIVE, OTHER, "B", 3)
+    current["console"] = env.manager.record["old"]["console"]
+    env.manager.record.update(new=current, scope="agent")
+    atomic_json(env.manager.journal, env.manager.record)
+    atomic_json(env.manager.registry, current)
+    monkeypatch.setattr(retirement, "collect_references", lambda home: {env.old, env.venv})
+    assert retirement.retire(env.manager)["releases"] == 0
+    assert all(x.is_dir() for x in (env.live, env.last, env.old, env.other))
+
+
+@pytest.mark.parametrize("case", ["previous", "live", "journal", "rollback", "route", "owner", "new_ref", "channel"])
+def test_ambiguous_state_does_not_delete(env, monkeypatch, case):
+    manager = env.manager
+    if case == "previous":
+        manager.previous.unlink()
+    if case == "live":
+        atomic_json(manager.registry, manager.record["old"])
+    if case == "journal":
+        atomic_json(manager.journal, dict(manager.record, phase="draining"))
+    if case == "rollback":
+        atomic_json(manager.platform.stage / "_rollback/slot-manifest.json", manager.record["new"])
+    if case == "route":
+        manager.platform.verify_route.side_effect = ReleaseBlocked()
+    if case == "owner":
+        manager._inspect.side_effect = ReleaseBlocked()
+    if case == "channel":
+        agent = manager.current()["agent"]
+        manager._inspect(agent)
+        manager.status[agent.address]["blockers"]["feishu_inbox_unverified"] = 1
+    if case == "new_ref":
+        monkeypatch.setattr(retirement, "collect_references", Mock(side_effect=[set(), {env.old}]))
+    with pytest.raises((ReleaseBlocked, FileNotFoundError)):
+        retirement.retire(manager)
+    assert all(x.is_dir() for x in (env.old, env.last, env.live, env.other, env.stage))
+
+
+@pytest.mark.parametrize("case", ["link", "extra", "state", "hardlink", "tamper", "untrusted", "archive"])
+def test_unmanaged_or_damaged_tree_is_kept(env, case):
+    path = env.old / "shared/module.py"
+    if case == "link":
+        (env.old / "agent/logs").symlink_to(env.home)
+    if case == "extra":
+        (env.old / "unowned.data").touch()
+    if case == "state":
+        link = env.old / retirement._LINKS[0]
+        link.unlink()
+        link.symlink_to(env.home)
+    if case == "hardlink":
+        os.link(path, env.home / "hardlink")
+    if case == "tamper":
+        path.write_text("changed")
+    if case == "untrusted":
+        path.chmod(0o666)
+    if case == "archive":
+        env.archive.parent.mkdir(mode=0o700)
+        env.archive.mkdir(mode=0o700)
+    result = retirement.retire(env.manager)
+    assert result["releases"] == 0 and result["retained"] >= 1
+    assert env.old.is_dir() and path.is_file()
+
+
+def test_legacy_rollback_console_must_still_serve_its_pages(env):
+    version, _ = _tree(env, "e" * 40, capable=False)
+    old = _pair(LAST, version.name, "A", 2)
+    env.manager.record.update(old=old)
+    atomic_json(env.manager.journal, env.manager.record)
+    atomic_json(env.manager.previous, old)
+    atomic_json(env.manager.platform.stage / "_rollback/slot-manifest.json", old)
+    retirement.retire(env.manager)
+    assert env.old.is_dir() and not env.archive.exists()
+    env.marker.unlink()
+    retirement.retire(env.manager)
+    assert not env.old.exists() and version.exists()
+
+
+@pytest.mark.parametrize("case", ["verified", "fresh", "backup", "incomplete", "reference", "drift"])
+def test_only_aged_successful_stages_with_matching_receipt(env, monkeypatch, case):
+    receipt = env.stage / retirement._RECEIPT
+    if case != "incomplete":
+        atomic_json(receipt, retirement._receipt(env.stage, OLD, read_json(env.old / "release.json")))
+        if case != "fresh":
+            os.utime(receipt, (1, 1))
+    cache = env.stage / "shared/__pycache__"
+    cache.mkdir()
+    (cache / "module.cpython-310.pyc").touch()
+    if case == "backup":
+        (env.stage / "_rollback/backup").touch()
+    if case == "reference":
+        monkeypatch.setattr(retirement, "collect_references", lambda home: {env.stage})
+    if case == "drift":
+        atomic_json(env.stage / "_rollback/slot-manifest.json", env.manager.record["new"])
+    assert retirement.retire(env.manager)["stages"] == int(case == "verified")
+    assert env.stage.exists() == (case != "verified")
+
+
+@pytest.mark.parametrize("mode", ["ordinary", "emergency", "failed", "lost_ack", "resolve", "low_memory", "rollback"])
+def test_cli_cleanup_is_not_a_second_transaction(env, monkeypatch, mode, capsys):
+    manager = env.manager
+    monkeypatch.setattr(cli, "ROOT", env.root)
+    manager.timings = {}
+    manager.platform.minimum_mib = None
+    manager.platform.memory_stats = {}
+    manager.platform.watch_memory.return_value = nullcontext()
+    manager.platform.low_memory.is_set.return_value = mode == "low_memory"
+    manager.run = Mock(return_value=manager.record)
+    manager.resolve = Mock(return_value=dict(manager.record))
+    sweep = Mock(side_effect=OSError("private exception detail"))
+    monkeypatch.setattr(retirement, "retire", sweep)
+    args = SimpleNamespace(operation=mode if mode in ("resolve", "rollback") else "publish",
+                           sha=LIVE, scope="shared", emergency="1" if mode == "emergency" else "0")
+    if mode in ("failed", "lost_ack"):
+        manager.record["phase"] = "activating" if mode == "lost_ack" else "preparing"
+        manager.run.side_effect = ReleaseBlocked()
+    if mode == "failed":
+        with pytest.raises(ReleaseBlocked):
+            cli.execute(args, manager)
+    else:
+        cli.execute(args, manager)
+    output = capsys.readouterr().out
+    assert sweep.call_count == int(mode in ("ordinary", "emergency"))
+    assert manager.run.call_count == int(mode != "resolve")
+    if sweep.called:
+        assert "slot_transaction=complete" in output and "slot_cleanup=deferred" in output
+        assert "private exception" not in output
