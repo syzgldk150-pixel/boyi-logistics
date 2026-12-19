@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -82,6 +83,38 @@ def test_provisioning_keeps_fixed_service_identities_and_all_site_paths():
         assert f"127.0.0.1:{route.PORTS['agent'][slot]}" in conf
         assert f"127.0.0.1:{route.PORTS['console'][slot]}" in conf
         assert "listen 127.0.0.1:9000" in conf and "proxy_next_upstream off" in conf
+
+
+def test_preflight_uses_the_installed_conf_d_site_and_rejects_unsafe_files(monkeypatch):
+    assert route.CONFIG == Path("/etc/nginx/conf.d/00-boyi-slots.conf")
+    config, site = Mock(spec=Path), Mock(spec=Path)
+    config.with_name.return_value = site
+    for path in (config, site):
+        path.is_symlink.return_value = False
+        path.is_file.return_value = True
+        path.stat.return_value = SimpleNamespace(st_uid=0, st_mode=0o644)
+    site.read_text.return_value = provision.main_site(REPO)
+    monkeypatch.setattr(route, "CONFIG", config)
+    monkeypatch.setattr(route, "os", SimpleNamespace(geteuid=lambda: 0))
+    monkeypatch.setattr(route, "subprocess", SimpleNamespace(run=Mock()))
+    monkeypatch.setattr(route, "Path", Mock())
+    route.Path.return_value.read_text.return_value = "123"
+    monkeypatch.setattr(route, "worker_ids", lambda pid: {pid + 1})
+    assert route.preflight() == {124}
+    config.with_name.assert_called_once_with("boyi.homes.conf")
+    for path in (config, site):
+        path.is_symlink.return_value = True
+        with pytest.raises(SystemExit, match="unprovisioned"):
+            route.preflight()
+        path.is_symlink.return_value = False
+        path.stat.return_value.st_mode = 0o664
+        with pytest.raises(SystemExit, match="unsafe"):
+            route.preflight()
+        path.stat.return_value.st_mode = 0o644
+    site.read_text.return_value = (REPO / "agent/deploy/nginx/boyi.homes.conf").read_text()
+    with pytest.raises(SystemExit, match="incomplete"):
+        route.preflight()
+    route.subprocess.run.assert_called_once()
 
 
 @pytest.mark.parametrize("owner,started,expected", [(3, True, "frozen"), (4, True, "uncertain"),

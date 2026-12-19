@@ -85,11 +85,13 @@ def wait_closed(workers, timeout=5):
 
 
 def preflight():
-    if os.geteuid() != 0 or CONFIG.is_symlink() or CONFIG.stat().st_uid != 0:
-        raise SystemExit("unprovisioned route")
-    site = Path("/etc/nginx/sites-enabled/boyi.homes.conf").resolve()
-    if site.stat().st_uid != 0 or site.stat().st_mode & 0o022:
-        raise SystemExit("unsafe site")
+    site = CONFIG.with_name("boyi.homes.conf")
+    for path in (CONFIG, site):
+        if os.geteuid() != 0 or path.is_symlink() or not path.is_file():
+            raise SystemExit("unprovisioned route")
+        info = path.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise SystemExit("unsafe route")
     lines = [line.strip() for line in site.read_text().splitlines() if line.strip().startswith("proxy_pass ")]
     if lines != ["proxy_pass http://boyi_console;"] * 5:
         raise SystemExit("incomplete site migration")
