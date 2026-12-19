@@ -84,11 +84,9 @@ def _needs_waybill_detail(payload: dict[str, Any]) -> bool:
     stub = payload.get("waybill_stub")
     if not isinstance(stub, dict):
         return True
-    return (
-        not _clean_str(stub.get("recipient_name"))
-        or _is_masked_text(stub.get("recipient_name"))
-        or not _clean_str(stub.get("recipient_phone"))
-        or _is_masked_text(stub.get("recipient_phone"))
+    return any(
+        not _clean_str(stub.get(key)) or _is_masked_text(stub.get(key))
+        for key in ("recipient_name", "recipient_phone", "recipient_address", "disp_site", "settlement_weight")
     )
 
 
@@ -107,25 +105,25 @@ def _merge_waybill_cache(payload: dict[str, Any], tracking_number: str) -> dict[
     stub = enriched.get("waybill_stub")
     stub = dict(stub) if isinstance(stub, dict) else {}
 
-    cached_name = _clean_str(cache.get("recipient_name"))
-    if cached_name and (not _clean_str(stub.get("recipient_name")) or _is_masked_text(stub.get("recipient_name"))):
-        stub["recipient_name"] = cached_name
+    # A previous arrival or send snapshot can predate a recipient or site change.
+    # Only the two live Ronghui responses may supply these fields.
+    if not _is_ronghui_payload(payload, tracking_number):
+        for key in ("recipient_name", "recipient_phone"):
+            cached_value = _clean_str(cache.get(key))
+            if cached_value and (not _clean_str(stub.get(key)) or _is_masked_text(stub.get(key))):
+                stub[key] = cached_value
 
-    cached_phone = _clean_str(cache.get("recipient_phone"))
-    if cached_phone and (not _clean_str(stub.get("recipient_phone")) or _is_masked_text(stub.get("recipient_phone"))):
-        stub["recipient_phone"] = cached_phone
+        cached_address = _clean_str(cache.get("recipient_address"))
+        if cached_address and not _clean_str(stub.get("recipient_address")):
+            stub["recipient_address"] = cached_address
+
+        cached_destination = _clean_str(cache.get("destination_station") or cache.get("destination_site"))
+        if cached_destination and not _clean_str(stub.get("disp_site")):
+            stub["disp_site"] = cached_destination
 
     cached_goods_name = _clean_str(cache.get("goods_name"))
     if cached_goods_name and not _clean_str(stub.get("goods_name")):
         stub["goods_name"] = cached_goods_name
-
-    cached_address = _clean_str(cache.get("recipient_address"))
-    if cached_address and not _clean_str(stub.get("recipient_address")):
-        stub["recipient_address"] = cached_address
-
-    cached_destination = _clean_str(cache.get("destination_station") or cache.get("destination_site"))
-    if cached_destination and not _clean_str(stub.get("disp_site")):
-        stub["disp_site"] = cached_destination
 
     cached_quantity = cache.get("expected_quantity")
     if cached_quantity in (None, ""):
@@ -363,17 +361,17 @@ def _extract_detail_payload(detail_result: Any) -> list[dict[str, Any]]:
 
 def _matching_detail_row(detail_result: Any, tracking_number: str) -> dict[str, Any] | None:
     expected = _normalize_tracking_number(tracking_number)
+    matches = []
     for row in _extract_detail_payload(detail_result):
-        candidates = (
-            row.get("tracking_number"),
-            row.get("requested_bill_code"),
-            row.get("bill_code"),
-            row.get("billCode"),
-            row.get("waybill_no"),
-        )
-        if any(_normalize_tracking_number(candidate) == expected for candidate in candidates):
-            return row
-    return None
+        # requested_bill_code echoes the request, it cannot identify a returned bill.
+        codes = {
+            _normalize_tracking_number(row[key])
+            for key in ("tracking_number", "bill_code", "billCode", "waybill_no")
+            if _clean_str(row.get(key))
+        }
+        if codes == {expected} and _normalize_tracking_number(row.get("requested_bill_code")) in ("", expected):
+            matches.append(row)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _merge_waybill_detail(payload: dict[str, Any], detail: dict[str, Any]) -> dict[str, Any]:
@@ -381,25 +379,19 @@ def _merge_waybill_detail(payload: dict[str, Any], detail: dict[str, Any]) -> di
     stub = enriched.get("waybill_stub")
     stub = dict(stub) if isinstance(stub, dict) else {}
 
-    detail_name = _clean_str(detail.get("recipient_name"))
-    if detail_name and not _is_masked_text(detail_name) and (
-        not _clean_str(stub.get("recipient_name")) or _is_masked_text(stub.get("recipient_name"))
-    ):
-        stub["recipient_name"] = detail_name
+    for key in ("recipient_name", "recipient_phone", "recipient_address"):
+        value = _clean_str(detail.get(key))
+        if value:
+            stub[key] = value
+    if stub.get("recipient_address"):
+        stub["disp_address"] = stub["recipient_address"]
 
-    detail_phone = _clean_str(detail.get("recipient_phone"))
-    if detail_phone and not _is_masked_text(detail_phone) and (
-        not _clean_str(stub.get("recipient_phone")) or _is_masked_text(stub.get("recipient_phone"))
-    ):
-        stub["recipient_phone"] = detail_phone
-
-    detail_address = _clean_str(detail.get("recipient_address"))
-    if detail_address and not _clean_str(stub.get("recipient_address")):
-        stub["recipient_address"] = detail_address
-
-    detail_destination = _clean_str(detail.get("destination_station") or detail.get("destination_site"))
-    if detail_destination and not _clean_str(stub.get("disp_site")):
-        stub["disp_site"] = detail_destination
+    destination = _clean_str(detail.get("destination_station") or detail.get("destination_site"))
+    if destination:
+        stub["disp_site"] = destination
+    weight = _clean_str(detail.get("settlement_weight"))
+    if weight:
+        stub["settlement_weight"] = weight
 
     detail_goods_name = _clean_str(detail.get("goods_name"))
     if detail_goods_name and not _clean_str(stub.get("goods_name")):
@@ -432,20 +424,14 @@ def _merge_waybill_detail_if_needed(
         "client_timeout_sec": int(params.get("detail_client_timeout_sec") or 90),
     }
     detail_result = call_http_service("/query_waybill_detail", detail_params)
-    if auth_error := tms_auth_error_result(detail_result):
-        enriched = dict(payload)
-        enriched["waybill_detail_error"] = auth_error.get("error") or auth_error.get("error_code") or "AUTH_REQUIRED"
-        return enriched
-    if isinstance(detail_result, dict) and (detail_result.get("error") or detail_result.get("ok") is False):
-        enriched = dict(payload)
-        enriched["waybill_detail_error"] = str(detail_result.get("error") or detail_result.get("message") or "详情查询失败")[:200]
-        return enriched
+    if tms_auth_error_result(detail_result):
+        return {**payload, "waybill_detail_error": "融辉登录已失效，未能核对运单详情。"}
+    if not isinstance(detail_result, dict) or detail_result.get("error") or detail_result.get("ok") is False:
+        return {**payload, "waybill_detail_error": "融辉运单详情查询失败。"}
 
     detail = _matching_detail_row(detail_result, lookup_code)
     if not detail:
-        enriched = dict(payload)
-        enriched["waybill_detail_error"] = "详情查询未返回匹配单号"
-        return enriched
+        return {**payload, "waybill_detail_error": "融辉运单详情未返回唯一匹配单号。"}
     return _merge_waybill_detail(payload, detail)
 
 
@@ -466,11 +452,8 @@ def run_track_waybill(params: dict[str, Any]) -> dict[str, Any]:
     tracking_number = validation.tracking_number
 
     request_params = {**params, **validation.params()}
-    # Routes must not depend on customer decryption, which Ronghui refuses when
-    # the login site has not scanned the bill; the masked recipient is filled
-    # afterwards from the cache or query_waybill_detail (kept masked if refused).
-    # Yunda decrypts with getOriginalData and keeps the route when that fails,
-    # so its recipient phone and address are read decrypted in the same query.
+    # Read routes separately so a refused recipient lookup can still show the scans.
+    # Yunda returns its decrypted details in the tracking request itself.
     if validation.provider not in {"yunda", "best"}:
         request_params.setdefault("decrypt_masked", False)
     request_body = {
@@ -504,9 +487,15 @@ def run_track_waybill(params: dict[str, Any]) -> dict[str, Any]:
             return {"error": "百世快运返回的轨迹格式异常。"}
         # Existing local caches and arrival sheets are keyed by number only.
         return payload
+    if validation.provider == "ronghui":
+        if payload.get("type") not in {"ronghui_tms", "ronghui"} or payload.get("tracking_number") != tracking_number:
+            return {"error": "查询返回的平台或单号与请求不一致。"}
+        payload = _merge_waybill_detail_if_needed(payload, tracking_number, params)
+        stub = payload.get("waybill_stub") or {}
+        if any(_is_masked_text(stub.get(key)) for key in ("recipient_name", "recipient_phone", "recipient_address")):
+            payload = {**payload, "recipient_notice": "融辉收货信息仍有脱敏，请在原平台核实。"}
     enriched = _merge_waybill_cache(payload, tracking_number)
-    enriched = _merge_feishu_arrival_if_needed(enriched, tracking_number)
-    return _merge_waybill_detail_if_needed(enriched, tracking_number, params)
+    return _merge_feishu_arrival_if_needed(enriched, tracking_number)
 
 
 def main() -> None:

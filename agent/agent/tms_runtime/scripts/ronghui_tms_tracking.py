@@ -721,7 +721,9 @@ def _normalize_api_detail_row(row: dict[str, Any], tracking_number: str) -> dict
     return {
         "tracking_number": _first_value(row, ("BILL_CODE", "bill_code", "tracking_number")) or tracking_number,
         "sender_site": _first_value(row, ("SEND_SITE", "send_site", "REGISTER_SITE")),
-        "destination_station": _first_value(row, ("DESTINATION", "DISPATCH_SITE", "SIGN_SITE", "disp_site")),
+        # The tracking page labels DESTINATION as 目的地. DISPATCH_SITE is its
+        # parent outlet and SIGN_SITE is the signing site, not the destination.
+        "destination_station": _first_value(row, ("DESTINATION", "destination_station", "disp_site")),
         "delivery_method": _normalize_delivery_method(
             _first_value(row, ("DISPATCH_MODE_TEXT", "DISPATCH_MODE", "delivery_method"))
         ),
@@ -741,8 +743,9 @@ def _normalize_api_detail_row(row: dict[str, Any], tracking_number: str) -> dict
         "recipient_address": _first_value(row, ("ACCEPT_MAN_ADDRESS", "recipient_address")),
         "goods_name": _first_value(row, ("GOODS_NAME", "goods_name")),
         "package_type": _first_value(row, ("PACK_TYPE", "PACKAGING", "package_type")),
-        "quantity": _first_value(row, ("GOODS_COUNT", "PCS", "PIECE", "quantity")),
-        "actual_weight": _first_value(row, ("SETTLEMENT_WEIGHT", "BILL_WEIGHT", "WEIGHT", "actual_weight")),
+        "quantity": _first_value(row, ("PIECE_NUMBER", "GOODS_COUNT", "PCS", "PIECE", "quantity")),
+        "actual_weight": _first_value(row, ("BILL_WEIGHT", "WEIGHT", "actual_weight")),
+        "settlement_weight": _first_value(row, ("SETTLEMENT_WEIGHT", "settlement_weight")),
         "volume": _first_value(row, ("VOLUME", "volume")),
         "volumetric_weight": _first_value(row, ("VOLUME_WEIGHT", "volume_weight", "volumetric_weight")),
         "shipping_fee": _first_value(row, ("FREIGHT", "CUSTOMER_FREIGHT", "GUEST_FREIGHT", "shipping_fee")),
@@ -938,6 +941,7 @@ def _build_waybill_stub(detail: dict[str, Any], tracking_number: str) -> dict[st
         "goods_name": _clean_str(detail.get("goods_name")),
         "package_type": _clean_str(detail.get("package_type")),
         "weight": _value_with_unit(detail.get("actual_weight"), "kg"),
+        "settlement_weight": _value_with_unit(detail.get("settlement_weight"), "kg"),
         "volume": _value_with_unit(detail.get("volume"), "方"),
         "volume_weight": _clean_str(detail.get("volumetric_weight")),
         "pieces": _value_with_unit(quantity, "件") if quantity not in (None, "") else "",
@@ -1169,11 +1173,8 @@ def _collect_api_tracking_rows(
             if _normalize_bill_code(row.get("BILL_CODE")) == bill_code
         ]
     detail_rows = _post_form_rows(session, BILL_DETAIL_URL, {"billCode": bill_code}, tracking_url=tracking_url)
-    detail = {}
-    for row in detail_rows:
-        if _normalize_bill_code(row.get("BILL_CODE")) == bill_code:
-            detail = _normalize_api_detail_row(row, bill_code)
-            break
+    matches = [row for row in detail_rows if _normalize_bill_code(row.get("BILL_CODE")) == bill_code]
+    detail = _normalize_api_detail_row(matches[0], bill_code) if len(matches) == 1 else {}
     return route_rows, _latest_child_scan_rows(all_scan_rows, bill_code), detail
 
 

@@ -128,15 +128,19 @@ def _build_headers() -> dict[str, str]:
     }
 
 
-def _extract_row(payload: Any) -> dict[str, Any] | None:
-    if not isinstance(payload, dict):
+def _extract_row(payload: Any, bill_code: str) -> dict[str, Any] | None:
+    if not isinstance(payload, dict) or payload.get("success") is False:
+        raise ValueError("融辉运单详情查询失败")
+    result = payload.get("result")
+    rows = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("融辉运单详情格式异常")
+    if not rows:
         return None
-    rows = ((payload.get("result") or {}).get("data")) if isinstance(payload.get("result"), dict) else None
-    if isinstance(rows, list) and rows:
-        first = rows[0]
-        if isinstance(first, dict):
-            return first
-    return None
+    matches = [row for row in rows if isinstance(row, dict) and _normalize_bill_code(row.get("BILL_CODE")) == bill_code]
+    if len(matches) != 1:
+        raise ValueError("融辉运单详情未返回唯一匹配单号")
+    return matches[0]
 
 
 def _map_row(row: dict[str, Any], requested_code: str) -> dict[str, Any]:
@@ -268,7 +272,7 @@ def _query_one(
         timeout=20,
     )
     response.raise_for_status()
-    row = _extract_row(response.json())
+    row = _extract_row(response.json(), bill_code)
     if not row:
         return None
     mapped = _map_row(row, bill_code)

@@ -140,6 +140,7 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
   - 飞书自然语言财务查询是独立的代码拥有只读路由：`query_business_finance` 必须保持 `llm_exposed=false`；日期由中国标准时间的受信任当天确定性解析，混合或模糊期间、写意图、按平台拆分均在提交前拒绝（总账按全公司汇总）；后台页面需身份“后台页面”中“财务”可见，飞书/微信/后台 AI 助手需身份“机器人”组允许“财务数据”（默认“仅私聊”，群聊返回 `PRIVATE_CHAT_ONLY` 并提示私聊查询），经已注册直接查询接口读取，金额只由专用 formatter 输出；回复由 `format_business_finance_reply` 只渲染校验过的总账金额与提示
 - 改飞书文本指令直达路由（不走 LLM 的确定性命令）：
   - `direct_tool_router.py`
+  - 融辉单号查询按原站运单的 `DESTINATION` 取目的地，收货资料缺失或脱敏时仅按唯一匹配单号补查。结算重量取 `SETTLEMENT_WEIGHT`，与实际重量、计费重量分开。详见[单号查询](../docs/agent_automation/module_overview.md#单号查询)。
   - `tracking_number_validation.py` 在本地校验单号，格式错误不启动 `track_waybill`。百世号段与后台页面共用 `shared/tracking_numbers.py`，明确指定的平台优先。`tms_runtime/scripts/best_waybill_tracking.py` 只用后台百世快运默认账号读取 V5 实时轨迹，核对主单、子单和扫描条码后分开展示。
   - `core.py` / `direct_readers.py`（单号查询由组合根注入直接 reader，真实登录态查询不创建 Command 或 Run）
   - `automation_profile.py`

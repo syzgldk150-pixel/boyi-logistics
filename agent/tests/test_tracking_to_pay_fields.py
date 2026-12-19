@@ -43,3 +43,17 @@ def test_receipt_number_reaches_both_tracking_stubs():
 def test_yunda_latest_sign_deadline_notice_is_not_a_sign_scan():
     assert yunda._infer_status("快件最晚应签收时间:2026-11-14 23:59:59") == ""
     assert yunda._infer_status("快件已签收，签收人：本人") == "签收"
+
+
+def test_yunda_summary_uses_settlement_weight_only():
+    from agent.direct_tool_router import format_track_waybill_reply
+
+    for amount, expected in (("20.50", "20.50 公斤"), (0, "0 公斤"), ("", "无数据"), ("异常", "重量格式异常")):
+        detail = {"Gross_Weight": "88", "Settlement_Total_Number": amount}
+        payload = {
+            "type": "yunda", "tracking_number": "900000001", "route_rows": [{"description": "测试扫描"}],
+            "waybill_info": yunda._build_waybill_info(detail, "900000001"),
+        }
+        reply = format_track_waybill_reply({"success": True, "data": payload})
+        assert f"结算重量：{expected}" in reply
+        assert "结算重量：88" not in reply

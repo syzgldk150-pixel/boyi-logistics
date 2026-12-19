@@ -101,9 +101,9 @@ cd /home/deng/projects/boyi-logistics/console
 
 ## 发布到 ECS
 
-- 发布脚本：`deploy/publish_to_ecs.ps1`
-- 发布说明：`deploy/publish_to_ecs.md`
-- 默认经 Tailscale `boyce@100.107.181.3` 发布，使用 `-CheckConnection` 可先执行只读连接检查。默认范围为 `auto`，完整命令以[发布手册](deploy/publish_to_ecs.md)为准
+Windows PowerShell 7 运行 [发布脚本](deploy/publish_to_ecs.ps1)。先用 `-CheckConnection` 核对北京 A 的连接身份和服务目录，再用 `-CheckOnly -Target auto` 检查能否交接。正式发布使用与 `origin/main` 一致的干净 `main`，执行 `-Target auto`。完整命令见[发布手册](deploy/publish_to_ecs.md)。
+
+普通和紧急发布默认经[马来西亚 B](deploy/v4/README.md)传输。差分不可用或不够小时，仍经 B 传全包。北京 A 核验后按指纹进行[双槽交接](deploy/slots/README.md)，业务和数据均留在北京。构建机故障时中止，不自动改为直传或停服。只读检查不经过 B，可用 `-TestV4Transport` 单独验证两段传输。
 
 ## 先读哪些文档
 

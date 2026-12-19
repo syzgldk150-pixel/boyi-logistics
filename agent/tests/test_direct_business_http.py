@@ -52,13 +52,20 @@ def business_http():
     calls = []
     def provider(params):
         calls.append(params)
+        if params.get("bill_codes") == ["R00000000005"]:
+            return [{"tracking_number": "R00000000005", "recipient_name": "示例收件人", "recipient_phone": "00000000005",
+                     "destination_station": "示例新站", "settlement_weight": 12.5, "recipient_address": "示例地址"}]
         if "bill_codes" in params:
             return [{"waybill_no": code, "status": "fixture-status"} for code in params["bill_codes"]]
         result = {"type": "waybill", "waybill_no": params["tracking_number"]}
-        if params["tracking_number"] == "R12345678901":
-            result.update(route_rows=[{"scan_time": "2026-09-09 10:00:00", "site_name": "隔离网点", "status": "已到达"}],
+        if params["tracking_number"] in {"R12345678901", "R00000000005"}:
+            result.update(type="ronghui_tms", tracking_number=params["tracking_number"],
+                route_rows=[{"scan_time": "2026-09-09 10:00:00", "site_name": "隔离网点", "status": "已到达"}],
                 arrival_progress={"expected_quantity": 2, "arrived_quantity": 2},
-                waybill_stub={"recipient_name": "隔离收件人", "recipient_phone": "13800000000"})
+                waybill_stub={"recipient_name": "隔离收件人", "recipient_phone": "00000000001",
+                              "recipient_address": "示例地址", "disp_site": "示例站", "settlement_weight": "0kg"})
+            if params["tracking_number"] == "R00000000005":
+                result["waybill_stub"]["recipient_phone"] = "000****0005"
         return result
     try:
         with patch.object(dispatch, "resolve_account_params", side_effect=lambda params, **kwargs: {**params, "account_id": "isolated-provider"}), \
@@ -160,6 +167,24 @@ def test_harness_factory_tracking_reaches_actual_http_capability_and_normalizer(
         assert lifecycle.active_read_count() == 0
     asyncio.run(exercise())
     assert len(calls) == 1 and calls[0]["account_id"] == "isolated-provider"
+
+
+def test_ronghui_tracking_uses_live_detail_through_scoped_http(business_http):
+    from agent.direct_tool_router import format_track_waybill_reply
+    from agent.execution_boundary import execution_capability_scope
+
+    _, _, calls = business_http
+    code = "R00000000005"
+    with (
+        execution_capability_scope("track_waybill", ttl_seconds=60),
+        patch.object(track_waybill_tool, "get_waybill_tracking_cache", return_value={"recipient_phone": "00000000009"}),
+    ):
+        result = track_waybill_tool.run_track_waybill({"tracking_number": code})
+    reply = format_track_waybill_reply({"success": True, "data": result})
+    assert "收货人：示例收件人 00000000005" in reply and "00000000009" not in reply
+    assert "目的站点：示例新站" in reply and "结算重量：12.5 公斤" in reply
+    assert len(calls) == 2 and calls[1]["bill_codes"] == [code]
+    assert all(call["account_id"] == "isolated-provider" for call in calls)
 
 
 def test_default_resolved_account_is_busy_until_actual_read_finishes():

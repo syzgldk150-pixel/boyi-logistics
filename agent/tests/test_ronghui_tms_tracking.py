@@ -151,7 +151,41 @@ class RonghuiTmsTrackingTests(unittest.TestCase):
         self.assertEqual("邵阳大祥S站", detail["destination_station"])
         self.assertEqual("派送", detail["delivery_method"])
         self.assertEqual("3", detail["quantity"])
-        self.assertEqual("1131", detail["actual_weight"])
+        self.assertEqual("", detail["actual_weight"])
+        self.assertEqual("1131", detail["settlement_weight"])
+
+    def test_tracking_keeps_settlement_weight_distinct_from_actual_and_fee_weight(self):
+        for raw, expected in (("31.250", "31.250kg"), (0, "0kg"), (None, "")):
+            with self.subTest(settlement_weight=raw):
+                row = {"BILL_WEIGHT": "29.45", "FEE_WEIGHT": "40", "SETTLEMENT_WEIGHT": raw}
+                detail = ronghui_tms_tracking._normalize_api_detail_row(row, "TEST")
+                result = ronghui_tms_tracking.build_tracking_result(
+                    tracking_number="TEST", route_rows=[], detail_row=detail, child_rows=[]
+                )
+                self.assertEqual("29.45kg", result["waybill_stub"]["weight"])
+                self.assertEqual(expected, result["waybill_stub"]["settlement_weight"])
+                goods = next(section for section in result["waybill_info"] if section["title"] == "货物信息")
+                fields = {item["label"]: item["value"] for item in goods["items"]}
+                self.assertEqual("29.45kg", fields["实际重量"])
+
+    def test_tracking_uses_the_bill_destination_not_the_parent_or_signing_site(self):
+        row = {"PIECE_NUMBER": 2, "DISPATCH_SITE": "示例上级站", "SIGN_SITE": "示例签收站"}
+        detail = ronghui_tms_tracking._normalize_api_detail_row(row, "TEST")
+        self.assertEqual("", detail["destination_station"])
+        self.assertEqual("2", detail["quantity"])
+        row["DESTINATION"] = "示例目的站"
+        self.assertEqual("示例目的站", ronghui_tms_tracking._normalize_api_detail_row(row, "TEST")["destination_station"])
+
+    def test_live_detail_requires_one_actual_matching_bill(self):
+        from agent.tms_runtime.scripts.query_waybill_detail import _extract_row
+
+        expected = {"BILL_CODE": "TEST"}
+        wrong = {"BILL_CODE": "OTHER"}
+        self.assertEqual(expected, _extract_row({"result": {"data": [wrong, expected]}}, "TEST"))
+        self.assertIsNone(_extract_row({"result": {"data": []}}, "TEST"))
+        for rows in ([wrong], [{"ACCEPT_MAN": "无单号"}], [expected, expected]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "唯一匹配"):
+                _extract_row({"result": {"data": rows}}, "TEST")
 
     def test_normalizes_english_tms_delivery_method(self):
         detail = ronghui_tms_tracking._normalize_api_detail_row(

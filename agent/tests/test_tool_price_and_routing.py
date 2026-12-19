@@ -940,47 +940,62 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
                 self.assertNotIn("开单/到达：", reply)
                 self.assertNotIn("开单件数：", reply)
 
-    def test_track_waybill_tool_merges_waybill_cache_for_ronghui_tms_summary(self):
-        with patch(
-            "tools.track_waybill_tool.call_http_service",
-            return_value={
+    def _run_ronghui_with_stale_cache(self, stub, detail_response=None):
+        code = "R00000000001"
+        tracking = {
+            "ok": True,
+            "data": {
                 "ok": True,
-                "data": {
-                    "ok": True,
-                    "type": "ronghui_tms",
-                    "tracking_number": "R00014513348",
-                    "route_rows": [
-                        {
-                            "scan_time": "2026-05-12 19:20:58",
-                            "type": "到达",
-                            "description": "快件到达【湖南邵阳集配站】",
-                            "scan_station": "湖南邵阳集配站",
-                        }
-                    ],
-                    "waybill_stub": {
-                        "pieces": "3 件",
-                        "recipient_name": "李**",
-                    },
-                },
+                "type": "ronghui_tms",
+                "tracking_number": code,
+                "route_rows": [{"scan_time": "2026-05-12 19:20:58", "description": "快件到达示例分拨"}],
+                "waybill_stub": {"pieces": "3 件", "weight": "36kg", **stub},
             },
-        ), patch(
-            "tools.track_waybill_tool.get_waybill_tracking_cache",
-            return_value={
-                "tracking_number": "R00014513348",
-                "goods_name": "吨袋",
-                "recipient_name": "李四",
-                "recipient_phone": "13900000000",
-                "expected_quantity": 3,
-                "arrived_quantity": 1,
-            },
-            create=True,
+        }
+        cache = {
+            "tracking_number": code,
+            "goods_name": "测试货物",
+            "recipient_name": "缓存旧收件人",
+            "recipient_phone": "00000000009",
+            "recipient_address": "缓存旧地址",
+            "destination_station": "缓存旧站",
+            "settlement_weight": "98.00",
+            "expected_quantity": 3,
+            "arrived_quantity": 1,
+        }
+        responses = [tracking] if detail_response is None else [tracking, detail_response]
+        with (
+            patch.object(track_waybill_tool, "call_http_service", side_effect=responses) as http,
+            patch.object(track_waybill_tool, "get_waybill_tracking_cache", return_value=cache),
+            patch.object(track_waybill_tool, "_lookup_feishu_arrival_progress", side_effect=AssertionError),
         ):
-            result = track_waybill_tool.run_track_waybill({"tracking_number": "R00014513348"})
+            result = track_waybill_tool.run_track_waybill({"tracking_number": code})
 
-        self.assertEqual("吨袋", result["waybill_stub"]["goods_name"])
-        self.assertEqual("李四", result["waybill_stub"]["recipient_name"])
-        self.assertEqual("13900000000", result["waybill_stub"]["recipient_phone"])
+        calls = http.call_args_list
+        self.assertEqual(len(responses), len(calls))
+        self.assertEqual("/tms/tracking_query", calls[0].args[0])
+        self.assertIs(False, calls[0].args[1]["params"]["decrypt_masked"])
+        if detail_response is not None:
+            self.assertEqual("/query_waybill_detail", calls[1].args[0])
+            self.assertEqual([code], calls[1].args[1]["bill_codes"])
+        reply = direct_tool_router.format_track_waybill_reply({"success": True, "data": result})
+        self.assertIn("快件到达示例分拨", reply)
+        self.assertNotIn("缓存旧", reply)
+        self.assertNotIn(cache["recipient_phone"], reply)
+        self.assertNotIn(cache["settlement_weight"], reply)
+        return result, reply
+
+    def test_track_waybill_tool_merges_waybill_cache_for_ronghui_tms_summary(self):
+        result, reply = self._run_ronghui_with_stale_cache(
+            {"recipient_name": "新**"}, {"ok": False, "error": "示例详情读取失败"}
+        )
+        self.assertIn(result["waybill_detail_error"], reply)
+        self.assertIn("结算重量：查询失败", reply)
+        self.assertEqual("测试货物", result["waybill_stub"]["goods_name"])
         self.assertEqual(1, result["arrival_progress"]["arrived_quantity"])
+        self.assertIn("收货人：新**", reply)
+        self.assertIn("收货地址：无数据", reply)
+        self.assertIn("目的站点：无数据", reply)
 
     def test_track_waybill_tool_keeps_live_tms_arrival_over_stale_zero_cache(self):
         with patch(
@@ -1058,57 +1073,93 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
         self.assertEqual("2026-07-16 12:48:00", result["arrival_progress"]["first_arrival_at"])
 
     def test_track_waybill_tool_fetches_detail_when_stub_recipient_is_masked(self):
-        calls: list[str] = []
-        tracking_params: list[dict] = []
+        detail = {
+            "tracking_number": "R00000000001",
+            "recipient_name": "新收件人",
+            "recipient_phone": "00000000002",
+            "recipient_address": "测试新地址",
+            "destination_station": "测试新站",
+            "settlement_weight": "12.50",
+        }
+        _, reply = self._run_ronghui_with_stale_cache(
+            {
+                "recipient_name": "新**",
+                "recipient_phone": "000****0002",
+                "recipient_address": "首查旧地址",
+                "disp_site": "首查旧站",
+                "settlement_weight": "9kg",
+            },
+            {"ok": True, "items": [detail]},
+        )
+        self.assertIn("收货人：新收件人 00000000002", reply)
+        self.assertIn("收货地址：测试新地址", reply)
+        self.assertIn("目的站点：测试新站", reply)
+        self.assertIn("结算重量：12.50 公斤", reply)
+        self.assertNotIn("首查旧", reply)
+        self.assertNotIn("脱敏", reply)
 
-        def _fake_call_http_service(endpoint, params):
-            calls.append(endpoint)
-            if endpoint == "/tms/tracking_query":
-                tracking_params.append(params["params"])
-            if endpoint == "/tms/tracking_query":
-                return {
-                    "ok": True,
-                    "data": {
-                        "ok": True,
-                        "type": "ronghui_tms",
-                        "tracking_number": "R00014513348",
-                        "route_rows": [],
-                        "waybill_stub": {
-                            "pieces": "3 件",
-                            "recipient_name": "李**",
-                        },
-                    },
-                }
-            if endpoint == "/query_waybill_detail":
-                return {
-                    "ok": True,
-                    "items": [
-                        {
-                            "tracking_number": "R00014513348",
-                            "recipient_name": "李四",
-                            "recipient_phone": "13900000000",
-                            "recipient_address": "湖南省邵阳市双清区建设南路1号",
-                            "destination_station": "邵阳集配站",
-                            "goods_name": "吨袋",
-                            "quantity": 3,
-                        }
-                    ],
-                }
-            raise AssertionError(endpoint)
+    def test_ronghui_checks_each_live_field_and_preserves_zero_settlement_weight(self):
+        complete = {
+            "recipient_name": "新收件人",
+            "recipient_phone": "00000000002",
+            "recipient_address": "测试新地址",
+            "disp_site": "测试新站",
+            "settlement_weight": "0kg",
+        }
+        detail = {**complete, "tracking_number": "R00000000001", "settlement_weight": 0}
+        detail["destination_station"] = detail.pop("disp_site")
+        for missing in (None, *complete):
+            with self.subTest(missing=missing):
+                stub = {key: value for key, value in complete.items() if key != missing}
+                response = {"ok": True, "items": [detail]} if missing else None
+                _, reply = self._run_ronghui_with_stale_cache(stub, response)
+                self.assertIn("收货人：新收件人 00000000002", reply)
+                self.assertIn("收货地址：测试新地址", reply)
+                self.assertIn("目的站点：测试新站", reply)
+                self.assertIn("结算重量：0 公斤", reply)
 
+    def test_ronghui_rejects_wrong_primary_tracking_number_before_lookup(self):
+        response = {"ok": True, "data": {"type": "ronghui_tms", "tracking_number": "R00000000002"}}
         with (
-            patch("tools.track_waybill_tool.call_http_service", side_effect=_fake_call_http_service),
-            patch("tools.track_waybill_tool.get_waybill_tracking_cache", return_value={}),
+            patch.object(track_waybill_tool, "call_http_service", return_value=response) as http,
+            patch.object(track_waybill_tool, "get_waybill_tracking_cache") as cache,
+            patch.object(track_waybill_tool, "_lookup_feishu_arrival_progress", side_effect=AssertionError),
         ):
-            result = track_waybill_tool.run_track_waybill({"tracking_number": "R00014513348"})
+            result = track_waybill_tool.run_track_waybill({"tracking_number": "R00000000001"})
+        self.assertTrue(result["error"])
+        http.assert_called_once()
+        cache.assert_not_called()
 
-        self.assertEqual(["/tms/tracking_query", "/query_waybill_detail"], calls)
-        self.assertIs(False, tracking_params[0]["decrypt_masked"])
-        self.assertEqual("李四", result["waybill_stub"]["recipient_name"])
-        self.assertEqual("13900000000", result["waybill_stub"]["recipient_phone"])
-        self.assertEqual("湖南省邵阳市双清区建设南路1号", result["waybill_stub"]["recipient_address"])
-        self.assertEqual("吨袋", result["waybill_stub"]["goods_name"])
-        self.assertEqual("邵阳集配站", result["waybill_stub"]["disp_site"])
+    def test_ronghui_still_masked_detail_reports_masking_and_missing_settlement_weight(self):
+        masked = {"recipient_name": "新**", "recipient_phone": "000****0002"}
+        _, reply = self._run_ronghui_with_stale_cache(
+            masked, {"ok": True, "items": [{"tracking_number": "R00000000001", **masked}]}
+        )
+        self.assertIn("收货人：新** 000****0002", reply)
+        self.assertIn("脱敏", reply)
+        self.assertIn("结算重量：无数据", reply)
+
+    def test_ronghui_rejects_mismatched_or_duplicate_detail_rows(self):
+        detail = {
+            "requested_bill_code": "R00000000001",
+            "tracking_number": "R00000000001",
+            "recipient_name": "不可采用的收件人",
+            "recipient_phone": "00000000003",
+            "settlement_weight": "79.50",
+        }
+        for case, rows in (
+            ("错单", [{**detail, "tracking_number": "R00000000002"}]),
+            ("重复", [detail, dict(detail)]),
+        ):
+            with self.subTest(case=case):
+                result, reply = self._run_ronghui_with_stale_cache(
+                    {"recipient_name": "新**"}, {"ok": True, "items": rows}
+                )
+                self.assertIn(result["waybill_detail_error"], reply)
+                self.assertIn("结算重量：查询失败", reply)
+                self.assertNotIn("不可采用", reply)
+                self.assertNotIn("00000000003", reply)
+                self.assertNotIn("79.50", reply)
 
     def test_track_waybill_tool_reads_yunda_recipient_decrypted_in_the_same_query(self):
         tracking_params: list[dict] = []

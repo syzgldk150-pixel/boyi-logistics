@@ -9,9 +9,11 @@ updated: 2026-12-19
 
 ## 当前发行方式
 
+日常发布依次执行 `-CheckConnection`、`-CheckOnly -Target auto`、`-Target auto`。前两步只检查北京 A。正式发布确认输出中出现 `release_transport=v4 builder=boyi-b`，再核对 `slot_transaction=complete`、本次变更服务的活动槽和提交号。传输成功只说明包已送达。若提示内存告警或应答中断，先按[双槽交接手册](slots/README.md)确认切换结果，禁止直接重发。
+
 普通和紧急双槽发布默认走 [V4 马来西亚增量传输](v4/README.md)，`-Target auto` 和指定目标均无需加 `-UseV4Builder`。用 `-TestV4Transport` 隔离验证两段链路。构建机故障中止本次发布，不自动直传或转入维护。明确选择本次直传可指定 `-UseV4Builder:$false`。只读检查、回滚、交接恢复与维护发布均不依赖构建机。`-PrepareSlots` 仍需显式添加 `-UseV4Builder` 才经构建机。
 
-默认发布走 [V3 单机双槽](slots/README.md)。先运行 `-CheckOnly` 检查生产条件。首次用 `-PrepareSlots` 生成离线安装材料，实际接管 9000 端口需另行明确维护窗口。未安装时普通和紧急发布均停止。已接管后每个服务独立选择 A 或 B，Agent 与 Console 同时修改时只上传一次并协调交接。切换前保留旧进程，失败先核实实际锁归属。恢复用 `-ResolveHandover`，安全回滚用 `-Rollback`。
+北京 A 使用 [V3 单机双槽](slots/README.md)切换服务。先运行 `-CheckOnly` 检查生产条件。首次用 `-PrepareSlots` 生成离线安装材料，实际接管 9000 端口需另行明确维护窗口。未安装时普通和紧急发布均停止。已接管后每个服务独立选择 A 或 B，Agent 与 Console 同时修改时只上传一次并协调交接。切换前保留旧进程，失败先核实实际锁归属。恢复用 `-ResolveHandover`，安全回滚用 `-Rollback`。
 
 首次接管之前，`-CheckOnly -Target auto` 与 Agent、shared 检查会按 WSL 当前 HEAD 核对北京的离线版本，使用原数据库加载器执行[在途任务检查](../../docs/v4_history.md)。缺少匹配版本会显示 `release_activity=unverified`。存在未完成任务时显示 `release_activity=blocked`。仅当在途任务检查通过时显示 `release_activity=clear`，其他维护条件仍须单独复核。这些命令不构包、不上传、不重启，不会自动使用另一个版本。
 
@@ -81,7 +83,7 @@ powershell -ExecutionPolicy Bypass `
 
 脚本采用失败关闭策略，以下任一条件不满足都会停止：
 
-1. Tailscale SSH 连接与远端用户、工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。与本次发布无关的本地改动需先备份并暂存（如 `git stash push -u -- <路径>`），发布后再恢复。
+1. Tailscale SSH 连接与远端用户、工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。当前目录有无关改动时，可从真实上游单独克隆干净的 `main`，核对提交号、跟踪关系和工作区状态后，从该副本运行发布脚本。保留原工作区和新副本的发布记录，不将未提交内容打包。
 2. WSL Git 先更新远端引用，HEAD 必须与 upstream 完全一致。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
 3. 本地 `127.0.0.1:9000` 不得有 Agent 监听，避免与 ECS 同时消费飞书任务。
 4. Windows `known_hosts` 必须已有以 `123.57.106.70` 标识的、经过核验的 A 服务器主机密钥；发布器通过 HostKeyAlias 复用该记录。
@@ -139,10 +141,10 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 5. 在本次 `/home/boyce/.boyi-deploy/release-*/_rollback/` 内建立当前受管源码、发布清单、unit 与旧虚拟环境引用的精确回滚包。
 6. 先用 `scripts/release_scope.py verify-staged` 确认 staged 插件源码只含显式清单包，再对远端暂存包执行 `compileall`；存在 SQL 迁移时必须找到受支持的 `--check` 迁移预检入口，并在任何 DDL 前验证官方 MySQL 8.x。
 7. 只有 shared、数据库 migration、任一依赖清单或迁移运行器发生变化时，才分别计算 Agent、Console `requirements.lock` 的 SHA-256 并生成联合哈希。两个服务共用唯一的 `runtime-deps-<联合哈希>` 环境；哈希和两份锁校验均一致时直接复用，否则创建新共享环境并一次性安装两份锁文件的并集。Agent-only 与 Console-only 不构建、不切换共享虚拟环境。
-8. 包含 Agent 的路径在停服务前检查正在运行的插件调用：存在 `PROTECTED_WRITE_RUNNING` 时每 15 秒复查、最多等待 10 分钟（如每 15 分钟一次、约 5 分钟的客服问题件采集），等待过则重新检查写入定时窗口；其他检查失败或超时仍立即失败，停服务后的复核不等待。Console-only 只停止 Console；Agent-only 只停止 Agent；shared/migration 才同时停止两个服务。每条路径都先确认自己负责的 unit 已退出，未选中的服务不停止、不重启。
+8. 包含 Agent 的路径在停服务前检查正在运行的插件调用：存在 `PROTECTED_WRITE_RUNNING` 时每 15 秒复查、最多等待 10 分钟，等待过则重新检查写入定时窗口；其他检查失败或超时仍立即失败，停服务后的复核不等待。Console-only 只停止 Console；Agent-only 只停止 Agent；shared/migration 才同时停止两个服务。每条路径都先确认自己负责的 unit 已退出，未选中的服务不停止、不重启。
 9. 按 `.deploy-source-manifest` 同步源码，只删除上一版清单中存在而本版已移除的文件；不递归删除未受管业务数据。
 10. shared/migration 路径先执行版本化迁移，再安装两个 unit 并按需原子切换共享虚拟环境；Agent-only/Console-only 只安装自己的 unit，且不执行迁移。包含 Agent 的路径写入 `runtime/release_sha` 与本次插件存储环境文件，并创建仅属于本次 SHA 的 release hold；Console-only 不创建或消费 Agent hold。
-11. 每条路径只健康检查本次重启的服务：Agent `/health` 必须返回本次 Git SHA，Console 首页必须可访问。shared/migration 额外执行 Agent/Console 签名身份联通和依赖哈希检查；包含 Agent 的路径通过签名激活端点恢复 Direct 新调用及 Scheduler；激活前签名健康检查要求 Direct 调用为零。激活成功后，`scheduler.RELEASE_CATCHUP_PLUGIN_IDS`（当前仅客服问题件采集）若有定时触发时间落在其最后一次调用之后且在 2 小时内（即发布期间被跳过），立即经原定时入口补跑一次；夜间发布不会补跑，补跑失败只记日志、不回滚已提交的激活。
+11. 每条路径只健康检查本次重启的服务：Agent `/health` 必须返回本次 Git SHA，Console 首页必须可访问。shared/migration 额外执行 Agent/Console 签名身份联通和依赖哈希检查；包含 Agent 的路径通过签名激活端点恢复 Direct 新调用及 Scheduler；激活前签名健康检查要求 Direct 调用为零。维护暂停期间跳过的定时调用不会在激活后自动补跑。
 12. 提交点之前失败时，只停止和恢复本次路径负责的服务、源码、unit 与发布清单；shared/migration 才恢复两套运行时和共享虚拟环境。包含 Agent 的路径仍保留受保护写检查、release hold 和两阶段稳定健康回滚；shared/migration 额外保留 migration checksum 与数据库恢复门禁。Console-only 不触碰 Agent、插件或数据库。所有路径的回滚材料仍位于本次 stage，删除安全边界和失败保留语义不变。
 13. 健康检查成功后仍保留本次远端暂存树、精确回滚包和上一版虚拟环境，直到定时自动化、财务、每日应签与客服问题件完成业务验收。清理必须是验收后的独立、有界管理动作，不得由发布成功路径自动执行；数据库快照同样保留到验收结束。
 

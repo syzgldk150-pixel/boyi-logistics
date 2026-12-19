@@ -321,6 +321,9 @@ class _FakeLaunchContext:
     def new_page(self):
         return object()
 
+    def close(self):
+        return None
+
 
 class _FakeLaunchBrowser:
     def __init__(self, context):
@@ -330,6 +333,9 @@ class _FakeLaunchBrowser:
     def new_context(self, **kwargs):
         self.context.kwargs = kwargs
         return self.context
+
+    def close(self):
+        return None
 
 
 class _FakeLaunchChromium:
@@ -347,6 +353,9 @@ class _FakeLaunchPlaywright:
 
     def start(self):
         return self
+
+    def stop(self):
+        return None
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]
