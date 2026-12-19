@@ -23,6 +23,10 @@ updated: 2026-12-19
 
 [调用管理](../agent/agent/automation_plugins/direct_invocation.py) 和 [请求仓储](../shared/plugin_invocation_repository.py) 保留原请求键和结果。同一请求重试读回原记录，参数冲突会拒绝执行。发布检查不会删除记录、改成成功、自动补发消息或重试原业务。新的定时周期和用户新建的请求仍按原规则执行。
 
+## 日常保留期限
+
+[执行历史清理](../agent/deploy/retention/README.md) 每日 03:30 处理已到期的详情。成功调用和已释放租约的可清理详情保留 7 天，失败、取消、结果未知的调用详情和已结案的写入回执详情保留 30 天。原请求和去重标识长期保留。清理不改变业务终态，也不会重发任务。
+
 ## 与其他保护的关系
 
 [Agent 启动检查](../agent/release_composition.py) 允许只有历史 WRITE_OUTCOME_UNKNOWN 告警且无活动租约的已提交代次。执行权、未完成的投影、配置不一致及其他运行故障仍受原检查保护。插件升级、停用、代次清理和业务回滚的写入限制不变。
