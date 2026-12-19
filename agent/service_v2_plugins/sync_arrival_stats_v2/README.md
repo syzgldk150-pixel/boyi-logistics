@@ -2,7 +2,7 @@
 module: 到货统计
 type: 插件维护说明
 status: active
-updated: 2026-10-15
+updated: 2026-12-20
 ---
 
 # 到货统计插件
@@ -16,3 +16,5 @@ updated: 2026-10-15
 2026-10-08 已安装 2.1.0，恢复实例启用，保留原有定时关闭状态；该次没有触发统计写表。安装与验证范围见[上线记录](../../../docs/plugin_business_boundary_20261008.md)。后续版本和状态以实际实例为准。
 
 2.1.1（2026-10-15）：同一扫描码只有目的站不同时（货物改派），以当天扫描为准覆盖历史快照，不再整次失败；回归见 `tests/test_arrival_stats_scan_reroute.py`。
+
+2.1.2（2026-10-31）将 `payload/action.py` 返回的 `evidence.source` 从 `signed_first_party_plugin` 改为 `service_v2_plugin`。这是源码版本记录，线上版本以后台实例为准。

@@ -4,7 +4,7 @@ type: 设计规范
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-03
+updated: 2026-12-20
 ---
 
 # 插件与主程序的边界
@@ -23,8 +23,8 @@ updated: 2026-12-03
 | 业务规则 | 筛选条件、分类、计算公式、是否处理某条记录。主程序不保存同一规则，也不重新计算插件交来的判断。 |
 | 原站接口编排（新页面） | 新网页业务的路径、参数、分页、字段解析、提交条件和成功判断，经通用 `http.request` 声明在 manifest 的 `http_requests` 里（见 [通用账号请求](plugin_account_http.md)）。 |
 | 文案 | 推送、提醒、结果说明的措辞。 |
-| 默认参数 | 每轮数量、时间窗口等，写在 `config_schema`，在插件设置页调整。 |
-| 运行记忆 | 已处理过哪些记录、连续失败几轮等，存在插件自己的 `storage.kv`/`storage.collection`（主程序按实例保存，换实例、重启不丢）。 |
+| 默认参数 | 在 `config_schema` 声明可调整字段，在插件代码中实现缺省行为。开关默认值写入字段说明，供共享设置页显示。Schema 不接受 `default` 属性。 |
+| 运行记忆 | 已处理过哪些记录、连续失败几轮等，存在插件自己的 `storage.kv`/`storage.collection`（主程序按 `automation_id` 隔离持久化，同一实例重启后可继续读取，新实例不自动继承）。 |
 | 处理流程 | 需要用户可调整时声明 `x-flow` 积木（见 `customer_problem_auto_reply_v2`）。 |
 
 ## 留在主程序的内容

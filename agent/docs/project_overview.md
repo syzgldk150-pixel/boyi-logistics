@@ -4,7 +4,7 @@ type: 架构文档
 tags: [项目总览, Agent控制平面, OCR, 价格获取, 财务工作台, 财务对账, 车辆调度, AI客服]
 related: [code_navigation_index.md, database_migrations.md, ocr/module_overview.md, finance_module.md, dispatch/module_overview.md, ai_service/module_overview.md]
 status: active
-updated: 2026-12-14
+updated: 2026-12-20
 ---
 
 # 物流 Agent 项目总览
@@ -30,10 +30,9 @@ updated: 2026-12-14
   旧记录只用于追溯，不阻新触发；登录成功和服务重启均不重新执行业务。
 - 账号模块只提供按账号隔离的凭据与登录态。权限、签名、精确账号/资源绑定和写后核验保留；
   账号变更同时核验当前调用使用状态与既有数据库锁。
-- 寄件默认查数据库，明确单号或日期覆盖不足时按真实平台来源范围补查；局部补查不删除
-  其他数据、不冒充整日完整。夜间插件仅在来源范围和分页闭合时发布完整覆盖。
+- 寄件按日期主动查融辉或韵达时，先请求 `POST /waybills/source-refresh`，平台完整返回后再显示相同范围的列表。无日期的关键词查询先跨日期检索，再刷新命中的未签收单。局部补查不删除其他数据，也不能证明整日完整。
 - 财务数据经连接器提交、客服问题件实时读原平台，均不自动分析；AI 助手和飞书自然对话共用
-  当前 Agent，能力仅包括已注册接口、已开放插件和显式数据分析，不新增通用流程编辑器。业务 AI 任务（财务科目建议、客服问题件建议与模板、插件流程调整）另经共用 AI 任务网关，
+  当前 Agent，能力仅包括已注册接口、已开放插件和显式数据分析，不新增通用流程编辑器。业务 AI 任务（客服问题件建议与模板、插件流程调整）另经共用 AI 任务网关，
   只给建议或方案，由人确认；插件流程只能在插件自己声明的积木内调整，不是通用节点编辑器。
 - 发布 hold 期间暂停 Scheduler 与 Direct 新调用；健康、身份、迁移和依赖检查通过后才激活。
   财务没有启动自动补拉。
@@ -67,8 +66,8 @@ updated: 2026-12-14
 | `receipts` | 回单管理 | `/receipts` | 固定模块 |
 | `ai_service` | AI 客服 | `/modules/ai-service` | 固定模块 |
 | `customer_service` | 问题件处理（2026-12-02 由“客户服务”改名并归入“运单业务”；子页“投诉/仲裁” `/modules/customer-service/complaints`） | `/modules/customer-service` | 固定模块 |
-| `finance` | 财务模块（子菜单：财务账簿、融辉对账单、韵达对账单、派件账单） | `/modules/finance` | 固定模块 |
-| `dispatch` | 货拉拉调度 | `/dispatch` | 固定模块 |
+| `finance` | [财务账簿与各财务子菜单](finance_module.md#当前状态) | `/modules/finance` | 固定模块 |
+| `dispatch` | 货拉拉调度地图。运单业务下另设“司机派送”入口 `/dispatch/drivers` | `/dispatch` | 固定模块 |
 | `line_haul` | 专线分流维护长沙网点。运单业务下的[专线运单管理](../../docs/line_waybills.md)使用独立权限 | `/line-haul-contacts`、`/line-waybills` | 固定模块 |
 | `automations` | 自动化 | `/automations` | 固定模块 |
 | `warehouse_monitor` | 监控查询 | `/warehouse-monitor` | 固定模块 |
@@ -84,7 +83,7 @@ updated: 2026-12-14
 ## 主要业务数据关系
 
 1. 运单录入内完成 OCR/人工校核：博益保存本地；韵达、融辉等原页保存各自平台。
-2. 每日寄件采集插件按实际平台范围存数据库；后台寄件查询先读数据库并补查明确缺口。
+2. 每日寄件插件按来源写入对应平台表。后台按日期查询先刷新平台，再读取同一范围的列表，详见[寄件查询](../../docs/direct_waybill_query.md)。
 3. 跟踪、回单、客服查询复用平台适配器与登录态；人工业务操作直接返回核验结果。
 4. 财务模块为复式记账总账（见 `finance_module.md`），财务查询读取总账利润表口径。
 5. 货拉拉调度当前为高德地图规划和本地试算，真实货拉拉业务接口尚未接入。
@@ -100,7 +99,7 @@ updated: 2026-12-14
 ## 当前实现状态
 
 - 项目级控制台目录现已独立为与 agent 并列的 `console/` 工作区。
-- Console 导航固定登记上述 15 个模块身份；迁移 `027` 保存的 14 行历史生命周期状态和 Lite 审计仅供只读兼容，不参与固定模块菜单、页面、API 或新调用可用性判断。依赖 Agent、账号、资源或其他业务数据的具体操作仍由各自合同独立失败关闭。
+- `shared/business_modules.py` 固定登记上述 17 个业务模块身份，`console/navigation.py` 还单独登记子菜单；迁移 `027` 保存的 14 行历史生命周期状态和 Lite 审计仅供只读兼容，不参与固定模块菜单、页面、API 或新调用可用性判断。依赖 Agent、账号、资源或其他业务数据的具体操作仍由各自合同独立失败关闭。
 - OCR、运单、跟踪、回单、客服、调度、自动化、账号、智能模型和系统管理均沿既有页面与服务边界运行。
 - 财务模块：旧融辉账户收支账本与统计查询抓取插件已由迁移 067（2026-11）退役，按《小企业会计准则》分期重建为权责发生制总账，数据来源改由连接器提交。
 - `车辆调度` 当前为 `map_only`：高德地图、路线规划与本地试算；没有真实货拉拉派单、车辆或平台接口。
@@ -111,27 +110,27 @@ updated: 2026-12-14
 - 每日应签 V2 必须显式绑定项目当前选择的 `daily_sign_r13` 账号；`daily_sign_tms` 只是可选的历史融辉配置，当前运行不调用 TMS 问题件、签收、轨迹或地址补全。后台可改绑为任意同系统有效账号，下一次运行只使用新绑定。R13 在精确账号登录后按原页协议从 `/gateway/public/aurora/auth` 读取实际站点范围，请求使用 R13 同源 `Origin` 与 `aurora-token`，不继承 SSO `Origin` 或附加 Bearer；中心账号使用空过滤，其他账号使用其 `siteCode`。缺账号上下文、刷新后范围漂移或请求体覆盖账号/站点都会阻塞。
 - 发布集合就是 R13 截至今天的全部未签收单（无起始日期，含超过30天旧单），按本次单号匹配统计累计到货快照。结构完整且权威总数为零的 R13 结果是合法的空发布：删除多维表旧记录、清空电子表格旧数据并回读为零行；真实来源异常在投影变更前失败。不读取旧 `workflow_resources.phase7.r13_credentials`，也不接受请求体内联凭据或隐式默认账号。现行规则详见仓库根 `docs/identity_and_unified_chat.md`。
 - `console` 现已与 Agent 统一使用同一套 MySQL，不再在运行时回退 SQLite。
-- Agent、控制台、自动化调度、Phase 7 同步链路当前统一使用独立的 Agent MySQL；N8N 已从运行时链路移除，不再参与数据库读写、Webhook 映射或任务调度。
-- `sync_daily_send_orders`、`sync_delivery_status`、`sync_daily_should_sign`、`sync_site_send_list`、`sync_arrive_list`、`sync_scan_codes`、`sync_arrival_stats` 已全部并入当前发布仓，由各自 `service_v2_plugins/<id>_v2/payload/` 经 Broker 和 `plugin_core_adapters/` 执行；`agent/tms_runtime/` 负责平台协议，旧 whole-tool 不进入新链；`sync_daily_send_orders` 写入飞书后会同步维护控制台 `waybills` SQL 表，并将明确返回的当前扫描状态写入 `scan_status`，后台 `/waybills` 可按融辉运单号检索。
+- Agent、Console、定时调度和 Phase 7 共用 MySQL，按[分库说明](../../docs/database_domains.md)区分运行库、运单回单库和财务库。N8N 不参与数据库读写、Webhook 映射或任务调度。
+- `sync_daily_send_orders`、`sync_delivery_status`、`sync_daily_should_sign`、`sync_site_send_list`、`sync_arrive_list`、`sync_scan_codes`、`sync_arrival_stats` 已全部并入当前发布仓，由各自 `service_v2_plugins/<id>_v2/payload/` 经 Broker 和 `plugin_core_adapters/` 执行；`agent/tms_runtime/` 负责平台协议，旧 whole-tool 不进入新链；`sync_daily_send_orders` 写入飞书后会同步维护 `waybill_db.ronghui_waybills`，并将明确返回的当前扫描状态写入 `scan_status`，后台 `/waybills` 可按融辉运单号检索。
 - `sync_yunda_dispatch_forecast` 按插件实例绑定的韵达账号读取次日“网点派件量预测主单表”并写入绑定的飞书资源。17:00 是历史默认定时说明，不代表当前生产设置；运行时使用已安装实例的实际定时及精确账号绑定，融辉插件同样不回落 `ronghui/default`。
-- `sync_yunda_send_waybills` 复用该实例绑定韵达账号的登录态，拉取当天“寄件运单管理”列表，补查快件跟踪详情与小眼睛解密接口后写入绑定的寄件资源；历史按天累积，同一运单号重复同步时更新原记录，并同步维护控制台 `waybills` SQL 表，将明确返回的当前扫描状态写入 `scan_status`，后台 `/waybills` 可按韵达运单号检索。
+- `sync_yunda_send_waybills` 复用该实例绑定韵达账号的登录态，拉取当天“寄件运单管理”列表，补查快件跟踪详情与小眼睛解密接口后写入绑定的寄件资源；历史按天累积，同一运单号重复同步时更新原记录，并同步维护 `waybill_db.yunda_waybills`，将明确返回的当前扫描状态写入 `scan_status`，后台 `/waybills` 可按韵达运单号检索。
 - 旧 R7 到达/发车打卡已删除；R7 车线每日打卡由独立 V2 包 `r7_vehicle_checkin_v2` 承担，见 `r7_vehicle_checkin.md`。
 - `sync_arrive_list` 当前拉取 TMS「派件预报」作为到货基础清单；`sync_arrival_stats` 以“目标日 arrive-list ∪ 目标日实际扫描主单”为当天范围，过滤历史已到齐且当天未重扫的重复主单，历史未齐主单以到货 0 保留，当天重扫主单始终保留。
 - `sync_arrival_stats` 会将融辉纯数字子单归并到对应主单，并在统计导出时过滤历史缓存中的子单行，避免旧误入库子单继续写入飞书。
 - `sync_arrival_stats` 以累计子单扫描数作为到货件数并按主单开单件数封顶；`count_result.quantity_gaps` 记录扫描不足，`quantity_adjustments` 记录超量封顶。
 - `scan_codes` 表按 `raw_code` 主键 UPSERT 累积，`scanned_at` 保存扫描插件 2.0.3 起提交的融辉扫描来源真实扫描时间（历史行为空）；`sync_arrival_stats` 的 `scan_window_days` 只允许 1，保证当天范围不被历史扫描污染。首次部署或历史回填必须单独运行 `sync_scan_codes`。
-- `sync_arrival_stats` 的「未齐货物」飞书清单是可选输出。迁移生成的签名插件实例默认使用 `pending_sheet_disabled=true` 且不绑定 `arrival_stats_pending_sheet`，因此不要求存在 `phase7.pending_arrivals_sheet`；只有先在 `workflow_resources` 配置并显式绑定该资源，再把开关改为 false 才会写入。清单仍由 MySQL 视图 `v_arrival_progress` 实时计算（已到件数 < 应到件数 的主单），齐货后自动剔除。
+- `sync_arrival_stats` 的「未齐货物」飞书清单是可选输出。迁移生成的插件实例默认使用 `pending_sheet_disabled=true` 且不绑定 `arrival_stats_pending_sheet`，因此不要求存在 `phase7.pending_arrivals_sheet`；只有先在 `workflow_resources` 配置并显式绑定该资源，再把开关改为 false 才会写入。清单仍由 MySQL 视图 `v_arrival_progress` 实时计算（已到件数 < 应到件数 的主单），齐货后自动剔除。
 - `sync_arrival_stats_v2` 在包内通过同源 `split_rules.py` 生成未齐快照和 19 列表格行，Host 原样保存、写表并核验；现行链路不使用旧 `tools/split_pending_snapshot.py` 重算分类。合法空结果或全部到齐时清除未齐快照和目标旧行、保留表头；来源失败不得冒充空结果，自动刷新不触发融辉问题件上报。
 - `sync_arrival_stats` archive snapshots in `phase7.stats_archive_sheet` are idempotent by date tab. The tool reuses an existing `YYYY-MM-DD` sheet, clears that tab's configured `default_write_range` expanded to cover previous rows, and rewrites the latest stats instead of creating duplicate tabs or failing on `sheet already exists`. Feishu caps a spreadsheet at 300 tabs: when the archive is full, `plugin_core_adapters/arrival.py` deletes the oldest tab whose title is a date earlier than the target date (`YYYY-MM-DD`, or legacy `MMDD`/`MM.DD` read as 2026) before adding the new one, at most 3 per run, and confirms the removal by a fresh tab list (user decision 2026-11-29). Non-date tabs are never deleted; with no candidate the run fails as a full archive, and an explicit Feishu rejection of the new tab fails as not written.
 - `query_waybill_detail` 查询主单详情时默认带 `isView=true` 获取解密视图；若接口结果仍缺失或加密，再回退到快件跟踪页 MiniUI 解密按钮补齐。控制台 `/tracking/query` 的融辉运单详情在 `decrypt_masked=true` 且收寄件人姓名/电话缺失或带星号时，也会复用该详情补齐链路覆盖展示字段。`sync_arrival_stats` 会把历史缓存中收件人/电话仍带星号的主单重新纳入补抓。
-- 飞书单号查询（`tools/track_waybill_tool.py`）只对融辉关闭随查解密（融辉在登录网点未扫描时拒绝解密，收货人随后由缓存或 `query_waybill_detail` 补齐）；韵达在同一次查询中经 `getOriginalData` 读取完整收货电话与地址，解密失败不影响轨迹。韵达本身返回的收货人姓名可能仍带掩码：2026-11-12 核实，本网点开单的运单解密后姓名完整，其他网点开单、派到本网点的运单（如 622720231，上海松江开单）`getOriginalData` 只给完整电话和地址，姓名仍是“田**”，系统无其他可读来源。回复的货物信息包含付款方式，有到付款（大于 0）时另起一行“到付金额”：融辉取详情 `PAYMENT_TYPE`/`TOPAYMENT`，韵达取 `Payment_Type`/`COD`（韵达 `COD` 是到付款，`Collection_Money` 才是代收货款；同日以库中到付单逐单核对一致），两平台轨迹结果的 `waybill_stub.to_pay_amount` 与“费用信息”中的“到付款”同源。
+- 飞书单号查询（`tools/track_waybill_tool.py`）只从本次轨迹及同一单号唯一匹配的实时详情获取融辉收货人、电话、地址和目的站。补查失败或仍脱敏时保留轨迹并如实提示，历史记录只补充货名、件数和到货进度。韵达在同一次查询中通过 `getOriginalData` 补查资料，姓名可能仍有掩码，解密失败不影响轨迹。到付款大于零时另列到付金额，融辉取 `TOPAYMENT`，韵达取 `COD`，不能将韵达的 `Collection_Money`（代收货款）当作到付款。
 - TMS 底层 HTTP / 浏览器脚本已并入 `agent/tms_runtime/`，不再依赖 ECS `root` 账户下的 `/root/http_service`。
-- Phase 7 运行期 MySQL 当前承载共享配置表 `workflow_resources`、`scheduled_tasks`、到货统计所需的快照表 / 视图，以及给控制台 `/waybills` 运单查询使用的 `waybills` 同步记录。
-- ECS 上的控制台已独立部署为 `console.service`，仅监听 `127.0.0.1:8765`；公网入口固定为 `https://boyi.homes`，由 Nginx 终止 TLS 并反向代理，HTTP 和 `www.boyi.homes` 统一跳转到根域名 HTTPS。
+- 运行库包含 `workflow_resources`、`scheduled_tasks` 和到货统计相关快照及视图。`/waybills` 通过 `waybills` 只读联合视图查询各平台运单，新增和更新按来源路由到对应实体表。
+- ECS 的控制台服务与 Agent 独立运行，Nginx 终止 TLS 并将业务流量转给当前活动服务。单服务和双槽的监听地址、切换与回退分别按[发布手册](../deploy/publish_to_ecs.md)和[双槽交接说明](../deploy/slots/README.md)核对。
 - `/automation-accounts` 账号编辑弹层支持点击页面其他区域自动收起；已保存密码仅在页面显示为掩码，保存时若未输入新密码会保留 Agent 侧原密码，`凭据已配置` 状态使用成功色展示。
 - 融辉 TMS 登录态默认按图片验证码处理；业务账号管理页展示 Agent 返回的验证码图片，自动化页不再显示登录状态或验证码。融辉/大祥报价登录配置不要求手机号，旧短信验证码页仍兼容。
 - 自动化业务账号按真实外部系统展示为 TMS融辉、韵达、R7、R13、百世快运；大祥报价、自提问题件和大祥S站作为 TMS融辉账号用途维护，不再作为独立系统展示。
-- 账号页统一管理账号、登录态和退出操作。密码类账号的“立即登录”执行真实登录，自动登录控制定时校验与掉线恢复，退出登录同时关闭自动登录，连续失败三次熔断。百世通过官方微信二维码登录并保存独立会话，其开关只监控已有会话，失效后需人工重新扫码，不自动生成二维码。大祥报价改为显式绑定 `price_default` 账号及其 `price_default` profile，飞书报价与后台登录复用同一登录态；R7/R13 接入可持久、可校验、可清理的 SSO Token/Cookie 状态，不再显示“不支持”或把登录降级成凭据检查。每个账号仍按 `account_id` 隔离运行态，避免不同真实账号互相覆盖。
+- 账号页统一管理账号、登录态和退出操作。密码类账号的“立即登录”执行真实登录，自动登录控制定时校验与掉线恢复，退出登录同时关闭自动登录，连续失败三次熔断。百世通过官方微信二维码登录并保存独立会话，其开关只监控已有会话，失效后需人工重新扫码，不自动生成二维码。飞书与 Console 共用 `quote_prices_v2` 实例，按 `ronghui_quote`、`yunda_quote`、`best_quote` 三个角色读取明确绑定账号的登录态，不固定使用 `price_default`；R7/R13 接入可持久、可校验、可清理的 SSO Token/Cookie 状态，不再显示“不支持”或把登录降级成凭据检查。每个账号仍按 `account_id` 隔离运行态，避免不同真实账号互相覆盖。
 
 ## 自动化配置
 

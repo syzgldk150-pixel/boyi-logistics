@@ -4,7 +4,7 @@ type: 接口契约
 tags: [连接器, 标准流水契约, finance.source_batch, 账单文件, 插件, 总账]
 related: [../agent/docs/finance_module.md, plugin-platform-v2.md, ../agent/docs/plugin_account_http.md]
 status: active
-updated: 2026-11-07
+updated: 2026-12-20
 ---
 
 # 财务连接器开发说明：标准流水契约 v1
@@ -20,25 +20,31 @@ updated: 2026-11-07
 
 ## 2. 准备工作
 
-1. 超级管理员在财务页“设置 → 连接器来源”中新建来源，填写：
+1. 在“自动化”页安装连接器 ZIP，取得实例编号。
+2. 超级管理员选择[目标账套](finance_books.md)，在财务页“设置 → 连接器来源”中新建来源，填写以下信息。
    - 来源代码 `source_key`，例如 `rh_main`；
    - 接入方式：在线抓取或文件导入；
    - 提供方代码 `provider`，例如 `ronghui`、`wechat`、`bank_icbc`；
    - 负责的连接器实例编号；
    - 资金科目，例如 `101203 融辉主发货`：流水进这个资金账户的“银行对账”。不配置资金科目的来源只接收流水、不核对。
-2. 在“自动化”页安装连接器 ZIP，并把实例编号填回来源。一个实例可以负责多个来源。
-3. 文件来源：在“设置 → 连接器来源”中上传账单（不超过 20MB），再在“自动化”页运行该连接器。
+3. 若采用文件导入，在“设置 → 连接器来源”中上传账单（不超过 20 MiB）。在“自动化”页运行连接器。
+
+同一实例可以负责多个来源。[账套选择](../shared/finance/books.py)按该实例的已启用来源查找未归档账套。没有匹配或匹配多个账套时返回 `SOURCE_BOOK_AMBIGUOUS`，无法列出来源、读取文件或提交批次。
 
 ## 3. Manifest 声明
 
+以下示例只列出 Manifest 中与来源接口有关的字段。在线读取还需声明账号角色和具体请求。
+
 ```json
-"capabilities": [
-  {"name": "service.invoke", "operations": ["list_sources", "read_file", "submit_batch"], "account_role": null, "resource_role": null},
-  {"name": "http.request", "operations": ["read_json"], "account_role": "finance_source_account", "resource_role": null}
-],
-"requires": [
-  {"service": "connector.boyi.finance_sources@1", "binding_kind": "host_internal"}
-]
+{
+  "capabilities": [
+    {"name": "service.invoke", "operations": ["list_sources", "read_file", "submit_batch"], "account_role": null, "resource_role": null},
+    {"name": "http.request", "operations": ["read_json"], "account_role": "finance_source_account", "resource_role": null}
+  ],
+  "requires": [
+    {"service": "connector.boyi.finance_sources@1", "binding_kind": "host_internal"}
+  ]
+}
 ```
 
 只做文件导入的连接器不需要 `http.request`。在线抓取所用接口的声明方式见 [插件账号请求](../agent/docs/plugin_account_http.md)。
@@ -47,9 +53,11 @@ updated: 2026-11-07
 
 | 操作 | 读写 | 入参 | 结果 |
 |---|---|---|---|
-| `list_sources` | 只读 | `{}` | `sources`：本实例负责的已启用来源。每项含 `source_key`、`display_name`、`kind`、`provider`、`covered_until`（已接受批次覆盖到的日期），以及待解析文件 `pending_files`（编号、文件名、类型、大小、sha256） |
+| `list_sources` | 只读 | `{}` | `sources`：本实例负责的已启用来源。每项含 `source_key`、`display_name`、`kind`、`provider`、`covered_until`（已接受批次的最晚结束日期，可能为空，不证明中间无缺口），以及待解析文件 `pending_files`（编号、文件名、类型、大小、sha256） |
 | `read_file` | 只读 | `{file_id, offset, length}`，`length` 不超过 4 MiB | `{file_id, offset, size_bytes, sha256, data_base64, eof}` |
-| `submit_batch` | 内部写 | `{batch}`，格式见第 5 节 | 接受时返回 `{status:"accepted", batch_id, replayed, row_count, superseded_batch_id, posted_days, kept_days, closed_period_days}`；拒绝时返回 `{status:"rejected", batch_id, error_code, message}` |
+| `submit_batch` | 内部写 | `{batch}`，格式见第 5 节 | 接受时含 `status="accepted"`、`batch_id`、`replayed` 和 `row_count`。新批次另含 `superseded_batch_id`（无旧批次时为 `null`）和 `closed_period_days`。批次校验拒绝时含 `status="rejected"`、`batch_id`（可能为 `null`）、`error_code` 和 `message`。 |
+
+重投命中原批次时只读取接受结果的公共字段。当前实现不返回 `posted_days` 或 `kept_days`，也不能根据接受状态推断已制证。返回逻辑见[批次仓储](../shared/finance/intake/batches.py)。
 
 `read_file` 的限制：
 - 只能读本实例负责的来源下状态为“待解析”的文件；
@@ -57,6 +65,9 @@ updated: 2026-11-07
 - 批次接受后文件变为“已使用”，再读返回 `SOURCE_FILE_NOT_PENDING`。
 
 ```python
+import base64
+
+
 def call(broker, operation, arguments):
     return broker("service.invoke", action=operation, role="__system__",
                   arguments={"service": "connector.boyi.finance_sources@1", "operation": operation, "arguments": arguments})
@@ -71,11 +82,12 @@ for source in sources:
             offset += len(chunks[-1])
             if part["eof"]:
                 break
-        rows = parse_bill(b"".join(chunks))          # 包内解析，字段原文保留
+        # 由包内解析器核实账单起止日期、是否覆盖完整期间和每条流水
+        period, complete_period, rows = parse_bill(b"".join(chunks))
         result = call(broker, "submit_batch", {"batch": {
             "contract": "finance.source_batch/v1", "source_key": source["source_key"],
-            "period": {"start": "2026-10-01", "end": "2026-10-31"},
-            "declares": {"balance_chain": False, "summary": False, "opening_closing": False, "complete_period": True},
+            "period": period,
+            "declares": {"balance_chain": False, "summary": False, "opening_closing": False, "complete_period": complete_period},
             "rows": rows, "evidence": {"kind": "file", "refs": [item["id"]]},
         }})
         if result["status"] != "accepted":
@@ -91,7 +103,7 @@ for source in sources:
   "period": {"start": "2026-10-01", "end": "2026-10-31"},   // 最长 92 天
   "declares": {
     "balance_chain": true,                 // 每行带交易前/后余额，按提交顺序连续
-    "summary": false,                      // 附带平台自身的分项汇总
+    "summary": true,                       // 附带平台自身的分项汇总
     "opening_closing": true,               // 附带期初、期末余额
     "complete_period": true                // 保证期间内的流水是全量
   },
@@ -112,9 +124,9 @@ for source in sources:
     "reference": "…",
     "balance_before": "1000.0000",         // balance_chain=true 时必填
     "balance_after": "987.5000",
-    "raw": {}                              // 平台原始字段，原样保存，≤16KB，不参与校验
+    "raw": {}                              // 原始字段对象，规范化 JSON 最多 16 KiB，计入行内容摘要
   }],
-  "evidence": {"kind": "http_observation", "refs": ["<本次 http.request 的 host_evidence_ref>", "…"]}
+  "evidence": {"kind": "http_observation", "refs": ["<本次 http.request 的 host_evidence_ref>"]}
 }
 ```
 
@@ -139,18 +151,18 @@ for source in sources:
 | 明细按项目、方向合计 = 汇总 | `summary` | `INTAKE_SUMMARY` |
 | 期初 + Σ金额 = 期末；有余额链时首尾一致 | `opening_closing` | `INTAKE_OPENING_CLOSING` |
 
-声明为 `false` 的校验不执行，页面会逐批显示“余额链（未校验）”等。`complete_period` 只记录为“已声明”，P5 封账前检查会要求每个启用来源整月都有声明完整的批次覆盖。
+`summary=false` 时省略汇总，`opening_closing=false` 时省略期初和期末余额。未声明的校验不会执行，页面显示“未校验”。`complete_period` 由连接器如实声明。封账前对已启用且配置资金科目的连接器来源逐一检查，要求声明完整的已接受批次连续覆盖整月。页面导入来源（`kind=import`）不参与这项检查。见[期间检查](../shared/finance/periods.py)。
 
 ## 7. 接受之后
 
-- **重复提交：** 同一来源同一期间再提交完全相同的内容，直接返回原批次（`replayed=true`）。
+- **重复提交**时，在线来源以同一来源、同一期间的内容摘要识别重投。文件来源还要求是同一已使用文件，且关联批次仍处于 `accepted`。命中时返回原批次（`replayed=true`）。新上传文件即使内容相同，也不按原文件重投处理。
 - **重新提交：** 内容有变化时，新批次替换旧批次，旧批次标记为 `superseded`：
   - 没有变化的流水（同一流水键、同一内容）带着已有的核对转到新批次；
   - 已经核对过的流水变了或不见了，整批拒绝（`INTAKE_RECONCILED`），要先在“银行对账”里取消核对；
   - 已结账月份里有变化的天记一条 `CLOSED_PERIOD_DRIFT` 异常，由人工确认知悉。
-- **记账：** 第③期起 Host 不再按规则把流水记账（原“流水记账规则 / 暂记 / 待审”已删除）；记账只经日记账，由人核对或生成。第③期前已记的凭证保留不动。
+- **记账**须由经办人核对或生成日记账。财务第③期起，Host 停用流水自动记账、暂记与待审流程。历史规则表、待审表和既有凭证保留。
 - **追溯链：** 对账单生成的日记账能逐级追溯：总账 → 日记账凭证 → 对账单流水 → 批次 → 插件实例与证据（宿主观测或上传文件）。
 
 ## 8. 新增一个数据源
 
-上传连接器 ZIP → 新建来源并填实例编号与资金科目 → 运行连接器。不需要发布或重启。
+使用现有契约时，按第 2 节将来源绑定到目标账套中的连接器实例即可，无需发布或重启核心服务。

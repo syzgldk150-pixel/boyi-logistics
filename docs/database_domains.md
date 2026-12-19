@@ -2,7 +2,7 @@
 module: database
 type: architecture
 status: active
-updated: 2026-11-24
+updated: 2026-12-20
 ---
 
 # 运行、运单回单、财务分库
@@ -14,8 +14,8 @@ updated: 2026-11-24
 | 数据库 | 实体数据 |
 |---|---|
 | `agent_db` | Agent/Console 账号权限、会话、插件、调度、调用日志、来源配置及其他运行数据 |
-| `waybill_db` | 韵达 `yunda_waybills`、融辉 `ronghui_waybills`、博益 `boyi_waybills`；韵达 `yunda_receipts`、融辉 `ronghui_receipts`、博益 `boyi_receipts` |
-| `finance_db` | 财务总账：迁移 068 的科目、设置、期间、凭证编号、凭证与分录、总账分录、操作事件共 8 张表，迁移 069 的往来单位、往来台账、核销记录 3 张表，迁移 070 的博益开单记账规则与确认记录 2 张表，迁移 071 的来源、账单文件、批次、流水、流水规则、待审、异常 8 张表，迁移 072 的封账记录、余额快照、报表行 3 张表，迁移 093 的派件账单 4 张表（055 迁入及 062/063 的旧账户收支账本 23 张表已由迁移 067 退役） |
+| `waybill_db` | 韵达、融辉、博益的运单与回单分表，回单附件及审核、寄件范围、客户共享、专线运单和扫描归档等 |
+| `finance_db` | 总账、往来、出纳、银行对账、期间报表、账套与授权、业务导入、派件账单及司机结算等。历史账户收支账本已由迁移 067 退役 |
 
 博益运单表也保存本地 OCR 录入，`source=manual/ocr` 保持可区分；平台同步只写对应平台表。
 博益回单表预留结构，目前没有启用采集或自动把“需要回单”转换成回单记录。
@@ -48,7 +48,11 @@ updated: 2026-11-24
 
 迁移 131–134 在财务库扩展司机结算。接货、开单分摊及支付流水按账套查询，派件、增值申请和平台核对明细沿用共享业务来源，在制证和付款时核实归属。相关表通过运行库显式视图访问，不在运单实体库或历史到货表回填费用。详见[迁移手册](../agent/docs/database_migrations.md)和[财务账簿](finance_books.md)。
 
-迁移 `062_finance_period_close.sql`、`063_finance_platform_captures.sql` 曾在 `finance_db` 增加封账与统计查询抓取表；迁移 `067_retire_finance_statement_ledger.sql` 已退役 `finance_db` 中全部旧财务表及其运行库视图（删除前逐行导出），总账重建的新表由后续迁移加入，并在 `scripts/migration_055_domain_databases.py` 的 `LATER_FINANCE_TABLES` 登记以投影视图。迁移 `068_finance_gl_core.sql` 建立总账内核 8 张表并预置《小企业会计准则》科目，迁移 `069_finance_party.sql` 增加往来 3 张表，迁移 `071_finance_intake.sql` 增加连接器接入 8 张表（Agent 迁移账号与 Console 账号都要读写；Agent 连接器经运行库视图写入批次、流水和凭证），迁移 `070_finance_doc_posting.sql` 增加博益开单记账 2 张表（确认时以 `FOR UPDATE` 锁 `waybill_db.boyi_waybills` 的对应行，Console 账号须保留该库的 UPDATE 权限），表结构见[财务模块说明](../agent/docs/finance_module.md#p1-总账内核)；发布前须分别核验 Console 账号对这些视图与 `finance_db` 实体表的 SELECT、INSERT、UPDATE、DELETE 权限（Console 直接读写总账）。
+迁移 062、063 曾增加封账和统计查询抓取表。迁移 067 逐行导出并退役旧账户收支账本及其运行库视图。迁移 068–072 建立总账、往来、开单记账、连接器接入和期间结账等结构。后续实体表与运行库视图的对应关系见[分库执行器](../agent/scripts/migration_055_domain_databases.py)的 `LATER_WAYBILL_TABLES` 和 `LATER_FINANCE_TABLES`。
+
+迁移 105 起，Agent 通过运行库视图保存连接器批次和流水，作为银行对账单。接收批次不会自动生成凭证。由经办人在「银行对账」核对日记账或确认收支类型后生成日记账。迁移 116–122 后，开单、出纳与业务导入按[账套与业务导入](finance_books.md)复核记账。连接器来源和批次规则见[标准流水契约](finance_connector_contract.md)。
+
+发布前分别核验 Agent 迁移账号和 Console 账号的实际权限。Console 直接读写总账，需要对相关运行库视图和 `finance_db` 实体表具备 SELECT、INSERT、UPDATE、DELETE 权限。对 `waybill_db.boyi_waybills` 的加锁读取也须保留 UPDATE 权限。
 
 同实例迁移或灾备必须覆盖三个库、跨库外键和视图，单独导出 `agent_db` 不再包含业务实体数据。
 

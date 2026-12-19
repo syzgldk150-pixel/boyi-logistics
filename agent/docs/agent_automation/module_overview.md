@@ -4,7 +4,7 @@ type: 模块文档
 tags: [Agent自动化, 飞书触发器, 直达指令, pending状态机, 登录恢复, TMS自动化]
 related: [../project_overview.md, ../code_navigation_index.md, ../ai_service/module_overview.md]
 status: active
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 ## 当前执行边界
@@ -38,9 +38,9 @@ Console 手动和定时直接启动对应插件，记录 Invocation，完成后�
 
 ### 1. 飞书文本直达指令
 
-固定文本触发，命中 → 精确解析 committed `feishu_route` → 提交 typed project invocation → 用专门的 formatter 回复结果。非插件只读指令调用已注册 direct reader。
+宿主先解析固定指令并核对当前启用实例及其命令声明，直接发起插件 Invocation。动态命令只在固定路由和在途交互均未命中时按精确文本分发。非插件只读指令调用已注册的 direct reader。
 
-兜底规则：用户文本如果没有命中直达指令，且本轮 LLM 没有产生真实工具调用，`agent/core.py` 统一回复 `没有匹配到可执行脚本，我不知道该执行哪个任务。`，禁止 LLM 自由聊天、自行描述“已执行”或猜测后台结果。LLM 产生工具调用后，最终回复也必须来自工具结果 formatter，不能采用 LLM 对工具结果的自由总结。
+未命中直达指令时可以返回澄清或能力说明。`feishu/message_handler.py` 先处理插件请求和登录恢复，再回复 Agent 返回的内容。回复为空才使用 `没有匹配到可执行脚本，我不知道该执行哪个任务。`。没有真实调用证据不得声称任务已执行，也不能猜测结果。
 
 执行标准：`扫描`、`统计`、`arrivelist` 等固定关键字先走直达路由，不交给 LLM；“帮我执行某某脚本/处理某某同步”这类非固定表达可交给 LLM 选择工具，但只有真实产生 tool call 才能执行。单号查询先做本地格式预检，错误格式直接本地回复，不启动工具脚本。直达工具和 LLM 选中的工具共用同一套登录过期处理：工具结果出现 `AUTH_REQUIRED` / `AUTH_PENDING_CODE` 后，进入发送验证码、提交验证码、登录成功只更新账号状态、由用户重新触发新调用的流程。
 
@@ -58,10 +58,10 @@ TMS 工具必须把登录态错误作为结构化结果返回：顶层包含 `er
 | `韵达登录` / `韵达发验证码` / `yunda验证码` 等 | `/admin/accounts/{account_id}/login`（默认韵达账号） | pending 或直接 authenticated（图片验证码先 OCR；转手机验证码时飞书接管短信码输入） |
 | `切换到融辉自动化` / `切换到韵达自动化` / `当前自动化状态` | `automation_profile` | reply（切换或查看后台自动化 Profile；默认 `ronghui`） |
 | `报价` / `价格` / `三平台报价` + `地址,重量,体积`，或完整的裸输入 | `quote_prices_v2` 项目 | 直接调用已安装且启用的 V2 实例。必须提供 address/weight；省略 volume 时由插件按 0.1 立方米计算并注明，显式无效值先澄清；体积可为数字或 `长*宽*高*件数+...` 厘米表达式 |
-| `获取当日寄件数据` / `融辉寄件数据` / `TMS寄件数据` 等 | `sync_daily_send_orders` | 直接插件（已启动后异步等待结果；默认拉取当天融辉寄件数据，按发件日期替换同日飞书快照，并同步控制台 `waybills` SQL 表） |
+| `获取当日寄件数据` / `融辉寄件数据` / `TMS寄件数据` 等 | `sync_daily_send_orders` | 直接插件（已启动后异步等待结果；默认拉取当天融辉寄件数据，按唯一单号更新或新增飞书记录，保留未匹配的旧记录，并写入 `waybill_db.ronghui_waybills`） |
 | `到货清单`（插件声明的唯一命令；`arrivelist`、`预到达清单` 等别名会被宿主识别，但插件不受理，回复未配置飞书入口） | `sync_arrive_list` | 直接插件（已启动后异步等待结果；拉取 TMS 派件预报基础清单并写入 MySQL + 飞书表格） |
 | `韵达派件预测` / `网点派件量预测主单表` / `应派预测` 等 | `sync_yunda_dispatch_forecast` | 直接插件（已启动后异步等待结果；默认拉取次日应派数据，按应派时间覆盖飞书多维表格） |
-| `韵达寄件运单` / `韵达寄件运单管理` / `yunda send waybills` 等 | `sync_yunda_send_waybills` | 直接插件（已启动后异步等待结果；默认拉取当天寄件运单，补充快件跟踪详情和小眼睛解密字段后按运单号更新飞书多维表格，并同步控制台 `waybills` SQL 表） |
+| `韵达寄件运单` / `韵达寄件运单管理` / `yunda send waybills` 等 | `sync_yunda_send_waybills` | 直接插件（已启动后异步等待结果；默认拉取当天寄件运单，补充快件跟踪详情和小眼睛解密字段后按运单号更新飞书多维表格，并写入 `waybill_db.yunda_waybills`） |
 | `扫描` / `获取并扫描数据` / `同步扫描` 等 | `sync_scan_codes` | reply（先生成预览，原发起人回复“确认”后执行；每批最多 200 单录入并上传，逐批回读核验） |
 | `统计` / `到货统计` / `统计到货数据` / `刷新统计` 等 | `sync_arrival_stats` | 直接插件（已启动后异步等待结果） |
 | `分批`（仅精确文本） | `split_pending_problem_upload` | reply（dry-run 完整编号列表 → 未超过本次上限时“确认”执行全部；超量保留候选，输入序号后回显并二次确认部分执行） |
@@ -69,21 +69,21 @@ TMS 工具必须把登录态错误作为结构化结果返回：顶层包含 `er
 
 R7 旧到达/发车打卡工具已于 2026-10 删除，日志表仅为追溯保留。这两个旧项目及其定时行已由迁移 064 删除；R7 车线每日打卡由 `r7_vehicle_checkin_v2` 承担。
 
-`self_pickup_problem_upload` 的当前执行链路是：飞书文本 `自提到货问题件` / `自提部到货问题件上传` / `大祥S站自提问题件上传` → committed project route 的签名 dry-run → 已验签并持久化的 `selection_preview` → 飞书保存 `preview_invocation_id` 并默认选择全部候选 → 确认时服务端从同一候选 Invocation 恢复指纹和正式参数 → `automation.self_pickup_problem_upload.run`。旧直达工具 `tools/self_pickup_problem_upload_tool.py` 已于 2026-10 删除，`/tms/self_pickup_problem_upload` 也不参与飞书预览或正式写入。自提任务读取大祥到货数据表中已审阅的 `UeBd3I` 工作表，与分批/未到任务的来源定位相互独立；启动同步会把自提资源的精确文档、工作表和范围定位恢复到该工作表，避免历史发布继续引用分批来源。签名动作读取项目绑定的来源表，按两条来源规则筛单：`目的站点=邵阳自提部` 进入自提部来源；`目的站点=邵阳大祥S站` 且 `派送方式=自提` 进入大祥S站来源；两类来源都必须满足 `累计到货件数 = 件数/货物件数`，未到齐或缺少件数列时不进入上传候选。候选运单号统一只裁剪前后空白；裁剪后仍含空白时显式报告来源行，预览与正式执行都不会删除内部空白或猜测单号。候选指纹按规范内容排序计算，来源行顺序变化不会造成假过期；内容变化则返回 `SELECTION_PREVIEW_EXPIRED` 且在任何 TMS 写入前终止。真实执行时每个来源分别通过签名 Broker 定位 TMS `问题件录入`，问题件类型固定为 `开单为自提件`，问题件科目为 `特殊时效`；保存前读取登记问题件列表，已有同类型或同文案记录则跳过，新增后必须独立读回验证。自提部与大祥S站来源分别使用项目设置显式绑定的 `self_pickup_primary` 与 `self_pickup_daxiang_s` 角色账号；后台改绑后下一次运行使用新账号，脚本不内置默认站点、账号或 session profile。
+`self_pickup_problem_upload` 的当前执行链路是：飞书文本 `自提到货问题件` / `自提部到货问题件上传` / `大祥S站自提问题件上传` → 经已提交的项目路由执行 `dry_run` → 已验证并持久化的 `selection_preview` → 飞书保存 `preview_invocation_id` 并默认选择全部候选 → 确认时服务端从同一候选 Invocation 恢复指纹和正式参数 → `automation.self_pickup_problem_upload.run`。旧直达工具 `tools/self_pickup_problem_upload_tool.py` 已于 2026-10 删除，`/tms/self_pickup_problem_upload` 也不参与飞书预览或正式写入。自提任务读取大祥到货数据表中已审阅的 `UeBd3I` 工作表，与分批/未到任务的来源定位相互独立；启动同步会把自提资源的精确文档、工作表和范围定位恢复到该工作表，避免历史发布继续引用分批来源。自提插件读取项目绑定的来源表，按两条来源规则筛单：`目的站点=邵阳自提部` 进入自提部来源；`目的站点=邵阳大祥S站` 且 `派送方式=自提` 进入大祥S站来源；两类来源都必须满足 `累计到货件数 = 件数/货物件数`，未到齐或缺少件数列时不进入上传候选。候选运单号统一只裁剪前后空白；裁剪后仍含空白时显式报告来源行，预览与正式执行都不会删除内部空白或猜测单号。候选指纹按规范内容排序计算，来源行顺序变化不会造成假过期；内容变化则返回 `SELECTION_PREVIEW_EXPIRED` 且在任何 TMS 写入前终止。真实执行时每个来源分别通过受管 Broker 定位 TMS `问题件录入`，问题件类型固定为 `开单为自提件`，问题件科目为 `特殊时效`；保存前读取登记问题件列表，已有同类型或同文案记录则跳过，新增后必须独立读回验证。自提部与大祥S站来源分别使用项目设置显式绑定的 `self_pickup_primary` 与 `self_pickup_daxiang_s` 角色账号；后台改绑后下一次运行使用新账号，脚本不内置默认站点、账号或 session profile。
 
 **新增指令的步骤：**
 
-1. 插件化确定性指令在签名 manifest 声明唯一 `feishu_route.route_key`，由 `AutomationProjectEntrypoints` 精确解析 committed 项目实例；账号只取该实例当前绑定。
-2. 只有仍属 legacy、无插件项目路由的兼容只读指令才在 `agent/direct_tool_router.py` 加精确 regex，并在 `direct_tool_request_from_text` 返回 `{tool_name, params, mode}`。
-3. 自定义回复放在 `feishu/message_handler.py` 的项目结果 formatter；不得把账号、站点或签名预览指纹放入消息参数。
+1. 插件在 `manifest.json` 的 `contributes.feishu` 声明命令。固定命令由 `agent/automation_plugins/fixed_entrypoints.py` 绑定唯一插件，`feishu/fixed_entrypoint_router.py` 按当前有效声明解析实例。其他动态命令由 `ServiceV2FeishuDispatcher` 在固定流程未命中后按精确文本分发。账号只取已选实例当前绑定。
+2. 新增宿主保留的固定短语时同步 `agent/direct_tool_router.py` 的 `FEISHU_COMMAND_REGISTRATIONS` 和固定入口归属。动态命令不得与固定命令或其他项目冲突。
+3. 自定义回复放在 `feishu/message_handler.py` 的项目结果 formatter；不得把账号、站点或预览指纹放入消息参数。
 4. 新工具仍须在 `tools/registry.yaml` 完成治理注册；插件能力按 `service_v2_plugins/README.md` 新建 V2 包，需要新 Connector 原语时还须登记在 `automation_plugins/reviewed_primitives.py`。
 
 ### 2. 先预览-后确认
 
-副作用大的批量操作先预览候选清单，回"确认"才真正执行。自提与分批统一走签名 dry-run 和持久化候选 Invocation，有效期 15 分钟；legacy `confirm_action` 只保留给尚未插件化的兼容流程。
+副作用大的批量操作先预览候选清单，回"确认"才真正执行。自提与分批统一走 dry-run 和持久化候选 Invocation，有效期 15 分钟；legacy `confirm_action` 只保留给尚未插件化的兼容流程。
 
 **触发机制：**
-- 自提/分批调用 committed project route 的签名 `dry_run`，完成后读取已验签、已持久化的 `selection_preview`
+- 自提/分批经已提交的项目路由（committed project route）执行 `dry_run`，完成后读取已验证、已持久化的 `selection_preview`
 - 飞书只保存 `preview_invocation_id`、候选/所选运单和到期时间；候选为零时只回复零行，不开放写确认
 - 下一次用户输入命中 `is_confirm_text` 时只提交运行号与选择结果，服务端从同一候选 Invocation 恢复指纹和正式参数；命中 `is_cancel_text` 时清除 pending
 - 其他 legacy `confirm_action` 仍按其独立契约执行，不得复用自提/分批的账号或候选数据；dry-run 成功且回复提示“确认/取消”时，即使候选为 0 也注册 pending，保证回复“取消”能清除状态
@@ -96,7 +96,9 @@ R7 旧到达/发车打卡工具已于 2026-10 删除，日志表仅为追溯保�
 
 任意工具结果含 `AUTH_REQUIRED` / `当前未登录` / `登录态已过期` / `登录态已失效` 关键字时，机器人替换为友好提示并发起重新登录流程；原调用已经结束，登录成功后只更新账号状态，不自动续跑。
 
-后台登录态监控只处理 `/automation-accounts` 中处于启用状态、已在页面保存完整账号密码且打开“自动登录”开关的共享 session 账号；开关默认关闭。Agent `_monitor_tms_session_alerts` 是唯一周期主动检查器，统一执行“校验 → 必要时自动登录 → 返回最终状态”，再把最终结果写入 `agent/tms_runtime/routes.py` 维护的账号列表共享快照；Console 批量轮询只用 `prefer_cached=1` 被动读取该快照，不再发起第二次校验。页面未保存凭据、关闭开关、停用账号或进入失败熔断时，该账号会在校验前被跳过，不访问登录页，也不发送飞书断线提醒；部署环境变量凭据不参与账号管理的凭据判断或登录。同账号已有检查或手动登录在执行时，本轮监控收到 `BLOCKED_LOGIN` 后立即跳过，不排队、不覆盖共享快照、不增加失败计数、不发送告警。共享 session 账号为 `expired` / `logged_out` / `error` 时才尝试自动恢复；如果自动登录成功，不发送提醒。连续自动登录失败达到 3 次后持久暂停，防止账号锁定；当次可发送一次需要人工处理的提醒，后续轮询不再重试或重复推送。手动登录、验证码提交和显式单账号状态操作会更新同一共享快照；手动登录成功或用户重新开启开关会清零失败计数。通知目标优先读取 `FEISHU_TMS_ALERT_CHAT_ID` 等环境变量；如果未配置，则使用机器人最近收到消息的 chat_id。
+后台登录态监控只处理 `/automation-accounts` 中已启用且打开监控开关的账号。百世快运只校验扫码保存的会话，失效后须人工重新扫码，后台不刷新二维码。以下自动登录流程适用于密码类账号，须在页面保存完整账号密码并开启“自动登录”，开关默认关闭。
+
+Agent `_monitor_tms_session_alerts` 是唯一周期主动检查器，统一执行“校验 → 必要时自动登录 → 返回最终状态”，再把最终结果写入 `agent/tms_runtime/routes.py` 维护的账号列表共享快照；Console 批量轮询只用 `prefer_cached=1` 被动读取该快照，不再发起第二次校验。页面未保存凭据、关闭开关、停用账号或进入失败熔断时，该账号会在校验前被跳过，不访问登录页，也不发送飞书断线提醒；部署环境变量凭据不参与账号管理的凭据判断或登录。同账号已有检查或手动登录在执行时，本轮监控收到 `BLOCKED_LOGIN` 后立即跳过，不排队、不覆盖共享快照、不增加失败计数、不发送告警。共享 session 账号为 `expired` / `logged_out` / `error` 时才尝试自动恢复；如果自动登录成功，不发送提醒。连续自动登录失败达到 3 次后持久暂停，防止账号锁定；当次可发送一次需要人工处理的提醒，后续轮询不再重试或重复推送。手动登录、验证码提交和显式单账号状态操作会更新同一共享快照；手动登录成功或用户重新开启开关会清零失败计数。通知目标优先读取 `FEISHU_TMS_ALERT_CHAT_ID` 等环境变量；如果未配置，则使用机器人最近收到消息的 chat_id。
 
 账号管理对融辉、韵达、R7、R13 和大祥报价统一提供“保存凭据、立即登录、退出登录、自动登录、停用/恢复、状态校验”六类操作；页面不再显示 R7/R13“不支持”。协议差异只存在于后端 provider：融辉/韵达使用共享 SessionBroker，R7/R13 持久化各自 SSO Token/Cookie；每个真实账号始终按 `account_id` 隔离会话。三平台报价源码从项目 `ronghui_quote`、`yunda_quote`、`best_quote` 角色取得精确账号并复用其后台登录态，不以 `price_default` 或 `price` 身份回落；公共账号用途保持原约定。凭据状态接口不返回已保存密码，只报告 `has_saved_credentials`、`credential_source` 等非敏感字段，Console 密码输入只写不读。账号备注使用账号 `name`，经 `/admin/accounts/{account_id}/name` 单独保存，不改凭据、登录态、启停或自动登录设置。
 
@@ -167,13 +169,13 @@ R7 旧到达/发车打卡工具已于 2026-10 删除，日志表仅为追溯保�
 - 每次登录先用本地 OCR 识别图片验证码，最多 3 次（`session_support.MAX_AUTO_CAPTCHA_ATTEMPTS`）；仍失败时返回 `pending_code + challenge_type=image`，Console 透传 `captcha_image/captcha_image_mime/captcha_captured_at` 供人工输入，飞书支持回复 4-8 位字母数字验证码。账号级连续自动登录失败 3 次后持久暂停（`AUTO_LOGIN_FAILURE_LIMIT`）。
 - 融辉登录页为短信形态、或韵达密码登录被 SSO 重定向到 `/public/sms/sms_valid` 时，记为 `challenge_type=sms`，Console 与飞书改为输入短信验证码。韵达登录后在同一上下文初始化寄件、报表和问题件子系统，见仓库根 `docs/identity_and_unified_chat.md`。
 
-Feishu WebSocket 启动前会尝试获取 MySQL 租约 `logistics_agent_feishu_ws_consumer`；同一套数据库下只有拿到租约的实例会消费飞书事件。MySQL 不可用时降级为本机文件锁 `agent/tms_runtime/state/feishu_ws.lock`。
+Feishu WebSocket 启动前申请 MySQL 租约 `logistics_agent_feishu_ws_consumer`。其他实例已持有租约时跳过启动。获取租约异常时，双槽模式（已设置 `BOYI_RELEASE_SLOT`）拒绝启动消费者，仅单服务模式可退回本机文件锁 `agent/tms_runtime/state/feishu_ws.lock`。
 
 ## 报价
 
 - **实现与核验**：`service_v2_plugins/quote_prices_v2/` 是三平台报价的唯一业务实现；飞书与 Console 调用同一 V2 项目。2026-10-11/12 已与融辉、韵达、百世原页逐项核对当前普通货物报价。使用条件、金额口径、局限与安装步骤见[三平台报价](../three_platform_quote.md)；实际可用状态以实例记录为准。
 - 旧报价工具与脚本已删除；系统工具目录和 TMS target 不提供报价入口，禁止以其他结果掩盖插件失败。
-- 一次查询必须提供 `address`、`weight`（kg）和 `volume`（m³）；重量、体积为有限正数，无默认体积。缺失或歧义先澄清。飞书支持裸 `地址,重量,体积` 及报价前缀，体积也可解析明确的厘米尺寸表达式；Console 保留输入精度，不按金额精度截断重量或体积。
+- 查询必须提供 `address` 和 `weight`（kg）。`volume`（m³）选填，省略时只由插件按 0.1 立方米计价并在结果注明。重量和显式提供的体积须为有限正数，不能用默认值替换无效输入。飞书支持裸 `地址,重量`、`地址,重量,体积` 及报价前缀，体积可用厘米尺寸表达式。Console 保留输入精度。
 - 项目按 `ronghui_quote`、`yunda_quote`、`best_quote` 三个角色绑定精确账号，复用各自已保存登录态。不固定 `price_default`，不任选候选或回落到其他账号。每次重新读取平台地址解析、产品与费用，缺字段或匹配不唯一明确失败，不填入猜测金额或旧值。
 - 源码的飞书入口提交 typed project invocation，完成后分别显示融辉、韵达、百世结果；Console 手工录单报价只选择唯一且生效的项目与 Console contribution，以同一请求 UUID 读取本次 Invocation。返回的自提与派送报价分开处理，Console 只比较用户选定送货方式，保留勇胜待维护项。
 - 平台失败显示本次明确原因或“无数据”，不使用默认金额、上次成功值或其他平台结果。整个 Invocation 失败时 Console 只展示其平台错误，不展示其夹带的报价金额；登录成功仅恢复账号可用性，用户重新触发后才开始新查询。
@@ -197,30 +199,34 @@ Feishu WebSocket 启动前会尝试获取 MySQL 租约 `logistics_agent_feishu_w
 | 到货统计算法 | `service_v2_plugins/sync_arrival_stats_v2/payload/action.py` + 包内共享 `split_pending_problem_upload_v2/payload/split_rules.py`；`plugin_core_adapters/` 只保存和核验显式结果 |
 | 工具对外注册 | `tools/registry.yaml` |
 
-`sync_arrive_list` 的当前执行链路是：飞书文本 `到货清单` → `agent/direct_tool_router.py` 精确解析 committed 项目 → `AutomationProjectEntrypoints` → Direct Invocation → 签名插件 `service_v2_plugins/sync_arrive_list_v2/payload/action.py` → 闭合 Broker / `plugin_core_adapters/` → TMS、MySQL 与飞书。`tools/arrive_list_sync_tool.py` 保留公共表头等兼容辅助函数，不是插件的 whole-tool 回退入口。当前 V2 执行允许后续成功任务覆盖同一目标到货表：重新执行到货清单会以本次有效结果替换旧清单或旧统计内容，权威查询的合法空结果也会清除旧行；来源查询失败不能当作空结果覆盖。到货统计可以在之后重新执行，生成新的统计结果。`arrival.report.publication.read` 的历史发布识别不作为当前 V2 表格的防覆盖保证；精确资源读取在 `plugin_core_adapters/arrival_report.py`。派件预报返回的 18 列字段会直接规范化为 `waybill_data` 基础清单；`H...` / `HR...` 回单号只允许作为回单字段保留，不能作为主单号进入表格首列。后台卡片的 `target_date` 留空时使用执行当天，选择日期时拉取指定单日。`sync_arrival_stats` 每次也会重新拉取目标日 `/fetch_dispatch` 与目标日 `/get_scan`，以“目标日 arrive-list 主单 ∪ 目标日实际到件扫描主单”生成当天统计范围：arrive-list 有但未扫描且历史未到齐（包括历史到货为 0）的单号继续以到货 0 展示；每票目标日前最近一份有效成功快照已经到齐、且目标日未再次扫描的 arrive-list 重复主单会被过滤；目标日实际重扫主单始终保留；扫描存在但 arrive-list 缺失的主单通过 `/query_waybill_detail` 补齐详情。仅存在于累计扫描索引的旧主单不得进入当天表。累计扫描索引仍用于计算当天范围内每票的累计到货件数，支持跨日分批到货，但输出以开单件数封顶，并通过 `historical_filter_result` 与 `count_result.quantity_adjustments` 返回过滤、保留和超量封顶计数。
+`sync_arrive_list` 的当前执行链路是：飞书文本 `到货清单` → `agent/direct_tool_router.py` 精确解析 committed 项目 → `AutomationProjectEntrypoints` → Direct Invocation → V2 插件 `service_v2_plugins/sync_arrive_list_v2/payload/action.py` → 闭合 Broker / `plugin_core_adapters/` → TMS、MySQL 与飞书。`tools/arrive_list_sync_tool.py` 保留公共表头等兼容辅助函数，不是插件的 whole-tool 回退入口。当前 V2 执行允许后续成功任务覆盖同一目标到货表：重新执行到货清单会以本次有效结果替换旧清单或旧统计内容，权威查询的合法空结果也会清除旧行；来源查询失败不能当作空结果覆盖。到货统计可以在之后重新执行，生成新的统计结果。`arrival.report.publication.read` 的历史发布识别不作为当前 V2 表格的防覆盖保证；精确资源读取在 `plugin_core_adapters/arrival_report.py`。派件预报返回的 18 列字段会直接规范化为 `waybill_data` 基础清单；`H...` / `HR...` 回单号只允许作为回单字段保留，不能作为主单号进入表格首列。后台卡片的 `target_date` 留空时使用执行当天，选择日期时拉取指定单日。`sync_arrival_stats` 每次也会重新拉取目标日 `/fetch_dispatch` 与目标日 `/get_scan`，以“目标日 arrive-list 主单 ∪ 目标日实际到件扫描主单”生成当天统计范围：arrive-list 有但未扫描且历史未到齐（包括历史到货为 0）的单号继续以到货 0 展示；每票目标日前最近一份有效成功快照已经到齐、且目标日未再次扫描的 arrive-list 重复主单会被过滤；目标日实际重扫主单始终保留；扫描存在但 arrive-list 缺失的主单通过 `/query_waybill_detail` 补齐详情。仅存在于累计扫描索引的旧主单不得进入当天表。累计扫描索引仍用于计算当天范围内每票的累计到货件数，支持跨日分批到货，但输出以开单件数封顶，并通过 `historical_filter_result` 与 `count_result.quantity_adjustments` 返回过滤、保留和超量封顶计数。
 
 `sync_scan_codes` 的执行链路是：后台“获取并扫描数据”、飞书扫描指令或 Webhook → 本次预览与明确确认 → Direct Invocation → `service_v2_plugins/sync_scan_codes_v2/payload/action.py` → 受审 Broker 读取、索引投影、分批扫描和独立核验。后台卡片的 `target_date` 留空时扫描执行当天（上海业务日），选择日期时扫描指定单日，Host 按融辉扫描记录查询使用的日期格式发起查询。调度器选定账号后，`scan_next` 沿用该账号的 `session_profile`，不打开浏览器，直接调用真实发件扫描页的接口：扫描员和网点严格采用原页 `$Z.user.getUserInfo()` 读取的 `userInfo` Cookie，禁止页头/默认值回退；单号规则与签收状态使用页面同一查询，已签收单及本网点今日已发件扫描到同一下一站的单跳过（中断后重扫不重复记录）；下一站使用页面同一查询，同名只接受唯一网点编号；每个下一站一次 `saveTables` 上传。首页登录提醒弹窗不再影响扫描。每批默认最多 200 单（`batch_size` 上限 200），不同主单的子单可同批录入。每批上传后按单号（`BILL_CODE`，每次 100 单、单页取全）查询融辉发件扫描账本权威回读核验，按日期翻页查询会因分页不稳定重复或遗漏记录，不得使用；任一批次提交或核验失败即终止本次调用，已提交但无法证实的批次记为未知写，不重放。显式 `child_item_limit/max_batches` 导致的未排入子单通过 `omitted_items/truncated` 返回，避免把限定执行误报为全量完成。
 
-`sync_arrival_stats_v2` 在包内把本次统计结果交给共享 `split_rules.py`，校验表头、件数、重复运单和到货范围并生成未齐候选与表格行；当前分类规则为 `已到 < 应到`。Host 接收已分类 `records` 和已渲染 `rows`，覆盖 `split_pending_problem_items` 快照与“分批及有发未到表”，不调用旧 `tools/split_pending_snapshot.py` 重新分类。合法空结果或全部到齐时仍提交表头并清除旧行；来源读取失败、字段异常或重复单号不能解释为空结果，明确失败并保留原有事实。旧的 `phase7.pending_arrivals_sheet` 仅为可选输出：迁移生成的签名插件实例默认保存 `pending_sheet_disabled=true` 且不绑定 `arrival_stats_pending_sheet`，因此不会调用该资源；只有先配置并显式绑定精确资源，再把开关改为 false 才会启用。该自动阶段只刷新数据，不调用融辉问题件上报。
+`sync_arrival_stats_v2` 在包内把本次统计结果交给共享 `split_rules.py`，校验表头、件数、重复运单和到货范围并生成未齐候选与表格行；当前分类规则为 `已到 < 应到`。Host 接收已分类 `records` 和已渲染 `rows`，覆盖 `split_pending_problem_items` 快照与“分批及有发未到表”，不调用旧 `tools/split_pending_snapshot.py` 重新分类。合法空结果或全部到齐时仍提交表头并清除旧行；来源读取失败、字段异常或重复单号不能解释为空结果，明确失败并保留原有事实。旧的 `phase7.pending_arrivals_sheet` 仅为可选输出：迁移生成的插件实例默认保存 `pending_sheet_disabled=true` 且不绑定 `arrival_stats_pending_sheet`，因此不会调用该资源；只有先配置并显式绑定精确资源，再把开关改为 false 才会启用。该自动阶段只刷新数据，不调用融辉问题件上报。
 
-`sync_daily_send_orders` 的执行链路是：后台定时任务 `获取当日寄件数据` 或飞书文本 `获取当日寄件数据/融辉寄件数据/TMS寄件数据` → Direct Invocation → `service_v2_plugins/sync_daily_send_orders_v2/payload/action.py` → Broker → `/send_order` → 融辉 `FIND_BILL_SEND` 寄件查询接口 → 飞书多维表格资源 `phase7.send_order_bitable`。默认 `发件日期=当天`，可传 `target_date` 拉单日，也可传 `start_date` + `end_date` 拉闭区间日期范围；范围模式逐日执行。写入前会剔除 `运单编号` 为 `H` / `HR` 等回单号开头的记录，并返回 `skipped_receipt_like` 计数。写入策略为按日安全替换：同一台机器上先加本地文件锁，避免多进程重叠执行；再读取飞书中同一 `发件日期` 的旧记录并按 `运单编号` 建索引，本次拉到的单号更新或新增，写入成功后删除同一天旧记录中本次未返回的单号；读取飞书旧记录时按 200 条分页完整扫描，避免飞书列表接口截断后把后续旧单误判为新增；写入和删除完成后会复扫同日记录，同日同单号已有重复记录时只保留首条并删除多余记录。因此重复拉同一天时，飞书中该日期最终记录数会与本次接口返回数一致，其他日期历史不受影响。运行时 `/send_order` 在未显式传 `page_index` 时会按 `page_size/max_pages` 拉完整分页；显式传 `page_index` 时保留旧单页兼容行为。飞书写入成功后，同步将本次有效记录按 `waybill_no` upsert 到控制台 SQL 表 `waybills`，来源标记为 `ronghui`，明确返回的当前扫描状态写入 `scan_status`；只有来源组织、查询权限范围、分页与当前账号绑定均已证明的完整同步才发布覆盖。普通页面局部补查只 upsert，不删除其他单号，范围不足明确返回 partial；`sql_only=true` 时只执行原站拉取和控制台 SQL 回填，不读写飞书。
+`sync_daily_send_orders` 由定时任务或飞书寄件指令发起 Direct Invocation。`service_v2_plugins/sync_daily_send_orders_v2/payload/action.py` 通过 Broker 调用 `/send_order` 和融辉 `FIND_BILL_SEND`。默认读取当天，可指定 `target_date` 或用 `start_date` 和 `end_date` 逐日查询。回单类编号不作为寄件单写入，数量记录在 `skipped_receipt_like`。
+
+- 飞书多维表按唯一运单号匹配，已有记录用原记录 ID 更新托管字段，新单新增。来源未返回的同日旧单保留并报告。相关记录出现重号或当日业务行缺少单号时明确失败，不能选第一条或自动删除。写后逐页回读核验，原记录 ID 必须仍在。
+- `sync_sql` 开启时按来源写入 `waybill_db.ronghui_waybills`，当前扫描状态写入 `scan_status`。只有来源组织、权限范围、分页与账号绑定均得到核验的完整同步才能发布整日覆盖。局部查询只更新命中记录，不能清除其他运单。
+- 两个寄件插件的 `sql_only=true` 都会跳过飞书表读写。数据库同步和 NAS 导出分别由 `sync_sql` 与 `sync_nas` 控制，不能把 `sql_only` 当作关闭 NAS 写入的开关。详见[寄件字段与金额](../../../docs/direct_waybill_query.md#寄件字段与金额2026-10-14)。
 
 `sync_delivery_status` 的执行链路是：后台定时任务 `查询并更新签收状态` → Direct Invocation → `service_v2_plugins/sync_delivery_status_v2/payload/action.py` → Broker → 飞书多维表格资源 `phase7.delivery_status_bitable` → `/delivery_status` → 写回同一多维表格。无入参时使用所绑定融辉寄件数据表的 `未签收明细` 视图，只处理 `签收状态=未签收` 且 `运单编号` 非空的记录；查询结果为 `签收` 或 `已签收` 时才写回 `已签收`。旧版 webhook 传入 `BILL_CODE/bill_codes` + `RECORD_ID/record_ids` 的模式继续保留。
 
 `sync_yunda_dispatch_forecast` 的执行链路是：飞书文本 `韵达派件预测/网点派件量预测主单表` 或实例定时任务（时刻以已安装实例的定时设置为准）→ Direct Invocation → `service_v2_plugins/sync_yunda_dispatch_forecast_v2/payload/action.py` → Broker → `/yunda_dispatch_forecast` → 韵达报表接口 `mrt_s_brch_frgt_amt_tot/searchData` → 飞书多维表格。默认 `应派时间=明天`，只写主单号、开单件数、扫描件数、重量/kg、体积/m3、包装类型、清场时间、规划时效、开单目的地址、预计到达时间、应派时间 11 列，并按日追加到派件总表；只有显式传 `append_only=false` 时才会替换同一应派时间的旧记录。写飞书时会优先复用多维表首个主字段承接“主单号”索引列；如果表里还保留旧版单独“主单号”字段，则同步期间会兼容镜像，避免首列再次出现空白。韵达登录态的绿色状态必须同时通过主站 SSO 和报表子系统 `searchData` 只读校验；共享报表端点和查询参数定义在 `agent/tms_runtime/yunda_report.py`，避免后台显示已登录但派件预测接口不可用。
 
-`sync_yunda_send_waybills` 的执行链路是：飞书文本 `韵达寄件运单/韵达寄件运单管理` 或后台定时任务 → Direct Invocation → `service_v2_plugins/sync_yunda_send_waybills_v2/payload/action.py` → Broker → `/yunda_send_waybills` → 韵达 `business/waybill/sendwaybill/list.html` + `business/specialLine/specialLineManage/getList.html` → `system/mail/list.html`、`system/mail/getOriginalData.html`、必要时 `business/waybill/sendwaybill/renderer.html` → 飞书多维表格。默认 `寄件日期=当天`，可传 `target_date` 拉单日，也可传 `start_date` + `end_date` 拉闭区间日期范围；范围模式按天循环调用韵达接口，避免跨天分页和去重边界不清。目标资源为 `phase7.yunda_send_waybills_bitable`，实际表标识从绑定资源读取；历史记录按天累积，同一运单号重复同步时更新原记录。字段来源中，收寄件人、电话、地址优先使用小眼睛解密接口；`体积重` 来自快件跟踪详情 `Extend_Field1`，`到付款` 来自详情 `COD`；寄件填仓管理使用 `SendType=1` 查询并与普通寄件运单按运单号去重合并，填仓单的运费桶优先取 `Special_Freight`，再回退 `Freight`。飞书字段 `中转运费` 按业务要求写每单开单总成本：普通寄件单优先取编辑详情页“成本信息-总计” `renderer.html -> price.Total`，寄件填仓单取列表返回的 `Total_Cost_Money`。列表导出 Excel 中的“总金额”与该值一致；列表接口里的 `Total_Money` 是“实收总金额”，不用于 `中转运费`。飞书写入成功后，同步将本次有效记录按 `waybill_no` upsert 到控制台 SQL 表 `waybills`，来源标记为 `yunda`，明确返回的当前扫描状态写入 `scan_status`；完整覆盖必须具备真实来源范围与分页证明，普通页面补查只局部 upsert，不能按局部结果删除旧单或宣称整日完整；`sql_only=true` 时只执行原站拉取和控制台 SQL 回填，不创建字段、不读写飞书多维表或普通电子表格。
+`sync_yunda_send_waybills` 的执行链路是：飞书文本 `韵达寄件运单/韵达寄件运单管理` 或后台定时任务 → Direct Invocation → `service_v2_plugins/sync_yunda_send_waybills_v2/payload/action.py` → Broker → `/yunda_send_waybills` → 韵达 `business/waybill/sendwaybill/list.html` + `business/specialLine/specialLineManage/getList.html` → `system/mail/list.html`、`system/mail/getOriginalData.html`、必要时 `business/waybill/sendwaybill/renderer.html` → 飞书多维表格。默认 `寄件日期=当天`，可传 `target_date` 拉单日，也可传 `start_date` + `end_date` 拉闭区间日期范围；范围模式按天循环调用韵达接口，避免跨天分页和去重边界不清。目标资源为 `phase7.yunda_send_waybills_bitable`，实际表标识从绑定资源读取；历史记录按天累积，同一运单号重复同步时更新原记录。字段来源中，收寄件人、电话、地址优先使用小眼睛解密接口；`体积重` 来自快件跟踪详情 `Extend_Field1`，`到付款` 来自详情 `COD`；寄件填仓管理使用 `SendType=1` 查询并与普通寄件运单按运单号去重合并，填仓单的运费桶优先取 `Special_Freight`，再回退 `Freight`。飞书字段 `录单运费` 对应每单录单成本：普通寄件单优先取编辑详情页“成本信息-总计” `renderer.html -> price.Total`，寄件填仓单取列表返回的 `Total_Cost_Money`。列表导出 Excel 中的“总金额”与该值一致；列表接口里的 `Total_Money` 是“实收总金额”，不用于 `录单运费`。飞书写入成功后，同步将本次有效记录按 `waybill_no` upsert 到平台表 `waybill_db.yunda_waybills`，来源标记为 `yunda`，明确返回的当前扫描状态写入 `scan_status`；完整覆盖必须具备真实来源范围与分页证明，普通页面补查只局部 upsert，不能按局部结果删除旧单或宣称整日完整；`sql_only=true` 时不创建字段、不读写飞书多维表或普通电子表格。NAS 导出仍取决于 `sync_nas`。
 同步写入会额外维护 `日期` 字段，单日模式取本次 `target_date`，范围模式取每天循环日期；飞书表中该列为日期字段时写入毫秒时间戳，确保按日期筛选/分组可用。
 
-从飞书寄件表全量回填 `/waybills` 的旧工具 `init_waybills_sql_from_feishu` 已于 2026-10 删除；运单表由寄件同步插件和寄件补查持续维护。
+从飞书寄件表全量回填 `/waybills` 的旧工具 `init_waybills_sql_from_feishu` 已于 2026-10 删除；运单表由寄件同步插件和寄件补查持续维护。运行库的 `waybills` 为只读联合视图，写入按来源路由到平台表。
 
 ## pending 状态类型
 
 | type | 用途 | 数据 |
 |---|---|---|
 | `confirm_action` | 尚未插件化的通用 legacy 先预览后确认 | `{tool_name, params, description}` |
-| `self_pickup_selection_confirmation` | 自提签名候选 Invocation 等待原发起人确认全部 | `{automation_route_key, preview_invocation_id, originator_actor_id, selected_bill_codes, expires_at}`；不保存账号或指纹 |
-| `split_pending_selection` | 分批签名候选 Invocation 等待原发起人“确认”全量执行，或数字/多选/区间部分选择 | `{automation_route_key, preview_invocation_id, originator_actor_id, candidates, expires_at}`；不保存账号或指纹 |
+| `self_pickup_selection_confirmation` | 自提预览候选 Invocation 等待原发起人确认全部 | `{automation_route_key, preview_invocation_id, originator_actor_id, selected_bill_codes, expires_at}`；不保存账号或指纹 |
+| `split_pending_selection` | 分批候选未超限时可由原发起人确认全部，也可按序号、多选或区间选择。超限时须先选择子集 | `{automation_route_key, preview_invocation_id, originator_actor_id, candidates, expires_at}`；不保存账号或指纹 |
 | `split_pending_confirmation` | 分批选择回显后等待原发起人确认 | `{automation_route_key, preview_invocation_id, originator_actor_id, selected_bill_codes, expires_at}`；不保存账号或指纹 |
 | `r7_departure_plate_choice` | 已退役兼容状态，下条消息清除，不执行 | 历史字段只用于拒绝旧确认 |
 | `confirm_login_for_resume` | 登录态过期，等用户决定是否重登 | `auth_session` 与历史 `resume_tool/resume_params` 字段；只定位登录和提示，不恢复工具 |
@@ -232,7 +238,7 @@ Feishu WebSocket 启动前会尝试获取 MySQL 租约 `logistics_agent_feishu_w
 
 - **机制 vs 业务分离**：直达路由、pending、登录恢复属于通用机制；具体工具（投诉/统计）属于业务。
 - **失败原因要可见**：工具失败时 formatter 至少打印前 5 条失败原因（含异常类型），不要把 stack trace 直接糊给用户。
-- **写操作须经已注册边界**：第三方写、财务采集和内部投影使用当前插件/业务接口，保留权限、精确绑定、受审 capability 和独立写后 Evidence。预览确认绑定本次 Invocation；不创建旧 Command/Plan/审批队列，也不把 deferred 文案当作写授权。
+- **写操作须经已注册边界**：第三方写和内部投影使用当前插件或业务接口，财务数据按[现行财务模块](../finance_module.md#当前状态)的连接器契约提交，保留权限、精确绑定、受审 capability 和独立写后 Evidence。预览确认绑定本次 Invocation；不创建旧 Command/Plan/审批队列，也不把 deferred 文案当作写授权。
 - **状态切换原子**：每次切 pending 都先 `clear_pending` 再 `set_pending`，避免半成品状态留存。
 
 ## 单号查询
@@ -250,7 +256,7 @@ Feishu WebSocket 启动前会尝试获取 MySQL 租约 `logistics_agent_feishu_w
 
 ## 分批及有发未到问题件
 
-- 链路：飞书仅精确文本“分批” → committed project route 的签名 dry-run 返回并持久化 `selection_preview` → 飞书 pending 只保存 `preview_invocation_id`、候选和用户选择 → 首次列表中回复“确认”会上传运行号与全部 `selected_bill_codes`；输入序号/多选/区间时只选择对应运单，回显后再回复“确认”。服务端从同一已验签候选 Invocation 恢复 `preview_fingerprint` 与正式参数后执行。
+- 链路：飞书仅精确文本“分批” → 经已提交的项目路由执行 `dry_run`，返回并持久化 `selection_preview` → 飞书 pending 只保存 `preview_invocation_id`、候选和用户选择 → 未超过本次 `selection_limit` 时回复“确认”会上传运行号与全部 `selected_bill_codes`，超过上限时须先选择；输入序号/多选/区间时只选择对应运单，回显后再回复“确认”。服务端从同一已验证的候选 Invocation 恢复 `preview_fingerprint` 与正式参数后执行。
 - 旧文本“分批问题件”“上报分批差错”“分批差错”“上传分批/未到问题件”等只提示发送“分批”，不映射工具；菜单事件也不直接运行分批工具。
 - `0 < 已到 < 应到`：只在真实“问题件录入”登记“少货/分批 / 交接异常”，问题件内容严格为 `应到XX件 实际到XX件`；不再进入投诉方登记。`已到=0<应到` 继续登记“有发未到 / 通知类（不顺延时效）”问题件。
 - `split_pending_problem_items` 保存问题件状态；遗留 `complaint_status` 固定为 `not_applicable`，不再代表执行步骤。同类型数量变化保留已成功结果；类型变化重置问题件状态。问题件写入完成后必须先写后回读每日应签问题事件，再把 MySQL 结果标为成功，避免事件失败时把候选错误隐藏。完整成功单从后续候选隐藏，失败和未选择单继续显示。

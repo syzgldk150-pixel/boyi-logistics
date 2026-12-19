@@ -33,9 +33,9 @@
   - `feishu_knowledge.py`、`feishu_knowledge_pdf.py`：限定授权 Wiki 空间的只读 CLI；支持在线正文与 PDF 文字层，PDF 子进程有界解析、按命中页及邻页摘录并标注页码，不把图表或整书误报为已读。不切换共享身份，权限不足和解析不完整明确失败。维护边界见 `../../docs/shipment_knowledge_queries.md`。
   - `feishu_cli_tool.py`
 - 共享仓储与 helper：
-  - `phase7_mysql_store.py`（Phase 7 共享 MySQL 存储：`waybill_data` 到货基础表、扫描快照 `scan_codes`、分批未齐表，以及控制台 `waybills` 表的同步 upsert 入口；`waybills.status` 使用 `pending/in_transit/signed/cancelled`，`waybills.scan_status` 保存明确来源返回的当前扫描状态，同步时必须保留手动作废的 `cancelled`）。生产库在跨地域 RDS 上，单次往返约 35ms：批量写入的 `executemany` SQL 必须在 VALUES 中全部使用占位符（字面量会让 PyMySQL 逐行执行），`ensure_phase7_tables()` 按进程和连接目标只做一次成功校验。
+  - `phase7_mysql_store.py`（Phase 7 共享 MySQL 存储：`waybill_data` 到货基础表、扫描快照 `scan_codes`、分批未齐表，以及控制台运单同步入口。`shared/runtime_repositories.py` 通过 `waybill_table(source)` 写入对应平台的 `ronghui_waybills`、`yunda_waybills` 或 `boyi_waybills`。`waybills` 是跨平台只读联合视图，不能直接写入。平台表的 `status` 使用 `pending/in_transit/signed/cancelled`，`scan_status` 保存明确来源返回的当前扫描状态，同步时必须保留手动作废的 `cancelled`）。生产库在跨地域 RDS 上，单次往返约 35ms：批量写入的 `executemany` SQL 必须在 VALUES 中全部使用占位符（字面量会让 PyMySQL 逐行执行），`ensure_phase7_tables()` 按进程和连接目标只做一次成功校验。
   - `daily_sign_store.py` / `daily_sign_values.py`（每日应签版本化 MySQL 仓储与数据规范化；应签计算只在插件包的 `daily_sign_rules.py`，禁止在宿主复制口径）
-  - `split_pending_snapshot.py`（统计与分批共享的 A:S 表头校验、未齐分类、MySQL 快照和“分批及有发未到表”覆盖刷新；零候选会清空旧行）
+  - `split_pending_snapshot.py` 保留快照读写及兼容逻辑。当前 V2 统计和分批共用 `../service_v2_plugins/split_pending_problem_upload_v2/payload/split_rules.py` 分类，Host 校验和保存插件提交的快照与表格行，不再独立分类。
   - `phase7_sync_common.py`
 - 经营摘要执行统计：
   - `query_automation_operations` 的 `1.1.0` 只读合同返回当前 `invocations` 及显式记录来源；实际处理器由组合根绑定 `../agent/business_query.py`，脚本占位入口缺少组合根时明确失败。终态成功率包含失败、取消及未知写，不统计旧 Command/Run。
@@ -66,10 +66,10 @@
 
 - 分批及有发未到问题件：
   - 分批插件 dry-run 返回未完成候选、步骤状态、隐藏成功数量和指纹；该只读预览指纹的字段与规范化序列化必须和签名 action 保持完全一致；正式参数缺少 `selected_bill_codes` / `preview_fingerprint` 必须拒绝。
-  - 分批与自提兼容工具缺少项目账号绑定时必须在来源读取或登录前返回 `blocked_config`；问题件权威回读成功后，分批链路必须先写并核验每日应签问题事件，最后才把问题件结果标记为成功，避免事件失败后候选被永久隐藏。
+  - 分批与自提插件缺少项目账号绑定时必须在来源读取或登录前明确失败；问题件权威回读成功后，分批链路必须先写并核验每日应签问题事件，最后才把问题件结果标记为成功，避免事件失败后候选被永久隐藏。
   - 正式执行先校验最新来源与状态指纹，再刷新全部当前未齐 Sheet/MySQL 快照；融辉外部操作只处理所选运单，并通过 `phase7_mysql_store.py` 独立回写问题件结果。
   - `0 < 已到 < 应到` 不再进入投诉方登记，直接登记“少货/分批 / 交接异常”，内容严格为 `应到XX件 实际到XX件`；遗留 `complaint_status` 字段统一写 `not_applicable`，只以问题件权威回读判定成功。
-  - 统计成功完成输出后调用共享快照模块；结构异常或重复运单显式失败并保留旧快照，正常统计但全部到齐时写空候选以清理目标旧行，且不得调用融辉上报。
+  - 到货统计插件提交已分类的快照和完整表格行，Host 保存并独立回读核验；结构异常或重复运单显式失败并保留旧快照，正常统计但全部到齐时写空候选以清理目标旧行，且不得调用融辉上报。
   - 完整成功的问题件上报必须同时写入 `waybill_problem_events`，保留外部唯一 ID、精确类型和 TMS 登记时间；后续补齐或当前未齐快照删除不得抹除历史延期证据。
 
 ## 每日应签共享台账

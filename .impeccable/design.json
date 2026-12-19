@@ -14,7 +14,7 @@
       "layout": "Single filter toolbar, compact 48px table, summary rows below 640px",
       "detail": "Native 880px dialog with sender/receiver, goods, source-backed fees, remark and on-demand edit history; bottom sheet on mobile",
       "editing": "Only active Boyi manual waybills; same-dialog edit form, server fingerprint and stable browser request UUID; reread list and current detail after save",
-      "refresh": "Show stored results first; only explicit Query submits provider backfill, keep aria-live status during pagination and sorting; reuse server results for two minutes",
+      "refresh": "On initial load and date-range searches, query the provider first. For a keyword without dates, search stored records across dates and check unsigned waybills. Only concurrent identical provider requests share a call. Pagination and sorting read stored results.",
       "preserved": [
         "date-range hooks",
         "shipnow.waybills.visibleColumns",
@@ -23,7 +23,7 @@
     },
     "originalPages": {
       "adapter": "console/static/browser_extensions/ronghui/",
-      "version": "0.4.2",
+      "version": "0.4.13",
       "loginReturn": "Embedded Yunda login shows a dedicated window action; return only to the initiating entry tab after native login",
       "qrLayout": "Preserve 250px QR frame inside 294px Yunda login wrapper"
     },
@@ -34,15 +34,15 @@
       "source": "用户提供的主单空白底版，独立于控制台 UI 规范"
     },
     "maintenance": {
-      "path": "/automations/maintenance",
-      "entry": "system-settings",
-      "audience": "super_admin",
-      "layout": "native forms and separated progress rows"
+      "path": "/automations",
+      "entry": "console/templates/automation.html [data-plugin-instance]",
+      "audience": "Plugin management actions require can_manage_plugins",
+      "layout": "Instance status, settings and lifecycle actions on each project card"
     },
     "reference": {
       "name": "frontend-spec",
-      "url": "local package (Figma 51 boards)",
-      "adaptation": "Grey page, white 12px cards, red selected nav slot, 12px body type for a dense Chinese logistics console"
+      "url": "design/frontend-spec/ (local only)",
+      "adaptation": "Grey page, white cards with a 12px radius, red selected navigation icon and 13px body text"
     },
     "colorMeta": {
       "page": {
@@ -221,12 +221,12 @@
       "css": ".mobile-bottom-nav { min-height: 68px; background: var(--bg-surface); border-top: 1px solid var(--line-default); }"
     },
     {
-      "name": "事项时间线",
-      "kind": "timeline",
-      "refersTo": "work-item-timeline",
-      "description": "按真实事件时间展示运行、审批、阻塞与验证；使用文字和细边界，不模拟完成百分比。",
-      "html": "<ol class=\"work-item-timeline\"><li><time>10:20</time><strong>等待审批</strong><span>计划已锁定</span></li></ol>",
-      "css": ".work-item-timeline { border-left: 1px solid var(--line-default); }"
+      "name": "执行记录",
+      "kind": "select",
+      "refersTo": "invocation-history",
+      "description": "打开输出区域后读取执行记录。选择历史记录只切换输出，取消操作始终绑定当前调用。",
+      "html": "<label>执行记录 <select data-invocation-select aria-label=\"选择执行记录\"><option value=\"\">打开后读取记录</option></select></label>",
+      "css": ".auto-terminal-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--text-strong); border-bottom: 1px solid var(--text-strong); }"
     },
     {
       "name": "证据摘要",
@@ -238,11 +238,11 @@
     },
     {
       "name": "AI 助手连接状态",
-      "kind": "status-panel",
-      "refersTo": "harness-readonly-state",
-      "description": "以中文展示正在连接、只读查询可用、模型未启用或暂时无法连接；不显示内部运行术语。",
-      "html": "<section class=\"harness-state\" aria-live=\"polite\"><span>只读查询可用</span></section>",
-      "css": ".harness-state { display: inline-flex; min-height: 32px; align-items: center; border: 1px solid var(--line-default); border-radius: 999px; }"
+      "kind": "live-region",
+      "refersTo": "harness-connection-state",
+      "description": "连接状态通过读屏实时播报。对话区显示可用操作、插件预览和执行结果，失败时给出可操作的中文提示。",
+      "html": "<p class=\"sr-only\" data-harness-state aria-live=\"polite\"><span data-harness-state-label>正在连接</span></p>",
+      "css": ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }"
     }
   ],
   "narrative": {

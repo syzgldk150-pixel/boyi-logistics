@@ -4,10 +4,12 @@ type: maintenance
 status: active
 authority: implementation
 owner: repository
-updated: 2026-11-16
+updated: 2026-12-20
 ---
 
 # 发货吨位与飞书知识读取
+
+查询条件、来源和回读证据按本文核查。人员身份、通道限制和模型可用范围见[身份权限与统一对话](identity_and_unified_chat.md)。下文注明日期的原页核查只说明当次观察，当前结果须重新读取实际来源。
 
 复用现有 Harness、统一会话、身份权限和只读边界，没有另建 Agent、账本或任务队列。相关代码已随生产版本发布；真实来源在隔离进程验证，合成测试与真实业务验收分别记录。
 

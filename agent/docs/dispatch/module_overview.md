@@ -5,7 +5,7 @@ tags: [车辆调度, 地图, 路线规划, 高德地图, 本地估算]
 related: [../project_overview.md, ../code_navigation_index.md]
 status: active
 implementation_status: map_only
-updated: 2026-09-15
+updated: 2026-12-20
 ---
 
 # 车辆调度模块概述
@@ -13,6 +13,8 @@ updated: 2026-09-15
 ## 当前结论
 
 当前 `/dispatch` 只是 Console 中的地图路线规划与本地试算页，不是车辆调度执行系统。页面没有接入真实车辆、司机、排班、派单、轨迹、货拉拉或运满满订单/报价接口，也不会向 Agent 提交调度写操作。
+
+本页只说明 `/dispatch`。运单业务下的“司机派送”使用独立入口 `/dispatch/drivers`，业务逻辑见 `console/services/driver_delivery.py` 和 `console/services/driver_route.py`。下文未实现范围仅指调度地图页面。
 
 ## 已实现范围
 
@@ -34,7 +36,7 @@ updated: 2026-09-15
 
 ## 代码位置
 
-- 页面路由与配置：`console/app.py` 的 `_render_dispatch()`
+- `console/routes/waybills.py` 分发页面路由，`console/services/waybills_receipts.py` 的 `_render_dispatch()` 渲染调度地图。
 - 页面与路线逻辑：`console/templates/dispatch.html`
 - 路线工具：`console/static/js/amap_route_utils.js`
 - 样式：`console/static/style.css`

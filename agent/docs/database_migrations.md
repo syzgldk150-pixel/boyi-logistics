@@ -4,7 +4,7 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-18
+updated: 2026-12-20
 ---
 
 # 数据库迁移
@@ -21,6 +21,8 @@ updated: 2026-12-18
 - 134 给派件结算单增加账套归属及实付日期，增加司机付款流水占用、融辉收入流水和核对状态。旧付款的操作时间不能推断为实付日，不自动补凭证。
 
 `130_finance_delivery_date_source.sql` 在财务库 `finance_delivery_bill_items` 和 `finance_delivery_driver_settlement_lines` 各加一个可空的 `date_source`。计费日沿用 `arrival_date`，来源为首次到货、融辉结算或人工指定。旧记录保持 NULL，不回填日期和金额，不写到货统计。发布前备份，执行迁移并核对运行库同名视图均包含新列，再发布 Agent 和 Console。回退时保留两列及已有数据，暂停旧版无法识别的历史单写入。详见[派件账单](finance_module.md)。
+
+`129_finance_delivery_adjustments.sql` 为财务库 `finance_delivery_bill_items` 新增录入来源、司机到付金额和司机侧编辑标记，并按来源约束确认字段。原记录保留原来源与金额，司机手工录入不代表存在融辉收入。
 
 `128_finance_delivery_drafts.sql` 只在财务库新增 `finance_delivery_drafts` 和 `finance_delivery_draft_items`，并在运行库建立对应视图。司机名下草稿名唯一，单号唯一，删除分组仅级联删除成员关系。迁移不回填或改写已有扫码、确认、结算记录。发布前备份，升级后核对原单数、金额和结算归属。旧版不识别草稿占用，回退前应暂停派件结算写入，保留两表和视图并核对活跃草稿。操作见[财务模块](finance_module.md)。
 
@@ -138,7 +140,7 @@ updated: 2026-12-18
 
 `075_customer_service_ai.sql` 在运行库 `agent_db` 新建客服 AI 三张表：`cs_scenarios`（模型可选的固定问题场景、分档与案例数，以 `INSERT IGNORE` 预置 9 个场景，破损、丢件/赔付为锁定场景）、`cs_suggestions`（每次 AI 建议一行，主键即 `ai_task_runs.run_id`）、`cs_cases`（每次人工发出的回复一行，按请求 ID 唯一，记录 AI 建议被采纳、修改或未使用）。不设外键，可重复执行。客服 AI 接口依赖这些表，必须先迁移再重启 Agent；回退旧代码时这些表闲置无害。
 
-`074_ai_task_runs.sql` 在运行库 `agent_db` 新建 `ai_task_runs`：共用 AI 任务网关（`agent/agent/ai_tasks/gateway.py`）每次运行一行，记录任务、提示词版本、实际模型、输入的 SHA-256（不存原始输入）、脱敏后的模型输出、校验后的结果、状态、尝试次数与耗时，以及人后续采纳、修改或否决的结果。不设外键，可重复执行。财务 AI 科目建议已改走该网关，成功结果必须先写入此表才返回，因此必须先迁移再重启 Agent；回退旧代码时该表闲置无害。
+`074_ai_task_runs.sql` 在运行库 `agent_db` 新建 `ai_task_runs`：共用 AI 任务网关（`agent/agent/ai_tasks/gateway.py`）每次运行一行，记录任务、提示词版本、实际模型、输入的 SHA-256（不存原始输入）、脱敏后的模型输出、校验后的结果、状态、尝试次数与耗时，以及人后续采纳、修改或否决的结果。不设外键，可重复执行。当时财务 AI 科目建议也使用该网关。该功能已在后续的出纳改造中退役，现行行为见[财务模块说明](finance_module.md#当前状态)。
 
 `066_retire_control_plane_tables.sql` 在旧 Command/Run/Step 控制平面代码删除（2026-11-03 发布）后删除其数据库残留：Runner、审批、Outbox、事项中心与事件消费表，任务级审批策略及其事件表、分组审批批次表，014/016/017/043 的一次性快照表，代次租约与写入回执上的 `orchestration_run_id` 列（先删外键），以及启用日志 `automation_project_generation_transition_tasks` 的 11 个退役 `policy_*` 列（检查约束改为只校验代次与配置版本）。Invocation、租约、写入回执、定时任务、项目策略与事件、飞书身份绑定、工具日志及全部业务和财务数据保留。迁移器经 `scripts/migration_row_export.py` 执行：每条 `DROP TABLE` 执行前导出整表，每条 `ALTER TABLE … DROP COLUMN` 执行前导出这些列非空的行，写入迁移备份目录的 `*-migration-066-removed-rows.jsonl`（权限 0600），业务验收后随回滚材料清理。各步可重复执行；066 之后不能回滚到阶段 A 之前的代码。回归见 `tests/test_migration_066_mysql.py`。
 
@@ -146,9 +148,9 @@ updated: 2026-12-18
 
 `065_rename_arrive_list_instance.sql` 只把生产到货清单实例（`9ed48d33-…`，插件 `sync_arrive_list_v2`）仍为原名 `arrive-list` 时的显示名改为“到货清单”；其他实例或已改名时不变，可重复执行。
 
-`063_finance_platform_captures.sql` 在 `finance_db` 新建统计查询抓取的 4 张表：抓取（每次一行，含两种日期口径的统计合计、明细行数与净额、字段对照、请求口径和内容哈希）、统计行、明细行（原始 JSON 原样保存，另投影单号、流水号、客户、物品等）、按日发布记录；全部经外键挂在抓取行上。`migration_055_domain_databases.py` 的 `LATER_FINANCE_TABLES` 把它们投影为 `agent_db` 同名视图。新代码的财务结构校验要求这些表存在，必须先迁移再重启；回退旧代码时新表闲置无害。规则见 [财务模块说明](finance_module.md#统计查询月度抓取)。
+`063_finance_platform_captures.sql` 曾在 `finance_db` 新建统计查询抓取的 4 张表：抓取（每次一行，含两种日期口径的统计合计、明细行数与净额、字段对照、请求口径和内容哈希）、统计行、明细行（原始 JSON 原样保存，另投影单号、流水号、客户、物品等）、按日发布记录；全部经外键挂在抓取行上。这些表和运行库对应视图已由迁移 `067` 删除，不能作为当前启动检查项。参见[原账本退役与现行财务模块](finance_module.md#当前状态)。
 
-`062_finance_period_close.sql` 在 `finance_db` 新建月度清点与封账的 5 张表（期间状态、逐项核对、封账版本、快照明细、操作事件），并给 `finance_anomalies` 增加确认知悉的人、时间、原因和确认时的笔数与金额。迁移通过 `{{finance_db}}` 绑定实体库，执行后由 `migration_055_domain_databases.py` 投影同名视图并重建 `finance_anomalies` 视图。新代码的财务结构校验要求这些表存在，必须先迁移再重启 Agent 与 Console；回退到旧代码时新表和新列闲置无害。业务规则见 [财务模块说明](finance_module.md#月度清点与封账)。
+`062_finance_period_close.sql` 曾在 `finance_db` 新建月度清点与封账的 5 张表（期间状态、逐项核对、封账版本、快照明细、操作事件），并给 `finance_anomalies` 增加确认知悉的人、时间、原因和确认时的笔数与金额。原账本的表和视图已由迁移 `067` 删除。当前总账的结账规则见[财务模块说明](finance_module.md#当前状态)。
 
 `061_scan_codes_scanned_at.sql` 给运行库 `agent_db.scan_codes` 新增可空 `scanned_at DATETIME` 及索引，保存扫描插件 2.0.3 起提交的融辉扫描来源真实扫描时间（`SCAN_DATE`）；`last_seen_at` 仍是快照时间。历史行保持 NULL，不回填或推算。`phase7_mysql_store.ensure_phase7_tables()` 要求该列存在，因此必须先迁移再重启 Agent；旧扫描插件与统计插件不提交该字段，写入保持 NULL。回退旧代码时该列闲置无害。
 
@@ -166,7 +168,9 @@ updated: 2026-12-18
 
 `049_plugin_migration_revalidation.sql` 将迁移源/目标的历史唯一约束改为普通历史索引，允许同一插件实例撤回、升级后重新验证。历史批次与请求唯一标识不变，活动批次和已完成来源仍由事务排他检查保护，不改写任何业务结果或旧迁移文件。
 
-`agent/migrations/` 保存顺序 SQL 迁移，文件名固定为
+## 迁移执行与校验
+
+`agent/migrations/` 顶层保存按版本号排序的 MySQL 迁移，`sqlite/` 子目录单独管理。文件名固定为
 `NNN_小写描述.sql`。部署入口运行 `agent/scripts/run_migrations.py`：
 
 - 所有模式都先通过 `SELECT VERSION()` 验证服务端不低于 MySQL 8.0.16；MariaDB、未执行 `CHECK` 约束的旧 8.0 版本或其他主版本会在任何 DDL、迁移历史访问前终止；
@@ -178,7 +182,7 @@ updated: 2026-12-18
 
 当前由迁移统一管理以下运行时结构：
 
-- 工作流与运单：`scheduled_tasks`、`workflow_resources`、`waybills`、`boyi_waybills`、`boyi_waybill_edit_logs`；
+- 工作流配置使用 `scheduled_tasks` 和 `workflow_resources`。运单按平台写入 `waybill_db` 的 `ronghui_waybills`、`yunda_waybills`、`boyi_waybills`，博益修改记录保存在 `boyi_waybill_edit_logs`。运行库的 `waybills` 是跨平台只读联合视图。
 - Console 文档、OCR、回单、管理员与专线联系人表；
 - 共享财务账本表；
 - Agent 会话、消息、工具日志、知识库和 Phase 7 表；
@@ -188,15 +192,17 @@ updated: 2026-12-18
   Approval、Evidence、领域事件与 Outbox 表已由迁移 066 删除）。
 - 自动化插件的包、项目、代际、租约、写尝试回执，（迁移 064 起只允许 `SERVICE_V2` 版本与 `super_admin_upload/builtin_bundle` 来源）、
   服务/贡献和托管文档；
-- 迁移 `027` 中历史 14 个业务模块的生命周期和 Lite 审计（之后新增的 Harness 与监控查询模块不回写历史 seed）；
-- 财务演进与全局 LLM 设置（迁移 `009_finance_evolution_llm.sql`）；
-- 跨网点历史主单精确签收核验与 1/3/7 天退避状态（迁移 `013_daily_sign_verification_state.sql`）。
+- 迁移 `027` 保留 14 个旧业务身份的生命周期和 Lite 审计。当前 17 个固定业务身份由代码登记，详见[业务模块生命周期](business_module_lifecycle.md)。
+- 迁移 `009_finance_evolution_llm.sql` 记录早期财务演进与全局 LLM 设置。旧财务账本已由迁移 `067` 退役。
+- 迁移 `013_daily_sign_verification_state.sql` 保留历史主单签收核验与退避状态。当前[每日应签](rules_and_definitions.md#每日应签共享台账)不再据此追加历史候选或调用 TMS 补查。
 
 Agent 与 Console 通过 `shared/runtime_repositories.py` 访问共享工作流和运单边界；
 财务仓储及 R7/Phase 7/Console 运行时均只做结构校验和业务读写。缺表或缺列必须
 明确失败，并要求先执行部署迁移，不能在服务请求中补建或改表。
 
 ## 控制平面迁移
+
+> 本节记录当时的迁移行为和恢复约束。旧审批、启动补拉、历史 Run 与 Outbox 不属于现行执行链路。迁移 `064`、`066` 和 `067` 已退役相关数据或结构。当前操作请直接查[现行发布检查](#现行发布检查)，不得用历史恢复流程处理当前实例。
 
 - `041_scan_write_recovery_snapshot.sql`：新增封闭扫描原始快照 receipt 列和日期投影所有者表；日期主键锁保护恢复不覆盖新发布事实，原 receipt 按审计保留、日期所有者与业务历史独立保留，无新增外键。018 恢复后重放 041，旧核心回退保留新增结构。详见 `../../docs/scan_recovery_v32.md`。
 
@@ -223,10 +229,9 @@ Agent 与 Console 通过 `shared/runtime_repositories.py` 访问共享工作流�
   审计快照约束保证同一配置请求幂等且不覆盖并发更新。当前策略随任务删除，历史事件则
   独立保留以支持审计和时间槽重配。迁移本身不把任何任务改为免审。
 - `016_daily_sign_single_tms_account.sql`：历史上把每日应签任务重复的三个融辉角色收敛为一个
-  `account_id` 角色，迁移旧 seed 并保留独立 R13 来源账号；当前项目可为两个角色分别绑定任意同系统有效账号，下一次运行随绑定变化。迁移同时递增任务配置版本使旧审批策略自动失效；
+  `account_id` 角色，迁移旧 seed 并保留独立 R13 来源账号；当时两个角色可分别绑定同系统账号。如今每日应签仅要求 R13 账号，历史融辉配置不参与运行。迁移同时递增任务配置版本使旧审批策略自动失效；
   非已审核的旧/新精确参数形状会在更新前显式阻断迁移。迁移前完整行写入
-  `daily_sign_single_tms_backup_016`；发布失败时
-  `--restore-daily-sign-single-tms-account` 恢复原行并删除本次 `016` 历史，重复恢复安全。
+  `daily_sign_single_tms_backup_016`。旧发布器曾支持按备份恢复原行并清除本次迁移记录，该恢复入口已移除。
 - `017_scheduled_task_contract_upgrade.sql`：在不可变 `014` 之后精确升级两条打卡和可选财务任务，
   并负责恢复旧 c7 服务每次启动都会执行的 `finance_startup_catchup` 行为；该启动任务的前向修复
   只归属 `017`，不得回写 `014`。任务缺失时由 `017` 创建启用行并写入精确删除 marker；首次失败
@@ -235,10 +240,9 @@ Agent 与 Console 通过 `shared/runtime_repositories.py` 访问共享工作流�
   清除三条到车列表中经指纹绑定的 `014` 遗留字段，并只对“`014` 备份证明原先启用、当前仍保持
   迁移停用状态且配置版本未变化”的韵达寄件任务恢复启用。迁移只接受已审核的生产过渡形状或当前
   规范形状，完整备份原行后统一到代码审阅的工具、cron 与参数契约，并递增配置版本；任何额外字段、
-  类型变化、管理员后续配置版本或备份不匹配都会在更新前阻断。迁移前状态由
-  `--scheduled-task-contract-upgrade-status` 报告为
-  `pending_clean`、`pending_dirty` 或 `applied`；失败时
-  `--restore-scheduled-task-contract-upgrade` 必须在 bootstrap 清理完成后运行；它在同一事务内锁定
+  类型变化、管理员后续配置版本或备份不匹配都会在更新前阻断。旧发布器曾区分
+  `pending_clean`、`pending_dirty` 和 `applied`，并在 bootstrap 清理后处理失败恢复。
+  这两个状态查询及恢复入口已移除。当时的恢复过程在同一事务内锁定
   `017` marker、任务和备份，确认启动任务的当前策略、策略事件、完成 marker 及相关
   Domain Event/Outbox 均已清理，才删除 marker-owned 行并恢复完整备份。任何漂移或残留都会回滚，
   保留 `017` 历史、marker 与备份供人工恢复；成功后才清理恢复材料并允许再次应用。
@@ -312,32 +316,20 @@ Agent 与 Console 通过 `shared/runtime_repositories.py` 访问共享工作流�
   `UeBd3I` 不变，仅在完整校验工作簿、工作表、范围、配置版本与哈希后，为受管资源补入其
   `FILTER` 公式明确指向的 `8fc516!A1:S197` 源区域；已有定位缺失时补齐，存在冲突定位时阻断。
 
-迁移源码序列当前从 `001` 连续到 `055`，生产已应用版本以实库为准，固定递增且不得改写已执行文件；发布器只按顺序补执行
-`schema_migrations` 尚未记录的迁移，并对所有已执行版本保持原始校验和。`016`/`017`/`018` 在业务行
-变更前各自保存完整行备份；`027` 与 `030` 额外允许 MySQL DDL 已部分提交但 history 尚未登记时按精确
-结构合同前向续跑。远端发布必须在变更前捕获各项迁移状态和 bootstrap marker 状态，`pending_dirty`
-直接阻断，回滚只撤销本次从 pending/marker-absent 进入的状态。部署期 bootstrap 只在迁移成功后按
-当前受管契约创建可审计策略；其失败或不完整匹配不能使任何写任务获得免审。
+## 现行发布检查
 
-首次应用 018 的生产切换在启动健康后使用
-`--check-control-plane-release-manifest --expect-initial-production-manifest`。门禁只读重算 71 条历史身份：
-57 条当前发行 typed schedule 加 14 条延期 R7；精确要求 68 条启用（55 条 typed 加 13 条 R7 arrival）、
-16 个项目策略、10 个 `LEGACY_SCHEDULE_ONLY` 和 6 个 `REQUIRE_EACH_RUN`。LEGACY 只能来自完整的旧
-任务级 EXACT grant、018 pre-image、配置退休事件、committed generation 和 typed 当前行；R7 14 条只核验
-原身份/参数/启停，Scheduler 不注册。marker 已存在的后续发布使用不带额外 flag 的同一命令：允许管理员
-合法调整项目 schedule/策略，但仍验证原 marker/source snapshot/历史事件不可篡改、当前 committed 项目
-闭合，以及任何有效 FULL_AUTO 或 LEGACY 绑定；stale 授权只按逐次审批解释。停止服务前还必须执行
-`--check-running-protected-writes`，在任何仍处于
-`STARTING/RUNNING/CANCELLING` 的插件 Invocation 存在时阻断 quiesce。
+截至 2026-12-20，仓库顶层 MySQL 迁移从 `001` 连续到 `136`。实际清单以 `agent/scripts/run_migrations.py` 的 `discover_migrations()` 为准，线上已应用版本以目标库 `schema_migrations` 为准。已执行文件的名称与 SHA-256 必须保持不变，不得重写原迁移。按[发布手册](../deploy/publish_to_ecs.md)核对备份、待执行迁移和本次发布的回退条件。
+
+- `--check` 只检查已应用历史并报告待执行数量。校验通过仍可能存在待执行迁移。
+- `--check-scheduled-write-window` 检查定时写入窗口。`--check-running-protected-writes` 检查在途写入，存在 `STARTING`、`RUNNING` 或 `CANCELLING` 的插件 Invocation 时阻止停服交接。
+- 不带参数的迁移执行会按序应用未登记文件。`027` 先校验历史生命周期结构，`055` 起由分库迁移逻辑处理实体库和视图。`064`、`066`、`067`、`102` 对相应退役数据先导出再移除。
+- 早期 `018` 上线时曾核对 71 条历史任务身份。旧控制平面清单与一次性 bootstrap 的专用检查已退役，当前发布不再使用旧参数或历史任务数量。
 
 运行时要求 MySQL 8.0.16 或更高版本。部署预检必须验证服务端版本与 `shared/orchestration_schema.py`
 列出的必需表列（2026-11 起不再要求旧 Command/Run/Step、审批、Outbox 与定时逐次审批表）；不满足时停止发布。运行连接必须
 `autocommit=False`，仓储显式提交或回滚。
 
-CI 使用隔离的 `test_*` 数据库验证空库顺序执行 `001 -> … -> 034`、重复执行、从既有历史继续升级、
-部分 DDL 状态下的 `027`/`030` 安全续跑、`017`/`018` 恢复后重应用、`--check`、JSON、外键、
-唯一约束、事务回滚和两个 worker 的 `SKIP LOCKED` 领取。测试代码只接受显式 CI 环境变量，
-不读取项目 `.env`。
+`tests/test_migration_runner.py` 校验 MySQL 版本、只读检查和写入窗口等行为。`tests/test_migration_064_mysql.py`、`tests/test_migration_066_mysql.py`、`tests/test_migration_101_mysql.py` 和 `tests/test_migration_102_mysql.py` 分别覆盖相应迁移的数据保留、退役或重复执行。数据库测试只在隔离测试环境运行，执行范围以 `.github/workflows/ci.yml` 和当次测试结果为准。
 
 `051_separate_boyi_waybills.sql` 建立服务器 MySQL 的博益独立运单表，事务内迁移全部 `source=manual` 行，保留 ID、单号、金额、状态、日期及其他字段，再移除通用表中的相同行；失败时整体回滚数据搬迁。该阶段通用表保存 OCR 与承运商同步数据，新单号由 `boyi_manual_waybill` 序列在保存事务内递增。
 

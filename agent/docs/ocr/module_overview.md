@@ -4,7 +4,7 @@ type: 模块文档
 tags: [OCR, 单据录入, Qwen-OCR, 模板配置, MySQL, boyi_waybills]
 related: [../project_overview.md, ../code_navigation_index.md]
 status: active
-updated: 2026-10-09
+updated: 2026-12-20
 ---
 
 # OCR 识别模块概述
@@ -24,7 +24,7 @@ OCR 的现行运行入口全部位于 `console/`。当前是 `Qwen-OCR 单引擎
 - `/documents/{id}` 提供整张单据与字段表单的人工复核
 - 复核页支持置信度提示、填写人和键盘操作
 - 确认成功后更新 `documents`，并在 `boyi_waybills` 创建 `source=ocr` 的运单行
-- `/waybills/manual` 提供独立的手工录单入口
+- 从 `/ocr` 进入博益手工录单，表单通过 `POST /waybills/manual` 保存运单。
 - 模板可在 `/templates/new` 与 `/templates/{template_name}/edit` 管理
 
 ## 数据库存量
@@ -73,4 +73,4 @@ cd /home/deng/projects/boyi-logistics/console
 ./start_backend.sh
 ```
 
-页面入口：`/ocr`、`/documents/{id}`、`/waybills/manual`。
+页面入口为 `/ocr` 和 `/documents/{id}`。`/waybills/manual` 仅接收 POST 表单，不提供独立录单页面。

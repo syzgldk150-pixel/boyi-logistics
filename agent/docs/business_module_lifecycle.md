@@ -4,12 +4,12 @@ type: 运行边界与历史持久化契约
 tags: [business-modules, 固定模块, 生命周期兼容, MySQL, 只读接口]
 related: [code_navigation_index.md, ../migrations/027_business_module_lifecycle.sql, ../../shared/business_modules.py]
 status: active
-updated: 2026-11-16
+updated: 2026-12-20
 ---
 
 # 固定业务模块与旧生命周期只读兼容
 
-`shared/business_modules.py` 是 16 个 Console 固定模块身份的唯一代码目录，其中包括不可停用的固定 Harness 助手、2026-10 新增的监控查询和 2026-11 新增的业务手册（后两者不在迁移 027 的历史 seed 中）；二者均晚于迁移 027，没有历史生命周期行。它不从数据库、插件、ZIP 或动态导入创建模块。固定模块的导航、页面、API 和新 Command 只由当前代码路由、登录、既有用户权限及各业务自身前置条件控制；旧生命周期状态、版本或 Agent 健康查询不得隐藏或阻断固定模块，也不得改变既有模块权限。
+`shared/business_modules.py` 固定登记 17 个业务模块身份，其中包括 Harness 助手、监控查询、业务手册和 AI 客服。迁移 `027` 的 14 个历史身份包括原事项中心，不含上述四项。当前目录只由代码定义，不从数据库、插件、ZIP 或动态导入创建模块。Console 导航还会单独登记子菜单，不能用菜单条数推算模块数。固定模块的导航、页面、API 和新调用由当前代码路由、登录、既有用户权限及业务前置条件控制，旧生命周期状态、版本或 Agent 健康查询不得干预。
 
 迁移 `027_business_module_lifecycle.sql`、`business_modules`、`business_module_events` 和历史数据继续原样保留，不删除或改写已执行迁移。MySQL DDL 可能在失败部署中单独提交，因此两个表仍使用 `CREATE TABLE IF NOT EXISTS`；`scripts/run_migrations.py` 继续加载 `scripts/business_module_migration_contract.py`，在 seed 前精确校验表、列、索引、约束和外键。seed 只补齐缺少的固定身份行，绝不覆盖历史状态。历史 `installed_version`、`code_version`、`lifecycle_state` 和 `record_version` 仅供兼容审计，不是运行时开关。
 
@@ -17,6 +17,6 @@ updated: 2026-11-16
 
 `/settings/modules` 不再是日常管理入口，只重定向到系统管理 `/settings/accounts`。原 `/settings/system-status` 系统状态页已于 2026-10-20 删除；Agent 鉴权 `/internal/v1/health` 保留给发布健康检查。
 
-删除旧生命周期门禁不放宽其他边界：Console/Agent 登录、角色权限、签名 principal、同源校验、业务账号/资源绑定、Service v2 generation、Command/Run/Evidence、业务写后核验和未知写隔离继续按各自合同失败关闭。旧生命周期记录漂移只是不再参与固定模块可用性判断。
+删除旧生命周期门禁不放宽其他边界：Console/Agent 登录、角色权限、签名 principal、同源校验、业务账号/资源绑定、Service v2 generation、Direct Invocation 和 Evidence、业务写后核验和未知写隔离继续按各自合同失败关闭。旧生命周期记录漂移只是不再参与固定模块可用性判断。
 
 `query_automation_operations` 的当前 `1.1.0` 合同是主库固定 SQL 的只读聚合：只接受闭合中国业务日期区间，按 `automation_plugin_invocations.started_at` 选样，在同一一致性快照返回 `invocations` 状态计数和 `started_at/updated_at` 新鲜度，不混入旧 Command/Run。成功率为 COMPLETED / (COMPLETED + FAILED + CANCELLED + WRITE_OUTCOME_UNKNOWN)，活跃调用不进入分母，无终态返回空成功率；查询无记录明确为 NO_DATA，查询失败不冒充空数据。隔离 MySQL 回归见 `../../tests/test_automation_operations_invocations_mysql.py`。飞书已绑定管理员的“经营摘要/经营情况”固定入口复用财务日期解析，组合经验证的收入、支出、净变动与上述运行统计；客户收入维度和异常历史没有可信来源时明确标示不可得，金额数据不完整时不输出金额。

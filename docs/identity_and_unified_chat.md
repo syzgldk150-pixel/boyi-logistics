@@ -4,7 +4,7 @@ type: implementation
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-14
+updated: 2026-12-20
 ---
 
 # 身份权限与统一对话
@@ -125,19 +125,20 @@ V2 自动化卡片不再按平台分类（2026-12-04 用户定），所有已安
 
 - **绑定**：系统管理“接入账号”卡“+ 新增接入 → 微信”中由超级管理员选择所属人员（与飞书相同）、设备备注和可选的功能限制，生成二维码；对方用自己的微信扫码并在手机确认（需要时由管理员录入手机上显示的数字）。确认后 iLink 为这个微信签发一个机器人，系统才新建设备记录（迁移 `081_wechat_bot_devices.sql`）。同一个微信机器人同时只能有一条有效设备，解绑后可重新扫码。二维码约 8 分钟有效，扫码会话只在 Agent 进程内保存，重启后需重新生成。
 - **功能限制**：设备可不限制（与所属人员完全一致），或只勾选部分功能；实际权限是人员的实时权限与勾选项的交集，不会超出人员权限。人员为超级管理员时，一旦设置限制就不再拥有超级管理员专属能力。规则在 `shared/wechat_bot.py` 的 `restrict_access`。
-- **对话与功能**：设备消息以 `wechat:<device_id>` 作为发送者进入与飞书相同的 `feishu/message_handler.py` 处理链（固定命令、插件调用与确认、登录验证码、AI 对话），每条消息都经 `IdentityRepository.feishu()` 实时读取设备身份与限制，所以改身份、改限制、停用身份或解绑对下一条消息立即生效。飞书绑定码对微信发送者无效。事件编号为 `wechat:<device_id>:<message_id>`，幂等键沿用 `feishu:{event_id}`。只处理文字与微信自带的语音转文字；图片、文件、视频提示暂不支持。微信客户端自 ClawBot 2.4 起把机器人文字按 Markdown 渲染（官方插件 `StreamingMarkdownFilter`），段落内单个换行会被合并成一段；回复与飞书共用纯文本格式，所以发送前由 `shared/wechat_bot.keep_line_breaks` 把每一行都隔一个空行（2026-11-15 真机实测：行尾两个空格、行尾反斜杠和 `<br>` 在 Windows 版微信都不换行，只有空行在电脑和手机上都换行），已有空行不重复，飞书不受影响。每台设备只接受扫码人本人的消息。
+- **对话与功能**：设备消息以 `wechat:<device_id>` 作为发送者进入与飞书相同的 `feishu/message_handler.py` 处理链（固定命令、插件调用与确认、登录验证码、AI 对话），每条消息都经 `IdentityRepository.feishu()` 实时读取设备身份与限制，所以改身份、改限制、停用身份或解绑对下一条消息立即生效。飞书绑定码对微信发送者无效。事件编号为 `wechat:<device_id>:<message_id>`，幂等键沿用 `feishu:{event_id}`。支持文字、微信语音转文字和截图报价。文件、视频仍提示暂不支持。微信客户端自 ClawBot 2.4 起把机器人文字按 Markdown 渲染（官方插件 `StreamingMarkdownFilter`），段落内单个换行会被合并成一段；回复与飞书共用纯文本格式，所以发送前由 `shared/wechat_bot.keep_line_breaks` 把每一行都隔一个空行（2026-11-15 真机实测：行尾两个空格、行尾反斜杠和 `<br>` 在 Windows 版微信都不换行，只有空行在电脑和手机上都换行），已有空行不重复，飞书不受影响。每台设备只接受扫码人本人的消息。
 - **韵达工单提醒**由 Agent 在确认工单已立即响应后发起。仅向唯一有效、没有功能限制的超级管理员微信设备发送，发送前核对设备绑定和扫码人，复用该设备的会话。没有符合条件的设备、存在多个候选或微信未确认发送时，插件报告提醒未送达。详见[工单自动响应](monitoring_messages.md#工单自动响应2026-12-04)。
-- **令牌与运行**：机器人令牌和长轮询游标只保存在 Agent 私有目录 `agent/agent/state/wechat_bot/<device_id>/`（0600，不入库、不进日志）；解绑即删除。只有持有 MySQL 命名锁 `logistics_agent_wechat_consumer` 的 Agent 进程轮询，没拿到锁不轮询；本地 WSL 没有令牌文件，不会消费生产设备。连接状态（连接中/在线/会话失效/异常）写回设备记录供后台显示；会话失效按官方做法暂停 60 分钟后重试，长期失效需解绑后重新扫码。
+- **接收微信消息**需要轮询进程持有 MySQL 命名锁 `logistics_agent_wechat_consumer`。默认由 Agent 内置接收器轮询。启用 `BOYI_WECHAT_GATEWAY=1` 后，由[独立接收器](v4_channels.md)持锁并轮询，持有执行权的 Agent 负责登录绑定、复核设备归属、处理消息和回复。整批消息确认后，接收器再次核对设备与租约，才推进游标。两种模式不可同时消费。
+- **机器人令牌和长轮询游标**保存在受限目录 `agent/agent/state/wechat_bot/<device_id>/`，文件权限为 0600，解绑时删除。令牌不进收件箱、数据库或日志。设备连接状态写回数据库供后台显示。会话失效时暂停 60 分钟后重试，长期失效需解绑后重新扫码。
 
 | 内容 | 维护入口 |
 | --- | --- |
 | 规则（发送者编号、功能限制、消息文字、分段） | `shared/wechat_bot.py` |
 | 设备存储 | `shared/wechat_bot_repository.py`、`shared/identity_repository.py` 的 `wechat_device` |
-| iLink 客户端 / 令牌 / 扫码绑定 / 轮询 | `agent/agent/wechat_bot/`（`ilink.py`、`tokens.py`、`service.py`、`channel.py`） |
+| iLink 客户端 / 令牌 / 扫码绑定 / 轮询 | `agent/agent/wechat_bot/`（`ilink.py`、`tokens.py`、`service.py`、`channel.py`、`gateway.py`） |
 | 接入共用对话链 | `agent/wechat_bot_composition.py`、`feishu/message_handler.py` 的 `bind_channel_reply_sender` / `handle_channel_text` |
 | 后台页面 | `console/services/identities.py`、`console/templates/identity_management.html` |
 
-Agent 接口均要求签名超级管理员：`POST /internal/v1/admin/wechat-bot/logins`、`GET|DELETE .../logins/{id}`、`POST .../logins/{id}/verify-code`、`DELETE .../devices/{id}`。回归：`tests/test_wechat_bot.py`，真实 MySQL `tests/test_wechat_bot_devices_mysql.py`。扫码协议已对真实 iLink 核实到二维码生成与状态查询；收发消息需绑定后在生产核验。
+Agent 接口均要求签名超级管理员：`POST /internal/v1/admin/wechat-bot/logins`、`GET|DELETE .../logins/{id}`、`POST .../logins/{id}/verify-code`、`DELETE .../devices/{id}`。绑定与设备回归见 `tests/test_wechat_bot.py`、`tests/test_wechat_bot_devices_mysql.py`。独立接收器的批次确认与游标保护见 `tests/test_v4_wechat_gateway.py`。真实账号的消息收发须在已授权范围另行核验。
 
 ## 对话调用
 
@@ -166,7 +167,7 @@ Agent 接口均要求签名超级管理员：`POST /internal/v1/admin/wechat-bot
 
 ### 业务手册（机器人 Agent 层 P2，迁移 085）
 
-在后台固定模块“业务手册”（`/handbook`，2026-11-16 起为第 16 个固定模块，旧 `/settings/llm/handbook` 重定向）用平常的话写业务说明。身份“后台页面”的“业务手册”可见即可查看，可操作即可编写、编译、试跑、确认歧义和暂停；审核生效、恢复生效和作废只允许超级管理员。一条说明经过四步才生效：
+在后台固定模块“业务手册”（`/handbook`，自 2026-11-16 起独立登记，旧 `/settings/llm/handbook` 重定向）用平常的话写业务说明。身份“后台页面”的“业务手册”可见即可查看，可操作即可编写、编译、试跑、确认歧义和暂停；审核生效、恢复生效和作废只允许超级管理员。一条说明经过四步才生效：
 
 1. **写**：标题与正文（最多 4000 字），保存为草稿版本。
 2. **编译**：经共用 AI 任务网关（任务 `handbook.compile`，脱敏、校验、`ai_task_runs` 审计）编译为三类内容：术语（`plugin` 指向已安装插件，系统核对；`text` 是普通同义词，标明“系统无法核对，请人工确认”）、说法样例（必须指向现有动作或插件）、规则（`ask_first` 先问再做，只能用于插件；`forbid` 禁止；针对全部动作的规则必须写条件）。含糊或矛盾处列为歧义，现有功能做不到的列为开发需求。校验在 `shared/agent_handbook.py`。
@@ -256,7 +257,7 @@ PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m pytest -q tests/test_ident
 
 `tests/test_arrival_connectors_v2.py` 使用真实统计算法、V2 Connector Registry、宿主能力代理和真实原语执行隔离数据测试，外部平台仅在基础接口处替换。覆盖实际件数、精确表格绑定、字段变化报错、登录过期和未核验写入。该测试不代表生产业务写入验收通过。
 
-清单、韵达、财务、寄件、签收、客服和每日应签均由 V2 包承担，局部测试/打包入口覆盖全部 V2 插件。真实 ZIP 通过隔离进程、宿主 Broker 和 ResultVerifier 核验；业务判断维护演练使用隔离数据库和外部服务。详细归属及复验命令见 [V2 维护入口](../agent/service_v2_plugins/README.md)。
+到货清单、寄件同步、签收更新、客服自动回复和每日应签等业务使用 V2 包。客服问题件实时读取由宿主负责，财务来源接入见[标准流水契约](finance_connector_contract.md)。真实 ZIP 通过隔离进程、宿主 Broker 和 ResultVerifier 核验；业务判断维护演练使用隔离数据库和外部服务。详细归属及复验命令见 [V2 维护入口](../agent/service_v2_plugins/README.md)。
 
 系统只运行 Service V2：V1 运行时与迁移配对已于 2026-10 删除，核心发布只复制 `agent/scripts/release_scope.py` 列出的当前包；实例更新使用 V2 升级入口。隔离测试仍不能替代生产业务验收。
 

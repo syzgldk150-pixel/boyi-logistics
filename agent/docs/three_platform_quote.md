@@ -2,7 +2,7 @@
 module: 三平台报价
 type: 维护手册
 status: active
-updated: 2026-12-02
+updated: 2026-12-20
 ---
 
 # 三平台报价
@@ -57,7 +57,7 @@ updated: 2026-12-02
 
 ## 源码与验证
 
-业务实现位于 `agent/service_v2_plugins/quote_prices_v2/payload/`，25 项只读请求在该目录 `manifest.json` 的 `http_requests` 中声明；网点/服务字段映射与中文 `details` 均在 ZIP 内，Host 只通用显示并在报价失败时保留；新增融辉声明 `ronghui_site_info` 调用 `FIND_SITE_DISP_INFO`，按原页派件网点标识读取资料并核对响应站点，韵达/百世复用当次地址匹配响应。账号业务上下文只返回融辉当前操作人和站点的四个必要字段，不返回认证材料。飞书与 Console 将本次输入传入真实 Direct Invocation；同一请求 UUID 重放必须匹配原调用的完整输入。1.0.2 的两个入口仅要求地址、重量；Host 省略未填体积，默认规则只在 ZIP 内维护，结果 `request.volume_defaulted=true` 记录本次默认值使用情况。
+业务实现位于 `agent/service_v2_plugins/quote_prices_v2/payload/`，26 项只读请求（融辉 14 项、韵达 6 项、百世 6 项）在包根目录 `manifest.json` 的 `http_requests` 中声明；网点/服务字段映射与中文 `details` 均在 ZIP 内，Host 只通用显示并在报价失败时保留；新增融辉声明 `ronghui_site_info` 调用 `FIND_SITE_DISP_INFO`，按原页派件网点标识读取资料并核对响应站点，韵达/百世复用当次地址匹配响应。账号业务上下文只返回融辉当前操作人和站点的四个必要字段，不返回认证材料。飞书与 Console 将本次输入传入真实 Direct Invocation；同一请求 UUID 重放必须匹配原调用的完整输入。1.0.2 的两个入口仅要求地址、重量；Host 省略未填体积，默认规则只在 ZIP 内维护，结果 `request.volume_defaulted=true` 记录本次默认值使用情况。
 
 2026-10-11/12 已通过真实原页接口与未保存录单表单对照：融辉六个产品/方式组合、韵达两种方式、百世两种方式金额均一致。1.0.1 按真实原始 JSON 支持网点序号以整数值小数表示，仍校验整数、范围及网点名称；避免浏览器转换掩盖接口数值类型差异。2026-10-12 已逐平台核对原页网点字段、特殊区域语义与联系方式，新展示使用当次返回值。2026-10-12 已核对韵达原页两项选择及大体积无法选择韵重货时的一口价计算请求；计重、报价参数保持一致。真实地址和经营报价不入仓库。纯包测试使用虚构数据；`tests/test_quote_prices_v2_packaged.py` 使用真实 Linux 隔离进程、SDK 与 Broker，外部平台响应由模拟传输提供，覆盖 Console/飞书两个入口的组合选项、大体积仅一口价及平台当次计费重量传递，不能代替线上实例验收。
 

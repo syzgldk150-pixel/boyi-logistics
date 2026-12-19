@@ -21,17 +21,19 @@ bash tests/v32_acceptance/isolated_environment.sh run python agent/scripts/verif
 
 `setup` 下载明确的 Ubuntu MySQL core 包并解包，绝不安装 mysql-server 服务；下载失败显式失败，不换版本。生产锁不改写。Chromium 下载到该临时环境目录；复用已安装的相同浏览器时，仅在命令前显式设置 `V32_CHROMIUM_EXECUTABLE=/absolute/path/to/chrome`。
 
-数据库分工：CI 使用 `agent_control_plane_test`；浏览器使用 `v32_e2e_test`；简单设置实际生效使用 `v32_m01_test`；财务字段演练使用 `v32_m02_test`；自提决策演练使用 `v32_m03_test`；日常扫描/统计和问题件链路分别使用 `v32_a01_test` / `v32_a01_problem_test`。对应 fixture 的准备入口仅重建自己明确指定的合成测试库，不并行重建同一数据库。完整验收入口见 `agent/scripts/accept_low_maintenance_v32.py --help`；各脚本记录实际结果，缺失或失败不能作为通过。
+隔离库与执行入口以 [验收驱动](../../agent/scripts/accept_low_maintenance_v32.py) 中的浏览器、业务及维护用例为准。CI 使用 `agent_control_plane_test`，浏览器使用 `v32_e2e_test`，简单设置与专属设置分别使用 `v32_m01_test` 和 `v32_c04_test`。自提决策演练使用 `v32_m03_test`，插件 CLI 演练使用 `v32_cli_test`。日常扫描和统计使用 `v32_a01_test`，问题件使用 `v32_a01_problem_test`。每个夹具仅重建自己明确指定的合成测试库，不并行重建同一数据库。
 
-真实四业务并发组合 `python -m tests.v32_acceptance.daily_concurrency` 使用 `v32_a02_test`；客服安装/查询/历史和页面故障组合使用 `v32_customer_flow_test`；调度超时及重启复测使用 `v32_scheduler_test`。四业务并发保持扫描与统计的共享快照依赖、账号互斥和统计/分批的真实物理子表互斥，不提高 Runner 容量。第五个实际子进程故意失败，用来核对其余任务及副作用未受牵连。
+四业务并发组合 `python -m tests.v32_acceptance.daily_concurrency` 使用 `v32_a02_test`，通过 `DirectFixture` 验证扫描、统计、自提和分批并发时的资源约束。第五个插件故意失败，核对其余调用与副作用未受牵连。
+
+原财务字段演练（M02）已随旧财务采集包退役。旧客服采集和调度复测的库名也不代表当前驱动会执行这些场景。参见[验收矩阵与当前缺口](../../docs/README.md#验收矩阵与当前缺口)。完整入口见 `python agent/scripts/accept_low_maintenance_v32.py --help`。缺少测试、场景或轮次时保留未验证状态，不沿用旧结果。
 
 浏览器库的持久准备入口是 `python -m tests.v32_acceptance.prepare_database`，默认只迁移，显式加 `--reset-owned-fixture` 才重建。完整验收驱动在页面段开始时自动使用该显式重置，再依次执行 `tests.v32_acceptance.management_fixture`、`tests.v32_acceptance.browser_performance --scope-only`、`tests.v32_acceptance.navigation_probe`、`tests.v32_acceptance.legacy_page_smoke`、`tests.v32_acceptance.browser_performance`、`tests.v32_acceptance.run_acceptance`（均使用 `python -m`；采集数据夹具与来源详情页检查随迁移 102 删除，2026-12-04）；独占锁会拒绝仍有参与者的重置。简单设置实际生效入口为 `python -m tests.v32_acceptance.settings_effective`，要求明确 `--database v32_m01_test`；通过真实页面保存参数和账号，执行下一次插件，再从页面恢复原历史设置并再次执行。
 
 E2E 显式 reset 必须在所有参与者退出并转存旧证据后执行：它在独占文件锁内重建 `v32_e2e_test`，同时清理该环境内精确的 `plugin-installed`、`synthetic-plugins`、`console-runtime`，避免新数据库与旧不可变插件目录冲突。清理直接复用插件存储的只读树删除实现：数据库变更前先验证全部目标及内部文件，拒绝软/硬链接，再只为这些已验证目录恢复删除所需权限；宿主运行时的不可变保护保持原样。普通准备不清理运行目录；E2E ManagementFixture 持共享锁，使用中或路径被符号链接重定向时 reset 明确拒绝。解释器、MySQL daemon/data、其他测试库和报告目录均不删除。安全重置命令为 `bash tests/v32_acceptance/isolated_environment.sh run --database v32_e2e_test python -m tests.v32_acceptance.prepare_database --reset-owned-fixture`，完成后再顺序 seed 与 all 验收；禁止在旧版本未持锁的验收进程尚未退出时使用该命令。
 
-已有固定页面的真实登录与导航冒烟为 `python -m tests.v32_acceptance.legacy_page_smoke`（`v32_e2e_test`）；该检查不运行本地打印程序、OCR业务或外部系统写操作。已有专属插件设置页的账号、配置保存及并发版本验证为 `python -m tests.v32_acceptance.custom_settings`，只使用自己的 `v32_c04_test`。六包 CLI 入口使用 `v32_cli_test`，见 `python -m tests.v32_acceptance.plugin_cli_batch --help`；`--report` 可向严格验收目录写入完整的新报告，仍保留每包原日志与 ZIP。
+已有固定页面的真实登录与导航冒烟为 `python -m tests.v32_acceptance.legacy_page_smoke`（`v32_e2e_test`）；该检查不运行本地打印程序、OCR业务或外部系统写操作。已有专属插件设置页的账号、配置保存及并发版本验证为 `python -m tests.v32_acceptance.custom_settings`，只使用自己的 `v32_c04_test`。[CLI 演练](plugin_cli_batch.py)按 `PLUGINS` 选择扫描、到货统计、自提和分批四个包。使用 `v32_cli_test` 并禁用自动加载本地配置。`--report` 只接受已有目录下尚不存在的文件路径。原日志与 ZIP 按本轮单独保存。
 
-`custom_settings` 使用现有 `clockin_daxiang_v2` 的真实业务 payload、设置 HTML/JS/CSS 与账号 schema，只在隔离副本中把版本改为 `98.4.0`、移除可选 `contributes.harness`，经原 packager、检查及正常安装。原 `1.2.0` 的 Harness 声明被现有权限保护拒绝，关闭实例入口仍不能提交该组合；这项限制没有修复，也不作为本轮 AI 验收。报告包含 TEST_ONLY ZIP、逐成员不变比较和精确 Manifest patch；真实默认停用实例只进行设置/账号保存、并发版本冲突、历史恢复与重开，不启用定时或调用打卡。
+`custom_settings` 使用现有 `clockin_daxiang_v2` 的真实业务 payload、设置 HTML/JS/CSS 与账号 schema，只在隔离副本中把版本改为 `98.4.0`、移除可选 `contributes.harness`，经原 packager、检查及正常安装。原包版本由[测试夹具](custom_settings.py)读取并记录在 `candidate_scope.original_version`。早期 1.2.0 的权限拒绝只作历史记录，本演练未验证 AI 入口。报告包含 TEST_ONLY ZIP、逐成员不变比较和精确 Manifest patch；真实默认停用实例只进行设置/账号保存、并发版本冲突、历史恢复与重开，不启用定时或调用打卡。
 
 该入口还会从已登录 Console 实际 `window.open` 设置 HTML 资源，验证响应 CSP `sandbox allow-scripts`、顶层 `window.origin=null`，以及访问 `opener.document`、`document.cookie` 均被浏览器以 `SecurityError` 拒绝；不把 iframe 属性单独视为顶层资源隔离证明。
 

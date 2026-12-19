@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-04
+updated: 2026-12-20
 source_of_truth: console/AGENTS.md
 ---
 
@@ -25,13 +25,13 @@ Console 负责：
 - 后台登录、管理员会话、统一导航和页面壳层
 - OCR、博益手工录单、寄件运单、物流跟踪和回单工作台
 - 客服、财务、货拉拉地图调度与比价、专线分流页面
-- 扩展包与生命周期、自动化项目、业务账号和 LLM 设置界面
+- Service V2 插件安装与维护、自动化项目、业务账号和智能模型设置
 - MySQL 中 Console 业务数据的校验、查询与受控写入
 - 以签名管理员身份代理 Agent 的 `/internal/v1/*` 接口
 
 Console 不负责：
 
-- Agent 的业务编排、工具执行、审批状态机、Scheduler 或飞书长连接
+- Agent 的业务编排、工具执行、定时调度或飞书长连接
 - 绕过已审核的业务接口、账号绑定和权限去直接写第三方平台
 - 在运行时创建或修改数据库结构
 - 在主站同源上下文中运行韵达或融辉活动原页
@@ -40,8 +40,8 @@ Console 不负责：
 
 - `app.py`：组合根、HTTP 生命周期、认证门禁和最终请求分发；业务逻辑不应继续堆入这里。
 - `routes/`：按业务域识别 GET/POST 路径，再把请求交给对应服务。
-- `services/`：认证、Agent API、自动化、控制平面、业务模块、客服、财务、TMS 代理、回单/运单和 OCR 文档等领域服务。
-- `navigation.py`：16 个固定模块菜单的唯一静态注册处；插件管理归入自动化，不注册“扩展中心”。
+- `services/`：认证、Agent API、自动化、身份权限、业务模块、客服、财务、TMS 代理、回单/运单和 OCR 文档等领域服务。
+- `navigation.py`：菜单及子菜单的唯一静态注册处，当前共 30 项。[固定业务模块](../shared/business_modules.py)共 17 个，页面按实际权限显示。插件管理归入自动化。
 - `database.py`：MySQL 文档仓储；只验证结构及读写数据。
 - `config.py`：无副作用配置解析；`runtime_config.py` 只由服务入口执行一次运行时 bootstrap。
 - `templates/`、`static/`：页面模板、样式和浏览器交互。
@@ -54,11 +54,11 @@ Console 不负责：
 所有 Console 到 Agent 的调用统一经过 `services/agent_api.py` 的 `_agent_request()`，使用 `/internal/v1/*` 与统一的 `ok/data/error` 响应契约。
 
 - 普通服务连接使用内部服务 Token。
-- 管理员命令、审批、账号和旧模块审计读取还必须绑定真实 MySQL 管理员会话，并由服务端签名。
+- 插件管理、业务账号操作和历史模块审计等受保护请求绑定真实 MySQL 管理员会话，由服务端签名。
 - 浏览器不能声明或覆盖管理员 principal、角色或来源。
 - 物流跟踪由 Console `/tracking` 代理 Agent `/internal/v1/tms/tracking_query`。
-- 普通查询和人工操作使用 `/internal/v1/business/{operation}`；插件使用 `/internal/v1/automation-projects/{automation_id}/invoke`。旧 `/internal/v1/commands|runs|work-items|approvals` 已于 2026-11 删除。
-- Basic Auth 仅为应急兼容入口，不具备控制平面写权限。
+- 普通查询和人工操作使用 `/internal/v1/business/{operation}`；常规插件调用使用 `/internal/v1/automation-projects/{automation_id}/invoke`。扫描和候选操作的预览读取与确认流程见[自动化服务](services/automation.py)。旧 `/internal/v1/commands|runs|work-items|approvals` 已于 2026-11 删除。
+- Basic Auth 仅为应急兼容入口，不能代替需要真实管理员签名的会话。
 
 ## 数据库
 
@@ -74,13 +74,15 @@ ECS 的 Console 使用独立 `console@%` 账号，由 `/home/boyce/console/.env`
 
 保留的代理入口从主站已登录页面请求 `/original-pages/{provider}/launch`，获取一次性短期 ticket 后跳转到独立来源 `https://www.boyi.homes/original/{yunda|ronghui}/`。主站会话 Cookie 不会发送到该来源；独立来源使用路径限定 capability，写请求还需校验独立 Origin。
 
-保留的代理响应复用 Console 的编码协商与 gzip 压缩，保留上游缓存策略及独立来源的安全响应头。当前录单页签直接嵌入真实原站，禁止原页接管博益顶层窗口；需扫码时从明确的新窗口入口登录，原页助手收到匹配的登录完成消息后返回发起页签并重新加载；未自动返回时可手动点“重新加载”。初始页及动态页签均先绑定加载监听再开始导航，重载重新计时，15 秒未完成时显示登录与扩展检查指引；跨域 iframe 的 `load` 只结束加载提示，不代表业务登录或录单功能已验证，不自动刷新或重放业务操作。韵达/融辉内嵌需本机安装/更新原页助手（当前 0.4.12），支持从博益首页切换到录单模块，且在首次加载/手动重载前先完成登录适配；缺失或准备失败不发出融辉原站请求。0.4.2 检测到韵达内嵌登录时显示独立窗口扫码入口，避免原站顶层跳转被沙箱阻止后一直转圈；保留 0.4.1 对韵达登录外层窗口高度与飞书包装页标题间距的调整，修复沙箱内嵌时二维码底部裁切；登录后韵达进入既有录单地址，融辉通过原站菜单打开或激活录单页。ECS 发布不会自动更新本机扩展，安装目录更新后仍需在浏览器重新加载扩展。融辉初始页与动态页签在设置地址前统一使用 `referrerPolicy=no-referrer`：真实对照验证中，携带博益来源的首页请求返回“无权访问”，省略来源后同一登录状态正常返回 HTML 与 MiniUI 主界面；不伪造原站来源、不修改鉴权或业务内容。
+保留的代理响应复用 Console 的编码协商与 gzip 压缩，保留上游缓存策略及独立来源的安全响应头。当前录单页签直接嵌入真实原站，禁止原页接管博益顶层窗口；需扫码时从明确的新窗口入口登录，原页助手收到匹配的登录完成消息后返回发起页签并重新加载；未自动返回时可手动点“重新加载”。初始页及动态页签均先绑定加载监听再开始导航，重载重新计时，15 秒未完成时显示登录与扩展检查指引；跨域 iframe 的 `load` 只结束加载提示，不代表业务登录或录单功能已验证，不自动刷新或重放业务操作。韵达/融辉内嵌需本机安装/更新原页助手（当前 0.4.13），支持从博益首页切换到录单模块，且在首次加载/手动重载前先完成登录适配；缺失或准备失败不发出融辉原站请求。0.4.2 检测到韵达内嵌登录时显示独立窗口扫码入口，避免原站顶层跳转被沙箱阻止后一直转圈；保留 0.4.1 对韵达登录外层窗口高度与飞书包装页标题间距的调整，修复沙箱内嵌时二维码底部裁切；登录后韵达进入既有录单地址，融辉通过原站菜单打开或激活录单页。ECS 发布不会自动更新本机扩展，安装目录更新后仍需在浏览器重新加载扩展。融辉初始页与动态页签在设置地址前统一使用 `referrerPolicy=no-referrer`：真实对照验证中，携带博益来源的首页请求返回“无权访问”，省略来源后同一登录状态正常返回 HTML 与 MiniUI 主界面；不伪造原站来源、不修改鉴权或业务内容。
 
-融辉内嵌页会话过期时显示原站登录页。原站登录成功后用 MiniUI 以不带 SameSite/Secure 的 `document.cookie` 写入 `userInfo`，Chrome 会在跨站 frame 中丢弃该写入，导致录单页网点、地图和地址匹配失效。需更新原页助手到 0.4.11：它只在博益内嵌的融辉 frame 中让原站自身写入的 Cookie 使用 `SameSite=None; Secure`，单独打开的原站窗口不注入。更新扩展后先保存草稿，再刷新整个博益网页并重新登录融辉。
+融辉内嵌页会话过期时显示原站登录页。原站登录成功后用 MiniUI 以不带 SameSite/Secure 的 `document.cookie` 写入 `userInfo`，Chrome 会在跨站 frame 中丢弃该写入，导致录单页网点、地图和地址匹配失效。从 0.4.11 起，原页助手只在博益内嵌的融辉 frame 中让原站自身写入的 Cookie 使用 `SameSite=None; Secure`，单独打开的原站窗口不注入。更新扩展后先保存草稿，再刷新整个博益网页并重新登录融辉。
+
+融辉录单的详细地址匹配、百世登录适配、安装及分版本实测范围见[原页助手说明](static/browser_extensions/ronghui/README.md)。
 
 ### 百世原页与账号登录
 
-原页助手 0.4.10 默认收起百世内嵌顶部蓝色导航，保留其下的原生页签、录单工具栏、完整表单和地图；可用“原站菜单／仅显示录单”切换，已输入的表单不重载。上传、保存等工具栏随表单滚动，展开菜单时也不吸顶。
+自原页助手 0.4.10 起默认收起百世内嵌顶部蓝色导航，保留其下的原生页签、录单工具栏、完整表单和地图；可用“原站菜单／仅显示录单”切换，已输入的表单不重载。上传、保存等工具栏随表单滚动，展开菜单时也不吸顶。
 
 录单工具栏“百世原页”在博益内部创建页签，与其他录单页共用六页签上限。当前入口为用户确认的新版 `https://v5.800best.com/baseService/transOrder/networkProductOrder`，与原站包含“仓线计划”的录单页一致；首次内嵌与扫码后的返回统一使用此入口。旧 `createOrder` 不再作为入口，也不安装表单切换和存储适配。原页助手只在内嵌时首次选择唯一的“运单录入”页签，随后手动切换保持；独立原站窗口保留原站默认行为。真实 Chrome 与完整 0.4.9 扩展已验证新版表单内嵌、自动选中录入标签以及已登录辅助窗口返回；详细步骤与边界见扩展 README。
 
@@ -92,22 +94,28 @@ ECS 的 Console 使用独立 `console@%` 账号，由 `/home/boyce/console/.env`
 
 - `/`：概览
 - `/login`：后台登录
-- `/settings/accounts`：管理员账号
+- `/settings/accounts`：系统管理，维护人员、身份与接入账号
 - `/settings/modules`：退役兼容入口，只重定向到系统管理；其 data/audit 子路径仅保留只读兼容
 - `/ocr`：运单录入与 OCR
-- `/waybills`：已落库寄件运单
+- `/waybills`：[寄件运单查询](../docs/direct_waybill_query.md)。按日期查询先核对原平台，关键词未选日期时跨日期查库并核对未签收单。
+- `/line-waybills`：[专线运单管理](../docs/line_waybills.md)
 - `/tracking`：单票物流跟踪
 - `/receipts`：回单管理
-- `/modules/customer-service`：客服问题件
-- `/modules/finance`：财务模块（复式记账总账：开单确认、凭证、账簿、往来、来源流水、报表、封账）
+- `/dispatch/drivers`：[司机派送](../devices/driver/README.md)，与地图比价分开
+- `/modules/ai-service`：AI 客服
+- `/modules/customer-service`：问题件处理，投诉与仲裁在其 `/complaints` 子页
+- `/modules/finance`：[财务账簿](../docs/finance_books.md)。账套管理、开单确认、出纳日记账、资金对账、工资、固定资产及各账单有独立入口。
 - `/dispatch`：map-only 路线、距离与运输方案比价，不包含车辆档案或真实派单
 - `/line-haul-contacts`：专线分流资料
 - `/extensions` 与旧详情 GET：重定向到自动化或对应插件筛选；旧生命周期 POST 返回 410
 - `/automations`：全部插件的安装、设置、升级、启停、卸载、定时和执行（数据源页随迁移 102 删除）。
 - `/automation-accounts`：业务账号凭据与登录态的唯一 UI
+- `/warehouse-monitor`：[监控查询](../docs/warehouse_monitor.md)
+- `/harness`：[AI 助手](../docs/identity_and_unified_chat.md)，按人员的机器人权限查询或执行插件
+- `/handbook`：业务手册和内部报价
 - `/settings/llm`：智能模型设置
 
-各模块的插件入口复用同一个 Agent Catalog、实例仓储和生命周期状态机。V2 安装先检查 ZIP，再以同一字节、稳定请求 UUID、实例名称和权限确认提交，默认停用。安装后的账号引用与平铺常用参数可用宿主简单设置，复杂配置和资源角色使用隔离专属设置页。配置、定时与启停按各自版本校验保存；凭据只在业务账号页维护。AI 助手与飞书自然对话共用 Agent 会话服务，按身份权限查询或执行已开放插件。
+各模块的插件入口复用同一个 Agent Catalog、实例仓储和生命周期状态机。V2 安装先检查 ZIP，再以同一字节、稳定请求 UUID、实例名称和权限确认提交，默认停用。安装后的账号引用与平铺常用参数可用宿主简单设置，复杂配置和资源角色使用隔离专属设置页。配置、定时与启停按各自版本校验保存；凭据只在业务账号页维护。AI 助手与飞书、微信自然对话共用 Agent 会话服务，按身份权限查询或执行已开放插件。
 
 ## 本地启动
 
@@ -154,5 +162,3 @@ PowerShell 7 依次执行 `-CheckConnection`、`-CheckOnly -Target auto`、`-Tar
 - 运行 `tests/test_v3_console_runtime.py` 验证跨槽登录、一次性授权、请求排空与激活。额外设置 `V3_NGINX` 为本地 Nginx 可执行文件的绝对路径后，`tests/test_v3_rehearsal.py` 可在临时端口演练真实代理切换、模拟业务写入和回滚。演练结果不能替代生产验证。
 
 更详细且具约束力的规则见 `console/AGENTS.md` 或 `console/CLAUDE.md`。
-
-- 原页助手 0.4.3 只在博益 → 融辉系统 → 录单的嵌套页，为收件详细地址的 MiniUI 回车/失焦事件补齐当前字段值，再执行原站匹配处理；不替换网点规则、保存、主单/子单/回单打印或补打流程。实测范围见 `static/browser_extensions/ronghui/README.md`。

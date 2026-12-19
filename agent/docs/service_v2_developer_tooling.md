@@ -10,7 +10,7 @@ related:
   - ../scripts/service_v2_plugin.py
   - ../extension_sdk/schemas/manifest-v2.schema.json
 status: active
-updated: 2026-12-12
+updated: 2026-12-20
 ---
 
 # Service v2 离线开发工具
@@ -92,9 +92,9 @@ Scheduler contribution 未启用时不应伪造执行时间；启用时采用经
 
 ### 当前业务插件与生产维护
 
-业务源码、版本和测试入口以[当前插件维护入口](../service_v2_plugins/README.md)为准。到货统计、扫描、自提、分批、寄件、签收、财务、客服和每日应签均维护在 `agent/service_v2_plugins/` 的对应包中，真实 Host Connector 位于 `agent/agent/automation_plugins/production_connectors.py`。不再从旧 V1 payload 复制业务算法。
+业务源码、版本和测试入口以[当前插件维护入口](../service_v2_plugins/README.md)为准。到货统计、扫描、自提、分批、寄件、签收、三平台报价、客服和每日应签均维护在 `agent/service_v2_plugins/` 的对应包中，真实 Host Connector 位于 `agent/agent/automation_plugins/production_connectors.py`。旧融辉财务采集插件已随迁移 067 退役，现行连接器见[财务模块说明](finance_module.md#当前状态)。
 
-常规修改使用 `scripts/plugin_maintenance.py test/package` 完成局部验证与打包，然后由超级管理员升级该实例。核心接口、公共原页字段协议、依赖锁或数据库结构变化仍需[核心发布](../deploy/publish_to_ecs.md)。核心部署不会替代已安装 V2 ZIP 的升级。
+`agent/scripts/plugin_maintenance.py` 仅支持 `PLUGIN_TESTS` 已收录的包，使用 `describe` 核对范围后执行 `test` 和 `package`。其他包按[各自维护说明](../service_v2_plugins/README.md#测试与升级)完成专项测试与打包，再由超级管理员升级对应实例。核心接口、公共原页字段协议、依赖锁或数据库结构变化仍需[核心发布](../deploy/publish_to_ecs.md)。核心部署不会替代已安装 V2 ZIP 的升级。
 
 扫描、自提及分批的首次调用生成候选，正式处理需要精确预览确认。实际结果取自本次 Invocation、真实来源与独立写后核验；零条、失败、取消与未知写分别报告，不能拿隔离场景替代生产验收。
 

@@ -4,7 +4,7 @@ type: 维护入口
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-17
+updated: 2026-12-20
 ---
 
 # 当前插件维护入口
@@ -25,13 +25,11 @@ updated: 2026-12-17
 
 分批分类唯一源码为 `split_pending_problem_upload_v2/payload/split_rules.py`。打包器将它装入分批和到货统计各自的独立 ZIP；修改规则须构建、测试并升级两个包。统计提交已分类快照和完整表格行，Host 原样保存并做独立新鲜回读，不从统计行再次生成分批判断。分类结果为零时仍提交表头并清理旧投影。
 
-财务重扫天数、目标集合、日期切块和页大小属于插件计划。Host 保留账号权限、结构/范围约束及实际采集证据，分页按本次实际页大小核验；来源总数、交易金额和余额链的核对不变。通用传输容量上限与业务默认值分别维护。
-
-`tests/test_plugin_business_boundary.py` 在冻结 Host 上执行真实隔离 ZIP，覆盖改变限额、问题件说明、分批判断和分页后的行为；UI 回归覆盖超量阻止及重新选择。测试变体不作为生产安装包。
+`tests/test_plugin_business_boundary.py` 在冻结 Host 上执行真实隔离 ZIP，覆盖改变自提或分批上限、问题件说明和分批分类后的行为，以及空结果清理；UI 回归覆盖超量阻止及重新选择。测试变体不作为生产安装包。
 
 ### 显式计划协议的协同升级
 
-自提、分批和到货统计三个包提升到 2.1.0；财务只修改 Host，现有财务 ZIP 不变。账号、资源、权限及定时配置均不变。本次显式计划协议需要核心与三个 ZIP 一起升级：先通过真实管理员入口暂停这三个实例并等待调用排空，再按标准流程发布核心，逐实例升级 ZIP，回读版本/代次后恢复原启用状态与原定时。不能把旧包留在新 Host 上继续运行，也不能只发布源码代替安装。保留旧包及核心回滚材料；失败时保持相关实例暂停，在恢复匹配版本后才启用。
+以下是 2026-10-08 引入显式计划协议时的升级记录。自提、分批和到货统计三个包当时同时升级至 2.1.0，原财务采集只改 Host。跨版本协议变更时，先由管理员暂停受影响的实例并等待调用排空，再发布核心、逐实例升级 ZIP，回读版本与代次后恢复原启用状态和定时。保留旧包及核心回滚材料，失败时先恢复匹配版本再启用。当前包和财务采集的退役情况见下文。
 
 2026-10-08 已按上述顺序完成核心 `17ad00c` 与三个 2.1.0 ZIP 的安装，恢复原启用状态，原配置保持不变。具体版本、核验结果和未覆盖的正式业务范围见[上线记录](../../docs/plugin_business_boundary_20261008.md)；该记录是当时状态，后续以真实实例为准。
 
@@ -66,11 +64,11 @@ updated: 2026-12-17
 
 ## 源码归属
 
-每个 `<plugin_id>_v2/payload/action.py` 是对应业务编排的唯一源码。每日应签的采集、计算、顺延类型、截止时间和表格渲染位于 `sync_daily_should_sign_v2/payload/business/`。融辉网点打卡的共同实现位于 `_shared/clock_runtime.py`；公共包内结果协议位于 `_shared/result.py`。
+各包的服务入口以 `manifest.json` 为准。大多数业务编排位于对应包的 `payload/action.py`，每日应签的采集、计算与表格渲染位于 `sync_daily_should_sign_v2/payload/business/`。融辉网点打卡两包由 `payload/plugin.py` 定义站点和插件身份。打包器装入 `_shared/service_main.py` 和 `_shared/clock_runtime.py` 作为入口和共同实现，没有独立的 `payload/action.py`。公共包内结果协议位于 `_shared/result.py`。
 
 构建器 `_shared/build_zip.py` 只从当前插件及明确的共享协议文件取源码。共享的原页字段协议位于仓库根 `shared/ronghui_customer_problem_fields.py`，由 Host 和 ZIP 同源引用；修改这些公共协议仍需要核心更新。`_shared/` 的改动也须检查所有受影响包。
 
-每日应签向 Host 明确提交 `upload_complete/before_cutoff/postpones_sign` 布尔判断。Host 只验证类型、身份和持久化回读，不维护问题件类型清单或重新计算截止时间，缺少判断时明确拒绝，绝不静默回退。新增顺延类型只修改插件规则并升级该 ZIP。
+分批问题件登记成功后，分批插件向 Host 显式提交 `upload_complete/before_cutoff/postpones_sign` 判断。Host 校验类型、身份和持久化回读，缺少判断时拒绝写入。顺延规则取自每日应签包内的 `problem_event_flags`，由构建器装入对应 ZIP。修改共享规则须核对并升级受影响的包，不能让 Host 再维护一份类型清单或截止时间。
 
 每日应签只读取 R13 截至今天的全部未签收单，再按本次单号批量读取累计到货快照；扫描默认每批 200 单。各插件现行规则见本目录 `CLAUDE.md`，每日应签协议详见[业务说明](../../docs/identity_and_unified_chat.md)。
 
@@ -97,11 +95,14 @@ updated: 2026-12-17
 仓库根目录使用 Python 3.10：
 
 ```bash
+PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance describe sync_scan_codes_v2
 PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance test sync_scan_codes_v2
 PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance package sync_scan_codes_v2 --output .task_tmp/scan.zip --report .task_tmp/scan-report.json
 ```
 
-现有插件替换插件 ID 即可测试和打包。新建通用包 `r7_vehicle_checkin_v2` 使用 `scripts.service_v2_plugin` 打包，页面接口、参数及核验规则应全部在包内，通过通用 `http.request` 复用账号登录态，详见 [通用账号请求](../docs/plugin_account_http.md)。账号、定时、原站协议与局部测试命令见 [R7车线每日打卡](../docs/r7_vehicle_checkin.md)。V2 由超级管理员安装；现有实例后续维护使用升级入口，保留原配置和入口。真实隔离 ZIP、MySQL 和两类飞书表回读测试见 `tests/test_daily_sign_v2_packaged_protocol.py`，其中包含只改包内顺延类型、Host 不变的场景。
+上述命令只适用于 `agent/scripts/plugin_maintenance.py` 中 `PLUGIN_TESTS` 收录的插件。`describe` 列出该包的测试节点，未知 ID 会被拒绝。未收录的插件先按各自说明运行专项测试，再使用对应打包器。例如 [R7 车线每日打卡](../docs/r7_vehicle_checkin.md)和[三平台报价](../docs/three_platform_quote.md)使用 `scripts.service_v2_plugin package`，[自提部每日应签](../docs/self_pickup_daily_sign.md)使用 `service_v2_plugins._shared.build_zip` 装入共享规则。
+
+页面接口、参数及核验规则由插件维护，通过通用 `http.request` 复用账号登录态，详见[通用账号请求](../docs/plugin_account_http.md)。超级管理员上传经验证的 ZIP 安装插件，现有实例通过升级入口保留配置和入口。真实隔离 ZIP、MySQL 和两类飞书表回读测试见 `tests/test_daily_sign_v2_packaged_protocol.py`。
 
 ## 发布边界
 

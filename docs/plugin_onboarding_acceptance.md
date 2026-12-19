@@ -3,7 +3,7 @@ module: 自动化插件平台
 type: 验收说明
 tags: [插件, 安装, 验收, 浏览器测试]
 status: active
-updated: 2026-12-04
+updated: 2026-12-20
 ---
 
 # 新插件上手全流程验收
@@ -55,7 +55,7 @@ source .task_tmp/e2e-local/env.sh
 python -m pytest -q tests/test_plugin_onboarding_browser_mysql.py
 ```
 
-两个自动接单插件合计约 40 秒。
+[上手验收测试](../tests/test_plugin_onboarding_browser_mysql.py)按 `ONBOARDING_PLUGINS` 逐包运行。当前覆盖融辉自动接单、韵达自动接单，以及融辉和韵达的工单自动响应。早期约 40 秒的记录只对应两个自动接单插件，四包耗时以本轮测试输出为准。
 
 ## 首次运行抓到的问题（已修复）
 

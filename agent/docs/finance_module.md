@@ -4,7 +4,7 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 连接器, 凭证, 科目余额表, 明细账, Decimal, 重建]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # 财务模块（复式记账总账）
@@ -21,16 +21,17 @@ Agent 的经营查询和派件账单共用按事务借还连接的财务仓储�
 
 - 迁移 `067_retire_finance_statement_ledger.sql` 删除 062/063 及更早的全部 23 张 `finance_*` 表与运行库视图，以及 `module_data_sources` 中 `module='finance'` 的来源和账号绑定；删除前逐行导出为回滚材料（`agent/scripts/migration_row_export.py`）。
 - 删除的代码：融辉统计查询抓取插件 `sync_ronghui_finance_statement_v2`、其 Host 适配器和 Connector、`shared/finance/` 下的账本/绑定/封账/校验实现、财务 AI 费用分析（`finance_brain.py`、`analyze_finance_reviews`）、旧来源导入脚本和 Console 财务工作台。
-- 保留：`shared/finance/money.py` 的 Decimal 金额规则；财务模块菜单与权限（2026-11 起为身份“后台页面”中的“财务”模块：可见=查看，可操作=制单与采集；飞书/微信/AI 助手的财务查询与采集另按身份“机器人”组的“财务数据”“财务采集”，见 `../../docs/identity_and_unified_chat.md`）；财务数据源页 `/modules/finance/data-sources`（新连接器将在此管理）。
+- 保留：`shared/finance/money.py` 的 Decimal 金额规则；财务模块菜单与权限（2026-11 起为身份“后台页面”中的“财务”模块：可见=查看，可操作=制单与采集；飞书/微信/AI 助手的财务查询与采集另按身份“机器人”组的“财务数据”“财务采集”，见 `../../docs/identity_and_unified_chat.md`）。当时保留的财务数据源页 `/modules/finance/data-sources` 已随迁移 `102` 退役。当前账套和导入入口见[多公司账套与业务导入](../../docs/finance_books.md)。
 
 P1–P5 于 2026-11-07 随 0186a523 发布到 ECS。后续功能按各期记录核验。
 
-- `/modules/finance` 的页签依次为：开单确认、凭证、科目余额表、明细账、序时账、辅助核算、期初余额、往来核销、账龄与对账单、日记账、银行对账、每日对账、资金报表、固定资产、工资、报表、期末结转、结账、科目、设置（2026-12-11 第⑥期新增“辅助核算”，见“第⑥期”；2026-12-10 第④期新增“固定资产”，见“第④期”；同日第⑤期新增“工资”，见“第⑤期”；2026-12-05 起“月度封账”改名“结账”并新增“期末结转”，见“第②期”；同日第③期出纳用“日记账 / 银行对账 / 资金报表”取代“来源与流水 / 规则与待审”，连接器来源移到“设置”，见“第③期”）。旧 `/finance/*` 接口已删除，新的 `/finance/*` 只属于总账。
+- `console/navigation.py` 将财务入口分为账套管理、财务账簿、开单确认、出纳日记账、资金对账、工资管理、固定资产、融辉对账单、韵达对账单、百世对账单和派件账单。
+- `/modules/finance` 是“财务账簿”，在 `console/static/finance_books.js` 中按做账、查账、财务报表、期末处理、账套设置分组。做账包含凭证、业务数据导入、接货及发货费用和往来核销。其他财务子菜单有各自入口。原收支账本的 `/finance/*` 接口已退役，当前同前缀接口属于新财务模块。
 - AI 与飞书的财务查询 `query_business_finance` 读取总账，见下文“P5”。旧融辉财务插件实例已由用户卸载。
 
 ## 平台预付款对账单（融辉 / 韵达，2026-11-18）
 
-侧栏“财务模块”展开为子菜单（2026-11-24 起还有“派件账单”，见下节）：财务账簿（`/modules/finance`，上述总账页签）、融辉对账单（`/modules/finance/ronghui-bills`）、韵达对账单（`/modules/finance/yunda-bills`）。两张对账单只做平台账单的原样读取，供对账结账核对，不入库、不记账、不展示旧数据：
+本节记录融辉对账单（`/modules/finance/ronghui-bills`）和韵达对账单（`/modules/finance/yunda-bills`）上线时的行为。两者当时只读取平台账单供对账结账核对，不入库、不记账、不展示旧数据。当前完整菜单见[当前状态](#当前状态)。
 
 - 取数链路：页面“查询” → Console `GET /finance/platform-bills/{ronghui|yunda}`（`console/services/finance_platform_bills.py`，需 `finance:view`）→ Agent 只读业务接口 `platform-prepay-bills`（`agent/agent/tms_runtime/platform_prepay_bills.py`，`business_permission` 为 `finance:view`）→ 用业务账号已保存的登录态直连平台。失败按平台原因显示（未登录、平台拒绝、接口不可达、页面或格式已变化），不回退旧数据。
 - 取数账号与边界只在 `shared/finance/platform_bills.py`：融辉固定三个网点账号（大祥站、大祥S站、自提部），每个账号一份独立账单；韵达用一级网点账号，分部（二级网点）在同一账号下查询。一次最多 31 天，分页 100/200/500。
@@ -363,7 +364,7 @@ P1–P5 于 2026-11-07 随 0186a523 发布到 ECS。后续功能按各期记录�
   - `finance_source_connectors_v2.py`：Connector 定义；
   - `agent/plugin_core_adapters/finance_source.py`：生产端口，经 `waybill_connection` 连接数据库；
   - 已登记到 `reviewed_primitives.py`、`production_connectors.py` 和 `host_primitives.py`。
-- AI 科目建议暂未实现（`finance_brain` 已在 P0 删除），待审由人工处理。
+- P4 初期尚无 AI 科目建议，待审由人工处理。后续的建议功能及其退役见各期记录。
 - 2026-12-05 第③期起本节的流水记账规则、暂记与待审全部退役（`line_rules.py`、`review_ai.py`、`finance_review_advisor.py` 删除，两张表留在库里不再使用）：连接器流水只存不记账，到“银行对账”里核对或生成日记账，见“第③期”。
 
 ### Console 接口（追加）
@@ -737,7 +738,7 @@ P1–P5 于 2026-11-07 随 0186a523 发布到 ECS。后续功能按各期记录�
 - `224101` 只记录代收本金。日记账和流水生成凭证时填写运单、往来单位、平台或线下渠道和原始收付编号。有效编号防重，按日期检查累计返还不超过已收。缺少唯一有效运单、金额或可核对来源时标为待核实。银行对账页通过 `GET /finance/cash/cod?as_of=YYYY-MM-DD` 查询，返款后仍须核销。
 - 超级管理员在“设置 → 资金账户”核实每户的范围和负责人。默认为待确认，个人或混用账户选择排除。仅核对启用的经营专户及其导入批次。现金需盘点，平台账户须有绑定。此范围只影响每日资金核对，不改变已入账的总账或报表。
 - 单一 Agent 调度任务 `finance.daily-check` 按上海时间 09:00 核对前一自然日。每 15 分钟检查一次最近到期日，发布暂停期间不执行，恢复后补最近一期。以业务日唯一键和事务锁防止重复自动建单。人工复查另存记录。未启用账套不自动建单。
-- 每日页面 `/modules/finance#daily` 经 `GET/POST /finance/daily-checks` 查询、重查、添加处理意见。页面区分待配置、尚未导入、无法核实、差异和正常。异常提醒默认关闭，仅超级管理员能切换。提醒经已有飞书通知目标发送异常数和业务日，不含账户明细。手工复查不通知，相同未解决异常避免连续通知。每日结果本身不新增结账拦截。
+- 每日页面 `/modules/finance/funds#daily` 经 `GET/POST /finance/daily-checks` 查询、重查、添加处理意见。页面区分待配置、尚未导入、无法核实、差异和正常。异常提醒默认关闭，仅超级管理员能切换。提醒经已有飞书通知目标发送异常数和业务日，不含账户明细。手工复查不通知，相同未解决异常避免连续通知。每日结果本身不新增结账拦截。
 
 ### 经营报表、封账及辅助明细
 
