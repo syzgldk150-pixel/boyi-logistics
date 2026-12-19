@@ -57,8 +57,8 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - 数据库结构由 `migrations/` 的顺序 SQL 和 `scripts/run_migrations.py` 管理；运行期模块不得新增 `CREATE TABLE`、`ALTER TABLE` 或吞掉迁移异常，详见 `docs/database_migrations.md`。
 - V3.2 扫描未知写恢复使用 041 的原快照 journal 和日期所有者 CAS；核心/数据库更新、保留与回滚边界见 `../docs/scan_recovery_v32.md`。
 - 生产库为阿里云 RDS，binlog 保留期由 RDS 实例参数固定为 30 天（2026-10-07 核实 `binlog_expire_logs_seconds=2592000`）；迁移 `032` 只校验该参数且不扩大应用数据库账号权限。`deploy/mysql/zz-boyi-binlog-retention.cnf` 只适用于自建 MySQL（原 ECS 本机库已于 2026-09-28 退役）；禁止直接删除 binlog 文件。
-- 核心发布在 WSL 从已核验提交生成白名单、文件指纹和单个压缩包，Windows SCP 传输后先校验 SHA-256 与清单再执行远端发布。按目标保留回滚材料；计时只记录阶段、耗时和计数，不记录 SQL、业务参数或凭据。
-- [V4 协同发布](deploy/v4/README.md) 可用 `-TestV4Transport` 隔离演练或 `-UseV4Builder` 选择构建机。Windows 固定身份的 OpenSSH 负责两端控制。B 只接收 Git 白名单与内容缓存，北京核验 WSL 原始 tar 摘要后才能暂存。两机时间无可靠证据或误差界达到一秒即阻断。生产渠道、客户资料和运行态始终留在北京。
+- 核心发布在 WSL 从已核验提交生成白名单、文件指纹和单个压缩包，北京校验 SHA-256 与清单后再执行远端发布。按目标保留回滚材料；计时只记录阶段、耗时和计数，不记录 SQL、业务参数或凭据。
+- [V4 协同发布](deploy/v4/README.md) 普通和紧急双槽发布默认经马来西亚 B 增量传输，故障中止，不自动直传或停服。用 `-TestV4Transport` 隔离演练。Windows 固定身份的 OpenSSH 负责两端控制。B 只接收 Git 白名单与内容缓存，北京核验 WSL 原始 tar 摘要后才能暂存。两机时间无可靠证据或误差界达到一秒即阻断。生产渠道、客户资料和运行态始终留在北京。
 - 未安装双槽时，`-CheckOnly` 可使用与本地 HEAD 一致的已暂存版本只读检查在途任务。终态任务收尾即退出，不核对历史业务结果，不删除记录或自动重放。详见[在途任务检查](../docs/v4_history.md)。
 - [执行历史清理](deploy/retention/README.md) 每日 03:30 只精简到期详情，保留防重标识、未知写回执与租约及业务所需证据，不改变任务状态。
 - 发布白名单必须包含受管的 `migrations/` 和 `scripts/`，但不得递归发布业务数据、凭据或运行态目录。

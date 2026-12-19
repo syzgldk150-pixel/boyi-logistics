@@ -6,7 +6,6 @@ function Invoke-V4Transport {
         [string]$Stage,
         [switch]$Trial
     )
-    if ($PSVersionTable.PSVersion.Major -lt 7) { throw "V4 requires PowerShell 7." }
     $utf8 = [Text.UTF8Encoding]::new($false)
     $ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
     $scp = "$env:WINDIR\System32\OpenSSH\scp.exe"
@@ -113,7 +112,7 @@ isolated_build(archive, sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.stdout.b
         }
         $transferDetails["input_kind"] = $inputKind
         $inputBytes = (Get-Item -LiteralPath $inputFile).Length
-        Write-Host "v4_input bytes=$inputBytes cache_hits_possible=$($b.hashes.Count)"
+        Write-Host "v4_input bytes=$inputBytes cache_hits_possible=$($b.hashes.Count) kind=$inputKind archive_bytes=$($Bundle.bytes)"
         $uploadWatch = [Diagnostics.Stopwatch]::StartNew()
         & $scp @bArgs -o PasswordAuthentication=no $inputFile "boyi-b:/var/cache/boyi-release-v4/$($base.job)/source.gz"
         if ($LASTEXITCODE -ne 0) { throw "V4 builder input transfer failed." }

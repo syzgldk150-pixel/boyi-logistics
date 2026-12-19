@@ -192,6 +192,9 @@ function Assert-CleanPublishedCommit() {
     Invoke-Git @("fetch", "--quiet", "origin", $branch) | Out-Null
 
     $upstream = [string](Invoke-Git @("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}") | Select-Object -First 1)
+    if ($UseV4Builder -and ($branch -cne "main" -or $upstream -cne "origin/main")) {
+        throw "V4 publishing requires main tracking origin/main."
+    }
     $countLine = [string](Invoke-Git @("rev-list", "--left-right", "--count", "${upstream}...HEAD") | Select-Object -First 1)
     $counts = $countLine -split "\s+"
     if ($counts.Count -lt 2 -or $counts[0] -ne "0" -or $counts[1] -ne "0") {
@@ -478,23 +481,10 @@ function Get-TailscaleRoute {
     return "unknown"
 }
 
-if ($UseV4Builder -or $TestV4Transport) {
-    if ($CheckOnly -or $CheckConnection -or $Rollback -or $ResolveHandover -or $Strategy -eq "maintenance") {
-        throw "V4 transport is only for isolated trials, preparation and blue-green publishing."
-    }
-    if ($RemoteHost -cne "100.107.181.3" -or $SshKeyPath -cne "C:\Users\DENG\.ssh\codex_ecs_ed25519") {
-        throw "V4 requires the pinned ECS address and identity."
-    }
-    $controlChanges = @(Invoke-Git @("status", "--porcelain", "--untracked-files=all", "--",
-        "agent/deploy/publish_to_ecs.ps1", "agent/deploy/v4", "agent/deploy/release_archive.py",
-        "agent/scripts/release_scope.py"))
-    if ($controlChanges.Count) { throw "Commit V4 control files before using either server." }
-    . (Join-Path $ScriptDir 'v4/transport.ps1')
-}
-$operations = @($TestV4Transport, $CheckConnection, $CheckOnly, $Rollback, $ResolveHandover, $PrepareSlots) | Where-Object { $_ }
-if (@($operations).Count -gt 1) { throw "Select only one release operation." }
+$operations = @(@($TestV4Transport, $CheckConnection, $CheckOnly, $Rollback, $ResolveHandover, $PrepareSlots) | Where-Object { $_ })
+if ($operations.Count -gt 1) { throw "Select only one release operation." }
 $maintenance = $Strategy -eq "maintenance"
-if ($maintenance -ne [bool]$MaintenanceWindowConfirmed -or ($maintenance -and @($operations).Count)) {
+if ($maintenance -ne [bool]$MaintenanceWindowConfirmed -or ($maintenance -and $operations.Count)) {
     throw "Planned downtime requires both -Strategy maintenance and -MaintenanceWindowConfirmed."
 }
 if ($SkipRestart -or $SkipHealthCheck -or ($RecoverReleaseHoldSha -and -not $maintenance)) {
@@ -509,6 +499,27 @@ if ($EmergencyUserAuthorizedScheduledWindowOverride -and ($TestV4Transport -or $
 $operation = if ($TestV4Transport) { "transport-trial" } elseif ($Rollback) { "rollback" } elseif ($ResolveHandover) { "resolve" } elseif ($PrepareSlots) { "prepare" } else { "publish" }
 $releaseMode = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "emergency" } else { "normal" }
 $emergencyValue = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "1" } else { "0" }
+
+# Only a regular blue-green publish selects the builder implicitly. The
+# scheduling override changes the time window, never the transport.
+if (-not $PSBoundParameters.ContainsKey("UseV4Builder") -and -not $maintenance -and $operations.Count -eq 0) {
+    $UseV4Builder = $true
+}
+if ($UseV4Builder -or $TestV4Transport) {
+    if ($CheckOnly -or $CheckConnection -or $Rollback -or $ResolveHandover -or $Strategy -eq "maintenance") {
+        throw "V4 transport is only for isolated trials, preparation and blue-green publishing."
+    }
+    if ($PSVersionTable.PSVersion.Major -lt 7) { throw "V4 requires PowerShell 7." }
+    if ($RemoteHost -cne "100.107.181.3" -or $SshKeyPath -cne "C:\Users\DENG\.ssh\codex_ecs_ed25519") {
+        throw "V4 requires the pinned ECS address and identity."
+    }
+    $controlChanges = @(Invoke-Git @("status", "--porcelain", "--untracked-files=all", "--",
+        "agent/deploy/publish_to_ecs.ps1", "agent/deploy/v4", "agent/deploy/release_archive.py",
+        "agent/scripts/release_scope.py"))
+    if ($controlChanges.Count) { throw "Commit V4 control files before using either server." }
+    . (Join-Path $ScriptDir 'v4/transport.ps1')
+}
+
 $observedRegistry = ""
 $minimumMib = $null
 $slotMemory = [ordered]@{}
@@ -613,7 +624,8 @@ try {
     $bundle = Build-Payload (Join-Path $TaskTempDir "tree")
     if ($TestV4Transport) {
         Start-ReleasePhase "transport_trial"
-        $null = Invoke-V4Transport -Bundle $bundle -File $archivePath -Trial
+        $trialHash = Invoke-V4Transport -Bundle $bundle -File $archivePath -Trial
+        if ($trialHash -isnot [string] -or $trialHash -cnotmatch '\A[a-f0-9]{64}\z') { throw "Invalid V4 delivery digest." }
         $outcome = "transport-verified"
         return
     }
@@ -652,9 +664,12 @@ try {
         $deliveryHash = "$($bundle.sha256)"
         $uploadBytes = -1
         if ($UseV4Builder) {
+            Write-Host "release_transport=v4 builder=boyi-b mode=$releaseMode"
             Start-ReleasePhase "assisted_upload"
             $deliveryHash = Invoke-V4Transport -Bundle $bundle -File $archivePath -Stage $remoteStage
+            if ($deliveryHash -isnot [string] -or $deliveryHash -cnotmatch '\A[a-f0-9]{64}\z') { throw "Invalid V4 delivery digest." }
         } else {
+            Write-Host "release_transport=scp mode=$releaseMode"
             Start-ReleasePhase "upload"
             & scp @scpArgs $archivePath "${remoteSpec}:$remoteStage/payload.tar.gz"
             if ($LASTEXITCODE -ne 0) {

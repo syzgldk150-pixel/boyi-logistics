@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from deploy import release_archive
 from deploy.slots import host
 from deploy.v4 import builder, transport
 from shared.release_slot import ReleaseBlocked
@@ -74,6 +75,41 @@ def test_b_is_not_the_authority_for_tar_bytes(fault, tmp_path):
         else:
             transport.receive_stream(receiver, tmp_path / "test", cfg)
             assert (tmp_path / "test").read_bytes() == data
+
+
+def test_publish_stage_unpacks_the_recompressed_archive(tmp_path, monkeypatch):
+    source = tmp_path / "local.gz"
+    entries = [(f"_manifests/{s}.txt", b"sample.py\n") for s in release_archive.SCOPES]
+    entries.extend((f"{s}/sample.py", s.encode()) for s in release_archive.SCOPES)
+    make(source, entries)
+    raw = gzip.decompress(source.read_bytes())
+    data = gzip.compress(raw, compresslevel=1, mtime=0)
+    stage = tmp_path / "release-aaaaaaaaaaaa-20261219120000"
+    stage.mkdir(mode=0o700)
+    cfg = dict(op="receive", stage=str(stage), job="a" * 32, ips={"a": "local-a", "b": "local-b"},
+               sha=hashlib.sha256(data).hexdigest(), size=len(data), tar=hashlib.sha256(raw).hexdigest())
+    monkeypatch.setattr(transport, "DEPLOY", tmp_path)
+    monkeypatch.setattr(transport, "identity", lambda side, ips: 0)
+    monkeypatch.setattr(transport, "capacity", lambda side: None)
+    monkeypatch.setattr(transport, "clock", lambda: 0)
+    monkeypatch.setattr(transport.os, "umask", lambda mode: None)
+
+    sender, receiver = socket.socketpair()
+    with sender, receiver, patch.object(socket, "socket") as listener:
+        server = listener.return_value.__enter__.return_value
+        server.getsockname.return_value = ("local-a", 40000)
+        server.accept.return_value = (receiver, ("local-b", 40001))
+        sender.settimeout(2)
+        sender.sendall(data)
+        sender.shutdown(socket.SHUT_WR)
+        assert transport.execute(cfg)["verified"] == cfg["tar"]
+        assert sender.recv(1) == b"Y"
+    assert [p.name for p in stage.iterdir()] == [release_archive.ARCHIVE]
+    with pytest.raises(ValueError, match="checksum"):
+        release_archive.unpack(stage, release_archive.digest(source))
+    release_archive.unpack(stage, cfg["sha"])
+    for scope in release_archive.SCOPES:
+        assert (stage / scope / "sample.py").read_bytes() == scope.encode()
 
 
 def test_dynamic_worker_has_no_network_or_privileged_service_access():

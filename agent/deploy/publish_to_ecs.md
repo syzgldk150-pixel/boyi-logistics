@@ -9,7 +9,7 @@ updated: 2026-12-19
 
 ## 当前发行方式
 
-[可选 V4 构建与传输](v4/README.md) 使用 `-TestV4Transport` 验证链路，`-UseV4Builder` 配合 `-PrepareSlots` 或 `-Target auto`。B 故障中止本次操作，不能自动转入维护发布。
+普通和紧急双槽发布默认走 [V4 马来西亚增量传输](v4/README.md)，`-Target auto` 和指定目标均无需加 `-UseV4Builder`。用 `-TestV4Transport` 隔离验证两段链路。构建机故障中止本次发布，不自动直传或转入维护。明确选择本次直传可指定 `-UseV4Builder:$false`。只读检查、回滚、交接恢复与维护发布均不依赖构建机。`-PrepareSlots` 仍需显式添加 `-UseV4Builder` 才经构建机。
 
 默认发布走 [V3 单机双槽](slots/README.md)。先运行 `-CheckOnly` 检查生产条件。首次用 `-PrepareSlots` 生成离线安装材料，实际接管 9000 端口需另行明确维护窗口。未安装时普通和紧急发布均停止。已接管后每个服务独立选择 A 或 B，Agent 与 Console 同时修改时只上传一次并协调交接。切换前保留旧进程，失败先核实实际锁归属。恢复用 `-ResolveHandover`，安全回滚用 `-Rollback`。
 
@@ -117,9 +117,9 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 
 ## 压缩传输与计时
 
-发布器将白名单清单交给同目录的 release_archive.py。WSL 通过 Git 批量读取已提交内容，验证插件范围，计算指纹并生成一次 gzip 压缩的 tar 文件。每个目标预留独立的远端私有目录，单文件上传后由本机提供的解包程序通过已有服务 Python 执行。程序先比对本地计算的 SHA-256，仅允许相对路径的普通文件且要求三个清单与实际成员完全相符。验证通过才运行远端脚本，上传失败、成员异常或校验失败不会停服务或更新本地发布状态。传输异常时先核实该次暂存目录，不得批量清理。
+发布器将白名单清单交给同目录的 release_archive.py。WSL 通过 Git 批量读取已提交内容，验证插件范围，计算指纹并生成一次 gzip 压缩的 tar 文件。默认向马来西亚发送差分，无缓存或差分不更小时发送全包。北京接收重组后的完整压缩包，核对压缩摘要与本机原始 tar 的 SHA-256。每个目标预留独立的远端私有目录。解包时核实实际传输的压缩包 SHA-256，仅允许相对路径的普通文件且要求三个清单与实际成员完全相符。验证通过才运行远端脚本，上传失败、成员异常或校验失败不会停服务或更新本地发布状态。传输异常时先核实该次暂存目录，不得批量清理。
 
-本地 agent/deploy/state/publish_timings.jsonl 每次记录脱敏的 SHA、目标、状态、总毫秒数、文件数和包大小。remote_total 包含远端子阶段，不能重复相加。Agent 日志 release_phase 记录启动和激活各步骤的耗时、编排与记忆及工作流资源连接的查询计数和累计查询毫秒数。嵌套阶段独立计数，计时有包含关系。业务暂停从停止接收业务到激活成功单独统计，受保护写等待、环境重建和实际 DDL 另列。连接检查不生成发布历史。 同步按模式写入 `publish_timings_normal.jsonl` 和 `publish_timings_emergency.jsonl`。上传前限定两次 Tailscale ping，只记录直连、中继或未知，以及上传速率。单次探测不代表长期链路表现。
+本地 agent/deploy/state/publish_timings.jsonl 每次记录脱敏的 SHA、目标、状态、总毫秒数、文件数和包大小。remote_total 包含远端子阶段，不能重复相加。Agent 日志 release_phase 记录启动和激活各步骤的耗时、编排与记忆及工作流资源连接的查询计数和累计查询毫秒数。嵌套阶段独立计数，计时有包含关系。业务暂停从停止接收业务到激活成功单独统计，受保护写等待、环境重建和实际 DDL 另列。连接检查不生成发布历史。 同步按模式写入 `publish_timings_normal.jsonl` 和 `publish_timings_emergency.jsonl`。上传前限定两次 Tailscale ping，只记录直连、中继或未知，以及上传速率。单次探测不代表长期链路表现。`release_transport` 显示所选链路，`v4_input` 的 `kind`、`bytes` 和 `archive_bytes` 分别显示实际传输类型、本地发往 B 的字节数与原压缩包大小。
 
 在仓库根目录运行 `python -I -B agent/scripts/summarize_release_timings.py` 读取本地计时总表，只输出汇总。不要拼接正常、紧急和预演分表。按完整记录去重，不按 SHA 合并同一版本的失败和重试。退出码 2 表示计时文件缺失或无法安全解析。分组保留操作、模式、实际策略、结果、探测路线、传输方式、执行范围。历史未记录的字段保留 unknown，无法用旧 SHA 推断发布模式。
 

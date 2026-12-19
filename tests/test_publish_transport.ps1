@@ -41,6 +41,146 @@ try {
     $ast = [Management.Automation.Language.Parser]::ParseFile($publisher, [ref]$tokens, [ref]$parseErrors)
     Assert-That ($parseErrors.Count -eq 0) "Publisher must parse in Windows PowerShell."
 
+    # Bind the real switches and run only operation selection, stopping before
+    # the V4 controls can load an SSH client, inspect Git or contact either host.
+    $selection = $ast.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$operations'
+    } | Select-Object -First 1
+    $gate = $ast.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.IfStatementAst] -and
+        $_.Clauses[0].Item1.Extent.Text -eq '$UseV4Builder -or $TestV4Transport'
+    } | Select-Object -First 1
+    Assert-That ($null -ne $selection -and $null -ne $gate -and
+        $selection.Extent.StartOffset -lt $gate.Extent.StartOffset) "Transport must be selected before builder setup."
+    $start = $selection.Extent.StartOffset
+    $decide = [scriptblock]::Create($ast.ParamBlock.Extent.Text + [Environment]::NewLine +
+        $ast.Extent.Text.Substring($start, $gate.Extent.StartOffset - $start) +
+        'if ($TestV4Transport) { $operation } elseif ($UseV4Builder) { "v4-$releaseMode" } else { "direct" }')
+    Assert-That ((& $decide) -eq "v4-normal") "A publish without switches must use V4."
+    foreach ($strategy in @("auto", "bluegreen")) {
+        foreach ($target in @("auto", "all", "agent", "console", "shared")) {
+            foreach ($mode in @("normal", "emergency")) {
+                $case = @{ Strategy=$strategy; Target=$target }
+                if ($mode -eq "emergency") { $case.EmergencyUserAuthorizedScheduledWindowOverride = $true }
+                $label = "$strategy/$target/$mode"
+                Assert-That ((& $decide @case) -eq "v4-$mode") "Missing V4 default for $label."
+                Assert-That ((& $decide @case -UseV4Builder) -eq "v4-$mode") "Explicit builder failed for $label."
+                Assert-That ((& $decide @case -UseV4Builder:$false) -eq "direct") "Explicit direct upload failed for $label."
+            }
+        }
+    }
+    foreach ($case in @(
+        @{ CheckOnly=$true }, @{ CheckConnection=$true }, @{ Rollback=$true }, @{ ResolveHandover=$true },
+        @{ PrepareSlots=$true }, @{ Strategy="maintenance"; MaintenanceWindowConfirmed=$true }
+    )) {
+        Assert-That ((& $decide @case) -eq "direct") "Unexpected default builder for $($case.Keys -join ',')."
+    }
+    Assert-That ((& $decide -PrepareSlots -UseV4Builder) -eq "v4-normal") "Preparation must allow explicit V4."
+    Assert-That ((& $decide -TestV4Transport) -eq "transport-trial") "Trial must remain separate from publishing."
+
+    # Run just the trial and upload branches against local spies. A successful
+    # trial must return before publishing, and a failed builder must not retry SCP.
+    $trial = $ast.Find({
+        param($node)
+        $node -is [Management.Automation.Language.IfStatementAst] -and
+        $node.Clauses[0].Item1.Extent.Text -eq '$TestV4Transport' -and $node.Extent.Text.Contains("Invoke-V4Transport")
+    }, $true)
+    $upload = $ast.Find({
+        param($node)
+        $node -is [Management.Automation.Language.IfStatementAst] -and
+        $node.Clauses[0].Item1.Extent.Text -eq '$UseV4Builder' -and $node.Extent.Text.Contains("Invoke-V4Transport")
+    }, $true)
+    Assert-That ($null -ne $trial -and $null -ne $upload) "Missing V4 trial or upload branch."
+    & {
+        $calls = [Collections.Generic.List[string]]::new()
+        function Start-ReleasePhase {}
+        function Invoke-V4Transport($Bundle, $File, $Stage, [switch]$Trial) {
+            if ($Trial) {
+                Assert-That (-not $PSBoundParameters.ContainsKey("Stage")) "Trial must not stage a release."
+                $calls.Add("trial")
+            } else {
+                Assert-That (-not $PSBoundParameters.ContainsKey("Trial") -and $Stage -ceq $remoteStage) "Wrong V4 stage."
+                $calls.Add("builder")
+            }
+            if ($unavailable) { throw "fixture builder unavailable" }
+            return $response
+        }
+        function scp { $calls.Add("scp"); $global:LASTEXITCODE = 0 }
+        $archivePath = "payload.tar.gz"
+        $remoteStage = "/fixture/releases/test-stage"
+        $remoteSpec = "fixture"
+        $bundle = @{ bytes=1; sha256=("a" * 64) }
+        $scpArgs = @()
+        $unavailable = $false
+        $response = "0123456789abcdef" * 4
+        $runTrial = [scriptblock]::Create($trial.Extent.Text + [Environment]::NewLine + '$calls.Add("continued")')
+        $runUpload = [scriptblock]::Create($upload.Extent.Text + [Environment]::NewLine + '$deliveryHash')
+        $TestV4Transport = $true
+        & $runTrial
+        Assert-That (($calls -join ",") -eq "trial") "Trial must call V4 once and return before publishing."
+
+        $TestV4Transport = $false
+        $UseV4Builder = $true
+        foreach ($releaseMode in @("normal", "emergency")) {
+            $calls.Clear()
+            $deliveryHash = $bundle.sha256
+            $result = & $runUpload
+            Assert-That (($calls -join ",") -eq "builder" -and $result -is [string] -and
+                $result -ceq $response) "Expected only the builder's delivery digest for $releaseMode."
+        }
+
+        foreach ($invalid in @(@{ value=@("diagnostic", $response) }, @{ value=$response.ToUpperInvariant() },
+                @{ value="short" }, @{ value=$null })) {
+            $response = $invalid.value
+            foreach ($TestV4Transport in @($true, $false)) {
+                $calls.Clear()
+                $failed = $false
+                $expected = if ($TestV4Transport) { "trial" } else { "builder" }
+                try { if ($TestV4Transport) { & $runTrial } else { $null = & $runUpload } }
+                catch { $failed = $_.Exception.Message -eq "Invalid V4 delivery digest." }
+                Assert-That ($failed -and ($calls -join ",") -eq $expected) "Invalid $expected digest must abort without SCP."
+            }
+        }
+        $calls.Clear()
+        $unavailable = $true
+        $failed = $false
+        try { $null = & $runUpload }
+        catch { $failed = $_.Exception.Message -eq "fixture builder unavailable" }
+        Assert-That ($failed -and ($calls -join ",") -eq "builder") "Builder failure must abort without SCP."
+    }
+
+    # A clean, synchronized topic branch still cannot seed the main-branch builder.
+    $commitCheck = $ast.Find({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Assert-CleanPublishedCommit"
+    }, $true)
+    & {
+        function Invoke-Git([string[]]$Arguments) {
+            switch ($Arguments[0]) {
+                "status" { return }
+                "fetch" { return }
+                "branch" { return $fixtureBranch }
+                "rev-list" { return "0 0" }
+                "rev-parse" { if ($Arguments[-1] -eq "@{u}") { return $fixtureUpstream }; return "b" * 40 }
+                default { throw "Unexpected Git operation." }
+            }
+        }
+        . ([scriptblock]::Create($commitCheck.Extent.Text))
+        $UseV4Builder = $true
+        $fixtureBranch = "main"
+        $fixtureUpstream = "origin/main"
+        Assert-That ((Assert-CleanPublishedCommit) -ceq ("b" * 40)) "Expected V4 to allow a synchronized main."
+        foreach ($pair in @(@("topic", "origin/main"), @("main", "origin/topic"))) {
+            $fixtureBranch, $fixtureUpstream = $pair
+            $blocked = $false
+            try { $null = Assert-CleanPublishedCommit } catch { $blocked = $_.Exception.Message.Contains("origin/main") }
+            Assert-That $blocked "Unexpected V4 source allowed: $fixtureBranch tracking $fixtureUpstream."
+            $UseV4Builder = $false
+            Assert-That ((Assert-CleanPublishedCommit) -ceq ("b" * 40)) "Unexpected change to direct publish requirements."
+            $UseV4Builder = $true
+        }
+    }
+
     foreach ($set in @("ConsoleFiles", "ConsoleDirs", "AgentFiles", "AgentDirs")) {
         $definition = $ast.Find({
             param($node)
@@ -132,7 +272,7 @@ try {
     catch { $failed = $_.Exception.Message.Contains("Remote command failed") }
     Assert-That $failed "An unreachable Tailscale server must fail the check."
     Assert-That ($global:PublishTestSshCalls.Count -eq 1) "SSH failure must not retry over the public address."
-    Write-Host "PASS: Tailscale destination, SSH/SCP identity, read-only preflight and failure handling."
+    Write-Host "PASS: V4 transport selection, Tailscale destination, SSH/SCP identity, read-only preflight and failure handling."
 }
 finally {
     Remove-Item -LiteralPath $fixtureKey -Force
