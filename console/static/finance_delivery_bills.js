@@ -1203,6 +1203,7 @@
           ${superAdmin ? '<button type="button" class="ghost-btn" data-db-reprice>重算这位司机的派费</button>' : ""}
           </div>` : ""}
         <div class="db-cand-head"><h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元${candidates.totals.to_pay != null ? `，到付 ${esc(money(candidates.totals.to_pay))} 元` : ""}）</h4>
+          ${activeDraft && lines.length ? '<div data-draft-search></div>' : ""}
           ${canManage && candidates.confirmed.length ? `<button type="button" class="ghost-btn" data-db-refresh-amounts title="按融辉最新结算明细和当前派送费规则重算所选单，其他增值费照旧">刷新金额</button>` : ""}</div>
         <div class="db-grid-slot">
         ${rows && canManage ? `<span class="db-hint">${lines.length - totals.count ? "待填 " + (lines.length - totals.count) + " 单，补齐日期、派送费和增值费后可结算。" : ""}双击或按回车修改，Tab 切换，改完统一保存。</span>` : ""}
@@ -1213,7 +1214,7 @@
           <span class="db-error" data-db-grid-error role="alert" hidden></span></div></div>
         ${lastRefresh && lastRefresh.driver === current ? window.DeliveryRefresh.html(lastRefresh.result) : ""}
         ${lines.length ? `<div class="pb-table-wrap db-table-wrap db-table-wrap--short"><table class="pb-table db-mini"><thead><tr>
-          ${canManage ? `<th class="db-pick"><label><input type="checkbox" data-db-choose-all aria-label="全选可结算的单" ${all ? "checked" : ""}></label></th>` : ""}
+          ${canManage ? `<th class="db-pick"><label><input type="checkbox" data-db-choose-all aria-label="${activeDraft ? "全选整份草稿" : "全选可结算的单"}" ${all ? "checked" : ""}></label></th>` : ""}
           <th>单号</th><th>计费日期</th><th>结算重量</th><th>派送费</th><th>增值费</th><th>其他增值费</th><th>应付合计</th><th title="融辉“派到付款”，只列出、不进应付">到付</th><th>融辉实结</th></tr></thead><tbody>${rows}</tbody></table></div>`
           : '<p class="db-hint">没有可结算的单。</p>'}
         ${canManage && lines.length ? `<div class="db-settle-bar"><span>${settleBarText(totals)}</span>
@@ -1224,6 +1225,11 @@
         ${history.length ? `<div class="db-history-wrap" data-scroll-region data-scroll-label="结算单"><table class="pb-table db-mini"><thead><tr><th>编号</th><th>计费日期</th><th>单数</th><th>应付合计</th><th>状态</th><th>经办</th><th><span class="sr-only">操作</span></th></tr></thead><tbody>${historyRows}</tbody></table></div>`
           : '<p class="db-hint">还没有结算单。</p>'}
         <p class="db-error" data-db-driver-error role="alert" hidden></p>`;
+      const search = $("[data-draft-search]", mainBox);
+      if (search) {
+        const body = $("[data-db-line]", mainBox).parentElement;
+        window.DeliveryDraftSearch(search, body, (row) => lines[Number(row.dataset.dbLine)].tracking_number);
+      }
     }
     // 金额按万分之一的整数相加，不用浮点。
     function units(value) {
@@ -1406,7 +1412,8 @@
       if (reason && !reason.hidden && event.target !== reason && !event.shiftKey) {
         event.preventDefault(); reason.focus(); return;
       }
-      const cells = event.key === "Enter" ? $$(`[data-db-cell="${cell.dataset.dbCell}"]`, mainBox) : $$("[data-db-cell]", mainBox);
+      const target = event.key === "Enter" ? `[data-db-cell="${cell.dataset.dbCell}"]` : "[data-db-cell]";
+      const cells = $$(`[data-db-line]:not([hidden]) ${target}`, mainBox);
       const next = cells[cells.indexOf(cell) + (event.shiftKey ? -1 : 1)];
       if (next || event.key === "Enter") {
         event.preventDefault();

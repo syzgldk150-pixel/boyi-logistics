@@ -547,6 +547,72 @@ def test_monthly_drafts_save_resume_and_settle(browser):
         assert not errors
 
 
+def test_draft_search_filters_without_changing_settlement(browser):
+    """手机上搜索只筛选当前草稿的列表，不改变整份草稿的金额或发起写操作。"""
+    posts = []
+    context, page, errors = _open(browser, posts)
+    drafts = [{"id": 1, "name": "第一趟", "revision": 1, "item_count": 2},
+              {"id": 2, "name": "第二趟", "revision": 1, "item_count": 1}]
+
+    def candidates(route):
+        draft_id = parse_qs(urlparse(route.request.url).query).get("draft_id", [""])[0]
+        codes = {"": [], "1": ["R001", "R245"], "2": ["R389"]}[draft_id]
+        rows = [{**CANDIDATES["confirmed"][0], "tracking_number": code} for code in codes]
+        route.fulfill(json={"ok": True, "data": {"drafts": drafts, "confirmed": rows}})
+
+    with context:
+        page.route("**/driver-settlements/candidates?*", candidates)
+        page.select_option("[data-ds-driver]", "3")
+        page.select_option("[data-ds-draft]", "1")
+        _item(page, "R001").wait_for()
+        button = page.locator("[data-draft-search-open]")
+        search = page.locator("[data-draft-search-input]")
+        assert button.is_visible() and search.is_hidden()
+        button.tap()
+        assert search.evaluate("el => el === document.activeElement")
+        page.tap("[data-ds-count]")
+        assert search.is_hidden() and button.is_visible()
+        page.set_viewport_size({"width": 320, "height": 740})
+        button.tap()
+        # 在窄屏上收起空框也要让此次点击落在原按钮上，拦住刷新以便只测试命中目标。
+        page.locator("[data-ds-refresh]").evaluate("""el => el.addEventListener("click", event => {
+          event.stopImmediatePropagation();
+          el.dataset.clicked = "yes";
+        }, {capture: true, once: true})""")
+        page.tap("[data-ds-refresh]")
+        assert search.is_hidden() and page.get_attribute("[data-ds-refresh]", "data-clicked") == "yes"
+        page.set_viewport_size({"width": 390, "height": 844})
+        button.tap()
+        search.fill("r001")
+        assert _item(page, "R001").is_visible() and _item(page, "R245").is_hidden()
+        search.fill("45")
+        page.tap("[data-ds-count]")
+        assert search.is_visible() and search.input_value() == "45"
+        if os.getenv("DRAFT_SHOTS"):
+            for width, height in ((390, 844), (320, 740), (720, 450), (667, 375)):
+                page.set_viewport_size({"width": width, "height": height})
+                search.evaluate("el => el.scrollIntoView({block: 'center'})")
+                page.screenshot(path=str(Path(os.environ["DRAFT_SHOTS"]) / f"scan-search-{width}.png"))
+                assert page.locator(".app-shell").evaluate("el => el.scrollWidth <= el.clientWidth")
+            page.set_viewport_size({"width": 390, "height": 844})
+        assert _item(page, "R001").is_hidden() and _item(page, "R245").is_visible()
+        assert page.inner_text("[data-ds-count]") == "2" and page.inner_text("[data-ds-sum]") == "59.50"
+        page.click("[data-ds-draft-action=reload]")
+        page.wait_for_selector("[data-ds-draft]:enabled")
+        assert search.input_value() == "45" and _item(page, "R001").is_hidden()
+        page.fill("[data-ds-manual] input", "R001")
+        page.press("[data-ds-manual] input", "Enter")
+        assert _item(page, "R001").is_visible() and search.is_hidden()
+        button.tap()
+        search.fill("001")
+        page.select_option("[data-ds-draft]", "2")
+        _item(page, "R389").wait_for()
+        assert search.is_hidden()
+        button.tap()
+        assert search.input_value() == ""
+        assert not posts and not errors
+
+
 def test_draft_read_failure_preserves_local_scans_and_can_retry(browser):
     context, page, errors = _open(browser, [])
     with context:

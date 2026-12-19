@@ -20,6 +20,7 @@
     totalNote: $("[data-ds-total-note]"), list: $("[data-ds-list]"), empty: $("[data-ds-empty]"),
     last: $("[data-ds-last]"), refresh: $("[data-ds-refresh]"), clear: $("[data-ds-clear]"), go: $("[data-ds-go]"), save: $("[data-ds-save]"), goNote: $("[data-ds-go-note]"), result: $("[data-ds-result]"),
   };
+  const draftSearch = window.DeliveryDraftSearch($("[data-draft-search]"), els.list, (row) => row.dataset.dsItem);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
   // 单号规则与 Agent 的 parse_codes 一致：字母、数字、连字符；条码里再要求至少 6 位、含数字，挡住误读的碎片。
   const CODE = /^[A-Z0-9-]{1,64}$/;
@@ -302,6 +303,7 @@
       toast(`“${code.slice(0, 20)}”不是有效单号，只能是字母、数字和连字符。`, "warn");
       return false;
     }
+    draftSearch.reveal(code);
     if (entries.has(code)) {
       signal("dup", `${code} 已经扫过了`);
       highlight(code);
@@ -467,6 +469,7 @@
           ${!entry.saved || canManage ? `<button type="button" class="ds-remove" data-ds-remove="${esc(entry.code)}" aria-label="${entry.saved ? "移出" : "删除"} ${esc(entry.code)}">${entry.saved ? "移出" : "删除"}</button>` : ""}</div></li>`);
     }
     els.list.innerHTML = items.join("");
+    draftSearch.redraw(draft?.id);
     const latest = [...entries.values()].pop();
     els.last.hidden = !latest;
     if (latest) {

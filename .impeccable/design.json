@@ -197,6 +197,14 @@
       "css": ".primary-btn { height: 32px; padding: 0 13px; border-radius: 8px; background: var(--text-primary); color: var(--text-on-dark); }"
     },
     {
+      "name": "派件结算草稿单号搜索",
+      "kind": "search",
+      "refersTo": "delivery-draft-search",
+      "description": "电脑和手机共用 delivery_draft_search.js，按单号或尾号过滤当前列表，勾选和结算范围保持不变。",
+      "html": "<div data-draft-search></div>",
+      "css": ".draft-search-field { border: 1px solid var(--line-group); border-radius: var(--r-control); }"
+    },
+    {
       "name": "分段控制",
       "kind": "tabs",
       "refersTo": "segmented-control",
@@ -241,6 +249,7 @@
     "northStar": "Dense, calm operations console",
     "rules": [
       "任务优先",
+      "派件结算草稿默认显示放大镜，点击展开并聚焦，离开时仅收起空框（DESIGN.md §7.1，2026-12-19）",
       "令牌唯一来源",
       "表格按数值手写",
       "真实非数据状态",

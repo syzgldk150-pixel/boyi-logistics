@@ -1,0 +1,29 @@
+/* 结算草稿的单号筛选，紧邻当前草稿的合计。 */
+[data-draft-search]:not([hidden]) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  min-width: 0; max-width: 100%;
+}
+.draft-search-field {
+  display: inline-flex; align-items: center; min-width: 0; max-width: 100%;
+  background: var(--bg-surface); color: var(--text-secondary);
+  border: 1px solid var(--line-group); border-radius: var(--r-control);
+}
+.draft-search-field:focus-within { outline: 2px solid var(--focus-strong); outline-offset: 2px; }
+.draft-search-field button {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+  padding: 0; border: 0; border-radius: var(--r-control); background: transparent; color: inherit; cursor: pointer;
+}
+.draft-search-field button:hover { background: var(--bg-subtle); color: var(--text-primary); }
+.draft-search-field .feather { width: 17px; height: 17px; stroke-width: 1.6; }
+.draft-search-field input[type="search"] {
+  width: 164px; min-width: 0; height: 32px; padding: 0 8px 0 0; font-size: 13px; font-family: var(--font-num);
+  border: 0; background: transparent; color: var(--text-primary); box-shadow: none; outline: none;
+}
+.draft-search-field input[hidden], [data-draft-search-status]:empty { display: none; }
+[data-draft-search-status] { font-size: var(--fs-caption); color: var(--text-secondary); }
+.db-drivers .db-cand-head:has([data-draft-search]) h4 { margin-inline-end: auto; }
+.ds-total [data-draft-search]:not([hidden]) + .ds-refresh { flex: 1 1 auto; }
+@media (max-width: 767px) {
+  .draft-search-field button { width: 44px; height: 44px; }
+  .draft-search-field input[type="search"] { height: 44px; font-size: 16px; }
+}

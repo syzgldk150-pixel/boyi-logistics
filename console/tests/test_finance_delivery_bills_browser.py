@@ -639,6 +639,91 @@ def test_rule_type_options_come_from_ronghui_with_recent_amounts(browser):
         assert errors == []
 
 
+def _draft_shots(page, name):
+    if not os.getenv("DRAFT_SHOTS"):
+        return
+    for width, height in ((1440, 900), (720, 450), (667, 375), (390, 844), (320, 740)):
+        page.set_viewport_size({"width": width, "height": height})
+        if page.locator("[data-draft-search-input]").is_visible():
+            page.locator("[data-draft-search-input]").scroll_into_view_if_needed()
+        page.screenshot(path=str(Path(os.environ["DRAFT_SHOTS"]) / f"{name}-{width}.png"))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.locator(".db-drivers").evaluate("el => el.scrollWidth <= el.clientWidth")
+
+
+def test_draft_search_preserves_selection_and_settles_entire_draft(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    draft = {"id": 8, "name": "十二月", "revision": 2, "item_count": 2}
+    first = CANDIDATES["confirmed"][0]
+    rows = [first, {**first, "tracking_number": "AB003", "revision": 4}]
+
+    def serve(route):
+        grouped = "draft_id=8" in route.request.url
+        data = {**CANDIDATES, "drafts": [draft], "confirmed": rows if grouped else [],
+                "totals": {"payable": "59.50", "to_pay": "600.00"} if grouped else {"payable": "0", "to_pay": "0"}}
+        route.fulfill(json={"ok": True, "data": data})
+
+    with context:
+        page.route("**/driver-settlements/candidates?*", serve)
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.select_option("[data-db-draft]", "8")
+        button = page.locator("[data-draft-search-open]")
+        search = page.locator("[data-draft-search-input]")
+        visible = page.locator("[data-db-line]:visible")
+        button.wait_for()
+        assert search.is_hidden() and button.locator("svg.feather-search").is_visible()
+        button.press("Enter")
+        assert search.evaluate("el => document.activeElement === el")
+        page.click(".db-driver-head h3")
+        assert search.is_hidden() and button.is_visible()
+
+        # 空框收起会改变窄屏布局，点复选框一次就要生效。
+        page.set_viewport_size({"width": 1024, "height": 900})
+        button.click()
+        page.uncheck("[data-db-choose=R001]")
+        assert search.is_hidden()
+        page.set_viewport_size({"width": 1440, "height": 900})
+        selected = page.inner_text(".db-settle-bar")
+        button.click()
+        search.fill(" ab003 ")
+        page.click(".db-driver-head h3")
+        assert search.is_visible() and "AB003" in visible.inner_text()
+        assert page.inner_text(".db-settle-bar") == selected and page.is_disabled("[data-db-settle]")
+        _draft_shots(page, "draft-search")
+        search.fill("9999")
+        assert visible.count() == 0 and page.locator("[data-draft-search-status]").inner_text().strip()
+        search.press("Escape")
+        assert visible.count() == 2 and not page.is_checked("[data-db-choose=R001]")
+        search.press("Escape")
+        assert search.is_hidden() and button.evaluate("el => el === document.activeElement")
+        button.click()
+        search.fill("01")
+        assert "R001" in visible.inner_text()
+        # 回车不能跳到搜索已隐藏的下一行，取消编辑后仍保留筛选。
+        visible.locator("[data-db-cell=delivery_fee]").dblclick()
+        visible.locator("[data-db-cell=delivery_fee] input").press("Enter")
+        assert page.locator("[data-db-line][hidden] input.db-search").count() == 0
+        page.click("[data-db-grid-cancel]")
+        assert visible.count() == 1
+        page.select_option("[data-db-draft]", "")
+        page.wait_for_selector("[data-db-cand-apply]")
+        page.select_option("[data-db-draft]", "8")
+        button.wait_for()
+        assert search.is_hidden() and visible.count() == 2
+        button.click()
+        search.fill("003")
+        assert visible.count() == 1 and "59.50" in page.inner_text(".db-settle-bar")
+        assert not posts
+        page.click("[data-db-settle]")
+        page.wait_for_selector("[data-db-list][open]")
+        action, body, _ = posts[-1]
+        assert action == "driver-settlements" and body["draft_id"] == 8 and body["draft_revision"] == 2
+        assert body["items"] == [{"tracking_number": "R001", "revision": 3}, {"tracking_number": "AB003", "revision": 4}]
+        assert not errors
+
+
 def test_existing_confirmations_can_be_grouped_and_released(browser):
     posts = []
     context, page, errors = _open(browser, posts)
@@ -673,12 +758,7 @@ def test_existing_confirmations_can_be_grouped_and_released(browser):
         assert actions[0]["items"] == [{"tracking_number": "R001", "revision": 3}]
         assert page.input_value("[data-db-draft]") == "8"
         assert page.locator("[data-db-choose]").count() == 1
-        if os.getenv("DRAFT_SHOTS"):
-            for width, height in ((1440, 900), (720, 450), (667, 375), (390, 844), (320, 740)):
-                page.set_viewport_size({"width": width, "height": height})
-                page.screenshot(path=str(Path(os.environ["DRAFT_SHOTS"]) / f"draft-{width}.png"))
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                assert page.locator(".db-drivers").evaluate("el => el.scrollWidth <= el.clientWidth")
+        _draft_shots(page, "draft")
         page.click("[data-db-draft-action=delete]")
         page.wait_for_selector("[data-db-draft-action=save]")
         assert actions[-1]["action"] == "delete" and actions[-1]["expected_revision"] == 1

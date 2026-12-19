@@ -5,6 +5,7 @@
 {% block breadcrumb %}扫码分单结算{% endblock %}
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261217-driver3">
+<link rel="stylesheet" href="/static/delivery_draft_search.css?v=20261219-1">
 <link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261218-contrast">{% endblock %}
 
 {% block content %}
@@ -65,6 +66,7 @@
     <span><b data-ds-count>0</b> 单可结算</span>
     <span>派费合计 <b data-ds-sum>0.00</b> 元</span>
     <small data-ds-total-note></small>
+    <div data-draft-search hidden></div>
     {# 刷新金额（2026-12-03）：已“先保存”（已确认）还没结算的单，后来补申请的增值费等按融辉最新数据重算。 #}
     <button type="button" class="ds-btn ds-refresh" data-ds-refresh hidden>刷新金额</button>
   </div>
@@ -88,4 +90,5 @@
 <script src="/static/delivery_settlement_pdf.js?v=20261217-historical"></script>
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
 <script src="/static/delivery_manual.js?v=20261217-driver3"></script>
-<script src="/static/finance_delivery_scan.js?v=20261217-driver4"></script>{% endblock %}
+<script src="/static/delivery_draft_search.js?v=20261219-1"></script>
+<script src="/static/finance_delivery_scan.js?v=20261219-draft-search"></script>{% endblock %}
