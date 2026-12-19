@@ -20,6 +20,7 @@ import requests
 from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime import monitoring_window
 from agent.tms_runtime.monitoring_window import RECENT_NOTE, CaseQuery, is_recent, latest_activity
+from shared import read_performance as metrics
 from shared.original_page_actions import (
     arbitration_redeclare_spec, arbitration_specs, cssp_permissions, cssp_receive_specs, cssp_specs, cui_reply_specs, transfer_specs,
 )
@@ -108,7 +109,7 @@ def _count(value: Any, field: str) -> int:
 def _request(session: Any, method: str, url: str, *, timeout: int = 15, **kwargs: Any) -> Any:
     """Never expose request exceptions, which may include session query values."""
     try:
-        response = getattr(session, method)(url, timeout=timeout, allow_redirects=False, **kwargs)
+        response = metrics.measured_read(getattr(session, method), url, timeout=timeout, allow_redirects=False, **kwargs)
     except requests.Timeout as exc:
         raise SourceError("韵达来源请求超时，请稍后刷新。") from exc
     except requests.RequestException as exc:
@@ -228,7 +229,7 @@ def _problem_rows(session: Any) -> list[dict]:
 def _open_arbitration_session(session: Any) -> None:
     """kyzc 通过韵达统一登录换取本系统会话；只跟随已知登录跳转，不提交任何表单。"""
     try:
-        response = session.get(ARBITRATION_PAGE, timeout=25, allow_redirects=True)
+        response = metrics.measured_read(session.get, ARBITRATION_PAGE, timeout=25, allow_redirects=True)
     except requests.Timeout as exc:
         raise SourceError("韵达仲裁系统请求超时，请稍后刷新。") from exc
     except requests.RequestException as exc:
@@ -350,7 +351,7 @@ _READERS = {
 }
 
 
-def collect_categories(session: Any) -> list[dict[str, Any]]:
+def collect_categories(session: Any, *, first_pages: dict | None = None) -> list[dict[str, Any]]:
     """Collect each source independently; unknown amounts are never zeroed."""
     result: list[dict[str, Any]] = []
     cssp_user_id: str | None = None
@@ -359,7 +360,14 @@ def collect_categories(session: Any) -> list[dict[str, Any]]:
         category = _category(category_id)
         try:
             if category_id in _READERS:
-                total = len(_READERS[category_id](session))
+                rows = _READERS[category_id](session)
+                total = len(rows)
+                # CSSP needs extra detail/permission reads. Do not delay the
+                # combined snapshot or add new requests just to prefill a page.
+                if first_pages is not None and rows:
+                    page = _render_items(session, category_id, 1, 20, rows=rows)
+                    if page["status"] == "ok":
+                        first_pages[category_id] = page
             else:
                 if cssp_error:
                     raise cssp_error
@@ -520,6 +528,10 @@ def collect_items(session: Any, category_id: str, page: int, page_size: int = 20
         raise ValueError("页码必须为正整数。")
     if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 20:
         raise ValueError("每页条数必须为 1 至 20。")
+    return _render_items(session, category_id, page, page_size)
+
+
+def _render_items(session: Any, category_id: str, page: int, page_size: int, *, rows=None) -> dict[str, Any]:
     category = _category(category_id)
     result = {
         "title": category["title"], "items": [], "total": None, "page": page,
@@ -528,7 +540,9 @@ def collect_items(session: Any, category_id: str, page: int, page_size: int = 20
     }
     try:
         if category_id in _READERS:
-            items = [_ITEMS[category_id](row) for row in _READERS[category_id](session)]
+            if rows is None:
+                rows = _READERS[category_id](session)
+            items = [_ITEMS[category_id](row) for row in rows]
             items.sort(key=lambda item: item["occurred_at"], reverse=True)
             total = len(items)
             items = items[(page - 1) * page_size:page * page_size]

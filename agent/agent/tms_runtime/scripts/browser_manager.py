@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -293,11 +294,18 @@ def launch_browser(
             except Exception:
                 pass
 
-    p = sync_playwright().start()
-    browser = p.chromium.launch(**chromium_launch_kwargs(headless=headless, slow_mo_ms=slow_mo_ms, channel=channel))
-    context_kwargs: dict[str, Any] = {"viewport": {"width": 1440, "height": 900}}
-    if use_tms_storage_state:
-        context_kwargs["storage_state"] = get_session_broker(profile).get_storage_state_path(validate=False)
-    context = browser.new_context(**context_kwargs)
-    page = context.new_page()
-    return p, browser, context, page
+    # Ownership passes to the caller only after the page is fully created.
+    # Launch/context failures must not leave the Playwright child behind.
+    with ExitStack() as cleanup:
+        p = sync_playwright().start()
+        cleanup.callback(p.stop)
+        browser = p.chromium.launch(**chromium_launch_kwargs(headless=headless, slow_mo_ms=slow_mo_ms, channel=channel))
+        cleanup.callback(browser.close)
+        context_kwargs: dict[str, Any] = {"viewport": {"width": 1440, "height": 900}}
+        if use_tms_storage_state:
+            context_kwargs["storage_state"] = get_session_broker(profile).get_storage_state_path(validate=False)
+        context = browser.new_context(**context_kwargs)
+        cleanup.callback(context.close)
+        page = context.new_page()
+        cleanup.pop_all()
+        return p, browser, context, page

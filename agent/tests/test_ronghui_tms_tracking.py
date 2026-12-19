@@ -260,6 +260,9 @@ class RonghuiTmsTrackingTests(unittest.TestCase):
                 return self.payload
 
         class Session:
+            def close(self):
+                pass
+
             def post(self, url, data=None, headers=None, timeout=None):
                 headers = headers or {}
                 has_page_context = (
@@ -572,6 +575,9 @@ class RonghuiTmsTrackingTests(unittest.TestCase):
 
         class Session:
             cookies = jar
+
+            def close(self):
+                self.closed = True
 
             def get(self, url, timeout=None):
                 return Response(None)

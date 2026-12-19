@@ -177,3 +177,21 @@ def test_named_locks_never_use_a_pooled_connection(monkeypatch):
     monkeypatch.setattr("shared.orchestration_repository._acquire_account_execution_locks", acquire)
     assert OrchestrationRepository(pool).acquire_account_execution_locks(["a"]) == "lease"
     assert captured["factory"] is pool.unpooled
+
+
+def test_numeric_counters_include_stale_and_failed_idle_discards(monkeypatch):
+    from collections import Counter
+    from shared import read_performance as metrics
+
+    monkeypatch.setattr(metrics, "_started", True)
+    monkeypatch.setattr(metrics, "_counters", Counter())
+    pool, made, clock = _pool(ping_after_idle_seconds=2, max_idle_seconds=30)
+    pool().close()
+    pool().close()
+    made[0].ping_fails = True
+    clock.now += 5
+    pool().close()
+    clock.now += 60
+    pool().close()
+    pool.close()
+    assert metrics._take_counters() == {"pool_new": 3, "pool_reused": 1, "pool_idle_ping": 1, "pool_drop": 3}

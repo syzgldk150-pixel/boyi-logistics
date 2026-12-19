@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from decimal import Decimal
-from typing import Any, Callable, Mapping, Sequence
+from collections.abc import Mapping
+from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo
 
 from shared.automation_project_manifest import (
@@ -87,6 +88,12 @@ def canonical_sha256(value: Any) -> str:
 
 def _canonical_json(value: Any) -> str:
     def normalize(item: Any) -> Any:
+        # Most policy fragments are plain JSON. The final encoder already
+        # sorts string keys. Keep the general path for enums and custom keys.
+        if item is None or type(item) in (str, int, float, bool):
+            return item
+        if type(item) is dict and all(type(key) is str for key in item):
+            return {key: normalize(nested) for key, nested in item.items()}
         if isinstance(item, Decimal):
             return format(item, "f")
         if isinstance(item, Enum):
@@ -1349,11 +1356,18 @@ _SENSITIVE_FRAGMENT_MARKERS = (
 )
 
 
+_SENSITIVE_FRAGMENT_KEY = re.compile("|".join(map(re.escape, _SENSITIVE_FRAGMENT_MARKERS)))
+
+
 def _assert_privacy_safe_fragment(value: Any) -> None:
+    # These exact JSON primitives are always accepted by json.dumps. Keep
+    # the encoder as the authority for numbers and all non-native values.
+    if value is None or type(value) is str or type(value) is bool:
+        return
     if isinstance(value, Mapping):
         for key, nested in value.items():
             normalized = str(key).lower().replace("-", "_")
-            if any(marker in normalized for marker in _SENSITIVE_FRAGMENT_MARKERS):
+            if _SENSITIVE_FRAGMENT_KEY.search(normalized):
                 raise AutomationProjectContractError("PLUGIN_CONTRACT_FRAGMENT_SENSITIVE")
             _assert_privacy_safe_fragment(nested)
     elif isinstance(value, list):

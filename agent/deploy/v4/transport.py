@@ -138,15 +138,20 @@ def build(job, cfg, worker):
     root = workspace(job)
     src = root / "source.gz"
     dest = root / "release.gz"
-    require(not src.is_symlink() and 0 < src.stat().st_size <= MAX_BYTES
-            and digest(src) == cfg["source"], "source checksum")
+    require(not src.is_symlink() and src.is_file() and 0 < src.stat().st_size <= MAX_BYTES, "source checksum")
     with tempfile.TemporaryFile(dir=root) as source, dest.open("xb") as out:
         if cfg.get("delta"):
             with (root / "basis.gz").open("rb") as cached:
                 shutil.copyfileobj(cached, source, 1024**2)
         size = source.tell()
+        # Hash the exact worker input as it is copied, with no separate full-file pass.
+        checksum = hashlib.sha256()
         with src.open("rb") as data:
-            shutil.copyfileobj(data, source, 1024**2)
+            for block in iter(lambda: data.read(1024**2), b""):
+                require(source.tell() - size + len(block) <= MAX_BYTES, "invalid source size")
+                checksum.update(block)
+                source.write(block)
+        require(checksum.hexdigest() == cfg["source"], "source checksum")
         source.seek(0)
         result = sp.run(worker_command() + [worker, cfg["source"], cfg["tar"], str(cfg["count"]), str(size)],
                         stdin=source, stdout=out, stderr=sp.DEVNULL, timeout=130)
@@ -178,8 +183,10 @@ def receive_stream(sock, dest, cfg):
             out.write(block)
             remaining -= len(block)
         require(not sock.recv(1), "trailing data")
+    verify_start = time.monotonic()
     require(digest(dest) == cfg["sha"], "payload checksum")
     verify_tar(dest, cfg["tar"])
+    return verify_start
 
 
 def receive(root, cfg, ips):
@@ -197,15 +204,17 @@ def receive(root, cfg, ips):
         then = time.monotonic()
         part = root / ".receiving"
         try:
-            receive_stream(conn, part, cfg)
+            verify_start = receive_stream(conn, part, cfg)
             elapsed = round(1000 * (time.monotonic() - then))
+            receive_ms = round(1000 * (verify_start - then))
             clock()
             os.link(part, root / "payload.tar.gz")
             conn.sendall(b"Y")
         finally:
             if part.exists():
                 part.unlink()
-        return {"verified": cfg["tar"], "transfer_ms": elapsed}
+        return {"verified": cfg["tar"], "transfer_ms": elapsed,
+                "receive_ms": receive_ms, "verify_ms": elapsed - receive_ms}
 
 
 def execute(cfg, worker=""):

@@ -343,24 +343,31 @@ def build_daily_sign_persistence_marker(
     }
 
 
+def _require_daily_sign_tables(cursor: Any) -> None:
+    names = tuple(sorted(REQUIRED_TABLES))
+    marks = ",".join(["%s"] * len(names))
+    cursor.execute(
+        "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
+        f" AND TABLE_NAME IN ({marks})", names,
+    )
+    present = {
+        clean_text(row.get("TABLE_NAME"))
+        for row in cursor.fetchall() or []
+        if isinstance(row, dict)
+    }
+    missing = sorted(REQUIRED_TABLES - present)
+    if missing:
+        raise RuntimeError(
+            "daily-sign schema is not migrated; run deployment migrations first: "
+            + ", ".join(missing)
+        )
+
+
 def ensure_daily_sign_tables() -> None:
     connection = _daily_sign_connect()
     try:
         with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
-            )
-            present = {
-                clean_text(row.get("TABLE_NAME"))
-                for row in cursor.fetchall() or []
-                if isinstance(row, dict)
-            }
-        missing = sorted(REQUIRED_TABLES - present)
-        if missing:
-            raise RuntimeError(
-                "daily-sign schema is not migrated; run deployment migrations first: "
-                + ", ".join(missing)
-            )
+            _require_daily_sign_tables(cursor)
     finally:
         connection.rollback()
         connection.close()
@@ -1123,10 +1130,12 @@ def load_daily_sign_state(tracking_numbers: list[str] | None = None) -> dict[str
         predicate = f"{column} IN ({','.join(['%s'] * len(codes))})" if codes else "FALSE"
         return f" {conjunction} {predicate} "
 
-    ensure_daily_sign_tables()
     connection = _daily_sign_connect()
     try:
         with connection.cursor() as cursor:
+            _require_daily_sign_tables(cursor)
+            # Keep the data snapshot independent of the schema probe, without another TLS connection.
+            connection.rollback()
             cursor.execute("SELECT * FROM daily_sign_ledger" + scope("tracking_number", conjunction="WHERE"), codes)
             ledger = {
                 clean_text(row.get("tracking_number")): row

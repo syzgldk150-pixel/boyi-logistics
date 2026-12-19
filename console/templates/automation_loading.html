@@ -1,12 +1,25 @@
 {% extends "base.html" %}
-{% block title %}自动化 | {{ app_title }}{% endblock %}
-{% block body_class %}automation-page{% endblock %}
-{% block breadcrumb %}自动化{% endblock %}
-{% block subtitle %}脚本、定时任务与运行状态{% endblock %}
+{% block initial_read %}
+{% if initial_read %}<script async data-initial-list src="/static/automation_loading.js?v=20261219-1"></script>{% endif %}
+{% endblock %}
+{% block title %}{{ directory_title|default("自动化") }} | {{ app_title }}{% endblock %}
+{% block body_class %}{% if not directory_title %}automation-page{% endif %}{% endblock %}
+{% block breadcrumb %}{{ directory_title|default("自动化") }}{% endblock %}
+{% block subtitle %}{{ "业务账号与登录状态" if directory_title else "脚本、定时任务与运行状态" }}{% endblock %}
 {% block content %}
-<section data-automation-loading aria-busy="true">
+<style>
+  @media (max-width: 767px) {
+    .automation-filter-notice :is([data-list-login], [data-list-retry]) {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
+  [data-list-retry][hidden], [data-list-login][hidden], [data-list-skeleton][hidden] { display: none !important; }
+</style>
+<section {% if directory_title %}data-directory-loading{% else %}data-automation-loading data-list-scripts='["/static/extensions.js?v=20261212-1", "/static/automation_plugin_schedule.js?v=20261212-1"]'{% endif %} aria-busy="true">
   <div class="automation-filter-notice" role="status" aria-live="polite">
-    <span data-list-message>正在读取自动化任务…</span>
+    <span data-list-message>正在读取{{ "业务账号" if directory_title else "自动化任务" }}…</span>
     <button type="button" data-list-retry class="ghost-btn" hidden>重新加载</button>
     <a href="/login" data-list-login hidden>重新登录</a>
   </div>
@@ -20,5 +33,5 @@
 {% block scripts %}
 {{ super() }}
 <script src="/static/live_read.js?v=20261212-1"></script>
-<script src="/static/automation_loading.js?v=20261212-1"></script>
+{% if not initial_read %}<script src="/static/automation_loading.js?v=20261219-1"></script>{% endif %}
 {% endblock %}

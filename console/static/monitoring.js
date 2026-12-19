@@ -364,7 +364,20 @@
     fetchItems();
   }
 
-  function renderSnapshot(snapshot) {
+  // Only consume pages supplied with this exact response. Manual reads,
+  // category changes, retries and pagination always make fresh requests.
+  function firstPage(pages, category, page) {
+    if (page !== 1 || !pages || category.count == null) return null;
+    const value = pages[category.category_id];
+    if (value?.ok !== true || value.status !== 'ok' || value.stale || value.cached ||
+        value.system !== category.system || value.category_id !== category.category_id ||
+        value.updated_at !== category.source_updated_at || value.page !== 1 || value.page_size !== 20 ||
+        value.total !== category.count || !Array.isArray(value.items) ||
+        value.items.length !== Math.min(value.total, 20) || value.has_more !== (value.total > 20)) return null;
+    return value;
+  }
+
+  function renderSnapshot(snapshot, pages) {
     if (pageHidden()) return;
     if (!Array.isArray(snapshot?.systems) || !snapshot.systems.length || snapshot.stale) throw live.failure(502);
     const key = JSON.stringify(snapshot);
@@ -400,7 +413,7 @@
     }
     if (allActive || !activeCategory) {
       const allKey = JSON.stringify([snapshot.updated_at, activeSource, cardFilter]);
-      if (allKey !== latestAllKey) { latestAllKey = allKey; fetchAll(); }
+      if (allKey !== latestAllKey) { latestAllKey = allKey; fetchAll(false, pages); }
       return;
     }
     if (categoryKey(activeCategory) !== previousKey) {
@@ -410,7 +423,7 @@
     const itemsSnapshotKey = JSON.stringify([snapshot.updated_at, activeCategory, currentPage]);
     if (itemsSnapshotKey !== latestItemsSnapshotKey) {
       latestItemsSnapshotKey = itemsSnapshotKey;
-      fetchItems();
+      fetchItems(false, pages);
     }
   }
 
@@ -1258,7 +1271,7 @@
     }
   }
 
-  async function fetchItems(force = false) {
+  async function fetchItems(force = false, pages = null) {
     if (pendingActive || !activeCategory || pageHidden()) return;
     const selected = activeCategory;
     const key = `${categoryKey(selected)}:${currentPage}`;
@@ -1285,7 +1298,8 @@
     const params = new URLSearchParams({ system: selected.system, category_id: selected.category_id, page: String(currentPage) });
     params.set('force', '1');
     try {
-      const payload = await fetchItemsJson(`/monitoring/items?${params}`, controller);
+      const payload = firstPage(pages, selected, currentPage) ||
+        await fetchItemsJson(`/monitoring/items?${params}`, controller);
       if (seq !== itemsRequestSeq) return;
       setText(els.detailSubtitle, `${selected.source_label} · ${selected.title || '消息分类'} · ${payload.status_label || selected.status_label || '状态未确认'}`);
       if (payload.ok === false) throw new Error(payload.message || '该来源的消息读取失败');
@@ -1370,7 +1384,7 @@
       .map(({ category, error, payload }) => `${shortSource(category.source_label, category.system)}·${category.title || '消息分类'}${error || payload.message || '部分数据不可用'}`);
   }
 
-  async function fetchAll(force = false) {
+  async function fetchAll(force = false, pages = null) {
     if (!allActive || pageHidden() || blocked || !latestSnapshot) return;
     clearTimeout(itemRetryTimer);
     itemsRequest?.controller.abort();
@@ -1387,7 +1401,10 @@
     els.next.dataset.hasMore = 'false';
     setItemsBusy(true);
     setItemsStatus(els.items.childElementCount ? '正在更新消息…' : '正在读取消息正文…');
-    const results = await Promise.all(categories.map((category) => readCategoryPage(category, 1, controller, force)));
+    const results = await Promise.all(categories.map((category) => {
+      const payload = firstPage(pages, category, 1);
+      return payload ? { category, page: 1, payload } : readCategoryPage(category, 1, controller, force);
+    }));
     if (seq !== itemsRequestSeq || pageHidden()) return;
     allEntries = [];
     allPages = new Map();
@@ -1488,7 +1505,7 @@
   const summary = live.create(root, {
     read: async (signal) => {
       if (blocked) throw live.failure(403);
-      return live.json(await pageFetch('/monitoring/summary?systems=yunda,ronghui&force=1&prefer_cached=0',
+      return live.json(await pageFetch('/monitoring/summary?systems=yunda,ronghui&force=1&prefer_cached=0&first_pages=1',
         { credentials: 'same-origin', signal, cache: 'no-store' }));
     },
     pause: stopUpdates,
@@ -1496,7 +1513,8 @@
     success(snapshot) {
       if (!Array.isArray(snapshot.systems)) throw live.failure(502);
       latestItemsSnapshotKey = latestSnapshotKey = latestAllKey = '';
-      renderSnapshot(snapshot);
+      const { first_pages: pages, ...summaryData } = snapshot;
+      renderSnapshot(summaryData, pages);
       return !snapshot.systems.some((system) => ['error', 'partial'].includes(system.status));
     },
     error: renderSummaryUnavailable

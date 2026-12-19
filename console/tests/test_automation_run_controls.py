@@ -161,6 +161,7 @@ class AutomationRunControlsTemplateTests(unittest.TestCase):
         )
 
         self.assertIn('data-automation-toggle', html)
+        self.assertIn('aria-label="启用定时任务 ', html)
         self.assertIn('data-settings-toggle', html)
         self.assertIn('data-schedule-stack', html)
         self.assertNotIn('data-code-toggle', html)

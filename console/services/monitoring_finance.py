@@ -15,6 +15,8 @@ class MonitoringFinanceServiceMixin:
         params = {"systems": systems, "force": force}
         if prefer_cached == "1":
             params["prefer_cached"] = prefer_cached
+        elif force == "1" and query.get("first_pages") == ["1"]:
+            params["first_pages"] = "1"
         endpoint = "/internal/v1/admin/monitoring/snapshot?" + urlencode(params)
         result = self._agent_request("GET", endpoint, timeout=BUDGETS["summary"][1])
         if result.get("ok") and isinstance(result.get("data"), dict):

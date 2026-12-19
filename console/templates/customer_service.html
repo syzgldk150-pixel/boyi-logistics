@@ -188,10 +188,10 @@
         </button>
       </div>
       <div class="customer-service-problem-layout">
-        <section class="customer-service-problem-main">
+        <section class="customer-service-problem-main" tabindex="0" aria-labelledby="cs-problem-body-title">
           <div class="customer-service-problem-section customer-service-problem-section--reading">
             <div class="customer-service-problem-section-head">
-              <h4>问题内容</h4>
+              <h4 id="cs-problem-body-title">问题内容</h4>
             </div>
             <div class="customer-service-problem-content" data-cs-problem-content></div>
             <section class="customer-service-ai-block" data-cs-ai-block hidden aria-label="AI 建议回复">
@@ -204,9 +204,9 @@
             </div>
           </div>
         </section>
-        <aside class="customer-service-problem-side">
+        <aside class="customer-service-problem-side" tabindex="0" aria-labelledby="cs-problem-meta-title">
           <div class="customer-service-problem-section">
-            <h4>关键信息</h4>
+            <h4 id="cs-problem-meta-title">关键信息</h4>
             <div class="customer-service-problem-meta customer-service-problem-meta--compact" data-cs-problem-meta></div>
           </div>
         </aside>

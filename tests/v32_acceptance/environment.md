@@ -36,3 +36,21 @@ E2E 显式 reset 必须在所有参与者退出并转存旧证据后执行：它
 该入口还会从已登录 Console 实际 `window.open` 设置 HTML 资源，验证响应 CSP `sandbox allow-scripts`、顶层 `window.origin=null`，以及访问 `opener.document`、`document.cookie` 均被浏览器以 `SecurityError` 拒绝；不把 iframe 属性单独视为顶层资源隔离证明。
 
 全部参与者结束后执行 `bash tests/v32_acceptance/isolated_environment.sh stop`，确认没有本任务子进程，再卸载 `/tmp/boyi-v32-tmp` 绑定并移除本任务临时目录。保留验收报告和交付工件后清理临时运行数据。此文档及入口不在临时目录，清理后仍可重建。
+
+## Console 首屏、目录故障与页签验收
+
+在新建且专用的上述合成库完成迁移和管理夹具准备后，依次运行以下检查。运行器会写入同名结果文件，复测前请将上轮产物转存到独立目录。
+
+```sh
+bash tests/v32_acceptance/isolated_environment.sh run --database v32_e2e_test python -m tests.v32_acceptance.browser_performance --scope-only
+bash tests/v32_acceptance/isolated_environment.sh run --database v32_e2e_test python -m tests.v32_acceptance.browser_performance
+bash tests/v32_acceptance/isolated_environment.sh run --database v32_e2e_test python -m tests.v32_acceptance.navigation_probe
+```
+
+- 自动化页的首个 GET 只返回框架。直接打开时，浏览器与静态资源并行请求同一个地址，带上 `X-Boyi-Automation-List: 1`。这个请求使用当前管理员身份，重新读取签名目录和权限。后台的 `assemble_ms` 统计任务组装，`render_ms` 统计模板渲染。插件包解析结果仅在当前读取范围内复用。真实执行前的状态、版本和权限校验保持生效。
+- 性能检查登录四个独立管理员，每批最多四人并发，共三十次冷开，每次要求五十个合成实例。命中门槛需同时满足加载骨架和真实列表容器的 P95 各不超过 1000 ms、列表和操作控件可用 P95 不超过 1500 ms。原脚本的 shell 观察真实列表容器，现由 list_container 单独保留原门槛。另用页签探针测量二十次切换，P95 不超过 200 ms。以最近秩法取分位数，单次失败或样本不足都不能算通过。
+- 浏览器按帧记录骨架、列表容器和监听器绑定时刻。每个实例的卸载按钮必须可启用、有实际点击监听器并脱离 `inert`。探针只观察绑定，绝不触发卸载。`list_response_end_ms` 是实时列表请求完成时刻，`dom_and_bind_ms` 包含解析、插入页面和初始化控件的耗时。换用事件委托时同步更新探针，并保留真实交互验收。
+- 业务账号与问题件处理页首个 GET 只返回框架。第二次 GET 带 `X-Boyi-Account-Page: 1`，保留原路径、查询参数和登录验证。账号不可用、已过期或内容异常时不呈现业务控件。401 提示重新登录，403 显示权限不足。临时故障使用现有退避逻辑，切走页面时取消读取。运行 `console/tests/test_deferred_directory.py` 校验成功、失败和横屏交互。
+- 检查静态资源时使用全新浏览器上下文冷开同一典型页面，再在该上下文打开第二页测缓存。拦截请求会禁用 Chromium HTTP 缓存，缓存检查需在断网环境中单独运行。使用资源计时的 `transferSize` 统计每次实际传输量，保留 `encodedBodySize` 供核对。常见页面无需预载完整中文字体，含生僻字的地址和打印内容仍可触发完整字体回退。
+
+前端探针、模拟目录和测试数据库只证明隔离环境内的行为。应分别报告页面框架、后续数据接口和实际操作的结果，并记录是否同时运行了其他浏览器或编译任务。

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from contextlib import suppress
 from pathlib import Path
 
+import psutil
 from starlette.responses import JSONResponse
 
 from shared import read_performance as metrics
 from shared.contracts import api_failure
+from shared.worker_capacity import available_mib
 
 
 class ReadMiddleware:
@@ -79,6 +82,31 @@ def _memory():
             key, value, _ = entry.split()
             values[key[:-1] + "_kib"] = int(value)
     values["majflt"] = int(Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[9])
+    available = available_mib()
+    if available is not None:
+        values["available_kib"] = available * 1024
+    with suppress(OSError, ValueError, IndexError):
+        with Path("/proc/self/smaps_rollup").open() as rollup:
+            for line in rollup:
+                if line.startswith("Pss:"):
+                    values["Pss_kib"] = int(line.split()[1])
+                    break
+    with suppress(psutil.Error):
+        children = psutil.Process().children(recursive=True)
+        total = browsers = 0
+        complete = True
+        for child in children:
+            try:
+                rss = child.memory_info().rss // 1024
+                total += rss
+                if child.name().lower().startswith(("chrome", "chromium", "headless_shell")):
+                    browsers += rss
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.Error:
+                complete = False
+        if complete:
+            values.update(children_rss_kib=total, browser_rss_kib=browsers)
     return values
 
 
@@ -92,7 +120,11 @@ async def sample_loop():
             with suppress(OSError, ValueError, IndexError):
                 current = await asyncio.to_thread(_memory)
                 if previous:
-                    values = {k: v if k.endswith("_kib") else v - previous[k] for k, v in current.items()}
+                    values = {k: v if k.endswith("_kib") else v - previous[k] for k, v in current.items()
+                              if k.endswith("_kib") or k in previous}
+                    if "pswpin" in values and "pswpout" in values:
+                        pages = values["pswpin"] + values["pswpout"]
+                        values["swap_pressure"] = int(pages * os.sysconf("SC_PAGE_SIZE") >= 32 * 1024 * 1024)
                     metrics.emit({"loop_lag_max_ms": round(peak * 1000, 1), **values})
                 previous = current
             peak = 0

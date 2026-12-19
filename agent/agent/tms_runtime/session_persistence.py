@@ -9,6 +9,7 @@ import subprocess
 import sys
 import uuid
 
+from agent.tms_runtime.browser_capacity import BrowserBusy, browser_slot
 from agent.tms_runtime.session_support import *  # noqa: F403
 from shared.runtime_events import publish_tms_session_alert
 
@@ -387,6 +388,17 @@ class SessionPersistenceMixin:
                 "该账号已有登录操作正在执行；本次请求未排队。",
             )
 
+        # Reserve in the parent. Each staged worker is a separate process and
+        # cannot see the browser count of the other accounts.
+        try:
+            with browser_slot(timeout=0):
+                return self._run_login_worker(action, code)
+        except BrowserBusy as exc:
+            raise TMSAuthStateError("BLOCKED_LOGIN", str(exc)) from exc
+        finally:
+            self._login_operation_lock.release()
+
+    def _run_login_worker(self, action: str, code: str) -> dict[str, Any]:
         token = uuid.uuid4().hex
         stage_dir = self._state_dir / ".login_ops" / token
         epoch = -1
@@ -468,7 +480,6 @@ class SessionPersistenceMixin:
                 if self._active_login_token == token:
                     self._active_login_token = None
             self._discard_login_stage(stage_dir)
-            self._login_operation_lock.release()
 
     def clear(self) -> dict[str, Any]:
         with self._lock:

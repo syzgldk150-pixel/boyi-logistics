@@ -74,19 +74,31 @@ def execute(args, manager):
             args.scope = changed[0] if len(changed) == 1 else "shared"
         try:
             with manager.platform.watch_memory():
-                result = manager.run(args.sha, args.scope, rollback=rollback)
-        except Exception:
-            # Only a verified *already active* owner may finish a lost ACK.
-            # A failed or interrupted transfer remains fenced for inspection.
-            if (not getattr(manager, "record", None)
-                    or manager.record["phase"] not in ("activating", "routing", "committed")):
-                raise
-            result = manager.resolve()
-            if result["phase"] != "complete":
-                raise ReleaseBlocked("activation_declined_incumbent_restored")
-    if manager.platform.minimum_mib is not None:
-        print(f"slot_minimum_mib={manager.platform.minimum_mib}")
-    if "handover_ms" in result:
+                try:
+                    result = manager.run(args.sha, args.scope, rollback=rollback)
+                except Exception:
+                    # Only a verified *already active* owner may finish a lost ACK.
+                    # A failed or interrupted transfer remains fenced for inspection.
+                    if (not getattr(manager, "record", None)
+                            or manager.record["phase"] not in ("activating", "routing", "committed")):
+                        raise
+                    result = manager.resolve()
+                    if result["phase"] != "complete":
+                        raise ReleaseBlocked("activation_declined_incumbent_restored")
+        finally:
+            if manager.platform.minimum_mib is not None:
+                print(f"slot_minimum_mib={manager.platform.minimum_mib}")
+            for key, value in manager.platform.memory_stats.items():
+                print(f"slot_memory {key}={value}")
+            for phase, elapsed in manager.timings.items():
+                print(f"release_timing phase={phase} elapsed_ms={elapsed}")
+        # Post-activation memory pressure cannot justify duplicating work.
+        # Preserve the confirmed registry and distinguish the failed budget.
+        if result["phase"] == "complete" and manager.platform.low_memory.is_set():
+            print("slot_memory_acceptance=failed")
+    if result.get("scope") in ("agent", "console", "shared"):
+        print("slot_scope=" + result["scope"])
+    if args.operation != "resolve" and "handover_ms" in result:
         print(f"release_timing phase=handover elapsed_ms={result['handover_ms']}")
     print("slot_transaction=" + result["phase"])
     print("slot_registry=" + hashlib.sha256(manager.registry.read_bytes()).hexdigest())

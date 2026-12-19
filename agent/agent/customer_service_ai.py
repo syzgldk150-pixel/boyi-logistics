@@ -705,6 +705,11 @@ class CustomerServiceAIService:
                 "totals": {"cases": sum(row["recent_cases"] for row in scenarios), "adopted": adopted, "edited": edited,
                            "adoption_rate": None if not adopted + edited else round(adopted / (adopted + edited), 2)}}
 
+    @staticmethod
+    def _scenario(row):
+        return {"id": row["scenario_id"], "name": row["name"], "tier": row["scenario_tier"],
+                "locked": bool(row["locked"])}
+
     async def status(self, keys: Sequence[Sequence[str]]) -> list[dict[str, Any]]:
         normalized = [problem_key(*item) for item in keys]
         latest = await asyncio.to_thread(self._repository.latest_suggestions, normalized)
@@ -712,8 +717,7 @@ class CustomerServiceAIService:
         rows = []
         for key, row in latest.items():
             rows.append({"account_id": key[0], "external_id": key[1], "source_direction": key[2],
-                         "scenario": {"id": row["scenario_id"], "name": row["name"], "tier": row["scenario_tier"],
-                                      "locked": bool(row["locked"])}, "auto_reply": auto.get(key)})
+                         "scenario": self._scenario(row), "auto_reply": auto.get(key)})
         return rows
 
     # ---- Overview “待确认” (2026-12-04: read live, the same query as the problem page) ----
@@ -730,8 +734,10 @@ class CustomerServiceAIService:
                   "problem_type", "problem_text", "status", "registered_at", "updated_at")
         items = [{field: record.get(field) for field in fields} for record in waiting[:int(limit)]]
         with read_metrics.stage("db_ms"):
-            scenarios = {(row["account_id"], row["external_id"], row["source_direction"]): row["scenario"]
-                         for row in await self.status([_key(item) for item in items])} if items else {}
+            # The overview only displays the scenario, not auto-reply state.
+            keys = [problem_key(*_key(item)) for item in items]
+            latest = await asyncio.to_thread(self._repository.latest_suggestions, keys) if keys else {}
+            scenarios = {key: self._scenario(row) for key, row in latest.items()}
         for item in items:
             item["ai_scenario"] = scenarios.get(_key(item))
         return {"total": len(waiting), "items": items, "failures": list(result.get("failures") or [])}

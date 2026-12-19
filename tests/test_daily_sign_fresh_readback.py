@@ -362,3 +362,37 @@ def test_bitable_readback_rejects_extra_or_paginated_records() -> None:
             },
             identity_field="运单编号",
         )
+
+
+def test_each_load_uses_one_connection_and_fresh_schema_validation(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from tools import daily_sign_store as store
+
+    def connection(names):
+        cursor, db = Mock(), Mock()
+        db.cursor.return_value = nullcontext(cursor)
+        cursor.fetchall.side_effect = lambda: (
+            [{"TABLE_NAME": name} for name in names]
+            if "information_schema.TABLES" in cursor.execute.call_args.args[0] else []
+        )
+        return db, cursor
+
+    ready, queries = connection(store.REQUIRED_TABLES)
+    broken, failure = connection(store.REQUIRED_TABLES - {"daily_sign_ledger"})
+    factory = Mock(side_effect=[ready, broken])
+    monkeypatch.setattr(store, "_daily_sign_connect", factory)
+    assert store.load_daily_sign_state(tracking_numbers=[])["arrival_source_proof"]["complete"] is False
+    assert factory.call_count == 1
+    schema_query, *data_queries = queries.execute.call_args_list
+    assert set(schema_query.args[1]) == store.REQUIRED_TABLES
+    assert "information_schema.TABLES" in schema_query.args[0] and data_queries
+    assert all("information_schema" not in q.args[0] for q in data_queries)
+    assert ready.rollback.call_count == 2
+    ready.close.assert_called_once()
+    with pytest.raises(RuntimeError, match="daily_sign_ledger"):
+        store.load_daily_sign_state()
+    assert factory.call_count == 2
+    failure.execute.assert_called_once()
+    broken.rollback.assert_called_once()
+    broken.close.assert_called_once()

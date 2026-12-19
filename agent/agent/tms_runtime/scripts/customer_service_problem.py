@@ -8,10 +8,13 @@ import json
 import mimetypes
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
+from shared import read_performance as metrics
 from agent.tms_runtime.account_contracts import PRICE_SESSION_PROFILE
 from agent.tms_runtime.scripts.receipts_sync import _resolve_login_site_code_from_user_info
 
@@ -433,14 +436,42 @@ def _ronghui_menu_headers() -> dict[str, str]:
     }
 
 
+_menu_read = ContextVar("ronghui_menu_read", default=None)
+
+
+@contextmanager
+def menu_read_scope(session: Any):
+    """Reuse a menu only inside a single account's read-only request."""
+    token = _menu_read.set((session, {}))
+    try:
+        yield
+    finally:
+        _menu_read.reset(token)
+
+
 def _resolve_ronghui_page_context(session: Any, menu_text: str) -> dict[str, str]:
+    scope = _menu_read.get()
+    cache = scope[1] if scope and scope[0] is session else {}
+    if menu_text not in cache:
+        cache[menu_text] = _load_ronghui_page_context(session, menu_text, cache)
+    return cache[menu_text]
+
+
+def _load_ronghui_menu(session: Any) -> list[dict[str, Any]]:
     if hasattr(session, "request"):
-        response = session.request("POST", RONGHUI_MENU_URL, headers=_ronghui_menu_headers(), timeout=20)
+        response = metrics.measured_read(session.request, "POST", RONGHUI_MENU_URL, headers=_ronghui_menu_headers(), timeout=20)
     else:
-        response = session.post(RONGHUI_MENU_URL, headers=_ronghui_menu_headers(), timeout=20)
-    payload = _response_json(response, label="融辉菜单")
+        response = metrics.measured_read(session.post, RONGHUI_MENU_URL, headers=_ronghui_menu_headers(), timeout=20)
+    return _menu_nodes(_response_json(response, label="融辉菜单"))
+
+
+def _load_ronghui_page_context(session: Any, menu_text: str, cache: dict) -> dict[str, str]:
+    if None not in cache:
+        nodes = _load_ronghui_menu(session)
+        if nodes:
+            cache[None] = nodes
     candidates: list[tuple[str, str]] = []
-    for node, path in _walk_menu(_menu_nodes(payload)):
+    for node, path in _walk_menu(cache.get(None, [])):
         text = _clean_text(node.get("text") or node.get("name") or node.get("title"))
         url = _clean_text(node.get("url") or node.get("href"))
         if not url or "/widget/home" not in url:
@@ -458,7 +489,7 @@ def _resolve_ronghui_page_context(session: Any, menu_text: str) -> dict[str, str
         raise CustomerServiceProblemError("AMBIGUOUS_PAGE_CONTEXT", f"融辉菜单匹配到多个 {menu_text} 页面，停止猜测。")
 
     page_url = unique_urls[0]
-    page_response = session.get(page_url, timeout=20)
+    page_response = metrics.measured_read(session.get, page_url, timeout=20)
     if hasattr(page_response, "raise_for_status"):
         page_response.raise_for_status()
     html = str(getattr(page_response, "text", "") or "")
@@ -656,8 +687,8 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
         direction=RONGHUI_QUERY_DIRECTIONS.get(menu_text, direction),
         login_site_code=login_site_code,
     )
-    response = session.post(
-        grid_url,
+    response = metrics.measured_read(
+        session.post, grid_url,
         data=query_payload,
         headers=_ronghui_headers(page_context, content_type="application/x-www-form-urlencoded; charset=UTF-8"),
         timeout=RONGHUI_QUERY_TIMEOUT_SECONDS,
@@ -1127,8 +1158,8 @@ def _yunda_post_json(
     preserve_empty: bool = False,
 ) -> Any:
     request_data = dict(data) if preserve_empty else _compact_yunda_payload(data)
-    response = session.post(
-        url,
+    response = metrics.measured_read(
+        session.post, url,
         data=request_data,
         headers=_yunda_headers(referer),
         timeout=30,

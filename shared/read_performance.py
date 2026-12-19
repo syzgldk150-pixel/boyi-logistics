@@ -1,4 +1,4 @@
-"""Bounded, query-free diagnostics for the interactive read routes only."""
+"""Bounded, query-free diagnostics for interactive reads and worker activity."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import re
 import threading
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -31,8 +31,81 @@ _ROUTES = {
     "/health": "health",
 }
 _current = contextvars.ContextVar("interactive_read", default=None)
+_worker = contextvars.ContextVar("measured_read_stage", default=None)
 _events = queue.Queue(maxsize=2048)
 _started = False
+_counters = Counter()
+_counter_lock = threading.Lock()
+
+
+def count(name: str, amount: int = 1) -> None:
+    """Only process-level counts. Never accept user or resource identifiers."""
+    if not _started or name not in _COUNTERS:
+        return
+    with _counter_lock:
+        _counters[name] += amount
+
+
+_COUNTERS = frozenset({
+    "pool_new", "pool_reused", "pool_idle_ping", "pool_drop",
+    "driver_print_empty", "driver_sign_empty", "driver_print_claimed", "driver_sign_claimed",
+    "ocr_accepted", "ocr_finished", "ocr_handler_errors", "ocr_http_attempts", "ocr_http_retries",
+    "ocr_http_failures", "ocr_http_ms", "ocr_wait_ms", "ocr_run_ms", "ocr_memory_pause",
+    "summary_inline_pages", "summary_skipped_pages", "browser_busy", "browser_started",
+})
+
+
+def _take_counters():
+    with _counter_lock:
+        values = dict(_counters)
+        _counters.clear()
+        return values
+
+
+class PhaseTimer:
+    """Durations only, with a fixed category supplied by the Direct dispatcher."""
+
+    def __init__(self, group):
+        self.event = {"direct_group": group}
+        self._phase, self._at = "wait", time.monotonic()
+
+    def next(self, phase):
+        now = time.monotonic()
+        self.event[self._phase + "_ms"] = round((now - self._at) * 1000, 1)
+        self._at, self._phase = now, phase
+
+    def finish(self):
+        self.next("done")
+        emit(self.event)
+
+
+def measured_worker(name, function, *args, **kwargs):
+    """Capture only a numeric stage of this read when crossing a thread boundary."""
+    record = _current.get()
+
+    def run():
+        token = _current.set(record)
+        worker_token = _worker.set(name.removesuffix("_ms"))
+        try:
+            with stage(name):
+                return function(*args, **kwargs)
+        finally:
+            _worker.reset(worker_token)
+            _current.reset(token)
+    return run
+
+
+def measured_read(function, /, *args, **kwargs):
+    """Count upstream attempts per worker without collecting URLs or payloads."""
+    record, prefix = _current.get(), _worker.get()
+    if record is None or prefix is None:
+        return function(*args, **kwargs)
+    key = prefix + "_requests"
+    record[key] = record.get(key, 0) + 1
+    with stage(prefix + "_http_ms"):
+        return function(*args, **kwargs)
+
+
 MAX_DAY_BYTES = 8 * 1024 * 1024
 
 
@@ -121,6 +194,9 @@ def _writer(directory):
         try:
             if time.monotonic() >= end:
                 end = time.monotonic() + 60
+                counters = _take_counters()
+                if counters:
+                    _write(directory, {"counters": counters})
                 previous, samples = samples, defaultdict(lambda: deque(maxlen=4096))
                 for route, times in previous.items():
                     values = sorted(times)

@@ -65,13 +65,50 @@ async def run_browser(management, console, *, samples_per_module=30, verify_sear
             page = await context.new_page()
             page.on("pageerror", lambda error: with_errors.append(str(error)))
             await page.add_init_script("""(() => {
-              window.__v32 = {shell_ms: null, list_ms: null};
+              // Observe actual listener registration without clicking destructive actions.
+              const clicks = new WeakMap();
+              const proto = EventTarget.prototype;
+              const add = proto.addEventListener, remove = proto.removeEventListener;
+              proto.addEventListener = function(type, callback, ...options) {
+                const result = add.call(this, type, callback, ...options);
+                if (type === 'click' && callback && this instanceof HTMLButtonElement &&
+                    this.dataset.extensionAction === 'uninstall') {
+                  if (!clicks.has(this)) clicks.set(this, new Set());
+                  clicks.get(this).add(callback);
+                }
+                return result;
+              };
+              proto.removeEventListener = function(type, callback, ...options) {
+                const result = remove.call(this, type, callback, ...options);
+                if (type === 'click') clicks.get(this)?.delete(callback);
+                return result;
+              };
+              const marks = window.__v32 = {shell_ms: null, container_ms: null, list_ms: null};
+              const visible = el => el && el.getClientRects().length && el.getBoundingClientRect().width > 0;
               const check = () => {
+                if (marks.shell_ms === null && visible(document.querySelector('[data-automation-loading]'))) {
+                  marks.shell_ms = performance.now();
+                }
                 const root = document.querySelector('[data-management-module]');
-                if (root && root.getBoundingClientRect().width > 0 && window.__v32.shell_ms === null) window.__v32.shell_ms = performance.now();
-                const instances = document.querySelectorAll('[data-plugin-instance]').length;
-                const buttons = document.querySelectorAll('[data-extension-action="uninstall"]:not([disabled])').length;
-                if (instances >= 50 && buttons >= 50 && document.documentElement.dataset.pluginConfigurationDelegated === 'true' && window.__v32.list_ms === null) window.__v32.list_ms = performance.now();
+                if (visible(root)) {
+                  if (marks.container_ms === null) marks.container_ms = performance.now();
+                  const instances = root.querySelectorAll('[data-plugin-instance]');
+                  if (instances.length === 50 && !root.closest('[inert]') && [...instances].every(instance => {
+                    const button = instance.querySelector('[data-extension-action="uninstall"]:enabled');
+                    return button && !button.closest('[inert]') && clicks.get(button)?.size > 0;
+                  })) {
+                    marks.list_ms = performance.now();
+                    marks.bound_controls = instances.length;
+                    const request = performance.getEntriesByType('resource').find(entry =>
+                      entry.initiatorType === 'fetch' && new URL(entry.name).pathname === '/automations');
+                    if (request) {
+                      marks.list_fetch_start_ms = request.startTime;
+                      marks.list_response_end_ms = request.responseEnd;
+                      marks.dom_and_bind_ms = marks.list_ms - request.responseEnd;
+                    }
+                    return;
+                  }
+                }
                 requestAnimationFrame(check);
               };
               requestAnimationFrame(check);
@@ -105,7 +142,7 @@ async def run_browser(management, console, *, samples_per_module=30, verify_sear
                     await page.wait_for_function("document.querySelectorAll('[data-automation-task-row]:not([hidden])').length === 50")
                     row['search'] = {'query':query, 'unique_matches':1, 'no_match_count':0, 'cleared_count':50, 'status':'PASS'}
             except Exception as exc:
-                row["observed_dom"] = await page.evaluate("({marks: window.__v32, instances: document.querySelectorAll('[data-plugin-instance]').length, enabled_uninstall: document.querySelectorAll('[data-extension-action=uninstall]:not([disabled])').length, delegated: document.documentElement.dataset.pluginConfigurationDelegated})")
+                row["observed_dom"] = await page.evaluate("({marks: window.__v32, instances: document.querySelectorAll('[data-plugin-instance]').length, enabled_uninstall: document.querySelectorAll('[data-extension-action=uninstall]:not([disabled])').length})")
                 row["error"] = type(exc).__name__ + ": " + str(exc).splitlines()[0]
                 row["elapsed_ms"] = (time.monotonic() - started) * 1000
                 await page.screenshot(path=str(TASK_ENV / f"browser-failure-{module}-{index}.png"), full_page=False)
@@ -134,6 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope-only", action="store_true", help="Independently verify module ownership through real HTTP/DOM; does not evaluate performance")
     options = parser.parse_args()
+    TASK_ENV.mkdir(parents=True, exist_ok=True)
     with ManagementFixture() as management:
         seeded = management.seed_instances()
         fault_canaries = [] if options.scope_only else asyncio.run(management.verify_fault_injection())
@@ -149,8 +187,8 @@ def main():
                     valid = valid and len(set(row.get("automation_ids", []))) == 50
                     valid = valid and row.get('search', {}).get('status') == 'PASS'
                     identities.extend(row.get("automation_ids", []))
-                valid = valid and len(set(identities)) == 150
-                result = {"status": "PASS" if valid else "FAIL", "scope": "Actual signed Agent module filter and three Console DOM pages; excludes performance, which has a separate unchanged threshold gate",
+                valid = valid and len(set(identities)) == 50 * len(PATHS)
+                result = {"status": "PASS" if valid else "FAIL", "scope": "Actual signed Agent module filter and configured Console DOM pages; excludes performance, which has a separate unchanged threshold gate",
                     "raw_samples": rows, "page_errors": errors, "agent_requests": management.requests,
                     "synthetic_instances": seeded, "browser": version}
                 (TASK_ENV / "module-scope.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -161,6 +199,9 @@ def main():
                 selected = [row for row in rows if row["module"] == module]
                 results[module] = {
                     "shell": distribution(selected, "shell_ms", 1000),
+                    # The historical shell probe observed the actual list container.
+                    # Keep its original gate alongside the earlier loading indicator.
+                    "list_container": distribution(selected, "container_ms", 1000),
                     "list_and_controls": distribution(selected, "list_ms", 1500),
                 }
                 if len(selected) < 30:

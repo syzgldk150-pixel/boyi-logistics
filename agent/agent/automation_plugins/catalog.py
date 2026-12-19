@@ -8,7 +8,8 @@ from shared.orchestration_repository_support import _json_hash
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Sequence
+from collections.abc import Mapping
+from typing import Any, Callable, Sequence
 
 from agent.automation_plugins.code_owned_fields import code_owned_config_fields
 from agent.automation_plugins.connector_compatibility import (
@@ -64,7 +65,7 @@ def _display_manifest(version):
         )
     manifest = AutomationPluginManifestV2.from_mapping(version.manifest)
     contract = ServiceV2ProjectContract.from_manifest(manifest)
-    result = manifest, contract
+    result = manifest, contract, manifest.to_mapping(), manifest.manifest_sha256
     if cache is not None:
         cache[key] = result
     return result
@@ -173,7 +174,9 @@ def _canonical_digest(value: Any) -> str:
 def _snapshot_execution_metadata(
     snapshot: RuntimeGenerationSnapshot,
 ) -> dict[str, Any]:
-    metadata = copy.deepcopy(dict(snapshot.execution_metadata))
+    # This private view is only read during validation. Copy each exposed
+    # subtree at the capability/contract boundary, never the entire tree twice.
+    metadata = dict(snapshot.execution_metadata)
     if set(metadata) != _EXECUTION_METADATA_FIELDS:
         raise PluginConflictError("committed generation execution metadata is not closed")
     if snapshot.runtime_model is PluginRuntimeModel.SERVICE_V2:
@@ -281,19 +284,18 @@ def _committed_execution_metadata(entry: PluginCatalogEntry) -> dict[str, Any]:
         entry.governance_anchor
     ):
         raise PluginConflictError("committed governance anchor differs from its signed manifest")
+    # Private comparison only. No descriptor leaves this validation step.
     expected_runtime_descriptor = {
-        "runtime": copy.deepcopy(dict(entry.runtime)),
+        "runtime": dict(entry.runtime),
         # The installed package's signed bytes are the comparison authority.
         # Schema-v1 packages omitted the now-explicit broker ``effect`` field;
         # manifest parsing projects that omission to a conservative write only
         # for execution, never for immutable-descriptor equality.
-        "runtime_permissions": copy.deepcopy(
-            dict(entry.signed_runtime_permissions)
-        ),
-        "account_roles": [copy.deepcopy(dict(item)) for item in entry.account_roles],
-        "resource_roles": [copy.deepcopy(dict(item)) for item in entry.resource_roles],
+        "runtime_permissions": dict(entry.signed_runtime_permissions),
+        "account_roles": [dict(item) for item in entry.account_roles],
+        "resource_roles": [dict(item) for item in entry.resource_roles],
         "install_metadata": {
-            **copy.deepcopy(dict(entry.install_metadata)),
+            **dict(entry.install_metadata),
             "install_root": entry.install_root,
         },
     }
@@ -313,13 +315,11 @@ def project_capability_from_snapshot(
     """Build the only executable capability from an immutable committed snapshot."""
 
     committed = _snapshot_execution_metadata(snapshot)
-    descriptor = copy.deepcopy(dict(committed["runtime_descriptor"]))
+    descriptor = committed["runtime_descriptor"]
     runtime_permissions = copy.deepcopy(dict(descriptor["runtime_permissions"]))
     broker_operations = runtime_permissions.get("broker_operations")
     if isinstance(broker_operations, list):
-        normalized_operations: list[object] = []
-        for operation in broker_operations:
-            normalized = copy.deepcopy(operation)
+        for normalized in broker_operations:
             if isinstance(normalized, dict) and set(normalized) == {
                 "operation",
                 "action",
@@ -329,8 +329,6 @@ def project_capability_from_snapshot(
                 # Their immutable descriptor was verified above; execution
                 # alone conservatively projects the missing effect as write.
                 normalized["effect"] = "write"
-            normalized_operations.append(normalized)
-        runtime_permissions["broker_operations"] = normalized_operations
     capability = copy.deepcopy(dict(committed["action_contract"]))
     capability["name"] = f"automation.{snapshot.automation_id}.run"
     capability["_plugin_runtime"] = {
@@ -374,7 +372,7 @@ def _entry_from_project(
     project_configuration: AutomationProjectConfigurationPort | None = None,
 ) -> PluginCatalogEntry:
     version = project.active_version
-    manifest, service_contract = _display_manifest(version)
+    manifest, service_contract, manifest_projection, digest = _display_manifest(version)
     account_roles = service_contract.account_roles
     resource_roles = service_contract.resource_roles
     allowed_entrypoints = service_contract.allowed_entrypoints
@@ -395,7 +393,6 @@ def _entry_from_project(
     project_full_auto_allowed = True
     provided_services = manifest.provided_services
     required_services = manifest.required_services
-    manifest_projection = manifest.to_mapping()
     service_contracts = {
         "provides": manifest_projection["provides"],
         "requires": manifest_projection["requires"],
@@ -408,7 +405,7 @@ def _entry_from_project(
         raise PluginConflictError("persisted plugin_id does not match its manifest")
     if manifest.version != version.version:
         raise PluginConflictError("persisted plugin version does not match its manifest")
-    if manifest.manifest_sha256 != version.manifest_sha256:
+    if digest != version.manifest_sha256:
         raise PluginConflictError("persisted plugin manifest digest is invalid")
     if not isinstance(version.trust_source, PluginTrustSource):
         raise PluginConflictError("persisted plugin trust source is invalid")

@@ -580,6 +580,26 @@
     });
   }
 
+  function positionAccountMenu() {
+    const menu = page.querySelector(".automation-account-menu[open]");
+    if (!menu || !page.isConnected) {
+      window.removeEventListener("resize", positionAccountMenu);
+      window.removeEventListener("scroll", positionAccountMenu, true);
+      return;
+    }
+    const panel = menu.querySelector(".automation-account-menu-panel");
+    const anchor = menu.querySelector("summary").getBoundingClientRect();
+    const nav = document.querySelector("[data-mobile-bottom-nav]")?.getBoundingClientRect();
+    const gap = 8;
+    const bottom = (nav?.height ? nav.top : window.innerHeight) - gap;
+    const { width, height } = panel.getBoundingClientRect();
+    const below = anchor.bottom + gap;
+    const above = anchor.top - height - gap;
+    const top = below + height <= bottom ? below : above;
+    panel.style.top = Math.max(gap, Math.min(top, bottom - height)) + "px";
+    panel.style.left = Math.max(gap, Math.min(anchor.right - width, document.documentElement.clientWidth - width - gap)) + "px";
+  }
+
   function accountFilterFromUrl() {
     return new URLSearchParams(window.location.search).get("system") || "";
   }
@@ -927,11 +947,20 @@
     closeOpenDetailsExcept(event.target);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeOpenDetailsExcept(null);
+    if (event.key !== "Escape") return;
+    const trigger = page.querySelector(".automation-account-menu[open] > summary");
+    closeOpenDetailsExcept(null);
+    trigger?.focus({ preventScroll: true });
   });
   document.querySelectorAll(".automation-account-details, .automation-account-create-popover").forEach((details) => {
     details.addEventListener("toggle", () => {
       if (details.open) closeOpenDetailsExcept(details);
+      if (!details.classList.contains("automation-account-menu")) return;
+      if (details.open) {
+        window.addEventListener("resize", positionAccountMenu);
+        window.addEventListener("scroll", positionAccountMenu, true);
+      }
+      positionAccountMenu();
     });
   });
   window.addEventListener("popstate", () => {

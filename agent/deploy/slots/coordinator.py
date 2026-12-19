@@ -69,6 +69,23 @@ class Coordinator:
         self.registry = root / "current.json"
         self.journal = root / "handover.json"
         self.previous = root / "previous.json"
+        self.timings = {}
+        self._transfer = None
+
+    def _finish_handover(self):
+        # Use only a monotonic start observed by this controller for these
+        # exact candidates. A fresh recovery process cannot infer the gap.
+        if self._transfer is None or "handover_ms" in self.record:
+            return
+        epoch, boots, start = self._transfer
+        if epoch == self.record["epoch"] and boots == self.record["candidate_boots"]:
+            self.record["handover_ms"] = round((time.monotonic() - start) * 1000)
+        self._transfer = None
+
+    def _lap(self, phase):
+        now = time.monotonic_ns()
+        self.timings[phase] = (now - self._last_ns) // 1_000_000
+        self._last_ns = now
 
     def current(self):
         return identities(self.root, read_json(self.registry))
@@ -123,7 +140,10 @@ class Coordinator:
     def run(self, sha, scope, *, rollback=False):
         if scope not in (*SERVICES, "shared"):
             raise ReleaseBlocked("unknown_scope")
+        self.timings = {}
+        self._last_ns = time.monotonic_ns()
         before = self.check(scope)
+        self._lap("slot_check")
         services = SERVICES if scope == "shared" else (scope,)
         after = dict(before)
         epoch = max(x.epoch for x in before.values()) + 1
@@ -139,18 +159,23 @@ class Coordinator:
         self._record("preparing")
         started, gated = [], []
         activation_sent = False
-        transfer_start = None
+        self._transfer = None
         try:
             self.platform.prepare(before, after, services)
+            self._lap("slot_prepare")
             for key in services:
                 candidate = after[key]
                 self.platform.assert_inactive(candidate)
+                # Materializing the release may have consumed the headroom
+                # observed before prepare. Never journal an unstarted slot.
+                self.platform.check_resources(start=not started)
                 started.append(candidate)
                 self.record["started"].append(key)
                 self._record("preparing")
                 self.platform.start(candidate)
                 self._inspect(candidate, "standby")
                 self.platform.check_resources(start=False)
+                self._lap("slot_warm_" + key)
             self.record["candidate_boots"] = {k: self.status[after[k].address]["boot"] for k in services}
             self._record("ready")
             self.platform.preflight(scope)
@@ -163,12 +188,14 @@ class Coordinator:
             if "agent" in services:
                 self._same_channels(before, after)
             self._record("freezing")
-            transfer_start = time.monotonic()
+            self._lap("slot_preflight")
+            self._transfer = (epoch, self.record["candidate_boots"], time.monotonic())
             for key in freeze_order:
                 gated.append(before[key])
                 require_ready(self._do(before[key], "freeze"), "frozen")
             for old in gated:
                 self._inspect(old, "frozen")
+            self._lap("slot_freeze")
             if "console" in services:
                 require_ready(self._do(after["console"], "promote"), "prepared")
             if "agent" in services:
@@ -187,6 +214,7 @@ class Coordinator:
             self.platform.check_resources(start=False)
             # Never switch the public address to a standby. The stable Console
             # still gates requests while the new Agent takes ownership.
+            self._lap("slot_promote")
             self._record("activating")
             activation_sent = True
             for key in services:
@@ -195,6 +223,7 @@ class Coordinator:
                 require_ready(self._do(after[key], "activate"), "active", idle=False)
                 self._inspect(after[key], "active", idle=False)
             self._confirm_owner(before, after)
+            self._lap("slot_activate")
             self._record("routing")
             self.platform.route(after)
             self.platform.verify_route(after)
@@ -202,10 +231,13 @@ class Coordinator:
             atomic_json(self.registry, manifest(after))
             self._record("committed")
             self._do(before["console"], "thaw")
-            self.record["handover_ms"] = round((time.monotonic() - transfer_start) * 1000)
+            self._finish_handover()
+            self._lap("slot_route")
             self._record("draining")
             self.platform.verify_live(after)
+            self._lap("slot_verify")
             self._retire(before, services)
+            self._lap("slot_retire")
             self._record("complete")
             return self.record
         except BaseException:
@@ -386,6 +418,7 @@ class Coordinator:
             if observe(console, self.record["boots"]["console"]) == "frozen":
                 self._do(console, "thaw")
             self._inspect(console, "active", idle=False)
+            self._finish_handover()
             self._record("draining")
         self.platform.verify_live(after)
         remaining = []

@@ -43,7 +43,7 @@ def daily_sign_business_files(repository: Path) -> dict[str, bytes]:
         entries[f"payload/business/{name}.py"] = text.encode("utf-8")
     # Tracking normalization is a shared data identity rule, shipped verbatim.
     import ast
-    source = (repository/"agent/tools/phase7_mysql_store.py").read_text(encoding="utf-8")
+    source = (repository / "shared/waybill_codes.py").read_text(encoding="utf-8")
     names = {"_R_CHILD_TRACKING_RE", "_RONGHUI_NUMERIC_CHILD_TRACKING_RE", "_clean_text", "is_receipt_like_tracking", "is_child_like_tracking", "main_tracking_from_scan_code"}
     parts = []
     found = set()

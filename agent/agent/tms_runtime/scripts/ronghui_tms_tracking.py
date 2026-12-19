@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import closing
 from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
+from agent.tms_runtime.browser_capacity import browser_slot
 from agent.tms_runtime.scripts.browser_manager import TMSBrowserAuth, launch_browser
 from agent.tms_runtime.ronghui_user_context import RonghuiUserContextError, unique_ronghui_public_context
 from agent.tms_runtime.scripts.login_manager import TMSAuth
@@ -1346,6 +1348,7 @@ def _wait_bill_loaded(frame: Any, bill_code: str, *, timeout_ms: int) -> None:
     )
 
 
+@browser_slot()
 def _collect_page_tracking_rows(
     bill_code: str,
     *,
@@ -1354,8 +1357,8 @@ def _collect_page_tracking_rows(
     slow_mo_ms: int,
     timeout_ms: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    session = TMSAuth(profile=session_profile).login_and_get_session()
-    tracking_url = _resolve_widget_menu_url(session)
+    with closing(TMSAuth(profile=session_profile).login_and_get_session()) as session:
+        tracking_url = _resolve_widget_menu_url(session)
     p = browser = context = page = None
     try:
         p, browser, context, page = launch_browser(
@@ -1404,18 +1407,18 @@ def query_ronghui_tms_tracking(params: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "缺少运单号"}
     session_profile = _clean_str(params.get("session_profile")) or "default"
     try:
-        session = TMSAuth(profile=session_profile).login_and_get_session()
-        tracking_url = _resolve_widget_menu_url(session)
-        route_rows, child_rows, detail_row = _collect_api_tracking_rows(session, bill_code, tracking_url=tracking_url)
-        if not route_rows:
-            raise RonghuiTmsTrackingError("融辉 TMS 快件跟踪未返回扫描记录")
-        detail_row = _overlay_decrypted_detail(
-            session,
-            params=params,
-            bill_code=bill_code,
-            detail_row=detail_row,
-            tracking_url=tracking_url,
-        )
+        with closing(TMSAuth(profile=session_profile).login_and_get_session()) as session:
+            tracking_url = _resolve_widget_menu_url(session)
+            route_rows, child_rows, detail_row = _collect_api_tracking_rows(session, bill_code, tracking_url=tracking_url)
+            if not route_rows:
+                raise RonghuiTmsTrackingError("融辉 TMS 快件跟踪未返回扫描记录")
+            detail_row = _overlay_decrypted_detail(
+                session,
+                params=params,
+                bill_code=bill_code,
+                detail_row=detail_row,
+                tracking_url=tracking_url,
+            )
     except Exception as exc:
         return {"ok": False, "type": "ronghui_tms", "tracking_number": bill_code, "error": str(exc)}
 

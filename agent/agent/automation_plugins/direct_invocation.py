@@ -14,11 +14,21 @@ from typing import Any, Mapping
 
 from agent.orchestration.execution_resources import canonical_resource_write_locks, connector_write_locks, execution_keys_conflict, EXECUTION_ACTION_SCOPES, HOST_OPERATION_RESOURCE_KEYS
 from agent.orchestration.models import OperationType, OrchestrationError
+from shared import read_performance as metrics
+from shared.worker_capacity import available_mib, parallel_limit
 from shared.automation_project_authorization import canonical_sha256
 from shared.execution_resource_journal import EXECUTION_RESOURCE_KEYS
-from shared.plugin_invocation_repository import TERMINAL_INVOCATION_STATUSES, invocation_write_receipts
+from shared.plugin_invocation_repository import (
+    PUBLIC_INVOCATION_FIELDS, TERMINAL_INVOCATION_STATUSES, invocation_write_receipts,
+)
 from shared.redaction import redact_text
 from shared.async_work import drain_future, drain_thread as _preflight_thread
+
+
+_BULK_SYNCS = frozenset({
+    "sync_daily_should_sign_v2", "sync_site_send_list_v2", "sync_arrive_list_v2",
+    "sync_delivery_status_v2", "sync_daily_send_orders_v2", "sync_self_pickup_should_sign_v2",
+})
 
 
 @dataclass(frozen=True)
@@ -31,13 +41,7 @@ class InvocationVerificationRequest:
 
 
 def public_invocation(row: Mapping[str, Any]) -> dict[str, Any]:
-    result = {
-        key: row.get(key) for key in (
-            "invocation_id", "request_id", "automation_id", "plugin_id", "plugin_version",
-            "generation", "operation", "source", "status", "error_code", "error_summary",
-            "started_at", "finished_at",
-        )
-    }
+    result = {key: row.get(key) for key in PUBLIC_INVOCATION_FIELDS}
     for key in ("started_at", "finished_at"):
         if isinstance(result[key], datetime):
             value = result[key]
@@ -154,8 +158,14 @@ class DirectPluginInvocationService:
         """Keep this accepted request cancellable without occupying a run slot."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.resource_wait_seconds
+        with self._lock:
+            bulk = self._active.get(call_id, {}).get("bulk", False)
+
+        def admission_state():
+            return self._hold(), available_mib() if bulk else None
+
         while True:
-            held = await _preflight_thread(self._hold)
+            held, free = await _preflight_thread(admission_state)
             with self._lock:
                 current = self._active.get(call_id)
                 if current is None or current.get('cancel_requested'):
@@ -163,7 +173,11 @@ class DirectPluginInvocationService:
                 if self._closed or held is not False:
                     raise OrchestrationError('PLUGIN_RELEASE_HELD', '系统正在更新，本次等待已结束')
                 running = [item for identity, item in self._active.items() if identity != call_id and item['admitted']]
-                busy = (bool(current['account_ids'] & self._changing_accounts)
+                bulk_busy = bulk and (
+                    sum(bool(item.get("bulk")) for item in running)
+                    >= parallel_limit(self.max_concurrency, free)
+                )
+                busy = (bulk_busy or bool(current['account_ids'] & self._changing_accounts)
                     or len(running) >= self.max_concurrency
                     or any(execution_keys_conflict(left, right) for item in running
                            for left in item['keys'] for right in current['keys']))
@@ -175,8 +189,10 @@ class DirectPluginInvocationService:
             if remaining <= 0:
                 raise OrchestrationError('EXECUTION_RESOURCE_BUSY', '等待空闲资源超时，本次尚未开始执行，请稍后重试')
             try:
-                await asyncio.wait_for(self._operation_changed.wait(), remaining)
+                await asyncio.wait_for(self._operation_changed.wait(), min(remaining, 1.0) if bulk_busy else remaining)
             except asyncio.TimeoutError as exc:
+                if bulk_busy and loop.time() < deadline:
+                    continue  # Memory can recover without a local job finishing.
                 raise OrchestrationError('EXECUTION_RESOURCE_BUSY', '等待空闲资源超时，本次尚未开始执行，请稍后重试') from exc
 
     async def _mark_running(self, call_id: str) -> None:
@@ -362,6 +378,7 @@ class DirectPluginInvocationService:
                 rejected = rejected or self._closed
                 if not rejected and stored["invocation_id"] == row["invocation_id"]:
                     self._active[row["invocation_id"]] = {"keys": keys, "account_ids": account_ids,
+                        "bulk": row.get("plugin_id") in _BULK_SYNCS,
                         "automation_id": row.get("automation_id"), "operation": row["operation"], "task": None, "admitted": False}
             if stored["invocation_id"] != row["invocation_id"]:
                 return self._public(stored)
@@ -448,8 +465,11 @@ class DirectPluginInvocationService:
         call_id = row["invocation_id"]
         resource_token = EXECUTION_RESOURCE_KEYS.set(keys)
         action_token = EXECUTION_ACTION_SCOPES.set(scopes)
+        group = row.get("plugin_id")
+        timer = metrics.PhaseTimer(group if group in _BULK_SYNCS else "other")
         try:
             await self._wait_for_admission(call_id)
+            timer.next("prepare")
             await self._mark_running(call_id)
             with self._lock:
                 account_ids = tuple(self._active[call_id]["account_ids"])
@@ -459,10 +479,13 @@ class DirectPluginInvocationService:
                 await _preflight_thread(self._account_validator, account_id)
             if self._prepare_arguments is not None:
                 arguments = await _preflight_thread(self._prepare_arguments, invocation, capability, arguments)
+            timer.next("execute")
             raw = await self.executor.execute(capability, arguments, trusted_invocation_context={"invocation_id": call_id, "_automation_project_invocation": invocation.to_dict()})
+            timer.next("verify")
             request = InvocationVerificationRequest(str(capability["name"]), arguments, OperationType(str(capability["operation_type"])))
             verification = asyncio.create_task(asyncio.to_thread(self.verifier.verify, request, raw, capability))
             outcome = await drain_future(verification, preserve_result=True)
+            timer.next("settle")
             result = outcome.result.to_dict() if outcome.result is not None else dict(raw)
             async def finish():
                 current = await asyncio.to_thread(self.repository.get, call_id)
@@ -475,6 +498,7 @@ class DirectPluginInvocationService:
                 await asyncio.to_thread(self.repository.update, call_id, status="COMPLETED" if outcome.accepted else "WRITE_OUTCOME_UNKNOWN" if unknown else "FAILED", result=result, error_code=None if outcome.accepted else outcome.code, error_summary=None if outcome.accepted else outcome.message)
             await drain_future(asyncio.create_task(finish()), preserve_result=True)
         except BaseException as exc:
+            timer.next("failure_cleanup")
             cancelled = isinstance(exc, asyncio.CancelledError)
             def settle_failure(error=exc):
                 unknown = self.repository.has_started_write(call_id)
@@ -488,6 +512,7 @@ class DirectPluginInvocationService:
             with self._lock:
                 self._active.pop(call_id, None)
             self._wake_waiters()
+            timer.finish()
 
     async def wait(self, invocation_id: str, *, timeout_seconds: float | None = None) -> dict:
         with self._lock:

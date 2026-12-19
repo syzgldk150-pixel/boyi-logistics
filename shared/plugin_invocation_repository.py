@@ -11,6 +11,11 @@ from shared.redaction import redact_sensitive, redact_text
 
 ACTIVE_INVOCATION_STATUSES = frozenset({"STARTING", "RUNNING", "CANCELLING"})
 TERMINAL_INVOCATION_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "WRITE_OUTCOME_UNKNOWN"})
+PUBLIC_INVOCATION_FIELDS = (
+    "invocation_id", "request_id", "automation_id", "plugin_id", "plugin_version",
+    "generation", "operation", "source", "status", "error_code", "error_summary",
+    "started_at", "finished_at",
+)
 _JSON_FIELDS = ("invocation_json", "arguments_json", "result_json")
 
 
@@ -33,12 +38,10 @@ class PluginInvocationRepository:
     def __init__(self, orchestration_repository: Any) -> None:
         self._repository = orchestration_repository
 
-    def _read(self, clause: str, params: tuple, *, many: bool = False, connection=None) -> Any:
+    def _read(self, clause: str, params: tuple, *, connection=None) -> Any:
         with self._repository.unit_of_work() if connection is None else nullcontext() as uow:
             with connection.cursor() if connection is not None else uow.automation_plugins.cursor() as cursor:
                 cursor.execute("SELECT * FROM automation_plugin_invocations " + clause, params)
-                if many:
-                    return [_decode_row(row, _JSON_FIELDS) for row in _rows(cursor)]
                 return _decode_row(_row_dict(cursor, cursor.fetchone()), _JSON_FIELDS)
 
     def get(self, invocation_id: str, *, connection=None) -> dict | None:
@@ -48,7 +51,21 @@ class PluginInvocationRepository:
         return self._read("WHERE request_key_sha256=%s", (request_key_sha256,))
 
     def list_recent(self, automation_id: str, *, limit: int = 30) -> list[dict]:
-        return self._read("WHERE automation_id=%s ORDER BY status IN ('STARTING','RUNNING','CANCELLING') DESC, started_at DESC, invocation_id DESC LIMIT %s", (automation_id, max(1, min(limit, 100))), many=True)
+        # A list needs the exact JSON boolean only. Neither 1 nor "true" is a preview.
+        with self._repository.unit_of_work() as uow, uow.automation_plugins.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT {",".join(PUBLIC_INVOCATION_FIELDS)}, preview_invocation_id,
+                    IF(JSON_TYPE(JSON_EXTRACT(arguments_json,'$.dry_run'))='BOOLEAN'
+                       AND JSON_UNQUOTE(JSON_EXTRACT(arguments_json,'$.dry_run'))='true',1,0) AS is_preview
+                    FROM automation_plugin_invocations WHERE automation_id=%s
+                    ORDER BY status IN ('STARTING','RUNNING','CANCELLING') DESC,
+                             started_at DESC, invocation_id DESC LIMIT %s""",
+                (automation_id, max(1, min(limit, 100))),
+            )
+            rows = _rows(cursor)
+        for row in rows:
+            row["arguments_json"] = {"dry_run": row.pop("is_preview") == 1}
+        return rows
 
     def create(self, row: Mapping[str, Any], *, admission_guard=None) -> dict:
         """Reserve a request exactly once, consuming a preview in the same transaction."""

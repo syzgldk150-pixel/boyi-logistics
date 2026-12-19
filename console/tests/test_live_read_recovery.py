@@ -103,10 +103,13 @@ def test_catalog_recovers_in_place_without_zero_or_writes(app, browser):
         """)
         page.goto(ORIGIN + "/automations?open_task=quote_demo")
         page.locator("[data-list-retry]").wait_for()
+        assert page.locator("[data-list-retry]").bounding_box()["height"] >= 44
         assert "暂时无法获取自动化任务" in page.inner_text("body")
         assert "暂无自动化任务" not in page.inner_text("body")
         assert not page.locator("[data-total-count]").count()
         page.wait_for_function("typeof window.releaseScript === 'function'")
+        # The script can already be in flight during the failed catalog GET.
+        page.locator(".auto-page[inert]").wait_for(state="attached")
         assert page.locator(".auto-page[inert]").count() == 1
         page.evaluate("window.releaseScript()")
         page.locator(".auto-page:not([inert])").wait_for(state="attached")

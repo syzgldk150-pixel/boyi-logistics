@@ -29,6 +29,19 @@ B 每个任务使用独立的 0700 工作目录，构建进程限制为 384 MiB�
 ## 验收与故障处置
 
 - 时间漂移时先核对时间源、不可跨越的定时任务和连接。发布器不会自动跳时、重启业务或关闭校验。
-- 传输计时分别观察 `builder_input`、`builder_check`、`builder_to_ecs` 和总时长。最后一段包含接收与完整性核验。预演独立记在 trial，实际普通和紧急发布分别记在 normal 与 emergency。
+- 预演独立记在 trial，实际普通和紧急发布分别记在 normal 与 emergency。按[发布计时说明](../publish_to_ecs.md#压缩传输与计时)区分预演、准备、发布、回滚与恢复。Tailscale 探测只覆盖客户端至北京的短时路由，不能替代两段传输的实测。外层 `assisted_upload` 已包含 `builder_input` 和 `builder_to_ecs` 等步骤，统计总耗时只使用外层值。
 - [单机交接手册](../slots/README.md) 描述 1024/350 MiB 内存保护、锁归属、真实激活和异常恢复。[在途任务检查](../../../docs/v4_history.md) 只等待未完成的工作和未释放的执行资源。[渠道手册](../../../docs/v4_channels.md) 说明常驻消费者的独立接管与回退。[内存验证](../../../docs/v4_memory.md) 区分冷导入与运行峰值。
 - 仅在用户另外明确同意的维护窗口执行首次接管。按线上实际文件路径备份和原位安装，尤其区分 conf.d 的直接文件与 sites-enabled 链接。确认可恢复的备份、发布锁、旧版排空与所有渠道安全证据。先核实已有持锁者，禁止新旧进程抢占。
+
+## 两段传输的观测口径
+
+| 字段 | 范围 |
+|---|---|
+| `archive_bytes` | WSL 压缩包大小。不能替代实际增量或构建机输出大小。 |
+| `builder.input_kind`、`builder.delta_bytes` | 选用全量 full 或差分 delta。仅生成过差分才记录差分大小。差分不更小时仍发送全量。 |
+| `builder.input_bytes`、`builder.output_bytes` | 成功上传到构建机的实际文件大小、构建机生成的压缩包大小。均不包含 SSH 等协议开销。 |
+| `builder_input` | 构建输入总耗时，包含可选的 `builder_delta` 差分生成和摘要计算、`builder_upload` 文件上传。 |
+| `builder_check` | 构建机远程调用、隔离构建、语法与范围检查、摘要校验。构建输入边复制边计算校验值，传给隔离进程前仍须完全匹配。 |
+| `builder_to_ecs` | 北京端验证对端后开始计时，包含 `builder_receive` 接收落盘和 `builder_verify` 压缩摘要及原始 tar 校验。结束后仍须时钟复核、落入目标和应答。 |
+
+父子阶段不能累加。只有对应步骤成功才记录确认字节，未完成的调用不得据整包大小推算速率。预演的 `transport_trial` 与正式发布的 `assisted_upload` 均包含各子阶段外的控制连接等耗时。

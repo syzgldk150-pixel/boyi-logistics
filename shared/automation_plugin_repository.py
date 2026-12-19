@@ -16,6 +16,7 @@ from shared.plugin_json import plugin_json, plugin_json_digest
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -670,14 +671,19 @@ def _validated_generation_row(value: Any) -> dict[str, Any]:
     return row
 
 
+_SENSITIVE_METADATA_KEY = re.compile("password|secret|cookie|credential|authorization|api_key")
+
+
 def _reject_sensitive_generation_metadata(value: Any, path: str = "execution_metadata") -> None:
-    sensitive = ("password", "secret", "cookie", "credential", "authorization", "api_key")
     if isinstance(value, Mapping):
         for raw_key, nested in value.items():
             key = str(raw_key).lower().replace("-", "_")
-            if any(marker in key for marker in sensitive):
+            if _SENSITIVE_METADATA_KEY.search(key):
                 raise ValueError(f"{path} contains credential material")
-            _reject_sensitive_generation_metadata(nested, f"{path}.{raw_key}")
+            # JSON leaves have no nested keys. Their types and finite numbers
+            # are still checked by plugin_json_digest on the full snapshot.
+            if nested is not None and type(nested) not in (str, int, float, bool):
+                _reject_sensitive_generation_metadata(nested, f"{path}.{raw_key}")
     elif isinstance(value, (list, tuple)):
         for index, nested in enumerate(value):
             _reject_sensitive_generation_metadata(nested, f"{path}[{index}]")

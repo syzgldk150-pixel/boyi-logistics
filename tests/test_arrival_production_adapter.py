@@ -137,6 +137,7 @@ def test_forecast_projection_binds_one_new_run_identity_items_and_fingerprint(
         raise TimeoutError("response lost after commit")
 
     monkeypatch.setattr(arrival, "_write_forecast", write)
+    monkeypatch.setattr(arrival, "_snapshot_run_ids", lambda *_: {run["run_id"] for run in runs})
     monkeypatch.setattr(arrival, "_read_forecast_runs", lambda _target: deepcopy(runs))
 
     result = arrival._replace_arrival_forecast_snapshot(rows, "2026-08-15")
@@ -151,6 +152,7 @@ def test_forecast_projection_rejects_no_new_run_as_unknown(
 ) -> None:
     runs: list[dict[str, Any]] = []
     monkeypatch.setattr(arrival, "_write_forecast", lambda _date, _rows: {"ok": True})
+    monkeypatch.setattr(arrival, "_snapshot_run_ids", lambda *_: {run["run_id"] for run in runs})
     monkeypatch.setattr(arrival, "_read_forecast_runs", lambda _target: deepcopy(runs))
 
     with pytest.raises(PluginExecutionError) as exc:
@@ -187,6 +189,7 @@ def test_arrival_projection_accepts_only_one_new_active_run_with_exact_items(
         raise TimeoutError("response lost after active snapshot commit")
 
     monkeypatch.setattr(arrival, "_write_arrival", write)
+    monkeypatch.setattr(arrival, "_snapshot_run_ids", lambda *_: {run["run_id"] for run in runs})
     monkeypatch.setattr(arrival, "_read_arrival_runs", lambda _target: deepcopy(runs))
 
     result = arrival._replace_arrival_snapshot(records, "2026-08-15")
@@ -1312,3 +1315,55 @@ def test_archive_format_rejects_duplicate_rules(monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(arrival.PluginExecutionError):
         arrival._sync_archive_quantity_format("managed-token", "Archive", 2)
     assert formats.writes == []
+
+
+@pytest.mark.parametrize("rows", [None, [{"run_id": None}], [{"run_id": ""}], [{"run_id": "dup"}] * 2])
+def test_invalid_pre_write_identity_evidence_aborts_forecast(monkeypatch, rows):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from tools import phase7_mysql_store
+
+    db, cursor, write = Mock(), Mock(), Mock()
+    db.cursor.return_value = nullcontext(cursor)
+    cursor.fetchall.return_value = rows
+    monkeypatch.setattr(phase7_mysql_store, "_connect", lambda: db)
+    monkeypatch.setattr(arrival, "_write_forecast", write)
+    with pytest.raises(PluginExecutionError) as error:
+        arrival._replace_arrival_forecast_snapshot([_record()], "2026-08-15")
+    assert error.value.code == "BROKER_PROJECTION_FAILED"
+    write.assert_not_called()
+    db.close.assert_called_once()
+
+
+def test_forecast_light_precheck_still_reads_and_verifies_full_fresh_items(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from tools import phase7_mysql_store
+
+    snapshots = []
+    original = [_record()]
+
+    def connect():
+        db, cursor = Mock(), Mock()
+        db.cursor.return_value = nullcontext(cursor)
+        snapshots.append((db, cursor))
+        cursor.fetchall.return_value = (
+            [{"run_id": "prior"}] if len(snapshots) == 1 else
+            [{"run_id": "fresh", "status": "success", "business_date": "2026-08-15",
+              "row_count": 1, "fingerprint": snapshot_fingerprint(original), "payload_json": _record("different")}]
+        )
+        return db
+
+    write = Mock(return_value={"run_id": "fresh"})
+    monkeypatch.setattr(phase7_mysql_store, "_connect", connect)
+    monkeypatch.setattr(arrival, "_write_forecast", write)
+    with pytest.raises(PluginExecutionError) as error:
+        arrival._replace_arrival_forecast_snapshot(original, "2026-08-15")
+    assert error.value.code == "WRITE_OUTCOME_UNKNOWN"
+    write.assert_called_once()
+    assert len(snapshots) == 2
+    before, after = [cur.execute.call_args.args[0] for _, cur in snapshots]
+    assert "AS run_id" in before and "JSON_TYPE" in before and "LEFT JOIN" not in before
+    assert "item.payload_json" in after and "LEFT JOIN" in after
+    for db, _ in snapshots:
+        db.close.assert_called_once()

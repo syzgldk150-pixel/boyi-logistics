@@ -26,12 +26,15 @@ import threading
 import time
 from typing import Any, Callable
 
+from shared import read_performance as metrics
+
 # MySQL protocol status flags reported on every response.
 _SERVER_STATUS_IN_TRANS = 0x0001
 _SERVER_STATUS_AUTOCOMMIT = 0x0002
 
 
 def _close_quietly(connection: Any) -> None:
+    metrics.count("pool_drop")
     close = getattr(connection, "close", None)
     if callable(close):
         try:
@@ -87,14 +90,17 @@ class PooledConnectionFactory:
                 continue
             if now - idle_since > self._ping_after:
                 try:
+                    metrics.count("pool_idle_ping")
                     connection.ping(reconnect=False)
                 except Exception:  # noqa: BLE001 - dead idle connection: discard and try the next
                     _close_quietly(connection)
                     continue
+            metrics.count("pool_reused")
             return _PooledConnection(self, connection, created_at)
         connection = self.unpooled()
         if connection is None:
             raise RuntimeError("connection factory returned no connection")
+        metrics.count("pool_new")
         return _PooledConnection(self, connection, self._clock())
 
     def _give_back(self, connection: Any, created_at: float) -> None:

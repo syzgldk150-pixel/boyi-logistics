@@ -139,6 +139,48 @@ class Host:
         self.emergency = emergency
         self.low_memory = threading.Event()
         self.minimum_mib = None
+        self.memory_stats = {}
+        self._observed_at = {}
+        self._tracking = False
+
+    def observe_slot_memory(self, target, pid):
+        """Sample the verified main PID only. Optional telemetry must not decide ownership."""
+        if not self._tracking:
+            return
+        prefix = f"{target.service}_{target.slot.lower()}"
+        now = time.monotonic()
+        if now - self._observed_at.get(prefix, float("-inf")) < 1:
+            return
+        self._observed_at[prefix] = now
+        for file, field, name in (("status", "VmHWM", "rss_hwm_kib"), ("smaps_rollup", "Pss", "pss_max_kib")):
+            try:
+                raw = Path(f"/proc/{pid}/{file}").read_text()
+                sample = re.search(rf"^{field}:\s+(\d+) kB$", raw, re.M)
+                if sample:
+                    key = prefix + "_" + name
+                    self.memory_stats[key] = max(self.memory_stats.get(key, 0), int(sample[1]))
+            except (OSError, ValueError):
+                # Missing PSS or a disappearing PID is not a zero-byte sample.
+                pass
+
+    def _sample_memory(self):
+        try:
+            raw = Path("/proc/meminfo").read_text()
+            available = int(re.search(r"^MemAvailable:\s+(\d+) kB$", raw, re.M)[1]) // 1024
+            self.minimum_mib = available if self.minimum_mib is None else min(self.minimum_mib, available)
+            stats = self.memory_stats
+            stats.setdefault("start_mib", available)
+            stats["end_mib"] = available
+            stats["samples"] = stats.get("samples", 0) + 1
+            if available < 350:
+                self.low_memory.set()
+            swap = dict(re.findall(r"^(SwapTotal|SwapFree):\s+(\d+) kB$", raw, re.M))
+            if len(swap) == 2:
+                used = int(swap["SwapTotal"]) - int(swap["SwapFree"])
+                stats["swap_max_kib"] = max(stats.get("swap_max_kib", 0), used)
+        except Exception:
+            self.low_memory.set()
+            self.memory_stats["sampling_error"] = 1
 
     @contextmanager
     def watch_memory(self):
@@ -146,16 +188,13 @@ class Host:
 
         def sample():
             while not stop.wait(.2):
-                try:
-                    available = memory_mib()
-                    self.minimum_mib = available if self.minimum_mib is None else min(self.minimum_mib, available)
-                    if available >= 350:
-                        continue
-                except Exception:
-                    pass
-                self.low_memory.set()
-                break
+                self._sample_memory()
 
+        self.minimum_mib = None
+        self.memory_stats = {}
+        self._observed_at = {}
+        self._tracking = True
+        self._sample_memory()
         thread = threading.Thread(target=sample, daemon=True)
         thread.start()
         try:
@@ -163,6 +202,8 @@ class Host:
         finally:
             stop.set()
             thread.join()
+            self._sample_memory()
+            self._tracking = False
 
     @staticmethod
     def check_clock():
@@ -197,6 +238,7 @@ class Host:
     def check_pid(self, target, pid):
         if int(run("systemctl", "show", unit(target.service, target.slot), "-p", "MainPID", "--value")) != pid:
             raise ReleaseBlocked("slot_pid_mismatch")
+        self.observe_slot_memory(target, pid)
 
     def check_infrastructure(self):
         run("sudo", "-n", PROXY, "--check")

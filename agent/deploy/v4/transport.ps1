@@ -91,6 +91,7 @@ isolated_build(archive, sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.stdout.b
         Write-Host "v4_clock_ok a_ms=$($a.bound_ms) b_ms=$($b.bound_ms)"
         $watchB = [Diagnostics.Stopwatch]::StartNew()
         $inputFile = $File
+        $inputKind = "full"
         if ($b.hashes.Count -gt 0) {
             $work = Split-Path -Parent $File
             $index = Join-Path $work "cache-index.json"
@@ -100,20 +101,30 @@ isolated_build(archive, sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.stdout.b
             $w = Convert-ToWslUbuntuPath $work
             & wsl.exe -d Ubuntu --exec /usr/bin/python3 -I -B $packer delta "$w/payload.tar.gz" "$w/cache-index.json" "$w/delta.gz"
             if ($LASTEXITCODE -ne 0) { throw "V4 delta build failed." }
-            if ((Get-Item -LiteralPath $patch).Length -lt $Bundle.bytes) {
+            $patchBytes = (Get-Item -LiteralPath $patch).Length
+            $transferDetails["delta_bytes"] = $patchBytes
+            if ($patchBytes -lt $Bundle.bytes) {
                 $inputFile = $patch
                 $base.source = (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant()
                 $base.delta = $true
+                $inputKind = "delta"
             }
+            Add-ReleaseTiming "builder_delta" $watchB.ElapsedMilliseconds $patchBytes
         }
-        Write-Host "v4_input bytes=$((Get-Item -LiteralPath $inputFile).Length) cache_hits_possible=$($b.hashes.Count)"
+        $transferDetails["input_kind"] = $inputKind
+        $inputBytes = (Get-Item -LiteralPath $inputFile).Length
+        Write-Host "v4_input bytes=$inputBytes cache_hits_possible=$($b.hashes.Count)"
+        $uploadWatch = [Diagnostics.Stopwatch]::StartNew()
         & $scp @bArgs -o PasswordAuthentication=no $inputFile "boyi-b:/var/cache/boyi-release-v4/$($base.job)/source.gz"
         if ($LASTEXITCODE -ne 0) { throw "V4 builder input transfer failed." }
-        Add-ReleaseTiming "builder_input" $watchB.ElapsedMilliseconds
+        $transferDetails["input_bytes"] = $inputBytes
+        Add-ReleaseTiming "builder_upload" $uploadWatch.ElapsedMilliseconds $inputBytes
+        Add-ReleaseTiming "builder_input" $watchB.ElapsedMilliseconds $inputBytes
         $watchB.Restart()
         $built = Invoke-V4Remote 'build' @{worker=$worker}
         if ($built.sha -cnotmatch '^[a-f0-9]{64}$' -or $built.size -le 0 -or $built.size -gt 67108864) { throw "Invalid build." }
-        Add-ReleaseTiming "builder_check" $watchB.ElapsedMilliseconds
+        $transferDetails["output_bytes"] = $built.size
+        Add-ReleaseTiming "builder_check" $watchB.ElapsedMilliseconds $built.size
         $argsB = @{sha=$built.sha;size=$built.size}
         if ($Trial) { $receiver = Start-V4Remote 'trial' $argsB }
         else { $receiver = Start-V4Remote 'receive' ($argsB + @{stage=$Stage}) }
@@ -122,7 +133,9 @@ isolated_build(archive, sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.stdout.b
         $sent = Invoke-V4Remote 'send' ($argsB + @{port=$r.ready})
         $done = Read-V4Remote $receiver
         if (!$sent.sent -or $done.verified -cne $base.tar) { throw "Missing V4 integrity confirmation." }
-        Add-ReleaseTiming "builder_to_ecs" $done.transfer_ms
+        Add-ReleaseTiming "builder_receive" $done.receive_ms $built.size
+        Add-ReleaseTiming "builder_verify" $done.verify_ms $built.size
+        Add-ReleaseTiming "builder_to_ecs" $done.transfer_ms $built.size
         Write-Host "v4_verified bytes=$($built.size) tar_sha256=$($done.verified) trial=$([bool]$Trial)"
         return $built.sha
     } finally {

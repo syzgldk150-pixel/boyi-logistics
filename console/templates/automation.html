@@ -333,7 +333,7 @@
           <div class="auto-card-actions">
             {% if task.is_schedulable and can_save %}
             <label class="auto-toggle-wrap" title="启用/禁用定时">
-              <input type="checkbox" name="enabled" {% if task.enabled_value %}checked{% endif %} {% if plugin_schedule_locked %}disabled title="当前账号或插件状态不允许修改定时"{% endif %} data-automation-toggle>
+              <input type="checkbox" name="enabled" aria-label="启用定时任务 {{ task.name_value }}" {% if task.enabled_value %}checked{% endif %} {% if plugin_schedule_locked %}disabled title="当前账号或插件状态不允许修改定时"{% endif %} data-automation-toggle>
               <span class="auto-toggle-track"><span class="auto-toggle-thumb"></span></span>
             </label>
             {% endif %}
@@ -898,6 +898,10 @@
     btn.setAttribute("aria-expanded", open ? "false" : "true");
     if (open) {
       panel.classList.remove("is-open");
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        panel.hidden = true;
+        return;
+      }
       panel.addEventListener("transitionend", function handler() {
         if (!panel.classList.contains("is-open")) panel.hidden = true;
         panel.removeEventListener("transitionend", handler);
@@ -912,13 +916,8 @@
 
   function closePanel(btn, panel) {
     if (!btn || !panel || btn.getAttribute("aria-expanded") !== "true") return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      btn.setAttribute("aria-expanded", "false");
-      panel.classList.remove("is-open");
-      panel.hidden = true;
-      return;
-    }
     togglePanel(btn, panel);
+    if (panel.hidden) return;
     window.setTimeout(() => {
       if (!panel.classList.contains("is-open")) panel.hidden = true;
     }, 360);

@@ -17,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping, Sequence
 
+from shared import read_performance as metrics
 from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime.scripts import customer_service_problem as problem_page
 
@@ -124,8 +125,9 @@ class LiveProblems:
         if descriptor["system"] == "ronghui":
             def work(session: Any) -> list[dict[str, Any]]:
                 login_site = _login_site(session)
-                return [_record(row, login_site=login_site)
-                        for row in self._query(session, descriptor, {"direction": "received", **window})]
+                with problem_page.menu_read_scope(session):
+                    return [_record(row, login_site=login_site)
+                            for row in self._query(session, descriptor, {"direction": "received", **window})]
         else:
             # 韵达“问题件查询”里发布给我的（issuer_site=1）、按发布时间（time=1）、未完结（未处理/处理中），
             # 与消息中心同一组条件（monitoring_yunda.PROBLEM_OPEN_STATUSES）。
@@ -164,7 +166,11 @@ class LiveProblems:
         if not accounts:
             return {"records": records, "failures": failures}
         with ThreadPoolExecutor(max_workers=min(5, len(accounts)), thread_name_prefix="problem-live") as executor:
-            futures = {account: executor.submit(self._account_rows, account, fresh) for account in accounts}
+            futures = {
+                account: executor.submit(metrics.measured_worker(f"pending_account_{i}_ms", self._account_rows,
+                                                                 account, fresh))
+                for i, account in enumerate(accounts)
+            }
         for account, future in futures.items():
             try:
                 records.extend(dict(row) for row in future.result())

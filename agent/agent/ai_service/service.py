@@ -112,8 +112,8 @@ class Service:
 
         def assemble():
             details = self.store.details([r["billNumberMain"] for r in rows])
-            history, blocked = self.store.exclusions()
-            return candidates(rows, stats, details, {} if manual else history, blocked)
+            history, blocked = self.store.exclusions(include_history=not manual)
+            return candidates(rows, stats, details, history, blocked)
 
         return await asyncio.to_thread(assemble)
 

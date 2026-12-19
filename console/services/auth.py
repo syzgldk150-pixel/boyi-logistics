@@ -10,6 +10,7 @@ from console.navigation import (
     serialize_mobile_bottom_nav,
     validate_mobile_bottom_nav,
 )
+from console.services.account_directory_page import read_directory_page
 from shared.identity_permissions import access_from_row
 from shared.identity_routes import console_permissions
 
@@ -458,7 +459,10 @@ class AuthServiceMixin:
         )
 
     def _render_automation_accounts(self, handler: BaseHTTPRequestHandler, query: dict) -> None:
-        accounts, account_warning = self._fetch_automation_accounts(force=False, prefer_cached=True)
+        directory = read_directory_page(self, handler, title="业务账号")
+        if directory is None:
+            return
+        accounts, account_warning = directory
         account_groups = self._automation_account_groups(accounts)
         account_system_counts = {group["system"]: group["count"] for group in account_groups}
         valid_systems = set(AUTOMATION_ACCOUNT_SYSTEM_ORDER) | set(account_system_counts)
@@ -561,6 +565,7 @@ class AuthServiceMixin:
         prefer_cached: bool = False,
         console_principal: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
+        read_meta: dict | None = None,
     ) -> tuple[list[dict[str, Any]], str]:
         query_params = {}
         if force:
@@ -581,6 +586,8 @@ class AuthServiceMixin:
             ),
             console_principal=console_principal,
         )
+        if read_meta is not None:
+            read_meta["status"] = result.get("status")
         if not result.get("ok"):
             return [], normalize_feedback_text(result.get("error") or "智能服务当前不可达，无法获取业务账号状态。")
         payload = result.get("data")
@@ -591,6 +598,10 @@ class AuthServiceMixin:
         raw_accounts = payload.get("accounts")
         if not isinstance(raw_accounts, list):
             return [], "智能服务账号接口缺少账号列表。"
+        if read_meta is not None:
+            read_meta["stale"] = payload.get("stale")
+            if any(not isinstance(item, dict) for item in raw_accounts):
+                return [], "业务账号列表格式不完整，请稍后重试。"
         self._automation_accounts_cache_meta = {
             key: payload[key]
             for key in ("cached", "stale", "refreshing", "cache_age_sec")

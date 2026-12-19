@@ -287,7 +287,9 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
         if (module == "automation" and getattr(handler, "command", "") == "GET" and not live_list
                 and ("text/html" in request_headers.get("Accept", "") or partial_navigation)):
             template = self.template_env.get_template("automation_loading.html")
-            self._send_html(handler, template.render(app_title=self.settings.app_title, settings=self.settings))
+            self._send_html(handler, template.render(
+                app_title=self.settings.app_title, settings=self.settings, initial_read=not partial_navigation,
+            ))
             return
 
         automation_db_warning = ""
@@ -330,389 +332,391 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
                 "retryable": not forbidden,
             })
             return
-        plugin_instances_by_id = {
-            str(item["automation_id"]): item for item in automation_plugin_instances
-        }
-        # A failed catalog is not evidence that installed plugins disappeared.
-        # Without its module/retirement ownership, old SQL schedules must not
-        # reappear as missing-plugin cards. The catalog warning remains visible.
-        scheduled_row_groups = group_scheduled_rows_by_automation_id(
-            [] if automation_plugin_warning and not automation_plugin_instances
-            else scheduled_rows
-        )
-        tasks_by_id: dict[str, dict[str, Any]] = {}
-        for scheduled_group in scheduled_row_groups:
-            base_task_id = str(scheduled_group["task_id"])
-            if module != "automation" and base_task_id not in plugin_instances_by_id:
-                continue
-            if (
-                base_task_id in hidden_automation_ids
-                and not bool(scheduled_group["missing_automation_id"])
-                and base_task_id not in plugin_instances_by_id
-            ):
-                # Historical rows stay in Agent for audit, but an explicitly
-                # deferred project must not render an unusable Console card.
-                continue
-            automation_link_missing = bool(
-                scheduled_group["missing_automation_id"]
+        with stage("assemble_ms"):
+            plugin_instances_by_id = {
+                str(item["automation_id"]): item for item in automation_plugin_instances
+            }
+            # A failed catalog is not evidence that installed plugins disappeared.
+            # Without its module/retirement ownership, old SQL schedules must not
+            # reappear as missing-plugin cards. The catalog warning remains visible.
+            scheduled_row_groups = group_scheduled_rows_by_automation_id(
+                [] if automation_plugin_warning and not automation_plugin_instances
+                else scheduled_rows
             )
-            rows = list(scheduled_group["rows"])
-            rows = sorted(
-                rows,
-                key=lambda item: (
-                    str(item.get("cron_expression", "") or ""),
-                    str(item.get("id", "") or ""),
-                ),
-            )
-            primary_row = next((item for item in rows if str(item.get("id", "") or "") == base_task_id), rows[0])
-            override = task_overrides.get(base_task_id, {})
-            tool_params = primary_row.get("tool_params", {})
-            raw_json = override.get("tool_params_json")
-            if raw_json is None:
-                raw_json = json.dumps(tool_params, ensure_ascii=False, indent=2)
+            tasks_by_id: dict[str, dict[str, Any]] = {}
+            for scheduled_group in scheduled_row_groups:
+                base_task_id = str(scheduled_group["task_id"])
+                if module != "automation" and base_task_id not in plugin_instances_by_id:
+                    continue
+                if (
+                    base_task_id in hidden_automation_ids
+                    and not bool(scheduled_group["missing_automation_id"])
+                    and base_task_id not in plugin_instances_by_id
+                ):
+                    # Historical rows stay in Agent for audit, but an explicitly
+                    # deferred project must not render an unusable Console card.
+                    continue
+                automation_link_missing = bool(
+                    scheduled_group["missing_automation_id"]
+                )
+                rows = list(scheduled_group["rows"])
+                rows = sorted(
+                    rows,
+                    key=lambda item: (
+                        str(item.get("cron_expression", "") or ""),
+                        str(item.get("id", "") or ""),
+                    ),
+                )
+                primary_row = next((item for item in rows if str(item.get("id", "") or "") == base_task_id), rows[0])
+                override = task_overrides.get(base_task_id, {})
+                tool_params = primary_row.get("tool_params", {})
+                raw_json = override.get("tool_params_json")
+                if raw_json is None:
+                    raw_json = json.dumps(tool_params, ensure_ascii=False, indent=2)
 
-            override_schedule_times_raw = str(override.get("schedule_times_json", "") or "").strip()
-            override_schedule_times: list[str] = []
-            if override_schedule_times_raw:
-                try:
-                    parsed_schedule_times = json.loads(override_schedule_times_raw)
-                except json.JSONDecodeError:
-                    parsed_schedule_times = []
-                if isinstance(parsed_schedule_times, list):
-                    override_schedule_times = normalize_schedule_times(
-                        [str(item or "").strip() for item in parsed_schedule_times]
+                override_schedule_times_raw = str(override.get("schedule_times_json", "") or "").strip()
+                override_schedule_times: list[str] = []
+                if override_schedule_times_raw:
+                    try:
+                        parsed_schedule_times = json.loads(override_schedule_times_raw)
+                    except json.JSONDecodeError:
+                        parsed_schedule_times = []
+                    if isinstance(parsed_schedule_times, list):
+                        override_schedule_times = normalize_schedule_times(
+                            [str(item or "").strip() for item in parsed_schedule_times]
+                        )
+
+                cron_values = [str(item.get("cron_expression", "") or "").strip() for item in rows]
+                if override.get("cron_expression"):
+                    cron_values = [str(override.get("cron_expression", "") or "").strip()]
+                if override_schedule_times:
+                    cron_values = [build_daily_cron_expression(item) or "" for item in override_schedule_times]
+
+                schedule_info = summarize_task_group_schedule(cron_values)
+                last_run_value = max((str(item.get("last_run") or "") for item in rows), default="")
+                created_at_value = max((str(item.get("created_at") or "") for item in rows), default="")
+                last_activity = last_run_value or created_at_value
+                last_status = next(
+                    (
+                        str(item.get("last_status", "") or "")
+                        for item in rows
+                        if str(item.get("last_run") or "") == last_run_value and last_run_value
+                    ),
+                    str(primary_row.get("last_status", "") or ""),
+                )
+                last_duration_ms = next(
+                    (
+                        item.get("last_duration_ms")
+                        for item in rows
+                        if str(item.get("last_run") or "") == last_run_value and last_run_value
+                    ),
+                    primary_row.get("last_duration_ms"),
+                )
+                last_message_value = next(
+                    (
+                        str(item.get("last_message", "") or "")
+                        for item in rows
+                        if str(item.get("last_run") or "") == last_run_value and last_run_value
+                    ),
+                    str(primary_row.get("last_message", "") or ""),
+                )
+                enabled_value = override.get("enabled")
+                if enabled_value is None:
+                    enabled_value = any(bool(item.get("enabled")) for item in rows)
+
+                name_value = str(
+                    override.get("name")
+                    or normalize_task_display_name(str(primary_row.get("name", "") or ""))
+                )
+                tool_name_value = str(override.get("tool_name") or primary_row.get("tool_name", "") or "")
+                provider_value = "ronghui"
+                tasks_by_id[str(scheduled_group["storage_key"])] = {
+                    **primary_row,
+                    "note": "",
+                    "provider": provider_value,
+                    "provider_label": automation_provider_label(provider_value),
+                    "system_badges": [],
+                    "task_id": base_task_id,
+                    "automation_link_missing": automation_link_missing,
+                    "task_mode": "scheduled",
+                    "display_task_id": str(primary_row.get("id", "") or base_task_id) if len(rows) == 1 else base_task_id,
+                    "group_size": len(rows),
+                    "task_ids": [str(item.get("id") or "").strip() for item in rows],
+                    "task_cron_expressions": {
+                        str(item.get("id") or "").strip(): str(
+                            item.get("cron_expression") or ""
+                        ).strip()
+                        for item in rows
+                        if str(item.get("id") or "").strip()
+                    },
+                    "name_value": name_value,
+                    "tool_name_value": tool_name_value,
+                    "cron_expression_value": schedule_info["raw_value"],
+                    "enabled_value": bool(enabled_value),
+                    "tool_params_json": raw_json,
+                    "tool_param_fields": flatten_automation_fields(tool_params),
+                    "schedule_supported": bool(schedule_info["supported"] or not schedule_info["raw_value"]),
+                    "schedule_editable": True,
+                    "schedule_time_values": schedule_info["time_values"],
+                    "schedule_summary": schedule_info["summary"],
+                    "schedule_icon": "clock",
+                    "schedule_warning": schedule_info["warning"],
+                    "trigger_label": "定时任务",
+                    "is_schedulable": True,
+                    "can_save": True,
+                    "can_run_now": True,
+                    "has_webhook": False,
+                    "webhook_path": "",
+                    "webhook_full_url": "",
+                    "webhook_masked_url": "",
+                    "webhook_token_enabled": False,
+                    "webhook_header_name": webhook_token_header_name(),
+                    "webhook_body_json": "{}",
+                    "resource_bindings": [],
+                    "missing_required_resources": [],
+                    "missing_required_resource_labels": [],
+                    "resource_blocked": False,
+                    "last_status_value": last_status,
+                    "last_run_value": last_run_value,
+                    "last_activity_value": last_activity,
+                    "last_duration_label": format_duration_label(last_duration_ms),
+                    "last_message_value": last_message_value,
+                    "last_error_summary": shorten_error_message(last_message_value) if last_status == "error" else "",
+                    "search_text": " ".join(
+                        item.lower()
+                        for item in (
+                            name_value,
+                            tool_name_value,
+                            base_task_id,
+                            automation_provider_label(provider_value),
+                        )
+                        if item
+                    ),
+                    "sort_order": 999,
+                    "is_open": bool(
+                        open_task_id == base_task_id
+                        or task_feedbacks.get(base_task_id)
+                    ),
+                    "feedback": task_feedbacks.get(base_task_id),
+                }
+
+            for plugin in automation_plugin_instances:
+                automation_id = str(plugin["automation_id"])
+                if automation_id in tasks_by_id:
+                    continue
+                plugin_override = dict(task_overrides.get(automation_id) or {})
+                plugin_override.setdefault("name", str(plugin.get("instance_name") or automation_id))
+                plugin_override.setdefault("tool_name", f"automation.{automation_id}.run")
+                plugin_override.setdefault("enabled", False)
+                task = self._build_virtual_automation_task(
+                    automation_id,
+                    override=plugin_override,
+                    feedback=task_feedbacks.get(automation_id),
+                    open_task_id=open_task_id,
+                )
+                can_schedule = bool(plugin.get("can_schedule"))
+                task.update(
+                    {
+                        "task_mode": "scheduled" if can_schedule else "manual",
+                        "is_schedulable": can_schedule,
+                        "schedule_supported": can_schedule,
+                        "schedule_editable": can_schedule,
+                        "trigger_label": "定时任务 / 手工执行" if can_schedule else "手工执行",
+                    }
+                )
+                tasks_by_id[automation_id] = task
+
+            for task in tasks_by_id.values():
+                automation_id = str(task.get("task_id") or "")
+                plugin = (
+                    None
+                    if task.get("automation_link_missing")
+                    else plugin_instances_by_id.get(automation_id)
+                )
+                task["plugin"] = plugin
+                task["plugin_missing"] = plugin is None
+                task["plugin_warning"] = ""
+                if plugin and plugin.get("runtime_model") == "SERVICE_V2":
+                    declared_systems = {
+                        system for role in plugin.get("account_roles", [])
+                        for system in role.get("allowed_systems", [])
+                    }
+                    if len(declared_systems) == 1:
+                        provider = next(iter(declared_systems))
+                        if provider in AUTOMATION_PROVIDER_LABELS:
+                            task["provider"] = provider
+                if plugin is None:
+                    task["can_save"] = False
+                    task["can_run_now"] = False
+                    task["schedule_editable"] = False
+                    task["plugin_blocked"] = True
+                    task["plugin_warning"] = (
+                        "扩展信息不完整：定时任务未关联项目标识，当前已停止运行。"
+                        if task.get("automation_link_missing")
+                        else "扩展信息缺失：该任务当前不能运行或设置。"
+                    )
+                    continue
+
+                instance_name = str(plugin.get("instance_name") or "").strip()
+                task["name_value"] = (
+                    instance_name if instance_name and instance_name != automation_id else ""
+                ) or str(task.get("name_value") or automation_id)
+                task["display_task_id"] = automation_id
+                task["plugin_blocked"] = bool(plugin.get("blocked"))
+                task["has_webhook"] = False
+                task["webhook_path"] = ""
+                task["webhook_full_url"] = ""
+                task["webhook_masked_url"] = ""
+                task["resource_bindings"] = []
+                task["missing_required_resources"] = []
+                task["missing_required_resource_labels"] = []
+                task["resource_blocked"] = False
+                task["is_schedulable"] = bool(plugin.get("can_schedule"))
+                task["schedule_supported"] = bool(task.get("is_schedulable"))
+                stable_state = bool(plugin.get("lifecycle_actions_allowed"))
+                task["can_save"] = stable_state
+                task["schedule_editable"] = bool(plugin.get("can_schedule")) and stable_state
+
+                cron_values = [
+                    str(value or "").strip()
+                    for value in (task.get("task_cron_expressions") or {}).values()
+                    if str(value or "").strip()
+                ]
+                legacy_schedule_times = list(task.get("schedule_time_values") or [])
+                signed_schedule = dict(plugin.get("schedule") or {})
+                signed_schedule_kind = str(signed_schedule.get("kind") or "none")
+                allowed_schedule_kinds = set(
+                    (plugin.get("scheduling") or {}).get("allowed_kinds") or []
+                )
+                task["plugin_schedule_source"] = "agent"
+                if signed_schedule_kind != "none":
+                    plugin_schedule_kind = signed_schedule_kind
+                    plugin_schedule_supported = signed_schedule_kind in allowed_schedule_kinds
+                    task["schedule_time_values"] = list(signed_schedule.get("times") or [])
+                    task["enabled_value"] = bool(signed_schedule.get("enabled"))
+                elif not cron_values:
+                    plugin_schedule_kind = "none"
+                    plugin_schedule_supported = True
+                    task["schedule_time_values"] = []
+                    task["enabled_value"] = False
+                elif all(value == "@startup" for value in cron_values):
+                    plugin_schedule_kind = "startup"
+                    plugin_schedule_supported = "startup" in allowed_schedule_kinds
+                    task["schedule_time_values"] = []
+                    task["plugin_schedule_source"] = "legacy_migration"
+                elif legacy_schedule_times:
+                    plugin_schedule_kind = "daily_times"
+                    plugin_schedule_supported = "daily_times" in allowed_schedule_kinds
+                    task["schedule_time_values"] = legacy_schedule_times
+                    task["plugin_schedule_source"] = "legacy_migration"
+                else:
+                    plugin_schedule_kind = "unsupported"
+                    plugin_schedule_supported = False
+                task["plugin_schedule_kind"] = plugin_schedule_kind
+                task["plugin_schedule_supported"] = plugin_schedule_supported
+                # Only Agent-owned schedules carry a digest for the times-only CAS.
+                task["plugin_schedule_sha256"] = (
+                    plugin.get("schedule_sha256")
+                    if task["plugin_schedule_source"] == "agent"
+                    else None
+                )
+                task["plugin_schedule_max_daily_times"] = int(
+                    (plugin.get("scheduling") or {}).get("max_daily_times") or 0
+                )
+                if not plugin_schedule_supported:
+                    task["plugin_blocked"] = True
+                    plugin["blocked"] = True
+                    plugin["missing_requirements"] = list(
+                        dict.fromkeys(
+                            [
+                                *list(plugin.get("missing_requirements") or []),
+                                "定时设置与当前扩展不匹配，请联系系统管理员处理",
+                            ]
+                        )
                     )
 
-            cron_values = [str(item.get("cron_expression", "") or "").strip() for item in rows]
-            if override.get("cron_expression"):
-                cron_values = [str(override.get("cron_expression", "") or "").strip()]
-            if override_schedule_times:
-                cron_values = [build_daily_cron_expression(item) or "" for item in override_schedule_times]
-
-            schedule_info = summarize_task_group_schedule(cron_values)
-            last_run_value = max((str(item.get("last_run") or "") for item in rows), default="")
-            created_at_value = max((str(item.get("created_at") or "") for item in rows), default="")
-            last_activity = last_run_value or created_at_value
-            last_status = next(
-                (
-                    str(item.get("last_status", "") or "")
-                    for item in rows
-                    if str(item.get("last_run") or "") == last_run_value and last_run_value
-                ),
-                str(primary_row.get("last_status", "") or ""),
-            )
-            last_duration_ms = next(
-                (
-                    item.get("last_duration_ms")
-                    for item in rows
-                    if str(item.get("last_run") or "") == last_run_value and last_run_value
-                ),
-                primary_row.get("last_duration_ms"),
-            )
-            last_message_value = next(
-                (
-                    str(item.get("last_message", "") or "")
-                    for item in rows
-                    if str(item.get("last_run") or "") == last_run_value and last_run_value
-                ),
-                str(primary_row.get("last_message", "") or ""),
-            )
-            enabled_value = override.get("enabled")
-            if enabled_value is None:
-                enabled_value = any(bool(item.get("enabled")) for item in rows)
-
-            name_value = str(
-                override.get("name")
-                or normalize_task_display_name(str(primary_row.get("name", "") or ""))
-            )
-            tool_name_value = str(override.get("tool_name") or primary_row.get("tool_name", "") or "")
-            provider_value = "ronghui"
-            tasks_by_id[str(scheduled_group["storage_key"])] = {
-                **primary_row,
-                "note": "",
-                "provider": provider_value,
-                "provider_label": automation_provider_label(provider_value),
-                "system_badges": [],
-                "task_id": base_task_id,
-                "automation_link_missing": automation_link_missing,
-                "task_mode": "scheduled",
-                "display_task_id": str(primary_row.get("id", "") or base_task_id) if len(rows) == 1 else base_task_id,
-                "group_size": len(rows),
-                "task_ids": [str(item.get("id") or "").strip() for item in rows],
-                "task_cron_expressions": {
-                    str(item.get("id") or "").strip(): str(
-                        item.get("cron_expression") or ""
-                    ).strip()
-                    for item in rows
-                    if str(item.get("id") or "").strip()
-                },
-                "name_value": name_value,
-                "tool_name_value": tool_name_value,
-                "cron_expression_value": schedule_info["raw_value"],
-                "enabled_value": bool(enabled_value),
-                "tool_params_json": raw_json,
-                "tool_param_fields": flatten_automation_fields(tool_params),
-                "schedule_supported": bool(schedule_info["supported"] or not schedule_info["raw_value"]),
-                "schedule_editable": True,
-                "schedule_time_values": schedule_info["time_values"],
-                "schedule_summary": schedule_info["summary"],
-                "schedule_icon": "clock",
-                "schedule_warning": schedule_info["warning"],
-                "trigger_label": "定时任务",
-                "is_schedulable": True,
-                "can_save": True,
-                "can_run_now": True,
-                "has_webhook": False,
-                "webhook_path": "",
-                "webhook_full_url": "",
-                "webhook_masked_url": "",
-                "webhook_token_enabled": False,
-                "webhook_header_name": webhook_token_header_name(),
-                "webhook_body_json": "{}",
-                "resource_bindings": [],
-                "missing_required_resources": [],
-                "missing_required_resource_labels": [],
-                "resource_blocked": False,
-                "last_status_value": last_status,
-                "last_run_value": last_run_value,
-                "last_activity_value": last_activity,
-                "last_duration_label": format_duration_label(last_duration_ms),
-                "last_message_value": last_message_value,
-                "last_error_summary": shorten_error_message(last_message_value) if last_status == "error" else "",
-                "search_text": " ".join(
-                    item.lower()
+                base_runnable = bool(
+                    plugin.get("enabled") and plugin.get("configured") and not plugin.get("blocked")
+                )
+                console_enabled = "console" in set(
+                    plugin.get("enabled_entrypoint_kinds") or []
+                )
+                task["can_run_now"] = bool(base_runnable and console_enabled)
+                task["run_disabled_reason"] = (
+                    str(task.get("console_disabled_reason") or "后台入口已关闭")
+                    if base_runnable and not console_enabled
+                    else "当前不可执行"
+                )
+                task["plugin_warning"] = _automation_plugin_block_warning(plugin)
+                if not task.get("plugin_blocked"):
+                    task["plugin_warning"] = ""
+                task["search_text"] = " ".join(
+                    item
                     for item in (
-                        name_value,
-                        tool_name_value,
-                        base_task_id,
-                        automation_provider_label(provider_value),
+                        str(task.get("search_text") or ""),
+                        str(plugin.get("plugin_id") or ""),
+                        str(plugin.get("instance_name") or ""),
+                        str(plugin.get("version") or ""),
                     )
                     if item
+                ).lower()
+
+            tasks = sorted(
+                tasks_by_id.values(),
+                key=lambda item: (
+                    int(item.get("sort_order") or 999),
+                    str(item.get("name_value") or ""),
                 ),
-                "sort_order": 999,
-                "is_open": bool(
-                    open_task_id == base_task_id
-                    or task_feedbacks.get(base_task_id)
-                ),
-                "feedback": task_feedbacks.get(base_task_id),
-            }
+            )
+            plugin_filter = ""
+            raw_plugin_filter = query.get("plugin")
+            if isinstance(raw_plugin_filter, list) and len(raw_plugin_filter) == 1:
+                candidate = str(raw_plugin_filter[0] or "").strip()
+                if candidate and len(candidate) <= 160:
+                    plugin_filter = candidate
+                    tasks = [
+                        task
+                        for task in tasks
+                        if task.get("plugin")
+                        and (
+                            str(task["plugin"].get("plugin_id") or "") == candidate
+                            or str(task.get("task_id") or "") == candidate
+                        )
+                    ]
+            policy_options = {"timeout_seconds": 3} if partial_navigation else {}
+            (
+                automation_approval_policy_warning,
+                can_manage_approval_policies,
+            ) = self._load_automation_project_policies(handler, tasks, **policy_options)
+            # Account candidate lists and external resource checks belong to settings.
+            # Runtime readiness in the signed catalog still gates every action.
+            automation_account_warning = ""
 
-        for plugin in automation_plugin_instances:
-            automation_id = str(plugin["automation_id"])
-            if automation_id in tasks_by_id:
-                continue
-            plugin_override = dict(task_overrides.get(automation_id) or {})
-            plugin_override.setdefault("name", str(plugin.get("instance_name") or automation_id))
-            plugin_override.setdefault("tool_name", f"automation.{automation_id}.run")
-            plugin_override.setdefault("enabled", False)
-            task = self._build_virtual_automation_task(
-                automation_id,
-                override=plugin_override,
-                feedback=task_feedbacks.get(automation_id),
-                open_task_id=open_task_id,
+        with stage("render_ms"):
+            template = self.template_env.get_template("automation.html")
+            body = template.render(
+                app_title=self.settings.app_title,
+                message=query.get("message", [""])[0],
+                message_kind=query.get("kind", ["info"])[0],
+                settings=self.settings,
+                scheduled_tasks=tasks,
+                management_module=module,
+                management_title="自动化",
+                management_url="/automations",
+                scheduled_task_count=len(tasks),
+                enabled_task_count=sum(1 for row in tasks if row.get("enabled_value")),
+                automation_db_warning=automation_db_warning,
+                automation_account_warning=automation_account_warning,
+                automation_approval_policy_warning=automation_approval_policy_warning,
+                can_manage_approval_policies=can_manage_approval_policies,
+                automation_plugin_packages=automation_plugin_packages,
+                automation_plugin_instances=automation_plugin_instances,
+                unsupported_automation_ids=unsupported_automation_ids,
+                automation_plugin_warning=automation_plugin_warning,
+                can_manage_plugins=can_manage_plugins,
+                automation_plugin_filter=plugin_filter,
+                automation_quick_ids=list(automation_quick_plugins_for_user(getattr(handler, "current_admin_user", None))) if module == "automation" else [],
             )
-            can_schedule = bool(plugin.get("can_schedule"))
-            task.update(
-                {
-                    "task_mode": "scheduled" if can_schedule else "manual",
-                    "is_schedulable": can_schedule,
-                    "schedule_supported": can_schedule,
-                    "schedule_editable": can_schedule,
-                    "trigger_label": "定时任务 / 手工执行" if can_schedule else "手工执行",
-                }
-            )
-            tasks_by_id[automation_id] = task
-
-        for task in tasks_by_id.values():
-            automation_id = str(task.get("task_id") or "")
-            plugin = (
-                None
-                if task.get("automation_link_missing")
-                else plugin_instances_by_id.get(automation_id)
-            )
-            task["plugin"] = plugin
-            task["plugin_missing"] = plugin is None
-            task["plugin_warning"] = ""
-            if plugin and plugin.get("runtime_model") == "SERVICE_V2":
-                declared_systems = {
-                    system for role in plugin.get("account_roles", [])
-                    for system in role.get("allowed_systems", [])
-                }
-                if len(declared_systems) == 1:
-                    provider = next(iter(declared_systems))
-                    if provider in AUTOMATION_PROVIDER_LABELS:
-                        task["provider"] = provider
-            if plugin is None:
-                task["can_save"] = False
-                task["can_run_now"] = False
-                task["schedule_editable"] = False
-                task["plugin_blocked"] = True
-                task["plugin_warning"] = (
-                    "扩展信息不完整：定时任务未关联项目标识，当前已停止运行。"
-                    if task.get("automation_link_missing")
-                    else "扩展信息缺失：该任务当前不能运行或设置。"
-                )
-                continue
-
-            instance_name = str(plugin.get("instance_name") or "").strip()
-            task["name_value"] = (
-                instance_name if instance_name and instance_name != automation_id else ""
-            ) or str(task.get("name_value") or automation_id)
-            task["display_task_id"] = automation_id
-            task["plugin_blocked"] = bool(plugin.get("blocked"))
-            task["has_webhook"] = False
-            task["webhook_path"] = ""
-            task["webhook_full_url"] = ""
-            task["webhook_masked_url"] = ""
-            task["resource_bindings"] = []
-            task["missing_required_resources"] = []
-            task["missing_required_resource_labels"] = []
-            task["resource_blocked"] = False
-            task["is_schedulable"] = bool(plugin.get("can_schedule"))
-            task["schedule_supported"] = bool(task.get("is_schedulable"))
-            stable_state = bool(plugin.get("lifecycle_actions_allowed"))
-            task["can_save"] = stable_state
-            task["schedule_editable"] = bool(plugin.get("can_schedule")) and stable_state
-
-            cron_values = [
-                str(value or "").strip()
-                for value in (task.get("task_cron_expressions") or {}).values()
-                if str(value or "").strip()
-            ]
-            legacy_schedule_times = list(task.get("schedule_time_values") or [])
-            signed_schedule = dict(plugin.get("schedule") or {})
-            signed_schedule_kind = str(signed_schedule.get("kind") or "none")
-            allowed_schedule_kinds = set(
-                (plugin.get("scheduling") or {}).get("allowed_kinds") or []
-            )
-            task["plugin_schedule_source"] = "agent"
-            if signed_schedule_kind != "none":
-                plugin_schedule_kind = signed_schedule_kind
-                plugin_schedule_supported = signed_schedule_kind in allowed_schedule_kinds
-                task["schedule_time_values"] = list(signed_schedule.get("times") or [])
-                task["enabled_value"] = bool(signed_schedule.get("enabled"))
-            elif not cron_values:
-                plugin_schedule_kind = "none"
-                plugin_schedule_supported = True
-                task["schedule_time_values"] = []
-                task["enabled_value"] = False
-            elif all(value == "@startup" for value in cron_values):
-                plugin_schedule_kind = "startup"
-                plugin_schedule_supported = "startup" in allowed_schedule_kinds
-                task["schedule_time_values"] = []
-                task["plugin_schedule_source"] = "legacy_migration"
-            elif legacy_schedule_times:
-                plugin_schedule_kind = "daily_times"
-                plugin_schedule_supported = "daily_times" in allowed_schedule_kinds
-                task["schedule_time_values"] = legacy_schedule_times
-                task["plugin_schedule_source"] = "legacy_migration"
-            else:
-                plugin_schedule_kind = "unsupported"
-                plugin_schedule_supported = False
-            task["plugin_schedule_kind"] = plugin_schedule_kind
-            task["plugin_schedule_supported"] = plugin_schedule_supported
-            # Only Agent-owned schedules carry a digest for the times-only CAS.
-            task["plugin_schedule_sha256"] = (
-                plugin.get("schedule_sha256")
-                if task["plugin_schedule_source"] == "agent"
-                else None
-            )
-            task["plugin_schedule_max_daily_times"] = int(
-                (plugin.get("scheduling") or {}).get("max_daily_times") or 0
-            )
-            if not plugin_schedule_supported:
-                task["plugin_blocked"] = True
-                plugin["blocked"] = True
-                plugin["missing_requirements"] = list(
-                    dict.fromkeys(
-                        [
-                            *list(plugin.get("missing_requirements") or []),
-                            "定时设置与当前扩展不匹配，请联系系统管理员处理",
-                        ]
-                    )
-                )
-
-            base_runnable = bool(
-                plugin.get("enabled") and plugin.get("configured") and not plugin.get("blocked")
-            )
-            console_enabled = "console" in set(
-                plugin.get("enabled_entrypoint_kinds") or []
-            )
-            task["can_run_now"] = bool(base_runnable and console_enabled)
-            task["run_disabled_reason"] = (
-                str(task.get("console_disabled_reason") or "后台入口已关闭")
-                if base_runnable and not console_enabled
-                else "当前不可执行"
-            )
-            task["plugin_warning"] = _automation_plugin_block_warning(plugin)
-            if not task.get("plugin_blocked"):
-                task["plugin_warning"] = ""
-            task["search_text"] = " ".join(
-                item
-                for item in (
-                    str(task.get("search_text") or ""),
-                    str(plugin.get("plugin_id") or ""),
-                    str(plugin.get("instance_name") or ""),
-                    str(plugin.get("version") or ""),
-                )
-                if item
-            ).lower()
-
-        tasks = sorted(
-            tasks_by_id.values(),
-            key=lambda item: (
-                int(item.get("sort_order") or 999),
-                str(item.get("name_value") or ""),
-            ),
-        )
-        plugin_filter = ""
-        raw_plugin_filter = query.get("plugin")
-        if isinstance(raw_plugin_filter, list) and len(raw_plugin_filter) == 1:
-            candidate = str(raw_plugin_filter[0] or "").strip()
-            if candidate and len(candidate) <= 160:
-                plugin_filter = candidate
-                tasks = [
-                    task
-                    for task in tasks
-                    if task.get("plugin")
-                    and (
-                        str(task["plugin"].get("plugin_id") or "") == candidate
-                        or str(task.get("task_id") or "") == candidate
-                    )
-                ]
-        policy_options = {"timeout_seconds": 3} if partial_navigation else {}
-        (
-            automation_approval_policy_warning,
-            can_manage_approval_policies,
-        ) = self._load_automation_project_policies(handler, tasks, **policy_options)
-        # Account candidate lists and external resource checks belong to settings.
-        # Runtime readiness in the signed catalog still gates every action.
-        automation_account_warning = ""
-
-        template = self.template_env.get_template("automation.html")
-        body = template.render(
-            app_title=self.settings.app_title,
-            message=query.get("message", [""])[0],
-            message_kind=query.get("kind", ["info"])[0],
-            settings=self.settings,
-            scheduled_tasks=tasks,
-            management_module=module,
-            management_title="自动化",
-            management_url="/automations",
-            scheduled_task_count=len(tasks),
-            enabled_task_count=sum(1 for row in tasks if row.get("enabled_value")),
-            automation_db_warning=automation_db_warning,
-            automation_account_warning=automation_account_warning,
-            automation_approval_policy_warning=automation_approval_policy_warning,
-            can_manage_approval_policies=can_manage_approval_policies,
-            automation_plugin_packages=automation_plugin_packages,
-            automation_plugin_instances=automation_plugin_instances,
-            unsupported_automation_ids=unsupported_automation_ids,
-            automation_plugin_warning=automation_plugin_warning,
-            can_manage_plugins=can_manage_plugins,
-            automation_plugin_filter=plugin_filter,
-            automation_quick_ids=list(automation_quick_plugins_for_user(getattr(handler, "current_admin_user", None))) if module == "automation" else [],
-        )
         self._send_html(handler, body)
 
     def _handle_automation_task_run_now(self, handler: BaseHTTPRequestHandler) -> None:

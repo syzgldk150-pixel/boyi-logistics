@@ -1056,6 +1056,7 @@ def test_production_arrive_handlers_bind_page_projection_and_sheet_adapters(
         return {"ok": True, "run_id": run["run_id"]}
 
     monkeypatch.setattr(arrival_adapter, "_write_forecast", save_forecast)
+    monkeypatch.setattr(arrival_adapter, "_snapshot_run_ids", lambda *_: {r["run_id"] for r in forecast_runs})
     monkeypatch.setattr(
         arrival_adapter,
         "_read_forecast_runs",

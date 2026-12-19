@@ -763,3 +763,37 @@ def test_workstation_ws_enrollment_and_revocation(store, tmp_path):
             ws.send_text("JOIN " + key)
             with pytest.raises(WebSocketDisconnect):
                 ws.receive_text()
+
+
+def test_manual_recheck_skips_history_and_always_reads_current_blocklist(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    queries = []
+    blocked = []
+
+    def read(sql):
+        if "voice_blocklist" in sql:
+            queries.append("blocked")
+            return blocked
+        assert "voice_calls" in sql and "direction='OUT'" in sql
+        queries.append("history")
+        return [{"bills": CODES, "notified": 1}]
+
+    rows, stats, details = pickup()
+    store = Store(None)
+    monkeypatch.setattr(store, "tx", lambda: nullcontext(SimpleNamespace(all=read)))
+    monkeypatch.setattr(store, "details", lambda codes: details)
+    service = SimpleNamespace(source=AsyncMock(return_value=(rows, stats)), store=store)
+    cfg = SimpleNamespace(account="example")
+    assert all(item["reason"] == "已通知" for item in asyncio.run(Service.fetch(service, cfg)))
+    assert queries == ["history", "blocked"]
+    queries.clear()
+    assert not asyncio.run(Service.fetch(service, cfg, manual=True))[0]["reason"]
+    blocked.append({"phone": PHONE})
+    assert all(item["reason"] == "已停止联系" for item in asyncio.run(Service.fetch(service, cfg, manual=True)))
+    assert queries == ["blocked", "blocked"]
+    stats["source_account"] = "different"
+    with pytest.raises(ValueError, match="账号不符"):
+        asyncio.run(Service.fetch(service, cfg, manual=True))
+    assert queries == ["blocked", "blocked"]

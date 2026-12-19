@@ -1002,8 +1002,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
                       coalesce=True, max_instances=1, replace_existing=True, misfire_grace_time=900)
     from agent.driver_worker import install as install_driver_delivery
 
-    install_driver_delivery(scheduler, runtime.memory.connection_factory, direct_invocations, delivery_bill_finance,
-                            _station_code_arrivals, scheduler_release_hold_requested)
+    install_driver_delivery(
+        scheduler, runtime.memory.connection_factory, direct_invocations, delivery_bill_finance,
+        _station_code_arrivals, scheduler_release_hold_requested, poll_factory=orchestration_connections,
+    )
     from voice_composition import create_voice
 
     app.state.voice = create_voice(runtime.memory.connection_factory, ai_task_gateway,

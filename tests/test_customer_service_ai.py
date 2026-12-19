@@ -693,8 +693,15 @@ class AutoRepo(FakeRepo):
 
 def test_pending_lists_waiting_problems_oldest_first_with_failures():
     problems = FakeProblems(WAITING, failures=[{"account_id": "yunda_default", "message": "登录已失效"}])
-    service, _, _ = _service(_answer(), repo=AutoRepo(), problems=problems)
+    repo = AutoRepo()
+    repo.auto_status = lambda *_: pytest.fail("pending does not need a second query")
+    repo.latest_suggestions = lambda keys: {keys[0]: {
+        "scenario_id": "s", "name": "合成场景", "scenario_tier": 1, "locked": False,
+    }}
+    service, _, _ = _service(_answer(), repo=repo, problems=problems)
     result = asyncio.run(service.pending())
+    assert result["items"][0]["ai_scenario"] == {"id": "s", "name": "合成场景", "tier": 1, "locked": False}
+    assert result["items"][1]["ai_scenario"] is None
     assert [item["external_id"] for item in result["items"]] == ["early", "late"] and result["total"] == 2
     assert result["failures"][0]["message"] == "登录已失效" and problems.opened == (["s1"], False)
 

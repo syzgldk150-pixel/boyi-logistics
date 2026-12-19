@@ -432,3 +432,65 @@ def test_combined_voucher_filters(clean):
     assert len(find(amount_min="200", date_to="2026-11-03")) == 1
     with pytest.raises(FinanceError):
         find(amount_min="10", amount_max="9")
+
+
+def test_daily_batched_coverage_and_balance_chain(clean, database):  # noqa: F811
+    """Exercise exact DECIMAL arithmetic, missing statements and independent batches."""
+    import datetime as dt
+    from decimal import Decimal
+
+    from shared.finance.daily import _fund_facts, _imports
+    from tests.test_finance_voucher_review_mysql import SUPER
+
+    r = clean
+    start(r)
+    first = bank(r, database)
+    second = r.create_fund_account(
+        {"kind": "bank", "display_name": "虚构银行第二账户"}, request_id=rid(), actor=SUPER,
+    )
+    cash = next(row for row in r.list_fund_accounts()["accounts"] if row["account_code"] == "1001")
+    for fund in (first, second, cash):
+        r.update_fund_account(
+            fund["id"], {"display_name": fund["display_name"], "daily_scope": "business",
+                         "expected_revision": fund["revision"]}, actor=SUPER, request_id=rid(),
+        )
+    post(r, voucher(("1001", "15.35", ""), ("3001", "", "15.35"), date="2026-10-01"))
+    batches = []
+    for account in (first, second):
+        code = account["account_code"]
+        preview = r.preview_statement_file(code, file_name="示例.csv", data=CSV)
+        batch = r.import_statement_file(
+            code, file_name="示例.csv", data=CSV, mapping=preview["mapping"], request_id=rid(), actor=ACTOR,
+        )
+        batches.append(batch["batch_id"])
+
+    def snapshot(day):
+        def read(c):
+            accounts = r._fund_rows(c, enabled_only=True)
+            balances, covered = _fund_facts(c, accounts, day)
+            return balances, covered, list(_imports(c, day))
+        return r._read(read)
+
+    date = dt.date(2026, 10, 4)
+    balances, covered, reports = snapshot(date)
+    assert balances["1001"] == Decimal("15.3500")
+    assert covered == {first["account_code"], second["account_code"]}
+    assert [item[1] for item in reports] == ["正常", "正常"]
+    assert all("声明 4 · 入库 4" in item[2] and "余额链" in item[2] for item in reports)
+    assert not snapshot(dt.date(2026, 10, 5))[1]  # no active line on this day
+    with database._connection() as conn, conn.cursor() as cur:
+        # Catch even a 0.0001 mismatch, including the first line against the declared opening.
+        cur.execute("UPDATE finance_source_batches SET opening_balance=1000.0001,"
+                    " declares_json=JSON_OBJECT('complete_period', TRUE) WHERE id=%s", (batches[0],))
+        cur.execute("UPDATE finance_source_lines SET balance_after=NULL WHERE batch_id=%s", (batches[1],))
+        conn.commit()
+    _, covered, reports = snapshot(dt.date(2026, 10, 5))
+    assert covered == {first["account_code"]}
+    assert [item[1] for item in reports] == ["存在差异", "无法核实"]
+    with database._connection() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE finance_source_batches SET status='superseded' WHERE id=%s", (batches[0],))
+        cur.execute("UPDATE finance_source_lines SET is_active=0 WHERE batch_id=%s", (batches[1],))
+        conn.commit()
+    _, covered, reports = snapshot(dt.date(2026, 10, 5))
+    assert not covered
+    assert len(reports) == 1 and reports[0][1] == "存在差异" and "声明 4 · 入库 0" in reports[0][2]

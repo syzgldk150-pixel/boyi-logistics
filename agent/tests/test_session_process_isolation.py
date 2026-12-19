@@ -224,6 +224,23 @@ class SessionProcessIsolationTests(unittest.TestCase):
         with patch.object(persistence_module.subprocess, "Popen", side_effect=lambda command, **kwargs: _SuccessfulProcess(command)):
             self.assertEqual("authenticated", broker.send_code()["status"])
 
+    def test_pressure_rejects_before_login_staging_then_releases_the_account_lock(self):
+        from agent.tms_runtime import browser_capacity
+
+        broker = self._broker("pressure")
+        before = broker._state_epoch
+        with patch.object(browser_capacity, "available_mib", return_value=300), browser_capacity.browser_slot():
+            with patch.object(persistence_module.subprocess, "Popen") as launch:
+                with self.assertRaises(TMSAuthStateError) as raised:
+                    broker.send_code()
+            launch.assert_not_called()
+            self.assertEqual("BLOCKED_LOGIN", raised.exception.code)
+            self.assertEqual(before, broker._state_epoch)
+            self.assertIsNone(broker._active_login_token)
+            self.assertFalse((broker._state_dir / ".login_ops").exists())
+        with patch.object(persistence_module.subprocess, "Popen", side_effect=lambda command, **kwargs: _SuccessfulProcess(command)):
+            self.assertEqual("authenticated", broker.send_code()["status"])
+
     def test_worker_start_failure_cleans_staging_and_allows_a_new_login(self):
         broker = self._broker("worker_start_failure")
         with patch.object(persistence_module.subprocess, "Popen", side_effect=OSError("fixture-launch-failure")):

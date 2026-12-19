@@ -35,3 +35,26 @@ def test_history_omits_large_business_results_but_keeps_execution_identity():
     assert history[0]["status"] == "COMPLETED" and history[0]["invocation_phase"] == "run"
     assert "result" not in history[0] and "output" not in history[0]
     assert public_invocation(row)["result"] == row["result_json"]
+
+
+def test_repository_history_selects_only_public_fields_and_exact_preview_flag():
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from shared.plugin_invocation_repository import PluginInvocationRepository
+
+    cursor = Mock()
+    cursor.fetchall.return_value = [
+        {"invocation_id": str(uuid4()), "is_preview": flag, "preview_invocation_id": preview}
+        for flag, preview in [(1, None), (0, None), (1, str(uuid4()))]
+    ]
+    unit = SimpleNamespace(automation_plugins=SimpleNamespace(cursor=lambda: nullcontext(cursor)))
+    repo = PluginInvocationRepository(SimpleNamespace(unit_of_work=lambda: nullcontext(unit)))
+    service = DirectPluginInvocationService(repo, SimpleNamespace(), None)
+    history = service.list_recent("synthetic")
+    assert [r["invocation_phase"] for r in history] == ["preview", "run", "formal"]
+    assert all({"arguments_json", "is_preview", "result", "output"}.isdisjoint(row) for row in history)
+    cursor.execute.assert_called_once()
+    sql, args = cursor.execute.call_args.args
+    assert args == ("synthetic", 30)
+    assert all(field not in sql for field in ("*", "result_json", "invocation_json", "actor_id", "owner_id"))
+    assert "JSON_TYPE" in sql and "JSON_UNQUOTE" in sql

@@ -4,6 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from console.app_support import *  # noqa: F403
+from console.services.account_directory_page import read_directory_page
 from console.services.business_calls import call_business
 
 
@@ -154,7 +155,12 @@ class CustomerServiceMixin:
     def _render_customer_service(self, handler: BaseHTTPRequestHandler, query: dict) -> None:
         # 2026-12-04: problems are read live from the platform; the accounts to read are the business
         # accounts (same list as the settings endpoint), not the retired collector's sources.
-        accounts, account_map, warning = self._customer_service_account_maps(force=False)
+        directory = read_directory_page(self, handler, title="问题件处理")
+        if directory is None:
+            return
+        raw, warning = directory
+        accounts = self._customer_service_public_accounts(raw)
+        account_map = {item["account_id"]: item for item in accounts}
         settings = self._customer_service_settings(account_map)
         template = self.template_env.get_template("customer_service.html")
         body = template.render(

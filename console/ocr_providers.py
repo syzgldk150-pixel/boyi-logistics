@@ -1,7 +1,9 @@
 import base64
+import http.client
 import json
 import mimetypes
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -12,6 +14,7 @@ import cv2
 import numpy as np
 
 from console.config import Settings
+from shared import read_performance as metrics
 
 DELIVERY_METHOD_OPTIONS = ("送货", "自提")
 PAYMENT_METHOD_OPTIONS = (
@@ -789,26 +792,52 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeo
     retries = 3
     for attempt in range(1, retries + 1):
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        started = time.monotonic()
+        metrics.count("ocr_http_attempts")
+        if attempt > 1:
+            metrics.count("ocr_http_retries")
         try:
-            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
-                raw = response.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:  # pragma: no cover - network integration
-            detail = exc.read().decode("utf-8", errors="ignore")
-            if exc.code in {408, 429, 500, 502, 503, 504} and attempt < retries:
-                time.sleep(1.2 * attempt)
-                continue
-            return {"error": f"HTTP {exc.code}", "detail": detail}
-        except urllib.error.URLError as exc:  # pragma: no cover - network integration
-            if attempt < retries:
-                time.sleep(1.2 * attempt)
-                continue
-            return {"error": "URL_ERROR", "detail": str(exc)}
+            response = urllib.request.urlopen(request, timeout=timeout_seconds)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                try:
+                    detail = exc.read().decode("utf-8", errors="ignore")
+                except (OSError, http.client.HTTPException):
+                    detail = "识别服务的错误响应不完整。"
+            transient = exc.code in {408, 429, 500, 502, 503, 504}
+            failure = {"error": f"HTTP {exc.code}", "detail": detail}
+        except (OSError, http.client.HTTPException) as exc:
+            # Timeouts and resets can occur after submission. Only failures
+            # known to precede delivery are safe to repeat without a receipt.
+            reason = getattr(exc, "reason", exc)
+            transient = isinstance(reason, ConnectionRefusedError) or (
+                isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN
+            )
+            failure = {"error": "URL_ERROR", "detail": str(exc)}
+        else:
+            # A successful status already reached us. A partial body is
+            # never a reason to submit the document a second time.
+            transient = False
+            try:
+                with response:
+                    raw = response.read().decode("utf-8")
+                result = json.loads(raw)
+            except (OSError, http.client.HTTPException):
+                failure = {"error": "INCOMPLETE_RESPONSE", "detail": "识别服务响应中断，未自动重发。"}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                failure = {"error": "INVALID_JSON", "detail": "识别服务响应格式异常。"}
+            else:
+                if isinstance(result, dict):
+                    return result
+                failure = {"error": "INVALID_JSON", "detail": "识别服务未返回对象。"}
+        finally:
+            metrics.count("ocr_http_ms", int((time.monotonic() - started) * 1000))
 
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return {"error": "INVALID_JSON", "detail": raw}
-    return {"error": "UNKNOWN", "detail": "Request failed after retries."}
+        if not transient or attempt == retries:
+            metrics.count("ocr_http_failures")
+            return failure
+        time.sleep(1.2 * attempt)
+    raise AssertionError("expected at least one OCR attempt")
 
 
 def _parse_qwen_response(

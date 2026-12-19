@@ -86,6 +86,14 @@ class MonitoringConsoleTests(unittest.TestCase):
         self.assertEqual(7, app.sent_payload["totals"]["total_pending"])
         self.assertEqual("/internal/v1/admin/monitoring/snapshot?systems=yunda%2Cronghui&force=1", app._agent_calls[0]["endpoint"])
 
+    def test_only_fresh_forced_reads_can_request_pages(self):
+        for force, cached, expected in (("0", "0", False), ("1", "1", False), ("1", "0", True)):
+            app = self._build_app()
+            app._handle_monitoring_summary(_JsonHandler(), {
+                "force": [force], "prefer_cached": [cached], "first_pages": ["1"],
+            })
+            self.assertEqual(expected, "first_pages=1" in app._agent_calls[0]["endpoint"])
+
     def test_summary_passes_prefer_cached_to_agent(self):
         app = self._build_app(
             {

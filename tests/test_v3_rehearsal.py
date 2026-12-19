@@ -49,6 +49,7 @@ def worker():
     import signal
     import sys
     import threading
+    import time
     from shared.release_slot import SlotControl, SlotIdentity
 
     target, root, role, port, stable_port = sys.argv[1:]
@@ -98,6 +99,11 @@ def worker():
                 self.answer(json.dumps(dict(release_sha=identity.sha, owner=owner, proof=proof)).encode())
             elif gate.enter():
                 try:
+                    if self.path == "/hold-read":
+                        (identity.root / "reading").touch()
+                        deadline = time.monotonic() + 2
+                        while not (identity.root / "unblock").exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
                     self.answer(identity.sha.encode())
                 finally:
                     gate.leave()
@@ -228,6 +234,7 @@ class IsolatedHost(host.Host):
     def check_pid(self, target, pid):
         process = self.slots[target.address]
         assert process.pid == pid and process.poll() is None
+        self.observe_slot_memory(target, pid)
 
     def start(self, target):
         self.assert_inactive(target)
@@ -393,7 +400,8 @@ def test_twenty_complete_releases_with_continuous_traffic_and_rollback(monkeypat
                 # then schedule a distinct drill for the same archive.
                 for attempt in range(4):
                     try:
-                        record = coordinator.run(sha, "shared", rollback=rollback)
+                        with platform.watch_memory():
+                            record = coordinator.run(sha, "shared", rollback=rollback)
                         break
                     except ReleaseBlocked as exc:
                         if (attempt == 3 or str(exc) not in ("business_busy", "unconfirmed_control_request")
@@ -416,7 +424,11 @@ def test_twenty_complete_releases_with_continuous_traffic_and_rollback(monkeypat
                 assert len(platform.slots) == 2
                 observed = {row[0] for row in reads[offset:]}
                 assert observed == {previous, sha}
+                assert {"slot_warm_agent", "slot_warm_console", "slot_route", "slot_retire"} <= coordinator.timings.keys()
+                assert platform.memory_stats["samples"] >= 2
                 timings.append(dict(mode=mode, total_ms=round((time.monotonic() - start) * 1000),
+                                    phases=coordinator.timings, minimum_mib=platform.minimum_mib,
+                                    memory=platform.memory_stats,
                                     handover_ms=record["handover_ms"], reads=len(reads) - offset))
             done.set()
             client.result(timeout=5)
@@ -428,4 +440,32 @@ def test_twenty_complete_releases_with_continuous_traffic_and_rollback(monkeypat
                                                 writes=len(platform.writes)), separators=(",", ":")))
         finally:
             done.set()
+            platform.close()
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+def test_active_request_defers_handover_without_starting_a_candidate(monkeypatch, emergency):
+    parent = REPO / ".task_tmp/v3/console"
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="r-", dir=parent) as tmp, ThreadPoolExecutor() as pool:
+        platform = IsolatedHost(Path(tmp), monkeypatch, pool)
+        platform.emergency = emergency
+        try:
+            platform.bootstrap()
+            manager = platform.coordinator
+            old = manager.current()
+            reader = pool.submit(host.request, platform.console, "/hold-read")
+            try:
+                wait_for(lambda: (host.ROOT / "reading").exists())
+                with pytest.raises(ReleaseBlocked, match="business_busy"):
+                    manager.run("b" * 40, "shared")
+                assert not manager.journal.exists() and len(platform.slots) == 2
+                assert manager.current() == old
+                platform.verify_route(old)
+                platform.signed_health(old["agent"])
+            finally:
+                (host.ROOT / "unblock").touch()
+            assert reader.result(timeout=4).decode() == old["console"].sha
+            platform.verify_live(old)
+        finally:
             platform.close()

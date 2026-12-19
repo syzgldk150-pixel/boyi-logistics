@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import unicodedata
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -532,14 +533,39 @@ def _write_arrival(
     return save_arrival_stat_snapshot(business_date, records, dry_run=False)
 
 
-def _snapshot_runs(kind: str, target_date: str) -> list[dict[str, Any]]:
-    if kind not in {"forecast", "arrival"}:
-        raise ValueError("unsupported arrival snapshot kind")
+def _snapshot_source(kind: str) -> tuple[str, str, str]:
+    if kind == "forecast":
+        return "arrival_forecast_runs", "arrival_forecast_items", ""
+    if kind == "arrival":
+        return "arrival_stat_runs", "arrival_stat_items", " AND run.is_active = TRUE"
+    raise ValueError("unsupported arrival snapshot kind")
+
+
+def _snapshot_run_ids(kind: str, target_date: str) -> set[str]:
+    """Pre-write identities only. Reject malformed old payloads without fetching them."""
     from tools.phase7_mysql_store import _connect
 
-    run_table = "arrival_forecast_runs" if kind == "forecast" else "arrival_stat_runs"
-    item_table = "arrival_forecast_items" if kind == "forecast" else "arrival_stat_items"
-    active_clause = "" if kind == "forecast" else " AND run.is_active = TRUE"
+    run_table, item_table, active_clause = _snapshot_source(kind)
+    with closing(_connect()) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT CASE WHEN NOT EXISTS (
+                    SELECT 1 FROM {item_table} AS item WHERE item.run_id=run.run_id
+                    AND item.payload_json IS NOT NULL AND JSON_TYPE(item.payload_json)<>'OBJECT'
+                ) THEN run.run_id END AS run_id
+                FROM {run_table} AS run WHERE run.business_date=%s{active_clause}""",
+            (target_date,),
+        )
+        rows = cursor.fetchall()
+    identities = {str(row["run_id"] or "").strip() for row in rows}
+    if "" in identities or len(identities) != len(rows):
+        raise ValueError("invalid snapshot identity or payload")
+    return identities
+
+
+def _snapshot_runs(kind: str, target_date: str) -> list[dict[str, Any]]:
+    from tools.phase7_mysql_store import _connect
+
+    run_table, item_table, active_clause = _snapshot_source(kind)
     connection = _connect()
     try:
         with connection.cursor() as cursor:
@@ -600,14 +626,13 @@ def _replace_versioned_snapshot(
     label: str,
     writer: Callable[[date, list[dict[str, Any]]], Mapping[str, Any]],
     reader: Callable[[str], Sequence[Mapping[str, Any]]],
-    active_replacement: bool,
+    kind: str,
 ) -> Mapping[str, Any]:
     business_date = date.fromisoformat(target_date)
     try:
-        before = list(reader(target_date))
+        before_ids = _snapshot_run_ids(kind, target_date)
     except Exception as exc:
         raise _error(f"{label} pre-write observation failed", "BROKER_PROJECTION_FAILED") from exc
-    before_ids = {str(run.get("run_id") or "") for run in before}
     write_result: Mapping[str, Any] | None = None
     try:
         raw = writer(business_date, records)
@@ -624,7 +649,7 @@ def _replace_versioned_snapshot(
         for run in after
         if str(run.get("run_id") or "") not in before_ids
     ]
-    if active_replacement:
+    if kind == "arrival":
         candidates = list(after)
         if len(candidates) != 1 or str(candidates[0].get("run_id") or "") in before_ids:
             _unknown(f"{label} fresh readback did not identify one new active run")
@@ -677,7 +702,7 @@ def _replace_arrival_forecast_snapshot(
         label="arrival forecast snapshot",
         writer=_write_forecast,
         reader=_read_forecast_runs,
-        active_replacement=False,
+        kind="forecast",
     )
 
 
@@ -692,7 +717,7 @@ def _replace_arrival_snapshot(
         label="arrival statistics snapshot",
         writer=_write_arrival,
         reader=_read_arrival_runs,
-        active_replacement=True,
+        kind="arrival",
     )
 
 

@@ -8,11 +8,13 @@ mutable project/config/version rows after lease acquisition.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping
+from typing import Any, Sequence
 
 from agent.automation_plugins.catalog import project_capability_from_snapshot
 from agent.automation_plugins.manifest import (
@@ -115,6 +117,12 @@ def snapshot_to_row(snapshot: RuntimeGenerationSnapshot) -> dict[str, Any]:
 
 
 def snapshot_from_row(row: Mapping[str, Any]) -> RuntimeGenerationSnapshot:
+    return _snapshot_with_capability(row)[0]
+
+
+def _snapshot_with_capability(
+    row: Mapping[str, Any],
+) -> tuple[RuntimeGenerationSnapshot, dict[str, Any]]:
     raw = row.get("snapshot_json", row)
     if not isinstance(raw, Mapping):
         raise ValueError("persisted runtime snapshot is invalid")
@@ -200,8 +208,7 @@ def snapshot_from_row(row: Mapping[str, Any]) -> RuntimeGenerationSnapshot:
             raise ValueError(
                 "persisted runtime snapshot column drifted: enabled_entrypoints"
             )
-    project_capability_from_snapshot(snapshot)
-    return snapshot
+    return snapshot, project_capability_from_snapshot(snapshot)
 
 
 def _coeffect_from_row(row: Mapping[str, Any]) -> RuntimeCoeffectSnapshot:
@@ -265,6 +272,12 @@ def _effect_from_row(row: Mapping[str, Any]) -> RuntimeEffectRecord:
 
 
 def generation_from_row(row: Mapping[str, Any]) -> RuntimeGenerationRecord:
+    return _generation_with_capability(row)[0]
+
+
+def _generation_with_capability(
+    row: Mapping[str, Any],
+) -> tuple[RuntimeGenerationRecord, dict[str, Any]]:
     coeffects = row.get("coeffects", ())
     effects = row.get("effects", ())
     if not isinstance(coeffects, (list, tuple)) or not isinstance(effects, (list, tuple)):
@@ -288,15 +301,16 @@ def generation_from_row(row: Mapping[str, Any]) -> RuntimeGenerationRecord:
                 "persisted activation transition token is not canonical"
             )
         activation_phase = RuntimeActivationPhase(str(activation_phase_value))
+    snapshot, capability = _snapshot_with_capability(row)
     return RuntimeGenerationRecord(
-        snapshot=snapshot_from_row(row),
+        snapshot=snapshot,
         state=RuntimeGenerationState(str(row.get("state") or "")),
         coeffects=tuple(_coeffect_from_row(item) for item in coeffects),
         effects=tuple(_effect_from_row(item) for item in effects),
         base_committed_generation=base_committed_generation,
         activation_transition_token=activation_transition_token,
         activation_phase=activation_phase,
-    )
+    ), capability
 
 
 def _runtime_from_row(row: Mapping[str, Any]) -> ProjectRuntimeRecord:
@@ -323,12 +337,12 @@ def _version_from_row(row: Mapping[str, Any]) -> PluginVersionRecord:
         version=str(row.get("version") or ""),
         package_sha256=str(row.get("package_sha256") or ""),
         manifest_sha256=str(row.get("manifest_sha256") or ""),
-        manifest=dict(manifest),
+        manifest=copy.deepcopy(dict(manifest)),
         trust_source=PluginTrustSource(str(row.get("trust_source") or "")),
         install_root=install_root,
         state=PluginVersionState(str(row.get("state") or "INSTALLED")),
         installed_at=_utc_datetime(row.get("installed_at"), "installed_at"),
-        install_metadata=dict(install_metadata),
+        install_metadata=copy.deepcopy(dict(install_metadata)),
         runtime_model=PluginRuntimeModel(str(row.get("runtime_model") or "")),
         plugin_api=str(row.get("plugin_api") or ""),
     )
@@ -411,14 +425,15 @@ class MySQLAutomationPluginCatalogRepositoryAdapter:
                 readable_states.update({"DRAINING", "DISPOSING", "DISPOSED"})
             if generation_row is None or str(generation_row.get("state") or "") not in readable_states:
                 raise ValueError("project committed generation is missing or not committed")
-            committed_snapshot = generation_from_row(generation_row).snapshot
+            generation, committed_capability = _generation_with_capability(generation_row)
+            committed_snapshot = generation.snapshot
             package_key = (str(row.get("plugin_id") or ""), committed_snapshot.plugin_version)
             cached_package = version_cache.get(package_key) if version_cache is not None else None
             committed_version_row = cached_package[0] if cached_package is not None else (
                 catalog_rows.version(low_level, *package_key) if catalog_rows is not None else low_level.get_version(*package_key))
             if committed_version_row is None:
                 raise ValueError("project committed plugin version disappeared")
-            committed_version = _version_from_row(committed_version_row)
+            committed_version = cached_package[1] if cached_package else _version_from_row(committed_version_row)
             if (
                 committed_version.package_sha256 != committed_snapshot.package_sha256
                 or committed_version.manifest_sha256
@@ -430,30 +445,30 @@ class MySQLAutomationPluginCatalogRepositoryAdapter:
                 raise ValueError(
                     "project committed generation differs from its immutable package"
                 )
-            committed_manifest = cached_package[1] if cached_package is not None else AutomationPluginManifestV2.from_mapping(
-                committed_version.manifest
-            )
-            projected = ServiceV2ProjectContract.from_manifest(
-                committed_manifest
-            )
-            committed_manifest_mapping = committed_manifest.to_mapping()
+            # Package projections are private comparison operands. Reuse only
+            # within this read transaction. Validate each generation separately
+            # and reconstruct the mutable active_version on every return.
+            if cached_package is None:
+                manifest = AutomationPluginManifestV2.from_mapping(committed_version.manifest)
+                if (
+                    manifest.plugin_id != committed_version.plugin_id
+                    or manifest.version != committed_version.version
+                    or manifest.manifest_sha256 != committed_version.manifest_sha256
+                ):
+                    raise ValueError("project committed package differs from its manifest")
+                projected = ServiceV2ProjectContract.from_manifest(manifest)
+                committed_manifest_mapping = manifest.to_mapping()
+                if version_cache is not None:
+                    version_cache[package_key] = (
+                        committed_version_row, committed_version, projected, committed_manifest_mapping,
+                    )
+            else:
+                projected, committed_manifest_mapping = cached_package[2:]
             expected_tool_contract = projected.tool_contract
             expected_runtime_permissions = projected.runtime_permissions
             expected_account_roles = projected.account_roles
             expected_resource_roles = projected.resource_roles
             expected_governance_anchor = projected.governance_anchor
-            if (
-                committed_manifest.plugin_id != committed_version.plugin_id
-                or committed_manifest.version != committed_version.version
-                or committed_manifest.manifest_sha256
-                != committed_version.manifest_sha256
-            ):
-                raise ValueError("project committed package differs from its manifest")
-            if version_cache is not None:
-                version_cache[package_key] = (committed_version_row, committed_manifest)
-            committed_capability = project_capability_from_snapshot(
-                committed_snapshot
-            )
             committed_runtime = committed_capability.get("_plugin_runtime")
             expected_runtime_descriptor = {
                 "runtime": dict(committed_manifest_mapping["runtime"]),

@@ -14,6 +14,7 @@ from agent.driver_fees import calculate
 from agent.driver_reports import process_report
 from agent.release_activity import activity, scheduled
 from agent.tms_runtime import driver_delivery as tms
+from shared import read_performance
 from shared.driver_dispatch import DriverError, check, complete, current, event, lock_task, rows, settings
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
@@ -48,6 +49,8 @@ def reserve(db, kind):
                 ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED""")
         job = cur.fetchone()
         if not job:
+            # A rejected candidate is not an empty queue.
+            read_performance.count("driver_print_empty" if printing else "driver_sign_empty")
             return None
         no = job["tracking_number"]
         try:
@@ -125,6 +128,7 @@ async def run_once(db, invocations, kind):
     job = await asyncio.to_thread(reserve, db, kind)
     if not job:
         return False
+    read_performance.count("driver_print_claimed" if kind == "print" else "driver_sign_claimed")
     no = job["tracking_number"]
 
     async def execute():
@@ -280,8 +284,11 @@ def enrich(db):
         _sync_problems(db, jobs)
 
 
-def install(scheduler, factory, invocations, finance, arrivals_reader, hold):
+def install(scheduler, factory, invocations, finance, arrivals_reader, hold, *, poll_factory):
     db = partial(transaction, factory)
+    # Keep the lifecycle-owned factory, not a borrowed session or a slot's inner pool.
+    # Each reserve/finish transaction releases its connection before any external work.
+    poll_db = partial(transaction, poll_factory)
 
     @scheduled("driver_problem")
     async def report():
@@ -290,7 +297,7 @@ def install(scheduler, factory, invocations, finance, arrivals_reader, hold):
 
     async def process(kind):
         for _ in range(10):
-            if hold() or not await run_once(db, invocations, kind):
+            if hold() or not await run_once(poll_db, invocations, kind):
                 break
 
     @scheduled("driver_details")

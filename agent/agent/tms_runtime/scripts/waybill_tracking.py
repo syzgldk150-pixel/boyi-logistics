@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.tms_runtime.browser_capacity import browser_slot
 from agent.tms_runtime.scripts.browser_manager import TMSBrowserAuth, launch_browser
 from agent.tms_runtime.scripts.shared_login import load_named_accounts, resolve_primary_credentials
 
@@ -559,6 +560,7 @@ def _normalize_output(data: Optional[Dict[str, Any]], bill_code: str) -> Dict[st
     return output
 
 
+@browser_slot()
 def run_flow(
     *,
     bill_code: str,

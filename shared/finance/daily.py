@@ -24,42 +24,95 @@ def _day(value):
     return day
 
 
+def _fund_facts(c, accounts, day):
+    """Read cash balances and statement coverage in the current book transaction."""
+    cash, statements = [], []
+    for fund in accounts:
+        if fund["daily_scope"] != "business":
+            continue
+        if fund["kind"] == "cash":
+            cash.append(fund["account_code"])
+        elif fund["kind"] != "platform" or fund["platform_account_id"]:
+            statements.append(fund["account_code"])
+
+    balances, covered = {}, set()
+    for start in range(0, len(cash), 500):
+        codes = cash[start : start + 500]
+        marks = ",".join(["%s"] * len(codes))
+        c.execute(
+            "SELECT f.account_code,COALESCE(SUM(g.debit-g.credit),0) AS balance"
+            " FROM finance_fund_accounts f LEFT JOIN finance_gl_entries g ON g.account_code=f.account_code"
+            " AND g.is_cancelled=0 AND g.posting_date<=%s"
+            f" WHERE f.account_code IN ({marks}) GROUP BY f.account_code",
+            (day, *codes),
+        )
+        balances.update((row["account_code"], row["balance"]) for row in fetchall(c))
+
+    for start in range(0, len(statements), 500):
+        codes = statements[start : start + 500]
+        marks = ",".join(["%s"] * len(codes))
+        c.execute(
+            "SELECT DISTINCT s.fund_account FROM finance_source_lines l JOIN finance_sources s ON s.id=l.source_id"
+            f" WHERE l.is_active=1 AND l.business_date=%s AND s.fund_account IN ({marks})",
+            (day, *codes),
+        )
+        covered.update(row["fund_account"] for row in fetchall(c))
+        missing = [code for code in codes if code not in covered]
+        if missing:
+            marks = ",".join(["%s"] * len(missing))
+            c.execute(
+                "SELECT s.fund_account,b.declares_json FROM finance_source_batches b"
+                " JOIN finance_sources s ON s.id=b.source_id"
+                f" WHERE s.fund_account IN ({marks}) AND b.status='accepted' AND b.period_start<=%s AND b.period_end>=%s",
+                (*missing, day, day),
+            )
+            for row in fetchall(c):
+                code = row["fund_account"]
+                if code not in covered and decode(row["declares_json"]).get("complete_period"):
+                    covered.add(code)
+    return balances, covered
+
+
 def _imports(c, day):
+    # A batch covers its whole declared period. Use the opening balance for the
+    # first active line only. A missing intermediate balance breaks the chain.
     c.execute(
-        "SELECT b.id,b.status,b.row_count,b.inflow,b.outflow,b.opening_balance,b.closing_balance,b.checks_json,b.evidence_kind,s.display_name"
-        " FROM finance_source_batches b JOIN finance_sources s ON s.id=b.source_id"
-        " JOIN finance_fund_accounts f ON f.account_code=s.fund_account AND f.is_enabled=1 AND f.daily_scope='business'"
-        " WHERE b.status<>'superseded'  AND b.period_start<=%s AND b.period_end>=%s ORDER BY b.id",
+        """WITH batches AS (
+            SELECT b.id,b.status,b.row_count,b.inflow,b.outflow,b.opening_balance,b.closing_balance,
+                   b.checks_json,b.evidence_kind,s.display_name
+            FROM finance_source_batches b JOIN finance_sources s ON s.id=b.source_id
+            JOIN finance_fund_accounts f ON f.account_code=s.fund_account AND f.is_enabled=1 AND f.daily_scope='business'
+            WHERE b.status<>'superseded' AND b.period_start<=%s AND b.period_end>=%s
+        ), ordered_lines AS (
+            SELECT l.batch_id,l.amount,l.balance_after,
+                   CASE WHEN ROW_NUMBER() OVER batch_order=1 THEN b.opening_balance
+                        ELSE LAG(l.balance_after) OVER batch_order END AS prior_balance
+            FROM batches b JOIN finance_source_lines l ON l.batch_id=b.id AND l.is_active=1
+            WINDOW batch_order AS (PARTITION BY l.batch_id ORDER BY l.business_date,l.id)
+        ), totals AS (
+            SELECT batch_id,COUNT(*) AS n,SUM(amount) AS net,
+                   MAX(prior_balance IS NOT NULL AND balance_after IS NOT NULL) AS compared,
+                   MAX(prior_balance+amount<>balance_after) AS mismatch
+            FROM ordered_lines GROUP BY batch_id
+        )
+        SELECT b.*,COALESCE(t.n,0) AS n,COALESCE(t.net,0) AS net,t.compared,t.mismatch
+        FROM batches b LEFT JOIN totals t ON t.batch_id=b.id ORDER BY b.id""",
         (day, day),
     )
     for b in fetchall(c):
         meta = decode(b["checks_json"])
-        c.execute(
-            "SELECT COUNT(*) AS n,COALESCE(SUM(amount),0) AS net FROM finance_source_lines WHERE batch_id=%s AND is_active=1",
-            (b["id"],),
-        )
-        totals = fetchone(c)
-        ok = b["status"] == "accepted" and b["row_count"] == totals["n"] and b["inflow"] - b["outflow"] == totals["net"]
-        detail = f"批次 {b['id']} · 声明 {b['row_count']} · 入库 {totals['n']}"
+        ok = b["status"] == "accepted" and b["row_count"] == b["n"] and b["inflow"] - b["outflow"] == b["net"]
+        detail = f"批次 {b['id']} · 声明 {b['row_count']} · 入库 {b['n']}"
         if b["evidence_kind"] == "import":
             if isinstance(meta, dict) and "valid" in meta:
-                ok = ok and meta["valid"] == totals["n"] + meta["duplicates"] and not meta["rejected"]
+                ok = ok and meta["valid"] == b["n"] + meta["duplicates"] and not meta["rejected"]
                 detail += f" · 有效 {meta['valid']} · 重复 {meta['duplicates']} · 拒绝 {meta['rejected']}"
             else:
                 detail += " · 历史批次无重复行统计"
         if b["opening_balance"] is not None and b["closing_balance"] is not None:
-            ok = ok and b["opening_balance"] + totals["net"] == b["closing_balance"]
-        c.execute(
-            "SELECT amount,balance_after FROM finance_source_lines WHERE batch_id=%s AND is_active=1 ORDER BY business_date,id",
-            (b["id"],),
-        )
-        prev = b["opening_balance"]
-        checked = False
-        for row in fetchall(c):
-            if prev is not None and row["balance_after"] is not None:
-                checked = True
-                ok = ok and prev + row["amount"] == row["balance_after"]
-            prev = row["balance_after"]
+            ok = ok and b["opening_balance"] + b["net"] == b["closing_balance"]
+        checked = b["compared"]
+        ok = ok and not b["mismatch"]
         yield (
             "导入 · " + b["display_name"],
             ("存在差异" if not ok else "正常" if checked else "无法核实"),
@@ -92,7 +145,9 @@ class DailyMixin:
                 "存在差异",
                 f"单位编号 {item['party_id']} · 总账 {item['gl']} · 子账 {item['items']}",
             )
-        for account in self._fund_rows(c, enabled_only=True):
+        accounts = self._fund_rows(c, enabled_only=True)
+        balances, covered = _fund_facts(c, accounts, day)
+        for account in accounts:
             code = account["account_code"]
             if account["daily_scope"] == "excluded":
                 continue
@@ -101,30 +156,14 @@ class DailyMixin:
                 add(name, "未配置", "请确认是否为经营专户，个人或混用账户请排除。")
                 continue
             if account["kind"] == "cash":
-                c.execute(
-                    "SELECT COALESCE(SUM(debit-credit),0) AS balance FROM finance_gl_entries"
-                    " WHERE account_code=%s AND is_cancelled=0 AND posting_date<=%s",
-                    (code, day),
-                )
-                add(name, "待盘点", f"账面 {fetchone(c)['balance']} · 未提供实盘数")
+                add(name, "待盘点", f"账面 {balances[code]} · 未提供实盘数")
                 continue
             if account["kind"] == "platform" and not account["platform_account_id"]:
                 add(name, "未配置", "未绑定经营平台账户")
                 continue
-            c.execute(
-                "SELECT COUNT(*) AS n FROM finance_source_lines l JOIN finance_sources s ON s.id=l.source_id"
-                " WHERE l.is_active=1 AND s.fund_account=%s AND l.business_date=%s",
-                (code, day),
-            )
-            if not fetchone(c)["n"]:
-                c.execute(
-                    "SELECT declares_json FROM finance_source_batches b JOIN finance_sources s ON s.id=b.source_id"
-                    " WHERE s.fund_account=%s AND b.status='accepted' AND b.period_start<=%s AND b.period_end>=%s",
-                    (code, day, day),
-                )
-                if not any(decode(x["declares_json"]).get("complete_period") for x in fetchall(c)):
-                    add(name, "尚未导入", "没有当日流水或完整期间声明")
-                    continue
+            if code not in covered:
+                add(name, "尚未导入", "没有当日流水或完整期间声明")
+                continue
             view = self._reconciliation_on(c, code, day)
             if view["bank_balance"] is None:
                 add(name, "无法核实", "未提供期初或来源余额")

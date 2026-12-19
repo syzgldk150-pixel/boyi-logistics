@@ -109,14 +109,28 @@ function Invoke-Git([string[]]$Arguments) {
     return @($output)
 }
 
-function Add-ReleaseTiming([string]$Phase, [long]$Milliseconds) {
-    $timings.Add([ordered]@{ target=$publishTarget; phase=$Phase; elapsed_ms=$Milliseconds })
+function Add-ReleaseTiming([string]$Phase, [long]$Milliseconds, [long]$Bytes = -1) {
+    $item = [ordered]@{ target=$publishTarget; phase=$Phase; elapsed_ms=$Milliseconds }
+    if ($Bytes -ge 0) { $item["bytes"] = $Bytes }
+    $timings.Add($item)
     Write-Host "release_timing phase=$Phase elapsed_ms=$Milliseconds"
 }
 
-function Start-ReleasePhase([string]$Phase) {
+function Get-UploadMbps($Records) {
+    [long]$bytes = 0
+    [long]$elapsed = 0
+    foreach ($item in $Records) {
+        if ($item.phase -eq "upload" -and $item.Contains("bytes")) {
+            $bytes += $item.bytes
+            $elapsed += $item.elapsed_ms
+        }
+    }
+    if ($elapsed -gt 0) { return [Math]::Round($bytes * 8.0 / $elapsed / 1000, 2) }
+}
+
+function Start-ReleasePhase([string]$Phase, [long]$PreviousBytes = -1) {
     if ($script:activePhase) {
-        Add-ReleaseTiming $script:activePhase ($watch.ElapsedMilliseconds - $script:phaseStart)
+        Add-ReleaseTiming $script:activePhase ($watch.ElapsedMilliseconds - $script:phaseStart) $PreviousBytes
     }
     $script:activePhase = $Phase
     $script:phaseStart = $watch.ElapsedMilliseconds
@@ -131,6 +145,16 @@ function Invoke-Remote([string]$CommandText) {
             $script:observedRegistry = $Matches[1]
         } elseif ($_ -cmatch '^slot_minimum_mib=([0-9]+)$') {
             $script:minimumMib = [long]$Matches[1]
+        } elseif ($_ -cmatch '^slot_memory ((?:(?:agent|console)_[ab]_(?:rss_hwm|pss_max)_kib)|start_mib|end_mib|swap_max_kib|samples|sampling_error)=([0-9]+)$') {
+            $slotMemory[$Matches[1]] = [long]$Matches[2]
+        } elseif ($_ -cmatch '^slot_scope=(agent|console|shared)$') {
+            $script:observedScope = $Matches[1]
+        } elseif ($_ -cmatch '^slot_transaction=(complete|aborted)$') {
+            $script:slotTransaction = $Matches[1]
+            Write-Output $_
+        } elseif ($_ -ceq 'slot_memory_acceptance=failed') {
+            $script:slotMemoryAcceptance = "failed"
+            Write-Output $_
         } else {
             Write-Output $_
         }
@@ -138,6 +162,21 @@ function Invoke-Remote([string]$CommandText) {
     if ($LASTEXITCODE -ne 0) {
         throw "Remote command failed"
     }
+}
+
+function Get-ConfirmedSlotOutcome() {
+    # Older managers also report a transaction and registry, but omit scope and memory acceptance.
+    if (-not $observedRegistry) { throw "Missing confirmed slot registry." }
+    if ($operation -eq "resolve" -and $slotTransaction -eq "aborted") {
+        Write-Warning "Handover aborted. The original version was restored." -WarningAction Continue
+        return "restored"
+    }
+    if ($slotTransaction -ne "complete") { throw "Slot transaction not confirmed complete." }
+    if ($slotMemoryAcceptance -eq "failed") {
+        Write-Warning "Slot switch ALREADY COMPLETED. DO NOT RETRY. Memory acceptance failed. Check available memory and sampling." -WarningAction Continue
+        return "completed-memory-warning"
+    }
+    return "success"
 }
 
 function Assert-CleanPublishedCommit() {
@@ -472,6 +511,13 @@ $releaseMode = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "emergency
 $emergencyValue = if ($EmergencyUserAuthorizedScheduledWindowOverride) { "1" } else { "0" }
 $observedRegistry = ""
 $minimumMib = $null
+$slotMemory = [ordered]@{}
+$observedScope = ""
+$slotTransaction = ""
+$slotMemoryAcceptance = ""
+$targetsToPublish = @()
+$completedTargets = [Collections.Generic.List[string]]::new()
+$transferDetails = [ordered]@{}
 $route = "unknown"
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $timings = [Collections.Generic.List[object]]::new()
@@ -525,9 +571,14 @@ try {
     if ($Rollback -or $ResolveHandover) {
         Start-ReleasePhase "remote_total"
         Invoke-Remote "$manager $operation --emergency $emergencyValue"
-        if (-not $observedRegistry) { throw "Missing recovery confirmation." }
-        Save-State @{}
-        $outcome = "success"
+        $confirmedOutcome = Get-ConfirmedSlotOutcome
+        if ($observedScope) {
+            $targetsToPublish = @($observedScope)
+            if ($slotTransaction -eq "complete") { $completedTargets.Add($observedScope) }
+        }
+        # Recovery confirms a registry, not the local commit or its file hashes.
+        Save-State @{ slotRegistry = $observedRegistry }
+        $outcome = $confirmedOutcome
         return
     }
     if (-not $TestV4Transport -and -not $maintenance -and -not $PrepareSlots) {
@@ -584,7 +635,7 @@ try {
     Start-ReleasePhase "prepare_remote"
     $skipRestartValue = if ($SkipRestart) { "1" } else { "0" }
     $skipHealthValue = if ($SkipHealthCheck) { "1" } else { "0" }
-    Invoke-Remote "test `"`$(id -un)`" = boyce && test -d /home/boyce && mkdir -p '$RemoteDeployRoot'"
+    $confirmedOutcome = "success"
     foreach ($publishTarget in $targetsToPublish) {
         # Successful releases deliberately retain their recovery bundle. Give
         # each independently published service its own remote stage, while a
@@ -593,11 +644,13 @@ try {
         $remoteStageSequence += 1
         $remoteStageReleaseId = "release-$($releaseSha.Substring(0, 12))-$remoteStageTimestamp"
         $remoteStage = "${RemoteDeployRoot}/${remoteStageReleaseId}"
-        Invoke-Remote "umask 077 && mkdir -m 700 -- '$remoteStage'"
+        if ($remoteStageSequence -gt 1) { Start-ReleasePhase "prepare_remote" }
+        Invoke-Remote "test `"`$(id -un)`" = boyce && test -d /home/boyce && mkdir -p '$RemoteDeployRoot' && umask 077 && mkdir -m 700 -- '$remoteStage'"
         $remoteStageCreated = $true
         Start-ReleasePhase "transport_probe"
         $route = Get-TailscaleRoute
         $deliveryHash = "$($bundle.sha256)"
+        $uploadBytes = -1
         if ($UseV4Builder) {
             Start-ReleasePhase "assisted_upload"
             $deliveryHash = Invoke-V4Transport -Bundle $bundle -File $archivePath -Stage $remoteStage
@@ -607,8 +660,9 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "Failed to upload staged $publishTarget release"
             }
+            $uploadBytes = $bundle.bytes
         }
-        Start-ReleasePhase "verify_unpack"
+        Start-ReleasePhase "verify_unpack" $uploadBytes
         $runtime = if ($publishTarget -eq "console") { "console" } else { "agent" }
         Invoke-Remote "set -o pipefail && printf %s '$unpacker' | base64 -d | /home/boyce/$runtime/.venv/bin/python -I -B - unpack '$remoteStage' '$deliveryHash'"
         Start-ReleasePhase "remote_total"
@@ -634,9 +688,10 @@ try {
         $remoteStageCreated = $false
         if ($PrepareSlots) { $outcome = "prepared"; return }
         if (-not $maintenance) {
-            if (-not $observedRegistry) { throw "Missing committed slot registry." }
+            $confirmedOutcome = Get-ConfirmedSlotOutcome
             $state["slotRegistry"] = $observedRegistry
         } else { $state.Remove("slotRegistry") }
+        $completedTargets.Add($publishTarget)
         Start-ReleasePhase "record_state"
 
         $publishedFingerprintScopes = if ($publishTarget -eq "shared") {
@@ -652,10 +707,12 @@ try {
         $state["lastPublishedTarget"] = $publishTarget
         $state["lastReleaseSha"] = $releaseSha
         Save-State $state
-        Write-Host "Publish completed: $publishTarget @ $releaseSha"
+        if ($confirmedOutcome -eq "success") {
+            Write-Host "Publish completed: $publishTarget @ $releaseSha"
+        }
         Start-ReleasePhase ""
     }
-    $outcome = "success"
+    $outcome = $confirmedOutcome
 }
 finally {
     if (-not $CheckConnection -and -not $CheckOnly) {
@@ -664,16 +721,20 @@ finally {
         $report = [ordered]@{
             at=[DateTimeOffset]::Now.ToString("o"); sha=$releaseSha; target=$Target
             mode=$releaseMode; strategy=$Strategy; operation=$operation; tailscale=$route
+            effective_strategy=$(if ($TestV4Transport) { "transport" } elseif ($maintenance) { "maintenance" } else { "bluegreen" })
+            selected_targets=@($targetsToPublish); completed_targets=$completedTargets.ToArray()
             outcome=$outcome; total_ms=$watch.ElapsedMilliseconds; timings=$timings.ToArray()
         }
+        if ($slotTransaction) { $report["slot_transaction"] = $slotTransaction }
+        if ($slotMemoryAcceptance) { $report["slot_memory_acceptance"] = $slotMemoryAcceptance }
         if ($null -ne $minimumMib) { $report["minimum_available_mib"] = $minimumMib }
+        if ($slotMemory.Count) { $report["slot_memory"] = $slotMemory }
+        if ($transferDetails.Count) { $report["builder"] = $transferDetails }
         if ($null -ne $bundle) {
             $report["files"] = $bundle.count
             $report["archive_bytes"] = $bundle.bytes
-            $uploads = @($timings | Where-Object { $_.phase -eq "upload" })
-            if ($uploads.Count -gt 0 -and $uploads[-1].elapsed_ms -gt 0) {
-                $report["upload_mbps"] = [Math]::Round($bundle.bytes * 8.0 / $uploads[-1].elapsed_ms / 1000, 2)
-            }
+            $mbps = Get-UploadMbps $timings
+            if ($null -ne $mbps) { $report["upload_mbps"] = $mbps }
         }
         Write-Host "release_summary status=$outcome total_ms=$($report.total_ms)"
         try {

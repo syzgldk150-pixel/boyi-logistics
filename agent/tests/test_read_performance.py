@@ -139,3 +139,26 @@ def test_account_preparation_does_not_block_health_or_start_work_twice(monkeypat
         assert calls == [request.params]
 
     asyncio.run(exercise())
+
+
+def test_child_rss_is_a_subset_and_missing_permission_is_not_zero(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from agent import read_performance as reader
+
+    process = Mock()
+    child, browser = Mock(), Mock()
+    child.memory_info.return_value = SimpleNamespace(rss=13 * 1024)
+    child.name.return_value = "worker"
+    browser.memory_info.return_value = SimpleNamespace(rss=23 * 1024)
+    browser.name.return_value = "chrome-headless-shell"
+    process.children.return_value = [child, browser]
+    monkeypatch.setattr(reader.psutil, "Process", lambda: process)
+    monkeypatch.setattr(reader, "available_mib", lambda: 700)
+    data = reader._memory()
+    assert data["children_rss_kib"] == 36 and data["browser_rss_kib"] == 23
+    assert data["available_kib"] == 700 * 1024
+    browser.memory_info.side_effect = reader.psutil.AccessDenied()
+    data = reader._memory()
+    assert "browser_rss_kib" not in data and "children_rss_kib" not in data

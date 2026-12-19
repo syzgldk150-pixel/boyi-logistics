@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -9,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
 from typing import Any, Callable
 
+from shared import read_performance as metrics
 from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime.session_broker import get_session_broker
 
@@ -301,19 +303,20 @@ def _system_payload(
     }
 
 
-def _source_snapshot(system: str, *, updated_at: str) -> dict[str, Any]:
+def _source_snapshot(system: str, *, updated_at: str, first_pages: dict | None = None) -> dict[str, Any]:
     from agent.tms_runtime import monitoring_ronghui, monitoring_yunda
 
     adapter = monitoring_yunda if system == "yunda" else monitoring_ronghui
     label = "韵达" if system == "yunda" else "融辉 TMS"
+    options = {"first_pages": first_pages} if first_pages is not None else {}
     try:
         if system == "ronghui":
             # 融辉按四个博益账号分别读取（用户 2026-11-27），适配器自己打开并关闭各账号会话。
-            categories = adapter.collect_categories(_open_session)
+            categories = adapter.collect_categories(_open_session, **options)
         else:
             session = _open_session("yunda")
             try:
-                categories = adapter.collect_categories(session)
+                categories = adapter.collect_categories(session, **options)
             finally:
                 session.close()
     except Exception as exc:
@@ -402,14 +405,20 @@ def _collect_system_snapshot(system: str, *, force: bool, updated_at: str) -> di
     return payload
 
 
-def _collect_systems_parallel(normalized: list[str], *, force: bool, updated_at: str) -> list[dict[str, Any]]:
+def _collect_systems_parallel(normalized: list[str], *, force: bool, updated_at: str,
+                              pages_by_system: dict | None = None) -> list[dict[str, Any]]:
+    def collect(system):
+        if pages_by_system is None:
+            return _collect_system_snapshot(system, force=force, updated_at=updated_at)
+        return _source_snapshot(system, updated_at=updated_at, first_pages=pages_by_system[system])
+
     if len(normalized) <= 1:
-        return [_collect_system_snapshot(normalized[0], force=force, updated_at=updated_at)]
+        return [metrics.measured_worker(f"{normalized[0]}_ms", collect, normalized[0])()]
 
     rows_by_system: dict[str, dict[str, Any]] = {}
     with ThreadPoolExecutor(max_workers=len(normalized), thread_name_prefix="monitoring") as executor:
         futures = {
-            executor.submit(_collect_system_snapshot, system, force=force, updated_at=updated_at): system
+            executor.submit(metrics.measured_worker(f"{system}_ms", collect, system)): system
             for system in normalized
         }
         for future in as_completed(futures):
@@ -461,11 +470,35 @@ def _schedule_daily_sign_refresh(target_date: str, *, force: bool = True) -> Non
     threading.Thread(target=_worker, name=f"monitoring-daily-sign-{target_date}", daemon=True).start()
 
 
+def _attach_pages(snapshot, pages_by_system):
+    # Keep bodies out of the summary cache. Oversized or incomplete categories
+    # still go through the existing signed, paginated items endpoint.
+    pages = {}
+    remaining = 512 * 1024
+    for source in snapshot["systems"]:
+        for category in source.get("categories", []):
+            key = category["category_id"]
+            page = pages_by_system[source["system"]].get(key)
+            if not page or category.get("count") != page.get("total"):
+                continue
+            value = {**page, "ok": True, "system": source["system"], "category_id": key,
+                     "updated_at": snapshot["updated_at"]}
+            size = len(json.dumps({key: value}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            if size > remaining:
+                metrics.count("summary_skipped_pages")
+                continue
+            metrics.count("summary_inline_pages")
+            remaining -= size
+            pages[key] = value
+    return {**snapshot, "first_pages": pages}
+
+
 def build_monitoring_snapshot(
     *,
     systems: list[str] | tuple[str, ...] | str | None = None,
     force: bool = False,
     prefer_cached: bool = False,
+    first_pages: bool = False,
 ) -> dict[str, Any]:
     normalized = _normalize_systems(systems)
     cache_key = tuple(normalized)
@@ -484,8 +517,8 @@ def build_monitoring_snapshot(
     lock = _snapshot_lock(cache_key)
     acquired = lock.acquire(blocking=False)
     if not acquired:
-        lock.acquire()
-        lock.release()
+        with metrics.stage("summary_wait_ms"), lock:
+            pass
         with _CACHE_LOCK:
             refreshed = _SNAPSHOT_CACHE.get(cache_key)
         if refreshed and refreshed[0] >= now:
@@ -495,7 +528,9 @@ def build_monitoring_snapshot(
         acquired = True
     try:
         updated_at = _now_label()
-        rows = _collect_systems_parallel(normalized, force=force, updated_at=updated_at)
+        pages = {system: {} for system in normalized} if first_pages and force and not prefer_cached else None
+        options = {"pages_by_system": pages} if pages is not None else {}
+        rows = _collect_systems_parallel(normalized, force=force, updated_at=updated_at, **options)
 
         snapshot = {
             "ok": True,
@@ -507,6 +542,8 @@ def build_monitoring_snapshot(
         stored_at = time.time()
         with _CACHE_LOCK:
             _SNAPSHOT_CACHE[cache_key] = (stored_at, _strip_cache_meta(snapshot))
+        if pages is not None:
+            snapshot = _attach_pages(snapshot, pages)
         return _with_cache_meta(snapshot, cached=False, stale=False, refreshing=False, cache_age_sec=0)
     finally:
         if acquired:

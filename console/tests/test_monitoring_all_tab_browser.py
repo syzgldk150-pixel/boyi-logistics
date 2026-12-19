@@ -1205,3 +1205,62 @@ def test_yunda_arbitration_redeclare_dialog(app, browser):
         assert [post["payload"].get("gis_confirmed") for post in posts] == [None, "1"]
         assert posts[1]["payload"]["problemDescribe"] == "新描述" and posts[1]["payload"]["declCategory"] == "2019042911092400492"
         assert posts[1]["payload"]["remove_files"] == "old5"
+
+
+def test_first_pages_only_belong_to_the_live_aggregate(app, browser):
+    summaries, reads, errors = [], [], []
+    body = app.template_env.get_template("portal.html").render(
+        app_title="离线演练", message="", message_kind="info", settings=app.settings)
+
+    def serve(route):
+        parsed = urlparse(route.request.url)
+        query = parse_qs(parsed.query)
+        if parsed.netloc != "console.test":
+            route.abort()
+        elif parsed.path == "/":
+            route.fulfill(content_type="text/html", body=body)
+        elif parsed.path == "/monitoring/summary":
+            summaries.append(query)
+            snapshot = json.loads(json.dumps(SNAPSHOT))
+            stamp = snapshot["updated_at"] = f"round-{len(summaries)}"
+            pages = snapshot["first_pages"] = {}
+            for system in snapshot["systems"]:
+                system["updated_at"] = stamp
+                for category in system["categories"]:
+                    key = category["category_id"]
+                    if key not in ITEMS:
+                        continue
+                    stale = len(summaries) == 2 and key == "ronghui:work_response"
+                    pages[key] = {
+                        "ok": True, "status": "ok", "system": system["system"], "category_id": key,
+                        "updated_at": "round-1" if stale else stamp, "items": ITEMS[key],
+                        "total": len(ITEMS[key]), "page": 1, "page_size": 20, "has_more": False,
+                    }
+            route.fulfill(json=snapshot)
+        elif parsed.path == "/monitoring/items":
+            key = query["category_id"][0]
+            reads.append(key)
+            row = {**ITEMS[key][0], "title": "本轮重新读取的工单"}
+            route.fulfill(json={"ok": True, "items": [row], "total": 1, "has_more": False, "updated_at": "round-2"})
+        elif parsed.path == "/customer-service/pending-summary":
+            route.fulfill(json={"ok": True, "total": 0, "items": []})
+        elif not serve_static(route, parsed):
+            route.fulfill(status=404, body="")
+
+    with browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        context.route("**/*", serve)
+        context.add_init_script("window.EventSource = undefined;")
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{ORIGIN}/")
+        rows = page.locator("[data-monitoring-items] .monitor-item-title")
+        rows.nth(2).wait_for()
+        assert rows.all_inner_texts() == ["合成问题乙", "合成工单丙", "合成问题甲"]
+        assert not reads and len(summaries) == 1
+        page.click("[data-monitoring-refresh]")
+        page.get_by_text("本轮重新读取的工单", exact=True).wait_for()
+        assert rows.all_inner_texts() == ["合成问题乙", "本轮重新读取的工单", "合成问题甲"]
+        assert reads == ["ronghui:work_response"] and not errors
+        assert summaries == [{"systems": ["yunda,ronghui"], "force": ["1"],
+                              "prefer_cached": ["0"], "first_pages": ["1"]}] * 2

@@ -42,8 +42,10 @@ from agent.tms_runtime.scripts.customer_service_problem import (
     _resolve_ronghui_page_context,
     _ronghui_headers,
     _ronghui_query,
+    menu_read_scope,
 )
 from agent.tms_runtime.session_validators import looks_like_ronghui_login
+from shared import read_performance as metrics
 from shared.customer_problem_policy import OPERATION_CENTER_SITE
 from shared.original_page_actions import (
     ORDER_PENDING_STATUS, appeal_create_spec, appeal_specs, complaint_against_specs, complaint_form_spec, complaint_filed_specs,
@@ -174,8 +176,8 @@ class Account:
 
 def _read(session, context, call_id, data, *, paged=False, timeout=20):
     try:
-        response = session.post(
-            f"{ORIGIN}/dataQuery/{'findPageByCallId' if paged else 'findAllByCallId'}",
+        response = metrics.measured_read(
+            session.post, f"{ORIGIN}/dataQuery/{'findPageByCallId' if paged else 'findAllByCallId'}",
             params={"id": call_id}, data=data,
             headers=_ronghui_headers(context), timeout=timeout, allow_redirects=False,
         )
@@ -224,7 +226,7 @@ def _read_all(session, context, call_id, data, *, limit=MAX_ROWS, label="融辉�
 def _home_requires_login(session) -> bool:
     """Whether the Ronghui home page sends this session to the login page."""
     try:
-        response = session.get(HOME, timeout=20, allow_redirects=False)
+        response = metrics.measured_read(session.get, HOME, timeout=20, allow_redirects=False)
     except TMSAuthStateError:
         return True
     except Exception:
@@ -254,6 +256,16 @@ def _account_context(account: Account, menu: str):
 
 def _open_account(profile: str, label: str, account_id: str, open_session: Callable[[str], Any]) -> Account:
     session = open_session(profile)
+    try:
+        return _account_for_session(session, profile, label, account_id)
+    except Exception:
+        close = getattr(session, "close", None)
+        if callable(close):
+            close()
+        raise
+
+
+def _account_for_session(session, profile, label, account_id):
     info = _read_user_info_cookie(session) or {}
     account = Account(profile, label, session, account_id=account_id, site=_text(info.get("loginSiteName")),
                       site_code=_text(info.get("loginSiteCode")), site_type=_text(info.get("loginSiteType")),
@@ -712,14 +724,17 @@ def _gather(open_session: Callable[[str], Any], category_ids: list[str],
         except Exception as exc:
             return label, {category_id: exc for category_id in category_ids}
         try:
-            return account.site or label, _account_items(account, category_ids, query)
+            with menu_read_scope(account.session):
+                return account.site or label, _account_items(account, category_ids, query)
         finally:
             close = getattr(account.session, "close", None)
             if callable(close):
                 close()
 
     with ThreadPoolExecutor(max_workers=max(1, len(accounts)), thread_name_prefix="ronghui-account") as executor:
-        per_account = list(executor.map(run, accounts))
+        jobs = [executor.submit(metrics.measured_worker(f"ronghui_account_{i}_ms", run, entry))
+                for i, entry in enumerate(accounts)]
+        per_account = [job.result() for job in jobs]
     items: dict[str, list] = {category_id: [] for category_id in category_ids}
     failures: dict[str, list[tuple[str, Exception]]] = {category_id: [] for category_id in category_ids}
     for name, results in per_account:
@@ -767,7 +782,7 @@ def _outcome(category_id: str, items: list, failures: list, accounts_total: int)
     return {"count": len(items), "status": "ok", "status_label": label, "message": note}
 
 
-def collect_categories(open_session: Callable[[str], Any], *,
+def collect_categories(open_session: Callable[[str], Any], *, first_pages: dict | None = None,
                        accounts: tuple[tuple[str, str, str], ...] = ACCOUNTS) -> list[dict[str, Any]]:
     category_ids = list(SOURCES)
     merged, failures = _gather(open_session, category_ids, accounts)
@@ -781,6 +796,10 @@ def collect_categories(open_session: Callable[[str], Any], *,
             "include_in_total": True, "count_scope": category_id.split(":", 1)[1],
             **_outcome(category_id, merged[category_id], failures[category_id], len(accounts)),
         })
+        if first_pages is not None and merged[category_id] and not failures[category_id]:
+            page = _item_page(category_id, merged[category_id], [], len(accounts), 1, 20)
+            if page["status"] == "ok":
+                first_pages[category_id] = page
         create = create_actions(category_id, accounts)
         if create:
             categories[-1]["actions"] = create
@@ -825,10 +844,13 @@ def collect_items(open_session: Callable[[str], Any], category_id: str, page: in
         raise RonghuiMonitoringError("不支持的融辉消息分类。")
     if not 1 <= page <= 10000 or not 1 <= page_size <= 20:
         raise RonghuiMonitoringError("消息页码或每页数量无效。")
-    source = SOURCES[category_id]
     merged, failures = _gather(open_session, [category_id], accounts)
-    items, failed = merged[category_id], failures[category_id]
-    outcome = _outcome(category_id, items, failed, len(accounts))
+    return _item_page(category_id, merged[category_id], failures[category_id], len(accounts), page, page_size)
+
+
+def _item_page(category_id, items, failed, account_count, page, page_size):
+    source = SOURCES[category_id]
+    outcome = _outcome(category_id, items, failed, account_count)
     if outcome["count"] is None:
         first = failed[0][1]
         if isinstance(first, TMSAuthStateError) and outcome["status"] == "auth_required":

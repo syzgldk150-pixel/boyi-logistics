@@ -10,6 +10,9 @@
     "meta[name='viewport']",
     "title",
     "link[href^='/static/style.css']",
+    "link[href^='/static/boyi_feedback.css']",
+    "link[href^='/static/date_picker.css']",
+    "link[rel='preload'][as='font'][href^='/static/assets/fonts/']",
   ];
   const headAssetLoadTimeoutMs = 15000;
 
@@ -330,8 +333,8 @@
           updateTabElement(tabElement, tab);
         }
       });
+      refreshIcons(list);
     });
-    refreshIcons();
   }
 
   function getTabHeadNodes(tabKey) {
@@ -591,6 +594,7 @@
         return;
       }
 
+      submitter.dataset.consoleSubmitting = "true";
       submitter.setAttribute("aria-busy", "true");
       submitter.setAttribute("disabled", "disabled");
 
@@ -603,7 +607,8 @@
     });
 
     window.addEventListener("pageshow", () => {
-      document.querySelectorAll('[aria-busy="true"]').forEach((element) => {
+      document.querySelectorAll('[data-console-submitting="true"]').forEach((element) => {
+        delete element.dataset.consoleSubmitting;
         element.removeAttribute("aria-busy");
         element.removeAttribute("disabled");
         const spinner = element.querySelector(".btn-spinner");
@@ -1140,6 +1145,30 @@
     }
   }
 
+  function pageScriptText(url) {
+    if (!pageScriptCache.has(url.href)) {
+      const text = nativeFetch(url.href, {credentials: "same-origin"}).then((response) => {
+        if (!response.ok) throw new Error(`Page script unavailable: ${url.pathname}`);
+        return response.text();
+      }).catch((error) => {
+        pageScriptCache.delete(url.href);
+        throw error;
+      });
+      pageScriptCache.set(url.href, text);
+    }
+    return pageScriptCache.get(url.href);
+  }
+
+  function preloadPageScripts(sources) {
+    // Read static code only. Execution stays ordered and scoped to the new DOM.
+    for (const src of sources) {
+      const url = new URL(src, window.location.href);
+      if (url.origin === window.location.origin && url.pathname.startsWith("/static/")) {
+        pageScriptText(url).catch(() => {});
+      }
+    }
+  }
+
   async function executeBodyScripts(nextDocument) {
     const scripts = Array.from(nextDocument.body.querySelectorAll("script"));
     for (const script of scripts) {
@@ -1157,13 +1186,11 @@
       }
       if (src) {
         const url = new URL(src, window.location.href);
+        // Base scripts already run in this shell. Date and scroll observers
+        // follow DOM insertions themselves. Re-executing would stack listeners.
+        if (script.hasAttribute("data-console-shared") && loadedScriptSources.has(url.href)) continue;
         if (url.origin === window.location.origin && url.pathname.startsWith("/static/")) {
-          if (!pageScriptCache.has(url.href)) {
-            const response = await nativeFetch(url.href, {credentials: "same-origin"});
-            if (!response.ok) throw new Error(`Page script unavailable: ${url.pathname}`);
-            pageScriptCache.set(url.href, await response.text());
-          }
-          runInlineScript(pageScriptCache.get(url.href));
+          runInlineScript(await pageScriptText(url));
         } else {
           await appendExternalScript(script, document.body);
         }
@@ -1244,7 +1271,8 @@
     try {
       const runtime = createPageRuntime();
       currentPageRuntime = runtime;
-      let nextDocument = ["/automations", "/workspaces/automations"].includes(tabKey) ? options.automationDocument : null;
+      const deferredPage = ["/automations", "/workspaces/automations", "/automation-accounts", "/modules/customer-service"].includes(tabKey);
+      let nextDocument = deferredPage ? options.automationDocument : null;
       if (!nextDocument) {
         const response = await fetch(url.href, {
           headers: {
@@ -1275,7 +1303,8 @@
       const importedMain = document.importNode(nextMain, true);
       // The HTML may arrive before the plugin and terminal handlers. A first
       // click during that gap must never hit an unbound control.
-      const initializingList = importedMain.querySelector(".auto-page");
+      const initializingList = importedMain.querySelector(".automation-account-page, [data-customer-service-workbench]")
+        ? importedMain : importedMain.querySelector(".auto-page");
       if (initializingList) initializingList.inert = true;
       importedMain.dataset.consoleMain = "";
       importedMain.dataset.consoleTabKey = tabKey;
@@ -1562,6 +1591,7 @@
 
   window.ConsoleUI = {
     pageRequest,
+    preloadPageScripts,
     onPageCleanup,
     updatePageQuery,
     refreshIcons,

@@ -149,15 +149,16 @@ class Store:
                         details[row["tracking_number"]].append(row)
         return details
 
-    def exclusions(self):
+    def exclusions(self, *, include_history=True):
         with self.tx() as tx:
             history = {}
-            # Conversation links may also include an unrelated parcel queried later
-            # in this call. Only the approved notification scope prevents new calls.
-            for row in tx.all("""SELECT i.bills,c.notified FROM voice_items i JOIN voice_calls c ON i.id=c.item_id
-                   WHERE c.direction='OUT' ORDER BY c.started"""):
-                for code in decode(row["bills"]):
-                    history[code] = "已通知" if row["notified"] else "已联系，转待跟进"
+            if include_history:
+                # Only approved notification scopes prevent new automatic calls.
+                # A manual recheck still needs the current blocklist below.
+                for row in tx.all("""SELECT i.bills,c.notified FROM voice_items i JOIN voice_calls c ON i.id=c.item_id
+                       WHERE c.direction='OUT' ORDER BY c.started"""):
+                    for code in decode(row["bills"]):
+                        history[code] = "已通知" if row["notified"] else "已联系，转待跟进"
             blocked = {r["phone"] for r in tx.all("SELECT phone FROM voice_blocklist")}
             return history, blocked
 

@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # V4 P5 候选 Agent 内存测量
@@ -47,3 +47,11 @@ python -I -B agent/scripts/probe_agent_memory.py --samples 5 --with-dependencies
 1. 隔离环境使用[双槽手册](../agent/deploy/slots/README.md)中的真实 MySQL 候选测试，核实预热阶段无业务写入。Agent 的 `release_phase` 日志在各阶段末尾增加 `pss_kib`，可对比数据库初始化、插件构建、调度器准备和渠道激活后的进程占用。无法读取时记录 `unavailable`，不计为零。采样只覆盖当前进程，不能相加计算整机用量。
 2. 生产门槛仍由宿主机实际 `MemAvailable` 决定。启动前至少 1,024 MiB，运行期间保护线 350 MiB。必须另测旧槽及候选槽并存时的实际最低可用内存、子进程、Swap、消息长连接、OCR 和浏览器业务峰值。离线入口测量不能证明完整候选达到 300 MiB 目标或线上可用内存达标。
 3. 定向回归覆盖 `tests/test_v4_memory.py`、`tests/test_ai_task_gateway.py`、`tests/test_send_data_export.py`、`tests/test_release_archive.py` 和 `tests/test_v3_agent_runtime.py`。
+
+## 双槽运行采样
+
+宿主机从交接协调器启动到退出采样，包括其内部的异常核实。开始、结束各采一次，中间每 200 毫秒读取 MemAvailable。低于 350 MiB 或采样失败会保留原阻断信号，继续观察后续低点。启动门槛仍为 1,024 MiB。准备完毕后、启动首个候选之前再次核验启动门槛。已发出激活的情况下不会因采样结果自动重启第二个写者。已核实切换完成但内存采样不合格时，记为 `completed-memory-warning`，保留实际版本状态，排查资源后再安排后续发布。
+
+- `minimum_available_mib` 为样本最低值。`slot_memory.start_mib`、`end_mib`、`samples` 是首末可用量和有效样本个数。`swap_max_kib` 是已用 Swap 样本最高值，未区分进程或换页速率。出现 `sampling_error=1` 说明观测有缺口。
+- 在控制请求和 systemd 对应主 PID 验证后，分四个服务槽采样，每槽最多每秒一次。例如 `agent_b_rss_hwm_kib` 是该进程自启动以来的 VmHWM，`agent_b_pss_max_kib` 是已取得的 PSS 样本最高值。旧进程可能在本次交接前已有峰值。未取得的数值不填零。
+- 这些样本不含传输、此前的准备步骤或之后的持续运行。瞬时低点可能漏采，子进程、独立网关和浏览器另行观察，不能将不同时间的槽位峰值相加当作整机内存。仅记录数值，不输出命令行或业务正文。

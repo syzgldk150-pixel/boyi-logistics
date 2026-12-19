@@ -629,11 +629,13 @@ def tms_yunda_session_clear():
 
 
 @router.get("/admin/monitoring/snapshot")
-def monitoring_snapshot(systems: str = "yunda,ronghui", force: bool = False, prefer_cached: bool = False):
+def monitoring_snapshot(systems: str = "yunda,ronghui", force: bool = False, prefer_cached: bool = False,
+                        first_pages: bool = False):
     selected = [item.strip() for item in str(systems or "").split(",") if item.strip()]
     read_metrics.worker_started()
     with read_metrics.stage("external_ms"):
-        return build_monitoring_snapshot(systems=selected, force=force, prefer_cached=prefer_cached)
+        options = {"first_pages": True} if first_pages and force and not prefer_cached else {}
+        return build_monitoring_snapshot(systems=selected, force=force, prefer_cached=prefer_cached, **options)
 
 
 @router.get("/admin/monitoring/daily-sign")

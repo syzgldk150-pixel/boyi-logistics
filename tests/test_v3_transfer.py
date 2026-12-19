@@ -267,7 +267,10 @@ def test_missing_activation_ack_never_repeats_work_or_revives_incumbent(drill, m
     assert host.activations == [2]
     # Recovery has to inspect actual ownership after a lost reply, then finish
     # the route without submitting another potentially side-effecting action.
-    assert manager.resolve()["phase"] == "complete"
+    recovered = manager.resolve()
+    assert recovered["phase"] == "complete"
+    assert recovered["handover_ms"] > 0
+    assert read_json(manager.journal)["handover_ms"] == recovered["handover_ms"]
     assert manager.current()["agent"].target() == candidate.target()
     assert host.activations == [2] and len(host.leases) == 1
     host.verify_live(manager.current())
