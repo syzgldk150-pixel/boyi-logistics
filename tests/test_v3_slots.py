@@ -185,3 +185,39 @@ def test_channel_mode_evidence_is_explicit_and_consistent(tmp_path, old_mode, ne
                       new.address: {"evidence": {"channel_modes": new_mode}}}
     with pytest.raises(ReleaseBlocked, match="channel_modes_mismatch"):
         manager._same_channels({"agent": old}, {"agent": new})
+
+
+@pytest.mark.parametrize("case", ["idle", "drains", "persistent", "message", "other_job", "waiting", "boot", "lock"])
+def test_driver_poll_can_only_delay_readiness_until_next_verified_idle_sample(tmp_path, monkeypatch, case):
+    from deploy.slots import coordinator
+
+    target = identity(tmp_path)
+    platform = Mock()
+    manager = Coordinator(tmp_path, platform)
+    manager.status = {}
+    pause = Mock()
+    monkeypatch.setattr(coordinator.time, "sleep", pause)
+    poll = {"driver_job": 1, "scheduler_jobs": 1}
+    if case == "message":
+        poll["wechat_inbox_unverified"] = 1
+    if case == "other_job":
+        poll["scheduler_jobs"] = 2
+
+    def probe(slot, *, timeout):
+        assert slot == target
+        return dict(boot="changed" if case == "boot" and pause.called else "same", pid=1, revision=0,
+                    state="active", accepting=True, waiting=int(case == "waiting"),
+                    blockers={} if case == "idle" or (case == "drains" and pause.called) else poll)
+
+    monkeypatch.setattr(coordinator, "slot_request", probe)
+    if case == "lock":
+        platform.check_observation.side_effect = [None, ReleaseBlocked("unconfirmed_writer")]
+    if case in ("idle", "drains"):
+        manager._before_freeze(target)
+        assert manager.status[target.address]["blockers"] == {}
+    else:
+        reason = {"lock": "unconfirmed_writer", "boot": "slot_changed"}.get(case, "business_busy")
+        with pytest.raises(ReleaseBlocked, match=reason):
+            manager._before_freeze(target)
+    assert pause.call_count == {"drains": 1, "boot": 1, "lock": 1, "persistent": 4}.get(case, 0)
+    assert platform.check_pid.call_count == 1 + pause.call_count - int(case == "boot")

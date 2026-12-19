@@ -211,7 +211,8 @@ def test_memory_is_rechecked_immediately_before_each_candidate(tmp_path, monkeyp
     atomic_json(manager.registry, manifest(slots))
 
     def inspect(target, state, **kwargs):
-        manager.status[target.address] = {"boot": "simulated"}
+        manager.status[target.address] = dict(boot="simulated", state=state, accepting=state == "active",
+                                              waiting=0, blockers={})
 
     monkeypatch.setattr(manager, "_inspect", inspect)
     # Initial check, then immediately before first start, after first warmup,

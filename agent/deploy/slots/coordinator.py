@@ -114,6 +114,21 @@ class Coordinator:
         if hasattr(self.platform, "check_observation"):
             self.platform.check_observation(target, data)
 
+    def _before_freeze(self, target):
+        # Short driver queue polls can overlap the first read. Only observe again
+        # while the incumbent is still serving. Never retry a slot transition.
+        for attempt in range(5):
+            self._inspect(target, "active", idle=False)
+            data = self.status[target.address]
+            counts = data["blockers"]
+            if (target.service != "agent" or attempt == 4 or data["waiting"]
+                    or not counts.get("driver_job")
+                    or set(counts) - {"driver_job", "scheduler_jobs"}
+                    or counts.get("scheduler_jobs") != counts["driver_job"]):
+                require_ready(data, "active")
+                return
+            time.sleep(.35)
+
     def _same_channels(self, before, after):
         # Managed Agents must explicitly prove the same consumer topology.
         # In particular, missing evidence on both sides is not agreement.
@@ -134,7 +149,10 @@ class Coordinator:
         for key in SERVICES:
             # Any Agent handover gates Console admission too. Console-only
             # releases never take the Agent lease or pause its schedules.
-            self._inspect(slots[key], "active", idle=scope != "console" or key == "console")
+            if key == "agent" and scope != "console":
+                self._before_freeze(slots[key])
+            else:
+                self._inspect(slots[key], "active", idle=key == "console")
         return slots
 
     def run(self, sha, scope, *, rollback=False):
@@ -183,7 +201,10 @@ class Coordinator:
                 self._inspect(after[key], "standby")
             freeze_order = ("console", "agent") if "agent" in services else ("console",)
             for key in freeze_order:
-                self._inspect(before[key], "active")
+                if key == "agent":
+                    self._before_freeze(before[key])
+                else:
+                    self._inspect(before[key], "active")
             self.platform.check_resources(start=False)
             if "agent" in services:
                 self._same_channels(before, after)
