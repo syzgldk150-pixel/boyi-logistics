@@ -107,7 +107,12 @@ def test_ten_digit_master_starting_with_eight_is_queried_as_best():
 def test_best_bot_displays_latest_and_first_scan_and_same_order_details():
     reply = _read_via_bot({"code": "200", "voList": [{
         "code": MAIN,
-        "transOrderVo": {"code": MAIN, "cargo": "测试品", "amount": 2, "dispSiteName": "测试目的站"},
+        "transOrderVo": {
+            "code": MAIN, "cargo": "测试品", "pack": "木箱", "amount": 2, "dispSiteName": "测试目的站",
+            "paymentType": "到付", "paymentFee": "18.50", "codMoney": 123, "serviceMode": "派送",
+            "acceptPerson": "示例收件人", "acceptPhone": "00000000001", "acceptAddress": "示例地址",
+            "actualWeight": 88, "weight": "12.50", "grossWeight": 99,
+        },
         "scanList": [
             {"code": MAIN, "scanCode": MAIN, "scanDate": "2026-01-01 12:30:00",
              "scanTypeName": "揽收", "scanSiteName": "测试始发站"},
@@ -115,7 +120,11 @@ def test_best_bot_displays_latest_and_first_scan_and_same_order_details():
              "scanTypeName": "签收", "scanSiteName": "测试目的站"},
         ],
     }]})
-    assert "百世快运" in reply and "货物名称：测试品" in reply and "货物件数：2 件" in reply
+    assert "百世快运" in reply and "货物名称：测试品\n包装类型：木箱\n货物件数：2 件" in reply
+    assert "货物件数：2 件\n结算重量：无数据\n目的站点：测试目的站" in reply
+    assert "目的站点：测试目的站\n派送方式：派送\n付款方式：到付\n到付金额：18.50 元" in reply
+    assert "收货人：示例收件人 00000000001\n收货地址：示例地址" in reply
+    assert "123 元" not in reply and "88 公斤" not in reply and "99 公斤" not in reply
     assert reply.index("最新路由") < reply.index("签收") < reply.index("最早路由") < reply.index("揽收")
     assert "开单" not in reply and "货物跟踪查询电话" not in reply
 
@@ -150,3 +159,4 @@ def test_best_no_match_is_different_from_an_order_without_scans():
     empty = format_track_waybill_reply({"success": True, "data": _result(waybill_stub={"goods_name": "测试品"})})
     assert "百世快运未查到该单号" in missing and "暂无扫描" not in missing
     assert "暂无扫描" in empty and "货物名称：测试品" in empty and "未查到" not in empty
+    assert "包装类型：无数据" in empty and "货物信息" not in missing

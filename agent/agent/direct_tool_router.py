@@ -969,7 +969,11 @@ def _recipient_text(payload: dict[str, Any]) -> str:
 
 def _recipient_address_text(payload: dict[str, Any]) -> str:
     stub = _waybill_stub(payload)
-    return _clean_reply_text(stub.get("recipient_address")) or _waybill_info_value(payload, "收货地址", "收件地址")
+    return (
+        _clean_reply_text(stub.get("recipient_address"))
+        or _clean_reply_text(stub.get("disp_address"))
+        or _waybill_info_value(payload, "收货地址", "收件地址")
+    )
 
 
 def _goods_name_text(payload: dict[str, Any]) -> str:
@@ -981,6 +985,11 @@ def _goods_name_text(payload: dict[str, Any]) -> str:
         "品名",
         "物品名称",
     )
+
+
+def _package_type_text(payload: dict[str, Any]) -> str:
+    text = _clean_reply_text(_waybill_stub(payload).get("package_type")) or _waybill_info_value(payload, "包装类型")
+    return text or ("查询失败" if payload.get("waybill_detail_error") else "无数据")
 
 
 def _destination_site_text(payload: dict[str, Any]) -> str:
@@ -1041,6 +1050,7 @@ def _is_daxiang_opening_route(opening_route: dict[str, Any]) -> bool:
 
 def _format_waybill_summary(payload: dict[str, Any], opening_route: dict[str, Any] | None = None) -> str:
     payload_type = _clean_reply_text(payload.get("type"))
+    show_cargo_details = payload_type in {"ronghui_tms", "ronghui", "yunda", "best"}
     pieces = _pieces_text(payload)
     recipient = _recipient_text(payload)
 
@@ -1048,8 +1058,9 @@ def _format_waybill_summary(payload: dict[str, Any], opening_route: dict[str, An
     lines = [
         "货物信息：",
         f"货物名称：{_goods_name_text(payload) or '无数据'}",
+        *([f"包装类型：{_package_type_text(payload)}"] if show_cargo_details else []),
         f"货物件数：{pieces or '无数据'}",
-        *([f"结算重量：{_settlement_weight_text(payload)}"] if payload_type in {"ronghui_tms", "ronghui", "yunda"} else []),
+        *([f"结算重量：{_settlement_weight_text(payload)}"] if show_cargo_details else []),
         f"目的站点：{_destination_site_text(payload) or '无数据'}",
         f"派送方式：{_delivery_method_text(payload) or '无数据'}",
         f"付款方式：{_payment_type_text(payload) or '无数据'}",
@@ -1057,13 +1068,12 @@ def _format_waybill_summary(payload: dict[str, Any], opening_route: dict[str, An
         f"收货人：{recipient or '无数据'}",
         f"收货地址：{_recipient_address_text(payload) or '无数据'}",
     ]
-    if payload_type in {"ronghui_tms", "ronghui"}:
-        for key in ("waybill_detail_error", "recipient_notice"):
-            if notice := _clean_reply_text(payload.get(key)):
-                lines.append(notice)
-        if not _is_daxiang_opening_route(opening_route or {}):
-            arrived = _ronghui_arrived_pieces(payload)
-            lines.append(f"开单/到达：{pieces or '无数据'} / {arrived or '无数据'}")
+    for key in ("waybill_detail_error", "recipient_notice"):
+        if notice := _clean_reply_text(payload.get(key)):
+            lines.append(notice)
+    if payload_type in {"ronghui_tms", "ronghui"} and not _is_daxiang_opening_route(opening_route or {}):
+        arrived = _ronghui_arrived_pieces(payload)
+        lines.append(f"开单/到达：{pieces or '无数据'} / {arrived or '无数据'}")
     return "\n".join(lines)
 
 
@@ -1125,7 +1135,11 @@ def format_track_waybill_reply(result: dict[str, Any]) -> str:
             lines.append(str(contact.get("note")).strip())
             return "\n\n".join(lines)
         lines.append("暂无路由信息")
-        return "\n\n".join(lines)
+        if payload_type == "yunda" and any(
+            value for key, value in _waybill_stub(payload).items() if key != "waybill_no"
+        ):
+            lines.append(_format_waybill_summary(payload))
+        return _fit_feishu_text(lines, 0)
 
     opening_route = _oldest_opening_route(rows)
     for index, row in enumerate(_latest_route_rows_for_reply(rows, payload_type)):

@@ -55,6 +55,13 @@ def _is_masked_text(value: Any) -> bool:
     return "*" in text or "＊" in text or bool(MASK_ONLY_RE.fullmatch(text))
 
 
+def _with_recipient_notice(payload: dict[str, Any], carrier: str) -> dict[str, Any]:
+    stub = payload.get("waybill_stub") or {}
+    if any(_is_masked_text(stub.get(key)) for key in ("recipient_name", "recipient_phone", "recipient_address", "disp_address")):
+        return {**payload, "recipient_notice": f"{carrier}收货信息仍有脱敏，请在原平台核实。"}
+    return payload
+
+
 def _piece_text(value: Any) -> str:
     text = _clean_str(value)
     if not text:
@@ -84,7 +91,8 @@ def _needs_waybill_detail(payload: dict[str, Any]) -> bool:
     stub = payload.get("waybill_stub")
     if not isinstance(stub, dict):
         return True
-    return any(
+    # Asterisk-separated quantities are valid packaging descriptions.
+    return not _clean_str(stub.get("package_type")) or any(
         not _clean_str(stub.get(key)) or _is_masked_text(stub.get(key))
         for key in ("recipient_name", "recipient_phone", "recipient_address", "disp_site", "settlement_weight")
     )
@@ -379,7 +387,7 @@ def _merge_waybill_detail(payload: dict[str, Any], detail: dict[str, Any]) -> di
     stub = enriched.get("waybill_stub")
     stub = dict(stub) if isinstance(stub, dict) else {}
 
-    for key in ("recipient_name", "recipient_phone", "recipient_address"):
+    for key in ("recipient_name", "recipient_phone", "recipient_address", "package_type"):
         value = _clean_str(detail.get(key))
         if value:
             stub[key] = value
@@ -480,20 +488,22 @@ def run_track_waybill(params: dict[str, Any]) -> dict[str, Any]:
         return {"error": redact_text(reason)[:300], **({"error_code": code} if code else {})}
     if not payload:
         return {"error": "tracking_query 返回格式异常"}
-    if validation.provider == "best" or payload.get("type") == "best":
+    if validation.provider in {"best", "yunda"} or payload.get("type") in {"best", "yunda"}:
         if payload.get("type") != validation.provider or payload.get("tracking_number") != tracking_number:
             return {"error": "查询返回的平台或单号与请求不一致。"}
+        carrier = "百世快运" if validation.provider == "best" else "韵达"
         if not isinstance(payload.get("route_rows"), list):
-            return {"error": "百世快运返回的轨迹格式异常。"}
-        # Existing local caches and arrival sheets are keyed by number only.
-        return payload
+            return {"error": f"{carrier}返回的轨迹格式异常。"}
+        stub = payload.get("waybill_stub") or {}
+        if not isinstance(stub, dict) or _normalize_tracking_number(stub.get("waybill_no")) not in ("", tracking_number):
+            return {"error": f"{carrier}返回的运单详情与请求不一致。"}
+        # Number-only caches can be stale or refer to a different carrier.
+        return _with_recipient_notice(payload, carrier)
     if validation.provider == "ronghui":
         if payload.get("type") not in {"ronghui_tms", "ronghui"} or payload.get("tracking_number") != tracking_number:
             return {"error": "查询返回的平台或单号与请求不一致。"}
         payload = _merge_waybill_detail_if_needed(payload, tracking_number, params)
-        stub = payload.get("waybill_stub") or {}
-        if any(_is_masked_text(stub.get(key)) for key in ("recipient_name", "recipient_phone", "recipient_address")):
-            payload = {**payload, "recipient_notice": "融辉收货信息仍有脱敏，请在原平台核实。"}
+        payload = _with_recipient_notice(payload, "融辉")
     enriched = _merge_waybill_cache(payload, tracking_number)
     return _merge_feishu_arrival_if_needed(enriched, tracking_number)
 

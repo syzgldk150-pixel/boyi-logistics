@@ -54,7 +54,8 @@ def business_http():
         calls.append(params)
         if params.get("bill_codes") == ["R00000000005"]:
             return [{"tracking_number": "R00000000005", "recipient_name": "示例收件人", "recipient_phone": "00000000005",
-                     "destination_station": "示例新站", "settlement_weight": 12.5, "recipient_address": "示例地址"}]
+                     "destination_station": "示例新站", "settlement_weight": 12.5, "recipient_address": "示例地址",
+                     "package_type": "托盘"}]
         if "bill_codes" in params:
             return [{"waybill_no": code, "status": "fixture-status"} for code in params["bill_codes"]]
         result = {"type": "waybill", "waybill_no": params["tracking_number"]}
@@ -63,7 +64,8 @@ def business_http():
                 route_rows=[{"scan_time": "2026-09-09 10:00:00", "site_name": "隔离网点", "status": "已到达"}],
                 arrival_progress={"expected_quantity": 2, "arrived_quantity": 2},
                 waybill_stub={"recipient_name": "隔离收件人", "recipient_phone": "00000000001",
-                              "recipient_address": "示例地址", "disp_site": "示例站", "settlement_weight": "0kg"})
+                              "recipient_address": "示例地址", "disp_site": "示例站", "settlement_weight": "0kg",
+                              "package_type": "纸箱"})
             if params["tracking_number"] == "R00000000005":
                 result["waybill_stub"]["recipient_phone"] = "000****0005"
         return result
@@ -183,6 +185,7 @@ def test_ronghui_tracking_uses_live_detail_through_scoped_http(business_http):
     reply = format_track_waybill_reply({"success": True, "data": result})
     assert "收货人：示例收件人 00000000005" in reply and "00000000009" not in reply
     assert "目的站点：示例新站" in reply and "结算重量：12.5 公斤" in reply
+    assert "包装类型：托盘" in reply and "纸箱" not in reply
     assert len(calls) == 2 and calls[1]["bill_codes"] == [code]
     assert all(call["account_id"] == "isolated-provider" for call in calls)
 

@@ -955,6 +955,7 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
         cache = {
             "tracking_number": code,
             "goods_name": "测试货物",
+            "package_type": "缓存旧包装",
             "recipient_name": "缓存旧收件人",
             "recipient_phone": "00000000009",
             "recipient_address": "缓存旧地址",
@@ -991,6 +992,7 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
         )
         self.assertIn(result["waybill_detail_error"], reply)
         self.assertIn("结算重量：查询失败", reply)
+        self.assertIn("包装类型：查询失败", reply)
         self.assertEqual("测试货物", result["waybill_stub"]["goods_name"])
         self.assertEqual(1, result["arrival_progress"]["arrived_quantity"])
         self.assertIn("收货人：新**", reply)
@@ -1079,6 +1081,7 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
             "recipient_phone": "00000000002",
             "recipient_address": "测试新地址",
             "destination_station": "测试新站",
+            "package_type": "木箱",
             "settlement_weight": "12.50",
         }
         _, reply = self._run_ronghui_with_stale_cache(
@@ -1087,6 +1090,7 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
                 "recipient_phone": "000****0002",
                 "recipient_address": "首查旧地址",
                 "disp_site": "首查旧站",
+                "package_type": "首查旧包装",
                 "settlement_weight": "9kg",
             },
             {"ok": True, "items": [detail]},
@@ -1094,6 +1098,7 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
         self.assertIn("收货人：新收件人 00000000002", reply)
         self.assertIn("收货地址：测试新地址", reply)
         self.assertIn("目的站点：测试新站", reply)
+        self.assertIn("货物名称：测试货物\n包装类型：木箱\n货物件数：3 件", reply)
         self.assertIn("结算重量：12.50 公斤", reply)
         self.assertNotIn("首查旧", reply)
         self.assertNotIn("脱敏", reply)
@@ -1104,6 +1109,7 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
             "recipient_phone": "00000000002",
             "recipient_address": "测试新地址",
             "disp_site": "测试新站",
+            "package_type": "纸箱*3",
             "settlement_weight": "0kg",
         }
         detail = {**complete, "tracking_number": "R00000000001", "settlement_weight": 0}
@@ -1116,7 +1122,15 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
                 self.assertIn("收货人：新收件人 00000000002", reply)
                 self.assertIn("收货地址：测试新地址", reply)
                 self.assertIn("目的站点：测试新站", reply)
+                self.assertIn("包装类型：纸箱*3", reply)
                 self.assertIn("结算重量：0 公斤", reply)
+
+    def test_ronghui_empty_detail_package_preserves_live_tracking_package(self):
+        _, reply = self._run_ronghui_with_stale_cache(
+            {"package_type": "纸箱"},
+            {"ok": True, "items": [{"tracking_number": "R00000000001", "package_type": ""}]},
+        )
+        self.assertIn("包装类型：纸箱", reply)
 
     def test_ronghui_rejects_wrong_primary_tracking_number_before_lookup(self):
         response = {"ok": True, "data": {"type": "ronghui_tms", "tracking_number": "R00000000002"}}
@@ -1137,12 +1151,14 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
         )
         self.assertIn("收货人：新** 000****0002", reply)
         self.assertIn("脱敏", reply)
+        self.assertIn("包装类型：无数据", reply)
         self.assertIn("结算重量：无数据", reply)
 
     def test_ronghui_rejects_mismatched_or_duplicate_detail_rows(self):
         detail = {
             "requested_bill_code": "R00000000001",
             "tracking_number": "R00000000001",
+            "package_type": "不可采用的包装",
             "recipient_name": "不可采用的收件人",
             "recipient_phone": "00000000003",
             "settlement_weight": "79.50",
@@ -1157,6 +1173,7 @@ class ToolPriceAndRoutingTests(unittest.TestCase):
                 )
                 self.assertIn(result["waybill_detail_error"], reply)
                 self.assertIn("结算重量：查询失败", reply)
+                self.assertIn("包装类型：查询失败", reply)
                 self.assertNotIn("不可采用", reply)
                 self.assertNotIn("00000000003", reply)
                 self.assertNotIn("79.50", reply)

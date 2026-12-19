@@ -520,8 +520,8 @@ def _extract_site_display(value: Any) -> dict[str, Any]:
     return {}
 
 
-def _extract_route_rows(payload: Any) -> list[dict[str, str]]:
-    lists = _find_route_lists(payload)
+def _extract_route_rows(payload: Any, *, node: dict[str, Any] | None = None) -> list[dict[str, str]]:
+    lists = _find_route_lists(node if node is not None else payload)
     if not lists:
         return []
     site_display = _extract_site_display(payload)
@@ -535,30 +535,36 @@ def _extract_route_rows(payload: Any) -> list[dict[str, str]]:
 
 
 def _find_waybill_node(value: Any, bill_code: str) -> dict[str, Any] | None:
-    if isinstance(value, dict):
-        direct = value.get(bill_code)
-        if isinstance(direct, dict):
-            return direct
-        if isinstance(value.get("logistics"), dict):
-            return value
-        for item in value.values():
-            found = _find_waybill_node(item, bill_code)
-            if found is not None:
-                return found
-    elif isinstance(value, list):
-        for item in value:
-            found = _find_waybill_node(item, bill_code)
-            if found is not None:
-                return found
-    return None
+    # Sub-orders can echo the master's Logistics_Id. The enclosing key is
+    # authoritative when mail/list returns multiple waybills in one response.
+    matches: list[dict[str, Any]] = []
+    standalone: list[dict[str, Any]] = []
+    keyed = False
 
+    def visit(item: Any) -> None:
+        nonlocal keyed
+        if isinstance(item, list):
+            for child in item:
+                visit(child)
+        elif isinstance(item, dict):
+            if isinstance(item.get("logistics"), dict):
+                standalone.append(item)
+                return
+            for key, child in item.items():
+                if isinstance(child, dict) and (key == bill_code or (
+                    str(key).isdigit() and ("logistics" in child or "smi" in child)
+                )):
+                    keyed = True
+                    if key == bill_code:
+                        matches.append(child)
+                elif isinstance(child, (dict, list)):
+                    visit(child)
 
-def _extract_waybill_detail(payload: Any, bill_code: str) -> dict[str, Any]:
-    node = _find_waybill_node(payload, bill_code)
-    if not isinstance(node, dict):
-        return {}
-    logistics = node.get("logistics")
-    return logistics if isinstance(logistics, dict) else {}
+    visit(value)
+    candidates = matches if keyed else standalone
+    if len(candidates) > 1 or (keyed and not matches):
+        raise YundaWaybillTrackingError("韵达未返回唯一匹配单号的运单详情。")
+    return candidates[0] if candidates else None
 
 
 def _detail_value(row: dict[str, Any], *keys: str) -> str:
@@ -824,8 +830,16 @@ def _payload_total_is_zero(value: Any) -> bool:
 
 
 def _result_from_payload(payload: Any, bill_code: str, *, original_detail: dict[str, Any] | None = None) -> dict[str, Any]:
-    rows = _extract_route_rows(payload)
-    detail = _merge_waybill_detail(_extract_waybill_detail(payload, bill_code), original_detail)
+    node = _find_waybill_node(payload, bill_code)
+    rows = _extract_route_rows(payload, node=node)
+    detail = node.get("logistics", {}) if node is not None else {}
+    if not isinstance(detail, dict):
+        raise YundaWaybillTrackingError("韵达返回的运单详情格式异常。")
+    for row in (detail, original_detail or {}):
+        numbers = _values_for_keys(row, ("Logistics_Id", "LogisticsId", "tracking_number"))
+        if any(_normalize_bill_code(number) != bill_code for number in numbers):
+            raise YundaWaybillTrackingError("韵达返回的运单详情与请求单号不一致。")
+    detail = _merge_waybill_detail(detail, original_detail)
     summary = {
         "route_count": len(rows),
         "latest_time": rows[-1].get("scan_time", "") if rows else "",

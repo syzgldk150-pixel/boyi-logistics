@@ -34,7 +34,7 @@ def _waybill_stub(order: dict[str, Any]) -> dict[str, str]:
         "waybill_no": "code", "send_site": "sendSiteName", "disp_site": "dispSiteName",
         "recipient_name": "acceptPerson", "recipient_phone": "acceptPhone", "recipient_address": "acceptAddress",
         "goods_name": "cargo", "package_type": "pack", "delivery_method": "serviceMode",
-        "payment_type": "paymentType",
+        "payment_type": "paymentType", "to_pay_amount": "paymentFee",
     }
     stub = {key: value for key, source in fields.items() if (value := _text(order.get(source)))}
     for key, source, unit in (("pieces", "amount", "件"), ("weight", "actualWeight", "kg"), ("volume", "cubic", "m³")):
