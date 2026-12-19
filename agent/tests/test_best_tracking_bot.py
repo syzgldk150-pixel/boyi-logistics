@@ -121,7 +121,8 @@ def test_best_bot_displays_latest_and_first_scan_and_same_order_details():
         ],
     }]})
     assert "百世快运" in reply and "货物名称：测试品\n包装类型：木箱\n货物件数：2 件" in reply
-    assert "货物件数：2 件\n结算重量：无数据\n目的站点：测试目的站" in reply
+    assert "货物件数：2 件\n计费重量：12.50 公斤\n目的站点：测试目的站" in reply
+    assert "结算重量" not in reply
     assert "目的站点：测试目的站\n派送方式：派送\n付款方式：到付\n到付金额：18.50 元" in reply
     assert "收货人：示例收件人 00000000001\n收货地址：示例地址" in reply
     assert "123 元" not in reply and "88 公斤" not in reply and "99 公斤" not in reply
@@ -146,6 +147,17 @@ def test_best_reader_rejects_wrong_carrier_number_or_missing_scans(payload):
     with patch.object(track_waybill_tool, "call_http_service", return_value={"ok": True, "data": payload}):
         result = track_waybill_tool.run_track_waybill({"tracking_number": MAIN})
     assert result["error"] and "raw" not in result
+
+
+@pytest.mark.parametrize(("weight", "expected"), [(0, "0 公斤"), (None, "无数据"), ("坏数据", "重量格式异常")])
+def test_best_billable_weight_never_uses_physical_or_volume_weight(weight, expected):
+    from agent.tms_runtime.scripts.best_waybill_tracking import build_tracking_result
+
+    order = {"code": MAIN, "weight": weight, "actualWeight": "44", "grossWeight": "88"}
+    data = build_tracking_result({"voList": [{"code": MAIN, "transOrderVo": order, "scanList": []}]}, MAIN)
+    reply = format_track_waybill_reply({"success": True, "data": data})
+    assert f"计费重量：{expected}" in reply and "结算重量" not in reply
+    assert "44 公斤" not in reply and "88 公斤" not in reply
 
 
 def test_best_child_displays_only_available_scan_once():

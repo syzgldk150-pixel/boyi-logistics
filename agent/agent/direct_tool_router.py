@@ -943,12 +943,18 @@ def _pieces_text(payload: dict[str, Any]) -> str:
     )
 
 
-def _settlement_weight_text(payload: dict[str, Any]) -> str:
-    text = _clean_reply_text(_waybill_stub(payload).get("settlement_weight")) or _waybill_info_value(payload, "结算重量")
+def _cargo_weight_line(payload: dict[str, Any]) -> str:
+    if payload.get("type") == "best":
+        key, label = "billable_weight", "计费重量"
+    else:
+        key, label = "settlement_weight", "结算重量"
+    text = _clean_reply_text(_waybill_stub(payload).get(key)) or _waybill_info_value(payload, label)
     if not text:
-        return "查询失败" if payload.get("waybill_detail_error") else "无数据"
-    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(?:kg|公斤|千克)?", text, flags=re.IGNORECASE)
-    return f"{match.group(1)} 公斤" if match else "重量格式异常"
+        value = "查询失败" if payload.get("waybill_detail_error") else "无数据"
+    else:
+        match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(?:kg|公斤|千克)?", text, flags=re.IGNORECASE)
+        value = f"{match.group(1)} 公斤" if match else "重量格式异常"
+    return f"{label}：{value}"
 
 
 def _recipient_text(payload: dict[str, Any]) -> str:
@@ -1060,7 +1066,7 @@ def _format_waybill_summary(payload: dict[str, Any], opening_route: dict[str, An
         f"货物名称：{_goods_name_text(payload) or '无数据'}",
         *([f"包装类型：{_package_type_text(payload)}"] if show_cargo_details else []),
         f"货物件数：{pieces or '无数据'}",
-        *([f"结算重量：{_settlement_weight_text(payload)}"] if show_cargo_details else []),
+        *([_cargo_weight_line(payload)] if show_cargo_details else []),
         f"目的站点：{_destination_site_text(payload) or '无数据'}",
         f"派送方式：{_delivery_method_text(payload) or '无数据'}",
         f"付款方式：{_payment_type_text(payload) or '无数据'}",

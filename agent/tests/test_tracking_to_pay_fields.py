@@ -61,7 +61,7 @@ def test_yunda_summary_uses_settlement_weight_only():
         }
         reply = format_track_waybill_reply({"success": True, "data": payload})
         assert f"结算重量：{expected}" in reply
-        assert "结算重量：88" not in reply
+        assert "结算重量：88" not in reply and "计费重量" not in reply
         assert "包装类型：纸箱" in reply
 
 

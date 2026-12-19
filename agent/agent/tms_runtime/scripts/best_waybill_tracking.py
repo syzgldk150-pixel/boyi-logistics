@@ -35,6 +35,8 @@ def _waybill_stub(order: dict[str, Any]) -> dict[str, str]:
         "recipient_name": "acceptPerson", "recipient_phone": "acceptPhone", "recipient_address": "acceptAddress",
         "goods_name": "cargo", "package_type": "pack", "delivery_method": "serviceMode",
         "payment_type": "paymentType", "to_pay_amount": "paymentFee",
+        # BEST V5 labels weight as 计费重量. actualWeight remains the physical weight.
+        "billable_weight": "weight",
     }
     stub = {key: value for key, source in fields.items() if (value := _text(order.get(source)))}
     for key, source, unit in (("pieces", "amount", "件"), ("weight", "actualWeight", "kg"), ("volume", "cubic", "m³")):
