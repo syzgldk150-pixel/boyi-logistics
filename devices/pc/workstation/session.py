@@ -9,13 +9,12 @@ import time
 from contextlib import redirect_stdout
 from io import StringIO
 
-import numpy as np
-import soxr
-
 from hfp_trial import Admission, Board, open_board
+from . import MODELS, lab_mode
 from .demo import Demo, GREETING
+from .lab_link import LabLink
+from .maxkb import LabError
 from .link import Link
-from .speech import MODELS
 
 
 def cached(text):
@@ -49,6 +48,9 @@ class SpeechOutput:
 
     def enqueue(self, gen, pcm, rate):
         if rate == 8000:
+            import numpy as np
+            import soxr
+
             pcm = soxr.resample(np.frombuffer(pcm, "<i2"), 16000, 8000).tobytes()
         if gen == self.generation:
             self.media.put_nowait((gen, pcm))
@@ -231,6 +233,13 @@ class Session:
     def phone(self, options):
         caller = options["caller"]
         gate = Admission(caller, window=1800)
+        if lab_mode():
+            if not options.get("online"):
+                raise LabError("试用包必须勾选连接后台并通过 MaxKB 验证，AI 电话未开启。")
+            self.emit("status", "正在核对 MaxKB、可用内存和已发布知识…")
+            self.link = LabLink()
+        if self.stop.is_set():
+            return
         with open_board() as port:
             board = Board(port)
             self.emit("status", "正在核对 ESP32 和蓝牙免提，请保持手机空闲。")
@@ -239,15 +248,19 @@ class Session:
                     raise TimeoutError("蓝牙未就绪")
             if self.stop.is_set():
                 return
-            if options.get("online"):
+            if options.get("online") and not self.link:
                 self.emit("status", "正在核对后台授权、知识库与录音条件。")
                 self.link = Link()
             gate.begun = time.monotonic()
             deadline = gate.begun + 1800
             while not self.stop.is_set() and time.monotonic() < deadline:
+                self.check()
+                if self.link and self.link.paused:
+                    raise LabError(self.link.reason)
                 self.emit("armed", "等待指定测试来电。停止或休眠后须重新开启。")
                 self.tag = secrets.token_hex(8)
-                self.demo = Demo()
+                if not self.link:
+                    self.demo = Demo()
                 self.recognizing = False
                 try:
                     self.listen(board, gate, deadline)
@@ -266,6 +279,7 @@ class Session:
     def listen(self, board, gate, deadline):
         accepted = last = received = sent = 0
         active = False
+        releasing = False
         self.rate = 0
         previous = time.monotonic()
 
@@ -279,11 +293,21 @@ class Session:
             nonlocal accepted
             if self.stop.is_set() or time.monotonic() >= deadline:
                 raise InterruptedError()
+            if isinstance(self.link, LabLink):
+                self.link.allow_answer()
             command("ANSWER")
             accepted = time.monotonic()
 
         while not self.stop.is_set() and time.monotonic() < deadline:
             self.check()
+            if self.link and self.link.paused and not releasing:
+                if not gate.active:
+                    raise LabError(self.link.reason)
+                releasing = True
+                self.reset_turn()
+                self.recognizing = False
+                command("STOP")
+                self.emit("status", self.link.reason + " 正在转人工。")
             now = time.monotonic()
             if now - previous > 4:
                 raise TimeoutError("线路暂停")
@@ -320,7 +344,8 @@ class Session:
                             self.emit("status", f"通话中 · {self.rate} Hz · 可随时接手")
                             if not self.link:
                                 self.speak(GREETING)
-                        self.rx.put_nowait((self.tag, self.rate, data[: len(data) // 2]))
+                        if not releasing:
+                            self.rx.put_nowait((self.tag, self.rate, data[: len(data) // 2]))
                     elif item.startswith("DONE ") and self.draining and item[5:] == self.serial:
                         self.playing = self.draining = False
                         if self.after == "take":
@@ -339,7 +364,10 @@ class Session:
                 raise TimeoutError("手机未确认接听")
             if gate.active and now - last > 4:
                 raise TimeoutError("音频中断")
-            self.heard(lambda: command("STOP"))
+            if self.link and self.link.paused and not releasing:
+                continue
+            if not releasing:
+                self.heard(lambda: command("STOP"))
             while self.link and not self.link.inbox.empty():
                 tag, _, text = self.link.inbox.get_nowait().partition(" ")
                 if tag != self.tag or self.stop.is_set():

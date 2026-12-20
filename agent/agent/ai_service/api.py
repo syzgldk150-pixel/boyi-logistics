@@ -150,6 +150,11 @@ async def action(s, actor, op, data):
         if not 1 <= len(data["text"]) <= 2000:
             raise ValueError("请填写 1 至 2000 字业务说明")
         return await organize(s.gateway, data["text"], actor)
+    if op == "labtry":
+        lab = s.trial.lab
+        if not lab:
+            raise ValueError("请先连接本地 MaxKB 试问工作站")
+        return await lab.trial(data)
     if op == "try":
         dialog = Dialog(Knowledge.model_validate(data["knowledge"]), s.gateway, None, "trial")
         result = await dialog.answer(data["text"][:500])
@@ -191,7 +196,11 @@ async def action(s, actor, op, data):
         return {"accepted": True}
     if op == "check":
         await s.send("CHECK")
-    return await asyncio.to_thread(edit, s, actor, op, data)
+    result = await asyncio.to_thread(edit, s, actor, op, data)
+    if op == "publish" and s.trial.lab and s.trial.lab.version != key:
+        # The publish has committed. A failed socket write must not prompt a second publish.
+        s.background(s.trial.lab.pause("知识已重新发布，请同步后手动开启"))
+    return result
 
 
 def router(admin, access):

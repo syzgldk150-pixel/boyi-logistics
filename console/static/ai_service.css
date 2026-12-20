@@ -5,6 +5,15 @@
 .voice-line strong{display:flex;align-items:center;gap:8px;color:var(--text-primary)}
 .voice-line svg{width:16px;height:16px}
 .voice-line #voice-gates{margin-inline-start:auto}
+.voice .v-lab-line{gap:8px 12px;line-height:1.6;overflow-wrap:anywhere}
+.voice #voice-lab-note{flex:1 1 260px;min-width:0}
+.voice .v-lab-form{align-items:flex-end}
+.voice :is(.v-lab-panel,.v-lab-form input,.v-lab-result){scroll-margin-block:64px 12px}
+.voice .v-lab-result:not(:empty){background:var(--bg-subtle);padding:12px;border-radius:var(--r-control);margin:12px 0 0}
+.voice .v-lab-result p{margin:0}
+.voice .v-lab-result p+p{margin-top:6px}
+.voice .v-lab-form input[aria-invalid="true"]{border-color:var(--status-danger);background:var(--status-danger-soft)}
+.voice .v-lab-result.v-failed:not(:empty){color:var(--status-danger);background:var(--status-danger-soft)}
 .voice-tabs{gap:4px 18px;border-bottom:1px solid var(--line-default)}
 .voice-tabs a{padding:12px 3px;color:var(--text-secondary);font-weight:550;text-decoration:none;border-bottom:2px solid transparent;line-height:21px}
 .voice-tabs a[aria-current],.voice-tabs a:hover{color:var(--brand-red);border-color:currentColor}
@@ -37,7 +46,9 @@
 .voice :is(input,textarea,select,a,summary,button):focus-visible{outline:2px solid var(--brand-red);outline-offset:2px}
 .voice .v-fill{flex:1 1 210px;min-width:0}
 .voice .v-empty{text-align:center;padding:36px 8px}
-@media(max-width:760px){
+@media(max-width:767px){
+ .voice .v-lab-form .v-fill{flex-basis:100%}
+ .voice .v-lab-form button{width:100%}
  .voice .v-panel{padding:13px}
  .voice .v-counts{grid-template-columns:repeat(2,1fr)}
  .voice .voice-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:0}

@@ -44,7 +44,7 @@ def voice_permission(path: str) -> str:
         return "voice.device:operate"
     if action in {"play", "upload", "hold"}:
         return _level("voice.media", action == "play")
-    return _level("ai_service", action in {"status", "signal", "version", "try"})
+    return _level("ai_service", action in {"status", "signal", "version", "try", "labtry"})
 
 
 def console_permission(method: str, path: str) -> str:

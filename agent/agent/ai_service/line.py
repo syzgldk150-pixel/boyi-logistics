@@ -16,7 +16,8 @@ class Call:
         self.local_audio = getattr(service, "local_audio", False) is True
         self.id, self.phone, self.outbound, self.item = cid, phone, outbound, item
         self.cfg, self.book = cfg, book
-        self.dialog = Dialog(book, service.gateway, service.track, cid)
+        self.lab = getattr(service, "lab", None) if self.local_audio else None
+        self.dialog = Dialog(book, service.gateway, service.track, cid, lab=self.lab)
         self.active = self.manual = self.waiting = self.notified = self.refused = self.privacy = self.done = False
         self.tape = self.reader = self.turn = self.timer = None
         self.frames = asyncio.Queue(maxsize=1300)
@@ -107,7 +108,15 @@ class Call:
         self.turn = self.spawn(self.answer(text))
 
     async def answer(self, text):
+        turn = self.serial
         result = await self.dialog.answer(text)
+        if (
+            self.lab
+            and result.action != "privacy"
+            and (self.lab.reason or self.done or self.manual or self.s.call is not self or self.serial != turn)
+        ):
+            # Do not trust upstream cancellation alone. A new turn may already own the line.
+            return
         if result.code:
 
             def link():
@@ -272,8 +281,11 @@ class Call:
                 )
                 if self.item:
                     tx.run("UPDATE voice_items SET state=%s WHERE id=%s", state, self.item)
-                if state == "UNKNOWN":
-                    tx.task(self.id, "通话结果不明，请核实")
+                if state == "UNKNOWN" and self.lab and self.manual:
+                    # Preserve the confirmed handover. An interrupted socket isn't a second callback request.
+                    tx.audit("device", "manual_end_unknown", self.id)
+                elif state == "UNKNOWN":
+                    tx.task(self.id, "交还未确认，请核实手机" if self.lab else "通话结果不明，请核实")
                 elif state == "MISSED":
                     tx.task(
                         self.id, "电话未接，请人工决定是否重拨或发短信" if self.outbound else "未接来电，请安排回电"

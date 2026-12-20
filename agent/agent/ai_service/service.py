@@ -80,6 +80,7 @@ class Service:
             waiting=any(c and c.waiting and not c.manual for c in (self.call, self.trial.call)),
             trial_online=self.trial.online,
             trial_busy=bool(self.trial.call),
+            lab=self.trial.lab_status(),
         )
 
     async def send(self, msg):

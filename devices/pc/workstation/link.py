@@ -9,7 +9,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from .speech import ROOT
+from . import ROOT
 
 BINDING = ROOT / "state/pairing.dat"
 PEER = "100.107.181.3"
@@ -30,7 +30,7 @@ def crypt(payload, protect):
         ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(dest.data))
 
 
-def connect(url):
+def connect(url, *, max_size=4096):
     from websockets.sync.client import connect as open_socket
 
     address = urlsplit(url)
@@ -56,7 +56,7 @@ def connect(url):
             proxy=None,
             open_timeout=5,
             close_timeout=1,
-            max_size=4096,
+            max_size=max_size,
             compression=None,
             ping_interval=5,
             ping_timeout=5,
@@ -81,20 +81,30 @@ def pair(url, code):
         tmp.replace(BINDING)
 
 
+def join(mode):
+    url, key = json.loads(crypt(BINDING.read_bytes(), False))
+    ws = connect(url, max_size=4096 if mode == "JOIN" else 128 * 1024)
+    try:
+        ws.send(mode + " " + key)
+        if ws.recv(timeout=5) != "READY":
+            raise ValueError("工作站未就绪")
+        return ws
+    except Exception:
+        ws.close()
+        raise
+
+
 class Link:
+    paused = False
+
+    def open(self):
+        return join("JOIN")
+
     def __init__(self):
         self.outbox = queue.Queue(maxsize=150)
         self.inbox = queue.Queue(maxsize=60)
         self.stopped = threading.Event()
-        url, key = json.loads(crypt(BINDING.read_bytes(), False))
-        self.ws = connect(url)
-        try:
-            self.ws.send("JOIN " + key)
-            if self.ws.recv(timeout=5) != "READY":
-                raise ValueError("工作站未就绪")
-        except Exception:
-            self.ws.close()
-            raise
+        self.ws = self.open()
         self.last = time.monotonic()
         for target in [self.read, self.write]:
             threading.Thread(target=self.worker, args=(target,), daemon=True).start()
@@ -115,7 +125,10 @@ class Link:
             if text == "PONG":
                 self.last = time.monotonic()
             else:
-                self.inbox.put_nowait(text)
+                self.dispatch(text)
+
+    def dispatch(self, text):
+        self.inbox.put_nowait(text)
 
     def write(self):
         last = 0
@@ -124,7 +137,11 @@ class Link:
                 self.ws.send("PING")
                 last = time.monotonic()
             try:
-                self.ws.send(self.outbox.get(timeout=0.1))
+                frame = self.outbox.get(timeout=0.1)
+                if isinstance(frame, threading.Event):
+                    frame.set()
+                else:
+                    self.ws.send(frame)
             except queue.Empty:
                 pass
 

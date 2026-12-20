@@ -79,13 +79,19 @@ async def organize(gateway, text, actor):
     return (await gateway.run(spec, {"note": text}, actor_id=actor, subject_ref="voice:draft")).result
 
 
-async def select_answer(gateway, book, text, session, context):
+def public_choices(book):
     choices = [
         {"question": "提货地址在哪里", "answer": book.address},
         {"question": "营业时间、什么时候可以提货", "answer": book.hours},
         {"question": "网点联系电话", "answer": book.phone},
     ]
     choices.extend(e.model_dump() for e in book.entries if e.kind == "问答")
+    return choices
+
+
+async def select_answer(gateway, book, text, session, context, *, choices=None):
+    if choices is None:
+        choices = public_choices(book)
     rules = [e.model_dump() for e in book.entries if e.kind != "问答"]
 
     def validate(value):
@@ -127,7 +133,8 @@ class Reply:
 
 
 class Dialog:
-    def __init__(self, book, gateway, track, session):
+    def __init__(self, book, gateway, track, session, *, lab=None):
+        self.lab = lab
         self.book, self.gateway, self.track, self.session = book, gateway, track, session
         self.pending = self.last = ""
         self.misses = 0
@@ -183,13 +190,16 @@ class Dialog:
         ):
             return Reply("好的，已记下。请问还有什么能帮您？")
         try:
-            ans = await select_answer(self.gateway, self.book, text, self.session, self.context[-2:])
+            if self.lab:
+                ans = await self.lab.answer(text, self.session, self.context[-2:])
+            else:
+                ans = await select_answer(self.gateway, self.book, text, self.session, self.context[-2:])
         except Exception:
             return Reply("知识服务不可用", "handoff")
         if not ans:
             return Reply("知识库未覆盖或需要人工判断", "handoff")
         self.misses = 0
-        self.context.append(private_text(text)[:120])
+        self.context.append(self.lab.last_query if self.lab else private_text(text)[:120])
         return Reply(ans)
 
     async def lookup(self, code):

@@ -27,9 +27,9 @@
   const link = (text,target) => {const a=el("a","",text);a.href="#"+target;return a;};
   const box = (title, note) => {const n=el("section","v-panel");n.append(el("h2","",title));if(note)n.append(p(note));body.append(n);return n;};
   function warn(message="") {$("error").hidden=!message;$("error").textContent=message;}
-  async function api(name, payload={}) {
+  async function api(name, payload={}, signal) {
     const id=crypto.randomUUID();
-    const res=await fetch("/ai-service/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-Browser-Request-UUID":id},
+    const res=await fetch("/ai-service/"+name,{method:"POST",signal,headers:{"Content-Type":"application/json","X-Browser-Request-UUID":id},
       body:JSON.stringify({...payload,request_id:id.replaceAll("-","")}),cache:"no-store"});
     const out=await res.json().catch(()=>({}));
     if(!res.ok || !out.ok) throw new Error(out.message||"无法读取客服数据，请检查登录和服务状态。");
@@ -67,7 +67,130 @@
     await refresh();
     return result;
   }
+  const labLabels={offline:"未连接",syncing:"正在同步",paused:"已暂停",ready:"已就绪",busy:"使用中"};
+  let labControls,signalPending=false;
+  function labStatus(lab){
+    const state=Object.hasOwn(labLabels,lab?.state)?lab.state:"unknown";
+    const sameVersion=/^[a-f0-9]{32}$/.test(data?.published||"")&&lab?.version===data.published;
+    const ready=state==="ready"&&sameVersion;
+    const enabled=ready&&lab.preview===true;
+    const testing=state==="busy"&&lab.preview===true&&sameVersion;
+    const title=state==="ready"&&!sameVersion?"版本未确认":labLabels[state]||"状态未知";
+    const reasons={
+      offline:"试用线路未连接。请在笔记本启动 MaxKB 试用包。",
+      paused:"试用线路的 AI 电话已暂停。请在笔记本检查 MaxKB 和可用内存。",
+      syncing:"正在核对已发布的知识，请稍候。",
+      busy:"工作站正在使用，请结束当前任务后再试。",
+      unknown:"无法确认本地检索状态，请刷新或检查后台连接。"
+    };
+    let note=state!=="unknown"&&typeof lab.reason==="string"&&lab.reason.trim()||reasons[state];
+    if(testing)note="正在试问已发布知识，请稍候。";
+    if(state==="ready"){
+      if(!data?.published)note="暂无已发布知识，请先在知识库审核发布。";
+      else if(!sameVersion)note="工作站与当前发布版本不一致，请刷新并检查同步状态。";
+      else note=enabled?"本地试用线路仅开放知识试问，未启用电话接听。":"请在笔记本切换至试问模式后再试。";
+    }
+    const chip=$("lab-state");
+    if(chip.textContent!==title)chip.textContent=title;
+    chip.className="v-label "+(ready?"v-good":["busy","syncing"].includes(state)?"":"v-warn");
+    if($("lab-note").textContent!==note)$("lab-note").textContent=note;
+    labControls?.update(enabled,note,testing);
+  }
+  function publishedTrial(){
+    const published=data.published;
+    const reviewed=data.versions.find(item=>item.id===published)?.reviewed;
+    const version=reviewed?"发布于 "+stamp(reviewed):"当前发布版本";
+    const panel=box("MaxKB 已发布知识试问",published?version+"。试问不使用草稿，不查单、不接听电话、不发短信。":"尚无已发布知识，请先保存草稿并审核发布。");
+    panel.classList.add("v-lab-panel");
+    const question=field("通用业务问题"),input=question.input;
+    input.maxLength=200;input.autocomplete="off";
+    input.placeholder="例如，家人可以代领吗？";
+    input.setAttribute("aria-describedby","voice-lab-help voice-lab-result");
+    const submit=el("button","ghost-btn","MaxKB 试问");
+    submit.type="submit";
+    const form=el("form","voice-actions v-lab-form");
+    const help=p("");
+    const result=el("div","v-lab-result");
+    help.id="voice-lab-help";result.id="voice-lab-result";result.setAttribute("role","status");
+    form.append(question.label,submit);
+    panel.append(form,help,result);
+    let enabled=false,valid=false,request;
+    function clear(){
+      input.removeAttribute("aria-invalid");
+      result.classList.remove("v-failed");
+      result.replaceChildren();
+    }
+    function reveal(){
+      if(form.contains(document.activeElement)||document.activeElement===document.body){
+        result.scrollIntoView({block:"nearest",behavior:"instant"});
+      }
+    }
+    function fail(message){
+      result.classList.add("v-failed");
+      result.textContent=message;
+      reveal();
+    }
+    function controls(){
+      submit.disabled=!enabled||!!request;
+      input.disabled=!enabled&&!(request&&valid);
+      input.readOnly=!!request;
+    }
+    labControls={
+      update(allowed,note,testing){
+        // The same preview connection reports busy while its response is pending.
+        if(valid&&!allowed&&!testing){
+          request?.abort();
+          clear();
+        }
+        valid=allowed||testing;
+        enabled=allowed;
+        controls();
+        const hint=enabled?"只输入中文问题，请勿填写姓名、号码、运单或详细地址。":note;
+        if(help.textContent!==hint)help.textContent=hint;
+      }
+    };
+    labStatus(data.device.lab);
+    input.oninput=clear;
+    input.onkeydown=e=>{if(e.key==="Enter"&&(e.isComposing||e.repeat))e.preventDefault();};
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(!enabled||request||busy||view!=="book")return;
+      clear();
+      const text=input.value.trim();
+      if(!/^[\p{Script=Han}，。！？、；：“”‘’（）…\s?!,.]{1,200}$/u.test(text)||!/\p{Script=Han}/u.test(text)||
+        /姓名|我叫|我姓|身份证号|住址|收件人是|联系人|手机号是|小区|单元|栋|门牌|号楼|号房|住在|[零一二两三四五六七八九〇幺]{4}/.test(text)){
+        fail("请改为通用中文问题，去掉姓名、号码、单号和详细地址。");
+        input.setAttribute("aria-invalid","true");input.focus();return;
+      }
+      const pageId=refreshId;
+      request=new AbortController();
+      const timerId=setTimeout(()=>request.abort(),15000);
+      window.BoyiFeedback.buttonBusy(submit,true,"检索中…");
+      controls();
+      try{
+        const r=await api("labtry",{text,published},request.signal);
+        if(!form.isConnected||pageId!==refreshId||!valid||request.signal.aborted)return;
+        if(r?.published!==published||typeof r.reply!=="string"||!r.reply.trim()||
+          !["answer","handoff"].includes(r.action)||![r.hits,r.elapsed_ms].every(v=>Number.isSafeInteger(v)&&v>=0)){
+          throw new Error("试问结果不完整或发布版本已变更，请刷新后重试。");
+        }
+        const summary=p("");
+        summary.append(strong(r.action==="answer"?"已发布答复":"建议转人工"),"　命中 "+r.hits+" 条 · 耗时 "+r.elapsed_ms+" 毫秒");
+        result.append(summary,p(r.reply));
+        reveal();
+      }catch(error){
+        if(form.isConnected&&pageId===refreshId&&valid){
+          fail(request.signal.aborted?"试问超时，请检查工作站后重试。":error instanceof TypeError?"试问失败，请检查网络连接。":error.message);
+        }
+      }finally{
+        clearTimeout(timerId);request=null;
+        window.BoyiFeedback.buttonBusy(submit,false);controls();
+      }
+    };
+  }
   function line(d){
+    data.device.lab=d.lab;
+    labStatus(d.lab);
     $("device").textContent=!d.connected?"设备离线":!d.bluetooth?"手机已连接，蓝牙未就绪":d.busy?"正在通话":"线路空闲";
     $("wait").hidden=!d.waiting;
     const station=body.querySelector("[data-workstation]");
@@ -190,6 +313,7 @@
   }
   function book(content=data.knowledge,version=data.published){
     body.replaceChildren();loadedVersion=version;
+    publishedTrial();
     const b=box("对客知识与话术",version===data.published&&version?"当前为已发布版本。编辑后请保存新草稿，审核通过才会用于通话。":"当前内容尚未发布。可试问，不会拨号或发送短信。");
     const selector=el("select");selector.setAttribute("aria-label","查看历史知识版本");
     selector.add(new Option("选择历史版本",""));
@@ -231,7 +355,7 @@
     }
     const current=()=>({...Object.fromEntries(Object.entries(inputs).map(([key,input])=>[key,input.value])),
       entries:entries.filter(x=>x.container.isConnected).map(x=>({kind:x.type.value,question:x.q.input.value,answer:x.a.input.value}))});
-    const test=box("试问与审核");
+    const test=box("当前编辑内容试问与审核","使用本页正在编辑的内容，不调用本地 MaxKB。");
     const question=field("模拟客户提问"),answer=p("");
     const controls=actions(question.label,button("试问",async()=>{
       const r=await api("try",{knowledge:current(),text:question.input.value});
@@ -328,7 +452,7 @@
   }
   function draw(){
     for(const url of urls)URL.revokeObjectURL(url);
-    urls.clear();body.replaceChildren();line(data.device);warn(data.device.warning);
+    urls.clear();labControls=null;body.replaceChildren();line(data.device);warn(data.device.warning);
     $("gates").textContent=["incoming","outbound","sms"].map((key,i)=>["自动接听","外呼","短信"][i]+(data.config[key]?"已开":"已关")).join(" · ");
     const pages={home:showHome,batches:showBatches,sessions,incoming:()=>calls(data.calls.filter(c=>["TRIAL","IN"].includes(c.direction)),"最近来电"),
       tasks:()=>calls(data.calls.filter(c=>c.todo),"人工跟进",true),book:()=>book(),device,settings};
@@ -347,7 +471,7 @@
       data=result;dirty=false;draw();
     }catch(e){
       if(id!==refreshId)return;
-      data=null;body.replaceChildren();$("device").textContent="状态未知";$("gates").textContent="";warn(e.message);
+      data=null;labControls=null;labStatus(null);body.replaceChildren();$("device").textContent="状态未知";$("gates").textContent="";warn(e.message);
     }
   }
   $("refresh").onclick=()=>use(async()=>{if(!dirty||await confirmAction("刷新会放弃未保存的编辑，继续？"))await refresh();});
@@ -359,15 +483,22 @@
   let ticks=0;
   const timer=setInterval(async()=>{
     if(!root.isConnected){clearInterval(timer);return;}
-    if(document.hidden||busy||!data)return;
+    if(document.hidden||busy||!data||signalPending)return;
+    const id=refreshId,snapshot=data;
+    signalPending=true;
     try{
-      line(await api("signal"));
+      const signal=await api("signal",{},AbortSignal.timeout(6000));
+      if(id!==refreshId||snapshot!==data)return;
+      line(signal);
       if(["home","tasks","incoming","batches"].includes(view)&&++ticks%4===0&&!root.querySelector("details[open],input:checked,:focus-within"))await refresh();
     }catch(e){
+      if(id!==refreshId||snapshot!==data)return;
+      data.device.lab=null;
+      labStatus(null);
       $("device").textContent="无法获取线路状态";
       const station=body.querySelector("[data-workstation]");
       if(station)station.textContent="连接状态未知";
-    }
+    }finally{signalPending=false;}
   },2500);
   refresh();
 })();

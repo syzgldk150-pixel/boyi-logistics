@@ -797,3 +797,101 @@ def test_manual_recheck_skips_history_and_always_reads_current_blocklist(monkeyp
     with pytest.raises(ValueError, match="账号不符"):
         asyncio.run(Service.fetch(service, cfg, manual=True))
     assert queries == ["blocked", "blocked"]
+
+
+def test_lab_preview_and_trial_are_isolated_on_private_socket(store, tmp_path):
+    """Published snapshots, non-contacting trials and a simulated inbound call only."""
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    from unittest.mock import AsyncMock
+
+    access = {"9"}
+    app = FastAPI()
+    service = Service(
+        store,
+        gateway=SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(result=0))),
+        source=None,
+        accounts=lambda: [],
+        track=None,
+        vault=Vault(tmp_path, base64.b64encode(secrets.token_bytes(32))),
+        speech=FakeNLS(),
+        device_key="",
+        notify=lambda *_: False,
+        console_url="https://example.invalid",
+        authorize=lambda _: False,
+        workstation_access=access.__contains__,
+        hold=lambda: False,
+    )
+    app.state.voice = service
+    app.include_router(router(lambda _: SimpleNamespace(actor_id="9"), lambda *_: True))
+    endpoint = "wss://testserver/voice/v1/local"
+    path = "/internal/v1/admin/ai-service/"
+    with TestClient(app, client=("100.90.20.1", 51388)) as client:
+
+        def invoke(op, **payload):
+            reply = client.post(path + op, json=payload)
+            assert reply.status_code == 200
+            return reply.json()["data"]
+
+        code = invoke("pair")["code"]
+        with client.websocket_connect(endpoint) as ws:
+            ws.send_text("PAIR " + code)
+            _, key = ws.receive_text().split()
+        draft = invoke("draft", knowledge=Knowledge(address=SITE, hours="上午", phone="00000000").model_dump())
+        version = draft["id"]
+        invoke("publish", id=version, revision=0)
+        assert client.post(path + "labtry", json={"text": "几点开门", "published": version}).status_code == 409
+
+        def connect(ws, mode):
+            ws.send_text(mode + " " + key)
+            assert ws.receive_text() == "READY"
+            manifest = json.loads(ws.receive_text().removeprefix("BOOK "))
+            assert manifest["version"] == version
+            ws.send_text("KBREADY " + version)
+            assert ws.receive_text() == "KBOK " + version
+            return manifest["items"][1]["ref"]
+
+        def reply(ws, ref):
+            q = json.loads(ws.receive_text().removeprefix("SEARCH "))
+            assert q["query"] == "营业时间"
+            ws.send_text("HITS " + json.dumps(dict(version=version, id=q["id"], refs=[ref])))
+
+        # A retrieval-only connection works before the phone and recording configuration is ready.
+        with client.websocket_connect(endpoint) as ws:
+            ref = connect(ws, "LABTEST")
+            assert invoke("signal")["lab"]["preview"]
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(invoke, "labtry", text="几点开门", published=version)
+                reply(ws, ref)
+                assert pending.result(timeout=4)["reply"] == "上午"
+            ws.send_text("a" * 16 + " RING " + PHONE)
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
+        assert store.status()["calls"] == []
+
+        invoke("settings", config=Settings(notify_id="ou_example").model_dump(), revision=1)
+        with client.websocket_connect(endpoint) as ws:
+            ref = connect(ws, "LAB")
+            assert not invoke("signal")["lab"]["preview"]
+            tag = uid()[:16] + " "
+            ws.send_text(tag + "RING " + PHONE)
+            assert ws.receive_text() == tag + "ANSWER"
+            ws.send_text(tag + "RATE 8000")
+            ws.send_text(tag + "ACTIVE")
+            assert ws.receive_text().startswith(tag + "SAY 1 ")
+            ws.send_text(tag + "FINAL 几点开门")
+            assert ws.receive_text() == tag + "STOP"
+            reply(ws, ref)
+            assert ws.receive_text().endswith(" 上午")
+            ws.send_text(tag + "END")
+            ws.send_text("PING")
+            assert ws.receive_text() == "PONG"
+            changed = invoke("draft", knowledge=Knowledge(address=SITE, hours="下午", phone="00000000").model_dump())
+            invoke("publish", id=changed["id"], revision=2)
+            assert ws.receive_text() == "PAUSE"
+            assert invoke("signal")["lab"]["state"] == "paused"
+            ws.send_text(tag + "RING " + PHONE)
+            ws.send_text("PING")
+            assert ws.receive_text() == "PONG"
+        calls = store.status()["calls"]
+        assert len(calls) == 1 and calls[0]["direction"] == "TRIAL"

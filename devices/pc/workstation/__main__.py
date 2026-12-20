@@ -5,9 +5,9 @@ import json
 import os
 import sys
 import threading
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from . import ROOT
+
 CHANNEL = sys.stdout
 LOCK = threading.Lock()
 
@@ -54,6 +54,7 @@ def run():
     from .speech import Recognizer, Synthesizer
     from .link import BINDING, pair
     from .session import Session, SpeechOutput
+    from .maxkb import LabError
     from .demo import Demo
     from hfp_trial import mobile
 
@@ -94,6 +95,8 @@ def run():
                 emit("status", "正在准备测试…")
                 Session(recognizer, output, emit, stop).start(opts)
                 emit("status", "测试已停止，自动接听已关闭。")
+        except LabError as error:
+            emit("error", str(error))
         except Exception as error:
             if stop.is_set():
                 emit("status", "测试已停止。请在手机上确认通话状态。")

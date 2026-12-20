@@ -4,7 +4,7 @@ type: 模块文档
 tags: [AI客服, 自提通知, ESP32, 录音, 查单]
 related: [../project_overview.md, ../database_migrations.md, ../agent_automation/module_overview.md, ../customer_service/module_overview.md]
 status: active
-updated: 2026-12-14
+updated: 2026-12-20
 ---
 
 # AI 客服 · 电话与到货通知
@@ -50,8 +50,27 @@ Console 的「AI 客服」位于 `/modules/ai-service`，和内部「问题件�
 
 测试来电可在来电记录、客户会话和待办中找到，测试数据不进入正式计数、短信、外呼、拒收屏蔽名单。测试会话共享原有录音权限和保留策略。后台断线时标记结果待核实，工作站释放线路，不自动重启。桌面端部署、清理、重建和离线验收见[工作站说明](../../../devices/pc/README.md)。
 
+## MaxKB 独立试用包
+
+试用包沿用已配对的本地工作站私网连接，不增加 ECS 服务、公开端口、数据库迁移或模型依赖。旧工作站的 `JOIN` 和安卓设备的 `/voice/v1/device` 保持原协议。试用包没有外呼、短信或无人值守接听权限。
+
+### 试问与接听
+
+1. 先在博益后台完成知识审核发布。确认公开问句中没有姓名、联系方式、单号、详细地址等个人资料。导出会排除回答、规则、禁止项和话术，遇到含英文字母、数字、换行等受限问句会阻止本次连接。
+2. 在便携包内完成配对，导出已发布问句。按一级标题分段导入本机 MaxKB 的专用知识库，保留标题和内容，等候向量化。该库只放本次发布的问句，其他文档单独管理。每次发布或恢复历史版本后重新导出并核对专库内容。当前流程需人工导入。
+3. 使用仅能检索该库的对话用户在本机配置 [MaxKB 检索权限](https://docs.fit2cloud.com/maxkb/user_manual/dataset/external_search/)。不要把检索密钥、原始资料或管理权限传给 Agent。确认未授权用户无法检索，使用错误版本或重复资料时工作站拒绝启用。
+4. 打开试问连接，在「AI 客服 → 知识库」试问当前已发布版本。该模式无需连接 ESP32，不占用电话、不查真实运单、不触发短信或飞书。草稿试问保留原功能，不能用其结果证明 MaxKB 已连通。
+5. 关闭试问连接，待本机内存、检索、语音、硬件及后台接管条件全部满足，再手动开启指定号码的限时试接。检索、接管与正式渠道的验收分别记录。必须用授权号码验证真实语音、打断、转人工和录音。
+
+### 协议与故障处理
+
+- `POST /internal/v1/admin/ai-service/labtry` 需要 `ai_service:view`，请求传入 `published` 和不超过 200 字的通用中文问题 `text`。成功返回 `published`、`reply`、`action`、候选数 `hits` 与处理耗时 `elapsed_ms`。查看 `status.device.lab` 或 `signal.lab` 可区分离线、同步、就绪、占用、暂停及是否为试问连接。
+- `LABTEST` 仅用于导出及试问，拒绝所有接听事件。`LAB` 用于试接。两者在独占的私网 WSS 上完成工作站身份校验后收到 `READY` 与 `BOOK`，其中仅包含发布版本、公开问句及条目引用。工作站核验本机检索，发送 `KBREADY` 并等待同版 `KBOK` 后才可继续。
+- Agent 先处理拒录、投诉、人工与查单等业务。普通咨询只检索能够提取的通用主题或与已发布问句相符的公开文字。未覆盖时转人工。`SEARCH` 只传请求编号、版本及检索问题，`HITS` 最多返回五个属于该版本的不同引用。模型受审核规则约束，只能选择候选编号。Agent 核对发布状态后取已审原文，工作站和模型均不能提供任意播报内容。过期、被打断及跨轮结果不使用。
+- 内存不足或 MaxKB 未就绪时暂停 AI 电话。运行中 `KBDOWN`、检索超时、来源异常或发布切换均触发 `PAUSE`，停止新接听，不自动切到普通问答或离线演练。通话仍在线时转人工，已接管时不误挂。中断后保留已确认的接管事实，未确认交还时需核实手机。恢复前重新核验，人工重开试接。
+
 ## 本地验证
 
-`PYTHONPATH=.:agent:console/tests pytest -q agent/tests/test_ai_phone.py console/tests/test_ai_service_console.py` 运行离线测试。仅为独立、禁用 TCP 的一次性 MySQL 8 实例设置 `BOYI_VOICE_TEST_SOCKET`，可增加迁移、通话、短信回执、接管和归档测试。该测试在本地实例新建随机测试库，用模拟设备及语音服务，不接触客户。前端完整验收沿用 Console 的 `ui_audit.accept`。
+`PYTHONPATH=.:agent:console/tests pytest -q agent/tests/test_ai_phone.py agent/tests/test_ai_lab.py console/tests/test_ai_service_console.py` 运行离线测试。仅为独立、禁用 TCP 的一次性 MySQL 8 实例设置 `BOYI_VOICE_TEST_SOCKET`，可增加迁移、通话、短信回执、接管和归档测试。该测试在本地实例新建随机测试库，用模拟设备及语音服务，不接触客户。前端完整验收沿用 Console 的 `ui_audit.accept`。
 
 回退先关闭接听、外呼和短信，停止批次并等待在途通话结束，再断开工作机、按既有发布手册回退应用。保留 123 表、私有文件与解密密钥，按待办人工核对在途结果。

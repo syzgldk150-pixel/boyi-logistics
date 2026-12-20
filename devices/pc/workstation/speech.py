@@ -3,13 +3,11 @@
 import hashlib
 import io
 import re
-from pathlib import Path
 
 import numpy as np
 import soxr
 
-ROOT = Path(__file__).resolve().parents[2]
-MODELS = ROOT / "models"
+from . import ROOT, MODELS
 
 
 class Recognizer:

@@ -11,6 +11,7 @@ from datetime import timedelta
 
 from fastapi import WebSocketDisconnect
 
+from .lab import Lab
 from .line import Call
 from .policy import PHONE, utc
 from .store import uid
@@ -41,6 +42,18 @@ class Workstation:
         self.ws = self.call = None
         self.last = 0
         self.last_error = ""
+        self.lab = None
+        self.lab_error = ""
+
+    def lab_status(self):
+        if self.lab and self.online:
+            return self.lab.status()
+        return dict(
+            state="paused" if self.lab_error else "offline",
+            reason=self.lab_error,
+            version="",
+            preview=False,
+        )
 
     @property
     def online(self):
@@ -133,12 +146,24 @@ class Workstation:
             if self.call:
                 await self.call.tick()
             return
+        if self.lab:
+            if message.startswith(("KBREADY ", "HITS ")) or message == "KBDOWN":
+                await self.lab.event(message)
+                return
+            if self.lab.preview:
+                raise ValueError("试问连接禁止控制电话")
         tag, _, text = message.partition(" ")
         kind, _, arg = text.partition(" ")
         if not re.fullmatch("[0-9a-f]{16}", tag):
             raise ValueError("通话标识无效")
         if kind == "RING" and not self.call and PHONE.fullmatch(arg):
+            if self.lab and not self.lab.ready:
+                await self.lab.pause("MaxKB 未就绪，AI 电话已暂停")
+                return
             cfg, book, version = await asyncio.to_thread(self.readiness)
+            if self.lab and (not self.lab.ready or version != self.lab.version):
+                await self.lab.pause("请同步最新已发布知识")
+                return
             cid = uid()
             await asyncio.to_thread(
                 self.store.run,
@@ -152,6 +177,8 @@ class Workstation:
             self.tag = tag
             self.call = Call(self, cid, arg, False, cfg, book)
             self.call.authorized = True
+            if self.lab:
+                await self.lab.verify()
             await self.send("ANSWER")
         elif not self.call or self.tag != tag:
             return
@@ -171,7 +198,7 @@ class Workstation:
         await ws.accept()
         try:
             auth = await asyncio.wait_for(ws.receive_text(), 5)
-            if not re.fullmatch(r"(PAIR [A-F0-9]{16}|JOIN [a-f0-9]{64})", auth):
+            if not re.fullmatch(r"(PAIR [A-F0-9]{16}|(?:JOIN|LAB|LABTEST) [a-f0-9]{64})", auth):
                 return
             command, value = auth.split()
             async with self.lock:
@@ -181,10 +208,24 @@ class Workstation:
                 if command == "PAIR":
                     await ws.send_text("BOUND " + result)
                     return
-                await asyncio.to_thread(self.readiness)
+                if command == "LABTEST":
+                    if self.service.hold():
+                        raise ValueError("服务正在切换")
+                    _, book, _, version = await asyncio.to_thread(self.store.config)
+                else:
+                    _, book, version = await asyncio.to_thread(self.readiness)
+                if command in {"LAB", "LABTEST"}:
+                    try:
+                        self.lab = Lab(self, result, book, version, preview=command == "LABTEST")
+                    except ValueError:
+                        self.lab_error = "无法生成公开问句清单，请检查发布版本及问句内容"
+                        raise
+                self.lab_error = ""
                 self.ws = ws
                 self.last = started = checked = time.monotonic()
             await ws.send_text("READY")
+            if self.lab:
+                await asyncio.wait_for(ws.send_text(self.lab.manifest()), 3)
             while self.ws is ws and self.online and time.monotonic() - started < 1810:
                 self.reader = asyncio.create_task(ws.receive_text())
                 try:
@@ -204,6 +245,9 @@ class Workstation:
         finally:
             if self.ws is ws:
                 self.last = 0
+                if self.lab:
+                    self.lab.stop("本地知识库已断开")
+                    self.lab = None
                 try:
                     await self.end("UNKNOWN")
                 finally:

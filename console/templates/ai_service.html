@@ -2,7 +2,7 @@
 {% block title %}AI 客服 | {{ app_title }}{% endblock %}
 {% block breadcrumb %}AI 客服{% endblock %}
 {% block subtitle %}电话咨询与自提到货通知{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/ai_service.css?v=20261214-1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/ai_service.css?v=20261220-1">{% endblock %}
 {% block page_actions %}
 <button id="voice-refresh" class="ghost-btn" type="button"><i data-feather="refresh-cw"></i>刷新</button>
 {% if voice_roles.operate %}<button class="primary-btn" id="voice-preview" type="button"><i data-feather="list"></i>生成通知名单</button>{% endif %}
@@ -14,6 +14,11 @@
     <span id="voice-device">正在读取设备状态</span>
     <span id="voice-gates"></span>
   </div>
+  <div class="voice-line v-lab-line" role="status" aria-atomic="true">
+    <strong><i data-feather="monitor"></i> 本地 MaxKB</strong>
+    <span class="v-label" id="voice-lab-state">正在读取</span>
+    <span id="voice-lab-note"></span>
+  </div>
   <nav class="voice-tabs" aria-label="客服功能">
     {% for key,label in [('home','客服工作台'),('batches','到货通知'),('sessions','客户会话'),('incoming','来电记录'),('tasks','人工待办'),('book','知识库'),('device','设备管理'),('settings','客服设置')] %}
     <a href="#{{ key }}" data-view="{{ key }}">{{ label }}</a>
@@ -24,4 +29,4 @@
   <div id="voice-body" aria-live="polite">正在获取客服数据…</div>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/ai_service.js?v=20261214-3"></script>{% endblock %}
+{% block scripts %}<script src="/static/ai_service.js?v=20261220-1"></script>{% endblock %}
