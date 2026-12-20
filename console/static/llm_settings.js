@@ -6,6 +6,9 @@
   const canEdit = root.dataset.canEdit === "true";
   const feedback = root.querySelector("[data-feedback]");
   let state = {};
+  let refreshing = false;
+  let refreshNotice;
+  let loadVersion = 0;
 
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
@@ -20,6 +23,8 @@
 
   const auditActionLabel = (value) => ({
     create: "新增配置",
+    balance_restored: "余额充足，恢复调用",
+    balance_paused: "余额不足，暂停调用",
     update: "更新配置",
     test: "测试配置",
     activate: "启用配置",
@@ -65,7 +70,13 @@
     const tone = runtime.health === "ready" ? "success" : runtime.health === "error" ? "danger" : "warning";
     health.dataset.tone = tone;
     health.textContent = runtime.health === "ready" ? "运行正常" : runtime.health === "error" ? "调用异常" : "未配置";
-    if (active.status === "active") health.title = `已激活版本 #${active.id}`;
+    health.title = active.status === "active" ? `已激活版本 #${active.id}` : "";
+    if (runtime.balance_blocked) {
+      health.textContent = "余额不足，已暂停";
+      if (runtime.provider === "deepseek") {
+        meta.textContent = "暂停期间每分钟自动复查余额。充值后也可点“刷新状态”立即恢复。";
+      }
+    }
   }
 
   function renderProviders() {
@@ -113,24 +124,85 @@
     }).join("") : '<tr><td colspan="5">尚无数据库配置版本。</td></tr>';
   }
 
-  async function loadAudit() {
+  async function loadAudit(version) {
     if (!canEdit) return;
     const container = root.querySelector("[data-audit-list]");
     const payload = await request("/settings/llm/audit");
+    if (version !== loadVersion) return;
     const rows = payload.items || [];
     container.innerHTML = rows.length ? rows.map((item) => `<div class="audit-row"><span>${escapeHtml(item.created_at)}</span><strong>${escapeHtml(item.changed_by)} · ${escapeHtml(auditActionLabel(item.action))}</strong><span>${item.api_key_changed ? "密钥已变更" : "密钥未变更"}</span></div>`).join("") : "<p>暂无配置变更。</p>";
   }
 
   async function load() {
+    const version = ++loadVersion;
     try {
-      state = await request("/settings/llm/status");
+      const data = await request("/settings/llm/status");
+      if (version !== loadVersion) return false;
+      state = data;
       renderStatus(); renderProviders(); renderVersions(); renderModelOptions();
-      await loadAudit();
     } catch (error) {
+      if (version !== loadVersion) return false;
       showFeedback(error.message, "danger");
       root.querySelector("[data-active-name]").textContent = "模型状态不可达";
+      root.querySelector("[data-active-meta]").textContent = "请重新刷新状态。";
       root.querySelector("[data-health]").textContent = "读取失败";
       root.querySelector("[data-health]").dataset.tone = "danger";
+      return false;
+    }
+    try {
+      await loadAudit(version);
+    } catch {
+      if (version === loadVersion) root.querySelector("[data-audit-list]").textContent = "变更记录读取失败，请重新刷新。";
+    }
+    return version === loadVersion;
+  }
+
+  async function refreshStatus(button) {
+    if (refreshing) return;
+    refreshing = true;
+    refreshNotice?.close();
+    BoyiFeedback.buttonBusy(button, true, "正在刷新…");
+    feedback.hidden = true;
+    try {
+      const result = await request("/settings/llm/balance/refresh", { method: "POST", body: "{}" });
+      if (!await load()) {
+        refreshNotice = boyiNotify("无法确认最新模型状态，请重新刷新。");
+        return;
+      }
+      const runtime = state.runtime || {};
+      let message = "已刷新模型状态。";
+      let tone = "success";
+      if (result.checked) {
+        const amount = Object.entries(result.totals).map(([currency, value]) =>
+          `${value} ${currency === "CNY" ? "元" : "美元"}`).join("、");
+        if (runtime.provider !== "deepseek" || result.config_version_id !== runtime.config_version_id
+            || result.available !== !runtime.balance_blocked) {
+          throw new Error("模型状态已改变，请重新刷新。");
+        }
+        message = `DeepSeek 可用余额 ${amount}。`;
+        if (!result.available) {
+          message += "余额不足，已暂停调用。";
+          tone = "danger";
+        } else if (runtime.health !== "ready") {
+          message += "余额可用，模型仍有其他调用异常。";
+          tone = "danger";
+        } else {
+          message += result.changed ? "已恢复 AI 调用。" : "余额可用。";
+        }
+      } else if (runtime.configured) {
+        message += "当前供应商不支持余额查询。";
+      } else {
+        message += "尚未配置可用模型。";
+      }
+      showFeedback(message, tone);
+      refreshNotice = boyiNotify(message, tone === "danger" ? "error" : "success");
+    } catch (error) {
+      const message = error.message || "刷新失败，请稍后重试。";
+      showFeedback(message, "danger");
+      refreshNotice = boyiNotify(message);
+    } finally {
+      BoyiFeedback.buttonBusy(button, false);
+      refreshing = false;
     }
   }
 
@@ -156,7 +228,7 @@
 
   root.addEventListener("click", async (event) => {
     const refresh = event.target.closest("[data-refresh-page]");
-    if (refresh) { await load(); return; }
+    if (refresh) { await refreshStatus(refresh); return; }
     const clear = event.target.closest("[data-clear-provider]");
     const actionButton = event.target.closest("[data-action]");
     if (!clear && !actionButton) return;

@@ -22,6 +22,7 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     action = {
         "/settings/llm/candidates": "save",
         "/settings/llm/models/refresh": "refresh",
+        "/settings/llm/balance/refresh": "balance",
         "/settings/llm/test": "test",
         "/settings/llm/activate": "activate",
         "/settings/llm/rollback": "rollback",

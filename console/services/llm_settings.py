@@ -117,6 +117,7 @@ class LLMSettingsService:
         endpoint = {
             "save": "/internal/v1/admin/llm/candidates",
             "refresh": "/internal/v1/admin/llm/models/refresh",
+            "balance": "/internal/v1/admin/llm/balance/refresh",
             "test": "/internal/v1/admin/llm/test",
             "activate": "/internal/v1/admin/llm/activate",
             "rollback": "/internal/v1/admin/llm/rollback",
@@ -125,8 +126,7 @@ class LLMSettingsService:
         if endpoint is None:
             self._send_json(handler, HTTPStatus.NOT_FOUND, {"ok": False, "message": "Unknown model settings action."})
             return
-        payload = dict(body)
-        payload["actor"] = actor
+        payload = {} if action == "balance" else {**body, "actor": actor}
         result = self._agent_request("POST", endpoint, payload=payload, timeout=100 if action == "test" else 40)
         if not result.get("ok"):
             self._send_json(

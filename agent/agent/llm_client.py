@@ -8,11 +8,14 @@ import time
 from typing import Any, Optional
 
 from agent.llm_settings import (
+    LLMSettingsError,
     LLMSettingsRepository,
     RuntimeLLMConfig,
+    check_deepseek_balance,
     create_model_client,
     environment_runtime_config,
 )
+from shared.async_work import drain_future
 from shared.redaction import redact_text
 
 
@@ -20,9 +23,9 @@ logger = logging.getLogger("agent")
 
 
 class ModelBalanceError(RuntimeError):
-    """Payment was refused for the active model. No automatic probes."""
+    """Payment was refused for the active model. Do not retry the chat."""
 
-    message = "模型服务余额不足，AI 调用已暂停。充值后请在智能模型中测试并启用新配置。"
+    message = "模型服务余额不足，AI 调用已暂停。DeepSeek 充值后会自动复查，也可在智能模型中点“刷新状态”。"
 
     def __init__(self, *, attempted: bool) -> None:
         self.attempted = attempted
@@ -44,6 +47,8 @@ class LLMClient:
         }
         self._database_activation_exists = False
         self._lock = asyncio.Lock()
+        self._balance_lock = asyncio.Lock()
+        self._payment_failures = 0
         self._last_call: float | None = None
         self._last_error: str = ""
 
@@ -93,6 +98,53 @@ class LLMClient:
             raise RuntimeError("no LLM configuration is active")
         return config
 
+    async def refresh_balance(self, *, actor: str, automatic: bool = False) -> dict[str, Any]:
+        """Check only the live DeepSeek account. A failed check never unlocks a paused model."""
+        async with self._balance_lock:
+            descriptor = self._descriptor
+            if not descriptor or descriptor["provider"] != "deepseek":
+                return {"checked": False}
+            if automatic and not descriptor.get("balance_blocked"):
+                return {"checked": False}
+            failures = self._payment_failures
+            try:
+                config = await asyncio.to_thread(self.config_snapshot)
+            except Exception:
+                raise LLMSettingsError("无法读取当前模型配置，请检查密钥和数据库连接。") from None
+            if (config.provider != descriptor["provider"] or config.model_id != descriptor["model_id"]
+                    or config.config_version_id != descriptor.get("config_version_id")):
+                raise LLMSettingsError("模型配置已变更，请重新刷新状态。")
+            result = await check_deepseek_balance(config)
+            async with self._lock:
+                if descriptor is not self._descriptor or failures != self._payment_failures:
+                    raise LLMSettingsError("查询期间模型状态已改变，请重新刷新。")
+                blocked = not result["available"]
+                changed = blocked != bool(descriptor.get("balance_blocked"))
+                if changed:
+                    await self._save_balance_change(descriptor, blocked=blocked, actor=actor)
+                descriptor["balance_blocked"] = blocked
+                return {"checked": True, "changed": changed, "config_version_id": config.config_version_id, **result}
+
+    async def _save_balance_change(self, descriptor: dict[str, Any], *, blocked: bool, actor: str) -> None:
+        if descriptor.get("config_version_id") is None:
+            return
+        try:
+            write = asyncio.to_thread(self._repository.record_balance_change, descriptor, blocked=blocked, actor=actor)
+            await drain_future(asyncio.create_task(write), preserve_result=True)
+        except LLMSettingsError:
+            raise
+        except Exception:
+            raise LLMSettingsError("余额状态未能保存，请稍后重新刷新。") from None
+
+    async def recover_balance(self) -> None:
+        """Periodic checks are limited to paused DeepSeek configurations."""
+        if not self._descriptor or not self._descriptor.get("balance_blocked"):
+            return
+        try:
+            await self.refresh_balance(actor="system", automatic=True)
+        except LLMSettingsError as exc:
+            logger.warning("模型余额复查失败：%s", redact_text(str(exc)))
+
     async def chat(
         self,
         messages: list[dict],
@@ -125,10 +177,17 @@ class LLMClient:
         except Exception as exc:
             if getattr(exc, "status_code", None) == 402 or getattr(exc, "code", None) == "insufficient_balance":
                 # Never let a late reply disable a newly activated configuration.
-                if (descriptor is not None and descriptor is self._descriptor
-                        and descriptor["provider"] == config.provider and descriptor["model_id"] == config.model_id
-                        and descriptor.get("config_version_id") == config.config_version_id):
-                    descriptor["balance_blocked"] = True
+                async with self._lock:
+                    if (descriptor is not None and descriptor is self._descriptor
+                            and descriptor["provider"] == config.provider and descriptor["model_id"] == config.model_id
+                            and descriptor.get("config_version_id") == config.config_version_id):
+                        self._payment_failures += 1
+                        if not descriptor.get("balance_blocked"):
+                            descriptor["balance_blocked"] = True
+                            try:
+                                await self._save_balance_change(descriptor, blocked=True, actor="system")
+                            except LLMSettingsError:
+                                logger.warning("模型已暂停，本次余额不足状态未能写入配置审计。")
                 raise ModelBalanceError(attempted=True) from None
             self._last_error = redact_text(str(exc) or type(exc).__name__)[:200]
             logger.warning(

@@ -4,7 +4,7 @@
 {% block breadcrumb %}智能模型{% endblock %}
 {% block subtitle %}系统设置 / 全局模型配置{% endblock %}
 {% block body_class %}llm-settings-page{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/llm_settings.css?v=20261112-type13">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/llm_settings.css?v=20261220-balance">{% endblock %}
 {% block page_actions %}{% if is_super_admin %}<a class="ghost-btn" data-console-navigate href="/settings/llm/reviews"><i data-feather="user-check"></i>复核请求</a>{% endif %}{% endblock %}
 
 {% block content %}
@@ -54,7 +54,7 @@
     </div>
     <div class="llm-table-wrap">
       <table class="llm-table">
-        <thead><tr><th>版本</th><th>供应商 / 模型</th><th>状态</th><th>最近测试</th><th>操作</th></tr></thead>
+        <thead><tr><th>版本</th><th>供应商 / 模型</th><th>状态</th><th>最近兼容性测试</th><th>操作</th></tr></thead>
         <tbody data-version-list><tr><td colspan="5">正在读取版本…</td></tr></tbody>
       </table>
     </div>
@@ -76,4 +76,4 @@
 </div>
 {% endblock %}
 
-{% block scripts %}<script src="/static/llm_settings.js?v=20261202-ux"></script>{% endblock %}
+{% block scripts %}<script src="/static/llm_settings.js?v=20261220-balance"></script>{% endblock %}

@@ -251,6 +251,7 @@ def test_restore_balance_from_last_attempt_for_this_activation_only():
 
     # Only the public descriptor columns are present. Exercise the production SELECT.
     rows = []
+    changes = []
 
     def connect():
         db = sqlite3.connect(":memory:")
@@ -259,9 +260,12 @@ def test_restore_balance_from_last_attempt_for_this_activation_only():
             INSERT INTO llm_config_versions VALUES(7,'deepseek','fake',4,100,'active');
             CREATE TABLE llm_provider_credentials(id, revoked_at);
             INSERT INTO llm_provider_credentials VALUES(4,NULL);
+            CREATE TABLE llm_config_audit_logs(id INTEGER PRIMARY KEY, config_version_id, provider, action, created_at);
             CREATE TABLE ai_task_runs(config_version_id, created_at, status, error_code, error_message,
                                       attempts, provider, model, run_id INTEGER PRIMARY KEY);
         """)
+        db.executemany("INSERT INTO llm_config_audit_logs(config_version_id,provider,action,created_at) "
+                       "VALUES(?,'deepseek',?,?)", changes)
         db.executemany("INSERT INTO ai_task_runs VALUES(?,?,?,?,?,?,'deepseek','fake',NULL)", rows)
         return db
 
@@ -278,4 +282,14 @@ def test_restore_balance_from_last_attempt_for_this_activation_only():
     rows.append((7, 104, "SUCCEEDED", None, None, 1))
     assert not blocked()
     rows.append((7, 105, "FAILED", "AI_INSUFFICIENT_BALANCE", "", 1))
+    assert blocked()
+    changes.extend([(6, "balance_restored", 108), (7, "balance_restored", 99), (7, "activate", 106)])
+    assert blocked()
+    changes.append((7, "balance_restored", 107))
+    assert not blocked()
+    changes.append((7, "balance_paused", 109))
+    assert blocked()
+    changes.append((7, "balance_restored", 110))
+    assert not blocked()
+    rows.append((7, 111, "FAILED", "AI_INSUFFICIENT_BALANCE", "", 1))
     assert blocked()

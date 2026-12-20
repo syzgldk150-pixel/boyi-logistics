@@ -140,6 +140,16 @@ V2 自动化卡片不再按平台分类（2026-12-04 用户定），所有已安
 
 Agent 接口均要求签名超级管理员：`POST /internal/v1/admin/wechat-bot/logins`、`GET|DELETE .../logins/{id}`、`POST .../logins/{id}/verify-code`、`DELETE .../devices/{id}`。绑定与设备回归见 `tests/test_wechat_bot.py`、`tests/test_wechat_bot_devices_mysql.py`。独立接收器的批次确认与游标保护见 `tests/test_v4_wechat_gateway.py`。真实账号的消息收发须在已授权范围另行核验。
 
+## 模型余额与恢复
+
+DeepSeek 返回 402 或 `insufficient_balance` 时，Agent 暂停当前配置的模型请求。充值到同一 API 账户后，正在提供业务的 Agent 每分钟查询一次官方 `GET /user/balance`，可用后自动恢复后续调用并停止轮询。无需换密钥、重新激活版本或重启。原先失败的任务不会自动重发。
+
+超级管理员也可在“智能模型”点“刷新状态”立即检查。打开页面只读状态。手动刷新经同源 `POST /settings/llm/balance/refresh` 和已签名的 `POST /internal/v1/admin/llm/balance/refresh`，只用当前激活配置，不接受页面指定的密钥、模型或操作者。页面分币种显示本次余额。模型版本的“最近兼容性测试”时间只在做完整测试时更新。
+
+余额检查不调用付费对话接口，不改模型选择。接口超时、鉴权失败、数据异常或查询期间配置变化时，不解除暂停。余额正常也不会清除其他模型错误。GLM 只刷新已有状态，不发送 DeepSeek 查询。
+
+配置发生暂停或恢复时，`llm_config_audit_logs` 记录 `balance_paused` 或 `balance_restored`，不记录金额、请求体或密钥。进程启动时只比较本次激活以来的余额事件与最后一次实际 AI 任务请求，跳过未发出的任务。环境托管配置没有数据库版本，只更新当前进程状态。
+
 ## 对话调用
 
 后台 AI 助手与飞书自然对话共用 `HarnessConversationService`、当前启用的模型、工具目录和 `ChatTextQueries`。`channel_chat.py` 只负责接入身份、会话和消息编号转换，不维护另一套提示词或模型循环。群聊按发送者隔离上下文。

@@ -134,3 +134,11 @@
 .audit-row:last-child { border-bottom: 0; }
 .llm-readonly { padding: 14px 16px; }
 @media (max-width: 639px) { .llm-settings { padding: 0 0 96px; } }
+
+.llm-health { flex-shrink: 0; white-space: nowrap; }
+.llm-status-hero > div, .llm-form label, .provider-card { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .llm-action, .llm-form input, .llm-form select, .llm-settings [data-refresh-page] { min-height: 44px; }
+  .llm-section-heading { align-items: flex-start; gap: 8px; }
+  .llm-table { min-width: 640px; }
+}

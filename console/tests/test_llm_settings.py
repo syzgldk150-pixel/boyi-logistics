@@ -124,6 +124,19 @@ class LLMSettingsConsoleTests(unittest.TestCase):
         self.assertNotIn("versions", data)
         self.assertNotIn("models", data)
 
+    def test_balance_refresh_requires_super_admin_and_never_forwards_identity_or_configuration(self):
+        from console.routes.llm_settings import handle_post
+
+        path = "/settings/llm/balance/refresh"
+        for role, origin in (("admin", "http://localhost:8765"), ("super_admin", "https://other.example")):
+            handler = _Handler(user=self._user(role), origin=origin)
+            self.assertTrue(handle_post(self.app, handler, path, path, {}))
+            self.assertEqual(self.sent_status, HTTPStatus.FORBIDDEN)
+            self.assertEqual(self.agent_calls, [])
+        handler = _Handler({"actor": "other", "config_id": 56}, user=self._user("super_admin"))
+        self.assertTrue(handle_post(self.app, handler, path, path, {}))
+        self.assertEqual(self.agent_calls, [("POST", "/internal/v1/admin/llm/balance/refresh", {}, 40)])
+
     def test_template_never_prefills_key_and_supports_model_selection(self):
         template = (CONSOLE_DIR / "templates" / "llm_settings.html").read_text(encoding="utf-8")
         script = (CONSOLE_DIR / "static" / "llm_settings.js").read_text(encoding="utf-8")

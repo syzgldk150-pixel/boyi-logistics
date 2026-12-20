@@ -1053,7 +1053,20 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         _start_background(services, customer_service_ai, knowledge_watch_service)
 
 
+async def _monitor_llm_balance():
+    check = scheduled("llm_balance")(_runtime().llm.recover_balance)
+    while True:
+        try:
+            if not scheduler_release_hold_requested():
+                await check()
+        except Exception:
+            logger.warning("模型余额复查未完成，将在下一轮重试。")
+        await asyncio.sleep(60)
+
+
 def _start_background(services, customer_service_ai, knowledge_watch_service):
+    balance_task = asyncio.create_task(_monitor_llm_balance(), name="llm-balance")
+    services.push_async_callback(_cancel_task, balance_task)
     tms_session_alert_stop = asyncio.Event()
     if _should_start_tms_session_alert_monitor():
         tms_session_alert_task = asyncio.create_task(_monitor_tms_session_alerts(tms_session_alert_stop))
@@ -2258,6 +2271,15 @@ async def internal_llm_config_status():
     payload = await asyncio.to_thread(repository.public_status)
     payload["runtime"] = _runtime().llm.public_status()
     return api_success(payload)
+
+
+@app.post("/internal/v1/admin/llm/balance/refresh")
+async def internal_refresh_llm_balance(request: Request):
+    actor = _require_console_admin_request(request)
+    if "super_admin" not in actor.roles:
+        raise OrchestrationError("ACTION_FORBIDDEN", "仅超级管理员可刷新模型余额。")
+    result = await _runtime().llm.refresh_balance(actor=actor.actor_id)
+    return api_success(result)
 
 
 @app.get("/internal/v1/admin/llm/audit")

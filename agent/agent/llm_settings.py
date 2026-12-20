@@ -12,11 +12,14 @@ import base64
 import datetime as dt
 import json
 import os
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
+import httpx
 import pymysql
 from Crypto.Cipher import AES
 
@@ -443,17 +446,26 @@ class LLMSettingsRepository:
             try:
                 cursor.execute(
                     """
-                    SELECT v.id, v.provider, v.model_id, c.revoked_at,
-                           (SELECT a.status='FAILED' AND (
-                               a.error_code='AI_INSUFFICIENT_BALANCE' OR
-                               (a.error_code='AI_FAILED' AND a.error_message LIKE '%402%'
-                                AND a.error_message LIKE '%Insufficient Balance%'))
-                            FROM ai_task_runs a
-                            WHERE a.config_version_id=v.id AND a.provider=v.provider AND a.model=v.model_id
-                              AND a.created_at >= v.activated_at AND a.attempts>0
-                            ORDER BY a.created_at DESC, a.run_id DESC LIMIT 1) AS balance_blocked
+                    SELECT v.id, v.provider, v.model_id, v.activated_at, c.revoked_at,
+                           CASE WHEN b.id IS NOT NULL AND (a.run_id IS NULL OR b.created_at >= a.created_at)
+                                THEN b.action='balance_paused'
+                                ELSE a.status='FAILED' AND (
+                                    a.error_code='AI_INSUFFICIENT_BALANCE' OR
+                                    (a.error_code='AI_FAILED' AND a.error_message LIKE '%402%'
+                                     AND a.error_message LIKE '%Insufficient Balance%'))
+                           END AS balance_blocked
                     FROM llm_config_versions v
                     INNER JOIN llm_provider_credentials c ON c.id = v.credential_id
+                    LEFT JOIN ai_task_runs a ON a.run_id = (
+                        SELECT t.run_id FROM ai_task_runs t
+                        WHERE t.config_version_id=v.id AND t.provider=v.provider AND t.model=v.model_id
+                          AND t.created_at >= v.activated_at AND t.attempts>0
+                        ORDER BY t.created_at DESC, t.run_id DESC LIMIT 1)
+                    LEFT JOIN llm_config_audit_logs b ON b.id = (
+                        SELECT h.id FROM llm_config_audit_logs h
+                        WHERE h.config_version_id=v.id AND h.provider=v.provider
+                          AND h.created_at >= v.activated_at AND h.action IN ('balance_paused','balance_restored')
+                        ORDER BY h.created_at DESC, h.id DESC LIMIT 1)
                     WHERE v.status = 'active'
                     ORDER BY v.activated_at DESC, v.id DESC LIMIT 1
                     """
@@ -472,8 +484,32 @@ class LLMSettingsRepository:
             "config_version_id": int(active["id"]),
             "credential_available": active.get("revoked_at") is None,
             "balance_blocked": bool(active.get("balance_blocked")),
+            "activated_at": active["activated_at"],
         }
         return descriptor, ever_activated
+
+    def record_balance_change(self, descriptor: Mapping[str, Any], *, blocked: bool, actor: str) -> None:
+        """Persist the decision only while the same activation and credential are still live."""
+        with self._connection() as connection:
+            cursor = self._cursor(connection)
+            try:
+                cursor.execute(
+                    """
+                    INSERT INTO llm_config_audit_logs
+                        (action, provider, config_version_id, changed_by, created_at)
+                    SELECT %s, v.provider, v.id, %s, CURRENT_TIMESTAMP(6)
+                    FROM llm_config_versions v JOIN llm_provider_credentials c ON c.id=v.credential_id
+                    WHERE v.id=%s AND v.provider=%s AND v.model_id=%s AND v.activated_at=%s
+                      AND v.status='active' AND c.revoked_at IS NULL
+                    """,
+                    ("balance_paused" if blocked else "balance_restored", actor,
+                     descriptor["config_version_id"], descriptor["provider"], descriptor["model_id"],
+                     descriptor["activated_at"]),
+                )
+                if cursor.rowcount != 1:
+                    raise LLMSettingsError("模型配置已变更，请重新刷新状态。")
+            finally:
+                cursor.close()
 
     def store_models(self, provider: str, model_ids: list[str]) -> None:
         provider_value = self._provider(provider)
@@ -632,6 +668,53 @@ async def create_model_client(config: RuntimeLLMConfig) -> AsyncOpenAI:
         base_url=provider["base_url"],
         timeout=provider["timeout"],
     )
+
+
+def _parse_deepseek_balance(payload: Any) -> dict[str, Any]:
+    invalid = LLMSettingsError("DeepSeek 余额数据异常，未更改暂停状态。")
+    if not isinstance(payload, dict) or type(payload.get("is_available")) is not bool:
+        raise invalid
+    rows = payload.get("balance_infos")
+    if not isinstance(rows, list) or not rows:
+        raise invalid
+    totals = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise invalid
+        currency, amount = row.get("currency"), row.get("total_balance")
+        if currency not in ("CNY", "USD") or currency in totals:
+            raise invalid
+        if not isinstance(amount, str) or not re.fullmatch(r"-?[0-9]{1,18}(?:[.][0-9]{1,12})?", amount):
+            raise invalid
+        totals[currency] = amount
+    if payload["is_available"] and not any(Decimal(value) > 0 for value in totals.values()):
+        raise invalid
+    return {"available": payload["is_available"], "totals": totals}
+
+
+async def check_deepseek_balance(config: RuntimeLLMConfig) -> dict[str, Any]:
+    """A single read-only provider request. Never follow a redirect or expose an error body."""
+    if config.provider != "deepseek":
+        raise LLMSettingsError("该供应商不支持余额查询。")
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            response = await asyncio.wait_for(client.get(
+                "https://api.deepseek.com/user/balance",
+                headers={"Authorization": f"Bearer {config.api_key}"},
+            ), timeout=10)
+    except (httpx.TimeoutException, asyncio.TimeoutError):
+        raise LLMSettingsError("DeepSeek 余额查询超时，请稍后重试。") from None
+    except httpx.HTTPError:
+        raise LLMSettingsError("无法连接 DeepSeek 余额接口，请稍后重试。") from None
+    if response.status_code in (401, 403):
+        raise LLMSettingsError("DeepSeek 鉴权失败，请检查当前配置的密钥与权限。")
+    if response.status_code != 200:
+        raise LLMSettingsError(f"DeepSeek 余额查询失败（HTTP {response.status_code}），请稍后重试。")
+    try:
+        payload = response.json()
+    except ValueError:
+        raise LLMSettingsError("DeepSeek 余额响应无法解析，未更改暂停状态。") from None
+    return _parse_deepseek_balance(payload)
 
 
 class LLMCompatibilityService:
