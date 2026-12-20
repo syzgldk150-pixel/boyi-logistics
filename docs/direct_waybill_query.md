@@ -2,7 +2,7 @@
 module: 寄件查询
 type: 业务说明
 status: active
-updated: 2026-12-12
+updated: 2026-12-20
 ---
 
 # 寄件数据查询与覆盖范围（架构 V1 / P4）
@@ -94,17 +94,18 @@ updated: 2026-12-12
 
 ## 验证与复现
 
-先按 [验收环境与命令入口](architecture_refactor_acceptance_mapping.md) 定义 `isolated`，只连接独立的 loopback MySQL 8 测试实例并禁止加载 dotenv；测试会创建并删除自己随机命名的测试库。临时目录均在项目内。
+按[隔离验收环境](../tests/v32_acceptance/environment.md)准备独立的本机 MySQL 8 测试实例。以下测试会创建并删除随机命名的测试库，必须使用专用测试环境。下例通过隔离脚本运行。
 
 ```bash
-isolated "$TASK_PYTHON" -m pytest -q tests/test_waybill_source_coverage.py tests/test_waybill_source_coverage_mysql.py tests/test_daily_send_production_adapter.py tests/test_daily_send_core_handlers.py tests/test_daily_send_plugin_router.py tests/test_yunda_source_contracts.py tests/test_host_primitive_handlers.py agent/tests/test_phase7_sync_tools.py --junitxml=.task_tmp/v1-report/p4-scoped-nightly.xml -o junit_family=legacy
+bash tests/v32_acceptance/isolated_environment.sh run python -m pytest -q \
+  tests/test_waybill_source_coverage.py tests/test_waybill_source_coverage_mysql.py \
+  tests/test_daily_send_production_adapter.py tests/test_daily_send_core_handlers.py \
+  tests/test_daily_send_plugin_router.py tests/test_yunda_source_contracts.py \
+  tests/test_host_primitive_handlers.py agent/tests/test_phase7_sync_tools.py \
+  tests/test_waybill_query_profiles.py
 ```
 
-本次实际通过结果和每个用例名在 `p4-scoped-nightly.xml`，原始输出在同目录 `p4-scoped-nightly.log`。新增 `tests/test_waybill_query_profiles.py` 验证上述真实页面结构、实际账号使用登记和取消时等待线程真正结束。组合回归见 `p4-final.xml` / `p4-final.log`；仅以文件内结果为准，迁移环境错误不能计为通过。涵盖真实分页协议→现有转换→MySQL→查询，生产夜间 projection→MySQL，原生融辉单号详情→局部 upsert，源/账号/权限隔离、尾段补全和失败保留；外部 HTTP 与身份观察边界使用明确合成数据，业务函数与数据库使用实际实现。
-
-`p4-arrival-ownership-mysql.log` 保存新 Invocation/lease/receipt 关联和原统计/到货清单真实签名包业务链的隔离结果；`p4-console-query.log` 保存 Console 查询回归。它们是本轮切片证据，不能替代完整 A/B/C 与维护演练。
-
-历史 P4 组合重新运行结果为 211 passed、5 subtests passed，见 `p4-final.xml`。客服业务发布补接后，当前业务 refs→原插件详情复核→事务发布、来源仓储和到货所有权组合为 51 passed，见 `p4-customer.xml` / `p4-customer.log`；覆盖已回复关闭、未证实/登录错误保留、人工备注保留和无旧执行实体新增。完整 C07 签名包 Direct 入口验收由总报告单独记录。
+重点核对分页和转换、来源及权限隔离、尾段补查、取消时等待线程结束和失败时保留已有记录。隔离用例使用合成的外部响应，不能代替原站核验或[完整验收](low_maintenance_v32.md#复现与发布准备)。
 
 ## 更新与回退
 
@@ -141,4 +142,3 @@ isolated "$TASK_PYTHON" -m pytest -q tests/test_waybill_source_coverage.py tests
 - 宿主原语 `network.request` / `nas.send_data.ronghui.replace_site`（挂在 `connector.boyi.daily_send_source@1` 的 `export_workbook`）与 `nas.send_data.yunda.replace_date`（挂在 `connector.boyi.yunda_send_projection@1`），实现见 `agent/agent/automation_plugins/send_data_export_handlers.py`，表格读写合并在 `shared/send_data_workbook.py`，WebDAV 在 `shared/send_data_nas_store.py`。同一文件的写入在进程内串行：读旧表、合并、写入，再读回逐格核对；读回不一致或写后读不回记为写入结果未知。文本单元格一律按文本写入，以“=”开头的内容不会变成公式。
 - NAS 经 Tailscale 用 WebDAV 访问，账号放在服务器 NAS 配置文件（默认 `~/.boyi-receipt-share/nas.env`，与回单共享同一文件）的独立键：`SEND_DATA_NAS_USER`、`SEND_DATA_NAS_PASS`，可选 `SEND_DATA_NAS_URL`（缺省用 `RECEIPT_NAS_URL`）与 `SEND_DATA_NAS_FOLDER`（缺省 `/NAS资料/寄件数据`）。每次写入时读取，缺配置、账号被拒、文件被占用（有人用 Excel 打开着，WebDAV 返回 423）都会让本次同步失败并写明原因；飞书与数据库此前已完成的写入不回退。
 - 回归：`tests/test_send_data_export.py`、`tests/test_sync_daily_send_orders_plugin_action.py`、`tests/test_yunda_action_payloads.py`、`tests/test_daily_send_plugin_router.py`（真实 ZIP 沙箱）。
-

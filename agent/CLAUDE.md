@@ -155,7 +155,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 |------|----------|----------|------|
 | 控制台工作区 | `console/` | `docs/project_overview.md` | 与 agent 并列部署 |
 | 三平台报价 | `service_v2_plugins/quote_prices_v2/` | `docs/three_platform_quote.md` | 独立 V2 包承载三平台真实报价；飞书与 Console 复用同一实例，线上状态以已安装版本与当前代次为准 |
-| 财务模块 | `../shared/finance/`、`agent/business_query.py`、`agent/direct_tool_router.py`、`automation_plugins/finance_source_*.py`、`../console/routes/finance.py` | `docs/finance_module.md` | 按《小企业会计准则》建立权责发生制复式记账总账（内部管理账），迁移 068–072 共五期：P1 总账内核、P2 往来与核销、P3 博益开单人工确认记账、P4 连接器接入（契约 v1）、P5 封账、报表、代账导出。旧融辉账户收支账本已由迁移 067 退役。AI 与飞书财务查询读取总账利润表口径，不按平台拆分 |
+| 财务模块 | `../shared/finance/`、`agent/business_query.py`、`agent/direct_tool_router.py`、`agent/automation_plugins/finance_source_*.py`、`../console/routes/finance.py` | [财务模块](docs/finance_module.md)、[账套与业务导入](../docs/finance_books.md) | 按公司账套和岗位权限维护复式记账总账。开单与出纳登记经会计复核导入，连接器流水用于对账。AI 与飞书的财务查询读取获授权账套的总账利润表，不按平台拆分。 |
 | OCR识别 | `console/` | `docs/ocr/` | Qwen-OCR、人工复核与 MySQL 入库已运行；自学习/Paddle 方案未实施 |
 | 车辆调度 | `console/` | `docs/dispatch/` | `map_only`：仅地图路线规划与本地试算，无真实派单/车辆/平台接口 |
 | Agent 自动化能力 | `agent/ + feishu/ + tools/` | `docs/agent_automation/` | 飞书机器人承载的全部能力都在此（直接插件/reader / 预览确认 / 账号登录） |
@@ -294,16 +294,16 @@ docs/
 
 - 旧融辉统计查询抓取插件已随迁移 067 删除。新的财务数据只经用户自写的连接器（Service V2 插件）按标准流水契约 v1 提交给不绑账号的 `connector.boyi.finance_sources@1`，可调用 `list_sources`、`read_file`、`submit_batch` 三个操作。宿主只核对来源生产者、证据（本次调用的只读 HTTP 观测或待解析账单）和按声明的校验，记账规则全部在 `shared/finance/`。说明见 `../docs/finance_connector_contract.md` 与 `docs/finance_module.md`。
 
-## 架构 V1：寄件查询与验收
+## 寄件查询与验收
 
 - `../docs/direct_waybill_query.md`：普通寄件查询、稳定来源/权限覆盖、精确补查、夜间范围发布与已验证边界；`plugin_core_adapters/waybill_query_scope.py` 观察实际原页当前查询范围，不声明全组织完整；缺证明确 partial。
-- `../docs/architecture_refactor_acceptance_mapping.md`：原 A/B/C 与 M01–M06 的驱动映射、短插件新链替换要求及冻结宿主维护演练入口。
+- [隔离验收环境](../tests/v32_acceptance/environment.md)列出测试库和浏览器准备步骤。完整验收、宿主冻结与插件回退见[维护手册](../docs/low_maintenance_v32.md#复现与发布准备)。
 
-## 阶段一收尾补充
+## 验收证据与写入保护
 
 - `scripts/acceptance_evidence.py` 为现有完整验收驱动校验当前 V2 运行结果、维护包摘要、冻结证据与原始性能分布；不另设验收平台。
 - `scripts/plugin_maintenance.py` 的 V2 局部测试前后核对实际可打包成员和所选测试摘要，打包再次验证；测试通过但源码变化不能生成可交付 ZIP。
-- 迁移 `053_problem_write_intents.sql` 仅新增问题件目标写入事实，接在运单回执迁移 `052_boyi_waybill_receipt_required.sql` 之后，已随生产发布执行。部署、回滚与独立包的相容边界见 `../docs/phase1_final_closeout.md`。
+- `053_problem_write_intents.sql` 在 `052_boyi_waybill_receipt_required.sql` 后记录问题件目标的写入事实。回退时不得清空这些记录。旧核心无法保证防重时，暂停相关写入，先核实未决结果。见[部署与回退](deploy/publish_to_ecs.md)。
 
 ## 财务账套与业务来源
 

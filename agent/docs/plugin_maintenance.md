@@ -60,7 +60,7 @@ PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance
 
 `tests/test_plugin_business_boundary.py` 在冻结 Host 上运行真实隔离 ZIP，覆盖包内上限、问题件说明、分批分类变化和空结果清理。相关用例已进入 `PLUGIN_TESTS`；以 `describe` 输出为准，不用修改 Host 后的通过结果证明插件规则独立。扫描计划绑定另由 `tests/test_production_v2_packaged_protocol.py` 的扫描正式确认用例覆盖。
 
-2026-10-08 的显式计划协议涉及核心和三个 ZIP 的协同升级，操作顺序见[插件维护入口](../service_v2_plugins/README.md#显式计划协议的协同升级)，实际安装和只读预览结果见[上线记录](../../docs/plugin_business_boundary_20261008.md)。后续安装响应超时应先回读原操作和实例状态，不能直接重复提交。
+显式计划协议同时影响宿主和自提、分批、到货统计插件，按[协同升级顺序](../service_v2_plugins/README.md#显式计划协议的协同升级)操作。安装响应超时后先回读原操作及实例状态，不能直接重复提交。
 
 ## 验证证据
 

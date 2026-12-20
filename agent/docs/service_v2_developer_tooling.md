@@ -98,8 +98,6 @@ Scheduler contribution 未启用时不应伪造执行时间；启用时采用经
 
 扫描、自提及分批的首次调用生成候选，正式处理需要精确预览确认。实际结果取自本次 Invocation、真实来源与独立写后核验；零条、失败、取消与未知写分别报告，不能拿隔离场景替代生产验收。
 
-早期 MIG001–MIG004 的隔离阶段进度保留在[历史迁移账本](../../docs/extension-platform-progress.md)，不再作为现行功能未实现的结论。
-
 ## 4. 安全投影的含义
 
 ### `validate` 与 `inspect`

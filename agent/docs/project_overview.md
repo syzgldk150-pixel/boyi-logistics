@@ -39,7 +39,7 @@ updated: 2026-12-20
 
 职责图与维护归属见 [业务接口与独立插件调用](../../docs/architecture_direct_invocation.md)，
 接口定位见 [代码索引](code_navigation_index.md)，寄件规则见 [寄件查询](../../docs/direct_waybill_query.md)，
-验收入口见 [架构验收映射](../../docs/architecture_refactor_acceptance_mapping.md)。
+验收入口见[验收矩阵与当前缺口](../../docs/README.md#验收矩阵与当前缺口)。
 旧 Command/Run/Step 控制平面（Runner、逐次审批、Outbox、事项中心）代码已于 2026-11 删除，旧表由迁移 066 删除；
 014–024 等已执行迁移只作建库记录。
 

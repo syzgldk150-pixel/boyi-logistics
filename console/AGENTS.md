@@ -203,11 +203,11 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - 写请求要求真实 MySQL 后台账号、同源、`X-Browser-Request-UUID` 与请求体一致；生成按请求 UUID 幂等，停用／启用／续期／重置按 `record_version` 做 CAS 并写 `receipt_share_events`。生成、启用、续期后经签名请求让 Agent 立即刷新该链接，失败不影响保存（每日定时仍会刷新）。
   - 回归：`../tests/test_receipt_share_console_mysql.py`（真实 MySQL）、`tests/test_receipt_shares_browser.py`。
   - 对外客户页（⑩c）是独立进程 `receipt_share_server.py`（`receipt-share.service`，`127.0.0.1:8766`，模板 `templates/share_public.html`）：不导入 Console 代码、不加载 Console/Agent 环境，只读自己的 `public.env`；只有 `/r/{链接码}` 路径，其余 404。边界、部署期配置与上线顺序见 [客户共享说明](../docs/receipt_share.md)。发布脚本不会重启它，改动后需手动重启。
-- 改财务模块（复式记账总账，P1–P5 已完成）：
+- 修改财务模块时先核对[公司账套与业务导入](../docs/finance_books.md)，页面权限和账套岗位权限须同时满足。
   - `templates/finance.html`、`static/finance.js`、`static/finance.css`
   - `routes/finance.py`、`services/finance_ledger.py`（总账接口）、`services/monitoring_finance.py`（`_render_finance`）
   - 规则全部在 `../shared/finance/`：Console 只经 `FinanceRepository(self.repository.connect)` 读写，不在页面或服务里写总账 SQL。
-  - 页签：开单确认、凭证、科目余额表、明细账、序时账、辅助核算、期初余额、往来核销、账龄与对账单、日记账、银行对账、资金报表、固定资产、工资、报表、期末结转、结账、科目、设置。凭证分录行可选往来单位和项目。
+  - 侧栏入口由 `navigation.py` 按岗位分组。财务账簿的凭证、业务数据导入、查账、报表、期末处理和账套设置见 `static/finance_books.js`。开单确认、出纳日记账、资金对账、固定资产和工资管理分别进入对应页面。
   - 凭证日常（财务第①期，2026-12-05，迁移 103）：凭证列表、仿纸凭证录入（键盘）、审核/取消审核、整理断号、模板、A4 一页两张打印与期初余额页签在 `static/finance_vouchers.js`（`finance.js` 经 `root.financeApi` 提供共用工具）；打印用 `static/table_pdf.js` 的 `BoyiTablePdf.fromImages`。规则（保存即记账、审核与自审、修改删除、断号、期初）全在 `../shared/finance/gl/`，页面不判断；细则见 `../agent/docs/finance_module.md` “第①期：凭证日常”，界面规范见 DESIGN.md §7.1。浏览器回归 `tests/test_finance_vouchers_browser.py`。
   - 期末结转与结账（财务第②期，2026-12-05，迁移 104，照好会计）：脚本 `static/finance_close.js`。“期末结转”有系统模板／自定义结转模版两个页签，勾选或全选后点“测算金额”（`GET /finance/transfers?month=&ids=`），有金额的卡片“生成凭证”打开凭证弹窗（`finance_vouchers.js` 的 `openTransferVoucher`，日期固定月末、可改分录，“保存”才经 `POST /finance/transfers/generate` 入账，关掉不保存）；模版“规则设置／编辑／删除”与“新建模版”只给超级管理员（`/finance/transfer-templates`）。“结账”页先“马上检查”，按 `period_status.groups` 分五组显示“共有 N 项类目，其中 M 项有风险”（红色拦、黄色提醒，期末结转组可“去期末结转”），再出现“结账／不结账”；“检查设置”（超级管理员）改提醒项（`/finance/close-rules`）。凭证弹窗“冲销”改称“作废”，另有“标错／取消标错”（`POST /finance/vouchers/{id}/flag`），凭证列表可筛“标错”。金额、检查与能否结账全在 `../shared/finance/`，页面只显示。浏览器回归 `tests/test_finance_close_browser.py`。
   - 结账和反结账只允许超级管理员，检查全部在服务端完成，页面只显示检查结果；第②期起结账不再自动生成结转凭证。
@@ -215,14 +215,14 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
     - “导出 CSV”由浏览器导出当前表格；
     - “导出 Excel”调用 `GET /finance/exports/{kind}.xlsx`，由 `shared/finance/exports.py` 和 `xlsx.py` 只用标准库生成，不新增依赖。
   - 利润表可按网点、业务线拆分。
-  - 出纳（财务第③期，2026-12-05，迁移 105，照好会计）：脚本 `static/finance_cash.js`，接口都在 `/finance/cash/*`。“日记账”选资金账户和日期列出每笔收支与余额，“记一笔”即生成日记账凭证（收支类型决定对方科目，内部转账另选资金账户，要往来单位的科目选往来单位）；只有未审核、未核对的日记账可改可删，凭证页录的资金分录只列出。“银行对账”分核对（两边勾选：自动核对、手工核对、取消核对、未核对对账单逐行选收支类型后生成日记账）、对账单（导入银行 Excel/CSV：请求体为原始文件，文件名在 `X-File-Name`、列对应 JSON 在 `X-Import-Mapping`，都 URL 编码，先 `file/preview` 看识别结果再 `file/import`；融辉预付款账户另有“读取融辉明细”，Console 经 Agent 只读 `platform-prepay-bills` 的 `detail` 读全后按同一套列对应导入；可删未核对的导入行）、余额调节表三块，底部列异常。“资金报表”有现金银行统计、流水查询、资金分析（页面自绘 SVG）。“设置”里新增资金账户、收支类型、核对设置（三者只给超级管理员，`shared/identity_routes`）与原“来源与流水”的连接器来源。规则全在 `../shared/finance/cash/`。原“来源与流水”“规则与待审”页签与待审 AI 建议已删除。浏览器回归 `tests/test_finance_cash_browser.py`。
+  - 出纳页面用 `static/finance_cash.js`，接口位于 `/finance/cash/*`。“出纳日记账”的“记一笔”生成待复核的出纳登记，由会计在“业务数据导入”中复核制证。“资金对账”中的“银行对账”分核对（两边勾选：自动核对、手工核对、取消核对、未核对流水逐行选择收支类型后生成待复核登记）、对账单（导入银行 Excel/CSV：请求体为原始文件，文件名在 `X-File-Name`、列对应 JSON 在 `X-Import-Mapping`，都 URL 编码，先 `file/preview` 看识别结果再 `file/import`；融辉预付款账户另有“读取融辉明细”，Console 经 Agent 只读 `platform-prepay-bills` 的 `detail` 读全后按同一套列对应导入；可删未核对的导入行）、余额调节表三块，底部列异常。“资金报表”有现金银行统计、流水查询、资金分析（页面自绘 SVG）。“设置”里新增资金账户、收支类型、核对设置（三者只给超级管理员，`shared/identity_routes`）和连接器来源。规则见 `../shared/finance/cash/` 和 `../shared/finance/imports.py`，浏览器回归见 `tests/test_finance_cash_browser.py`。
   - 固定资产（财务第④期，2026-12-10，迁移 106，照好会计）：脚本 `static/finance_assets.js`，接口都在 `/finance/assets*`。“固定资产”页签分资产卡片（按月看原值、本月折旧（未生成凭证的标出）、累计折旧、净值；新增、编辑（计提过或生成过凭证后只能改名称/规格/数量/备注）、变动（原值、部门人员地点类别、折旧参数）、清理（当即生成清理凭证）、撤销清理、删除）、变动·生成凭证（购入与原值调整选对方科目生成凭证、删除凭证、撤销最近一次变动）、折旧统计表（按类别或卡片）、明细账，另有“对账”（卡片 vs `1601`/`1602`）。计提折旧与结转固定资产清理是“期末结转”的系统模板（`finance_close.js` 的 `depreciation`、`asset_clearing`）。“设置”里的资产类别只给超级管理员（`shared/identity_routes`）。金额、能否修改/撤销全在 `../shared/finance/assets/`，页面只显示。浏览器回归 `tests/test_finance_assets_browser.py`。
   - 工资（财务第⑤期，2026-12-10，迁移 107，照好会计）：脚本 `static/finance_payroll.js`，接口都在 `/finance/payroll/*`。“工资”页签分工资表（选月份；没有就“新建本月工资表”，可复制上期；逐格录各工资项目、专项附加扣除和个税（空着用参考值，填了按申报数），“保存工资表”由服务端重算；“查看”看社保分项与累计预扣过程；“加入工资表”添加员工、“移出”去掉；已计提或已发放的锁定；已计提后“发放工资”选资金账户和日期生成发放凭证，“删除发放凭证”撤回）、员工（新增、修改、删除未进过工资表的，含本年启用前累计）、工资统计（按年、月份×部门）。计提工资是“期末结转”的系统模板（`finance_close.js` 的 `payroll_accrual`）。“设置”里的工资科目、部门、工资项目、社保公积金只给超级管理员（`shared/identity_routes`）。金额、个税、能否修改全在 `../shared/finance/payroll/`，页面只显示。浏览器回归 `tests/test_finance_payroll_browser.py`。
   - 辅助核算（财务第⑥期，2026-12-11，迁移 108，照好会计“辅助账簿”“多栏账”）：脚本 `static/finance_aux.js`。“辅助核算”页签有辅助余额表（选往来单位/网点/业务线/项目；对象×科目，可按科目筛选、显示本年累计；点对象保留筛选范围、点科目只查对应科目，“未指定”按科目查看）、辅助明细账、多辅助余额表（两类交叉，任一维度适用就列出）、多栏账（选上级科目，下级或末级科目各一栏），都可导出 Excel（`/finance/exports/{aux-balance,aux-ledger,multi-column}.xlsx`）；默认不含结转损益凭证，可勾“包含结转损益”；网点、业务线按凭证里写的值分组，没填归“未指定”。“设置”里的项目档案（编码空着自动编号，记过账的只能停用）有“财务”可操作即可维护（`/finance/projects`）。科目弹窗的“录凭证必填”网点/业务线/项目只给超级管理员，下级跟着上级，凭证页把必填项标“（必填）”并在保存前提示，服务端只检查人工录的记账凭证。金额与能否删除全在 `../shared/finance/auxiliary/`，页面只显示。浏览器回归 `tests/test_finance_aux_browser.py`。
   - 第⑦期（迁移 109–114）双辅助明细与 Excel 共用筛选条件，个人方案按登录身份隔离。存量卡片先试导再整批确认。现金流复核和每日提醒设置由后端核验超级管理员身份，见 `../agent/docs/finance_module.md`。
   - 第⑥期收尾（2026-12-12）：查询和 Excel 共用 `query_aux_report`。财务写入成功由 `financeApi.invalidateReports` 统一失效，辅助页只接受最新查询结果。损益按当月科目、网点、业务线、项目、往来单位组合结转，逐张确认并重新测算，凭证回填保留四位金额精度。任一组合未平拦结账，历史已结账差额只提醒。停用对象仅可由服务端核对整批一致后在系统损益结转中冲平。
   - 账单上传 `POST /finance/sources/{id}/files`：请求体是原始文件，不超过 20MB，文件名放在 URL 编码后的 `X-File-Name` 头里，同样要求同源请求和 `X-Browser-Request-UUID`。财务来源的新建和修改只允许超级管理员。连接器写的是插件，经 Agent `connector.boyi.finance_sources@1` 提交，Console 不运行连接器。
-  - 博益开单全部人工确认后才记账。“改金额”只调用现有 `/waybills/{id}/edit-data` 与 `/waybills/{id}/manual-update`，写回运单并留修改记录，财务页不另存金额。开单记账规则的修改只允许超级管理员。
+  - 开单先按日归集并分配至公司，在“开单确认”复核后到“业务数据导入”制证。旧单票和批量直记入口返回 `USE_DAILY_ORDERS`。需要更正运单金额时，经 `/waybills/{id}/edit-data` 与 `/waybills/{id}/manual-update` 写回运单并留修改记录，财务页不另存金额。开单记账规则只允许超级管理员修改。
   - 权限由 `shared/identity_routes.py` 投影：
     - 查看需身份“后台页面”中“财务”为可见（`finance:view`）；
     - 制单和提交需“财务”为可操作（`finance:operate`）；
@@ -358,10 +358,10 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 - 插件专属设置页必须先安装宿主消息监听器，再给隔离 iframe 设置 `src`，防止缓存子页的首次配置请求丢失；时序回归见 `tests/test_plugin_settings_initialization.py`，真实保存／改绑／历史恢复验收见 `../tests/v32_acceptance/custom_settings.py`。
 - 插件设置保存（含历史恢复与卡片 `/configuration`）等 Agent 最多 90 秒：配置约 2 秒落库后还要切换插件代次，2026-11-25 跨地域库实测共约 28 秒，原 25 秒上限使页面误报超时并留着旧版本号，下一次保存被拒。同日起设置页保存在新代次生效后即返回、旧代次由 Agent 后台收尾（本地模拟约 8 秒，页面提示“通常需要 10 秒左右”），卡片 `/configuration` 仍同步切换；插件目录缓存遇到准备、切换、排空中的实例只保留 5 秒（`AUTOMATION_CATALOG_TRANSITION_FRESH_SECONDS`），不把短暂的“同步中”在页面上留一分钟。仍超时时 `services/automation_plugin_management.py` 回读一次 settings-context，版本号已前进且配置、账号、资源与提交的一致才报“已保存（后台还在切换）”，否则返回 `PLUGIN_SETTINGS_SAVE_UNCONFIRMED`。Agent 把配置版本冲突改为 `PLUGIN_SETTINGS_VERSION_CHANGED` 的中文提示。宿主页同一时间只转发一次保存（其余回 `PLUGIN_SETTINGS_SAVE_IN_PROGRESS`），出错时把错误码交给设置页，冲突/未确认时在提示条给“载入最新设置”（重载 iframe）；未声明 `bridge_client: 2` 的旧设置页保存成功后自动重载，以免旧页 15 秒自行放弃后停在旧版本号；设置页发来的 `boyi.settings.resize` 只用于把 iframe 高度设为页面实际高度，避免页中页滚动。回归见 `tests/test_plugin_settings_initialization.py` 与 `tests/test_plugin_settings_bridge_resources.py`。
 
-## 架构 V1：寄件查询与验收
+## 寄件查询与验收
 
 - `../docs/direct_waybill_query.md`：普通寄件查询、稳定来源/权限覆盖、精确补查、夜间范围发布与已验证边界；生产 scope 未核验时明确 partial，不猜来源。
-- `../docs/architecture_refactor_acceptance_mapping.md`：原 A/B/C 与 M01–M06 的驱动映射、短插件新链替换要求及冻结宿主维护演练入口。
+- [隔离验收环境](../tests/v32_acceptance/environment.md)列出测试库和浏览器准备步骤。完整验收、宿主冻结与插件回退见[维护手册](../docs/low_maintenance_v32.md#复现与发布准备)。
 
 - 迁移 `051_separate_boyi_waybills.sql` 将历史 `source=manual` 行原样迁至 `boyi_waybills` 并从通用表移除；新博益单仅写独立表。寄件列表按来源和 ID 绑定详情，打印 query 与作废 form 显式传 `source=manual`，避免跨表同 ID 串单；来源筛选显示“博益开单”。
 

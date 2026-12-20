@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # 发布到 ECS
@@ -169,7 +169,7 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 
 自动模式的只读检查和正式发布均使用 Git 对象，与线上两个服务各自的版本及完整指纹比较。纯说明文档不触发自动切换。只在比较时换回对应线上版本的说明文件摘要，构包、校验和登记仍使用完整清单与原始摘要。缺少 Git 对象或注册表变化时中止，不能猜测线上版本。
 
-以下文件仅作说明。`agent/docs/` 和 `agent/deploy/` 下的 Markdown，Agent、Console 顶层的 `AGENTS.md`、`CLAUDE.md` 和 `README.md`，`agent/agent/`、`agent/tools/`、`agent/feishu/` 下的两份指令文件，以及 `console/known_issues.md`。提示词、知识、业务手册、插件包、静态资源、迁移和共享代码仍参与比较。显式目标仍会请求发布指定服务。
+[发布清单](release_archive.py)将 `agent/docs/` 和 `agent/deploy/` 下的 Markdown、Agent 和 Console 顶层的 `AGENTS.md`、`CLAUDE.md`、`README.md` 以及 `agent/agent/`、`agent/tools/`、`agent/feishu/` 下的两份指令文件视为说明资料。提示词、知识、业务手册、插件目录（含 README）、静态资源、迁移和共享代码仍参与指纹比较。显式指定目标时仍会请求发布相应服务。
 
 例如只改 `agent/docs/finance_module.md` 时不切换。若还改了 Console 页面且没有其他运行变化，则仅切换 Console。候选服务开始前检查[分范围预算](slots/README.md#启动内存)。交接受阻时，先查看 `slot_failure` 的服务、动作、原因和已知计数，再核验当前槽位、执行锁和实际路由，不能依据失败码自动重放。
 

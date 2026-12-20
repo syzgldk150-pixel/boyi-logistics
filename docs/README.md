@@ -74,7 +74,7 @@ updated: 2026-12-20
 
 - Agent 提示词见[系统说明](../agent/prompts/system.md)、[业务规则](../agent/prompts/business_rules.md)和[工具选择](../agent/prompts/tool_selection.md)。[知识资料目录](../agent/knowledge/README.md)说明参考资料与运行时知识库的区别。
 - 界面开发见[前端工作流程](../.claude/skills/boyi-frontend/SKILL.md)和[字体许可](../console/static/assets/fonts/LICENSES.md)。本机的 `design/frontend-spec/README.md` 指向页面规格，`design/验收结果/` 按批次保存验收记录，旧批次只能证明当次结果。
-- 本机 `design/财务补齐调研/` 保存界面对照和分期方案。当前财务流程见[财务模块](../agent/docs/finance_module.md)。
+- 本机 `design/财务补齐调研/` 保存第三方产品界面对照和原图。当前财务流程见[财务模块](../agent/docs/finance_module.md)与[账套及业务导入](finance_books.md)。
 
 ## 服务与发布
 
@@ -115,21 +115,11 @@ updated: 2026-12-20
 
 A20 还引用了 `tests/test_mysql_orchestration_integration.py` 中已不存在的 `test_json_unique_foreign_key_and_transaction_rollback`。恢复或替换用例时应逐项核实原场景、断言和轮次，联动更新引用及证据要求。缺证据的组不能记为通过，实际结果以本次执行为准。旧收尾报告只证明当时的版本。
 
-## 历史、规划与快照
+## 规划与原站核验
 
-- [近期项目对话与文档核对](recent_project_updates_20261008.md)（2026-10-08）：五个近期项目对话的文档入口、扫描实跑与插件发布的验收区分，以及当时的 R7 保存超时记录。现行处理见 [R7 维护说明](../agent/docs/r7_vehicle_checkin.md)。
-
-- [插件职责边界修复与上线记录](plugin_business_boundary_20261008.md)（2026-10-08）：扫描、自提、分批、到货统计和财务的边界修复、核心发布与三个 2.1.0 包安装结果，以及只读预览验收范围。
-
-- [扩展平台原始方案](extension-platform-baseline.md)、[原迁移执行账本](extension-platform-progress.md)：保留阶段性 TASK 与隔离证据，不是当前待办或生产门禁。
-- [架构改造验收映射](architecture_refactor_acceptance_mapping.md)和 [V3.2 复现与发布回退](low_maintenance_v32_release.md)保留原阶段的命令和环境。当前验收见[验收矩阵与当前缺口](#验收矩阵与当前缺口)，当前发布见 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)。
-- [第一轮收尾验收报告](phase1_final_closeout.md)（2026-09-23）、[身份与 V2 插件验证记录](identity_v2_validation_20260911.md)（2026-09-11）：原始结论和[分组结果](phase1_final_results.json)仅代表当时的验收版本。
-
-- [空快照设计](superpowers/specs/2026-08-24-verified-empty-snapshot-design.md)与[历史发布记录](superpowers/plans/2026-08-24-verified-empty-snapshot-plan.md)保留空结果清理规则和发布证据；当前实现仍以插件及宿主代码为准。
-- [Console 历史问题修复记录](../console/known_issues.md)用于追溯当时的处理情况。
 - [TMS 页面快照索引](../agent/tms_docs/tms_index.md)和[预付款对账单接口快照](../agent/tms_docs/prepayment_bills_capture.md)保存当时的原站证据。页面或接口改动须重新核实真实来源。
 
-已无对应实现的旧项目资料、被现行说明替代的建设方案和重复实施清单不再保留在当前文档树中，删除时同步修正索引和引用。仍承担迁移解释、发布回滚、业务验收或未完成事项追踪的记录继续保留；历史资料是否存在不构成恢复旧入口的授权。
+现行说明直接链接维护入口。已被替代的版本通过 Git 历史查阅。原站快照只用于核对当时的接口和页面，验收输出只证明对应批次的结果。
 
 ## 生命周期字段
 

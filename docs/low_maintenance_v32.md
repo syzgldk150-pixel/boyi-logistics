@@ -7,13 +7,13 @@ updated: 2026-12-20
 
 # V3.2 第一轮维护边界
 
-第一轮验收仍按 `BOYI-PHASE1-FINAL-CLOSEOUT-R1` 及后续资源等待修订执行。[验收矩阵](low_maintenance_v32_acceptance.json)保留原要求与生效要求。部分必需测试引用已失效，详见[验收矩阵与当前缺口](README.md#验收矩阵与当前缺口)。[第一轮收尾记录](phase1_final_closeout.md)仅证明当时被验版本的结果，不能代替当前提交的逐项验证。
+第一轮验收仍按 `BOYI-PHASE1-FINAL-CLOSEOUT-R1` 及后续资源等待修订执行。[验收矩阵](low_maintenance_v32_acceptance.json)保留原要求与生效要求。部分必需测试引用已失效，详见[验收矩阵与当前缺口](README.md#验收矩阵与当前缺口)。每次验收须使用被验提交本次产生的证据。
 
-本文说明模块归属、权限、接口校验、数据正确性和性能要求。当前调用方式见[业务接口与独立插件调用](architecture_direct_invocation.md)，源码、协议及升级方式见 [V2 维护入口](../agent/service_v2_plugins/README.md)。旧签名包和首次迁移步骤只用于追溯。
+本文说明模块归属、权限、接口校验、数据正确性和性能要求。当前调用方式见[业务接口与独立插件调用](architecture_direct_invocation.md)，源码、协议及升级方式见 [V2 维护入口](../agent/service_v2_plugins/README.md)。
 
-## 基线与保留内容
+## 核验范围
 
-原第一轮基线与演练报告属于历史记录，不用于判断当前部署。现行版本以 Git main、ECS 发布标识和已安装插件清单分别核验。
+源码以 Git 提交为准。线上服务和插件版本分别核对 ECS 发布标识及已安装实例清单。
 
 扫描、自提、分批均先预览再确认。到货统计保留对扫描快照的依赖。后台、飞书与 AI 助手按各自权限调用插件。实例 ID 以持久化项目和当前已提交代次为准，不按显示名称猜测。
 
@@ -59,10 +59,27 @@ Manifest 可选 `management`，字段精确为 `purpose/module/dataset/version`�
 
 ## 复现与发布准备
 
-在隔离环境通过 `python agent/scripts/accept_low_maintenance_v32.py` 运行整轮检查。浏览器验收入口位于 `tests/v32_acceptance/`。必需测试缺失、未运行、受阻或失败均不得判为通过，应按原要求补齐对应场景、轮次与证据。不得删掉失效引用来改变验收标准。旧环境的[复现与发布说明](low_maintenance_v32_release.md)仅供追溯，当前核心发布和回滚按 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)执行。
+先按[隔离验收环境](../tests/v32_acceptance/environment.md)准备专用测试库、浏览器和短临时路径。在仓库根目录确认宿主源码均已提交，用[冻结工具](../tests/v32_acceptance/host_freeze.py)为本次演练创建新清单。下面两段命令在同一个 Bash 会话执行。
 
-后续相容业务规则通过 V2 ZIP 升级；宿主接口、公共字段或数据库变化按标准核心发布流程处理。每日应签顺延规则属于包内维护，Host 不再维护类型清单。
+```bash
+mkdir -p .task_tmp
+run_dir=$(mktemp -d .task_tmp/v32-check.XXXXXXXX)
+bash tests/v32_acceptance/isolated_environment.sh run \
+  python -m tests.v32_acceptance.host_freeze freeze "$run_dir/host.json"
+```
+
+核对清单中的宿主提交和文件摘要，确认符合本轮要求后，再运行[完整验收驱动](../agent/scripts/accept_low_maintenance_v32.py)。
+
+```bash
+bash tests/v32_acceptance/isolated_environment.sh run \
+  python agent/scripts/accept_low_maintenance_v32.py --phase all \
+  --host-freeze "$run_dir/host.json" --output-dir "$run_dir/results"
+```
+
+`--phase ci` 仅供局部诊断。必需测试缺失、未运行、受阻或失败时不得判为通过。按[验收矩阵与当前缺口](README.md#验收矩阵与当前缺口)核对场景、轮次和证据，不得删去失效引用来降低要求。
+
+相容的业务规则变化通过 V2 ZIP 升级。宿主接口、公共字段或数据库变化按 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)处理，涉及多个包时按[协同升级顺序](../agent/service_v2_plugins/README.md#显式计划协议的协同升级)核对。每日应签顺延规则由包内维护。
 
 插件回退沿用现有升级入口上传本实例的原 V2 ZIP，只允许本实例曾实际提交、已排空的历史版本。宿主核对历史快照与目标包的版本、包摘要、清单摘要、信任来源和运行模型，重新验证当前配置、账号、资源、计划与调用契约，再经原 CAS 和代际切换；未提交的准备版本、其他实例的历史、坏摘要或不相容配置均明确拒绝。审计记录标注 rollback，不以改旧代码再发布更高版本冒充回退。配置通过同版本历史恢复，计划保持独立。核心回滚使用发布备份与兼容应用版本，新增业务数据保留，不删除新表或回滚后手工覆盖账本。存在未知写、迁移不兼容或共享协议变化时停止插件级回滚，按核心发布流程处理。
 
-第一轮原范围不包含后续 Agent 扩展。当前自然对话和身份权限能力以 `identity_and_unified_chat.md` 为准。
+回退时保留迁移 052 的运单回执和迁移 053 的问题件写入事实。不得通过清空记录解除 `UNKNOWN`，也不得用旧备份覆盖发布后新增的业务数据。若旧核心不具备相同的防重保证，保持相关写入口暂停，直至核实所有未决目标。

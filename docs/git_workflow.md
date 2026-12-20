@@ -3,7 +3,7 @@ module: project
 type: operations
 tags: [git, github, version-control, network]
 status: active
-updated: 2026-10-08
+updated: 2026-12-20
 ---
 
 # GitHub 项目管理与国内网络说明
@@ -78,7 +78,3 @@ $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
 3. 若直连失败，测试本地 `127.0.0.1:7890` 并仅在当前进程启用代理。
 4. 清除任何指向旧局域网地址的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`。
 5. 只有 HTTPS Git 仍不可用时，评估 SSH over 443；不得关闭 SSH 主机密钥检查。
-
-## 历史工作流
-
-早期分支、Draft PR 和首次基线标签规则仅用于解释旧历史，已由上述用户确认的单一 main 策略替代。

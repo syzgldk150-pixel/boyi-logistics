@@ -4,7 +4,7 @@ type: 开发手册
 tags: [ZIP 插件, service_v2, Host API, 独立插件]
 related: [identity_and_unified_chat.md, architecture_direct_invocation.md, ../agent/service_v2_plugins/README.md, ../agent/docs/service_v2_developer_tooling.md]
 status: active
-updated: 2026-12-04
+updated: 2026-12-20
 ---
 
 # 独立插件与宿主接口
@@ -19,13 +19,11 @@ Service V2 插件是包含实际业务代码的独立 ZIP。宿主负责账号�
 
 系统只运行 Service V2。2026-10 删除了 V1 运行时、V1→V2 迁移配对、签名发行、Windows Worker 与旧逐日财务采集：Agent 只投影和执行 `runtime_model=SERVICE_V2` 的实例；Connector 可调用的 Host 原语只来自 `agent/agent/automation_plugins/reviewed_primitives.py` 的静态清单；固定飞书命令与既有 Webhook 的插件归属写死在 `agent/agent/automation_plugins/fixed_entrypoints.py`。迁移 064 删除了数据库中的旧插件行（含旧控制平面历史与未知写记录）和迁移配对、018 引导、Windows Worker 等旧表，财务账本保留；被删行在迁移时先导出为 JSON 存入迁移备份目录。核心发布只复制 `agent/scripts/release_scope.py` 列出的当前包。
 
-插件清单、业务文件归属、局部测试和打包命令见[当前插件维护入口](../agent/service_v2_plugins/README.md)。本手册替代旧文档中“生产 Connector 为空”“AI 只读”“V2 只有离线候选实现”的状态说明。
+插件清单、业务文件归属、局部测试和打包命令见[当前插件维护入口](../agent/service_v2_plugins/README.md)。
 
 R7 车线每日打卡包 `r7_vehicle_checkin_v2` 1.1.0 使用通用账号 `http.request`，查询、提交和核验规则均在 ZIP 内，支持宿主账号选择及默认关闭的项目定时。通用能力首次需要核心更新；后续同系统业务只升级 ZIP。详见[通用账号请求](../agent/docs/plugin_account_http.md)。接口证据、构建方式与本次验收范围见 [R7车线每日打卡](../agent/docs/r7_vehicle_checkin.md)。
 
-自提/分批的选择上限、问题件计划、统计分批判断以及财务分页由包内规则决定。Host 绑定已提交计划并核验真实读写证据；显式合同及三个 2.1.0 包的协同升级顺序见[插件维护入口](../agent/service_v2_plugins/README.md#业务规则与-host-的边界)。
-
-2026-10-08 已完成核心 `17ad00c` 发布及自提、分批、到货统计三个 2.1.0 ZIP 升级，原绑定和定时配置保持不变。线上自提与分批只读预览已验证；本次未提交正式业务写入。范围、版本和证据见[修复与上线记录](plugin_business_boundary_20261008.md)。
+自提和分批的选择上限、问题件计划、到货统计的分批判断均由包内规则决定。Host 绑定已提交计划并核验读写证据。见[业务规则与 Host 的边界](../agent/service_v2_plugins/README.md#业务规则与-host-的边界)及[协同升级顺序](../agent/service_v2_plugins/README.md#显式计划协议的协同升级)。
 
 ## 只读预览与未启用定时
 
