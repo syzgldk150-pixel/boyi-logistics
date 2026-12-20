@@ -133,6 +133,15 @@ dialog .row{margin-bottom:8px}
 .contact {min-height:44px;gap:0 8px}
 .contact>span {flex:1 1 auto;min-width:0}
 .contact .numbers {display:grid;justify-items:end;margin-left:auto;max-width:100%}
+.pool-call {min-height:48px;padding-inline:10px;font-weight:650;color:var(--brand-red);background:var(--bg-page)}
+.dial-summary {margin:3px 0 7px;padding:6px 9px;border-radius:var(--r-control);font-size:15px;color:var(--status-warn-text);background:var(--status-warn-soft)}
+.dial-summary.self {color:var(--text-secondary);background:var(--bg-subtle)}
+.dial-summary summary {cursor:pointer;list-style:none;min-height:44px}
+.dial-summary summary>span {display:flex;align-items:center;gap:4px;font-size:14px}
+.dial-summary[open] summary svg {transform:rotate(180deg)}
+.dial-line {display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px}
+.dial-line span:last-child {margin-left:auto}
+details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin-top:5px;padding-top:5px}
 .contact+.contact {border-top:1px solid var(--line-default)}
 .contact-number {font-size:18px;font-weight:650;padding-inline:0}
 .problems{margin-top:10px;border-top:1px solid var(--line-default)}

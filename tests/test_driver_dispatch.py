@@ -705,6 +705,7 @@ def test_real_console_http_boundary(db, monkeypatch):
     with transaction(db) as c:
         pwd = secrets.token_hex(12)
         admin(c, "account", {"driver": 1, "login": "example", "password": pwd}, "admin", True)
+    _pool_phones(db)
     with ThreadingHTTPServer(("127.0.0.1", 0), app._build_handler()) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -730,6 +731,12 @@ def test_real_console_http_boundary(db, monkeypatch):
             assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
             session = response.json().pop("session")
             headers = {"Authorization": "Bearer " + session}
+            lookup = _pool_dial()
+            assert post("contact", lookup).status_code == 401
+            assert post("contact", lookup, {**headers, "Origin": "https://example.invalid"}).status_code >= 400
+            dial = post("contact", lookup, headers)
+            assert dial.status_code == 200 and dial.headers["Cache-Control"] == "no-store"
+            assert dial.json()["phone"] == "10000006832"
             response = post("claim", {"orders": [{"no": NO, "version": 1}]}, headers)
             assert response.status_code == 200
             row = next(r for r in response.json()["rows"] if r["no"] == NO)
@@ -919,6 +926,288 @@ def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
         c.execute("UPDATE driver_tasks SET print_state='queued' WHERE tracking_number=%s", (NO,))
     other("release", orders=[dict(no=NO, version=4)])
     assert card(first)["print"] == "queued" and not card(first)["owner"]
+
+
+def _pool_dial(no=NO, version=1):
+    return dict(
+        kind="dial",
+        poolDial=True,
+        target="recipient",
+        no=no,
+        version=version,
+        id=secrets.token_hex(16),
+        at=1767225600123,
+    )
+
+
+def _pool_phones(db):
+    with transaction(db) as cur:
+        cur.executemany(
+            "INSERT INTO waybill_data(tracking_number,recipient_phone) VALUES(%s,%s)",
+            [(NO, "100 0000-6832"), (PART, "10000005076")],
+        )
+        cur.execute(
+            """INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,JSON_OBJECT(
+               'senderPhones',JSON_ARRAY('10000016832'),'senderSitePhones',JSON_ARRAY('10000026832')))""",
+            (NO,),
+        )
+
+
+def _recipient_dials(call, no=NO):
+    return next(r["recipientDials"] for r in call("list")["rows"] if r["no"] == no)
+
+
+def test_pool_dial_single_recipient_replay_and_office_counts(db):
+    from console.services.driver_delivery import history
+
+    _pool_phones(db)
+    first, other = client(db, 1), client(db, 2)
+    tap = _pool_dial()
+    number = {"id": tap["id"], "phone": "10000006832", "no": NO, "version": 1}
+    assert all(row["recipientDials"] == [] for row in first("list")["rows"])
+    assert first("contact", **tap) == first("contact", **tap) == number
+    last = _recipient_dials(first)[0]["lastId"]
+    assert isinstance(last, str) and last
+    for driver in (first, other):
+        response = driver("list")
+        assert response["poolDialProtocol"] == 1
+        public = {r["no"]: r for r in response["rows"]}
+        assert public[NO]["phoneHint"] == "尾号 6832" and public[PART]["phoneHint"] == "尾号 5076"
+        assert public[PART]["recipientDials"] == []
+        assert public[NO]["recipientDials"] == [
+            dict(name="示例甲", mine=driver is first, count=1, at="01-01 08:00", state="pending", lastId=last)
+        ]
+        assert all(not r["phone"] and not r["owner"] and r["version"] == 1 for r in public.values())
+        assert not any(p in json.dumps(response) for p in ("10000006832", "10000005076", "10000016832", "10000026832"))
+        with pytest.raises(DriverError):
+            driver("history", no=NO, version=1)
+    with transaction(db) as cur:
+        log = history(cur, NO)
+        assert (log["dials"][0]["count"], log["dials"][0]["opened"]) == (1, 0)
+        assert log["events"][0]["detail"].startswith("接单前 · 收货人 · ")
+    with pytest.raises(DriverError):
+        first("contact", **tap, opened=1)
+    with transaction(db) as cur, pytest.raises(DriverError):
+        driver_rows(cur, numbers=[NO, PART], pool_dial=True)
+    for _ in range(2):
+        assert first("contact", **tap, opened=True) == {"id": tap["id"]}
+    with pytest.raises(DriverError):
+        first("contact", **tap)
+    with pytest.raises(DriverError):
+        first("contact", **tap, opened=False)
+    assert _recipient_dials(other) == [
+        dict(name="示例甲", mine=False, count=1, at="01-01 08:00", state="opened", lastId=last)
+    ]
+    failed = dict(_pool_dial(), at=tap["at"] + 60_000)
+    assert first("contact", **failed)["phone"] == number["phone"]
+    assert first("contact", **failed, opened=False) == {"id": failed["id"]}
+    with pytest.raises(DriverError):
+        first("contact", **failed)
+    (recent,) = _recipient_dials(first)
+    assert recent["lastId"] != last
+    assert recent == dict(name="示例甲", mine=True, count=2, at="01-01 08:01", state="failed", lastId=recent["lastId"])
+    with transaction(db) as cur:
+        row = next(r for r in dashboard(cur)["rows"] if r["no"] == NO)
+        assert row["dialCount"] == 2 and not row["driverId"] and row["version"] == 1
+        assert not any(row[key] for key in ("print", "issue", "proof"))
+        log = history(cur, NO)
+        assert [(d["name"], d["count"], d["opened"]) for d in log["dials"]] == [("示例甲", 2, 1)]
+        assert [e["detail"] for e in log["events"]] == ["接单前 · 收货人 · 未打开拨号", "接单前 · 收货人 · 已打开拨号"]
+        assert number["phone"] not in json.dumps(log)
+        cur.execute("SELECT COUNT(*) n FROM driver_print_jobs")
+        assert cur.fetchone()["n"] == 0
+
+
+def test_pool_dial_late_result_is_bound_to_the_original_driver_and_version(db):
+    from console.services.driver_delivery import history
+
+    _pool_phones(db)
+    first, other = client(db, 1), client(db, 2)
+    tap = _pool_dial()
+    assert first("contact", **tap)["id"] == tap["id"]
+    for wrong in (tap, dict(tap, opened=True)):
+        with pytest.raises(DriverError):
+            other("contact", **wrong)
+    for change in (dict(no=PART), dict(version=2), dict(at=tap["at"] + 1), dict(target="sender")):
+        with pytest.raises(DriverError):
+            first("contact", **{**tap, **change}, opened=True)
+    other("claim", orders=[dict(no=NO, version=1)])
+    for driver, request in ((first, tap), (first, _pool_dial(version=2)), (other, _pool_dial(version=2))):
+        with pytest.raises(DriverError):
+            driver("contact", **request)
+    for _ in range(2):
+        assert first("contact", **tap, opened=True) == {"id": tap["id"]}
+    assert other("history", no=NO, version=2)["events"] == []
+    assert all(row["no"] != NO for row in first("list")["rows"])
+    (previous,) = _recipient_dials(other)
+    assert previous["name"] == "示例甲" and not previous["mine"] and previous["state"] == "opened"
+    with pytest.raises(DriverError):
+        first("contact", **dict(_call_evidence(), version=1, dialId=tap["id"]))
+    with pytest.raises(DriverError):
+        other("contact", **dict(_call_evidence(), dialId=tap["id"]))
+    mine = next(r for r in other("list")["rows"] if r["no"] == NO)
+    assert mine["owner"] == "me" and mine["version"] == 2 and not mine["issue"]
+    other("release", orders=[dict(no=NO, version=2)])
+    with pytest.raises(DriverError):
+        first("contact", **_pool_dial(version=1))
+    next_tap = _pool_dial(version=3)
+    warning = other("contact", **next_tap)
+    assert warning == dict(id=next_tap["id"], no=NO, version=3, changed=True, recipientDials=[previous])
+    assert other("contact", **next_tap, seenOther=previous["lastId"])["phone"] == "10000006832"
+    assert other("contact", **next_tap, opened=False) == {"id": next_tap["id"]}
+    with transaction(db) as cur:
+        assert {d["name"]: (d["count"], d["opened"]) for d in history(cur, NO)["dials"]} == {
+            "示例甲": (1, 1),
+            "示例乙": (1, 0),
+        }
+        cur.execute("SELECT COUNT(*) n FROM driver_problem_reports")
+        assert cur.fetchone()["n"] == 0
+
+
+def test_pool_dial_requires_fresh_other_driver_acknowledgement_before_returning_number(db):
+    from console.services.driver_delivery import history
+
+    _pool_phones(db)
+    first, other = client(db, 1), client(db, 2)
+    original = _pool_dial()
+    first("contact", **original)
+    first("contact", **original, opened=True)
+    attempt = dict(_pool_dial(), at=original["at"] + 120_000)
+    warning = other("contact", **attempt)
+    assert warning == dict(id=attempt["id"], no=NO, version=1, changed=True, recipientDials=_recipient_dials(other))
+    earlier = warning["recipientDials"][0]["lastId"]
+    with pytest.raises(DriverError):
+        other("contact", **attempt, opened=True)
+
+    # Another tap while the confirmation is on screen invalidates that confirmation.
+    new_tap = dict(_pool_dial(), at=original["at"] + 60_000)
+    first("contact", **new_tap)
+    changed = other("contact", **attempt, seenOther=earlier)
+    assert changed == {**warning, "recipientDials": _recipient_dials(other)}
+    (latest,) = changed["recipientDials"]
+    assert latest["lastId"] != earlier and latest["count"] == 2 and latest["state"] == "pending"
+    with transaction(db) as cur:
+        before = history(cur, NO)
+        assert [(d["name"], d["count"]) for d in before["dials"]] == [("示例甲", 2)]
+    approved = dict(attempt, seenOther=latest["lastId"])
+    assert other("contact", **approved) == dict(id=attempt["id"], no=NO, version=1, phone="10000006832")
+    assert other("contact", **approved, opened=True) == {"id": attempt["id"]}
+    summaries = _recipient_dials(other)
+    assert {(r["name"], r["mine"], r["count"]) for r in summaries} == {
+        ("示例甲", False, 2),
+        ("示例乙", True, 1),
+    }
+    # The most recent self tap must not replace the other driver's confirmation token.
+    self_id = next(d["lastId"] for d in summaries if d["mine"])
+    again = dict(_pool_dial(), at=attempt["at"] + 60_000)
+    assert other("contact", **again, seenOther=self_id) == dict(
+        id=again["id"],
+        no=NO,
+        version=1,
+        changed=True,
+        recipientDials=summaries,
+    )
+    assert other("contact", **again, seenOther=latest["lastId"])["phone"] == "10000006832"
+    assert _recipient_dials(first, PART) == []
+
+
+def test_pool_dial_two_drivers_with_the_same_initial_list_only_one_gets_the_number(db):
+    from console.services.driver_delivery import history
+
+    _pool_phones(db)
+    drivers = [client(db, 1), client(db, 2)]
+    assert all(not _recipient_dials(driver) for driver in drivers)
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(driver, "contact", **_pool_dial()) for driver in drivers]
+        answers = [future.result() for future in futures]
+    (success,) = [reply for reply in answers if "phone" in reply]
+    (warning,) = [reply for reply in answers if reply.get("changed")]
+    assert success["phone"] == "10000006832" and "phone" not in warning
+    (previous,) = warning["recipientDials"]
+    assert not previous["mine"] and previous["state"] == "pending" and previous["count"] == 1
+    with transaction(db) as cur:
+        assert len(history(cur, NO)["events"]) == 1
+
+
+def test_pool_dial_excludes_sender_calls_but_keeps_recipient_history_after_release(db):
+    _pool_phones(db)
+    first, other = client(db, 1), client(db, 2)
+    first("claim", orders=[dict(no=NO, version=1)])
+    for target in ("sender", "senderSite"):
+        first("contact", **dict(_pool_dial(version=2), poolDial=False, target=target, opened=True))
+    assert _recipient_dials(first) == []
+    first("release", orders=[dict(no=NO, version=2)])
+    assert _recipient_dials(other) == []
+    initial = _pool_dial(version=3)
+    assert other("contact", **initial)["phone"] == "10000006832"
+    other("contact", **initial, opened=False)
+    other("claim", orders=[dict(no=NO, version=3)])
+    regular = dict(kind="dial", no=NO, version=4, id=secrets.token_hex(16), at=initial["at"] + 60_000, opened=True)
+    other("contact", **regular)
+    other("release", orders=[dict(no=NO, version=4)])
+    records = _recipient_dials(first)
+    (last,) = records
+    assert last == dict(name="示例乙", mine=False, count=2, state="opened", at="01-01 08:01", lastId=last["lastId"])
+    tap = _pool_dial(version=5)
+    assert first("contact", **tap) == dict(id=tap["id"], no=NO, version=5, changed=True, recipientDials=records)
+    assert first("contact", **tap, seenOther=last["lastId"])["phone"] == "10000006832"
+
+
+def test_pool_dial_requires_recipient_only_and_an_existing_tap_for_results(db):
+    from console.services.driver_delivery import history
+
+    _pool_phones(db)
+    call = client(db, 1)
+    for bad in (
+        dict(target="sender"),
+        dict(target="senderSite"),
+        dict(screen=_call_evidence()["screen"]),
+        dict(kind="contact", reason="电话不通"),
+        dict(opened=True),
+        dict(opened=False),
+        dict(poolDial=False, opened=True),
+        dict(version=2),
+    ):
+        with pytest.raises(DriverError):
+            call("contact", **{**_pool_dial(), **bad})
+    with transaction(db) as cur:
+        assert not history(cur, NO)["dials"]
+        cur.execute("SELECT COUNT(*) n FROM driver_event_images")
+        assert cur.fetchone()["n"] == 0
+    # A partially arrived shipment is visible in this pool. Calling must not claim it.
+    tap = _pool_dial(PART)
+    assert call("contact", **tap)["phone"] == "10000005076"
+    row = next(r for r in call("list")["rows"] if r["no"] == PART)
+    assert (row["arrived"], row["total"], row["owner"], row["phone"]) == (1, 2, "", "")
+
+
+def test_pool_dial_revalidates_scope_signature_and_number_on_every_lookup(db):
+    from console.services.driver_delivery import history
+
+    _pool_phones(db)
+    call = client(db, 1)
+    excluded = ("R00000009999", "R00000008888", NO + "0001")
+    with transaction(db) as cur:
+        cur.executemany(
+            "INSERT INTO waybill_data(tracking_number,recipient_phone) VALUES(%s,'10000008888')",
+            [(no,) for no in excluded],
+        )
+        cur.execute(
+            "UPDATE waybill_data SET recipient_phone='10000005076,10000005077' WHERE tracking_number=%s", (PART,)
+        )
+    for no in (*excluded, PART):
+        with pytest.raises(DriverError):
+            call("contact", **_pool_dial(no))
+    tap = _pool_dial()
+    assert call("contact", **tap)["phone"] == "10000006832"
+    with transaction(db) as cur:
+        cur.execute("INSERT INTO daily_sign_ledger(tracking_number,tms_signed) VALUES(%s,1)", (NO,))
+    for data in (tap, _pool_dial()):
+        with pytest.raises(DriverError):
+            call("contact", **data)
+    with transaction(db) as cur:
+        assert not history(cur, PART)["dials"]
+        assert history(cur, NO)["dials"][0]["count"] == 1
 
 
 def test_dial_replay_reassignment_and_screenshot(db):

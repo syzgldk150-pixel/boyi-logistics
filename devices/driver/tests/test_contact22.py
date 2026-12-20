@@ -69,10 +69,10 @@ class ContactTests(unittest.TestCase):
           go('pool')
         }""")
         first = self.p.locator(".contact").first
-        expect(first.get_by_role("button", name="尾号 6832 · 接单后拨打")).to_have_attribute("data-act", "claimCall")
+        expect(first.get_by_role("button", name="拨打 · 尾号 6832")).to_have_attribute("data-act", "poolCall")
         expect(first.locator("button")).to_have_attribute("data-id", "R00000006832")
         expect(first).not_to_contain_text("10000006832")
-        expect(self.p.locator(".contact").nth(1)).to_contain_text("接单后查看电话")
+        expect(self.p.locator(".contact").nth(1)).to_contain_text("暂无可拨打的电话")
         expect(self.p.locator(".contact").nth(1).locator("button")).to_have_count(0)
         self.assertTrue(
             self.p.evaluate("""async()=>{

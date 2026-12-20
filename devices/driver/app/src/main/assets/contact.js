@@ -20,16 +20,34 @@ function numbersFor(r,role) {
   const numbers=role==='recipient'?[r.phone]:r[role+'Phones'];
   return Array.isArray(numbers)?numbers.filter(n=>typeof n==='string'&&/^\+?[0-9]{5,15}$/.test(n)):[];
 }
+const phoneSuffix = r => String(r.phoneHint||'').replace(/\D/g,'').slice(-4);
+const otherDial = r => r.recipientDials?.find(d=>!d.mine);
+function dialSummary(r) {
+  const calls=r.recipientDials;
+  if(!calls?.length)return '';
+  const recent=otherDial(r)||calls[0];
+  const line=d=>{
+    const status={opened:'已打开拨号',failed:'未打开拨号',pending:'已点拨号'}[d.state];
+    return `<div class="dial-line"><b>${d.mine?'我':esc(d.name)}</b><span>${esc(d.at)}</span>
+      <span>${esc(status)} · 点过 ${esc(d.count)} 次</span></div>`;
+  };
+  const style='dial-summary'+(recent.mine?' self':'');
+  if(calls.length===1)return `<div class="${style}">${line(recent)}</div>`;
+  return `<details class="${style}"><summary>${line(recent)}
+    <span>共 ${calls.length} 人点过拨号 ${ico('chevron-down',16)}</span></summary>
+    ${calls.filter(d=>d!==recent).map(line).join('')}</details>`;
+}
 function contactRows(r,roles=['recipient']) {
   return roles.filter(role=>mine(r)||role==='recipient').map(role=>{
-    const suffix=String(r.phoneHint||'').replace(/\D/g,'').slice(-4);
-    const prompt=mine(r)?'电话待核':'接单后查看电话';
-    const claimCall=!r.owner && suffix.length===4?
-      btn('claimCall','尾号 '+suffix+' · 接单后拨打','link claim-call','phone',r.no):'';
+    const suffix=phoneSuffix(r);
+    const prompt=mine(r)?'电话待核':'暂无可拨打的电话';
+    const poolCall=!r.owner && suffix.length===4?
+      btn('poolCall','拨打 · 尾号 '+suffix,'link pool-call','phone',r.no):'';
     const held=role==='recipient'&&mine(r)&&waitingForProblemUpgrade(waitingReport(r));
     const phones=numbersFor(r,role).map((number,i)=>btn('call',number,'link contact-number','phone',r.no+'|'+role+'|'+i));
     return `<div class="contact"><span><small>${contactLabels[role]}</small> <b>${shown(r[role])}</b></span>
-      <div class="numbers">${phones.join('')||claimCall||`<span class="minor">${esc(prompt)}</span>`}</div></div>
+      <div class="numbers">${phones.join('')||poolCall||`<span class="minor">${esc(prompt)}</span>`}</div></div>
+      ${role==='recipient'?dialSummary(r):''}
       ${held?`<p class="warning">${upgradeHint}</p>`:''}`;
   }).join('');
 }
@@ -100,6 +118,37 @@ function contactChoices(r,role) {
   if(role&&role!=='recipient')return choices('交办公室处理',['电话不通']);
   return choices('提交融辉问题件 · 需通话截图',Object.keys(problemDescriptions),'report-reasons')+
     choices('交办公室处理',officeReasons);
+}
+async function dialFromPool(r) {
+  if(!r||r.owner||delivered(r))throw Error('这票已不在待派，请同步清单');
+  if(local())return flash('练习模式不会拨出电话，也不会接单');
+  if(state.poolDialProtocol!==1)throw Error('请先同步清单，若仍无法拨号请联系办公室更新后台');
+  const entry={...contactEvent(r,'dial'),target:'recipient',poolDial:true};
+  flash('正在获取收货人电话…');
+  const reply=await request('contact',{...entry,seenOther:otherDial(r)?.lastId||''});
+  $('#notice').hidden=true;
+  const current=find(r.no);
+  if(!current||current.owner||delivered(current)||!matchesTask(entry,current)||
+     reply.id!==entry.id||!matchesTask(entry,reply))throw Error('待派清单已变化，请刷新后再拨打');
+  if(reply.changed) {
+    if(!Array.isArray(reply.recipientDials)||!reply.recipientDials.some(d=>!d.mine&&d.lastId))
+      throw Error('拨号记录已变化，请同步清单');
+    current.recipientDials=reply.recipientDials;
+    persist();render();
+    modal('同事刚点过拨号',`<p>${shown(current.recipient)} · ${esc(current.no)}</p>${dialSummary(current)}
+      <p class="minor">请先和同事核对，避免重复联系。拨号记录不代表电话已接通。</p>
+      <div class="actions">${btn('close','暂不拨打','primary')}${btn('poolCall','仍要拨打','','phone',r.no)}</div>`);
+    return;
+  }
+  const suffix=phoneSuffix(current);
+  if(typeof reply.phone!=='string'||!/^\+?[0-9]{5,15}$/.test(reply.phone)||
+     suffix.length!==4||!reply.phone.endsWith(suffix))throw Error('收货人电话已变化，请同步清单后再拨打');
+  if(document.hidden)throw Error('请回到待派页面重新拨打');
+  // Never persist the returned number. Only the outcome may need an offline retry.
+  entry.opened=!!window.Driver?.open('tel:'+reply.phone);
+  try {await saveContact(entry);}
+  catch {flash('拨号结果未能保存，请检查手机存储空间',true);}
+  if(!entry.opened)throw Error('未能打开拨号，请检查手机拨号应用');
 }
 async function dial(id) {
   const [no,role='recipient',index='0']=id.split('|'),r=find(no);

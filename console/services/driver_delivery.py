@@ -329,6 +329,89 @@ def _change(cur, driver, action, data):
 DIAL_TARGETS = {"recipient": "收货人", "sender": "发货人", "senderSite": "发货网点"}
 
 
+POOL_DIAL_PREFIX = "接单前 · 收货人 · "
+POOL_DIAL_PENDING = POOL_DIAL_PREFIX + "已点击拨号"
+RECIPIENT_DIAL_STATES = {
+    "已打开拨号": "opened",
+    "未打开拨号": "failed",
+    POOL_DIAL_PENDING: "pending",
+    POOL_DIAL_PREFIX + "已打开拨号": "opened",
+    POOL_DIAL_PREFIX + "未打开拨号": "failed",
+}
+
+
+def _recipient_dials(cur, did, numbers):
+    """Only visible waybills and recipient taps. Keep each driver's most recent outcome and total."""
+    grouped = {no: {} for no in numbers}
+    if not grouped:
+        return {}
+    cur.execute(
+        """SELECT e.id,e.tracking_number,e.task_driver_id,e.detail,e.tapped_at,f.name
+        FROM driver_events e LEFT JOIN finance_delivery_drivers f ON f.id=e.task_driver_id
+        WHERE e.action='dial' AND e.tracking_number IN (""" + ",".join(["%s"] * len(grouped)) + """)
+        AND e.detail IN (""" + ",".join(["%s"] * len(RECIPIENT_DIAL_STATES)) + """)
+        ORDER BY e.id DESC""",
+        (*grouped, *RECIPIENT_DIAL_STATES),
+    )
+    for event in cur.fetchall():
+        calls = grouped[event["tracking_number"]]
+        author = event["task_driver_id"]
+        if author not in calls:
+            calls[author] = {
+                "name": event["name"] or "司机姓名待核",
+                "mine": author == did,
+                "count": 0,
+                "at": event["tapped_at"].strftime("%m-%d %H:%M") if event["tapped_at"] else "",
+                "state": RECIPIENT_DIAL_STATES[event["detail"]],
+                "lastId": str(event["id"]),
+            }
+        calls[author]["count"] += 1
+    return {no: list(calls.values()) for no, calls in grouped.items()}
+
+
+def _pool_dial(cur, did, data, uid, no, version, at):
+    """A tap reserves only a log entry. A delayed dialer result never authorizes a new lookup."""
+    check(data.get("kind") == "dial" and data.get("target") == "recipient", "待派只可拨打收货人电话")
+    check(not {"screen", "description", "reason", "submitProblem", "dialId"}.intersection(data), "请接单后登记异常")
+    # Serialize simultaneous lookups on this ticket before reading the latest recipient taps.
+    if "opened" not in data:
+        row = current(cur, no, version, pool_dial=True)
+        check(not row["driverId"] and not row["proof"], "这票已不在待派，请同步清单")
+        check(row["phone"] and row["phoneHint"], "暂无可拨打的收货人电话，请联系办公室")
+    cur.execute(
+        """SELECT id,action,tracking_number,task_driver_id,task_revision,tapped_at,detail
+        FROM driver_events WHERE client_id=%s FOR UPDATE""",
+        (uid,),
+    )
+    prior = cur.fetchone()
+    if prior:
+        check(
+            (prior["action"], prior["tracking_number"], prior["task_driver_id"], prior["task_revision"], prior["tapped_at"])
+            == ("dial", no, did, version, at),
+            "联系记录编号重复",
+        )
+    if "opened" in data:
+        check(prior and type(data["opened"]) is bool, "请先从待派点击拨号")
+        detail = POOL_DIAL_PREFIX + ("已打开拨号" if data["opened"] else "未打开拨号")
+        check(prior["detail"] in (POOL_DIAL_PENDING, detail), "拨号结果已登记，请勿重复提交")
+        if prior["detail"] == POOL_DIAL_PENDING:
+            cur.execute("UPDATE driver_events SET detail=%s WHERE id=%s", (detail, prior["id"]))
+        return {"id": uid}
+
+    check(not prior or prior["detail"] == POOL_DIAL_PENDING, "拨号已处理，请重新点击")
+    if not prior:
+        calls = _recipient_dials(cur, did, [no])[no]
+        latest = next((call for call in calls if not call["mine"]), None)
+        if latest and latest["lastId"] != data.get("seenOther"):
+            return {"id": uid, "no": no, "version": version, "changed": True, "recipientDials": calls}
+        cur.execute(
+            """INSERT INTO driver_events(actor,action,tracking_number,detail,task_driver_id,task_revision,client_id,tapped_at)
+            VALUES(%s,'dial',%s,%s,%s,%s,%s,%s)""",
+            (f"driver:{did}", no, POOL_DIAL_PENDING, did, version, uid, at),
+        )
+    return {"id": uid, "no": no, "version": version, "phone": row["phone"]}
+
+
 def contact(cur, did, data):
     """Store the device action once, even when the acknowledgement is lost."""
     uid, no = _id(data.get("id")), data.get("no")
@@ -336,6 +419,8 @@ def contact(cur, did, data):
     check(isinstance(no, str) and re.fullmatch(r"[A-Z0-9-]{5,40}", no) and type(version) is int and version > 0)
     check(type(stamp) is int and 0 < stamp < 4_102_444_800_000, "请核对手机时间")
     at = dt.datetime.fromtimestamp(stamp // 1000, ZONE).replace(tzinfo=None, microsecond=(stamp % 1000) * 1000)
+    if data.get("poolDial") is True:
+        return _pool_dial(cur, did, data, uid, no, version, at)
     kind = data.get("kind")
     check(kind in ("dial", "contact"))
     target = data.get("target", "recipient")  # 2.0.1 could only dial the recipient.
@@ -661,7 +746,10 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False):
     elif action != "list":
         _change(cur, did, action, data)
     result["rows"] = rows(cur, did)
-    result.update(routeProtocol=1, routeSettings=route_settings(cur))
+    calls = _recipient_dials(cur, did, [row["no"] for row in result["rows"]])
+    for row in result["rows"]:
+        row["recipientDials"] = calls[row["no"]]
+    result.update(routeProtocol=1, routeSettings=route_settings(cur), poolDialProtocol=1)
     cur.execute(
         """SELECT id,UNIX_TIMESTAMP(created_at) stamp FROM driver_proofs
         WHERE driver_id=%s AND state='unmatched' ORDER BY created_at DESC""",

@@ -520,19 +520,7 @@ async function handle(action,id) {
     case 'pair':
       if (syncing) throw Error('正在同步，请稍后再试');
       camera('pair'); break;
-    case 'claimCall':
-      if(!r||r.owner)throw Error('接单状态已变化，请先同步');
-      ask('接单后拨打电话？',r.no+' · '+r.recipient+' · '+r.address+'。接单成功后打开拨号，不会打印。','confirmCall','接单并拨号',id);
-      break;
-    case 'confirmCall': {
-      sheet.close();
-      const row=await claim(r);
-      go('basket');
-      if(!row||!mine(row))throw Error('接单未确认，请同步后查看');
-      if(!numbersFor(row,'recipient').length)throw Error('已接单，暂无可拨打的收货电话');
-      await dial(row.no);
-      break;
-    }
+    case 'poolCall': if(sheet.open)sheet.close();await dialFromPool(r);break;
     case 'one':
     case 'claim': {
       if(!r||r.owner)throw Error('此单已被接单或已移出待派，请查看最新清单');

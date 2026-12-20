@@ -145,8 +145,10 @@ def numeric_text(value):
     )
 
 
-def rows(cur, driver=None, *, numbers=(), for_refresh=False):
+def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
     """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
+    if pool_dial:
+        check(driver is None and len(numbers) == 1 and not for_refresh)
     now = dt.datetime.now(ZONE)
     today = now.date()
     detail_cutoff = now.astimezone(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=2)
@@ -260,7 +262,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False):
             arrived=item["arrived_quantity"],
             date=str(item["business_date"]),
             receipt=receipt,
-            phone=dial if owner else "",
+            phone=dial if owner or pool_dial else "",
             phoneHint="尾号 " + dial[-4:] if not owner and len(dial) >= 8 else "",
             pay=numeric_text(pay),
             cod=numeric_text(cod),
@@ -325,10 +327,12 @@ def lock_task(cur, no):
     return cur.fetchone()
 
 
-def current(cur, no, revision, driver=None):
+def current(cur, no, revision, driver=None, *, pool_dial=False):
     task = lock_task(cur, no)
     check(task["revision"] == revision and (not driver or task["driver_id"] == driver), "接单状态已变化，请同步清单")
-    found = rows(cur, numbers=[no])
+    if pool_dial:
+        check(task["driver_id"] is None and not task["proof_id"], "这票已不在待派，请同步清单")
+    found = rows(cur, numbers=[no], pool_dial=pool_dial)
     check(len(found) == 1, "该票不在大祥 S 站派送范围，请核对到货和签收状态")
     row = found[0]
     check(row["version"] == revision and task["driver_id"] == row["driverId"])

@@ -66,49 +66,93 @@ class DeliveryTests(unittest.TestCase):
         expect(self.p.locator("#sheet")).to_contain_text("核对出纸")
         self.snap("my-history")
 
-    def test_claim_call_requires_confirmation_and_current_assignment(self):
+    def pool_phone(self):
         self.station("""
-          if(action==='claim') {
-            if(window.claimMode==='conflict')return answer({error:'其他司机已经接单'});
-            const row=demoOffice.rows[2];
-            if(window.claimMode==='ok') {
-              row.owner='me';row.version++;row.phone='10000112190';
-            }
-            return answer(demoOffice);
+          if(action==='contact'){
+            if('opened' in req)return answer(window.offline?{error:'断网'}:{id:req.id});
+            const ticket={id:req.id,no:req.no,version:req.version};
+            if(window.mode==='claimed')return answer({error:'其他司机已经接单'});
+            if(window.mode==='stale')ticket.version++;
+            if(window.mode==='changed' && req.seenOther!==window.recent)return answer({
+              ...ticket,changed:true,recipientDials:[
+                {mine:false,lastId:window.recent,name:'示例乙',at:'12-21 09:12',state:'opened',count:2},
+                {mine:true,lastId:'11',name:'示例甲',at:'12-21 09:05',state:'failed',count:1}]
+            });
+            return answer({...ticket,phone:window.mode==='wrong'?'10000112345':'10000112190'});
           }
-          if(action==='contact')return answer({id:req.id});
         """)
         self.p.evaluate("""()=>{
-          state.rows[2].phone=demoOffice.rows[2].phone=null;
-          window.opened=[];Driver.open=url=>{opened.push(url);return true};go('pool');
+          state.rows[2].phone=demoOffice.rows[2].phone='';
+          state.poolDialProtocol=demoOffice.poolDialProtocol=1;
+          window.opened=[];Driver.open=url=>{opened.push(url);return !window.failOpen};
+          persist();go('pool');
         }""")
-        target=self.p.locator('[data-act=claimCall][data-id="R00000002190"]')
-        expect(target).to_have_text("尾号 2190 · 接单后拨打")
-        expect(self.p.locator("#cards [data-act=call]")).to_have_count(0)
-        expect(self.p.locator("#cards")).not_to_contain_text("10000112190")
+        return self.p.locator('[data-act=poolCall][data-id="R00000002190"]').first
+
+    def test_pool_phone_is_one_tap_and_never_claims_prints_or_saves_number(self):
+        target = self.pool_phone()
+        expect(target).to_have_text("拨打 · 尾号 2190")
+        expect(self.p.locator("#cards .dial-summary")).to_have_count(0)
+        self.p.evaluate("state.poolDialProtocol=undefined")
         target.click()
-        expect(self.p.locator("#sheet")).to_contain_text("不会打印")
-        self.tap("close")
-        self.assertEqual(self.p.evaluate("[calls.length,opened.length]"), [0,0])
-        for mode,message in [("conflict","其他司机已经接单"),("stale","接单未确认")]:
-            self.p.evaluate("mode=>window.claimMode=mode",mode)
+        expect(self.p.locator("#notice")).to_contain_text("更新后台")
+        self.assertEqual(self.p.evaluate("calls.length"), 0)
+        self.p.evaluate("state.poolDialProtocol=1")
+        for mode, message in [("claimed", "其他司机"), ("stale", "清单已变化"), ("wrong", "电话已变化")]:
+            self.p.evaluate("mode=>window.mode=mode", mode)
             target.click()
-            self.tap("confirmCall")
             expect(self.p.locator("#notice")).to_contain_text(message)
-            self.assertEqual(self.p.evaluate("opened.length"),0)
-            self.assertTrue(self.p.evaluate("calls.every(c=>c[0]==='claim')"))
-        self.p.evaluate("window.claimMode='ok'")
+            self.assertEqual(self.p.evaluate("opened.length"), 0)
+        self.p.evaluate("()=>{window.mode='ok';window.offline=true}")
         target.click()
-        self.tap("confirmCall")
-        expect(self.p.locator("#sheetTitle")).to_have_text("联系收货人")
-        self.p.wait_for_function("()=>!contactSend")
-        self.assertEqual(self.p.evaluate("opened"),["tel:10000112190"])
-        self.assertEqual(self.p.evaluate("calls.map(c=>c[0])"),["claim","claim","claim","contact"])
-        self.assertTrue(self.p.evaluate("""()=>{
-          const item=calls[3][1];
-          return item.kind==='dial' && item.version===2 && item.no==='R00000002190' &&
-            item.opened && !JSON.stringify(calls).includes('10000112190');
+        self.p.wait_for_function("()=>calls.length===5&&!contactSend&&!busy")
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.assertEqual(self.p.evaluate("opened"), ["tel:10000112190"])
+        self.assertTrue(self.p.evaluate("""async()=>{
+          const req=calls[3][1],ack=calls[4][1], row=find(req.no);
+          return tab==='pool'&&!row.owner&&!row.print&&row.version===1&&req.poolDial&&req.kind==='dial'&&
+            req.target==='recipient'&&req.id===ack.id&&ack.opened&&contacts.length===1&&
+            !JSON.stringify([calls,localStorage,await storeProof('getAll')]).includes('10000112190');
         }"""))
+        self.p.evaluate("async()=>{window.offline=false;await flushContacts()}")
+        self.assertTrue(self.p.evaluate("calls.every(c=>c[0]==='contact')&&calls[5][1].id===calls[3][1].id"))
+        self.p.evaluate("window.failOpen=true")
+        target.click()
+        expect(self.p.locator("#notice")).to_contain_text("未能打开拨号")
+        self.p.wait_for_function("()=>calls.length===8&&!contactSend")
+        self.assertFalse(self.p.evaluate("calls[7][1].opened"))
+
+    def test_fresh_colleague_tap_warns_and_refreshes_only_the_matching_card(self):
+        target = self.pool_phone()
+        self.p.evaluate("()=>{window.mode='changed';window.recent='12'}")
+        target.click()
+        expect(self.p.locator("#sheetTitle")).to_have_text("同事刚点过拨号")
+        self.p.get_by_role("button", name="暂不拨打").click()
+        self.assertEqual(self.p.evaluate("opened.length"), 0)
+        card = self.p.locator("#cards .dial-summary")
+        expect(card).to_have_count(1)
+        expect(card.locator("summary")).to_contain_text("示例乙")
+        expect(card.locator("summary")).to_contain_text("09:12")
+        expect(card.locator("summary")).to_contain_text("已打开拨号")
+        card.locator("summary").click()
+        expect(card.locator(".dial-line").last).to_contain_text("未打开拨号")
+        for w in (320, 390):
+            self.p.set_viewport_size(dict(width=w, height=844))
+            self.snap(f"pool-dial-summary-{w}")
+        self.p.evaluate("window.recent='13'")
+        target.click()
+        expect(self.p.locator("#sheet")).to_be_visible()
+        self.p.get_by_role("button", name="仍要拨打").click()
+        self.p.wait_for_function("()=>opened.length===1&&calls.length===4&&!contactSend")
+        self.assertEqual(self.p.evaluate("calls.slice(0,3).map(c=>c[1].seenOther)"), ["", "12", "13"])
+        self.assertEqual(self.p.evaluate("opened"), ["tel:10000112190"])
+        self.assertTrue(self.p.evaluate("tab==='pool'&&calls.every(c=>c[0]==='contact')"))
+        self.p.evaluate("""()=>{
+          state.rows[2].owner='me';state.rows[2].phone='10000112190';go('basket');
+        }""")
+        expect(self.p.locator(".dial-summary")).to_contain_text("示例乙")
+        self.p.locator(".sender summary").last.click()
+        expect(self.p.locator(".sender .dial-summary")).to_have_count(0)
 
     def test_cod_only_for_positive_amounts_and_failed_problem_read(self):
         self.station()
