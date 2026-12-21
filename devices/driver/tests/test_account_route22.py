@@ -191,10 +191,10 @@ class AccountRouteTests(unittest.TestCase):
         self.p.evaluate("()=>{for (const r of ready())r.issue='改天送';render()}")
         expect(self.p.locator(".route-stop")).to_have_count(0)
         expect(self.p.locator(".route-paused")).to_contain_text("改天送")
-        expect(self.p.locator('[data-act="map"]')).to_be_disabled()
+        expect(self.p.locator('[data-act="map"]')).to_have_count(0)
         expect(self.p.locator("main")).not_to_contain_text("去领取货物")
 
-    def test_road_results_and_map_keep_original_indices_and_hide_personal_information(self):
+    def test_road_results_and_stop_list_keep_order_and_navigate_without_markers(self):
         self.station()
         self.p.evaluate("""()=>{
           state.rows=state.rows.filter((_,i)=>[0,2,3].includes(i));
@@ -217,34 +217,29 @@ class AccountRouteTests(unittest.TestCase):
         }""")
         expect(self.p.locator('[data-act="road"]')).to_have_count(0)
         self.tap("first", 11)
-        self.tap("map")
-        expect(self.p.locator("#sheet")).to_contain_text("已定位 12 站 · 未定位 1 站")
-        expect(self.p.locator(".map-stop")).to_have_count(13)
-        expect(self.p.locator(".route-overview>circle")).to_have_count(12)
-        self.snap("route-map-batches")
-        self.tap("points", 1)
+        expect(self.p.locator('.route-stop')).to_have_count(13)
+        expect(self.p.locator('.route-stop h3').first).to_have_text("测试街道1")
+        expect(self.p.locator('[data-act="map"], [data-act="points"], .route-overview')).to_have_count(0)
+        self.snap("route-list")
+        self.tap("nav", 1)
         url = self.p.evaluate("opened")
-        self.assertIn("第12站", url)
-        self.assertIn("第13站", url)
+        self.assertIn("/navigation?to=110,27,", url)
         self.assertNotIn("TEST", url)
         self.assertNotIn("测试街道", url)
-        self.tap("map")
-        self.p.locator(".map-stop").first.locator('[data-act="nav"]').click()
+        self.tap("nav")
         self.assertIn("/search?keyword=测试街道1&city=邵阳", self.p.evaluate("opened"))
 
     def test_conflicting_coordinates_and_unknown_addresses_are_not_navigated_blindly(self):
         self.station()
         self.p.evaluate("""()=>{
-          const row=state.rows[0];
-          state.rows=[row,{...row,no:'other',lat:28,arrived:0},
+          const row={...state.rows[0],owner:'me'};
+          state.rows=[row,{...row,no:'other',lat:28},
             ...[1,2].map(i=>({...row,no:'unknown'+i,address:'地址待核',lat:null,lng:null}))];
-          go('pool')
+          go('route')
         }""")
-        self.tap("poolmap")
-        expect(self.p.locator(".map-stop")).to_have_count(3)
-        expect(self.p.locator(".map-stop").first).to_contain_text("2 票")
-        expect(self.p.locator(".map-stop").first).to_contain_text("1 票未齐或待核")
-        expect(self.p.locator('.map-stop button:disabled')).to_have_count(2)
-        expect(self.p.locator('[data-act="points"]')).to_have_count(0)
-        self.p.locator('.map-stop button').first.click()
+        expect(self.p.locator(".route-stop")).to_have_count(3)
+        expect(self.p.locator(".route-stop").first).to_contain_text("2 票")
+        expect(self.p.locator(".route-stop").first).to_contain_text("同址坐标不一致")
+        expect(self.p.locator('[data-act="nav"]:disabled')).to_have_count(2)
+        self.tap("nav")
         self.assertIn("/search?keyword=", self.p.evaluate("opened"))

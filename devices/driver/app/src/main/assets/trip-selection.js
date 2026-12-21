@@ -40,6 +40,9 @@ function tripStops() {
   const conflicts=new Set((trip().pick?stops(routeReady()):groups).filter(([r])=>r.conflictingPoint).map(([r])=>stopAddress(r)));
   for(const group of groups)if(conflicts.has(stopAddress(group[0])))
     group[0]={...group[0],lng:null,lat:null,conflictingPoint:true};
+  return markStopConflicts(groups);
+}
+function markStopConflicts(groups) {
   // AMap can assign the same gate to several different buildings. Keep their bills separate.
   const positions=new Map();
   for(const group of groups) {

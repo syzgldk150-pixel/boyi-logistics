@@ -60,8 +60,22 @@ p{color:var(--text-secondary);margin:10px 0}
 .actions:empty{display:none}
 .actions button{flex:1}
 .pool-tools{margin:0}
-.pool-tools button{font-size:18px}
-.pool-tools .brandBtn{flex:2}
+.pool-tools button{font-size:18px;padding-inline:6px}
+.pool-overview{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap;margin:-6px 0 6px;min-height:44px;color:var(--text-secondary);font-size:15px}
+.pool-overview .link{margin-left:auto;color:var(--status-warn-text)}
+.pool-overview strong,.pool-stop h2{color:var(--brand-red)}
+.pool-overview strong{display:flex;align-items:center;gap:6px;font-size:17px}
+.pool-stop .pool-bill+.pool-bill{border-top:1px solid var(--line-default);margin-top:16px;padding-top:16px}
+.pool-stop h3{margin:2px 0 6px}
+.pool-stop .pool-bill>.actions{margin-top:10px}
+.pool-bill .cargo-id{margin-bottom:2px}
+.pool-bill .cargo .charges{margin-top:6px;padding-block:7px}
+.pool-bill .cargo .tags{margin-top:6px}
+.pool-bill .cargo .cargo-goods{margin-top:6px;padding-top:6px}
+.pool-tools+.search{margin-top:8px}
+.pool-stop .pool-search{flex:none}
+.pool-rest{justify-content:space-between;flex-wrap:wrap;margin:16px 0 10px}
+.pool-unlocated h2,.pool-rest{color:var(--status-warn-text)}
 .actions button:nth-child(2).primary{flex:1.42}
 .empty{text-align:center;padding:26px 17px}
 .empty h2{justify-content:center;margin:10px 0}

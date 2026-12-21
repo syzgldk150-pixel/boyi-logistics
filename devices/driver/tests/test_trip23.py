@@ -357,10 +357,8 @@ class TripTests(unittest.TestCase):
         self.signed(2)
         expect(self.p.locator(".route-stop h2").first).to_contain_text("第 3 站")
         expect(self.p.locator(".trip-part")).to_contain_text("第 3–4 站")
-        self.act("map")
-        expect(self.p.locator(".map-stop").first).to_contain_text("第 3 站")
-        expect(self.p.locator('[data-act="points"]')).to_contain_text("第 3–5 站")
-        self.tap("close")
+        expect(self.p.locator(".route-stop h2").last).to_contain_text("第 5 站")
+        expect(self.p.locator('[data-act="map"], [data-act="points"]')).to_have_count(0)
         self.assertEqual([p["stopNumber"] for p in self.navigate()], [3, 4])
 
     def test_no_gps_can_use_manual_order_without_an_estimate_or_another_fix(self):

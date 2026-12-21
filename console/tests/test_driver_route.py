@@ -178,3 +178,138 @@ def test_invalid_depot_trip_size_gps_and_legacy(cursor, monkeypatch):
     legacy.assert_not_called()
     assert job() == {"ids": ["X", "Y"]}
     legacy.assert_called_once_with(selected, {"ids": ["X", "Y"]})
+
+
+def pool_sample(count=2):
+    selected, body = sample(count, returning=False)
+    for stop, row in zip(body["stops"], selected, strict=True):
+        row["owner"] = ""
+        stop["address"] = row["address"]
+    return selected, dict(body, scope="pool", step="column", dest=1)
+
+
+def test_pool_routes_partial_arrivals_and_rechecks_all_public_bills_before_sorting(cursor, monkeypatch):
+    selected, body = pool_sample()
+    first = selected[0]
+    first.update(arrived=1)
+    other = dict(first, no="R00000000999", address=" 示例路  1 号 ", lng=None, lat=None)
+    selected.extend([other, dict(first, no="R00000000888", owner="me")])
+    body["stops"][0]["orders"].append(dict(no=other["no"], version=other["version"]))
+    projection = Mock(return_value=selected)
+    monkeypatch.setattr(route, "rows", projection)
+    convert = Mock(return_value=dict(lng=111.61, lat=27.11))
+    monkeypatch.setattr(route.driver_trip, "phone_origin", convert)
+    driving = Mock(side_effect=[[(800, 90), (50, 10)], [(100, 10), (90, 12)]])
+    monkeypatch.setattr(route.driver_maps, "driving_legs", driving)
+    job = route.prepare_route(cursor, 33, body)
+    convert.assert_not_called()
+    driving.assert_not_called()
+    a = job()
+    body["ticket"] = a["ticket"]
+    b = route.prepare_route(cursor, 33, dict(body, dest=2))()
+    projection.assert_called_once_with(cursor, 33)
+    convert.assert_called_once_with(111.60, 27.1)
+    plan = dict(body, step="plan")
+    for key in ("distances", "durations"):
+        plan[key] = [[None, u, v] for u, v in zip(a[key], b[key], strict=True)]
+    assert route.prepare_route(cursor, 33, plan)() == {"order": [2, 1], "distance": 150, "duration": 20}
+    assert projection.call_count == 2
+    first["owner"] = "me"
+    with pytest.raises(DriverError) as err:
+        route.prepare_route(cursor, 33, plan)
+    assert err.value.code == "ROUTE_CHANGED"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(owner="me"),
+        dict(owner="another"),
+        dict(version=5),
+        dict(signed=True),
+        dict(proof=True),
+        dict(hasProof=True),
+        dict(proofState="retake"),
+        dict(retakeReason="模糊"),
+        dict(issue="暂停"),
+        dict(address="另一条路"),
+        dict(lng=110.50),
+        dict(lng=None, lat=None),
+    ],
+)
+def test_pool_rejects_changed_or_unavailable_bill(cursor, monkeypatch, change):
+    selected, body = pool_sample()
+    selected[0].update(change)
+    monkeypatch.setattr(route, "rows", Mock(return_value=selected))
+    with pytest.raises(DriverError) as err:
+        route.prepare_route(cursor, 33, body)
+    assert err.value.code == "ROUTE_CHANGED"
+
+
+def test_pool_rejects_conflicting_or_omitted_bills_and_split_addresses(cursor, monkeypatch):
+    selected, body = pool_sample()
+    monkeypatch.setattr(route, "rows", Mock(return_value=selected))
+    first, second = body["stops"]
+    selected[1]["address"] = second["address"] = first["address"]
+    with pytest.raises(DriverError):
+        route.prepare_route(cursor, 33, body)
+    body["stops"] = [first]
+    with pytest.raises(DriverError):
+        route.prepare_route(cursor, 33, body)
+    first["orders"].extend(second["orders"])
+    with pytest.raises(DriverError):
+        route.prepare_route(cursor, 33, body)
+
+
+def test_pool_scope_and_navigation_are_separate(cursor, monkeypatch):
+    selected, body = pool_sample()
+    projection = Mock(return_value=selected)
+    monkeypatch.setattr(route, "rows", projection)
+    for bad in (
+        dict(scope="pool", ids=["X", "Y"]),
+        dict(body, step="check"),
+        dict(body, scope="unknown"),
+        dict(body, scope=None),
+        dict(body, returnToStation=True),
+        dict(body, station=dict(lng=111.5, lat=27.5)),
+        dict(body, stops=[dict(body["stops"][0], address=None)]),
+        dict(body, stops=[dict(body["stops"][0], address="地址待核")]),
+    ):
+        with pytest.raises(DriverError):
+            route.prepare_route(cursor, 33, bad)
+    projection.assert_not_called()
+    monkeypatch.setattr(route.driver_trip, "phone_origin", Mock(return_value=dict(lng=111.61, lat=27.11)))
+    monkeypatch.setattr(route.driver_trip, "matrix_column", Mock(return_value={}))
+    owned = {k: v for k, v in body.items() if k != "scope"}
+    pool_ticket = route.prepare_route(cursor, 33, body)()["ticket"]
+    with pytest.raises(DriverError):
+        route.prepare_route(cursor, 33, dict(owned, ticket=pool_ticket))
+    for row in selected:
+        row["owner"] = "me"
+    owned_ticket = route.prepare_route(cursor, 33, owned)()["ticket"]
+    with pytest.raises(DriverError):
+        route.prepare_route(cursor, 33, dict(body, ticket=owned_ticket))
+
+
+@pytest.mark.parametrize(("lng", "new_pin"), [(111.5, 111.5000004), (111.007813, 111.0078125)])
+def test_pool_rechecks_omitted_address_pin_after_columns(cursor, monkeypatch, lng, new_pin):
+    selected, body = pool_sample()
+    first, other = selected
+    body["stops"] = body["stops"][:1]
+    first["lng"] = body["stops"][0]["lng"] = lng
+    other.update(lng=None, lat=None)
+    monkeypatch.setattr(route, "rows", Mock(return_value=selected))
+    monkeypatch.setattr(route.driver_trip, "phone_origin", Mock(return_value=dict(lng=111.61, lat=27.11)))
+    monkeypatch.setattr(route.driver_trip, "matrix_column", Mock(return_value={}))
+    ticket = route.prepare_route(cursor, 33, body)()["ticket"]
+    plan = dict(body, step="plan", ticket=ticket, distances=[[0, 200], [None, 0]], durations=[[0, 60], [None, 0]])
+    other.update(lng=new_pin, lat=first["lat"])
+    for request in (plan, body):
+        with pytest.raises(DriverError) as err:
+            route.prepare_route(cursor, 33, request)
+        assert err.value.code == "ROUTE_CHANGED"
+    other["owner"] = "me"
+    assert route.prepare_route(cursor, 33, plan)()["order"] == [1]
+    other["owner"] = ""
+    selected.append(dict(other, no="R00000000999", lng=111.7))
+    assert route.prepare_route(cursor, 33, plan)()["order"] == [1]

@@ -245,7 +245,11 @@ def client(db, n):
 
     def call(action, **data):
         with transaction(db) as c:
-            return mobile(c, action, data, "Bearer " + reply["session"])
+            result = mobile(
+                c, action, data, "Bearer " + reply["session"],
+                defer_route=True, route_connection=partial(transaction, db),
+            )
+        return result() if action == "route" else result
 
     return call
 
@@ -1813,6 +1817,68 @@ def test_problem_invocation_rejected_before_execution(db, code, started, state):
     with transaction(db) as cur:
         ticket, = dashboard(cur)["reports"]
         assert ticket["state"] == state
+
+def test_pool_location_and_route_are_isolated_from_claims(db, monkeypatch):
+    driver, other = client(db, 1), client(db, 2)
+    assert driver("list")["poolRouteProtocol"] == 1
+    with transaction(db) as c:
+        c.execute("UPDATE arrival_stat_items SET recipient_address='示例街 9 号' WHERE tracking_number IN (%s,%s)", (NO, PART))
+        # A previous scheduled lookup was inconclusive. The driver gets a fresh attempt.
+        c.execute(
+            "INSERT INTO driver_tasks(tracking_number,location,geo_at) VALUES(%s,%s,UTC_TIMESTAMP())",
+            (NO, json.dumps(dict(address="示例街 9 号", version=1))),
+        )
+    lookup = Mock(return_value={"status": "1", "geocodes": [
+        {"city": "邵阳市", "level": "门牌号", "location": "111.45,27.25"}
+    ]})
+    monkeypatch.setattr("shared.driver_maps.amap", lookup)
+    monkeypatch.setattr("shared.driver_maps.time.sleep", lambda _: None)
+    tickets = [dict(no=no, version=1) for no in (NO, PART)]
+    for caller, order in zip([driver, other], tickets):
+        counts = caller("route", scope="pool", step="locate", orders=[order])
+        assert counts == {"located": 1, "failed": 0, "unresolved": 0}
+    lookup.assert_called_once_with("geocode/geo", city="邵阳市", address="示例街 9 号")
+    visible = driver("list")["rows"]
+    assert len(visible) == 2 and all(not r["owner"] and r["lng"] == 111.45 for r in visible)
+    body = dict(
+        scope="pool", step="plan", returnToStation=False,
+        stops=[dict(address="示例街 9 号", orders=tickets, lng=111.45, lat=27.25)],
+        distances=[[0, 200], [None, 0]], durations=[[0, 60], [None, 0]],
+    )
+    assert driver("route", **body) == {"order": [1], "distance": 200, "duration": 60}
+    with pytest.raises(DriverError):
+        driver("route", **{**body, "step": "check"})
+    other("claim", orders=[tickets[0]])
+    with pytest.raises(DriverError) as stale:
+        driver("route", **body)
+    assert stale.value.code == "ROUTE_CHANGED"
+    with pytest.raises(DriverError):
+        driver("route", scope="pool", step="locate", orders=tickets)
+    assert [r["no"] for r in driver("list")["rows"]] == [PART]
+
+
+def test_pool_location_preserves_office_corrections_and_negative_cache(db, monkeypatch):
+    driver, other = client(db, 1), client(db, 2)
+    with transaction(db) as c:
+        for no in (PART, NO):
+            c.execute("UPDATE arrival_stat_items SET recipient_address=%s WHERE tracking_number=%s", ("测试路" + no, no))
+    calls = []
+
+    def lookup(api, *, address, city):
+        calls.append(address)
+        if address.endswith(NO):
+            with transaction(db) as c:
+                admin(c, "location", dict(no=NO, version=1, lng=111.56, lat=27.2), "desk", True)
+        return {"status": "1", "geocodes": []}
+
+    monkeypatch.setattr("shared.driver_maps.amap", lookup)
+    monkeypatch.setattr("shared.driver_maps.time.sleep", lambda _: None)
+    for caller in (driver, other):
+        counts = caller("route", scope="pool", step="locate", orders=[dict(no=n, version=1) for n in (PART, NO)])
+        assert counts == {"located": 1, "unresolved": 1, "failed": 0}
+    assert len(calls) == 2
+    assert {r["no"]: r["lng"] for r in driver("list")["rows"]} == {NO: 111.56, PART: None}
+
 
 def test_route_depot_and_selected_delivery_checks(db):
     call, other = client(db, 1), client(db, 2)

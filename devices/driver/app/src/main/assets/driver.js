@@ -132,6 +132,7 @@ function update(reply, pairing=false) {
   }
   if(pairing){loginGeneration++;profileSummary=null;localStorage.removeItem('loginExpired');}
   if(!pairing||reply.profile===state.profile) reply.printChecks=state.printChecks||[];
+  if(!pairing&&state.poolOrder)reply.poolOrder=state.poolOrder;
   locked=false;state=reply;
   applyPendingReports();
   state.updated=Date.now();
@@ -163,7 +164,7 @@ async function loadPending() {
   applyPendingReports();
 }
 function base(body) {
-  const tabs=[['home','首页','home'],['pool','待派','package'],['basket','已接单','inbox'],['route','路线','map'],['more','我的','user']];
+  const tabs=[['home','首页','home'],['pool','待派','package'],['basket','已接单','inbox'],['route','路线','navigation'],['more','我的','user']];
   return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div>
     ${['more','account'].includes(tab)?'':local()?btn('login','体验 · 登录','link mode','log-in'):btn('refresh',state.name,'link','refresh-cw')}</header>
     <main class="${tab==='home'?'home-main':''}">${local()||['more','account'].includes(tab)?'':`<div class="sync ${networkError?'warning':''}">${networkError?esc(networkError)+' · 以下为手机保存的清单':('大祥S站 · '+new Date(state.updated).toLocaleString('zh-CN',{hour12:false})+' 同步')}</div>`}${body}</main>
@@ -243,11 +244,11 @@ async function showHistory(r) {
       · ${esc(e.detail)}${e.hasImage?' · 已附截图':''}<div class="minor">${esc(e.at)}</div></article>`).join('')||
       (local()?'练习模式不上传真实操作':'暂无操作记录')}`);
 }
-function info(r) {
+function info(r,showAddress=true) {
   const weight=r.weight==null||String(r.weight).trim()===''?'待核':esc(String(r.weight).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''))+' kg';
   return `<div class="cargo">
     <div class="cargo-id"><span>运单号 <bdi>${esc(r.no)}</bdi></span>${arrive(r)}</div>
-    <h3>${esc(r.address||'地址待核')}</h3>
+    ${showAddress?`<h3>${esc(r.address||'地址待核')}</h3>`:''}
     ${contactRows(r)}
     <div class="cargo-count">${quantity(r)}</div>
     ${charges(r)}${reminders(r)}
@@ -301,22 +302,27 @@ function home() {
       ${laterButton(next[0])}</section>
     `:routeReady().length||trip().back?
     `<section class="card empty"><h2>${trip().back&&!heldTickets().length?'本趟可返回网点':'还有 '+routeReady().length+' 票待安排'}</h2>
-      ${btn('tab','查看路线','wide gap','map','route')}</section>`:
+      ${btn('tab','查看路线','wide gap','navigation','route')}</section>`:
     count('later')?'<section class="card empty"><h2>送完记得补拍签收单</h2><p>点上方「拍照签收」即可自动认单。</p></section>':
     `<section class="card empty">${ico('truck',38)}<h2>${list.length?'暂无可送的货物':'还没有接单'}</h2>
      <p>${list.some(toRetake)?'有照片需要重拍，请点上方「需重拍」查看原因。':list.length?'在「已接单」查看未到齐、暂停派送或已交照片的货物。':'到「待派」扫码或点单接单，再到「已接单」批量打印。'}</p></section>`}
     ${local()?'<p class="hint">体验数据仅保存在此手机，不发出真实打印或签收。</p>':''}`;
 }
+function matchesPool(r) {
+  return (filter==='all'||(filter==='partial'?!complete(r):complete(r))) &&
+    [r.address,r.no,r.goods,r.recipient,r.phoneHint].join(' ').toUpperCase().includes(query.trim().toUpperCase());
+}
+function poolBill(r,grouped=false) {
+  return `<section class="${grouped?'pool-bill':'card'}">${info(r,!grouped)}<div class="actions">
+    ${btn('claim','仅接单','','',r.no)}${btn('one',r.print?'接单并补打':'接单并打印','primary','printer',r.no)}</div></section>`;
+}
 function listCards() {
-  const rows=available().filter(r=>(filter==='all'||(filter==='partial'?!complete(r):complete(r))) &&
-      [r.address,r.no,r.goods,r.recipient,r.phoneHint].join(' ').toUpperCase().includes(query.trim().toUpperCase()));
-  return rows.map(r=>`<section class="card">${info(r)}<div class="actions">
-    ${btn('claim','仅接单','','',r.no)}${btn('one',r.print?'接单并补打':'接单并打印','primary','printer',r.no)}</div></section>`).join('') ||
-    '<section class="card empty">没有符合条件的待派单</section>';
+  const html=state.poolOrder?orderedPoolCards():available().filter(matchesPool).map(r=>poolBill(r)).join('');
+  return html||'<section class="card empty">没有符合条件的待派单</section>';
 }
 function pool() {
   return `<h1 class="sr-only">待派货物</h1>
-    <div class="actions pool-tools">${btn('scan','扫码接单','brandBtn','maximize')}${btn('poolmap','地图','','map')}</div>
+    <div class="actions pool-tools">${btn('scan','扫码接单','brandBtn','maximize')}${btn('sortPool','按路线排','','compass','',!available().length)}</div>
     <label class="search">${ico('search')}<input id="query" type="search" placeholder="单号、姓名、电话尾号、地址或品名" aria-label="查找货物" value="${esc(query)}"></label>
     <div class="filters">${[['all','全部 '+available().length],['full','已到齐'],['partial','未到齐']].map(([k,t])=>btn('filter',t,k===filter?'active':'','',k)).join('')}</div>
     <div id="cards">${listCards()}</div>`;
@@ -590,7 +596,12 @@ async function handle(action,id) {
     case 'toggleBack': case 'smart': case 'navigateTrip': case 'cancelPlan': case 'reduceTrip':
     case 'setLimit': case 'skipMissing': case 'restoreStops': case 'endTrip':
       await tripAction(action,id);break;
-    case 'poolmap': case 'map': case 'points': case 'nav': case 'first': case 'road':
+    case 'sortPool': startPoolPlan();break;
+    case 'poolSearch': searchPoolAddress(id);break;
+    case 'poolMissing':
+      $('#poolMissing')?.focus({preventScroll:true});
+      $('#poolMissing')?.scrollIntoView({block:'start'});break;
+    case 'nav': case 'first': case 'road':
     case 'stopUp': case 'stopDown': await routeAction(action,id);break;
     case 'call': await dial(id);break;
     case 'pickScreen': $('#contact-file').click();break;

@@ -105,9 +105,8 @@ class RouteStabilityTests(unittest.TestCase):
         self.assertEqual(self.order(), "EBC")
         self.p.evaluate("()=>{Object.assign(find('E'),{lng:111.42,lat:27});render()}")
         self.assertEqual(self.order(), "EBC")
-        self.tap("map")
-        self.tap("points")
-        self.assertIn("111.42,27,第1站", self.p.evaluate("opened"))
+        self.tap("nav")
+        self.assertIn("to=111.42,27,", self.p.evaluate("opened"))
 
     def test_previous_encrypted_format_and_different_driver(self):
         self.p.evaluate("""()=>{
@@ -117,9 +116,8 @@ class RouteStabilityTests(unittest.TestCase):
           road=null;render();
         }""")
         self.assertEqual(self.order(), "BDAC")
-        self.tap("map")
         self.p.evaluate("state.profile='different-driver'")
-        self.tap("points")
+        self.tap("nav")
         self.assert_stale()
         self.assertEqual(self.order(), "ACBD")
         self.assertNotIn("示例路", self.p.evaluate("localStorage.getItem('driverRoute22')"))
@@ -131,31 +129,27 @@ class RouteStabilityTests(unittest.TestCase):
           window.inflight=sync();
         }""")
         self.p.wait_for_function("typeof answerList==='function'")
-        self.tap("map")
-        self.p.evaluate("async()=>{answerList();await inflight}")
-        self.p.locator('#sheet [data-act=nav][data-id=C]').click()
+        # A busy screen suppresses sync's render, so C is still visible even after the reply.
+        self.p.evaluate("async()=>{busy=true;try{answerList();await inflight}finally{busy=false}}")
+        self.p.locator('.route-stop [data-act=nav][data-id=C]').click()
         self.assert_stale()
         self.assertNotIn("C", self.order())
         self.snap("route-stale")
 
-    def test_route_and_pool_maps_recheck_current_scope_for_export_and_navigation(self):
-        self.tap("map")
+    def test_current_trip_rechecks_issue_ownership_and_version_before_navigation(self):
         self.p.evaluate("find('B').issue='电话不通'")
-        self.tap("points")
+        self.p.locator('[data-act=nav][data-id=B]').click()
         self.assert_stale()
-        self.p.evaluate("()=>{for(const r of state.rows)r.owner='';go('pool')}")
-        self.tap("poolmap")
-        self.p.evaluate("find('A').owner='me'")
-        self.p.locator('#sheet [data-act=nav][data-id=A]').click()
+        self.assertEqual(self.order(), "ACD")
+        self.p.evaluate("find('A').owner=''")
+        self.tap("nav")
         self.assert_stale()
-        self.tap("poolmap")
+        self.assertEqual(self.order(), "CD")
         self.p.evaluate("find('C').version++")
-        self.tap("points")
+        self.tap("nav")
         self.assert_stale()
-        self.tap("poolmap")
-        self.tap("points")
-        self.assertNotIn("111.4,27,", self.p.evaluate("opened"))
-        self.assertIn("111.41,27,", self.p.evaluate("opened"))
+        self.tap("nav")
+        self.assertIn("to=111.41,27,", self.p.evaluate("opened"))
 
     def test_stale_home_and_list_require_review_and_do_not_export_old_coordinates(self):
         self.tab("home")
@@ -168,13 +162,11 @@ class RouteStabilityTests(unittest.TestCase):
         self.p.evaluate("()=>{window.opened='';find('A').owner=''}")
         self.tap("nav")
         self.assert_stale()
-        self.tap("map")
         self.p.evaluate("find('C').lng=111.49")
-        self.tap("points")
+        self.p.locator('[data-act=nav][data-id=C]').click()
         self.assert_stale()
-        self.tap("map")
-        self.tap("points")
-        self.assertIn("111.49,27,第1站", self.p.evaluate("opened"))
+        self.p.locator('[data-act=nav][data-id=C]').click()
+        self.assertIn("to=111.49,27,", self.p.evaluate("opened"))
 
     def test_missing_points_and_unsuccessful_map_launch_do_not_lock_the_preview(self):
         self.p.evaluate("""()=>{

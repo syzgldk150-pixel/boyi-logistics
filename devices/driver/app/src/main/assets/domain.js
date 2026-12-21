@@ -74,21 +74,11 @@ function stops(rows, first) {
   }
   return route;
 }
-function amapMarkers(rows) {
-  if (!rows.length || rows.length>10 || !rows.every(point)) throw Error('请检查地图点位');
-  const label=(r,i)=>'第'+(r.stopNumber||i+1)+'站';
-  if (rows.length===1) {
-    const r=rows[0];
-    return 'https://uri.amap.com/marker?position='+r.lng+','+r.lat+'&name='+encodeURIComponent(label(r,0))+'&src=boyi';
-  }
-  return 'https://uri.amap.com/marker?markers='+encodeURIComponent(rows.map((r,i)=>
-    [r.lng,r.lat,label(r,i)].join(',')).join('|'))+'&src=boyi&callnative=0';
-}
 function amapUrl(rows) {
-  if (rows.length!==1) return amapMarkers(rows);
+  if (rows.length!==1) throw Error('请选择一个配送站点');
   const r=rows[0];
   if (point(r)) return 'https://uri.amap.com/navigation?to='+encodeURIComponent([r.lng,r.lat,'送货点'].join(','))+'&mode=car&coordinate=gaode&src=boyi&callnative=1';
   if (!hasAddress(r)) throw Error('地址待核，请联系办公室');
   return 'https://uri.amap.com/search?keyword='+encodeURIComponent(r.address)+'&city='+encodeURIComponent('邵阳')+'&src=boyi&callnative=1';
 }
-if (typeof module !== 'undefined') module.exports={demoRun,matchCode,complete,stops,amapUrl,amapMarkers};
+if (typeof module !== 'undefined') module.exports={demoRun,matchCode,complete,stops,amapUrl};

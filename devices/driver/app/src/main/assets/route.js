@@ -5,10 +5,10 @@ const routeCache = () => local()?'practiceRoute22':'driverRoute22';
 const routeMember = r => JSON.stringify([r.no,r.version,stopAddress(r)]);
 const planKey = groups => JSON.stringify(groups.map(g=>g.map(r=>
   [r.no,r.version,r.address,r.lng,r.lat,r.conflictingPoint,r.sharedPoint,r.total,r.arrived])));
-let routeView=null, mapView=null;
+let routeView=null;
 function clearRoutePlan(keepEncrypted=false) {
   forgetTripView();
-  road=routeView=mapView=null;
+  road=routeView=null;
   order='';
   localStorage.removeItem('first');
   localStorage.removeItem('practiceRoute22');
@@ -74,19 +74,18 @@ function route() {
   saveRoutePlan(groups,kind);
   return groups;
 }
-function routeSnapshot(groups,source) {
-  return {profile:state.profile,tab,source,key:planKey(groups)};
+function routeSnapshot(groups) {
+  return {profile:state.profile,tab,key:planKey(groups)};
 }
 function displayRoute() {
   const groups=route();
-  routeView=routeSnapshot(groups,'route');
+  routeView=routeSnapshot(groups);
   return groups;
 }
-const poolStops=()=>stops(available().filter(r=>!delivered(r)));
 function currentStops(view) {
   const message='站点已更新，请核对后重新操作';
   if (!view || locked || view.profile!==state.profile || view.tab!==tab) throw Error(message);
-  const groups=view.source==='pool'?poolStops():route();
+  const groups=route();
   if (view.key!==planKey(groups)) throw Error(message);
   return groups;
 }
@@ -132,76 +131,22 @@ function routes() {
   const mode=road?.kind==='smart'?'沿用上次规划的顺序':road?.kind==='manual'?'已按你的顺序安排':road?.kind==='amap'?'按上次高德驾车距离排序':
     road?.kind==='started'?'保留出发时的建议顺序':!located?'目前按清单顺序':
     located<groups.length?'按点位远近建议顺序，未定位站点排在后面':'按点位远近建议顺序';
-  return title('我的路线',btn('map','地图','link','map','',!groups.length))+
+  return title('我的路线')+
     tripPanel(groups,mode)+heldPanel()+
     groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
     (routeReady().length||waiting.length||trip().back||own().some(laterPhoto)?'':`<section class="card empty"><h2>暂无待送货物</h2>
       <p>${own().length?'在「已接单」查看派送进度。':'在「待派」接单后可规划路线。'}</p></section>`);
 }
 
-// Equirectangular projection for a local overview. The navigation app supplies the actual roads.
-function routeOverview(points) {
-  if (!points.length) return '';
-  const lng=points.map(r=>r.lng),lat=points.map(r=>r.lat);
-  const west=Math.min(...lng),east=Math.max(...lng),south=Math.min(...lat),north=Math.max(...lat);
-  const ratio=Math.cos((north+south)*Math.PI/360);
-  const scale=Math.min(264/((east-west)*ratio||Number.EPSILON),146/(north-south||Number.EPSILON));
-  const labels=[];
-  const dots=points.map(r=>{
-    const x=150+(r.lng-(east+west)/2)*ratio*scale,y=90+((north+south)/2-r.lat)*scale;
-    const near=labels.find(p=>Math.hypot(p.x-x,p.y-y)<30);
-    if (near) near.count++;
-    else labels.push({x,y,index:r.stopNumber,count:1});
-    return `<circle cx="${x}" cy="${y}" r="3"/>`;
-  });
-  return `<svg class="route-overview" viewBox="0 0 300 180" role="img" aria-label="已定位站点分布，上北下南">
-    ${dots.join('')}${labels.map(p=>`<g transform="translate(${p.x} ${p.y})"><circle r="14"/>
-      <text y="5" text-anchor="middle">${p.index}${p.count>1?'+':''}</text></g>`).join('')}</svg>
-    <p class="minor">位置示意 · 上北下南${labels.length<points.length?' · + 表示附近还有站点':''}。实际道路请看高德。</p>`;
-}
-function locatedStops(groups,source) {
-  return groups.map((g,i)=>({lng:g[0].lng,lat:g[0].lat,stopNumber:source==='pool'?i+1:onTripNumber(g,i)})).filter(point);
-}
-function mapChoices(groups,source) {
-  const rows=groups.map(([r])=>r);
-  const located=locatedStops(groups,source);
-  mapView=routeSnapshot(groups,source);
-  const partial=groups.map(g=>g.filter(r=>!complete(r)).length);
-  const batches=[];
-  for (let i=0;i<located.length;i+=10) {
-    const batch=located.slice(i,i+10);
-    const range=batch.length===1?batch[0].stopNumber:batch[0].stopNumber+'–'+batch[batch.length-1].stopNumber;
-    batches.push(btn('points','高德地图 · 第 '+range+' 站（'+batch.length+' 点）','wide primary gap','map',i/10));
-  }
-  modal('配送地图',`<p>共 ${groups.length} 站 · 已定位 ${located.length} 站 · 未定位 ${rows.length-located.length} 站</p>
-    ${routeOverview(located)}${batches.join('')}
-    ${rows.length?'':'<p>暂无可显示的配送站点</p>'}
-    ${rows.map((r,i)=>`<div class="row map-stop"><div><strong>第 ${source==='pool'?i+1:onTripNumber(groups[i],i)} 站 · ${groups[i].length} 票</strong>
-      ${point(r)?'':tag('未定位','warn')}${partial[i]?tag(partial[i]+' 票未齐或待核','warn'):''}<br>${esc(r.address||'地址待核')}</div>
-      ${btn('nav',point(r)?'导航':hasAddress(r)?'查地址':'待核','link','',r.no,!point(r)&&!hasAddress(r))}</div>`).join('')}`);
-}
 async function routeAction(action,id) {
-  if (action==='poolmap') return mapChoices(poolStops(),'pool');
-  if (action==='map') return mapChoices(currentStops(routeView),'route');
-  if (action==='points') {
-    const groups=currentStops(sheet.open?mapView:null);
-    const located=locatedStops(groups,mapView.source);
-    const url=amapMarkers(located.slice(+id*10,+id*10+10));
-    sheet.close();
-    return outside(url);
-  }
+  const groups=currentStops(routeView);
   if (action==='nav') {
-    const view=sheet.open?mapView:routeView;
-    const groups=currentStops(view);
     const station=groups.find(([r])=>r.no===id)?.[0];
     if (!station) throw Error('站点已更新，请核对后重新操作');
-    const url=amapUrl([station]);
-    if (sheet.open) sheet.close();
-    const opened=outside(url);
-    if (opened && point(station) && view.source==='route' && road?.kind==='preview') saveRoutePlan(groups,'started');
+    const opened=outside(amapUrl([station]));
+    if (opened && point(station) && road?.kind==='preview') saveRoutePlan(groups,'started');
     return opened;
   }
-  const groups=currentStops(routeView);
   if (action==='road') {
     const reason=roadLimit(groups);
     if (local()||reason) throw Error(reason||'请登录后使用高德道路排序');

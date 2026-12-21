@@ -1,13 +1,16 @@
 """Only addresses or coordinates leave the station. Never include phone, waybill, or driver."""
 
 import json
+import math
 import os
+import re
 import time
+from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from shared.driver_dispatch import DriverError, check, complete, current
+from shared.driver_dispatch import DriverError, check, complete, current, rows
 
 
 def amap(api, **params):
@@ -105,9 +108,19 @@ def _locate(address):
         return {}
     check(isinstance(point.get("location"), str))
     lng, lat = map(float, point["location"].split(","))
+    check(math.isfinite(lng) and math.isfinite(lat))
     if 109 < lng < 113 and 25 < lat < 29:
         return {"lng": lng, "lat": lat}
     return {}
+
+
+def _lookup(address):
+    try:
+        return _locate(address)
+    except ValueError:  # Includes DriverError from the API and malformed coordinate strings.
+        return {"retry": True}
+    finally:
+        time.sleep(0.25)
 
 
 def locate_pending(connection, projection):
@@ -117,13 +130,7 @@ def locate_pending(connection, projection):
         candidates = _candidates(cur, projection)
     for row in candidates:
         address, no, revision = row["address"], row["no"], row["version"]
-        geo = dict(address=address, version=revision)
-        try:
-            geo.update(_locate(address))
-        except ValueError:  # Includes DriverError from the API and malformed coordinate strings.
-            geo["retry"] = True
-        finally:
-            time.sleep(0.25)
+        geo = dict(address=address, version=revision, **_lookup(address))
         try:
             with connection() as cur:
                 live = current(cur, no, revision)
@@ -137,6 +144,111 @@ def locate_pending(connection, projection):
         except DriverError:
             # An assignment change or an order leaving the station invalidates this lookup only.
             continue
+
+
+# The Console is threaded. Serialize only supplemental geocoding, across drivers,
+# so the next caller sees the first caller's committed results and shares its QPS.
+_pool_geocoder = Lock()
+
+
+def _pool_rows(cur, did, versions):
+    selected = rows(cur, did, numbers=list(versions))
+    result = {r["no"]: r for r in selected}
+    if (
+        len(selected) != len(versions)
+        or result.keys() != versions.keys()
+        or any(
+            r["owner"] or r["version"] != versions[r["no"]] or not _awaiting_delivery(r) or r["issue"] for r in selected
+        )
+    ):
+        raise DriverError("待派运单已变化，请同步后重新规划", code="ROUTE_CHANGED")
+    return result
+
+
+def _pool_points(cur, addresses):
+    # Only reuse driver-triggered geocodes, never office pins or a previous
+    # automatic failure. The first driver gets one fresh try in the latter case.
+    cur.execute("""SELECT tracking_number,location,geo_at FROM driver_tasks
+                   WHERE geo_at>UTC_TIMESTAMP()-INTERVAL 10 MINUTE AND driver_id IS NULL AND proof_id IS NULL
+                     AND location->>'$.pool'='true' AND location->'$.version'=revision ORDER BY geo_at DESC""")
+    points, cached = {}, set()
+    for item in cur.fetchall():
+        geo = json.loads(item["location"])
+        key = " ".join(geo["address"].split())
+        if key not in addresses:
+            continue
+        cached.add((item["tracking_number"], key))
+        if key not in points:
+            points[key] = ({k: geo[k] for k in ("lng", "lat", "retry") if k in geo}, item["geo_at"])
+    return points, cached
+
+
+def _pool_batch(connection, did, versions):
+    with connection() as cur:
+        original = _pool_rows(cur, did, versions)
+        missing = {no: " ".join(r["address"].split()) for no, r in original.items() if _unlocated(r)}
+        points, cached = _pool_points(cur, set(missing.values())) if missing else ({}, set())
+    # Neither the driver session nor any task row stays locked during a network call.
+    for address in dict.fromkeys(missing.values()):
+        if address not in points:
+            points[address] = _lookup(address), None
+
+    live = original
+    writes = [(no, key) for no, key in missing.items() if (no, key) not in cached]
+    if writes:
+        with connection() as cur:
+            # Use the same lock order as claims. Lock before the first snapshot read.
+            cur.executemany(
+                """INSERT INTO driver_tasks (tracking_number) VALUES (%s)
+                   ON DUPLICATE KEY UPDATE tracking_number=tracking_number""",
+                [(no,) for no in sorted(missing)],
+            )
+            live = _pool_rows(cur, did, versions)
+            if any(r["address"] != original[no]["address"] for no, r in live.items()):
+                raise DriverError("待派地址已变化，请同步后重新规划", code="ROUTE_CHANGED")
+            for no, key in writes:
+                row = live[no]
+                if not _unlocated(row):  # A manual correction or the scheduled worker won the race.
+                    continue
+                point, stamp = points[key]
+                geo = dict(address=row["address"], version=row["version"], pool=True, **point)
+                cur.execute(
+                    """UPDATE driver_tasks SET location=%s,geo_at=COALESCE(%s,UTC_TIMESTAMP())
+                       WHERE tracking_number=%s AND revision=%s AND proof_id IS NULL AND driver_id IS NULL""",
+                    (json.dumps(geo), stamp, no, row["version"]),
+                )
+    located = failed = 0
+    for no, row in live.items():
+        point = points[missing[no]][0] if no in missing and _unlocated(row) else row
+        if point.get("lng") is not None and point.get("lat") is not None:
+            located += 1
+        elif point.get("retry"):
+            failed += 1
+    return {"located": located, "unresolved": len(versions) - located - failed, "failed": failed}
+
+
+def locate_pool(connection, did, orders):
+    """Resolve at most eight current public tickets. Call only after device authentication."""
+    check(type(did) is int and did > 0, "请重新登录")
+    check(isinstance(orders, list) and 1 <= len(orders) <= 8, "每次可定位 1 至 8 票")
+    versions = {}
+    for item in orders:
+        check(
+            isinstance(item, dict)
+            and item.keys() == {"no", "version"}
+            and isinstance(item["no"], str)
+            and re.fullmatch(r"[A-Z0-9-]{5,40}", item["no"])
+            and type(item["version"]) is int
+            and item["version"] > 0,
+            "请核对待派单号和版本",
+        )
+        check(item["no"] not in versions, "同一票不能重复选择")
+        versions[item["no"]] = item["version"]
+    check(_pool_geocoder.acquire(timeout=6), "正在为其他司机定位，请稍后重试")
+    try:
+        return _pool_batch(connection, did, versions)
+    finally:
+        _pool_geocoder.release()
 
 
 def _positive(value):

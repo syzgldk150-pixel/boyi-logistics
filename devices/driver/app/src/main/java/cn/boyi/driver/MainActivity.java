@@ -210,7 +210,7 @@ public final class MainActivity extends Activity {
             Uri u = Uri.parse(text);
             boolean phone = text.matches("tel:[+0-9-]{3,22}");
             if (!phone && !("https".equals(u.getScheme()) && "uri.amap.com".equals(u.getAuthority())
-                    && ("/marker".equals(u.getPath()) || "/navigation".equals(u.getPath()) || "/search".equals(u.getPath()))))
+                    && ("/navigation".equals(u.getPath()) || "/search".equals(u.getPath()))))
                 return false;
             try {
                 startActivity(new Intent(phone ? Intent.ACTION_DIAL : Intent.ACTION_VIEW, u));

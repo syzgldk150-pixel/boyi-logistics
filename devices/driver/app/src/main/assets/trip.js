@@ -34,7 +34,7 @@ function phoneOrigin(job) {
     };
     const timer=setTimeout(()=>{
       window.Driver?.cancelLocation?.(id);
-      finish({error:'定位超时，请到室外重试或按当前顺序导航'});
+      finish({error:job.pool?'定位超时，请到室外重试，待派顺序未变更':'定位超时，请到室外重试或按当前顺序导航'});
     },25000);
     if(!window.Driver?.locate)finish({error:'请升级安卓 APP 后使用当前位置'});
     else Driver.locate(id);
@@ -48,12 +48,12 @@ function stopSignature(group) {
   return JSON.stringify([stopAddress(r),r.lng,r.lat,group.map(routeMember).sort()]);
 }
 const stationKey=s=>s?[s.lng,s.lat].join():null;
-function travelTotals(groups,estimate) {
+function travelTotals(groups,estimate,station=returningToStation()?stationPoint():null) {
   if(!estimate||!groups.length||groups.length!==estimate.keys.length||
-      estimate.station!==stationKey(returningToStation()?stationPoint():null))return null;
+      estimate.station!==stationKey(station))return null;
   const ids=groups.map(g=>estimate.keys.indexOf(stopSignature(g))+1);
   if(ids.includes(0)||new Set(ids).size!==ids.length)return null;
-  if(returningToStation())ids.push(groups.length+1);
+  if(station)ids.push(groups.length+1);
   let distance=0,duration=0,prev=0;
   for(const dest of ids) {
     const meters=estimate.distances[prev][dest],seconds=estimate.durations[prev][dest];
@@ -72,12 +72,19 @@ function startPlanning(groups) {
   if(!groups.length||groups.length>100)throw Error('每趟可规划 1 至 100 个地址，请调整选单');
   if(!requireLocated(groups,'smart'))return;
   const job={view:routeView,body:tripBody(groups),session:loginGeneration};
+  runPlanning(job,'智能规划',()=>calculateTrip(job,groups));
+}
+function assertPlanning(job) {
+  if(tripJob!==job||!sheet.open||!$('#tripProgress')||locked||job.session!==loginGeneration)
+    throw Error('派送清单已变化，请重新规划');
+}
+function runPlanning(job,title,calculate) {
   tripJob=job;
-  modal('智能规划',`<p id="tripProgress" role="status">正在获取当前位置…</p><progress id="tripBar"></progress>
+  modal(title,`<p id="tripProgress" role="status">正在获取当前位置…</p><progress id="tripBar"></progress>
     <p class="minor">仅本次规划使用手机位置，不会持续定位。请留在本页。</p>
     ${btn('cancelPlan','取消规划','wide')}`);
   $('#sheet [data-act="close"]').hidden=true;
-  calculateTrip(job,groups).catch(e=>{
+  calculate().catch(e=>{
     if(tripJob!==job)return;
     tripJob=null;sheet.close();render();
     flash(e.message||'规划失败，请重试',true);
@@ -85,13 +92,22 @@ function startPlanning(groups) {
 }
 async function calculateTrip(job,groups) {
   const assertCurrent=()=>{
-    if(tripJob!==job||!sheet.open||!$('#tripProgress')||locked||job.session!==loginGeneration||
-      JSON.stringify(tripBody(currentStops(job.view)))!==JSON.stringify(job.body))
+    assertPlanning(job);
+    if(JSON.stringify(tripBody(currentStops(job.view)))!==JSON.stringify(job.body))
       throw Error('派送清单已变化，请重新规划');
   };
   const origin=await phoneOrigin(job);
-  const requestBody={...job.body,origin};
-  const n=groups.length,size=1+n+Number(job.body.returnToStation);
+  const {sorted,estimate}=await roadOrder(job.body,groups,origin,assertCurrent);
+  assertCurrent();
+  saveRoutePlan(sorted,'smart',true);
+  changeTrip({pick:trip().pick||tripKeys(groups),estimate,run:null});
+  tripJob=null;sheet.close();go('route');
+  flash('整趟路线已排好，可手动调整顺序');
+}
+// Both lists use the same directed road matrix and independently verify the server's totals.
+async function roadOrder(body,groups,origin,assertCurrent) {
+  const requestBody={...body,origin};
+  const n=groups.length,size=1+n+Number(body.returnToStation);
   const matrix=()=>Array.from({length:size},()=>Array(size).fill(null));
   const distances=matrix(),durations=matrix();
   for(let i=0;i<size;i++)distances[i][i]=durations[i][i]=0;
@@ -129,14 +145,11 @@ async function calculateTrip(job,groups) {
   if(!Array.isArray(ids)||ids.length!==n||new Set(ids).size!==n||
     ids.some(k=>!Number.isInteger(k)||k<1||k>n))throw Error('规划结果不完整，路线未变更');
   const sorted=ids.map(k=>groups[k-1]);
-  const estimate={keys:groups.map(stopSignature),station:stationKey(job.body.station),distances,durations};
-  const totals=travelTotals(sorted,estimate);
+  const estimate={keys:groups.map(stopSignature),station:stationKey(body.station),distances,durations};
+  const totals=travelTotals(sorted,estimate,body.station);
   if(!totals||totals.distance!==answer.distance||totals.duration!==answer.duration)
     throw Error('规划里程或时间核对失败，路线未变更');
-  saveRoutePlan(sorted,'smart',true);
-  changeTrip({pick:trip().pick||tripKeys(groups),estimate,run:null});
-  tripJob=null;sheet.close();go('route');
-  flash('整趟路线已排好，可手动调整顺序');
+  return {sorted,estimate};
 }
 // The old API supplies no capacity. Use only the explicitly labelled manual mode there.
 const manualNavigation=()=>!local()&&state.routeProtocol==null&&!!window.Driver?.openRoute;
@@ -256,7 +269,7 @@ async function tripAction(action,id) {
     case 'pickTrip':return saveChoices();
     case 'later':case 'markLater':return postponeStop(id,action==='markLater');
     case 'undoLater':return undoLater(find(id));
-    case 'cancelPlan':cancelTripJob();sheet.close();return;
+    case 'cancelPlan':cancelTripJob();sheet.close();render();return;
     case 'reduceTrip':return changeCapacity();
     case 'setLimit':
       if(!Number.isInteger(+id)||+id<1||+id>configuredLimit())throw Error('请检查每段站数');
@@ -284,7 +297,13 @@ async function tripAction(action,id) {
     case 'navigateTrip':return navigateTrip(currentStops(routeView));
   }
 }
-sheet.addEventListener('close',()=>{if(!sheet.open){cancelTripJob();picking=null;}});
+sheet.addEventListener('close',()=>{
+  if(!sheet.open) {
+    const refresh=tripJob?.pool;
+    cancelTripJob();picking=null;
+    if(refresh)render();
+  }
+});
 sheet.addEventListener('change',e=>{
   if(picking&&e.target.matches('#tripAll,[data-group],[data-ticket]'))updateChoices(e.target);
 });

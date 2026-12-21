@@ -106,6 +106,7 @@ def geo(*points):
         geo(None),
         geo(point(location=None)),
         geo(point(location="abc,12")),
+        geo(point(location="nan,27")),
         geo(point(location="111.45")),
         {**geo(point()), "infocode": "10003"},
     ],
@@ -361,3 +362,159 @@ def test_only_transient_trip_reads_are_retried(monkeypatch, api, exception, code
     with pytest.raises(DriverError) as exc:
         maps.amap(api)
     assert exc.value.code == code
+
+
+class PoolStore(Store):
+    def projection(self, did, *, numbers):
+        assert self.open and did in (7, 8)
+        return [r.copy() for r in self.rows if r["no"] in numbers]
+
+    def executemany(self, sql, args):
+        assert self.open and sql.startswith("INSERT INTO driver_tasks") and "ON DUPLICATE KEY" in sql
+        assert args == sorted(args)
+
+    def execute(self, sql, args=None):
+        if sql.startswith("SELECT"):
+            assert self.open and "INTERVAL 10 MINUTE" in sql and "driver_id IS NULL" in sql
+            assert "$.pool" in sql and "$.version" in sql
+            return
+        assert "driver_id IS NULL" in sql and "COALESCE(%s,UTC_TIMESTAMP())" in sql
+        location, stamp, no, version = args
+        super().execute(sql, (location, no, version))
+        if stamp is not None:
+            self.recent[no]["geo_at"] = stamp
+
+    def fetchall(self):
+        return [r for r in self.recent.values() if r["cooling"] and json.loads(r["location"]).get("pool")]
+
+    def locate(self, *ids, did=7):
+        return maps.locate_pool(self.connection, did, [{"no": f"TEST{i}", "version": 1} for i in ids])
+
+
+@pytest.fixture
+def pool(monkeypatch):
+    public = PoolStore([order(i, owner="", driverId=None) for i in range(1, 10)])
+    monkeypatch.setattr(maps, "rows", PoolStore.projection)
+    return public
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        [],
+        {},
+        None,
+        [{}],
+        [{"no": "TEST1", "version": True}],
+        [{"no": "TEST1", "version": 1, "address": "模拟路"}],
+        [{"no": "TEST1", "version": 1}] * 2,
+        [{"no": "TEST1", "version": 0}],
+        [{"no": "bad", "version": 1}],
+        [{"no": f"TEST{i}", "version": 1} for i in range(9)],
+    ],
+)
+def test_pool_rejects_invalid_orders_before_network_or_db(invalid):
+    with pytest.raises(DriverError):
+        maps.locate_pool(lambda: pytest.fail("invalid request reached the database"), 7, invalid)
+
+
+def test_pool_counts_by_ticket_deduplicates_across_batches_and_limits_payload(pool, monkeypatch, offline):
+    pool.rows[0].update(arrived=1)
+    pool.rows[1].update(address=pool.rows[0]["address"])
+    pool.rows[2].update(address=pool.rows[0]["address"])
+    pool.rows[3].update(address="地址待核")
+    pool.rows[4].update(lng=111.56, lat=27.22)
+    calls = []
+
+    def geocode(api, *, address, city):
+        assert not pool.open and api == "geocode/geo" and city == "邵阳市"
+        calls.append(address)
+        return geo(point())
+
+    monkeypatch.setattr(maps, "amap", geocode)
+    assert pool.locate(2, 1, 4, 5) == dict(located=3, unresolved=1, failed=0)
+    assert pool.locate(3, did=8) == dict(located=1, unresolved=0, failed=0)
+    assert calls == [pool.rows[0]["address"]] and offline == [0.25]
+    assert sorted(pool.writes) == ["TEST1", "TEST2", "TEST3"]
+    assert pool.rows[4]["lng"] == 111.56
+
+
+def test_pool_supplements_auto_failure_without_extending_cooldown(pool, monkeypatch, offline):
+    pool.rows[1]["address"] = pool.rows[0]["address"]
+    pool.recent["TEST1"] = dict(location=json.dumps({"retry": True}), cooling=True)
+    answers = iter([geo(point(), point()), {"status": "0"}, geo(point())])
+    monkeypatch.setattr(maps, "amap", lambda *a, **kw: next(answers))
+    assert pool.locate(1, 3) == dict(located=0, unresolved=1, failed=1)
+    assert pool.locate(1, 2, 3, did=8) == dict(located=0, unresolved=2, failed=1)
+    assert pool.locate(1, 2, 3) == dict(located=0, unresolved=2, failed=1)
+    assert pool.writes == ["TEST1", "TEST3", "TEST2"]
+    assert pool.recent["TEST1"]["geo_at"] == pool.recent["TEST2"]["geo_at"] == 1
+    assert offline == [0.25, 0.25]
+    pool.recent["TEST3"]["cooling"] = False
+    assert pool.locate(3) == dict(located=1, unresolved=0, failed=0)
+    assert len(offline) == 3
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"owner": "me"},
+        {"version": 2},
+        {"proof": True},
+        {"hasProof": True},
+        {"signed": True},
+        {"retakeReason": "测试重拍"},
+        {"issue": "测试异常"},
+        {"no": "HIDDEN"},
+    ],
+)
+def test_pool_rechecks_visibility_and_version(pool, changed):
+    pool.rows[0].update(changed)
+    with pytest.raises(DriverError) as exc:
+        pool.locate(1)
+    assert exc.value.code == "ROUTE_CHANGED" and not pool.writes
+
+
+@pytest.mark.parametrize("changed", [{"address": "新地址"}, {"owner": "me"}, {"version": 2}, {"signed": True}])
+def test_pool_rejects_stale_query_before_writing(pool, changed, monkeypatch):
+    def geocode(address):
+        assert not pool.open
+        pool.rows[0].update(changed)
+        return {"lng": 111.3, "lat": 27.9}
+
+    monkeypatch.setattr(maps, "_locate", geocode)
+    with pytest.raises(DriverError) as exc:
+        pool.locate(1, 2)
+    assert exc.value.code == "ROUTE_CHANGED" and not pool.writes
+
+
+def test_pool_office_correction_during_lookup_wins(pool, monkeypatch):
+    def geocode(address):
+        pool.rows[0].update(lng=111.4, lat=27.3)
+        return {"lng": 111.3, "lat": 27.9}
+
+    monkeypatch.setattr(maps, "_locate", geocode)
+    assert pool.locate(1) == dict(located=1, unresolved=0, failed=0)
+    assert not pool.writes and pool.rows[0]["lng"] == 111.4
+
+
+def test_concurrent_pool_drivers_share_one_lookup(pool, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    entered, resume = Event(), Event()
+    pool.rows[1]["address"] = pool.rows[0]["address"]
+
+    def geocode(address):
+        assert not entered.is_set() and not pool.open
+        entered.set()
+        assert resume.wait(3)
+        return {"lng": 111.3, "lat": 27.9}
+
+    monkeypatch.setattr(maps, "_locate", geocode)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(pool.locate, 1)
+        assert entered.wait(3)
+        second = executor.submit(pool.locate, 2, did=8)
+        resume.set()
+        assert first.result() == second.result() == dict(located=1, unresolved=0, failed=0)

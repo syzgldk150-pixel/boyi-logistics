@@ -7,12 +7,15 @@ import json
 import math
 import re
 import secrets
+from contextlib import contextmanager
+from functools import partial
 
 from PIL import Image
 from pymysql.err import IntegrityError
 
 from console.app_support import current_admin_user, hash_admin_password, verify_admin_password
 from console.services.driver_route import prepare_route, route_settings, save_route_settings
+from shared import driver_maps
 from shared.driver_dispatch import (
     BUSY,
     ISSUES,
@@ -683,7 +686,13 @@ def _driver_history(cur, driver, data):
     return {"events": sorted(events, key=lambda e: e["at"], reverse=True)}
 
 
-def mobile(cur, action, data, auth, *, config=None, defer_route=False):
+@contextmanager
+def _route_cursor(repository):
+    with repository.connect() as con, con.cursor() as cur:
+        yield cur
+
+
+def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_connection=None):
     driver = _login(cur, action, data, auth)
     if not driver:
         return {"error": "账号或密码错误，连续 5 次失败后请等 15 分钟"}
@@ -741,6 +750,11 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False):
     elif action == "proof":
         return _proof(cur, did, data)
     elif action == "route":
+        if isinstance(data, dict) and data.get("step") == "locate":
+            check(data.get("scope") == "pool" and set(data) == {"scope", "step", "orders"}, "请核对待派定位范围")
+            check(defer_route and route_connection is not None, "请稍后重新定位")
+            # Device authentication must finish before calling AMap or opening a new transaction.
+            return partial(driver_maps.locate_pool, route_connection, did, data["orders"])
         job = prepare_route(cur, did, data)
         return job if defer_route else job()
     elif action != "list":
@@ -749,7 +763,7 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False):
     calls = _recipient_dials(cur, did, [row["no"] for row in result["rows"]])
     for row in result["rows"]:
         row["recipientDials"] = calls[row["no"]]
-    result.update(routeProtocol=1, routeSettings=route_settings(cur), poolDialProtocol=1)
+    result.update(routeProtocol=1, routeSettings=route_settings(cur), poolDialProtocol=1, poolRouteProtocol=1)
     cur.execute(
         """SELECT id,UNIX_TIMESTAMP(created_at) stamp FROM driver_proofs
         WHERE driver_id=%s AND state='unmatched' ORDER BY created_at DESC""",
@@ -1018,7 +1032,10 @@ def handle(app, handler, path, *, public=False):
             return
         with app.repository.connect() as con, con.cursor() as cur:
             if public:
-                result = mobile(cur, op, data, handler.headers.get("Authorization", ""), config=app.settings, defer_route=True)
+                result = mobile(
+                    cur, op, data, handler.headers.get("Authorization", ""), config=app.settings,
+                    defer_route=True, route_connection=partial(_route_cursor, app.repository),
+                )
             elif post:
                 result = admin(cur, op, data, f"admin:{user['id']}", superuser, can_publish=can_publish)
             elif op == "data":

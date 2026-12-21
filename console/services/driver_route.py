@@ -1,5 +1,6 @@
 """Validate a driver's selected deliveries in a short transaction. Run AMap only after it closes."""
 
+from decimal import Decimal, ROUND_HALF_UP
 from functools import partial
 import hmac
 import json
@@ -57,7 +58,42 @@ def _current(valid):
         raise DriverError("派送状态、地址或位置已变化，请同步后重新规划", code="ROUTE_CHANGED")
 
 
-def _validate_orders(cur, did, stops):
+def _address(item):
+    value = item.get("address")
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _pool_pin(lng, lat):
+    # Match JS Number.toFixed(6), including exactly representable half-way values.
+    return tuple(Decimal.from_float(x).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP) for x in (lng, lat))
+
+
+def _pool_orders(cur, did, stops):
+    requested = {_address(stop) for stop in stops}
+    check(not requested.intersection(("", "地址待核")), "请核对待派地址")
+    pins = {_pool_pin(stop["lng"], stop["lat"]) for stop in stops}
+    _current(len(pins) == len(stops))
+    selected, other = [], {}
+    for row in rows(cur, did):
+        if row["owner"] != "":
+            continue
+        address = _address(row)
+        if address in requested:
+            # A search may not hide a conflicting bill at a selected address.
+            selected.append(row)
+        elif address and address != "地址待核":
+            lng, lat = row["lng"], row["lat"]
+            if type(lng) in (int, float) and type(lat) in (int, float) and 0 < lng <= 180 and 0 < lat <= 90:
+                other.setdefault(address, set()).add((lng, lat))
+    # A previously unlocated or filtered address may now share one of this trip's pins.
+    # As on the phone, an address with conflicting coordinates has no usable pin.
+    for points in other.values():
+        if len(points) == 1:
+            _current(_pool_pin(*next(iter(points))) not in pins)
+    return selected
+
+
+def _validate_orders(cur, did, stops, *, pool):
     orders = {}
     for stop in stops:
         items = stop.get("orders")
@@ -72,7 +108,7 @@ def _validate_orders(cur, did, stops):
             orders[no] = version
     if not orders:
         return
-    selected = rows(cur, did, numbers=list(orders))
+    selected = _pool_orders(cur, did, stops) if pool else rows(cur, did, numbers=list(orders))
     by_no = {row["no"]: row for row in selected}
     _current(len(selected) == len(orders) and by_no.keys() == orders.keys())
     seen = set()
@@ -82,14 +118,13 @@ def _validate_orders(cur, did, stops):
         for item in stop["orders"]:
             row = by_no[item["no"]]
             _current(
-                row["owner"] == "me"
+                (pool or (row["owner"] == "me" and complete(row)))
                 and row["version"] == item["version"]
-                and complete(row)
                 and driver_maps._awaiting_delivery(row)
                 and not row["issue"]
             )
-            address = " ".join(row["address"].split())
-            _current(address and address != "地址待核")
+            address = _address(row)
+            _current(address and address != "地址待核" and (not pool or address == _address(stop)))
             addresses.add(address)
             if row["lng"] is not None or row["lat"] is not None:
                 _current(row["lng"] == stop["lng"] and row["lat"] == stop["lat"])
@@ -126,17 +161,22 @@ def _column(context, ticket, origin, converted, points, dest, returning):
 def prepare_route(cur, did, data):
     """Return a callable that captures neither a cursor nor a database connection."""
     check(isinstance(data, dict), "路线参数有误")
+    pool = data.get("scope") == "pool"
+    check("scope" not in data or pool, "请核对路线范围")
     if "step" not in data:
+        check(not pool, "待派只支持按路线排")
         return partial(driver_maps.road_order, rows(cur, did), data)
     step, stops, returning = data["step"], data.get("stops"), data.get("returnToStation")
     check(step in ("column", "plan", "check") and type(returning) is bool, "路线参数有误")
+    if pool:
+        check(step in ("column", "plan") and not returning and data.get("station") is None, "待派只支持按路线排")
     check(isinstance(stops, list) and (stops or (step == "check" and returning)), "请先选择派送站点")
     check(len(stops) <= driver_trip.MAX_STOPS, f"每趟最多 {driver_trip.MAX_STOPS} 个收货站点")
     points = [_point(stop) for stop in stops]
     check(
         len({(round(p["lng"], 6), round(p["lat"], 6)) for p in points}) == len(points), "不同收货站点定位重合，请先核对"
     )
-    config = route_settings(cur)
+    config = None if pool else route_settings(cur)
     if returning:
         check(config["station"], "尚未设置回站入口，请联系办公室")
         _current(_point(data.get("station")) == config["station"])
@@ -147,13 +187,15 @@ def prepare_route(cur, did, data):
         origin = _point(data.get("origin"))
         check(data["origin"].get("coordsys") == "gps", "请使用手机当前 GPS 定位")
         # Reusing a ticket never authorizes a plan or navigation. Both re-read all selected orders.
-        context = json.dumps([did, stops, origin, returning, config], sort_keys=True, separators=(",", ":")).encode()
+        context = json.dumps(
+            [did, pool, stops, origin, returning, config], sort_keys=True, separators=(",", ":")
+        ).encode()
         ticket = data.get("ticket")
         converted = _resume(context, ticket)
         if converted is None:
-            _validate_orders(cur, did, stops)
+            _validate_orders(cur, did, stops, pool=pool)
         return partial(_column, context, ticket, origin, converted, points, dest, returning)
-    _validate_orders(cur, did, stops)
+    _validate_orders(cur, did, stops, pool=pool)
     if step == "check":
         return partial(dict, ok=True, routeSettings=config)
     distances, durations = data.get("distances"), data.get("durations")
