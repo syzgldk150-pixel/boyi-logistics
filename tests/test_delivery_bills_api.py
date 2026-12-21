@@ -34,8 +34,14 @@ class FakeFinance:
     def delivery_rules(self):
         return [dict(rule) for rule in self.rules]
 
-    def delivery_items(self, codes):
-        return {code: dict(self.items[code]) for code in codes if code in self.items}
+    def delivery_items(self, codes, *, include_settlement_details=False):
+        items = {code: dict(self.items[code]) for code in codes if code in self.items}
+        for item in items.values():
+            if include_settlement_details:
+                item.setdefault("ronghui_types", None)
+            else:
+                item.pop("ronghui_types", None)
+        return items
 
     def confirm_delivery_bills(self, rows, *, request_id, actor):
         self.confirmed_rows.extend(rows)
@@ -616,11 +622,22 @@ def test_refresh_reconfirms_changed_confirmed_rows_only(setup, monkeypatch, hist
     assert data["bill"]["by_codes"]
 
     # 金额和确认时一样：不写。
-    finance.items["R001"].update(payable_total="31.75", value_added_total="12", ronghui_amount="55.5")
+    finance.items["R001"].update(payable_total="31.75", value_added_total="12", ronghui_amount="55.5",
+                                 ronghui_types=written[0]["ronghui_types"])
     written.clear()
     again = client.post(f"{BASE}/refresh", json={"request_id": "4f1c8b3e-1d2a-4c55-9e0b-6a7d8c9e0f13",
                                                   "codes": ["R001"]}).json()["data"]
     assert again["results"][0]["outcome"] == "unchanged" and written == []
+
+    # 网点的派送费和回单服务费互抵，实结总额与司机应付都未变化。
+    _state["rows"] = settlement_rows()
+    _state["rows"][0]["BALANCE_CUR_MONEY"] = "42.5"
+    _state["rows"][1]["BALANCE_CUR_MONEY"] = "1"
+    changed = client.post(f"{BASE}/refresh", json={"request_id": "4f1c8b3e-1d2a-4c55-9e0b-6a7d8c9e0f14",
+                                                    "codes": ["R001"]}).json()["data"]
+    assert changed["refreshed"] == 1 and len(written) == 1
+    assert written[0]["ronghui_delivery_fee"] == "42.5000" and written[0]["ronghui_amount"] == "55.5000"
+    assert written[0]["payable_total"] == "31.7500"
     bad = client.post(f"{BASE}/refresh", json={"request_id": "x", "codes": []})
     assert bad.status_code == 400
 

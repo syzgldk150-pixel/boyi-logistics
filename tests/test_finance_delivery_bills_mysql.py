@@ -68,12 +68,13 @@ def add_rule(repo, effective="2026-11-01", start="10", driver_id=None):
     return repo.create_delivery_rule(form, request_id=rid(), actor=ACTOR)
 
 
-def bill(repo, method="派送", unloading="12", fresh=False, *, preview_driver_id=None, day="2026-11-04", top_up=None):
+def bill(repo, method="派送", unloading="12", fresh=False, *, preview_driver_id=None, day="2026-11-04",
+         top_up=None, site_fee="40.5", commission="2"):
     def line(kind, money, weight="45.5"):
         return {"BILL_CODE": "R001", "BALANCE_TYPE": kind, "BALANCE_CUR_MONEY": money, "BALANCE_DATE": "2026-11-05",
                 "SETTLEMENT_WEIGHT": weight, "PIECE_NUMBER": "2", "BL_DEL": "否"}
     late_fee = {**line("付卸货费", unloading), "BALANCE_DATE": "2026-12-15" if day is None else "2026-11-05"}
-    rows = [line("付派送费", "40.5"), line("派到付款", "-300"), late_fee, line("付代收货款手续费", "2")]
+    rows = [line("付派送费", site_fee), line("派到付款", "-300"), late_fee, line("付代收货款手续费", commission)]
     if top_up is not None:
         rows.insert(0, {**line("付派送费", top_up), "BALANCE_DATE": "2026-12-16"})
     settlements = settlement_entries(rows)
@@ -331,6 +332,11 @@ def test_extra_fee_counts_in_payable_locks_on_confirm_and_reaches_settlement(rep
     assert in_settlement.value.code == "DELIVERY_BILL_SETTLED"
 
 
+def _refresh_plan(repo, current, fresh):
+    saved = repo.delivery_items(["R001"], include_settlement_details=True)
+    return refresh_plan(["R001"], current, fresh, saved_items=saved)
+
+
 def test_refresh_reconfirms_with_latest_value_added_and_keeps_extra_fee(repo):
     """2026-12-03：先保存（已确认）后融辉补上了卸货费，刷新时按最新重算并在同一事务覆盖确认记录；
     其他增值费照旧；版本变了、已进结算单的拒绝。"""
@@ -344,7 +350,7 @@ def test_refresh_reconfirms_with_latest_value_added_and_keeps_extra_fee(repo):
     assert repo.delivery_items(["R001"])["R001"]["payable_total"] == "20.7500"  # 17.75 + 0 + 3
 
     current, fresh = bill(repo)["rows"], bill(repo, fresh=True)["rows"]
-    writes, results = refresh_plan(["R001"], current, fresh)
+    writes, results = _refresh_plan(repo, current, fresh)
     assert results[0]["outcome"] == "refresh" and results[0]["after"]["payable_total"] == "32.7500"
     done = repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)
     assert done["R001"]["ok"] and done["R001"]["payable_total"] == "32.7500"
@@ -354,7 +360,7 @@ def test_refresh_reconfirms_with_latest_value_added_and_keeps_extra_fee(repo):
     # 同一份旧行再刷一次：版本已变，拒绝。
     again = repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)
     assert not again["R001"]["ok"] and again["R001"]["error_code"] == "DELIVERY_BILL_CHANGED"
-    assert refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["outcome"] == "unchanged"
+    assert _refresh_plan(repo, bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["outcome"] == "unchanged"
     # 进了结算单就不能刷新。
     stale = bill(repo, unloading="30", fresh=True)["rows"][0]
     revision = repo.driver_settlement_candidates(driver["id"])["confirmed"][0]["revision"]
@@ -363,7 +369,7 @@ def test_refresh_reconfirms_with_latest_value_added_and_keeps_extra_fee(repo):
     with pytest.raises(FinanceError) as settled:
         repo.confirm_delivery_bill(stale, request_id=rid(), actor=ACTOR, reconfirm=True)
     assert settled.value.code == "DELIVERY_BILL_SETTLED"
-    assert "#" in refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["message"]
+    assert "#" in _refresh_plan(repo, bill(repo)["rows"], bill(repo, fresh=True)["rows"])[1][0]["message"]
 
 
 def test_refresh_saves_later_site_fee_once_when_driver_pay_is_unchanged(repo):
@@ -374,14 +380,14 @@ def test_refresh_saves_later_site_fee_once_when_driver_pay_is_unchanged(repo):
     fresh = bill(repo, day=None, top_up="1.25", fresh=True)["rows"]
     assert current[0]["ronghui_delivery_fee"] == "41.7500"
     assert repo.delivery_items(["R001"])["R001"]["ronghui_amount"] == "54.5000"
-    writes, results = refresh_plan(["R001"], current, fresh)
+    writes, results = _refresh_plan(repo, current, fresh)
     assert results[0]["outcome"] == "refresh" and results[0]["before"] == results[0]["after"]
     assert repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)["R001"]["ok"]
     saved = repo.delivery_items(["R001"])["R001"]
     assert saved["ronghui_amount"] == "55.7500" and saved["payable_total"] == original["payable_total"]
     assert saved["settlement_weight"] == "45.5000" and saved["pieces"] == 2 and saved["arrival_date"] == "2026-11-05"
     refreshed = bill(repo, day=None, top_up="1.25")["rows"]
-    assert refresh_plan(["R001"], refreshed, fresh)[1][0]["outcome"] == "unchanged"
+    assert _refresh_plan(repo, refreshed, fresh)[1][0]["outcome"] == "unchanged"
 
 
 def test_rule_value_added_selection_saves_edits_and_guards_confirm(repo):
@@ -517,6 +523,29 @@ def _settle(repo, driver, items, draft=None):
     return repo.create_driver_settlement(payload, request_id=rid(), actor=ACTOR)
 
 
+def test_refresh_draft_updates_site_fee_once_when_other_income_offsets_change(repo):
+    driver, items = _saved_deliveries(repo, 1)
+    draft = _draft(repo, driver, "create", name="分项核对", items=items)
+    original, = repo.driver_settlement_candidates(driver, draft_id=draft["id"])["confirmed"]
+    assert original["ronghui_delivery_fee"] == "40.5000" and original["ronghui_amount"] == "42.5000"
+
+    # 与原单同日期、同笔数，派送费增加 1.25 元，手续费减少 1.25 元。
+    latest = dict(day=original["arrival_date"], unloading="0", site_fee="41.75", commission="0.75")
+    current, fresh = bill(repo, **latest)["rows"], bill(repo, fresh=True, **latest)["rows"]
+    assert current[0]["ronghui_types"] == fresh[0]["ronghui_types"] != original["ronghui_types"]
+    assert fresh[0]["ronghui_amount"] == original["ronghui_amount"]
+    writes, results = _refresh_plan(repo, current, fresh)
+    assert results[0]["outcome"] == "refresh" and results[0]["before"] == results[0]["after"]
+    assert repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)["R001"]["ok"]
+
+    saved, = repo.driver_settlement_candidates(driver, draft_id=draft["id"])["confirmed"]
+    assert saved["revision"] == original["revision"] + 1
+    assert saved["ronghui_delivery_fee"] == "41.7500" and saved["ronghui_types"] == fresh[0]["ronghui_types"]
+    assert saved["payable_total"] == original["payable_total"] and saved["ronghui_amount"] == original["ronghui_amount"]
+    writes, results = _refresh_plan(repo, bill(repo, **latest)["rows"], bill(repo, fresh=True, **latest)["rows"])
+    assert not writes and results[0]["outcome"] == "unchanged"
+
+
 def test_historical_bill_keeps_fee_date_through_draft_refresh_and_settlement(repo):
     driver = repo.create_delivery_driver({"name": "示例司机"}, request_id=rid(), actor=ACTOR)["id"]
     add_rule(repo)
@@ -533,7 +562,7 @@ def test_historical_bill_keeps_fee_date_through_draft_refresh_and_settlement(rep
     current = bill(repo, day=None)["rows"]
     assert current[0]["payable_total"] == "29.7500"
     fresh = bill(repo, day=None, fresh=True)["rows"]
-    writes, _ = refresh_plan(["R001"], current, fresh)
+    writes, _ = _refresh_plan(repo, current, fresh)
     assert repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)["R001"]["ok"]
     candidate, = repo.driver_settlement_candidates(driver, draft_id=draft["id"])["confirmed"]
     assert candidate["value_added_total"] == "12.0000" and candidate["payable_total"] == "41.7500"
@@ -544,7 +573,7 @@ def test_historical_bill_keeps_fee_date_through_draft_refresh_and_settlement(rep
     for row in (quote, assigned, saved, candidate, line):
         assert str(row["arrival_date"]) == "2026-11-05" and row["date_source"] == "settlement"
         assert row["delivery_fee"] == "29.7500"
-    writes, results = refresh_plan(["R001"], bill(repo, day=None)["rows"], fresh)
+    writes, results = _refresh_plan(repo, bill(repo, day=None)["rows"], fresh)
     assert not writes and results[0]["outcome"] == "skipped"
     with pytest.raises(FinanceError):
         _settle(repo, driver, items)
@@ -556,6 +585,7 @@ def test_named_drafts_keep_saved_rows_and_prevent_double_settlement(repo, databa
     other = repo.create_delivery_driver({"name": "另一位司机"}, request_id=rid(), actor=ACTOR)["id"]
     old = repo.driver_settlement_candidates(driver)
     assert old["drafts"] == [] and len(old["confirmed"]) == 2
+    assert all("ronghui_types" not in row for row in old["confirmed"])
     request = rid()
     nov = _draft(repo, driver, "create", name="十一月", items=items[:1], request_id=request)
     assert nov == _draft(repo, driver, "create", name="十一月", items=items[:1], request_id=request)
@@ -591,7 +621,7 @@ def test_named_drafts_keep_saved_rows_and_prevent_double_settlement(repo, databa
 def test_refresh_edit_unpaid_preserves_snapshot_and_locks_paid(repo):
     driver, items = _saved_deliveries(repo)
     nov = _draft(repo, driver, "create", name="十一月", items=items[:1])
-    writes, _ = refresh_plan(["R001"], bill(repo)["rows"], bill(repo, fresh=True)["rows"])
+    writes, _ = _refresh_plan(repo, bill(repo)["rows"], bill(repo, fresh=True)["rows"])
     assert repo.refresh_delivery_bills(writes, request_id=rid(), actor=ACTOR)["R001"]["ok"]
     with pytest.raises(FinanceError, match="已被别人修改"):
         _settle(repo, driver, items[:1], nov)
@@ -764,6 +794,8 @@ def test_driver_edits_and_manual_row_are_atomic_and_reach_settlement(repo):
     rows = {r["tracking_number"]: r for r in result["confirmed"]}
     assert len(rows) == 3 and rows["R001"]["payable_total"] == rows["MANUAL001"]["payable_total"] == "25.7500"
     assert rows["MANUAL001"]["entry_source"] == "manual" and rows["R001"]["driver_edited"]
+    assert rows["MANUAL001"]["ronghui_delivery_fee"] is rows["MANUAL001"]["ronghui_types"] is None
+    assert rows["R001"]["ronghui_delivery_fee"] == "40.5000" and rows["R001"]["delivery_fee"] == "20.0000"
     assert rows["MANUAL001"]["date_source"] == rows["R001"]["date_source"] == "manual"
     assert rows["R002"]["date_source"] == "arrival"
     assert rows["R001"]["arrival_date"] == "2026-11-02" and rows["R001"]["settlement_weight"] == "60.5000"
@@ -787,7 +819,7 @@ def test_ungrouped_driver_edits_preserve_override_and_protect_refresh(repo):
     assert result == repo.edit_delivery_candidates(payload, request_id=key, actor=ACTOR)
     current = bill(repo)["rows"]
     assert current[0]["to_pay_amount"] == "0.0000" and current[0]["delivery_fee"] == "22.0000"
-    writes, report = refresh_plan(["R001"], current, bill(repo, fresh=True)["rows"])
+    writes, report = _refresh_plan(repo, current, bill(repo, fresh=True)["rows"])
     assert not writes and report[0]["outcome"] == "skipped"
 
 
@@ -1002,6 +1034,10 @@ def test_manual_pending_in_mixed_draft_cannot_settle_until_filled(repo):
     assert result["pending"] == 2
     rows = repo.driver_settlement_candidates(driver, draft_id=draft["id"])
     assert rows["totals"]["count"] == 1 and len(rows["manual_pending"]) == 2
+    pending = {line["tracking_number"]: line for line in rows["manual_pending"]}
+    assert pending["M1234"]["ronghui_delivery_fee"] == "35.5900"
+    assert pending["M1234"]["ronghui_types"] == previews[0]["ronghui_types"]
+    assert pending["M9999"]["ronghui_delivery_fee"] is None and pending["M9999"]["ronghui_types"] == []
     saved = repo.delivery_items(["M1234", "M9999"])
     assert saved["M1234"]["value_added_total"] is saved["M1234"]["payable_total"] is None
     assert saved["M1234"]["ronghui_amount"] == "50.7000" and saved["M1234"]["delivery_rule_id"] is None
@@ -1016,6 +1052,8 @@ def test_manual_pending_in_mixed_draft_cannot_settle_until_filled(repo):
     repo.edit_delivery_candidates(edits, request_id=rid(), actor=ACTOR)
     done = repo.driver_settlement_candidates(driver, draft_id=draft["id"])
     assert not done["manual_pending"]
+    filled, = [line for line in done["confirmed"] if line["tracking_number"] == "M1234"]
+    assert filled["ronghui_delivery_fee"] == "35.5900" and filled["ronghui_types"] == previews[0]["ronghui_types"]
     assert Decimal(done["totals"]["payable"]) == Decimal(rows["totals"]["payable"]) + Decimal("25.91")
     assert repo.delivery_items(["M1234"])["M1234"]["ronghui_amount"] == "50.7000"
     result = repo.create_driver_settlement({**edits, "draft_revision": 3, "items": [

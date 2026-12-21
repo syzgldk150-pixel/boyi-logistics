@@ -583,7 +583,8 @@ def as_unconfirmed(items: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str
 
 
 def refresh_plan(codes: Sequence[str], current: Sequence[Mapping[str, Any]],
-                 fresh: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], list[dict[str, Any]]]:
+                 fresh: Sequence[Mapping[str, Any]], *,
+                 saved_items: Mapping[str, Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], list[dict[str, Any]]]:
     """刷新金额（2026-12-03 用户：先保存了，后来补申请的增值费要能刷新补上；定为全部按最新重算）。
 
     ``current`` 是本次账单行（已确认的单显示确认时记下的金额），``fresh`` 是同一批数据把已确认单当作
@@ -607,10 +608,12 @@ def refresh_plan(codes: Sequence[str], current: Sequence[Mapping[str, Any]],
         elif not again[code].get("can_confirm"):
             reason = "；".join(again[code].get("problems") or ()) or "按最新数据现在不能确认。"
             results.append({"tracking_number": code, "outcome": "failed", "message": f"没有刷新：{reason}"})
-        # 账单两次展示的都是融辉最新实结。补款可能只改变网点收入，须和确认时的金额比。
+        # 两次组账都用融辉最新流水。派费和其他费用可能一增一减，须核对确认时保存的分项。
+        elif code not in saved_items or saved_items[code]["revision"] != row["item_revision"]:
+            results.append({"tracking_number": code, "outcome": "failed", "message": "确认记录已变化，请重新查询后再刷新。"})
         elif (row["confirmed_ronghui_amount"] == again[code]["ronghui_amount"]
               and all(row.get(key) == again[code].get(key) for key in REFRESH_COMPARED)
-              and row.get("ronghui_types") == again[code].get("ronghui_types")):
+              and saved_items[code]["ronghui_types"] == again[code]["ronghui_types"]):
             results.append({"tracking_number": code, "outcome": "unchanged", "message": "金额没有变化。"})
         else:
             writes.append(again[code])
@@ -624,6 +627,17 @@ def refresh_plan(codes: Sequence[str], current: Sequence[Mapping[str, Any]],
 def _type_view(types: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [{"type": item["type"], "amount": _text(item["amount"]), "count": item["count"], "date": item["date"],
              "counted": item["counted"], "part": item.get("part", "")} for item in types]
+
+
+def ronghui_fee_fields(types: Sequence[Mapping[str, Any]] | None) -> dict[str, Any]:
+    """实时查询和草稿快照均按已分组的“付派送费”取网点派费，折让等留在分项。"""
+    if types is None:
+        return {"ronghui_types": None, "ronghui_delivery_fee": None}
+    details = _type_view(types)
+    fees = [part["amount"] for part in details if part["type"] == DELIVERY_FEE_TYPE]
+    if len(fees) > 1:
+        raise _invalid("融辉结算分项中“付派送费”分组重复，请核对。", "DELIVERY_SETTLEMENT_INVALID")
+    return {"ronghui_types": details, "ronghui_delivery_fee": fees[0] if fees else None}
 
 
 def manual_pricing_rows(*, codes, arrivals, settlements, settings, items, drivers):
@@ -642,13 +656,11 @@ def manual_pricing_rows(*, codes, arrivals, settlements, settings, items, driver
             messages.append("融辉暂无付派送费。")
         if not day:
             messages.append("计费日期待填。")
-        fee = next((part for part in summary["types"] if part["type"] == DELIVERY_FEE_TYPE), None)
         rows.append({
             "tracking_number": code, "arrival_date": day, "date_source": source,
             "settlement_weight": _text(summary["settlement_weight"]), "pieces": summary["pieces"],
             "ronghui_amount": _text(summary["amount"]) if summary["settled"] else None,
-            "ronghui_delivery_fee": _text(fee["amount"]) if fee else None,
-            "ronghui_types": _type_view(summary["types"]), "to_pay_amount": _text(summary["to_pay"]),
+            **ronghui_fee_fields(summary["types"]), "to_pay_amount": _text(summary["to_pay"]),
             "driver_id": item.get("driver_id"), "driver_name": drivers.get(item.get("driver_id")),
             "settlement_id": item.get("settlement_id"), "draft_id": item.get("draft_id"),
             "draft_name": item.get("draft_name"), "item_revision": item.get("revision"),
@@ -787,9 +799,8 @@ def build_bill(*, arrivals: Sequence[Mapping[str, Any]],
             if method and original_method != method:
                 steps.insert(0, f"到货时为“{original_method}”，融辉当前为“{method}”，计费日期仍按首次到货日。")
             payable = (fee or ZERO) + value_total + extra if ready else None
-        site_fee = next((part["amount"] for part in summary["types"] if part["type"] == DELIVERY_FEE_TYPE), None)
-        row = {**base, "ronghui_delivery_fee": _text(site_fee), "status": "confirmed" if confirmed else "pending", "no_delivery_fee": no_fee,
-               "ronghui_amount": _text(summary["amount"]), "ronghui_types": _type_view(summary["types"]),
+        row = {**base, "status": "confirmed" if confirmed else "pending", "no_delivery_fee": no_fee,
+               "ronghui_amount": _text(summary["amount"]), **ronghui_fee_fields(summary["types"]),
                # 2026-12-06：详情里每个结算类型旁边显示融辉备注，分得清“付其他费用”里是拆托还是别的。
                "ronghui_remarks": summary["remarks"],
                "settled_on": summary["settled_on"],

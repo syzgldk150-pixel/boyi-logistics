@@ -120,7 +120,7 @@
       });
   }
 
-  function fill(row) {
+  function fill(row, siteFeeLabel) {
     return formDialog("人工填费", `<p data-waybill></p><p>派送费和增值费没有时填 0。未填完可暂存，填齐并保存后计入结算。</p>
       <div class="delivery-manual-grid">
         <label>派送费（元）<input name="delivery_fee" inputmode="decimal" autocomplete="off"></label>
@@ -129,8 +129,7 @@
         <label>其他增值费（元）<input name="extra_fee" inputmode="decimal" autocomplete="off"></label>
         <label>其他增值费原因<input name="extra_fee_reason" maxlength="200"></label>
       </div>`, "确定", (form) => {
-        form.querySelector("[data-waybill]").textContent = row.tracking_number + (row.ronghui_amount == null
-          ? " · 融辉暂无派送结算" : ` · 融辉实结 ${row.ronghui_amount} 元`);
+        form.querySelector("[data-waybill]").textContent = `${row.tracking_number} · ${siteFeeLabel}`;
         for (const field of form.elements) if (field.name) field.value = row[field.name] ?? "";
       }, (data) => {
         const patch = {};

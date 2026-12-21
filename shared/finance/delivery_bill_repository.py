@@ -30,6 +30,7 @@ from shared.finance.delivery_bills import (
     parse_rule_form,
     parse_settings,
     parse_value_added,
+    ronghui_fee_fields,
     segments_text,
 )
 from shared.finance.delivery_drafts import (
@@ -123,20 +124,24 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
 
         return self._read(read)
 
-    def delivery_items(self, tracking_numbers: Sequence[str]) -> dict[str, dict[str, Any]]:
+    def delivery_items(self, tracking_numbers: Sequence[str], *, include_settlement_details: bool = False) -> dict[str, dict[str, Any]]:
         codes = sorted({str(code) for code in tracking_numbers})
         if not codes:
             return {}
 
         def read(cursor: Any) -> dict[str, dict[str, Any]]:
             items: dict[str, dict[str, Any]] = {}
+            columns = _ITEM_COLUMNS + (", ronghui_detail_json" if include_settlement_details else "")
             for index in range(0, len(codes), 500):
                 chunk = codes[index:index + 500]
                 marks = ",".join(["%s"] * len(chunk))
-                cursor.execute(f"SELECT {_ITEM_COLUMNS} FROM finance_delivery_bill_items WHERE tracking_number IN ({marks})",
+                cursor.execute(f"SELECT {columns} FROM finance_delivery_bill_items WHERE tracking_number IN ({marks})",
                                tuple(chunk))
                 for row in fetchall(cursor):
-                    items[row["tracking_number"]] = self._item_view(row)
+                    item = self._item_view(row)
+                    if include_settlement_details:
+                        item["ronghui_types"] = _load(row["ronghui_detail_json"])
+                    items[row["tracking_number"]] = item
                 for code, owner in draft_owners(cursor, chunk).items():
                     if code in items:
                         items[code].update(draft_id=owner["id"], draft_name=owner["name"])
@@ -719,6 +724,10 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                                                    "delivery_fee", "value_added_total", "extra_fee", "extra_fee_reason",
                                                    "payable_total", "confirmed_by",
                                                    "confirmed_at", "assigned_by", "assigned_at", "revision")}
+                if draft_id is not None:
+                    # 扫码重开草稿使用保存的分项。司机未分组清单不加载额外明细。
+                    row["ronghui_detail_json"] = _load(row["ronghui_detail_json"])
+                    line.update(ronghui_fee_fields(row["ronghui_detail_json"]))
                 if row["status"] == "confirmed":
                     # 到付与生成结算单同一取法：确认时存下的融辉“派到付款”取反，只列出、不进应付（2026-12-08）。
                     to_pay = driver_to_pay(row)

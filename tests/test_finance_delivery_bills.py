@@ -19,6 +19,7 @@ from shared.finance.delivery_bills import (
     parse_extra_fee,
     parse_rule_form,
     parse_settings,
+    ronghui_fee_fields,
     segment_examples,
     select_delivery_rule,
     settlement_entries,
@@ -160,6 +161,20 @@ def test_split_fee_requires_reliable_weight_for_driver_only(weight, reason):
     assert blocked["delivery_fee"] is blocked["payable_total"] is None
     assert valid["can_confirm"] and bill["summary"]["blocked_count"] == 1
     assert bill["summary"]["payable_total"] == valid["payable_total"]
+
+
+def test_ronghui_fee_fields_distinguish_zero_missing_and_duplicate_groups():
+    entries = settlement_entries([
+        settle("R001", "付派送费", "9"), settle("R001", "付派送费", "-9"),
+        settle("R001", "付派送费折让", "-2"), settle("R001", "付仓储费收入", "26"),
+    ])
+    fields = ronghui_fee_fields(summarize_settlement(entries["R001"], [], [])["types"])
+    assert fields["ronghui_delivery_fee"] == "0.0000"
+    parts = fields["ronghui_types"]
+    assert parts[0]["count"] == 2 and len(parts) == 3
+    assert ronghui_fee_fields(parts[1:])["ronghui_delivery_fee"] is None
+    with pytest.raises(FinanceValidationError, match="分组重复"):
+        ronghui_fee_fields([*parts, parts[0]])
 
 
 def test_settlement_rows_fail_closed_on_changed_page():

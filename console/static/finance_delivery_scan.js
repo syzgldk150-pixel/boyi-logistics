@@ -132,7 +132,7 @@
     const manual = els.pricing?.value === "manual";
     els.driverNote.hidden = !manual && !chosenDriver()?.id;
     els.driverNote.textContent = manual
-      ? "接下来只查融辉实结。扫码后点“填写费用”，也可先保存待填单，切换方式不影响已扫单。"
+      ? "扫码后可查看融辉派送费和明细。点“填写费用”录入司机费用，也可先保存待填单。切换方式不影响已扫单。"
       : "按所选司机和首次到货日预览。无到货记录时按融辉结算日计费。";
   }
   els.pricing?.addEventListener("change", pricingHint);
@@ -415,10 +415,28 @@
       ? ` · ${row.delivery_rule_driver_id == null ? "默认" : "司机"}规则 ${row.delivery_rule_effective_from} 起` : "";
     return row.arrival_date ? `<p class="ds-hint">${esc(date + rule)}</p>` : "";
   }
+  // 两种录入方式都只展示平台“付派送费”，整票收入仍由财务核对。
   function siteFee(row) {
-    if (row.entry_source === "manual") return row.ronghui_amount == null ? "融辉暂无派送结算" : `融辉实结 ${money(units(row.ronghui_amount))} 元`;
-    if (row.no_delivery_fee || row.delivery_fee != null || row.ronghui_delivery_fee == null) return "";
-    return `融辉付给网点 ${money(units(row.ronghui_delivery_fee))} 元`;
+    const fee = units(row.ronghui_delivery_fee);
+    if (fee != null) return `融辉派送费 ${money(fee)} 元`;
+    if (row.ronghui_delivery_fee === null && Array.isArray(row.ronghui_types)) return "融辉暂无派送结算";
+    return "融辉派送费待核对";
+  }
+
+  function siteDetails(row, open) {
+    const label = esc(siteFee(row));
+    const parts = row.ronghui_types;
+    if (!Array.isArray(parts) || !parts.length) return `<p class="ds-hint">${label}</p>`;
+    return `<details class="ds-ronghui"${open ? " open" : ""}>
+      <summary><span>${label}</span><span class="ds-detail-link">明细</span></summary>
+      <dl>${parts.map((part) => {
+        const amount = units(part.amount);
+        const date = part.date ? (part.count > 1 ? "最近 " : "") + part.date : "";
+        const note = [part.count > 1 ? `${part.count} 笔` : "", date].filter(Boolean).join(" · ");
+        return `<div><dt>${esc(part.type)}${note ? `<small>${esc(note)}</small>` : ""}</dt>
+          <dd>${amount == null ? "待核对" : money(amount) + " 元"}</dd></div>`;
+      }).join("")}</dl>
+    </details>`;
   }
   function canAddManual(entry) {
     if (entry.manual || entry.row?.entry_source === "manual") return false;
@@ -443,6 +461,7 @@
     drawDrafts();
     let count = 0; let sum = 0n; let loading = 0; let missingFee = 0;
     const items = [];
+    const expanded = new Set([...els.list.querySelectorAll(".ds-ronghui[open]")].map((el) => el.closest("[data-ds-item]").dataset.dsItem));
     for (const entry of [...entries.values()].reverse()) { // 最新扫的在最上面
       const verdict = classify(entry, driver);
       const fee = entry.state === "row" ? units(entry.row.payable_total) : null;
@@ -457,7 +476,7 @@
         ${entry.state === "row" ? `<dl class="ds-amounts">${amountParts(entry.row).map(([label, value]) =>
           `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>
           ${pricingNote(entry.row)}
-          ${siteFee(entry.row) ? `<p class="ds-hint">${esc(siteFee(entry.row))}</p>` : ""}
+          ${siteDetails(entry.row, expanded.has(entry.code))}
           ${entry.row.extra_fee_reason ? `<p class="ds-extra-reason">其他增值费原因：${esc(entry.row.extra_fee_reason)}</p>` : ""}
           ${entry.editing && extraEditable(entry) ? extraForm(entry) : ""}` : ""}
         <div class="ds-item-sub"><span class="ds-tag" data-ok="${verdict.ok}">${esc(verdict.tag)}</span>
@@ -561,7 +580,7 @@
       stopCamera();
       draw();
       try {
-        const changes = await window.DeliveryManual.fill(entry.row);
+        const changes = await window.DeliveryManual.fill(entry.row, siteFee(entry.row));
         if (!changes || !Object.keys(changes).length) return;
         if (entry.saved || entry.stored) {
           const driver = chosenDriver();
@@ -834,6 +853,11 @@
         (key) => units(before[key]) === units(after[key]));
   }
 
+  // 重新查询时同时核对网点派费。最终的司机结算清单只核对司机金额和计费日期。
+  function sameQuote(before, after) {
+    return sameFees(before, after) && units(before.ronghui_delivery_fee) === units(after.ronghui_delivery_fee);
+  }
+
   // “先保存”只分配并确认，之后可在电脑上结算。
   async function process(settle) {
     let driver = chosenDriver();
@@ -886,11 +910,11 @@
         for (const [index, row] of data.manual_rows.entries()) {
           const entry = manual[index];
           const next = window.DeliveryManual.preview(row, entry.changes);
-          if (row.item_revision != null || !sameFees(entry.row, next)
+          if (row.item_revision != null || !sameQuote(entry.row, next)
               || ["to_pay_amount", "ronghui_amount", "settlement_weight"].some((key) => units(next[key]) !== units(entry.row[key]))) changed = true;
           entry.row = next;
         }
-        if (changed) throw new Error("人工单的日期、实结金额、重量或归属有变化，请重新核对。");
+        if (changed) throw new Error("人工单的日期、融辉派送费或实结金额、重量或归属有变化，请重新核对。");
         const saved = await window.DeliveryManual.store(request, driver, draft, data,
           manual.map((entry) => ({ tracking_number: entry.code, changes: entry.changes })));
         manualSaved = `人工填费已保存 ${manual.length} 单。`;
@@ -919,11 +943,12 @@
           const row = rows.get(code);
           entries.set(code, row ? { code, state: "row", row, snapshot: bill.snapshot_id }
             : { code, state: "absent", reason: "这次读取时已不在派件账单里" });
-          if (!row || !sameFees(preview.get(code), row) || !classify(entries.get(code), driver).ok) changed.push(code);
+          if (!row || !sameQuote(preview.get(code), row) || !classify(entries.get(code), driver).ok) changed.push(code);
         }
         if (changed.length) {
           els.result.dataset.tone = "warn";
           els.result.textContent = `${manualSaved}${changed.length} 单的计费日期、来源、金额或账单状态有变化（${changed.slice(0, 3).join("、")}）。已暂停，请核对最新列表后再提交。`;
+          els.result.scrollIntoView({ block: "center" });
           return false;
         }
         return true;

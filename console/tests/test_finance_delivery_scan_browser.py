@@ -200,7 +200,16 @@ def test_camera_scan_beeps_and_lists_code_with_driver_fee(browser):
         # 每单分开显示到付、派送费、增值费（2026-12-03）；派到付款 −300 显示为到付 300
         for part in ("到付", "300.00", "派送费", "17.75", "增值费", "12.00"):
             assert part in text, part
-        assert "到付 300.00 · 派送费 17.75 · 增值费 12.00" in page.inner_text("[data-ds-last]")
+        latest = page.inner_text("[data-ds-last]")
+        assert "到付 300.00 · 派送费 17.75 · 增值费 12.00" in latest
+        for summary in (text, latest):
+            assert "融辉派送费 40.50 元" in summary and "54.50" not in summary
+        details = _item(page, "R001").locator("details")
+        assert not details.get_by_text("付代收货款手续费").is_visible()
+        details.locator("summary").press("Enter")
+        assert details.get_by_text("付代收货款手续费").is_visible()
+        assert "付上楼费收入" in details.inner_text() and "54.50" not in details.inner_text()
+        assert page.inner_text("[data-ds-sum]") == "29.75"
         page.click("[data-ds-stop]")
         assert errors == []
 
@@ -717,7 +726,7 @@ def test_unpriced_history_shows_station_fee_and_excludes_payable(browser):
         page.press("[data-ds-manual] input", "Enter")
         page.wait_for_selector("[data-ds-manual-add]")
         text = _item(page, "SYN009").inner_text()
-        assert "融辉付给网点 25.00 元" in text and "待计算" in text and "12.00" in text
+        assert "融辉派送费 25.00 元" in text and "待计算" in text and "12.00" in text
         page.set_viewport_size({"width": 320, "height": 640})
         assert _item(page, "SYN009").locator(".ds-reason").bounding_box()["width"] >= 150
         assert page.inner_text("[data-ds-count]") == "0" and page.is_disabled("[data-ds-save]")
@@ -731,7 +740,14 @@ def test_manual_scan_and_auto_share_total_and_settlement(browser):
         code = "R00021818181"
         manual = {"tracking_number": code, "date_source": "settlement", "arrival_date": "2026-08-26",
                   "entry_source": "manual", "status": "pending", "delivery_fee": None, "value_added_total": None,
-                  "extra_fee": "0.0000", "ronghui_amount": "50.7000", "to_pay_amount": None, "payable_total": None}
+                  "extra_fee": "0.0000", "ronghui_amount": "50.7000", "ronghui_delivery_fee": "22.7000",
+                  "ronghui_types": [
+                      {"type": "付派送费", "amount": "22.7000", "count": 2, "date": "2026-08-27", "counted": True},
+                      {"type": "付仓储费收入", "amount": "26.0000", "count": 1, "date": "2026-09-05", "counted": True},
+                      {"type": "付回单服务费", "amount": "3.0000", "count": 1, "date": "2026-08-26", "counted": True},
+                      {"type": "付派送费折让", "amount": "-1.0000", "count": 1, "date": "2026-08-28", "counted": True},
+                      {"type": "收签收罚款", "amount": "-11.0000", "count": 1, "date": "2026-08-25", "counted": False},
+                  ], "to_pay_amount": None, "payable_total": None}
 
         def serve(route):
             action = urlparse(route.request.url).path.split("/")[-1]
@@ -757,10 +773,24 @@ def test_manual_scan_and_auto_share_total_and_settlement(browser):
         page.click("[data-ds-start]")
         page.evaluate(f"window.__barcode = '{code}'")
         page.wait_for_selector("[data-ds-fill]")
-        assert "融辉实结 50.70" in page.inner_text("[data-ds-last]")
+        card = _item(page, code)
+        for summary in (card.inner_text(), page.inner_text("[data-ds-last]")):
+            assert "融辉派送费 22.70 元" in summary and "50.70" not in summary
+        details = card.locator("details")
+        assert not details.get_by_text("付仓储费收入").is_visible()
+        details.locator("summary").click()
+        assert details.get_by_text("付仓储费收入").is_visible()
+        breakdown = details.inner_text()
+        for part in ("26.00", "付回单服务费", "3.00", "付派送费折让", "-1.00", "收签收罚款", "-11.00"):
+            assert part in breakdown
+        assert "50.70" not in breakdown and page.inner_text("[data-ds-sum]") == "0.00"
+        details.locator("summary").click()
+        assert not details.get_by_text("付仓储费收入").is_visible()
         assert "待填" in page.inner_text("[data-ds-last]") and page.inner_text("[data-ds-count]") == "0"
         assert page.is_enabled("[data-ds-save]") and page.is_disabled("[data-ds-go]")
         page.click("[data-ds-fill]")
+        dialog = page.inner_text(".delivery-manual")
+        assert "融辉派送费 22.70 元" in dialog and "50.70" not in dialog
         page.fill('.delivery-manual input[name="delivery_fee"]', "18.25")
         page.fill('.delivery-manual input[name="value_added_total"]', "0")
         page.click('.delivery-manual button[type="submit"]')
@@ -781,6 +811,37 @@ def test_manual_scan_and_auto_share_total_and_settlement(browser):
         assert not errors
 
 
+def test_manual_save_rechecks_station_fee_even_when_income_total_is_unchanged(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        def query(route):
+            posts.append(("query", route.request.post_data_json))
+            fee, storage = ("20", "12") if len(posts) == 1 else ("24", "8")
+            row = {"tracking_number": "MAN777", "entry_source": "manual", "arrival_date": "2026-09-01",
+                   "date_source": "arrival", "delivery_fee": None, "value_added_total": None, "extra_fee": "0",
+                   "ronghui_amount": "32", "ronghui_delivery_fee": fee, "ronghui_types": [
+                       {"type": "付派送费", "amount": fee, "date": "2026-09-01", "count": 1, "counted": True},
+                       {"type": "付仓储费收入", "amount": storage, "date": "2026-09-01", "count": 1, "counted": True},
+                   ]}
+            data = {"manual_rows": [row], "snapshot_id": f"manual-{len(posts)}", "preview_driver_id": 3}
+            route.fulfill(json={"ok": True, "data": data})
+
+        page.route("**/finance/delivery-bills/query", query)
+        page.select_option("[data-ds-driver]", "3")
+        page.select_option("[data-ds-pricing]", "manual")
+        page.fill("[data-ds-manual] input", "MAN777")
+        page.press("[data-ds-manual] input", "Enter")
+        page.wait_for_selector("[data-ds-save]:enabled")
+        assert "融辉派送费 20.00 元" in _item(page, "MAN777").inner_text()
+        page.click("[data-ds-save]")
+        page.wait_for_selector("[data-ds-result][data-tone='error']")
+        assert "重新核对" in page.inner_text("[data-ds-result]")
+        assert [action for action, _ in posts] == ["query", "query"]
+        assert "融辉派送费 24.00 元" in _item(page, "MAN777").inner_text()
+        assert not errors
+
+
 def test_manual_pending_draft_can_resume_and_confirm_zero(browser):
     posts = []
     context, page, errors = _open(browser, posts)
@@ -788,8 +849,11 @@ def test_manual_pending_draft_can_resume_and_confirm_zero(browser):
         draft = {"id": 41, "name": "十二月外调", "revision": 1, "item_count": 0}
         row = {"tracking_number": "MAN123", "date_source": "arrival", "arrival_date": "2026-12-09",
                "entry_source": "manual", "delivery_fee": None, "value_added_total": None,
-               "extra_fee": "0.0000", "ronghui_amount": None, "payable_total": None, "manual_pending": True,
-               "revision": 1}
+               "extra_fee": "0.0000", "ronghui_amount": "9.0000", "ronghui_delivery_fee": "0.0000",
+               "ronghui_types": [
+                   {"type": "付派送费", "amount": "0.0000", "date": "2026-12-09", "count": 1, "counted": True},
+                   {"type": "付卸货费", "amount": "9.0000", "date": "2026-12-10", "count": 1, "counted": True},
+               ], "payable_total": None, "manual_pending": True, "revision": 1}
 
         def serve(route):
             parsed = urlparse(route.request.url)
@@ -827,7 +891,13 @@ def test_manual_pending_draft_can_resume_and_confirm_zero(browser):
         page.select_option("[data-ds-draft]", "")
         page.wait_for_selector("[data-ds-fill]", state="detached")
         page.select_option("[data-ds-draft]", "41")
+        page.wait_for_selector("[data-ds-fill]")
+        card = _item(page, "MAN123")
+        assert "融辉派送费 0.00 元" in card.inner_text() and "融辉暂无派送结算" not in card.inner_text()
+        card.locator("details summary").click()
+        assert "付卸货费" in card.inner_text() and "9.00" in card.inner_text()
         page.click("[data-ds-fill]")
+        assert "融辉派送费 0.00 元" in page.inner_text(".delivery-manual")
         page.fill('.delivery-manual input[name="delivery_fee"]', "0")
         page.fill('.delivery-manual input[name="value_added_total"]', "8")
         page.click('.delivery-manual button[type="submit"]')
@@ -835,6 +905,7 @@ def test_manual_pending_draft_can_resume_and_confirm_zero(browser):
         edits = next(body for action, body in posts if action == "driver-edits")
         assert edits["draft_id"] == 41 and edits["draft_revision"] == 2
         assert edits["items"][0]["changes"] == {"delivery_fee": "0", "value_added_total": "8"}
+        assert "融辉派送费 0.00 元" in card.inner_text()
         assert page.inner_text("[data-ds-sum]") == "8.00" and not errors
 
 
@@ -845,7 +916,8 @@ def test_manual_retry_without_platform_data_and_partial_mixed_save(browser):
     with context:
         code = "MAN8899"
         manual = {"tracking_number": code, "entry_source": "manual", "arrival_date": None, "date_source": None,
-                  "ronghui_amount": None, "delivery_fee": None, "value_added_total": None, "extra_fee": "0",
+                  "ronghui_amount": None, "ronghui_delivery_fee": None, "ronghui_types": [],
+                  "delivery_fee": None, "value_added_total": None, "extra_fee": "0",
                   "payable_total": None, "problems": ["融辉暂无付派送费。", "计费日期待填。"]}
         attempts, stored = [], []
 
@@ -875,6 +947,8 @@ def test_manual_retry_without_platform_data_and_partial_mixed_save(browser):
         page.press("[data-ds-manual] input", "Enter")
         page.wait_for_selector("[data-ds-fill]")
         assert "融辉暂无派送结算" in _item(page, code).inner_text()
+        assert "融辉派送费 0.00" not in _item(page, code).inner_text()
+        assert _item(page, code).locator("details").count() == 0
         assert page.is_disabled("[data-ds-go]") and page.inner_text("[data-ds-count]") == "0"
         page.click("[data-ds-fill]")
         for field, value in (("arrival_date", "2026-08-26"), ("delivery_fee", "18.5"), ("value_added_total", "0.5")):

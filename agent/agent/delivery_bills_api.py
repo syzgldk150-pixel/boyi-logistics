@@ -362,15 +362,16 @@ def create_delivery_bills_router(
                 inputs = snapshot.inputs
                 with snapshot.lock:
                     repository = finance()
+                    saved_items = repository.delivery_items(codes, include_settlement_details=True)
                     fresh = build_bill(arrivals=inputs["arrivals"],
                                        settlements=inputs["settlements"], known_arrivals=inputs["known"],
                                        delivery_methods=inputs["delivery_methods"],
                                        missing_dates=inputs["missing_dates"], settings=inputs["settings"],
                                        rules=repository.delivery_rules(),
-                                       items=as_unconfirmed(repository.delivery_items(codes)), codes=codes,
+                                       items=as_unconfirmed(saved_items), codes=codes,
                                        drivers=repository.delivery_driver_names())
                     rebuild(snapshot)
-                    rows, results = refresh_plan(codes, snapshot.bill["rows"], fresh["rows"])
+                    rows, results = refresh_plan(codes, snapshot.bill["rows"], fresh["rows"], saved_items=saved_items)
                     reasons = {r["tracking_number"]: r["reason"] for r in snapshot.bill["missing_in_arrival"] if r.get("reason")}
                     absent = {r["tracking_number"]: r["reason"] for r in snapshot.bill["codes"]["absent"]}
                     absent.update({r["tracking_number"]: "融辉大祥S站尚未结算这单的付派送费。"
