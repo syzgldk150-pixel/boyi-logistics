@@ -4,7 +4,7 @@ import json
 import os
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -639,12 +639,14 @@ def test_rule_type_options_come_from_ronghui_with_recent_amounts(browser):
         assert errors == []
 
 
-def _draft_shots(page, name):
+def _draft_shots(page, name, *, focus=None):
     if not os.getenv("DRAFT_SHOTS"):
         return
     for width, height in ((1440, 900), (720, 450), (667, 375), (390, 844), (320, 740)):
         page.set_viewport_size({"width": width, "height": height})
-        if page.locator("[data-draft-search-input]").is_visible():
+        if focus is not None:
+            focus.scroll_into_view_if_needed()
+        elif page.locator("[data-draft-search-input]").is_visible():
             page.locator("[data-draft-search-input]").scroll_into_view_if_needed()
         page.screenshot(path=str(Path(os.environ["DRAFT_SHOTS"]) / f"{name}-{width}.png"))
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -722,6 +724,122 @@ def test_draft_search_preserves_selection_and_settles_entire_draft(browser):
         assert action == "driver-settlements" and body["draft_id"] == 8 and body["draft_revision"] == 2
         assert body["items"] == [{"tracking_number": "R001", "revision": 3}, {"tracking_number": "AB003", "revision": 4}]
         assert not errors
+
+
+def _download_draft_pdf(page):
+    # 保留真实 PDF 渲染与下载，另核对传入版式的数据（PDF 页是位图）。
+    page.evaluate("""() => {
+      const download = window.BoyiTablePdf.download;
+      window.BoyiTablePdf.download = (spec, name) => { window.draftSpec = spec; return download(spec, name); };
+    }""")
+    with page.expect_download(timeout=15000) as event:
+        page.click("[data-db-draft-export=pdf]")
+    assert event.value.suggested_filename.endswith(".pdf")
+    assert event.value.path().read_bytes().startswith(b"%PDF-")
+    spec = page.evaluate("window.draftSpec")
+    assert "草稿" in spec["title"] and "融辉实结" not in str(spec)
+    return spec
+
+
+def test_export_unpriced_draft_includes_all_rows_without_settling(browser):
+    """待填草稿可直接导出。勾选、搜索、金额为零都不会漏单，正式结算仍然禁用。"""
+    from console.services.delivery_draft_export import delivery_draft_xlsx
+
+    posts, queries = [], []
+    context, page, errors = _open(browser, posts)
+    draft = {"id": 8, "name": "待核对", "revision": 2, "item_count": 111}
+    manual = [{**CANDIDATES["confirmed"][0], "tracking_number": f"SYN{i:04}", "entry_source": "manual",
+               "date_source": "arrival", "delivery_fee": None, "value_added_total": None, "payable_total": None,
+               "extra_fee_reason": None, "manual_pending": True, "ronghui_amount": "8642.3000"}
+              for i in range(111)]
+    totals = dict(count=0, delivery="0", value_added="0", extra="0", payable="0", to_pay="0")
+    data = {**CANDIDATES, "drafts": [draft], "manual_pending": manual, "confirmed": [], "pending": [], "totals": totals}
+    workbook = delivery_draft_xlsx(data, draft)
+
+    def serve(route):
+        params = parse_qs(urlparse(route.request.url).query)
+        queries.append((route.request.method, params))
+        if params.get("export") == ["xlsx"]:
+            return route.fulfill(content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                 body=workbook)
+        result = data if "draft_id" in params else {**data, "manual_pending": []}
+        return route.fulfill(json={"ok": True, "data": result})
+
+    with context:
+        page.route("**/driver-settlements/candidates?*", serve)
+        driver = {**DRIVER, "unsettled_confirmed": 0, "unsettled_payable": "0", "unconfirmed": len(manual)}
+        page.route("**/finance/delivery-bills/drivers", lambda r: r.fulfill(json={"ok": True, "data": {"drivers": [driver]}}))
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.wait_for_selector("[data-db-draft]")
+        assert not page.locator("[data-db-draft-export]").count()
+        page.select_option("[data-db-draft]", "8")
+        page.wait_for_selector("[data-db-draft-action=remove]")
+        tools = page.locator(".db-grid-tools:has([data-db-draft-action=remove])")
+        actions = tools.locator("[data-db-draft-action=remove], [data-db-manual-batch], [data-db-manual], [data-db-draft-export]")
+        assert actions.count() == 5
+        assert len(set(actions.evaluate_all("buttons => buttons.map(b => b.offsetTop)"))) == 1
+        _draft_shots(page, "draft-export", focus=tools)
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.check("[data-db-choose=SYN0000]")
+        page.click("[data-draft-search-open]")
+        page.fill("[data-draft-search-input]", "SYN0110")
+        assert page.locator("[data-db-line]:visible").count() == 1
+        assert page.is_disabled("[data-db-settle]")
+        assert "已选 1 单（待填 1 单，可结算 0 单）" in page.inner_text(".db-settle-bar")
+        page.locator("[data-db-line]:visible [data-db-cell=delivery_fee]").dblclick()
+        assert page.locator("[data-db-draft-export]:disabled").count() == 2
+        page.click("[data-db-grid-cancel]")
+        with page.expect_download() as event:
+            page.click("[data-db-draft-export=xlsx]")
+        assert event.value.suggested_filename.endswith(".xlsx") and event.value.path().read_bytes() == workbook
+        scope = {"driver_id": ["3"], "draft_id": ["8"]}
+        assert queries[-1] == ("GET", {**scope, "export": ["xlsx"], "item_count": ["111"], "draft_revision": ["2"]})
+        spec = _download_draft_pdf(page)
+        assert queries[-1] == ("GET", scope)
+        assert [row[1]["text"] for row in spec["rows"]] == [line["tracking_number"] for line in manual]
+        assert spec["rows"][0][2]["sub"] == "首次到货日"
+        assert all(row[5:7] == ["待填", "待填"] and row[8] == "待填" for row in spec["rows"])
+        assert spec["totals"][8:] == ["0.00", "0.00"] and "8642" not in str(spec).replace(",", "")
+        assert page.is_checked("[data-db-choose=SYN0000]") and page.is_disabled("[data-db-settle]")
+        assert not posts and not errors
+
+
+def test_ungrouped_export_preserves_zero_and_reports_changed_rows(browser):
+    posts, queries = [], []
+    context, page, errors = _open(browser, posts)
+    confirmed = {**CANDIDATES["confirmed"][0], "delivery_fee": "0", "payable_total": "12", "entry_source": "manual",
+                 "date_source": "manual", "extra_fee_reason": None}
+    manual = {**confirmed, "tracking_number": "SYN999", "manual_pending": True, "delivery_fee": "35",
+              "value_added_total": None, "payable_total": None}
+    data = {**CANDIDATES, "manual_pending": [manual], "confirmed": [confirmed],
+            "totals": {**CANDIDATES["totals"], "delivery": "0", "extra": "0", "payable": "12"}}
+
+    def serve(route):
+        params = parse_qs(urlparse(route.request.url).query)
+        queries.append((route.request.method, params))
+        if "export" in params:
+            return route.fulfill(status=409, json={"ok": False, "message": "运单已变化，请重新核对。"})
+        return route.fulfill(json={"ok": True, "data": data})
+
+    with context:
+        page.route("**/driver-settlements/candidates?*", serve)
+        page.click("[data-db-open-drivers]")
+        page.click("[data-db-driver='3']")
+        page.locator("[data-db-cand-start]").evaluate("el => el.value = '2026-11-01'")
+        page.locator("[data-db-cand-end]").evaluate("el => el.value = '2026-11-30'")
+        page.click("[data-db-cand-apply]")
+        page.click("[data-db-draft-export=xlsx]")
+        page.get_by_text("运单已变化，请重新核对。").first.wait_for()
+        scope = {"driver_id": ["3"], "start": ["2026-11-01"], "end": ["2026-11-30"]}
+        assert queries[-1] == ("GET", {**scope, "export": ["xlsx"], "item_count": ["2"]})
+        assert page.is_enabled("[data-db-draft-export=xlsx]")
+        spec = _download_draft_pdf(page)
+        assert queries[-1] == ("GET", scope)
+        assert [row[1]["text"] for row in spec["rows"]] == ["SYN999", "R001"]
+        assert spec["rows"][0][5:7] == ["35.00", "待填"] and spec["rows"][1][5] == "0.00"
+        assert spec["totals"][5:] == ["0.00", "12.00", "0.00", "12.00", "300.00"]
+        assert not posts and not errors
 
 
 def test_existing_confirmations_can_be_grouped_and_released(browser):

@@ -13,12 +13,14 @@
 from __future__ import annotations
 
 import re
+from decimal import InvalidOperation
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import quote
 
 from console.app_support import current_admin_user
+from console.services.delivery_draft_export import delivery_draft_xlsx
 from shared.finance.delivery_bills import MAX_SPAN_DAYS, ROUNDINGS, STATION_NAME
 
 _BASE = "/internal/v1/admin/finance/delivery-bills"
@@ -120,6 +122,17 @@ class FinanceDeliveryBillsServiceMixin:
                     return
                 if value:
                     params[key] = value
+            if action == "candidates" and query and "export" in query:
+                # 导出参数仅供 Console 核对，不进入签名查询或任何写入路径。
+                count = (query.get("item_count") or [""])[0]
+                revision = (query.get("draft_revision") or [""])[0]
+                if (query["export"] != ["xlsx"] or "driver_id" not in params or not _ID.fullmatch(count)
+                        or any(len(values) != 1 for values in query.values())
+                        or ("draft_id" in params and not _ID.fullmatch(revision))
+                        or ("draft_id" not in params and "draft_revision" in query)):
+                    self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error_code": "INVALID_QUERY",
+                                                                      "message": "请重新打开司机结算后导出。"})
+                    return
             suffix = "/driver-settlements" + ("/candidates" if action == "candidates" else "")
             endpoint = suffix + ("?" + "&".join(f"{key}={value}" for key, value in params.items()) if params else "")
         elif action == "settlement":
@@ -132,7 +145,34 @@ class FinanceDeliveryBillsServiceMixin:
         else:
             endpoint = {"rules": "/rules", "settings": "/settings", "drivers": "/drivers"}[action]
         result = self._agent_request("GET", _BASE + endpoint, timeout=15, console_principal=principal)
+        if action == "candidates" and query and "export" in query and result.get("ok"):
+            self._export_delivery_draft(handler, result.get("data"), params, int(count), int(revision) if revision else None)
+            return
         self._delivery_reply(handler, result, "派件账单设置读取失败，请稍后重试。")
+
+    def _export_delivery_draft(self, handler, data, params, count, revision):
+        try:
+            changed = (data["driver"]["id"] != int(params["driver_id"])
+                       or len(data["manual_pending"]) + len(data["confirmed"]) != count)
+            draft = None
+            if "draft_id" in params:
+                draft = next((d for d in data["drafts"] if d["id"] == int(params["draft_id"])), None)
+                changed = changed or not draft or draft["revision"] != revision or draft["item_count"] != count
+            if changed or not count:
+                message = "运单或草稿已变化，请重新打开后核对。" if changed else "没有可导出的运单。"
+                self._send_json(handler, HTTPStatus.CONFLICT, {"ok": False, "error_code": "DELIVERY_DRAFT_CHANGED",
+                                                               "message": message})
+                return
+            payload = delivery_draft_xlsx(data, draft)
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            self._send_json(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error_code": "DELIVERY_DRAFT_INVALID",
+                                                              "message": "结算草稿数据不完整，请重新读取后核对。"})
+            return
+        filename = quote(f"司机结算草稿_{data['driver']['name']}.xlsx", safe="")
+        self._send_bytes(
+            handler, HTTPStatus.OK, payload, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            cache_control="no-store", extra_headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+        )
 
     def _handle_delivery_bills_post(self, handler: BaseHTTPRequestHandler, action: str, item_id: str | None = None) -> None:
         if action == "rules/retire":

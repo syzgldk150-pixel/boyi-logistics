@@ -251,6 +251,14 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
 }
 
 .db-date-edit:not([hidden]), .db-grid-tools:not([hidden]) { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.db-draft-downloads { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+@media (max-width: 639px) {
+  .db-drivers .db-driver-actions:not([hidden]), .db-draft-downloads {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch;
+  }
+  .db-draft-downloads { grid-column: 1 / -1; margin-inline-start: 0; }
+  .db-driver-actions .ghost-btn { height: auto; white-space: normal; padding: 6px 8px; }
+}
 .db-date-edit .db-error { flex-basis: 100%; }
 .db-date-edit .pb-field { max-width: 100%; }
 .db-drivers [data-db-cell] { cursor: text; }

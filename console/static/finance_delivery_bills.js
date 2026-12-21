@@ -1087,6 +1087,13 @@
         <small>${driver.service_role === "pickup" ? "仅接货" : (driver.service_role === "delivery" ? "仅派件" : "派件和接货") + (driver.own_rule_count ? " · 单独派送费规则" : " · 默认派送费规则")}</small></button></li>`).join("")}</ul>`
         : '<p class="db-hint">还没有司机。在账单里勾选单后点“分给司机”，或在下面新增。</p>';
     }
+    function candidateQuery(id, draftId) {
+      const query = new URLSearchParams({ driver_id: String(id) });
+      if (draftId) query.set("draft_id", String(draftId));
+      if (range.start) query.set("start", range.start);
+      if (range.end) query.set("end", range.end);
+      return query;
+    }
     async function openDriver(id, draftId = id === current ? activeDraft?.id : null) {
       const readId = ++driverRead;
       if (id !== current || (draftId || null) !== (activeDraft?.id || null)) {
@@ -1099,10 +1106,7 @@
       const driver = drivers.find((item) => item.id === id);
       mainBox.innerHTML = '<div class="pb-empty" data-kind="loading"><b>正在读取…</b></div>';
       try {
-        const query = new URLSearchParams({ driver_id: String(id) });
-        if (draftId) query.set("draft_id", String(draftId));
-        if (range.start) query.set("start", range.start);
-        if (range.end) query.set("end", range.end);
+        const query = candidateQuery(id, draftId);
         const [data, history] = await Promise.all([
           request(`/finance/delivery-bills/driver-settlements/candidates?${query}`),
           request(`/finance/delivery-bills/driver-settlements?driver_id=${id}`)]);
@@ -1132,7 +1136,11 @@
         toPay: rows.reduce((sum, row) => sum + units(row.to_pay_amount ?? 0), 0n) };
     }
     // 到付是司机代收的到付款，只列出、不进应付（与结算单一致）。
-    const settleBarText = (totals) => `已选 <b>${totals.count}</b> 单，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元，到付 <b>${esc(money(fromUnits(totals.toPay)))}</b> 元（只列出，不进应付）`;
+    function settleBarText(totals) {
+      const pending = chosen.size - totals.count;
+      const selection = pending ? `已选 <b>${chosen.size}</b> 单（待填 ${pending} 单，可结算 ${totals.count} 单）` : `已选 <b>${totals.count}</b> 单`;
+      return `${selection}，应付 <b>${esc(money(fromUnits(totals.payable)))}</b> 元，到付 <b>${esc(money(fromUnits(totals.toPay)))}</b> 元（只列出，不进应付）`;
+    }
     function draftOptions() {
       return (candidates.drafts || []).map((draft) => `<option value="${draft.id}" ${draft.id === activeDraft?.id ? "selected" : ""}>${esc(draft.name)} · ${draft.item_count} 单</option>`).join("");
     }
@@ -1186,22 +1194,26 @@
           ${canManage ? `<button type="button" class="ghost-btn" data-db-draft-action="create">新建草稿</button>
             ${activeDraft ? '<button type="button" class="pb-link" data-db-draft-action="rename">重命名</button><button type="button" class="pb-link" data-db-draft-action="delete">删除草稿</button>' : ""}` : ""}
         </div>
-        ${activeDraft ? '<p class="db-hint">这份草稿可以在手机上继续扫码。核对金额后整份结算，移出的单保留在未分组中。</p>' : `
+        ${activeDraft ? '<p class="db-hint">可继续扫码。导出整份草稿，包含待填单。移出的单保留在未分组中。</p>' : `
         <div class="db-cand-filter">
           <label class="pb-field">计费日期 <input type="date" data-db-cand-start data-date-range-end="[data-db-cand-end]" value="${esc(range.start)}"><input type="date" data-db-cand-end value="${esc(range.end)}"></label>
           <button type="button" class="ghost-btn" data-db-cand-apply>筛选</button>
-          <span class="db-hint">按计费日期筛选未分组运单，可勾选后归入草稿。</span>
+          <span class="db-hint">按计费日期筛选未分组运单。导出当前列表，包含待填单。</span>
         </div>`}
-        ${canManage && lines.length ? `<div class="db-draft-tools">
-          ${activeDraft ? '<button type="button" class="ghost-btn" data-db-draft-action="remove">移出所选</button>' : `
-            <button type="button" class="ghost-btn" data-db-draft-action="save">将所选存为新草稿</button>
-            ${candidates.drafts?.length ? `<label class="pb-field">追加到<select data-db-add-to aria-label="追加到草稿"><option value="">选择已有草稿</option>${draftOptions()}</select></label>
-            <button type="button" class="ghost-btn" data-db-draft-action="add">加入所选单</button>` : ""}`}
+        ${canManage && !activeDraft && lines.length ? `<div class="db-draft-tools">
+          <button type="button" class="ghost-btn" data-db-draft-action="save">将所选存为新草稿</button>
+          ${candidates.drafts?.length ? `<label class="pb-field">追加到<select data-db-add-to aria-label="追加到草稿"><option value="">选择已有草稿</option>${draftOptions()}</select></label>
+            <button type="button" class="ghost-btn" data-db-draft-action="add">加入所选单</button>` : ""}
         </div>` : ""}
-        ${canManage ? `<div class="db-grid-tools">
-          ${deliveryDriver(driver) ? '<button type="button" class="ghost-btn" data-db-manual-batch>批量人工填费</button><button type="button" class="ghost-btn" data-db-manual>新增结算行</button>' : ""}
+        ${canManage || lines.length ? `<div class="db-grid-tools db-driver-actions">
+          ${canManage && activeDraft && lines.length ? '<button type="button" class="ghost-btn" data-db-draft-action="remove">移出所选</button>' : ""}
+          ${canManage && deliveryDriver(driver) ? '<button type="button" class="ghost-btn" data-db-manual-batch>批量人工填费</button><button type="button" class="ghost-btn" data-db-manual>新增结算行</button>' : ""}
           ${superAdmin ? '<button type="button" class="ghost-btn" data-db-reprice>重算这位司机的派费</button>' : ""}
+          ${lines.length ? `<div class="db-draft-downloads" role="group" aria-label="导出全部 ${lines.length} 单，含待填单">
+            <button type="button" class="ghost-btn" data-db-draft-export="xlsx">导出 Excel</button>
+            <button type="button" class="ghost-btn" data-db-draft-export="pdf">导出 PDF</button>
           </div>` : ""}
+        </div>` : ""}
         <div class="db-cand-head"><h4>可结算：已确认、还没结算（${candidates.confirmed.length} 单，合计 ${esc(money(candidates.totals.payable))} 元${candidates.totals.to_pay != null ? `，到付 ${esc(money(candidates.totals.to_pay))} 元` : ""}）</h4>
           ${activeDraft && lines.length ? '<div data-draft-search></div>' : ""}
           ${canManage && candidates.confirmed.length ? `<button type="button" class="ghost-btn" data-db-refresh-amounts title="按融辉最新结算明细和当前派送费规则重算所选单，其他增值费照旧">刷新金额</button>` : ""}</div>
@@ -1498,6 +1510,56 @@
       } catch (error) { gridError(error.message); }
       finally { gridBusy = false; table.inert = false; controls().forEach((button) => { button.disabled = false; }); }
     }
+    // 导出重新读取已保存的结算行。搜索和勾选不改变导出范围，也不触发确认或结算。
+    async function exportDraft(button, driver) {
+      const readId = driverRead;
+      const draft = activeDraft;
+      const count = gridRows().length;
+      const query = candidateQuery(current, draft?.id);
+      const url = "/finance/delivery-bills/driver-settlements/candidates?";
+      const name = `司机结算草稿_${driver.name}_${draft?.name || "未分组运单"}`.replace(/[\\/:*?"<>|]/g, "_");
+      const stillOpen = () => readId === driverRead && els.drivers.open && !opened.size;
+      driverError("");
+      window.BoyiFeedback.buttonBusy(button, true, "导出中…");
+      try {
+        if (button.dataset.dbDraftExport === "xlsx") {
+          query.set("export", "xlsx");
+          query.set("item_count", String(count));
+          if (draft) query.set("draft_revision", String(draft.revision));
+          const response = await fetch(url + query, { credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" } });
+          if (!response.ok || !response.headers.get("Content-Type")?.includes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) {
+            const error = await response.json().catch(() => ({}));
+            throw new Error(error.message || "未取得 Excel 文件，请重新打开草稿后重试。");
+          }
+          const blob = await response.blob();
+          if (!stillOpen()) return;
+          if (!blob.size) throw new Error("Excel 文件为空，请重试。");
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          link.download = name + ".xlsx";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+        } else {
+          const data = await request(url + query);
+          if (!stillOpen()) return;
+          const latest = data.drafts?.find((item) => item.id === draft?.id);
+          if (data.driver?.id !== driver.id || gridRows(data).length !== count ||
+              (draft && (latest?.revision !== draft.revision || latest.item_count !== count))) {
+            throw new Error("结算列表已变化，请重新打开核对后导出。");
+          }
+          await window.BoyiTablePdf.download(window.BoyiDeliverySettlementPdf.draftSpec(data, latest), name + ".pdf");
+        }
+        if (stillOpen()) tell(`已导出 ${count} 单，未生成正式结算单。`);
+      } catch (error) {
+        if (!stillOpen()) return;
+        const message = error instanceof TypeError ? "导出失败，请检查网络并重新打开草稿。" : error.message;
+        driverError(message);
+        tell(message, "error");
+      } finally {
+        window.BoyiFeedback.buttonBusy(button, false);
+        if (opened.size && button.isConnected) { button.disabled = true; button.dataset.gridLock = ""; }
+      }
+    }
     async function changeDraft(action, button) {
       if (draftBusy || !canManage || !candidates) return;
       const id = current;
@@ -1560,6 +1622,7 @@
         if (button.matches("[data-db-grid-save]")) { await saveGrid(); return; }
         if (button.matches("[data-db-grid-cancel]")) { if (!gridBusy) cancelGrid(); return; }
         if (opened.size) return;
+        if (button.dataset.dbDraftExport) { await exportDraft(button, driver || candidates.driver); return; }
         if (button.matches("[data-db-reprice]")) {
           await previewReprice(current);
         } else if (button.matches("[data-db-driver-profile]")) {

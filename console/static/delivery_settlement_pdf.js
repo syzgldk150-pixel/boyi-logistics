@@ -1,5 +1,5 @@
 // 派件运费结算单 PDF（2026-12-03 用户定）：派件账单“司机结算”的结算单明细与手机扫码分单结算页共用。
-// 数据是 GET /finance/delivery-bills/driver-settlements/{id} 返回的结算单快照，这里只排版、不计算；
+// 正式单用已生成的结算快照，核对草稿用 candidates 返回的待填、已确认行和已确认合计。这里只排版。
 // 到付是司机代收的到付款，只列出、不进应付，是否抵扣由人工决定（迁移 099 之前的结算单显示“未记录”）。
 // 排版与生成 PDF 由 static/table_pdf.js 完成。
 (function () {
@@ -29,8 +29,50 @@
 
   function dateSource(row) {
     if (row.date_source === "settlement") return "融辉结算日";
+    if (row.date_source === "arrival") return "首次到货日";
     if (row.date_source === "manual" || row.entry_source === "manual") return "人工指定";
-    return row.date_source === "arrival" ? "首次到货日" : "原记录";
+    return "原记录";
+  }
+
+  const COLUMNS = [{ label: "序号", width: 0.6, align: "right" }, { label: "单号", width: 1.7 }, { label: "计费日期", width: 1.3 },
+    { label: "件数", width: 0.7, align: "right" }, { label: "结算重量", width: 1.1, align: "right" },
+    { label: "派送费", width: 1, align: "right" }, { label: "增值费", width: 1, align: "right" },
+    { label: "其他增值费", width: 1.6, align: "right" }, { label: "应付合计", width: 1.1, align: "right" },
+    { label: "到付", width: 1, align: "right" }];
+
+  function lineCells(line, index, draft) {
+    const pending = draft && line.manual_pending;
+    const amount = (value) => pending && value == null ? "待填" : money(value);
+    return [String(index + 1), draft ? { text: line.tracking_number, sub: pending ? "待填" : "已确认" } : line.tracking_number,
+      { text: line.arrival_date ?? "待填", sub: line.arrival_date ? dateSource(line) : "" },
+      String(line.pieces ?? "—"), line.settlement_weight == null ? "—" : `${weight(line.settlement_weight)} kg`,
+      amount(line.delivery_fee), amount(line.value_added_total), { text: money(line.extra_fee ?? 0), sub: line.extra_fee_reason || "" },
+      amount(line.payable_total), toPay(line.to_pay_amount)];
+  }
+
+  function draftSpec(data, draft) {
+    const pending = data.manual_pending;
+    const lines = [...pending, ...data.confirmed];
+    const totals = data.totals;
+    if (!lines.length || totals?.count !== data.confirmed.length ||
+        new Set(lines.map((line) => line.tracking_number)).size !== lines.length ||
+        lines.some((line) => !line.tracking_number) ||
+        ["delivery", "value_added", "extra", "payable", "to_pay"].some((key) => !NUMERIC.test(String(totals[key])))) {
+      throw new Error("草稿明细或合计不完整，请重新打开核对。");
+    }
+    return {
+      title: "派件运费结算草稿",
+      status: { text: "仅供核对", tone: "warn" },
+      facts: [["司机", data.driver.name], ["草稿", draft?.name || "未分组运单"],
+        ["单数", `共 ${lines.length} 单`], ["进度", `已确认 ${data.confirmed.length} 单，待填 ${pending.length} 单`]],
+      columns: COLUMNS,
+      rows: lines.map((line, index) => lineCells(line, index, true)),
+      totals: ["", "已确认合计", "", "", "", money(totals.delivery), money(totals.value_added), money(totals.extra),
+        money(totals.payable), toPay(totals.to_pay)],
+      notes: ["合计只包含已确认的运单。待填表示尚未录入，0.00 表示已填零元。到付单列，不计入应付。",
+        "本表供核对使用，未生成正式结算单。金额单位为元。"],
+      footer: `博益物流 · 派件运费结算草稿 · 仅供核对 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+    };
   }
 
   function spec(data) {
@@ -45,15 +87,8 @@
       title: "派件运费结算单",
       status: { text: label, tone },
       facts,
-      columns: [{ label: "序号", width: 0.6, align: "right" }, { label: "单号", width: 1.7 }, { label: "计费日期", width: 1.3 },
-        { label: "件数", width: 0.7, align: "right" }, { label: "结算重量", width: 1.1, align: "right" },
-        { label: "派送费", width: 1, align: "right" }, { label: "增值费", width: 1, align: "right" },
-        { label: "其他增值费", width: 1.6, align: "right" }, { label: "应付合计", width: 1.1, align: "right" },
-        { label: "到付", width: 1, align: "right" }],
-      rows: (data.lines || []).map((line, index) => [String(index + 1), line.tracking_number, { text: line.arrival_date, sub: dateSource(line) },
-        String(line.pieces ?? "—"), `${weight(line.settlement_weight)} kg`, line.delivery_fee == null ? "—" : money(line.delivery_fee),
-        money(line.value_added_total), { text: money(line.extra_fee ?? 0), sub: line.extra_fee_reason || "" },
-        money(line.payable_total), toPay(line.to_pay_amount)]),
+      columns: COLUMNS,
+      rows: (data.lines || []).map((line, index) => lineCells(line, index, false)),
       totals: ["", "合计", "", "", "", money(data.delivery_total), money(data.value_added_total), money(data.extra_fee_total ?? 0),
         money(data.payable_total), toPay(data.to_pay_total)],
       notes: ["应付合计＝派送费＋增值费＋其他增值费。到付为司机代收的到付款，只列出供核对，是否从应付中抵扣由双方核对后确定。",
@@ -69,6 +104,7 @@
 
   window.BoyiDeliverySettlementPdf = {
     spec,
+    draftSpec,
     filename,
     dateSource,
     download: (data) => window.BoyiTablePdf.download(spec(data), filename(data)),
