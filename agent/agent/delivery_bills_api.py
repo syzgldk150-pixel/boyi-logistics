@@ -40,7 +40,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -564,7 +564,7 @@ def create_delivery_bills_router(
 
     @router.get("/driver-settlements/candidates")
     async def settlement_candidates(request: Request, driver_id: str = "", start: str = "", end: str = "",
-                                    draft_id: str = ""):
+                                    draft_id: str = "", include_ronghui: list[str] | None = Query(None)):
         admin_provider(request)
 
         def work() -> dict[str, Any]:
@@ -575,7 +575,10 @@ def create_delivery_bills_router(
             driver = parse_driver_id(driver_id)
             if draft_id and (not draft_id.isascii() or not draft_id.isdigit() or not 1 <= len(draft_id) <= 18 or int(draft_id) < 1):
                 raise FinanceValidationError("草稿编号无效。")
-            return finance().driver_settlement_candidates(driver, first, last, int(draft_id) if draft_id else None)
+            if include_ronghui is not None and include_ronghui != ["1"]:
+                raise FinanceValidationError("融辉明细参数无效。")
+            options = {"include_ronghui": True} if include_ronghui else {}
+            return finance().driver_settlement_candidates(driver, first, last, int(draft_id) if draft_id else None, **options)
 
         return await run(lambda: run_in_threadpool(work))
 

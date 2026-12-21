@@ -1194,11 +1194,11 @@
           ${canManage ? `<button type="button" class="ghost-btn" data-db-draft-action="create">新建草稿</button>
             ${activeDraft ? '<button type="button" class="pb-link" data-db-draft-action="rename">重命名</button><button type="button" class="pb-link" data-db-draft-action="delete">删除草稿</button>' : ""}` : ""}
         </div>
-        ${activeDraft ? '<p class="db-hint">可继续扫码。导出整份草稿，包含待填单。移出的单保留在未分组中。</p>' : `
+        ${activeDraft ? '<p class="db-hint">可继续扫码，移出的单保留在未分组中。导出整份草稿，包含待填单。Excel 含融辉明细，发给司机请用 PDF。</p>' : `
         <div class="db-cand-filter">
           <label class="pb-field">计费日期 <input type="date" data-db-cand-start data-date-range-end="[data-db-cand-end]" value="${esc(range.start)}"><input type="date" data-db-cand-end value="${esc(range.end)}"></label>
           <button type="button" class="ghost-btn" data-db-cand-apply>筛选</button>
-          <span class="db-hint">按计费日期筛选未分组运单。导出当前列表，包含待填单。</span>
+          <span class="db-hint">按计费日期筛选未分组运单。导出当前列表，包含待填单。Excel 含融辉明细，发给司机请用 PDF。</span>
         </div>`}
         ${canManage && !activeDraft && lines.length ? `<div class="db-draft-tools">
           <button type="button" class="ghost-btn" data-db-draft-action="save">将所选存为新草稿</button>
@@ -1536,7 +1536,7 @@
           if (!blob.size) throw new Error("Excel 文件为空，请重试。");
           const link = document.createElement("a");
           link.href = URL.createObjectURL(blob);
-          link.download = name + ".xlsx";
+          link.download = name + "_含融辉明细.xlsx";
           link.click();
           setTimeout(() => URL.revokeObjectURL(link.href), 10000);
         } else {

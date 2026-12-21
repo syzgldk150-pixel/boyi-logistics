@@ -743,14 +743,19 @@ def _download_draft_pdf(page):
 
 def test_export_unpriced_draft_includes_all_rows_without_settling(browser):
     """待填草稿可直接导出。勾选、搜索、金额为零都不会漏单，正式结算仍然禁用。"""
+    from openpyxl import load_workbook
+
     from console.services.delivery_draft_export import delivery_draft_xlsx
 
     posts, queries = [], []
     context, page, errors = _open(browser, posts)
     draft = {"id": 8, "name": "待核对", "revision": 2, "item_count": 111}
+    details = [{"type": "付派送费", "amount": "8640.00", "counted": True, "count": 1, "date": "2026-11-06"},
+               {"type": "付回单服务费", "amount": "2.30", "counted": True, "count": 1, "date": "2026-11-06"}]
     manual = [{**CANDIDATES["confirmed"][0], "tracking_number": f"SYN{i:04}", "entry_source": "manual",
                "date_source": "arrival", "delivery_fee": None, "value_added_total": None, "payable_total": None,
-               "extra_fee_reason": None, "manual_pending": True, "ronghui_amount": "8642.3000"}
+               "extra_fee_reason": None, "manual_pending": True, "ronghui_amount": "8642.3000",
+               "ronghui_types": details, "ronghui_delivery_fee": "8640.00"}
               for i in range(111)]
     totals = dict(count=0, delivery="0", value_added="0", extra="0", payable="0", to_pay="0")
     data = {**CANDIDATES, "drafts": [draft], "manual_pending": manual, "confirmed": [], "pending": [], "totals": totals}
@@ -792,7 +797,13 @@ def test_export_unpriced_draft_includes_all_rows_without_settling(browser):
         page.click("[data-db-grid-cancel]")
         with page.expect_download() as event:
             page.click("[data-db-draft-export=xlsx]")
-        assert event.value.suggested_filename.endswith(".xlsx") and event.value.path().read_bytes() == workbook
+        assert "Excel 含融辉明细，发给司机请用 PDF" in page.inner_text("body")
+        assert event.value.suggested_filename.endswith("_含融辉明细.xlsx")
+        assert event.value.path().read_bytes() == workbook
+        with event.value.path().open("rb") as stream:
+            book = load_workbook(stream)
+        assert book["司机结算草稿"]["O2"].value == 8640
+        assert book["融辉费用明细"]["C3"].value == "付回单服务费"
         scope = {"driver_id": ["3"], "draft_id": ["8"]}
         assert queries[-1] == ("GET", {**scope, "export": ["xlsx"], "item_count": ["111"], "draft_revision": ["2"]})
         spec = _download_draft_pdf(page)
@@ -801,6 +812,7 @@ def test_export_unpriced_draft_includes_all_rows_without_settling(browser):
         assert spec["rows"][0][2]["sub"] == "首次到货日"
         assert all(row[5:7] == ["待填", "待填"] and row[8] == "待填" for row in spec["rows"])
         assert spec["totals"][8:] == ["0.00", "0.00"] and "8642" not in str(spec).replace(",", "")
+        assert "付回单服务费" not in str(spec) and "8640" not in str(spec).replace(",", "")
         assert page.is_checked("[data-db-choose=SYN0000]") and page.is_disabled("[data-db-settle]")
         assert not posts and not errors
 

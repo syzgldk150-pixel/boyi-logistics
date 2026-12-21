@@ -133,6 +133,8 @@ class FinanceDeliveryBillsServiceMixin:
                     self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error_code": "INVALID_QUERY",
                                                                       "message": "请重新打开司机结算后导出。"})
                     return
+                if "draft_id" not in params:
+                    params["include_ronghui"] = "1"
             suffix = "/driver-settlements" + ("/candidates" if action == "candidates" else "")
             endpoint = suffix + ("?" + "&".join(f"{key}={value}" for key, value in params.items()) if params else "")
         elif action == "settlement":
@@ -168,7 +170,7 @@ class FinanceDeliveryBillsServiceMixin:
             self._send_json(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error_code": "DELIVERY_DRAFT_INVALID",
                                                               "message": "结算草稿数据不完整，请重新读取后核对。"})
             return
-        filename = quote(f"司机结算草稿_{data['driver']['name']}.xlsx", safe="")
+        filename = quote(f"司机结算草稿_{data['driver']['name']}_含融辉明细.xlsx", safe="")
         self._send_bytes(
             handler, HTTPStatus.OK, payload, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             cache_control="no-store", extra_headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},

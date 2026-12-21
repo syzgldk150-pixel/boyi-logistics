@@ -1,4 +1,4 @@
-"""A minimal, dependency-free .xlsx writer for finance exports (one sheet, plain table).
+"""A minimal, dependency-free .xlsx writer for finance exports (plain tables).
 
 Text is written as inline strings, amounts (``Decimal``/int) as numbers with a
 two-decimal format, the first row bold. Enough for the bookkeeper's exports;
@@ -8,12 +8,15 @@ no formulas, merged cells or images.
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
-_ILLEGAL = {chr(c) for c in range(32) if chr(c) not in "\t\n\r"}
+_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_MAX_SHEET_ROWS = 1_048_576
+_MAX_SHEET_COLS = 16_384
 
 
 def _column(index: int) -> str:
@@ -26,7 +29,7 @@ def _column(index: int) -> str:
 
 
 def _text(value: str) -> str:
-    return escape("".join(ch for ch in value if ch not in _ILLEGAL))[:32767]
+    return escape(_ILLEGAL.sub("", value)[:32767])
 
 
 def _cell(ref: str, value: Any, *, header: bool) -> str:
@@ -40,20 +43,52 @@ def _cell(ref: str, value: Any, *, header: bool) -> str:
     return f'<c r="{ref}" t="inlineStr"{style}><is><t xml:space="preserve">{_text(str(value))}</t></is></c>'
 
 
-def write_xlsx(sheet_name: str, rows: Iterable[Sequence[Any]], *, widths: Sequence[int] = ()) -> bytes:
-    """Return the bytes of a one-sheet workbook; row 1 is the header."""
-
+def _worksheet(rows: Iterable[Sequence[Any]], widths: Sequence[int]) -> str:
+    if len(widths) > _MAX_SHEET_COLS:
+        raise ValueError(f"Excel 工作表列数超过 {_MAX_SHEET_COLS}")
     body = []
     for row_index, row in enumerate(rows, start=1):
+        if row_index > _MAX_SHEET_ROWS:
+            raise ValueError(f"Excel 工作表行数超过 {_MAX_SHEET_ROWS}")
+        if len(row) > _MAX_SHEET_COLS:
+            raise ValueError(f"Excel 工作表列数超过 {_MAX_SHEET_COLS}")
         cells = "".join(_cell(f"{_column(col)}{row_index}", value, header=row_index == 1) for col, value in enumerate(row))
         body.append(f'<row r="{row_index}">{cells}</row>')
     cols = "".join(f'<col min="{i + 1}" max="{i + 1}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths))
-    sheet = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
              '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
              '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
              '</sheetView></sheetViews>'
              + (f"<cols>{cols}</cols>" if cols else "") + f"<sheetData>{''.join(body)}</sheetData></worksheet>")
-    name = _text(sheet_name.translate({ord(c): "_" for c in "[]:*?/\\"})[:31] or "Sheet1")
+
+
+def write_xlsx(
+    sheet_name: str,
+    rows: Iterable[Sequence[Any]],
+    *,
+    widths: Sequence[int] = (),
+    extra_sheets: Iterable[tuple[str, Iterable[Sequence[Any]], Sequence[int]]] = (),
+) -> bytes:
+    """Build a workbook with a frozen header on each sheet, keeping the primary sheet first."""
+
+    sheets = [(sheet_name, rows, widths), *extra_sheets]
+    names = set()
+    sheet_refs, overrides, relationships = [], [], []
+    for i, (title, _, _) in enumerate(sheets, start=1):
+        name = _ILLEGAL.sub("", title).translate({ord(c): "_" for c in "[]:*?/\\"})
+        name = name.strip("'")[:31].rstrip("'") or f"Sheet{i}"
+        if name.casefold() in names:
+            raise ValueError("Excel 工作表名称重复")
+        names.add(name.casefold())
+        sheet_refs.append(f'<sheet name={quoteattr(name)} sheetId="{i}" r:id="rId{i}"/>')
+        overrides.append(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        relationships.append(
+            f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{i}.xml"/>'
+        )
     files = {
         "[Content_Types].xml": (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -61,7 +96,7 @@ def write_xlsx(sheet_name: str, rows: Iterable[Sequence[Any]], *, widths: Sequen
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
             '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            f'{"".join(overrides)}'
             '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
             '</Types>'),
         "_rels/.rels": (
@@ -73,12 +108,12 @@ def write_xlsx(sheet_name: str, rows: Iterable[Sequence[Any]], *, widths: Sequen
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-            f'<sheets><sheet name="{name}" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+            f'<sheets>{"".join(sheet_refs)}</sheets></workbook>'),
         "xl/_rels/workbook.xml.rels": (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            f'{"".join(relationships)}'
+            f'<Relationship Id="rId{len(sheets) + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
             '</Relationships>'),
         "xl/styles.xml": (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -93,12 +128,13 @@ def write_xlsx(sheet_name: str, rows: Iterable[Sequence[Any]], *, widths: Sequen
             '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>'
             '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
             '</styleSheet>'),
-        "xl/worksheets/sheet1.xml": sheet,
     }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path, content in files.items():
             archive.writestr(path, content)
+        for i, (_, sheet_rows, sheet_widths) in enumerate(sheets, start=1):
+            archive.writestr(f"xl/worksheets/sheet{i}.xml", _worksheet(sheet_rows, sheet_widths))
     return buffer.getvalue()
 
 

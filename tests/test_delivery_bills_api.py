@@ -532,6 +532,24 @@ def test_driver_draft_endpoints(setup):
     assert client.post(f"{BASE}/driver-settlements/1/edit", json={"expected_revision": 1}).status_code == 500
 
 
+def test_driver_candidates_opt_in_to_saved_ronghui_details(setup):
+    client, finance, state = setup
+    calls = []
+
+    def candidates(driver, first, last, draft, *, include_ronghui=False):
+        calls.append((driver, str(first), str(last), draft, include_ronghui))
+        return {"confirmed": [], "manual_pending": []}
+
+    finance.driver_settlement_candidates = candidates
+    url = f"{BASE}/driver-settlements/candidates?driver_id=3&start=2026-11-01&end=2026-11-30"
+    assert client.get(url).status_code == 200
+    assert client.get(url + "&include_ronghui=1").status_code == 200
+    for value in ("", "0", "true", "2", "1&include_ronghui=1"):
+        assert client.get(url + "&include_ronghui=" + value).status_code == 400
+    assert calls == [(3, "2026-11-01", "2026-11-30", None, enabled) for enabled in (False, True)]
+    assert not state["reads"]
+
+
 def test_assign_rows_to_driver_and_driver_pages(setup):
     """2026-12-01：快照里的行分给司机；分完重建账单带司机名；作废结算单只允许超级管理员。"""
     client, finance, _state = setup

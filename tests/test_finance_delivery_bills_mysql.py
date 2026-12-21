@@ -1016,6 +1016,38 @@ def test_repricing_corrupt_settlement_is_refused_and_race_pays_only_reviewed_tot
         assert (current["status"], current["payable_total"]) == ("settled", "55.5000")
 
 
+def test_ungrouped_export_includes_saved_ronghui_details_only_on_request(repo):
+    from shared.finance.delivery_bills import manual_pricing_rows
+
+    driver, automatic = _saved_deliveries(repo, 1)
+    preview = manual_pricing_rows(
+        codes=["M100"], arrivals=[], items={}, drivers={}, settings=repo.delivery_settings(),
+        settlements=settlement_entries([
+            {"BILL_CODE": "M100", "BALANCE_TYPE": "付派送费", "BALANCE_CUR_MONEY": "0",
+             "BALANCE_DATE": "2026-11-20", "SETTLEMENT_WEIGHT": "5"},
+            {"BILL_CODE": "M100", "BALANCE_TYPE": "付仓储费收入", "BALANCE_CUR_MONEY": "12.34",
+             "BALANCE_DATE": "2026-11-21"},
+        ]),
+    )
+    repo.add_manual_batch(
+        {"driver_id": driver, "snapshot_id": "mock", "confirmed": True,
+         "items": [{"tracking_number": "M100", "changes": {}}]}, preview, request_id=rid(), actor=ACTOR,
+    )
+    original = repo.driver_settlement_candidates(driver)
+    for group in ("confirmed", "manual_pending"):
+        assert "ronghui_types" not in original[group][0] and "ronghui_delivery_fee" not in original[group][0]
+    export = repo.driver_settlement_candidates(driver, include_ronghui=True)
+    pending, = export["manual_pending"]
+    assert pending["ronghui_delivery_fee"] == "0.0000" and pending["ronghui_amount"] == "12.3400"
+    assert pending["ronghui_types"] == preview[0]["ronghui_types"] and pending["delivery_fee"] is None
+    assert export["confirmed"][0]["ronghui_delivery_fee"] == "40.5000"
+    assert export["totals"] == original["totals"] and repo.driver_settlement_candidates(driver) == original
+    draft = _draft(repo, driver, "create", name="核对明细", items=automatic)
+    grouped = repo.driver_settlement_candidates(driver, draft_id=draft["id"])
+    assert grouped["confirmed"] == export["confirmed"]
+    assert repo.driver_settlement_candidates(driver, draft_id=draft["id"], include_ronghui=True) == grouped
+
+
 def test_manual_pending_in_mixed_draft_cannot_settle_until_filled(repo):
     from shared.finance.delivery_bills import manual_pricing_rows
 

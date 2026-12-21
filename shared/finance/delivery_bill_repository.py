@@ -691,7 +691,8 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
     # -- 司机结算单 ---------------------------------------------------------------------------
 
     def driver_settlement_candidates(self, driver_id: int, start: dt.date | None = None,
-                                     end: dt.date | None = None, draft_id: int | None = None) -> dict[str, Any]:
+                                     end: dt.date | None = None, draft_id: int | None = None, *,
+                                     include_ronghui: bool = False) -> dict[str, Any]:
         """司机名下还没结算的单：已确认的可以结算（金额是确认时记下的），没确认的列出来提醒。只读库，不读融辉。"""
         def read(cursor: Any) -> dict[str, Any]:
             driver = self._driver_row(cursor, driver_id)
@@ -724,8 +725,8 @@ class DeliveryBillsMixin(DeliveryAdjustmentsMixin, DeliveryDraftsMixin, Delivery
                                                    "delivery_fee", "value_added_total", "extra_fee", "extra_fee_reason",
                                                    "payable_total", "confirmed_by",
                                                    "confirmed_at", "assigned_by", "assigned_at", "revision")}
-                if draft_id is not None:
-                    # 扫码重开草稿使用保存的分项。司机未分组清单不加载额外明细。
+                if draft_id is not None or include_ronghui:
+                    # 扫码重开草稿与未分组导出共用保存的分项，普通未分组查询保持精简。
                     row["ronghui_detail_json"] = _load(row["ronghui_detail_json"])
                     line.update(ronghui_fee_fields(row["ronghui_detail_json"]))
                 if row["status"] == "confirmed":
