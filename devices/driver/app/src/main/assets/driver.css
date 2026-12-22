@@ -74,6 +74,8 @@ p{color:var(--text-secondary);margin:10px 0}
 .pool-bill .cargo .cargo-goods{margin-top:6px;padding-top:6px}
 .pool-tools+.search{margin-top:8px}
 .pool-stop .pool-search{flex:none}
+.pool-day{margin:14px 2px 9px}
+.pool-day.overdue{color:var(--status-danger)}
 .pool-rest{justify-content:space-between;flex-wrap:wrap;margin:16px 0 10px}
 .pool-unlocated h2,.pool-rest{color:var(--status-warn-text)}
 .actions button:nth-child(2).primary{flex:1.42}
@@ -99,6 +101,14 @@ input::placeholder{color:var(--text-muted)}
 input[type=checkbox]{margin:0;accent-color:var(--text-primary);width:23px;height:23px}
 .dock{position:sticky;bottom:calc(68px + env(safe-area-inset-bottom));padding:10px 0;background:var(--bg-page)}
 .dock button{font-size:19px;min-height:55px}
+.print-options{flex-wrap:wrap;margin:-6px 0 6px}
+.dock{display:flex;gap:12px}
+.dock .link{flex-shrink:0;font-size:16px}
+.dock .primary{flex:1;padding-inline:6px}
+.pool-summary{display:flex;align-items:center;gap:8px;margin:0 2px 10px}
+.pool-summary strong{margin-right:auto}
+.pool-summary button{font-weight:650;padding:6px 8px}
+.pool-summary [data-id=today]{color:var(--brand-red)}
 .delivery{padding:5px 0;border-bottom:1px solid var(--line-default)}
 .delivery .link{flex-shrink:0}
 #notice{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9;width:max-content;max-width:92vw;padding:13px 16px;color:var(--text-on-dark);background:var(--text-primary);font-size:17px;font-weight:550;box-shadow:var(--shadow-overlay);border-radius:var(--r-block);pointer-events:none}

@@ -386,6 +386,67 @@ def test_route_batch_requires_exact_main_scans(monkeypatch):
     assert fetch.call_args.args[1] == ",".join(codes)
 
 
+def test_latest_r13_publication_requires_complete_success_in_beijing_time():
+    from shared.driver_dispatch import _latest_r13_publication
+
+    now = dt.datetime(2026, 12, 22, 16, 24, tzinfo=ZONE)
+    stamp = now.replace(tzinfo=None) - dt.timedelta(seconds=8)
+    run = dict(status="success", degraded=0, r13_complete=1, completed_at=stamp)
+    cur = Mock()
+    cur.fetchone.return_value = run
+    assert _latest_r13_publication(cur, now) == now.timestamp() - 8
+    for override in (
+        {"status": "running"}, {"status": "failed"}, {"degraded": 1}, {"r13_complete": 0},
+        {"completed_at": None}, {"completed_at": stamp + dt.timedelta(minutes=1)},
+    ):
+        cur.fetchone.return_value = {**run, **override}
+        assert _latest_r13_publication(cur, now) is None
+    cur.fetchone.return_value = None
+    assert _latest_r13_publication(cur, now) is None
+
+
+def test_r13_publication_rechecks_only_stale_unsigned_outside_sheet(db, monkeypatch):
+    from agent.driver_worker import enrich
+
+    connect = partial(transaction, db)
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    statuses = Mock(side_effect=[{PART: False}, {PART: True}])
+    monkeypatch.setattr(tms, "sign_statuses", statuses)
+    now = dt.datetime.now(ZONE).replace(microsecond=0)
+    previous = int(now.timestamp()) - 60
+    published = now.replace(tzinfo=None) - dt.timedelta(seconds=30)
+    with connect() as cur:
+        cur.executemany(
+            "INSERT INTO daily_sign_ledger(tracking_number,r13_current) VALUES(%s,%s)", [(NO, 1), (PART, 0)]
+        )
+        cur.executemany(
+            "INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)",
+            [(code, json.dumps(dict(sign_attempt_at=previous, signed=False))) for code in (PART, NO)],
+        )
+        assert not any(j["sign_due"] for j in driver_rows(cur, for_refresh=True))
+        cur.execute("""INSERT INTO daily_sign_sync_runs(run_id,started_at,completed_at,status,r13_complete)
+                     VALUES('first',%s,%s,'success',1)""", (published, published))
+        assert {r["no"] for r in driver_rows(cur)} == {NO, PART}
+    enrich(connect)
+    enrich(connect)
+    assert statuses.call_count == 1 and statuses.call_args.args[1] == [PART]
+    with connect() as cur:
+        assert {r["no"] for r in driver_rows(cur)} == {NO, PART}
+        cur.execute("UPDATE driver_tasks SET details=JSON_SET(details,'$.sign_attempt_at',%s) WHERE tracking_number=%s",
+                    (previous, PART))
+        cur.execute("""INSERT INTO daily_sign_sync_runs(run_id,started_at,status) VALUES('second',%s,'running')""",
+                    (published,))
+        assert not any(j["sign_due"] for j in driver_rows(cur, for_refresh=True))
+        cur.execute("""UPDATE daily_sign_sync_runs SET status='success',r13_complete=1,completed_at=%s
+                    WHERE run_id='second'""", (now.replace(tzinfo=None),))
+        cur.execute("UPDATE driver_tasks SET details=JSON_SET(details,'$.sign_error',1) WHERE tracking_number=%s", (PART,))
+        assert not any(j["sign_due"] for j in driver_rows(cur, for_refresh=True))
+        cur.execute("UPDATE driver_tasks SET details=JSON_SET(details,'$.sign_error',0) WHERE tracking_number=%s", (PART,))
+    enrich(connect)
+    with connect() as cur:
+        assert [r["no"] for r in driver_rows(cur)] == [NO]
+
+
 def test_history_batches_continue_from_committed_progress(db, monkeypatch):
     from agent import driver_worker
 
@@ -397,6 +458,11 @@ def test_history_batches_continue_from_committed_progress(db, monkeypatch):
             expected_quantity,arrived_quantity,delivery_method) VALUES('old',%s,%s,1,1,'派送')""",
             [(code, STATION) for code in codes],
         )
+        now = dt.datetime.now(ZONE).replace(microsecond=0)
+        cur.execute("INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)",
+                    (NO, json.dumps(dict(sign_attempt_at=int(now.timestamp()) - 30, signed=False))))
+        cur.execute("""INSERT INTO daily_sign_sync_runs(run_id,started_at,completed_at,status,r13_complete)
+                    VALUES('publish',%s,%s,'success',1)""", (now.replace(tzinfo=None), now.replace(tzinfo=None)))
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
     monkeypatch.setattr(driver_worker.time, "sleep", lambda _: None)
     batches = []
@@ -412,6 +478,7 @@ def test_history_batches_continue_from_committed_progress(db, monkeypatch):
     driver_worker.enrich(connect)
     with connect() as cur:
         assert not dashboard(cur)["rows"]
+    assert batches[0][0] == NO  # Recheck the cached negative ahead of the remaining history.
     assert [len(b) for b in batches] == [5] * 20 + [3]
     assert sorted(n for b in batches for n in b) == sorted(codes + [NO, PART])
 
@@ -503,6 +570,19 @@ def test_accounts_and_claims(db):
         assert "error" in mobile(c, "login", {"login": "demo-1", "password": secret}, "")
     with pytest.raises(Unbound):
         first("list")
+
+
+def test_mobile_print_requires_a_separate_claim_by_this_driver(db):
+    driver, other = client(db, 1), client(db, 2)
+    for reprint in (False, True):
+        with pytest.raises(DriverError, match="接单状态"):
+            driver("print", orders=[dict(no=NO, version=1)], reprint=reprint, requestId=secrets.token_hex(16))
+    driver("claim", orders=[dict(no=NO, version=1)])
+    with pytest.raises(DriverError, match="接单状态"):
+        other("print", orders=[dict(no=NO, version=2)], requestId=secrets.token_hex(16))
+    with transaction(db) as cur:
+        cur.execute("SELECT COUNT(*) n FROM driver_print_jobs")
+        assert cur.fetchone()["n"] == 0
 
 
 def test_flow(db, monkeypatch):
@@ -815,7 +895,8 @@ def test_original_slip_and_office_selection_offline(monkeypatch):
         try:
             # For this page only, inject a fake office object instead of fetching any network script.
             original = pw.Page.add_script_tag
-            names = ["Office", "HPRT N31C"]
+            names = ["HPRT N31C", "大标签打印机", "大标签打印机 (副本)"]
+            selectable = True
 
             def inject(page, *, url):
                 assert url == "http://100.64.0.1:8000/CLodopfuncs.js"
@@ -825,7 +906,7 @@ def test_original_slip_and_office_selection_offline(monkeypatch):
                     + json.dumps(names)
                     + """;
                 const fake={GET_PRINTER_COUNT:()=>printers.length,GET_PRINTER_NAME:i=>printers[i],
-                  SET_PRINTER_INDEX:i=>{window.selected=i;return true},
+                  SET_PRINTER_INDEX:i=>{window.selected=i;return """ + json.dumps(selectable) + """},
                   PRINT:()=>{if(window.selected!==1)throw Error('unexpected printer');fake.On_Return(1,true)}};
                 const printer=new Proxy(fake,{get:(t,k)=>k==='VERSION'?'test':t[k]||(()=>{})});
                 function getCLodop(){return printer}""",
@@ -840,8 +921,15 @@ def test_original_slip_and_office_selection_offline(monkeypatch):
             html = script + "function printKH(){}"
             calls = tms.delivery_calls(app, html, row, NO)
             assert tms.spool(app, calls)
-            names.append("HPRT N31C")
-            with pytest.raises(DriverError):
+            selectable = False
+            with pytest.raises(DriverError, match="大标签打印机"):
+                tms.spool(app, calls)
+            selectable = True
+            names.append("大标签打印机")
+            with pytest.raises(DriverError, match="大标签打印机"):
+                tms.spool(app, calls)
+            names[:] = ["HPRT N31C", "大标签打印机 (副本)"]
+            with pytest.raises(DriverError, match="大标签打印机"):
                 tms.spool(app, calls)
             with pytest.raises(DriverError):
                 tms.delivery_calls(app, html.replace("128A", "128B"), row, NO)

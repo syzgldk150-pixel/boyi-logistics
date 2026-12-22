@@ -36,6 +36,7 @@ from shared.ronghui_customer_problem_fields import normalize_problem_rows
 COPY_HASH = "d0281b3ece107566d505dd53f02ede6083014fa90cb46749278795f67b664efa"
 UPLOAD_HASH = "b09d2cf566eb338297cb8ebb42f8c6432793e50871ee5a6221336d99b84a8a5d"
 TMS = labels.RONGHUI_ORIGIN
+DRIVER_PRINTER = "大标签打印机"
 
 
 def session():
@@ -256,15 +257,15 @@ def spool(app, calls):
     page.add_script_tag(url=origin + "/CLodopfuncs.js")
     page.wait_for_function("()=>typeof getCLodop==='function' && getCLodop() && getCLodop().VERSION")
     selected = page.evaluate(
-        """calls=>{
+        """({calls,printer})=>{
       const l=getCLodop(), names=Array.from({length:l.GET_PRINTER_COUNT()},(_,i)=>l.GET_PRINTER_NAME(i));
-      if(names.filter(n=>n==='HPRT N31C').length!==1)return false;
+      if(names.filter(n=>n===printer).length!==1)return false;
       for(const [name,args] of calls)l[name](...args);
-      return l.SET_PRINTER_INDEX(names.indexOf('HPRT N31C'))!==false;
+      return l.SET_PRINTER_INDEX(names.indexOf(printer))!==false;
     }""",
-        calls,
+        {"calls": calls, "printer": DRIVER_PRINTER},
     )
-    check(selected, "门店未找到唯一的汉印 N31C，未打印")
+    check(selected, f"门店未能选中唯一的「{DRIVER_PRINTER}」，未打印")
     page.evaluate(
         """()=>{const l=getCLodop();l.On_Return=(_task,ok)=>{window.received=ok===true||ok===1||ok==='true'||ok==='1'};l.PRINT()}"""
     )

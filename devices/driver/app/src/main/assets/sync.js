@@ -34,7 +34,7 @@ async function retryPrint(no) {
   if(!printCheck(r)) {render();flash('已查到原打印记录，无需重复提交');return;}
   if(!batch.retry) throw Error('打印结果不完整，请联系办公室');
   const rows=batch.orders.map(o=>find(o.no));
-  if(!rows.every((item,i)=>item&&mine(item)&&matchesTask(batch.orders[i],item)&&!item.issue&&!delivered(item)))
+  if(!rows.every((item,i)=>item&&matchesTask(batch.orders[i],item)&&printEligible(item,batch.reprint,batch)))
     throw Error('原批次运单已变化，请联系办公室核对');
   await transact('print',rows,batch.reprint,'',batch);
   render();flash('已按原请求提交，请核对出纸');
@@ -123,8 +123,14 @@ async function sync() {
   finally {
     syncing=false;
     if(!cameraMode&&!sheet.open&&!busy) {
-      if($('#query:focus')&&!locked)$('#cards').innerHTML=listCards();
-      else render();
+      if($('#query:focus')&&!locked) {
+        // Keep the keyboard and selection intact while updating the entire list summary.
+        $('.sync').textContent=syncText();
+        $('.sync').classList.toggle('warning',!!networkError);
+        for(const [id,label] of poolFilters())$('[data-act=filter][data-id='+id+']').textContent=label;
+        $('.pool-tools button:last-child').outerHTML=poolSortButton();
+        $('#cards').innerHTML=listCards();
+      } else render();
     }
   }
 }

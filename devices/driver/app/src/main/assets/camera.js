@@ -52,8 +52,8 @@ function cameraSummary(r) {
     ${cameraMode==='scan'?releaseButton(r,true):''}</div>`;
 }
 function scanFooter() {
-  const amount=own().filter(freshPrint).length;
-  return btn('typed','输入单号','','edit-3')+btn('tab',amount?'去打印（'+amount+' 票）':'查看已接单','primary','inbox','basket');
+  const amount=own().length;
+  return btn('typed','输入单号','','edit-3')+btn('tab',amount?'已接单（'+amount+' 票）':'查看已接单','primary','inbox','basket');
 }
 function showCamera() {
   stopLive();
@@ -64,7 +64,7 @@ function showCamera() {
   root.innerHTML=`<div class="camera"><header>${btn('exit','返回','link','chevron-left')}<h2>${name}</h2>${local()?tag('体验','warn'):'<span></span>'}</header>
     <p class="tip">${instruction}</p>
     <div class="view ${scan?'line':''}"><video autoplay playsinline muted></video><div class="finder"></div></div>
-    <div class="controls"><div id="cameraMsg" role="status">${pair?'绑定码由后台生成，五分钟有效':'扫码自动接单，扫完可批量打印'}</div>
+    <div class="controls"><div id="cameraMsg" role="status">${pair?'绑定码由后台生成，五分钟有效':'扫码自动接单，扫完查看「已接单」'}</div>
     <div id="permission"></div>
     ${scan?`<div class="actions" id="scanBtns">${scanFooter()}</div>`:''}
     ${local()&&scan?btn('examples','用示例条码练习','link wide','bar-chart-2'):''}</div></div>`;

@@ -221,14 +221,131 @@ class DeliveryTests(unittest.TestCase):
               state.rows.every(r=>r.print==='waiting');
         }"""))
 
+    def reprint_station(self, overrides):
+        self.station("""
+          if(action==='print'){
+            for(const o of req.orders)demoOffice.rows.find(r=>r.no===o.no).print='waiting';
+          }
+        """)
+        self.p.evaluate("""changes=>{
+          state.rows=changes.map((change,i)=>({
+            ...state.rows[i%state.rows.length],no:'R'+String(101+i).padStart(11,'0'),
+            owner:'me',print:'queued',...change
+          }));
+          demoOffice=structuredClone(state);go('basket');
+        }""", overrides)
+
+    def test_inline_reprint_selection_excludes_ineligible_orders_and_preserves_first_print_picks(self):
+        self.reprint_station([
+            {}, {"print": "demo"}, {"print": "failed"}, {"print": "unknown"},
+            {"print": ""}, {"owner": ""}, {"owner": "other"}, {"print": "sending"}, {"print": "waiting"},
+            {"signed": True}, {"proof": True}, {"hasProof": True}, {"issue": "电话不通"},
+            {"proofState": "retake"}, {"retakeReason": "需要重拍"}, {"print": ""},
+        ])
+        first_print = self.p.locator("input[data-pick]")
+        expect(first_print).to_have_count(2)
+        first_print.first.uncheck()
+        expect(first_print.last).to_be_checked()
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        choices = self.p.locator(".card input[data-reprint]")
+        picked = self.p.locator(".card input[data-reprint]:checked")
+        expect(choices).to_have_count(4)
+        self.assertEqual(
+            sorted(choices.evaluate_all("els=>els.map(el=>el.dataset.reprint)")),
+            [f"R{i:011d}" for i in range(101, 105)],
+        )
+        expect(picked).to_have_count(0)
+        self.p.locator("#reprintAll").check()
+        expect(picked).to_have_count(4)
+        self.p.locator("#reprintAll").uncheck()
+        expect(picked).to_have_count(0)
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
+        for code in (101, 103):
+            self.p.locator(f'input[data-reprint="R{code:011d}"]').check()
+        expect(picked).to_have_count(2)
+        expect(self.p.locator("#reprintAll")).not_to_be_checked()
+        for control in ("#all", "#reprintAll"):
+            self.assertTrue(self.p.locator(control).evaluate("input=>input.indeterminate"))
+        expect(self.p.locator("[data-act=batch]")).to_have_count(0)
+        self.tap("cancelReprints")
+        expect(picked).to_have_count(0)
+        expect(self.p.locator(".dock [data-act=batch]")).to_contain_text("1 票")
+        self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
+        for code in (101, 103):
+            self.p.locator(f'input[data-reprint="R{code:011d}"]').check()
+        expect(self.p.locator(".dock .primary")).to_have_count(1)
+        expect(self.p.locator(".dock .primary")).to_have_text("补打标签 2 票")
+        for width in (390, 320):
+            self.p.set_viewport_size(dict(width=width, height=844))
+            self.p.evaluate("window.scrollTo(0,0)")
+            expect(self.p.locator("#sheet")).not_to_be_visible()
+            expect(self.p.locator("[data-act=confirmReprints]")).to_be_in_viewport()
+            self.snap(f"inline-reprint-{width}")
+        self.tap("confirmReprints")
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        requests = self.p.evaluate("calls.filter(c=>c[0]==='print').map(c=>c[1])")
+        self.assertEqual(len(requests), 1)
+        self.assertIs(requests[0]["reprint"], True)
+        self.assertEqual(sorted((r["no"], r["version"]) for r in requests[0]["orders"]),
+                         [(f"R{i:011d}", 1) for i in (101, 103)])
+        expect(first_print.first).not_to_be_checked()
+        expect(first_print.last).to_be_checked()
+
+    def test_reprint_confirm_revalidates_version_and_processing_status(self):
+        for change in ({"version": 2}, {"print": "failed"}, {"print": "sending"}, {"owner": ""}):
+            with self.subTest(change=change):
+                self.reprint_station([{}, {}])
+                self.p.locator("#reprintAll").check()
+                expect(self.p.locator("#sheet")).not_to_be_visible()
+                self.p.evaluate("change=>Object.assign(state.rows[1],change)", change)
+                self.tap("confirmReprints")
+                expect(self.p.locator("#sheet")).not_to_be_visible()
+                expect(self.p.locator("#notice")).to_contain_text("补打清单已变化")
+                self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
+
+    def test_batch_reprint_splits_at_fifty_and_submits_each_ticket_once(self):
+        self.reprint_station([{}] * 55)
+        self.p.locator("#reprintAll").check()
+        expect(self.p.locator("input[data-reprint]:checked")).to_have_count(55)
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.tap("confirmReprints")
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.p.wait_for_function("()=>!busy&&state.rows.every(r=>r.print==='waiting')")
+        requests = self.p.evaluate("calls.filter(c=>c[0]==='print').map(c=>c[1])")
+        self.assertEqual([len(req["orders"]) for req in requests], [50, 5])
+        self.assertTrue(all(req["reprint"] is True for req in requests))
+        self.assertEqual(len({req["requestId"] for req in requests}), 2)
+        self.assertEqual(sorted(o["no"] for req in requests for o in req["orders"]),
+                         [f"R{i:011d}" for i in range(101, 156)])
+        expect(self.p.locator("input[data-reprint]")).to_have_count(0)
+
+    def test_retry_does_not_resubmit_a_delivered_stop_from_the_same_batch(self):
+        self.station("""
+          if(action==='print-status')return answer({...req,rows:req.orders.map(o=>({...o,found:false}))});
+        """)
+        self.p.evaluate("""()=>{
+          const pair=[state.rows[0],state.rows[2]];
+          pair.forEach(r=>Object.assign(r,{owner:'me',print:'queued'}));
+          state.printChecks=[{requestId:'check-pair',reprint:true,retry:true,
+            orders:pair.map(({no,version})=>({no,version}))}];
+          changeTrip({later:[routeMember(pair[1])]});
+          go('basket');
+        }""")
+        self.tap("retryPrint")
+        expect(self.p.locator("#notice")).to_contain_text("原批次运单已变化")
+        self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
+
     def test_lost_reprint_success_no_duplicate(self):
         self.station("""
           if(action==='print')return answer({error:'网络中断'});
           if(action==='print-status')return answer({...req,rows:req.orders.map(o=>({...o,print:'queued',found:true}))});
         """)
         self.p.evaluate("""()=>{demoOffice.rows[0].print=own()[0].print='failed';go('basket')}""")
-        self.tap("again")
-        self.tap("reprint")
+        self.p.locator("input[data-reprint]").check()
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.tap("confirmReprints")
+        expect(self.p.locator("#sheet")).not_to_be_visible()
         self.p.wait_for_function("()=>!syncing&&own()[0].print==='queued'")
         self.assertEqual(self.p.evaluate("calls.filter(c=>c[0]==='print').length"), 1)
         expect(self.p.locator(".print-state")).to_contain_text("打印机已接收")
@@ -364,6 +481,28 @@ class DeliveryTests(unittest.TestCase):
         self.p.evaluate("""async()=>{demoOffice.rows.splice(1,1);await sync();}""")
         expect(self.p.locator("#query")).to_be_focused()
         expect(self.p.locator("#cards .cargo")).to_have_count(0)
+        expect(self.p.locator("[data-act=filter][data-id=all]")).to_have_text("全部 4")
+        self.p.evaluate("""async()=>{demoOffice.rows=[];await sync()}""")
+        expect(self.p.locator("#query")).to_have_value("李经理")
+        expect(self.p.locator("[data-act=filter][data-id=all]")).to_have_text("全部 0")
+        expect(self.p.locator("[data-act=sortPool]")).to_be_disabled()
+
+    def test_pool_refresh_on_entry_and_search_sync_failure(self):
+        self.station("if(window.disconnected)return answer({error:'网络中断'});")
+        self.p.evaluate("""()=>{
+          state.updated=Date.now()-60000;
+          demoOffice.rows.splice(1,1);
+        }""")
+        self.tab("pool")
+        expect(self.p.locator("#cards .cargo")).to_have_count(4)
+        self.p.fill("#query", "配件")
+        self.p.evaluate("async()=>{window.disconnected=true;await sync()}")
+        expect(self.p.locator(".sync.warning")).to_contain_text("网络中断")
+        expect(self.p.locator("#query")).to_be_focused()
+        self.p.evaluate("async()=>{window.disconnected=false;await sync()}")
+        expect(self.p.locator(".sync.warning")).to_have_count(0)
+        expect(self.p.locator(".sync")).to_contain_text("同步")
+        expect(self.p.locator("#query")).to_have_value("配件")
 
 
 if __name__ == "__main__":

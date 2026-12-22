@@ -64,6 +64,49 @@ class PoolRouteTests(unittest.TestCase):
         expect(self.p.locator(".pool-overview strong")).to_contain_text(f"驾车推荐 · {count} 站")
         expect(self.p.locator("#sheet")).not_to_be_visible()
 
+    def test_due_order_and_return_from_route_preserve_the_pool(self):
+        self.load(8, 8)
+        self.p.evaluate("""()=>{
+          Date.now=()=>Date.parse('2026-12-31T15:59:30Z');
+          const times=['2027-01-01 16:00','2026-12-31 23:59','2026-12-29 18:00','',
+                       '2026-12-31 12:00','2027-01-02 10:00','2027-01-01 08:00',''];
+          state.rows.forEach((r,i)=>Object.assign(r,{r13:i!==3,due:times[i]}));
+          render();
+        }""")
+        cards = self.p.locator("#cards [data-act=claim]")
+        labels = self.p.locator(".pool-day")
+        expected = ["T0005", "T0002", "T0003", "T0007", "T0001", "T0006", "T0008", "T0004"]
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
+        expect(labels).to_have_text(["今日应签 · 2 票", "已逾期 · 1 票", "明日应签 · 2 票",
+                                     "后续应签 · 1 票", "应签时间待核 · 1 票", "未列入本次应签 · 1 票"])
+        self.snap("pool-by-due")
+        self.p.set_viewport_size({"width": 320, "height": 660})
+        self.snap("pool-by-due-narrow")
+        expect(self.p.locator("[data-act=filter]")).to_have_count(2)
+        expect(self.p.locator("[data-act=filter][data-id=today]")).to_contain_text("今日应签")
+        self.tap("filter", 1)
+        expect(labels).to_have_count(0)
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[:2])
+        self.tap("filter", 0)
+        self.tap("sortPool")
+        self.planned(8)
+        self.assertEqual(cards.first.get_attribute("data-id"), "T0008")
+        expect(self.p.locator(".pool-tools [data-act=sortDue]")).to_be_visible()
+        expect(self.p.locator("[data-act=sortPool]")).to_have_count(0)
+        self.snap("pool-road-back")
+        self.tap("sortDue")
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
+        self.assertTrue(self.p.evaluate("!state.poolOrder&&!own().length&&!trip().pick"))
+        self.tap("sortPool")
+        self.planned(8)
+        self.p.evaluate("""async()=>{
+          Date.now=()=>Date.parse('2026-12-31T16:00:00Z');
+          await sync();
+        }""")
+        expect(labels.first).to_have_text("今日应签 · 2 票")
+        self.assertEqual(cards.first.get_attribute("data-id"), "T0007")
+        expect(self.p.locator("[data-act=sortDue]")).to_have_count(0)
+
     def test_46_stops_supplement_and_sort_without_assignment(self):
         self.load(46, 12, 28)
         expect(self.p.locator('[data-act="map"],[data-act="poolmap"],.route-overview')).to_have_count(0)
@@ -80,7 +123,9 @@ class PoolRouteTests(unittest.TestCase):
           c.stops.every(s=>s.address&&s.orders.length===1)&&c.origin.coordsys==='gps')"""))
         self.assertTrue(self.p.evaluate("mock.locations.length===1&&!mock.opens.length&&!own().length&&!trip().pick"))
         self.assertEqual(self.p.locator("#cards bdi").first.inner_text(), "T0040")
-        self.assertEqual(self.p.locator('[data-act=one]').count(), 46)
+        expect(self.p.locator("#cards [data-act=claim]")).to_have_count(46)
+        expect(self.p.locator("#cards button", has_text="打印")).to_have_count(0)
+        expect(self.p.locator("#cards button", has_text="补打")).to_have_count(0)
         self.assertEqual(self.p.locator('[data-act=poolCall]').count(), 46)
         self.snap("pool-46")
         self.tap("poolMissing")
@@ -97,17 +142,22 @@ class PoolRouteTests(unittest.TestCase):
     def test_same_address_stays_together_and_filtered_partial_is_not_omitted(self):
         self.load(3, 3)
         self.p.evaluate("""()=>{
-          const [a,b]=state.rows;
+          const [a,b,c]=state.rows;
+          Object.assign(a,{r13:true,due:stationDay()+' 23:59'});
+          for(const r of [b,c])Object.assign(r,{r13:true,due:stationDay(1)+' 23:59'});
           Object.assign(b,{address:a.address,lng:a.lng,lat:a.lat});
           state.rows.push({...a,no:'OWN01',owner:'me',arrived:2,address:'已接单地址'});
           changeTrip({back:true,limit:2,pick:[routeMember(find('OWN01'))]});
           go('pool');
         }""")
-        self.tap("filter", 2)
+        self.tap("filter", 1)
+        expect(self.p.locator("#cards")).to_contain_text("未到齐")
+        expect(self.p.locator("#cards")).to_contain_text("共 2 件 · 已到 1 件")
         self.tap("sortPool")
         self.planned(1)
         self.assertEqual(self.p.evaluate("mock.calls.at(-1).stops[0].orders.length"), 2)
         expect(self.p.locator("#cards .cargo")).to_have_count(1)
+        expect(self.p.locator("#cards [data-act=claim]")).to_have_attribute("data-id", "T0001")
         self.tap("filter", 0)
         expect(self.p.locator(".pool-stop").first.locator(".cargo")).to_have_count(2)
         expect(self.p.locator(".pool-stop").first.locator("h3")).to_have_count(1)

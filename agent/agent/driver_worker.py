@@ -195,7 +195,10 @@ def _merge_checks(db, changes):
 
 def _sync_signs(db, jobs):
     # Bound each scheduler pass. Committed batches survive process restarts.
-    pending = sorted((j for j in jobs if j["sign_due"]), key=lambda j: j["sign_attempt_at"])[:100]
+    pending = sorted(
+        (j for j in jobs if j["sign_due"]),
+        key=lambda j: (not j["sign_priority"], j["sign_attempt_at"]),
+    )[:100]
     if not pending:
         return
     session = None

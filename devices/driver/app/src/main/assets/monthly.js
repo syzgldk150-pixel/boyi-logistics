@@ -9,7 +9,7 @@ function feeMoney(value,unknown='待核') {
 }
 const feeRow = (label,value) => `<div class="row"><span>${esc(label)}</span><strong>${feeMoney(value)}</strong></div>`;
 // The profile only needs a summary. Keep it separate from the selected month and its confirmation digest.
-const feeDay=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+const feeDay=stationDay;
 const feeMonth=()=>feeDay().slice(0,7);
 let profileSummary=null;
 function profileBalance() {
@@ -66,7 +66,7 @@ function profilePage() {
       ${btn('pair',practice?'扫码绑定办公室':'重新绑定办公室','profile-setting','link-2')}
       ${practice?btn('reset','重置体验数据','profile-setting','refresh-ccw'):btn('logout','退出账号','profile-setting','log-out')}
     </section>
-    <p class="profile-version minor">博益派送 2.3.2 · 内部试用版</p>`;
+    <p class="profile-version minor">博益派送 2.3.3 · 内部试用版</p>`;
 }
 function updateProfileBalance() {
   const button=$('.profile-balance');

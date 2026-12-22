@@ -1,4 +1,7 @@
 'use strict';
+// Deadlines and account dates use the station's calendar, regardless of phone time zone.
+const stationDay=(offset=0)=>new Date(Date.now()+8*3600000+offset*86400000).toISOString().slice(0,10);
+
 // No simulated records ever enter office calls.
 function demoRun() {
   const seed = [

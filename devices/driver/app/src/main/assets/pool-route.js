@@ -13,7 +13,7 @@ let searchView=null;
 function orderedPoolCards() {
   const groups=poolGroups();
   if(!groups.length)return '';
-  const ranks=new Map(state.poolOrder.flatMap((keys,i)=>keys.map(key=>[key,i])));
+  const ranks=new Map(state.poolOrder.ranks.flatMap((keys,i)=>keys.map(key=>[key,i])));
   const ordered=[],unsorted=[],missing=[];
   searchView={profile:state.profile,key:poolViewKey()};
   for(const group of groups) {
@@ -32,12 +32,13 @@ function orderedPoolCards() {
       <h3>${esc(head.address||'地址待核')}</h3>
       ${visible.map(r=>poolBill(r,true)).join('')}</section>`;
   };
+  const retry=unsorted.length||missing.length?btn('sortPool','重新排','link','refresh-cw'):'';
   const summary=ordered.length?`<strong>${ico('check-circle',18)}驾车推荐 · ${ordered.length} 站</strong>`:'';
-  return `<div class="pool-overview">${summary}
+  return `<div class="pool-overview">${summary}${retry}
     ${unsorted.length?`<span>未排序 ${unsorted.length} 站</span>`:''}
     ${missing.length?btn('poolMissing','未定位 '+missing.length+' 站','link','arrow-down'):''}</div>`+
     ordered.map((entry,i)=>card(entry,'第 '+(i+1)+' 站')).join('')+
-    (unsorted.length?'<h2 class="pool-rest">未排序 · 可重新按路线排</h2>'+unsorted.map(e=>card(e,'未排序')).join(''):'')+
+    (unsorted.length?'<h2 class="pool-rest">未排序</h2>'+unsorted.map(e=>card(e,'未排序')).join(''):'')+
     (missing.length?`<h2 class="pool-rest" tabindex="-1" id="poolMissing">未定位地址 · ${missing.length} 站</h2>`+
       missing.map(e=>card(e,hasAddress(e.head)?pointIssue(e.head):'请联系办公室核对')).join(''):'');
 }
@@ -116,7 +117,7 @@ async function calculatePool(job) {
     assertPool(job);
     // Only ranks and their ticket identities go into the encrypted list. Never store the GPS fix.
     const previous=state.poolOrder;
-    state.poolOrder=sorted.map(group=>group.map(r=>poolRankKey(r,group[0])));
+    state.poolOrder={day:stationDay(),ranks:sorted.map(group=>group.map(r=>poolRankKey(r,group[0])))};
     try {persist();}
     catch {
       state.poolOrder=previous;

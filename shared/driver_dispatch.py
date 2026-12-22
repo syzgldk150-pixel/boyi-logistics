@@ -145,6 +145,18 @@ def numeric_text(value):
     )
 
 
+def _latest_r13_publication(cur, now):
+    # A newer run can update the ledger before its sheet is confirmed. Only trust the latest run.
+    cur.execute("""SELECT status, degraded, r13_complete, completed_at
+                   FROM daily_sign_sync_runs ORDER BY id DESC LIMIT 1""")
+    run = cur.fetchone()
+    if not run or run["status"] != "success" or run["degraded"] or not run["r13_complete"] or not run["completed_at"]:
+        return None
+    # Daily sign stores naive Beijing time. The driver's attempts are epoch seconds.
+    published = run["completed_at"].replace(tzinfo=ZONE)
+    return published.timestamp() if published <= now else None
+
+
 def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
     """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
     if pool_dial:
@@ -161,6 +173,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
     params.append(STATION)
     order = " ORDER BY a.business_date,a.tracking_number"
     if for_refresh:
+        publication = _latest_r13_publication(cur, now)
         order = """ AND t.proof_id IS NULL
           AND COALESCE(t.details->>'$.signed', 'false') <> 'true'
           ORDER BY t.driver_id IS NULL, t.checked_at, a.business_date DESC, a.tracking_number"""
@@ -224,12 +237,16 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
             if not signed:
                 # A route check doesn't populate the cargo card or postpone its first refresh.
                 attempt = extra.get("sign_attempt_at", 0)
+                failed = extra.get("sign_error")
+                # Leaving R13 is only a hint to recheck a cached negative, never evidence of delivery.
+                priority = not item["r13_current"] and not failed and publication is not None and 0 < attempt < publication
                 result.append(
                     dict(
                         tracking_number=no,
                         revision=item["revision"] or 1,
                         detail_due=not item["checked_at"] or item["checked_at"] < detail_cutoff,
-                        sign_due=attempt <= now.timestamp() - (300 if extra.get("sign_error") else 600),
+                        sign_due=priority or attempt <= now.timestamp() - (300 if failed else 600),
+                        sign_priority=priority,
                         sign_attempt_at=attempt,
                         problem_attempt_at=extra.get("problem_attempt_at", 0),
                     )

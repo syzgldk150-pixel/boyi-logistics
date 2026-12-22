@@ -73,7 +73,12 @@ function inScope(r,key) {
   }
 }
 const basketRows=()=>own().filter(r=>inScope(r,scope));
-const freshPrint=r=>!laterPhoto(r)&&!r.issue&&!r.print&&!printCheck(r)&&!toRetake(r)&&!delivered(r);
+const reprintPicks=new Map();
+const printEligible=(r,repeat,original)=>mine(r)&&!laterPhoto(r)&&!r.issue&&!toRetake(r)&&!delivered(r)&&
+  printCheck(r)===original&&(repeat?['queued','demo','failed','unknown'].includes(r.print):!r.print);
+const freshPrint=r=>printEligible(r,false);
+const canReprint=r=>printEligible(r,true);
+const printStamp=r=>JSON.stringify([r.version,r.print]);
 const selected=()=>basketRows().filter(r=>freshPrint(r)&&(!chosen||chosen.has(r.no)));
 const speak = event => { if (localStorage.getItem('mute')!=='1') window.Driver?.speak?.(event); };
 function flash(message,fail=false) {
@@ -132,7 +137,7 @@ function update(reply, pairing=false) {
   }
   if(pairing){loginGeneration++;profileSummary=null;localStorage.removeItem('loginExpired');}
   if(!pairing||reply.profile===state.profile) reply.printChecks=state.printChecks||[];
-  if(!pairing&&state.poolOrder)reply.poolOrder=state.poolOrder;
+  if(!pairing&&state.poolOrder?.day===stationDay())reply.poolOrder=state.poolOrder;
   locked=false;state=reply;
   applyPendingReports();
   state.updated=Date.now();
@@ -163,11 +168,15 @@ async function loadPending() {
   pending=saved.filter(p=>!p.kind);
   applyPendingReports();
 }
+function syncText() {
+  return networkError?networkError+' · 以下为手机保存的清单':
+    '大祥S站 · '+new Date(state.updated).toLocaleString('zh-CN',{hour12:false})+' 同步';
+}
 function base(body) {
   const tabs=[['home','首页','home'],['pool','待派','package'],['basket','已接单','inbox'],['route','路线','navigation'],['more','我的','user']];
   return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div>
     ${['more','account'].includes(tab)?'':local()?btn('login','体验 · 登录','link mode','log-in'):btn('refresh',state.name,'link','refresh-cw')}</header>
-    <main class="${tab==='home'?'home-main':''}">${local()||['more','account'].includes(tab)?'':`<div class="sync ${networkError?'warning':''}">${networkError?esc(networkError)+' · 以下为手机保存的清单':('大祥S站 · '+new Date(state.updated).toLocaleString('zh-CN',{hour12:false})+' 同步')}</div>`}${body}</main>
+    <main class="${tab==='home'?'home-main':''}">${local()||['more','account'].includes(tab)?'':`<div class="sync ${networkError?'warning':''}">${esc(syncText())}</div>`}${body}</main>
     <nav>${tabs.map(([t,n,i])=>`<button data-act="tab" data-id="${t}" ${t===(tab==='account'?'more':tab)?'aria-current="page"':''}><span>${ico(i,22)}</span>${n}</button>`).join('')}</nav>`;
 }
 const shown = value => value==null || String(value).trim()==='' ? '待核' : esc(value);
@@ -284,6 +293,7 @@ function home() {
     return `<button type="button" data-act="details" data-id="${key}" aria-label="${scopeNames[key]} ${n} 票，查看明细">
       <strong class="${key==='check'&&n?'alert-value':''}">${n}</strong><span>${scopeNames[key]}${ico('chevron-right',14)}</span></button>`;
   }).join('');
+  const poolStats=poolFilters().map(([id,label])=>btn('openPool',label,'link','',id)).join('');
   const alerts=['later','retake','due','processing'].map(key=>{
     const n=count(key);
     return n?btn('details',scopeNames[key]+' '+n+' 票','notice-action wide',key==='due'?'clock':['later','retake'].includes(key)?'camera':'file-text',key):'';
@@ -291,6 +301,7 @@ function home() {
   return `<h1 class="sr-only">我的派送</h1><section class="card overview"><div class="stats">${stats}</div>
     ${btn('photo','拍照签收','brandBtn huge wide','camera')}</section>
     ${!local()&&state.proofProtocol!==2&&!pending.length?'<p class="warning">后台待升级，签收照片将先保存在手机。</p>':''}
+    <section class="pool-summary" aria-label="待派货物"><strong>待派</strong>${poolStats}</section>
     ${alerts}${transferStatus()}
     ${next?`<section class="card next">
       <div class="row"><h2>${ico('map-pin')} 下一站 · ${next.length} 票</h2>
@@ -308,23 +319,53 @@ function home() {
      <p>${list.some(toRetake)?'有照片需要重拍，请点上方「需重拍」查看原因。':list.length?'在「已接单」查看未到齐、暂停派送或已交照片的货物。':'到「待派」扫码或点单接单，再到「已接单」批量打印。'}</p></section>`}
     ${local()?'<p class="hint">体验数据仅保存在此手机，不发出真实打印或签收。</p>':''}`;
 }
+const dueToday=(r,today)=>r.r13&&r.due?.slice(0,10)===today;
+function poolFilters() {
+  const rows=available(),today=stationDay();
+  return [['all','全部 '+rows.length],['today','今日应签 '+rows.filter(r=>dueToday(r,today)).length]];
+}
 function matchesPool(r) {
-  return (filter==='all'||(filter==='partial'?!complete(r):complete(r))) &&
+  return (filter==='all'||dueToday(r,stationDay())) &&
     [r.address,r.no,r.goods,r.recipient,r.phoneHint].join(' ').toUpperCase().includes(query.trim().toUpperCase());
 }
 function poolBill(r,grouped=false) {
   return `<section class="${grouped?'pool-bill':'card'}">${info(r,!grouped)}<div class="actions">
-    ${btn('claim','仅接单','','',r.no)}${btn('one',r.print?'接单并补打':'接单并打印','primary','printer',r.no)}</div></section>`;
+    ${btn('claim','接单','primary wide','inbox',r.no)}</div></section>`;
+}
+function duePoolCards(today) {
+  const tomorrow=stationDay(1);
+  const groups={today:[],late:[],tomorrow:[],later:[],unknown:[],outside:[]};
+  for(const r of available().filter(matchesPool)) {
+    const day=r.r13&&r.due?.slice(0,10);
+    const key=r.r13===false?'outside':!day?'unknown':day===today?'today':
+      day<today?'late':day===tomorrow?'tomorrow':'later';
+    groups[key].push(r);
+  }
+  const section=(rows,label,style='')=>{
+    if(!rows.length)return '';
+    if(rows[0].due&&rows[0].r13)rows.sort((a,b)=>a.due.localeCompare(b.due));
+    const heading=label?`<h2 class="pool-day ${style}">${label} · ${rows.length} 票</h2>`:'';
+    return heading+rows.map(r=>poolBill(r)).join('');
+  };
+  return section(groups.today,filter==='today'?'':'今日应签')+section(groups.late,'已逾期','overdue')+
+    section(groups.tomorrow,'明日应签')+section(groups.later,'后续应签')+
+    section(groups.unknown,groups.unknown.some(r=>r.r13)?'应签时间待核':'')+
+    section(groups.outside,'未列入本次应签');
 }
 function listCards() {
-  const html=state.poolOrder?orderedPoolCards():available().filter(matchesPool).map(r=>poolBill(r)).join('');
+  const today=stationDay();
+  const html=state.poolOrder?.day===today?orderedPoolCards():duePoolCards(today);
   return html||'<section class="card empty">没有符合条件的待派单</section>';
+}
+function poolSortButton() {
+  return state.poolOrder?.day===stationDay()?btn('sortDue','按应签排','','calendar'):
+    btn('sortPool','按路线排','','compass','',!available().length);
 }
 function pool() {
   return `<h1 class="sr-only">待派货物</h1>
-    <div class="actions pool-tools">${btn('scan','扫码接单','brandBtn','maximize')}${btn('sortPool','按路线排','','compass','',!available().length)}</div>
+    <div class="actions pool-tools">${btn('scan','扫码接单','brandBtn','maximize')}${poolSortButton()}</div>
     <label class="search">${ico('search')}<input id="query" type="search" placeholder="单号、姓名、电话尾号、地址或品名" aria-label="查找货物" value="${esc(query)}"></label>
-    <div class="filters">${[['all','全部 '+available().length],['full','已到齐'],['partial','未到齐']].map(([k,t])=>btn('filter',t,k===filter?'active':'','',k)).join('')}</div>
+    <div class="filters">${poolFilters().map(([k,t])=>btn('filter',t,k===filter?'active':'','',k)).join('')}</div>
     <div id="cards">${listCards()}</div>`;
 }
 function printText(r) {
@@ -349,14 +390,13 @@ function printFeedback(r) {
   const failed=r.print==='failed', uncertain=r.print==='unknown';
   const reason=r.printReason||(failed?'打印没有完成，请先核对出纸。':uncertain?'请先检查是否已出纸，避免重复打印。':'');
   if(!reason&&!failed&&!uncertain)return '';
-  const retry=!r.issue&&(failed||uncertain)?btn('again',failed?'重新打印':'核对后补打','wide primary','printer',r.no):'';
-  return `<div class="print-feedback warning"><p>${esc(reason)}</p>${retry}</div>`;
+  return `<div class="print-feedback warning"><p>${esc(reason)}</p></div>`;
 }
 function basketCard(r) {
+  const status=tag(printText(r),needsCheck(r)||hasLocal(r)?'warn':r.signed?'ok':'');
   const mark=freshPrint(r)?`<label class="check"><input type="checkbox" data-pick="${esc(r.no)}" ${(!chosen||chosen.has(r.no))?'checked':''}>待打印</label>`:
-    tag(printText(r),needsCheck(r)||hasLocal(r)?'warn':r.signed?'ok':'');
+    canReprint(r)?`<label class="check"><input type="checkbox" data-reprint="${esc(r.no)}" ${reprintPicks.has(r.no)?'checked':''}>补打 ${status}</label>`:status;
   const redo=toRetake(r);
-  const again=!r.issue&&!printCheck(r)&&!redo&&['queued','demo'].includes(r.print)?btn('again','补打','','printer',r.no):'';
   return `<section class="card">
     <div class="row print-state">${mark}${releaseButton(r)}</div>
     ${laterPhoto(r)?`<div class="trip-late-card"><p>仅已移出导航，仍需拍照签收。</p>
@@ -364,21 +404,45 @@ function basketCard(r) {
       ${btn('undoLater','撤销已送，放回路线','link wide','rotate-ccw',r.no)}</div>`:''}
     ${redo?`<div class="print-feedback warning"><p>${esc(tail(r))} · ${esc(redo)}</p>${canDeliver(r)?btn('photo','重新拍照','wide primary','camera',r.no):''}</div>`:printFeedback(r)}
     ${info(r)}
-    ${again?`<div class="actions">${again}</div>`:''}
     ${!delivered(r)&&!laterPhoto(r)&&!waitingReport(r)?btn('issue',r.issue?'恢复派送':'未送达 · 登记原因','link wide','alert-circle',r.no):''}</section>`;
+}
+function changeReprints(el) {
+  const rows=el.id==='reprintAll'?basketRows().filter(canReprint):[find(el.dataset.reprint)];
+  for(const r of rows) {
+    if(!r||!canReprint(r))continue;
+    if(el.checked)reprintPicks.set(r.no,printStamp(r));
+    else reprintPicks.delete(r.no);
+  }
+  render();
+}
+async function confirmReprints() {
+  const rows=Array.from(reprintPicks,([no,stamp])=>{
+    const r=find(no);
+    if(!r||!canReprint(r)||!inScope(r,scope)||printStamp(r)!==stamp)
+      throw Error('补打清单已变化，请重新核对');
+    return r;
+  });
+  await printRows(rows,true);
 }
 function basket() {
   const rows=basketRows(), count=selected().length, printable=rows.filter(freshPrint).length;
+  const copies=rows.filter(canReprint);
+  const valid=new Set(copies.filter(r=>reprintPicks.get(r.no)===printStamp(r)).map(r=>r.no));
+  for(const no of reprintPicks.keys())if(!valid.has(no))reprintPicks.delete(no);
+  const picked=reprintPicks.size;
   const heading=scope==='all'?title('已接单',tag(rows.length+' 票')):
     title(scopeNames[scope]+'（'+rows.length+' 票）',btn('tab','查看全部','link','','basket'));
   if(!rows.length)return heading+(scope==='all'?
     `<section class="card empty">还没有接单，请到「待派」扫码或点单。</section>`:
     `<section class="card empty">暂无${scopeNames[scope]}的货物</section>`);
-  const select=printable?`<div class="row"><label class="check"><input type="checkbox" id="all" ${count===printable?'checked':''}>全选待打印</label><span class="minor">已选 ${count} 票</span></div>`:'';
+  const checkAll=(id,label,n,total)=>total>1?
+    `<label class="check"><input type="checkbox" id="${id}" ${n===total?'checked':n?'data-partial':''}>${label}</label>`:'';
+  const checks=checkAll('all','全选待打印',count,printable)+checkAll('reprintAll','全选补打',picked,copies.length);
   const priority=r=>toRetake(r)?-1:needsCheck(r)?0:delivered(r)?3:freshPrint(r)?1:2;
-  const dock=printable?`<div class="dock">${count?btn('batch',count>50?'分 '+Math.ceil(count/50)+' 批打印（'+count+' 票）':'批量打印（'+count+' 票）','primary wide','printer'):
-    btn('pickAll','选择全部待打印（'+printable+' 票）','wide','check-square')}</div>`:'';
-  return heading+select+rows.sort((a,b)=>priority(a)-priority(b)).map(basketCard).join('')+dock;
+  const action=picked?btn('cancelReprints','取消补打','link quiet')+btn('confirmReprints','补打标签 '+picked+' 票','primary','printer'):
+    count?btn('batch',count>50?'分 '+Math.ceil(count/50)+' 批打印（'+count+' 票）':'批量打印（'+count+' 票）','primary wide','printer'):'';
+  return heading+(checks?`<div class="row print-options">${checks}</div>`:'')+
+    rows.sort((a,b)=>priority(a)-priority(b)).map(basketCard).join('')+(action?`<div class="dock">${action}</div>`:'');
 }
 function more() {return profilePage();}
 function welcomeScreen() {
@@ -398,6 +462,7 @@ function render() {
   if(tab==='account' && account){root.innerHTML=base(account.month?monthlyWallet():wallet());return;}
   const expanded=new Set(Array.from(root.querySelectorAll('.problems[open]'),el=>el.classList.contains('sender')?'sender:'+el.dataset.bill:el.dataset.bill));
   root.innerHTML=base(({home,pool,basket,route:routes,more})[tab]());
+  for(const el of root.querySelectorAll('input[data-partial]'))el.indeterminate=true;
   for(const el of root.querySelectorAll('.problems'))el.open=expanded.has(el.classList.contains('sender')?'sender:'+el.dataset.bill:el.dataset.bill);
 }
 function go(t,view='all') {
@@ -405,6 +470,7 @@ function go(t,view='all') {
   stopLive();
   preview=''; signImage=''; cameraMode=''; target='';
   for(const el of root.querySelectorAll('.problems[open]'))el.open=false;
+  reprintPicks.clear();
   tab=t;scope=view;
   render(); window.scrollTo(0,0);
   if (t==='more') refreshProfile();
@@ -467,29 +533,29 @@ async function claim(r) {
   return accepted;
 }
 async function printRows(rows,reprint=false) {
-  if(!rows.length||rows.some(r=>!r||!mine(r)||r.issue||delivered(r)||printCheck(r)||
-      (reprint?!['failed','unknown','queued','demo'].includes(r.print):!freshPrint(r))))throw Error('打印状态已变化，请同步后核对');
+  const eligible=reprint?canReprint:freshPrint;
+  if(!rows.length||rows.some(r=>!r||!mine(r)||!eligible(r)))throw Error('打印状态已变化，请同步后核对');
   const batches=Math.ceil(rows.length/50);
   let count=0,message;
   try {
     for(let i=0;i<batches;i++) {
       const group=rows.slice(i*50,i*50+50).map(o=>{
         const r=find(o.no);
-        if(!r||!mine(r)||!matchesTask(o,r)||r.issue||delivered(r)||printCheck(r)||(!reprint&&!freshPrint(r)))
+        if(!r||!mine(r)||!matchesTask(o,r)||!eligible(r)||(reprint&&r.print!==o.print))
           throw Error('运单状态已变，请核对余下票数');
         return r;
       });
       if(!local())flash('正在提交第 '+(i+1)+' / '+batches+' 批，共 '+rows.length+' 票');
       message=await transact('print',group,reprint);
       count+=group.length;
-      for(const r of group)chosen?.delete(r.no);
+      for(const r of group)if(reprint)reprintPicks.delete(r.no);else chosen?.delete(r.no);
     }
   } catch(e) {
     if(tab!=='basket')go('basket');
     if(count)throw Error('已提交 '+count+' 票，后续已暂停。'+e.message);
     throw e;
   }
-  chosen=null;
+  if(!reprint)chosen=null;
   go('basket');
   flash(message||(local()?'已模拟打印 '+count+' 票，未实际出纸':'已提交 '+count+' 票，请查看打印状态'));
 }
@@ -511,9 +577,18 @@ async function handle(action,id) {
     case 'monthDispute': case 'monthConfirm': case 'monthSubmit': await feeAction(action,id);break;
     case 'practice': welcome=false;go('home');break;
     case 'close': sheet.close(); break;
-    case 'tab': go(id);break;
+    case 'openPool': case 'tab': {
+      const target=action==='openPool'?'pool':id;
+      if(action==='openPool'){filter=id;query='';}
+      go(target);
+      if(target==='pool'&&!local()&&(networkError||Date.now()-state.updated>15000))setTimeout(sync,0);
+      break;
+    }
+    case 'sortDue':
+      delete state.poolOrder;
+      persist();go('pool');break;
     case 'details': go('basket',id);break;
-    case 'pickAll': chosen=null;render();break;
+    case 'cancelReprints': reprintPicks.clear();render();break;
     case 'filter': filter=id; render();break;
     case 'continuous': localStorage.setItem('continuous',localStorage.getItem('continuous')==='1'?'0':'1');render();break;
     case 'voice': localStorage.setItem('mute',localStorage.getItem('mute')==='1'?'0':'1');render();break;
@@ -527,20 +602,12 @@ async function handle(action,id) {
       if (syncing) throw Error('正在同步，请稍后再试');
       camera('pair'); break;
     case 'poolCall': if(sheet.open)sheet.close();await dialFromPool(r);break;
-    case 'one':
     case 'claim': {
       if(!r||r.owner)throw Error('此单已被接单或已移出待派，请查看最新清单');
-      if (action==='one' && r.print) {
-        ask('接单并补打？',r.no+' 已申请过打印。请先核实纸单，避免重复出纸。','claimAgain','确认接单并补打',id);
-        break;
-      }
-      const row=await claim(r);render();
-      if (action==='one') await printRows([row]);
-      else flash('接单成功');
+      const row=await claim(r);
+      render();
+      flash(freshPrint(row)?'接单成功，打印请到「已接单」':'接单成功，请到「已接单」查看打印状态');
       break;
-    }
-    case 'claimAgain': {
-      sheet.close();const row=await claim(r);render();await printRows([row],true);break;
     }
     case 'release': {
       if(!r||!mine(r)||delivered(r)||laterPhoto(r)||waitingReport(r)||printCheck(r)||printing(r))throw Error('请同步核对该票的签收和打印状态');
@@ -561,8 +628,7 @@ async function handle(action,id) {
       break;
     }
     case 'cargo': if(r)modal('货物信息',info(r));break;
-    case 'again': ask('确认补打？','请先检查 '+tail(r)+' 的出纸情况，避免重复打印。','reprint','确认补打',id);break;
-    case 'reprint': sheet.close();await printRows([r],true);break;
+    case 'confirmReprints': await confirmReprints();break;
     case 'retryPrint': await retryPrint(id);break;
     case 'continueDraft': {
       const p=pending.find(p=>p.id===id&&p.blocked==='DRAFT');
@@ -640,6 +706,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   const el=e.target;
+  if(el.id==='reprintAll'||el.hasAttribute('data-reprint'))return changeReprints(el);
   if (el.id==='all') chosen=el.checked?null:new Set();
   else if (el.dataset.pick) {
     if (!chosen) chosen=new Set(selected().map(r=>r.no));
