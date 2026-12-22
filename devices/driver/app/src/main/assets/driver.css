@@ -54,6 +54,10 @@ p{color:var(--text-secondary);margin:10px 0}
 .print-feedback button{min-height:48px}
 .print-feedback p:last-child{margin:0}
 .print-state{flex-wrap:wrap;margin-bottom:6px}
+.print-state .pick-only{color:var(--text-secondary);text-decoration:underline;text-underline-offset:4px}
+@media(max-width:359px){
+  .print-state .pick-only+.cancel-job svg{display:none}
+}
 .huge{font-size:23px;min-height:66px;gap:11px}
 .huge svg,.shutter svg{width:28px;height:28px}
 .actions{gap:10px;margin-top:15px}

@@ -66,7 +66,7 @@ function profilePage() {
       ${btn('pair',practice?'扫码绑定办公室':'重新绑定办公室','profile-setting','link-2')}
       ${practice?btn('reset','重置体验数据','profile-setting','refresh-ccw'):btn('logout','退出账号','profile-setting','log-out')}
     </section>
-    <p class="profile-version minor">博益派送 2.3.3 · 内部试用版</p>`;
+    <p class="profile-version minor">博益派送 2.3.4 · 内部试用版</p>`;
 }
 function updateProfileBalance() {
   const button=$('.profile-balance');

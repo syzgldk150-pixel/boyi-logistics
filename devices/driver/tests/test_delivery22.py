@@ -235,6 +235,44 @@ class DeliveryTests(unittest.TestCase):
           demoOffice=structuredClone(state);go('basket');
         }""", overrides)
 
+    def test_pick_one_and_print_all_remaining_without_reprinting(self):
+        self.reprint_station([{"print": ""}, {"print": ""}, {"print": ""}, {}, {"owner": "other"}])
+        picked = self.p.locator("input[data-pick]:checked")
+        expect(picked).to_have_count(3)
+        expect(self.p.locator("[data-act=pickOnly]")).to_have_count(3)
+        self.p.locator("input[data-reprint]").check()
+        expect(self.p.locator(".dock .primary")).to_contain_text("0104")
+        self.p.locator('[data-act=pickOnly][data-id="R00000000102"]').click()
+        expect(self.p.locator("input[data-reprint]:checked")).to_have_count(0)
+        expect(picked).to_have_count(1)
+        expect(picked).to_have_attribute("data-pick", "R00000000102")
+        expect(self.p.locator(".dock .primary")).to_have_text("打印 1 票 · 尾号 0102")
+        self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
+        for width in (390, 320):
+            self.p.set_viewport_size(dict(width=width, height=820))
+            self.p.evaluate("window.scrollTo(0,0)")
+            expect(self.p.locator(".dock .primary")).to_be_in_viewport()
+            self.snap(f"pick-one-{width}")
+        self.tap("batch")
+        expect(picked).to_have_count(0)
+        expect(self.p.locator(".dock")).to_have_count(0)
+        self.p.locator("#all").check()
+        expect(picked).to_have_count(2)
+        self.tap("batch")
+        self.assertEqual(self.p.evaluate("""calls.filter(c=>c[0]==='print').map(
+          ([,req])=>[req.reprint,req.orders.map(o=>o.no)])"""),
+            [[False, ["R00000000102"]], [False, ["R00000000101", "R00000000103"]]])
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+
+    def test_single_print_rechecks_the_ticket_shown_in_the_dock(self):
+        self.reprint_station([{"print": ""}, {"print": ""}])
+        self.p.locator('[data-act=pickOnly][data-id="R00000000102"]').click()
+        expect(self.p.locator(".dock .primary")).to_contain_text("尾号 0102")
+        self.p.evaluate("chosen=new Set(['R00000000101'])")
+        self.tap("batch")
+        expect(self.p.locator("#notice")).to_contain_text("所选运单已变化")
+        self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
+
     def test_inline_reprint_selection_excludes_ineligible_orders_and_preserves_first_print_picks(self):
         self.reprint_station([
             {}, {"print": "demo"}, {"print": "failed"}, {"print": "unknown"},

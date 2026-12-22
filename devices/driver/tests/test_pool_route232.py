@@ -68,25 +68,26 @@ class PoolRouteTests(unittest.TestCase):
         self.load(8, 8)
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2026-12-31T15:59:30Z');
-          const times=['2027-01-01 16:00','2026-12-31 23:59','2026-12-29 18:00','',
+          const times=['2027-01-01 16:00','2026-12-31 23:59','2026-12-30 18:00','2026-12-29 18:00',
                        '2026-12-31 12:00','2027-01-02 10:00','2027-01-01 08:00',''];
           state.rows.forEach((r,i)=>Object.assign(r,{r13:i!==3,due:times[i]}));
           render();
         }""")
         cards = self.p.locator("#cards [data-act=claim]")
         labels = self.p.locator(".pool-day")
-        expected = ["T0005", "T0002", "T0003", "T0007", "T0001", "T0006", "T0008", "T0004"]
+        expected = ["T0003", "T0005", "T0002", "T0007", "T0001", "T0006", "T0008", "T0004"]
         self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
-        expect(labels).to_have_text(["今日应签 · 2 票", "已逾期 · 1 票", "明日应签 · 2 票",
+        expect(labels).to_have_text(["往日未签 · 1 票", "今日应签 · 2 票", "明日应签 · 2 票",
                                      "后续应签 · 1 票", "应签时间待核 · 1 票", "未列入本次应签 · 1 票"])
         self.snap("pool-by-due")
         self.p.set_viewport_size({"width": 320, "height": 660})
         self.snap("pool-by-due-narrow")
         expect(self.p.locator("[data-act=filter]")).to_have_count(2)
-        expect(self.p.locator("[data-act=filter][data-id=today]")).to_contain_text("今日应签")
+        today = self.p.locator("[data-act=filter][data-id=today]")
+        expect(today).to_have_text("今日应签 3")
         self.tap("filter", 1)
-        expect(labels).to_have_count(0)
-        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[:2])
+        expect(labels).to_have_text(["往日未签 · 1 票", "今日应签 · 2 票"])
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[:3])
         self.tap("filter", 0)
         self.tap("sortPool")
         self.planned(8)
@@ -94,6 +95,12 @@ class PoolRouteTests(unittest.TestCase):
         expect(self.p.locator(".pool-tools [data-act=sortDue]")).to_be_visible()
         expect(self.p.locator("[data-act=sortPool]")).to_have_count(0)
         self.snap("pool-road-back")
+        self.tap("filter", 1)
+        self.planned(3)
+        expect(labels).to_have_count(0)
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), ["T0005", "T0003", "T0002"])
+        self.tap("filter", 0)
+        self.planned(8)
         self.tap("sortDue")
         self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
         self.assertTrue(self.p.evaluate("!state.poolOrder&&!own().length&&!trip().pick"))
@@ -103,9 +110,41 @@ class PoolRouteTests(unittest.TestCase):
           Date.now=()=>Date.parse('2026-12-31T16:00:00Z');
           await sync();
         }""")
-        expect(labels.first).to_have_text("今日应签 · 2 票")
-        self.assertEqual(cards.first.get_attribute("data-id"), "T0007")
         expect(self.p.locator("[data-act=sortDue]")).to_have_count(0)
+        expect(today).to_have_text("今日应签 5")
+        self.tap("filter", 1)
+        expect(labels).to_have_text(["往日未签 · 3 票", "今日应签 · 2 票"])
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[:5])
+
+    def test_yesterday_delay_problem_remains_visible_in_today_pool(self):
+        self.load(6, 6)
+        self.p.evaluate("""()=>{
+          Date.now=()=>Date.parse('2027-01-01T00:15:00+08:00');
+          const [delayed,claimed,missing,invalid,removed,future]=state.rows;
+          for(const r of state.rows)Object.assign(r,{r13:true,due:'2026-12-31 23:59'});
+          delayed.problems=[{type:'客户要求延迟派送',registered:'2026-12-31 16:20',
+            reason:'收货人约定次日上午配送',reply:'请送到东门'}];
+          claimed.owner='me';
+          missing.due='';
+          invalid.due='2026-02-30 23:59';
+          removed.r13=false;
+          future.due='2027-01-02 18:00';
+          go('home');
+        }""")
+        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 5", "今日应签 1"])
+        self.tap("openPool", 1)
+        expect(self.p.locator(".pool-day")).to_have_text("往日未签 · 1 票")
+        expect(self.p.locator("#cards [data-act=claim]")).to_have_attribute("data-id", "T0001")
+        problem = self.p.locator('#cards details.problems[data-bill="T0001"]')
+        problem.locator("summary").click()
+        expect(problem.locator("article")).to_be_visible()
+        expect(problem).to_contain_text("客户要求延迟派送")
+        expect(problem).to_contain_text("收货人约定次日上午配送")
+        expect(problem).to_contain_text("请送到东门")
+        self.snap("pool-yesterday-delay")
+        self.tap("filter", 0)
+        expect(self.p.locator(".pool-day").first).to_have_text("往日未签 · 1 票")
+        expect(self.p.locator("#cards [data-act=claim]")).to_have_count(5)
 
     def test_46_stops_supplement_and_sort_without_assignment(self):
         self.load(46, 12, 28)
