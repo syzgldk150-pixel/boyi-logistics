@@ -136,6 +136,45 @@ class CameraTests(unittest.TestCase):
             [["R00000002190", "线下核实", True], ["R00000006832", "本人入户", False]],
         )
 
+    def test_claimed_camera_checks_the_selected_order_and_returns_to_filtered_list(self):
+        self.p.evaluate("""()=>{
+          localStorage.setItem('continuous','1');
+          go('basket','pending');
+        }""")
+        card = self.p.locator('.basket-card[data-bill="R00000006832"]')
+        expect(card.locator("[data-act=photo]")).to_have_text("上传签收单")
+        card.locator("[data-act=photo]").click()
+        self.wait_camera()
+        expect(self.p.locator(".proof-focus")).to_contain_text("6832")
+        expect(self.p.locator(".proof-focus")).to_contain_text("王师傅")
+        self.frame("R00000002190")
+        self.tap("shoot")
+        expect(self.p.locator(".warning")).to_contain_text("拍错运单")
+        expect(self.p.locator("[data-act=accept]")).to_have_count(0)
+        self.assertEqual(self.p.evaluate("pending.length"), 0)
+        self.tap("retake")
+        self.wait_camera()
+        self.frame("R000000068320001")
+        self.tap("shoot")
+        expect(self.p.locator(".proof-summary")).to_contain_text("尾号 6832")
+        self.tap("accept")
+        expect(self.p.locator("nav [aria-current]")).to_have_text("已接单")
+        self.assertEqual(self.p.evaluate("[scope,cameraMode,pending.map(p=>[p.no,p.source,p.manual])]"),
+                         ["pending", "", [["R00000006832", "barcode", False]]])
+        expect(self.p.locator(".basket-card")).to_have_attribute("data-bill", "R00000002190")
+        self.assertEqual(self.p.evaluate("localStorage.getItem('continuous')"), "1")
+
+    def test_claimed_camera_rejects_new_assignment_before_first_shot(self):
+        self.p.evaluate("go('basket')")
+        self.p.locator('.basket-card[data-bill="R00000006832"] [data-act=photo]').click()
+        self.wait_camera()
+        self.p.evaluate("find(firstNo).version++")
+        self.frame("R00000006832")
+        self.tap("shoot")
+        expect(self.p.locator(".warning")).to_contain_text("同步")
+        expect(self.p.locator("[data-act=accept]")).to_have_count(0)
+        self.assertEqual(self.p.evaluate("pending.length"), 0)
+
     def test_multi_and_ownership(self):
         self.start()
         for side in [True, False]:

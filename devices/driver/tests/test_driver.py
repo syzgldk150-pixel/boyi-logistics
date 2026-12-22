@@ -125,6 +125,106 @@ class DriverTests(unittest.TestCase):
         self.tap("details", 1)
         expect(self.p.locator("main")).to_contain_text("暂无已签收的货物")
 
+    def test_claimed_actions_are_grouped_above_details_and_clear_of_the_dock(self):
+        self.p.evaluate("""()=>{
+          Object.assign(state.rows[0],{owner:'me',r13:true,due:stationDay()+' 23:59'});
+          go('basket');
+        }""")
+        card = self.p.locator(".basket-card")
+        expect(card).to_have_attribute("data-bill", "R00000006832")
+        expect(card.locator(".charge")).to_have_count(2)
+        expect(card).to_contain_text("需要回单")
+        expect(card.locator("[data-act=printOne]")).to_have_text("单票打印")
+        expect(card.locator("[data-act=issue]")).to_have_text("登记原因")
+        expect(card.locator("[data-act=photo]")).to_have_text("上传签收单")
+        for action in ("release", "history"):
+            expect(card.locator(f".management [data-act={action}]")).to_be_hidden()
+        for width in (390, 360, 320):
+            self.p.set_viewport_size(dict(width=width, height=844))
+            self.p.evaluate("window.scrollTo(0,0)")
+            self.snap(f"claimed-actions-{width}")
+            self.assertTrue(card.evaluate("""card=>{
+              const rect=s=>card.querySelector(s).getBoundingClientRect();
+              const print=rect('[data-act=printOne]'),issue=rect('[data-act=issue]'),photo=rect('[data-act=photo]');
+              return [print,issue,photo].every(b=>b.height>=44 && b.width>=44)
+                && print.right<=issue.left && Math.abs(print.top-issue.top)<2
+                && photo.top>=Math.max(print.bottom,issue.bottom)
+                && photo.width>print.width && photo.bottom<=rect('details').top;
+            }"""))
+        card.locator("button,summary").evaluate_all("nodes=>nodes.forEach(b=>b.style.fontSize='21px')")
+        card.locator(".management summary").click()
+        self.p.evaluate("window.scrollTo(0,document.documentElement.scrollHeight)")
+        self.snap("claimed-actions-320-large")
+        self.assertTrue(card.evaluate("""card=>Array.from(card.querySelectorAll('button'))
+          .filter(b=>b.offsetHeight).every(b=>b.getBoundingClientRect().bottom<=$('.dock').getBoundingClientRect().top)
+        """))
+        card.locator("[data-act=history]").click()
+        expect(self.p.locator("#sheetTitle")).to_contain_text("接单记录")
+
+    def test_claimed_actions_reflect_arrival_proof_and_issue_state(self):
+        self.p.evaluate("""()=>{
+          state.rows.forEach(r=>r.owner='me');
+          state.rows[2].issue='电话不通';
+          state.rows[3].retakeReason='签名模糊';
+          state.rows[4].signed=true;
+          Object.assign(state.rows[5],{hasProof:true,proof:true,proofState:'review'});
+          go('basket');
+        }""")
+
+        def card(tail):
+            return self.p.locator(f'.basket-card[data-bill="R0000000{tail}"]')
+
+        expect(card(5076)).to_contain_text("未到齐")
+        expect(card(5076).locator("[data-act=printOne]")).to_be_enabled()
+        expect(card(5076).locator("[data-act=photo]")).to_have_count(0)
+        expect(card(3147)).to_contain_text("签名模糊")
+        expect(card(3147).locator("[data-act=photo]")).to_have_text("重新拍照")
+        expect(card(3147).locator("[data-act=release],[data-act=printOne]")).to_have_count(0)
+        expect(card(3891)).to_contain_text("已签收")
+        expect(card(5012)).to_contain_text("体验已拍照")
+        for tail in (3891, 5012):
+            expect(card(tail).locator("[data-act=photo],[data-act=printOne],[data-act=issue]")).to_have_count(0)
+        paused = card(2190)
+        expect(paused.locator("[data-act=photo],[data-act=printOne]")).to_have_count(0)
+        expect(paused.locator("[data-act=issue]")).to_have_text("恢复派送")
+        paused.locator("[data-act=issue]").click()
+        expect(paused.locator("[data-act=photo]")).to_have_text("上传签收单")
+        expect(paused.locator("[data-act=issue]")).to_have_text("登记原因")
+        self.p.evaluate("()=>{state.profile='synthetic';render()}")
+        expect(card(5012)).to_contain_text("照片待核对")
+        expect(card(5012)).not_to_contain_text("已签收")
+
+    def test_stale_card_cannot_resume_photograph_or_cancel_another_assignment(self):
+        self.p.evaluate("()=>{state.rows[0].owner='me';go('basket')}")
+        self.p.evaluate("own()[0].issue='电话不通'")
+        self.tap("issue")
+        self.assertEqual(self.p.evaluate("own()[0].issue"), "电话不通")
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.p.evaluate("()=>{own()[0].issue='';render();own()[0].version++}")
+        self.tap("photo")
+        self.assertEqual(self.p.evaluate("cameraMode"), "")
+        expect(self.p.locator("#notice")).to_contain_text("派送状态已变化")
+        self.p.locator(".management summary").click()
+        self.tap("release")
+        self.p.evaluate("own()[0].version++")
+        self.tap("doRelease")
+        self.assertEqual(self.p.evaluate("own().length"), 1)
+        expect(self.p.locator("#notice")).to_contain_text("货物状态已变")
+
+    def test_awaiting_print_status_does_not_hide_photo_progress(self):
+        self.p.evaluate("""()=>{
+          const row=state.rows[0];
+          row.owner='me';
+          state.printChecks=[{orders:[{no:row.no,version:row.version}],retry:true}];
+          pending=[{no:row.no,version:row.version}];go('basket');
+        }""")
+        card = self.p.locator(".basket-card")
+        expect(card.locator(".print-state")).to_contain_text("体验已拍照")
+        expect(card).to_contain_text("打印结果待核")
+        self.p.evaluate("()=>{pending=[];own()[0].signed=true;render()}")
+        expect(card.locator(".print-state")).to_contain_text("融辉已签收")
+        expect(card.locator("[data-act=retryPrint],[data-act=photo],[data-act=printOne]")).to_have_count(0)
+
     def test_failed_print_recovery_and_unknown(self):
         self.p.evaluate("""()=>{
           const r=state.rows[0];r.owner="me";r.print="failed";r.printReason="门店打印服务未配置";render()
@@ -143,6 +243,9 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(self.p.evaluate("own()[0].print"), "failed")
         choice.check()
         self.tap("confirmReprints")
+        self.assertEqual(self.p.evaluate("scope"), "check")
+        expect(self.p.locator(".basket-card")).to_have_count(0)
+        self.tab("basket")
         expect(self.p.locator(".print-state")).to_contain_text("已模拟打印")
         self.p.evaluate("""()=>{const r=own()[0];r.print="unknown";r.printReason="";render()}""")
         expect(self.p.locator(".print-feedback")).to_contain_text("避免重复打印")
@@ -230,6 +333,7 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".delivery")).to_have_count(1)
         self.snap("route")
         self.tab("basket")
+        self.p.locator(".basket-card .management summary").first.click()
         self.tap("release")
         self.tap("doRelease")
         expect(self.p.locator(".card")).to_have_count(1)
@@ -399,7 +503,7 @@ class DriverTests(unittest.TestCase):
           state.rows.forEach((r,i)=>Object.assign(r,{r13:true,due:stationDay([2,4].includes(i)?0:1)+' 23:59'}));
           render();
         }""")
-        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 6", "今日应签 2"])
+        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 6", "今日应签 2", "往日未签 0"])
         self.snap("home-pool-counts")
         self.tap("openPool", 1)
         expect(self.p.locator("#cards .cargo")).to_have_count(2)
@@ -416,12 +520,55 @@ class DriverTests(unittest.TestCase):
             expect(self.p.locator("#cards [data-act=claim]")).to_have_count(remaining)
         self.assertTrue(self.p.evaluate("own().length===2&&own().every(r=>!r.print)"))
         self.tab("home")
-        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 4", "今日应签 0"])
+        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 4", "今日应签 0", "往日未签 0"])
         self.tap("openPool", 0)
         expect(self.p.locator("#cards .cargo")).to_have_count(4)
         expect(self.p.locator("#query")).to_have_value("")
         self.tab("basket")
         expect(self.p.locator("[data-pick]:checked")).to_have_count(2)
+
+    def test_late_claim_preserves_filter_search_and_problem_history(self):
+        self.p.evaluate("""()=>{
+          state.rows.forEach((r,i)=>Object.assign(r,{r13:true,due:stationDay(i<2?-1:0)+' 23:59'}));
+          render();
+        }""")
+        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 6", "今日应签 4", "往日未签 2"])
+        self.tap("openPool", 2)
+        self.p.fill("#query", "配件")
+        expect(self.p.locator("#cards [data-act=claim]")).to_have_count(2)
+        self.tap("claim")
+        expect(self.p.locator("nav [aria-current]")).to_have_text("待派")
+        expect(self.p.locator("#query")).to_have_value("配件")
+        expect(self.p.locator(".filters button")).to_have_text(["全部 5", "今日应签 4", "往日未签 1"])
+        expect(self.p.locator(".filters [aria-pressed=true]")).to_have_attribute("data-id", "late")
+        expect(self.p.locator("#cards [data-act=claim]")).to_have_attribute("data-id", "R00000005076")
+        expect(self.p.locator(".pool-day")).to_have_count(0)
+        self.tab("basket")
+        problem = self.p.locator('details.problems:not(.sender)[data-bill="R00000006832"]')
+        problem.locator("summary").click()
+        expect(problem.locator("article")).to_have_count(2)
+        expect(problem).to_contain_text("已确认从市场东门进入")
+        self.tab("home")
+        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 5", "今日应签 4", "往日未签 1"])
+
+    def test_pool_filters_fit_one_row_on_small_screens(self):
+        self.p.evaluate("""()=>{
+          const example=state.rows[1];
+          state.rows=Array.from({length:126},(_,i)=>({...example,no:'TEST'+i,r13:true,
+            due:stationDay(i<100?0:i<125?-1:1)+' 23:59'}));
+          render();
+        }""")
+        for section, selector in [("home", ".pool-summary button"), ("pool", ".filters button")]:
+            self.tab(section)
+            buttons = self.p.locator(selector)
+            expect(buttons).to_have_text(["全部 126", "今日应签 100", "往日未签 25"])
+            self.assertEqual(buttons.evaluate_all("els=>els.map(e=>e.dataset.id)"), ["all", "today", "late"])
+            for width in (320, 390):
+                self.p.set_viewport_size({"width": width, "height": 680})
+                self.assertTrue(buttons.evaluate_all("""els=>els.every(el=>
+                  el.offsetTop===els[0].offsetTop&&el.offsetWidth>=44&&el.offsetHeight>=44&&
+                  el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight)"""))
+                self.snap(f"{section}-due-tabs-{width}")
 
     def test_single_and_denial(self):
         self.tab("pool")
@@ -474,6 +621,7 @@ class DriverTests(unittest.TestCase):
         self.tap("claim")
         self.tab("basket")
         self.tap("batch")
+        self.p.locator(".basket-card .management summary").click()
         self.tap("release")
         self.tap("doRelease")
         self.tab("pool")

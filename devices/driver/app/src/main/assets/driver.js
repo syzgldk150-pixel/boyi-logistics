@@ -231,13 +231,17 @@ function reminders(r) {
     ${r.receipt===false?'':tag(r.receipt?'需要回单':'回单待核','warn')}
     </div>`;
 }
-function senderInfo(r) {
+function senderInfo(r,manage=false) {
   if(!mine(r))return '';
+  const history=btn('history','拨号、异常、打印及签收记录','history link wide','clock',r.no);
+  const controls=manage?`<details class="management" data-bill="${esc(r.no)}">
+    <summary>${ico('clipboard',19)}操作记录与接单管理<span>${ico('chevron-down',20)}</span></summary>
+    ${history}${releaseButton(r)}</details>`:history;
   return `<details class="problems sender" data-bill="${esc(r.no)}">
-    <summary>${ico('users',19)}发货人及发货网点<span>${ico('chevron-down',20)}</span></summary>
+    <summary>${ico('users',19)}${manage?'发货方及运单详情':'发货人及发货网点'}<span>${ico('chevron-down',20)}</span></summary>
     ${contactRows(r,['sender','senderSite'])}
   </details>
-  ${btn('history','拨号、异常、打印及签收记录','history link wide','clock',r.no)}`;
+  ${controls}`;
 }
 async function showHistory(r) {
   if(!r||!mine(r))throw Error('请同步后查看本人已接的运单');
@@ -253,17 +257,22 @@ async function showHistory(r) {
       · ${esc(e.detail)}${e.hasImage?' · 已附截图':''}<div class="minor">${esc(e.at)}</div></article>`).join('')||
       (local()?'练习模式不上传真实操作':'暂无操作记录')}`);
 }
+function weightText(r) {
+  return r.weight==null||String(r.weight).trim()===''?'待核':esc(String(r.weight).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''))+' kg';
+}
+function detailWarning(r) {
+  return r.detailError?'<p class="warning">融辉详情读取失败，请核实后再收款。</p>':'';
+}
 function info(r,showAddress=true) {
-  const weight=r.weight==null||String(r.weight).trim()===''?'待核':esc(String(r.weight).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''))+' kg';
   return `<div class="cargo">
     <div class="cargo-id"><span>运单号 <bdi>${esc(r.no)}</bdi></span>${arrive(r)}</div>
     ${showAddress?`<h3>${esc(r.address||'地址待核')}</h3>`:''}
     ${contactRows(r)}
     <div class="cargo-count">${quantity(r)}</div>
     ${charges(r)}${reminders(r)}
-    ${r.detailError?'<p class="warning">融辉详情读取失败，请核实后再收款。</p>':''}
+    ${detailWarning(r)}
     <div class="cargo-goods"><small>货物名称</small> <b>${shown(r.goods)}</b></div>
-    <div class="cargo-metrics"><span><small>派送方式</small> ${shown(r.method)}</span><span><small>结算重量</small> ${weight}</span></div>
+    <div class="cargo-metrics"><span><small>派送方式</small> ${shown(r.method)}</span><span><small>结算重量</small> ${weightText(r)}</span></div>
     ${problemInfo(r)}${senderInfo(r)}
   </div>`;
 }
@@ -293,7 +302,6 @@ function home() {
     return `<button type="button" data-act="details" data-id="${key}" aria-label="${scopeNames[key]} ${n} 票，查看明细">
       <strong class="${key==='check'&&n?'alert-value':''}">${n}</strong><span>${scopeNames[key]}${ico('chevron-right',14)}</span></button>`;
   }).join('');
-  const poolStats=poolFilters().map(([id,label])=>btn('openPool',label,'link','',id)).join('');
   const alerts=['later','retake','due','processing'].map(key=>{
     const n=count(key);
     return n?btn('details',scopeNames[key]+' '+n+' 票','notice-action wide',key==='due'?'clock':['later','retake'].includes(key)?'camera':'file-text',key):'';
@@ -301,7 +309,7 @@ function home() {
   return `<h1 class="sr-only">我的派送</h1><section class="card overview"><div class="stats">${stats}</div>
     ${btn('photo','拍照签收','brandBtn huge wide','camera')}</section>
     ${!local()&&state.proofProtocol!==2&&!pending.length?'<p class="warning">后台待升级，签收照片将先保存在手机。</p>':''}
-    <section class="pool-summary" aria-label="待派货物"><strong>待派</strong>${poolStats}</section>
+    <section class="pool-summary" aria-label="待派货物"><strong>待派</strong>${poolButtons('openPool')}</section>
     ${alerts}${transferStatus()}
     ${next?`<section class="card next">
       <div class="row"><h2>${ico('map-pin')} 下一站 · ${next.length} 票</h2>
@@ -326,16 +334,28 @@ function poolDueDay(r) {
   const stamp=Date.parse(day+'T00:00:00Z');
   return Number.isFinite(stamp)&&new Date(stamp).toISOString().startsWith(day)?day:'';
 }
-function dueByToday(r,today) {
+function poolDueGroup(r,today) {
   const day=poolDueDay(r);
-  return !!day&&day<=today;
+  if(!day)return r.r13===false?'outside':'unknown';
+  if(day<today)return 'late';
+  if(day===today)return 'today';
+  return day===stationDay(1)?'tomorrow':'later';
 }
-function poolFilters() {
-  const rows=available(),today=stationDay();
-  return [['all','全部 '+rows.length],['today','今日应签 '+rows.filter(r=>dueByToday(r,today)).length]];
+function poolButtons(action) {
+  const rows=available(),today=stationDay(),counts={all:rows.length,today:0,late:0};
+  for(const r of rows) {
+    const group=poolDueGroup(r,today);
+    if(group==='today'||group==='late')counts[group]++;
+  }
+  return [['all','全部'],['today','今日应签'],['late','往日未签']].map(([id,label])=>{
+    const active=action==='filter'&&filter===id;
+    const style=(action==='openPool'?'link':active?'active':'')+(rows.length>=100?' tall-count':'');
+    return `<button type="button" data-act="${action}" data-id="${id}" class="${style}"
+      ${action==='filter'?'aria-pressed="'+active+'"':''}><span>${label}</span> <span>${counts[id]}</span></button>`;
+  }).join('');
 }
 function matchesPool(r) {
-  return (filter==='all'||dueByToday(r,stationDay())) &&
+  return (filter==='all'||poolDueGroup(r,stationDay())===filter) &&
     [r.address,r.no,r.goods,r.recipient,r.phoneHint].join(' ').toUpperCase().includes(query.trim().toUpperCase());
 }
 function poolBill(r,grouped=false) {
@@ -343,22 +363,16 @@ function poolBill(r,grouped=false) {
     ${btn('claim','接单','primary wide','inbox',r.no)}</div></section>`;
 }
 function duePoolCards(today) {
-  const tomorrow=stationDay(1);
   const groups={today:[],late:[],tomorrow:[],later:[],unknown:[],outside:[]};
-  for(const r of available().filter(matchesPool)) {
-    const day=poolDueDay(r);
-    const key=r.r13===false?'outside':!day?'unknown':day===today?'today':
-      day<today?'late':day===tomorrow?'tomorrow':'later';
-    groups[key].push(r);
-  }
+  for(const r of available().filter(matchesPool))groups[poolDueGroup(r,today)].push(r);
   const section=(rows,label,style='')=>{
     if(!rows.length)return '';
     if(poolDueDay(rows[0]))rows.sort((a,b)=>a.due.localeCompare(b.due));
     const heading=label?`<h2 class="pool-day ${style}">${label} · ${rows.length} 票</h2>`:'';
     return heading+rows.map(r=>poolBill(r)).join('');
   };
-  return section(groups.late,'往日未签','overdue')+
-    section(groups.today,filter==='today'&&!groups.late.length?'':'今日应签')+
+  return section(groups.late,filter==='late'?'':'往日未签','overdue')+
+    section(groups.today,filter==='today'?'':'今日应签')+
     section(groups.tomorrow,'明日应签')+section(groups.later,'后续应签')+
     section(groups.unknown,groups.unknown.some(r=>r.r13)?'应签时间待核':'')+
     section(groups.outside,'未列入本次应签');
@@ -376,20 +390,20 @@ function pool() {
   return `<h1 class="sr-only">待派货物</h1>
     <div class="actions pool-tools">${btn('scan','扫码接单','brandBtn','maximize')}${poolSortButton()}</div>
     <label class="search">${ico('search')}<input id="query" type="search" placeholder="单号、姓名、电话尾号、地址或品名" aria-label="查找货物" value="${esc(query)}"></label>
-    <div class="filters">${poolFilters().map(([k,t])=>btn('filter',t,k===filter?'active':'','',k)).join('')}</div>
+    <div class="filters pool-filters" role="group" aria-label="按应签日期筛选">${poolButtons('filter')}</div>
     <div id="cards">${listCards()}</div>`;
 }
 function printText(r) {
   if(laterPhoto(r))return '已送 · 待补拍';
-  if(printCheck(r))return '打印结果待核';
   if(toRetake(r))return '需要重拍';
   if(r.signed)return '融辉已签收'+(r.receipt?(r.receiptSent?' · 回单已核':' · 回单待核'):'');
-  if (r.issue&&!r.print) return '暂停派送';
   if (hasLocal(r)) return local()?'体验已拍照':'照片待传';
-  if (r.proof) {
+  if (r.proof||r.hasProof) {
     if (local()) return '体验已拍照';
     return ({review:'照片待核对',unknown:'提交结果待核',pilot:'已上传 · 试跑待核',checked:'已核对 · 待签收',ready:'待提交融辉',sending:'提交中'})[r.proofState]||'照片已上传';
   }
+  if(printCheck(r))return '打印结果待核';
+  if(r.issue)return '暂停派送';
   return {waiting:'排队中',sending:'打印中',failed:'打印失败',queued:'打印机已接收',unknown:'出纸待核',demo:'已模拟打印'}[r.print] || '待打印';
 }
 function printFeedback(r) {
@@ -403,22 +417,50 @@ function printFeedback(r) {
   if(!reason&&!failed&&!uncertain)return '';
   return `<div class="print-feedback warning"><p>${esc(reason)}</p></div>`;
 }
-function basketCard(r,printable) {
-  const status=tag(printText(r),needsCheck(r)||hasLocal(r)?'warn':r.signed?'ok':'');
-  const mark=freshPrint(r)?`<label class="check"><input type="checkbox" data-pick="${esc(r.no)}" ${(!chosen||chosen.has(r.no))?'checked':''}>待打印</label>`:
-    canReprint(r)?`<label class="check"><input type="checkbox" data-reprint="${esc(r.no)}" ${reprintPicks.has(r.no)?'checked':''}>补打 ${status}</label>`:status;
-  const only=printable>1&&freshPrint(r)?btn('pickOnly','只选这票','link pick-only','',r.no):'';
-  const redo=toRetake(r);
-  return `<section class="card">
-    <div class="row print-state">${mark}${only}${releaseButton(r)}</div>
-    ${laterPhoto(r)?`<div class="trip-late-card"><p>仅已移出导航，仍需拍照签收。</p>
-      ${btn('photo','补拍签收单','primary wide','camera',r.no)}
-      ${btn('undoLater','撤销已送，放回路线','link wide','rotate-ccw',r.no)}</div>`:''}
-    ${redo?`<div class="print-feedback warning"><p>${esc(tail(r))} · ${esc(redo)}</p>${canDeliver(r)?btn('photo','重新拍照','wide primary','camera',r.no):''}</div>`:printFeedback(r)}
-    ${info(r)}
-    ${!delivered(r)&&!laterPhoto(r)&&!waitingReport(r)?btn('issue',r.issue?'恢复派送':'未送达 · 登记原因','link wide','alert-circle',r.no):''}</section>`;
+// Keep the driver's order stable while individual tickets move between states.
+const basketOrder=new Map();
+function basketHeader(r) {
+  const first=freshPrint(r),repeat=canReprint(r);
+  const status=tag(printText(r),r.signed?'ok':needsCheck(r)||hasLocal(r)?'warn':'');
+  const bill=`<bdi>${esc(r.no)}</bdi>`;
+  const checked=first?(!chosen||chosen.has(r.no)):reprintPicks.has(r.no);
+  const mark=first||repeat?`<label class="check">
+    <input type="checkbox" data-${first?'pick':'reprint'}="${esc(r.no)}" ${checked?'checked':''}
+      aria-label="${first?'选中打印':'选中补打'} ${esc(r.no)}">${bill}</label>`:bill;
+  return `<div class="cargo-id print-state">${mark}<div class="ticket-status">${status}${arrive(r)}</div></div>`;
+}
+function basketActions(r) {
+  if(delivered(r))return printCheck(r)?'<p class="minor">打印结果待核，请同步后查看。</p>':'';
+  const later=laterPhoto(r),redo=toRetake(r),waiting=waitingReport(r);
+  const print=freshPrint(r)||canReprint(r)?
+    btn('printOne',freshPrint(r)?'单票打印':'单票补打','','printer',r.no):'';
+  const issue=!later&&!waiting?btn('issue',r.issue?'恢复派送':'登记原因','',r.issue?'play-circle':'alert-circle',r.no):'';
+  const photo=canDeliver(r)&&!waiting?btn('photo',redo?'重新拍照':later?'补拍签收单':'上传签收单','brandBtn wide','camera',r.no):'';
+  return `${printFeedback(r)}
+    ${redo?`<p class="print-feedback warning">退回原因 · ${esc(redo)}</p>`:''}
+    ${later?'<p class="minor">已移出导航，仍需拍照签收。</p>':''}
+    ${!complete(r)?'<p class="minor">货物到齐后可上传签收单</p>':''}
+    ${print||issue||photo?`<div class="ticket-actions">
+      ${print||issue?`<div>${print}${issue}</div>`:''}${photo}</div>`:''}
+    ${later?btn('undoLater','撤销已送，放回路线','link wide','rotate-ccw',r.no):''}`;
+}
+function basketCard(r) {
+  return `<section class="card basket-card cargo" data-bill="${esc(r.no)}" data-stamp="${esc(printStamp(r))}"
+    data-version="${esc(r.version)}" data-paused="${!!r.issue}">
+    ${basketHeader(r)}
+    <h3>${esc(r.address||'地址待核')}</h3>
+    ${contactRows(r)}
+    <div class="basket-facts">
+      <b>${shown(r.goods)}</b><span class="cargo-count">${quantity(r)}</span>
+      <small>${shown(r.method)} · 结算 ${weightText(r)}</small>
+    </div>
+    ${charges(r)}${reminders(r)}${detailWarning(r)}
+    ${basketActions(r)}
+    ${problemInfo(r)}${senderInfo(r,true)}
+  </section>`;
 }
 function changeReprints(el) {
+  if(el.checked) chosen=new Set();
   const rows=el.id==='reprintAll'?basketRows().filter(canReprint):[find(el.dataset.reprint)];
   for(const r of rows) {
     if(!r||!canReprint(r))continue;
@@ -450,13 +492,16 @@ function basket() {
   const checkAll=(id,label,n,total)=>total>1?
     `<label class="check"><input type="checkbox" id="${id}" ${n===total?'checked':n?'data-partial':''}>${label}</label>`:'';
   const checks=checkAll('all','全选待打印',count,printable)+checkAll('reprintAll','全选补打',picked,copies.length);
+  const toolbar=scope==='all'&&checks&&!(printable>1&&copies.length>1)?
+    `<div class="row heading basket-heading"><h1>已接单 <small>${rows.length} 票</small></h1>${checks}</div>`:heading+(checks?`<div class="row print-options">${checks}</div>`:'');
   const priority=r=>toRetake(r)?-1:needsCheck(r)?0:delivered(r)?3:freshPrint(r)?1:2;
-  const label=count===1?'打印 1 票 · '+tail(first[0]):count>50?'分 '+Math.ceil(count/50)+' 批打印（'+count+' 票）':'批量打印（'+count+' 票）';
-  const repeatLabel=picked===1?'补打 1 票 · '+reprintPicks.keys().next().value.slice(-4):'补打标签 '+picked+' 票';
+  const label=count===1?'打印已选 1 票 · '+tail(first[0]):count>50?'分 '+Math.ceil(count/50)+' 批打印（'+count+' 票）':'批量打印（'+count+' 票）';
+  const repeatLabel=picked===1?'补打 1 票 · 尾号 '+reprintPicks.keys().next().value.slice(-4):'批量补打（'+picked+' 票）';
   const action=picked?btn('cancelReprints','取消补打','link quiet')+btn('confirmReprints',repeatLabel,'primary','printer'):
     count?btn('batch',label,'primary wide','printer',count===1?first[0].no:''):'';
-  return heading+(checks?`<div class="row print-options">${checks}</div>`:'')+
-    rows.sort((a,b)=>priority(a)-priority(b)).map(r=>basketCard(r,printable)).join('')+(action?`<div class="dock">${action}</div>`:'');
+  for(const r of rows)if(!basketOrder.has(r.no))basketOrder.set(r.no,priority(r));
+  rows.sort((a,b)=>basketOrder.get(a.no)-basketOrder.get(b.no));
+  return toolbar+rows.map(basketCard).join('')+(action?`<div class="dock">${action}</div>`:'');
 }
 function more() {return profilePage();}
 function welcomeScreen() {
@@ -469,24 +514,51 @@ function welcomeScreen() {
     ${btn('pair','扫描后台绑定码','wide gap','maximize')}</section>
     ${btn('practice','先用示例练习','link wide','package')}</main>`;
 }
-function render() {
+function basketAnchor(no) {
+  if(tab!=='basket'||cameraMode)return null;
+  const cards=Array.from(root.querySelectorAll('.basket-card'));
+  const card=no?cards.find(el=>el.dataset.bill===no):
+    cards.find(el=>el.getBoundingClientRect().bottom>64);
+  if(!card)return null;
+  return {scope,profile:state.profile,no:card.dataset.bill,top:card.getBoundingClientRect().top,
+    next:card.nextElementSibling?.dataset.bill,scroll:window.scrollY};
+}
+function render(anchor=basketAnchor()) {
   if (cameraMode) return;
   if (welcome) {root.innerHTML=welcomeScreen();return;}
   if (locked) {root.innerHTML=`<main>${title('司机登录')}<section class="card"><p>登录已失效，请重新登录。待传照片留在本机。</p>${btn('login','重新登录','wide primary')}</section></main>`;return;}
   if(tab==='account' && account){root.innerHTML=base(account.month?monthlyWallet():wallet());return;}
-  const expanded=new Set(Array.from(root.querySelectorAll('.problems[open]'),el=>el.classList.contains('sender')?'sender:'+el.dataset.bill:el.dataset.bill));
+  const key=el=>el.className+':'+el.dataset.bill;
+  const expanded=new Set(Array.from(root.querySelectorAll('details[data-bill][open]'),key));
   root.innerHTML=base(({home,pool,basket,route:routes,more})[tab]());
   for(const el of root.querySelectorAll('input[data-partial]'))el.indeterminate=true;
-  for(const el of root.querySelectorAll('.problems'))el.open=expanded.has(el.classList.contains('sender')?'sender:'+el.dataset.bill:el.dataset.bill);
+  for(const el of root.querySelectorAll('details[data-bill]'))el.open=expanded.has(key(el));
+  if(anchor&&tab==='basket') {
+    const cards=Array.from(root.querySelectorAll('.basket-card'));
+    const current=cards.find(el=>el.dataset.bill===anchor.no);
+    const item=current||cards.find(el=>el.dataset.bill===anchor.next);
+    const top=current?anchor.top:Math.max(64,anchor.top);
+    window.scrollTo(0,item?window.scrollY+item.getBoundingClientRect().top-top:anchor.scroll);
+  }
 }
-function go(t,view='all') {
+function closeView() {
   if (sheet.open) sheet.close();
   stopLive();
   preview=''; signImage=''; cameraMode=''; target='';
-  for(const el of root.querySelectorAll('.problems[open]'))el.open=false;
+}
+function restoreBasket(anchor) {
+  if(!anchor||locked||welcome||state.profile!==anchor.profile)return;
+  closeView();
+  tab='basket';scope=anchor.scope;
+  render(anchor);
+}
+function go(t,view='all') {
+  closeView();
+  for(const el of root.querySelectorAll('details[data-bill][open]'))el.open=false;
   reprintPicks.clear();
+  basketOrder.clear();
   tab=t;scope=view;
-  render(); window.scrollTo(0,0);
+  render(null); window.scrollTo(0,0);
   if (t==='more') refreshProfile();
   else profileSummary=null;
 }
@@ -546,7 +618,7 @@ async function claim(r) {
   speak(complete(r)?'claim':'partial');
   return accepted;
 }
-async function printRows(rows,reprint=false) {
+async function printRows(rows,reprint=false,anchor=basketAnchor()) {
   const eligible=reprint?canReprint:freshPrint;
   if(!rows.length||rows.some(r=>!r||!mine(r)||!eligible(r)))throw Error('打印状态已变化，请同步后核对');
   const batches=Math.ceil(rows.length/50);
@@ -565,12 +637,10 @@ async function printRows(rows,reprint=false) {
       for(const r of group)if(reprint)reprintPicks.delete(r.no);else chosen?.delete(r.no);
     }
   } catch(e) {
-    if(tab!=='basket')go('basket');
     if(count)throw Error('已提交 '+count+' 票，后续已暂停。'+e.message);
     throw e;
   }
-  // Preserve explicit deselections so the next tap cannot print the remaining tickets.
-  go('basket');
+  render(anchor);
   flash(message||(local()?'已模拟打印 '+count+' 票，未实际出纸':'已提交 '+count+' 票，请查看打印状态'));
 }
 function openProof(no) {
@@ -582,8 +652,11 @@ function openProof(no) {
   }
   camera('sign',no);
 }
-async function handle(action,id) {
+async function handle(action,id,card) {
   const r=find(id);
+  if(card&&['photo','issue','release','undoLater'].includes(action)&&
+     (!r||!mine(r)||card.dataset.bill!==id||card.dataset.version!==String(r.version)||
+      card.dataset.paused!==String(!!r.issue)))throw Error('派送状态已变化，请核对后再操作');
   switch(action) {
     case 'login': case 'enter': case 'logout': case 'exitAccount': case 'account': case 'issue': case 'reason':
       await extraAction(action,id);break;
@@ -624,14 +697,16 @@ async function handle(action,id) {
       break;
     }
     case 'release': {
-      if(!r||!mine(r)||delivered(r)||laterPhoto(r)||waitingReport(r)||printCheck(r)||printing(r))throw Error('请同步核对该票的签收和打印状态');
+      if(!r||!mine(r)||delivered(r)||toRetake(r)||laterPhoto(r)||waitingReport(r)||printCheck(r)||printing(r))throw Error('请同步核对该票的签收和打印状态');
       modal('确认取消接单？',`<h3>${esc(r.no)}</h3><p>${esc(r.recipient)} · ${esc(r.address)}</p>
         <p>取消后回到公共待派，其他司机可以接单。${r.print==='waiting'?'同时撤回还在排队的打印任务。':r.print?'请把已打印的纸单交回办公室。':''}</p>
         <div class="actions">${btn('close','保留接单')}${btn('doRelease','确认取消','primary','',id)}</div>`);
+      sheet.querySelector('[data-act=doRelease]').dataset.stamp=printStamp(r);
       break;
     }
     case 'doRelease': {
-      if(!r||!mine(r)||delivered(r)||laterPhoto(r)||waitingReport(r)||printCheck(r)||printing(r))throw Error('货物状态已变，请同步核对');
+      if(!r||!mine(r)||delivered(r)||toRetake(r)||laterPhoto(r)||waitingReport(r)||printCheck(r)||printing(r)||
+         sheet.querySelector('[data-act=doRelease]')?.dataset.stamp!==printStamp(r))throw Error('货物状态已变，请同步核对');
       await transact('release',[r]);sheet.close();chosen?.delete(id);road=null;
       if (order===id) {order='';localStorage.removeItem('first');}
       if (cameraMode==='scan') {
@@ -671,14 +746,19 @@ async function handle(action,id) {
       if(!row||!mine(row)||!/^\+?\d{5,15}$/.test(tel))throw Error('请先核对办公室电话');
       outside('tel:'+tel);break;
     }
-    case 'pickOnly':
-      if(!r||!freshPrint(r)||!inScope(r,scope))throw Error('打印状态已变化，请重新选择');
-      reprintPicks.clear();
-      chosen=new Set([r.no]);
-      render();break;
+    case 'printOne': {
+      if(!r||!card||card.dataset.bill!==id||card.dataset.stamp!==printStamp(r)||
+         !inScope(r,scope)||(!freshPrint(r)&&!canReprint(r)))throw Error('打印状态已变化，请重新选择');
+      await printRows([r],canReprint(r),basketAnchor(id));break;
+    }
     case 'batch': {
       const rows=selected();
-      if(id&&(rows.length!==1||rows[0].no!==id))throw Error('所选运单已变化，请重新选择');
+      const picks=root.querySelectorAll('.basket-card input[data-pick]:checked');
+      if((id&&(rows.length!==1||rows[0].no!==id))||rows.length!==picks.length||
+         !Array.from(picks).every(el=>{
+           const item=find(el.dataset.pick);
+           return item&&rows.includes(item)&&el.closest('.basket-card').dataset.stamp===printStamp(item);
+         }))throw Error('所选运单已变化，请重新选择');
       await printRows(rows);break;
     }
     case 'chooseTrip': case 'pickTrip': case 'later': case 'markLater': case 'undoLater':
@@ -716,7 +796,7 @@ document.addEventListener('click',async e=>{
   if (!el || busy || !initialized) return;
   if (el.dataset.act!=='close') $('#notice').hidden=true;
   busy=true;el.setAttribute('aria-busy','true');
-  try {await handle(el.dataset.act,el.dataset.id||'');}
+  try {await handle(el.dataset.act,el.dataset.id||'',el.closest('.basket-card'));}
   catch(e) {
     if (sheet.open && $('#feeError')) $('#feeError').textContent=e.message;
     else if (el.dataset.act==='saveReport'&&sheet.open&&$('#contact-error')) $('#contact-error').textContent=e.message;
@@ -730,6 +810,7 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
   const el=e.target;
   if(el.id==='reprintAll'||el.hasAttribute('data-reprint'))return changeReprints(el);
+  if(el.checked&&(el.id==='all'||el.dataset.pick))reprintPicks.clear();
   if (el.id==='all') chosen=el.checked?null:new Set();
   else if (el.dataset.pick) {
     if (!chosen) chosen=new Set(selected().map(r=>r.no));
@@ -814,9 +895,16 @@ async function extraAction(action,id) {
       await request('logout');Driver.logout();loginGeneration++;profileSummary=null;welcome=true;localStorage.removeItem('runV2');localStorage.removeItem('loginExpired');localStorage.removeItem('first');account=road=chosen=null;
       clearRoutePlan(true);state=demoRun();order=query='';networkError='';filter='all';await loadPending();go('home');break;
     case 'account': await openAccount();break;
-    case 'issue':
-      if (find(id).issue) {await transact('issue',[find(id)]);render();break;}
-      chooseReason(find(id));break;
+    case 'issue': {
+      const row=find(id);
+      if(!row||!mine(row)||delivered(row)||waitingReport(row)||laterPhoto(row))throw Error('派送状态已变化，请同步核对');
+      if(row.issue) {
+        const anchor=basketAnchor(id);
+        await transact('issue',[row]);
+        render(anchor);
+      } else chooseReason(row);
+      break;
+    }
     case 'reason': editReport(id);break;
 
   }

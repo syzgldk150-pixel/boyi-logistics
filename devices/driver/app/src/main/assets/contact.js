@@ -169,7 +169,7 @@ async function dial(id) {
 }
 function chooseReason(r) {
   if(!r||!mine(r)||delivered(r)||waitingReport(r))throw Error('请同步核对这票货物');
-  contactDraft=null;
+  contactDraft={no:r.no,version:r.version,target:'recipient'};
   modal('选择未送达原因',`<p>${esc(r.no)} · ${esc(r.recipient)}</p>${contactChoices(r)}`);
 }
 function editReport(id) {
@@ -261,11 +261,13 @@ async function saveReport(no) {
     // Only this explicit submission authorises forwarding. Never infer consent when replaying old notes.
     if(!local())entry.submitProblem=true;
   }
+  const anchor=basketAnchor(no);
   entry.at=Date.now();
   await saveContact(entry);
   r.issue=issueLabel(entry);persist();
   contactDraft=null;
-  go('basket');
+  if(anchor)restoreBasket(anchor);
+  else go('basket');
   flash(local()?'已模拟登记，未上传':waitingForProblemUpgrade(entry)?upgradeHint:
     problemReport(entry)?'已加密保存在手机，待提交融辉。请在「已接单」查看记录核实结果。':'已保存在手机，联网后同步给办公室');
 }

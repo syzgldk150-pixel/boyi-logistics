@@ -212,7 +212,8 @@ class DeliveryTests(unittest.TestCase):
         self.tap("batch")
         self.p.wait_for_function("()=>!syncing&&state.printChecks?.[0]?.retry")
         self.assertEqual(self.p.evaluate("calls.filter(c=>c[0]==='print').map(c=>c[1].orders.length)"), [50, 5])
-        expect(self.p.locator(".dock")).to_have_count(0)
+        expect(self.p.locator(".dock,[data-act=printOne]")).to_have_count(0)
+        expect(self.p.locator("[data-act=retryPrint]").first).to_contain_text("5 票")
         self.tap("retryPrint")
         self.assertEqual(self.p.evaluate("state.printChecks.length"), 0)
         self.assertTrue(self.p.evaluate("""()=>{
@@ -235,45 +236,64 @@ class DeliveryTests(unittest.TestCase):
           demoOffice=structuredClone(state);go('basket');
         }""", overrides)
 
-    def test_pick_one_and_print_all_remaining_without_reprinting(self):
+    def test_single_print_ignores_batch_selection_and_does_not_reset_it(self):
         self.reprint_station([{"print": ""}, {"print": ""}, {"print": ""}, {}, {"owner": "other"}])
         picked = self.p.locator("input[data-pick]:checked")
         expect(picked).to_have_count(3)
-        expect(self.p.locator("[data-act=pickOnly]")).to_have_count(3)
-        self.p.locator("input[data-reprint]").check()
-        expect(self.p.locator(".dock .primary")).to_contain_text("0104")
-        self.p.locator('[data-act=pickOnly][data-id="R00000000102"]').click()
-        expect(self.p.locator("input[data-reprint]:checked")).to_have_count(0)
-        expect(picked).to_have_count(1)
-        expect(picked).to_have_attribute("data-pick", "R00000000102")
-        expect(self.p.locator(".dock .primary")).to_have_text("打印 1 票 · 尾号 0102")
-        self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
-        for width in (390, 320):
-            self.p.set_viewport_size(dict(width=width, height=820))
-            self.p.evaluate("window.scrollTo(0,0)")
-            expect(self.p.locator(".dock .primary")).to_be_in_viewport()
-            self.snap(f"pick-one-{width}")
-        self.tap("batch")
-        expect(picked).to_have_count(0)
-        expect(self.p.locator(".dock")).to_have_count(0)
-        self.p.locator("#all").check()
+        expect(self.p.locator("[data-act=pickOnly]")).to_have_count(0)
+        expect(self.p.locator("[data-act=printOne]")).to_have_count(4)
+        first = self.p.locator('.basket-card[data-bill="R00000000101"]')
+        first.locator("[data-act=printOne]").click()
         expect(picked).to_have_count(2)
+        expect(self.p.locator("[data-act=batch]")).to_contain_text("2 票")
+        expect(first.locator("[data-act=printOne]")).to_have_count(0)
+        second = self.p.locator('.basket-card[data-bill="R00000000102"]')
+        second.locator("[data-pick]").uncheck()
+        second.locator("[data-act=printOne]").click()
+        expect(picked).to_have_attribute("data-pick", "R00000000103")
+        expect(self.p.locator("[data-act=batch]")).to_contain_text("尾号 0103")
         self.tap("batch")
         self.assertEqual(self.p.evaluate("""calls.filter(c=>c[0]==='print').map(
           ([,req])=>[req.reprint,req.orders.map(o=>o.no)])"""),
-            [[False, ["R00000000102"]], [False, ["R00000000101", "R00000000103"]]])
+            [[False, [f"R{i:011d}"]] for i in (101, 102, 103)])
         expect(self.p.locator("#sheet")).not_to_be_visible()
+
+    def test_single_reprint_keeps_other_picks_and_cannot_resubmit_in_flight(self):
+        self.reprint_station([{}, {}, {"print": ""}])
+        self.p.locator("#reprintAll").check()
+        card = self.p.locator('.basket-card[data-bill="R00000000102"]')
+        button = card.locator("[data-act=printOne]")
+        expect(button).to_have_text("单票补打")
+        button.evaluate("b=>{b.click();b.click()}")
+        expect(self.p.locator("input[data-reprint]:checked")).to_have_attribute("data-reprint", "R00000000101")
+        expect(self.p.locator("[data-act=confirmReprints]")).to_contain_text("尾号 0101")
+        expect(card.locator("[data-act=printOne]")).to_have_count(0)
+        expect(self.p.locator("[data-act=batch]")).to_have_count(0)
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.tap("confirmReprints")
+        self.assertEqual(self.p.evaluate("""calls.filter(c=>c[0]==='print').map(
+          ([,req])=>[req.reprint,req.orders.map(o=>o.no)])"""),
+            [[True, [f"R{i:011d}"]] for i in (102, 101)])
+
+    def test_single_print_rejects_stale_card_before_transmitting(self):
+        for changed in ({"version": 2}, {"owner": "other"}, {"print": "queued"}, {"proof": True}):
+            with self.subTest(changed=changed):
+                self.reprint_station([{"print": ""}])
+                self.p.evaluate("patch=>Object.assign(own()[0],patch)", changed)
+                self.tap("printOne")
+                expect(self.p.locator("#notice")).to_be_visible()
+                self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
 
     def test_single_print_rechecks_the_ticket_shown_in_the_dock(self):
         self.reprint_station([{"print": ""}, {"print": ""}])
-        self.p.locator('[data-act=pickOnly][data-id="R00000000102"]').click()
-        expect(self.p.locator(".dock .primary")).to_contain_text("尾号 0102")
+        self.p.locator('input[data-pick="R00000000101"]').uncheck()
+        expect(self.p.locator("[data-act=batch]")).to_contain_text("尾号 0102")
         self.p.evaluate("chosen=new Set(['R00000000101'])")
         self.tap("batch")
         expect(self.p.locator("#notice")).to_contain_text("所选运单已变化")
         self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
 
-    def test_inline_reprint_selection_excludes_ineligible_orders_and_preserves_first_print_picks(self):
+    def test_inline_reprint_excludes_ineligible_orders_and_clears_first_print_picks(self):
         self.reprint_station([
             {}, {"print": "demo"}, {"print": "failed"}, {"print": "unknown"},
             {"print": ""}, {"owner": ""}, {"owner": "other"}, {"print": "sending"}, {"print": "waiting"},
@@ -295,6 +315,7 @@ class DeliveryTests(unittest.TestCase):
         expect(picked).to_have_count(0)
         self.p.locator("#reprintAll").check()
         expect(picked).to_have_count(4)
+        expect(self.p.locator("input[data-pick]:checked")).to_have_count(0)
         self.p.locator("#reprintAll").uncheck()
         expect(picked).to_have_count(0)
         expect(self.p.locator("#sheet")).not_to_be_visible()
@@ -303,17 +324,20 @@ class DeliveryTests(unittest.TestCase):
             self.p.locator(f'input[data-reprint="R{code:011d}"]').check()
         expect(picked).to_have_count(2)
         expect(self.p.locator("#reprintAll")).not_to_be_checked()
-        for control in ("#all", "#reprintAll"):
-            self.assertTrue(self.p.locator(control).evaluate("input=>input.indeterminate"))
+        self.assertTrue(self.p.locator("#reprintAll").evaluate("input=>input.indeterminate"))
+        expect(self.p.locator("#all")).not_to_be_checked()
         expect(self.p.locator("[data-act=batch]")).to_have_count(0)
         self.tap("cancelReprints")
+        expect(picked).to_have_count(0)
+        expect(self.p.locator(".dock")).to_have_count(0)
+        self.p.locator("#reprintAll").check()
+        first_print.last.check()
         expect(picked).to_have_count(0)
         expect(self.p.locator(".dock [data-act=batch]")).to_contain_text("1 票")
         self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
         for code in (101, 103):
             self.p.locator(f'input[data-reprint="R{code:011d}"]').check()
-        expect(self.p.locator(".dock .primary")).to_have_count(1)
-        expect(self.p.locator(".dock .primary")).to_have_text("补打标签 2 票")
+        expect(self.p.locator("[data-act=confirmReprints]")).to_have_text("批量补打（2 票）")
         for width in (390, 320):
             self.p.set_viewport_size(dict(width=width, height=844))
             self.p.evaluate("window.scrollTo(0,0)")
@@ -327,8 +351,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIs(requests[0]["reprint"], True)
         self.assertEqual(sorted((r["no"], r["version"]) for r in requests[0]["orders"]),
                          [(f"R{i:011d}", 1) for i in (101, 103)])
-        expect(first_print.first).not_to_be_checked()
-        expect(first_print.last).to_be_checked()
+        expect(self.p.locator("input[data-pick]:checked")).to_have_count(0)
 
     def test_reprint_confirm_revalidates_version_and_processing_status(self):
         for change in ({"version": 2}, {"print": "failed"}, {"print": "sending"}, {"owner": ""}):

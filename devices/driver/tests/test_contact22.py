@@ -94,6 +94,20 @@ class ContactTests(unittest.TestCase):
         self.assertTrue(self.p.evaluate("sheet.scrollWidth<=sheet.clientWidth"))
         self.snap("contact-options-320")
 
+    def test_claimed_issue_sends_only_the_selected_ticket_and_preserves_scope(self):
+        self.station()
+        self.p.evaluate("go('basket','pending')")
+        card = self.p.locator('.basket-card[data-bill="R00000002190"]')
+        card.locator("[data-act=issue]").click()
+        expect(self.p.locator("#sheet")).to_contain_text("R00000002190")
+        self.p.get_by_role("button", name="客户拒收", exact=True).click()
+        expect(self.p.locator("[data-act=saveReport]")).to_have_text("提交给办公室")
+        self.tap("saveReport")
+        self.p.wait_for_function("()=>!sheet.open && !contactSend && uploads.length===1")
+        self.assertEqual(self.p.evaluate("[tab,scope,uploads[0].no,uploads[0].reason,!!uploads[0].submitProblem]"),
+                         ["basket", "pending", "R00000002190", "客户拒收", False])
+        expect(self.p.locator(".basket-card")).to_have_attribute("data-bill", "R00000006832")
+
     def test_practice_requires_evidence_and_clear_authorization(self):
         self.p.evaluate("()=>{state.rows[0].owner='me';go('basket')}")
         for reason in ["电话不通", "收货人要求延迟派送"]:
@@ -204,6 +218,9 @@ class ContactTests(unittest.TestCase):
         self.attach()
         self.tap("saveReport")
         self.p.wait_for_function("()=>!sheet.open && !contactSend && contacts.length===1")
+        card = self.p.locator('.basket-card[data-bill="R00000006832"]')
+        expect(card).to_contain_text("异常待传")
+        expect(card.locator("[data-act=issue],[data-act=photo],[data-act=release]")).to_have_count(0)
         self.assertTrue(
             self.p.evaluate("""async()=>{
           offline=false;ack=0;

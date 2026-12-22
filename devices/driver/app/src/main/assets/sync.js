@@ -127,7 +127,7 @@ async function sync() {
         // Keep the keyboard and selection intact while updating the entire list summary.
         $('.sync').textContent=syncText();
         $('.sync').classList.toggle('warning',!!networkError);
-        for(const [id,label] of poolFilters())$('[data-act=filter][data-id='+id+']').textContent=label;
+        $('.pool-filters').innerHTML=poolButtons('filter');
         $('.pool-tools button:last-child').outerHTML=poolSortButton();
         $('#cards').innerHTML=listCards();
       } else render();
