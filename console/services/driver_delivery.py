@@ -216,6 +216,8 @@ def _proof(cur, driver, data):
         reasons.append("回单要求待核")
     if row["partialClaim"]:
         reasons.append("曾未到齐")
+    if row["detailError"]:
+        reasons.append("运单信息待核")
     if row["pay"] is None or float(row["pay"]) != 0:
         reasons.append("到付待核")
     if row["cod"] is None or float(row["cod"]) != 0:
@@ -901,8 +903,7 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
         auto = data["automatic"]
         check(type(warning) is int and 1 <= warning <= 1440 and type(auto) is bool, "提醒时间应为 1 至 1440 分钟")
         if auto and not settings(cur)["automatic"]:
-            cur.execute("SELECT id FROM driver_events WHERE action='checked' LIMIT 1")
-            check(cur.fetchone() and data.get("confirm") == "核对后启用", "请先完成试跑核对，再输入“核对后启用”")
+            check(data.get("confirm") == "核对后启用", "开启自动签收请输入“核对后启用”")
         if "routeSettings" in data:
             save_route_settings(cur, data["routeSettings"])
         cur.execute("UPDATE driver_settings SET warning_minutes=%s,automatic=%s WHERE id=1", (warning, auto))

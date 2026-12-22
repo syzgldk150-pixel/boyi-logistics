@@ -107,9 +107,27 @@
   }
   function config() {
     modal('派送设置',field('提前多少分钟提醒应签','warning',data.warning,'number')+
-      `<label>签收方式<select id="dd-auto"><option value="0">试跑核对，办公室签收</option><option value="1">核对后自动提交正常单</option></select></label>`+
-      field('首次开启前，完成试跑并输入“核对后启用”','confirm')+routeFields()+button('saveConfig','保存设置','primary-btn'));
-    $('#dd-auto').value=data.automatic?'1':'0';
+      `<label>签收方式<select id="dd-auto"><option value="0">办公室签收（试跑核对）</option><option value="1">正常单自动提交融辉签收</option></select></label>
+      <div id="dd-auto-info" hidden><p>仅自动提交开启后新上传的正常单。异常单由办公室核实。</p>
+      ${data.automatic?'':field('启用时请输入“核对后启用”','confirm')}
+      <span id="dd-confirm-error" class="dd-warn" role="alert"></span></div>`+routeFields()+button('saveConfig','保存设置','primary-btn'));
+    const mode=$('#dd-auto'),confirm=$('#dd-confirm');
+    function clearError(){
+      $('#dd-confirm-error').textContent='';
+      confirm?.removeAttribute('aria-invalid');
+    }
+    if(confirm){
+      confirm.setAttribute('aria-describedby','dd-confirm-error');
+      confirm.oninput=clearError;
+    }
+    mode.value=data.automatic?'1':'0';
+    $('#dd-auto-info').hidden=!data.automatic;
+    mode.onchange=()=>{
+      $('#dd-auto-info').hidden=mode.value!=='1';
+      if(confirm)confirm.value='';
+      clearError();
+      $('#dd-error').textContent='';
+    };
     if(data.routeSettings){
       for(const input of box.querySelectorAll('.dd-station input'))input.inputMode='decimal';
       Object.assign($('#dd-capacity'),{min:'1',max:'50',step:'1'});
@@ -271,7 +289,18 @@
     }
     if(op==='saveAccount')await request('account',{driver:who(),login:value('login'),password:value('password')});
     else if(op==='revoke')await request(op,{driver:Number(no)});
-    else if(op==='saveConfig')await request('settings',{automatic:value('auto')==='1',warning:Number(value('warning')),confirm:value('confirm'),...routeConfig()});
+    else if(op==='saveConfig'){
+      const automatic=value('auto')==='1',confirm=automatic&&!data.automatic?value('confirm').trim():'';
+      if(automatic&&!data.automatic&&confirm!=='核对后启用'){
+        $('#dd-error').textContent='';
+        $('#dd-confirm-error').textContent='请输入“核对后启用”以开启自动签收。';
+        $('#dd-confirm').setAttribute('aria-invalid','true');
+        $('#dd-confirm').focus();
+        $('#dd-confirm').scrollIntoView({block:'center'});
+        return;
+      }
+      await request('settings',{automatic,warning:Number(value('warning')),confirm,...routeConfig()});
+    }
     else await request(op,{no:current.no,version:current.version,proofId:current.proofId,
       ...(op==='retake'?{reason:value('retakeReason').trim()}:op==='assign'?{driver:who()}:op==='location'?{lng:value('lng'),lat:value('lat')}:{})});
     box.close();window.BoyiFeedback?.toast('已保存');await refresh();

@@ -69,10 +69,12 @@ def test_driver_desk(app, browser):
         r13=True,
     )
     calls = []
+    automatic = False
     route_settings = dict(station=None, capacity=6)
     incomplete = False
 
     def serve(route):
+        nonlocal automatic
         path = urlsplit(route.request.url).path
         if path.startswith("/static/"):
             file = CONSOLE_DIR / path[1:]
@@ -92,7 +94,7 @@ def test_driver_desk(app, browser):
                     reports=[dict(id=42, name="示例司机", tracking_number=row["no"], created_at="09:13",
                                   description="电话未接通", problem_type="联系不上收件人", owner_type="客户原因",
                                   state="review", driver_confirmed=False, guid="", attempt=0)],
-                    automatic=False,
+                    automatic=automatic,
                     warning=60,
                     routeSettings=route_settings,
                 )
@@ -133,6 +135,7 @@ def test_driver_desk(app, browser):
             return route.fulfill(json={"images": []})
         if path.endswith("/settings"):
             calls.append(route.request.post_data_json)
+            automatic = calls[-1]["automatic"]
             route_settings.update(calls[-1]["routeSettings"])
             return route.fulfill(json={})
         if path.endswith(("/assign", "/retake", "/closeProblem")):
@@ -156,6 +159,8 @@ def test_driver_desk(app, browser):
         assert mobile[mobile.index("回单管理") + 1] == "司机派送"
         page.get_by_text("未到齐", exact=True).wait_for()
         page.locator("[data-dd=settings]").first.click()
+        expect(page.locator("#dd-auto")).to_have_value("0")
+        expect(page.locator("#dd-confirm")).not_to_be_visible()
         expect(page.locator("#dd-capacity")).to_have_value("6")
         expect(page.locator("#dd-station-lng")).to_have_value("")
         page.locator("#dd-station-lng").fill("111.234567")
@@ -187,6 +192,44 @@ def test_driver_desk(app, browser):
             page.locator("[data-dd=saveConfig]").click()
         page.locator("#dd-dialog").wait_for(state="hidden")
         assert calls.pop()["routeSettings"] == dict(station=None, capacity=3)
+        page.locator("[data-dd=settings]").first.click()
+        page.locator("#dd-auto").select_option("1")
+        expect(page.locator("#dd-auto-info")).to_contain_text("开启后新上传的正常单")
+        expect(page.locator("#dd-auto-info")).to_contain_text("异常单由办公室核实")
+        expect(page.locator("#dd-confirm")).to_be_visible()
+        page.locator("#dd-confirm").fill("确认")
+        page.locator("[data-dd=saveConfig]").click()
+        expect(page.locator("#dd-confirm-error")).to_contain_text("核对后启用")
+        expect(page.locator("#dd-confirm")).to_be_focused()
+        expect(page.locator("#dd-confirm")).to_have_attribute("aria-invalid", "true")
+        assert not calls
+        page.locator("#dd-auto").select_option("0")
+        expect(page.locator("#dd-confirm")).not_to_be_visible()
+        page.locator("#dd-auto").select_option("1")
+        expect(page.locator("#dd-confirm")).to_have_value("")
+        expect(page.locator("#dd-confirm-error")).to_be_empty()
+        for width, height in [(1440, 900), (390, 844), (320, 650), (667, 375), (720, 450)]:
+            page.set_viewport_size(dict(width=width, height=height))
+            dialog = page.locator("#dd-dialog")
+            dialog.evaluate("el=>el.scrollTop=0")
+            assert dialog.evaluate("el=>el.scrollWidth<=el.clientWidth")
+            _screenshot(page, f"automatic-{width}")
+        page.set_viewport_size(dict(width=1440, height=900))
+        page.locator("#dd-confirm").fill("核对后启用")
+        with page.expect_response("**/dispatch/drivers/data"):
+            page.locator("[data-dd=saveConfig]").click()
+        expect(page.locator("#dd-sync")).to_contain_text("正常单自动提交")
+        assert calls.pop() == dict(automatic=True, warning=60, confirm="核对后启用",
+                                   routeSettings=dict(station=None, capacity=3))
+        page.locator("[data-dd=settings]").first.click()
+        expect(page.locator("#dd-auto")).to_have_value("1")
+        expect(page.locator("#dd-confirm")).not_to_be_visible()
+        page.locator("#dd-auto").select_option("0")
+        with page.expect_response("**/dispatch/drivers/data"):
+            page.locator("[data-dd=saveConfig]").click()
+        expect(page.locator("#dd-sync")).to_contain_text("试跑核对")
+        assert calls.pop() == dict(automatic=False, warning=60, confirm="",
+                                   routeSettings=dict(station=None, capacity=3))
         page.get_by_text("司机问题件 1", exact=True).click()
         page.get_by_text("核对详情", exact=True).click()
         page.get_by_alt_text("待核对的通话截图").wait_for()

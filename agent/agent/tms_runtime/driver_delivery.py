@@ -4,9 +4,11 @@ import datetime as dt
 import io
 import ipaddress
 import os
+import re
 import shutil
 from contextlib import contextmanager
-from urllib.parse import urlparse
+from decimal import Decimal
+from urllib.parse import unquote_plus, urlparse
 
 from agent.tms_runtime import platform_waybill_print as labels
 from agent.tms_runtime.scripts import query_waybill_detail as detail
@@ -25,6 +27,8 @@ from shared.driver_dispatch import (
     check,
     dial_numbers,
     digest,
+    driver_cod,
+    numeric_text,
     proof_identity,
     read_proof_codes,
     receipt_code,
@@ -37,6 +41,7 @@ COPY_HASH = "d0281b3ece107566d505dd53f02ede6083014fa90cb46749278795f67b664efa"
 UPLOAD_HASH = "b09d2cf566eb338297cb8ebb42f8c6432793e50871ee5a6221336d99b84a8a5d"
 TMS = labels.RONGHUI_ORIGIN
 DRIVER_PRINTER = "大标签打印机"
+SIGN_DISPATCHER = f"{STATION}(管理员)"
 
 
 def session():
@@ -156,11 +161,12 @@ def query(s, no):
         timeout=12,
     )
     response.raise_for_status()
-    candidates = response.json()["result"]["data"]
-    check(
-        isinstance(candidates, list) and len(candidates) == 1 and candidates[0].get("BILL_CODE") == no, "融辉运单不唯一"
-    )
-    source = candidates[0]
+    payload = response.json()
+    try:
+        source = detail._extract_row(payload, no)
+    except ValueError as exc:
+        raise DriverError("融辉运单详情查询失败，请人工核实") from exc
+    check(source and len(payload["result"]["data"]) == 1 and source.get("BILL_CODE") == no, "融辉运单不唯一")
     check(source.get("DESTINATION") == STATION and source.get("DISPATCH_MODE") == "派送", "运单站点或派送方式已变化")
     mapped = detail._map_row(source, no)
     scans = tracking.fetch_main_route_rows(s, no, tracking_url=TMS + "/widget/home")
@@ -173,7 +179,7 @@ def query(s, no):
         else (False if str(source.get("BL_INDENTURE")) == "0" else None)
     )
     pay = source.get("TOPAYMENT")
-    return dict(
+    facts = dict(
         address=mapped["recipient_address"],
         recipient=mapped["recipient_name"],
         phone=mapped["recipient_phone"],
@@ -186,8 +192,11 @@ def query(s, no):
         signed=signed,
         quantity=source.get("PIECE_NUMBER"),
         hold=source.get("WAITNOTIFY_SEND_TEXT") == "是" and source.get("WAITNOTIFY_SEND_STATUS_TEXT") == "未放货",
-        collect=source.get("GOODS_PAYMENT"),
     )
+    # Keep the distinction between an omitted field and an explicit null during cache refresh.
+    if "GOODS_PAYMENT" in source:
+        facts["collect"] = source["GOODS_PAYMENT"]
+    return facts
 
 
 @contextmanager
@@ -289,7 +298,7 @@ def print_one(no):
     return {"state": "queued", "reason": "" if recorded else "打印机已接收，融辉打印次数待核", "verified": recorded}
 
 
-def _has_picture(s, no, kind):
+def _has_picture(s, no, kind, expected=None):
     # A sender's earlier receipt attachment cannot prove a delivery receipt upload.
     matches = receipts_sync._fetch_ronghui_find_all(
         s,
@@ -299,19 +308,22 @@ def _has_picture(s, no, kind):
         timeout_sec=12,
     )
     return any(
-        row.get("BILL_CODE") == no and str(row.get("PIC_TYPE", kind)) == kind and _ronghui_sign_url(row.get("SAVE_POS"))
+        row.get("BILL_CODE") == no
+        and str(row.get("PIC_TYPE", kind)) == kind
+        and (url := _ronghui_sign_url(row.get("SAVE_POS")))
+        and (expected is None or url == expected)
         for row in matches
     )
 
 
-def verify(no, want_receipt):
+def verify(no, want_receipt, *, sign_url=None, receipt_url=None):
     s, _ = session()
     facts = query(s, no)
-    signed = bool(facts["signed"] and _has_picture(s, no, RONGHUI_SIGN_PIC_TYPE))
+    signed = bool(facts["signed"] and _has_picture(s, no, RONGHUI_SIGN_PIC_TYPE, sign_url))
     received = False
     if want_receipt or facts["receipt"]:
         try:
-            received = _has_picture(s, no, receipts_sync._ronghui_process_pic_type("派方登记"))
+            received = _has_picture(s, no, receipts_sync._ronghui_process_pic_type("派方登记"), receipt_url)
         except Exception:
             # Keep the independently verified signature, leave the receipt for manual review.
             pass
@@ -345,6 +357,7 @@ def validate_photos(job, facts):
     def codes(kind):
         raw = job[kind + "_image"]
         check(raw and digest(raw) == job[kind + "_digest"], "签收照片校验失败，请人工复核")
+        check(len(raw) <= 1024 * 1024, "照片超过融辉单张 1 MB 限制，请办公室核实")
         try:
             with Image.open(io.BytesIO(raw)) as image:
                 return read_proof_codes(image.convert("L"))
@@ -360,25 +373,95 @@ def validate_photos(job, facts):
     check(sign and receipt, "无法确认签收单或回单与原运单一致，请人工复核")
 
 
+def _check_existing_sign(s, no):
+    # The original upload handler would delete an exceptional signature before adding a new one.
+    try:
+        response = s.post(
+            receipts_sync.RONGHUI_FIND_ALL_URL,
+            params={"id": "FIND_TAB_SIGN_CHECK_STATE"},
+            data={"BILL_CODE": no},
+            headers=_ronghui_headers(),
+            timeout=12,
+            allow_redirects=False,
+        )
+        result = response.json() if response.status_code == 200 else None
+    except (ValueError, OSError) as exc:
+        raise DriverError("融辉异常签收查询失败，请办公室核实") from exc
+    check(isinstance(result, list), "融辉异常签收查询失败，请办公室核实")
+    check(not result, "融辉已有异常签收记录，请办公室核实")
+
+
+def _sign_page(s, url):
+    """Load and validate the original page with the bound station session before executing it."""
+    response = s.get(url, timeout=12, allow_redirects=False)
+    check(response.status_code == 200, "融辉签收页面未加载，请人工核实")
+    script = labels._segment(response.text, "function uploadMethod()", "function deleteRow(")
+    check(digest(script) == UPLOAD_HASH, "融辉签收页已变化，需复核")
+    return response.content
+
+
+def _prepare_signature(page, no, need):
+    """Ronghui records the site's dispatcher. The driver on the Boyi job stays unchanged."""
+    page.wait_for_function("()=>window.mini && mini.get('BILL_CODE') && mini.get('datagrid')")
+    page.evaluate("""no=>{const b=mini.get('BILL_CODE');b.setValue(no);b.doValueChanged()}""", no)
+    check(
+        page.evaluate(
+            "()=>typeof RETURNBILL!=='undefined' && RETURNBILL!=null && RETURNBILL!=='' ? Number(RETURNBILL) : -1"
+        ) == int(need),
+        "融辉回单要求变化",
+    )
+    employee = page.evaluate(
+        """async ([site,name])=>{
+          const c=mini.get('DISPATCH_NAME_CODE'), user=window.$Z?.user?.getUserInfo();
+          if(!c?.url || !user?.loginSiteCode || user.loginSiteName!==site ||
+             user.loginEmpName!==name || !user.loginEmpCode) return null;
+          const url=new URL(c.url,location.href);
+          if(url.origin!==location.origin || url.pathname!=='/dataQuery/findPageByCallId' ||
+             !url.searchParams.get('id') || url.searchParams.getAll('OWNER_SITE_CODE').length!==1 ||
+             url.searchParams.get('OWNER_SITE_CODE')!==String(user.loginSiteCode)) return null;
+          const res=await fetch(url.href,{method:'POST',redirect:'error',
+            headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'pageIndex=0&pageSize=500'});
+          if(!res.ok) return null;
+          const json=await res.json(),rows=json.data??json.result?.data;
+          if(json.success===false || !Array.isArray(rows) || Number(json.total??json.result?.total)!==rows.length)
+            return null;
+          const matches=rows.filter(r=>r?.EMPLOYEE_NAME===name);
+          if(matches.length!==1 || !matches[0].EMPLOYEE_CODE ||
+             String(matches[0].EMPLOYEE_CODE)!==String(user.loginEmpCode)) return null;
+          const code=String(matches[0].EMPLOYEE_CODE);
+          c.setValue(code);c.setText(name);
+          mini.get('SIGN_MAN').setValue('本人');mini.get('SIGN_VENUE').setValue('送货入户');
+          return mini.get('STATE_NAME').getValue()==='签收' && c.getText()===name &&
+            String(c.getValue())===code ? code : null;
+        }""",
+        [STATION, SIGN_DISPATCHER],
+    )
+    check(employee, "请核对融辉大祥S站管理员、派件员名单及签收条件")
+    return employee
+
+
 def submit(job):
     """One normal, explicitly confirmed doorstep delivery. Never remove an existing scan."""
     no = job["tracking_number"]
-    s, profile = session()
+    s, _ = session()
     facts = query(s, no)
     need = job["receipt_image"] is not None
+    pay, cod = numeric_text(facts["pay"]), driver_cod(facts)
     check(
         facts["signed"] is False
         and not facts["hold"]
         and facts["receipt"] is need
-        and facts["pay"] is not None
-        and float(facts["pay"]) == 0
-        and facts["collect"] is not None
-        and float(facts["collect"]) == 0
+        and pay is not None
+        and Decimal(pay).is_zero()
+        and cod is not None
+        and Decimal(cod).is_zero()
         and int(facts["quantity"]) == job["total"],
         "签收条件变化或有代收款，请人工复核",
     )
     validate_photos(job, facts)
+    _check_existing_sign(s, no)
     url = _entry(s)
+    html = _sign_page(s, url)
     with browser() as app:
         ctx = app.new_context(service_workers="block")
         ctx.add_cookies(
@@ -391,18 +474,20 @@ def submit(job):
         page = ctx.new_page()
         page.set_default_timeout(12000)
         allowed = []
-        sent = []
         uploads = []
+        blocked = False
 
         def guard(route):
+            nonlocal blocked
             req = route.request
             path = urlparse(req.url).path
             if not req.url.startswith(TMS + "/"):
                 route.abort()
                 return
-            if req.method == "GET" and (
-                path == "/widget/home"
-                or path.endswith((".js", ".css", ".woff", ".woff2", ".png", ".gif", ".jpg", ".ico", ".svg", ".ttf"))
+            if req.method == "GET" and req.url == url and req.is_navigation_request():
+                route.fulfill(body=html, content_type="text/html; charset=UTF-8")
+            elif req.method == "GET" and path.endswith(
+                (".js", ".css", ".woff", ".woff2", ".png", ".gif", ".jpg", ".ico", ".svg", ".ttf")
             ):
                 route.continue_()
             elif path.startswith("/dataQuery/") and req.method in ("GET", "POST"):
@@ -410,75 +495,62 @@ def submit(job):
             elif path == "/file/upload" and req.method == "POST" and uploads:
                 uploads.pop()
                 route.continue_()
-            elif path == "/dataOperation/saveTables" and req.method == "POST" and allowed:
-                from urllib.parse import unquote_plus
-                import re
-
+            elif path == "/dataOperation/saveTables" and req.method == "POST":
                 body = unquote_plus(req.post_data or "")
                 keys = re.findall(r'"operationKey"\s*:\s*"([^"]+)"', body)
                 codes = re.findall(r'"BILL_CODE"\s*:\s*"([^"]+)"', body)
-                if keys == [allowed[0]] and codes == [no] and "TAB_SIGN_DEL" not in body:
-                    sent.append(allowed.pop(0))
-                    route.continue_()
-                else:
+                if blocked or not allowed or keys != [allowed[0]] or codes != [no] or "TAB_SIGN_DEL" in body:
+                    # Once a delete, another bill or an unexpected operation is attempted, reject the entire sequence.
+                    blocked = True
                     route.abort()
+                    return
+                allowed.pop(0)
+                route.continue_()
             else:
                 route.abort()
 
+        completed = 0
+
+        def finished(req):
+            nonlocal completed
+            if (req.method == "POST" and req.url.startswith(TMS + "/")
+                    and urlparse(req.url).path == "/dataOperation/saveTables"):
+                completed += 1
+
+        page.on("requestfinished", finished)
         page.route("**/*", guard)
-        response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
-        check(
-            response
-            and digest(labels._segment(response.text(), "function uploadMethod()", "function deleteRow("))
-            == UPLOAD_HASH,
-            "融辉签收页已变化，需复核",
-        )
-        page.wait_for_function("()=>window.mini && mini.get('BILL_CODE') && mini.get('datagrid')")
-        page.evaluate("""no=>{const b=mini.get('BILL_CODE');b.setValue(no);b.doValueChanged()}""", no)
-        check(
-            page.evaluate(
-                "()=>typeof RETURNBILL!=='undefined' && RETURNBILL!=null && RETURNBILL!=='' ? Number(RETURNBILL) : -1"
-            )
-            == int(need),
-            "融辉回单要求变化",
-        )
-        # Match the real site roster by exact unique name. No inferred employee code.
-        employee = page.evaluate(
-            """async name=>{
-          const c=mini.get('DISPATCH_NAME_CODE');
-          const res=await fetch(c.getUrl(),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'pageIndex=0&pageSize=500'});
-          const json=await res.json(),rows=json.data||json.result?.data;
-          if(!Array.isArray(rows)||Number(json.total??json.result?.total)!==rows.length)return false;
-          const a=rows.filter(x=>x.EMPLOYEE_NAME===name && x.EMPLOYEE_CODE);
-          if(a.length!==1)return false;
-          c.setValue(a[0].EMPLOYEE_CODE);c.setText(name);
-          mini.get('SIGN_MAN').setValue('本人');mini.get('SIGN_VENUE').setValue('送货入户');
-          return mini.get('STATE_NAME').getValue()==='签收';
-        }""",
-            job["name"],
-        )
-        check(employee, "融辉派件员不唯一或签收条件不符")
+        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        employee = _prepare_signature(page, no, need)
         for field, image in (("FILE_NAME", job["sign_image"]), ("FILE_NAME1", job["receipt_image"])):
             if image:
                 uploads.append(field)
                 page.locator("#" + field + " input[type=file]").set_input_files(
                     {"name": field + ".jpg", "mimeType": "image/jpeg", "buffer": image}
                 )
+                page.wait_for_function(
+                    "field=>!!(field==='FILE_NAME'?window.picScan:window.picScanReceipt)?.SAVE_POS", arg=field
+                )
+        check(not uploads, "融辉未接收照片，请办公室核实")
         page.evaluate("()=>checkData()")
         page.wait_for_function("()=>mini.get('datagrid').getData().length===1")
-        check(
-            page.evaluate(
-                """([no,name,need])=>{const r=mini.get('datagrid').getData()[0];
-          return r.BILL_CODE===no && r.DISPATCH_NAME===name && r.STATE_NAME==='签收' &&
-            r.SIGN_MAN==='本人' && r.SIGN_VENUE==='送货入户' && !!r.SAVE_POS && !!r.SAVE_POS_R===need;
+        paths = page.evaluate(
+            """([no,name,code,need])=>{const r=mini.get('datagrid').getData()[0];
+          if(r.BILL_CODE!==no || r.DISPATCH_NAME!==name || String(r.DISPATCH_NAME_CODE)!==code ||
+             r.STATE_NAME!=='签收' || r.SIGN_MAN!=='本人' || r.SIGN_VENUE!=='送货入户' ||
+             !r.SAVE_POS || !!r.SAVE_POS_R!==need) return [];
+          return [r.SAVE_POS,r.SAVE_POS_R].flatMap(v=>String(v||'').split(';').filter(Boolean));
         }""",
-                [no, job["name"], need],
-            ),
-            "融辉签收内容有差异",
+            [no, SIGN_DISPATCHER, employee, need],
         )
-        allowed.extend(["TAB_SIGN_ADD", "TAB_PIC_SCAN_ADD"] + (["TAB_PIC_SCAN_ADD"] if need else []))
+        urls = [_ronghui_sign_url(path) for path in paths]
+        check(len(urls) == 1 + int(need) and all(urls) and len(set(urls)) == len(urls), "融辉签收内容有差异")
+        allowed.extend(["TAB_SIGN_ADD"] + ["TAB_PIC_SCAN_ADD"] * len(urls))
+        expected = len(allowed)
         page.evaluate("()=>uploadMethod()")
-        page.wait_for_timeout(1500)
-        if allowed:
+        for _ in range(120):
+            if blocked or completed == expected:
+                break
+            page.wait_for_timeout(100)
+        if allowed or blocked or completed != expected:
             return {"state": "unknown", "reason": "平台未完成所有写入，请人工核实", "verified": False}
-    return verify(no, need)
+    return verify(no, need, sign_url=urls[0], receipt_url=urls[1] if need else None)

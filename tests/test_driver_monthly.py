@@ -220,7 +220,7 @@ def test_driver_account_cod_is_scoped_and_does_not_revise_reconciliation(monkeyp
     assert first["items"][0]["collect"] == "75.00"
     assert first["carry"][0]["cod"] is None and first["carry"][0]["state"] == "待核"
     assert first["today"]["balance"] == first["summary"]["outstanding"] == "13.0000"
-    for cod, expected in (("0", "0"), (None, None), ("bad", None), ("-1", None)):
+    for cod, expected in (("0", "0"), (None, "0"), (" ", "0"), ("bad", None), ("-1", None)):
         cur.cod = cod
         report = driver_month(cur, 7, today.strftime("%Y-%m"))
         assert report["today"]["cod"] == (expected if expected is None else "0.0000")

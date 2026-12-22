@@ -354,7 +354,7 @@ def test_driver_problem_cards_are_scoped_and_refresh_independently(db, monkeypat
     assert source.call_count == 1
     public = card(first)
     assert public["problemTime"] and not public["problemError"]
-    assert public["cod"] is None and public["pay"] == "0"
+    assert public["cod"] == public["pay"] == "0"
     assert "199" not in str(public["problems"]) and "12345678" not in str(public["problems"])
     assert card(first, PART)["problems"] == []
     first("claim", orders=[dict(no=NO, version=1)])
@@ -640,7 +640,9 @@ def test_flow(db, monkeypatch):
     with pytest.raises(DriverError):
         other("proof", **payload)
     assert call("proof", **payload)["state"] == "pilot"
-    assert call("proof", **payload)["id"] == payload["id"]
+    with transaction(db) as c:
+        admin(c, "settings", dict(automatic=True, warning=60, confirm="核对后启用"), "test-admin", True)
+    assert call("proof", **payload) == {"id": payload["id"], "state": "pilot"}
     assert suggestions(db, [NO])[NO]["id"] == 1
     assert not asyncio.run(run_once(partial(transaction, db), Journal(), "sign"))
     assert call("account")["missing"] == 1
@@ -717,13 +719,53 @@ def test_unreadable_paper_and_partial_update(db):
         assert not board["inbox"]
         selected = next(x for x in board["rows"] if x["no"] == PART)
         assert selected["proofState"] == "review" and selected["hasProof"]
-        with pytest.raises(DriverError):
-            admin(c, "settings", dict(automatic=True, warning=90, confirm="核对后启用"), "test-admin", True)
+        with pytest.raises(DriverError, match="核对后启用"):
+            admin(c, "settings", dict(automatic=True, warning=90, confirm=""), "test-admin", True)
+        admin(c, "settings", dict(automatic=True, warning=90, confirm="核对后启用"), "test-admin", True)
     assert not call("list")["unmatched"]
     retry = call(
         "proof", no="", version=0, id=pid, sign="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
     )
     assert retry == {"state": "review", "id": pid}
+
+
+@pytest.mark.parametrize("disable", [False, True])
+def test_admin_enable_without_pilot_only_submits_new_normal_photos_once(db, monkeypatch, disable):
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    enable = dict(automatic=True, warning=60, confirm="核对后启用")
+    with transaction(db) as c:
+        assert not dashboard(c)["automatic"]
+        with pytest.raises(DriverError, match="超级管理员"):
+            admin(c, "settings", enable, "operator", False)
+        with pytest.raises(DriverError, match="核对后启用"):
+            admin(c, "settings", dict(enable, confirm="同意"), "test-admin", True)
+        admin(c, "settings", enable, "test-admin", True)
+        assert dashboard(c)["automatic"]
+        c.execute("SELECT action, detail FROM driver_events WHERE action IN ('settings','checked')")
+        assert list(c.fetchall()) == [{"action": "settings", "detail": "60/True"}]
+        c.execute(
+            "UPDATE driver_tasks SET details=%s WHERE tracking_number=%s",
+            (json.dumps(dict(receipt=False, pay="0", collect=None)), NO),
+        )
+    payload = dict(id=secrets.token_hex(16), no=NO, version=2, sign=_paper(NO), handover="本人入户")
+    assert call("proof", **payload)["state"] == "ready"
+    if disable:
+        with transaction(db) as c:
+            admin(c, "settings", dict(automatic=False, warning=60), "test-admin", True)
+            admin(c, "settings", enable, "test-admin", True)
+
+    class Journal:
+        async def call_business(self, **params):
+            assert params["operation"] == "driver-sign"
+            return {"result": await params["handler"]()}
+
+    submit = Mock(return_value=dict(state="signed", signed=True, verified=True))
+    monkeypatch.setattr(tms, "submit", submit)
+    for _ in range(2):
+        asyncio.run(run_once(partial(transaction, db), Journal(), "sign"))
+    assert submit.call_count == (0 if disable else 1)
+    assert call("proof", **payload)["state"] == ("pilot" if disable else "signed")
 
 
 def test_auto_sign_unknown_never_repeats(db, monkeypatch):
@@ -884,6 +926,11 @@ def test_sign_and_receipt_require_matching_picture_types(monkeypatch):
     assert not tms.verify(NO, True)["verified"]
     answer.update(BILL_CODE=NO)
     assert tms.verify(NO, True)["verified"]
+    sign = tms.TMS + "/unauth/download/example"
+    other = tms.TMS + "/unauth/download/older"
+    assert tms.verify(NO, True, sign_url=sign, receipt_url=sign)["verified"]
+    assert not tms.verify(NO, True, sign_url=other, receipt_url=sign)["verified"]
+    assert not tms.verify(NO, True, sign_url=sign, receipt_url=other)["verified"]
 
 
 def test_original_slip_and_office_selection_offline(monkeypatch):
@@ -989,7 +1036,7 @@ def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
     monkeypatch.setattr(tms, "query", fake)
     enrich(partial(transaction, db))
     assert set(calls) == {NO, PART}
-    assert card(first, PART)["detailError"] and card(first, PART)["pay"] is None
+    assert card(first, PART)["detailError"] and card(first, PART)["pay"] is None and card(first, PART)["cod"] is None
     assert card(first)["pay"] == "0.00" and card(first)["cod"] == "125.90"
     origin = {"sender", "senderPhones", "senderSite", "senderSitePhones"}
     assert origin.isdisjoint(card(first))
@@ -1503,11 +1550,168 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
         "示例园区",
     )
     assert (facts["weight"], facts["quantity"], facts["pay"], facts["collect"]) == ("35.40", 3, "0.00", "127.53")
+    for value in (None, "", "   "):
+        order["GOODS_PAYMENT"] = value
+        assert tms.driver_cod(tms.query(SimpleNamespace(post=post), NO)) == "0"
+    del order["GOODS_PAYMENT"]
+    assert tms.driver_cod(tms.query(SimpleNamespace(post=post), NO)) is None
+    failed = Mock()
+    failed.post.return_value.json.return_value = {"success": False, "result": {"data": [dict(order, GOODS_PAYMENT=None)]}}
+    with pytest.raises(DriverError, match="查询失败"):
+        tms.query(failed, NO)
     del order["SETTLEMENT_WEIGHT"]
     assert tms.query(SimpleNamespace(post=post), NO)["weight"] is None
     order["DISPATCH_MODE"] = "自提"
     with pytest.raises(DriverError):
         tms.query(SimpleNamespace(post=post), NO)
+
+
+@pytest.mark.parametrize("details, accepted", [
+    ({"collect": None}, True), ({"collect": " "}, True), ({"collect": "0.00"}, True),
+    ({}, False), ({"collect": "bad"}, False), ({"collect": -1}, False),
+    ({"collect": "0.01"}, False), ({"collect": False}, False),
+    ({"collect": None, "error": "融辉详情待核"}, False),
+    ({"collect": "", "pay": None}, False), ({"collect": None, "pay": "2"}, False),
+])
+def test_agent_rechecks_live_cod_before_upload(monkeypatch, details, accepted):
+    facts = dict(signed=False, hold=False, receipt=False, pay="0", quantity=1)
+    facts.update(details)
+    monkeypatch.setattr(tms, "session", lambda: (object(), object()))
+    monkeypatch.setattr(tms, "query", lambda s, no: facts)
+    verify = Mock(side_effect=DriverError("下一步核验照片"))
+    monkeypatch.setattr(tms, "validate_photos", verify)
+    monkeypatch.setattr(tms, "_entry", lambda *_: pytest.fail("不得访问上传页"))
+    with pytest.raises(DriverError, match="下一步核验照片" if accepted else "签收条件变化"):
+        tms.submit(dict(tracking_number=NO, receipt_image=None, total=1))
+    assert verify.call_count == int(accepted)
+
+
+@pytest.mark.parametrize(
+    "result, status, accepted",
+    [([], 200, True), ([{"BILL_CODE": NO}], 200, False), ([{}], 200, False),
+     ({"success": False}, 200, False), (None, 200, False), ([], 302, False)],
+)
+def test_exception_sign_check_allows_only_confirmed_empty(result, status, accepted):
+    session = Mock()
+    session.post.return_value.status_code = status
+    session.post.return_value.json.return_value = result
+    if accepted:
+        tms._check_existing_sign(session, NO)
+    else:
+        with pytest.raises(DriverError, match="办公室核实"):
+            tms._check_existing_sign(session, NO)
+    query = session.post.call_args.kwargs
+    assert query["params"] == {"id": "FIND_TAB_SIGN_CHECK_STATE"} and query["data"] == {"BILL_CODE": NO}
+    assert query["timeout"] and not query["allow_redirects"]
+
+
+def test_existing_abnormal_signature_blocks_all_uploads(monkeypatch):
+    session = Mock()
+    session.post.return_value.status_code = 200
+    session.post.return_value.json.return_value = [{"BILL_CODE": NO}]
+    facts = dict(signed=False, hold=False, receipt=False, pay=0, collect=None, quantity=2)
+    monkeypatch.setattr(tms, "session", lambda: (session, None))
+    monkeypatch.setattr(tms, "query", lambda s, no: facts)
+    monkeypatch.setattr(tms, "_entry", lambda *_: pytest.fail("不得访问签收录入页"))
+    sign = base64.b64decode(_paper(NO).split(",")[1])
+    job = dict(tracking_number=NO, receipt_image=None, total=2, sign_image=sign, sign_digest=digest(sign))
+    with pytest.raises(DriverError, match="已有异常签收记录"):
+        tms.submit(job)
+    session.post.assert_called_once()
+    session.post.side_effect = TimeoutError()
+    with pytest.raises(DriverError, match="查询失败"):
+        tms.submit(job)
+    large = sign + bytes(1024 * 1024)
+    with pytest.raises(DriverError, match="1 MB"):
+        tms.submit(dict(job, sign_image=large, sign_digest=digest(large)))
+    assert session.post.call_count == 2
+
+
+@pytest.mark.parametrize("unsafe", ["", "delete", "wrong-order", "wrong-sequence", "unfinished"])
+def test_auto_sign_write_sequence_is_scoped_and_stops_after_rejection(monkeypatch, unsafe):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    s = Mock(cookies=[])
+    job = dict(tracking_number=NO, name="实际司机", receipt_image=b"receipt", sign_image=b"sign", total=2)
+    app = Mock()
+    page = app.new_context.return_value.new_page.return_value
+    monkeypatch.setattr(tms, "session", lambda: (s, None))
+    monkeypatch.setattr(tms, "query", lambda *_: dict(
+        signed=False, hold=False, receipt=True, pay=0, collect=None, quantity=2,
+    ))
+    monkeypatch.setattr(tms, "validate_photos", Mock())
+    monkeypatch.setattr(tms, "_check_existing_sign", Mock())
+    monkeypatch.setattr(tms, "_entry", lambda s: tms.TMS + "/widget/home")
+    monkeypatch.setattr(tms, "_sign_page", lambda *_: b"reviewed")
+    monkeypatch.setattr(tms, "browser", lambda: nullcontext(app))
+    monkeypatch.setattr(tms, "_prepare_signature", lambda *_: "A123")
+    verify = Mock(return_value={"state": "signed", "verified": True})
+    monkeypatch.setattr(tms, "verify", verify)
+    sent = []
+
+    def intercept(path, op="", no=NO):
+        body = json.dumps({"operationKey": op, "BILL_CODE": no})
+        route = Mock(request=SimpleNamespace(method="POST", url=tms.TMS + path, post_data=body))
+        page.route.call_args.args[1](route)
+        if route.continue_.called:
+            sent.append(op or "image")
+            if unsafe != "unfinished":
+                page.on.call_args.args[1](route.request)
+        else:
+            route.abort.assert_called_once()
+
+    def evaluate(script, args=None):
+        if args:
+            assert args == [NO, "邵阳大祥S站(管理员)", "A123", True]
+            return ["/unauth/download/example.jpg", "/unauth/download/second.jpg"]
+        if "uploadMethod" in script:
+            endpoint = "/dataOperation/saveTables"
+            if unsafe == "delete":
+                intercept(endpoint, "TAB_SIGN_DEL")
+            if unsafe == "wrong-order":
+                intercept(endpoint, "TAB_SIGN_ADD", PART)
+            if unsafe == "wrong-sequence":
+                intercept(endpoint, "TAB_PIC_SCAN_ADD")
+            for op in ("TAB_SIGN_ADD", "TAB_PIC_SCAN_ADD", "TAB_PIC_SCAN_ADD"):
+                intercept(endpoint, op)
+
+    page.locator.return_value.set_input_files.side_effect = lambda _: intercept("/file/upload")
+    page.evaluate.side_effect = evaluate
+    result = tms.submit(job)
+    assert job["name"] == "实际司机"
+    if unsafe == "unfinished":
+        assert result["state"] == "unknown" and page.wait_for_timeout.called
+        verify.assert_not_called()
+    elif unsafe:
+        assert result["state"] == "unknown" and sent == ["image", "image"]
+        verify.assert_not_called()
+    else:
+        assert result["state"] == "signed" and sent == [
+            "image", "image", "TAB_SIGN_ADD", "TAB_PIC_SCAN_ADD", "TAB_PIC_SCAN_ADD"
+        ]
+        verify.assert_called_once_with(
+            NO, True, sign_url=tms.TMS + "/unauth/download/example.jpg",
+            receipt_url=tms.TMS + "/unauth/download/second.jpg",
+        )
+
+
+def test_sign_page_fingerprint_checked_before_loading(monkeypatch):
+    session = Mock()
+    response = session.get.return_value
+    response.status_code = 200
+    script = "function uploadMethod(){}"
+    response.text = script + "function deleteRow(){}"
+    response.content = response.text.encode()
+    monkeypatch.setattr(tms, "UPLOAD_HASH", digest(script))
+    assert tms._sign_page(session, "example") == response.content
+    assert not session.get.call_args.kwargs["allow_redirects"]
+    response.text = response.text.replace("{}", "{different()}")
+    with pytest.raises(DriverError, match="已变化"):
+        tms._sign_page(session, "example")
+    response.status_code = 302
+    with pytest.raises(DriverError, match="未加载"):
+        tms._sign_page(session, "example")
 
 
 def _paper(*codes):
@@ -1586,6 +1790,21 @@ def test_recognition_prefers_codes_and_rejects_ambiguous_crop(db, monkeypatch):
         with pytest.raises(DriverError) as rejected:
             call("recognize", crop=_paper())
         assert rejected.value.code == "OCR_CONFLICT"
+
+
+@pytest.mark.parametrize("details, state", [
+    ({"collect": None}, "ready"), ({"collect": "  "}, "ready"),
+    ({}, "review"), ({"collect": "invalid"}, "review"), ({"collect": "0.01"}, "review"),
+    ({"collect": None, "pay": None}, "review"), ({"collect": None, "sign_error": True}, "review"),
+])
+def test_uploaded_proof_uses_cached_cod_without_assuming_missing_values(db, details, state):
+    call = _claimed_with_receipt(db)
+    cargo = dict(receipt=False, pay="0")
+    cargo.update(details)
+    with transaction(db) as cur:
+        cur.execute("UPDATE driver_tasks SET details=%s WHERE tracking_number=%s", (json.dumps(cargo), NO))
+    result = call("proof", id=secrets.token_hex(16), no=NO, version=2, sign=_paper(NO), handover="本人入户")
+    assert result["state"] == state
 
 
 def test_mixed_photos_rejected_and_agent_rechecks_live_receipt(db, monkeypatch):

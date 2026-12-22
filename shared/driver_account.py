@@ -2,7 +2,7 @@
 
 import json
 from decimal import Decimal
-from shared.driver_dispatch import numeric_text
+from shared.driver_dispatch import driver_cod
 from shared.finance.delivery_bills import to_pay_from_types
 
 
@@ -32,7 +32,7 @@ def statement(cur, did, *, with_payment_dates=False):
         # 运单 collect 是货款，派件账单 collect 是到付运费，两者不能互相补值。
         details = json.loads(r["details"] or "{}")
         if with_payment_dates and r["assigned"] in (None, did):
-            cod_by_no[r["tracking_number"]] = numeric_text(details.get("collect"))
+            cod_by_no[r["tracking_number"]] = driver_cod(details)
         pricing_date = estimate.pop("date", None)
         records[r["tracking_number"]] = dict(
             no=r["tracking_number"],

@@ -145,6 +145,16 @@ def numeric_text(value):
     )
 
 
+def driver_cod(details):
+    """Only a returned blank GOODS_PAYMENT means zero. A missing field or failed lookup stays unknown."""
+    if "collect" not in details or details.get("error"):
+        return None
+    value = details["collect"]
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "0"
+    return numeric_text(value)
+
+
 def _latest_r13_publication(cur, now):
     # A newer run can update the ledger before its sheet is confirmed. Only trust the latest run.
     cur.execute("""SELECT status, degraded, r13_complete, completed_at
@@ -267,7 +277,6 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
         if weight is None or weight == "":
             weight = item["settlement_weight"]
         # Historical pay_on_arrival may contain GOODS_PAYMENT (COD), not TOPAYMENT (freight).
-        pay, cod = extra.get("pay"), extra.get("collect")
         row = dict(
             no=no,
             address=address or "地址待核",
@@ -281,8 +290,8 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
             receipt=receipt,
             phone=dial if owner or pool_dial else "",
             phoneHint="尾号 " + dial[-4:] if not owner and len(dial) >= 8 else "",
-            pay=numeric_text(pay),
-            cod=numeric_text(cod),
+            pay=numeric_text(extra.get("pay")),
+            cod=driver_cod(extra),
             detailError=bool(extra.get("error") or extra.get("sign_error")),
             lng=geo.get("lng"),
             lat=geo.get("lat"),
