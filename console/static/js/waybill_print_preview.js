@@ -35,7 +35,9 @@
     if (!global.WaybillLabelLodop?.applyTemplate) throw new Error("Waybill Lodop renderer not loaded");
     const printerIndex = findPrinterIndex(lodop, settings.printer_name);
     const copies = Math.max(1, Math.min(Number(settings.print_copies || 1) || 1, 5));
-    lodop.PRINT_INIT("博益物流运单预览");
+    // A named PRINT_INIT can restore a paper size saved in an earlier preview.
+    lodop.PRINT_INIT("");
+    lodop.SET_PRINT_MODE?.("CUSTOM_TASK_NAME", "博益物流运单预览");
     if (printerIndex !== null) lodop.SET_PRINTER_INDEX(printerIndex);
     lodop.SET_PRINT_COPIES(copies);
     await global.WaybillLabelLodop.applyTemplate(lodop, waybill, settings);

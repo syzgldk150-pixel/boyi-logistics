@@ -11,9 +11,11 @@
 
   const setupPage = (lodop, settings = {}) => {
     const parsed = readSettings(settings);
-    lodop.SET_PRINT_PAGESIZE(parsed.orientation, WIDTH_MM, HEIGHT_MM, PAGE_NAME);
+    // Only select orientation. The printer supplies the stock size, including
+    // any backing margins outside the 75 × 100 mm printable label.
+    lodop.SET_PRINT_PAGESIZE(parsed.orientation, 0, 0, "");
     if (typeof lodop.SET_PRINT_MODE === "function") {
-      lodop.SET_PRINT_MODE("POS_BASEON_PAPER", true);
+      lodop.SET_PRINT_MODE("POS_BASEON_PAPER", false);
     }
   };
 
@@ -80,7 +82,7 @@
   const calibrationText = [
     { x: 6.5, y: 7, w: 62, h: 6, text: "博益物流主单校准页", size: 13, bold: true, align: 2 },
     { x: 6.5, y: 17, w: 62, h: 5, text: "这行应在标签上边，且从左到右阅读", size: 9, bold: true, align: 2 },
-    { x: 6.5, y: 28, w: 62, h: 5, text: "纸张：75mm × 100mm", size: 9, align: 2 },
+    { x: 6.5, y: 28, w: 62, h: 5, text: "版面：75mm × 100mm", size: 9, align: 2 },
     { x: 6.5, y: 36, w: 62, h: 10, text: "外框四条边应完整，左右留白相等；缺边或偏移请调整 X / Y 偏移，大小偏差请调整整体缩放", size: 8, align: 2 },
     { x: 5, y: 53, w: 20, h: 5, text: "左上", size: 10, bold: true },
     { x: 50, y: 91, w: 20, h: 5, text: "右下", size: 10, bold: true, align: 3 },

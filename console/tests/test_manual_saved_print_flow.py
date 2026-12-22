@@ -264,6 +264,42 @@ def save_synthetic_waybill(frame):
     frame.locator('[data-manual-form] button[type="submit"]').click()
 
 
+@pytest.mark.parametrize(("dpi", "receipt", "dots"), [(203, False, [600, 800]), (300, True, [886, 1181])])
+def test_boyi_preview_uses_printer_stock_and_original_label_size(browser_page, dpi, receipt, dots):
+    page = browser_page.page
+    # Exercise the real template, fonts and PNG composition, mocking only C-Lodop.
+    page.route("**/static/js/waybill_label_*.js?*", lambda route: route.fulfill(
+        path=CONSOLE_DIR / urlparse(route.request.url).path.lstrip("/")
+    ))
+    frame = open_frame(page)
+    result = frame.evaluate("""async ({dpi, receipt}) => {
+        const lodop = await BoyiCLodop.getInstance();
+        const calls = {sizes: [], modes: {}, images: []};
+        lodop.PRINT_INIT = name => { calls.task = name; };
+        lodop.SET_PRINT_PAGESIZE = (...args) => calls.sizes.push(args);
+        lodop.SET_PRINT_MODE = (name, value) => { calls.modes[name] = value; };
+        lodop.ADD_PRINT_IMAGE = (top, left, width, height, html) => {
+            calls.images.push([top, left, width, height]);
+            const img = new DOMParser().parseFromString(html, "text/html").images[0];
+            calls.src = img.src;
+        };
+        await BoyiWaybillPrint.preview({waybill_no: "BY00041", receipt_required: receipt},
+            {printer_name: 'Synthetic Label Printer', print_dpi: dpi});
+        const image = new Image();
+        image.src = calls.src;
+        await image.decode();
+        delete calls.src;
+        return {...calls, dots: [image.naturalWidth, image.naturalHeight]};
+    }""", {"dpi": dpi, "receipt": receipt})
+    assert result["task"] == ""
+    assert result["sizes"] == [[1, 0, 0, ""]]
+    assert result["modes"]["POS_BASEON_PAPER"] is False
+    assert result["images"] == [["0mm", "0mm", "75mm", "100mm"]]
+    assert result["dots"] == dots
+    assert page.evaluate("window.__printerIndexes") == [0]
+    assert page.evaluate("window.__printEvents") == ["preview"]
+
+
 def test_save_opens_native_preview_once_and_refresh_keeps_new_draft(app, browser_page):
     page = browser_page.page
     frame = open_frame(page)
