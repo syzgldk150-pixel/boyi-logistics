@@ -35,7 +35,7 @@
     return rows.filter(choices[exceptionFilter]);
   }
   const tabs={'全部':()=>true,'待接单':r=>!r.driverId,'派送中':r=>r.driverId&&!r.proof&&!r.issue,'应签未签':r=>r.r13&&!r.signed,
-    '逾期未签':late,'收款核实':checkMoney,'打印异常':r=>['unknown','failed'].includes(r.print),'异常':abnormal,'已签收':r=>r.signed};
+    '逾期未签':late,'收款核实':checkMoney,'异常':abnormal,'已签收':r=>r.signed};
   async function request(action,payload) {
     const headers={'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'};
     if(action==='printer-test'||action==='printer-save')headers['X-Browser-Request-UUID']=payload.requestId||crypto.randomUUID();
