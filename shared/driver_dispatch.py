@@ -183,13 +183,25 @@ def _latest_r13_publication(cur, now):
     return published.timestamp() if published <= now else None
 
 
+def detail_failures(details):
+    # Older tasks recorded a failed attempt without a counter.
+    return details.get("detail_failures", 1) if details.get("error") else 0
+
+
+def _detail_due(checked_at, details, now_utc):
+    if not checked_at:
+        return True
+    minutes = {1: 5, 2: 15}.get(detail_failures(details), 120)
+    return checked_at <= now_utc - dt.timedelta(minutes=minutes)
+
+
 def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
     """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
     if pool_dial:
         check(driver is None and len(numbers) == 1 and not for_refresh)
     now = dt.datetime.now(ZONE)
     today = now.date()
-    detail_cutoff = now.astimezone(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=2)
+    now_utc = now.astimezone(dt.timezone.utc).replace(tzinfo=None)
     params = [today]
     clause = ""
     if numbers:
@@ -273,13 +285,17 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
                     dict(
                         tracking_number=no,
                         revision=item["revision"] or 1,
-                        detail_due=not item["checked_at"] or item["checked_at"] < detail_cutoff,
+                        detail_due=_detail_due(item["checked_at"], extra, now_utc),
+                        outside_delivery=bool(extra.get("outside_delivery")),
                         sign_due=priority or attempt <= now.timestamp() - (300 if failed else 600),
                         sign_priority=priority,
                         sign_attempt_at=attempt,
                         problem_attempt_at=extra.get("problem_attempt_at", 0),
                     )
                 )
+            continue
+        # A later detail check can return the bill to this station. Never drop an existing assignment.
+        if not owner and extra.get("outside_delivery"):
             continue
         address = (extra.get("address") or item["recipient_address"] or item["address2"] or "").strip()
         geo = json.loads(item["location"] or "{}")
@@ -311,7 +327,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
             phoneHint="尾号 " + dial[-4:] if not owner and len(dial) >= 8 else "",
             pay=numeric_text(extra.get("pay")),
             cod=driver_cod(extra),
-            detailError=bool(extra.get("error") or extra.get("sign_error")),
+            detailError=bool(extra.get("error") or extra.get("sign_error") or extra.get("outside_delivery")),
             lng=geo.get("lng"),
             lat=geo.get("lat"),
             owner="me" if driver and owner else "",
@@ -384,6 +400,9 @@ def current(cur, no, revision, driver=None, *, pool_dial=False):
     check(task["revision"] == revision and (not driver or task["driver_id"] == driver), "接单状态已变化，请同步清单")
     if pool_dial:
         check(task["driver_id"] is None and not task["proof_id"], "这票已不在待派，请同步清单")
+    # A previous consistent read in this transaction can predate a detail update at the same revision.
+    if not task["driver_id"] and json.loads(task["details"] or "{}").get("outside_delivery"):
+        raise DriverError("该票已改派其他网点或转自提，请同步清单")
     found = rows(cur, numbers=[no], pool_dial=pool_dial)
     check(len(found) == 1, "该票不在大祥 S 站派送范围，请核对到货和签收状态")
     row = found[0]

@@ -15,7 +15,7 @@ from agent.driver_reports import process_report
 from agent.release_activity import activity, scheduled
 from agent.tms_runtime import driver_delivery as tms
 from shared import read_performance
-from shared.driver_dispatch import DriverError, check, complete, current, event, lock_task, rows, settings
+from shared.driver_dispatch import DriverError, check, complete, current, detail_failures, event, lock_task, rows, settings
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
 
@@ -228,7 +228,7 @@ def _sync_signs(db, jobs):
 def _sync_problems(db, jobs):
     # A failed call clears that batch's details. Never publish a failed read as zero problems.
     due = sorted(
-        (job for job in jobs if job["problem_attempt_at"] <= time.time() - 300),
+        (job for job in jobs if not job["outside_delivery"] and job["problem_attempt_at"] <= time.time() - 300),
         key=lambda job: job["problem_attempt_at"],
     )[: tms.ROUTE_BATCH_SIZE]
     if not due:
@@ -267,6 +267,8 @@ def enrich(db):
             # Successful details already include this waybill's main route.
             facts["sign_attempt_at"] = int(time.time())
             job["sign_due"] = False
+        except tms.OutsideDeliveryScope as change:
+            facts = {"outside_delivery": {"destination": change.destination, "method": change.method}}
         except Exception:
             facts = {"error": "融辉详情待核"}
         with db() as cur:
@@ -275,13 +277,17 @@ def enrich(db):
             prior = json.loads(task["details"] or "{}")
             if task["revision"] != job["revision"] or task["proof_id"] or prior.get("signed"):
                 continue
-            # A detail failure cannot erase a separate route check or supply old amounts.
+            # A failed read cannot undo a confirmed change or supply old amounts.
             preserve = ("problem_attempt_at", "problems")
             if facts.get("error"):
+                facts["detail_failures"] = min(3, detail_failures(prior) + 1)
+                preserve += ("outside_delivery",)
+            if facts.get("error") or facts.get("outside_delivery"):
                 preserve += ("sign_attempt_at", "sign_error", "signed")
             for key in preserve:
                 if key in prior:
                     facts[key] = prior[key]
+            job["outside_delivery"] = bool(facts.get("outside_delivery"))
             cur.execute(
                 """UPDATE driver_tasks SET details=%s,checked_at=UTC_TIMESTAMP() WHERE tracking_number=%s
                        AND revision=%s AND proof_id IS NULL""",

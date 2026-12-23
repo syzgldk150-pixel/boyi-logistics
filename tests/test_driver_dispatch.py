@@ -517,6 +517,120 @@ def test_unbound_history_sync_and_later_binding(db, monkeypatch):
     assert [r["no"] for r in call("list")["rows"]] == [PART]
 
 
+@pytest.fixture
+def pool_detail(db, monkeypatch):
+    with transaction(db) as cur:
+        cur.execute("INSERT INTO driver_tasks(tracking_number,checked_at) VALUES(%s,UTC_TIMESTAMP())", (PART,))
+    session = Mock()
+    order = dict(BILL_CODE=NO, DESTINATION=STATION, DISPATCH_MODE="派送", TOPAYMENT="8", GOODS_PAYMENT="0")
+    session.post.return_value.status_code = 200
+    session.post.return_value.json.return_value = {"success": True, "result": {"data": [order]}}
+    monkeypatch.setattr(tms, "session", lambda: (session, None))
+    monkeypatch.setattr(tms, "sign_statuses", lambda s, numbers: {no: False for no in numbers})
+    monkeypatch.setattr(tms, "problem_lists", lambda s, numbers: {no: [] for no in numbers})
+    monkeypatch.setattr(tms.tracking, "fetch_main_route_rows", lambda *a, **kw: [dict(BILL_CODE=NO, SCAN_TYPE="到达")])
+    return session, order
+
+
+@pytest.mark.parametrize("destination,method", [("示例其他站", "派送"), (STATION, "自提")])
+def test_pool_rechecks_rerouted_shipments_without_losing_history(db, pool_detail, monkeypatch, destination, method):
+    from agent.driver_worker import enrich
+    from shared.driver_dispatch import current
+
+    connect = partial(transaction, db)
+    history = [dict(type="示例超区", reply="已知悉")]
+    call = client(db, 1)
+    problems = Mock(return_value={PART: []})
+    monkeypatch.setattr(tms, "problem_lists", problems)
+    with connect() as cur:
+        details = dict(problems=history, problem_attempt_at=1)
+        cur.execute("INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)", (NO, json.dumps(details)))
+    session, order = pool_detail
+    order.update(DESTINATION=destination, DISPATCH_MODE=method)
+
+    # The driver's earlier consistent read must not override a newer decision on the locked task.
+    with connect() as cur:
+        assert {r["no"] for r in driver_rows(cur)} == {NO, PART}
+        enrich(connect)
+        with pytest.raises(DriverError):
+            current(cur, NO, 1)
+    with connect() as cur:
+        assert [r["no"] for r in dashboard(cur)["rows"]] == [PART]
+        assert {j["tracking_number"] for j in driver_rows(cur, for_refresh=True)} == {NO, PART}
+        cur.execute("SELECT destination_station,delivery_method FROM arrival_stat_items WHERE tracking_number=%s", (NO,))
+        assert cur.fetchall() == [dict(destination_station=STATION, delivery_method="派送")]
+        cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL 3 HOUR WHERE tracking_number=%s", (NO,))
+
+    assert problems.call_args.args[1] == [PART]
+    assert [r["no"] for r in call("list")["rows"]] == [PART]
+    with pytest.raises(DriverError):
+        call("claim", orders=[dict(no=NO, version=1)])
+    with pytest.raises(DriverError, match="已改派其他网点或转自提"):
+        call("contact", **_pool_dial())
+    session.post.side_effect = TimeoutError
+    enrich(connect)
+    assert session.post.call_count == 2 and problems.call_count == 1
+    assert [r["no"] for r in call("list")["rows"]] == [PART]
+    with connect() as cur:
+        cur.execute("SELECT details FROM driver_tasks WHERE tracking_number=%s", (NO,))
+        assert json.loads(cur.fetchone()["details"])["problems"] == history
+        cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL 6 MINUTE WHERE tracking_number=%s", (NO,))
+    session.post.side_effect = None
+    problems.return_value = {NO: history}
+    order.update(DESTINATION=STATION, DISPATCH_MODE="派送")
+    enrich(connect)
+    assert problems.call_args.args[1] == [NO]
+    restored = next(r for r in call("list")["rows"] if r["no"] == NO)
+    assert restored["pay"] == "8" and not restored["detailError"] and restored["problems"] == history
+
+
+def test_rerouted_claim_stays_with_driver_until_release_and_does_not_reenter_pool(db, pool_detail):
+    from agent.driver_worker import enrich
+
+    call = client(db, 1)
+    call("claim", orders=[dict(no=NO, version=1)])
+    _, order = pool_detail
+    order["DESTINATION"] = "示例其他站"
+    enrich(partial(transaction, db))
+    owned = next(r for r in call("list")["rows"] if r["no"] == NO)
+    assert owned["owner"] == "me" and not owned["signed"] and owned["detailError"]
+    after = call("release", orders=[dict(no=NO, version=owned["version"])])
+    assert [r["no"] for r in after["rows"]] == [PART]
+    assert [r["no"] for r in client(db, 2)("list")["rows"]] == [PART]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pool_failures_back_off_and_success_resets_retries(db, pool_detail, legacy):
+    from agent.driver_worker import enrich
+
+    session, order = pool_detail
+    connect = partial(transaction, db)
+    order["DESTINATION"] = ""
+    if legacy:
+        with connect() as cur:
+            cur.execute("INSERT INTO driver_tasks(tracking_number,details,checked_at) VALUES(%s,%s,UTC_TIMESTAMP())",
+                        (NO, json.dumps({"error": "融辉详情待核"})))
+    for elapsed, expected_calls in [(None, 1), (4, 1), (6, 2), (14, 2), (16, 3), (119, 3)]:
+        if elapsed is not None:
+            with connect() as cur:
+                cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL %s MINUTE WHERE tracking_number=%s",
+                            (elapsed, NO))
+        enrich(connect)
+        assert session.post.call_count == expected_calls - int(legacy)
+        with connect() as cur:
+            visible = driver_rows(cur, numbers=[NO])
+            assert len(visible) == 1 and visible[0]["moneyStatus"] == "failed"
+    order["DESTINATION"] = STATION
+    with connect() as cur:
+        cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL 121 MINUTE WHERE tracking_number=%s", (NO,))
+    enrich(connect)
+    assert session.post.call_count == 4 - int(legacy)
+    with connect() as cur:
+        assert driver_rows(cur, numbers=[NO])[0]["moneyStatus"] == "ready"
+        cur.execute("SELECT details FROM driver_tasks WHERE tracking_number=%s", (NO,))
+        assert "detail_failures" not in json.loads(cur.fetchone()["details"])
+
+
 def test_unbound_amount_failure_does_not_disable_sign_checks_or_keep_stale_money(db, monkeypatch):
     from agent.driver_worker import enrich
 
@@ -539,6 +653,19 @@ def test_unbound_amount_failure_does_not_disable_sign_checks_or_keep_stale_money
     with connect() as cur:
         assert {r["no"]: (r["pay"], r["cod"], r["moneyStatus"]) for r in dashboard(cur)["rows"]} == {
             NO: ("15", None, "incomplete"), PART: (None, None, "failed"),
+        }
+        cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE WHERE tracking_number=%s", (PART,))
+    retry = Mock(return_value=dict(signed=False, pay="0.00", collect="8"))
+    monkeypatch.setattr(tms, "query", retry)
+    enrich(connect)
+    retry.assert_not_called()
+    with connect() as cur:
+        cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL 6 MINUTE WHERE tracking_number=%s", (PART,))
+    enrich(connect)
+    assert retry.call_count == 1 and retry.call_args.args[1] == PART
+    with connect() as cur:
+        assert {r["no"]: (r["pay"], r["cod"], r["moneyStatus"]) for r in dashboard(cur)["rows"]} == {
+            NO: ("15", None, "incomplete"), PART: ("0.00", "8", "ready"),
         }
         cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL 3 HOUR")
     monkeypatch.setattr(tms, "query", lambda s, no: dict(signed=False, pay="0.00", collect="" if no == NO else "8"))
@@ -1532,6 +1659,35 @@ def test_cancel_only_waiting_job_and_keep_receipt_of_prior_print(db):
         assert [item["state"] for item in cur.fetchall()] == ["cancelled", "queued", "cancelled"]
 
 
+@pytest.mark.parametrize("change", [
+    {"DESTINATION": None}, {"DESTINATION": "  "}, {"DESTINATION": "未知"}, {"DESTINATION": "示例＊＊站"},
+    {"DESTINATION": "未设置"}, {"DESTINATION": "请选择网点"}, {"DESTINATION": "邵阳大祥Ｓ站"},
+    {"DESTINATION": "无数据"}, {"DISPATCH_MODE": None}, {"DISPATCH_MODE": "预约自提"}, {"BILL_CODE": PART},
+])
+def test_incomplete_detail_cannot_confirm_a_transfer(change):
+    row = dict(BILL_CODE=NO, DESTINATION="示例其他站", DISPATCH_MODE="派送")
+    session = Mock()
+    response = session.post.return_value
+    response.status_code = 200
+    response.json.return_value = {"success": True, "result": {"data": [{**row, **change}]}}
+    with pytest.raises(DriverError) as exc:
+        tms.query(session, NO)
+    assert not isinstance(exc.value, tms.OutsideDeliveryScope)
+
+
+def test_uncertain_detail_response_keeps_original_scope():
+    row = dict(BILL_CODE=NO, DESTINATION=STATION, DISPATCH_MODE="自提")
+    session = Mock()
+    response = session.post.return_value
+    for code, success, data in [(302, True, [row]), (200, False, [row]), (200, "false", [row]),
+                                (200, True, []), (200, True, [row, row])]:
+        response.status_code = code
+        response.json.return_value = {"success": success, "result": {"data": data}}
+        with pytest.raises(DriverError) as exc:
+            tms.query(session, NO)
+        assert not isinstance(exc.value, tms.OutsideDeliveryScope)
+
+
 def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
     from types import SimpleNamespace
 
@@ -1558,7 +1714,7 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
 
     def post(url, **options):
         assert options["data"]["billCode"] == NO and options["timeout"] > 0
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"result": {"data": [order]}})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"result": {"data": [order]}})
 
     monkeypatch.setattr(
         tms.tracking,
@@ -1610,6 +1766,7 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
     del order["GOODS_PAYMENT"]
     assert tms.driver_cod(tms.query(SimpleNamespace(post=post), NO)) is None
     failed = Mock()
+    failed.post.return_value.status_code = 200
     failed.post.return_value.json.return_value = {"success": False, "result": {"data": [dict(order, GOODS_PAYMENT=None)]}}
     with pytest.raises(DriverError, match="查询失败"):
         tms.query(failed, NO)

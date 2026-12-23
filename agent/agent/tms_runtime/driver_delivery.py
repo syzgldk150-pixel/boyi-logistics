@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import re
 import shutil
+import unicodedata
 from contextlib import contextmanager
 from decimal import Decimal
 from urllib.parse import unquote_plus, urlparse
@@ -152,6 +153,32 @@ def problem_lists(s, numbers):
     return result
 
 
+class OutsideDeliveryScope(DriverError):
+    """A confirmed change still blocks printing, signature and problem uploads."""
+
+    def __init__(self, destination, method):
+        super().__init__("运单已改为自提" if method == "自提" else "运单已改派其他网点")
+        self.destination = destination
+        self.method = method
+
+
+def _check_delivery_scope(source):
+    destination, method = source.get("DESTINATION"), source.get("DISPATCH_MODE")
+    if destination == STATION and method == "派送":
+        return
+    # Never infer a transfer from a masked value, placeholder or formatting change.
+    message = "运单站点或派送方式待核"
+    check(isinstance(destination, str) and method in ("派送", "自提"), message)
+    name = "".join(unicodedata.normalize("NFKC", destination).split()).upper()
+    check(
+        re.search(r"[\u4e00-\u9fff]", name)
+        and not re.search(r"[*?,、/]|未知|待定|待核|待确认|未指定|未分配|未设置|请选择|暂无|无数据|^无$", name)
+        and (name != STATION.upper() or method == "自提"),
+        message,
+    )
+    raise OutsideDeliveryScope(destination, method)
+
+
 def query(s, no):
     response = s.post(
         detail.DETAIL_URL,
@@ -161,13 +188,16 @@ def query(s, no):
         timeout=12,
     )
     response.raise_for_status()
+    check(response.status_code == 200, "融辉运单详情查询失败，请人工核实")
     payload = response.json()
     try:
         source = detail._extract_row(payload, no)
     except ValueError as exc:
         raise DriverError("融辉运单详情查询失败，请人工核实") from exc
     check(source and len(payload["result"]["data"]) == 1 and source.get("BILL_CODE") == no, "融辉运单不唯一")
-    check(source.get("DESTINATION") == STATION and source.get("DISPATCH_MODE") == "派送", "运单站点或派送方式已变化")
+    # Only an unambiguous main bill can change the station's delivery list.
+    check(payload.get("success", True) is True, "融辉运单详情查询失败，请人工核实")
+    _check_delivery_scope(source)
     mapped = detail._map_row(source, no)
     scans = tracking.fetch_main_route_rows(s, no, tracking_url=TMS + "/widget/home")
     scans = _main_scans(scans, no)
