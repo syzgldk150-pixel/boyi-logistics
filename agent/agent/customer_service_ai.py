@@ -30,6 +30,7 @@ from agent import customer_advice_reuse as reuse
 from agent.ai_tasks import AITaskGateway
 from shared import read_performance as read_metrics
 from shared.ai_tasks import AITaskError, AITaskSpec
+from shared.customer_problem_policy import overview_problem_included
 from shared.customer_service_ai import (
     AUTO_MIN_ADOPTION,
     AUTO_MIN_CONFIDENCE,
@@ -728,7 +729,20 @@ class CustomerServiceAIService:
             raise CustomerServiceAIError("PROBLEM_READ_FAILED", "原平台问题件读取当前不可用，请稍后重试。")
         with read_metrics.stage("external_ms"):
             result = await self._problems.open_problems(list(self._problems.default_accounts), False)
-        waiting = [record for record in result.get("records") or [] if problem_needs_reply(record)]
+        failures = list(result.get("failures") or [])
+        failed_accounts = {failure["account_id"] for failure in failures}
+        waiting = []
+        for record in result.get("records") or []:
+            if not problem_needs_reply(record):
+                continue
+            try:
+                if overview_problem_included(record, platform=record["platform"]):
+                    waiting.append(record)
+            except ValueError as exc:
+                account_id = record["account_id"]
+                if account_id not in failed_accounts:
+                    failures.append({"account_id": account_id, "message": str(exc)})
+                    failed_accounts.add(account_id)
         waiting.sort(key=lambda record: str(record.get("updated_at") or record.get("registered_at") or ""))
         fields = ("account_id", "external_id", "source_direction", "platform", "account_label", "waybill_no",
                   "problem_type", "problem_text", "status", "registered_at", "updated_at")
@@ -740,7 +754,7 @@ class CustomerServiceAIService:
             scenarios = {key: self._scenario(row) for key, row in latest.items()}
         for item in items:
             item["ai_scenario"] = scenarios.get(_key(item))
-        return {"total": len(waiting), "items": items, "failures": list(result.get("failures") or [])}
+        return {"total": len(waiting), "items": items, "failures": failures}
 
     # ---- Learning scan: replies people sent directly on the original site (2026-12-04) ----
 

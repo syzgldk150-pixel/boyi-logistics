@@ -154,7 +154,7 @@ def test_live_summary_and_list_request_budget_for_four_active_categories(monkeyp
     from contextlib import nullcontext
     from threading import Lock
 
-    categories = list(rh.SOURCES)[:4]
+    categories = ["ronghui:work_response", "ronghui:work_processing", "ronghui:problems", "ronghui:announcements"]
     accounts = tuple((f"p{i}", f"site{i}", f"account{i}") for i in range(4))
     menu = [{"text": name, "url": f"/widget/home?pageId={i}&authenticationKey=sample"}
             for i, name in enumerate(categories)]

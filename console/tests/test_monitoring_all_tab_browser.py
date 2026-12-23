@@ -961,15 +961,86 @@ def test_yunda_receive_toolbar_and_appoint(app, browser):
         assert ("people", {"key": "合成"}) in lookups
 
 
-def test_ronghui_appeal_create_picks_business_account(app, browser):
-    """融辉申诉登记“新增”挂在申诉分类上方；对话框先选业务账号，联动查询和提交都用所选账号。"""
-    from shared.original_page_actions import appeal_create_spec
+def _incoming_complaints_snapshot(count=0):
+    """消息中心只读被投诉，两个新建操作共用被投诉分类的工具栏。"""
+    from shared.original_page_actions import appeal_create_spec, complaint_form_spec
 
-    snapshot = {"ok": True, "updated_at": "2026-01-02 10:00:00", "stale": False, "refreshing": False,
-                "systems": [{"system": "ronghui", "label": "融辉", "status": "ok", "categories": [
-                    {"category_id": "ronghui:appeals", "title": "申诉 · 未完结", "count": 0, "items_supported": True,
-                     "actions": {"platform": "ronghui", "account_id": "ronghui_default", "label": "融辉申诉登记", "item": {"external_id": "new"},
-                                 "specs": [appeal_create_spec([("ronghui_default", "操作场账号"), ("price_default", "大祥站账号")])]}}]}]}
+    choices = [("ronghui_default", "操作场账号"), ("price_default", "大祥站账号"),
+               ("ronghui_daxiang_s", "大祥S站账号"), ("ronghui_self_pickup_problem", "自提部账号")]
+    return {"ok": True, "updated_at": "2026-01-02 10:00:00", "stale": False, "refreshing": False,
+            "systems": [{"system": "ronghui", "label": "融辉", "status": "ok", "categories": [
+                {"category_id": "ronghui:complaints_against", "title": "被投诉 · 未完结", "count": count, "items_supported": True,
+                 "actions": {"platform": "ronghui", "account_id": "ronghui_default", "item": {"external_id": "new"},
+                             "specs": [complaint_form_spec(None, {}, choices), appeal_create_spec(choices)]}}]}]}
+
+
+def test_complaint_card_counts_only_incoming_complaints_and_arbitration(app, browser):
+    snapshot = _incoming_complaints_snapshot(count=1)
+    snapshot["systems"][0]["categories"].append(
+        {"category_id": "ronghui:work_response", "title": "收到工单 · 待响应", "count": 1, "items_supported": True})
+    snapshot["systems"].append({"system": "yunda", "label": "韵达", "status": "ok", "categories": [
+        {"category_id": "yunda:arbitrations", "title": "仲裁 · 未结束", "count": 1, "items_supported": True}]})
+    titles = {"ronghui:complaints_against": "合成被投诉", "yunda:arbitrations": "合成仲裁", "ronghui:work_response": "合成工单"}
+    requested = []
+    body = app.template_env.get_template("portal.html").render(app_title="离线合成测试", message="",
+                                                                message_kind="info", settings=app.settings)
+    with browser.new_context(viewport={"width": 1440, "height": 900}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            if parsed.netloc != "console.test":
+                route.abort()
+            elif parsed.path == "/":
+                route.fulfill(content_type="text/html", body=body)
+            elif parsed.path == "/monitoring/summary":
+                route.fulfill(json=snapshot)
+            elif parsed.path == "/monitoring/items":
+                category = parse_qs(parsed.query)["category_id"][0]
+                requested.append(category)
+                item = {"id": category, "title": titles.get(category, "不应展示"), "occurred_at": "2026-01-02 08:00:00",
+                        "content": "合成正文"}
+                route.fulfill(json={"ok": True, "items": [item], "total": 1, "has_more": False})
+            elif parsed.path == "/customer-service/pending-summary":
+                route.fulfill(json={"ok": True, "items": [], "total": 0})
+            elif not serve_static(route, parsed):
+                route.fulfill(status=404, body="")
+
+        context.route("**/*", serve)
+        page.goto(f"{ORIGIN}/")
+        rows = page.locator("[data-monitoring-items] .monitor-item-title")
+        rows.nth(2).wait_for()
+        assert set(requested) == set(titles)
+        card = page.locator('[data-monitoring-metric="complaints"]')
+        assert card.locator("[data-monitoring-metric-value]").inner_text() == "2"
+        assert card.locator("[data-monitoring-metric-note]").inner_text() == "被投诉 1 · 仲裁 1"
+        card.click()
+        # 切换分类会先清空旧列表，等新结果渲染完再检查内容。
+        loaded = page.locator('[data-monitoring-items][aria-busy="false"] .monitor-item-title')
+        loaded.nth(1).wait_for()
+        assert rows.count() == 2
+        assert set(rows.all_inner_texts()) == {"合成被投诉", "合成仲裁"}
+        page.locator('[data-monitoring-source-switch] [data-source="ronghui"]').click()
+        loaded.first.wait_for()
+        assert rows.all_inner_texts() == ["合成被投诉"]
+        assert not {"ronghui:complaints_filed", "ronghui:appeals"}.intersection(requested)
+
+        # 手机布局把“新建”移到左边，菜单也必须从按钮左边缘向右展开。
+        page.set_viewport_size({"width": 320, "height": 740})
+        page.locator(".monitor-create-toggle").click()
+        menu = page.locator(".monitor-create .monitor-more-menu")
+        menu.wait_for()
+        assert menu.locator(".monitor-menu-item").all_inner_texts() == ["新增投诉", "新增申诉"]
+        bounds = menu.bounding_box()
+        assert 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= 320
+        assert all(item.bounding_box()["height"] >= 44 for item in menu.locator(".monitor-menu-item").all())
+        assert bounds["y"] + bounds["height"] <= page.locator("[data-monitoring-source-switch]").bounding_box()["y"]
+
+
+def test_ronghui_appeal_create_picks_business_account(app, browser):
+    """在被投诉分类上新建申诉，联动查询和提交都用所选账号。"""
+    snapshot = _incoming_complaints_snapshot()
     lookups, posts = [], []
     body = app.template_env.get_template("portal.html").render(app_title="离线合成测试", message="",
                                                                 message_kind="info", settings=app.settings)
@@ -1022,13 +1093,7 @@ def test_ronghui_appeal_create_picks_business_account(app, browser):
 
 def test_ronghui_complaint_create_dialog_follows_the_original_form(app, browser):
     """融辉投诉方登记“新增”：运单带出日期，三级联动，投诉类型决定被投诉网点、处理部门与附件科目，提交原页字段。"""
-    from shared.original_page_actions import complaint_form_spec
-
-    snapshot = {"ok": True, "updated_at": "2026-01-02 10:00:00", "stale": False, "refreshing": False,
-                "systems": [{"system": "ronghui", "label": "融辉", "status": "ok", "categories": [
-                    {"category_id": "ronghui:complaints_filed", "title": "投诉 · 未完结", "count": 0, "items_supported": True,
-                     "actions": {"platform": "ronghui", "account_id": "ronghui_daxiang_s", "label": "融辉投诉方登记", "item": {"external_id": "new"},
-                                 "specs": [complaint_form_spec(None, {}, [("ronghui_daxiang_s", "大祥S站账号")])]}}]}]}
+    snapshot = _incoming_complaints_snapshot()
     lookups, posts, uploads = [], [], []
     answers = {
         "bill": {"bill": {"SEND_DATE": "2026-01-01 08:00:00", "REGISTER_DATE": "2026-01-01 08:00:00", "SIGN_DATE": "", "PRODUCT_TYPE": "普通"}},
@@ -1079,6 +1144,7 @@ def test_ronghui_complaint_create_dialog_follows_the_original_form(app, browser)
         dialog = page.locator(".complaint-dialog")
         assert page.locator("dialog[open]").count() == 0  # 在消息流顶部展开，不弹窗
         dialog.wait_for()
+        page.select_option("[aria-label='业务账号']", "ronghui_daxiang_s")
         page.fill("[aria-label='运单编号']", "SYNTHETIC-5")
         page.locator("[aria-label='运单编号']").dispatch_event("change")
         page.wait_for_function("document.querySelector('[data-action-field=\"SEND_DATE\"]').value === '2026-01-01 08:00:00'")

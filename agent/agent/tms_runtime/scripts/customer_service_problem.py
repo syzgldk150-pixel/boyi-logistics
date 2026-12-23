@@ -701,7 +701,7 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
                  "external_id": _first_text(row, "GUID"), "raw_fields": _safe_json(row)}
                 for row in raw_rows]
     else:
-        # 操作场账号下属网点的问题件不计入（shared/customer_problem_policy.py），客服页与消息中心同一口径。
+        # 操作场账号下属网点的问题件不计入（shared/customer_problem_policy.py），消息中心另按发布网点筛选。
         from shared.customer_problem_policy import operation_center_problem_included
 
         login_site = _first_text(_read_user_info_cookie(session), "loginSiteName")

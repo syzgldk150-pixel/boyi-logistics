@@ -29,7 +29,7 @@ PAGE_SIZE = 200
 MAX_ROWS = 3000
 YUNDA_OPEN_STATUSES = ("0", "1")
 _FIELDS = ("platform", "account_id", "account_label", "source_direction", "external_id", "waybill_no", "status",
-           "problem_type", "problem_text", "reply_text", "registered_at", "updated_at")
+           "problem_type", "problem_text", "reply_text", "registered_at", "registered_site", "updated_at")
 
 DescribeAccount = Callable[[str], Mapping[str, str]]
 
@@ -106,12 +106,14 @@ class LiveProblems:
                                      "account_label": self._label(descriptor["account_id"])})
             batch = list(result.get("rows") or [])
             rows.extend(batch)
-            total = (result.get("stats") or {}).get("total")
+            stats = result.get("stats") or {}
+            total = stats.get("total")
             if not isinstance(total, int) or isinstance(total, bool):
                 raise ProblemReadError(f"{self._label(descriptor['account_id'])}：原平台没有返回问题件总数，请打开原系统核对。")
             if total > MAX_ROWS:
                 raise ProblemReadError(f"{self._label(descriptor['account_id'])}：问题件超过 {MAX_ROWS} 条，请打开原系统处理。")
-            if page * PAGE_SIZE >= total or not batch:
+            # 融辉可能整页都是被操作场规则排除的下属网点记录，原平台总数仍包含这些记录。
+            if page * PAGE_SIZE >= total or (not batch and not stats.get("site_hidden")):
                 return rows
             page += 1
 

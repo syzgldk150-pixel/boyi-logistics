@@ -18,7 +18,7 @@
     progress: find('progress'), skeleton: find('skeleton')
   };
   const feedback = window.BoyiFeedback || null;
-  const createLabels = { 'ronghui:complaints_filed': '新增投诉', 'ronghui:appeals': '新增申诉' };
+  const createLabels = { complaint_filed: '新增投诉', appeal: '新增申诉' };
   // Cards by kind across both platforms (用户 2026-11-27): 工单 / 问题件 / 投诉·仲裁 / 调拨件 / 待确认 / 公告.
   // Each card sums only its own disjoint categories; a note lists the parts (韵达催单 is shown, never summed).
   const metricDefs = {
@@ -29,12 +29,11 @@
       hint: '融辉四个账号收到的待响应、待处理工单与韵达收到的工单；韵达催单待回复只列出，不计入合计' },
     'problems': { label: '问题件', tone: 'warning', sum: ['ronghui:problems', 'yunda:problems'],
       note: [[['ronghui:problems'], '融辉'], [['yunda:problems'], '韵达']],
-      hint: '融辉收到且我方未回复的问题件与韵达发布给我的未完结问题件' },
+      hint: '融辉未回复的问题件（不含邵阳操作场发布）与韵达发布给我的未完结问题件' },
     'complaints': { label: '投诉·仲裁', tone: 'warning',
-      sum: ['ronghui:complaints_against', 'ronghui:complaints_filed', 'ronghui:appeals', 'yunda:arbitrations'],
-      note: [[['ronghui:complaints_against', 'ronghui:complaints_filed'], '投诉'], [['ronghui:appeals'], '申诉'],
-        [['yunda:arbitrations'], '仲裁']],
-      hint: '融辉被投诉方与投诉方未完结投诉、融辉未完结申诉、韵达未结束仲裁' },
+      sum: ['ronghui:complaints_against', 'yunda:arbitrations'],
+      note: [[['ronghui:complaints_against'], '被投诉'], [['yunda:arbitrations'], '仲裁']],
+      hint: '融辉四个网点收到的未完结投诉与韵达未结束仲裁' },
     'transfers': { label: '调拨件', tone: 'warning', sum: ['ronghui:orders', 'ronghui:pickups', 'yunda:transfers'],
       note: [[['ronghui:orders'], '待接单'], [['ronghui:pickups'], '代取件'], [['yunda:transfers'], '调拨件']],
       hint: '融辉“订单管理”等我方接的单、我方下单未揽收的代取件与韵达待接单的调拨件（待接单的后台会自动接单）' },
@@ -467,7 +466,7 @@
     if (els.create && window.OriginalPageActions) {
       const entries = visible.filter((item) => item.actions && (!cardIds || cardIds.includes(item.category_id)))
         .flatMap((item) => (Array.isArray(item.actions.specs) ? item.actions.specs : []).filter((spec) => !spec.blocked).map((spec) => {
-          const short = createLabels[item.category_id];
+          const short = createLabels[spec.kind];
           return { category: item, spec, label: short && spec.label === '新增' ? short : `${shortSource('', item.system)}${spec.label}` };
         }));
       const signature = JSON.stringify(entries.map(({ category, spec, label }) => [categoryKey(category), opKey(spec), label, category.actions.account_id]));
@@ -560,7 +559,7 @@
     return specs.find((spec) => !spec.blocked && primaryOperations.includes(`${spec.kind}:${spec.operation}`)) || null;
   }
 
-  // 本身就是“收到、等我处理”的分类（收到的工单、催单、问题件、被投诉、待接单调拨件）；投诉方登记、申诉、代取件、
+  // 本身就是“收到、等我处理”的分类（收到的工单、催单、问题件、被投诉、待接单调拨件）；代取件、
   // 仲裁等是“等对方处理”，其中仲裁“退单,可继续申报”等有主按钮时也算待我处理。
   const attentionCategories = [
     'ronghui:work_response', 'ronghui:work_processing', 'ronghui:problems', 'ronghui:complaints_against',

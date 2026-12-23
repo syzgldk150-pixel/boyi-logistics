@@ -198,7 +198,7 @@ def test_ronghui_partial_category_surfaces_the_failed_account_on_the_platform():
     partial = {"system": "ronghui", "category_id": "ronghui:problems", "title": "问题件 · 未回复", "count": 2,
                "status": "partial", "message": "以下账号未计入：大祥S站账号：融辉登录态已失效，请重新登录。",
                "include_in_total": True, "is_exception": True}
-    ok = {**partial, "category_id": "ronghui:appeals", "title": "申诉 · 未完结", "count": 0, "status": "ok", "message": "只显示最近3天"}
+    ok = {**partial, "category_id": "ronghui:complaints_against", "title": "被投诉 · 未完结", "count": 0, "status": "ok", "message": "只显示最近3天"}
     with patch.object(monitoring_ronghui, "collect_categories", return_value=[partial, ok]) as collect:
         payload = monitoring._source_snapshot("ronghui", updated_at="2026-11-27 12:00:00")
     assert collect.call_args.args[0] is monitoring._open_session

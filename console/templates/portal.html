@@ -229,6 +229,7 @@
     .monitor-tabs-row { flex-direction: column; align-items: flex-start; }
   }
   @media (max-width: 767px) {
+    html:has(.monitor-dashboard) { scroll-padding-top: calc(var(--mobile-brand-h) + 12px); }
     .monitor-metric { min-height: 72px; }
     .monitoring-refresh {
       min-width: 44px;
@@ -240,11 +241,18 @@
     .monitor-sync { flex: 1; min-width: 0; font-size: var(--fs-caption); }
     .monitor-sync-flag { display: none !important; }
     .monitor-center-head { flex-direction: column; align-items: flex-start; }
+    .monitor-detail-actions { width: 100%; align-items: flex-start; justify-content: space-between; }
+    .monitor-create .monitor-menu-wrap { flex-direction: column; align-items: flex-start; gap: 4px; }
+    .monitor-create .monitor-more-menu { position: static; }
     .monitor-item { padding: 12px 16px; }
     .monitor-item-head { flex-wrap: wrap; }
     .monitor-item-title { flex-basis: 100%; white-space: normal; }
     .monitor-item-aside { width: 100%; justify-content: space-between; }
-    .monitor-action-btn, .monitor-category, .monitor-source-switch button, .monitor-reply-toggle { min-height: 44px; }
+    .monitor-action-btn, .monitor-category, .monitor-source-switch button, .monitor-reply-toggle,
+    .monitor-filter-chip, .monitor-more-menu .monitor-menu-item, .monitor-card-actions :is(button, a) {
+      min-width: 44px;
+      min-height: 44px;
+    }
   }
   @media (max-width: 639px) {
     .monitor-metrics { grid-auto-flow: row; grid-template-columns: 1fr; }
@@ -285,7 +293,7 @@
     <button class="monitor-metric" type="button" data-monitoring-metric="complaints">
       <span>投诉·仲裁</span>
       <strong data-monitoring-metric-value>加载中</strong>
-      <small data-monitoring-metric-note>融辉投诉、申诉与韵达仲裁</small>
+      <small data-monitoring-metric-note>融辉收到的投诉与韵达仲裁</small>
     </button>
     <button class="monitor-metric" type="button" data-monitoring-metric="transfers">
       <span>调拨件</span>
@@ -355,6 +363,6 @@
 <link rel="stylesheet" href="/static/problem_ai.css?v=20261202-undo">
 <script src="/static/problem_ai.js?v=20261215-reuse"></script>
 <script src="/static/live_read.js?v=20261212-1"></script>
-<script src="/static/monitoring.js?v=20261219-pages"></script>
+<script src="/static/monitoring.js?v=20261223-incoming"></script>
 <script src="/static/overview_pending.js?v=20261212-1"></script>
 {% endblock %}

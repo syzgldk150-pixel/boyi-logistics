@@ -101,3 +101,13 @@ def operation_center_problem_included(raw: Mapping[str, Any], *, login_site: str
         return True
     return any(customer_problem_clean_text(raw.get(key)) == OPERATION_CENTER_SITE
                for key in OPERATION_CENTER_PROBLEM_SITE_KEYS)
+
+
+def overview_problem_included(row: Mapping[str, Any], *, platform: str) -> bool:
+    """消息中心和待确认按发布网点筛选，不改变客服页和自动回复使用的记录。"""
+    if platform != "ronghui":
+        return True
+    publisher = customer_problem_field(row, ("registered_site", "REGISTER_SITE"))
+    if not publisher:
+        raise ValueError("融辉问题件缺少发布网点，无法确认消息范围。")
+    return publisher != OPERATION_CENTER_SITE

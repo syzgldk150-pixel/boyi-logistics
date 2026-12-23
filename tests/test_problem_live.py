@@ -86,6 +86,41 @@ def test_published_to_me_uses_the_problem_page_queries_and_is_shared_for_55_seco
     assert all(event[0] == "closed" for event in fake.sessions)
 
 
+def test_shared_cache_keeps_publishers_and_all_rows_across_pages(platform, monkeypatch):
+    monkeypatch.setattr(problem_live, "PAGE_SIZE", 1)
+    rows = problem_page.normalize_problem_rows("ronghui", [
+        {"GUID": "sent", "REGISTER_SITE": "邵阳操作场", "SEND_SITE": "虚构站"},
+        {"GUID": "received", "REGISTER_SITE": "虚构站", "SEND_SITE": "邵阳操作场"},
+    ], account_id="rh", account_label="操作场账号", source_direction="received")
+    fake = platform({"rh": rows})
+    live, _ = _live(fake)
+    result = live.open_problems(["rh"])
+    assert result["failures"] == []
+    assert [(row["external_id"], row["registered_site"], row["notify_site"]) for row in result["records"]] == [
+        ("sent", "邵阳操作场", "虚构站"), ("received", "虚构站", "邵阳操作场")]
+    cached = live.read({"account_id": "rh", "external_id": "sent", "source_direction": "received"})
+    assert cached["registered_site"] == "邵阳操作场" and "raw" not in cached
+    assert len(fake.queries) == 2
+
+
+def test_live_problems_continue_past_a_page_hidden_by_the_center_site_filter(platform, monkeypatch):
+    monkeypatch.setattr(problem_live, "PAGE_SIZE", 1)
+    fake = platform({})
+    pages = []
+
+    def query(session, params):
+        page = params["filters"]["page"]
+        pages.append(page)
+        rows = [] if page == 1 else [{**_row("incoming"), "registered_site": "虚构站"}]
+        return {"rows": rows, "stats": {"total": 2, "site_hidden": 1 if page == 1 else 0}}
+
+    monkeypatch.setattr(problem_page, "_ronghui_query", query)
+    live, _ = _live(fake)
+    result = live.open_problems(["rh"])
+    assert pages == [1, 2] and result["failures"] == []
+    assert [row["external_id"] for row in result["records"]] == ["incoming"]
+
+
 def test_every_page_is_read_and_a_missing_total_fails_instead_of_guessing(platform, monkeypatch):
     monkeypatch.setattr(problem_live, "PAGE_SIZE", 2)
     fake = platform({"rh": [_row(str(i)) for i in range(5)]})

@@ -709,8 +709,8 @@ def build_monitoring_detail_link(payload: dict[str, Any] | None) -> dict[str, An
 
 
 # 投诉/仲裁页（用户 2026-12-02）：融辉被投诉、投诉方登记、申诉与韵达仲裁的完整列表。读取、条目与处理按钮
-# 和消息中心同一套（monitoring_ronghui.search_cases / monitoring_yunda.search_cases），消息中心就是
-# “最近 3 天、未完结”的这一部分；只读，不执行任何原页动作。
+# 和消息中心共用。消息中心只展示最近 3 天有动态的未完结被投诉与仲裁。
+# 此处只读，不执行任何原页动作。
 CASE_CATEGORIES = {
     "ronghui:complaints_against": "被投诉", "ronghui:complaints_filed": "投诉方登记",
     "ronghui:appeals": "申诉", "yunda:arbitrations": "仲裁",

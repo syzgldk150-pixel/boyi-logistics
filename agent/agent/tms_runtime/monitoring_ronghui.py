@@ -1,9 +1,7 @@
 """Read-only Ronghui sources for the home message center (four Boyi accounts).
 
-用户确认（2026-11-27）：融辉读取邵阳操作场、邵阳大祥站、邵阳大祥S站、邵阳自提部四个账号的
-公告、收到工单、收到问题件、投诉（被投诉方、投诉方）、申诉与代取件。操作场账号（分拨中心）能看到
-下属网点的数据，所以它读到的每一类都只保留责任方/发起方（被投诉方/投诉方/申诉方）是邵阳操作场的
-记录；其他三个账号按原页本网点返回的结果。同一记录被多个账号读到只算一次。
+消息中心只收四个博益网点被投诉的记录，统一由操作场查询。主动投诉、申诉仅在投诉页按原账号范围
+读取，操作场只保留本场相关记录，同一记录被多个账号读到只算一次。
 
 页面与接口均为 2026-11-27 实测（只读）：
 * 公告：“公告查询” ``FIND_TAB_NOTICE_NOT_SEE``；
@@ -46,7 +44,7 @@ from agent.tms_runtime.scripts.customer_service_problem import (
 )
 from agent.tms_runtime.session_validators import looks_like_ronghui_login
 from shared import read_performance as metrics
-from shared.customer_problem_policy import OPERATION_CENTER_SITE
+from shared.customer_problem_policy import OPERATION_CENTER_SITE, overview_problem_included
 from shared.original_page_actions import (
     ORDER_PENDING_STATUS, appeal_create_spec, appeal_specs, complaint_against_specs, complaint_form_spec, complaint_filed_specs,
     order_specs, order_status, pickup_specs, problem_forward_spec, work_order_specs,
@@ -57,14 +55,16 @@ ORIGIN = "https://tms.ronghuiwl.com"
 HOME = f"{ORIGIN}/module/index?mv=index"
 WORK_MENU = "工单接收方查询-工单裁定申诉"
 CENTER_SITE = OPERATION_CENTER_SITE  # 与问题件口径同一网点名（shared/customer_problem_policy.py）
-# (session profile, 显示名, 业务账号 ID)：四个博益融辉账号，顺序即合并时的优先顺序。账号 ID 供消息中心
-# 直接回复问题件时交给客服回复接口（Console 再按业务账号核对平台）。
-ACCOUNTS: tuple[tuple[str, str, str], ...] = (
-    ("default", "操作场账号", "ronghui_default"),
-    ("price_default", "大祥站账号", "price_default"),
-    ("daxiang_s", "大祥S站账号", "ronghui_daxiang_s"),
-    ("self_pickup_problem_upload", "自提部账号", "ronghui_self_pickup_problem"),
-)
+# 网点 → (会话 profile, 显示名, 业务账号 ID)。顺序仍是跨账号去重的优先级。
+# 被投诉方由操作场统一查询，回复和申诉继续使用被投诉网点自己的账号。
+ACCOUNTS_BY_SITE = {
+    CENTER_SITE: ("default", "操作场账号", "ronghui_default"),
+    "邵阳大祥站": ("price_default", "大祥站账号", "price_default"),
+    "邵阳大祥S站": ("daxiang_s", "大祥S站账号", "ronghui_daxiang_s"),
+    "邵阳自提部": ("self_pickup_problem_upload", "自提部账号", "ronghui_self_pickup_problem"),
+}
+ACCOUNTS = tuple(ACCOUNTS_BY_SITE.values())
+AGAINST_CATEGORY = "ronghui:complaints_against"
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ SOURCES: dict[str, Source] = {
     "ronghui:work_response": Source("收到工单 · 待响应", WORK_MENU, "work", state="2"),
     "ronghui:work_processing": Source("收到工单 · 待处理", WORK_MENU, "work", state="3"),
     "ronghui:problems": Source("问题件 · 未回复", "收到问题件查询", "problem"),
-    "ronghui:complaints_against": Source("被投诉 · 未完结", "被投诉方查询", "complaint", call_id="FIND_TAB_EXCEPTION_SIDE"),
+    AGAINST_CATEGORY: Source("被投诉 · 未完结", "被投诉方查询", "complaint", call_id="FIND_TAB_EXCEPTION_SIDE"),
     "ronghui:complaints_filed": Source("投诉 · 未完结", "投诉方登记", "complaint", call_id="FIND_TAB_EXCEPTION_REGISTER_CS"),
     "ronghui:appeals": Source("申诉 · 未完结", "申诉登记", "appeal", call_id="FIND_TAB_EXCEPTION_APPEAL"),
     "ronghui:pickups": Source("代取件 · 未揽收", "网点代取件业务", "pickup", call_id="FIND_TAB_UNITE_ORDERS_DQJ",
@@ -90,7 +90,10 @@ SOURCES: dict[str, Source] = {
     "ronghui:orders": Source("代取件 · 待接单", "订单管理", "order", call_id="FIND_TAB_UNITE_ORDERS", optional_menu=True),
     "ronghui:announcements": Source("未读公告与消息", "公告查询", "notice", is_exception=False),
 }
-ITEM_CATEGORY_IDS = frozenset(SOURCES)
+# 我方发起的投诉和申诉仅在独立投诉页查询。新建表单不依赖这两张列表。
+CASE_ONLY_IDS = ("ronghui:complaints_filed", "ronghui:appeals")
+CASE_CATEGORY_IDS = (AGAINST_CATEGORY, *CASE_ONLY_IDS)
+ITEM_CATEGORY_IDS = frozenset(SOURCES).difference(CASE_ONLY_IDS)
 STATE_LABELS = {"2": "待责任方响应", "3": "待责任方处理"}
 FINISHED_STATE = "已完结"
 COMPLAINT_OPEN_STATUS = frozenset({"待审核"})
@@ -287,8 +290,8 @@ def _center_keeps(account: Account, row: dict[str, Any], keys: Iterable[str]) ->
     return not account.center or any(_text(row.get(key)) == CENTER_SITE for key in keys)
 
 
-def _source_label(account: Account, title: str) -> str:
-    return f"融辉 · {title} · {account.site or account.label}"
+def _source_label(account: Account, title: str, *, site: str = "") -> str:
+    return f"融辉 · {title} · {site or account.site or account.label}"
 
 
 # -- 收到工单 ------------------------------------------------------------------------------
@@ -455,10 +458,14 @@ def _problem_items(account: Account, source: Source) -> list[dict[str, Any]]:
         raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
         if _has_problem_reply(raw, _text(row.get("reply_text"))):
             continue  # 我方已回复
-        # 操作场账号下属网点的问题件已由 _ronghui_query 按 shared/customer_problem_policy.py 去掉，与客服页同一口径。
         times = [row.get("registered_at"), row.get("registration_saved_at"), row.get("updated_at")]
         if not is_recent(times):
             continue
+        try:
+            if not overview_problem_included(row, platform="ronghui"):
+                continue
+        except ValueError as exc:
+            raise RonghuiMonitoringError(str(exc)) from exc
         content = plain_text(row.get("problem_text"))
         sites = "；".join(filter(None, [f"发布网点：{_text(raw.get('REGISTER_SITE'))}" if raw.get("REGISTER_SITE") else "",
                                         f"通知网点：{_text(raw.get('SEND_SITE'))}" if raw.get("SEND_SITE") else ""]))
@@ -487,9 +494,9 @@ def _user(account: Account) -> dict[str, str]:
             "loginSiteCode": account.site_code}
 
 
-def _actions(account: Account, identifier: str, row: dict[str, Any], specs: list[dict[str, Any]]) -> dict[str, Any]:
+def _actions(account_id: str, identifier: str, row: dict[str, Any], specs: list[dict[str, Any]]) -> dict[str, Any]:
     """原页工具栏按钮（用户 2026-11-27 要求在博益直接处理）：提交时 Agent 在原平台按编号重新读取再检查。"""
-    return {"platform": "ronghui", "account_id": account.account_id,
+    return {"platform": "ronghui", "account_id": account_id,
             "item": {"external_id": identifier, "BILL_CODE": _text(row.get("BILL_CODE"))}, "specs": specs}
 
 
@@ -499,6 +506,9 @@ def _query_window(query: CaseQuery) -> str:
 
 
 def _complaint_items(account: Account, source: Source, query: CaseQuery | None = None) -> list[dict[str, Any]]:
+    against = source.call_id == SOURCES[AGAINST_CATEGORY].call_id
+    if against and not account.center:
+        raise RonghuiMonitoringError("被投诉方查询需要登录邵阳操作场，请核对当前账号。")
     context = _account_context(account, source.menu)
     window = _window_range(COMPLAINT_LOOKBACK_DAYS) if query is None else _query_window(query)
     data = {"searchDateType": "EXCEPTION_DATE", "EXCEPTION_DATE": window, "SEARCH_DATE_RANGE": window,
@@ -515,7 +525,13 @@ def _complaint_items(account: Account, source: Source, query: CaseQuery | None =
         if (query is None or query.open_only) and status not in COMPLAINT_OPEN_STATUS \
                 and arbitration not in ARBITRATION_OPEN_STATUS:
             continue
-        if not _center_keeps(account, row, ("EXCEPTIONSITE_SIDE", "EXCEPTION_SITE", "REGISTER_SITE")):
+        site = _text(row.get("EXCEPTIONSITE_SIDE"))
+        if against:
+            if not site:
+                raise RonghuiMonitoringError("融辉被投诉网点缺失，无法确认投诉范围。")
+            if site not in ACCOUNTS_BY_SITE:
+                continue
+        elif not _center_keeps(account, row, ("EXCEPTIONSITE_SIDE", "EXCEPTION_SITE", "REGISTER_SITE")):
             continue
         times = [row.get(key) for key in COMPLAINT_DATES]
         if not (is_recent(times) if query is None else query.in_range(times)):
@@ -523,6 +539,14 @@ def _complaint_items(account: Account, source: Source, query: CaseQuery | None =
         if query is not None and not query.matches(row.get("BILL_CODE"), identifier, row.get("EXCEPTION_CONTENT"),
                                                    row.get("CONTENT"), row.get("REMARK")):
             continue
+        if against:
+            action_id = ACCOUNTS_BY_SITE[site][2]
+            # 分站人员由写入时的登录态确定，不能把查询账号的姓名填成回复人。
+            user = _user(account) if site == account.site else {"loginSiteName": site, "loginEmpName": "提交时确定"}
+            specs = complaint_against_specs(row, user)
+        else:
+            action_id = account.account_id
+            specs = complaint_filed_specs(row, _user(account))
         label = "；".join(filter(None, [f"投诉{status}" if status else "", f"仲裁{arbitration}" if arbitration else ""]))
         lines = [plain_text(row.get("EXCEPTION_CONTENT") or row.get("CONTENT") or row.get("REMARK")),
                  f"投诉类型：{_text(row.get('EXCEPTION_TYPE'))}" if row.get("EXCEPTION_TYPE") else "",
@@ -533,10 +557,9 @@ def _complaint_items(account: Account, source: Source, query: CaseQuery | None =
             "id": identifier, "title": _text(row.get("EXCEPTION_TYPE")) or source.title,
             "content": "\n".join(line for line in lines if line and not line.endswith("：")),
             "occurred_at": latest_activity(times), "status_label": label or ("未完结" if query is None else "—"),
-            "waybill_no": _text(row.get("BILL_CODE")), "source_label": _source_label(account, source.title),
-            "open_url": HOME,
-            "actions": _actions(account, identifier, row, complaint_against_specs(row, _user(account))
-                                if source.call_id == "FIND_TAB_EXCEPTION_SIDE" else complaint_filed_specs(row, _user(account))),
+            "waybill_no": _text(row.get("BILL_CODE")),
+            "source_label": _source_label(account, source.title, site=site if against else ""),
+            "open_url": HOME, "actions": _actions(action_id, identifier, row, specs),
         })
     return items
 
@@ -571,7 +594,7 @@ def _appeal_items(account: Account, source: Source, query: CaseQuery | None = No
             "content": "\n".join(filter(None, lines)) or "原系统正文为空",
             "occurred_at": latest_activity(times), "status_label": status,
             "waybill_no": _text(row.get("BILL_CODE")), "source_label": _source_label(account, source.title),
-            "open_url": HOME, "actions": _actions(account, identifier, row, appeal_specs(row)),
+            "open_url": HOME, "actions": _actions(account.account_id, identifier, row, appeal_specs(row)),
         })
     return items
 
@@ -608,7 +631,7 @@ def _pickup_items(account: Account, source: Source) -> list[dict[str, Any]]:
             "occurred_at": latest_activity(times), "status_label": PICKUP_STATUS_TEXT[code],
             "waybill_no": _text(row.get("BILL_CODE")), "source_label": _source_label(account, source.title),
             "open_url": HOME,
-            **({"actions": _actions(account, _text(row.get("TX_LOGISTIC_ID")), row, pickup_specs(row))}
+            **({"actions": _actions(account.account_id, _text(row.get("TX_LOGISTIC_ID")), row, pickup_specs(row))}
                if _text(row.get("TX_LOGISTIC_ID")) else {}),
         })
     return items
@@ -649,7 +672,7 @@ def _order_items(account: Account, source: Source) -> list[dict[str, Any]]:
             "occurred_at": latest_activity(times), "status_label": "待接单",
             "waybill_no": _text(row.get("BILL_CODE")), "source_label": _source_label(account, source.title),
             "open_url": HOME, "order_type": _text(row.get("ORDER_TYPE")),
-            "actions": _actions(account, identifier, row, order_specs(row, account.site)),
+            "actions": _actions(account.account_id, identifier, row, order_specs(row, account.site)),
         })
     return items
 
@@ -717,26 +740,34 @@ def _account_items(account: Account, category_ids: Iterable[str], query: CaseQue
 def _gather(open_session: Callable[[str], Any], category_ids: list[str],
             accounts: tuple[tuple[str, str, str], ...],
             query: CaseQuery | None = None) -> tuple[dict[str, list], dict[str, list[tuple[str, Exception]]]]:
-    def run(entry):
+    center = ACCOUNTS_BY_SITE[CENTER_SITE]
+    center_ready = [account_id for profile, _, account_id in accounts if profile == center[0]] == [center[2]]
+
+    def run(entry, selected):
         profile, label, account_id = entry
         try:
             account = _open_account(profile, label, account_id, open_session)
         except Exception as exc:
-            return label, {category_id: exc for category_id in category_ids}
+            return label, {category_id: exc for category_id in selected}
         try:
             with menu_read_scope(account.session):
-                return account.site or label, _account_items(account, category_ids, query)
+                return account.site or label, _account_items(account, selected, query)
         finally:
             close = getattr(account.session, "close", None)
             if callable(close):
                 close()
 
     with ThreadPoolExecutor(max_workers=max(1, len(accounts)), thread_name_prefix="ronghui-account") as executor:
-        jobs = [executor.submit(metrics.measured_worker(f"ronghui_account_{i}_ms", run, entry))
-                for i, entry in enumerate(accounts)]
+        jobs = []
+        for i, entry in enumerate(accounts):
+            selected = [key for key in category_ids if key != AGAINST_CATEGORY or (center_ready and entry[0] == center[0])]
+            if selected:
+                jobs.append(executor.submit(metrics.measured_worker(f"ronghui_account_{i}_ms", run, entry, selected)))
         per_account = [job.result() for job in jobs]
     items: dict[str, list] = {category_id: [] for category_id in category_ids}
     failures: dict[str, list[tuple[str, Exception]]] = {category_id: [] for category_id in category_ids}
+    if AGAINST_CATEGORY in category_ids and not center_ready:
+        failures[AGAINST_CATEGORY].append((center[1], RonghuiMonitoringError("无法唯一确定邵阳操作场查询账号。")))
     for name, results in per_account:
         for category_id in category_ids:
             value = results.get(category_id)
@@ -768,12 +799,17 @@ def _failure_text(failures: list[tuple[str, Exception]]) -> str:
 
 def _outcome(category_id: str, items: list, failures: list, accounts_total: int) -> dict[str, Any]:
     """ok / partial (some accounts failed: their part is not counted) / failed (nothing could be read)."""
-    if failures and len({name for name, _ in failures}) >= accounts_total:
+    if failures and (category_id == AGAINST_CATEGORY or len({name for name, _ in failures}) >= accounts_total):
         auth = all(isinstance(exc, TMSAuthStateError) for _, exc in failures)
         return {"count": None, "status": "auth_required" if auth else "error",
                 "status_label": "登录失效" if auth else "读取失败", "message": _failure_text(failures)}
     source = SOURCES[category_id]
-    note = RECENT_NOTE + (CENTER_NOTE if source.kind != "notice" else "")
+    if category_id == AGAINST_CATEGORY:
+        note = RECENT_NOTE + "只显示被投诉网点为" + "、".join(ACCOUNTS_BY_SITE) + "的记录。"
+    elif source.kind == "problem":
+        note = RECENT_NOTE + f"不显示{CENTER_SITE}发布的问题件。"
+    else:
+        note = RECENT_NOTE + (CENTER_NOTE if source.kind != "notice" else "")
     if failures:
         return {"count": len(items), "status": "partial", "status_label": "部分账号读取失败",
                 "message": f"以下账号未计入：{_failure_text(failures)}。" + note}
@@ -784,7 +820,7 @@ def _outcome(category_id: str, items: list, failures: list, accounts_total: int)
 
 def collect_categories(open_session: Callable[[str], Any], *, first_pages: dict | None = None,
                        accounts: tuple[tuple[str, str, str], ...] = ACCOUNTS) -> list[dict[str, Any]]:
-    category_ids = list(SOURCES)
+    category_ids = [key for key in SOURCES if key in ITEM_CATEGORY_IDS]
     merged, failures = _gather(open_session, category_ids, accounts)
     categories = []
     for category_id in category_ids:
@@ -800,31 +836,31 @@ def collect_categories(open_session: Callable[[str], Any], *, first_pages: dict 
             page = _item_page(category_id, merged[category_id], [], len(accounts), 1, 20)
             if page["status"] == "ok":
                 first_pages[category_id] = page
-        create = create_actions(category_id, accounts)
-        if create:
-            categories[-1]["actions"] = create
+        if category_id == AGAINST_CATEGORY and accounts:
+            categories[-1]["actions"] = create_actions(category_id, accounts, inbox=True)
     return categories
 
 
-def create_actions(category_id: str, accounts: tuple[tuple[str, str, str], ...] = ACCOUNTS) -> dict[str, Any] | None:
-    """分类工具栏的“新增”（用户 2026-11-28）：不挂在某条记录上，对话框里先选业务账号。消息中心与投诉/仲裁页共用。"""
+def create_actions(category_id: str, accounts: tuple[tuple[str, str, str], ...] = ACCOUNTS, *,
+                   inbox: bool = False) -> dict[str, Any] | None:
+    """独立投诉页按分类展示新建按钮，消息中心共用同一组账号和表单。"""
     choices = [(account_id, label) for _profile, label, account_id in accounts]
-    if category_id == "ronghui:complaints_filed":
-        return {"platform": "ronghui", "account_id": accounts[0][2], "label": "融辉投诉方登记",
-                "item": {"external_id": "new"}, "specs": [complaint_form_spec(None, {}, choices)]}
-    if category_id == "ronghui:appeals":
-        return {"platform": "ronghui", "account_id": accounts[0][2], "label": "融辉申诉登记",
-                "item": {"external_id": "new"}, "specs": [appeal_create_spec(choices)]}
-    return None
-
-
-CASE_CATEGORY_IDS = ("ronghui:complaints_against", "ronghui:complaints_filed", "ronghui:appeals")
+    specs = []
+    if inbox or category_id == "ronghui:complaints_filed":
+        specs.append(complaint_form_spec(None, {}, choices))
+    if inbox or category_id == "ronghui:appeals":
+        specs.append(appeal_create_spec(choices))
+    if not specs:
+        return None
+    return {"platform": "ronghui", "account_id": accounts[0][2], "label": "融辉" + SOURCES[category_id].menu,
+            "item": {"external_id": "new"}, "specs": specs}
 
 
 def search_cases(open_session: Callable[[str], Any], category_ids: Iterable[str], query: CaseQuery, *,
                  accounts: tuple[tuple[str, str, str], ...] = ACCOUNTS) -> dict[str, Any]:
     """投诉/仲裁页的完整列表：与消息中心同一读取和条目，按所选日期、状态和单号查询。"""
-    wanted = [category_id for category_id in CASE_CATEGORY_IDS if category_id in set(category_ids)]
+    requested = set(category_ids)
+    wanted = [category_id for category_id in CASE_CATEGORY_IDS if category_id in requested]
     merged, failures = _gather(open_session, wanted, accounts, query)
     items, notes = [], []
     for category_id in wanted:
@@ -840,7 +876,7 @@ def search_cases(open_session: Callable[[str], Any], category_ids: Iterable[str]
 
 def collect_items(open_session: Callable[[str], Any], category_id: str, page: int, page_size: int = 20, *,
                   accounts: tuple[tuple[str, str, str], ...] = ACCOUNTS) -> dict[str, Any]:
-    if category_id not in SOURCES:
+    if category_id not in ITEM_CATEGORY_IDS:
         raise RonghuiMonitoringError("不支持的融辉消息分类。")
     if not 1 <= page <= 10000 or not 1 <= page_size <= 20:
         raise RonghuiMonitoringError("消息页码或每页数量无效。")

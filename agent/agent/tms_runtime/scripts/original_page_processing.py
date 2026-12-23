@@ -296,6 +296,11 @@ def _complaint_row(session: Any, context: dict[str, str], call_id: str, user_inf
     matches = [row for row in _all_rows(session, context, call_id, data) if _text(row.get("EXCEPTION_ID")) == exception_id]
     if len(matches) != 1:
         raise ProcessingError("PROBLEM_NOT_FOUND", "原系统找不到这条投诉，请刷新后重试。")
+    if call_id == "FIND_TAB_EXCEPTION_SIDE":
+        # 操作场可看下属网点。处理时按原站最新记录核对，不能用查询账号替分站提交。
+        site = _text(matches[0].get("EXCEPTIONSITE_SIDE"))
+        if not site or site != _text(user_info.get("loginSiteName")):
+            raise ProcessingError("REPLY_RULE_REJECTED", "被投诉网点与当前登录网点不一致，未提交，请刷新后核对账号。")
     return matches[0]
 
 

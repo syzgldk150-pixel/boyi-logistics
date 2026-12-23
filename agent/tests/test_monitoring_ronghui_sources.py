@@ -155,13 +155,13 @@ class RonghuiSourcesTests(unittest.TestCase):
 
     # -- 收到工单 --------------------------------------------------------------------------
 
-    def test_categories_cover_every_source_and_query_received_states(self):
+    def test_categories_cover_dashboard_sources_and_query_received_states(self):
         self.route(work={
             "2": [work_order(WORK_ORDER_CODE=f"R-{index}", RESPONSIBLE_PARTY="邵阳大祥站") for index in range(2)],
             "3": [work_order(WORK_STATE="待责任方处理", WORK_ORDER_CODE="R-3")],
         })
         result = self.categories()
-        self.assertEqual(list(source.SOURCES), list(result))
+        self.assertEqual([key for key in source.SOURCES if key not in {"ronghui:complaints_filed", "ronghui:appeals"}], list(result))
         self.assertEqual(2, result["ronghui:work_response"]["count"])
         self.assertEqual(1, result["ronghui:work_processing"]["count"])
         self.assertIn("最近3天", result["ronghui:work_response"]["message"])
@@ -202,28 +202,32 @@ class RonghuiSourcesTests(unittest.TestCase):
 
     def test_case_search_uses_the_chosen_range_states_and_keyword(self):
         """投诉/仲裁页（用户 2026-12-02）：与消息中心同一读取，按所选日期、状态和单号查。"""
-        self.data["price_default"].update(
-            against=[complaint(EXCEPTION_ID="C-open", EXCEPTION_DATE="2026-09-20 09:00:00"),
-                     complaint(EXCEPTION_ID="C-done", STATUS="已审核", BILL_CODE="SYN-DONE", EXCEPTION_DATE="2026-09-21 09:00:00"),
-                     complaint(EXCEPTION_ID="C-old", STATUS="已审核", EXCEPTION_DATE="2026-08-01 09:00:00")],
-            appeals=[appeal(EXCEPTION_ID="A-done", COMPLAINT_STATUS="已处理", CREATE_DATE="2026-09-22 10:00:00")])
+        self.data["default"]["against"] = [
+            complaint(EXCEPTION_ID="C-open", EXCEPTION_DATE="2026-09-20 09:00:00"),
+            complaint(EXCEPTION_ID="C-done", STATUS="已审核", BILL_CODE="SYN-DONE", EXCEPTION_DATE="2026-09-21 09:00:00"),
+            complaint(EXCEPTION_ID="C-old", STATUS="已审核", EXCEPTION_DATE="2026-08-01 09:00:00"),
+            complaint(EXCEPTION_ID="C-other", EXCEPTIONSITE_SIDE="邵阳隆回站", EXCEPTION_SITE="邵阳操作场",
+                      BILL_CODE="SYN-DONE", EXCEPTION_DATE="2026-09-21 09:00:00"),
+        ]
+        self.data["price_default"]["appeals"] = [
+            appeal(EXCEPTION_ID="A-done", COMPLAINT_STATUS="已处理", CREATE_DATE="2026-09-22 10:00:00")]
         query = monitoring_window.CaseQuery(dt.date(2026, 9, 15), dt.date(2026, 9, 30), open_only=False)
-        result = source.search_cases(self.open, ["ronghui:complaints_against", "ronghui:appeals"], query, accounts=ONE)
+        result = source.search_cases(self.open, ["ronghui:complaints_against", "ronghui:appeals"], query)
         self.assertEqual([], result["failures"])
         self.assertEqual({"C-open", "C-done", "A-done:2026-09-22 10:00:00"}, {item["id"] for item in result["items"]})
         self.assertEqual({"ronghui"}, {item["system"] for item in result["items"]})
-        call = self.calls("FIND_TAB_EXCEPTION_SIDE")[-1]
+        call = self.calls("FIND_TAB_EXCEPTION_SIDE", "default")[-1]
         self.assertIn("2026/09/15 00:00:00", call.kwargs["data"]["EXCEPTION_DATE"])
         open_only = monitoring_window.CaseQuery(dt.date(2026, 9, 15), dt.date(2026, 9, 30), keyword="syn-done")
-        self.assertEqual([], source.search_cases(self.open, ["ronghui:complaints_against"], open_only, accounts=ONE)["items"])
+        self.assertEqual([], source.search_cases(self.open, ["ronghui:complaints_against"], open_only)["items"])
         keyword = monitoring_window.CaseQuery(dt.date(2026, 9, 15), dt.date(2026, 9, 30), keyword="syn-done", open_only=False)
         self.assertEqual(["C-done"], [item["id"] for item in
-                                      source.search_cases(self.open, ["ronghui:complaints_against"], keyword, accounts=ONE)["items"]])
+                                      source.search_cases(self.open, ["ronghui:complaints_against"], keyword)["items"]])
         with self.assertRaises(ValueError):
             monitoring_window.CaseQuery(dt.date(2026, 9, 1), dt.date(2026, 10, 2))
 
     def test_center_account_keeps_only_operations_yard_records(self):
-        """用户 2026-11-27：操作场账号每一类都只保留责任方/发起方是邵阳操作场的记录。"""
+        """操作场工单、申诉沿用原范围，问题件只留其他网点发给操作场的。"""
         center = (("default", "操作场账号", "ronghui_default"),)
         parties = [("邵阳操作场", "虚构发起站"), ("邵阳大祥站", "邵阳操作场"), ("邵阳隆回站", "虚构发起站")]
         self.route(work={"2": [work_order(WORK_ORDER_CODE=f"W-{index}", RESPONSIBLE_PARTY=party, REGISTER_SITE=sponsor)
@@ -237,9 +241,11 @@ class RonghuiSourcesTests(unittest.TestCase):
                      appeal(EXCEPTION_ID="A-other", APPEAL_SITE="邵阳武冈站", CREATE_SITE="邵阳武冈站")])
         result = self.categories(center)
         self.assertEqual(2, result["ronghui:work_response"]["count"])
-        self.assertEqual(2, result["ronghui:problems"]["count"])
+        self.assertEqual(1, result["ronghui:problems"]["count"])
+        self.assertEqual(["P-own"], [row["id"] for row in self.items("ronghui:problems", accounts=center)["items"]])
         self.assertEqual(1, result["ronghui:complaints_against"]["count"])
-        self.assertEqual(1, result["ronghui:appeals"]["count"])
+        cases = source.search_cases(self.open, ["ronghui:appeals"], monitoring_window.CaseQuery.recent(), accounts=center)
+        self.assertEqual(["A-own:2026-10-14 10:00:00"], [row["id"] for row in cases["items"]])
         self.assertIn("操作场", result["ronghui:problems"]["message"])
         self.assertEqual({"W-0", "W-1"}, {item["id"] for item in self.items("ronghui:work_response", accounts=center)["items"]})
 
@@ -380,6 +386,34 @@ class RonghuiSourcesTests(unittest.TestCase):
 
     # -- 收到问题件 ----------------------------------------------------------------------------
 
+    def test_overview_excludes_center_published_problems_across_accounts_before_paging(self):
+        category = "ronghui:problems"
+        sent = problem("P-sent", REGISTER_SITE=" 邵阳操作场 ", SEND_SITE="邵阳洞口站")
+        self.data["default"]["problems"] = [
+            sent, problem("P-self", REGISTER_SITE="邵阳操作场", SEND_SITE="邵阳操作场"),
+            problem("P-incoming", SEND_SITE="邵阳操作场"),
+        ]
+        self.data["price_default"]["problems"] = [
+            sent, problem("P-similar", REGISTER_SITE="邵阳操作场分部"),
+        ]
+        self.data["daxiang_s"]["problems"] = [problem("P-branch", REGISTER_SITE="邵阳操作场", SEND_SITE="邵阳大祥S站")]
+        first_pages = {}
+        categories = {row["category_id"]: row for row in source.collect_categories(self.open, first_pages=first_pages)}
+        self.assertEqual(2, categories[category]["count"])
+        self.assertEqual(2, first_pages[category]["total"])
+        self.assertEqual({"P-incoming", "P-similar"}, {item["id"] for item in first_pages[category]["items"]})
+        pages = [self.items(category, page=i, size=1, accounts=source.ACCOUNTS) for i in (1, 2)]
+        self.assertEqual([True, False], [p["has_more"] for p in pages])
+        self.assertEqual({"P-incoming", "P-similar"}, {p["items"][0]["id"] for p in pages})
+        self.data["price_default"]["problems"] = [sent]
+        self.assertEqual(0, self.categories()[category]["count"])
+
+    def test_missing_problem_publisher_is_unknown(self):
+        self.data["price_default"]["problems"] = [problem(REGISTER_SITE=" ")]
+        result = self.categories()["ronghui:problems"]
+        self.assertIsNone(result["count"])
+        self.assertIn("缺少发布网点", result["message"])
+
     def test_problems_show_only_recent_unreplied_received_ones(self):
         self.data["price_default"]["problems"] = [
             problem("P-open"), problem("P-replied", reply="已联系"),
@@ -405,23 +439,134 @@ class RonghuiSourcesTests(unittest.TestCase):
 
     def test_complaints_follow_the_open_status_rule_and_page_parameters(self):
         """用户 2026-11-27：投诉状态“待审核”，或仲裁状态“待审核/待复审”才算未完结。"""
-        self.data["price_default"]["against"] = [
+        self.data["default"]["against"] = [
             complaint(EXCEPTION_ID="C-1"), complaint(EXCEPTION_ID="C-2", STATUS="审核通过", ARBITRATE_STATUS="待复审"),
             complaint(EXCEPTION_ID="C-3", STATUS="审核通过", ARBITRATE_STATUS="待审核"),
             complaint(EXCEPTION_ID="C-4", STATUS="已理赔", ARBITRATE_STATUS="待理赔"),
             complaint(EXCEPTION_ID="C-5", STATUS="取消投诉"),
             complaint(EXCEPTION_ID="C-6", EXCEPTION_DATE="2026-10-01 00:00:00"),
         ]
-        result = self.items("ronghui:complaints_against")
+        result = self.items("ronghui:complaints_against", accounts=source.ACCOUNTS)
         self.assertEqual({"C-1", "C-2", "C-3"}, {item["id"] for item in result["items"]})
         self.assertIn("被投诉方：邵阳大祥站", result["items"][0]["content"])
-        data = self.calls("FIND_TAB_EXCEPTION_SIDE")[0].kwargs["data"]
-        self.assertEqual("7390101", data["CURRENT_LOGIN_SITE"])
-        self.assertEqual("7390101", data["LOGIN_SITE_CODE"])
+        data = self.calls("FIND_TAB_EXCEPTION_SIDE", "default")[0].kwargs["data"]
+        self.assertEqual(SITE["default"][1], data["CURRENT_LOGIN_SITE"])
+        self.assertEqual(SITE["default"][1], data["LOGIN_SITE_CODE"])
         self.assertEqual("EXCEPTION_DATE", data["searchDateType"])
         self.assertEqual('{"start":"2026/09/15 00:00:00","end":"2026/10/15 23:59:59"}', data["EXCEPTION_DATE"])
-        self.data["price_default"]["filed"] = [complaint(EXCEPTION_ID="F-1", ARBITRATE_STATUS="待复审", STATUS=None)]
-        self.assertEqual(["F-1"], [item["id"] for item in self.items("ronghui:complaints_filed")["items"]])
+
+    def test_filed_complaints_and_appeals_are_only_read_on_the_cases_page(self):
+        keys = ["ronghui:complaints_filed", "ronghui:appeals"]
+        self.data["price_default"]["filed"] = [
+            complaint(EXCEPTION_ID="F-1", EXCEPTION_SITE="邵阳大祥站", EXCEPTIONSITE_SIDE="邵阳隆回站",
+                      ARBITRATE_STATUS="待复审", STATUS=None)]
+        self.data["daxiang_s"]["appeals"] = [appeal(EXCEPTION_ID="A-1", APPEAL_SITE="邵阳大祥S站", CREATE_SITE="邵阳大祥S站")]
+        pages = {}
+        summary = source.collect_categories(self.open, first_pages=pages)
+        self.assertTrue(set(keys).isdisjoint(row["category_id"] for row in summary))
+        self.assertTrue(set(keys).isdisjoint(pages))
+        against = next(row for row in summary if row["category_id"] == "ronghui:complaints_against")
+        specs = against["actions"]["specs"]
+        self.assertCountEqual([("complaint_filed", "create"), ("appeal", "create")],
+                              [(spec["kind"], spec["operation"]) for spec in specs])
+        for spec in specs:
+            self.assertEqual([[account_id, label] for _, label, account_id in source.ACCOUNTS], spec["account_options"])
+        for profile in SITE:
+            self.assertFalse(self.calls("FIND_TAB_EXCEPTION_REGISTER_CS", profile))
+            self.assertFalse(self.calls("FIND_TAB_EXCEPTION_APPEAL", profile))
+        opened = Mock(side_effect=self.open)
+        for key in keys:
+            with self.assertRaises(source.RonghuiMonitoringError):
+                source.collect_items(opened, key, 1)
+        opened.assert_not_called()
+        result = source.search_cases(self.open, keys, monitoring_window.CaseQuery.recent())
+        self.assertFalse(result["failures"])
+        self.assertEqual({"F-1", "A-1:2026-10-14 10:00:00"}, {item["id"] for item in result["items"]})
+        for profile in SITE:
+            self.assertEqual(1, len(self.calls("FIND_TAB_EXCEPTION_REGISTER_CS", profile)))
+            self.assertEqual(1, len(self.calls("FIND_TAB_EXCEPTION_APPEAL", profile)))
+
+    def test_against_only_reads_center_and_routes_actions_to_the_accused_site(self):
+        key = "ronghui:complaints_against"
+        expected = {profile: account_id for profile, _, account_id in source.ACCOUNTS}
+        self.data["default"]["against"] = [
+            complaint(EXCEPTION_ID=profile, EXCEPTIONSITE_SIDE=site,
+                      EXCEPTION_SITE="邵阳自提部" if profile == "price_default" else "虚构投诉站")
+            for profile, (site, _, _) in SITE.items()
+        ] + [
+            complaint(EXCEPTION_ID="other", EXCEPTIONSITE_SIDE="邵阳隆回站", EXCEPTION_SITE="邵阳操作场", REGISTER_SITE="邵阳操作场"),
+            complaint(EXCEPTION_ID="similar", EXCEPTIONSITE_SIDE="邵阳大祥站分部"),
+        ]
+        self.data["price_default"]["against"] = [complaint(EXCEPTION_ID="branch")]
+        pages = {}
+        summary = {row["category_id"]: row for row in source.collect_categories(self.open, first_pages=pages)}
+        self.assertEqual(("ok", 4), (summary[key]["status"], summary[key]["count"]))
+        self.assertEqual(1, len(self.calls("FIND_TAB_EXCEPTION_SIDE", "default")))
+        for profile in SITE.keys() - {"default"}:
+            self.assertFalse(self.calls("FIND_TAB_EXCEPTION_SIDE", profile))
+        opened = Mock(side_effect=self.open)
+        page = source.collect_items(opened, key, 1)
+        opened.assert_called_once_with("default")
+        self.assertEqual(pages[key], page)
+        self.assertEqual(set(expected), {row["id"] for row in page["items"]})
+        for row in page["items"]:
+            actions = row["actions"]
+            self.assertEqual(expected[row["id"]], actions["account_id"])
+            self.assertTrue(row["source_label"].endswith(SITE[row["id"]][0]))
+            reply = next(spec for spec in actions["specs"] if spec["operation"] == "reply")
+            fields = {field["name"]: field["value"] for field in reply["fields"]}
+            self.assertEqual(SITE[row["id"]][0], fields["REPLY_SITE"])
+        opened.reset_mock()
+        result = source.search_cases(opened, [key], monitoring_window.CaseQuery.recent())
+        opened.assert_called_once_with("default")
+        self.assertFalse(result["failures"])
+        self.assertEqual(set(expected), {row["id"] for row in result["items"]})
+
+    def test_against_filters_every_source_page_before_display_pagination(self):
+        self.data["default"]["against"] = [
+            complaint(EXCEPTION_ID=f"other-{i}", EXCEPTIONSITE_SIDE="邵阳隆回站") for i in range(source.FETCH_PAGE_SIZE)
+        ] + [complaint(EXCEPTION_ID="older"), complaint(EXCEPTION_ID="newer", MODIFY_DATE="2026-10-15 09:00:00")]
+        page = source.collect_items(self.open, "ronghui:complaints_against", 2, 1)
+        self.assertEqual([0, 1], [call.kwargs["data"]["pageIndex"] for call in self.calls("FIND_TAB_EXCEPTION_SIDE", "default")])
+        self.assertEqual(2, page["total"])
+        self.assertFalse(page["has_more"])
+        self.assertEqual(["older"], [item["id"] for item in page["items"]])
+
+    def test_against_auth_failure_is_unknown_and_never_uses_branch_results(self):
+        key = "ronghui:complaints_against"
+        self.failing_open["default"] = TMSAuthStateError("AUTH_REQUIRED", "融辉登录态已失效，请重新登录。")
+        self.data["price_default"]["against"] = [complaint()]
+        pages = {}
+        result = {row["category_id"]: row for row in source.collect_categories(self.open, first_pages=pages)}
+        self.assertEqual(("auth_required", None), (result[key]["status"], result[key]["count"]))
+        self.assertNotIn(key, pages)
+        with self.assertRaises(TMSAuthStateError):
+            source.collect_items(self.open, key, 1)
+        cases = source.search_cases(self.open, [key], monitoring_window.CaseQuery.recent())
+        self.assertTrue(cases["failures"])
+        self.assertEqual([], cases["items"])
+        for profile in SITE:
+            self.assertFalse(self.calls("FIND_TAB_EXCEPTION_SIDE", profile))
+
+    def test_against_requires_center_profile_login_and_accused_site(self):
+        key = "ronghui:complaints_against"
+        self.data["price_default"]["against"] = [complaint()]
+        summary = self.categories(ONE)
+        self.assertIsNone(summary[key]["count"])
+        self.assertEqual("ok", summary["ronghui:work_response"]["status"])
+        duplicate = (source.ACCOUNTS[0],) * 2
+        with self.assertRaises(source.RonghuiMonitoringError):
+            source.collect_items(self.open, key, 1, accounts=duplicate)
+        self.assertFalse(self.calls("FIND_TAB_EXCEPTION_SIDE", "default"))
+        self.assertFalse(self.calls("FIND_TAB_EXCEPTION_SIDE", "price_default"))
+        with self.assertRaises((TMSAuthStateError, source.RonghuiMonitoringError)):
+            source.collect_items(lambda _: self.sessions["price_default"], key, 1)
+        self.assertFalse(self.calls("FIND_TAB_EXCEPTION_SIDE", "price_default"))
+        row = complaint(EXCEPTION_SITE="邵阳操作场")
+        row.pop("EXCEPTIONSITE_SIDE")
+        self.data["default"]["against"] = [row]
+        with self.assertRaises(source.RonghuiMonitoringError):
+            source.collect_items(self.open, key, 1)
 
     def test_appeals_waiting_review_or_handling_are_open(self):
         self.data["price_default"]["appeals"] = [
@@ -429,12 +574,13 @@ class RonghuiSourcesTests(unittest.TestCase):
             appeal(CREATE_DATE="2026-10-14 12:00:00", COMPLAINT_STATUS="申诉驳回"),
             appeal(CREATE_DATE="2026-10-14 13:00:00", COMPLAINT_STATUS="处理通过"),
         ]
-        result = self.items("ronghui:appeals")
+        result = source.search_cases(self.open, ["ronghui:appeals"], monitoring_window.CaseQuery.recent(), accounts=ONE)
         self.assertEqual(["SYNTHETIC-EXC:2026-10-14 11:00:00", "SYNTHETIC-EXC:2026-10-14 10:00:00"],
                          [item["id"] for item in result["items"]])
         self.data["price_default"]["appeals"] = [appeal(CREATE_DATE="")]
-        with self.assertRaises(source.RonghuiMonitoringError):
-            self.items("ronghui:appeals")
+        result = source.search_cases(self.open, ["ronghui:appeals"], monitoring_window.CaseQuery.recent(), accounts=ONE)
+        self.assertEqual([], result["items"])
+        self.assertTrue(result["failures"])
 
     def test_pickups_not_yet_collected_are_open_and_unknown_status_fails(self):
         self.data["price_default"]["pickups"] = [
@@ -493,24 +639,25 @@ class RonghuiSourcesTests(unittest.TestCase):
 
     def test_accounts_are_merged_and_a_shared_record_counts_once(self):
         accounts = source.ACCOUNTS
-        self.data["price_default"]["against"] = [complaint(EXCEPTION_ID="C-shared")]
-        self.data["daxiang_s"]["against"] = [complaint(EXCEPTION_ID="C-shared", EXCEPTIONSITE_SIDE="邵阳大祥S站"),
-                                             complaint(EXCEPTION_ID="C-s", EXCEPTIONSITE_SIDE="邵阳大祥S站")]
+        self.route(work={"2": [work_order(WORK_ORDER_CODE="W-shared")]})
+        self.route(profile="daxiang_s", work={"2": [work_order(WORK_ORDER_CODE="W-shared"), work_order(WORK_ORDER_CODE="W-s")]})
         result = self.categories(accounts)
-        self.assertEqual(2, result["ronghui:complaints_against"]["count"])
-        items = self.items("ronghui:complaints_against", accounts=accounts)["items"]
-        self.assertEqual({"C-shared", "C-s"}, {item["id"] for item in items})
+        self.assertEqual(2, result["ronghui:work_response"]["count"])
+        items = self.items("ronghui:work_response", accounts=accounts)["items"]
+        self.assertEqual({"W-shared", "W-s"}, {item["id"] for item in items})
         for current in self.sessions.values():
             self.assertGreaterEqual(current.close.call_count, 2)
 
     def test_one_failing_account_gives_a_partial_count_that_names_it(self):
         accounts = source.ACCOUNTS
         self.failing_open["daxiang_s"] = TMSAuthStateError("AUTH_REQUIRED", "融辉登录态已失效，请重新登录。")
-        self.data["price_default"]["against"] = [complaint()]
-        result = self.categories(accounts)["ronghui:complaints_against"]
+        self.route(work={"2": [work_order()]})
+        summary = self.categories(accounts)
+        self.assertEqual("ok", summary["ronghui:complaints_against"]["status"])
+        result = summary["ronghui:work_response"]
         self.assertEqual((1, "partial", "部分账号读取失败"), (result["count"], result["status"], result["status_label"]))
         self.assertIn("大祥S站账号", result["message"])
-        page = self.items("ronghui:complaints_against", accounts=accounts)
+        page = self.items("ronghui:work_response", accounts=accounts)
         self.assertEqual("partial", page["status"])
         self.assertIn("大祥S站账号", page["message"])
 
@@ -527,9 +674,10 @@ class RonghuiSourcesTests(unittest.TestCase):
         self.data["price_default"]["pickups"] = [pickup()]
         result = self.categories(source.ACCOUNTS)["ronghui:pickups"]
         self.assertEqual((1, "ok"), (result["count"], result["status"]))
-        self.missing_menus["price_default"] = {"被投诉方查询"}
-        result = self.categories(source.ACCOUNTS)["ronghui:complaints_against"]
-        self.assertEqual("partial", result["status"])
+        self.missing_menus["price_default"] = {source.WORK_MENU, "被投诉方查询"}
+        result = self.categories(source.ACCOUNTS)
+        self.assertEqual("partial", result["ronghui:work_response"]["status"])
+        self.assertEqual("ok", result["ronghui:complaints_against"]["status"])
 
 
 class RonghuiContextTests(unittest.TestCase):

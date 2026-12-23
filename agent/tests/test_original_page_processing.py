@@ -169,6 +169,18 @@ if __name__ == "__main__":
 
 
 class ComplaintTests(unittest.TestCase):
+    def test_against_requires_the_login_site_to_match_the_fresh_row(self):
+        row = {"EXCEPTION_ID": "E1", "EXCEPTIONSITE_SIDE": "邵阳大祥站"}
+        with patch.object(processing, "_all_rows", return_value=[row]):
+            self.assertEqual(row, processing._complaint_row(object(), {}, "FIND_TAB_EXCEPTION_SIDE", USER, "E1"))
+            center = {**USER, "loginSiteName": "邵阳操作场"}
+            for site in ("邵阳大祥站", "", "邵阳隆回站"):
+                row["EXCEPTIONSITE_SIDE"] = site
+                with self.subTest(site=site), self.assertRaises(processing.ProcessingError) as err:
+                    processing._complaint_row(object(), {}, "FIND_TAB_EXCEPTION_SIDE", center, "E1")
+                self.assertEqual("REPLY_RULE_REJECTED", err.exception.code)
+            self.assertEqual(row, processing._complaint_row(object(), {}, "FIND_TAB_EXCEPTION_REGISTER_CS", center, "E1"))
+
     def test_cancel_refuses_when_audited_and_reads_back_removal(self):
         row = {"EXCEPTION_ID": "E1", "EXCEPTION_MAN_CODE": "E1", "CATEGORY": "延误"}
         fresh = [{"STATUS": "待审核"}, []]

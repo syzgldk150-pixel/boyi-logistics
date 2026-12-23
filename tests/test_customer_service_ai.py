@@ -706,6 +706,50 @@ def test_pending_lists_waiting_problems_oldest_first_with_failures():
     assert result["failures"][0]["message"] == "登录已失效" and problems.opened == (["s1"], False)
 
 
+def test_pending_filters_only_ronghui_yard_publishers_before_count_limit_and_scenario_lookup():
+    rh = {**PROBLEM, "platform": "ronghui", "account_id": "rh", "registered_site": "虚构站"}
+    problems = FakeProblems([
+        {**rh, "external_id": "sent", "registered_site": "邵阳操作场", "updated_at": "2026-12-01"},
+        {**rh, "external_id": "later", "updated_at": "2026-12-04"},
+        {**PROBLEM, "external_id": "yd", "registered_site": "邵阳操作场", "updated_at": "2026-12-03"},
+        {**rh, "external_id": "received", "notify_site": "邵阳操作场", "updated_at": "2026-12-02"},
+    ])
+    repo = AutoRepo()
+
+    def scenarios(keys):
+        assert keys == [("rh", "received", "received"), ("s1", "yd", "received")]
+        return {}
+
+    repo.latest_suggestions = scenarios
+    service = CustomerServiceAIService(repo, AITaskGateway(FakeLLM(_answer()), FakeAudit()),
+                                       problems=problems.source(("rh", "s1")))
+    result = asyncio.run(service.pending(limit=2))
+    assert result["failures"] == [] and result["total"] == 3
+    assert [row["external_id"] for row in result["items"]] == ["received", "yd"]
+    assert all("registered_site" not in row for row in result["items"])
+    candidates = asyncio.run(service.auto_candidates(["rh"], limit=3))
+    assert [row["external_id"] for row in candidates["items"]] == ["sent", "received", "later"]
+
+
+def test_pending_reports_missing_publishers_once_per_account_and_keeps_valid_rows():
+    rh = {**PROBLEM, "platform": "ronghui", "account_id": "rh"}
+    unavailable = {"account_id": "other", "message": "登录已失效"}
+    problems = FakeProblems([
+        {**rh, "external_id": "missing"},
+        {**rh, "external_id": "blank", "registered_site": " "},
+        {**rh, "external_id": "valid", "registered_site": "虚构站"},
+        {**rh, "account_id": "second", "external_id": "unknown"},
+        {**rh, "account_id": "done", "external_id": "closed", "status": "已处理"},
+    ], failures=[unavailable])
+    service = CustomerServiceAIService(FakeRepo(), AITaskGateway(FakeLLM(_answer()), FakeAudit()),
+                                       problems=problems.source(("rh", "second", "done", "other")))
+    result = asyncio.run(service.pending())
+    assert result["total"] == 1 and [row["external_id"] for row in result["items"]] == ["valid"]
+    assert result["failures"][0] == unavailable
+    assert [entry["account_id"] for entry in result["failures"][1:]] == ["rh", "second"]
+    assert all("缺少发布网点" in entry["message"] for entry in result["failures"][1:])
+
+
 def test_auto_candidates_read_fresh_revoke_reasks_and_skip_handled():
     repo = AutoRepo(handled={("s1", "early", "received")}, reasked=[{"waybill_no": "YD1", "platform": "yunda"}])
     problems = FakeProblems(WAITING)
