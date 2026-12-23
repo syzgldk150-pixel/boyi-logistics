@@ -5,7 +5,7 @@ import json
 import logging
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import partial
 
 from pymysql.cursors import DictCursor
@@ -257,12 +257,14 @@ def enrich(db):
             WHERE f.status='active' AND d.device_hash IS NOT NULL AND d.valid_until>UTC_TIMESTAMP() LIMIT 1""")
         bound = bool(cur.fetchone())
         jobs = rows(cur, for_refresh=True)
-    # Only cargo cards require a device. A successful detail query already checked its main route.
-    cards = [job for job in jobs if job["detail_due"]][:3] if bound else []
+    # The office needs collection amounts even when no driver is logged in.
+    cards = [job for job in jobs if job["detail_due"]][:3]
     for job in cards:
         no = job["tracking_number"]
         try:
-            facts = tms.query(tms.session()[0], no)
+            with closing(tms.session()[0]) as session:
+                facts = tms.query(session, no)
+            # Successful details already include this waybill's main route.
             facts["sign_attempt_at"] = int(time.time())
             job["sign_due"] = False
         except Exception:
@@ -273,8 +275,11 @@ def enrich(db):
             prior = json.loads(task["details"] or "{}")
             if task["revision"] != job["revision"] or task["proof_id"] or prior.get("signed"):
                 continue
-            # Cargo and problem tabs refresh independently.
-            for key in ("problem_attempt_at", "problems"):
+            # A detail failure cannot erase a separate route check or supply old amounts.
+            preserve = ("problem_attempt_at", "problems")
+            if facts.get("error"):
+                preserve += ("sign_attempt_at", "sign_error", "signed")
+            for key in preserve:
                 if key in prior:
                     facts[key] = prior[key]
             cur.execute(

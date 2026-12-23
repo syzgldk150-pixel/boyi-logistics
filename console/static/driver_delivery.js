@@ -14,7 +14,29 @@
   const value=name=>$('#dd-'+name).value;
   const options=()=>data.drivers.map(d=>`<option value="${d.id}">${esc(d.name)}${d.bound?' · 已登录':''}</option>`).join('');
   const late=r=>r.overdue===true;
-  const checkMoney=r=>!r.signed&&[r.pay,r.cod].some(v=>!/^0+(?:\.0+)?$/.test(String(v??'').trim()));
+  const collectionFields=[['pay','到付'],['cod','代收']];
+  // The API supplies decimal strings. Preserve precision and never treat a missing value as zero.
+  function amountText(value) {
+    const match=/^(\d+)(?:\.(\d+))?$/.exec(String(value??'').trim());
+    return match?match[1]+'.'+(match[2]||'').padEnd(2,'0'):'';
+  }
+  const positive=amount=>/[1-9]/.test(amount);
+  const checkMoney=r=>!r.signed&&collectionFields.some(([key])=>positive(amountText(r[key])));
+  function collectionInfo(r) {
+    const amounts=[],missing=[];
+    const style=r.signed?'dd-amount dd-settled':'dd-amount';
+    for(const [key,label] of collectionFields){
+      const amount=amountText(r[key]);
+      if(positive(amount))amounts.push('<strong class="'+style+'">'+label+' ¥'+amount+'</strong>');
+      else if(!amount)missing.push(label);
+    }
+    if(!r.signed&&missing.length){
+      const name=missing.length===2?'金额':missing[0];
+      const reason=r.moneyStatus==='failed'?'查询失败':r.moneyStatus==='pending'?'待查询':'未获取';
+      amounts.push('<em class="dd-money-note">'+name+reason+'</em>');
+    }
+    return amounts.join('');
+  }
   // Only active driver issues and uploads needing intervention belong here.
   // A normal photo in automatic submission, or a printer error, needs no photo review.
   const exceptionTypes={
@@ -35,7 +57,7 @@
     return rows.filter(choices[exceptionFilter]);
   }
   const tabs={'全部':()=>true,'待接单':r=>!r.driverId,'派送中':r=>r.driverId&&!r.proof&&!r.issue,'应签未签':r=>r.r13&&!r.signed,
-    '逾期未签':late,'收款核实':checkMoney,'异常':abnormal,'已签收':r=>r.signed};
+    '逾期未签':late,'待收款':checkMoney,'异常':abnormal,'已签收':r=>r.signed};
   async function request(action,payload) {
     const headers={'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'};
     if(action==='printer-test'||action==='printer-save')headers['X-Browser-Request-UUID']=payload.requestId||crypto.randomUUID();
@@ -96,7 +118,7 @@
         const signError=abnormal(r);
         const fields=[
           line(r.no)+note(r.date),
-          line(r.goods||'—')+note(r.address),
+          line(r.goods||'—')+collectionInfo(r)+note(r.address),
           `<span>${esc(r.arrived??'—')} / ${esc(r.total??'—')}</span>${!r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''}`,
           line(r.name||'待接单')+note(`本单拨号 ${r.dialCount??'待核'} 次`),
           photoButton(r,'sign'),photoButton(r,'receipt'),
@@ -439,7 +461,7 @@
     const r=data.rows.find(x=>x.no===no);current=r;
     const history=await journal(no);
     const pictures=r.proofId?(await request('proof/'+r.proofId)).images:[];
-    const amount=v=>v==null?'待核':'¥'+esc(v);
+    const amount=v=>amountText(v)?'¥'+amountText(v):'待核';
     modal(no,`<p>派送司机 ${esc(r.name||'待接单')} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${r.total??'—'} 件，已到 ${r.arrived??'—'} 件</p>
       <p>收货人 ${esc(r.recipient||'待核')} · ${esc(r.phone||r.phoneHint||'电话待核')}<br>${esc(r.address)}</p>
       <p>结算重量 ${r.weight==null?'待核':esc(r.weight)+' kg'} · 到付运费 ${amount(r.pay)} · 代收货款 ${amount(r.cod)}</p>

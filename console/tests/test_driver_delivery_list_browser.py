@@ -42,11 +42,11 @@ def test_driver_list_keeps_identifiers_and_actions_intact(app, browser):
     receipt = _sign_jpeg(receipt=True)
     reads = []
     rows = [
-        dict(base, overdue=True, print="failed", printReason="门店打印服务未配置"),
-        dict(base, **driver, no="RC00000000020001", goods="五金配件", arrived=99, dialCount=12,
+        dict(base, overdue=True, pay="120", print="failed", printReason="门店打印服务未配置"),
+        dict(base, **driver, no="RC00000000020001", goods="五金配件", arrived=99, dialCount=12, pay="18.5", cod="990.00",
              address="示例区城南街道白云路 8 号"),
-        dict(base, **driver, no="2000000003", goods="灯具", address="示例路 30 号", signed=True, proof=True, proofId=proof_id, hasReceipt=True),
-        dict(base, no="R00000000004", goods="家具", address="高新产业园 3 栋", dialCount=0, due="2026-12-24 23:59",
+        dict(base, **driver, no="2000000003", goods="灯具", address="示例路 30 号", cod="35", signed=True, proof=True, proofId=proof_id, hasReceipt=True),
+        dict(base, no="R00000000004", goods="家具", pay=None, cod=None, moneyStatus="pending", address="高新产业园 3 栋", dialCount=0, due="2026-12-24 23:59",
              issue="已与收货人联系，客户要求延迟派送，约定下一工作日送达。"),
         dict(base, no="RC00000000020001234567", goods="电器", address="示例镇东街 6 号", dialCount=0, due="2026-12-24 23:59",
              print="failed", printReason="示例队列的打印请求中断，请联系办公室确认纸张是否已打印。"),
@@ -83,6 +83,13 @@ def test_driver_list_keeps_identifiers_and_actions_intact(app, browser):
         page.goto(ORIGIN + "/dispatch/drivers")
         table = page.locator("#dd-body")
         expect(table.locator("tbody tr")).to_have_count(len(rows))
+        tabs = page.locator("#dd-tabs")
+        expect(tabs).not_to_contain_text("收款核实")
+        expect(tabs.get_by_text("待收款 2", exact=True)).to_be_visible()
+        expect(table.locator(".dd-money-note")).to_have_text("金额待查询")
+        expect(table.locator("tbody tr").first.locator(".dd-amount")).to_have_text("到付 ¥120.00")
+        expect(table.locator("tbody tr").nth(1).locator(".dd-amount")).to_have_text(["到付 ¥18.50", "代收 ¥990.00"])
+        expect(table.locator("tbody tr").last.locator(".dd-amount")).to_have_count(0)
         for text in ("打印服务", "打印机", "待打印", "打印失败"):
             expect(table).not_to_contain_text(text)
         expect(table.locator(".dd-sign .dd-no-photo")).to_have_count(4)
@@ -107,7 +114,7 @@ def test_driver_list_keeps_identifiers_and_actions_intact(app, browser):
             assert table.evaluate("el=>el.scrollWidth<=el.clientWidth"), width
             assert table.locator("td.dd-cargo").first.evaluate("el=>el.clientWidth>=100"), width
             broken = table.locator(
-                "td.dd-bill span,td.dd-bill small,td.dd-pieces span,td.dd-driver small,td.dd-due span,td.dd-action button"
+                "td.dd-bill span,td.dd-bill small,td.dd-pieces span,td.dd-driver small,td.dd-due span,td.dd-action button,td .dd-amount"
             ).evaluate_all("""items=>items.filter(el=>{
                 const range=document.createRange();
                 range.selectNodeContents(el);
@@ -138,6 +145,25 @@ def test_driver_list_keeps_identifiers_and_actions_intact(app, browser):
                     "items=>items.every(x=>x.offsetHeight>=44 && x.offsetWidth>=44)"
                 )
         page.set_viewport_size(dict(width=1440, height=900))
+        tabs.get_by_text("待收款 2", exact=True).click()
+        expect(table.locator("td.dd-bill span")).to_have_text([r["no"] for r in rows[:2]])
+        _screenshot(page, "collection")
+        page.locator("#dd-filter select").select_option("1")
+        expect(tabs.get_by_text("待收款 1", exact=True)).to_be_visible()
+        expect(table.locator("td.dd-bill span")).to_have_text(rows[1]["no"])
+        page.locator("#dd-filter select").select_option("")
+        # Only one money field is confirmed. A failed lookup and malformed fields never count.
+        rows[0].update(pay=None, cod=None, moneyStatus="failed")
+        rows[1].update(pay="0.00", cod="0")
+        rows[3].update(pay=None, cod="5.20", moneyStatus="incomplete")
+        rows[4].update(pay="unknown", cod="-2", moneyStatus="incomplete")
+        page.locator("#dd-filter button").click()
+        expect(table.locator("td.dd-bill span")).to_have_text([rows[3]["no"]])
+        expect(table.locator(".dd-amount")).to_have_text("代收 ¥5.20")
+        expect(table.locator(".dd-money-note")).to_have_text("到付未获取")
+        tabs.get_by_text("全部 5", exact=True).click()
+        expect(table.locator("tbody tr").first).to_contain_text("金额查询失败")
+        expect(table.locator("tbody tr").last).to_contain_text("金额未获取")
         button.focus()
         page.keyboard.press("Enter")
         preview = page.locator(".dd-photo-view img")

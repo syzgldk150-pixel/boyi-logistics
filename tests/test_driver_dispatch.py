@@ -410,6 +410,7 @@ def test_r13_publication_rechecks_only_stale_unsigned_outside_sheet(db, monkeypa
 
     connect = partial(transaction, db)
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    monkeypatch.setattr(tms, "query", Mock(side_effect=TimeoutError))
     statuses = Mock(side_effect=[{PART: False}, {PART: True}])
     monkeypatch.setattr(tms, "sign_statuses", statuses)
     now = dt.datetime.now(ZONE).replace(microsecond=0)
@@ -465,6 +466,7 @@ def test_history_batches_continue_from_committed_progress(db, monkeypatch):
                     VALUES('publish',%s,%s,'success',1)""", (now.replace(tzinfo=None), now.replace(tzinfo=None)))
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
     monkeypatch.setattr(driver_worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(tms, "query", Mock(side_effect=TimeoutError))
     batches = []
 
     def check_batch(s, numbers):
@@ -486,30 +488,65 @@ def test_history_batches_continue_from_committed_progress(db, monkeypatch):
 def test_unbound_history_sync_and_later_binding(db, monkeypatch):
     from agent.driver_worker import enrich
 
-    session = Mock()
-    monkeypatch.setattr(tms, "session", lambda: (session, None))
-    monkeypatch.setattr(tms, "problem_lists", lambda s, nos: {no: [] for no in nos})
-    cargo = Mock(return_value={"signed": False, "goods": "示例配件"})
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    problems = Mock(return_value={PART: []})
+    monkeypatch.setattr(tms, "problem_lists", problems)
+    cargo = Mock(side_effect=lambda s, no: dict(signed=no == NO, weight="7.8", pay="23.50", collect="100"))
     monkeypatch.setattr(tms, "query", cargo)
-    statuses = Mock(return_value={NO: True, PART: False})
+    statuses = Mock()
     monkeypatch.setattr(tms, "sign_statuses", statuses)
     connect = partial(transaction, db)
     with connect() as cur:
-        cur.execute("INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)", (PART, '{"weight":"7.8"}'))
+        assert [r["moneyStatus"] for r in dashboard(cur)["rows"]] == ["pending", "pending"]
     enrich(connect)
     enrich(connect)
-    assert set(statuses.call_args.args[1]) == {NO, PART} and statuses.call_count == 1
-    session.close.assert_called_once()
-    cargo.assert_not_called()
+    assert sorted(c.args[1] for c in cargo.call_args_list) == sorted([NO, PART])
+    statuses.assert_not_called()  # Successful detail reads included both main routes.
+    problems.assert_not_called()
     with connect() as cur:
         remaining = dashboard(cur)["rows"]
-        assert [(r["no"], r["weight"]) for r in remaining] == [(PART, "7.8")]
+        assert [(r["no"], r["weight"], r["pay"], r["cod"], r["moneyStatus"]) for r in remaining] == [
+            (PART, "7.8", "23.50", "100", "ready")
+        ]
     call = client(db, 1)
     with pytest.raises(DriverError):
         call("claim", orders=[dict(no=NO, version=1)])
     enrich(connect)
-    cargo.assert_called_once_with(session, PART)
+    assert cargo.call_count == 2
+    assert problems.call_count == 1 and problems.call_args.args[1] == [PART]
     assert [r["no"] for r in call("list")["rows"]] == [PART]
+
+
+def test_unbound_amount_failure_does_not_disable_sign_checks_or_keep_stale_money(db, monkeypatch):
+    from agent.driver_worker import enrich
+
+    connect = partial(transaction, db)
+    monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    statuses = Mock(return_value={PART: False})
+    monkeypatch.setattr(tms, "sign_statuses", statuses)
+
+    def cargo(s, no):
+        if no == PART:
+            raise TimeoutError
+        return dict(signed=False, pay="15")  # Omitted COD is unknown, unlike a returned blank.
+
+    monkeypatch.setattr(tms, "query", cargo)
+    with connect() as cur:
+        cur.execute("INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)",
+                    (PART, json.dumps(dict(pay="90", collect="70"))))
+    enrich(connect)
+    assert statuses.call_count == 1 and statuses.call_args.args[1] == [PART]
+    with connect() as cur:
+        assert {r["no"]: (r["pay"], r["cod"], r["moneyStatus"]) for r in dashboard(cur)["rows"]} == {
+            NO: ("15", None, "incomplete"), PART: (None, None, "failed"),
+        }
+        cur.execute("UPDATE driver_tasks SET checked_at=UTC_TIMESTAMP()-INTERVAL 3 HOUR")
+    monkeypatch.setattr(tms, "query", lambda s, no: dict(signed=False, pay="0.00", collect="" if no == NO else "8"))
+    enrich(connect)
+    with connect() as cur:
+        assert {r["no"]: (r["pay"], r["cod"], r["moneyStatus"]) for r in dashboard(cur)["rows"]} == {
+            NO: ("0.00", "0", "ready"), PART: ("0.00", "8", "ready"),
+        }
 
 
 def test_sign_failure_partial_response_and_retry(db, monkeypatch):
@@ -517,6 +554,12 @@ def test_sign_failure_partial_response_and_retry(db, monkeypatch):
 
     connect = partial(transaction, db)
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
+    # Isolate failed route checks from successful and still-current cargo details.
+    with connect() as cur:
+        cur.executemany(
+            "INSERT INTO driver_tasks(tracking_number,checked_at,details) VALUES(%s,UTC_TIMESTAMP(),%s)",
+            [(code, json.dumps(dict(pay="3", collect="0"))) for code in (NO, PART)],
+        )
     statuses = Mock(side_effect=[TimeoutError(), {NO: True}, {PART: True}])
     monkeypatch.setattr(tms, "sign_statuses", statuses)
     for expected in [{NO, PART}, {PART}, set()]:
@@ -525,6 +568,7 @@ def test_sign_failure_partial_response_and_retry(db, monkeypatch):
             current = dashboard(cur)["rows"]
             assert {r["no"] for r in current} == expected
             assert all(r["detailError"] and not r["signed"] for r in current)
+            assert all(r["moneyStatus"] == "ready" and r["pay"] == "3" for r in current)
             cur.execute("UPDATE driver_tasks SET details=JSON_SET(details,'$.sign_attempt_at',0)")
     assert statuses.call_args.args[1] == [PART]
 
@@ -535,17 +579,22 @@ def test_late_sign_check_cannot_overwrite_claim_or_proof(db, monkeypatch):
     connect = partial(transaction, db)
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
 
+    with connect() as cur:
+        cur.executemany("INSERT INTO driver_tasks(tracking_number,checked_at) VALUES(%s,UTC_TIMESTAMP())",
+                        [(NO,), (PART,)])
+
     def race(session, numbers):
         with connect() as cur:
-            cur.execute("INSERT INTO driver_tasks(tracking_number,revision,driver_id) VALUES(%s,2,1)", (NO,))
-            cur.execute("INSERT INTO driver_tasks(tracking_number,proof_id) VALUES(%s,'photo')", (PART,))
+            cur.execute("UPDATE driver_tasks SET revision=2,driver_id=1 WHERE tracking_number=%s", (NO,))
+            cur.execute("UPDATE driver_tasks SET proof_id='photo' WHERE tracking_number=%s", (PART,))
         return {no: True for no in numbers}
 
     monkeypatch.setattr(tms, "sign_statuses", race)
     enrich(connect)
     with connect() as cur:
-        cur.execute("SELECT COUNT(*) n FROM driver_tasks WHERE details IS NULL")
-        assert cur.fetchone()["n"] == 2
+        cur.execute("SELECT tracking_number,revision,driver_id,proof_id,details FROM driver_tasks")
+        assert {r["tracking_number"]: (r["revision"], r["driver_id"], r["proof_id"], r["details"])
+                for r in cur.fetchall()} == {NO: (2, 1, None, None), PART: (1, None, "photo", None)}
 
 
 def test_accounts_and_claims(db):

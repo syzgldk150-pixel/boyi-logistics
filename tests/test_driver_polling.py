@@ -1,5 +1,6 @@
 """Offline polling. No MySQL, TMS, printer or device."""
 import asyncio
+import json
 from collections import Counter
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -9,6 +10,38 @@ import pytest
 
 from agent import driver_worker
 from shared.connection_pool import PooledConnectionFactory
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_collection_details_are_bounded_without_a_driver_and_independent_of_problem_sync(monkeypatch, bound):
+    cur = Mock()
+    cur.fetchone.return_value = {"active": 1} if bound else None
+    jobs = [
+        dict(tracking_number=f"DEMO{i}", revision=1, detail_due=i != 0, sign_due=True)
+        for i in range(5)
+    ]
+    monkeypatch.setattr(driver_worker, "rows", lambda cur, *, for_refresh: jobs)
+    prior = dict(pay="22", signed=False, sign_attempt_at=123, sign_error=True)
+    task = dict(revision=1, proof_id=None, details=json.dumps(prior))
+    monkeypatch.setattr(driver_worker, "lock_task", lambda cur, no: task)
+    sessions = [Mock() for _ in range(3)]
+    monkeypatch.setattr(driver_worker.tms, "session", Mock(side_effect=[(s, None) for s in sessions]))
+    lookup = Mock(side_effect=[dict(signed=False, pay="8", collect="3"), TimeoutError(), dict(signed=False, pay="0")])
+    monkeypatch.setattr(driver_worker.tms, "query", lookup)
+    signs, problems = Mock(), Mock()
+    monkeypatch.setattr(driver_worker, "_sync_signs", signs)
+    monkeypatch.setattr(driver_worker, "_sync_problems", problems)
+
+    driver_worker.enrich(lambda: nullcontext(cur))
+    assert [call.args[1] for call in lookup.call_args_list] == ["DEMO1", "DEMO2", "DEMO3"]
+    for session in sessions:
+        session.close.assert_called_once()
+    saved = {call.args[1][1]: json.loads(call.args[1][0]) for call in cur.execute.call_args_list[1:]}
+    assert (saved["DEMO1"]["pay"], saved["DEMO1"]["collect"]) == ("8", "3")
+    assert "pay" not in saved["DEMO2"] and saved["DEMO2"]["error"]
+    assert saved["DEMO2"]["sign_attempt_at"] == 123 and saved["DEMO2"]["sign_error"]
+    assert [j["tracking_number"] for j in signs.call_args.args[1] if j["sign_due"]] == ["DEMO0", "DEMO2", "DEMO4"]
+    assert problems.call_count == int(bound)
 
 
 def test_idle_hour_reuses_pool_without_skipping_checks(monkeypatch):

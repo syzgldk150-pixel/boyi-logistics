@@ -357,8 +357,14 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
                 senderSitePhones=extra.get("senderSitePhones") or [],
             )
         if driver is None:
+            # A failed signature check is independent of the cargo detail request.
+            money_status = "ready"
+            if extra.get("error"):
+                money_status = "failed"
+            elif row["pay"] is None or row["cod"] is None:
+                money_status = "incomplete" if item["checked_at"] else "pending"
             row.update(driverId=owner, name=item["name"], proofId=item["proof_id"], reason=item["reason"] or "",
-                       receiptReviewOnly=_receipt_review_only(item))
+                       receiptReviewOnly=_receipt_review_only(item), moneyStatus=money_status)
         result.append(row)
     return result
 

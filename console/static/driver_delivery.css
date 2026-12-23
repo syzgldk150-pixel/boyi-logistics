@@ -35,6 +35,11 @@
 #dd-body small { color:var(--text-secondary);font:400 var(--fs-caption)/1.5 var(--font-num);margin-top:2px; }
 #dd-body .dd-bill,#dd-body .dd-due,#dd-body .dd-pieces { font-family:var(--font-num);font-variant-numeric:tabular-nums; }
 #dd-body .dd-bill span { font-weight:600; }
+#dd-body .dd-cargo > div { display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px; }
+#dd-body .dd-cargo small { flex-basis:100%; }
+#dd-body .dd-amount,#dd-body .dd-money-note { font:600 13px/1.5 var(--font-num);color:var(--status-danger);
+  font-variant-numeric:tabular-nums;white-space:normal;overflow-wrap:anywhere; }
+#dd-body .dd-money-note,#dd-body .dd-amount.dd-settled { font-weight:400;color:var(--text-secondary); }
 #dd-body .dd-pieces { text-align:right; }
 #dd-body .dd-action,#dd-body .dd-sign,#dd-body .dd-receipt { text-align:center; }
 #dd-body .dd-no-photo { color:var(--text-secondary); }
@@ -79,7 +84,7 @@
     display:grid;grid-template-columns:minmax(0,1fr) 68px clamp(88px,11cqi,112px) 52px 52px clamp(122px,16cqi,158px) 62px;
     grid-template-areas:"bill pieces driver sign receipt progress action"
                         "cargo pieces driver sign receipt due action";
-    padding:7px 8px;align-items:center;border-bottom:1px solid var(--line-row);
+    padding:6px 8px;align-items:center;border-bottom:1px solid var(--line-row);
   }
   #dd-body thead tr { background:var(--fill-nodata);border-color:var(--line-default); }
   #dd-body tbody tr:last-child { border:0; }
@@ -104,6 +109,7 @@
   #dd-body .dd-bill small { margin:0; }
   #dd-body .dd-bill span { flex-shrink:0; }
   #dd-body .dd-cargo span { max-width:45%;flex-shrink:0; }
+  #dd-body .dd-cargo small { flex:1 0 min(100%,72px);margin-top:0; }
   #dd-body td:is(.dd-driver,.dd-cargo,.dd-progress) :is(span,small) {
     display:block;overflow:hidden;text-overflow:ellipsis;
   }
