@@ -289,7 +289,8 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 .cargo .sender,.cargo .history{margin-top:0;border-top:1px solid var(--line-default)}
 .cargo .history{font-size:16px;justify-content:flex-start;color:var(--text-secondary);font-weight:500;min-height:48px;border-radius:0;padding:0}
 .sender[open]{padding-bottom:8px}
-.tag.urgent,.notice-action,.collection-hint{background:var(--status-warn-soft);color:var(--status-warn-text)}
+.tag.urgent,.notice-action[data-id=due]{background:var(--status-danger-soft);color:var(--status-danger)}
+.notice-action,.collection-hint{background:var(--status-warn-soft);color:var(--status-warn-text)}
 .notice-action{font-size:16px;border-color:transparent;min-height:46px;margin-bottom:9px;padding:8px;justify-content:flex-start}
 .collection-hint{margin:8px 0;padding:6px 10px;border-radius:var(--r-control);font-size:15px}
 .collection-hint .link{padding:0;display:flex}

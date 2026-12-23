@@ -60,5 +60,29 @@
 .dd .dd-route-settings label { margin:8px 0; }
 .dd .dd-route-settings input { width:100%;box-sizing:border-box; }
 
+
+.dd .dd-setting-tabs { padding:0;gap:24px; }
+.dd dialog:has(#dd-printer) { width:min(640px,94vw); }
+.dd #dd-printer { overflow-wrap:anywhere; }
+.dd #dd-printer p { margin:10px 0; }
+.dd #dd-print-current:not(:empty) { background:var(--bg-subtle);border-radius:var(--r-control);padding:10px 12px;color:var(--text-primary); }
+.dd #dd-printer fieldset { margin:0;padding:0;border:none; }
+.dd #dd-printer label { margin:8px 0 6px; }
+.dd .dd-host-line { display:flex;align-items:stretch;gap:8px; }
+.dd .dd-host-line input { flex:1; }
+.dd .dd-host-line button { flex:none;height:auto; }
+.dd #dd-print-name { width:100%;appearance:auto;font-size:14px; }
+.dd #dd-printer .dd-actions { justify-content:flex-end;border-top:1px solid var(--line-default);margin:16px 0 0;padding-top:16px; }
+.dd #dd-printer [hidden] { display:none; }
+.dd #dd-print-status.dd-good { color:var(--status-success); }
+.dd #dd-print-status.dd-warn { color:var(--status-danger); }
+.dd #dd-printer input[aria-invalid=true] { border-color:var(--status-danger);background:var(--status-danger-soft); }
+.dd #dd-printer label:has(+ .dd-host-line input[aria-invalid=true]) { color:var(--status-danger); }
+@media(max-width:767px) {
+  .dd #dd-printer input,.dd #dd-printer select { font-size:16px; }
+  .dd #dd-printer .dd-actions button { flex:1 1 110px;padding-inline:8px; }
+  .dd .dd-host-line button { padding-inline:10px; }
+}
+
 /* Include the shared navigation sheet when the driver desk requests reduced motion. */
 body.reduce-motion:has(#dd) * { transition-duration:0s !important; }

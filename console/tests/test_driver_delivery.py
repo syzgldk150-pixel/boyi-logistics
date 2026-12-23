@@ -65,9 +65,11 @@ def test_driver_desk(app, browser):
         goods="示例配件",
         version=2,
         print="queued",
-        due="2026-12-15 16:00",
+        due="2026-12-14 16:00",
         r13=True,
+        overdue=True,
     )
+    settled = dict(pay="0.00", cod="0.00", total=1, arrived=1, r13=True, overdue=False)
     calls = []
     automatic = False
     route_settings = dict(station=None, capacity=6)
@@ -87,7 +89,12 @@ def test_driver_desk(app, browser):
                 return route.fulfill(json={"ok": True, "data": {}})
             return route.fulfill(
                 json=dict(
-                    rows=[row],
+                    rows=[
+                        dict(settled, no="示例已签", due="2026-12-13 23:59", signed=True),
+                        dict(settled, no="示例当日", due="2026-12-15 00:01", signed=False),
+                        dict(settled, no="示例次日", due="2026-12-16 23:59", signed=False),
+                        row,
+                    ],
                     drivers=[dict(id=1, name="示例司机", bound=True)],
                     arrival="12-15 08:45",
                     r13="12-15 09:00",
@@ -95,7 +102,6 @@ def test_driver_desk(app, browser):
                                   description="电话未接通", problem_type="联系不上收件人", owner_type="客户原因",
                                   state="review", driver_confirmed=False, guid="", attempt=0)],
                     automatic=automatic,
-                    warning=60,
                     routeSettings=route_settings,
                 )
             )
@@ -157,8 +163,22 @@ def test_driver_desk(app, browser):
         assert group.locator('a[href="/dispatch/drivers"]').count() == 1
         mobile = page.locator("[data-mobile-more-route] span").all_text_contents()
         assert mobile[mobile.index("回单管理") + 1] == "司机派送"
-        page.get_by_text("未到齐", exact=True).wait_for()
+        # The backend's business day is authoritative even when the browser clock differs.
+        desk_rows = page.locator("#dd-body tbody tr")
+        expect(desk_rows).to_have_count(4)
+        expect(desk_rows.first).to_contain_text(row["no"])
+        expect(page.locator("#dd-body td[data-label=应签时间] .dd-warn")).to_have_text(row["due"])
+        page.get_by_text("应签未签 3", exact=True).click()
+        expect(desk_rows).to_have_count(3)
+        page.get_by_text("逾期未签 1", exact=True).click()
+        expect(desk_rows).to_have_count(1)
+        expect(desk_rows).to_contain_text(row["no"])
+        expect(page.locator("#dd-tabs")).not_to_contain_text("临期")
+        expect(page.locator("#dd-tabs")).to_contain_text("异常 0")
+        _screenshot(page, "overdue")
         page.locator("[data-dd=settings]").first.click()
+        expect(page.locator("#dd-warning")).to_have_count(0)
+        expect(page.locator("#dd-general")).to_contain_text("次日计入「逾期未签」")
         expect(page.locator("#dd-auto")).to_have_value("0")
         expect(page.locator("#dd-confirm")).not_to_be_visible()
         expect(page.locator("#dd-capacity")).to_have_value("6")
@@ -175,7 +195,7 @@ def test_driver_desk(app, browser):
         with page.expect_response("**/dispatch/drivers/data"):
             page.locator("[data-dd=saveConfig]").click()
         page.locator("#dd-dialog").wait_for(state="hidden")
-        assert calls.pop() == dict(automatic=False, warning=60, confirm="",
+        assert calls.pop() == dict(automatic=False, confirm="",
                                    routeSettings=dict(station=dict(lng=111.234567, lat=27.234567), capacity=3))
         page.locator("[data-dd=settings]").first.click()
         expect(page.locator("#dd-capacity")).to_have_value("3")
@@ -219,7 +239,7 @@ def test_driver_desk(app, browser):
         with page.expect_response("**/dispatch/drivers/data"):
             page.locator("[data-dd=saveConfig]").click()
         expect(page.locator("#dd-sync")).to_contain_text("正常单自动提交")
-        assert calls.pop() == dict(automatic=True, warning=60, confirm="核对后启用",
+        assert calls.pop() == dict(automatic=True, confirm="核对后启用",
                                    routeSettings=dict(station=None, capacity=3))
         page.locator("[data-dd=settings]").first.click()
         expect(page.locator("#dd-auto")).to_have_value("1")
@@ -228,7 +248,7 @@ def test_driver_desk(app, browser):
         with page.expect_response("**/dispatch/drivers/data"):
             page.locator("[data-dd=saveConfig]").click()
         expect(page.locator("#dd-sync")).to_contain_text("试跑核对")
-        assert calls.pop() == dict(automatic=False, warning=60, confirm="",
+        assert calls.pop() == dict(automatic=False, confirm="",
                                    routeSettings=dict(station=None, capacity=3))
         page.get_by_text("司机问题件 1", exact=True).click()
         page.get_by_text("核对详情", exact=True).click()
@@ -314,7 +334,7 @@ def test_driver_problem_reports(app, browser):
             return route.fulfill(content_type="text/html", body=document)
         if path.endswith("/data"):
             return route.fulfill(json=dict(
-                rows=[], drivers=[], automatic=False, warning=60, arrival="12-15 08:45", r13="12-15 09:00",
+                rows=[], drivers=[], automatic=False, arrival="12-15 08:45", r13="12-15 09:00",
                 reports=[report],
             ))
         if path.endswith("/contact-image/72"):

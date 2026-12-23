@@ -99,10 +99,10 @@ def event(cur, actor, action, no=None, detail="", *, driver=None, revision=None)
 
 
 def settings(cur):
-    cur.execute("SELECT warning_minutes,automatic FROM driver_settings WHERE id=1")
+    cur.execute("SELECT automatic FROM driver_settings WHERE id=1")
     result = cur.fetchone()
     check(result, "派送参数缺失，请联系管理员")
-    return {"warning": result["warning_minutes"], "automatic": bool(result["automatic"])}
+    return {"automatic": bool(result["automatic"])}
 
 
 def complete(row):
@@ -174,7 +174,6 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
     now = dt.datetime.now(ZONE)
     today = now.date()
     detail_cutoff = now.astimezone(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=2)
-    warning = settings(cur)["warning"] if driver else None
     params = [today]
     clause = ""
     if numbers:
@@ -300,6 +299,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
             print=item["print_state"] or "",
             printReason=item["print_reason"] or "",
             due=str(due)[:16] if due else "",
+            overdue=not signed and isinstance(due, dt.datetime) and due.date() < today,
             r13=bool(item["r13_current"]),
             issue=item["issue"] or "",
             proof=bool(item["proof_id"]) or signed,
@@ -313,9 +313,8 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
         )
         # Public cards expose ticket history without phone numbers in free-text replies.
         if driver:
-            row["dueSoon"] = bool(
-                due and not signed and due <= now.replace(tzinfo=None) + dt.timedelta(minutes=warning)
-            )
+            # Older phones use this key for the red badge. All clients now use station calendar days.
+            row["dueSoon"] = row["overdue"]
             checked = extra.get("problem_attempt_at")
             records = extra.get("problems")
             row["problemTime"] = dt.datetime.fromtimestamp(checked, ZONE).strftime("%m-%d %H:%M") if checked else ""

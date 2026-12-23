@@ -26,14 +26,14 @@ class UpdateTests(unittest.TestCase):
         self.station()
         self.p.evaluate("""()=>{
           const send=Driver.send;
-          window.release={packageName:'cn.boyi.driver',versionCode:17,versionName:'2.3.7',
+          window.release={packageName:'cn.boyi.driver',versionCode:18,versionName:'2.3.8',
             sha256:'a'.repeat(64),size:10171187,notes:'优化拍照签收和单票打印。'};
           window.installs=[];
           window.cancellations=0;
           Driver.cancelUpdate=()=>cancellations++;
           window.checks=0;
-          Driver.versionCode=()=>16;
-          Driver.versionName=()=>'2.3.6';
+          Driver.versionCode=()=>17;
+          Driver.versionName=()=>'2.3.7';
           Driver.hasSession=profile=>profile===state.profile;
           Driver.installUpdate=raw=>installs.push(JSON.parse(raw));
           Driver.send=(id,action,data)=>{
@@ -48,7 +48,7 @@ class UpdateTests(unittest.TestCase):
         self.office()
         self.p.set_viewport_size({"width": 320, "height": 568})
         self.p.evaluate("sync()")
-        expect(self.p.locator("#appUpdate")).to_contain_text("2.3.7 · 9.7 MB")
+        expect(self.p.locator("#appUpdate")).to_contain_text("2.3.8 · 9.7 MB")
         expect(self.p.locator("#appUpdate")).to_contain_text("优化拍照签收和单票打印")
         expect(self.p.get_by_role("button", name="立即更新")).to_be_in_viewport()
         self.assertEqual(self.p.evaluate("installs.length"), 0)
@@ -103,14 +103,14 @@ class UpdateTests(unittest.TestCase):
         expect(self.p.locator(".profile-version")).to_contain_text("2.3.9")
         self.p.evaluate("window.good={...release}")
         for variant in [
-            {"versionCode": 16}, {"versionCode": 1}, {"versionCode": "17"},
+            {"versionCode": 17}, {"versionCode": 16}, {"versionCode": "18"},
             {"packageName": "other.example"}, {"sha256": "wrong"}, {"size": 0},
             {"versionName": "<i>1</i>"}, {"size": 67108865}, {"notes": "长" * 301},
         ]:
             self.p.evaluate("value=>{release={...good,...value}}", variant)
             self.tap("checkUpdate")
             expect(self.p.locator("#notice")).to_contain_text(
-                "已是最新版本" if variant.get("versionCode") in (1, 16)
+                "已是最新版本" if variant.get("versionCode") in (16, 17)
                 else "暂时无法检查更新"
             )
             expect(self.p.locator("#sheet")).not_to_be_visible()
@@ -163,13 +163,13 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.p.evaluate("installs.length"), 2)
         self.p.evaluate("""()=>{
           onDriverUpdate('error',0,'版本已变化');
-          Object.assign(release,{versionCode:18,versionName:'2.3.8',sha256:'b'.repeat(64)});
+          Object.assign(release,{versionCode:19,versionName:'2.3.9',sha256:'b'.repeat(64)});
         }""")
         self.tap("retryUpdate")
-        expect(self.p.locator("#appUpdate")).to_contain_text("2.3.8")
+        expect(self.p.locator("#appUpdate")).to_contain_text("2.3.9")
         self.assertEqual(self.p.evaluate("installs.length"), 2)
         self.tap("installUpdate")
-        self.assertEqual(self.p.evaluate("installs[2].versionCode"), 18)
+        self.assertEqual(self.p.evaluate("installs[2].versionCode"), 19)
 
     def test_after_signin_check_practice_and_revocation_are_excluded(self):
         self.office()

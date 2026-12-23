@@ -54,7 +54,7 @@ const ready = () => own().filter(canDeliver);
 const routeReady = () => own().filter(r=>inScope(r,'pending'));
 const available = () => state.rows.filter(r=>!r.owner&&!r.signed);
 let scope='all';
-const scopeNames={all:'已接单',signed:'已签收',pending:'待送达',later:'待补拍',check:'异常',saved:'已拍照',uploads:'待上传',due:'应签临期',retake:'需重拍',processing:'已上传待核实'};
+const scopeNames={all:'已接单',signed:'已签收',pending:'待送达',later:'待补拍',check:'异常',saved:'已拍照',uploads:'待上传',due:'逾期未签',retake:'需重拍',processing:'已上传待核实'};
 const needsCheck=r=>!!(r.issue||toRetake(r)||printCheck(r)||['unknown','failed'].includes(r.print)||
   ['review','unknown','retake'].includes(r.proofState)||(!r.signed&&!complete(r))||
   [...contacts,...pending].some(p=>p.blocked&&matchesTask(p,r)));
@@ -66,7 +66,7 @@ function inScope(r,key) {
     case 'check': return needsCheck(r);
     case 'uploads': return hasLocal(r);
     case 'processing': return !r.signed&&(r.hasProof||r.proof);
-    case 'due': return !r.signed&&r.dueSoon;
+    case 'due': return !r.signed&&poolDueGroup(r,stationDay())==='late';
     case 'retake': return !!toRetake(r);
     case 'saved': return r.hasProof||(!r.signed&&r.proof)||hasLocal(r);
     default: return true;
@@ -224,10 +224,11 @@ function charges(r) {
     ${missing&&mine(r)?`<div class="collection-hint">收款信息不完整，请先联系办公室。${office||'本站电话待核'}</div>`:''}`;
 }
 function reminders(r) {
+  const late=inScope(r,'due');
   return `<div class="tags">
     ${r.issue?tag(r.issue,'warn'):''}
     ${waitingReport(r)?tag(waitingReport(r).blocked?'异常未上报':'异常待传','warn'):''}
-    ${r.r13&&!r.signed?tag(poolDueDay(r)?'应签 '+r.due.slice(5):'应签时间待核',r.dueSoon?'urgent':'warn'):''}
+    ${r.r13&&!r.signed?tag(late?'逾期未签 · '+r.due.slice(5,10):poolDueDay(r)?'应签 '+r.due.slice(5):'应签时间待核',late?'urgent':'warn'):''}
     ${r.receipt===false?'':tag(r.receipt?'需要回单':'回单待核','warn')}
     </div>`;
 }
@@ -523,8 +524,23 @@ function basketAnchor(no) {
   return {scope,profile:state.profile,no:card.dataset.bill,top:card.getBoundingClientRect().top,
     next:card.nextElementSibling?.dataset.bill,scroll:window.scrollY};
 }
+let renderedDay;
+function refreshPoolList() {
+  // Keep the search caret and soft keyboard while updating dates and cached ordering.
+  renderedDay=stationDay();
+  $('.pool-filters').innerHTML=poolButtons('filter');
+  $('.pool-tools button:last-child').outerHTML=poolSortButton();
+  $('#cards').innerHTML=listCards();
+}
+function refreshDay() {
+  if(!initialized||welcome||locked||busy||cameraMode||sheet.open||document.hidden||
+     !['home','pool','basket'].includes(tab)||renderedDay===stationDay())return;
+  if($('#query:focus'))refreshPoolList();
+  else render();
+}
 function render(anchor=basketAnchor()) {
   if (cameraMode) return;
+  renderedDay=stationDay();
   if (welcome) {root.innerHTML=welcomeScreen();return;}
   if (locked) {root.innerHTML=`<main>${title('司机登录')}<section class="card"><p>登录已失效，请重新登录。待传照片留在本机。</p>${btn('login','重新登录','wide primary')}</section></main>`;return;}
   if(tab==='account' && account){root.innerHTML=base(account.month?monthlyWallet():wallet());return;}
@@ -837,11 +853,12 @@ window.addEventListener('DOMContentLoaded', async()=>{
   catch(e) {root.textContent='本机存储暂不可用，请检查剩余空间后重新打开。';}
 });
 setInterval(()=>{
+  refreshDay();
   if (!local() && (state.printChecks?.length||own().some(r=>['waiting','sending'].includes(r.print)))) sync();
 },6000);
 setInterval(sync,45000);
 window.addEventListener('online',sync);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshDay();sync();}});
 
 function randomId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');

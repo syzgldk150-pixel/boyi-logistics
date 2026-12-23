@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from console.navigation import NAVIGATION_BY_ROUTE
 from console.services.agent_api import _share_read
 from console.tests.test_manual_saved_print_flow import ORIGIN, app as app, browser as browser
 from console.tests.test_monitoring_all_tab_browser import ITEMS, SNAPSHOT
@@ -121,7 +122,7 @@ def test_catalog_recovers_in_place_without_zero_or_writes(app, browser):
 @pytest.mark.parametrize("status", [401, 403, 502])
 def test_failure_clears_previous_numbers_and_only_transient_reads_retry(app, browser, status):
     html = app.template_env.get_template("portal.html").render(
-        app_title="离线验收", settings={}, navigation_for_user=lambda: [{"route": "/modules/customer-service"}],
+        app_title="离线验收", settings={}, navigation_for_user=lambda: [NAVIGATION_BY_ROUTE["/modules/customer-service"]],
     )
     requests, errors = [], []
     reads = 0
@@ -262,7 +263,7 @@ def test_partial_source_preserves_current_rows_and_marks_total_unknown(app, brow
 
 def test_problem_total_includes_older_rows_and_ignores_duplicate_pages(app, browser):
     body = app.template_env.get_template("portal.html").render(
-        app_title="离线验收", settings={}, navigation_for_user=lambda: [{"route": "/modules/customer-service"}],
+        app_title="离线验收", settings={}, navigation_for_user=lambda: [NAVIGATION_BY_ROUTE["/modules/customer-service"]],
     )
     older = {"id": "r2", "title": "七天前仍未回复", "occurred_at": "2025-12-26 10:00:00"}
     ronghui = SNAPSHOT["systems"][1]

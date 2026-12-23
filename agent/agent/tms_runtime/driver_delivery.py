@@ -2,8 +2,6 @@
 
 import datetime as dt
 import io
-import ipaddress
-import os
 import re
 import shutil
 from contextlib import contextmanager
@@ -33,6 +31,7 @@ from shared.driver_dispatch import (
     read_proof_codes,
     receipt_code,
 )
+from shared.driver_printer import DEFAULT_PRINTER, default_printer, validate_host, validate_printer
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 from shared.ronghui_customer_problem_fields import normalize_problem_rows
 
@@ -40,7 +39,6 @@ from shared.ronghui_customer_problem_fields import normalize_problem_rows
 COPY_HASH = "d0281b3ece107566d505dd53f02ede6083014fa90cb46749278795f67b664efa"
 UPLOAD_HASH = "b09d2cf566eb338297cb8ebb42f8c6432793e50871ee5a6221336d99b84a8a5d"
 TMS = labels.RONGHUI_ORIGIN
-DRIVER_PRINTER = "大标签打印机"
 SIGN_DISPATCHER = f"{STATION}(管理员)"
 
 
@@ -200,12 +198,12 @@ def query(s, no):
 
 
 @contextmanager
-def browser():
+def browser(*, timeout=15000):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
         app = pw.chromium.launch(
-            executable_path=shutil.which("chromium-browser") or shutil.which("chromium"), timeout=15000
+            executable_path=shutil.which("chromium-browser") or shutil.which("chromium"), timeout=timeout
         )
         try:
             yield app
@@ -246,50 +244,147 @@ def delivery_calls(app, html, row, no):
     return calls
 
 
-def spool(app, calls):
-    host = os.getenv("BOYI_DRIVER_PRINT_HOST", "")
-    check(host and ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10"), "门店打印服务未配置")
-    origin = f"http://{host}:8000"
-    page = app.new_page()
-    page.set_default_timeout(9000)
+_PRINTER_NAMES = r"""l=>{
+  const count=l.GET_PRINTER_COUNT();
+  if(!['number','string'].includes(typeof count)||!/^\d{1,4}$/.test(String(count))||Number(count)>1024)return null;
+  return Array.from({length:Number(count)},(_,i)=>l.GET_PRINTER_NAME(i));
+}"""
+
+
+@contextmanager
+def _office_page(app, host):
+    """Use a fresh, unauthenticated context restricted to this C-Lodop host."""
+    origin, socket = f"http://{host}:8000", f"ws://{host}:8000"
+    policy = (
+        "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        f"connect-src 'self' {socket}; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+    )
 
     def restrict(route):
         if route.request.url == origin + "/driver-view":
-            route.fulfill(body="<html><body></body></html>", content_type="text/html")
-        elif route.request.url.startswith(origin + "/"):
-            route.continue_()
-        else:
+            route.fulfill(body="<html><body></body></html>", content_type="text/html",
+                          headers={"Content-Security-Policy": policy})
+        elif route.request.is_navigation_request() or not route.request.url.startswith(origin + "/"):
             route.abort()
+        else:
+            # Playwright's normal continue_ follows redirects without running the route check again.
+            try:
+                response = route.fetch(max_redirects=0, max_retries=0, timeout=5000)
+            except Exception:
+                route.abort()
+                return
+            if 300 <= response.status < 400:
+                route.abort()
+            else:
+                route.fulfill(response=response)
 
-    page.route("**/*", restrict)
-    page.goto(origin + "/driver-view")
-    page.add_script_tag(url=origin + "/CLodopfuncs.js")
-    page.wait_for_function("()=>typeof getCLodop==='function' && getCLodop() && getCLodop().VERSION")
-    selected = page.evaluate(
-        """({calls,printer})=>{
-      const l=getCLodop(), names=Array.from({length:l.GET_PRINTER_COUNT()},(_,i)=>l.GET_PRINTER_NAME(i));
-      if(names.filter(n=>n===printer).length!==1)return false;
-      for(const [name,args] of calls)l[name](...args);
-      return l.SET_PRINTER_INDEX(names.indexOf(printer))!==false;
-    }""",
-        {"calls": calls, "printer": DRIVER_PRINTER},
-    )
-    check(selected, f"门店未能选中唯一的「{DRIVER_PRINTER}」，未打印")
-    page.evaluate(
-        """()=>{const l=getCLodop();l.On_Return=(_task,ok)=>{window.received=ok===true||ok===1||ok==='true'||ok==='1'};l.PRINT()}"""
-    )
-    page.wait_for_function("()=>typeof window.received==='boolean'", timeout=15000)
-    return page.evaluate("()=>window.received")
+    def websocket(ws):
+        if ws.url.startswith(socket + "/"):
+            ws.connect_to_server()
+        else:
+            ws.close()
+
+    with app.new_context(service_workers="block", accept_downloads=False) as ctx:
+        ctx.route("**/*", restrict)
+        ctx.route_web_socket("**/*", websocket)
+        page = ctx.new_page()
+        page.set_default_timeout(5000)
+        page.goto(origin + "/driver-view")
+        page.add_script_tag(url=origin + "/CLodopfuncs.js")
+        page.wait_for_function("()=>typeof getCLodop==='function' && getCLodop() && getCLodop().VERSION")
+        yield page
 
 
-def print_one(no):
+_OFFLINE = "未能连接门店打印服务，请检查电脑地址、C-Lodop 和 8000 端口"
+
+
+def printer_names(host):
+    host = validate_host(host)
+    try:
+        with browser(timeout=5000) as app, _office_page(app, host) as page:
+            names = page.evaluate(f"()=>({_PRINTER_NAMES})(getCLodop())")
+    except Exception:
+        raise DriverError(_OFFLINE) from None
+    check(isinstance(names, list), "门店打印机列表读取失败，请检查 C-Lodop")
+    return [validate_printer(name) for name in names]
+
+
+def _target(host, printer):
+    check(host, "门店打印服务未配置")
+    return validate_host(host), validate_printer(printer)
+
+
+def spool(app, calls, *, host=None, printer=None, wait_ms=15000):
+    if host is None and printer is None:
+        config = default_printer()
+        host, printer = config["host"], config["printer"]
+    host, printer = _target(host, printer)
+    issued = False
+    try:
+        with _office_page(app, host) as page:
+            selected = page.evaluate(
+                """({calls,printer})=>{
+                  const l=getCLodop(), names=(""" + _PRINTER_NAMES + """)(l);
+                  if(!names||names.filter(n=>n===printer).length!==1)return false;
+                  for(const [name,args] of calls)l[name](...args);
+                  const index=names.indexOf(printer);
+                  if(l.GET_PRINTER_NAME(index)!==printer)return false;
+                  if(![true,1,'true','1'].includes(l.SET_PRINTER_INDEX(index)))return false;
+                  const chosen=l.PageData?.printerindex;
+                  return chosen===undefined||chosen===printer;
+                }""",
+                {"calls": calls, "printer": printer},
+            )
+            # A shared Windows queue can include the computer's address. Keep it out of driver history.
+            label = f"「{DEFAULT_PRINTER}」" if printer == DEFAULT_PRINTER else "门店打印机"
+            check(selected, f"未能选中唯一的{label}，未打印，请通知办公室检查打印设置")
+            # Once PRINT might have run, losing the connection cannot prove a failed print.
+            issued = True
+            page.evaluate(
+                """()=>{const l=getCLodop();l.On_Return=(_task,ok)=>{window.received=[true,1,'true','1'].includes(ok)};
+                  l.PRINT()}"""
+            )
+            page.wait_for_function("()=>typeof window.received==='boolean'", timeout=wait_ms)
+            return page.evaluate("()=>window.received")
+    except DriverError:
+        raise
+    except Exception:
+        if issued:
+            return False
+        raise DriverError(_OFFLINE) from None
+
+
+def test_printer(host, printer):
+    """One local test slip. No waybill, TMS session or print-counter mutation."""
+    host, printer = _target(host, printer)
+    calls = [
+        ["PRINT_INITA", ["0mm", "0mm", "80mm", "100mm", "博益派送打印测试"]],
+        ["SET_PRINT_PAGESIZE", [0, "75mm", "90mm", "CreateCustomPage"]],
+        ["ADD_PRINT_TEXT", ["9mm", "6mm", "63mm", "9mm", "博益派送 · 门店打印测试"]],
+        ["SET_PRINT_STYLEA", [0, "FontSize", 13]],
+        ["ADD_PRINT_TEXT", ["23mm", "6mm", "63mm", "12mm", "测试页，不用于签收"]],
+        ["ADD_PRINT_LINE", ["40mm", "6mm", "40mm", "68mm", 0, 1]],
+    ]
+    with browser(timeout=5000) as app:
+        if spool(app, calls, host=host, printer=printer, wait_ms=8000):
+            return {"state": "queued", "reason": "打印机已接收测试页，请检查出纸"}
+    return {"state": "unknown", "reason": "未收到测试页打印确认，请先检查出纸，切勿重复打印"}
+
+
+def print_one(no, *, host=None, printer=None):
+    if host is None and printer is None:
+        from agent.driver_printer_settings import read_settings
+
+        config = read_settings()
+        host, printer = config["host"], config["printer"]
+    host, printer = _target(host, printer)
     s, profile = session()
     facts = query(s, no)
     check(facts["signed"] is False and not facts["hold"], "已签收或尚未放货，未打印")
     page = labels._ronghui_print_page(s, 12)
     row = labels._ronghui_row(s, page, no, 12)
     with browser() as app:
-        if not spool(app, delivery_calls(app, page["html"], row, no)):
+        if not spool(app, delivery_calls(app, page["html"], row, no), host=host, printer=printer):
             return {"state": "unknown", "reason": "未收到打印确认，请检查出纸", "verified": False}
     try:
         recorded = labels.ronghui_record_print(profile, no, timeout_sec=12).get("verified") is True

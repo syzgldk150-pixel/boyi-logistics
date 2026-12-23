@@ -1988,6 +1988,24 @@ def _require_console_super_admin_request(request: Request) -> Actor:
     return actor
 
 
+@app.post("/internal/v1/admin/driver-printer/{action}")
+async def internal_driver_printer(action: str, request: Request):
+    actor = _require_console_super_admin_request(request)
+    from agent.driver_printer_admin import manage
+    from shared.driver_dispatch import DriverError
+
+    if automation_project_policy_service is None:
+        return JSONResponse(status_code=503, content=api_failure("DRIVER_UNAVAILABLE", "派送服务尚未就绪"))
+    try:
+        data = await request.json()
+        result = await manage(automation_project_policy_service.direct_invocations, actor.actor_id, action, data)
+    except DriverError as exc:
+        return JSONResponse(status_code=409, content=api_failure("DRIVER_PRINTER", str(exc)))
+    except ValueError:
+        return JSONResponse(status_code=400, content=api_failure("INVALID_INPUT", "打印设置参数有误"))
+    return api_success(result)
+
+
 @app.get("/internal/v1/admin/feishu-approval-binding")
 async def get_feishu_binding(request: Request):
     actor = _require_console_super_admin_request(request)

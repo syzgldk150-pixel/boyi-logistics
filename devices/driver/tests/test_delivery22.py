@@ -35,6 +35,64 @@ class DeliveryTests(unittest.TestCase):
           persist();render();
         }""")
 
+    def test_overdue_only_after_beijing_midnight_even_with_stale_offline_flags(self):
+        self.station("""if(action==='list')return answer({error:'网络中断'});""")
+        self.p.evaluate("""()=>{
+          Date.now=()=>Date.parse('2026-12-31T15:59:59Z');
+          for(const row of state.rows)Object.assign(row,{
+            owner:'me',r13:true,due:'2026-12-31 08:00',dueSoon:true,overdue:true});
+          const [today,prior,missing,invalid,outside,signed]=state.rows;
+          Object.assign(prior,{due:'2026-12-30 23:59',dueSoon:false,overdue:false,issue:'收货人要求延迟派送'});
+          missing.due='';
+          invalid.due='2026-02-30 09:00';
+          outside.r13=false;
+          signed.signed=true;
+          today.proof=false;
+          persist();render();
+        }""")
+        alert = self.p.locator('[data-act="details"][data-id="due"]')
+        expect(alert).to_have_text("逾期未签 1 票")
+        expect(self.p.locator(".next .tag.urgent")).to_have_count(0)
+        self.snap("day-home")
+        alert.click()
+        expect(self.p.locator(".basket-card")).to_have_count(1)
+        expect(self.p.locator(".tag.urgent")).to_have_text("逾期未签 · 12-30")
+        expect(self.p.locator(".basket-card")).to_contain_text("收货人要求延迟派送")
+        self.p.evaluate("""()=>{
+          Date.now=()=>Date.parse('2026-12-31T16:00:00Z');
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        expect(self.p.locator(".sync.warning")).to_contain_text("网络中断")
+        expect(self.p.locator("h1")).to_have_text("逾期未签（2 票）")
+        expect(self.p.locator(".basket-card")).to_have_count(2)
+        expect(self.p.locator(".tag.urgent")).to_have_count(2)
+        self.tab("home")
+        expect(alert).to_have_text("逾期未签 2 票")
+        expect(self.p.locator(".next .tag.urgent")).to_have_text("逾期未签 · 12-31")
+        self.tab("basket")
+        expect(self.p.locator(".basket-card")).to_have_count(6)
+        expect(self.p.locator(".tag.urgent")).to_have_count(2)
+        expect(self.p.locator(".tag", has_text="应签时间待核")).to_have_count(2)
+        self.snap("day-basket")
+
+    def test_day_rollover_refreshes_without_waiting_for_an_office_response(self):
+        self.station("""if(action==='list')return;""")
+        self.p.evaluate("""()=>{
+          Date.now=()=>Date.parse('2027-03-01T15:59:59Z');
+          for(const row of state.rows)Object.assign(row,{r13:true,due:'2027-03-01 23:59'});
+          render();
+        }""")
+        alert = self.p.locator('[data-act="details"][data-id="due"]')
+        expect(alert).to_have_count(0)
+        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 5", "今日应签 5", "往日未签 0"])
+        self.p.evaluate("""()=>{
+          Date.now=()=>Date.parse('2027-03-01T16:00:00Z');
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        expect(alert).to_have_text("逾期未签 1 票")
+        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 5", "今日应签 0", "往日未签 5"])
+        self.assertTrue(self.p.evaluate("syncing"))
+
     def test_same_address_payment_and_contacts(self):
         self.station("""if(action==='history')return answer({events:[
           {at:'12-18 09:20',action:'dial',detail:'发货网点 · 已打开拨号'},

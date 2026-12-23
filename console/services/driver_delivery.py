@@ -17,6 +17,7 @@ from console.app_support import current_admin_user, hash_admin_password, verify_
 from console.services.driver_route import prepare_route, route_settings, save_route_settings
 from console.services.driver_updates import UPDATE_ACTIONS, serve_update
 from shared import driver_maps
+from shared.driver_printer import PRINTER_ACTIONS, validate_request
 from shared.driver_dispatch import (
     BUSY,
     ISSUES,
@@ -901,17 +902,16 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
         return {"qr": "BOYI2|" + ticket} if ticket else {}
     if op == "settings":
         check(superuser, "请由超级管理员修改设置")
-        warning = data["warning"]
         auto = data["automatic"]
-        check(type(warning) is int and 1 <= warning <= 1440 and type(auto) is bool, "提醒时间应为 1 至 1440 分钟")
+        check(type(auto) is bool, "请选择签收方式")
         if auto and not settings(cur)["automatic"]:
             check(data.get("confirm") == "核对后启用", "开启自动签收请输入“核对后启用”")
         if "routeSettings" in data:
             save_route_settings(cur, data["routeSettings"])
-        cur.execute("UPDATE driver_settings SET warning_minutes=%s,automatic=%s WHERE id=1", (warning, auto))
+        cur.execute("UPDATE driver_settings SET automatic=%s WHERE id=1", (auto,))
         if not auto:
             cur.execute("UPDATE driver_proofs SET state='pilot' WHERE state='ready'")
-        event(cur, actor, op, detail=f"{warning}/{auto}")
+        event(cur, actor, op, detail="正常单自动提交" if auto else "办公室签收")
         return {}
     no = data.get("no")
     if op == "assign" and did:
@@ -992,6 +992,33 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
     return {}
 
 
+def _printer_request(app, handler, op, data, user):
+    check(isinstance(data, dict), "打印设置参数有误")
+    if op in ("printer-test", "printer-save"):
+        request_id = handler.headers.get("X-Browser-Request-UUID")
+        if op == "printer-save":
+            check("requestId" not in data, "保存请求编号重复")
+            data = dict(data, requestId=request_id)
+        else:
+            check(data.get("requestId") == request_id, "测试打印编号不一致")
+    validate_request(op, data)
+    principal = app._mysql_console_principal(user)
+    check(principal and "super_admin" in principal["roles"], "请使用超级管理员账号重新登录")
+    reply = app._agent_request(
+        "POST", f"/internal/v1/admin/driver-printer/{op}", payload=data,
+        console_principal=principal, timeout=32,
+    )
+    if not reply.get("ok") or not isinstance(reply.get("data"), dict):
+        if reply.get("error_code") == "DRIVER_PRINTER":
+            raise DriverError(reply["error"])
+        if op == "printer-test":
+            raise DriverError("未收到测试打印确认，请先核对出纸，未自动重试")
+        if op == "printer-save":
+            raise DriverError("未收到打印设置保存确认，请重新读取核对")
+        raise DriverError("暂时无法读取门店打印服务，请检查后台连接")
+    return reply["data"]
+
+
 def handle(app, handler, path, *, public=False):
     post = handler.command == "POST"
     op = path[len(PUBLIC) :] if public else path[len(DESK) :].strip("/")
@@ -1029,6 +1056,11 @@ def handle(app, handler, path, *, public=False):
                 "请求格式或大小不符",
             )
             data = app._parse_json_body(handler)
+            if not public and op in PRINTER_ACTIONS:
+                if not superuser:
+                    return app._send_json(handler, 403, {"error": "仅超级管理员可管理门店打印"})
+                result = _printer_request(app, handler, op, data, user)
+                return app._send_json(handler, 200, result)
             if public and op in UPDATE_ACTIONS:
                 # The device lock must be released before filesystem access and APK transfer.
                 with app.repository.connect() as con, con.cursor() as cur:

@@ -641,7 +641,7 @@ def test_flow(db, monkeypatch):
         other("proof", **payload)
     assert call("proof", **payload)["state"] == "pilot"
     with transaction(db) as c:
-        admin(c, "settings", dict(automatic=True, warning=60, confirm="核对后启用"), "test-admin", True)
+        admin(c, "settings", dict(automatic=True, confirm="核对后启用"), "test-admin", True)
     assert call("proof", **payload) == {"id": payload["id"], "state": "pilot"}
     assert suggestions(db, [NO])[NO]["id"] == 1
     assert not asyncio.run(run_once(partial(transaction, db), Journal(), "sign"))
@@ -720,8 +720,8 @@ def test_unreadable_paper_and_partial_update(db):
         selected = next(x for x in board["rows"] if x["no"] == PART)
         assert selected["proofState"] == "review" and selected["hasProof"]
         with pytest.raises(DriverError, match="核对后启用"):
-            admin(c, "settings", dict(automatic=True, warning=90, confirm=""), "test-admin", True)
-        admin(c, "settings", dict(automatic=True, warning=90, confirm="核对后启用"), "test-admin", True)
+            admin(c, "settings", dict(automatic=True, confirm=""), "test-admin", True)
+        admin(c, "settings", dict(automatic=True, confirm="核对后启用"), "test-admin", True)
     assert not call("list")["unmatched"]
     retry = call(
         "proof", no="", version=0, id=pid, sign="data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
@@ -733,7 +733,7 @@ def test_unreadable_paper_and_partial_update(db):
 def test_admin_enable_without_pilot_only_submits_new_normal_photos_once(db, monkeypatch, disable):
     call = client(db, 1)
     call("claim", orders=[dict(no=NO, version=1)])
-    enable = dict(automatic=True, warning=60, confirm="核对后启用")
+    enable = dict(automatic=True, confirm="核对后启用")
     with transaction(db) as c:
         assert not dashboard(c)["automatic"]
         with pytest.raises(DriverError, match="超级管理员"):
@@ -743,7 +743,7 @@ def test_admin_enable_without_pilot_only_submits_new_normal_photos_once(db, monk
         admin(c, "settings", enable, "test-admin", True)
         assert dashboard(c)["automatic"]
         c.execute("SELECT action, detail FROM driver_events WHERE action IN ('settings','checked')")
-        assert list(c.fetchall()) == [{"action": "settings", "detail": "60/True"}]
+        assert list(c.fetchall()) == [{"action": "settings", "detail": "正常单自动提交"}]
         c.execute(
             "UPDATE driver_tasks SET details=%s WHERE tracking_number=%s",
             (json.dumps(dict(receipt=False, pay="0", collect=None)), NO),
@@ -752,7 +752,7 @@ def test_admin_enable_without_pilot_only_submits_new_normal_photos_once(db, monk
     assert call("proof", **payload)["state"] == "ready"
     if disable:
         with transaction(db) as c:
-            admin(c, "settings", dict(automatic=False, warning=60), "test-admin", True)
+            admin(c, "settings", dict(automatic=False), "test-admin", True)
             admin(c, "settings", enable, "test-admin", True)
 
     class Journal:
@@ -1909,7 +1909,7 @@ def test_print_receipts_are_request_scoped_and_history_is_current_assignment_onl
         assert cur.fetchall() == [{"state": "cancelled"}]
 
 
-def test_driver_due_threshold_and_external_signature_do_not_invent_photo(db):
+def test_driver_overdue_by_station_date_and_external_signature_do_not_invent_photo(db):
     call = client(db, 1)
     call("claim", orders=[dict(no=NO, version=1)])
     now = dt.datetime.now(ZONE).replace(tzinfo=None)
@@ -1918,7 +1918,7 @@ def test_driver_due_threshold_and_external_signature_do_not_invent_photo(db):
         cur.execute("UPDATE driver_settings SET warning_minutes=20")
         cur.execute(
             "INSERT INTO daily_sign_ledger(tracking_number,r13_current,r13_plan_sign_at) VALUES(%s,1,%s)",
-            (NO, now + dt.timedelta(minutes=25)),
+            (NO, now.replace(hour=0, minute=0, second=0, microsecond=0)),
         )
 
     def row():
@@ -1926,12 +1926,27 @@ def test_driver_due_threshold_and_external_signature_do_not_invent_photo(db):
 
     assert not row()["dueSoon"]
     with transaction(db) as cur:
-        cur.execute("UPDATE driver_settings SET warning_minutes=30")
-    assert row()["dueSoon"]
+        admin(cur, "settings", {"automatic": False}, "admin", True)
+        cur.execute("SELECT warning_minutes FROM driver_settings")
+        assert cur.fetchone()["warning_minutes"] == 20  # Obsolete column is neither used nor rewritten.
+    yesterday = now.replace(hour=23, minute=59, second=59) - dt.timedelta(days=1)
+    for due, active, expected in [
+        (None, 1, False), (now + dt.timedelta(days=1), 1, False), (now, 1, False),
+        (yesterday, 0, False), (yesterday, 1, True),
+    ]:
+        with transaction(db) as cur:
+            cur.execute("UPDATE daily_sign_ledger SET r13_plan_sign_at=%s,r13_current=%s WHERE tracking_number=%s",
+                        (due, active, NO))
+            board = dashboard(cur)
+            assert "warning" not in board
+            assert next(r for r in board["rows"] if r["no"] == NO)["overdue"] is expected
+        mobile_row = row()
+        assert mobile_row["dueSoon"] is mobile_row["overdue"] is expected
     with transaction(db) as cur:
         cur.execute("UPDATE daily_sign_ledger SET tms_signed=1")
     signed = row()
-    assert signed["signed"] and signed["proof"] and not signed["hasProof"] and not signed["dueSoon"]
+    assert signed["signed"] and signed["proof"] and not signed["hasProof"]
+    assert not signed["dueSoon"] and not signed["overdue"]
 
 
 def _call_evidence(reason="电话不通"):
@@ -2191,7 +2206,7 @@ def test_route_depot_and_selected_delivery_checks(db):
     call, other = client(db, 1), client(db, 2)
     station = dict(lng=111.2345678, lat=27.1234567)
     coords = dict(lng=111.32, lat=27.18)
-    payload = dict(automatic=False, warning=60, routeSettings=dict(station=station, capacity=50))
+    payload = dict(automatic=False, routeSettings=dict(station=station, capacity=50))
     with pytest.raises(DriverError), transaction(db) as c:
         admin(c, "settings", payload, "test", False)
     with transaction(db) as c:

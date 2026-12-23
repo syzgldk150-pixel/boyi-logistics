@@ -104,6 +104,8 @@ def console_permission(method: str, path: str) -> str:
         return "business.query:view" if read else "waybill.write:operate"
     if any(_under(path, p) for p in ("/ocr", "/workspaces/ocr", "/upload", "/documents", "/templates", "/original-pages", "/waybill-entry")):
         return _level("waybill.write", read)
+    if path.startswith("/dispatch/drivers/printer-"):
+        return SUPER_ADMIN
     if _under(path, "/dispatch/drivers"):
         return _level("driver.delivery", read)
     if _under(path, "/dispatch"):
