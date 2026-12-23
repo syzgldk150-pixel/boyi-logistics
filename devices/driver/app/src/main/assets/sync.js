@@ -131,6 +131,7 @@ async function sync() {
         $('.pool-tools button:last-child').outerHTML=poolSortButton();
         $('#cards').innerHTML=listCards();
       } else render();
+      appUpdates.check();
     }
   }
 }

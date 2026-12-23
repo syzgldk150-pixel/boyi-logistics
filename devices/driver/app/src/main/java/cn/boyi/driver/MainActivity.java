@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> imageSelection;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private Office office;
+    private AppUpdate updates;
     private RouteLocation location;
     private volatile boolean foreground;
     private TextToSpeech audio;
@@ -41,6 +42,11 @@ public final class MainActivity extends Activity {
                 speechReady = audio.setLanguage(Locale.SIMPLIFIED_CHINESE) >= 0;
         });
         web = new WebView(this);
+        updates = new AppUpdate(this,office,(status,percent,message) -> {
+            if (!isDestroyed() && !isFinishing())
+                web.evaluateJavascript("window.onDriverUpdate && window.onDriverUpdate("
+                    +JSONObject.quote(status)+","+percent+","+JSONObject.quote(message)+")",null);
+        });
         location = new RouteLocation(this, (id, data) -> {
             if (!isDestroyed() && !isFinishing())
                 web.evaluateJavascript("window.onDriverLocation && window.onDriverLocation("
@@ -128,6 +134,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == AppUpdate.SOURCE_SETTINGS) {
+            updates.permissionReturned();
+            return;
+        }
         if (code != 11 || imageSelection == null) return;
         ValueCallback<Uri[]> chosen = imageSelection;
         imageSelection = null;
@@ -154,8 +164,14 @@ public final class MainActivity extends Activity {
             runOnUiThread(location::cancelActive);
             getSharedPreferences("office", MODE_PRIVATE).edit().remove("deviceV2").remove("driverProfileV2").apply();
         }
+        @JavascriptInterface public int versionCode() { return updates.versionCode(); }
+        @JavascriptInterface public String versionName() { return updates.versionName(); }
+        @JavascriptInterface public void cancelUpdate() { runOnUiThread(updates::cancel); }
+        @JavascriptInterface public void installUpdate(String release) {
+            runOnUiThread(() -> updates.start(release));
+        }
         @JavascriptInterface public void send(int seq, String command, String json) {
-            io.execute(() -> {
+            Runnable task = () -> {
                 String out;
                 try {
                     out = office.call(command, new JSONObject(json)).toString();
@@ -169,7 +185,9 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!isDestroyed()) web.evaluateJavascript("window.onOffice(" + seq + "," + JSONObject.quote(reply) + ")", null);
                 });
-            });
+            };
+            if ("app-update".equals(command)) updates.check(task);
+            else io.execute(task);
         }
         @JavascriptInterface public void locate(int id) {
             runOnUiThread(() -> location.locate(id, camera != null));
@@ -245,6 +263,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         foreground = false;
+        updates.pause();
         location.pause();
         web.evaluateJavascript("window.stopLive && stopLive()", null);
         web.onPause();
@@ -254,6 +273,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         web.onResume();
         foreground = true;
+        updates.resume();
         location.resume();
         web.evaluateJavascript("window.resumeDriver && resumeDriver()", null);
     }
@@ -262,6 +282,7 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        updates.close();
         location.close();
         if (imageSelection != null) {imageSelection.onReceiveValue(null); imageSelection = null;}
         io.shutdownNow();

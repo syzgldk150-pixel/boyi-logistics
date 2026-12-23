@@ -662,6 +662,10 @@ async function handle(action,id,card) {
       await extraAction(action,id);break;
     case 'feeToday': case 'feeMonthly': case 'monthQuery': case 'feeItems': case 'feeHistory': case 'feeForm': case 'feePick': case 'feeRemove': case 'feeSubmit':
     case 'monthDispute': case 'monthConfirm': case 'monthSubmit': await feeAction(action,id);break;
+    case 'checkUpdate': appUpdates.check(true);break;
+    case 'installUpdate': appUpdates.start();break;
+    case 'cancelUpdate': appUpdates.cancel();break;
+    case 'retryUpdate': sheet.close();appUpdates.check(true,true);break;
     case 'practice': welcome=false;go('home');break;
     case 'close': sheet.close(); break;
     case 'openPool': case 'tab': {
@@ -820,6 +824,7 @@ document.addEventListener('change',e=>{
 });
 window.driverBack=()=>{
   if (busy) return true;
+  if (appUpdates.inProgress()) {appUpdates.cancel();return true;}
   if (sheet.open) sheet.close();
   else if (cameraMode) exitCamera();
   else if (tab==='account') go('more');

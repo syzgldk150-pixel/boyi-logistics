@@ -62,11 +62,12 @@ function profilePage() {
       ${pendingList()}
     </section>
     <section class="card profile-options" aria-label="账号设置">
+      ${!practice&&appUpdates.supported()?btn('checkUpdate','检查更新','profile-setting','download-cloud'):''}
       ${practice?btn('login','账号登录','profile-setting','log-in'):''}
       ${btn('pair',practice?'扫码绑定办公室':'重新绑定办公室','profile-setting','link-2')}
       ${practice?btn('reset','重置体验数据','profile-setting','refresh-ccw'):btn('logout','退出账号','profile-setting','log-out')}
     </section>
-    <p class="profile-version minor">博益派送 2.3.5 · 内部试用版</p>`;
+    <p class="profile-version minor">博益派送 ${esc(window.Driver?.versionName?.()||'2.3.6')} · 内部试用版</p>`;
 }
 function updateProfileBalance() {
   const button=$('.profile-balance');

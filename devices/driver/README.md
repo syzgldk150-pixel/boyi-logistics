@@ -1,4 +1,4 @@
-# 博益派送 Android 2.3.5
+# 博益派送 Android 2.3.6
 
 供邵阳大祥S站内部派送使用。手机从博益后台接单和打印，办公室使用现有 Console 的「运单业务 → 司机派送」。门店沿用共享电脑和 C-Lodop，司机端签收联发往「大标签打印机」（Gprinter GP-1334D），无需安装 Windows 助手。手机可以走移动网络，不持有融辉凭据。0.1 的离线助手目录已退出当前版本。
 
@@ -12,6 +12,21 @@
 6. 集中拍纸单可用首页「拍照签收」。要签指定的一票，在「已接单」点本票的「上传签收单」。把签收单条码、纸张和客户签名一起拍全。预览自动提示收货人和单号，拍完再核对货物、地址及两项收款。需要回单时自动进入第二张，两张可分别重拍，最后只确认一次。确为本人签收且送货入户时点「本人签收并入户 · 确认上传」，其他情况选「其他签收情况」交办公室核实。「我的」里可开启首页连续拍单。
 7. 照片加密保存在手机。联网并打开 APP 后自动补传。被退回后按原因直接重拍，新照片保存成功才替换本机被拒的原件。登录失效会锁定客户资料，重新登录原账号后在「我的」核对草稿和未传记录。待认单照片不当作任一票已签收。不要卸载有待传照片的 APP 或清除数据。
 8. 「我的」顶部显示可结算余额、待确认费用和今日派费，点账户卡片查看明细与按月对账。旧后台仅提供月账时显示截至本月发生、目前未付的金额。到付运费、代收货款单列，不自动增加或冲抵派费。重传照片不增加余额。
+
+## 2.3.6 应用内更新
+
+- 旧版需要先覆盖安装一次 2.3.6 或更高版本。保留原应用和数据，避免丢失待传照片。以后司机登录并同步成功后，在首页空闲时看到新版提示，点「立即更新」下载并在系统界面确认安装。第一次可能需要按系统提示允许博益派送安装应用，开启后返回继续。
+- 司机可点「稍后」继续派送，也可以在「我的 → 检查更新」重新打开。下载可以取消，失败后可重试。拍照、填表或处理打印任务时不主动弹窗。自动检查正常间隔为 15 分钟，失败后至少等 5 分钟，随首页同步触发。选择「稍后」后，本次运行期间同一登录会话不再自动提示同一版本。
+- 首次启用先按仓库流程更新 Console，确保已部署司机版本检查和下载接口，随后发布首个 APK。以后只改司机端时单独发布 APK 即可，无需重启后台。推送 Git 或仅更新 Console 不会替换手机安装包。
+- 每次发版在 `app/build.gradle` 提高 `versionCode`，更新 `versionName`，沿用原签名构建并测试。发布工具使用 Windows PowerShell 7、Windows OpenSSH 和 WSL Ubuntu 的 JDK 与 Android SDK Build Tools 35.0.0，可使用仓库本地 `.task_tmp/voice-v1/` 中的工具。在仓库根目录执行以下命令，仅校验本机构建产物。可用 `-Apk` 指向指定的 APK。
+
+```powershell
+pwsh.exe -NoProfile -ExecutionPolicy Bypass -File .\devices\driver\publish_update.ps1 -Notes "支持在博益派送内检查更新、下载及安装新版。"
+```
+
+确认发布时在命令末尾加 `-Publish`。脚本核对包名、版本、签名证书和文件摘要，通过受信任的 SSH 连接上传到 `/home/boyce/.boyi-driver-updates/`，复核后原子切换 `current.json`。该目录与服务发布目录分离。禁止降级和同版本替换，已发布版本有误时提高版本号再发修正版。发布说明限 300 字，安装包上限 64 MiB。
+
+验收时用已登录的测试设备和更高版本验证提示、稍后、取消、重试及安装确认。确认覆盖安装后账号和待传照片仍在。后台只向有效司机会话提供当前版本，手机核对大小、SHA-256、包名、版本和签名后才调用系统安装器。
 
 ## 2.3.5 已接单与待派
 
@@ -130,6 +145,9 @@ python -m unittest discover -s devices/driver/tests -v
 mkdir -p .task_tmp/driver-native
 javac -d .task_tmp/driver-native devices/driver/app/src/main/java/cn/boyi/driver/DriverRoute.java devices/driver/tests/native/DriverRouteTest.java
 java -cp .task_tmp/driver-native cn.boyi.driver.DriverRouteTest
+javac -d .task_tmp/driver-native devices/driver/app/src/main/java/cn/boyi/driver/UpdatePackage.java devices/driver/tests/native/UpdatePackageTest.java
+java -cp .task_tmp/driver-native cn.boyi.driver.UpdatePackageTest
+PYTHONPATH=.:agent:console/tests python -m pytest console/tests/test_driver_updates.py
 PYTHONPATH=.:agent:console/tests python -m pytest tests/test_driver_maps.py tests/test_driver_trip.py console/tests/test_driver_route.py
 PYTHONPATH=.:agent:console/tests python -m pytest tests/test_driver_dispatch.py tests/test_driver_problem.py tests/test_driver_monthly.py console/tests/test_driver_delivery.py console/tests/test_driver_claims_browser.py
 ```

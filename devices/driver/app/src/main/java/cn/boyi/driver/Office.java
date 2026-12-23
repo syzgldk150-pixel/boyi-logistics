@@ -47,8 +47,33 @@ final class Office {
         if (profile == null || profile.isEmpty() || prefs.getString("deviceV2","").isEmpty()) return false;
         return profile.equals(prefs.getString("driverProfileV2",profile));
     }
+    private HttpsURLConnection post(String action, JSONObject data, String session, int timeout) throws Exception {
+        HttpsURLConnection conn = (HttpsURLConnection)new URL("https://boyi.homes/api/driver/v1/"+action).openConnection();
+        try {
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(6500);
+            conn.setReadTimeout(timeout);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type","application/json");
+            if (session != null) conn.setRequestProperty("Authorization","Bearer "+protect(session,"session",false));
+            conn.setDoOutput(true);
+            byte[] body = data.toString().getBytes(UTF_8);
+            conn.setFixedLengthStreamingMode(body.length);
+            try (OutputStream stream = conn.getOutputStream()) { stream.write(body); }
+            return conn;
+        } catch (Exception e) {
+            conn.disconnect();
+            throw e;
+        }
+    }
+    HttpsURLConnection download(int code, String digest) throws Exception {
+        String session = prefs.getString("deviceV2","");
+        if (session.isEmpty()) throw new IOException();
+        return post("app-download",new JSONObject().put("versionCode",code).put("sha256",digest),session,20000);
+    }
     JSONObject call(String action, JSONObject data) throws Exception {
-        if (!action.matches("recognize|logout|login|pair|list|claim|release|print|print-status|history|proof|issue|account|monthly|apply-fee|reconcile|route|contact")) throw new IOException();
+        if (!action.matches("recognize|logout|login|pair|list|claim|release|print|print-status|history|proof|issue|account|monthly|apply-fee|reconcile|route|contact|app-update")) throw new IOException();
         boolean pairing = action.equals("pair") || action.equals("login");
         if (action.equals("pair")) {
             String[] parts = data.getString("qr").split("\\|",-1);
@@ -58,20 +83,14 @@ final class Office {
         }
         String session = prefs.getString("deviceV2","");
         if (!pairing && session.isEmpty()) return new JSONObject().put("error","请先登录司机账号").put("expired",true);
-        HttpsURLConnection conn = (HttpsURLConnection)new URL("https://boyi.homes/api/driver/v1/"+action).openConnection();
+        boolean update = action.equals("app-update");
+        int timeout = action.equals("proof") || action.equals("route") || action.equals("contact") || action.equals("apply-fee") ? 40000 : 18000;
+        HttpsURLConnection conn = post(action,data,pairing?null:session,update?6500:timeout);
         try {
-            conn.setUseCaches(false);
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(6500);
-            conn.setReadTimeout(action.equals("proof") || action.equals("route") || action.equals("contact") || action.equals("apply-fee") ? 40000 : 18000);
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type","application/json");
-            if (!pairing) conn.setRequestProperty("Authorization","Bearer "+protect(session,"session",false));
-            conn.setDoOutput(true);
-            byte[] body = data.toString().getBytes(UTF_8);
-            conn.setFixedLengthStreamingMode(body.length);
-            try (OutputStream stream = conn.getOutputStream()) { stream.write(body); }
             int status = conn.getResponseCode();
+            // This optional concurrent read must never revoke a newer login or interrupt a photo.
+            if (update && status != 200) return new JSONObject().put("error",status==401?
+                "请先同步司机账号后检查更新":"暂时无法检查更新，请稍后重试");
             if (status == 401 && !pairing) {
                 // Finish revocation before replying to the WebView, including on process restart.
                 if (!prefs.edit().remove("deviceV2").remove("driverProfileV2").commit())
@@ -84,7 +103,7 @@ final class Office {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) != -1) {
-                    if (out.size() + n > 8000000) throw new IOException();
+                    if (out.size() + n > (update?16384:8000000)) throw new IOException();
                     out.write(buf, 0, n);
                 }
             }

@@ -15,6 +15,7 @@ from pymysql.err import IntegrityError
 
 from console.app_support import current_admin_user, hash_admin_password, verify_admin_password
 from console.services.driver_route import prepare_route, route_settings, save_route_settings
+from console.services.driver_updates import UPDATE_ACTIONS, serve_update
 from shared import driver_maps
 from shared.driver_dispatch import (
     BUSY,
@@ -41,6 +42,7 @@ from shared.driver_dispatch import (
 PUBLIC = "/api/driver/v1/"
 DESK = "/dispatch/drivers"
 ACTIONS = {
+    *UPDATE_ACTIONS,
     "recognize",
     "logout",
     "claim",
@@ -1027,6 +1029,11 @@ def handle(app, handler, path, *, public=False):
                 "请求格式或大小不符",
             )
             data = app._parse_json_body(handler)
+            if public and op in UPDATE_ACTIONS:
+                # The device lock must be released before filesystem access and APK transfer.
+                with app.repository.connect() as con, con.cursor() as cur:
+                    _login(cur, op, data, handler.headers.get("Authorization", ""))
+                return serve_update(app, handler, op, data)
         if not post and not op:
             page = app.template_env.get_template("driver_delivery.html")
             app._send_html(handler, page.render(app_title=app.settings.app_title, can_edit=edit, superuser=superuser, can_publish=can_publish))
