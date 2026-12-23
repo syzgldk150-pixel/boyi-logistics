@@ -56,7 +56,7 @@ if ($LASTEXITCODE -ne 0) { throw "上传未完成，未切换版本。" }
 
 $json = [Convert]::ToBase64String($OutputEncoding.GetBytes($manifest))
 $receipt = Get-Content -Raw -Encoding utf8 -LiteralPath $helper |
-    & $ssh @options -T $server "$guard && python3 -I -B - activate $id $json"
+    & $ssh @options -T $server "$guard && /home/boyce/agent/.venv/bin/python -I -B - activate $id $json"
 if ($LASTEXITCODE -ne 0 -or $receipt -cnotin @("published $($info.versionCode) $($info.sha256)", "unchanged $($info.versionCode) $($info.sha256)")) {
     throw "未收到匹配的发布回执，请核对服务器 current.json 后再操作。"
 }
