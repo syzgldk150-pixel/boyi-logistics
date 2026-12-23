@@ -224,12 +224,28 @@ public final class MainActivity extends Activity {
             }
         }
         @JavascriptInterface public boolean open(String text) {
-            if (text.length() > 4096) return false;
+            if (text == null || text.length() > 4096) return false;
             Uri u = Uri.parse(text);
             boolean phone = text.matches("tel:[+0-9-]{3,22}");
-            if (!phone && !("https".equals(u.getScheme()) && "uri.amap.com".equals(u.getAuthority())
-                    && ("/navigation".equals(u.getPath()) || "/search".equals(u.getPath()))))
-                return false;
+            if (!phone) {
+                if (!foreground || !"https".equals(u.getScheme()) || !"uri.amap.com".equals(u.getAuthority()))
+                    return false;
+                boolean marker = "/marker".equals(u.getPath());
+                if (marker || "/search".equals(u.getPath())) {
+                    final String place;
+                    try {
+                        place = DriverRoute.placeUri(marker ? u.getQueryParameter("position") : null,
+                                marker ? null : u.getQueryParameter("keyword"));
+                    } catch (IllegalArgumentException invalid) { return false; }
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(place))
+                                .addCategory(Intent.CATEGORY_DEFAULT).setPackage(DriverRoute.PACKAGE));
+                        return true;
+                    } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                        // Use the corresponding HTTPS marker/search page if AMap cannot handle the intent.
+                    }
+                } else if (!"/navigation".equals(u.getPath())) return false;
+            }
             try {
                 startActivity(new Intent(phone ? Intent.ACTION_DIAL : Intent.ACTION_VIEW, u));
                 return true;

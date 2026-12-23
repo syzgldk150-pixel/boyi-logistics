@@ -7,10 +7,11 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.StringJoiner;
 
-/** Only verified coordinates and generated station labels cross the boundary to AMap. */
+/** Navigation uses generated labels. Place lookup sends either a point or an address. */
 final class DriverRoute {
     static final int MAX_POINTS = 50; // Bridge payload guard, not an advertised limit of any AMap version.
     static final String PACKAGE = "com.autonavi.minimap";
+    private static final String SOURCE = "sourceApplication=cn.boyi.driver&dev=0";
     static final long TIMEOUT_MS = 20_000;
     static final float MAX_ACCURACY_M = 100;
 
@@ -61,12 +62,24 @@ final class DriverRoute {
         }
     }
 
+    static String placeUri(String position, String keyword) {
+        if (position == null) {
+            if (keyword == null || keyword.trim().isEmpty()) throw new IllegalArgumentException();
+            return "androidamap://poi?" + SOURCE + "&keywords=" + encode(keyword.trim()).replace("+", "%20");
+        }
+        String[] pair = position.split(",", -1);
+        if (pair.length != 2 || keyword != null) throw new IllegalArgumentException();
+        String lon = Point.coordinate(Double.parseDouble(pair[0]), 73, 136);
+        String lat = Point.coordinate(Double.parseDouble(pair[1]), 3, 54);
+        return "androidamap://viewMap?" + SOURCE + "&poiname=" + encode("送货点")
+                + "&lon=" + lon + "&lat=" + lat;
+    }
+
     static String uri(Point[] stops) {
         if (stops.length < 1 || stops.length > MAX_POINTS) throw new IllegalArgumentException();
         Point destination = stops[stops.length - 1];
-        String source = "sourceApplication=cn.boyi.driver&dev=0";
         if (stops.length == 1) {
-            return "androidamap://navi?" + source + "&style=0&lat=" + destination.lat
+            return "androidamap://navi?" + SOURCE + "&style=0&lat=" + destination.lat
                     + "&lon=" + destination.lng + "&poiname=" + destination.name;
         }
         // Omit origin: AMap starts at the driver's current position at each handoff.
@@ -82,7 +95,7 @@ final class DriverRoute {
             lats.add(p.lat);
             labels.add(p.name);
         }
-        return "amapuri://route/plan/?" + source + "&t=0&m=0&dlat=" + destination.lat
+        return "amapuri://route/plan/?" + SOURCE + "&t=0&m=0&dlat=" + destination.lat
                 + "&dlon=" + destination.lng + "&dname=" + destination.name
                 + "&vian=" + (stops.length - 1) + "&vialons=" + lons
                 + "&vialats=" + lats + "&vianames=" + labels;

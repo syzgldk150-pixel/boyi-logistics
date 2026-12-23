@@ -10,7 +10,7 @@ import secrets
 from contextlib import contextmanager
 from functools import partial
 
-from PIL import Image
+from PIL import Image, ImageOps
 from pymysql.err import IntegrityError
 
 from console.app_support import current_admin_user, hash_admin_password, verify_admin_password
@@ -24,6 +24,8 @@ from shared.driver_dispatch import (
     PROBLEM_OWNER,
     PROBLEM_STATES,
     PROBLEM_TYPES,
+    RECEIPT_CODE_REVIEW,
+    RECEIPT_REQUIREMENT_REVIEW,
     ZONE,
     DriverError,
     Unbound,
@@ -210,13 +212,13 @@ def _proof(cur, driver, data):
     if not verified:
         reasons.append("条码待核")
     if not verified_receipt:
-        reasons.append("回单号待核")
+        reasons.append(RECEIPT_CODE_REVIEW)
     if data.get("manual") or data.get("source", "barcode") != "barcode":
         reasons.append("辅助认单待核")
     if data.get("handover") != "本人入户":
         reasons.append("交付情况待核")
     if row["receipt"] is None or bool(second) != row["receipt"]:
-        reasons.append("回单要求待核")
+        reasons.append(RECEIPT_REQUIREMENT_REVIEW)
     if row["partialClaim"]:
         reasons.append("曾未到齐")
     if row["detailError"]:
@@ -992,6 +994,43 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
     return {}
 
 
+def _desk_proof_photo(app, handler, op):
+    kind, pid = op.split("/", 1)
+    pid = _id(pid)
+    # Select only the requested photograph, and invalidate links after retakes or reassignment.
+    column, label = ("receipt_image", "回单") if kind.startswith("receipt-") else ("sign_image", "签收联")
+    with app.repository.connect() as con, con.cursor() as cur:
+        cur.execute(
+            f"""SELECT p.{column} FROM driver_proofs p JOIN driver_tasks t
+               ON t.tracking_number=p.tracking_number AND t.proof_id=p.id
+               AND t.driver_id=p.driver_id AND t.revision=p.revision
+               WHERE p.id=%s AND p.state NOT IN ('retake','unmatched')""",
+            (pid,),
+        )
+        row = cur.fetchone()
+    if not row or row[column] is None:
+        return app._send_json(handler, 404, {"error": f"未找到{label}，请刷新运单"})
+    raw = row[column]
+    error = f"{label}图片无法读取，请核对原图"
+    check(raw and len(raw) <= MAX_PHOTO, error)
+    try:
+        with Image.open(io.BytesIO(raw), formats=["JPEG"]) as image:
+            check(max(image.size) <= 2400, error)
+            if kind.endswith("-thumb"):
+                image.thumbnail((160, 160), Image.Resampling.LANCZOS)
+                preview = io.BytesIO()
+                ImageOps.exif_transpose(image).convert("RGB").save(preview, "JPEG", quality=85)
+                raw = preview.getvalue()
+            else:
+                image.load()
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise DriverError(error) from exc
+    return app._send_bytes(
+        handler, 200, raw, "image/jpeg", cache_control="no-store",
+        extra_headers={"Cross-Origin-Resource-Policy": "same-origin"},
+    )
+
+
 def _printer_request(app, handler, op, data, user):
     check(isinstance(data, dict), "打印设置参数有误")
     if op in ("printer-test", "printer-save"):
@@ -1033,6 +1072,12 @@ def handle(app, handler, path, *, public=False):
             superuser = app._is_super_admin_user(user)
             edit = superuser or "driver.delivery:operate" in user.get("access_permissions", ())
             can_publish = superuser or (edit and "customer_service:operate" in user.get("access_permissions", ()))
+            if op.startswith(("sign-thumb/", "sign-photo/", "receipt-thumb/", "receipt-photo/")):
+                if handler.command != "GET":
+                    return app._send_json(handler, 405, {"error": "只支持读取签收联或回单"})
+                if not edit and "driver.delivery:view" not in user.get("access_permissions", ()):
+                    return app._send_json(handler, 403, {"error": "需要司机派送查看权限"})
+                return _desk_proof_photo(app, handler, op)
             if post and (not app._require_same_origin_write(handler)):
                 return
             check(not post or edit, "没有派送操作权限")

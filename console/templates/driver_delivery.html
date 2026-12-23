@@ -2,7 +2,7 @@
 {% block title %}司机派送 | {{ app_title }}{% endblock %}
 {% block breadcrumb %}司机派送{% endblock %}
 {% block subtitle %}邵阳大祥S站 · 接单、打印与签收{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/driver_delivery.css?v=5">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/driver_delivery.css?v=8">{% endblock %}
 {% block page_actions %}
 <button type="button" class="ghost-btn" data-dd="log"><i data-feather="clock"></i>操作与拨号记录</button>
 {% if superuser %}<button type="button" class="ghost-btn" data-dd="settings"><i data-feather="settings"></i>派送设置</button>
@@ -11,14 +11,15 @@
 {% block content %}
 <section class="customer-service-page dd" id="dd" data-publish="{{ '1' if superuser or can_publish|default(false) else '0' }}" data-edit="{{ '1' if can_edit else '0' }}">
   <form class="customer-service-toolbar" id="dd-filter">
-    <label class="customer-service-field"><span>运单或地址</span><input type="search" name="query" autocomplete="off" placeholder="输入单号、地址或品名"></label>
+    <label class="customer-service-field"><span>搜索运单</span><input type="search" name="query" autocomplete="off" placeholder="单号、收货人、地址或品名"></label>
     <label class="customer-service-field"><span>派送司机</span><select name="driver" aria-label="派送司机"><option value="">全部司机</option></select></label>
     <button class="primary-btn" type="submit"><i data-feather="refresh-cw"></i>刷新</button>
     <span id="dd-sync" role="status">读取到货和应签记录中…</span>
   </form>
   <section class="customer-service-list-panel" aria-label="派送进度">
-    <div class="dd-tabs" id="dd-tabs"></div>
-    <div class="dd-body" id="dd-body" aria-live="polite"></div>
+    <div class="dd-tabs" id="dd-tabs" data-scroll-region data-scroll-label="派送状态筛选"></div>
+    <div id="dd-exceptions" class="dd-tabs" role="group" aria-label="异常类型" hidden></div>
+    <div class="dd-body customer-service-table-wrap" id="dd-body" data-scroll-label="派送运单" aria-live="polite"></div>
   </section>
 {% if superuser %}
 <template id="dd-printer-template">
@@ -27,23 +28,15 @@
     <button type="button" id="dd-printer-tab" aria-pressed="false" aria-controls="dd-printer">门店打印</button>
   </div>
   <section id="dd-printer" aria-labelledby="dd-printer-tab" hidden>
-    <p>仅用于司机 APP 打印签收联，不影响寄件打印。</p>
-    <p id="dd-print-current"></p>
-    <fieldset disabled>
-      <label for="dd-print-host">门店电脑地址（C-Lodop）</label>
-      <div class="dd-host-line">
-        <input id="dd-print-host" autocomplete="off" inputmode="decimal" placeholder="Tailscale IPv4 地址" aria-describedby="dd-print-hint dd-print-status">
-        <button type="button" class="ghost-btn" id="dd-print-detect">检测连接</button>
-      </div>
-      <p id="dd-print-hint">使用 Tailscale 地址，端口固定为 8000。</p>
-      <label for="dd-print-name">司机默认打印机</label>
-      <select id="dd-print-name" aria-describedby="dd-print-status" disabled><option value="">请先检测连接</option></select>
+    <fieldset disabled hidden>
+      <legend>司机签收联打印机</legend>
+      <div id="dd-print-name"></div>
     </fieldset>
     <p id="dd-print-status" role="status"></p>
     <div class="dd-actions">
-      <button type="button" class="ghost-btn" id="dd-print-reload" hidden>重新读取</button>
-      <button type="button" class="ghost-btn" id="dd-print-test" disabled>打印测试页</button>
-      <button type="button" class="primary-btn" id="dd-print-save" disabled>保存打印设置</button>
+      <button type="button" class="ghost-btn" id="dd-print-reload" hidden>重新获取</button>
+      <button type="button" class="ghost-btn" id="dd-print-test" disabled hidden>打印测试页</button>
+      <button type="button" class="primary-btn" id="dd-print-save" disabled hidden>设为默认</button>
     </div>
   </section>
 </template>
@@ -56,5 +49,5 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/vendor/zxing-library-0.23.0.min.js"></script>
-<script src="/static/driver_delivery.js?v=10"></script>
+<script src="/static/driver_delivery.js?v=13"></script>
 {% endblock %}

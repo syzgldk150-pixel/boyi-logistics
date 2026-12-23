@@ -25,6 +25,22 @@ PROBLEM_STATES = {
 ISSUES = ("电话不通", "收货人要求延迟派送", "联系不上", "客户拒收", "改天送", "地址有误", "货物异常")
 BUSY = ("waiting", "sending")
 
+# These labels are persisted on the proof, possibly together with unrelated sign-off reasons.
+RECEIPT_CODE_REVIEW = "回单号待核"
+RECEIPT_REQUIREMENT_REVIEW = "回单要求待核"
+RECEIPT_CHANGED = "融辉回单要求变化"
+RECEIPT_MISMATCH = "回单号不符，请核对后重新拍摄"
+_RECEIPT_ONLY_REASONS = {RECEIPT_CODE_REVIEW, RECEIPT_REQUIREMENT_REVIEW, RECEIPT_CHANGED, RECEIPT_MISMATCH}
+
+
+def _receipt_review_only(item):
+    # A tracking event alone cannot prove that Ronghui accepted the driver's signature photo.
+    if item["proof_state"] == "unknown":
+        return bool(item["signed_at"] and (not item["receipt_at"] or item["reason"] == RECEIPT_REQUIREMENT_REVIEW))
+    if item["proof_state"] == "review":
+        return set((item["reason"] or "").split("、")) <= _RECEIPT_ONLY_REASONS
+    return False
+
 
 class DriverError(ValueError):
     def __init__(self, message, *, code="CONFLICT"):
@@ -66,7 +82,7 @@ def proof_identity(no, expected, sign_codes, receipt_codes=None):
     all_codes = sign_codes | (receipt_codes or set())
     receipts = {code for code in all_codes if code.startswith("H")}
     if len(receipts) > 1 or (expected and receipts - {expected}):
-        raise DriverError("回单号不符，请核对后重新拍摄", code="RETAKE")
+        raise DriverError(RECEIPT_MISMATCH, code="RETAKE")
 
     def own(code):
         return code == no or bool(no and re.fullmatch(re.escape(no) + r"[0-9]{4}", code))
@@ -200,6 +216,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
         d.tms_signed,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
         t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,t.checked_at,
         f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
+        UNIX_TIMESTAMP(p.signed_at) signed_epoch,
         (SELECT e.detail FROM driver_events e WHERE e.tracking_number=t.tracking_number
          AND e.task_driver_id=t.driver_id AND e.task_revision=t.revision AND e.action='retake'
          ORDER BY e.id DESC LIMIT 1) retake_reason,
@@ -239,7 +256,10 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
         if signed and (not owner or (not numbers and item["business_date"] != today and not item["proof_id"])):
             continue
         if signed and not numbers and item["proof_state"] == "signed" and item["business_date"] != today:
-            continue
+            # The office still needs today's proofs for deliveries from older arrival batches.
+            confirmed = item["signed_epoch"]
+            if driver is not None or confirmed is None or dt.datetime.fromtimestamp(confirmed, ZONE).date() != today:
+                continue
         if not owner and not (item["arrived_quantity"] or 0) > 0:
             continue
         if for_refresh:
@@ -337,7 +357,8 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
                 senderSitePhones=extra.get("senderSitePhones") or [],
             )
         if driver is None:
-            row.update(driverId=owner, name=item["name"], proofId=item["proof_id"], reason=item["reason"] or "")
+            row.update(driverId=owner, name=item["name"], proofId=item["proof_id"], reason=item["reason"] or "",
+                       receiptReviewOnly=_receipt_review_only(item))
         result.append(row)
     return result
 

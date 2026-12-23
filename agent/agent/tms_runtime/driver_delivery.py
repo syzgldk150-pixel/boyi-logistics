@@ -20,6 +20,8 @@ from agent.tms_runtime.waybill_photos import (
 )
 from shared.driver_dispatch import (
     DriverError,
+    RECEIPT_CHANGED,
+    RECEIPT_REQUIREMENT_REVIEW,
     STATION,
     ZONE,
     check,
@@ -423,12 +425,13 @@ def verify(no, want_receipt, *, sign_url=None, receipt_url=None):
             # Keep the independently verified signature, leave the receipt for manual review.
             pass
     ok = signed and (not (want_receipt or facts["receipt"]) or received) and facts["receipt"] is not None
+    reason = RECEIPT_REQUIREMENT_REVIEW if signed and facts["receipt"] is None else "请核对融辉轨迹、签收照和回单，未重提"
     return dict(
         state="signed" if ok else "unknown",
         signed=signed,
         received=received,
         verified=ok,
-        reason="" if ok else "请核对融辉轨迹、签收照和回单，未重提",
+        reason="" if ok else reason,
     )
 
 
@@ -503,7 +506,7 @@ def _prepare_signature(page, no, need):
         page.evaluate(
             "()=>typeof RETURNBILL!=='undefined' && RETURNBILL!=null && RETURNBILL!=='' ? Number(RETURNBILL) : -1"
         ) == int(need),
-        "融辉回单要求变化",
+        RECEIPT_CHANGED,
     )
     employee = page.evaluate(
         """async ([site,name])=>{

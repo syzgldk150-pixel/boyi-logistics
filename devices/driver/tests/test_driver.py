@@ -137,8 +137,10 @@ class DriverTests(unittest.TestCase):
         expect(card.locator("[data-act=printOne]")).to_have_text("单票打印")
         expect(card.locator("[data-act=issue]")).to_have_text("登记原因")
         expect(card.locator("[data-act=photo]")).to_have_text("上传签收单")
-        for action in ("release", "history"):
-            expect(card.locator(f".management [data-act={action}]")).to_be_hidden()
+        expect(card.locator("[data-act=release]")).to_have_count(1)
+        expect(card.locator(".print-state [data-act=release]")).to_have_text("取消接单")
+        expect(card.locator("[data-act=history]")).to_be_visible()
+        expect(card.locator("[data-act=poolSearch]")).to_have_count(0)
         for width in (390, 360, 320):
             self.p.set_viewport_size(dict(width=width, height=844))
             self.p.evaluate("window.scrollTo(0,0)")
@@ -146,20 +148,44 @@ class DriverTests(unittest.TestCase):
             self.assertTrue(card.evaluate("""card=>{
               const rect=s=>card.querySelector(s).getBoundingClientRect();
               const print=rect('[data-act=printOne]'),issue=rect('[data-act=issue]'),photo=rect('[data-act=photo]');
-              return [print,issue,photo].every(b=>b.height>=44 && b.width>=44)
+              const cancel=rect('[data-act=release]'),pick=rect('.check');
+              return [print,issue,photo,cancel].every(b=>b.height>=44 && b.width>=44)
+                && cancel.top>=rect('.print-state').top && cancel.bottom<=rect('h3').top
+                && cancel.bottom<=innerHeight && (cancel.left>=pick.right||cancel.top>=pick.bottom)
                 && print.right<=issue.left && Math.abs(print.top-issue.top)<2
                 && photo.top>=Math.max(print.bottom,issue.bottom)
                 && photo.width>print.width && photo.bottom<=rect('details').top;
             }"""))
         card.locator("button,summary").evaluate_all("nodes=>nodes.forEach(b=>b.style.fontSize='21px')")
-        card.locator(".management summary").click()
-        self.p.evaluate("window.scrollTo(0,document.documentElement.scrollHeight)")
         self.snap("claimed-actions-320-large")
+        card.locator("details.sender summary").click()
+        self.p.evaluate("window.scrollTo(0,document.documentElement.scrollHeight)")
         self.assertTrue(card.evaluate("""card=>Array.from(card.querySelectorAll('button'))
           .filter(b=>b.offsetHeight).every(b=>b.getBoundingClientRect().bottom<=$('.dock').getBoundingClientRect().top)
         """))
         card.locator("[data-act=history]").click()
         expect(self.p.locator("#sheetTitle")).to_contain_text("接单记录")
+
+    def test_cancel_is_independent_of_print_selection_and_requires_confirmation(self):
+        self.p.evaluate("""()=>{
+          state.rows.slice(0,2).forEach(r=>r.owner='me');
+          go('basket');
+        }""")
+        first = self.p.locator('.basket-card[data-bill="R00000006832"]')
+        first.locator("input[data-pick]").uncheck()
+        first.locator("[data-act=release]").click()
+        expect(self.p.locator("#sheet")).to_contain_text("R00000006832")
+        expect(self.p.locator("#sheet")).to_contain_text("示例建材市场")
+        expect(first.locator("input[data-pick]")).not_to_be_checked()
+        self.snap("claimed-release-confirm")
+        self.p.get_by_role("button", name="保留接单").click()
+        self.assertEqual(self.p.evaluate("own().length"), 2)
+        first.locator("[data-act=release]").click()
+        self.tap("doRelease")
+        self.assertEqual(self.p.evaluate("own().map(r=>r.no)"), ["R00000005076"])
+        expect(self.p.locator(".basket-card input[data-pick]")).to_be_checked()
+        self.tab("pool")
+        expect(self.p.locator('[data-act=claim][data-id=R00000006832]')).to_be_visible()
 
     def test_claimed_actions_reflect_arrival_proof_and_issue_state(self):
         self.p.evaluate("""()=>{
@@ -204,7 +230,6 @@ class DriverTests(unittest.TestCase):
         self.tap("photo")
         self.assertEqual(self.p.evaluate("cameraMode"), "")
         expect(self.p.locator("#notice")).to_contain_text("派送状态已变化")
-        self.p.locator(".management summary").click()
         self.tap("release")
         self.p.evaluate("own()[0].version++")
         self.tap("doRelease")
@@ -252,6 +277,7 @@ class DriverTests(unittest.TestCase):
         expect(choice).not_to_be_checked()
         self.p.evaluate("""()=>{own()[0].print="sending";render()}""")
         expect(self.p.locator("[data-reprint],[data-act=batch],[data-act=release]")).to_have_count(0)
+        expect(self.p.locator(".print-state")).to_contain_text("打印结束后可取消")
         self.p.evaluate("""()=>{own()[0].print="failed";own()[0].issue="电话不通";render()}""")
         expect(choice).to_have_count(0)
 
@@ -333,7 +359,6 @@ class DriverTests(unittest.TestCase):
         expect(self.p.locator(".delivery")).to_have_count(1)
         self.snap("route")
         self.tab("basket")
-        self.p.locator(".basket-card .management summary").first.click()
         self.tap("release")
         self.tap("doRelease")
         expect(self.p.locator(".card")).to_have_count(1)
@@ -621,7 +646,6 @@ class DriverTests(unittest.TestCase):
         self.tap("claim")
         self.tab("basket")
         self.tap("batch")
-        self.p.locator(".basket-card .management summary").click()
         self.tap("release")
         self.tap("doRelease")
         self.tab("pool")

@@ -931,6 +931,11 @@ def test_sign_and_receipt_require_matching_picture_types(monkeypatch):
     assert tms.verify(NO, True, sign_url=sign, receipt_url=sign)["verified"]
     assert not tms.verify(NO, True, sign_url=other, receipt_url=sign)["verified"]
     assert not tms.verify(NO, True, sign_url=sign, receipt_url=other)["verified"]
+    monkeypatch.setattr(tms, "query", lambda *_: {"signed": True, "receipt": None})
+    pending = tms.verify(NO, True, sign_url=sign, receipt_url=sign)
+    assert pending["state"] == "unknown" and pending["signed"] and pending["received"]
+    assert pending["reason"] == "回单要求待核" and not pending["verified"]
+    assert tms.verify(NO, True, sign_url=other, receipt_url=sign)["reason"] != "回单要求待核"
 
 
 def test_original_slip_and_office_selection_offline(monkeypatch):
@@ -1864,7 +1869,10 @@ def test_assisted_proof_and_missing_receipt_identity_require_review(db, source):
     assert call("proof", **payload)["state"] == "review"
     before = next(r for r in call("list")["rows"] if r["no"] == NO)
     assert before["hasProof"] and not before["signed"]
+    assert "receiptReviewOnly" not in before
     with transaction(db) as cur:
+        office = next(r for r in dashboard(cur)["rows"] if r["no"] == NO)
+        assert office["receiptReviewOnly"] is (source in ("no_code", "no_mapping"))
         admin(cur, "retake", dict(no=NO, proofId=pid, version=2, reason="请拍清签名"), "admin", False)
     row = next(r for r in call("list")["rows"] if r["no"] == NO)
     assert row["version"] == 3 and row["retakeReason"] == "请拍清签名" and row["proofState"] == "retake"
@@ -1880,6 +1888,50 @@ def test_assisted_proof_and_missing_receipt_identity_require_review(db, source):
         == "review"
     )
     assert not next(r for r in call("list")["rows"] if r["no"] == NO)["retakeReason"]
+
+
+def test_desk_keeps_receipt_only_review_separate_from_signature_photo_work(db):
+    call = _claimed_with_receipt(db)
+    pid = secrets.token_hex(16)
+    call("proof", id=pid, no=NO, version=2, sign=_paper(NO), receipt=_paper("HR000077"), handover="本人入户")
+
+    with transaction(db) as cur:
+        def task():
+            return next(r for r in dashboard(cur)["rows"] if r["no"] == NO)
+
+        for reason, receipt_only in [
+            ("回单号待核、回单要求待核", True),
+            ("融辉回单要求变化", True),
+            ("回单号不符，请核对后重新拍摄", True),
+            ("条码待核、回单号待核", False),
+            ("这是回单，请先拍签收单", False),
+            ("", False),
+        ]:
+            cur.execute("UPDATE driver_proofs SET state='review',reason=%s WHERE id=%s", (reason, pid))
+            assert task()["receiptReviewOnly"] is receipt_only
+        cur.execute("INSERT INTO daily_sign_ledger(tracking_number,tms_signed) VALUES(%s,1)", (NO,))
+        cur.execute("UPDATE driver_proofs SET state='unknown',reason='请核对融辉轨迹、签收照和回单，未重提' WHERE id=%s", (pid,))
+        tracked = task()
+        assert tracked["signed"] and not tracked["receiptReviewOnly"]
+        cur.execute("UPDATE driver_proofs SET signed_at=NOW() WHERE id=%s", (pid,))
+        confirmed = task()
+        assert confirmed["receiptReviewOnly"] and not confirmed["receiptSent"]
+        cur.execute("UPDATE driver_proofs SET receipt_at=NOW(),reason='回单要求待核' WHERE id=%s", (pid,))
+        assert task()["receiptReviewOnly"]
+        cur.execute("UPDATE driver_proofs SET state='signed',reason='' WHERE id=%s", (pid,))
+        done = task()
+        assert done["receiptSent"] and not done["receiptReviewOnly"]
+        assert done["hasReceipt"] and done["proofId"] == pid
+        assert all(r["no"] != NO for r in driver_rows(cur, 1))
+        # The dashboard uses Beijing's signing day, even if MySQL stores the timestamp in UTC.
+        today = dt.datetime.now(ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+        cur.execute("SET time_zone = '+00:00'")
+        cur.execute("UPDATE driver_proofs SET signed_at=FROM_UNIXTIME(%s) WHERE id=%s", (int(today.timestamp()), pid))
+        assert task()["proofId"] == pid
+        cur.execute("UPDATE driver_proofs SET signed_at=signed_at-INTERVAL 1 SECOND WHERE id=%s", (pid,))
+        assert all(r["no"] != NO for r in dashboard(cur)["rows"])
+        cur.execute("UPDATE arrival_stat_runs SET business_date=%s WHERE run_id='old'", (today.date(),))
+        assert task()["proofId"] == pid
 
 
 def test_print_receipts_are_request_scoped_and_history_is_current_assignment_only(db):
@@ -1929,7 +1981,8 @@ def test_driver_overdue_by_station_date_and_external_signature_do_not_invent_pho
         admin(cur, "settings", {"automatic": False}, "admin", True)
         cur.execute("SELECT warning_minutes FROM driver_settings")
         assert cur.fetchone()["warning_minutes"] == 20  # Obsolete column is neither used nor rewritten.
-    yesterday = now.replace(hour=23, minute=59, second=59) - dt.timedelta(days=1)
+    # The ledger stores whole seconds. Fractional seconds could round up to midnight in MySQL.
+    yesterday = now.replace(hour=23, minute=59, second=59, microsecond=0) - dt.timedelta(days=1)
     for due, active, expected in [
         (None, 1, False), (now + dt.timedelta(days=1), 1, False), (now, 1, False),
         (yesterday, 0, False), (yesterday, 1, True),

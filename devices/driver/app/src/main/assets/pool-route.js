@@ -15,7 +15,6 @@ function orderedPoolCards() {
   if(!groups.length)return '';
   const ranks=new Map(state.poolOrder.ranks.flatMap((keys,i)=>keys.map(key=>[key,i])));
   const ordered=[],unsorted=[],missing=[];
-  searchView={profile:state.profile,key:poolViewKey()};
   for(const group of groups) {
     const head=group[0],rank=ranks.get(poolRankKey(head,head));
     const visible=group.filter(matchesPool);
@@ -26,10 +25,9 @@ function orderedPoolCards() {
   }
   ordered.sort((a,b)=>a.rank-b.rank);
   const card=({head,visible},label)=>{
-    const search=!point(head)&&hasAddress(head)?btn('poolSearch','查地址','link pool-search','search',head.no):'';
     return `<section class="card pool-stop${point(head)?'':' pool-unlocated'}">
-      <div class="row"><h2>${esc(label)} · ${visible.length} 票</h2>${search}</div>
-      <h3>${esc(head.address||'地址待核')}</h3>
+      <div class="row"><h2>${esc(label)} · ${visible.length} 票</h2></div>
+      ${poolAddress(head)}
       ${visible.map(r=>poolBill(r,true)).join('')}</section>`;
   };
   const retry=unsorted.length||missing.length?btn('sortPool','重新排','link','refresh-cw'):'';
@@ -42,12 +40,18 @@ function orderedPoolCards() {
     (missing.length?`<h2 class="pool-rest" tabindex="-1" id="poolMissing">未定位地址 · ${missing.length} 站</h2>`+
       missing.map(e=>card(e,hasAddress(e.head)?pointIssue(e.head):'请联系办公室核对')).join(''):'');
 }
+function poolAddress(r) {
+  if(!hasAddress(r))return '<h3>地址待核</h3>';
+  return `<h3><button type="button" class="pool-search" data-act="poolSearch" data-id="${esc(r.no)}"
+    aria-label="在地图上查看${esc(r.address)}">${ico('map-pin')}<span>${esc(r.address)}</span>${ico('chevron-right',18)}</button></h3>`;
+}
 function searchPoolAddress(id) {
   if(locked||tab!=='pool'||searchView?.profile!==state.profile||searchView.key!==poolViewKey())
     throw Error('待派清单已变化，请重新核对');
-  const head=poolGroups().find(([r])=>r.no===id)?.[0];
-  if(!head||point(head)||!hasAddress(head))throw Error('地址已变化，请重新核对');
-  outside(amapUrl([head]));
+  const head=poolGroups().find(group=>group.some(r=>r.no===id))?.[0];
+  if(!head||!hasAddress(head))throw Error('地址已变化，请重新核对');
+  const url=point(head)?`https://uri.amap.com/marker?position=${head.lng},${head.lat}&src=boyi&callnative=1`:amapUrl([head]);
+  outside(url,'无法查看地址，请检查高德地图或浏览器');
 }
 function startPoolPlan() {
   if(local())throw Error('请登录后使用高德路线排序');

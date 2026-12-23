@@ -80,6 +80,26 @@ public final class DriverRouteTest {
         reject(() -> new Point(111, 27, 1, true));
     }
 
+    private static void placeLookup() {
+        String pin = DriverRoute.placeUri("111.4,27.21", null);
+        check(pin.startsWith("androidamap://viewMap?"));
+        Map<String, String> point = query(pin);
+        check(point.size() == 5 && point.get("poiname").equals("送货点"));
+        check(point.get("lon").equals("111.400000") && point.get("lat").equals("27.210000"));
+        String address = "示例路 A+B & 支路 #12 号";
+        String lookup = DriverRoute.placeUri(null, address);
+        check(lookup.startsWith("androidamap://poi?") && lookup.contains("%20"));
+        Map<String, String> words = query(lookup);
+        check(words.size() == 3 && words.get("keywords").equals(address));
+        reject(() -> DriverRoute.placeUri(null, "  "));
+        reject(() -> DriverRoute.placeUri(null, null));
+        reject(() -> DriverRoute.placeUri("111,27", address));
+        reject(() -> DriverRoute.placeUri("111,27,0", null));
+        reject(() -> DriverRoute.placeUri("27,111", null));
+        reject(() -> DriverRoute.placeUri("111,NaN", null));
+        reject(() -> DriverRoute.placeUri("111,27&x=5", null));
+    }
+
     private static void fixQuality() {
         check(DriverRoute.checkFix(111, 27, 5, 0) == Fix.OK);
         check(DriverRoute.checkFix(111, 27, 100, 20_000) == Fix.OK);
@@ -95,6 +115,7 @@ public final class DriverRouteTest {
     public static void main(String[] args) {
         Locale.setDefault(Locale.FRANCE);  // A comma decimal separator must not change coordinates.
         navigation();
+        placeLookup();
         fixQuality();
         System.out.println("DriverRouteTest passed");
     }

@@ -60,7 +60,7 @@ p{color:var(--text-secondary);margin:10px 0}
 .basket-card input[type=checkbox],.basket-heading input,.print-options input{accent-color:var(--brand-red);flex-shrink:0}
 .basket-card .print-state{min-height:40px;gap:4px 8px;flex-wrap:wrap;margin-bottom:4px}
 .print-state .check{justify-content:flex-start;min-height:44px;min-width:0}
-.print-state .ticket-status{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.print-state .ticket-status{flex-basis:100%;display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .ticket-status .tag{padding:3px 7px;font-size:14px}
 .ticket-status .tag:before{display:none}
 .basket-card>.contact .contact-number{color:var(--brand-red)}
@@ -76,9 +76,8 @@ p{color:var(--text-secondary);margin:10px 0}
 .ticket-actions{margin:12px 0 10px;flex-direction:column}
 .ticket-actions button{flex:1;padding-inline:5px;min-height:50px}
 .ticket-actions .brandBtn{min-height:55px;font-size:19px;flex:auto}
-.basket-card .management{border-top:1px solid var(--line-default)}
-.basket-card .management .history{border:0}
-.basket-card .management .cancel-job{display:flex;width:100%;justify-content:flex-start}
+.print-state .cancel-job{min-height:44px;padding:6px 10px;gap:5px;margin-left:auto;white-space:nowrap;border-color:var(--line-strong)}
+.print-state .cancel-job svg{width:18px;height:18px}
 .basket-card details summary:focus-visible{outline:3px solid var(--focus-strong)}
 @media(max-width:359px){
   .basket-card{padding-inline:11px}
@@ -107,7 +106,9 @@ p{color:var(--text-secondary);margin:10px 0}
 .pool-bill .cargo .tags{margin-top:6px}
 .pool-bill .cargo .cargo-goods{margin-top:6px;padding-top:6px}
 .pool-tools+.search{margin-top:8px}
-.pool-stop .pool-search{flex:none}
+.pool-search{width:100%;text-align:left;font:inherit;letter-spacing:inherit;justify-content:flex-start;border:0;padding:5px 0;gap:6px;min-height:48px}
+.pool-search span{min-width:0;flex:1}
+.pool-search svg{color:var(--brand-red)}
 .pool-day{margin:14px 2px 9px}
 .pool-day.overdue{color:var(--status-danger)}
 .pool-rest{justify-content:space-between;flex-wrap:wrap;margin:16px 0 10px}
@@ -214,10 +215,10 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 .contact+.contact {border-top:1px solid var(--line-default)}
 .contact-number {font-size:18px;font-weight:650;padding-inline:0}
 .problems{margin-top:10px;border-top:1px solid var(--line-default)}
-.problems summary,.management summary{cursor:pointer;list-style:none;min-height:48px;display:flex;align-items:center;gap:8px;color:var(--text-secondary);font-weight:550}
-.problems summary::-webkit-details-marker,.management summary::-webkit-details-marker{display:none}
-.problems summary span,.management summary span{margin-left:auto}
-.problems[open] summary span,.management[open] summary span{transform:rotate(180deg)}
+.problems summary{cursor:pointer;list-style:none;min-height:48px;display:flex;align-items:center;gap:8px;color:var(--text-secondary);font-weight:550}
+.problems summary::-webkit-details-marker{display:none}
+.problems summary span{margin-left:auto}
+.problems[open] summary span{transform:rotate(180deg)}
 .has-problems summary{color:var(--status-warn-text);font-weight:700}
 .problems article{background:var(--bg-subtle);border-radius:var(--r-control);padding:12px;margin-bottom:8px;white-space:normal}
 .problems article div{margin-top:4px;white-space:pre-line}

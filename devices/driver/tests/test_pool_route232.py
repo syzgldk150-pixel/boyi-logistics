@@ -202,10 +202,10 @@ class PoolRouteTests(unittest.TestCase):
         expect(self.p.locator("#poolMissing")).to_be_focused()
         self.assertGreaterEqual(self.p.locator("#poolMissing").bounding_box()["y"], 59)
         self.snap("pool-unlocated")
-        self.tap("poolSearch")
+        self.p.locator(".pool-unlocated [data-act=poolSearch]").first.click()
         self.assertIn("/search?keyword=测试街道 41 号", self.p.evaluate("mock.search[0]"))
         self.p.evaluate("find('T0041').owner='me'")
-        self.tap("poolSearch")
+        self.p.locator(".pool-unlocated [data-act=poolSearch]").first.click()
         self.assertEqual(self.p.evaluate("mock.search.length"), 1)
         self.assertNotIn("测试街道", self.p.evaluate("localStorage.getItem('runV2')"))
 
@@ -243,6 +243,53 @@ class PoolRouteTests(unittest.TestCase):
         expect(self.p.locator('[data-act="map"]')).to_have_count(0)
         self.tab("pool")
         self.planned(1)
+
+    def test_pool_address_opens_marker_or_search_without_claim_or_navigation(self):
+        self.load(3, 1, 0)
+        self.p.evaluate("""()=>{
+          state.rows[1].address='示例路 A+B & 支路 #12 号';
+          state.rows[2].address='地址待核';
+          Driver.open=url=>{mock.search.push(url);return true};
+          render();
+        }""")
+        addresses = self.p.locator("#cards h3 .pool-search")
+        expect(addresses).to_have_count(2)
+        self.snap("pool-address")
+        addresses.first.click()
+        self.assertTrue(self.p.evaluate("""()=>{
+          const r=state.rows[0],url=new URL(mock.search[0]);
+          return url.origin==='https://uri.amap.com' && url.pathname==='/marker' &&
+            url.searchParams.get('position')===[r.lng,r.lat].join(',') &&
+            [...url.searchParams.keys()].join()==='position,src,callnative';
+        }"""))
+        addresses.last.click()
+        self.assertTrue(self.p.evaluate("""()=>{
+          const url=new URL(mock.search[1]);
+          return url.pathname==='/search' && url.searchParams.get('keyword')===state.rows[1].address &&
+            [...url.searchParams.keys()].join()==='keyword,city,src,callnative';
+        }"""))
+        self.assertTrue(self.p.evaluate("""tab==='pool'&&!own().length&&!mock.opens.length&&
+          !mock.calls.length&&!mock.locations.length&&!mock.lookups.length&&!trip().pick"""))
+        self.p.evaluate("state.rows[0].address='示例地址已更新'")
+        addresses.first.click()
+        expect(self.p.locator("#notice")).to_contain_text("待派清单已变化")
+        self.assertEqual(self.p.evaluate("mock.search.length"), 2)
+        self.p.evaluate("Driver.open=()=>false")
+        addresses.first.click()
+        expect(self.p.locator("#notice")).to_contain_text("无法查看地址")
+
+    def test_address_conflict_under_filter_searches_instead_of_opening_a_wrong_pin(self):
+        self.load(3, 3, 0)
+        self.p.evaluate("()=>{state.rows[1].lng=state.rows[0].lng;render()}")
+        self.p.fill("#query", "T0002")
+        self.tap("poolSearch")
+        self.assertIn("/search?keyword=测试街道 2 号", self.p.evaluate("mock.search[0]"))
+        self.p.fill("#query", "")
+        self.tap("sortPool")
+        self.planned(1)
+        self.p.locator(".pool-stop:not(.pool-unlocated) .pool-search").click()
+        self.assertIn("/marker?position=", self.p.evaluate("mock.search[1]"))
+        self.assertTrue(self.p.evaluate("!own().length&&!mock.opens.length"))
 
     def test_unresolved_and_conflicting_pins_never_enter_the_matrix(self):
         self.load(6, 5, 0)

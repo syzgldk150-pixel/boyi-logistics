@@ -137,6 +137,8 @@ def test_driver_desk(app, browser):
                     ],
                 }
             )
+        if path.endswith("/sign-thumb/mock-photo"):
+            return route.fulfill(content_type="image/jpeg", body=base64.b64decode(_sample_image().split(",")[1]))
         if path.endswith("/proof/mock-photo"):
             return route.fulfill(json={"images": []})
         if path.endswith("/settings"):
@@ -281,7 +283,7 @@ def test_driver_desk(app, browser):
         page.get_by_text("确认分配").click()
         page.locator("#dd-dialog").wait_for(state="hidden")
         assert calls == [dict(no=row["no"], version=2, driver=0)]
-        page.get_by_text("查看照片", exact=True).click()
+        page.get_by_text("查看详情", exact=True).click()
         page.get_by_text("需要回单 · H00000006832", exact=False).wait_for()
         page.get_by_text("要求重拍", exact=True).click()
         page.locator("#dd-retakeReason").fill("漏拍签名")

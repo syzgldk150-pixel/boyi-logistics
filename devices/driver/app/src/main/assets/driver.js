@@ -235,14 +235,11 @@ function reminders(r) {
 function senderInfo(r,manage=false) {
   if(!mine(r))return '';
   const history=btn('history','拨号、异常、打印及签收记录','history link wide','clock',r.no);
-  const controls=manage?`<details class="management" data-bill="${esc(r.no)}">
-    <summary>${ico('clipboard',19)}操作记录与接单管理<span>${ico('chevron-down',20)}</span></summary>
-    ${history}${releaseButton(r)}</details>`:history;
   return `<details class="problems sender" data-bill="${esc(r.no)}">
     <summary>${ico('users',19)}${manage?'发货方及运单详情':'发货人及发货网点'}<span>${ico('chevron-down',20)}</span></summary>
     ${contactRows(r,['sender','senderSite'])}
   </details>
-  ${controls}`;
+  ${history}`;
 }
 async function showHistory(r) {
   if(!r||!mine(r))throw Error('请同步后查看本人已接的运单');
@@ -264,10 +261,10 @@ function weightText(r) {
 function detailWarning(r) {
   return r.detailError?'<p class="warning">融辉详情读取失败，请核实后再收款。</p>':'';
 }
-function info(r,showAddress=true) {
+function info(r,addressHtml=`<h3>${esc(r.address||'地址待核')}</h3>`) {
   return `<div class="cargo">
     <div class="cargo-id"><span>运单号 <bdi>${esc(r.no)}</bdi></span>${arrive(r)}</div>
-    ${showAddress?`<h3>${esc(r.address||'地址待核')}</h3>`:''}
+    ${addressHtml}
     ${contactRows(r)}
     <div class="cargo-count">${quantity(r)}</div>
     ${charges(r)}${reminders(r)}
@@ -278,12 +275,18 @@ function info(r,showAddress=true) {
   </div>`;
 }
 const printing = r => r.print==='sending';
+function releaseBlock(r) {
+  if(!r||!mine(r))return '接单状态已变化';
+  if(delivered(r)||toRetake(r)||laterPhoto(r))return printText(r);
+  if(waitingReport(r))return '请先同步联系异常';
+  if(printCheck(r))return '请先核对打印结果';
+  if(printing(r))return '打印结束后可取消';
+  return '';
+}
 function releaseButton(r,scan=false) {
-  if (!mine(r)||delivered(r)||toRetake(r)||laterPhoto(r)) return '';
-  if (waitingReport(r))return '<span class="minor">联系异常待传</span>';
-  if (printCheck(r))return '<span class="minor">打印结果待核</span>';
-  if (printing(r)) return '<span class="minor">打印结束后可取消</span>';
-  return btn('release',scan?'撤销本次接单':'取消接单','link cancel-job','corner-up-left',r.no);
+  const block=releaseBlock(r);
+  if(block)return scan||waitingReport(r)||printCheck(r)||printing(r)?`<span class="minor">${esc(block)}</span>`:'';
+  return btn('release',scan?'撤销本次接单':'取消接单',scan?'link cancel-job':'cancel-job','corner-up-left',r.no);
 }
 function title(text,side='') {return `<div class="row heading"><h1>${text}</h1>${side}</div>`;}
 function stopTicket(r) {
@@ -360,7 +363,7 @@ function matchesPool(r) {
     [r.address,r.no,r.goods,r.recipient,r.phoneHint].join(' ').toUpperCase().includes(query.trim().toUpperCase());
 }
 function poolBill(r,grouped=false) {
-  return `<section class="${grouped?'pool-bill':'card'}">${info(r,!grouped)}<div class="actions">
+  return `<section class="${grouped?'pool-bill':'card'}">${info(r,grouped?'':poolAddress(r))}<div class="actions">
     ${btn('claim','接单','primary wide','inbox',r.no)}</div></section>`;
 }
 function duePoolCards(today) {
@@ -379,6 +382,7 @@ function duePoolCards(today) {
     section(groups.outside,'未列入本次应签');
 }
 function listCards() {
+  searchView={profile:state.profile,key:poolViewKey()};
   const today=stationDay();
   const html=state.poolOrder?.day===today?orderedPoolCards():duePoolCards(today);
   return html||'<section class="card empty">没有符合条件的待派单</section>';
@@ -428,7 +432,8 @@ function basketHeader(r) {
   const mark=first||repeat?`<label class="check">
     <input type="checkbox" data-${first?'pick':'reprint'}="${esc(r.no)}" ${checked?'checked':''}
       aria-label="${first?'选中打印':'选中补打'} ${esc(r.no)}">${bill}</label>`:bill;
-  return `<div class="cargo-id print-state">${mark}<div class="ticket-status">${status}${arrive(r)}</div></div>`;
+  return `<div class="cargo-id print-state">${mark}${releaseButton(r)}
+    <div class="ticket-status">${status}${arrive(r)}</div></div>`;
 }
 function basketActions(r) {
   if(delivered(r))return printCheck(r)?'<p class="minor">打印结果待核，请同步后查看。</p>':'';
@@ -578,9 +583,9 @@ function go(t,view='all') {
   if (t==='more') refreshProfile();
   else profileSummary=null;
 }
-function outside(url) {
+function outside(url,error='请在手机上检查地图或拨号应用') {
   const opened=!!window.Driver?.open(url);
-  if (!opened) flash('请在手机上检查地图或拨号应用',true);
+  if (!opened) flash(error,true);
   return opened;
 }
 async function transact(action,rows,reprint=false,reason='',batch=null) {
@@ -717,7 +722,8 @@ async function handle(action,id,card) {
       break;
     }
     case 'release': {
-      if(!r||!mine(r)||delivered(r)||toRetake(r)||laterPhoto(r)||waitingReport(r)||printCheck(r)||printing(r))throw Error('请同步核对该票的签收和打印状态');
+      const block=releaseBlock(r);
+      if(block)throw Error(block+'，暂时不能取消接单');
       modal('确认取消接单？',`<h3>${esc(r.no)}</h3><p>${esc(r.recipient)} · ${esc(r.address)}</p>
         <p>取消后回到公共待派，其他司机可以接单。${r.print==='waiting'?'同时撤回还在排队的打印任务。':r.print?'请把已打印的纸单交回办公室。':''}</p>
         <div class="actions">${btn('close','保留接单')}${btn('doRelease','确认取消','primary','',id)}</div>`);
@@ -725,7 +731,7 @@ async function handle(action,id,card) {
       break;
     }
     case 'doRelease': {
-      if(!r||!mine(r)||delivered(r)||toRetake(r)||laterPhoto(r)||waitingReport(r)||printCheck(r)||printing(r)||
+      if(releaseBlock(r)||
          sheet.querySelector('[data-act=doRelease]')?.dataset.stamp!==printStamp(r))throw Error('货物状态已变，请同步核对');
       await transact('release',[r]);sheet.close();chosen?.delete(id);road=null;
       if (order===id) {order='';localStorage.removeItem('first');}

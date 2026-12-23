@@ -5,7 +5,7 @@
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const button=(id,text,style='ghost-btn',no='')=>`<button type="button" class="${style}" data-dd="${id}" data-no="${esc(no)}">${esc(text)}</button>`;
   const field=(label,id,value='',type='text')=>`<label>${label}<input type="${type}" id="dd-${id}" value="${esc(value)}" autocomplete="off"></label>`;
-  const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'未打印'};
+  const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'打印失败'};
   const proof={retake:'待司机重拍',pilot:'试跑待核',review:'人工核对',checked:'试跑已核',ready:'待提交',sending:'提交中',verify:'回查中',unknown:'结果待核',signed:'已核实'};
   const actions={contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'接单',problem:'问题件审核',problem_result:'问题件回查',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
   const canPublish=$('#dd').dataset.publish==='1';
@@ -15,9 +15,27 @@
   const options=()=>data.drivers.map(d=>`<option value="${d.id}">${esc(d.name)}${d.bound?' · 已登录':''}</option>`).join('');
   const late=r=>r.overdue===true;
   const checkMoney=r=>!r.signed&&[r.pay,r.cod].some(v=>!/^0+(?:\.0+)?$/.test(String(v??'').trim()));
-  const abnormal=r=>r.issue||r.retakeReason||r.reason||r.printReason||['unknown','review'].includes(r.proofState)||['unknown','failed'].includes(r.print);
+  // Only active driver issues and uploads needing intervention belong here.
+  // A normal photo in automatic submission, or a printer error, needs no photo review.
+  const exceptionTypes={
+    '司机上报':r=>!r.signed&&!!r.issue,
+    '需重拍':r=>!r.signed&&(!!r.retakeReason||r.proofState==='retake'),
+    '待核照片':r=>!!r.proofId&&!r.receiptReviewOnly&&['pilot','review','unknown'].includes(r.proofState),
+  };
+  const abnormal=r=>Object.values(exceptionTypes).some(matches=>matches(r));
+  let exceptionFilter='全部异常';
+  function filterExceptions(rows) {
+    const group=$('#dd-exceptions');
+    group.hidden=active!=='异常';
+    if(group.hidden){group.replaceChildren();return rows;}
+    const choices={'全部异常':()=>true,...exceptionTypes};
+    group.innerHTML=Object.keys(choices).map(name=>
+      `<button type="button" data-dd="exception" data-no="${name}" aria-pressed="${name===exceptionFilter}">${name} ${rows.filter(choices[name]).length}</button>`
+    ).join('');
+    return rows.filter(choices[exceptionFilter]);
+  }
   const tabs={'全部':()=>true,'待接单':r=>!r.driverId,'派送中':r=>r.driverId&&!r.proof&&!r.issue,'应签未签':r=>r.r13&&!r.signed,
-    '逾期未签':late,'收款核实':checkMoney,'打印异常':r=>['unknown','failed'].includes(r.print),'需重拍':r=>!!r.retakeReason,'待核照片':r=>r.proofId&&r.proofState!=='signed','异常':abnormal,'已签收':r=>r.signed};
+    '逾期未签':late,'收款核实':checkMoney,'打印异常':r=>['unknown','failed'].includes(r.print),'异常':abnormal,'已签收':r=>r.signed};
   async function request(action,payload) {
     const headers={'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'};
     if(action==='printer-test'||action==='printer-save')headers['X-Browser-Request-UUID']=payload.requestId||crypto.randomUUID();
@@ -27,22 +45,69 @@
     if(!resp.ok||result.error)throw Error(result.error||result.message||'请求失败，请刷新后核对');
     return result;
   }
+  const photoLabels={sign:'签收联',receipt:'回单'};
+  const hasPhoto=(r,kind)=>r?.proofId&&(kind==='sign'||r.hasReceipt===true);
+  function photoButton(r,kind) {
+    const label=photoLabels[kind];
+    if(!hasPhoto(r,kind))return `<span class="dd-no-photo" role="img" aria-label="未上传${label}">—</span>`;
+    return `<button type="button" class="dd-thumbnail" data-dd="${kind}" data-no="${esc(r.no)}"
+      aria-label="放大查看 ${esc(r.no)} 的${label}">
+      <img src="${base}${kind}-thumb/${encodeURIComponent(r.proofId)}" alt="" decoding="async" loading="lazy">
+    </button>`;
+  }
+  $('#dd-body').addEventListener('error',event=>{
+    const thumb=event.target.closest('.dd-thumbnail');
+    if(!thumb)return;
+    thumb.textContent='预览失败';
+    thumb.setAttribute('aria-label','预览失败，点击查看 '+thumb.dataset.no+' 的'+photoLabels[thumb.dataset.dd]+'原图');
+    thumb.title='点击查看原图';
+  },true);
+  function showPhoto(no,kind) {
+    const label=photoLabels[kind];
+    const row=data.rows.find(r=>r.no===no);
+    if(!hasPhoto(row,kind))throw Error(label+'照片已变化，请刷新核对。');
+    modal(label+' · '+no,`<div class="dd-photo-view"><p role="status">正在读取${label}…</p></div>`);
+    const view=$('#dd-content .dd-photo-view');
+    const image=new Image();
+    image.alt='运单 '+no+' 的'+label;
+    image.onload=()=>{if(view.isConnected&&box.open)view.replaceChildren(image);};
+    image.onerror=()=>{if(view.isConnected&&box.open)view.firstChild.textContent=label+'读取失败，请关闭后刷新重试。';};
+    image.src=base+kind+'-photo/'+encodeURIComponent(row.proofId);
+  }
   function render() {
     if(!data)return;
     const term=filter.elements.query.value.trim().toUpperCase(),driver=filter.elements.driver.value;
     const all=data.rows.filter(r=>(!driver||String(r.driverId)===driver)&&[r.no,r.address,r.goods,r.recipient].join(' ').toUpperCase().includes(term));
     $('#dd-tabs').innerHTML=((data.reports||[]).length?button('reports','司机问题件 '+data.reports.length,'dd-warn'):'')+((data.inbox||[]).length?button('inbox','待认单 '+data.inbox.length,'dd-warn'):'')+Object.keys(tabs).map(k=>`<button type="button" data-dd="filter" data-no="${k}" aria-pressed="${k===active}">${k} ${all.filter(tabs[k]).length}</button>`).join('');
-    const rows=all.filter(tabs[active]).sort((a,b)=>Number(late(b))-Number(late(a))||(a.due||'末').localeCompare(b.due||'末'));
-    const cols=['运单 / 到货日','货物与收货地址','到货件数','司机','签收联','签收进度','应签时间','操作'];
-    $('#dd-body').innerHTML=rows.length?`<table><thead><tr>${cols.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>{
-      const fields=[esc(r.no)+`<small>${esc(r.date)}</small>`,esc(r.goods)+`<small>${esc(r.address)}</small>`,
-        `${r.arrived??'—'} / ${r.total??'—'}${!r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''}`,
-        esc(r.name||'待接单')+`<small>本单拨号 ${esc(r.dialCount??'待核')} 次</small>`,print[r.print]||'待打印',
-        `<span class="${abnormal(r)?'dd-warn':r.signed?'dd-good':''}">${esc(r.issue||(r.signed?'已签收':proof[r.proofState]||(r.driverId?'派送中':'待派')))}</span><small>${esc(r.retakeReason||r.reason||r.printReason)}</small>`,
-        `<span class="${late(r)?'dd-warn':''}">${esc(r.due||(r.r13?'待核时间':'—'))}</span>`,
-        button('detail',r.proofId?'查看照片':'查看详情','dd-text',r.no)];
-      return `<tr>${fields.map((v,i)=>`<td data-label="${cols[i]}"><div>${v}</div></td>`).join('')}</tr>`;
-    }).join('')}</tbody></table>`:'<div class="dd-empty">当前筛选条件下没有运单</div>';
+    const rows=filterExceptions(all.filter(tabs[active])).sort((a,b)=>Number(late(b))-Number(late(a))||(a.due||'末').localeCompare(b.due||'末'));
+    const cols=[
+      ['bill','运单 / 到货日'],['cargo','货物与收货地址'],['pieces','到货件数'],['driver','司机'],
+      ['sign',photoLabels.sign],['receipt',photoLabels.receipt],['progress','签收进度'],['due','应签时间'],['action','操作'],
+    ];
+    const compactHeadings={bill:'运单与货物',pieces:'件数 / 司机',progress:'进度 / 应签时间'};
+    const heading=(key,label)=>compactHeadings[key]
+      ?`<span class="dd-wide-heading">${label}</span><span class="dd-compact-heading">${compactHeadings[key]}</span>`:label;
+    const line=(value,tag='span',style='')=>`<${tag} class="${style}" title="${esc(value)}">${esc(value)}</${tag}>`;
+    const note=value=>value?line(value,'small'):'';
+    $('#dd-body').innerHTML=rows.length?`<table class="customer-service-table" aria-label="派送运单">
+      <thead><tr>${cols.map(([key,label])=>`<th scope="col" class="dd-${key}">${heading(key,label)}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map(r=>{
+        const progress=r.signed?'已签收':r.issue||(r.receiptReviewOnly?'回单待核':proof[r.proofState])||(r.driverId?'派送中':'待派');
+        const signError=abnormal(r);
+        const fields=[
+          line(r.no)+note(r.date),
+          line(r.goods||'—')+note(r.address),
+          `<span>${esc(r.arrived??'—')} / ${esc(r.total??'—')}</span>${!r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''}`,
+          line(r.name||'待接单')+note(`本单拨号 ${r.dialCount??'待核'} 次`),
+          photoButton(r,'sign'),photoButton(r,'receipt'),
+          line(progress,'span',r.signed?'dd-good':signError?'dd-warn':'')+
+            (r.signed&&signError?line('签收照待核','small','dd-warn'):
+              r.receiptReviewOnly?note(r.signed?'回单待核':''):note(r.retakeReason||r.reason)),
+          line(r.due||(r.r13?'待核时间':'—'),'span',late(r)?'dd-warn':''),
+          button('detail','查看详情','dd-text customer-service-row-btn',r.no),
+        ];
+        return `<tr>${cols.map(([key,label],i)=>`<td class="dd-${key}" data-label="${label}"><div>${fields[i]}</div></td>`).join('')}</tr>`;
+      }).join('')}</tbody></table>`:'<div class="dd-empty">当前筛选条件下没有运单</div>';
   }
   async function refresh() {
     if(loading||box.open)return;
@@ -56,11 +121,14 @@
       data=result;
       const driver=filter.elements.driver,old=driver.value;
       driver.innerHTML='<option value="">全部司机</option>'+options();driver.value=old;
-      $('#dd-sync').textContent=`${data.automatic?'正常单自动提交':'试跑核对'} · 到货 ${data.arrival} · 应签 ${data.r13} · 每分钟刷新`;
+      $('#dd-sync').innerHTML=`<span>${data.automatic?'正常单自动提交':'试跑核对'} · 每分钟刷新</span>
+        <span>到货 ${esc(data.arrival)}</span><span>应签 ${esc(data.r13)}</span>`;
       render();
     } catch(e){
       data=null;
       $('#dd-tabs').replaceChildren();
+      $('#dd-exceptions').hidden=true;
+      $('#dd-exceptions').replaceChildren();
       $('#dd-body').replaceChildren();
       filter.elements.driver.innerHTML='<option value="">全部司机</option>';
       const reason=e.name==='TimeoutError'?'请求超时，请刷新重试。':
@@ -113,126 +181,127 @@
     const panel=$('#dd-printer'),general=$('#dd-general');
     if(!panel)return;
     const tab=$('#dd-printer-tab'),other=$('#dd-general-tab'),fields=panel.querySelector('fieldset');
-    const host=$('#dd-print-host'),select=$('#dd-print-name'),status=$('#dd-print-status');
-    const detect=$('#dd-print-detect'),save=$('#dd-print-save'),test=$('#dd-print-test'),reload=$('#dd-print-reload');
-    let saved,generation=0,ready=false,pending=false;
+    const list=$('#dd-print-name'),status=$('#dd-print-status');
+    const save=$('#dd-print-save'),test=$('#dd-print-test'),reload=$('#dd-print-reload');
+    let saved,generation=0,pending=false;
     const current=id=>id===generation&&panel.isConnected&&box.open;
+    // The station owns the connection. Keep full queue names for exact matching only.
+    const label=name=>name.replace(/^\\\\[^\\]+\\/,'');
+    const virtual=new Set(['导出为WPS PDF','OneNote (Desktop)','Microsoft XPS Document Writer','Microsoft Print to PDF','Fax']);
+    const selected=()=>list.querySelector('input:checked')?.value;
     function tell(message,tone='') {
       status.textContent=message;
       status.className=tone;
     }
     function buttons() {
-      test.disabled=pending||!ready||!select.value;
-      save.disabled=test.disabled||(saved.source==='saved'&&host.value.trim()===saved.host&&select.value===saved.printer);
-    }
-    function clear() {
-      generation++;
-      ready=false;
-      host.removeAttribute('aria-invalid');
-      window.BoyiFeedback.buttonBusy(detect,false);
-      select.replaceChildren(new Option('请先检测连接',''));
-      select.disabled=true;
-      buttons();
-      tell('请检测连接，获取这台电脑的打印机。');
+      test.disabled=pending||fields.disabled||!selected();
+      save.disabled=test.disabled||(saved.source==='saved'&&selected()===saved.printer);
     }
     function apply(config) {
       if(typeof config?.host!=='string'||typeof config.printer!=='string'||!config.printer||
           !['default','saved'].includes(config.source)||typeof config.revision!=='string'||!/^[0-9a-f]{32}$/.test(config.revision))
-        throw Error('打印设置不完整，请重新读取。');
+        throw Error('打印设置不完整，请重新获取。');
       saved=config;
-      host.value=config.host;
-      const label=config.source==='default'?'沿用原设置 ':'当前设置 ';
-      $('#dd-print-current').textContent=config.host?label+config.printer+' · '+config.host:'尚未设置门店打印电脑';
     }
-    const failure=error=>error.name==='TimeoutError'?'请求超时，请检查连接。':
-      error instanceof TypeError||error instanceof SyntaxError?'网络或响应异常，请检查连接。':error.message;
+    function markDefault() {
+      list.querySelector('#dd-print-current')?.remove();
+      const active=Array.from(list.querySelectorAll('input')).find(item=>item.value===saved.printer);
+      if(!active)return;
+      const badge=document.createElement('span');
+      badge.id='dd-print-current';
+      badge.textContent='当前默认';
+      active.parentElement.append(badge);
+    }
+    function showPrinters(printers) {
+      if(!Array.isArray(printers)||printers.some(n=>typeof n!=='string'||!label(n).trim()))
+        throw Error('打印机列表不完整，请重新获取。');
+      printers=printers.filter(name=>!virtual.has(label(name)));
+      if(!printers.length)throw Error('未找到可用的签收联打印机，请检查门店电脑上的打印机。');
+      const counts=new Map();
+      for(const name of printers)counts.set(label(name),(counts.get(label(name))||0)+1);
+      for(const name of new Set(printers)){
+        const row=document.createElement('label'),radio=document.createElement('input'),text=document.createElement('span');
+        radio.type='radio';
+        radio.name='dd-printer';
+        radio.value=name;
+        radio.disabled=counts.get(label(name))>1;
+        radio.checked=!radio.disabled&&saved.printer===name;
+        text.textContent=label(name)+(radio.disabled?'（同名，无法选择）':'');
+        row.append(radio,text);
+        if(radio.checked)list.prepend(row);
+        else list.append(row);
+      }
+      markDefault();
+      fields.hidden=fields.disabled=false;
+      save.hidden=test.hidden=false;
+      buttons();
+      if(counts.size!==printers.length){
+        tell('有同名打印机，请联系管理员区分名称。','dd-warn');
+        reload.hidden=false;
+      } else if(!selected()){
+        tell('原默认打印机「'+label(saved.printer)+'」不可用，请重新选择。','dd-warn');
+        reload.hidden=false;
+      } else tell('');
+    }
+    function failure(error) {
+      if(error.name==='TimeoutError')return '请求超时，请检查连接。';
+      if(error instanceof TypeError||error instanceof SyntaxError)return '网络或响应异常，请检查连接。';
+      if(/C-Lodop|Tailscale/i.test(error.message))return '无法连接门店打印服务，请确认门店电脑已开机。';
+      return error.message;
+    }
     async function load() {
+      if(pending)return;
       const id=++generation;
-      reload.hidden=true;
+      reload.hidden=fields.disabled=fields.hidden=save.hidden=test.hidden=true;
+      list.replaceChildren();
+      buttons();
       tell('正在读取打印设置…');
       try {
         const result=await request('printer-read',{});
         if(!current(id))return;
         apply(result);
-        fields.disabled=false;
-        if(saved.host)scan();
-        else tell('填写门店电脑地址后，点击「检测连接」。');
+        if(!saved.host)throw Error('门店打印服务尚未开通，请联系管理员。');
+        tell('正在获取打印机…');
+        const reply=await request('printer-detect',{host:saved.host});
+        if(current(id))showPrinters(reply?.printers);
       } catch(error) {
         if(!current(id))return;
         tell(failure(error),'dd-warn');
         reload.hidden=false;
       }
     }
-    async function scan() {
-      if(detect.disabled||fields.disabled)return;
-      const address=host.value.trim(),previous=select.value;
-      clear();
-      const id=generation,parts=address.split('.');
-      if(parts.length!==4||parts[0]!=='100'||!parts.every(s=>/^(0|[1-9]\d{0,2})$/.test(s)&&Number(s)<256)||
-          Number(parts[1])<64||Number(parts[1])>127) {
-        host.setAttribute('aria-invalid','true');
-        tell('请输入有效的 Tailscale IPv4 地址，不含端口。','dd-warn');
-        host.focus();
-        return;
-      }
-      window.BoyiFeedback.buttonBusy(detect,true,'检测中…');
-      tell('正在连接门店电脑…');
-      try {
-        const {printers}=await request('printer-detect',{host:address});
-        if(!current(id))return;
-        if(!Array.isArray(printers)||printers.some(n=>typeof n!=='string'||!n.trim()))
-          throw Error('打印机列表不完整，请重新检测。');
-        if(!printers.length)throw Error('打印服务在线，未找到打印机。请检查门店电脑的打印机设置。');
-        const counts=new Map();
-        for(const name of printers)counts.set(name,(counts.get(name)||0)+1);
-        const choices=[...counts].map(([name,n])=>{
-          const option=new Option(n>1?name+'（同名，无法选择）':name,name);
-          option.disabled=n>1;
-          return option;
-        });
-        select.replaceChildren(new Option('请选择打印机',''),...choices);
-        const preferred=previous||(saved.host===address?saved.printer:'');
-        select.value=counts.get(preferred)===1?preferred:'';
-        ready=choices.some(option=>!option.disabled);
-        select.disabled=!ready;
-        buttons();
-        if(!ready)tell('所有打印机都存在同名，请在门店电脑区分名称后重新检测。','dd-warn');
-        else if(counts.size!==printers.length)tell('同名打印机已禁用，请选择名称唯一的打印机。','dd-warn');
-        else if(preferred&&!select.value)tell('打印服务在线，未找到原打印机。请重新选择。','dd-warn');
-        else tell('打印服务在线 · 找到 '+printers.length+' 台打印机','dd-good');
-      } catch(error) {
-        if(current(id))tell(failure(error),'dd-warn');
-      } finally {
-        if(current(id))window.BoyiFeedback.buttonBusy(detect,false);
-      }
-    }
     async function write(isTest) {
       const trigger=isTest?test:save;
-      if(pending||trigger.disabled||!ready)return;
-      const id=generation,target={host:host.value.trim(),printer:select.value};
+      if(pending||trigger.disabled||!selected())return;
+      const id=generation,target={host:saved.host,printer:selected()};
       pending=fields.disabled=other.disabled=reload.disabled=true;
       window.BoyiFeedback.buttonBusy(trigger,true,isTest?'发送中…':'保存中…');
       buttons();
-      tell(isTest?'正在发送一张测试页…':'正在复核打印机并保存…');
+      tell(isTest?'正在发送一张测试页…':'正在设置默认打印机…');
       try {
         const reply=isTest?await request('printer-test',{...target,requestId:crypto.randomUUID()}):
           await request('printer-save',{...target,revision:saved.revision});
         if(!current(id))return;
         if(isTest){
           const queued=reply?.state==='queued';
-          tell(queued?'测试页已发送至 '+target.printer+'，请核对出纸。':reply?.reason||'打印结果不明，请先核对出纸，勿重复打印。',queued?'dd-good':'dd-warn');
+          tell(queued?'测试页已发送至「'+label(target.printer)+'」，请核对出纸。':reply?.reason||'打印结果不明，请先核对出纸，勿重复打印。',queued?'dd-good':'dd-warn');
         } else {
-          if(reply?.host!==target.host||reply.printer!==target.printer||reply.source!=='saved')throw Error('保存结果不一致，请重新读取。');
+          if(reply?.host!==target.host||reply.printer!==target.printer||reply.source!=='saved')throw Error('保存结果不一致，请重新获取。');
           apply(reply);
+          markDefault();
           reload.hidden=true;
-          tell('已保存，司机下次打印将使用这台打印机。','dd-good');
+          tell('已设为默认，司机下次打印签收联时生效。','dd-good');
         }
       } catch(error) {
         if(!current(id))return;
         const uncertain=error.name==='TimeoutError'||error instanceof TypeError||error instanceof SyntaxError;
-        const advice=isTest?' 未自动重试，请先核对出纸。':' 请重新读取后核对。';
+        const advice=isTest?' 未自动重试，请先核对出纸。':' 请重新获取后核对。';
         tell(failure(error)+(uncertain?advice:''),'dd-warn');
-        if(!isTest)reload.hidden=false;
+        if(!isTest){
+          list.replaceChildren();
+          fields.hidden=save.hidden=test.hidden=true;
+          reload.hidden=false;
+        }
       } finally {
         if(current(id)){
           pending=fields.disabled=other.disabled=reload.disabled=false;
@@ -252,14 +321,8 @@
     }
     tab.onclick=()=>switchTo(true);
     other.onclick=()=>switchTo(false);
-    reload.onclick=()=>{clear();fields.disabled=true;$('#dd-print-current').textContent='';load();};
-    host.oninput=clear;
-    host.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&!e.repeat)scan();};
-    detect.onclick=scan;
-    select.onchange=()=>{
-      buttons();
-      tell(!select.value?'请选择打印机。':save.disabled?'当前使用 '+select.value:'已选 '+select.value+'，保存后生效。');
-    };
+    reload.onclick=load;
+    list.onchange=()=>{buttons();tell('');};
     save.onclick=()=>write(false);
     test.onclick=()=>write(true);
   }
@@ -380,7 +443,9 @@
     modal(no,`<p>派送司机 ${esc(r.name||'待接单')} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${r.total??'—'} 件，已到 ${r.arrived??'—'} 件</p>
       <p>收货人 ${esc(r.recipient||'待核')} · ${esc(r.phone||r.phoneHint||'电话待核')}<br>${esc(r.address)}</p>
       <p>结算重量 ${r.weight==null?'待核':esc(r.weight)+' kg'} · 到付运费 ${amount(r.pay)} · 代收货款 ${amount(r.cod)}</p>
-      <p>${esc(r.retakeReason||r.reason||r.issue||r.printReason)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 接单时未到齐':''}</p>
+      <p>签收联打印 ${esc(print[r.print]||'待打印')}${r.printReason?' · '+esc(r.printReason):''}</p>
+      <p>${esc(r.retakeReason||r.reason||r.issue)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 接单时未到齐':''}</p>
+      ${r.receiptReviewOnly?'<p>回单由办公室单独核实。</p>':''}
       ${pictures.map((src,i)=>`<img alt="${i?'回单':'签收单'}" src="${esc(src)}">`).join('')}
       ${edit?`<div class="dd-actions">${r.proofId&&r.proofState==='pilot'?button('checked','试跑核对通过','primary-btn'):''}
       ${r.proofId&&!['ready','sending','signed','verify'].includes(r.proofState)?button('verify','只回查融辉'):''}
@@ -410,7 +475,16 @@
       trigger.parentElement.append(preview);trigger.textContent='收起通话截图';
       return;
     }
-    if(op==='filter'){active=no;render();return;}
+    if(op==='exception'){
+      exceptionFilter=no;render();
+      $('#dd-exceptions [aria-pressed=true]').focus({preventScroll:true});
+      return;
+    }
+    if(op==='filter'){
+      active=no;exceptionFilter='全部异常';render();
+      $('#dd-tabs [aria-pressed=true]').focus({preventScroll:true});
+      return;
+    }
     if(op==='inbox')return modal('待认单照片',data.inbox.map(i=>`<div class="dd-line"><span>${esc(i.name)} · ${esc(i.created_at)}</span>${button('identify','查看照片','ghost-btn',i.id)}</div>`).join(''));
     if(op==='identify'){
       const item=data.inbox.find(i=>i.id===no);
@@ -425,6 +499,7 @@
     }
     if(op==='account')return account();
     if(op==='settings')return config();
+    if(op==='sign'||op==='receipt')return showPhoto(no,op);
     if(op==='detail')return detail(no);
     if(op==='log')return modal('派送操作与拨号记录',await journal(''));
     if(op==='disable')return modal('停用登录',`<p>${esc(data.drivers.find(d=>d.id===who()).name)} 的手机将退出登录，保留运单和账单。</p>`+button('revoke','确认停用','primary-btn',who()));
@@ -469,7 +544,7 @@
     const el=e.target.closest('[data-dd]');if(!el||writing)return;
     writing=true;
     // Keep the dialog opener focused so the browser can restore it on close.
-    if(el.dataset.dd!=='settings')el.disabled=true;
+    if(!['settings','sign','receipt'].includes(el.dataset.dd))el.disabled=true;
     try{await handle(el.dataset.dd,el.dataset.no);}
     catch(error){$(box.open?'#dd-error':'#dd-sync').textContent=error.message;}
     finally{
