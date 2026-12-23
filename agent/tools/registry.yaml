@@ -1354,6 +1354,19 @@ tools:
                 notice_site_code: {type: string, minLength: 1, maxLength: 100}
                 notice_site: {type: string, minLength: 1, maxLength: 200}
                 problem_cause: {type: string, minLength: 1, maxLength: 4000}
+                attachments:
+                  type: array
+                  maxItems: 4
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      platform: {type: string, enum: [ronghui]}
+                      file_name: {type: string, minLength: 1, maxLength: 255}
+                      file_ext: {type: string, maxLength: 20}
+                      file_size_kb: {type: integer, minimum: 0}
+                      file_path: {type: string, minLength: 1, maxLength: 1000}
+                    required: [platform, file_name, file_path]
               required:
                 [bill_code, problem_type, owner_problem_type, notice_site_code, notice_site, problem_cause]
             - type: object

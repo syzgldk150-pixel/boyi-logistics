@@ -235,7 +235,7 @@
           <i data-feather="x"></i>
         </button>
       </div>
-      <div class="customer-service-publish-grid">
+      <fieldset class="customer-service-publish-grid" aria-label="问题件信息">
         <label class="customer-service-field">
           <span>平台</span>
           <select name="platform" data-cs-publish-platform>
@@ -271,7 +271,16 @@
           <span>问题内容</span>
           <textarea name="problem_cause" rows="5"></textarea>
         </label>
-      </div>
+        <div class="customer-service-field--full publish-images" hidden>
+          <div class="publish-image-bar">
+            <button class="ghost-btn publish-image-pick" type="button">上传图片</button>
+            <input type="file" aria-label="选择问题件图片" accept=".jpg,.jpeg,.png,.gif" multiple>
+            <span class="attach-note"></span>
+          </div>
+          <ul class="attach-list"></ul>
+        </div>
+      </fieldset>
+      <div class="attach-message" data-cs-publish-message role="status"></div>
       <div class="customer-service-modal-actions">
         <button class="ghost-btn" type="button" data-cs-publish-close>取消</button>
         <button class="primary-btn" type="submit">
@@ -325,7 +334,7 @@
 </section>
 {% endblock %}
 {% block scripts %}
-<script src="/static/original_page_attachments.js?v=20261128-arbitration"></script>
+<script src="/static/original_page_attachments.js?v=20261223-publish-images"></script>
 <script src="/static/original_page_actions.js?v=20261202-ask"></script>
 <script src="/static/complaint_form.js?v=20261202-undo"></script>
 <script src="/static/arbitration_form.js?v=20261202-undo"></script>
@@ -333,5 +342,5 @@
 <script src="/static/problem_attachments.js?v=20261201-images"></script>
 <link rel="stylesheet" href="/static/problem_ai.css?v=20261202-undo">
 <script src="/static/problem_ai.js?v=20261215-reuse"></script>
-<script src="/static/customer_service.js?v=20261204-live"></script>
+<script src="/static/customer_service.js?v=20261223-publish-images"></script>
 {% endblock %}

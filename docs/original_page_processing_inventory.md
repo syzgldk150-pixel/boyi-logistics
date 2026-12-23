@@ -13,7 +13,7 @@ updated: 2026-12-23
 
 ## 通用机制
 
-附件通道（2026-11-27）：浏览器选文件即上传到 Console `/customer-service/problems/attachments/upload`（带用途 `purpose`），按原页对应页面的数量/大小/文件名规则先检查（`shared/original_page_attachments.py`），再由 Agent 用业务账号传到原平台，原平台返回整理为统一附件描述（融辉 `FILE_PATH=/unauth/download/<fileDir>`，韵达 `new_name/old_name/file_path`），提交处理动作时带回。经公网入口单次最大 30MB（Nginx `client_max_body_size 34m`），原页允许更大的（融辉工单 200MB、申诉 100MB）需在原系统上传或调大 Nginx。原先按服务器文件路径上传的结果确认对两平台的返回格式都不成立，已改为以整理出的附件描述为准。
+附件通道（2026-11-27）：除融辉发布问题件在用户确认后才上传外，浏览器选文件即上传到 Console `/customer-service/problems/attachments/upload`（带用途 `purpose`），按原页对应页面的数量/大小/文件名规则先检查（`shared/original_page_attachments.py`），再由 Agent 用业务账号传到原平台，原平台返回整理为统一附件描述（融辉 `FILE_PATH=/unauth/download/<fileDir>`，韵达 `new_name/old_name/file_path`），提交处理动作时带回。经公网入口单次最大 30MB（Nginx `client_max_body_size 34m`），原页允许更大的（融辉工单 200MB、申诉 100MB）需在原系统上传或调大 Nginx。原先按服务器文件路径上传的结果确认对两平台的返回格式都不成立，已改为以整理出的附件描述为准。
 
 - **融辉**：所有写入都是 `POST /dataOperation/saveTables`，正文为若干组 `$Z.Parameter("<操作键>")`，同一次提交可以包含多组（例如“新增处理记录 + 更新工单状态 + 新增附件”），由原系统一次事务保存。附件先 `POST /file/upload?sysFileUploadId=ALL` 上传取得路径，再作为附件行随同保存。处理人、处理网点等字段原页取自登录信息 `userInfo`（`loginEmpName/loginEmpCode/loginSiteName/loginSiteCode`），时间先读 `FIND_NOW` 的服务器时间。记录编号有的原页本地生成（`getWorkOrderCodeTwo`），有的读 `FIND_GUID`。
 - **韵达**：问题件系统、网点运营系统（调拨件）为表单 `POST`；快运工单系统 CSSP 为单页应用，处理接口在 `/cssp/comp/sysCompDeal/*.do` 与 `/cssp/collaboration/sysCollaborationManage/*`；仲裁系统 `kyzc` 为 `POST /kyzc/arbitrament/...`。
@@ -31,6 +31,14 @@ updated: 2026-12-23
 保存前校验：选“收件人自行提货/安排司机提货”时司机信息须填完整，司机件数合计不得大于开单件数；已回复过的不能再选“处理中”（“问题件只能回复一次”）；回复内容与司机信息至少一项；按 `FIND_BILL_STATUS_ON_PROBLEM` 查运单：来源为协商再投接口/APP/K13 的问题件，若该运单已有“退回/弃货”的问题件则不允许再处理，运单已签收只允许“再派”，已退件/已弃货不允许处理。已回复后再改处理结果时原页会清空回复、提货、司机、退回意见字段再写。
 
 **已按本节重做（2026-11-27）**：原先客服页和消息中心的融辉回复只写 `GUID/BILL_CODE/REVERSION`；现按原页读回整行写回，规则在 `shared/problem_reply_rules.py`。原页“处理结果”控件已注释，保存实际写 `BL_CHECKOK=1` 且不改 `DEAL_RESULT`；`FIND_BILL_STATUS_ON_PROBLEM` 只返回 `BILL_STATUS/DEAL_RESULT`，原页“已有退回/弃货问题件”的判断实际不生效，只有本问题件来源为协商再投接口/APP/K13 时按运单已签收/已退件/已弃货拦截。打开回复框即按原页标“已查看”（仅未处理且未查看时，不提示结果）、左侧显示“登记网点联系人和电话”（`FIND_SITE_INFO_BY_PROBLEM_SITE`）、“转发通知网点 + 确认转发”（网点查 `FIND_SITE_ALL_COMBOBOX`，参数 `key`；转发后按整行读回通知网点）均已做。
+
+**收件与发布的区别（2026-12-23）**。登录后只读核对融辉原页，“收到问题件查询”没有上传控件，保存回复只写 `TAB_PROBLEM_UPT`。已有图片通过 `FIND_PIC_SCAN_BY_BILL_CODE` 按 `OUT_GUID=GUID` 和 `PIC_TYPE=3` 查询。首页和客服页的收到件均不提供附图回复。
+
+### 发布问题件（“问题件录入”）
+
+录入页有四个文件位，`POST /file/upload?sysFileUploadId=ALL` 使用 `file` 字段。`addInfoToDataGrid` 调用 `savePicScanData`，将 `fileDir` 转为 `/unauth/download/<fileDir>` 写入 `SAVE_POS`，用相同的运单号和新问题件 GUID 关联图片。原页先保存图片记录，再上传登记记录。
+
+博益在“发布问题件”确认后按原账号上传。Console 核对操作人、账号、运单号及附件描述的上传回执。Agent 沿用司机问题件的做法，将 `TAB_PIC_SCAN_ADD` 和 `TAB_PROBLEM_ADD` 依次放在一次 `saveTables` 请求中。只有保存回执、登记记录及每张图的路径和关联均核对成功才显示发布完成。未能确认时提示到原平台核对，不自动重发。此流程已离线测试，未在真实平台发布测试问题件。
 
 ### 收到工单（“工单接收方查询-工单裁定申诉”）
 

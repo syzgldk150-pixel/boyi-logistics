@@ -13,6 +13,9 @@ from shared.original_page_attachments import (
     ("yunda", "problem_reply", "回复.png", 6 * MB, "单个文件最大5Mb"),
     ("yunda", "problem_reply", "a&b.png", 100, "不支持文件名包含符号的文件"),
     ("yunda", "problem_reply", "a.pdf", 100, "不支持该类型的文件"),
+    ("ronghui", "problem_publish", "a.jpg", 30 * MB + 1, "30"),
+    ("ronghui", "problem_publish", "a.svg", 100, "图片"),
+    ("ronghui", "problem_reply", "a.jpg", 100, "不支持"),
     ("ronghui", "complaint_reply", "a.pdf", 21 * MB, "单个文件最大20Mb"),
     ("ronghui", "work_order", "a.pdf", TRANSPORT_MAX + 1, "30MB 以内"),
     ("ronghui", "unknown", "a.pdf", 10, "不支持的附件用途"),
@@ -25,6 +28,25 @@ def test_uploads_are_checked_like_the_original_pages(platform, purpose, name, si
 def test_good_uploads_pass():
     check_upload("yunda", "problem_reply", "回复-1_a.png", 4 * MB)
     check_upload("ronghui", "work_order", "照片 (1).jpg", 25 * MB)
+
+
+def test_ronghui_publish_accepts_four_images_and_rejects_invalid_descriptors():
+    files = []
+    for ext in ("JPG", "jpeg", "png", "gif"):
+        name = f"示例.{ext}"
+        check_upload("ronghui", "problem_publish", name, 30 * MB)
+        files.append({"platform": "ronghui", "file_name": name, "file_ext": ext,
+                      "file_path": f"/unauth/download/test/{name}"})
+    assert attachments(files, "ronghui", "problem_publish") == files
+    with pytest.raises(AttachmentError, match="最多上传4个"):
+        attachments(files + files[:1], "ronghui", "problem_publish")
+    for change in (
+        {"platform": "yunda"}, {"file_ext": "pdf"}, {"file_name": "a.js"},
+        {"file_path": "/unauth/download/%2e%2e/a.jpg"},
+        {"file_path": "/unauth/download/a.jpg?x=1"}, {"file_path": files[1]["file_path"]},
+    ):
+        with pytest.raises(AttachmentError):
+            attachments([dict(files[0], **change), files[1]], "ronghui", "problem_publish")
 
 
 def test_platform_answers_become_the_descriptors_pages_keep():

@@ -8,6 +8,7 @@
   const MB = 1024 * 1024;
   // (platform:purpose) -> [most files, largest file]; mirrors shared/original_page_attachments.LIMITS.
   const LIMITS = {
+    'ronghui:problem_publish': [4, 30 * MB],
     'ronghui:work_order': [9, 200 * MB], 'ronghui:complaint_reply': [10, 20 * MB], 'ronghui:appeal': [20, 100 * MB],
     'ronghui:complaint_image': [1, 30 * MB], 'ronghui:complaint_form': [5, 30 * MB], 'yunda:problem_reply': [3, 5 * MB], 'yunda:transfer': [1, 2 * MB], 'yunda:cssp_reply': [3, 1 * MB], 'yunda:arbitration_image': [8, 10 * MB], 'yunda:arbitration_video': [3, 30 * MB], 'yunda:arbitration_audio': [2, 10 * MB]
   };
@@ -41,18 +42,23 @@
     });
   }
 
-  async function upload(file, context) {
+  // 确认后才上传的图片将请求编号留在草稿里。网络中断时，同一文件再次提交可核对原请求。
+  async function upload(file, context, attempt = {}) {
     const body = new FormData();
     body.append('platform', context.platform);
     body.append('account_id', context.accountId);
     body.append('purpose', context.purpose);
+    if (context.purpose === 'problem_publish') body.append('item', JSON.stringify(context.item));
     body.append('file', file, file.name);
     const fetcher = window.ConsoleUI?.pageRequest ? window.ConsoleUI.pageRequest() : window.fetch.bind(window);
     const response = await fetcher('/customer-service/problems/attachments/upload', {
-      method: 'POST', headers: { 'X-Browser-Request-UUID': uuid() }, body
+      method: 'POST', headers: { 'X-Browser-Request-UUID': attempt.uuid || (attempt.uuid = uuid()) }, body
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.ok === false || !data.attachment) throw new Error(data.message || `上传失败（${response.status}）`);
+    if (!response.ok || data.ok === false || !data.attachment) {
+      if (data.ok === false && data.error_code !== 'WRITE_OUTCOME_UNKNOWN') delete attempt.uuid;
+      throw new Error(data.message || `上传失败（${response.status}）`);
+    }
     return data.attachment;
   }
 
@@ -114,5 +120,98 @@
     container.append(box);
   }
 
-  window.OriginalPageAttachments = { render, LIMITS };
+  // 问题件录入只在确认发布后上传，预览使用本机文件。换账号、平台或单号后不复用旧图。
+  function bindProblemPublish(form) {
+    const [most, largest] = LIMITS['ronghui:problem_publish'];
+    const maxMB = largest / MB;
+    const box = form.querySelector('.publish-images');
+    const pick = box.querySelector('.publish-image-pick');
+    const input = box.querySelector('input[type=file]');
+    const list = box.querySelector('.attach-list');
+    const message = form.querySelector('[data-cs-publish-message]');
+    box.querySelector('.attach-note').textContent = `可拖放或粘贴，最多 ${most} 张，每张 ≤ ${maxMB}\u00a0MB`;
+    let images = [];
+
+    function draw() {
+      list.replaceChildren();
+      message.textContent = '';
+      message.dataset.tone = '';
+      pick.disabled = images.length >= most;
+      for (const item of images) {
+        const row = el('li', 'attach-item publish-image-item');
+        const preview = el('img');
+        preview.alt = '';
+        const url = URL.createObjectURL(item.file);
+        preview.onload = preview.onerror = (event) => {
+          URL.revokeObjectURL(url);
+          if (!list.contains(row) || !box.isConnected) return;
+          item.invalid = event.type === 'error';
+          if (item.invalid) message.textContent = `${item.file.name} 无法预览，请移除后重新选择图片。`;
+        };
+        preview.src = url;
+        const remove = el('button', 'attach-remove', '移除');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', `移除 ${item.file.name}`);
+        remove.addEventListener('click', () => {
+          images.splice(images.indexOf(item), 1);
+          draw();
+          pick.focus();
+        });
+        row.append(preview, el('span', 'attach-name', item.file.name), remove);
+        list.append(row);
+      }
+    }
+
+    function add(files) {
+      if (box.hidden || input.matches(':disabled') || !files.length) return;
+      if (!form.account_id.value || !form.bill_code.value.trim()) {
+        message.textContent = '请先选择融辉账号并填写单号。';
+        return;
+      }
+      if (images.length + files.length > most) { message.textContent = `最多上传 ${most} 张图片。`; return; }
+      const names = new Set(images.map(item => item.file.name));
+      const batch = [];
+      for (const file of files) {
+        if (!/\.(jpe?g|png|gif)$/i.test(file.name) || (file.type && !/^image\/(jpe?g|png|gif)$/i.test(file.type))) {
+          message.textContent = '请选择 JPG、JPEG、PNG 或 GIF 图片。';
+          return;
+        }
+        if (!file.size || file.size > largest) { message.textContent = `图片不能为空，每张不超过 ${maxMB} MB。`; return; }
+        // 连续粘贴的截图通常都叫 image.png，按选择顺序区分。
+        let name = file.name;
+        for (let i = 2; names.has(name); i++) name = file.name.replace(/\.[^.]+$/, `-${i}$&`);
+        names.add(name);
+        batch.push({ file: name === file.name ? file : new File([file], name, { type: file.type }) });
+      }
+      images.push(...batch);
+      draw();
+    }
+
+    pick.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => { add(input.files); input.value = ''; });
+    box.addEventListener('dragover', event => { event.preventDefault(); box.classList.add('is-over'); });
+    box.addEventListener('dragleave', () => box.classList.remove('is-over'));
+    box.addEventListener('drop', event => {
+      event.preventDefault();
+      box.classList.remove('is-over');
+      add(event.dataTransfer.files);
+    });
+    const paste = event => {
+      if (box.hidden || !event.clipboardData?.files.length) return;
+      event.preventDefault();
+      add(event.clipboardData.files);
+    };
+    form.problem_cause.addEventListener('paste', paste);
+    box.addEventListener('paste', paste);
+    function reset() {
+      images = [];
+      input.value = '';
+      box.hidden = form.platform.value !== 'ronghui';
+      draw();
+      return images;
+    }
+    return { reset, message };
+  }
+
+  window.OriginalPageAttachments = { render, bindProblemPublish, upload, LIMITS };
 })();

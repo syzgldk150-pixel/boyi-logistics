@@ -15,8 +15,13 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from shared import read_performance as metrics
+from shared.original_page_attachments import (
+    AttachmentError, attachments as checked_attachments, check_upload, problem_image_path,
+    problem_image_type, ronghui_descriptor, ronghui_problem_picture,
+)
 from agent.tms_runtime.account_contracts import PRICE_SESSION_PROFILE
 from agent.tms_runtime.scripts.receipts_sync import _resolve_login_site_code_from_user_info
+from agent.tms_runtime.scripts.ronghui_problem_upload import verify_registered_problem_item
 
 try:
     from agent.tms_runtime.errors import TMSAuthStateError
@@ -867,6 +872,8 @@ def _ronghui_reply(session: Any, params: dict[str, Any]) -> dict[str, Any]:
 
     item = _safe_business_item(params)
     payload = _safe_payload(params)
+    if payload.get("attachments") not in (None, []):
+        raise CustomerServiceProblemError("REPLY_RULE_REJECTED", "融辉收到的问题件不支持回复附件，只有发布问题件时可以上传图片。")
     external_id = _require_external_id(item, platform="ronghui")
     waybill_no = _first_text(item, "waybill_no", "BILL_CODE")
     if not waybill_no:
@@ -925,11 +932,68 @@ def _fetch_ronghui_guid(session: Any, page_context: dict[str, str]) -> str:
         timeout=30,
     )
     payload = _response_json(response, label="融辉 FIND_GUID")
+    _raise_if_source_failed(payload, label="融辉问题件编号查询")
     rows = _extract_rows(payload)
-    guid = _first_text(rows[0], "GUID") if rows else ""
+    guid = _first_text(rows[0], "GUID") if len(rows) == 1 else ""
     if not guid:
-        raise CustomerServiceProblemError("MISSING_GUID", "融辉 FIND_GUID 未返回 GUID。")
+        raise CustomerServiceProblemError("MISSING_GUID", "融辉 FIND_GUID 未返回唯一的问题件编号。")
     return guid
+
+
+def _ronghui_publish_pictures_match(session, query_context, row, images) -> bool:
+    # 本次新生成的 GUID 只应关联本次上传的图片，原页有时只返回 PIC_TYPE、文件名和 SAVE_POS。
+    attachments = _fetch_ronghui_problem_attachments(session, {"external_id": row["GUID"]}, query_context)
+    if len(attachments) != len(images):
+        return False
+    paths = {image["file_path"] for image in images}
+    for attachment in attachments:
+        raw = attachment["raw"]
+        if (str(raw.get("PIC_TYPE")) != "3" or raw.get("OUT_GUID", row["GUID"]) != row["GUID"]
+                or raw.get("BILL_CODE", row["BILL_CODE"]) != row["BILL_CODE"]):
+            return False
+        paths.discard(problem_image_path(attachment["path"]))
+    return not paths
+
+
+def _publish_ronghui_with_images(session, page_context, row, user_info, images):
+    login = {
+        "site_name": row["REGISTER_SITE"], "site_code": row["REGISTER_SITE_CODE"],
+        "user_name": _first_text(user_info, "loginUserName", "loginEmpName"),
+        "user_id": _first_text(user_info, "loginUserId", "loginEmpCode"),
+    }
+    if not all(login.values()) or not row["REGISTER_MAN"] or not row["REGISTER_MAN_CODE"]:
+        raise CustomerServiceProblemError("LOGIN_INFO_MISSING", "融辉登记人员或网点信息不完整，问题件未发布。")
+    query_context = _resolve_ronghui_page_context(session, RONGHUI_QUERY_MENU_BY_DIRECTION["registered"])
+    pictures = [
+        ronghui_problem_picture(row["BILL_CODE"], row["GUID"], image["file_path"], image["file_name"],
+                               row["REGISTER_DATE"], login)
+        for image in images
+    ]
+    # 沿用司机问题件的同一次保存，图片行在前，登记行在后。发送后任何异常只回查，不重发。
+    envelope = build_ronghui_save_tables_envelope("TAB_PIC_SCAN_ADD", pictures)
+    envelope += build_ronghui_save_tables_envelope("TAB_PROBLEM_ADD", row)
+    issues = []
+    try:
+        result = _save_ronghui_tables(session, page_context, envelope)
+        if not isinstance(result, dict) or result.get("success") is not True:
+            issues.append("保存接口未确认成功")
+    except Exception:
+        issues.append("未收到有效的保存回执")
+    try:
+        verify_registered_problem_item(session, expected=row, login_context=login, page_context=query_context)
+    except Exception:
+        issues.append("未能核实问题件登记记录")
+    try:
+        if not _ronghui_publish_pictures_match(session, query_context, row, images):
+            issues.append("未能核对全部发布图片")
+    except Exception:
+        issues.append("问题件图片回查失败")
+    if issues:
+        raise CustomerServiceProblemError(
+            "WRITE_OUTCOME_UNKNOWN", "融辉" + "，".join(issues) + "，请到登记问题件查询核对，不要重复发布。"
+        )
+    return {"ok": True, "verified": True, "external_id": row["GUID"],
+            "result": {"success": True, "verified_images": len(pictures)}}
 
 
 def _ronghui_publish(session: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -954,8 +1018,12 @@ def _ronghui_publish(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     ]
     if missing:
         raise CustomerServiceProblemError("MISSING_REQUIRED_FIELDS", f"融辉发布问题件缺少字段：{', '.join(missing)}")
+    try:
+        images = checked_attachments(payload.get("attachments"), "ronghui", "problem_publish")
+    except AttachmentError as exc:
+        raise CustomerServiceProblemError("ATTACHMENT_REJECTED", str(exc)) from None
     page_context = _resolve_ronghui_page_context(session, RONGHUI_PUBLISH_MENU_TEXT)
-    guid = _clean_text(payload.get("GUID")) or _fetch_ronghui_guid(session, page_context)
+    guid = _fetch_ronghui_guid(session, page_context)
     user_info = _read_user_info_cookie(session)
     row = {
         "GUID": guid,
@@ -973,6 +1041,8 @@ def _ronghui_publish(session: Any, params: dict[str, Any]) -> dict[str, Any]:
         "REGISTER_DATE": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "DATA_FROM": "K13",
     }
+    if images:
+        return _publish_ronghui_with_images(session, page_context, row, user_info, images)
     result = _save_ronghui_tables(session, page_context, build_ronghui_save_tables_envelope("TAB_PROBLEM_ADD", row))
     return {"ok": bool(result.get("success", True)), "result": _safe_json(result), "external_id": guid}
 
@@ -985,15 +1055,34 @@ def _upload_ronghui_attachment(session: Any, params: dict[str, Any]) -> dict[str
     path = Path(file_path)
     if not path.exists() or not path.is_file():
         raise CustomerServiceProblemError("FILE_NOT_FOUND", f"上传文件不存在：{path}")
-    page_context = _resolve_ronghui_page_context(session, RONGHUI_PUBLISH_MENU_TEXT)
+    purpose = _clean_text(payload.get("purpose"))
+    if purpose == "problem_reply":
+        raise CustomerServiceProblemError("ATTACHMENT_REJECTED", "融辉收到的问题件不支持回复附件。")
+    file_name = path.name
     mime_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    if purpose == "problem_publish":
+        from PIL import Image
+
+        file_name = _clean_text(payload.get("file_name"))
+        try:
+            check_upload("ronghui", purpose, file_name, path.stat().st_size)
+            mime_type = problem_image_type(file_name)
+            with Image.open(path, formats=("JPEG", "PNG", "GIF")) as image:
+                if Image.MIME.get(image.format) != mime_type:
+                    raise AttachmentError("图片内容与扩展名不一致。")
+                image.verify()
+        except AttachmentError as exc:
+            raise CustomerServiceProblemError("ATTACHMENT_REJECTED", str(exc)) from None
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise CustomerServiceProblemError("ATTACHMENT_REJECTED", "图片已损坏或无法读取，请重新选择。") from None
+    page_context = _resolve_ronghui_page_context(session, RONGHUI_PUBLISH_MENU_TEXT)
     # 投诉方“申诉详情”“理赔资料补充”的图片格按原页走 sysFileUploadId=IMG，其余页面走 ALL。
     upload_url = RONGHUI_UPLOAD_URL.replace("=ALL", "=IMG") if _clean_text(payload.get("purpose")) == "complaint_image" else RONGHUI_UPLOAD_URL
     try:
         with path.open("rb") as handle:
             response = session.post(
                 upload_url,
-                files={"file": (path.name, handle, mime_type)},
+                files={"file": (file_name, handle, mime_type)},
                 headers=_ronghui_headers(page_context),
                 timeout=60,
             )
@@ -1004,10 +1093,12 @@ def _upload_ronghui_attachment(session: Any, params: dict[str, Any]) -> dict[str
                 path.unlink()
             except OSError:
                 pass
-    from shared.original_page_attachments import AttachmentError, ronghui_descriptor
-
     try:
         attachment = ronghui_descriptor(result)
+        if purpose == "problem_publish":
+            if len(result["data"]) != 1:
+                raise AttachmentError("融辉未返回唯一的上传图片。")
+            checked_attachments([attachment], "ronghui", purpose)
     except AttachmentError as exc:
         raise CustomerServiceProblemError("SOURCE_UPLOAD_FAILED", f"融辉附件上传失败：{exc}") from None
     return {"ok": True, "result": _safe_json(result), "attachment": attachment}

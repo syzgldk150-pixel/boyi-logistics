@@ -151,6 +151,8 @@ def build_customer_action_params(action: str, params: dict[str, Any]) -> dict[st
             "problem_cause",
         }
         yunda_fields = {"ship_no", "classes_type", "prob_text", "site_id"}
+        if platform == "ronghui" and "attachments" in payload:
+            ronghui_fields.add("attachments")
         expected = ronghui_fields if platform == "ronghui" else yunda_fields
         if payload_fields != expected:
             raise GovernedAdapterError(
@@ -576,6 +578,11 @@ def validate_customer_write_response(
         external_id = _clean(payload.get("external_id"))
         if not external_id:
             return _write_failure("customer-service publish returned no external ID")
+        images = (params.get("payload") or {}).get("attachments")
+        if images:
+            if payload.get("verified") is not True or source_result.get("verified_images") != len(images):
+                return _write_failure("融辉未确认问题件及全部图片，请在原平台核对，勿重复发布。", "WRITE_OUTCOME_UNKNOWN")
+            details["verified_images"] = len(images)
         details["external_id"] = external_id
     else:
         upload_ref = _clean((payload.get("attachment") or {}).get("file_path")) or _external_upload_ref(

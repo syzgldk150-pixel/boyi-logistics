@@ -251,6 +251,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - `templates/customer_service.html`
   - `static/customer_service.js`
   - 页面入口为 `/modules/customer-service`；当前为客服系统专用工作台，第一版只接“问题件”闭环，差错、调拨件后续再接入。
+  - 融辉只在“发布问题件”提供图片上传。确认发布后上传，Console 核对操作人、业务账号、运单及图片回执，缺图时不得只发正文。首页和客服页收到的问题件均只支持文字回复和原有业务选项。
   - 问题件的并发账号核对只合并相同签名身份及等待预算的在途只读请求，不共用强制刷新、回复和其他写入。核对失败时明确告知本次回复未提交。
   - 客服建议在重新打开时交由 Agent 核验复用。只有明确点“重新生成”才传布尔值 `force_regenerate=true`，保留手写草稿及结果未知的提交编号。
   - 客服 AI（阶段 1）：打开待处理问题件时 `/customer-service/problems/ai-suggest` 代理 Agent `/internal/v1/admin/customer-service/ai/suggest` 生成场景与回复草稿，处理框显示“AI 查到的情况”，草稿只在回复框为空时填入；回复仍由人经原有 `customer-service-reply` 直接业务接口发出，成功后 `_record_customer_service_ai_case` 调 `/internal/v1/admin/customer-service/ai/cases` 存为案例，失败只提示、不撤销回复。列表“AI 处理”列经 `/customer-service/problems/ai-status` 读取，失败显示“—”。Console 只转发问题件标识，不运行模型、不直接读写 `cs_*` 表。详见 `../agent/docs/customer_service/module_overview.md`。

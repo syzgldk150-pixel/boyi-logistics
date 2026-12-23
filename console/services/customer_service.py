@@ -1,11 +1,20 @@
 """Console application services grouped by business responsibility."""
 
+import hmac
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from console.app_support import *  # noqa: F403
 from console.services.account_directory_page import read_directory_page
 from console.services.business_calls import call_business
+from shared.original_page_attachments import AttachmentError, attachments, check_upload, problem_image_type
+
+
+def _write_error_code(result):
+    code = result.get("error_code")
+    if code in {"agent_timeout", "agent_unreachable", "agent_request_failed", "invalid_internal_contract"}:
+        return "WRITE_OUTCOME_UNKNOWN"
+    return code
 
 
 def _attachment_descriptors(value: Any) -> list[dict[str, Any]]:
@@ -25,7 +34,18 @@ def _attachment_descriptors(value: Any) -> list[dict[str, Any]]:
         result.append({key: value for key, value in clean.items() if value != ""})
     return result
 
+
 class CustomerServiceMixin:
+    def _publish_image_receipt(self, context, account, bill_code, image):
+        """Bind an upload to the operator, publishing account and waybill across retries and Console slots."""
+        actor_id = context["_console_principal"].get("actor_id")
+        waybill = str(bill_code or "").strip()
+        if not actor_id or not waybill or not self._session_secret:
+            raise AttachmentError("图片上传缺少操作人或运单信息，请刷新后重试。")
+        fields = [actor_id, account["account_id"], waybill, _attachment_descriptors([image])]
+        body = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+        return hmac.digest(self._session_secret.encode(), b"ronghui:problem_publish:v1\0" + body, "sha256").hex()
+
     @staticmethod
     def _customer_service_login_account(account: dict[str, Any]) -> str:
         credentials = account.get("credentials") if isinstance(account.get("credentials"), dict) else {}
@@ -361,6 +381,8 @@ class CustomerServiceMixin:
                         "problem_cause",
                     )
                 }
+                if payload.get("attachments"):
+                    arguments["payload"]["attachments"] = _attachment_descriptors(payload["attachments"])
         return arguments
 
     @staticmethod
@@ -507,13 +529,32 @@ class CustomerServiceMixin:
                     },
                 )
                 return
+            if action in {"publish", "reply"} and account.get("system") == "ronghui":
+                payload = body.get("payload") or {}
+                try:
+                    if not isinstance(payload, dict):
+                        raise AttachmentError("问题件格式不正确。")
+                    if action == "reply":
+                        if payload.get("attachments"):
+                            raise AttachmentError("融辉收到的问题件不支持回复图片，请在发布问题件时添加。")
+                    else:
+                        for image in attachments(payload.get("attachments"), "ronghui", "problem_publish"):
+                            proof = self._publish_image_receipt(trusted_context, account, payload.get("bill_code"), image)
+                            if not hmac.compare_digest(proof.encode(), str(image.get("receipt") or "").encode()):
+                                raise AttachmentError("图片与本次发布的账号或运单不匹配，请移除后重新上传。")
+                except AttachmentError as exc:
+                    self._send_json(handler, HTTPStatus.BAD_REQUEST, {
+                        "ok": False, "error_code": "ATTACHMENT_REJECTED", "message": str(exc),
+                    })
+                    return
             arguments = self._customer_service_command_arguments(account, action, body)
             result = call_business(self, "customer-service-" + action.replace("_", "-"), arguments,
                 trusted_context=trusted_context, write=True,
                 request_id=str(handler.headers.get("X-Browser-Request-UUID") or ""))
             if not result.get("ok"):
-                self._send_json(handler, result.get("status") if result.get("status", 0) >= 400 else HTTPStatus.BAD_GATEWAY, {"ok": False,
-                    "error_code": result.get("error_code"), "message": str(result.get("error") or "客服操作失败。")})
+                status = result.get("status") or HTTPStatus.BAD_GATEWAY
+                self._send_json(handler, status if status >= 400 else HTTPStatus.BAD_GATEWAY, {"ok": False,
+                    "error_code": _write_error_code(result), "message": str(result.get("error") or "客服操作失败。")})
                 return
             response = {"ok": True, **(result.get("data") or {})}
             if action == "reply":
@@ -891,13 +932,19 @@ class CustomerServiceMixin:
             self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "message": "附件文件为空。"})
             return
         # The original page's checks for this kind of attachment (shared/original_page_attachments.py).
-        from shared.original_page_attachments import AttachmentError, check_upload
-
         purpose = str(form.getvalue("purpose") or "").strip()
+        publish_image = account.get("system") == "ronghui" and purpose == "problem_publish"
         if purpose:
             try:
-                check_upload(str(account.get("system") or "").strip().lower(), purpose,
-                             Path(str(file_item.filename or "")).name, len(payload_bytes))
+                system = str(account.get("system") or "").strip().lower()
+                name = Path(str(file_item.filename or "")).name
+                check_upload(system, purpose, name, len(payload_bytes))
+                if publish_image:
+                    if self._customer_service_raster_mime_type(payload_bytes) != problem_image_type(name):
+                        raise AttachmentError("图片内容与扩展名不一致，请重新选择。")
+                    # Scope the idempotent upload to this waybill too. Keep long original names off disk.
+                    scope = self._publish_image_receipt(trusted_context, account, body["item"].get("waybill_no"), {})
+                    target = upload_root / f"{browser_request_uuid}_{scope[:24]}{suffix}"
             except AttachmentError as exc:
                 self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error_code": "ATTACHMENT_REJECTED",
                                                                   "message": str(exc)})
@@ -931,11 +978,24 @@ class CustomerServiceMixin:
             arguments["file_name"] = Path(str(file_item.filename or "")).name[:255]
         result = call_business(self, "customer-service-upload-attachment", arguments,
             trusted_context=trusted_context, request_id=browser_request_uuid, write=True)
+        data = result.get("data") or {}
         if result.get("ok"):
             target.unlink(missing_ok=True)
-        elif not target_preexisted and result.get("error_code") in {"INVALID_BUSINESS_INPUT", "BROWSER_REQUEST_UUID_REQUIRED"}:
+            if publish_image:
+                try:
+                    image, = attachments([data.get("attachment")], "ronghui", purpose)
+                    image["receipt"] = self._publish_image_receipt(trusted_context, account, body["item"].get("waybill_no"), image)
+                    data = {"attachment": image}
+                except AttachmentError as exc:
+                    self._send_json(handler, HTTPStatus.BAD_GATEWAY, {
+                        "ok": False, "error_code": "SOURCE_UPLOAD_FAILED", "message": str(exc),
+                    })
+                    return
+        elif not target_preexisted and result.get("error_code") in {
+            "INVALID_BUSINESS_INPUT", "BROWSER_REQUEST_UUID_REQUIRED", "ATTACHMENT_REJECTED", "SOURCE_UPLOAD_FAILED",
+        }:
             target.unlink(missing_ok=True)
         self._send_json(handler, HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_GATEWAY,
-            {"ok": result.get("ok") is True, "error_code": result.get("error_code"),
+            {"ok": result.get("ok") is True, "error_code": _write_error_code(result),
              "message": "附件上传完成。" if result.get("ok") else str(result.get("error") or "附件上传失败。"),
-             **((result.get("data") or {}) if result.get("ok") else {})})
+             **(data if result.get("ok") else {})})

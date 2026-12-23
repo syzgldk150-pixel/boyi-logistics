@@ -41,6 +41,9 @@
     const imageViewer = $("[data-cs-image-viewer]");
     const imageViewerImg = $("[data-cs-image-viewer-img]");
     const publishModal = $("[data-cs-publish-modal]");
+    const publishForm = $("[data-cs-publish-form]");
+    const publishImages = window.OriginalPageAttachments.bindProblemPublish(publishForm);
+    let publishDraft;
     const settingsPanel = $("[data-cs-settings-panel]");
     const settingsToggle = $("[data-cs-settings-toggle]");
     const accountSummary = $("[data-cs-account-summary]");
@@ -253,8 +256,11 @@
         body: JSON.stringify(payload || {}),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.message || data.error?.message || data.error || `HTTP ${response.status}`);
+      if (!response.ok || (options.requestUuid && data.ok !== true)) {
+        const error = new Error(data.message || data.error?.message || data.error || `HTTP ${response.status}`);
+        error.detail = data.message || "";
+        error.rejected = data.ok === false && data.error_code !== "WRITE_OUTCOME_UNKNOWN";
+        throw error;
       }
       return data;
     }
@@ -1068,7 +1074,7 @@
     }
 
     function closePublishModal() {
-      if (publishModal?.open) publishModal.close();
+      if (publishModal?.open && !publishDraft.posting) publishModal.close();
     }
 
     function openImageViewer(href, label) {
@@ -1219,6 +1225,24 @@
       }
     }
 
+    function publishTarget() {
+      return JSON.stringify([publishForm.platform.value, publishForm.account_id.value, publishForm.bill_code.value.trim()]);
+    }
+
+    function updatePublishControls() {
+      const { busy, requestUuid } = publishDraft;
+      // 未确认的发布不能再次发送。允许关闭弹窗去原平台核对，回来后再清空。
+      publishForm.querySelector("fieldset").disabled = Boolean(busy || requestUuid);
+      const submit = publishForm.querySelector("button[type=submit]");
+      submit.disabled = busy;
+      submit.querySelector("span").textContent = busy ? "发布中…" : requestUuid ? "已核对，清空草稿" : "发布问题件";
+    }
+
+    function resetPublishDraft() {
+      publishDraft = { target: publishTarget(), images: publishImages.reset(), busy: false, requestUuid: "" };
+      updatePublishControls();
+    }
+
     function updatePublishAccounts() {
       const platform = $("[data-cs-publish-platform]")?.value || "ronghui";
       const select = $("[data-cs-publish-account]");
@@ -1230,11 +1254,28 @@
           return `<option value="${escapeHtml(account.account_id)}">${escapeHtml(label)}</option>`;
         })
         .join("");
+      resetPublishDraft();
     }
 
     async function submitPublish(event) {
       event.preventDefault();
       const form = event.currentTarget;
+      const draft = publishDraft;
+      if (draft.busy || !publishModal.open) return;
+      if (draft.requestUuid) {
+        if (await window.boyiAsk("请先在原平台核对登记记录。确认清空本次草稿，重新填写问题件？",
+          { ok: "清空草稿" }) && draft === publishDraft && publishModal.open) {
+          form.reset();
+          updatePublishAccounts();
+          form.bill_code.focus();
+        }
+        return;
+      }
+      if (draft.target !== publishTarget()) {
+        resetPublishDraft();
+        publishImages.message.textContent = "账号或单号已变更，请核对并重新选择图片。";
+        return;
+      }
       const platform = form.platform.value;
       const accountId = form.account_id.value;
       const payload =
@@ -1253,24 +1294,65 @@
               notice_site: form.notice_site.value.trim(),
               problem_cause: form.problem_cause.value.trim(),
             };
+      const images = draft.images;
+      const current = () => draft === publishDraft && publishModal.open && isRootActive() && draft.target === publishTarget();
+      const message = publishImages.message;
+      draft.busy = true;
       try {
+        if (images.length) {
+          if (!accountId || Object.values(payload).some(value => !value)) {
+            throw new Error("请填写完整的问题件信息，再发布图片。");
+          }
+          if (images.some(item => item.invalid)) throw new Error("有图片无法预览，请移除后重新选择。");
+          const question = `确认将运单 ${payload.bill_code} 的问题件和 ${images.length} 张图片发布到融辉？`;
+          if (!await window.boyiAsk(question, { ok: "确认发布" }) || !current()) return;
+          updatePublishControls();
+          message.dataset.tone = "busy";
+          const context = { platform, accountId, purpose: "problem_publish", item: { waybill_no: payload.bill_code } };
+          // 保留已成功上传的完整回执，失败后只补传剩余图片。
+          for (const [index, item] of images.entries()) {
+            if (item.attachment) continue;
+            message.textContent = `正在上传图片 ${index + 1}/${images.length}…`;
+            try {
+              const attachment = await window.OriginalPageAttachments.upload(item.file, context, item);
+              if (attachment.platform !== platform || !attachment.file_path || !attachment.receipt) throw new Error("未收到有效的图片上传回执。");
+              item.attachment = attachment;
+            } catch (error) {
+              const reason = error instanceof TypeError ? "请检查网络后重试。" : error.message;
+              throw new Error(`${item.file.name} 上传失败，问题件未发布。${reason}`);
+            }
+            if (!current()) return;
+          }
+          payload.attachments = images.map(item => item.attachment);
+          message.textContent = "正在发布问题件…";
+        }
+        draft.requestUuid = newBrowserRequestUuid();
+        draft.posting = true;
+        updatePublishControls();
         const data = await postJson(
           "/customer-service/problems/publish",
-          {
-            platform,
-            account_id: accountId,
-            payload,
-          },
-          { command: true },
+          { platform, account_id: accountId, payload },
+          { command: true, requestUuid: draft.requestUuid },
         );
+        if (!current()) return;
         assertActionSucceeded(data, "发布失败");
+        draft.posting = false;
+        draft.requestUuid = "";
         closePublishModal();
-        setStatus(
-          data.message || "问题件发布完成。",
-          "success",
-        );
+        setStatus(data.message || "问题件发布完成。", "success");
       } catch (error) {
-        setStatus(error.message || "发布失败", "error");
+        if (!current()) return;
+        if (error.rejected) draft.requestUuid = "";
+        const reason = draft.requestUuid
+          ? [error.detail, "请先在原平台核对，避免重复发布。"].filter(Boolean).join(" ")
+          : error.message || "发布失败";
+        message.dataset.tone = "error";
+        message.textContent = reason;
+        setStatus(reason, "error");
+      } finally {
+        draft.busy = false;
+        draft.posting = false;
+        if (draft === publishDraft) updatePublishControls();
       }
     }
 
@@ -1369,7 +1451,7 @@
       }
       if (target.closest("[data-cs-publish-open]")) {
         event.preventDefault();
-        updatePublishAccounts();
+        if (!publishDraft.requestUuid) updatePublishAccounts();
         openPublishModal();
       }
     });
@@ -1378,8 +1460,16 @@
       runQuery();
     });
     $("[data-cs-reply-form]")?.addEventListener("submit", submitReply);
-    $("[data-cs-publish-form]")?.addEventListener("submit", submitPublish);
-    $("[data-cs-publish-platform]")?.addEventListener("change", updatePublishAccounts);
+    publishForm.addEventListener("submit", submitPublish);
+    publishForm.platform.addEventListener("change", updatePublishAccounts);
+    publishForm.account_id.addEventListener("change", resetPublishDraft);
+    publishForm.bill_code.addEventListener("input", () => {
+      if (publishDraft.target !== publishTarget()) resetPublishDraft();
+    });
+    publishModal.addEventListener("cancel", event => { if (publishDraft.posting) event.preventDefault(); });
+    publishModal.addEventListener("close", () => {
+      if (!publishModal.open && !publishDraft.requestUuid) resetPublishDraft();
+    });
     root.addEventListener("change", (event) => {
       if (event.target.closest("[data-cs-account], [data-cs-poll-interval]")) {
         autoSaveSettings();

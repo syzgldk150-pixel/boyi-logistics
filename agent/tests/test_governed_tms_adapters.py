@@ -82,6 +82,20 @@ class GovernedTmsAdapterTests(unittest.TestCase):
                 },
             )
 
+    def test_ronghui_publish_with_images_requires_readback_for_all_pictures(self):
+        image = {"platform": "ronghui", "file_name": "photo.jpg", "file_path": "/unauth/download/example.jpg"}
+        payload = {"bill_code": "synthetic", "notice_site_code": "site", "notice_site": "合成网点",
+                   "owner_problem_type": "类别", "problem_type": "类型", "problem_cause": "说明", "attachments": [image]}
+        params = {"platform": "ronghui", "account_id": "ronghui-a", "payload": payload}
+        result = adapter.build_customer_action_params("publish", params)
+        self.assertEqual(result["payload"], payload)
+        response = {"external_id": "synthetic-guid", "result": {"success": True, "verified_images": 1}, "verified": True}
+        for invalid in ({**response, "verified": False}, {**response, "result": {"success": True, "verified_images": 0}}):
+            failure = adapter.validate_customer_write_response("publish", invalid, params)
+            self.assertEqual("WRITE_OUTCOME_UNKNOWN", failure["error_code"])
+        ok = adapter.validate_customer_write_response("publish", response, params)
+        self.assertEqual(1, ok["postcondition_evidence"][0]["details"]["verified_images"])
+
     def test_upload_adapter_never_deletes_the_callers_file(self):
         result = adapter.build_customer_action_params(
             "upload_attachment",

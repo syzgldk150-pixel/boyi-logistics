@@ -523,7 +523,7 @@ class AutomationProjectPolicyTemplateTests(unittest.TestCase):
         self.assertNotIn(".auto-pending-approvals", style)
         self.assertIn('.selection-preview-item input[type="checkbox"]', style)
         self.assertIn("appearance: auto", style)
-        self.assertIn("style.css?v=20261219-1", base)
+        self.assertIn("style.css?v=20261223-publish-images", base)
         self.assertNotIn(".automation-plugin-install-panel", style)
         self.assertNotIn(
             ".automation-plugin-install-form { display: grid; grid-template-columns:",

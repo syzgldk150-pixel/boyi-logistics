@@ -534,10 +534,14 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
 
     # -- replies as the original pages do them (2026-11-27, shared/problem_reply_rules.py) ---------------
 
-    RH_USER = {"loginSiteName": "邵阳大祥站", "loginEmpName": "合成员工", "loginEmpCode": "E001", "loginSiteCode": "S001"}
+    RH_USER = {"loginUserName": "示例用户", "loginUserId": "U001",
+               "loginSiteName": "邵阳大祥站", "loginEmpName": "合成员工", "loginEmpCode": "E001", "loginSiteCode": "S001"}
     RH_ROW = {"GUID": "RH-GUID-1", "BILL_CODE": "R0001", "TYPE": "催查/加急件", "REGISTER_DATE": "2026-11-26 10:00:00",
               "SEND_SITE": "邵阳大祥站", "REGISTER_SITE": "登记网点", "REVERSION": None, "BL_CHECKOK": None,
               "IS_SELF_PICK": "0", "PIECE_NUMBER": "3", "DATA_FROM": "K13"}
+
+    RH_IMAGES = [{"platform": "ronghui", "file_name": f"示例{i}.png", "file_ext": ".png",
+                  "file_path": f"/unauth/download/test/pic{i}.png"} for i in (1, 2)]
 
     class _StatusSession:
         def __init__(self, statuses):
@@ -592,6 +596,12 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
         self.assertEqual([], row["clearFields"])
         self.assertNotIn("DEAL_RESULT", {key for key, value in row.items() if value is not None} - set(self.RH_ROW))
         self.assertEqual(["FIND_BILL_STATUS_ON_PROBLEM"], session.calls)
+
+    def test_ronghui_received_problem_rejects_attachments_before_writing(self):
+        with self.assertRaises(customer_service_problem.CustomerServiceProblemError) as ctx:
+            self._ronghui_reply({"reply_text": "已处理", "attachments": self.RH_IMAGES})
+        self.assertEqual("REPLY_RULE_REJECTED", ctx.exception.code)
+        self.assertIn("不支持回复附件", str(ctx.exception))
 
     def test_ronghui_reply_follows_the_original_checks(self):
         cases = [
@@ -690,6 +700,160 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
         with self.assertRaises(customer_service_problem.CustomerServiceProblemError) as ctx:
             self._yunda_reply({"reply_text": "x", "attachments": [attachment] * 4})
         self.assertIn("最多上传3个附件", str(ctx.exception))
+
+    class _PublishSession:
+        """Emulate saveTables and the independent registration and image queries."""
+
+        def __init__(self):
+            self.guid_rows = [{"GUID": "TEST-NEW"}]
+            self.ack = {"success": True}
+            self.saves, self.reads = [], []
+            self.registered, self.pictures = None, None
+
+        def post(self, url, **kwargs):
+            from unittest.mock import Mock
+
+            if url.endswith("?id=FIND_GUID"):
+                payload = self.guid_rows
+            elif url == customer_service_problem.RONGHUI_SAVE_TABLES_URL:
+                self.saves.append(json.loads(kwargs["files"]["params"][1]))
+                payload = self.ack
+            elif url.endswith("?id=FIND_PROBLEM_REGISTER_LIST"):
+                self.reads.append("problem")
+                self.problem_query = kwargs["data"]
+                rows = self.registered
+                if rows is None:
+                    rows = [dict(self.saves[0][-1]["data"][0], REGISTER_SAVE_DATE="2026-12-23 10:20:30")]
+                payload = {"total": len(rows), "data": rows}
+            elif kwargs.get("params", {}).get("id") == "FIND_PIC_SCAN_BY_BILL_CODE":
+                self.reads.append("images")
+                self.image_query = kwargs["data"]
+                payload = self.pictures
+                if payload is None:
+                    payload = [{"SAVE_POS": row["SAVE_POS"], "PIC_TYPE": 3} for row in self.saves[0][0]["data"]]
+            else:
+                raise AssertionError("未预期的原页请求")
+            if isinstance(payload, Exception):
+                raise payload
+            response = Mock(content=b"test")
+            response.json.return_value = payload
+            return response
+
+    def _publish(self, session, images):
+        payload = {"bill_code": "R-TEST", "problem_cause": "合成问题说明", "problem_type": "示例问题",
+                   "owner_problem_type": "示例分类", "notice_site_code": "SITE-TEST", "notice_site": "合成网点",
+                   "GUID": "CLIENT-GUID", "attachments": images}
+        with patch.object(customer_service_problem, "_read_user_info_cookie", return_value=self.RH_USER), \
+                patch.object(customer_service_problem, "_resolve_ronghui_page_context",
+                             side_effect=lambda _, menu: {"menu_text": menu}):
+            return customer_service_problem._ronghui_publish(session, {"payload": payload})
+
+    def test_ronghui_publish_saves_pictures_before_new_problem_and_checks_both(self):
+        session = self._PublishSession()
+        result = self._publish(session, self.RH_IMAGES)
+        self.assertTrue(result["verified"])
+        self.assertEqual({"success": True, "verified_images": 2}, result["result"])
+        self.assertEqual("TEST-NEW", result["external_id"])
+        self.assertEqual(1, len(session.saves))
+        self.assertEqual(["TAB_PIC_SCAN_ADD", "TAB_PROBLEM_ADD"], [op["operationKey"] for op in session.saves[0]])
+        pictures, problems = [op["data"] for op in session.saves[0]]
+        self.assertEqual("TEST-NEW", problems[0]["GUID"])
+        self.assertEqual(2, len(pictures))
+        for row, image in zip(pictures, self.RH_IMAGES):
+            self.assertEqual(("TEST-NEW", "R-TEST", 3), (row["OUT_GUID"], row["BILL_CODE"], row["PIC_TYPE"]))
+            self.assertEqual((image["file_path"], image["file_name"]), (row["SAVE_POS"], row["FILE_NAME"]))
+            self.assertEqual(("示例用户", "U001", self.RH_USER["loginSiteName"], "S001"),
+                             (row["SCAN_MAN"], row["SCAN_MAN_CODE"], row["SCAN_SITE"], row["SCAN_SITE_CODE"]))
+        self.assertEqual("R-TEST", session.problem_query["BILL_CODE"])
+        self.assertEqual("S001", session.problem_query["LOGIN_SITE_CODE"])
+        self.assertEqual({"OUT_GUID": "TEST-NEW", "PIC_TYPE": "3"}, session.image_query)
+
+    def test_ronghui_publish_without_images_keeps_text_only_write(self):
+        session = self._PublishSession()
+        self.assertTrue(self._publish(session, [])["ok"])
+        self.assertEqual(["TAB_PROBLEM_ADD"], [op["operationKey"] for op in session.saves[0]])
+
+    def test_ronghui_publish_image_requires_login_identity_and_unique_new_guid(self):
+        with patch.dict(self.RH_USER, loginUserName="", loginUserId=""):
+            session = self._PublishSession()
+            self._publish(session, self.RH_IMAGES)
+            picture = session.saves[0][0]["data"][0]
+            self.assertEqual(("合成员工", "E001"), (picture["SCAN_MAN"], picture["SCAN_MAN_CODE"]))
+            session = self._PublishSession()
+            with patch.dict(self.RH_USER, loginEmpCode=""), self.assertRaises(customer_service_problem.CustomerServiceProblemError):
+                self._publish(session, self.RH_IMAGES)
+            self.assertEqual([], session.saves)
+        session.guid_rows.append({"GUID": "TEST-OTHER"})
+        with self.assertRaises(customer_service_problem.CustomerServiceProblemError) as ctx:
+            self._publish(session, self.RH_IMAGES)
+        self.assertEqual("MISSING_GUID", ctx.exception.code)
+        self.assertEqual([], session.saves)
+
+    def test_ronghui_publish_unconfirmed_or_partial_write_never_reposts(self):
+        first, second = ({"PIC_TYPE": 3, "SAVE_POS": image["file_path"]} for image in self.RH_IMAGES)
+        for field, value, reason in (
+            ("ack", {"success": False, "message": "合成内部响应"}, "保存接口"),
+            ("ack", TimeoutError("合成内部异常"), "保存回执"),
+            ("registered", [], "登记记录"),
+            ("pictures", [first], "发布图片"),
+            ("pictures", [first, dict(second, OUT_GUID="other")], "发布图片"),
+            ("pictures", [first, dict(second, BILL_CODE="other")], "发布图片"),
+            ("pictures", [first, dict(second, PIC_TYPE=1)], "发布图片"),
+            ("pictures", TimeoutError("合成内部异常"), "图片回查失败"),
+        ):
+            session = self._PublishSession()
+            setattr(session, field, value)
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(customer_service_problem.CustomerServiceProblemError) as ctx:
+                    self._publish(session, self.RH_IMAGES)
+                self.assertEqual("WRITE_OUTCOME_UNKNOWN", ctx.exception.code)
+                self.assertIn(reason, str(ctx.exception))
+                self.assertNotIn("合成内部", str(ctx.exception))
+                self.assertIn("不要重复发布", str(ctx.exception))
+                self.assertEqual(1, len(session.saves))
+                self.assertCountEqual(["problem", "images"], session.reads)
+
+    def test_ronghui_publish_bad_images_never_fall_back_to_text(self):
+        for images in ([{}], self.RH_IMAGES * 3, [dict(self.RH_IMAGES[0], platform="yunda")]):
+            session = self._PublishSession()
+            with self.subTest(images=images):
+                with self.assertRaises(customer_service_problem.CustomerServiceProblemError) as ctx:
+                    self._publish(session, images)
+                self.assertEqual("ATTACHMENT_REJECTED", ctx.exception.code)
+                self.assertEqual([], session.saves)
+
+    def test_ronghui_problem_image_upload_uses_original_name_and_checks_content(self):
+        import tempfile
+        from unittest.mock import Mock
+
+        from PIL import Image
+
+        session = Mock()
+        session.post.return_value.json.return_value = {
+            "success": True, "data": [{"fileName": "示例.png", "fileExt": ".png", "fileDir": "test/1.png"}]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            customer_service_problem, "_resolve_ronghui_page_context", return_value={}
+        ):
+            path = Path(folder) / "request_示例.png"
+            params = {"payload": {"file_path": str(path), "file_name": "示例.png", "purpose": "problem_publish",
+                                  "delete_after_upload": False}}
+            image = Image.new("RGB", (2, 2))
+            path.write_bytes(b"not a PNG")
+            with self.assertRaises(customer_service_problem.CustomerServiceProblemError):
+                customer_service_problem._upload_ronghui_attachment(session, params)
+            image.save(path, format="JPEG")
+            with self.assertRaises(customer_service_problem.CustomerServiceProblemError):
+                customer_service_problem._upload_ronghui_attachment(session, params)
+            session.post.assert_not_called()
+            image.save(path)
+            with self.assertRaises(customer_service_problem.CustomerServiceProblemError):
+                customer_service_problem._upload_ronghui_attachment(session, {"payload": dict(params["payload"], purpose="problem_reply")})
+            session.post.assert_not_called()
+            result = customer_service_problem._upload_ronghui_attachment(session, params)
+            session.post.assert_called_once()
+            name, _, mime = session.post.call_args.kwargs["files"]["file"]
+            self.assertEqual(("示例.png", "image/png"), (name, mime))
+            self.assertEqual("/unauth/download/test/1.png", result["attachment"]["file_path"])
 
     def test_upload_returns_the_attachment_the_pages_keep(self):
         import tempfile

@@ -537,6 +537,19 @@ class ToolRegistryValidationTests(unittest.TestCase):
                 },
             )
 
+    def test_ronghui_problem_publish_accepts_only_scoped_image_descriptors(self):
+        registry = ToolRegistry()
+        name = "customer_service_problem_publish"
+        image = {"platform": "ronghui", "file_name": "test.png", "file_path": "/unauth/download/test.png"}
+        payload = {"bill_code": "synthetic", "notice_site_code": "site", "notice_site": "合成网点",
+                   "owner_problem_type": "类别", "problem_type": "类型", "problem_cause": "说明"}
+        args = {"platform": "ronghui", "account_id": "ronghui-a", "payload": payload}
+        registry.validate_arguments(name, args)
+        registry.validate_arguments(name, {**args, "payload": dict(payload, attachments=[image])})
+        for images in ([image] * 5, [{**image, "platform": "yunda"}], [{**image, "extra": True}]):
+            with self.assertRaises(ValueError):
+                registry.validate_arguments(name, {**args, "payload": dict(payload, attachments=images)})
+
     def test_production_customer_service_tools_separate_reads_and_writes(self):
         registry = ToolRegistry()
         read_names = {

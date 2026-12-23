@@ -7,7 +7,6 @@ import io
 import json
 import re
 from contextlib import suppress
-from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 
@@ -15,7 +14,12 @@ from agent.tms_runtime import driver_delivery as delivery
 from agent.tms_runtime.scripts import customer_service_problem as customer
 from agent.tms_runtime.scripts import ronghui_problem_upload as problem
 from shared.driver_dispatch import PROBLEM_OWNER, PROBLEM_TYPES, STATION, digest
-from shared.original_page_attachments import ronghui_descriptor
+from shared.original_page_attachments import (
+    AttachmentError,
+    problem_image_path,
+    ronghui_descriptor,
+    ronghui_problem_picture,
+)
 from shared.problem_write_intents import UnresolvedProblemWrite, problem_target
 
 
@@ -77,23 +81,10 @@ def _check_category(session, page, job):
 
 
 def _file_path(value):
-    """Allow only original attachments from this Ronghui origin, never a user-supplied host."""
-    parsed = urlsplit(value)
-    path = unquote(parsed.path)
-    _require(
-        (
-            not parsed.scheme
-            and not parsed.netloc
-            or (parsed.scheme, parsed.netloc) == ("https", urlsplit(problem.BASE_URL).netloc)
-        )
-        and not parsed.query
-        and not parsed.fragment
-        and path.startswith("/unauth/download/")
-        and not any(p in ("", ".", "..") for p in path.split("/")[1:])
-        and not any(c in path for c in ("\\", "%", "?", "#", "\r", "\n", "\0")),
-        "融辉截图地址待核",
-    )
-    return parsed.path
+    try:
+        return problem_image_path(value)
+    except AttachmentError:
+        raise _Stop("融辉截图地址待核") from None
 
 
 def _multipart(session, page, url, files):
@@ -165,19 +156,7 @@ def _guid(value):
 def _save(session, page, expected, login, path, filename):
     """Submit a single MiniUI transaction using the problem GUID as the image's parent."""
     no, guid = expected["BILL_CODE"], expected["GUID"]
-    picture = {
-        "BILL_CODE": no,
-        "OUT_GUID": guid,
-        "SAVE_POS": path,
-        "FILE_NAME": filename,
-        "PIC_TYPE": 3,
-        "CREATE_DATE": expected["REGISTER_DATE"],
-        "SCAN_SITE": login["site_name"],
-        "SCAN_SITE_CODE": login["site_code"],
-        "SCAN_MAN": login.get("user_name") or login["emp_name"],
-        "SCAN_MAN_CODE": login.get("user_id") or login["emp_code"],
-        "DATA_FROM": "K13",
-    }
+    picture = ronghui_problem_picture(no, guid, path, filename, expected["REGISTER_DATE"], login)
     operations = [
         problem.operation("TAB_PIC_SCAN_ADD", picture),
         problem.operation("TAB_PROBLEM_ADD", expected),

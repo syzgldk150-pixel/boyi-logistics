@@ -675,6 +675,96 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertNotIn("actor", command)
         self.assertNotIn("command_type", command)
 
+    def test_ronghui_received_reply_does_not_accept_images(self):
+        app = self._build_app()
+        app._agent_request = lambda *a, **kw: self.fail("不能在附件无效时发送纯文字")
+        image = {"platform": "ronghui", "file_name": "示例.png", "file_path": "/unauth/download/test/example.png"}
+        for images in ([image], [image, None], "图片", [image] * 21):
+            body = {"platform": "ronghui", "account_id": "ronghui-a", "item": {"external_id": "example"},
+                    "payload": {"reply_text": "合成回复", "attachments": images}}
+            app._handle_customer_service_problem_agent_action(_Handler(json.dumps(body).encode(), {
+                "Content-Type": "application/json", "X-Browser-Request-UUID": BROWSER_REQUEST_UUID,
+            }), "reply")
+            self.assertEqual(HTTPStatus.BAD_REQUEST, app.sent_status)
+            self.assertEqual("ATTACHMENT_REJECTED", app.sent_payload["error_code"])
+
+    def test_ronghui_publish_image_upload_uses_business_account_and_original_filename(self):
+        import tempfile
+
+        from PIL import Image
+
+        class Upload(dict):
+            def getvalue(self, name):
+                return self.get(name)
+
+        app = self._build_app()
+        content = io.BytesIO()
+        Image.new("RGB", (2, 2)).save(content, format="PNG")
+        app._session_secret = "test-only-session-secret"
+        item = {"waybill_no": "synthetic-waybill"}
+        image = {"platform": "ronghui", "file_name": "示例.png", "file_path": "/unauth/download/test/example.png"}
+        upload = Upload(platform="ronghui", account_id="ronghui-a", purpose="problem_publish", item=json.dumps(item),
+                        file=SimpleNamespace(filename="示例.png", file=io.BytesIO(b"not an image")))
+        app._parse_multipart_form = lambda handler: upload
+        handler = _Handler(headers={"X-Browser-Request-UUID": BROWSER_REQUEST_UUID})
+        calls = []
+
+        def send(method, endpoint, *, payload, **kwargs):
+            calls.append(endpoint)
+            params = payload["params"]
+            self.assertEqual(("ronghui-a", "problem_publish", "示例.png"),
+                             (params["account_id"], params["purpose"], params["file_name"]))
+            self.assertEqual(content.getvalue(), Path(params["file_path"]).read_bytes())
+            return {"ok": True, "data": {"attachment": image}}
+
+        app._agent_request = send
+        with tempfile.TemporaryDirectory() as tmp:
+            app.settings.runtime_dir = Path(tmp)
+            app._handle_customer_service_attachment_upload(handler)
+            self.assertEqual(HTTPStatus.BAD_REQUEST, app.sent_status)
+            self.assertEqual([], calls)
+            upload["file"].file = io.BytesIO(content.getvalue())
+            app._handle_customer_service_attachment_upload(handler)
+            self.assertEqual(HTTPStatus.OK, app.sent_status)
+            self.assertEqual(["/internal/v1/business/customer-service-upload-attachment"], calls)
+            self.assertEqual([], list(Path(tmp).rglob("*.png")))
+
+        signed = app.sent_payload["attachment"]
+        self.assertTrue(signed["receipt"])
+        app._agent_request = lambda *a, **kw: self.fail("无效回执不得提交给融辉")
+
+        def publish(bill=item["waybill_no"], images=None):
+            body = {"platform": "ronghui", "account_id": "ronghui-a",
+                    "payload": {"bill_code": bill, "problem_cause": "合成说明", "notice_site_code": "site",
+                                "problem_type": "合成类别", "owner_problem_type": "合成责任类别",
+                                "notice_site": "合成网点", "attachments": [signed] if images is None else images}}
+            app._handle_customer_service_problem_agent_action(_Handler(json.dumps(body).encode(), {
+                "Content-Type": "application/json", "X-Browser-Request-UUID": BROWSER_REQUEST_UUID,
+            }), "publish")
+
+        for images in ([image], [{**signed, "file_path": "/unauth/download/test/other.png"}],
+                       [signed, None], [signed] * 5, "图片"):
+            publish(images=images)
+            self.assertEqual("ATTACHMENT_REJECTED", app.sent_payload["error_code"])
+        publish(bill="other")
+        self.assertEqual("ATTACHMENT_REJECTED", app.sent_payload["error_code"])
+        context = app._control_plane_write_context(handler)
+        for actor, account in [("9", "ronghui-b"), ("10", "ronghui-a")]:
+            context["_console_principal"]["actor_id"] = actor
+            other = app._publish_image_receipt(context, {"account_id": account}, item["waybill_no"], image)
+            publish(images=[{**signed, "receipt": other}])
+            self.assertEqual("ATTACHMENT_REJECTED", app.sent_payload["error_code"])
+
+        def timeout(method, endpoint, *, payload, **kwargs):
+            self.assertEqual("/internal/v1/business/customer-service-publish", endpoint)
+            self.assertEqual([dict(image, file_size_kb=0)], payload["params"]["payload"]["attachments"])
+            return {"ok": False, "status": None, "error_code": "agent_timeout", "error": "超时"}
+
+        app._agent_request = timeout
+        publish()
+        self.assertEqual(HTTPStatus.BAD_GATEWAY, app.sent_status)
+        self.assertEqual("WRITE_OUTCOME_UNKNOWN", app.sent_payload["error_code"])
+
     def test_problem_write_requires_stable_browser_request_uuid(self):
         app = self._build_app()
 

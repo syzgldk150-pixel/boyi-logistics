@@ -2550,7 +2550,12 @@ body.dispatch-page .notice { display: none; }
   justify-content: flex-end;
   align-self: end;
 }
+/* 回复表单自带保存操作，不能让按钮样式重新显示被表单隐藏的旧提交入口。 */
+.customer-service-problem-actions:has([data-cs-reply-submit][hidden]) { display: none; }
 .customer-service-publish-grid {
+  min-width: 0;
+  padding: 0;
+  border: 0;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin: 16px 0;
 }
@@ -3976,6 +3981,23 @@ textarea.review-input { min-height: 72px; line-height: 1.6; }
   .reply-form-driver { flex-wrap: wrap; }
   .reply-form-driver-input { flex-basis: 45%; }
   .reply-form-radio, .reply-form-add, .reply-form-remove, .reply-form-save, .reply-form-cancel { min-height: 44px; }
+}
+
+/* 融辉问题件发布。选图后先在本机预览，确认发布后再上传。 */
+.publish-images { min-width: 0; border-radius: var(--r-control); }
+.publish-images.is-over { outline: 2px dashed var(--focus-strong); outline-offset: 2px; }
+.publish-image-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.publish-image-bar input[type="file"] { display: none; }
+.publish-image-bar .attach-note { flex: 1 1 180px; }
+.publish-images .attach-list:not(:empty) { margin-top: 8px; }
+[data-cs-publish-message]:empty { display: none; }
+[data-cs-publish-message], .publish-image-item .attach-name { overflow-wrap: anywhere; }
+[data-cs-publish-message][data-tone="busy"] { color: var(--text-secondary); }
+.publish-image-item { max-width: 100%; }
+.publish-image-item img { flex: none; width: 44px; height: 44px; border-radius: var(--r-control); object-fit: contain; background: var(--bg-subtle); }
+.publish-image-item .attach-remove { flex: none; }
+@media (max-width: 767px) {
+  .publish-image-item .attach-remove { min-width: 44px; min-height: 44px; }
 }
 
 /* 原页附件选择（console/static/original_page_attachments.js） */

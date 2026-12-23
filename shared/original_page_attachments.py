@@ -18,10 +18,17 @@ from __future__ import annotations
 import datetime as dt
 import re
 from typing import Any, Mapping, Sequence
+from urllib.parse import unquote, urlsplit
+
+from shared.receipt_image_sources import RONGHUI_PUBLIC_DOWNLOAD_HOST, RONGHUI_PUBLIC_DOWNLOAD_PREFIX
 
 MB = 1024 * 1024
+# 单次通过博益公网入口的文件上限（Nginx client_max_body_size 34m）。
+TRANSPORT_MAX = 30 * MB
+PROBLEM_IMAGE_TYPES = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif"}
 # (platform, purpose) -> (most files, largest file in bytes); from each original page's upload checks.
 LIMITS: dict[tuple[str, str], tuple[int, int]] = {
+    ("ronghui", "problem_publish"): (4, TRANSPORT_MAX),  # 问题件录入页的四个图片位
     ("ronghui", "work_order"): (9, 200 * MB),         # 工单 响应/完结/催工单/申诉
     ("ronghui", "complaint_reply"): (10, 20 * MB),    # 被投诉方“投诉回复-新增”
     ("ronghui", "appeal"): (20, 100 * MB),            # 申诉登记
@@ -34,8 +41,6 @@ LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("yunda", "arbitration_video"): (3, 30 * MB),     # 仲裁继续申报视频：mp4/flv，单个 30M，最多三段
     ("yunda", "arbitration_audio"): (2, 10 * MB),     # 仲裁继续申报录音：mp3/m4a/wav，单个 10M，最多 2 条             # 快运工单“回复处理”：最多 3 张 jpg/png，超 1MB 先压缩
 }
-# One request through the public entry (Nginx client_max_body_size 34m) carries at most this much.
-TRANSPORT_MAX = 30 * MB
 # 韵达快运工单回复与调拨件异常图片随处理动作一起提交给原平台：先在 Agent 暂存，处理时再发送。
 STAGED_PURPOSES = {"cssp_reply": frozenset({"jpg", "png"}), "transfer": frozenset({"jpg", "png", "jpeg"}),
                    "arbitration_image": frozenset({"jpg", "gif", "png"}), "arbitration_video": frozenset({"mp4", "flv"}),
@@ -71,7 +76,9 @@ def check_upload(platform: str, purpose: str, file_name: str, size: int) -> None
         raise AttachmentError(f"单个文件最大{limit[1] // MB}Mb")
     if size > TRANSPORT_MAX:
         raise AttachmentError(f"博益目前只能传 {TRANSPORT_MAX // MB}MB 以内的附件，更大的请在原系统上传。")
-    if platform == "yunda" and purpose in STAGED_PURPOSES:
+    if platform == "ronghui" and purpose == "problem_publish":
+        problem_image_type(file_name)
+    elif platform == "yunda" and purpose in STAGED_PURPOSES:
         if purpose.startswith("arbitration_") and len(file_name) > 64:
             raise AttachmentError("文件名称不能超过64个字符！")
         if file_name.rsplit(".", 1)[-1].lower() not in STAGED_PURPOSES[purpose] or "." not in file_name:
@@ -81,6 +88,47 @@ def check_upload(platform: str, purpose: str, file_name: str, size: int) -> None
             raise AttachmentError("不支持文件名包含符号的文件")
         if file_name.rsplit(".", 1)[-1].lower() not in YUNDA_EXTENSIONS or "." not in file_name:
             raise AttachmentError("不支持该类型的文件")
+
+
+def problem_image_type(name: str) -> str:
+    stem, _, ext = name.rpartition(".")
+    if (not stem or ext.lower() not in PROBLEM_IMAGE_TYPES or len(name) > 255
+            or re.search(r"[/\\\x00-\x1f]", name)):
+        raise AttachmentError("请选择 JPG、PNG 或 GIF 图片，并检查文件名。")
+    return PROBLEM_IMAGE_TYPES[ext.lower()]
+
+
+def problem_image_path(value: str) -> str:
+    """Normalize the two forms of SAVE_POS returned by the Ronghui picture grid."""
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        raise AttachmentError("融辉图片路径无效。") from None
+    path = unquote(parsed.path)
+    if (not (value.startswith(RONGHUI_PUBLIC_DOWNLOAD_PREFIX)
+             or value.startswith(f"https://{RONGHUI_PUBLIC_DOWNLOAD_HOST}{RONGHUI_PUBLIC_DOWNLOAD_PREFIX}"))
+            or parsed.query or parsed.fragment or any(part in ("", ".", "..") for part in path.split("/")[1:])
+            or re.search(r"[\\%?#\x00-\x1f]", path) or re.search(r"[\x00-\x1f]", value)):
+        raise AttachmentError("融辉图片路径无效。")
+    return parsed.path
+
+
+def ronghui_problem_picture(bill_code: str, guid: str, path: str, filename: str,
+                            created_at: str, login: Mapping[str, str]) -> dict[str, Any]:
+    """问题件录入的 savePicScanData，OUT_GUID 来自本次已核实的问题件。"""
+    return {
+        "BILL_CODE": bill_code,
+        "OUT_GUID": guid,
+        "SAVE_POS": path,
+        "FILE_NAME": filename,
+        "PIC_TYPE": 3,
+        "CREATE_DATE": created_at,
+        "SCAN_SITE": login["site_name"],
+        "SCAN_SITE_CODE": login["site_code"],
+        "SCAN_MAN": login.get("user_name") or login["emp_name"],
+        "SCAN_MAN_CODE": login.get("user_id") or login["emp_code"],
+        "DATA_FROM": "K13",
+    }
 
 
 def ronghui_file_type(ext: str) -> str:
@@ -121,7 +169,7 @@ def attachments(value: Any, platform: str, purpose: str) -> list[dict[str, Any]]
         raise AttachmentError("不支持的附件用途。")
     if len(value) > limit[0]:
         raise AttachmentError(f"最多上传{limit[0]}个附件")
-    result, names = [], set()
+    result, names, paths = [], set(), set()
     for raw in value:
         if not isinstance(raw, Mapping) or _text(raw.get("platform")) != platform:
             raise AttachmentError("附件不属于这个平台，请重新上传。")
@@ -133,6 +181,14 @@ def attachments(value: Any, platform: str, purpose: str) -> list[dict[str, Any]]
         if platform == "yunda" and bool(STAGED_PATH.match(path)) != (purpose in STAGED_PURPOSES):
             raise AttachmentError("附件用途不符，请重新上传。")
         name = _text(raw.get("file_name") or raw.get("old_name"))
+        if (platform, purpose) == ("ronghui", "problem_publish"):
+            mime = problem_image_type(_text(raw.get("file_name")))
+            ext = _text(raw.get("file_ext")).lower().lstrip(".")
+            if ext and PROBLEM_IMAGE_TYPES.get(ext) != mime:
+                raise AttachmentError("图片格式与文件名不一致，请重新上传。")
+            if path != problem_image_path(path) or path in paths:
+                raise AttachmentError("图片路径无效或重复，请重新上传。")
+            paths.add(path)
         if name in names:
             raise AttachmentError("列表已经存在该附件!")
         names.add(name)
@@ -168,5 +224,5 @@ def yunda_file_arr(items: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
              "file_path": _text(item.get("file_path"))} for item in items]
 
 
-__all__ = ["AttachmentError", "LIMITS", "STAGED_PATH", "STAGED_PURPOSES", "TRANSPORT_MAX", "staged_descriptor", "attachments", "check_upload", "ronghui_attachment_rows", "ronghui_descriptor",
+__all__ = ["AttachmentError", "problem_image_path", "problem_image_type", "ronghui_problem_picture", "LIMITS", "STAGED_PATH", "STAGED_PURPOSES", "TRANSPORT_MAX", "staged_descriptor", "attachments", "check_upload", "ronghui_attachment_rows", "ronghui_descriptor",
            "ronghui_file_type", "yunda_descriptor", "yunda_file_arr"]
