@@ -1,15 +1,19 @@
 """首页消息中心的显示时间范围（用户确认 2026-11-18）。
 
-整个消息中心只显示最近 3 天（今天、昨天、前天）内有动态的未完成记录；
+常规待办显示最近 3 天内有动态的未完成记录，问题件另保留近 30 天内待我方回复的记录。
 动态时间取登记/发布、催单、回复、处理等原系统时间中最新的一个。
 """
 
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
+
+from shared.customer_problem_policy import OPEN_WINDOW_DAYS
+from shared.customer_service_ai import problem_needs_reply
 
 RECENT_DAYS = 3
+PROBLEM_NOTE = f"显示最近{RECENT_DAYS}天的问题件，并保留近{OPEN_WINDOW_DAYS}天收到且仍待我方回复的问题件。"
 RECENT_NOTE = "只显示最近3天（今天、昨天、前天）有新登记、催单、回复或处理的未完成记录。"
 
 
@@ -28,6 +32,18 @@ def _date(value: Any) -> dt.date | None:
         return dt.date.fromisoformat(text)
     except ValueError:
         return None
+
+
+def problem_cutoff_date(end: dt.date) -> dt.date:
+    return end - dt.timedelta(days=OPEN_WINDOW_DAYS - 1)
+
+
+def include_published_problem(row: Mapping[str, Any], end: dt.date) -> bool:
+    """扩大登记/发布时间查询后，较早的记录只保留待我方回复的。无可读时间沿用原显示规则。"""
+    published = _date(row.get("registered_at")) or _date(row.get("registration_saved_at"))
+    if published is None:
+        return True
+    return problem_cutoff_date(end) <= published <= end and (published >= cutoff_date(end) or problem_needs_reply(row))
 
 
 def latest_activity(values: Iterable[Any]) -> str:

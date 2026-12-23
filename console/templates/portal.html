@@ -4,7 +4,9 @@
 {% block subtitle %}韵达 · 融辉 实时待办{% endblock %}
 
 {% block page_actions %}
-<a class="primary-btn btn--brand overview-todo-btn" href="/modules/customer-service" data-console-navigate data-overview-pending hidden>处理待办 <span class="overview-todo-count" data-overview-pending-total>—</span></a>
+{% if navigation_for_user is defined and '/modules/customer-service' in navigation_for_user() | map(attribute='route') %}
+<a class="primary-btn btn--brand overview-todo-btn" href="/modules/customer-service" data-console-navigate title="查看并处理问题件">处理待办 <span class="overview-todo-count" data-monitoring-todo-count>—</span></a>
+{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -32,12 +34,12 @@
   .monitor-metrics { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); min-height: 56px; border: 1px solid var(--line-default); border-radius: var(--r-card); background: var(--bg-surface); overflow: hidden; }
   .monitor-metric { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; column-gap: 8px; min-width: 0; min-height: 56px; padding: 8px 16px; border: 0; border-right: 1px solid var(--line-subtle); background: transparent; text-align: left; cursor: pointer; }
   .monitor-metric:last-child { border-right: 0; }
-  .monitor-metric[hidden], .overview-todo-btn[hidden], .monitoring-refresh[hidden], [data-monitoring-reload][hidden] { display: none; }
+  .monitor-metric[hidden], .monitoring-refresh[hidden], [data-monitoring-reload][hidden] { display: none; }
   .monitor-metric:hover { background: var(--bg-subtle); }
   .monitor-metric.is-active { background: var(--bg-subtle); box-shadow: inset 0 -2px 0 var(--brand-red); }
   .monitor-metric span { grid-column: 1 / -1; color: var(--text-muted); font-size: var(--fs-caption); font-weight: 400 !important; }
   .monitor-metric strong { color: var(--text-primary); font: 500 var(--fs-kpi)/1.5 var(--font-num); }
-  .monitor-metric[data-tone="warning"] strong, .monitor-metric--pending strong { color: var(--brand-red); }
+  .monitor-metric[data-tone="warning"] strong { color: var(--brand-red); }
   .monitor-metric small { align-self: center; overflow: hidden; color: var(--text-muted); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
   .monitor-metric:focus-visible, .monitor-category:focus-visible, .monitor-action-btn:focus-visible, .monitor-item-summary:focus-visible, .monitor-item-link:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: -2px; }
 
@@ -198,8 +200,6 @@
   .monitor-dashboard .action-inline input[type="radio"], .monitor-dashboard .action-inline input[type="checkbox"] { appearance: auto; -webkit-appearance: auto; width: auto; min-height: 0; margin: 0; }
   .monitor-create { display: inline-flex; align-items: center; }
   .monitor-create-toggle::after { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 0 3px 6px; border-right: 1.3px solid currentColor; border-bottom: 1.3px solid currentColor; transform: rotate(45deg); }
-  .monitor-item--pending .monitor-item-head { gap: 10px; }
-  .monitor-item--pending .monitor-item-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .monitor-reply-toggle:focus-visible, .monitor-reply textarea:focus-visible, .monitor-reply select:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: 1px; }
   /* 卡片里不再套带边框的块（2026-12-02 用户定）：回复区只用浅灰底。 */
   .monitor-reply { display: grid; gap: 8px; margin-top: 8px; padding: 12px; border-radius: var(--r-control); background: var(--bg-subtle); }
@@ -213,19 +213,12 @@
   .monitor-reply-done { margin: 8px 0 0; color: var(--text-muted); font-size: var(--fs-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
   .monitor-reply-learned { display: block; margin-top: 2px; color: var(--status-success); }
   .monitor-reply-learned.is-missed { color: var(--warning-ink); }
-  /* AI 建议回复（2026-12-02）：沿用客户服务的 AI 样式，卡片里收紧。 */
-  .overview-pending__badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border: 1px solid var(--line-default); border-radius: 999px; color: var(--text-secondary); font-size: var(--fs-tiny); }
-  .overview-pending__badge .feather { width: 10px; height: 10px; }
-  .overview-pending__badge.is-advice { border-color: transparent; background: var(--status-info-soft); color: var(--status-info); }
-  .overview-pending__badge.is-new { border-color: transparent; background: var(--status-warn-soft); color: var(--status-warn); }
-  .overview-pending__badge.is-auto { border-color: transparent; background: var(--status-success-soft); color: var(--status-success); }
   .monitor-pagination { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 44px; border-top: 1px solid var(--line-subtle); color: var(--text-muted); font-size: var(--fs-label); }
   .monitor-pagination span { font-family: var(--font-num); }
-  .monitor-center-more { display: flex; align-items: center; justify-content: center; min-height: 44px; border-top: 1px solid var(--line-subtle); color: var(--brand-red); font-size: var(--fs-body); }
-  .monitor-center-more:hover { text-decoration: underline; text-underline-offset: 2px; }
   @media (max-width: 1023px) {
     .monitor-metrics { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .monitor-metric { border-bottom: 1px solid var(--line-subtle); }
+    .monitor-metric:last-child { grid-column: 1 / -1; border-bottom: 0; }
     .monitor-tabs-row { flex-direction: column; align-items: flex-start; }
   }
   @media (max-width: 767px) {
@@ -288,7 +281,7 @@
     <button class="monitor-metric" type="button" data-monitoring-metric="problems">
       <span>问题件</span>
       <strong data-monitoring-metric-value>加载中</strong>
-      <small data-monitoring-metric-note>融辉未回复与韵达未完结问题件</small>
+      <small data-monitoring-metric-note>含近 30 天未回复问题件</small>
     </button>
     <button class="monitor-metric" type="button" data-monitoring-metric="complaints">
       <span>投诉·仲裁</span>
@@ -299,11 +292,6 @@
       <span>调拨件</span>
       <strong data-monitoring-metric-value>加载中</strong>
       <small data-monitoring-metric-note>融辉代取件与韵达调拨件</small>
-    </button>
-    <button class="monitor-metric monitor-metric--pending" type="button" data-overview-pending data-overview-pending-metric hidden>
-      <span>待确认</span>
-      <strong data-overview-pending-total>—</strong>
-      <small data-overview-pending-note>客服问题件</small>
     </button>
     <button class="monitor-metric" type="button" data-monitoring-metric="announcements">
       <span>公告</span>
@@ -348,7 +336,6 @@
       <button class="monitor-action-btn" type="button" data-monitoring-next disabled>下一页</button>
     </nav>
     <button class="monitor-action-btn monitor-load-more" type="button" data-monitoring-more hidden>加载更多</button>
-    <a class="monitor-center-more" href="/modules/customer-service" data-console-navigate data-overview-pending-more hidden>在问题件处理中查看全部待确认 →</a>
   </section>
 </div>
 {% endblock %}
@@ -363,6 +350,5 @@
 <link rel="stylesheet" href="/static/problem_ai.css?v=20261202-undo">
 <script src="/static/problem_ai.js?v=20261215-reuse"></script>
 <script src="/static/live_read.js?v=20261212-1"></script>
-<script src="/static/monitoring.js?v=20261223-incoming"></script>
-<script src="/static/overview_pending.js?v=20261212-1"></script>
+<script src="/static/monitoring.js?v=20261223-problems"></script>
 {% endblock %}

@@ -120,24 +120,25 @@ def test_catalog_recovers_in_place_without_zero_or_writes(app, browser):
 
 @pytest.mark.parametrize("status", [401, 403, 502])
 def test_failure_clears_previous_numbers_and_only_transient_reads_retry(app, browser, status):
-    html = app.template_env.get_template("portal.html").render(app_title="离线验收", settings={})
+    html = app.template_env.get_template("portal.html").render(
+        app_title="离线验收", settings={}, navigation_for_user=lambda: [{"route": "/modules/customer-service"}],
+    )
     requests, errors = [], []
-    counts = {"/monitoring/summary": 0, "/customer-service/pending-summary": 0}
+    reads = 0
 
     def serve(route):
+        nonlocal reads
         url = urlparse(route.request.url)
         requests.append((route.request.method, url.path))
         if url.path == "/":
             route.fulfill(content_type="text/html", body=html)
-        elif url.path in counts:
-            counts[url.path] += 1
-            if counts[url.path] == 2:
+        elif url.path == "/monitoring/summary":
+            reads += 1
+            assert parse_qs(url.query)["force"] == ["1"]
+            if reads == 2:
                 route.fulfill(status=status, json={"ok": False})
-            elif url.path == "/monitoring/summary":
-                assert parse_qs(url.query)["force"] == ["1"]
-                route.fulfill(json=SNAPSHOT)
             else:
-                route.fulfill(json={"ok": True, "total": 65 if counts[url.path] == 1 else 0, "items": []})
+                route.fulfill(json=SNAPSHOT)
         elif url.path == "/monitoring/items":
             params = parse_qs(url.query)
             assert params["force"] == ["1"]
@@ -152,21 +153,22 @@ def test_failure_clears_previous_numbers_and_only_transient_reads_retry(app, bro
         context.route("**/*", serve)
         page.goto(ORIGIN)
         page.locator("[data-monitoring-items] li").first.wait_for()
-        page.wait_for_function("document.querySelector('[data-overview-pending-total]').textContent === '65'")
+        count = page.locator("[data-monitoring-todo-count]")
+        assert count.inner_text() == "2"
+        assert page.locator(".overview-todo-btn").get_attribute("href") == "/modules/customer-service"
         page.locator("[data-monitoring-refresh]").click()
         page.locator("[data-monitoring-agent-status]").wait_for()
-        page.wait_for_function("document.querySelector('[data-overview-pending-total]').textContent === '—'")
-        assert "65 条待办" not in page.inner_text("body")
+        assert count.inner_text() == "—"
+        assert "3 条待办" not in page.inner_text("[data-monitoring-systems]")
         assert not page.locator("[data-monitoring-items] li").count()
         if status == 502:
             page.locator("[data-monitoring-items] li").first.wait_for()
-            page.wait_for_function("document.querySelector('[data-overview-pending-total]').textContent === '0'")
-            assert list(counts.values()) == [3, 3]
+            assert count.inner_text() == "2"
+            assert reads == 3
         else:
             page.wait_for_timeout(2300)
-            assert list(counts.values()) == [2, 2]
-            if status == 403:
-                assert not page.locator("[data-overview-pending]:visible").count()
+            assert reads == 2
+        assert ("GET", "/customer-service/pending-summary") not in requests
         assert ("GET", "/monitoring/stream") not in requests
         assert not errors
         assert all(method == "GET" for method, _ in requests)
@@ -240,8 +242,6 @@ def test_partial_source_preserves_current_rows_and_marks_total_unknown(app, brow
             route.fulfill(content_type="text/html", body=body)
         elif url.path == "/monitoring/summary":
             route.fulfill(json=state)
-        elif url.path == "/customer-service/pending-summary":
-            route.fulfill(json={"ok": True, "total": 0, "items": []})
         elif url.path == "/monitoring/items":
             key = parse_qs(url.query)["category_id"][0]
             items.append(key)
@@ -260,21 +260,32 @@ def test_partial_source_preserves_current_rows_and_marks_total_unknown(app, brow
         assert "融辉暂不可用" in page.inner_text("[data-monitoring-source-alert]")
 
 
-def test_late_pending_response_cannot_publish_a_partial_total(app, browser):
-    body = app.template_env.get_template("portal.html").render(app_title="离线验收", settings={})
-    delayed = []
+def test_problem_total_includes_older_rows_and_ignores_duplicate_pages(app, browser):
+    body = app.template_env.get_template("portal.html").render(
+        app_title="离线验收", settings={}, navigation_for_user=lambda: [{"route": "/modules/customer-service"}],
+    )
+    older = {"id": "r2", "title": "七天前仍未回复", "occurred_at": "2025-12-26 10:00:00"}
+    ronghui = SNAPSHOT["systems"][1]
+    snapshot = {**SNAPSHOT, "systems": [SNAPSHOT["systems"][0], {
+        **ronghui, "categories": [
+            {**item, "count": 1} if item["category_id"] == "ronghui:problems" else item
+            for item in ronghui["categories"]
+        ],
+    }]}
 
     def serve(route):
         url = urlparse(route.request.url)
         if url.path == "/":
             route.fulfill(content_type="text/html", body=body)
         elif url.path == "/monitoring/summary":
-            route.fulfill(json=SNAPSHOT)
-        elif url.path == "/customer-service/pending-summary":
-            delayed.append(route)
+            route.fulfill(json=snapshot)
         elif url.path == "/monitoring/items":
-            key = parse_qs(url.query)["category_id"][0]
-            route.fulfill(json={"ok": True, "items": ITEMS[key]})
+            params = parse_qs(url.query)
+            key = params["category_id"][0]
+            if key == "ronghui:problems":
+                route.fulfill(json={"ok": True, "items": [older], "has_more": params["page"] == ["1"]})
+            else:
+                route.fulfill(json={"ok": True, "items": ITEMS[key]})
         elif not serve_static(route, url):
             route.fulfill(status=404, body="")
 
@@ -283,11 +294,18 @@ def test_late_pending_response_cannot_publish_a_partial_total(app, browser):
         page = context.new_page()
         page.set_default_timeout(5000)
         page.goto(ORIGIN)
-        page.locator("[data-monitoring-items] li").nth(2).wait_for()
-        assert "—" in page.inner_text("[data-monitoring-systems]")
-        assert len(delayed) == 1
-        delayed[0].fulfill(json={"ok": True, "total": 0, "items": []})
-        page.get_by_text("共 3 条待办", exact=True).wait_for()
+        rows = page.locator("[data-monitoring-items] .monitor-item-title")
+        rows.nth(3).wait_for()
+        assert page.inner_text("[data-monitoring-systems]") == "共 4 条待办"
+        assert page.inner_text("[data-monitoring-todo-count]") == "3"
+        assert rows.all_inner_texts()[-1] == older["title"]
+        page.click('[data-monitoring-metric="problems"]')
+        page.click("[data-monitoring-more]")
+        page.locator("[data-monitoring-more]").wait_for(state="hidden")
+        assert rows.all_inner_texts() == ["合成问题乙", "合成问题甲", older["title"]]
+        page.click('[data-monitoring-source-switch] [data-source="ronghui"]')
+        rows.nth(1).wait_for(state="detached")
+        assert rows.all_inner_texts() == [older["title"]]
 
 
 @pytest.mark.parametrize("readable", [False, True])

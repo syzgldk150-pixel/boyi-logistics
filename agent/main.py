@@ -2465,19 +2465,6 @@ async def internal_customer_service_ai_status(req: CustomerServiceAIStatusReques
     return api_success({"problems": rows})
 
 
-@app.get("/internal/v1/admin/customer-service/pending")
-async def internal_customer_service_pending(request: Request):
-    """Overview “待确认”: problems the original platform shows as waiting for our reply, read live."""
-
-    _require_console_admin_request(request)
-    if customer_service_ai is None:
-        return JSONResponse(status_code=503, content=api_failure("CS_AI_UNAVAILABLE", "客服 AI 当前不可用"))
-    try:
-        return api_success(await customer_service_ai.pending())
-    except CustomerServiceAIError as exc:
-        return _customer_service_ai_failure(exc)
-
-
 class PluginFlowEditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

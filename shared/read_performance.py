@@ -18,15 +18,14 @@ from pathlib import Path
 from shared.redaction import redact_text
 
 # (Agent deadline, Console upstream deadline). Browser deadlines live with the page.
-BUDGETS = {"summary": (45, 50), "items": (45, 50), "pending": (45, 50),
+BUDGETS = {"summary": (45, 50), "items": (45, 50),
            "catalog": (15, 18), "output": (8, 10)}
 _ROUTES = {
     "/monitoring/summary": "summary", "/monitoring/items": "items",
-    "/customer-service/pending-summary": "pending", "/automations/tasks/output": "output",
+    "/automations/tasks/output": "output",
     "/automations": "catalog", "/workspaces/automations": "catalog",
     "/internal/v1/admin/monitoring/snapshot": "summary",
     "/internal/v1/admin/monitoring/items": "items",
-    "/internal/v1/admin/customer-service/pending": "pending",
     "/internal/v1/automation/plugins/catalog": "catalog",
     "/health": "health",
 }

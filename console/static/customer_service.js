@@ -1442,7 +1442,7 @@
     updatePublishAccounts();
     loadTemplates();
     loadAccountNames();
-    // Opened from the overview's “待我确认”: query, then open that problem's dialog.
+    // A direct problem link queries the waybill before opening the requested problem.
     if (root.dataset.openProblem) runQuery().then(openRequestedProblem);
     // The tab shell reuses an open customer-service tab and only reports the new query string.
     root.closest(".main-content")?.addEventListener("console:querychange", (event) => {

@@ -414,7 +414,7 @@ class RonghuiSourcesTests(unittest.TestCase):
         self.assertIsNone(result["count"])
         self.assertIn("缺少发布网点", result["message"])
 
-    def test_problems_show_only_recent_unreplied_received_ones(self):
+    def test_received_problems_keep_recent_rules_and_reply_form(self):
         self.data["price_default"]["problems"] = [
             problem("P-open"), problem("P-replied", reply="已联系"),
             problem("P-old") | {"registered_at": "2026-10-01 08:00:00"},
@@ -432,8 +432,31 @@ class RonghuiSourcesTests(unittest.TestCase):
         self.assertEqual(("ronghui", "", False, []), (form["platform"], form["blocked"], form["self_pick"], form["return_opinions"]))
         self.assertEqual(["2026-10-15", "2026-10-16"], form["pickup_days"])
         params = self.problems.call_args.args[1]
-        self.assertEqual({"direction": "received", "date_from": "2026-10-13", "date_to": "2026-10-15", "page": 1,
+        self.assertEqual({"direction": "received", "date_from": "2026-09-16", "date_to": "2026-10-15", "page": 1,
                           "page_size": source.FETCH_PAGE_SIZE, "LOGIN_SITE_CODE": "7390101"}, params["filters"])
+
+    def test_problem_backlog_uses_reply_status_and_deduplicates_before_counting_and_paging(self):
+        category = "ronghui:problems"
+        waiting = {"registered_at": "2026-09-16 00:00:00", "status": "待回复"}
+        oldest = problem("P-day30", SEND_SITE="邵阳操作场") | waiting
+        self.data["default"]["problems"] = [oldest]
+        self.data["price_default"]["problems"] = [
+            oldest, problem("P-recent") | {"status": "未回复"},
+            problem("P-day31") | {**waiting, "registered_at": "2026-09-15 23:59:59"},
+            problem("P-done") | {**waiting, "status": "已处理"},
+            problem("P-replied", reply="已联系") | waiting,
+            problem("P-count", REPLY_COUNT=1) | waiting,
+            problem("P-center", REGISTER_SITE="邵阳操作场") | waiting,
+        ]
+        first_pages = {}
+        counts = {row["category_id"]: row for row in source.collect_categories(self.open, first_pages=first_pages)}
+        self.assertEqual(2, counts[category]["count"])
+        self.assertIn("30天", counts[category]["message"])
+        self.assertEqual(["P-recent", "P-day30"], [item["id"] for item in first_pages[category]["items"]])
+        second = self.items(category, page=2, size=1, accounts=source.ACCOUNTS)
+        self.assertEqual((2, False), (second["total"], second["has_more"]))
+        self.assertEqual("P-day30", second["items"][0]["reply"]["external_id"])
+        self.assertEqual("ronghui_default", second["items"][0]["reply"]["account_id"])
 
     # -- 投诉、申诉、代取件 --------------------------------------------------------------------
 

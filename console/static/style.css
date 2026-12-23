@@ -2245,30 +2245,6 @@ body.dispatch-page .notice { display: none; }
 .customer-service-problem-reply-body {
   white-space: pre-wrap;
 }
-/* Overview “待我确认” (read-only list; actions happen on the customer-service page). */
-.overview-pending { margin: 0 0 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--canvas); }
-.overview-pending__head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
-.overview-pending__head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-modal-title); color: var(--text-strong); }
-.overview-pending__head h2 svg { width: 18px; height: 18px; }
-.overview-pending__count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--radius-pill); background: var(--text-strong); color: var(--canvas); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
-.overview-pending__note { color: var(--muted); font-size: var(--fs-body); }
-.overview-pending__row { display: grid; grid-template-columns: 112px 92px minmax(0, 1fr) 140px 88px auto; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
-.overview-pending__row:last-child { border-bottom: 0; }
-.overview-pending__src, .overview-pending__wait { color: var(--muted); font-size: var(--fs-body); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.overview-pending__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong); }
-.overview-pending__no { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.overview-pending__open { min-height: 34px; padding: 0 12px; }
-.overview-pending__badge { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); font-size: var(--fs-label); font-weight: 500; white-space: nowrap; }
-.overview-pending__badge.is-new { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning-ink); }
-.overview-pending__badge.is-advice { border-color: var(--info-line); background: var(--info-soft); color: var(--info-ink); }
-.overview-pending__empty { margin: 0; padding: 16px; color: var(--muted); font-size: var(--fs-body); }
-.overview-pending__foot { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--surface); border-radius: 0 0 var(--radius-lg) var(--radius-lg); color: var(--muted); font-size: var(--fs-body); }
-.overview-pending__foot a { color: var(--text-strong); font-weight: 500; }
-@media (max-width: 1023px) {
-  .overview-pending__row { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .overview-pending__src, .overview-pending__no, .overview-pending__wait { display: none; }
-}
-
 /* Plugin flow page (blocks + flow configuration). */
 .plugin-flow { display: grid; gap: 16px; max-width: 1100px; }
 .plugin-flow__lead, .plugin-flow__meta { margin: 0; color: var(--muted); font-size: var(--fs-body); line-height: 1.7; }

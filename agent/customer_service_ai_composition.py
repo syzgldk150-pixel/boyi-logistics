@@ -3,8 +3,7 @@
 Lives beside ``harness_composition.py`` because the providers use ``tools``,
 which ``agent/agent`` may not import. Every provider is read-only. Problems are
 read live from the original platform (``tms_runtime/problem_live.py``, 2026-12-04:
-one source, no collected copy); the message center's five accounts feed the
-overview's “待确认” and the learning scan.
+one source, no collected copy); the learning scan uses the message center's accounts.
 """
 
 from __future__ import annotations
@@ -74,8 +73,7 @@ def build_problem_source(live: LiveProblems | None = None) -> ProblemSource:
     async def own_replies(days: int) -> dict[str, Any]:
         return await asyncio.to_thread(live.own_replies, list(MESSAGE_CENTER_ACCOUNTS), days)
 
-    return ProblemSource(read=read, open_problems=open_problems, own_replies=own_replies,
-                         default_accounts=MESSAGE_CENTER_ACCOUNTS)
+    return ProblemSource(read=read, open_problems=open_problems, own_replies=own_replies)
 
 
 def build_customer_service_ai(runtime: Any, gateway: AITaskGateway) -> CustomerServiceAIService:

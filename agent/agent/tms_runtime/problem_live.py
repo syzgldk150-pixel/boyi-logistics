@@ -1,6 +1,6 @@
 """问题件实时读取（2026-12-04 用户定：问题件只认原平台一个来源，不再采集进博益）。
 
-客服 AI 建议、存案例、首页“待确认”、问题件自动回复候选与学习扫描都从这里读原平台，
+客服 AI 建议、存案例、问题件自动回复候选与学习扫描都从这里读原平台，
 用的是问题件处理页同一个查询（``customer_service_problem`` 的 ``_ronghui_query`` / ``_yunda_query``）：
 
 - 每个账号“发布给我的”最近 ``OPEN_WINDOW_DAYS`` 天：融辉“收到问题件查询”全部记录（含操作场账号口径），
@@ -17,16 +17,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping, Sequence
 
-from shared import read_performance as metrics
 from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime.scripts import customer_service_problem as problem_page
+from shared.customer_problem_policy import OPEN_PROBLEM_MAX_ROWS, OPEN_WINDOW_DAYS
 
 CACHE_TTL_SEC = 55
-OPEN_WINDOW_DAYS = 30
-"""等待回复的问题件按登记/发布日期往回看这么多天。"""
 READ_ONE_WINDOW_DAYS = 60
 PAGE_SIZE = 200
-MAX_ROWS = 3000
 YUNDA_OPEN_STATUSES = ("0", "1")
 _FIELDS = ("platform", "account_id", "account_label", "source_direction", "external_id", "waybill_no", "status",
            "problem_type", "problem_text", "reply_text", "registered_at", "registered_site", "updated_at")
@@ -110,8 +107,8 @@ class LiveProblems:
             total = stats.get("total")
             if not isinstance(total, int) or isinstance(total, bool):
                 raise ProblemReadError(f"{self._label(descriptor['account_id'])}：原平台没有返回问题件总数，请打开原系统核对。")
-            if total > MAX_ROWS:
-                raise ProblemReadError(f"{self._label(descriptor['account_id'])}：问题件超过 {MAX_ROWS} 条，请打开原系统处理。")
+            if total > OPEN_PROBLEM_MAX_ROWS:
+                raise ProblemReadError(f"{self._label(descriptor['account_id'])}：问题件超过 {OPEN_PROBLEM_MAX_ROWS} 条，请打开原系统处理。")
             # 融辉可能整页都是被操作场规则排除的下属网点记录，原平台总数仍包含这些记录。
             if page * PAGE_SIZE >= total or (not batch and not stats.get("site_hidden")):
                 return rows
@@ -168,11 +165,7 @@ class LiveProblems:
         if not accounts:
             return {"records": records, "failures": failures}
         with ThreadPoolExecutor(max_workers=min(5, len(accounts)), thread_name_prefix="problem-live") as executor:
-            futures = {
-                account: executor.submit(metrics.measured_worker(f"pending_account_{i}_ms", self._account_rows,
-                                                                 account, fresh))
-                for i, account in enumerate(accounts)
-            }
+            futures = {account: executor.submit(self._account_rows, account, fresh) for account in accounts}
         for account, future in futures.items():
             try:
                 records.extend(dict(row) for row in future.result())

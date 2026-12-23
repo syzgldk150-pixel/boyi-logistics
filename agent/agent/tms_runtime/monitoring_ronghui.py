@@ -44,7 +44,7 @@ from agent.tms_runtime.scripts.customer_service_problem import (
 )
 from agent.tms_runtime.session_validators import looks_like_ronghui_login
 from shared import read_performance as metrics
-from shared.customer_problem_policy import OPERATION_CENTER_SITE, overview_problem_included
+from shared.customer_problem_policy import OPEN_PROBLEM_MAX_ROWS, OPERATION_CENTER_SITE, overview_problem_included
 from shared.original_page_actions import (
     ORDER_PENDING_STATUS, appeal_create_spec, appeal_specs, complaint_against_specs, complaint_form_spec, complaint_filed_specs,
     order_specs, order_status, pickup_specs, problem_forward_spec, work_order_specs,
@@ -436,7 +436,7 @@ def _notice_items(account: Account, source: Source) -> list[dict[str, Any]]:
 
 def _problem_items(account: Account, source: Source) -> list[dict[str, Any]]:
     end = monitoring_window.today()
-    start = monitoring_window.cutoff_date(end)
+    start = monitoring_window.problem_cutoff_date(end)
     rows: list[dict[str, Any]] = []
     page = 1
     while True:
@@ -447,7 +447,7 @@ def _problem_items(account: Account, source: Source) -> list[dict[str, Any]]:
         })
         stats = result.get("stats") or {}
         total = stats.get("total")
-        if not isinstance(total, int) or isinstance(total, bool) or total > MAX_ROWS:
+        if not isinstance(total, int) or isinstance(total, bool) or not 0 <= total <= OPEN_PROBLEM_MAX_ROWS:
             raise RonghuiMonitoringError("融辉收到问题件数量缺失或过多，请打开原系统核对。")
         rows.extend(result.get("rows") or [])
         if page * FETCH_PAGE_SIZE >= total:
@@ -459,7 +459,7 @@ def _problem_items(account: Account, source: Source) -> list[dict[str, Any]]:
         if _has_problem_reply(raw, _text(row.get("reply_text"))):
             continue  # 我方已回复
         times = [row.get("registered_at"), row.get("registration_saved_at"), row.get("updated_at")]
-        if not is_recent(times):
+        if not monitoring_window.include_published_problem(row, end):
             continue
         try:
             if not overview_problem_included(row, platform="ronghui"):
@@ -807,7 +807,7 @@ def _outcome(category_id: str, items: list, failures: list, accounts_total: int)
     if category_id == AGAINST_CATEGORY:
         note = RECENT_NOTE + "只显示被投诉网点为" + "、".join(ACCOUNTS_BY_SITE) + "的记录。"
     elif source.kind == "problem":
-        note = RECENT_NOTE + f"不显示{CENTER_SITE}发布的问题件。"
+        note = monitoring_window.PROBLEM_NOTE + f"不显示{CENTER_SITE}发布的问题件。"
     else:
         note = RECENT_NOTE + (CENTER_NOTE if source.kind != "notice" else "")
     if failures:

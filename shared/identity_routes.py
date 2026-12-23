@@ -18,7 +18,7 @@ def _under(path: str, prefix: str) -> bool:
 _READ_POSTS = frozenset({
     "/customer-service/problems/live-query",
     "/customer-service/problems/ai-suggest", "/customer-service/problems/ai-status",
-    "/customer-service/problems/ai-stats", "/customer-service/pending-summary",
+    "/customer-service/problems/ai-stats",
     "/customer-service/problems/attachments/preview",
     "/receipts/sync", "/receipts/download-images",
     "/receipts/shares/preview", "/receipts/shares/naming-example",

@@ -381,9 +381,9 @@ class MonitoringConsoleTests(unittest.TestCase):
                 # 2026-11-27: one 工单 card for both platforms; 韵达催单 is listed but never summed.
                 self.assertEqual("融辉 3 · 韵达 0 · 催单 1", page.locator('[data-monitoring-metric="work"] [data-monitoring-metric-note]').text_content())
                 self.assertEqual("—", page.locator('[data-monitoring-metric="problems"] [data-monitoring-metric-value]').text_content())
-                self.assertEqual(["工单", "问题件", "投诉·仲裁", "调拨件", "待确认", "公告"],
+                self.assertEqual(["工单", "问题件", "投诉·仲裁", "调拨件", "公告"],
                                  page.locator(".monitor-metric > span").all_inner_texts())
-                self.assertTrue(page.locator("[data-overview-pending-metric]").is_hidden())
+                self.assertEqual(0, page.locator("[data-overview-pending-metric]").count())
                 self.assertEqual(0, page.locator("[data-monitoring-daily-sign]").count())
 
                 page.locator("[data-monitoring-refresh]").click()
@@ -395,6 +395,7 @@ class MonitoringConsoleTests(unittest.TestCase):
                 page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
                 page.wait_for_function(f"{ronghui_metric} === '5'")
                 self.assertFalse(any("/monitoring/daily-sign" in url for url in requests), requests)
+                self.assertFalse(any("pending-summary" in url or "overview_pending.js" in url for url in requests), requests)
 
 
 if __name__ == "__main__":

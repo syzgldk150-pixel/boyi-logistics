@@ -116,11 +116,36 @@ class WindowedSourceTests(FixedToday):
             self.assertEqual(source.PROBLEM_LIST, call.args[0])
             data = call.kwargs["data"]
             self.assertEqual("1", data["issuer_site"])
-            self.assertEqual(("2026-11-16", "2026-11-18"), (data["start_date"], data["end_date"]))
+            start = "2026-10-20" if data["time"] == "1" else "2026-11-16"
+            self.assertEqual((start, "2026-11-18"), (data["start_date"], data["end_date"]))
             queries.add((data["time"], data["prob_status"]))
             self.assertFalse(call.kwargs["allow_redirects"])
         self.assertEqual({(time, status) for time in "12" for status in "01"}, queries)
         current.get.assert_not_called()
+
+    def test_backlog_merges_with_recent_processing_once_and_keeps_reply_actions(self):
+        recent = problem_row(prob_main_id="new", prob_status="未处理")
+        waiting = problem_row(prob_main_id="day30", prob_status="未处理", created_time="2026-10-20 00:00:00")
+        published = [
+            recent, waiting, dict(waiting, prob_main_id="day31", created_time="2026-10-19 23:59:59"),
+            dict(waiting, prob_main_id="answered", reply_text="已联系"),
+        ]
+        old = problem_row(prob_main_id="old", created_time=OLD, reply_text="已联系")
+        processed = dict(old, prob_main_id="updated", created_time="2026-09-01", reply_time=RECENT)
+        current = session()
+        current.post.side_effect = [
+            Response({"total": len(batch), "rows": batch}) for batch in (published, [old], [recent], [processed])
+        ]
+        first_pages = {}
+        with patch.dict(source._SOURCES, {"yunda:problems": source._SOURCES["yunda:problems"]}, clear=True):
+            category, = source.collect_categories(current, first_pages=first_pages)
+        self.assertEqual(3, category["count"])
+        self.assertIn("30天", category["message"])
+        page = first_pages["yunda:problems"]
+        self.assertEqual(category["count"], page["total"])
+        self.assertEqual(["new", "updated", "day30"], [item["id"] for item in page["items"]])
+        self.assertEqual("day30", page["items"][-1]["reply"]["external_id"])
+        self.assertEqual(4, current.post.call_count)
 
     def test_problem_reply_is_shown_and_finished_record_fails_closed(self):
         current = session()
@@ -224,7 +249,8 @@ class WindowedSourceTests(FixedToday):
         self.assertEqual("error", source.collect_items(current, "yunda:transfers", 1)["status"])
 
     def test_windowed_items_sort_then_paginate(self):
-        rows = [problem_row(prob_main_id=str(i), created_time=f"2026-11-{10 + i:02d} 08:00:00") for i in range(3)]
+        rows = [problem_row(prob_main_id=str(i), prob_status="未处理", created_time=f"2026-11-{10 + i:02d} 08:00:00")
+                for i in range(3)]
         current = session()
         current.post.side_effect = [Response({"total": 3, "rows": rows})] + [empty_page()] * 5
         result = source.collect_items(current, "yunda:problems", 2, 2)

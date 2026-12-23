@@ -35,9 +35,6 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     if path == "/customer-service/problems/ai-stats":
         app._handle_customer_service_ai_stats(handler)
         return True
-    if path == "/customer-service/pending-summary":
-        app._handle_customer_service_pending_summary(handler)
-        return True
     if path == "/customer-service/ai-templates":
         app._handle_customer_service_ai_templates(handler)
         return True

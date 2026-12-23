@@ -17,6 +17,7 @@ SNAPSHOT = {
         ]},
         {"system": "ronghui", "label": "融辉", "status": "ok", "categories": [
             {"category_id": "ronghui:work_response", "title": "收到工单 · 待响应", "count": 1, "items_supported": True},
+            {"category_id": "ronghui:problems", "title": "问题件 · 未回复", "count": 0, "items_supported": True},
             {"category_id": "ronghui:notices", "title": "未读公告与消息", "count": 0, "items_supported": False},
         ]},
     ],
@@ -60,8 +61,6 @@ def test_message_center_merges_everything_without_category_tabs(app, browser):
                 route.fulfill(content_type="application/json", body=json.dumps({
                     "ok": True, "items": items, "total": 3 if category == "yunda:problems" else 1, "has_more": more,
                     "updated_at": "2026-01-02 10:00:00"}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -73,6 +72,9 @@ def test_message_center_merges_everything_without_category_tabs(app, browser):
         # No category tabs, no “其余 N 类” note: just the total and the platform switch.
         assert page.locator("[data-monitoring-systems] .monitor-category").count() == 0
         assert page.inner_text("[data-monitoring-systems]") == "共 3 条待办"
+        assert page.inner_text('[data-monitoring-metric="problems"] [data-monitoring-metric-value]') == "2"
+        assert "近 30 天" in page.get_attribute('[data-monitoring-metric="problems"]', "title")
+        assert page.locator("[data-monitoring-todo-count]").count() == 0  # No customer-service permission.
 
         # Rows from both categories, newest first; zero-count categories are never read.
         rows = page.locator("[data-monitoring-items] .monitor-item-title").all_inner_texts()
@@ -113,6 +115,7 @@ def test_message_center_merges_everything_without_category_tabs(app, browser):
         page.locator('[data-monitoring-source-switch] [data-source="ronghui"]').click()
         page.wait_for_function("document.querySelectorAll('[data-monitoring-items] li.monitor-item').length === 1")
         assert page.locator("[data-monitoring-items] .monitor-item-title").all_inner_texts() == ["合成工单丙"]
+        assert page.inner_text("[data-monitoring-systems]") == "共 1 条待办"
         assert not errors
 
 
@@ -150,8 +153,6 @@ def test_loading_shows_placeholders_and_refresh_keeps_unchanged_cards(app, brows
                     held.append(route)
                 else:
                     answer(route)
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -233,8 +234,6 @@ def test_problem_items_are_replied_in_place(app, browser):
                                   body=json.dumps({"ok": False, "message": "合成：原平台未确认"}))
                 else:
                     route.fulfill(content_type="application/json", body=json.dumps({"ok": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -307,8 +306,6 @@ def test_problem_reply_shows_ai_suggestion_and_learns(app, browser):
                 replies.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps(
                     {"ok": True, "ai_case": {"recorded": True, "case_id": 9, "suggestion_use": "adopted"}}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -388,8 +385,6 @@ def test_a_reply_lost_in_the_network_is_retried_with_the_same_request(app, brows
                     route.abort("connectionreset")
                 else:
                     route.fulfill(content_type="application/json", body=json.dumps({"ok": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -443,8 +438,6 @@ def test_problem_images_are_shown_inside_the_card(app, browser):
             elif parsed.path == "/customer-service/problems/attachments/preview":
                 previews.append(parse_qs(parsed.query))
                 route.fulfill(content_type="image/png", body=PNG_1PX)
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -529,8 +522,6 @@ def test_ronghui_self_pickup_reply_sends_the_original_form_fields(app, browser):
             elif parsed.path == "/customer-service/problems/reply":
                 replies.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -598,8 +589,6 @@ def test_yunda_reply_attachments_upload_at_once_and_go_with_the_reply(app, brows
             elif parsed.path == "/customer-service/problems/reply":
                 replies.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -684,8 +673,6 @@ def test_work_order_buttons_open_the_original_dialog_and_save(app, browser):
             elif parsed.path == "/customer-service/process":
                 posts.append((route.request.headers.get("x-browser-request-uuid"), json.loads(route.request.post_data)))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "verified": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -777,8 +764,6 @@ def test_yunda_work_order_and_transfer_buttons(app, browser):
             elif parsed.path == "/customer-service/process":
                 posts.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "verified": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -858,8 +843,6 @@ def test_ronghui_new_appeal_dialog_links_process_and_appeal_types(app, browser):
             elif parsed.path == "/customer-service/process":
                 posts.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "verified": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -925,8 +908,6 @@ def test_yunda_receive_toolbar_and_appoint(app, browser):
             elif parsed.path == "/customer-service/process":
                 posts.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "verified": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -1002,8 +983,6 @@ def test_complaint_card_counts_only_incoming_complaints_and_arbitration(app, bro
                 item = {"id": category, "title": titles.get(category, "不应展示"), "occurred_at": "2026-01-02 08:00:00",
                         "content": "合成正文"}
                 route.fulfill(json={"ok": True, "items": [item], "total": 1, "has_more": False})
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(json={"ok": True, "items": [], "total": 0})
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -1067,8 +1046,6 @@ def test_ronghui_appeal_create_picks_business_account(app, browser):
             elif parsed.path == "/customer-service/process":
                 posts.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "verified": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -1132,8 +1109,6 @@ def test_ronghui_complaint_create_dialog_follows_the_original_form(app, browser)
             elif parsed.path == "/customer-service/process":
                 posts.append(json.loads(route.request.post_data))
                 route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "verified": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -1225,8 +1200,6 @@ def test_yunda_arbitration_redeclare_dialog(app, browser):
                         "ok": False, "error_code": "GIS_CONFIRM_REQUIRED", "message": "非地址解析问题，是否仍然申报？"}))
                 else:
                     route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "verified": True}))
-            elif parsed.path == "/customer-service/pending-summary":
-                route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "total": 0, "items": []}))
             elif not serve_static(route, parsed):
                 route.fulfill(status=404, body="")
 
@@ -1308,8 +1281,6 @@ def test_first_pages_only_belong_to_the_live_aggregate(app, browser):
             reads.append(key)
             row = {**ITEMS[key][0], "title": "本轮重新读取的工单"}
             route.fulfill(json={"ok": True, "items": [row], "total": 1, "has_more": False, "updated_at": "round-2"})
-        elif parsed.path == "/customer-service/pending-summary":
-            route.fulfill(json={"ok": True, "total": 0, "items": []})
         elif not serve_static(route, parsed):
             route.fulfill(status=404, body="")
 

@@ -47,7 +47,7 @@ def _worker(name, barrier=None):
     llm = Model()
     service = CustomerServiceAIService(
         CustomerServiceAIRepository(connect), AITaskGateway(llm, AITaskAuditRepository(connect)),
-        problems=ProblemSource(read=read, open_problems=None, own_replies=None, default_accounts=()))
+        problems=ProblemSource(read=read, open_problems=None, own_replies=None))
     if barrier is not None:
         barrier.wait(timeout=15)
     advice = asyncio.run(service.suggest("synthetic", "issue", "received", waybill_no="synthetic-waybill"))

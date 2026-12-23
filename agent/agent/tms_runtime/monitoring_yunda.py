@@ -21,6 +21,7 @@ from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime import monitoring_window
 from agent.tms_runtime.monitoring_window import RECENT_NOTE, CaseQuery, is_recent, latest_activity
 from shared import read_performance as metrics
+from shared.customer_problem_policy import OPEN_PROBLEM_MAX_ROWS
 from shared.original_page_actions import (
     arbitration_redeclare_spec, arbitration_specs, cssp_permissions, cssp_receive_specs, cssp_specs, cui_reply_specs, transfer_specs,
 )
@@ -51,7 +52,7 @@ _SOURCES = {
 ITEM_CATEGORY_IDS = frozenset(_SOURCES)
 FETCH_PAGE_SIZE = 100
 MAX_PENDING_ROWS = 500
-# 问题件、仲裁、调拨件原页一次最多查询 31 天（实测 2026-11-18），最近 3 天范围在限制内。
+# 问题件、仲裁、调拨件原页一次最多查询 31 天（实测 2026-11-18），按发布时间查询的 30 天也在限制内。
 
 # 问题件查询 base/getProbStatus：0 未处理、1 处理中（2 已完结、3 超时未完结、4 超时已完结、5 无需处理不显示；
 # 用户确认 2026-11-27 超时未完结不计入消息中心）。
@@ -143,7 +144,8 @@ def _category(category_id: str, count: int | None = None) -> dict[str, Any]:
         "status": "pending" if count else "empty", "status_label": "待处理" if count else "无待办",
         "items_supported": True, "detail_supported": True, "open_url": open_url,
         "is_exception": True, "tone": "warning" if count else "neutral", "count_scope": count_scope,
-        "include_in_total": False, "message": RECENT_NOTE,
+        "include_in_total": False,
+        "message": monitoring_window.PROBLEM_NOTE if category_id == "yunda:problems" else RECENT_NOTE,
     }
 
 
@@ -174,13 +176,13 @@ def _recent_range() -> tuple[dt.date, dt.date]:
     return monitoring_window.cutoff_date(end), end
 
 
-def _read_all(fetch_page: Callable[[int], tuple[list[dict], int]]) -> list[dict]:
+def _read_all(fetch_page: Callable[[int], tuple[list[dict], int]], *, limit: int = MAX_PENDING_ROWS) -> list[dict]:
     """Read every page of one bounded query; a short page with a larger total is a failure."""
     rows: list[dict] = []
     page = 1
     while True:
         page_rows, total = fetch_page(page)
-        if total > MAX_PENDING_ROWS:
+        if total > limit:
             raise SourceError("韵达未完结记录过多，请打开原系统核对。")
         if len(page_rows) > FETCH_PAGE_SIZE:
             raise SourceError("韵达列表未遵守分页限制。")
@@ -207,23 +209,27 @@ def _problem_rows(session: Any) -> list[dict]:
     headers = {"Referer": f"{PROBLEM_ROOT}/query/index.html", "Origin": "https://kyproblem.yunda56.com",
                "X-Requested-With": "XMLHttpRequest"}
     rows: list[dict] = []
-    start, end = _recent_range()
-    # time=1 按发布时间、time=2 按处理时间：两者合并即最近有新发布或新处理的问题件。
-    for time_type in ("1", "2"):
+    recent, end = _recent_range()
+    # 只扩大发布时间查询。近三天有处理动态的未完结件仍全部保留，哪怕发布得更早。
+    for time_type, start in (("1", monitoring_window.problem_cutoff_date(end)), ("2", recent)):
         for status in PROBLEM_OPEN_STATUSES:
-            def fetch(page: int, status: str = status, time_type: str = time_type):
+            def fetch(page: int, status: str = status, time_type: str = time_type, start: dt.date = start):
                 # issuer_site=1 是原页“发布给我的”。
                 data = {"issuer_site": "1", "prob_status": status, "time": time_type,
                         "start_date": start.isoformat(), "start_time": "00:00:00",
                         "end_date": end.isoformat(), "end_time": "23:59:59",
                         "page": page, "rows": FETCH_PAGE_SIZE}
                 return _rows(_request(session, "post", PROBLEM_LIST, data=data, headers=headers, timeout=20))
-            rows.extend(_read_all(fetch))
-    merged = _merge(rows, "prob_main_id", "问题件")
-    open_labels = set(PROBLEM_OPEN_STATUSES.values())
-    if any(_text(row.get("prob_status")) not in open_labels for row in merged):
-        raise SourceError("韵达问题件返回了已完结记录，已停止展示该查询结果。")
-    return merged
+            batch = _read_all(fetch, limit=OPEN_PROBLEM_MAX_ROWS if time_type == "1" else MAX_PENDING_ROWS)
+            for row in batch:
+                if _text(row.get("prob_status")) not in PROBLEM_OPEN_STATUSES.values():
+                    raise SourceError("韵达问题件返回了已完结记录，已停止展示该查询结果。")
+                if time_type == "2" or monitoring_window.include_published_problem({
+                    "registered_at": row.get("created_time"), "status": row["prob_status"],
+                    "reply_text": row.get("reply_text"),
+                }, end):
+                    rows.append(row)
+    return _merge(rows, "prob_main_id", "问题件")
 
 
 def _open_arbitration_session(session: Any) -> None:

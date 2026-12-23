@@ -11,6 +11,10 @@ from collections.abc import Mapping
 from typing import Any
 
 
+OPEN_WINDOW_DAYS = 30
+"""等待回复的问题件按登记/发布日期往回看这么多天。"""
+OPEN_PROBLEM_MAX_ROWS = 3000
+
 CUSTOMER_SERVICE_RESOURCE_KEY = "customer_service.problem_settings"
 CUSTOMER_SERVICE_ALLOWED_ACCOUNT_SYSTEMS = frozenset({"ronghui", "yunda"})
 CUSTOMER_SERVICE_DEFAULT_SETTINGS = {
@@ -104,7 +108,7 @@ def operation_center_problem_included(raw: Mapping[str, Any], *, login_site: str
 
 
 def overview_problem_included(row: Mapping[str, Any], *, platform: str) -> bool:
-    """消息中心和待确认按发布网点筛选，不改变客服页和自动回复使用的记录。"""
+    """消息中心按发布网点筛选，不改变客服页和自动回复使用的记录。"""
     if platform != "ronghui":
         return True
     publisher = customer_problem_field(row, ("registered_site", "REGISTER_SITE"))

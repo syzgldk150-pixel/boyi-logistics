@@ -146,25 +146,14 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         # The draft only fills an empty reply box; the person still presses the reply button.
         self.assertIn("if (!force && current) return false;", shared)
 
+    def test_overview_has_no_separate_pending_query(self):
+        from console.routes import customer_service as customer_routes
 
-    def test_pending_summary_proxies_the_live_agent_list(self):
-        scenario = {"id": "urge", "name": "催件", "tier": "L1", "locked": False}
-        data = {"total": 3, "items": [{**ITEM, "ai_scenario": scenario}],
-                "failures": [{"account_id": "yunda_default", "message": "韵达账号登录已失效"}]}
-        app, calls = self._app(lambda endpoint: {"ok": True, "data": data})
-        app._handle_customer_service_pending_summary(_Handler())
-        self.assertEqual(HTTPStatus.OK, app.sent_status)
-        self.assertEqual("/internal/v1/admin/customer-service/pending", calls[0]["endpoint"])
-        self.assertIsNone(app.sent_payload["total"])
-        self.assertEqual(scenario, app.sent_payload["items"][0]["ai_scenario"])
-        self.assertEqual(1, app.sent_payload["errors"])
-
-    def test_pending_summary_reports_a_failed_platform_read_instead_of_old_data(self):
-        app, _ = self._app(lambda endpoint: {"ok": False, "status": 502,
-                                             "error": {"code": "PROBLEM_READ_FAILED", "message": "原平台读取失败"}})
-        app._handle_customer_service_pending_summary(_Handler())
-        self.assertEqual(502, app.sent_status)
-        self.assertEqual("原平台读取失败", app.sent_payload["message"])
+        path = "/customer-service/pending-summary"
+        self.assertFalse(customer_routes.handle_get(None, _Handler(), path, path, {}))
+        portal = (CONSOLE_DIR / "templates" / "portal.html").read_text(encoding="utf-8")
+        self.assertNotIn("data-overview-pending", portal)
+        self.assertNotIn("overview_pending.js", portal)
 
     def test_stats_proxy_reads_the_agent(self):
         app, calls = self._app(lambda endpoint: {"ok": True, "data": {"scenarios": [], "totals": {}}})
@@ -181,15 +170,6 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         script = (CONSOLE_DIR / "static" / "customer_service.js").read_text(encoding="utf-8")
         self.assertIn("runQuery().then(openRequestedProblem)", script)
         self.assertIn("console:querychange", script)
-
-    def test_overview_block_is_wired_and_hidden_without_permission(self):
-        portal = (CONSOLE_DIR / "templates" / "portal.html").read_text(encoding="utf-8")
-        script = (CONSOLE_DIR / "static" / "overview_pending.js").read_text(encoding="utf-8")
-        self.assertIn("data-overview-pending hidden", portal)
-        self.assertIn("/static/overview_pending.js", portal)
-        self.assertIn("/customer-service/pending-summary", script)
-        self.assertIn("err.status !== 403", script)
-        self.assertIn("data-console-navigate", script)
 
     TEMPLATE_ID = "33333333-4444-4555-8666-777777777777"
 
@@ -218,7 +198,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         self.assertEqual("TEMPLATE_STATE_CHANGED", app.sent_payload["error_code"])
 
     def test_template_routes_and_page_wiring(self):
-        import routes.customer_service as customer_routes
+        from console.routes import customer_service as customer_routes
 
         seen = []
         app = types.SimpleNamespace(
@@ -252,7 +232,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
         self.assertEqual({"request_id", *REF_FIELDS, "reason"}, set(calls[0]["payload"]))
         app._handle_customer_service_ai_flag_auto_reply(_handler({"item": {"external_id": "x"}}))
         self.assertEqual(HTTPStatus.BAD_REQUEST, app.sent_status)
-        import routes.customer_service as customer_routes
+        from console.routes import customer_service as customer_routes
         seen = []
         stub = types.SimpleNamespace(_handle_customer_service_ai_flag_auto_reply=lambda handler: seen.append(True))
         self.assertTrue(customer_routes.handle_post(stub, None, "/customer-service/ai-auto-replies/flag", "", {}))

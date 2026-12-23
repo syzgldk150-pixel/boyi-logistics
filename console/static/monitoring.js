@@ -12,14 +12,12 @@
     pageLabel: find('page-label'), prev: find('prev'), next: find('next'), open: find('open'), reload: find('reload'),
     refresh: document.querySelector('[data-monitoring-refresh]'), agentStatus: find('agent-status'), more: find('more'),
     syncFlags: find('sync-flags'), sourceAlert: find('source-alert'), sourceSwitch: find('source-switch'),
-    pendingMore: root.querySelector('[data-overview-pending-more]'),
-    pendingMetric: root.querySelector('[data-overview-pending-metric]'),
+    todoCount: pageRoot?.querySelector('[data-monitoring-todo-count]'),
     create: find('create'), createPanel: find('create-panel'),
     progress: find('progress'), skeleton: find('skeleton')
   };
   const feedback = window.BoyiFeedback || null;
   const createLabels = { complaint_filed: '新增投诉', appeal: '新增申诉' };
-  // Cards by kind across both platforms (用户 2026-11-27): 工单 / 问题件 / 投诉·仲裁 / 调拨件 / 待确认 / 公告.
   // Each card sums only its own disjoint categories; a note lists the parts (韵达催单 is shown, never summed).
   const metricDefs = {
     'work': { label: '工单', tone: 'warning',
@@ -29,7 +27,7 @@
       hint: '融辉四个账号收到的待响应、待处理工单与韵达收到的工单；韵达催单待回复只列出，不计入合计' },
     'problems': { label: '问题件', tone: 'warning', sum: ['ronghui:problems', 'yunda:problems'],
       note: [[['ronghui:problems'], '融辉'], [['yunda:problems'], '韵达']],
-      hint: '融辉未回复的问题件（不含邵阳操作场发布）与韵达发布给我的未完结问题件' },
+      hint: '近 3 天的融辉未回复、韵达未完结问题件，另含近 30 天仍待我方回复的问题件。融辉不含邵阳操作场发布的记录。' },
     'complaints': { label: '投诉·仲裁', tone: 'warning',
       sum: ['ronghui:complaints_against', 'yunda:arbitrations'],
       note: [[['ronghui:complaints_against'], '被投诉'], [['yunda:arbitrations'], '仲裁']],
@@ -51,17 +49,10 @@
   let itemsRequest = null;
   let itemsRequestSeq = 0;
   let disposed = false;
-  // Message-center tabs: one source filter plus the customer-service “待确认” tab.
+  // Merge categories by time, filtered by platform and optionally one metric card.
   let activeSource = 'all';
-  let pendingState = { loading: Boolean(els.pendingMetric), available: false, total: null };
-  let pendingActive = false;
-  // There are no category tabs (2026-11-19): the list always merges the pending problems and every
-  // category with messages, narrowed only by the 全部/韵达/融辉 switch. A metric card can still narrow it to
-  // its own categories; a removable chip then shows that filter. “加载更多” reads the next page of every
-  // category that has more.
   let allActive = true;
   let cardFilter = '';   // a metric card's key: the merged list shows only that card's categories
-  let pendingItems = [];
   let latestAllKey = '';
   let allEntries = [];   // [{item, category}] read so far in the merged list
   // Inline replies to problem items (用户 2026-11-27): drafts survive re-renders and collapsing; while a card is
@@ -267,11 +258,7 @@
     if (els.create) { els.create.replaceChildren(); createSignature = ''; }
     if (els.createPanel) { els.createPanel.hidden = true; els.createPanel.replaceChildren(); }
     els.systems.replaceChildren(element('span', 'monitor-total', '待办总数 —'));
-    if (pendingActive) {
-      root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
-    } else {
-      renderAll([retry ? '暂时无法读取各平台消息。' : message]);
-    }
+    renderAll([retry ? '暂时无法读取各平台消息。' : message]);
   }
 
   function setSourceAlert(lines, status = '') {
@@ -288,23 +275,12 @@
     return tag;
   }
 
-
-  function sourcePendingItems() {
-    return pendingItems.filter((item) => activeSource === 'all' || (item.platform === 'yunda' ? 'yunda' : 'ronghui') === activeSource);
-  }
-
   function allTabCount(shown) {
-    if (pendingState.loading || !latestSnapshot || latestSnapshot.systems.some((system) =>
+    if (!latestSnapshot || latestSnapshot.systems.some((system) =>
       (activeSource === 'all' || activeSource === system.system) && ['partial', 'error', 'auth_required'].includes(system.status))) return null;
-    if (pendingState.available && (pendingState.total === null ||
-        (activeSource !== 'all' && pendingState.total > pendingItems.length))) return null;
     const counts = shown.map((item) => item.count);
-    if (pendingState.available) counts.push(activeSource === 'all' ? pendingState.total : sourcePendingItems().length);
     return counts.every((value) => typeof value === 'number') ? counts.reduce((sum, value) => sum + value, 0) : null;
   }
-
-
-
 
   function shortSource(label, system) {
     if (system === 'yunda') return '韵达';
@@ -335,6 +311,7 @@
         return counts.every((value) => typeof value === 'number') ? counts.reduce((sum, value) => sum + value, 0) : null;
       };
       const total = sumOf(def.sum);
+      if (node.dataset.monitoringMetric === 'problems') setText(els.todoCount, fmt(total));
       setText(node.querySelector('[data-monitoring-metric-value]'), fmt(total));
       node.dataset.tone = def.tone && total > 0 ? def.tone : 'neutral';
       if (def.note.length) {
@@ -342,20 +319,17 @@
           def.note.map(([ids, label]) => `${label} ${fmt(sumOf(ids))}`).join(' · '));
       }
       if (def.hint) node.title = def.hint;
-      const active = !pendingActive && allActive && cardFilter === node.dataset.monitoringMetric;
+      const active = allActive && cardFilter === node.dataset.monitoringMetric;
       node.classList.toggle('is-active', active);
       node.setAttribute('aria-pressed', String(active));
     });
-    els.pendingMetric?.classList.toggle('is-active', pendingActive);
   }
 
   function selectCategory(item) {
     if (!item) return;
-    if (pendingActive || allActive || categoryKey(item) !== categoryKey(activeCategory)) { clearItems(); currentPage = 1; }
-    pendingActive = false;
+    if (allActive || categoryKey(item) !== categoryKey(activeCategory)) { clearItems(); currentPage = 1; }
     allActive = false;
     cardFilter = '';
-    if (els.pendingMore) els.pendingMore.hidden = true;
     activeCategory = item;
     if (els.more) els.more.hidden = true;
     renderTabs(latestSnapshot, allCategories(latestSnapshot));
@@ -395,8 +369,8 @@
     }
     const previousKey = categoryKey(activeCategory);
     const sourceCategories = categories.filter((item) => activeSource === 'all' || item.system === activeSource);
-    activeCategory = pendingActive || allActive ? null : sourceCategories.find((item) => categoryKey(item) === previousKey) || null;
-    if (!pendingActive && !allActive && !activeCategory) allActive = true;
+    activeCategory = allActive ? null : sourceCategories.find((item) => categoryKey(item) === previousKey) || null;
+    if (!allActive && !activeCategory) allActive = true;
     renderTabs(snapshot, categories);
     const alerts = (Array.isArray(snapshot.systems) ? snapshot.systems : [])
       .filter((system) => system.status === 'error' || system.status === 'auth_required' || system.stale || (system.message && system.status !== 'ok'))
@@ -406,10 +380,6 @@
     setSyncFlags(snapshot);
     renderMetrics(categories);
     if (window.feather) window.feather.replace();
-    if (pendingActive) {
-      root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
-      return;
-    }
     if (allActive || !activeCategory) {
       const allKey = JSON.stringify([snapshot.updated_at, activeSource, cardFilter]);
       if (allKey !== latestAllKey) { latestAllKey = allKey; fetchAll(false, pages); }
@@ -453,8 +423,7 @@
       chip.type = 'button';
       chip.dataset.monitoringClearFilter = '';
       chip.title = '显示全部消息';
-      const label = pendingActive ? '待确认 · 客服问题件'
-        : `${shortSource(activeCategory?.source_label, activeCategory?.system)} · ${activeCategory?.title || '消息分类'}`;
+      const label = `${shortSource(activeCategory?.source_label, activeCategory?.system)} · ${activeCategory?.title || '消息分类'}`;
       chip.append(element('span', '', label), element('span', 'monitor-filter-chip-x', '×'));
       nodes.push(chip);
     }
@@ -501,22 +470,6 @@
       { draft, onClose: () => { if (expandedEntry?.operation === operation) collapseItem(); } });
     panel.scrollIntoView({ block: 'nearest' });
     focusFirstField(panel);
-  }
-
-  function selectPending() {
-    if (!pendingState.available) return;
-    clearItems();
-    cardFilter = '';
-    pendingActive = true;
-    allActive = false;
-    activeCategory = null;
-    renderTabs(latestSnapshot, allCategories(latestSnapshot));
-    renderMetrics(allCategories(latestSnapshot));
-    setText(els.detailSubtitle, '问题件处理 · 等待回复的问题件，按等待时间排序');
-    setItemsStatus('正在读取待确认问题件…');
-    if (els.pendingMore) els.pendingMore.hidden = false;
-    if (els.more) els.more.hidden = true;
-    root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
   }
 
   function dropExpandedCard() {
@@ -1271,7 +1224,7 @@
   }
 
   async function fetchItems(force = false, pages = null) {
-    if (pendingActive || !activeCategory || pageHidden()) return;
+    if (!activeCategory || pageHidden()) return;
     const selected = activeCategory;
     const key = `${categoryKey(selected)}:${currentPage}`;
     if (itemsRequest?.key === key && !force) return;
@@ -1315,7 +1268,7 @@
       const note = payload.items.length ? (payload.message || '') : (payload.message || '当前分类没有待处理消息或新回复。');
       setItemsStatus([note, updated, stale ? '缓存已过期，等待同步' : ''].filter(Boolean).join(' · '), payload.status || '', stale);
       els.pagination.hidden = !payload.items.length && currentPage === 1;
-      setText(els.pageLabel, `第 ${currentPage} 页${typeof payload.total === 'number' ? ` · 共 ${fmt(payload.total)} 条` : ' · 总量待确认'}`);
+      setText(els.pageLabel, `第 ${currentPage} 页${typeof payload.total === 'number' ? ` · 共 ${fmt(payload.total)} 条` : ' · 总量未知'}`);
       els.next.dataset.hasMore = String(payload.has_more === true);
     } catch (error) {
       if (seq !== itemsRequestSeq || pageHidden()) return;
@@ -1356,11 +1309,6 @@
     if (expandedEntry) { deferredRender = () => renderAll(failed); return; }
     const expanded = new Set(Array.from(els.items.querySelectorAll('details[open]')).map((node) => node.dataset.itemId));
     const rows = allEntries.map(({ item, category }) => createMessageItem(item, expanded, category));
-    if (pendingState.available && !cardFilter) {
-      const holder = document.createElement('ul');
-      root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: holder, status: null, platform: activeSource } }));
-      Array.from(holder.children).forEach((node) => { node.classList.add('is-attention'); rows.push(node); });
-    }
     // “稍后”的条目排在最后，其余按时间倒序。
     rows.sort((a, b) => (Number(a.classList.contains('is-snoozed')) - Number(b.classList.contains('is-snoozed')))
       || (sortTime(b) - sortTime(a)));
@@ -1370,9 +1318,7 @@
     const more = [...allPages.values()].some((entry) => entry.hasMore);
     if (els.more) els.more.hidden = !more;
     const notes = [];
-    if (pendingState.loading && !cardFilter) notes.push('正在读取待确认问题件…');
-    if (pendingState.failure && !cardFilter) notes.push(pendingState.failure);
-    if (!rows.length && !failed.length && !notes.length && latestSnapshot?.systems.every(
+    if (!rows.length && !failed.length && latestSnapshot?.systems.every(
       (item) => !['error', 'partial', 'auth_required'].includes(item.status))) notes.push('目前没有待处理消息。');
     if (failed.length) notes.push(latestSnapshot ? `以下来源读取失败：${failed.join('；')}` : failed.join('；'));
     setItemsStatus(notes.join('；'), failed.length ? 'error' : '');  // 副标题已写“按时间排序”，正常时不再多一行
@@ -1466,10 +1412,8 @@
     allEntries = [];
     allPages = new Map();
     allActive = true;
-    pendingActive = false;
     activeCategory = null;
     cardFilter = cardFilter === key ? '' : key;  // clicking the active card again shows everything
-    if (els.pendingMore) els.pendingMore.hidden = true;
     renderTabs(latestSnapshot, allCategories(latestSnapshot));
     renderMetrics(allCategories(latestSnapshot));
     latestAllKey = JSON.stringify([latestSnapshot?.updated_at, activeSource, cardFilter]);
@@ -1483,9 +1427,7 @@
     allEntries = [];
     allPages = new Map();
     allActive = true;
-    pendingActive = false;
     activeCategory = null;
-    if (els.pendingMore) els.pendingMore.hidden = true;
     renderTabs(latestSnapshot, allCategories(latestSnapshot));
     renderMetrics(allCategories(latestSnapshot));
     latestAllKey = JSON.stringify([latestSnapshot?.updated_at, activeSource, cardFilter]);
@@ -1525,7 +1467,6 @@
     if (activeOpenUrl) window.open(activeOpenUrl, '_blank', 'noopener,noreferrer');
   });
   els.reload.addEventListener('click', () => {
-    if (pendingActive) { root.dispatchEvent(new CustomEvent('overview:pending-reload')); return; }
     if (!latestSnapshot) { fetchSummary(); return; }
     if (allActive) { fetchAll(true); return; }
     fetchItems(true);
@@ -1544,42 +1485,16 @@
     latestSnapshotKey = '';
     if (latestSnapshot) renderSnapshot(latestSnapshot); else renderTabs(null, []);
   });
-  els.pendingMetric?.addEventListener('click', selectPending);
-  function onPendingState(event) {
-    const detail = event.detail || {};
-    pendingState = { failure: detail.failure, available: Boolean(detail.available), total: typeof detail.total === 'number' ? detail.total : null };
-    pendingItems = Array.isArray(detail.items) ? detail.items : [];
-    if (!pendingState.available && pendingActive) {
-      pendingActive = false;
-      allActive = true;
-      latestAllKey = '';
-      allEntries = [];
-      allPages = new Map();
-      if (els.pendingMore) els.pendingMore.hidden = true;
-      latestSnapshotKey = '';
-      if (latestSnapshot) renderSnapshot(latestSnapshot);
-      return;
-    }
-    renderTabs(latestSnapshot, allCategories(latestSnapshot));
-    if (detail.failure && !pendingActive) {
-      els.items.querySelectorAll('.monitor-item--pending').forEach((node) => node.remove());
-    }
-    if (allActive && !itemsRequest && (latestSnapshot || lastFailures.length)) renderAll(lastFailures);
-    if (pendingActive) root.dispatchEvent(new CustomEvent('overview:pending-render', { detail: { list: els.items, status: els.itemsStatus } }));
-  }
-  root.addEventListener('overview:pending', onPendingState);
   document.addEventListener('keydown', onKeydown);
   document.addEventListener('click', onDocumentClick);
   els.metrics.forEach((node) => node.addEventListener('click', () => selectCard(node.dataset.monitoringMetric)));
   els.refresh?.addEventListener('click', () => {
     setRefreshing(true);
-    root.dispatchEvent(new CustomEvent('overview:pending-reload'));
     fetchSummary().finally(() => setRefreshing(false));
   });
   window.ConsoleUI?.onPageCleanup(() => {
     disposed = true;
     stopUpdates();
-    root.removeEventListener('overview:pending', onPendingState);
     document.removeEventListener('keydown', onKeydown);
     document.removeEventListener('click', onDocumentClick);
   });

@@ -92,7 +92,7 @@ updated: 2026-12-23
 
 ## AI 辅助处理（阶段 1：AI 建议与案例库）
 
-> **问题件只认原平台一个来源（2026-12-04 用户定）**：AI 建议、存案例、列表“AI 处理”列、首页“待确认”、自动回复候选与学习扫描都直接读原平台（`agent/agent/tms_runtime/problem_live.py`，用问题件处理页同一个查询；每个账号“发布给我的”在进程内只留 55 秒供几处共用，不落库；单条先看这份短缓存，没有就按运单号现查原平台再按原平台编号对上），读不到就写明原因、不用旧数据。博益库只存学习记录（建议、案例、模板、授权、自动回复记录），按“业务账号＋原平台编号＋方向”认问题件（迁移 101；旧记录按采集来源唯一绑定的账号补上，来源没有唯一账号的记为 `source:<来源>`，保留但不再和实时问题件对上）。用户 2026-12-04 在后台卸载采集实例后，第二步删除了问题件采集插件、Connector `connector.boyi.customer_sources@1`、采集表、“问题件处理→数据源”页和本地已发布数据查询接口 `/customer-service/problems/query`（迁移 102，删前逐行导出到迁移备份目录）；问题件处理页的账号列表改取“业务账号”。
+> **问题件只认原平台一个来源（2026-12-04 用户定）**：AI 建议、存案例、列表“AI 处理”列、自动回复候选与学习扫描都直接读原平台（`agent/agent/tms_runtime/problem_live.py`，用问题件处理页同一个查询；每个账号“发布给我的”在进程内只留 55 秒供几处共用，不落库；单条先看这份短缓存，没有就按运单号现查原平台再按原平台编号对上），读不到就写明原因、不用旧数据。博益库只存学习记录（建议、案例、模板、授权、自动回复记录），按“业务账号＋原平台编号＋方向”认问题件（迁移 101；旧记录按采集来源唯一绑定的账号补上，来源没有唯一账号的记为 `source:<来源>`，保留但不再和实时问题件对上）。用户 2026-12-04 在后台卸载采集实例后，第二步删除了问题件采集插件、Connector `connector.boyi.customer_sources@1`、采集表、“问题件处理→数据源”页和本地已发布数据查询接口 `/customer-service/problems/query`（迁移 102，删前逐行导出到迁移备份目录）；问题件处理页的账号列表改取“业务账号”。
 
 方案见用户确认的《博益 AI 能力接入方案》阶段 1；共用 AI 调用入口见 [代码定位索引](../code_navigation_index.md) 的“AI 任务网关”。
 
@@ -105,13 +105,10 @@ updated: 2026-12-23
 - 数据表由迁移 `074_ai_task_runs.sql`、`075_customer_service_ai.sql` 建立，`101_customer_service_ai_live_keys.sql` 改为按业务账号认问题件，`125_cs_suggestion_reuse.sql` 增加复用元数据。
 - **学习扫描（2026-12-04）**：每天 21:30（中国时间，Agent 进程内循环，`run_daily_learning`）读消息中心融辉四个账号“收到问题件”最近 3 天里我方在原站直接回复过的问题件（原页规则：只有通知网点能回复，所以通知网点＝登录网点名称的回复就是我方回的），没学过的按问题＋回复交给 AI 任务 `customer_service.classify_reply` 归到固定场景（只能选目录里的场景），存成案例（`suggestion_use=platform`，页面显示“原站回复”，按问题件生成固定请求号，重复扫描不会重复存）；每次最多 80 条，其余下次再学。原站回复计入场景案例数（可让场景从“新问题”升到“AI 建议”、触发模板提炼），**不计入**授权自动处理所看的“直接采纳率”。韵达暂不收：原平台回复记录里分辨“哪个网点回的”的字段还没按原页核实，需要先抓一次真实页面。
 
-### 阶段 2：相似案例、学习进展、概览“待我确认”
+### 阶段 2：相似案例与学习进展
 
 - **相似案例**：生成建议前，从 `cs_cases` 取同平台、同问题类型或问题内容含相同关键词的最近 60 个案例，按问题内容的字符二元组重合度（同类型加分）排序，取最相似的最多 3 个（`shared/customer_service_ai.py` 的 `rank_similar_cases`，不调用模型、不用向量）。案例以“问题 + 当时回复”交给模型参考处理方式和措辞；提示和校验都要求回复中的时间、单号只能来自本件依据，不能搬用别的件的事实。处理框显示“AI 参考了 N 个相似案例”，并标出被参考的案例。提示词版本为 2。
 - **学习进展**：“AI 是怎么学习的”弹窗经 `/customer-service/problems/ai-stats` 读取 Agent `/internal/v1/admin/customer-service/ai/stats`，按场景显示当前分档、累计案例，以及近 30 天草稿被直接采纳、修改后使用、未使用的次数与直接采纳率（只在草稿展示过时计算）。
-- **概览“待我确认”**：首页（`templates/portal.html` + `static/overview_pending.js`）把等待回复的客服问题件并入消息中心。普通问题件和待确认均排除发布网点为邵阳操作场的融辉问题件，保留其他网点发给操作场的记录。待确认按过滤后总数计数，按等待时间从早到晚最多显示 8 条，并显示 AI 分档。数据来自 Console `/customer-service/pending-summary` → Agent `/internal/v1/admin/customer-service/pending`（2026-12-04 起实时读消息中心五个账号原平台最近 30 天“发布给我的”，与 55 秒缓存共用），按 `problem_needs_reply`（与页面 `problemNeedsAttention` 同一口径，两处须同步修改）筛选并附 AI 分档；某个账号读不到时写明“部分账号这次没读到原平台”。没有 `customer_service` 权限时区块不显示。只读展示，不建队列。
-- 点“处理”经控制台页签打开 `/modules/customer-service?open=<业务账号|原平台编号|方向>&q=<单号>`：客服页预填单号并自动查询，再打开这条问题件的处理框；页签已打开时由 `console:querychange` 事件完成同样动作。当前结果里找不到时只提示，不猜测。
-- 插件的待确认预览（扫描、自提、分批）暂未汇总进“待我确认”：现有接口只能按单个插件实例读取预览，跨插件汇总需要新的核心查询，列为后续事项。
 
 ### 阶段 3：模板提炼与审核（L2）
 
@@ -134,13 +131,15 @@ updated: 2026-12-23
 
 ## 原页处理动作（2026-11-27）
 
+首页[消息中心](../../../docs/monitoring_messages.md)将近 30 天收到且仍待我方回复的记录并入“问题件”，按平台和原问题件编号去重，可直接在卡片里回复。等待回复的判断由 `shared/customer_service_ai.py` 的 `problem_needs_reply` 与客服页 `problemNeedsAttention` 共同维护，两处规则须一致。问题件处理页的查询范围和自动回复规则保持不变。
+
 除问题件回复外，消息中心的工单、投诉、申诉、代取件、调拨件、仲裁条目也在博益按原页处理（用户 2026-11-27：1:1 按原页功能做，处理逻辑与原页一致、操作闭环）。规则在 `shared/original_page_actions.py`，附件规则在 `shared/original_page_attachments.py`，Agent 执行在 `agent/agent/tms_runtime/scripts/original_page_processing.py`，业务动作为 `customer-service-process`（写，`customer_service_problem_process`，超级管理员，`verified` 才算成功）与 `customer-service-lookup`（读，`customer_service_problem_lookup`）。每个动作先在原平台重新读取记录、按原页检查、按原页写入，再用原页同一查询读回；读回不一致为 `WRITE_OUTCOME_UNKNOWN`，不重复提交。已做与未做的清单见 [原页处理功能清点](../../../docs/original_page_processing_inventory.md)。融辉问题件回复框另有登记网点联系人和电话、打开即标已查看、转发通知网点；韵达问题件回复框有常用回复语。
 
 ## 代码入口
 
 - 客服自动回复：`agent/service_v2_plugins/customer_problem_auto_reply_v2/`（插件包）、`agent/agent/automation_plugins/customer_auto_reply_handlers.py`（宿主写入原语）、`agent/plugin_core_adapters/customer_auto_reply.py`（生产端口与延迟绑定）、`agent/agent/automation_plugins/customer_connectors_v2.py`（连接器契约）；回归见 `tests/test_customer_auto_reply.py`、`tests/test_customer_auto_reply_v2_packaged.py`；处理流程见 `shared/plugin_flow.py`、`agent/agent/plugin_flow_editor.py`、`console/services/automation_plugin_flow.py`，回归见 `tests/test_plugin_flow.py`、`console/tests/test_automation_plugin_flow.py`。
 
-- 客服 AI：`agent/agent/customer_service_ai.py`（服务、待确认、学习扫描）、`agent/agent/tms_runtime/problem_live.py`（原平台实时读取与 55 秒共用缓存）、`agent/customer_service_ai_composition.py`（依据来源与实时读取接线）、`shared/customer_service_ai.py`（场景规则、建议校验、案例仓储）、`console/services/customer_service.py` 的 `_handle_customer_service_ai_*` 与 `_record_customer_service_ai_case`；回归见 `tests/test_customer_service_ai.py`、`tests/test_problem_live.py`、`tests/test_migration_101_mysql.py`、`console/tests/test_customer_service_ai.py`。
+- 客服 AI：`agent/agent/customer_service_ai.py`（建议、案例、学习扫描）、`agent/agent/tms_runtime/problem_live.py`（原平台实时读取与 55 秒共用缓存）、`agent/customer_service_ai_composition.py`（依据来源与实时读取接线）、`shared/customer_service_ai.py`（场景规则、建议校验、案例仓储）、`console/services/customer_service.py` 的 `_handle_customer_service_ai_*` 与 `_record_customer_service_ai_case`；回归见 `tests/test_customer_service_ai.py`、`tests/test_problem_live.py`、`tests/test_migration_101_mysql.py`、`console/tests/test_customer_service_ai.py`。
 
 - Console 后端：`console/app.py`
 - Console 模板：`console/templates/customer_service.html`
