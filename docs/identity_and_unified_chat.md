@@ -4,7 +4,7 @@ type: implementation
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-20
+updated: 2026-12-24
 ---
 
 # 身份权限与统一对话
@@ -16,6 +16,7 @@ updated: 2026-12-20
 ### 来源与范围
 
 - 应签清单只读取 R13 原页 `/outlets/cargoReceiptWarn`（Vue 组件 `CargoReceiptWarn`，无 iframe）的查询 `POST /gateway/site/waybillSignWarn/pageGet`：应签时间使用 `queryType=2`，签收否为 `isSigns="0"`，查看下属沿用原页 `showSub="10"`；只保留 `planSignTime_CondEnd=当天23:59:59`，不传 `queryDate` 与 `planSignTime_CondStart`，即读取截至今天的全部未签收单（含超过30天旧单）。2026-10-06 已用已登录原页组件 `selectPage` 只读核验这一参数组合。账号与站点只由业务账号池绑定和实际登录上下文取得，旧保存的日期参数不改变范围。
+- R13 只读分页查询 `pageGet` 遇到 HTTP 500、502、503 或 504 时，若响应未要求 `Retry-After` 且本页还有时间，等待 0.5 秒后按原参数重查该页，超时参数取本页 20 秒预算的剩余值。整次查询所有分页和登录刷新共用一次重试机会。再次失败或限流时停止本轮发布，不重放同步任务或写入。
 - 未签收集合始终以本次完整 R13 结果为准，不能把某段时间查不到解释为已签收，也不追加未核实的历史台账；字段缺失、非未签收返回或分页不完整均失败，R13 失败阻止发布。
 - 主插件 2.2.1 须绑定 `daily_sign_r13` 和 `daily_sign_tms`。升级原实例时确认融辉账号属于邵阳大祥S站。沿用普通表、多维表资源和原定时。自提部插件不增绑账号。
 - 主插件通过已有 `daily_sign_tms.read_problems` 查询融辉「登记问题件查询」，从北京时间当天 00:00:00 查到本轮观测时间。每页校验登录网点与[已核实的邵阳大祥S站身份](shipment_knowledge_queries.md)一致，网点编号只用于核对回执，不覆盖会话。按登记唯一 ID 核实分页总数。登录网点不符、记录被隐藏、关键字段缺失、总数变化或读取失败时，停止本轮发布，不能当成 0 条。签收、轨迹和详情不补查。

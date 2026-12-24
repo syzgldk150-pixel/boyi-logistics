@@ -1,9 +1,12 @@
 import argparse
 import json
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from math import ceil
 from typing import Any, Dict, List, Optional, Tuple
+
+from requests import HTTPError
 
 from agent.tms_runtime.scripts.r13_login_manager import R13SSOAuth
 from agent.tms_runtime.sso_session_persistence import default_sso_state_path
@@ -13,6 +16,8 @@ R13_ORIGIN = "https://r13.ronghuiwl.com"
 API_URL = f"{R13_ORIGIN}/gateway/site/waybillSignWarn/pageGet"
 AUTH_CONTEXT_URL = f"{R13_ORIGIN}/gateway/public/aurora/auth"
 REFERER_URL = f"{R13_ORIGIN}/outlets/cargoReceiptWarn"
+_PAGE_TIMEOUT_SECONDS = 20
+_PAGE_RETRY_DELAY_SECONDS = 0.5
 
 
 def _format_dt(value: datetime) -> str:
@@ -290,6 +295,33 @@ def fetch_qianshou(
             raise RuntimeError("R13 token is still invalid after one fresh login")
     disp_site_codes = _read_account_site_filter(account_context)
 
+    # Only pageGet is retried. All pages and any refreshed session share one retry.
+    page_retried = False
+
+    def read_page(payload: Dict[str, Any]) -> Any:
+        nonlocal page_retried
+        timeout = _PAGE_TIMEOUT_SECONDS
+        deadline = time.monotonic() + timeout
+        while True:
+            response = session.post(API_URL, json=payload, headers=headers, timeout=timeout)
+            try:
+                response.raise_for_status()
+            except HTTPError:
+                if (
+                    page_retried
+                    or response.status_code not in {500, 502, 503, 504}
+                    or "Retry-After" in response.headers
+                    or deadline - time.monotonic() <= _PAGE_RETRY_DELAY_SECONDS
+                ):
+                    raise
+                page_retried = True
+                time.sleep(_PAGE_RETRY_DELAY_SECONDS)
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise
+                continue
+            return response.json()
+
     while True:
         payload = _build_payload(
             start=start_value,
@@ -300,9 +332,7 @@ def fetch_qianshou(
             include_history=include_history,
         )
 
-        response = session.post(API_URL, json=payload, headers=headers, timeout=20)
-        response.raise_for_status()
-        data = response.json()
+        data = read_page(payload)
         if _is_invalid_token_response(data):
             if token_refreshed:
                 raise RuntimeError("R13 token is still invalid after one fresh login")
@@ -329,9 +359,7 @@ def fetch_qianshou(
                 raise RuntimeError(
                     "R13 account site changed while fetching; refusing mixed results"
                 )
-            response = session.post(API_URL, json=payload, headers=headers, timeout=20)
-            response.raise_for_status()
-            data = response.json()
+            data = read_page(payload)
             if _is_invalid_token_response(data):
                 raise RuntimeError("R13 token is still invalid after one fresh login")
             token_refreshed = True

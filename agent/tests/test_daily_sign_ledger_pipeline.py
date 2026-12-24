@@ -7,6 +7,8 @@ from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from requests import HTTPError, Response
+
 from agent.tms_runtime.scripts import get_qianshou, get_sign_records
 from service_v2_plugins.sync_daily_should_sign_v2.payload.business import daily_sign_pipeline
 from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_rules import build_ledger_row
@@ -421,6 +423,81 @@ class DailySignPipelineTests(unittest.TestCase):
         self.assertEqual("PAGINATION_INCOMPLETE", result["error"]["code"])
         persist.assert_not_called()
         self.assertEqual("failed", finish.call_args.args[1]["status"])
+
+
+def _r13_http_error(status, **headers):
+    response = Response()
+    response.status_code = status
+    response.headers.update(headers)
+    return response
+
+
+class DailySignPageRetryTests(unittest.TestCase):
+    def fetch(self, *pages):
+        context = _r13_response({"code": 200, "data": {"siteCode": "test-site", "siteTypeCode": 101}})
+        with patch.object(get_qianshou, "R13SSOAuth") as auth:
+            auth.return_value.last_token = "token-placeholder"
+            self.post = auth.return_value.login_and_get_session.return_value.post
+            self.post.side_effect = [context, *pages]
+            return get_qianshou.fetch_qianshou(
+                config_path=None, username=None, password=None, account_id="r13-test",
+                start=None, end=None, days=1, page_size=1, page=1, include_history=True,
+            )
+
+    @patch.object(get_qianshou, "time")
+    def test_retries_same_page_with_remaining_timeout(self, clock):
+        clock.monotonic.side_effect = [10, 12, 12.5]
+        empty = _r13_response({"data": {"records": [], "total": 0}})
+        self.assertEqual([], self.fetch(_r13_http_error(500), empty))
+        clock.sleep.assert_called_once_with(0.5)
+        context, first, retry = self.post.call_args_list
+        self.assertEqual((get_qianshou.AUTH_CONTEXT_URL,), context.args)
+        self.assertEqual((get_qianshou.API_URL,), first.args)
+        self.assertEqual(first.args, retry.args)
+        self.assertEqual(20, first.kwargs["timeout"])
+        self.assertEqual({**first.kwargs, "timeout": 17.5}, retry.kwargs)
+
+    @patch.object(get_qianshou, "time")
+    def test_no_retry_if_page_budget_cannot_cover_delay(self, clock):
+        clock.monotonic.side_effect = [10, 29.5]
+        error = _r13_http_error(504)
+        with self.assertRaises(HTTPError) as caught:
+            self.fetch(error)
+        self.assertIs(error, caught.exception.response)
+        clock.sleep.assert_not_called()
+
+    @patch("time.sleep")
+    def test_persistent_server_failure_raises_the_last_http_error(self, sleep):
+        last = _r13_http_error(504)
+        with self.assertRaises(HTTPError) as caught:
+            self.fetch(_r13_http_error(502), last)
+        self.assertIs(last, caught.exception.response)
+        sleep.assert_called_once_with(0.5)
+
+    @patch("time.sleep")
+    def test_does_not_retry_client_errors_or_retry_after(self, sleep):
+        for error in (_r13_http_error(403), _r13_http_error(429), _r13_http_error(501),
+                      _r13_http_error(503, **{"Retry-After": "10"})):
+            with self.subTest(status=error.status_code):
+                with self.assertRaises(HTTPError) as caught:
+                    self.fetch(error)
+                self.assertIs(error, caught.exception.response)
+        sleep.assert_not_called()
+
+    @patch("time.sleep")
+    def test_pages_share_a_single_retry_and_never_return_partial_results(self, sleep):
+        row = {
+            "waybillNo": "R001", "displayPlanSignTime": "2026-08-13 23:59:59", "isSigns": 0,
+            "problemType": "", "problemRegisterDate": "", "problemCause": "", "problemRegisterSite": "",
+            "goodsName": "测试货物", "pcs": 1, "dispAddress": "测试地址", "dispatchMode": "自提", "packTypeDesc": "纸箱",
+        }
+        first = _r13_response({"data": {"records": [row], "total": 2}})
+        last = _r13_http_error(504)
+        with self.assertRaises(HTTPError) as caught:
+            self.fetch(_r13_http_error(503), first, last)
+        self.assertIs(last, caught.exception.response)
+        self.assertEqual([1, 1, 2], [call.kwargs["json"]["currentPage"] for call in self.post.call_args_list[1:]])
+        sleep.assert_called_once_with(0.5)
 
 
 class DailySignSourceTests(unittest.TestCase):
