@@ -35,7 +35,7 @@ function stopLive() {
 }
 function camera(mode,no='') {
   const order=mode==='sign' && no && find(no);
-  shot=order?{version:order.version,anchor:basketAnchor(no)}:{batch:mode==='sign'&&!no};
+  shot=order?{version:order.version,anchor:basketAnchor(no)}:{batch:mode==='sign'&&!no,anchor:mode==='sign'?basketAnchor():null};
   announced=ignoredScan='';blankFrames=0;lastRead='';
   backTo=tab;cameraMode=mode;target=no;signImage='';preview='';
   showCamera();
@@ -61,8 +61,8 @@ function cameraSummary(r) {
     ${cameraMode==='scan'?releaseButton(r,true):''}</div>`;
 }
 function scanFooter() {
-  const amount=own().length;
-  return btn('typed','输入单号','','edit-3')+btn('tab',amount?'已接单（'+amount+' 票）':'查看已接单','primary','inbox','basket');
+  const amount=own().filter(r=>!r.signed).length;
+  return btn('typed','输入单号','','edit-3')+btn('tab',amount?'已接单（'+amount+' 票）':'查看已接单','primary','inbox','home');
 }
 function showCamera() {
   stopLive();
@@ -223,7 +223,12 @@ function documentCodes(codes) {
 function blockedReason(row) {
   if (!row) return '未在清单中找到该单，请核对单号';
   if (row.signed) return '这票已经签收，请换下一票';
-  if (!mine(row)) return row.owner?'这票已被其他司机接单':'这票还未接单，请先接单';
+  if (row.owner!=='me') return row.owner?'这票已被其他司机接单':'这票还未接单，请先接单';
+  // Only an already captured sign photo may finish its receipt/confirmation
+  // across midnight. No new ticket can be started from yesterday's snapshot.
+  if (!currentDeliveryDay(row)&&!(signImage&&target===row.no&&shot.version===row.version&&
+      shot.profile===state.profile&&shot.day&&shot.day!==stationDay()))
+    return '已跨日，请退出相机同步今日清单';
   if (row.no===target && shot.version!=null && shot.version!==row.version) return '运单已更新，请退出并同步后重新拍摄';
   if (delivered(row)) return '这票已经拍过，请换下一票';
   if (!complete(row)) return '货物还未到齐，暂不能签收';
@@ -361,6 +366,7 @@ function matchSign(row,source) {
   if (shot.receipt && preview===shot.receipt) return rejectPhoto('两张照片相同，请另拍签收单');
   target=row.no;
   shot.source=source;
+  shot.profile=state.profile;shot.day=stationDay();
   shot.version=row.version;
   shot.problem='';
   signImage=preview;
@@ -432,7 +438,7 @@ async function finishProof(desk,personal) {
   if (!desk && (!signImage || blockedReason(r) || shot.version!==r.version || (r.receipt===true && !shot.receipt))) {
     throw Error('运单或照片发生变化，请核对');
   }
-  const manual=desk || !personal || shot.source!=='barcode' || !!shot.uncertain;
+  const manual=desk || !currentDeliveryDay(r) || !personal || shot.source!=='barcode' || !!shot.uncertain;
   const capture=shot;
   if (!capture.id) capture.id=randomId();
   try {

@@ -8,7 +8,7 @@ const appUpdates=(()=>{
   const signedIn=()=>initialized&&!locked&&!welcome&&!local()&&supported()&&Driver.hasSession?.(state.profile)!==false;
   const filteringPool=()=>filter!=='all'||$('#query:focus')||window.scrollY>0;
   const idle=manual=>!document.hidden&&!sheet.open&&!cameraMode&&!contactSend&&!syncing&&
-    (manual||(tab==='home'||(tab==='pool'&&!query&&!filteringPool()))&&!busy&&!networkError&&!state.printChecks?.length);
+    (manual||((tab==='home'&&!printPicks.size)||(tab==='pool'&&!query&&!filteringPool()))&&!busy&&!networkError&&!state.printChecks?.length);
   function parseRelease(value) {
     if(value===null)return null;
     const {packageName,versionCode,versionName,size,sha256,notes}=value;

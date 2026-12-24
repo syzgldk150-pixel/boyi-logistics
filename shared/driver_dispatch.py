@@ -195,11 +195,36 @@ def _detail_due(checked_at, details, now_utc):
     return checked_at <= now_utc - dt.timedelta(minutes=minutes)
 
 
-def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
+def signature_day(item, extra):
+    """Prefer the actual station scan over the time an asynchronous proof check completed."""
+    for stamp in (item.get("scan_time"), item.get("tms_signed_at"), item.get("r13_sign_at"),
+                  item.get("signed_day"), extra.get("signed_day")):
+        if isinstance(stamp, dt.datetime):
+            return stamp.date()
+        if isinstance(stamp, dt.date):
+            return stamp
+        if isinstance(stamp, str):
+            try:
+                return dt.date.fromisoformat(stamp)
+            except ValueError:
+                continue
+    # Legacy confirmations have no scan time. A same-day assignment bounds the possible delivery day.
+    if item.get("signed_epoch"):
+        confirmed = dt.datetime.fromtimestamp(item["signed_epoch"], ZONE).date()
+        if confirmed == item.get("claimed_day"):
+            return confirmed
+    return None
+
+
+def past_assignment(task, today):
+    return bool(task["driver_id"] and (task["handover"] or task["claimed_day"] != today))
+
+
+def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, now=None):
     """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
     if pool_dial:
         check(driver is None and len(numbers) == 1 and not for_refresh)
-    now = dt.datetime.now(ZONE)
+    now = now or dt.datetime.now(ZONE)
     today = now.date()
     now_utc = now.astimezone(dt.timezone.utc).replace(tzinfo=None)
     params = [today]
@@ -207,7 +232,23 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
     if numbers:
         clause = " AND a.tracking_number IN (" + ",".join(["%s"] * len(numbers)) + ")"
         params.extend(numbers)
+    # Never let a replacement arrival snapshot silently erase a case sent to the office.
+    # Empty rows carry only the assignment identity. They cannot be reclaimed or auto-signed.
+    missing = ""
+    include_office = driver is None and not pool_dial
+    office_filter = """{t}.driver_id IS NOT NULL AND ({t}.handover IN ('unknown','delivered')
+                       OR ({t}.handover='' AND ({t}.claimed_day IS NULL OR {t}.claimed_day<%s)))"""
+    if include_office:
+        missing = """
+        UNION ALL
+        SELECT a.tracking_number,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1 FROM driver_tasks a
+        WHERE """ + office_filter.format(t="a") + """
+        AND NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.tracking_number=a.tracking_number)""" + clause
+        params.append(today)
+        params.extend(numbers)
     params.append(STATION)
+    if include_office:
+        params.append(today)
     order = " ORDER BY a.business_date,a.tracking_number"
     if for_refresh:
         publication = _latest_r13_publication(cur, now)
@@ -223,9 +264,12 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
         WHERE r.is_active=1 AND r.status='success' AND r.business_date<=%s"""
         + clause
         + """
+    ), latest AS (SELECT * FROM snapshots WHERE seq=1
+    """ + missing + """
     )
     SELECT a.*,w.recipient_name,w.recipient_phone,w.settlement_weight,w.receipt_number,w.recipient_address address2,w.goods_name goods2,
-        d.tms_signed,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
+        d.tms_signed,d.tms_signed_at,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
+        t.claimed_day,t.delivery_progress,t.handover,t.handover_reason,t.signed_day,
         t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,t.checked_at,
         f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
         UNIX_TIMESTAMP(p.signed_at) signed_epoch,
@@ -234,17 +278,19 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
          ORDER BY e.id DESC LIMIT 1) retake_reason,
         (SELECT j.reason FROM driver_print_jobs j WHERE j.tracking_number=a.tracking_number AND j.state<>'cancelled'
          ORDER BY j.id DESC LIMIT 1) print_reason,
-        EXISTS(SELECT 1 FROM waybill_sign_events s WHERE s.tracking_number=a.tracking_number
+        (SELECT MAX(s.scanned_at) FROM waybill_sign_events s WHERE s.tracking_number=a.tracking_number
                AND s.is_main_waybill=1 AND s.scan_type='签收'
-               AND s.scanned_at>=COALESCE(d.first_arrival_date,'1000-01-01')) sign_event
-    FROM snapshots a
+               AND s.scanned_at>=COALESCE(d.first_arrival_date,'1000-01-01')) scan_time
+    FROM latest a
     LEFT JOIN daily_sign_ledger d ON d.tracking_number=a.tracking_number
     LEFT JOIN waybill_data w ON w.tracking_number=a.tracking_number
     LEFT JOIN driver_tasks t ON t.tracking_number=a.tracking_number
     LEFT JOIN finance_delivery_drivers f ON f.id=t.driver_id
     LEFT JOIN driver_proofs p ON p.id=t.proof_id
-    WHERE a.seq=1 AND a.destination_station=%s AND a.delivery_method='派送'
+    WHERE ((a.destination_station=%s AND a.delivery_method='派送')
     """
+        + (" OR (" + office_filter.format(t="t") + ")" if include_office else "")
+        + ")"
         + order,
         tuple(params),
     )
@@ -257,23 +303,26 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
         if driver and owner and owner != driver:
             continue
         extra = json.loads(item["details"] or "{}")
+        in_scope = item["destination_station"] == STATION and item["delivery_method"] == "派送"
         signed = bool(
             item["tms_signed"]
-            or item["sign_event"]
+            or item["scan_time"]
             or item["r13_sign_at"]
             or extra.get("signed")
             or item["signed_at"]
             or item["proof_state"] == "signed"
         )
-        if signed and (not owner or (not numbers and item["business_date"] != today and not item["proof_id"])):
+        signed_day = signature_day(item, extra) if signed else None
+        handover = item["handover"] or ""
+        if not owner and (signed or (item["arrived_quantity"] or 0) <= 0):
             continue
-        if signed and not numbers and item["proof_state"] == "signed" and item["business_date"] != today:
-            # The office still needs today's proofs for deliveries from older arrival batches.
-            confirmed = item["signed_epoch"]
-            if driver is not None or confirmed is None or dt.datetime.fromtimestamp(confirmed, ZONE).date() != today:
+        if driver and owner:
+            # Only the owner sees their own Beijing-day counts, never the arrival batch's date.
+            if past_assignment(item, today) or (signed and signed_day != today):
                 continue
-        if not owner and not (item["arrived_quantity"] or 0) > 0:
-            continue
+        elif signed and not numbers and item["business_date"] != today and signed_day != today:
+            if not item["proof_id"] or item["proof_state"] == "signed":
+                continue
         if for_refresh:
             if not signed:
                 # A route check doesn't populate the cargo card or postpone its first refresh.
@@ -285,8 +334,8 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
                     dict(
                         tracking_number=no,
                         revision=item["revision"] or 1,
-                        detail_due=_detail_due(item["checked_at"], extra, now_utc),
-                        outside_delivery=bool(extra.get("outside_delivery")),
+                        detail_due=in_scope and _detail_due(item["checked_at"], extra, now_utc),
+                        outside_delivery=not in_scope or bool(extra.get("outside_delivery")),
                         sign_due=priority or attempt <= now.timestamp() - (300 if failed else 600),
                         sign_priority=priority,
                         sign_attempt_at=attempt,
@@ -321,13 +370,16 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
             method=item["delivery_method"],
             total=item["expected_quantity"],
             arrived=item["arrived_quantity"],
-            date=str(item["business_date"]),
+            date=str(item["business_date"] or ""),
+            claimedDay=str(item["claimed_day"] or ""),
+            signedDay=str(signed_day or ""),
+            later=bool(owner and not signed and item["delivery_progress"] in ("later", "pending")),
             receipt=receipt,
             phone=dial if owner or pool_dial else "",
             phoneHint="尾号 " + dial[-4:] if not owner and len(dial) >= 8 else "",
             pay=numeric_text(extra.get("pay")),
             cod=driver_cod(extra),
-            detailError=bool(extra.get("error") or extra.get("sign_error") or extra.get("outside_delivery")),
+            detailError=not in_scope or bool(extra.get("error") or extra.get("sign_error") or extra.get("outside_delivery")),
             lng=geo.get("lng"),
             lat=geo.get("lat"),
             owner="me" if driver and owner else "",
@@ -379,6 +431,13 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False):
                 money_status = "failed"
             elif row["pay"] is None or row["cod"] is None:
                 money_status = "incomplete" if item["checked_at"] else "pending"
+            office = handover if not signed and handover in ("unknown", "delivered") else ""
+            row.update(
+                handover=office, handoverReason=item["handover_reason"] if office else "",
+                canReturn=bool(office == "unknown" and not row["proof"] and retake is None
+                               and (row["arrived"] or 0) > 0 and row["print"] not in BUSY and not row["detailError"]
+                               and item["delivery_progress"] not in ("later", "pending")),
+            )
             row.update(driverId=owner, name=item["name"], proofId=item["proof_id"], reason=item["reason"] or "",
                        receiptReviewOnly=_receipt_review_only(item), moneyStatus=money_status)
         result.append(row)
@@ -395,9 +454,11 @@ def lock_task(cur, no):
     return cur.fetchone()
 
 
-def current(cur, no, revision, driver=None, *, pool_dial=False):
+def current(cur, no, revision, driver=None, *, pool_dial=False, office=False):
     task = lock_task(cur, no)
     check(task["revision"] == revision and (not driver or task["driver_id"] == driver), "接单状态已变化，请同步清单")
+    if driver and not office:
+        check(not past_assignment(task, dt.datetime.now(ZONE).date()), "已跨天交接，请同步清单")
     if pool_dial:
         check(task["driver_id"] is None and not task["proof_id"], "这票已不在待派，请同步清单")
     # A previous consistent read in this transaction can predate a detail update at the same revision.
@@ -406,7 +467,9 @@ def current(cur, no, revision, driver=None, *, pool_dial=False):
     found = rows(cur, numbers=[no], pool_dial=pool_dial)
     check(len(found) == 1, "该票不在大祥 S 站派送范围，请核对到货和签收状态")
     row = found[0]
-    check(row["version"] == revision and task["driver_id"] == row["driverId"])
+    check(row["version"] == revision and task["driver_id"] == row["driverId"]
+          and row["proofId"] == task["proof_id"] and row["claimedDay"] == str(task["claimed_day"] or "")
+          and (row["signed"] or row["handover"] == task["handover"]))
     return row
 
 
@@ -423,6 +486,7 @@ def assign(cur, row, target):
     check(not row["proof"] and row["print"] not in BUSY, "已签收、已交照片或正在打印，不能改派")
     cur.execute(
         """UPDATE driver_tasks SET driver_id=%s,revision=revision+1,partial_claim=%s,
-        issue='',checked_at=NULL,estimate=NULL,calculated_at=NULL WHERE tracking_number=%s""",
-        (target, bool(target and not complete(row)), row["no"]),
+        issue='',checked_at=NULL,estimate=NULL,calculated_at=NULL,claimed_day=%s,delivery_progress='',
+        seen_at=NULL,handover='',handover_reason='',signed_day=NULL WHERE tracking_number=%s""",
+        (target, bool(target and not complete(row)), dt.datetime.now(ZONE).date() if target else None, row["no"]),
     )

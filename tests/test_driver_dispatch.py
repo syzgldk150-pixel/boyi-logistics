@@ -22,6 +22,7 @@ from agent.driver_worker import run_once, transaction, suggestions
 from agent.tms_runtime import driver_delivery as tms
 from console.services.driver_delivery import admin, dashboard, mobile
 from shared.driver_dispatch import DriverError, STATION, Unbound, ZONE, digest, proof_identity, rows as driver_rows
+from shared.driver_handover import progress, settle_day
 from shared.driver_maps import locate_pending, road_order
 from shared.finance.delivery_bills import parse_rule_form
 
@@ -191,6 +192,7 @@ def db():
             "127_driver_contacts",
             "135_driver_problem_reports",
             "136_driver_route_settings",
+            "137_driver_day_handover",
         ):
             sql = (ROOT / "agent/migrations" / (filename + ".sql")).read_text().replace("{{finance_db}}.", "")
             for query in re.sub(r"(?m)^--.*$", "", sql).split(";"):
@@ -201,7 +203,7 @@ def db():
                     )
                     or "INSERT IGNORE INTO driver_settings" in query
                     or "INSERT IGNORE INTO driver_route_settings" in query
-                    or query.lstrip().startswith("ALTER TABLE driver_events")
+                    or query.lstrip().startswith(("ALTER TABLE driver_events", "ALTER TABLE driver_tasks", "UPDATE driver_tasks t JOIN"))
                 ):
                     c.execute(query)
         c.execute(
@@ -335,7 +337,7 @@ def test_driver_problem_cards_are_scoped_and_refresh_independently(db, monkeypat
     connect = partial(transaction, db)
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
     monkeypatch.setattr(tms, "query", lambda *a: {"signed": False, "pay": "0", "collect": None, "goods": "配件"})
-    monkeypatch.setattr(tms, "sign_statuses", lambda s, nos: {no: False for no in nos})
+    monkeypatch.setattr(tms, "sign_statuses", lambda s, nos: {no: dict(signed=False) for no in nos})
     source = Mock(
         return_value={
             NO: [dict(type="示例异常", reason="示例联系 199 0000 0000", reply="通知 0000-12345678")],
@@ -382,7 +384,7 @@ def test_route_batch_requires_exact_main_scans(monkeypatch):
     ])
     monkeypatch.setattr(tms.tracking, "fetch_main_route_rows", fetch)
     codes = [NO, PART, "R00000002000", "R00000003000"]
-    assert tms.sign_statuses(None, codes) == {NO: False, PART: True}
+    assert tms.sign_statuses(None, codes) == {NO: dict(signed=False), PART: dict(signed=True)}
     assert fetch.call_args.args[1] == ",".join(codes)
 
 
@@ -411,7 +413,7 @@ def test_r13_publication_rechecks_only_stale_unsigned_outside_sheet(db, monkeypa
     connect = partial(transaction, db)
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
     monkeypatch.setattr(tms, "query", Mock(side_effect=TimeoutError))
-    statuses = Mock(side_effect=[{PART: False}, {PART: True}])
+    statuses = Mock(side_effect=[{PART: dict(signed=False)}, {PART: dict(signed=True)}])
     monkeypatch.setattr(tms, "sign_statuses", statuses)
     now = dt.datetime.now(ZONE).replace(microsecond=0)
     previous = int(now.timestamp()) - 60
@@ -471,7 +473,7 @@ def test_history_batches_continue_from_committed_progress(db, monkeypatch):
 
     def check_batch(s, numbers):
         batches.append(numbers)
-        return {no: True for no in numbers}
+        return {no: dict(signed=True) for no in numbers}
 
     monkeypatch.setattr(tms, "sign_statuses", check_batch)
     driver_worker.enrich(connect)
@@ -526,7 +528,7 @@ def pool_detail(db, monkeypatch):
     session.post.return_value.status_code = 200
     session.post.return_value.json.return_value = {"success": True, "result": {"data": [order]}}
     monkeypatch.setattr(tms, "session", lambda: (session, None))
-    monkeypatch.setattr(tms, "sign_statuses", lambda s, numbers: {no: False for no in numbers})
+    monkeypatch.setattr(tms, "sign_statuses", lambda s, numbers: {no: dict(signed=False) for no in numbers})
     monkeypatch.setattr(tms, "problem_lists", lambda s, numbers: {no: [] for no in numbers})
     monkeypatch.setattr(tms.tracking, "fetch_main_route_rows", lambda *a, **kw: [dict(BILL_CODE=NO, SCAN_TYPE="到达")])
     return session, order
@@ -636,7 +638,7 @@ def test_unbound_amount_failure_does_not_disable_sign_checks_or_keep_stale_money
 
     connect = partial(transaction, db)
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
-    statuses = Mock(return_value={PART: False})
+    statuses = Mock(return_value={PART: dict(signed=False)})
     monkeypatch.setattr(tms, "sign_statuses", statuses)
 
     def cargo(s, no):
@@ -687,7 +689,7 @@ def test_sign_failure_partial_response_and_retry(db, monkeypatch):
             "INSERT INTO driver_tasks(tracking_number,checked_at,details) VALUES(%s,UTC_TIMESTAMP(),%s)",
             [(code, json.dumps(dict(pay="3", collect="0"))) for code in (NO, PART)],
         )
-    statuses = Mock(side_effect=[TimeoutError(), {NO: True}, {PART: True}])
+    statuses = Mock(side_effect=[TimeoutError(), {NO: dict(signed=True)}, {PART: dict(signed=True)}])
     monkeypatch.setattr(tms, "sign_statuses", statuses)
     for expected in [{NO, PART}, {PART}, set()]:
         enrich(connect)
@@ -714,7 +716,7 @@ def test_late_sign_check_cannot_overwrite_claim_or_proof(db, monkeypatch):
         with connect() as cur:
             cur.execute("UPDATE driver_tasks SET revision=2,driver_id=1 WHERE tracking_number=%s", (NO,))
             cur.execute("UPDATE driver_tasks SET proof_id='photo' WHERE tracking_number=%s", (PART,))
-        return {no: True for no in numbers}
+        return {no: dict(signed=True) for no in numbers}
 
     monkeypatch.setattr(tms, "sign_statuses", race)
     enrich(connect)
@@ -1194,7 +1196,7 @@ def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):
     assert (card(first, PART)["total"], card(first, PART)["arrived"]) == (2, 1)
     calls = []
     monkeypatch.setattr(tms, "session", lambda: (Mock(), None))
-    monkeypatch.setattr(tms, "sign_statuses", lambda s, numbers: {PART: False})
+    monkeypatch.setattr(tms, "sign_statuses", lambda s, numbers: {PART: dict(signed=False)})
     monkeypatch.setattr(tms, "problem_lists", lambda s, nos: {no: [] for no in nos})
 
     def fake(s, no):
@@ -2128,7 +2130,7 @@ def test_desk_keeps_receipt_only_review_separate_from_signature_photo_work(db):
         done = task()
         assert done["receiptSent"] and not done["receiptReviewOnly"]
         assert done["hasReceipt"] and done["proofId"] == pid
-        assert all(r["no"] != NO for r in driver_rows(cur, 1))
+        assert [r["no"] for r in driver_rows(cur, 1) if r["signed"]] == [NO]
         # The dashboard uses Beijing's signing day, even if MySQL stores the timestamp in UTC.
         today = dt.datetime.now(ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
         cur.execute("SET time_zone = '+00:00'")
@@ -2203,6 +2205,9 @@ def test_driver_overdue_by_station_date_and_external_signature_do_not_invent_pho
         assert mobile_row["dueSoon"] is mobile_row["overdue"] is expected
     with transaction(db) as cur:
         cur.execute("UPDATE daily_sign_ledger SET tms_signed=1")
+    assert NO not in {r["no"] for r in call("list")["rows"]}  # No sign date, no invented day.
+    with transaction(db) as cur:
+        cur.execute("UPDATE daily_sign_ledger SET tms_signed_at=%s", (now.replace(microsecond=0),))
     signed = row()
     assert signed["signed"] and signed["proof"] and not signed["hasProof"]
     assert not signed["dueSoon"] and not signed["overdue"]
@@ -2498,3 +2503,311 @@ def test_route_depot_and_selected_delivery_checks(db):
     assert call("list")["routeSettings"] == dict(station=None, capacity=1)
     with pytest.raises(DriverError):
         call("route", **{**check, "stops": []})
+
+
+def test_midnight_twelve_bills_only_confirmed_undelivered_are_released(db):
+    connect = partial(transaction, db)
+    driver, other = client(db, 1), client(db, 2)
+    today = dt.datetime.now(ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+    before = today - dt.timedelta(seconds=15)
+    yesterday = before.date()
+    codes = [f"R000001{i:05d}" for i in range(12)]
+    with connect() as cur:
+        cur.executemany("""INSERT INTO arrival_stat_items(run_id,tracking_number,destination_station,
+                           expected_quantity,arrived_quantity,delivery_method) VALUES('old',%s,%s,1,1,'派送')""",
+                        [(code, STATION) for code in codes])
+    claimed = driver("claim", orders=[dict(no=no, version=1) for no in codes])
+    assert len([r for r in claimed["rows"] if r["owner"]]) == 12
+    assert claimed["businessDay"] == str(today.date()) and claimed["rolloverProtocol"] == 1
+    with connect() as cur:
+        cur.executemany("INSERT INTO daily_sign_ledger(tracking_number,tms_signed,tms_signed_at) VALUES(%s,1,%s)",
+                        [(code, today.replace(tzinfo=None)) for code in codes[:8]])
+        signed = [r for r in driver_rows(cur, 1) if r["signed"]]
+        assert {r["no"] for r in signed} == set(codes[:8])
+        assert all(r["signedDay"] == str(today.date()) and r["claimedDay"] == r["signedDay"] for r in signed)
+        assert not any(r["owner"] for r in driver_rows(cur, 2))
+        cur.execute("UPDATE driver_tasks SET claimed_day=%s", (yesterday,))
+        cur.execute("UPDATE daily_sign_ledger SET tms_signed_at=%s", (before.replace(tzinfo=None),))
+        entries = [dict(no=code, version=2, status="undelivered") for code in codes[8:10]]
+        progress(cur, 1, dict(day=str(yesterday), progress=entries + [
+            dict(no=codes[10], version=2, status="later")]), before)
+    settle_day(connect, today)
+    # The scheduler leaves a short window only for the two continuously observed tasks.
+    with connect() as cur:
+        body = dict(day=str(today.date()), previousDay=str(yesterday),
+                    observedAt=int(before.timestamp() * 1000), progress=entries)
+        progress(cur, 1, body, today + dt.timedelta(seconds=10))
+        progress(cur, 1, body, today + dt.timedelta(seconds=20))
+    settle_day(connect)
+    again = driver("list")
+    assert not any(r["owner"] for r in again["rows"])
+    assert {r["no"] for r in again["officeTasks"]} == set(codes[-2:])
+    assert {r["no"] for r in other("list")["rows"] if r["no"] in codes} == set(codes[8:10])
+    with connect() as cur:
+        desk = {r["no"]: r for r in dashboard(cur)["rows"] if r["handover"]}
+        assert {no: r["handover"] for no, r in desk.items()} == {codes[10]: "delivered", codes[11]: "unknown"}
+        assert desk[codes[11]]["canReturn"] and not desk[codes[10]]["canReturn"]
+        cur.execute("SELECT action, COUNT(*) n FROM driver_events WHERE action IN ('day_release','handover') GROUP BY action")
+        assert {r["action"]: r["n"] for r in cur.fetchall()} == {"day_release": 2, "handover": 2}
+    for call, code in ((other, codes[8]), (driver, codes[9])):
+        taken = call("claim", orders=[dict(no=code, version=3)])
+        assert [r["no"] for r in taken["rows"] if r["owner"]] == [code]
+        assert next(r for r in taken["rows"] if r["no"] == code)["claimedDay"] == str(today.date())
+
+
+def test_stale_delivery_and_late_photo_stay_in_office_until_verified(db):
+    from agent.driver_worker import reserve, finish
+
+    connect = partial(transaction, db)
+    driver, other = client(db, 1), client(db, 2)
+    order = dict(no=NO, version=2)
+    driver("claim", orders=[dict(no=NO, version=1)])
+    with connect() as cur:
+        cur.execute("UPDATE driver_settings SET automatic=1")
+        cur.execute("""UPDATE driver_tasks SET claimed_day=claimed_day-INTERVAL 1 DAY,
+                       details=JSON_OBJECT('receipt',false,'pay',0,'collect',0)""")
+    for action in ("release", "print", "issue"):
+        with pytest.raises(DriverError, match="跨天"):
+            driver(action, orders=[order], requestId=secrets.token_hex(16), reason="电话不通")
+    settle_day(connect)
+    decision = dict(**order, handover="unknown", proofId=None, decision="return")
+    with connect() as cur:
+        with pytest.raises(DriverError, match="跨天"):
+            admin(cur, "assign", dict(**order, driver=2), "desk", True)
+        admin(cur, "handover", {**decision, "decision": "verify"}, "desk", True)
+    assert driver("list")["officeTasks"] == [order] and not other("list")["officeTasks"]
+    with pytest.raises(DriverError):
+        other("claim", orders=[order])
+    payload = dict(id=secrets.token_hex(16), **order, sign=_paper(NO), handover="本人入户")
+    with pytest.raises(DriverError):
+        other("proof", **payload)
+    assert driver("proof", **payload)["state"] == "review"
+    assert driver("proof", **payload)["state"] == "review"
+    assert reserve(connect, "sign") is None
+    with connect() as cur:
+        with pytest.raises(DriverError, match="变化"):
+            admin(cur, "handover", decision, "desk", True)
+        task = next(r for r in dashboard(cur)["rows"] if r["no"] == NO)
+        assert task["driverId"] == 1 and task["handover"] == "delivered" and not task["canReturn"]
+        assert task["proofId"] == payload["id"] and "跨天补传" in task["reason"]
+        admin(cur, "verify", dict(**order, proofId=payload["id"]), "desk", True)
+    job = reserve(connect, "sign")
+    assert job["state"] == "verify"
+    finish(connect, "sign", job, dict(signed=True, state="signed", signed_day=str(dt.datetime.now(ZONE).date())))
+    final = driver("list")
+    assert not any(r["no"] == NO for r in final["rows"]) and not final["officeTasks"]
+    with connect() as cur:
+        cur.execute("SELECT COUNT(*) n FROM driver_proofs")
+        assert cur.fetchone()["n"] == 1
+        assert not driver_rows(cur, numbers=[NO])[0]["handover"]
+    assert reserve(connect, "sign") is None
+
+
+def test_office_return_preserves_history_and_cannot_override_newer_assignment(db):
+    connect = partial(transaction, db)
+    driver, other = client(db, 1), client(db, 2)
+    driver("claim", orders=[dict(no=n, version=1) for n in (NO, PART)])
+    reason = "收货人要求延迟派送"
+    driver("contact", **_call_evidence(reason))
+    driver("issue", orders=[dict(no=PART, version=2)], reason="改天送")
+    with connect() as cur:
+        cur.execute("UPDATE driver_tasks SET claimed_day=claimed_day-INTERVAL 1 DAY")
+        cur.execute("UPDATE driver_problem_reports SET state='verified',guid='verified-response'")
+    settle_day(connect)
+    assert [r["no"] for r in other("list")["rows"]] == [NO]
+    decision = dict(no=PART, version=2, handover="unknown", proofId=None, decision="return")
+    with connect() as cur:
+        cur.execute("SELECT detail FROM driver_events WHERE tracking_number=%s AND action='contact'", (NO,))
+        assert cur.fetchone()["detail"] == reason
+        cur.execute("UPDATE driver_tasks SET details=JSON_OBJECT('outside_delivery',true) WHERE tracking_number=%s", (PART,))
+        with pytest.raises(DriverError, match="不能退回"):
+            admin(cur, "handover", decision, "desk", True)
+        cur.execute("UPDATE driver_tasks SET details=NULL WHERE tracking_number=%s", (PART,))
+        admin(cur, "handover", decision, "desk", True)
+    other("claim", orders=[dict(no=PART, version=3)])
+    with pytest.raises(DriverError), connect() as cur:
+        admin(cur, "handover", decision, "desk", True)
+    driver("list", progress=[dict(no=PART, version=2, status="pending")])
+    assert next(r for r in other("list")["rows"] if r["no"] == PART)["later"] is False
+
+
+def test_progress_on_wrong_day_offline_or_required_retake_never_releases(db):
+    connect = partial(transaction, db)
+    driver = client(db, 1)
+    driver("claim", orders=[dict(no=n, version=1) for n in (NO, PART)])
+    now = dt.datetime.now(ZONE).replace(hour=0, minute=1, second=40, microsecond=0)
+    yesterday = (now - dt.timedelta(days=1)).date()
+    entries = [dict(no=n, version=2, status="undelivered") for n in (NO, PART)]
+    with connect() as cur:
+        cur.execute("""UPDATE driver_tasks SET claimed_day=%s,delivery_progress='undelivered',seen_at=%s""",
+                    (yesterday, (now.astimezone(dt.timezone.utc)-dt.timedelta(seconds=101)).replace(tzinfo=None)))
+        cur.execute("""INSERT INTO driver_events(actor,action,tracking_number,task_driver_id,task_revision,detail)
+                       VALUES('desk','retake',%s,1,2,'')""", (NO,))
+        progress(cur, 1, dict(previousDay=str(yesterday), day=str(now.date()),
+                              observedAt=int(now.timestamp()*1000), progress=entries), now)
+        desk = {r["no"]: r for r in dashboard(cur)["rows"]}
+        assert desk[PART]["handover"] == "unknown" and desk[NO]["handover"] == "delivered"
+        assert not desk[NO]["canReturn"]
+        admin(cur, "handover", dict(no=PART, version=2, proofId=None, handover="unknown", decision="delivered"),
+              "desk", True)
+    assert not driver("list")["rows"]
+
+
+def test_sign_facts_use_station_day_and_preserve_missing_timestamp():
+    for stamp, expected in (("2026-12-22 23:54:00", "2026-12-22"),
+                            ("2026-12-22T16:01:02Z", "2026-12-23"), ("bad", None)):
+        facts = tms._sign_facts([dict(SCAN_TYPE="签收", SCAN_DATE=stamp)])
+        assert facts["signed"] is True and facts.get("signed_day") == expected
+
+
+@pytest.mark.parametrize("change", ["other_site", "pickup", "missing"])
+def test_handover_survives_changed_arrivals_without_readmission(db, change):
+    driver, other = client(db, 1), client(db, 2)
+    driver("claim", orders=[dict(no=NO, version=1)])
+    with transaction(db) as cur:
+        cur.execute("UPDATE driver_tasks SET claimed_day=claimed_day-INTERVAL 1 DAY")
+        if change == "missing":
+            cur.execute("UPDATE arrival_stat_runs SET is_active=0 WHERE run_id='old'")
+        elif change == "pickup":
+            cur.execute("UPDATE arrival_stat_items SET delivery_method='自提' WHERE tracking_number=%s", (NO,))
+        else:
+            cur.execute("UPDATE arrival_stat_items SET destination_station='外站' WHERE tracking_number=%s", (NO,))
+    settle_day(partial(transaction, db))
+    with transaction(db) as cur:
+        case = next(r for r in dashboard(cur)["rows"] if r["no"] == NO)
+        assert case["handover"] == "unknown" and not case["canReturn"]
+        with pytest.raises(DriverError, match="不能退回"):
+            admin(cur, "handover", dict(no=NO, version=2, handover="unknown", proofId=None, decision="return"), "desk", True)
+    assert not any(r["no"] == NO for r in other("list")["rows"])
+    assert driver("proof", no=NO, version=2, id=secrets.token_hex(16), sign=_paper(NO))["state"] == "review"
+
+
+def test_day_backfill_uses_last_assignment_and_station_date_not_last_edit(db):
+    sql = (ROOT / "agent/migrations/137_driver_day_handover.sql").read_text()
+    backfill = sql[sql.index("UPDATE driver_tasks"):]
+    with transaction(db) as cur:
+        cur.execute("SET time_zone = '+00:00'")
+        cur.executemany("""INSERT INTO driver_tasks(tracking_number,driver_id,revision,updated_at)
+                           VALUES(%s,1,4,'2026-12-24 10:00:00')""", [(NO,), (PART,)])
+        cur.executemany("""INSERT INTO driver_events(actor,tracking_number,task_driver_id,task_revision,action,created_at)
+                           VALUES('desk',%s,%s,%s,%s,%s)""", [
+            (NO, 1, 2, "claim", "2026-12-22 15:59:59"), (NO, 1, 3, "assign", "2026-12-22 16:00:01"),
+            (NO, 1, 4, "retake", "2026-12-23 16:00:00"), (PART, 1, 2, "claim", "2026-12-21 12:00:00"),
+            (PART, 2, 3, "assign", "2026-12-22 16:00:01")])
+        cur.execute(backfill)
+        cur.execute(backfill)
+        cur.execute("SELECT tracking_number,claimed_day,updated_at FROM driver_tasks")
+        rows = {r["tracking_number"]: r for r in cur.fetchall()}
+        assert rows[NO]["claimed_day"] == dt.date(2026, 12, 23)
+        assert rows[NO]["updated_at"] == dt.datetime(2026, 12, 24, 10)
+        assert rows[PART]["claimed_day"] is None
+
+
+def test_unconfirmed_print_requires_explicit_paper_check_before_reprint(db):
+    driver = client(db, 1)
+    driver("claim", orders=[dict(no=NO, version=1)])
+    with transaction(db) as cur:
+        cur.execute("UPDATE driver_tasks SET print_state='unknown' WHERE tracking_number=%s", (NO,))
+    order = dict(no=NO, version=2)
+    job = dict(orders=[order], requestId=secrets.token_hex(16), reprint=True)
+    with pytest.raises(DriverError, match="确认未出纸"):
+        driver("print", **job)
+    order["confirmedNoPaper"] = True
+    driver("print", **job)
+    driver("print", **job)
+    assert driver("print-status", **job)["rows"][0]["found"]
+    with transaction(db) as cur:
+        cur.execute("SELECT COUNT(*) n FROM driver_print_jobs")
+        assert cur.fetchone()["n"] == 1
+
+
+def test_driver_cannot_undo_delivery_by_replaying_old_progress(db):
+    driver = client(db, 1)
+    task = dict(no=NO, version=2)
+    day = driver("claim", orders=[dict(no=NO, version=1)])["businessDay"]
+
+    def mark(status, **changes):
+        reply = driver("list", day=day, progress=[dict(task, status=status, **changes)])
+        return next(r for r in reply["rows"] if r["no"] == NO)["later"]
+
+    assert mark("later") and mark("undelivered") and mark("undo", version=1)
+    with pytest.raises(DriverError, match="已标记送达"):
+        driver("release", orders=[task])
+    assert not mark("undo")
+    driver("release", orders=[task])
+
+
+def test_cross_day_sign_job_is_never_replayed_and_receipt_only_still_verifies(db):
+    from agent.driver_worker import reserve
+
+    connect = partial(transaction, db)
+    driver = _claimed_with_receipt(db)
+    pid = secrets.token_hex(16)
+    proof = dict(no=NO, version=2, id=pid, sign=_paper(NO), receipt=_paper("HR000077"), handover="本人入户")
+    assert driver("proof", **proof)["state"] == "ready"
+    with connect() as cur:
+        cur.execute("UPDATE driver_tasks SET claimed_day=claimed_day-INTERVAL 1 DAY")
+    settle_day(connect)
+    assert reserve(connect, "sign") is None
+    with connect() as cur:
+        task = next(r for r in dashboard(cur)["rows"] if r["no"] == NO)
+        assert task["handover"] == "delivered" and task["proofState"] == "review"
+        cur.execute("UPDATE driver_proofs SET state='unknown',signed_at=NOW() WHERE id=%s", (pid,))
+        cur.execute("UPDATE driver_tasks SET handover='closed' WHERE tracking_number=%s", (NO,))
+        task = next(r for r in dashboard(cur)["rows"] if r["no"] == NO)
+        assert not task["handover"] and task["receiptReviewOnly"]
+        admin(cur, "verify", dict(no=NO, version=2, proofId=pid), "desk", True)
+    assert reserve(connect, "sign")["state"] == "verify"
+
+
+def test_midnight_office_return_and_late_proof_cannot_both_win(db):
+    from threading import Barrier
+
+    connect = partial(transaction, db)
+    driver, other = client(db, 1), client(db, 2)
+    driver("claim", orders=[dict(no=NO, version=1)])
+    with connect() as cur:
+        cur.execute("UPDATE driver_tasks SET claimed_day=claimed_day-INTERVAL 1 DAY")
+    settle_day(connect)
+    meet = Barrier(2, timeout=10)
+    proof = dict(id=secrets.token_hex(16), no=NO, version=2, sign=_paper(NO))
+
+    def race(action):
+        meet.wait()
+        try:
+            if action == "desk":
+                with connect() as cur:
+                    admin(cur, "handover", dict(no=NO, version=2, proofId=None, handover="unknown",
+                                                 decision="return"), "desk", True)
+            else:
+                assert driver("proof", **proof)["state"] == "review"
+        except DriverError:
+            return None
+        return action
+
+    with ThreadPoolExecutor(2) as pool:
+        winners = [result for result in pool.map(race, ("desk", "photo")) if result]
+    assert len(winners) == 1
+    with connect() as cur:
+        row = driver_rows(cur, numbers=[NO])[0]
+        if winners == ["photo"]:
+            assert (row["handover"], row["proofId"], row["driverId"]) == ("delivered", proof["id"], 1)
+        else:
+            assert not row["handover"] and not row["driverId"] and not row["proofId"]
+            assert row["version"] == 3
+    assert any(r["no"] == NO for r in other("list")["rows"]) == (winners == ["desk"])
+
+
+def test_overnight_photo_can_arrive_before_first_handoff_sweep(db):
+    driver = client(db, 1)
+    task = dict(no=NO, version=2)
+    driver("claim", orders=[dict(no=NO, version=1)])
+    with transaction(db) as cur:
+        cur.execute("UPDATE driver_tasks SET claimed_day=claimed_day-INTERVAL 1 DAY")
+        cur.execute("UPDATE arrival_stat_runs SET is_active=0")
+    assert driver("list")["officeTasks"] == [task]
+    assert driver("proof", **task, id=secrets.token_hex(16), sign=_paper(NO))["state"] == "review"
+    settle_day(partial(transaction, db))
+    with transaction(db) as cur:
+        task = dashboard(cur)["rows"][0]
+        assert task["handover"] == "delivered" and task["proofId"] and not task["canReturn"]

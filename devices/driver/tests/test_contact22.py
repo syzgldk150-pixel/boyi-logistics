@@ -39,7 +39,7 @@ class ContactTests(unittest.TestCase):
               else confirm();
             }
           };
-          persist();go('basket');
+          persist();go('home');
         }""",
             protocol,
         )
@@ -101,20 +101,20 @@ class ContactTests(unittest.TestCase):
         self.assertTrue(self.p.evaluate("sheet.scrollWidth<=sheet.clientWidth"))
         self.snap("contact-options-320")
 
-    def test_delivery_issue_advances_to_next_stop_without_opening_basket(self):
+    def test_report_stays_on_delivery_list_and_is_not_driver_work(self):
         self.station()
         self.p.evaluate("go('home')")
-        self.p.locator(".next [data-act=issue]").click()
+        self.p.locator(".basket-card [data-act=issue]").first.click()
         self.p.get_by_role("button", name="客户拒收", exact=True).click()
         self.tap("saveReport")
         self.p.wait_for_function("()=>!sheet.open && !contactSend && uploads.length===1")
-        expect(self.p.locator(".next .current-ticket")).to_have_attribute("data-bill", "R00000002190")
-        expect(self.p.locator(".stats [data-id=check] strong")).to_have_text("1")
+        expect(self.p.locator(".basket-card").first).to_have_attribute("data-bill", "R00000002190")
+        expect(self.p.locator(".stats [data-id=check] strong")).to_have_text("0")
         self.assertEqual(self.p.evaluate("[tab,uploads[0].no]"), ["home", "R00000006832"])
 
     def test_claimed_issue_sends_only_the_selected_ticket_and_preserves_scope(self):
         self.station()
-        self.p.evaluate("go('basket','pending')")
+        self.p.evaluate("go('home','pending')")
         card = self.p.locator('.basket-card[data-bill="R00000002190"]')
         card.locator("[data-act=issue]").click()
         expect(self.p.locator("#sheet")).to_contain_text("R00000002190")
@@ -123,11 +123,11 @@ class ContactTests(unittest.TestCase):
         self.tap("saveReport")
         self.p.wait_for_function("()=>!sheet.open && !contactSend && uploads.length===1")
         self.assertEqual(self.p.evaluate("[tab,scope,uploads[0].no,uploads[0].reason,!!uploads[0].submitProblem]"),
-                         ["basket", "pending", "R00000002190", "客户拒收", False])
+                         ["home", "pending", "R00000002190", "客户拒收", False])
         expect(self.p.locator(".basket-card")).to_have_attribute("data-bill", "R00000006832")
 
     def test_practice_requires_evidence_and_clear_authorization(self):
-        self.p.evaluate("()=>{state.rows[0].owner='me';go('basket')}")
+        self.p.evaluate("()=>{state.rows[0].owner='me';go('home')}")
         for reason in ["电话不通", "收货人要求延迟派送"]:
             self.choose(reason)
             self.assertTrue(self.p.locator("#contact-description").input_value().strip())

@@ -16,7 +16,7 @@ from pymysql.err import IntegrityError
 from console.app_support import current_admin_user, hash_admin_password, verify_admin_password
 from console.services.driver_route import prepare_route, route_settings, save_route_settings
 from console.services.driver_updates import UPDATE_ACTIONS, serve_update
-from shared import driver_maps
+from shared import driver_handover, driver_maps
 from shared.driver_printer import PRINTER_ACTIONS, validate_request
 from shared.driver_dispatch import (
     BUSY,
@@ -36,6 +36,7 @@ from shared.driver_dispatch import (
     digest,
     ensure_not_publishing,
     event,
+    past_assignment,
     proof_identity,
     read_proof_codes,
     rows,
@@ -175,16 +176,18 @@ def _proof(cur, driver, data):
         ):
             raise DriverError("照片编号已被使用，请与办公室核对", code="INVALID_PROOF")
         return {"id": pid, "state": prior["state"]}
+    office = False
     if no:
         try:
-            row = current(cur, no, version, driver)
+            row = current(cur, no, version, driver, office=True)
+            office = bool(row["handover"] or row["claimedDay"] != str(dt.datetime.now(ZONE).date()))
         except DriverError as exc:
             raise DriverError(str(exc), code="STALE_TASK") from exc
         if row["proof"]:
             raise DriverError("该票已签收或已收图，请与办公室核对", code="PROOF_EXISTS")
-        if not complete(row) or row["issue"]:
+        if not office and (not complete(row) or row["issue"]):
             raise DriverError("未到齐或有派送异常，请核实后再提交", code="TASK_BLOCKED")
-        if row["receipt"] is True and not second:
+        if not office and row["receipt"] is True and not second:
             raise DriverError("这票还需要一张回单", code="RETAKE")
     cur.execute(
         """SELECT id FROM driver_proofs WHERE sign_digest IN (%s,%s) OR receipt_digest IN (%s,%s) LIMIT 1""",
@@ -195,10 +198,11 @@ def _proof(cur, driver, data):
     if not no:
         proof_identity("", "", codes)
         owned = [r for r in rows(cur, driver) if r["owner"] and complete(r) and not r["proof"] and not r["issue"]]
-        if not owned or second is not None:
+        available = len(owned) + len(driver_handover.office_tasks(cur, driver, dt.datetime.now(ZONE).date()))
+        if not available or second is not None:
             raise DriverError("没有可核对的待送单", code="TASK_BLOCKED")
         cur.execute("SELECT COUNT(*) n FROM driver_proofs WHERE driver_id=%s AND state='unmatched'", (driver,))
-        if cur.fetchone()["n"] >= len(owned):
+        if cur.fetchone()["n"] >= available:
             raise DriverError("待认单照片已达到待送票数，请办公室核对", code="TASK_BLOCKED")
         cur.execute(
             """INSERT INTO driver_proofs
@@ -208,7 +212,7 @@ def _proof(cur, driver, data):
         )
         return {"id": pid, "state": "unmatched"}
     verified, verified_receipt = proof_identity(no, row["receiptCode"], codes, other)
-    reasons = []
+    reasons = ["跨天补传，请办公室核实"] if office else []
     if not verified:
         reasons.append("条码待核")
     if not verified_receipt:
@@ -235,6 +239,9 @@ def _proof(cur, driver, data):
         (pid, no, driver, row["version"], sign, second, a, b, verified, state, "、".join(reasons)),
     )
     cur.execute("UPDATE driver_tasks SET proof_id=%s WHERE tracking_number=%s", (pid, no))
+    if office:
+        cur.execute("""UPDATE driver_tasks SET handover='delivered',handover_reason='已补传签收照，请办公室核实'
+                       WHERE tracking_number=%s""", (no,))
     event(cur, f"driver:{driver}", "proof", no, state, driver=driver, revision=version)
     return {"id": pid, "state": state}
 
@@ -274,11 +281,13 @@ def _change(cur, driver, action, data):
             queued = cur.fetchall()
         row = current(cur, no, version, None if action == "claim" else driver)
         check(not row["proof"], "已签收或已提交照片")
+        check(not row["later"], "本票已标记送达，请先同步核对")
         if action == "claim":
             check(not row["driverId"], "已有人接单，请同步清单")
             check((row["arrived"] or 0) > 0, "到货件数待核")
             assign(cur, row, driver)
         elif action == "release":
+            check(not row["retakeReason"], "已送达的重拍单不能撤销接单")
             if "print" in order:
                 check(order["print"] == row["print"], "打印状态已变化，请同步并核实出纸再取消")
             if row["print"] == "waiting":
@@ -314,7 +323,12 @@ def _change(cur, driver, action, data):
             if existing:
                 check((existing["driver_id"], existing["revision"], existing["reprint"]) == (driver, version, reprint))
                 continue
-            check(not row["issue"] and row["print"] not in BUSY, "正在打印或有异常，请先核对")
+            check(not row["issue"] and not row["retakeReason"] and row["print"] not in BUSY,
+                  "正在打印或有异常，请先核对")
+            if row["print"] == "unknown":
+                check(order.get("confirmedNoPaper") is True, "请先核对打印结果，确认未出纸后才能补打")
+            else:
+                check("confirmedNoPaper" not in order, "打印状态已变化，请同步后核对")
             check(bool(row["print"]) == reprint, "请同步后使用补打，防止重复出纸")
             cur.execute(
                 """INSERT INTO driver_print_jobs(request_id,tracking_number,driver_id,revision,reprint,state)
@@ -322,7 +336,7 @@ def _change(cur, driver, action, data):
                 (key, no, driver, version, reprint),
             )
             cur.execute("UPDATE driver_tasks SET print_state='waiting' WHERE tracking_number=%s", (no,))
-            note = "补打" if reprint else ""
+            note = "已确认未出纸，补打" if row["print"] == "unknown" else "补打" if reprint else ""
         else:
             raise DriverError("不支持此操作")
         event(
@@ -489,7 +503,7 @@ def contact(cur, did, data):
               "联系记录内容已变化，请核对")
         return ack
 
-    cur.execute("SELECT driver_id,revision,proof_id FROM driver_tasks WHERE tracking_number=%s FOR UPDATE", (no,))
+    cur.execute("SELECT driver_id,revision,proof_id,claimed_day,handover,delivery_progress FROM driver_tasks WHERE tracking_number=%s FOR UPDATE", (no,))
     task = cur.fetchone()
     current_owner = bool(task and task["driver_id"] == did and task["revision"] == version)
     if not current_owner:
@@ -508,7 +522,9 @@ def contact(cur, did, data):
         )
         check(cur.fetchone(), "请先同步本票的拨号记录")
     active = False
-    if kind == "contact" and current_owner and not task["proof_id"]:
+    if (kind == "contact" and current_owner and not task["proof_id"]
+            and not past_assignment(task, dt.datetime.now(ZONE).date())
+            and task["delivery_progress"] not in driver_handover.PHOTO):
         ensure_not_publishing(cur, no)
         matched = rows(cur, numbers=[no])
         if len(matched) == 1 and not matched[0]["proof"]:
@@ -766,7 +782,12 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_con
         return job if defer_route else job()
     elif action != "list":
         _change(cur, did, action, data)
-    result["rows"] = rows(cur, did)
+    snapshot = dt.datetime.now(ZONE)
+    if action == "list":
+        driver_handover.progress(cur, did, data, snapshot)
+    result.update(businessDay=str(snapshot.date()), rolloverProtocol=1,
+                  officeTasks=driver_handover.office_tasks(cur, did, snapshot.date()))
+    result["rows"] = rows(cur, did, now=snapshot)
     calls = _recipient_dials(cur, did, [row["no"] for row in result["rows"]])
     for row in result["rows"]:
         row["recipientDials"] = calls[row["no"]]
@@ -778,7 +799,7 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_con
     )
     result["unmatched"] = [dict(id=r["id"], at=_local_time(r["stamp"])) for r in cur.fetchall()]
     if action == "print":
-        result["message"] = "已登记打印任务，请在「已接单」查看进度并核对出纸"
+        result["message"] = "已登记打印任务，请在「送货」核对出纸"
     return result
 
 
@@ -919,6 +940,11 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
     if op == "assign" and did:
         _driver(cur, did)
     row = current(cur, no, data.get("version"))
+    if op == "handover":
+        driver_handover.decide(cur, row, data, actor)
+        return {}
+    if row["handover"] or (row["driverId"] and row["claimedDay"] != str(dt.datetime.now(ZONE).date())):
+        check(op in ("match", "verify", "checked", "location"), "跨天运单请在跨天待核中处理")
     if op == "match":
         pid = _id(data.get("proofId"))
         cur.execute(
@@ -937,7 +963,11 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
             (no, row["version"], pid),
         )
         cur.execute("UPDATE driver_tasks SET proof_id=%s WHERE tracking_number=%s", (pid, no))
+        if row["handover"]:
+            cur.execute("""UPDATE driver_tasks SET handover='delivered',handover_reason='已人工认单，请核实签收'
+                           WHERE tracking_number=%s""", (no,))
     elif op == "assign":
+        check(not row["later"] and not row["retakeReason"], "已标记送达的运单不能改派")
         assign(cur, row, did or None)
     elif op == "resolve":
         ensure_not_publishing(cur, no)
@@ -968,7 +998,8 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
             reason = data.get("reason", "")
             check(isinstance(reason, str) and len(reason) <= 100, "重拍原因请保持在 100 字内")
             cur.execute(
-                "UPDATE driver_tasks SET proof_id=NULL,estimate=NULL,calculated_at=NULL,revision=revision+1 WHERE tracking_number=%s",
+                """UPDATE driver_tasks SET proof_id=NULL,estimate=NULL,calculated_at=NULL,
+                   delivery_progress='',seen_at=NULL,revision=revision+1 WHERE tracking_number=%s""",
                 (no,),
             )
             state = "retake"
@@ -1094,7 +1125,7 @@ def handle(app, handler, path, *, public=False):
                     else 4_000_000
                     if op == "recognize"
                     else 512 * 1024
-                    if op == "route"
+                    if op in ("route", "list")
                     else 32768
                 )
                 and handler.headers.get("Content-Type", "").split(";")[0] == "application/json",

@@ -1,4 +1,85 @@
 'use strict';
+// Filter the visible tasks only. Keep the prior snapshot until the office can
+// reconcile late photos and decide which overnight deliveries can be released.
+function currentDeliveryDay(r) {
+  if(local())return true;
+  const day=r.signed?r.signedDay:r.claimedDay;
+  if(day)return day===stationDay();
+  if(state.businessDay)return state.businessDay===stationDay();
+  // Before the server supports daily dispatch it sends no claim date.
+  return !state.updated||new Date(state.updated+8*3600000).toISOString().slice(0,10)===stationDay();
+}
+// An old encrypted snapshot can preserve evidence of a delivery, but cannot
+// prove an undelivered task was still live on this phone across midnight.
+let lastDeliverySync=null, progressDirty=false, activityEpoch=0;
+function interruptDeliverySync() {
+  lastDeliverySync=null;
+  activityEpoch++;
+}
+window.addEventListener('offline',interruptDeliverySync);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)interruptDeliverySync();});
+const progressKey=r=>JSON.stringify([r.no,r.version]);
+function deliveryProgress() {
+  const rows=state.rows.filter(r=>r.owner==='me'&&!r.signed&&!r.proof&&!r.hasProof);
+  if(!rows.length)return {};
+  const day=stationDay(),previousDay=state.businessDay||'',observedAt=state.updated||0;
+  const prior=lastDeliverySync,age=prior?Date.now()-prior.at:Infinity;
+  const live=prior&&prior.profile===state.profile&&prior.session===loginGeneration&&
+    prior.day===previousDay&&previousDay===stationDay(-1)&&age>=0&&age<=90000&&
+    navigator.onLine&&!document.hidden;
+  const unmatched=pending.some(p=>!p.no)||state.unmatched?.length;
+  const {later,undo=[],unreadable}=trip();
+  const progress=rows.map(r=>{
+    const key=progressKey(r);
+    let status='unknown';
+    if(pending.some(p=>matchesTask(p,r)))status='pending';
+    else if(later.includes(routeMember(r)))status='later';
+    else if(undo.includes(key))status='undo';
+    else if(r.later)status='later';
+    else if(!unmatched&&!unreadable&&!r.issue&&!toRetake(r)&&!waitingReport(r)&&
+      !printCheck(r)&&!['waiting','sending','unknown'].includes(r.print)&&
+      state.rolloverProtocol===1&&r.claimedDay===previousDay&&
+      (day===previousDay||(live&&prior.active.has(key))))status='undelivered';
+    return {no:r.no,version:r.version,status};
+  });
+  // If an unusually large list exceeds the office limit, preserve delivery
+  // evidence first. Tasks not observed by the office must never be auto-released.
+  if(progress.length>1000) {
+    const priority={pending:0,later:1,undo:2,unknown:3,undelivered:4};
+    progress.sort((a,b)=>priority[a.status]-priority[b.status]);
+    progress.length=1000;
+  }
+  return {day,previousDay,observedAt,progress};
+}
+function mergeDeliveryProgress() {
+  if(local()||state.rolloverProtocol!==1)return;
+  const {later,undo=[]}=trip();
+  const restored=state.rows.filter(r=>r.owner==='me'&&r.later&&!r.signed&&!undo.includes(progressKey(r)))
+    .map(routeMember).filter(k=>!later.includes(k));
+  if(restored.length)changeTrip({later:[...later,...restored]});
+}
+function acknowledgeProgress(body,epoch) {
+  lastDeliverySync=null;
+  if(state.rolloverProtocol!==1||!body.progress)return;
+  const active=new Set(),undone=new Set();
+  for(const item of body.progress) {
+    if(item.status==='undelivered')active.add(progressKey(item));
+    if(item.status==='undo')undone.add(progressKey(item));
+  }
+  if(undone.size) {
+    const {undo=[]}=trip();
+    for(const r of state.rows)if(r.owner==='me'&&r.later!==false)undone.delete(progressKey(r));
+    const keep=undo.filter(k=>!undone.has(k));
+    if(keep.length!==undo.length)changeTrip({undo:keep});
+  }
+  if(epoch===activityEpoch&&body.day===state.businessDay&&!document.hidden&&navigator.onLine)
+    lastDeliverySync={day:body.day,at:state.updated,profile:state.profile,session:loginGeneration,active};
+}
+function queueDeliveryProgress() {
+  if(local())return;
+  if(syncing)progressDirty=true;
+  else setTimeout(sync,0);
+}
 // Keep unresolved requests inside the encrypted driver snapshot across process restarts.
 function printCheck(r) {
   return state.printChecks?.find(batch=>batch.orders.some(o=>matchesTask(o,r)));
@@ -57,13 +138,21 @@ async function rejectUpload(p,blocked,error) {
   p.error=error;
   await storeProof('put',p);
 }
+// 2.4.0 persisted this exact message when the original assignment disappeared
+// from the list. Keep server refusals, drafts and retake requests blocked.
+const missingTaskNotice='运单已取消或改派，请联系办公室核对';
 async function uploadPhotos() {
   for(const p of pending) {
     if(locked||cameraMode||document.hidden)break;
-    if(p.blocked)continue;
-    const row=find(p.no);
-    if(p.no&&(!row||!mine(row)||!matchesTask(p,row))) {
-      await rejectUpload(p,'STALE_TASK','运单已取消或改派，请联系办公室核对');
+    if(p.profile!==state.profile)continue;
+    // Only the authenticated office can authorise late evidence for a hidden
+    // handoff. Never attach it to a new assignment for the same waybill.
+    const office=p.no&&state.rolloverProtocol===1&&state.officeTasks?.some(r=>matchesTask(p,r));
+    if(p.blocked&&!(office&&p.blocked==='STALE_TASK'&&p.error===missingTaskNotice))continue;
+    const row=office?null:find(p.no);
+    if(row&&row.owner==='me'&&matchesTask(p,row)&&!currentDeliveryDay(row))continue;
+    if(p.no&&!office&&(!row||!mine(row)||!matchesTask(p,row))) {
+      await rejectUpload(p,'STALE_TASK',missingTaskNotice);
       continue;
     }
     if(row&&!row.proof&&(!complete(row)||row.issue)) {
@@ -71,7 +160,8 @@ async function uploadPhotos() {
       continue;
     }
     try {
-      const ack=await request('proof',p);
+      const {blocked,error,...photo}=p;
+      const ack=await request('proof',office?{...photo,manual:true}:photo);
       if(ack.id!==p.id)throw Error('办公室未确认照片');
       if(row) {
         row.proof=row.hasProof=true;row.retakeReason='';
@@ -98,10 +188,12 @@ async function sync() {
     let contactError='';
     try {await flushContacts();}catch(e){contactError=e.message;}
     if(locked)return;
-    const list=await request('list');
+    const body=deliveryProgress(),epoch=activityEpoch;
+    const list=await request('list',body);
     if(locked)return;
     const upgraded=state.problemReportProtocol!==1&&list.problemReportProtocol===1;
     update(list);
+    acknowledgeProgress(body,epoch);
     if(upgraded&&contacts.some(problemReport)){
       try {await flushContacts();} catch(e){contactError=e.message;}
       if(locked)return;
@@ -119,9 +211,10 @@ async function sync() {
     if(list.proofProtocol===2)await uploadPhotos();
     else if(pending.some(p=>!p.blocked))networkError='后台尚未支持回单核验，照片已保存在手机，尚未上传';
     await loadPending();
-  } catch(e) {networkError=e.message;}
+  } catch(e) {lastDeliverySync=null;networkError=e.message;}
   finally {
     syncing=false;
+    if(progressDirty){progressDirty=false;setTimeout(sync,0);}
     if(!cameraMode&&!sheet.open&&!busy) {
       if($('#query:focus')&&!locked) {
         // Keep the keyboard and selection intact while updating the entire list summary.

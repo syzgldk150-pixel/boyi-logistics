@@ -185,6 +185,8 @@ def test_uncertain_points_wait_but_address_or_claim_change_can_retry(store, monk
         {"hasProof": True},
         {"retakeReason": "测试重拍"},
         {"proofState": "retake"},
+        {"later": True},
+        {"handover": "unknown"},
     ],
 )
 @pytest.mark.parametrize("success", [True, False])
@@ -311,6 +313,8 @@ def test_invalid_distance_on_later_leg_returns_no_partial_result(monkeypatch, ba
         {"hasProof": True},
         {"retakeReason": "测试重拍"},
         {"proofState": "retake"},
+        {"later": True},
+        {"handover": "unknown"},
         {"issue": "地址有误"},
         {"arrived": 1},
         {"lng": None},

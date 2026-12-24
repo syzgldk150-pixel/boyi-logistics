@@ -5,10 +5,11 @@ const routeCache = () => local()?'practiceRoute22':'driverRoute22';
 const routeMember = r => JSON.stringify([r.no,r.version,stopAddress(r)]);
 const planKey = groups => JSON.stringify(groups.map(g=>g.map(r=>
   [r.no,r.version,r.address,r.lng,r.lat,r.conflictingPoint,r.sharedPoint,r.total,r.arrived])));
-let routeView=null;
+let routeView=null, deliveryView=null;
+const deliveryStations=()=>markStopConflicts(groupStops(routeReady()));
 function clearRoutePlan(keepEncrypted=false) {
   forgetTripView();
-  road=routeView=null;
+  road=routeView=deliveryView=null;
   order='';
   localStorage.removeItem('first');
   localStorage.removeItem('practiceRoute22');
@@ -124,7 +125,7 @@ function routes() {
   const groups=displayRoute();
   const waiting=own().filter(r=>!delivered(r)&&!toRetake(r)&&!canDeliver(r));
   const paused=waiting.length?`<section class="card route-paused">
-    <div class="row"><h2>暂停派送 · ${waiting.length} 票</h2>${btn('details','查看需处理','link','chevron-right','check')}</div>
+    <div class="row"><h2>暂停派送 · ${waiting.length} 票</h2>${btn('details','查看已接单','link','chevron-right','all')}</div>
     ${waiting.map(r=>`<div class="row"><span>${esc(r.no)}<br>${esc(r.issue||'件数未齐或待核')}</span>
       ${btn('cargo','查看','link','',r.no)}</div>`).join('')}</section>`:'';
   const located=groups.filter(([r])=>point(r)).length;
@@ -135,16 +136,20 @@ function routes() {
     tripPanel(groups,mode)+heldPanel()+
     groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
     (routeReady().length||waiting.length||trip().back||own().some(laterPhoto)?'':`<section class="card empty"><h2>暂无待送货物</h2>
-      <p>${own().length?'点「送货」里的「全部已接」查看进度。':'接单后可以规划路线。'}</p></section>`);
+      <p>${own().length?'点「送货」查看进度。':'接单后可以规划路线。'}</p></section>`);
 }
 
 async function routeAction(action,id) {
   const groups=currentStops(routeView);
   if (action==='nav') {
-    const station=groups.find(([r])=>r.no===id)?.[0];
+    // A card can belong to a later trip, or be a second ticket for one stop.
+    const stations=tab==='home'?deliveryStations():groups;
+    if(tab==='home'&&(deliveryView?.profile!==state.profile||deliveryView.key!==planKey(stations)))
+      throw Error('站点已更新，请核对后重新操作');
+    const station=stations.find(group=>group.some(r=>r.no===id))?.[0];
     if (!station) throw Error('站点已更新，请核对后重新操作');
     const opened=outside(amapUrl([station]));
-    if (opened && point(station) && road?.kind==='preview') saveRoutePlan(groups,'started');
+    if (opened && point(station) && road?.kind==='preview' && groups.some(g=>g.some(r=>r.no===id))) saveRoutePlan(groups,'started');
     return opened;
   }
   if (action==='road') {

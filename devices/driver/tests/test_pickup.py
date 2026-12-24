@@ -78,7 +78,7 @@ class PickupTests(unittest.TestCase):
         expect(labels).to_have_count(0)
         self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[3:5])
         self.tab("home")
-        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 8", "今日应签 2", "往日未签 3"])
+        expect(self.p.locator(".pool-summary, .pick-ticket")).to_have_count(0)
 
     def test_yesterday_delay_problem_only_in_late_and_all_with_search(self):
         self.load(7, 7)
@@ -96,8 +96,9 @@ class PickupTests(unittest.TestCase):
           future.due='2027-01-02 18:00';
           go('home');
         }""")
-        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 5", "今日应签 0", "往日未签 1"])
-        self.tap("openPool", 2)
+        self.tab("pool")
+        expect(self.p.locator(".filters button")).to_have_text(["全部 5", "今日应签 0", "往日未签 1"])
+        self.tap("filter", 2)
         expect(self.p.locator(".filters .active")).to_have_attribute("data-id", "late")
         expect(self.p.locator(".pool-day")).to_have_count(0)
         claim = self.p.locator("#cards [data-act=claim]")

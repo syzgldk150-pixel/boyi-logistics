@@ -182,7 +182,7 @@ function editReport(id) {
   const text=reportText(contactDraft);
   const upgrade=text&&!local()&&state.problemReportProtocol!==1;
   const submit=local()?'模拟提交（不上传）':text?'提交融辉问题件':'提交给办公室';
-  const note=!text?'截图选填。提交后暂停派送，可在「送货 → 全部已接」中恢复。':
+  const note=!text?'截图选填。提交后暂停派送，可在「送货」中恢复。':
     local()?'练习模式不会上传说明或截图。':'将把说明和截图上传融辉，提交后暂停派送。';
   modal(issueLabel(contactDraft),`<section class="contact-report">
     <b>${esc(no)} · ${shown(r[role])}</b>
@@ -267,9 +267,9 @@ async function saveReport(no) {
   r.issue=issueLabel(entry);persist();
   contactDraft=null;
   if(anchor)restoreBasket(anchor);
-  else go(tab==='home'?'home':'basket');
+  else go('home');
   flash(local()?'已模拟登记，未上传':waitingForProblemUpgrade(entry)?upgradeHint:
-    problemReport(entry)?'已加密保存在手机，待提交融辉。请在「送货 → 全部已接」查看结果。':'已保存在手机，联网后同步给办公室');
+    problemReport(entry)?'已加密保存在手机，待提交融辉。请在「送货」查看结果。':'已保存在手机，联网后同步给办公室');
 }
 document.addEventListener('change',e=>{if(e.target.id==='contact-file')prepareScreen(e.target);});
 sheet.addEventListener('close',()=>{if(!sheet.open){contactDraft=null;sheet.replaceChildren();}});

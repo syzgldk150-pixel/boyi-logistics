@@ -173,6 +173,14 @@
 
 .dd dialog header .icon-btn { min-width:44px; min-height:44px; }
 
+.dd .dd-handover { margin:14px 0; padding:14px 0; border-block:1px solid var(--line-default); overflow-wrap:anywhere; }
+.dd .dd-handover p { margin:6px 0 0; }
+.dd .dd-handover .dd-actions { margin:12px 0 0; }
+.dd .dd-handover .dd-actions:empty { display:none; }
+@media(max-width:767px) {
+  .dd .dd-handover .dd-actions button { flex:1 1 146px; min-height:44px; }
+}
+
 .dd .dd-report,.dd .dd-report-line,.dd #dd-error,.dd dialog .dd-line { overflow-wrap:anywhere; }
 .dd .dd-report-line>span { flex:1 1 210px; }
 .dd .dd-report-line button { flex:none; }

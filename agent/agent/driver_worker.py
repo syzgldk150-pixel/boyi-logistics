@@ -15,6 +15,7 @@ from agent.driver_reports import process_report
 from agent.release_activity import activity, scheduled
 from agent.tms_runtime import driver_delivery as tms
 from shared import read_performance
+from shared.driver_handover import settle_day
 from shared.driver_dispatch import DriverError, check, complete, current, detail_failures, event, lock_task, rows, settings
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
@@ -54,7 +55,7 @@ def reserve(db, kind):
             return None
         no = job["tracking_number"]
         try:
-            row = current(cur, no, job["revision"], job["driver_id"])
+            row = current(cur, no, job["revision"], job["driver_id"], office=job["state"] == "verify")
             job.update(name=row["name"], total=row["total"])
             if job["state"] != "verify":
                 cur.execute(
@@ -62,7 +63,7 @@ def reserve(db, kind):
                 )
                 check(cur.fetchone() and not row["signed"] and not row["issue"], "司机停用、已签收或派送异常")
                 if printing:
-                    check(row["print"] == "waiting" and not row["proof"], "运单已变化，未打印")
+                    check(row["print"] == "waiting" and not row["proof"] and not row["later"], "运单已变化，未打印")
                 else:
                     check(
                         settings(cur)["automatic"]
@@ -112,6 +113,12 @@ def finish(db, kind, job, result):
               receipt_at=IF(%s,NOW(),receipt_at) WHERE id=%s AND state='sending'""",
                 (state, reason, bool(result.get("signed")), bool(result.get("received")), job["id"]),
             )
+            if cur.rowcount and result.get("signed") and result.get("signed_day"):
+                cur.execute(
+                    """UPDATE driver_tasks SET signed_day=%s WHERE tracking_number=%s
+                       AND proof_id=%s AND revision=%s AND driver_id=%s""",
+                    (result["signed_day"], no, job["id"], job["revision"], job["driver_id"]),
+                )
         event(
             cur,
             "driver:" + str(job["driver_id"]),
@@ -177,7 +184,7 @@ def _save_signs(db, batch, statuses):
         no = job["tracking_number"]
         patch = {"sign_attempt_at": int(time.time()), "sign_error": no not in statuses}
         if no in statuses:
-            patch["signed"] = statuses[no]
+            patch.update(statuses[no])
         changes.append((no, job["revision"], json.dumps(patch)))
     _merge_checks(db, changes)
 
@@ -283,7 +290,7 @@ def enrich(db):
                 facts["detail_failures"] = min(3, detail_failures(prior) + 1)
                 preserve += ("outside_delivery",)
             if facts.get("error") or facts.get("outside_delivery"):
-                preserve += ("sign_attempt_at", "sign_error", "signed")
+                preserve += ("sign_attempt_at", "sign_error", "signed", "signed_day")
             for key in preserve:
                 if key in prior:
                     facts[key] = prior[key]
@@ -316,6 +323,9 @@ def install(scheduler, factory, invocations, finance, arrivals_reader, hold, *, 
 
     @scheduled("driver_details")
     async def details():
+        if not hold():
+            # Run even if the TMS session is unavailable. Each pass takes a bounded set of task locks.
+            await asyncio.to_thread(settle_day, db)
         if not hold():
             await invocations.call_read(
                 operation="driver-details",

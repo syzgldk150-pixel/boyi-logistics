@@ -2,16 +2,25 @@
 // No proof, assignment or financial status is ever written by a route operation.
 const tripStorage=()=>local()?'practiceTrip23':'driverTrip23';
 let tripState=null, picking=null, tripJob=null;
+function tripForDay(saved,day) {
+  if(saved.day===day)return saved;
+  // Older route caches have no day. Retain a trip only if it still contains
+  // a current assignment. Delivery evidence outlives the route in both cases.
+  if(!saved.day&&(local()||own().some(r=>saved.pick?.includes(routeMember(r)))))return {...saved,day};
+  return {...saved,day,pick:null,held:[],back:false,run:null,limit:null,estimate:null};
+}
 function trip() {
-  if(tripState?.profile===state.profile)return tripState;
+  const day=stationDay();
+  if(tripState?.profile===state.profile)return tripState=tripForDay(tripState,day);
   const text=localStorage.getItem(tripStorage());
+  let unreadable=false;
   if(text) {
     try {
       const saved=JSON.parse(local()?text:vault(text,false));
-      if(saved.profile===state.profile)return tripState=saved;
-    } catch {flash('路线进度读取失败，请核对未拍照的货物',true);}
+      if(saved.profile===state.profile)return tripState=tripForDay(saved,day);
+    } catch {unreadable=true;flash('路线进度读取失败，请核对未拍照的货物',true);}
   }
-  return tripState={profile:state.profile,pick:null,later:[],back:false,held:[],run:null,estimate:null};
+  return tripState={profile:state.profile,day,pick:null,later:[],undo:[],unreadable,back:false,held:[],run:null,estimate:null};
 }
 function changeTrip(patch) {
   const next={...trip(),...patch};
@@ -109,29 +118,40 @@ function saveChoices() {
   go('route');
 }
 function postponeStop(id,confirm=false) {
-  const group=currentStops(routeView).find(([r])=>r.no===id);
+  const single=tab==='home',row=find(id);
+  if(single&&(!row||!mine(row)||!inScope(row,'pending')||waitingReport(row)))
+    throw Error('这票状态已变化，请同步后核对');
+  const group=single?[row]:currentStops(routeView).find(([r])=>r.no===id);
   if(!group)throw Error('站点已变化，请刷新路线');
   if(group.length>1&&!confirm) {
     modal('勾选实际已送的货物',`<h3>${esc(group[0].address)}</h3>
       ${group.map(r=>`<label class="trip-later"><input type="checkbox" data-later="${esc(r.no)}" checked>
       <span>${esc(r.recipient)} · ${r.total} 件 · ${esc(tail(r))}</span></label>`).join('')}
-      <p>只更新导航进度，稍后仍需拍照签收。</p>${btn('markLater','确定已送','brandBtn wide','check',id)}`);
+      <p>只标记已送的票，稍后仍需拍照签收。</p>${btn('markLater','确定已送','brandBtn wide','check',id)}`);
     return;
   }
   const selected=confirm?[...sheet.querySelectorAll('[data-later]:checked')].map(x=>x.dataset.later):[id];
-  const keys=group.filter(r=>selected.includes(r.no)).map(routeMember);
-  if(!keys.length)throw Error('请选择已送的货物');
+  const chosen=group.filter(r=>selected.includes(r.no));
+  if(!chosen.length)throw Error('请选择已送的货物');
+  const anchor=single?basketAnchor(id):null;
   const previous=own().filter(laterPhoto).map(routeMember);
-  changeTrip({later:[...previous,...keys],estimate:null});
-  sheet.close();render();window.scrollTo(0,0);
-  flash(`已记 ${keys.length} 票待补拍，可在「待补拍」撤销`);
+  const undo=(trip().undo||[]).filter(key=>!chosen.some(r=>progressKey(r)===key));
+  changeTrip({later:[...previous,...chosen.map(routeMember)],undo,estimate:null});
+  sheet.close();render(anchor);
+  if(!single)window.scrollTo(0,0);
+  queueDeliveryProgress();
+  flash(`已记 ${chosen.length} 票待补拍，可在「需处理」撤销`);
 }
 function undoLater(r) {
   if(!r||!laterPhoto(r))throw Error('运单状态已变化，请刷新');
-  const key=routeMember(r),{pick,held,later}=trip();
-  changeTrip({later:later.filter(k=>k!==key),pick:pick?[...new Set([...pick,key])]:null,
-    held:held.filter(k=>k!==key),run:null,estimate:null});
-  go('route');flash('已放回本趟待送路线');
+  const key=routeMember(r),{pick,held,later,undo=[]}=trip();
+  const anchor=basketAnchor(r.no);
+  changeTrip({later:later.filter(k=>k!==key),undo:local()?[]:[...new Set([...undo,progressKey(r)])],
+    pick:pick?[...new Set([...pick,key])]:null,held:held.filter(k=>k!==key),run:null,estimate:null});
+  if(tab==='home')render(anchor);
+  else go('route');
+  queueDeliveryProgress();
+  flash('已放回待送达');
 }
 const heldTickets=()=>selectedTickets().filter(r=>trip().held.includes(routeMember(r)));
 const pointIssue=r=>r.sharedPoint?'不同地址定位重合':r.conflictingPoint?'同址坐标不一致':'未定位';

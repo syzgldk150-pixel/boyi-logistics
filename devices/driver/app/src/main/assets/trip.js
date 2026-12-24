@@ -221,7 +221,7 @@ function tripPanel(groups,mode) {
   const total=routeReady().length,tickets=groups.flat().length;
   const more=total-selectedTickets().length;
   const later=own().filter(laterPhoto).length;
-  const delay=later?btn('details','待补拍 '+later+' 票','wide notice-action','camera','later'):'';
+  const delay=later?btn('details','待补拍 '+later+' 票','wide notice-action','camera','check'):'';
   if(!total&&!back)return delay;
   const panel=`<div class="row trip-summary"><div><strong>${groups.length} 站 · ${tickets} 票</strong>
       <p>${more?`另有 ${more} 票未选`:tickets?'本趟待送':held.length?'请核对暂未排入的货物':'本趟已送完'}</p></div>

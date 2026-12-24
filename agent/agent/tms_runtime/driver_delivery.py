@@ -87,6 +87,20 @@ def _main_scans(scans, no):
     return own
 
 
+def _sign_facts(scans):
+    status = detail._sign_status_fields(scans)
+    facts = {"signed": status["is_signed"]}
+    if facts["signed"] and status["actual_sign_time"]:
+        try:
+            stamp = dt.datetime.fromisoformat(status["actual_sign_time"].replace("Z", "+00:00"))
+        except ValueError:
+            return facts
+        if stamp.tzinfo:
+            stamp = stamp.astimezone(ZONE)
+        facts["signed_day"] = stamp.date().isoformat()
+    return facts
+
+
 def sign_statuses(s, numbers):
     """Only exact main scans count. A missing or malformed route stays unresolved."""
     check(0 < len(numbers) <= ROUTE_BATCH_SIZE, "签收查询批次不符")
@@ -95,7 +109,7 @@ def sign_statuses(s, numbers):
     for no in numbers:
         own = _main_scans(scans, no)
         if own:
-            result[no] = detail._sign_status_fields(own)["is_signed"]
+            result[no] = _sign_facts(own)
     return result
 
 
@@ -202,7 +216,7 @@ def query(s, no):
     scans = tracking.fetch_main_route_rows(s, no, tracking_url=TMS + "/widget/home")
     scans = _main_scans(scans, no)
     check(scans, "融辉主单轨迹待核")
-    signed = detail._sign_status_fields(scans)["is_signed"]
+    signature = _sign_facts(scans)
     receipt = (
         True
         if source.get("R_BILLCODE") or str(source.get("BL_INDENTURE")) == "1"
@@ -219,7 +233,7 @@ def query(s, no):
         receipt=receipt,
         receiptCode=receipt_code(source.get("R_BILLCODE")),
         pay=str(pay) if pay is not None else None,
-        signed=signed,
+        **signature,
         quantity=source.get("PIECE_NUMBER"),
         hold=source.get("WAITNOTIFY_SEND_TEXT") == "是" and source.get("WAITNOTIFY_SEND_STATUS_TEXT") == "未放货",
     )
@@ -459,6 +473,7 @@ def verify(no, want_receipt, *, sign_url=None, receipt_url=None):
     return dict(
         state="signed" if ok else "unknown",
         signed=signed,
+        **({"signed_day": facts["signed_day"]} if signed and facts.get("signed_day") else {}),
         received=received,
         verified=ok,
         reason="" if ok else reason,

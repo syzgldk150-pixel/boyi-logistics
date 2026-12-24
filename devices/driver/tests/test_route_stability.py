@@ -57,7 +57,7 @@ class RouteStabilityTests(unittest.TestCase):
         }""")
         self.assertEqual(self.order(), "CBD")
         self.tab("home")
-        expect(self.p.locator(".next h3")).to_have_text("示例路 C")
+        expect(self.p.locator(".basket-card h3").first).to_have_text("示例路 C")
         self.p.evaluate("""()=>{
           pending=[];find('A').signed=true;find('C').lng=111.7;road=null;render();
         }""")
@@ -150,6 +150,23 @@ class RouteStabilityTests(unittest.TestCase):
         self.assert_stale()
         self.tap("nav")
         self.assertIn("to=111.41,27,", self.p.evaluate("opened"))
+
+    def test_delivery_list_keeps_unselected_stops_and_handles_conflicting_tickets(self):
+        self.p.evaluate("""()=>{
+          state.rows.push({...find('B'),no:'E',lat:27.9});
+          changeTrip({pick:[routeMember(find('A'))]});go('home');
+        }""")
+        expect(self.p.locator(".basket-card")).to_have_count(5)
+        expect(self.p.locator("input[data-pick]")).to_have_count(5)
+        expect(self.p.locator('[data-act=nav][data-id=B]')).to_have_text("查地址")
+        self.p.locator('[data-act=nav][data-id=E]').click()
+        self.assertIn("search?keyword=示例路 B",self.p.evaluate("decodeURIComponent(opened)"))
+        self.assertEqual(self.p.evaluate("selectedTickets().map(r=>r.no)"), ["A"])
+        self.p.evaluate("()=>{window.opened='';find('B').address='示例路 B 新址'}")
+        self.p.locator('[data-act=nav][data-id=B]').click()
+        self.assert_stale()
+        self.p.locator('[data-act=nav][data-id=B]').click()
+        self.assertIn("navigation?to=",self.p.evaluate("decodeURIComponent(opened)"))
 
     def test_stale_home_and_list_require_review_and_do_not_export_old_coordinates(self):
         self.tab("home")

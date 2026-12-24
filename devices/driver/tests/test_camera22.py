@@ -136,16 +136,16 @@ class CameraTests(unittest.TestCase):
             [["R00000002190", "线下核实", True], ["R00000006832", "本人入户", False]],
         )
 
-    def test_next_stop_photo_stays_on_ticket_and_returns_to_delivery_even_with_continuous_enabled(self):
+    def test_card_photo_stays_on_ticket_and_returns_to_delivery_even_with_continuous_enabled(self):
         self.p.evaluate("""()=>{
           localStorage.setItem('continuous','1');
           const first=find(firstNo),second=find(secondNo);
           Object.assign(second,{address:first.address,lat:first.lat,lng:first.lng});
           render();
         }""")
-        card = self.p.locator('.current-ticket[data-bill="R00000002190"]')
-        expect(card.locator("[data-act=call]")).to_have_text("打电话")
-        card.locator("[data-act=ticketPhoto]").click()
+        card = self.p.locator('.basket-card[data-bill="R00000002190"]')
+        expect(card.locator(".contact-number").first).to_contain_text("2190")
+        card.locator("[data-act=photo]").click()
         self.wait_camera()
         expect(self.p.locator(".proof-focus")).to_contain_text("2190")
         self.frame("R00000006832")
@@ -159,21 +159,45 @@ class CameraTests(unittest.TestCase):
         expect(self.p.locator(".proof-summary")).to_contain_text("尾号 2190")
         self.tap("accept")
         expect(self.p.locator("nav [aria-current]")).to_have_text("送货")
-        expect(self.p.locator(".current-ticket")).to_have_attribute("data-bill", "R00000006832")
+        expect(self.p.locator(".basket-card").first).to_have_attribute("data-bill", "R00000006832")
         self.assertEqual(self.p.evaluate("pending.map(p=>p.no)"), ["R00000002190"])
         self.assertEqual(self.p.evaluate("localStorage.getItem('continuous')"), "1")
 
-    def test_stale_next_stop_card_cannot_start_camera_or_report(self):
-        for action in ["ticketPhoto", "issue"]:
-            self.p.evaluate("()=>{render();find($('.current-ticket').dataset.bill).version++}")
-            self.tap(action)
+    def test_midnight_keeps_confirmed_photo_for_office_without_starting_other_tickets(self):
+        self.office({})
+        self.p.evaluate("""()=>{
+          window.mockTime=Date.parse('2026-12-31T15:59:59Z');
+          Date.now=()=>mockTime;
+          state.businessDay=stationDay();
+          Object.assign(find(firstNo),{receipt:true,receiptCode:'H010101'});
+          render();
+        }""")
+        self.start()
+        self.frame("R00000006832")
+        self.tap("shoot")
+        self.wait_camera()
+        self.p.evaluate("mockTime+=2000")
+        self.assertIn("跨日", self.p.evaluate("blockedReason(find(secondNo))"))
+        self.frame("H010101")
+        self.tap("shoot")
+        self.tap("accept")
+        expect(self.p.locator("nav [aria-current]")).to_have_text("送货")
+        self.assertEqual(self.p.evaluate(
+            "pending.map(p=>[p.no,p.version,p.manual,!!p.sign,!!p.receipt])"),
+            [["R00000006832", 1, True, True, True]])
+        expect(self.p.locator(".basket-card")).to_have_count(0)
+
+    def test_stale_delivery_card_cannot_start_camera_or_report(self):
+        for action in ["photo", "issue"]:
+            self.p.evaluate("()=>{render();find($('.basket-card').dataset.bill).version++}")
+            self.p.locator(f".basket-card [data-act={action}]").first.click()
             expect(self.p.locator("#notice")).to_contain_text("派送状态已变化")
             self.assertTrue(self.p.evaluate("!cameraMode&&!sheet.open&&!pending.length&&!contacts.length"))
 
     def test_claimed_camera_checks_the_selected_order_and_returns_to_filtered_list(self):
         self.p.evaluate("""()=>{
           localStorage.setItem('continuous','1');
-          go('basket','pending');
+          go('home','pending');
         }""")
         card = self.p.locator('.basket-card[data-bill="R00000006832"]')
         expect(card.locator("[data-act=photo]")).to_have_text("拍照签收")
@@ -199,7 +223,7 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(self.p.evaluate("localStorage.getItem('continuous')"), "1")
 
     def test_claimed_camera_rejects_new_assignment_before_first_shot(self):
-        self.p.evaluate("go('basket')")
+        self.p.evaluate("go('home')")
         self.p.locator('.basket-card[data-bill="R00000006832"] [data-act=photo]').click()
         self.wait_camera()
         self.p.evaluate("find(firstNo).version++")

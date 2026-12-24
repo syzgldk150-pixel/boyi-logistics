@@ -38,7 +38,7 @@ class DeliveryTests(unittest.TestCase):
     def test_overdue_only_after_beijing_midnight_even_with_stale_offline_flags(self):
         self.station("""if(action==='list')return answer({error:'网络中断'});""")
         self.p.evaluate("""()=>{
-          Date.now=()=>Date.parse('2026-12-31T15:59:59Z');
+          Date.now=()=>Date.parse('2026-12-31T15:59:59Z');state.businessDay=stationDay();
           for(const row of state.rows)Object.assign(row,{
             owner:'me',r13:true,due:'2026-12-31 08:00',dueSoon:true,overdue:true});
           const [today,prior,missing,invalid,outside,signed]=state.rows;
@@ -50,27 +50,20 @@ class DeliveryTests(unittest.TestCase):
           today.proof=false;
           persist();render();
         }""")
-        alert = self.p.locator('[data-act="details"][data-id="due"]')
-        expect(alert).to_have_text("逾期未签 1 票")
-        expect(self.p.locator(".next .tag.urgent")).to_have_count(0)
-        self.snap("day-home")
-        alert.click()
-        expect(self.p.locator(".basket-card")).to_have_count(1)
+        expect(self.p.locator(".basket-card")).to_have_count(5)
         expect(self.p.locator(".tag.urgent")).to_have_text("逾期未签 · 12-30")
-        expect(self.p.locator(".basket-card")).to_contain_text("收货人要求延迟派送")
+        expect(self.p.locator(".tag", has_text="应签时间待核")).to_have_count(2)
+        expect(self.p.locator(".basket-card",has_text="收货人要求延迟派送")).to_have_count(1)
+        self.snap("day-home")
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2026-12-31T16:00:00Z');
           document.dispatchEvent(new Event('visibilitychange'));
         }""")
         expect(self.p.locator(".sync.warning")).to_contain_text("网络中断")
-        expect(self.p.locator("h1")).to_have_text("逾期未签（2 票）")
-        expect(self.p.locator(".basket-card")).to_have_count(2)
-        expect(self.p.locator(".tag.urgent")).to_have_count(2)
-        self.tab("home")
-        expect(alert).to_have_text("逾期未签 2 票")
-        expect(self.p.locator(".next .tag.urgent")).to_have_text("逾期未签 · 12-31")
-        self.tab("basket")
-        expect(self.p.locator(".basket-card")).to_have_count(6)
+        expect(self.p.locator(".basket-card")).to_have_count(0)
+        expect(self.p.locator(".stats strong")).to_have_text(["0", "0", "0", "0"])
+        self.assertEqual(self.p.evaluate("state.rows.length"), 6)
+        self.p.evaluate("()=>{state.businessDay=stationDay();render()}")
         expect(self.p.locator(".tag.urgent")).to_have_count(2)
         expect(self.p.locator(".tag", has_text="应签时间待核")).to_have_count(2)
         self.snap("day-basket")
@@ -78,19 +71,18 @@ class DeliveryTests(unittest.TestCase):
     def test_day_rollover_refreshes_without_waiting_for_an_office_response(self):
         self.station("""if(action==='list')return;""")
         self.p.evaluate("""()=>{
-          Date.now=()=>Date.parse('2027-03-01T15:59:59Z');
+          Date.now=()=>Date.parse('2027-03-01T15:59:59Z');state.businessDay=stationDay();
           for(const row of state.rows)Object.assign(row,{r13:true,due:'2027-03-01 23:59'});
-          render();
+          go('pool');
         }""")
-        alert = self.p.locator('[data-act="details"][data-id="due"]')
-        expect(alert).to_have_count(0)
-        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 5", "今日应签 5", "往日未签 0"])
+        expect(self.p.locator("#poolFooter button")).to_have_count(1)
+        expect(self.p.locator(".pool-filters button")).to_have_text(["全部 5", "今日应签 5", "往日未签 0"])
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2027-03-01T16:00:00Z');
           document.dispatchEvent(new Event('visibilitychange'));
         }""")
-        expect(alert).to_have_text("逾期未签 1 票")
-        expect(self.p.locator(".pool-summary button")).to_have_text(["全部 5", "今日应签 0", "往日未签 5"])
+        expect(self.p.locator("#poolFooter button")).to_have_count(0)
+        expect(self.p.locator(".pool-filters button")).to_have_text(["全部 5", "今日应签 0", "往日未签 5"])
         self.assertTrue(self.p.evaluate("syncing"))
 
     def test_same_address_payment_and_contacts(self):
@@ -104,21 +96,20 @@ class DeliveryTests(unittest.TestCase):
           Object.assign(b,{owner:'me',address:a.address,lng:a.lng,lat:a.lat,pay:null,cod:null,officePhones:['10000002345']});
           render();
         }""")
-        expect(self.p.locator(".stop-ticket")).to_have_count(2)
-        expect(self.p.locator(".stop-ticket").first).to_contain_text("¥120.00")
-        expect(self.p.locator(".stop-ticket").last).to_contain_text("待核")
-        expect(self.p.locator(".stop-ticket").last).not_to_contain_text("代收货款")
-        expect(self.p.locator(".next [data-act=nav]").first).to_be_in_viewport()
+        expect(self.p.locator(".basket-card")).to_have_count(2)
+        expect(self.p.locator(".basket-card").first).to_contain_text("¥120.00")
+        expect(self.p.locator(".basket-card").last).to_contain_text("待核")
+        expect(self.p.locator(".basket-card").last).not_to_contain_text("代收货款")
+        expect(self.p.locator(".basket-card [data-act=nav]").first).to_be_in_viewport()
         self.assertTrue(self.p.evaluate("""()=>
-          $('.stop-ticket .tags').getBoundingClientRect().bottom <= $('nav').getBoundingClientRect().top"""))
+          $('.basket-card .tags').getBoundingClientRect().bottom <= $('nav').getBoundingClientRect().top"""))
         for width in (320, 360, 390, 412):
             self.p.set_viewport_size(dict(width=width, height=844))
-            self.snap(f"next-{width}")
+            self.snap(f"delivery-{width}")
         self.tap("office")
         self.assertEqual(self.p.evaluate("lastURL"), "tel:10000002345")
-        self.tap("cargo")
-        self.p.locator(".sender summary").click()
-        expect(self.p.locator(".sender")).to_contain_text("示例东城站")
+        self.p.locator(".sender summary").first.click()
+        expect(self.p.locator(".sender").first).to_contain_text("示例东城站")
         self.tap("history")
         expect(self.p.locator("#sheet")).to_contain_text("已附截图")
         expect(self.p.locator("#sheet")).to_contain_text("核对出纸")
@@ -207,7 +198,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.p.evaluate("opened"), ["tel:10000112190"])
         self.assertTrue(self.p.evaluate("tab==='pool'&&calls.every(c=>c[0]==='contact')"))
         self.p.evaluate("""()=>{
-          state.rows[2].owner='me';state.rows[2].phone='10000112190';go('basket');
+          state.rows[2].owner='me';state.rows[2].phone='10000112190';go('home');
         }""")
         expect(self.p.locator(".dial-summary")).to_contain_text("示例乙")
         self.p.locator(".sender summary").last.click()
@@ -217,7 +208,7 @@ class DeliveryTests(unittest.TestCase):
         self.station()
         self.p.evaluate("""()=>{
           Object.assign(own()[0],{pay:'0.0000',cod:null,problems:[],problemError:false});
-          go('basket');
+          go('home');
         }""")
         cargo=self.p.locator(".cargo").first
         for cod in [None,"","0","0.0000"]:
@@ -265,9 +256,10 @@ class DeliveryTests(unittest.TestCase):
         """)
         self.p.evaluate("""()=>{
           state.rows=Array.from({length:55},(_,n)=>({...state.rows[0],no:'R'+String(n).padStart(11,'0')}));
-          demoOffice=structuredClone(state);go('basket');
+          demoOffice=structuredClone(state);go('home');
         }""")
-        expect(self.p.locator(".dock")).to_contain_text("分 2 批")
+        self.p.locator("#all").check()
+        expect(self.p.locator(".dock")).to_contain_text("55 票")
         self.tap("batch")
         self.p.wait_for_function("()=>!syncing&&state.printChecks?.[0]?.retry")
         self.assertEqual(self.p.evaluate("calls.filter(c=>c[0]==='print').map(c=>c[1].orders.length)"), [50, 5])
@@ -292,118 +284,147 @@ class DeliveryTests(unittest.TestCase):
             ...state.rows[i%state.rows.length],no:'R'+String(101+i).padStart(11,'0'),
             owner:'me',print:'queued',...change
           }));
-          demoOffice=structuredClone(state);go('basket');
+          demoOffice=structuredClone(state);go('home');
         }""", overrides)
 
-    def test_single_print_ignores_batch_selection_and_does_not_reset_it(self):
-        self.reprint_station([{"print": ""}, {"print": ""}, {"print": ""}, {}, {"owner": "other"}])
+    def test_mixed_all_ten_tickets_including_two_reprints_no_dialog(self):
+        self.reprint_station([{"print": ""}] * 8 + [{}, {}, {"owner": "other"}])
         picked = self.p.locator("input[data-pick]:checked")
-        expect(picked).to_have_count(3)
-        expect(self.p.locator("[data-act=pickOnly]")).to_have_count(0)
-        expect(self.p.locator("[data-act=printOne]")).to_have_count(4)
-        first = self.p.locator('.basket-card[data-bill="R00000000101"]')
-        first.locator("[data-act=printOne]").click()
-        expect(picked).to_have_count(2)
-        expect(self.p.locator("[data-act=batch]")).to_contain_text("2 票")
-        expect(first.locator("[data-act=printOne]")).to_have_count(0)
-        second = self.p.locator('.basket-card[data-bill="R00000000102"]')
-        second.locator("[data-pick]").uncheck()
-        second.locator("[data-act=printOne]").click()
-        expect(picked).to_have_attribute("data-pick", "R00000000103")
-        expect(self.p.locator("[data-act=batch]")).to_contain_text("尾号 0103")
+        expect(picked).to_have_count(0)
+        expect(self.p.locator("[data-act=printOne], .dock, [data-reprint]")).to_have_count(0)
+        self.p.locator("#all").check()
+        expect(picked).to_have_count(10)
+        expect(self.p.locator(".dock")).to_contain_text("打印已选 10 票 · 含补打 2 票")
+        self.p.locator("[data-act=batch]").evaluate("b=>{b.click();b.click()}")
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        self.p.wait_for_function("()=>!busy")
+        self.assertEqual(self.p.evaluate("""calls.filter(c=>c[0]==='print').map(
+          ([,req])=>[req.reprint,req.orders.map(o=>o.no)])"""),
+            [[False, [f"R{i:011d}" for i in range(101, 109)]],
+             [True, [f"R{i:011d}" for i in (109, 110)]]])
+        expect(picked).to_have_count(0)
+
+    def test_unknown_excluded_until_confirmed_and_confirmation_is_single_use(self):
+        self.reprint_station([{"print": ""}, {}, {"print": "unknown"}])
+        unknown = self.p.locator('.basket-card[data-bill="R00000000103"]')
+        self.p.locator("#all").check()
+        expect(self.p.locator("[data-pick]:checked")).to_have_count(2)
+        expect(unknown.locator("[data-pick]")).to_have_count(0)
+        self.tap("noPaper")
+        expect(unknown.locator("[data-pick]")).not_to_be_checked()
+        self.p.locator("#all").check()
+        self.p.evaluate("async()=>{await sync()}")
+        expect(unknown.locator("[data-pick]")).to_have_count(0)
+        expect(self.p.locator("[data-pick]:checked")).to_have_count(2)
+        self.tap("noPaper")
+        unknown.locator("[data-pick]").check()
         self.tap("batch")
         self.assertEqual(self.p.evaluate("""calls.filter(c=>c[0]==='print').map(
-          ([,req])=>[req.reprint,req.orders.map(o=>o.no)])"""),
-            [[False, [f"R{i:011d}"]] for i in (101, 102, 103)])
-        expect(self.p.locator("#sheet")).not_to_be_visible()
+            ([,req])=>[req.reprint,req.orders.map(o=>[o.no,o.confirmedNoPaper??null])])"""),
+            [[False, [["R00000000101", None]]],
+             [True, [["R00000000102", None], ["R00000000103", True]]]])
+        self.p.evaluate("()=>{state.rows[2].print='unknown';render()}")
+        expect(unknown.locator("[data-pick]")).to_have_count(0)
+        expect(unknown.locator("[data-act=noPaper]")).to_have_count(1)
 
-    def test_single_reprint_keeps_other_picks_and_cannot_resubmit_in_flight(self):
-        self.reprint_station([{}, {}, {"print": ""}])
-        self.p.locator("#reprintAll").check()
-        card = self.p.locator('.basket-card[data-bill="R00000000102"]')
-        button = card.locator("[data-act=printOne]")
-        expect(button).to_have_text("单票补打")
-        button.evaluate("b=>{b.click();b.click()}")
-        expect(self.p.locator("input[data-reprint]:checked")).to_have_attribute("data-reprint", "R00000000101")
-        expect(self.p.locator("[data-act=confirmReprints]")).to_contain_text("尾号 0101")
-        expect(card.locator("[data-act=printOne]")).to_have_count(0)
-        expect(self.p.locator("[data-act=batch]")).to_have_count(0)
-        expect(self.p.locator("#sheet")).not_to_be_visible()
-        self.tap("confirmReprints")
-        self.assertEqual(self.p.evaluate("""calls.filter(c=>c[0]==='print').map(
-          ([,req])=>[req.reprint,req.orders.map(o=>o.no)])"""),
-            [[True, [f"R{i:011d}"]] for i in (102, 101)])
+    def test_unknown_timeout_original_request_only_and_exact_partial_counts(self):
+        self.station("""
+          if(action==='print') {
+            if(req.reprint&&!window.lost){window.lost=true;return answer({error:'网络中断'});}
+            for(const o of req.orders)demoOffice.rows.find(r=>r.no===o.no).print='waiting';
+          }
+          if(action==='print-status')return answer({...req,rows:req.orders.map(o=>({...o,found:false}))});
+        """)
+        self.p.evaluate("""()=>{
+          state.rows=Array.from({length:53},(_,i)=>({...state.rows[0],no:'R'+String(101+i).padStart(11,'0'),
+            print:i===0?'':i===1?'unknown':'queued'}));
+          demoOffice=structuredClone(state);go('home');
+        }""")
+        self.tap("noPaper")
+        self.p.locator("#all").check()
+        self.tap("batch")
+        self.p.wait_for_function("()=>!syncing&&state.printChecks?.[0]?.retry")
+        expect(self.p.locator("#notice")).to_contain_text("已提交 1 票，待核对 50 票，未提交 2 票")
+        expect(self.p.locator("[data-act=noPaper]")).to_have_count(0)
+        expect(self.p.locator("[data-pick]:checked")).to_have_count(2)
+        self.tap("retryPrint")
+        printed=self.p.evaluate("calls.filter(c=>c[0]==='print').map(c=>c[1])")
+        self.assertEqual(len(printed), 3)
+        self.assertTrue(printed[1]["orders"][0]["confirmedNoPaper"])
+        self.assertEqual(printed[1], printed[2])
+
+    def test_unknown_rejected_request_drops_confirmation(self):
+        self.station("""if(action==='print')return answer({code:'CHANGED',error:'打印记录已更新'});""")
+        self.p.evaluate("()=>{own()[0].print='unknown';go('home')}")
+        self.tap("noPaper")
+        self.p.locator("#all").check()
+        self.tap("batch")
+        expect(self.p.locator("#notice")).to_contain_text("已提交 0 票，未提交 1 票")
+        expect(self.p.locator("[data-pick]")).to_have_count(0)
+        expect(self.p.locator("[data-act=noPaper]")).to_have_count(1)
+
+    def test_second_batch_revalidates_after_first_print_refresh(self):
+        self.reprint_station([{"print": ""}, {}])
+        self.p.locator("#all").check()
+        self.p.evaluate("demoOffice.rows[1].version++")
+        self.tap("batch")
+        expect(self.p.locator("#notice")).to_contain_text("已提交 1 票，未提交 1 票")
+        self.assertEqual(self.p.evaluate("calls.filter(c=>c[0]==='print').length"), 1)
+        expect(self.p.locator("input[data-pick]:checked")).to_have_count(0)
 
     def test_single_print_rejects_stale_card_before_transmitting(self):
         for changed in ({"version": 2}, {"owner": "other"}, {"print": "queued"}, {"proof": True}):
             with self.subTest(changed=changed):
                 self.reprint_station([{"print": ""}])
+                self.p.locator("input[data-pick]").check()
                 self.p.evaluate("patch=>Object.assign(own()[0],patch)", changed)
-                self.tap("printOne")
+                self.tap("batch")
                 expect(self.p.locator("#notice")).to_be_visible()
                 self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
 
     def test_single_print_rechecks_the_ticket_shown_in_the_dock(self):
         self.reprint_station([{"print": ""}, {"print": ""}])
-        self.p.locator('input[data-pick="R00000000101"]').uncheck()
+        self.p.locator('input[data-pick="R00000000102"]').check()
         expect(self.p.locator("[data-act=batch]")).to_contain_text("尾号 0102")
-        self.p.evaluate("chosen=new Set(['R00000000101'])")
+        self.p.evaluate("()=>{printPicks.clear();printPicks.set(own()[0].no,printStamp(own()[0]))}")
         self.tap("batch")
         expect(self.p.locator("#notice")).to_contain_text("所选运单已变化")
         self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
 
-    def test_inline_reprint_excludes_ineligible_orders_and_clears_first_print_picks(self):
+    def test_inline_reprint_excludes_ineligible_orders_and_allows_partial_selection(self):
         self.reprint_station([
             {}, {"print": "demo"}, {"print": "failed"}, {"print": "unknown"},
             {"print": ""}, {"owner": ""}, {"owner": "other"}, {"print": "sending"}, {"print": "waiting"},
             {"signed": True}, {"proof": True}, {"hasProof": True}, {"issue": "电话不通"},
             {"proofState": "retake"}, {"retakeReason": "需要重拍"}, {"print": ""},
         ])
-        first_print = self.p.locator("input[data-pick]")
-        expect(first_print).to_have_count(2)
-        first_print.first.uncheck()
-        expect(first_print.last).to_be_checked()
-        expect(self.p.locator("#sheet")).not_to_be_visible()
-        choices = self.p.locator(".card input[data-reprint]")
-        picked = self.p.locator(".card input[data-reprint]:checked")
-        expect(choices).to_have_count(4)
+        choices = self.p.locator("input[data-pick]")
+        picked = self.p.locator("input[data-pick]:checked")
+        expect(choices).to_have_count(5)
         self.assertEqual(
-            sorted(choices.evaluate_all("els=>els.map(el=>el.dataset.reprint)")),
-            [f"R{i:011d}" for i in range(101, 105)],
+            sorted(choices.evaluate_all("els=>els.map(el=>el.dataset.pick)")),
+            [f"R{i:011d}" for i in (101, 102, 103, 105, 116)],
         )
         expect(picked).to_have_count(0)
-        self.p.locator("#reprintAll").check()
-        expect(picked).to_have_count(4)
-        expect(self.p.locator("input[data-pick]:checked")).to_have_count(0)
-        self.p.locator("#reprintAll").uncheck()
+        self.p.locator("#all").check()
+        expect(picked).to_have_count(5)
+        self.p.locator("#all").uncheck()
         expect(picked).to_have_count(0)
         expect(self.p.locator("#sheet")).not_to_be_visible()
         self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
         for code in (101, 103):
-            self.p.locator(f'input[data-reprint="R{code:011d}"]').check()
+            self.p.locator(f'input[data-pick="R{code:011d}"]').check()
         expect(picked).to_have_count(2)
-        expect(self.p.locator("#reprintAll")).not_to_be_checked()
-        self.assertTrue(self.p.locator("#reprintAll").evaluate("input=>input.indeterminate"))
         expect(self.p.locator("#all")).not_to_be_checked()
-        expect(self.p.locator("[data-act=batch]")).to_have_count(0)
-        self.tap("cancelReprints")
-        expect(picked).to_have_count(0)
-        expect(self.p.locator(".dock")).to_have_count(0)
-        self.p.locator("#reprintAll").check()
-        first_print.last.check()
-        expect(picked).to_have_count(0)
-        expect(self.p.locator(".dock [data-act=batch]")).to_contain_text("1 票")
-        self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
-        for code in (101, 103):
-            self.p.locator(f'input[data-reprint="R{code:011d}"]').check()
-        expect(self.p.locator("[data-act=confirmReprints]")).to_have_text("批量补打（2 票）")
+        self.assertTrue(self.p.locator("#all").evaluate("input=>input.indeterminate"))
+        expect(self.p.locator("[data-act=batch]")).to_contain_text("含补打 2 票")
         for width in (390, 320):
             self.p.set_viewport_size(dict(width=width, height=844))
             self.p.evaluate("window.scrollTo(0,0)")
             expect(self.p.locator("#sheet")).not_to_be_visible()
-            expect(self.p.locator("[data-act=confirmReprints]")).to_be_in_viewport()
+            expect(self.p.locator("[data-act=batch]")).to_be_in_viewport()
             self.snap(f"inline-reprint-{width}")
-        self.tap("confirmReprints")
+        self.tap("batch")
         expect(self.p.locator("#sheet")).not_to_be_visible()
         requests = self.p.evaluate("calls.filter(c=>c[0]==='print').map(c=>c[1])")
         self.assertEqual(len(requests), 1)
@@ -416,20 +437,20 @@ class DeliveryTests(unittest.TestCase):
         for change in ({"version": 2}, {"print": "failed"}, {"print": "sending"}, {"owner": ""}):
             with self.subTest(change=change):
                 self.reprint_station([{}, {}])
-                self.p.locator("#reprintAll").check()
+                self.p.locator("#all").check()
                 expect(self.p.locator("#sheet")).not_to_be_visible()
                 self.p.evaluate("change=>Object.assign(state.rows[1],change)", change)
-                self.tap("confirmReprints")
+                self.tap("batch")
                 expect(self.p.locator("#sheet")).not_to_be_visible()
-                expect(self.p.locator("#notice")).to_contain_text("补打清单已变化")
+                expect(self.p.locator("#notice")).to_contain_text("所选运单已变化")
                 self.assertFalse(self.p.evaluate("calls.some(c=>c[0]==='print')"))
 
     def test_batch_reprint_splits_at_fifty_and_submits_each_ticket_once(self):
         self.reprint_station([{}] * 55)
-        self.p.locator("#reprintAll").check()
-        expect(self.p.locator("input[data-reprint]:checked")).to_have_count(55)
+        self.p.locator("#all").check()
+        expect(self.p.locator("input[data-pick]:checked")).to_have_count(55)
         expect(self.p.locator("#sheet")).not_to_be_visible()
-        self.tap("confirmReprints")
+        self.tap("batch")
         expect(self.p.locator("#sheet")).not_to_be_visible()
         self.p.wait_for_function("()=>!busy&&state.rows.every(r=>r.print==='waiting')")
         requests = self.p.evaluate("calls.filter(c=>c[0]==='print').map(c=>c[1])")
@@ -438,7 +459,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(len({req["requestId"] for req in requests}), 2)
         self.assertEqual(sorted(o["no"] for req in requests for o in req["orders"]),
                          [f"R{i:011d}" for i in range(101, 156)])
-        expect(self.p.locator("input[data-reprint]")).to_have_count(0)
+        expect(self.p.locator("input[data-pick]")).to_have_count(0)
 
     def test_retry_does_not_resubmit_a_delivered_stop_from_the_same_batch(self):
         self.station("""
@@ -450,7 +471,7 @@ class DeliveryTests(unittest.TestCase):
           state.printChecks=[{requestId:'check-pair',reprint:true,retry:true,
             orders:pair.map(({no,version})=>({no,version}))}];
           changeTrip({later:[routeMember(pair[1])]});
-          go('basket');
+          go('home');
         }""")
         self.tap("retryPrint")
         expect(self.p.locator("#notice")).to_contain_text("原批次运单已变化")
@@ -461,10 +482,10 @@ class DeliveryTests(unittest.TestCase):
           if(action==='print')return answer({error:'网络中断'});
           if(action==='print-status')return answer({...req,rows:req.orders.map(o=>({...o,print:'queued',found:true}))});
         """)
-        self.p.evaluate("""()=>{demoOffice.rows[0].print=own()[0].print='failed';go('basket')}""")
-        self.p.locator("input[data-reprint]").check()
+        self.p.evaluate("""()=>{demoOffice.rows[0].print=own()[0].print='failed';go('home')}""")
+        self.p.locator("input[data-pick]").check()
         expect(self.p.locator("#sheet")).not_to_be_visible()
-        self.tap("confirmReprints")
+        self.tap("batch")
         expect(self.p.locator("#sheet")).not_to_be_visible()
         self.p.wait_for_function("()=>!syncing&&own()[0].print==='queued'")
         self.assertEqual(self.p.evaluate("calls.filter(c=>c[0]==='print').length"), 1)
@@ -500,8 +521,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(self.p.evaluate("ready().includes(own()[0])"))
         self.assertFalse(self.p.evaluate("routeReady().includes(own()[0])"))
         self.assertEqual(self.p.evaluate("route().flat().map(r=>r.no)"), ["R00000002190"])
-        self.tab("basket")
-        expect(self.p.locator(".card").first).to_contain_text("签名不清晰")
+        self.p.locator(".stats [data-id=check]").click()
+        expect(self.p.locator(".basket-card").first).to_contain_text("签名不清晰")
         expect(self.p.get_by_text("重新拍照", exact=True)).to_be_in_viewport()
         self.snap("retake")
         self.p.evaluate("""async()=>{
@@ -524,7 +545,7 @@ class DeliveryTests(unittest.TestCase):
         self.tab("route")
         expect(self.p.locator(".route-stop,.route-paused")).to_have_count(0)
         self.tab("home")
-        self.p.get_by_role("button", name="需重拍 1 票").click()
+        self.p.get_by_role("button", name="需处理 1 票").click()
         expect(self.p.locator("main")).to_contain_text("请拍全签字栏")
         expect(self.p.get_by_role("button", name="重新拍照")).to_be_enabled()
         self.p.evaluate('''async()=>{
@@ -540,11 +561,11 @@ class DeliveryTests(unittest.TestCase):
           Object.assign(own()[0], {address:'地址待核',lng:null,lat:null});
           go('home');
         }''')
-        expect(self.p.locator(".next")).to_contain_text("请联系办公室核实地址")
-        expect(self.p.locator(".next [data-act=nav]")).to_have_count(0)
+        expect(self.p.locator(".basket-card")).to_contain_text("请联系办公室核实地址")
+        expect(self.p.locator(".basket-card [data-act=nav]")).to_have_count(0)
         self.snap("route-address-missing")
         self.p.evaluate("()=>{own()[0].address='示例路 3 号';render()}")
-        expect(self.p.locator(".next [data-act=nav]")).to_have_text("查地址")
+        expect(self.p.locator(".basket-card [data-act=nav]")).to_have_text("查地址")
         self.tap("nav")
         self.assertIn("/search?keyword=示例路 3 号", self.p.evaluate("decodeURIComponent(lastURL)"))
 

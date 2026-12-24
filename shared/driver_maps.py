@@ -57,6 +57,8 @@ def _awaiting_delivery(row):
         row["proof"]
         or row.get("signed")
         or row.get("hasProof")
+        or row.get("later")
+        or row.get("handover")
         or row.get("retakeReason")
         or row.get("proofState") == "retake"
     )
