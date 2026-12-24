@@ -215,10 +215,11 @@ def test_alerts_use_current_dispatch_and_due_date_independent_of_r13_problem_sum
     assert sync._delivery_alerts(current, set(), datetime(2026, 12, 26, 0, 1)) == {"R-DEMO"}
 
 
-@pytest.mark.parametrize("mode", ["送货", "送货（不含上楼）", "派送"])
+@pytest.mark.parametrize("mode", ["送货", "送货（不含上楼）", "送货上楼", "派送"])
 def test_delivery_modes_seen_in_r13_cases_are_checked(mode):
     current = {"R-DEMO": {**source_row(), "dispatchMode": mode}}
     assert sync._delivery_alerts(current, set(), datetime(2026, 12, 25)) == {"R-DEMO"}
+    assert sync._delivery_alerts(current, {"R-DEMO"}, datetime(2026, 12, 25)) == set()
 
 
 @pytest.mark.parametrize("fields", [{"dispatchMode": ""}, {"dispatchMode": "不确定"}, {"isSigns": 1},

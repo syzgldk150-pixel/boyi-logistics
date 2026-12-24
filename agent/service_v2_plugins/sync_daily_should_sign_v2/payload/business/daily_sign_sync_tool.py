@@ -1378,7 +1378,7 @@ def _delivery_alerts(
         mode = clean_text(row.get("dispatchMode"))
         if mode == "自提":
             continue
-        if mode not in {"派送", "送货", "送货（不含上楼）"}:
+        if mode not in {"派送", "送货", "送货（不含上楼）", "送货上楼"}:
             raise DailySignSyncError("SOURCE_FIELD_INVALID", f"R13 第 {index} 行送货方式缺失或无法识别，未更新提醒。")
         if code not in exempt_codes:
             alerts.add(code)

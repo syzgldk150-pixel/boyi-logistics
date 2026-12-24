@@ -227,7 +227,7 @@ def test_daily_sign_registered_problem_port_keeps_station_evidence_and_exact_ron
     handlers = build_daily_sign_port_handlers(
         account_manager=SimpleNamespace(require_active_binding_descriptor=lambda _: {"system": "ronghui"}), tms=tms,
     )
-    context = CoreBrokerInvocationContext(automation_id="isolated", plugin_version="2.2.0",
+    context = CoreBrokerInvocationContext(automation_id="isolated", plugin_version="2.2.1",
         tool_name="daily_sign", operation="daily_sign.port", action="daily_sign_tms.read_problems",
         role="daily_sign_tms", account_ids=("isolated-tms",))
     result = handlers[("daily_sign.port", context.action)](context,
