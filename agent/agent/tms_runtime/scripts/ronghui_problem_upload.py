@@ -14,6 +14,7 @@ import json
 import re
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
+from zoneinfo import ZoneInfo
 
 
 BASE_URL = "https://tms.ronghuiwl.com"
@@ -28,6 +29,7 @@ PROBLEM_REGISTER_QUERY_MENU_TEXT = "登记问题件查询"
 PROBLEM_REGISTER_QUERY_CALL_ID = "FIND_PROBLEM_REGISTER_LIST"
 AUTHORITATIVE_PAGE_SIZE = 100
 AUTHORITATIVE_MAX_ROWS = 1000
+REGISTER_HISTORY_DAYS = 30
 
 
 class ProblemWriteRejected(RuntimeError):
@@ -388,6 +390,7 @@ def query_registered_problem_items(
     bill_code: str,
     login_context: dict[str, str],
     page_context: dict[str, str] | None = None,
+    registered_range: tuple[dt.date, dt.date] | None = None,
 ) -> list[dict[str, Any]]:
     """Query the real registered-problem list for one exact bill code."""
 
@@ -397,13 +400,74 @@ def query_registered_problem_items(
         raise ValueError("登记问题件查询缺少运单号")
     if not login_site_code:
         raise RuntimeError("登记问题件查询缺少登录网点编号")
-    query_context = page_context or resolve_registered_problem_query_context(session)
+    data = {"BILL_CODE": bill_code, "LOGIN_SITE_CODE": login_site_code}
+    if registered_range is not None:
+        start, end = registered_range
+        data["REGISTER_DATE"] = json.dumps(
+            {"start": f"{start:%Y/%m/%d} 00:00:00", "end": f"{end:%Y/%m/%d} 23:59:59"},
+            separators=(",", ":"),
+        )
     return query_page_rows(
         session,
         call_id=PROBLEM_REGISTER_QUERY_CALL_ID,
-        data={"BILL_CODE": bill_code, "LOGIN_SITE_CODE": login_site_code},
-        page_context=query_context,
+        data=data,
+        page_context=page_context or resolve_registered_problem_query_context(session),
     )
+
+
+def _require_registered_fields(row: dict[str, Any]) -> None:
+    missing = [field for field in _PROBLEM_REQUIRED_NONEMPTY_FIELDS if not _clean_text(row.get(field))]
+    if missing:
+        raise RuntimeError(f"问题件权威列表缺少关键字段: {', '.join(missing)}")
+
+
+def bill_open_day(bill_info: dict[str, Any]) -> dt.date:
+    """The exact waybill's registration time on the Ronghui business clock."""
+    value = _clean_text(bill_info.get("REGISTER_DATE"))
+    try:
+        return dt.datetime.strptime(value, "%Y-%m-%d %H:%M:%S").date()
+    except ValueError as exc:
+        raise RuntimeError("融辉运单开单时间缺失或无效") from exc
+
+
+def query_registered_problem_history(
+    session: Any,
+    *,
+    bill_code: str,
+    login_context: dict[str, str],
+    opened_on: dt.date,
+    page_context: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Read disjoint windows back to opening, including manually posted items.
+
+    Without REGISTER_DATE the platform can omit older rows. Keep duplicate
+    identities across windows so the caller can reject ambiguous matches.
+    """
+    today = dt.datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    if type(opened_on) is not dt.date or opened_on > today:
+        raise ValueError("问题件开单日期无效")
+    bill = _clean_text(bill_code)
+    site = _clean_text(login_context.get("site_code"))
+    matches = []
+    end = today
+    while end >= opened_on:
+        start = max(opened_on, end - dt.timedelta(days=REGISTER_HISTORY_DAYS - 1))
+        rows = query_registered_problem_items(
+            session,
+            bill_code=bill,
+            login_context=login_context,
+            page_context=page_context,
+            registered_range=(start, end),
+        )
+        for row in rows:
+            row_bill = _clean_text(row.get("BILL_CODE"))
+            row_site = _clean_text(row.get("REGISTER_SITE_CODE"))
+            if (row_bill and row_bill != bill) or (row_site and row_site != site):
+                continue
+            _require_registered_fields(row)
+            matches.append(row)
+        end = start - dt.timedelta(days=1)
+    return matches
 
 
 def match_unique_registered_problem_item(
@@ -424,9 +488,7 @@ def match_unique_registered_problem_item(
     if not bill_rows:
         raise RuntimeError("问题件权威列表未找到目标运单")
     for row in bill_rows:
-        missing = [field for field in _PROBLEM_REQUIRED_NONEMPTY_FIELDS if not _clean_text(row.get(field))]
-        if missing:
-            raise RuntimeError(f"问题件权威列表缺少关键字段: {', '.join(missing)}")
+        _require_registered_fields(row)
 
     matches = [
         row
@@ -479,13 +541,7 @@ def match_unique_registered_problem_fingerprint(
         if _clean_text(row.get("BILL_CODE")) == expected["bill_code"]
     ]
     for row in bill_rows:
-        missing = [
-            field
-            for field in _PROBLEM_REQUIRED_NONEMPTY_FIELDS
-            if not _clean_text(row.get(field))
-        ]
-        if missing:
-            raise RuntimeError(f"问题件权威列表缺少关键字段: {', '.join(missing)}")
+        _require_registered_fields(row)
     matches = [
         row
         for row in bill_rows
@@ -540,13 +596,7 @@ def find_unique_registered_problem_fingerprint(
         raise RuntimeError("问题件读后结果不是对象列表")
     bill_rows = [row for row in rows if _clean_text(row.get("BILL_CODE")) == bill]
     for row in bill_rows:
-        missing = [
-            field
-            for field in _PROBLEM_REQUIRED_NONEMPTY_FIELDS
-            if not _clean_text(row.get(field))
-        ]
-        if missing:
-            raise RuntimeError(f"问题件权威列表缺少关键字段: {', '.join(missing)}")
+        _require_registered_fields(row)
     matches = [
         row
         for row in bill_rows
@@ -623,11 +673,15 @@ def fetch_guid(session: Any, page_context: dict[str, str]) -> str:
     return guid
 
 
-def fetch_bill_info(session: Any, bill_code: str, page_context: dict[str, str]) -> dict[str, Any]:
+def fetch_bill_info(
+    session: Any, bill_code: str, page_context: dict[str, str], *, require_exact: bool = False,
+) -> dict[str, Any]:
     call_id = "FIND_BILL_BY_BILL_CODE_RH" if bill_code.startswith("H") else "FIND_BILL_BY_BILL_CODE_NEW"
     rows = query_rows(session, call_id, {"BILL_CODE": bill_code}, page_context=page_context)
     if not rows:
         raise RuntimeError("TMS 未查到运单")
+    if require_exact and (len(rows) != 1 or _clean_text(rows[0].get("BILL_CODE")) != bill_code):
+        raise RuntimeError("融辉运单查询未返回唯一匹配的运单")
     return rows[0]
 
 

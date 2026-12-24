@@ -3,12 +3,15 @@
 Only the remote TMS transport/login ports are replaced. Selection, creation,
 fingerprint readback, Broker, receipts and business target guard are real.
 """
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
 import threading
+from unittest.mock import Mock
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -94,7 +97,10 @@ def problem_runtime(direct_repository):  # noqa: F811
                 'site_code': 'ISOLATED-SAME-SITE', 'site_name': '隔离站点', 'emp_code': 'TEST', 'emp_name': '隔离操作员'})
             patch.setattr(remote, 'resolve_problem_page_context', lambda _session: {})
             patch.setattr(remote, 'resolve_registered_problem_query_context', lambda _session: {})
-            patch.setattr(remote, 'fetch_bill_info', lambda *_args: {'SEND_SITE_CODE': 'OTHER', 'SEND_SITE': '隔离其他站'})
+            patch.setattr(remote, 'fetch_bill_info', lambda _session, code, _page, **_kw: {
+                'BILL_CODE': code, 'SEND_SITE_CODE': 'OTHER', 'SEND_SITE': '隔离其他站',
+                'REGISTER_DATE': (datetime.now(ZoneInfo('Asia/Shanghai')) - timedelta(days=8)).strftime('%Y-%m-%d %H:%M:%S'),
+            })
             patch.setattr(remote, 'fetch_guid', lambda *_args: str(uuid4()))
             patch.setattr(remote, 'update_postpone_days', lambda *_args: True)
             patch.setattr(remote, 'query_registered_problem_items', lambda _session, *, bill_code, **_kw:
@@ -195,3 +201,103 @@ def test_partial_batch_does_not_replay_verified_item_or_uncertain_tail(problem_r
     record_property('round', round_index)
     record_property('actual_external_rows', 2)
     record_property('actual_create_calls', 2)
+
+
+def _saved_bills(calls):
+    return [call['operations'][0]['data'][0]['BILL_CODE'] for call in calls if 'operations' in call]
+
+
+@pytest.mark.parametrize('days_ago', [6, 45])
+def test_self_pickup_skips_old_registration_and_uploads_remaining_bills(problem_runtime, monkeypatch, days_ago):
+    host, runtime, sheets, boundary, primary, _, _ = problem_runtime
+    bills = [f'R_PRIOR_REGISTERED_{days_ago}', f'R_AFTER_PRIOR_A_{days_ago}', f'R_AFTER_PRIOR_B_{days_ago}']
+    sheets.rows = [sheets.rows[0], [bills[0], '合成配件', '自提', '1', '邵阳大祥S站', '1']]
+    boundary.mode = 'normal'
+    first = execute(host, runtime, primary, bills[0])
+    assert first['status'] == 'COMPLETED', first
+    stored, = [row for row in boundary.rows if row['BILL_CODE'] == bills[0]]
+    prior = datetime.now(ZoneInfo('Asia/Shanghai')).date() - timedelta(days=days_ago)
+    bill_info = remote.fetch_bill_info
+
+    def historical_bill(session, code, page, **kwargs):
+        info = bill_info(session, code, page, **kwargs)
+        if code == bills[0]:
+            info['REGISTER_DATE'] = f'{prior} 08:00:00'
+        return info
+
+    monkeypatch.setattr(remote, 'fetch_bill_info', historical_bill)
+    stored['REGISTER_DATE'] = stored['REGISTER_SAVE_DATE'] = f'{prior} 13:30:50'
+
+    # The original page omits this older registration unless REGISTER_DATE covers its day.
+    query = remote.query_registered_problem_items
+    historical_reads = []
+
+    def dated_query(session, *, bill_code, registered_range=None, **kwargs):
+        if bill_code == bills[0]:
+            if not registered_range or not registered_range[0] <= prior <= registered_range[1]:
+                return []
+            historical_reads.append(registered_range)
+        return query(session, bill_code=bill_code, registered_range=registered_range, **kwargs)
+
+    monkeypatch.setattr(remote, 'query_registered_problem_items', dated_query)
+    postpone = Mock(return_value=True)
+    monkeypatch.setattr(remote, 'update_postpone_days', postpone)
+    sheets.rows = [*sheets.rows, [bills[1], '合成配件', '自提', '2', '邵阳大祥S站', '2'],
+                   [bills[2], '合成配件', '自提', '3', '邵阳自提部', '3']]
+    start = len(boundary.calls)
+    result = execute(host, runtime, primary, bills)
+
+    assert result['status'] == 'COMPLETED', result
+    assert result['result']['data']['item_results'] == [
+        {'bill_code': bills[0], 'status': 'skipped'},
+        {'bill_code': bills[1], 'status': 'uploaded'},
+        {'bill_code': bills[2], 'status': 'uploaded'},
+    ]
+    assert len(historical_reads) >= 2  # Deduplication and independent verification.
+    assert _saved_bills(boundary.calls[start:]) == bills[1:]
+    assert [call.args[1] for call in postpone.call_args_list] == bills[1:]
+    assert [row['BILL_CODE'] for row in boundary.rows if row['BILL_CODE'] in bills] == bills
+
+
+def test_self_pickup_reports_unknown_middle_and_unattempted_tail_without_replay(problem_runtime, monkeypatch):
+    host, runtime, sheets, boundary, primary, alias, _ = problem_runtime
+    bills = ['R_BEFORE_UNKNOWN', 'R_MIDDLE_UNKNOWN', 'R_AFTER_UNKNOWN']
+    sheets.rows = [sheets.rows[0], *[[bill, '合成配件', '自提', '1', '邵阳大祥S站', '1'] for bill in bills]]
+    boundary.mode = 'normal'
+    monkeypatch.setitem(boundary.bill_modes, bills[1], 'unresolved')
+    start = len(boundary.calls)
+    result = execute(host, runtime, primary, bills)
+
+    assert result['status'] == 'WRITE_OUTCOME_UNKNOWN', result
+    assert result['result']['data']['item_results'] == [
+        {'bill_code': bills[0], 'status': 'uploaded'},
+        {'bill_code': bills[1], 'status': 'unknown'},
+        {'bill_code': bills[2], 'status': 'not_attempted'},
+    ]
+    assert _saved_bills(boundary.calls[start:]) == bills[:2]
+    retry = execute(host, runtime, alias, bills)
+    assert retry['status'] == 'WRITE_OUTCOME_UNKNOWN', retry
+    assert _saved_bills(boundary.calls[start:]) == bills[:2]
+    assert [row['BILL_CODE'] for row in boundary.rows if row['BILL_CODE'] in bills] == bills[:1]
+
+
+def test_self_pickup_existing_registration_must_stay_visible_before_skip(problem_runtime, monkeypatch):
+    host, runtime, sheets, boundary, primary, _, _ = problem_runtime
+    bill = 'R_PRIOR_MISSING'
+    sheets.rows = [sheets.rows[0], [bill, '合成配件', '自提', '1', '邵阳大祥S站', '1']]
+    boundary.mode = 'normal'
+    assert execute(host, runtime, primary, bill)['status'] == 'COMPLETED'
+    start = len(boundary.calls)
+    query = remote.query_registered_problem_items
+    reads = 0
+
+    def disappear(session, **kwargs):
+        nonlocal reads
+        reads += 1
+        return query(session, **kwargs) if reads == 1 else []
+
+    monkeypatch.setattr(remote, 'query_registered_problem_items', disappear)
+    result = execute(host, runtime, primary, bill)
+    assert result['status'] == 'WRITE_OUTCOME_UNKNOWN'
+    assert result['result']['data']['item_results'] == [{'bill_code': bill, 'status': 'unknown'}]
+    assert _saved_bills(boundary.calls[start:]) == []

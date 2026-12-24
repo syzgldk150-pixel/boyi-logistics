@@ -411,6 +411,26 @@ def _login_session(descriptor: Mapping[str, Any]) -> Any:
     return session
 
 
+def _registered_match(session, descriptor, plan, login, page, *, opened_on=None):
+    """Use the same authoritative scope for preflight, deduplication and verification."""
+    from agent.tms_runtime.scripts import ronghui_problem_upload as problem
+
+    query = dict(bill_code=str(plan["bill_code"]), login_context=login, page_context=page)
+    if descriptor.get("self_pickup"):
+        rows = problem.query_registered_problem_history(
+            session, **query, opened_on=opened_on,
+        )
+    else:
+        rows = problem.query_registered_problem_items(session, **query)
+    return problem.find_unique_registered_problem_fingerprint(
+        rows,
+        bill_code=str(plan["bill_code"]),
+        problem_type=str(plan["problem_type"]),
+        problem_owner_type=str(plan["problem_owner_type"]),
+        problem_cause_sha256=str(plan["problem_cause_sha256"]),
+    )
+
+
 def _problem_query(
     descriptor: Mapping[str, Any],
     plan: Mapping[str, Any],
@@ -420,36 +440,20 @@ def _problem_query(
     session = _login_session(descriptor)
     try:
         login_context = problem.fetch_login_context(session)
-        page_context = problem.resolve_problem_page_context(session)
         query_context = problem.resolve_registered_problem_query_context(session)
-        bill_info = problem.fetch_bill_info(
-            session,
-            str(plan["bill_code"]),
-            page_context,
-        )
-        notice_code, notice_name = problem.resolve_notice_site(
-            bill_info,
-            login_context,
-        )
-        if (
-            not notice_code
-            or not notice_name
-            or notice_code == str(login_context.get("site_code") or "").strip()
-        ):
-            raise RuntimeError("notice site is invalid")
-        rows = problem.query_registered_problem_items(
-            session,
-            bill_code=str(plan["bill_code"]),
-            login_context=login_context,
-            page_context=query_context,
-        )
-        existing = problem.find_unique_registered_problem_fingerprint(
-            rows,
-            bill_code=str(plan["bill_code"]),
-            problem_type=str(plan["problem_type"]),
-            problem_owner_type=str(plan["problem_owner_type"]),
-            problem_cause_sha256=str(plan["problem_cause_sha256"]),
-        )
+        page_context = problem.resolve_problem_page_context(session)
+        pickup = descriptor.get("self_pickup") is True
+        bill_info = problem.fetch_bill_info(session, str(plan["bill_code"]), page_context, require_exact=pickup)
+        opened_on = problem.bill_open_day(bill_info) if pickup else None
+        existing = _registered_match(session, descriptor, plan, login_context, query_context, opened_on=opened_on)
+        if existing is None or not pickup:
+            notice_code, notice_name = problem.resolve_notice_site(bill_info, login_context)
+            if (
+                not notice_code
+                or not notice_name
+                or notice_code == str(login_context.get("site_code") or "").strip()
+            ):
+                raise RuntimeError("notice site is invalid")
     except PluginExecutionError:
         raise
     except Exception as exc:
@@ -457,7 +461,7 @@ def _problem_query(
             "Ronghui problem preflight source is invalid",
             "BROKER_SOURCE_INVALID",
         ) from exc
-    return {"ready": True, "existing": existing}
+    return {"ready": True, "existing": existing, "opened_on": opened_on}
 
 
 def _problem_create(
@@ -465,6 +469,7 @@ def _problem_create(
     plan: Mapping[str, Any],
 ) -> Mapping[str, Any]:
     from agent.tms_runtime.scripts import ronghui_problem_upload as problem
+
     from shared.problem_write_intents import ProblemWriteIntents, UnresolvedProblemWrite, problem_target
     from tools.phase7_mysql_store import _connect
 
@@ -473,28 +478,22 @@ def _problem_create(
     target = attempt = None
     try:
         login_context = problem.fetch_login_context(session)
-        page_context = problem.resolve_problem_page_context(session)
         query_context = problem.resolve_registered_problem_query_context(session)
-        rows = problem.query_registered_problem_items(
-            session,
-            bill_code=str(plan["bill_code"]),
-            login_context=login_context,
-            page_context=query_context,
+        existing = _registered_match(
+            session, descriptor, plan, login_context, query_context, opened_on=plan.get("opened_on"),
         )
-        existing = problem.find_unique_registered_problem_fingerprint(
-            rows,
-            bill_code=str(plan["bill_code"]),
-            problem_type=str(plan["problem_type"]),
-            problem_owner_type=str(plan["problem_owner_type"]),
-            problem_cause_sha256=str(plan["problem_cause_sha256"]),
-        )
+        expected_id = plan.get("existing_external_id")
+        if expected_id and (existing is None or existing["external_id"] != expected_id):
+            raise _error("Previously observed registration changed", "WRITE_OUTCOME_UNKNOWN")
         if existing is not None:
             return {
                 **existing,
+                "reused": True,
                 "saved": True,
                 "verified": True,
                 "postpone_updated": False,
             }
+        page_context = problem.resolve_problem_page_context(session)
         target = problem_target(login_context.get('site_code'), plan)
         attempt = intents.reserve(target)
         result = problem.upload_problem_item(
@@ -558,16 +557,26 @@ def _problem_verify(
     try:
         login_context = problem.fetch_login_context(session)
         query_context = problem.resolve_registered_problem_query_context(session)
-        proof = problem.verify_registered_problem_fingerprint(
-            session,
-            bill_code=str(plan["bill_code"]),
-            external_id=str(plan["external_id"]),
-            problem_type=str(plan["problem_type"]),
-            problem_owner_type=str(plan["problem_owner_type"]),
-            problem_cause_sha256=str(plan["problem_cause_sha256"]),
-            login_context=login_context,
-            page_context=query_context,
-        )
+        if descriptor.get("self_pickup"):
+            bill_info = problem.fetch_bill_info(
+                session, str(plan["bill_code"]), problem.resolve_problem_page_context(session), require_exact=True,
+            )
+            proof = _registered_match(
+                session, descriptor, plan, login_context, query_context, opened_on=problem.bill_open_day(bill_info),
+            )
+            if proof is None or proof["external_id"] != plan["external_id"]:
+                raise RuntimeError("Ronghui registration did not match creation")
+        else:
+            proof = problem.verify_registered_problem_fingerprint(
+                session,
+                bill_code=str(plan["bill_code"]),
+                external_id=str(plan["external_id"]),
+                problem_type=str(plan["problem_type"]),
+                problem_owner_type=str(plan["problem_owner_type"]),
+                problem_cause_sha256=str(plan["problem_cause_sha256"]),
+                login_context=login_context,
+                page_context=query_context,
+            )
     except Exception as exc:
         raise _error(
             "Ronghui problem authoritative readback failed",

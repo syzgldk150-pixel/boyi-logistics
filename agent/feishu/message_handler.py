@@ -82,6 +82,7 @@ from feishu.selection_preview import (
     selection_confirmation_ttl as _selection_confirmation_ttl,
     selection_preview_ttl as _selection_preview_ttl,
     self_pickup_candidate_lines as _self_pickup_candidate_lines,
+    self_pickup_formal_replies,
     split_candidate_lines as _split_candidate_lines,
     split_selected_lines as _split_selected_lines,
     split_text_chunks as _split_text_chunks,
@@ -499,6 +500,13 @@ async def _invoke_automation_project_and_reply(
             reply_type="scan_preview_ready",
         )
         return result
+    if preview_invocation_id and safe_route_key == FIXED_FEISHU_ROUTE_KEYS["self_pickup_problem_upload"]:
+        feedback = self_pickup_formal_replies(result, (dynamic_inputs or {}).get("selected_bill_codes", []))
+        if feedback is not None:
+            messages, reply_type = feedback
+            for message in messages:
+                await _reply_text(receive_id, message, receive_id_type=receive_id_type, reply_type=reply_type)
+            return result
     reply, reply_type = _automation_result_reply(
         task_name=task_name,
         result=result,

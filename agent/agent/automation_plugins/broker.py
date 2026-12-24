@@ -20,6 +20,7 @@ from typing import Any, AsyncContextManager, Callable, Mapping, Protocol, Sequen
 
 from agent.automation_plugins.errors import PluginExecutionError
 from agent.automation_plugins.host_observation import ServiceInvocationResult
+from agent.automation_plugins.problem_progress import PICKUP_PROGRESS, SelfPickupProgress
 from agent.automation_plugins.host_capability_registry import (
     CapabilityEffect,
     HOST_CAPABILITY_API_VERSION,
@@ -234,6 +235,7 @@ class BrokerGrant:
     execution_resource_keys: tuple[tuple[str, ...], ...] = ()
     execution_action_scopes: Mapping[ActionKey, tuple[LockKey, ...]] = field(default_factory=dict)
     on_completion: Callable[[Callable[[], None]], None] | None = field(default=None, repr=False, compare=False)
+    pickup_progress: SelfPickupProgress | None = field(default=None, repr=False, compare=False)
     # Read-only view of this grant's completed Host calls, for a reviewed
     # primitive that must prove submitted data came from an earlier call.
     host_call_observations: Callable[[], tuple[Mapping[str, Any], ...]] | None = field(
@@ -356,7 +358,13 @@ class LocalBrokerCapabilityIssuer:
         digest = hashlib.sha256(token.encode("ascii")).hexdigest()
         from shared.execution_resource_journal import EXECUTION_RESOURCE_KEYS
 
+        progress = PICKUP_PROGRESS.get()
+        identity = write_attempt_context or {}
         grant = BrokerGrant(
+            pickup_progress=progress if (
+                progress is not None and progress.invocation_id == identity.get("invocation_id")
+                and identity.get("plugin_id") == "self_pickup_problem_upload_v2"
+            ) else None,
             automation_id=str(automation_id),
             plugin_version=str(plugin_version),
             tool_name=str(tool_name),

@@ -14,6 +14,8 @@
 
 ## 直接调用边界
 
+- 自提正式结果由 `selection_preview.self_pickup_formal_replies` 核对本次选择及宿主逐票状态，按确认顺序列出已上传、已登记跳过、待核实、失败及未执行，长消息分段。旧结果没有明细时不推算。
+
 - 自然语言插件请求由 `AgentCore` 按当前插件目录选择并经动作网关核对，`message_handler.py` 把可信请求对象（`ConversationPluginRequest`：目标、已核对的本次输入、是否先确认）交给 `conversation_plugins.py`，经原 Feishu 入口执行并跟随本次结果；需先确认的请求只记入 `_WRITE_CONFIRMATIONS` 并提问，不提交；需他人复核的请求与固定指令的 `AGENT_REVIEW_REQUIRED` 交给 `review_requests.py` 生成复核请求，超级管理员可回复“同意复核/拒绝复核 编号”；固定关键词仍直接路由。扫描确认仅消费明确扫描确认文本，未确认的预览不截获其他自然对话。
 - 固定“统计”及同一宿主解析器接受的无参数统计简称，在分发前规范为插件声明的命令“统计到货数据”；其他固定命令按原文分发。固定命令由 `fixed_entrypoint_router.py` 发往 `../agent/automation_plugins/fixed_entrypoints.py` 指定插件唯一启用的实例，零个或多个都明确拒绝，不能回退或重复执行。
 - 非插件只读文本通过注入的 `AgentCore` 直接 reader 调用；插件文本、菜单和 pending 确认都经注入的 `ServiceV2FeishuDispatcher` 提交服务端 Invocation，`AutomationProjectEntrypoints` 只用于按原事件读取已接受调用的结果。两者都禁止直接调用 `ToolExecutor`、业务脚本或第三方写函数。

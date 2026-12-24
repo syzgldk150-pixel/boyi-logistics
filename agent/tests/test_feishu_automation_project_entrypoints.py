@@ -1687,6 +1687,89 @@ def test_self_pickup_preview_and_confirmation_use_persisted_signed_selection():
     }
 
 
+def _self_pickup_formal_messages(selected, data, status="COMPLETED"):
+    result = {
+        "status": status, "invocation_id": "run-formal", "success": status == "COMPLETED",
+        "error_code": status if status == "WRITE_OUTCOME_UNKNOWN" else None,
+        "result": {"data": data, "meta": {"record_count": len(selected)}},
+    }
+    service = _FakeProjectEntrypoints(results=[result])
+    pending = {
+        "type": "self_pickup_selection_confirmation",
+        "automation_route_key": "builtin.self_pickup_problem_upload",
+        "originator_actor_id": "user-one",
+        "selected_bill_codes": selected,
+        "preview_invocation_id": "11111111-1111-4111-8111-111111111111",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+    }
+    replies = []
+    with (
+        patch("feishu.bot.get_agent_core", return_value=_FakeAgent()),
+        patch.object(message_handler, "_AUTOMATION_PROJECT_ENTRYPOINTS", service),
+        patch.object(message_handler, "get_pending", side_effect=lambda *_: pending or None),
+        patch.object(message_handler, "clear_pending", side_effect=lambda *a, **kw: pending.clear()),
+        patch.object(message_handler, "_reply_text", side_effect=_reply_recorder(replies)),
+    ):
+        _run_verified_text("确认", event_id="test-pickup-confirm")
+    assert len(service.calls) == 1 and not pending
+    assert service.calls[0]["envelope"]["body"] == {"selected_bill_codes": selected}
+    assert replies[0][1]["reply_type"] == "automation_project_started"
+    assert all(len(text.encode("utf-8")) <= message_handler.FEISHU_SAFE_TEXT_BYTES for text, _ in replies)
+    return [text for text, _ in replies[1:]]
+
+
+def test_self_pickup_feedback_skips_existing_and_reports_each_new_write_in_order():
+    bills = ["TEST_OLD", "TEST_NEW_1", "TEST_NEW_2"]
+    rows = [{"bill_code": bill, "status": "uploaded" if i else "skipped"} for i, bill in enumerate(bills)]
+    messages = _self_pickup_formal_messages(bills, {"item_results": rows})
+    assert len(messages) == 1
+    assert messages[0].splitlines() == [
+        "自提到货问题件共 3 单，新上传 2 单，跳过 1 单。",
+        "TEST_OLD｜已登记，已跳过",
+        "TEST_NEW_1｜已上传并核实",
+        "TEST_NEW_2｜已上传并核实",
+    ]
+
+
+@pytest.mark.parametrize("status, state, label", [
+    ("WRITE_OUTCOME_UNKNOWN", "unknown", "结果待核实"),
+    ("FAILED", "failed", "处理失败"),
+])
+def test_self_pickup_feedback_distinguishes_failure_from_unattempted_bills(status, state, label):
+    bills = ["TEST_DONE", "TEST_STOP", "TEST_LATER"]
+    rows = [{"bill_code": bill, "status": item, "reason": "INTERNAL_ERROR"}
+            for bill, item in zip(bills, ["uploaded", state, "not_attempted"])]
+    message = "\n".join(_self_pickup_formal_messages(bills, {"item_results": rows}, status))
+    assert "新上传 1 单" in message and "未执行 1 单" in message
+    assert "TEST_DONE｜已上传并核实" in message and f"TEST_STOP｜{label}" in message
+    assert "TEST_LATER｜未执行" in message and "INTERNAL_ERROR" not in message
+    assert "已完成" not in message
+    if state == "unknown":
+        assert "避免重复提交" in message and "WRITE_OUTCOME_UNKNOWN" not in message
+
+
+def test_self_pickup_feedback_chunks_all_skipped_and_legacy_results_keep_generic_message():
+    bills = [f"TEST_{n:04d}" for n in range(250)]
+    rows = [{"bill_code": bill, "status": "skipped"} for bill in bills]
+    messages = _self_pickup_formal_messages(bills, {"item_results": rows})
+    assert len(messages) > 1
+    assert "\n".join(messages).splitlines()[1:] == [f"{bill}｜已登记，已跳过" for bill in bills]
+    assert "跳过 250 单" in messages[0] and "新上传" not in messages[0]
+    old = _self_pickup_formal_messages(bills, {"completed_results": []}, "WRITE_OUTCOME_UNKNOWN")
+    assert len(old) == 1 and "避免重复提交" in old[0] and "TEST_" not in old[0]
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [{"bill_code": "TEST_OTHER", "status": "uploaded"}],
+    [{"bill_code": "TEST_ONE", "status": "unknown"}],
+    [{"bill_code": "TEST_ONE", "status": "bogus"}],
+])
+def test_self_pickup_feedback_rejects_inconsistent_or_foreign_results(rows):
+    messages = _self_pickup_formal_messages(["TEST_ONE"], {"item_results": rows})
+    assert "无法核对" in messages[0] and "TEST_" not in messages[0] and "已完成" not in messages[0]
+
+
 def test_split_preview_selection_and_confirmation_use_persisted_signed_selection():
     preview_invocation_id = "22222222-2222-4222-8222-222222222222"
     rows = [

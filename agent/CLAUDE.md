@@ -270,6 +270,8 @@ docs/
 
 ## 分批及有发未到问题件
 
+- 自提到货问题件按绑定网点、运单及完整计划带日期查重。唯一匹配后复核登记编号，跳过保存和顺延，继续下一票。飞书按本次确认顺序反馈每票结果。查询范围与防重要求见[自动化说明](docs/agent_automation/module_overview.md)。
+
 - 飞书文本仅在精确匹配“分批”或自提问题件固定命令时，才经已提交的项目路由（committed project route）执行 `dry_run`，不得调用 `preview_split_pending_problems`、`preview_self_pickup_problems` 或其他 legacy 预览工具。预览完成后必须取得已校验并持久化的 `selection_preview`；“分批问题件”“上报分批差错”“分批差错”和“上传分批/未到问题件”等旧文本只提示发送“分批”，不得执行旧工具或进入 LLM。
 - 只在候选 Invocation 被接受后回复受理文案，再用该次预览结果生成编号列表和选择快照。飞书 pending 只保存 `preview_invocation_id`、原发起人、候选/用户选择和到期时间，不保存账号或客户端指纹；确认与取消都必须精确匹配原发起人。确认时服务端重新加载同一已完成候选 Invocation，恢复受信任的 `preview_fingerprint` 与正式参数。原发起人只能在 15 分钟有效期内确认；自提默认选择全部候选，分批保留序号、多选和区间选择。Console 也只允许从已完成且通过校验的候选 Invocation 勾选子集。Scheduler、LLM 和旧同名工具均不能执行正式上传。
 - 来源资源固定为 `phase7.split_pending_source_sheet`（每日到货表 A:S），目标资源固定为 `phase7.split_pending_target_sheet`（分批及有发未到表 A:S）。

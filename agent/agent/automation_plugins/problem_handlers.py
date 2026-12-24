@@ -202,6 +202,8 @@ def _one_account(
         )
     if not str(descriptor.get("session_profile") or "").strip():
         raise _error("problem account is not authenticated", "BLOCKED_LOGIN")
+    if context.tool_name == _SELF_TOOL:
+        return {**descriptor, "self_pickup": True}
     return descriptor
 
 
@@ -508,7 +510,12 @@ class _ProblemHandlers:
         )
         descriptor = _one_account(context, self._ports)
         plan = _problem_plan_from_query(context, arguments)
-        raw = self._ports.problem_action(descriptor, "query", plan)
+        try:
+            raw = self._ports.problem_action(descriptor, "query", plan)
+        except PluginExecutionError:
+            if context.pickup_progress is not None:
+                context.pickup_progress.failed(plan["bill_code"])
+            raise
         if not isinstance(raw, Mapping) or raw.get("ready") is not True:
             raise _error("Ronghui problem preflight failed", "BROKER_SOURCE_INVALID")
         existing_raw = raw.get("existing")
@@ -517,7 +524,13 @@ class _ProblemHandlers:
             if isinstance(existing_raw, Mapping)
             else None
         )
-        precondition_ref = self._codec.encode(context, "problem-create", plan)
+        bound = dict(plan)
+        if context.tool_name == _SELF_TOOL:
+            if existing is not None:
+                bound["existing_external_id"] = existing["external_id"]
+            if raw.get("opened_on") is not None:
+                bound["opened_on"] = raw["opened_on"]
+        precondition_ref = self._codec.encode(context, "problem-create", bound)
         proof = {
             "bill_code": plan["bill_code"],
             "existing": existing is not None,
@@ -593,15 +606,26 @@ class _ProblemHandlers:
             "problem_type": problem_type,
             "update_postpone_days": update_postpone,
         }
+        existing_id = plan.pop("existing_external_id", None)
+        opened_on = plan.pop("opened_on", None)
         if observed != plan:
             raise _error("problem write plan changed", "BROKER_CURSOR_INVALID")
         self._authorize_capability(descriptor)
         self._mark_write_started(context)
-        raw = self._ports.problem_action(
-            descriptor,
-            "create",
-            {**observed, "problem_cause": cause},
-        )
+        progress = context.pickup_progress
+        if progress is not None:
+            progress.started(bill_code)
+        create_plan = {**observed, "problem_cause": cause}
+        if opened_on is not None:
+            create_plan["opened_on"] = opened_on
+        if existing_id:
+            create_plan["existing_external_id"] = existing_id
+        try:
+            raw = self._ports.problem_action(descriptor, "create", create_plan)
+        except PluginExecutionError as exc:
+            if progress is not None and exc.code == "BROKER_WRITE_FAILED":
+                progress.failed(bill_code)
+            raise
         if (
             not isinstance(raw, Mapping)
             or raw.get("saved") is not True
@@ -613,6 +637,8 @@ class _ProblemHandlers:
                 "WRITE_OUTCOME_UNKNOWN",
             )
         identity = _problem_identity(raw, plan)
+        if progress is not None:
+            progress.created(descriptor["account_id"], identity, reused=raw.get("reused") is True)
         proof = {
             "bill_code": bill_code,
             "external_id_sha256": hashlib.sha256(
@@ -694,6 +720,8 @@ class _ProblemHandlers:
                 "Ronghui problem identity changed",
                 "WRITE_OUTCOME_UNKNOWN",
             )
+        if context.pickup_progress is not None:
+            context.pickup_progress.verified(descriptor["account_id"], identity)
         proof = {
             "bill_code": plan["bill_code"],
             "external_id_sha256": hashlib.sha256(

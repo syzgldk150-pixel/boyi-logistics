@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from agent.automation_plugins.problem_progress import PICKUP_PROGRESS, SelfPickupProgress
 from agent.orchestration.execution_resources import canonical_resource_write_locks, connector_write_locks, execution_keys_conflict, EXECUTION_ACTION_SCOPES, HOST_OPERATION_RESOURCE_KEYS
 from agent.orchestration.models import OperationType, OrchestrationError
 from shared import read_performance as metrics
@@ -466,6 +467,8 @@ class DirectPluginInvocationService:
         resource_token = EXECUTION_RESOURCE_KEYS.set(keys)
         action_token = EXECUTION_ACTION_SCOPES.set(scopes)
         group = row.get("plugin_id")
+        progress = None
+        progress_token = None
         timer = metrics.PhaseTimer(group if group in _BULK_SYNCS else "other")
         try:
             await self._wait_for_admission(call_id)
@@ -480,6 +483,9 @@ class DirectPluginInvocationService:
             if self._prepare_arguments is not None:
                 arguments = await _preflight_thread(self._prepare_arguments, invocation, capability, arguments)
             timer.next("execute")
+            if group == "self_pickup_problem_upload_v2" and row.get("preview_invocation_id"):
+                progress = SelfPickupProgress(call_id, arguments["selected_bill_codes"])
+                progress_token = PICKUP_PROGRESS.set(progress)
             raw = await self.executor.execute(capability, arguments, trusted_invocation_context={"invocation_id": call_id, "_automation_project_invocation": invocation.to_dict()})
             timer.next("verify")
             request = InvocationVerificationRequest(str(capability["name"]), arguments, OperationType(str(capability["operation_type"])))
@@ -487,6 +493,8 @@ class DirectPluginInvocationService:
             outcome = await drain_future(verification, preserve_result=True)
             timer.next("settle")
             result = outcome.result.to_dict() if outcome.result is not None else dict(raw)
+            if progress is not None:
+                result = progress.attach(result)
             async def finish():
                 current = await asyncio.to_thread(self.repository.get, call_id)
                 if (current is None or current.get('owner_id') != self.owner_id
@@ -502,11 +510,14 @@ class DirectPluginInvocationService:
             cancelled = isinstance(exc, asyncio.CancelledError)
             def settle_failure(error=exc):
                 unknown = self.repository.has_started_write(call_id)
-                self.repository.update(call_id, status="WRITE_OUTCOME_UNKNOWN" if unknown else "CANCELLED" if cancelled else "FAILED", error_code="WRITE_OUTCOME_UNKNOWN" if unknown else "CANCELLED" if cancelled else getattr(error, "code", type(error).__name__.upper()), error_summary="执行已停止，已发出的写入结果尚未确认" if unknown else "本次执行已取消" if cancelled else redact_text(error))
+                details = progress.attach({}) if progress is not None else None
+                self.repository.update(call_id, result=details, status="WRITE_OUTCOME_UNKNOWN" if unknown else "CANCELLED" if cancelled else "FAILED", error_code="WRITE_OUTCOME_UNKNOWN" if unknown else "CANCELLED" if cancelled else getattr(error, "code", type(error).__name__.upper()), error_summary="执行已停止，已发出的写入结果尚未确认" if unknown else "本次执行已取消" if cancelled else redact_text(error))
             # A waiter can observe cancel_requested before cancel() delivers
             # Task.cancel(). Drain its entire settlement before releasing it.
             await _preflight_thread(settle_failure)
         finally:
+            if progress_token is not None:
+                PICKUP_PROGRESS.reset(progress_token)
             EXECUTION_ACTION_SCOPES.reset(action_token)
             EXECUTION_RESOURCE_KEYS.reset(resource_token)
             with self._lock:

@@ -28,6 +28,7 @@ from agent.automation_plugins.connector_registry import (
     ConnectorResourceBindingRef,
 )
 from agent.automation_plugins.errors import PluginExecutionError
+from agent.automation_plugins.problem_progress import SelfPickupProgress
 from agent.automation_plugins.host_capability_registry import (
     HOST_CAPABILITY_API_VERSION,
     MULTI_ACCOUNT_CAPABILITIES,
@@ -132,6 +133,7 @@ class CoreBrokerInvocationContext:
     generation: int = 0
     write_attempt_identity: Mapping[str, object] = field(default_factory=dict, repr=False)
     on_completion: Callable[[Callable[[], None]], None] | None = field(default=None, repr=False, compare=False)
+    pickup_progress: SelfPickupProgress | None = field(default=None, repr=False, compare=False)
     # Completed Host calls of the same invocation (results as returned to the
     # plugin); absent outside a Broker grant.
     host_call_observations: Callable[[], tuple[Mapping[str, Any], ...]] | None = field(
@@ -701,6 +703,7 @@ class RegisteredCoreAutomationBrokerAdapter:
         context = CoreBrokerInvocationContext(
             automation_id=grant.automation_id,
             on_completion=grant.on_completion,
+            pickup_progress=grant.pickup_progress,
             host_call_observations=getattr(grant, "host_call_observations", None),
             plugin_version=grant.plugin_version,
             tool_name=grant.tool_name,

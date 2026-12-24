@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
@@ -236,6 +237,60 @@ def self_pickup_candidate_lines(
     else:
         lines.append("回复“确认”上传全部候选，回复“取消”放弃；15 分钟内有效。")
     return lines
+
+
+_SELF_PICKUP_LABELS = {
+    "uploaded": ("新上传", "已上传并核实"),
+    "skipped": ("跳过", "已登记，已跳过"),
+    "unknown": ("待核实", "结果待核实"),
+    "failed": ("失败", "处理失败"),
+    "not_attempted": ("未执行", "未执行"),
+}
+
+
+def self_pickup_formal_replies(result: dict[str, Any], selected: list[str]) -> tuple[list[str], str] | None:
+    """Report only host-confirmed outcomes for the exact selection in this request."""
+    payload = result.get("result")
+    data = payload.get("data") if isinstance(payload, dict) else result.get("output")
+    if not isinstance(data, dict) or "item_results" not in data:
+        return None  # Preserve the normal task message for older results and pre-execution errors.
+    rows = data["item_results"]
+    status = result.get("status")
+    invalid = (["自提到货问题件逐单结果无法核对，请查看本次执行记录，避免重复提交。"],
+               "self_pickup_result_invalid")
+    if (
+        not isinstance(rows, list) or not isinstance(selected, list) or not selected or len(rows) != len(selected)
+        or any(not isinstance(bill, str) or not re.fullmatch(r"\S{1,128}", bill) for bill in selected)
+        or len(set(selected)) != len(selected)
+        or status not in {"COMPLETED", "FAILED", "WRITE_OUTCOME_UNKNOWN", "CANCELLED"}
+    ):
+        return invalid
+    counts: Counter[str] = Counter()
+    details = []
+    for bill, row in zip(selected, rows):
+        if not isinstance(row, dict) or row.get("bill_code") != bill:
+            return invalid
+        state = row.get("status")
+        if not isinstance(state, str) or state not in _SELF_PICKUP_LABELS:
+            return invalid
+        counts[state] += 1
+        details.append(f"{bill}｜{_SELF_PICKUP_LABELS[state][1]}")
+    if status == "COMPLETED" and (result.get("error_code") or counts["uploaded"] + counts["skipped"] != len(selected)):
+        return invalid
+    summary = "，".join(f"{label} {counts[key]} 单" for key, (label, _) in _SELF_PICKUP_LABELS.items() if counts[key])
+    lines = [f"自提到货问题件共 {len(selected)} 单，{summary}。", *details]
+    if counts["unknown"] or status == "WRITE_OUTCOME_UNKNOWN" or result.get("error_code") == "WRITE_OUTCOME_UNKNOWN":
+        lines.append("请核对融辉登记问题件和本次执行记录，避免重复提交。")
+        kind = "automation_project_write_outcome_unknown"
+    elif status == "COMPLETED":
+        kind = "automation_project_completed"
+    elif status == "CANCELLED":
+        lines.append("本次任务已取消。")
+        kind = "automation_project_cancelled"
+    else:
+        lines.append("本次任务未完成，请在自动化页面查看执行记录。")
+        kind = "automation_project_failed"
+    return split_text_chunks(lines), kind
 
 
 def contains_account_override(value: Any) -> bool:
