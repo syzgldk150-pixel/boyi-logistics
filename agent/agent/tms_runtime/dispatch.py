@@ -114,33 +114,6 @@ _SEMAPHORES: dict[str, asyncio.Semaphore] = {
 }
 
 
-def _sanitize_params_for_log(value: Any) -> Any:
-    if isinstance(value, dict):
-        sanitized = {}
-        for key, item in value.items():
-            if str(key).lower() in {
-                "account",
-                "aurora-token",
-                "code",
-                "mobile",
-                "pass",
-                "passwd",
-                "password",
-                "phone",
-                "token",
-                "user",
-                "username",
-                "validatecode",
-            }:
-                sanitized[str(key)] = "***"
-            else:
-                sanitized[str(key)] = _sanitize_params_for_log(item)
-        return sanitized
-    if isinstance(value, list):
-        return [_sanitize_params_for_log(item) for item in value]
-    return value
-
-
 def _load_callable(target: Target) -> Callable[[dict[str, Any]], Any]:
     mod = importlib.import_module(target.module)
     if target.module.startswith(f"{SCRIPTS_PACKAGE}.") and _script_auth_is_stale(mod):
@@ -284,12 +257,7 @@ async def execute_target(name: str, req: TaskRequest, *, wait_for_stop: bool = F
         return 409, {"ok": False, "error_code": "BUSINESS_RESOURCE_BUSY",
                      "error": "当前业务接口正在处理请求，请稍后重新操作。"}
     async with semaphore:
-        logger.info(
-            "tms start %s timeout_sec=%s params=%s",
-            name,
-            req.timeout_sec,
-            _sanitize_params_for_log(req.params),
-        )
+        logger.info("tms start %s timeout_sec=%s", name, req.timeout_sec)
         started = time.time()
         original_page_cancelled = None
         try:

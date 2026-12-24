@@ -5,7 +5,7 @@ tags: [documentation, navigation, authority, lifecycle]
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-20
+updated: 2026-12-24
 ---
 
 # 仓库文档索引
@@ -39,6 +39,7 @@ updated: 2026-12-20
 
 ## 现行权威文档
 
+- [博益物流 MCP](boyi_mcp.md) 与 [三平台页面清点](tms_page_inventory.md)覆盖本机录单交接、运输预检、私网查询及各平台证据缺口。
 - [业务接口与独立插件调用架构](architecture_direct_invocation.md)：双服务、普通业务直接调用、独立插件 Invocation 和维护归属。
 - [当前插件源码、测试与升级入口](../agent/service_v2_plugins/README.md)、[Service V2 平台合同](plugin-platform-v2.md)：现行业务源码、Host 边界、独立 ZIP 与退役发布。
 - [身份权限与统一对话](identity_and_unified_chat.md)：人员与“后台页面/机器人”两组权限、机器人写操作的确认与复核、财务数据可见范围、微信个人号、共用 AI 服务、授权插件执行及当前应签规则。

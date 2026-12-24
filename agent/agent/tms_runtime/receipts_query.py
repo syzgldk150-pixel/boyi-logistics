@@ -14,16 +14,27 @@ from agent.tms_runtime.account_manager import resolve_account_params
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.direct_execution import call_blocking
 from agent.tms_runtime.scripts import receipts_sync
+from agent.tracking_number_validation import validate_tracking_number
+from shared.waybill_codes import is_child_like_tracking
 
 
 def query_receipts(params: dict[str, Any], *, read_source_boundary=None) -> dict[str, Any]:
     allowed = {"platform", "direction", "date_from", "date_to", "q", "receipt_status",
-               "date_type", "code_type", "page", "page_size", "audit_status", "photo_status"}
+               "date_type", "code_type", "page", "page_size", "audit_status", "photo_status", "exact_waybill_no"}
     if set(params) - allowed:
         raise DirectBusinessError("INVALID_RECEIPT_QUERY", "回单查询包含未开放字段。")
     platform, direction = params.get("platform", "all"), params.get("direction", "send")
     if platform not in {"all", "ronghui", "yunda"} or direction not in {"send", "receive"}:
         raise DirectBusinessError("INVALID_RECEIPT_QUERY", "回单平台或方向无效。")
+    # The native q filter can target a receipt instead of a waybill and, on
+    # Yunda, replaces the date range. Apply the exact scope after reading the
+    # complete date range, before deriving totals and page offsets.
+    exact = params.get("exact_waybill_no")
+    if "exact_waybill_no" in params:
+        checked = validate_tracking_number(exact, provider_hint=platform)
+        if (platform == "all" or "q" in params or not checked.ok or checked.tracking_number != exact
+                or (platform == "ronghui" and is_child_like_tracking(exact))):
+            raise DirectBusinessError("INVALID_RECEIPT_QUERY", "精确回单查询需要一个明确平台和有效主单号。")
     try:
         start, end = date.fromisoformat(params["date_from"]), date.fromisoformat(params["date_to"])
         page, page_size = int(params.get("page", 1)), int(params.get("page_size", 50))
@@ -39,6 +50,7 @@ def query_receipts(params: dict[str, Any], *, read_source_boundary=None) -> dict
         source_params = resolve_account_params({}, default_system=provider,
             default_purpose="price" if provider == "ronghui" else "")
         source_params.update(params)
+        source_params.pop("exact_waybill_no", None)
         source_params.update({"platform": provider, "page_size": receipts_sync.DEFAULT_PAGE_SIZE,
                               "max_pages": receipts_sync.DEFAULT_MAX_PAGES})
         try:
@@ -49,7 +61,7 @@ def query_receipts(params: dict[str, Any], *, read_source_boundary=None) -> dict
         except receipts_sync.YundaReceiptQueryError as exc:
             # 2026-12-03：原平台拒绝请求时给出原因，不再变成 500“Internal server error”。
             raise DirectBusinessError("RECEIPT_SOURCE_FAILED", str(exc)) from exc
-        _, _, records, stats, warnings = fetched
+        source, source_direction, records, stats, warnings = fetched
         total = stats.get("total")
         if (warnings or type(total) is not int or total < 0 or stats.get("truncated")
                 or stats.get("fetched") != total or stats.get("attachment_errors", 0)):
@@ -59,6 +71,12 @@ def query_receipts(params: dict[str, Any], *, read_source_boundary=None) -> dict
         keys = [receipts_sync._record_key(record) for record in records]
         if len(keys) != len(set(keys)):
             raise DirectBusinessError("AMBIGUOUS_RECEIPT_ROWS", "原平台返回重复回单身份，未合并或丢弃。")
+        if exact is not None:
+            if (source != provider or source_direction != direction or len(records) != total
+                    or any(row.get("platform") != provider or row.get("direction") != direction
+                           or not row.get("waybill_no") for row in records)):
+                raise DirectBusinessError("INVALID_RECEIPT_ROW", "回单来源或运单身份不完整，无法精确匹配。")
+            records = [row for row in records if row["waybill_no"] == exact]
         return records, {"platform": provider, "direction": direction, **stats}
 
     with ThreadPoolExecutor(max_workers=len(providers)) as pool:

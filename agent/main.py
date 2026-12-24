@@ -46,6 +46,8 @@ from shared.redaction import redact_text
 from shared.contracts import api_failure, api_success
 from agent.tms_runtime.routes import bind_direct_business_service
 from business_composition import build_business_service
+from agent.boyi_mcp.http import PrivateMCP, configure as configure_private_mcp
+from plugin_core_adapters.waybill_query import waybill_connection
 from shared.runtime_events import (
     register_account_session_restored,
     register_finance_alert,
@@ -857,6 +859,12 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     automation_project_policy_service = project_policy_service
     project_policy_service.identity_access = IdentityRepository(orchestration_connections)
     agent_core.identity_access = project_policy_service.identity_access
+    app.state.boyi_mcp = configure_private_mcp(
+        host=os.getenv("BOYI_MCP_HOST", ""), clients=os.getenv("BOYI_MCP_CLIENTS", ""),
+        identities=project_policy_service.identity_access, business=business_service,
+        waybill_connection=waybill_connection,
+    )
+    services.callback(setattr, app.state, "boyi_mcp", None)
     feishu_binding_service = FeishuBindingService(
         repository,
         identity_access=project_policy_service.identity_access,
@@ -1339,6 +1347,7 @@ async def require_internal_api_token(request: Request, call_next):
     return await call_next(request)
 
 
+app.add_middleware(PrivateMCP)
 app.add_middleware(ReadMiddleware)
 app.add_middleware(SlotAdmission)
 
