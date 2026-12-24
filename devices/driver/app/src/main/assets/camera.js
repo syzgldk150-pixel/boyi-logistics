@@ -55,10 +55,34 @@ function exitCamera() {
 function cameraMsg(html) {
   const box=$('#cameraMsg'); if (box) box.innerHTML=html;
 }
-function cameraSummary(r) {
-  return `<div class="camera-order"><div class="row"><b>${esc(r.no)}</b>${btn('cargo','货物详情','link','list',r.no)}</div>
-    <div>${shown(r.recipient)} · ${shown(r.goods)} · ${quantity(r)}</div><div>${esc(r.address)}</div>
-    ${cameraMode==='scan'?releaseButton(r,true):''}</div>`;
+const scanHint='对准主单或子单的一维条码';
+function scanSummary(r,code) {
+  const child=code!==r.no, suffix=phoneSuffix(r);
+  return `<div class="camera-order">
+    <div class="row"><b>${child?'主单':'运单'} ${esc(r.no)}</b>${btn('cargo','详情','link','chevron-right',r.no)}</div>
+    ${child?`<div class="minor">子单 ${esc(code)}</div>`:''}
+    <h3>${esc(r.address||'地址待核')}</h3>
+    <div><b>${shown(r.recipient)}</b>${suffix.length===4?` · 电话尾号 ${suffix}`:''}</div>
+    <div class="minor">${shown(r.goods)} · ${quantity(r)}</div>
+  </div>`;
+}
+function showScanChoice(r) {
+  $('.scan-camera').classList.add('choosing');
+  $('.scan-camera .tip').textContent='核对这票货，接单或跳过后继续扫码';
+  cameraMsg(`${scanSummary(r,shot.choice.code)}${dialSummary(r)}
+    <div class="actions driver-tools scan-actions">
+      ${btn('skipScan','跳过','link quiet','',r.no)}
+      ${poolCallButton(r)}
+      ${btn('scanClaim','接单','brandBtn','package',r.no)}
+    </div>`);
+}
+function finishScan(no,message) {
+  delete shot.choice;
+  ignoredScan=no;blankFrames=0;
+  $('.scan-camera').classList.remove('choosing');
+  $('.scan-camera .tip').textContent=scanHint;
+  cameraMsg(message);
+  $('#scanBtns').innerHTML=scanFooter();
 }
 function scanFooter() {
   const amount=own().filter(r=>!r.signed).length;
@@ -69,11 +93,11 @@ function showCamera() {
   if (proofCamera()) return showProofCamera();
   const scan=cameraMode==='scan',pair=cameraMode==='pair';
   const name=pair?'绑定办公室':'连续扫码';
-  const instruction=pair?'请对准博益后台的绑定码':'对准货物的一维条码，扫完继续下一件';
-  root.innerHTML=`<div class="camera"><header>${btn('exit','返回','link','chevron-left')}<h2>${name}</h2>${local()?tag('体验','warn'):'<span></span>'}</header>
+  const instruction=pair?'请对准博益后台的绑定码':scanHint;
+  root.innerHTML=`<div class="camera${scan?' scan-camera':''}"><header>${btn('exit','返回','link','chevron-left')}<h2>${name}</h2>${local()?tag('体验','warn'):'<span></span>'}</header>
     <p class="tip">${instruction}</p>
     <div class="view ${scan?'line':''}"><video autoplay playsinline muted></video><div class="finder"></div></div>
-    <div class="controls"><div id="cameraMsg" role="status">${pair?'绑定码由后台生成，五分钟有效':'扫码自动接单，扫完查看「已接单」'}</div>
+    <div class="controls"><div id="cameraMsg" role="status">${pair?'绑定码由后台生成，五分钟有效':'扫码后可先打电话，点「接单」才会接单'}</div>
     <div id="permission"></div>
     ${scan?`<div class="actions" id="scanBtns">${scanFooter()}</div>`:''}
     ${local()&&scan?btn('examples','用示例条码练习','link wide','bar-chart-2'):''}</div></div>`;
@@ -97,15 +121,55 @@ async function startLive() {
     $('#permission').innerHTML=`<p>无法打开相机，请允许相机权限并关闭其他拍摄应用。</p>${btn('retry','重试相机','wide','camera')}`;
   }
 }
-async function takeCode(text) {
-  const row=await claim(matchCode(text,state.rows));
-  ignoredScan=row.no;
-  cameraMsg(`<div class="positive">${ico('check-circle')} 接单成功</div>${cameraSummary(row)}`);
-  $('#scanBtns').innerHTML=scanFooter();
+function takeCode(text) {
+  if(cameraMode!=='scan'||shot.choice||shot.review)return;
+  const code=text.trim().toUpperCase(), r=matchCode(code,state.rows);
+  if(!r)throw Error('未匹配到唯一运单，请核对主单号或返回同步清单');
+  checkClaimable(r);
+  // Keep the decision across camera restarts, including a trip to the system dialer.
+  shot.choice={no:r.no,version:r.version,profile:state.profile,code,suffix:phoneSuffix(r)};
+  delete shot.undo;
+  showScanChoice(r);
+}
+function scanCandidate(id) {
+  const choice=shot.choice;
+  const r=choice&&matchCode(choice.code,state.rows);
+  if(cameraMode!=='scan'||locked||!r||choice.profile!==state.profile||choice.no!==id||
+      !matchesTask(choice,r)||choice.suffix!==phoneSuffix(r)||r.owner||delivered(r))
+    throw Error('运单已变化，请跳过并返回同步清单');
+  return r;
+}
+async function changeScan(id,undo=false) {
+  const r=undo?find(id):scanCandidate(id);
+  if(undo&&(cameraMode!=='scan'||locked||!r||shot.undo?.no!==id||
+      shot.undo.profile!==state.profile||shot.undo.stamp!==printStamp(r)))
+    throw Error('货物状态已变，请同步核对');
+  if(syncing)throw Error('正在同步，请稍后再试');
+  try {
+    if(undo) {
+      await releaseOrder(r,shot.undo.stamp);
+      delete shot.undo;
+      finishScan(id,'已取消接单，请扫下一票或手动输入单号');
+      return;
+    }
+    const code=shot.choice.code;
+    const row=await claim(r);
+    shot.undo={no:row.no,stamp:printStamp(row),profile:state.profile};
+    finishScan(row.no,`<div class="row"><div class="positive">${ico('check-circle')} 接单成功</div>
+      ${releaseButton(row,true)}</div>${scanSummary(row,code)}`);
+  } catch(e) {
+    if(cameraMode!=='scan')throw e;
+    // The server may already have applied the write. Do not offer to submit it again.
+    shot={review:true};
+    $('.scan-camera').classList.add('choosing');
+    $('.scan-camera .tip').textContent='请先同步清单，核对这票货的状态';
+    cameraMsg(`<b>${esc(id)} · ${undo?'撤销':'接单'}未确认</b>
+      <p class="warning">${esc(e.message)}</p>${btn('exit','返回同步清单','wide primary','refresh-cw')}`);
+  }
 }
 async function readFrame() {
   const v=$('video');
-  if (scanning||busy||!media||!v||v.readyState<2||sheet.open) {
+  if (scanning||busy||shot.choice||shot.review||!media||!v||v.readyState<2||sheet.open) {
     if (proofCamera() && liveMessage && !freshLive()) {clearLiveCode();cameraMsg(liveHint());}
     return;
   }
@@ -129,7 +193,7 @@ async function readFrame() {
       if (!code.startsWith('BOYI2|')) throw Error('请扫描办公室配对码');
       const result=await request('pair',{qr:code,expected:hasUploads() && !local()?state.profile:''});
       await signedIn(result);
-    } else await takeCode(code);
+    } else takeCode(code);
   } catch(e) {cameraMsg(`<p class="warning">${esc(e.message)}</p>`);}
   finally {scanning=busy=false;}
 }
@@ -140,14 +204,18 @@ async function cameraAction(action,id) {
     case 'retry': await startLive();break;
     case 'examples':
       modal('选择示例条码',state.rows.map(r=>btn('example',tail(r)+' · '+r.address,'wide gap','',r.no)).join(''));break;
+    case 'scanClaim': await changeScan(id);break;
+    case 'skipScan':
+      if(cameraMode==='scan'&&shot.choice?.no===id)finishScan(id,'已跳过，请扫下一票');
+      break;
     case 'typed':
-      modal('输入完整运单号',`<label class="search"><input id="manual" placeholder="主单或子单号" maxlength="40" autocomplete="off"></label>${btn('add','确认接单','wide primary')}`);
+      modal('输入完整运单号',`<label class="search"><input id="manual" placeholder="主单或子单号" maxlength="40" autocomplete="off"></label>${btn('add','查看运单','wide primary')}`);
       $('#manual').focus();break;
     case 'example':
     case 'add': {
       const code=action==='example'?id:$('#manual').value;
       sheet.close();
-      await takeCode(code); break;
+      takeCode(code); break;
     }
     default: if (proofCamera()) await proofAction(action,id);
   }

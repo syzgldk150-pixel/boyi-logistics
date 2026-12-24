@@ -31,7 +31,7 @@ class ProfileTests(unittest.TestCase):
         expect(self.p.locator(".profile-total")).to_have_text("¥33.2175")
         expect(self.p.locator(".profile-pair strong")).to_have_text(["待计算", "¥10.1175"])
         expect(self.p.locator("#transfers")).to_contain_text("无待传记录")
-        expect(self.p.locator(".profile-version")).to_contain_text("2.4.1")
+        expect(self.p.locator(".profile-version")).to_contain_text("2.4.2")
         self.snap("profile-current")
         expect(self.p.locator("[data-act=logout]")).to_be_hidden()
         self.p.locator(".profile-account summary").click()

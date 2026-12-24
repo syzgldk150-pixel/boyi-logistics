@@ -388,9 +388,11 @@ function searchPoolAddress(id) {
   const url=point(head)?`https://uri.amap.com/marker?position=${head.lng},${head.lat}&src=boyi&callnative=1`:amapUrl([head]);
   outside(url,'无法查看地址，请检查高德地图或浏览器');
 }
+function poolCallButton(r) {
+  return phoneSuffix(r).length===4?btn('poolCall','打电话','pool-call','phone',r.no):tag('电话待核','warn');
+}
 function poolBill(r) {
   const suffix=phoneSuffix(r);
-  const call=suffix.length===4?btn('poolCall','打电话','pool-call','phone',r.no):tag('电话待核','warn');
   // Empty COD means no collection. Unknown freight or a failed lookup must remain visible.
   const zero=v=>/^0+(?:\.0+)?$/.test(String(v??'').trim());
   const fee=zero(r.pay)&&(!String(r.cod??'').trim()||zero(r.cod))&&!r.detailError?'':charges(r);
@@ -403,7 +405,7 @@ function poolBill(r) {
         ${suffix.length===4?`<span>电话尾号 ${esc(suffix)}</span>`:''}
         ${btn('cargo','详情','link ticket-info','chevron-right',r.no)}</div>
       ${fee}${detailWarning(r)}
-      <div class="actions driver-tools">${call}${btn('claim','接单','brandBtn','package',r.no)}</div>
+      <div class="actions driver-tools">${poolCallButton(r)}${btn('claim','接单','brandBtn','package',r.no)}</div>
       ${dialSummary(r)}${problemInfo(r)}
     </div></section>`;
 }
@@ -621,6 +623,7 @@ function render(anchor=basketAnchor()) {
 function closeView() {
   if (sheet.open) sheet.close();
   stopLive();
+  if(cameraMode==='scan')shot={};
   preview=''; signImage=''; cameraMode=''; target='';
 }
 function restoreBasket(anchor) {
@@ -686,9 +689,13 @@ async function transact(action,rows,reprint=false,reason='',batch=null) {
   }
   return '';
 }
-async function claim(r) {
+function checkClaimable(r) {
   if (!r) throw Error('待派清单里没有这个条码，请核对');
+  if (delivered(r))throw Error('这票已签收或已提交签收照片');
   if (r.owner) { speak('duplicate');throw Error(mine(r)?'这票已接单':'已被其他司机接单'); }
+}
+async function claim(r) {
+  checkClaimable(r);
   await transact('claim',[r]);
   const accepted=find(r.no);
   if (!accepted || !mine(accepted)) throw Error('接单未确认，请同步后查看');
@@ -740,6 +747,15 @@ function openProof(no) {
   }
   camera('sign',no);
 }
+async function releaseOrder(r,stamp) {
+  if(releaseBlock(r)||stamp!==printStamp(r))throw Error('货物状态已变，请同步核对');
+  const id=r.no;
+  await transact('release',[r]);
+  if(find(id)?.owner==='me')throw Error('撤销未确认，请返回同步清单');
+  if(sheet.open)sheet.close();
+  printPicks.delete(id);road=null;
+  if(order===id){order='';localStorage.removeItem('first');}
+}
 async function handle(action,id,card) {
   const r=find(id);
   if(card&&['photo','issue','release','later','undoLater','nav'].includes(action)&&
@@ -776,7 +792,10 @@ async function handle(action,id,card) {
     case 'pair':
       if (syncing) throw Error('正在同步，请稍后再试');
       camera('pair'); break;
-    case 'poolCall': if(sheet.open)sheet.close();await dialFromPool(r);break;
+    case 'poolCall':
+      if(sheet.open)sheet.close();
+      await dialFromPool(cameraMode==='scan'?scanCandidate(id):r);
+      break;
     case 'claim': {
       if(!r||r.owner||r.signed||tab!=='pool'||!card||card.dataset.bill!==id||card.dataset.version!==String(r.version))
         throw Error('此单已变化，请查看最新清单');
@@ -788,24 +807,20 @@ async function handle(action,id,card) {
     case 'release': {
       const block=releaseBlock(r);
       if(block)throw Error(block+'，暂时不能取消接单');
+      if(cameraMode==='scan') {
+        await changeScan(id,true);
+        break;
+      }
       modal('确认撤销接单？',`<h3>${esc(r.no)}</h3><p>${esc(r.recipient)} · ${esc(r.address)}</p>
         <p>撤销后回到公共待派，其他司机可以接单。${r.print==='waiting'?'同时撤回还在排队的打印任务。':r.print?'请把已打印的纸单交回办公室。':''}</p>
         <div class="actions">${btn('close','保留接单')}${btn('doRelease','确认撤销','primary','',id)}</div>`);
       sheet.querySelector('[data-act=doRelease]').dataset.stamp=printStamp(r);
       break;
     }
-    case 'doRelease': {
-      if(releaseBlock(r)||
-         sheet.querySelector('[data-act=doRelease]')?.dataset.stamp!==printStamp(r))throw Error('货物状态已变，请同步核对');
-      await transact('release',[r]);sheet.close();printPicks.delete(id);road=null;
-      if (order===id) {order='';localStorage.removeItem('first');}
-      if (cameraMode==='scan') {
-        ignoredScan=id;
-        cameraMsg('已取消接单，请扫下一票或手动输入单号');
-        $('#scanBtns').innerHTML=scanFooter();
-      } else {render();flash('已取消接单，货物已回到接单列表');}
+    case 'doRelease':
+      await releaseOrder(r,sheet.querySelector('[data-act=doRelease]')?.dataset.stamp);
+      render();flash('已取消接单，货物已回到接单列表');
       break;
-    }
     case 'cargo': if(r&&(!r.owner||mine(r)))modal('货物信息',info(r));break;
     case 'noPaper':
       if(tab!=='home'||syncing||!r||r.print!=='unknown'||!printAvailable(r)||!inScope(r,scope)||

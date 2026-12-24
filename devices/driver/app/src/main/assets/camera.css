@@ -1,3 +1,22 @@
+.scan-camera.choosing :is(#scanBtns,#permission,[data-act=examples]){display:none}
+.scan-camera .camera-order h3{margin:5px 0;font-size:var(--driver-address);line-height:1.4}
+.scan-camera .camera-order .row b{font-size:17px}
+.scan-camera .controls{padding-top:10px;min-width:0}
+.scan-camera .positive{margin:0}
+.scan-camera .dial-summary{margin:8px 0}
+.scan-camera .scan-actions{grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);margin-top:14px}
+.scan-camera .scan-actions .quiet{padding-inline:7px;border-color:transparent;color:var(--text-secondary)}
+.scan-camera .scan-actions .tag{justify-self:center}
+@media(max-height:700px) and (orientation:portrait){
+  .scan-camera .view{min-height:112px;flex-basis:22vh}
+  .scan-camera .controls{padding:6px 12px calc(10px + env(safe-area-inset-bottom))}
+  .scan-camera .tip{font-size:15px;padding-bottom:6px}
+  .scan-camera .scan-actions{margin-top:8px}
+}
+@media(max-width:359px), (orientation:landscape) and (max-height:500px){
+  .scan-camera .scan-actions{gap:5px}
+  .scan-camera .scan-actions button{font-size:16px;gap:4px;padding-inline:3px}
+}
 .proof-camera .controls{padding:14px 16px calc(12px + env(safe-area-inset-bottom))}
 .proof-camera #cameraMsg,.proof-focus{text-align:center;font-size:18px}
 .proof-camera #cameraMsg .positive{justify-content:center;font-weight:700}

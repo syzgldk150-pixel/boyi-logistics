@@ -134,7 +134,9 @@ async function dialFromPool(r) {
     if(!Array.isArray(reply.recipientDials)||!reply.recipientDials.some(d=>!d.mine&&d.lastId))
       throw Error('拨号记录已变化，请同步清单');
     current.recipientDials=reply.recipientDials;
-    persist();render();
+    persist();
+    if(cameraMode==='scan')showScanChoice(scanCandidate(r.no));
+    else render();
     modal('同事刚点过拨号',`<p>${shown(current.recipient)} · ${esc(current.no)}</p>${dialSummary(current)}
       <p class="minor">请先和同事核对，避免重复联系。拨号记录不代表电话已接通。</p>
       <div class="actions">${btn('close','暂不拨打','primary')}${btn('poolCall','仍要拨打','','phone',r.no)}</div>`);
