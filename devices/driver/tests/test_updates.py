@@ -142,6 +142,28 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.p.evaluate("checks"), 3)
         self.assertEqual(self.p.evaluate("installs.length"), 0)
 
+    def test_pickup_only_offers_updates_when_idle(self):
+        self.office()
+        self.tab("pool")
+        self.p.fill("#query", "配件")
+        self.p.evaluate("sync()")
+        self.p.fill("#query", "")
+        self.p.evaluate("sync()")
+        self.tap("filter", 1)
+        self.p.evaluate("sync()")
+        self.assertEqual(self.p.evaluate("checks"), 0)
+        self.tap("filter")
+        self.p.evaluate("()=>{window.hold=true;return sync()}")
+        self.p.fill("#query", "示例")
+        self.p.evaluate("answer()")
+        expect(self.p.locator("#sheet")).not_to_be_visible()
+        expect(self.p.locator("#query")).to_have_value("示例")
+        self.assertEqual(self.p.evaluate("checks"), 1)
+        self.p.fill("#query", "")
+        self.p.evaluate("()=>{$('#query').blur();window.hold=false;window.scrollTo(0,0);return sync()}")
+        expect(self.p.locator("#appUpdate")).to_be_visible()
+        self.assertEqual(self.p.evaluate("checks"), 2)
+
     def test_update_failure_is_silent_until_manual_check(self):
         self.office()
         self.p.evaluate("()=>{window.outage=true;return sync()}")

@@ -33,41 +33,54 @@ function profileBalance() {
   const t=data.today;
   if (!t) return data.outstanding==null?top('我的账户','查看月账'):
     top('截至本月发生、目前未付','查看月账')+total(feeMoney(data.outstanding));
+  // Empty daily statements have no amounts AND no tickets. Never treat a real zero or an
+  // unresolved amount on a known ticket as an empty statement.
+  if (!t.count&&!t.balanceCount&&!t.pendingCount&&!t.confirmedCount&&!t.pendingMissing&&
+      [t.balance,t.pending,t.delivery].every(value=>value==null||String(value).trim()===''))
+    return top('暂无账单','查看账单');
   return top('可结算余额','查看账单')+total(feeMoney(t.balance,t.balanceCount?'待核':'无数据'))+
     pair(feeMoney(t.pending,t.pendingCount?'待计算':'无数据'),'今日派费',feeMoney(t.delivery,t.confirmedCount?'待核':'无数据'))+
     (t.pendingMissing?`<span class="profile-hint">${t.pendingMissing} 票待计算，暂未计入余额</span>`:'');
 }
 function profileSwitch(action,label,icon,checked) {
   return `<button type="button" class="profile-switch" role="switch" data-act="${action}" aria-checked="${checked}" aria-label="${label}">
-    ${ico(icon)}<span>${label}</span><span class="profile-state">${checked?'已开启':'已关闭'}</span>
+    ${ico(icon,24)}<span>${label}</span><span class="profile-state">${checked?'已开':'已关'}</span>
     <span class="profile-track" aria-hidden="true"></span></button>`;
 }
 function profilePage() {
   const practice=local();
+  const records=pending.length+contacts.length+(state.unmatched?.length||0);
+  const attention=records||(!practice&&networkError);
   const syncTime=state.updated?new Date(state.updated).toLocaleString('zh-CN',{
     month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
   const status=practice?'练习照片只保存在手机，重置后清除。':
-    networkError?esc(networkError):syncTime?'清单上次同步 '+esc(syncTime):'联网后可同步清单和照片';
+    networkError?esc(networkError):syncTime?'清单同步 '+esc(syncTime):'联网后可同步清单和照片';
+  const transfers=`<section class="${attention?'card ':''}profile-transfers" id="transfers">
+    <div class="row"><h2>${ico('upload-cloud',24)}上传记录</h2>${practice?'':btn('refresh','手动同步','link','refresh-cw')}</div>
+    <p class="${!practice&&networkError?'warning':'minor'}">${!practice&&!attention?'无待传记录 · ':''}${status}</p>
+    ${attention?pendingList():''}
+  </section>`;
   return `<div class="row heading profile-heading"><h1>我的</h1>
-    <span>${esc(state.name)} · ${practice?'体验模式':'邵阳大祥S站'}</span></div>
+    <span>${esc(state.name)}${practice?' · 体验模式':''}</span></div>
+    ${attention?transfers:''}
     <button type="button" class="card profile-balance" data-act="account" aria-live="polite">${profileBalance()}</button>
     <section class="card profile-options" aria-label="派送设置">
       ${profileSwitch('voice','语音提示','volume-2',localStorage.getItem('mute')!=='1')}
       ${profileSwitch('continuous','连续拍单','camera',localStorage.getItem('continuous')==='1')}
-      <p class="minor">同一站有多票，保存后接着拍下一票。</p>
+      ${localStorage.getItem('continuous')==='1'?'<p class="minor">仅在「集中拍单」时，保存后接着拍下一票。</p>':''}
+      ${profileSwitch('largeText','大字模式','type',localStorage.getItem('largeText')!=='0')}
     </section>
-    <section class="card profile-transfers" id="transfers">
-      <div class="row"><h2>上传记录</h2>${practice?'':btn('refresh','手动同步','link','refresh-cw')}</div>
-      <p class="${!practice&&networkError?'warning':'minor'}">${status}</p>
-      ${pendingList()}
-    </section>
-    <section class="card profile-options" aria-label="账号设置">
-      ${!practice&&appUpdates.supported()?btn('checkUpdate','检查更新','profile-setting','download-cloud'):''}
+    <section class="card profile-options" aria-label="更多设置">
+      ${attention?'':transfers}
+      ${!practice&&appUpdates.supported()?btn('checkUpdate','检查更新','profile-setting','refresh-cw'):''}
       ${practice?btn('login','账号登录','profile-setting','log-in'):''}
-      ${btn('pair',practice?'扫码绑定办公室':'重新绑定办公室','profile-setting','link-2')}
-      ${practice?btn('reset','重置体验数据','profile-setting','refresh-ccw'):btn('logout','退出账号','profile-setting','log-out')}
+      <details class="profile-account">
+        <summary>${ico('settings',24)}账号设置${ico('chevron-right')}</summary>
+        ${btn('pair',practice?'扫码绑定办公室':'重新绑定办公室','profile-setting','link-2')}
+        ${practice?btn('reset','重置体验数据','profile-setting','refresh-ccw'):btn('logout','退出账号','profile-setting','log-out')}
+      </details>
     </section>
-    <p class="profile-version minor">博益派送 ${esc(window.Driver?.versionName?.()||'2.3.8')} · 内部试用版</p>`;
+    <p class="profile-version minor">博益派送 ${esc(window.Driver?.versionName?.()||'2.4.0')} · 内部试用版</p>`;
 }
 function updateProfileBalance() {
   const button=$('.profile-balance');

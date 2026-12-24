@@ -72,3 +72,24 @@
   .contact-report .actions{margin-top:4px}
   #contact-description{min-height:68px;padding-block:5px}
 }
+
+.proof-camera .tip b{display:block;font-size:var(--driver-address);line-height:1.4}
+.proof-camera .saved-sign,.proof-camera .more-paper{text-align:center;font-weight:650}
+.proof-camera .saved-sign{color:var(--status-success)}
+.proof-camera .more-paper{color:var(--text-secondary)}
+.proof-camera .shutter{padding:3px;min-width:84px;min-height:84px}
+.proof-camera.frozen header{color:var(--text-primary);background:var(--bg-surface)}
+.proof-camera.frozen .proof-summary{padding-block:5px}
+.proof-camera .proof-summary .charges{grid-template-columns:1fr;gap:6px;background:none;padding:0}
+.proof-camera .proof-summary .charge{display:flex;justify-content:space-between;align-items:center;gap:7px;flex-wrap:wrap;padding:6px 0 0;border:0;border-top:1px solid var(--line-default)}
+.proof-camera .proof-submit .brandBtn{padding-inline:6px}
+@media(max-height:690px){
+  .proof-camera .shutterRow{margin:6px 0}
+  .proof-camera .tip b{font-size:20px}
+  .proof-camera .shutter{min-width:76px;min-height:76px;height:76px;width:76px}
+  .proof-camera .sign-hint{min-height:58px}
+  .proof-photos [data-act=retake]{gap:4px;font-size:16px}
+}
+@media(max-width:359px){
+  .proof-camera .proof-submit .brandBtn{font-size:18px;gap:3px}
+}

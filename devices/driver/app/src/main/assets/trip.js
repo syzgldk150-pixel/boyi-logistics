@@ -34,7 +34,7 @@ function phoneOrigin(job) {
     };
     const timer=setTimeout(()=>{
       window.Driver?.cancelLocation?.(id);
-      finish({error:job.pool?'定位超时，请到室外重试，待派顺序未变更':'定位超时，请到室外重试或按当前顺序导航'});
+      finish({error:'定位超时，请到室外重试或按当前顺序导航'});
     },25000);
     if(!window.Driver?.locate)finish({error:'请升级安卓 APP 后使用当前位置'});
     else Driver.locate(id);
@@ -299,9 +299,7 @@ async function tripAction(action,id) {
 }
 sheet.addEventListener('close',()=>{
   if(!sheet.open) {
-    const refresh=tripJob?.pool;
     cancelTripJob();picking=null;
-    if(refresh)render();
   }
 });
 sheet.addEventListener('change',e=>{

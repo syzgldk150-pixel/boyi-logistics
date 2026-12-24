@@ -68,12 +68,19 @@ class ContactTests(unittest.TestCase):
           state.rows[1].phoneHint='';
           go('pool')
         }""")
-        first = self.p.locator(".contact").first
-        expect(first.get_by_role("button", name="拨打 · 尾号 6832")).to_have_attribute("data-act", "poolCall")
-        expect(first.locator("button")).to_have_attribute("data-id", "R00000006832")
+        cards = self.p.locator("#cards .pick-ticket")
+        first = cards.first
+        expect(first).to_contain_text("电话尾号 6832")
+        button = first.get_by_role("button", name="打电话")
+        expect(button).to_have_attribute("data-act", "poolCall")
+        expect(button).to_have_attribute("data-id", "R00000006832")
         expect(first).not_to_contain_text("10000006832")
-        expect(self.p.locator(".contact").nth(1)).to_contain_text("暂无可拨打的电话")
-        expect(self.p.locator(".contact").nth(1).locator("button")).to_have_count(0)
+        expect(cards.nth(1)).to_contain_text("电话待核")
+        expect(cards.nth(1).locator("[data-act=poolCall]")).to_have_count(0)
+        first.locator("[data-act=cargo]").click()
+        expect(self.p.locator("#sheet")).not_to_contain_text("10000006832")
+        expect(self.p.locator("#sheet .sender")).to_have_count(0)
+        self.tap("close")
         self.assertTrue(
             self.p.evaluate("""async()=>{
           const row=state.rows[0];window.Driver={open(){throw Error('unexpected dial')}};
@@ -93,6 +100,17 @@ class ContactTests(unittest.TestCase):
         self.p.set_viewport_size({"width": 320, "height": 568})
         self.assertTrue(self.p.evaluate("sheet.scrollWidth<=sheet.clientWidth"))
         self.snap("contact-options-320")
+
+    def test_delivery_issue_advances_to_next_stop_without_opening_basket(self):
+        self.station()
+        self.p.evaluate("go('home')")
+        self.p.locator(".next [data-act=issue]").click()
+        self.p.get_by_role("button", name="客户拒收", exact=True).click()
+        self.tap("saveReport")
+        self.p.wait_for_function("()=>!sheet.open && !contactSend && uploads.length===1")
+        expect(self.p.locator(".next .current-ticket")).to_have_attribute("data-bill", "R00000002190")
+        expect(self.p.locator(".stats [data-id=check] strong")).to_have_text("1")
+        self.assertEqual(self.p.evaluate("[tab,uploads[0].no]"), ["home", "R00000006832"])
 
     def test_claimed_issue_sends_only_the_selected_ticket_and_preserves_scope(self):
         self.station()

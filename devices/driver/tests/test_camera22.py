@@ -53,7 +53,7 @@ class CameraTests(unittest.TestCase):
             const tick=setInterval(()=>{if(!stream.active)clearInterval(tick);else ctx.fillRect(0,0,1,1)},80);
             return stream;
           };
-          render();
+          go('home');
         }""")
 
     def start(self):
@@ -136,13 +136,47 @@ class CameraTests(unittest.TestCase):
             [["R00000002190", "线下核实", True], ["R00000006832", "本人入户", False]],
         )
 
+    def test_next_stop_photo_stays_on_ticket_and_returns_to_delivery_even_with_continuous_enabled(self):
+        self.p.evaluate("""()=>{
+          localStorage.setItem('continuous','1');
+          const first=find(firstNo),second=find(secondNo);
+          Object.assign(second,{address:first.address,lat:first.lat,lng:first.lng});
+          render();
+        }""")
+        card = self.p.locator('.current-ticket[data-bill="R00000002190"]')
+        expect(card.locator("[data-act=call]")).to_have_text("打电话")
+        card.locator("[data-act=ticketPhoto]").click()
+        self.wait_camera()
+        expect(self.p.locator(".proof-focus")).to_contain_text("2190")
+        self.frame("R00000006832")
+        self.tap("shoot")
+        expect(self.p.locator(".warning")).to_contain_text("拍错运单")
+        expect(self.p.locator("[data-act=accept]")).to_have_count(0)
+        self.tap("retake")
+        self.wait_camera()
+        self.frame("R00000002190")
+        self.tap("shoot")
+        expect(self.p.locator(".proof-summary")).to_contain_text("尾号 2190")
+        self.tap("accept")
+        expect(self.p.locator("nav [aria-current]")).to_have_text("送货")
+        expect(self.p.locator(".current-ticket")).to_have_attribute("data-bill", "R00000006832")
+        self.assertEqual(self.p.evaluate("pending.map(p=>p.no)"), ["R00000002190"])
+        self.assertEqual(self.p.evaluate("localStorage.getItem('continuous')"), "1")
+
+    def test_stale_next_stop_card_cannot_start_camera_or_report(self):
+        for action in ["ticketPhoto", "issue"]:
+            self.p.evaluate("()=>{render();find($('.current-ticket').dataset.bill).version++}")
+            self.tap(action)
+            expect(self.p.locator("#notice")).to_contain_text("派送状态已变化")
+            self.assertTrue(self.p.evaluate("!cameraMode&&!sheet.open&&!pending.length&&!contacts.length"))
+
     def test_claimed_camera_checks_the_selected_order_and_returns_to_filtered_list(self):
         self.p.evaluate("""()=>{
           localStorage.setItem('continuous','1');
           go('basket','pending');
         }""")
         card = self.p.locator('.basket-card[data-bill="R00000006832"]')
-        expect(card.locator("[data-act=photo]")).to_have_text("上传签收单")
+        expect(card.locator("[data-act=photo]")).to_have_text("拍照签收")
         card.locator("[data-act=photo]").click()
         self.wait_camera()
         expect(self.p.locator(".proof-focus")).to_contain_text("6832")
@@ -158,7 +192,7 @@ class CameraTests(unittest.TestCase):
         self.tap("shoot")
         expect(self.p.locator(".proof-summary")).to_contain_text("尾号 6832")
         self.tap("accept")
-        expect(self.p.locator("nav [aria-current]")).to_have_text("已接单")
+        expect(self.p.locator("nav [aria-current]")).to_have_text("送货")
         self.assertEqual(self.p.evaluate("[scope,cameraMode,pending.map(p=>[p.no,p.source,p.manual])]"),
                          ["pending", "", [["R00000006832", "barcode", False]]])
         expect(self.p.locator(".basket-card")).to_have_attribute("data-bill", "R00000002190")

@@ -124,7 +124,7 @@ function routes() {
   const groups=displayRoute();
   const waiting=own().filter(r=>!delivered(r)&&!toRetake(r)&&!canDeliver(r));
   const paused=waiting.length?`<section class="card route-paused">
-    <div class="row"><h2>暂停派送 · ${waiting.length} 票</h2>${btn('details','查看异常','link','chevron-right','check')}</div>
+    <div class="row"><h2>暂停派送 · ${waiting.length} 票</h2>${btn('details','查看需处理','link','chevron-right','check')}</div>
     ${waiting.map(r=>`<div class="row"><span>${esc(r.no)}<br>${esc(r.issue||'件数未齐或待核')}</span>
       ${btn('cargo','查看','link','',r.no)}</div>`).join('')}</section>`:'';
   const located=groups.filter(([r])=>point(r)).length;
@@ -135,7 +135,7 @@ function routes() {
     tripPanel(groups,mode)+heldPanel()+
     groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
     (routeReady().length||waiting.length||trip().back||own().some(laterPhoto)?'':`<section class="card empty"><h2>暂无待送货物</h2>
-      <p>${own().length?'在「已接单」查看派送进度。':'在「待派」接单后可规划路线。'}</p></section>`);
+      <p>${own().length?'点「送货」里的「全部已接」查看进度。':'接单后可以规划路线。'}</p></section>`);
 }
 
 async function routeAction(action,id) {

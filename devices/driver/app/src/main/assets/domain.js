@@ -42,7 +42,7 @@ const point = r => Number.isFinite(r.lng) && Number.isFinite(r.lat) && r.lng > 0
   r.lng <= 180 && r.lat <= 90;
 const hasAddress = r => !!r.address?.trim() && r.address.trim()!=='地址待核';
 const stopAddress = r => hasAddress(r) ? r.address.trim().replace(/\s+/g,' ') : '';
-function stops(rows, first) {
+function groupStops(rows) {
   const groups = new Map();
   for (const r of rows) {
     // Missing addresses must not merge unrelated parcels. Keep building and unit numbers intact.
@@ -63,6 +63,10 @@ function stops(rows, first) {
       [group[0],group[index]]=[group[index],group[0]];
     }
   }
+  return todo;
+}
+function stops(rows, first) {
+  const todo=groupStops(rows);
   let start = todo.findIndex(g => g.some(r => r.no === first));
   if(start<0) start=todo.findIndex(g=>point(g[0]));
   const route = todo.splice(start < 0 ? 0 : start, 1);

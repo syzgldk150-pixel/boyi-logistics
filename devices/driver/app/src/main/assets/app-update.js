@@ -6,8 +6,9 @@ const appUpdates=(()=>{
   let nextCheck=0, session=-1, prompted=0, checking=null, offer=null, installing=false;
   const supported=()=>typeof window.Driver?.versionCode==='function' && typeof Driver.installUpdate==='function';
   const signedIn=()=>initialized&&!locked&&!welcome&&!local()&&supported()&&Driver.hasSession?.(state.profile)!==false;
+  const filteringPool=()=>filter!=='all'||$('#query:focus')||window.scrollY>0;
   const idle=manual=>!document.hidden&&!sheet.open&&!cameraMode&&!contactSend&&!syncing&&
-    (manual||tab==='home'&&!busy&&!networkError&&!state.printChecks?.length);
+    (manual||(tab==='home'||(tab==='pool'&&!query&&!filteringPool()))&&!busy&&!networkError&&!state.printChecks?.length);
   function parseRelease(value) {
     if(value===null)return null;
     const {packageName,versionCode,versionName,size,sha256,notes}=value;

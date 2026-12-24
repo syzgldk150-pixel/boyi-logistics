@@ -45,38 +45,50 @@
 /* The driver's whole balance card opens the existing statement. All settings remain usable while it loads. */
 .profile-heading{gap:12px;margin-bottom:8px}
 .profile-heading h1{flex:none}
-.profile-heading>span{font-size:16px;text-align:right;color:var(--text-secondary)}
-.profile-balance{display:block;width:100%;text-align:left;line-height:1.45;background:var(--brand-red);color:var(--text-on-dark);border-color:transparent}
-.profile-balance:active{background:var(--brand-red-hover)}
-.profile-options button:active{background:var(--bg-selected)}
-.profile-balance .row{flex-wrap:wrap;gap:4px 9px}
-.profile-enter{display:inline-flex;align-items:center;gap:3px;font-weight:550;color:inherit;margin-left:auto}
-.profile-total{display:block;margin:4px 0;font:700 34px/1.35 var(--font-num)}
-.profile-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px;padding-top:10px;border-top:1px solid color-mix(in srgb, currentColor 30%, transparent);font-size:16px;font-weight:500;color:inherit}
-.profile-pair>span+span{padding-left:16px;border-left:1px solid color-mix(in srgb, currentColor 30%, transparent)}
+.profile-heading>span{font-size:18px;text-align:right;font-weight:600}
+.profile-balance{display:block;width:100%;text-align:left;line-height:1.45;background:var(--bg-surface);color:var(--text-primary);min-height:64px}
+.profile-balance:active,.profile-options button:active,.profile-account summary:active{background:var(--bg-selected)}
+.profile-balance .row{flex-wrap:wrap;gap:4px 9px;font-size:19px;font-weight:700}
+.profile-enter{display:inline-flex;align-items:center;gap:3px;font-size:17px;font-weight:600;margin-left:auto}
+.profile-total{display:block;margin:4px 0;font:700 34px/1.25 var(--font-num)}
+.profile-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:10px;padding-top:10px;border-top:1px solid var(--line-default);font-size:17px;font-weight:550}
+.profile-pair>span+span{padding-left:12px;border-left:1px solid var(--line-default)}
 .profile-pair>span:first-child{padding-right:8px}
-.profile-pair strong{display:block;font:650 21px/1.5 var(--font-num);color:inherit}
-.profile-hint{display:block;font-size:15px;color:inherit;margin-top:8px;font-weight:500}
-.profile-options,.profile-transfers{padding-block:4px}
-.profile-options button{display:flex;width:100%;min-height:54px;background:none;border:0;border-radius:0;justify-content:flex-start;padding:8px 0;font-size:18px;gap:12px}
-.profile-options button+button{border-top:1px solid var(--line-default)}
-.profile-options p{margin:0 0 10px 33px}
-.profile-state{color:var(--text-secondary);font-size:15px;font-weight:500;margin-left:auto}
-.profile-track{width:46px;height:27px;border-radius:var(--radius-pill);background:var(--text-muted);padding:3px;flex:none}
-.profile-track:after{content:'';display:block;height:21px;width:21px;border-radius:50%;background:var(--bg-surface)}
+.profile-pair strong{display:block;font:700 22px/1.4 var(--font-num)}
+.profile-hint{display:block;font-size:16px;color:var(--text-secondary);margin-top:8px;font-weight:500}
+.profile-options,.profile-transfers.card{padding-block:3px}
+.profile-options>button,.profile-account>button,.profile-account summary{display:flex;align-items:center;width:100%;min-height:56px;background:none;border:0;border-radius:0;justify-content:flex-start;padding:8px 0;font-size:19px;font-weight:650;gap:12px}
+.profile-options>button:not(:first-child),.profile-account:not(:first-child),.profile-account>button{border-top:1px solid var(--line-default)}
+.profile-options>p{margin:0 0 10px 36px}
+.profile-account summary{cursor:pointer;list-style:none;touch-action:manipulation}
+.profile-account summary::-webkit-details-marker{display:none}
+.profile-account summary:focus-visible{outline:3px solid var(--focus-strong);outline-offset:1px}
+.profile-account summary svg:last-child{margin-left:auto}
+.profile-account[open] summary svg:last-child{transform:rotate(90deg)}
+.profile-setting svg{width:24px;height:24px}
+.profile-state{color:var(--text-secondary);font-size:16px;font-weight:500;margin-left:auto;flex:none}
+.profile-track{width:54px;height:30px;border-radius:var(--radius-pill);background:var(--text-muted);padding:3px;flex:none}
+.profile-track:after{content:'';display:block;height:24px;width:24px;border-radius:50%;background:var(--bg-surface)}
 .profile-switch[aria-checked=true] .profile-track{background:var(--brand-red)}
 .profile-switch[aria-checked=true] .profile-track:after{margin-left:auto}
-.profile-transfers>.row{min-height:48px;flex-wrap:wrap}
-.profile-transfers>p{margin:0 0 8px}
+.profile-transfers>.row{min-height:56px;flex-wrap:wrap}
+.profile-transfers h2{gap:12px}
+.profile-transfers .link{color:var(--brand-red);min-height:52px}
+.profile-transfers>p{margin:0 0 10px}
 .profile-transfers .upload-item:last-child{margin-bottom:10px}
 .profile-version{text-align:center;margin-bottom:0}
 .fee-pair>div:only-child,.fee-ticket .charge:only-child{grid-column:1/-1}
+:root[data-large='true'] :is(.profile-switch,.profile-setting,.profile-account summary,.profile-balance .row,.profile-transfers h2){font-size:21px}
+:root[data-large='true'] :is(.profile-pair,.profile-enter,.profile-transfers .link){font-size:18px}
+:root[data-large='true'] .profile-total{font-size:38px}
+:root[data-large='true'] .profile-pair strong{font-size:24px}
 @media(max-width:359px) {
-  .profile-options button{font-size:17px;gap:7px}
-  .profile-options p{margin-left:28px}
-  .profile-pair strong{font-size:19px}
-  .profile-total{font-size:31px}
-  .profile-enter,.profile-heading>span{font-size:15px}
+  .profile-options>button,.profile-account summary,.profile-account>button,.profile-transfers h2{gap:7px}
+  .profile-options>p{margin-left:31px}
+  .profile-pair>span+span{padding-left:8px}
+  :root[data-large='true'] .profile-pair strong{font-size:21px}
+  :root[data-large='true'] .profile-total{font-size:34px}
+  .profile-transfers .link{gap:4px;padding-inline:0}
 }
 
 /* One trip, with the same stops and tap targets on narrow handsets. */

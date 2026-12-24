@@ -32,7 +32,7 @@ class DeliveryTests(unittest.TestCase):
               """ + handler + """
               return answer(demoOffice);
             }};
-          persist();render();
+          persist();go('home');
         }""")
 
     def test_overdue_only_after_beijing_midnight_even_with_stale_offline_flags(self):
@@ -108,7 +108,7 @@ class DeliveryTests(unittest.TestCase):
         expect(self.p.locator(".stop-ticket").first).to_contain_text("¥120.00")
         expect(self.p.locator(".stop-ticket").last).to_contain_text("待核")
         expect(self.p.locator(".stop-ticket").last).not_to_contain_text("代收货款")
-        expect(self.p.locator(".next [data-act=nav]")).to_be_in_viewport()
+        expect(self.p.locator(".next [data-act=nav]").first).to_be_in_viewport()
         self.assertTrue(self.p.evaluate("""()=>
           $('.stop-ticket .tags').getBoundingClientRect().bottom <= $('nav').getBoundingClientRect().top"""))
         for width in (320, 360, 390, 412):
@@ -149,7 +149,8 @@ class DeliveryTests(unittest.TestCase):
 
     def test_pool_phone_is_one_tap_and_never_claims_prints_or_saves_number(self):
         target = self.pool_phone()
-        expect(target).to_have_text("拨打 · 尾号 2190")
+        expect(target).to_have_text("打电话")
+        expect(self.p.locator(".pick-ticket").filter(has=target)).to_contain_text("电话尾号 2190")
         expect(self.p.locator("#cards .dial-summary")).to_have_count(0)
         self.p.evaluate("state.poolDialProtocol=undefined")
         target.click()
@@ -604,7 +605,8 @@ class DeliveryTests(unittest.TestCase):
         self.p.evaluate("""async()=>{demoOffice.rows=[];await sync()}""")
         expect(self.p.locator("#query")).to_have_value("李经理")
         expect(self.p.locator("[data-act=filter][data-id=all]")).to_have_text("全部 0")
-        expect(self.p.locator("[data-act=sortPool]")).to_be_disabled()
+        expect(self.p.locator("[data-act=sortPool]")).to_have_count(0)
+        expect(self.p.locator(".pool-tools button")).to_have_text("扫码接单")
 
     def test_pool_refresh_on_entry_and_search_sync_failure(self):
         self.station("if(window.disconnected)return answer({error:'网络中断'});")

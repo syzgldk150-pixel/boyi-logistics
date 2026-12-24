@@ -35,7 +35,7 @@ function stopLive() {
 }
 function camera(mode,no='') {
   const order=mode==='sign' && no && find(no);
-  shot=order?{version:order.version,anchor:basketAnchor(no)}:{};
+  shot=order?{version:order.version,anchor:basketAnchor(no)}:{batch:mode==='sign'&&!no};
   announced=ignoredScan='';blankFrames=0;lastRead='';
   backTo=tab;cameraMode=mode;target=no;signImage='';preview='';
   showCamera();
@@ -310,16 +310,19 @@ function showProofCamera() {
   const warning=message=>`<p class="warning" role="status">${esc(message)}</p>`;
   let body;
   if (!preview) {
-    const instruction=ret?(r?.receipt===null?'回单要求待核，有回单请再拍一张':'第 2 张 · 请拍全回单和条码'):'请拍全签收单、条码和客户签名';
+    const step=ret?(r?.receipt===null?'回单要求待核':'第 2 张 · 拍回单'):
+      r?.receipt===true&&!shot.receipt?'第 1 张 · 拍签收单':'拍签收单';
+    const instruction=ret?(r?.receipt===null?'有回单请再拍一张':'拍全回单和条码'):'拍全纸张、条码和客户签名';
     const help=ret && !shot.receipt && r?.receipt===null?btn('noSecond','没有回单，交办公室核实','wide gap'):'';
-    body=`<p class="tip">${instruction}</p>
+    body=`<p class="tip"><b>${step}</b>${instruction}</p>
       <div class="view"><video autoplay playsinline muted></video><div class="finder"></div></div>
       <div class="controls">
-        ${ret&&r?proofFocus(r):''}
+        ${ret&&r?'<div class="saved-sign">签收单已拍好</div>'+proofFocus(r):''}
         <div id="cameraMsg" class="${ret?'':'sign-hint'}" role="status">${liveHint()}</div>
         <div id="permission"></div>
-        <div class="shutterRow">${btn('shoot','拍照','shutter','camera')}</div>
-        ${ret?btn('retake','重拍签收单','link wide','rotate-ccw','sign'):''}${help}
+        ${ret?btn('retake','重拍签收单','link wide','rotate-ccw','sign'):
+          r?.receipt===true&&!shot.receipt?'<div class="more-paper">还要拍 1 张回单</div>':''}
+        <div class="shutterRow">${btn('shoot','拍照','shutter','camera')}</div>${help}
       </div>`;
   } else if (shot.problem) {
     body=`<div class="view"><img alt="待核照片" src="${esc(preview)}"></div>
@@ -440,7 +443,7 @@ async function finishProof(desk,personal) {
   await loadPending();
   window.Driver?.buzz?.();speak('saved');
   returnFromCamera('home');
-  if (backTo==='home' && !desk && localStorage.getItem('continuous')==='1' && ready().length) camera('sign');
+  if (capture.batch && backTo==='home' && !desk && localStorage.getItem('continuous')==='1' && ready().length) camera('sign');
   flash(local()?'体验照片已保存，未上传融辉':manual?'照片已加密保存，联网后交办公室核对':'照片已加密保存，联网后自动上传');
 }
 async function proofAction(action,id) {

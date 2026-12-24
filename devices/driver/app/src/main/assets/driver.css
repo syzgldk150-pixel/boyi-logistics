@@ -94,25 +94,10 @@ p{color:var(--text-secondary);margin:10px 0}
 .actions button{flex:1}
 .pool-tools{margin:0}
 .pool-tools button{font-size:18px;padding-inline:6px}
-.pool-overview{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap;margin:-6px 0 6px;min-height:44px;color:var(--text-secondary);font-size:15px}
-.pool-overview .link{margin-left:auto;color:var(--status-warn-text)}
-.pool-overview strong,.pool-stop h2{color:var(--brand-red)}
-.pool-overview strong{display:flex;align-items:center;gap:6px;font-size:17px}
-.pool-stop .pool-bill+.pool-bill{border-top:1px solid var(--line-default);margin-top:16px;padding-top:16px}
-.pool-stop h3{margin:2px 0 6px}
-.pool-stop .pool-bill>.actions{margin-top:10px}
-.pool-bill .cargo-id{margin-bottom:2px}
-.pool-bill .cargo .charges{margin-top:6px;padding-block:7px}
-.pool-bill .cargo .tags{margin-top:6px}
-.pool-bill .cargo .cargo-goods{margin-top:6px;padding-top:6px}
-.pool-tools+.search{margin-top:8px}
 .pool-search{width:100%;text-align:left;font:inherit;letter-spacing:inherit;justify-content:flex-start;border:0;padding:5px 0;gap:6px;min-height:48px}
 .pool-search span{min-width:0;flex:1}
-.pool-search svg{color:var(--brand-red)}
 .pool-day{margin:14px 2px 9px}
 .pool-day.overdue{color:var(--status-danger)}
-.pool-rest{justify-content:space-between;flex-wrap:wrap;margin:16px 0 10px}
-.pool-unlocated h2,.pool-rest{color:var(--status-warn-text)}
 .actions button:nth-child(2).primary{flex:1.42}
 .empty{text-align:center;padding:26px 17px}
 .empty h2{justify-content:center;margin:10px 0}
@@ -323,3 +308,130 @@ html{scroll-padding-bottom:calc(155px + env(safe-area-inset-bottom))}
 #appUpdate .update-notes{white-space:pre-line;color:var(--text-primary);font-size:17px}
 #appUpdate .brandBtn{flex:1.5;padding-inline:6px}
 #appUpdate progress{width:100%;height:18px;margin-top:16px;accent-color:var(--brand-red)}
+
+/* Driver task pages. Font sizes are independent of the desktop Console. */
+:root {--driver-label:16px;--driver-action:18px;--driver-address:21px;--driver-nav:68px}
+:root[data-large=true] {--driver-label:18px;--driver-action:20px;--driver-address:24px}
+body,.cargo{font-size:var(--driver-label)}
+#root>header{padding-inline:14px;padding-bottom:5px;min-height:56px}
+.brand{font-size:23px;gap:6px}
+.brand img{width:32px;height:32px}
+.sync-now,.station,.mode{font-size:17px;color:var(--text-secondary);font-weight:600}
+.sync-now svg{color:var(--text-primary)}
+header .parent{font-size:var(--driver-action);font-weight:650;padding-left:0}
+main{padding:10px 12px calc(90px + env(safe-area-inset-bottom))}
+.sync:not(.warning){font-size:14px;margin:0 2px 6px;text-align:right}
+.sync.warning{font-size:var(--driver-label);font-weight:600}
+nav{padding:3px 0 calc(4px + env(safe-area-inset-bottom));height:calc(var(--driver-nav) + env(safe-area-inset-bottom))}
+nav button{font-size:var(--driver-label);color:var(--text-nav);font-weight:600;gap:0;min-height:60px}
+nav button[aria-current] span{background:none;color:inherit}
+nav button[aria-current] svg{stroke-width:2.6}
+nav button[aria-current]{font-weight:750}
+h3,.cargo h3,.card h3{font-size:var(--driver-address);line-height:1.34;letter-spacing:0;overflow-wrap:anywhere}
+.card{margin-bottom:12px}
+.link,.check,.trip-option .trip-item,.trip-later{min-height:48px}
+.notice-action{min-height:52px;font-size:var(--driver-label)}
+.dock{bottom:calc(var(--driver-nav) + env(safe-area-inset-bottom));padding-block:7px}
+.dock button,.ticket-actions button{min-height:54px}
+.dock button.primary,.shutter{background:var(--brand-red);color:var(--text-on-dark)}
+button:focus-visible,summary:focus-visible{outline:3px solid var(--focus-strong);outline-offset:1px}
+button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
+:root[data-large=true] :is(.charge span,.contact small,.cargo-metrics small,.basket-facts small,.tag,.minor,.print-state .tag){font-size:16px}
+:root[data-large=true] :is(.proof-summary,.proof-focus,.tip,.live-address,.search input,.ticket-actions button,.trip-option label,.proof-camera #cameraMsg){font-size:18px}
+:root[data-large=true] :is(.ticket-actions .brandBtn,.shutter,.proof-summary .row b,.proof-summary>strong){font-size:21px}
+:root[data-large=true] .charge strong{font-size:23px}
+#sheet button{min-height:50px}
+#sheet .contact-choices button{font-size:var(--driver-label)}
+/* Receiving. The status row and contact actions stay above the expandable history. */
+.pool-tools button{min-height:66px;font-size:var(--driver-label);font-weight:700;gap:7px}
+.pool-tools .brandBtn{font-size:calc(var(--driver-action) + 3px)}
+.pool-tools .brandBtn svg,.sign-ticket svg{width:27px;height:27px}
+.pool-main .search{margin:10px 0 2px}
+.pool-main input{min-height:48px}
+.pool-filters{margin:0 0 8px;gap:2px}
+.pool-filters button{position:relative;border-radius:0;border:0;font-size:var(--driver-label);min-height:51px;font-weight:600;color:var(--text-nav)}
+.pool-filters .active{color:var(--brand-red);background:none;box-shadow:none;font-weight:750}
+.pool-filters .active:after{position:absolute;content:'';bottom:1px;left:25%;right:25%;height:4px;border-radius:3px;background:currentColor}
+.pool-day{font-size:17px;margin:12px 2px 6px;color:var(--text-secondary)}
+.pool-day.overdue{color:var(--brand-red)}
+/* Each ticket already carries its date. */
+#cards>.pool-day.overdue:first-child,#cards>.pool-day:first-child:has(+.pick-ticket .tags .warn){
+  position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);margin:0}
+.pick-ticket.card,.next{padding:12px 14px}
+.pick-head,.pick-id,.ticket-title,.stop-heading,.stop-extras,.work-row{
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px}
+.pick-head{justify-content:space-between;margin-bottom:3px}
+.pick-head>.tag{margin-left:auto}
+.pick-head .tags{margin:0;gap:5px}
+.pick-head .tag,.current-ticket .tag{border-radius:var(--r-small-button);padding:3px 8px;line-height:1.4}
+.pick-head .tag:before,.current-ticket .tag:before{display:none}
+.pick-head .tag.urgent{background:var(--status-warn-soft);color:var(--status-warn-text)}
+.pick-ticket h3{margin-bottom:5px}
+.pool-search{align-items:center;gap:4px;min-height:48px;padding:6px 0}
+.pool-search svg:last-child{align-self:center;color:var(--text-secondary)}
+.ticket-title{font-size:var(--driver-action);font-weight:600;gap:0 10px}
+.ticket-title span{font-weight:550}
+.pick-id{color:var(--text-secondary);font-size:15px;gap:0 8px;font-variant-numeric:tabular-nums}
+.pick-id bdi{font-weight:500}
+.pick-id bdi strong{font-weight:750;color:var(--text-primary);font-size:17px}
+.ticket-info{flex-direction:row-reverse;gap:2px;margin-left:auto;color:var(--text-nav);padding:5px 0;font-size:16px}
+.pick-ticket .charges,.current-ticket .charges{margin:2px 0 9px;padding:7px 0}
+.pick-ticket .charge.zero:only-child{font-size:16px}
+.pick-ticket .charges:has(>.charge.zero:only-child){background:none;padding:0;margin:0 0 9px}
+.pick-ticket .charges .charge.zero:only-child{padding:0;justify-content:flex-start;gap:7px}
+.pick-ticket .charge.zero:only-child strong{font-size:16px}
+.driver-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:3px}
+.driver-tools button,.driver-tools .nav-start,.driver-tools .contact-number{min-height:54px;padding:8px 5px;gap:7px;font-size:var(--driver-action);font-weight:700}
+.driver-tools button:not(.brandBtn){color:var(--text-primary);background:var(--bg-surface);border:1px solid var(--line-group)}
+.driver-tools button:not(.brandBtn) svg{color:var(--brand-red)}
+.pick-ticket .problems{margin:10px 0 -6px}
+.pick-ticket .dial-summary{margin:10px 0 0}
+.pick-ticket .problems summary{font-size:var(--driver-label)}
+.pick-dock:empty{display:none}
+.pick-dock button{color:var(--text-on-dark);background:var(--text-primary);font-size:18px}
+/* Personal work. Keep the stop and its ticket actions together. */
+.home-main{padding-top:5px}
+.shift{flex-wrap:wrap;margin:0 3px 6px;min-height:51px}
+.shift strong{font-size:calc(var(--driver-address) + 2px);color:var(--brand-red)}
+.shift .ticket-info{font-size:var(--driver-label);font-weight:650}
+.stop-heading{justify-content:space-between;margin:-7px 0 2px}
+.stop-heading strong,.next>h2{color:var(--brand-red);font-size:var(--driver-action)}
+.next h3{margin:0 0 9px}
+.next>h2+h3{margin-top:8px}
+.next .tags{margin:8px 0;gap:6px}
+.next .charges{margin:12px 0;padding-block:10px}
+.current-ticket .charge:only-child{background:var(--bg-subtle)}
+.next .sign-ticket{min-height:65px;margin-top:10px;font-size:calc(var(--driver-action) + 3px)}
+.stop-extras{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;margin:6px -6px -7px}
+.stop-extras:empty{display:none}
+.stop-extras button{font-size:var(--driver-label);gap:5px}
+.stop-extras button+button{position:relative}
+.stop-extras button+button:before{content:'';position:absolute;left:0;top:25%;bottom:25%;border-left:1px solid var(--line-group)}
+.work-row{justify-content:flex-start;min-height:60px;font-size:var(--driver-action);margin-bottom:10px;gap:7px;border-radius:var(--r-card);border-color:var(--line-default);box-shadow:var(--shadow)}
+.work-row span{margin-left:auto;font-size:16px;color:var(--text-secondary)}
+.home-main .overview{padding:9px 6px}
+.overview .stats{margin:0}
+.overview .stats strong{font-size:23px}
+.overview .stats button span{font-size:16px}
+.basket-card .ticket-actions .brandBtn{min-height:57px}
+.route-stop .row,.route-sort,.trip-choose,.trip-totals{flex-wrap:wrap}
+.route-stop .link{min-height:48px}
+@media(max-width:369px){
+  :root[data-large=true]{--driver-label:17px;--driver-address:22px;--driver-action:19px}
+  main{padding-inline:9px}
+  #root>header{padding-inline:10px}
+  .brand{font-size:21px}
+  .pool-tools button{min-height:60px}
+  .pool-tools .brandBtn{font-size:21px}
+  .pick-ticket.card,.next{padding:10px 11px}
+  .pick-id{gap:0 6px;font-size:14px}
+  .pick-id bdi{letter-spacing:-.2px}
+  .ticket-info{font-size:15px}
+  .stop-extras .link{font-size:16px;padding-inline:2px}
+  .pool-filters button{font-size:16px}
+  .work-row{font-size:17px;padding-inline:9px;gap:4px}
+  .work-row span{font-size:15px}
+  .overview .stats button span{font-size:15px}
+  .pick-head .tags{gap:3px}
+  .pick-head .tag{padding-inline:5px}
+}
