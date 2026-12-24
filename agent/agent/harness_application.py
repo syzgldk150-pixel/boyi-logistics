@@ -290,17 +290,18 @@ class HarnessConversationService:
         return write
 
     def _record_turn(self, actor: Actor, *, turn_id: str, message: str, started: float,
-                     result: SidecarResult | None, fixed: bool, error_code: str | None) -> None:
+                     result: SidecarResult | None, fixed: bool, error_code: str | None,
+                     attempted_model: str | None = None) -> None:
         """Hand one finished turn to the audit (agent layer P0); never affects the reply."""
         if self._turn_recorder is None:
             return
         try:
             decisions = tuple(getattr(result, "decisions", ()) or ())
             kinds = {item.decision for item in decisions}
-            if error_code:
-                outcome = "ERROR"
-            elif fixed:
+            if fixed:
                 outcome = "FIXED"
+            elif error_code:
+                outcome = "ERROR"
             elif "CONFIRM" in kinds or "REVIEW" in kinds:
                 outcome = "CONFIRM"
             elif any(item.decision == "EXECUTE" and item.action_id.startswith("plugin:") for item in decisions):
@@ -314,12 +315,19 @@ class HarnessConversationService:
             else:
                 outcome = "REPLY"
             turn = self._turn(actor, turn_id=turn_id, message=message, started=started, outcome=outcome,
-                              decisions=decisions, model=getattr(result, "model", None),
+                              decisions=decisions, model=getattr(result, "model", None) or attempted_model,
                               tool_calls=getattr(result, "tool_calls", 0) or 0, error_code=error_code)
             self._turn_recorder.submit(turn, actor=actor)
         except Exception:  # the audit never changes what the person sees
             import logging
             logging.getLogger(__name__).warning("agent turn audit could not be prepared", exc_info=True)
+
+    def record_channel_tracking(self, actor: Actor, *, event_id: str, started: float, success: bool) -> None:
+        """Original Feishu/iLink exact reads bypass send_message. Never store a raw event or ticket."""
+        turn_id = str(uuid.uuid5(_MESSAGE_NAMESPACE, f"direct-tracking:{actor.actor_id}:{event_id}"))
+        self._record_turn(actor, turn_id=turn_id, message="［渠道直达查单］", started=started,
+                          result=SidecarResult("", 1), fixed=True,
+                          error_code=None if success else "FIXED_QUERY_FAILED")
 
     def _chat_actor(self, actor: Actor) -> Actor:
         # Conversation always uses the agent permission set, also from the
@@ -392,6 +400,7 @@ class HarnessConversationService:
         request_id: str,
         message: str,
     ) -> HarnessMessageReceipt:
+        started = time.monotonic()
         bound_actor = self._chat_actor(actor)
         safe_session_id = canonical_uuid(session_id, field_name="session_id")
         safe_request_id = canonical_uuid(request_id, field_name="request_id")
@@ -486,26 +495,30 @@ class HarnessConversationService:
                 )
             )
             sidecar = self._pending_sidecars.get(assistant_id)
-            fixed_result = (SidecarResult("已清空会话。已发起的插件继续执行，结果可在自动化记录中查看。", 0)
-                            if clearing else self._text_queries.reply(bound_actor, message, safe_request_id)
-                            if self._text_queries is not None else None)
-            if sidecar is None and fixed_result is None:
-                sidecar = self._build_sidecar(bound_actor, safe_request_id)
-                bind_context = getattr(sidecar, "bind_query_context", None)
-                if callable(bind_context):
-                    bind_context(self._session_query_context.get(safe_session_id))
-                self._pending_sidecars[assistant_id] = sidecar
-            started = time.monotonic()
             from agent.agent_actions.recorder import AuditUnavailable, pre_write_audit
+            fixed = True
             try:
+                fixed_result = None
+                if clearing:
+                    fixed_result = SidecarResult("已清空会话。已发起的插件继续执行，结果可在自动化记录中查看。", 0)
+                elif self._text_queries is not None and sidecar is None:
+                    fixed_result = self._text_queries.reply(bound_actor, message, safe_request_id)
+                fixed = fixed_result is not None
+                if not fixed and sidecar is None:
+                    sidecar = self._build_sidecar(bound_actor, safe_request_id)
+                    bind_context = getattr(sidecar, "bind_query_context", None)
+                    if callable(bind_context):
+                        bind_context(self._session_query_context.get(safe_session_id))
+                    self._pending_sidecars[assistant_id] = sidecar
                 with pre_write_audit(self._pre_write_writer(bound_actor, turn_id=assistant_id, message=message,
                                                             started=started)):
                     result = fixed_result if fixed_result is not None else sidecar.run(
                         messages=session_with_user.messages,
                         timeout_seconds=self._timeout_seconds,
                     )
-                if (isinstance(result, SidecarResult) and self._turn_recorder is not None
-                        and _hands_writes_to_channel(result)):
+                if not isinstance(result, SidecarResult):
+                    raise _error("Harness sidecar returned an invalid result", "HARNESS_PROTOCOL_INVALID")
+                if self._turn_recorder is not None and _hands_writes_to_channel(result):
                     # Feishu/WeChat run these after this returns: record them first (P1).
                     writer = self._pre_write_writer(bound_actor, turn_id=assistant_id, message=message, started=started)
                     try:
@@ -514,17 +527,18 @@ class HarnessConversationService:
                         raise AuditUnavailable("操作记录暂时无法写入，本次没有执行，请稍后重试。") from exc
             except HarnessError as exc:
                 self._record_turn(bound_actor, turn_id=assistant_id, message=message, started=started,
-                                  result=None, fixed=False, error_code=exc.code)
+                                  result=None, fixed=fixed, error_code=exc.code,
+                                  attempted_model=getattr(sidecar, "attempted_model", None))
                 raise
             except Exception as exc:
+                code = "FIXED_QUERY_FAILED" if fixed else "HARNESS_SIDECAR_FAILED"
                 self._record_turn(bound_actor, turn_id=assistant_id, message=message, started=started,
-                                  result=None, fixed=False, error_code="HARNESS_SIDECAR_FAILED")
-                raise _error("Harness sidecar failed", "HARNESS_SIDECAR_FAILED") from exc
-            if isinstance(result, SidecarResult) and not clearing:
+                                  result=None, fixed=fixed, error_code=code,
+                                  attempted_model=getattr(sidecar, "attempted_model", None))
+                raise _error("固定查询暂时不可用" if fixed else "Harness sidecar failed", code) from exc
+            if not clearing:
                 self._record_turn(bound_actor, turn_id=assistant_id, message=message, started=started,
-                                  result=result, fixed=fixed_result is not None, error_code=None)
-            if not isinstance(result, SidecarResult):
-                raise _error("Harness sidecar returned an invalid result", "HARNESS_PROTOCOL_INVALID")
+                                  result=result, fixed=fixed, error_code=result.audit_error_code)
             assistant_message = HarnessMessage(
                 role="assistant",
                 content=result.content,

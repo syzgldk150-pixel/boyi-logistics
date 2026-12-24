@@ -98,6 +98,24 @@ python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages
 
 签收按单号及凭证版本精确领取，和原有司机任务互斥。原站提交前复核交付范围、放货状态、件数和原图，按需同时上传派方回单。只有原站回读和本地凭证记录都一致才返回 `verified`。任一状态不明、平台异常或涉及收款时交人工，不补跑。未提供独立回单审核、绕过司机凭证或代签能力。
 
+### 私网批量工具
+
+五个批量工具只在私网按清单单独开放。已有单票授权不会自动增加批量权限。每个批量工具同时需要下表列出的单票工具。清单缺依赖会在加载时拒绝。单票原有的账号、人员、门店、证据和资金限制全部保留。
+
+| 工具 | 范围与上限 | 还须授权 |
+|---|---|---|
+| `batch_query_tracking` | 韵达、百世或融辉，同平台最多 10 票 | `query_tracking` |
+| `batch_query_waybill_print_status` | 融辉 10 票 | `query_waybill_print_status` |
+| `batch_inspect_delivery_proof` | 融辉 10 票 | `inspect_delivery_proof` |
+| `batch_print_waybill_once` | 融辉客户联首打 5 票 | `print_waybill_once` 和 `query_waybill_print_status` |
+| `batch_process_delivery_proof` | 融辉司机凭证处理 5 票 | `process_delivery_proof` 和 `inspect_delivery_proof` |
+
+参数为一个 `platform` 和非空 `items` 列表。每项只传 `waybill_no`，处理司机凭证时还必须附该票原查验结果中处于 `ready` 状态的独立 `proof_ref`。先检查整批的格式、重复单号和重复引用，再按顺序逐票重查授权并执行。批量没有整体回滚。前一票已经执行时，不因后续失败撤销或重发。
+
+返回的 `total` 和 `attempted` 分别是总票数和已经尝试的票数，`results` 按原顺序逐票列明情况。整批 `completed` 只表示处理结束，实际业务结果以单票状态为准。`partial` 表示存在阻止或读失败。`stopped` 时按 `stop_reason` 区分权限不可用、等待预算耗尽或结果不明，余票标记 `not_started`。单票查询上限 15 秒，写入预算 60 秒，整批预算 70 秒，剩余不足 15 秒不再启动写入。已经开始的底层操作要等待核验与释放资源，可能超过预算。超时、断线、凭证状态不明或打印待定时只按原单查询和核实，禁止重放整批。
+
+员工微信、飞书与后台助手的[运输快捷查询](identity_and_unified_chat.md#运输快捷查询与耗时)单独按身份校验。聊天中的“打印”“签收”“上传回单”不能启动上述批量工具。
+
 ### 部署配置
 
 1. 按[生产发布手册](../agent/deploy/publish_to_ecs.md)验证依赖、备份和双槽。仅在 Tailscale 接口上配置专用 HTTPS 反向代理，限指定节点和精确路径。代理验证 Host，清除外来转发头并根据真实连接重设 Host、X-Forwarded-For 和 X-Forwarded-Proto。Uvicorn 仅信任回环代理。确认应用看到的都是 HTTPS、真实私网客户端地址和配置的 Host。代理不得记录请求正文、认证头或自动重试。禁止直接开放 Agent 监听端口。
@@ -110,7 +128,7 @@ python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages
 | client_id、peer | 独立小写客户端代号、该设备经过代理验证的 Tailscale IPv4 |
 | account_id、person_id | 博益后台数字账号 ID 和对应人员 UUID，每次查询复核启用状态、绑定和机器人业务查询权限 |
 | sha256、expires | 64 位小写十六进制摘要、含时区的 ISO 8601 到期时间 |
-| platforms、tools | 非空明确清单，平台只用 ronghui、yunda、best。工具仅允许五项预检、四项查询和四项融辉门店工具，不支持通配符 |
+| platforms、tools | 非空明确清单，平台只用 ronghui、yunda、best。工具仅允许五项预检、四项查询、四项融辉门店工具和五项批量工具，不支持通配符 |
 
 ## 验收与未开放范围
 

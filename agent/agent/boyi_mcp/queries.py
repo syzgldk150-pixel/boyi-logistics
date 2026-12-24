@@ -155,7 +155,9 @@ def _scan(row: dict) -> dict:
     return {"time": timestamp, "station": station, "status": _status(row.get("scan_type") or row.get("status"))}
 
 
-def _tracking(data: dict, params: dict) -> dict:
+def project_tracking(data: dict, params: dict) -> dict:
+    """Share the same closed response and exact target checks with chat reads."""
+    _require(isinstance(data, dict) and data.get("ok") is not False and not data.get("error"))
     platform, number = params["provider"], params["tracking_number"]
     _require(data.get("type") == _TRACKING_TYPES[platform] and data.get("tracking_number") == number)
     rows, summary = data.get("route_rows"), data.get("summary")
@@ -197,9 +199,9 @@ def _receipts(data: dict, params: dict) -> dict:
 
 
 def _project(name: str, data: dict, params: dict) -> dict:
-    _require(isinstance(data, dict) and data.get("ok") is not False and not data.get("error"))
     if name == "query_tracking":
-        return _tracking(data, params)
+        return project_tracking(data, params)
+    _require(isinstance(data, dict) and data.get("ok") is not False and not data.get("error"))
     if name == "query_receipts":
         return _receipts(data, params)
     target = {key: params[key] for key in ("platform", "waybill_no")}
@@ -220,7 +222,7 @@ def _project(name: str, data: dict, params: dict) -> dict:
             "receipt_error": "原平台回单图片读取失败。" if failed else None}
 
 
-def _failure(code: Any) -> _QueryError:
+def query_failure(code: Any) -> _QueryError:
     if code in ("AUTH_REQUIRED", "AUTH_PENDING_CODE", "BLOCKED_LOGIN", "ACCOUNT_DISABLED",
                 "ACCOUNT_NOT_FOUND", "ACCOUNT_BINDING_INVALID"):
         return _QueryError("业务账号不可用或需要登录，请在博益后台检查账号及验证状态。")
@@ -233,13 +235,26 @@ def _failure(code: Any) -> _QueryError:
     return _QueryError("原平台或业务服务查询失败，未取得可信结果。")
 
 
+def receipt_params(arguments: dict) -> dict:
+    """Use the same exact, single-platform scope for chat and MCP."""
+    return _params("query_receipts", arguments)
+
+
+def project_receipts(result: Mapping, params: dict) -> dict:
+    if not isinstance(result, Mapping):
+        raise _QueryError("回单查询未返回可信结果。")
+    if result.get("ok") is not True or result.get("error"):
+        raise query_failure(result.get("error_code"))
+    return _project("query_receipts", result.get("data"), params)
+
+
 async def execute(name: str, arguments: dict, *, business, principal: Mapping[str, Any],
                   waybill_connection=None) -> dict:
     """The caller checks live business.query, client access and the bound principal."""
     params = _params(name, arguments)
     if (not isinstance(principal, Mapping) or not principal.get("actor_id")
             or not set(principal.get("roles") or ()) & {"admin", "super_admin"}):
-        raise _failure("TRUSTED_CONSOLE_ACTOR_REQUIRED")
+        raise query_failure("TRUSTED_CONSOLE_ACTOR_REQUIRED")
     try:
         if name == "inspect_print_label":
             if waybill_connection is None:
@@ -250,12 +265,12 @@ async def execute(name: str, arguments: dict, *, business, principal: Mapping[st
                                        request_id=str(uuid4()), timeout_sec=60)
         _require(isinstance(result, dict))
         if result.get("ok") is not True or result.get("error"):
-            raise _failure(result.get("error_code"))
+            raise query_failure(result.get("error_code"))
         return _project(name, result.get("data"), params)
     except _QueryError:
         raise
     except (TimeoutError, asyncio.TimeoutError):
-        raise _failure("QUERY_TIMEOUT") from None
+        raise query_failure("QUERY_TIMEOUT") from None
     except Exception as exc:
         # DirectBusinessError, SQL and upstream exceptions can contain raw data.
-        raise _failure(getattr(exc, "code", None)) from None
+        raise query_failure(getattr(exc, "code", None)) from None

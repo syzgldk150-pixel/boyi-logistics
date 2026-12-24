@@ -4,7 +4,7 @@
 {% block breadcrumb %}智能模型{% endblock %}
 {% block subtitle %}系统设置 / 全局模型配置{% endblock %}
 {% block body_class %}llm-settings-page{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/llm_settings.css?v=20261220-balance">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/llm_settings.css?v=20261224-turns3">{% endblock %}
 {% block page_actions %}{% if is_super_admin %}<a class="ghost-btn" data-console-navigate href="/settings/llm/reviews"><i data-feather="user-check"></i>复核请求</a>{% endif %}{% endblock %}
 
 {% block content %}
@@ -19,6 +19,46 @@
   </section>
 
   <div class="llm-feedback" data-feedback role="status" aria-live="polite" hidden></div>
+
+  {% if is_super_admin %}
+  <section class="llm-section llm-performance" aria-labelledby="performance-title" data-turn-performance>
+    <div class="llm-section-heading">
+      <div>
+        <h2 id="performance-title">快速处理</h2>
+        <p>仅统计已记录的对话。</p>
+      </div>
+      <form class="llm-form llm-performance-filters" data-turn-filters>
+        <label><span>渠道</span>
+          <select name="channel">
+            <option value="all">全部渠道</option>
+            <option value="feishu">飞书</option>
+            <option value="wechat">微信</option>
+            <option value="console">后台助手</option>
+          </select>
+        </label>
+        <label><span>时间范围</span>
+          <select name="hours">
+            {% for hours, label in performance_windows.items() %}<option value="{{ hours }}"{% if hours == '24' %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="ghost-btn"><i data-feather="refresh-cw"></i>刷新统计</button>
+      </form>
+    </div>
+    <p class="llm-performance-scroll">向左滑动表格，查看耗时和错误轮数。</p>
+    <div class="llm-table-wrap" data-scroll-label="对话处理耗时与样本">
+      <table class="llm-table llm-performance-table" aria-labelledby="performance-title">
+        <thead><tr>
+          <th scope="col">处理方式</th><th scope="col">样本（轮）</th><th scope="col">占比</th>
+          <th scope="col">P50<span class="llm-unit">（毫秒）</span></th><th scope="col">P95<span class="llm-unit">（毫秒）</span></th><th scope="col">错误<span class="llm-unit">（轮）</span></th>
+        </tr></thead>
+        <tbody data-turn-rows></tbody>
+      </table>
+    </div>
+    <div role="status" data-turn-status>正在读取对话统计…</div>
+    <p class="llm-performance-note">模型处理按记录的模型名统计，仅凭名称无法判断调用是否完成。逐轮费用不可用。</p>
+    <p class="llm-performance-note">耗时以毫秒计。50% 的对话耗时不超过 P50，95% 不超过 P95。旧版固定处理可能漏计查询耗时。</p>
+  </section>
+  {% endif %}
 
   <section class="llm-section" aria-labelledby="provider-title">
     <div class="llm-section-heading">
@@ -76,4 +116,4 @@
 </div>
 {% endblock %}
 
-{% block scripts %}<script src="/static/llm_settings.js?v=20261220-balance"></script>{% endblock %}
+{% block scripts %}<script src="/static/llm_settings.js?v=20261224-turns"></script>{% endblock %}

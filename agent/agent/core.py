@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import time
 from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
@@ -15,8 +16,9 @@ from agent.llm_client import LLMClient
 from agent.direct_readers import invoke_registered_reader
 from agent.llm_settings import LLMSettingsRepository
 from agent.memory import Memory
-from agent.orchestration.models import Actor
+from agent.orchestration.models import Actor, ActorType
 from agent.tool_registry import ToolRegistry
+from agent.transport_shortcuts import TRACKING_READ_SECONDS
 
 
 logger = logging.getLogger("agent")
@@ -127,12 +129,28 @@ class AgentCore:
 
         direct_runner = self._direct_tool_runners.get(str(tool_name or ""))
         if direct_runner is not None:
-            return await invoke_registered_reader(
-                catalog=self.registry, name=tool_name, arguments=params, handler=direct_runner,
-                actor=actor, source=source, llm_selected=llm_selected, timeout_seconds=timeout_seconds,
-                invocations=self._direct_invocations,
-                identity_access=getattr(self, "identity_access", None),
-            )
+            # Only the channel's original exact lookup carries this event. A
+            # unified chat turn records itself and must never be counted twice.
+            event_id = (execution_context or {}).get("feishu_event_id")
+            direct_tracking = (tool_name == "track_waybill" and source == "feishu" and not llm_selected
+                               and actor is not None and actor.actor_type is ActorType.FEISHU_USER
+                               and isinstance(event_id, str) and bool(event_id))
+            started = time.monotonic()
+            result = None
+            try:
+                result = await invoke_registered_reader(
+                    catalog=self.registry, name=tool_name, arguments=params, handler=direct_runner,
+                    actor=actor, source=source, llm_selected=llm_selected,
+                    timeout_seconds=min(timeout_seconds, TRACKING_READ_SECONDS) if direct_tracking else timeout_seconds,
+                    invocations=self._direct_invocations, identity_access=getattr(self, "identity_access", None),
+                )
+                return result
+            finally:
+                if direct_tracking:
+                    record = getattr(getattr(self, "_conversations", None), "record_channel_tracking", None)
+                    if callable(record):
+                        record(actor, event_id=event_id, started=started,
+                               success=isinstance(result, Mapping) and result.get("success") is True)
         # Writes and installed plugins have their own explicit, authenticated
         # interface. Do not turn an unregistered ordinary request into a Run.
         return {

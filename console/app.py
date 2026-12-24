@@ -84,6 +84,7 @@ class LocalDocFlowApp(
     def llm_settings(self) -> LLMSettingsService:
         return LLMSettingsService(
             template_env=self.template_env, app_title=self.settings.app_title,
+            _connect=lambda: self.repository.connect(),
             _agent_request=self._agent_request, _require_same_origin_write=self._require_same_origin_write,
             _parse_json_body=self._parse_json_body, _send_json=self._send_json, _send_html=self._send_html,
         )

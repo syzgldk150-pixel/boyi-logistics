@@ -1,7 +1,6 @@
 """Private, opt-in MCP ingress. No credentials from this channel reach Direct."""
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import ipaddress
 import json
@@ -15,6 +14,7 @@ from uuid import UUID
 from starlette.datastructures import Headers
 from starlette.responses import Response
 
+from shared.async_work import drain_thread
 from shared.identity_permissions import AGENT
 
 _PRIVATE = ipaddress.ip_network("100.64.0.0/10")
@@ -46,6 +46,7 @@ def _unique(pairs):
 
 def parse_grants(raw: str) -> dict[str, Grant]:
     """Consume only injected digests and scope data, never plaintext client secrets."""
+    from agent.boyi_mcp import batch
     from agent.boyi_mcp.server import LIVE, OFFLINE, PLATFORMS, STATION
 
     try:
@@ -67,12 +68,13 @@ def parse_grants(raw: str) -> dict[str, Grant]:
                     or type(user) is not int or user < 1 or str(UUID(person)) != person
                     or expires.tzinfo is None or peer not in _PRIVATE or str(peer) != item["peer"]):
                 raise ValueError
-            chosen = _selection(item["tools"], OFFLINE | LIVE | STATION)
+            chosen = _selection(item["tools"], OFFLINE | LIVE | STATION | batch.NAMES)
             platforms = _selection(item["platforms"], PLATFORMS)
             if chosen & STATION and "ronghui" not in platforms:
                 raise ValueError
-            for write, read in (("print_waybill_once", "query_waybill_print_status"),
-                                ("process_delivery_proof", "inspect_delivery_proof")):
+            if any(not batch.requires(name) <= chosen for name in chosen & batch.NAMES):
+                raise ValueError
+            for write, read in batch.WRITE_STATUS.items():
                 if write in chosen and read not in chosen:
                     raise ValueError
             names.add(name)
@@ -120,12 +122,19 @@ class PrivateEndpoint:
         grant = self.grants.get(hashlib.sha256(auth[1].encode("ascii")).hexdigest()) if auth else None
         if (not grant or peer != grant.peer or grant.expires <= datetime.now(timezone.utc)):
             return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+
+        async def refresh_access():
+            access = await drain_thread(self.identities.account, grant.account_id)
+            if (grant.expires <= datetime.now(timezone.utc) or not access or not access.active
+                    or access.person_id != grant.person_id or not access.for_channel(AGENT).allows("business.query")):
+                return None
+            return access
+
         try:
-            access = await asyncio.to_thread(self.identities.account, grant.account_id)
+            access = await refresh_access()
         except Exception:
             return await Response(status_code=503)(scope, receive, send)
-        if (not access or not access.active or access.person_id != grant.person_id
-                or not access.for_channel(AGENT).allows("business.query")):
+        if not access:
             return await Response(status_code=403)(scope, receive, send)
 
         # No Console session or admin signing authority. Delegate only the
@@ -133,7 +142,7 @@ class PrivateEndpoint:
         principal = {"actor_id": str(grant.account_id), "roles": ["admin"],
                      "authenticated_by": "mcp_client", "actor_type": "mcp"}
         server = build_server(client_id=grant.client_id, tools=grant.tools, platforms=grant.platforms,
-                              live=LiveReads(self.business, principal, self.waybill_connection),
+                              live=LiveReads(self.business, principal, self.waybill_connection, refresh_access),
                               station=Station(access, self.invocations, self.connection_factory,
                                               self.label_printer_revision, self.label_source_account))
         manager = StreamableHTTPSessionManager(

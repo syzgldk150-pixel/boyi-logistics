@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import uuid4
 
@@ -13,7 +13,7 @@ from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server.lowlevel import Server
 
-from agent.boyi_mcp import ToolProblem, transport
+from agent.boyi_mcp import ToolProblem, batch, transport
 from shared.redaction import redact_text
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,8 @@ LIVE = frozenset({"query_tracking", "query_receipts", "query_delivery_photos", "
 STATION_READ = frozenset({"query_waybill_print_status", "inspect_delivery_proof"})
 STATION_WRITE = frozenset({"print_waybill_once", "process_delivery_proof"})
 STATION = STATION_READ | STATION_WRITE
+BATCH = batch.NAMES
+WRITES = STATION_WRITE | batch.WRITES
 LOCAL_FILES = frozenset({"create_local_handoff"})
 LOCAL_ONLY = frozenset({"lookup_platform_actions", "prepare_form_transfer", "prepare_waybill_lookup"}) | LOCAL_FILES
 PLATFORMS = frozenset({"yunda", "best", "ronghui"})
@@ -43,6 +45,7 @@ class LiveReads:
     business: Any
     principal: dict
     waybill_connection: Any
+    refresh_access: Any = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,9 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
     if live and station and "ronghui" in platforms and tools & STATION:
         declarations.extend(station.tools(tools & STATION))
         enabled |= tools & STATION
+    if live and live.refresh_access and tools & BATCH:
+        declarations.extend(batch.declarations(declarations, enabled, tools))
+        enabled |= tools & BATCH
     if local_handler is not None and live is None:
         declarations.extend(spec for spec in local_tools if spec["name"] in LOCAL_ONLY)
         enabled |= LOCAL_ONLY
@@ -126,10 +132,10 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
             catalog[spec["name"]] = types.Tool(
                 name=spec["name"], description=spec["description"], inputSchema=schema,
                 annotations=types.ToolAnnotations(
-                    readOnlyHint=spec["name"] not in (LOCAL_FILES | STATION_WRITE),
-                    destructiveHint=spec["name"] in STATION_WRITE,
-                    idempotentHint=spec["name"] not in (LOCAL_FILES | STATION_WRITE),
-                    openWorldHint=spec["name"] in (LIVE | STATION),
+                    readOnlyHint=spec["name"] not in (LOCAL_FILES | WRITES),
+                    destructiveHint=spec["name"] in WRITES,
+                    idempotentHint=spec["name"] not in (LOCAL_FILES | WRITES),
+                    openWorldHint=spec["name"] in (LIVE | STATION | BATCH),
                 ),
             )
 
@@ -138,6 +144,35 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
     @server.list_tools()
     async def list_tools():
         return list(catalog.values())
+
+    async def run_single(name, arguments, active_station):
+        if name in STATION and active_station:
+            return await active_station.execute(name, arguments, live, client_id)
+        if name in LIVE:
+            return await queries.execute(
+                name, arguments, business=live.business, principal=live.principal,
+                waybill_connection=live.waybill_connection,
+            )
+        raise ToolProblem("未授权的业务操作。")
+
+    async def run_batch(name, arguments):
+        active_station = None
+
+        async def authorize():
+            nonlocal active_station
+            access = await live.refresh_access()
+            if not access:
+                return False
+            if batch.SINGLE[name] in STATION:
+                active_station = replace(station, access=access)
+                required = batch.requires(name)
+                return required <= {spec["name"] for spec in active_station.tools(required)}
+            return True
+
+        async def invoke(single, item):
+            return await run_single(single, item, active_station)
+
+        return await batch.execute(name, arguments, authorize=authorize, invoke=invoke)
 
     # SDK validation messages can contain the entire submitted object. Validate
     # against the very same visible schema but only return a fixed diagnosis.
@@ -156,13 +191,10 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
                 result = transport.execute(name, arguments)
             elif name in LOCAL_ONLY and local_handler is not None and live is None:
                 result = await asyncio.to_thread(local_handler, name, arguments)
-            elif name in STATION and live and station:
-                result = await station.execute(name, arguments, live, client_id)
-            elif name in LIVE and live:
-                result = await queries.execute(
-                    name, arguments, business=live.business, principal=live.principal,
-                    waybill_connection=live.waybill_connection,
-                )
+            elif name in BATCH and live:
+                result = await run_batch(name, arguments)
+            elif name in (LIVE | STATION) and live:
+                result = await run_single(name, arguments, station)
             else:
                 return _error("NOT_ALLOWED", "该工具不可用。")
             # The trusted client forwards the transfer directly to Chrome DevTools.
@@ -180,7 +212,7 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
             return _error("READ_FAILED" if name in LIVE | STATION_READ else "CHECK_FAILED", redact_text(str(exc))[:180])
         except Exception:
             outcome = "unavailable"
-            if name in STATION_WRITE:
+            if name in WRITES:
                 outcome = "unknown"
                 return _error("OUTCOME_UNKNOWN", "执行结果不明，只能查询原记录，禁止再次提交。")
             return _error("UNAVAILABLE", "业务服务不可用，未能核验结果。")
