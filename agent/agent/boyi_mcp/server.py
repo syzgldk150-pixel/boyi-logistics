@@ -25,7 +25,11 @@ OFFLINE = frozenset({
     "precheck_delivery_sign", "precheck_receipt",
 })
 LIVE = frozenset({"query_tracking", "query_receipts", "query_delivery_photos", "inspect_print_label"})
-LOCAL_ONLY = frozenset({"lookup_platform_actions", "create_local_handoff"})
+STATION_READ = frozenset({"query_waybill_print_status", "inspect_delivery_proof"})
+STATION_WRITE = frozenset({"print_waybill_once", "process_delivery_proof"})
+STATION = STATION_READ | STATION_WRITE
+LOCAL_FILES = frozenset({"create_local_handoff"})
+LOCAL_ONLY = frozenset({"lookup_platform_actions", "prepare_form_transfer", "prepare_waybill_lookup"}) | LOCAL_FILES
 PLATFORMS = frozenset({"yunda", "best", "ronghui"})
 INSTRUCTIONS = (
     "博益运输工具。只按已授权平台和明确单号查询。预检仅使用输入事实，不是执行成功或原站核验。"
@@ -41,16 +45,59 @@ class LiveReads:
     waybill_connection: Any
 
 
+@dataclass(frozen=True)
+class Station:
+    """Server-side dependencies. Never populated by a tool call."""
+    access: Any
+    invocations: Any
+    connection_factory: Any
+    label_printer_revision: str
+    label_source_account: str
+
+    def tools(self, permitted):
+        from agent.boyi_mcp import delivery, printing
+
+        if not self.invocations:
+            return []
+        selected = []
+        for module in (delivery, printing):
+            for spec in module.TOOLS:
+                name = spec["name"]
+                if name not in permitted or not module.allowed(self.access, name):
+                    continue
+                if module is printing and not self.label_source_account:
+                    continue
+                if name == printing.WRITE and not self.label_printer_revision:
+                    continue
+                if module is delivery and not self.connection_factory:
+                    continue
+                selected.append(spec)
+        return selected
+
+    async def execute(self, name, arguments, live, client_id):
+        from agent.boyi_mcp import delivery, printing
+
+        common = dict(invocations=self.invocations, principal=live.principal, access=self.access)
+        if name in (printing.READ, printing.WRITE):
+            return await printing.execute(name, arguments, **common, waybill_connection=live.waybill_connection,
+                                          label_printer_revision=self.label_printer_revision, client_id=client_id,
+                                          label_source_account=self.label_source_account)
+        if name in (delivery.INSPECT, delivery.PROCESS):
+            return await delivery.execute(name, arguments, **common, connection_factory=self.connection_factory)
+        raise ToolProblem("未授权的门店操作。")
+
+
 def _error(code: str, message: str) -> types.CallToolResult:
     return types.CallToolResult(
         isError=True, content=[types.TextContent(type="text", text=message)],
-        structuredContent={"code": code, "message": message, "executed": False},
+        structuredContent={"code": code, "message": message, "executed": None if code == "OUTCOME_UNKNOWN" else False,
+                           "retry_allowed": False},
     )
 
 
 def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
                  platforms: frozenset[str] = PLATFORMS, live: LiveReads | None = None,
-                 local_tools=(), local_handler=None) -> Server:
+                 station: Station | None = None, local_tools=(), local_handler=None) -> Server:
     """Build a client-specific server. Its cached tool schemas never cross grants."""
     # The SDK includes user-controlled names/arguments in some validation
     # warnings. Only our fixed audit fields may reach the service log.
@@ -62,6 +109,9 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
         from agent.boyi_mcp import queries
         declarations.extend(queries.TOOLS)
     enabled = tools & (OFFLINE | LIVE if live else OFFLINE)
+    if live and station and "ronghui" in platforms and tools & STATION:
+        declarations.extend(station.tools(tools & STATION))
+        enabled |= tools & STATION
     if local_handler is not None and live is None:
         declarations.extend(spec for spec in local_tools if spec["name"] in LOCAL_ONLY)
         enabled |= LOCAL_ONLY
@@ -76,13 +126,14 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
             catalog[spec["name"]] = types.Tool(
                 name=spec["name"], description=spec["description"], inputSchema=schema,
                 annotations=types.ToolAnnotations(
-                    readOnlyHint=spec["name"] != "create_local_handoff", destructiveHint=False,
-                    idempotentHint=spec["name"] != "create_local_handoff",
-                    openWorldHint=spec["name"] in LIVE,
+                    readOnlyHint=spec["name"] not in (LOCAL_FILES | STATION_WRITE),
+                    destructiveHint=spec["name"] in STATION_WRITE,
+                    idempotentHint=spec["name"] not in (LOCAL_FILES | STATION_WRITE),
+                    openWorldHint=spec["name"] in (LIVE | STATION),
                 ),
             )
 
-    server = Server("boyi-logistics", version="1.0.0", instructions=INSTRUCTIONS)
+    server = Server("boyi-logistics", version="1.1.0", instructions=INSTRUCTIONS)
 
     @server.list_tools()
     async def list_tools():
@@ -105,6 +156,8 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
                 result = transport.execute(name, arguments)
             elif name in LOCAL_ONLY and local_handler is not None and live is None:
                 result = await asyncio.to_thread(local_handler, name, arguments)
+            elif name in STATION and live and station:
+                result = await station.execute(name, arguments, live, client_id)
             elif name in LIVE and live:
                 result = await queries.execute(
                     name, arguments, business=live.business, principal=live.principal,
@@ -112,18 +165,24 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
                 )
             else:
                 return _error("NOT_ALLOWED", "该工具不可用。")
+            # The trusted client forwards the transfer directly to Chrome DevTools.
+            # Never project customer fields into model-visible content or the audit.
+            meta = {"boyiForm": result.pop("_form_transfer")} if name in {"prepare_form_transfer", "prepare_waybill_lookup"} else None
             payload = {**result, "request_id": trace}
             encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
             outcome = result.get("status", "read")
             return types.CallToolResult(
-                content=[types.TextContent(type="text", text=encoded)], structuredContent=payload,
+                content=[types.TextContent(type="text", text=encoded)], structuredContent=payload, _meta=meta,
             )
         except ToolProblem as exc:
-            outcome = "read_error" if name in LIVE else "invalid"
+            outcome = "read_error" if name in LIVE | STATION_READ else "invalid"
             # Both adapters translate upstream failures into bounded messages.
-            return _error("READ_FAILED" if name in LIVE else "CHECK_FAILED", redact_text(str(exc))[:180])
+            return _error("READ_FAILED" if name in LIVE | STATION_READ else "CHECK_FAILED", redact_text(str(exc))[:180])
         except Exception:
             outcome = "unavailable"
+            if name in STATION_WRITE:
+                outcome = "unknown"
+                return _error("OUTCOME_UNKNOWN", "执行结果不明，只能查询原记录，禁止再次提交。")
             return _error("UNAVAILABLE", "业务服务不可用，未能核验结果。")
         finally:
             logger.info("boyi_mcp request=%s client=%s tool=%s outcome=%s",

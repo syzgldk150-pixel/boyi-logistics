@@ -7,19 +7,21 @@ from pathlib import Path
 from agent.boyi_mcp import ToolProblem
 from agent.boyi_mcp import transport
 from agent.boyi_mcp.server import run_stdio
-from scripts import boyi_mcp_handoff, tms_page_inventory
+from scripts import boyi_mcp_forms, boyi_mcp_handoff, tms_page_inventory
 
 _DIRECTORY = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp"
 _MENU = _DIRECTORY / "pages.json"
 _DRAFT = next(item for item in transport.TOOLS if item["name"] == "prepare_waybill_draft")
 TOOLS = [
+    *boyi_mcp_forms.TOOLS,
     {
         "name": "lookup_platform_actions",
-        "description": "在本机已脱敏的原站菜单快照中查菜单路径和已见按钮。仅供定位，不表示已授权或已实现。",
+        "description": "在本机已脱敏的原站菜单快照中查菜单路径和已见按钮。融辉 scope1 为操作场，scope2 为网点。勿自动打开或刷新融辉录入页，可能真实领号。仅供定位，不表示已授权或已实现。",
         "inputSchema": {
             "type": "object", "additionalProperties": False, "required": ["platform", "keyword"],
             "properties": {
                 "platform": {"type": "string", "enum": ["ronghui", "yunda", "best"]},
+                "scope": {"type": "string", "enum": ["scope1", "scope2"]},
                 "keyword": {"type": "string", "minLength": 1, "maxLength": 32},
                 "page": {"type": "integer", "minimum": 1, "maximum": 10000},
             },
@@ -46,6 +48,8 @@ def _lookup(params):
         raise ToolProblem("本机没有可核验的脱敏页面清单，请先完成原页清点。") from None
     matches = []
     for row in rows:
+        if params.get("scope") and params["scope"] != row["scope"]:
+            continue
         if row["platform"] != params["platform"] or not any(
             term in label for label in row["path"] + row["actions"]
         ):
@@ -63,6 +67,8 @@ def _lookup(params):
 
 
 def execute(name, params):
+    if name in {"prepare_form_transfer", "prepare_waybill_lookup"}:
+        return boyi_mcp_forms.execute(name, params)
     if name == "lookup_platform_actions":
         return _lookup(params)
     if name == "create_local_handoff":

@@ -46,7 +46,7 @@ def _unique(pairs):
 
 def parse_grants(raw: str) -> dict[str, Grant]:
     """Consume only injected digests and scope data, never plaintext client secrets."""
-    from agent.boyi_mcp.server import LIVE, OFFLINE, PLATFORMS
+    from agent.boyi_mcp.server import LIVE, OFFLINE, PLATFORMS, STATION
 
     try:
         clients = json.loads(raw, object_pairs_hook=_unique)
@@ -67,9 +67,16 @@ def parse_grants(raw: str) -> dict[str, Grant]:
                     or type(user) is not int or user < 1 or str(UUID(person)) != person
                     or expires.tzinfo is None or peer not in _PRIVATE or str(peer) != item["peer"]):
                 raise ValueError
+            chosen = _selection(item["tools"], OFFLINE | LIVE | STATION)
+            platforms = _selection(item["platforms"], PLATFORMS)
+            if chosen & STATION and "ronghui" not in platforms:
+                raise ValueError
+            for write, read in (("print_waybill_once", "query_waybill_print_status"),
+                                ("process_delivery_proof", "inspect_delivery_proof")):
+                if write in chosen and read not in chosen:
+                    raise ValueError
             names.add(name)
-            result[digest] = Grant(name, str(peer), user, person, _selection(item["tools"], OFFLINE | LIVE),
-                                   _selection(item["platforms"], PLATFORMS), expires)
+            result[digest] = Grant(name, str(peer), user, person, chosen, platforms, expires)
         return result
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         raise ValueError("博益 MCP 客户端授权配置无效。") from None
@@ -93,11 +100,15 @@ class PrivateEndpoint:
     identities: Any
     business: ReadOnlyBusiness
     waybill_connection: Any
+    invocations: Any = None
+    connection_factory: Any = None
+    label_printer_revision: str = ""
+    label_source_account: str = ""
 
     async def __call__(self, scope, receive, send):
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
         from mcp.server.transport_security import TransportSecuritySettings
-        from agent.boyi_mcp.server import LiveReads, build_server
+        from agent.boyi_mcp.server import LiveReads, Station, build_server
 
         headers = Headers(scope=scope)
         peer = (scope.get("client") or ("",))[0]
@@ -113,7 +124,7 @@ class PrivateEndpoint:
             access = await asyncio.to_thread(self.identities.account, grant.account_id)
         except Exception:
             return await Response(status_code=503)(scope, receive, send)
-        if (not access.active or access.person_id != grant.person_id
+        if (not access or not access.active or access.person_id != grant.person_id
                 or not access.for_channel(AGENT).allows("business.query")):
             return await Response(status_code=403)(scope, receive, send)
 
@@ -122,7 +133,9 @@ class PrivateEndpoint:
         principal = {"actor_id": str(grant.account_id), "roles": ["admin"],
                      "authenticated_by": "mcp_client", "actor_type": "mcp"}
         server = build_server(client_id=grant.client_id, tools=grant.tools, platforms=grant.platforms,
-                              live=LiveReads(self.business, principal, self.waybill_connection))
+                              live=LiveReads(self.business, principal, self.waybill_connection),
+                              station=Station(access, self.invocations, self.connection_factory,
+                                              self.label_printer_revision, self.label_source_account))
         manager = StreamableHTTPSessionManager(
             server, stateless=True, json_response=True, max_request_body_size=128 * 1024,
             security_settings=TransportSecuritySettings(allowed_hosts=[self.host]),
@@ -134,13 +147,15 @@ class PrivateEndpoint:
             await manager.handle_request(clean, receive, send)
 
 
-def configure(*, host: str, clients: str, identities, business, waybill_connection):
+def configure(*, host: str, clients: str, identities, business, waybill_connection,
+              invocations=None, connection_factory=None, label_printer_revision="", label_source_account=""):
     if not host and not clients:
         return None
     try:
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,251}[a-z0-9](?::[0-9]{1,5})?", host):
             raise ValueError
-        return PrivateEndpoint(host, parse_grants(clients), identities, ReadOnlyBusiness(business), waybill_connection)
+        return PrivateEndpoint(host, parse_grants(clients), identities, ReadOnlyBusiness(business), waybill_connection,
+                               invocations, connection_factory, label_printer_revision, label_source_account)
     except (ImportError, ValueError):
         logging.getLogger(__name__).error("博益 MCP 授权配置或依赖无效，私网入口已关闭。")
         return None

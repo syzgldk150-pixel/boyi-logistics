@@ -862,7 +862,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     app.state.boyi_mcp = configure_private_mcp(
         host=os.getenv("BOYI_MCP_HOST", ""), clients=os.getenv("BOYI_MCP_CLIENTS", ""),
         identities=project_policy_service.identity_access, business=business_service,
-        waybill_connection=waybill_connection,
+        waybill_connection=waybill_connection, invocations=direct_invocations,
+        connection_factory=runtime.memory.connection_factory,
+        label_source_account=os.getenv("BOYI_MCP_LABEL_SOURCE_ACCOUNT", ""),
+        label_printer_revision=os.getenv("BOYI_MCP_LABEL_PRINTER_REVISION", ""),
     )
     services.callback(setattr, app.state, "boyi_mcp", None)
     feishu_binding_service = FeishuBindingService(

@@ -193,6 +193,16 @@ def _check_delivery_scope(source):
     raise OutsideDeliveryScope(destination, method)
 
 
+def _delivery_hold(source):
+    # An unknown dispatch state must remain distinguishable from a released bill.
+    flag, status = source.get("WAITNOTIFY_SEND_TEXT"), source.get("WAITNOTIFY_SEND_STATUS_TEXT")
+    if flag == "否" and "WAITNOTIFY_SEND_STATUS_TEXT" in source and status is None:
+        return False
+    if flag == "是" and status == "未放货":
+        return True
+    return None
+
+
 def query(s, no):
     response = s.post(
         detail.DETAIL_URL,
@@ -235,7 +245,7 @@ def query(s, no):
         pay=str(pay) if pay is not None else None,
         **signature,
         quantity=source.get("PIECE_NUMBER"),
-        hold=source.get("WAITNOTIFY_SEND_TEXT") == "是" and source.get("WAITNOTIFY_SEND_STATUS_TEXT") == "未放货",
+        hold=_delivery_hold(source),
     )
     # Keep the distinction between an omitted field and an explicit null during cache refresh.
     if "GOODS_PAYMENT" in source:
@@ -426,7 +436,7 @@ def print_one(no, *, host=None, printer=None):
     host, printer = _target(host, printer)
     s, profile = session()
     facts = query(s, no)
-    check(facts["signed"] is False and not facts["hold"], "已签收或尚未放货，未打印")
+    check(facts["signed"] is False and facts.get("hold") is False, "已签收、尚未放货或放货状态不明，未打印")
     page = labels._ronghui_print_page(s, 12)
     row = labels._ronghui_row(s, page, no, 12)
     with browser() as app:
@@ -590,15 +600,17 @@ def submit(job):
     facts = query(s, no)
     need = job["receipt_image"] is not None
     pay, cod = numeric_text(facts["pay"]), driver_cod(facts)
+    quantity, total = facts.get("quantity"), job.get("total")
     check(
         facts["signed"] is False
-        and not facts["hold"]
+        and facts.get("hold") is False
         and facts["receipt"] is need
         and pay is not None
         and Decimal(pay).is_zero()
         and cod is not None
         and Decimal(cod).is_zero()
-        and int(facts["quantity"]) == job["total"],
+        and type(total) is int and total > 0
+        and type(quantity) in (int, str) and str(quantity) == str(total),
         "签收条件变化或有代收款，请人工复核",
     )
     validate_photos(job, facts)

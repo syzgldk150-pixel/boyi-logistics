@@ -35,6 +35,7 @@ from agent.tms_runtime.account_manager import get_account_manager
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.direct_execution import call_blocking
 from agent.tms_runtime.session_broker import get_session_broker
+from shared.finance.money import to_decimal
 
 CHINA_TZ = ZoneInfo("Asia/Shanghai")
 WAYBILL_NO_PATTERN = re.compile(r"[A-Za-z0-9-]{4,40}")
@@ -465,11 +466,18 @@ def _ronghui_session(session_profile: str) -> Any:
     return get_session_broker(session_profile).open_capability_session("ronghui_home", validate=False)
 
 
-def ronghui_label(session_profile: str, waybill_no: str, *, timeout_sec: int, now: dt.datetime | None = None) -> dict[str, Any]:
+def ronghui_label(session_profile: str, waybill_no: str, *, timeout_sec: int, now: dt.datetime | None = None,
+                  require_zero_amounts: bool = False) -> dict[str, Any]:
     session = _ronghui_session(session_profile)
     page = _ronghui_print_page(session, timeout_sec)
     xcx_image = ronghui_print_code(page["html"])
     row = _ronghui_row(session, page, waybill_no, timeout_sec)
+    if require_zero_amounts:
+        # The original renderer has display defaults. They cannot authorize an automated print.
+        for field in ("TOPAYMENT", "GOODS_PAYMENT", "INSURANCE"):
+            value = row.get(field)
+            if not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", str(value).strip()) or not to_decimal(value).is_zero():
+                raise PlatformPrintError("PLATFORM_PRINT_AMOUNT_UNCONFIRMED", "面单金额非零或不明确，请人工处理。")
     info = _read_user_info(session)
     data = ronghui_label_data(row, now or dt.datetime.now(CHINA_TZ))
     calls = ronghui_label_calls(data, xcx_image=xcx_image, site_type=str(info.get("loginSiteType") or ""))
@@ -490,11 +498,15 @@ def ronghui_print_count_row(waybill_no: str, info: dict[str, Any], now: dt.datet
             "DATA_FROM": "K13", "PAGE_FROM": "主面单打印"}
 
 
-def ronghui_record_print(session_profile: str, waybill_no: str, *, timeout_sec: int) -> dict[str, Any]:
+def ronghui_record_print(session_profile: str, waybill_no: str, *, timeout_sec: int,
+                         first_print_only: bool = False) -> dict[str, Any]:
+    """Recheck first-print eligibility after spool acceptance, before logging the copy."""
     session = _ronghui_session(session_profile)
     page = _ronghui_print_page(session, timeout_sec)
     ronghui_print_code(page["html"])
     before = _ronghui_row(session, page, waybill_no, timeout_sec).get("PRINT_NUM")
+    if first_print_only and (type(before) is not int or before != 0):
+        raise PlatformPrintError("PLATFORM_PRINT_COUNT_CHANGED", "打印后无法确认融辉次数仍为零，未写入打印记录。")
     if before is None:
         before = 0
     if isinstance(before, bool) or not isinstance(before, int):
@@ -503,15 +515,24 @@ def ronghui_record_print(session_profile: str, waybill_no: str, *, timeout_sec: 
     params = json.dumps([{"beforeAction": None, "operationKey": RONGHUI_PRINT_COUNT_KEY, "afterAction": None,
                           "idFields": [], "data": [row]}], ensure_ascii=False, separators=(",", ":"))
     headers = _ronghui_headers(page)
-    response = session.post(RONGHUI_SAVE_TABLES_URL, files={"params": (None, params)}, headers=headers, timeout=timeout_sec)
+    # Do not follow a redirect that might repeat the write after the queue accepted a copy.
+    options = {"allow_redirects": False} if first_print_only else {}
+    response = session.post(RONGHUI_SAVE_TABLES_URL, files={"params": (None, params)},
+                            headers=headers, timeout=timeout_sec, **options)
     response.raise_for_status()
     try:
         ack = response.json() if response.content else {}
     except ValueError:
         ack = {}
     after = _ronghui_row(session, page, waybill_no, timeout_sec).get("PRINT_NUM")
-    verified = isinstance(after, int) and not isinstance(after, bool) and after == before + 1
-    return {"platform": "ronghui", "waybill_no": waybill_no, "submitted": bool(ack.get("success")) if isinstance(ack, dict) else False,
+    success = ack.get("success") if isinstance(ack, dict) else None
+    if first_print_only:
+        submitted = response.status_code == 200 and success is True
+        verified = submitted and type(after) is int and after == 1
+    else:
+        submitted = bool(success)
+        verified = isinstance(after, int) and not isinstance(after, bool) and after == before + 1
+    return {"platform": "ronghui", "waybill_no": waybill_no, "submitted": submitted,
             "verified": verified, "print_count": after,
             "message": f"融辉打印次数已记录（第 {after} 次）。" if verified else
                        f"已向融辉提交打印记录，但回读打印次数为 {js_string(after)}（提交前 {before}），未能核实。"}

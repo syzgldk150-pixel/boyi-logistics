@@ -240,7 +240,7 @@ def _run(job, intents):
             _check_category(session, page, job)
             reason = "派送主单或签收状态未能核实"
             facts = delivery.query(session, no)
-            _require(facts["signed"] is False and not facts["hold"], "已签收或尚未放货，未登记问题件")
+            _require(facts["signed"] is False and facts.get("hold") is False, "已签收、尚未放货或放货状态不明，未登记问题件")
             guid = _guid(_one(session, page, "FIND_GUID", {}).get("GUID"))
             _require(all(row.get("GUID") != guid for row in rows), "融辉登记编号已被使用")
 

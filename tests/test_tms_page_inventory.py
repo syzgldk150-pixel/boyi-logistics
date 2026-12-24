@@ -146,8 +146,8 @@ def test_each_observed_label_has_a_cautious_review_and_never_grants_permission(t
                      "充值": "保留人工", "查询": "只读候选", "打印": "副作用待核",
                      "开单": "保留人工", "导出": "副作用待核"}
     text = inventory.markdown(data)
-    assert "没有平台自动写入权限" in text
-    assert "百世回单查询、预检、上传和审核均未接通" in text
+    assert "菜单清单不授予写权限" in text
+    assert "百世回单服务端查询、预检、上传和审核均未接通" in text
     assert "query_receipts 查寄件和派件回单" in text
     assert "query_receipts 查寄件回单" in text
     assert "| 签收 | 运单管理 / 签收单打印" not in text

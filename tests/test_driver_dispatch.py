@@ -1746,6 +1746,19 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
     )
     facts = tms.query(SimpleNamespace(post=post), NO)
     assert facts["signed"] is False
+    assert facts["hold"] is None
+    order["WAITNOTIFY_SEND_TEXT"] = "是"
+    assert tms.query(SimpleNamespace(post=post), NO)["hold"] is None
+    order["WAITNOTIFY_SEND_STATUS_TEXT"] = "未放货"
+    assert tms.query(SimpleNamespace(post=post), NO)["hold"] is True
+    order["WAITNOTIFY_SEND_STATUS_TEXT"] = "待核实"
+    assert tms.query(SimpleNamespace(post=post), NO)["hold"] is None
+    order["WAITNOTIFY_SEND_TEXT"] = "否"
+    assert tms.query(SimpleNamespace(post=post), NO)["hold"] is None
+    del order["WAITNOTIFY_SEND_STATUS_TEXT"]
+    assert tms.query(SimpleNamespace(post=post), NO)["hold"] is None
+    order["WAITNOTIFY_SEND_STATUS_TEXT"] = None
+    assert tms.query(SimpleNamespace(post=post), NO)["hold"] is False
     assert facts["receipt"] is True and facts["receiptCode"] == "HR000133"
     assert facts["officePhones"] == ["00000020003"]
     assert (facts["sender"], facts["senderPhones"]) == ("示例发货人", ["10000016832"])
@@ -1781,6 +1794,10 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
 
 @pytest.mark.parametrize("details, accepted", [
     ({"collect": None}, True), ({"collect": " "}, True), ({"collect": "0.00"}, True),
+    ({"collect": 0, "hold": None}, False), ({"collect": 0, "hold": True}, False),
+    ({"collect": 0, "hold": 0}, False), ({"collect": 0, "quantity": True}, False),
+    ({"collect": 0, "quantity": 1.5}, False), ({"collect": 0, "quantity": "1.5"}, False),
+    ({"collect": 0, "quantity": None}, False), ({"collect": 0, "quantity": "1"}, True),
     ({}, False), ({"collect": "bad"}, False), ({"collect": -1}, False),
     ({"collect": "0.01"}, False), ({"collect": False}, False),
     ({"collect": None, "error": "融辉详情待核"}, False),
@@ -1816,6 +1833,15 @@ def test_exception_sign_check_allows_only_confirmed_empty(result, status, accept
     query = session.post.call_args.kwargs
     assert query["params"] == {"id": "FIND_TAB_SIGN_CHECK_STATE"} and query["data"] == {"BILL_CODE": NO}
     assert query["timeout"] and not query["allow_redirects"]
+
+
+def test_unknown_release_stops_delivery_copy_before_rendering(monkeypatch):
+    monkeypatch.setattr(tms, "_target", lambda *args: args)
+    monkeypatch.setattr(tms, "session", lambda: (object(), None))
+    monkeypatch.setattr(tms, "query", lambda *_: {"signed": False, "hold": None})
+    monkeypatch.setattr(tms.labels, "_ronghui_print_page", lambda *_: pytest.fail("不得发起打印"))
+    with pytest.raises(DriverError, match="放货状态不明"):
+        tms.print_one(NO, host="fixture", printer="fixture")
 
 
 def test_existing_abnormal_signature_blocks_all_uploads(monkeypatch):
