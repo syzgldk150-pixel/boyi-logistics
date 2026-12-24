@@ -6,5 +6,5 @@ def run_action(arguments, broker):
     with use_broker(broker):
         resource = get_workflow_resource('phase7.daily_sign_sheet')
         return run_daily_sign_sync({**arguments,
-            'r13_account_id':'daily_sign_r13', 'base_token':'daily_sign_bitable',
+            'r13_account_id':'daily_sign_r13', 'account_id':'daily_sign_tms', 'base_token':'daily_sign_bitable',
             'table_id':'daily_sign_bitable', **resource})

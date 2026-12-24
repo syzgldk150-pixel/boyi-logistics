@@ -72,9 +72,9 @@ updated: 2026-12-20
 
 分批问题件登记成功后，分批插件向 Host 显式提交 `upload_complete/before_cutoff/postpones_sign` 判断。Host 校验类型、身份和持久化回读，缺少判断时拒绝写入。顺延规则取自每日应签包内的 `problem_event_flags`，由构建器装入对应 ZIP。修改共享规则须核对并升级受影响的包，不能让 Host 再维护一份类型清单或截止时间。
 
-每日应签只读取 R13 截至今天的全部未签收单，再按本次单号批量读取累计到货快照；扫描默认每批 200 单。各插件现行规则见本目录 `CLAUDE.md`，每日应签协议详见[业务说明](../../docs/identity_and_unified_chat.md)。
+每日应签 2.2.0 按 R13 截至今天的全部未签收单匹配累计到货快照。升级主插件时须绑定邵阳大祥S站融辉账号，供 `daily_sign_tms.read_problems` 核对当日登记并标红。扫描默认每批 200 单。各插件现行规则见本目录 `CLAUDE.md`，每日应签协议详见[业务说明](../../docs/identity_and_unified_chat.md)。
 
-自提部每日应签 `sync_self_pickup_should_sign_v2` 复用同一来源及十二列发布规则，仅输出实例绑定的“自提部应签明细”电子表格，不写原每日应签的全局台账或多维表。账号、资源、隔离边界及打包验证见[维护手册](../docs/self_pickup_daily_sign.md)。
+自提部每日应签 `sync_self_pickup_should_sign_v2` 复用 R13 清单、累计统计和十二列布局，保留原黄色提醒，不查询融辉问题件，仅输出实例绑定的“自提部应签明细”电子表格，不写原每日应签的全局台账或多维表。账号、资源、隔离边界及打包验证见[维护手册](../docs/self_pickup_daily_sign.md)。
 
 各插件当前版本以其 `manifest.json` 为准；线上安装版本和执行结果以后台真实实例记录为准，不从目录名推断。
 

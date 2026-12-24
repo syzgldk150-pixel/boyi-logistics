@@ -49,7 +49,7 @@
     operator: "运行账号", account_id: "运行账号", daxiang_s_account_id: "大祥 S 站账号",
     arrival_stats_tms: "到货统计账号", daily_send_source: "融辉寄件账号", yunda_send_source: "韵达账号",
     arrive_list_ronghui: "融辉账号", customer_service_source: "客服账号", daily_sign_r13: "R13 账号",
-    daily_sign_tms: "融辉账号（历史配置）", delivery_source: "签收查询账号", scan_ronghui: "融辉扫描账号",
+    daily_sign_tms: "融辉问题件账号（邵阳大祥S站）", delivery_source: "签收查询账号", scan_ronghui: "融辉扫描账号",
     self_pickup_primary: "自提部账号", self_pickup_daxiang_s: "大祥 S 站账号", site_send_ronghui: "融辉账号",
     split_pending_ronghui: "融辉账号", yunda_dispatch_source: "韵达账号",
     self_pickup_source_sheet: "自提货物来源表", split_pending_source_sheet: "分批未到来源表",

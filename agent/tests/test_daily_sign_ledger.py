@@ -639,7 +639,8 @@ class DailySignSyncPipelineTest(unittest.TestCase):
     @staticmethod
     def _complete_r13_row(code: str = "R-OPEN") -> dict:
         return {
-            "billNumberMain": code,
+            "billNumberMain": code, "isSigns": 0,
+            "problemType": "", "problemRegisterDate": "", "problemCause": "", "problemRegisterSite": "",
             "planSignTime": "2026-08-13 23:59:59",
             "goodsName": "测试货物",
             "packTypeDesc": "纸箱",
@@ -715,7 +716,8 @@ class DailySignSyncPipelineTest(unittest.TestCase):
                 "readback": projection_readback_proof(rows, digest_char="b"),
             }
 
-        def sync_sheet(rows, _params):
+        def sync_sheet(rows, _params, *, alert_tracking_numbers):
+            self.assertEqual(alert_tracking_numbers, set())  # Tomorrow's R13 due date.
             captured.extend(rows)
             return {
                 "ok": True,
@@ -741,8 +743,8 @@ class DailySignSyncPipelineTest(unittest.TestCase):
                 return_value={"days": 30, "fetch_all": True, "page": 1, "start": "2026-07-14 00:00:00", "end": "2026-08-12 23:59:59"},
             ),
             patch(
-                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._source_query_window",
-                return_value=(observed_at, observed_at),
+                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline.collect_daily_exemptions",
+                return_value=(set(), {"complete": True, "rows": 0}),
             ),
             patch(
                 "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._collect_problem_events",
@@ -949,8 +951,8 @@ class DailySignSyncPipelineTest(unittest.TestCase):
                 return_value={"days": 30, "fetch_all": True, "page": 1, "start": "2026-07-14 00:00:00", "end": "2026-08-12 23:59:59"},
             ),
             patch(
-                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._source_query_window",
-                return_value=(observed_at, observed_at),
+                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline.collect_daily_exemptions",
+                return_value=(set(), {"complete": True, "rows": 0}),
             ),
             patch(
                 "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._collect_problem_events",

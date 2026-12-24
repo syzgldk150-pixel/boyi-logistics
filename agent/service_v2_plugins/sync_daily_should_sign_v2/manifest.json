@@ -3,8 +3,8 @@
   "runtime_model": "service_v2",
   "plugin_id": "sync_daily_should_sign_v2",
   "name": "每日应签",
-  "version": "2.1.8",
-  "description": "读取R13截至今天全部未签收清单（含超过30天旧单），按单号匹配统计累计到货数，按实际行数维护12列报表及件数不一致的黄色条件格式，并回读核验。",
+  "version": "2.2.0",
+  "description": "按 R13 当天及逾期未签清单发布 12 列应签明细。核对邵阳大祥S站当天 17 点前登记的问题件，缺有效登记的派送单整行标红，件数不符保留黄色提醒。",
   "host_api": {
     "minimum": "2.0.0",
     "maximum_exclusive": "3.0.0"
@@ -39,6 +39,11 @@
       "account_role": "daily_sign_r13"
     },
     {
+      "service": "connector.boyi.daily_sign_tms@1",
+      "binding_kind": "account",
+      "account_role": "daily_sign_tms"
+    },
+    {
       "service": "connector.boyi.daily_sign_store@1",
       "binding_kind": "host_internal"
     },
@@ -67,6 +72,7 @@
         "list_records",
         "load_state",
         "persist_snapshot",
+        "read_problems",
         "read_r13",
         "read_sheet",
         "read_sheet_formats",
@@ -96,7 +102,7 @@
       "allowed_systems": [
         "ronghui"
       ],
-      "required": false
+      "required": true
     }
   ],
   "resource_roles": [
@@ -161,92 +167,92 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 366,
-        "description": "历史配置保留；每日应签固定查询北京时间过去30天，不再使用此值扩大范围"
+        "description": "历史配置保留，R13 查询截至今天的全部未签收单，包含逾期单"
       },
       "source_start": {
         "type": "string",
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "source_end": {
         "type": "string",
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "problem_page_size": {
         "type": "integer",
         "minimum": 1,
         "maximum": 200,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "融辉当日问题件每页条数"
       },
       "problem_max_pages": {
         "type": "integer",
         "minimum": 1,
         "maximum": 5000,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "融辉当日问题件分页上限"
       },
       "problem_retry_attempts": {
         "type": "integer",
         "minimum": 1,
         "maximum": 5,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "问题件查询临时故障的最大尝试次数"
       },
       "problem_timeout_sec": {
         "type": "integer",
         "minimum": 30,
         "maximum": 7200,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "单次问题件查询超时秒数"
       },
       "sign_page_size": {
         "type": "integer",
         "minimum": 1,
         "maximum": 200,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "sign_max_pages": {
         "type": "integer",
         "minimum": 1,
         "maximum": 5000,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "sign_chunk_days": {
         "type": "integer",
         "minimum": 1,
         "maximum": 366,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "sign_retry_attempts": {
         "type": "integer",
         "minimum": 1,
         "maximum": 5,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "sign_timeout_sec": {
         "type": "integer",
         "minimum": 30,
         "maximum": 7200,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "waybill_timeout_sec": {
         "type": "integer",
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "browser_batch_size": {
         "type": "integer",
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "sign_site_code": {
         "type": "string",
         "minLength": 1,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "exact_sign_conflict_limit": {
         "type": "integer",
         "minimum": 0,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       },
       "exact_historical_sign_limit": {
         "type": "integer",
         "minimum": 0,
-        "description": "历史配置保留；当前仅查询 R13，不再使用此项补查其他来源"
+        "description": "历史配置保留；当前应签流程不使用此项"
       }
     },
     "required": []

@@ -65,8 +65,10 @@ PLUGIN_TESTS = {
         "tests/test_plugin_flow.py",
     ),
     "sync_daily_should_sign_v2": (
+        "tests/test_daily_sign_alerts.py",
         "tests/test_daily_sign_bitable_delta.py",
         "tests/test_daily_sign_conditional_format.py",
+        "tests/test_daily_sign_connector_responses.py",
         "tests/test_daily_sign_v2_packaged_protocol.py",
         "tests/test_daily_sign_r13_snapshot.py",
         "tests/test_feishu_readback_delayed.py",

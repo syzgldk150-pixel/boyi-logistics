@@ -125,7 +125,8 @@ class FeishuTables:
         raise AssertionError(f"Unexpected Feishu operation {name}")
 
 
-def test_daily_sign_source_failure_verifies_only_failed_run_records(tmp_path, direct_repository, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("failed_source", ["/get_qianshou", "/customer_service_problem", "wrong_site"])
+def test_daily_sign_source_failure_verifies_only_failed_run_records(tmp_path, direct_repository, monkeypatch, failed_source):  # noqa: F811
     from agent.automation_plugins.daily_sign_failure_proof import is_verified_daily_sign_failure
     from agent.automation_plugins.execution import PluginExecutionRouter
 
@@ -135,26 +136,38 @@ def test_daily_sign_source_failure_verifies_only_failed_run_records(tmp_path, di
         "destination_station": "邵阳大祥S站", "expected_quantity": 3, "arrived_quantity": 2,
         "goods_name": "隔离货物", "package_type": "纸箱", "delivery_method": "派送"}])
     accounts, resources, tables = BoundAccounts(), BoundResources(), FeishuTables()
+    source_calls = []
+
     def tms(endpoint, values):
+        source_calls.append(endpoint)
+        if endpoint == "/customer_service_problem" and failed_source == "wrong_site":
+            return {"data": {"source_site_code": "7390004", "rows": [],
+                             "stats": {"total_authoritative": True, "total": 0, "returned": 0}}}
+        if endpoint == failed_source:
+            return {"ok": False, "error_code": "SOURCE_QUERY_FAILED", "message": "Source query failed"}
         assert endpoint == "/get_qianshou"
-        return {"ok": False, "error_code": "SOURCE_QUERY_FAILED", "message": "Source query failed"}
+        return {"data": [{"billNumberMain": "R00021000001", "isSigns": 0, "dispatchMode": "派送",
+                          "planSignTime": "2026-09-11 23:59:59", "pcs": 3}]}
+
     ports = build_daily_sign_port_handlers(account_manager=accounts, store=store, tms=tms,
         feishu=tables, resource_reader=resources.read)
     context = CoreBrokerInvocationContext(automation_id="isolated-daily-sign", plugin_version="2.0.4",
         tool_name="sync_daily_should_sign_v2", operation="service.invoke", action="run", role="__system__",
-        account_bindings={"daily_sign_r13": ("test-r13",)},
+        account_bindings={"daily_sign_r13": ("test-r13",), "daily_sign_tms": ("test-tms",)},
         resource_bindings={"daily_sign_sheet": "test-sheet", "daily_sign_bitable": "test-bitable"})
     host = PackagedConnectorHost(tmp_path, "sync_daily_should_sign_v2", ConnectorRegistry(build_daily_sign_connectors(ports)),
         context, account_resolver=accounts, resource_resolver=resources)
-    result = host.execute({"days": 1}, operation="run")
-    assert result["status"] == "FAILED" and result["error"]["code"] == "SOURCE_QUERY_FAILED", result
+    result = host.execute({"days": 1, "problem_retry_attempts": 1}, operation="run")
+    assert source_calls == (["/get_qianshou"] if failed_source == "/get_qianshou" else ["/get_qianshou", "/customer_service_problem"])
+    expected_error = "SOURCE_SITE_MISMATCH" if failed_source == "wrong_site" else "SOURCE_QUERY_FAILED"
+    assert result["status"] == "FAILED" and result["error"]["code"] == expected_error, result
     assert not tables.calls
     assert len(host.receipts) == 2
     proof = dict(plugin_id=host.manifest.plugin_id, result=result,
         started_mutating_call_count=len(host.receipts), host_call_observations=host.observations)
     assert is_verified_daily_sign_failure(**proof), host.observations
     assert host.verified_outcome.accepted is False
-    assert host.verified_outcome.code == "SOURCE_QUERY_FAILED"
+    assert host.verified_outcome.code == expected_error
     assert host.verification_settlements[-1]["outcome"].value == "WRITE_VERIFIED"
     router = object.__new__(PluginExecutionRouter)
     monkeypatch.setattr(router, "_observe_started_mutating_calls", lambda *_: None)
@@ -216,7 +229,7 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
     # The first unsigned waybill can be absent today but retain its known count.
     store.save_arrival_stat_snapshot(date(2026,9,11), arrivals[1:] if historical else arrivals)
     source_calls = []
-    # Existing event facts stay in SQL; this run must never refresh them from TMS.
+    # These are historical ledger inputs. The separate same-day query must never overwrite them.
     problem_rows = [problem] if historical else [
         {**problem, "external_id": f"problem-{index}", "waybill_no": row["tracking_number"]}
         for index, row in enumerate(arrivals[:80])
@@ -232,17 +245,46 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
             "before_cutoff": True, "postpones_sign": bool(manual_problem_type),
         } for row in problem_rows])
 
+    def registered(number, identifier, **overrides):
+        return {**problem, "waybill_no": number, "external_id": identifier,
+                "registered_at": "2026-09-11 09:35:00", **overrides}
+
+    today = []
+    if count == 514:
+        # The latest problem for bill 2 is from another site. Its valid local record
+        # is on page 2. Bill 1 has only an unrelated local self-pickup record.
+        today = [
+            registered("R00021000001", "pickup", problem_type="开单为自提件"),
+            registered("R00021000002", "other", registered_site="其他网点", registered_at="2026-09-11 11:30:00"),
+            *(registered(row["tracking_number"], f"today-{i}") for i, row in enumerate(arrivals[2:200])),
+            registered("R00021000002", "local", problem_type="预约进仓"),
+        ]
+
     def tms(endpoint, values):
         source_calls.append(endpoint)
+        if endpoint == "/customer_service_problem":
+            request = values["params"]
+            assert request["account_id"] == "test-tms"
+            assert request["direction"] == "registered" and request["action"] == "query"
+            filters = request["filters"]
+            assert filters["date_from"] == filters["date_to"] == store.business_now().date().isoformat()
+            assert filters["start_time"] == "00:00:00" and filters["end_time"] == "12:00:00"
+            size = filters["page_size"]
+            assert size == 200
+            start = (filters["page"] - 1) * size
+            page = today[start:start + size]
+            return {"data": {"source_site_code": "7390017", "rows": page, "stats": {"total_authoritative": True, "total": len(today),
+                                                       "site_hidden": 0, "returned": len(page)}}}
         if endpoint == "/get_qianshou":
             assert values["r13_account_id"] == "test-r13"
             assert values["include_history"] is True
             current = arrivals[:2] if count == 8 else arrivals
             return {"data":[{"billNumberMain":row["tracking_number"], "planSignTime": "2026-01-01 23:59:59" if count == 8 else "2026-09-11 23:59:59",
-                "isSigns":0, "problemType":"原页问题", "problemRegisterDate":"2026-09-10 12:00:00",
+                "isSigns":0, "problemType":"开单为自提件" if count == 514 and row is current[0] else "原页问题",
+                "problemRegisterDate":"2026-09-10 12:00:00",
                 "problemCause":"原页内容", "problemRegisterSite":"原页网点", "goodsName":"原页货物",
                 "packTypeDesc":"纸箱", "pcs":row["expected_quantity"], "dispAddress":"原页地址",
-                "dispatchMode":"派送"} for row in current]}
+                "dispatchMode":"自提" if count == 514 and row is current[-1] else "派送"} for row in current]}
         raise AssertionError(endpoint)
 
     accounts, resources, tables = BoundAccounts(), BoundResources(), FeishuTables(corrupt=corrupt)
@@ -250,14 +292,15 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
     registry = ConnectorRegistry(build_daily_sign_connectors(reviewed))
     context = CoreBrokerInvocationContext(automation_id="isolated-daily-sign", plugin_version="2.0.0", tool_name="sync_daily_should_sign_v2",
         operation="service.invoke", action="run", role="__system__",
-        account_bindings={"daily_sign_r13":("test-r13",)},
+        account_bindings={"daily_sign_r13": ("test-r13",), "daily_sign_tms": ("test-tms",)},
         resource_bindings={"daily_sign_sheet":"test-sheet", "daily_sign_bitable":"test-bitable"})
     host = PackagedConnectorHost(tmp_path, "sync_daily_should_sign_v2", registry, context, account_resolver=accounts, resource_resolver=resources)
     arguments = {"days": 1}
     if count == 514:
         arguments.update(source_start="2026-08-01 00:00:00", source_end="2026-09-11 12:00:00")
     result = host.execute(arguments, operation="run")
-    assert source_calls == ["/get_qianshou"]
+    expected_calls = ["/get_qianshou"] + ["/customer_service_problem"] * (2 if count == 514 else 1)
+    assert source_calls == expected_calls, result.get("error")
     if corrupt:
         assert result["status"] == "FAILED" and result["error"]["code"] == "WRITE_OUTCOME_UNKNOWN", result
         assert tables.calls.count("write_records") == 1
@@ -276,9 +319,28 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
     diagnostics = result["data"]["diagnostics"]
     assert diagnostics["sheet_format_readback"]["verified"]
     assert diagnostics["sheet_format_readback"]["range"] == f"A2:L{len(tables.records)+1}"
-    assert len(tables.formats.rules) == 1
-    assert diagnostics["secondary_sources"]["status"] == "not_requested"
-    assert not diagnostics["problems_complete"] and not diagnostics["signs_complete"]
+    assert diagnostics["secondary_sources"]["status"] == "problems_only"
+    assert diagnostics["problems_complete"] and not diagnostics["signs_complete"]
+    assert diagnostics["problem_rows"] == len(today)
+    assert len(tables.formats.rules) == 2
+    by_color = {rule["properties"]["style"]["back_color"]: rule for rule in tables.formats.rules}
+    assert set(by_color) == {"#F76964", "#FFFF00"}
+    for rule in by_color.values():
+        assert rule["properties"]["ranges"] == [f"A2:L{len(sheet_rows) + 1}"]
+    red = by_color["#F76964"]
+    assert diagnostics["sheet_format_readback"]["alert_rule_id"] == red["rule_id"]
+    assert diagnostics["sheet_format_readback"]["alert_background_color"] == "#F76964"
+    expected_red = set(sheet_rows)
+    if count == 514:
+        expected_red -= {r["tracking_number"] for r in arrivals[1:200]}
+        expected_red.remove(arrivals[-1]["tracking_number"])
+        assert sheet_rows["R00021000001"][2] == "开单为自提件"
+        assert sheet_rows["R00021000001"][10] == "派送"
+        assert sheet_rows["R00021000002"][2] == "原页问题"
+    assert diagnostics["alert_rows"] == diagnostics["sheet_format_readback"]["alert_count"] == len(expected_red)
+    assert all(len(row) == 12 for row in sheet_rows.values())
+    red_formula = red["properties"]["attrs"][0]["formula"][0].replace('"&"', '')
+    assert {code for code in sheet_rows if f"|{code}|" in red_formula} == expected_red
     assert state["ledger"]["R00021000001"]["arrived_quantity"] == arrivals[0]["arrived_quantity"]
     if count == 3 or manual_problem_type:
         assert record_fields["R00021000001"]["问题件类型"] == "原页问题"
@@ -305,12 +367,38 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
         calls_before = len(tables.calls)
         second = host.execute(arguments, operation="run")
         assert second["status"] == "SUCCESS", second.get("error")
-        assert source_calls == ["/get_qianshou", "/get_qianshou"]
+        assert source_calls == expected_calls * 2
         assert not set(tables.calls[calls_before:]) & {"write_records", "write_sheet", "clear_sheet", "write_sheet_format"}
         assert second["data"]["diagnostics"]["sheet_written"] == 0
         assert second["data"]["diagnostics"]["sheet_unchanged"] is True
+        # Only the TMS data changes. The plugin must refresh existing rules without rewriting either table.
+        today.append(registered("R00021000001", "new-local"))
+        calls_before = len(tables.calls)
+        third = host.execute(arguments, operation="run")
+        assert third["status"] == "SUCCESS", third.get("error")
+        assert source_calls == expected_calls * 3
+        assert not set(tables.calls[calls_before:]) & {"write_records", "write_sheet", "clear_sheet"}
+        assert "write_sheet_format" in tables.calls[calls_before:]
+        assert len(tables.formats.rules) == 2
+        updated = next(row for row in tables.formats.rules if row["rule_id"] == red["rule_id"])
+        formula = updated["properties"]["attrs"][0]["formula"][0]
+        assert "R00021000002" in formula and "R00021000001" not in formula
+        assert third["data"]["diagnostics"]["alert_rows"] == 1
+        # The unsigned list and all twelve displayed columns stay the same overnight.
+        # Yesterday's valid issue must no longer suppress the warning.
+        monkeypatch.setattr(store, "business_now", lambda: datetime(2026, 9, 12, 12))
+        today.clear()
+        calls_before = len(tables.calls)
+        next_day = host.execute(arguments, operation="run")
+        assert next_day["status"] == "SUCCESS", next_day.get("error")
+        assert source_calls == expected_calls * 4
+        assert next_day["data"]["diagnostics"]["alert_rows"] == 2
+        assert not set(tables.calls[calls_before:]) & {"write_records", "write_sheet", "clear_sheet"}
+        assert "write_sheet_format" in tables.calls[calls_before:]
+        assert len(tables.formats.rules) == 2
+        assert red in tables.formats.rules
     assert set(diagnostics["timings_seconds"]) == {
-        "start_run", "r13_query", "scoped_state_read", "build_rows",
+        "start_run", "r13_query", "problem_query", "scoped_state_read", "build_rows",
         "persistence_and_readback", "bitable_sync", "sheet_sync"}
     assert all(value >= 0 for value in diagnostics["timings_seconds"].values())
     assert result["meta"]["write_outcome"] == "WRITE_VERIFIED"

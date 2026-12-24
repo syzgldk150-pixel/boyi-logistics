@@ -107,7 +107,7 @@ updated: 2026-12-20
 - Agent 公开面只保留精简 `/health`、飞书事件入口和带独立 Webhook Token 的 `/webhook/*`；主要管理与业务代理接口位于 `/internal/v1/*`。`/chat`、`/run-tool` 等旧入口只作为继续鉴权的 deprecated 兼容层，不得新增调用方。
 - 调度模板、TMS 兼容接口和共享登录态仍由 Agent 承载；Console 通过受控内部接口访问，不把 `/tms/*` 当作新的控制平面写入口。
 - Phase 7 迁移所需的飞书表格、Webhook 等资源配置统一保存在 Agent MySQL 的 `workflow_resources` 表中，不再依赖 N8N sqlite；Console 只读取闭合安全 descriptor，不直接读取 Token、表格 ID、范围、路径或原始配置。
-- 每日应签 V2 必须显式绑定项目当前选择的 `daily_sign_r13` 账号；`daily_sign_tms` 只是可选的历史融辉配置，当前运行不调用 TMS 问题件、签收、轨迹或地址补全。后台可改绑为任意同系统有效账号，下一次运行只使用新绑定。R13 在精确账号登录后按原页协议从 `/gateway/public/aurora/auth` 读取实际站点范围，请求使用 R13 同源 `Origin` 与 `aurora-token`，不继承 SSO `Origin` 或附加 Bearer；中心账号使用空过滤，其他账号使用其 `siteCode`。缺账号上下文、刷新后范围漂移或请求体覆盖账号/站点都会阻塞。
+- 每日应签主插件须绑定 `daily_sign_r13` 和 `daily_sign_tms`。后者使用邵阳大祥S站融辉账号，只查询当日登记问题件来判断普通表底色。签收、轨迹和地址补全不参与。R13 在精确账号登录后按原页协议从 `/gateway/public/aurora/auth` 读取实际站点范围，请求使用 R13 同源 `Origin` 与 `aurora-token`，不继承 SSO `Origin` 或附加 Bearer；中心账号使用空过滤，其他账号使用其 `siteCode`。缺账号上下文、刷新后范围漂移或请求体覆盖账号/站点都会阻塞。
 - 发布集合就是 R13 截至今天的全部未签收单（无起始日期，含超过30天旧单），按本次单号匹配统计累计到货快照。结构完整且权威总数为零的 R13 结果是合法的空发布：删除多维表旧记录、清空电子表格旧数据并回读为零行；真实来源异常在投影变更前失败。不读取旧 `workflow_resources.phase7.r13_credentials`，也不接受请求体内联凭据或隐式默认账号。现行规则详见仓库根 `docs/identity_and_unified_chat.md`。
 - `console` 现已与 Agent 统一使用同一套 MySQL，不再在运行时回退 SQLite。
 - Agent、Console、定时调度和 Phase 7 共用 MySQL，按[分库说明](../../docs/database_domains.md)区分运行库、运单回单库和财务库。N8N 不参与数据库读写、Webhook 映射或任务调度。

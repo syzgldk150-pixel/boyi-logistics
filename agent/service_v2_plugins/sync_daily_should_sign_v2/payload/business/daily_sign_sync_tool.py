@@ -24,6 +24,10 @@ from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_ru
     ledger_row_is_due,
     parse_datetime,
 )
+from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_format import (
+    sync_quantity_format,
+    validate_alert_tracking_numbers,
+)
 from tools.daily_sign_store import (
     DailySignPersistenceReadbackError,
     build_daily_sign_persistence_marker,
@@ -1357,10 +1361,42 @@ def _sheet_values(payload: Any) -> list[list[Any]]:
     return []
 
 
-def _sync_sheet(rows: list[dict[str, Any]], params: dict[str, Any]) -> dict[str, Any]:
+def _delivery_alerts(
+    r13_by_code: dict[str, dict[str, Any]], exempt_codes: set[str], observed_at: datetime,
+) -> set[str]:
+    """Use the current R13 unsigned snapshot, never the ledger's prior delivery mode."""
+    from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline import DailySignSyncError
+
+    today = parse_datetime(observed_at).date()
+    alerts = set()
+    for index, (code, row) in enumerate(r13_by_code.items(), start=1):
+        due_at = parse_datetime(row.get("planSignTime"))
+        if due_at is None or str(row.get("isSigns")) != "0":
+            raise DailySignSyncError("SOURCE_FIELD_INVALID", f"R13 第 {index} 行应签日期或未签状态异常。")
+        if due_at.date() > today:
+            continue
+        mode = clean_text(row.get("dispatchMode"))
+        if mode == "自提":
+            continue
+        if mode not in {"派送", "送货", "送货（不含上楼）"}:
+            raise DailySignSyncError("SOURCE_FIELD_INVALID", f"R13 第 {index} 行送货方式缺失或无法识别，未更新提醒。")
+        if code not in exempt_codes:
+            alerts.add(code)
+    return alerts
+
+
+def _sync_sheet(
+    rows: list[dict[str, Any]], params: dict[str, Any], *, alert_tracking_numbers: set[str] | None = None,
+) -> dict[str, Any]:
     spreadsheet_token, configured_range = resolve_sheet_target(params, DAILY_SIGN_SHEET_RESOURCE_KEY)
     info = parse_a1_range(configured_range)
     header_range = f"{info['sheet']}!A1:L1"
+
+    def sync_formats() -> dict[str, Any]:
+        return sync_quantity_format(
+            feishu_operation, spreadsheet_token, info["sheet"], len(rows),
+            alert_tracking_numbers=alert_tracking_numbers,
+        )
 
     initial_rows: list[list[Any]] = []
     snapshot_end = max(info["end_row"], 1 + len(rows), 2)
@@ -1468,11 +1504,10 @@ def _sync_sheet(rows: list[dict[str, Any]], params: dict[str, Any]) -> dict[str,
     except DailySignReadbackError:
         pass  # A changed current snapshot follows the normal single-write path.
     else:
-        from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_format import sync_quantity_format
         try:
-            format_readback = sync_quantity_format(feishu_operation, spreadsheet_token, info["sheet"], len(sheet_values))
+            format_readback = sync_formats()
         except Exception as exc:
-            return _write_outcome_unknown("每日应签黄色条件格式未通过回读核验。", cause=clean_text(exc))
+            return _write_outcome_unknown("每日应签条件格式未通过回读核验。", cause=clean_text(exc))
         return {"ok": True, "rows": len(sheet_values), "written": 0, "unchanged": True,
                 "readback": unchanged_readback, "format_readback": format_readback,
                 "write_result": {"ok": True, "skipped": True, "rows": 0},
@@ -1579,11 +1614,10 @@ def _sync_sheet(rows: list[dict[str, Any]], params: dict[str, Any]) -> dict[str,
             "每日应签电子表格新鲜回读不匹配。",
             cause=clean_text(exc),
         )
-    from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_format import sync_quantity_format
     try:
-        format_readback = sync_quantity_format(feishu_operation, spreadsheet_token, info["sheet"], len(sheet_values))
+        format_readback = sync_formats()
     except Exception as exc:
-        return _write_outcome_unknown("每日应签黄色条件格式未通过回读核验。", cause=clean_text(exc))
+        return _write_outcome_unknown("每日应签条件格式未通过回读核验。", cause=clean_text(exc))
     return {
         "ok": True,
         "rows": len(sheet_values),
@@ -1936,6 +1970,7 @@ def _sync_bitable(rows: list[dict[str, Any]], params: dict[str, Any]) -> dict[st
 def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
     from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline import (
         DailySignSyncError,
+        collect_daily_exemptions,
         _extract_rows as _extract_authoritative_rows,
         _finish_failed_run,
         _legacy_candidate_keys,
@@ -1971,6 +2006,7 @@ def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
                 "权威每日应签同步不支持跳过持久化的 dry_run。",
             )
         r13_account_id = _required_pipeline_account_id(params, "r13_account_id")
+        problem_account_id = _required_pipeline_account_id(params, "account_id")
 
         try:
             run_id, started_at = start_sync_run()
@@ -2016,17 +2052,29 @@ def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
         )
 
         complete_phase("scoped_state_read")
-        # R13 already supplies the requested problem/sign fields. Do not query
-        # secondary systems or recompute thousands of historical candidates.
-        # Stored event facts remain historical inputs, never publication fields.
+        # This lookup only controls Sheet colors. Never apply these records to
+        # the ledger's postponements or replace the four R13 display fields.
+        exempt_codes, problem_stats = collect_daily_exemptions(
+            params, account_id=problem_account_id, now=observed_at,
+        )
+        diagnostics.update({
+            "problems_complete": True, "problem_rows": problem_stats["rows"],
+            "problem_query": problem_stats, "sign_rows": 0,
+            "secondary_sources": {"status": "problems_only", "publication_source": "r13"},
+        })
+        alert_codes = _delivery_alerts(r13_by_code, exempt_codes, observed_at)
+        try:
+            validate_alert_tracking_numbers(alert_codes)
+        except ValueError as exc:
+            raise DailySignSyncError(
+                "ALERT_FORMAT_INVALID", "运单号格式或条件公式长度不符合限制，已保留原表。"
+            ) from exc
+        diagnostics["alert_rows"] = len(alert_codes)
+        complete_phase("problem_query")
         problem_events: list[dict[str, Any]] = []
         all_sign_events: list[dict[str, Any]] = []
         verification_rows: list[dict[str, Any]] = []
         candidate_codes = set(r13_by_code)
-        diagnostics.update({
-            "problem_rows": 0, "sign_rows": 0,
-            "secondary_sources": {"status": "not_requested", "publication_source": "r13"},
-        })
         ledger_rows = [
             build_ledger_row(
                 code,
@@ -2157,7 +2205,7 @@ def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
             }
         )
         complete_phase("bitable_sync")
-        sheet_result = _sync_sheet(open_rows, params)
+        sheet_result = _sync_sheet(open_rows, params, alert_tracking_numbers=alert_codes)
         if sheet_result.get("error"):
             error_code = clean_text(sheet_result.get("error_code"))
             raise DailySignSyncError(
@@ -2239,11 +2287,11 @@ def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
             "status": "success",
             "degraded": False,
             "r13_complete": True,
-            "problems_complete": False,
+            "problems_complete": True,
             "signs_complete": False,
             "r13_rows": len(r13_rows),
             "arrival_rows": diagnostics["arrival_rows"],
-            "problem_rows": len(problem_events),
+            "problem_rows": diagnostics["problem_rows"],
             "sign_rows": 0,
             "candidate_rows": len(candidate_codes),
             "published_rows": len(open_rows),

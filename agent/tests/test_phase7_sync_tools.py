@@ -389,7 +389,7 @@ class Phase7SyncToolTests(unittest.TestCase):
         }
         r13_rows = [
             {
-                "billNumberMain": "R1",
+                "billNumberMain": "R1", "isSigns": 0,
                 "planSignTime": "2026-08-13 23:59:59",
                 "goodsName": "货物",
                 "packTypeDesc": "纸箱",
@@ -418,8 +418,8 @@ class Phase7SyncToolTests(unittest.TestCase):
                 return_value={"data": r13_rows},
             ),
             patch(
-                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._source_query_window",
-                return_value=(observed_at, observed_at),
+                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline.collect_daily_exemptions",
+                return_value=(set(), {"complete": True, "rows": 0}),
             ),
             patch(
                 "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._collect_problem_events",
@@ -469,7 +469,7 @@ class Phase7SyncToolTests(unittest.TestCase):
             ),
             patch(
                 "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_sync_tool._sync_sheet",
-                side_effect=lambda rows, _params: {
+                side_effect=lambda rows, _params, *, alert_tracking_numbers: {
                     "ok": True,
                     "rows": len(rows),
                     "written": len(rows),
@@ -518,7 +518,8 @@ class Phase7SyncToolTests(unittest.TestCase):
         verify_completed.assert_called_once()
         exact_mock.assert_not_called()
         historical_mock.assert_not_called()
-        self.assertEqual("not_requested", result["data"]["diagnostics"]["secondary_sources"]["status"])
+        self.assertEqual("problems_only", result["data"]["diagnostics"]["secondary_sources"]["status"])
+        self.assertEqual(1, result["data"]["diagnostics"]["alert_rows"])
         self.assertFalse(finish_mock.call_args.args[1]["degraded"])
 
     def test_daily_sign_sync_rejects_incomplete_arrival_source_without_projection(self):
@@ -556,8 +557,8 @@ class Phase7SyncToolTests(unittest.TestCase):
                 return_value={"data": []},
             ),
             patch(
-                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._source_query_window",
-                return_value=(observed_at, observed_at),
+                "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline.collect_daily_exemptions",
+                return_value=(set(), {"complete": True, "rows": 0}),
             ),
             patch(
                 "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._collect_problem_events",
@@ -676,8 +677,8 @@ class Phase7SyncToolTests(unittest.TestCase):
                         return_value={"data": []},
                     ),
                     patch(
-                        "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._source_query_window",
-                        return_value=(observed_at, observed_at),
+                        "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline.collect_daily_exemptions",
+                        return_value=(set(), {"complete": True, "rows": 0}),
                     ),
                     patch(
                         "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline._collect_problem_events",
@@ -730,7 +731,7 @@ class Phase7SyncToolTests(unittest.TestCase):
                     ) as bitable_mock,
                     patch(
                         "service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_sync_tool._sync_sheet",
-                        side_effect=lambda rows, _params: {
+                        side_effect=lambda rows, _params, *, alert_tracking_numbers: {
                             "ok": True,
                             "rows": len(rows),
                             "written": len(rows),
@@ -759,7 +760,7 @@ class Phase7SyncToolTests(unittest.TestCase):
                 persist_mock.assert_called_once()
                 self.assertEqual([], persist_mock.call_args.kwargs["publication_rows"])
                 bitable_mock.assert_called_once_with([], ANY)
-                sheet_mock.assert_called_once_with([], ANY)
+                sheet_mock.assert_called_once_with([], ANY, alert_tracking_numbers=set())
 
     def test_daily_sign_sheet_values_match_header_columns(self):
         values = daily_sign_sync_tool._build_sheet_values(

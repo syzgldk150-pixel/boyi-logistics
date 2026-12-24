@@ -201,3 +201,28 @@ def test_all_history_keeps_old_unsigned_waybill_without_a_lower_date_bound():
     assert body["isSigns"] == "0"
     with pytest.raises(RuntimeError, match="unsigned scope"):
         fetch([page({**old, "isSigns": 1})], include_history=True)
+
+
+def test_alerts_use_current_dispatch_and_due_date_independent_of_r13_problem_summary():
+    now = datetime(2026, 12, 25, 9)
+    row = {**source_row(), "planSignTime": "2026-12-25 23:59:59", "problemType": "开单为自提件"}
+    current = {"R-DEMO": row}
+    assert sync._delivery_alerts(current, set(), now) == set()
+    row["dispatchMode"] = "派送"
+    assert sync._delivery_alerts(current, set(), now) == {"R-DEMO"}
+    assert sync._delivery_alerts(current, {"R-DEMO"}, now) == set()
+    assert sync._delivery_alerts(current, set(), datetime(2026, 12, 24, 23, 59)) == set()
+    assert sync._delivery_alerts(current, set(), datetime(2026, 12, 26, 0, 1)) == {"R-DEMO"}
+
+
+@pytest.mark.parametrize("mode", ["送货", "送货（不含上楼）", "派送"])
+def test_delivery_modes_seen_in_r13_cases_are_checked(mode):
+    current = {"R-DEMO": {**source_row(), "dispatchMode": mode}}
+    assert sync._delivery_alerts(current, set(), datetime(2026, 12, 25)) == {"R-DEMO"}
+
+
+@pytest.mark.parametrize("fields", [{"dispatchMode": ""}, {"dispatchMode": "不确定"}, {"isSigns": 1},
+                                    {"isSigns": None}, {"planSignTime": ""}])
+def test_alerts_do_not_guess_unknown_source_fields(fields):
+    with pytest.raises(pipeline.DailySignSyncError, match="R13"):
+        sync._delivery_alerts({"R-DEMO": {**source_row(), **fields}}, set(), datetime(2026, 12, 25))

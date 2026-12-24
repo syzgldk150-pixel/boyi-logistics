@@ -15,10 +15,11 @@ updated: 2026-12-20
 
 ### 来源与范围
 
-- 只读取 R13 原页 `/outlets/cargoReceiptWarn`（Vue 组件 `CargoReceiptWarn`，无 iframe）的查询 `POST /gateway/site/waybillSignWarn/pageGet`：应签时间使用 `queryType=2`，签收否为 `isSigns="0"`，查看下属沿用原页 `showSub="10"`；只保留 `planSignTime_CondEnd=当天23:59:59`，不传 `queryDate` 与 `planSignTime_CondStart`，即读取截至今天的全部未签收单（含超过30天旧单）。2026-10-06 已用已登录原页组件 `selectPage` 只读核验这一参数组合。账号与站点只由业务账号池绑定和实际登录上下文取得，旧保存的日期参数不改变范围。
+- 应签清单只读取 R13 原页 `/outlets/cargoReceiptWarn`（Vue 组件 `CargoReceiptWarn`，无 iframe）的查询 `POST /gateway/site/waybillSignWarn/pageGet`：应签时间使用 `queryType=2`，签收否为 `isSigns="0"`，查看下属沿用原页 `showSub="10"`；只保留 `planSignTime_CondEnd=当天23:59:59`，不传 `queryDate` 与 `planSignTime_CondStart`，即读取截至今天的全部未签收单（含超过30天旧单）。2026-10-06 已用已登录原页组件 `selectPage` 只读核验这一参数组合。账号与站点只由业务账号池绑定和实际登录上下文取得，旧保存的日期参数不改变范围。
 - 未签收集合始终以本次完整 R13 结果为准，不能把某段时间查不到解释为已签收，也不追加未核实的历史台账；字段缺失、非未签收返回或分页不完整均失败，R13 失败阻止发布。
-- 只需绑定 R13 账号；原 TMS 账号角色及旧参数保留为不参与运行的可选历史配置，不调用 TMS 问题件、签收、轨迹或详情。未查询来源报告 `not_requested`，不标记完整采集。真实 ZIP/MySQL 回归断言来源调用仅 `/get_qianshou`，并覆盖无 TMS 绑定、R13 失败和双表回读不一致。
-- 读取 R13 后用 `load_state.tracking_numbers` 在 SQL 内按单号筛选台账、统计及已有事件，跳过预报明细；空列表只返回来源完整性证据和空明细，省略参数保留其他调用方的读取方式。运行诊断 `timings_seconds` 记录启动、R13 查询、按号读取、计算、持久化核验及两类飞书表的实际阶段耗时。执行历史列表只返回运行摘要，完整业务结果由单次结果接口读取。
+- 主插件 2.2.0 须绑定 `daily_sign_r13` 和 `daily_sign_tms`。升级原实例时确认融辉账号属于邵阳大祥S站。沿用普通表、多维表资源和原定时。自提部插件不增绑账号。
+- 主插件通过已有 `daily_sign_tms.read_problems` 查询融辉「登记问题件查询」，从北京时间当天 00:00:00 查到本轮观测时间。每页校验登录网点与[已核实的邵阳大祥S站身份](shipment_knowledge_queries.md)一致，网点编号只用于核对回执，不覆盖会话。按登记唯一 ID 核实分页总数。登录网点不符、记录被隐藏、关键字段缺失、总数变化或读取失败时，停止本轮发布，不能当成 0 条。签收、轨迹和详情不补查。
+- 读取 R13 后用 `load_state.tracking_numbers` 在 SQL 内按单号筛选台账、统计及已有事件，跳过预报明细；空列表只返回来源完整性证据和空明细，省略参数保留其他调用方的读取方式。运行诊断 `timings_seconds` 记录启动、R13 查询、按号读取、当日问题件查询、计算、持久化核验及两类飞书表的实际阶段耗时。执行历史列表只返回运行摘要，完整业务结果由单次结果接口读取。
 
 ### 十二列协议
 
@@ -35,15 +36,29 @@ updated: 2026-12-20
 - 正常到齐为到货业务日次日 23:59:59，补齐当天应签为当天 23:59:59。未齐分批在首次部分到货的次日应签基线上，17:00 前完整成功的新少货/分批登记把期限延至登记次日 23:59:59；没有新登记时保持已计算期限，不随执行日期自动延期，旧登记不得缩短期限。`applied_split_events` 只记录实际延长期限的事件。
 - 人工顺延类型 `MANUAL_POSTPONE_TYPES` 为“客户要求延迟派送”“联系不上收件人”“客户拒收/拒付费用”“客户原因要求自提”“改派送地址”：完整成功且登记严格早于 17:00:00 时顺延至登记次日 23:59:59，只延后、不缩短，重读旧登记不继续延期；无实际到货不凭问题件生成应签时间。该常量也决定宿主存储的 `postpones_sign`。
 
+### 派送单当日提醒
+
+普通表「应签明细」保留 A 至 L 列。每次刷新按 R13 最新送货方式判断，已到应签日或逾期且仍未签收的派送单，缺少当天有效问题件时整行标 `#F76964`。当前自提件不触发提醒。运单改为派送后，旧的「开单为自提件」不能消除红色。
+
+按运单号核对当天全部登记。邵阳大祥S站在北京时间 **17:00:00 之前**登记以下任一类型，取消该票当天的红色。其他网点或后续记录不影响已有的有效登记。25 日按时登记，26 日仍应派送且未签时重新核查。
+
+- 客户要求延迟派送、客户原因要求自提、联系不上收件人、客户拒收/拒付费用。
+- 特殊区域时效件/乡村镇组件、超区/盲区件、预约进仓。
+- 拦截件、转件、退件、弃件、等放货通知、有发未到、少货/分批。
+
+此判断只控制提醒颜色，匹配登记网点、时间、单号和完整类型名，不核验附件。R13 原页 C:F 仍展示原值，不把本次登记另存为顺延事件。运行诊断中的 `problem_rows` 为本轮实际查询行数，`alert_rows` 为标红运单数。
+
 ### 发布与核验
 
 - 普通表合并表头与数据读取，内容和尾部均一致时跳过写入、清尾及重复回读；变化时写入、清尾并完整回读。
-- 普通表数据与清尾回读成功后维护一条黄色条件格式：`=AND($L2<>"",$I2<>"",VALUE($L2)<>VALUE($I2))`，背景 `#FFFF00`，范围按实际 N 条数据设置为 `A2:L{N+1}`。按精确公式识别已存在规则，更新范围并保留其他样式，不重复创建、不修改其他规则，重复命中明确失败。零数据保留空发布保护，已空目标不创建超出实际行数的范围。写响应丢失只做有界回读，不重放创建；未核验成功不报告整次成功，运行诊断包含 `sheet_format_readback`。飞书更新已有规则成功时回执不带 `conditional_format_id`（2026-10-14 生产核实：回执缺 ID 但范围已更新），Host 对带 `rule_id` 的更新接受无 ID 回执，由包内强制回读证明范围；新建规则仍必须返回 ID。Host 的 `read_sheet_formats` / `write_sheet_format` 仅操作项目绑定的普通表，公式与范围策略在包内 `daily_sign_format.py`；底层使用飞书官方 CLI 的 [sheet-ai 协议](https://github.com/larksuite/cli/blob/main/shortcuts/sheets/sheet_ai_api.go) 和 [条件格式对象协议](https://github.com/larksuite/cli/blob/main/shortcuts/sheets/lark_sheet_object_crud.go)，不以旧 `sheets/v2/condition_formats` 的空结果推断规则不存在，也不用静态填色代替规则。
+- 普通表即使内容未变也核验格式。主表在 `A2:L{N+1}` 维护红黄两条互斥条件格式，按 A 列精确匹配本次待提醒单号，避免排序后标错行。红色优先，解除后件数仍不符时恢复 `#FFFF00`。自提部表只保留原黄色规则。
+- 识别旧黄色公式和插件管理的动态模板，沿用已有规则编号。不改无关规则，重复命中或网点来源不明时报告失败。单公式超过宿主 16,384 字符上限时，发布前报错，不能截断单号。整表格式回读最多 20 条。零行不创建格式。写响应丢失只做有界回读，不重放创建。未核验成功不报告整次成功，运行诊断包含 `sheet_format_readback`。
+- 飞书更新已有规则成功时回执不带 `conditional_format_id`（2026-10-14 生产核实：回执缺 ID 但范围已更新），Host 对带 `rule_id` 的更新接受无 ID 回执，由包内强制回读证明范围；新建规则仍必须返回 ID。Host 的 `read_sheet_formats` / `write_sheet_format` 仅操作项目绑定的普通表，公式与范围策略在包内 `daily_sign_format.py`；底层使用飞书官方 CLI 的 [sheet-ai 协议](https://github.com/larksuite/cli/blob/main/shortcuts/sheets/sheet_ai_api.go) 和 [条件格式对象协议](https://github.com/larksuite/cli/blob/main/shortcuts/sheets/lark_sheet_object_crud.go)，不以旧 `sheets/v2/condition_formats` 的空结果推断规则不存在，也不用静态填色代替规则。
 - 多维表只比较当前十二个托管字段，忽略旧列并统一飞书空单元格语义，未变化的记录不重写；差异判断与写后核验复用同一字段比较函数，不忽略托管字段的真实变化、数字0或类型差异。无变化时仍检查完整分页和精确运单集合，不能用缓存或旧成功值替代本次读取；未发生写入时复用本次完整新鲜读取完成核验，实际写入后重新回读。
 - 回执丢失场景使用十二列 A:L 协议，字段创建、数据写入只提交一次，随后通过新鲜回读证明结果，不能重发写入获得成功。
 - 创建运行记录前的 `EXECUTION_RESOURCE_BUSY` 报告为未开始写入；只有写调用已经发出、回执丢失等不确定结果保留 `WRITE_OUTCOME_UNKNOWN`。来源失败后，仅当宿主记录证明只有 `start_run`、`finish_run` 两次运行记录写入，并由 `verify_run` 独立回读本次失败状态及零发布行，执行器与结果核验器才保留普通失败；实际飞书或业务快照写入、缺失回读、错误运行身份仍按未知写处理。共享判断见 `business_failure_proof.py` 与 `daily_sign_failure_proof.py`，失败状态不提升为业务成功，也不自动重试。
 
-回归入口：`tests/test_daily_sign_r13_snapshot.py`、`agent/tests/test_daily_sign_ledger_pipeline.py`、`agent/tests/test_daily_sign_ledger.py`、`tests/test_daily_sign_v2_packaged_protocol.py`（真实 ZIP/MySQL/双飞书表）、`tests/test_daily_sign_conditional_format.py`、`tests/test_daily_sign_bitable_delta.py`、`tests/test_feishu_readback_delayed.py`、`tests/test_daily_sign_connector_responses.py`、`tests/test_daily_sign_fresh_readback.py`；数据库用例需要显式配置隔离 MySQL，跳过不算通过，也不代表生产业务验收。
+回归入口：`tests/test_daily_sign_alerts.py`、`tests/test_daily_sign_r13_snapshot.py`、`agent/tests/test_daily_sign_ledger_pipeline.py`、`agent/tests/test_daily_sign_ledger.py`、`tests/test_daily_sign_v2_packaged_protocol.py`（真实 ZIP/MySQL/双飞书表）、`tests/test_daily_sign_conditional_format.py`、`tests/test_daily_sign_bitable_delta.py`、`tests/test_feishu_readback_delayed.py`、`tests/test_daily_sign_connector_responses.py`、`tests/test_daily_sign_fresh_readback.py`；数据库用例需要显式配置隔离 MySQL，跳过不算通过，也不代表生产业务验收。
 
 ## 其他现行实现说明
 

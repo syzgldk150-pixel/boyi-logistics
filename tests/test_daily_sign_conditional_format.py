@@ -9,7 +9,7 @@ from agent.automation_plugins.connector_registry import (
 )
 from agent.automation_plugins.daily_sign_connectors_v2 import _schemas
 from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_format import (
-    QUANTITY_COLOR, QUANTITY_FORMULA, sync_quantity_format,
+    ALERT_COLOR, QUANTITY_COLOR, QUANTITY_FORMULA, sync_quantity_format, validate_alert_tracking_numbers,
 )
 from tests.daily_sign_format_fixture import SheetFormats
 from tools.feishu_sheet_formats import sheet_format_operation
@@ -156,3 +156,168 @@ def test_update_ack_without_rule_id_is_accepted_but_create_still_requires_it():
     with pytest.raises(RuntimeError, match="FEISHU_SHEET_FORMAT_ACK_MISSING"):
         sheet_format_operation("write_sheet_format", {**params, "rule_id": "format-id"},
             call_api=api, sheet_info=info)
+
+
+def sync_alerts(server, codes, rows=10):
+    return sync_quantity_format(server, "bound-sheet", "bound", rows, alert_tracking_numbers=codes)
+
+
+def _formula(rule):
+    return rule["properties"]["attrs"][0]["formula"][0]
+
+
+def test_alerts_replace_only_legacy_quantity_rule_and_keep_row_colors_exclusive():
+    server = SheetFormats()
+    sync(server, 10)
+    server.rules[0]["properties"].update(has_ref=True, style={"font": "bold"})
+    other = {"rule_id": "unrelated", "properties": {"rule_type": "expression",
+             "attrs": [{"formula": ['=$A2="abc"']}], "style": {"back_color": ALERT_COLOR}}}
+    server.rules.append(deepcopy(other))
+    codes = {"001234", "1234", "R-DEMO-275", "12345678901234567890"}
+    result = sync_alerts(server, codes)
+    assert result["verified"] and result["alert_count"] == len(codes)
+    assert result["background_color"] == QUANTITY_COLOR
+    assert result["alert_background_color"] == "#F76964"
+    assert "R-DEMO-275" not in json.dumps(result)
+    yellow, unchanged, red = server.rules
+    assert unchanged == other
+    assert yellow["rule_id"] == "rule-1" == result["rule_id"]
+    assert yellow["properties"]["style"] == {"font": "bold", "back_color": QUANTITY_COLOR}
+    assert yellow["properties"]["has_ref"] is True
+    assert red["rule_id"] == result["alert_rule_id"]
+    assert red["properties"]["style"] == {"back_color": "#F76964"}
+    assert red["properties"]["ranges"] == yellow["properties"]["ranges"] == ["A2:L11"]
+    assert _formula(red) == (
+        '=ISNUMBER(FIND("|"&IF(ISNUMBER($A2),TEXT($A2,"0"),$A2)&"|",'
+        '"DAILY_SIGN_V1|001234|1234|12345678901234567890|R-DEMO-275|"))'
+    )
+    assert _formula(yellow) == f'=AND(NOT({_formula(red)[1:]}),{QUANTITY_FORMULA[1:]})'
+
+
+def test_no_alerts_then_different_alerts_same_rows_and_range_changes_reuse_two_rule_ids():
+    server = SheetFormats()
+    ids = []
+    for rows, codes in [(3, []), (3, ["R2", "R1"]), (3, ["R1", "R2", "R2"]),
+                        (3, []), (8, ["R2"]), (2, ["R1"]), (2, ["R1"])]:
+        before = len(server.writes)
+        result = sync_alerts(server, codes, rows)
+        assert result["alert_count"] == len(set(codes))
+        assert len(server.rules) == 2
+        ids.append((result["rule_id"], result["alert_rule_id"]))
+        for rule in server.rules:
+            assert rule["properties"]["ranges"] == [f"A2:L{rows+1}"]
+            for number in ("R1", "R2"):
+                assert (f"|{number}|" in _formula(rule)) == (number in codes)
+        if len(ids) in (3, 7):
+            assert len(server.writes) == before
+    assert len(set(ids)) == 1
+    assert len(server.writes) == 10
+
+
+def test_large_batch_preserves_all_members_and_roundtrips_connector_contract():
+    codes = [f"R{n:011}" for n in range(1000)]
+    server = SheetFormats()
+    validate_alert_tracking_numbers(codes)
+    result = sync_alerts(server, codes, len(codes))
+    assert result["alert_count"] == len(codes)
+    assert sync_alerts(server, reversed(codes), len(codes)) == result
+    assert len(server.writes) == 2
+    for rule in server.rules:
+        formula = _formula(rule)
+        assert len(formula) <= 16384
+        assert '"DAILY_SIGN_V1|' + "|".join(codes) + '|"' in formula.replace('"&"', '')
+    response = {"value": {"rules": server.rules}}
+    _validate_schema_value(response, _schemas("daily_sign_sheet", "read_sheet_formats")[1], subject="result")
+    _reject_sensitive_result(response, sensitive_identifiers=("bound-sheet",), reject_wrapped_identifiers=False)
+
+
+@pytest.mark.parametrize("codes", [[""], ["R1|R2"], ['R1")'], ["R1\n"], [None], "R1"])
+def test_unsafe_or_incomplete_waybills_rejected_before_sheet_io(codes):
+    operation = Mock()
+    with pytest.raises(ValueError, match="TRACKING_NUMBER_INVALID"):
+        sync_alerts(operation, codes)
+    operation.assert_not_called()
+
+
+def test_too_many_alerts_fail_before_any_sheet_io_without_truncation():
+    codes = {f"R{n:011}" for n in range(1400)}
+    operation = Mock()
+    with pytest.raises(ValueError, match="FORMULA_TOO_LONG"):
+        validate_alert_tracking_numbers(codes)
+    with pytest.raises(ValueError, match="FORMULA_TOO_LONG"):
+        sync_alerts(operation, codes, len(codes))
+    operation.assert_not_called()
+
+
+def test_rule_capacity_and_ambiguous_ownership_checked_before_mutation():
+    server = SheetFormats()
+    server.rules = [{"rule_id": str(n), "properties": {"rule_type": "containsText"}} for n in range(19)]
+    with pytest.raises(RuntimeError, match="RULE_LIMIT"):
+        sync_alerts(server, {"R1"})
+    assert not server.writes
+    server.rules.pop()
+    sync_alerts(server, {"R1"})
+    assert len(server.rules) == 20
+    server.rules[0] = {**deepcopy(server.rules[-2]), "rule_id": "other"}
+    with pytest.raises(RuntimeError, match="AMBIGUOUS"):
+        sync_alerts(server, {"R2"})
+    assert len(server.writes) == 2
+    server.rules[0]["properties"]["attrs"][0]["formula"][0] += "+1"
+    with pytest.raises(RuntimeError, match="AMBIGUOUS"):
+        sync_alerts(server, {"R3"})
+    assert len(server.writes) == 2
+
+
+def test_lost_write_ack_and_second_mutation_cannot_mask_first_rule_loss(monkeypatch):
+    from agent import feishu_readback
+    monkeypatch.setattr(feishu_readback.time, "sleep", lambda _: None)
+    server = SheetFormats()
+
+    def lost_ack(name, params):
+        result = server(name, params)
+        if name == "write_sheet_format":
+            raise TimeoutError("response lost after commit")
+        return result
+
+    assert sync_alerts(lost_ack, {"R1"})["verified"]
+    assert len(server.writes) == len(server.rules) == 2
+
+    def corrupt(name, params):
+        result = server(name, params)
+        if name == "write_sheet_format" and len(server.writes) == 4:
+            server.rules[0]["properties"]["ranges"] = ["A2:L2"]
+        return result
+
+    with pytest.raises(Exception, match="fresh readback did not match"):
+        sync_alerts(corrupt, {"R2"})
+    assert len(server.writes) == 4
+
+
+def test_unchanged_sheet_refresh_recolors_without_rewriting_any_of_the_twelve_columns(monkeypatch):
+    from service_v2_plugins.sync_daily_should_sign_v2.payload.business import daily_sign_sync_tool as report
+
+    server = SheetFormats()
+    rows = [{"tracking_number": "R1", "expected_quantity": 2, "arrived_quantity": 1,
+             "delivery_method": "派送", "calculation_trace": {"r13_publication": {
+                 "problemType": "开单为自提件", "problemRegisterDate": "2026-12-22 14:36:30",
+                 "problemCause": "自提", "problemRegisterSite": "邵阳大祥S站",
+             }}}]
+    snapshot = [report.SHEET_HEADERS, *report._build_ledger_sheet_values(rows)]
+
+    def operation(name, params):
+        if name == "read_sheet":
+            assert params["range"] == "tab!A1:L2"
+            return {"values": deepcopy(snapshot)}
+        assert name in {"read_sheet_formats", "write_sheet_format"}
+        assert params["range"] == "tab!A2:L2"
+        return server(name, params)
+
+    monkeypatch.setattr(report, "resolve_sheet_target", lambda *_: ("bound", "tab!A2:L2"))
+    monkeypatch.setattr(report, "feishu_operation", operation)
+    for alerts in ({"R1"}, set(), {"R1"}):
+        result = report._sync_sheet(rows, {}, alert_tracking_numbers=alerts)
+        assert result["unchanged"] and not result["written"]
+        assert result["format_readback"]["alert_count"] == len(alerts)
+        assert len(server.rules) == 2
+        assert ("|R1|" in _formula(server.rules[0])) == bool(alerts)
+    assert len(server.writes) == 6

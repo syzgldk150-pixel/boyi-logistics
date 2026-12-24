@@ -14,13 +14,15 @@ from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from typing import Any
 
 from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_rules import (
-    problem_event_flags,
     BUSINESS_TIMEZONE,
+    TARGET_STATION,
     build_ledger_row,
     business_now,
     clean_text,
+    is_before_problem_cutoff,
     parse_date,
     parse_datetime,
+    problem_event_flags,
 )
 from tools.daily_sign_store import (
     earliest_relevant_source_date,
@@ -277,6 +279,8 @@ def _source_query_window(
 
 
 def _problem_payload(response: Any) -> dict[str, Any]:
+    if isinstance(response, dict) and isinstance(response.get("data"), dict):
+        _raise_for_source_error({k: v for k, v in response.items() if k != "data"}, label="融辉问题件查询")
     _raise_for_source_error(response, label="融辉问题件查询")
     if not isinstance(response, dict):
         raise DailySignSyncError("SOURCE_RESPONSE_INVALID", "融辉问题件查询返回格式异常。")
@@ -287,6 +291,60 @@ def _problem_payload(response: Any) -> dict[str, Any]:
             "融辉问题件查询缺少 rows 或 stats。",
         )
     return payload
+
+
+# Verified identity of TARGET_STATION (docs/shipment_knowledge_queries.md).
+# Compare only to the authenticated response. Never set or override a request's site.
+EXPECTED_PROBLEM_SITE_CODE = "7390017"
+
+# The reminder has its own daily whitelist. A qualifying registration does
+# not necessarily postpone the ledger due date (and vice versa).
+DAILY_EXEMPTION_TYPES = frozenset({
+    "客户要求延迟派送", "客户原因要求自提", "联系不上收件人", "客户拒收/拒付费用",
+    "特殊区域时效件/乡村镇组件", "超区/盲区件", "预约进仓", "拦截件", "转件", "退件",
+    "弃件", "等放货通知", "有发未到", "少货/分批",
+})
+
+
+def collect_daily_exemptions(
+    params: dict[str, Any], *, account_id: str, now: datetime,
+) -> tuple[set[str], dict[str, Any]]:
+    """Read this business day's registrations for highlighting only, never the ledger."""
+    if not clean_text(account_id):
+        raise DailySignSyncError("ACCOUNT_AMBIGUOUS", "当日问题件核查必须绑定融辉账号。")
+    observed_at = parse_datetime(now)
+    if observed_at is None:
+        raise DailySignSyncError("INVALID_ARGUMENT", "当日问题件核查缺少有效观测时间。")
+    start = datetime.combine(observed_at.date(), datetime_time.min)
+    end = observed_at.replace(microsecond=0)
+    try:
+        rows, proof = _collect_problem_window(
+            params, account_id=account_id, start=start, end=end,
+            expected_site_code=EXPECTED_PROBLEM_SITE_CODE,
+        )
+    except DailySignSyncError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        # The account-bound broker may reject a read before it returns a response.
+        raise DailySignSyncError("SOURCE_QUERY_FAILED", "融辉当日问题件查询未完成，无法核查。") from exc
+    if len(rows) != proof["declared_total"]:
+        raise DailySignSyncError("PAGINATION_INCOMPLETE", "当日问题件唯一登记数与平台总数不符，无法核查。")
+    exempt = set()
+    for row in rows:
+        if not row["registered_site"]:
+            raise DailySignSyncError("SOURCE_FIELD_MISSING", "当日问题件缺少登记网点，无法核查。")
+        if row["source_direction"] not in {"", "registered"}:
+            raise DailySignSyncError("SOURCE_RESPONSE_INVALID", "融辉返回的不是登记问题件。")
+        registered_at = row["registered_at"]
+        if not start <= registered_at <= observed_at:
+            raise DailySignSyncError("SOURCE_WINDOW_MISMATCH", "当日问题件登记时间超出本轮查询范围。")
+        if (
+            row["registered_site"] == TARGET_STATION
+            and row["problem_type"] in DAILY_EXEMPTION_TYPES
+            and is_before_problem_cutoff(registered_at)
+        ):
+            exempt.add(row["tracking_number"])
+    return exempt, {**proof, "business_date": start.date().isoformat(), "exempt_waybills": len(exempt)}
 
 
 def _collect_problem_events(
@@ -315,7 +373,19 @@ def _collect_problem_events(
             if (not cursor <= row["registered_at"] <= window_end or row["external_id"] in identities):
                 raise DailySignSyncError("SOURCE_WINDOW_MISMATCH", "融辉问题件返回了范围外或跨段重复的登记记录。")
             identities.add(row["external_id"])
-        events.extend(rows)
+            direction = row.pop("source_direction")
+            events.append({
+                **row,
+                "source": _scope_name("ronghui_problem", account_id),
+                "upload_complete": True,
+                **problem_event_flags(row["registered_at"], row["problem_type"]),
+                "payload": {
+                    "platform": "ronghui",
+                    "account_scope": _scope_name("account", account_id),
+                    "source_direction": direction,
+                    "external_id": row["external_id"],
+                },
+            })
         pages += evidence["pages"]
         total += evidence["declared_total"]
         windows.append({"start": str(cursor), "end": str(window_end), **evidence})
@@ -326,6 +396,7 @@ def _collect_problem_events(
 
 def _collect_problem_window(
     params: dict[str, Any], *, account_id: str, start: datetime, end: datetime,
+    expected_site_code: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     page_size = _bounded_int(
         params.get("problem_page_size"),
@@ -388,12 +459,18 @@ def _collect_problem_window(
                 break
             except DailySignSyncError as exc:
                 last_error = exc
+                if not exc.retryable or exc.code not in {"SOURCE_QUERY_TIMEOUT", "SOURCE_HTTP_ERROR"}:
+                    raise
                 if attempt < attempts:
                     time.sleep(min(attempt, 2))
         if payload is None:
             assert last_error is not None
             raise last_error
 
+        if expected_site_code is not None and clean_text(payload.get("source_site_code")) != expected_site_code:
+            raise DailySignSyncError(
+                "SOURCE_SITE_MISMATCH", f"无法确认融辉问题件查询来自{TARGET_STATION}，请核对绑定账号和登录网点。",
+            )
         stats = payload["stats"]
         if stats.get("total_authoritative") is not True:
             raise DailySignSyncError(
@@ -422,6 +499,8 @@ def _collect_problem_window(
             )
 
         page_rows = payload["rows"]
+        if stats.get("site_hidden", 0) != 0 or stats.get("returned", len(page_rows)) != len(page_rows):
+            raise DailySignSyncError("PAGINATION_INCOMPLETE", "融辉问题件存在隐藏记录或本页返回数量不符。")
         returned_count += len(page_rows)
         if returned_count > declared_total:
             raise DailySignSyncError(
@@ -437,27 +516,21 @@ def _collect_problem_window(
             external_id = clean_text(row.get("external_id"))
             tracking_number = clean_text(row.get("waybill_no"))
             problem_type = clean_text(row.get("problem_type"))
-            registered_at = parse_datetime(row.get("registered_at"))
+            raw_time = row.get("registered_at")
+            # parse_datetime also accepts a bare date, which cannot prove a pre-17:00 registration.
+            registered_at = parse_datetime(raw_time) if ":" in clean_text(raw_time) else None
             if not external_id or not tracking_number or not problem_type or registered_at is None:
                 raise DailySignSyncError(
                     "SOURCE_FIELD_MISSING",
                     "融辉问题件缺少唯一 ID、运单号、准确类型或登记时间。",
                 )
             normalized = {
-                "source": _scope_name("ronghui_problem", account_id),
                 "external_id": external_id,
                 "tracking_number": tracking_number,
                 "problem_type": problem_type,
                 "registered_at": registered_at,
                 "registered_site": clean_text(row.get("registered_site")),
-                "upload_complete": True,
-                **problem_event_flags(registered_at, problem_type),
-                "payload": {
-                    "platform": "ronghui",
-                    "account_scope": _scope_name("account", account_id),
-                    "source_direction": clean_text(row.get("source_direction")),
-                    "external_id": external_id,
-                },
+                "source_direction": clean_text(row.get("source_direction")),
             }
             if external_id in seen and seen[external_id] != normalized:
                 raise DailySignSyncError(

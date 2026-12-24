@@ -187,7 +187,8 @@ def test_tracking_port_accepts_real_scans_when_customer_detail_is_masked(monkeyp
     from agent.tms_runtime.scripts import ronghui_tms_tracking as tracking
 
     source_rows = [{"scan_type":"签收", "scan_time":"2026-09-12 10:00:00", "scan_station":"测试网点", "scan_code":"R00021000001"}]
-    monkeypatch.setattr(tracking.TMSAuth, "login_and_get_session", lambda _: object())
+    session = Mock()
+    monkeypatch.setattr(tracking.TMSAuth, "login_and_get_session", lambda _: session)
     monkeypatch.setattr(tracking, "_resolve_widget_menu_url", lambda _: "https://origin.invalid/tracking")
     monkeypatch.setattr(tracking, "_collect_api_tracking_rows", lambda *_args, **_kwargs:
         (source_rows, [], {"billCode":"R00021000001", "sendMan":"*", "sendManMobile":"***"}))
@@ -208,3 +209,34 @@ def test_tracking_port_accepts_real_scans_when_customer_detail_is_masked(monkeyp
     assert result["route_rows"][0]["scan_type"] == "签收"
     assert "waybill_info" not in result
     private_reader.assert_not_called()
+    session.close.assert_called_once_with()
+
+
+def test_daily_sign_registered_problem_port_keeps_station_evidence_and_exact_ronghui_fields():
+    from agent.tms_runtime.scripts.customer_service_problem import normalize_problem_rows
+
+    source = normalize_problem_rows("ronghui", [{
+        "GUID": "registration-1", "BILL_CODE": "R-901", "TYPE": "联系不上收件人",
+        "REGISTER_DATE": "2026-12-25 16:59:59", "REGISTER_SAVE_DATE": "2026-12-25 17:01:00",
+        "REGISTER_SITE": "邵阳大祥S站", "PROBLEM_CAUSE": "不需要转发的登记内容",
+    }], account_id="isolated-tms", account_label="测试网点", source_direction="registered")
+    tms = Mock(return_value={"ok": True, "data": {
+        "ok": True, "source_site_code": "7390017", "rows": source,
+        "stats": {"returned": 1, "total": 1, "site_hidden": 0, "total_authoritative": True},
+    }})
+    handlers = build_daily_sign_port_handlers(
+        account_manager=SimpleNamespace(require_active_binding_descriptor=lambda _: {"system": "ronghui"}), tms=tms,
+    )
+    context = CoreBrokerInvocationContext(automation_id="isolated", plugin_version="2.2.0",
+        tool_name="daily_sign", operation="daily_sign.port", action="daily_sign_tms.read_problems",
+        role="daily_sign_tms", account_ids=("isolated-tms",))
+    result = handlers[("daily_sign.port", context.action)](context,
+        {"values": {"params": {"action": "query", "platform": "ronghui", "direction": "registered"}}})["value"]
+    assert tms.call_args.args[0] == "/customer_service_problem"
+    assert tms.call_args.args[1]["params"]["account_id"] == "isolated-tms"
+    assert result["data"]["source_site_code"] == "7390017"
+    assert result["data"]["rows"] == [{
+        "external_id": "registration-1", "waybill_no": "R-901", "problem_type": "联系不上收件人",
+        "registered_at": "2026-12-25 16:59:59", "registered_site": "邵阳大祥S站", "source_direction": "registered",
+    }]
+    _validate_schema_value({"value": result}, _schemas("daily_sign_tms", "read_problems")[1], subject="result")

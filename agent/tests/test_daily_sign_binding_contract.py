@@ -193,7 +193,7 @@ def test_complete_empty_r13_result_commits_and_publishes_zero_rows() -> None:
                 "include_history": True, "end": "2026-08-13 09:00:00",
             }
         ),
-        "_source_query_window": Mock(return_value=(observed_at, observed_at)),
+        "collect_daily_exemptions": Mock(return_value=(set(), {"rows": 0, "complete": True})),
         "_collect_problem_events": Mock(
             return_value=(
                 [],
