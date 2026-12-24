@@ -55,8 +55,6 @@ from agent.orchestration.agent_confirmation import (
 from agent.orchestration.models import Actor, ActorType, OrchestrationError
 from agent.tms_runtime.account_contracts import PRICE_SESSION_PROFILE
 from agent.tracking_number_validation import validate_tracking_number
-from agent.transport_intents import parse_transport_intent
-from agent.transport_shortcuts import parse_transport_shortcut
 from feishu.fixed_entrypoint_router import (
     dispatch_fixed_feishu_command,
     invoke_fixed_preview,
@@ -2601,12 +2599,11 @@ async def _process_and_reply(text: str, sender_id: str, chat_id: str):
         await _reply_tool_result(chat_id, tool_name, result)
         return
 
-    transport = parse_transport_intent(text) is not None or parse_transport_shortcut(text) is not None
-    if not transport and await _dispatch_service_v2_feishu_command(text=text, receive_id=chat_id):
+    if await _dispatch_service_v2_feishu_command(text=text, receive_id=chat_id):
         return
 
-    logger.info("feishu route | chat=%s | route=%s", chat_id, "transport" if transport else "conversation")
-    notice_task = asyncio.create_task(_send_after_delay(chat_id, "正在处理...", 0.6 if transport else 1.5))
+    logger.info("feishu route | chat=%s | route=agent_llm", chat_id)
+    notice_task = asyncio.create_task(_send_after_delay(chat_id, "正在处理...", 1.5))
     try:
         feishu_actor = (
             await asyncio.to_thread(

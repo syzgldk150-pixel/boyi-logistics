@@ -229,7 +229,6 @@ def test_bad_request_never_writes(platform, changes):
     [
         "signed",
         "held",
-        "unknown_release",
         "wrong_site",
         "wrong_bill",
         "two_bills",
@@ -246,8 +245,6 @@ def test_ambiguous_or_changed_dispatch_never_writes(platform, case):
         site.facts["signed"] = True
     if case == "held":
         site.facts["hold"] = True
-    if case == "unknown_release":
-        site.facts["hold"] = None
     if case == "wrong_site":
         site.identity["site_name"] = "其他站"
     if case == "wrong_bill":

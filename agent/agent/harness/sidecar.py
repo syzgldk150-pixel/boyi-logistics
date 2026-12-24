@@ -47,8 +47,6 @@ class SidecarResult:
     # Internal channel handoff: table pages each channel sends as a picture
     # (knowledge_answers.PageImage). Never included in public receipts.
     attachments: tuple[object, ...] = ()
-    # Fixed readers can return a safe explanation while reporting a failed read.
-    audit_error_code: str | None = None
 
     def __post_init__(self) -> None:
         if (

@@ -12,9 +12,6 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     if path == "/settings/llm/status":
         app.llm_settings.get(handler, "status")
         return True
-    if path == "/settings/llm/performance":
-        app.llm_settings.performance(handler, query)
-        return True
     if path == "/settings/llm/audit":
         app.llm_settings.get(handler, "audit")
         return True

@@ -277,7 +277,6 @@ class OnlineHarnessSidecar:
             raise TypeError("llm must be LLMClient")
         self._catalog = catalog
         self._llm = llm
-        self.attempted_model: str | None = None
         self._plugins = plugin_turn
         self._shipments = ShipmentConversation()
         self._knowledge_results = []
@@ -299,7 +298,8 @@ class OnlineHarnessSidecar:
             invocation_id=invocation_id, error_code=error_code))
 
     def _result(self, **values) -> SidecarResult:
-        return SidecarResult(decisions=tuple(self._decisions), model=self.attempted_model, **values)
+        model = self._llm.public_status().get("model")
+        return SidecarResult(decisions=tuple(self._decisions), model=str(model) if model else None, **values)
 
     def bind_query_context(self, context):
         self._shipments.bind(context)
@@ -359,8 +359,7 @@ class OnlineHarnessSidecar:
             if is_cancel_text(text):
                 self._completed_result = self._result(content=self._business.cancel_pending(), tool_calls=0)
                 return self._completed_result
-        status = self._llm.public_status()
-        if not status.get("configured"):
+        if not self._llm.public_status().get("configured"):
             raise _error(
                 "尚未启用智能模型，请先在智能模型页面完成配置",
                 "HARNESS_MODEL_NOT_CONFIGURED",
@@ -401,8 +400,6 @@ class OnlineHarnessSidecar:
             remaining = timeout_seconds - (time.monotonic() - started)
             if remaining <= 0:
                 raise _error("智能模型响应超时，请稍后重试", "HARNESS_TIMEOUT")
-            # Pending confirmations and cancellations above never called the model.
-            self.attempted_model = str(status["model"]) if status.get("model") else None
             response = _run_chat(self._llm, transcript, model_tools, remaining)
             if not isinstance(response, Mapping):
                 raise _error("智能模型返回内容无法读取", "HARNESS_PROTOCOL_INVALID")

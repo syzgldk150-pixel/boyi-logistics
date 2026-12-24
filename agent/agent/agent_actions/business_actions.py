@@ -233,8 +233,8 @@ class BusinessTurn:
 
     # -- execution ---------------------------------------------------------------------
 
-    def execute(self, name: str, arguments: Mapping[str, Any], *, message: str, handbook: Any = None,
-                exact_receipt: bool = False) -> tuple[str, ActionDecision]:
+    def execute(self, name: str, arguments: Mapping[str, Any], *, message: str, handbook: Any = None
+                ) -> tuple[str, ActionDecision]:
         spec = SPECS[name[len(PREFIX):]][0]
         decision = self.actions.gateway.decide(spec, actor=self.actor, arguments=arguments, message=message,
                                                handbook=handbook)
@@ -256,10 +256,7 @@ class BusinessTurn:
                 return str(exc), record("REJECT", exc.code)
             return text, record(kind)
         try:
-            if spec.action_id == "cs.query_problems":
-                text = self._query_problems(decision.arguments)
-            else:
-                text = self._query_receipts(decision.arguments, exact=exact_receipt)
+            text = (self._query_problems if spec.action_id == "cs.query_problems" else self._query_receipts)(decision.arguments)
         except BusinessActionError as exc:
             return str(exc), record("REJECT", exc.code)
         return text, record("EXECUTE")
@@ -453,26 +450,10 @@ class BusinessTurn:
             lines.append("需要回复时说“回复第几条：回复内容”。")
         return "\n".join(lines)
 
-    def _query_receipts(self, arguments: Mapping[str, Any], *, exact: bool) -> str:
+    def _query_receipts(self, arguments: Mapping[str, Any]) -> str:
         date_from, date_to = resolve_period(arguments["period"], self.actions._today())
         params = {"platform": arguments.get("platform") or "all", "direction": arguments.get("direction") or "send",
                   "date_from": date_from, "date_to": date_to, "page": 1, "page_size": MAX_ROWS}
-        if exact:
-            from agent.boyi_mcp import ToolProblem
-            from agent.boyi_mcp.queries import project_receipts, receipt_params
-
-            try:
-                params = receipt_params({"platform": arguments["platform"], "direction": arguments["direction"],
-                                         "waybill_no": arguments["waybill_no"], "date_from": date_from, "date_to": date_to})
-                data = project_receipts(self._call("receipts-query", params), params)
-            except ToolProblem as exc:
-                raise BusinessActionError("RECEIPT_QUERY_FAILED", f"回单查询失败，{exc}") from exc
-            direction = "寄件" if params["direction"] == "send" else "派件"
-            heading = (f"{PLATFORM_TEXT[data['platform']]} {data['waybill_no']} · "
-                       f"{data['date_from']} 至 {data['date_to']} {direction}回单")
-            if data["data_status"] == "no_data":
-                return f"{heading}，无数据。"
-            return self._receipt_reply(data["rows"], data["total"], heading)
         if arguments.get("waybill_no"):
             params["q"] = arguments["waybill_no"]
         result = self._call("receipts-query", params)
@@ -481,12 +462,8 @@ class BusinessTurn:
             raise BusinessActionError(str(result.get("error_code") or "RECEIPT_QUERY_FAILED"),
                                       f"回单查询失败：{redact_text(result.get('error') or '原平台未完整返回')[:160]}")
         total = (data.get("pagination") or {}).get("total", len(data["rows"]))
-        return self._receipt_reply(data["rows"], total, f"{PERIOD_TEXT[arguments['period']]}回单")
-
-    @staticmethod
-    def _receipt_reply(rows, total, heading):
-        lines = [f"{heading}：共 {total} 张" + (f"，列出前 {MAX_ROWS} 张" if total > MAX_ROWS else "") + "。"]
-        for index, row in enumerate(rows[:MAX_ROWS], 1):
+        lines = [f"{PERIOD_TEXT[arguments['period']]}回单：共 {total} 张" + (f"，列出前 {MAX_ROWS} 张" if total > MAX_ROWS else "") + "。"]
+        for index, row in enumerate(data["rows"][:MAX_ROWS], 1):
             lines.append(f"{index}. {PLATFORM_TEXT.get(str(row.get('platform')), '')} {row.get('waybill_no') or row.get('receipt_no')} · "
                          f"回单 {row.get('receipt_status') or '—'} · 审核 {row.get('audit_status') or '—'} · 照片 {int(row.get('photo_count') or 0)} 张")
         lines.append("审核回单请在后台“回单管理”中进行。")

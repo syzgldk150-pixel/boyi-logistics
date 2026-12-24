@@ -46,8 +46,6 @@ from shared.redaction import redact_text
 from shared.contracts import api_failure, api_success
 from agent.tms_runtime.routes import bind_direct_business_service
 from business_composition import build_business_service
-from agent.boyi_mcp.http import PrivateMCP, configure as configure_private_mcp
-from plugin_core_adapters.waybill_query import waybill_connection
 from shared.runtime_events import (
     register_account_session_restored,
     register_finance_alert,
@@ -859,15 +857,6 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     automation_project_policy_service = project_policy_service
     project_policy_service.identity_access = IdentityRepository(orchestration_connections)
     agent_core.identity_access = project_policy_service.identity_access
-    app.state.boyi_mcp = configure_private_mcp(
-        host=os.getenv("BOYI_MCP_HOST", ""), clients=os.getenv("BOYI_MCP_CLIENTS", ""),
-        identities=project_policy_service.identity_access, business=business_service,
-        waybill_connection=waybill_connection, invocations=direct_invocations,
-        connection_factory=runtime.memory.connection_factory,
-        label_source_account=os.getenv("BOYI_MCP_LABEL_SOURCE_ACCOUNT", ""),
-        label_printer_revision=os.getenv("BOYI_MCP_LABEL_PRINTER_REVISION", ""),
-    )
-    services.callback(setattr, app.state, "boyi_mcp", None)
     feishu_binding_service = FeishuBindingService(
         repository,
         identity_access=project_policy_service.identity_access,
@@ -941,8 +930,7 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         review_service=agent_review_service,
         business_actions=agent_business_actions,
         plugin_conversations=plugin_conversations,
-        text_queries=build_chat_text_queries(runtime, business_actions=agent_business_actions,
-                                             handbook_provider=agent_handbook_service.snapshot),
+        text_queries=build_chat_text_queries(runtime),
         policy_service=project_policy_service, contribution_registry=plugin_runtime.contribution_registry,
         backend_availability=plugin_runtime.contribution_backend_availability,
         llm_client=runtime.llm, harness_fixed_handlers=harness_gateway.handlers(),
@@ -1351,7 +1339,6 @@ async def require_internal_api_token(request: Request, call_next):
     return await call_next(request)
 
 
-app.add_middleware(PrivateMCP)
 app.add_middleware(ReadMiddleware)
 app.add_middleware(SlotAdmission)
 

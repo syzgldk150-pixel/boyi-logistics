@@ -13,8 +13,6 @@ from typing import Any
 from agent.business_query import AutomationOperationsQueryService, BusinessQueryError
 from agent.feishu_command_contract import is_unconditional_host_feishu_command_text
 from agent.tracking_number_validation import validate_tracking_number
-from agent.transport_intents import parse_transport_intent
-from agent.transport_shortcuts import parse_transport_shortcut
 
 PRICE_PREFIX_RE = re.compile(r"^\s*(?:三平台报价|报价|价格)(?:查询)?\s*[:：]?\s*(.+?)\s*$", re.IGNORECASE)
 QUOTE_PLUGIN_COMMAND = "三平台报价"
@@ -171,9 +169,7 @@ def is_reserved_feishu_command_text(text: str) -> bool:
         return True
     if DISPATCH_FORECAST_SYNC_RE.match(normalized):
         return True
-    return (direct_tool_request_from_text(normalized) is not None
-            or parse_transport_shortcut(normalized) is not None
-            or parse_transport_intent(normalized) is not None)
+    return direct_tool_request_from_text(normalized) is not None
 
 ARRIVAL_STATS_RE = re.compile(
     r"^(?=.*统计)[\s统计到货数据刷新更新]+$"
@@ -666,9 +662,6 @@ def direct_tool_request_from_text(text: str) -> dict[str, Any] | None:
             "mode": "reply",
         }
 
-    if parse_transport_intent(normalized) is not None:
-        return None
-
     tracking_params = parse_tracking_request(normalized)
     if tracking_params:
         local_result = tracking_params.pop("_local_result", None)
@@ -680,17 +673,6 @@ def direct_tool_request_from_text(text: str) -> dict[str, Any] | None:
         if local_result:
             request["local_result"] = local_result
         return request
-
-    # A second numeric bill after a comma is not a quote weight. Let the
-    # shared conversation reader authenticate and execute the entire list.
-    if parse_transport_shortcut(normalized) is not None:
-        return None
-    if (PRICE_SPLIT_RE.search(normalized) and not PRICE_PREFIX_RE.match(normalized)
-            and re.search(r"[0-9]{9,}\s*$", normalized)
-            and len(re.findall(r"[0-9]{9,}", normalized)) > 1):
-        # A mixed/negative request with several numbers is not a price
-        # request either. Do not dispatch the last bill as a shipment weight.
-        return None
 
     price_params = parse_price_request(normalized)
     price_intent = (price_params is not None or PRICE_PREFIX_RE.match(normalized)

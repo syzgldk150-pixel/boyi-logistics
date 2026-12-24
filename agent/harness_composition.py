@@ -11,21 +11,19 @@ from shared.runtime_repositories import WaybillRepository
 from tools.track_waybill_tool import run_track_waybill
 from tools.feishu_knowledge import FeishuKnowledgeSource
 from agent.chat_text_queries import ChatTextQueries
-from agent.transport_shortcuts import TRACKING_READ_SECONDS
 from agent.shipment_queries import ShipmentQueryService, unavailable_shipment_source
 from plugin_core_adapters.shipment_source import prepare_shipment_query
 from shared.shipment_metrics import ShipmentQueryError
 from agent.orchestration.models import ActorType, OrchestrationError
 
 
-def build_chat_text_queries(runtime, *, business_actions=None, handbook_provider=None):
+def build_chat_text_queries(runtime):
     loop = asyncio.get_running_loop()
     def reader(actor, name, params, request_id):
         source = "feishu" if actor.actor_type is ActorType.FEISHU_USER else "console"
         return asyncio.run_coroutine_threadsafe(runtime.execute_tool(
-            name, params, actor=actor, source=source, idempotency_key=f"chat:{request_id}:{name}",
-            **({"timeout_seconds": TRACKING_READ_SECONDS} if name == "track_waybill" else {})), loop).result()
-    return ChatTextQueries(reader, business_actions=business_actions, handbook_provider=handbook_provider)
+            name, params, actor=actor, source=source, idempotency_key=f"chat:{request_id}:{name}"), loop).result()
+    return ChatTextQueries(reader)
 
 
 def build_read_only_harness_gateway(runtime: object, *, finance_summary=None, invocations=None) -> ReadOnlyHarnessGateway:
