@@ -104,6 +104,9 @@ async () => {
     }
     return null;
   }
+  const marker = Symbol.for("boyi.mcp.unsaved.transfer");
+  /*@LABELS@*/
+  /*@REVIEW@*/
   async function verifyUnused(page) {
     // Only inspect an existing, read-only native allocation. No navigation, reset or number request.
     const w = page.frame;
@@ -124,6 +127,7 @@ async () => {
   try {
     const page = resolve();
     if (!page) return stop("wrong_page_or_login");
+    if (mode === "review") return await review(page);
     const names = Object.keys(page.fields);
     const available = names.filter(k => page.fields[k]);
     const unused = page.number ? await verifyUnused(page) : null;
@@ -140,7 +144,6 @@ async () => {
         !keys.includes("receiver_name") || keys.some(k => !available.includes(k))) return stop("unexpected_fields");
     if (page.number && !unused) return stop("number_present");
     // Only revise a draft previously populated in this same, still-open form.
-    const marker = Symbol.for("boyi.mcp.unsaved.transfer");
     if (mode === "revise" && (typeof page.root[marker] !== "function" ||
         !page.root[marker](page, keys))) return stop("unbound_form");
     const expected = (k, current) => {

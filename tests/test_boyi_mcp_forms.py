@@ -87,6 +87,20 @@ def transfers():
                     })
                     assert not revised.isError
                     scripts[platform][alias] = revised.meta["boyiForm"]["function"]
+            contact = {k: DRAFT[k] for k in ("receiver_name", "receiver_phone")}
+            amendment = {"platform": "ronghui", "purpose": "amend", "waybill_no": "R90000000001",
+                         "before": contact, "after": {**contact, "receiver_phone": DRAFT["sender_phone"]}}
+            for name, arguments in [
+                (TOOL, {"mode": "review", "platform": "best", "waybill": {**DRAFT, "route": "模拟路由"}}),
+                ("prepare_waybill_lookup", {**amendment, "mode": "stage_amendment"}),
+                ("prepare_waybill_lookup", {**amendment, "mode": "check_amendment"}),
+            ]:
+                transfer = await session.call_tool(name, arguments)
+                assert not transfer.isError and transfer.structuredContent["executed"] is False
+                assert transfer.meta["boyiForm"]["function"].startswith("async () =>")
+                public = transfer.model_dump_json(by_alias=True, exclude={"meta"})
+                assert all(value not in public for value in (*contact.values(), DRAFT["sender_phone"],
+                                                              "模拟路由", amendment["waybill_no"], "async () =>"))
             for invalid in [
                 {"mode": "save"}, {"mode": "fill", "waybill": {**DRAFT, "price": "7"}},
                 {"mode": "fill", "waybill": {**DRAFT, "receiver_address": "<script>模拟文字</script>"}},
@@ -126,7 +140,7 @@ def test_closed_form_contract(bad):
 
 
 # Only modeled form controls are available. No browser, network, real account, clock wait or platform code.
-_NODE = r"""
+_FORM_SETUP = r"""
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 const {platform, scripts, draft, changed} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -231,6 +245,9 @@ function form() {
   return {run, env, controls, writes, no, selectors};
 }
 
+"""
+
+_NODE = _FORM_SETUP + r"""
 (async () => {
   const page = form();
   const inspected = await page.run("inspect");

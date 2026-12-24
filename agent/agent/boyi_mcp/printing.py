@@ -100,7 +100,6 @@ def _receipt(row, target, request_id, label_source_account):
 
 
 def _send(params, waybill_connection, revision, deadline):
-    from agent.tms_runtime import driver_delivery as office
     from agent.tms_runtime import platform_waybill_print as labels
 
     no, account = params["waybill_no"], params["account_id"]
@@ -124,10 +123,19 @@ def _send(params, waybill_connection, revision, deadline):
     except Exception:
         return _blocked()
 
+    return queue_first_copy(profile, no, printer, deadline, lambda browser: calls)
+
+
+def queue_first_copy(profile, no, printer, deadline, draw):
+    """Share the last device check, single spool and count read-back with driver copies."""
+    from agent.tms_runtime import driver_delivery as office
+    from agent.tms_runtime import platform_waybill_print as labels
+
     accepted = None
     try:
         with office.browser(timeout=5000) as browser:
-            if monotonic() >= deadline or _printer(revision) != printer:
+            calls = draw(browser)
+            if monotonic() >= deadline or _printer(printer["revision"]) != printer:
                 return _blocked()
             if office.spool(browser, calls, host=printer["host"], printer=printer["printer"]) is not True:
                 return _uncertain()

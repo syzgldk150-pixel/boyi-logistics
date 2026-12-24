@@ -46,7 +46,7 @@ def _unique(pairs):
 
 def parse_grants(raw: str) -> dict[str, Grant]:
     """Consume only injected digests and scope data, never plaintext client secrets."""
-    from agent.boyi_mcp import batch
+    from agent.boyi_mcp import batch, extended
     from agent.boyi_mcp.server import LIVE, OFFLINE, PLATFORMS, STATION
 
     try:
@@ -68,8 +68,9 @@ def parse_grants(raw: str) -> dict[str, Grant]:
                     or type(user) is not int or user < 1 or str(UUID(person)) != person
                     or expires.tzinfo is None or peer not in _PRIVATE or str(peer) != item["peer"]):
                 raise ValueError
-            chosen = _selection(item["tools"], OFFLINE | LIVE | STATION | batch.NAMES)
+            chosen = _selection(item["tools"], OFFLINE | LIVE | STATION | batch.NAMES | extended.NAMES)
             platforms = _selection(item["platforms"], PLATFORMS)
+            extended.validate_grant(chosen, platforms)
             if chosen & STATION and "ronghui" not in platforms:
                 raise ValueError
             if any(not batch.requires(name) <= chosen for name in chosen & batch.NAMES):
@@ -88,9 +89,14 @@ def parse_grants(raw: str) -> dict[str, Grant]:
 class ReadOnlyBusiness:
     """Last server-side boundary, even if the protocol adapter changes later."""
     service: Any
+    service_queries: bool = False
 
     async def invoke(self, operation, params, **kwargs):
-        if operation not in _OPERATIONS:
+        permitted = _OPERATIONS
+        if self.service_queries:
+            from agent.boyi_mcp.after_sales import OPERATIONS
+            permitted = OPERATIONS
+        if operation not in permitted:
             raise PermissionError("MCP 只允许指定的运输查询。")
         return await self.service.invoke(operation, params, **kwargs)
 
@@ -106,11 +112,13 @@ class PrivateEndpoint:
     connection_factory: Any = None
     label_printer_revision: str = ""
     label_source_account: str = ""
+    receipt_archive_store: Any = field(default=None, repr=False)
 
     async def __call__(self, scope, receive, send):
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
         from mcp.server.transport_security import TransportSecuritySettings
         from agent.boyi_mcp.server import LiveReads, Station, build_server
+        from agent.boyi_mcp import after_sales
 
         headers = Headers(scope=scope)
         peer = (scope.get("client") or ("",))[0]
@@ -141,10 +149,13 @@ class PrivateEndpoint:
         # minimum reader role of the verified admin_users account, never super_admin.
         principal = {"actor_id": str(grant.account_id), "roles": ["admin"],
                      "authenticated_by": "mcp_client", "actor_type": "mcp"}
+        case_business = (ReadOnlyBusiness(self.business.service, service_queries=True)
+                         if grant.tools & after_sales.NAMES else None)
         server = build_server(client_id=grant.client_id, tools=grant.tools, platforms=grant.platforms,
-                              live=LiveReads(self.business, principal, self.waybill_connection, refresh_access),
+                              live=LiveReads(self.business, principal, self.waybill_connection, refresh_access, case_business),
                               station=Station(access, self.invocations, self.connection_factory,
-                                              self.label_printer_revision, self.label_source_account))
+                                              self.label_printer_revision, self.label_source_account,
+                                              self.receipt_archive_store))
         manager = StreamableHTTPSessionManager(
             server, stateless=True, json_response=True, max_request_body_size=128 * 1024,
             security_settings=TransportSecuritySettings(allowed_hosts=[self.host]),
@@ -157,14 +168,16 @@ class PrivateEndpoint:
 
 
 def configure(*, host: str, clients: str, identities, business, waybill_connection,
-              invocations=None, connection_factory=None, label_printer_revision="", label_source_account=""):
+              invocations=None, connection_factory=None, label_printer_revision="", label_source_account="",
+              receipt_archive_store=None):
     if not host and not clients:
         return None
     try:
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,251}[a-z0-9](?::[0-9]{1,5})?", host):
             raise ValueError
         return PrivateEndpoint(host, parse_grants(clients), identities, ReadOnlyBusiness(business), waybill_connection,
-                               invocations, connection_factory, label_printer_revision, label_source_account)
+                               invocations, connection_factory, label_printer_revision, label_source_account,
+                               receipt_archive_store)
     except (ImportError, ValueError):
         logging.getLogger(__name__).error("博益 MCP 授权配置或依赖无效，私网入口已关闭。")
         return None

@@ -143,7 +143,7 @@ def test_each_observed_label_has_a_cautious_review_and_never_grants_permission(t
     assert all(r["actions"] == [a["label"] for a in r["reviews"]] for r in observed)
     hints = {item["label"]: item["review"] for row in observed for item in row["reviews"]}
     assert hints == {"上传并打印": "保留人工", "测算": "只读候选", "未知动作": "副作用待核",
-                     "充值": "保留人工", "查询": "只读候选", "打印": "副作用待核",
+                     "充值": "保留人工", "查询": "保留人工", "打印": "副作用待核",
                      "开单": "保留人工", "导出": "副作用待核"}
     text = inventory.markdown(data)
     assert "菜单清单不授予写权限" in text

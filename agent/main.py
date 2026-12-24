@@ -864,6 +864,7 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         identities=project_policy_service.identity_access, business=business_service,
         waybill_connection=waybill_connection, invocations=direct_invocations,
         connection_factory=runtime.memory.connection_factory,
+        receipt_archive_store=receipt_share_runtime.archive_store if receipt_share_runtime else None,
         label_source_account=os.getenv("BOYI_MCP_LABEL_SOURCE_ACCOUNT", ""),
         label_printer_revision=os.getenv("BOYI_MCP_LABEL_PRINTER_REVISION", ""),
     )

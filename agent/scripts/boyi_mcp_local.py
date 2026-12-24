@@ -7,13 +7,15 @@ from pathlib import Path
 from agent.boyi_mcp import ToolProblem
 from agent.boyi_mcp import transport
 from agent.boyi_mcp.server import run_stdio
-from scripts import boyi_mcp_forms, boyi_mcp_handoff, tms_page_inventory
+from scripts import boyi_mcp_catalog, boyi_mcp_forms, boyi_mcp_handoff, boyi_mcp_page, tms_page_inventory
 
 _DIRECTORY = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp"
 _MENU = _DIRECTORY / "pages.json"
 _DRAFT = next(item for item in transport.TOOLS if item["name"] == "prepare_waybill_draft")
 TOOLS = [
     *boyi_mcp_forms.TOOLS,
+    *boyi_mcp_catalog.TOOLS,
+    boyi_mcp_page.TOOL,
     {
         "name": "lookup_platform_actions",
         "description": "在本机已脱敏的原站菜单快照中查菜单路径和已见按钮。融辉 scope1 为操作场，scope2 为网点。勿自动打开或刷新融辉录入页，可能真实领号。仅供定位，不表示已授权或已实现。",
@@ -69,6 +71,10 @@ def _lookup(params):
 def execute(name, params):
     if name in {"prepare_form_transfer", "prepare_waybill_lookup"}:
         return boyi_mcp_forms.execute(name, params)
+    if name == boyi_mcp_page.NAME:
+        return boyi_mcp_page.prepare(params, menu_path=_MENU)
+    if name in boyi_mcp_catalog.NAMES:
+        return boyi_mcp_catalog.execute(name, params, menu_path=_MENU)
     if name == "lookup_platform_actions":
         return _lookup(params)
     if name == "create_local_handoff":

@@ -308,10 +308,10 @@ FUNDS = re.compile(r"财务|付款|支付|收款|现金|费用|扣款|退款|代
 def review_label(path: tuple[str, ...], label: str) -> dict:
     """One cautious review hint per observed control. This does not validate the operation."""
     context = "/".join(path)
-    if label in {"查询", "搜索", "检索", "测算", "批量测算", "试算"}:
+    if FUNDS.search(context + "/" + label):
+        category, reason = HUMAN, "涉及资金或财务页面，交人工处理"
+    elif label in {"查询", "搜索", "检索", "测算", "批量测算", "试算"}:
         category, reason = READ, "核实查询或试算不会标已读、落库或计费"
-    elif FUNDS.search(context + "/" + label):
-        category, reason = HUMAN, "涉及资金或财务页面，先由人核对"
     elif re.search(r"开单|下单|一键录单|订单转运单|确认价格|领取运单号|获取电子单号|上传并打印|上传服务器", label) or (
         re.search(r"录单|运单录入|开单|运单登记", context)
         and re.search(r"上传|保存|提交|确认|揽收|导入|打印", label)
@@ -333,7 +333,7 @@ def review_label(path: tuple[str, ...], label: str) -> dict:
 def _capabilities(platform: str) -> dict[str, str]:
     limits = {
         "开单": "prepare_form_transfer 核对或预填已打开的原页草稿。勿自动打开融辉录入页，可能真实领号。核价和提交仍由人操作",
-        "修改": "prepare_waybill_lookup 定位原单，百世仅填查询框。可修订本次未提交草稿，已出单仅比对不提交",
+        "修改": "prepare_waybill_lookup 定位原单，百世仅填查询框。可修订未提交草稿。已出单可做隔离预览及原页值比对，不提交",
         "打印": "inspect_print_label 查已入库寄件面单可生成性，precheck_waybill_print 核对首打和补打。无出纸或回写权限",
         "签收": "query_tracking 查轨迹，query_delivery_photos 查图片数量。不能据此签收",
         "回单": "query_receipts 查寄件回单，precheck_receipt 核对完整结果。无上传或审核权限",
@@ -342,7 +342,7 @@ def _capabilities(platform: str) -> dict[str, str]:
         limits["打印"] = "授权门店可用 print_waybill_once 首打唯一同步主单客户联。核实原站计数、设备及来源，禁止重打"
         limits["签收"] = "大祥 S 站可用 inspect_delivery_proof 检查司机原始凭证，符合条件后 process_delivery_proof 上送正常交付"
         limits["回单"] = limits["回单"].replace("寄件回单", "寄件和派件回单").replace(
-            "无上传或审核权限", "正常签收按需同步上送司机已交派方回单。无独立审核权限")
+            "无上传或审核权限", "正常签收可随附原图，可独立核验并归档已完成回单，无独立审核权限")
     if platform == "best":
         limits["打印"] = "百世原站面单和打印预检未接通，需在平台核实"
         limits["签收"] = "query_tracking 仅查询轨迹。未接入凭证核验或签收提交"
@@ -487,16 +487,19 @@ def markdown(report: dict) -> str:
         "报价只读。改动可能触发重算运费、收到加收提示或收款金额不明时，暂停该票。"
         "能力清点结果不能用于授予 MCP 权限，菜单可见或有代码不代表允许执行或已经验收。", "",
         "## 优先运输流程", "",
+        "本机可用 `list_platform_capabilities` 分阶段分页查看实采入口，以 `inspect_platform_action` 核实控件及接口限制。"
+        "百世支持已打开的扫描明细与问题件单号定位，融辉、韵达的客服与异常只读查询需独立私网授权。"
+        "跨平台查验和受控写入的边界详见[博益 MCP 接入](boyi_mcp.md)。", "",
         "| 环节 | 融辉 | 韵达 | 百世 | 必须核实 |", "|---|---|---|---|---|",
         "| 开单 | 已有网点录入页可预填，打开可能自动领号 | 独立录入页可预填 | V5 录入子页可预填 | "
         "逐站核实草稿与正式保存是否分离。禁止用领号或试开单探测。人工决定系统价格并正式开单 |",
         "| 修改 | 基础资料修改页可查单 | 寄件运单管理可查单 | 单号预填后不触发编辑 | "
         "查清状态、字段及重算条件，不能把修改博益本地记录当作平台已改 |",
-        "| 打印 | 首打客户联及次数回读，限授权门店 | 主单日志无可靠回读 | 模板与出纸能力待核 | "
+        "| 打印 | 客户联首打、司机申请的签收联首打及次数回读，限授权门店 | 主单日志无可靠回读 | 模板与出纸能力待核 | "
         "核实首打、补打、打印设备回执及平台记录。出纸结果不明时不重打 |",
         "| 签收 | 司机已交原始凭证的正常签收，限大祥 S 站 | 查状态和照片，提交待核 | 可查轨迹，提交待核 | "
         "核实实际交付、原图、主子单和回单号。无证据不签收 |",
-        "| 回单 | 寄方查询、正常签收随附派方回单 | 寄方查询、派方原页定位 | 原页定位，上传、审核待核 | "
+        "| 回单 | 寄派查询、正常签收随附派方回单、已核司机原图私有归档 | 寄方查询、派方原页定位 | 原页定位，上传、审核待核 | "
         "分别核实登记、上传、审核、平台回读与本地审计，遇资金动作交人工 |", "",
         "## 按账号核对的菜单证据", "",
     ]
