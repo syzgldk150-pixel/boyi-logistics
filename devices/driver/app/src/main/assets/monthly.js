@@ -83,7 +83,7 @@ function profilePage() {
         ${practice?btn('reset','重置体验数据','profile-setting','refresh-ccw'):btn('logout','退出账号','profile-setting','log-out')}
       </details>
     </section>
-    <p class="profile-version minor">博益派送 ${esc(window.Driver?.versionName?.()||'2.4.2')} · 内部试用版</p>`;
+    <p class="profile-version minor">博益派送 ${esc(window.Driver?.versionName?.()||'2.4.3')} · 内部试用版</p>`;
 }
 function updateProfileBalance() {
   const button=$('.profile-balance');
