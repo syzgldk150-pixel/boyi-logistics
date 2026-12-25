@@ -106,6 +106,10 @@ async function refreshProfile() {
 }
 const responseNames = {confirmed:'已确认', disputed:'异议待回复', resolved:'异议已回复'};
 let feePanel='items',feePage='today',feeQuery=0;
+function feeTab(action,label,selected,disabled=false) {
+  return `<button type="button" data-act="${action}" aria-pressed="${selected}"
+    class="${selected?'active':''}" ${disabled?'disabled':''}>${esc(label)}</button>`;
+}
 function validDailyReport(result) {
   const t=result.today;
   if (!t) return true;
@@ -205,8 +209,8 @@ function dailyWallet() {
     <p class="minor">到付按派件账单，收款不计入收入。${!showCod&&data.items.some(r=>codCharge(r.cod))?'货款请逐票核对。':''}</p>
     ${t.missingCollect?`<p class="warning">到付运费 ${t.missingCollect} 票待核，请查看逐票明细。</p>`:''}
     </section>
-    <div id="feeLines" class="filters fee-switch">${btn('feeItems','今日逐票',feePanel==='items'?'active':'','','items')}
-      ${btn('feeHistory','全部申请 '+account.claims.length,feePanel==='claims'?'active':'')}</div>`+
+    <div id="feeLines" class="filters fee-switch">${feeTab('feeItems','今日逐票',feePanel==='items')}
+      ${feeTab('feeHistory','全部申请 '+account.claims.length,feePanel==='claims')}</div>`+
     (feePanel==='claims'?feeClaims():`<h2 class="fee-section">${label} · ${lines.length} 笔</h2>`+
       (lines.map(feeLine).join('')||'<p class="hint">无数据</p>'));
 }
@@ -228,16 +232,16 @@ function monthWallet() {
     <p class="hint">派件按计费日，接货按接货日，补差按核定日。付款按实际付款日扣减。待确认费用和收款不计入月末应付。</p>
     ${alerts}<div class="actions">${btn('monthConfirm',replied?'已确认':'确认月账','primary','check','',!!replied||unresolved||!!unknownPayments.length||!nonempty||s.closing==null)}
     ${btn('monthDispute','提出异议','','message-square','',unresolved)}</div></section>
-    <div id="feeLines" class="filters fee-switch">${btn('feeItems','逐笔明细 '+items.length,feePanel==='items'?'active':'')}
-    ${btn('feeHistory','全部申请 '+claims.length,feePanel==='claims'?'active':'')}</div>`+
+    <div id="feeLines" class="filters fee-switch">${feeTab('feeItems','逐笔明细 '+items.length,feePanel==='items')}
+    ${feeTab('feeHistory','全部申请 '+claims.length,feePanel==='claims')}</div>`+
     (feePanel==='items'?(items.map(feeLine).join('')||'<p class="hint">本月没有发生或付款明细</p>'):feeClaims());
 }
 function monthlyWallet() {
   const header=title('我的账户',btn('account','刷新','link','refresh-cw','',!!account.loading));
   if (account.loading) return header+`<p role="status">正在查询 ${esc(account.month)} 账单…</p>`;
   const monthOnly=account.month===feeMonth()&&!account.today&&!account.error;
-  const tabs=`<div class="filters fee-switch">${btn('feeToday','今日账户',feePage==='today'?'active':'','','',monthOnly)}
-    ${btn('feeMonthly','按月对账',feePage==='month'?'active':'')}</div>`;
+  const tabs=`<div class="filters fee-switch">${feeTab('feeToday','今日账户',feePage==='today',monthOnly)}
+    ${feeTab('feeMonthly','按月对账',feePage==='month')}</div>`;
   if (account.error) return title('我的账户')+tabs+`<section class="card fee-ledger-message">
     ${account.saved?`<h2>${esc(account.saved)}</h2><p>无需重复提交，刷新即可核对。</p>`:''}
     <p class="warning">${esc(account.month)} 账单刷新失败。${esc(account.error)}</p>

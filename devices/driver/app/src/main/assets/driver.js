@@ -196,10 +196,15 @@ function base(body) {
     `<button type="button" data-act="refresh" class="link sync-now" aria-label="同步大祥S站清单">
       ${ico('refresh-cw',20)}<span>大祥S站</span></button>`;
   const syncNote=local()||active==='more'?'':`<div class="sync ${networkError?'warning':''}">${esc(syncText())}</div>`;
-  return `<header>${brand}${tools}</header>
+  return `<div class="workspace"><header class="app-bar">${brand}${tools}</header>
     <main class="${tab}-main">${syncNote}${body}</main>
     <nav aria-label="工作页面">${tabs.map(([t,n,i])=>`<button data-act="tab" data-id="${t}" ${t===active?'aria-current="page"':''}>
-      <span>${ico(i,25)}</span>${n}</button>`).join('')}</nav>`;
+      <span>${ico(i,25)}</span>${n}</button>`).join('')}</nav></div>`;
+}
+// The same controls and list reflow without recreating inputs or ticket state on resize.
+function taskPanes(tools, list) {
+  return `<div class="task-panes"><div class="task-tools">${tools}</div>
+    <div class="task-list">${list}</div></div>`;
 }
 const shown = value => value==null || String(value).trim()==='' ? '待核' : esc(value);
 function quantity(r) {
@@ -330,15 +335,15 @@ function home() {
   const stats=Object.entries(scopeNames).map(([key,label])=>{
     const n=list.filter(r=>inScope(r,key)).length;
     return `<button type="button" data-act="details" data-id="${key}" aria-pressed="${scope===key}" aria-label="${label} ${n} 票">
-      <strong class="${key==='check'&&n?'alert-value':''}">${n}</strong><span>${label}</span></button>`;
+      <span>${label}</span><strong class="${key==='check'&&n?'alert-value':''}">${n}</strong></button>`;
   }).join('');
   const batch=scope!=='signed'&&ready().length?
     btn('photo','集中拍单签收','wide batch-camera','camera'):'';
-  return `<h1 class="sr-only">今日送货</h1>
-    <section class="card overview" aria-label="今日派送进度"><div class="stats">${stats}</div>${batch}</section>
+  return taskPanes(`<h1 class="task-heading">今日送货</h1>
+    <section class="card overview" aria-label="今日派送进度"><div class="stats">${stats}</div>${batch}</section>`, `
     ${!local()&&state.proofProtocol!==2&&!pending.length?'<p class="warning">后台待升级，签收照片将先保存在手机。</p>':''}
     ${transferStatus()}${basket()}
-    ${local()?'<p class="hint">练习数据仅保存在此手机，不会真实打印或签收。</p>':''}`;
+    ${local()?'<p class="hint">练习数据仅保存在此手机，不会真实打印或签收。</p>':''}`);
 }
 function poolDueDay(r) {
   if(!r.r13||typeof r.due!=='string')return '';
@@ -435,12 +440,12 @@ function poolFooter() {
   return count?btn('tab','查看已接单 '+count+' 票','wide','inbox','home'):'';
 }
 function pool() {
-  return `<h1 class="sr-only">待派货物</h1>
+  return taskPanes(`<h1 class="task-heading">待派货物</h1>
     <div class="pool-tools">${btn('scan','扫码接单','brandBtn wide','maximize')}</div>
     <label class="search">${ico('search')}<input id="query" type="search" placeholder="搜单号、电话尾号或地址" aria-label="搜单号、姓名、电话尾号、地址或品名" value="${esc(query)}"></label>
-    <div class="filters pool-filters" role="group" aria-label="按应签日期筛选">${poolButtons()}</div>
-    <div id="cards">${listCards()}</div>
-    <div id="poolFooter" class="dock pick-dock">${poolFooter()}</div>`;
+    <div class="filters pool-filters" role="group" aria-label="按应签日期筛选">${poolButtons()}</div>`,
+    `<div id="cards">${listCards()}</div>
+    <div id="poolFooter" class="dock pick-dock">${poolFooter()}</div>`);
 }
 function printText(r) {
   if(laterPhoto(r))return '已送 · 待补拍';
@@ -564,12 +569,15 @@ function basket() {
   return toolbar+rows.map(r=>basketCard(r,byTicket.get(r.no))).join('')+printAction(selected);
 }
 function more() {return profilePage();}
+function loginFields() {
+  return `<label class="search">${ico('user')}<input id="user" autocomplete="username" aria-label="司机账号" placeholder="司机账号" maxlength="40"></label>
+    <label class="search">${ico('lock')}<input id="pass" type="password" autocomplete="current-password" aria-label="密码" placeholder="密码" maxlength="128"></label>`;
+}
 function welcomeScreen() {
-  return `<header><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div></header>
+  return `<header class="app-bar"><div class="brand"><img src="assets/boyi-logistics-logo-7e1f2994.webp" alt="">博益派送</div></header>
     <main class="start"><h1>司机登录</h1><p>邵阳大祥S站</p>
     <section class="card">${networkError?`<p class="warning">${esc(networkError)}</p>`:''}
-    <label class="search">${ico('user')}<input id="user" autocomplete="username" placeholder="司机账号" maxlength="40"></label>
-    <label class="search">${ico('lock')}<input id="pass" type="password" autocomplete="current-password" placeholder="密码" maxlength="128"></label>
+    ${loginFields()}
     ${btn('enter','登录','wide brandBtn gap','log-in')}
     ${btn('pair','扫描后台绑定码','wide gap','maximize')}</section>
     ${btn('practice','先用示例练习','link wide','package')}</main>`;
@@ -778,7 +786,7 @@ async function handle(action,id,card) {
       break;
     case 'parent': go('more');break;
     case 'details': go('home',id);break;
-    case 'filter': filter=id; render();break;
+    case 'filter': filter=id; render(); window.scrollTo(0,0);break;
     case 'continuous': localStorage.setItem('continuous',localStorage.getItem('continuous')==='1'?'0':'1');render();break;
     case 'largeText': localStorage.setItem('largeText',localStorage.getItem('largeText')==='0'?'1':'0');render();break;
     case 'voice': localStorage.setItem('mute',localStorage.getItem('mute')==='1'?'0':'1');render();break;
@@ -906,7 +914,12 @@ document.addEventListener('click',async e=>{
   finally {busy=false;el.removeAttribute('aria-busy');}
 });
 document.addEventListener('input',e=>{
-  if (e.target.id==='query') {query=e.target.value;$('#cards').innerHTML=listCards();}
+  if (e.target.id==='query') {
+    query=e.target.value;
+    $('#cards').innerHTML=listCards();
+    // A pinned search field may be edited while the list is many screens down.
+    if (getComputedStyle($('.task-tools')).position==='sticky') window.scrollTo(0,0);
+  }
 });
 document.addEventListener('change',e=>{
   const el=e.target;
@@ -985,7 +998,7 @@ function wallet() {
 }
 async function extraAction(action,id) {
   switch(action) {
-    case 'login': modal('司机登录',`<label class="search"><input id="user" autocomplete="username" placeholder="司机账号" maxlength="40"></label><label class="search"><input id="pass" type="password" autocomplete="current-password" placeholder="密码" maxlength="128"></label>${btn('enter','登录','wide primary gap','log-in')}`);break;
+    case 'login': modal('司机登录',`${loginFields()}${btn('enter','登录','wide primary gap','log-in')}`);break;
     case 'enter': {
       if(syncing) throw Error('正在同步，请稍后再试');
       const result=await request('login',{login:$('#user').value.trim(),password:$('#pass').value,expected:hasUploads()&&!local()?state.profile:''});

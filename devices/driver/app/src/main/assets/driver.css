@@ -1,17 +1,29 @@
+/* Driver dimensions are in WebView CSS pixels. Brand tokens are bundled from boyi.css. */
+:root{
+  --driver-label:16px;
+  --driver-action:18px;
+  --driver-address:21px;
+  --driver-touch:48px;
+  --driver-inset:16px;
+  --driver-content:680px;
+  --driver-nav:72px;
+  --driver-bottom:calc(var(--driver-nav) + env(safe-area-inset-bottom));
+}
+:root[data-large=true]{--driver-label:18px;--driver-action:20px;--driver-address:24px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;color:var(--text-primary);background:var(--bg-page);font:16px/1.5 var(--font-ui);overflow-wrap:anywhere}
+body{margin:0;color:var(--text-primary);background:var(--bg-page);font:var(--driver-label)/1.5 var(--font-ui);overflow-wrap:anywhere}
 button,input{font:inherit;color:inherit;min-width:0}
 button,.check{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;touch-action:manipulation}
 button{background:var(--bg-surface);font-size:17px;font-weight:600;line-height:1.35;border:1px solid var(--line-strong);border-radius:var(--r-control);padding:11px 13px;min-height:52px}
 button:active{background:var(--bg-selected)}
-button:focus-visible,input:focus-visible{outline:3px solid var(--focus-strong);outline-offset:1px}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--focus-strong);outline-offset:1px}
 button:disabled{color:var(--text-muted);background:var(--bg-subtle);border-color:var(--line-default)}
 button[aria-busy]{opacity:.65}
 .primary,.brandBtn{background:var(--text-primary);color:var(--text-on-dark);border-color:transparent}
 .primary:active{background:var(--primary-hover)}
 .brandBtn{background:var(--brand-red)}
 .brandBtn:active{background:var(--brand-red-hover)}
-.link{background:transparent;border:0;padding:5px 4px;min-height:44px;min-width:44px;font-size:16px}
+.link{background:transparent;border:0;padding:5px 4px;min-height:var(--driver-touch);min-width:var(--driver-touch);font-size:16px}
 .quiet{color:var(--text-secondary);font-weight:500}
 .wide{width:100%}
 .gap{margin-top:12px}
@@ -19,18 +31,26 @@ svg,img{display:block;flex-shrink:0}
 header,nav,.row,.brand,.tags,.meta,.positive,.search,.actions,.filters,h2,.stats,.shutterRow{display:flex;align-items:center;gap:8px}
 header,.row{justify-content:space-between}
 header{padding:7px 16px;min-height:60px;border-bottom:1px solid var(--line-default);background:var(--bg-surface)}
-#root>header{position:sticky;top:0;z-index:4}
-html{scroll-padding-top:68px}
-.brand{font-size:21px;font-weight:700;letter-spacing:-.5px;white-space:nowrap}
-.brand img{width:35px;height:35px;object-fit:cover;object-position:left}
-.mode{font-size:14px;color:var(--status-warn-text)}
-main,header,nav,.dock,.camera{width:100%;max-width:680px;margin:0 auto}
-main{padding:16px 14px calc(98px + env(safe-area-inset-bottom))}
-nav{position:fixed;bottom:0;left:0;right:0;justify-content:space-evenly;background:var(--bg-surface);border-top:1px solid var(--line-default);padding:6px 4px calc(7px + env(safe-area-inset-bottom));gap:0;z-index:3}
-nav button{flex:1;flex-direction:column;gap:2px;font-weight:500;font-size:14px;color:var(--text-secondary);border:0;padding:0;min-height:55px}
-nav span{display:grid;place-items:center;width:38px;height:31px;border-radius:var(--r-control)}
-nav button[aria-current]{font-weight:700;color:var(--brand-red)}
-nav button[aria-current] span{color:var(--text-on-dark);background:var(--brand-red)}
+/* Work pages share a single navigation tree. Login and the camera have no rail or bottom bar. */
+.app-bar{position:sticky;top:0;z-index:4;padding:max(6px,env(safe-area-inset-top)) var(--driver-inset) 5px}
+.app-bar>button{max-width:52%}
+.brand{font-size:23px;font-weight:700;letter-spacing:-.5px;white-space:nowrap;gap:6px;flex-shrink:0}
+.brand img{width:32px;height:32px;object-fit:cover;object-position:left}
+.sync-now,.station,.mode{font-size:17px;color:var(--text-secondary);font-weight:600}
+.sync-now svg{color:var(--text-primary)}
+header .parent{font-size:var(--driver-action);font-weight:650;padding-left:0}
+main,header,nav,.dock,.camera{width:100%;max-width:var(--driver-content);margin:0 auto}
+main{padding:12px var(--driver-inset) 24px}
+.workspace main{padding-bottom:calc(var(--driver-bottom) + 16px)}
+html{scroll-padding-top:68px;scroll-padding-bottom:calc(var(--driver-bottom) + 80px)}
+nav{position:fixed;inset-inline:0;bottom:0;height:var(--driver-bottom);padding:4px 0 calc(4px + env(safe-area-inset-bottom));
+  justify-content:space-evenly;gap:0;background:var(--bg-surface);border-top:1px solid var(--line-default);z-index:3}
+nav button{flex:1;flex-direction:column;gap:2px;font-weight:600;font-size:var(--driver-label);color:var(--text-nav);border:0;padding:0;min-height:60px}
+nav span{display:grid;place-items:center;width:56px;height:32px;border-radius:var(--radius-pill)}
+nav button[aria-current]{font-weight:750;color:var(--brand-red)}
+nav button[aria-current] span{background:var(--brand-accent-soft)}
+nav button[aria-current] svg{stroke-width:2.6}
+nav button:focus-visible{outline-offset:-3px}
 h1,h2,h3,p{margin:0}
 h1{font-size:25px;line-height:1.25;letter-spacing:-.4px}
 h2{font-size:19px;line-height:1.4}
@@ -43,11 +63,10 @@ p{color:var(--text-secondary);margin:10px 0}
 .sync{font-size:14px;margin:0 0 8px}
 .hint{line-height:1.6;margin:12px 2px}
 .card{background:var(--bg-surface);border:1px solid var(--line-default);border-radius:var(--r-card);box-shadow:var(--shadow);padding:var(--card-pad);margin-bottom:var(--card-gap)}
-.stats{margin:4px 0 19px;gap:0}
-.stats button{border:0;border-radius:0;padding:4px 0;display:block;text-align:center;color:var(--text-secondary);flex:1;font-size:16px;line-height:1.4;font-weight:500}
-.stats strong{display:block;color:var(--text-primary);font:700 34px/1.3 var(--font-num);margin-bottom:3px}
+.stats{margin:0;gap:0}
+.stats button{border:0;border-radius:0;padding:4px 0;flex-direction:column;gap:0;min-height:60px;text-align:center;color:var(--text-secondary);flex:1;font-size:16px;line-height:1.4;font-weight:500}
+.stats strong{order:-1;color:var(--text-primary);font:700 23px/1.3 var(--font-num);margin-bottom:1px}
 .stats button+button{border-left:1px solid var(--line-default)}
-.stats button span{display:flex;align-items:center;justify-content:center;gap:1px}
 .stats button:active{background:var(--bg-selected)}
 .print-feedback{margin:0 0 12px}
 .print-feedback p{color:inherit;margin:0 0 8px;font-weight:600}
@@ -57,7 +76,7 @@ p{color:var(--text-secondary);margin:10px 0}
 .basket-card{padding-block:10px}
 .basket-card input[type=checkbox],.print-options input[type=checkbox]{accent-color:var(--brand-red);flex-shrink:0}
 .basket-card .print-state{min-height:40px;gap:4px 8px;flex-wrap:wrap;margin-bottom:4px}
-.print-state .check{justify-content:flex-start;min-height:44px;min-width:0}
+.print-state .check{justify-content:flex-start;min-height:var(--driver-touch);min-width:0}
 .print-state .ticket-status{flex-basis:100%;display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .ticket-status .tag{padding:3px 7px;font-size:14px}
 .ticket-status .tag:before{display:none}
@@ -71,7 +90,7 @@ p{color:var(--text-secondary);margin:10px 0}
 .basket-card .print-feedback{margin:10px 0 0}
 .basket-card>.minor{margin:7px 0 0}
 .ticket-actions{display:flex;gap:9px;margin:10px 0 0}
-.ticket-actions button{flex:1;padding-inline:5px;min-height:50px}
+.ticket-actions button{flex:1;padding-inline:5px;min-height:54px}
 .ticket-actions .brandBtn{min-height:55px;font-size:19px;flex:1.45}
 .print-state .cancel-job{min-height:48px;padding:6px 5px;gap:5px;margin-left:auto;white-space:nowrap;border-color:var(--line-strong)}
 .print-state .cancel-job svg{width:18px;height:18px}
@@ -111,14 +130,13 @@ p{color:var(--text-secondary);margin:10px 0}
 input[type=search],#manual{width:100%;min-height:48px;border:0;background:none;color:var(--text-primary)}
 input::placeholder{color:var(--text-muted)}
 .filters{margin:8px 0 12px;gap:4px}
-.filters button{flex:1;font-size:16px;min-height:44px;font-weight:500;background:none;color:var(--text-secondary);border-color:transparent;padding:6px}
+.filters button{flex:1;font-size:16px;min-height:var(--driver-touch);font-weight:500;background:none;color:var(--text-secondary);border-color:transparent;padding:6px}
 .filters .active{background:var(--bg-surface);border-color:var(--line-default);font-weight:700;color:var(--text-primary);box-shadow:var(--shadow)}
-.check{min-height:46px;font-weight:600}
+.check{min-height:var(--driver-touch);font-weight:600}
 input[type=checkbox]{margin:0;accent-color:var(--text-primary);width:23px;height:23px}
-.dock{position:sticky;bottom:calc(68px + env(safe-area-inset-bottom));padding:10px 0;background:var(--bg-page)}
-.dock button{font-size:19px;min-height:55px}
+.dock{position:sticky;bottom:var(--driver-bottom);padding:8px 0;background:var(--bg-page);display:flex;gap:12px}
+.dock button{font-size:19px;min-height:54px}
 .print-options{flex-wrap:wrap;margin:-8px 4px 0}
-.dock{display:flex;gap:12px}
 .dock .link{flex-shrink:0;font-size:16px}
 .dock .primary{flex:1;padding-inline:6px}
 .pool-filters{display:grid;gap:4px;align-items:stretch}
@@ -133,7 +151,8 @@ input[type=checkbox]{margin:0;accent-color:var(--text-primary);width:23px;height
 .delivery .link{flex-shrink:0}
 #notice{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9;width:max-content;max-width:92vw;padding:13px 16px;color:var(--text-on-dark);background:var(--text-primary);font-size:17px;font-weight:550;box-shadow:var(--shadow-overlay);border-radius:var(--r-block);pointer-events:none}
 #notice.error{background:var(--status-danger)}
-dialog{width:calc(100% - 24px);max-width:460px;max-height:86vh;margin:auto auto 12px;padding:14px 17px 18px;border:1px solid var(--line-default);border-radius:var(--r-modal);box-shadow:var(--shadow-overlay);color:inherit}
+dialog{width:calc(100% - 24px);max-width:460px;max-height:86vh;max-height:min(92dvh,calc(100dvh - 24px));
+  overflow-y:auto;overscroll-behavior:contain;margin:auto auto max(12px,env(safe-area-inset-bottom));padding:16px;border:1px solid var(--line-default);border-radius:var(--r-modal);box-shadow:var(--shadow-overlay);color:inherit}
 dialog::backdrop{background:var(--overlay)}
 dialog .row{margin-bottom:8px}
 .evidence{width:100%;margin-top:12px}
@@ -150,12 +169,9 @@ dialog .row{margin-bottom:8px}
 .shutterRow{justify-content:center;margin:14px 0 6px}
 .shutter{border-radius:var(--radius-pill);color:var(--text-on-dark);background:var(--text-primary);width:80px;height:80px;border:4px solid var(--bg-surface);outline:2px solid var(--text-primary);flex-direction:column;font-size:15px;gap:1px}
 @media(max-width:359px){
-  .brand{font-size:18px}.brand img{width:28px;height:28px}
   header{padding:6px 10px}.heading .link{font-size:15px}
-  main{padding-left:10px;padding-right:10px}
   button,.shortcuts button{font-size:16px;padding:10px 7px;gap:5px}
   .card{padding:12px}.actions{gap:7px}
-  nav button{font-size:13px;padding:0}
 }
 @media(orientation:landscape) and (max-height:500px){
   .camera{display:grid;grid-template-columns:52% 48%;grid-template-rows:auto auto 1fr;max-width:none}
@@ -166,10 +182,10 @@ dialog .row{margin-bottom:8px}
 .wallet strong{font-variant-numeric:tabular-nums}
 .balance{font:700 36px/1.6 var(--font-num);display:block}
 #user,#pass{border:0;background:transparent;min-height:50px;width:100%}
-.controls .handover{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px}
+.controls .handover{display:flex;align-items:center;justify-content:center;gap:8px;min-height:var(--driver-touch)}
 .handover input{width:22px;height:22px}
 
-.cargo {font-size:17px;font-variant-numeric:tabular-nums}
+.cargo {font-size:var(--driver-label);font-variant-numeric:tabular-nums}
 .cargo small,.cargo-id,.charge span {font-size:15px;color:var(--text-secondary)}
 .cargo-id,.contact,.cargo-metrics,.cargo-end {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
 .cargo-id bdi {font:650 17px/1.5 var(--font-num);color:var(--text-primary)}
@@ -180,7 +196,7 @@ dialog .row{margin-bottom:8px}
 .pool-call {min-height:48px;padding-inline:10px;font-weight:650;color:var(--brand-red);background:var(--bg-page)}
 .dial-summary {margin:3px 0 7px;padding:6px 9px;border-radius:var(--r-control);font-size:15px;color:var(--status-warn-text);background:var(--status-warn-soft)}
 .dial-summary.self {color:var(--text-secondary);background:var(--bg-subtle)}
-.dial-summary summary {cursor:pointer;list-style:none;min-height:44px}
+.dial-summary summary {cursor:pointer;list-style:none;min-height:var(--driver-touch)}
 .dial-summary summary>span {display:flex;align-items:center;gap:4px;font-size:14px}
 .dial-summary[open] summary svg {transform:rotate(180deg)}
 .dial-line {display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px}
@@ -221,7 +237,6 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 .contact-report .actions {flex-wrap:wrap}
 .contact-report button {min-height:48px}
 @media(max-width:359px) {
-  .cargo {font-size:16px}
   .cargo-id bdi,.contact-number {font-size:16px}
   .cargo-id {gap:5px}
   .cargo small,.cargo-id,.charge span {font-size:14px}
@@ -236,7 +251,7 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
   border: 1px solid var(--line-strong); border-radius: var(--r-control);
   font: inherit; color: var(--text-primary); background: var(--bg-surface);
 }
-.wallet details summary { min-height: 44px; line-height: 44px; }
+.wallet details summary { min-height: var(--driver-touch); }
 .wallet .row { flex-wrap: wrap; }
 .wallet, .feeFields { overflow-wrap: anywhere; }
 #feeError:empty { display: none; }
@@ -244,14 +259,10 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 #feePreview[hidden], #feeRemove[hidden] { display: none; }
 
 /* Driver overview keeps the most common actions and the next stop above the fold. */
-.sr-only{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%)}
-.home-main{padding-top:9px}
-.home-main .overview{padding:12px;margin-bottom:10px}
-.stats{margin:0 0 12px}
-.stats button{min-height:60px}
-.stats strong{font-size:30px;margin-bottom:1px}
+.task-heading{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%)}
+.home-main{padding-top:8px}
+.home-main .overview{padding:6px;margin-bottom:10px}
 .stats .alert-value,.charge:not(.zero) strong{color:var(--status-danger)}
-.stats button span{font-size:15px}
 
 .stop-ticket+.stop-ticket,.upload-item+.upload-item{border-top:1px solid var(--line-default);margin-top:10px;padding-top:10px}
 .stop-quantity{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 6px}
@@ -264,24 +275,18 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 .sender[open]{padding-bottom:8px}
 .tag.urgent,.notice-action[data-id=due]{background:var(--status-danger-soft);color:var(--status-danger)}
 .notice-action,.collection-hint{background:var(--status-warn-soft);color:var(--status-warn-text)}
-.notice-action{font-size:16px;border-color:transparent;min-height:46px;margin-bottom:9px;padding:8px;justify-content:flex-start}
+.notice-action{font-size:var(--driver-label);border-color:transparent;min-height:52px;margin-bottom:9px;padding:8px;justify-content:flex-start}
 .collection-hint{margin:8px 0;padding:6px 10px;border-radius:var(--r-control);font-size:15px}
 .collection-hint .link{padding:0;display:flex}
-main:has(.dock){padding-bottom:calc(80px + env(safe-area-inset-bottom))}
-#root>header{padding-top:max(6px,env(safe-area-inset-top))}
-#root>header>button{max-width:52%}
-#root>header>.brand{flex-shrink:0}
-html{scroll-padding-bottom:calc(155px + env(safe-area-inset-bottom))}
 @media(max-width:359px){
-  .home-main .overview{padding:10px}
-  .stats button span{font-size:14px;gap:0}
-  .stats strong{font-size:27px}
-  .stats button span svg{width:12px}
   .charge{padding:0 8px}
   .charge strong{font-size:19px}
 }
-@media(orientation:landscape) and (max-height:500px){
-  #root>header{position:static}
+@media(max-height:479px){
+  .app-bar{position:static}
+  html{scroll-padding-top:8px}
+}
+@media(max-width:599px) and (max-height:479px){
   .pick-dock{position:static}
 }
 
@@ -294,32 +299,10 @@ html{scroll-padding-bottom:calc(155px + env(safe-area-inset-bottom))}
 #appUpdate .brandBtn{flex:1.5;padding-inline:6px}
 #appUpdate progress{width:100%;height:18px;margin-top:16px;accent-color:var(--brand-red)}
 
-/* Driver task pages. Font sizes are independent of the desktop Console. */
-:root {--driver-label:16px;--driver-action:18px;--driver-address:21px;--driver-nav:68px}
-:root[data-large=true] {--driver-label:18px;--driver-action:20px;--driver-address:24px}
-body,.cargo{font-size:var(--driver-label)}
-#root>header{padding-inline:14px;padding-bottom:5px;min-height:56px}
-.brand{font-size:23px;gap:6px}
-.brand img{width:32px;height:32px}
-.sync-now,.station,.mode{font-size:17px;color:var(--text-secondary);font-weight:600}
-.sync-now svg{color:var(--text-primary)}
-header .parent{font-size:var(--driver-action);font-weight:650;padding-left:0}
-main{padding:10px 12px calc(90px + env(safe-area-inset-bottom))}
 .sync:not(.warning){font-size:14px;margin:0 2px 6px;text-align:right}
 .sync.warning{font-size:var(--driver-label);font-weight:600}
-nav{padding:3px 0 calc(4px + env(safe-area-inset-bottom));height:calc(var(--driver-nav) + env(safe-area-inset-bottom))}
-nav button{font-size:var(--driver-label);color:var(--text-nav);font-weight:600;gap:0;min-height:60px}
-nav button[aria-current] span{background:none;color:inherit}
-nav button[aria-current] svg{stroke-width:2.6}
-nav button[aria-current]{font-weight:750}
 h3,.cargo h3,.card h3{font-size:var(--driver-address);line-height:1.34;letter-spacing:0;overflow-wrap:anywhere}
-.card{margin-bottom:12px}
-.link,.check,.trip-option .trip-item,.trip-later{min-height:48px}
-.notice-action{min-height:52px;font-size:var(--driver-label)}
-.dock{bottom:calc(var(--driver-nav) + env(safe-area-inset-bottom));padding-block:7px}
-.dock button,.ticket-actions button{min-height:54px}
 .dock button.primary,.shutter{background:var(--brand-red);color:var(--text-on-dark)}
-button:focus-visible,summary:focus-visible{outline:3px solid var(--focus-strong);outline-offset:1px}
 button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
 :root[data-large=true] :is(.charge span,.contact small,.cargo-metrics small,.basket-facts small,.tag,.minor,.print-state .tag){font-size:16px}
 :root[data-large=true] :is(.proof-summary,.proof-focus,.tip,.live-address,.search input,.ticket-actions button,.trip-option label,.proof-camera #cameraMsg){font-size:18px}
@@ -375,53 +358,90 @@ button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
 .pick-dock:empty{display:none}
 .pick-dock button{color:var(--text-on-dark);background:var(--text-primary);font-size:18px}
 /* Delivery filters and card actions share a single screen. */
-.home-main{padding-top:5px}
-
 .stop-extras{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;margin:3px -6px}
 .stop-extras:empty{display:none}
 .stop-extras button{font-size:var(--driver-label);gap:5px}
 .stop-extras button+button{position:relative}
 .stop-extras button+button:before{content:'';position:absolute;left:0;top:25%;bottom:25%;border-left:1px solid var(--line-group)}
 
-.home-main .overview{padding:6px}
-.overview .stats button[aria-pressed=true]{background:var(--status-danger-soft);border-radius:var(--r-control);color:var(--brand-red);font-weight:700}
+.overview .stats button[aria-pressed=true]{background:var(--brand-accent-soft);border-radius:var(--r-control);color:var(--brand-red);font-weight:700}
 .overview .stats button[aria-pressed=true] strong{color:inherit}
 .overview .stats button[aria-pressed=true],.overview .stats button[aria-pressed=true]+button{border-color:transparent}
 .overview .batch-camera{margin-top:6px;font-size:var(--driver-action);color:var(--brand-red);border-color:var(--line-default)}
 .basket-card .print-state bdi{font-variant-numeric:tabular-nums}
-.basket-card .print-state .check{min-height:48px}
 .basket-card .nav-start svg{color:var(--brand-red)}
 .basket-card .ticket-actions .brandBtn:only-child{margin-bottom:6px}
 .basket-card .charge.zero:only-child strong{font-size:var(--driver-label)}
 .basket-card .charges:has(>.charge.zero:only-child){padding:0;background:none}
 .basket-card .charge.zero:only-child{padding:0;gap:7px;justify-content:flex-start}
 .basket-card .tags:empty{display:none}
-.overview .stats{margin:0}
-.overview .stats strong{font-size:23px}
-.overview .stats button span{font-size:16px}
 .basket-card .ticket-actions .brandBtn{min-height:57px}
 .route-stop .row,.route-sort,.trip-choose,.trip-totals{flex-wrap:wrap}
 .route-stop .link{min-height:48px}
 @media(max-width:369px){
   :root[data-large=true]{--driver-label:17px;--driver-address:22px;--driver-action:19px}
-  main{padding-inline:9px}
-  #root>header{padding-inline:10px}
+  :root{--driver-inset:12px}
   .brand{font-size:21px}
-  .pool-tools button{min-height:60px}
+  .pool-main{padding-top:8px}
+  .pool-main .search{margin:8px 0 0}
+  .pool-filters{margin-bottom:4px}
+  .pool-tools button{min-height:56px}
   .pool-tools .brandBtn{font-size:21px}
-  .pick-ticket.card{padding:10px 11px}
-  .pick-id{gap:0 6px;font-size:14px}
+  .pick-ticket.card{padding:10px}
+  .pick-id{gap:0 4px;font-size:14px}
   .pick-id bdi{letter-spacing:-.2px}
-  .ticket-info{font-size:15px}
+  .ticket-info{font-size:15px;gap:0}
   .stop-extras .link{font-size:16px;padding-inline:2px}
   .pool-filters button{font-size:16px}
-
   .overview .stats button span{font-size:15px}
   .print-state .cancel-job{font-size:15px;gap:3px}
   .print-state .cancel-job svg{width:16px;height:16px}
   .print-state .check{font-size:16px}
   .ticket-actions .nav-start{gap:4px}
   .stop-extras .link svg{width:17px;height:17px}
-  .pick-head .tags{gap:3px}
-  .pick-head .tag{padding-inline:5px}
+  .pick-head,.pick-head .tags{gap:4px}
+  .pick-head .tag{padding-inline:4px}
+  :root[data-large=true] .pick-head .tag{font-size:15px}
+}
+
+/* Medium and wider windows free the bottom edge for the current action. */
+@media(min-width:600px){
+  :root{--driver-inset:24px;--driver-nav:0px;--driver-rail:80px}
+  .workspace{padding-inline-start:var(--driver-rail)}
+  .workspace .app-bar{max-width:none;padding-inline:calc(var(--driver-inset) + max(0px,(100% - var(--driver-content))/2))}
+  nav{inset-inline-end:auto;top:0;width:var(--driver-rail);height:auto;flex-direction:column;
+    justify-content:flex-start;gap:8px;padding:16px 4px;overflow-y:auto;border-top:0;border-inline-end:1px solid var(--line-default)}
+  nav button{flex:none;width:100%;min-height:72px}
+  dialog{margin:auto;max-width:520px;padding:24px}
+}
+@media(min-width:600px) and (max-height:479px){
+  nav{padding-block:4px;gap:4px}
+  nav button{min-height:60px}
+  dialog{padding:16px}
+}
+/* Keep each ticket intact and in route order. The supporting pane holds only its own task controls. */
+@media(min-width:840px) and (min-height:480px){
+  .workspace:has(.task-panes){--driver-content:1120px}
+  main:has(.task-panes){padding-top:20px}
+  .task-panes{display:grid;grid-template-columns:minmax(280px,.56fr) minmax(0,1fr);gap:24px;align-items:start}
+  .task-tools,.task-list{min-width:0}
+  .task-heading{position:static;inline-size:auto;block-size:auto;clip-path:none;margin-bottom:16px}
+  .pool-main .task-tools,.home-main .task-tools{position:sticky;top:80px}
+  .pool-main .search{margin:12px 0}
+  .pool-filters{grid-template-columns:1fr;gap:4px}
+  .pool-filters button{justify-content:space-between;border-radius:var(--r-control);padding-inline:16px}
+  .pool-filters .active{background:var(--brand-accent-soft)}
+  .pool-filters .active:after{display:none}
+  .overview .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .overview .stats button{min-height:80px;border:0}
+  .overview .stats strong{font-size:28px}
+  .overview .batch-camera{margin-top:12px}
+  .print-options{margin-top:0}
+}
+@media(min-width:1200px){
+  :root{--driver-rail:168px}
+  nav{padding-inline:12px}
+  nav button{flex-direction:row;justify-content:flex-start;gap:12px;padding-inline:20px;min-height:56px;border-radius:var(--radius-pill)}
+  nav span{width:28px}
+  nav button[aria-current]{background:var(--brand-accent-soft)}
 }

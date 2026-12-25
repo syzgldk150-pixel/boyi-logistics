@@ -129,6 +129,10 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - 页面和第三方接口逻辑必须来自真实页面、真实请求或官方契约；缺字段、多候选或解析失败必须显式失败，不得猜测或静默回退。
 - ECS 发布固定通过 Tailscale 连接 `boyce@100.107.181.3`；Windows 系统 SSH/SCP 以 `HostKeyAlias=123.57.106.70` 复用既有已验证的服务器身份，该别名不是公网连接目标。禁止 `root`、密码回退、跳过主机校验或自动改走公网；连接预检见 `agent/deploy/publish_to_ecs.ps1 -CheckConnection`。
 
+## 博益派送 Android
+
+- 修改 `devices/driver/` 界面前先读[司机端 UX/UI 规范](devices/driver/DESIGN.md)。以 Material 3 自适应布局为标准，复用博益品牌资产和状态色，按可用窗口、默认大字和司机任务流程验收。
+
 ## Console 移动端框架
 
 - Console 的唯一导航目录在 `console/navigation.py`；桌面侧栏、移动底栏、更多面板和后端白名单都从这里读取，禁止在模板或路由中复制导航清单。

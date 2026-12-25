@@ -209,7 +209,7 @@ async function cameraAction(action,id) {
       if(cameraMode==='scan'&&shot.choice?.no===id)finishScan(id,'已跳过，请扫下一票');
       break;
     case 'typed':
-      modal('输入完整运单号',`<label class="search"><input id="manual" placeholder="主单或子单号" maxlength="40" autocomplete="off"></label>${btn('add','查看运单','wide primary')}`);
+      modal('输入完整运单号',`<label class="search"><input id="manual" aria-label="主单或子单号" placeholder="主单或子单号" maxlength="40" autocomplete="off"></label>${btn('add','查看运单','wide primary')}`);
       $('#manual').focus();break;
     case 'example':
     case 'add': {

@@ -80,6 +80,7 @@ class AccountRouteTests(unittest.TestCase):
         self.p.set_viewport_size({"width": 320, "height": 640})
         self.tab("more")
         self.tap("account")
+        expect(self.p.locator(".fee-switch [aria-pressed=true]")).to_have_text(["今日账户", "今日逐票"])
         expect(self.p.locator(".balance")).to_have_text("¥33.2175")
         expect(self.p.locator(".fee-current").first).to_contain_text("1 票待计算")
         expect(self.p.locator(".fee-pair strong")).to_have_text(["¥10.1175", "¥3.10", "¥60.00"])
@@ -94,6 +95,7 @@ class AccountRouteTests(unittest.TestCase):
         self.p.locator('[data-act="feeItems"][data-id="pending"]').click()
         expect(self.p.locator(".fee-ticket h3")).to_have_text("R102")
         self.tap("feeMonthly")
+        expect(self.p.locator(".fee-switch [aria-pressed=true]")).to_have_text(["按月对账", "逐笔明细 2"])
         expect(self.p.locator(".fee-ticket")).to_have_count(2)
         self.snap("account-month-small")
 

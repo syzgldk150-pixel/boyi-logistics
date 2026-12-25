@@ -34,7 +34,7 @@
 .proof-photos>div{flex:1;min-width:0}
 .proof-photos [data-act=zoomProof]{display:block;width:100%;height:clamp(112px,24vh,260px);padding:0;background:var(--text-primary);border:0;overflow:hidden}
 .proof-photos img{height:100%;width:100%;object-fit:contain}
-.proof-photos [data-act=retake]{margin-top:6px;min-height:46px;padding:8px 4px}
+.proof-photos [data-act=retake]{margin-top:6px;min-height:var(--driver-touch);padding:8px 4px}
 .proof-summary{font-size:17px;line-height:1.4}
 .proof-summary .row{flex-wrap:wrap;margin-bottom:4px}
 .proof-summary .row b,.proof-summary>strong{font-size:20px}
@@ -82,7 +82,7 @@
 .contact-choices button:last-child:nth-child(odd),.contact-report .actions button:only-child{grid-column:1/-1}
 .contact-report #contact-error{font-weight:650}
 .contact-report [data-act=saveReport]{min-height:54px;font-size:18px}
-@media(max-height:650px) and (orientation:portrait){
+@media(max-width:599px) and (max-height:650px) and (orientation:portrait){
   #sheet:has(.contact-report){max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);margin-bottom:8px;padding:8px 12px}
   #sheet:has(.contact-report) .row{margin-bottom:2px}
   .contact-report{padding-top:3px}

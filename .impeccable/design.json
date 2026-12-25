@@ -3,6 +3,13 @@
   "generatedAt": "2026-12-03T00:00:00+08:00",
   "title": "Design System: 博益物流控制台",
   "extensions": {
+    "driverAndroid": {
+      "spec": "devices/driver/DESIGN.md",
+      "layout": "https://m3.material.io/foundations/layout/layout-overview/overview",
+      "assets": "devices/driver/app/src/main/assets/driver.css",
+      "navigation": "接单、送货、路线、我的。窗口宽 600 起用侧栏，宽 840 且高 480 起按任务分栏。",
+      "brand": "复用博益 Logo、品牌红、浅灰页面、白色运单卡、思源黑体、Inter 与 Feather，默认大字，触控目标至少 48 × 48。"
+    },
     "financeBooks": {
       "path": "/modules/finance",
       "template": "console/templates/finance.html",

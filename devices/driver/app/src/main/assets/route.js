@@ -132,11 +132,12 @@ function routes() {
   const mode=road?.kind==='smart'?'沿用上次规划的顺序':road?.kind==='manual'?'已按你的顺序安排':road?.kind==='amap'?'按上次高德驾车距离排序':
     road?.kind==='started'?'保留出发时的建议顺序':!located?'目前按清单顺序':
     located<groups.length?'按点位远近建议顺序，未定位站点排在后面':'按点位远近建议顺序';
-  return title('我的路线')+
-    tripPanel(groups,mode)+heldPanel()+
-    groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
+  const tools=tripPanel(groups,mode);
+  const list=heldPanel()+groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
     (routeReady().length||waiting.length||trip().back||own().some(laterPhoto)?'':`<section class="card empty"><h2>暂无待送货物</h2>
       <p>${own().length?'点「送货」查看进度。':'接单后可以规划路线。'}</p></section>`);
+  const heading=title('我的路线');
+  return tools&&list?taskPanes(heading+tools,list):heading+tools+list;
 }
 
 async function routeAction(action,id) {
