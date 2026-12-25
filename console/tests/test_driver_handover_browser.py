@@ -4,7 +4,7 @@ from base64 import b64encode
 from urllib.parse import urlsplit
 
 from console.navigation import CONSOLE_NAVIGATION, NAVIGATION_GROUPS
-from console.tests.test_driver_delivery import _screenshot
+from console.tests.test_driver_delivery import _publication, _screenshot, _sheet
 from console.tests.test_driver_delivery_list_browser import _sign_jpeg
 from console.tests.test_manual_saved_print_flow import CONSOLE_DIR, ORIGIN, app as app, browser as browser
 
@@ -43,7 +43,7 @@ def test_cross_day_review_is_separate_and_guarded(app, browser):
             return route.fulfill(content_type="text/html", body=doc)
         if path == "/dispatch/drivers/data":
             return route.fulfill(json=dict(
-                rows=rows, drivers=[dict(id=1, name=base["name"])], automatic=True,
+                rows=_sheet(rows), signPublication=_publication(), drivers=[dict(id=1, name=base["name"])], automatic=True,
                 arrival="2026-12-23 08:50:00", r13="2026-12-24 07:00:00",
             ))
         if path.startswith("/dispatch/drivers/sign-thumb/"):
@@ -63,7 +63,7 @@ def test_cross_day_review_is_separate_and_guarded(app, browser):
             if stale:
                 return route.fulfill(status=409, json={"error": "运单状态已变化"})
             if req.post_data_json.get("decision") == "return":
-                offline.update(handover="", driverId=None, name="", issue="", canReturn=False)
+                offline.update(handover="", driverId=None, name="", issue="", canReturn=False, dispatchable=True, claimable=True)
             if req.post_data_json.get("decision") == "delivered":
                 blocked.update(handover="delivered", handoverReason="办公室已确认送达")
             return route.fulfill(json={"ok": True})

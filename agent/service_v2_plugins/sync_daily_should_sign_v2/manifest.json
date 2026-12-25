@@ -3,8 +3,8 @@
   "runtime_model": "service_v2",
   "plugin_id": "sync_daily_should_sign_v2",
   "name": "每日应签",
-  "version": "2.2.1",
-  "description": "按 R13 当天及逾期未签清单发布 12 列应签明细。核对邵阳大祥S站当天 17 点前登记的问题件，缺有效登记的派送单整行标红，件数不符保留黄色提醒。",
+  "version": "2.3.0",
+  "description": "按 R13 截至当天的未签清单发布 12 列明细，同步司机派送分类。核对邵阳大祥S站当天 17 点前登记的问题件，未免责派送单归入今日应签并标红，件数不符保留黄色提醒。",
   "host_api": {
     "minimum": "2.0.0",
     "maximum_exclusive": "3.0.0"

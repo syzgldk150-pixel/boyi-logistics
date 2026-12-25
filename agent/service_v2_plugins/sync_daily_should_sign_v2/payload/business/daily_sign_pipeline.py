@@ -309,7 +309,7 @@ DAILY_EXEMPTION_TYPES = frozenset({
 def collect_daily_exemptions(
     params: dict[str, Any], *, account_id: str, now: datetime,
 ) -> tuple[set[str], dict[str, Any]]:
-    """Read this business day's registrations for highlighting only, never the ledger."""
+    """Collect today's exemptions for dispatch and Sheet colors, never for postponement."""
     if not clean_text(account_id):
         raise DailySignSyncError("ACCOUNT_AMBIGUOUS", "当日问题件核查必须绑定融辉账号。")
     observed_at = parse_datetime(now)

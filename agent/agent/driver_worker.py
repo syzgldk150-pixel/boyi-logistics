@@ -184,6 +184,8 @@ def _save_signs(db, batch, statuses):
         no = job["tracking_number"]
         patch = {"sign_attempt_at": int(time.time()), "sign_error": no not in statuses}
         if no in statuses:
+            # Only a fresh, complete main-route response can clear the previous fact.
+            patch["abnormal_sign"] = None
             patch.update(statuses[no])
         changes.append((no, job["revision"], json.dumps(patch)))
     _merge_checks(db, changes)
@@ -290,7 +292,7 @@ def enrich(db):
                 facts["detail_failures"] = min(3, detail_failures(prior) + 1)
                 preserve += ("outside_delivery",)
             if facts.get("error") or facts.get("outside_delivery"):
-                preserve += ("sign_attempt_at", "sign_error", "signed", "signed_day")
+                preserve += ("sign_attempt_at", "sign_error", "signed", "signed_day", "abnormal_sign")
             for key in preserve:
                 if key in prior:
                     facts[key] = prior[key]

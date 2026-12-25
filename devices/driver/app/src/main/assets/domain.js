@@ -17,9 +17,11 @@ function demoRun() {
     ['黄女士','25.75','0.00','68.50'],['张先生','63','25.00','0.00'],
     ['陈女士','13.5',null,'0.00'],['周师傅',null,'0.00',null]
   ];
-  return {profile:'demo', name:'体验司机', rows:seed.map(([id,address,goods,total,arrived,receipt,lng,lat],i) => {
+  return {profile:'demo', name:'体验司机', signPublication:{state:'ready',day:stationDay()},
+    rows:seed.map(([id,address,goods,total,arrived,receipt,lng,lat],i) => {
     const [recipient,weight,pay,cod]=examples[i];
     return {no:'R0000000'+id,address,goods,total,arrived,receipt,lng,lat,owner:'',print:'',proof:false,version:1,
+      r13:true,due:stationDay(i===0?-1:0)+' 23:59',signClass:i===4?'exempt':'due',
       problems:i===0?[
         {type:'预约派送',registered:'今天 10:20',site:'示例东城站',noticeSite:'示例大祥站',registrar:'示例客服',
           reason:'收货人要求下午三点后送达，请提前电话联系。',status:'未处理完毕'},

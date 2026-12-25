@@ -90,6 +90,15 @@ def _main_scans(scans, no):
 def _sign_facts(scans):
     status = detail._sign_status_fields(scans)
     facts = {"signed": status["is_signed"]}
+    # An exceptional signature must never satisfy the normal proof/settlement path.
+    exceptional = [r for r in scans if str(r.get("SCAN_TYPE") or "").strip() == "异常签收"]
+    if exceptional:
+        last = max(exceptional, key=lambda r: str(r.get("SCAN_DATE") or ""))
+        facts["abnormal_sign"] = {
+            "at": str(last.get("SCAN_DATE") or ""),
+            "site": str(last.get("SCAN_SITE") or ""),
+            "reason": str(last.get("EXCEPTION_TYPE") or ""),
+        }
     if facts["signed"] and status["actual_sign_time"]:
         try:
             stamp = dt.datetime.fromisoformat(status["actual_sign_time"].replace("Z", "+00:00"))
@@ -426,6 +435,7 @@ def print_one(no, *, host=None, printer=None):
     host, printer = _target(host, printer)
     s, profile = session()
     facts = query(s, no)
+    check(not facts.get("abnormal_sign"), "融辉已有异常签收，请办公室核实，未打印")
     check(facts["signed"] is False and not facts["hold"], "已签收或尚未放货，未打印")
     page = labels._ronghui_print_page(s, 12)
     row = labels._ronghui_row(s, page, no, 12)
@@ -592,6 +602,7 @@ def submit(job):
     pay, cod = numeric_text(facts["pay"]), driver_cod(facts)
     check(
         facts["signed"] is False
+        and not facts.get("abnormal_sign")
         and not facts["hold"]
         and facts["receipt"] is need
         and pay is not None

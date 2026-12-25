@@ -607,7 +607,8 @@ class DriverTests(unittest.TestCase):
             window.currentCode='BOYI2|synthetic';
             window.Driver={vault:s=>s,send(id,action,body){
               if(action==='pair' && JSON.parse(body).qr===currentCode)
-                onOffice(id, JSON.stringify({rows:[],name:'联调司机',profile:'desk'}));
+                onOffice(id, JSON.stringify({rows:[],name:'联调司机',profile:'desk',
+                  signPublication:{state:'ready',day:stationDay()}}));
               else onOffice(id, JSON.stringify({error:'未连接'}));
             }};
         }""")
@@ -650,11 +651,11 @@ class DriverTests(unittest.TestCase):
 
     def test_claim_keeps_driver_in_filtered_pool_to_pick_the_next_order(self):
         self.p.evaluate("""()=>{
-          state.rows.forEach((r,i)=>Object.assign(r,{r13:true,due:stationDay([2,4].includes(i)?0:1)+' 23:59'}));
+          state.rows.forEach((r,i)=>Object.assign(r,{signClass:[2,4].includes(i)?'due':'exempt'}));
           go('home');
         }""")
         self.tab("pool")
-        expect(self.p.locator(".filters button")).to_have_text(["全部 6", "今日应签 2", "往日未签 0"])
+        expect(self.p.locator(".filters button")).to_have_text(["全部 6", "今日应签 2", "今日免责 4"])
         self.snap("home-pool-counts")
         self.tap("filter", 1)
         expect(self.p.locator("#cards .cargo")).to_have_count(2)
@@ -672,7 +673,7 @@ class DriverTests(unittest.TestCase):
         self.assertTrue(self.p.evaluate("own().length===2&&own().every(r=>!r.print)"))
         self.tab("home")
         self.tab("pool")
-        expect(self.p.locator(".filters button")).to_have_text(["全部 4", "今日应签 0", "往日未签 0"])
+        expect(self.p.locator(".filters button")).to_have_text(["全部 4", "今日应签 0", "今日免责 4"])
         self.tap("filter", 0)
         self.p.fill("#query", "")
         expect(self.p.locator("#cards .cargo")).to_have_count(4)
@@ -680,21 +681,21 @@ class DriverTests(unittest.TestCase):
         self.tab("home")
         expect(self.p.locator("[data-pick]:checked")).to_have_count(0)
 
-    def test_late_claim_preserves_filter_search_and_problem_history(self):
+    def test_exempt_claim_preserves_filter_search_and_problem_history(self):
         self.p.evaluate("""()=>{
-          state.rows.forEach((r,i)=>Object.assign(r,{r13:true,due:stationDay(i<2?-1:0)+' 23:59'}));
+          state.rows.forEach((r,i)=>Object.assign(r,{signClass:i<2?'exempt':'due'}));
           go('home');
         }""")
         self.tab("pool")
-        expect(self.p.locator(".filters button")).to_have_text(["全部 6", "今日应签 4", "往日未签 2"])
+        expect(self.p.locator(".filters button")).to_have_text(["全部 6", "今日应签 4", "今日免责 2"])
         self.tap("filter", 2)
         self.p.fill("#query", "配件")
         expect(self.p.locator("#cards [data-act=claim]")).to_have_count(2)
         self.tap("claim")
         expect(self.p.locator("nav [aria-current]")).to_have_text("接单")
         expect(self.p.locator("#query")).to_have_value("配件")
-        expect(self.p.locator(".filters button")).to_have_text(["全部 5", "今日应签 4", "往日未签 1"])
-        expect(self.p.locator(".filters [aria-pressed=true]")).to_have_attribute("data-id", "late")
+        expect(self.p.locator(".filters button")).to_have_text(["全部 5", "今日应签 4", "今日免责 1"])
+        expect(self.p.locator(".filters [aria-pressed=true]")).to_have_attribute("data-id", "exempt")
         expect(self.p.locator("#cards [data-act=claim]")).to_have_attribute("data-id", "R00000005076")
         expect(self.p.locator(".pool-day")).to_have_count(0)
         self.tab("home")
@@ -704,19 +705,19 @@ class DriverTests(unittest.TestCase):
         expect(problem).to_contain_text("已确认从市场东门进入")
         self.tab("home")
         self.tab("pool")
-        expect(self.p.locator(".filters button")).to_have_text(["全部 5", "今日应签 4", "往日未签 1"])
+        expect(self.p.locator(".filters button")).to_have_text(["全部 5", "今日应签 4", "今日免责 1"])
 
     def test_pool_filters_fit_one_row_on_small_screens(self):
         self.p.evaluate("""()=>{
           const example=state.rows[1];
           state.rows=Array.from({length:126},(_,i)=>({...example,no:'TEST'+i,r13:true,
-            due:stationDay(i<100?0:i<125?-1:1)+' 23:59'}));
+            signClass:i<100?'due':'exempt'}));
           render();
         }""")
         self.tab("pool")
         buttons = self.p.locator(".filters button")
-        expect(buttons).to_have_text(["全部 126", "今日应签 100", "往日未签 25"])
-        self.assertEqual(buttons.evaluate_all("els=>els.map(e=>e.dataset.id)"), ["all", "today", "late"])
+        expect(buttons).to_have_text(["全部 126", "今日应签 100", "今日免责 26"])
+        self.assertEqual(buttons.evaluate_all("els=>els.map(e=>e.dataset.id)"), ["all", "today", "exempt"])
         for width in (320, 390):
             self.p.set_viewport_size({"width": width, "height": 680})
             self.assertTrue(buttons.evaluate_all("""els=>els.every(el=>

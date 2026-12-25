@@ -5,7 +5,7 @@
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const button=(id,text,style='ghost-btn',no='')=>`<button type="button" class="${style}" data-dd="${id}" data-no="${esc(no)}">${esc(text)}</button>`;
   const field=(label,id,value='',type='text')=>`<label>${label}<input type="${type}" id="dd-${id}" value="${esc(value)}" autocomplete="off"></label>`;
-  const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'打印失败'};
+  const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'打印失败',cancelled:'已撤销'};
   const proof={retake:'待司机重拍',pilot:'试跑待核',review:'人工核对',checked:'试跑已核',ready:'待提交',sending:'提交中',verify:'回查中',unknown:'结果待核',signed:'已核实'};
   const actions={handover:'跨天核实',day_release:'跨天退回待接单',delivery_mark:'送达标记',contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'接单',problem:'问题件审核',problem_result:'问题件回查',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
   const canPublish=$('#dd').dataset.publish==='1';
@@ -13,7 +13,10 @@
   let data,active='全部',current,loading=false,writing=false;
   const value=name=>$('#dd-'+name).value;
   const options=()=>data.drivers.map(d=>`<option value="${d.id}">${esc(d.name)}${d.bound?' · 已登录':''}</option>`).join('');
-  const late=r=>r.overdue===true;
+  const classifications={due:'今日应签',exempt:'今日免责',pickup:'自提','':'未到应签日'};
+  const sheetTabs=new Set(['全部','待接单','今日应签','今日免责']);
+  const reviewOnly=r=>r.signClass==='pickup'||!!r.abnormalSign;
+  const openDelivery=r=>r.published&&!r.signed&&!reviewOnly(r)&&['due','exempt'].includes(r.signClass);
   const collectionFields=[['pay','到付'],['cod','代收']];
   // The API supplies decimal strings. Preserve precision and never treat a missing value as zero.
   function amountText(value) {
@@ -58,8 +61,17 @@
     ).join('');
     return rows.filter(choices[exceptionFilter]);
   }
-  const tabs={'全部':()=>true,'待接单':r=>!handedOver(r)&&!r.driverId,'派送中':r=>!handedOver(r)&&r.driverId&&!r.signed&&!r.proof&&!r.issue,'应签未签':r=>r.r13&&!r.signed,
-    '逾期未签':late,'待收款':checkMoney,'异常':abnormal,'已签收':r=>r.signed};
+  const tabs={
+    '全部':r=>r.published,
+    '待接单':r=>openDelivery(r)&&r.claimable,
+    '今日应签':r=>openDelivery(r)&&r.signClass==='due',
+    '今日免责':r=>openDelivery(r)&&r.signClass==='exempt',
+    '派送中':r=>!handedOver(r)&&!r.outsideReview&&!reviewOnly(r)&&r.driverId&&!r.signed&&!r.proof&&!r.issue,
+    '待收款':r=>!reviewOnly(r)&&checkMoney(r),
+    '异常':abnormal,
+    '表外待核':r=>r.outsideReview,
+    '已签收':r=>r.signed,
+  };
   async function request(action,payload) {
     const headers={'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'};
     if(action==='printer-test'||action==='printer-save')headers['X-Browser-Request-UUID']=payload.requestId||crypto.randomUUID();
@@ -98,12 +110,48 @@
     image.onerror=()=>{if(view.isConnected&&box.open)view.firstChild.textContent=label+'读取失败，请关闭后刷新重试。';};
     image.src=base+kind+'-photo/'+encodeURIComponent(row.proofId);
   }
+  const sheetHeaders=['运单编号','规划应签收时间','问题件类型','登记时间','内容','登记网点',
+    '货物品名','包装类型','货物件数','收件人地址','送货方式','到货件数',photoLabels.sign,photoLabels.receipt];
+  const emptyList='<div class="dd-empty">当前筛选条件下没有运单，请调整筛选。</div>';
+  const photoClass=i=>i===12?'dd-sign':i===13?'dd-receipt':'';
+  function sheetTable(rows) {
+    if(!rows.length)return emptyList;
+    return `<table class="customer-service-table dd-sheet" aria-label="飞书应签明细与签收凭证">
+      <thead><tr>${sheetHeaders.map((name,i)=>`<th scope="col" class="${photoClass(i)}">${name}</th>`).join('')}</tr></thead>
+      <tbody>${rows.sort((a,b)=>a.sheetOrder-b.sheetOrder).map(r=>{
+        const state=classifications[r.signClass];
+        const label=state+(r.sheetColor==='yellow'?'，件数不符':'');
+        const fields=r.sheetCells.map(esc);
+        fields[0]=`<button type="button" class="dd-waybill" data-dd="detail" data-no="${esc(r.no)}"
+            title="${label} · 查看接单、打印和签收详情" aria-label="${fields[0]}，${label}，查看详情">${fields[0]}</button>`;
+        fields.push(photoButton(r,'sign'),photoButton(r,'receipt'));
+        return `<tr data-color="${esc(r.sheetColor)}">${fields.map((v,i)=>
+          `<td class="${photoClass(i)}" data-label="${sheetHeaders[i]}">${v}</td>`).join('')}</tr>`;
+      }).join('')}</tbody></table>`;
+  }
   function render() {
     if(!data)return;
     const term=filter.elements.query.value.trim().toUpperCase(),driver=filter.elements.driver.value;
-    const all=data.rows.filter(r=>(!driver||String(r.driverId)===driver)&&[r.no,r.address,r.goods,r.recipient].join(' ').toUpperCase().includes(term));
-    $('#dd-tabs').innerHTML=((data.reports||[]).length?button('reports','司机问题件 '+data.reports.length,'dd-warn'):'')+((data.inbox||[]).length?button('inbox','待认单 '+data.inbox.length,'dd-warn'):'')+Object.keys(tabs).map(k=>`<button type="button" data-dd="filter" data-no="${k}" aria-pressed="${k===active}">${k} ${all.filter(tabs[k]).length}</button>`).join('');
-    const rows=filterExceptions(all.filter(tabs[active])).sort((a,b)=>Number(late(b))-Number(late(a))||(a.due||'末').localeCompare(b.due||'末'));
+    const all=data.rows.filter(r=>(!driver||String(r.driverId)===driver)&&
+      [r.no,r.address,r.goods,r.recipient,...(r.sheetCells||[])].join(' ').toUpperCase().includes(term));
+    const ready=data.signPublication?.state==='ready';
+    const blocked=key=>!ready&&(sheetTabs.has(key)||key==='表外待核');
+    $('#dd-tabs').innerHTML=((data.reports||[]).length?button('reports','司机问题件 '+data.reports.length,'dd-warn'):'')+
+      ((data.inbox||[]).length?button('inbox','待认单 '+data.inbox.length,'dd-warn'):'')+
+      Object.keys(tabs).map(k=>`<button type="button" data-dd="filter" data-no="${k}" aria-pressed="${k===active}">${k} ${blocked(k)?'待核':all.filter(tabs[k]).length}</button>`).join('');
+    const rows=filterExceptions(all.filter(tabs[active]));
+    const body=$('#dd-body');
+    if(blocked(active)) {
+      body.innerHTML=`<div class="dd-empty" role="status">${esc(data.signPublication?.message||'应签明细尚未核实，请稍后刷新。')}</div>`;
+      return;
+    }
+    if(sheetTabs.has(active)) {
+      body.innerHTML=sheetTable(rows);
+      return;
+    }
+    renderOperations(rows);
+  }
+  function renderOperations(rows) {
     const cols=[
       ['bill','运单 / 到货日'],['cargo','货物与收货地址'],['pieces','到货件数'],['driver','司机'],
       ['sign',photoLabels.sign],['receipt',photoLabels.receipt],['progress','签收进度'],['due','应签时间'],['action','操作'],
@@ -113,25 +161,25 @@
       ?`<span class="dd-wide-heading">${label}</span><span class="dd-compact-heading">${compactHeadings[key]}</span>`:label;
     const line=(value,tag='span',style='')=>`<${tag} class="${style}" title="${esc(value)}">${esc(value)}</${tag}>`;
     const note=value=>value?line(value,'small'):'';
-    $('#dd-body').innerHTML=rows.length?`<table class="customer-service-table" aria-label="派送运单">
+    $('#dd-body').innerHTML=rows.length?`<table class="customer-service-table dd-operations" aria-label="派送运单">
       <thead><tr>${cols.map(([key,label])=>`<th scope="col" class="dd-${key}">${heading(key,label)}</th>`).join('')}</tr></thead>
       <tbody>${rows.map(r=>{
-        const progress=handedOver(r)?'跨天待核':r.signed?'已签收':r.issue||(r.receiptReviewOnly?'回单待核':proof[r.proofState])||(r.driverId?'派送中':'待派');
+        const progress=r.abnormalSign?'异常签收':r.outsideReview?'表外待核':handedOver(r)?'跨天待核':r.signed?'已签收':r.issue||(r.receiptReviewOnly?'回单待核':proof[r.proofState])||(r.driverId?'派送中':'待派');
         const signError=abnormal(r);
         const fields=[
           line(r.no)+note(r.date),
           line(r.goods||'—')+collectionInfo(r)+note(r.address),
           `<span>${esc(r.arrived??'—')} / ${esc(r.total??'—')}</span>${!r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''}`,
-          line(r.name||'待接单')+note(`本单拨号 ${r.dialCount??'待核'} 次`),
+          line(r.name||(r.claimable?'待接单':'未分配'))+note(`本单拨号 ${r.dialCount??'待核'} 次`),
           photoButton(r,'sign'),photoButton(r,'receipt'),
-          line(progress,'span',r.signed?'dd-good':signError?'dd-warn':'')+
-            (handedOver(r)?note(handoverLabels[r.handover]):r.signed&&signError?line('签收照待核','small','dd-warn'):
+          line(progress,'span',r.signed?'dd-good':signError||r.outsideReview?'dd-warn':'')+
+            (r.abnormalSign?note(r.abnormalSign.reason||r.reviewReason):r.outsideReview?note(r.reviewReason):handedOver(r)?note(handoverLabels[r.handover]):r.signed&&signError?line('签收照待核','small','dd-warn'):
               r.receiptReviewOnly?note(r.signed?'回单待核':''):note(r.retakeReason||r.reason)),
-          line(r.due||(r.r13?'待核时间':'—'),'span',late(r)?'dd-warn':''),
+          line(r.due||(r.published?'待核时间':'—')),
           button('detail',handedOver(r)&&edit?'核实详情':'查看详情','dd-text customer-service-row-btn',r.no),
         ];
         return `<tr>${cols.map(([key,label],i)=>`<td class="dd-${key}" data-label="${label}"><div>${fields[i]}</div></td>`).join('')}</tr>`;
-      }).join('')}</tbody></table>`:'<div class="dd-empty">当前筛选条件下没有运单</div>';
+      }).join('')}</tbody></table>`:emptyList;
   }
   async function refresh() {
     if(loading||box.open)return;
@@ -142,11 +190,22 @@
       if(!Array.isArray(result?.drivers)||!Array.isArray(result?.rows)||typeof result.automatic!=='boolean'||
          !result.arrival||!result.r13)
         throw Error('派送数据不完整，请刷新重试。');
+      const publication=result.signPublication;
+      const ready=publication?.state==='ready';
+      if(ready&&result.rows.some(r=>typeof r.published!=='boolean'||(r.published&&
+        (!Array.isArray(r.sheetCells)||r.sheetCells.length!==12||r.sheetCells[0]!==r.no||
+         !Number.isInteger(r.sheetOrder)||r.sheetOrder<1||!Object.hasOwn(classifications,r.signClass)||
+         !['red','yellow',''].includes(r.sheetColor)))))throw Error('应签明细不完整，请刷新核对。');
+      const body=$('#dd-body');
+      for(const key of ['red','yellow']){
+        const color=publication?.[key+'Color'];
+        body.style.setProperty('--dd-'+key,/^#[0-9a-f]{6}$/i.test(color)?color:'');
+      }
       data=result;
       const driver=filter.elements.driver,old=driver.value;
       driver.innerHTML='<option value="">全部司机</option>'+options();driver.value=old;
       $('#dd-sync').innerHTML=`<span>${data.automatic?'正常单自动提交':'试跑核对'} · 每分钟刷新</span>
-        <span>到货 ${esc(data.arrival)}</span><span>应签 ${esc(data.r13)}</span>`;
+        <span>到货 ${esc(data.arrival)}</span><span class="${ready?'':'dd-warn'}">应签 ${esc(ready?publication.at:publication?.message||'尚未核实')}</span>`;
       render();
     } catch(e){
       data=null;
@@ -352,7 +411,7 @@
   }
   function config() {
     modal('派送设置',$('#dd-printer-template').innerHTML+
-      '<section id="dd-general" aria-labelledby="dd-general-tab"><p>按北京时间计算，应签日过后仍未签收，次日计入「逾期未签」。</p>'+
+      '<section id="dd-general" aria-labelledby="dd-general-tab"><p>飞书应签明细中已到应签日的未签派送单，除今日免责外均计入今日应签。免责按北京时间每日重新核对。</p>'+
       `<label>签收方式<select id="dd-auto"><option value="0">办公室签收（试跑核对）</option><option value="1">正常单自动提交融辉签收</option></select></label>
       <div id="dd-auto-info" hidden><p>仅自动提交开启后新上传的正常单。异常单由办公室核实。</p>
       ${data.automatic?'':field('启用时请输入“核对后启用”','confirm')}
@@ -447,10 +506,22 @@
     window.BoyiFeedback?.toast(op==='closeProblem'?'已结束审核':op==='verifyProblem'?'已申请回查融辉':'已申请重试，请稍后核对融辉结果');
     return refresh();
   }
+  function assignmentHistory({assignments}) {
+    const title='<h3 class="section-title">接单与改派记录</h3>';
+    if(!Array.isArray(assignments))return title+'<p>接单记录未获取</p>';
+    return title+(assignments.map(a=>`<div class="dd-line"><strong>${esc(actions[a.action]||a.action)} · ${esc(a.driver||'未分配')}</strong>
+      <span>${esc(a.at)}</span><small>操作人 ${esc(a.actor||'待核')} · 接单版本 ${esc(a.revision??'待核')}</small></div>`).join('')||'<p>暂无接单记录</p>');
+  }
+  function printHistory({prints}) {
+    if(!Array.isArray(prints))return '<h3 class="section-title">打印记录</h3><p>打印记录未获取</p>';
+    const title=`<h3 class="section-title">打印记录 · ${prints.length} 次申请</h3>`;
+    return title+(prints.map(p=>`<div class="dd-line"><strong>${p.reprint?'补打':'首打'} · ${esc(p.driver||'司机待核')} · ${esc(print[p.state]||'状态待核')}</strong>
+      <span>${esc(p.at)}</span><small>接单版本 ${esc(p.revision??'待核')} · 更新于 ${esc(p.updatedAt||'待核')}${p.reason?' · '+esc(p.reason):''}</small></div>`).join('')||'<p>暂无打印申请</p>');
+  }
   async function journal(no) {
     const log=await request('history'+(no?'?no='+encodeURIComponent(no):''));
     const totals=log.dials||[];
-    const summary=`<h3 class="section-title">${no?'本单':'全部运单'}拨号记录</h3>
+    const summary=(no?assignmentHistory(log)+printHistory(log):'')+`<h3 class="section-title">${no?'本单':'全部运单'}拨号记录</h3>
       <p>按司机累计点击次数，时间来自手机。打开拨号界面不代表已接通。</p>
       ${totals.map(d=>`<div class="dd-line"><strong>${esc(d.name)} · 点击 ${esc(d.count)} 次</strong><span>打开拨号 ${esc(d.opened)} 次</span><small>最近 ${esc(d.last)}</small></div>`).join('')||'<p>暂无拨号记录</p>'}
       <h3 class="section-title">最近 200 条操作</h3>`;
@@ -469,9 +540,9 @@
       <h3 class="section-title">跨天待核 · ${handoverLabels[r.handover]}</h3>
       <p>${r.claimedDay?esc(r.claimedDay)+' 接单 · ':''}${photo}${r.handoverReason?' · '+esc(r.handoverReason):''}</p>
       <p>${note}${!canVerify(r)?' 当前进度为'+esc(proof[r.proofState])+'。':''}</p>
-      ${edit?`<div class="dd-actions">
+      ${edit&&!reviewOnly(r)?`<div class="dd-actions">
         ${pending?button('handover','确认已送达','primary-btn','delivered'):''}
-        ${r.canReturn===true?button('handover','未送达，退回待接单','ghost-btn','return'):''}
+        ${r.canReturn===true&&r.published?button('handover','未送达，退回待接单','ghost-btn','return'):''}
         ${canVerify(r)?button('handover','只回查融辉','ghost-btn','verify'):''}
       </div>`:''}
     </section>`;
@@ -527,7 +598,14 @@
     } finally {done();$('#dd-content').replaceChildren();}
     if(!box.open)return;
     const amount=v=>amountText(v)?'¥'+amountText(v):'待核';
-    modal(no,`<p>派送司机 ${esc(r.name||'待接单')} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${r.total??'—'} 件，已到 ${r.arrived??'—'} 件</p>
+    const status=r.abnormalSign?'异常签收':r.signed?'已签收':r.published?classifications[r.signClass]:
+      r.outsideReview?'表外待核':'应签待核';
+    const canAssign=data.signPublication?.state==='ready'&&openDelivery(r)&&r.dispatchable&&!r.proof;
+    const abnormal=r.abnormalSign;
+    modal(no,`<p><strong>${esc(status)}</strong>${r.due?' · 规划应签收时间 '+esc(r.due):''}${r.signClass==='pickup'?' · 仅供查看':''}</p>
+      ${abnormal?`<p class="dd-warn">${esc(abnormal.at)} · ${esc(abnormal.site||'网点待核')} · ${esc(abnormal.reason||'原因待核')}</p>`:''}
+      ${r.reviewReason?`<p>${esc(r.reviewReason)}</p>`:''}
+      <p>派送司机 ${esc(r.name||(r.claimable?'待接单':'未分配'))} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${esc(r.total??'—')} 件，已到 ${esc(r.arrived??'—')} 件</p>
       <p>收货人 ${esc(r.recipient||'待核')} · ${esc(r.phone||r.phoneHint||'电话待核')}<br>${esc(r.address)}</p>
       <p>结算重量 ${r.weight==null?'待核':esc(r.weight)+' kg'} · 到付运费 ${amount(r.pay)} · 代收货款 ${amount(r.cod)}</p>
       ${handoverInfo(r)}
@@ -535,10 +613,10 @@
       <p>${esc(r.retakeReason||r.reason||r.issue)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 接单时未到齐':''}</p>
       ${r.receiptReviewOnly?'<p>回单由办公室单独核实。</p>':''}
       ${pictures.map((src,i)=>`<img alt="${i?'回单':'签收单'}" src="${esc(src)}">`).join('')}
-      ${edit&&!handedOver(r)?`<div class="dd-actions">${r.proofId&&r.proofState==='pilot'?button('checked','试跑核对通过','primary-btn'):''}
+      ${edit&&!reviewOnly(r)&&!handedOver(r)?`<div class="dd-actions">${r.proofId&&r.proofState==='pilot'?button('checked','试跑核对通过','primary-btn'):''}
       ${r.proofId&&canVerify(r)?button('verify','只回查融辉'):''}
       ${!r.signed&&['checked','pilot','review'].includes(r.proofState)?button('askRetake','要求重拍'):''}
-      ${r.issue?button('resolve','恢复派送'):''}${!r.proof?button('transfer','分配或改派')+button('point','校正位置'):''}</div>`:''}
+      ${r.issue?button('resolve','恢复派送'):''}${canAssign?button('transfer','分配或改派')+button('point','校正位置'):''}</div>`:''}
       ${history}`);
   }
   async function handle(op,no) {
@@ -570,7 +648,7 @@
       return;
     }
     if(op==='filter'){
-      active=no;exceptionFilter='全部异常';render();
+      active=no;exceptionFilter='全部异常';render();$('#dd-body').scrollTo(0,0);
       $('#dd-tabs [aria-pressed=true]').focus({preventScroll:true});
       return;
     }
@@ -578,7 +656,7 @@
     if(op==='identify'){
       const item=data.inbox.find(i=>i.id===no);
       const photos=await request('proof/'+no);
-      const choices=data.rows.filter(r=>r.driverId===item.driver_id&&!r.proof&&!r.issue&&r.total&&r.total===r.arrived);
+      const choices=data.rows.filter(r=>!reviewOnly(r)&&r.driverId===item.driver_id&&!r.proof&&!r.issue&&r.total&&r.total===r.arrived);
       return modal('人工认单 · '+item.name,`<img alt="待认单签收照" src="${esc(photos.images[0])}">${edit?`<label>核对本人的运单<select id="dd-order"><option value="">请选择</option>${choices.map(r=>`<option value="${esc(r.no)}">${esc(r.no)} · ${esc(r.address)}</option>`).join('')}</select></label><p>关联后交人工复核，不自动提交融辉。</p>${button('match','确认关联','primary-btn',no)}`:''}`);
     }
     if(op==='match'){

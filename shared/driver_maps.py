@@ -55,6 +55,7 @@ def _results(data, field):
 def _awaiting_delivery(row):
     return not (
         row["proof"]
+        or row.get("dispatchable") is False
         or row.get("signed")
         or row.get("hasProof")
         or row.get("later")

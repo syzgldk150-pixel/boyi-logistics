@@ -17,6 +17,7 @@ from console.app_support import current_admin_user, hash_admin_password, verify_
 from console.services.driver_route import prepare_route, route_settings, save_route_settings
 from console.services.driver_updates import UPDATE_ACTIONS, serve_update
 from shared import driver_handover, driver_maps
+from shared.driver_publication import load_publication
 from shared.driver_printer import PRINTER_ACTIONS, validate_request
 from shared.driver_dispatch import (
     BUSY,
@@ -213,6 +214,8 @@ def _proof(cur, driver, data):
         return {"id": pid, "state": "unmatched"}
     verified, verified_receipt = proof_identity(no, row["receiptCode"], codes, other)
     reasons = ["跨天补传，请办公室核实"] if office else []
+    if row["reviewReason"]:
+        reasons.append(row["reviewReason"])
     if not verified:
         reasons.append("条码待核")
     if not verified_receipt:
@@ -267,7 +270,10 @@ def _orders(data):
 
 def _change(cur, driver, action, data):
     actor = f"driver:{driver}"
-    for order in sorted(_orders(data), key=lambda x: x["no"]):
+    orders = sorted(_orders(data), key=lambda x: x["no"])
+    # Reuse one verified, share-locked release for the whole transaction.
+    publication = load_publication(cur, dt.datetime.now(ZONE), locking=True)
+    for order in orders:
         no = order["no"]
         version = order.get("version")
         note = ""
@@ -279,7 +285,7 @@ def _change(cur, driver, action, data):
                 (no, version, driver),
             )
             queued = cur.fetchall()
-        row = current(cur, no, version, None if action == "claim" else driver)
+        row = current(cur, no, version, None if action == "claim" else driver, publication=publication)
         check(not row["proof"], "已签收或已提交照片")
         check(not row["later"], "本票已标记送达，请先同步核对")
         if action == "claim":
@@ -527,7 +533,7 @@ def contact(cur, did, data):
             and task["delivery_progress"] not in driver_handover.PHOTO):
         ensure_not_publishing(cur, no)
         matched = rows(cur, numbers=[no])
-        if len(matched) == 1 and not matched[0]["proof"]:
+        if len(matched) == 1 and not matched[0]["proof"] and not matched[0]["reviewReason"]:
             cur.execute("UPDATE driver_tasks SET issue=%s WHERE tracking_number=%s", (note, no))
             active = True
     cur.execute(
@@ -582,7 +588,35 @@ def history(cur, no):
         if row["action"] == "dial" and row["detail"] in ("已打开拨号", "未打开拨号"):
             row["detail"] = DIAL_TARGETS["recipient"] + " · " + row["detail"]
         events.append(dict(row, created_at=str(row["created_at"]), tappedAt=str(tapped)[:19] if tapped else ""))
-    return {"events": events, "dials": dials}
+    result = {"events": events, "dials": dials}
+    if not no:
+        return result
+    # Keep the full per-ticket audit independent of the latest 200 general operations.
+    cur.execute(
+        """SELECT UNIX_TIMESTAMP(e.created_at) stamp,e.action,e.task_revision revision,
+                  COALESCE(actor.name,e.actor) actor,driver.name driver
+           FROM driver_events e
+           LEFT JOIN finance_delivery_drivers actor ON CONCAT('driver:',actor.id)=BINARY e.actor
+           LEFT JOIN finance_delivery_drivers driver ON driver.id=e.task_driver_id
+           WHERE e.tracking_number=%s AND e.action IN ('claim','assign','release','day_release')
+           ORDER BY e.id DESC""", (no,),
+    )
+    result["assignments"] = [
+        dict(at=_local_time(r["stamp"]), action=r["action"], actor=r["actor"], driver=r["driver"] or "",
+             revision=r["revision"]) for r in cur.fetchall()
+    ]
+    cur.execute(
+        """SELECT UNIX_TIMESTAMP(j.created_at) stamp,UNIX_TIMESTAMP(j.updated_at) updated,
+                  f.name driver,j.revision,j.reprint,j.state,j.reason
+           FROM driver_print_jobs j LEFT JOIN finance_delivery_drivers f ON f.id=j.driver_id
+           WHERE j.tracking_number=%s ORDER BY j.id DESC""", (no,),
+    )
+    result["prints"] = [
+        dict(at=_local_time(r["stamp"]), updatedAt=_local_time(r["updated"]), driver=r["driver"] or "",
+             revision=r["revision"], reprint=bool(r["reprint"]), state=r["state"], reason=r["reason"] or "")
+        for r in cur.fetchall()
+    ]
+    return result
 
 
 def _print_status(cur, driver, data):
@@ -787,7 +821,9 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_con
         driver_handover.progress(cur, did, data, snapshot)
     result.update(businessDay=str(snapshot.date()), rolloverProtocol=1,
                   officeTasks=driver_handover.office_tasks(cur, did, snapshot.date()))
-    result["rows"] = rows(cur, did, now=snapshot)
+    publication = load_publication(cur, snapshot)
+    result["signPublication"] = publication[0]
+    result["rows"] = rows(cur, did, now=snapshot, publication=publication)
     calls = _recipient_dials(cur, did, [row["no"] for row in result["rows"]])
     for row in result["rows"]:
         row["recipientDials"] = calls[row["no"]]
@@ -816,11 +852,12 @@ def dashboard(cur):
         (dt.datetime.now(ZONE).date(),),
     )
     stamp = cur.fetchone()["stamp"]
-    cur.execute(
-        "SELECT MAX(completed_at) stamp FROM daily_sign_sync_runs WHERE status='success' AND r13_complete=1 AND degraded=0"
-    )
-    sign = cur.fetchone()["stamp"]
-    tasks = rows(cur)
+    now = dt.datetime.now(ZONE)
+    publication = load_publication(cur, now)
+    meta, by_no = publication
+    tasks = rows(cur, now=now, publication=publication, desk=True)
+    published = [row["no"] for row in tasks if row["published"]]
+    check(len(published) == len(by_no) and set(published) == set(by_no), "飞书应签清单与派送明细不一致，请刷新核对")
     cur.execute("""SELECT tracking_number,COUNT(*) n FROM driver_events WHERE action='dial' GROUP BY tracking_number""")
     totals = {r["tracking_number"]: r["n"] for r in cur.fetchall()}
     cur.execute("""SELECT p.event_id id,p.problem_type,p.description,p.owner_type,p.state,p.attempt,p.reason,p.driver_confirmed,p.guid,
@@ -837,7 +874,8 @@ def dashboard(cur):
         "routeSettings": route_settings(cur),
         "rows": tasks,
         "arrival": str(stamp or "尚无成功快照"),
-        "r13": str(sign or "应签未同步"),
+        "signPublication": meta,
+        "r13": meta["at"] or meta["message"] or "应签未同步",
         **settings(cur),
     }
 
@@ -940,6 +978,8 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
     if op == "assign" and did:
         _driver(cur, did)
     row = current(cur, no, data.get("version"))
+    check(row["signClass"] != "pickup", "自提运单仅可查看")
+    check(not row["abnormalSign"], "融辉异常签收仅可查看，请办公室核实")
     if op == "handover":
         driver_handover.decide(cur, row, data, actor)
         return {}
@@ -967,6 +1007,8 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
             cur.execute("""UPDATE driver_tasks SET handover='delivered',handover_reason='已人工认单，请核实签收'
                            WHERE tracking_number=%s""", (no,))
     elif op == "assign":
+        if not did:
+            check(row["dispatchable"], "该票不在本次可派送清单，不能撤销分配")
         check(not row["later"] and not row["retakeReason"], "已标记送达的运单不能改派")
         assign(cur, row, did or None)
     elif op == "resolve":

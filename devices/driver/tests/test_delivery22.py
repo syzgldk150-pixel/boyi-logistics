@@ -35,25 +35,27 @@ class DeliveryTests(unittest.TestCase):
           persist();go('home');
         }""")
 
-    def test_overdue_only_after_beijing_midnight_even_with_stale_offline_flags(self):
+    def test_delivery_uses_publication_even_for_old_due_dates_and_expires_at_midnight(self):
         self.station("""if(action==='list')return answer({error:'网络中断'});""")
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2026-12-31T15:59:59Z');state.businessDay=stationDay();
-          for(const row of state.rows)Object.assign(row,{
-            owner:'me',r13:true,due:'2026-12-31 08:00',dueSoon:true,overdue:true});
-          const [today,prior,missing,invalid,outside,signed]=state.rows;
-          Object.assign(prior,{due:'2026-12-30 23:59',dueSoon:false,overdue:false,issue:'收货人要求延迟派送'});
+          state.signPublication.day=stationDay();
+          for(const r of state.rows)Object.assign(r,{
+            owner:'me',r13:true,signClass:'due',due:'2026-12-18 23:59',dueSoon:true,overdue:true});
+          const [first,prior,missing,other,outside,signed]=state.rows;
+          Object.assign(prior,{signClass:'exempt',issue:'收货人要求延迟派送'});
           missing.due='';
-          invalid.due='2026-02-30 09:00';
+          other.due='2026-12-31 23:59';
           outside.r13=false;
           signed.signed=true;
-          today.proof=false;
+          first.proof=false;
           persist();render();
         }""")
         expect(self.p.locator(".basket-card")).to_have_count(5)
-        expect(self.p.locator(".tag.urgent")).to_have_text("逾期未签 · 12-30")
-        expect(self.p.locator(".tag", has_text="应签时间待核")).to_have_count(2)
-        expect(self.p.locator(".basket-card",has_text="收货人要求延迟派送")).to_have_count(1)
+        expect(self.p.locator(".tag", has_text="今日应签")).to_have_count(3)
+        expect(self.p.locator(".tag", has_text="今日免责")).to_have_count(1)
+        expect(self.p.locator("main")).not_to_contain_text("逾期")
+        expect(self.p.locator(".basket-card", has_text="收货人要求延迟派送")).to_have_count(1)
         self.snap("day-home")
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2026-12-31T16:00:00Z');
@@ -64,25 +66,29 @@ class DeliveryTests(unittest.TestCase):
         expect(self.p.locator(".stats strong")).to_have_text(["0", "0", "0", "0"])
         self.assertEqual(self.p.evaluate("state.rows.length"), 6)
         self.p.evaluate("()=>{state.businessDay=stationDay();render()}")
-        expect(self.p.locator(".tag.urgent")).to_have_count(2)
-        expect(self.p.locator(".tag", has_text="应签时间待核")).to_have_count(2)
+        expect(self.p.locator(".basket-card")).to_have_count(5)
+        expect(self.p.locator(".tag", has_text="今日免责")).to_have_count(0)
+        expect(self.p.locator(".tag", has_text="今日应签")).to_have_count(0)
         self.snap("day-basket")
 
     def test_day_rollover_refreshes_without_waiting_for_an_office_response(self):
         self.station("""if(action==='list')return;""")
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2027-03-01T15:59:59Z');state.businessDay=stationDay();
-          for(const row of state.rows)Object.assign(row,{r13:true,due:'2027-03-01 23:59'});
+          state.signPublication.day=stationDay();
+          for(const row of state.rows)Object.assign(row,{signClass:'due',due:'2027-03-01 23:59'});
           go('pool');
         }""")
         expect(self.p.locator("#poolFooter button")).to_have_count(1)
-        expect(self.p.locator(".pool-filters button")).to_have_text(["全部 5", "今日应签 5", "往日未签 0"])
+        expect(self.p.locator(".pool-filters button")).to_have_text(["全部 5", "今日应签 5", "今日免责 0"])
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2027-03-01T16:00:00Z');
           document.dispatchEvent(new Event('visibilitychange'));
         }""")
         expect(self.p.locator("#poolFooter button")).to_have_count(0)
-        expect(self.p.locator(".pool-filters button")).to_have_text(["全部 5", "今日应签 0", "往日未签 5"])
+        expect(self.p.locator(".pool-filters button")).to_have_text(["全部 —", "今日应签 —", "今日免责 —"])
+        expect(self.p.locator("#cards")).to_contain_text("今日应签明细尚未同步")
+        expect(self.p.locator("[data-act=scan]")).to_be_disabled()
         self.assertTrue(self.p.evaluate("syncing"))
 
     def test_same_address_payment_and_contacts(self):

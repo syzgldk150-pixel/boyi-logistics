@@ -4,7 +4,7 @@ type: 维护入口
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-20
+updated: 2026-12-25
 ---
 
 # 当前插件维护入口
@@ -72,7 +72,7 @@ updated: 2026-12-20
 
 分批问题件登记成功后，分批插件向 Host 显式提交 `upload_complete/before_cutoff/postpones_sign` 判断。Host 校验类型、身份和持久化回读，缺少判断时拒绝写入。顺延规则取自每日应签包内的 `problem_event_flags`，由构建器装入对应 ZIP。修改共享规则须核对并升级受影响的包，不能让 Host 再维护一份类型清单或截止时间。
 
-每日应签 2.2.1 按 R13 截至今天的全部未签收单匹配累计到货快照。「送货上楼」与其他派送单按同一规则核查。升级主插件时须绑定邵阳大祥S站融辉账号，供 `daily_sign_tms.read_problems` 核对当日登记并标红。扫描默认每批 200 单。各插件现行规则见本目录 `CLAUDE.md`，每日应签协议详见[业务说明](../../docs/identity_and_unified_chat.md)。
+每日应签 2.3.0 按 R13 截至今天的全部未签收单匹配累计到货快照。插件把同一份普通表的行序、十二列、底色及今日应签、今日免责、自提分类写入应签台账。司机派送功能依赖新版主插件和配套核心，完成首次成功发布后核对后台与手机。自提部独立报表无须变更。升级主插件时须绑定邵阳大祥S站融辉账号，供 `daily_sign_tms.read_problems` 核对当日登记并标红。扫描默认每批 200 单。各插件现行规则见本目录 `CLAUDE.md`，每日应签协议详见[业务说明](../../docs/identity_and_unified_chat.md)。
 
 自提部每日应签 `sync_self_pickup_should_sign_v2` 复用 R13 清单、累计统计和十二列布局，保留原黄色提醒，不查询融辉问题件，仅输出实例绑定的“自提部应签明细”电子表格，不写原每日应签的全局台账或多维表。账号、资源、隔离边界及打包验证见[维护手册](../docs/self_pickup_daily_sign.md)。
 

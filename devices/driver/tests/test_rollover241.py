@@ -21,7 +21,7 @@ class RolloverTests(unittest.TestCase):
           const [a,b,c,d]=state.rows;
           state={
             profile:'mock-driver',name:'示例司机',updated:nowAt,proofProtocol:2,
-            businessDay:stationDay(),rolloverProtocol:1,officeTasks:[],
+            businessDay:stationDay(),rolloverProtocol:1,officeTasks:[],signPublication:{state:'ready',day:stationDay()},
             rows:[{...a,owner:'me',later:false,claimedDay:stationDay()},
               {...b,owner:'me',later:false,address:a.address,arrived:b.total,claimedDay:stationDay()},
               {...c,owner:'me',signed:true,signedDay:stationDay(),claimedDay:stationDay(-2)},
@@ -89,7 +89,7 @@ class RolloverTests(unittest.TestCase):
           await sync();overnight();
           return [own().length,available().length,deliveryProgress()];
         }""")
-        self.assertEqual(old[:2], [0, 1])
+        self.assertEqual(old[:2], [0, 0])
         self.assertEqual(old[2]["day"], "2027-01-01")
         self.assertEqual(old[2]["previousDay"], "2026-12-31")
         self.assertGreater(old[2]["observedAt"], 0)

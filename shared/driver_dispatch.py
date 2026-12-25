@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 
+from shared.driver_publication import load_publication
 from shared.finance.delivery_bills import STATION_NAME as STATION
 from shared.finance.money import to_decimal
 from shared.waybill_codes import should_include_waybill_tracking
@@ -141,13 +142,6 @@ def dial_numbers(*values):
     return result
 
 
-def public_problem_text(value):
-    # Free-text problem reasons and replies may contain a telephone number with separators.
-    return re.sub(
-        r"(?<!\d)(?:\+?86[ -]?)?(?:1[3-9](?:[ -]?\d){9}|0\d{2,3}[ -]?\d{7,8})(?!\d)", "〔电话已隐藏〕", str(value)
-    )
-
-
 def numeric_text(value):
     """Keep the platform precision and distinguish an unknown value from a real zero."""
     try:
@@ -220,11 +214,33 @@ def past_assignment(task, today):
     return bool(task["driver_id"] and (task["handover"] or task["claimed_day"] != today))
 
 
-def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, now=None):
+def _review_reason(sign_class, extra, *, outside, signed, in_scope, owner, arrived):
+    if signed:
+        return ""
+    if extra.get("abnormal_sign"):
+        return "融辉异常签收"
+    if sign_class == "pickup":
+        return "已接单后转自提，请办公室核实" if owner else ""
+    if extra.get("outside_delivery"):
+        return "派送范围变化，请办公室核实"
+    if outside:
+        return "未列入本次飞书应签明细"
+    if not arrived and sign_class in ("due", "exempt"):
+        return "本站到货待核"
+    if not in_scope:
+        return "派送范围变化，请办公室核实"
+    return ""
+
+
+def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, now=None,
+         publication=None, desk=False):
     """Rank before filtering destination, delivery mode or quantity. Never sum daily totals."""
     if pool_dial:
         check(driver is None and len(numbers) == 1 and not for_refresh)
     now = now or dt.datetime.now(ZONE)
+    if not for_refresh:
+        meta, by_no = publication if publication is not None else load_publication(cur, now)
+        ready = meta["state"] == "ready"
     today = now.date()
     now_utc = now.astimezone(dt.timezone.utc).replace(tzinfo=None)
     params = [today]
@@ -238,20 +254,34 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
     include_office = driver is None and not pool_dial
     office_filter = """{t}.driver_id IS NOT NULL AND ({t}.handover IN ('unknown','delivered')
                        OR ({t}.handover='' AND ({t}.claimed_day IS NULL OR {t}.claimed_day<%s)))"""
+    # A same-day assignment can also leave the sheet or lose its arrival snapshot.
+    if include_office and not for_refresh:
+        office_filter = "{t}.driver_id IS NOT NULL AND {t}.handover<>'closed'"
     if include_office:
         missing = """
         UNION ALL
         SELECT a.tracking_number,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1 FROM driver_tasks a
         WHERE """ + office_filter.format(t="a") + """
         AND NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.tracking_number=a.tracking_number)""" + clause
-        params.append(today)
+        if for_refresh:
+            params.append(today)
         params.extend(numbers)
+    if desk:
+        # The published sheet also has pickups and waybills without an arrival.
+        # Keep the join one-to-one even when an old assignment still exists.
+        missing += """
+        UNION ALL
+        SELECT d.tracking_number,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1 FROM daily_sign_ledger d
+        WHERE d.r13_current=1
+          AND NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.tracking_number=d.tracking_number)
+          AND NOT EXISTS (SELECT 1 FROM driver_tasks t WHERE t.tracking_number=d.tracking_number
+                          AND t.driver_id IS NOT NULL AND t.handover<>'closed')"""
     params.append(STATION)
-    if include_office:
+    if include_office and for_refresh:
         params.append(today)
     order = " ORDER BY a.business_date,a.tracking_number"
     if for_refresh:
-        publication = _latest_r13_publication(cur, now)
+        refresh_stamp = _latest_r13_publication(cur, now)
         order = """ AND t.proof_id IS NULL
           AND COALESCE(t.details->>'$.signed', 'false') <> 'true'
           ORDER BY t.driver_id IS NULL, t.checked_at, a.business_date DESC, a.tracking_number"""
@@ -268,7 +298,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
     """ + missing + """
     )
     SELECT a.*,w.recipient_name,w.recipient_phone,w.settlement_weight,w.receipt_number,w.recipient_address address2,w.goods_name goods2,
-        d.tms_signed,d.tms_signed_at,d.r13_current,d.r13_plan_sign_at,d.r13_sign_at,
+        d.tms_signed,d.tms_signed_at,d.r13_current,d.last_seen_r13_at,d.delivery_method ledger_method,d.r13_sign_at,
         t.claimed_day,t.delivery_progress,t.handover,t.handover_reason,t.signed_day,
         t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,t.checked_at,
         f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
@@ -290,6 +320,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
     WHERE ((a.destination_station=%s AND a.delivery_method='派送')
     """
         + (" OR (" + office_filter.format(t="t") + ")" if include_office else "")
+        + (" OR d.r13_current=1" if desk else "")
         + ")"
         + order,
         tuple(params),
@@ -297,7 +328,9 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
     result = []
     for item in cur.fetchall():
         no = item["tracking_number"]
-        if not re.fullmatch(r"[A-Z0-9-]{5,40}", no) or not should_include_waybill_tracking(no):
+        show_sheet = desk and not for_refresh and no in by_no
+        valid_no = bool(re.fullmatch(r"[A-Z0-9-]{5,40}", no) and should_include_waybill_tracking(no))
+        if not valid_no and not show_sheet:
             continue
         owner = item["driver_id"]
         if driver and owner and owner != driver:
@@ -314,13 +347,14 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
         )
         signed_day = signature_day(item, extra) if signed else None
         handover = item["handover"] or ""
-        if not owner and (signed or (item["arrived_quantity"] or 0) <= 0):
+        arrived = (item["arrived_quantity"] or 0) > 0
+        if not owner and (signed or not arrived or not in_scope) and not show_sheet:
             continue
         if driver and owner:
             # Only the owner sees their own Beijing-day counts, never the arrival batch's date.
             if past_assignment(item, today) or (signed and signed_day != today):
                 continue
-        elif signed and not numbers and item["business_date"] != today and signed_day != today:
+        elif signed and not show_sheet and not numbers and item["business_date"] != today and signed_day != today:
             if not item["proof_id"] or item["proof_state"] == "signed":
                 continue
         if for_refresh:
@@ -329,7 +363,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
                 attempt = extra.get("sign_attempt_at", 0)
                 failed = extra.get("sign_error")
                 # Leaving R13 is only a hint to recheck a cached negative, never evidence of delivery.
-                priority = not item["r13_current"] and not failed and publication is not None and 0 < attempt < publication
+                priority = not item["r13_current"] and not failed and refresh_stamp is not None and 0 < attempt < refresh_stamp
                 result.append(
                     dict(
                         tracking_number=no,
@@ -343,14 +377,32 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
                     )
                 )
             continue
-        # A later detail check can return the bill to this station. Never drop an existing assignment.
-        if not owner and extra.get("outside_delivery"):
+        sheet = by_no.get(no, {})
+        sign_class = sheet.get("signClass", "")
+        # An interrupted publication never grants eligibility or reopens a known pickup.
+        if not ready and owner and item["r13_current"] and item["ledger_method"] == "自提":
+            sign_class = "pickup"
+        abnormal = extra.get("abnormal_sign")
+        if not owner and extra.get("outside_delivery") and not show_sheet and not abnormal:
+            continue
+        # A previously withdrawn assignment stays with the office while another run is pending.
+        withdrawn = owner and not ready and item["last_seen_r13_at"] and not item["r13_current"]
+        outside = (ready and not sheet) or withdrawn
+        review = _review_reason(sign_class, extra, outside=outside, signed=signed, in_scope=in_scope,
+                                owner=owner, arrived=arrived)
+        rerouted = owner and sign_class != "pickup" and (extra.get("outside_delivery") or not in_scope)
+        dispatchable = bool(valid_no and sign_class in ("due", "exempt") and not review and not signed
+                            and not item["proof_id"] and not handover and not past_assignment(item, today))
+        claimable = dispatchable and not owner
+        if (pool_dial or (driver and not owner)) and not claimable:
+            continue
+        if driver and owner and (sign_class == "pickup" or (review and not signed)):
             continue
         address = (extra.get("address") or item["recipient_address"] or item["address2"] or "").strip()
         geo = json.loads(item["location"] or "{}")
         if not address or geo.get("address") != address:
             geo = {}
-        due = item["r13_plan_sign_at"] if item["r13_current"] else None
+        due = sheet["sheetCells"][1] if sheet else None
         retake = item["retake_reason"] if not signed and not item["proof_id"] else None
         receipt = extra.get("receipt")
         if item["receipt_number"] and item["receipt_number"].strip():
@@ -387,8 +439,8 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
             print=item["print_state"] or "",
             printReason=item["print_reason"] or "",
             due=str(due)[:16] if due else "",
-            overdue=not signed and isinstance(due, dt.datetime) and due.date() < today,
-            r13=bool(item["r13_current"]),
+            signClass=sign_class,
+            r13=bool(sheet),
             issue=item["issue"] or "",
             proof=bool(item["proof_id"]) or signed,
             signed=signed,
@@ -399,21 +451,14 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
             hasReceipt=bool(item["has_receipt"]),
             partialClaim=bool(item["partial_claim"]),
         )
-        # Public cards expose ticket history without phone numbers in free-text replies.
         if driver:
-            # Older phones use this key for the red badge. All clients now use station calendar days.
-            row["dueSoon"] = row["overdue"]
+            # Only an eligible pool ticket or this driver's own card reaches this point.
+            # Problem text is part of the encrypted offline list, not the contact directory.
             checked = extra.get("problem_attempt_at")
             records = extra.get("problems")
             row["problemTime"] = dt.datetime.fromtimestamp(checked, ZONE).strftime("%m-%d %H:%M") if checked else ""
             row["problemError"] = bool(checked and not isinstance(records, list))
-            row["problems"] = None
-            if checked and isinstance(records, list):
-                row["problems"] = (
-                    records
-                    if owner == driver
-                    else [{key: public_problem_text(value) for key, value in record.items()} for record in records]
-                )
+            row["problems"] = records if checked and isinstance(records, list) else None
         if owner and (not driver or owner == driver):
             row["receiptCode"] = receipt_code(extra.get("receiptCode"))
         if driver and owner == driver:
@@ -425,6 +470,10 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
                 senderSitePhones=extra.get("senderSitePhones") or [],
             )
         if driver is None:
+            row.update(published=bool(sheet), sheetCells=sheet.get("sheetCells", []),
+                       sheetOrder=sheet.get("sheetOrder"), sheetColor=sheet.get("sheetColor", ""),
+                       dispatchable=dispatchable, claimable=claimable, abnormalSign=abnormal,
+                       outsideReview=bool(review and (abnormal or outside or rerouted)), reviewReason=review)
             # A failed signature check is independent of the cargo detail request.
             money_status = "ready"
             if extra.get("error"):
@@ -434,13 +483,16 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
             office = handover if not signed and handover in ("unknown", "delivered") else ""
             row.update(
                 handover=office, handoverReason=item["handover_reason"] if office else "",
-                canReturn=bool(office == "unknown" and not row["proof"] and retake is None
+                canReturn=bool(office == "unknown" and sign_class in ("due", "exempt") and not review and not row["proof"] and retake is None
                                and (row["arrived"] or 0) > 0 and row["print"] not in BUSY and not row["detailError"]
                                and item["delivery_progress"] not in ("later", "pending")),
             )
             row.update(driverId=owner, name=item["name"], proofId=item["proof_id"], reason=item["reason"] or "",
                        receiptReviewOnly=_receipt_review_only(item), moneyStatus=money_status)
         result.append(row)
+    if driver or desk:
+        order_by_no = {no: data["sheetOrder"] for no, data in by_no.items()}
+        result.sort(key=lambda r: order_by_no.get(r["no"], len(by_no) + 1))
     return result
 
 
@@ -454,7 +506,7 @@ def lock_task(cur, no):
     return cur.fetchone()
 
 
-def current(cur, no, revision, driver=None, *, pool_dial=False, office=False):
+def current(cur, no, revision, driver=None, *, pool_dial=False, office=False, publication=None):
     task = lock_task(cur, no)
     check(task["revision"] == revision and (not driver or task["driver_id"] == driver), "接单状态已变化，请同步清单")
     if driver and not office:
@@ -462,11 +514,26 @@ def current(cur, no, revision, driver=None, *, pool_dial=False, office=False):
     if pool_dial:
         check(task["driver_id"] is None and not task["proof_id"], "这票已不在待派，请同步清单")
     # A previous consistent read in this transaction can predate a detail update at the same revision.
-    if not task["driver_id"] and json.loads(task["details"] or "{}").get("outside_delivery"):
+    details = json.loads(task["details"] or "{}")
+    if not task["driver_id"] and details.get("signed"):
+        raise DriverError("该票已签收，请同步清单")
+    if not task["driver_id"] and details.get("outside_delivery"):
         raise DriverError("该票已改派其他网点或转自提，请同步清单")
-    found = rows(cur, numbers=[no], pool_dial=pool_dial)
+    if (not task["driver_id"] or (driver and not office)) and details.get("abnormal_sign"):
+        raise DriverError("融辉已有异常签收，请办公室核实")
+    now = dt.datetime.now(ZONE)
+    if publication is None or publication[0]["day"] != str(now.date()):
+        publication = load_publication(cur, now, locking=True)
+    found = rows(cur, numbers=[no], pool_dial=pool_dial, now=now, publication=publication)
     check(len(found) == 1, "该票不在大祥 S 站派送范围，请核对到货和签收状态")
     row = found[0]
+    check(not details.get("signed") or row["signed"], "签收状态已变化，请同步清单")
+    check(not details.get("outside_delivery") or row["reviewReason"] or row["signed"], "派送范围已变化，请同步清单")
+    check(details.get("abnormal_sign") == row["abnormalSign"], "签收状态已变化，请同步清单")
+    if not task["driver_id"]:
+        check(row["claimable"], publication[0]["message"] or "该票不在本次可接单清单，请同步")
+    elif driver and not office:
+        check(not row["reviewReason"], row["reviewReason"] or "请办公室核实")
     check(row["version"] == revision and task["driver_id"] == row["driverId"]
           and row["proofId"] == task["proof_id"] and row["claimedDay"] == str(task["claimed_day"] or "")
           and (row["signed"] or row["handover"] == task["handover"]))
@@ -482,6 +549,8 @@ def ensure_not_publishing(cur, no):
 
 
 def assign(cur, row, target):
+    if target:
+        check(row["dispatchable"], "该票不在本次可派送清单，请同步")
     ensure_not_publishing(cur, row["no"])
     check(not row["proof"] and row["print"] not in BUSY, "已签收、已交照片或正在打印，不能改派")
     cur.execute(

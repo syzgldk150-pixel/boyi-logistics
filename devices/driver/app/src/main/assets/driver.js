@@ -25,8 +25,9 @@ function recover() {
   else {
     const previous=JSON.parse(localStorage.getItem('run')||'null');
     if (previous?.profile==='demo') {
-      const sample=demoRun().rows;
-      state={...previous,rows:previous.rows.map(r=>({...sample.find(x=>x.no===r.no),...r}))};
+      const sample=demoRun();
+      state={...previous,signPublication:sample.signPublication,
+        rows:previous.rows.map(r=>({...sample.rows.find(x=>x.no===r.no),...r}))};
     }
     else if (previous) networkError='旧版清单已隔离，旧照片请联系办公室核对';
     welcome=!!window.Driver;
@@ -53,7 +54,7 @@ const canDeliver = r => complete(r) && !r.issue && !delivered(r);
 // A returned photo can be taken again without sending the driver back to that address.
 const ready = () => own().filter(canDeliver);
 const routeReady = () => own().filter(r=>inScope(r,'pending'));
-const available = () => state.rows.filter(r=>!r.owner&&!r.signed);
+const available = () => poolWarning()?[]:state.rows.filter(inPool);
 let scope='all';
 const scopeNames={all:'已接单',signed:'已签收',pending:'待送达',check:'需处理'};
 const printAttention=r=>!delivered(r)&&(printCheck(r)||['unknown','failed'].includes(r.print));
@@ -64,7 +65,6 @@ function inScope(r,key) {
     case 'signed': return !!r.signed;
     case 'pending': return canDeliver(r)&&!toRetake(r)&&!laterPhoto(r);
     case 'check': return needsCheck(r);
-    case 'due': return !r.signed&&poolDueGroup(r,stationDay())==='late';
     default: return !r.signed;
   }
 }
@@ -256,11 +256,11 @@ function charges(r) {
     ${missing&&mine(r)?`<div class="collection-hint">收款信息不完整，请先联系办公室。${office||'本站电话待核'}</div>`:''}`;
 }
 function reminders(r) {
-  const late=inScope(r,'due');
+  const showSign=!r.signed&&hasSignClass(r)&&!publicationWarning();
   return `<div class="tags">
     ${r.issue?tag(r.issue,'warn'):''}
     ${waitingReport(r)?tag(waitingReport(r).blocked?'异常未上报':'异常待传','warn'):''}
-    ${r.r13&&!r.signed?tag(late?'逾期未签 · '+r.due.slice(5,10):poolDueDay(r)?'应签 '+r.due.slice(5):'应签时间待核',late?'urgent':'warn'):''}
+    ${showSign?(r.signClass==='exempt'?tag('今日免责','ok'):tag('今日应签','due')):''}
     ${r.receipt===false?'':tag(r.receipt?'需要回单':'回单待核','warn')}
     </div>`;
 }
@@ -301,6 +301,7 @@ function info(r) {
     <div class="cargo-count">${quantity(r)}</div>
     ${charges(r)}${reminders(r)}
     ${detailWarning(r)}
+    ${r.r13&&r.due?`<p class="minor">规划应签时间 ${esc(r.due)}</p>`:''}
     <div class="cargo-goods"><small>货物名称</small> <b>${shown(r.goods)}</b></div>
     <div class="cargo-metrics"><span><small>派送方式</small> ${shown(r.method)}</span><span><small>结算重量</small> ${weightText(r)}</span></div>
     ${problemInfo(r)}${senderInfo(r)}
@@ -353,37 +354,37 @@ function home() {
     ${transferStatus()}${basket(rows)}
     ${local()?'<p class="hint">练习数据仅保存在此手机，不会真实打印或签收。</p>':''}`);
 }
-function poolDueDay(r) {
-  if(!r.r13||typeof r.due!=='string')return '';
-  const day=r.due.slice(0,10);
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';
-  const stamp=Date.parse(day+'T00:00:00Z');
-  return Number.isFinite(stamp)&&new Date(stamp).toISOString().startsWith(day)?day:'';
+// Only the verified publication defines today's duty. A planned date may be weeks old.
+function publicationWarning() {
+  const report=state.signPublication;
+  if(!report)return '当前清单缺少应签信息，请同步或联系办公室更新后台。';
+  if(report.state!=='ready')return report.message||
+    (report.state==='syncing'?'应签明细同步中，请稍后刷新。':'应签明细暂不可用，请联系办公室核实。');
+  if(report.day!==stationDay())return '今日应签明细尚未同步，请刷新清单。';
+  return '';
 }
-function poolDueGroup(r,today) {
-  const day=poolDueDay(r);
-  if(!day)return r.r13===false?'outside':'unknown';
-  if(day<today)return 'late';
-  if(day===today)return 'today';
-  return day===stationDay(1)?'tomorrow':'later';
+const hasSignClass=r=>r.r13===true && (r.signClass==='due'||r.signClass==='exempt');
+const poolCandidate=r=>!r.owner&&!r.signed&&r.method!=='自提'&&r.signClass!=='pickup'&&r.r13!==false;
+const inPool=r=>poolCandidate(r)&&hasSignClass(r);
+function poolWarning() {
+  return publicationWarning()||(state.rows.some(r=>poolCandidate(r)&&!hasSignClass(r))
+    ?'待派单缺少应签判断，请刷新清单。':'');
 }
 function poolButtons() {
-  const rows=available(),today=stationDay(),counts={all:rows.length,today:0,late:0};
-  for(const r of rows) {
-    const group=poolDueGroup(r,today);
-    if(group==='today'||group==='late')counts[group]++;
-  }
-  return [['all','全部'],['today','今日应签'],['late','往日未签']].map(([id,label])=>{
+  const unknown=!!poolWarning(),rows=available();
+  const counts={all:rows.length,today:0,exempt:0};
+  for(const r of rows)counts[r.signClass==='due'?'today':'exempt']++;
+  return [['all','全部'],['today','今日应签'],['exempt','今日免责']].map(([id,label])=>{
     const active=filter===id;
     const style=(active?'active':'')+(rows.length>=100?' tall-count':'');
-    return `<button type="button" data-act="filter" data-id="${id}" class="${style}" aria-pressed="${active}"><span>${label}</span> <span>${counts[id]}</span></button>`;
+    return `<button type="button" data-act="filter" data-id="${id}" class="${style}" aria-pressed="${active}"><span>${label}</span> <span>${unknown?'—':counts[id]}</span></button>`;
   }).join('');
 }
 function matchesTicket(r,term,phone) {
   return [r.address,r.no,r.goods,r.recipient,phone].join(' ').toUpperCase().includes(term.trim().toUpperCase());
 }
 function matchesPool(r) {
-  return (filter==='all'||poolDueGroup(r,stationDay())===filter) && matchesTicket(r,query,r.phoneHint);
+  return (filter==='all'||r.signClass===(filter==='today'?'due':filter)) && matchesTicket(r,query,r.phoneHint);
 }
 // Collect address conflicts across all unclaimed tickets, even outside the current filter.
 let searchView=null;
@@ -427,25 +428,14 @@ function poolBill(r) {
       ${dialSummary(r)}${problemInfo(r)}
     </div></section>`;
 }
-function duePoolCards(today) {
-  const groups={today:[],late:[],tomorrow:[],later:[],unknown:[],outside:[]};
-  for(const r of available().filter(matchesPool))groups[poolDueGroup(r,today)].push(r);
-  const section=(rows,label,style='')=>{
-    if(!rows.length)return '';
-    if(poolDueDay(rows[0]))rows.sort((a,b)=>a.due.localeCompare(b.due));
-    const heading=label?`<h2 class="pool-day ${style}">${label} · ${rows.length} 票</h2>`:'';
-    return heading+rows.map(r=>poolBill(r)).join('');
-  };
-  return section(groups.late,filter==='late'?'':'往日未签','overdue')+
-    section(groups.today,filter==='today'?'':'今日应签')+
-    section(groups.tomorrow,'明日应签')+section(groups.later,'后续应签')+
-    section(groups.unknown,groups.unknown.some(r=>r.r13)?'应签时间待核':'')+
-    section(groups.outside,'未列入本次应签');
-}
 function listCards() {
+  const warning=poolWarning();
+  if(warning) {
+    searchView=null;
+    return `<section class="card warning" role="status">${esc(warning)}</section>`;
+  }
   searchView={profile:state.profile,key:poolViewKey()};
-  const today=stationDay();
-  const html=duePoolCards(today);
+  const html=available().filter(matchesPool).map(poolBill).join('');
   if(html)return html;
   const reset=query.trim()?btn('clearQuery','清空搜索','wide gap','x'):
     filter!=='all'?btn('filter','查看全部待派单','wide gap','package','all'):'';
@@ -457,9 +447,9 @@ function poolFooter() {
 }
 function pool() {
   return taskPanes(`<h1 class="task-heading">待派货物</h1>
-    <div class="pool-tools">${btn('scan','扫码接单','brandBtn wide','maximize')}</div>
+    <div class="pool-tools">${btn('scan','扫码接单','brandBtn wide','maximize','',!!poolWarning())}</div>
     <label class="search">${ico('search')}<input id="query" type="search" placeholder="搜单号、电话尾号或地址" aria-label="搜单号、姓名、电话尾号、地址或品名" value="${esc(query)}"></label>
-    <div class="filters pool-filters" role="group" aria-label="按应签日期筛选">${poolButtons()}</div>`,
+    <div class="filters pool-filters" role="group" aria-label="按应签状态筛选">${poolButtons()}</div>`,
     `<div id="cards">${listCards()}</div>
     <div id="poolFooter" class="dock pick-dock">${poolFooter()}</div>`);
 }
@@ -691,6 +681,7 @@ function refreshPoolList() {
     $('.sync-now').outerHTML=syncButton();
     $('#syncAlert').innerHTML=syncWarning();
   }
+  $('.pool-tools button').disabled=!!poolWarning();
   $('.pool-filters').innerHTML=poolButtons();
   $('#poolFooter').innerHTML=poolFooter();
   $('#cards').innerHTML=listCards();
@@ -801,6 +792,8 @@ function checkClaimable(r) {
   if (!r) throw Error('待派清单里没有这个条码，请核对');
   if (delivered(r))throw Error('这票已签收或已提交签收照片');
   if (r.owner) { speak('duplicate');throw Error(mine(r)?'这票已接单':'已被其他司机接单'); }
+  const warning=poolWarning();
+  if(warning||!inPool(r))throw Error(warning||'该票不在当前应签派送清单中，请同步核对');
 }
 async function claim(r) {
   checkClaimable(r);

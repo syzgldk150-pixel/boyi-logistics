@@ -133,9 +133,9 @@ class TicketNavigationTests(unittest.TestCase):
         expect(self.p.locator(".sync.warning,.sync-error")).to_have_count(0)
         expect(self.p.locator(".sync-now .sync")).to_contain_text("同步")
 
-    def test_empty_pickup_can_clear_search_without_changing_day(self):
+    def test_empty_pickup_can_clear_search_without_changing_sign_filter(self):
         self.p.evaluate("""()=>{
-          Object.assign(state.rows[0],{r13:true,due:stationDay()+' 23:59'});
+          state.rows.forEach((r,i)=>r.signClass=i?'exempt':'due');
           go('pool');
         }""")
         self.tap("filter", 1)

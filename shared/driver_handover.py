@@ -47,6 +47,11 @@ def _settle(cur, tasks, online=()):
             reason = "签收照片待核" if row["proof"] else "已送，签收照待补传或重拍"
             _mark(cur, task, "delivered", reason)
             continue
+        # A confirmed non-delivery can relinquish custody before today's first publication.
+        # Only a verified release can make it claimable. Known withdrawals stay with the office.
+        if row["reviewReason"]:
+            _mark(cur, task, "unknown", row["reviewReason"])
+            continue
         issue = row["issue"]
         if (issue in PROBLEM_TYPES or (not issue and no in online)) and (
             task["claimed_day"] and (row["arrived"] or 0) > 0

@@ -19,6 +19,29 @@ def _screenshot(page, name):
         page.screenshot(path=Path(directory) / f"desk-{name}.png", animations="disabled")
 
 
+def _publication(**updates):
+    return {**dict(state="ready", day="2026-12-25", at="2026-12-25 13:02:21", message="",
+                   redColor="#F76964", yellowColor="#FFFF00"), **updates}
+
+
+def _sheet(rows):
+    """Add explicit publication evidence to otherwise unrelated synthetic desk fixtures."""
+    for index, row in enumerate(rows, 1):
+        row.setdefault("published", not row.get("signed"))
+        if not row["published"]:
+            continue
+        row.setdefault("sheetOrder", index)
+        row.setdefault("signClass", "due")
+        row.setdefault("sheetColor", "red")
+        row.setdefault("dispatchable", not row.get("handover") and row["signClass"] in ("due", "exempt"))
+        row.setdefault("claimable", row["dispatchable"] and not row.get("driverId"))
+        row.setdefault("sheetCells", [
+            row["no"], row.get("due", ""), "", "", "", "", row.get("goods", ""), "纸箱",
+            row["total"], row.get("address", ""), row.get("method", "派送"), row["arrived"],
+        ])
+    return rows
+
+
 def _sample_image():
     # Only an artificial image is ever attached to these local browser fixtures.
     image = Image.new("RGB", (300, 164), "white")
@@ -67,9 +90,9 @@ def test_driver_desk(app, browser):
         print="queued",
         due="2026-12-14 16:00",
         r13=True,
-        overdue=True,
+        sheetOrder=1,
     )
-    settled = dict(pay="0.00", cod="0.00", total=1, arrived=1, r13=True, overdue=False)
+    settled = dict(pay="0.00", cod="0.00", total=1, arrived=1, r13=True)
     calls = []
     automatic = False
     route_settings = dict(station=None, capacity=6)
@@ -89,12 +112,13 @@ def test_driver_desk(app, browser):
                 return route.fulfill(json={"ok": True, "data": {}})
             return route.fulfill(
                 json=dict(
-                    rows=[
+                    rows=_sheet([
                         dict(settled, no="示例已签", due="2026-12-13 23:59", signed=True),
                         dict(settled, no="示例当日", due="2026-12-15 00:01", signed=False),
-                        dict(settled, no="示例次日", due="2026-12-16 23:59", signed=False),
+                        dict(settled, no="示例免责", due="2026-12-12 23:59", signed=False, signClass="exempt", sheetColor=""),
                         row,
-                    ],
+                    ]),
+                    signPublication=_publication(),
                     drivers=[dict(id=1, name="示例司机", bound=True)],
                     arrival="12-15 08:45",
                     r13="12-15 09:00",
@@ -110,6 +134,11 @@ def test_driver_desk(app, browser):
         if path.endswith("/history"):
             return route.fulfill(
                 json={
+                    "assignments": [dict(at="2026-12-25 09:00:01", driver="示例司机", actor="示例司机", action="claim", revision=2)],
+                    "prints": [dict(at="2026-12-25 09:12:00", updatedAt="2026-12-25 09:13:00", driver="示例司机",
+                                    revision=2, reprint=True, state="queued", reason=""),
+                               dict(at="2026-12-25 09:01:00", updatedAt="2026-12-25 09:03:00", driver="示例司机",
+                                    revision=2, reprint=False, state="failed", reason="未连接示例打印机")],
                     "events": [
                         dict(
                             id=42,
@@ -167,20 +196,21 @@ def test_driver_desk(app, browser):
         assert mobile[mobile.index("回单管理") + 1] == "司机派送"
         # The backend's business day is authoritative even when the browser clock differs.
         desk_rows = page.locator("#dd-body tbody tr")
-        expect(desk_rows).to_have_count(4)
-        expect(desk_rows.first).to_contain_text(row["no"])
-        expect(page.locator("#dd-body td[data-label=应签时间] .dd-warn")).to_have_text(row["due"])
-        page.get_by_text("应签未签 3", exact=True).click()
         expect(desk_rows).to_have_count(3)
-        page.get_by_text("逾期未签 1", exact=True).click()
+        expect(desk_rows.first).to_contain_text(row["no"])
+        expect(desk_rows.first.locator("td[data-label=规划应签收时间]")).to_have_text(row["due"])
+        page.get_by_text("今日应签 2", exact=True).click()
+        expect(desk_rows).to_have_count(2)
+        expect(desk_rows.first).to_contain_text(row["no"])
+        page.get_by_text("今日免责 1", exact=True).click()
         expect(desk_rows).to_have_count(1)
-        expect(desk_rows).to_contain_text(row["no"])
-        expect(page.locator("#dd-tabs")).not_to_contain_text("临期")
+        expect(desk_rows).to_contain_text("示例免责")
+        expect(page.locator("#dd-tabs")).not_to_contain_text("逾期")
         expect(page.locator("#dd-tabs")).to_contain_text("异常 0")
-        _screenshot(page, "overdue")
+        _screenshot(page, "exempt")
         page.locator("[data-dd=settings]").first.click()
         expect(page.locator("#dd-warning")).to_have_count(0)
-        expect(page.locator("#dd-general")).to_contain_text("次日计入「逾期未签」")
+        expect(page.locator("#dd-general")).to_contain_text("除今日免责外均计入今日应签")
         expect(page.locator("#dd-auto")).to_have_value("0")
         expect(page.locator("#dd-confirm")).not_to_be_visible()
         expect(page.locator("#dd-capacity")).to_have_value("6")
@@ -272,6 +302,10 @@ def test_driver_desk(app, browser):
         page.keyboard.press("Escape")
         page.get_by_text("查看详情").click()
         page.get_by_text("本单拨号记录").wait_for()
+        for label in ("接单与改派记录", "接单 · 示例司机", "2026-12-25 09:00:01", "打印记录 · 2 次申请",
+                      "补打 · 示例司机 · 打印机已接收", "首打 · 示例司机 · 打印失败", "未连接示例打印机"):
+            expect(page.locator("#dd-content")).to_contain_text(label)
+        _screenshot(page, "claim-print-history")
         page.get_by_text("示例乙 · 点击 1 次").wait_for()
         page.get_by_text("示例收货人", exact=False).wait_for()
         page.get_by_text("代收货款 ¥120.00", exact=False).wait_for()

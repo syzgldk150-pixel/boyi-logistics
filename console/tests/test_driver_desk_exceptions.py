@@ -3,7 +3,7 @@
 from urllib.parse import urlsplit
 
 from console.navigation import CONSOLE_NAVIGATION, NAVIGATION_GROUPS
-from console.tests.test_driver_delivery import _screenshot
+from console.tests.test_driver_delivery import _publication, _screenshot, _sheet
 from console.tests.test_driver_delivery_list_browser import _sign_jpeg
 from console.tests.test_manual_saved_print_flow import CONSOLE_DIR, ORIGIN, app as app, browser as browser
 
@@ -25,7 +25,7 @@ def test_exception_groups_are_scoped_to_driver_and_photo_work(app, browser):
         dict(proofState="pilot", proofId="pilot"),
         dict(print="failed", printReason="门店打印服务未配置"),
         dict(print="unknown", printReason="请核对出纸"),
-        dict(print="", arrived=3, overdue=True, pay="10"),
+        dict(print="", arrived=3, pay="10"),
         dict(print="waiting", reason="普通说明"),
         dict(proofState="review", proofId="receipt", proof=True, receiptReviewOnly=True, reason="回单号待核"),
         dict(proofState="signed", proofId="signed", signed=True, issue="已处理"),
@@ -55,7 +55,7 @@ def test_exception_groups_are_scoped_to_driver_and_photo_work(app, browser):
             if broken:
                 return route.fulfill(status=503, json={"error": "模拟读取中断"})
             return route.fulfill(json=dict(
-                rows=rows, drivers=[dict(id=1, name="示例司机"), dict(id=2, name="示例司机乙")],
+                rows=_sheet(rows), signPublication=_publication(), drivers=[dict(id=1, name="示例司机"), dict(id=2, name="示例司机乙")],
                 arrival="2026-12-23 08:50:00", r13="2026-12-23 14:00:00", automatic=True,
             ))
         return route.fulfill(status=404)
@@ -72,7 +72,7 @@ def test_exception_groups_are_scoped_to_driver_and_photo_work(app, browser):
         expect(tabs).not_to_contain_text("待核照片")
         expect(secondary).not_to_be_visible()
         expect(tabs).not_to_contain_text("打印异常")
-        expect(numbers).to_have_count(len(rows))
+        expect(page.locator("#dd-body button.dd-waybill")).to_have_count(len(rows) - 1)
         tabs.get_by_text("异常 5", exact=True).click()
         expect(numbers).to_have_text([r["no"] for r in rows[:5]])
         _screenshot(page, "exceptions-1440")

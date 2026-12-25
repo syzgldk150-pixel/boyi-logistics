@@ -34,96 +34,126 @@ class PickupTests(unittest.TestCase):
           go('pool');
         }""", located)
 
-    def test_due_order_and_rollover_preserve_the_pool(self):
-        self.load(8, 8)
+    def test_publication_order_exemptions_and_rollover(self):
+        self.load(15, 15)
         self.p.evaluate("""()=>{
           Date.now=()=>Date.parse('2026-12-31T15:59:30Z');
-          const times=['2027-01-01 16:00','2026-12-31 23:59','2026-12-30 18:00','2026-12-29 18:00',
-                       '2026-12-31 12:00','2027-01-02 10:00','2027-01-01 08:00',''];
-          state.rows.forEach((r,i)=>Object.assign(r,{r13:i!==3,due:times[i]}));
+          state.signPublication.day=stationDay();
+          state.rows.forEach((r,i)=>Object.assign(r,{r13:true,signClass:[0,2].includes(i)?'exempt':'due',
+            due:stationDay(i<3?-i-1:0)+' 23:59'}));
           render();
         }""")
         cards = self.p.locator("#cards [data-act=claim]")
-        labels = self.p.locator(".pool-day")
-        expected = ["T0003", "T0005", "T0002", "T0007", "T0001", "T0006", "T0008", "T0004"]
-        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
-        expect(labels).to_have_text(["往日未签 · 1 票", "今日应签 · 2 票", "明日应签 · 2 票",
-                                     "后续应签 · 1 票", "应签时间待核 · 1 票", "未列入本次应签 · 1 票"])
-        self.snap("pool-by-due")
-        self.p.set_viewport_size({"width": 320, "height": 660})
-        self.snap("pool-by-due-narrow")
         filters = self.p.locator("[data-act=filter]")
-        expect(filters).to_have_text(["全部 8", "今日应签 2", "往日未签 1"])
+        expected = self.p.evaluate("state.rows.map(r=>r.no)")
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
+        expect(filters).to_have_text(["全部 15", "今日应签 13", "今日免责 2"])
+        expect(self.p.locator("#cards")).not_to_contain_text("逾期")
+        expect(self.p.locator(".pick-ticket").nth(1)).to_contain_text("今日应签")
+        self.snap("pool-by-sign")
+        self.p.set_viewport_size({"width": 320, "height": 660})
+        self.snap("pool-by-sign-narrow")
         self.tap("filter", 1)
-        expect(labels).to_have_count(0)
-        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[1:3])
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), [expected[1], *expected[3:]])
         self.tap("filter", 2)
-        expect(labels).to_have_count(0)
-        expect(cards).to_have_attribute("data-id", "T0003")
-        self.tap("filter", 0)
-        self.assertTrue(self.p.evaluate("!own().length&&!trip().pick"))
-        self.tap("filter", 2)
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), [expected[0], expected[2]])
         self.p.locator("#query").fill("测试街道")
         self.p.evaluate("""async()=>{
           Date.now=()=>Date.parse('2026-12-31T16:00:00Z');
           await sync();
         }""")
-        expect(self.p.locator("[data-act=sortDue]")).to_have_count(0)
-        expect(filters).to_have_text(["全部 8", "今日应签 2", "往日未签 3"])
-        expect(self.p.locator(".filters .active")).to_have_attribute("data-id", "late")
+        expect(filters).to_have_text(["全部 —", "今日应签 —", "今日免责 —"])
         expect(self.p.locator("#query")).to_be_focused()
-        expect(labels).to_have_count(0)
-        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[:3])
-        self.tap("filter", 1)
-        expect(labels).to_have_count(0)
-        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[3:5])
-        self.tab("home")
-        expect(self.p.locator(".pool-summary, .pick-ticket")).to_have_count(0)
-
-    def test_yesterday_delay_problem_only_in_late_and_all_with_search(self):
-        self.load(7, 7)
-        self.p.evaluate("""()=>{
-          Date.now=()=>Date.parse('2027-01-01T00:15:00+08:00');
-          const [delayed,claimed,missing,invalid,removed,future,signed]=state.rows;
-          for(const r of state.rows)Object.assign(r,{r13:true,due:'2026-12-31 23:59'});
-          delayed.problems=[{type:'客户要求延迟派送',registered:'2026-12-31 16:20',
-            reason:'收货人约定次日上午配送',reply:'请送到东门'}];
-          claimed.owner='me';
-          signed.signed=true;
-          missing.due='';
-          invalid.due='2026-02-30 23:59';
-          removed.r13=false;
-          future.due='2027-01-02 18:00';
-          go('home');
+        expect(self.p.locator("#cards")).to_contain_text("今日应签明细尚未同步")
+        expect(self.p.locator("[data-act=scan]")).to_be_disabled()
+        expect(cards).to_have_count(0)
+        self.p.evaluate("""async()=>{
+          state.signPublication.day=stationDay();
+          state.rows.forEach(r=>r.signClass='due');
+          await sync();
         }""")
-        self.tab("pool")
-        expect(self.p.locator(".filters button")).to_have_text(["全部 5", "今日应签 0", "往日未签 1"])
-        self.tap("filter", 2)
-        expect(self.p.locator(".filters .active")).to_have_attribute("data-id", "late")
-        expect(self.p.locator(".pool-day")).to_have_count(0)
+        expect(filters).to_have_text(["全部 15", "今日应签 15", "今日免责 0"])
+        expect(self.p.locator(".filters .active")).to_have_attribute("data-id", "exempt")
+        expect(self.p.locator("[data-act=scan]")).to_be_enabled()
+        self.tap("filter", 1)
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
+
+    def test_only_published_delivery_tickets_can_be_claimed_or_scanned(self):
+        self.load(6, 6)
+        self.p.evaluate("""()=>{
+          const [delayed,claimed,pickup,removed,signed,exempt]=state.rows;
+          delayed.due=stationDay(-3)+' 23:59';
+          delayed.problems=[{type:'客户要求延迟派送',registered:stationDay(-1)+' 16:20',
+            reason:'收货人约定次日上午配送',reply:'请送到东门'}];
+          claimed.owner='me';signed.signed=true;
+          removed.r13=false;removed.signClass='';
+          pickup.method='自提';pickup.signClass='';
+          exempt.signClass='exempt';
+          render();
+        }""")
+        expect(self.p.locator(".filters button")).to_have_text(["全部 2", "今日应签 1", "今日免责 1"])
+        self.tap("filter", 1)
         claim = self.p.locator("#cards [data-act=claim]")
         expect(claim).to_have_attribute("data-id", "T0001")
         self.p.locator("#query").fill("T0006")
         expect(claim).to_have_count(0)
         self.p.locator("#query").fill("T0001")
-        expect(self.p.locator("#query")).to_have_value("T0001")
-        expect(self.p.locator(".filters .active")).to_have_attribute("data-id", "late")
-        expect(self.p.locator(".pool-day")).to_have_count(0)
-        expect(claim).to_have_attribute("data-id", "T0001")
-        self.p.locator("#query").fill("")
+        expect(self.p.locator(".filters .active")).to_have_attribute("data-id", "today")
         problem = self.p.locator('#cards details.problems[data-bill="T0001"]')
         problem.locator("summary").click()
-        expect(problem.locator("article")).to_be_visible()
-        expect(problem).to_contain_text("客户要求延迟派送")
         expect(problem).to_contain_text("收货人约定次日上午配送")
         expect(problem).to_contain_text("请送到东门")
         self.snap("pool-yesterday-delay")
-        self.tap("filter", 1)
+        for no in ("T0003", "T0004"):
+            self.assertTrue(self.p.evaluate("""no=>{
+              try {checkClaimable(find(no));return false;}
+              catch(e){return e.message.includes('不在当前应签派送清单');}
+            }""", no))
+        self.tap("filter", 2)
         expect(claim).to_have_count(0)
-        expect(self.p.locator("#cards .empty")).to_be_visible()
-        self.tap("filter", 0)
-        expect(self.p.locator(".pool-day").first).to_have_text("往日未签 · 1 票")
-        expect(self.p.locator("#cards [data-act=claim]")).to_have_count(5)
+        self.tap("clearQuery")
+        expect(claim).to_have_attribute("data-id", "T0006")
+
+    def test_publication_errors_do_not_count_or_block_owned_tickets(self):
+        self.load(5)
+        self.p.evaluate("state.rows[0].owner='me'")
+        for publication, message in [
+            (None, "缺少应签信息"),
+            ({"state": "syncing"}, "同步中"),
+            ({"state": "unavailable", "message": "飞书回读失败"}, "飞书回读失败"),
+        ]:
+            self.p.evaluate("v=>{state.signPublication=v;render()}", publication)
+            expect(self.p.locator("#cards")).to_contain_text(message)
+            expect(self.p.locator(".filters button")).to_have_text(["全部 —", "今日应签 —", "今日免责 —"])
+            expect(self.p.locator("[data-act=scan]")).to_be_disabled()
+            expect(self.p.locator(".pick-ticket")).to_have_count(0)
+            expect(self.p.locator("#poolFooter")).to_contain_text("查看已接单 1 票")
+        self.p.evaluate("""()=>{
+          state.signPublication={state:'ready',day:stationDay()};
+          delete state.rows[1].signClass;render();
+        }""")
+        expect(self.p.locator("#cards")).to_contain_text("待派单缺少应签判断")
+        self.tab("home")
+        expect(self.p.locator(".basket-card")).to_have_count(1)
+
+    def test_full_problem_phone_in_encrypted_cache_survives_offline_restart(self):
+        self.load(2)
+        self.p.evaluate("""async()=>{
+          state.rows[0].problems=[{type:'示例通知',reason:'请联系 10000000001',reply:'备用 10000000002',
+            remark:'示例备注 10000000003'}];
+          await sync();
+        }""")
+        self.assertNotIn("10000000001", self.p.evaluate("localStorage.getItem('runV2')"))
+        self.p.add_init_script("""addEventListener('DOMContentLoaded',()=>{
+          Driver.send=id=>onOffice(id,JSON.stringify({error:'模拟离线'}));
+        },{capture:true})""")
+        self.p.reload()
+        expect(self.p.locator(".sync.warning")).to_contain_text("模拟离线")
+        problem = self.p.locator('#cards details.problems[data-bill="T0001"]')
+        problem.locator("summary").click()
+        for number in ("10000000001", "10000000002", "10000000003"):
+            expect(problem.locator("article")).to_contain_text(number)
+        expect(self.p.locator(".pick-ticket").first).to_contain_text("电话尾号")
 
     def test_scan_is_full_width_and_public_list_never_plans_or_requests_gps(self):
         self.load(46, 12)
@@ -162,8 +192,8 @@ class PickupTests(unittest.TestCase):
         self.load(3, 3)
         self.p.evaluate("""()=>{
           const [a,b,c]=state.rows;
-          Object.assign(a,{r13:true,due:stationDay()+' 23:59'});
-          for(const r of [b,c])Object.assign(r,{r13:true,due:stationDay(1)+' 23:59'});
+          a.signClass='due';
+          for(const r of [b,c])r.signClass='exempt';
           Object.assign(b,{address:a.address,lng:a.lng,lat:a.lat});
           state.rows.push({...a,no:'OWN01',owner:'me',arrived:2,address:'已接单地址'});
           changeTrip({back:true,limit:2,pick:[routeMember(find('OWN01'))]});

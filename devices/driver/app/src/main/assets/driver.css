@@ -121,8 +121,6 @@ p{color:var(--text-secondary);margin:10px 0}
 .pool-tools button{font-size:18px;padding-inline:6px}
 .pool-search{width:100%;text-align:left;font:inherit;letter-spacing:inherit;justify-content:flex-start;border:0;padding:5px 0;gap:6px;min-height:48px}
 .pool-search span{min-width:0;flex:1}
-.pool-day{margin:14px 2px 9px}
-.pool-day.overdue{color:var(--status-danger)}
 .actions button:nth-child(2).primary{flex:1.42}
 .empty{text-align:center;padding:26px 17px}
 .empty h2{justify-content:center;margin:10px 0}
@@ -283,7 +281,7 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 .cargo .sender,.cargo .history{margin-top:0;border-top:1px solid var(--line-default)}
 .cargo .history{font-size:16px;justify-content:flex-start;color:var(--text-secondary);font-weight:500;min-height:48px;border-radius:0;padding:0}
 .sender[open]{padding-bottom:8px}
-.tag.urgent,.notice-action[data-id=due]{background:var(--status-danger-soft);color:var(--status-danger)}
+.tag.due{background:var(--status-danger-soft);color:var(--status-danger)}
 .notice-action,.collection-hint{background:var(--status-warn-soft);color:var(--status-warn-text)}
 .notice-action{font-size:var(--driver-label);border-color:transparent;min-height:52px;margin-bottom:9px;padding:8px;justify-content:flex-start}
 .collection-hint{margin:8px 0;padding:6px 10px;border-radius:var(--r-control);font-size:15px}
@@ -329,11 +327,6 @@ button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
 .pool-filters button{position:relative;border-radius:0;border:0;font-size:var(--driver-label);min-height:51px;font-weight:600;color:var(--text-nav)}
 .pool-filters .active{color:var(--brand-red);background:none;box-shadow:none;font-weight:750}
 .pool-filters .active:after{position:absolute;content:'';bottom:1px;left:25%;right:25%;height:4px;border-radius:3px;background:currentColor}
-.pool-day{font-size:17px;margin:12px 2px 6px;color:var(--text-secondary)}
-.pool-day.overdue{color:var(--brand-red)}
-/* Each ticket already carries its date. */
-#cards>.pool-day.overdue:first-child,#cards>.pool-day:first-child:has(+.pick-ticket .tags .warn){
-  position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);margin:0}
 .pick-ticket.card{padding:12px 14px}
 .pick-head,.pick-id,.ticket-title,.stop-extras{
   display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px}

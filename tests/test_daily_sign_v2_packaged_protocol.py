@@ -1,7 +1,7 @@
 """Real isolated package + real MySQL, with deterministic platform test servers."""
 from copy import deepcopy
 import base64
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 import os
 import pytest
@@ -17,6 +17,8 @@ from tests.service_v2_production_protocol_support import PackagedConnectorHost
 from tools import daily_sign_store as store
 from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_sync_tool import SHEET_HEADERS
 from tests.daily_sign_format_fixture import SheetFormats
+from shared.driver_publication import load_publication
+from tests.driver_publication_fixture import publish_driver_sheet
 
 
 @pytest.mark.parametrize("resource_busy", [True, False])
@@ -301,7 +303,14 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
     result = host.execute(arguments, operation="run")
     expected_calls = ["/get_qianshou"] + ["/customer_service_problem"] * (2 if count == 514 else 1)
     assert source_calls == expected_calls, result.get("error")
+    def read_publication():
+        with store._connect() as connection, connection.cursor() as cursor:
+            return load_publication(cursor, store.business_now().replace(tzinfo=timezone(timedelta(hours=8))))
+
     if corrupt:
+        # The ledger commit succeeded, but the write outcome is unknown, so the run remains open.
+        meta, bills = read_publication()
+        assert meta["state"] == "syncing" and meta["message"] and not bills
         assert result["status"] == "FAILED" and result["error"]["code"] == "WRITE_OUTCOME_UNKNOWN", result
         assert tables.calls.count("write_records") == 1
         assert "write_sheet" not in tables.calls
@@ -338,6 +347,15 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
         assert sheet_rows["R00021000001"][10] == "派送"
         assert sheet_rows["R00021000002"][2] == "原页问题"
     assert diagnostics["alert_rows"] == diagnostics["sheet_format_readback"]["alert_count"] == len(expected_red)
+    meta, published = read_publication()
+    assert meta["state"] == "ready" and meta["redColor"] == "#F76964" and meta["yellowColor"] == "#FFFF00"
+    assert [row["sheetCells"] for row in published.values()] == list(sheet_rows.values())
+    assert {no for no, row in published.items() if row["signClass"] == "due"} == expected_red
+    assert {no for no, row in published.items() if row["sheetColor"] == "red"} == expected_red
+    if count == 514:
+        assert published["R00021000002"]["signClass"] == "exempt"
+        assert published["R00021000002"]["sheetColor"] == "yellow"
+        assert published[arrivals[-1]["tracking_number"]]["signClass"] == "pickup"
     assert all(len(row) == 12 for row in sheet_rows.values())
     red_formula = red["properties"]["attrs"][0]["formula"][0].replace('"&"', '')
     assert {code for code in sheet_rows if f"|{code}|" in red_formula} == expected_red
@@ -384,6 +402,7 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
         formula = updated["properties"]["attrs"][0]["formula"][0]
         assert "R00021000002" in formula and "R00021000001" not in formula
         assert third["data"]["diagnostics"]["alert_rows"] == 1
+        assert read_publication()[1]["R00021000001"]["signClass"] == "exempt"
         # The unsigned list and all twelve displayed columns stay the same overnight.
         # Yesterday's valid issue must no longer suppress the warning.
         monkeypatch.setattr(store, "business_now", lambda: datetime(2026, 9, 12, 12))
@@ -393,6 +412,7 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
         assert next_day["status"] == "SUCCESS", next_day.get("error")
         assert source_calls == expected_calls * 4
         assert next_day["data"]["diagnostics"]["alert_rows"] == 2
+        assert read_publication()[1]["R00021000001"]["signClass"] == "due"
         assert not set(tables.calls[calls_before:]) & {"write_records", "write_sheet", "clear_sheet"}
         assert "write_sheet_format" in tables.calls[calls_before:]
         assert len(tables.formats.rules) == 2
@@ -421,3 +441,45 @@ def test_scoped_state_reads_only_selected_waybills_and_keeps_latest_corrections(
     assert empty["arrival_source_proof"]["complete"] is True
     assert all(not empty[key] for key in ("ledger", "arrivals", "problems", "signs", "sign_verifications", "target_station_codes"))
     assert "UNRELATED" in store.load_daily_sign_state()["arrivals"]
+
+
+def test_driver_publication_rejects_partial_or_mixed_releases(direct_repository):  # noqa: F811
+    now = datetime(2026, 12, 25, 13, tzinfo=timezone(timedelta(hours=8)))
+    assert os.environ["AGENT_DB_HOST"] == "127.0.0.1" and os.environ["AGENT_DB_NAME"].endswith("_test")
+    with store._connect(autocommit=False) as connection, connection.cursor() as cur:
+        orders = {f"EXAMPLE-{i}": "due" if i < 13 else "exempt" if i < 15 else "pickup" for i in range(18)}
+        orders["EXAMPLE-0"] = dict(signClass="due", due="2026-12-18 23:59:59", arrived=0)
+        orders["EXAMPLE-13"] = dict(signClass="exempt", arrived=None)
+        publish_driver_sheet(cur, orders, now)
+        meta, bills = load_publication(cur, now, locking=True)
+        assert meta["state"] == "ready" and list(bills) == list(orders)
+        assert bills["EXAMPLE-0"]["sheetCells"][11] == 0 and bills["EXAMPLE-0"]["sheetColor"] == "red"
+        assert bills["EXAMPLE-13"]["sheetCells"][11] == "无数据" and bills["EXAMPLE-13"]["sheetColor"] == ""
+        assert sum(row["signClass"] == "due" for row in bills.values()) == 13
+        assert sum(row["signClass"] == "exempt" for row in bills.values()) == 2
+        assert sum(row["signClass"] == "pickup" for row in bills.values()) == 3
+        assert load_publication(cur, now + timedelta(days=1))[0]["state"] == "unavailable"
+        for mutation in [
+            "UPDATE daily_sign_sync_runs SET status='failed' ORDER BY id DESC LIMIT 1",
+            "UPDATE daily_sign_sync_runs SET degraded=1 ORDER BY id DESC LIMIT 1",
+            "UPDATE daily_sign_sync_runs SET problems_complete=0 ORDER BY id DESC LIMIT 1",
+            """UPDATE daily_sign_sync_runs SET diagnostics_json=JSON_REMOVE(diagnostics_json,
+                '$.sheet_format_readback.verified') ORDER BY id DESC LIMIT 1""",
+            "UPDATE daily_sign_ledger SET last_seen_r13_at=last_seen_r13_at-INTERVAL 1 SECOND LIMIT 1",
+            """UPDATE daily_sign_ledger SET calculation_trace=JSON_SET(calculation_trace,
+                '$.driver_publication.signClass','pickup') WHERE tracking_number='EXAMPLE-0'""",
+            "UPDATE daily_sign_ledger SET calculation_trace=NULL LIMIT 1",
+            "DELETE FROM daily_sign_ledger LIMIT 1",
+        ]:
+            cur.execute("SAVEPOINT before_mutation")
+            cur.execute(mutation)
+            meta, bills = load_publication(cur, now)
+            assert meta["state"] == "unavailable" and meta["message"] and not bills
+            cur.execute("ROLLBACK TO SAVEPOINT before_mutation")
+        cur.execute("INSERT INTO daily_sign_sync_runs (run_id,started_at,status) VALUES (UUID(),%s,'running')",
+                    (now.replace(tzinfo=None),))
+        assert load_publication(cur, now)[0]["state"] == "syncing"
+        publish_driver_sheet(cur, {}, now)
+        meta, bills = load_publication(cur, now)
+        assert meta["state"] == "ready" and not bills
+        connection.rollback()

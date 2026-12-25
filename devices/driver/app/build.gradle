@@ -38,8 +38,8 @@ android {
         applicationId 'cn.boyi.driver'
         minSdk 29
         targetSdk 35
-        versionCode 22
-        versionName '2.4.3'
+        versionCode 23
+        versionName '2.4.4'
     }
     sourceSets.main.assets.srcDir(sharedAssets)
     sourceSets.main.res.srcDir(sharedRes)

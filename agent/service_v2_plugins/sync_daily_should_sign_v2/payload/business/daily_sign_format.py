@@ -21,6 +21,16 @@ _TEMPLATES = {
 }
 
 
+def dispatch_color(sign_class, expected, arrived):
+    """Mirror the two mutually exclusive Sheet rules for an already rendered A:L row."""
+    if sign_class == "due":
+        return "red"
+    # The nonnumeric "无数据" cell cannot satisfy the Sheet's VALUE comparison.
+    if type(expected) is int and type(arrived) is int and expected != arrived:
+        return "yellow"
+    return ""
+
+
 def _formulas(alert_tracking_numbers):
     if alert_tracking_numbers is None:
         return {"quantity": QUANTITY_FORMULA}, 0

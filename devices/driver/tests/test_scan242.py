@@ -166,6 +166,18 @@ class ScanTests(unittest.TestCase):
         expect(self.p.locator("[data-act=release]")).to_have_count(0)
         self.assertEqual(self.p.evaluate("calls.map(c=>c[0])"), ["claim", "release"])
 
+    def test_scan_rejects_pickups_and_removed_rows_in_an_old_list(self):
+        self.tap("scan")
+        self.p.evaluate("""()=>{
+          state.rows[0].r13=false;
+          state.rows[1].signClass='pickup';
+        }""")
+        for code in ("R000000068320001", "R000000050760001"):
+            self.type_code(code)
+            expect(self.p.locator("#notice")).to_contain_text("不在当前应签派送清单")
+            expect(self.p.locator("[data-act=scanClaim],[data-act=poolCall]")).to_have_count(0)
+            self.assertEqual(self.p.evaluate("own().length"), 0)
+
     def test_no_guess_on_ambiguous_unknown_or_receipt_code(self):
         self.tap("scan")
         self.p.evaluate("state.rows.push({...state.rows[0],no:'R000000068320001'})")

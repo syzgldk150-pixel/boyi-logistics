@@ -25,6 +25,7 @@ from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_ru
     parse_datetime,
 )
 from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_format import (
+    dispatch_color,
     sync_quantity_format,
     validate_alert_tracking_numbers,
 )
@@ -1361,28 +1362,43 @@ def _sheet_values(payload: Any) -> list[list[Any]]:
     return []
 
 
-def _delivery_alerts(
+def _delivery_classes(
     r13_by_code: dict[str, dict[str, Any]], exempt_codes: set[str], observed_at: datetime,
-) -> set[str]:
-    """Use the current R13 unsigned snapshot, never the ledger's prior delivery mode."""
+) -> dict[str, str]:
+    """Classify each R13 main bill once for the Sheet, office and driver."""
     from service_v2_plugins.sync_daily_should_sign_v2.payload.business.daily_sign_pipeline import DailySignSyncError
 
     today = parse_datetime(observed_at).date()
-    alerts = set()
+    classes = {}
     for index, (code, row) in enumerate(r13_by_code.items(), start=1):
         due_at = parse_datetime(row.get("planSignTime"))
         if due_at is None or str(row.get("isSigns")) != "0":
             raise DailySignSyncError("SOURCE_FIELD_INVALID", f"R13 第 {index} 行应签日期或未签状态异常。")
-        if due_at.date() > today:
-            continue
         mode = clean_text(row.get("dispatchMode"))
         if mode == "自提":
-            continue
-        if mode not in {"派送", "送货", "送货（不含上楼）", "送货上楼"}:
+            classes[code] = "pickup"
+        elif due_at.date() > today:
+            # Preserve the R13 display row, but never count it as due or exempt today.
+            classes[code] = ""
+        elif mode in {"派送", "送货", "送货（不含上楼）", "送货上楼"}:
+            classes[code] = "exempt" if code in exempt_codes else "due"
+        else:
             raise DailySignSyncError("SOURCE_FIELD_INVALID", f"R13 第 {index} 行送货方式缺失或无法识别，未更新提醒。")
-        if code not in exempt_codes:
-            alerts.add(code)
-    return alerts
+    return classes
+
+
+def _attach_driver_publication(rows, classes, day):
+    """Bind the exact displayed cells and row order to the same verified ledger writes."""
+    projected = []
+    for order, (row, cells) in enumerate(zip(rows, _build_ledger_sheet_values(rows), strict=True), 1):
+        sign_class = classes[row["tracking_number"]]
+        projection = {
+            "day": day, "sheetOrder": order, "sheetCells": cells, "signClass": sign_class,
+            "sheetColor": dispatch_color(sign_class, cells[8], cells[11]),
+        }
+        row["calculation_trace"]["driver_publication"] = projection
+        projected.append(projection)
+    return snapshot_fingerprint(projected)
 
 
 def _sync_sheet(
@@ -2052,8 +2068,8 @@ def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
         )
 
         complete_phase("scoped_state_read")
-        # This lookup only controls Sheet colors. Never apply these records to
-        # the ledger's postponements or replace the four R13 display fields.
+        # Sheet reminders and dispatch share this decision. It must not postpone
+        # ledger deadlines or replace the four R13 display fields.
         exempt_codes, problem_stats = collect_daily_exemptions(
             params, account_id=problem_account_id, now=observed_at,
         )
@@ -2062,7 +2078,8 @@ def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
             "problem_query": problem_stats, "sign_rows": 0,
             "secondary_sources": {"status": "problems_only", "publication_source": "r13"},
         })
-        alert_codes = _delivery_alerts(r13_by_code, exempt_codes, observed_at)
+        classes = _delivery_classes(r13_by_code, exempt_codes, observed_at)
+        alert_codes = {code for code, sign_class in classes.items() if sign_class == "due"}
         try:
             validate_alert_tracking_numbers(alert_codes)
         except ValueError as exc:
@@ -2107,6 +2124,7 @@ def run_daily_sign_sync(params: dict[str, Any]) -> dict[str, Any]:
                 "PROJECTION_SET_MISMATCH", "R13 本次完整清单与待发布清单不一致，已保留原表。"
             )
         diagnostics.update({
+            "driver_publication_sha256": _attach_driver_publication(open_rows, classes, observed_at.date().isoformat()),
             "r13_current_open_rows": len(open_rows),
             "r13_current_signed_rows": sum(row.get("tms_signed") is True for row in open_rows),
         })

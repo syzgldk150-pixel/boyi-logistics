@@ -58,7 +58,7 @@ class AdaptiveLayoutTests(unittest.TestCase):
 
     def test_pickup_keeps_filter_and_search_when_panes_change(self):
         self.p.evaluate("""()=>{
-          Object.assign(state.rows[0], {r13:true, due:stationDay()+' 23:59'});
+          Object.assign(state.rows[0], {signClass:'due', due:stationDay(-7)+' 23:59'});
           render();
         }""")
         self.tap("filter", 1)

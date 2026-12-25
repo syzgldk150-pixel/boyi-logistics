@@ -56,21 +56,82 @@
 .dd .dd-photo-view img { display:block;object-fit:contain;width:100%;max-height:min(72dvh,calc(92dvh - 132px));margin:12px auto 0; }
 #dd-body .dd-action button { padding-inline:0;min-height:32px;white-space:nowrap; }
 #dd-body .dd-warn { color:var(--status-danger); }
+/* The twelve Feishu cells stay in publication order. Keep the waybill and both proofs
+   within reach while the user scrolls the wide sheet. */
+#dd-body:has(.dd-sheet) { max-height:max(360px,calc(100dvh - 276px)); }
+#dd-body .dd-sheet { border-collapse:separate;border-spacing:0;width:100%;font-variant-numeric:tabular-nums; }
+#dd-body .dd-sheet th { position:sticky;top:0;z-index:2; }
+#dd-body .dd-sheet tr { --dd-row:var(--bg-surface); }
+#dd-body .dd-sheet tr[data-color=red] { --dd-row:var(--dd-red,var(--status-danger-soft)); }
+#dd-body .dd-sheet tr[data-color=yellow] { --dd-row:var(--dd-yellow,var(--status-warn-soft)); }
+#dd-body .dd-sheet td { background:var(--dd-row);color:var(--text-primary); }
+#dd-body .dd-sheet .dd-no-photo { color:inherit; }
+#dd-body .dd-waybill {
+  padding:0;border:0;cursor:pointer;min-height:44px;background:transparent;color:inherit;
+  font:600 var(--fs-body)/1.45 var(--font-num);text-decoration:underline;text-underline-offset:3px;
+  max-width:100%;white-space:normal;overflow-wrap:anywhere;
+}
+#dd-body .dd-waybill:hover { text-decoration-thickness:2px; }
+#dd-body .dd-sheet tr:focus-within td { border-bottom-color:currentColor; }
+@container (min-width:660px) {
+  #dd-body .dd-sheet { table-layout:fixed;min-width:1040px; }
+  #dd-body .dd-sheet :is(td,th):nth-child(n) {
+    padding-inline:6px;white-space:pre-wrap;overflow-wrap:anywhere;
+  }
+  #dd-body .dd-sheet th { text-wrap:balance; }
+  #dd-body .dd-sheet th:nth-child(1) { width:126px; }
+  #dd-body .dd-sheet :is(td,th):first-child { position:sticky;left:0;z-index:1; }
+  #dd-body .dd-sheet :is(td,th):is(.dd-sign,.dd-receipt) { position:sticky;z-index:1;right:0;width:60px; }
+  #dd-body .dd-sheet th:is(:first-child,.dd-sign,.dd-receipt) { z-index:3; }
+  #dd-body .dd-sheet :is(td,th):is(:nth-child(9),:nth-child(12)) { text-align:right; }
+  #dd-body .dd-sheet :is(td,th):first-child { padding-left:12px; }
+  #dd-body .dd-sheet th:is(:nth-child(2),:nth-child(4)) { width:100px; }
+  #dd-body .dd-sheet th:is(:nth-child(3),:nth-child(6),:nth-child(7),:nth-child(11)) { width:7%; }
+  #dd-body .dd-sheet th:is(:nth-child(8),:nth-child(9),:nth-child(12)) { width:45px; }
+  #dd-body .dd-sheet :is(td,th).dd-sign { right:60px; }
+  #dd-body .dd-sheet .dd-thumbnail { width:48px; }
+  #dd-body .dd-sheet :is(td,th):nth-child(1) { box-shadow:1px 0 var(--line-row); }
+  #dd-body .dd-sheet :is(td,th).dd-sign { box-shadow:-1px 0 var(--line-row); }
+}
+@container (max-width:659px) {
+  #dd-body:has(.dd-sheet) { max-height:none; }
+  #dd-body .dd-sheet,#dd-body .dd-sheet tbody { display:block; }
+  #dd-body .dd-sheet thead { display:none; }
+  #dd-body .dd-sheet tr {
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;padding:12px;
+    background:var(--dd-row);border-bottom:1px solid var(--line-row);
+  }
+  #dd-body .dd-sheet tr td {
+    display:block;height:auto;
+    border:0;padding:0;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;
+  }
+  #dd-body .dd-sheet td:is(:first-child,:nth-child(2),:nth-child(5),:nth-child(10)) { grid-column:1/-1; }
+  #dd-body .dd-sheet td::before {
+    content:attr(data-label);display:block;font-size:var(--fs-caption);font-weight:500;
+  }
+  #dd-body .dd-sheet td:first-child::before { display:inline;margin-right:10px; }
+  #dd-body .dd-sheet td:empty::after { content:'—'; }
+  #dd-body .dd-waybill { max-width:100%;text-align:left; }
+}
+.dd dialog .dd-line small { flex-basis:100%; }
+.dd dialog #dd-content { overflow-wrap:anywhere; }
+.dd dialog #dd-content h3 { margin-top:18px; }
+
 /* Only free text can give up space to the full waybill number, quantities and dates. */
-#dd-body .dd-compact-heading { display:none; }
+#dd-body .dd-operations .dd-compact-heading { display:none; }
 @container (min-width:1000px) {
-  #dd-body .dd-cargo { width:100%;max-width:0; }
-  #dd-body .dd-driver span { max-width:8em; }
-  #dd-body .dd-progress div { max-width:10em; }
-  #dd-body td:is(.dd-cargo,.dd-driver,.dd-progress) :is(span,small) {
+  #dd-body .dd-operations .dd-cargo { width:100%;max-width:0; }
+  #dd-body .dd-operations .dd-driver span { max-width:8em; }
+  #dd-body .dd-operations .dd-progress div { max-width:10em; }
+  #dd-body .dd-operations td:is(.dd-cargo,.dd-driver,.dd-progress) :is(span,small) {
     display:block;overflow:hidden;text-overflow:ellipsis;
   }
 }
 @container (1000px <= width < 1100px) {
-  #dd-body th,#dd-body td { padding-inline:5px; }
-  #dd-body .dd-driver span,#dd-body .dd-progress div { max-width:6em; }
-  #dd-body .dd-thumbnail { width:44px;white-space:normal; }
-  #dd-body th:first-child,#dd-body td:first-child { padding-left:12px; }
+  #dd-body .dd-operations th,#dd-body .dd-operations td { padding-inline:5px; }
+  #dd-body .dd-operations .dd-driver span,#dd-body .dd-operations .dd-progress div { max-width:6em; }
+  #dd-body .dd-operations .dd-thumbnail { width:44px;white-space:normal; }
+  #dd-body .dd-operations th:first-child,#dd-body .dd-operations td:first-child { padding-left:12px; }
 }
 @container (max-width:999.98px) {
   #dd-filter { grid-template-columns:minmax(0,1fr) minmax(140px,28%) auto; }
@@ -79,78 +140,78 @@
 }
 /* Keep aligned rows when the open navigation leaves less space on a laptop. */
 @container (416px <= width < 1000px) {
-  #dd-body :is(table,thead,tbody) { display:block; }
-  #dd-body tr {
+  #dd-body .dd-operations,#dd-body .dd-operations :is(thead,tbody) { display:block; }
+  #dd-body .dd-operations tr {
     display:grid;grid-template-columns:minmax(0,1fr) 68px clamp(88px,11cqi,112px) 52px 52px clamp(122px,16cqi,158px) 62px;
     grid-template-areas:"bill pieces driver sign receipt progress action"
                         "cargo pieces driver sign receipt due action";
     padding:6px 8px;align-items:center;border-bottom:1px solid var(--line-row);
   }
-  #dd-body thead tr { background:var(--fill-nodata);border-color:var(--line-default); }
-  #dd-body tbody tr:last-child { border:0; }
-  #dd-body tbody tr:hover { background:var(--bg-subtle); }
-  #dd-body tr :is(td,th):nth-child(n) { display:block;border:0;height:auto;padding:0 4px; }
-  #dd-body tr th:is(.dd-cargo,.dd-due):nth-child(n),#dd-body .dd-wide-heading { display:none; }
-  #dd-body th:not(.dd-pieces) .dd-compact-heading { display:inline; }
-  #dd-body .dd-pieces .dd-wide-heading { display:inline; }
-  #dd-body .dd-bill { grid-area:bill; }
-  #dd-body .dd-cargo { grid-area:cargo; }
-  #dd-body .dd-pieces { grid-area:pieces; }
-  #dd-body .dd-driver { grid-area:driver; }
-  #dd-body .dd-sign { grid-area:sign; }
-  #dd-body .dd-receipt { grid-area:receipt; }
-  #dd-body .dd-progress { grid-area:progress; }
-  #dd-body .dd-due { grid-area:due; }
-  #dd-body .dd-action { grid-area:action; }
-  #dd-body .dd-thumbnail { width:44px;white-space:normal; }
-  #dd-body .dd-action button { min-height:44px; }
-  #dd-body :is(.dd-bill,.dd-cargo) div { display:flex;align-items:baseline;gap:0 8px; }
-  #dd-body .dd-bill div { flex-wrap:wrap; }
-  #dd-body .dd-bill small { margin:0; }
-  #dd-body .dd-bill span { flex-shrink:0; }
-  #dd-body .dd-cargo span { max-width:45%;flex-shrink:0; }
-  #dd-body .dd-cargo small { flex:1 0 min(100%,72px);margin-top:0; }
-  #dd-body td:is(.dd-driver,.dd-cargo,.dd-progress) :is(span,small) {
+  #dd-body .dd-operations thead tr { background:var(--fill-nodata);border-color:var(--line-default); }
+  #dd-body .dd-operations tbody tr:last-child { border:0; }
+  #dd-body .dd-operations tbody tr:hover { background:var(--bg-subtle); }
+  #dd-body .dd-operations tr :is(td,th):nth-child(n) { display:block;border:0;height:auto;padding:0 4px; }
+  #dd-body .dd-operations tr th:is(.dd-cargo,.dd-due):nth-child(n),#dd-body .dd-operations .dd-wide-heading { display:none; }
+  #dd-body .dd-operations th:not(.dd-pieces) .dd-compact-heading { display:inline; }
+  #dd-body .dd-operations .dd-pieces .dd-wide-heading { display:inline; }
+  #dd-body .dd-operations .dd-bill { grid-area:bill; }
+  #dd-body .dd-operations .dd-cargo { grid-area:cargo; }
+  #dd-body .dd-operations .dd-pieces { grid-area:pieces; }
+  #dd-body .dd-operations .dd-driver { grid-area:driver; }
+  #dd-body .dd-operations .dd-sign { grid-area:sign; }
+  #dd-body .dd-operations .dd-receipt { grid-area:receipt; }
+  #dd-body .dd-operations .dd-progress { grid-area:progress; }
+  #dd-body .dd-operations .dd-due { grid-area:due; }
+  #dd-body .dd-operations .dd-action { grid-area:action; }
+  #dd-body .dd-operations .dd-thumbnail { width:44px;white-space:normal; }
+  #dd-body .dd-operations .dd-action button { min-height:44px; }
+  #dd-body .dd-operations :is(.dd-bill,.dd-cargo) div { display:flex;align-items:baseline;gap:0 8px; }
+  #dd-body .dd-operations .dd-bill div { flex-wrap:wrap; }
+  #dd-body .dd-operations .dd-bill small { margin:0; }
+  #dd-body .dd-operations .dd-bill span { flex-shrink:0; }
+  #dd-body .dd-operations .dd-cargo span { max-width:45%;flex-shrink:0; }
+  #dd-body .dd-operations .dd-cargo small { flex:1 0 min(100%,72px);margin-top:0; }
+  #dd-body .dd-operations td:is(.dd-driver,.dd-cargo,.dd-progress) :is(span,small) {
     display:block;overflow:hidden;text-overflow:ellipsis;
   }
-  #dd-body .dd-due { font-size:var(--fs-caption); }
+  #dd-body .dd-operations .dd-due { font-size:var(--fs-caption); }
 }
 @container (416px <= width < 672px) {
-  #dd-body tr {
+  #dd-body .dd-operations tr {
     grid-template-columns:minmax(0,1fr) clamp(88px,22cqi,132px) 52px 52px;
     grid-template-areas:"bill pieces sign receipt" "cargo driver sign receipt" "due progress action action";
     padding:6px;row-gap:2px;
   }
-  #dd-body tr th:is(.dd-progress,.dd-action,.dd-driver):nth-child(n) { display:none; }
-  #dd-body .dd-pieces { text-align:left; }
-  #dd-body .dd-pieces .dd-wide-heading { display:none; }
-  #dd-body .dd-pieces .dd-compact-heading { display:inline; }
-  #dd-body .dd-due span::before { content:"应签 "; }
-  #dd-body tbody tr { align-items:start; }
-  #dd-body tr :is(.dd-action,.dd-progress,.dd-due) { align-self:center; }
+  #dd-body .dd-operations tr th:is(.dd-progress,.dd-action,.dd-driver):nth-child(n) { display:none; }
+  #dd-body .dd-operations .dd-pieces { text-align:left; }
+  #dd-body .dd-operations .dd-pieces .dd-wide-heading { display:none; }
+  #dd-body .dd-operations .dd-pieces .dd-compact-heading { display:inline; }
+  #dd-body .dd-operations .dd-due span::before { content:"应签 "; }
+  #dd-body .dd-operations tbody tr { align-items:start; }
+  #dd-body .dd-operations tr :is(.dd-action,.dd-progress,.dd-due) { align-self:center; }
 }
 @container (max-width:415.98px) {
-  #dd-body table,#dd-body tbody { display:block; }
-  #dd-body thead { display:none; }
-  #dd-body tr { display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,1fr);
+  #dd-body .dd-operations,#dd-body .dd-operations tbody { display:block; }
+  #dd-body .dd-operations thead { display:none; }
+  #dd-body .dd-operations tr { display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,1fr);
     padding:14px 16px;gap:10px 16px;border-bottom:1px solid var(--line-row); }
-  #dd-body tr:last-child { border:0; }
-  #dd-body tr td:nth-child(n) { display:block;padding:0;height:auto;border:0;text-align:left; }
-  #dd-body .dd-bill,#dd-body .dd-cargo,#dd-body .dd-progress { grid-column:1/-1; }
-  #dd-body .dd-bill div { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 12px; }
-  #dd-body .dd-bill small::before { content:'到货 '; }
-  #dd-body td:not(.dd-bill,.dd-cargo,.dd-action)::before { content:attr(data-label);display:block;
+  #dd-body .dd-operations tr:last-child { border:0; }
+  #dd-body .dd-operations tr td:nth-child(n) { display:block;padding:0;height:auto;border:0;text-align:left; }
+  #dd-body .dd-operations .dd-bill,#dd-body .dd-operations .dd-cargo,#dd-body .dd-operations .dd-progress { grid-column:1/-1; }
+  #dd-body .dd-operations .dd-bill div { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 12px; }
+  #dd-body .dd-operations .dd-bill small::before { content:'到货 '; }
+  #dd-body .dd-operations td:not(.dd-bill,.dd-cargo,.dd-action)::before { content:attr(data-label);display:block;
     color:var(--text-secondary);font-size:var(--fs-caption);margin-bottom:2px; }
-  #dd-body :is(.dd-cargo,.dd-driver,.dd-progress) div { white-space:normal;overflow-wrap:anywhere; }
-  #dd-body .dd-driver small { white-space:nowrap; }
-  #dd-body .dd-action button { float:right;min-height:44px; }
-  #dd-body tr .dd-action { align-self:end; }
+  #dd-body .dd-operations :is(.dd-cargo,.dd-driver,.dd-progress) div { white-space:normal;overflow-wrap:anywhere; }
+  #dd-body .dd-operations .dd-driver small { white-space:nowrap; }
+  #dd-body .dd-operations .dd-action button { float:right;min-height:44px; }
+  #dd-body .dd-operations tr .dd-action { align-self:end; }
 }
 @container (max-width:509px) {
   #dd-filter { grid-template-columns:minmax(0,1fr) auto;gap:8px; }
   #dd-filter label:first-child { grid-column:1/-1; }
   #dd-sync { display:grid;grid-template-columns:minmax(0,1fr);gap:1px; }
-  #dd-body tr { padding-inline:12px;column-gap:8px; }
+  #dd-body .dd-operations tr { padding-inline:12px;column-gap:8px; }
 }
 .dd .dd-warn,.dd #dd-error { color:var(--status-danger); }
 .dd .dd-good { color:var(--status-success); }
