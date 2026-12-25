@@ -111,14 +111,17 @@ function onTripNumber(group,index) {
 }
 function routeStation(group,index,total) {
   const r=group[0], located=point(r);
-  return `<section class="card route-stop" data-stop="${esc(r.no)}">
-    <div class="row"><h2>${ico('map-pin')} 第 ${onTripNumber(group,index)} 站 · ${group.length} 票</h2>
+  const marker=index?ico('map-pin'):'<span class="next-stop">下一站</span>';
+  return `<section class="card route-stop" data-stop="${esc(r.no)}"${index?'':' aria-current="step"'}>
+    <div class="row"><h2>${marker} 第 ${onTripNumber(group,index)} 站 · ${group.length} 票</h2>
       ${btn('nav',located?'高德导航':hasAddress(r)?'查地址':'地址待核','link',located?'navigation':'search',r.no,!located&&!hasAddress(r))}</div>
-    <h3>${esc(r.address||'地址待核')}</h3>
+    <div class="route-address">
+      <h3>${esc(r.address||'地址待核')}</h3>
+      ${total>1?`<div class="route-sort">${index?btn('first','先送这里','link','',r.no):''}
+        ${btn('stopUp','上移','link','arrow-up',r.no,index===0)}
+        ${btn('stopDown','下移','link','arrow-down',r.no,index===total-1)}</div>`:''}
+    </div>
     ${located?'':`<p class="minor">${pointIssue(r)}，${hasAddress(r)?'请核对高德搜索结果':'请联系办公室核实地址'}</p>`}
-    ${total>1?`<div class="route-sort">${index?btn('first','先送这里','link','',r.no):tag('下一站','ok')}
-      ${btn('stopUp','上移','link','arrow-up',r.no,index===0)}
-      ${btn('stopDown','下移','link','arrow-down',r.no,index===total-1)}</div>`:''}
     ${group.map(routeTicket).join('')}${laterButton(r)}</section>`;
 }
 function routes() {
@@ -136,8 +139,7 @@ function routes() {
   const list=heldPanel()+groups.map((g,i)=>routeStation(g,i,groups.length)).join('')+paused+
     (routeReady().length||waiting.length||trip().back||own().some(laterPhoto)?'':`<section class="card empty"><h2>暂无待送货物</h2>
       <p>${own().length?'点「送货」查看进度。':'接单后可以规划路线。'}</p></section>`);
-  const heading=title('我的路线');
-  return tools&&list?taskPanes(heading+tools,list):heading+tools+list;
+  return tools&&list?taskPanes('<h1 class="task-heading">我的路线</h1>'+tools,list):title('我的路线')+tools+list;
 }
 
 async function routeAction(action,id) {

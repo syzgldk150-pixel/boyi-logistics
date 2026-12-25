@@ -227,7 +227,8 @@ function tripPanel(groups,mode) {
       <p>${more?`另有 ${more} 票未选`:tickets?'本趟待送':held.length?'请核对暂未排入的货物':'本趟已送完'}</p></div>
       ${total?btn('chooseTrip',pick?'调整选单':'选择本趟','trip-select','check-square'):''}</div>`;
   let tools='';
-  if((hasPlanner()||manualNavigation())&&(groups.length||back)) {
+  const manual=manualNavigation();
+  if((hasPlanner()||manual)&&(groups.length||back)) {
     const valid=point(stationPoint()||{});
     const returning=held.length?'<p class="minor">尚有货物未排入，暂不导航回站。</p>':`<button class="trip-return" type="button" data-act="toggleBack" role="switch" aria-checked="${back}">
       送完返回网点<span>${back?'已开':'已关'}</span></button>`;
@@ -235,19 +236,21 @@ function tripPanel(groups,mode) {
     const info=totals?`<div class="trip-totals"><strong>${(totals.distance/1000).toFixed(1)} 公里</strong>
       <span>约 ${Math.ceil(totals.duration/60)} 分钟</span></div><p class="minor">从规划时的位置出发${back?'，含回站':''}，仅计驾驶时间。</p>`:
       `<p class="minor">${esc(mode)}。${groups.length?'里程与时间待计算。':''}</p>`;
+    const needsPlan=groups.length&&!manual&&!totals&&!run;
+    const plan=groups.length&&!manual?
+      btn('smart',needsPlan?'智能规划':'重新规划',needsPlan?'brandBtn':'','compass','',back&&!valid):'';
     let nav;
     try {
       const seg=segmentOf(groups);
       nav=`${groups.length>1?`<div class="row trip-part"><span>${esc(seg.range)}</span>
         ${btn('reduceTrip','每段 '+segmentLimit()+' 点','link quiet','chevron-down')}</div>`:''}
-        ${btn('navigateTrip',seg.label,'wide trip-go '+(totals||run||!groups.length?'brandBtn':'primary'),'navigation')}
-        ${seg.points.length>1?`<p class="minor trip-verify">请在高德核对 ${seg.points.length} 个点及顺序。若有遗漏，可减少每段点数。</p>`:''}`;
-    } catch(e){nav=`<p class="warning">${esc(e.message)}</p>`;}
-    tools=manualNavigation()?
+        <div class="trip-actions">${plan}
+          ${btn('navigateTrip',seg.label,needsPlan?'trip-go':'trip-go brandBtn','navigation')}</div>
+        ${seg.points.length>1?`<p class="minor trip-verify">请在高德核对 ${seg.points.length} 个点及顺序，漏点时可调小每段点数。</p>`:''}`;
+    } catch(e){nav=`<div class="trip-actions">${plan}</div><p class="warning">${esc(e.message)}</p>`;}
+    tools=manual?
       `<p class="minor">${esc(mode)}。按当前顺序导航，智能规划和回站需升级后台。</p>`+nav:
-      (groups.length?returning+info+
-      btn('smart',totals||run?'重新规划':'智能规划','wide '+(totals||run?'':'brandBtn'),'compass','',back&&!valid):'')+
-      nav+(!groups.length?btn('endTrip','结束本趟','link wide'):'');
+      (groups.length?returning+info:'')+nav+(!groups.length?btn('endTrip','结束本趟','link wide'):'');
   } else if(groups.length) {
     const limit=roadLimit(groups);
     tools=`<p class="minor">${esc(mode)}。</p>`+

@@ -37,6 +37,13 @@ header{padding:7px 16px;min-height:60px;border-bottom:1px solid var(--line-defau
 .brand{font-size:23px;font-weight:700;letter-spacing:-.5px;white-space:nowrap;gap:6px;flex-shrink:0}
 .brand img{width:32px;height:32px;object-fit:cover;object-position:left}
 .sync-now,.station,.mode{font-size:17px;color:var(--text-secondary);font-weight:600}
+header .brand{min-width:0;flex-shrink:1;line-height:1.22}
+.brand>span{min-width:0}
+.driver-name,.sync-now small{display:block;font-size:14px;font-weight:500;color:var(--text-secondary);line-height:1.4;letter-spacing:0}
+.driver-name{text-overflow:ellipsis;overflow:hidden}
+.sync-now{flex:none;gap:10px;white-space:nowrap;text-align:right;padding:0}
+.sync-now small{margin:2px 0 0;font-variant-numeric:tabular-nums}
+.sync-now .sync-error{color:var(--status-danger);font-weight:700}
 .sync-now svg{color:var(--text-primary)}
 header .parent{font-size:var(--driver-action);font-weight:650;padding-left:0}
 main,header,nav,.dock,.camera{width:100%;max-width:var(--driver-content);margin:0 auto}
@@ -60,7 +67,6 @@ p{color:var(--text-secondary);margin:10px 0}
 .minor,.hint,.sync,.meta{color:var(--text-secondary);font-size:15px}
 .meta{margin-top:6px;font-weight:500}
 .meta b{color:var(--text-muted)}
-.sync{font-size:14px;margin:0 0 8px}
 .hint{line-height:1.6;margin:12px 2px}
 .card{background:var(--bg-surface);border:1px solid var(--line-default);border-radius:var(--r-card);box-shadow:var(--shadow);padding:var(--card-pad);margin-bottom:var(--card-gap)}
 .stats{margin:0;gap:0}
@@ -80,11 +86,15 @@ p{color:var(--text-secondary);margin:10px 0}
 .print-state .ticket-status{flex-basis:100%;display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .ticket-status .tag{padding:3px 7px;font-size:14px}
 .ticket-status .tag:before{display:none}
-.basket-card>.contact .contact-number{color:var(--brand-red)}
+.basket-card>.contact .contact-number{padding:4px 8px;gap:6px;background:var(--bg-subtle);font-variant-numeric:tabular-nums}
+.basket-card>.contact .contact-number svg,.pool-search svg:first-child{color:var(--brand-red)}
+.basket-card>.contact{margin-block:5px}
 .basket-facts{display:flex;align-items:baseline;gap:2px 10px;flex-wrap:wrap;margin-top:3px}
-.basket-facts .cargo-count{margin-top:0}
+.basket-facts .cargo-count{margin:0;font-weight:500}
 .basket-facts small{margin-left:auto}
 .basket-card .charges{margin-top:8px;padding-block:7px}
+:is(.basket-card,.pick-ticket) .charges{display:flex;flex-wrap:wrap;row-gap:4px}
+:is(.basket-card,.pick-ticket) .charge{flex:1 1 0;max-width:100%;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:0 8px;overflow-wrap:break-word}
 .basket-card .charge:not(.zero) strong{color:var(--brand-red)}
 .basket-card .tags{margin:8px 0 0;gap:5px}
 .basket-card .print-feedback{margin:10px 0 0}
@@ -92,7 +102,7 @@ p{color:var(--text-secondary);margin:10px 0}
 .ticket-actions{display:flex;gap:9px;margin:10px 0 0}
 .ticket-actions button{flex:1;padding-inline:5px;min-height:54px}
 .ticket-actions .brandBtn{min-height:55px;font-size:19px;flex:1.45}
-.print-state .cancel-job{min-height:48px;padding:6px 5px;gap:5px;margin-left:auto;white-space:nowrap;border-color:var(--line-strong)}
+.print-state .cancel-job{min-height:48px;padding:6px 5px;gap:5px;margin-left:auto;white-space:nowrap;color:var(--text-secondary);background:transparent;border-color:transparent;font-size:16px}
 .print-state .cancel-job svg{width:18px;height:18px}
 .basket-card details summary:focus-visible{outline:3px solid var(--focus-strong)}
 @media(max-width:359px){
@@ -219,7 +229,7 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 .charges {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-radius:var(--r-control);background:var(--bg-subtle);margin-top:10px;padding:9px 0}
 .charge {padding:0 12px}
 .charge+.charge {border-left:1px solid var(--line-default)}
-.charge strong {display:block;font:700 21px/1.45 var(--font-num);color:var(--status-warn-text)}
+.charge strong {display:block;font:700 21px/1.4 var(--font-num);font-variant-numeric:tabular-nums;color:var(--status-warn-text)}
 .charge.zero strong {color:var(--text-secondary);font-weight:550}
 .cargo .tags:empty,.cargo-end:empty {display:none}
 .cancel-job {color:var(--brand-red);font-size:16px}
@@ -299,8 +309,7 @@ details.dial-summary>.dial-line {border-top:1px solid var(--line-default);margin
 #appUpdate .brandBtn{flex:1.5;padding-inline:6px}
 #appUpdate progress{width:100%;height:18px;margin-top:16px;accent-color:var(--brand-red)}
 
-.sync:not(.warning){font-size:14px;margin:0 2px 6px;text-align:right}
-.sync.warning{font-size:var(--driver-label);font-weight:600}
+.sync.warning{font-size:var(--driver-label);font-weight:600;margin-bottom:10px}
 h3,.cargo h3,.card h3{font-size:var(--driver-address);line-height:1.34;letter-spacing:0;overflow-wrap:anywhere}
 .dock button.primary,.shutter{background:var(--brand-red);color:var(--text-on-dark)}
 button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
@@ -311,9 +320,9 @@ button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
 #sheet button{min-height:50px}
 #sheet .contact-choices button{font-size:var(--driver-label)}
 /* Receiving. The status row and contact actions stay above the expandable history. */
-.pool-tools button{min-height:66px;font-size:var(--driver-label);font-weight:700;gap:7px}
-.pool-tools .brandBtn{font-size:calc(var(--driver-action) + 3px)}
-.pool-tools .brandBtn svg{width:27px;height:27px}
+.pool-tools button{min-height:58px;font-size:var(--driver-label);font-weight:700;gap:7px}
+.pool-tools .brandBtn{font-size:calc(var(--driver-action) + 2px)}
+.pool-tools .brandBtn svg{width:25px;height:25px}
 .pool-main .search{margin:10px 0 2px}
 .pool-main input{min-height:48px}
 .pool-filters{margin:0 0 8px;gap:2px}
@@ -330,15 +339,15 @@ button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
   display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px}
 .pick-head{justify-content:space-between;margin-bottom:3px}
 .pick-head>.tag{margin-left:auto}
+.pick-head .tags:empty{display:none}
 .pick-head .tags{margin:0;gap:5px}
 .pick-head .tag{border-radius:var(--r-small-button);padding:3px 8px;line-height:1.4}
 .pick-head .tag:before{display:none}
-.pick-head .tag.urgent{background:var(--status-warn-soft);color:var(--status-warn-text)}
-.pick-ticket h3{margin-bottom:5px}
+.pick-ticket h3{margin-bottom:3px}
 .pool-search{align-items:center;gap:4px;min-height:48px;padding:6px 0}
 .pool-search svg:last-child{align-self:center;color:var(--text-secondary)}
 .ticket-title{font-size:var(--driver-action);font-weight:600;gap:0 10px}
-.ticket-title span{font-weight:550}
+.ticket-title span{font-weight:500;font-size:var(--driver-label)}
 .pick-id{color:var(--text-secondary);font-size:15px;gap:0 8px;font-variant-numeric:tabular-nums}
 .pick-id bdi{font-weight:500}
 .pick-id bdi strong{font-weight:750;color:var(--text-primary);font-size:17px}
@@ -367,8 +376,32 @@ button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
 .overview .stats button[aria-pressed=true]{background:var(--brand-accent-soft);border-radius:var(--r-control);color:var(--brand-red);font-weight:700}
 .overview .stats button[aria-pressed=true] strong{color:inherit}
 .overview .stats button[aria-pressed=true],.overview .stats button[aria-pressed=true]+button{border-color:transparent}
-.overview .batch-camera{margin-top:6px;font-size:var(--driver-action);color:var(--brand-red);border-color:var(--line-default)}
-.basket-card .print-state bdi{font-variant-numeric:tabular-nums}
+.delivery-tools{display:flex;gap:8px;margin-top:8px}
+.delivery-tools:empty{display:none}
+.delivery-tools button{flex:1;min-height:50px;font-size:var(--driver-label);padding:8px 4px;gap:5px}
+.delivery-tools .batch-camera{flex:1.5;color:var(--brand-red)}
+.search:focus-within{border-color:var(--brand-red);box-shadow:0 0 0 1px var(--brand-red)}
+.search input:focus-visible{outline:none}
+.basket-card:focus{outline:3px solid var(--brand-red);outline-offset:1px}
+/* Keep the search field still as results change or the keyboard resizes the window. */
+#sheet[open]:has(#ticketQuery){display:flex;flex-direction:column;height:min(80dvh,540px)}
+#ticketQuery::placeholder{font-size:clamp(14px,4.35vw,17px)}
+@media(max-height:479px){
+  #sheet[open]:has(#ticketQuery){height:92dvh;padding-block:8px}
+}
+#sheet:has(#ticketQuery) .search{margin:0 0 8px;padding-inline:10px}
+#ticketMatches{min-height:72px;overflow:auto;overscroll-behavior:contain;margin-top:6px}
+#ticketMatches button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;
+  border:0;border-top:1px solid var(--line-default);border-radius:0;padding:10px 0;text-align:left;font-size:var(--driver-label);font-weight:500}
+#ticketMatches button:focus-visible{outline-offset:-3px}
+#ticketMatches button span{grid-column:1}
+#ticketMatches svg{grid-area:1/2/4/3;color:var(--text-secondary)}
+#ticketMatches bdi{font-variant-numeric:tabular-nums}
+#ticketMatches bdi strong{color:var(--text-primary);white-space:nowrap}
+#ticketMatches .minor{font-weight:400}
+#ticketCount{font-variant-numeric:tabular-nums}
+.basket-card .print-state bdi{font-variant-numeric:tabular-nums;font-weight:500;color:var(--text-secondary)}
+.basket-card .print-state bdi strong{font-weight:750;color:var(--text-primary);white-space:nowrap}
 .basket-card .nav-start svg{color:var(--brand-red)}
 .basket-card .ticket-actions .brandBtn:only-child{margin-bottom:6px}
 .basket-card .charge.zero:only-child strong{font-size:var(--driver-label)}
@@ -382,6 +415,10 @@ button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
   :root[data-large=true]{--driver-label:17px;--driver-address:22px;--driver-action:19px}
   :root{--driver-inset:12px}
   .brand{font-size:21px}
+  .sync-now{gap:6px}
+  .delivery-tools button{gap:4px}
+  .delivery-tools svg{width:19px}
+  .basket-card>.contact .contact-number{font-size:16px;padding-inline:5px;gap:4px}
   .pool-main{padding-top:8px}
   .pool-main .search{margin:8px 0 0}
   .pool-filters{margin-bottom:4px}
@@ -435,7 +472,8 @@ button:active:not(:disabled){box-shadow:inset 0 0 0 2px currentColor}
   .overview .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .overview .stats button{min-height:80px;border:0}
   .overview .stats strong{font-size:28px}
-  .overview .batch-camera{margin-top:12px}
+  .delivery-tools{flex-direction:column;margin-top:12px}
+  .delivery-tools button{font-size:var(--driver-action)}
   .print-options{margin-top:0}
 }
 @media(min-width:1200px){

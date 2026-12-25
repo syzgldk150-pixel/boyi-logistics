@@ -218,8 +218,6 @@ async function sync() {
     if(!cameraMode&&!sheet.open&&!busy) {
       if($('#query:focus')&&!locked) {
         // Keep the keyboard and selection intact while updating the entire list summary.
-        $('.sync').textContent=syncText();
-        $('.sync').classList.toggle('warning',!!networkError);
         refreshPoolList();
       } else render();
       appUpdates.check();

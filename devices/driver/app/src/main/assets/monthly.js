@@ -55,9 +55,12 @@ function profilePage() {
     month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
   const status=practice?'练习照片只保存在手机，重置后清除。':
     networkError?esc(networkError):syncTime?'清单同步 '+esc(syncTime):'联网后可同步清单和照片';
+  const synced=!practice&&!attention&&syncTime;
   const transfers=`<section class="${attention?'card ':''}profile-transfers" id="transfers">
-    <div class="row"><h2>${ico('upload-cloud',24)}上传记录</h2>${practice?'':btn('refresh','手动同步','link','refresh-cw')}</div>
-    <p class="${!practice&&networkError?'warning':'minor'}">${!practice&&!attention?'无待传记录 · ':''}${status}</p>
+    <div class="row"><h2>${ico(synced?'check-circle':'upload-cloud',24)}
+      ${synced?`<span>无待传记录<small>${esc(syncTime)} 同步</small></span>`:'上传记录'}</h2>
+      ${practice?'':btn('refresh','手动同步','link','refresh-cw')}</div>
+    ${synced?'':`<p class="${!practice&&networkError?'warning':'minor'}">${!practice&&!attention?'无待传记录 · ':''}${status}</p>`}
     ${attention?pendingList():''}
   </section>`;
   return `<div class="row heading profile-heading"><h1>我的</h1>

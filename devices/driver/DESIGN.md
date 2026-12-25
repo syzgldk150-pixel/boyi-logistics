@@ -25,10 +25,11 @@
 - 单号、金额和时间用等宽数字对齐。正文、动作、地址常规为 16、18、21，默认大字为 18、20、24，窄于 370 的大字为 17、19、22。地址、金额和异常说明允许换行，避免省略决定下一步操作的信息。保留「我的 → 大字模式」。
 - 按 [Android 触控建议](https://developer.android.com/guide/topics/ui/accessibility/apps)，每个交互目标至少 48 × 48。复选框计入关联标签整行，图标可以更小。提供清晰可见的焦点和可访问名称。筛选按钮公开 `aria-pressed`，开关公开 `aria-checked`。正文对比度至少 4.5:1，保留键盘、读屏和减少动效支持。
 - 接单时突出地址、收货人、件数和单号尾号，电话和接单并列。扫码先看单，接单后留在原页。送货时将导航与较宽的拍照操作并列，撤销与打印勾选分开。到付运费、代收货款、派费分列，真实零、待核、无数据和读取失败要能区分。操作结果不明时提示核对，不自动重做。
+- 司机姓名和正常同步时间收进顶栏，网络或上传异常保留独立提示。接单、送货和查找结果展示完整运单号，并加粗末四位。找运单沿用当前筛选和排序，选中结果后将焦点移到原卡片。刷新尽量保持正在阅读的运单位置。路线首站标明「下一站」，将站点导航和顺序调整分开。
 
 ## 开发与验收
 
-复用 [base 和 taskPanes](app/src/main/assets/driver.js) 以及 [driver.css](app/src/main/assets/driver.css) 的布局变量。相机和账户、路线的专项样式分别维护在 [camera.css](app/src/main/assets/camera.css) 与 [account-route.css](app/src/main/assets/account-route.css)。共享品牌变量以 [Console 样式](../../console/static/style.css) 为准。改动司机端规则时同步本页、实现和[断点回归测试](tests/test_adaptive_layout.py)。
+复用 [base 和 taskPanes](app/src/main/assets/driver.js) 以及 [driver.css](app/src/main/assets/driver.css) 的布局变量。相机和账户、路线的专项样式分别维护在 [camera.css](app/src/main/assets/camera.css) 与 [account-route.css](app/src/main/assets/account-route.css)。共享品牌变量以 [Console 样式](../../console/static/style.css) 为准。改动司机端规则时同步本页、实现、[断点回归测试](tests/test_adaptive_layout.py)和[运单查找与定位测试](tests/test_ticket_navigation.py)。
 
 1. 按[发布与验收](README.md#发布与验收)构建后，用打包资产运行司机端测试。设置 `DRIVER_SHOTS` 指向项目内的验收结果目录，仅用虚构数据留图。
 2. 核对 320、390、599/600、839/840、1200、1600 宽和 667 × 375 横屏。跨断点切换时检查当前页、输入、筛选、勾选、弹窗、长地址及末票可达性，页面不能横向溢出。
