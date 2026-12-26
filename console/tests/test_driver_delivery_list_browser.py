@@ -161,11 +161,20 @@ def test_driver_list_keeps_identifiers_and_actions_intact(app, browser):
         tabs.get_by_text("全部 5", exact=True).click()
         expect(table.locator("tbody tr").first).not_to_contain_text("金额查询失败")
         expect(table.locator("tbody tr").last).not_to_contain_text("金额未获取")
+        # Filtering replaces the lazy thumbnails. Their requests can arrive
+        # after an original image, so verify the dialog and only count originals.
+        sign_path = f"/dispatch/drivers/sign-photo/{proof_id}"
+        receipt_path = f"/dispatch/drivers/receipt-photo/{proof_id}"
+        assert not any("-photo/" in path for path in reads)
         button.focus()
-        page.keyboard.press("Enter")
+        with page.expect_response(ORIGIN + sign_path) as sign_read:
+            page.keyboard.press("Enter")
+        assert sign_read.value.ok
         preview = page.locator(".dd-photo-view img")
         expect(preview).to_be_visible()
-        assert reads[-1] == f"/dispatch/drivers/sign-photo/{proof_id}"
+        expect(preview).to_have_attribute("src", sign_path)
+        expect(preview).to_have_attribute("alt", "运单 2000000003 的签收联")
+        assert [path for path in reads if "-photo/" in path] == [sign_path]
         expect(page.locator("#dd-dialog img")).to_have_count(1)
         for width, height in [(1440, 900), (390, 844), (320, 650), (667, 375), (720, 450)]:
             page.set_viewport_size(dict(width=width, height=height))
@@ -175,11 +184,14 @@ def test_driver_list_keeps_identifiers_and_actions_intact(app, browser):
         page.keyboard.press("Escape")
         expect(button).to_be_focused()
         page.set_viewport_size(dict(width=1440, height=900))
-        second.click()
+        with page.expect_response(ORIGIN + receipt_path) as receipt_read:
+            second.click()
+        assert receipt_read.value.ok
         expect(preview).to_be_visible()
+        expect(preview).to_have_attribute("src", receipt_path)
         expect(preview).to_have_attribute("alt", "运单 2000000003 的回单")
         expect(page.locator("#dd-dialog img")).to_have_count(1)
-        assert reads[-1] == f"/dispatch/drivers/receipt-photo/{proof_id}"
+        assert [path for path in reads if "-photo/" in path] == [sign_path, receipt_path]
         _screenshot(page, "receipt-photo-1440")
         page.keyboard.press("Escape")
         expect(second).to_be_focused()
