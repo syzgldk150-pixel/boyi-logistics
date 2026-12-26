@@ -139,7 +139,7 @@ def test_shell_gate_requires_original_site_and_successful_proof(
     (new / "bin/python").write_text(
         '#!/bin/bash\n[[ "$1" == -B && "$2" == -m && "$3" == deploy.slots.receipt_runtime '
         '&& "$4/bin/python" == "$0" ]] || exit 2\ntouch proof_called\n'
-        f'export PYTHONPATH={shlex.quote(str(ROOT / "agent"))}\n'
+        f'export PYTHONPATH={shlex.quote(str(ROOT))}:{shlex.quote(str(ROOT / "agent"))}\n'
         f'exec {shlex.quote(sys.executable)} -B -c {shlex.quote(probe)} "$4"\n'
     )
     script = (ROOT / "agent/deploy/slots/publish.sh").read_text()
@@ -152,3 +152,68 @@ def test_shell_gate_requires_original_site_and_successful_proof(
     assert (b"slot_receipt_runtime=isolated" in result.stdout) is (allowed and proof_called)
     if not allowed:
         assert b"INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" in result.stderr
+
+
+@pytest.mark.parametrize("case", [
+    "available", "missing", "corrupt_source", "wrong_abi", "existing", "link",
+    "current", "previous", "preparing", "broken_import", "failed_probe",
+])
+def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deployment, monkeypatch, case):
+    import json
+
+    stage, original, candidate = deployment
+    site = Path("lib/python3.10/site-packages")
+    filename = "_sqlite3" + runtime.sysconfig.get_config_var("EXT_SUFFIX")
+    source, target = (env / site / filename for env in (original, candidate))
+    source.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True)
+    binary = b"test extension"
+    source.write_bytes(binary)
+    source.chmod(0o600)
+    monkeypatch.setattr(runtime, "_SQLITE_SHA256", hashlib.sha256(binary).hexdigest())
+    if case != "wrong_abi":
+        (candidate / "bin/python").unlink()
+        (candidate / "bin/python").symlink_to(original / "bin/python")
+    if case == "corrupt_source":
+        source.write_bytes(b"unverified")
+    if case == "existing":
+        target.write_bytes(b"preserve")
+    if case == "link":
+        target.symlink_to(source)
+    control = tmp_path / ".boyi-deploy/v3"
+
+    def save(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+
+    save(control / "handover.json", {"phase": "preparing" if case == "preparing" else "aborted"})
+    for index, kind in enumerate(("current", "previous")):
+        sha = str(index) * 40
+        save(control / f"{kind}.json", {name: dict(service=name, slot="AB"[index], sha=sha, epoch=1)
+                                       for name in ("agent", "console")})
+        save(tmp_path / "releases" / sha / "release.json", {"venv": str(candidate if case == kind else original)})
+
+    calls = []
+
+    def probe(args, **kwargs):
+        calls.append(args)
+        assert args[:4] == [candidate / "bin/python", "-I", "-B", "-c"]
+        code = 0 if case == "available" or (target.exists() and case != "failed_probe") else 42
+        return subprocess.CompletedProcess(args, 1 if case == "broken_import" else code)
+
+    monkeypatch.setattr(runtime.subprocess, "run", probe)
+    if case in {"available", "missing"}:
+        runtime.ensure_channel_sqlite(candidate, original, home=tmp_path)
+        assert len(calls) == (1 if case == "available" else 2)
+    else:
+        with pytest.raises(ValueError):
+            runtime.ensure_channel_sqlite(candidate, original, home=tmp_path)
+    if case in {"missing", "failed_probe"}:
+        assert target.read_bytes() == binary and target.stat().st_nlink == 1
+    elif case == "existing":
+        assert target.read_bytes() == b"preserve"
+    elif case == "link":
+        assert target.is_symlink()
+    else:
+        assert not target.exists()
