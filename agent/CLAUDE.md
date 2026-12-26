@@ -66,6 +66,8 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - 插件安装与运行目录由发布写入的 `BOYI_AUTOMATION_PLUGIN_ROOT`（服务器固定 `/home/boyce/.boyi-automation-plugins`，安装版本在 `installed/`，运行态在 `runtime/`）与本次 `BOYI_AUTOMATION_PLUGIN_RELEASE_SHA` 决定，`automation_plugins/release_config.py` 缺任一值即拒绝启动；回滚恢复上一份环境文件，不移动已安装的插件版本。发布器本地异常提示只能要求复核远端 stage，不能在未读取远端状态时声称恢复目录仍然存在。
 - Agent 依赖以 Python 3.10 的 `requirements.txt` 和精确 `requirements.lock` 为准；Agent 与 Console 共用一个按两份锁文件联合 SHA-256 标识、并分别通过精确依赖校验的 `runtime-deps-<hash>` 虚拟环境。只有任一锁文件内容变化或环境校验失败时才构建新环境并原子切换。失败时使用当次暂存目录中的精确材料恢复旧环境和源码；[双槽发布后清理](deploy/slots/README.md#发布后清理)保留当前组合、最近一次完整回滚及依赖，旧页面静态资源在代码退役后至少保留 7 天。维护备份与数据库快照另行处理。[独立接收器](deploy/slots/GATEWAYS.md)不随核心更新或重启，重启及停服须提前确认。提交前执行 Ruff、工具清单、仓库卫生、内部 API 契约和运行时导入边界检查，GitHub Actions 会独立验证 Agent 与 Console 的锁文件。
 
+- [双槽候选预热](deploy/slots/README.md#独立回单站与插件环境)核对启用插件的解释器。Console 增加依赖时须证明独立回单站仍使用原环境。
+
 ## 本地 WSL 与 ECS 运行隔离
 
 - ECS 是飞书机器人、定时任务和生产自动化的唯一长期运行源；本地 WSL 只用于开发调试和临时验证。

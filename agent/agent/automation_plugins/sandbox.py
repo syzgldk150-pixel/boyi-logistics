@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ from agent.automation_plugins.sdk import PLUGIN_SDK_SOURCE
 _DEFAULT_PRLIMIT_PATH = Path("/usr/bin/prlimit")
 _PROC_ROOT = Path("/proc")
 _PLUGIN_NPROC_HEADROOM = 64
+_MANAGED_RUNTIME = re.compile(r"runtime-deps-[0-9a-f]{64}")
 _RESOURCE_LIMIT_OPTIONS = (
     "--as=1073741824:1073741824",
     "--cpu=300:300",
@@ -161,6 +163,37 @@ class BubblewrapPluginSandbox:
             raise PluginExecutionError(f"sandbox {label} path is unsafe")
         return path
 
+    def _legacy_home(self, home: Path) -> bool:
+        # Historical homes are labels only. Never follow, mount or execute an
+        # old Agent environment, which may already have been retired.
+        runtime = self._trusted_runtime_prefix
+        managed = runtime.parent
+        if managed.name != ".boyi-venvs" or not _MANAGED_RUNTIME.fullmatch(runtime.name):
+            return False
+        return home == managed.parent / "agent" / ".venv" / "bin" or (
+            home.name == "bin"
+            and home.parent.parent == managed
+            and _MANAGED_RUNTIME.fullmatch(home.parent.name) is not None
+        )
+
+    def _matches_base_interpreter(self, python: Path) -> bool:
+        trusted = self._canary_python()
+        if python.is_symlink() or not python.is_file() or python.stat().st_size != trusted.stat().st_size:
+            return False
+        with python.open("rb") as installed, trusted.open("rb") as base:
+            while chunk := base.read(256 * 1024):
+                if installed.read(len(chunk)) != chunk:
+                    return False
+            return not installed.read(1)
+
+    def validate_environment(self, install_root: Path, python_relative: str) -> Path:
+        """Check the same isolated interpreter at slot warmup and launch."""
+        root = install_root.resolve()
+        if not root.is_dir() or root != install_root:
+            raise PluginExecutionError("sandbox plugin root is missing or unsafe")
+        python_path = self._relative(python_relative, "Python")
+        return self._base_prefix(root, python_path)
+
     def _base_prefix(self, root: Path, python_path: PurePosixPath) -> Path:
         """Require venv metadata to agree with the Agent's trusted CPython base."""
 
@@ -176,21 +209,21 @@ class BubblewrapPluginSandbox:
         home_values = []
         for line in config.read_text(encoding="utf-8").splitlines():
             key, separator, value = line.partition("=")
-            if separator and key.strip().lower() == "home" and value.strip():
+            if separator and key.strip().lower() == "home":
                 home_values.append(value.strip())
-        if len(home_values) != 1:
+        if len(home_values) != 1 or not home_values[0]:
             raise PluginExecutionError("sandbox virtual environment base prefix is invalid")
         home = Path(home_values[0])
-        expected_homes = {
-            (self._trusted_runtime_prefix / "bin").resolve(),
-            (self._trusted_base_prefix / "bin").resolve(),
-        }
-        if (
-            not home.is_absolute()
-            or home.is_symlink()
-            or not home.is_dir()
-            or home.resolve() not in expected_homes
-        ):
+        if home in {self._trusted_runtime_prefix / "bin", self._trusted_base_prefix / "bin"}:
+            valid = home.is_dir() and not home.is_symlink()
+        else:
+            valid = (
+                self._legacy_home(home)
+                and str(home) == home_values[0]
+                and python_path == PurePosixPath("venv/bin/python")
+                and self._matches_base_interpreter(root / python_path)
+            )
+        if not valid:
             raise PluginExecutionError("sandbox virtual environment base prefix is invalid")
         return self._trusted_base_prefix
 
@@ -331,11 +364,9 @@ class BubblewrapPluginSandbox:
         broker_socket_path: Path | None,
     ) -> asyncio.subprocess.Process:
         root = install_root.resolve()
-        if not root.is_dir() or root.is_symlink():
-            raise PluginExecutionError("sandbox plugin root is missing or unsafe")
-        python_path = self._relative(python_relative, "Python")
+        base_prefix = self.validate_environment(root, python_relative)
+        python_path = PurePosixPath(python_relative)
         entrypoint = self._relative(entrypoint_relative, "entrypoint")
-        base_prefix = self._base_prefix(root, python_path)
         bubblewrap_arguments = [
             "--die-with-parent",
             "--new-session",
@@ -370,6 +401,9 @@ class BubblewrapPluginSandbox:
             )
         safe_environment = dict(environment)
         safe_environment["PATH"] = "/usr/bin:/bin"
+        # The old Agent home named in copied pyvenv.cfg files is deliberately
+        # absent from the namespace. Use only the trusted standard library.
+        safe_environment["PYTHONHOME"] = str(base_prefix)
         safe_environment["HOME"] = "/tmp"
         safe_environment["TMPDIR"] = "/tmp"
         if broker_socket_path is not None:

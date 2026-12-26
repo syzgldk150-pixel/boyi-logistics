@@ -4,7 +4,7 @@ type: 开发手册
 tags: [ZIP 插件, service_v2, Host API, 独立插件]
 related: [identity_and_unified_chat.md, architecture_direct_invocation.md, ../agent/service_v2_plugins/README.md, ../agent/docs/service_v2_developer_tooling.md]
 status: active
-updated: 2026-12-20
+updated: 2026-12-26
 ---
 
 # 独立插件与宿主接口
@@ -24,6 +24,12 @@ Service V2 插件是包含实际业务代码的独立 ZIP。宿主负责账号�
 R7 车线每日打卡包 `r7_vehicle_checkin_v2` 1.1.0 使用通用账号 `http.request`，查询、提交和核验规则均在 ZIP 内，支持宿主账号选择及默认关闭的项目定时。通用能力首次需要核心更新；后续同系统业务只升级 ZIP。详见[通用账号请求](../agent/docs/plugin_account_http.md)。接口证据、构建方式与本次验收范围见 [R7车线每日打卡](../agent/docs/r7_vehicle_checkin.md)。
 
 自提和分批的选择上限、问题件计划、到货统计的分批判断均由包内规则决定。Host 绑定已提交计划并核验读写证据。见[业务规则与 Host 的边界](../agent/service_v2_plugins/README.md#业务规则与-host-的边界)及[协同升级顺序](../agent/service_v2_plugins/README.md#显式计划协议的协同升级)。
+
+## 插件解释器与双槽切换
+
+新安装插件的 `pyvenv.cfg` 使用基础 CPython 的 `bin` 目录。历史安装记录的 Agent 虚拟环境路径只用来识别受管目录格式。切换依赖时，沙箱逐字节核对历史插件的独立解释器与受信基础解释器，仅挂载既有的受信基础目录，并用它指定标准库位置。旧环境无需保留或挂载，原插件包和配置不变。
+
+候选槽只核对已启用、已提交且激活就绪的代次。无法证明环境匹配即在切流前停止。停用实例、旧代次不参与预热。回归见 `tests/test_plugin_venv_home.py` 和 `tests/test_automation_plugin_contribution_runtime_v2.py`。
 
 ## 只读预览与未启用定时
 

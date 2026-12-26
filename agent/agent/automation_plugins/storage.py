@@ -633,6 +633,17 @@ class FilesystemPluginStorage:
             self._remove_tree(target)
 
 
+class _PluginEnvBuilder(venv.EnvBuilder):
+    def create_configuration(self, context: Any) -> None:
+        # CPython 3.10 can report the Agent venv as the executable's parent.
+        # Only the base installation is mounted across sandbox releases.
+        home = Path(sys.base_prefix) / "bin"
+        if not home.is_absolute() or not home.is_dir() or home.resolve() != home:
+            raise PluginPackageError("plugin Python base directory is unsafe")
+        context.python_dir = str(home)
+        super().create_configuration(context)
+
+
 class LockedVirtualEnvironmentBuilder:
     """Create an isolated venv and install only hashed wheels from the ZIP."""
 
@@ -760,7 +771,7 @@ class LockedVirtualEnvironmentBuilder:
         venv_root = version_root / "venv"
         lock_name = manifest.runtime.get("requirements_lock")
         try:
-            venv.EnvBuilder(
+            _PluginEnvBuilder(
                 with_pip=bool(lock_name),
                 clear=False,
                 # A symlinked venv interpreter resolves to /usr/bin/python and

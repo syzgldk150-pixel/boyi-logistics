@@ -156,6 +156,8 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
   - `pending_actions.py`（登录等兼容 pending 保留带 TTL 的存储；扫描、自提/分批预览确认使用 persist=False 的进程内状态，重启后不恢复执行）
   - 与 `feishu/message_handler.py` 的选择、登录恢复和验证码 pending 配合；自提/分批选择状态仅保存 `preview_invocation_id`、候选/选择和到期时间，不保存账号或指纹
 
+- [插件解释器](../../docs/plugin-platform-v2.md#插件解释器与双槽切换)在候选预热及实际启动时共用沙箱校验。新安装绑定基础 Python，旧环境路径不得用于挂载或执行。
+
 ## 不要先读的内容
 
 - 只改已插件化业务算法时，先看对应 `../service_v2_plugins/<id>_v2/payload/`；公共协议和核心能力变化才进入宿主。

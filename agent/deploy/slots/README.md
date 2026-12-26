@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-19
+updated: 2026-12-26
 ---
 
 # 单机双槽发布与首次接管
@@ -39,6 +39,12 @@ updated: 2026-12-19
 5. 以 boyce 将已审查的 control 目录原子放到 /home/boyce/.boyi-deploy/v3，要求目标原先不存在、目录 0700、JSON 0600。管理员将四个 unit 放在 /etc/systemd/system，所有者 root、0644。将助手安装到 /usr/local/sbin/boyi-slot-route，root 所有且 0755；校验后将规则安装为 /etc/sudoers.d/boyi-slots，root 所有且 0440。将 00-boyi-slots.conf 安装到 /etc/nginx/conf.d，将 boyi.homes.conf 原位安装到事先核验并备份的受管主站文件（当前是 /etc/nginx/conf.d/boyi.homes.conf），禁止再启用同名站点，均由 root 管理。保留原主站证书、域名隔离及独立 r 站点。
 6. 管理员执行 `systemctl daemon-reload`，enable 四个 unit，启动 agent.service 与 console.service。启动器只恢复已提交的槽位，未分配的 unit 直接退出。验证 9001 的 /health、8765 的 /login、两侧进程与 A 槽注册一致。执行 `nginx -t` 成功后再 reload。用 boyce 执行 `sudo -n /usr/local/sbin/boyi-slot-route --check`，检查 9000 的 /_boyi_slot_pair 返回 AA，/_boyi_console_slot 经上游返回 8765，对主站登录页、www 原页入口、语音设备、微信、飞书接收及定时状态做无写入验证。运行 `-CheckOnly` 记录阻断项。业务忙与飞书交付证据不足会阻止下次自动交接，须和启动失败区分。
 7. 初装失败时先确认是否已经启动真实业务。若工作已启动，核对数据库执行事实、消息回执和持锁连接，保持单写，不自动重放或回退。仅在业务排空、能证明安全且仍处于维护窗口时停止并禁用四个槽位，确认均退出后保留 v3 目录为离线备份，将四个 unit、站点、路由助手与授权按备份清单还原。先使 Nginx 释放 9000，再启动原服务，复核原 SHA、签名健康、业务及渠道。已安装双槽后如需维护迁移，也先按此顺序离线退出，再执行显式维护发布和重新接管，勿把过时单服务代码直接连到新库。
+
+## 独立回单站与插件环境
+
+首次准备要求两份依赖锁和回单站受管源码均与原目录逐字一致。已接管的双槽发布仍逐字核对回单站源码和 Agent 锁。Console 仅新增精确锁定的依赖时，[隔离检查](receipt_runtime.py)要求原有包及版本全部保留，按两份锁的联合摘要分别确认原环境和候选环境，两者必须独立。重新校验原环境的两份锁及两个服务原有的虚拟环境链接。通过后输出 `slot_receipt_runtime=isolated`。原回单站继续使用原目录和原环境。条件不满足则中止，需另行安排维护。
+
+Agent 候选槽预热时用正式启动校验检查启用且已激活的插件解释器，失败时保留原槽。检查不执行业务。详见[插件环境](../../../docs/plugin-platform-v2.md#插件解释器与双槽切换)。
 
 ## 启动内存
 

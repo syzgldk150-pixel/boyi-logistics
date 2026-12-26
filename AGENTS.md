@@ -118,6 +118,8 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - 发布默认走 [V3 双槽](agent/deploy/slots/README.md)。按实时指纹选择 Agent、Console 或协调切换。候选只读预热，保留旧版直到核验执行权、激活状态和真实路由。业务忙、消息交付不明、资源不足或不兼容时中止。紧急仅放宽计划时间，首次停服接管及维护发布必须另有明确窗口。常驻网关已恢复且无在途事件的接收异常按[接收故障归档](docs/v4_channels.md#接收故障归档)保留历史，未结业务和回执仍阻断交接。
 - Console 管理员操作必须有真实 MySQL 会话、同源校验和服务端签名；Basic Auth 不具备写权限。飞书身份只经 `FeishuBindingService` 的一次性绑定码绑定，实时复核当前有效绑定及其继承权限；权限管理仍要求超级管理员。
 
+- 已接管双槽仅可在[回单站隔离检查](agent/deploy/slots/README.md#独立回单站与插件环境)通过后为 Console 新增锁定依赖。回单站源码、原环境与 Agent 锁保持不变。
+
 ## 安全与数据规则
 
 - MySQL 目标迁移与 TLS 连接统一由 `shared/mysql_connection.py` 管理；非敏感运行态目标配置同时覆盖 Agent/Console/迁移器，保留既有凭据加载方式。切换、核验和回退见 [RDS 迁移说明](docs/mysql_rds_migration.md)。

@@ -25,16 +25,25 @@ RELEASE_STAGE=slot_dependencies
 build_release_virtualenvs
 # The independent receipt public site still runs from the original tree.
 # Never report its source/venv as published by changing a different service.
-for entry in "${RECEIPT_SHARE_FILES[@]}" agent/requirements.lock console/requirements.lock; do
+for entry in "${RECEIPT_SHARE_FILES[@]}" agent/requirements.lock; do
   cmp -s -- "$STAGE_ROOT/$entry" "/home/boyce/$entry" || {
     echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2
     exit 1
   }
 done
-release_lap
-RELEASE_STAGE=slot_transaction
 cd "$STAGE_ROOT"
 export PYTHONPATH="$STAGE_ROOT:$STAGE_ROOT/agent" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+if ! cmp -s -- "$STAGE_ROOT/console/requirements.lock" /home/boyce/console/requirements.lock; then
+  # Only installed slots can use a separate, strictly additive Console environment.
+  if [[ "$BOYI_SLOT_OPERATION" != publish ]] ||
+      ! "$RELEASE_VENV/bin/python" -B -m deploy.slots.receipt_runtime "$RELEASE_VENV"; then
+    echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2
+    exit 1
+  fi
+  echo "slot_receipt_runtime=isolated"
+fi
+release_lap
+RELEASE_STAGE=slot_transaction
 "$RELEASE_VENV/bin/python" -B -m deploy.slots.cli "$BOYI_SLOT_OPERATION" \
   --stage "$STAGE_ROOT" --sha "$RELEASE_SHA" --scope "$TARGETS_CSV" \
   --venv "$RELEASE_VENV" --emergency "$EMERGENCY_SCHEDULED_WINDOW_OVERRIDE"
