@@ -202,7 +202,17 @@ def _check_delivery_scope(source):
     raise OutsideDeliveryScope(destination, method)
 
 
-def query(s, no):
+def _delivery_hold(source, *, strict_release):
+    flag, status = source.get("WAITNOTIFY_SEND_TEXT"), source.get("WAITNOTIFY_SEND_STATUS_TEXT")
+    if flag == "是" and status == "未放货":
+        return True
+    # MCP requires affirmative release evidence. The driver app uses the original hold flag.
+    if strict_release and not (flag == "否" and "WAITNOTIFY_SEND_STATUS_TEXT" in source and status is None):
+        return None
+    return False
+
+
+def query(s, no, *, strict_release=False):
     response = s.post(
         detail.DETAIL_URL,
         data={"billCode": no, "isView": "true"},
@@ -244,7 +254,7 @@ def query(s, no):
         pay=str(pay) if pay is not None else None,
         **signature,
         quantity=source.get("PIECE_NUMBER"),
-        hold=source.get("WAITNOTIFY_SEND_TEXT") == "是" and source.get("WAITNOTIFY_SEND_STATUS_TEXT") == "未放货",
+        hold=_delivery_hold(source, strict_release=strict_release),
     )
     # Keep the distinction between an omitted field and an explicit null during cache refresh.
     if "GOODS_PAYMENT" in source:
@@ -593,13 +603,21 @@ def _prepare_signature(page, no, need):
     return employee
 
 
-def submit(job):
+def submit(job, *, strict_release=False):
     """One normal, explicitly confirmed doorstep delivery. Never remove an existing scan."""
     no = job["tracking_number"]
     s, _ = session()
-    facts = query(s, no)
+    facts = query(s, no, strict_release=True) if strict_release else query(s, no)
     need = job["receipt_image"] is not None
     pay, cod = numeric_text(facts["pay"]), driver_cod(facts)
+    if strict_release:
+        quantity, total = facts.get("quantity"), job.get("total")
+        check(
+            facts.get("hold") is False
+            and type(total) is int and total > 0
+            and type(quantity) in (int, str) and str(quantity) == str(total),
+            "签收条件变化，放货状态或件数待核实",
+        )
     check(
         facts["signed"] is False
         and not facts.get("abnormal_sign")

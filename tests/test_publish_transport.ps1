@@ -150,7 +150,7 @@ try {
         Assert-That ($failed -and ($calls -join ",") -eq "builder") "Builder failure must abort without SCP."
     }
 
-    # A clean, synchronized topic branch still cannot seed the main-branch builder.
+    # Only exact release branch/upstream pairs can seed the V4 builder.
     $commitCheck = $ast.Find({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Assert-CleanPublishedCommit"
@@ -161,17 +161,33 @@ try {
                 "status" { return }
                 "fetch" { return }
                 "branch" { return $fixtureBranch }
-                "rev-list" { return "0 0" }
+                "rev-list" {
+                    Assert-That ($Arguments[-1] -ceq "${fixtureUpstream}...HEAD") "Wrong comparison branch."
+                    return $fixtureCounts
+                }
                 "rev-parse" { if ($Arguments[-1] -eq "@{u}") { return $fixtureUpstream }; return "b" * 40 }
                 default { throw "Unexpected Git operation." }
             }
         }
         . ([scriptblock]::Create($commitCheck.Extent.Text))
         $UseV4Builder = $true
-        $fixtureBranch = "main"
-        $fixtureUpstream = "origin/main"
-        Assert-That ((Assert-CleanPublishedCommit) -ceq ("b" * 40)) "Expected V4 to allow a synchronized main."
-        foreach ($pair in @(@("topic", "origin/main"), @("main", "origin/topic"))) {
+        foreach ($fixtureBranch in @("main", "mcp")) {
+            $fixtureUpstream = "origin/$fixtureBranch"
+            $fixtureCounts = "0 0"
+            Assert-That ((Assert-CleanPublishedCommit) -ceq ("b" * 40)) "Expected V4 to allow a synchronized $fixtureBranch."
+            foreach ($fixtureCounts in @("1 0", "0 1", "1 1")) {
+                $blocked = $false
+                try { $null = Assert-CleanPublishedCommit }
+                catch { $blocked = $_.Exception.Message.Contains("HEAD does not exactly match") }
+                Assert-That $blocked "V4 accepted an unsynchronized $fixtureBranch."
+            }
+        }
+        $fixtureCounts = "0 0"
+        foreach ($pair in @(
+            @("topic", "origin/main"), @("main", "origin/topic"), @("topic", "origin/topic"),
+            @("main", "origin/mcp"), @("mcp", "origin/main"), @("mcp", "fork/mcp"),
+            @("MCP", "origin/MCP"), @("mcp", "origin/MCP")
+        )) {
             $fixtureBranch, $fixtureUpstream = $pair
             $blocked = $false
             try { $null = Assert-CleanPublishedCommit } catch { $blocked = $_.Exception.Message.Contains("origin/main") }

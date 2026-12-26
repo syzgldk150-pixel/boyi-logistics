@@ -57,8 +57,9 @@ class ReceiptShareRuntime:
         self._loop = loop
         self._lifecycle = read_lifecycle
         self._lock = asyncio.Lock()
+        self.archive_store = nas_store_from_settings(settings, role="RW")
         self._refresher = ReceiptShareRefresher(
-            connect=connect, nas=nas_store_from_settings(settings, role="RW"),
+            connect=connect, nas=self.archive_store,
             read_photos=self._read_photos, fetch_image=self._fetch_image)
         self._task: asyncio.Task | None = None
         self.release_frozen = False

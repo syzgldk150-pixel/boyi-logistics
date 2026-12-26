@@ -5,7 +5,7 @@ tags: [documentation, navigation, authority, lifecycle]
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-20
+updated: 2026-12-26
 ---
 
 # 仓库文档索引
@@ -39,6 +39,7 @@ updated: 2026-12-20
 
 ## 现行权威文档
 
+- [博益物流 MCP](boyi_mcp.md) 与 [三平台页面清点](tms_page_inventory.md)覆盖三平台菜单和控件、原页草稿核对与单票定位、私网跨平台核验、售后查询及融辉门店首打、签收、回单归档。
 - [业务接口与独立插件调用架构](architecture_direct_invocation.md)：双服务、普通业务直接调用、独立插件 Invocation 和维护归属。
 - [当前插件源码、测试与升级入口](../agent/service_v2_plugins/README.md)、[Service V2 平台合同](plugin-platform-v2.md)：现行业务源码、Host 边界、独立 ZIP 与退役发布。
 - [身份权限与统一对话](identity_and_unified_chat.md)：人员与“后台页面/机器人”两组权限、机器人写操作的确认与复核、财务数据可见范围、微信个人号、共用 AI 服务、授权插件执行及当前应签规则。
@@ -55,7 +56,7 @@ updated: 2026-12-20
 - [三平台报价](../agent/docs/three_platform_quote.md)：融辉、韵达、百世报价插件的输入、平台规则与版本记录。
 - [财务连接器契约](finance_connector_contract.md)：用户自写财务连接器按标准流水契约 v1 提交批次的接口与校验。
 - [原页初始化读取与已有任务追踪](original_page_read_requests.md)：录单原页的真实读取接口、受审手工领号和验证边界。
-- [Git 工作流](git_workflow.md)与 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)说明 main 的提交、验证和发布。普通和紧急发布默认经[马来西亚 B 增量传输](../agent/deploy/v4/README.md)，由[北京 A 双槽交接](../agent/deploy/slots/README.md)。另见 [Nginx 边界](../agent/deploy/nginx/README.md)。
+- [Git 工作流](git_workflow.md)与 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)说明 `mcp` 的提交、验证和发布，以及保留 `main` 的回滚安排。普通和紧急发布默认经[马来西亚 B 增量传输](../agent/deploy/v4/README.md)，由[北京 A 双槽交接](../agent/deploy/slots/README.md)。另见 [Nginx 边界](../agent/deploy/nginx/README.md)。
 - [扫描未知写恢复](scan_recovery_v32.md)：扫描写入身份与历史未知写只读保留边界。
 - [产品原则](../PRODUCT.md)、[设计系统](../DESIGN.md)：产品与界面约束。
 

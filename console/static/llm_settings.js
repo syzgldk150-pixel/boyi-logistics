@@ -124,6 +124,90 @@
     }).join("") : '<tr><td colspan="5">尚无数据库配置版本。</td></tr>';
   }
 
+  function initPerformance(panel) {
+    const form = panel.querySelector("[data-turn-filters]");
+    const button = form.querySelector("button");
+    const rows = panel.querySelector("[data-turn-rows]");
+    const status = panel.querySelector("[data-turn-status]");
+    const labels = { fixed: "固定处理", model: "模型处理", unclassified: "未分类", all: "合计" };
+    let active;
+    let previousFilter;
+
+    function render(data, params) {
+      if (data?.channel !== params.get("channel") || String(data?.hours) !== params.get("hours")) {
+        throw new Error("统计范围不匹配，请刷新统计。");
+      }
+      const fragment = document.createDocumentFragment();
+      for (const [key, label] of Object.entries(labels)) {
+        const item = data.groups?.[key];
+        if (!Number.isSafeInteger(item?.turns) || !Number.isSafeInteger(item?.errors)
+            || (item.turns && (![item.p50_ms, item.p95_ms].every(Number.isSafeInteger)
+              || !Number.isFinite(item.share_pct)))) {
+          throw new Error("统计数据不完整，请刷新统计。");
+        }
+        const row = document.createElement("tr");
+        const heading = document.createElement("th");
+        heading.scope = "row";
+        heading.textContent = label;
+        row.append(heading);
+        const share = item.share_pct == null ? "—" : item.share_pct.toFixed(1) + "%";
+        for (const value of [item.turns, share, item.p50_ms, item.p95_ms, item.errors]) {
+          row.insertCell().textContent = value ?? "—";
+        }
+        fragment.append(row);
+      }
+      if (data.groups.all.turns) {
+        rows.replaceChildren(fragment);
+        status.textContent = "";
+      } else {
+        rows.replaceChildren();
+        status.textContent = "无数据。所选范围没有已记录的对话，可切换渠道或扩大时间范围。";
+      }
+    }
+
+    async function refresh() {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      const params = new URLSearchParams(new FormData(form));
+      const filter = params.toString();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      delete status.dataset.failed;
+      if (filter !== previousFilter) rows.replaceChildren();
+      previousFilter = filter;
+      const stop = !rows.childElementCount && BoyiFeedback.loading(status, { title: "正在读取对话统计…", rows: 3 });
+      BoyiFeedback.buttonBusy(button, true);
+      BoyiFeedback.busy(rows, true);
+      try {
+        const data = await request("/settings/llm/performance?" + filter, {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (active === controller) render(data, params);
+      } catch (error) {
+        if (active !== controller) return;
+        rows.replaceChildren();
+        status.dataset.failed = "true";
+        status.textContent = controller.signal.aborted ? "读取统计超时，请刷新统计。"
+          : error instanceof TypeError ? "无法连接后台，请检查网络后刷新统计。" : error.message;
+      } finally {
+        clearTimeout(timer);
+        if (stop) stop();
+        if (active === controller) {
+          active = null;
+          BoyiFeedback.busy(rows, false);
+          BoyiFeedback.buttonBusy(button, false);
+        }
+      }
+    }
+
+    form.addEventListener("change", refresh);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!active) refresh();
+    });
+    refresh();
+  }
+
   async function loadAudit(version) {
     if (!canEdit) return;
     const container = root.querySelector("[data-audit-list]");
@@ -253,4 +337,6 @@
   });
 
   load();
+  const performance = root.querySelector("[data-turn-performance]");
+  if (performance) initPerformance(performance);
 })();

@@ -1754,6 +1754,8 @@ def test_ronghui_cargo_sources_and_main_scan_only(monkeypatch):
     )
     facts = tms.query(SimpleNamespace(post=post), NO)
     assert facts["signed"] is False
+    assert facts["hold"] is False
+    assert tms.query(SimpleNamespace(post=post), NO, strict_release=True)["hold"] is None
     assert facts["receipt"] is True and facts["receiptCode"] == "HR000133"
     assert facts["officePhones"] == ["00000020003"]
     assert (facts["sender"], facts["senderPhones"]) == ("示例发货人", ["10000016832"])

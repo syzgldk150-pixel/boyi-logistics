@@ -195,8 +195,8 @@ function Assert-CleanPublishedCommit() {
     Invoke-Git @("fetch", "--quiet", "origin", $branch) | Out-Null
 
     $upstream = [string](Invoke-Git @("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}") | Select-Object -First 1)
-    if ($UseV4Builder -and ($branch -cne "main" -or $upstream -cne "origin/main")) {
-        throw "V4 publishing requires main tracking origin/main."
+    if ($UseV4Builder -and ($branch -cnotin @("main", "mcp") -or $upstream -cne "origin/$branch")) {
+        throw "V4 publishing requires main tracking origin/main or mcp tracking origin/mcp."
     }
     $countLine = [string](Invoke-Git @("rev-list", "--left-right", "--count", "${upstream}...HEAD") | Select-Object -First 1)
     $counts = $countLine -split "\s+"

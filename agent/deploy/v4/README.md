@@ -2,12 +2,12 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-19
+updated: 2026-12-26
 ---
 
 # V4 异地构建与北京双槽
 
-北京 A 是唯一业务主机。马来西亚 B 只处理已经推送到 main 的发布白名单，不持有生产数据库、渠道或客户资料。蓝绿槽都在 A。B 离线时在 A 上运行的服务不依赖构建机。已选择 B 的操作失败后结束该次发布，不能自动改走其他发布策略。
+北京 A 是唯一业务主机。马来西亚 B 只处理已经推送到 `mcp` 或 `main` 的发布白名单，不持有生产数据库、渠道或客户资料。蓝绿槽都在 A。B 离线时在 A 上运行的服务不依赖构建机。已选择 B 的操作失败后结束该次发布，不能自动改走其他发布策略。
 
 ## 操作
 
@@ -17,7 +17,7 @@ updated: 2026-12-19
 |---|---|
 | `-TestV4Transport` | 从与 origin/main 一致的 HEAD 生成包。在 B 打包、检查，在 A 专用临时目录验证后清除。不会解压到生产、运行迁移、激活或记录为正常发布。允许无关本地改动，部署控制文件必须干净。 |
 | `-UseV4Builder -PrepareSlots` | 核验完整干净提交，先传包再由北京执行原有预检。只生成不可变版本与离线接管材料。 |
-| `-Target auto` 或指定发布目标 | 双槽普通发布默认经 B 增量传输，仍兼容显式 `-UseV4Builder`。要求工作区干净，main 跟踪并与 origin/main 一致。 |
+| `-Target auto` 或指定发布目标 | 双槽普通发布默认经 B 增量传输，仍兼容显式 `-UseV4Builder`。工作区必须干净。当前使用 `mcp`，回滚基线为 `main`。只接受这两个分支，均须跟踪且完全匹配 origin 上的同名分支。 |
 | `-Target auto -EmergencyUserAuthorizedScheduledWindowOverride` | 获明确授权的紧急发布也默认经 B，仅放宽计划时间限制，保留业务、交接与回滚检查。 |
 | `-UseV4Builder:$false` | 仅在明确选择本次直传时使用。B 不可用时脚本中止，不自动重试直传或转维护。 |
 | `-CheckOnly`、`-CheckConnection`、`-Rollback`、`-ResolveHandover` | 不依赖 B。维护发布和未显式选择 B 的 `-PrepareSlots` 沿用原有传输路径。 |

@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-20
+updated: 2026-12-26
 ---
 
 # 发布到 ECS
@@ -35,7 +35,7 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 
 远端回滚材料按下文保留。
 
-双槽路径不改变独立的回单分享站点。相关源码或依赖变化需要明确维护。原单服务维护流程中，客户共享对外服务 `receipt-share.service` 不在回滚范围内：发布提交成功后，其加载的源码或 Console 虚拟环境有变化时由发布脚本自动重启并检查（输出 `receipt_share_restart=`），失败只告警不回滚，细节见[客户共享说明](../../docs/receipt_share.md)。
+双槽路径不改变独立的回单分享站点。回单站源码或 Console 锁变化需要明确维护。只在已接管的双槽中允许 Agent 单独新增锁定依赖，必须通过[独立回单站隔离检查](slots/README.md#独立回单站)。原单服务维护流程中，客户共享对外服务 `receipt-share.service` 不在回滚范围内：发布提交成功后，其加载的源码或 Console 虚拟环境有变化时由发布脚本自动重启并检查（输出 `receipt_share_restart=`），失败只告警不回滚，细节见[客户共享说明](../../docs/receipt_share.md)。
 
 生产目标固定为：
 
@@ -85,8 +85,8 @@ powershell -ExecutionPolicy Bypass `
 
 脚本采用失败关闭策略，以下任一条件不满足都会停止：
 
-1. Tailscale SSH 连接与远端用户、工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。当前目录有无关改动时，可从真实上游单独克隆干净的 `main`，核对提交号、跟踪关系和工作区状态后，从该副本运行发布脚本。保留原工作区和新副本的发布记录，不将未提交内容打包。
-2. WSL Git 先更新远端引用，HEAD 必须与 upstream 完全一致。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
+1. Tailscale SSH 连接与远端用户、工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。当前目录有无关改动时，可从真实上游单独克隆干净的 `mcp`，核对提交号、跟踪关系和工作区状态后，从该副本运行发布脚本。保留原工作区和新副本的发布记录，不将未提交内容打包。
+2. WSL Git 先更新远端引用，HEAD 必须与 upstream 完全一致。V4 正式发布只接受 `mcp` 跟踪 `origin/mcp` 或 `main` 跟踪 `origin/main`。当前使用 `mcp`，`main` 保留为回滚基线。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
 3. 本地 `127.0.0.1:9000` 不得有 Agent 监听，避免与 ECS 同时消费飞书任务。
 4. Windows `known_hosts` 必须已有以 `123.57.106.70` 标识的、经过核验的 A 服务器主机密钥；发布器通过 HostKeyAlias 复用该记录。
 5. SSH 只允许固定私钥、公钥认证、`BatchMode=yes`、`IdentitiesOnly=yes` 和 `StrictHostKeyChecking=yes`；不允许 root、密码回退或跳过主机校验。

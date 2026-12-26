@@ -33,6 +33,31 @@ def transaction(factory):
             raise
 
 
+def check_job(cur, job, *, printing):
+    """Validate a locked job against its owner, current station assignment and settings."""
+    no = job["tracking_number"]
+    row = current(cur, no, job["revision"], job["driver_id"], office=job["state"] == "verify")
+    job.update(name=row["name"], total=row["total"])
+    if job["state"] != "verify":
+        cur.execute(
+            "SELECT id FROM finance_delivery_drivers WHERE id=%s AND status='active'", (job["driver_id"],)
+        )
+        check(cur.fetchone() and not row["signed"] and not row["issue"], "司机停用、已签收或派送异常")
+        if printing:
+            check(row["print"] == "waiting" and not row["proof"] and not row["later"], "运单已变化，未打印")
+        else:
+            check(
+                settings(cur)["automatic"]
+                and job["verified_code"]
+                and row["proofId"] == job["id"]
+                and complete(row)
+                and not row["partialClaim"]
+                and row["receipt"] is bool(job["receipt_image"]),
+                "自动提交关闭或单据条件变化，需核实",
+            )
+    return row
+
+
 def reserve(db, kind):
     printing = kind == "print"
     with db() as cur:
@@ -55,25 +80,7 @@ def reserve(db, kind):
             return None
         no = job["tracking_number"]
         try:
-            row = current(cur, no, job["revision"], job["driver_id"], office=job["state"] == "verify")
-            job.update(name=row["name"], total=row["total"])
-            if job["state"] != "verify":
-                cur.execute(
-                    "SELECT id FROM finance_delivery_drivers WHERE id=%s AND status='active'", (job["driver_id"],)
-                )
-                check(cur.fetchone() and not row["signed"] and not row["issue"], "司机停用、已签收或派送异常")
-                if printing:
-                    check(row["print"] == "waiting" and not row["proof"] and not row["later"], "运单已变化，未打印")
-                else:
-                    check(
-                        settings(cur)["automatic"]
-                        and job["verified_code"]
-                        and row["proofId"] == job["id"]
-                        and complete(row)
-                        and not row["partialClaim"]
-                        and row["receipt"] is bool(job["receipt_image"]),
-                        "自动提交关闭或单据条件变化，需核实",
-                    )
+            check_job(cur, job, printing=printing)
         except DriverError as exc:
             if printing:
                 cur.execute("UPDATE driver_print_jobs SET state='failed',reason=%s WHERE id=%s", (str(exc), job["id"]))
@@ -135,6 +142,12 @@ async def run_once(db, invocations, kind):
     job = await asyncio.to_thread(reserve, db, kind)
     if not job:
         return False
+    await execute_reserved(db, invocations, kind, job)
+    return True
+
+
+async def execute_reserved(db, invocations, kind, job, *, strict_release=False):
+    """Run a committed sending job under the caller's release admission."""
     read_performance.count("driver_print_claimed" if kind == "print" else "driver_sign_claimed")
     no = job["tracking_number"]
 
@@ -144,6 +157,8 @@ async def run_once(db, invocations, kind):
                 return await asyncio.to_thread(tms.print_one, no)
             if job["state"] == "verify":
                 return await asyncio.to_thread(tms.verify, no, bool(job["receipt_image"]))
+            if strict_release:
+                return await asyncio.to_thread(tms.submit, job, strict_release=True)
             return await asyncio.to_thread(tms.submit, job)
         except DriverError as exc:
             return {"state": "failed" if kind == "print" else "review", "reason": str(exc), "verified": False}
@@ -174,7 +189,7 @@ async def run_once(db, invocations, kind):
     except Exception:
         result = {"state": "unknown", "reason": "结果不明，请人工核实，未自动重试"}
     await asyncio.to_thread(finish, db, kind, job, result)
-    return True
+    return result
 
 
 def _save_signs(db, batch, statuses):

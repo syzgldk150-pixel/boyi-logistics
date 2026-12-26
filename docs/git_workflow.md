@@ -3,7 +3,7 @@ module: project
 type: operations
 tags: [git, github, version-control, network]
 status: active
-updated: 2026-12-20
+updated: 2026-12-26
 ---
 
 # GitHub 项目管理与国内网络说明
@@ -16,14 +16,14 @@ updated: 2026-12-20
 
 ## 每项改动
 
-用户已确认本项目只维护一个最新 `main`。保留现有工作区改动，不自动创建分支、Draft PR 或恢复引用；如用户另行要求独立分支，再按该次要求执行。常规修改禁止强推覆盖远端历史；只有用户明确授权的敏感内容历史清理才可使用下方专项流程。
+`mcp` 用于开发和发布。`main` 保留在合并前的 `41191efa`，用于回滚。未经明确要求不得把新提交推送到 `main`。保留现有工作区改动，不自动创建分支、Draft PR 或恢复引用；如用户另行要求独立分支，再按该次要求执行。常规修改禁止强推覆盖远端历史；只有用户明确授权的敏感内容历史清理才可使用下方专项流程。
 
 ```bash
 git status -sb
 git fetch origin
 # 工作区和分支归属核对后，仅快进更新
-git switch main
-git pull --ff-only origin main
+git switch mcp
+git pull --ff-only origin mcp
 
 # 修改和验证后，只加入本任务文件
 git add -- path/to/file path/to/test
@@ -31,12 +31,12 @@ python3 agent/scripts/check_documentation.py
 git diff --cached --check
 git diff --cached
 git commit -m "<concise task summary>"
-git push origin main
+git push origin mcp
 git rev-parse HEAD
 git ls-remote --heads origin
 ```
 
-推送前若远端已有新提交，应先复核并整合，不得强推。推送后核对远端 `main`；需要同步 ECS 时再按[发布手册](../agent/deploy/publish_to_ecs.md)执行并核对服务版本。
+推送前若远端已有新提交，应先复核并整合，不得强推。推送后核对远端 `mcp` 与本地 HEAD 一致、`main` 未变；需要同步 ECS 时再按[发布手册](../agent/deploy/publish_to_ecs.md)执行并核对服务版本。
 
 ## 公开仓库与历史清理
 

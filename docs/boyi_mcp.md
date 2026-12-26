@@ -1,0 +1,229 @@
+---
+module: 博益物流 MCP
+type: 接入与验收
+status: active
+updated: 2026-12-26
+---
+
+# 博益物流 MCP
+
+运输业务分成本机原页辅助和私网业务服务两种连接。本机启动时不登录平台，不读取业务数据库，不启动飞书、定时任务或生产 Agent。私网连接由受信任的客户端按授权使用，必须先完成服务发布、私网代理和身份配置。开发测试通过不表示已经部署。
+
+## 分阶段验收
+
+本版本不依赖决策模型。私网工具按客户端清单、平台、当前人员权限和服务依赖取交集。先在测试环境核对工具清单和拒绝路径。每个表格中的“待验”都需要原站、实际账号或设备证据，不能据此启用真实写入。
+
+| 阶段 | 可用范围 | 待验或未开放 |
+|---|---|---|
+| 1 基础接入和清点 | 本机 stdio、私网 HTTPS 接口、逐请求身份核验、分阶段菜单清单与控件比对 | 私网实际发布、客户端接入和未观察到的菜单状态 |
+| 2 录单和修改 | 三平台草稿、已显示系统报价的严格比对、历史试算读取、单票改单预览及当前值核对 | 原页控件与报价来源需逐站验收。改单保存未开放。系统价格判断和最终开单永远由人操作 |
+| 3 打印、扫描、跟踪 | 三平台轨迹，融辉和韵达面单生成检查，融辉限门店首打与到货件数复核，百世单票扫描查询 | 韵达、百世真实出纸，各平台扫描登记、补打和设备实测 |
+| 4 签收和回单 | 融辉大祥 S 站司机原件正常签收、随单上送、回读与私有归档。融辉及韵达指定方向的回单记录和图片数量复核 | 独立上传、审核提交、韵达与百世签收提交、真实原件及 NAS 验收 |
+| 5 售后 | 融辉和韵达按类别查询问题件、工单、投诉、申诉、仲裁和异常。百世可在本公司问题件处理页查单 | 回复、认领、申诉、赔付及其他改变业务状态的动作，百世跨域投诉页 |
+| 6 其他页面与跨平台执行 | 分页查看当前摘要，逐项定位本机证据。一次请求按指定平台和单号逐票核验。融辉有独立授权的签收归档流程 | 未验证标签不生成可执行动作。尚未覆盖其他全部授权页面或三平台无人值守全流程 |
+
+原始菜单清单只在本机 `outputs/boyi_mcp/pages.json` 保存，无快照时不会以历史清单替代。通过 `python agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --local-report` 在本机重新生成逐页报告。当前清点只能说明给定账号范围和采集时点的可见信息。页面有控件不表示已采全，菜单清单不授予权限。
+
+## 在本机使用
+
+在 Codex 里用 `/mcp` 核对 `boyi-logistics`。新注册后如旧会话未刷新，在 MCP 设置里重启连接或打开新会话。可直接说“查一下百世运单修改页面有哪些按钮”，或“按韵达整理这份录单资料，指出缺项，留给我核价”。
+
+| 工具 | 数据来源和结果 |
+|---|---|
+| `lookup_platform_actions` | 用平台及关键词搜索本机脱敏菜单，返回采集日期、匿名账号范围、页面路径和当时看到的控件。每页 10 条。融辉可按 `scope1` 操作场或 `scope2` 网点筛选，不推断权限 |
+| `list_platform_capabilities`、`inspect_platform_action` | 按 `platform`、`scope` 分页，`stage=1` 查全部，2 至 6 按主业务分组。用返回的 `entry_id` 查控件分级和限制，可带 `action_id`。同名入口分别核实 |
+| `prepare_page_inspection` | 按平台、快照范围和 `entry_id` 比对已打开页面。只检查已知控件，拒绝敏感页、同名歧义和空清单。结果 `present`、`disabled`、`ambiguous`、`missing` 仅说明当时能否定位，不证明完整性或实际权限 |
+| `prepare_waybill_draft` | 检查非金额录单资料、货物行和件数，仅返回脱敏摘要、缺项和人工入口 |
+| `prepare_form_transfer` | 三平台已打开的录单表单。生成检查、预填或修订操作，经受信任客户端交给 Chrome DevTools，不保存或正式开单 |
+| `prepare_waybill_lookup` | 按平台、用途和主单号定位已开单记录。可查单、填查询框或比对隔离的改单预览，不启动平台编辑 |
+| `create_local_handoff` | 显式要求本地交接时，用原始非金额资料生成离线 HTML。逐项复制，人工核价、领号、提交。不会写入平台 |
+| `precheck_waybill_update` | 比对相同字段的前后值，可能影响计费时阻止继续，不能替代平台重算 |
+| `precheck_waybill_print` | 检查融辉、韵达主单及首打、补打条件。缺可靠打印记录时拦截，不产生打印任务 |
+| `precheck_delivery_sign` | 仅检查融辉正常交付的票、件数和凭证条码。未交付、未到齐、有收款或金额未知时停止。不能替代原图核验 |
+| `precheck_receipt` | 用同一票、同一范围的完整回单结果检查身份与照片数量。不上传、不审核 |
+
+预检的 `executed=false` 表示未执行原平台操作。`blocked` 查看阻止原因，`human_required` 交给本人，`prechecked` 只表示输入资料通过检查。照片、交付、费用和打印状态不得推测。资金收付、运费变更、费用确认、索赔承诺、是否接受系统价格和正式开单都留给人。客户端提供“已确认”不能改变权限。
+
+本地交接文件保存在仓库的 `.task_tmp/boyi_mcp/handoffs/`，仅当前 WSL 用户可读写。文件内含原始客户资料，不会自动失效，用后删除并清理剪贴板。脚本不收任意输出路径。也可以用受信任程序将一份与 `prepare_waybill_draft` 同结构的 JSON 通过 stdin 输入 `python -m scripts.boyi_mcp_handoff`。禁止把真实资料写入命令行或提交到 Git。
+
+### 在原页操作
+
+本机工具生成的 `prepared` 仅表示已生成本次操作。需要调用端同时持有本机博益和 Chrome DevTools 两个已初始化的 MCP 连接，并保留工具响应的私有元数据。原页仅在本人已确认平台账号和业务范围的指定页签内操作，不获取登录凭据。客户端核对地址、活动页签和控件，无法独立核实当前账号。切换账号后必须重新选择并核实页签。匿名 scope 只是快照范围。客户端不支持元数据转交时，不能宣称已填入。使用[客户端适配器](../agent/scripts/boyi_mcp_client.py)可检查脚本模板、输入与五分钟有效期，仅将核对过的内容转发给原页，返回状态及字段名。
+
+```python
+from scripts.boyi_mcp_client import run_page_step
+
+result = await run_page_step(
+    boyi, chrome_devtools, page_id=selected_tab_id, tool="prepare_form_transfer",
+    arguments={"platform": "best", "mode": "inspect"},
+)
+```
+
+客户端应禁用请求正文、工具参数与元数据日志。原始资料只用于录单，不能发给其他网页或写入审计。该适配器不接受自定义浏览器动作、目标网址或选择器。浏览器会话本身仍具有登录人的权限，应只给受信任的调用方使用。不要向无权操作原站的 Agent 配置通用浏览器权限。
+
+| 平台 | 录入位置 | 单票定位 `purpose` |
+|---|---|---|
+| 融辉 | 网点现有运单录入页签。不得自动打开、重新加载、重置、切换电子主单或领号 | `amend` 运单基础资料修改、`print` 主面单打印、`receipt` 回单查询 |
+| 韵达 | 单独打开的原站运单录入页，跨域外壳不可用 | 独立原页的 `amend` 寄件运单管理、`receipt` 寄件回单管理、`incoming_receipt` 派件回单管理 |
+| 百世 | V5 运单录入的同名子页签，避开草稿箱 | `amend` 运单修改只填单号，不回车。另有 `print` 运单补打、`sign` 签收查询、`receipt` 回单管理、`scan` 扫描综合查询的扫描查询子页、`problem_received` 和 `problem_reported` 本公司问题件处理的接收方和登记方子页 |
+
+先以 `mode=inspect` 确认页面。预填使用 `mode=fill` 和 `waybill`。必填收件人和大陆手机号，另支持寄件人、寄件手机、收件地址、单行货名、件数、重量和体积，最多九项。禁止推测包装和地址匹配。已有内容冲突时不覆盖。百世和韵达有单号时停止。融辉有号仅在当前录入页有一次成功的自动领号记录、主单只读、原站查重严格返回成功的空列表时才可继续。这不能证明库存没有变动。修订用 `mode=revise`，同时给出 `before` 和 `waybill`，要求同一页签、同批字段、同收件身份和原值一致。部分写入时交人工检查。即使所有字段都回读成功，仍要本人核对原站地址、包装、总件数、配送方式、费用与系统报价，决定是否正式开单。
+
+原单定位用 `mode=locate`、`purpose` 与 `waybill_no`。使用无历史结果的原站查询页，最多触发一次查询。仅 `row_matched` 表示当前可见结果中有唯一相符主单。百世改单 `number_staged` 表示单号已填。未匹配、登录失效、读回异常都不能推断为无业务记录。不会提交已开单修改、打印或审核。
+
+百世签收和回单定位到单票后，`visible_facts` 只返回能识别的可见状态和件数或张数。未知值保留空值，数字零保留为 0，不推断实物交付或图片有效性。百世扫描和问题件可同一主单多行。只有本页全部可见行都匹配，才会返回 `scans_matched` 或 `problems_matched`。查看 `visible_count` 和问题件状态列表，未知状态返回空值，`complete=false`。不会点击回复、导出或写入扫描。
+
+录单时 `mode=review` 至少给出草稿中的收件人姓名、手机、地址，可加目的网点、包装、配送方式、路线和百世的行政区、乡镇、仓线计划。只比较可见原值，核对 `checks` 的各项状态。所给字段全部匹配且识别出明确系统报价时才返回 `displayed_quote`。不触发计价，客户运费、历史试算和未读到的报价不得用作系统报价。
+
+已开单后用 `purpose=amend` 指定主单号，`before` 和 `after` 均提供 `receiver_name`、`receiver_phone`，仅允许一项不同。原单和原值严格相符时，`mode=stage_amendment` 在当前页生成独立临时预览，不写平台输入框。`check_amendment` 只返回当前值匹配哪一版，不证明已持久保存。换单、隐藏、到期或资料不符时停止。不要向通用 Agent 授予任意浏览器控制权。
+
+### 新设备安装
+
+在 WSL Ubuntu 的仓库根目录建立独立环境。只安装本地工具的依赖，遵守项目锁文件。
+
+```bash
+python3.10 -m venv "$HOME/.venvs/boyi-mcp"
+"$HOME/.venvs/boyi-mcp/bin/python" -m pip install -c agent/requirements.lock mcp jsonschema PyYAML
+PYTHONPATH="$PWD/agent:$PWD" "$HOME/.venvs/boyi-mcp/bin/python" -m scripts.boyi_mcp_local
+```
+
+最后一行是标准输入输出服务的启动命令，交由 MCP 客户端运行。Windows 客户端以 `wsl.exe` 为命令，参数为 `-d Ubuntu --cd <仓库绝对路径> -- /usr/bin/env PYTHONPATH=<仓库>/agent:<仓库> <环境>/bin/python -m scripts.boyi_mcp_local`。所有占位符均填 WSL 的绝对路径。只要五项纯预检时可换成模块 `agent.boyi_mcp.server`。用 `codex mcp remove boyi-logistics` 可移除本机注册。
+
+本地菜单只读固定的 `outputs/boyi_mcp/pages.json`。这是用户本机的脱敏实采副本，不随代码分发。资料结构、同名入口、空结果和复核边界见[三平台清点](tms_page_inventory.md)。核验后在仓库根运行以下命令刷新本地 Markdown 报告。
+
+```bash
+python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --local-report
+```
+
+## 私网查询与门店执行
+
+现有 Agent 的 `POST /mcp` 使用 MCP Python SDK 的无状态 Streamable HTTP，按请求重新验证人员。保留双槽准入与 Direct 读取生命周期。未配置返回 404，绝不将本接口加入内部 API 的免鉴权白名单。仅 HTTPS 私网入口可接入，不向公网主站和分享站点添加转发。
+
+| 工具 | 可用范围 |
+|---|---|
+| `query_tracking` | 三平台按明确平台和单号查扫描轨迹，关闭额外解密。区分无记录、无扫描、查询失败 |
+| `query_delivery_photos` | 融辉、韵达签收图及回单图的可见数量，各至多 12 条。部分读取失败会显式标记，不输出图片、链接或客户资料 |
+| `query_receipts` | 融辉寄件或派件、韵达寄件，指定主单号、方向和起止日期，最多 7 天。原平台范围完整后按单号精确筛选，每页 20 条。先核对总数再合并分页 |
+| `inspect_print_label` | 融辉、韵达已入库且未作废的唯一主单，按同步账号检查能否生成面单。不输出面单，不发起打印或登记次数 |
+
+另可授权五项预检。私网接口不会读取本机清单或创建文件。查单沿用后台平台默认用途账号，照片和回单沿用融辉报价、韵达通用账号，面单用该票唯一同步来源。客户端无权选择账号。四个普通查询按平台、工具和人员限制，未提供网点行级隔离，只向获准使用相应平台完整查询范围的本人开放。
+
+### 融辉门店工具
+
+这四项与四个普通查询分别授权。部署前不对外提供。除客户端及机器人业务查询权限外，每次请求还按同一人员的后台模块权限检查。写工具必须同时授权相应的状态查询。Agent 不得声明人员、设备、网点、已交付事实或资金状态。
+
+| 状态查询与操作 | 授权及限制 |
+|---|---|
+| `query_waybill_print_status` 和 `print_waybill_once` | 需运单录入查看或操作权限。限定 `BOYI_MCP_LABEL_SOURCE_ACCOUNT` 指定的一个同步账号，出纸还须 `BOYI_MCP_LABEL_PRINTER_REVISION` 与已保存且适用 75×90 mm 客户联的门店打印机版本一致。设备更换后重新核实 |
+| `inspect_delivery_proof` 和 `process_delivery_proof` | 需司机派送查看或操作权限。仅融辉大祥 S 站已交正常票，自动签收须已开启。司机原件、条码、到齐件数、到付与代收均须核清。只使用本次状态查询返回的 `ready` 凭证引用 |
+
+客户联首打要求已同步唯一有效主单、到付、代收和保价明确为零、原站明确打印过零次，队列接收后再核次数才登记。多个客户端共用同票防重。原站人工出纸不在本锁内，请勿并行操作。`queued` 表示队列接收且打印次数回读为 1，实际出纸仍须核实。未知或待定只查状态，不重发。
+
+签收按单号及凭证版本精确领取，和原有司机任务互斥。MCP 的到货核验、签收联首打和签收区分放货、未放货及状态不明。首打与签收须明确放货且件数完全相符。异常签收交办公室核实，禁止自动首打、签收或归档。普通司机端沿用原有派送规则。原站提交前复核交付范围、放货状态、件数和原图，按需同时上传派方回单。只有原站回读和本地凭证记录都一致才返回 `verified`。任一状态不明、平台异常或涉及收款时交人工，不补跑。未提供独立回单审核、绕过司机凭证或代签能力。
+
+### 私网批量工具
+
+五个批量工具只在私网按清单单独开放。已有单票授权不会自动增加批量权限。每个批量工具同时需要下表列出的单票工具。清单缺依赖会在加载时拒绝。单票原有的账号、人员、门店、证据和资金限制全部保留。
+
+| 工具 | 范围与上限 | 还须授权 |
+|---|---|---|
+| `batch_query_tracking` | 韵达、百世或融辉，同平台最多 10 票 | `query_tracking` |
+| `batch_query_waybill_print_status` | 融辉 10 票 | `query_waybill_print_status` |
+| `batch_inspect_delivery_proof` | 融辉 10 票 | `inspect_delivery_proof` |
+| `batch_print_waybill_once` | 融辉客户联首打 5 票 | `print_waybill_once` 和 `query_waybill_print_status` |
+| `batch_process_delivery_proof` | 融辉司机凭证处理 5 票 | `process_delivery_proof` 和 `inspect_delivery_proof` |
+
+参数为一个 `platform` 和非空 `items` 列表。每项只传 `waybill_no`，处理司机凭证时还必须附该票原查验结果中处于 `ready` 状态的独立 `proof_ref`。先检查整批的格式、重复单号和重复引用，再按顺序逐票重查授权并执行。批量没有整体回滚。前一票已经执行时，不因后续失败撤销或重发。
+
+返回的 `total` 和 `attempted` 分别是总票数和已经尝试的票数，`results` 按原顺序逐票列明情况。整批 `completed` 只表示处理结束，实际业务结果以单票状态为准。`partial` 表示存在阻止或读失败。`stopped` 时按 `stop_reason` 区分权限不可用、等待预算耗尽或结果不明，余票标记 `not_started`。单票查询上限 15 秒，写入预算 60 秒，整批预算 70 秒，剩余不足 15 秒不再启动写入。已经开始的底层操作要等待核验与释放资源，可能超过预算。超时、断线、凭证状态不明或打印待定时只按原单查询和核实，禁止重放整批。
+
+员工微信、飞书与后台助手的[运输快捷查询](identity_and_unified_chat.md#运输快捷查询与耗时)单独按身份校验。聊天中的“打印”“签收”“上传回单”不能启动上述批量工具。
+
+### 私网扩展工具
+
+下列每项都需要独立授权。配置依赖缺失时拒绝加载该授权清单，人员权限或运行依赖不足时不展示相应工具。新增工具不改变既有客户端权限。受控写入只能使用上一步返回的本票引用，禁止按名称猜测按钮作用或自行构造引用。
+
+| 工具 | 授权、输入及结果 |
+|---|---|
+| `read_quote_estimate` | 当前账号本人从后台发起的 `quote_prices_v2` 1.0.12 已完成记录。须有两通道对应插件权限。指定 `invocation_id`、单个平台、原地址、公斤数及原填体积。仅返回该平台原试算及观察时间。不会重新计价，不能当作本次开单价 |
+| `inspect_delivery_scans` | 融辉大祥 S 站已派司机的单票。需司机派送查看权，比对已到件数、主单件数、放货及签收扫描，不登记扫描 |
+| `inspect_driver_print_job`、`process_driver_print_job` | 对应司机派送查看、操作权限。仅执行司机已申请的单票待首打签收联，使用检查得到的 `print_ref`，绑定已保存的设备版本。写入还须授权检查。到付、代收、保价和原站打印次数均需明确为零。队列回执不证明出纸 |
+| `verify_delivery_evidence` | 需要司机派送查看权。逐票核实司机原图摘要与条码、原站签收扫描、签收图和所需派方登记。平台存在图片不能证明与原件字节相同 |
+| `review_receipt_evidence` | 还须授权 `query_receipts`、`query_delivery_photos`、`precheck_receipt`，并有后台业务查看权。给定平台、主单、回单号、方向、最多 7 天日期范围。融辉寄派、韵达寄件可用。`cross_checked` 仅说明记录与可见图片数量已对照。达到图片上限不能认定总量，审核结果只认明确原站状态 |
+| `inspect_receipt_archive`、`archive_verified_receipt` | 融辉司机已完成的派方回单。司机派送和回单共享都须具备对应查看或操作权限，需已配置的 NAS。写入还需授权检查并提供 `archive_ref`。验证任务、条码、原图和平台凭证后仅在私有 `driver-verified/` 下新增，不覆盖，不发布共享链接。执行日志、任务事件及 NAS 字节回读均符合时才返回 `archived` |
+| `process_delivery_with_archive` | 独立授权及签收、归档四个单票读写工具缺一不可。只接受融辉主单与 `inspect_delivery_proof` 的当前 `proof_ref`，仅限司机已交签收和回单两份原件的正常票。逐步刷新权限，复用单票签收、派方回单上传和归档校验。签收已核实但归档未核实返回 `partial`，分别查看 `delivery` 与 `archive`。切勿重发签收 |
+| `query_service_problems`、`inspect_service_problem` | 融辉、韵达，须有机器人客服和后台对应权限。指定主单、7 天内的起止日期和 `published_to_me` 或 `my_published`。详情还须授权查询并带回同一请求的 `problem_ref`，只核实附件或回复数量。韵达缺少权威总数时，不把空响应判为无记录 |
+| `query_service_cases` | 按最多 7 天的原站日期口径读未完结事项，支持精确单号过滤。融辉分类为 `complaints_against`、`complaints_filed`、`appeals`，韵达为 `arbitrations`。登记或处理时间可能分别命中，最新动态可晚于结束日 |
+| `query_service_work_orders`、`query_service_exceptions` | 仅具备原消息权限的超级管理员。限定今天、昨天和前天，按原列表每页 20 条再筛选日期，检查 `has_more_source_pages`。工单分类为融辉 `work_response`、`work_processing`，韵达 `work_orders`、`work_order_replies`。异常分类均有 `problems`，融辉另有 `pickups`、`orders`，韵达另有 `transfers`。不回复、不确认已读 |
+
+### 跨平台只读流程
+
+在 `query_tracking` 基础上另行授权 `run_transport_checks`。每次最多 8 票、15 步，每票先核指定平台轨迹。`checks` 仅支持该平台已授权的照片、回单、面单生成、到货扫描或司机凭证检查。回单必须同时传方向和起止日期。以下仅展示结构，单号和日期应取自获准的任务。
+
+```json
+{"items":[
+  {"platform":"best","waybill_no":"<百世主单>"},
+  {"platform":"yunda","waybill_no":"<韵达主单>","checks":["query_delivery_photos"]},
+  {"platform":"ronghui","waybill_no":"<融辉主单>","checks":["query_receipts"],
+   "receipt":{"direction":"receive","date_from":"<YYYY-MM-DD>","date_to":"<YYYY-MM-DD>"}}
+]}
+```
+
+所有项目先通过格式、平台范围、主子单和重复检查，才开始读取。逐步复核人员授权。单步查询预算 15 秒，整批预算 70 秒，底层资源释放可能需要更多时间。单票失败、无数据或结果不完整时停止该票，授权失效或预算耗尽时停止整批。逐项检查 `results[].steps`，不能根据 `completed` 推断货物已交付。流程不会打印、签收或自动切换平台。
+
+### 部署配置
+
+1. 按[生产发布手册](../agent/deploy/publish_to_ecs.md)验证依赖、备份和双槽。仅在 Tailscale 接口上配置专用 HTTPS 反向代理，限指定节点和精确路径。代理验证 Host，清除外来转发头并根据真实连接重设 Host、X-Forwarded-For 和 X-Forwarded-Proto。Uvicorn 仅信任回环代理。确认应用看到的都是 HTTPS、真实私网客户端地址和配置的 Host。代理不得记录请求正文、认证头或自动重试。禁止直接开放 Agent 监听端口。
+2. 通过现有运行环境注入 `BOYI_MCP_HOST`（精确小写主机名，非默认端口时含端口）及 `BOYI_MCP_CLIENTS`（非空 JSON 数组）。两项均缺省时关闭。无效配置记录固定错误并关闭私网入口，其他通道不受影响，变更后按发布流程重新加载。紧急撤销先在私网代理阻断该客户端。
+3. 每项仅有下表字段。每个客户端单独分配至少 32 个随机字节的 URL 安全无填充字符串作为 Bearer 凭据，交给受控凭据管理工具，服务端只配置其 SHA-256 摘要。勿在文档、仓库、命令参数和日志中放真实值。配置不复用服务内部调用令牌。
+4. 客户端选择 Streamable HTTP，地址为专用私网 HTTPS 主机的 `/mcp`。客户端从其私有环境读取 Bearer，不能发送浏览器 Origin。先验证未授权请求被拒、工具清单正确，再用获准单号对照原站。同一客户端修改后重新发现工具。
+
+| 配置字段 | 约束 |
+|---|---|
+| client_id、peer | 独立小写客户端代号、该设备经过代理验证的 Tailscale IPv4 |
+| account_id、person_id | 博益后台数字账号 ID 和对应人员 UUID，每次查询复核启用状态、绑定和机器人业务查询权限 |
+| sha256、expires | 64 位小写十六进制摘要、含时区的 ISO 8601 到期时间 |
+| platforms、tools | 非空明确清单，平台只用 ronghui、yunda、best。工具仅允许本文私网清单和五项预检。扩展依赖见上表，禁止通配符和本机原页工具 |
+
+## 验收与未开放范围
+
+在根目录用 Python 3.10、项目锁依赖和 pytest 运行 `PYTHONPATH=agent:. python -m pytest -q tests/test_boyi_mcp_*.py tests/test_tms_page_inventory.py`。隔离测试覆盖真实 MCP 客户端握手、权限交集、越权拒绝、三平台查询的隔离响应、非金额草稿及本地文件保护。
+
+三平台资金和正式开单始终交人工。已出单保存、韵达和百世自动出纸与签收提交、独立回单上传或审核提交仍未接通。页面检查、模拟平台和本地 SQL 测试不能替代获准实票、设备与凭证的验收。私网入口不存在部署即默认授权的工具。不得把内部接口或任意网页操作开放给远端 Agent。
+
+### 私网代理模板
+
+在独立私网 TLS 虚拟主机上部署，先将尖括号占位符替换为本机已核验的配置。前两项限制在 Nginx 的 http 上下文设置。仅适用[双槽路由](../agent/deploy/slots/route.py)保留 Host 且应用只信任本机回环转发的环境。不要覆盖现有站点或使用公网监听。请求体在边缘收齐后再发往后端，避免长时间占用身份查询和切槽资源。
+
+```nginx
+limit_req_zone $binary_remote_addr zone=boyi_mcp_rate:1m rate=5r/s;
+limit_conn_zone $binary_remote_addr zone=boyi_mcp_conn:1m;
+server {
+    listen <Tailscale IPv4>:443 ssl;
+    server_name <专用私网域名>;
+    ssl_certificate <已配置的证书路径>;
+    ssl_certificate_key <现有密钥路径>;
+    access_log off;
+    client_max_body_size 128k;
+    client_body_buffer_size 128k;
+    client_body_timeout 10s;
+    location = /mcp {
+        allow <已授权客户端的 Tailscale IPv4>;
+        deny all;
+        limit_req zone=boyi_mcp_rate burst=10 nodelay;
+        limit_conn boyi_mcp_conn 8;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Forwarded "";
+        proxy_set_header Connection "";
+        proxy_request_buffering on;
+        proxy_buffering off;
+        proxy_next_upstream off;
+        proxy_read_timeout 90s;
+        proxy_pass http://127.0.0.1:9000;
+    }
+    location / { return 404; }
+}
+```

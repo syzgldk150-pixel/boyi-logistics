@@ -10,12 +10,14 @@ from typing import Callable
 from jinja2 import Environment
 
 from console.app_support import current_admin_user
+from console.services.turn_performance import InvalidPerformanceFilter, WINDOWS, read_performance
 
 
 @dataclass(frozen=True)
 class LLMSettingsService:
     template_env: Environment
     app_title: str
+    _connect: Callable
     _agent_request: Callable
     _require_same_origin_write: Callable
     _parse_json_body: Callable
@@ -39,7 +41,7 @@ class LLMSettingsService:
             {
                 "ok": False,
                 "error_code": "SUPER_ADMIN_REQUIRED",
-                "message": "Only a super administrator can change global model settings.",
+                "message": "仅超级管理员可访问此功能。",
             },
         )
         return False
@@ -54,10 +56,33 @@ class LLMSettingsService:
         body = template.render(
             app_title=self.app_title,
             is_super_admin=self._is_super_admin(handler),
+            performance_windows=WINDOWS,
             message=query.get("message", [""])[0],
             message_kind=query.get("kind", ["info"])[0],
         )
         self._send_html(handler, body)
+
+    def performance(self, handler: BaseHTTPRequestHandler, query: dict[str, list[str]]) -> None:
+        if not self._require_llm_super_admin(handler):
+            return
+        try:
+            if any(len(values) != 1 for values in query.values()) or query.keys() - {"channel", "hours"}:
+                raise InvalidPerformanceFilter("invalid performance query")
+            data = read_performance(
+                self._connect, channel=query.get("channel", ["all"])[0], hours=query.get("hours", ["24"])[0],
+            )
+        except InvalidPerformanceFilter:
+            self._send_json(handler, HTTPStatus.BAD_REQUEST, {
+                "ok": False, "error_code": "INVALID_PERFORMANCE_FILTER", "message": "请选择有效的渠道和时间范围。",
+            })
+            return
+        except Exception:
+            self._send_json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {
+                "ok": False, "error_code": "TURN_PERFORMANCE_UNAVAILABLE",
+                "message": "无法读取对话统计，请稍后重试。若持续失败，请检查审计表和读取权限。",
+            })
+            return
+        self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": data})
 
     def get(self, handler: BaseHTTPRequestHandler, action: str) -> None:
         if action == "audit" and not self._require_llm_super_admin(handler):
