@@ -12,6 +12,7 @@ from console.services.control_plane import ControlPlaneServiceMixin
 from console.services.harness import HarnessServiceMixin
 from console.services.finance_ledger import FinanceLedgerServiceMixin
 from console.services.finance_platform_bills import FinancePlatformBillsServiceMixin
+from console.services.finance_xinxiang import FinanceXinxiangServiceMixin
 from console.services.finance_delivery_bills import FinanceDeliveryBillsServiceMixin
 from console.services.monitoring_finance import MonitoringFinanceServiceMixin
 from console.services.llm_settings import LLMSettingsService
@@ -66,6 +67,7 @@ class LocalDocFlowApp(
     MonitoringFinanceServiceMixin,
     FinanceLedgerServiceMixin,
     FinancePlatformBillsServiceMixin,
+    FinanceXinxiangServiceMixin,
     FinanceDeliveryBillsServiceMixin,
     CustomerServiceMixin,
     ComplaintCasesServiceMixin,

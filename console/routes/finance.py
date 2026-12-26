@@ -162,6 +162,12 @@ def _get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, lis
     if path in {"/modules/finance", "/modules/finance/books", "/modules/finance/orders", "/modules/finance/cashier", "/modules/finance/funds", "/modules/finance/payroll", "/modules/finance/assets", "/modules/finance/best-bills"}:
         app._render_finance(handler, query)
         return True
+    if path == "/modules/finance/xinxiang":
+        app._render_xinxiang(handler)
+        return True
+    if path in {"/finance/xinxiang/query", "/finance/xinxiang/progress", "/finance/xinxiang/export"}:
+        app._handle_xinxiang(handler, path.rsplit("/", 1)[1], query)
+        return True
     if path in _BILL_PAGES:
         app._render_platform_bills(handler, _BILL_PAGES[path])
         return True

@@ -1,0 +1,196 @@
+"""Read-only finance preview, query isolation and Excel/PDF downloads with synthetic replies."""
+from datetime import timedelta
+from io import BytesIO
+from threading import Event
+from time import monotonic, sleep
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from openpyxl import load_workbook
+
+from console.app import LocalDocFlowApp
+from console.routes import finance
+from console.services import finance_xinxiang as xx
+from console.tests.test_finance_platform_bills import Handler
+from shared import xinxiang_reconciliation as rules
+from shared.identity_routes import console_permission
+
+DAY = "2026-01-31"
+END = "2026-02-01"
+PICKERS = ("样例甲", "样例乙")
+HEADERS = {"X-Requested-With": "XinxiangReconciliation"}
+
+
+@pytest.fixture
+def app(monkeypatch):
+    monkeypatch.setattr(rules, "PICKERS", PICKERS)
+    monkeypatch.setattr(xx, "PICKERS", PICKERS)
+    app = LocalDocFlowApp.__new__(LocalDocFlowApp)
+    app.settings = SimpleNamespace(app_title="测试", agent_timeout_seconds=2)
+    app._receipt_attachment_context = lambda: {"_console_principal": {"actor_id": "10"}}
+    app._agent_request = Mock(side_effect=lambda *args, **kw: _reply(kw["payload"]["params"]["target_date"]))
+    return app
+
+
+def _reply(day, *, account="demo", count=1):
+    rows = [{"运单编号": f"{day}-{i:04d}", "取件员": PICKERS[0 if day == DAY else 1], "发件日期": day,
+             "录单运费": "12.30", "结算重量": "10.50", "件数": "2", "到付款": "60.00",
+             "寄件手机": "0000000", "收货电话": "0000001"} for i in range(count)]
+    return {"ok": True, "data": {"date": day, "rows": rows, "errors": [], "account_id": account}}
+
+
+def _get(app, action, *, headers=HEADERS, **params):
+    handler = Handler()
+    handler.headers = headers
+    handler.send_header = Mock()
+    path = f"/finance/xinxiang/{action}"
+    assert console_permission("GET", path) == "finance:view"
+    assert finance.handle_get(app, handler, path, path, {key: [value] for key, value in params.items()})
+    return handler
+
+
+def _ready(app, start=DAY, end=END):
+    response = _get(app, "query", start=start, end=end)
+    assert response.status == 200
+    data = response.result()["data"]
+    time_limit = monotonic() + 4
+    while data["status"] == "running":
+        assert monotonic() < time_limit
+        sleep(0.005)
+        data = _get(app, "progress", id=data["id"]).result()["data"]
+    return data
+
+
+def test_render_page_and_range_export_are_read_only_and_consistent(app):
+    app.template_env = Mock()
+    app.template_env.get_template.return_value.render.return_value = "<html></html>"
+    handler = Handler()
+    assert finance.handle_get(app, handler, "/modules/finance/xinxiang", "", {})
+    app.template_env.get_template.assert_called_once_with("finance_xinxiang.html")
+    assert app.template_env.get_template.return_value.render.call_args.kwargs["columns"] == rules.COLUMNS
+    data = _ready(app)
+    assert "account_id" not in data
+    assert data["completed_days"] == data["total_days"] == 2
+    assert data["status"] == "ready"
+    assert data["summary"]["total"] == "30.03"
+    assert [c.kwargs["payload"]["params"] for c in app._agent_request.call_args_list] == [
+        {"target_date": DAY}, {"target_date": END}]
+    for call in app._agent_request.call_args_list:
+        assert call.args == ("POST", "/internal/v1/business/xinxiang-reconciliation")
+        assert call.kwargs["console_principal"] == {"actor_id": "10"}
+    app._agent_request.reset_mock()
+    download = _get(app, "export", id=data["id"])
+    assert download.status == 200
+    app._agent_request.assert_not_called()
+    headers = dict(c.args for c in download.send_header.call_args_list)
+    assert headers["Content-Type"] == xx._XLSX and headers["Cache-Control"] == "no-store"
+    book = load_workbook(BytesIO(download.wfile.getvalue()), read_only=True)
+    try:
+        assert book.sheetnames == ["新湘对账"]
+        sheet = book.active
+        assert sheet["M3"].value == 30.03 and sheet["I7"].value == 4
+        assert sheet["O5"].value == PICKERS[0] and sheet["O6"].value == PICKERS[1]
+    finally:
+        book.close()
+
+
+def test_both_downloads_reuse_verified_preview_without_requery(app):
+    data = _ready(app)
+    app._agent_request.reset_mock()
+    for fmt, expected, signature in (("xlsx", xx._XLSX, b"PK"), ("pdf", "application/pdf", b"%PDF-")):
+        download = _get(app, "export", id=data["id"], format=fmt)
+        assert download.status == 200
+        headers = dict(c.args for c in download.send_header.call_args_list)
+        assert headers["Content-Type"] == expected and headers["Cache-Control"] == "no-store"
+        assert headers["Content-Disposition"].endswith(f"_{DAY}_{END}.{fmt}")
+        assert download.wfile.getvalue().startswith(signature)
+    assert _get(app, "export", id=data["id"], format="csv").status == 400
+    app._agent_request.assert_not_called()
+
+
+def test_unprintable_glyph_keeps_excel_available(app):
+    reply = _reply(DAY)
+    reply["data"]["rows"][0]["货物名称"] = "配件📦"
+    app._agent_request.side_effect = [reply]
+    key = _ready(app, end=DAY)["id"]
+    pdf = _get(app, "export", id=key, format="pdf")
+    assert pdf.status == 422 and "Excel" in pdf.result()["message"]
+    assert _get(app, "export", id=key, format="xlsx").status == 200
+
+
+@pytest.mark.parametrize("start,end", [(END, DAY), ("2026-02-30", END), ("", ""), ("20260131", END)])
+def test_invalid_period_rejected_before_call(app, start, end):
+    assert _get(app, "query", start=start, end=end).status == 400
+    app._agent_request.assert_not_called()
+
+
+def test_complete_long_period_no_selected_row_limit(app):
+    app._agent_request.side_effect = lambda *args, **kw: _reply(kw["payload"]["params"]["target_date"], count=16)
+    end = (rules.parse_day(DAY) + timedelta(days=31)).isoformat()
+    data = _ready(app, end=end)
+    assert data["completed_days"] == data["total_days"] == 32
+    assert data["summary"]["orders"] == len(data["rows"]) == 512
+    assert app._agent_request.call_count == 32
+
+
+@pytest.mark.parametrize("second", [
+    {"ok": False, "error_code": "BLOCKED_LOGIN", "error": "raw upstream body"},
+    {"ok": True, "data": {}}, _reply(DAY), _reply(END, account="changed"),
+    {"ok": True, "data": {**_reply(END)["data"], "errors": ["寄件填仓：分页不完整。"]}},
+])
+def test_partial_or_changed_source_does_not_generate_a_total_or_download(app, second):
+    app._agent_request.side_effect = [_reply(DAY), second]
+    data = _ready(app)
+    assert data["status"] == "incomplete" and data["summary"] is None
+    assert data["rows"][0]["发件日期"] == DAY and END in data["errors"][0]
+    assert "raw upstream body" not in str(data)
+    for fmt in ("pdf", "xlsx"):
+        assert _get(app, "export", id=data["id"], format=fmt).status == 409
+
+
+def test_empty_is_not_a_failed_query_or_a_zero_bill(app):
+    app._agent_request.side_effect = [_reply(DAY, count=0)]
+    data = _ready(app, end=DAY)
+    assert data["status"] == "empty" and not data["errors"] and data["summary"] is None
+    for fmt in ("pdf", "xlsx"):
+        assert _get(app, "export", id=data["id"], format=fmt).status == 409
+
+
+def test_preview_is_short_lived_and_cannot_be_fetched_by_a_different_admin(app):
+    key = _ready(app)["id"]
+    assert _get(app, "export", id=key, headers={}, format="pdf").status == 403
+    for context, status in [(None, 403), ({"_console_principal": {"actor_id": "11"}}, 404)]:
+        app._receipt_attachment_context = lambda: context
+        assert _get(app, "progress", id=key).status == status
+        for fmt in ("pdf", "xlsx"):
+            assert _get(app, "export", id=key, format=fmt).status == status
+    app._receipt_attachment_context = lambda: {"_console_principal": {"actor_id": "10"}}
+    app._xinxiang_previews.previews["10"].touched -= xx._PREVIEW_TTL + 1
+    assert _get(app, "export", id=key).status == 404
+
+
+def test_superseded_lookup_cannot_overwrite_a_newer_preview(app):
+    started, resume, finished = Event(), Event(), Event()
+
+    def wait_first(*args, **kwargs):
+        day = kwargs["payload"]["params"]["target_date"]
+        if day == DAY:
+            started.set()
+            resume.wait(timeout=4)
+            finished.set()
+        return _reply(day)
+
+    app._agent_request.side_effect = wait_first
+    original = _get(app, "query", start=DAY, end=END).result()["data"]
+    try:
+        assert started.wait(timeout=3)
+        assert _get(app, "query", start=DAY, end=END).result()["data"]["id"] == original["id"]
+        assert _get(app, "export", id=original["id"]).status == 409
+        newer = _ready(app, start=END)
+    finally:
+        resume.set()
+    assert finished.wait(timeout=3)
+    assert _get(app, "progress", id=original["id"]).status == 404
+    assert _get(app, "progress", id=newer["id"]).result()["data"] == newer
+    assert app._agent_request.call_count == 2

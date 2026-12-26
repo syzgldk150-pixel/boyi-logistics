@@ -11,6 +11,9 @@
   const root = main.querySelector("[data-delivery-bills]");
   if (!root || root.dataset.initialized) return;
   root.dataset.initialized = "true";
+  // 新湘对账加入后，窄屏默认应能看到当前派件账单页签。
+  const moduleTabs = root.querySelector(".pb-modules");
+  moduleTabs.scrollLeft = moduleTabs.scrollWidth;
   root.querySelector("[data-db-open-claims]")?.addEventListener("click", () => window.openDriverClaims());
   const fetch = window.ConsoleUI?.pageRequest ? window.ConsoleUI.pageRequest() : window.fetch.bind(window);
   const canManage = root.dataset.canManage === "true";

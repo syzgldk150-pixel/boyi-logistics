@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}新湘对账 | {{ app_title }}{% endblock %}
+{% block body_class %}finance-page platform-bills-page{% endblock %}
+{% block breadcrumb %}新湘对账{% endblock %}
+{% block subtitle %}财务模块 · 韵达寄件与填仓统一结账{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261203-a11y">
+<link rel="stylesheet" href="/static/finance_xinxiang.css?v=20261226-3">
+{% endblock %}
+{% block page_actions %}
+<button type="submit" form="xinxiang-query" class="primary-btn" data-xx-query><i data-feather="search" aria-hidden="true"></i>查询</button>
+{% endblock %}
+{% block content %}
+<section class="pb xx-bill" data-xinxiang>
+  <nav class="pb-modules" aria-label="财务模块">
+    <a class="pb-modules__item" href="/modules/finance">财务账簿</a>
+    <a class="pb-modules__item" href="/modules/finance/ronghui-bills">融辉对账单</a>
+    <a class="pb-modules__item" href="/modules/finance/yunda-bills">韵达对账单</a>
+    <a class="pb-modules__item" href="/modules/finance/xinxiang" aria-current="page">新湘对账</a>
+    <a class="pb-modules__item" href="/modules/finance/delivery-bills">派件账单</a>
+  </nav>
+  <form class="pb-card pb-filters" id="xinxiang-query" novalidate>
+    <div class="pb-field">
+      <label for="xx-start">寄件日期</label>
+      <input type="date" id="xx-start" value="{{ today }}" data-date-range-end="#xx-end" aria-describedby="xx-date-error">
+      <input type="date" id="xx-end" value="{{ today }}" aria-label="结束日期" aria-describedby="xx-date-error">
+    </div>
+    <div class="pb-field">取件员<strong>{{ pickers|join('、') }}</strong></div>
+    <div class="pb-field">运单来源<strong>韵达普通寄件、寄件填仓</strong></div>
+    <p class="pb-filters__error" id="xx-date-error" role="alert" hidden></p>
+  </form>
+  <section class="pb-card pb-result" aria-labelledby="xx-title">
+    <div class="pb-views">
+      <h2 id="xx-title">结账明细</h2>
+      <div class="xx-exports">
+        <button type="button" class="ghost-btn pb-views__export" data-xx-export data-format="xlsx" disabled><i data-feather="download" aria-hidden="true"></i>导出 Excel</button>
+        <button type="button" class="ghost-btn pb-views__export" data-xx-pdf data-format="pdf" disabled><i data-feather="download" aria-hidden="true"></i>导出 PDF</button>
+      </div>
+    </div>
+    <p class="pb-state" data-xx-status role="status" hidden></p>
+    <div class="pb-strip" data-xx-summary hidden>
+      <div class="pb-strip__cell xx-total"><span>结账金额（元）</span><b data-field="total"></b></div>
+      <div class="pb-strip__cell"><span>录单运费（元）</span><b data-field="cost"></b><small>每单录单成本合计</small></div>
+      <div class="pb-strip__cell"><span>件数费（元）</span><b data-field="piece_fee"></b><small><span data-field="pieces"></span> 件 × {{ rates.piece }} 元</small></div>
+      <div class="pb-strip__cell"><span>开单费（元）</span><b data-field="order_fee"></b><small><span data-field="orders"></span> 单 × {{ rates.order }} 元</small></div>
+      <div class="pb-strip__cell"><span>重量费（元）</span><b data-field="weight_fee"></b><small><span data-field="weight"></span> 公斤 × {{ rates.weight }} 元</small></div>
+    </div>
+    <div data-xx-warning hidden role="alert"></div>
+    <div class="pb-table-wrap pb-table-wrap--scroll" data-scroll-label="新湘对账运单明细" hidden>
+      <table class="pb-table" aria-label="运单明细">
+        <thead><tr>{% for field in columns %}<th scope="col">{{ field }}</th>{% endfor %}</tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div data-xx-message>
+      <div class="pb-empty"><b>选择寄件日期后点击“查询”</b><span>所选期间的运单将合并为一张结账单。</span></div>
+    </div>
+    <p class="pb-note">按运单编号计单，每单只计一次。各项费用按所选期间汇总，最终结账金额四舍五入到分。到付款仅供核对。</p>
+  </section>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/finance_xinxiang.js?v=20261226-3"></script>{% endblock %}

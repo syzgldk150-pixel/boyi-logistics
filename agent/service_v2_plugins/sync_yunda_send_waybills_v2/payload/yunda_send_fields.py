@@ -60,7 +60,7 @@ def receipt_text(value: object) -> str:
     raise ValueError("Yunda send receipt flag is invalid")
 
 
-def normalize_record(
+def normalize_fields(
     row: Mapping[str, object], detail: Mapping[str, object],
     original: Mapping[str, object], renderer: Mapping[str, object], *,
     target_date: str | date, source: str = "send_waybill",
@@ -127,6 +127,17 @@ def normalize_record(
     }
     if tuple(record) != FIELD_NAMES:
         raise ValueError("Yunda send normalized field order drifted")
+    return record
+
+
+def normalize_record(
+    row: Mapping[str, object], detail: Mapping[str, object],
+    original: Mapping[str, object], renderer: Mapping[str, object], *,
+    target_date: str | date, source: str = "send_waybill",
+) -> dict[str, str]:
+    # Only publication to the waybill store needs a signing state. A bill can
+    # already be reconciled before a new special-line shipment has any scans.
+    record = normalize_fields(row, detail, original, renderer, target_date=target_date, source=source)
     record["scan_status"] = text(first(detail.get("Scan_Description"), row.get("Scan_Description")))
     if source == "special_line":
         flags = detail.get("Scan_Flag_Keys")

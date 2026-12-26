@@ -4,7 +4,7 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 账套, 业务数据导入, 连接器, 凭证, 科目余额表, 明细账, Decimal]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_books.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-12-21
+updated: 2026-12-26
 ---
 
 # 财务模块（复式记账总账）
@@ -20,7 +20,7 @@ Agent 的经营查询和派件账单共用按事务借还连接的财务仓储�
 - 后台以人员的财务模块权限为第一层检查，再按账套和岗位授权。超级管理员管理公司、成员、科目及启用月。会计复核和制证，归集、分配和改派还要业务分配权。开单员只做本账套的开单登记和查阅，出纳负责登记和资金对账。只读岗位不能写账，工资和资产还需核对专项授权。归档账套只可查阅和导出。
 - 除账套管理和共享业务入口外，Console 通过 `X-Finance-Book` 或 `book_id` 指定账套，两者同时提供时必须一致。服务端核验成员、权限及归档状态。本文接口表中的 `finance:view` 和 `finance:operate` 仅表示后台模块权限，不能替代账套授权。实现见 `shared/identity_routes.py`、`console/services/finance_workbench.py` 和 `shared/finance/books.py`。
 - 飞书、微信与 AI 助手按[机器人权限及会话范围](../../docs/identity_and_unified_chat.md)区分“财务数据”和“财务采集”。对话只在唯一授权的已启用、未归档账套内查询，不合并多家公司。
-- `console/navigation.py` 将财务入口分为账套管理、财务账簿、开单确认、出纳日记账、资金对账、工资管理、固定资产、融辉对账单、韵达对账单、百世对账单和派件账单。
+- `console/navigation.py` 将财务入口分为账套管理、财务账簿、开单确认、出纳日记账、资金对账、工资管理、固定资产、融辉对账单、韵达对账单、新湘对账、百世对账单和派件账单。
 - `/modules/finance` 是“财务账簿”，在 `console/static/finance_books.js` 中按做账、查账、财务报表、期末处理、账套设置分组。做账包含凭证、业务数据导入、接货及发货费用和往来核销。其他财务子菜单有各自入口。
 
 ### 迁移与兼容
@@ -39,6 +39,18 @@ Agent 的经营查询和派件账单共用按事务借还连接的财务仓储�
 - 韵达：快运预付款系统 → 交易明细及汇总查询（交易汇总查询 → 按天 → 交易明细，下钻参数按平台列的跳转定义取自所点行）；分部预付款 → 账户余额(二级网点)，点账号进入该分部的交易汇总，再可下钻。下钻参数名只接受已核实的条件字段，未知参数明确停止。
 - 金额与字段原样返回（小数保留平台原文），平台合计行（融辉 totalInfo、韵达收入/支出/收支差）原样显示；页面可导出当前表格 CSV。读取失败时明确报告，不能展示上次结果冒充本次数据。
 - 接口核实记录见 `../tms_docs/prepayment_bills_capture.md`；回归见 `../tests/test_platform_prepay_bills.py` 与 `../../console/tests/test_finance_platform_bills.py`。
+
+## 新湘对账
+
+在「财务模块 → 新湘对账」选择寄件起止日期，点击「查询」。系统按天读取韵达寄件运单和寄件填仓，合并区间内两位指定取件员的明细。起止日期均计入。页面顶部列出录单运费、件数费、开单费、重量费和结账总额。核对后可选择「导出 Excel」或「导出 PDF」。Excel 将整期明细放在同一张工作表，运单编号和电话按文本保存。PDF 使用 A3 横向排版，每页重复日期、整期汇总、表头和页码。遇到 PDF 无法完整显示的字符或超长明细，页面会提示改用 Excel。
+
+这是共享的只读业务入口。拥有财务查看权限的后台用户可查看及下载，包括收寄双方电话。查询不改动运单库，不发布飞书或 NAS 文件，不创建账套记录、凭证或付款。原有「韵达对账单」继续查询预付款流水。
+
+- **单据来源**　Agent 只读接口 `xinxiang-reconciliation` 绑定当前唯一默认通用韵达账号。普通寄件列表的 `Package_By_Code` 显示取件员姓名，入选运单须和编辑详情的 `Package_By_Name` 一致。填仓按寄件网点查单，逐票读取填仓编辑详情确认姓名。填仓成功返回零票时，继续计算普通寄件。
+- **计费规则**　普通寄件和填仓的编辑页均以 `price.Total` 显示每单总金额。列表 `Total_Cost_Money` 未被遮蔽时逐单核对。客户运费、实收总金额和到付款不另行计费。整期按运单编号去重，计入一次录单成本，再加按总件数、不同单号数和结算重量合计计算的费用。取件员范围、费率、列序与计算在 `shared/xinxiang_reconciliation.py` 集中维护，使用十进制金额，只对最终合计四舍五入到分。
+- **完整性**　逐页核对票数及单号，校验寄件日期、取件员、数量和成本。某天读取失败、账号变更或运单归属不明时，页面提示原因并停止出具总额和文件，已核实的明细仍可预览。成功查询无匹配记录时显示“无数据”。零值保留。
+- **查询与导出**　`GET /finance/xinxiang/query` 发起查询，`progress` 读取进度和结果，`export` 按同一次预览生成 Excel（默认或 `format=xlsx`）或 PDF（`format=pdf`）。查询编号绑定当前管理员。每人保留最近一次预览，完成后连续 30 分钟未访问即失效。服务切换或预览过期后需重新查询。正在读取时长时间离开页面，将在下一日读取前停止。
+- **验证**　见 `agent/tests/test_xinxiang_source.py`、`agent/tests/test_xinxiang_business.py`、`tests/test_xinxiang_reconciliation.py`、`console/tests/test_finance_xinxiang.py` 及 `console/tests/test_finance_xinxiang_browser.py`。
 
 ## 派件账单（邵阳大祥S站，2026-11-24）
 
