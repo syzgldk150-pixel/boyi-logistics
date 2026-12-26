@@ -5,6 +5,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Any
 
+from console.services.page_tools import Post
 
 _ROUTE_PREFIX = "/waybill-entry/extensions/"
 
@@ -37,7 +38,7 @@ def handle_post(
             "录单扩展路径不存在。",
         )
         return True
-    app._handle_waybill_entry_extension_invoke(
+    Post.waybill_entry_extension_invoke(app,
         handler,
         slot=parts[0],
         handle=parts[1],

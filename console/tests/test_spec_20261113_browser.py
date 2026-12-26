@@ -127,6 +127,7 @@ def test_signed_tracking_shows_sign_block_and_viewer(app, browser):
         page.goto(f"{ORIGIN}/tracking")
         page.fill("#trackingInput", "R900000003")
         page.click("#searchBtn")
+        page.locator("#shipmentRoutes tbody tr.is-latest").wait_for()
         # 扫描轨迹: newest scan on top.
         assert page.locator("#shipmentRoutes tbody tr td:nth-child(2)").all_inner_texts()[:2] == ["2026-01-02 10:16:19最新", "2026-01-01 08:00:00"]
         page.locator('[data-shipment-tab="details"]').click()
@@ -273,6 +274,7 @@ def test_unsigned_tracking_has_no_sign_block(app, browser):
         page.goto(f"{ORIGIN}/tracking")
         page.fill("#trackingInput", "900000004")
         page.click("#searchBtn")
+        page.locator("#shipmentRoutes tbody tr.is-latest").wait_for()
         assert page.locator("#shipmentRoutes tbody tr td:first-child").all_inner_texts() == ["2026-01-02 10:00:00最新", "无数据"]
         page.locator('[data-shipment-tab="details"]').click()
         page.locator(".shipment-details").wait_for()

@@ -54,9 +54,9 @@
     return `${negative ? "-" : ""}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
   }
   function sum(values) {
-    const list = values.filter(isNumber);
-    const scale = scaleOf(list);
-    return fromUnits(list.reduce((total, value) => total + toUnits(value, scale), 0n), scale);
+    if (!values.every(isNumber)) throw new Error("结算金额缺失或格式异常，无法计算合计。");
+    const scale = scaleOf(values);
+    return fromUnits(values.reduce((total, value) => total + toUnits(value, scale), 0n), scale);
   }
   function money(value, { sign = false } = {}) {
     const raw = text(value).trim();
@@ -384,37 +384,53 @@
   }
 
   // -- 融辉 统计查询: one row per 结算类型 with 笔数 / 合计 / 占比 / 最近结算日 (spec ㉓a) ------------------
-  function ronghuiGroups() {
-    const rows = result.rows || [];
-    const amountField = (result.columns || []).find((column) => /金额/.test(column.title))?.field || "BALANCE_CUR_MONEY";
-    const counts = new Map((result.groups || []).map((group) => [`${group.center_code}|${group.site_code}|${group.balance_type}`, group]));
+  function ronghuiGroups(amountField) {
+    const counts = new Map();
+    for (const group of result.groups || []) {
+      const key = JSON.stringify([group.center_code, group.site_code, group.balance_type]);
+      counts.set(key, counts.has(key) ? null : group);
+    }
     const byType = new Map();
-    rows.forEach((row) => {
-      const type = text(row.BALANCE_TYPE).trim();
-      if (!type) return;
-      const key = `${text(row.CENTER_NAME_CODE)}|${text(row.SITE_NAME_CODE)}|${type}`;
+    result.rows.forEach((row) => {
+      const type = typeof row?.BALANCE_TYPE === "string" ? row.BALANCE_TYPE.trim() : "";
+      if (!type) throw new Error("结算类型缺失，无法汇总金额。");
+      const key = JSON.stringify([text(row.CENTER_NAME_CODE), text(row.SITE_NAME_CODE), type]);
       const item = byType.get(type) || { type, amounts: [], groups: [], targets: [] };
-      item.amounts.push(text(row[amountField]));
+      item.amounts.push(text(row[amountField]).trim());
       if (!item.targets.some((target) => target.key === key)) {
         item.targets.push({ key, center_code: text(row.CENTER_NAME_CODE), site_code: text(row.SITE_NAME_CODE), balance_type: type });
-        if (counts.has(key)) item.groups.push(counts.get(key));
+        if (counts.get(key)) item.groups.push(counts.get(key));
       }
       byType.set(type, item);
     });
     return [...byType.values()].map((item) => {
       const dates = item.groups.map((group) => group.latest_date).filter(Boolean);
       const known = item.groups.length === item.targets.length;
+      const counted = known && item.groups.every((group) => Number.isSafeInteger(group.count) && group.count >= 0);
       return {
         type: item.type, amount: sum(item.amounts), targets: item.targets,
-        count: known ? item.groups.reduce((total, group) => total + Number(group.count || 0), 0) : null,
-        latest: dates.length && item.groups.every((group) => group.latest_date) ? dates.sort().at(-1) : null,
-        latestNote: item.groups.map((group) => group.latest_note).find(Boolean) || "",
+        count: counted ? item.groups.reduce((total, group) => total + group.count, 0) : null,
+        latest: known && dates.length === item.groups.length ? dates.sort().at(-1) : null,
+        latestNote: known ? item.groups.map((group) => group.latest_note).find(Boolean) || "" : "网点明细缺失或重复，无法核对。",
       };
     });
   }
 
   function renderRonghuiSummary() {
-    const groups = ronghuiGroups();
+    if (!Array.isArray(result.rows) || result.rows.length !== result.total) {
+      throw new Error("结算记录与平台返回的总条数不一致，无法汇总。");
+    }
+    if (!result.rows.length) {
+      stateBlock("empty", "该区间没有结算记录", `可以放宽日期区间（最多 ${maxSpan} 天）或换一个日期口径后再查。`);
+      renderContext(sourceContext());
+      return;
+    }
+    const columns = result.columns || [];
+    const amounts = columns.filter((column) => /金额/.test(column.title));
+    const amount = columns.find((column) => column.field === "BALANCE_CUR_MONEY") ||
+      (amounts.length === 1 ? amounts[0] : null);
+    if (!amount?.field) throw new Error("无法确定结算金额列，请核对平台表头。");
+    const groups = ronghuiGroups(amount.field);
     const net = sum(groups.map((group) => group.amount));
     const income = sum(groups.filter((group) => !negative(group.amount)).map((group) => group.amount));
     const deduction = sum(groups.filter((group) => negative(group.amount)).map((group) => group.amount));
@@ -425,7 +441,7 @@
     // Column titles come from the platform page; 笔数 and 最近结算日期 are the drill-down's total and its 结算日期.
     const titleOf = (pattern, fallback) => (result.columns || []).find((column) => pattern.test(column.title))?.title || fallback;
     const typeTitle = titleOf(/结算类型/, "结算类型");
-    const amountTitle = titleOf(/金额/, "结算金额");
+    const amountTitle = amount.title || "结算金额";
     renderContext([...sourceContext(), ...constants.map((column) => [column.title, text(result.rows[0][column.field])])]);
     renderStrip([
       { label: "结算净额", value: money(net), tone: negative(net) ? "expense" : "" },
@@ -434,41 +450,75 @@
       { label: "结算笔数", value: counts === null ? "—" : `${counts.toLocaleString("zh-CN")} 笔` },
     ]);
     lastColumns = [typeTitle, "笔数", amountTitle, "占比", "最近结算日期", "明细"];
-    if (!groups.length) {
-      els.body.innerHTML = `<div class="pb-empty"><b>该区间没有结算记录</b><span>可以放宽日期区间（最多 ${maxSpan} 天）或换一个日期口径后再查。</span></div>`;
-      els.pager.hidden = true;
-      return;
-    }
     // 结算类型只有几行，一屏放得下：不分页，页脚写「共 N 条 · X 个结算类型 / 已全部显示」（㉓a）。
-    const visible = groups;
-    const ratio = (group) => {
-      if (!absTotal) return 0;
+    const visible = groups.map((group) => {
+      if (!absTotal) return { ...group, share: null, shareText: "" };
       const units = toUnits(group.amount, scale);
-      return Number(((units < 0n ? -units : units) * 10000n) / absTotal) / 100;
-    };
+      // 按金额的最小单位直接四舍五入到千分位，避免先截断、再用浮点数舍入一次。
+      const absolute = units < 0n ? -units : units;
+      const share = Number((absolute * 1000n + absTotal / 2n) / absTotal) / 10;
+      return { ...group, share, shareText: `${share.toFixed(1)}%` };
+    });
     els.body.innerHTML = `<div class="pb-table-wrap"><table class="pb-table pb-table--summary">
       <colgroup><col style="width:19.96%"><col style="width:9.60%"><col style="width:17.14%"><col style="width:23.73%"><col style="width:15.25%"><col style="width:14.32%"></colgroup>
       <thead><tr><th scope="col">${escapeHtml(typeTitle)}</th><th scope="col" class="num">笔数</th><th scope="col" class="num">${escapeHtml(amountTitle)}</th><th scope="col">占比</th><th scope="col">最近结算日期</th><th scope="col" class="num">明细</th></tr></thead>
       <tbody>${visible.map((group, index) => {
-        const share = ratio(group);
+        const { share, shareText } = group;
         return `<tr class="pb-row--link" data-group="${index}">
-          <td>${escapeHtml(group.type)}</td><td class="num">${group.count === null ? '<span class="pb-null">—</span>' : group.count.toLocaleString("zh-CN")}</td>
+          <td>${escapeHtml(group.type)}</td><td class="num">${group.count === null ? '<span class="pb-null" title="网点明细缺失、重复或笔数无效">—</span>' : group.count.toLocaleString("zh-CN")}</td>
           <td class="num" data-tone="${negative(group.amount) ? "expense" : ""}">${escapeHtml(money(group.amount))}</td>
-          <td><span class="pb-share"><span class="pb-share__track"><span style="width:${Math.min(100, share)}%"></span></span><small>${share.toFixed(1)}%</small></span></td>
+          <td>${share === null ? '<span class="pb-null" title="结算金额均为零">—</span>' :
+            `<span class="pb-share"><span class="pb-share__track"><span style="width:${share}%"></span></span><small>${shareText}</small></span>`}</td>
           <td class="pb-cell--time">${group.latest ? escapeHtml(group.latest) : `<span class="pb-null" title="${escapeHtml(group.latestNote)}">—</span>`}</td>
-          <td class="num"><button type="button" class="pb-link">查看明细 ›</button></td></tr>`;
+          <td class="num"><button type="button" class="pb-link" ${group.targets.length > 1 ? 'aria-expanded="false"' : ""}>${group.targets.length > 1 ? "选择网点" : "查看明细 ›"}</button></td></tr>`;
       }).join("")}</tbody>
       <tfoot><tr><th scope="row">合计</th><td class="num">${counts === null ? "—" : counts.toLocaleString("zh-CN")}</td>
         <td class="num" data-tone="${negative(net) ? "expense" : ""}">${escapeHtml(money(net))}</td><td>${absTotal ? "100.0%" : "—"}</td><td><span class="pb-null">—</span></td><td></td></tr></tfoot>
       </table></div>`;
     els.body.querySelector("tbody").onclick = (event) => {
       const tr = event.target.closest("tr[data-group]");
-      if (tr) ronghuiDrill(groups[Number(tr.dataset.group)]);
+      if (!tr) return;
+      const group = groups[Number(tr.dataset.group)];
+      if (group.targets.length === 1) return ronghuiDrill(group, group.targets[0]);
+      const trigger = tr.querySelector("button");
+      if (trigger.getAttribute("aria-expanded") === "true") {
+        tr.nextElementSibling.remove();
+        trigger.setAttribute("aria-expanded", "false");
+        return;
+      }
+      // 同一费用类型可能包含不同中心和网点。保留合计，让用户指定要查的明细。
+      const choice = document.createElement("tr");
+      const cell = choice.insertCell();
+      cell.colSpan = tr.cells.length;
+      const options = document.createElement("div");
+      options.className = "pb-summary-targets";
+      options.setAttribute("role", "group");
+      options.setAttribute("aria-label", `${group.type} · 选择明细网点`);
+      for (const target of group.targets) {
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.className = "ghost-btn";
+        pick.textContent = `中心 ${target.center_code || "缺失"} · 网点 ${target.site_code || "缺失"}`;
+        pick.disabled = !target.center_code || !target.site_code;
+        pick.onclick = () => ronghuiDrill(group, target);
+        options.append(pick);
+      }
+      options.onkeydown = (key) => {
+        if (key.key !== "Escape" || key.isComposing || key.defaultPrevented) return;
+        key.preventDefault();
+        choice.remove();
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.focus();
+      };
+      cell.append(options);
+      tr.after(choice);
+      trigger.setAttribute("aria-expanded", "true");
+      options.querySelector("button:enabled")?.focus();
     };
     renderFooter(0, 0);
     els.total.textContent = `${counts === null ? "" : `共 ${counts.toLocaleString("zh-CN")} 条 · `}${groups.length} 个结算类型`;
     exportRows = { header: [typeTitle, "笔数", amountTitle, "占比", "最近结算日期"],
-      rows: groups.map((group) => [group.type, group.count ?? "", group.amount, `${ratio(group).toFixed(1)}%`, group.latest || ""]) };
+      rows: visible.map((group) => [group.type, group.count ?? "", group.amount, group.shareText, group.latest || ""]) };
     els.exportBtn.disabled = false;
   }
 
@@ -596,9 +646,9 @@
     els.trail.append(back, path);
   }
 
-  function ronghuiDrill(group) {
-    const target = group.targets[0];
-    const state = { action: "summary_detail", page: 1, label: `${VIEW_TITLES.summary_detail}：${group.type}`,
+  function ronghuiDrill(group, target) {
+    const scope = group.targets.length > 1 ? ` · 中心 ${target.center_code} · 网点 ${target.site_code}` : "";
+    const state = { action: "summary_detail", page: 1, label: `${VIEW_TITLES.summary_detail}：${group.type}${scope}`,
       params: { ...current.params, action: "summary_detail", page_size: els.pageSize.value,
         center_code: target.center_code, site_code: target.site_code, balance_type: target.balance_type } };
     trail.push(current);

@@ -711,3 +711,44 @@ def test_each_package_rejects_the_other_projects_site_before_a_host_call(
         )
 
     assert calls == []
+
+
+@pytest.mark.parametrize("plugin_id", tuple(PACKAGES))
+@pytest.mark.parametrize("entrypoint", ("console", "scheduler"))
+def test_legacy_clock_zip_renders_both_write_proofs_through_host_mcp(tmp_path, plugin_id, entrypoint):
+    """Real ZIP and Unix socket. No login or production browser is involved."""
+    from agent.automation_plugins.connector_registry import ConnectorRegistry
+    from agent.automation_plugins.core_adapter import CoreBrokerInvocationContext
+    from shared.mcp_execution import active_tools
+    from tests.service_v2_production_protocol_support import PackagedConnectorHost
+
+    args = _arguments(PACKAGES[plugin_id]["site"])
+    simulated_platform, calls = _successful_broker(args)
+    tools = []
+
+    def reviewed(context, params):
+        tools.append(active_tools())
+        assert context.account_ids == ("local-operator",)
+        assert context.operation == "browser.invoke"
+        assert context.role == "account_id"
+        if context.action == "ronghui.clock.submit":
+            context.mark_write_started()
+        return simulated_platform(context.operation, action=context.action, role=context.role, arguments=params)
+
+    context = CoreBrokerInvocationContext(
+        automation_id="isolated-clock", plugin_version="1.0.0", tool_name=plugin_id,
+        operation="service.invoke", action="run", role="__system__",
+        account_bindings={"operator": ("local-operator",)},
+    )
+    actions = ("ronghui.clock.precheck", "ronghui.clock.submit", "ronghui.clock.verify")
+    host = PackagedConnectorHost(
+        tmp_path, plugin_id, ConnectorRegistry(), context,
+        reviewed_handlers={("browser.invoke", action): reviewed for action in actions},
+    )
+    result = host.execute(args, entrypoint=entrypoint, operation="run")
+    assert result["status"] == "SUCCESS", result
+    expected = [*actions, *actions[1:]]
+    assert [entry["action"] for entry in calls] == expected
+    assert tools == [("host.browser.session." + action,) for action in expected]
+    assert sum(row["write_started"] for row in host.observations) == 2
+    assert host.verified_outcome.accepted

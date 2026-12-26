@@ -102,6 +102,7 @@ AUTOMATION_CATALOG_FRESH_SECONDS = 60.0
 # still retiring its old generation for a few seconds) must not pin that
 # transient "synchronizing" state on the page for a full minute.
 AUTOMATION_CATALOG_TRANSITION_FRESH_SECONDS = 5.0
+AUTOMATION_CATALOG_CHANGED = "插件目录已变化，请刷新后继续。"
 AUTOMATION_CATALOG_TRANSITION_STATES = frozenset({"PREPARING", "READY_TO_COMMIT", "DRAINING", "DISPOSING"})
 AUTOMATION_CATALOG_SNAPSHOT_MAX_AGE_SECONDS = 12 * 3600.0
 
@@ -223,7 +224,7 @@ class AutomationProjectsServiceMixin(AutomationPluginManagementServiceMixin, Aut
                     # A known mutation invalidates the caller's response too,
                     # not just the stored cache. Never render a removed instance
                     # from the old in-flight request after an uninstall.
-                    result = ([], [], [], frozenset(), "插件目录已变化，请刷新后继续。", result[5])
+                    result = ([], [], [], frozenset(), AUTOMATION_CATALOG_CHANGED, result[5])
                 elif live:
                     # A live read supersedes any earlier short-lived projection,
                     # including a previously successful list after permission loss.

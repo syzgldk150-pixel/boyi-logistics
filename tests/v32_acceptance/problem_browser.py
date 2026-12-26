@@ -45,7 +45,13 @@ class ProblemBrowser:
 
     def open(self):
         self.page.goto(self.console.url + '/automations', wait_until='domcontentloaded')
-        self.page.wait_for_function("document.documentElement.dataset.pluginConfigurationDelegated === 'true'")
+        # Navigation replaces the loading shell. Wait for both scripts on the active
+        # page, not a document-level flag that could survive a tab switch.
+        self.page.locator(
+            '.main-content:not([hidden])[data-automation-initialized="true"] '
+            '[data-management-module="automation"][data-approval-initialized="true"]:not([inert])'
+            ' [data-plugin-instance]'
+        ).first.wait_for(state="visible")
 
     def preview(self, automation_id, *, expected_codes):
         self.open()

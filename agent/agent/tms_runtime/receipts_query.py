@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
+from agent.tms_runtime.mcp_contracts import RECEIPT_KEYS
 from agent.tms_runtime.account_manager import resolve_account_params
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.direct_execution import call_blocking
@@ -19,9 +20,7 @@ from shared.waybill_codes import is_child_like_tracking
 
 
 def query_receipts(params: dict[str, Any], *, read_source_boundary=None) -> dict[str, Any]:
-    allowed = {"platform", "direction", "date_from", "date_to", "q", "receipt_status",
-               "date_type", "code_type", "page", "page_size", "audit_status", "photo_status", "exact_waybill_no"}
-    if set(params) - allowed:
+    if set(params) - RECEIPT_KEYS:
         raise DirectBusinessError("INVALID_RECEIPT_QUERY", "回单查询包含未开放字段。")
     platform, direction = params.get("platform", "all"), params.get("direction", "send")
     if platform not in {"all", "ronghui", "yunda"} or direction not in {"send", "receive"}:

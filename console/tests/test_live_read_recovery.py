@@ -51,7 +51,24 @@ def test_automation_shell_does_no_database_or_catalog_work_and_errors_are_distin
     app._load_automation_plugin_catalog = Mock()
     app._send_json = Mock()
     app._render_automations(handler, {})
-    assert "data-automation-loading" in app._send_html.call_args.args[1]
+    cold = app._send_html.call_args.args[1]
+    assert "data-automation-loading" in cold
+    loader = (Path(__file__).resolve().parents[1] / "static" / "automation_loading.js").read_text(encoding="utf-8")
+    assert "</script" not in loader.lower()
+    assert cold.count(f"<script data-initial-list>{loader}</script>") == 1
+    assert cold.index("data-initial-list") < cold.index('rel="stylesheet"')
+    assert "/static/automation_loading.js" not in cold
+    handler.headers["X-Requested-With"] = "ConsolePartialNavigation"
+    app._render_automations(handler, {})
+    partial = app._send_html.call_args.args[1]
+    assert 'src="/static/automation_loading.js?' in partial and "data-initial-list" not in partial
+    handler.headers.pop("X-Requested-With")
+    for page in ("automations", "automation_accounts", "customer_service"):
+        shell = app.template_env.get_template("automation_loading.html").render(
+            app_title="离线测试", settings={}, current_extension_page=lambda: page,
+        )
+        assert "data-page-extensions" not in shell
+        assert "/static/page_extensions.js" not in shell
     app.repository.list_scheduled_tasks.assert_not_called()
     app._load_automation_plugin_catalog.assert_not_called()
     handler.headers["X-Boyi-Automation-List"] = "1"
@@ -64,10 +81,29 @@ def test_automation_shell_does_no_database_or_catalog_work_and_errors_are_distin
     app._render_automations(handler, {})
     assert app._send_json.call_args.args[2]["error_code"] == "CATALOG_UNAVAILABLE"
     assert app._send_json.call_args.args[2]["retryable"]
+    from console.services.automation_projects import AUTOMATION_CATALOG_CHANGED
+
+    def changed(*args, **kwargs):
+        handler.catalog_http_status = changed.status
+        return ([], [], [], frozenset(), AUTOMATION_CATALOG_CHANGED, False)
+
+    app._load_automation_plugin_catalog.side_effect = changed
+    for upstream, expected in ((200, 503), (403, 403), (401, 401)):
+        changed.status = upstream
+        app._render_automations(handler, {})
+        _, status, result = app._send_json.call_args.args
+        assert status == expected
+        assert result["retryable"] is (expected == 503)
+        assert result["error_code"] == ("CATALOG_CHANGED" if expected == 503 else "CATALOG_ACCESS_DENIED")
 
 
-def test_catalog_recovers_in_place_without_zero_or_writes(app, browser):
-    shell = app.template_env.get_template("automation_loading.html").render(app_title="离线验收", settings={})
+@pytest.mark.parametrize("partial", [True, False])
+def test_catalog_recovers_in_place_without_zero_or_writes(app, browser, partial):
+    headers = {"Accept": "text/html"}
+    if partial:
+        headers["X-Requested-With"] = "ConsolePartialNavigation"
+    app._render_automations(SimpleNamespace(headers=headers, command="GET", current_admin_user=None), {})
+    shell = app._send_html.call_args.args[1]
     ready = render_automation(app, [])
     reads, writes, errors = [], [], []
 

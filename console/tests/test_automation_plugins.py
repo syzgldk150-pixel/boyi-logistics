@@ -339,6 +339,18 @@ class AutomationPluginCatalogTests(unittest.TestCase):
                 self.assertTrue(instance["disable_allowed"])
                 self.assertTrue(instance["menu_actions_allowed"])
 
+    def test_configuration_alone_does_not_look_like_a_missing_provider(self):
+        for extra, expected in (([], "NEEDS_CONFIGURATION"), ([{"code": "MISSING_PROVIDER"}], "BLOCKED_DEPENDENCY")):
+            with self.subTest(extra=extra):
+                payload = _catalog_payload()
+                item = payload["instances"][0]
+                item["reconcile_state"] = "WAITING_COEFFECTS"
+                item["blocking_reasons"] = [{"code": "CONFIGURATION_INCOMPLETE"}, *extra]
+                _, instances, _ = normalize_automation_plugin_catalog(payload)
+                self.assertEqual(expected, instances[0]["state"])
+                self.assertTrue(instances[0]["blocked"])
+                self.assertFalse(instances[0]["enable_allowed"])
+
     def test_waiting_only_for_accounts_names_the_account_step(self):
         # 2026-12-03：新装插件只差选账号时卡片显示“依赖阻断”，用户看不懂。
         for bindings, state, label in (

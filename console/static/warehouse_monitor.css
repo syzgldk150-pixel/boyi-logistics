@@ -221,3 +221,84 @@
 .wm-day-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .wm-day-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-label); color: var(--text-secondary); }
 .wm-day-field input { min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); font: inherit; color: var(--text); background: var(--surface); }
+
+/* The overlay is present only while its signed plugin generation is active. */
+.warehouse-monitor-main .page-extensions { margin-top: 12px; }
+.warehouse-monitor-main.pe-tracking :is([data-wm-result], [data-wm-empty]) { display: none; }
+.wt-title h2 { margin: 0; font-size: var(--fs-section); font-weight: 600; color: var(--text-primary); }
+.wt-title p, .wt-empty p, .wt-evidence p { margin: 4px 0 0; }
+.wt-heading, .wt-tools, .wt-state, .wt-event { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wt-heading { justify-content: space-between; margin-bottom: 12px; gap: 12px; }
+.wt-filters { display: flex; align-items: stretch; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.wt-filter, .wt-copy {
+  font: inherit;
+  background: transparent;
+  padding: 4px 10px;
+  min-height: 32px;
+  border-radius: var(--radius-md);
+  border: 0;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.wt-filter[aria-pressed="true"] { color: var(--text-primary); background: var(--bg-selected); font-weight: 500; }
+.wt-filter:focus-visible, .wt-filter:hover, .wt-copy:hover { color: var(--text-primary); background: var(--bg-subtle); }
+.wt-notice { margin: 0 0 12px; color: var(--text-secondary); font-size: var(--fs-caption); }
+.wt-notice.is-warning { color: var(--status-warn-text); }
+.wt-empty { padding: 32px 8px; text-align: center; }
+.wt-empty b { font-weight: 500; }
+.wt-row, .wt-extra { border-top: 1px solid var(--line-row); }
+.wt-summary {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.2fr) minmax(146px, 1fr) minmax(172px, 1fr) auto;
+  align-items: center;
+  min-height: 58px;
+  padding: 10px 4px;
+  gap: 12px;
+  list-style: none;
+  cursor: pointer;
+}
+.wt-summary::-webkit-details-marker { display: none; }
+.wt-summary:hover { background: var(--bg-subtle); }
+.wt-code, .wt-place, .wt-event-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.wt-code b, .wt-place b, .wt-event b { font-weight: 500; color: var(--text-primary); }
+.wt-code b, .wt-event-info, .wt-place { font-variant-numeric: tabular-nums; }
+.wt-state { gap: 5px; }
+.wt-alert, .wt-label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding-inline: 7px;
+  border-radius: 4px;
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+.wt-alert { color: var(--status-warn-text); background: var(--status-warn-soft); }
+.wt-reveal { color: var(--text-secondary); font-size: var(--fs-caption); }
+.wt-row[open] .wt-open, .wt-row:not([open]) .wt-close { display: none; }
+.wt-evidence { margin: 0 0 12px; background: var(--bg-subtle); padding: 12px 16px; border-radius: 10px; }
+.wt-evidence .wt-reason { margin-top: 0; color: var(--text-primary); }
+.wt-events { margin: 8px 0 0; padding: 0; list-style: none; }
+.wt-event { padding: 10px 0; }
+.wt-event + .wt-event { border-top: 1px solid var(--line-default); }
+.wt-event-info { flex: 1 1 204px; }
+.wt-copy { padding-inline: 6px; font-size: var(--fs-caption); }
+.wt-extra > summary { min-height: 44px; padding: 12px 4px; color: var(--text-secondary); cursor: pointer; }
+.wt-extra .wt-events { margin: 0 0 8px; padding-inline: 16px; }
+@media (max-width: 1020px) {
+  .wt-summary { grid-template-columns: minmax(0, 1fr) auto; gap: 7px 12px; }
+  .wt-state, .wt-reveal { justify-self: end; }
+}
+@media (max-width: 640px) {
+  .wt-heading { gap: 8px; }
+  .wt-tools, .wt-filters { width: 100%; gap: 4px; }
+  .wt-filter { font-size: var(--fs-caption); min-height: 40px; padding-inline: 6px; flex: 1 0 auto; }
+  .wt-summary { padding: 12px 0; gap: 8px; grid-template-columns: minmax(0, 1fr) auto; }
+  .wt-code, .wt-place { grid-column: 1 / -1; }
+  .wt-state { grid-row: 3; justify-self: start; }
+  .wt-reveal { grid-row: 3; }
+  .wt-evidence { padding: 12px; }
+  .wt-event-info { flex-basis: 100%; }
+  .wt-event .ghost-btn, .wt-copy { min-height: 40px; }
+  .wt-extra .wt-events { padding-inline: 0; }
+}

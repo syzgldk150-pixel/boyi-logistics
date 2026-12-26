@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from console.services.page_tools import Get, Post
+
 _GET = {
     "/finance/settings": "settings",
     "/finance/accounts": "accounts",
@@ -135,8 +137,7 @@ def handle_post(app, handler, path, _raw_path, _query):
 
 
 def _route(app,handler,path,raw,query,write):
-    from console.services.finance_workbench import dispatch
-    from console.services.finance_pickups import dispatch_pickups
+    from console.services import finance_pickups, finance_workbench
     from shared.finance import FinanceError, FinanceValidationError
     if not path.startswith(("/finance/","/modules/finance")):
         return False
@@ -148,10 +149,14 @@ def _route(app,handler,path,raw,query,write):
             if len(values)!=1 or handler.headers.get("X-Finance-Book",values[0])!=values[0]:
                 raise FinanceValidationError("账套标识不一致。")
             handler.finance_book_id=values[0]
-        if dispatch_pickups(app,handler,path,query,write=write):
-            return True
-        if dispatch(app,handler,path,query,write=write):
-            return True
+        if finance_pickups.matches(path, write=write):
+            if write:
+                return Post.finance_pickups(app, handler, path, query)
+            return Get.finance_pickups(app, handler, path, query)
+        if finance_workbench.matches(path, write=write):
+            if write:
+                return Post.finance_workbench(app, handler, path, query)
+            return Get.finance_workbench(app, handler, path, query)
         return (_post if write else _get)(app,handler,path,raw,query)
     except FinanceError as exc:
         app._finance_error(handler,exc.http_status,exc.code,exc.message)
@@ -160,66 +165,66 @@ def _route(app,handler,path,raw,query,write):
 
 def _get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
     if path in {"/modules/finance", "/modules/finance/books", "/modules/finance/orders", "/modules/finance/cashier", "/modules/finance/funds", "/modules/finance/payroll", "/modules/finance/assets", "/modules/finance/best-bills"}:
-        app._render_finance(handler, query)
+        Get.render_finance(app, handler, query)
         return True
     if path == "/modules/finance/xinxiang":
-        app._render_xinxiang(handler)
+        Get.render_xinxiang(app, handler)
         return True
     if path in {"/finance/xinxiang/query", "/finance/xinxiang/progress", "/finance/xinxiang/export"}:
-        app._handle_xinxiang(handler, path.rsplit("/", 1)[1], query)
+        Get.xinxiang(app, handler, path.rsplit("/", 1)[1], query)
         return True
     if path in _BILL_PAGES:
-        app._render_platform_bills(handler, _BILL_PAGES[path])
+        Get.render_platform_bills(app, handler, _BILL_PAGES[path])
         return True
     if path == "/modules/finance/delivery-bills":
-        app._render_delivery_bills(handler)
+        Get.render_delivery_bills(app, handler)
         return True
     if path == "/modules/finance/delivery-bills/scan":
-        app._render_delivery_scan(handler)
+        Get.render_delivery_scan(app, handler)
         return True
     if path in _DELIVERY_GET:
-        app._handle_delivery_bills_get(handler, _DELIVERY_GET[path], query)
+        Get.delivery_bills_get(app, handler, _DELIVERY_GET[path], query)
         return True
     match = _DELIVERY_SETTLEMENT.fullmatch(path)
     if match:
-        app._handle_delivery_bills_get(handler, "settlement", query, match.group(1))
+        Get.delivery_bills_get(app, handler, "settlement", query, match.group(1))
         return True
     match = _BILL_QUERY.fullmatch(path)
     if match:
-        app._handle_platform_bills(handler, match.group(1), query)
+        Get.platform_bills(app, handler, match.group(1), query)
         return True
     action = _GET.get(path)
     if action:
-        app._handle_finance_ledger_get(handler, action, query)
+        Get.finance_ledger_get(app, handler, action, query)
         return True
     match = _VOUCHER.fullmatch(path)
     if match:
-        app._handle_finance_ledger_get(handler, "voucher", query, match.group(1))
+        Get.finance_ledger_get(app, handler, "voucher", query, match.group(1))
         return True
     match = _SOURCE_SUB.fullmatch(path)
     if match:
-        app._handle_finance_ledger_get(handler, f"source_{match.group(2)}", query, match.group(1))
+        Get.finance_ledger_get(app, handler, f"source_{match.group(2)}", query, match.group(1))
         return True
     match = _BATCH_LINES.fullmatch(path)
     if match:
-        app._handle_finance_ledger_get(handler, "batch_lines", query, match.group(1))
+        Get.finance_ledger_get(app, handler, "batch_lines", query, match.group(1))
         return True
     match = _CASH_JOURNAL.fullmatch(path)
     if match:
-        app._handle_finance_ledger_get(handler, "cash_journal_entry", query, match.group(1))
+        Get.finance_ledger_get(app, handler, "cash_journal_entry", query, match.group(1))
         return True
     match = _PERIOD.fullmatch(path)
     if match:
-        app._handle_finance_ledger_get(handler, "period_status", query, match.group(1))
+        Get.finance_ledger_get(app, handler, "period_status", query, match.group(1))
         return True
     for pattern, action in ((_ASSET, "asset"), (_ASSET_LEDGER, "asset_ledger")):
         match = pattern.fullmatch(path)
         if match:
-            app._handle_finance_ledger_get(handler, action, query, match.group(1))
+            Get.finance_ledger_get(app, handler, action, query, match.group(1))
             return True
     match = _EXPORT.fullmatch(path)
     if match:
-        app._handle_finance_export(handler, match.group(1), query)
+        Get.finance_export(app, handler, match.group(1), query)
         return True
     return False
 
@@ -227,7 +232,7 @@ def _get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, lis
 def _post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, list[str]]) -> bool:
     match = re.fullmatch(r"/finance/cash-flow/allocations/([1-9][0-9]{0,17})/review", path)
     if match:
-        app._handle_finance_ledger_post(handler, "flow_review", match.group(1))
+        Post.finance_ledger_post(app, handler, "flow_review", match.group(1))
         return True
     simple = {"/finance/query-presets": "save_preset",
               "/finance/daily-checks": "daily_write",
@@ -247,106 +252,106 @@ def _post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, l
               "/finance/payroll/social": "social_items_save", "/finance/payroll/employees": "employee_create",
               "/finance/payroll/sheets": "payroll_create", "/finance/projects": "project_save"}
     if path in simple:
-        app._handle_finance_ledger_post(handler, simple[path])
+        Post.finance_ledger_post(app, handler, simple[path])
         return True
     if path == "/finance/assets/import":
-        app._handle_finance_opening_import(handler, assets=True)
+        Post.finance_opening_import(app, handler, assets=True)
         return True
     if path == "/finance/opening-balances/import":
-        app._handle_finance_opening_import(handler)
+        Post.finance_opening_import(app, handler)
         return True
     match = _VOUCHER_RENUMBER.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "voucher_renumber", match.group(1))
+        Post.finance_ledger_post(app, handler, "voucher_renumber", match.group(1))
         return True
     match = _TEMPLATE_DELETE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "template_delete", match.group(1))
+        Post.finance_ledger_post(app, handler, "template_delete", match.group(1))
         return True
     match = _TRANSFER_TEMPLATE_DELETE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "transfer_template_delete", match.group(1))
+        Post.finance_ledger_post(app, handler, "transfer_template_delete", match.group(1))
         return True
     match = _DELIVERY_POST.fullmatch(path)
     if match:
-        app._handle_delivery_bills_post(handler, match.group(1))
+        Post.delivery_bills_post(app, handler, match.group(1))
         return True
     match = _DELIVERY_RETIRE.fullmatch(path)
     if match:
-        app._handle_delivery_bills_post(handler, "rules/retire", match.group(1))
+        Post.delivery_bills_post(app, handler, "rules/retire", match.group(1))
         return True
     match = _DELIVERY_RULE_UPDATE.fullmatch(path)
     if match:
-        app._handle_delivery_bills_post(handler, f"rules/{match.group(2)}", match.group(1))
+        Post.delivery_bills_post(app, handler, f"rules/{match.group(2)}", match.group(1))
         return True
     match = _DELIVERY_DRIVER.fullmatch(path)
     if match:
-        app._handle_delivery_bills_post(handler, "drivers/update", match.group(1))
+        Post.delivery_bills_post(app, handler, "drivers/update", match.group(1))
         return True
     match = _DELIVERY_SETTLEMENT_ACTION.fullmatch(path)
     if match:
-        app._handle_delivery_bills_post(handler, f"driver-settlements/{match.group(2)}", match.group(1))
+        Post.delivery_bills_post(app, handler, f"driver-settlements/{match.group(2)}", match.group(1))
         return True
     match = _CASH_STATEMENT_FILE.fullmatch(path)
     if match:
-        app._handle_finance_statement_file(handler, match.group(1), match.group(2))
+        Post.finance_statement_file(app, handler, match.group(1), match.group(2))
         return True
     match = _CASH_STATEMENT_PLATFORM.fullmatch(path)
     if match:
-        app._handle_finance_platform_statement(handler, match.group(1), match.group(2))
+        Post.finance_platform_statement(app, handler, match.group(1), match.group(2))
         return True
     match = _CASH_ACCOUNT_ACTION.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, _CASH_ACTIONS[match.group(2)], match.group(1))
+        Post.finance_ledger_post(app, handler, _CASH_ACTIONS[match.group(2)], match.group(1))
         return True
     match = _CASH_JOURNAL_DELETE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "cash_journal_delete", match.group(1))
+        Post.finance_ledger_post(app, handler, "cash_journal_delete", match.group(1))
         return True
     match = _PERIOD_ACTION.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, f"period_{match.group(2)}", match.group(1))
+        Post.finance_ledger_post(app, handler, f"period_{match.group(2)}", match.group(1))
         return True
     match = _PROJECT_DELETE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "project_delete", match.group(1))
+        Post.finance_ledger_post(app, handler, "project_delete", match.group(1))
         return True
     match = _PAYROLL_DELETE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, {"departments": "department_delete", "items": "payroll_item_delete"}[match.group(1)],
+        Post.finance_ledger_post(app, handler, {"departments": "department_delete", "items": "payroll_item_delete"}[match.group(1)],
                                         match.group(2))
         return True
     match = _PAYROLL_EMPLOYEE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "employee_delete" if match.group(2) else "employee_update", match.group(1))
+        Post.finance_ledger_post(app, handler, "employee_delete" if match.group(2) else "employee_update", match.group(1))
         return True
     match = _PAYROLL_SHEET_ACTION.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "payroll_" + match.group(2).replace("-", "_"), match.group(1))
+        Post.finance_ledger_post(app, handler, "payroll_" + match.group(2).replace("-", "_"), match.group(1))
         return True
     match = _ASSET_CATEGORY_DELETE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "asset_category_delete", match.group(1))
+        Post.finance_ledger_post(app, handler, "asset_category_delete", match.group(1))
         return True
     match = _ASSET_CHANGE_VOUCHER.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "asset_" + match.group(2).replace("-", "_"), match.group(1))
+        Post.finance_ledger_post(app, handler, "asset_" + match.group(2).replace("-", "_"), match.group(1))
         return True
     match = _ASSET_ACTION.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, f"asset_{match.group(2)}", match.group(1))
+        Post.finance_ledger_post(app, handler, f"asset_{match.group(2)}", match.group(1))
         return True
     match = _ASSET.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "asset_update", match.group(1))
+        Post.finance_ledger_post(app, handler, "asset_update", match.group(1))
         return True
     match = _SOURCE_SUB.fullmatch(path)
     if match and match.group(2) == "files":
-        app._handle_finance_source_upload(handler, match.group(1))
+        Post.finance_source_upload(app, handler, match.group(1))
         return True
     match = _DOC_RULE.fullmatch(path)
     if match:
-        app._handle_finance_ledger_post(handler, "doc_rule_update", DOC_RULE_KEYS[match.group(1)])
+        Post.finance_ledger_post(app, handler, "doc_rule_update", DOC_RULE_KEYS[match.group(1)])
         return True
     for pattern, action in ((_VOUCHER_ACTION, None), (_VOUCHER, "voucher_update"),
                             (_ACCOUNT_DELETE, "account_delete"), (_ACCOUNT, "account_update"),
@@ -356,6 +361,6 @@ def _post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, l
                             (_CASH_JOURNAL, "cash_journal_update"), (_FUND_ACCOUNT, "fund_account_update")):
         match = pattern.fullmatch(path)
         if match:
-            app._handle_finance_ledger_post(handler, action or f"voucher_{match.group(2)}", match.group(1))
+            Post.finance_ledger_post(app, handler, action or f"voucher_{match.group(2)}", match.group(1))
             return True
     return False

@@ -136,7 +136,10 @@ class ReceiptSharesServiceMixin:
             self._send_text(handler, HTTPStatus.FORBIDDEN, "客户共享需要已登录的后台账号。")
             return
         template = self.template_env.get_template("receipt_shares.html")
-        self._send_html(handler, template.render(app_title=self.settings.app_title, listing=self._share_listing()))
+        can_edit = self._is_super_admin_user(user) or "receipt.share:operate" in (user.get("access_permissions") or ())
+        self._send_html(handler, template.render(
+            app_title=self.settings.app_title, listing=self._share_listing(), can_edit=can_edit,
+        ))
 
     def _handle_receipt_shares_data(self, handler: BaseHTTPRequestHandler, query: dict[str, list[str]]) -> None:
         if self._share_admin(handler) is not None:

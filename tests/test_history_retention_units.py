@@ -72,8 +72,22 @@ def test_systemd_verifies_production_files_offline_and_runs_at_shanghai_time(tmp
     python = tmp_path / "home/boyce/agent/.venv/bin/python"
     python.parent.mkdir(parents=True)
     python.touch(mode=0o755)
-    subprocess.run([ANALYZE, "verify", f"--root={tmp_path}", "--generators=no", "--man=no", *names],
-                   check=True, timeout=10)
+    # The Ubuntu 22.04 runner accepts --root only for cat-config. Give
+    # verify the same private units and stub executable via a mount namespace
+    # there, without modifying the production files or reading installed units.
+    bwrap = shutil.which("bwrap")
+    if bwrap:
+        verify = [
+            bwrap, "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/",
+            "--tmpfs", "/tmp", "--tmpfs", "/run", "--setenv", "TMPDIR", "/tmp",
+            "--ro-bind", str(tmp_path / "home"), "/home",
+            "--ro-bind", str(location), "/etc/systemd/system",
+            "--setenv", "SYSTEMD_UNIT_PATH", "/etc/systemd/system", "--chdir", "/",
+            ANALYZE, "verify",
+        ]
+    else:
+        verify = [ANALYZE, "verify", f"--root={tmp_path}"]
+    subprocess.run([*verify, "--generators=no", "--man=no", *names], check=True, timeout=10)
     plan = subprocess.run([ANALYZE, "calendar", "--iterations=2", "--base-time=2026-12-18 19:00:00 UTC",
                            _unit("timer")["Timer"]["OnCalendar"]], env={"TZ": "UTC", "LC_ALL": "C"},
                           text=True, capture_output=True, check=True, timeout=10)

@@ -85,7 +85,7 @@ class CustomerServiceAIConsoleTests(unittest.TestCase):
                                if "ai/cases" in endpoint else {"ok": True, "data": {"ok": True}})
         self._reply(app)
         self.assertEqual(HTTPStatus.OK, app.sent_status)
-        self.assertEqual(["/internal/v1/business/customer-service-reply", "/internal/v1/admin/customer-service/ai/cases"],
+        self.assertEqual(["/internal/v1/mcp/business/customer-service-reply", "/internal/v1/admin/customer-service/ai/cases"],
                          [call["endpoint"] for call in calls])
         case = calls[1]["payload"]
         self.assertEqual(BROWSER_REQUEST_UUID, case["request_id"])

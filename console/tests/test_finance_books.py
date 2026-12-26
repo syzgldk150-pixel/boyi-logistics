@@ -133,10 +133,27 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
         page.wait_for_selector(".finance-vblock")
         assert ("/finance/vouchers", "2", "GET") in requests
         page.goto(ORIGIN + "/modules/finance/orders")
+        totals = page.locator(".finance-order-totals")
+        totals.wait_for()
+        assert totals.locator("dt").all_text_contents() == ["开单数量", "已确认收入", "已确认总成本", "完整毛利"]
+        amounts = totals.locator("dt + dd").all_text_contents()
+        assert amounts[:2] == ["1 票", "150.00"]
+        assert amounts[-1] == "待计算" and "成本待确认 1 票" in totals.inner_text()
+        if width >= 1100:
+            assert page.locator(".finance-order-grid tbody tr:first-child td:last-child").evaluate(
+                "el => getComputedStyle(el).position === 'sticky' && el.getBoundingClientRect().right <= innerWidth"
+            )
+        selected = page.locator(".finance-order-grid input[type=checkbox]").first
+        selected.check()
+        assert page.locator(".finance-order-grid tr.is-picked").count() == 1
+        selected.uncheck()
+        assert not page.locator(".finance-order-grid tr.is-picked").count()
+        shot("开单确认")
         page.get_by_text("复核收支", exact=True).click()
         page.get_by_label("运输费", exact=True).check()
         shot("费用复核")
         page.get_by_text("确认所填项目", exact=True).click()
         page.locator("dialog[open]").wait_for(state="hidden")
+        page.wait_for_function("""() => document.activeElement?.textContent === '复核收支'""")
         assert requests.count(("/finance/business/confirm", "2", "POST")) == 1
         assert not errors

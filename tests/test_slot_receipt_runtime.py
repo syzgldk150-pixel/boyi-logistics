@@ -1,4 +1,4 @@
-"""An installed slot may add Agent dependencies without altering the independent site."""
+"""An installed slot may add Agent and Console dependencies without altering the independent site."""
 from __future__ import annotations
 
 import hashlib
@@ -103,20 +103,35 @@ def test_rejects_unproven_runtime_or_link(tmp_path, deployment, change):
         runtime.verify_isolation(stage, new, home=tmp_path)
 
 
-@pytest.mark.parametrize(("operation", "change", "allowed"), [
-    ("prepare", "same", True), ("prepare", "agent", False), ("publish", "same", True),
-    ("publish", "source", False), ("publish", "console", False), ("publish", "agent", True),
-    ("publish", "failed_proof", False),
+@pytest.mark.parametrize("services", [("console",), ("agent", "console")])
+def test_console_and_joint_additions_require_full_isolation(tmp_path, deployment, services):
+    stage, old, _ = deployment
+    if "agent" not in services:
+        (stage / "agent/requirements.lock").write_bytes((tmp_path / "agent/requirements.lock").read_bytes())
+    (stage / "console/requirements.lock").write_text("web==1\nextra==2\n")
+    new = environment(tmp_path, stage)
+    assert runtime.verify_isolation(stage, new, home=tmp_path) == old
+    for service in ("agent", "console"):
+        assert (tmp_path / service / ".venv").readlink() == old
+        assert (tmp_path / service / "verified").is_file()
+
+
+@pytest.mark.parametrize(("operation", "change", "allowed", "proof_called"), [
+    ("prepare", "same", True, False), ("prepare", "agent", False, False),
+    ("prepare", "console", False, False), ("prepare", "both", False, False),
+    ("publish", "same", True, False), ("publish", "source", False, False),
+    ("publish", "console", True, True), ("publish", "agent", True, True),
+    ("publish", "both", True, True), ("publish", "failed_proof", False, True),
 ])
-def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deployment, operation, change, allowed):
+def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deployment, operation, change, allowed, proof_called):
     stage, _, new = deployment
     source = "console/receipt_share_server.py"
     (tmp_path / source).write_text("site")
     (stage / source).write_text("changed" if change == "source" else "site")
-    if change == "same":
+    if change in {"same", "console"}:
         (stage / "agent/requirements.lock").write_bytes((tmp_path / "agent/requirements.lock").read_bytes())
-    if change == "console":
-        (stage / "console/requirements.lock").write_text("web==2\n")
+    if change in {"console", "both"}:
+        (stage / "console/requirements.lock").write_text("web==1\nextra==2\n")
     (new / "bin/python").write_text(
         '#!/bin/bash\n[[ "$1" == -B && "$2" == -m && "$3" == deploy.slots.receipt_runtime '
         '&& "$4/bin/python" == "$0" ]] || exit 2\ntouch proof_called\n'
@@ -128,6 +143,72 @@ def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deploy
                'RECEIPT_SHARE_FILES=(console/receipt_share_server.py)\n' + gate.replace("/home/boyce", str(tmp_path)))
     result = subprocess.run(["bash", "-c", command, "check", stage, new, operation], capture_output=True, timeout=5)
     assert (result.returncode == 0) is allowed
-    assert (stage / "proof_called").exists() is (operation == "publish" and change in ("agent", "failed_proof"))
+    assert (stage / "proof_called").exists() is proof_called
+    assert (b"slot_receipt_runtime=isolated" in result.stdout) is (allowed and proof_called)
     if not allowed:
         assert b"INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" in result.stderr
+
+
+@pytest.mark.parametrize("case", [
+    "available", "missing", "corrupt_source", "wrong_abi", "existing", "link",
+    "current", "previous", "preparing", "broken_import", "failed_probe",
+])
+def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deployment, monkeypatch, case):
+    import json
+
+    stage, original, candidate = deployment
+    site = Path("lib/python3.10/site-packages")
+    filename = "_sqlite3" + runtime.sysconfig.get_config_var("EXT_SUFFIX")
+    source, target = (env / site / filename for env in (original, candidate))
+    source.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True)
+    binary = b"test extension"
+    source.write_bytes(binary)
+    source.chmod(0o600)
+    monkeypatch.setattr(runtime, "_SQLITE_SHA256", hashlib.sha256(binary).hexdigest())
+    if case != "wrong_abi":
+        (candidate / "bin/python").unlink()
+        (candidate / "bin/python").symlink_to(original / "bin/python")
+    if case == "corrupt_source":
+        source.write_bytes(b"unverified")
+    if case == "existing":
+        target.write_bytes(b"preserve")
+    if case == "link":
+        target.symlink_to(source)
+    control = tmp_path / ".boyi-deploy/v3"
+
+    def save(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+
+    save(control / "handover.json", {"phase": "preparing" if case == "preparing" else "aborted"})
+    for index, kind in enumerate(("current", "previous")):
+        sha = str(index) * 40
+        save(control / f"{kind}.json", {name: dict(service=name, slot="AB"[index], sha=sha, epoch=1)
+                                       for name in ("agent", "console")})
+        save(tmp_path / "releases" / sha / "release.json", {"venv": str(candidate if case == kind else original)})
+
+    calls = []
+
+    def probe(args, **kwargs):
+        calls.append(args)
+        assert args[:4] == [candidate / "bin/python", "-I", "-B", "-c"]
+        code = 0 if case == "available" or (target.exists() and case != "failed_probe") else 42
+        return subprocess.CompletedProcess(args, 1 if case == "broken_import" else code)
+
+    monkeypatch.setattr(runtime.subprocess, "run", probe)
+    if case in {"available", "missing"}:
+        runtime.ensure_channel_sqlite(candidate, original, home=tmp_path)
+        assert len(calls) == (1 if case == "available" else 2)
+    else:
+        with pytest.raises(ValueError):
+            runtime.ensure_channel_sqlite(candidate, original, home=tmp_path)
+    if case in {"missing", "failed_probe"}:
+        assert target.read_bytes() == binary and target.stat().st_nlink == 1
+    elif case == "existing":
+        assert target.read_bytes() == b"preserve"
+    elif case == "link":
+        assert target.is_symlink()
+    else:
+        assert not target.exists()

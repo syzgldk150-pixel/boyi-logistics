@@ -1895,7 +1895,7 @@ class DocumentRepository:
                 cursor.execute(summary_sql, params)
                 summary_rows = cursor.fetchall()
             else:
-                summary = self._waybill_list_summary(cursor, table, where_sql, params, source, summary_sql)
+                summary, status_counts = self._waybill_list_summary(cursor, table, params, source, summary_sql, filters)
                 total = summary["total"]
             total_pages = max((total + page_size - 1) // page_size, 1)
             page = min(page, total_pages)
@@ -1907,6 +1907,7 @@ class DocumentRepository:
             summary = self._build_waybill_search_summary(summary_rows, total)
         return {
             "rows": rows,
+            **({} if include_amounts else {"status_counts": status_counts}),
             "summary": summary,
             "pagination": {
                 "page": page,
@@ -1919,7 +1920,7 @@ class DocumentRepository:
             },
         }
 
-    def _waybill_list_summary(self, cursor, table, where_sql, params, source, summary_sql):
+    def _waybill_list_summary(self, cursor, table, params, source, summary_sql, filters):
         """Count all matches and missing platform fields in the page's read snapshot.
 
         Only plain, safely representable decimal text takes the SQL fast path.
@@ -1940,11 +1941,32 @@ class DocumentRepository:
                 "(COALESCE(OCTET_LENGTH(to_pay_amount), 0) = 0) ELSE -1 END "
                 f"{local} ELSE -1 END"
             )
+        # One grouped read for both the status tabs and the selected list. Let
+        # SQL apply the exact same status predicate and collation as the page.
+        scope, bound = self._build_waybill_search_where({**filters, "status": "all"})
+        selected = str(filters.get("status") or "all").strip().lower()
+        selected_classification = classification
+        if selected != "all":
+            selected_classification = f"CASE WHEN status = {self.placeholder} THEN {classification} END"
+            bound = [normalize_waybill_status(selected), *bound]
         cursor.execute(
-            f"SELECT {classification} AS missing_fields, COUNT(*) AS n "
-            f"FROM {table} WHERE {where_sql} GROUP BY missing_fields", params,
+            f"SELECT status, {selected_classification} AS missing_fields, COUNT(*) AS n "
+            f"FROM {table} WHERE {scope} GROUP BY status, missing_fields", bound,
         )
-        counts = {int(row["missing_fields"]): int(row["n"]) for row in cursor.fetchall()}
+        status_counts = dict.fromkeys(WAYBILL_STATUS_LABELS, 0)
+        status_counts["all"] = 0
+        counts: dict[int, int] = {}
+        for group in cursor.fetchall():
+            n = int(group["n"])
+            status_counts["all"] += n
+            status = str(group["status"] or "").strip().lower()
+            if status in WAYBILL_STATUS_LABELS:
+                status_counts[status] += n
+            if group["missing_fields"] is not None:
+                missing = int(group["missing_fields"])
+                counts[missing] = counts.get(missing, 0) + n
+        if selected in status_counts and status_counts[selected] != sum(counts.values()):
+            raise RuntimeError("状态分组与选中记录总数不一致")
         invalid = counts.get(1, 0) + 2 * counts.get(2, 0)
         if counts.get(-1):
             cursor.execute(f"{summary_sql} AND ({classification}) = -1", params)
@@ -1953,7 +1975,7 @@ class DocumentRepository:
                 raise RuntimeError("运单金额核对行数不一致")
             for row in unusual:
                 invalid += int(self._waybill_opening_cost(row)[1]) + int(self._waybill_pickup_payment(row)[1])
-        return {"total": sum(counts.values()), "invalid_money_count": invalid}
+        return {"total": sum(counts.values()), "invalid_money_count": invalid}, status_counts
 
     def get_waybill_rows_by_keys(self, keys: list[tuple[str, int]]) -> list[dict[str, Any]]:
         """List rows of exactly these (source, id) keys, mapped like ``search_waybills``.

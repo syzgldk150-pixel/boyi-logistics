@@ -697,3 +697,23 @@ def test_list_mode_fetches_only_page_and_aggregates_for_plain_amounts(manual_rep
     page = repo.search_waybills({"source": "yunda"}, page=2, page_size=50, include_amounts=False)
     assert page["summary"] == {"total": 250, "invalid_money_count": 0}
     assert page["pagination"]["page"] == 2 and fetched == [1, 50]
+
+
+def test_status_totals_are_filtered_before_paging_and_do_not_expand_validation_scope(manual_repository):
+    repo = manual_repository
+    with repo.connect() as connection, connection.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO waybills (source,waybill_no,status,recorded_cost,to_pay_amount,receiver_address,"
+            "goods_name_lines,package_type_lines,quantity_lines,remark,created_at,updated_at)"
+            " VALUES (%s,%s,%s,%s,'0','','','','','',NOW(),NOW())",
+            [("yunda", f"fixture-{n}", "signed", "0") for n in range(15)] +
+            [("yunda", "fixture-unsigned", "in_transit", "wrong"),
+             ("ronghui", "fixture-other", "signed", "3"), ("yunda", "unrelated", "cancelled", "10")],
+        )
+    scope = {"q": "fixture-", "source": "yunda"}
+    for status, total, invalid in (("all", 16, 1), ("signed", 15, 0), ("in_transit", 1, 1), ("cancelled", 0, 0)):
+        page = repo.search_waybills({**scope, "status": status}, page=2, page_size=10, include_amounts=False)
+        assert page["status_counts"] == {"all": 16, "pending": 0, "in_transit": 1, "signed": 15, "cancelled": 0}
+        assert page["summary"] == {"total": total, "invalid_money_count": invalid}
+        assert page["pagination"]["total"] == total
+        assert len(page["rows"]) == (total - 10 if total > 10 else total)

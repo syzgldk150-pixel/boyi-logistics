@@ -12,7 +12,6 @@ import threading
 import time
 from uuid import uuid4
 
-import pymysql
 from agent.automation_plugins.connector_registry import ConnectorRegistry
 from agent.automation_plugins.problem_connectors_v2 import build_problem_connectors
 from agent.orchestration.models import Actor, ActorType
@@ -25,6 +24,7 @@ from tests.v32_acceptance.service_v2_artifacts import build_artifact, install_ar
 from tests.v32_acceptance.console_fixture import ConsoleFixture
 from tests.v32_acceptance.problem_browser import ProblemBrowser
 from tests.v32_acceptance.host_freeze import process_identity, verify_host
+from tests.v32_acceptance.owned_database import connect_owned, prepare_owned
 from tests.v32_acceptance.unrelated_fixture import install_unrelated
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,34 +34,19 @@ ISOLATED_DATABASES = frozenset({DATABASE, 'v32_a01_problem_test', 'v32_m01_test'
 ACTOR = Actor(ActorType.CONSOLE_ADMIN, "v32-m03-admin", roles=("super_admin",), authenticated_by="mysql_admin_session")
 
 
-def connect():
+def _database():
     database = os.environ.get('AGENT_DB_NAME')
-    if database not in ISOLATED_DATABASES or os.environ.get("AGENT_DB_HOST") != "127.0.0.1" or os.environ.get("PYTHON_DOTENV_DISABLED") != "1":
+    if database not in ISOLATED_DATABASES:
         raise RuntimeError("M03 requires its explicit isolated database")
-    return pymysql.connect(host="127.0.0.1", port=int(os.environ["AGENT_DB_PORT"]),
-        user=os.environ["AGENT_DB_USER"], password=os.environ["AGENT_DB_PASS"],
-        database=database, charset="utf8mb4", autocommit=False, cursorclass=pymysql.cursors.DictCursor)
+    return database
+
+
+def connect():
+    return connect_owned(_database())
 
 
 def prepare_database():
-    from tests.test_mysql_orchestration_integration import MySqlOrchestrationIntegrationTests, _load_migration_runner
-    database = os.environ.get('AGENT_DB_NAME')
-    if database not in ISOLATED_DATABASES or os.environ.get("AGENT_DB_HOST") != "127.0.0.1":
-        raise RuntimeError("M03 cannot initialize another database")
-    fixture = MySqlOrchestrationIntegrationTests
-    fixture.pymysql, fixture.host = pymysql, "127.0.0.1"
-    fixture.port, fixture.user = int(os.environ["AGENT_DB_PORT"]), os.environ["AGENT_DB_USER"]
-    fixture.password, fixture.runner = os.environ["AGENT_DB_PASS"], _load_migration_runner()
-    with pymysql.connect(host=fixture.host, port=fixture.port, user=fixture.user, password=fixture.password,
-            autocommit=True) as connection, connection.cursor() as cursor:
-        # This flag rebuilds only this dedicated synthetic drill database.
-        cursor.execute("DROP DATABASE IF EXISTS " + database)
-        cursor.execute("CREATE DATABASE " + database + " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
-    fixture._run_migrations(database)
-    fixture._run_migrations(database, check_only=True)
-    with connect() as connection, connection.cursor() as cursor:
-        cursor.execute("UPDATE scheduled_tasks SET enabled=0")
-        connection.commit()
+    prepare_owned(_database())
 
 
 def build_artifacts(output_root):

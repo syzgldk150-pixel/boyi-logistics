@@ -4,12 +4,14 @@ type: 维护入口
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-25
+updated: 2026-12-26
 ---
 
 # 当前插件维护入口
 
 现行功能使用 Service V2 独立 ZIP 和 Direct Invocation。Console、定时及飞书固定指令直接调用插件；自然对话由共用会话服务选择已授权能力。每次调用结束返回结果，不产生待领取任务。
+
+新包和旧包通过同一组受限 MCP 工具执行。业务规则独立升级。见[页面挂载及工具调用示例](../docs/service_v2_developer_tooling.md#为既有页面添加功能)和[核心升级顺序](../../docs/mcp-execution.md)。
 
 ## 业务规则与 Host 的边界
 
@@ -41,6 +43,7 @@ updated: 2026-12-25
 
 | 插件 ID | 名称 | 管理入口 | 说明文档 |
 |---|---|---|---|
+| `warehouse_tracking_v2` | 仓库货物追踪 | 后台“自动化”，启用后进入“监控查询 → 卸车追踪” | [操作与复核](../../docs/warehouse_monitor.md#卸车追踪) |
 | `sync_scan_codes_v2` | 扫描 | 后台“自动化” | [平台手册](../../docs/plugin-platform-v2.md#只读预览与未启用定时)、本目录 `CLAUDE.md`“扫描” |
 | `sync_arrival_stats_v2` | 统计到货数据 | 后台“自动化” | [插件说明](sync_arrival_stats_v2/README.md) |
 | `sync_arrive_list_v2` | 到货清单 | 后台“自动化” | [Agent 自动化](../docs/agent_automation/module_overview.md) |

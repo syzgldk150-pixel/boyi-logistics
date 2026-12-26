@@ -50,3 +50,20 @@ def test_staged_tree_rejects_unknown_or_incomplete_packages(tmp_path, mutation):
         (plugins / "sync_scan_codes_v2" / "payload" / "plugin.py").unlink()
     with pytest.raises(release_scope.ReleaseScopeError):
         release_scope.verify_staged_tree(staged)
+
+
+def test_every_release_zip_maps_to_registered_mcp_tools():
+    from scripts.check_mcp_plugins import inspect_packages
+
+    matrix = {row["id"]: row for row in inspect_packages()}
+    assert matrix.keys() == release_scope.SERVICE_V2_PLUGIN_IDS
+    assert all(row["tools"] or not row["capabilities"] for row in matrix.values())
+    # Old SDK + HTTP + browser grants and a new native MCP call use the same
+    # registration and validation path, without giving a plugin every tool.
+    assert set(matrix["warehouse_tracking_v2"]["tools"]) == {
+        "business.warehouse-scan-times", "business.warehouse-events",
+    }
+    assert set(matrix["warehouse_tracking_v2"]["tools"].values()) == {"read"}
+    assert "host.http.request.read_json" in matrix["quote_prices_v2"]["tools"]
+    assert "host.browser.session.ronghui.clock.verify" in matrix["clockin_daxiang_v2"]["tools"]
+    assert set(matrix["sync_scan_codes_v2"]["tools"].values()) >= {"read", "external_write"}

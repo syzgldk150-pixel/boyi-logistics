@@ -3,14 +3,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import secrets
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
-import pymysql
 
 from agent.orchestration.models import Actor, ActorType
 from agent.automation_plugins.connector_registry import ConnectorRegistry
@@ -21,6 +19,7 @@ from plugin_core_adapters.host_primitives import build_production_host_primitive
 from shared.service_identity import build_console_identity_headers
 from tests.v32_acceptance.daily_protocol import ACCOUNT_ID, CHILD_CODE, DailyAccounts, DailyProtocol
 from tests.v32_acceptance.management_fixture import ManagementFixture
+from tests.v32_acceptance.owned_database import connect_owned, prepare_owned
 from tests.direct_invocation_fixture import DirectFixture
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,31 +28,19 @@ DATABASE = 'v32_a01_test'
 ACTOR = Actor(ActorType.CONSOLE_ADMIN, 'v32-daily-admin', roles=('super_admin',), authenticated_by='mysql_admin_session')
 
 
-def connect(*, database=DATABASE):
-    if database not in {'v32_a01_test', 'v32_recovery_test', 'v32_scan_cancel_test'} or os.environ.get('AGENT_DB_NAME') != database or os.environ.get('AGENT_DB_HOST') != '127.0.0.1' or os.environ.get('PYTHON_DOTENV_DISABLED') != '1':
+def _scan_database(database):
+    if database not in {'v32_a01_test', 'v32_recovery_test', 'v32_scan_cancel_test'}:
         raise RuntimeError('A01 requires its explicit isolated database')
-    return pymysql.connect(host='127.0.0.1', port=int(os.environ['AGENT_DB_PORT']),
-        user=os.environ['AGENT_DB_USER'], password=os.environ['AGENT_DB_PASS'], database=database,
-        charset='utf8mb4', autocommit=False, cursorclass=pymysql.cursors.DictCursor)
+    return database
+
+
+def connect(*, database=DATABASE):
+    return connect_owned(_scan_database(database))
 
 
 def prepare_database(*, database=DATABASE):
-    from tests.test_mysql_orchestration_integration import MySqlOrchestrationIntegrationTests, _load_migration_runner
-    if database not in {'v32_a01_test', 'v32_recovery_test', 'v32_scan_cancel_test'} or os.environ.get('AGENT_DB_NAME') != database or os.environ.get('AGENT_DB_HOST') != '127.0.0.1':
-        raise RuntimeError('A01 cannot initialize another database')
-    fixture = MySqlOrchestrationIntegrationTests
-    fixture.pymysql, fixture.host = pymysql, '127.0.0.1'
-    fixture.port, fixture.user = int(os.environ['AGENT_DB_PORT']), os.environ['AGENT_DB_USER']
-    fixture.password, fixture.runner = os.environ['AGENT_DB_PASS'], _load_migration_runner()
-    with pymysql.connect(host=fixture.host, port=fixture.port, user=fixture.user,
-            password=fixture.password, autocommit=True) as connection, connection.cursor() as cursor:
-        cursor.execute('DROP DATABASE IF EXISTS `' + database + '`')
-        cursor.execute('CREATE DATABASE `' + database + '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci')
-    fixture._run_migrations(database)
-    fixture._run_migrations(database, check_only=True)
-    with connect(database=database) as connection, connection.cursor() as cursor:
-        cursor.execute('UPDATE scheduled_tasks SET enabled=0')
-        connection.commit()
+    # A repeat run must start with matching empty runtime, waybill and finance schemas.
+    prepare_owned(_scan_database(database))
 
 
 def signed_request(management, path, *, payload=None):

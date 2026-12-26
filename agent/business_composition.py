@@ -10,7 +10,8 @@ from agent.tms_runtime.platform_waybill_print import build_print_log_handler, pl
 from agent.tms_runtime.platform_prepay_bills import (
     delivery_bill_balance_types_async, delivery_bill_settlements_async, platform_prepay_bills_async)
 from agent.send_waybills_business import build_direct_waybill_query_service
-from tools.phase7_mysql_store import list_scan_times_for_tracking
+from plugin_core_adapters.warehouse import READS
+from shared.warehouse_tools import INPUTS, OUTPUTS
 from plugin_core_adapters.waybill_query import prepare_waybill_sources, waybill_connection
 from plugin_core_adapters.xinxiang_query import build_xinxiang_read
 
@@ -38,13 +39,12 @@ def build_business_service(*, catalog, plugin_catalog, invocations):
         prepare_sources=lambda providers: prepare_waybill_sources(providers, catalog=plugin_catalog),
         read_lifecycle=invocations))
 
-    async def warehouse_scan_times(params, timeout_sec):
-        if set(params) != {"code"} or not isinstance(params["code"], str):
-            return {"ok": False, "error_code": "INVALID_BUSINESS_INPUT", "error": "只接受单号参数。"}
-        try:
-            return await call_blocking(list_scan_times_for_tracking, params["code"], timeout_sec=timeout_sec)
-        except ValueError as exc:
-            return {"ok": False, "error_code": "INVALID_BUSINESS_INPUT", "error": str(exc)}
+    for operation, reader in READS.items():
+        async def warehouse_read(params, timeout_sec, *, read=reader):
+            try:
+                return await call_blocking(read, params, timeout_sec=timeout_sec)
+            except ValueError as exc:
+                return {"ok": False, "error_code": "INVALID_BUSINESS_INPUT", "error": str(exc)}
 
-    service.register_read("warehouse-scan-times", warehouse_scan_times)
+        service.register_read(operation, warehouse_read, schema=INPUTS[operation], output_schema=OUTPUTS[operation])
     return service

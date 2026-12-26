@@ -109,6 +109,7 @@
     result.hidden = true;
     rowsBody.replaceChildren();
     submitBtn.disabled = true;
+    form.dispatchEvent(new CustomEvent("warehouse:lookup", { bubbles: true, detail: { code: code } }));
     showFeedback("正在查询扫描记录…", "info");
     requestJson("/warehouse-monitor/lookup?code=" + encodeURIComponent(code)).then(function (data) {
       renderResult(data);

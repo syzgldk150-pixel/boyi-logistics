@@ -273,12 +273,16 @@
         ? new Date((this.start || new Date()).getFullYear(), 0, 1)
         : monthStart(this.draftStart || this.draftEnd || this.clamp(new Date()));
       this.popover.hidden = false;
+      this.popover.scrollTop = 0;
       this.trigger.classList.add("is-open");
       this.trigger.setAttribute("aria-expanded", "true");
       this.render();
       this.place();
       const focusTarget = this.grid.querySelector(".is-start, .is-selected") || this.grid.querySelector(".is-today") || this.next;
       focusTarget?.focus({ preventScroll: true });
+      if (this.popover.scrollHeight > this.popover.clientHeight) {
+        focusTarget?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      }
     }
 
     close() {
@@ -301,7 +305,12 @@
       let left = Math.min(rect.left, window.innerWidth - width - 8);
       left = Math.max(8, left);
       let top = rect.bottom + gap;
-      if (top + height > window.innerHeight - 8 && rect.top - gap - height > 8) top = rect.top - gap - height;
+      // 横屏和放大时，上下两侧都可能放不下。保留视口边距，长内容在日历内部滚动。
+      const bottomLimit = window.innerHeight - height - 8;
+      if (top > bottomLimit) {
+        const above = rect.top - gap - height;
+        top = above >= 8 ? above : Math.max(8, bottomLimit);
+      }
       // fixed 相对的是最近的“包含块”（如带 transform 的对话框）：放在 0,0 时量到的位置就是它的偏移。
       const origin = pop.getBoundingClientRect();
       pop.style.left = `${left - origin.left}px`;

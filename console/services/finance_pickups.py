@@ -60,8 +60,12 @@ def pickup_export(rows):
     return write_xlsx("接货及其他发货费用", data)
 
 
+def matches(path, *, write):
+    return path in (_WRITE if write else _READ)
+
+
 def dispatch_pickups(app, handler, path, query, *, write):
-    if path not in (_WRITE if write else _READ):
+    if not matches(path, write=write):
         return False
     ledger = scoped(app, handler)
     if write:

@@ -239,6 +239,9 @@ class RegisteredCoreAutomationBrokerAdapter:
         self._resources = resource_resolver or FailClosedResourceBindingResolver()
         self._connectors = connector_registry or ConnectorRegistry()
 
+    def mcp_target(self, name: str) -> tuple[str, str] | None:
+        return self._connectors.tool_target(name)
+
     @staticmethod
     def _service_v2_descriptor(
         signed_contract: Mapping[str, object],

@@ -19,7 +19,7 @@ from shared.identity_routes import console_permission
 
 
 OPERATION = "xinxiang-reconciliation"
-ENDPOINT = f"/internal/v1/business/{OPERATION}"
+ENDPOINT = f"/internal/v1/mcp/business/{OPERATION}"
 ADMIN = {"actor_type": "console_admin", "actor_id": "17", "roles": ["admin"], "authenticated_by": "mysql_admin_session"}
 DAY = "2026-01-08"
 PARAMS = {"target_date": DAY}

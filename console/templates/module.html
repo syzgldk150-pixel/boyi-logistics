@@ -21,23 +21,11 @@
     </div>
   </div>
 
-  <div class="hero-side">
-    <div class="metric-card">
-      <div class="metric-label">当前重点</div>
-      <div class="metric-value">{{ module.metric_value }}</div>
-      <div class="metric-caption">{{ module.current_focus }}</div>
-    </div>
-    <div class="path-list">
-      <div class="path-item">
-        <strong>代码目录</strong>
-        <code>{{ module.code_path }}</code>
-      </div>
-      <div class="path-item">
-        <strong>文档目录</strong>
-        <code>{{ module.docs_path }}</code>
-      </div>
-    </div>
-  </div>
+  <dl class="module-facts">
+    {% if module.current_focus %}<dt>当前重点</dt><dd>{{ module.current_focus }}</dd>{% endif %}
+    {% if module.code_path %}<dt>代码目录</dt><dd><code>{{ module.code_path }}</code></dd>{% endif %}
+    {% if module.docs_path %}<dt>文档目录</dt><dd><code>{{ module.docs_path }}</code></dd>{% endif %}
+  </dl>
 </section>
 
 <section class="module-detail-sections" data-reveal="details">
@@ -188,7 +176,7 @@
     <span class="chip chip-neutral">{{ ui_label('error') }} {{ counts.get('error', 0) }}</span>
   </div>
 
-  <div class="table-wrap">
+  <div class="module-document-scroll">
     <table>
       <thead>
         <tr>
@@ -197,7 +185,7 @@
           <th>原文件</th>
           <th>来源路径</th>
           <th>更新时间</th>
-          <th></th>
+          <th scope="col">操作</th>
         </tr>
       </thead>
       <tbody>

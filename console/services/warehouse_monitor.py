@@ -29,6 +29,7 @@ class WarehouseMonitorServiceMixin:
         template = self.template_env.get_template("warehouse_monitor.html")
         body = template.render(
             app_title=self.settings.app_title,
+            extension_page="warehouse_monitor",
             initial_code=str(query.get("code", [""])[0] or "").strip()[:32],
             video_configured=self._warehouse_video_configured(),
         )

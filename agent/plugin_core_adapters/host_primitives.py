@@ -24,6 +24,7 @@ from agent.connector_namespaces import (
     DAILY_SIGN_TOOL,
     DELIVERY_STATUS_TOOL,
     FINANCE_SOURCE_TOOL,
+    WAREHOUSE_TOOL,
     ROUTE_STATUS_TOOL,
     SITE_SEND_TOOL,
 )
@@ -52,6 +53,7 @@ from plugin_core_adapters.daily_send import build_production_daily_send_handler_
 from plugin_core_adapters.route_status import build_production_route_status_handler_map
 from plugin_core_adapters.send_data_export import build_production_send_data_export_handler_map
 from plugin_core_adapters.finance_source import build_production_finance_source_handler_map
+from plugin_core_adapters.warehouse import warehouse_handlers
 from plugin_core_adapters.delivery_site import (
     build_production_delivery_site_handler_map,
     read_delivery_projection_identities,
@@ -2383,6 +2385,7 @@ def build_production_host_primitive_handler_map(
             build_production_send_data_export_handler_map(cursor_secret=cursor_secret, account_manager=manager),
             frozenset(),
         ),
+        (WAREHOUSE_TOOL, warehouse_handlers(), frozenset()),
         (
             FINANCE_SOURCE_TOOL,
             build_production_finance_source_handler_map(cursor_secret=cursor_secret),

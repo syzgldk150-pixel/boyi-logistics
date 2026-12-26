@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 import uvicorn
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from agent.direct_readers import invoke_registered_reader
 from agent.automation_plugins.direct_invocation import DirectPluginInvocationService
@@ -23,17 +24,32 @@ from agent.tool_registry import ToolRegistry
 from agent.tms_runtime import dispatch, routes
 from agent.tms_runtime.direct_business import DirectBusinessService
 from console.services.agent_api import AgentApiServiceMixin
+from console.services.business_calls import call_business
+from shared.mcp_business import BUSINESS_PREFIX
+from shared.mcp_execution import active_tools
+from shared.service_identity import ConsoleIdentityError, ConsoleIdentityVerifier
 from tools import query_tool, tms_tool, track_waybill_tool
 
 
 @pytest.fixture
-def business_http():
+def business_http(monkeypatch):
+    signing = str(uuid4())
+    monkeypatch.setenv("CONSOLE_AGENT_SIGNING_SECRET", signing)
+    verifier = ConsoleIdentityVerifier(signing)
     registry = ToolRegistry()
     service = DirectBusinessService(registry=registry, invocation_service=DirectPluginInvocationService(object(), SimpleNamespace(), None, release_hold_provider=lambda: False))
     routes.bind_direct_business_service(service)
     app = FastAPI()
     @app.middleware("http")
     async def isolated_principal(request, call_next):
+        if request.url.path.startswith(BUSINESS_PREFIX):
+            try:
+                request.state.console_principal = verifier.verify(
+                    headers=request.headers, method=request.method, request_target=request.url.path,
+                    body=await request.body(),
+                )
+            except ConsoleIdentityError:
+                return JSONResponse({"ok": False}, status_code=403)
         if request.url.path.startswith("/internal/v1/business/"):
             request.state.console_principal = {"actor_id": "isolated-admin", "roles": ["super_admin"]}
         return await call_next(request)
@@ -240,3 +256,47 @@ def test_receipts_query_registers_each_resolved_provider_account():
             assert (await task)["complete"] is True
             assert lifecycle.active_read_count() == 0
     asyncio.run(exercise())
+
+def test_signed_mcp_console_to_agent_http_and_error_contracts(business_http):
+    _, base_url, calls = business_http
+    console = AgentApiServiceMixin()
+    console.settings = SimpleNamespace(agent_base_url=base_url, agent_timeout_seconds=5,
+                                       agent_internal_api_token=str(uuid4()))
+    principal = {"actor_type": "console_admin", "actor_id": "isolated-admin", "roles": ["super_admin"],
+                 "authenticated_by": "mysql_admin_session"}
+    ctx = {"_console_principal": principal}
+    read = call_business(console, "tracking_query", {"tracking_number": "isolated-009"},
+                         trusted_context=ctx, timeout_sec=5)
+    assert read["ok"] and read["data"] == {"type": "waybill", "waybill_no": "isolated-009"}, read
+    assert calls == [{"tracking_number": "isolated-009", "account_id": "isolated-provider"}]
+    executed = []
+
+    async def verified_write(params, actor, request_id, timeout_sec):
+        executed.append((params, actor["actor_id"], request_id, timeout_sec, active_tools()))
+        return {"ok": False, "error": {"code": "WRITE_OUTCOME_UNKNOWN", "message": "待核验"},
+                "data": {"verification": "pending"}}
+
+    routes._direct_business_service.register_call("fixture-verification", verified_write)
+    refused = call_business(console, "fixture-verification", {}, trusted_context=ctx, write=True)
+    assert refused["error_code"] == "BROWSER_REQUEST_UUID_REQUIRED" and not executed
+    request_id = str(uuid4())
+    uncertain = call_business(console, "fixture-verification", {"part": 1}, trusted_context=ctx,
+                              write=True, request_id=request_id, timeout_sec=20)
+    assert not uncertain["ok"] and uncertain["error_code"] == "WRITE_OUTCOME_UNKNOWN"
+    assert uncertain["data"] == {"verification": "pending"}
+    assert executed == [({"part": 1}, "isolated-admin", request_id, 20, ("business.fixture-verification",))]
+    assert active_tools() == ()
+
+
+def test_unknown_mcp_or_unsigned_identity_never_dispatches(business_http):
+    import httpx
+    from shared.mcp_business import business_request
+
+    _, base_url, calls = business_http
+    wire = business_request("tracking_query", {"tracking_number": "isolated-007"}, str(uuid4()), 10)
+    with httpx.Client(base_url=base_url, trust_env=False, timeout=5) as client:
+        assert client.post(BUSINESS_PREFIX + "tracking_query", json=wire).status_code == 403
+        assert client.post("/mcp/business/tracking_query", json=wire).status_code == 404
+        confused = client.post(BUSINESS_PREFIX + "receipts-audit", json=wire)
+        assert confused.status_code == 422
+    assert not calls

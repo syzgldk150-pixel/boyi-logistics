@@ -156,3 +156,49 @@ def test_business_payload_surfaces_task_envelope_reason():
         business_payload({"ok": False, "cost_sec": 0.8, "data": {
             "ok": False, "error_code": "YUNDA_AUDIT_SAVE_FAILED", "message": "无权限"}})
     assert (caught.value.code, str(caught.value)) == ("YUNDA_AUDIT_SAVE_FAILED", "无权限")
+
+
+def test_registered_mcp_schemas_match_existing_business_ports(registry):
+    from business_composition import build_business_service
+    from agent.orchestration.page_extensions import PageExtensionHost
+    from shared.identity_routes import business_permission
+    from shared.warehouse_tools import INPUTS, OUTPUTS
+
+    service = build_business_service(catalog=registry, plugin_catalog=None, invocations=None)
+    PageExtensionHost(policy=None, registry=None).register(service)
+    tools = {tool.name.removeprefix("business."): tool for tool in service.tools.list_tools(lambda _: True).tools}
+    for name, tool in tools.items():
+        assert business_permission(name) in tool.description
+        assert tool.inputSchema["type"] == tool.outputSchema["type"] == "object"
+        if name not in {"delivery_status", "query_waybill_detail", "ronghui_tms_tracking",
+                        "tracking_query", "waybill_tracking", "yunda_waybill_tracking"}:
+            assert tool.inputSchema["additionalProperties"] is False, name
+    assert tools["receipts-audit"].inputSchema == registry.get_tool("receipts_audit")["input_schema"]
+    assert tools["customer-service-reply"].inputSchema == registry.get_tool("customer_service_problem_reply")["input_schema"]
+    assert tools["customer-service-reply"].annotations.readOnlyHint is False
+    for name in INPUTS:
+        assert tools[name].annotations.readOnlyHint is True
+        assert tools[name].inputSchema == INPUTS[name] and tools[name].outputSchema == OUTPUTS[name]
+
+
+def test_invalid_result_does_not_become_an_empty_read_or_second_write(registry):
+    from shared.warehouse_tools import INPUTS, OUTPUTS
+
+    service = make_service(registry=registry)
+    name = "warehouse-scan-times"
+    read = AsyncMock(return_value={"rows": []})
+    service.register_read(name, read, schema=INPUTS[name], output_schema=OUTPUTS[name])
+    with pytest.raises(DirectBusinessError) as invalid:
+        invoke(service, name, {"code": "DEMO0001", "actor_id": "user"})
+    assert invalid.value.code == "INVALID_BUSINESS_INPUT"
+    read.assert_not_awaited()
+    with pytest.raises(DirectBusinessError) as invalid:
+        invoke(service, name, {"code": "DEMO0001"})
+    assert invalid.value.code == "INVALID_BUSINESS_RESPONSE"
+    read.assert_awaited_once()
+    write = AsyncMock(return_value={"ok": True, "data": None})
+    service.register_call("write-test", write)
+    with pytest.raises(DirectBusinessError) as unknown:
+        invoke(service, "write-test", {})
+    assert unknown.value.code == "WRITE_OUTCOME_UNKNOWN"
+    write.assert_awaited_once()

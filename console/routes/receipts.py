@@ -4,39 +4,41 @@ from __future__ import annotations
 
 from typing import Any
 
+from console.services.page_tools import Get, Post
+
 
 def handle_get(app: Any, handler: Any, path: str, raw_path: str, query: dict[str, list[str]]) -> bool:
     if app._active_original_page_proxy_disabled(handler, raw_path):
         return True
     if path == "/receipts":
-        app._render_receipts(handler, query)
+        Get.render_receipts(app, handler, query)
         return True
     if path == "/receipts/data":
-        app._handle_receipts_data(handler, query)
+        Get.receipts_data(app, handler, query)
         return True
     if path == "/receipts/shares":
-        app._render_receipt_shares(handler, query)
+        Get.render_receipt_shares(app, handler, query)
         return True
     if path == "/receipts/shares/data":
-        app._handle_receipt_shares_data(handler, query)
+        Get.receipt_shares_data(app, handler, query)
         return True
     if path == "/receipts/shares/access-code":
-        app._handle_receipt_share_access_code(handler, query)
+        Get.receipt_share_access_code(app, handler, query)
         return True
     if path == "/receipts/shares/naming-example":
-        app._handle_receipt_share_naming_example(handler, query)
+        Get.receipt_share_naming_example(app, handler, query)
         return True
     if path == "/receipts/shares/senders":
-        app._handle_receipt_share_senders(handler, query)
+        Get.receipt_share_senders(app, handler, query)
         return True
     if path == "/receipts/download-images":
-        app._handle_receipts_image_archive(handler, query)
+        Get.receipts_image_archive(app, handler, query)
         return True
     if path.startswith("/receipts/attachments/"):
-        app._handle_receipt_attachment(handler, path, query)
+        Get.receipt_attachment(app, handler, path, query)
         return True
     if path.startswith("/receipts/"):
-        app._handle_receipt_detail(handler, path)
+        Get.receipt_detail(app, handler, path)
         return True
     return False
 
@@ -45,22 +47,22 @@ def handle_post(app: Any, handler: Any, path: str, raw_path: str, query: dict[st
     if app._active_original_page_proxy_disabled(handler, raw_path):
         return True
     if path == "/receipts/shares":
-        app._handle_receipt_share_create(handler)
+        Post.receipt_share_create(app, handler)
         return True
     if path == "/receipts/shares/customers":
-        app._handle_receipt_share_customer(handler)
+        Post.receipt_share_customer(app, handler)
         return True
     if path == "/receipts/shares/preview":
-        app._handle_receipt_share_preview(handler)
+        Post.receipt_share_preview(app, handler)
         return True
     share_action = app._receipt_share_action_route(path)
     if share_action is not None:
-        app._handle_receipt_share_action(handler, *share_action)
+        Post.receipt_share_action(app, handler, *share_action)
         return True
     if path == "/receipts/sync":
-        app._handle_receipts_sync(handler)
+        Post.receipts_sync(app, handler)
         return True
     if path.startswith("/receipts/") and path.endswith("/audit"):
-        app._handle_receipt_audit(handler, path)
+        Post.receipt_audit(app, handler, path)
         return True
     return False

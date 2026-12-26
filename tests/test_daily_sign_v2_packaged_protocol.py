@@ -127,6 +127,42 @@ class FeishuTables:
         raise AssertionError(f"Unexpected Feishu operation {name}")
 
 
+class LegacyFeishuTables(FeishuTables):
+    """An old schema and one obsolete synthetic row, isolated from all live tables."""
+
+    def __init__(self):
+        super().__init__()
+        self.fields = super().__call__("list_fields", {})["items"]
+        self.calls.clear()
+        self.fields = [row for row in self.fields if row["field_name"] != "到货件数"]
+        self.date = next(row for row in self.fields if row["field_name"] == "规划应签收时间")
+        self.date["field_name"] = "R13应签收时间"
+        self.records.append({"record_id": "old", "fields": {"运单编号": "R00000000000"}})
+
+    def __call__(self, name, values):
+        if name == "write_records":
+            existing = self.records[:]
+            result = super().__call__(name, values)
+            self.records.extend(existing)
+            return result
+        if name not in {"list_fields", "create_field", "update_field", "delete_records"}:
+            return super().__call__(name, values)
+        self.calls.append(name)
+        if name == "list_fields":
+            return {"items": deepcopy(self.fields)}
+        if name == "update_field":
+            assert values["field_id"] == self.date["field_id"]
+            assert values["field_name"] == "规划应签收时间"
+            self.date["field_name"] = values["field_name"]
+        elif name == "create_field":
+            assert values["field_name"] == "到货件数" and values["type"] == 2
+            self.fields.append({"field_id": "new", "field_name": values["field_name"], "type": 2})
+        else:
+            assert values["record_ids"] == ["old"]
+            self.records = [row for row in self.records if row["record_id"] not in values["record_ids"]]
+        return {"ok": True}
+
+
 @pytest.mark.parametrize("failed_source", ["/get_qianshou", "/customer_service_problem", "wrong_site"])
 def test_daily_sign_source_failure_verifies_only_failed_run_records(tmp_path, direct_repository, monkeypatch, failed_source):  # noqa: F811
     from agent.automation_plugins.daily_sign_failure_proof import is_verified_daily_sign_failure
@@ -289,7 +325,9 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
                 "dispatchMode":"自提" if count == 514 and row is current[-1] else "派送"} for row in current]}
         raise AssertionError(endpoint)
 
-    accounts, resources, tables = BoundAccounts(), BoundResources(), FeishuTables(corrupt=corrupt)
+    accounts, resources = BoundAccounts(), BoundResources()
+    legacy = count == 2 and not corrupt
+    tables = LegacyFeishuTables() if legacy else FeishuTables(corrupt=corrupt)
     reviewed = build_daily_sign_port_handlers(account_manager=accounts, store=store, tms=tms, feishu=tables, resource_reader=resources.read)
     registry = ConnectorRegistry(build_daily_sign_connectors(reviewed))
     context = CoreBrokerInvocationContext(automation_id="isolated-daily-sign", plugin_version="2.0.0", tool_name="sync_daily_should_sign_v2",
@@ -318,6 +356,13 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
         return
     assert result["status"] == "SUCCESS", (result.get("error"), source_calls, tables.calls)
     assert len(tables.records) == (2 if count == 8 else count)
+    if legacy:
+        assert tables.calls[:4] == ["list_fields", "update_field", "create_field", "list_fields"]
+        assert tables.calls.count("delete_records") == 1
+        assert tables.calls.index("write_records") < tables.calls.index("delete_records") < max(
+            index for index, name in enumerate(tables.calls) if name == "list_records"
+        )
+        assert all(row["record_id"] != "old" for row in tables.records)
     record_fields = {row["fields"]["运单编号"]: row["fields"] for row in tables.records}
     sheet_rows = {row[0]: row for row in tables.sheet[1:] if row[0]}
     assert record_fields["R00021000001"]["到货件数"] == arrivals[0]["arrived_quantity"]

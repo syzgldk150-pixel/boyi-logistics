@@ -274,7 +274,7 @@ def _build_app(repository):
     app._control_plane_read_context = app._control_plane_write_context
     app._mysql_console_principal = lambda: app._control_plane_read_context(None)["_console_principal"]
     def direct_query(method, endpoint, *, payload=None, timeout=None, console_principal=None):
-        assert endpoint == "/internal/v1/business/receipts-query"
+        assert endpoint == "/internal/v1/mcp/business/receipts-query"
         params = dict(payload["params"])
         page, page_size = params.pop("page"), params.pop("page_size")
         return {"ok": True, "data": {**repository.search_receipts(params, page=page, page_size=page_size), "complete": True}}
@@ -894,7 +894,7 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertEqual("融辉收货人", record["detail_summary"]["recipient_name"])
         self.assertEqual("106", record["detail_summary"]["actual_weight"])
         self.assertEqual("tms_detail", record["detail_summary_source"])
-        self.assertEqual("/internal/v1/business/query_waybill_detail", agent_calls[0]["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/query_waybill_detail", agent_calls[0]["endpoint"])
         self.assertEqual(["2003441429"], agent_calls[0]["payload"]["params"]["bill_codes"])
 
     def test_yunda_receipt_detail_reads_yunda_waybill_detail(self):
@@ -946,7 +946,7 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertEqual("672kg", record["detail_summary"]["actual_weight"])
         self.assertEqual("yunda_detail", record["detail_summary_source"])
         self.assertNotIn("feishu_detail_query_available", record)
-        self.assertEqual(["/internal/v1/business/yunda_waybill_tracking"], [call["endpoint"] for call in agent_calls])
+        self.assertEqual(["/internal/v1/mcp/business/yunda_waybill_tracking"], [call["endpoint"] for call in agent_calls])
         self.assertEqual({"tracking_number": "981296115"}, agent_calls[0]["payload"]["params"])
 
     def test_yunda_receipt_detail_reports_mismatched_waybill_instead_of_using_it(self):
@@ -1028,7 +1028,7 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertEqual([{"receipt_id": 3, "audit_status": "审核通过"}], repo.audit_status_updates)
         self.assertEqual("success", repo.audit_logs[-1]["result_status"])
         self.assertEqual("audit", repo.audit_logs[-1]["action"])
-        self.assertEqual("/internal/v1/business/receipts-audit", calls[0]["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/receipts-audit", calls[0]["endpoint"])
         command = calls[0]["payload"]
         self.assertEqual(BROWSER_REQUEST_UUID, command["request_id"])
         self.assertNotIn("raw_payload", repo.audit_logs[-1]["request_summary"])
@@ -1092,7 +1092,7 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertNotIn("pending", payload)
         self.assertEqual("audit", repo.audit_logs[-1]["action"])
-        self.assertEqual("/internal/v1/business/receipts-audit", calls[0]["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/receipts-audit", calls[0]["endpoint"])
         self.assertNotIn("execution", calls[0]["payload"]["params"])
 
     def test_receipt_attachment_serves_cached_file(self):
@@ -1348,7 +1348,7 @@ class ReceiptRouteTests(unittest.TestCase):
 
         self.assertEqual(HTTPStatus.OK, handler.status)
         self.assertEqual(b"\xff\xd8yunda-receipt", handler.wfile.getvalue())
-        self.assertEqual("/internal/v1/business/receipt-attachment-image", calls[0]["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/receipt-attachment-image", calls[0]["endpoint"])
         self.assertEqual({"source_url": source_url}, calls[0]["payload"]["params"])
         self.assertEqual("7", calls[0]["principal"]["actor_id"])
         self.assertEqual(11, repo.cache_updates[0]["attachment_id"])
@@ -1444,7 +1444,7 @@ class ReceiptRouteTests(unittest.TestCase):
         self.assertEqual(HTTPStatus.OK, handler.status)
         self.assertTrue(payload["ok"])
         self.assertNotIn("pending", payload)
-        self.assertEqual("/internal/v1/business/receipts-query", app.last_call["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/receipts-query", app.last_call["endpoint"])
         arguments = app.last_call["payload"]["params"]
         self.assertEqual("send", arguments["direction"])
         self.assertEqual(1, arguments["page"])

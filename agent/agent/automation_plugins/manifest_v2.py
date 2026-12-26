@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent.automation_plugins.errors import PluginManifestError
 from agent.automation_plugins.host_capability_registry import CapabilityEffect
+from shared.page_extensions import checked_mount
 from shared.waybill_entry_extensions import (
     WAYBILL_ENTRY_EXTENSION_SLOTS,
     normalize_waybill_entry_slot,
@@ -94,7 +95,7 @@ _CONTRIBUTION_FIELDS = _CONTRIBUTION_REQUIRED_FIELDS | {"harness", "module_slots
 _CONSOLE_REQUIRED_FIELDS = frozenset(
     {"id", "title", "service", "operation", "default_enabled"}
 )
-_CONSOLE_FIELDS = _CONSOLE_REQUIRED_FIELDS | {"selection_preview_operation"}
+_CONSOLE_FIELDS = _CONSOLE_REQUIRED_FIELDS | {"selection_preview_operation", "mount"}
 _MODULE_SLOT_FIELDS = frozenset(
     {"id", "slot", "title", "service", "operation", "default_enabled"}
 )
@@ -897,6 +898,14 @@ def _validate_contributes(
         )
         if preview_operation is not None:
             normalized_console["selection_preview_operation"] = preview_operation
+        if "mount" in item:
+            try:
+                normalized_console["mount"] = checked_mount(
+                    item["mount"], effect=provided_operation_effects[(service, operation)].value,
+                    inputs=normalized_console.get("input_schema"), preview=preview_operation is not None,
+                )
+            except (ValueError, TypeError, KeyError) as exc:
+                raise PluginManifestError(f"{path}.mount is invalid or requires automation confirmation") from exc
         result["console"].append(normalized_console)
 
     for index, raw_item in enumerate(_array(raw["scheduler"], "contributes.scheduler")):

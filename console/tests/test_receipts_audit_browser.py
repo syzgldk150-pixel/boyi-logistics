@@ -77,3 +77,45 @@ def test_default_is_plain_pass_and_hidden_for_yunda(app, browser):
         assert state["errors"] == []
     finally:
         context.close()
+
+
+def test_mobile_review_preserves_the_record_while_closing_nested_actions(app, browser):
+    context, page, state = _open(app, browser, {})
+    try:
+        review = page.locator("[data-receipt-review-modal]")
+        toggle = page.locator("[data-receipt-audit-mode-toggle]")
+        reject = page.locator("[data-receipt-audit-fail]")
+        for width, height in [(390, 844), (320, 720), (667, 375), (720, 450), (1440, 900)]:
+            page.set_viewport_size({"width": width, "height": height})
+            toggle.click()
+            page.keyboard.press("Escape")
+            assert review.is_visible() and page.locator("[data-receipt-audit-mode-menu]").is_hidden()
+            toggle.click()
+            page.get_by_role("menuitemradio", name="审核通过(无需返单)").click()
+            assert review.evaluate("""dialog => {
+              const header = dialog.querySelector('.receipt-modal-head');
+              return header.scrollWidth <= header.clientWidth && dialog.scrollWidth <= dialog.clientWidth &&
+                Array.from(header.querySelectorAll('button')).filter(b => b.offsetWidth).every(b => {
+                  const rect = b.getBoundingClientRect();
+                  return rect.left >= 0 && rect.right <= innerWidth && (innerWidth > 767 || rect.height >= 44);
+                });
+            }""")
+            reject.click()
+            page.locator("[data-receipt-reason-option]").last.check()
+            assert review.locator(".receipt-modal-head").evaluate("el => el.inert")
+            confirm = page.locator("[data-receipt-fail-reason-submit]")
+            assert confirm.evaluate("""el => {
+              const r = el.getBoundingClientRect();
+              return r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+            }""")
+            page.keyboard.press("Escape")
+            assert page.locator("[data-receipt-fail-reason-panel]").is_hidden()
+            assert review.is_visible() and reject.evaluate("el => document.activeElement === el")
+            assert not review.locator(".receipt-modal-head").evaluate("el => el.inert")
+            toggle.click()
+            page.get_by_role("menuitemradio", name="审核通过", exact=True).click()
+        page.keyboard.press("Escape")
+        review.wait_for(state="hidden")
+        assert not state["errors"] and not state["posts"]
+    finally:
+        context.close()

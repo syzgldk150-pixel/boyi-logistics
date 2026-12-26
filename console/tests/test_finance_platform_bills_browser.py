@@ -4,6 +4,7 @@ Checks the reshaping rules of rules 16: constant columns move to the account bar
 a single record becomes KPIs + fields, totals come from the rows or the platform footer, and the 31-day
 platform limit is enforced in the date controls before any query.
 """
+import csv
 import json
 import os
 from pathlib import Path
@@ -118,6 +119,12 @@ def test_ronghui_summary_groups_types_and_drills_down(browser):
         assert "-1,080.50" in body and "3,909.22" in body and "2,828.72" in body  # per-type sums and net
         assert "20 笔" in page.inner_text("[data-bill-strip]") and "+3,909.22" in page.inner_text("[data-bill-strip]")
         assert "2026-11-19" in body and "查看明细 ›" in body and "100.0%" in body
+        shares = page.locator(".pb-table--summary tbody .pb-share small").all_text_contents()
+        assert shares == ["21.7%", "78.3%"]
+        with page.expect_download() as download:
+            page.click("[data-bill-export]")
+        with download.value.path().open(encoding="utf-8-sig", newline="") as exported:
+            assert [row["占比"] for row in csv.DictReader(exported)] == shares
         footer = page.inner_text("[data-bill-pager]")
         assert "个结算类型" in footer and "已全部显示" in footer  # few types: no paging (㉓a)
         # 栅格（rules 7.1.1/7.1.2）：整表左对齐，列边界 1px 竖线，末列不画
@@ -135,6 +142,89 @@ def test_ronghui_summary_groups_types_and_drills_down(browser):
         assert "14,578.24" in page.inner_text(".pb-kpis") and "启用标识" in page.inner_text(".pb-fields")
         assert page.locator("[data-bill-pager]").is_hidden()  # no fake paging for one record
         _shot(page, "23b-ronghui-balance")
+        assert errors == []
+
+
+def test_zero_settlements_have_amounts_but_no_share(browser):
+    rows = [{**row, "BALANCE_CUR_MONEY": "0"} for row in RH_SUMMARY["rows"]]
+    context, page, errors, _ = _open(browser, "ronghui", {"summary": {**RH_SUMMARY, "rows": rows}})
+    with context:
+        page.wait_for_selector(".pb-table--summary")
+        assert page.locator(".pb-table--summary tr[data-group] td:nth-child(4)").all_text_contents() == ["—", "—"]
+        with page.expect_download() as download:
+            page.click("[data-bill-export]")
+        with download.value.path().open(encoding="utf-8-sig", newline="") as exported:
+            exported_rows = list(csv.DictReader(exported))
+            assert [row["占比"] for row in exported_rows] == ["", ""]
+            assert [row["结算金额"] for row in exported_rows] == ["0.00", "0.00"]
+        assert errors == []
+
+
+@pytest.mark.parametrize(("patch", "kind", "reason"), [
+    ({"rows": [], "total": 0, "groups": []}, "empty", "没有结算记录"),
+    ({"rows": []}, "error", "总条数不一致"),
+    ({"rows": [{"BALANCE_TYPE": "示例费用"}], "total": 1}, "error", "结算金额缺失"),
+    ({"rows": [{"BALANCE_CUR_MONEY": "2.38"}], "total": 1}, "error", "结算类型缺失"),
+    ({"columns": [{"field": "A", "title": "金额甲"}, {"field": "B", "title": "金额乙"}]}, "error", "无法确定结算金额列"),
+])
+def test_incomplete_settlement_table_never_offers_zero_totals_or_an_export(browser, patch, kind, reason):
+    context, page, errors, _ = _open(browser, "ronghui", {"summary": {**RH_SUMMARY, **patch}})
+    with context:
+        page.wait_for_selector(f".pb-empty[data-kind='{kind}']")
+        assert reason in page.inner_text(".pb-empty")
+        assert page.locator("[data-bill-strip]").is_hidden()
+        assert page.locator("[data-bill-export]").is_disabled()
+        assert errors == []
+
+
+@pytest.mark.parametrize("width", [1440, 390, 320])
+def test_multi_site_group_requires_explicit_drill_target_and_unknown_counts_stay_blank(browser, width):
+    summary = {**RH_SUMMARY, "rows": [
+        *RH_SUMMARY["rows"][:2],
+        {**RH_SUMMARY["rows"][2], "CENTER_NAME_CODE": "C2", "SITE_NAME_CODE": "10002"},
+    ], "groups": [*RH_SUMMARY["groups"], RH_SUMMARY["groups"][0]]}
+    detail = {**RH_SUMMARY, "action": "summary_detail", "columns": [{"field": "BILL_CODE", "title": "运单编号"}],
+              "rows": [{"BILL_CODE": "R2"}], "total": 1, "groups": None}
+    context, page, errors, queries = _open(browser, "ronghui", {"summary": summary, "summary_detail": detail})
+    with context:
+        page.set_viewport_size({"width": width, "height": 810})
+        page.wait_for_selector(".pb-table--summary")
+        row = page.locator("tr[data-group='0']")
+        assert row.locator("td:nth-child(2)").inner_text() == "—"
+        assert row.locator("td:nth-child(3)").inner_text() == "-1,080.50"
+        assert row.locator("td:nth-child(5)").inner_text() == "—"
+        assert "—" in page.inner_text("[data-bill-strip]")
+        trigger = row.get_by_role("button", name="选择网点")
+        trigger.click()
+        assert page.locator(".pb-summary-targets button").count() == 2
+        assert trigger.get_attribute("aria-expanded") == "true"
+        page.keyboard.press("Escape")
+        assert trigger.get_attribute("aria-expanded") == "false"
+        assert trigger.evaluate("el => el === document.activeElement")
+        page.keyboard.press("Enter")
+        assert page.locator(".pb-summary-targets button").count() == 2
+        trigger.click()
+        assert page.locator(".pb-summary-targets").count() == 0
+        trigger.click()
+        assert len(queries) == 1
+        assert page.locator(".pb-summary-targets button").first.evaluate("e => document.activeElement === e")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert page.locator(".pb-summary-targets button").evaluate_all(
+            "nodes => nodes.every(b => b.getBoundingClientRect().left >= 0 && b.getBoundingClientRect().right <= innerWidth)")
+        if SHOTS:
+            page.screenshot(path=str(Path(SHOTS) / f"ronghui-sites-{width}.png"), animations="disabled")
+        page.keyboard.press("Tab")
+        assert page.get_by_role("button", name="中心 C2 · 网点 10002").evaluate("e => document.activeElement === e")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".pb-trail:not([hidden])")
+        assert len(queries) == 2 and queries[-1]["center_code"] == "C2"
+        assert queries[-1]["site_code"] == "10002" and queries[-1]["balance_type"] == "收甲费"
+        assert "网点 10002" in page.inner_text(".pb-trail")
+        if width < 768:
+            for selector in ("[data-bill-query]", "[data-bill-export]", ".pb-trail .pb-link"):
+                rect = page.locator(selector).bounding_box()
+                assert min(rect["width"], rect["height"]) >= 44
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert errors == []
 
 

@@ -49,6 +49,13 @@ DIALOG_OPEN = """(index) => {
   if (!dialog) return null;
   if (dialog.open) return { skipped: true };
   try { dialog.showModal(); } catch (error) { try { dialog.show(); } catch (again) { return { skipped: true }; } }
+  // A dialog in an inactive tab (e.g. address parsing in manual entry)
+  // still has zero dimensions after showModal() until its parents are visible.
+  for (let node = dialog; node; node = node.parentElement) {
+    if (!node.hasAttribute("hidden")) continue;
+    node.setAttribute("data-ui-audit-parent-hidden", node.getAttribute("hidden"));
+    node.removeAttribute("hidden");
+  }
   const hidden = [...dialog.querySelectorAll("[hidden]")];
   hidden.forEach((node) => { node.hidden = false; node.setAttribute("data-ui-audit-unhidden", ""); });
   dialog.setAttribute("data-ui-audit-open", "");
@@ -62,6 +69,11 @@ DIALOG_CLOSE = """() => {
   dialog.querySelectorAll("[data-ui-audit-unhidden]").forEach((node) => { node.hidden = true; node.removeAttribute("data-ui-audit-unhidden"); });
   dialog.removeAttribute("data-ui-audit-open");
   dialog.close();
+  for (let node = dialog; node; node = node.parentElement) {
+    if (!node.hasAttribute("data-ui-audit-parent-hidden")) continue;
+    node.setAttribute("hidden", node.getAttribute("data-ui-audit-parent-hidden"));
+    node.removeAttribute("data-ui-audit-parent-hidden");
+  }
 }"""
 # 等有限时长的动画播完（最多 0.8 秒），免得把进出场途中的半透明当成问题。
 SETTLE = """() => Promise.race([

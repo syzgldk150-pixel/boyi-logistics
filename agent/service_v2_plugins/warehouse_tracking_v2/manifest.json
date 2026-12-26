@@ -1,0 +1,110 @@
+{
+  "account_roles": [],
+  "capabilities": [
+    {
+      "name": "service.invoke",
+      "operations": [
+        "scan_times",
+        "events"
+      ],
+      "action_call_limits": {
+        "scan_times": 1,
+        "events": 100
+      },
+      "account_role": null,
+      "resource_role": null
+    }
+  ],
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "outlet_aliases": {
+        "type": "string",
+        "title": "目的网点与标牌别名",
+        "description": "每行一组，按“运单网点=现场标牌”填写。不填时只核对能直接匹配的标牌名称。",
+        "maxLength": 4000
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "contributes": {
+    "console": [
+      {
+        "id": "inspect",
+        "title": "卸车追踪",
+        "service": "plugin.warehouse_tracking_v2.tracking@1",
+        "operation": "inspect",
+        "default_enabled": true,
+        "mount": {
+          "page": "warehouse_monitor",
+          "kind": "tab",
+          "view": "warehouse"
+        },
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "day": {
+              "type": "string",
+              "maxLength": 10
+            }
+          },
+          "required": [
+            "code",
+            "day"
+          ]
+        }
+      }
+    ],
+    "events": [],
+    "feishu": [],
+    "harness": [],
+    "scheduler": [],
+    "webhook": []
+  },
+  "description": "按单号或日期复核搬运轨迹、交界候选、疑似错放和同托混货。只显示证据，现场判断临时借位。",
+  "host_api": {
+    "maximum_exclusive": "3.0.0",
+    "minimum": "2.0.0"
+  },
+  "name": "仓库货物追踪",
+  "plugin_id": "warehouse_tracking_v2",
+  "provides": [
+    {
+      "service": "plugin.warehouse_tracking_v2.tracking@1",
+      "operations": [
+        {
+          "name": "inspect",
+          "effect": "read"
+        }
+      ]
+    }
+  ],
+  "requires": [
+    {
+      "service": "connector.boyi.warehouse@1",
+      "binding_kind": "host_internal"
+    }
+  ],
+  "resource_roles": [],
+  "runtime": {
+    "entrypoint": "payload/main.py",
+    "kind": "python_subprocess",
+    "mode": "on_demand",
+    "python": "3.10",
+    "requirements_lock": null,
+    "wheelhouse": []
+  },
+  "runtime_model": "service_v2",
+  "schema_version": 2,
+  "storage": {
+    "collections": [],
+    "kv": false
+  },
+  "version": "1.0.0"
+}

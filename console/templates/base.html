@@ -1,17 +1,20 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+  {% set extension_key = extension_page | default(current_extension_page() if current_extension_page is defined else '') %}
   <meta charset="utf-8">
   <title>{% block title %}{{ app_title | default('物流智能控制台') }}{% endblock %}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   {% block initial_read %}{% endblock %}
   <link rel="preload" href="/static/assets/fonts/InterVariable-Latin.woff2?v=4f95b56c" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/static/assets/fonts/SourceHanSansCN-UI.woff2?v=27533854" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/style.css?v=20261223-publish-images">
+  <link rel="stylesheet" href="/static/style.css?v=20261226-grid3">
   <link rel="stylesheet" href="/static/boyi_feedback.css?v=20261203-a11y">
-  <link rel="stylesheet" href="/static/date_picker.css?v=20261203-dp2">
+  <link rel="stylesheet" href="/static/date_picker.css?v=20261226-bounds2">
   <script>try{if(localStorage.getItem("console.sidebar")==="collapsed")document.documentElement.setAttribute("data-sidebar","collapsed")}catch(e){}</script>
+  {% if extension_key %}<link rel="stylesheet" href="/static/page_extensions.css?v=20261226-1">{% endif %}
   {% block head %}{% endblock %}
+  <link rel="stylesheet" href="/static/data_tables.css?v=20261226-2">
 </head>
 <body class="{% block body_class %}{% endblock %}">
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -137,6 +140,9 @@
         <button class="notice-close" type="button" aria-label="关闭提示" data-notice-close><i data-feather="x"></i></button>
       </div>
       {% endif %}
+      {% if extension_key and extension_key != 'warehouse_monitor' %}
+      <div class="page-extensions" data-page-extensions="{{ extension_key }}" hidden></div>
+      {% endif %}
       {% block content %}{% endblock %}
     </main>
 
@@ -217,11 +223,13 @@
 
   <script id="mobile-navigation-data" type="application/json">{{ {'routes': mobile_nav, 'navigation': mobile_navigation_items, 'isSyncSupported': mobile_nav_sync_supported} | tojson }}</script>
   <script data-console-shared src="/static/vendor/feather-4.29.2.min.js"></script>
+  <script data-console-shared src="/static/data_tables.js?v=20261226-1"></script>
   <script data-console-shared src="/static/boyi_feedback.js?v=20261203-a11y"></script>
   <script data-console-shared src="/static/date_range.js?v=20261202-range6"></script>
-  <script data-console-shared src="/static/date_picker.js?v=20261203-dp2"></script>
+  <script data-console-shared src="/static/date_picker.js?v=20261226-bounds1"></script>
   <script data-console-shared src="/static/scroll_regions.js?v=20261203-dialog1"></script>
   <script src="/static/console_ui.js?v=20261219-1"></script>
   {% block scripts %}{% endblock %}
+  {% if extension_key %}<script src="/static/page_extensions.js?v=20261226-3"></script>{% endif %}
 </body>
 </html>

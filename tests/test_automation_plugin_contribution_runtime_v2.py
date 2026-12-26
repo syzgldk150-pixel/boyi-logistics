@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.automation_plugins.errors import PluginConflictError
+from agent.automation_plugins.errors import PluginConflictError, PluginExecutionError
 from agent.automation_plugins.generation import AutomationRuntimeReconciler
 from agent.automation_plugins.manifest import canonical_json_bytes
 from agent.automation_plugins.host_capability_registry import governance_for_effect
@@ -34,11 +34,14 @@ from agent.automation_plugins.production import (
 from agent.automation_plugins.runtime_backend_availability import (
     RuntimeContributionBackendAvailability,
 )
+from agent.automation_plugins.storage import FilesystemPluginStorage
 from agent.orchestration.service_v2_managed_ingress import (
     ServiceV2ManagedIngress,
     bind_service_v2_managed_ingress,
     unbind_service_v2_managed_ingress,
 )
+# Import the repository facade before its mutually dependent persistence mixins.
+from shared import automation_plugin_repository as _plugin_repository  # noqa: F401
 from shared.automation_plugin_generation_repository import (
     _scheduler_contribution_binding,
 )
@@ -927,6 +930,70 @@ def test_restart_does_not_reserve_disabled_committed_feishu_command(enabled) -> 
         driver.restore_from_repository(_GenerationRepository(generation))
         assert registry.snapshot()
         assert all(record.phase == "DRAINING" for record in registry.snapshot())
+
+
+@pytest.mark.parametrize(
+    ("candidate", "enabled", "state", "phase", "failure"),
+    [
+        (True, True, RuntimeGenerationState.COMMITTED, RuntimeActivationPhase.ACTIVE, "home"),
+        (True, True, RuntimeGenerationState.COMMITTED, None, "outside"),
+        (True, True, RuntimeGenerationState.COMMITTED, None, "escape"),
+        (True, True, RuntimeGenerationState.COMMITTED, None, None),
+        (True, False, RuntimeGenerationState.COMMITTED, None, None),
+        (True, True, RuntimeGenerationState.DRAINING, None, None),
+        (True, True, RuntimeGenerationState.COMMITTED, RuntimeActivationPhase.BLOCKED, None),
+        (False, True, RuntimeGenerationState.COMMITTED, None, None),
+    ],
+)
+def test_candidate_validates_enabled_interpreters_before_projecting_routes(
+    tmp_path, candidate, enabled, state, phase, failure,
+):
+    storage = FilesystemPluginStorage(tmp_path / "installed")
+    root = (tmp_path if failure == "outside" else storage.root) / "plugin"
+    relative = "venv/bin/python"
+    python = root / relative
+    python.parent.mkdir(parents=True)
+    python.touch()
+    snapshot = _snapshot(
+        schedule={"kind": "none", "times": [], "enabled": False},
+        enabled_entrypoints=("run_command",),
+    )
+    descriptor = snapshot.execution_metadata["runtime_descriptor"]
+    descriptor["install_metadata"] = {
+        "install_root": str(root),
+        "python_relative": "../python" if failure == "escape" else relative,
+    }
+    snapshot = replace(snapshot, runtime_descriptor_sha256=_sha(descriptor))
+    repository = _GenerationRepository(RuntimeGenerationRecord(
+        snapshot=snapshot, state=state, activation_phase=phase,
+        effects=tuple(_effect(snapshot, plan, sequence, state=RuntimeEffectState.APPLIED)
+                      for sequence, plan in enumerate(_managed_plans(snapshot), start=1)),
+    ))
+    repository.verify_scheduler_only = candidate
+    checked = []
+
+    def validate_environment(install_root, python_relative):
+        checked.append((install_root, python_relative))
+        if failure == "home":
+            raise PluginExecutionError("invalid interpreter home")
+        return tmp_path
+
+    registry = ManagedContributionRegistry()
+    driver = ProductionRuntimeEffectDriver(
+        broker_handler_keys=(), contribution_registry=registry,
+        project_enabled=lambda _: enabled, storage=storage,
+        sandbox=SimpleNamespace(validate_environment=validate_environment),
+    )
+    if failure:
+        with pytest.raises(PluginExecutionError if failure == "home" else PluginConflictError):
+            driver.restore_from_repository(repository)
+        assert registry.snapshot() == ()
+    else:
+        driver.restore_from_repository(repository)
+        driver.restore_from_repository(repository)
+    expected = (candidate and enabled and state is RuntimeGenerationState.COMMITTED
+                and phase in (None, RuntimeActivationPhase.ACTIVE) and failure not in ("outside", "escape"))
+    assert checked == ([(root, relative)] if expected else [])
 
 
 def test_authoritative_empty_webhook_generation_revokes_and_releases_route() -> None:

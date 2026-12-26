@@ -30,7 +30,7 @@ def test_refresh_calls_direct_business_with_real_principal():
     status, result = run_refresh(app)
     assert status == 200 and result["data"]["complete"] and not result["data"]["reused"]
     args, kwargs = app._agent_request.call_args
-    assert args == ("POST", "/internal/v1/business/send-waybills-query")
+    assert args == ("POST", "/internal/v1/mcp/business/send-waybills-query")
     assert kwargs["payload"]["params"] == PLAN
     assert kwargs["console_principal"]["actor_id"] == "7"
 

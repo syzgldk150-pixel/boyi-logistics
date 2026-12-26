@@ -4,25 +4,27 @@ from __future__ import annotations
 
 from typing import Any
 
+from console.services.page_tools import Get
+
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
     if path in {"/", "/portal"}:
-        app._render_portal(handler, query)
+        Get.render_portal(app, handler, query)
         return True
     if path == "/monitoring/summary":
-        app._handle_monitoring_summary(handler, query)
+        Get.monitoring_summary(app, handler, query)
         return True
     if path == "/monitoring/daily-sign":
-        app._handle_monitoring_daily_sign(handler, query)
+        Get.monitoring_daily_sign(app, handler, query)
         return True
     if path == "/monitoring/items":
-        app._handle_monitoring_items(handler, query)
+        Get.monitoring_items(app, handler, query)
         return True
     if path == "/monitoring/stream":
-        app._handle_monitoring_stream(handler, query)
+        Get.monitoring_stream(app, handler, query)
         return True
     if path == "/monitoring/detail-link":
-        app._handle_monitoring_detail_link(handler, query)
+        Get.monitoring_detail_link(app, handler, query)
         return True
     return False
 

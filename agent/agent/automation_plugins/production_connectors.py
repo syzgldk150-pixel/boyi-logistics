@@ -13,6 +13,7 @@ from agent.automation_plugins.finance_source_connectors_v2 import build_finance_
 from agent.automation_plugins.auto_accept_connectors_v2 import build_auto_accept_connectors
 from agent.automation_plugins.auto_respond_connectors_v2 import build_auto_respond_connectors
 from agent.automation_plugins.connector_registry import ConnectorRegistry
+from agent.automation_plugins.warehouse_connectors_v2 import build_warehouse_connectors
 
 
 def build_production_connector_registry(reviewed) -> ConnectorRegistry:
@@ -22,4 +23,4 @@ def build_production_connector_registry(reviewed) -> ConnectorRegistry:
                               *build_customer_connectors(reviewed), *build_daily_sign_connectors(reviewed),
                               *build_route_status_connectors(reviewed), *build_finance_source_connectors(reviewed),
                               *build_auto_accept_connectors(reviewed),
-                              *build_auto_respond_connectors(reviewed)))
+                              *build_auto_respond_connectors(reviewed), *build_warehouse_connectors(reviewed)))

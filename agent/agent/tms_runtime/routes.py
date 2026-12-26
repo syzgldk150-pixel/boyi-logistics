@@ -27,6 +27,8 @@ from agent.tms_runtime.monitoring import (
     build_monitoring_snapshot,
 )
 from shared import read_performance as read_metrics
+from shared.mcp_business import BUSINESS_PREFIX, business_response, parse_business_request
+from shared.redaction import redact_text
 from shared.manual_entry_contracts import (
     manual_proxy_request_allowed,
 )
@@ -111,6 +113,35 @@ async def _call_direct_business(operation: str, params: dict[str, Any], request:
     except (ValueError, TypeError, KeyError):
         return JSONResponse(status_code=422, content={"ok": False,
             "error_code": "INVALID_BUSINESS_INPUT", "error": "业务请求字段不符合接口要求。"})
+
+
+@router.post("/mcp/business/{operation}")
+async def call_business_tool(operation: str, request: Request):
+    # This router also has a deprecated, unversioned mount. Do not expose
+    # the new transport there or reuse the separately authorized private MCP.
+    if request.url.path != BUSINESS_PREFIX + operation:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "Not found"})
+    service = _direct_business_service
+    if service is None:
+        return JSONResponse(status_code=503, content={"ok": False,
+            "error_code": "BUSINESS_SERVICE_UNAVAILABLE", "error": "业务服务暂不可用。"})
+    try:
+        call, request_id, timeout = parse_business_request(operation, await request.json())
+        result = await service.call_tool(
+            call, principal=getattr(request.state, "console_principal", None),
+            request_id=request_id, timeout_sec=timeout,
+        )
+    except DirectBusinessError as exc:
+        status = 403 if exc.code in {"TRUSTED_CONSOLE_ACTOR_REQUIRED", "BUSINESS_PERMISSION_REQUIRED"} else 422
+        return JSONResponse(status_code=status, content={"ok": False, "error_code": exc.code,
+                                                         "error": redact_text(str(exc))})
+    except (ValueError, TypeError, KeyError):
+        return JSONResponse(status_code=422, content={"ok": False,
+            "error_code": "INVALID_BUSINESS_INPUT", "error": "MCP 操作或参数无效。"})
+    if result.get("ok") is False and not isinstance(result.get("error"), dict):
+        result = {**result, "error": {"code": result.get("error_code") or "BUSINESS_CALL_FAILED",
+                                      "message": redact_text(result.get("error") or "业务操作未成功。")}}
+    return business_response(request_id, result)
 
 
 @router.post("/business/{operation}")

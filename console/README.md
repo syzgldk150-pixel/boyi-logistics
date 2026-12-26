@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-20
+updated: 2026-12-26
 source_of_truth: console/AGENTS.md
 ---
 
@@ -57,7 +57,7 @@ Console 不负责：
 - 插件管理、业务账号操作和历史模块审计等受保护请求绑定真实 MySQL 管理员会话，由服务端签名。
 - 浏览器不能声明或覆盖管理员 principal、角色或来源。
 - 物流跟踪由 Console `/tracking` 代理 Agent `/internal/v1/tms/tracking_query`。
-- 普通查询和人工操作使用 `/internal/v1/business/{operation}`；常规插件调用使用 `/internal/v1/automation-projects/{automation_id}/invoke`。扫描和候选操作的预览读取与确认流程见[自动化服务](services/automation.py)。旧 `/internal/v1/commands|runs|work-items|approvals` 已于 2026-11 删除。
+- 普通查询和人工操作由[页面工具](../docs/mcp-page-tools.md)发起，跨服务时使用签名的 `/internal/v1/mcp/business/{operation}`；常规插件调用使用 `/internal/v1/automation-projects/{automation_id}/invoke`。扫描和候选操作的预览读取与确认流程见[自动化服务](services/automation.py)。旧 `/internal/v1/commands|runs|work-items|approvals` 已于 2026-11 删除。
 - Basic Auth 仅为应急兼容入口，不能代替需要真实管理员签名的会话。
 
 ## 数据库

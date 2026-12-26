@@ -55,3 +55,30 @@ def test_sdk_schema_adds_only_the_optional_closed_module_slot_contract() -> None
         "url",
         "schema",
     } & set(definition["properties"])
+
+
+def test_page_mount_schema_matches_the_host_and_rejects_untrusted_content():
+    import pytest
+    from jsonschema import Draft202012Validator
+
+    from shared.page_extensions import PAGE_PATHS, checked_mount
+
+    schema = json.loads(MANIFEST_SCHEMA.read_text(encoding="utf-8"))
+    assert schema["$defs"]["page_mount"]["properties"]["page"]["enum"] == sorted(PAGE_PATHS)
+    validator = Draft202012Validator(schema)
+    source = PROJECT_ROOT / "agent/service_v2_plugins/warehouse_tracking_v2/manifest.json"
+    manifest = json.loads(source.read_text(encoding="utf-8"))
+    validator.validate(manifest)
+    console = manifest["contributes"]["console"][0]
+    mount = console["mount"]
+    for update in (
+        {"page": "/warehouse-monitor"}, {"page": "tracking"}, {"kind": "javascript"},
+        {"script": "alert(1)"}, {"url": "https://example.org"}, {"view": "automation"},
+    ):
+        console["mount"] = {**mount, **update}
+        assert not validator.is_valid(manifest)
+        with pytest.raises(ValueError):
+            checked_mount(console["mount"], effect="read", inputs=console["input_schema"], preview=False)
+    for effect, preview in (("read", True), ("write", False)):
+        with pytest.raises(ValueError, match="confirmation"):
+            checked_mount(mount, effect=effect, inputs=console["input_schema"], preview=preview)

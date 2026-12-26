@@ -27,6 +27,9 @@ from typing import Any, TYPE_CHECKING
 from agent.automation_plugins.errors import AutomationPluginError
 from agent.automation_plugins.host_capability_registry import CapabilityEffect
 from agent.tool_registry import validate_schema_instance
+from shared.mcp_execution import ToolSet, call_request, qualified_tool_name
+from shared.mcp_business import business_name
+from shared.warehouse_tools import OPERATIONS, WAREHOUSE_SERVICE
 from shared.redaction import is_sensitive_key, redact_text
 from shared.async_work import drain_thread
 
@@ -790,6 +793,13 @@ class ResolvedConnectorOperation:
     max_output_bytes: int = _MAX_JSON_BYTES
 
 
+def connector_tool_name(service: str, operation: str) -> str:
+    # Where a port is also offered to Console, use exactly its MCP identity.
+    if service == WAREHOUSE_SERVICE and operation in OPERATIONS:
+        return business_name(OPERATIONS[operation])
+    return qualified_tool_name(service, operation)
+
+
 class ConnectorRegistry:
     """Construct-once Connector registry with no package-controlled lifecycle."""
 
@@ -802,6 +812,32 @@ class ConnectorRegistry:
                 raise ConnectorConflict("Connector service is duplicated")
             descriptors[descriptor.service] = descriptor
         self._descriptors = MappingProxyType(descriptors)
+        self._tools = ToolSet()
+        self._tool_targets: dict[str, tuple[str, str]] = {}
+        for descriptor in descriptors.values():
+            for operation in descriptor.operations:
+                name = connector_tool_name(descriptor.service, operation.name)
+                self._tool_targets[name] = (descriptor.service, operation.name)
+                self._tools.register(
+                    name,
+                    self._execute_handler,
+                    description=f"{descriptor.title} / {operation.name} ({operation.effect.value})",
+                    schema=_thaw(operation.input_schema), output_schema=_thaw(operation.output_schema),
+                    read_only=operation.effect in {CapabilityEffect.READ, CapabilityEffect.COMPUTE},
+                )
+
+    def tool_target(self, name: str) -> tuple[str, str] | None:
+        return self._tool_targets.get(name)
+
+    @staticmethod
+    async def _execute_handler(context, arguments):
+        current, binding = context
+        detached = MappingProxyType(arguments)
+        if inspect.iscoroutinefunction(current.handler):
+            result = current.handler(binding, detached)
+        else:
+            result = await drain_thread(current.handler, binding, detached)
+        return await result if inspect.isawaitable(result) else result
 
     def resolve(self, service: str) -> ConnectorDescriptor:
         if not isinstance(service, str) or _SERVICE_RE.fullmatch(service) is None:
@@ -947,12 +983,10 @@ class ConnectorRegistry:
         )
         current = self.require_operation(resolved.service, resolved.operation)
         try:
-            if inspect.iscoroutinefunction(current.handler):
-                result = current.handler(binding, MappingProxyType(detached_arguments))
-            else:
-                result = await drain_thread(current.handler, binding, MappingProxyType(detached_arguments))
-            if inspect.isawaitable(result):
-                result = await result
+            result = await self._tools.acall(
+                call_request(connector_tool_name(current.service, current.operation), detached_arguments),
+                context=(current, binding),
+            )
         except ConnectorRegistryError:
             raise
         except Exception as exc:

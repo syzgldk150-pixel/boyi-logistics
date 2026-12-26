@@ -147,7 +147,7 @@ class CustomerServiceModuleTests(unittest.TestCase):
         app = self._build_app()
         calls = []
         def request(method, endpoint, *, payload=None, timeout=None, console_principal=None):
-            self.assertEqual("/internal/v1/business/customer-service-query", endpoint)
+            self.assertEqual("/internal/v1/mcp/business/customer-service-query", endpoint)
             self.assertEqual("9", console_principal["actor_id"])
             calls.append(payload)
             account_id = payload["params"]["account_id"]
@@ -661,7 +661,7 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertEqual(HTTPStatus.OK, app.sent_status)
         self.assertTrue(response["ok"])
         self.assertNotIn("pending", response)
-        self.assertEqual("/internal/v1/business/customer-service-reply", calls[0]["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/customer-service-reply", calls[0]["endpoint"])
         command = calls[0]["payload"]
         self.assertEqual(BROWSER_REQUEST_UUID, command["request_id"])
         self.assertEqual({"params", "request_id", "timeout_sec"}, set(command))
@@ -726,7 +726,7 @@ class CustomerServiceModuleTests(unittest.TestCase):
             upload["file"].file = io.BytesIO(content.getvalue())
             app._handle_customer_service_attachment_upload(handler)
             self.assertEqual(HTTPStatus.OK, app.sent_status)
-            self.assertEqual(["/internal/v1/business/customer-service-upload-attachment"], calls)
+            self.assertEqual(["/internal/v1/mcp/business/customer-service-upload-attachment"], calls)
             self.assertEqual([], list(Path(tmp).rglob("*.png")))
 
         signed = app.sent_payload["attachment"]
@@ -756,7 +756,7 @@ class CustomerServiceModuleTests(unittest.TestCase):
             self.assertEqual("ATTACHMENT_REJECTED", app.sent_payload["error_code"])
 
         def timeout(method, endpoint, *, payload, **kwargs):
-            self.assertEqual("/internal/v1/business/customer-service-publish", endpoint)
+            self.assertEqual("/internal/v1/mcp/business/customer-service-publish", endpoint)
             self.assertEqual([dict(image, file_size_kb=0)], payload["params"]["payload"]["attachments"])
             return {"ok": False, "status": None, "error_code": "agent_timeout", "error": "超时"}
 

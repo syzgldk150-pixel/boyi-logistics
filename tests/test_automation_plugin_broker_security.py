@@ -331,7 +331,10 @@ def test_sdk_compresses_and_broker_accepts_snapshot_larger_than_legacy_limit(
 ) -> None:
     class LargeReadAdapter:
         async def invoke(self, *, arguments, **_kwargs):
-            return {"observed_length": len(arguments["payload"])}
+            from shared.mcp_execution import active_tools
+
+            assert active_tools() == ("host.http.request.read_json",)
+            return {"observed_length": len(arguments["body"]["payload"])}
 
     async def invoke() -> dict[str, object]:
         socket_path = tmp_path / "broker.sock"
@@ -367,7 +370,7 @@ def test_sdk_compresses_and_broker_accepts_snapshot_larger_than_legacy_limit(
                 "http.request",
                 action="read_json",
                 role="source",
-                arguments={"payload": "x" * (11 * 1024 * 1024)},
+                arguments={"request": "snapshot", "body": {"payload": "x" * (11 * 1024 * 1024)}},
             )
         finally:
             await broker.stop()
@@ -382,7 +385,7 @@ def test_broker_cpu_heavy_frame_and_response_phases_keep_async_ticker_running(
     class ReadAdapter:
         async def invoke(self, *, arguments, **_kwargs):
             return {
-                "observed_length": len(arguments["payload"]),
+                "observed_length": len(arguments["body"]["payload"]),
                 "nested": [{"status": "verified"}],
             }
 
@@ -498,7 +501,7 @@ def test_broker_cpu_heavy_frame_and_response_phases_keep_async_ticker_running(
                 "operation": "http.request",
                 "action": "read_json",
                 "role": "source",
-                "arguments": {"payload": "x" * 250_000},
+                "arguments": {"request": "snapshot", "body": {"payload": "x" * 250_000}},
             }
             payload = json.dumps(request, separators=(",", ":")).encode("utf-8")
             compressed = zlib.compress(payload)

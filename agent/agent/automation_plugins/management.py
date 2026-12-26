@@ -565,6 +565,31 @@ class AutomationPluginManagementService:
         self, *, actor: Actor, module: str | None = None, summary: bool = False,
         policy_projection: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        self._require_console_actor(actor, super_admin=False)
+        return self._catalog_snapshot(module=module, summary=summary, policy_projection=policy_projection)
+
+    def prepare_catalog_summary(
+        self, *, actor: Actor, module: str, policies: Any,
+    ) -> Callable[[], dict[str, Any]]:
+        """Authorize this caller before scheduling the actor-independent display read.
+
+        Only this resource-free projection is common to authorized administrators.
+        No caller, user settings, request objects or execution rights enter the batch.
+        """
+        self._require_console_actor(actor, super_admin=False)
+
+        def read() -> dict[str, Any]:
+            return self._catalog_snapshot(
+                module=module, summary=True,
+                policy_projection=lambda ids: policies.list_policies(automation_ids=ids),
+            )
+
+        return read
+
+    def _catalog_snapshot(
+        self, *, module: str | None, summary: bool,
+        policy_projection: Callable[[Sequence[str]], Mapping[str, Any]] | None,
+    ) -> dict[str, Any]:
         from contextlib import ExitStack, nullcontext
 
         from shared import read_performance as metrics
@@ -575,7 +600,7 @@ class AutomationPluginManagementService:
             with metrics.stage("catalog_lock_ms"):
                 stack.enter_context(reader() if callable(reader) else nullcontext())
             with metrics.stage("catalog_ms"):
-                result = self._catalog_projection(actor=actor, module=module, summary=summary)
+                result = self._catalog_projection(module=module, summary=summary)
             if policy_projection is not None:
                 identities = [item["automation_id"] for item in result.get("instances", [])]
                 try:
@@ -586,9 +611,8 @@ class AutomationPluginManagementService:
             return result
 
     def _catalog_projection(
-        self, *, actor: Actor, module: str | None = None, summary: bool = False,
+        self, *, module: str | None, summary: bool,
     ) -> dict[str, Any]:
-        self._require_console_actor(actor, super_admin=False)
         projection = self._catalog.safe_projection(module=module) if module is not None else self._catalog.safe_projection()
         instances = projection.get("instances")
         if isinstance(instances, list):

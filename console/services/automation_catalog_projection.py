@@ -1576,6 +1576,17 @@ def normalize_automation_plugin_catalog(
                 for role_definition in account_roles
             )
             state = "NEEDS_ACCOUNT" if required_unbound else "BLOCKED_LOGIN"
+        elif (
+            state == "BLOCKED_DEPENDENCY"
+            and blocking_reasons
+            and all(reason["code"] == "CONFIGURATION_INCOMPLETE" for reason in blocking_reasons)
+        ):
+            state = "NEEDS_CONFIGURATION"
+            if not account_roles and not resource_roles:
+                blocking_reasons = [
+                    {**reason, "label": "请打开设置，确认并保存后再启用插件。"}
+                    for reason in blocking_reasons
+                ]
         resource_role_bindings: list[dict[str, Any]] = []
         resource_bindings_ready = resource_bindings_valid
         for role_definition in resource_roles:

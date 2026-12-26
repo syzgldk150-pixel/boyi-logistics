@@ -1556,6 +1556,9 @@ class ManagedContributionRegistry:
                         "backend": record.backend,
                         "backend_status": record.backend_status,
                     }
+                    if record.contribution_kind == "console" and "mount" in record.declaration:
+                        item["mount"] = dict(record.declaration["mount"])
+                        item["title"] = record.declaration["title"]
                 projected.append(_freeze_json(item))
             return tuple(projected)
 

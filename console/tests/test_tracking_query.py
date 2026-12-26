@@ -120,7 +120,7 @@ class TrackingQueryTests(unittest.TestCase):
         self.assertEqual("R000145133480001", app.sent_payload["child_detail_rows"][0]["child_waybill_no"])
         self.assertEqual("勇胜", app.sent_payload["waybill_stub"]["sender_name"])
         self.assertEqual("货物信息", app.sent_payload["waybill_info"][0]["title"])
-        self.assertEqual("/internal/v1/business/tracking_query", calls[0]["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/tracking_query", calls[0]["endpoint"])
         self.assertEqual({"tracking_number": "R00014513348", "decrypt_masked": True}, calls[0]["payload"]["params"])
         self.assertEqual(180, calls[0]["payload"]["timeout_sec"])
         self.assertEqual("7", app.assert_principal["actor_id"])
@@ -171,7 +171,7 @@ class TrackingQueryTests(unittest.TestCase):
         self.assertEqual(HTTPStatus.OK, app.sent_status)
         self.assertEqual("yunda", app.sent_payload["type"])
         self.assertEqual("湖南邵阳集配站 0739-5455259", app.sent_payload["route_rows"][0]["contact"])
-        self.assertEqual("/internal/v1/business/tracking_query", calls[0]["endpoint"])
+        self.assertEqual("/internal/v1/mcp/business/tracking_query", calls[0]["endpoint"])
         self.assertEqual({"tracking_number": "977808459", "decrypt_masked": True}, calls[0]["payload"]["params"])
 
     def test_tracking_query_can_skip_customer_decryption(self):

@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-22.04
     # Full MySQL and real-sandbox regression now exceeds the old job budget.
     # This is the CI job limit; business/browser performance gates are unchanged.
-    timeout-minutes: 75
+    timeout-minutes: 110
     services:
       mysql:
         image: mysql:8.0

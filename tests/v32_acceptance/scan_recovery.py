@@ -33,6 +33,7 @@ class LostReplyProtocol(DailyStatsProtocol):
 
     def __init__(self):
         super().__init__()
+        self.unknown_readbacks = 0
         self.write_started = threading.Event()
         self.write_release = threading.Event()
 
@@ -44,9 +45,12 @@ class LostReplyProtocol(DailyStatsProtocol):
             self.write_started.set()
             if not self.write_release.wait(15):
                 raise TimeoutError('isolated cancellation boundary deadline')
-        if path == '/dataOperation/saveTables' and self.mode != 'SUCCESS':
+        if path == '/dataOperation/saveTables' and self.mode not in {'SUCCESS', 'UNKNOWN'}:
             return {'success': False, 'message': 'isolated response unavailable after commit'}
-        if query.get('id') == ['FIND_SEND_SCAN_RECORD'] and self.mode == 'UNKNOWN':
+        # The same ledger is also read *before* writing to avoid duplicate scans.
+        # Only corrupt the authoritative readback after the simulated commit.
+        if query.get('id') == ['FIND_SEND_SCAN_RECORD'] and self.mode == 'UNKNOWN' and self.ledger:
+            self.unknown_readbacks += 1
             return {'data': [], 'total': 1}
         return result
 
@@ -77,6 +81,7 @@ def write_receipts(invocation_id):
 
 def run_case(management, runner, boundary, unrelated, *, mode, round_number):
     boundary.mode = mode
+    boundary.unknown_readbacks = 0
     boundary.ledger.clear()
     preview = invoke(management, runner)
     assert preview['status'] == 'COMPLETED' and len(boundary.ledger) == 0, preview
@@ -84,6 +89,7 @@ def run_case(management, runner, boundary, unrelated, *, mode, round_number):
     assert result['status'] == 'WRITE_OUTCOME_UNKNOWN', result
     expected_writes = 0 if mode == 'NOT_APPLIED' else 1
     assert len(boundary.ledger) == expected_writes
+    assert (boundary.unknown_readbacks > 0) == (mode == 'UNKNOWN')
     receipts = write_receipts(result['invocation_id'])
     independent = invoke(management, runner, automation_id=unrelated)
     assert independent['status'] == 'COMPLETED', independent

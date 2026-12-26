@@ -35,6 +35,7 @@ from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
+from agent.tms_runtime.mcp_contracts import RONGHUI_BILL_KEYS, YUNDA_BILL_KEYS
 from agent.tms_runtime.account_manager import get_account_manager
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.direct_execution import call_blocking
@@ -127,18 +128,13 @@ def _paging(params: dict[str, Any]) -> tuple[int, int]:
     return page, size
 
 
-_COMMON_KEYS = {"platform", "account_id", "action", "start", "end", "page", "page_size"}
-_RONGHUI_KEYS = _COMMON_KEYS | {"date_type", "center_code", "site_code", "balance_type"}
-_YUNDA_KEYS = _COMMON_KEYS | {"filters"}
-
-
 def validate_query(params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "对账单查询格式无效。")
     platform = _text(params, "platform")
     if platform not in ("ronghui", "yunda"):
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "平台无效。")
-    if set(params) - (_RONGHUI_KEYS if platform == "ronghui" else _YUNDA_KEYS):
+    if set(params) - (RONGHUI_BILL_KEYS if platform == "ronghui" else YUNDA_BILL_KEYS):
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "对账单查询包含不支持的参数。")
     account_id = _text(params, "account_id")
     if account_id not in bill_account_ids(platform):

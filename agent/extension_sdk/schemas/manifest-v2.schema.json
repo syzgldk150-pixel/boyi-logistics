@@ -656,6 +656,99 @@
         }
       }
     },
+    "page_mount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page",
+        "kind",
+        "view"
+      ],
+      "properties": {
+        "page": {
+          "type": "string",
+          "enum": [
+            "ai_service",
+            "automations",
+            "complaints",
+            "customer_service",
+            "dispatch",
+            "driver_delivery",
+            "finance",
+            "finance_assets",
+            "finance_best_bills",
+            "finance_books",
+            "finance_cashier",
+            "finance_delivery_bills",
+            "finance_funds",
+            "finance_orders",
+            "finance_payroll",
+            "finance_ronghui_bills",
+            "finance_xinxiang",
+            "finance_yunda_bills",
+            "handbook",
+            "harness",
+            "line_haul",
+            "line_waybills",
+            "overview",
+            "receipts",
+            "tracking",
+            "warehouse_monitor",
+            "waybill_entry",
+            "waybill_query"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "button",
+            "tab"
+          ]
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "automation",
+            "summary",
+            "warehouse"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "view": {
+                "const": "automation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "button"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "view": {
+                "const": "warehouse"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "page": {
+                "const": "warehouse_monitor"
+              }
+            }
+          }
+        }
+      ]
+    },
     "console_contribution": {
       "allOf": [
         {
@@ -674,6 +767,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 120
+            },
+            "mount": {
+              "$ref": "#/$defs/page_mount"
             },
             "selection_preview_operation": {
               "$ref": "#/$defs/identifier"

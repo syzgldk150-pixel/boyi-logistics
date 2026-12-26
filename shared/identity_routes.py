@@ -8,6 +8,7 @@ them. Agent routes called by a signed Console request use the same tokens.
 from __future__ import annotations
 
 from shared.identity_permissions import SUPER_ADMIN
+from shared.page_extensions import PAGE_PATHS, page_for_operation, page_for_path
 
 
 def _under(path: str, prefix: str) -> bool:
@@ -22,7 +23,7 @@ _READ_POSTS = frozenset({
     "/customer-service/problems/attachments/preview",
     "/receipts/sync", "/receipts/download-images",
     "/receipts/shares/preview", "/receipts/shares/naming-example",
-    "/receipts/shares/senders", "/receipts/shares/customers",
+    "/receipts/shares/senders",
     "/tracking/query", "/waybills/source-refresh", "/waybills/photos", "/waybills/quote-options",
     "/automations/tasks/output", "/warehouse-monitor/lookup",
     "/handbook/try", "/handbook/quote", "/handbook/quote/waybill",
@@ -49,6 +50,9 @@ def voice_permission(path: str) -> str:
 
 def console_permission(method: str, path: str) -> str:
     path = path.rstrip("/") or "/"
+    page = page_for_path(method, path)
+    if page:
+        return console_permission("GET", PAGE_PATHS[page])
     read = method.upper() in {"GET", "HEAD"} or path in _READ_POSTS
     if path in {"/logout", "/settings/profile/avatar", "/settings/profile/mobile-navigation"} or path.startswith("/runtime/avatars/"):
         return ""
@@ -139,6 +143,9 @@ def handbook_permission(path: str, read: bool) -> str:
 
 
 def business_permission(operation: str) -> str:
+    page = page_for_operation(operation)
+    if page:
+        return console_permission("GET", PAGE_PATHS[page])
     if operation.startswith("customer-service-") or operation == "receipts-audit":
         return "customer_service:view" if operation in _READ_OPERATIONS else "customer_service:operate"
     if operation in {"platform-prepay-bills", "xinxiang-reconciliation",
@@ -150,7 +157,7 @@ def business_permission(operation: str) -> str:
                      "send-waybills-query", "delivery_status",
                      "query_waybill_detail", "ronghui_tms_tracking", "tracking_query", "waybill_tracking", "yunda_waybill_tracking"}:
         return "business.query:view"
-    if operation == "warehouse-scan-times":
+    if operation in {"warehouse-scan-times", "warehouse-events"}:
         return "warehouse.monitor:view"
     return SUPER_ADMIN
 
@@ -173,7 +180,7 @@ def agent_permission(method: str, path: str) -> str:
     read = method.upper() in {"GET", "HEAD"}
     if path.startswith("/internal/v1/harness/") or path == "/internal/v1/chat":
         return "ai_assistant:view"
-    if path.startswith("/internal/v1/business/"):
+    if path.startswith(("/internal/v1/business/", "/internal/v1/mcp/business/")):
         return business_permission(path.rsplit("/", 1)[-1])
     if _under(path, "/internal/v1/admin/accounts"):
         return _level("accounts.manage", read)

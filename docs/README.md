@@ -39,12 +39,16 @@ updated: 2026-12-26
 
 ## 现行权威文档
 
+- [主程序 MCP 工具与插件热更新](mcp-execution.md)说明新旧插件、内部业务传输、写入核验与成对升级。[页面工具表](mcp-page-tools.md)按页面列出入口和权限。
+
 - [博益物流 MCP](boyi_mcp.md) 与 [三平台页面清点](tms_page_inventory.md)覆盖三平台菜单和控件、原页草稿核对与单票定位、私网跨平台核验、售后查询及融辉门店首打、签收、回单归档。
 - [业务接口与独立插件调用架构](architecture_direct_invocation.md)：双服务、普通业务直接调用、独立插件 Invocation 和维护归属。
 - [当前插件源码、测试与升级入口](../agent/service_v2_plugins/README.md)、[Service V2 平台合同](plugin-platform-v2.md)：现行业务源码、Host 边界、独立 ZIP 与退役发布。
 - [身份权限与统一对话](identity_and_unified_chat.md)：人员与“后台页面/机器人”两组权限、机器人写操作的确认与复核、财务数据可见范围、微信个人号、共用 AI 服务、授权插件执行及当前应签规则。
 - [V3.2 维护边界](low_maintenance_v32.md)：所属模块入口、可选 AI、简单设置、局部维护与来源历史。
 - [寄件查询与范围覆盖](direct_waybill_query.md)：带日期的查询先向原平台核对该范围，再按关键词筛选。只有关键词且未选日期时跨日期搜索库内记录，再核对未签收单。另见签收与回单照片来源。
+- [仓库端采样与搬运复核](warehouse_tracking.md)说明机位标定、本地采样、断点、证据与可选事件同步。
+
 - [监控查询](warehouse_monitor.md)：按单号读取真实扫描时间并签发局域网回放链接，录像只在仓库局域网内播放，含位置推定边界。
 - [发货吨位与飞书知识读取](shipment_knowledge_queries.md)：类型化查询、追问、受限 Wiki CLI 与真实来源核实边界。
 - [代码定位索引](../agent/docs/code_navigation_index.md)、[项目总览](../agent/docs/project_overview.md)：代码、测试和模块入口。

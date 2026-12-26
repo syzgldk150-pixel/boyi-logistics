@@ -58,7 +58,7 @@
       }
     };
   }
-  function modal(title, fields, label, submit) {
+  function modal(title, fields, label, submit, opener) {
     const dialog=el("dialog",null,"finance-dialog"), content=el("div",null,"finance-dialog-body");
     const head=el("header",null,"finance-dialog-head"), heading=el("h2",title);
     dialog.setAttribute("aria-label",title);
@@ -73,9 +73,21 @@
       footer.append(action("取消",close),action(label,async()=>{await submit(); close();},true,status));
       content.append(footer);
     }
-    const last=document.activeElement;
+    const last=opener || document.activeElement;
     dialog.append(content); root.append(dialog);
-    dialog.onclose=()=>{dialog.remove();last?.focus();};
+    dialog.onclose=()=>{
+      dialog.remove();
+      // A saved order refreshes its table. Recover the same action in the
+      // new row, keeping its horizontal position available to the operator.
+      if (last?.isConnected) { last.focus(); return; }
+      if (!last?.dataset.orderAction) return;
+      const target=Array.from(workspace.querySelectorAll("[data-order-action]"))
+        .find(node=>node.dataset.orderAction===last.dataset.orderAction);
+      if (target) {
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:"nearest",inline:"nearest"});
+      }
+    };
     dialog.showModal();
     return content;
   }
@@ -217,7 +229,7 @@
     workspace.append(bar(type.wrap,platform.wrap,account.wrap,date.wrap,file.wrap,label,action("检查表格",preview,true),action("返回开单表",showOrders)),
       note("平台流水按实际收支符号导入，扣款为负、退回为正。单号和费用请在预览后确认。"),view);
   }
-  function confirmOrder(r) {
+  function confirmOrder(r,opener) {
     const income=control("人工确认总运费",null,r.revenue??r.raw.revenue??"");
     income.disabled=!!r.posted.revenue;
     const cost=control("实际中转成本",null,r.cost??r.raw.cost??"");
@@ -236,7 +248,7 @@
         data.selected=chosen.filter(v=>v.box.checked).map(v=>v.id); data.zero=zero.checked; data.charge_digest=r.current_digest;
       }
       await send("/finance/business/confirm",data); await showOrders();
-    });
+    },opener);
     detail.append(note("来源单号 · "+r.own_no+(r.downstream?" / "+r.downstream:"")+"\n原填中转费 "+num(r.raw.cost)+" · 实际渠道 "+channels[r.channel]));
     if(platform) {
       const line=table(detail,["计入","费用项目","实际流水","扣款日","流水号"]);
@@ -257,7 +269,7 @@
       recalc();
     }
   }
-  function bindOrder(r) {
+  function bindOrder(r,opener) {
     const channel=control("实际渠道",channels,r.channel), account=control("平台业务账号",null,r.provider_account);
     const down=control("下游单号",null,r.downstream), other=control("关联已有业务编号（可选）");
     modal("关联业务 · "+r.own_no,[channel,account,down,other],"确认关联并重新复核",async()=>{
@@ -270,7 +282,7 @@
           provider_account:account.value,downstream:down.value,link_revision:r.revision});
       }
       await showOrders();
-    });
+    },opener);
   }
   async function showOrders() {
     const n=++epoch;
@@ -308,9 +320,21 @@
       const a=value<0n?-value:value;
       return money((value<0n?"-":"")+(a/10000n)+"."+(a%10000n).toString().padStart(4,"0"));
     };
-    workspace.append(note("共 "+visible.length+" 票 · 收入已确认 "+visible.filter(r=>r.revenue!=null).length+" 票 "+total("revenue")+
-      " · 原运输成本 "+total("cost")+" · 接货等发货费用 "+total("pickup_cost")+" · 已确认总成本 "+total("total_cost")+" · 成本待确认 "+visible.filter(r=>r.cost==null).length+" 票 · 已核毛利 "+total("margin")+
-      " · 完整毛利 "+(visible.some(r=>r.margin==null)?"待计算":total("margin"))));
+    const totals=el("dl",null,"finance-order-totals");
+    totals.setAttribute("aria-label","当前筛选结果汇总");
+    const summary=(label,value,detail)=>{
+      const group=el("div");
+      group.append(el("dt",label),el("dd",value),el("dd",detail,"finance-order-detail"));
+      totals.append(group);
+    };
+    const confirmed=visible.filter(r=>r.revenue!=null).length;
+    const pendingCosts=visible.filter(r=>r.cost==null).length;
+    const complete=visible.every(r=>r.margin!=null);
+    summary("开单数量",visible.length+" 票","成本待确认 "+pendingCosts+" 票");
+    summary("已确认收入",total("revenue"),"收入已确认 "+confirmed+" 票");
+    summary("已确认总成本",total("total_cost"),"原运输成本 "+total("cost")+" · 接货等发货费用 "+total("pickup_cost"));
+    summary("完整毛利",complete?total("margin"):"待计算","已核毛利 "+total("margin"));
+    workspace.append(totals);
     const exportKind=control("导出当日或当月",{daily:"总开单表",channels:"渠道汇总",fees:"费用明细",issues:"异常清单"});
     const toolbar=bar(exportKind.wrap,action("导出 Excel",()=>download(exportKind.value)));
     if(allocating()) {
@@ -332,10 +356,15 @@
     }));
     workspace.append(toolbar);
     paginate(workspace,visible,(host,list)=>{
+      host.classList.add("finance-order-grid");
       const row=table(host,["选择","编号","开单日期","自有单号","客户","走货渠道","下游单号","运费收入","原运输成本","接货等发货费用","总成本","毛利","入账情况","操作"]);
       for (const r of list) {
         const box=check(r.own_no); box.checked=selected.has(r.id);
-        box.onchange=()=>box.checked?selected.set(r.id,{id:r.id,revision:r.revision}):selected.delete(r.id);
+        box.onchange=()=>{
+          box.closest("tr").classList.toggle("is-picked",box.checked);
+          if(box.checked) selected.set(r.id,{id:r.id,revision:r.revision});
+          else selected.delete(r.id);
+        };
         const ops=[action("原始资料",()=>modal(r.own_no,[note(JSON.stringify(r.raw,null,2))]))];
         if(!pending && ["admin","accountant","reader"].includes(book.role_code)) ops.push(action("修改记录",async()=>{
           const entries=await get("/finance/business/changes?id="+r.id);
@@ -355,10 +384,19 @@
             if(!await window.boyiAsk("将重新读取原单并清除本票原复核结果，继续吗？")) return;
             await send("/finance/business/refresh",{id:r.id,revision:r.revision}); await showOrders();
           }));
-          else ops.push(action("复核收支",()=>confirmOrder(r)),action("关联",()=>bindOrder(r)));
+          else {
+            const review=action("复核收支",()=>confirmOrder(r,review));
+            const link=action("关联",()=>bindOrder(r,link));
+            ops.push(review,link);
+          }
         }
+        for(const op of ops) op.dataset.orderAction=JSON.stringify([book.id,r.id,op.textContent]);
+        const posting=Object.keys(r.posted).map(k=>kinds[k]).join("、");
+        const status=el("span",r.issue || posting || (pending?"未分配":"未入账"),"finance-badge");
+        status.dataset.state=r.issue?"attention":posting?"posted":"pending";
         row(box,r.id,r.open_date,r.own_no,r.customer,channels[r.channel],r.downstream,num(r.revenue),num(r.cost),num(r.pickup_cost),num(r.total_cost),num(r.margin),
-          r.issue || Object.keys(r.posted).map(k=>kinds[k]).join("、") || (pending?"未分配":"未入账"),ops);
+          status,ops);
+        box.closest("tr").classList.toggle("is-picked",box.checked);
       }
     });
   }

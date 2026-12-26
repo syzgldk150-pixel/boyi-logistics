@@ -84,8 +84,8 @@
 .audit-row span { color: var(--muted); }
 .llm-readonly { padding: 24px; }
 
-@media (max-width: 1023px) {
-  .llm-form { grid-template-columns: 1fr 1fr; }
+@media (max-width: 1199px) {
+  .llm-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .provider-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 639px) {

@@ -90,6 +90,60 @@ def test_waybill_calendar_wheel_crosses_months_and_presets(app, browser):
         assert errors == []
 
 
+def test_short_viewports_keep_calendar_actions_inside_the_page_and_import_dialog(app, browser):
+    html = app.template_env.get_template("line_waybills.html").render(
+        app_title="测试", can_edit=True, can_import=True,
+    )
+
+    def serve(route):
+        parsed = urlparse(route.request.url)
+        if parsed.netloc != "console.test" or route.request.method != "GET":
+            return route.abort()
+        if parsed.path == "/line-waybills":
+            return route.fulfill(content_type="text/html", body=html)
+        if not _serve_static(route, parsed):
+            return route.fulfill(json={"ok": True, "rows": [], "total": 0, "page": 1, "data": {"items": []}})
+
+    with browser.new_context(viewport={"width": 720, "height": 450}, device_scale_factor=2, has_touch=True) as context:
+        page = context.new_page()
+        page.set_default_timeout(4000)
+        page.route("**/*", serve)
+        page.goto(ORIGIN + "/line-waybills")
+        for width, height in ((720, 450), (667, 375), (568, 320), (320, 568)):
+            page.set_viewport_size({"width": width, "height": height})
+            trigger = page.locator(".bdp--range .bdp-trigger").first
+            trigger.click()
+            popup = page.locator(".bdp-popover:visible")
+            assert popup.evaluate("""el => {
+              const r = el.getBoundingClientRect();
+              return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+            }""")
+            assert popup.evaluate("el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth")
+            if width == 720:
+                title = popup.locator(".bdp-title").inner_text()
+                popup.locator(".bdp-grid").hover()
+                page.mouse.wheel(0, 120)
+                page.wait_for_function(
+                    "s => document.querySelector('.bdp-popover:not([hidden]) .bdp-title').innerText !== s", arg=title,
+                )
+            popup.locator(".bdp-done").tap()
+            assert popup.count() == 0
+            page.locator('[data-lw="import"]').first.click()
+            dialog = page.locator("#lw-import")
+            single = dialog.locator(".bdp-trigger")
+            single.click()
+            today = dialog.locator(".bdp-today")
+            today.click(trial=True)
+            page.keyboard.press("Escape")
+            assert dialog.is_visible() and single.evaluate("el => document.activeElement === el")
+            single.tap()
+            today.tap()
+            assert dialog.is_visible() and dialog.locator("input[type=date]").input_value()
+            assert popup.count() == 0
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="hidden")
+
+
 def _upgrade_dialog_markup():
     source = (CONSOLE_DIR / "templates" / "automation.html").read_text(encoding="utf-8")
     start = source.index('<dialog class="extension-install-dialog extension-upgrade-dialog"')

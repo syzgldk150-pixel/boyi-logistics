@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
 from shared.waybill_source_coverage import WaybillSourceRepository, WaybillSourceScope, coverage_satisfies
+from agent.tms_runtime.mcp_contracts import WAYBILL_QUERY_KEYS
 from agent.tms_runtime.direct_execution import call_blocking
 
 LOGGER = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ class DirectWaybillQueryService:
         return await work()
 
     def query(self, params: dict[str, Any], *, timeout_sec: int = 90, source_resolver=None) -> dict[str, Any]:
-        if set(params) - {"source", "date_from", "date_to", "waybill_no", "force_refresh"}:
+        if set(params) - WAYBILL_QUERY_KEYS:
             raise ValueError("unsupported waybill query parameter")
         provider = str(params.get("source") or "all")
         if provider not in {"all", "ronghui", "yunda"}:

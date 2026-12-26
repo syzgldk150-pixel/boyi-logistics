@@ -227,6 +227,8 @@ class ProductionRuntimeEffectDriver:
         projection_lock: Any | None = None,
         project_enabled: Callable[[str], bool] | None = None,
         prefetch_projects: Callable[[Sequence[str]], None] | None = None,
+        storage: FilesystemPluginStorage | None = None,
+        sandbox: BubblewrapPluginSandbox | None = None,
     ) -> None:
         shared_projection_lock = projection_lock or RLock()
         self._integrity = FilesystemPluginIntegrityVerifier()
@@ -240,6 +242,8 @@ class ProductionRuntimeEffectDriver:
         self._projection_lock = shared_projection_lock
         self._project_enabled = project_enabled
         self._prefetch_projects = prefetch_projects
+        self._storage = storage
+        self._sandbox = sandbox
         self._scheduler_projection_refresher: (
             Callable[[], Mapping[str, Any]] | None
         ) = None
@@ -810,6 +814,11 @@ class ProductionRuntimeEffectDriver:
                     generation.state is RuntimeGenerationState.COMMITTED
                     and activation_ready
                 ):
+                    # A candidate must be able to start the installed interpreters
+                    # before any route is projected or the active slot is drained.
+                    if (getattr(repository, "verify_scheduler_only", False) is True
+                            and automation_id not in inactive_projects):
+                        self._preflight_environment(snapshot)
                     prior = committed_by_project.setdefault(
                         snapshot.automation_id,
                         snapshot.generation,
@@ -1009,6 +1018,18 @@ class ProductionRuntimeEffectDriver:
             "install_root": str(install.get("install_root") or ""),
             "install_metadata": copy.deepcopy(dict(install)),
         }
+
+    def _preflight_environment(self, snapshot: RuntimeGenerationSnapshot) -> None:
+        if self._storage is None or self._sandbox is None:
+            raise PluginConflictError("plugin environment preflight is unavailable")
+        install = self._runtime_metadata(snapshot)["install_metadata"]
+        root = Path(str(install.get("install_root") or ""))
+        if not root.is_absolute() or self._storage.root not in root.parents or root.resolve() != root:
+            raise PluginConflictError("plugin installation path is unsafe")
+        relative = str(install.get("python_relative") or "")
+        if self._contained_regular_file(root, relative) != root / relative:
+            raise PluginConflictError("plugin interpreter path is unsafe")
+        self._sandbox.validate_environment(root, relative)
 
     def ensure_applied(
         self,
@@ -2436,7 +2457,10 @@ def build_production_automation_plugin_runtime(
         connector_registry=connector_registry,
     )
     planner = ProductionRuntimeEffectPlanner()
+    sandbox = BubblewrapPluginSandbox(bubblewrap_path)
     driver = ProductionRuntimeEffectDriver(
+        storage=storage,
+        sandbox=sandbox,
         broker_handler_keys=handler_keys,
         service_registry=service_registry,
         contribution_registry=contribution_registry,
@@ -2493,7 +2517,7 @@ def build_production_automation_plugin_runtime(
     execution_router = PluginExecutionRouter(
         core_executor=core_executor,
         capability_issuer=issuer,
-        sandbox_launcher=BubblewrapPluginSandbox(bubblewrap_path),
+        sandbox_launcher=sandbox,
         generation_leases=runtime_repository,
         release_hold_provider=release_hold_provider,
     )

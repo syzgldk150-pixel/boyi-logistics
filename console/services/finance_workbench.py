@@ -126,9 +126,13 @@ POST = {
 }
 
 
+def matches(path, *, write):
+    return path in (POST if write else GET) or (write and bool(re.fullmatch(r"/finance/books/([1-9][0-9]*)/members", path)))
+
+
 def dispatch(app, handler, path, query, *, write):
     members = re.fullmatch(r"/finance/books/([1-9][0-9]*)/members", path)
-    if path not in (POST if write else GET) and not (members and write):
+    if not matches(path, write=write):
         return False
 
     def read():

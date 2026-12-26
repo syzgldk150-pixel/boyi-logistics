@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from console.services.page_tools import Get, Post
 
 _FLOW_ROUTE = re.compile(r"/automations/([^/]+)/flow(|/data|/ai-edit|/dry-run|/save)")
 
@@ -63,27 +64,27 @@ def _automation_plugin_settings_asset_route(path: str) -> tuple[str, str] | None
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
     if path in {"/automations", "/workspaces/automations"}:
-        app._render_automations(
+        Get.render_automations(app,
             handler,
             query,
             open_task_id=_automation_open_task_id(app, query),
         )
         return True
     if path.startswith("/automation-accounts/") and path.endswith("/status"):
-        app._handle_automation_account_status_get(handler, path, query)
+        Get.automation_account_status_get(app, handler, path, query)
         return True
     if path == "/automation-accounts/statuses":
-        app._handle_automation_accounts_statuses_get(handler, query)
+        Get.automation_accounts_statuses_get(app, handler, query)
         return True
     if path == "/automation-accounts":
-        app._render_automation_accounts(handler, query)
+        Get.render_automation_accounts(app, handler, query)
         return True
     if path == "/automations/tasks/output":
-        app._handle_automation_task_output(handler, query)
+        Get.automation_task_output(app, handler, query)
         return True
     settings_asset_route = _automation_plugin_settings_asset_route(path)
     if settings_asset_route:
-        app._handle_automation_plugin_settings_asset(
+        Get.automation_plugin_settings_asset(app,
             handler,
             settings_asset_route[0],
             settings_asset_route[1],
@@ -92,19 +93,19 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     flow_match = _FLOW_ROUTE.fullmatch(path)
     if flow_match:
         if flow_match.group(2) == "":
-            app._render_automation_plugin_flow(handler, flow_match.group(1))
+            Get.render_automation_plugin_flow(app, handler, flow_match.group(1))
             return True
         if flow_match.group(2) == "/data":
-            app._handle_automation_plugin_flow_data(handler, flow_match.group(1))
+            Get.automation_plugin_flow_data(app, handler, flow_match.group(1))
             return True
     if path.startswith("/automations/") and path.endswith("/settings"):
         automation_id = path[len("/automations/") : -len("/settings")].strip("/")
         if automation_id and "/" not in automation_id:
-            app._render_automation_plugin_settings(handler, automation_id, query)
+            Get.render_automation_plugin_settings(app, handler, automation_id, query)
             return True
     project_route = _automation_project_route(path)
     if project_route and project_route[1] == "/invocations":
-        app._handle_automation_invocations_get(handler, project_route[0])
+        Get.automation_invocations_get(app, handler, project_route[0])
         return True
     return False
 
@@ -112,58 +113,58 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
 def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, list[str]]) -> bool:
     flow_match = _FLOW_ROUTE.fullmatch(path)
     if flow_match and flow_match.group(2) in {"/ai-edit", "/dry-run", "/save"}:
-        app._handle_automation_plugin_flow_action(handler, flow_match.group(1), flow_match.group(2)[1:])
+        Post.automation_plugin_flow_action(app, handler, flow_match.group(1), flow_match.group(2)[1:])
         return True
     extension_action = _automation_extension_route(path)
     if extension_action == "inspect":
-        app._handle_automation_plugin_package_upload(handler, inspect_only=True, module=(_query.get("module") or [None])[0])
+        Post.automation_plugin_package_upload(app, handler, inspect_only=True, module=(_query.get("module") or [None])[0])
         return True
     if extension_action == "install":
-        app._handle_automation_plugin_package_upload(handler, module=(_query.get("module") or [None])[0])
+        Post.automation_plugin_package_upload(app, handler, module=(_query.get("module") or [None])[0])
         return True
-    if app._handle_automation_account_post(handler, path):
+    if path.startswith("/automation-accounts/") and Post.automation_account_post(app, handler, path):
         return True
     if path == "/automations/tasks/run-now":
-        app._handle_automation_task_run_now(handler)
+        Post.automation_task_run_now(app, handler)
         return True
     if path == "/automations/tasks/confirm-scan-preview":
-        app._handle_scan_preview_confirmation(handler)
+        Post.scan_preview_confirmation(app, handler)
         return True
     if path == "/automations/tasks/selection-preview":
-        app._handle_selection_preview_start(handler)
+        Post.selection_preview_start(app, handler)
         return True
     if path == "/automations/tasks/confirm-selection-preview":
-        app._handle_selection_preview_confirmation(handler)
+        Post.selection_preview_confirmation(app, handler)
         return True
     if path == "/automations/tasks/cancel":
-        app._handle_automation_task_cancel(handler)
+        Post.automation_task_cancel(app, handler)
         return True
     plugin_route = _automation_plugin_route(path)
     if plugin_route and plugin_route[1] == "install":
-        app._handle_automation_plugin_package_upload(handler)
+        Post.automation_plugin_package_upload(app, handler)
         return True
     if plugin_route and plugin_route[1] == "upgrade":
-        app._handle_automation_plugin_package_upload(
+        Post.automation_plugin_package_upload(app,
             handler,
             automation_id=plugin_route[0],
         )
         return True
     if plugin_route and plugin_route[1] in {"enable", "disable", "uninstall"}:
-        app._handle_automation_plugin_instance_action(
+        Post.automation_plugin_instance_action(app,
             handler,
             plugin_route[0],
             plugin_route[1],
         )
         return True
     if plugin_route and plugin_route[1] == "configuration":
-        app._handle_automation_plugin_configuration_save(handler, plugin_route[0])
+        Post.automation_plugin_configuration_save(app, handler, plugin_route[0])
         return True
     if plugin_route and plugin_route[1] == "schedule":
-        app._handle_automation_plugin_schedule_save(handler, plugin_route[0])
+        Post.automation_plugin_schedule_save(app, handler, plugin_route[0])
         return True
     if path.startswith("/automations/") and path.endswith("/settings/bridge"):
         automation_id = path[len("/automations/") : -len("/settings/bridge")].strip("/")
         if automation_id and "/" not in automation_id:
-            app._handle_automation_plugin_settings_bridge(handler, automation_id)
+            Post.automation_plugin_settings_bridge(app, handler, automation_id)
             return True
     return False

@@ -4,16 +4,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from console.services.page_tools import Get
+
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
     if path == "/warehouse-monitor":
-        app._render_warehouse_monitor(handler, query)
+        Get.render_warehouse_monitor(app, handler, query)
         return True
     if path == "/warehouse-monitor/lookup":
-        app._handle_warehouse_monitor_lookup(handler, query)
+        Get.warehouse_monitor_lookup(app, handler, query)
         return True
     if path == "/warehouse-monitor/video-link":
-        app._handle_warehouse_monitor_video_link(handler)
+        Get.warehouse_monitor_video_link(app, handler)
         return True
     return False
 

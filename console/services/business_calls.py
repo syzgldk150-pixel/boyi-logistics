@@ -1,4 +1,4 @@
-"""Console transport for direct, signed business operations."""
+"""Console client for signed, request-scoped MCP business operations."""
 
 from __future__ import annotations
 
@@ -16,6 +16,6 @@ def call_business(app: Any, operation: str, params: dict[str, Any], *,
     if write and not normalized_id:
         return {"ok": False, "status": 400, "error_code": "BROWSER_REQUEST_UUID_REQUIRED",
                 "error": "缺少有效且稳定的请求标识，本次操作未执行。"}
-    return app._agent_request("POST", f"/internal/v1/business/{operation}",
+    return app._agent_request("POST", f"/internal/v1/mcp/business/{operation}",
         payload={"params": params, "request_id": normalized_id or str(uuid.uuid4()), "timeout_sec": timeout_sec},
         timeout=max(timeout_sec + 15, app.settings.agent_timeout_seconds), console_principal=principal)

@@ -4,7 +4,7 @@ type: 开发手册
 tags: [ZIP 插件, service_v2, Host API, 独立插件]
 related: [identity_and_unified_chat.md, architecture_direct_invocation.md, ../agent/service_v2_plugins/README.md, ../agent/docs/service_v2_developer_tooling.md]
 status: active
-updated: 2026-12-20
+updated: 2026-12-26
 ---
 
 # 独立插件与宿主接口
@@ -25,6 +25,12 @@ R7 车线每日打卡包 `r7_vehicle_checkin_v2` 1.1.0 使用通用账号 `http.
 
 自提和分批的选择上限、问题件计划、到货统计的分批判断均由包内规则决定。Host 绑定已提交计划并核验读写证据。见[业务规则与 Host 的边界](../agent/service_v2_plugins/README.md#业务规则与-host-的边界)及[协同升级顺序](../agent/service_v2_plugins/README.md#显式计划协议的协同升级)。
 
+## 插件解释器与双槽切换
+
+新安装插件的 `pyvenv.cfg` 使用基础 CPython 的 `bin` 目录。历史安装记录的 Agent 虚拟环境路径只用来识别受管目录格式。切换依赖时，沙箱逐字节核对历史插件的独立解释器与受信基础解释器，仅挂载既有的受信基础目录，并用它指定标准库位置。旧环境无需保留或挂载，原插件包和配置不变。
+
+候选槽只核对已启用、已提交且激活就绪的代次。无法证明环境匹配即在切流前停止。停用实例、旧代次不参与预热。回归见 `tests/test_plugin_venv_home.py` 和 `tests/test_automation_plugin_contribution_runtime_v2.py`。
+
 ## 只读预览与未启用定时
 
 扫描、自提和分批的后台按钮及预览确认接口支持 Service V2 的实际实例 UUID。扫描首次调用按 V2 目录已验证的 `super_admin_upload/builtin_bundle` 来源识别并执行只读预览；正式调用必须绑定本实例、当前代次、当前账号发起且未过期的预览。Console 按真实 Invocation 的插件身份区分扫描和候选列表，不用浏览器参数推断执行阶段。V1 的签名来源判断不适用于 V2 安装。
@@ -38,6 +44,16 @@ R7 车线每日打卡包 `r7_vehicle_checkin_v2` 1.1.0 使用通用账号 `http.
 实例可以保留已关闭的物理定时配置。未启用的 Scheduler contribution 对应物理行必须关闭且参数为保存层明确写入的空对象；仍核对其声明、实例、代次和配置版本，但不把空对象当作可执行参数。它不产生可调用定时合同，也不阻止已有的手动和 AI 入口；重新启用时必须按当前设置编译并完整校验执行参数。意外开启的物理定时、未声明入口或配置漂移仍报错。
 
 复现回归：`PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m pytest -q tests/test_service_v2_read_capability_lifecycle.py tests/test_service_v2_disabled_schedule_contract.py`。这些测试核验真实生产 Manifest 的编译、注册、代次切换和撤销，以及实际 Broker 的读取放行与提交拒绝；不代表执行了真实打卡。
+
+## 已有页面中的按钮和标签页
+
+在 `contributes.console[]` 中按需增加 `mount`。[声明示例与打包步骤](../agent/docs/service_v2_developer_tooling.md#为既有页面添加功能)展示了实际仓库插件。未声明挂载的旧包维持原入口。宿主只接受 [PAGE_PATHS](../shared/page_extensions.py) 中的页面，插件不能注入 HTML、脚本、跳转地址或新增侧栏。
+
+挂载来自已激活代次，同时检查页面权限、项目权限、配置与入口开关。点击时重新核对当前实例、代次、配置版本和包摘要。配置变化、停用、升级和卸载都会使旧句柄失效。已打开的页面定期同步入口，旧链接不能继续执行。已有手工录单的 actions 和 validators 仍按原固定槽位授权。
+
+页面在前台时，每 20 秒核对插件入口。卸车追踪打开后每 8 秒核对一次，事件版本变化会刷新同一疑点。失去访问权限或收到不完整、重复的入口清单时撤下旧按钮和结果。临时断网会显示状态警告，超过一分钟未能核验时收起入口。切换后台页面后，先前按钮的迟到响应不能跳转当前页面。基础业务仍可单独操作。
+
+代理把旧包请求和新包的工具名解析到同一组已审核的宿主工具。新请求仍受原有角色、参数、调用上限、写入保护和调用证据约束。新增工具或更改公共输入合同先更新核心。详见[执行与升级说明](mcp-execution.md)。
 
 ## 用户入口与权限
 

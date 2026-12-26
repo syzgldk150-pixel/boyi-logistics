@@ -25,7 +25,7 @@ RELEASE_STAGE=slot_dependencies
 build_release_virtualenvs
 # The independent receipt public site still runs from the original tree.
 # Never report its source/venv as published by changing a different service.
-for entry in "${RECEIPT_SHARE_FILES[@]}" console/requirements.lock; do
+for entry in "${RECEIPT_SHARE_FILES[@]}"; do
   cmp -s -- "$STAGE_ROOT/$entry" "/home/boyce/$entry" || {
     echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2
     exit 1
@@ -33,8 +33,9 @@ for entry in "${RECEIPT_SHARE_FILES[@]}" console/requirements.lock; do
 done
 cd "$STAGE_ROOT"
 export PYTHONPATH="$STAGE_ROOT:$STAGE_ROOT/agent" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-if ! cmp -s -- "$STAGE_ROOT/agent/requirements.lock" /home/boyce/agent/requirements.lock; then
-  # Only installed slots can use a separate, strictly additive Agent environment.
+if ! cmp -s -- "$STAGE_ROOT/agent/requirements.lock" /home/boyce/agent/requirements.lock ||
+    ! cmp -s -- "$STAGE_ROOT/console/requirements.lock" /home/boyce/console/requirements.lock; then
+  # Only installed slots can use a separate, strictly additive slot environment.
   if [[ "$BOYI_SLOT_OPERATION" != publish ]] ||
       ! "$RELEASE_VENV/bin/python" -B -m deploy.slots.receipt_runtime "$RELEASE_VENV"; then
     echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2

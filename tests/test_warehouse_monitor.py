@@ -124,7 +124,7 @@ def test_lookup_validates_code_and_forwards_only_the_code_to_agent():
 
     app._handle_warehouse_monitor_lookup(_Handler(), {"code": ["R00023000543"]})
     method, endpoint, payload, principal = app.agent_calls[-1]
-    assert (method, endpoint) == ("POST", "/internal/v1/business/warehouse-scan-times")
+    assert (method, endpoint) == ("POST", "/internal/v1/mcp/business/warehouse-scan-times")
     assert payload["params"] == {"code": "R00023000543"} and principal == PRINCIPAL
     sent = app.sent[-1][1]
     assert app.sent[-1][0] == 200 and sent["data"]["main_tracking"] == "R00023000543" and sent["data"]["rows"] == []

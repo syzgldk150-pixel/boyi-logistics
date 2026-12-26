@@ -3,6 +3,8 @@
 import os
 import signal
 
+from console.services.page_tools import Get, Post
+from console.services.page_extensions import current_extension_page, set_extension_page
 from shared import read_performance as read_metrics
 from console.app_support import *  # noqa: F403
 from console.services.agent_api import AgentApiServiceMixin
@@ -127,6 +129,7 @@ class LocalDocFlowApp(
             value, ensure_ascii=False, indent=2
         )
         self.template_env.globals["ui_label"] = ui_label
+        self.template_env.globals["current_extension_page"] = current_extension_page
         self.template_env.globals["current_admin_user"] = current_admin_user
         self.template_env.globals["console_navigation"] = CONSOLE_NAVIGATION
         self.template_env.globals["navigation_groups"] = NAVIGATION_GROUPS
@@ -277,6 +280,7 @@ class LocalDocFlowApp(
         parsed = urlparse(handler.path)
         path = parsed.path.rstrip("/") or "/"
         query = parse_qs(parsed.query)
+        set_extension_page(path)
 
         if self._handle_isolated_original_page_request(handler, parsed, method="GET"):
             return
@@ -299,120 +303,41 @@ class LocalDocFlowApp(
             return
         if path.startswith("/original-pages/") and path.endswith("/launch"):
             provider = path[len("/original-pages/") : -len("/launch")].strip("/")
-            self._mint_isolated_original_page_ticket(handler, provider)
+            Get.mint_isolated_original_page_ticket(self, handler, provider)
             return
         if self.routes.handle_get(self, handler, path, parsed.path, query):
             return
 
-        if path in {"/", "/portal"}:
-            self._render_portal(handler, query)
-            return
-        if path == "/monitoring/summary":
-            self._handle_monitoring_summary(handler, query)
-            return
-        if path == "/monitoring/daily-sign":
-            self._handle_monitoring_daily_sign(handler, query)
-            return
-        if path == "/monitoring/stream":
-            self._handle_monitoring_stream(handler, query)
-            return
-        if path == "/monitoring/detail-link":
-            self._handle_monitoring_detail_link(handler, query)
-            return
-        if path in {"/ocr", "/workspaces/ocr"}:
-            self._render_ocr_workspace(handler, query)
-            return
-        if path == "/ocr/boyi/frame":
-            frame_query = dict(query)
-            frame_query["boyi_frame"] = ["1"]
-            self._render_ocr_workspace(handler, frame_query)
-            return
-        if path == "/receipts":
-            self._render_receipts(handler, query)
-            return
-        if path == "/modules/customer-service":
-            self._render_customer_service(handler, query)
-            return
-        if path == "/customer-service/problems/attachments/preview":
-            self._handle_customer_service_attachment_preview(handler, query)
-            return
-        if path == "/customer-service/problem-settings":
-            self._handle_customer_service_problem_settings_get(handler)
-            return
-        if path == "/receipts/data":
-            self._handle_receipts_data(handler, query)
-            return
-        if path == "/receipts/download-images":
-            self._handle_receipts_image_archive(handler, query)
-            return
-        if path.startswith("/receipts/attachments/"):
-            self._handle_receipt_attachment(handler, path, query)
-            return
-        if self._active_original_page_proxy_disabled(handler, parsed.path):
-            return
-        if path.startswith("/receipts/"):
-            self._handle_receipt_detail(handler, path)
-            return
-        if path == "/dispatch":
-            self._render_dispatch(handler, query)
-            return
-        if path == "/tracking":
-            self._render_tracking(handler, query)
-            return
-        if path == "/waybills":
-            self._render_waybills(handler, query)
-            return
-        if path == "/line-haul-contacts":
-            self._render_line_haul_contacts(handler, query)
-            return
-        if path in {"/automations", "/workspaces/automations"}:
-            self._render_automations(handler, query)
-            return
-        if path.startswith("/automation-accounts/") and path.endswith("/status"):
-            self._handle_automation_account_status_get(handler, path, query)
-            return
-        if path == "/automation-accounts/statuses":
-            self._handle_automation_accounts_statuses_get(handler, query)
-            return
-        if path == "/automation-accounts":
-            self._render_automation_accounts(handler, query)
-            return
-        if path == "/settings/accounts":
-            self._render_admin_accounts(handler, query)
-            return
         if path == "/templates/new":
-            self._render_template_editor(handler, None, query)
+            Get.render_template_editor(self, handler, None, query)
             return
         if path.startswith("/templates/") and path.endswith("/edit"):
             template_name = unquote(path[len("/templates/") : -len("/edit")].strip("/"))
             if not template_name:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "Template not found.")
                 return
-            self._render_template_editor(handler, template_name, query)
+            Get.render_template_editor(self, handler, template_name, query)
             return
         if path.startswith("/modules/"):
             slug = path[len("/modules/") :].strip("/")
             if not slug:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "Module not found.")
                 return
-            self._render_module(handler, slug, query)
-            return
-        if path == "/automations/tasks/output":
-            self._handle_automation_task_output(handler, query)
+            Get.render_module(self, handler, slug, query)
             return
         if path.startswith("/documents/") and path.endswith("/export.json"):
             document_id = self._parse_document_id(path)
             if document_id is None:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "Document not found.")
                 return
-            self._export_document_json(handler, document_id)
+            Get.export_document_json(self, handler, document_id)
             return
         if path.startswith("/documents/"):
             document_id = self._parse_document_id(path)
             if document_id is None:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "Document not found.")
                 return
-            self._render_document(handler, document_id, query)
+            Get.render_document(self, handler, document_id, query)
             return
         if path.startswith("/runtime/"):
             relpath = path[len("/runtime/") :]
@@ -422,18 +347,20 @@ class LocalDocFlowApp(
 
     def handle_post(self, handler: BaseHTTPRequestHandler) -> None:
         _CURRENT_ADMIN_USER.set(None)
+        set_extension_page("")
         parsed = urlparse(handler.path)
         path = parsed.path.rstrip("/") or "/"
 
         if self._handle_isolated_original_page_request(handler, parsed, method="POST"):
             return
+        if handler.path == "/warehouse-monitor/events/sync":
+            Post.sync_events(self, handler)
+            return
         if path.startswith("/api/driver/v1/"):
-            from console.services.driver_delivery import handle
-            handle(self, handler, path, public=True)
+            Post.driver_api(self, handler, path)
             return
         if path == "/line-camera/signal":
-            from console.line_camera import camera_request
-            camera_request(self, handler)
+            Post.line_camera_signal(self, handler)
             return
         if path == "/login":
             self._handle_login(handler)
@@ -445,128 +372,32 @@ class LocalDocFlowApp(
         query = parse_qs(parsed.query)
         if self.routes.handle_post(self, handler, path, parsed.path, query):
             return
-        if path == "/logout":
-            self._handle_logout(handler)
-            return
-        if path == "/settings/profile/avatar":
-            self._handle_admin_avatar_upload(handler)
-            return
-        if path == "/settings/accounts/create":
-            self._handle_admin_account_create(handler)
-            return
-        if path.startswith("/settings/accounts/") and path.endswith("/toggle"):
-            self._handle_admin_account_toggle(handler, path)
-            return
-        if path.startswith("/settings/accounts/") and path.endswith("/reset-password"):
-            self._handle_admin_account_reset_password(handler, path)
-            return
-        if self._handle_automation_account_post(handler, path):
-            return
-
-        if path == "/customer-service/problem-settings":
-            self._handle_customer_service_problem_settings_post(handler)
-            return
-        if path == "/customer-service/problems/detail":
-            self._handle_customer_service_problem_agent_action(handler, "detail")
-            return
-        if path == "/customer-service/problems/mark-read":
-            self._handle_customer_service_problem_agent_action(handler, "mark_read")
-            return
-        if path == "/customer-service/problems/reply":
-            self._handle_customer_service_problem_agent_action(handler, "reply")
-            return
-        if path == "/customer-service/problems/publish":
-            self._handle_customer_service_problem_agent_action(handler, "publish")
-            return
-        if path == "/customer-service/problems/attachments/upload":
-            self._handle_customer_service_attachment_upload(handler)
-            return
-
-        if path == "/tracking/query":
-            self._handle_tracking_query(handler)
-            return
-        if path == "/receipts/sync":
-            self._handle_receipts_sync(handler)
-            return
-        if path.startswith("/receipts/") and path.endswith("/audit"):
-            self._handle_receipt_audit(handler, path)
-            return
-        if self._active_original_page_proxy_disabled(handler, parsed.path):
-            return
-        if path.startswith("/ocr/yunda/"):
-            self._send_json(
-                handler,
-                HTTPStatus.GONE,
-                {
-                    "ok": False,
-                    "error_code": "ACTIVE_ORIGINAL_PAGE_DISABLED",
-                    "message": "韵达活动原页与写动作已停用；请使用本地图片识别、手工运单或控制平面命令。",
-                },
-            )
-            return
-        if path in {"/upload", "/ocr/upload"}:
-            self._handle_upload(handler)
-            return
-        if path == "/waybills/quote-options":
-            self._handle_quote_options(handler)
-            return
-        if path == "/waybills/manual":
-            self._handle_manual_waybill(handler)
-            return
-        if path.startswith("/waybills/") and path.endswith("/status"):
-            waybill_id = self._parse_document_id(path)
-            if waybill_id is None:
-                self._send_text(handler, HTTPStatus.NOT_FOUND, "Not found")
-                return
-            self._handle_waybill_status_update(handler, waybill_id)
-            return
-        if path == "/line-haul-contacts/create":
-            self._handle_line_haul_contact_create(handler)
-            return
-        if path == "/line-haul-contacts/import-paste":
-            self._handle_line_haul_contact_import_paste(handler)
-            return
-        if path.startswith("/line-haul-contacts/") and path.endswith("/update"):
-            self._handle_line_haul_contact_update(handler, path)
-            return
-        if path == "/line-haul-contacts/company/rename":
-            self._handle_line_haul_company_rename(handler)
-            return
-        if path.startswith("/line-haul-contacts/") and path.endswith("/delete"):
-            self._handle_line_haul_contact_delete(handler, path)
-            return
         if path == "/templates/select":
-            self._handle_template_select(handler)
+            Post.template_select(self, handler)
             return
         if path == "/templates/save":
-            self._handle_template_save(handler)
-            return
-        if path == "/automations/tasks/run-now":
-            self._handle_automation_task_run_now(handler)
-            return
-        if path == "/automations/tasks/cancel":
-            self._handle_automation_task_cancel(handler)
+            Post.template_save(self, handler)
             return
         if path.startswith("/documents/") and path.endswith("/review"):
             document_id = self._parse_document_id(path)
             if document_id is None:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "Document not found.")
                 return
-            self._handle_review(handler, document_id)
+            Post.review(self, handler, document_id)
             return
         if path.startswith("/documents/") and path.endswith("/reprocess"):
             document_id = self._parse_document_id(path)
             if document_id is None:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "Document not found.")
                 return
-            self._handle_reprocess(handler, document_id)
+            Post.reprocess(self, handler, document_id)
             return
         if path.startswith("/documents/") and path.endswith("/delete"):
             document_id = self._parse_document_id(path)
             if document_id is None:
                 self._send_text(handler, HTTPStatus.NOT_FOUND, "Document not found.")
                 return
-            self._handle_delete(handler, document_id)
+            Post.delete(self, handler, document_id)
             return
         self._send_text(handler, HTTPStatus.NOT_FOUND, "Not found")
 

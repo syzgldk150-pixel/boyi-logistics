@@ -51,20 +51,21 @@ def stale_delivery(browser, target, independent):
         while not started.is_set() and time.monotonic() < deadline:
             pending.wait_for_timeout(50)  # Pump Playwright's loopback route callbacks.
         assert started.is_set(), 'real signed catalog request did not reach delivery barrier'
-        browser.page.once('dialog', lambda dialog: dialog.accept())
         path = f'/automations/plugins/{target}/uninstall'
         with browser.page.expect_response(lambda response: urlparse(response.url).path == path) as response:
             browser.card(target).locator('[data-extension-action="uninstall"]').click()
+            browser.page.locator('dialog[open].bf-confirm [data-bf-ok]').click()
         body = response.value.json()
         assert response.value.status == 200 and body.get('ok') is True, body
         release.set()
         pending.wait_for_url(browser.console.url + '/automations')
         pending.wait_for_load_state('domcontentloaded')
+        pending.locator('[data-list-message]').filter(has_text='插件目录已变化，请刷新后继续。').wait_for()
+        assert pending.locator('[data-plugin-instance]').count() == 0
+        pending.locator('[data-list-retry]').click()
+        pending.locator(f'[data-plugin-instance][data-automation-id="{independent}"]').wait_for()
         assert pending.locator(f'[data-plugin-instance][data-automation-id="{target}"]').count() == 0
-        pending.get_by_text('插件目录已变化，请刷新后继续。', exact=False).wait_for()
-        pending.reload(wait_until='domcontentloaded')
-        assert pending.locator(f'[data-plugin-instance][data-automation-id="{target}"]').count() == 0
-        assert pending.locator(f'[data-plugin-instance][data-automation-id="{independent}"]').count() == 1
+        assert pending.locator('[data-plugin-instance]').count() == 1
         assert len(captured) == 1
         return {'status': 'PASS', 'mutation_http_status': response.value.status,
             'delayed_actual_catalog_responses': len(captured), 'old_instance_revived': False,
@@ -108,10 +109,12 @@ def main():
                     console.app._clear_automation_plugin_catalog_cache()
                     healthy.clear()
                     try:
-                        browser.open()
+                        browser.page.goto(console.url + '/automations', wait_until='domcontentloaded')
+                        message = browser.page.locator('[data-list-message]')
+                        message.filter(has_text='插件目录暂时无法读取').wait_for()
+                        browser.page.locator('[data-list-retry]').wait_for()
                         assert browser.page.locator('[data-plugin-instance]').count() == 0
-                        browser.page.get_by_text('插件目录暂不可用', exact=True).wait_for()
-                        warning = browser.page.locator('.auto-feedback--warning').all_text_contents()
+                        warning = message.all_text_contents()
                         assert failures, 'actual database refusal was never reached'
                         assert any(text.strip() for text in warning), 'database unavailability was not shown'
                         report['A19'] = {'status': 'PASS', 'actual_database_error_codes': list(failures),
@@ -119,7 +122,8 @@ def main():
                     finally:
                         healthy.set()
                         console.app._clear_automation_plugin_catalog_cache()
-                    browser.open()
+                    browser.page.locator('[data-list-retry]').click()
+                    browser.card(independent).wait_for()
                     assert browser.card(independent).count() == 1
                     assert not browser.errors, browser.errors
             with DirectFixture(management) as runner:

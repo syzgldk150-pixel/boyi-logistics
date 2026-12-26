@@ -22,7 +22,7 @@
 
 首页消息与收到工单保持超级管理员范围，读取融辉四个博益账号（操作场 `default`、大祥 `price_default`、大祥S `daxiang_s`、自提部 `self_pickup_problem_upload`）与韵达 `yunda`。融辉投诉只用操作场查四站被投诉，主动投诉与申诉列表留在独立投诉页。消息中心将近 30 天仍待我方回复的记录并入近 3 天的问题件，按平台和原问题件编号去重，排除邵阳操作场发布的融辉问题件。其他分类保留原账号范围和操作场过滤。分类口径不同不重复相加，未知数量为 `null`，刷新和查看正文不标记已读或处理工单。正文只作进程内短缓存；首页不展示或请求应签统计，应签直接查看飞书表。来源、接口及登录初始化见 [消息监控说明](docs/monitoring_messages.md)。
 
-当前调用边界以 [业务接口与独立插件架构](docs/architecture_direct_invocation.md) 为准：普通页面直接业务接口，插件使用真实 Invocation，不积压或登录后续跑。旧 Command/Run/Step 控制平面（Runner、审批、Outbox、事项中心）代码已于 2026-11 删除，旧表由迁移 066 删除。
+当前调用边界以 [业务接口与独立插件架构](docs/architecture_direct_invocation.md) 为准：普通页面通过 MCP 工具执行业务，插件使用真实 Invocation，不积压或登录后续跑。旧 Command/Run/Step 控制平面（Runner、审批、Outbox、事项中心）代码已于 2026-11 删除，旧表由迁移 066 删除。
 
 
 V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 为权威索引：所有插件都是功能插件，统一在自动化页（2026-12-04 迁移 102 退役最后一个“采集器”类插件，主程序不再接受采集器包）；AI contribution 可选；账号引用及平铺常用参数使用宿主简单设置；历史包回退须有本实例已提交版本证据。局部入口见 `agent/scripts/plugin_maintenance.py`（仓库根相对路径），整轮入口为 `agent/scripts/accept_low_maintenance_v32.py`。
@@ -85,6 +85,8 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 - `.env` 只允许由服务或脚本入口通过显式 bootstrap 加载一次；库模块、测试导入和共享模块不得读取 `.env`、创建运行目录或连接数据库。
 
 ## 业务接口与插件调用
+
+页面业务入口和插件代理共用[主程序 MCP 工具](docs/mcp-execution.md)。页面动作与[工具清单](docs/mcp-page-tools.md)同步维护。已有业务规则随 ZIP 热更新，公共协议、工具和数据库改动仍需配套核心。仓库本地组件在 `devices/warehouse/`，现场资料不得入库。
 
 - Webhook/Event 状态中的所有 `READY` 简称都必须解释为“持久注册与当前进程可信 `ServiceV2ManagedIngress` 绑定同时有效”的离线 backend；未绑定调用返回 `PROJECT_RUNTIME_PROJECTION_STALE`。该状态不代表公网入口、外部事件源或可靠投递。
 - EXT006 的结构拆分边界固定为 `agent/agent/automation_plugins/production_snapshot.py`、`agent/agent/automation_plugins/production_projection_identity.py`、`console/services/automation_project_contributions.py` 与 `shared/automation_plugin_generation_transition_repository.py`；它们分别单点承载 generation 快照编译、进程投影精确 CAS 身份、Console active contribution 归一化和 migration 034 activation journal/reverse/block，禁止复制回聚合模块。

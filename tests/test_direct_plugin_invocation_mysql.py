@@ -171,10 +171,15 @@ def test_business_request_dedup_and_explicit_new_call(direct_runtime):
     assert _legacy_counts(management.repository) == before
 
 
-def _service_package(root, *, plugin_id, version="1.0.0", sleep_seconds=0, fail=False, message=None):
+def _service_package(root, *, plugin_id, version="1.0.0", sleep_seconds=0, fail=False, message=None, mount=None):
     source = root / (plugin_id + "-" + version)
     archive = root / (source.name + ".zip")
     init_service_v2_source(source, plugin_id=plugin_id, name="隔离生命周期测试", version=version)
+    if mount:
+        manifest = source / "manifest.json"
+        body = json.loads(manifest.read_text(encoding="utf-8"))
+        body["contributes"]["console"][0]["mount"] = mount
+        manifest.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
     main = source / "payload" / "main.py"
     content = main.read_text()
     trigger = "        _read_request()"
@@ -612,3 +617,68 @@ def test_clean_restart_checks_every_domain_before_skipping_settlement(direct_rep
     assert "outcome IN ('RUNNING','VERIFYING')" in probe
     assert "outcome='STARTED'" in probe
     assert not any(sql.startswith("UPDATE ") for sql in statements)
+
+def test_hot_mounted_console_lifecycle_in_one_runtime(direct_runtime):
+    from agent.orchestration.page_extensions import PageExtensionHost
+
+    management, runtime, _ = direct_runtime
+    host = PageExtensionHost(policy=management.policy, registry=management.contribution_registry)
+    principal = dict(actor_id=ACTOR.actor_id, roles=list(ACTOR.roles), authenticated_by=ACTOR.authenticated_by)
+
+    def call(action="list", handle=None, *, actor=principal, page="tracking"):
+        payload = {} if handle is None else {"handle": handle, "inputs": {}}
+        invocation = host.dispatch(page, action, payload, actor, str(uuid4()), 15)
+        return asyncio.run_coroutine_threadsafe(invocation, runtime.loop).result(timeout=25)
+
+    def items():
+        response = call()
+        assert response["ok"], response
+        return response["data"]["items"]
+
+    def stale(handle):
+        assert call("open", handle)["error"]["code"] == "PAGE_EXTENSION_STALE"
+
+    def enable(flag):
+        management.management.set_enabled(
+            identity, enabled=flag, request_id=str(uuid4()), actor=ACTOR,
+            expected_record_version=management.catalog.require(identity).record_version,
+        )
+
+    assert not items()
+    versions = [
+        _service_package(management.task_env, plugin_id="mounted_direct", version=version, message=message,
+                         mount={"page": "tracking", "kind": kind, "view": "summary"})
+        for version, kind, message in (("1.0.0", "button", "original"), ("1.0.1", "tab", "updated"))
+    ]
+    identity = _install(management, versions[0])
+    (button,) = items()
+    assert button["kind"] == "button"
+    assert not call(page="waybill_query")["data"]["items"]
+    stale("0" * 64)
+    assert not call(actor={**principal, "authenticated_by": "client_claim"})["ok"]
+    assert call("open", button["handle"]) == {
+        "ok": True, "data": {"view": "summary", "data": {"message": "original"}}, "error": None,
+    }
+    management.management.upgrade(
+        identity, versions[1], request_id=str(uuid4()), actor=ACTOR,
+        expected_record_version=management.catalog.require(identity).record_version,
+        transport_package_sha256=sha256(versions[1]).hexdigest(),
+    )
+    stale(button["handle"])
+    (tab,) = items()
+    assert tab["kind"] == "tab"
+    assert call("open", tab["handle"])["data"]["data"] == {"message": "updated"}
+    enable(False)
+    assert not items()
+    stale(tab["handle"])
+    enable(True)
+    (reopened,) = items()
+    assert call("open", reopened["handle"])["data"]["data"] == {"message": "updated"}
+    entry = management.catalog.require(identity)
+    management.management.uninstall(
+        identity, request_id=str(uuid4()), actor=ACTOR, expected_record_version=entry.record_version,
+        current_version=entry.installed_version,
+    )
+    assert not items()
+    stale(reopened["handle"])
+    assert runtime.thread.is_alive()

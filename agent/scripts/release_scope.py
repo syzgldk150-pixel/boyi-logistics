@@ -26,6 +26,7 @@ STANDALONE_SERVICE_V2_PLUGIN_IDS = frozenset({
     "quote_prices_v2",
     "r7_vehicle_checkin_v2",
     "sync_ronghui_route_status_v2",
+    "warehouse_tracking_v2",
 })
 # Packages built by ``_shared/build_zip.py`` from ``payload/plugin.py`` and a settings page.
 SHARED_BUILDER_SERVICE_V2_PLUGIN_IDS = frozenset({
@@ -90,7 +91,7 @@ def release_source_files(repository_root: Path) -> tuple[Path, ...]:
 def test_files(repository_root: Path, *, suite: str) -> tuple[Path, ...]:
     roots: list[Path] = []
     if suite in {"root", "all"}:
-        roots.append(repository_root / "tests")
+        roots.extend((repository_root / "tests", repository_root / "tests" / "warehouse"))
     if suite in {"agent", "all"}:
         roots.append(repository_root / "agent" / "tests")
     if not roots:
@@ -102,7 +103,8 @@ def quality_files(repository_root: Path) -> tuple[Path, ...]:
     plugin_root = _plugin_root(repository_root)
     release_sources = set(release_source_files(repository_root))
     paths: list[Path] = []
-    for root in (repository_root / "agent", repository_root / "shared", repository_root / "tests"):
+    for root in (repository_root / "agent", repository_root / "shared", repository_root / "tests",
+                 repository_root / "devices" / "warehouse"):
         for path in _python_files(root):
             if path.is_relative_to(plugin_root) and path not in release_sources:
                 continue

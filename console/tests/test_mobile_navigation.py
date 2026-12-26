@@ -249,10 +249,17 @@ class MobileNavigationTests(unittest.TestCase):
         self.assertNotIn("M13 2L3 14h9l-1 8 10-12h-9l1-8z", login)
 
     def test_authenticated_route_delegates_to_the_mobile_navigation_handler(self):
-        route_source = (CONSOLE_DIR / "routes" / "auth.py").read_text(encoding="utf-8")
+        from types import SimpleNamespace
+        from console.routes import auth
+        from shared.mcp_execution import active_tools
 
-        self.assertIn('if path == "/settings/profile/mobile-navigation":', route_source)
-        self.assertIn("app._handle_mobile_navigation_save(handler)", route_source)
+        calls = []
+        handler = object()
+        app = SimpleNamespace(_handle_mobile_navigation_save=lambda request: calls.append((request, active_tools())))
+        path = "/settings/profile/mobile-navigation"
+        self.assertTrue(auth.handle_post(app, handler, path, path, {}))
+        self.assertEqual(calls, [(handler, ("page.post.mobile_navigation_save",))])
+        self.assertEqual(active_tools(), ())
 
 
 if __name__ == "__main__":

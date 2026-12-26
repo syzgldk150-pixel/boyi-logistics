@@ -4,7 +4,7 @@ type: implementation
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-20
+updated: 2026-12-26
 ---
 
 # 业务接口与独立插件调用
@@ -12,6 +12,10 @@ updated: 2026-12-20
 当前实现依据用户确认的《架构改造方案 V1》（2026-09-09），基线为
 `1d7866d092d88c07d7a6e765f288fb7549370c30`。本文定义当前代码职责，验收结果另以新鲜测试报告为准。
 该架构替代原“普通查询和插件均提交 Command 并由 Runner 领取”的规定；旧 Command/Run/Step 控制平面（Runner、审批、Outbox、事项中心）代码已于 2026-11 删除，旧表由迁移 066 删除。
+
+## 页面与插件的 MCP 执行入口
+
+[主程序 MCP 工具与插件热更新](mcp-execution.md)约定了当前分支的页面工具、Agent 内部业务传输和插件代理。普通查询在请求内完成。复杂业务使用独立 ZIP 和已有 Invocation。两种入口都用同一套工具调度和各自的可信身份。[逐页清单](mcp-page-tools.md)列出实际路径和权限。
 
 ## AI 对话调用插件
 
@@ -37,16 +41,18 @@ updated: 2026-12-20
 
 ```mermaid
 flowchart TB
-    Console[Console 后台] -->|录入、查询| Business[直接业务接口]
-    Console -->|插件按钮、定时、财务采集| Plugins[独立插件调用]
+    Console[Console 后台] --> Page[页面 MCP 工具]
+    Page -->|录入、查询| Business[主程序业务工具]
+    Page -->|插件按钮、财务采集| Plugins[独立插件调用]
+    Schedule[定时] --> Plugins
     Feishu[飞书机器人] --> Split{消息分流}
     Split -->|固定关键词| Plugins
     Split -->|自然对话| Agent[Agent 接口调用和数据分析]
     Agent -->|明确执行意图、当前插件目录| Plugins
-    Console -->|AI 助手| Agent
+    Page -->|AI 助手| Agent
     Agent --> Business
     Agent -->|已开放的插件能力| Plugins
-    Plugins --> Broker[按声明开放的宿主能力]
+    Plugins --> Broker[按声明授权的 MCP 代理]
     Broker --> Business
     Accounts[业务账号登录态] --> Business
     Business <--> DB[(业务数据)]
@@ -114,7 +120,7 @@ Service V2 调用中的同步 manifest 读取（同一调用 lease 只读一次�
 | 调用生命周期、隔离、凭据变更保护 | `agent/agent/automation_plugins/direct_invocation.py`、Broker、执行路由 | 核心更新 |
 | Invocation 持久化 | `shared/plugin_invocation_repository.py`、迁移 044 | 核心与数据库迁移 |
 | 插件身份与入口授权 | `agent/agent/orchestration/direct_project_invocation.py`、项目策略和入口 API | 核心更新 |
-| 普通页面查询与人工操作 | `agent/agent/tms_runtime/direct_business.py`、`console/services/business_calls.py` | 对应业务接口/页面；不建任务 |
+| 普通页面查询与人工操作 | `console/services/page_tools.py`、`console/services/business_calls.py`、`agent/agent/tms_runtime/direct_business.py` | [MCP 业务工具](mcp-execution.md)，不建任务 |
 | 寄件补查与数据完整性 | `agent/agent/send_waybills_business.py`、`shared/waybill_source_coverage.py`、迁移 045 | 共享语义改变时核心更新 |
 | 财务（复式记账总账） | `shared/finance/`、`agent/agent/business_query.py`、`agent/agent/automation_plugins/finance_source_*.py` | 旧账本与采集插件已随迁移 067 退役；财务查询读取总账利润表口径；连接器经 `connector.boyi.finance_sources@1` 按契约 v1 提交流水 |
 | Agent 固定只读接口 | `agent/agent/direct_readers.py`、Harness 网关 | 注册接口；保留权限与实际结果检查 |
@@ -139,7 +145,7 @@ Service V2 调用中的同步 manifest 读取（同一调用 lease 只读一次�
 [V3.2 逐组矩阵](low_maintenance_v32_acceptance.json)。验收必须通过真实 Invocation、MySQL、隔离子进程和业务边界完成。
 宿主冻结后的字段及决策演练必须分别记录升级、真实结果、回退和无关调用持续执行。
 
-该架构涉及公共接口、数据库及执行层，属于核心更新，已随后续标准发布上线。
+原 Direct Invocation 架构已随后续标准发布上线。本文新增的 MCP 入口和仓库事件表随配套核心更新，实际安装状态以目标环境的发布记录为准。
 发布准备应先备份、检查迁移、安装匹配插件，按 [既有发布手册](../agent/deploy/publish_to_ecs.md)
 更新共享核心；账号、真实定时保持原有配置。回退使用同次发布备份及已验证兼容插件，
 保留新增执行和业务数据，不删除新表或伪造已撤销的外部写。

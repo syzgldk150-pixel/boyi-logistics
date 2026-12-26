@@ -1,9 +1,5 @@
 .dd,.dd * { min-width:0; }
 .dd { container-type:inline-size; }
-@media (768px <= width < 1040px) {
-  .top-header:has([data-dd="log"]) { display:grid;grid-template-columns:auto minmax(0,1fr);height:auto;padding-block:8px;gap:6px 12px; }
-  .top-header:has([data-dd="log"]) .top-header-right { grid-column:1/-1;margin-left:0;justify-content:flex-start; }
-}
 .dd-tabs,.dd header,.dd-actions,.dd-line { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
 .dd small,.dd dialog p { color:var(--text-secondary);font-size:13px;line-height:1.65; }
 #dd-filter { display:grid;grid-template-columns:minmax(0,1fr) minmax(138px,16%) auto auto;align-items:end;gap:12px; }

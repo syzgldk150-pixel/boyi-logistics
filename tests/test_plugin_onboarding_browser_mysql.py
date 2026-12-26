@@ -32,6 +32,7 @@ ONBOARDING_PLUGINS = (
     "auto_accept_yunda_transfers_v2",
     "auto_respond_ronghui_work_orders_v2",
     "auto_respond_yunda_work_orders_v2",
+    "warehouse_tracking_v2",
 )
 
 SYSTEM_LABELS = {"ronghui": "融辉", "yunda": "韵达", "best": "百世", "r7": "R7", "r13": "R13"}
@@ -200,6 +201,8 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
                 page.click("[data-extension-install-submit]")
                 expect(journey.card()).to_be_visible(timeout=60000)
                 journey.snap("安装后")
+                if plugin == "warehouse_tracking_v2":
+                    expect(journey.card()).to_contain_text("请打开设置，确认并保存后再启用插件")
 
                 # 2. 设置：每个账号角色选上账号，必填文字填上，其余参数留空用默认值，保存
                 journey.card().get_by_role("link", name="设置").click()
@@ -225,7 +228,8 @@ def test_new_plugin_onboarding_journey(plugin, direct_repository, onboarding_dir
 
                 # 4. 定时：插件声明了“每隔几分钟”就设每天 8 点到 20 点每 5 分钟，否则设每天一个时间
                 card = journey.card()
-                card.locator("[data-settings-toggle]").click()
+                if manifest["contributes"]["scheduler"]:
+                    card.locator("[data-settings-toggle]").click()
                 kind = card.locator("[data-plugin-schedule-kind]")
                 options = kind.locator("option").evaluate_all("nodes => nodes.map(node => node.value)")
                 if "interval" in options and "daily_times" in options:

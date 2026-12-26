@@ -32,6 +32,7 @@ from agent.automation_plugins.service_v2_contract import (
     SERVICE_INVOKE_PER_CALL_LIMIT,
     SYSTEM_CAPABILITY_ROLE,
 )
+from shared.mcp_execution import ToolRejected, ToolSet, call_request, qualified_tool_name
 from shared.redaction import redact_text
 from agent.orchestration.execution_resources import EXECUTION_ACTION_SCOPES, ActionKey, LockKey
 
@@ -1076,6 +1077,8 @@ class LocalCoreAutomationBroker:
         try:
             payload = await self._read_request_payload(reader)
             request = await asyncio.to_thread(_decode_broker_request, payload)
+            if request["operation"] == "tools/call":
+                request = self._resolve_tool_request(request)
             prepared = await asyncio.to_thread(
                 _prepare_broker_invocation,
                 self._issuer,
@@ -1161,14 +1164,70 @@ class LocalCoreAutomationBroker:
             writer.close()
             await writer.wait_closed()
 
+    def _resolve_tool_request(self, request):
+        """Native tool name -> the same signed declaration used by historical ZIPs.
+
+        Only code-owned Connector targets exist here. Service membership, role,
+        action limits, per-call receipt, write guard and readback are still
+        enforced by the issuer/adapter, exactly once.
+        """
+        target_for = getattr(self._adapter, "mcp_target", None)
+        name = request["action"]
+        target = target_for(name) if (isinstance(name, str) and callable(target_for)
+                                      and request["role"] == SYSTEM_CAPABILITY_ROLE) else None
+        if target is None:
+            raise PluginExecutionError("Host MCP tool is unavailable", code="BROKER_OPERATION_DENIED")
+        service, operation = target
+        return {
+            **request, "operation": "service.invoke", "action": operation,
+            "arguments": {"service": service, "operation": operation, "arguments": request["arguments"]},
+        }
+
     async def _invoke_adapter(self, prepared, *, write_operation_guard=None):
-        extra = {"write_operation_guard": write_operation_guard} if write_operation_guard is not None else {}
-        return await self._adapter.invoke(
-            grant=prepared.grant, operation=prepared.operation,
-            action=prepared.action, role=prepared.role, binding=prepared.binding,
-            arguments=prepared.arguments, mark_write_started=prepared.mark_write_started,
-            **extra,
+        # Project exactly one signed action after consuming the single-use call
+        # id. A package can neither name a different tool nor supply a binding.
+        tools = ToolSet()
+        name = qualified_tool_name("host." + prepared.operation, prepared.action)
+        if prepared.dynamic_effect:
+            schema = {
+                "type": "object",
+                "properties": {
+                    "service": {"type": "string", "minLength": 1},
+                    "operation": {"const": prepared.action},
+                    "arguments": {"type": "object"},
+                    "preflight_services": {"type": "array", "items": {"type": "string"},
+                                           "maxItems": 8, "uniqueItems": True},
+                },
+                "additionalProperties": False,
+                "required": ["service", "operation", "arguments"],
+            }
+            output_schema = None  # resolved by the selected Provider or Connector
+        else:
+            descriptor = default_host_capability_registry().resolve(
+                api_version=HOST_CAPABILITY_API_VERSION,
+                capability=prepared.operation, action=prepared.action,
+            ).to_mapping()
+            schema, output_schema = descriptor["input_schema"], descriptor["output_schema"]
+
+        async def execute(context, arguments):
+            extra = {"write_operation_guard": write_operation_guard} if write_operation_guard is not None else {}
+            return await self._adapter.invoke(
+                grant=context.grant, operation=context.operation,
+                action=context.action, role=context.role, binding=context.binding,
+                arguments=arguments, mark_write_started=context.mark_write_started,
+                **extra,
+            )
+
+        tools.register(
+            name, execute, description="V2 已授权的单次主机调用，执行前核对角色、绑定与写入边界。",
+            schema=schema, output_schema=output_schema, read_only=prepared.mark_write_started is None,
         )
+        try:
+            return await tools.acall(call_request(name, prepared.arguments), context=prepared)
+        except ToolRejected:
+            code = ("SERVICE_OPERATION_MISMATCH" if prepared.dynamic_effect
+                    and prepared.arguments.get("operation") != prepared.action else "CAPABILITY_ARGUMENT_INVALID")
+            raise PluginExecutionError("Host MCP tool request rejected", code=code) from None
 
     @staticmethod
     async def _read_request_payload(reader: asyncio.StreamReader) -> bytes:

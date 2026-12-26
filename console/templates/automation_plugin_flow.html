@@ -21,6 +21,7 @@
       <span class="plugin-flow__meta" data-plugin-flow-version></span>
     </div>
     <ol class="plugin-flow__steps" data-plugin-flow-current></ol>
+    <button class="ghost-btn" type="button" data-plugin-flow-reload hidden>重新读取</button>
   </section>
 
   <section class="plugin-flow__panel" aria-labelledby="plugin-flow-ai-title">
@@ -35,7 +36,7 @@
       <button class="plugin-flow__example" type="button">每轮最多处理 3 件</button>
     </div>
     <div class="plugin-flow__actions">
-      <button class="primary-btn" type="button" data-plugin-flow-ask><i data-feather="cpu"></i><span>交给 AI 调整</span></button>
+      <button class="primary-btn" type="button" data-plugin-flow-ask disabled><i data-feather="cpu"></i><span>交给 AI 调整</span></button>
     </div>
     <div data-plugin-flow-proposal hidden></div>
   </section>
@@ -43,5 +44,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/plugin_flow.js?v=20261202-ux"></script>
+<script src="/static/plugin_flow.js?v=20261226-1"></script>
 {% endblock %}

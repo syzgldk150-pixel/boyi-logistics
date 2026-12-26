@@ -443,3 +443,63 @@ fieldset.finance-stack > legend { font-weight: 600; margin-bottom: 4px; }
   .finance-ledger .finance-driver-actions > button { flex: 1 1 40%; min-height: 44px; }
   .finance-ledger .finance-driver-actions { flex-basis: 100%; min-width: 0; }
 }
+
+/* 开单汇总与当前查询共用筛选范围，翻页不改变合计。 */
+.finance-order-totals {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.45fr 1fr;
+  margin: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-default);
+  border-radius: var(--r-card);
+  font-variant-numeric: tabular-nums;
+}
+.finance-order-totals > div { min-width: 0; padding: 14px 16px; overflow-wrap: anywhere; }
+.finance-order-totals > div + div { border-inline-start: 1px solid var(--line-default); }
+.finance-order-totals :is(dt,.finance-order-detail) { font-size: var(--fs-label); color: var(--text-secondary); line-height: 1.5; }
+.finance-order-totals dd { margin: 4px 0 0; }
+.finance-order-totals dt + dd { color: var(--text-primary); font-size: 20px; line-height: 1.35; }
+.finance-order-grid .finance-badge[data-state="attention"] { color: var(--warning-ink); background: var(--warning-soft); }
+.finance-order-grid .finance-badge[data-state="posted"] { color: var(--success-ink); background: var(--success-soft); }
+.finance-order-grid .finance-table :is(th,td):first-child { padding-inline: 4px; text-align: center; }
+.finance-order-grid .finance-book-wrap { scroll-padding: var(--grid-head-height) 0 0 52px; }
+@media (max-width: 840px) {
+  .finance-order-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .finance-order-totals > div { padding: 10px 12px; }
+  .finance-order-totals > div:nth-child(odd) { border-inline-start: 0; }
+  .finance-order-totals > div:nth-child(n+3) { border-block-start: 1px solid var(--line-default); }
+  .finance-order-totals dt + dd { font-size: 18px; }
+}
+.finance-panel:has(> .finance-order-totals) {
+  gap: 0;
+  border: 1px solid var(--line-default);
+  border-radius: var(--r-card);
+  background: var(--bg-surface);
+}
+.finance-panel:has(> .finance-order-totals) > :is(.finance-toolbar, .finance-order-totals) {
+  border: 0;
+  border-bottom: 1px solid var(--line-default);
+  border-radius: 0;
+  background: transparent;
+}
+.finance-ledger .finance-order-grid .finance-book-wrap {
+  border: 0;
+  border-radius: 0 0 var(--r-card) var(--r-card);
+}
+.finance-order-grid .finance-table { border-collapse: separate; border-spacing: 0; }
+.finance-order-grid .finance-table thead th { z-index: 1; }
+.finance-order-grid .finance-table thead th:first-child { z-index: 2; }
+.finance-order-grid .finance-table tbody tr:last-child td { border-bottom: 0; }
+.finance-order-grid .finance-book-note, .finance-order-grid .finance-toolbar { padding: 12px 16px; }
+@media screen and (min-width: 1100px) {
+  .finance-order-grid .finance-table :is(th,td):last-child {
+    position: sticky;
+    right: 0;
+    background-color: var(--bg-surface);
+    border-inline-start: 1px solid var(--line-default);
+    padding-inline: 10px;
+  }
+  .finance-order-grid .finance-table thead th:last-child { z-index: 2; }
+  .finance-order-grid .finance-table td:last-child button { min-height: 28px; padding-inline: 6px; }
+  .finance-order-grid .finance-table td:last-child button:last-child { margin-inline-end: 0; }
+}

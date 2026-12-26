@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from console.services.page_tools import Get, Post
+
 _ENTRY = re.compile(r"/handbook/entries/([^/]+)")
 _ACTION = re.compile(r"/handbook/entries/([^/]+)/([a-z]+)")
 _FEE_RULE = re.compile(r"/handbook/fee-rules/([^/]+)")
@@ -23,109 +25,109 @@ _REVIEW = re.compile(r"/settings/llm/reviews/([^/]+)/(approve|reject)")
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
     if path == "/handbook":
-        app._render_handbook(handler)
+        Get.render_handbook(app, handler)
         return True
     if path == "/settings/llm/handbook":
         app._redirect(handler, "/handbook")
         return True
     if path == "/settings/llm/reviews":
-        app._render_reviews(handler)
+        Get.render_reviews(app, handler)
         return True
     if path == "/settings/llm/reviews/items":
-        app._handle_reviews_list(handler)
+        Get.reviews_list(app, handler)
         return True
     if path == "/handbook/entries":
-        app._handle_handbook_get(handler, None, query)
+        Get.handbook_get(app, handler, None, query)
         return True
     match = _ENTRY.fullmatch(path)
     if match:
-        app._handle_handbook_get(handler, match.group(1))
+        Get.handbook_get(app, handler, match.group(1))
         return True
     if path == "/handbook/fee-rules":
-        app._handle_fee_rules_get(handler, None)
+        Get.fee_rules_get(app, handler, None)
         return True
     if path == "/handbook/fee-rules/source-page":
-        app._handle_fee_rules_source_page(handler, query)
+        Get.fee_rules_source_page(app, handler, query)
         return True
     if path == "/handbook/fee-drafts/documents":
-        app._handle_fee_drafts(handler, "documents")
+        Get.fee_drafts(app, handler, "documents")
         return True
     if path == "/handbook/fee-drafts/outline":
-        app._handle_fee_drafts(handler, "outline", query=query)
+        Get.fee_drafts(app, handler, "outline", query=query)
         return True
     if path == "/handbook/fee-drafts/jobs":
-        app._handle_fee_drafts(handler, "latest", query=query)
+        Get.fee_drafts(app, handler, "latest", query=query)
         return True
     match = _DRAFT_JOB.fullmatch(path)
     if match:
-        app._handle_fee_drafts(handler, "job", match.group(1))
+        Get.fee_drafts(app, handler, "job", match.group(1))
         return True
     if path == "/handbook/quote/catalog":
-        app._handle_fee_quote(handler, "catalog", query)
+        Get.fee_quote(app, handler, "catalog", query)
         return True
     if path == "/handbook/quote/recent":
-        app._handle_fee_quote(handler, "recent")
+        Get.fee_quote(app, handler, "recent")
         return True
     if path == "/handbook/sources":
-        app._handle_knowledge_sources(handler, "view", None)
+        Get.knowledge_sources(app, handler, "view", None)
         return True
     match = _FEE_RULE.fullmatch(path)
     if match:
-        app._handle_fee_rules_get(handler, match.group(1))
+        Get.fee_rules_get(app, handler, match.group(1))
         return True
     return False
 
 
 def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[str, list[str]]) -> bool:
     if path == "/handbook/try":
-        app._handle_handbook_try(handler)
+        Post.handbook_try(app, handler)
         return True
     if path == "/handbook/fee-rules":
-        app._handle_fee_rules_create(handler)
+        Post.fee_rules_create(app, handler)
         return True
     if path == "/handbook/fee-rules/effective-dates":
-        app._handle_fee_rules_effective_dates(handler)
+        Post.fee_rules_effective_dates(app, handler)
         return True
     if path == "/handbook/fee-drafts/jobs":
-        app._handle_fee_drafts(handler, "start")
+        Post.fee_drafts(app, handler, "start")
         return True
     match = _DRAFT_SAVE.fullmatch(path)
     if match:
-        app._handle_fee_drafts(handler, "save", match.group(1))
+        Post.fee_drafts(app, handler, "save", match.group(1))
         return True
     match = _DRAFT_CANCEL.fullmatch(path)
     if match:
-        app._handle_fee_drafts(handler, "cancel", match.group(1))
+        Post.fee_drafts(app, handler, "cancel", match.group(1))
         return True
     if path == "/handbook/quote":
-        app._handle_fee_quote(handler, "quote")
+        Post.fee_quote(app, handler, "quote")
         return True
     if path == "/handbook/quote/waybill":
-        app._handle_fee_quote(handler, "waybill")
+        Post.fee_quote(app, handler, "waybill")
         return True
     if path == "/handbook/sources/scan":
-        app._handle_knowledge_sources(handler, "scan", None)
+        Post.knowledge_sources(app, handler, "scan", None)
         return True
     if path == "/handbook/sources/reminders/check-all":
-        app._handle_knowledge_sources(handler, "check_all", None)
+        Post.knowledge_sources(app, handler, "check_all", None)
         return True
     match = _SOURCE_CHECK.fullmatch(path)
     if match:
-        app._handle_knowledge_sources(handler, "check", int(match.group(1)))
+        Post.knowledge_sources(app, handler, "check", int(match.group(1)))
         return True
     if path == "/handbook/entries":
-        app._handle_handbook_post(handler, None, None)
+        Post.handbook_post(app, handler, None, None)
         return True
     match = _ACTION.fullmatch(path)
     if match:
-        app._handle_handbook_post(handler, match.group(1), match.group(2))
+        Post.handbook_post(app, handler, match.group(1), match.group(2))
         return True
     match = _FEE_ACTION.fullmatch(path)
     if match:
-        app._handle_fee_rules_post(handler, match.group(1), match.group(2))
+        Post.fee_rules_post(app, handler, match.group(1), match.group(2))
         return True
     match = _REVIEW.fullmatch(path)
     if match:
-        app._handle_review_action(handler, match.group(1), match.group(2))
+        Post.review_action(app, handler, match.group(1), match.group(2))
         return True
     return False

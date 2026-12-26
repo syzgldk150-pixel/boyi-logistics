@@ -7,7 +7,7 @@
 
 {% block content %}
 <link rel="stylesheet" href="/static/receipt_shares.css?v=20261203-a11y">
-<div class="share-page" data-share-page>
+<div class="share-page" data-share-page data-share-edit="{{ 1 if can_edit else 0 }}">
   <div class="share-notice">
     <span class="share-notice-icon" aria-hidden="true">i</span>
     <span>链接是只读的：客户只能看到自己单位的图片，不能进入后台。停用或重置后，旧链接立即失效。</span>
@@ -27,8 +27,10 @@
           <option value="">全部状态</option><option value="active">生效中</option>
           <option value="expired">已过期</option><option value="disabled">已停用</option>
         </select>
+        {% if can_edit %}
         <button class="ghost-btn" type="button" data-share-open-customers>客户与规则</button>
         <button class="primary-btn" type="button" data-share-open-create><i data-feather="plus"></i>新建共享链接</button>
+        {% endif %}
       </div>
     </header>
     <div class="share-table-wrap">
@@ -41,7 +43,9 @@
       </table>
       <div class="share-empty" data-share-empty hidden>
         <p class="share-empty-title">还没有共享链接</p>
+        {% if can_edit %}
         <button class="primary-btn" type="button" data-share-open-create>新建共享链接</button>
+        {% endif %}
       </div>
     </div>
   </section>
@@ -184,5 +188,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/receipt_shares.js?v=20261203-fix1"></script>
+<script src="/static/receipt_shares.js?v=20261226-permission"></script>
 {% endblock %}

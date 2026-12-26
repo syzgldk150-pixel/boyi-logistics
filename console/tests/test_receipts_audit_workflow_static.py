@@ -224,7 +224,11 @@ class ReceiptAuditWorkflowStaticTests(unittest.TestCase):
             )
         )
 
-        self.assertIn('path.startswith("/receipts/") and path.endswith("/audit")', app_source)
+        route_source = (CONSOLE_DIR / "routes" / "receipts.py").read_text(encoding="utf-8")
+        tools = (CONSOLE_DIR / "services" / "page_tools.py").read_text(encoding="utf-8")
+        self.assertIn('path.startswith("/receipts/") and path.endswith("/audit")', route_source)
+        self.assertIn("Post.receipt_audit(app, handler, path)", route_source)
+        self.assertIn('receipt_audit = PageTool("post", "_handle_receipt_audit", "path")', tools)
         self.assertIn("def _handle_receipt_audit", app_source)
         self.assertIn('"receipts-audit"', app_source)
         self.assertNotIn("_submit_console_tool_command", (CONSOLE_DIR / "services" / "waybills_receipts.py").read_text(encoding="utf-8"))

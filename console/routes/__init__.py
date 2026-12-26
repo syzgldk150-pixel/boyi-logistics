@@ -21,6 +21,7 @@ from . import (
     harness,
     llm_settings,
     monitoring,
+    page_extensions,
     ocr,
     receipts,
     warehouse_monitor,
@@ -34,6 +35,7 @@ class ConsoleRouteDispatcher:
 
     _ROUTERS = (
         auth,
+        page_extensions,
         ai_service,
         business_modules,
         harness,

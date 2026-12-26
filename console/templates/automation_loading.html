@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{# The authenticated final page owns discovery. Its transient shell never loads a second catalog. #}
+{% set extension_page = "" %}
 {% block initial_read %}
-{% if initial_read %}<script async data-initial-list src="/static/automation_loading.js?v=20261219-1"></script>{% endif %}
+{% if initial_list_script %}<script data-initial-list>{{ initial_list_script }}</script>{% endif %}
 {% endblock %}
 {% block title %}{{ directory_title|default("自动化") }} | {{ app_title }}{% endblock %}
 {% block body_class %}{% if not directory_title %}automation-page{% endif %}{% endblock %}
@@ -33,5 +35,5 @@
 {% block scripts %}
 {{ super() }}
 <script src="/static/live_read.js?v=20261212-1"></script>
-{% if not initial_read %}<script src="/static/automation_loading.js?v=20261219-1"></script>{% endif %}
+{% if not initial_list_script %}<script src="/static/automation_loading.js?v=20261219-1"></script>{% endif %}
 {% endblock %}

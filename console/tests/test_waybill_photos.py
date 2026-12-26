@@ -98,7 +98,7 @@ class WaybillPhotoListTest(unittest.TestCase):
 
         self.assertEqual(HTTPStatus.OK, first.status)
         self.assertEqual(first.json(), second.json())
-        self.assertEqual([("/internal/v1/business/waybill-photos",
+        self.assertEqual([("/internal/v1/mcp/business/waybill-photos",
                            {"platform": "yunda", "waybill_no": "900000001"}, "7")], calls)
         data = first.json()["data"]
         self.assertEqual(
@@ -181,7 +181,7 @@ class WaybillPhotoImageTest(unittest.TestCase):
         app._handle_waybill_photo_image(handler, {"platform": ["yunda"], "url": [url]})
 
         self.assertEqual(HTTPStatus.OK, handler.status)
-        self.assertEqual([("/internal/v1/business/receipt-attachment-image", {"source_url": url})], calls)
+        self.assertEqual([("/internal/v1/mcp/business/receipt-attachment-image", {"source_url": url})], calls)
 
 
 class WaybillPhotoTemplateTest(unittest.TestCase):

@@ -46,6 +46,8 @@ from shared.redaction import redact_text
 from shared.contracts import api_failure, api_success
 from agent.tms_runtime.routes import bind_direct_business_service
 from business_composition import build_business_service
+from agent.orchestration.page_extensions import PageExtensionHost
+from plugin_core_adapters.warehouse import warehouse_status
 from agent.boyi_mcp.http import PrivateMCP, configure as configure_private_mcp
 from plugin_core_adapters.waybill_query import waybill_connection
 from shared.runtime_events import (
@@ -859,6 +861,9 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     automation_project_policy_service = project_policy_service
     project_policy_service.identity_access = IdentityRepository(orchestration_connections)
     agent_core.identity_access = project_policy_service.identity_access
+    PageExtensionHost(
+        policy=project_policy_service, registry=plugin_runtime.contribution_registry, status_reader=warehouse_status,
+    ).register(business_service)
     app.state.boyi_mcp = configure_private_mcp(
         host=os.getenv("BOYI_MCP_HOST", ""), clients=os.getenv("BOYI_MCP_CLIENTS", ""),
         identities=project_policy_service.identity_access, business=business_service,
@@ -1449,7 +1454,7 @@ def _admin_request_requires_console_principal(path: str) -> bool:
         or normalized.startswith("/internal/v1/harness/")
         or normalized.startswith("/internal/v1/automation-projects/")
         or normalized.startswith("/internal/v1/automation-invocations/")
-        or normalized.startswith("/internal/v1/business/")
+        or normalized.startswith(("/internal/v1/business/", "/internal/v1/mcp/business/"))
         or normalized.startswith("/internal/v1/automation/")
         or normalized in {"/admin", "/internal/v1/admin"}
         or normalized.startswith(

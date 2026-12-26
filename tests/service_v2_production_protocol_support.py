@@ -24,17 +24,19 @@ from tests.test_automation_plugin_connector_runtime_v2 import _AccountResolver, 
 
 
 class PackagedConnectorHost:
-    def __init__(self, path, plugin_id, registry, context, *, resource_resolver=None, account_resolver=None):
+    def __init__(self, path, plugin_id, registry, context, *, resource_resolver=None, account_resolver=None,
+                 package_builder=None, reviewed_handlers=None):
         self.root = path
         path.mkdir(parents=True,exist_ok=True)
         self.context = context
         self.registry = registry
+        self.reviewed_handlers = reviewed_handlers
         self.receipts = []
         self.observations = ()
         self.resource_resolver = resource_resolver or _ResourceResolver()
         self.account_resolver = account_resolver or _AccountResolver(system="ronghui")
         source = Path(__file__).resolve().parents[1]/"agent/service_v2_plugins"/plugin_id
-        package = build_plugin_zip(source,path/"plugin.zip")
+        package = (package_builder or build_plugin_zip)(source,path/"plugin.zip")
         with zipfile.ZipFile(package) as archive:
             self.raw = json.loads(archive.read("manifest.json"))
             archive.extractall(path/"package")
@@ -102,7 +104,8 @@ class PackagedConnectorHost:
         assert self.resolved_capability["effect"] == effect
         issuer = LocalBrokerCapabilityIssuer(self.root/"broker.sock",write_attempt_recorder=self.receipts.append)
         adapter = RegisteredCoreAutomationBrokerAdapter(
-            handlers=build_service_v2_capability_handler_map(self,connector_registry=self.registry),
+            handlers=build_service_v2_capability_handler_map(
+                self, connector_registry=self.registry, reviewed_handlers=self.reviewed_handlers),
             account_resolver=self.account_resolver,resource_resolver=self.resource_resolver,connector_registry=self.registry)
         local = LocalCoreAutomationBroker(issuer=issuer,adapter=adapter)
         await local.start()

@@ -21,23 +21,34 @@ JPEG = bytes.fromhex(
     "d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00fbd3ffd9")
 
 
-def render_signed(app):
+def render_signed(app, *, view=None, failed=False, offset=0):
     rows = [{
         **SAVED_ROW, "id": 41, "source": source, "waybill_no": number, "source_label": "韵达寄件",
         "status": status, "status_label": "已签收" if status == "signed" else "运输中", "status_tone": "success",
         "opening_cost": "12.30", "print_data_url": "/waybills/41/print-data?source=yunda",
         "tracking_url": f"/tracking?tracking_number={number}",
     } for source, number, status in (("yunda", "900000001", "signed"), ("ronghui", "R900000002", "in_transit"))]
+    from console.database import WAYBILL_STATUS_LABELS
+    counts = {"all": len(rows), **{key: sum(row["status"] == key for row in rows) for key in WAYBILL_STATUS_LABELS}}
+    if view and view != "all":
+        rows = [row for row in rows if row["status"] == view]
+    if failed:
+        rows = []
     return app.template_env.get_template("waybills.html").render(
         app_title="离线合成测试",
-        filters={"q": "", "date_from": "2026-01-02", "date_to": "2026-01-02", "status": "all", "source": "all",
+        filters={"q": "", "date_from": "2026-01-02", "date_to": "2026-01-02", "status": view or "all", "source": "all",
                  "payment_method": "", "delivery_method": "", "sort": "open_date_desc"},
-        rows=rows, summary={"total": 2, "invalid_money_count": 0, "opening_cost_total": "24.60"},
-        pagination={"page": 1, "page_size": 50, "total": 2, "total_pages": 10, "offset": 0,
+        rows=rows, summary={"total": len(rows), "invalid_money_count": 0},
+        status_counts=counts if view and not failed else None,
+        pagination={"page": 1, "page_size": 50, "total": len(rows), "total_pages": 10, "offset": offset,
                     "has_prev": False, "has_next": True},
-        source_options=[{"value": "all", "label": "全部来源"}], status_options=[{"value": "all", "label": "全部状态"}],
+        source_options=[{"value": "all", "label": "全部来源"}], status_options=[
+            {"value": "all", "label": "全部状态"},
+            *[{"value": key, "label": label} for key, label in WAYBILL_STATUS_LABELS.items()],
+        ],
         payment_options=[""], delivery_options=[""], sort_options=[{"value": "open_date_desc", "label": "倒序"}],
-        current_url="/waybills", prev_url="", next_url="/waybills?page=2", db_error="", message="",
+        current_url="/waybills?date_from=2026-01-02&date_to=2026-01-02", prev_url="", next_url="/waybills?page=2",
+        db_error="测试查询失败" if failed else "", message="",
         page_links=[1, 2, 3, None, 10], page_url_base="/waybills?page=",
         sync_status={"messages": [], "warnings": []},
         source_refresh={"source": "all", "date_from": "2026-01-02", "date_to": "2026-01-02"},

@@ -31,10 +31,14 @@
         headers: { "Content-Type": "application/json", "X-Browser-Request-UUID": window.crypto.randomUUID() },
         body: JSON.stringify(payload),
       };
-      const response = await pageFetch(url, options);
+      const signal = AbortSignal.timeout(url.endsWith("/ai-edit") ? 150000 : 50000);
+      const response = await pageFetch(url, { ...options, signal });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok || data.ok === false) throw new Error(data.message || data.error?.message || `HTTP ${response.status}`);
-      return data.data || {};
+      if (!response.ok || data?.ok === false) throw new Error(data?.message || data?.error?.message || `HTTP ${response.status}`);
+      if (data?.ok !== true || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) {
+        throw new Error("处理流程响应不完整。");
+      }
+      return data.data;
     }
 
     function stepsHtml(steps, compare) {
@@ -66,14 +70,44 @@
       if (window.feather) window.feather.replace();
     }
 
+    const askButton = $("[data-plugin-flow-ask]");
+    const reloadButton = $("[data-plugin-flow-reload]");
+
+    function clearProposal() {
+      state.proposal = null;
+      $("[data-plugin-flow-proposal]").hidden = true;
+      $("[data-plugin-flow-proposal]").replaceChildren();
+    }
+
+    function clearCurrent() {
+      state.data = null;
+      clearProposal();
+      askButton.disabled = true;
+      $("[data-plugin-flow-current]").replaceChildren();
+      $("[data-plugin-flow-version]").textContent = "";
+    }
+
     async function load() {
+      clearCurrent();
+      reloadButton.hidden = true;
       status("正在读取……");
       try {
-        state.data = await request(`${base}/data`);
+        const data = await request(`${base}/data`);
+        if (!Number.isSafeInteger(data.config_version) || data.config_version < 0 ||
+            typeof data.is_default !== "boolean" || !Array.isArray(data.steps) ||
+            !Array.isArray(data.flow?.steps) || data.steps.length !== data.flow.steps.length) {
+          throw new Error("流程版本或步骤不完整，请重新读取。");
+        }
+        state.data = data;
         renderCurrent();
+        askButton.disabled = false;
         status("");
+        return data;
       } catch (error) {
+        clearCurrent();
+        reloadButton.hidden = false;
         status(error.message || "处理流程暂时无法读取", "error");
+        return null;
       }
     }
 
@@ -102,16 +136,24 @@
     async function ask() {
       const instruction = $("[data-plugin-flow-instruction]").value.trim();
       if (!instruction) { status("请先描述想怎么调整", "warning"); return; }
-      if (state.busy) return;
+      if (state.busy || !state.data) return;
       state.busy = true;
+      clearProposal();
       const button = $("[data-plugin-flow-ask]");
       button.disabled = true;
       status("AI 正在按积木规则调整流程……");
       try {
-        state.proposal = await request(`${base}/ai-edit`, { instruction });
-        renderProposal(state.proposal);
+        const proposal = await request(`${base}/ai-edit`, { instruction });
+        if (proposal.status !== "out_of_scope" &&
+            (proposal.status !== "ok" || !Array.isArray(proposal.flow?.steps) || !Array.isArray(proposal.steps) ||
+             proposal.steps.length !== proposal.flow.steps.length || !Number.isSafeInteger(proposal.change_count))) {
+          throw new Error("流程方案不完整，未开放保存。");
+        }
+        state.proposal = proposal;
+        renderProposal(proposal);
         status(state.proposal.status === "ok" ? "已生成调整方案，确认无误后再保存" : "现有积木无法满足这个要求", state.proposal.status === "ok" ? "success" : "warning");
       } catch (error) {
+        clearProposal();
         status(error.message || "AI 暂时无法生成流程", "error");
       } finally {
         state.busy = false;
@@ -124,8 +166,12 @@
       node.innerHTML = '<p class="plugin-flow__meta" aria-busy="true">正在用最近的历史记录试运行……（只计算筛选结果，不执行任何步骤）</p>';
       try {
         const result = await request(`${base}/dry-run`, { flow: state.proposal.flow });
-        if (!result.available) { node.innerHTML = `<p class="plugin-flow__meta">${escapeHtml(result.message || "暂无可试运行的历史记录")}</p>`; return; }
-        const rows = (result.proposed.steps || []).map((step, index) => `<tr><td>${index + 1}. ${escapeHtml((result.steps[index] || {}).title || step.block)}</td><td class="num">${step.remaining}</td></tr>`).join("");
+        if (result.available === false) { node.innerHTML = `<p class="plugin-flow__meta">${escapeHtml(result.message || "暂无可试运行的历史记录")}</p>`; return; }
+        const count = value => Number.isSafeInteger(value) && value >= 0;
+        if (result.available !== true || !count(result.proposed?.total) || !count(result.proposed?.reach_end) ||
+            !count(result.current?.reach_end) || !Array.isArray(result.steps) || !Array.isArray(result.proposed.steps) ||
+            !result.proposed.steps.every(step => count(step?.remaining))) throw new Error("试运行结果不完整。");
+        const rows = result.proposed.steps.map((step, index) => `<tr><td>${index + 1}. ${escapeHtml((result.steps[index] || {}).title || step.block)}</td><td class="num">${step.remaining}</td></tr>`).join("");
         node.innerHTML = `<div class="plugin-flow__callout"><strong>试运行（最近 ${result.proposed.total} 条记录）</strong>
           <p>现在的流程能走到最后一步：${result.current.reach_end} 条；调整后：${result.proposed.reach_end} 条。</p>
           <table class="plugin-flow__table"><thead><tr><th>步骤</th><th>经过这一步后剩余</th></tr></thead><tbody>${rows}</tbody></table></div>`;
@@ -134,26 +180,49 @@
       }
     }
 
+    // Values are JSON. Object key order can differ after a database round trip.
+    function comparable(flow) {
+      return JSON.stringify(flow, (key, value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+        return Object.fromEntries(Object.keys(value).sort().map(field => [field, value[field]]));
+      });
+    }
+
     async function save() {
-      if (!await boyiAsk("保存后立即生效（下一次运行起按新流程处理）。可以在插件“设置”页的修改记录中恢复旧版本。确定保存？")) return;
+      if (state.busy || !state.data || state.proposal?.status !== "ok") return;
+      const version = state.data.config_version;
+      const flow = state.proposal.flow;
+      state.busy = true;
+      askButton.disabled = true;
       try {
-        await request(`${base}/save`, { flow: state.proposal.flow, expected_project_configuration_version: state.data.config_version });
-        $("[data-plugin-flow-proposal]").hidden = true;
-        state.proposal = null;
-        await load();
+        if (!await boyiAsk("保存后从下一次运行起使用新流程。可在插件设置的修改记录中恢复旧版本。确定保存？")) return;
+        clearProposal();
+        status("正在保存并核对当前流程……");
+        await request(`${base}/save`, { flow, expected_project_configuration_version: version });
+        const current = await load();
+        if (!current || current.config_version <= version || comparable(current.flow) !== comparable(flow)) {
+          status("未能核实保存后的版本与流程，请先查看修改记录，不要重复提交。", "error");
+          return;
+        }
         status("新流程已保存并生效", "success");
       } catch (error) {
-        status(error.message || "保存失败", "error");
+        clearCurrent();
+        reloadButton.hidden = false;
+        status(`${error.message || "保存结果未知"} 请先核对修改记录，不要重复提交。`, "error");
+      } finally {
+        state.busy = false;
+        askButton.disabled = !state.data;
       }
     }
 
+    reloadButton.addEventListener("click", load);
     root.addEventListener("click", (event) => {
       const example = event.target.closest(".plugin-flow__example");
       if (example) $("[data-plugin-flow-instruction]").value = example.textContent.trim();
       if (event.target.closest("[data-plugin-flow-ask]")) ask();
       if (event.target.closest("[data-plugin-flow-dry]")) dryRun();
       if (event.target.closest("[data-plugin-flow-save]")) save();
-      if (event.target.closest("[data-plugin-flow-discard]")) { $("[data-plugin-flow-proposal]").hidden = true; state.proposal = null; status(""); }
+      if (!state.busy && event.target.closest("[data-plugin-flow-discard]")) { clearProposal(); status(""); }
       if (event.target.closest("[data-plugin-flow-copy]")) {
         const text = $("[data-plugin-flow-requirement]")?.value || "";
         navigator.clipboard?.writeText(text).then(() => status("开发需求已复制", "success"), () => status("复制失败，请手动选择文字复制", "warning"));

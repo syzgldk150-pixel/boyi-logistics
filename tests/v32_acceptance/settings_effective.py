@@ -74,6 +74,9 @@ def main():
                     if response.value.status != 200 or response.value.json().get('ok') is not True:
                         raise AssertionError('actual custom setting save rejected: ' + str(response.value.json()))
                     form.locator('[data-settings-feedback]').filter(has_text='设置已保存').wait_for()
+                    # The save receipt may precede the old generation draining.
+                    # Do not submit a run until the actual switch has settled.
+                    assert management.management.wait_for_settings_finalization(automation_id, timeout=60)
                     report['phases']['changed'] = actual_run(browser, supplier, automation_id,
                         [PRIMARY_CODE], {PRIMARY_CODE: ACCOUNTS['daxiang_s_account_id']})
                     open_settings(browser, automation_id)
@@ -83,6 +86,7 @@ def main():
                     history.locator('select').select_option(str(baseline_generation))
                     history.locator('button').click()
                     browser.page.wait_for_function("document.querySelector('[data-plugin-settings-history] [role=status]')?.textContent.includes('设置已恢复')", timeout=60000)
+                    assert management.management.wait_for_settings_finalization(automation_id, timeout=60)
                     report['phases']['restored'] = actual_run(browser, supplier, automation_id,
                         [PRIMARY_CODE, STANDARD_CODE], original_accounts)
                     if browser.errors:

@@ -4,9 +4,12 @@ from typing import Any, Mapping
 import re
 import time
 
+from markupsafe import Markup
+
 from console.app_support import *  # noqa: F403
 from console.services.automation_projects import *  # noqa: F403
 from console.services.automation_projects import (
+    AUTOMATION_CATALOG_CHANGED,
     automation_plugin_block_warning as _automation_plugin_block_warning,
 )
 
@@ -29,6 +32,13 @@ from shared.read_performance import BUDGETS, stage
 from console.services.automation_invocation_history import AutomationInvocationHistoryMixin
 
 INVOCATION_STATUSES = ACTIVE_INVOCATION_STATUSES | TERMINAL_INVOCATION_STATUSES
+
+
+# The document's first read can start before the stylesheet or script requests.
+# Inline only this fixed, release-owned asset. No request data is executable.
+_INITIAL_LIST_SCRIPT = Markup(
+    (MODULE_DIR / "static" / "automation_loading.js").read_text(encoding="utf-8")
+)
 
 
 def _automation_existing_run_receipt(details: Any) -> dict[str, str] | None:
@@ -288,7 +298,8 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
                 and ("text/html" in request_headers.get("Accept", "") or partial_navigation)):
             template = self.template_env.get_template("automation_loading.html")
             self._send_html(handler, template.render(
-                app_title=self.settings.app_title, settings=self.settings, initial_read=not partial_navigation,
+                app_title=self.settings.app_title, settings=self.settings,
+                initial_list_script=None if partial_navigation else _INITIAL_LIST_SCRIPT,
             ))
             return
 
@@ -326,6 +337,14 @@ class AutomationServiceMixin(AutomationInvocationHistoryMixin, AutomationProject
         if automation_plugin_warning and live_list:
             status = handler.catalog_http_status
             forbidden = status in {401, 403}
+            if automation_plugin_warning == AUTOMATION_CATALOG_CHANGED and not forbidden:
+                # A concurrent change invalidated the read. Let the live list
+                # refresh, without rendering any stale controls or retrying a write.
+                self._send_json(handler, 503, {
+                    "ok": False, "error_code": "CATALOG_CHANGED",
+                    "message": AUTOMATION_CATALOG_CHANGED, "retryable": True,
+                })
+                return
             self._send_json(handler, status if forbidden else 502, {
                 "ok": False, "error_code": "CATALOG_ACCESS_DENIED" if forbidden else "CATALOG_UNAVAILABLE",
                 "message": "登录已失效或没有查看权限。" if forbidden else "插件目录暂时无法读取。",

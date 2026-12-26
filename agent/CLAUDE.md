@@ -81,6 +81,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - 插件调用热路径不得为不变数据重复开 Unit of Work：`automation_plugins/capability_proxy_v2.py` 按调用 lease（automation_id/plugin_id/generation/lease_id/version）缓存已校验的 Service V2 清单，缺少 lease 身份时才逐次读取。
 - `executemany` 的 INSERT 在 VALUES 中只能使用占位符，常量也作为参数传入，保证 PyMySQL 合并为多行 INSERT；`tools/phase7_mysql_store.py` 的结构校验按进程和连接目标只做一次成功校验，失败不缓存。
 - 运行时健康检查同样按快照读取：`production.py` 的插件健康让目录、排除项和代次检查共用 `runtime_repository.read_scope()`，`generation.py` 用 `generation_lease_outcomes` 每个项目一次读取活动租约/未知写代次，仅对有活动租约的代次调用逐代次读取；不得恢复按历史代次逐条查询。
+- 管理目录摘要逐请求鉴权。公共部分只允许同服务、同角色、同渠道和同模块的已授权请求在查库前成批读取。开始查库即封闭批次，执行、写入、资源列表和个人数据不得合并。见 [主程序 MCP 工具与插件热更新](../docs/mcp-execution.md)。
 - 插件目录展示同样按快照读取：`shared/automation_plugin_catalog_rows.py` 在同一只读事务内批量读取项目、配置、计划、当前代次、包版本（当前代次与目标版本），`runtime_repository.py` 优先使用这批数据，批外键才逐条读取；同一读取范围内已编译的目录条目直接复用，权限投影经 `catalog_read_transaction` 复用该快照连接。不得恢复逐项目的包版本查询。业务路径直接调用 `catalog.list()` 时必须包在 `catalog.read_scope()` 内：无快照时每个项目各开一次跨地域连接，2026-10-21 实测 21 个启用实例 36s/76 次连接，有快照 1.2s/1 次连接（寄件补查曾因此超过 30 秒准备上限）。
 
 - Agent 的编排事务与身份检查共用 `shared/connection_pool.py` 的进程级连接池（组合根 `main.py` 显式包装 `_orchestration_connection`，2026-11-13）：只回收事务已结束、自动提交关闭且仍然打开的连接，空闲超 2 秒先 `ping`，空闲 60 秒或存活 10 分钟后丢弃，最多保留 8 个空闲连接；停机时关闭。MySQL 命名锁以关闭连接为释放保底，`acquire_account_execution_locks` 固定使用 `factory.unpooled` 原始连接，不得改用池化连接；新代码不得在池化连接上留下会话状态（会话变量、命名锁、临时表）。回归见 `tests/test_connection_pool.py` 与 `tests/test_connection_pool_mysql.py`。
@@ -98,7 +99,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - 只有 `/health`、飞书事件入口和带独立 Webhook Token 的 `/webhook/*` 属于公开路径。统一策略在 `agent/http_security.py`，不得在各路由重复实现。
 - 所有日志和持久化审计通过 `shared/redaction.py` 脱敏；原始请求体、密码、Token、Cookie 和 Authorization 不得落盘。
 - `agent/agent/` 不得导入 `tools` 或 `feishu`；直接工具执行器和飞书告警回调统一在 `main.py` 注入，TMS 会话事件通过 `shared/runtime_events.py` 发布。
-- 飞书固定关键词、手动和定时使用受信项目 Invocation；客服、回单、物流和寄件查询使用已注册直接业务接口。兼容 `/tms/*` 仅接受精确短期执行能力，写动作必须提供稳定请求身份并经过对应业务校验，不绕过宿主能力访问第三方。
+- 飞书固定关键词、手动和定时使用受信项目 Invocation；客服、回单、物流和寄件查询使用已注册的 MCP 业务工具。兼容 `/tms/*` 仅接受精确短期执行能力，写动作必须提供稳定请求身份并经过对应业务校验，不绕过宿主能力访问第三方。
 - 韵达/融辉活动原页不得在 Console 同源上下文执行。仅独立 origin 的 `yunda_waybill_proxy`、`ronghui_waybill_proxy` 可在已验证 Console principal、精确 `proxy_prefix=/original/{provider}` 和受审路径/写入 allowlist 同时满足时调用；旧 `/ocr/*` live、回单前缀及 `yunda_waybill_entry` 仍固定返回 `410 ACTIVE_ORIGINAL_PAGE_DISABLED`，不得回退到同源代理。
 - 登录/验证码仍走账号管理接口；authenticated 状态只更新会话可用性，不恢复 BLOCKED_LOGIN 历史 Run、不重放原工具。新的业务请求由用户或正常定时重新发起。
 - `session_broker.py` 只保留稳定门面；provider 执行、adapter、状态持久化和响应验证分别维护在同目录的 `session_provider_base.py`、`session_adapters.py`、`session_persistence.py` 与 `session_validation_service.py`。`fetch_dispatch` 必须从显式所选账号的已认证会话 `userInfo` 唯一解析站点身份；缺失、多候选或调用参数与会话不一致时显式失败，不得硬编码或回落到默认站点码。
@@ -329,6 +330,8 @@ docs/
 迁移 131–134 扩展固定与临时司机档案、人工填费、发货接货费用、司机申请与月账、后台收付及平台收入。服务只读融辉实结，办公室自行申报。见[迁移手册](docs/database_migrations.md)。
 
 ## 博益物流 MCP
+
+内部业务调用、签名请求与旧 ZIP 映射见[主程序 MCP 工具](../docs/mcp-execution.md)。新增内部能力须在组合根注册并核对权限、输入、结果和读写核验，不向私网客户端自动开放。插件挂载只按当前已启用代次投影。
 
 [运输快捷查询与耗时](../docs/identity_and_unified_chat.md#运输快捷查询与耗时)由统一会话按原有身份和手册授权执行。快捷规则只读，复杂对话沿用已有模型。私网批量工具须独立授权并具备对应单票权限，逐票核验，禁止整批重放。
 

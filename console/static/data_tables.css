@@ -1,0 +1,257 @@
+/* 后台数据表。保留各业务的列宽、排序、滚动、财务借贷分组和移动卡片。 */
+@media screen {
+  :is(.main-content, dialog) table:not([role="presentation"], [data-grid-plain]) {
+    font-variant-numeric: tabular-nums;
+    --grid-divider: 1px solid var(--line-default);
+  }
+  :is(.main-content, dialog) table:not([role="presentation"], [data-grid-plain]) > thead > tr > th {
+    height: var(--grid-head-height);
+    border-bottom: var(--grid-divider);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    vertical-align: middle;
+  }
+  .table-field-icon {
+    display: none;
+    width: 15px;
+    height: 15px;
+    margin-inline-end: 7px;
+    color: var(--text-muted);
+    vertical-align: -3px;
+    pointer-events: none;
+  }
+  .table-field-icon.is-visible { display: inline-block; }
+  :is(.main-content, dialog) table:not([role="presentation"], [data-grid-plain]) > :is(thead,tbody,tfoot) > tr > :is(td,th):not(:last-child) {
+    border-inline-end: var(--grid-divider);
+  }
+  :is(.main-content, dialog) table:not([role="presentation"], [data-grid-plain]) > tbody > tr:not(:last-child) > :is(td, th) {
+    border-bottom: var(--grid-divider);
+  }
+  :is(.main-content, dialog) table:not([role="presentation"], [data-grid-plain]) > tfoot > tr:first-child > :is(th, td) {
+    border-top: 1px solid var(--line-total);
+    font-weight: 500;
+  }
+  .main-content :is(.customer-service-table, .line-haul-table, .automation-account-table, .receipt-table, .wm-table, .account-table, .llm-table, .share-table) > :is(thead,tbody,tfoot) > tr > :is(td,th) {
+    padding-inline: var(--grid-gutter);
+  }
+  .main-content :is(.customer-service-table:not(.dd-operations), .line-haul-table, .automation-account-table, .account-table, .llm-table, .share-table, .wm-table) > tbody > tr {
+    height: var(--grid-row-height);
+  }
+  .main-content :is(.customer-service-table, .line-haul-table, .automation-account-table, .receipt-table, .wm-table) > tbody > tr > td {
+    vertical-align: middle;
+  }
+  /* Data rows only. Keep native warning, disabled, subtotal and empty states. */
+  .main-content table > tbody > tr:where(:not(.is-attention, .is-disabled, .is-error, .table-total, .cc-detail, [data-tone], [aria-disabled="true"])):is(:hover, :focus-within) > td:not([colspan], [data-tone]) {
+    background-color: var(--bg-subtle);
+  }
+  .main-content table > tbody > tr:is(.is-picked, .is-selected, [aria-selected="true"]) > td:not([colspan]) {
+    background-color: var(--grid-selected);
+  }
+  .main-content table :is(.waybill-status-pill, .receipt-chip, .automation-account-status, .cc-badge, .db-badge, .finance-badge, .customer-service-ai-badge) {
+    box-sizing: border-box;
+    min-height: 21px;
+    max-width: 100%;
+    border-radius: var(--radius-pill);
+    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+    padding-inline: 7px;
+    font-size: var(--fs-caption);
+    line-height: 19px;
+  }
+  .main-content table :is(.cc-badge:not(.cc-badge--amount), .db-badge, .receipt-chip--ok, .receipt-chip--warn)::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    margin-inline-end: 5px;
+    vertical-align: 1px;
+    background-color: currentColor;
+  }
+  .main-content .pb-strip__cell { min-height: 76px; padding-block: 13px; gap: 6px; }
+  .main-content .pb-strip__cell + .pb-strip__cell { border-color: var(--line-default); }
+  .main-content .pb-strip__cell b { font-size: var(--fs-page-title); font-variant-numeric: tabular-nums; }
+  .main-content .pb-share__track { width: clamp(48px, 6vw, 96px); background-color: var(--line-row); border-radius: var(--radius-pill); }
+  .main-content .pb-share__track span { border-radius: inherit; background-color: var(--status-info); }
+  .main-content .pb-share small { font-size: var(--fs-body); color: var(--text-primary); }
+  .main-content :is(.waybill-toolbar, .customer-service-list-head) { border-bottom: 1px solid var(--line-default); }
+  .main-content .waybill-list-panel [hidden] { display: none; }
+  .main-content .waybill-table-shell { scroll-padding-block-start: var(--grid-head-height); }
+  .main-content .waybill-table .waybill-col-index {
+    width: 44px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+  .main-content .cc-table.customer-service-table { min-width: 1080px; }
+  .main-content .cc-table th:nth-child(2) { width: 80px; }
+  .main-content .cc-table th:nth-child(5) { width: 154px; }
+  .main-content .cc-table th:nth-child(8) { width: 112px; }
+  .main-content .cc-table th:nth-child(9) { width: 80px; }
+  .main-content .cc-table th:nth-child(7) { width: 170px; }
+}
+@media screen and (min-width: 640px) {
+  .main-content table.waybill-table { min-width: 1320px; }
+  .main-content .waybill-table > :is(thead,tbody) > tr > :is(th,td) { padding-inline: var(--grid-gutter); vertical-align: middle; }
+  .main-content .waybill-table > tbody > tr > td { padding-block: 9px; }
+  .main-content .waybill-table :is(th, td):is(.waybill-col-pick, .waybill-col-actions, .waybill-col-index) {
+    text-align: center;
+    padding-inline: 4px;
+  }
+  .main-content .waybill-table th[data-col="no"] { width: 154px; }
+  .main-content .waybill-table .waybill-no-link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+  .main-content .waybill-table th[data-col="date"] { width: 110px; }
+  .main-content .waybill-table th[data-col="payment"] { width: 106px; }
+  .main-content .waybill-table th[data-col="fee"] { width: 94px; }
+  .main-content .waybill-table th[data-col="status"] { width: 126px; }
+  .main-content .waybill-table th[data-col="photos"] { width: 102px; }
+  .main-content .waybill-table th[data-w="actions"] { width: 60px; }
+  .main-content .waybill-table td.waybill-col-status > .waybill-status-pill { max-width: 100%; }
+  .main-content .waybill-table .waybill-col-status .waybill-cell-sub { padding-right: 0; }
+  .main-content .waybill-table .waybill-row-actions { justify-content: center; }
+  .main-content .waybill-table .waybill-pick { width: 26px; height: 28px; }
+}
+@media screen and (max-width: 767px) {
+  .main-content .pb-strip__cell { min-height: 64px; padding-block: 10px; }
+  .main-content .pb-strip__cell b { font-size: 18px; }
+  /* Local mobile renderers supply their own card separators and captions. */
+  .main-content table:not([data-grid-plain]):is(.db-table, .tracking-table, .finance-charge-review .finance-table, [data-db-reprice-dialog] .db-mini) {
+    --grid-divider: 0;
+  }
+}
+@media screen and (max-width: 639px) {
+  .main-content .waybill-table .waybill-col-index { display: none; }
+  .main-content table.waybill-table:not([data-grid-plain]) { --grid-divider: 0; }
+  .main-content .waybill-table tbody tr.is-picked { background: var(--grid-selected); }
+  .main-content .waybill-table .waybill-col-pick { padding: 0; }
+}
+@media screen {
+  .waybill-views, .main-content .pb-views__tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .waybill-views button, .main-content .pb-views__tabs button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    gap: 7px;
+    height: 32px;
+    padding-inline: 10px;
+    border: 1px solid transparent;
+    border-radius: var(--r-control);
+    font: 400 var(--fs-body)/1.4 var(--font-ui);
+    color: var(--text-secondary);
+    background: transparent;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .waybill-views button:hover, .main-content .pb-views__tabs button:hover { background: var(--bg-subtle); }
+  .waybill-views button[aria-pressed="true"], .main-content .pb-views__tabs button[aria-selected="true"] {
+    border-color: var(--line-default);
+    background-color: var(--bg-selected);
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+  .waybill-views button:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: -2px; }
+  .waybill-views button span { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .main-content .waybill-meta-count { display: inline-flex; align-items: baseline; gap: 8px; }
+  .main-content .waybill-page-range { color: var(--text-secondary); font-size: var(--fs-caption); white-space: nowrap; }
+  .main-content .waybill-toolbar:has(.waybill-views) .waybill-meta-count { display: none; }
+}
+@media screen and (min-width: 640px) and (max-width: 1439px) {
+  .main-content table.waybill-table { min-width: 1024px; }
+}
+@media screen and (min-width: 1024px) {
+  .main-content .waybill-table > :is(thead,tbody) > tr > .waybill-col-actions {
+    position: sticky;
+    right: 0;
+    background-color: var(--bg-surface);
+    box-shadow: -1px 0 var(--line-group);
+  }
+  .main-content .waybill-table > thead > tr > .waybill-col-actions { z-index: 2; }
+}
+@media screen and (max-width: 767px) {
+  .waybill-views button, .main-content .pb-views__tabs button { height: 44px; }
+  .main-content .pb-views { min-height: 52px; }
+  .main-content .waybill-views { margin-inline: -4px; }
+  .main-content .waybill-views button { padding-inline: 8px; gap: 5px; }
+}
+
+@media screen and (max-width: 639px) {
+  .waybill-page .waybill-filter-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .waybill-page .waybill-filter-form > * { grid-column: 1 / -1; min-width: 0; }
+  .waybill-page .waybill-filter-form > :is(.waybill-status-filter, .waybill-source-filter) { grid-column: auto; }
+  .waybill-page .waybill-filter-actions { grid-template-columns: minmax(0, 1.7fr) repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .waybill-page .waybill-filter-actions > .waybill-tool-wrap { grid-column: auto; }
+  .waybill-page .waybill-filter-actions .waybill-tool-btn { padding-inline: 6px; gap: 4px; }
+  .waybill-page .waybill-toolbar-actions {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+  }
+  .waybill-page .waybill-bulk { display: contents; }
+  .waybill-page .waybill-bulk-count { grid-column: 1 / -1; }
+  .waybill-page .waybill-toolbar-divider { display: none; }
+  .waybill-page .waybill-toolbar-actions > .waybill-select { width: 100%; }
+  .waybill-page .waybill-views { width: 100%; padding-block: 1px; margin: 0; gap: 2px; }
+  .waybill-page .waybill-views button {
+    flex: 1 0 auto;
+    flex-direction: column;
+    min-width: 44px;
+    gap: 0;
+    padding-inline: 2px;
+    line-height: 18px;
+  }
+  .waybill-page .waybill-views button span { font-size: var(--fs-caption); }
+  .waybill-page .waybill-table tbody tr { padding: 6px 12px 10px; gap: 6px 12px; }
+  .waybill-page .waybill-table .waybill-col-no {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 8px;
+  }
+  .waybill-page .waybill-no-link { text-align: left; }
+  .waybill-page .waybill-table td[data-label]::before { font-size: var(--fs-caption); line-height: 16px; }
+  .waybill-page .waybill-table td:is(.waybill-col-photos, .waybill-col-status) { padding-top: 0; }
+  .waybill-page .waybill-table .waybill-col-status { align-self: center; }
+  .waybill-page .waybill-table .waybill-col-actions { grid-column: 2; align-self: end; }
+  .waybill-page .waybill-col-actions .waybill-row-actions { justify-content: flex-end; }
+  .waybill-page .waybill-pager { justify-content: center; }
+}
+@media screen and (max-width: 389px) {
+  .waybill-page .waybill-toolbar-actions :is([data-waybill-export], [data-popover-toggle="columns"]) {
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+  .waybill-page .waybill-toolbar-actions :is([data-waybill-export], [data-popover-toggle="columns"]) span { display: none; }
+}
+/* The standard 1440px console has 1092px available beside its sidebar. */
+@media screen and (min-width: 1440px) {
+  .waybill-page .waybill-table-shell {
+    container: waybill-results / inline-size;
+    max-height: clamp(280px, calc(100dvh - 306px), 840px);
+  }
+  @container waybill-results (max-width: 1319px) {
+    .main-content table.waybill-table { min-width: 1092px; --grid-gutter: 8px; }
+    .main-content .waybill-table th[data-col="no"] { width: 130px; }
+    .main-content .waybill-table th[data-col="date"] { width: 102px; }
+    .main-content .waybill-table th[data-col="status"] { width: 94px; }
+    .main-content .waybill-table .waybill-col-index { width: 40px; }
+    .main-content .waybill-table th[data-col="payment"] { width: 80px; }
+    .main-content .waybill-table th[data-col="photos"] { width: 90px; }
+    .main-content .waybill-table th[data-col="fee"] { width: 86px; }
+    .main-content .waybill-table th[data-col="destination"] { width: 70px; }
+    .main-content .waybill-table th[data-col="goods"] { width: 82px; }
+    .main-content .waybill-table th[data-w="actions"] { width: 52px; }
+    .main-content .waybill-table > :is(thead,tbody) > tr > .waybill-col-party { padding-inline: 6px; }
+  }
+}
+@media screen {
+  .module-document-scroll { max-width: 100%; overflow-x: auto; }
+  .module-document-scroll table { min-width: 650px; }
+}

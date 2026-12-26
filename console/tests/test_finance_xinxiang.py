@@ -77,7 +77,7 @@ def test_render_page_and_range_export_are_read_only_and_consistent(app):
     assert [c.kwargs["payload"]["params"] for c in app._agent_request.call_args_list] == [
         {"target_date": DAY}, {"target_date": END}]
     for call in app._agent_request.call_args_list:
-        assert call.args == ("POST", "/internal/v1/business/xinxiang-reconciliation")
+        assert call.args == ("POST", "/internal/v1/mcp/business/xinxiang-reconciliation")
         assert call.kwargs["console_principal"] == {"actor_id": "10"}
     app._agent_request.reset_mock()
     download = _get(app, "export", id=data["id"])

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-03T00:00:00+08:00",
+  "generatedAt": "2026-12-26T00:00:00+08:00",
   "title": "Design System: 博益物流控制台",
   "extensions": {
     "driverAndroid": {
@@ -18,7 +18,7 @@
     "waybillQuery": {
       "path": "/waybills",
       "template": "console/templates/waybills.html",
-      "layout": "Single filter toolbar, compact 48px table, summary rows below 640px",
+      "layout": "状态视图按同一查询快照计数，表头 42px，双行基准 58px，640px 以下重排为卡片",
       "detail": "Native 880px dialog with sender/receiver, goods, source-backed fees, remark and on-demand edit history; bottom sheet on mobile",
       "editing": "Only active Boyi manual waybills; same-dialog edit form, server fingerprint and stable browser request UUID; reread list and current detail after save",
       "refresh": "On initial load and date-range searches, query the provider first. For a keyword without dates, search stored records across dates and check unsigned waybills. Only concurrent identical provider requests share a call. Pagination and sorting read stored results.",
@@ -196,6 +196,14 @@
   },
   "components": [
     {
+      "name": "后台数据表",
+      "kind": "table",
+      "refersTo": "data-tables",
+      "description": "2026-12-26 参考 Accordee Leads。工具与状态筛选在上，已有汇总分栏。表头按空间使用本地图标，数据行保留勾选、焦点和语义状态。金额、分组合计、空值和读取错误分开处理。",
+      "html": "<div class=\"table-wrap\" data-scroll-region><table aria-label=\"运单\"><thead><tr><th scope=\"col\">运单号</th><th scope=\"col\">状态</th></tr></thead><tbody></tbody></table></div>",
+      "css": "thead th { height: var(--grid-head-height); background: var(--bg-surface); } tr > :not(:last-child) { border-inline-end: 1px solid var(--line-default); }"
+    },
+    {
       "name": "主操作按钮",
       "kind": "button",
       "refersTo": "button-primary",
@@ -258,7 +266,7 @@
       "任务优先",
       "派件结算草稿默认显示放大镜，点击展开并聚焦，离开时仅收起空框（DESIGN.md §7.1，2026-12-19）",
       "令牌唯一来源",
-      "表格按数值手写",
+      "后台表格共用白色表头和双向细网格，保持各页字段语义、业务口径和窄屏重排",
       "真实非数据状态",
       "移动端结构重排",
       "新增和修改页面复用统一组件与页面范式（DESIGN.md §7.1）",

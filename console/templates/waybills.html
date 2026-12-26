@@ -53,7 +53,7 @@
   .waybill-calendar-weekdays, .waybill-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
   .waybill-calendar-weekdays { height: 28px; align-items: center; font-size: var(--fs-caption); color: var(--text-muted); }
   .waybill-calendar-day { height: 32px; min-height: 32px; padding: 0; border-radius: var(--r-small-button); color: var(--text-primary); font: 400 var(--fs-body)/1 var(--font-num); cursor: pointer; }
-  .waybill-calendar-day.is-outside { color: var(--text-disabled); }
+  .waybill-calendar-day.is-outside { color: var(--text-muted); }
   .waybill-calendar-day.is-today { box-shadow: inset 0 0 0 1px var(--line-strong); }
   .waybill-calendar-day.is-in-range { border-radius: 0; background: var(--bg-selected); }
   .waybill-calendar-day.is-start, .waybill-calendar-day.is-end { border-radius: var(--r-small-button); background: var(--text-primary); color: var(--text-on-dark); }
@@ -506,7 +506,7 @@
             </div>
           </div>
         </div>
-        <div class="waybill-field">
+        <div class="waybill-field waybill-status-filter">
           <label class="waybill-label" for="waybillStatus">状态</label>
           <select id="waybillStatus" class="waybill-select" name="status">
             {% for item in status_options %}
@@ -514,7 +514,7 @@
             {% endfor %}
           </select>
         </div>
-        <div class="waybill-field">
+        <div class="waybill-field waybill-source-filter">
           <label class="waybill-label" for="waybillSource">来源</label>
           <select id="waybillSource" class="waybill-select" name="source">
             {% for item in source_options %}<option value="{{ item.value }}" {% if filters.source == item.value %}selected{% endif %}>{{ item.label }}</option>{% endfor %}
@@ -555,12 +555,25 @@
 
     <section class="waybill-list-panel" aria-label="运单列表">
       <div class="waybill-toolbar">
-        <div class="waybill-meta-count"><span class="waybill-total">共 {{ pagination.total }} 条</span>&nbsp;&nbsp;显示 {{ pagination.offset + 1 if pagination.total else 0 }}–{{ pagination.offset + rows|length }}</div>
+        {% if status_counts and not db_error and not live_pending and not query_blocked %}
+        <div class="waybill-views" role="group" aria-label="按状态筛选运单" data-waybill-views data-scroll-region data-list-url="{{ current_url }}">
+          {% for option in status_options %}
+          <button type="button" data-waybill-view="{{ option.value }}" aria-pressed="{{ 'true' if option.value == filters.status else 'false' }}">
+            {{ '全部' if option.value == 'all' else option.label }}
+            {% if option.value in status_counts %}<span>{{ status_counts[option.value] }}</span>{% endif %}
+          </button>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <div class="waybill-meta-count" role="status">
+          <span class="waybill-total">{% if db_error %}查询失败{% elif query_blocked %}暂不可查询{% elif live_pending %}查询中{% else %}共 {{ pagination.total }} 条{% endif %}</span>
+          {% if not db_error and not query_blocked and not live_pending and rows %}<span data-waybill-range>显示 {{ pagination.offset + 1 }}–{{ pagination.offset + rows|length }}</span>{% endif %}
+        </div>
         <p class="waybill-refresh-status notice" data-waybill-refresh-status aria-live="polite" role="status" hidden></p>
         <div class="waybill-toolbar-actions">
           <div class="waybill-bulk" data-waybill-bulk>
             <span class="waybill-bulk-count" data-waybill-pick-count aria-live="polite" hidden></span>
-            <button class="ghost-btn waybill-export-btn" type="button" data-waybill-export disabled title="勾选运单后导出"><i data-feather="download"></i> 导出</button>
+            <button class="ghost-btn waybill-export-btn" type="button" data-waybill-export disabled title="勾选运单后导出" aria-label="导出"><i data-feather="download"></i> <span>导出</span></button>
           </div>
           <span class="waybill-toolbar-divider" aria-hidden="true"></span>
           <select class="waybill-select" name="sort" form="waybillFilterForm" data-waybill-sort aria-label="排序方式">
@@ -569,8 +582,8 @@
             {% endfor %}
           </select>
           <div class="waybill-tool-wrap" data-popover-wrap>
-            <button class="ghost-btn waybill-tool-btn" type="button" data-popover-toggle="columns" aria-expanded="false">
-              <i data-feather="settings"></i> 列设置
+            <button class="ghost-btn waybill-tool-btn" type="button" data-popover-toggle="columns" aria-expanded="false" aria-label="列设置" title="列设置">
+              <i data-feather="settings"></i> <span>列设置</span>
             </button>
             <div class="waybill-popover" data-popover-panel="columns" hidden>
               <h3 class="waybill-popover-title">列设置</h3>
@@ -600,13 +613,15 @@
       <div class="notice notice--warning waybill-notice"><i data-feather="alert-triangle"></i> 有 {{ summary.invalid_money_count }} 个金额字段缺失或格式不正确，对应汇总暂不可用，请重新核对来源数据。</div>
       {% endif %}
 
-      <div class="waybill-table-shell">
+      <div class="waybill-table-shell" data-scroll-region data-scroll-label="寄件运单">
         {% if rows %}
         <table class="waybill-table">
           <thead>
             <tr>
               <th class="waybill-col-pick" data-col="pick"><label class="waybill-pick"><input type="checkbox" data-waybill-pick-all aria-label="勾选本页全部运单"></label></th>
+              <th class="waybill-col-index" scope="col"><span class="sr-only">序号</span></th>
               <th class="waybill-col-no" data-col="no">运单号</th>
+              <th class="waybill-col-status" data-col="status">状态</th>
               <th class="waybill-col-date" data-col="date">开单日期</th>
               <th class="waybill-col-party" data-col="receiver">收货人</th>
               <th class="waybill-col-party" data-col="sender">发货人</th>
@@ -614,7 +629,6 @@
               <th class="waybill-col-goods" data-col="goods">货物</th>
               <th data-col="payment">结算方式</th>
               <th class="waybill-col-fee" data-col="fee">费用（元）</th>
-              <th class="waybill-col-status" data-col="status">状态</th>
               <th class="waybill-col-photos" data-col="photos">签收 / 回单</th>
               <th class="waybill-col-actions" data-w="actions">操作</th>
             </tr>
@@ -623,20 +637,22 @@
             {% for row in rows %}
             <tr data-waybill-row="{{ row.source }}:{{ row.id }}"{% if row.source in ['ronghui', 'yunda'] and row.status not in ['signed', 'cancelled'] and row.open_date %} data-waybill-unsigned-platform="{{ row.source }}" data-open-date="{{ row.open_date }}"{% endif %}>
               <td class="waybill-col-pick" data-col="pick"><label class="waybill-pick"><input type="checkbox" data-waybill-pick="{{ row.source }}:{{ row.id }}" aria-label="勾选 {{ row.waybill_no }}"></label></td>
+              <td class="waybill-col-index">{{ pagination.offset + loop.index }}</td>
               <td class="waybill-col-no" data-col="no">
-                <button class="waybill-no-link" type="button" data-waybill-select="{{ row.source }}:{{ row.id }}">{{ row.waybill_no }}</button>
+                <button class="waybill-no-link" type="button" data-waybill-select="{{ row.source }}:{{ row.id }}" title="{{ row.waybill_no }}">{{ row.waybill_no }}</button>
                 <div class="waybill-source-label">{{ row.source_label }}</div>
               </td>
+              <td class="waybill-col-status" data-col="status">{{ status_pill(row) }}{% if row.scan_status and not row.linked_status_note %}<div class="waybill-cell-sub" title="{{ row.scan_status }}">{{ row.scan_status }}</div>{% endif %}</td>
               <td class="waybill-col-date" data-col="date" data-label="开单日期">
                 <div class="waybill-cell-main">{{ row.open_date or '-' }}</div>
               </td>
               <td class="waybill-col-party" data-col="receiver" data-label="收货人">
                 <div class="waybill-cell-main" title="{{ row.receiver_name or '-' }}">{{ row.receiver_name or '-' }}</div>
-                <div class="waybill-cell-sub">{{ row.receiver_phone or '-' }}</div>
+                <div class="waybill-cell-sub" title="{{ row.receiver_phone or '-' }}">{{ row.receiver_phone or '-' }}</div>
               </td>
               <td class="waybill-col-party" data-col="sender" data-label="发货人">
                 <div class="waybill-cell-main" title="{{ row.sender_name or '-' }}">{{ row.sender_name or '-' }}</div>
-                <div class="waybill-cell-sub">{{ row.sender_phone or '-' }}</div>
+                <div class="waybill-cell-sub" title="{{ row.sender_phone or '-' }}">{{ row.sender_phone or '-' }}</div>
               </td>
               <td data-col="destination" data-label="到站">{{ row.destination_site or '-' }}</td>
               <td class="waybill-col-goods" data-col="goods" data-label="货物">
@@ -647,7 +663,6 @@
               <td class="waybill-col-fee" data-col="fee" data-label="费用">
                 <div class="waybill-fee">{% if row.opening_cost and ((row.source in ['ronghui', 'yunda']) or row.freight_fee) %}¥{{ row.opening_cost }}{% else %}无数据{% endif %}</div>
               </td>
-              <td class="waybill-col-status" data-col="status">{{ status_pill(row) }}{% if row.scan_status and not row.linked_status_note %}<div class="waybill-cell-sub" title="{{ row.scan_status }}">{{ row.scan_status }}</div>{% endif %}</td>
               <td class="waybill-col-photos" data-col="photos" data-label="签收 / 回单">{{ photo_slots(row) }}</td>
               <td class="waybill-col-actions"><div class="waybill-row-actions"><a href="{{ row.tracking_url }}" data-console-navigate aria-label="跟踪 {{ row.waybill_no }} 轨迹">轨迹</a></div></td>
             </tr>
@@ -660,7 +675,12 @@
         </template>
         {% endfor %}
         {% else %}
-        {% if live_pending %}
+        {% if db_error or query_blocked %}
+        <div class="waybill-empty state-block" role="status">
+          <p class="state-block__title">本次未能读取运单</p>
+          <p class="state-block__desc">请核对上方提示后重新查询。</p>
+        </div>
+        {% elif live_pending %}
         <div class="waybill-empty state-block">
           <p class="state-block__title">正在查询原平台最新数据…</p>
           <p class="state-block__desc">融辉、韵达按开单日期实时查询，完成后显示结果</p>
@@ -675,7 +695,10 @@
         {% endif %}
       </div>
 
-      <div class="waybill-footer">
+      <div class="waybill-footer"{% if db_error or query_blocked or live_pending %} hidden{% endif %}>
+        {% if status_counts and rows %}
+        <span class="waybill-page-range">{{ pagination.offset + 1 }}–{{ pagination.offset + rows|length }} / {{ pagination.total }} 条</span>
+        {% endif %}
         <label class="waybill-page-size-control" for="pageSize">
           每页
           <select id="pageSize" class="waybill-select" name="page_size" form="waybillFilterForm" data-waybill-page-size>
@@ -1521,7 +1544,18 @@
     if (!current) return;
     const shell = current.querySelector(".waybill-table-shell");
     // 2026-12-02 交互：查询中显示占位行和已等秒数（原平台实时查询可能要几十秒）。
-    if (shell && title.startsWith("正在") && window.BoyiFeedback) {
+    const loading = title.startsWith("正在");
+    const total = current.querySelector(".waybill-total");
+    if (total) total.textContent = loading ? "查询中" : "查询失败";
+    current.querySelector("[data-waybill-range]")?.remove();
+    current.querySelector("[data-waybill-views]")?.remove();
+    const footer = current.querySelector(".waybill-footer");
+    if (footer) footer.hidden = true;
+    const download = current.querySelector("[data-waybill-export]");
+    if (download) download.disabled = true;
+    const picked = current.querySelector("[data-waybill-pick-count]");
+    if (picked) picked.hidden = true;
+    if (shell && loading && window.BoyiFeedback) {
       window.BoyiFeedback.loading(shell, { title, detail: description, rows: 5 });
       return;
     }
@@ -1537,8 +1571,6 @@
       block.append(titleNode, descNode);
       shell.replaceChildren(block);
     }
-    const total = current.querySelector(".waybill-total");
-    if (total) total.textContent = "共 0 条";
   }
 
   async function fetchPanel(url) {
@@ -1573,6 +1605,8 @@
       if (notice) setRefreshNotice(notice.message, notice.kind);
       return true;
     } catch (error) {
+      if (sequence !== loadNumber || window.location.pathname !== "/waybills") return false;
+      showListState("本次未能读取运单", error.message || "请重新查询。");
       setRefreshNotice(error.message || "运单列表读取失败，请重新查询。", "warning");
       return false;
     } finally {
@@ -2015,6 +2049,20 @@
     });
 
     const form = current.querySelector("[data-waybill-filter-form]");
+    const views = current.querySelector("[data-waybill-views]");
+    views?.addEventListener("click", async event => {
+      const choice = event.target.closest("[data-waybill-view]");
+      if (!choice || current.hasAttribute("aria-busy") || choice.getAttribute("aria-pressed") === "true") return;
+      // Tabs refer to the current result. An unsubmitted date or account must
+      // never make a status click display an unrefreshed platform snapshot.
+      const url = new URL(views.dataset.listUrl, location.origin);
+      url.searchParams.set("page", "1");
+      if (choice.dataset.waybillView === "all") url.searchParams.delete("status");
+      else url.searchParams.set("status", choice.dataset.waybillView);
+      if (await loadWaybills(url)) {
+        panel()?.querySelector('[data-waybill-view][aria-pressed="true"]')?.focus({ preventScroll: true });
+      }
+    });
     form?.addEventListener("submit", (event) => {
       event.preventDefault();
       const url = new URL(form.action || "/waybills", window.location.href);

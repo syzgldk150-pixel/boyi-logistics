@@ -298,7 +298,7 @@
     padding: 24px;
     box-sizing: border-box;
   }
-  .receipt-modal.is-open { display: grid; }
+  .receipt-modal[open] { display: grid; }
   .receipt-modal[hidden] { display: none; }
   .receipt-modal.native-modal::backdrop { background: rgba(17, 17, 17, .72); }
   .receipt-modal-card {
@@ -740,13 +740,17 @@
   .receipt-sync-status-close:hover { border-color: var(--line); background: rgba(255, 255, 255, .72); color: var(--text-strong); }
   .receipt-sync-status-close i { width: 15px; height: 15px; }
   @media (max-width: 1439px) {
-    .receipt-filter-form { grid-template-columns: minmax(220px, 1.3fr) repeat(2, minmax(0, 1fr)) minmax(104px, 104px); }
-    .receipt-date-field { grid-column: span 2; min-width: 0; }
+    .receipt-filter-form { grid-template-columns: minmax(150px, 1.3fr) repeat(3, minmax(96px, .7fr)) minmax(220px, 1fr) auto; }
+    .receipt-date-field { min-width: 0; }
   }
-  @media (max-width: 1279px) {
-    .receipt-filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .receipt-date-field { grid-column: span 2; }
+  @media (max-width: 1199px) {
+    .receipt-filter-form { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .receipt-date-field { grid-column: span 3; }
     .receipt-query-btn { width: 100%; }
+  }
+  @media (max-width: 899px) {
+    .receipt-filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .receipt-date-field { grid-column: auto; }
   }
   @media (max-width: 767px) {
     .receipt-filter-form { grid-template-columns: 1fr; }
@@ -848,10 +852,64 @@
   .receipt-review-summary { gap: 12px 24px; }
   .receipt-review-field span { color: var(--text-muted); font-size: var(--fs-label); font-weight: 400; }
   .receipt-review-field strong { margin-top: 5px; color: var(--text-primary); font-weight: 400; }
-  @media (max-width: 1439px) and (min-width: 768px) {
-    .receipt-filter-form { grid-template-columns: minmax(150px, 1.3fr) repeat(3, minmax(96px, .7fr)) minmax(200px, 1fr) auto; }
-    .receipt-filter-form .receipt-date-field { grid-column: auto; min-width: 0; }
-    .receipt-filter-form .receipt-query-btn { width: auto; }
+  /* 对话框内的照片、摘要和驳回理由各自保留可滚动的空间。 */
+  .receipt-modal-head > :first-child { min-width: 0; overflow-wrap: anywhere; }
+  .receipt-modal-card--review { grid-template-columns: minmax(0, 1fr); }
+  .receipt-modal-card--review .receipt-review-body { overflow-y: auto; grid-template-rows: minmax(260px, 1fr) auto; }
+  .receipt-review-reason-layer { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+  .receipt-review-reason { min-height: 0; max-height: calc(100% - 16px); grid-template-rows: auto minmax(0, 1fr) auto; }
+  .receipt-review-reason-body { min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .receipt-review-reason textarea { min-width: 0; }
+  @media (max-width: 767px) {
+    .receipts-page .receipt-field :is(input, select), .receipts-page .receipt-date-trigger,
+    .receipts-page .receipt-query-btn, .receipt-toolbar-actions :is(.primary-btn, .ghost-btn),
+    .receipt-modal :is(.receipt-close-btn, .receipt-icon-btn, .receipt-preview-nav, .receipt-review-tool-btn,
+      .receipt-review-reason-close, .receipt-audit-mode-menu button, .receipt-reason-option,
+      .primary-btn, .ghost-btn) { min-width: 44px; min-height: 44px; }
+    .receipt-modal { padding: 8px; }
+    .receipt-modal .receipt-modal-card { width: 100%; max-height: calc(100dvh - 16px - env(safe-area-inset-bottom)); }
+    .receipt-modal .receipt-modal-card--review { height: calc(100dvh - 16px - env(safe-area-inset-bottom)); }
+    .receipt-modal-head { gap: 6px; padding: 8px 10px; }
+    .receipt-modal-card--review .receipt-modal-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) repeat(3, 44px);
+      grid-template-areas: "heading previous next close" "reject accept accept accept";
+    }
+    .receipt-modal-card--review .receipt-modal-actions { display: contents; }
+    .receipt-modal-card--review .receipt-modal-head > :first-child { grid-area: heading; }
+    .receipt-modal-card--review [data-receipt-record-prev] { grid-area: previous; }
+    .receipt-modal-card--review [data-receipt-record-next] { grid-area: next; }
+    .receipt-modal-card--review [data-receipt-review-close] { grid-area: close; }
+    .receipt-modal-card--review [data-receipt-audit-fail] { grid-area: reject; }
+    .receipt-modal-card--review .receipt-audit-split { grid-area: accept; align-self: stretch; }
+    .receipt-modal-card--review [data-receipt-audit-pass] { flex: 1; }
+    .receipt-modal-card--review :is([data-receipt-audit-pass], [data-receipt-audit-fail]) {
+      height: auto;
+      white-space: normal;
+      padding: 5px 6px;
+      gap: 4px;
+    }
+    .receipt-review-status { flex-wrap: wrap; gap: 4px; }
+    .receipt-review-main { padding: 6px; gap: 6px; grid-template-rows: minmax(0, 1fr) auto; }
+    .receipt-review-image-overlay { left: 4px; top: 4px; }
+    .receipt-review-rotate-tools { top: auto; bottom: 4px; right: 4px; gap: 4px; }
+    .receipt-review-thumbs { max-height: 58px; overflow-x: auto; gap: 6px; }
+    .receipt-review-thumb { flex: 0 0 68px; height: 52px; }
+    .receipt-review-summary-wrap { padding: 12px; min-height: min(25dvh, 160px); max-height: 25dvh; overflow-y: auto; }
+    .receipt-review-summary { gap: 8px 12px; }
+    .receipt-review-reason { width: calc(100% - 16px); }
+    .receipt-review-reason-body { padding: 12px; gap: 4px; }
+    .receipt-review-reason-head, .receipt-review-reason-actions { height: 54px; padding-inline: 12px; }
+  }
+  @media (min-width: 480px) and (max-width: 767px) {
+    .receipt-modal-card--review .receipt-modal-head {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) repeat(3, 44px);
+      grid-template-areas: "heading heading previous next close" "reject accept accept accept accept";
+    }
+  }
+  @media (max-height: 540px) and (max-width: 767px) {
+    .receipt-modal-card--review .receipt-review-body { grid-template-rows: 260px max-content; }
+    .receipt-review-summary-wrap { max-height: none; overflow-y: visible; }
   }
 </style>
 
@@ -2018,14 +2076,24 @@
     if (reviewReason) reviewReason.value = "";
   };
 
+  const setReviewBackgroundInert = (inactive) => {
+    reviewModal?.querySelectorAll(".receipt-modal-head, .receipt-review-body").forEach((node) => {
+      node.inert = inactive;
+    });
+  };
   const hideFailReasonPanel = () => {
+    const restore = reviewReasonPanel && !reviewReasonPanel.hidden;
     if (reviewReasonPanel) reviewReasonPanel.hidden = true;
+    setReviewBackgroundInert(false);
+    if (restore && reviewModal?.open) reviewAuditFail?.focus();
     if (reviewAuditFail) reviewAuditFail.innerHTML = '<i data-feather="x-circle"></i> 审核不通过';
     window.feather?.replace?.();
   };
 
   const showFailReasonPanel = () => {
-    if (reviewReasonPanel) reviewReasonPanel.hidden = false;
+    if (!reviewReasonPanel) return;
+    reviewReasonPanel.hidden = false;
+    setReviewBackgroundInert(true);
     reviewModal?.querySelector("[data-receipt-reason-option]")?.focus?.();
     window.feather?.replace?.();
   };
@@ -2455,12 +2523,21 @@
     closeAuditModeMenu();
     reviewAuditPass?.focus();
   });
-  reviewAuditModeMenu?.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
+  const closeReviewLayer = () => {
+    if (reviewReasonPanel && !reviewReasonPanel.hidden) {
+      hideFailReasonPanel();
+    } else if (reviewAuditModeMenu && !reviewAuditModeMenu.hidden) {
       closeAuditModeMenu();
       reviewAuditModeToggle?.focus();
+    } else {
+      return false;
     }
+    return true;
+  };
+  reviewModal?.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing || !closeReviewLayer()) return;
+    event.preventDefault();
+    event.stopPropagation();
   });
   reviewModal?.addEventListener("click", (event) => {
     if (reviewAuditModeMenu?.hidden) return;
@@ -2536,7 +2613,7 @@
   [
     [preview, closePreview],
     [auditConfirmModal, () => closeReceiptAuditConfirmation()],
-    [reviewModal, closeReview],
+    [reviewModal, () => { if (!closeReviewLayer()) closeReview(); }],
     [auditModal, closeAudit],
   ].forEach(([dialog, close]) => {
     dialog?.addEventListener("cancel", (event) => {

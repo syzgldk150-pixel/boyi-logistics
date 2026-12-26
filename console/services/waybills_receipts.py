@@ -168,7 +168,7 @@ class WaybillsReceiptsServiceMixin:
 
         import uuid
         try:
-            result = self._agent_request("POST", "/internal/v1/business/send-waybills-query", payload={
+            result = self._agent_request("POST", "/internal/v1/mcp/business/send-waybills-query", payload={
                 "params": dict(plan),
                 "request_id": str(uuid.uuid4()), "timeout_sec": 90,
             }, timeout=95, console_principal=principal)
@@ -428,6 +428,8 @@ class WaybillsReceiptsServiceMixin:
             page_links=waybill_page_links(int(pagination["page"]), int(pagination["total_pages"])),
             page_url_base=page_url_base,
             status_options=status_options,
+            status_counts=result.get("status_counts"),
+            query_blocked=provider_query and source_refresh is None,
             source_options=source_options,
             payment_options=payment_options,
             delivery_options=delivery_options,

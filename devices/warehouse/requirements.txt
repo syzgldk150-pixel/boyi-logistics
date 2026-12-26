@@ -1,0 +1,3 @@
+# Optional, isolated CPU vision environment (Python 3.10). No Agent or Console dependency.
+numpy==2.2.6
+opencv-python-headless==4.13.0.92

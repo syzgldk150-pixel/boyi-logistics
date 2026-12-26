@@ -731,3 +731,18 @@ def test_windows_streams_reconfigure_when_supported(
     service_v2_plugin._configure_windows_streams()
     assert stdout.encodings == ["utf-8"]
     assert stderr.encodings == ["utf-8"]
+
+
+def test_package_ignores_interpreter_cache_but_still_checks_unsafe_entries(tmp_path):
+    source = _init(tmp_path)
+    clean = build_service_v2_package(source, tmp_path / "clean.zip")
+    cache = source / "payload" / "__pycache__"
+    cache.mkdir()
+    (cache / "main.cpython-310.pyc").write_bytes(b"local build output")
+    (source / "payload" / "other.pyo").write_bytes(b"local build output")
+    rebuilt = build_service_v2_package(source, tmp_path / "compiled.zip")
+    assert clean.read_bytes() == rebuilt.read_bytes()
+    (cache / "unsafe.pyc").symlink_to(source / "payload" / "main.py")
+    with pytest.raises(ServiceV2DeveloperError) as error:
+        load_verified_local_artifact(source)
+    assert error.value.code == "UNSAFE_SOURCE_OBJECT"

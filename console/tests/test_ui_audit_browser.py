@@ -121,3 +121,15 @@ def test_install_dialog_checkbox_is_visible_with_console_styles(browser):
     assert appearance == "auto" and radio_appearance == "auto"
     assert text_appearance == "none"  # 文本框仍按后台样式自绘
     assert "invisible-control" not in findings["counts"]
+
+
+def test_dialog_in_an_inactive_panel_is_visible_for_audit_and_panel_is_restored(browser):
+    with browser.new_context(viewport={"width": 390, "height": 844}) as context:
+        page = context.new_page()
+        page.set_content('<section hidden><div hidden><dialog>地址</dialog></div></section><aside hidden></aside>')
+        page.evaluate(plugin.DIALOG_OPEN, 0)
+        assert page.locator("dialog").is_visible()
+        assert page.locator("aside").is_hidden()
+        page.evaluate(plugin.DIALOG_CLOSE)
+        assert page.locator("section[hidden] > div[hidden] > dialog:not([open])").count() == 1
+        assert not page.locator("[data-ui-audit-parent-hidden]").count()

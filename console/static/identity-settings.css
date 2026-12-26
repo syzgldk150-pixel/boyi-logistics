@@ -171,3 +171,17 @@ td > .identity-time { margin-top: 2px; color: var(--text-muted); font-size: var(
 .account-admin-panel td.account-identity { display: table-cell; }
 .account-admin-panel td.account-identity > * { display: block; }
 body .account-admin-panel + .account-admin-panel { margin-top: 8px; }
+
+@media (max-width: 639px) {
+  .identity-role-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px 8px;
+    padding: 10px 12px;
+  }
+  .identity-role-row strong { min-width: 0; overflow-wrap: anywhere; }
+  .identity-role-row .identity-chip { white-space: nowrap; }
+  .identity-role-row .identity-role-meta { grid-column: 1 / 3; }
+  .identity-role-row .identity-role-edit-btn { grid-column: 3; grid-row: 1 / 3; min-height: 44px; }
+  .identity-card-head :is(button, a) { min-height: 44px; }
+}

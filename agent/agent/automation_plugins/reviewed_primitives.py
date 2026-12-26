@@ -68,6 +68,8 @@ _DIRECT_PRIMITIVES = frozenset({
     ("projection.invoke", "split_pending.snapshot.read"),
     ("projection.invoke", "split_pending.snapshot.refresh"),
     ("projection.invoke", "split_pending.snapshot.replace"),
+    ("projection.invoke", "warehouse.events"),
+    ("projection.invoke", "warehouse.scan_times"),
     ("projection.invoke", "waybill.delivery_status.lookup"),
     ("projection.invoke", "waybill.delivery_status.update"),
     ("projection.invoke", "waybill.pending.read"),

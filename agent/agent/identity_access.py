@@ -8,6 +8,7 @@ from agent.automation_plugins.catalog_read_scope import catalog_read_scope
 from shared import read_performance as metrics
 from shared.identity_permissions import plugin_permission
 from shared.identity_routes import agent_permission
+from shared.warehouse_tools import WAREHOUSE_SERVICE
 from shared.release_identity import is_release_operation
 
 
@@ -22,6 +23,11 @@ def require_project_access(policy, actor, automation_id, *, entrypoint="", conne
     permission = plugin_permission(entry.plugin_id, management=entry.management, entrypoint=entrypoint)
     allowed = (access.allows(actor, permission, read=read) if connection is None
                else access.allows(actor, permission, connection=connection, read=read))
+    if allowed and WAREHOUSE_SERVICE in getattr(entry, "required_services", ()):
+        # A direct Automation run/history request must not circumvent the
+        # warehouse permission just because the page mount was hidden.
+        options = {"connection": connection} if connection is not None else {}
+        allowed = access.allows(actor, "warehouse.monitor:view", **options)
     if not allowed:
         raise OrchestrationError("IDENTITY_PERMISSION_DENIED", "当前身份没有执行或查看此插件的权限。")
 

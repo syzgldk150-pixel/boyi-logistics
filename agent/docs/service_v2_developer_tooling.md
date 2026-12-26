@@ -10,7 +10,7 @@ related:
   - ../scripts/service_v2_plugin.py
   - ../extension_sdk/schemas/manifest-v2.schema.json
 status: active
-updated: 2026-12-20
+updated: 2026-12-26
 ---
 
 # Service v2 离线开发工具
@@ -153,6 +153,48 @@ Scheduler contribution 未启用时不应伪造执行时间；启用时采用经
 本地 Broker 为每个场景创建一次性 capability，先把 UUID 规范化再拒绝重放，并逐项、按序、精确匹配调用参数；多调、少调、乱序、重放、超配额或参数漂移都会失败。报告只保留分类、诊断、调用 identity 与 arguments 摘要，不回显 arguments、fixture data 或插件 result 正文。模拟器没有真实独立 Evidence/Postcondition 闭环，因此任一已到达本地 Host 的成功写也保守归类为 `WRITE_OUTCOME_UNKNOWN`；插件的 success、错误码或 `meta.write_outcome` 都不能覆盖 Host 观察。
 
 `test` 不是进程内 mock。它要求系统真实可用的 `/usr/bin/bwrap` 与 `/usr/bin/prlimit`，使用 `--unshare-all` 的无网络命名空间、只读已验证包、只读系统 Python/stdlib、Unix Broker、临时 `/tmp` 和 `inherited={}` 的最小环境。Service v2 Manifest 固定声明 Python 3.10，因此模拟器只接受受信系统 Python 3.10；主机即使有 Python 3.12 也不能替代执行。工具、启动 canary 或受信 Python 3.10 不可用时均以 `SIMULATOR_SANDBOX_UNAVAILABLE` 关闭失败，不会退回普通本地子进程。当前离线模拟器不构建插件依赖环境；Manifest 只要声明 `requirements_lock` 或非空 wheelhouse 就以独立的 `SIMULATOR_DEPENDENCIES_UNSUPPORTED` 失败，而不是偷偷使用开发机 site-packages。
+
+## 为既有页面添加功能
+
+以下是 [仓库插件](../service_v2_plugins/warehouse_tracking_v2/manifest.json) 的一段 Console 声明。完整包还声明了对应服务、输入、权限和操作上限。
+
+~~~json
+{
+  "id": "inspect",
+  "title": "卸车追踪",
+  "service": "plugin.warehouse_tracking_v2.tracking@1",
+  "operation": "inspect",
+  "default_enabled": true,
+  "mount": {"page": "warehouse_monitor", "kind": "tab", "view": "warehouse"}
+}
+~~~
+
+- `page` 使用 [PAGE_PATHS](../../shared/page_extensions.py) 的键。`kind` 支持 `button` 或 `tab`。
+- `view: summary` 显示无输入的读取或计算结果。需要表单、预览或写入时使用 `kind: button` 和 `view: automation`，由主程序打开已授权项目并沿用原有确认和回读。
+- `view: warehouse` 限于 `warehouse_monitor`，使用完整的 `WAREHOUSE_INPUT`。按单号或日期查询。参数必须包含 `code` 和 `day`，至少一个有效。页面提供证据展示和按机位回放，不接受插件生成的链接。
+- 未声明 `mount` 的旧插件继续使用原有入口。宿主按已启用代次动态发现挂载，每次点击重新鉴权。
+
+新包通过沙箱 SDK 调用已审核的 MCP 工具。以仓库只读能力为例，Manifest 仍声明对应 Connector、`service.invoke`、具体操作和调用上限。`__system__` 是代理校验的入口角色，不能指定执行账号，也不会获得未声明的权限。业务处理从本次可信参数取得 `code`。保留每次宿主返回的证据引用，并在成功结果的 `meta.evidence_refs` 中交回，详见[实际入口](../service_v2_plugins/warehouse_tracking_v2/payload/main.py)。
+
+~~~python
+from boyi_plugin_sdk import broker_call
+
+result = broker_call("tools/call", action="business.warehouse-scan-times",
+                     role="__system__", arguments={"code": code})
+evidence = getattr(result, "host_evidence_ref", None)
+if not evidence or not isinstance(result, dict):
+    raise RuntimeError("MISSING_EVIDENCE")
+~~~
+
+在仓库根目录构建并核对工具映射。使用新的输出路径，避免覆盖既有安装包。
+
+~~~bash
+out="$(mktemp -d)/warehouse_tracking_v2-1.0.0.zip"
+PYTHONPATH=.:agent python -m scripts.service_v2_plugin package agent/service_v2_plugins/warehouse_tracking_v2 "$out"
+PYTHONPATH=.:agent python -m scripts.check_mcp_plugins "$out"
+~~~
+
+将 ZIP 上传至测试环境“自动化”，打开设置并保存，核对依赖和入口再启用。分别检查无权限、版本切换、旧句柄、停用和卸载。在相同核心上更新已有业务规则只需升级实例 ZIP。变更主程序能力须按[核心升级顺序](../../docs/mcp-execution.md)处理。
 
 ## 6. 明确禁止
 

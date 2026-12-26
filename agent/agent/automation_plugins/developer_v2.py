@@ -515,7 +515,15 @@ def _scan_payload_directory(
                 "source tree can contain only directories and regular files",
                 code="UNSAFE_SOURCE_OBJECT",
             )
-        relative = path.relative_to(payload_root).as_posix()
+        relative_path = path.relative_to(payload_root)
+        # Local compile/test runs must not change the distributed artifact.
+        # Still perform the sensitive-name, symlink and file-kind checks above
+        # for every entry, including members of a cache directory.
+        if archive_prefix == "payload" and (
+            "__pycache__" in relative_path.parts or path.suffix.lower() in {".pyc", ".pyo"}
+        ):
+            continue
+        relative = relative_path.as_posix()
         archive_path = f"{archive_prefix}/{relative}"
         if archive_prefix == "payload" and archive_path.casefold() == _SDK_ARCHIVE_PATH.casefold():
             raise ServiceV2DeveloperError(

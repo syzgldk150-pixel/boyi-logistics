@@ -78,7 +78,7 @@ def test_query_is_forwarded_and_platform_reason_is_kept(app):
         "filters": ['{"account": "77"}'], "ignored": ["x"]})
     assert handler.status == 200 and handler.result()["data"]["platform"] == "yunda"
     method, endpoint, kwargs = calls[0]
-    assert (method, endpoint) == ("POST", "/internal/v1/business/platform-prepay-bills")
+    assert (method, endpoint) == ("POST", "/internal/v1/mcp/business/platform-prepay-bills")
     assert kwargs["payload"]["params"] == {"platform": "yunda", "account_id": "yunda_default", "action": "detail",
                                            "start": "2026-01-01", "end": "2026-01-02", "filters": {"account": "77"}}
     assert kwargs["console_principal"] == {"actor_id": "7"}

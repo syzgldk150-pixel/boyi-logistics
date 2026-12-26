@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+from jsonschema import Draft202012Validator
+
 from agent.orchestration.models import OrchestrationError
+from agent.tms_runtime.mcp_contracts import inputs_for
+from shared.identity_routes import business_permission
+from shared.mcp_business import business_name
+from shared.mcp_execution import ToolRejected, ToolSet, call_request
 
 from agent.tms_runtime.business_contracts import (
     _business_payload,
@@ -71,14 +78,53 @@ class DirectBusinessService:
         self._read_handlers: dict[str, ReadHandler] = {}
         self._call_handlers: dict[str, Callable[..., Awaitable[Mapping[str, Any]]]] = {}
 
-    def register_call(self, operation: str, handler: Callable[..., Awaitable[Mapping[str, Any]]]) -> None:
+        self.tools = ToolSet()
+        for name in sorted(DIRECT_READ_TARGETS):
+            self._register_tool(name, read_only=True)
+        self._register_tool("receipts-audit", read_only=False)
+        for action in sorted(CUSTOMER_ACTIONS):
+            self._register_tool("customer-service-" + action.replace("_", "-"), read_only=action in CUSTOMER_READ_ACTIONS)
+
+    def _register_tool(self, operation: str, *, read_only: bool, schema=None, output_schema=None) -> None:
+        # The authenticated identity and request budget are bound by the port.
+        # They cannot be replaced with values in a tool's public arguments.
+        if schema is None:
+            schema = inputs_for(self.registry, operation, is_tms_read=operation in DIRECT_READ_TARGETS)
+        result_spec = output_schema or {"type": "object"}
+        validate_data = Draft202012Validator(result_spec) if output_schema else None
+
+        async def execute(context, arguments):
+            result = await self._execute(operation, arguments, **context)
+            if type(result.get("ok")) is bool:
+                if not result["ok"]:
+                    return result
+                data = result.get("data")
+                if isinstance(data, dict) and (not validate_data or await asyncio.to_thread(validate_data.is_valid, data)):
+                    return result
+            if not read_only:
+                # The provider may have committed already. Never retry a write
+                # after an unverifiable result or describe it as a success.
+                raise DirectBusinessError("WRITE_OUTCOME_UNKNOWN", "写入结果不完整，请先核验执行记录。")
+            raise DirectBusinessError("INVALID_BUSINESS_RESPONSE", "业务工具返回的数据不符合约定。")
+
+        verification = "校验查询数据" if read_only else "登记请求并核验写入结果"
+        self.tools.register(
+            business_name(operation), execute, read_only=read_only, schema=schema,
+            output_schema=result_spec,
+            description=f"{operation}，需要 {business_permission(operation)}，{verification}。",
+        )
+
+    def register_call(self, operation: str, handler: Callable[..., Awaitable[Mapping[str, Any]]],
+                      *, schema=None, read_only=False) -> None:
         if not operation or operation in self._call_handlers or operation in self._read_handlers:
             raise ValueError("duplicate or empty business operation")
+        self._register_tool(operation, read_only=read_only, schema=schema)
         self._call_handlers[operation] = handler
 
-    def register_read(self, operation: str, handler: ReadHandler) -> None:
-        if not operation or operation in self._read_handlers:
+    def register_read(self, operation: str, handler: ReadHandler, *, schema=None, output_schema=None) -> None:
+        if not operation or operation in self._read_handlers or operation in self._call_handlers:
             raise ValueError("duplicate or empty business operation")
+        self._register_tool(operation, read_only=True, schema=schema, output_schema=output_schema)
         self._read_handlers[operation] = handler
 
     def _validate_tool(self, name: str, arguments: dict[str, Any], principal: Mapping[str, Any]) -> None:
@@ -115,6 +161,12 @@ class DirectBusinessService:
 
     async def invoke(self, operation: str, params: dict[str, Any], *,
                      principal: Mapping[str, Any], request_id: str, timeout_sec: int = 180) -> dict[str, Any]:
+        if not isinstance(params, dict):
+            raise DirectBusinessError("INVALID_BUSINESS_INPUT", "业务请求格式无效。")
+        return await self.call_tool(call_request(business_name(operation), params), principal=principal,
+                                    request_id=request_id, timeout_sec=timeout_sec)
+
+    async def call_tool(self, call, *, principal, request_id, timeout_sec):
         if (not isinstance(principal, Mapping) or not principal.get("actor_id")
                 or not set(principal.get("roles") or ()) & {"admin", "super_admin"}):
             raise DirectBusinessError("TRUSTED_CONSOLE_ACTOR_REQUIRED", "需要真实管理员会话。")
@@ -123,8 +175,18 @@ class DirectBusinessService:
                 raise ValueError
         except (TypeError, ValueError, AttributeError) as exc:
             raise DirectBusinessError("REQUEST_ID_REQUIRED", "缺少有效请求标识。") from exc
-        if not isinstance(params, dict) or not isinstance(timeout_sec, int) or not 1 <= timeout_sec <= 600:
+        if not isinstance(call.params.arguments, dict) or type(timeout_sec) is not int or not 1 <= timeout_sec <= 600:
             raise DirectBusinessError("INVALID_BUSINESS_INPUT", "业务请求格式无效。")
+        try:
+            return await self.tools.acall(call, context={
+                "principal": principal, "request_id": request_id, "timeout_sec": timeout_sec,
+            })
+        except ToolRejected as exc:
+            if str(exc) == "MCP_ARGUMENTS_INVALID":
+                raise DirectBusinessError("INVALID_BUSINESS_INPUT", "业务参数不符合工具要求。") from exc
+            raise DirectBusinessError("BUSINESS_OPERATION_NOT_AVAILABLE", "该业务操作未开放。") from exc
+
+    async def _execute(self, operation, params, *, principal, request_id, timeout_sec):
         if operation in self._call_handlers:
             return dict(await self._call_handlers[operation](params, principal, request_id, timeout_sec))
         if operation in self._read_handlers:

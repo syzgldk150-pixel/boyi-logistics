@@ -1,5 +1,7 @@
 """Single Console-to-Agent HTTP boundary."""
 
+from shared.mcp_business import BUSINESS_PREFIX, business_request, read_business_response
+from shared.mcp_execution import ToolRejected
 import copy
 import threading
 import uuid
@@ -154,6 +156,16 @@ class AgentApiServiceMixin:
                 "error_code": "INVALID_CALLER_CONTEXT",
                 "error": "请求内容不得自行指定控制台身份",
             }
+        mcp_id = None
+        if endpoint.startswith(BUSINESS_PREFIX):
+            if (method != "POST" or not console_principal or not isinstance(request_payload, dict)
+                    or set(request_payload) != {"params", "request_id", "timeout_sec"}
+                    or not isinstance(request_payload["params"], dict)
+                    or not (mcp_id := self._normalize_browser_request_uuid(request_payload["request_id"]))):
+                return {"ok": False, "status": 400, "error_code": "MCP_INVALID_REQUEST",
+                        "error": "MCP 业务请求无效。"}
+            request_payload = business_request(endpoint.removeprefix(BUSINESS_PREFIX), request_payload["params"],
+                                               mcp_id, request_payload["timeout_sec"])
         signed_principal = console_principal
         if (
             signed_principal is None
@@ -211,7 +223,20 @@ class AgentApiServiceMixin:
 
         def send():
             with read_metrics.stage("agent_ms"):
-                return self._send_agent_json(request, endpoint, timeout)
+                response = self._send_agent_json(request, endpoint, timeout)
+                if not mcp_id or not response.get("ok"):
+                    return response
+                try:
+                    data = read_business_response(mcp_id, response.get("data"))
+                except ToolRejected:
+                    return {"ok": False, "status": 502, "error_code": "MCP_INVALID_RESPONSE",
+                            "error": "MCP 业务响应无法核验，请先核对执行结果。"}
+                if data["ok"]:
+                    return {**response, "data": data["data"]}
+                error = data["error"]
+                return {"ok": False, "status": response.get("status"),
+                        "error": redact_text(error.get("message") or "业务操作未成功。"),
+                        "error_code": error.get("code") or "BUSINESS_CALL_FAILED", "data": data["data"]}
 
         # Opening a problem fetches the same account list for detail, contact and seen status.
         # Share only overlapping signed reads. Never share a refresh or the subsequent business calls.

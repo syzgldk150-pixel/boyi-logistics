@@ -45,7 +45,7 @@ def test_list_create_and_disable(app, browser):
             if parsed.netloc != "console.test":
                 return route.abort()
             if parsed.path == "/receipts/shares" and request.method == "GET":
-                body = app.template_env.get_template("receipt_shares.html").render(app_title="测试", listing=_listing(state["shares"]))
+                body = app.template_env.get_template("receipt_shares.html").render(can_edit=True, app_title="测试", listing=_listing(state["shares"]))
                 return route.fulfill(content_type="text/html", body=body)
             if parsed.path == "/receipts/shares/data":
                 return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": _listing(state["shares"])}))
@@ -176,7 +176,7 @@ def test_customer_rules_dialog_and_empty_state(app, browser):
             if parsed.netloc != "console.test":
                 return route.abort()
             if parsed.path == "/receipts/shares" and request.method == "GET":
-                return route.fulfill(content_type="text/html", body=app.template_env.get_template("receipt_shares.html").render(
+                return route.fulfill(content_type="text/html", body=app.template_env.get_template("receipt_shares.html").render(can_edit=True,
                     app_title="测试", listing={**_listing([]), "customers": []}))
             if parsed.path == "/receipts/shares/data":
                 return route.fulfill(content_type="application/json", body=json.dumps(
@@ -250,7 +250,7 @@ def test_share_button_on_the_receipts_page_opens_its_own_tab(app, browser):
     receipts_app._render_receipts(handler, {})
     receipts_html = handler.wfile.getvalue().decode("utf-8")
     assert 'href="/receipts/shares" data-console-navigate' in receipts_html
-    share_html = app.template_env.get_template("receipt_shares.html").render(app_title="测试", listing=_listing([dict(SHARE)]))
+    share_html = app.template_env.get_template("receipt_shares.html").render(can_edit=True, app_title="测试", listing=_listing([dict(SHARE)]))
     errors = []
     with browser.new_context(viewport={"width": 1440, "height": 900}) as context:
         page = context.new_page()
@@ -280,3 +280,33 @@ def test_share_button_on_the_receipts_page_opens_its_own_tab(app, browser):
         # The receipts page stays open in its own tab beside it.
         assert page.locator(".main-content [data-receipts-page]").count() == 1
         assert errors == []
+
+
+def test_share_viewer_can_browse_but_has_no_edit_controls(app, browser):
+    with browser.new_context(viewport={"width": 1280, "height": 800}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def serve(route):
+            url = urlparse(route.request.url)
+            if url.netloc != "console.test":
+                return route.abort()
+            if url.path == "/receipts/shares":
+                html = app.template_env.get_template("receipt_shares.html").render(
+                    app_title="测试", listing=_listing([dict(SHARE)]), can_edit=False,
+                )
+                return route.fulfill(content_type="text/html", body=html)
+            if url.path.startswith("/static/"):
+                file = (CONSOLE_DIR / url.path.lstrip("/")).resolve()
+                if file.is_relative_to(CONSOLE_DIR / "static") and file.is_file():
+                    return route.fulfill(path=str(file))
+            return route.abort()
+
+        page.route("**/*", serve)
+        page.goto(ORIGIN + "/receipts/shares")
+        page.locator("[data-share-rows] button").first.wait_for(state="visible")
+        assert page.locator("[data-share-rows] button").all_text_contents() == ["复制"]
+        assert page.locator("[data-share-open-create]:visible, [data-share-open-customers]:visible").count() == 0
+        assert not errors

@@ -125,10 +125,12 @@
           : (share.has_access_code ? "链接已复制（这条链接的访问码无法找回，如需告知客户请重置）" : "链接已复制");
         showToast(copied ? note : "复制失败，请手动复制。", copied ? "" : "error");
       }, !share.url));
-      if (share.state === "active") box.append(opButton("停用", () => act(share, "disable", "停用后客户立即无法打开这条链接，确定停用？")));
-      else if (share.state === "expired") box.append(opButton("续期", () => openRenew(share)));
-      else box.append(opButton("启用", () => act(share, "enable")));
-      box.append(opButton("重置", () => act(share, "reset", "重置后旧链接立即失效，需要把新链接重新发给客户。确定重置？"), !listing.configured));
+      if (page.dataset.shareEdit === "1") {
+        if (share.state === "active") box.append(opButton("停用", () => act(share, "disable", "停用后客户立即无法打开这条链接，确定停用？")));
+        else if (share.state === "expired") box.append(opButton("续期", () => openRenew(share)));
+        else box.append(opButton("启用", () => act(share, "enable")));
+        box.append(opButton("重置", () => act(share, "reset", "重置后旧链接立即失效，需要把新链接重新发给客户。确定重置？"), !listing.configured));
+      }
       ops.append(box);
       row.append(
         twoLines(share.customer_name, share.customer_code), link,

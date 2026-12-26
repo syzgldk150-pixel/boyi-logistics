@@ -13,12 +13,14 @@ from pathlib import PurePath
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from agent.api_contracts import EnvelopedRoute
+from agent.automation_plugins.catalog_summary import CatalogSummaryBatch
 from agent.automation_plugins.errors import (
     AutomationPluginError,
     PluginConflictError,
@@ -474,9 +476,10 @@ def create_automation_plugin_management_router(
     """Build the plugin API without importing the Agent composition root."""
 
     router = APIRouter(route_class=EnvelopedRoute)
+    summaries = CatalogSummaryBatch()
 
     @router.get("/internal/v1/automation/plugins/catalog", response_model=None)
-    async def plugin_catalog(request: Request) -> dict[str, Any] | JSONResponse:
+    async def plugin_catalog(request: Request) -> dict[str, Any] | Response:
         actor = actor_provider(request)
         refresh_resources = request.query_params.get("refresh_resources")
         module = request.query_params.get("module")
@@ -502,6 +505,20 @@ def create_automation_plugin_management_router(
             from agent.feishu_resource_catalog import refresh_feishu_resource_catalog
 
             refresh_feishu_resource_catalog()
+        if module is not None and summary == "1" and refresh_resources is None and policy_service_provider is not None:
+            try:
+                service = service_provider()
+                policies = policy_service_provider()
+                read = service.prepare_catalog_summary(actor=actor, module=module, policies=policies)
+                scope = (id(service), id(policies), module, actor.channel, actor.roles)
+
+                def render() -> bytes:
+                    # Share only immutable JSON. Each request owns its response headers.
+                    return JSONResponse(content=jsonable_encoder(api_success(read()))).body
+
+                return Response(content=await summaries.read(scope, render), media_type="application/json")
+            except (AutomationPluginError, OrchestrationPersistenceError, ValueError) as exc:
+                return _plugin_error_response(exc)
         options = {"module": module, "summary": summary == "1"} if module is not None or summary else {}
         if summary == "1" and policy_service_provider is not None:
             options["policy_projection"] = lambda identities: policy_service_provider().list_policies(automation_ids=identities)
