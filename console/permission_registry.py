@@ -84,6 +84,7 @@ CONSOLE_PERMISSION_REGISTRATIONS = register_console_permissions(
         ConsolePermissionRegistration("console.menu.finance_assets.view", "finance_assets", "查看固定资产", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.finance_ronghui_bills.view", "finance_ronghui_bills", "查看融辉对账单", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.finance_yunda_bills.view", "finance_yunda_bills", "查看韵达对账单", _ALL_ADMIN_ROLES),
+        ConsolePermissionRegistration("console.menu.finance_xinxiang.view", "finance_xinxiang", "查看新湘对账", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.finance_best_bills.view", "finance_best_bills", "查看百世对账单", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.finance_delivery_bills.view", "finance_delivery_bills", "查看派件账单", _ALL_ADMIN_ROLES),
         ConsolePermissionRegistration("console.menu.dispatch.view", "dispatch", "查看货拉拉调度", _ALL_ADMIN_ROLES),

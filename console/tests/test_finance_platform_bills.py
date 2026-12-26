@@ -48,7 +48,8 @@ def test_pages_and_queries_need_finance_view():
     assert group == [
         "/modules/finance/books", "/modules/finance", "/modules/finance/orders", "/modules/finance/cashier",
         "/modules/finance/funds", "/modules/finance/payroll", "/modules/finance/assets",
-        "/modules/finance/ronghui-bills", "/modules/finance/yunda-bills", "/modules/finance/best-bills",
+        "/modules/finance/ronghui-bills", "/modules/finance/yunda-bills", "/modules/finance/xinxiang",
+        "/modules/finance/best-bills",
         "/modules/finance/delivery-bills",
     ]
 

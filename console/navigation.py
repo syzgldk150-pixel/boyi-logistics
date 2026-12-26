@@ -110,6 +110,7 @@ CONSOLE_MENU_REGISTRATIONS = register_console_menus(
         ConsoleMenuRegistration("finance_assets", "/modules/finance/assets", "固定资产", "固定资产", "briefcase", "primary", group="finance"),
         ConsoleMenuRegistration("finance_ronghui_bills", "/modules/finance/ronghui-bills", "融辉对账单", "融辉账单", "file-text", "primary", group="finance"),
         ConsoleMenuRegistration("finance_yunda_bills", "/modules/finance/yunda-bills", "韵达对账单", "韵达账单", "file-text", "primary", group="finance"),
+        ConsoleMenuRegistration("finance_xinxiang", "/modules/finance/xinxiang", "新湘对账", "新湘对账", "file-text", "primary", group="finance"),
         ConsoleMenuRegistration("finance_best_bills", "/modules/finance/best-bills", "百世对账单", "百世对账单", "file-text", "primary", group="finance"),
         ConsoleMenuRegistration("finance_delivery_bills", "/modules/finance/delivery-bills", "派件账单", "派件账单", "truck", "primary", group="finance"),
         ConsoleMenuRegistration("dispatch", "/dispatch", "货拉拉调度", "调度", "map-pin", "primary"),

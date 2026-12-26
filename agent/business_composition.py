@@ -12,6 +12,7 @@ from agent.tms_runtime.platform_prepay_bills import (
 from agent.send_waybills_business import build_direct_waybill_query_service
 from tools.phase7_mysql_store import list_scan_times_for_tracking
 from plugin_core_adapters.waybill_query import prepare_waybill_sources, waybill_connection
+from plugin_core_adapters.xinxiang_query import build_xinxiang_read
 
 
 def build_business_service(*, catalog, plugin_catalog, invocations):
@@ -26,6 +27,7 @@ def build_business_service(*, catalog, plugin_catalog, invocations):
     service.register_call("platform-waybill-print-log", build_print_log_handler(invocations))
     # 财务“融辉对账单/韵达对账单”：平台预付款账单原样即时读取（只读，不入库）。
     service.register_read("platform-prepay-bills", platform_prepay_bills_async)
+    service.register_read("xinxiang-reconciliation", build_xinxiang_read(invocations))
     # 财务“派件账单”：大祥S站融辉结算明细按结算日期读全（只读，不入库）。
     service.register_read("delivery-bill-settlements", delivery_bill_settlements_async)
     # 派送费规则选增值费对应的融辉结算类型：原站完整列表＋近三个月各类型合计（只读，2026-12-06）。

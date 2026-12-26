@@ -1,0 +1,48 @@
+/* 新湘对账沿用平台对账单的日期、汇总栏和可滚动宽表。 */
+.xx-bill { grid-template-columns: minmax(0, 1fr); }
+.xx-bill .pb-filters { column-gap: 32px; }
+.xx-bill .pb-field strong {
+  display: flex; align-items: center; min-height: var(--control-h);
+  font-size: var(--fs-body); font-weight: 500; color: var(--text-primary);
+}
+.xx-bill h2 { margin: 0; font-size: var(--fs-section); font-weight: 500; }
+.xx-bill .xx-exports { display: flex; gap: 8px; margin-left: auto; }
+.xx-bill .pb-state { color: var(--text-secondary); border-bottom: 1px solid var(--line-subtle); }
+.xx-bill .pb-strip { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.xx-bill .pb-strip__cell { overflow-wrap: anywhere; }
+.xx-bill .pb-strip__cell :is(small, span) { color: var(--text-secondary); font-size: var(--fs-caption); }
+.xx-bill .xx-total b { font-weight: 600; font-size: 22px; }
+.xx-bill [data-xx-warning] {
+  padding: 12px 16px; background: var(--status-danger-soft); color: var(--status-danger);
+  overflow-wrap: anywhere; white-space: pre-line;
+}
+.xx-bill .pb-empty { overflow-wrap: anywhere; }
+.xx-bill .pb-table-wrap { max-height: clamp(200px, 53vh, 640px); }
+.xx-bill .pb-table td { white-space: nowrap; }
+.xx-bill .pb-table tr > :first-child {
+  position: sticky; left: 0; background: var(--bg-surface); box-shadow: 1px 0 var(--line-default);
+}
+.xx-bill .pb-table thead tr > :first-child { z-index: 2; background: var(--bg-subtle); }
+.xx-bill .pb-table tbody tr:hover > :first-child { background: var(--bg-subtle); }
+@media (max-width: 1023px) {
+  .xx-bill .pb-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .xx-bill .pb-strip .xx-total { grid-column: 1 / -1; }
+  .xx-bill .pb-strip__cell + .pb-strip__cell { border-top: 1px solid var(--line-subtle); }
+  .xx-bill .pb-strip__cell:nth-child(even) { border-left: 0; }
+}
+@media (max-width: 767px) {
+  .xx-bill .pb-views { flex-wrap: wrap; gap: 8px; height: auto; padding-block: 8px; }
+  /* 横屏与放大视口下，为固定的标识栏、底部导航和口径说明留出空间。 */
+  .xx-bill .pb-table-wrap { max-height: clamp(134px, min(53vh, 100dvh - 240px), 640px); }
+  .xx-bill .pb-views__export { min-height: 44px; }
+  .xx-bill .pb-field strong { min-height: auto; }
+  .xx-bill .pb-field:has(strong) { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .xx-bill .pb-field:has(strong) strong { margin-left: auto; }
+  .xx-bill .pb-strip__cell { padding: 10px 12px; }
+  .xx-bill .pb-table tr > :first-child { position: static; box-shadow: none; }
+  .xx-bill .pb-table thead tr > :first-child { position: sticky; left: auto; }
+}
+@media (max-width: 420px) {
+  .xx-bill .pb-views__export { padding-inline: 8px; }
+  .xx-bill .pb-views__export :is(svg, i) { display: none; }
+}

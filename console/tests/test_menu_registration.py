@@ -52,6 +52,7 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
         "finance_assets",
         "finance_ronghui_bills",
         "finance_yunda_bills",
+        "finance_xinxiang",
         "finance_best_bills",
         "finance_delivery_bills",
         "dispatch",
@@ -95,6 +96,7 @@ def test_registered_menu_projection_preserves_existing_console_contract() -> Non
         "/modules/finance/assets",
         "/modules/finance/ronghui-bills",
         "/modules/finance/yunda-bills",
+        "/modules/finance/xinxiang",
         "/modules/finance/best-bills",
         "/modules/finance/delivery-bills",
     ]

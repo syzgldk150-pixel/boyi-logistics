@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from agent.tms_runtime.errors import TMSAuthStateError
 from agent.tms_runtime.session_broker import get_session_broker
 
-from agent.tms_runtime.scripts.yunda_original_data import ORIGINAL_DATA_URL, fetch_yunda_original_data
+from agent.tms_runtime.scripts.yunda_original_data import ORIGINAL_DATA_URL, fetch_yunda_original_data, require_yunda_result
 from shared.waybill_pagination import authoritative_total, collect_complete_pages
 from service_v2_plugins.sync_yunda_send_waybills_v2.payload.yunda_send_fields import (
     FIELD_NAMES, delivery_method as _delivery_method, normalize_record,
@@ -114,9 +114,11 @@ def _decode_json_response(response: Any, *, label: str) -> Any:
     if hasattr(response, "raise_for_status"):
         response.raise_for_status()
     try:
-        return response.json()
+        payload = response.json()
     except Exception as exc:
-        raise RuntimeError(f"韵达{label}接口返回非 JSON: {body[:120]}") from exc
+        raise RuntimeError(f"韵达{label}接口返回非 JSON") from exc
+    require_yunda_result(payload)
+    return payload
 
 
 def _extract_rows(payload: Any) -> list[dict[str, Any]]:

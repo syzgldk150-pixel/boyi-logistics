@@ -45,12 +45,21 @@ def _auth_if_login_response(response: Any, body: str) -> None:
         raise TMSAuthStateError("AUTH_REQUIRED", "韵达接口返回空响应，请重新登录韵达账号。")
 
 
+def require_yunda_result(payload: Any) -> None:
+    """An HTTP 200 can still carry an explicitly rejected business query."""
+    if isinstance(payload, dict):
+        for part in (payload, payload.get("data")):
+            if isinstance(part, dict) and any(part.get(key) is False for key in ("ok", "success")):
+                raise ValueError("韵达平台未成功返回查询结果")
+
+
 def _decode_original_response(response: Any) -> dict[str, Any]:
     body = str(getattr(response, "text", "") or "")
     _auth_if_login_response(response, body)
     if hasattr(response, "raise_for_status"):
         response.raise_for_status()
     payload = response.json()
+    require_yunda_result(payload)
     if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
         return payload["data"]
     return payload if isinstance(payload, dict) else {}
