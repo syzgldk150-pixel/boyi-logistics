@@ -3,7 +3,7 @@
 插件决定：哪些单接、哪些只提醒、隔多久跑（后台定时）、提醒怎么写、记住哪些已经处理过；
 主程序（``connector.boyi.auto_accept@1``）负责读原站、按原页规则接单并读回、发飞书。
 
-* 原页规则拦下的（``blocked``，例如风火递、万邦要先确认收费）不接，只提醒一次。
+* 原页规则拦下或有额外确认提示的只提醒一次，留给人工判断。
 * 接单写入已开始却不能确认的（``failed``）提醒一次，从不重试；写入前就停下的（``not_started``，
   例如登录失效）下一轮再试，连续 ``max_not_started_passes`` 轮仍没开始才提醒。
 * 已不在待接单的（``gone``，可能有人手动接了）只记下，不提醒。
@@ -98,9 +98,6 @@ def build_notice(label, outcomes, read_problem=""):
         sections.append(f"【自动接单】{label}已接 {len(groups['accepted'])} 单：")
         for outcome in groups["accepted"][:MAX_NOTICE_ITEMS]:
             sections.append(_describe(label, outcome["item"]))
-            extra = _extra_confirm(outcome["item"])
-            if extra:
-                sections.append(f"  注意：{extra}")
     if groups["manual"]:
         sections.append(f"【需要手动接单】{label} {len(groups['manual'])} 单没有自动接：")
         for outcome in groups["manual"][:MAX_NOTICE_ITEMS]:
@@ -144,8 +141,9 @@ def run(arguments, broker, *, label):
             if key in state["handled"]:
                 counts["skipped"] += 1
                 continue
-            if item["blocked"]:
-                outcome = {"state": "manual", "message": item["blocked"]}
+            extra = _extra_confirm(item)
+            if item["blocked"] or extra:
+                outcome = {"state": "manual", "message": item["blocked"] or extra}
             else:
                 outcome = dict(client.call("accept", {"slot": item["slot"], "external_id": key}))
             if outcome["state"] == "not_started":

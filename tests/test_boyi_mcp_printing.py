@@ -303,3 +303,17 @@ def test_raw_print_row_must_have_explicit_zero_amounts(station, monkeypatch, fie
         assert result["status"] == "blocked"
         station.spool.assert_not_called()
         station.log.assert_not_called()
+
+
+def test_order_recovery_cannot_claim_another_request_or_send_twice(station):
+    ref = "b" * 64
+    assert _run(station, order_ref=ref)["status"] == "queued"
+    reply = _run(station, printing.READ, order_ref=ref)
+    assert reply["platform_log_verified"] and reply["paper_confirmed"] is None
+    for change in ({"order_ref": "c" * 64}, {"principal": {**_ACTOR, "actor_id": "51"}},
+                   {"client_id": "other-station"}):
+        for name in (printing.READ, printing.WRITE):
+            seen = _run(station, name, **{"order_ref": ref, **change})
+            assert seen["status"] == "unknown" and not seen["retry_allowed"]
+    station.spool.assert_called_once()
+    station.log.assert_called_once()

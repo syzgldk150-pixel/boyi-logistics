@@ -101,10 +101,13 @@ def test_accepts_new_orders_reminds_blocked_once_and_remembers():
     assert result["data"]["skipped"] == 3 and not client.write_started
 
 
-def test_extra_confirm_text_is_carried_into_the_notice():
+def test_extra_confirm_requires_manual_acceptance_without_a_write():
     host = FakeHost([item("T1", confirm="该调拨件为特殊区域，可能有加收。是否确认接单？")])
+    _, result = run(host)
+    assert not host.accepted and result["data"]["manual"] == 1
+    assert "需要手动接单" in host.notices[0] and "可能有加收" in host.notices[0]
     run(host)
-    assert "注意：该调拨件为特殊区域，可能有加收。" in host.notices[0]
+    assert not host.accepted and len(host.notices) == 1
 
 
 def test_not_started_retries_then_reports_once_and_never_after():
@@ -370,3 +373,79 @@ def test_window_cron_rows_fire_only_inside_the_window():
     assert min(fires) == "08:00" and max(fires) == "20:00"
     assert "19:55" in fires and "20:05" not in fires and "07:55" not in fires
     assert len(fires) == 12 * 12 + 1
+
+
+@pytest.mark.parametrize("patch", [
+    {"Special_Area_Code": "A"}, {"Ext_Field4": "镇上自提"}, {"Order_Source": None},
+    {"Accept_Fee": "0.01"}, {"Remark": "请到付"}, {"Replace_Status_Code": "1"},
+    {"Info_Fee": ""}, {"Order_Source": "unknown"}, {"Order_Id": None}, {"Special_Area_Code": None},
+    {"Freight": 5}, {"description": "同意减免"}, {"Remark": "索 赔"}, {"details": [{"returnFee": "10.00"}]},
+])
+def test_server_denies_extra_fees_even_for_an_old_package(monkeypatch, patch):
+    from agent.tms_runtime.scripts import original_page_processing as page
+    from plugin_core_adapters.auto_accept import build_production_auto_accept_handler_map
+
+    current = {"Replace_Id": "T1", "Order_Id": "X1", "Order_Source": "690", "Ext_Field4": "", "Special_Area_Code": "",
+               "Replace_Status_Code": "0", **patch}
+    monkeypatch.setattr(page, "_transfer_row", lambda *_: current)
+    attempted = []
+    monkeypatch.setattr(page, "_inms", lambda *_a, **_k: attempted.append(1))
+
+    def action(params):
+        assert params["payload"] == {"automatic": True}
+        try:
+            return page.run("yunda", "process", object(), params)
+        except page.ProcessingError as exc:
+            return {"ok": False, "error_code": exc.code}
+
+    handlers = build_production_auto_accept_handler_map(
+        cursor_secret=b"m" * 32, customer_action=action,
+        describe_account=lambda aid: {"account_id": aid, "system": "yunda", "session_profile": "isolated"})
+    result = handlers[ACCEPT_ACTION](ctx(ACCEPT_ACTION), {"slot": 0, "external_id": "T1"})
+    assert result["state"] == "manual" and not attempted
+
+
+@pytest.mark.parametrize("change", [None, "gone", "identity", "wrong_state", "duplicate"])
+def test_transfer_needs_positive_acceptance_evidence_and_no_replay(monkeypatch, change):
+    from agent.tms_runtime.scripts import original_page_processing as page
+    original = {"Replace_Id": "T1", "Order_Id": "order-1", "Order_Source": "690", "Ext_Field4": "",
+                "Special_Area_Code": "", "Replace_Status_Code": "0", "Info_Fee": 0}
+    matched = {**original, "Replace_Status_Code": "1"}
+    if change == "identity":
+        matched["Order_Id"] = "order-2"
+    if change == "wrong_state":
+        matched["Replace_Status_Code"] = "2"
+    sent = []
+
+    def read(_, state):
+        if state == "0":
+            return [] if sent else [original]
+        assert state == "1"
+        return [] if change == "gone" else [matched, matched] if change == "duplicate" else [matched]
+
+    def post(_, url, data):
+        sent.append(data["Replace_Id[]"])
+        return {"status": "1"}
+
+    monkeypatch.setattr(page, "_transfer_rows", read)
+    monkeypatch.setattr(page, "_inms", post)
+    if change:
+        with pytest.raises(page.ProcessingError):
+            page._transfer_accept(None, {"external_id": "T1"}, {"automatic": True})
+    else:
+        assert page._transfer_accept(None, {"external_id": "T1"}, {"automatic": True})["verified"]
+    assert sent == [["T1"]]
+
+
+@pytest.mark.parametrize("patch", [{"ORDER_TYPE": "风火递"}, {"ORDER_TYPE": "万邦平台"},
+                                   {"ORDER_TYPE": ""}, {"REMARK": "需要代收货款"}, {"COD_AMOUNT": 25}])
+def test_automatic_ronghui_acceptance_rechecks_the_original_row(monkeypatch, patch):
+    from agent.tms_runtime.scripts import original_page_processing as page
+    row = {"TX_LOGISTIC_ID": "O1", "STATUS": 4, "PREPARE_SITE": "本站", "ORDER_TYPE": "普通订单", **patch}
+    monkeypatch.setattr(page, "_user_info", lambda _: {"loginSiteName": "本站"})
+    monkeypatch.setattr(page.base, "_resolve_ronghui_page_context", lambda *_: {})
+    monkeypatch.setattr(page, "_order_row", lambda *_: row)
+    monkeypatch.setattr(page, "_save", lambda *_: pytest.fail("blocked order reached save"))
+    with pytest.raises(page.ProcessingError) as error:
+        page._order_accept(None, {"external_id": "O1"}, {"automatic": True})
+    assert error.value.code == "REPLY_RULE_REJECTED"

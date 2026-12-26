@@ -32,7 +32,8 @@ BATCH = batch.NAMES
 WRITES = STATION_WRITE | batch.WRITES
 LOCAL_FILES = frozenset({"create_local_handoff"})
 LOCAL_TRANSFERS = frozenset({"prepare_form_transfer", "prepare_waybill_lookup", "prepare_page_inspection"})
-LOCAL_ONLY = frozenset({"lookup_platform_actions",
+LOCAL_INTAKE = "parse_customer_order"
+LOCAL_ONLY = frozenset({"lookup_platform_actions", LOCAL_INTAKE,
                         "list_platform_capabilities", "inspect_platform_action"}) | LOCAL_FILES | LOCAL_TRANSFERS
 PLATFORMS = frozenset({"yunda", "best", "ronghui"})
 INSTRUCTIONS = (
@@ -60,6 +61,8 @@ class Station:
     label_printer_revision: str
     label_source_account: str
     receipt_archive_store: Any = None
+    plugins: Any = None
+    day_sources: Any = None
 
     def tools(self, permitted):
         from agent.boyi_mcp import delivery, printing
@@ -114,11 +117,13 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
     declarations = list(transport.TOOLS)
     extra, writes = frozenset(), WRITES
     workflow_name = None
+    multi = frozenset()
     if live:
         from agent.boyi_mcp import extended, queries, workflow
         extra = tools & extended.NAMES
         writes = writes | extended.WRITES
         workflow_name = workflow.NAME
+        multi = extended.MULTI if extended.quote_live.PLATFORMS <= platforms else frozenset()
         declarations.extend(queries.TOOLS)
         declarations.extend(extended.declarations(tools, station, live))
     enabled = (tools & (OFFLINE | LIVE if live else OFFLINE)) | extra
@@ -136,9 +141,10 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
         if spec["name"] not in enabled:
             continue
         schema = deepcopy(spec["inputSchema"])
-        choices = schema["properties"]["platform"]
-        choices["enum"] = [value for value in choices["enum"] if value in platforms]
-        if choices["enum"]:
+        choices = schema["properties"].get("platform")
+        if choices:
+            choices["enum"] = [value for value in choices["enum"] if value in platforms]
+        if (choices and choices["enum"]) or spec["name"] in multi:
             catalog[spec["name"]] = types.Tool(
                 name=spec["name"], description=spec["description"], inputSchema=schema,
                 annotations=types.ToolAnnotations(
@@ -214,8 +220,9 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
         try:
             if tool is None:
                 return _error("NOT_ALLOWED", "未开放此操作。资金处理、定价与正式开单只能由人操作。")
+            local_intake = name == LOCAL_INTAKE and live is None and "platform" not in arguments
             if (not Draft202012Validator(tool.inputSchema).is_valid(arguments)
-                    or (name != workflow_name and arguments.get("platform") not in platforms)):
+                    or (not local_intake and name != workflow_name and name not in multi and arguments.get("platform") not in platforms)):
                 return _error("INVALID_INPUT", "参数无效或超出授权平台范围。请按工具说明核对，禁止附加金额或身份信息。")
             if name in OFFLINE:
                 result = transport.execute(name, arguments)
@@ -238,6 +245,9 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
             # The trusted client forwards the transfer directly to Chrome DevTools.
             # Never project customer fields into model-visible content or the audit.
             meta = {"boyiForm": result.pop("_form_transfer")} if name in LOCAL_TRANSFERS else None
+            if name == LOCAL_INTAKE:
+                draft = result.pop("_customer_draft")
+                meta = {"boyiDraft": draft} if draft else None
             payload = {**result, "request_id": trace}
             encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
             outcome = result.get("status", "read")

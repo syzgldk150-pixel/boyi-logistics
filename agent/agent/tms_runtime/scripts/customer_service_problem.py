@@ -188,11 +188,12 @@ def _error_result(code: str, message: str, *, status: str = "failed", platform: 
     }
 
 
-def _extract_rows(payload: Any) -> list[dict[str, Any]]:
+def _row_list(payload: Any) -> list | None:
+    """Preserve the difference between an empty source list and an unknown envelope."""
     if isinstance(payload, list):
-        return [row for row in payload if isinstance(row, dict)]
+        return payload
     if not isinstance(payload, dict):
-        return []
+        return None
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     for candidate in (
         payload.get("rows"),
@@ -205,8 +206,12 @@ def _extract_rows(payload: Any) -> list[dict[str, Any]]:
         data.get("items"),
     ):
         if isinstance(candidate, list):
-            return [row for row in candidate if isinstance(row, dict)]
-    return []
+            return candidate
+    return None
+
+
+def _extract_rows(payload: Any) -> list[dict[str, Any]]:
+    return [row for row in (_row_list(payload) or []) if isinstance(row, dict)]
 
 
 def _extract_declared_total(payload: Any) -> int | None:
@@ -864,6 +869,22 @@ def _ronghui_full_problem_row(session: Any, page_context: dict[str, str], row: d
     return matches[0]
 
 
+def _guard_automatic_reply(platform: str, item: dict, payload: dict, row: dict) -> None:
+    """Only the trusted template connector supplies the snapshot. No marker reaches the carrier."""
+    if payload.get("automatic") is not True:
+        return
+    from shared.automatic_service_rules import REVIEW, automatic_reply_blocked
+
+    if platform == "ronghui":
+        field, kind, bill = "PROBLEM_CAUSE", _first_text(row, "TYPE"), _first_text(row, "BILL_CODE")
+    else:
+        field, kind, bill = "prob_text", _first_text(row, "prob_type", "issue_type"), _first_text(row, "ship_no", "LogisticsId")
+    if (not bill or bill != _clean_text(item.get("waybill_no")) or not kind or kind != payload.get("expected_type")
+            or _clean_text(row.get(field)) != payload.get("expected_text")
+            or automatic_reply_blocked(row, field, payload.get("reply_text"))):
+        raise CustomerServiceProblemError("REPLY_RULE_REJECTED", REVIEW)
+
+
 def _ronghui_reply(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Reply as “收到问题件查询” 保存 does: same checks, the whole row written back, then read back."""
     from shared.problem_reply_rules import (
@@ -883,6 +904,7 @@ def _ronghui_reply(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     if not login_site or not _first_text(user_info, "loginEmpName"):
         raise CustomerServiceProblemError("LOGIN_INFO_MISSING", "融辉账号登录信息不完整，请到业务账号重新登录。")
     row = _ronghui_problem_row(session, item, external_id, waybill_no)
+    _guard_automatic_reply("ronghui", item, payload, row)
     today = dt.datetime.now(SHANGHAI_TZ).date()
     try:
         fields = validate_ronghui_reply(row, login_site, payload, today)
@@ -898,6 +920,7 @@ def _ronghui_reply(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     if blocked:
         raise CustomerServiceProblemError("REPLY_RULE_REJECTED", blocked)
     full_row = _ronghui_full_problem_row(session, page_context, row, external_id)
+    _guard_automatic_reply("ronghui", item, payload, full_row)
     saved = build_ronghui_reply_row(full_row, fields, user_info, dt.datetime.now(SHANGHAI_TZ))
     result = _save_ronghui_tables(session, page_context, build_ronghui_save_tables_envelope("TAB_PROBLEM_UPT", saved))
     _raise_if_source_failed(result, label="融辉回复", code="SOURCE_REPLY_FAILED")
@@ -1384,6 +1407,7 @@ def _yunda_reply(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     payload = _safe_payload(params)
     external_id = _require_external_id(item, platform="yunda")
     detail = _yunda_problem_detail(session, external_id)
+    _guard_automatic_reply("yunda", item, payload, detail)
     try:
         data = validate_yunda_reply(detail, payload)
     except ReplyRuleError as exc:
@@ -1563,12 +1587,14 @@ def _fetch_problem_attachment(session: Any, params: dict[str, Any]) -> dict[str,
     }
 
 
-def _dispatch_action(platform: str, action: str, session: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _dispatch_action(platform: str, action: str, session: Any, params: dict[str, Any], *, before_send=None) -> dict[str, Any]:
+    if before_send is not None and action != "process":
+        raise CustomerServiceProblemError("REPLY_RULE_REJECTED", "操作范围不匹配。")
     if action in {"process", "lookup"}:
         # 原页处理动作（工单、投诉、问题件转发等），规则在 shared/original_page_actions.py。
         from agent.tms_runtime.scripts import original_page_processing
 
-        return original_page_processing.run(platform, action, session, params)
+        return original_page_processing.run(platform, action, session, params, before_send=before_send)
     if platform == "ronghui":
         if action == "query":
             return _ronghui_query(session, params)
@@ -1602,7 +1628,7 @@ def _dispatch_action(platform: str, action: str, session: Any, params: dict[str,
     raise CustomerServiceProblemError("UNSUPPORTED_ACTION", f"不支持的客服问题件动作：{platform}/{action}")
 
 
-def run_once(params: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_once(params: dict[str, Any] | None = None, *, before_send=None) -> dict[str, Any]:
     params = params if isinstance(params, dict) else {}
     platform = _normalize_platform(params.get("platform"))
     action = _clean_text(params.get("action") or "query").lower()
@@ -1612,7 +1638,10 @@ def run_once(params: dict[str, Any] | None = None) -> dict[str, Any]:
         return _error_result("UNSUPPORTED_ACTION", f"不支持的动作：{action}", platform=platform, action=action)
     try:
         session = _build_session(platform, params)
-        result = _dispatch_action(platform, action, session, params)
+        if before_send is None:
+            result = _dispatch_action(platform, action, session, params)
+        else:
+            result = _dispatch_action(platform, action, session, params, before_send=before_send)
         result.update(
             {
                 "platform": platform,

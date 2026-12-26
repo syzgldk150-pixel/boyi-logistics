@@ -7,13 +7,14 @@ from pathlib import Path
 from agent.boyi_mcp import ToolProblem
 from agent.boyi_mcp import transport
 from agent.boyi_mcp.server import run_stdio
-from scripts import boyi_mcp_catalog, boyi_mcp_forms, boyi_mcp_handoff, boyi_mcp_page, tms_page_inventory
+from scripts import boyi_mcp_catalog, boyi_mcp_forms, boyi_mcp_handoff, boyi_mcp_intake, boyi_mcp_page, tms_page_inventory
 
 _DIRECTORY = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp"
 _MENU = _DIRECTORY / "pages.json"
 _DRAFT = next(item for item in transport.TOOLS if item["name"] == "prepare_waybill_draft")
 TOOLS = [
     *boyi_mcp_forms.TOOLS,
+    boyi_mcp_intake.TOOL,
     *boyi_mcp_catalog.TOOLS,
     boyi_mcp_page.TOOL,
     {
@@ -69,6 +70,8 @@ def _lookup(params):
 
 
 def execute(name, params):
+    if name == boyi_mcp_intake.NAME:
+        return boyi_mcp_intake.parse(params)
     if name in {"prepare_form_transfer", "prepare_waybill_lookup"}:
         return boyi_mcp_forms.execute(name, params)
     if name == boyi_mcp_page.NAME:

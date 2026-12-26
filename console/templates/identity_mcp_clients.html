@@ -1,0 +1,109 @@
+{% set platforms = {'ronghui':'融辉', 'yunda':'韵达', 'best':'百世'} %}
+{% set project_titles = {'quote_prices_v2':'三平台报价', 'sync_scan_codes_v2':'融辉发件扫描', 'transport_desk_v2':'运输待办复核'} %}
+{% set binding_states = {
+  'matched':'绑定匹配', 'missing':'未找到实例，请检查是否已卸载或更换实例。',
+  'mismatch':'插件与实例不匹配，请核对授权。', 'unsupported':'插件类型不匹配，需要 Service V2。',
+  'switching':'安装版本或配置尚未生效，请查看自动化发布状态。', 'entrypoint_disabled':'实例未开启后台操作入口。',
+  'disabled':'实例已停用，请核对自动化设置。', 'unconfigured':'实例配置不完整，请核对账号和参数。',
+  'package_changed':'当前安装包不在授权范围内，请核对版本和包摘要。', 'unavailable':'无法读取插件目录，请稍后刷新。'
+} %}
+<section class="panel account-admin-panel" id="identity-mcp" aria-labelledby="identity-mcp-title">
+  <header class="identity-card-head">
+    <h2 id="identity-mcp-title">MCP 客户端{% if mcp_controls and mcp_controls.configured %} <span class="identity-card-count">{{ mcp_controls.clients | length }} 个授权</span>{% endif %}</h2>
+    <form method="get" action="/settings/accounts#identity-mcp"><button class="identity-link-btn" type="submit">刷新列表</button></form>
+  </header>
+  {% if not mcp_controls %}
+    <p class="identity-card-note" role="status">暂时无法读取客户端授权，请稍后刷新。其他账号仍可管理。</p>
+  {% elif not mcp_controls.configured %}
+    <p class="identity-card-note">私网 MCP 入口当前未启用。</p>
+  {% else %}
+  <p class="identity-card-note">停用后会拒绝该客户端的新请求。已提交的操作请查执行记录。同一人员的其他客户端不受影响。</p>
+  <div class="account-table-wrap identity-mcp-list"><table class="account-table identity-access-table identity-mcp-table">
+    <colgroup><col style="width:22%"><col style="width:13%"><col style="width:17%"><col style="width:11%"><col style="width:11%"><col style="width:16%"><col style="width:10%"></colgroup>
+    <thead><tr><th>客户端</th><th>所属人员</th><th>平台</th><th>授权范围</th><th>状态</th><th>到期时间（北京）</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for client in mcp_controls.clients %}
+      {% set person = person_by_account.get(client.account_id) %}
+      {% set state = '已停用' if client.suspended else '已到期' if client.expired else '身份读取失败' if client.identity_error else '已启用' if client.eligible else '身份不可用' %}
+      <tr>
+        <td class="account-identity"><strong title="{{ client.client_id }}">{{ client.client_id }}</strong></td>
+        <td>{{ person.name if person and person.person_id == client.person_id else '未匹配' }}</td>
+        <td>{% for name in client.platforms %}{{ platforms.get(name, '未知') }}{{ '、' if not loop.last }}{% endfor %}</td>
+        {% set issues = client.projects | default([]) | rejectattr('state', 'equalto', 'matched') | list %}
+        <td><button class="identity-link-btn" type="button" data-identity-dialog-open="identity-mcp-tools-{{ client.client_id }}">
+          {{ client.tools | length }} 项工具{% if issues %}<span class="identity-mcp-alert">{{ issues | length }} 个插件待核对</span>{% endif %}
+          <span class="sr-only">查看 {{ client.client_id }} 的工具授权</span>
+        </button></td>
+        <td><span class="identity-status {{ 'identity-status--ok' if state == '已启用' else 'identity-status--warn' if state != '已停用' else '' }}">{{ state }}</span></td>
+        <td class="identity-time">{{ client.expires_at }}</td>
+        <td><div class="account-row-actions">
+          {% if not client.suspended or client.eligible %}
+            <button type="button" data-identity-dialog-open="identity-mcp-change-{{ client.client_id }}" aria-label="{{ '恢复' if client.suspended else '停用' }} {{ client.client_id }}">{{ '恢复' if client.suspended else '停用' }}</button>
+          {% else %}<span class="muted-copy">{{ '已到期' if client.expired else '身份不可用' }}</span>{% endif %}
+        </div></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% if mcp_controls and mcp_controls.configured %}
+{% for client in mcp_controls.clients %}
+<dialog class="identity-dialog" id="identity-mcp-tools-{{ client.client_id }}" aria-labelledby="identity-mcp-tools-title-{{ client.client_id }}">
+  <header class="identity-dialog-head"><h2 id="identity-mcp-tools-title-{{ client.client_id }}">工具授权范围</h2><button class="modal-close" type="button" data-identity-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+  <div class="identity-dialog-body identity-mcp-details" tabindex="0" role="region" aria-label="客户端授权明细">
+    <strong>{{ client.client_id }}</strong>
+    <p>实际可用的工具还受人员权限、插件版本和门店配置限制。资金操作、定价和正式开单由人工处理。</p>
+    {% if client.changed_at %}<p>最近一次启停于 {{ client.changed_at }}（北京时间）</p>{% endif %}
+    {% if client.projects %}
+      <details class="identity-mcp-projects"{% if client.projects | rejectattr('state', 'equalto', 'matched') | list %} open{% endif %}>
+        <summary>插件绑定 · {{ client.projects | length }} 个实例</summary>
+        <ul>
+        {% for project in client.projects %}
+          <li>
+            <strong>{{ project_titles.get(project.plugin, '未知插件') }}</strong> <code>{{ project.instance }}</code>
+            <div class="{{ 'identity-mcp-alert' if project.state != 'matched' else 'muted-copy' }}">{{ binding_states.get(project.state, '绑定状态待核对') }}</div>
+          </li>
+        {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
+    {% if client.tools | length > 8 %}
+      <div class="identity-mcp-search">
+        <input type="search" class="review-input" data-mcp-filter aria-label="搜索已授权工具" placeholder="搜索中文名称或工具名" autocomplete="off" spellcheck="false">
+      </div>
+      <p class="muted-copy" data-mcp-empty role="status" hidden>没有匹配的工具，请换个关键词。</p>
+    {% endif %}
+    {% if client.write_tools is defined %}
+      {% set groups = [('可执行操作', client.write_tools), ('只读检查', client.tools | reject('in', client.write_tools) | list)] %}
+    {% else %}
+      {% set groups = [('权限类型待核实', client.tools)] %}
+    {% endif %}
+    {% for group, names in groups if names %}
+      <section class="identity-mcp-scopes">
+        <h3>{{ group }} <span>{{ names | length }}</span></h3>
+        <ul>{% for name in names %}
+          <li><span>{{ mcp_titles.get(name, '名称待核实') }}</span><code>{{ name }}</code></li>
+        {% endfor %}</ul>
+      </section>
+    {% endfor %}
+  </div>
+</dialog>
+{% if not client.suspended or client.eligible %}
+{% set action = '恢复' if client.suspended else '停用' %}
+<dialog class="identity-dialog identity-dialog--narrow" id="identity-mcp-change-{{ client.client_id }}" aria-labelledby="identity-mcp-change-title-{{ client.client_id }}">
+  <form action="/settings/accounts/mcp-clients" method="post">
+    <header class="identity-dialog-head"><h2 id="identity-mcp-change-title-{{ client.client_id }}">{{ action }} MCP 客户端</h2><button class="modal-close" type="button" data-identity-dialog-close aria-label="关闭"><i data-feather="x"></i></button></header>
+    <div class="identity-dialog-body identity-mcp-details">
+      <strong>{{ client.client_id }}</strong>
+      <p>{{ '恢复后，此客户端可以在原授权范围内继续请求。' if client.suspended else '停用后立即拒绝新请求。已经提交的操作可能仍会完成，请先核对结果再继续。' }}</p>
+      <input type="hidden" name="client_id" value="{{ client.client_id }}">
+      <input type="hidden" name="version" value="{{ client.version }}">
+      <input type="hidden" name="action" value="{{ 'resume' if client.suspended else 'suspend' }}">
+    </div>
+    {{ dialog_foot('确认' ~ action, not client.suspended) }}
+  </form>
+</dialog>
+{% endif %}
+{% endfor %}
+{% endif %}

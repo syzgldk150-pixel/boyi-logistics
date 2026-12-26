@@ -633,6 +633,7 @@ updated: 2026-12-26
 | POST | `/settings/accounts/feishu/123/revoke` | `page.post.identity_binding_update` | - | super_admin | 受控 |
 | POST | `/settings/accounts/feishu/123/update` | `page.post.identity_binding_update` | - | super_admin | 受控 |
 | POST | `/settings/accounts/identities/save` | `page.post.identity_save` | - | super_admin | 受控 |
+| POST | `/settings/accounts/mcp-clients` | `page.post.mcp_client_control` | - | super_admin | 受控 |
 | POST | `/settings/accounts/persons/save` | `page.post.person_save` | - | super_admin | 受控 |
 | POST | `/settings/accounts/wechat/123/revoke` | `page.post.wechat_device_update` | - | super_admin | 受控 |
 | POST | `/settings/accounts/wechat/123/update` | `page.post.wechat_device_update` | - | super_admin | 受控 |

@@ -192,3 +192,86 @@ def test_real_barcodes_and_claimed_evidence_mysql(db, device, monkeypatch):  # n
     with pytest.raises(ToolProblem):
         _call(api.EVIDENCE, **params)
     assert pictures.call_count == 2
+
+
+@pytest.mark.parametrize("case", ["queued", "lost", "funds", "no_permission", "reprint"])
+def test_day_driver_copy_mysql(db, device, monkeypatch, case):  # noqa: F811
+    """Only a requested, verified first copy can leave the day coordinator."""
+    import secrets
+
+    from agent.boyi_mcp import delivery, delivery_desk as board
+    from scripts import boyi_mcp_daily as daily
+    from tests.test_boyi_mcp_batch import _session
+    from tests.test_boyi_mcp_delivery_desk import _PLANNING, _USER, binding
+    from tests.test_boyi_mcp_plugin_bridge import bound_entry
+    from tests.test_boyi_mcp_server import _app
+    from tests.test_boyi_mcp_shipping import REVIEW
+
+    driver = _claimed_with_receipt(db)
+    driver("print", orders=[dict(no=NO, version=2)], requestId=uuid4().hex)
+    if case == "lost":
+        device.log.side_effect = TimeoutError("不可回显")
+    if case in {"funds", "reprint"}:
+        with driver_worker.transaction(db) as cur:
+            if case == "funds":
+                cur.execute("UPDATE driver_tasks SET details=JSON_SET(details,'$.pay',1) WHERE tracking_number=%s", (NO,))
+            else:
+                cur.execute("UPDATE driver_print_jobs SET reprint=1 WHERE tracking_number=%s", (NO,))
+            assert cur.rowcount == 1
+
+    tools = {board.DAY, delivery.INSPECT}
+    if case != "no_permission":
+        tools |= {api.INSPECT, api.PROCESS}
+    key = secrets.token_urlsafe(32)
+    entry = bound_entry(_PLANNING)
+    policy = SimpleNamespace(_plugin_catalog=SimpleNamespace(get=lambda _: entry))
+    app = _app(key, binding=binding(key, tools), plugin_policy=policy, connection_factory=db,
+               invocations=device.kwargs["invocations"])
+    app.state.access = _USER
+
+    async def evaluate(bridge, rows):
+        assert all("driver_print_state" not in row and "waybill_no" not in row for row in rows)
+        return [r["next"] for r in REVIEW(rows)["decisions"]]
+
+    monkeypatch.setattr(board.desk, "decisions", evaluate)
+
+    async def run():
+        async with _session(app, key) as session:
+            params = dict(day=daily._today().isoformat(), platforms=["ronghui"])
+
+            async def copies(execute):
+                data = await daily.run_day(session, **params, actions=["driver_print"] if execute else [])
+                assert "不可回显" not in str(data) and "print_ref" not in str(data)
+                assert next(c for c in data["coverage"] if c["scope"] == "delivery")["status"] == "read"
+                return [e for e in data["operations"] if e["kind"] == "driver_print"]
+
+            before = await copies(False)
+            device.spool.assert_not_called()
+            if case == "no_permission":
+                assert before == []
+                with pytest.raises(ToolProblem):
+                    await copies(True)
+                return
+            assert len(before) == 1 and before[0]["executed"] is False
+            assert before[0]["status"] == ("blocked" if case in {"funds", "reprint"} else "read")
+            [result] = await copies(True)
+            assert result["waybill_no"] == NO and not result["retry_allowed"]
+            assert result["paper_confirmed"] is None
+            assert result["status"] == {"queued": "queued", "lost": "unknown"}.get(case, "blocked")
+            assert result["executed"] is {"queued": True, "lost": None}.get(case, False)
+            from mcp.shared.memory import create_connected_server_and_client_session as connect
+            from scripts import boyi_mcp_assistant as ui
+
+            async with ui.assistant(session) as server, connect(server) as client:
+                receipt = await client.call_tool(ui.CHECK, result["recheck"])
+                assert not receipt.isError and receipt.structuredContent["lookup_only"]
+                assert receipt.structuredContent["status"] == {"queued": "queued", "lost": "unknown"}.get(case, "waiting")
+                assert receipt.structuredContent["paper_confirmed"] is None and "print_ref" not in str(receipt)
+            again = await copies(True)
+            if case == "queued":
+                assert not again
+            else:
+                assert again[0]["status"] == result["status"]
+
+    asyncio.run(run())
+    assert device.spool.call_count == device.log.call_count == int(case in {"queued", "lost"})

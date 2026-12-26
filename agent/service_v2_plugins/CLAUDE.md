@@ -2,6 +2,8 @@
 
 新旧 V2 包经代理调用[主程序 MCP 工具](../../docs/mcp-execution.md)。[页面挂载](../docs/service_v2_developer_tooling.md#为既有页面添加功能)只声明固定页面和宿主视图。仓库复核判断在 `warehouse_tracking_v2/payload/`，不在主程序或设备端重复实现。
 
+[运输待办复核](../../docs/transport_automation.md)只接收脱敏事实，校验顺序后给出建议。不得在插件中保管客户端授权、判断最终资金权限或重试结果不明的提交。自动接单遇原页加收提示时交人工。
+
 新增或拆分插件前先读 [插件与主程序的边界](../docs/plugin_host_boundary.md)：业务规则、文案、默认参数和运行记忆放插件；账号、定时、已有共用动作、外部通道和写后核验留主程序。
 
 自提/分批在预览中返回 `selection_limit`，查询提交完整问题件计划，Host 不保存类型、责任方或问题说明公式。分批数量分类唯一源码为 `split_pending_problem_upload_v2/payload/split_rules.py`，共享构建器将相同字节装入统计和分批两个独立 ZIP；修改此规则需同时升级这两个包。统计提交已分类快照及渲染行，Host 只落库、写表并核验。财务统计查询抓取包 `sync_ronghui_finance_statement_v2` 按月抓取三个账号的统计查询与明细，Host 核对是本次真实返回后原样保存并按结算日发布。冻结 Host 的真实 ZIP 回归见 `tests/test_plugin_business_boundary.py`。

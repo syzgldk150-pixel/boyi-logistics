@@ -380,7 +380,7 @@ def test_production_ports_build_the_original_page_requests():
     assert [(c["platform"], c["action"], c["kind"], c["operation"]) for c in calls] == [
         ("ronghui", "process", "work_order", "respond"), ("yunda", "process", "cssp", "prompt_resp"),
         ("yunda", "process", "cssp", "receive_all")]
-    assert calls[0]["item"]["BILL_CODE"] == "YD100" and calls[0]["payload"] == {"HANDLE_CONTENT": REPLY}
+    assert calls[0]["item"]["BILL_CODE"] == "YD100" and calls[0]["payload"] == {"HANDLE_CONTENT": REPLY, "automatic": True}
     assert calls[1]["payload"] == {"contact": "complainant", "dealContent": REPLY}
 
 

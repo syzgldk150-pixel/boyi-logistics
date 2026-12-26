@@ -48,8 +48,9 @@ from agent.tms_runtime.routes import bind_direct_business_service
 from business_composition import build_business_service
 from agent.orchestration.page_extensions import PageExtensionHost
 from plugin_core_adapters.warehouse import warehouse_status
+from agent.boyi_mcp.client_controls import Controls as MCPClientControls
 from agent.boyi_mcp.http import PrivateMCP, configure as configure_private_mcp
-from plugin_core_adapters.waybill_query import waybill_connection
+from plugin_core_adapters.waybill_query import prepare_waybill_sources, waybill_connection
 from shared.runtime_events import (
     register_account_session_restored,
     register_finance_alert,
@@ -806,7 +807,7 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     core_catalog = runtime.registry
     with release_phase("start_plugins"):
         plugin_runtime, account_manager = await start_plugins(
-            services, runtime, repository, _release_sha(), release=release,
+            services, runtime, repository, _release_sha(), release=release, connection_factory=orchestration_connections,
             notify_wechat=lambda text: _wechat_bot().channel.send_admin_notice(text),
         )
     automation_plugin_runtime = plugin_runtime
@@ -866,8 +867,10 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     ).register(business_service)
     app.state.boyi_mcp = configure_private_mcp(
         host=os.getenv("BOYI_MCP_HOST", ""), clients=os.getenv("BOYI_MCP_CLIENTS", ""),
-        identities=project_policy_service.identity_access, business=business_service,
+        identities=project_policy_service.identity_access, business=business_service, plugin_policy=project_policy_service,
+        client_controls=MCPClientControls(orchestration_connections),
         waybill_connection=waybill_connection, invocations=direct_invocations,
+        day_sources=lambda providers: prepare_waybill_sources(providers, catalog=plugin_runtime.catalog, fresh=True),
         connection_factory=runtime.memory.connection_factory,
         receipt_archive_store=receipt_share_runtime.archive_store if receipt_share_runtime else None,
         label_source_account=os.getenv("BOYI_MCP_LABEL_SOURCE_ACCOUNT", ""),
@@ -2005,6 +2008,28 @@ def _require_console_super_admin_request(request: Request) -> Actor:
             "This action requires a Console super administrator",
         )
     return actor
+
+
+@app.get("/internal/v1/admin/mcp-clients")
+async def internal_mcp_clients(request: Request):
+    _require_console_super_admin_request(request)
+    endpoint = getattr(request.app.state, "boyi_mcp", None)
+    if endpoint is None:
+        return api_success({"configured": False, "clients": []})
+    return api_success(await drain_thread(endpoint.client_controls.overview, endpoint))
+
+
+@app.post("/internal/v1/admin/mcp-clients")
+async def internal_mcp_client_control(request: Request):
+    actor = _require_console_super_admin_request(request)
+    endpoint = getattr(request.app.state, "boyi_mcp", None)
+    if endpoint is None:
+        raise OrchestrationError("INVALID_INPUT", "私网工具入口未启用。")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise OrchestrationError("INVALID_INPUT", "客户端操作格式错误。") from None
+    return api_success(await drain_thread(endpoint.client_controls.change, endpoint, int(actor.actor_id), body))
 
 
 @app.post("/internal/v1/admin/driver-printer/{action}")

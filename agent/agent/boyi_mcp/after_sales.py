@@ -14,6 +14,7 @@ from jsonschema import Draft202012Validator
 
 from agent.boyi_mcp import ToolProblem
 from agent.boyi_mcp.queries import query_failure
+from agent.boyi_mcp.service_categories import CASES, EXCEPTIONS, WORK, _CATEGORIES
 from agent.tms_runtime import monitoring, monitoring_window
 from agent.tms_runtime.direct_execution import call_blocking
 from agent.tracking_number_validation import validate_tracking_number
@@ -24,16 +25,8 @@ from shared.runtime_repositories import WorkflowResourceRepository
 
 PROBLEMS = "query_service_problems"
 DETAIL = "inspect_service_problem"
-CASES = "query_service_cases"
-WORK = "query_service_work_orders"
-EXCEPTIONS = "query_service_exceptions"
 OPERATIONS = frozenset({"customer-service-query", "customer-service-detail"})
 WRITES = frozenset()
-_CATEGORIES = {
-    CASES: {"ronghui": ("complaints_against", "complaints_filed", "appeals"), "yunda": ("arbitrations",)},
-    WORK: {"ronghui": ("work_response", "work_processing"), "yunda": ("work_orders", "work_order_replies")},
-    EXCEPTIONS: {"ronghui": ("problems", "pickups", "orders"), "yunda": ("problems", "transfers")},
-}
 _DIRECTIONS = {
     "ronghui": {"published_to_me": "received", "my_published": "registered"},
     "yunda": {"published_to_me": "query", "my_published": "published"},
@@ -270,7 +263,7 @@ def _item(row, category, args):
             "deadline": _timestamp(row.get("deadline"))}
 
 
-async def _inbox(name, args):
+async def _inbox(name, args, *, project_item=None):
     system, page = args["platform"], args.get("page", 1)
     category = system + ":" + args["category"]
     if name == CASES:
@@ -311,14 +304,17 @@ async def _inbox(name, args):
         _require(len(items) == max(0, min(_PAGE_SIZE, total - offset)))
     projected = [_item(row, category, args) for row in items]
     _require(len({item["item_ref"] for item in projected}) == len(projected))
+    if project_item is not None:
+        projected = [project_item(row, item) for row, item in zip(items, projected)]
     if name != CASES:
         _require(all(item["occurred_at"] for item in projected))
         projected = [item for item in projected if args["date_from"] <= item["occurred_at"][:10] <= args["date_to"]]
-    return {**args, "items": projected, "returned": len(projected), "page": page,
+    return {**args, **({"source_total": total} if project_item is not None else {}),
+            "items": projected, "returned": len(projected), "page": page,
             "has_more_source_pages": offset + _PAGE_SIZE < total, "complete": page == 1 and total <= _PAGE_SIZE}
 
 
-async def execute(name, arguments, *, business, principal, access, connection_factory):
+async def execute(name, arguments, *, business, principal, access, connection_factory, project_item=None):
     if (not allowed(access, name) or not isinstance(principal, dict) or principal.get("actor_type") != "mcp"
             or principal.get("authenticated_by") != "mcp_client" or principal.get("roles") != ["admin"]
             or not re.fullmatch("[1-9][0-9]{0,19}", str(principal.get("actor_id", "")))):
@@ -328,7 +324,8 @@ async def execute(name, arguments, *, business, principal, access, connection_fa
         if name in (PROBLEMS, DETAIL):
             data = await _problems(args, business, principal, connection_factory)
         else:
-            data = await _inbox(name, args)
+            data = (await _inbox(name, args, project_item=project_item) if project_item
+                    else await _inbox(name, args))
         return {"status": "read", "executed": False, **data}
     except _Rejected:
         raise

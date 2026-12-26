@@ -19,7 +19,7 @@ _JOB = """SELECT j.id,j.request_id,j.tracking_number,j.driver_id,j.revision,j.re
     FROM driver_print_jobs j JOIN driver_tasks t ON t.tracking_number=j.tracking_number
     AND t.revision=j.revision AND t.driver_id=j.driver_id
     WHERE j.tracking_number=%s AND j.state<>'cancelled' ORDER BY j.id DESC LIMIT 2"""
-_STATES = frozenset({"waiting", "sending", "queued", "failed", "unknown"})
+STATES = frozenset({"waiting", "sending", "queued", "failed", "unknown"})
 
 
 def _job(cur, number, *, lock=False):
@@ -28,7 +28,7 @@ def _job(cur, number, *, lock=False):
     if not rows:
         return None
     job = rows[0]
-    check(job["tracking_number"] == number and job["state"] in _STATES and job["state"] == job["print_state"])
+    check(job["tracking_number"] == number and job["state"] in STATES and job["state"] == job["print_state"])
     if job["state"] == "waiting" and not job["reprint"]:
         check(len(rows) == 1)
         cur.execute("""SELECT id FROM driver_print_jobs WHERE tracking_number=%s

@@ -26,6 +26,7 @@ class OrchestrationError(RuntimeError):
 
 class ActorType(str, Enum):
     CONSOLE_ADMIN = "console_admin"
+    MCP_CLIENT = "mcp_client"
     FEISHU_USER = "feishu_user"
     SCHEDULER = "scheduler"
     WEBHOOK = "webhook"

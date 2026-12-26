@@ -297,7 +297,7 @@ class RuntimeRepositoryTests(unittest.TestCase):
         migrations = module.discover_migrations(project_root / "agent" / "migrations")
 
         self.assertEqual(
-            [f"{number:03d}" for number in range(1, 139)],
+            [f"{number:03d}" for number in range(1, 142)],
             [version for version, _ in migrations],
         )
         self.assertEqual(
@@ -305,8 +305,9 @@ class RuntimeRepositoryTests(unittest.TestCase):
              "128_finance_delivery_drafts.sql", "129_finance_delivery_adjustments.sql", "130_finance_delivery_date_source.sql",
              "131_driver_manual.sql", "132_driver_pickups.sql", "133_driver_claims.sql", "134_driver_finance.sql",
              "135_driver_problem_reports.sql", "136_driver_route_settings.sql", "137_driver_day_handover.sql",
-             "138_warehouse_events.sql"],
-            [path.name for _, path in migrations[-13:]],
+             "138_warehouse_events.sql", "139_mcp_transport_watches.sql", "140_mcp_client_controls.sql",
+             "141_automatic_service_claims.sql"],
+            [path.name for _, path in migrations[-16:]],
         )
         self.assertEqual(
             ["050_normalize_local_waybill_dates.sql", "051_separate_boyi_waybills.sql", "052_boyi_waybill_receipt_required.sql", "053_problem_write_intents.sql", "054_boyi_waybill_sender_address.sql"],

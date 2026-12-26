@@ -27,6 +27,7 @@ STANDALONE_SERVICE_V2_PLUGIN_IDS = frozenset({
     "r7_vehicle_checkin_v2",
     "sync_ronghui_route_status_v2",
     "warehouse_tracking_v2",
+    "transport_desk_v2",
 })
 # Packages built by ``_shared/build_zip.py`` from ``payload/plugin.py`` and a settings page.
 SHARED_BUILDER_SERVICE_V2_PLUGIN_IDS = frozenset({

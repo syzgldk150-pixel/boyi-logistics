@@ -43,6 +43,7 @@ updated: 2026-12-26
 
 | 插件 ID | 名称 | 管理入口 | 说明文档 |
 |---|---|---|---|
+| `transport_desk_v2` | 运输待办复核 | 后台手动试算，或工作台按已审核的实例和包摘要调用。仅对脱敏事实给出建议 | [运输工作台](../../docs/transport_automation.md) |
 | `warehouse_tracking_v2` | 仓库货物追踪 | 后台“自动化”，启用后进入“监控查询 → 卸车追踪” | [操作与复核](../../docs/warehouse_monitor.md#卸车追踪) |
 | `sync_scan_codes_v2` | 扫描 | 后台“自动化” | [平台手册](../../docs/plugin-platform-v2.md#只读预览与未启用定时)、本目录 `CLAUDE.md`“扫描” |
 | `sync_arrival_stats_v2` | 统计到货数据 | 后台“自动化” | [插件说明](sync_arrival_stats_v2/README.md) |

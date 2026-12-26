@@ -28,7 +28,7 @@ class Service:
     async def auto_reply_plan(self, suggestion_id):
         return {"key": ("isolated-yd", "p0", "received"), "suggestion_id": SID, "template_id": "t",
                 "account_id": "isolated-yd", "platform": "yunda", "waybill_no": "YD0", "status": "待处理",
-                "registered_at": "", "reply_text": REPLY}
+                "registered_at": "", "reply_text": REPLY, "problem_type": "催派", "problem_text": "到哪了"}
 
     async def auto_reply_begin(self, plan, *, status="started"):
         pass
@@ -44,6 +44,7 @@ def test_zip_replies_only_to_the_eligible_problem_and_reads_it_back(tmp_path):
 
     def platform(request):
         assert request["action"] == "reply"
+        assert request["payload"]["automatic"] is True and request["payload"]["expected_text"] == "到哪了"
         replied.append(request["payload"]["reply_text"])
         return {"ok": True, "verified": True}
 

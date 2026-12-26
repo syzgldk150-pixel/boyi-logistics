@@ -483,7 +483,8 @@ class YundaReceiveTests(unittest.TestCase):
     def test_prompt_response_with_complainant_contact_uses_the_detail(self):
         import datetime as dt
 
-        details = [{"complaintId": "C1", "compStatus": 10, "comper": "合成投诉人", "comperPhone": "13800000000"},
+        details = [{"complaintId": "C1", "compStatus": 10, "comper": "合成投诉人", "comperPhone": "13800000000",
+                    "compContent": "请尽快派送"},
                    {"complaintId": "C1", "compStatus": 2}]
         posts = []
 

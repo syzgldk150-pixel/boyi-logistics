@@ -30,6 +30,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping, Sequence
 
+from shared.automatic_service_rules import financial_text, requires_review
 from shared.original_page_attachments import AttachmentError, attachments, ronghui_attachment_rows
 from shared.problem_reply_rules import ronghui_reply_block
 
@@ -781,8 +782,46 @@ TRANSFER_REMARK_MAX = 50
 TRANSFER_IMAGE_SLOTS = (("abnormal_image1", "图片1"), ("abnormal_image2", "图片2"), ("abnormal_image3", "图片3"))
 
 
+def _transfer_additional_charge(row: Mapping[str, Any]) -> bool:
+    return (_text(row.get("Order_Source")) == "690"
+            and ("镇上自提" in _text(row.get("Ext_Field4")) or bool(_text(row.get("Special_Area_Code")))))
+
+
+def automatic_accept_block(platform: str, row: Mapping[str, Any]) -> str:
+    """Final server guard for unattended acceptance. Human forms retain the original confirmation flow."""
+    unknown = "原站接单来源或收费条件不明确，请人工核实。"
+    if platform == "ronghui":
+        if not _text(row.get("ORDER_TYPE")):
+            return unknown
+        manual = order_manual_reason(row)
+        if manual:
+            return manual
+    elif platform == "yunda":
+        source = _text(row.get("Order_Source"))
+        if (not re.fullmatch(r"[0-9]{1,12}", source) or _text(row.get("Replace_Status_Code")) != "0"
+                or not _text(row.get("Order_Id"))
+                or source == "690" and any(not isinstance(row.get(k), str) for k in ("Ext_Field4", "Special_Area_Code"))):
+            return unknown
+        if _transfer_additional_charge(row):
+            return "此调拨件可能有加收，未自动接单，请核对后由人工决定。"
+    else:
+        return unknown
+    for field, value in row.items():
+        key = str(field).replace("_", "").lower()
+        if key in {"remark", "orderremark", "ordertype", "extfield4", "note", "description", "memo"}:
+            if financial_text(_text(value)):
+                return "原站有资金或价格提示，未自动接单，请人工核实。"
+        if key in {"cod", "codamount", "topay", "topayamount", "collectamount", "collectionamount", "agencyfund",
+                   "surcharge", "additionalfee", "insuranceamount", "insuredamount", "payfee", "acceptfee", "infofee"}:
+            if not re.fullmatch(r"0+(?:[.]0+)?", _text(value)):
+                return "原站收费字段非零或不明确，未自动接单，请人工核实。"
+    if requires_review(row):
+        return "原站收费条件或说明需要人工核实，未自动接单。"
+    return ""
+
+
 def transfer_accept_confirm(row: Mapping[str, Any]) -> str:
-    if _text(row.get("Order_Source")) == "690" and ("镇上自提" in _text(row.get("Ext_Field4")) or _text(row.get("Special_Area_Code"))):
+    if _transfer_additional_charge(row):
         return "此单目的地址为“特殊区域/镇上自提/仓库”可能有加收，请核对后联系客户确认。是否确认接单？"
     return "是否确认接单？"
 
@@ -1387,7 +1426,7 @@ def site_search_key(value: Any) -> str:
 
 
 __all__ = [
-    "ARBITRATION_EDIT_FIELDS", "ARBITRATION_GIS_CATEGORY", "ARBITRATION_PICTURE_GROUPS", "arbitration_hidden_ids",
+    "automatic_accept_block", "ARBITRATION_EDIT_FIELDS", "ARBITRATION_GIS_CATEGORY", "ARBITRATION_PICTURE_GROUPS", "arbitration_hidden_ids",
     "arbitration_redeclare_block", "arbitration_redeclare_spec", "arbitration_visible_groups", "validate_arbitration_redeclare",
     "COMPLAINT_FORM_FIELDS", "COMPLAINT_FORM_SUBPAGE", "COMPLAINT_USER_FIELDS", "accused_site_types", "complaint_attachment_rows",
     "complaint_bill_fields", "complaint_edit_block", "complaint_form_spec", "complaint_required_missing", "complaint_save_row",

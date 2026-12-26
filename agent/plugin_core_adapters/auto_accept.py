@@ -44,7 +44,7 @@ def build_production_auto_accept_handler_map(*, cursor_secret: bytes, describe_a
             "platform": descriptor["system"], "account_id": descriptor["account_id"],
             "account_label": descriptor["account_id"], "session_profile": descriptor["session_profile"],
             "action": "process", "kind": ACCEPT_KINDS[descriptor["system"]], "operation": "accept",
-            "item": {"external_id": external_id}, "payload": {},
+            "item": {"external_id": external_id}, "payload": {"automatic": True},
         })
 
     return build_auto_accept_handler_map(

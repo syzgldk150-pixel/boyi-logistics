@@ -4,7 +4,7 @@
 {% block breadcrumb %}系统管理{% endblock %}
 {% block subtitle %}人员、身份与接入账号{% endblock %}
 
-{% block head %}<link rel="stylesheet" href="/static/identity-settings.css?v=20261226-1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/identity-settings.css?v=20261226-2">{% endblock %}
 {% block content %}
 {% include 'identity_management.html' %}
 {% endblock %}
@@ -17,12 +17,38 @@
       button.addEventListener("click", () => {
         const dialog = document.getElementById(button.getAttribute("data-identity-dialog-open") || "");
         if (dialog && typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
-        dialog?.querySelector("input:not([type=hidden]), select")?.focus();
+        dialog?.querySelector("input:not([type=hidden], [data-mcp-filter]), select")?.focus();
       });
     });
     document.querySelectorAll(".identity-dialog").forEach((dialog) => {
       dialog.querySelectorAll("[data-identity-dialog-close]").forEach((button) => button.addEventListener("click", () => dialog.close()));
       dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+    });
+
+    root.querySelectorAll("[data-mcp-filter]").forEach((input) => {
+      const dialog = input.closest("dialog");
+      const groups = dialog.querySelectorAll(".identity-mcp-scopes");
+      const update = () => {
+        const query = input.value.trim().toLowerCase();
+        let matches = 0;
+        for (const group of groups) {
+          let visible = 0;
+          for (const row of group.querySelectorAll("li")) {
+            row.hidden = !row.textContent.toLowerCase().includes(query);
+            if (!row.hidden) visible++;
+          }
+          group.hidden = !visible;
+          group.querySelector("h3 span").textContent = visible;
+          matches += visible;
+        }
+        dialog.querySelector("[data-mcp-empty]").hidden = matches > 0;
+      };
+      input.addEventListener("input", update);
+      dialog.addEventListener("close", () => {
+        input.value = "";
+        update();
+        dialog.querySelector(".identity-dialog-body").scrollTop = 0;
+      });
     });
 
     const menu = root.querySelector("[data-identity-menu]");

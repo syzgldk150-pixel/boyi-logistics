@@ -559,13 +559,16 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
                     return statuses
             return Response()
 
-    def _ronghui_reply(self, payload, *, row=None, statuses=None, after=None, save=None):
+    def _ronghui_reply(self, payload, *, row=None, statuses=None, after=None, save=None, full_changes=None):
         row = dict(self.RH_ROW, **(row or {}))
         full = {key: value for key, value in row.items() if key not in {"IS_SELF_PICK", "PIECE_NUMBER"}}
         full.update(VERSION="7", ROW_ID=1)
+        full.update(full_changes or {})
         captured = {}
 
         def fake_save(session, page_context, envelope):
+            if full_changes:
+                self.fail("自动回复忽略了最后一次读取的变化")
             captured["envelope"] = envelope
             return save or {"success": True, "message": "ok"}
 
@@ -602,6 +605,21 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
             self._ronghui_reply({"reply_text": "已处理", "attachments": self.RH_IMAGES})
         self.assertEqual("REPLY_RULE_REJECTED", ctx.exception.code)
         self.assertIn("不支持回复附件", str(ctx.exception))
+
+    def test_auto_reply_rechecks_the_full_row_and_keeps_connector_fields_local(self):
+        row = {"PROBLEM_CAUSE": "请尽快派送"}
+        payload = {"automatic": True, "expected_type": self.RH_ROW["TYPE"],
+                   "expected_text": row["PROBLEM_CAUSE"], "reply_text": "收到，将核实进度"}
+        result, captured, _ = self._ronghui_reply(payload, row=row)
+        self.assertTrue(result["verified"])
+        saved = captured["envelope"][0]["data"][0]
+        self.assertFalse(set(saved) & {"automatic", "expected_text", "expected_type"})
+        for patch_row in ({"PROBLEM_CAUSE": "明天派送"}, {"TYPE": "理赔申请"}, {"DEDUCT_AMOUNT": "1.00"},
+                          {"BILL_CODE": "B2"}, {"PROBLEM_CAUSE": ""}, {"NOTE": "要求退运费"}):
+            with self.subTest(change=patch_row), self.assertRaises(customer_service_problem.CustomerServiceProblemError) as ctx:
+                self._ronghui_reply(payload, row=row, full_changes=patch_row)
+            self.assertEqual("REPLY_RULE_REJECTED", ctx.exception.code)
+        self.assertTrue(self._ronghui_reply({"reply_text": "正在核对"}, row={"PROBLEM_CAUSE": "请核对运费"})[0]["verified"])
 
     def test_ronghui_reply_follows_the_original_checks(self):
         cases = [
@@ -663,6 +681,27 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
         with patch.object(customer_service_problem, "_yunda_post_json", side_effect=fake_post):
             out = customer_service_problem._yunda_reply(object(), {"item": {"external_id": "YD-1"}, "payload": payload})
         return out, posts
+
+    def test_yunda_automatic_reply_fresh_content_and_bill(self):
+        detail = {"prob_main_id": "YD-1", "prob_status": 1, "prob_type": "催派", "ship_no": "Y1",
+                  "prob_text": "请尽快派送", "reply": []}
+        payload = {"expected_type": "催派", "expected_text": detail["prob_text"], "reply_text": "收到",
+                   "prob_status": "已处理", "automatic": True}
+        params = {"item": {"external_id": "YD-1", "waybill_no": "Y1"}, "payload": payload}
+        for change in ({"prob_text": ""}, {"prob_text": "改派"}, {"prob_type": "理赔"},
+                       {"ship_no": "Y2"}, {"reply": [{"reply_text": "请在今天付清代收货款"}]}):
+            with self.subTest(change=change), patch.object(customer_service_problem, "_yunda_post_json",
+                                                          return_value={**detail, **change}) as post:
+                with self.assertRaises(customer_service_problem.CustomerServiceProblemError) as ctx:
+                    customer_service_problem._yunda_reply(object(), params)
+                self.assertEqual("REPLY_RULE_REJECTED", ctx.exception.code)
+                self.assertEqual(1, post.call_count)
+                self.assertEqual(customer_service_problem.YUNDA_QUERY_DETAIL_URL, post.call_args.args[1])
+        with patch.object(customer_service_problem, "_yunda_post_json", side_effect=[
+            detail, {"info": 1, "msg": "保存成功"}, {**detail, "reply": [{"reply_text": "收到"}]}
+        ]) as post:
+            self.assertTrue(customer_service_problem._yunda_reply(object(), params)["verified"])
+            self.assertFalse(set(post.call_args_list[1].args[2]) & {"automatic", "expected_text", "expected_type"})
 
     def test_yunda_reply_posts_what_the_reply_page_posts(self):
         out, posts = self._yunda_reply({"reply_text": "已联系处理", "prob_status": "已处理"})

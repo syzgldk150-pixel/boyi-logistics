@@ -270,6 +270,7 @@ class Post:
     harness_session_create = PageTool("post", "_handle_harness_session_create")
     identity_binding_update = PageTool("post", "_handle_identity_binding_update", "binding_id", "revoke")
     identity_save = PageTool("post", "_handle_identity_save")
+    mcp_client_control = PageTool("post", "_handle_mcp_client_control")
     knowledge_sources = PageTool("post", "_handle_knowledge_sources", "action", "reminder_id")
     line_haul_company_rename = PageTool("post", "_handle_line_haul_company_rename")
     line_haul_contact_create = PageTool("post", "_handle_line_haul_contact_create")

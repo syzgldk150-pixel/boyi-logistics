@@ -9,6 +9,7 @@ from decimal import Decimal
 from jsonschema import Draft202012Validator
 
 from agent.boyi_mcp import ToolProblem
+from agent.boyi_mcp.quote_results import PROVIDERS as _PROVIDERS, parse_decimal as _decimal
 from agent.tms_runtime.direct_execution import call_blocking
 from shared.automation_project_authorization import AutomationEntrypoint, AutomationProjectInvocation, canonical_sha256
 from shared.identity_permissions import AGENT, CONSOLE, plugin_permission
@@ -16,7 +17,6 @@ from shared.redaction import REDACTED, redact_text
 
 NAME = "read_quote_estimate"
 _NOTICE = "历史试算，不能作为本次开单价格。请查看原记录的报价条件和提醒，系统价格判断和正式开单仅限本人。"
-_PROVIDERS = ("ronghui", "yunda", "best")
 _PLUGIN = "quote_prices_v2"
 _POSITIVE = {"type": "number", "minimum": 0.000001}
 _SCHEMA = {
@@ -53,11 +53,6 @@ def _positive(value):
 def _require(condition):
     if not condition:
         raise ValueError
-
-
-def _decimal(text):
-    _require(isinstance(text, str) and re.fullmatch(r"[0-9]{1,24}(?:\.[0-9]{1,24})?", text))
-    return Decimal(text)
 
 
 def _original_request(record, arguments, request):
@@ -100,9 +95,10 @@ def _items(provider, result):
     return answer
 
 
-def _project(row, actor_id, arguments):
-    _require(row and row["invocation_id"] == arguments["invocation_id"] and row["source"] == "console"
-             and row["actor_id"] == actor_id and row["plugin_id"] == _PLUGIN and row["plugin_version"] == "1.0.12"
+def verified_quote(row, actor_id, arguments, *, source):
+    _require(row and row["invocation_id"] == arguments["invocation_id"] and row["source"] == source
+             and row["actor_id"] == actor_id and row["plugin_id"] == _PLUGIN
+             and (source == "mcp" or (source == "console" and row["plugin_version"] == "1.0.12"))
              and row["status"] == "COMPLETED" and not row.get("error_code") and not row.get("preview_invocation_id")
              and row["operation"] == f"automation.{row['automation_id']}.run")
     invocation = AutomationProjectInvocation.from_mapping(row["invocation_json"])
@@ -125,6 +121,11 @@ def _project(row, actor_id, arguments):
     datetime.fromisoformat(stamp[:-1] + "+00:00")
     request = data["request"]
     _original_request(row["arguments_json"], arguments, request)
+    return stamp, request, data
+
+
+def _project(row, actor_id, arguments):
+    stamp, request, data = verified_quote(row, actor_id, arguments, source="console")
     provider = arguments["platform"]
     quotes = _items(provider, data[provider])
     return {"status": "historical_estimate", "notice": _NOTICE, "platform": provider, "observed_at": stamp,

@@ -23,6 +23,9 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     if path == "/settings/accounts/identities/save":
         Post.identity_save(app, handler)
         return True
+    if path == "/settings/accounts/mcp-clients":
+        Post.mcp_client_control(app, handler)
+        return True
     if path == "/settings/accounts/persons/save":
         Post.person_save(app, handler)
         return True

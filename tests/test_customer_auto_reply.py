@@ -70,6 +70,9 @@ class FakePlatform:
         if self.fail:
             raise RuntimeError("connection reset")
         assert request["payload"]["reply_text"] == REPLY and request["item"]["external_id"] == "p-1"
+        assert request["payload"]["automatic"] is True
+        assert request["payload"]["expected_text"] == PLAN["problem_text"]
+        assert request["payload"]["expected_type"] == PLAN["problem_type"]
         assert request["item"]["registered_at"] == "2026-12-03 10:00"
         return dict(self.result)
 
@@ -99,6 +102,15 @@ def test_reply_is_sent_once_and_confirmed_by_the_platform_read_back():
     assert result["waybill_no"] == "YD1" and result["reply_text"] == REPLY
     assert platform.calls == ["reply"]
     assert service.begun == ["started"] and service.finished == ["confirmed"] and marks == [True]
+
+
+@pytest.mark.parametrize("change", [{"problem_text": ""}, {"problem_type": "罚款"}, {"reply_text": "同意报价"}])
+def test_connector_rechecks_plan_before_marking_or_sending(change):
+    service, platform, marks = FakeService(plan={**PLAN, **change}), FakePlatform(), []
+    with pytest.raises(PluginExecutionError) as refused:
+        _call(_handlers(service, platform)[REPLY_KEY], _context(marks=marks), {"suggestion_id": SID})
+    assert refused.value.code == "AUTO_NOT_ALLOWED"
+    assert service.begun == service.finished == marks == platform.calls == []
 
 
 def test_problem_no_longer_waiting_is_skipped_without_writing():
@@ -328,6 +340,21 @@ def test_authorizing_needs_enough_unchanged_adoptions(stat, blocked):
     else:
         asyncio.run(_service(repo).review_template("t-1", action="authorize", actor_id="a"))
         assert repo.reviews == ["authorize"]
+
+
+@pytest.mark.parametrize("source", [{"problem_text": "催派并减免费用"}, {"problem_type": "赔付"}, {"problem_text": ""},
+                                    {"detail": {"codAmount": "1.00"}}])
+def test_automated_draft_cannot_authorize_financial_or_missing_details(source):
+    repo = Repo(template=TEMPLATE, suggestion=SUGGESTION, problem={**Repo().problem, **source})
+    with pytest.raises(CustomerServiceAIError, match="人工复核"):
+        asyncio.run(_service(repo).auto_reply_plan(SID))
+
+
+def test_automated_template_cannot_offer_price_change():
+    repo = Repo(stats=[STAT], template={**TEMPLATE, "reply_template": "您好，同意减免运费。"})
+    with pytest.raises(CustomerServiceAIError, match="不能自动处理"):
+        asyncio.run(_service(repo).review_template("t-1", action="authorize", actor_id="a"))
+    assert repo.reviews == []
 
 
 def test_plan_is_rebuilt_from_authorized_state_only():

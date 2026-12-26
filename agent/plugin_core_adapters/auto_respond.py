@@ -54,7 +54,7 @@ def build_production_auto_respond_handler_map(*, cursor_secret: bytes, describe_
     def respond(descriptor: Mapping[str, Any], reference: Mapping[str, str], text: str) -> Mapping[str, Any]:
         kind, operation = RESPOND_SPECS[descriptor["system"]]
         if descriptor["system"] == "ronghui":
-            return _process(descriptor, kind, operation, reference, {"HANDLE_CONTENT": text})
+            return _process(descriptor, kind, operation, reference, {"HANDLE_CONTENT": text, "automatic": True})
         # 韵达“立即响应”：外呼人按原页默认用投诉人（主程序按本次读到的详情填姓名电话）
         return _process(descriptor, kind, operation, {"external_id": reference["external_id"]},
                         {"contact": "complainant", "dealContent": text})

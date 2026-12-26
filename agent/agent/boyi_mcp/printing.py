@@ -151,7 +151,7 @@ def queue_first_copy(profile, no, printer, deadline, draw):
 
 
 async def execute(name, arguments, *, invocations, principal, waybill_connection, access,
-                  label_printer_revision="", label_source_account="", client_id=""):
+                  label_printer_revision="", label_source_account="", client_id="", order_ref=None):
     if not allowed(access, name) or not isinstance(principal, dict) or (
         principal.get("actor_type") != "mcp" or principal.get("authenticated_by") != "mcp_client"
         or not re.fullmatch(r"[1-9][0-9]*", str(principal.get("actor_id", "")))
@@ -160,6 +160,8 @@ async def execute(name, arguments, *, invocations, principal, waybill_connection
     if (not isinstance(label_source_account, str) or not label_source_account.strip()
             or label_source_account != label_source_account.strip() or label_source_account == "*"):
         raise ToolProblem("未配置门店客户联的授权来源账号。")
+    if order_ref is not None and (not isinstance(order_ref, str) or not re.fullmatch("[a-f0-9]{64}", order_ref)):
+        raise ToolProblem("打印订单引用不完整。")
     target = _params("inspect_print_label", arguments)
     if target["platform"] != "ronghui":
         raise ToolProblem("该平台未核实首打记录和日志回读，不能自动出纸。")
@@ -172,6 +174,11 @@ async def execute(name, arguments, *, invocations, principal, waybill_connection
         if params["account_id"] != label_source_account:
             raise ToolProblem("运单同步账号不在本门店客户联授权范围。")
         row = await call_blocking(invocations.repository.by_request, key, timeout_sec=10)
+        if row is not None and order_ref is not None:
+            stored = row.get("arguments_json") if isinstance(row, dict) else None
+            if (not isinstance(stored, dict) or stored.get("order_ref") != order_ref
+                    or stored.get("client_id") != client_id or stored.get("requested_by") != str(principal["actor_id"])):
+                return params, _uncertain()
         return params, _receipt(row, target, request_id, label_source_account)
 
     # A missing history read is never permission to execute.
@@ -203,7 +210,7 @@ async def execute(name, arguments, *, invocations, principal, waybill_connection
         await invocations.call_business(
             operation=_OPERATION, source=_SOURCE, actor_id=_DEVICE, request_id=request_id,
             arguments={**params, "requested_by": str(principal["actor_id"]), "client_id": client_id,
-                       "printer_revision": label_printer_revision},
+                       "printer_revision": label_printer_revision, **({"order_ref": order_ref} if order_ref else {})},
             account_ids=(account,),
             resource_keys=(("business", "driver-printer", "station", "admin"),
                            ("business", "driver-print", SETTLEMENT_ACCOUNT_ID, no),

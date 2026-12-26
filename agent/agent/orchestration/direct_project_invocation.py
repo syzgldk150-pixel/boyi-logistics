@@ -9,7 +9,7 @@ from agent.automation_plugins.catalog import project_capability_from_snapshot
 from agent.automation_plugins.execution import PluginExecutionRouter
 from agent.orchestration.automation_project_policy_support import _automation_id, _entrypoint, _request_id, _trusted_context
 from agent.orchestration.automation_project_service_v2 import normalize_contribution_id, resolve_invocation_contract_id, require_active_service_v2_dispatch, validate_service_v2_event_context
-from agent.orchestration.models import OrchestrationError
+from agent.orchestration.models import ActorType, OrchestrationError
 from agent.orchestration.scan_preview_binding import is_scan_preview_project, require_scan_formal_governance
 from agent.orchestration.selection_preview_binding import is_selection_preview_project, selection_preview_contribution
 from agent.tool_registry import validate_schema_instance
@@ -55,15 +55,27 @@ def invoke_direct(service, automation_id: str, *, entrypoint, request_id, actor,
         raise OrchestrationError("INVOCATION_INPUT_INVALID", "直接调用参数包含旧任务身份")
     service._require_release_active()
     source = _entrypoint(entrypoint)
-    service._require_trusted_entrypoint_actor(source, actor)
+    # A private invocation selects a precompiled contribution. It never gains a
+    # Console identity, a policy override or authority to run other projects.
+    private = getattr(actor, "actor_type", None) is ActorType.MCP_CLIENT
+    audit_source = "mcp" if private else source.value
+    if private:
+        from agent.boyi_mcp.plugin_gate import PluginActor
+        if type(actor) is not PluginActor:
+            raise OrchestrationError("MCP_PROJECT_DENIED", "缺少私网项目授权。")
+        actor.check_call(source, automation_id, contribution_id, preview_invocation_id, selected_bill_codes)
+        actor.check_access(service, service._plugin_catalog.require(automation_id))
+    else:
+        service._require_trusted_entrypoint_actor(source, actor)
     context = _trusted_context(source, trusted_context)
     if source is AutomationEntrypoint.EVENTS:
         validate_service_v2_event_context(context, request_id=request_id)
     direct = getattr(service, "direct_invocations", None)
     safe_id, request_id = _automation_id(automation_id), _request_id(request_id)
-    require_project_access(service, actor, safe_id, entrypoint=source.value)
+    if not private:
+        require_project_access(service, actor, safe_id, entrypoint=source.value)
     from agent.automation_plugins.direct_invocation import public_invocation
-    replay = direct.repository.by_request(canonical_sha256([source.value, actor.actor_id, f"automation.{safe_id}.run", idempotency_key or request_id])) if direct is not None else None
+    replay = direct.repository.by_request(canonical_sha256([audit_source, actor.actor_id, f"automation.{safe_id}.run", idempotency_key or request_id])) if direct is not None else None
     if replay is not None:
         if replay["request_id"] != request_id:
             raise OrchestrationError("REQUEST_ID_REUSED", "同一幂等标识不能用于不同请求")
@@ -137,6 +149,9 @@ def invoke_direct(service, automation_id: str, *, entrypoint, request_id, actor,
         contribution_id=target.contribution_id,
         arguments=arguments,
     )
+    if private:
+        actor.check_access(service, entry)
+        actor.check_effect(capability, arguments)
     schema_arguments = {key: value for key, value in arguments.items() if key != "_scan_preview_binding"}
     validate_schema_instance(str(capability["name"]), schema_arguments, capability["input_schema"])
     with service._repository.unit_of_work() as uow:
@@ -154,9 +169,9 @@ def invoke_direct(service, automation_id: str, *, entrypoint, request_id, actor,
         raise OrchestrationError("TOOL_PERMISSION_DENIED", "当前账号没有此插件的读取权限")
     mode = policy.get("mode")
     full_auto = contract.can_full_auto
-    if require_full_auto and not full_auto:
+    if (require_full_auto or (private and write)) and not full_auto:
         raise OrchestrationError("PROJECT_PERMISSION_REQUIRED", "该插件未允许自动执行，请先检查项目权限")
-    explicit_admin = source is AutomationEntrypoint.CONSOLE and (service._is_super_admin(actor) or bool(set(actor.roles).intersection(roles)))
+    explicit_admin = not private and source is AutomationEntrypoint.CONSOLE and (service._is_super_admin(actor) or bool(set(actor.roles).intersection(roles)))
     if write and not (full_auto or explicit_admin):
         raise OrchestrationError("PROJECT_PERMISSION_REQUIRED", "当前账号或插件设置未授权此执行")
     if write and (scan or selection) and preview_invocation_id is not None:
@@ -177,15 +192,20 @@ def invoke_direct(service, automation_id: str, *, entrypoint, request_id, actor,
     invocation = AutomationProjectInvocation(automation_id=safe_id, automation_generation=contract.automation_generation, entrypoint=source, contract_id=target.contract_id, contract_hash=contract.contract_hash, policy_version=int(policy["version"]), project_configuration_version=contract.project_configuration_version, request_id=request_id)
     def admission_guard(uow):
         service._require_release_active()
-        require_project_access(service, actor, safe_id, entrypoint=source.value)
+        if private:
+            actor.check_access(service, entry)
+        else:
+            require_project_access(service, actor, safe_id, entrypoint=source.value)
         current, _ = service._lock_and_compile_contract(uow, entry, expected=contract, require_enabled=True)
         current_policy = uow.automation_projects.get_policy(safe_id, for_update=True)
         if not current_policy or current_policy["version"] != policy["version"] or current_policy["mode"] != mode:
             raise OrchestrationError("PROJECT_INVOCATION_STALE", "执行前插件权限发生变化，请重新触发")
         require_active_service_v2_dispatch(service._contribution_registry, source=source, entry=entry, automation_id=safe_id, generation=current.automation_generation, invocation_contract=target, context=context, expected_event_name=context.get("event_name"))
+        if private:
+            actor.check_reservation(uow, arguments)
     from shared.orchestration_repository_support import IdempotencyConflict
     try:
-        return direct.start(invocation=invocation, capability=capability, arguments=arguments, source=source.value, actor_id=actor.actor_id, request_key=idempotency_key or request_id, preview_invocation_id=preview_invocation_id, admission_guard=admission_guard)
+        return direct.start(invocation=invocation, capability=capability, arguments=arguments, source=audit_source, actor_id=actor.actor_id, request_key=idempotency_key or request_id, preview_invocation_id=preview_invocation_id, admission_guard=admission_guard)
     except IdempotencyConflict as exc:
         code = "SCAN_PREVIEW_ALREADY_CONSUMED" if scan else "SELECTION_PREVIEW_ALREADY_CONSUMED" if selection else "IDEMPOTENCY_CONFLICT"
         raise OrchestrationError(code, "本次请求或候选清单已被使用，请查看原执行结果") from exc

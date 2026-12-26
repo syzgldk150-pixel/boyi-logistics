@@ -62,7 +62,7 @@ def ronghui_send_sync_accounts(catalog) -> tuple[str, ...]:
     return tuple(sorted(accounts))
 
 
-def prepare_waybill_sources(providers, *, catalog=None):
+def prepare_waybill_sources(providers, *, catalog=None, fresh=False):
     """Bind actual configured accounts before network I/O and credential admission.
 
     With a catalog, Ronghui uses every enabled send-order sync account and each
@@ -104,7 +104,7 @@ def prepare_waybill_sources(providers, *, catalog=None):
                 session.close()
 
         return build_reviewed_provider_source(scope=observe(), descriptor=descriptor, verify_scope=observe,
-                                              own_site_only=own_site_only)
+                                              own_site_only=own_site_only, fresh=fresh)
 
     def resolve(provider):
         if provider in failures or provider not in bindings:
@@ -251,7 +251,7 @@ def _stored_scope_rows(scope: WaybillSourceScope, day: date) -> dict[str, dict[s
 
 def build_reviewed_provider_source(*, scope: WaybillSourceScope, descriptor: Mapping[str, Any],
                                    verify_scope: Callable[[], WaybillSourceScope],
-                                   own_site_only: bool = False) -> WaybillQuerySource:
+                                   own_site_only: bool = False, fresh: bool = False) -> WaybillQuerySource:
     """Use the actual reviewed list protocols after fresh scope verification.
 
     The callback checks source ownership and permission coverage, not merely an
@@ -289,7 +289,9 @@ def build_reviewed_provider_source(*, scope: WaybillSourceScope, descriptor: Map
             special, _special_total = yunda.collect_special_line_rows(session, {}, target_date=day, page_size=100, max_pages=100)
             merged = yunda._merge_rows_by_waybill(yunda._with_source(send, yunda.SOURCE_SEND_WAYBILL),
                                                   yunda._with_source(special, yunda.SOURCE_SPECIAL_LINE))
-            normalized = yunda.enrich_records(session, merged, {}, target_date=day, known=_stored_scope_rows(scope, day))
+            # A fresh issue check must not compare against a previously published contact.
+            known = {} if fresh else _stored_scope_rows(scope, day)
+            normalized = yunda.enrich_records(session, merged, {}, target_date=day, known=known)
             records = _console_waybill_records(normalized, target_date=day)
         if len(records) != len(normalized):
             raise ValueError("WAYBILL_SOURCE_NORMALIZATION_LOST_ROWS")

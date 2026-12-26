@@ -1,0 +1,76 @@
+{
+  "account_roles": [],
+  "capabilities": [],
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+  },
+  "contributes": {
+    "console": [
+      {
+        "default_enabled": true,
+        "id": "review",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "packet": {
+              "description": "运输工具提供的脱敏事实清单，手工试算没有执行权限。",
+              "maxLength": 16000,
+              "minLength": 2,
+              "type": "string"
+            }
+          },
+          "required": [
+            "packet"
+          ],
+          "type": "object"
+        },
+        "operation": "review",
+        "service": "plugin.transport_desk_v2.desk@1",
+        "title": "运输待办复核"
+      }
+    ],
+    "events": [],
+    "feishu": [],
+    "harness": [],
+    "scheduler": [],
+    "webhook": []
+  },
+  "description": "按原站和司机凭证归类录单、运输、回单和工单待办，只返回下一步建议。无账号、网络和写入能力。",
+  "host_api": {
+    "maximum_exclusive": "3.0.0",
+    "minimum": "2.0.0"
+  },
+  "name": "运输待办复核",
+  "plugin_id": "transport_desk_v2",
+  "provides": [
+    {
+      "operations": [
+        {
+          "effect": "read",
+          "name": "review"
+        }
+      ],
+      "service": "plugin.transport_desk_v2.desk@1"
+    }
+  ],
+  "requires": [],
+  "resource_roles": [],
+  "runtime": {
+    "entrypoint": "payload/main.py",
+    "kind": "python_subprocess",
+    "mode": "on_demand",
+    "python": "3.10",
+    "requirements_lock": null,
+    "wheelhouse": []
+  },
+  "runtime_model": "service_v2",
+  "schema_version": 2,
+  "storage": {
+    "collections": [],
+    "kv": false
+  },
+  "version": "1.0.0"
+}

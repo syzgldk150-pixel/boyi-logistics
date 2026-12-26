@@ -2276,6 +2276,7 @@ def build_production_host_primitive_handler_map(
     allowed_action_keys: Collection[tuple[str, str]] | None = None,
     capability_authorizer: CapabilityAuthorizer | None = None,
     notify_wechat: Callable[[str], Awaitable[bool]] | None = None,
+    connection_factory=None,
 ) -> dict[tuple[str, str], CoreBrokerHandler]:
     """Return the production-safe handler map available in this release.
 
@@ -2286,6 +2287,14 @@ def build_production_host_primitive_handler_map(
     if not isinstance(cursor_secret, bytes) or len(cursor_secret) < 32:
         raise ValueError("production broker cursor secret must contain at least 32 bytes")
     manager = account_manager or get_account_manager()
+
+    def guarded_service_action(arguments):
+        from agent.automatic_service_claims import submit
+
+        if (arguments.get("platform"), arguments.get("kind"), arguments.get("operation")) == ("yunda", "cssp", "receive_all"):
+            return _customer_action(arguments, account_manager=manager)
+        return submit(connection_factory, arguments, origin="plugin")
+
     authorize_capability = capability_authorizer or authorize_target_capability
     arrival_writes = build_production_arrival_write_ports()
     from plugin_core_adapters.arrival_report import read_arrival_report_publication
@@ -2396,7 +2405,7 @@ def build_production_host_primitive_handler_map(
             build_production_auto_accept_handler_map(
                 cursor_secret=cursor_secret,
                 describe_account=lambda account_id: _describe_active_account(manager, account_id),
-                customer_action=lambda arguments: _customer_action(arguments, account_manager=manager),
+                customer_action=guarded_service_action,
             ),
             frozenset(),
         ),
@@ -2406,7 +2415,7 @@ def build_production_host_primitive_handler_map(
                 cursor_secret=cursor_secret,
                 notify_wechat=notify_wechat,
                 describe_account=lambda account_id: _describe_active_account(manager, account_id),
-                customer_action=lambda arguments: _customer_action(arguments, account_manager=manager),
+                customer_action=guarded_service_action,
             ),
             frozenset(),
         ),

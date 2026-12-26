@@ -45,6 +45,7 @@ from agent.tms_runtime.scripts.customer_service_problem import (
 from agent.tms_runtime.session_validators import looks_like_ronghui_login
 from shared import read_performance as metrics
 from shared.customer_problem_policy import OPEN_PROBLEM_MAX_ROWS, OPERATION_CENTER_SITE, overview_problem_included
+from shared.automatic_pickups import evidence as pickup_evidence
 from shared.original_page_actions import (
     ORDER_PENDING_STATUS, appeal_create_spec, appeal_specs, complaint_against_specs, complaint_form_spec, complaint_filed_specs,
     order_specs, order_status, pickup_specs, problem_forward_spec, work_order_specs,
@@ -672,6 +673,7 @@ def _order_items(account: Account, source: Source) -> list[dict[str, Any]]:
             "occurred_at": latest_activity(times), "status_label": "待接单",
             "waybill_no": _text(row.get("BILL_CODE")), "source_label": _source_label(account, source.title),
             "open_url": HOME, "order_type": _text(row.get("ORDER_TYPE")),
+            "pickup_review": pickup_evidence("ronghui", row),
             "actions": _actions(account.account_id, identifier, row, order_specs(row, account.site)),
         })
     return items

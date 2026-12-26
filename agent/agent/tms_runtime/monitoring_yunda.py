@@ -22,6 +22,7 @@ from agent.tms_runtime import monitoring_window
 from agent.tms_runtime.monitoring_window import RECENT_NOTE, CaseQuery, is_recent, latest_activity
 from shared import read_performance as metrics
 from shared.customer_problem_policy import OPEN_PROBLEM_MAX_ROWS
+from shared.automatic_pickups import evidence as pickup_evidence
 from shared.original_page_actions import (
     arbitration_redeclare_spec, arbitration_specs, cssp_permissions, cssp_receive_specs, cssp_specs, cui_reply_specs, transfer_specs,
 )
@@ -459,6 +460,7 @@ def _transfer_item(row: dict) -> dict[str, Any]:
     lines = [f"{label}：{_text(row.get(key))}" for label, key in fields if _text(row.get(key))]
     return {
         "id": _text(row["Replace_Id"]), "title": "调拨件待接单", "content": "\n".join(lines) or "原系统未提供详情",
+        "pickup_review": pickup_evidence("yunda", row),
         "occurred_at": _text(row.get("Create_Time")), "status_label": _text(row.get("Replace_Status")) or "待接单",
         "waybill_no": _text(row.get("Logistics_Id")), "source_label": "韵达调拨件确认", "open_url": TRANSFER_PAGE,
         "actions": {"platform": "yunda", "account_id": YUNDA_ACCOUNT_ID,

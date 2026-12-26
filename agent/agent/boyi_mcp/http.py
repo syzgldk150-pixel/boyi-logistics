@@ -15,7 +15,7 @@ from starlette.datastructures import Headers
 from starlette.responses import Response
 
 from shared.async_work import drain_thread
-from shared.identity_permissions import AGENT
+from agent.boyi_mcp.client_controls import eligible
 
 _PRIVATE = ipaddress.ip_network("100.64.0.0/10")
 _OPERATIONS = frozenset({"tracking_query", "receipts-query", "waybill-photos", "platform-waybill-print"})
@@ -30,6 +30,7 @@ class Grant:
     tools: frozenset[str]
     platforms: frozenset[str]
     expires: datetime
+    projects: tuple = ()
 
 
 def _selection(items, choices):
@@ -46,7 +47,7 @@ def _unique(pairs):
 
 def parse_grants(raw: str) -> dict[str, Grant]:
     """Consume only injected digests and scope data, never plaintext client secrets."""
-    from agent.boyi_mcp import batch, extended
+    from agent.boyi_mcp import batch, extended, plugin_gate
     from agent.boyi_mcp.server import LIVE, OFFLINE, PLATFORMS, STATION
 
     try:
@@ -56,7 +57,7 @@ def parse_grants(raw: str) -> dict[str, Grant]:
         result = {}
         names = set()
         for item in clients:
-            if set(item) != {"client_id", "peer", "account_id", "person_id", "tools", "platforms",
+            if set(item) - {"projects"} != {"client_id", "peer", "account_id", "person_id", "tools", "platforms",
                              "expires", "sha256"}:
                 raise ValueError
             name, digest, user, person = (item[k] for k in ("client_id", "sha256", "account_id", "person_id"))
@@ -70,7 +71,8 @@ def parse_grants(raw: str) -> dict[str, Grant]:
                 raise ValueError
             chosen = _selection(item["tools"], OFFLINE | LIVE | STATION | batch.NAMES | extended.NAMES)
             platforms = _selection(item["platforms"], PLATFORMS)
-            extended.validate_grant(chosen, platforms)
+            projects = plugin_gate.parse_bindings(item.get("projects", []))
+            extended.validate_grant(chosen, platforms, projects)
             if chosen & STATION and "ronghui" not in platforms:
                 raise ValueError
             if any(not batch.requires(name) <= chosen for name in chosen & batch.NAMES):
@@ -79,7 +81,7 @@ def parse_grants(raw: str) -> dict[str, Grant]:
                 if write in chosen and read not in chosen:
                     raise ValueError
             names.add(name)
-            result[digest] = Grant(name, str(peer), user, person, chosen, platforms, expires)
+            result[digest] = Grant(name, str(peer), user, person, chosen, platforms, expires, projects)
         return result
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         raise ValueError("博益 MCP 客户端授权配置无效。") from None
@@ -94,8 +96,10 @@ class ReadOnlyBusiness:
     async def invoke(self, operation, params, **kwargs):
         permitted = _OPERATIONS
         if self.service_queries:
-            from agent.boyi_mcp.after_sales import OPERATIONS
-            permitted = OPERATIONS
+            from agent.boyi_mcp import after_sales, site_lookup
+            permitted = after_sales.OPERATIONS
+            if operation == site_lookup.OPERATION and site_lookup.permitted(params):
+                permitted = {site_lookup.OPERATION}
         if operation not in permitted:
             raise PermissionError("MCP 只允许指定的运输查询。")
         return await self.service.invoke(operation, params, **kwargs)
@@ -113,12 +117,15 @@ class PrivateEndpoint:
     label_printer_revision: str = ""
     label_source_account: str = ""
     receipt_archive_store: Any = field(default=None, repr=False)
+    plugin_policy: Any = field(default=None, repr=False)
+    day_sources: Any = field(default=None, repr=False)
+    client_controls: Any = field(default=None, repr=False)
 
     async def __call__(self, scope, receive, send):
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
         from mcp.server.transport_security import TransportSecuritySettings
         from agent.boyi_mcp.server import LiveReads, Station, build_server
-        from agent.boyi_mcp import after_sales
+        from agent.boyi_mcp import after_sales, plugin_gate, site_lookup
 
         headers = Headers(scope=scope)
         peer = (scope.get("client") or ("",))[0]
@@ -132,11 +139,10 @@ class PrivateEndpoint:
             return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
 
         async def refresh_access():
-            access = await drain_thread(self.identities.account, grant.account_id)
-            if (grant.expires <= datetime.now(timezone.utc) or not access or not access.active
-                    or access.person_id != grant.person_id or not access.for_channel(AGENT).allows("business.query")):
+            if self.client_controls is not None and not await drain_thread(self.client_controls.permits, grant.client_id):
                 return None
-            return access
+            access = await drain_thread(self.identities.account, grant.account_id)
+            return access if eligible(grant, access) else None
 
         try:
             access = await refresh_access()
@@ -150,12 +156,16 @@ class PrivateEndpoint:
         principal = {"actor_id": str(grant.account_id), "roles": ["admin"],
                      "authenticated_by": "mcp_client", "actor_type": "mcp"}
         case_business = (ReadOnlyBusiness(self.business.service, service_queries=True)
-                         if grant.tools & after_sales.NAMES else None)
-        server = build_server(client_id=grant.client_id, tools=grant.tools, platforms=grant.platforms,
+                         if grant.tools & (after_sales.NAMES | {site_lookup.NAME}) else None)
+        plugins, tools = None, grant.tools
+        if self.plugin_policy and grant.projects:
+            plugins = plugin_gate.Bridge(self.plugin_policy, grant, self.client_controls)
+            tools = await drain_thread(plugins.visible_tools)
+        server = build_server(client_id=grant.client_id, tools=tools, platforms=grant.platforms,
                               live=LiveReads(self.business, principal, self.waybill_connection, refresh_access, case_business),
                               station=Station(access, self.invocations, self.connection_factory,
                                               self.label_printer_revision, self.label_source_account,
-                                              self.receipt_archive_store))
+                                              self.receipt_archive_store, plugins, self.day_sources))
         manager = StreamableHTTPSessionManager(
             server, stateless=True, json_response=True, max_request_body_size=128 * 1024,
             security_settings=TransportSecuritySettings(allowed_hosts=[self.host]),
@@ -169,7 +179,7 @@ class PrivateEndpoint:
 
 def configure(*, host: str, clients: str, identities, business, waybill_connection,
               invocations=None, connection_factory=None, label_printer_revision="", label_source_account="",
-              receipt_archive_store=None):
+              receipt_archive_store=None, plugin_policy=None, day_sources=None, client_controls=None):
     if not host and not clients:
         return None
     try:
@@ -177,7 +187,7 @@ def configure(*, host: str, clients: str, identities, business, waybill_connecti
             raise ValueError
         return PrivateEndpoint(host, parse_grants(clients), identities, ReadOnlyBusiness(business), waybill_connection,
                                invocations, connection_factory, label_printer_revision, label_source_account,
-                               receipt_archive_store)
+                               receipt_archive_store, plugin_policy, day_sources, client_controls)
     except (ImportError, ValueError):
         logging.getLogger(__name__).error("博益 MCP 授权配置或依赖无效，私网入口已关闭。")
         return None

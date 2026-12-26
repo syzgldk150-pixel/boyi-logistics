@@ -59,13 +59,14 @@ def _subpage_context(session: Any, parent: dict[str, str], title: str) -> dict[s
     return found[0]
 
 
-def _find(session: Any, context: dict[str, str], call_id: str, data: dict[str, Any], *, paged: bool = False) -> list[dict[str, Any]]:
+def _find(session: Any, context: dict[str, str], call_id: str, data: dict[str, Any], *,
+          paged: bool = False, include_total: bool = False) -> Any:
     response = session.post(f"{O}/dataQuery/{'findPageByCallId' if paged else 'findAllByCallId'}", params={"id": call_id},
                             data=data, headers=base._ronghui_headers(context, content_type="application/x-www-form-urlencoded; charset=UTF-8"),
                             timeout=base.RONGHUI_QUERY_TIMEOUT_SECONDS)
     payload = base._response_json(response, label="融辉查询")
     base._raise_if_source_failed(payload, label="融辉查询")
-    return payload if isinstance(payload, list) else base._extract_rows(payload)
+    return payload if include_total or isinstance(payload, list) else base._extract_rows(payload)
 
 
 def _save(session: Any, context: dict[str, str], tables: list[tuple[str, list[dict[str, Any]]]], label: str) -> dict[str, Any]:
@@ -156,7 +157,8 @@ def _verify_work_order(session: Any, parent: dict[str, str], item: dict[str, Any
                           f"融辉工单已提交。{state_note}。{detail_note}。请到原页核对，不要重复提交。")
 
 
-def _work_order_process(session: Any, operation: str, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+def _work_order_process(session: Any, operation: str, item: dict[str, Any], payload: dict[str, Any], *,
+                        before_save=None) -> dict[str, Any]:
     from shared.original_page_actions import (
         ActionRuleError, DATE_FORMAT, WORK_SUBPAGE_APPEAL, WORK_SUBPAGE_FOLLOW, validate_work_order,
         work_order_detail_guid, work_order_tables,
@@ -170,6 +172,11 @@ def _work_order_process(session: Any, operation: str, item: dict[str, Any], payl
     row, same_bill = _work_order(session, parent, item, code)
     response_count, type_rows, now_value = 0, [], None
     if operation == "respond":
+        if payload.get("automatic") is True:
+            from shared.automatic_service_rules import REVIEW, automatic_reply_blocked
+
+            if automatic_reply_blocked(row, "WORK_CONTENT", payload.get("HANDLE_CONTENT")):
+                raise ProcessingError("REPLY_RULE_REJECTED", REVIEW)
         response_count = len(_find(session, parent, "FIND_TAB_WORK_ORDER_DETAILS", {"WORK_ORDER_CODE": code, "HANDLE_STATE": 2}))
     if operation == "appeal":
         type_rows = _find(session, parent, "FIND_TAB_WORK_ORDER_TYPE", {"WORK_TYPE": _text(row.get("WORK_TYPE")),
@@ -187,6 +194,9 @@ def _work_order_process(session: Any, operation: str, item: dict[str, Any], payl
     now = dt.datetime.now(dt.timezone.utc)
     guid = work_order_detail_guid(now, _text(user_info.get("loginSiteCode")))
     tables = work_order_tables(operation, row, fields, user_info, server_now, guid, now.astimezone(base.SHANGHAI_TZ))
+    # Optional host-side final condition. Never sourced from an original-page request.
+    if before_save is not None:
+        before_save(row, user_info, server_now, response_count)
     result = _save(session, dialog, tables, "融辉工单")
     _verify_work_order(session, parent, item, code, operation, row, guid)
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": code}
@@ -218,9 +228,23 @@ def _problem_mark_seen(session: Any, item: dict[str, Any], payload: dict[str, An
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": _text(item.get("external_id"))}
 
 
-def _sites(session: Any, context: dict[str, str], key: str) -> list[dict[str, Any]]:
-    rows = _find(session, context, "FIND_SITE_ALL_COMBOBOX", {"key": key, "pageIndex": 0, "pageSize": 20}, paged=True)
-    return [{"SITE_CODE": _text(row.get("SITE_CODE")), "SITE_NAME": _text(row.get("SITE_NAME"))} for row in rows[:20]]
+def _site_page(payload: Any, code: str, name: str) -> dict[str, Any]:
+    base._raise_if_source_failed(payload, label="网点查询")
+    rows = base._row_list(payload)
+    total = base._extract_declared_total(payload)
+    if (not isinstance(rows, list) or any(not isinstance(r, dict) or not _text(r.get(code)) or
+                                          not _text(r.get(name)) for r in rows)
+            or total is not None and len(rows) != min(total, 20)
+            or isinstance(payload, dict) and (payload.get("error") or payload.get("ok") is False)):
+        raise ProcessingError("INVALID_RESPONSE", "网点查询未返回可核对的列表。")
+    return {"ok": True, "sites": [{"SITE_CODE": _text(r[code]), "SITE_NAME": _text(r[name])} for r in rows[:20]],
+            "source_total": total, "complete": total is not None and len(rows) == total}
+
+
+def _ronghui_site_page(session: Any, context: dict[str, str], key: str) -> dict[str, Any]:
+    payload = _find(session, context, "FIND_SITE_ALL_COMBOBOX", {"key": key, "pageIndex": 0, "pageSize": 20},
+                    paged=True, include_total=True)
+    return _site_page(payload, "SITE_CODE", "SITE_NAME")
 
 
 def _problem_forward(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -232,7 +256,7 @@ def _problem_forward(session: Any, item: dict[str, Any], payload: dict[str, Any]
     code = _text(payload.get("site_code"))
     try:
         site = validate_problem_forward(row, _text(user_info.get("loginSiteName")), payload,
-                                        _sites(session, context, code) if code else [])
+                                        _ronghui_site_page(session, context, code)["sites"] if code else [])
     except ActionRuleError as exc:
         raise _rule(exc) from None
     result = _save(session, context, [("TAB_PROBLEM_UPT", [problem_forward_row(row, site)])], "融辉问题件转发")
@@ -258,7 +282,7 @@ def _site_search(session: Any, item: dict[str, Any], payload: dict[str, Any]) ->
         key = site_search_key(payload.get("key"))
     except ActionRuleError as exc:
         raise _rule(exc) from None
-    return {"ok": True, "sites": _sites(session, base._resolve_ronghui_page_context(session, PROBLEM_MENU), key)}
+    return _ronghui_site_page(session, base._resolve_ronghui_page_context(session, PROBLEM_MENU), key)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -809,8 +833,10 @@ def _order_row(session: Any, context: dict[str, str], user_info: dict[str, Any],
     return matches[0] if matches else None
 
 
-def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    from shared.original_page_actions import ORDER_ACCEPTED_STATUS, order_accept_block, order_accept_row, order_status
+def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any], *, before_send=None) -> dict[str, Any]:
+    from shared.original_page_actions import (
+        ORDER_ACCEPTED_STATUS, automatic_accept_block, order_accept_block, order_accept_row, order_status,
+    )
 
     order_id = _text(item.get("external_id"))
     user_info = _user_info(session)
@@ -819,12 +845,18 @@ def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any]) -
     if row is None:
         raise ProcessingError("PROBLEM_NOT_FOUND", "原系统找不到这张订单，请刷新后重试。")
     blocked = order_accept_block(row, _text(user_info.get("loginSiteName")))
+    if not blocked and payload.get("automatic") is True:
+        blocked = automatic_accept_block("ronghui", row)
     if blocked:
         raise ProcessingError("REPLY_RULE_REJECTED", blocked)
+    if before_send is not None:
+        before_send(row)
     result = _save(session, context, [("TAB_UNITE_ORDERS_UPT", [order_accept_row(row, user_info, _page_now())])],
                    "融辉订单接单")
     after = _order_row(session, context, user_info, order_id)
-    if after is None or order_status(after) != ORDER_ACCEPTED_STATUS:
+    if (after is None or order_status(after) != ORDER_ACCEPTED_STATUS
+            or payload.get("automatic") is True and any(_text(row.get(k)) != _text(after.get(k))
+                for k in ("TX_LOGISTIC_ID", "ORDER_TYPE", "PREPARE_SITE", "CREATE_DATE"))):
         raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "接单已提交，但读回的订单状态不是待揽收，请到原系统核对，不要重复接单。")
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": order_id}
 
@@ -927,13 +959,17 @@ def _cssp_history_size(session: Any, complaint_id: str) -> int:
     return 0
 
 
-def _cssp_process(session: Any, operation: str, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+def _cssp_process(session: Any, operation: str, item: dict[str, Any], payload: dict[str, Any], *, before_send=None) -> dict[str, Any]:
     from shared.original_page_actions import CSSP_OPERATIONS, ActionRuleError, validate_cssp
 
     complaint_id = _text(item.get("external_id"))
     detail = _cssp_detail(session, complaint_id)
     auto_prompt = operation == "prompt_resp" and payload.get("contact") == "complainant"
     if auto_prompt:
+        from shared.automatic_service_rules import REVIEW, automatic_reply_blocked
+
+        if automatic_reply_blocked(detail, "compContent", payload.get("dealContent")):
+            raise ProcessingError("REPLY_RULE_REJECTED", REVIEW)
         # 工单自动响应（2026-12-04）：外呼人按原页默认——身份“投诉人”，姓名电话取本次读到的详情。
         payload = {"putboundIdentity": "投诉人", "customerName": _text(detail.get("comper")),
                    "callNumber": _text(detail.get("comperPhone")), "dealContent": payload.get("dealContent")}
@@ -944,6 +980,8 @@ def _cssp_process(session: Any, operation: str, item: dict[str, Any], payload: d
     params = {**fields["params"], "complaintId": complaint_id}
     endpoint = CSSP_OPERATIONS[operation][1]
     if auto_prompt:
+        if before_send is not None:
+            before_send(detail)
         # 只有同一工单变为“已响应”才通知。写后登录失效或详情消失不能归为尚未写入。
         try:
             result = _cssp(session, "post", endpoint, params=params)
@@ -1185,7 +1223,9 @@ def _transfer_rows(session: Any, status: str) -> list[dict[str, Any]]:
 
 def _transfer_row(session: Any, replace_id: str, status: str = "0") -> dict[str, Any] | None:
     matches = [row for row in _transfer_rows(session, status) if _text(row.get("Replace_Id")) == replace_id]
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) > 1:
+        raise ProcessingError("INVALID_RESPONSE", "同一调拨单返回多条记录，请到原站核对。")
+    return matches[0] if matches else None
 
 
 def _transfer_ok(result: Any, label: str) -> None:
@@ -1194,22 +1234,35 @@ def _transfer_ok(result: Any, label: str) -> None:
         raise ProcessingError("SOURCE_WRITE_FAILED", f"{label}失败：{message or '原系统拒绝'}")
 
 
-def _transfer_accept(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+def _transfer_accept(session: Any, item: dict[str, Any], payload: dict[str, Any], *, before_send=None) -> dict[str, Any]:
+    from shared.original_page_actions import automatic_accept_block
+
     replace_id = _text(item.get("external_id"))
-    if _transfer_row(session, replace_id) is None:
+    current = _transfer_row(session, replace_id)
+    if current is None:
         raise ProcessingError("PROBLEM_NOT_FOUND", "这条调拨件已不在待接单列表，请刷新后查看。")
+    if payload.get("automatic") is True:
+        blocked = automatic_accept_block("yunda", current)
+        if blocked:
+            raise ProcessingError("REPLY_RULE_REJECTED", blocked)
+    if before_send is not None:
+        before_send(current)
     result = _inms(session, f"{TRANSFER_ROOT}/accept.html", data={"Replace_Id[]": [replace_id]})
     _transfer_ok(result, "调拨件接单")
     if _transfer_row(session, replace_id) is not None:
         raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "接单已提交，但这条调拨件仍是待接单，请到原系统核对。")
+    if payload.get("automatic") is True:
+        accepted = _transfer_row(session, replace_id, "1")
+        if (not accepted or _text(accepted.get("Replace_Status_Code")) != "1"
+                or any(_text(accepted.get(k)) != _text(current.get(k))
+                       for k in ("Replace_Id", "Order_Id", "Order_Source", "Replace_Site_Name", "Create_Time"))):
+            raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "接单已提交，未核实同一调拨件的已接单记录，禁止重复提交。")
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": replace_id}
 
 
-def _yunda_sites(session: Any, keyword: str) -> list[dict[str, str]]:
+def _yunda_site_page(session: Any, keyword: str) -> dict[str, Any]:
     payload = _inms(session, YUNDA_SITE_URL, data={"keyword": keyword, "page": 1, "rows": 20})
-    rows = payload.get("rows") if isinstance(payload, dict) else None
-    return [{"SITE_CODE": _text(row.get("org_id")), "SITE_NAME": _text(row.get("org_name"))}
-            for row in (rows or []) if isinstance(row, dict)][:20]
+    return _site_page(payload, "org_id", "org_name")
 
 
 def _yunda_site_search(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -1219,7 +1272,7 @@ def _yunda_site_search(session: Any, item: dict[str, Any], payload: dict[str, An
         key = site_search_key(payload.get("key"))
     except ActionRuleError as exc:
         raise _rule(exc) from None
-    return {"ok": True, "sites": _yunda_sites(session, key)}
+    return _yunda_site_page(session, key)
 
 
 def _transfer_transfer(session: Any, item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -1605,14 +1658,25 @@ LOOKUP: dict[tuple[str, str, str], Handler] = {
 }
 
 
-def run(platform: str, action: str, session: Any, params: dict[str, Any]) -> dict[str, Any]:
+def run(platform: str, action: str, session: Any, params: dict[str, Any], *, before_send=None) -> dict[str, Any]:
     payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
     item = params.get("item") if isinstance(params.get("item"), dict) else {}
     key = (platform, _text(params.get("kind")), _text(params.get("operation")))
     handler = (PROCESS if action == "process" else LOOKUP).get(key)
     if handler is None:
         raise ProcessingError("UNSUPPORTED_ACTION", f"不支持的处理动作：{'/'.join(key)}")
-    result = handler(session, item, payload)
+    if before_send is None:
+        result = handler(session, item, payload)
+    elif action != "process" or payload.get("automatic") is not True:
+        raise ProcessingError("REPLY_RULE_REJECTED", "不支持此自动操作。")
+    elif key in {("ronghui", "order", "accept"), ("yunda", "transfer", "accept")}:
+        result = handler(session, item, payload, before_send=before_send)
+    elif key == ("ronghui", "work_order", "respond"):
+        result = _work_order_process(session, key[2], item, payload, before_save=lambda row, *_: before_send(row))
+    elif key == ("yunda", "cssp", "prompt_resp") and payload.get("contact") == "complainant":
+        result = _cssp_process(session, key[2], item, payload, before_send=before_send)
+    else:
+        raise ProcessingError("REPLY_RULE_REJECTED", "不支持此自动操作。")
     json.dumps(result, ensure_ascii=False)  # results must stay plain JSON
     return result
 

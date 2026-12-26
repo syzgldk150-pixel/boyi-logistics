@@ -5,8 +5,10 @@ import re
 from http import HTTPStatus
 
 from console.app_support import current_admin_user
+from console.services.mcp_client_tools import TITLES as MCP_TITLES
 from shared.identity_permissions import AGENT_CAPABILITIES, CONSOLE_MODULES
 
+_MCP_CONTROLS = "/internal/v1/admin/mcp-clients"
 WECHAT_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -44,14 +46,38 @@ class IdentitiesServiceMixin:
             return
         identities = self.repository.identities
         persons = identities.list_persons()
+        response = self._agent_request("GET", _MCP_CONTROLS, timeout=4)
+        controls = response.get("data") if response.get("ok") else None
+        if (not isinstance(controls, dict) or type(controls.get("configured")) is not bool
+                or not isinstance(controls.get("clients"), list)):
+            controls = None
         self._send_html(handler, self.template_env.get_template("admin_accounts.html").render(
             app_title=self.settings.app_title, users=self.repository.list_admin_users(),
             is_super_admin=True, identity_roles=identities.list_roles(),
             feishu_bindings=identities.list_bindings(), console_modules=CONSOLE_MODULES, agent_capabilities=AGENT_CAPABILITIES, persons=persons,
             wechat_devices=self.repository.wechat_devices.list_devices(),
-            binding_challenge=binding_challenge,
+            binding_challenge=binding_challenge, mcp_controls=controls, mcp_titles=MCP_TITLES,
             message=query.get("message", [""])[0], message_kind=query.get("kind", ["info"])[0],
         ))
+
+    def _handle_mcp_client_control(self, handler):
+        if not self._identity_form_allowed(handler):
+            return
+        values = self._parse_urlencoded_form(handler)
+        action = values.get("action")
+        if (set(values) != {"version", "client_id", "action"} or action not in {"suspend", "resume"}
+                or not re.fullmatch("[a-z][a-z0-9_-]{0,39}", values["client_id"])
+                or not re.fullmatch("[a-f0-9]{64}", values["version"])):
+            self._send_text(handler, HTTPStatus.BAD_REQUEST, "客户端操作无效，请刷新后重试。")
+            return
+        result = self._agent_request("POST", _MCP_CONTROLS, payload=values, timeout=8)
+        changed = result.get("data") if result.get("ok") else None
+        if (not isinstance(changed, dict) or changed.get("client_id") != values["client_id"]
+                or changed.get("suspended") is not (action == "suspend")):
+            self._redirect_with_message(handler, "/settings/accounts", "未确认客户端变更，请刷新列表后核对。", "warning")
+            return
+        state = "已停用" if action == "suspend" else "已恢复"
+        self._redirect_with_message(handler, "/settings/accounts", f"MCP 客户端 {values['client_id']} {state}。", "success")
 
     def _handle_identity_save(self, handler):
         if not self._identity_form_allowed(handler):

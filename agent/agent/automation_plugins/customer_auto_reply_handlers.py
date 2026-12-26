@@ -35,6 +35,7 @@ from typing import Any, Callable, Mapping
 from agent.automation_plugins.core_adapter import CoreBrokerInvocationContext
 from agent.automation_plugins.errors import PluginExecutionError
 from agent.connector_namespaces import CUSTOMER_AUTO_REPLY_TOOL
+from shared.automatic_service_rules import automatic_reply_blocked
 
 ROLE = "customer_service_source"
 CANDIDATES_KEY = ("projection.invoke", "customer_auto_reply.candidates")
@@ -178,7 +179,8 @@ class _Handlers:
                 "item": {"platform": plan["platform"], "external_id": key[1], "source_direction": key[2],
                          "waybill_no": plan["waybill_no"], "status": plan["status"],
                          "registered_at": plan.get("registered_at") or ""},
-                "payload": {"reply_text": plan["reply_text"], "prob_status": "已处理", "old_prob_status": plan["status"]},
+                "payload": {"reply_text": plan["reply_text"], "prob_status": "已处理", "old_prob_status": plan["status"],
+                            "automatic": True, "expected_text": plan["problem_text"], "expected_type": plan["problem_type"]},
             })
 
         async def run() -> Mapping[str, Any]:
@@ -198,6 +200,9 @@ class _Handlers:
             if (not isinstance(descriptor, Mapping) or str(descriptor.get("account_id") or "") != plan["account_id"]
                     or str(descriptor.get("system") or "").lower() != plan["platform"]):
                 raise _error("account binding changed", "BROKER_ACCOUNT_MISMATCH")
+            detail = {"problem_text": plan.get("problem_text"), "problem_type": plan.get("problem_type")}
+            if not detail["problem_type"] or automatic_reply_blocked(detail, "problem_text", plan.get("reply_text")):
+                raise _error("automatic reply requires manual review", "AUTO_NOT_ALLOWED")
             await service.auto_reply_begin(plan)  # one automatic reply per problem, claimed before sending
             if context.mark_write_started is not None:
                 context.mark_write_started()

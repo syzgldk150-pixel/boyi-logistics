@@ -29,6 +29,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence
 from agent import customer_advice_reuse as reuse
 from agent.ai_tasks import AITaskGateway
 from shared.ai_tasks import AITaskError, AITaskSpec
+from shared.automatic_service_rules import REVIEW, automatic_reply_blocked, financial_text
 from shared.customer_service_ai import (
     AUTO_MIN_ADOPTION,
     AUTO_MIN_CONFIDENCE,
@@ -548,6 +549,8 @@ class CustomerServiceAIService:
             return "模板需处于使用中"
         if template.get("locked") or (stat and stat.get("locked")):
             return "涉及赔付或责任认定的问题不能自动处理"
+        if financial_text(str(template.get("reply_template") or "")):
+            return "模板含资金、价格或责任认定内容，不能自动处理"
         shown = int((stat or {}).get("adopted", 0)) + int((stat or {}).get("edited", 0))
         if shown < AUTO_MIN_SHOWN:
             return f"近 30 天 AI 草稿需至少使用 {AUTO_MIN_SHOWN} 次，当前 {shown} 次"
@@ -622,6 +625,8 @@ class CustomerServiceAIService:
             reason = "这类问题没有已授权自动处理且被采用的模板"
         elif not advice.get("reply"):
             reason = "AI 没有起草回复"
+        elif financial_text(str(advice["reply"])):
+            reason = REVIEW
         elif Decimal(advice["confidence"]) < AUTO_MIN_CONFIDENCE:
             reason = f"AI 把握 {advice['confidence']} 低于 {AUTO_MIN_CONFIDENCE}"
         return {"suggestion_id": advice["suggestion_id"], "eligible": not reason, "reason": reason,
@@ -646,6 +651,8 @@ class CustomerServiceAIService:
         problem = await self._problem(ref, fresh=True)
         if not problem_needs_reply(problem):
             raise CustomerServiceAIError("AUTO_NOT_NEEDED", "这条问题件已不需要回复。")
+        if automatic_reply_blocked(problem, "problem_text", suggestion["reply_text"]):
+            raise CustomerServiceAIError("AUTO_NOT_ALLOWED", REVIEW)
         key = _key(problem)
         latest = await asyncio.to_thread(self._repository.latest_advice, (problem["platform"], *key))
         if not self._matches_active_model(latest) or latest["suggestion_id"] != suggestion_id:
