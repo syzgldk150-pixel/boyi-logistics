@@ -6,9 +6,9 @@
 {% block subtitle %}财务模块 · {{ station }}派件：融辉结算给网点的钱与应付派送款{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/driver_claims.css?v=20261217-claims3">
 <link rel="stylesheet" href="/static/delivery_manual.css?v=20261217-driver3">
-<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261226-details2">
+<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261227-bills">
 <link rel="stylesheet" href="/static/delivery_draft_search.css?v=20261219-1">
-<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261221-draft">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_bills.css?v=20261227-review">{% endblock %}
 
 {% block content %}
 {# 派件账单（2026-11-24）：日期查询按首次到货筛选，按单号查询也可核对未进到货表的融辉派费。
@@ -16,6 +16,24 @@
    2026-11-26：增值费、其他收入取融辉结算明细；配送方式为自提等的单不算派送费。 #}
 <section class="pb db" data-delivery-bills data-can-manage="{{ 'true' if can_manage else 'false' }}"
   data-super-admin="{{ 'true' if is_super_admin else 'false' }}" data-max-span="{{ max_span_days }}">
+
+
+  <form class="pb-card pb-filters" data-db-filters novalidate>
+    <span class="db-station">{{ station }}</span>
+    <label class="pb-field db-arrival"><span class="db-arrival-label">到货表日期</span> <input type="date" aria-label="到货表开始日期" data-db-start data-date-range-end="[data-db-end]" data-date-max-span="{{ max_span_days }}"><input type="date" data-db-end></label>
+    <button type="button" class="ghost-btn db-codes-btn" data-db-open-codes>批量单号</button>
+    <a class="ghost-btn db-codes-btn" aria-label="手机扫码分单" href="/modules/finance/delivery-bills/scan">扫码分单</a>
+    <button type="submit" class="primary-btn pb-filters__go" data-db-query>查询</button>
+    <button type="button" class="ghost-btn" data-db-open-drivers>司机结算</button>
+    <details class="db-optional">
+      <summary data-db-more>更多操作</summary>
+      <div class="db-tools">
+      {% if can_manage %}<button type="button" class="ghost-btn" data-db-open-claims>费用申请</button>{% endif %}
+      <a class="ghost-btn" href="/modules/finance#pickups">接货及其他费用</a>
+      <a class="ghost-btn" href="/modules/finance?driver_view=profit#imports">派件毛利</a>
+      <button type="button" class="ghost-btn" data-db-open-rules>派送费规则</button>
+      {% if is_super_admin %}<button type="button" class="ghost-btn" data-db-open-settings>设置</button>{% endif %}
+      </div>
   <nav class="pb-modules" aria-label="财务模块">
     <a class="pb-modules__item" href="/modules/finance">财务账簿</a>
     <a class="pb-modules__item" href="/modules/finance/ronghui-bills">融辉对账单</a>
@@ -23,21 +41,7 @@
     <a class="pb-modules__item" href="/modules/finance/xinxiang">新湘对账</a>
     <a class="pb-modules__item" href="/modules/finance/delivery-bills" aria-current="page">派件账单</a>
   </nav>
-
-  <form class="pb-card pb-filters" data-db-filters novalidate>
-    <label class="pb-field">网点 <select disabled><option>{{ station }}</option></select></label>
-    <label class="pb-field">到货表日期 <input type="date" data-db-start data-date-range-end="[data-db-end]" data-date-max-span="{{ max_span_days }}"><input type="date" data-db-end></label>
-    <button type="button" class="ghost-btn db-codes-btn" data-db-open-codes>批量单号</button>
-    <a class="ghost-btn db-codes-btn" href="/modules/finance/delivery-bills/scan">手机扫码分单</a>
-    <button type="submit" class="primary-btn pb-filters__go" data-db-query>查询</button>
-    <div class="db-tools">
-      <button type="button" class="ghost-btn" data-db-open-drivers>司机结算</button>
-      {% if can_manage %}<button type="button" class="ghost-btn" data-db-open-claims>费用申请</button>{% endif %}
-      <a class="ghost-btn" href="/modules/finance#pickups">接货及其他费用</a>
-      <a class="ghost-btn" href="/modules/finance?driver_view=profit#imports">派件毛利</a>
-      <button type="button" class="ghost-btn" data-db-open-rules>派送费规则</button>
-      {% if is_super_admin %}<button type="button" class="ghost-btn" data-db-open-settings>设置</button>{% endif %}
-    </div>
+    </details>
     <p class="pb-filters__error" data-db-date-error role="alert" hidden></p>
     {# 2026-11-29：批量上传单号后按单号查询：只列这些单（汇总、确认都只算这些），不看到货表日期。 #}
     <p class="db-codes-chip" data-db-codes-chip hidden><span data-db-codes-text></span>
@@ -61,12 +65,14 @@
       </div>
     </div>
     <div class="pb-context" data-db-context hidden></div>
-    <div class="pb-strip" data-db-strip hidden></div>
+    <div class="pb-strip" id="db-totals" data-db-strip hidden></div>
+    <button type="button" class="pb-link db-expand" data-db-expand aria-expanded="false" aria-controls="db-totals">费用构成</button>
     <div class="db-notices" data-db-notices hidden></div>
     {% if can_manage %}
     <div class="db-bulk" data-db-bulk hidden>
-      <span data-db-picked>已选 0 单</span>
+      <div class="db-picked-summary"><span data-db-picked>已选 0 单</span> <span data-db-picked-total></span></div>
       <span class="db-bulk__actions">
+        <button type="button" class="pb-link" data-db-unpick>清空</button>
         <button type="button" class="ghost-btn" data-db-assign-picked disabled>分给司机</button>
         <button type="button" class="primary-btn" data-db-confirm-picked disabled>确认所选</button>
       </span>
@@ -233,4 +239,4 @@
 <script src="/static/delivery_manual.js?v=20261221-fees"></script>
 <script src="/static/driver_claims.js?v=20261217-claims3"></script>
 <script src="/static/delivery_draft_search.js?v=20261219-1"></script>
-<script src="/static/finance_delivery_bills.js?v=20261226-nav"></script>{% endblock %}
+<script src="/static/finance_delivery_bills.js?v=20261227-review"></script>{% endblock %}

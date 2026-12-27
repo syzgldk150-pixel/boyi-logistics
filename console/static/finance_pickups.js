@@ -47,11 +47,12 @@
       const day = date("业务日期"), ref = control("趟次或业务编号"), name = control("费用名称", null, "接货费");
       const fee = price("协商总价（元）"), memo = control("备注（选填）");
       ref.maxLength = 100; name.maxLength = 50; memo.maxLength = 255;
-      modal("新增发货费用", [driver, day, ref, name, fee, memo,
+      const content = modal("新增发货费用", [driver, day, ref, name, fee, memo,
         note("每趟每类费用录一笔，可在确认后分摊到多票发货单。")], "保存草稿", async () => {
         const body = {driver_id:driver.value, business_date:day.value, reference:ref.value,
           fee_name:name.value, amount:fee.value, note:memo.value};
         await send(base + "/create", body);
+        api.markSaved(content.closest("dialog"));
         if (month.value !== day.value.slice(0,7)) {
           month.value = day.value.slice(0,7);
           month.dispatchEvent(new Event("change", {bubbles:true}));
@@ -60,6 +61,12 @@
         state = ""; driverFilter = driver.value; await load();
       });
     }
+    // 保存后整表会重绘，原操作可能已完成，优先回到同一笔费用的明细。
+    const returnToRow = (row, label) => () => {
+      const actions = Array.from(host.querySelectorAll("[data-pickup-item]"))
+        .filter(item => item.dataset.pickupItem === String(row.id));
+      return actions.find(item => item.textContent === label) || actions[0] || host.querySelector("select,button");
+    };
     function settle(rows) {
       if (!rows.length) throw new Error("请勾选待结算的费用。");
       const first = rows[0];
@@ -70,7 +77,7 @@
       modal("生成接货结算单", [day, note(first.driver_name + " · " + rows.length +
         " 笔 · 应付 " + money(total) + " 元。生成后费用锁定。"), details], "确认生成结算单", async () => {
         await save("settle", {items:rows.map(version), settlement_date:day.value, amount:total});
-      });
+      }, returnToRow(first, "结算"));
     }
     async function pay(row) {
       const ticket = epoch, funds = await get("/finance/cash/fund-accounts");
@@ -87,7 +94,7 @@
         day, account, ref, proof], "确认已全额付款", async () => {
         await save("pay", {id:row.settlement_id, revision:row.settlement_revision, payment_date:day.value,
           account_code:account.value, amount:row.payable_total, reference:ref.value, attachment:proof.value});
-      });
+      }, returnToRow(row, "登记付款"));
     }
     function allocate(row) {
       const query = control("自有或下游单号", null, "", "search"), choices = el("div", null, "finance-stack");
@@ -101,7 +108,7 @@
           if (!items.length || items.some(x => !units(x.amount) || units(x.amount) % 100n !== 0n)
             || units(sum(items)) !== units(row.amount)) throw new Error("请逐票填写正数，精确到分，合计须等于协商总价。");
           await save("allocate", {...version(row), items});
-        });
+        }, returnToRow(row, "关联开单"));
       const dialog = content.closest("dialog");
       const message = content.querySelector(".finance-status");
       let lookup = 0;
@@ -159,9 +166,16 @@
       const selected = new Set(), summary = note("");
       const eligible = rows.filter(r => r.status === "confirmed");
       const selectedRows = () => eligible.filter(r => selected.has(r.id));
+      const submitBatch = action("结算所选", () => settle(selectedRows()), true);
+      const batch = bar(summary, submitBatch);
+      summary.setAttribute("role", "status");
       function refresh() {
         const picked = selectedRows();
-        summary.textContent = "已选 " + picked.length + " 笔 · 应付 " + money(sum(picked)) + " 元";
+        batch.hidden = !picked.length;
+        const mixed = picked.some(row => row.driver_id !== picked[0].driver_id);
+        submitBatch.disabled = mixed;
+        summary.textContent = mixed ? "请选择同一位司机的费用，当前已选 " + picked.length + " 笔。"
+          : "已选 " + picked.length + " 笔 · 应付 " + money(sum(picked)) + " 元";
       }
       const active = rows.filter(r => ["confirmed","settled","paid"].includes(r.status));
       const pending = active.filter(r => !r.allocated_at);
@@ -170,8 +184,7 @@
       const boxes = [];
       if (accounting() && eligible.length) {
         refresh();
-        const batch = bar(summary, action("结算所选", () => settle(selectedRows()), true));
-        if (driverFilter) batch.append(action("全选该司机待结算费用", () => {
+        if (driverFilter) toolbar.append(action("全选该司机待结算费用", () => {
           for (const {box, row} of boxes) { box.checked = true; selected.add(row.id); }
           refresh();
         }));
@@ -200,6 +213,7 @@
             ops.push(action("关联开单", () => allocate(row)));
           if (row.status === "settled") ops.push(action("登记付款", () => pay(row)));
         }
+        for (const op of ops) op.dataset.pickupItem = String(row.id);
         line(select, row.driver_name, row.business_date, row.reference, row.fee_name, money(row.amount), status[row.status],
           row.allocations.map(a => a.own_no).join("、") || (["draft","void"].includes(row.status) ? "—" : "待分摊"),
           row.settlement_id ? "#" + row.settlement_id : "—", ops);

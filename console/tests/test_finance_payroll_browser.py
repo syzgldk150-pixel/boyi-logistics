@@ -220,3 +220,30 @@ def test_employees_summary_and_settings(browser):  # noqa: F811
         page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('工资项目已保存')")
         assert posts[-1][1]["kind"] == "after_tax" and posts[-1][1]["account_code"] == "224102"
         assert errors == []
+
+
+def test_payroll_edit_cancel_month_switch_and_zero_override(browser):  # noqa: F811
+    context, page, errors, posts = _open(browser)
+    with context:
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.route("**/finance/payroll/sheet?month=2026-12", lambda route: route.fulfill(
+            json={"ok": True, "data": {**OPEN_SHEET, "lines": [{**LINE, "tax_overridden": True, "tax_final": "0.00"}]}}))
+        page.goto(f"{ORIGIN}/modules/finance/payroll?book_id=1&period=2026-12#payroll")
+        entry = page.locator("[data-payroll-rows] input[data-item-id='1']")
+        entry.wait_for()
+        assert page.input_value("[data-payroll-rows] [data-tax]") == "0"
+        entry.fill("9600")
+        entry.press("Enter")
+        assert page.evaluate("document.activeElement.matches('.finance-payroll-input[data-item-id], [data-special]')")
+        assert "已改 1 项" in page.inner_text("[data-payroll-diff]")
+        page.locator("[data-payroll-month]").evaluate("el=>{el.value='2026-11';el.dispatchEvent(new Event('change'));}")
+        page.click(".bf-confirm [data-bf-cancel]")
+        page.wait_for_function("document.querySelector('[data-payroll-month]').value==='2026-12'")
+        assert entry.input_value() == "9600" and not posts
+        page.locator("[data-payroll-rows]").get_by_text("移出", exact=True).click()
+        page.click("[data-payroll-undo]")
+        assert entry.input_value() == "9600"
+        page.click("[data-payroll-save]")
+        page.wait_for_function("document.querySelector('.bf-toasts')?.textContent.includes('工资表已保存')")
+        assert posts[-1][1]["lines"][0]["tax_final"] == "0"
+        assert not errors

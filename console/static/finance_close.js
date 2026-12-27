@@ -9,7 +9,7 @@
   const api = root?.financeApi;
   if (!api || root.dataset.closeInitialized) return;
   root.dataset.closeInitialized = "true";
-  const {get, send, money, cell, empty, say, thisMonth, loaders, loaded, superAdmin, canManage, $} = api;
+  const {get, send, money, cell, empty, say, thisMonth, loaders, loaded, $} = api;
   const notify = text => (window.boyiNotify ? window.boyiNotify(text) : say(text));
   const toast = text => (window.BoyiFeedback?.toast ? window.BoyiFeedback.toast(text) : say(text));
   const ask = text => (window.boyiAsk ? window.boyiAsk(text) : Promise.resolve(false));
@@ -109,7 +109,7 @@
         card.append(done);
       }
       const actions = el("footer", "finance-transfer-actions");
-      if (superAdmin) {
+      if (api.superAdmin) {
         const edit = el("button", "ghost-btn", SYSTEM_KINDS.has(template.kind) ? "规则设置" : "编辑");
         edit.type = "button";
         edit.addEventListener("click", () => openTemplate(template).catch(error => notify(error.message)));
@@ -122,7 +122,7 @@
         }
       }
       actions.append(el("span", "finance-spacer"));
-      if (canManage) {
+      if (api.canManage) {
         const proposal = template.proposals[0];
         const make = el("button", "primary-btn", proposal && proposal.part !== "all" ? `生成凭证（${proposal.part === "income" ? "收入" : "支出"}）` : "生成凭证");
         make.type = "button";
@@ -422,7 +422,9 @@
     }));
   }
   function renderGroups(state) {
-    groupsBox.replaceChildren(...state.groups.map(groupItem => {
+    const priority = group => group.blocking ? 0 : group.risks ? 1 : 2;
+    const sorted = [...state.groups].sort((a,b) => priority(a)-priority(b));
+    groupsBox.replaceChildren(...sorted.map(groupItem => {
       const section = el("section", "finance-close-group");
       section.dataset.group = groupItem.key;
       const head = el("header", "finance-close-head");
@@ -432,7 +434,11 @@
       section.append(head);
       if (!groupItem.items.length) section.append(el("p", "finance-close-empty", "没有要检查的项目。"));
       const list = el("ul", "finance-close-items");
-      groupItem.items.forEach(item => {
+      const done = el("details", "finance-passed");
+      const passed = groupItem.items.filter(item => item.ok);
+      const passedList = el("ul", "finance-close-items");
+      done.append(el("summary","",`已通过 ${passed.length} 项`), passedList);
+      [...groupItem.items].sort((a,b) => Number(Boolean(b.blocking))-Number(Boolean(a.blocking))).forEach(item => {
         const tone = item.ok ? "ok" : (item.blocking ? "bad" : "warn");
         const li = el("li", `finance-close-item finance-close-item--${tone}`);
         const icon = el("span", "finance-close-icon", item.ok ? "✓" : "!");
@@ -442,26 +448,81 @@
           el("span", "sr-only", item.ok ? "：通过" : (item.blocking ? "：不能结账" : "：提醒")));
         if (item.detail) text.append(el("span", "finance-close-detail", item.detail));
         li.append(icon, text);
-        if (!item.ok && item.group === "transfer" && item.key !== "profit_loss_history") {
-          const go = el("button", "ghost-btn", "去期末结转");
-          go.type = "button";
-          go.addEventListener("click", () => {
-            transferMonth.value = periodMonth.value;
-            loaded.delete("transfers");
-            api.activate(api.tabs.find(tab => tab.dataset.tab === "transfers"));
-          });
-          li.append(go);
+        if (!item.ok) {
+          const destination = {
+            no_drafts:["处理草稿", "vouchers", "draft"],
+            all_reviewed:["审核凭证","vouchers","unreviewed"],
+            cashflow_ready:["核对现金流","statements","cash-flow"],
+            trial_balanced:["查看科目余额","trial"],
+            opening_balanced:["检查期初余额","opening"],
+            waybills_confirmed:["复核开单","orders","all"],
+            unassigned_orders:["核对归属","orders","unassigned"]
+          }[item.key] || (item.group === "transfer" && item.key !== "profit_loss_history" ? ["去期末结转","transfers"] : null);
+          if (destination) {
+            const [title,key,filter] = destination;
+            const go = el("button","ghost-btn",title);
+            go.type="button";
+            go.addEventListener("click", () => {
+              if (key === "orders") {
+                const query = new URLSearchParams({book_id:root.dataset.bookId,period:periodMonth.value,status:filter,from:"periods"});
+                api.leaveFor("/modules/finance/orders?" + query, "复核开单");
+                return;
+              }
+              if (key === "vouchers") {
+                $("[data-voucher-status]").value=filter;
+                $("[data-voucher-query]").value="";
+                root.querySelectorAll("[data-v-filter]").forEach(input=>{input.value="";input.dispatchEvent(new Event("boyi:sync"));});
+              }
+              if (key === "transfers") transferMonth.value=periodMonth.value;
+              if (key === "statements") {
+                $("[data-statement-kind]").value=filter;
+                root.querySelectorAll("[data-statement-pl]").forEach(field=>{field.hidden=true;});
+                $("[data-statement-range]").hidden=true;
+              }
+              loaded.delete(key);
+              api.activate(api.tabs.find(tab=>tab.dataset.tab===key));
+              api.returnToPeriod();
+            });
+            li.append(go);
+          }
         }
-        list.append(li);
+        (item.ok ? passedList : list).append(li);
       });
-      section.append(list);
+      if(list.childElementCount) section.append(list);
+      if(passed.length) section.append(done);
       return section;
     }));
   }
+  let checkVersion = 0;
+  api.returnToPeriod = () => {
+    const back=$("[data-period-return]");
+    back.hidden=false;
+    back.onclick=async()=>{
+      loaded.add("periods");
+      api.activate(api.tabs.find(tab=>tab.dataset.tab==="periods"));
+      back.hidden=true;
+      try { await readPeriod(true); } catch (error) { notify(error.message); }
+      $("[data-period-refresh]").focus();
+    };
+  };
   async function readPeriod(checkNow) {
+    const request = ++checkVersion;
+    $("[data-period-return]").hidden=true;
+    decide.hidden=true;
+    const commit=$("[data-period-close]");
+    if (commit) commit.disabled=true;
     const month = periodMonth.value || thisMonth();
     if (checkNow) groupsBox.replaceChildren(el("p", "finance-empty", "正在检查…"));
-    periodState = await get(`/finance/periods/${month}`);
+    let received;
+    try { received = await get(`/finance/periods/${month}`); }
+    catch(error) {
+      if (request!==checkVersion) return;
+      groupsBox.replaceChildren(el("p","finance-empty","未完成检查，请重试。"));
+      $("[data-period-badge]").textContent="检查失败";
+      throw error;
+    }
+    if (request!==checkVersion || periodMonth.value!==month) return;
+    periodState = received;
     badge(periodState, checkNow);
     renderHistory(periodState);
     const closed = periodState.status === "closed";
@@ -472,7 +533,12 @@
     const closeButton = $("[data-period-close]");
     if (closeButton) closeButton.disabled = !periodState.can_close;
   }
-  loaders.periods = () => readPeriod(false);
+  let returningToClose = new URLSearchParams(location.search).get("recheck")==="1";
+  loaders.periods = () => {
+    const check = returningToClose;
+    returningToClose=false;
+    return readPeriod(check);
+  };
   const checkButton = $("[data-period-refresh]");
   checkButton.addEventListener("click", async () => {
     window.BoyiFeedback?.buttonBusy?.(checkButton, true, "检查中…");
@@ -483,7 +549,10 @@
   $("[data-period-skip]")?.addEventListener("click", () => readPeriod(false).catch(error => notify(error.message)));
   $("[data-period-close]")?.addEventListener("click", async () => {
     const month = periodMonth.value;
-    if (!await ask(`确定结账 ${month}？结账后该月不能再记账。`)) return;
+    if (!periodState?.can_close || decide.hidden) return;
+    const warnings=periodState.groups.reduce((n,g)=>n+g.risks,0);
+    if (!await ask(`${root.dataset.company} · 确定结账 ${month}？${warnings ? "仍有 "+warnings+" 项提醒。" : ""}结账后该月不能再记账。`)) return;
+    $("[data-period-close]").disabled = true;
     try {
       const result = await send(`/finance/periods/${month}/close`, {});
       loaded.clear();

@@ -8,7 +8,7 @@
   const api = root?.financeApi;
   if (!api || root.dataset.assetsInitialized) return;
   root.dataset.assetsInitialized = "true";
-  const {get, send, money, cell, empty, say, button, thisMonth, loaders, loaded, superAdmin, canManage, $, loadAccounts, loadParties,
+  const {get, send, money, cell, empty, say, button, thisMonth, loaders, loaded, $, loadAccounts, loadParties,
     partyLabel, accountLabel, postable} = api;
   const status = root.querySelector("[data-finance-status]");
   const toast = text => (window.BoyiFeedback?.toast ? window.BoyiFeedback.toast(text) : say(text));
@@ -31,7 +31,8 @@
     return link;
   };
   function closers(dialog) {
-    dialog.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", () => dialog.close()));
+    const close = dialog.querySelector("form") ? api.protectDialog(dialog) : () => dialog.close();
+    dialog.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", close));
   }
   const METHOD_TEXT = {straight_line: "年限平均法", double_declining: "双倍余额递减法", none: "不提折旧"};
   const invalidate = () => loaded.delete("assets");
@@ -101,6 +102,7 @@
   }
   api.selectAssetChanges = month => {
     view = "changes"; monthInput.value = month;
+    api.useBusinessMonth(month);
     if (previewBox) previewBox.hidden = true;
   };
   function syncView() {
@@ -117,19 +119,20 @@
   async function renderCards(request) {
     const columns = [["资产编码"], ["资产名称"], ["类别"], ["使用部门"], ["开始使用"], ["录入期间"], ["折旧方法"], ["原值", true],
       ["已提/预计月份", true], ["本月折旧", true], ["期末累计折旧", true], ["净值", true], ["状态"]];
-    if (canManage) columns.push(["操作"]);
+    if (api.canManage) columns.push(["操作"]);
     const count = setHead(columns);
     empty(rows, count, "正在读取…");
     const data = await get(`/finance/assets?${query({month: monthInput.value, q: $("[data-asset-query]").value.trim(),
       include_disposed: $("[data-asset-include-disposed]").checked ? "1" : ""})}`);
     if (request !== version) return;
-    note.textContent = "当月增加的资产下月起提折旧，当月清理的当月照提。本月折旧标“未生成”的，在“期末结转”生成计提折旧凭证后才入账。";
+    note.textContent = `${data.rows.length} 张卡片 · 新增次月起折旧，清理当月照提。未生成的折旧请到期末结转处理。`;
     setTotals([["原值", data.totals.original_value], ["本月折旧", data.totals.this_month], ["期末累计折旧", data.totals.accumulated_end],
       ["净值", data.totals.net_value], ["本年折旧", data.totals.year_to_date]]);
     foot.replaceChildren();
     if (!data.rows.length) { empty(rows, count, "这个月没有资产卡片。"); return; }
     rows.replaceChildren(...data.rows.map(item => {
       const row = document.createElement("tr");
+      row.dataset.assetCard = String(item.id);
       cell(row, item.code); cell(row, item.name); cell(row, item.category_name); cell(row, dash(item.department));
       cell(row, item.start_date); cell(row, item.entry_month); cell(row, item.method_text);
       cell(row, money(item.original_value), "num"); cell(row, `${item.months_used} / ${item.months}`, "num");
@@ -137,7 +140,7 @@
       cell(row, `${money(item.this_month)}${pending ? "（未生成）" : ""}`, "num");
       cell(row, money(item.accumulated_end), "num"); cell(row, money(item.net_value), "num");
       cell(row, item.status_text);
-      if (canManage) {
+      if (api.canManage) {
         const actions = cell(row, "");
         actions.append(button("编辑", () => openCard(item.id), "ghost-btn", status));
         if (item.status === "in_use") {
@@ -153,6 +156,14 @@
           invalidate(); await loaders.assets(); toast("卡片已删除。");
         }, "ghost-btn ghost-btn--danger", status));
       }
+      Array.from(row.cells).forEach((td,i) => { td.dataset.label = columns[i][0]; });
+      const toggle = button("查看详情", () => {
+        const open = row.classList.toggle("is-expanded");
+        toggle.textContent = open ? "收起详情" : "查看详情";
+        toggle.setAttribute("aria-expanded",String(open));
+      }, "ghost-btn finance-asset-toggle", status);
+      toggle.setAttribute("aria-expanded","false");
+      row.cells[12].append(toggle);
       return row;
     }));
   }
@@ -176,7 +187,7 @@
   }
   async function renderChanges(request) {
     const columns = [["月份"], ["资产"], ["变动类型"], ["变动内容"], ["凭证金额", true], ["凭证"], ["说明"], ["操作人"]];
-    if (canManage) columns.push(["操作"]);
+    if (api.canManage) columns.push(["操作"]);
     const count = setHead(columns);
     empty(rows, count, "正在读取…");
     totalsBox.replaceChildren(); foot.replaceChildren();
@@ -193,7 +204,7 @@
       if (item.voucher) voucherCell.append(voucherLink(item.voucher.id, item.voucher.voucher_no), document.createTextNode(item.voucher.reviewed ? " · 已审核" : ""));
       else voucherCell.textContent = item.no_voucher_reason || (item.can_generate ? "未生成" : "—");
       cell(row, dash(item.note)); cell(row, item.created_by);
-      if (canManage) {
+      if (api.canManage) {
         const actions = cell(row, "");
         if (item.can_generate) actions.append(button("生成凭证", () => openVoucherDialog(item), "ghost-btn", status));
         if (item.can_remove) {
@@ -260,6 +271,7 @@
   const previewBox = $("[data-asset-preview]");
   let preview = null;
   let importVersion = 0;
+  api.trackEdits(() => !!preview || !!(previewBox && !previewBox.hidden && $("[data-asset-confirm]")?.disabled));
   const closePreview = () => {
     importVersion++;
     preview = null;
@@ -277,6 +289,7 @@
     const confirm = $("[data-asset-confirm]");
     confirm.disabled = true;
     previewBox.hidden = false;
+    $("[data-panel=assets] .finance-asset-tools").open = false;
     const info = $("[data-asset-preview-note]");
     info.textContent = "正在检查存量资产，不会写入卡片或生成凭证。";
     try {
@@ -304,6 +317,8 @@
         for (const value of [card.code,card.name,card.entry_month,METHOD_TEXT[card.method],card.months,money(card.original_value),money(card.opening_accumulated)]) cell(row,value);
         tbody.append(row);
       });
+      if (!Array.isArray(data.rows) || data.count !== data.rows.length || !data.count || !data.digest)
+        throw new Error("资产卡片数量或校验信息不完整，请重新试导。");
       preview = {digest:data.digest,rows:data.rows};
       confirm.disabled = false;
     } catch (error) { if (version === importVersion) info.textContent = error.message; }
@@ -316,7 +331,11 @@
     $("[data-asset-cancel]").disabled = true;
     try {
       const result = await send("/finance/assets/import/confirm",preview);
-      monthInput.value = preview.rows[0].entry_month;
+      const dates = [...new Set(preview.rows.map(item => item.entry_month))];
+      if (dates.length === 1) {
+        monthInput.value = dates[0];
+        api.useBusinessMonth(dates[0]);
+      }
       closePreview();
       invalidate(); toast(`已登记 ${result.count} 张存量资产卡片。`);
       await loaders.assets();
@@ -367,6 +386,10 @@
     excel.disabled = view === "ledger" && !ledgerSelect.value;
     print.disabled = !rows.rows.length || Boolean(rows.querySelector(".finance-empty"));
   };
+  $("[data-asset-query]").onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); $("[data-asset-refresh]").click(); }
+  };
+  $("[data-asset-include-disposed]").onchange = () => $("[data-asset-refresh]").click();
   $("[data-asset-refresh]").addEventListener("click", () => loaders.assets().catch(error => say(error.message)));
   monthInput.addEventListener("change", () => loaders.assets().catch(error => say(error.message)));
   $("[data-asset-report-by]").addEventListener("change", () => loaders.assets().catch(error => say(error.message)));
@@ -602,14 +625,14 @@
   closers(categoryDialog);
   async function renderCategories() {
     await loadCategories(true);
-    const columns = superAdmin ? 9 : 8;
+    const columns = api.superAdmin ? 9 : 8;
     if (!categories.length) { empty(categoryRows, columns, "还没有资产类别。"); return; }
     categoryRows.replaceChildren(...categories.map(item => {
       const row = document.createElement("tr");
       cell(row, item.code); cell(row, item.name); cell(row, item.method_text); cell(row, String(item.months), "num");
       cell(row, `${plain(item.residual_rate)}%`, "num"); cell(row, `${item.expense_account} ${item.expense_name}`);
       cell(row, `${item.accum_account} ${item.accum_name}`); cell(row, item.is_active ? "启用" : "停用");
-      if (superAdmin) {
+      if (api.superAdmin) {
         const actions = cell(row, "");
         actions.append(button("修改", () => openCategory(item), "ghost-btn", status));
         if (!item.used) {

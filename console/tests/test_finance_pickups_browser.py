@@ -67,6 +67,8 @@ def test_driver_pickups_browser(browser, width, height, scale):  # noqa: F811
             assert req.headers["x-finance-book"] == "1"
         if req.method == "POST":
             posts.append((path, req.post_data_json))
+            if path == "/finance/driver-pickups/pay":
+                result["rows"][2]["status"] = "paid"
             return route.fulfill(json={"ok": True, "data": {"id": 1}})
         if path == "/finance/driver-pickups/orders":
             return route.fulfill(
@@ -116,7 +118,23 @@ def test_driver_pickups_browser(browser, width, height, scale):  # noqa: F811
         page.get_by_label("趟次或业务编号").fill("A04")
         shot("新增费用")
         page.keyboard.press("Escape")
+        confirm = page.locator(".bf-confirm[open]")
+        assert "未保存" in confirm.inner_text()
+        page.keyboard.press("Escape")
+        confirm.wait_for(state="hidden")
+        assert page.get_by_label("协商总价（元）").input_value() == "28.10"
+        assert page.get_by_label("趟次或业务编号").input_value() == "A04"
+        page.keyboard.press("Escape")
+        confirm.locator("[data-bf-ok]").click()
+        confirm.wait_for(state="hidden")
         closed()
+        assert not posts
+        batch = page.get_by_role("button", name="结算所选", exact=True)
+        assert not batch.is_visible()
+        page.get_by_label("选择 A01").check()
+        assert batch.is_visible()
+        page.get_by_label("选择 A01").uncheck()
+        assert not batch.is_visible()
         page.get_by_label("选择 A01").check()
         page.get_by_label("选择 A02").check()
         click("结算所选")
@@ -147,7 +165,23 @@ def test_driver_pickups_browser(browser, width, height, scale):  # noqa: F811
         click("确认已全额付款")
         closed()
         assert posts[-1][1]["id"] == 5 and posts[-1][1]["amount"] == "20.01"
+        page.wait_for_function("""() => {
+          const current = document.activeElement;
+          const rect = current.getBoundingClientRect();
+          return current.closest("tr")?.innerText.includes("A03") && current.textContent === "明细" &&
+              document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === current;
+        }""")
         if width == 1440:
+            result["drivers"].append(dict(id=12, name="接货司机乙", driver_type="fixed"))
+            result["rows"][1].update(driver_id=12, driver_name="接货司机乙")
+            page.locator("[data-panel=pickups]").get_by_text("刷新", exact=True).click()
+            page.get_by_role("cell", name="接货司机乙").wait_for()
+            page.get_by_label("选择 A01").check()
+            page.get_by_label("选择 A02").check()
+            assert batch.is_disabled()
+            assert page.get_by_text("请选择同一位司机的费用", exact=False).is_visible()
+            page.get_by_label("选择 A02").uncheck()
+            assert batch.is_enabled()
             endpoint = "**/finance/driver-pickups?*"
             page.route(
                 endpoint, lambda route: route.fulfill(status=403, json={"ok": False, "message": "无权查看当前账套"})
@@ -162,9 +196,12 @@ def test_driver_pickups_browser(browser, width, height, scale):  # noqa: F811
             click("新增发货费用")
             page.locator("dialog[open] select").select_option("11")
             page.get_by_label("协商总价（元）").fill("12.34")
+            page.get_by_label("业务日期", exact=True).fill("2026-02-07")
             page.get_by_label("趟次或业务编号").fill("新趟次")
             page.get_by_label("费用名称", exact=True).fill("短驳")
             click("保存草稿")
+            page.wait_for_url("**/modules/finance?*period=2026-02*")
             closed()
+            assert page.input_value("[data-book-month]") == "2026-02"
             assert posts[-1][0].endswith("/create") and posts[-1][1]["fee_name"] == "短驳"
         assert not errors

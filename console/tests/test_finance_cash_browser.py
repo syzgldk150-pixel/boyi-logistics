@@ -84,6 +84,8 @@ def _open(browser):  # noqa: F811
     html = _render()
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
+    # Keep the default month-to-date filters aligned with the Dec 1–5 statement fixtures.
+    page.clock.set_fixed_time("2026-12-05T06:00:00Z")
     page.set_default_timeout(5000)
     errors, posts, gets, raw = [], [], [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -133,6 +135,8 @@ def _open(browser):  # noqa: F811
                                              "posting_date": "2026-12-02", "summary": "收示例运费", "direction": "in", "amount": "300.5000",
                                              "category_id": 1, "counterparty_name": "示例公司", "transfer_account": None,
                                              "party_id": None, "reviewed": False, "status": "submitted"}}.get(path, [])
+        if path == "/finance/cash/reconcile":
+            data = dict(data, account_code=query["account"], date_from=query["start"], date_to=query["end"])
         return reply(route, data)
 
     page.route("**/*", serve)
@@ -189,7 +193,19 @@ def test_bank_reconcile_manual_generate_import_and_balance_table(browser):  # no
         assert page.is_disabled("[data-bank-manual]")
         page.locator("[data-bank-entry-rows] tr").nth(0).locator("input[type=checkbox]").check()
         assert page.is_enabled("[data-bank-manual]") and page.is_disabled("[data-bank-generate]")
+        assert "差额 0.00" in page.inner_text("[data-bank-selected]")
+        extra = statements.nth(1).locator("input[type=checkbox]")
+        extra.check()
+        assert "差额 88.00" in page.inner_text("[data-bank-selected]")
+        assert page.is_disabled("[data-bank-manual]") and not posts
+        page.check("[data-bank-conflicts]")
+        assert page.is_hidden("[data-bank-selection]")
+        page.uncheck("[data-bank-conflicts]")
+        assert not page.locator("[data-bank-statement-rows] input:checked").count()
+        statements.nth(0).locator("input[type=checkbox]").check()
+        page.locator("[data-bank-entry-rows] tr").nth(0).locator("input[type=checkbox]").check()
         page.click("[data-bank-manual]")
+        page.click(".bf-confirm [data-bf-ok]")
         page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('已核对')")
         assert posts[-1] == ("/finance/cash/accounts/100201/reconcile/manual", {"line_ids": [31], "entry_ids": [7], "request_id": posts[-1][1]["request_id"]})
         page.locator("[data-bank-statement-rows] tr").nth(1).locator("input[type=checkbox]").check()
@@ -213,9 +229,15 @@ def test_bank_reconcile_manual_generate_import_and_balance_table(browser):  # no
         importer.locator("[data-import-sample] tr").first.wait_for()
         assert importer.locator("select[data-field=income]").input_value() == "2"
         assert "共识别 1 行" in importer.inner_text()
+        importer.locator("select[data-field=income]").select_option("1")
+        assert importer.locator("[data-import-preview]").is_hidden()
+        assert importer.locator("[data-import-actions] button").count() == 0
+        importer.locator("[data-import-read]").click()
         importer.locator(".finance-dialog-actions button", has_text="导入").click()
+        page.click(".bf-confirm [data-bf-ok]")
         page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('导入 1 行')")
         assert [item[0] for item in raw] == ["/finance/cash/accounts/100201/statements/file/preview",
+                                             "/finance/cash/accounts/100201/statements/file/preview",
                                              "/finance/cash/accounts/100201/statements/file/import"]
         assert raw[-1][2] == "示例对账单.csv" and raw[-1][3] == {"header_row": 1, "date": 0, "summary": 1, "income": 2, "expense": 3}
 
@@ -258,3 +280,69 @@ def test_cash_reports_and_settings(browser):  # noqa: F811
         page.wait_for_function("() => document.querySelector('.bf-toasts')?.textContent.includes('核对设置已保存')")
         assert posts[-1][1]["settings"] == {"date_window_days": 5, "require_counterparty": False} and posts[-1][1]["expected_revision"] == 4
         assert errors == []
+
+
+def test_mirrored_transfer_keeps_origin_and_existing_reference(browser):  # noqa: F811
+    context, page, errors, posts, _, _ = _open(browser)
+    with context:
+        transfer = {
+            "id": 81, "revision": 4, "category_id": 2, "status": "pending", "direction": "in",
+            "account_code": "100201", "transfer_account": "1001", "posting_date": "2026-02-01",
+            "amount": "11.2500", "summary": "银行转入", "counterparty_name": "示例户名", "waybill_no": "TEST-T18",
+        }
+
+        def registrations(route):
+            if route.request.method == "GET":
+                return route.fulfill(json={"ok": True, "data": [transfer]})
+            return route.fallback()
+
+        page.route("**/finance/cash-registrations*", registrations)
+        page.goto(f"{ORIGIN}/modules/finance/cashier?book_id=1&period=2026-02#cash")
+        row = page.locator(".finance-register-list tbody tr").filter(has_text="银行转入")
+        row.wait_for()
+        assert page.input_value("[data-cash-account]") == "1001"
+        assert row.locator("td").nth(2).inner_text() == "—"
+        assert row.locator("td").nth(3).inner_text() == "11.25"
+        row.get_by_text("修改").click()
+        form = page.locator("[data-cash-entry-form]")
+        form.wait_for(state="visible")
+        assert form.locator("[name=waybill_no]").input_value() == "TEST-T18"
+        form.locator("[name=summary]").fill("已补附件的转账")
+        form.get_by_text("保存修改").click()
+        page.locator("[data-cash-entry-dialog]").wait_for(state="hidden")
+        path, data = posts[-1]
+        assert path == "/finance/cash-registrations"
+        assert data["id"] == 81 and data["revision"] == 4
+        for key in ("direction", "account_code", "transfer_account", "waybill_no", "counterparty_name"):
+            assert data["entry"][key] == transfer[key]
+        assert not errors
+
+
+def test_conflict_candidates_outside_date_filter_and_account_change(browser):  # noqa: F811
+    context, page, errors, posts, _, _ = _open(browser)
+    with context:
+        def reconcile(route):
+            q = parse_qs(urlparse(route.request.url).query)
+            candidates = [dict(RECONCILE["entries"][0], posting_date="2026-11-30", id=11)]
+            conflict = {"candidates": candidates, "reason": "多笔流水争用同一分录"}
+            statement = dict(RECONCILE["statements"][0], conflict=conflict)
+            return route.fulfill(json={"ok": True, "data": dict(
+                RECONCILE, account_code="1001", date_from=q["start"][0], date_to=q["end"][0],
+                statements=[statement], entries=[], counts={"statements_open": 1, "entries_open": 0})})
+
+        page.route("**/finance/cash/reconcile?*", reconcile)
+        page.set_viewport_size({"width": 1024, "height": 768})
+        page.goto(f"{ORIGIN}/modules/finance/funds?book_id=1&period=2026-12#bank")
+        page.locator("[data-bank-statement-rows] input").wait_for()
+        page.check("[data-bank-conflicts]")
+        page.check("[data-bank-statement-rows] input")
+        page.check("[data-bank-entry-rows] input")
+        assert page.is_enabled("[data-bank-manual]") and "差额 0.00" in page.inner_text("[data-bank-selected]")
+        assert "2026-11-30" in page.inner_text("[data-bank-entry-rows]")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.locator(".finance-bank-sides .table-wrap").evaluate_all(
+            "nodes => nodes.every(n => n.scrollWidth <= n.clientWidth + 1)")
+        page.select_option("[data-bank-account]", "100201")
+        page.locator("[data-bank-entry-rows]").get_by_text("账户、期间或对账记录不一致", exact=False).wait_for()
+        assert page.is_hidden("[data-bank-selection]") and page.is_disabled("[data-bank-auto]")
+        assert not errors and not posts

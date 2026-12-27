@@ -172,7 +172,11 @@ def test_voucher_list_blocks_review_and_print(browser):
         _shot(page, "finance-vouchers-list")
         page.check("[data-voucher-select-all]")
         assert "已选 3 张" in page.inner_text("[data-voucher-selected]")
+        assert "3,600.00" in page.inner_text("[data-voucher-selection-summary]")
         page.click("[data-voucher-batch='review']")
+        assert "预计可审核 1 张" in page.inner_text(".bf-confirm[open]")
+        assert not posts
+        _accept_confirm(page)
         page.wait_for_selector(".bf-toast")
         assert posts[-1] == ("/finance/vouchers/review", {"ids": [11, 12, 13], "action": "review", "request_id": posts[-1][1]["request_id"]})
         assert "制单人不能审核自己的凭证" in page.inner_text(".bf-toasts")
@@ -194,6 +198,7 @@ def test_voucher_dialog_keyboard_entry_and_save(browser):
         dialog.wait_for(state="visible")
         assert dialog.locator(".finance-vline").count() == 4
         assert "新凭证" in dialog.locator("[data-voucher-state]").inner_text()
+        assert not dialog.locator("[data-voucher-documents]").is_visible()
         page.keyboard.type("支付示例办公费")
         page.keyboard.press("Enter")
         page.keyboard.type("glfy")  # 拼音首字母找“管理费用”
@@ -270,6 +275,7 @@ def test_reviewed_voucher_is_read_only(browser):
         dialog = page.locator("[data-voucher-dialog]")
         dialog.wait_for(state="visible")
         assert dialog.locator("[name=summary]").first.is_disabled()
+        assert dialog.locator("[data-voucher-documents]").is_visible()
         actions = dialog.locator("[data-voucher-actions]").inner_text()
         assert "取消审核" in actions and "打印" in actions and "保存" not in actions
         assert "审核人：示例主管" in dialog.locator("[data-voucher-people]").inner_text()
@@ -312,3 +318,121 @@ def test_opening_balances_grid_rolls_up_and_saves(browser):
         rows = {(row["account_code"], row["party_id"]): row["balance"] for row in body["rows"]}
         assert rows == {("1002", None): "5000.0000", ("4001", None): "5500.0000", ("1001", None): "300.0000", ("112201", 5): "200.0000"}
         assert errors == []
+
+
+@pytest.mark.parametrize("width,expanded", [(1440, True), (390, False), (320, False)])
+def test_summary_toggle_book_scope_and_filters(browser, width, expanded):
+    context, page, errors, _, gets = _open(browser, width=width)
+    with context:
+        page.goto(ORIGIN + "/modules/finance?book_id=1&period=2026-09#vouchers")
+        page.wait_for_selector(".finance-vblock")
+        assert gets[-1][1] == {"month": "2026-09", "lines": "1"}
+        assert not page.is_visible("[data-voucher-month]") and page.is_visible("[data-book-month]")
+        assert not page.is_visible("[data-voucher-selectbar]")
+        first = page.locator(".finance-vblock").first
+        assert first.locator(".finance-vblock-lines").is_visible() == expanded
+        assert "1,200.00" in first.inner_text()
+        assert first.locator("[data-view-documents]").bounding_box()["y"] < 740
+        first.locator("[data-line-toggle]").click()
+        assert first.locator(".finance-vblock-lines").is_visible() != expanded
+        page.click("[data-voucher-view]")
+        assert page.locator(".finance-vblock-lines:visible").count() == (0 if expanded else 3)
+        page.fill("[data-voucher-query]", "收款")
+        page.click("[data-voucher-refresh]")
+        page.wait_for_selector("[data-voucher-reset]")
+        assert not page.evaluate("document.querySelector('[data-finance-ledger]').financeApi.isDirty()")
+        page.click("[data-voucher-reset]")
+        page.wait_for_selector("[data-voucher-reset]", state="hidden")
+        assert page.input_value("[data-voucher-query]") == ""
+        assert not errors
+
+
+def test_mobile_receipts_retry_view_and_bind(browser):
+    from urllib.parse import unquote
+
+    context, page, errors, _, _ = _open(browser, width=390)
+    with context:
+        uploads, scans, binds = [], [], []
+        current_revision = 1
+
+        def files(route):
+            nonlocal current_revision
+            request = route.request
+            path = urlparse(request.url).path
+            assert request.headers["x-finance-book"] == "1"
+            if path.endswith("/documents"):
+                lines = VOUCHERS[0]["lines"]
+                if current_revision > 1:
+                    lines = [dict(lines[0], debit="1200.0001"), dict(lines[1], credit="1200.0001")]
+                return route.fulfill(json={"ok": True, "data": {
+                    "voucher_id": 11, "paper_count": 2, "revision": current_revision, "can_upload": True, "can_rebind": True,
+                    "lines": lines, "scans": scans,
+                    "sources": [{"key": "source-4", "label": "出纳登记凭据", "available": True, "lines": [1, 2]}],
+                }})
+            if path.endswith("/upload"):
+                assert request.headers["content-type"] == "application/octet-stream"
+                body = json.loads(unquote(request.headers["x-document-metadata"]))
+                assert body["request_id"] == request.headers["x-browser-request-uuid"]
+                uploads.append(body)
+                if len(uploads) == 4:
+                    current_revision += 1
+                    return route.fulfill(status=409, json={"ok": False, "message": "凭证已更新"})
+                if len(uploads) == 2:
+                    return route.fulfill(status=502, json={"ok": False, "message": "回读校验失败"})
+                scans.append(dict(id=len(scans) + 1, file_name=body["file_name"], line_no=body["line_no"],
+                                  revision=1, created_by="示例会计", mime_type="image/png", created_at="2026-12-12"))
+                return route.fulfill(json={"ok": True, "data": {"duplicate": False}})
+            if path.endswith("/document"):
+                import base64
+                data = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+                return route.fulfill(body=data, content_type="image/png")
+            assert path.endswith("/rebind")
+            binds.append(request.post_data_json)
+            scans[0].update(line_no=binds[-1]["line_no"], revision=2)
+            return route.fulfill(json={"ok": True, "data": {"id": 1}})
+
+        page.route("**/finance/vouchers/11/*", files)
+        page.locator("[data-view-documents]").first.click()
+        dialog = page.locator("[data-documents-dialog]")
+        dialog.locator("[data-doc-photo]").wait_for()
+        assert dialog.locator("[data-doc-camera]").get_attribute("capture") == "environment"
+        dialog.locator("[data-doc-files]").set_input_files([
+            {"name": name, "mimeType": "image/png", "buffer": name.encode()} for name in ("收据.png", "银行回执.png")])
+        dialog.locator("[data-doc-queue] select").nth(1).select_option("2")
+        note = dialog.locator("[data-doc-queue] .finance-doc-correspondence").nth(1)
+        assert note.is_visible() and "第 2 行 · 6001 主营业务收入 · 贷 1,200.00 · 示例收款" in note.inner_text()
+        assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth+1")
+        _shot(page, "财务原件-对应分录")
+        page.click("[data-doc-submit]")
+        dialog.get_by_text("回读校验失败", exact=True).wait_for()
+        assert dialog.locator("[data-doc-queue] select").count() == 1
+        assert uploads[0]["line_no"] is None and uploads[1]["line_no"] == 2
+        page.click("[data-doc-submit]")
+        dialog.locator("[data-doc-counts]").get_by_text("补传 2 份").wait_for()
+        assert "纸质 2 张" in dialog.locator("[data-doc-counts]").inner_text()
+        assert uploads[1] == uploads[2] and len(uploads) == 3
+        dialog.locator("[data-doc-list]").get_by_text("改挂").first.click()
+        dialog.locator("[data-doc-list] select").select_option("1")
+        dialog.get_by_text("保存对应").click()
+        dialog.get_by_text("对应关系已保存。").wait_for()
+        assert binds[0]["line_no"] == 1 and binds[0]["scan_revision"] == 1
+        _shot(page, "财务原件-补传和来源")
+        dialog.get_by_text("查看", exact=True).last.click()
+        page.wait_for_function("document.querySelector('[data-doc-image]').naturalWidth === 1")
+        page.click("[data-preview-close]")
+        dialog.locator("[data-doc-files]").set_input_files(
+            {"name": "付款凭据.png", "mimeType": "image/png", "buffer": b"receipt"})
+        binding = dialog.locator("[data-doc-queue] select")
+        binding.select_option("1")
+        page.click("[data-doc-submit]")
+        dialog.get_by_text("凭证已更新，请重新指定对应关系。", exact=True).wait_for()
+        assert binding.input_value() == "pending" and dialog.locator("[data-doc-submit]").is_disabled()
+        binding.select_option("2")
+        assert "贷 1200.0001" in dialog.locator("[data-doc-queue] .finance-doc-correspondence").inner_text()
+        page.click("[data-doc-submit]")
+        dialog.get_by_text("已上传 1 份。", exact=True).wait_for()
+        assert uploads[-1]["line_no"] == 2 and uploads[-1]["expected_revision"] == 2
+        assert uploads[-1]["request_id"] != uploads[-2]["request_id"]
+        page.click("[data-doc-close]")
+        assert "3 份补传" in page.locator("[data-view-documents]").first.inner_text()
+        assert not errors

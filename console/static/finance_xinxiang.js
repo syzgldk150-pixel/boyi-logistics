@@ -1,18 +1,19 @@
 // 新湘对账：只展示服务端核对后的区间账单。下载使用同一次查询，不重算金额。
 (() => {
   "use strict";
-  const root = document.querySelector("[data-xinxiang]");
+  const root = (document.querySelector(".main-content:not([hidden])") || document).querySelector("[data-xinxiang]");
   if (!root || root.dataset.initialized) return;
   root.dataset.initialized = "true";
   const $ = (selector) => root.querySelector(selector);
-  const tabs = $(".pb-modules");
-  const active = tabs.querySelector("[aria-current=page]");
-  tabs.scrollLeft = Math.max(0, active.getBoundingClientRect().right - tabs.getBoundingClientRect().right + 4);
+  const related = $(".pb-related");
+  related.onkeydown = (event) => {
+    if (event.key === "Escape") { related.open = false; related.querySelector("summary").focus(); }
+  };
   const form = $("#xinxiang-query");
   const start = $("#xx-start");
   const end = $("#xx-end");
   const dateError = $("#xx-date-error");
-  const query = root.closest("main").querySelector("[data-xx-query]");
+  const query = $("[data-xx-query]");
   const downloads = root.querySelectorAll(".xx-exports button");
   const status = $("[data-xx-status]");
   const summary = $("[data-xx-summary]");

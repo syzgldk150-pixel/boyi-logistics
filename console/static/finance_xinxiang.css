@@ -46,3 +46,15 @@
   .xx-bill .pb-views__export { padding-inline: 8px; }
   .xx-bill .pb-views__export :is(svg, i) { display: none; }
 }
+
+.xx-source { display: flex; gap: 4px 14px; flex-wrap: wrap; order: -1; font-size: var(--fs-caption); color: var(--text-secondary); }
+.xx-bill .pb-range { order: -2; }
+.xx-bill .pb-state { text-align: left; padding: 8px 14px; color: var(--text-primary); font-weight: 500; }
+@media (max-width: 767px) {
+  .xx-source { order: 0; grid-column: 1/-1; }
+  .xx-bill .pb-views { padding: 6px 10px; gap: 4px; }
+  .xx-bill .xx-exports { gap: 4px; }
+  .xx-bill .pb-strip__cell { padding: 6px 10px; min-height: 48px; gap: 2px; }
+  .xx-bill .pb-strip .xx-total { display: flex; justify-content: space-between; align-items: center; }
+  .xx-bill .pb-state { padding: 8px 10px; }
+}

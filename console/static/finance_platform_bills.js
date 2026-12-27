@@ -150,6 +150,7 @@
     if (busy && append) return;
     const mine = ++seq;
     busy = true;
+    persist.disabled = true;
     const previous = append ? result : null;
     current = state;
     if (append) {
@@ -167,7 +168,7 @@
     }
     if (PAGED.has(state.action)) query.set("page", String(state.page || 1));
     try {
-      const response = await fetch(`/finance/platform-bills/${platform}?${query}`, { credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" } });
+      const response = await fetch(`/finance/platform-bills/${platform}?${query}`, { credentials: "same-origin", signal: AbortSignal.timeout(95000), headers: { "X-Requested-With": "XMLHttpRequest" } });
       const payload = await response.json().catch(() => ({}));
       if (mine !== seq) return;
       if (response.status === 403) {
@@ -176,7 +177,18 @@
         return;
       }
       if (!response.ok || !payload.ok) throw new Error(payload.message || "读取失败，请稍后重试。");
-      result = payload.data;
+      const data = payload.data;
+      if (platform !== data?.platform || data.action !== state.action || data.account_id !== state.params.account_id
+          || (PAGED.has(state.action) && data.page !== (state.page || 1)) || !Array.isArray(data.columns)
+          || !Array.isArray(data.rows) || !Number.isSafeInteger(data.total) || data.total < 0)
+        throw new Error("平台账单格式或查询范围异常，请重试。");
+      if (data.rows.length > data.total || (data.total > 0 && !data.rows.length))
+        throw new Error("账单记录与平台返回的总条数不一致，请重新查询。");
+      if (previous && (data.total !== previous.total || !data.rows.length
+          || data.rows.length + previous.rows.length > data.total
+          || JSON.stringify(data.columns) !== JSON.stringify(previous.columns)))
+        throw new Error("平台记录或字段已变化，请重新查询。");
+      result = data;
       if (previous) result = { ...result, rows: [...(previous.rows || []), ...(result.rows || [])] };
       const scroller = append ? els.body.querySelector(".pb-table-wrap") : null;
       const keep = scroller ? scroller.scrollTop : 0;
@@ -202,6 +214,7 @@
     } finally {
       if (mine === seq) {
         busy = false;
+        persist.disabled = false;
         syncDates();
       }
     }
@@ -352,7 +365,7 @@
         const button = event.target.closest("[data-bill-drill]");
         const column = button ? drills.find((item) => item.field === button.dataset.billDrill) : drills.length === 1 && tr.classList.contains("pb-row--link") ? drills[0] : null;
         if (!column) return;
-        if (platform === "yunda") yundaDrill(row, column.drill, text(row[column.field]));
+        if (platform === "yunda") yundaDrill(row, column.drill, text(row[column.field]), button || tr.querySelector("[data-bill-drill]"));
       };
     }
     const total = Math.max(Number(result.total || 0), rows.length);
@@ -479,7 +492,7 @@
       const tr = event.target.closest("tr[data-group]");
       if (!tr) return;
       const group = groups[Number(tr.dataset.group)];
-      if (group.targets.length === 1) return ronghuiDrill(group, group.targets[0]);
+      if (group.targets.length === 1) return ronghuiDrill(group, group.targets[0], tr.querySelector("button"));
       const trigger = tr.querySelector("button");
       if (trigger.getAttribute("aria-expanded") === "true") {
         tr.nextElementSibling.remove();
@@ -500,7 +513,7 @@
         pick.className = "ghost-btn";
         pick.textContent = `中心 ${target.center_code || "缺失"} · 网点 ${target.site_code || "缺失"}`;
         pick.disabled = !target.center_code || !target.site_code;
-        pick.onclick = () => ronghuiDrill(group, target);
+        pick.onclick = () => ronghuiDrill(group, target, trigger);
         options.append(pick);
       }
       options.onkeydown = (key) => {
@@ -556,77 +569,149 @@
     els.exportBtn.disabled = false;
   }
 
-  const persist=$("[data-bill-save]");
-  persist.addEventListener("click",async()=>{
-    if(!result?.rows?.length || !current || current.action!=="detail") return;
-    const snapshot=result, accountId=current.params.account_id, rows=result.rows, columns=result.columns;
-    const dialog=document.createElement("dialog");
-    dialog.className="finance-dialog";
-    dialog.setAttribute("aria-label","保存实际扣款明细");
-    const body=document.createElement("div"); body.className="finance-dialog-body";
-    const title=document.createElement("h2");title.textContent="保存已加载的 "+rows.length+" 条明细";
-    const tip=document.createElement("p");tip.className="section-note";tip.textContent="核对平台账号和字段后保存。扣款为负数，退款为正数。不会自动生成凭证。";
-    const status=document.createElement("p");status.setAttribute("role","status");
-    const close=document.createElement("button");close.type="button";close.className="ghost-btn";close.textContent="关闭";close.onclick=()=>dialog.close();
-    const save=document.createElement("button");save.type="button";save.className="primary-btn";save.textContent="确认保存";save.disabled=true;
-    body.append(title,tip);
-    const pick=(name)=>{
-      const label=document.createElement("label");label.className="finance-field";label.textContent=name;
-      const select=document.createElement("select");select.className="review-input";
-      label.append(select);body.append(label);return select;
+  // 仅归集当前可见查询已加载的逐笔明细。字段和目标账套完全确定后再预览。
+  const persist = $("[data-bill-save]");
+  const mappings = {
+    waybill: ["运单号", "运单编号", "运单号码"], line_key: ["流水号", "流水编号", "明细ID", "交易流水号"],
+    label: ["费用项目", "结算类型", "费用名称", "二级费用"], business_date: ["业务日期", "结算时间", "发生时间", "交易时间"],
+    amount: ["发生金额", "实际金额", "金额", "发生额"],
+  };
+  function mappedLines(rows, accountId, fields) {
+    const selected = Object.values(fields).map(field => field.value);
+    if (selected.includes("")) throw new Error("请逐项选择对应的平台字段。");
+    if (new Set(selected).size !== selected.length) throw new Error("同一列不能对应多项字段。");
+    const keys = new Set();
+    return rows.map((raw, index) => {
+      const item = {provider: platform, account: accountId, raw};
+      for (const [key, select] of Object.entries(fields)) {
+        const value = raw[select.value];
+        if (!["number", "string"].includes(typeof value) || !String(value).trim())
+          throw new Error(`第 ${index + 1} 条缺少${mappings[key][0]}，请核对来源列。`);
+        item[key] = String(value).trim();
+      }
+      item.business_date = item.business_date.slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(item.business_date) || !/^-?\d{1,15}(?:\.\d{1,4})?$/.test(item.amount))
+        throw new Error(`第 ${index + 1} 条日期或金额无效，请核对字段和原始数据。`);
+      if (keys.has(item.line_key)) throw new Error(`第 ${index + 1} 条流水号重复，请核对查询范围和流水号列。`);
+      keys.add(item.line_key);
+      return item;
+    });
+  }
+  persist.addEventListener("click", async () => {
+    if (busy || !result?.rows?.length || current?.action !== "detail" || root.dataset.canManage !== "true") return;
+    const snapshot = result, {rows, columns, total} = result, {account_id: accountId, start, end} = current.params;
+    const label = els.account.selectedOptions[0].text;
+    const dialog = document.createElement("dialog");
+    dialog.className = "finance-dialog pb-collect";
+    dialog.setAttribute("aria-label", "归集结算明细");
+    dialog.innerHTML = `<div class="finance-dialog-body">
+      <h2>归集${NAME}明细</h2>
+      <p>${escapeHtml(label)} · ${escapeHtml(start)} 至 ${escapeHtml(end)}<br>
+      已加载 ${rows.length} / ${total} 条${rows.length < total ? "，只保存已加载的部分" : ""}。扣款为负，退款为正，不自动生成凭证。</p>
+      <div class="pb-fields-map"></div>
+      <p role="status">正在读取可归集的账套…</p>
+      <footer class="finance-dialog-actions"><button type="button" class="ghost-btn">关闭</button>
+      <button type="button" class="primary-btn" data-bill-commit disabled>确认归集</button></footer>
+      </div>`;
+    const status = dialog.querySelector("[role=status]"), grid = dialog.querySelector(".pb-fields-map");
+    const save = dialog.querySelector("[data-bill-commit]"), close = dialog.querySelector(".ghost-btn");
+    const pick = (key, name) => {
+      const field = document.createElement("label");
+      field.className = "finance-field";
+      field.textContent = name;
+      const select = document.createElement("select");
+      select.className = "review-input"; select.dataset.billMap = key;
+      select.add(new Option(`请选择${name}`, ""));
+      field.append(select); grid.append(field); return select;
     };
-    const book=pick("归集操作账套");
-    const fields={};
-    for(const [key,labels] of Object.entries({waybill:["运单号","运单编号","运单号码"],line_key:["流水号","流水编号","明细ID","交易流水号"],
-      label:["费用项目","结算类型","费用名称","二级费用"],business_date:["业务日期","结算时间","发生时间","交易时间"],amount:["发生金额","实际金额","金额","发生额"]})) {
-      const select=pick(labels[0]);select.add(new Option("请选择",""));
-      const matches=columns.filter(col=>labels.includes(col.title));
-      for(const col of columns)select.add(new Option(col.title,col.field));
-      if(matches.length===1) select.value=matches[0].field;
-      fields[key]=select;
+    const book = pick("book", "归集账套"), fields = {};
+    for (const [key, labels] of Object.entries(mappings)) {
+      const select = pick(key, labels[0]);
+      const matches = columns.filter(col => labels.includes(col.title));
+      for (const col of columns) {
+        const duplicate = columns.some(other => other !== col && other.title === col.title);
+        select.add(new Option(duplicate ? `${col.title}（${col.field}）` : col.title, col.field));
+      }
+      if (matches.length === 1) select.value = matches[0].field;
+      fields[key] = select;
     }
-    const actions=document.createElement("footer");actions.className="finance-dialog-actions";actions.append(close,save);body.append(status,actions);
-    dialog.append(body);root.append(dialog);dialog.onclose=()=>{dialog.remove();persist.focus();};dialog.showModal();
-    try {
-      const response=await fetch("/finance/books"), payload=await response.json();
-      if(!payload.ok)throw new Error(payload.message || "无法读取账套。");
-      for(const b of payload.data)if(!b.archived&&(b.role_code==="admin"||b.can_assign))book.add(new Option(b.name,b.id));
-      if(!book.value)throw new Error("没有业务来源分配权限。");
-      if(rows.length>500)throw new Error("一次最多保存 500 条，请缩小查询范围。");
-      save.disabled=false;
-    }catch(error){status.textContent=error.message;}
-    save.onclick=async()=>{
-      save.disabled=true;
+    let pending = false, ready = false, finished = false, uuid;
+    const review = () => {
+      if (!ready || pending || finished) return;
+      save.disabled = true;
       try {
-        if(result!==snapshot || accountId!==account())throw new Error("查询已变更，请重新选择。");
-        const lines=rows.map(raw=>{
-          const item={provider:platform,account:accountId,raw};
-          for(const [key,select] of Object.entries(fields)){
-            if(!select.value || raw[select.value]==null)throw new Error("请核对每项字段。");
-            item[key]=String(raw[select.value]).trim();
-          }
-          item.business_date=item.business_date.slice(0,10);
-          return item;
-        });
-        const uuid=crypto.randomUUID();
-        const response=await fetch("/finance/business/charges",{method:"POST",headers:{"X-Finance-Book":book.value,"Content-Type":"application/json","X-Browser-Request-UUID":uuid},
-          body:JSON.stringify({request_id:uuid,rows:lines})});
-        const payload=await response.json();
-        if(!payload.ok)throw new Error(payload.message || "保存未完成。");
-        status.textContent="已处理 "+payload.data.rows.length+" 条，重复 "+payload.data.duplicates+" 条。请到开单确认核对。";
-      }catch(error){status.textContent=error.message;save.disabled=false;}
+        if (result !== snapshot || busy || accountId !== account() || start !== els.start.value || end !== els.end.value)
+          throw new Error("查询已变更，请关闭后重新查询。");
+        if (!book.value) throw new Error("请先选择归集账套。");
+        const lines = mappedLines(rows, accountId, fields);
+        const amount = money(sum(lines.map(item => item.amount)));
+        status.textContent = `将归集到「${book.selectedOptions[0].text}」 · ${lines.length} 条，所选流水净额 ${amount} 元。已有相同流水会跳过。`;
+        save.disabled = false;
+        return lines;
+      } catch (error) { status.textContent = error.message; }
+    };
+    grid.onchange = () => { uuid = null; review(); };
+    close.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (pending) event.preventDefault(); };
+    dialog.onclose = () => { dialog.remove(); persist.focus(); };
+    root.append(dialog); dialog.showModal();
+    try {
+      if (rows.length > 500) throw new Error("一次最多归集 500 条，请缩小查询范围。");
+      const response = await fetch("/finance/books", {cache: "no-store", signal: AbortSignal.timeout(20000)});
+      const payload = await response.json();
+      if (!response.ok || !payload.ok || !Array.isArray(payload.data)) throw new Error(payload.message || "无法读取账套。");
+      const available = payload.data.filter(b => !b.archived && (b.role_code === "admin" || (b.role_code === "accountant" && b.can_assign)));
+      if (!available.length) throw new Error("没有可归集的账套，请联系管理员开通业务来源分配权限。");
+      for (const b of available) book.add(new Option(b.name, b.id));
+      if (available.length === 1) book.value = String(available[0].id);
+      ready = true;
+      review();
+    } catch (error) { status.textContent = error.message; }
+    save.onclick = async () => {
+      const lines = review();
+      if (!lines) return;
+      const target = book.value;
+      pending = save.disabled = close.disabled = grid.inert = true;
+      status.textContent = "正在归集，请勿重复提交…";
+      try {
+        uuid ||= crypto.randomUUID();
+        const response = await fetch("/finance/business/charges", {method:"POST", signal: AbortSignal.timeout(90000),
+          headers: {"X-Finance-Book":target, "Content-Type":"application/json", "X-Browser-Request-UUID":uuid},
+          body:JSON.stringify({request_id:uuid, rows:lines})});
+        const payload = await response.json();
+        if (!response.ok || !payload.ok) throw new Error(payload.message || "归集未完成，请核对后重试。");
+        const data = payload.data;
+        if (!Array.isArray(data?.rows) || data.rows.length !== lines.length || !Number.isInteger(data.duplicates)
+            || data.duplicates < 0 || data.duplicates > lines.length)
+          throw new Error("归集结果条数异常，请先到开单确认核对。");
+        finished = true;
+        status.textContent = `「${book.selectedOptions[0].text}」已处理 ${data.rows.length} 条，重复 ${data.duplicates} 条。`;
+        const link = document.createElement("a");
+        link.className = "primary-btn"; link.textContent = "到开单确认核对";
+        link.href = "/modules/finance/orders?book_id=" + encodeURIComponent(target);
+        save.replaceWith(link); link.focus();
+      } catch (error) {
+        status.textContent = error.name === "TimeoutError" ? "归集响应超时，请核对开单记录，重试将沿用本次请求编号。" : error.message;
+        save.disabled = grid.inert = false;
+      } finally { pending = close.disabled = false; }
     };
   });
 
   function render() {
-    persist.hidden=current.action!=="detail"||!result?.rows?.length;
     hideExtras();
+    persist.hidden = root.dataset.canManage !== "true" || current.action !== "detail" || !result?.rows?.length;
     if (platform === "ronghui" && current.action === "summary") renderRonghuiSummary();
     else if (platform === "ronghui" && current.action === "balance") renderBalance();
     else renderGeneric();
   }
 
   // -- drill-downs ------------------------------------------------------------------------------------
+  function remember(button) {
+    const scroller = els.body.querySelector(".pb-table-wrap");
+    const triggers = [...els.body.querySelectorAll("[data-bill-drill], tr[data-group] button")];
+    trail.push({...current, position: {index: triggers.indexOf(button), top: scroller?.scrollTop,
+      left: scroller?.scrollLeft, y: window.scrollY, page: main.scrollTop}});
+  }
   function renderTrail() {
     els.trail.replaceChildren();
     els.trail.hidden = !trail.length;
@@ -635,28 +720,46 @@
     back.type = "button";
     back.className = "pb-link";
     back.textContent = "‹ 返回上一级";
-    back.addEventListener("click", () => {
+    back.addEventListener("click", async () => {
       const previous = trail.pop();
       if (previous.params.start) { els.start.value = previous.params.start; els.end.value = previous.params.end; }
+      if (els.dateType && previous.params.date_type) els.dateType.value = previous.params.date_type;
       selectView(previous.action);
-      run(previous);
+      const {position, ...parent} = previous;
+      // 平台列表按页续接。返回时重新查询原页面，防止把某一页单独标成完整结果。
+      const pageCount = parent.page || 1;
+      parent.page = 1;
+      await run(parent);
+      if (!position || current !== parent || !result) return;
+      let expected = parent;
+      while (current === expected && result && current.page < pageCount && result.rows.length < result.total) {
+        expected = {...current, page: current.page + 1};
+        await run(expected, {append:true});
+      }
+      if (current !== expected || !result) return;
+      const scroller = els.body.querySelector(".pb-table-wrap");
+      if (scroller) { scroller.scrollTop = position.top; scroller.scrollLeft = position.left; }
+      const button = els.body.querySelectorAll("[data-bill-drill], tr[data-group] button")[position.index];
+      (button || els.query).focus({preventScroll:true});
+      main.scrollTop = position.page;
+      window.scrollTo({top:position.y, behavior:"instant"});
     });
     const path = document.createElement("span");
     path.textContent = [...trail, current].map((item) => item.label).join(" › ");
     els.trail.append(back, path);
   }
 
-  function ronghuiDrill(group, target) {
+  function ronghuiDrill(group, target, button) {
     const scope = group.targets.length > 1 ? ` · 中心 ${target.center_code} · 网点 ${target.site_code}` : "";
     const state = { action: "summary_detail", page: 1, label: `${VIEW_TITLES.summary_detail}：${group.type}${scope}`,
       params: { ...current.params, action: "summary_detail", page_size: els.pageSize.value,
         center_code: target.center_code, site_code: target.site_code, balance_type: target.balance_type } };
-    trail.push(current);
+    remember(button);
     run(state);
   }
 
   // 平台规则：跳转参数名取列的 skipData，值优先取所点行，其次沿用当前查询条件。
-  function yundaDrill(row, drill, value) {
+  function yundaDrill(row, drill, value, button) {
     const action = YUNDA_TABS[drill.tab];
     if (!action) { say(`平台跳转到未核实的页面（${drill.tab}），已停止。`); return; }
     const fromBranches = current.action === "branches";
@@ -682,7 +785,8 @@
     const name = text(row.branch_name || row.parent_project_name || row.trade_date || value);
     const state = { action, page: 1, label: `${VIEW_TITLES[action]}：${name}`,
       params: { account_id: account(), action, start, end, page_size: els.pageSize.value, filters } };
-    trail.push(current);
+    remember(button);
+    if (start && end) { els.start.value = start; els.end.value = end; }
     selectView(action);
     run(state);
   }
@@ -702,8 +806,31 @@
     if (!dateProblem() || !SHOW_DATES.has(button.dataset.billView)) freshQuery(button.dataset.billView);
   }));
   els.account.addEventListener("change", () => { resetView("选择条件后点“查询”"); if (!dateProblem()) freshQuery(activeView()); });
-  [els.start, els.end].forEach((input) => input.addEventListener("change", syncDates));
-  els.dateType?.addEventListener("change", syncDates);
+  function criteriaChanged() {
+    syncDates();
+    if (!current || !DATED.has(current.action)) return;
+    if (current.params.start === els.start.value && current.params.end === els.end.value
+        && (!els.dateType || current.params.date_type === els.dateType.value)) return;
+    seq += 1; busy = false; result = null; syncDates();
+    stateBlock("empty", "查询条件已变更", "请点查询重新读取平台数据。");
+  }
+  [els.start, els.end, els.dateType].filter(Boolean).forEach(input => {
+    input.addEventListener("change", criteriaChanged);
+    input.addEventListener("input", criteriaChanged);
+  });
+  const related = $(".pb-related");
+  related.onkeydown = event => {
+    if (event.key === "Escape") { related.open = false; related.querySelector("summary").focus(); }
+  };
+  const tabs = $$("[data-bill-view]");
+  tabs.forEach((tab, i) => tab.addEventListener("keydown", event => {
+    if (busy) return;
+    const move = {Home:0, End:tabs.length-1, ArrowRight:(i+1)%tabs.length, ArrowLeft:(i+tabs.length-1)%tabs.length};
+    if (!Object.hasOwn(move, event.key)) return;
+    event.preventDefault();
+    const next = tabs[move[event.key]];
+    next.focus(); next.click();
+  }));
   // 已下钻时“查询”按新日期重查当前这一级，保留下钻条件；否则从当前页签重新开始。
   els.form.addEventListener("submit", (event) => {
     event.preventDefault();

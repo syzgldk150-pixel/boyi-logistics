@@ -8,7 +8,7 @@
   const api = root?.financeApi;
   if (!api || root.dataset.auxInitialized) return;
   root.dataset.auxInitialized = "true";
-  const {get, send, money, cell, empty, say, button, thisMonth, loaders, loaded, canManage, $, loadAccounts, accountLabel} = api;
+  const {get, send, money, cell, empty, say, button, thisMonth, loaders, loaded, $, loadAccounts, accountLabel} = api;
   const ask = text => (window.boyiAsk ? window.boyiAsk(text) : Promise.resolve(false));
   const toast = text => (window.BoyiFeedback?.toast ? window.BoyiFeedback.toast(text) : say(text));
   const el = (tag, className = "", text = "") => {
@@ -393,7 +393,7 @@
   const projectMessage = projectDialog?.querySelector("[data-project-message]");
   projectDialog?.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", () => projectDialog.close()));
   async function renderProjects() {
-    const columns = canManage ? 5 : 4;
+    const columns = api.canManage ? 5 : 4;
     empty(projectRows, columns, "正在读取…");
     const items = await api.loadProjects(true);
     if (!items.length) { empty(projectRows, columns, "还没有项目。"); return; }
@@ -401,7 +401,7 @@
       const row = el("tr");
       cell(row, item.code); cell(row, item.name); cell(row, item.note || "");
       cell(row, item.is_active ? "启用" : "已停用");
-      if (canManage) {
+      if (api.canManage) {
         const actions = cell(row, "");
         const edit = el("button", "ghost-btn", "编辑");
         edit.type = "button";

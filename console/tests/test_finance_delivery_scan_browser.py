@@ -459,10 +459,23 @@ def test_refresh_amounts_after_save_updates_the_row(browser):
         assert posts[-1] == ("refresh", {"codes": ["R001"], "request_id": posts[-1][1]["request_id"]})
         result = page.inner_text("[data-ds-result]")
         assert "29.75" in result and "41.75" in result
+        assert page.locator("[data-ds-result]").evaluate("""node => {
+          const box = node.getBoundingClientRect();
+          return box.top >= 0 && box.bottom <= document.querySelector(".mobile-bottom-nav").getBoundingClientRect().top;
+        }""")
+        assert page.is_hidden("[data-ds-toast]")
         assert "24.00" in _item(page, "R001").inner_text() and "41.75" in page.inner_text("[data-ds-sum]")
         shots = os.environ.get("DELIVERY_SHOTS")
         if shots:
             page.screenshot(path=f"{shots}/delivery_scan_refresh.png", full_page=True)
+        page.route("**/finance/delivery-bills/refresh", lambda route: route.fulfill(
+            status=503, json={"ok": False, "message": "未取得最新账单"}
+        ))
+        page.click("[data-ds-refresh]")
+        warning = page.locator("[data-ds-result][data-tone='warn']")
+        warning.wait_for()
+        assert "未取得最新账单" in warning.inner_text() and "更新 1 单" not in warning.inner_text()
+        assert "41.75" in page.inner_text("[data-ds-sum]")
         assert errors == []
 
 

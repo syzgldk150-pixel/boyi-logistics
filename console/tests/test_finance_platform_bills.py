@@ -69,7 +69,8 @@ def test_query_is_forwarded_and_platform_reason_is_kept(app):
 
     def agent(method, endpoint, **kwargs):
         calls.append((method, endpoint, kwargs))
-        return {"ok": True, "data": {"platform": "yunda", "rows": [], "columns": []}}
+        return {"ok": True, "data": {"platform": "yunda", "account_id": "yunda_default", "action": "detail",
+                                     "rows": [], "columns": []}}
 
     app._agent_request = agent
     handler = Handler()
@@ -82,6 +83,9 @@ def test_query_is_forwarded_and_platform_reason_is_kept(app):
     assert kwargs["payload"]["params"] == {"platform": "yunda", "account_id": "yunda_default", "action": "detail",
                                            "start": "2026-01-01", "end": "2026-01-02", "filters": {"account": "77"}}
     assert kwargs["console_principal"] == {"actor_id": "7"}
+    wrong = Handler()
+    app._handle_platform_bills(wrong, "yunda", {"action": ["detail"], "account_id": ["other"]})
+    assert wrong.status == 502 and "data" not in wrong.result()
 
     app._agent_request = lambda *a, **k: {"ok": False, "error_code": "PLATFORM_REJECTED", "error": "韵达拒绝了查询：只可查询最长31天数据"}
     failed = Handler()

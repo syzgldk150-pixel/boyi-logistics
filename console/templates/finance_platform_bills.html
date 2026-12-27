@@ -3,21 +3,14 @@
 {% block title %}{{ title }} | {{ app_title }}{% endblock %}
 {% block body_class %}finance-page platform-bills-page{% endblock %}
 {% block breadcrumb %}{{ title }}{% endblock %}
-{% block subtitle %}财务模块 · {% if platform == 'ronghui' %}融辉{% else %}韵达{% endif %}平台原始结算数据，只读{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261226-table"><link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261226-details2">{% endblock %}
+{% block subtitle %}财务模块 · {% if platform == 'ronghui' %}融辉{% else %}韵达{% endif %}平台实时查询{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261226-table"><link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261227-bills">{% endblock %}
 
 {% block content %}
-{# frontend-spec ㉓a/㉓b/㉓c and rules 16: module tabs 44 → filter card 76 → result card (view tabs 46, account bar 34,
-   summary strip, table, pager, note bar). Every query reads the platform live; nothing is stored. #}
-<section class="pb" data-platform-bills data-platform="{{ platform }}"
+{# 实时查询只读，只有确认归集当前已加载明细时才写入所选账套。 #}
+<section class="pb" data-platform-bills data-can-manage="{{ 'true' if can_manage else 'false' }}" data-platform="{{ platform }}"
   data-max-span="{{ max_span_days }}" data-default-page-size="{{ default_page_size }}" data-filter-keys="{{ filter_keys_json }}">
-  <nav class="pb-modules" aria-label="财务模块">
-    <a class="pb-modules__item" href="/modules/finance">财务账簿</a>
-    <a class="pb-modules__item" href="/modules/finance/ronghui-bills" {% if platform == 'ronghui' %}aria-current="page"{% endif %}>融辉对账单</a>
-    <a class="pb-modules__item" href="/modules/finance/yunda-bills" {% if platform == 'yunda' %}aria-current="page"{% endif %}>韵达对账单</a>
-    <a class="pb-modules__item" href="/modules/finance/xinxiang">新湘对账</a>
-    <a class="pb-modules__item" href="/modules/finance/delivery-bills">派件账单</a>
-  </nav>
+
 
   <form class="pb-card pb-filters" data-bill-filters novalidate>
     <label class="pb-field">{{ '网点' if platform == 'ronghui' else '账号' }}
@@ -30,8 +23,18 @@
       <select data-bill-date-type><option value="BALANCE_DATE">结算日期</option><option value="FINANCE_DATE">账单日期</option></select>
     </label>
     {% endif %}
-    <label class="pb-field" data-bill-dates>日期 <input type="date" data-bill-start data-date-range-end="[data-bill-end]"><input type="date" data-bill-end></label>
+    <label class="pb-field pb-range" data-bill-dates>日期 <input type="date" data-bill-start data-date-range-end="[data-bill-end]"><input type="date" data-bill-end aria-label="结束日期"></label>
     <button type="submit" class="primary-btn pb-filters__go" data-bill-query>查询</button>
+    <details class="pb-related">
+      <summary>其他账单</summary>
+      <nav class="pb-modules" aria-label="财务模块">
+        <a class="pb-modules__item" href="/modules/finance">财务账簿</a>
+        <a class="pb-modules__item" href="/modules/finance/ronghui-bills" {% if platform == 'ronghui' %}aria-current="page"{% endif %}>融辉对账单</a>
+        <a class="pb-modules__item" href="/modules/finance/yunda-bills" {% if platform == 'yunda' %}aria-current="page"{% endif %}>韵达对账单</a>
+        <a class="pb-modules__item" href="/modules/finance/xinxiang">新湘对账</a>
+        <a class="pb-modules__item" href="/modules/finance/delivery-bills">派件账单</a>
+      </nav>
+    </details>
     <p class="pb-filters__error" data-bill-date-error role="alert" hidden></p>
   </form>
 
@@ -49,7 +52,7 @@
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="branches">分部预付款</button>
         {% endif %}
       </div>
-      <button type="button" class="ghost-btn" data-bill-save hidden>保存结算明细</button>
+      <button type="button" class="ghost-btn" data-bill-save hidden>归集已加载明细</button>
       <button type="button" class="ghost-btn pb-views__export" data-bill-export disabled>导出 CSV</button>
     </div>
     <nav class="pb-trail" aria-label="下钻路径" data-bill-trail hidden></nav>
@@ -63,12 +66,12 @@
       <span class="pb-pager__hint" data-bill-pages></span>
     </div>
     <p class="pb-note" data-bill-note>
-      {% if platform == 'ronghui' %}平台实时数据，不保存历史快照；平台一次最多查询 {{ max_span_days }} 天；负数为从网点账户扣减的金额，点「查看明细」按该结算类型下钻。
-      {% else %}平台实时数据，不保存历史快照；平台一次最多查询 {{ max_span_days }} 天；收支差 = 收入 − 支出；点带「›」的项查看下一级。{% endif %}
+      {% if platform == 'ronghui' %}查询上限 {{ max_span_days }} 天。负数为从网点账户扣减的金额，点「查看明细」按该结算类型下钻。
+      {% else %}查询上限 {{ max_span_days }} 天。收支差 = 收入 − 支出；点带「›」的项查看下一级。{% endif %}
     </p>
     <p class="sr-only" role="status" aria-live="polite" data-bill-status></p>
   </section>
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261226-share3"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261227-bills"></script>{% endblock %}

@@ -313,3 +313,80 @@ a.db-codes-btn { display: inline-flex; align-items: center; justify-content: cen
   .db-driver-add select, .db-grid-slot { min-height: 44px; }
   .db-drivers [data-db-cell] .db-search, .db-driver-add select { font-size: 16px; }
 }
+
+/* Dispatch query and review. Preserve the full breakdown on demand. */
+.pb.db { gap: 10px; }
+.db .db-station { color: var(--text-secondary); font-size: var(--fs-label); font-weight: 500; }
+.db .pb-filters { align-items: center; padding: 10px 14px; gap: 8px; }
+.db .db-arrival { display: flex; align-items: center; gap: 8px; }
+.db .pb-filters .pb-filters__go { order: 1; margin-left: auto; }
+.db .db-optional { order: 2; min-width: 0; }
+.db .db-optional > summary { display: flex; cursor: pointer; align-items: center; justify-content: center; gap: 4px; padding-inline: 8px; min-height: 34px; font-size: var(--fs-body); }
+.db .db-optional > summary::-webkit-details-marker { display: none; }
+.db .db-optional > summary::after { content: "▾"; }
+.db .db-optional[open] { flex-basis: 100%; }
+.db .db-optional[open] > summary { justify-self: end; }
+.db .db-optional .db-tools { padding-block: 6px 10px; }
+.db .db-optional .pb-modules { max-width: 100%; }
+.db .pb-filters :is(.pb-filters__error,.db-codes-chip) { order: 3; }
+.db .pb-strip:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); align-items: start; }
+.db .pb-strip .pb-strip__cell { min-width: 0; padding: 8px 12px; gap: 2px; align-self: stretch; }
+.db .pb-strip .pb-strip__cell b { font-size: var(--fs-section); overflow-wrap: anywhere; }
+.db .pb-strip .pb-strip__cell:nth-child(8) { order: -2; }
+.db .pb-strip .pb-strip__cell:first-child { order: -3; }
+.db .pb-strip .pb-strip__cell:nth-child(2) { order: -1; }
+.db .pb-strip__cell:not(:first-child,:nth-child(7),:nth-child(8)) small { display: none; }
+.db .db-expand, .db .db-notice-summary { display: none; }
+.db .db-picked-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+.db .db-picked-summary [data-db-picked-total] { font-variant-numeric: tabular-nums; color: var(--text-primary); font-weight: 500; }
+.db .db-c-code .db-code { text-align: left; font-family: var(--font-num); overflow-wrap: anywhere; }
+.db :is(.db-code,.db-optional summary,.db-expand,.db-bulk button):focus-visible { outline: 2px solid var(--focus-strong); outline-offset: 2px; }
+.db .db-table-wrap .db-table td.num { font-variant-numeric: tabular-nums; }
+@media (min-width: 768px) {
+  .pb.db .db-table-wrap .db-table td.num, .pb.db .db-table-wrap .db-table th:nth-last-child(n+3):nth-last-child(-n+10) { text-align: right; }
+  .pb.db .db-table-wrap .db-table td.db-c-status, .pb.db .db-table-wrap .db-table th:last-child {
+    position: sticky; right: 0; z-index: 1; min-width: 84px; max-width: 174px; white-space: normal; background: var(--bg-surface); border-left: 1px solid var(--line-default);
+  }
+  .pb.db .db-table-wrap .db-table th:last-child { z-index: 3; }
+  .db .db-c-code .db-code { min-height: 28px; }
+}
+@media (max-width: 767px) {
+  .pb.db .pb-filters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; padding: 10px; }
+  .pb.db .pb-filters .db-station { grid-column: 1; grid-row: 1; }
+  .pb.db .pb-filters .db-arrival-label { display: none; }
+  .pb.db .pb-filters .db-arrival { grid-column: 1/-1; grid-row: 2; display: grid; gap: 0; width: 100%; min-width: 0; }
+  .pb.db .pb-filters .db-arrival > .bdp, .pb.db .pb-filters .db-arrival .bdp-trigger { width: 100%; min-width: 0; max-width: 100%; }
+  .pb.db .pb-filters .db-codes-btn, .pb.db .pb-filters [data-db-open-drivers] { grid-row: 3; }
+  .pb.db .pb-filters .pb-filters__go { grid-column: 3; grid-row: 1; }
+  .pb.db .pb-filters :is(button.ghost-btn,a.ghost-btn,button.primary-btn) { width: 100%; min-width: 0; font-size: var(--fs-body); padding: 0 4px; white-space: normal; height: auto; min-height: 44px; }
+  .pb.db .pb-filters .db-optional { grid-row: 1; grid-column: 2; }
+  .pb.db .pb-filters .db-optional > summary { justify-content: flex-end; min-height: 44px; padding: 0; }
+  .pb.db .pb-filters .db-optional[open] { grid-column: 1/-1; grid-row: 4; }
+  .pb.db .pb-filters :is(.db-codes-chip,.pb-filters__error) { grid-column: 1/-1; }
+  .pb.db .pb-views { padding: 0 10px 8px; }
+  .pb.db .db-views__right { display: grid; grid-template-columns: minmax(0,.9fr) minmax(0,1fr) auto; gap: 6px; }
+  .pb.db .db-views__right :is(.db-search,.pb-views__export) { min-width: 0; width: 100%; padding-inline: 6px; }
+  .pb.db .pb-views__tabs { gap: 4px; }
+  .pb.db .pb-views__tabs [role="tab"] { flex: 1 0 auto; height: 44px; padding-inline: 6px; }
+  .pb.db .pb-context { padding: 6px 10px; gap: 4px; }
+  .pb.db:not(.db-expanded) .pb-context > span:not(:nth-child(2),:nth-child(5)),
+  .pb.db:not(.db-expanded) .pb-strip .pb-strip__cell:not(:first-child,:nth-child(8)) { display: none; }
+  .pb.db .pb-strip:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pb.db .pb-strip .pb-strip__cell { padding: 6px 10px; }
+  .pb.db .db-notices { padding: 0 10px 4px; }
+  .pb.db .db-notices:not(.is-open) p { display: none; }
+  .pb.db .db-notices .db-notice-summary { display: block; width: 100%; padding: 4px; border: 0; min-height: 44px; text-align: left; line-height: 1.5; color: var(--status-warn); background: var(--status-warn-soft); font-size: var(--fs-label); cursor: pointer; border-radius: var(--r-control); }
+  .pb.db .db-notices p { margin: 0; line-height: 1.55; }
+  .pb.db .db-notices button { padding-inline: 6px; min-width: 44px; min-height: 28px; }
+  .pb.db .pb-context .db-expand { display: block; white-space: nowrap; min-height: 44px; margin-left: auto; padding: 0; font-size: var(--fs-label); }
+  .pb.db .pb-context { padding-block: 0; }
+  .pb.db:not(.db-expanded) .pb-context > span:nth-child(2) { font-size: var(--fs-caption); }
+  .pb.db .db-table tbody tr { grid-template-areas: "pick code status" ". driver pay" ". goods weight" ". deliv va" ". ronghui other" ". topay extra"; }
+  .pb.db .db-table .db-c-code .db-code { min-height: 36px; max-width: 100%; white-space: normal; }
+  .pb.db .db-table td.num { text-align: right; }
+  .pb.db .db-table .db-c-pay { font-weight: 500; }
+  .pb.db .db-bulk { flex-wrap: wrap; padding: 6px 12px; gap: 4px; }
+  .pb.db .db-bulk__actions { flex: 1 1 auto; justify-content: flex-end; white-space: nowrap; }
+  .pb.db .db-bulk__actions button { height: 44px; min-width: 44px; }
+  .pb.db .db-bulk:not([hidden]) ~ * .db-table-wrap { padding-bottom: 112px; }
+}

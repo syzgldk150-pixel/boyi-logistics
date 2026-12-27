@@ -1,4 +1,4 @@
-// 财务第③期出纳（2026-12-05 用户定）：日记账（录一笔即生成凭证）、银行对账（导入银行 Excel / 读取融辉明细、核对、
+// 财务第③期出纳（2026-12-05 用户定）：日记账（出纳登记后由会计复核入账）、银行对账（导入银行 Excel / 读取融辉明细、核对、
 // 人勾选生成日记账、余额调节表）、资金报表（现金银行统计、流水查询、资金分析），以及“设置”里的资金账户、收支类型、核对设置。
 // 规则、金额、核对与报表全部在服务端（shared/finance/cash），页面只显示；金额只按字符串和整数（万分之一）处理。
 (() => {
@@ -8,7 +8,7 @@
   const api = root?.financeApi;
   if (!api || root.dataset.cashInitialized) return;
   root.dataset.cashInitialized = "true";
-  const {get, send, money, units, cell, empty, say, button, today, loaders, loaded, superAdmin, canManage, $, request,
+  const {get, send, money, units, cell, empty, say, button, today, loaders, loaded, $, request,
     loadAccounts, loadParties, accounts, parties, partyLabel, accountLabel, postable} = api;
   const status = root.querySelector("[data-finance-status]");
   const notify = text => (window.boyiNotify ? window.boyiNotify(text) : say(text));
@@ -32,8 +32,9 @@
     return link;
   };
   const query = params => new URLSearchParams(Object.entries(params).filter(([, value]) => value !== "" && value !== null && value !== undefined)).toString();
-  function closers(dialog) {
-    dialog.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", () => dialog.close()));
+  function closers(dialog, protect = false) {
+    const close = protect ? api.protectDialog(dialog, () => dialog.inert) : () => dialog.close();
+    dialog.querySelectorAll("[data-dialog-close]").forEach(item => item.addEventListener("click", close));
   }
   function segment(buttons, value) {
     buttons.forEach(item => item.setAttribute("aria-pressed", String(Object.values(item.dataset)[0] === value)));
@@ -78,7 +79,7 @@
   const cashQuery = $("[data-cash-query]");
   const cashRows = $("[data-cash-rows]");
   const cashTotals = $("[data-cash-totals]");
-  const CASH_COLUMNS = canManage ? 11 : 10;
+  const cashColumns = () => api.canManage ? 11 : 10;
   cashStart.value = monthStart();
   cashEnd.value = today();
   function totals(target, items) {
@@ -97,17 +98,25 @@
     cashStart.value = cashEnd.value = voucher.posting_date;
     cashQuery.value = "";
   };
+  let cashSequence = 0;
   loaders.cash = async () => {
+    const sequence = ++cashSequence;
+    const register = $("[data-book-register]");
+    register.replaceChildren();
     await Promise.all([loadFunds(), loadCategories()]);
+    if (sequence !== cashSequence) return;
     fillFundSelect(cashAccount);
-    if (!cashAccount.value) { cashTotals.replaceChildren(); empty(cashRows, CASH_COLUMNS, "还没有启用的资金账户，请超级管理员在“设置 → 资金账户”里添加。"); return; }
+    if (!cashAccount.value) { cashTotals.replaceChildren(); empty(cashRows, cashColumns(), "还没有启用的资金账户，请超级管理员在“设置 → 资金账户”里添加。"); return; }
     cashTotals.replaceChildren();
-    empty(cashRows, CASH_COLUMNS, "正在读取…");
+    empty(cashRows, cashColumns(), "正在读取…");
     const data = await get(`/finance/cash/journal?${query({account: cashAccount.value, start: cashStart.value, end: cashEnd.value, q: cashQuery.value.trim()})}`);
-    $("[data-book-register]").dataset.closing=String(data.closing_balance);
-    await api.showCash?.();
+    if (sequence !== cashSequence) return;
+    register.dataset.closing=String(data.closing_balance);
+    try { await api.showCash?.(); }
+    catch (error) { if (sequence === cashSequence) register.textContent = "登记读取失败 · " + error.message; }
+    if (sequence !== cashSequence) return;
     totals(cashTotals, [["期初余额", data.opening_balance], ["本期收入", data.income], ["本期支出", data.expense], ["期末余额", data.closing_balance]]);
-    if (!data.rows.length) { empty(cashRows, CASH_COLUMNS, "这段日期没有收支。"); return; }
+    if (!data.rows.length) { empty(cashRows, cashColumns(), "这段日期没有收支。"); return; }
     cashRows.replaceChildren(...data.rows.map(item => {
       const row = document.createElement("tr");
       row.dataset.cashVoucher = item.voucher_id;
@@ -119,7 +128,7 @@
       cell(row, item.income ? money(item.income) : "", "num"); cell(row, item.expense ? money(item.expense) : "", "num");
       cell(row, money(item.balance), "num");
       cell(row, [item.source === "journal" ? "日记账" : "凭证录入", item.reviewed ? "已审核" : "未审核", item.reconciled ? "已核对" : ""].filter(Boolean).join(" · "));
-      if (canManage) {
+      if (api.canManage) {
         const actions = cell(row, "");
         if (item.editable) {
           actions.append(button("修改", () => openEntry(item.voucher_id), "ghost-btn", status));
@@ -135,24 +144,34 @@
     if (data.truncated) say("这段日期笔数太多，只显示了前面一部分，请缩短日期范围。");
   };
   $("[data-cash-refresh]").addEventListener("click", () => loaders.cash().catch(error => say(error.message)));
-  cashAccount.addEventListener("change", () => loaders.cash().catch(error => say(error.message)));
+  const refreshCash = () => loaders.cash().catch(error => say(error.message));
+  for (const item of [cashAccount, cashStart, cashEnd]) item.addEventListener("change", refreshCash);
+  cashQuery.onkeydown = event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); refreshCash(); } };
 
   const entryDialog = main.querySelector("[data-cash-entry-dialog]");
   const entryForm = entryDialog.querySelector("[data-cash-entry-form]");
   const entryMessage = entryDialog.querySelector("[data-cash-entry-message]");
   const directionButtons = [...entryDialog.querySelectorAll("[data-cash-direction]")];
   let entryDirection = "in";
-  closers(entryDialog);
+  closers(entryDialog, true);
+  entryForm.onsubmit = event => event.preventDefault();
   function syncEntry() {
     segment(directionButtons, entryDirection);
     const category = categoryById(entryForm.category_id.value);
     entryDialog.querySelector("[data-cash-transfer]").hidden = !category?.is_transfer;
+    entryDialog.querySelector("[data-transfer-label]").textContent = entryDirection === "in" ? "转出账户" : "转入账户";
+    for (const key of ["counterparty_name", "waybill_no"]) {
+      const field = entryForm.elements[key];
+      field.closest("label").hidden = Boolean(category?.is_transfer && !field.dataset.existingTransfer);
+    }
     entryDialog.querySelectorAll("[data-cod-field]").forEach(field => { field.hidden = category?.counter_account !== "224101"; });
     entryDialog.querySelector("[data-cash-party]").hidden = !category?.requires_party;
     fillFundSelect(entryForm.transfer_account, {exclude: entryForm.account_code.value, blank: "请选择"});
   }
   directionButtons.forEach(item => item.addEventListener("click", () => {
+    if (entryDirection === item.dataset.cashDirection) return;
     entryDirection = item.dataset.cashDirection;
+    entryForm.category_id.dispatchEvent(new Event("input", {bubbles:true}));
     fillCategorySelect(entryForm.category_id, entryDirection, null);
     syncEntry();
   }));
@@ -164,53 +183,67 @@
     const current = voucherId ? await get(`/finance/cash/journal/${voucherId}`) : registration;
     entryForm.reset();
     say("", entryMessage);
-    entryDialog.querySelector("[data-cash-entry-title]").textContent = current ? `修改日记账 ${current.voucher_no}` : "记一笔";
+    entryDialog.querySelector("[data-cash-entry-title]").textContent = registration ? (registration.returned ? "修正退回登记" : "修改登记") : current ? `修改日记账 ${current.voucher_no}` : "记一笔";
+    entryDialog.querySelector("[data-entry-receipt]").hidden = !!voucherId;
+    entryDialog.querySelector("[data-entry-previous]").hidden = !registration?.attachment;
+    if (registration?.returned) say("退回原因 · " + registration.returned, entryMessage);
     fillFundSelect(entryForm.account_code, {keep: false});
     entryForm.account_code.value = current?.account_code || cashAccount.value || entryForm.account_code.value;
     entryDirection = current?.direction || "in";
     fillCategorySelect(entryForm.category_id, entryDirection, current?.category_id);
     fillPartySelect(entryForm.party_id, current?.party_id);
-    entryForm.posting_date.value = current?.posting_date || today();
+    entryForm.posting_date.value = current?.posting_date || api.periodDate();
     entryForm.amount.value = current ? plain(current.amount) : "";
     entryForm.summary.value = current?.summary || "";
     for (const key of ["waybill_no", "cod_channel", "trade_ref"]) entryForm.elements[key].value = current?.[key] || "";
     entryForm.counterparty_name.value = current?.counterparty_name || "";
+    // 历史转账可能带有可选运单号或户名，修改摘要时不得将它们清空。
+    for (const key of ["counterparty_name", "waybill_no"])
+      entryForm.elements[key].dataset.existingTransfer = current?.transfer_account && current[key] ? "1" : "";
     syncEntry();
     if (current?.transfer_account) entryForm.transfer_account.value = current.transfer_account;
     entryDialog.querySelector("[data-cash-entry-actions]").replaceChildren(button(current ? "保存修改" : "保存", async () => {
-      if (units(entryForm.amount.value) === null) throw new Error("金额请填正数，最多 4 位小数。");
+      const amount = units(entryForm.amount.value);
+      if (amount === null || amount <= 0n) throw new Error("金额请填正数，最多 4 位小数。");
+      if (!entryForm.posting_date.value || !entryForm.summary.value.trim()) throw new Error("请填写登记日期和摘要。");
       const category = categoryById(entryForm.category_id.value);
       if (!category) throw new Error("请选择收支类型。");
       const body = {account_code: entryForm.account_code.value, posting_date: entryForm.posting_date.value, direction: entryDirection,
         amount: entryForm.amount.value.trim().replace(/,/g, ""), category_id: category.id, summary: entryForm.summary.value.trim(),
-        counterparty_name: entryForm.counterparty_name.value.trim()};
-      if (category.is_transfer) body.transfer_account = entryForm.transfer_account.value;
+        counterparty_name: entryForm.counterparty_name.closest("label").hidden ? "" : entryForm.counterparty_name.value.trim()};
+      if (category.is_transfer) {
+        if (!entryForm.transfer_account.value || entryForm.transfer_account.value === body.account_code) throw new Error("请选择另一个资金账户。");
+        body.transfer_account = entryForm.transfer_account.value;
+      }
       if (category.requires_party && entryForm.party_id.value) body.party_id = Number(entryForm.party_id.value);
-      if (entryForm.waybill_no.value.trim()) body.waybill_no = entryForm.waybill_no.value.trim();
+      if (!entryForm.waybill_no.closest("label").hidden && entryForm.waybill_no.value.trim()) body.waybill_no = entryForm.waybill_no.value.trim();
       if (category.counter_account === "224101") {
         body.cod_channel = entryForm.cod_channel.value;
         body.trade_ref = entryForm.trade_ref.value.trim();
       }
-      if (registration) await send("/finance/cash-registrations",{id:registration.id,revision:registration.revision,entry:body,attachment:registration.attachment});
-      else if (current) await send(`/finance/cash/journal/${voucherId}`, {...body, expected_revision: current.revision});
-      else {
-        const file = entryForm.elements.receipt.files[0];
-        let attachment = null;
-        if (file) {
-          if (file.size > 290 * 1024) throw new Error("凭据请控制在 290 KB 以内。");
-          attachment = await new Promise((resolve,reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(new Error("无法读取凭据。"));
-            reader.readAsDataURL(file);
-          });
+      entryDialog.inert = true;
+      try {
+        if (voucherId) await send(`/finance/cash/journal/${voucherId}`, {...body, expected_revision: current.revision});
+        else {
+          const file = entryForm.elements.receipt.files[0];
+          let attachment = registration?.attachment || null;
+          if (file) {
+            if (!["image/jpeg","image/png"].includes(file.type) || file.size > 290 * 1024)
+              throw new Error("请选择 290 KB 以内的 JPG 或 PNG。");
+            attachment = await new Promise((resolve,reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = () => reject(new Error("无法读取凭据。"));
+              reader.readAsDataURL(file);
+            });
+          }
+          await send("/finance/cash-registrations", {entry:body, attachment, ...(registration ? {id:registration.id,revision:registration.revision} : {})});
         }
-        await send("/finance/cash-registrations", {entry:body, attachment});
-      }
-      entryDialog.close();
+        entryDialog.close();
+      } finally { entryDialog.inert = false; }
       invalidate();
       if (!root.querySelector("[data-panel=cash]").hidden) await loaders.cash();
-      toast(current ? "日记账已修改。" : "已登记，等待会计复核。");
+      toast(voucherId ? "日记账已修改。" : "已登记，等待会计复核。");
     }, "primary-btn", entryMessage));
     entryDialog.showModal();
   }
@@ -226,8 +259,8 @@
   bankStart.value = monthStart();
   bankEnd.value = today();
   bankAsOf.value = today();
-  let bankView = "match";
-  let reconcile = null;
+  let bankView = "match", bankSequence = 0, reconciling = false;
+  let reconcile = null, reviewEntries = [];
   const picked = {lines: new Set(), entries: new Set(), statements: new Set()};
   const currentFund = () => enabledFunds().find(item => item.account_code === bankAccount.value) || null;
   function checkbox(set, id, onChange) {
@@ -238,15 +271,39 @@
     box.addEventListener("change", () => { if (box.checked) set.add(id); else set.delete(id); onChange(); });
     return box;
   }
+  function selectedTotal(items) {
+    let total = 0n;
+    for (const item of items) {
+      const value = String(item.amount ?? "");
+      const amount = units(value.replace(/^-/,""));
+      if (amount === null) return null;
+      total += value.startsWith("-") ? -amount : amount;
+    }
+    return total;
+  }
+  function selectedMoney(value) {
+    if (value === null) return "待核对";
+    const whole = value < 0n ? -value : value;
+    const parts = String(whole % 10000n).padStart(4, "0");
+    return (value < 0n ? "-" : "") + (whole / 10000n) + "." + (parts.endsWith("00") ? parts.slice(0,2) : parts);
+  }
   function syncMatchButtons() {
-    if (!canManage || !reconcile) return;
+    if (!api.canManage) return;
+    const selection = $("[data-bank-selection]");
+    selection.hidden = !reconcile || (!picked.lines.size && !picked.entries.size);
+    $("[data-bank-auto]").disabled = !reconcile || reconciling;
+    if (selection.hidden) return;
     const lines = reconcile.statements.filter(item => picked.lines.has(item.id));
-    const entries = reconcile.entries.filter(item => picked.entries.has(item.id));
-    const openLines = lines.filter(item => !item.reconciled);
-    const openEntries = entries.filter(item => !item.reconciled);
-    $("[data-bank-manual]").disabled = !(openLines.length && openEntries.length && openLines.length === lines.length && openEntries.length === entries.length);
-    $("[data-bank-cancel]").disabled = ![...lines, ...entries].some(item => item.reconciled);
-    $("[data-bank-generate]").disabled = !(openLines.length && openLines.length === lines.length && !entries.length);
+    const entries = reviewEntries.filter(item => picked.entries.has(item.id));
+    const open = [...lines, ...entries].every(item => !item.reconciled);
+    const left = selectedTotal(lines), right = selectedTotal(entries);
+    const valid = left !== null && right !== null && picked.lines.size === lines.length && picked.entries.size === entries.length;
+    const match = valid && left !== 0n && left === right;
+    $("[data-bank-selected]").textContent = `对账单 ${lines.length} 笔 ${selectedMoney(left)} · 日记账 ${entries.length} 笔 ${selectedMoney(right)} · 差额 ${selectedMoney(valid ? left - right : null)}`
+      + (valid && left === 0n && right === 0n ? "（合计为零，不能核对）" : "");
+    $("[data-bank-manual]").disabled = reconciling || !match || !open;
+    $("[data-bank-cancel]").disabled = reconciling || open;
+    $("[data-bank-generate]").disabled = reconciling || !open || !valid || !lines.length || !!entries.length;
   }
   function stateText(item) { return item.reconciled ? "已核对" : "未核对"; }
   function renderMatch() {
@@ -255,14 +312,18 @@
     const statements = reconcile.statements.filter(item => (!onlyOpen || !item.reconciled) && (!conflictOnly || item.conflict));
     const candidates = new Map(statements.flatMap(item => (item.conflict?.candidates || []).map(c => [c.id, c])));
     const entries = conflictOnly ? [...candidates.values()] : reconcile.entries.filter(item => !onlyOpen || !item.reconciled);
+    reviewEntries = entries;
+    const visibleStatements = new Set(statements.map(item => item.id)), visibleEntries = new Set(entries.map(item => item.id));
+    for (const id of picked.lines) if (!visibleStatements.has(id)) picked.lines.delete(id);
+    for (const id of picked.entries) if (!visibleEntries.has(id)) picked.entries.delete(id);
     const statementBody = $("[data-bank-statement-rows]");
     const entryBody = $("[data-bank-entry-rows]");
-    const columns = canManage ? 7 : 6;
-    if (!statements.length) empty(statementBody, columns, onlyOpen ? "没有未核对的对账单。" : "这段日期没有对账单，先到“对账单”里导入。");
+    const columns = api.canManage ? 7 : 6;
+    if (!statements.length) empty(statementBody, columns, conflictOnly ? "没有匹配冲突。" : onlyOpen ? "没有未核对的对账单。" : "这段日期没有对账单，先到“对账单”里导入。");
     else statementBody.replaceChildren(...statements.map(item => {
       const row = document.createElement("tr");
       if (item.reconciled) row.className = "finance-row--matched";
-      if (canManage) cell(row, "").append(checkbox(picked.lines, item.id, syncMatchButtons));
+      if (api.canManage) cell(row, "").append(checkbox(picked.lines, item.id, syncMatchButtons));
       cell(row, item.business_date); cell(row, dash(item.summary)); cell(row, dash(item.counterparty));
       cell(row, item.income ? money(item.income) : "", "num"); cell(row, item.expense ? money(item.expense) : "", "num");
       const state = cell(row, stateText(item));
@@ -274,11 +335,11 @@
       }
       return row;
     }));
-    if (!entries.length) empty(entryBody, columns, onlyOpen ? "没有未核对的日记账。" : "这段日期没有日记账。");
+    if (!entries.length) empty(entryBody, columns, conflictOnly ? "没有待选择的候选分录。" : onlyOpen ? "没有未核对的日记账。" : "这段日期没有日记账。");
     else entryBody.replaceChildren(...entries.map(item => {
       const row = document.createElement("tr");
       if (item.reconciled) row.className = "finance-row--matched";
-      if (canManage) cell(row, "").append(checkbox(picked.entries, item.id, syncMatchButtons));
+      if (api.canManage) cell(row, "").append(checkbox(picked.entries, item.id, syncMatchButtons));
       cell(row, item.posting_date); cell(row, "").append(voucherLink(item.voucher_id, item.voucher_no));
       cell(row, item.summary);
       cell(row, item.income ? money(item.income) : "", "num"); cell(row, item.expense ? money(item.expense) : "", "num");
@@ -291,31 +352,54 @@
     syncMatchButtons();
   }
   async function loadMatch() {
-    picked.lines.clear(); picked.entries.clear();
-    empty($("[data-bank-statement-rows]"), canManage ? 7 : 6, "正在读取…");
-    empty($("[data-bank-entry-rows]"), canManage ? 7 : 6, "正在读取…");
-    reconcile = await get(`/finance/cash/reconcile?${query({account: bankAccount.value, start: bankStart.value, end: bankEnd.value})}`);
+    const sequence = ++bankSequence;
+    reconcile = null; picked.lines.clear(); picked.entries.clear();
+    $("[data-bank-counts]").textContent = "";
+    syncMatchButtons();
+    empty($("[data-bank-statement-rows]"), api.canManage ? 7 : 6, "正在读取…");
+    empty($("[data-bank-entry-rows]"), api.canManage ? 7 : 6, "正在读取…");
+    const scope = {account: bankAccount.value, start: bankStart.value, end: bankEnd.value};
+    let data;
+    try {
+      data = await get(`/finance/cash/reconcile?${query(scope)}`);
+      if (data.account_code !== scope.account || data.date_from !== scope.start || data.date_to !== scope.end ||
+          !Array.isArray(data.entries) || !Array.isArray(data.statements) || !data.counts || !data.settings)
+        throw new Error("账户、期间或对账记录不一致，请重新查询。");
+    } catch (error) {
+      if (sequence !== bankSequence || bankView !== "match") return;
+      for (const side of ["statement","entry"]) empty($(`[data-bank-${side}-rows]`), api.canManage ? 7 : 6, error.message);
+      return;
+    }
+    if (sequence !== bankSequence || bankView !== "match") return;
+    reconcile = data;
     renderMatch();
   }
   async function loadStatementLines() {
+    const sequence = ++bankSequence;
     picked.statements.clear();
+    $("[data-bank-opening]").textContent = "";
+    if ($("[data-bank-delete]")) $("[data-bank-delete]").hidden = true;
     const body = $("[data-bank-line-rows]");
-    const columns = canManage ? 10 : 9;
+    const columns = api.canManage ? 10 : 9;
     const fund = currentFund();
     const platform = $("[data-bank-platform]");
     if (platform) platform.hidden = fund?.kind !== "platform";
     empty(body, columns, "正在读取…");
     const data = await get(`/finance/cash/statements?${query({account: bankAccount.value, start: bankStart.value, end: bankEnd.value, status: "all"})}`);
+    if (sequence !== bankSequence || bankView !== "statements") return;
     $("[data-bank-opening]").textContent = data.statement_opening_date
       ? `对账单期初：${data.statement_opening_date} 余额 ${money(data.statement_opening_balance)}`
       : "还没填对账单期初（超级管理员在“设置 → 资金账户”里填），余额调节表会用最近一行的余额。";
     const deleteButton = $("[data-bank-delete]");
-    const sync = () => { if (deleteButton) deleteButton.disabled = !picked.statements.size; };
+    const sync = () => { if (deleteButton) {
+      deleteButton.hidden = deleteButton.disabled = !picked.statements.size;
+      deleteButton.textContent = `删除所选 ${picked.statements.size} 行`;
+    } };
     if (!data.rows.length) { empty(body, columns, "这段日期没有对账单。"); sync(); return; }
     body.replaceChildren(...data.rows.map(item => {
       const row = document.createElement("tr");
       if (item.reconciled) row.className = "finance-row--matched";
-      if (canManage) {
+      if (api.canManage) {
         const box = cell(row, "");
         if (item.origin === "import" && !item.reconciled) box.append(checkbox(picked.statements, item.id, sync));
       }
@@ -352,9 +436,13 @@
     return box;
   }
   async function loadBalance() {
+    const sequence = ++bankSequence;
+    $("[data-bank-balance-badge]").hidden = true;
+    $("[data-bank-balance-note]").textContent = "";
     const target = $("[data-bank-balance]");
     target.replaceChildren(el("p", "section-note", "正在计算…"));
     const data = await get(`/finance/cash/balance-table?${query({account: bankAccount.value, as_of: bankAsOf.value})}`);
+    if (sequence !== bankSequence || bankView !== "balance") return;
     const badge = $("[data-bank-balance-badge]");
     badge.hidden = false;
     badge.textContent = data.balanced ? "已平衡" : (data.difference === null ? "缺对账单余额" : `相差 ${money(data.difference)}`);
@@ -375,12 +463,12 @@
   async function loadAnomalies() {
     const body = $("[data-anomaly-rows]");
     const anomalies = await get("/finance/anomalies");
-    if (!anomalies.length) { empty(body, canManage ? 5 : 4, "没有未处理的异常。"); return; }
+    if (!anomalies.length) { empty(body, api.canManage ? 5 : 4, "没有未处理的异常。"); return; }
     body.replaceChildren(...anomalies.map(item => {
       const row = document.createElement("tr");
       cell(row, item.created_at); cell(row, ANOMALY_TEXT[item.kind] || item.kind); cell(row, item.period_month || "");
       cell(row, item.detail?.message ? `${item.detail.day || ""} ${item.detail.message}` : JSON.stringify(item.detail));
-      if (canManage) cell(row, "").append(button("确认知悉", async () => {
+      if (api.canManage) cell(row, "").append(button("确认知悉", async () => {
         const reason = await window.BoyiFeedback.prompt("确认知悉这条异常？", {label: "确认原因", required: true, multiline: true, ok: "确认知悉"});
         if (!reason) return;
         await send(`/finance/anomalies/${item.id}/acknowledge`, {reason});
@@ -390,7 +478,8 @@
     }));
   }
   async function loadBankView() {
-    if (!bankAccount.value) return;
+    ++bankSequence;
+    if (!bankAccount.value && bankView !== "cod") return;
     if (bankView === "cod") {
       const body = $("[data-cod-rows]");
       empty(body, 9, "正在读取…");
@@ -414,8 +503,8 @@
     fillFundSelect(bankAccount);
     root.querySelectorAll("[data-bank-section]").forEach(section => { section.hidden = section.dataset.bankSection !== bankView; });
     if (!bankAccount.value) {
-      empty($("[data-bank-statement-rows]"), canManage ? 7 : 6, "还没有启用的资金账户，请超级管理员在“设置 → 资金账户”里添加。");
-      empty($("[data-bank-entry-rows]"), canManage ? 7 : 6, "—");
+      empty($("[data-bank-statement-rows]"), api.canManage ? 7 : 6, "还没有启用的资金账户，请超级管理员在“设置 → 资金账户”里添加。");
+      empty($("[data-bank-entry-rows]"), api.canManage ? 7 : 6, "—");
     } else await loadBankView();
     await loadAnomalies();
   };
@@ -427,26 +516,29 @@
     reloadBank();
   }));
   $("[data-bank-refresh]").addEventListener("click", reloadBank);
-  bankAccount.addEventListener("change", reloadBank);
+  for (const input of [bankAccount, bankStart, bankEnd]) input.addEventListener("change", reloadBank);
   bankAsOf.addEventListener("change", () => { if (bankView === "balance") reloadBank(); });
   $("[data-bank-conflicts]").addEventListener("change", () => { if (reconcile) renderMatch(); });
   openOnly.addEventListener("change", () => { if (reconcile) renderMatch(); });
   const accountPath = action => `/finance/cash/accounts/${bankAccount.value}/${action}`;
-  const afterMatch = async message => { invalidate(); loaded.add("bank"); await loadMatch(); toast(message); };
-  $("[data-bank-auto]")?.addEventListener("click", async event => {
-    const control = event.currentTarget;
-    control.disabled = true;
+  const afterMatch = async message => { invalidate(); loaded.add("bank"); await loadBankView(); toast(message); };
+  async function reconcileSelected(auto) {
+    if (reconciling || !reconcile) return;
+    const snapshot = reconcile, account = bankAccount.value;
+    const fields = {line_ids:[...picked.lines],entry_ids:[...picked.entries]};
+    const range = {date_from:bankStart.value,date_to:bankEnd.value};
+    const title = currentFund()?.display_name || account;
+    const prompt = auto ? `自动核对「${title}」${range.date_from} 至 ${range.date_to} 的未核对记录？只处理一对一匹配。`
+      : `核对「${title}」的所选流水？\n${$("[data-bank-selected]").textContent}`;
+    if (!await ask(prompt) || reconcile !== snapshot || account !== bankAccount.value) return;
+    reconciling = true; syncMatchButtons();
     try {
-      const result = await send(accountPath("reconcile/auto"), {date_from: bankStart.value, date_to: bankEnd.value});
-      await afterMatch(`自动核对了 ${result.matched} 对，还有 ${result.statements_left} 笔对账单未核对。`);
-    } catch (error) { notify(error.message); } finally { control.disabled = false; }
-  });
-  $("[data-bank-manual]")?.addEventListener("click", async () => {
-    try {
-      await send(accountPath("reconcile/manual"), {line_ids: [...picked.lines], entry_ids: [...picked.entries]});
-      await afterMatch("已核对。");
-    } catch (error) { notify(error.message); }
-  });
+      const result = await send(accountPath(auto ? "reconcile/auto" : "reconcile/manual"), auto ? range : fields);
+      await afterMatch(auto ? `自动核对了 ${result.matched} 对，还有 ${result.statements_left} 笔对账单未核对。` : "已核对。");
+    } catch (error) { notify(error.message); } finally { reconciling = false; syncMatchButtons(); }
+  }
+  $("[data-bank-auto]")?.addEventListener("click", () => reconcileSelected(true));
+  $("[data-bank-manual]")?.addEventListener("click", () => reconcileSelected(false));
   $("[data-bank-cancel]")?.addEventListener("click", async () => {
     const lines = reconcile.statements.filter(item => picked.lines.has(item.id) && item.reconciled).map(item => item.id);
     const entries = reconcile.entries.filter(item => picked.entries.has(item.id) && item.reconciled).map(item => item.id);
@@ -469,7 +561,9 @@
   const generateMessage = generateDialog.querySelector("[data-generate-message]");
   closers(generateDialog);
   $("[data-bank-generate]")?.addEventListener("click", async () => {
+    const selected = reconcile;
     await loadParties();
+    if (!selected || selected !== reconcile || bankView !== "match") return;
     const lines = reconcile.statements.filter(item => picked.lines.has(item.id) && !item.reconciled);
     if (lines.length > 200) { notify("一次最多 200 行。"); return; }
     say("", generateMessage);
@@ -533,8 +627,24 @@
   const importForm = importDialog.querySelector("[data-import-form]");
   const importMessage = importDialog.querySelector("[data-import-message]");
   const mappingBox = importDialog.querySelector("[data-import-mapping]");
-  closers(importDialog);
-  let importState = null; // {mode, file?, start?, end?, preview}
+  closers(importDialog, true);
+  let importState = null;
+  let previewVersion = 0;
+  const previewBox = importDialog.querySelector("[data-import-preview]");
+  const importActions = importDialog.querySelector("[data-import-actions]");
+  function resetPreview(changedMapping) {
+    ++previewVersion;
+    previewBox.hidden = true; importActions.replaceChildren();
+    mappingBox.hidden = !changedMapping;
+    if (importState) importState.preview = null;
+  }
+  for (const event of ["change","input"]) importForm.addEventListener(event, e => {
+    const mapped = mappingBox.contains(e.target);
+    resetPreview(mapped);
+    say(mapped ? "对应列已变更，请重新识别后再导入。" : "请读取当前选择并核对明细。", importMessage);
+  });
+  importForm.onsubmit = event => event.preventDefault();
+  importDialog.addEventListener("close", () => { ++previewVersion; importState = null; });
   function mappingFromForm() {
     const mapping = {header_row: Number(mappingBox.querySelector("[name=header_row]").value || 0)};
     mappingBox.querySelectorAll("select[data-field]").forEach(select => { if (select.value !== "") mapping[select.dataset.field] = Number(select.value); });
@@ -575,7 +685,10 @@
     const errors = preview.sample?.errors || [];
     say(errors.length ? `有 ${errors.length} 行识别不了（导入会被拒绝）：${errors.slice(0, 3).join("；")}`
       : `共识别 ${preview.sample?.line_count ?? lines.length} 行${preview.mapping_saved ? "（用的是上次记住的对应）" : ""}。`, importMessage);
-    importDialog.querySelector("[data-import-actions]").replaceChildren(button("导入", importNow, "primary-btn", importMessage));
+    importState.mapping = mappingFromForm();
+    const commit = button("导入", importNow, "primary-btn", importMessage);
+    commit.disabled = !!errors.length || !lines.length || !preview.mapping;
+    importActions.replaceChildren(commit);
   }
   async function rawPost(url, file, mapping) {
     const requestId = crypto.randomUUID();
@@ -588,37 +701,57 @@
     return payload.data;
   }
   async function readPreview(mapping = null) {
+    resetPreview(!!mapping);
+    const stamp = previewVersion, state = importState;
     say("正在读取…", importMessage);
-    if (importState.mode === "file") {
-      const file = importForm.file.files?.[0];
-      if (!file) throw new Error("请先选择对账单文件。");
-      if (file.size > 20 * 1024 * 1024) throw new Error("文件不能超过 20MB。");
-      importState.file = file;
-      renderPreview(await rawPost(accountPath("statements/file/preview"), file, mapping));
-    } else {
-      importState.start = importForm.platform_start.value;
-      importState.end = importForm.platform_end.value;
-      if (!importState.start || !importState.end) throw new Error("请选择结算日期。");
-      const body = {start: importState.start, end: importState.end};
-      if (mapping) body.mapping = mapping;
-      renderPreview(await send(accountPath("statements/platform/preview"), body));
-    }
+    const valid = () => stamp === previewVersion && state === importState && importDialog.open && state.account === bankAccount.value;
+    try {
+      let data;
+      if (state.mode === "file") {
+        const file = importForm.file.files?.[0];
+        if (!file) throw new Error("请先选择对账单文件。");
+        if (file.size > 20 * 1024 * 1024) throw new Error("文件不能超过 20MB。");
+        state.file = file;
+        data = await rawPost(accountPath("statements/file/preview"), file, mapping);
+      } else {
+        state.start = importForm.platform_start.value;
+        state.end = importForm.platform_end.value;
+        if (!state.start || !state.end) throw new Error("请选择结算日期。");
+        const body = {start:state.start, end:state.end};
+        if (mapping) body.mapping = mapping;
+        data = await send(accountPath("statements/platform/preview"), body);
+      }
+      if (!valid()) return;
+      if (data?.account_code !== state.account || !Array.isArray(data.rows)) throw new Error("对账单账户或格式不符，请重新读取。");
+      renderPreview(data);
+    } catch (error) { if (valid()) say(error.message, importMessage); }
   }
   async function importNow() {
-    const mapping = mappingFromForm();
-    const result = importState.mode === "file"
-      ? await rawPost(accountPath("statements/file/import"), importState.file, mapping)
-      : await send(accountPath("statements/platform/import"), {start: importState.start, end: importState.end, mapping});
-    importDialog.close();
-    invalidate(); loaded.add("bank");
-    await loadBankView();
-    toast(`导入 ${result.imported} 行${result.skipped ? `，跳过已导入的 ${result.skipped} 行` : ""}。`);
+    const state = importState;
+    const valid = () => state === importState && state?.preview && state.account === bankAccount.value &&
+      JSON.stringify(state.mapping) === JSON.stringify(mappingFromForm()) && (state.mode === "file"
+        ? state.file === importForm.file.files[0] : state.start === importForm.platform_start.value && state.end === importForm.platform_end.value);
+    if (!valid()) throw new Error("账户、文件、日期或对应列已变化，请重新识别。");
+    const sample = state.preview.sample;
+    const source = state.mode === "file" ? state.file.name : `${state.start} 至 ${state.end}`;
+    if (!await ask(`将「${source}」中识别的 ${sample.line_count ?? sample.lines.length} 行导入「${currentFund().display_name}」？已有流水将跳过。`)) return;
+    if (!valid()) throw new Error("预览已变更，请重新识别。");
+    importDialog.inert = true;
+    try {
+      const result = state.mode === "file"
+        ? await rawPost(accountPath("statements/file/import"), state.file, state.mapping)
+        : await send(accountPath("statements/platform/import"), {start:state.start, end:state.end, mapping:state.mapping});
+      importDialog.close();
+      invalidate(); loaded.add("bank");
+      toast(`导入 ${result.imported} 行，跳过已导入的 ${result.skipped} 行。`);
+      await loadBankView();
+    } finally { importDialog.inert = false; }
   }
   function openImport(mode) {
     const fund = currentFund();
     if (!fund) { notify("请先选择资金账户。"); return; }
     importForm.reset();
-    importState = {mode};
+    importState = {mode, account:bankAccount.value};
     importDialog.querySelector("[data-import-title]").textContent = `${mode === "file" ? "导入对账单" : "读取融辉明细"}：${fund.display_name}`;
     importDialog.querySelector("[data-import-file-step]").hidden = mode !== "file";
     importDialog.querySelector("[data-import-platform-step]").hidden = mode === "file";
@@ -667,9 +800,10 @@
     cell(row, String(item.in_count), "num"); cell(row, String(item.out_count), "num");
     return row;
   }
-  async function loadSummary() {
+  async function loadSummary(generation) {
     header("账户", "#上期余额", "#本期收入", "#本期支出", "#本期余额", "#收入笔数", "#支出笔数");
     const data = await get(`/finance/cash/reports/summary?${query({start: reportStart.value, end: reportEnd.value})}`);
+    if (generation !== reportGeneration) return;
     reportNote.textContent = "按总账里资金科目的分录统计，日记账和凭证录入的都算。";
     const rows = [];
     data.groups.forEach(group => {
@@ -680,11 +814,12 @@
     else reportRows.replaceChildren(...rows);
     reportFoot.replaceChildren(summaryRow(data.total, "合计"));
   }
-  async function loadFlows() {
+  async function loadFlows(generation) {
     header("日期", "账户", "凭证号", "摘要", "收支类型", "对方户名", "#收入", "#支出");
     const data = await get(`/finance/cash/reports/flows?${query({start: reportStart.value, end: reportEnd.value,
       account: $("[data-cashreport-account]").value, direction: $("[data-cashreport-direction]").value,
       category: $("[data-cashreport-category]").value, q: $("[data-cashreport-query]").value.trim()})}`);
+    if (generation !== reportGeneration) return;
     reportNote.textContent = `共 ${data.count} 笔${data.truncated ? "（太多，只显示前面一部分，请缩小范围）" : ""}。`;
     if (!data.rows.length) empty(reportRows, 8, "没有符合条件的流水。");
     else reportRows.replaceChildren(...data.rows.map(item => {
@@ -774,8 +909,9 @@
     box.append(legend);
     return box;
   }
-  async function loadAnalysis() {
+  async function loadAnalysis(generation) {
     const data = await get(`/finance/cash/reports/analysis?${query({start: reportStart.value, end: reportEnd.value})}`);
+    if (generation !== reportGeneration) return;
     reportNote.textContent = data.note;
     const pair = el("div", "finance-chart-pair");
     pair.append(bars("收入构成（按收支类型）", data.composition.in, INCOME_COLOR), bars("支出构成（按收支类型）", data.composition.out, EXPENSE_COLOR));
@@ -783,16 +919,19 @@
       bars("各账户期末余额", data.accounts.map(item => ({name: item.display_name, amount: item.closing})), "var(--text-secondary)"),
       seriesChart(data), pair);
   }
+  let reportGeneration = 0;
   async function loadReport() {
+    const generation = ++reportGeneration;
+    reportNote.textContent = "";
     const flowsOnly = root.querySelectorAll("[data-cashreport-flow-only]");
     flowsOnly.forEach(item => { item.hidden = reportView !== "flows"; });
     analysisBox.hidden = reportView !== "analysis";
     tableWrap.hidden = reportView === "analysis";
-    if (reportView === "analysis") { analysisBox.replaceChildren(el("p", "section-note", "正在读取…")); await loadAnalysis(); return; }
+    if (reportView === "analysis") { analysisBox.replaceChildren(el("p", "section-note", "正在读取…")); await loadAnalysis(generation); return; }
     reportFoot.replaceChildren();
     empty(reportRows, 8, "正在读取…");
-    if (reportView === "summary") await loadSummary();
-    else await loadFlows();
+    if (reportView === "summary") await loadSummary(generation);
+    else await loadFlows(generation);
   }
   loaders.cashreports = async () => {
     await Promise.all([loadFunds(), loadCategories()]);
@@ -817,7 +956,7 @@
   let cashSettings = null;
   async function loadCashSetup() {
     await Promise.all([loadFunds(true), loadCategories(true), loadAccounts()]);
-    const columns = superAdmin ? 8 : 7;
+    const columns = api.superAdmin ? 8 : 7;
     if (!funds.accounts.length) empty(fundRows, columns, "还没有资金账户。");
     else fundRows.replaceChildren(...funds.accounts.map(item => {
       const row = document.createElement("tr");
@@ -830,12 +969,12 @@
       item.connector_sources.forEach(source => sourceText.push(`连接器：${source.display_name}`));
       cell(row, sourceText.join("、"));
       cell(row, item.is_enabled ? ({business:"经营专户", excluded:"日核对已排除"}[item.daily_scope] || "启用 · 待确认范围") : "停用");
-      if (superAdmin) cell(row, "").append(button("编辑", async () => openFund(item), "ghost-btn", status));
+      if (api.superAdmin) cell(row, "").append(button("编辑", async () => openFund(item), "ghost-btn", status));
       return row;
     }));
     const addFund = $("[data-fund-new]");
     if (addFund) addFund.title = funds.can_add_bank ? "" : "银行存款 1002 已经记过账，不能再按开户行分明细";
-    const categoryColumns = superAdmin ? 6 : 5;
+    const categoryColumns = api.superAdmin ? 6 : 5;
     if (!categories.length) empty(categoryRows, categoryColumns, "还没有收支类型。");
     else categoryRows.replaceChildren(...categories.map(item => {
       const row = document.createElement("tr");
@@ -843,24 +982,24 @@
       cell(row, item.name); cell(row, item.direction === "in" ? "收入" : "支出");
       cell(row, item.is_transfer ? "另一个资金账户（内部转账）" : `${item.counter_account} ${item.counter_name || ""}`);
       cell(row, dash(item.keywords)); cell(row, item.is_active ? "启用" : "停用");
-      if (superAdmin) cell(row, "").append(button("编辑", async () => openCategory(item), "ghost-btn", status));
+      if (api.superAdmin) cell(row, "").append(button("编辑", async () => openCategory(item), "ghost-btn", status));
       return row;
     }));
     cashSettings = await get("/finance/cash/settings");
     cashSettingsForm.date_window_days.value = String(cashSettings.settings.date_window_days);
     cashSettingsForm.require_counterparty.checked = cashSettings.settings.require_counterparty;
-    [...cashSettingsForm.elements].forEach(field => { if (field.name) field.disabled = !superAdmin; });
+    [...cashSettingsForm.elements].forEach(field => { if (field.name) field.disabled = !api.superAdmin; });
   }
   const baseSettingsLoader = loaders.settings;
   loaders.settings = async () => { await baseSettingsLoader(); await loadCashSetup(); };
   cashSettingsForm.addEventListener("submit", async event => {
     event.preventDefault();
-    if (!superAdmin || !cashSettings) return;
+    if (!api.superAdmin || !cashSettings) return;
     try {
       cashSettings = await send("/finance/cash/settings", {expected_revision: cashSettings.revision,
         settings: {date_window_days: Number(cashSettingsForm.date_window_days.value), require_counterparty: cashSettingsForm.require_counterparty.checked}});
       loaded.delete("bank");
-      toast("核对设置已保存。");
+      api.markSaved(cashSettingsForm); toast("核对设置已保存。");
     } catch (error) { notify(error.message); }
   });
 

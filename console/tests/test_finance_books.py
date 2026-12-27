@@ -60,6 +60,7 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
     ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=scale)
     errors = []
     requests = []
+    include_confirmed = False
     books = [
         dict(id=i, name="测试公司" + str(i), company="测试公司" + str(i), role_code="admin", start_month="2026-01")
         for i in (1, 2)
@@ -87,6 +88,8 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
                 open_date="2026-12-13",
                 revenue="150.0000",
                 cost=None,
+                pickup_cost="3.0000",
+                total_cost=None,
                 margin=None,
                 channel="best",
                 charges=[dict(id=7, business_date="2026-12-13", label="运输费", amount="-19.0040", line_key="012")],
@@ -97,6 +100,9 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
                 raw={},
             )
         ]
+        if include_confirmed:
+            orders.append(dict(orders[0], id=23, own_no="000124", cost="127.0000", total_cost="130.0000",
+                               margin="20.0000", links=["paper::000124"], charges=[]))
         if path == "/finance/business/confirm":
             assert req.post_data_json["selected"] == [7]
         return route.fulfill(
@@ -124,6 +130,8 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
         page.get_by_label("公司名称", exact=True).fill("公司A")
         shot("新增账套")
         page.keyboard.press("Escape")
+        page.locator(".bf-confirm [data-bf-ok]").click()
+        page.locator("dialog[open]").wait_for(state="hidden")
         page.goto(ORIGIN + "/modules/finance?book_id=1")
         page.wait_for_selector(".finance-vblock")
         assert not page.is_visible("#finance-tab-cash")
@@ -156,4 +164,83 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
         page.locator("dialog[open]").wait_for(state="hidden")
         page.wait_for_function("""() => document.activeElement?.textContent === '复核收支'""")
         assert requests.count(("/finance/business/confirm", "2", "POST")) == 1
+        include_confirmed = True
+        page.reload()
+        totals.wait_for()
+        assert totals.locator("dt + dd").all_text_contents() == ["2 票", "300.00", "130.00", "待计算"]
+        assert "运输 127.00 · 发货 3.00" in totals.inner_text()
+        assert "成本待确认 1 票 · 发货费 3.00 未计入" in totals.inner_text()
+        assert "已核毛利 20.00" in totals.inner_text()
+        assert not errors
+
+
+def test_book_choice_member_scope_and_workbook_recheck(browser):  # noqa: F811
+    html = _render()
+    books = [dict(id=i, name=f"公司{i}", company=f"公司{i}", role_code="admin", start_month="2026-01", revision=2)
+             for i in (1, 2)]
+    posted, errors = [], []
+
+    def serve(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path.startswith("/static/"):
+            asset = CONSOLE_DIR / path[1:]
+            return route.fulfill(path=str(asset)) if asset.is_file() else route.fulfill(status=404)
+        if path.startswith("/modules/finance"):
+            return route.fulfill(content_type="text/html", body=html)
+        if path == "/finance/books":
+            data = books
+        elif path == "/finance/vouchers":
+            data = VOUCHERS
+        elif path == "/finance/business/preview":
+            data = dict(sheets=[dict(signature="fixture", columns={}, title="百世", headers=[])],
+                        fields={}, rows=[dict(sheet="百世", row=2, amount="-3.80", business_date="2026-12-12",
+                                             waybill="TEST1")], amount="-3.80", issues=[], file_hash="x")
+        elif req.method == "POST":
+            posted.append((path, req.headers.get("x-finance-book"), req.post_data_json))
+            data = dict(rows=[dict(id=1)], duplicates=0)
+        else:
+            data = []
+        return route.fulfill(json=dict(ok=True, data=data))
+
+    with browser.new_context(viewport={"width": 320, "height": 740}) as ctx:
+        page = ctx.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.set_default_timeout(6000)
+        page.route("**/*", serve)
+        page.goto(ORIGIN + "/modules/finance")
+        page.get_by_text("请在上方选择本次工作的公司账套。").wait_for()
+        assert page.input_value("[data-book-select]") == ""
+        page.select_option("[data-book-select]", "2")
+        page.wait_for_selector(".finance-vblock")
+        page.goto(ORIGIN + "/modules/finance/books")
+        page.get_by_text("人员授权", exact=True).first.click()
+        page.get_by_label("后台人员编号").fill("10")
+        page.get_by_label("岗位", exact=True).select_option("reader")
+        assert page.get_by_label("工资查阅").is_visible() and page.get_by_label("业务分配权限").is_hidden()
+        page.get_by_text("保存权限", exact=True).click()
+        page.locator("dialog[open]").wait_for(state="hidden")
+        assert posted[0][:2] == ("/finance/books/1/members", None)
+        assert posted[0][2]["role"] == "reader"
+        page.goto(ORIGIN + "/modules/finance/best-bills?book_id=2&period=2026-12")
+        page.get_by_label("Excel 文件").set_input_files({"name": "样例.xlsx", "mimeType": "application/octet-stream",
+                                                      "buffer": b"synthetic"})
+        page.get_by_text("检查表格", exact=True).click()
+        save = page.get_by_text("确认导入", exact=True)
+        save.wait_for()
+        page.get_by_label("业务账号", exact=True).fill("demo")
+        assert save.count() == 0
+        page.select_option("[data-book-select]", "1")
+        page.wait_for_selector(".bf-confirm[open]")
+        page.keyboard.press("Escape")
+        page.locator(".bf-confirm[open]").wait_for(state="hidden")
+        assert page.input_value("[data-book-select]") == "2"
+        assert page.locator(".finance-intake input[type=file]").evaluate("el=>el.files.length") == 1
+        page.get_by_text("检查表格", exact=True).click()
+        save.click()
+        assert "-3.80" in page.inner_text(".bf-confirm[open]") and "公司2" in page.inner_text(".bf-confirm[open]")
+        page.locator(".bf-confirm [data-bf-ok]").click()
+        page.get_by_text("核对 2026-12 开单", exact=True).wait_for()
+        assert len(posted) == 2 and posted[-1][:2] == ("/finance/business/charges", "2")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
         assert not errors

@@ -96,6 +96,7 @@ def _open(browser, platform, replies, held=None):
             data = replies.get(query["action"])
             if data is None:
                 return route.fulfill(status=502, content_type="application/json", body=json.dumps({"ok": False, "message": "示例平台失败原因"}, ensure_ascii=False))
+            data = {"account_id": query["account_id"], **data, "page": int(query.get("page", 1))}
             return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}, ensure_ascii=False))
         return route.fulfill(status=404, body="")
 
@@ -127,15 +128,19 @@ def test_ronghui_summary_groups_types_and_drills_down(browser):
             assert [row["占比"] for row in csv.DictReader(exported)] == shares
         footer = page.inner_text("[data-bill-pager]")
         assert "个结算类型" in footer and "已全部显示" in footer  # few types: no paging (㉓a)
-        # 栅格（rules 7.1.1/7.1.2）：整表左对齐，列边界 1px 竖线，末列不画
+        # 财务数字与表头右对齐，文字左对齐。保留列边界，末列不画。
         amount = page.locator(".pb-table--summary tbody tr:first-child td.num").first
-        assert amount.evaluate("el => getComputedStyle(el).textAlign") in ("left", "start")
+        assert amount.evaluate("el => getComputedStyle(el).textAlign") == "right"
+        assert page.locator(".pb-table--summary th.num").first.evaluate("el => getComputedStyle(el).textAlign") == "right"
         assert amount.evaluate("el => getComputedStyle(el).borderRightWidth") == "1px"
         assert page.locator(".pb-table--summary tbody tr:first-child td").last.evaluate("el => getComputedStyle(el).borderRightWidth") == "0px"
         _shot(page, "23a-ronghui-summary")
         page.click(".pb-table--summary tbody tr:first-child")
         page.wait_for_selector(".pb-trail:not([hidden])")
         assert queries[-1]["action"] == "summary_detail" and queries[-1]["balance_type"] == "收甲费"
+        page.click("[data-bill-trail] button")
+        page.wait_for_selector(".pb-table--summary")
+        assert page.locator("tr[data-group='0'] button").evaluate("el => el === document.activeElement")
         page.click("[data-bill-view='balance']")
         page.wait_for_selector(".pb-kpis")
         assert page.locator(".pb-kpi").count() == 4 and page.locator(".pb-kpi[data-tone='warn']").count() == 1
@@ -163,6 +168,7 @@ def test_zero_settlements_have_amounts_but_no_share(browser):
 @pytest.mark.parametrize(("patch", "kind", "reason"), [
     ({"rows": [], "total": 0, "groups": []}, "empty", "没有结算记录"),
     ({"rows": []}, "error", "总条数不一致"),
+    ({"account_id": "another-account"}, "error", "查询范围异常"),
     ({"rows": [{"BALANCE_TYPE": "示例费用"}], "total": 1}, "error", "结算金额缺失"),
     ({"rows": [{"BALANCE_CUR_MONEY": "2.38"}], "total": 1}, "error", "结算类型缺失"),
     ({"columns": [{"field": "A", "title": "金额甲"}, {"field": "B", "title": "金额乙"}]}, "error", "无法确定结算金额列"),
@@ -290,3 +296,54 @@ def test_changing_site_while_loading_drops_the_stale_reply(browser):
         assert page.locator(".pb-table--summary").count() == 1 and "3,909.22" in page.inner_text(".pb-result")
         assert page.locator("[data-bill-query]").is_enabled()
         assert errors == []
+
+
+@pytest.mark.parametrize("platform,width", [("ronghui", 1440), ("yunda", 320)])
+def test_charges_require_eligible_book_unique_fields_and_current_result(browser, platform, width):
+    books = [{"id": 4, "name": "仅读", "role_code": "reader", "can_assign": 1},
+             {"id": 5, "name": "已归档", "role_code": "admin", "archived": True},
+             {"id": 6, "name": "甲公司", "role_code": "admin"},
+             {"id": 7, "name": "乙公司", "role_code": "accountant", "can_assign": 1}]
+    detail = {**YD_DETAIL, "platform": platform, "total": 5, "footer": [],
+              "columns": [{"field": key, "title": title} for key, title in
+                          [("code", "运单号"), ("id", "流水号"), ("fee", "费用名称"), ("value", "发生金额"),
+                           ("date", "发生时间"), ("other", "发生金额")]],
+              "rows": [{"code": "W001", "id": "T01", "fee": "运费", "value": "-9.12", "date": "2026-12-14"},
+                       {"code": "W002", "id": "T02", "fee": "运费", "value": "1.01", "date": "2026-12-15"}]}
+    context, page, errors, _ = _open(browser, platform, {"summary": None, "detail": detail})
+    with context:
+        page.set_viewport_size({"width": width, "height": 780})
+        posts = []
+
+        def commit(route):
+            posts.append((route.request.headers["x-finance-book"], route.request.post_data_json))
+            return route.fulfill(json={"ok": True, "data": {"rows": [{"id": 1}, {"id": 2}], "duplicates": 1}})
+
+        page.route("**/finance/books", lambda route: route.fulfill(json={"ok": True, "data": books}))
+        page.route("**/finance/business/charges", commit)
+        page.wait_for_selector(".pb-empty[data-kind=error]")
+        page.click("[data-bill-view=detail]")
+        page.click("[data-bill-save]")
+        page.wait_for_selector("[data-bill-map=book] option[value='7']", state="attached")
+        assert page.locator("[data-bill-map=book] option").all_text_contents() == ["请选择归集账套", "甲公司", "乙公司"]
+        assert not page.input_value("[data-bill-map=book]") and not page.input_value("[data-bill-map=amount]")
+        assert page.is_disabled("[data-bill-commit]") and "2 / 5" in page.inner_text(".pb-collect")
+        page.select_option("[data-bill-map=book]", "7")
+        page.select_option("[data-bill-map=amount]", "code")
+        assert page.is_disabled("[data-bill-commit]") and "同一列" in page.inner_text(".pb-collect")
+        page.select_option("[data-bill-map=amount]", "value")
+        assert "乙公司" in page.inner_text(".pb-collect [role=status]") and "-8.11" in page.inner_text(".pb-collect [role=status]")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.locator(".pb-collect").evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert not posts
+        page.click("[data-bill-commit]")
+        page.wait_for_selector(".pb-collect a")
+        assert "重复 1 条" in page.inner_text(".pb-collect")
+        assert "book_id=7" in page.get_attribute(".pb-collect a", "href")
+        assert len(posts) == 1 and posts[0][0] == "7"
+        assert [row["amount"] for row in posts[0][1]["rows"]] == ["-9.12", "1.01"]
+        assert posts[0][1]["rows"][0]["provider"] == platform
+        page.keyboard.press("Escape")
+        page.locator("[data-bill-start]").evaluate("el => {el.value = '2020-01-01';el.dispatchEvent(new Event('change'));}")
+        assert page.is_hidden("[data-bill-save]") and page.is_disabled("[data-bill-export]")
+        assert page.is_hidden(".pb-table") and not errors

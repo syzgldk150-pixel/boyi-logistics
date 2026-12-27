@@ -9,7 +9,7 @@
   const api = root?.financeApi;
   if (!api || root.dataset.vouchersInitialized) return;
   root.dataset.vouchersInitialized = "true";
-  const {get, send, units, money, cell, say, today, thisMonth, loaders, loaded, canManage, superAdmin, $} = api;
+  const {get, send, units, money, cell, say, today, thisMonth, loaders, loaded, $} = api;
   const userId = root.dataset.userId || "";
   const notify = text => (window.boyiNotify ? window.boyiNotify(text) : say(text));
   const ask = text => (window.boyiAsk ? window.boyiAsk(text) : Promise.resolve(false));
@@ -137,10 +137,42 @@
   voucherMonth.value = thisMonth();
   let listed = [];
   const selected = new Set();
+  const selectionBar = $("[data-voucher-selectbar]");
+  const viewMode = $("[data-voucher-view]");
+  const compactScreen = window.matchMedia("(max-width: 767px)");
+  let expanded = !compactScreen.matches, customView = false;
+  const exceptions = new Set();
+  const showLines = id => exceptions.has(id) ? !expanded : expanded;
+  const setViewLabel = () => { viewMode.textContent = expanded ? "只看摘要" : "展开全部"; };
+  function setView(value) {
+    expanded = value;
+    exceptions.clear();
+    setViewLabel();
+    blocks.querySelectorAll("[data-voucher-id]").forEach(block => block.applyView());
+  }
+  const responsiveView = () => { if (!customView) setView(!compactScreen.matches); };
+  compactScreen.addEventListener("change", responsiveView);
+  window.ConsoleUI?.onPageCleanup?.(() => compactScreen.removeEventListener("change", responsiveView));
+  viewMode.addEventListener("click", () => { customView = true; setView(!expanded); });
+  setViewLabel();
+  const canSeeDocs = v => !["payroll","asset"].includes(v.voucher_type) || root.dataset.payrollAccess === "true";
+  const documentCaption = v => v.scan_count == null ? "原始单据" : `原始单据 · ${v.scan_count} 份补传`;
+  api.refreshDocumentCount = (id, count) => {
+    const item = listed.find(v => v.id === id);
+    if (!item) return;
+    item.scan_count = count;
+    const link = blocks.querySelector(`[data-voucher-id="${id}"] [data-view-documents]`);
+    if (link) link.textContent = documentCaption(item);
+  };
+  function sumText(items) {
+    const values = items.map(x => x.total_debit == null || x.total_debit === "" ? null : signedUnits(x.total_debit));
+    if (values.includes(null)) return "借方合计待核对";
+    return "借方合计 " + money(unitText(values.reduce((sum, n) => sum + n, 0n)));
+  }
 
   const isReviewed = voucher => voucher.status === "submitted" && Boolean(voucher.reviewed_by);
   const isOwn = voucher => String(voucher.created_by_id || "") === userId;
-  const canReview = voucher => canManage && voucher.status === "submitted" && (!isOwn(voucher) || superAdmin);
+  const canReview = voucher => api.canManage && voucher.status === "submitted" && (!isOwn(voucher) || api.superAdmin);
   function stateChip(voucher) {
     const chip = document.createElement("span");
     let tone = "neutral";
@@ -169,6 +201,10 @@
     const ids = listed.map(item => item.id);
     for (const id of [...selected]) if (!ids.includes(id)) selected.delete(id);
     selectedText.textContent = selected.size ? `已选 ${selected.size} 张` : "全选";
+    selectionBar.hidden = !selected.size;
+    selectAll.disabled = !ids.length;
+    const picked = listed.filter(item => selected.has(item.id));
+    $("[data-voucher-selection-summary]").textContent = selected.size ? sumText(picked) : "";
     selectAll.checked = Boolean(ids.length) && selected.size === ids.length;
     selectAll.indeterminate = selected.size > 0 && selected.size < ids.length;
     batchButtons.forEach(item => { item.disabled = !selected.size; });
@@ -179,23 +215,87 @@
     transfer_template:["transfers","结转模板"],opening_balance:["opening","期初余额"],
     statement_line:["cash","日记账"],journal:["cash","日记账"],
   };
+  function rememberList(id) {
+    const url = new URL(location.href);
+    url.searchParams.set("book_id", root.dataset.bookId);
+    url.searchParams.set("period", voucherMonth.value);
+    url.hash = "vouchers";
+    const financeReturn = {book:root.dataset.bookId, month:voucherMonth.value, filter:lastFilter, id,
+      expanded, customView, exceptions:[...exceptions], top:blocks.scrollTop, y:window.scrollY,
+      advanced:$(".finance-filter-more").open};
+    history.replaceState({...history.state, financeReturn}, "", url);
+  }
+  function restoreList() {
+    const saved = history.state?.financeReturn;
+    if (!saved || saved.book !== root.dataset.bookId || saved.month !== voucherMonth.value) return;
+    const params = new URLSearchParams(saved.filter);
+    voucherStatus.value = params.get("status") || "";
+    voucherQuery.value = params.get("q") || "";
+    for (const field of extraFilters) {
+      const value = params.get(field.dataset.vFilter) || "";
+      if (value && ["party_id","project_id"].includes(field.dataset.vFilter)) field.add(new Option("读取中…", value));
+      field.value = value;
+      field.dispatchEvent(new Event("boyi:sync"));
+    }
+    $(".finance-filter-more").open = saved.advanced;
+    customView = saved.customView;
+    expanded = customView ? saved.expanded : !compactScreen.matches;
+    setViewLabel();
+    for (const id of saved.exceptions) exceptions.add(id);
+    return saved;
+  }
+  function focusList(saved) {
+    const block = blocks.querySelector(`[data-voucher-id="${CSS.escape(String(saved.id))}"] .finance-vblock-no`);
+    blocks.scrollTop = saved.top;
+    window.scrollTo(0, saved.y);
+    if (block) {
+      block.focus({preventScroll:true});
+      const rect = block.getBoundingClientRect();
+      if (rect.bottom <= 0 || rect.top >= window.innerHeight) block.scrollIntoView({block:"center"});
+    } else counts.textContent += " · 原凭证已不在当前结果内";
+  }
+  function takeReturn() {
+    const state = {...history.state};
+    const saved = state.financeReturn;
+    delete state.financeReturn;
+    history.replaceState(state, "", location.href);
+    return saved;
+  }
+  const onResume = event => {
+    if (event.persisted && history.state?.financeReturn?.book === root.dataset.bookId && !main.hidden)
+      focusList(takeReturn());
+  };
+  window.addEventListener("pageshow", onResume);
+  window.ConsoleUI?.onPageCleanup?.(() => window.removeEventListener("pageshow", onResume));
   async function goSource(voucher, tab) {
     const target = root.querySelector(`[data-tab="${tab}"]`);
     if (!target) throw new Error("当前账号没有来源页权限。");
     const month = voucher.period_month || voucher.posting_date.slice(0,7);
     const ref = String(voucher.ref_id || "");
-    const destination={assets:"assets",payroll:"payroll",cash:"cashier"}[tab];
-    if (destination && location.pathname!=="/modules/finance/"+destination) {
-      const query=new URLSearchParams({book_id:root.dataset.bookId,period:month,source:tab==="cash"?voucher.id:ref});
-      location.assign("/modules/finance/"+destination+"?"+query+"#"+tab);
+    const destination = {assets:"assets",payroll:"payroll",cash:"cashier",waybills:"orders"}[tab];
+    if (destination && location.pathname !== "/modules/finance/"+destination) {
+      const query = new URLSearchParams({book_id:root.dataset.bookId, period:month, from:"vouchers"});
+      if (tab === "waybills") {
+        const numbers = new Set(voucher.lines.map(line => line.waybill_no).filter(Boolean));
+        if (numbers.size !== 1) throw new Error("没有唯一的开单运单号，请核对原始单据。");
+        query.set("number", [...numbers][0]);
+      } else query.set("source", tab === "cash" ? voucher.id : ref);
+      await api.leaveFor("/modules/finance/"+destination+"?"+query+(tab === "waybills" ? "" : "#"+tab),
+        "查看凭证来源", () => rememberList(voucher.id));
       return;
     }
     let selector;
-    if (tab === "waybills") {
-      $("[data-waybill-month]").value = month;
-      $("[data-waybill-status]").value = "";
-      selector = `[data-waybill-id="${CSS.escape(ref)}"]`;
-    } else if (tab === "assets") {
+    if (tab === "opening" || tab === "transfers") {
+      const saved = {id:voucher.id, top:blocks.scrollTop, y:window.scrollY};
+      const back = $("[data-source-return]");
+      back.hidden = false;
+      back.onclick = () => {
+        back.hidden = true;
+        api.activate($('[data-tab="vouchers"]'));
+        focusList(saved);
+      };
+    }
+    if (tab === "assets") {
       api.selectAssetChanges(month);
       selector = `[data-change-id="${CSS.escape(ref.replace(/^change:/,""))}"]`;
     } else if (tab === "transfers") {
@@ -250,24 +350,59 @@
     const actions = document.createElement("span");
     actions.className = "finance-vblock-actions";
     const source = sourcePages[voucher.ref_type || voucher.voucher_type];
-    if (Array.isArray(source)) actions.append(smallButton("查看" + source[1], () => goSource(voucher, source[0])));
-    if (canManage && voucher.editable && voucher.status !== "deleted") {
-      actions.append(smallButton("修改", () => openVoucher(voucher.id)));
-    }
-    if (canManage && voucher.status !== "deleted") actions.append(smallButton("复制", () => copyVoucher(voucher)));
-    if (canManage && voucher.editable) actions.append(smallButton("删除", () => deleteVoucher(voucher), "danger"));
+    const more = document.createElement("details");
+    more.className = "finance-actions";
+    const moreLabel = document.createElement("summary");
+    moreLabel.textContent = "更多";
+    moreLabel.setAttribute("aria-label", voucherLabel(voucher) + "的更多操作");
+    const options = document.createElement("div");
+    more.append(moreLabel, options);
+    if (Array.isArray(source) && canSeeDocs(voucher)) options.append(smallButton("查看" + source[1], () => goSource(voucher, source[0])));
+    if (api.canManage && voucher.editable && voucher.status !== "deleted") actions.append(smallButton("修改", () => openVoucher(voucher.id)));
+    if (api.canManage && voucher.status !== "deleted") options.append(smallButton("复制", () => copyVoucher(voucher)));
+    if (voucher.status === "submitted") options.append(smallButton("打印", () => printVouchers([voucher])));
+    if (api.canManage && voucher.editable) options.append(smallButton("删除", () => deleteVoucher(voucher), "danger"));
     if (canReview(voucher)) {
       actions.append(isReviewed(voucher)
         ? smallButton("取消审核", () => reviewIds([voucher.id], "unreview"))
         : smallButton("审核", () => reviewIds([voucher.id], "review")));
     }
-    if (voucher.status === "submitted") actions.append(smallButton("打印", () => printVouchers([voucher])));
     const checkArea = document.createElement("label");
     checkArea.className = "finance-book-check";
     checkArea.append(check);
-    head.append(checkArea, date, link, attach, stateChip(voucher), people, actions);
+    const overview = document.createElement("div");
+    overview.className = "finance-vblock-overview";
+    const text = document.createElement("span");
+    text.textContent = voucher.summary || voucher.lines?.[0]?.summary || "未填摘要";
+    const amount = document.createElement("strong");
+    amount.className = "num";
+    const debit = money(voucher.total_debit) || "待核对", credit = money(voucher.total_credit) || "待核对";
+    amount.textContent = debit === credit ? debit : `借 ${debit} / 贷 ${credit}`;
+    overview.append(text, amount);
+    const documents = smallButton(documentCaption(voucher), () => api.openDocuments(voucher));
+    documents.dataset.viewDocuments = "";
+    documents.hidden = !canSeeDocs(voucher);
+    const toggle = smallButton("", () => {
+      if (exceptions.has(voucher.id)) exceptions.delete(voucher.id); else exceptions.add(voucher.id);
+      block.applyView();
+    });
+    toggle.dataset.lineToggle = "";
+    toggle.setAttribute("aria-controls", "finance-lines-" + voucher.id);
+    actions.prepend(documents, toggle);
+    if (options.children.length) actions.append(more);
+    head.append(checkArea, link, stateChip(voucher), date, attach, people, overview, actions);
     const table = document.createElement("table");
     table.className = "finance-vblock-lines";
+    table.id = "finance-lines-" + voucher.id;
+    block.applyView = () => {
+      const show = showLines(voucher.id);
+      table.hidden = !show;
+      overview.hidden = show;
+      toggle.textContent = show ? "收起分录" : `分录 ${voucher.lines?.length || 0} 行`;
+      toggle.setAttribute("aria-expanded", String(show));
+      block.classList.toggle("is-summary", !show);
+    };
+    block.applyView();
     const caption = document.createElement("caption");
     caption.className = "sr-only";
     caption.textContent = `${voucherLabel(voucher)} 分录`;
@@ -288,18 +423,32 @@
     cell(total, money(voucher.total_debit), "num");
     cell(total, money(voucher.total_credit), "num");
     body.append(total);
-    table.append(caption, body);
+    const headings = document.createElement("thead");
+    const hr = headings.insertRow();
+    for (const title of ["摘要", "科目及辅助项", "借方", "贷方"]) {
+      const heading = document.createElement("th");
+      heading.scope = "col"; heading.textContent = title; hr.append(heading);
+    }
+    table.append(caption, headings, body);
     block.append(head, table);
     return block;
   }
-  let listVersion = 0;
+  let listVersion = 0, lastFilter = "";
+  const reset = $("[data-voucher-reset]");
   const extraFilters = [...root.querySelectorAll("[data-v-filter]")];
   loaders.vouchers = async () => {
     const request = ++listVersion;
+    const saved = restoreList();
     const params = new URLSearchParams({month: voucherMonth.value || thisMonth(), lines: "1"});
     extraFilters.forEach(node => { if (node.value.trim()) params.set(node.dataset.vFilter,node.value.trim()); });
     if (voucherStatus.value) params.set("status", voucherStatus.value);
     if (voucherQuery.value.trim()) params.set("q", voucherQuery.value.trim());
+    const used = extraFilters.filter(node => node.value.trim()).length;
+    $("[data-v-filter-summary]").textContent = used ? `组合筛选 · ${used}` : "组合筛选";
+    reset.hidden = !used && !voucherStatus.value && !voucherQuery.value;
+    if (params.toString() !== lastFilter) selected.clear();
+    lastFilter = params.toString();
+    updateSelection();
     if (!blocks.children.length) blocks.replaceChildren(Object.assign(document.createElement("p"), {className: "finance-empty", textContent: "正在读取…"}));
     await Promise.all([api.loadAccounts(), api.loadParties(), api.loadProjects()]);
     indexAccounts();
@@ -330,11 +479,18 @@
       blocks.replaceChildren(...listed.map(renderBlock));
     }
     updateSelection();
+    if (saved && !main.hidden && api.lastPanel === "vouchers") focusList(takeReturn());
   };
   const reloadList = () => loaders.vouchers().catch(error => notify(error.message));
   $("[data-voucher-filters]").addEventListener("submit", event => { event.preventDefault(); reloadList(); });
   voucherMonth.addEventListener("change", () => { selected.clear(); reloadList(); });
   voucherStatus.addEventListener("change", reloadList);
+  reset.addEventListener("click", () => {
+    voucherQuery.value = voucherStatus.value = "";
+    extraFilters.forEach(node => { node.value = ""; node.dispatchEvent(new Event("boyi:sync")); });
+    $(".finance-filter-more").open = false;
+    reloadList();
+  });
   $("[data-v-filter-clear]").addEventListener("click", () => {
     extraFilters.forEach(node => { node.value = ""; }); selected.clear(); reloadList();
   });
@@ -352,7 +508,7 @@
     } catch (error) { notify(error.message); } finally { item.disabled = !selected.size; }
   }));
   $("[data-voucher-excel]").addEventListener("click", () => {
-    window.location.href = `/finance/exports/journal.xlsx?month=${encodeURIComponent(voucherMonth.value || thisMonth())}`;
+    window.location.href = `/finance/exports/journal.xlsx?book_id=${root.dataset.bookId}&month=${encodeURIComponent(voucherMonth.value || thisMonth())}`;
   });
   $("[data-voucher-renumber]")?.addEventListener("click", async () => {
     const month = voucherMonth.value || thisMonth();
@@ -370,8 +526,14 @@
   }
   async function reviewIds(ids, action) {
     if (!ids.length) return;
-    const result = await send("/finance/vouchers/review", {ids, action});
     const verb = action === "review" ? "审核" : "取消审核";
+    const targets = listed.filter(v => ids.includes(v.id));
+    const eligible = targets.filter(v => canReview(v) && (action === "review" ? !isReviewed(v) : isReviewed(v)));
+    const scope = targets.length === ids.length
+      ? `选中 ${ids.length} 张，预计可${verb} ${eligible.length} 张，${sumText(eligible)}。其余将跳过。`
+      : `本次操作涉及 ${ids.length} 张凭证。`;
+    if (!await ask(`${root.dataset.company} · ${verb}凭证\n${scope}\n确认${verb}？`)) return;
+    const result = await send("/finance/vouchers/review", {ids, action});
     const skipped = result.skipped.map(item => `${item.voucher_no}：${item.reason}`);
     if (skipped.length) notify(`${verb} ${result.done.length} 张；未处理 ${skipped.length} 张：${skipped.slice(0, 6).join("；")}${skipped.length > 6 ? " 等" : ""}`);
     await afterChange(skipped.length ? "" : `已${verb} ${result.done.length} 张。`);
@@ -406,6 +568,7 @@
   let transfer = null;
   let editable = false;
   let dirty = false;
+  api.trackEdits(() => dirty);
   const MIN_ROWS = 4;
 
   const sayIn = text => { message.textContent = text || ""; };
@@ -842,22 +1005,23 @@
       actionBar.replaceChildren(...items);
       return;
     }
-    if (canManage && editable) items.push(actionButton("模板", openTemplates));
-    if (canManage && voucher && voucher.editable && voucher.status !== "deleted") {
+    if (api.canManage && editable) items.push(actionButton("模板", openTemplates));
+    if (api.canManage && voucher && voucher.editable && voucher.status !== "deleted") {
       items.push(actionButton("删除", async () => { if (await deleteVoucher(voucher)) { dirty = false; dialog.close(); } }, "ghost-btn ghost-btn--danger"));
     }
-    if (canManage && voucher && voucher.status !== "deleted") items.push(actionButton("复制", () => copyVoucher(voucher)));
+    if (api.canManage && voucher && voucher.status !== "deleted") items.push(actionButton("复制", () => copyVoucher(voucher)));
     items.push(spacer());
     if (voucher && canReview(voucher)) {
       const reviewed = isReviewed(voucher);
       items.push(actionButton(reviewed ? "取消审核" : "审核", async () => {
         if (!reviewed && dirty) { sayIn("有未保存的修改，请先保存再审核。"); return; }
         const result = await reviewIds([voucher.id], reviewed ? "unreview" : "review");
+        if (!result) return;
         await showVoucher(await get(`/finance/vouchers/${voucher.id}`));
         if (result?.skipped.length) sayIn(result.skipped[0].reason);
       }));
     }
-    if (voucher?.status === "submitted" && superAdmin) {
+    if (voucher?.status === "submitted" && api.superAdmin) {
       items.push(actionButton("作废", async () => {
         const reason = await window.BoyiFeedback.prompt("作废这张凭证？凭证号保留，总账中写入反向分录，凭证显示为“已作废”。", {label: "作废原因", required: true, multiline: true, ok: "作废", tone: "danger"});
         if (!reason) return;
@@ -865,7 +1029,7 @@
         afterChange("凭证已作废。");
       }, "ghost-btn ghost-btn--danger"));
     }
-    if (voucher?.status === "submitted" && canManage) {
+    if (voucher?.status === "submitted" && api.canManage) {
       const flagged = Boolean(voucher.error_flagged_at);
       items.push(actionButton(flagged ? "取消标错" : "标错", async () => {
         let payload = {action: "clear", expected_revision: voucher.revision};
@@ -878,7 +1042,7 @@
         afterChange(flagged ? "已取消标错。" : "已标错。");
       }));
     }
-    if (canManage && editable) {
+    if (api.canManage && editable) {
       if (!voucher || voucher.status === "draft") items.push(saveActions.draft());
       items.push(saveActions.savePrint(), saveActions.saveNew(), saveActions.save());
     } else if (voucher?.status === "submitted") {
@@ -913,12 +1077,18 @@
     if (!accountIndex.size) indexAccounts();
     current = voucher;
     transfer = preset.transfer || null;
-    editable = canManage && (!voucher || Boolean(voucher.editable) && voucher.status !== "deleted");
+    editable = api.canManage && (!voucher || Boolean(voucher.editable) && voucher.status !== "deleted");
     dirty = Boolean(transfer);
     stateSlot.replaceChildren(voucher ? stateChip(voucher) : Object.assign(document.createElement("span"), {className: "finance-chip finance-chip--neutral", textContent: "新凭证"}));
     numberSlot.textContent = voucher?.voucher_no ? voucher.voucher_no.split("-").pop() : (voucher ? "（草稿未编号）" : "保存后自动编号");
     numberSlot.title = voucher?.voucher_no || "";
-    form.posting_date.value = voucher?.posting_date || preset.posting_date || today();
+    const originals = dialog.querySelector("[data-voucher-documents]");
+    originals.hidden = !voucher || !canSeeDocs(voucher);
+    originals.onclick = () => {
+      if (dirty) { sayIn("请先保存当前分录，再核对原始单据。"); return; }
+      api.openDocuments(voucher);
+    };
+    form.posting_date.value = voucher?.posting_date || preset.posting_date || api.periodDate();
     form.attachment_count.value = String(voucher?.attachment_count ?? preset.attachment_count ?? 0);
     [form.posting_date, form.attachment_count].forEach(field => { field.disabled = !editable; });
     if (transfer) form.posting_date.disabled = true; // 结转凭证日期固定为月末（同好会计）
@@ -943,7 +1113,7 @@
   }
   function copyVoucher(voucher) {
     const lines = (voucher.lines || []).map(({line_no: _no, source_line_id: _source, ...line}) => line);
-    return showVoucher(null, {posting_date: today(), attachment_count: voucher.attachment_count, lines});
+    return showVoucher(null, {posting_date: api.periodDate(), attachment_count: 0, lines});
   }
   api.openVoucher = openVoucher;
   // 期末结转“生成凭证”：带出测算结果，人可改分录后保存；关闭不保存（同好会计“编辑凭证”）。
@@ -953,7 +1123,7 @@
   });
   $("[data-voucher-new]")?.addEventListener("click", () => showVoucher(null).catch(error => notify(error.message)));
   dialog.addEventListener("keydown", event => {
-    if (!(event.ctrlKey || event.metaKey) || !editable || !canManage) return;
+    if (!(event.ctrlKey || event.metaKey) || !editable || !api.canManage) return;
     if (event.key === "s" || event.key === "S") {
       event.preventDefault();
       actionBar.querySelector(".primary-btn")?.click();
@@ -1232,7 +1402,7 @@
     if (opening?.has_ytd) items.push(part("本年累计", result.ytdDebit, result.ytdCredit));
     openingTrial.replaceChildren(...items);
   }
-  const openingEditable = () => canManage && Boolean(opening?.editable);
+  const openingEditable = () => api.canManage && Boolean(opening?.editable);
   function amountInput(code, party, field, value, label) {
     const input = document.createElement("input");
     input.className = "review-input finance-opening-input";

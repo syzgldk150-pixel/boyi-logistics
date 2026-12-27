@@ -153,6 +153,8 @@ def _open(browser, posts):
     html = _render()
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
+    # The synthetic bill covers Nov 1–24. Its date filter must match even when tests run in another month.
+    page.clock.set_fixed_time("2026-11-24T06:00:00Z")
     page.set_default_timeout(5000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -241,6 +243,46 @@ def _open(browser, posts):
     return context, page, errors
 
 
+def test_mismatched_query_cannot_be_exported_or_confirmed(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-query]")
+        page.wait_for_selector(".db-table")
+        page.check("[data-db-pick=R001]")
+        page.route("**/finance/delivery-bills?*", lambda route: route.fulfill(
+            json={"ok": True, "data": {**_bill(), "start": "2026-10-31"}}))
+        page.click("[data-db-query]")
+        page.locator("[data-db-body]").get_by_text("返回的账单与查询范围不一致，请重新查询。", exact=True).wait_for()
+        assert not page.locator("[data-db-row]").count()
+        assert page.is_disabled("[data-db-export]")
+        assert not page.is_visible("[data-db-confirm-picked]")
+        assert not posts and not errors
+
+
+def test_assign_requires_a_current_driver_selection(browser):
+    posts = []
+    context, page, errors = _open(browser, posts)
+    with context:
+        page.click("[data-db-query]")
+        page.check("[data-db-pick=R001]")
+        url = "**/finance/delivery-bills/drivers"
+        page.route(url, lambda route: route.fulfill(json={"ok": True, "data": {"drivers": [
+            DRIVER, {**DRIVER, "id": 4, "name": "另一位司机"}]}}))
+        page.click("[data-db-assign-picked]")
+        page.wait_for_selector("[data-db-assign][open]")
+        assert page.input_value("[data-db-assign-driver]") == ""
+        assert page.is_disabled("[data-db-assign-submit]")
+        page.select_option("[data-db-assign-driver]", "4")
+        assert page.is_enabled("[data-db-assign-submit]")
+        page.keyboard.press("Escape")
+        page.route(url, lambda route: route.fulfill(status=503, json={"ok": False, "message": "司机名单读取失败"}))
+        page.click("[data-db-assign-picked]")
+        page.wait_for_selector("[data-db-assign-picked]:enabled")
+        assert not page.is_visible("[data-db-assign][open]")
+        assert not posts and not errors
+
+
 def test_bill_summary_rows_and_notices(browser):
     posts = []
     context, page, errors = _open(browser, posts)
@@ -281,6 +323,7 @@ def test_pick_and_confirm_sends_snapshot_and_fingerprints(browser):
         page.wait_for_selector(".db-table")
         page.check("[data-db-pick-all]")
         assert page.inner_text("[data-db-picked]") == "已选 2 单"
+        assert "29.75" in page.inner_text("[data-db-picked-total]")
         page.click("[data-db-confirm-picked]")
         page.wait_for_function("document.querySelector('[data-db-status]').textContent.includes('已确认 2 单')")
         action, body, request_id = posts[-1]
@@ -360,6 +403,7 @@ def test_settings_send_value_added_types_and_no_fee_methods(browser):
     posts = []
     context, page, errors = _open(browser, posts)
     with context:
+        page.click("[data-db-more]")
         page.click("[data-db-open-settings]")
         page.wait_for_function("document.querySelector('[name=value_added_types]').value.includes('付卸货费')")
         page.fill("[name=no_fee_methods]", "自提\n预约自提")
@@ -377,6 +421,7 @@ def test_rule_segments_editor_and_trial(browser):
     posts = []
     context, page, errors = _open(browser, posts)
     with context:
+        page.click("[data-db-more]")
         page.click("[data-db-open-rules]")
         # 在用的一版按段列成表，每段旁边是算出来的钱（起点、到下一段前 1 公斤）。
         card = page.locator("[data-db-rule-card]").first
@@ -461,9 +506,33 @@ def test_uploaded_codes_query_only_those_in_upload_order(browser, tmp_path):
         assert "R404404" in page.inner_text("[data-db-list-body]")
         page.click("[data-db-list] [data-db-close]")
         page.click("[data-db-codes-clear]")
-        page.wait_for_function("document.querySelector('[data-db-codes-chip]').hidden")
-        assert not page.is_disabled("[data-db-start]")
+        # 清空后会自动按日期重新查询，查询完成前保持范围锁定。
+        page.wait_for_selector("[data-db-start]:enabled")
+        assert not page.is_visible("[data-db-codes-chip]")
+        assert page.locator("[data-db-row]").first.get_attribute("data-db-row") == "R001"
         assert errors == []
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_mobile_bill_shows_first_order_and_drops_hidden_selections(browser, width):
+    context, page, errors = _open(browser, [])
+    with context:
+        page.set_viewport_size({"width": width, "height": 844})
+        page.click("[data-db-query]")
+        first = page.locator("[data-db-row=R001]")
+        first.wait_for()
+        assert first.bounding_box()["y"] < 844
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.check("[data-db-pick=R001]")
+        assert "29.75" in page.inner_text("[data-db-picked-total]")
+        page.click("[data-db-filter=confirmed]")
+        assert page.is_hidden("[data-db-bulk]")
+        page.click("[data-db-filter=all]")
+        assert not page.is_checked("[data-db-pick=R001]")
+        page.locator("[data-db-start]").evaluate("el => { el.value = '2025-01-01'; }")
+        page.locator("[data-db-start]").dispatch_event("change")
+        assert page.is_hidden("[data-db-row]") and page.is_disabled("[data-db-export]")
+        assert not errors
 
 
 def test_assign_picked_rows_to_a_new_driver_and_settle(browser):
@@ -540,6 +609,7 @@ def test_rule_value_added_picks_handbook_fees_with_matched_ronghui_types(browser
     posts = []
     context, page, errors = _open(browser, posts)
     with context:
+        page.click("[data-db-more]")
         page.click("[data-db-open-rules]")
         card = page.locator("[data-db-rule-card]").first
         card.wait_for()
@@ -596,6 +666,7 @@ def test_rule_value_added_lets_several_fees_share_one_ronghui_type(browser):
         page.route("**/finance/delivery-bills/rules", lambda route: route.fulfill(
             content_type="application/json", body=json.dumps({"ok": True, "data": {"rules": [rule], **info}}, ensure_ascii=False))
             if route.request.method == "GET" else route.fallback())
+        page.click("[data-db-more]")
         page.click("[data-db-open-rules]")
         card = page.locator("[data-db-rule-card]").first
         card.wait_for()
@@ -620,6 +691,7 @@ def test_rule_type_options_come_from_ronghui_with_recent_amounts(browser):
     posts = []
     context, page, errors = _open(browser, posts)
     with context:
+        page.click("[data-db-more]")
         page.click("[data-db-open-rules]")
         status = page.locator("[data-db-va-types-status]")
         page.wait_for_function("document.querySelector('[data-db-va-types-status]').textContent.includes('原站的列表')")
@@ -633,6 +705,7 @@ def test_rule_type_options_come_from_ronghui_with_recent_amounts(browser):
             status=502, content_type="application/json", body=json.dumps(
                 {"ok": False, "error_code": "DELIVERY_TYPES_UNAVAILABLE", "message": "融辉结算类型读取失败：账号登录已失效"},
                 ensure_ascii=False)))
+        assert page.locator("[data-db-open-rules]").evaluate("el => document.activeElement === el")
         page.click("[data-db-open-rules]")
         page.wait_for_function("document.querySelector('[data-db-va-types-status]').dataset.tone === 'warn'")
         assert "账号登录已失效。可以直接输入类型名" in status.inner_text()
@@ -939,6 +1012,7 @@ def test_rule_date_and_editable_driver_cells(browser):
     posts = []
     context, page, errors = _open(browser, posts)
     with context:
+        page.click("[data-db-more]")
         page.click("[data-db-open-rules]")
         page.click("[data-db-date-open]")
         page.locator("[data-db-date-edit] input[type=date]").evaluate(
@@ -987,6 +1061,7 @@ def test_reprice_preview_cancel_replace_and_confirm(browser):
     posts = []
     context, page, errors = _open(browser, posts)
     with context:
+        page.click("[data-db-more]")
         page.click("[data-db-open-rules]")
         page.wait_for_selector("[data-db-rule-card]")
         page.fill("[data-db-rule-form] [name=effective_from]", "2026-11-01")

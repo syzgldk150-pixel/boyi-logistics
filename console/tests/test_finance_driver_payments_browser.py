@@ -148,5 +148,12 @@ def test_payment_profit(browser, w, h, scale):  # noqa: F811
         panel.get_by_label("借方科目").select_option("540101")
         panel.get_by_text("预览凭证", exact=True).click()
         panel.get_by_text("确认本张记账", exact=True).wait_for()
+        panel.locator(".finance-import-preview strong:focus").wait_for()
+        position = panel.locator(".finance-import-preview strong").bounding_box()
+        assert position and 0 <= position["y"] < h - position["height"]
+        page.keyboard.press("Tab")
+        if panel.locator(".finance-import-preview .table-wrap:focus").count():
+            page.keyboard.press("Tab")
+        assert panel.get_by_text("确认本张记账", exact=True).evaluate("el => el === document.activeElement")
         assert posts[-1]["items"][0]["credit"] == "1001"
         assert not errors

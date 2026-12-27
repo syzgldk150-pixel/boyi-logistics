@@ -4,29 +4,30 @@
 {% block breadcrumb %}新湘对账{% endblock %}
 {% block subtitle %}财务模块 · 韵达寄件与填仓统一结账{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261226-details2">
-<link rel="stylesheet" href="/static/finance_xinxiang.css?v=20261226-3">
-{% endblock %}
-{% block page_actions %}
-<button type="submit" form="xinxiang-query" class="primary-btn" data-xx-query><i data-feather="search" aria-hidden="true"></i>查询</button>
+<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261227-bills">
+<link rel="stylesheet" href="/static/finance_xinxiang.css?v=20261227-bills">
 {% endblock %}
 {% block content %}
 <section class="pb xx-bill" data-xinxiang>
-  <nav class="pb-modules" aria-label="财务模块">
-    <a class="pb-modules__item" href="/modules/finance">财务账簿</a>
-    <a class="pb-modules__item" href="/modules/finance/ronghui-bills">融辉对账单</a>
-    <a class="pb-modules__item" href="/modules/finance/yunda-bills">韵达对账单</a>
-    <a class="pb-modules__item" href="/modules/finance/xinxiang" aria-current="page">新湘对账</a>
-    <a class="pb-modules__item" href="/modules/finance/delivery-bills">派件账单</a>
-  </nav>
+
   <form class="pb-card pb-filters" id="xinxiang-query" novalidate>
-    <div class="pb-field">
+    <div class="pb-field pb-range">
       <label for="xx-start">寄件日期</label>
       <input type="date" id="xx-start" value="{{ today }}" data-date-range-end="#xx-end" aria-describedby="xx-date-error">
       <input type="date" id="xx-end" value="{{ today }}" aria-label="结束日期" aria-describedby="xx-date-error">
     </div>
-    <div class="pb-field">取件员<strong>{{ pickers|join('、') }}</strong></div>
-    <div class="pb-field">运单来源<strong>韵达普通寄件、寄件填仓</strong></div>
+    <button type="submit" class="primary-btn pb-filters__go" data-xx-query>查询</button>
+    <details class="pb-related">
+      <summary>其他账单</summary>
+      <nav class="pb-modules" aria-label="财务模块">
+        <a class="pb-modules__item" href="/modules/finance">财务账簿</a>
+        <a class="pb-modules__item" href="/modules/finance/ronghui-bills">融辉对账单</a>
+        <a class="pb-modules__item" href="/modules/finance/yunda-bills">韵达对账单</a>
+        <a class="pb-modules__item" href="/modules/finance/xinxiang" aria-current="page">新湘对账</a>
+        <a class="pb-modules__item" href="/modules/finance/delivery-bills">派件账单</a>
+      </nav>
+    </details>
+    <div class="xx-source"><span>取件员 {{ pickers|join('、') }}</span><span>韵达普通寄件、寄件填仓</span></div>
     <p class="pb-filters__error" id="xx-date-error" role="alert" hidden></p>
   </form>
   <section class="pb-card pb-result" aria-labelledby="xx-title">
@@ -48,7 +49,7 @@
     <div data-xx-warning hidden role="alert"></div>
     <div class="pb-table-wrap pb-table-wrap--scroll" data-scroll-label="新湘对账运单明细" hidden>
       <table class="pb-table" aria-label="运单明细">
-        <thead><tr>{% for field in columns %}<th scope="col">{{ field }}</th>{% endfor %}</tr></thead>
+        <thead><tr>{% for field in columns %}<th scope="col"{% if field in ['件数', '结算重量', '录单运费', '到付款'] %} class="num"{% endif %}>{{ field }}</th>{% endfor %}</tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -59,4 +60,4 @@
   </section>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/finance_xinxiang.js?v=20261226-3"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_xinxiang.js?v=20261227-bills"></script>{% endblock %}

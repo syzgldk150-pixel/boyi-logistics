@@ -22,11 +22,13 @@ def test_source_filter_and_import_confirmation(browser):  # noqa: F811
         with page.expect_request("**/finance/vouchers?*") as query:
             page.click("[data-voucher-refresh]")
         assert "amount_min=100" in query.value.url and "source=fixed_asset" in query.value.url
+        page.locator(".finance-vblock .finance-actions summary").first.click()
         page.click("button:has-text('查看资产变动')")
         page.wait_for_selector("[data-change-id='21']")
         assert page.get_attribute("#finance-tab-assets", "aria-selected") == "true"
         page.click("[data-asset-view=cards]")
         page.wait_for_selector("[data-asset-rows] td:has-text('示例货车')")
+        page.click(".finance-asset-tools summary")
         with page.expect_download() as download:
             page.click("[data-asset-print]")
         assert download.value.path().read_bytes().startswith(b"%PDF")
@@ -62,6 +64,12 @@ def test_source_filter_and_import_confirmation(browser):  # noqa: F811
         assert not posts
         page.click("[data-asset-cancel]")
         assert not page.is_visible("[data-asset-preview]") and not posts and not errors
+        page.click("[data-source-return]")
+        page.wait_for_selector(".finance-vblock-no:focus")
+        assert page.input_value("[data-v-filter=amount_min]") == "100"
+        assert page.input_value("[data-v-filter=source]") == "fixed_asset"
+        assert page.get_attribute("#finance-tab-vouchers", "aria-selected") == "true"
+        assert not posts and not errors
 
 
 def test_margin_and_missing_cost_detail(browser):  # noqa: F811
@@ -227,11 +235,49 @@ def test_daily_status_visible_at_320_and_actions_follow_the_result(browser):  # 
         page.fill("[data-daily-note]", "仅适用于本次核对")
         status = 201
         page.click("[data-daily-refresh]")
+        page.locator(".bf-confirm [data-bf-ok]").click()
         page.wait_for_function("document.querySelector('[data-daily-run]').value === '201'")
         assert not page.input_value("[data-daily-note]")
+        page.locator(".bf-confirm").wait_for(state="detached")
         page.fill("[data-daily-note]", "不可转给另一业务日")
         status = 502
+        original = page.input_value("[data-daily-date]")
         page.fill("[data-daily-date]", "2024-02-01")
+        page.locator(".bf-confirm").get_by_text("取消", exact=True).click()
+        page.locator(".bf-confirm").wait_for(state="detached")
+        assert page.input_value("[data-daily-date]") == original
+        assert page.input_value("[data-daily-note]") == "不可转给另一业务日"
+        page.fill("[data-daily-date]", "2024-02-01")
+        page.locator(".bf-confirm [data-bf-ok]").click()
         page.wait_for_selector("[data-daily-rows] td:has-text('读取失败')")
         assert not page.input_value("[data-daily-note]") and not page.inner_text("[data-daily-run]")
         assert page.is_disabled("[data-daily-add]") and not posts and not errors
+
+
+def test_trial_to_ledger_keeps_period_focus_and_clears_failed_totals(browser):  # noqa: F811
+    from urllib.parse import parse_qs, urlparse
+
+    ctx, page, errors, posts, _ = _open(browser)
+    with ctx:
+        totals = dict(opening_debit="0", opening_credit="0", closing_debit="120", closing_credit="0",
+                      period_debit="120", period_credit="0")
+        trial = {"rows": [dict(totals, code="1002", name="银行存款", level=0)], "totals": totals, "balanced": True}
+        page.route("**/finance/reports/trial-balance?*", lambda route: answer(route, trial))
+        data = {"start_date": "2024-02-01", "end_date": "2024-02-29", "rows": [],
+                "opening": {"balance": "0", "direction": "平"}, "closing": {"balance": "120", "direction": "借"},
+                "totals": {"debit": "120", "credit": "0"}}
+        page.route("**/finance/reports/ledger?*", lambda route: answer(route, data))
+        page.goto("https://console.test/modules/finance?book_id=1&period=2024-02#trial")
+        with page.expect_request("**/finance/reports/ledger?*") as req:
+            page.locator("[data-trial-rows]").get_by_text("1002 银行存款").click()
+        assert parse_qs(urlparse(req.value.url).query) == {
+            "account": ["1002"], "start": ["2024-02-01"], "end": ["2024-02-29"]}
+        page.locator("[data-ledger-rows]").get_by_text("本期合计 / 期末余额").wait_for()
+        page.click("[data-ledger-back]")
+        page.wait_for_selector("[data-trial-rows] button:focus")
+        assert "120.00" in page.inner_text("[data-trial-totals]")
+        page.route("**/finance/reports/trial-balance?*", lambda route: route.fulfill(status=502, json={"ok": False}))
+        page.click("[data-trial-refresh]")
+        page.locator("[data-trial-rows]").get_by_text("读取失败", exact=False).wait_for()
+        assert page.is_hidden("[data-trial-balanced]") and not page.inner_text("[data-trial-totals]")
+        assert not errors and not posts

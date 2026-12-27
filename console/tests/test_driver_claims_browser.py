@@ -108,6 +108,7 @@ def test_driver_claims_dialog(browser):
 
     with context:
         page.route("**/finance/delivery-bills/driver-claims", serve)
+        page.click("[data-db-more]")
         entry = page.locator("[data-db-open-claims]")
         entry.click()
         dlg = page.locator(".dc-dialog")

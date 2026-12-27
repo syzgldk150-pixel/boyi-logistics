@@ -6,7 +6,7 @@
 {% block subtitle %}派件账单 · 手机扫主单条形码，分给司机并生成结算单{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261217-driver3">
 <link rel="stylesheet" href="/static/delivery_draft_search.css?v=20261219-1">
-<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261221-fees">{% endblock %}
+<link rel="stylesheet" href="/static/finance_delivery_scan.css?v=20261227-confirm">{% endblock %}
 
 {% block content %}
 {# 选司机 → 连续扫主单条形码 → Agent 按所选司机和计费日期预览 → 核对后分配、确认、结算。
@@ -48,7 +48,7 @@
     <div class="ds-flash" data-ds-flash aria-hidden="true"></div>
     <div class="ds-cam-idle" data-ds-idle>
       <button type="button" class="ds-btn ds-btn--primary ds-btn--big" data-ds-start>打开摄像头扫码</button>
-      <p class="ds-hint">对准主单上的条形码，扫到会“嘀”一声并变绿；可以一直扫下去。</p>
+      <p class="ds-hint">对准主单条形码，听到提示音即可扫下一单。</p>
     </div>
     <button type="button" class="ds-btn ds-cam-stop" data-ds-stop hidden>停止扫码</button>
   </div>
@@ -63,8 +63,9 @@
   </form>
 
   <div class="ds-total" data-ds-total>
+    <span class="ds-current-driver" data-ds-chosen></span>
     <span><b data-ds-count>0</b> 单可结算</span>
-    <span>司机应付 <b data-ds-sum>0.00</b> 元</span>
+    <span>可结算应付 <b data-ds-sum>0.00</b> 元</span>
     <small data-ds-total-note></small>
     <div data-draft-search hidden></div>
     {# 刷新金额（2026-12-03）：已“先保存”（已确认）还没结算的单，后来补申请的增值费等按融辉最新数据重算。 #}
@@ -73,13 +74,16 @@
 
   <div class="ds-actions">
     <button type="button" class="ds-btn" data-ds-clear>清空</button>
-    <button type="button" class="ds-btn" data-ds-save disabled>先保存</button>
+    <button type="button" class="ds-btn" data-ds-save disabled>分配并确认，暂不结算</button>
     <button type="button" class="ds-btn ds-btn--primary" data-ds-go disabled>分给司机并结算</button>
   </div>
   <p class="ds-hint ds-actions-note" data-ds-go-note></p>
 
   <div class="ds-card ds-result" data-ds-result role="status" aria-live="polite" hidden></div>
 
+  <div class="ds-resume" data-ds-resume hidden>
+    <button type="button" class="ds-btn" data-ds-back-to-actions></button>
+  </div>
   <ol class="ds-list" data-ds-list aria-label="已扫的单"></ol>
   <p class="ds-empty" data-ds-empty>还没有扫到单。</p>
 </section>
@@ -91,4 +95,4 @@
 <script src="/static/delivery_refresh.js?v=20261203-refresh"></script>
 <script src="/static/delivery_manual.js?v=20261221-fees"></script>
 <script src="/static/delivery_draft_search.js?v=20261219-1"></script>
-<script src="/static/finance_delivery_scan.js?v=20261221-fees"></script>{% endblock %}
+<script src="/static/finance_delivery_scan.js?v=20261227-confirm"></script>{% endblock %}

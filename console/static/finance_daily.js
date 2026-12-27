@@ -3,7 +3,7 @@
   const root = (document.querySelector(".main-content:not([hidden])") || document).querySelector("[data-finance-ledger]");
   if (!root?.financeApi || root.dataset.dailyReady) return;
   root.dataset.dailyReady = "true";
-  const {$, get, send, loaders, say, empty, cell, superAdmin} = root.financeApi;
+  const {$, get, send, loaders, say, empty, cell} = root.financeApi;
   const day = $("[data-daily-date]");
   const runs = $("[data-daily-run]");
   const rows = $("[data-daily-rows]");
@@ -15,9 +15,19 @@
   const recheck = $("[data-daily-check]");
   const add = $("[data-daily-add]");
   const note = $("[data-daily-note]");
-  let history, version = 0, saving = false;
+  let history, version = 0, saving = false, currentDay = day.value;
+  const hasNote = () => Boolean(note?.value.trim());
+  root.financeApi.trackEdits(() => saving || hasNote());
+  async function discardNote() {
+    if (!hasNote()) return true;
+    if (!await window.boyiAsk("这条说明尚未保存，确定放弃并继续？")) return false;
+    note.value = "";
+    return true;
+  }
   function controls() {
     const ready = history && history.day === day.value;
+    day.disabled = saving;
+    $("[data-daily-refresh]").disabled = saving;
     runs.disabled = !ready || !runs.value || saving;
     if (recheck) recheck.disabled = !ready || !history.start_month || day.value.slice(0, 7) < history.start_month || saving;
     if (note) note.disabled = runs.disabled;
@@ -47,6 +57,8 @@
     }
   }
   loaders.daily = async () => {
+    if (hasNote() && !await discardNote()) return;
+    currentDay = day.value;
     const request = ++version;
     history = null;
     runs.replaceChildren();
@@ -60,7 +72,7 @@
       if (request !== version) return;
       history = result;
       runs.replaceChildren(...result.runs.map(r => new Option(r.created + " · " + r.actor, r.id)));
-      if (alert && superAdmin) {
+      if (alert && root.financeApi.superAdmin) {
         alert.hidden = false;
         alert.textContent = result.notify ? "关闭飞书提醒" : "开启飞书提醒";
       }
@@ -74,14 +86,30 @@
       empty(rows, 3, error.message);
     }
   };
-  day.addEventListener("change", () => {
-    if (note) note.value = "";
+  day.addEventListener("change", async () => {
+    const next = day.value;
+    if (hasNote()) {
+      day.value = currentDay;
+      day.dispatchEvent(new Event("boyi:sync"));
+      if (!await discardNote()) return;
+      day.value = next;
+      day.dispatchEvent(new Event("boyi:sync"));
+    }
     loaders.daily();
   });
-  runs.addEventListener("change", render);
+  runs.addEventListener("change", async () => {
+    const next = runs.value;
+    if (hasNote()) {
+      runs.value = note.dataset.run;
+      if (!await discardNote()) return;
+      runs.value = next;
+    }
+    render();
+  });
   $("[data-daily-refresh]").addEventListener("click", loaders.daily);
   async function write(payload) {
     if (saving || !history || history.day !== day.value) return;
+    if (!("note" in payload) && hasNote() && !await discardNote()) return;
     const submitted = history.day;
     saving = true;
     controls();

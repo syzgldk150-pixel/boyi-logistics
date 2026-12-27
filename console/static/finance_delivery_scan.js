@@ -6,10 +6,12 @@
 // 不在账单里、已分给别的司机、已在结算单里、确认不了的单只列出来，不处理（用户 2026-12-02 选）。
 // 页面不计算金额规则：金额都来自 Agent，这里只按万分之一的整数求和显示。
 (function () {
-  const root = document.querySelector("[data-delivery-scan]");
+  const main = document.querySelector(".main-content:not([hidden])") || document;
+  const root = main.querySelector("[data-delivery-scan]");
   if (!root) return;
   const $ = (selector) => root.querySelector(selector);
   const canManage = root.dataset.canManage === "true";
+  const requestPage = window.ConsoleUI?.pageRequest?.() || window.fetch.bind(window);
   const els = {
     draftBox: $("[data-ds-drafts]"), draft: $("[data-ds-draft]"), draftHint: $("[data-ds-draft-hint]"),
     pricing: $("[data-ds-pricing]"), driverType: $("[data-ds-driver-type]"),
@@ -55,7 +57,7 @@
       headers["X-Browser-Request-UUID"] = requestId;
       payload = JSON.stringify({ ...(body || {}), request_id: requestId });
     }
-    const response = await fetch(url, { method, credentials: "same-origin", headers, body: payload }).catch(() => {
+    const response = await requestPage(url, { method, credentials: "same-origin", headers, body: payload }).catch(() => {
       throw new Error(method === "POST" && !url.endsWith("/query")
         ? "网络中断，提交结果未知，请先在司机结算中核对。"
         : "网络中断，未取得查询结果，请恢复连接后重试。");
@@ -207,8 +209,8 @@
     }
     els.draftHint.textContent = draftProblem || (draftLoading ? "正在读取草稿…" : draft
       ? `「${draft.name}」已存 ${draft.item_count} 单，另有 ${newEntries().length} 单未存入。可续扫，等增值费到账后刷新金额。`
-      : "按月分开保存时，先新建或选择草稿。之前保存的单可在电脑端归入草稿。");
-    els.save.textContent = draft ? "保存草稿" : "先保存";
+      : "按月分组可新建草稿，之后可续扫。");
+    els.save.textContent = draft ? "确认并加入草稿" : "分配并确认，暂不结算";
     els.go.textContent = draft ? "生成结算单" : "分给司机并结算";
     els.clear.textContent = draft ? "清空新扫" : "清空";
     els.clear.disabled = running || !newEntries().length;
@@ -503,16 +505,24 @@
         : esc(verdict.reason || verdict.tag)}</span>`;
     }
     els.empty.hidden = entries.size > 0;
-    els.count.textContent = String(count);
-    els.sum.textContent = money(sum);
+    els.count.textContent = String(count - missingFee);
+    const failedCount = [...entries.values()].filter((entry) => entry.state === "error").length;
+    const amount = missingFee || (!count && (loading || failedCount)) ? "待核对" : money(sum);
+    els.sum.textContent = amount;
+    const driverLabel=driver?.name || "待选司机";
+    $("[data-ds-chosen]").textContent = driverLabel + (draft ? " · " + draft.name : "");
+    $("[data-ds-back-to-actions]").textContent=`${driverLabel} · ${count-missingFee} 单 · ${amount}　返回核对 ↑`;
+    root.dataset.hasScans = String(Boolean(entries.size));
     const notes = [`已扫 ${entries.size} 单`];
     if (loading) notes.push(`${loading} 单正在查派费`);
     if (missingFee) notes.push(`${missingFee} 单派费还算不出来（不计入合计）`);
-    const failedCount = [...entries.values()].filter((entry) => entry.state === "error").length;
     if (failedCount) notes.push(`${failedCount} 单查询失败，未计入合计`);
     const fillCount = [...entries.values()].filter((entry) => classify(entry, driver).fill).length;
     if (fillCount) notes.push(`${fillCount} 单待填，未计入合计`);
+    const excluded = entries.size - count - loading - failedCount - fillCount;
+    if (excluded>0) notes.push(`${excluded} 单不符合条件，已排除`);
     els.totalNote.textContent = notes.join(" · ");
+    if (fillCount) els.save.textContent = draft ? "加入草稿，保留待填" : "保存待填，暂不结算";
     const problem = !canManage ? "当前账号只能查看，不能分给司机和结算。"
       : !driver ? "先选择司机。"
       : driver.isNew && !driver.name ? "请填写新司机的名字。"
@@ -527,7 +537,7 @@
     els.save.disabled = Boolean(problem) || busy || !pending.some((entry) =>
       !entry.stored && (classify(entry, driver).ok || classify(entry, driver).fill));
     els.goNote.textContent = problem || (fillCount ? "待填单可先保存，补齐计费日期、派送费和增值费后再结算。"
-      : draft && pending.length ? "先保存新扫的单，再整份生成结算单。" : "");
+      : draft && pending.length ? "先把新扫的单加入草稿，再整份生成结算单。" : "");
   }
 
   // 已确认（先保存过）、还没进结算单的单：可以刷新金额。
@@ -535,6 +545,14 @@
     return [...entries.values()].filter((entry) => (draft ? entry.saved : !entry.row?.draft_id)
       && entry.state === "row" && entry.row.entry_source !== "manual" && entry.row.status === "confirmed"
       && entry.row.settlement_id == null).map((entry) => entry.code);
+  }
+  function revealResult() {
+    if (els.result.hidden || !els.result.dataset.tone) return;
+    // 扫码提示有定时隐藏，先收起以免核对金额时整页跳动。
+    clearTimeout(toastTimer);
+    els.toast.hidden = true;
+    const block = els.result.offsetHeight > window.innerHeight / 2 ? "start" : "center";
+    els.result.scrollIntoView({ block, inline: "nearest", behavior: "instant" });
   }
   els.refresh.addEventListener("click", async () => {
     const codes = refreshable();
@@ -549,17 +567,19 @@
         }
       });
       if (draft) await readDraft(draft.id);
-      toast(window.DeliveryRefresh.summary(result), result.failed ? "warn" : "ok");
       els.result.hidden = false;
       els.result.dataset.tone = result.failed ? "warn" : "ok";
       els.result.innerHTML = window.DeliveryRefresh.html(result);
     } catch (error) {
       if (draft) showDraftError(error);
-      else toast(`刷新没有完成：${error.message}`, "warn");
+      els.result.hidden = false;
+      els.result.dataset.tone = "warn";
+      els.result.textContent = "刷新没有完成，请核对金额。" + (draft ? draftProblem : error.message);
     } finally {
       running = false;
       window.BoyiFeedback?.buttonBusy(els.refresh, false);
       draw();
+      revealResult();
     }
   });
 
@@ -629,12 +649,14 @@
     }
     const remove = event.target.closest("[data-ds-remove]");
     if (remove) {
+      if(running)return;
       const entry = entries.get(remove.dataset.dsRemove);
       if (entry?.saved) { manageDraft("remove", entry); return; }
       entries.delete(remove.dataset.dsRemove);
       const index = waiting.indexOf(remove.dataset.dsRemove);
       if (index >= 0) waiting.splice(index, 1);
       draw();
+      if (entry) offerUndo([entry], els.result.hidden, `已移出 ${entry.code}`);
       return;
     }
     const edit = event.target.closest("[data-ds-extra], [data-ds-extra-cancel]");
@@ -698,6 +720,7 @@
     const input = els.manual.elements.code;
     for (const part of input.value.split(/[\s,，;；]+/).filter(Boolean)) addCode(part, false);
     input.value = "";
+    input.focus({preventScroll:true});
   });
   // 清空：直接清，提示里给“撤销”（2026-12-02 用户定“直接做加撤销”，不再先弹确认框）。
   els.clear.addEventListener("click", () => {
@@ -708,8 +731,11 @@
     waiting.length = 0;
     els.result.hidden = true;
     draw();
+    offerUndo(saved,resultHidden,`已清空 ${saved.length} 单`);
+  });
+  function offerUndo(saved, resultHidden, message) {
     closeUndo();
-    undoClear = window.BoyiFeedback.undo(`已清空 ${saved.length} 单`, () => {
+    undoClear = window.BoyiFeedback.undo(message, () => {
       undoClear = null;
       const later = [...entries.values()];
       entries.clear();
@@ -723,7 +749,7 @@
       draw();
       lookup();
     });
-  });
+  }
 
   // -- 摄像头扫码 -------------------------------------------------------------------------------------------
   let stream = null;
@@ -804,7 +830,24 @@
   function showCamError(text) { els.camError.hidden = false; els.camError.textContent = text; }
   els.start.addEventListener("click", startCamera);
   els.stop.addEventListener("click", stopCamera);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });
+  const stopHidden = () => { if (document.hidden || main.hidden) stopCamera(); };
+  document.addEventListener("visibilitychange", stopHidden);
+  const visibility = new MutationObserver(stopHidden);
+  if (main !== document) visibility.observe(main, {attributes:true, attributeFilter:["hidden"]});
+  const resume = $("[data-ds-resume]");
+  const actions = $(".ds-actions");
+  const observer = new IntersectionObserver(([entry]) => {
+    resume.hidden = entry.isIntersecting || entry.boundingClientRect.bottom >= 0;
+  }, {threshold:0});
+  observer.observe(actions);
+  $("[data-ds-back-to-actions]").onclick = () => {
+    $("[data-ds-total]").scrollIntoView({block:"center"});
+    (els.go.disabled ? els.save : els.go).focus({preventScroll:true});
+  };
+  window.ConsoleUI?.onPageCleanup?.(()=>{
+    observer.disconnect(); visibility.disconnect(); document.removeEventListener("visibilitychange", stopHidden);
+    stopCamera(); closeUndo();
+  });
 
   // -- 分给司机 → 确认 → 生成结算单 --------------------------------------------------------------------------
   function chunks(list, size = 200) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; }
@@ -870,11 +913,15 @@
     const manual = selected.filter((entry) => entry.manual);
     const codes = selected.filter((entry) => !entry.manual && !entry.stored).map((entry) => entry.code);
     const preview = new Map(selected.map((entry) => [entry.code, entry.row]));
-    const sum = selected.reduce((total, entry) => total + (units(entry.row.payable_total) ?? 0n), 0n);
+    const prices = selected.filter(entry => !entry.row.manual_pending).map(entry => units(entry.row.payable_total));
+    if (prices.includes(null)) { toast("应付金额未取得，请重新查询后核对。", "warn"); return; }
+    const sum = prices.reduce((total, price) => total + price, 0n);
     const incomplete = selected.filter((entry) => entry.row.manual_pending).length;
     const failures = [...entries.values()].filter((entry) => entry.state === "error")
       .map((entry) => ({ tracking_number: entry.code, stage: "查询", message: entry.reason }));
-    const skipped = failures.length ? `另有 ${failures.length} 单查询失败，未包含在本次操作中。` : "";
+    const excluded = [...entries.values()].filter(entry=>!selected.includes(entry) && !classify(entry, driver).ok);
+    const reasons = [...new Set(excluded.map(e=>classify(e, driver).tag))].join("、");
+    const skipped = excluded.length ? `\n另有 ${excluded.length} 单未计入（${reasons}）。` : "";
     const question = manual.length || selected.some((entry) => entry.stored)
       ? `${settle ? "生成结算单" : "保存运单"}给${driver.name}？共 ${selected.length} 单，可结算 ${selected.length - incomplete} 单，应付 ${money(sum)} 元。${incomplete ? "另有 " + incomplete + " 单待填，不计入金额。" : ""}${draft ? "将存入「" + draft.name + "」。" : ""}`
       : draft ? (settle
@@ -883,9 +930,9 @@
       : settle
       ? `把 ${codes.length} 单分给“${driver.name}”、确认，并生成结算单（派费合计约 ${money(sum)} 元）？\n`
         + "生成后运单锁定，未付款、未入账时超级管理员可在电脑端退回草稿修改。"
-      : `先保存：把 ${codes.length} 单分给“${driver.name}”并确认（派费合计约 ${money(sum)} 元），暂不生成结算单？\n`
+      : `把 ${codes.length} 单分给“${driver.name}”并确认，派费合计约 ${money(sum)} 元，暂不生成结算单？\n`
         + "之后在电脑上“派件账单 → 司机结算”里点这位司机就能看到并结算；想改可以先撤销确认。";
-    running = true; stopCamera();
+    running = true; stopCamera(); closeUndo();
     if (!await boyiAsk(question + skipped)) { running = false; draw(); return; }
     draw();
     let manualSaved = "";
@@ -1027,6 +1074,7 @@
     } finally {
       running = false;
       draw();
+      revealResult();
     }
   }
   els.go.addEventListener("click", () => process(true));

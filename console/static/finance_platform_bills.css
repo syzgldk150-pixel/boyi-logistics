@@ -155,3 +155,62 @@
   .pb-pager { flex-wrap: wrap; padding: 8px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .pb-skel { animation: none; } }
+
+/* 实时账单在一个工具栏里切换范围。其他平台入口按需展开。 */
+.pb-related { position: relative; }
+.pb-related summary {
+  line-height: var(--control-h); color: var(--text-secondary); cursor: pointer;
+  white-space: nowrap; padding-inline: 6px; font-size: var(--fs-body);
+}
+.pb-related .pb-modules {
+  position: absolute; z-index: 5; top: 100%; right: 0; display: grid; width: max-content;
+  height: auto; padding: 6px; background: var(--bg-surface); border: 1px solid var(--line-default);
+  box-shadow: var(--shadow-overlay);
+}
+.pb-related .pb-modules__item:hover, .pb-related .pb-modules__item[aria-current] { background: var(--bg-subtle); }
+:is([data-platform-bills], [data-xinxiang]) .pb-filters { padding: 10px 14px; align-items: center; gap: 8px 12px; }
+:is([data-platform-bills], [data-xinxiang]) .pb-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+:is([data-platform-bills], [data-xinxiang]) .pb-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+[data-platform-bills] { grid-template-columns: minmax(0, 1fr); }
+[data-platform-bills] .pb-views { min-height: 46px; height: auto; }
+[data-platform-bills] .pb-views__tabs { height: 46px; flex: 1; }
+[data-platform-bills] .pb-table-wrap--scroll { max-height: clamp(170px, calc(100dvh - 305px), 640px); }
+[data-platform-bills] .pb-context { overflow-wrap: anywhere; }
+[data-platform-bills] .pb-strip__cell { min-width: 0; overflow-wrap: anywhere; }
+.pb-collect.finance-dialog { width: min(600px, calc(100vw - 24px)); }
+.pb-collect :is(h2, p) { margin: 0; }
+.pb-collect h2 { font-size: var(--fs-section); font-weight: 600; }
+.pb-collect p { font-size: var(--fs-body); line-height: 1.6; color: var(--text-secondary); overflow-wrap: anywhere; }
+.pb-collect p[role=status] { padding: 10px 12px; background: var(--bg-subtle); color: var(--text-primary); border-radius: var(--r-control); }
+.pb-fields-map { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pb-fields-map :is(label, select) { width: 100%; min-width: 0; }
+@media (max-width: 767px) {
+  :is([data-platform-bills], [data-xinxiang]) .pb-filters {
+    padding: 10px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+  }
+  :is([data-platform-bills], [data-xinxiang]) .pb-field { display: grid; gap: 3px; }
+  :is([data-platform-bills], [data-xinxiang]) :is(.pb-field select, .pb-range .bdp, .pb-range .bdp-trigger) {
+    width: 100%; min-width: 0; max-width: 100%; min-height: 44px;
+  }
+  :is([data-platform-bills], [data-xinxiang]) :is(.pb-range, .pb-filters__error) { grid-column: 1/-1; }
+  :is([data-platform-bills], [data-xinxiang]) .pb-filters__go { margin: 0; min-height: 44px; }
+  :is([data-platform-bills], [data-xinxiang]) .pb-related { justify-self: end; }
+  .pb-related summary { line-height: 44px; }
+  [data-platform-bills][data-platform=yunda] .pb-field:first-child { grid-column: 1/-1; display: flex; }
+  [data-platform-bills][data-platform=yunda] .pb-field:first-child select { width: 0; flex: 1; }
+  [data-platform-bills] .pb-views { flex-wrap: wrap; gap: 4px 8px; padding: 0 10px 6px; justify-content: flex-end; }
+  [data-platform-bills] .pb-views__tabs { flex: 1 0 100%; gap: 16px; }
+  [data-platform-bills] .pb-views__tabs button { font-size: var(--fs-body); }
+  [data-platform-bills] :is([data-bill-save], .pb-collect button, .pb-collect select) { min-height: 44px; }
+  [data-platform-bills] .pb-context { padding: 6px 10px; gap: 4px 12px; }
+  [data-platform-bills] .pb-strip { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  [data-platform-bills] .pb-strip__cell { padding: 6px 10px; min-height: 48px; gap: 2px; }
+  [data-platform-bills] .pb-strip__cell b { font-size: var(--fs-section); }
+  [data-platform-bills] .pb-table :is(thead th, tbody td, tfoot td, tfoot th) { padding-inline: 10px; }
+  [data-platform-bills] .pb-table tbody td { white-space: nowrap; }
+  [data-platform-bills] .pb-table tbody td:has(.pb-summary-targets) { white-space: normal; }
+  [data-platform-bills] .pb-share__track { width: 48px; }
+  [data-platform-bills] .pb-pager { flex-wrap: wrap; padding: 8px 10px; gap: 4px 10px; }
+  .pb-collect .finance-dialog-body { padding: 12px; }
+  .pb-collect .pb-fields-map { gap: 8px; }
+}

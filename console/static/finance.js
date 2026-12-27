@@ -6,16 +6,103 @@
   root.dataset.initialized = "true";
   const requestPage = window.ConsoleUI?.pageRequest ? window.ConsoleUI.pageRequest() : window.fetch.bind(window);
   const fetch = (url, options = {}) => {
-    if (!url.startsWith("/finance/") || url === "/finance/books") return requestPage(url, options);
+    if (!url.startsWith("/finance/")) return requestPage(url, options);
+    if (!options.signal) options = {...options, signal: AbortSignal.timeout(90000)};
+    // 管理账套人员的写请求由路径明确定位账套，服务端另验超级管理员。
+    if (url === "/finance/books" || /^\/finance\/books\/[1-9]\d*\/members$/.test(url)) return requestPage(url, options);
     if (!root.dataset.bookId) throw new Error("请选择可用账套。");
     const headers = new Headers(options.headers || {});
     headers.set("X-Finance-Book", root.dataset.bookId);
     return requestPage(url, {...options, headers});
   };
-  const canManage = root.dataset.canManage === "true";
-  const superAdmin = root.dataset.superAdmin === "true";
+  const originalWrite = root.dataset.canManage === "true";
+  const originalAdmin = root.dataset.superAdmin === "true";
+  let canManage = originalWrite;
+  let superAdmin = originalAdmin;
+  const dirtyChecks = new Set();
+  const dirtyForms = new Set();
+  const isDirty = () => dirtyForms.size > 0 || [...dirtyChecks].some(check => check());
+  const trackEdits = check => dirtyChecks.add(check);
+  function protectDialog(dialog, busy = () => false) {
+    const changed = event => {
+      if (dialog.open && !event.target.disabled && event.target.matches("input, select, textarea")) dirtyForms.add(dialog);
+    };
+    dialog.addEventListener("input", changed);
+    dialog.addEventListener("change", changed);
+    const dismiss = async () => {
+      if (busy() || !dialog.open) return;
+      if (!dirtyForms.has(dialog) || await window.boyiAsk("尚有未保存的内容，确定放弃并关闭？")) dialog.close();
+    };
+    dialog.addEventListener("cancel", event => { event.preventDefault(); dismiss(); });
+    dialog.addEventListener("close", () => dirtyForms.delete(dialog));
+    return dismiss;
+  }
+  let leaving = false;
+  const beforeUnload = event => {
+    if (!leaving && isDirty()) { event.preventDefault(); event.returnValue = ""; }
+  };
+  let approvedClose;
+  const guardTabClose = async event => {
+    const close = event.target.closest("[data-console-tab-close]");
+    if (!close || approvedClose === close || close.closest("[data-console-tab-key]")?.dataset.consoleTabKey !== main.dataset.consoleTabKey || !isDirty()) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (!await window.boyiAsk("仍有未保存的修改或文件，确定关闭这个财务页面？") || !close.isConnected) return;
+    approvedClose = close;
+    try { close.click(); } finally { approvedClose = null; }
+  };
+  const formChanged = event => {
+    const form = event.target.closest(".finance-settings");
+    if (form && !event.target.disabled) dirtyForms.add(form);
+  };
+  root.addEventListener("input", formChanged);
+  const resume = () => { leaving = false; };
+  window.addEventListener("pageshow", resume);
+  window.addEventListener("beforeunload", beforeUnload);
+  document.addEventListener("click", guardTabClose, true);
+  window.ConsoleUI?.onPageCleanup?.(() => {
+    window.removeEventListener("pageshow", resume);
+    window.removeEventListener("beforeunload", beforeUnload);
+    document.removeEventListener("click", guardTabClose, true);
+  });
+  async function leaveFor(url, label, beforeLeave) {
+    if (isDirty() && !await window.boyiAsk(`仍有未保存的修改或未上传的文件，放弃并${label}？`)) return false;
+    beforeLeave?.();
+    leaving = true;
+    if (url === null) history.back();
+    else location.assign(url);
+    return true;
+  }
+  function applyBook(book) {
+    canManage = originalWrite && !book.archived && book.role_code !== "reader";
+    superAdmin = originalAdmin && !book.archived;
+    root.dataset.readOnly = String(!canManage);
+    root.dataset.bookId = String(book.id);
+    root.dataset.company = book.company;
+    root.dataset.role = book.role_code;
+    root.dataset.payrollAccess = String(superAdmin || ["admin", "accountant"].includes(book.role_code) || Boolean(book.can_payroll));
+    root.querySelectorAll(".finance-settings input, .finance-settings select").forEach(input => {
+      if (!superAdmin) input.disabled = true;
+    });
+  }
   const status = root.querySelector("[data-finance-status]");
   const $ = selector => root.querySelector(selector);
+  const dismissActions = event => {
+    for (const menu of root.querySelectorAll(".finance-actions[open]")) {
+      if (!menu.contains(event.target) || event.target.closest("button,a")) menu.open = false;
+    }
+  };
+  document.addEventListener("click", dismissActions);
+  window.ConsoleUI?.onPageCleanup?.(() => document.removeEventListener("click", dismissActions));
+  root.addEventListener("toggle", event => {
+    const menu = event.target;
+    if (!menu.matches(".finance-actions[open]")) return;
+    const rect = menu.getBoundingClientRect();
+    menu.classList.toggle("opens-up", rect.bottom + menu.lastElementChild.offsetHeight + 12 > innerHeight && rect.top > innerHeight / 2);
+  }, true);
+  root.addEventListener("keydown", event => {
+    const menu = event.target.closest(".finance-actions[open]");
+    if (menu && event.key === "Escape") { menu.open = false; menu.querySelector("summary").focus(); }
+  });
   const STATUS_TEXT = {draft: "草稿", submitted: "已提交", cancelled: "已作废", deleted: "已删除"};
   const TYPE_TEXT = {manual: "记账", opening: "期初", business_doc: "业务单据", source_line: "来源流水", settlement: "核销", reversal: "冲销", closing: "结转", transfer: "期末结转", journal: "日记账", asset: "固定资产", payroll: "工资"};
   const ROOT_TEXT = {asset: "资产", liability: "负债", equity: "所有者权益", cost: "成本", profit_loss: "损益"};
@@ -39,6 +126,7 @@
     const whole = (value / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     return `${negative ? "-" : ""}${whole}.${(value % 100n).toString().padStart(2, "0")}`;
   }
+  const exactMoney = v => v == null ? "—" : /\.\d{2}\d*[1-9]0*$/.test(String(v)) ? String(v) : money(v);
   const zeroBlank = text => (units(text) === 0n ? "" : money(text));
   function cell(row, text, className) {
     const item = document.createElement("td");
@@ -53,7 +141,9 @@
     item.colSpan = columns;
     body.replaceChildren(row);
   }
-  function say(text, target = status) { target.textContent = text || ""; }
+  function say(text, target = status) {
+    if (target) target.textContent = text || "";
+  }
   // 带“处理中”禁用与错误提示的按钮（第①期拆出凭证时误删，开单确认、往来、科目等都在用；2026-12-05 补回）。
   function button(text, handler, className = "ghost-btn", target = status) {
     const item = document.createElement("button");
@@ -144,8 +234,11 @@
     root.financeApi.invalidateAux?.();
   }
   function activate(tab) {
-    if(tab.dataset.tab==="waybills") { location.assign("/modules/finance/orders"); return; }
-    root.financeApi?.showGroup?.(tab.dataset.tab);
+    if (tab.dataset.tab === "waybills") {
+      leaveFor(`/modules/finance/orders?book_id=${root.dataset.bookId}&period=${$("[data-book-month]").value}`, "查看开单");
+      return;
+    }
+    if (root.financeApi?.showGroup?.(tab.dataset.tab) === false) return;
     tabs.forEach(item => {
       const selected = item === tab;
       item.setAttribute("aria-selected", String(selected));
@@ -163,7 +256,8 @@
     tab.addEventListener("keydown", event => {
       const step = {ArrowRight: 1, ArrowLeft: -1}[event.key];
       if (!step) return;
-      const visible = tabs.filter(item => !item.hidden);
+      event.preventDefault();
+      const visible = tabs.filter(item => !item.hidden).sort((a,b) => Number(a.style.order) - Number(b.style.order));
       const next = visible[(visible.indexOf(tab) + step + visible.length) % visible.length];
       next.focus();
       activate(next);
@@ -173,7 +267,10 @@
   // ---------- vouchers ----------
   // 凭证列表、录凭证弹窗、打印与期初余额在 finance_vouchers.js（2026-12-05 财务第①期）；这里只把共用工具交给它。
   const openVoucher = id => root.financeApi.openVoucher(id);
-  root.financeApi = {main, root, request: fetch, canManage, superAdmin, $, get, send, units, money, cell, empty, say, button, today, thisMonth,
+  root.financeApi = {main, root, request: fetch, applyBook, leaveFor, isDirty, trackEdits,
+    protectDialog, markSaved: form => dirtyForms.delete(form),
+    get canManage() { return canManage; }, get superAdmin() { return superAdmin; },
+    $, get, send, units, money, exactMoney, cell, empty, say, button, today, thisMonth,
     loadAccounts, loadParties, accounts: () => accounts, parties: () => parties, partyLabel, accountLabel, postable,
     loadProjects, projects: () => projects, projectLabel, requiredAux, AUX_FLAGS,
     loaders, loaded, activate, invalidateReports, tabs, STATUS_TEXT, TYPE_TEXT, ROOT_TEXT};
@@ -352,15 +449,34 @@
     }));
   }
 
+  // 同一报表连续查询时，旧响应与旧错误均不可覆盖当前结果。
+  const reportRequests = new Map();
+  async function readReport(body, columns, path) {
+    const request = Symbol();
+    reportRequests.set(body, request);
+    empty(body, columns, "正在读取…");
+    try {
+      const result = await get(path);
+      if (reportRequests.get(body) === request) return result;
+    } catch (error) {
+      if (reportRequests.get(body) !== request) return;
+      empty(body, columns, error.message);
+      throw error;
+    }
+  }
+
   // ---------- trial balance ----------
   const trialMonth = $("[data-trial-month]");
   trialMonth.value = thisMonth();
   loaders.trial = async () => {
     const body = $("[data-trial-rows]");
-    empty(body, 7, "正在读取…");
-    const params = new URLSearchParams({month: trialMonth.value || thisMonth()});
+    const period = trialMonth.value || thisMonth();
+    $("[data-trial-totals]").replaceChildren();
+    $("[data-trial-balanced]").hidden = true;
+    const params = new URLSearchParams({month: period});
     if ($("[data-trial-zero]").checked) params.set("include_zero", "1");
-    const data = await get(`/finance/reports/trial-balance?${params}`);
+    const data = await readReport(body, 7, `/finance/reports/trial-balance?${params}`);
+    if (!data) return;
     const badge = $("[data-trial-balanced]");
     badge.hidden = false;
     badge.textContent = data.balanced ? "试算平衡" : "试算不平衡";
@@ -369,7 +485,30 @@
     else body.replaceChildren(...data.rows.map(item => {
       const row = document.createElement("tr");
       row.className = item.is_group ? "finance-row--group" : "";
-      const name = cell(row, `${item.code} ${item.name}`);
+      const name = cell(row, "");
+      const link = button(`${item.code} ${item.name}`, async () => {
+        const y = window.scrollY;
+        const back = $("[data-ledger-back]");
+        back.hidden = false;
+        back.onclick = () => {
+          back.hidden = true;
+          activate($('[data-tab="trial"]'));
+          window.scrollTo(0, y);
+          if (link.isConnected) link.focus({preventScroll:true});
+          else $("[data-trial-refresh]").focus();
+        };
+        $("[data-ledger-start]").value = period + "-01";
+        const end = new Date(Number(period.slice(0,4)), Number(period.slice(5)), 0).getDate();
+        $("[data-ledger-end]").value = period + "-" + end;
+        $("[data-ledger-start]").dispatchEvent(new Event("boyi:sync"));
+        $("[data-ledger-end]").dispatchEvent(new Event("boyi:sync"));
+        loaded.add("ledger");
+        activate($('[data-tab="ledger"]'));
+        back.focus();
+        await loaders.ledger(item.code);
+      }, "finance-link");
+      link.title = "查看本月明细账";
+      name.append(link);
       name.style.paddingInlineStart = `${12 + item.level * 16}px`;
       ["opening_debit", "opening_credit", "period_debit", "period_credit", "closing_debit", "closing_credit"]
         .forEach(key => cell(row, zeroBlank(item[key]), "num"));
@@ -387,16 +526,20 @@
   const ledgerAccount = $("[data-ledger-account]");
   $("[data-ledger-start]").value = `${thisMonth()}-01`;
   $("[data-ledger-end]").value = today();
-  loaders.ledger = async () => {
-    await loadAccounts();
-    if (!ledgerAccount.options.length) {
-      accounts.filter(item => item.is_active).forEach(item => ledgerAccount.add(new Option(`${"　".repeat((item.code.length - 4) / 2)}${accountLabel(item)}`, item.code)));
-      ledgerAccount.value = "1001";
-    }
+  loaders.ledger = async code => {
     const body = $("[data-ledger-rows]");
-    empty(body, 9, "正在读取…");
+    await loadAccounts();
+    const selected = code || ledgerAccount.value;
+    if (!ledgerAccount.options.length || code) {
+      ledgerAccount.replaceChildren(...accounts.filter(item => item.is_active || item.code === selected)
+        .map(item => new Option(`${"　".repeat(Math.max(0,(item.code.length - 4) / 2))}${accountLabel(item)}`, item.code)));
+      if (selected || accounts.some(item => item.code === "1001" && item.is_active))
+        ledgerAccount.value = selected || "1001";
+    }
+    if (!ledgerAccount.value) { empty(body, 9, "没有可查询的科目，请核对科目设置。"); return; }
     const params = new URLSearchParams({account: ledgerAccount.value, start: $("[data-ledger-start]").value, end: $("[data-ledger-end]").value});
-    const data = await get(`/finance/reports/ledger?${params}`);
+    const data = await readReport(body, 9, `/finance/reports/ledger?${params}`);
+    if (!data) return;
     const opening = document.createElement("tr");
     opening.className = "finance-row--group";
     cell(opening, data.start_date); cell(opening, ""); cell(opening, ""); cell(opening, "期初余额"); cell(opening, "");
@@ -427,8 +570,8 @@
   journalMonth.value = thisMonth();
   loaders.journal = async () => {
     const body = $("[data-journal-rows]");
-    empty(body, 7, "正在读取…");
-    const data = await get(`/finance/reports/journal?month=${encodeURIComponent(journalMonth.value || thisMonth())}`);
+    const data = await readReport(body, 7, `/finance/reports/journal?month=${encodeURIComponent(journalMonth.value || thisMonth())}`);
+    if (!data) return;
     if (!data.vouchers.length) { empty(body, 7, "本月没有已提交的凭证。"); return; }
     const rows = [];
     for (const voucher of data.vouchers) {
@@ -1414,8 +1557,8 @@
       if (select.value && select.value !== settings[select.name]) body[select.name] = select.value;
     });
     if (Object.keys(body).length === 1 || (body.start_month === settings.start_month && Object.keys(body).length === 2)) { say("没有修改。"); return; }
-    try { settings = null; await send("/finance/settings", body); await loaders.settings(); say("财务设置已保存。"); }
-    catch (error) { say(error.message); await loaders.settings().catch(() => {}); }
+    try { await send("/finance/settings", body); dirtyForms.delete(settingsForm); await loaders.settings(); say("财务设置已保存。"); }
+    catch (error) { say(error.message); }
   });
 
 

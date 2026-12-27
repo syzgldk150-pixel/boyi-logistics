@@ -24,9 +24,11 @@ _MAX_FILTERS_TEXT = 4000
 
 class FinancePlatformBillsServiceMixin:
     def _render_platform_bills(self, handler: BaseHTTPRequestHandler, platform: str) -> None:
+        user = getattr(handler, "current_admin_user", None) or current_admin_user() or {}
+        can_manage = self._is_super_admin_user(user) or "finance:operate" in (user.get("access_permissions") or ())
         template = self.template_env.get_template("finance_platform_bills.html")
         self._send_html(handler, template.render(
-            app_title=self.settings.app_title, platform=platform, title=PLATFORM_BILL_TITLES[platform],
+            app_title=self.settings.app_title, can_manage=can_manage, platform=platform, title=PLATFORM_BILL_TITLES[platform],
             accounts=[{"account_id": account_id, "label": label} for account_id, label in PLATFORM_BILL_ACCOUNTS[platform]],
             filter_keys_json=json.dumps(sorted(YUNDA_FILTER_KEYS)), max_span_days=MAX_SPAN_DAYS, page_sizes=PAGE_SIZES, default_page_size=DEFAULT_PAGE_SIZE,
         ))
@@ -59,6 +61,10 @@ class FinancePlatformBillsServiceMixin:
             return
         result = call_business(self, "platform-prepay-bills", params, trusted_context=context, timeout_sec=90)
         data = result.get("data") if result.get("ok") else None
+        if isinstance(data, dict) and (not params.get("account_id") or data.get("account_id") != params["account_id"]
+                                      or data.get("action") != params.get("action")):
+            self._send_json(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "message": "平台账号或查询范围不一致，请重新查询。"})
+            return
         if not isinstance(data, dict) or data.get("platform") != platform:
             name = "融辉" if platform == "ronghui" else "韵达"
             self._send_json(handler, HTTPStatus.BAD_GATEWAY, {
