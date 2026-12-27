@@ -67,7 +67,8 @@ def test_driver_cost_income_and_clearing(database):  # noqa: F811
     pending = pull("delivery", "2026-11")[0]
     with pytest.raises(FinanceError):
         post(r, "delivery", pending, "540101", "1001")
-    post(r, "delivery", pending, "540101", "220202")
+    original = post(r, "delivery", pending, "540101", "220202")
+    proof = "data:image/png;base64,YWJj"
     with pytest.raises(FinanceError, match="凭证"):
         save(d.change_driver_settlement, ids[0], "void", {"expected_revision": 1})
     for key in ids:
@@ -80,6 +81,7 @@ def test_driver_cost_income_and_clearing(database):  # noqa: F811
             account_code="1001",
             amount=row["amount"],
             reference="fake-" + str(key),
+            attachment=proof,
         )
         if key == ids[1]:
             with pytest.raises(FinanceError, match="流水"):
@@ -89,8 +91,16 @@ def test_driver_cost_income_and_clearing(database):  # noqa: F811
             save(register_driver_payment, r, body)
         with pytest.raises(FinanceError, match="已付款"):
             save(d.change_driver_settlement, key, "void", {"expected_revision": 2})
-    post(r, "delivery_clear", pull("delivery_clear")[0], "220202", "1001")
-    post(r, "delivery", pull("delivery")[0], "540101", "1001")
+    cleared = post(r, "delivery_clear", pull("delivery_clear")[0], "220202", "1001")
+    paid = post(r, "delivery", pull("delivery")[0], "540101", "1001")
+    for vid in (cleared["id"], paid["id"]):
+        sources = r.voucher_documents(vid)["sources"]
+        assert len(sources) == 1 and "content" not in sources[0] and sources[0]["available"]
+        assert r.voucher_document_file(vid, sources[0]["key"])["content"] == proof
+        with pytest.raises(FinanceError):
+            other.voucher_document_file(vid, sources[0]["key"])
+    earlier = r.voucher_documents(original["id"])["sources"][0]
+    assert earlier["issue"] and not earlier.get("available")
     assert not pull("delivery_clear") and not pull("delivery")
     from shared.finance.driver_finance import unresolved_income
 

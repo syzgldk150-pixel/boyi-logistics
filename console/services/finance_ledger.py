@@ -17,6 +17,7 @@ from shared.finance.gl.vouchers import LIST_FILTERS
 from shared.finance.auxiliary.reports import query_aux_report
 from shared.finance.exports import build_export
 from console.services.finance_workbench import capability, scoped
+from console.services import finance_documents
 
 FINANCE_JSON_MAX_BYTES = 512 * 1024
 FINANCE_FILE_MAX_BYTES = 20 * 1024 * 1024
@@ -108,6 +109,12 @@ class FinanceLedgerServiceMixin:
 
     def _handle_finance_ledger_get(self, handler: BaseHTTPRequestHandler, action: str, query: dict[str, list[str]], target: str = "") -> None:
         ledger = scoped(self,handler,capability(action))
+        if action == "voucher_documents":
+            self._finance_run(handler, lambda: finance_documents.list_documents(self, handler, ledger, int(target)))
+            return
+        if action == "voucher_document":
+            finance_documents.send_document(self, handler, ledger, int(target), self._finance_query(query, "key"))
+            return
         if action in ("waybill_postings","sender_candidates") and not ledger.principal.is_super_admin:
             ledger = scoped(self,handler,"assign")
         if action == "query_presets":
@@ -194,6 +201,11 @@ class FinanceLedgerServiceMixin:
         self._finance_run(handler, work[action])
 
     def _handle_finance_ledger_post(self, handler: BaseHTTPRequestHandler, action: str, target: str = "") -> None:
+        if action == "voucher_upload":
+            if self._require_same_origin_write(handler):
+                ledger = scoped(self, handler)
+                self._finance_run(handler, lambda: finance_documents.upload(self, handler, ledger, int(target)))
+            return
         parsed = self._finance_write_body(handler)
         if parsed is None:
             return
@@ -218,6 +230,7 @@ class FinanceLedgerServiceMixin:
             "voucher_update": lambda: ledger.update_draft(int(target), body, **common),
             "voucher_delete": lambda: ledger.delete_draft(int(target), body, **common),
             "voucher_submit": lambda: ledger.submit_voucher(int(target), body, **common),
+            "voucher_rebind": lambda: ledger.rebind_document(int(target), body, **common),
             "voucher_cancel": lambda: ledger.cancel_voucher(int(target), body, **common),
             "voucher_review": lambda: ledger.review_vouchers(body, **common),
             "voucher_renumber": lambda: ledger.renumber_vouchers(target, body, **common),

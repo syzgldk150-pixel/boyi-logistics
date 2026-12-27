@@ -58,6 +58,7 @@ BOOK_TABLES = frozenset(
         "finance_sources",
         "finance_transfer_templates",
         "finance_voucher_lines",
+        "finance_voucher_scans",
         "finance_voucher_sequences",
         "finance_voucher_templates",
         "finance_vouchers",

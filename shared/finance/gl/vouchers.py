@@ -445,7 +445,12 @@ class VouchersMixin:
                 )
                 for line in fetchall(cursor):
                     lines_by_voucher[int(line["voucher_id"])].append(line)
-            return [voucher_view(row, lines_by_voucher[int(row["id"])]) for row in rows]
+            counts = self._scan_counts(cursor, rows)
+            result = [voucher_view(row, lines_by_voucher[int(row["id"])]) for row in rows]
+            for item in result:
+                if item["id"] in counts:
+                    item["scan_count"] = counts[item["id"]]
+            return result
 
         return self._read(work)
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from urllib.parse import quote, unquote
 
 from shared.receipt_nas_store import NasStoreError, ReceiptNasStore, MAX_IMAGE_BYTES
@@ -41,17 +42,27 @@ def read_upload(app, handler):
     return meta, payload, request_id
 
 
+def _folder(path):
+    # Match complete directory segments, including configurations ending in a slash.
+    path = path.rstrip("/")
+    if not path.startswith("/") or any(part in {"", ".", ".."} or "\\" in part for part in path[1:].split("/")):
+        raise NasStoreError("NAS_CONFIG_INVALID", "存储目录未正确配置，请检查隔离目录。")
+    return path
+
+
 def archive_store(*, finance: bool):
     settings = load_share_settings() or {}
-    folder = settings.get("RECEIPT_NAS_FOLDER") or "/团队文件-物流共享资料/回单归档"
+    folder = _folder(settings.get("RECEIPT_NAS_FOLDER") or "/团队文件-物流共享资料/回单归档")
     if finance:
-        private = settings.get("FINANCE_NAS_FOLDER") or "/团队文件-物流共享资料/财务凭证"
-        if (private.rstrip("/") + "/").casefold().startswith((folder.rstrip("/") + "/").casefold()):
-            raise NasStoreError("NAS_CONFIG_INVALID", "财务目录必须与客户共享隔离。")
+        private = _folder(settings.get("FINANCE_NAS_FOLDER") or "/团队文件-物流共享资料/财务凭证")
+        line = _folder(os.getenv("LINE_WAYBILL_NAS_FOLDER") or settings.get("LINE_WAYBILL_NAS_FOLDER")
+                       or "/团队文件-物流共享资料/专线运单")
+        for other in (folder, line):
+            a, b = ((path + "/").casefold() for path in (private, other))
+            if a.startswith(b) or b.startswith(a):
+                raise NasStoreError("NAS_CONFIG_INVALID", "财务目录必须与客户共享、专线目录隔离。")
         folder = private
-    if not folder.startswith("/") or any(part in {"", ".", ".."} or "\\" in part for part in folder.strip("/").split("/")):
-        raise NasStoreError("NAS_CONFIG_INVALID", "存储目录未正确配置。")
-    return ReceiptNasStore(str(settings.get("RECEIPT_NAS_URL") or "").rstrip("/") + quote(folder.rstrip("/"), safe="/"),
+    return ReceiptNasStore(str(settings.get("RECEIPT_NAS_URL") or "").rstrip("/") + quote(folder, safe="/"),
                            settings.get("RECEIPT_NAS_RW_USER"), settings.get("RECEIPT_NAS_RW_PASS"))
 
 

@@ -4,10 +4,18 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 账套, 业务数据导入, 连接器, 凭证, 科目余额表, 明细账, Decimal]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_books.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 财务模块（复式记账总账）
+
+## 凭证原始单据
+
+迁移 `144_finance_voucher_scans.sql` 以账套和凭证内部编号为归属，按文件 SHA-256 防重。`shared/finance/gl/documents.py` 管理补件、原始分录快照、权限、来源解析和变更记录。清单按来源批量读取凭据标志。下载时由后台逐份校验归属，原业务单变化后不沿用旧版本凭据。专线资料另查专线权限。详见[财务账簿操作手册](../../docs/finance_books.md#凭证与纸质单据)。
+
+`console/services/finance_documents.py` 使用既有 NAS 配置加载器。`FINANCE_NAS_FOLDER` 默认取 `/团队文件-物流共享资料/财务凭证`，必须与回单和专线目录分离。按账套、凭证和摘要生成内部路径。入库前回读验证长度和哈希，并再次检查授权、期间、版本和分录。下载走后台鉴权代理，返回私有且禁止缓存的响应。纸质张数、补传份数和来源条数各自独立。电子原件不进入客户共享。
+
+前端保留岗位页入口，公用期间与权限由 `finance_books.js` 和 `finance.js` 管理。`finance_vouchers.js` 切换摘要与分录，`finance_documents.js` 独立管理多文件、拍照、分录对应和失败重试。相关回归见 `tests/test_finance_documents_mysql.py`、`tests/test_driver_finance_mysql.py` 和 `console/tests/test_finance_vouchers_browser.py`。
 
 ## 事务边界
 

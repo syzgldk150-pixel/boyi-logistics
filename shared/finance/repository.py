@@ -32,6 +32,7 @@ from shared.finance.delivery_bill_repository import DeliveryBillsMixin
 from shared.finance.driver_pickups import DriverPickupsMixin
 from shared.finance.errors import FinanceError
 from shared.finance.gl.accounts import AccountsMixin
+from shared.finance.gl.documents import VoucherDocumentsMixin
 from shared.finance.gl.balances import ReportsMixin
 from shared.finance.gl.opening import OpeningBalancesMixin
 from shared.finance.gl.posting import PostingMixin
@@ -59,7 +60,7 @@ ConnectionFactory = Callable[[], Any]
 
 
 class FinanceRepository(
-    BusinessMixin, ImportMixin, BooksMixin, LineHaulMixin, SettingsMixin, AccountsMixin, VouchersMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
+    BusinessMixin, ImportMixin, BooksMixin, LineHaulMixin, SettingsMixin, AccountsMixin, VouchersMixin, VoucherDocumentsMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
     WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
     DeliveryBillsMixin, DriverPickupsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
     DailyMixin, CodMixin, FlowMixin, CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetImportMixin, AssetsMixin, AssetReportsMixin,

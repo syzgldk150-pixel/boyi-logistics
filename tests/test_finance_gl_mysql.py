@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reaso
 
 ACTOR = FinanceActor("7", "测试会计")
 CLEAN = (
+    "DELETE FROM finance_voucher_scans",
     "DELETE FROM finance_voucher_sources", "DELETE FROM finance_import_jobs", "DELETE FROM finance_cash_registrations",
     "DELETE FROM finance_business_links", "DELETE FROM finance_order_charges", "DELETE FROM finance_business_orders",
     "DELETE FROM finance_query_presets",

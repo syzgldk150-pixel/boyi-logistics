@@ -49,7 +49,7 @@ LATER_FINANCE_TABLES = (
     "finance_line_charge_reviews",
     # 068: general-ledger core.
     "finance_accounts", "finance_settings", "finance_periods", "finance_voucher_sequences",
-    "finance_vouchers", "finance_voucher_lines", "finance_gl_entries", "finance_events",
+    "finance_vouchers", "finance_voucher_lines", "finance_voucher_scans", "finance_gl_entries", "finance_events",
     # 069: parties, open-item ledger and allocations.
     "finance_parties", "finance_allocations", "finance_party_ledger",
     # 070: Boyi waybill posting rules and confirmations.

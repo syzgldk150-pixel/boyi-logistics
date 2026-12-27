@@ -74,7 +74,8 @@ _GET = {
 # ASCII route keys for the Boyi payment methods (寄付 / 到付 / 月结).
 DOC_RULE_KEYS = {"prepaid": "寄付", "collect": "到付", "monthly": "月结"}
 _VOUCHER = re.compile(r"/finance/vouchers/(\d{1,18})")
-_VOUCHER_ACTION = re.compile(r"/finance/vouchers/(\d{1,18})/(delete|submit|cancel|flag)")
+_VOUCHER_ACTION = re.compile(r"/finance/vouchers/(\d{1,18})/(delete|submit|cancel|flag|upload|rebind)")
+_VOUCHER_DOCUMENT = re.compile(r"/finance/vouchers/(\d{1,18})/(documents|document)")
 # 财务第①期（2026-12-05）：凭证批量审核、整理断号、凭证模板、期初余额。
 _VOUCHER_RENUMBER = re.compile(r"/finance/vouchers/renumber/(\d{4}-\d{2})")
 _TEMPLATE_DELETE = re.compile(r"/finance/voucher-templates/(\d{1,18})/delete")
@@ -196,6 +197,10 @@ def _get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, lis
     action = _GET.get(path)
     if action:
         Get.finance_ledger_get(app, handler, action, query)
+        return True
+    match = _VOUCHER_DOCUMENT.fullmatch(path)
+    if match:
+        Get.finance_ledger_get(app, handler, f"voucher_{match.group(2)}", query, match.group(1))
         return True
     match = _VOUCHER.fullmatch(path)
     if match:

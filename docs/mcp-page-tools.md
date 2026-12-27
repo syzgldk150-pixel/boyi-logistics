@@ -336,6 +336,10 @@ updated: 2026-12-27
 | POST | `/finance/vouchers` | `page.post.finance_ledger_post` | voucher_create | finance:operate | 受控 |
 | GET | `/finance/vouchers/123` | `page.get.finance_ledger_get` | voucher | finance:view | 读 |
 | POST | `/finance/vouchers/123` | `page.post.finance_ledger_post` | voucher_update | finance:operate | 受控 |
+| GET | `/finance/vouchers/123/document` | `page.get.finance_ledger_get` | voucher_document | finance:view | 读 |
+| GET | `/finance/vouchers/123/documents` | `page.get.finance_ledger_get` | voucher_documents | finance:view | 读 |
+| POST | `/finance/vouchers/123/rebind` | `page.post.finance_ledger_post` | voucher_rebind | finance:operate | 受控 |
+| POST | `/finance/vouchers/123/upload` | `page.post.finance_ledger_post` | voucher_upload | finance:operate | 受控 |
 | POST | `/finance/vouchers/123/cancel` | `page.post.finance_ledger_post` | voucher_cancel | super_admin | 受控 |
 | POST | `/finance/vouchers/123/delete` | `page.post.finance_ledger_post` | voucher_delete | finance:operate | 受控 |
 | POST | `/finance/vouchers/123/flag` | `page.post.finance_ledger_post` | voucher_flag | finance:operate | 受控 |
