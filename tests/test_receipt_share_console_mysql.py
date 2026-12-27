@@ -303,6 +303,115 @@ def test_goods_rules_preview_save_and_shared_space_use_the_same_waybills(console
     assert [(row["platform"], row["waybill_no"]) for row in orders] == [("ronghui", "RC001")]
 
 
+def test_whole_waybill_regex_preview_save_update_and_real_shared_space(console):
+    with console.app.repository.connect() as connection, connection.cursor() as cursor:
+        cursor.execute("UPDATE ronghui_waybills SET remark='仓库交接 1001-2600000001', goods_name_lines=%s, "
+                       "receipt_number='RH-123', recorded_cost='32.50', receiver_address='长沙雨花', "
+                       "receipt_required='1', open_date='2026-11-09' WHERE waybill_no='RC001'", ("配件\r\n阀A12",))
+        cursor.execute("UPDATE ronghui_waybills SET remark='仓库交接 1001-2600000002', goods_name_lines='阀A120' "
+                       "WHERE waybill_no='RC002'")
+        cursor.execute("UPDATE ronghui_waybills SET remark=%s WHERE waybill_no='RC003'", ("货运%_!",))
+        common = {"sender_name": "勇胜", "goods_name_lines": "阀B17\n配件", "receiver_address": "长沙雨花",
+                  "status": "signed", "remark": "仓库交接 1001-2600000010", "open_date": "2026/11/10"}
+        _insert(connection, "yunda_waybills", dict(common, waybill_no="RCY1", source="yunda", receipt_number="YD-456"))
+        _insert(connection, "boyi_waybills", dict(common, waybill_no="RCB1", source="manual", linked_platform="best",
+                                                    linked_waybill_no="8100000001", receipt_required=0))
+        _insert(connection, "ronghui_waybills", dict(common, waybill_no="RC004", source="ronghui", status="cancelled"))
+
+    def rule(field, op, value):
+        return {"field": field, "op": op, "value": value}
+
+    def preview(*conditions, mode="all"):
+        status, body = console.call("_handle_receipt_share_preview", {"match": {"mode": mode, "conditions": conditions}})
+        assert status == 200, body
+        return body["data"]["matching_waybills"]
+
+    remark = rule("remark", "regex", r"交接 1001-\d{10}$")
+    cargo = rule("goods_name_lines", "regex", "^阀[AB][0-9]{2}$")
+    assert preview(remark) == 4
+    assert preview(remark, cargo) == 3
+    assert preview(rule("any_field", "regex", "^阀[AB][0-9]{2}$")) == 3
+    assert preview(rule("any_field", "contains", "1001-2600")) == 4
+    assert preview(rule("any_field", "eq", "阀A12")) == 1
+    assert preview(rule("remark", "contains", "%_!")) == 1
+    assert preview(rule("remark", "regex", r"^货运%_!$")) == 1
+    assert preview(rule("remark", "regex", "' OR 1=1 --")) == 0
+    assert preview(rule("receiver_address", "regex", "雨花$"), rule("receipt_required", "eq", "是")) == 1
+    assert preview(rule("status", "eq", "已签收"), rule("open_date", "eq", "2026-11-10"), cargo) == 2
+    assert preview(rule("source", "eq", "博益"), rule("receipt_required", "regex", "^否$")) == 1
+    assert preview(rule("recorded_cost", "regex", r"^32\.50$"), rule("receipt_number", "regex", "^RH-")) == 1
+    link = rule("linked_platform", "eq", "百世")
+    receipt = rule("receipt_number", "regex", "^YD-")
+    assert preview(link, receipt) == 0
+    assert preview(link, receipt, mode="any") == 2
+    assert preview(rule("linked_waybill_no", "regex", "^81"), remark) == 1
+    original = {"mode": "all", "conditions": [cargo, remark, rule("sender_name", "eq", "勇胜")]}
+    status, saved = _customer(console, match=original)
+    assert status == 200 and saved["data"]["matching_waybills"] == 3
+    cid = saved["data"]["customer_id"]
+    sid = _link(console, cid)[1]["data"]["share"]["id"]
+    assert _space(console, sid)[1]["data"]["stats"]["matched"] == 3
+    assert console.app._share_listing()["customers"][0]["match"] == original
+    scoped = {"mode": "all", "conditions": [remark, receipt]}
+    assert _customer(console, customer_id=cid, match=scoped)[0] == 409
+    impact = console.call("_handle_receipt_share_preview", {"match": scoped, "customer_id": cid})[1]["data"]
+    assert (impact["matching_waybills"], impact["removed"], impact["added"]) == (1, 2, 0)
+    assert _customer(console, customer_id=cid, match=scoped, preview_key=impact["preview_key"])[0] == 200
+    orders = _space(console, sid, view="orders")[1]["data"]["orders"]
+    assert [(row["platform"], row["waybill_no"]) for row in orders] == [("yunda", "RCY1")]
+
+
+def test_every_rule_field_matches_the_same_anchored_text_on_its_own_platform(console):
+    import re
+
+    with console.app.repository.connect() as connection, connection.cursor() as cursor:
+        for platform, table, source, number, label, expected_count in (
+            ("ronghui", "ronghui_waybills", "ronghui", "RC010", "融辉", 31),
+            ("yunda", "yunda_waybills", "yunda", "RCY1", "韵达", 31),
+            ("boyi", "boyi_waybills", "manual", "RCB1", "博益", 28),
+        ):
+            cursor.execute(f"SHOW COLUMNS FROM {table}")
+            available = {column["Field"] for column in cursor.fetchall()} & rules.MATCH_FIELDS.keys()
+            assert len(available) == expected_count
+            row = dict.fromkeys(available, "示例")
+            row.update(waybill_no=number, source=source, open_date="2026/11/10", status="signed",
+                       created_at="2026-11-10 09:00:00", updated_at="2026-11-10 19:30:00", receipt_required=1,
+                       freight_fee="0.00", package_type_lines="纸箱\r\n托盘", quantity_lines="1\n2",
+                       receiver_phone="00000", goods_name_lines="电机\r轴承", weight_volume="5 kg / 0.1 m³")
+            if platform == "boyi":
+                row.update(linked_platform="yunda", linked_waybill_no="8100000000")
+            _insert(connection, table, row)
+            visible = dict(row, source=label, status="已签收", open_date="2026-11-10", receipt_required="是",
+                           package_type_lines="托盘", quantity_lines="2", goods_name_lines="轴承")
+            if platform == "boyi":
+                visible["linked_platform"] = "韵达"
+            parts, params = [], []
+            for key in sorted(available):
+                pattern = "^" + re.escape(visible[key]) + "$"
+                match = {"mode": "all", "conditions": [{"field": key, "op": "regex", "value": pattern}]}
+                assert rules.match_rules_match(match, row, platform=platform), (platform, key)
+                expression, values = rules.match_rules_sql(match, platform=platform)
+                parts.append(f"{expression} AS hit_{key}")
+                params.extend(values)
+            cursor.execute(f"SELECT {', '.join(parts)} FROM {table} w WHERE w.waybill_no=%s", (*params, number))
+            result = cursor.fetchone()
+            assert len(result) == expected_count
+            assert [key for key, matched in result.items() if matched != 1] == [], platform
+
+
+def test_invalid_regex_does_not_save_or_change_existing_visibility(console):
+    cid = _customer(console)[1]["data"]["customer_id"]
+    sid = _link(console, cid)[1]["data"]["share"]["id"]
+    original = console.app._share_listing()["customers"][0]["match"]
+    for value in ("(", ".*", "(a+)+$", r"(?P<label>demo)"):  # Python named groups are not ICU syntax.
+        match = {"mode": "all", "conditions": [{"field": "remark", "op": "regex", "value": value}]}
+        for status, response in (console.call("_handle_receipt_share_preview", {"match": match}),
+                                 _customer(console, customer_id=cid, match=match)):
+            assert status == 400 and "第 1 条" in response["message"]
+    assert console.app._share_listing()["customers"][0]["match"] == original
+    assert _space(console, sid)[1]["data"]["stats"]["matched"] == 2
+
+
 def test_empty_share_find_sender_and_single_recheck(console, monkeypatch):
     from agent.receipt_share_refresh import ReceiptShareRefresher, SharePhotos
     from tests.test_receipt_share_refresh_mysql import _Nas

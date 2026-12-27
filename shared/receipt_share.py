@@ -1,7 +1,7 @@
 """Rules shared by the Console, the Agent refresh job and the public share service.
 
 One place defines: the three image kinds, link tokens, access codes, the
-customer sender-matching rules and the file-naming template. No environment,
+customer waybill-matching rules and the file-naming template. No environment,
 database or network access happens here.
 """
 from __future__ import annotations
@@ -20,12 +20,58 @@ SHARE_SCOPES: tuple[str, ...] = ("all", "approved", "by_date")
 SHARE_PLATFORMS: tuple[str, ...] = ("ronghui", "yunda", "boyi")
 PLATFORM_LABELS: dict[str, str] = {"ronghui": "融辉", "yunda": "韵达", "boyi": "博益"}
 
-# Waybill fields a customer rule may test, and the comparisons allowed.
-MATCH_FIELDS: dict[str, str] = {
-    "sender_name": "发货人", "sender_phone": "发货电话", "sender_address": "发货地址", "goods_name_lines": "货物品名",
+# One allow-list for the rule editor, in-memory checks and each platform's SQL.
+# Account identifiers, permission scopes and other internal columns are never searchable.
+MATCH_GROUPS = {
+    "常用字段": {
+        "sender_name": "发货人", "sender_phone": "发货电话", "sender_address": "发货地址",
+        "goods_name_lines": "货物品名", "remark": "备注", "waybill_no": "运单号", "any_field": "整单任一字段",
+    },
+    "收货信息": {
+        "receiver_name": "收货人", "receiver_phone": "收货电话", "receiver_address": "收货地址",
+        "destination_site": "到达站",
+    },
+    "货物配送": {
+        "package_type_lines": "包装类型", "quantity_lines": "件数", "weight_volume": "重量 / 体积",
+        "delivery_method": "送货方式",
+    },
+    "费用结算": {
+        "payment_method": "结算方式", "freight_fee": "运费", "transfer_fee": "中转费",
+        "pickup_fee": "提货费", "delivery_fee": "送货费", "recorded_cost": "录单成本",
+        "to_pay_amount": "到付款", "insurance_amount": "保价金额", "cod_amount": "代收货款",
+    },
+    "回单绑定": {
+        "receipt_required": "需要回单", "receipt_number": "回单号",
+        "linked_platform": "绑定平台", "linked_waybill_no": "平台运单号",
+    },
+    "运单信息": {
+        "source": "运单来源", "open_date": "开单日期", "status": "运单状态", "scan_status": "最新扫描",
+        "created_at": "创建时间", "updated_at": "更新时间",
+    },
 }
-MATCH_OPS: tuple[str, ...] = ("eq", "contains")
+MATCH_FIELDS = {key: label for fields in MATCH_GROUPS.values() for key, label in fields.items()}
+MATCH_OPS = ("eq", "contains", "regex")
 MAX_MATCH_CONDITIONS = 20
+_MATCH_PLATFORM_ONLY = {"pickup_fee", "delivery_fee", "recorded_cost", "to_pay_amount", "receipt_number"}
+_MATCH_BOYI_ONLY = {"linked_platform", "linked_waybill_no"}
+_MATCH_MULTILINE = {"goods_name_lines", "package_type_lines", "quantity_lines"}
+_MATCH_MIN_TWO = {"sender_name", "sender_phone", "sender_address"}
+_MATCH_LABELS = {
+    "source": {"manual": "博益", "ronghui": "融辉", "yunda": "韵达"},
+    "status": {"pending": "待发货", "in_transit": "运输中", "signed": "已签收", "cancelled": "已取消"},
+    "receipt_required": {"1": "是", "0": "否"},
+    "linked_platform": {"ronghui": "融辉", "yunda": "韵达", "best": "百世"},
+}
+
+
+def match_field_options() -> list[dict[str, Any]]:
+    """Keep available groups, plain-text defaults and examples in sync with the query."""
+    return [
+        {"value": key, "label": label, "group": group, "min_length": 2 if key in _MATCH_MIN_TWO else 1,
+         "default_op": "eq" if key in _MATCH_MULTILINE or key in _MATCH_LABELS else "contains",
+         "choices": list(_MATCH_LABELS.get(key, {}).values())}
+        for group, fields in MATCH_GROUPS.items() for key, label in fields.items()
+    ]
 
 DEFAULT_NAMING_TEMPLATE = "{客户简称}-{运单号}-{单据类型}.jpg"
 # Buttons the dialog offers. {序号} is no longer offered but still accepted in older links.
@@ -174,9 +220,43 @@ def image_kinds_text(kinds: Sequence[str]) -> str:
     return "·".join(IMAGE_KIND_LABELS[kind] for kind in IMAGE_KINDS if kind in kinds)
 
 
-def normalize_match_rules(raw: Any) -> dict[str, Any]:
-    """Validate ``{"mode": "any"|"all", "conditions": [{field, op, value}, …]}``."""
+def _check_match_regex(pattern: str, number: int) -> None:
+    """Check syntax before storing it, even if no eligible waybill exists yet.
 
+    MySQL is authoritative at query time. Reject zero-width and nested variable
+    repetitions up front, including patterns that would select every nonempty row.
+    """
+    import sre_parse  # CPython 3.10, the same parser used by re.compile
+
+    def inspect(nodes, repeated=False):
+        for op, args in nodes:
+            if op in (sre_parse.MAX_REPEAT, sre_parse.MIN_REPEAT):
+                lower, upper, child = args
+                if lower > 1000 or (upper != sre_parse.MAXREPEAT and upper > 1000) or (
+                    repeated and upper > 1 and lower != upper
+                ):
+                    raise ReceiptShareError(f"第 {number} 条正则重复次数过大或嵌套重复，请简化表达式。")
+                inspect(child, repeated or upper > 1)
+            elif op == sre_parse.SUBPATTERN:
+                inspect(args[-1], repeated)
+            elif op == sre_parse.BRANCH:
+                for child in args[1]:
+                    inspect(child, repeated)
+            elif op in (sre_parse.ASSERT, sre_parse.ASSERT_NOT):
+                inspect(args[1], repeated)
+
+    try:
+        parsed = sre_parse.parse(pattern)
+        re.compile(pattern)
+    except (re.error, OverflowError, RecursionError):
+        raise ReceiptShareError(f"第 {number} 条正则表达式格式有误，请检查括号、转义和重复次数。") from None
+    if parsed.getwidth()[0] == 0:
+        raise ReceiptShareError(f"第 {number} 条正则可匹配空内容，请指定至少一个必需字符，避免误共享。")
+    inspect(parsed)
+
+
+def normalize_match_rules(raw: Any) -> dict[str, Any]:
+    """Validate {"mode": "any"|"all", "conditions": [{field, op, value}, …]}."""
     if not isinstance(raw, Mapping) or set(raw) != {"mode", "conditions"}:
         raise ReceiptShareError("客户匹配规则格式无效。")
     mode = str(raw.get("mode") or "")
@@ -186,57 +266,110 @@ def normalize_match_rules(raw: Any) -> dict[str, Any]:
     if len(conditions) > MAX_MATCH_CONDITIONS:
         raise ReceiptShareError(f"匹配规则最多 {MAX_MATCH_CONDITIONS} 条。")
     result = []
-    for item in conditions:
+    for number, item in enumerate(conditions, 1):
         if not isinstance(item, Mapping) or set(item) != {"field", "op", "value"}:
             raise ReceiptShareError("客户匹配规则格式无效。")
-        field, op, value = str(item["field"]), str(item["op"]), str(item["value"] or "").strip()
+        field, op = str(item["field"]), str(item["op"])
         if field not in MATCH_FIELDS or op not in MATCH_OPS:
-            raise ReceiptShareError("请选择发货人、发货电话、发货地址或货物品名，匹配方式为等于或包含。")
-        if field == "goods_name_lines":
-            if not 1 <= len(value) <= 120 or "\r" in value or "\n" in value:
-                raise ReceiptShareError("请填写一个货物品名，长度为 1–120 个字。")
-        elif not 2 <= len(value) <= 120:
-            raise ReceiptShareError("匹配内容为 2–120 个字。")
+            raise ReceiptShareError(f"第 {number} 条规则请选择有效的运单字段和匹配方式。")
+        if not isinstance(item["value"], str):
+            raise ReceiptShareError(f"第 {number} 条匹配内容须为文字。")
+        value = item["value"] if op == "regex" else item["value"].strip()
+        minimum = 2 if field in _MATCH_MIN_TWO and op != "regex" else 1
+        if not value.strip() or not minimum <= len(value) <= 120 or "\r" in value or "\n" in value or "\0" in value:
+            raise ReceiptShareError(f"第 {number} 条匹配内容请填 {minimum}–120 个字，不能换行。")
+        if op == "regex":
+            _check_match_regex(value, number)
         result.append({"field": field, "op": op, "value": value})
     return {"mode": mode, "conditions": result}
 
 
-def match_rules_sql(rules: Mapping[str, Any], *, alias: str = "w") -> tuple[str, list[str]]:
-    """SQL predicate over a waybill row for validated rules; values are parameters."""
+def _match_fields(field: str, platform: str | None):
+    """An unavailable field is a false condition; it must never disappear from an AND."""
+    for key in (MATCH_FIELDS if field == "any_field" else [field]):
+        if key == "any_field" or (platform == "boyi" and key in _MATCH_PLATFORM_ONLY):
+            continue
+        if platform in ("ronghui", "yunda") and key in _MATCH_BOYI_ONLY:
+            continue
+        yield key
 
+
+def _field_sql(field: str, alias: str) -> str:
+    column = f"{alias}.{field}"  # allow-listed identifiers only
+    if field == "open_date":
+        return f"LEFT(REPLACE({column}, '/', '-'), 10)"
+    if field in ("created_at", "updated_at"):
+        return f"CAST({column} AS CHAR CHARACTER SET utf8mb4)"
+    if field in _MATCH_LABELS:
+        # These are fixed internal codes and display names, never user input.
+        cases = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in _MATCH_LABELS[field].items())
+        return f"(CASE {column} {cases} ELSE NULL END)"
+    return column
+
+
+def _match_sql_part(field: str, alias: str, op: str, value: str) -> tuple[str, str]:
+    column = _field_sql(field, alias)
+    if op == "regex":
+        # Multi-line cargo is stored with LF, CRLF or CR. Anchors apply to each item.
+        flags = "cm" if field in _MATCH_MULTILINE else "c"
+        return f"REGEXP_LIKE({column}, %s, '{flags}')", value
+    if op == "eq" and field in _MATCH_MULTILINE:
+        return f"LOCATE(%s, CONCAT(CHAR(10), REPLACE({column}, CHAR(13), CHAR(10)), CHAR(10))) > 0", f"\n{value}\n"
+    if op == "eq":
+        return f"{column} = %s", value
+    escaped = value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return f"{column} LIKE %s ESCAPE '!'", f"%{escaped}%"
+
+
+def match_rules_sql(rules: Mapping[str, Any], *, alias: str = "w",
+                    platform: str | None = None) -> tuple[str, list[str]]:
+    """SQL predicate over a waybill row for validated rules; values are parameters."""
     rules = normalize_match_rules(rules)
-    if not re.fullmatch(r"[a-z]\w{0,15}", alias):
-        raise ValueError("invalid alias")
+    if not re.fullmatch(r"[a-z]\w{0,15}", alias) or (platform is not None and platform not in SHARE_PLATFORMS):
+        raise ValueError("invalid waybill alias or platform")
     parts, params = [], []
     for item in rules["conditions"]:
-        column = f"{alias}.{item['field']}"  # field is from the MATCH_FIELDS allow-list
-        if item["field"] == "goods_name_lines" and item["op"] == "eq":
-            # A waybill can contain several names. Match a whole line, including the first or last one.
-            parts.append(f"LOCATE(%s, CONCAT(CHAR(10), REPLACE({column}, CHAR(13), CHAR(10)), CHAR(10))) > 0")
-            params.append(f"\n{item['value']}\n")
-        elif item["op"] == "eq":
-            parts.append(f"{column} = %s")
-            params.append(item["value"])
+        alternatives = []
+        for field in _match_fields(item["field"], platform):
+            part, param = _match_sql_part(field, alias, item["op"], item["value"])
+            alternatives.append(part)
+            params.append(param)
+        if not alternatives:
+            parts.append("0 = 1")
+        elif len(alternatives) == 1:
+            parts.append(alternatives[0])
         else:
-            parts.append(f"{column} LIKE %s ESCAPE '!'")
-            escaped = item["value"].replace("!", "!!").replace("%", "!%").replace("_", "!_")
-            params.append(f"%{escaped}%")
+            parts.append("(" + " OR ".join(alternatives) + ")")
     joiner = " OR " if rules["mode"] == "any" else " AND "
     return "(" + joiner.join(parts) + ")", params
 
 
-def match_rules_match(rules: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
-    """The same decision as ``match_rules_sql`` for one row already in memory."""
-
+def match_rules_match(rules: Mapping[str, Any], row: Mapping[str, Any], *, platform: str | None = None) -> bool:
+    """Equivalent checks for an individual row, without querying a database."""
     rules = normalize_match_rules(rules)
-    hits = []
-    for item in rules["conditions"]:
-        actual = str(row.get(item["field"]) or "")
-        if item["field"] == "goods_name_lines" and item["op"] == "eq":
-            hits.append(item["value"] in actual.replace("\r", "\n").split("\n"))
-        else:
-            hits.append(actual == item["value"] if item["op"] == "eq" else item["value"] in actual)
-    return any(hits) if rules["mode"] == "any" else all(hits)
+
+    def matches(field, op, value):
+        raw = row.get(field)
+        if raw is None:
+            return False
+        actual = str(raw)
+        if field in _MATCH_LABELS:
+            actual = _MATCH_LABELS[field].get(actual, "")
+        elif field == "open_date":
+            actual = actual.replace("/", "-")[:10]
+        if field in _MATCH_MULTILINE:
+            actual = actual.replace("\r\n", "\n").replace("\r", "\n")
+        if op == "regex":
+            return bool(actual and re.search(value, actual, re.MULTILINE if field in _MATCH_MULTILINE else 0))
+        if op == "eq" and field in _MATCH_MULTILINE:
+            return value in actual.split("\n")
+        return actual == value if op == "eq" else value in actual
+
+    combine = any if rules["mode"] == "any" else all
+    return combine(
+        any(matches(key, item["op"], item["value"]) for key in _match_fields(item["field"], platform))
+        for item in rules["conditions"]
+    )
 
 
 def normalize_naming_template(value: Any) -> str:

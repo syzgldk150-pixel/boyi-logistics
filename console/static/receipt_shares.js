@@ -347,49 +347,101 @@
   const rulesBox = $("[data-share-rules]");
   const customerFeedback = $("[data-share-customer-feedback]");
 
+  const advanced = $("[data-share-rule-advanced]");
+  const advancedPanel = $("[data-share-advanced-panel]");
+  let previewVersion = 0;
+
+  function setAdvanced(open) {
+    advanced.setAttribute("aria-expanded", String(open));
+    advancedPanel.hidden = !open;
+  }
+
+  function rulesChanged() {
+    previewVersion++;
+    feedback(customerFeedback, "规则已修改，请重新试算。");
+  }
+
   function addRule(rule = { field: "sender_name", op: "contains", value: "" }) {
+    const fields = listing.defaults.match_fields;
     const row = el("div", "share-rule");
+    const group = el("select");
+    group.setAttribute("aria-label", "字段分组");
+    for (const title of new Set(fields.map(item => item.group))) group.append(new Option(title, title));
     const field = el("select");
+    field.dataset.shareRuleField = "";
     field.setAttribute("aria-label", "匹配字段");
-    for (const item of listing.defaults.match_fields) field.append(new Option(item.label, item.value));
-    field.value = rule.field;
     const op = el("select");
+    op.dataset.shareRuleOp = "";
     op.setAttribute("aria-label", "匹配方式");
-    op.append(new Option("包含", "contains"), new Option("等于", "eq"));
-    op.value = rule.op;
+    op.append(new Option("包含", "contains"), new Option("等于", "eq"), new Option("正则匹配", "regex"));
     const value = el("input");
+    value.setAttribute("aria-label", "匹配内容");
     value.maxLength = 120;
     value.value = rule.value;
-    function updateField() {
-      const goods = field.value === "goods_name_lines";
-      value.minLength = goods ? 1 : 2;
-      value.placeholder = goods ? "例如：泵" : "至少 2 个字";
+    value.autocomplete = "off";
+    value.spellcheck = false;
+
+    function fillFields() {
+      field.replaceChildren();
+      for (const item of fields) {
+        if (item.group === group.value) field.append(new Option(item.label, item.value));
+      }
     }
-    field.addEventListener("change", () => {
-      if (field.value === "goods_name_lines") op.value = "eq";
-      updateField();
-    });
-    updateField();
-    value.setAttribute("aria-label", "匹配内容");
+    function updateField(changed) {
+      const item = fields.find(candidate => candidate.value === field.value);
+      if (changed && op.value !== "regex") op.value = item.default_op;
+      const regex = op.value === "regex";
+      value.minLength = regex ? 1 : item.min_length;
+      value.classList.toggle("share-pattern", regex);
+      if (regex) {
+        value.placeholder = "输入正则表达式";
+        value.setAttribute("aria-describedby", "share-regex-help");
+      } else {
+        value.removeAttribute("aria-describedby");
+        value.placeholder = item.choices.length ? item.choices.join("、")
+          : item.min_length === 2 ? "至少 2 个字"
+          : item.value === "goods_name_lines" ? "输入货物品名"
+          : item.value === "open_date" ? "年-月-日" : "输入匹配内容";
+      }
+    }
+
+    group.value = fields.find(item => item.value === rule.field).group;
+    fillFields();
+    field.value = rule.field;
+    op.value = rule.op;
+    updateField(false);
+    group.addEventListener("change", () => { fillFields(); updateField(true); });
+    field.addEventListener("change", () => updateField(true));
+    op.addEventListener("change", () => updateField(false));
     const remove = el("button", "", "×");
     remove.type = "button";
     remove.setAttribute("aria-label", "删除这条规则");
-    remove.addEventListener("click", () => row.remove());
-    row.append(field, op, value, remove);
+    remove.addEventListener("click", () => {
+      const next = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      rulesChanged();
+      (next?.querySelector("select") || $("[data-share-rule-add]")).focus();
+    });
+    row.append(group, field, op, value, remove);
     rulesBox.append(row);
+    return row;
   }
 
   function currentMatch() {
     return {
       mode: scope.querySelector('input[name="match_mode"]:checked').value,
       conditions: Array.from(rulesBox.children).map((row) => {
-        const [field, op, value] = row.querySelectorAll("select, input");
-        return { field: field.value, op: op.value, value: value.value.trim() };
+        const field = row.querySelector("[data-share-rule-field]");
+        const op = row.querySelector("[data-share-rule-op]");
+        const value = row.querySelector("input").value;
+        return { field: field.value, op: op.value, value: op.value === "regex" ? value : value.trim() };
       }),
     };
   }
 
   function loadCustomer() {
+    previewVersion++;
+    setAdvanced(false);
     const customer = (listing.customers || []).find((item) => String(item.id) === customerPick.value);
     $("[data-share-customer-mode]").textContent = customer ? `正在修改：${customer.name}` : "新建客户";
     $("[data-share-customer-name]").value = customer?.name || "";
@@ -422,7 +474,23 @@
     loadCustomer();
     $("[data-share-customer-name]").focus();
   });
-  $("[data-share-rule-add]").addEventListener("click", () => addRule());
+  customerDialog.addEventListener("close", () => { previewVersion++; });
+  rulesBox.addEventListener("input", rulesChanged);
+  $$('input[name="match_mode"]').forEach(radio => radio.addEventListener("change", rulesChanged));
+  $("[data-share-rule-add]").addEventListener("click", () => {
+    addRule().querySelector("select").focus();
+    rulesChanged();
+  });
+  advanced.addEventListener("click", () => setAdvanced(advancedPanel.hidden));
+  $("[data-share-add-regex]").addEventListener("click", () => {
+    const blank = Array.from(rulesBox.children).find(row => !row.querySelector("input").value.trim());
+    const row = blank || addRule({ field: "remark", op: "regex", value: "" });
+    const op = row.querySelector("[data-share-rule-op]");
+    op.value = "regex";
+    op.dispatchEvent(new Event("change"));
+    row.querySelector("input").focus();
+    rulesChanged();
+  });
   $$("[data-share-open-customers]").forEach((button) => button.addEventListener("click", openCustomers));
 
   $("[data-share-lookup]").addEventListener("change", e => {
@@ -452,7 +520,10 @@
           continue;
         }
         line.append(el("strong", "", item.sender_name), el("span", "", `${item.sender_phone || "无电话"} · ${item.waybills} 单`),
-          opButton("按名称加规则", () => addRule({ field: "sender_name", op: "eq", value: item.sender_name })));
+          opButton("按名称加规则", () => {
+            addRule({ field: "sender_name", op: "eq", value: item.sender_name });
+            rulesChanged();
+          }));
         list.append(line);
       }
     } catch (error) {
@@ -460,12 +531,16 @@
     }
   });
 
-  $("[data-share-rule-preview]").addEventListener("click", async () => {
+  const previewButton = $("[data-share-rule-preview]");
+  previewButton.addEventListener("click", async () => {
+    const version = ++previewVersion;
+    feedback(customerFeedback, "正在试算…");
     try {
       const data = await post("/receipts/shares/preview", { match: currentMatch(), customer_id: Number(customerPick.value)||null });
+      if (version !== previewVersion) return;
       feedback(customerFeedback, `当前规则匹配 ${data.matching_waybills}${data.capped ? "+" : ""} 张运单${data.sample.length ? "，例如 " + data.sample.join("、") : ""}`);
     } catch (error) {
-      feedback(customerFeedback, error.message, "error");
+      if (version === previewVersion) feedback(customerFeedback, error.message, "error");
     }
   });
 
@@ -473,6 +548,8 @@
   $("[data-share-customer-form]").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (customerSubmit.disabled) return;
+    previewVersion++;
+    previewButton.disabled = true;
     customerSubmit.disabled = true;
     customerSubmit.textContent = "保存中…";
     feedback(customerFeedback, "正在保存…");
@@ -512,6 +589,7 @@
     } catch (error) {
       feedback(customerFeedback, error.message, "error");
     } finally {
+      previewButton.disabled = false;
       customerSubmit.disabled = false;
       customerSubmit.textContent = "保存客户";
     }

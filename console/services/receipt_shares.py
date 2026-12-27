@@ -26,6 +26,7 @@ _SHARE_ACTION_ROUTE = re.compile(r"/receipts/shares/(\d{1,18})/([a-z]+)")
 
 def _impact(connection, match, customer_id, *, lock=False):
     """Bind the confirmation to affected links, current rules and matched business identities."""
+    share_repository.check_match_patterns(connection, match)
     links = share_repository.customer_links(connection, customer_id, lock=lock) if customer_id else []
     customer = share_repository.get_customer(connection, customer_id) if customer_id else None
     if customer_id and not customer:
@@ -154,7 +155,7 @@ class ReceiptSharesServiceMixin(ReceiptSpaceMixin):
                          "naming_fields": list(share_rules.NAMING_FIELDS),
                          "image_kinds": [{"value": kind, "label": share_rules.IMAGE_KIND_LABELS[kind]}
                                          for kind in share_rules.IMAGE_KINDS],
-                         "match_fields": [{"value": key, "label": label} for key, label in share_rules.MATCH_FIELDS.items()]},
+                         "match_fields": share_rules.match_field_options()},
         }
 
     # -- GET ---------------------------------------------------------------

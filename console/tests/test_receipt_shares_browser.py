@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlparse
 
 from console.tests.test_manual_saved_print_flow import CONSOLE_DIR, ORIGIN, app as app, browser as browser
 
-from shared.receipt_share import MATCH_FIELDS
+from shared.receipt_share import match_field_options
 
 SHARE = {
     "id": 3, "record_version": 2, "customer_id": 1, "customer_name": "勇胜贸易有限公司", "customer_code": "KH00001",
@@ -20,7 +20,7 @@ DEFAULTS = {"naming_template": "{客户简称}-{运单号}-{单据类型}.jpg",
             "naming_fields": ["客户简称", "运单号", "单据类型", "开单日期", "发货单号"],
             "image_kinds": [{"value": "sender_label", "label": "寄件单"}, {"value": "sign", "label": "签收图"},
                             {"value": "receipt", "label": "回单图"}],
-            "match_fields": [{"value": field, "label": label} for field, label in MATCH_FIELDS.items()]}
+            "match_fields": match_field_options()}
 
 
 def _listing(shares):
@@ -127,6 +127,11 @@ def test_list_create_and_disable(app, browser):
         assert dialog.locator("[data-share-dates]").is_visible()
         dialog.get_by_text("全部回单").click()
         dialog.get_by_text("自定义").click()
+        page.set_viewport_size({"width": 320, "height": 640})
+        assert dialog.locator("[data-share-expiry]").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        for control in ("[data-share-custom-days-input]", "#share-code", "#share-template"):
+            assert dialog.locator(control).evaluate("e => e.getBoundingClientRect().height >= 44"), control
+        page.set_viewport_size({"width": 1440, "height": 900})
         dialog.locator("[data-share-custom-days-input]").fill("45")
         submit.click()
         page.wait_for_function("!document.querySelector('[data-share-create-dialog]').open")
@@ -272,6 +277,120 @@ def test_customer_rules_dialog_and_empty_state(app, browser):
             "customer_id": None, "name": "勇胜贸易有限公司", "short_name": "勇胜",
             "match": {"mode": "any", "conditions": [{"field": "sender_name", "op": "eq", "value": "勇胜"}]}}
         assert errors == []
+
+
+def test_grouped_waybill_fields_and_per_rule_regex(app, browser):
+    customer = dict(CUSTOMER)
+    posts, errors, slow = [], [], []
+    listing = _listing([])
+    listing["customers"] = [customer]
+    with browser.new_context(viewport={"width": 1440, "height": 960}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def serve(route):
+            parsed, request = urlparse(route.request.url), route.request
+            if parsed.netloc != "console.test":
+                return route.abort()
+            if parsed.path == "/receipts/shares":
+                return route.fulfill(content_type="text/html", body=app.template_env.get_template(
+                    "receipt_shares.html").render(can_edit=True, app_title="测试", listing=listing))
+            if parsed.path == "/receipts/shares/data":
+                return route.fulfill(json={"ok": True, "data": listing})
+            if request.method == "POST":
+                match = request.post_data_json["match"]
+                posts.append(match)
+                if parsed.path.endswith("/customers"):
+                    customer["match"] = match
+                    return route.fulfill(json={"ok": True, "data": {"customer_id": 1, "matching_waybills": 2}})
+                if match["conditions"][0]["value"] == "(":  # the server checks the database's actual pattern syntax
+                    return route.fulfill(status=400, json={"ok": False, "message": "第 1 条正则表达式格式有误"})
+                if match["conditions"][0]["value"] == "慢查询":
+                    slow.append(route)
+                    return
+                return route.fulfill(json={"ok": True, "data": {"matching_waybills": 2, "capped": False, "sample": []}})
+            path = CONSOLE_DIR / parsed.path.lstrip("/")
+            if parsed.path.startswith("/static/") and path.is_file():
+                return route.fulfill(path=str(path))
+            return route.fulfill(status=404, body="")
+
+        context.route("**/*", serve)
+        page.goto(f"{ORIGIN}/receipts/shares")
+        page.locator(".share-card-head [data-share-open-customers]").click()
+        dialog = page.locator("[data-share-customer-dialog]")
+        first = dialog.locator(".share-rule").first
+        op = first.get_by_label("匹配方式")
+        field = first.get_by_label("匹配字段")
+        value = first.get_by_label("匹配内容")
+        feedback = dialog.locator("[data-share-customer-feedback]")
+        preview = dialog.locator("[data-share-rule-preview]")
+        advanced = dialog.get_by_role("button", name="高级设置")
+        advanced.focus()
+        page.keyboard.press("Enter")
+        assert advanced.get_attribute("aria-expanded") == "true"
+        dialog.get_by_role("button", name="添加正则规则").click()
+        assert dialog.locator(".share-rule").count() == 1 and op.input_value() == "regex"
+        group = first.get_by_label("字段分组")
+        choices = []
+        for label in group.locator("option").all_text_contents():
+            group.select_option(label=label)
+            assert op.input_value() == "regex" and field.locator("option").count() <= 10
+            choices.extend(field.locator("option").all_text_contents())
+        assert sorted(choices) == sorted(option["label"] for option in match_field_options())
+        group.select_option(label="常用字段")
+        field.select_option(label="备注")
+        value.fill("(")
+        preview.click()
+        dialog.get_by_text("第 1 条正则表达式格式有误").wait_for()
+        assert value.input_value() == "(" and feedback.get_attribute("data-kind") == "error"
+        value.fill("慢查询")
+        with page.expect_request("**/receipts/shares/preview"):
+            preview.click()
+        page.wait_for_function("document.querySelector('[data-share-customer-feedback]').textContent === '正在试算…'")
+        value.fill(r"1001-\d{10}$")
+        assert slow
+        with page.expect_response("**/receipts/shares/preview"):
+            slow[0].fulfill(json={"ok": True, "data": {"matching_waybills": 99, "capped": False, "sample": []}})
+        assert "重新试算" in feedback.inner_text()
+        dialog.locator("[data-share-rule-add]").click()
+        second = dialog.locator(".share-rule").last
+        second.get_by_label("字段分组").select_option(label="收货信息")
+        second.get_by_label("匹配字段").select_option(label="收货地址")
+        second.get_by_label("匹配方式").select_option("regex")
+        second.get_by_label("匹配内容").fill("长沙|株洲")
+        dialog.get_by_label("同时满足全部").check()
+        advanced.click()
+        assert dialog.locator("[data-share-advanced-panel]").is_hidden()
+        preview.click()
+        dialog.get_by_text("当前规则匹配 2 张运单").wait_for()
+        expected = {"mode": "all", "conditions": [{"field": "remark", "op": "regex", "value": r"1001-\d{10}$"},
+                                                  {"field": "receiver_address", "op": "regex", "value": "长沙|株洲"}]}
+        assert posts[-1] == expected
+        dialog.locator("[data-share-customer-name]").fill(customer["name"])
+        dialog.locator("[data-share-customer-short]").fill(customer["short_name"])
+        dialog.locator("[data-share-customer-submit]").click()
+        page.wait_for_function("document.querySelector('[data-share-customer-feedback]').dataset.kind === 'success'")
+        assert posts[-1] == expected and value.input_value() == r"1001-\d{10}$"
+        assert second.get_by_label("字段分组").input_value() == "收货信息"
+        assert field.input_value() == "remark" and op.input_value() == "regex"
+        for width, height in [(1440, 900), (720, 450), (667, 375), (390, 844), (320, 640)]:
+            page.set_viewport_size({"width": width, "height": height})
+            assert first.evaluate("""row => {
+              const rects = Array.from(row.children, el => el.getBoundingClientRect());
+              return row.scrollWidth <= row.clientWidth + 1 && rects.every((a, i) =>
+                a.left >= 0 && a.right <= innerWidth && (innerWidth > 720 || a.height >= 44) &&
+                rects.slice(i + 1).every(b => a.right <= b.left || b.right <= a.left ||
+                  a.bottom <= b.top || b.bottom <= a.top));
+            }"""), width
+            if width <= 720:
+                assert dialog.locator("#share-sender-search").evaluate("e => e.getBoundingClientRect().height >= 44")
+            assert dialog.locator(".share-dialog-foot").evaluate("""foot => {
+              const actions = Array.from(foot.querySelectorAll("button"), el => el.getBoundingClientRect().top);
+              return Math.max(...actions) - Math.min(...actions) < 1;
+            }"""), width
+        page.keyboard.press("Escape")
+        assert not dialog.is_visible() and not errors
 
 
 def test_share_button_on_the_receipts_page_opens_its_own_tab(app, browser):

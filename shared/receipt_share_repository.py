@@ -12,9 +12,11 @@ import json
 from datetime import date, datetime
 from typing import Any, Iterable, Mapping, Sequence
 
-from shared.receipt_share import IMAGE_KINDS, match_rules_sql, normalize_match_rules, shipment_numbers
+from pymysql import MySQLError
 
-# Waybill tables a customer's sender rules are matched against.
+from shared.receipt_share import IMAGE_KINDS, ReceiptShareError, match_rules_sql, normalize_match_rules, shipment_numbers
+
+# Waybill tables a customer's rules are matched against.
 _WAYBILL_TABLES = {"ronghui": "ronghui_waybills", "yunda": "yunda_waybills", "boyi": "boyi_waybills"}
 _OPEN_DAY = "LEFT(REPLACE(w.open_date, '/', '-'), 10)"
 
@@ -57,6 +59,31 @@ def list_refreshable_shares(connection, *, now: datetime, share_id: int | None =
         return [_share(row) for row in cursor.fetchall()]
 
 
+def _execute_match(cursor, sql, params, *, prefix=""):
+    try:
+        cursor.execute(sql, params)
+    except MySQLError as exc:
+        # A failed expression must not look like an empty result (or publish an empty gallery).
+        code = exc.args[0] if exc.args else None
+        if code in (3698, 3699):
+            raise ReceiptShareError(f"{prefix}正则匹配超出运行限制，请简化表达式后重试。") from None
+        if isinstance(code, int) and 3685 <= code <= 3700:
+            raise ReceiptShareError(f"{prefix}正则表达式无法在运单库中使用，请检查语法。") from None
+        raise
+
+
+def check_match_patterns(connection, rules: Mapping[str, Any]) -> None:
+    """Compile each new expression with MySQL's ICU engine even on an empty table."""
+    patterns = [(i, item["value"]) for i, item in enumerate(rules["conditions"], 1) if item["op"] == "regex"]
+    if not patterns:
+        return
+    with connection.cursor() as cursor:
+        for i, value in patterns:
+            _execute_match(cursor, "SELECT REGEXP_LIKE('', %s, 'c') AS matches_empty", (value,), prefix=f"第 {i} 条")
+            if cursor.fetchone()["matches_empty"]:
+                raise ReceiptShareError(f"第 {i} 条正则可匹配空内容，请指定至少一个必需字符。")
+
+
 def matching_waybills(connection, share: Mapping[str, Any], *, limit: int = 5000,
                        identity: tuple[str, str] | None = None, include_pinned: bool = False,
                        keyword: str = "") -> list[dict[str, Any]]:
@@ -67,13 +94,13 @@ def matching_waybills(connection, share: Mapping[str, Any], *, limit: int = 5000
     to. A Boyi order without a Ronghui/Yunda link has no platform pictures.
     """
 
-    predicate, rule_params = match_rules_sql(share["match"])
     rows: list[dict[str, Any]] = []
     for platform, table in _WAYBILL_TABLES.items():
-        where, params = [predicate, "w.status <> 'cancelled'", "w.waybill_no <> ''"], list(rule_params)
+        if identity and identity[0] != platform:
+            continue
+        predicate, params = match_rules_sql(share["match"], platform=platform)
+        where = ["w.status <> 'cancelled'", "w.waybill_no <> ''", predicate]
         if identity:
-            if identity[0] != platform:
-                continue
             where.append("w.waybill_no = %s")
             params.append(identity[1])
         if keyword:
@@ -97,8 +124,8 @@ def matching_waybills(connection, share: Mapping[str, Any], *, limit: int = 5000
         else:
             link = "NULL AS linked_platform, NULL AS linked_waybill_no"
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"SELECT w.waybill_no, {_OPEN_DAY} AS open_day, w.status, w.remark, {link} FROM {table} w "
+            _execute_match(
+                cursor, f"SELECT w.waybill_no, {_OPEN_DAY} AS open_day, w.status, w.remark, {link} FROM {table} w "
                 f"WHERE {' AND '.join(where)} ORDER BY open_day DESC, w.waybill_no DESC LIMIT %s",
                 (*params, int(limit)))
             for row in cursor.fetchall():

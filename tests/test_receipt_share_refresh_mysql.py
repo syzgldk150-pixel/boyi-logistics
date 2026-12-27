@@ -333,6 +333,28 @@ def test_manual_then_scheduled_refresh_uses_mcp_for_matched_orders_only(world, r
         assert done.new_images == 1 and done.items == 6 and _share_row(world)["refresh_state"] == "ok"
         assert len(downloads) == 6 and downloads[-1] == (("business.receipt-attachment-image",), private)
         assert ("yunda", "YS001", "receipt", 1) in _items(world)
+
+        def change_rule(field, pattern):
+            rules = {"mode": "all", "conditions": [{"field": field, "op": "regex", "value": pattern}]}
+            with world.connection.cursor() as cursor:
+                cursor.execute("UPDATE receipt_share_customers SET match_json=%s WHERE id="
+                               "(SELECT customer_id FROM receipt_shares WHERE id=%s)", (json.dumps(rules), world.share))
+            world.connection.commit()
+
+        # Rule changes narrow the visible set even when complete photo lists need no recheck.
+        change_rule("remark", r"1001[- ]2600000001")
+        reads.clear()
+        restricted = (await runtime._guarded(None))[0]
+        assert not restricted.failures and not reads and len(downloads) == 6
+        assert restricted.items == 5 and {item[1] for item in _items(world)} == {"RS001", "YS001"}
+        # A match on the linked number belongs to the Boyi waybill and reads only the bound platform.
+        change_rule("any_field", "^RS900$")
+        world.clock["now"] += timedelta(hours=7)
+        runtime.request_refresh(world.share)
+        [relinked] = await asyncio.gather(*runtime._pending)
+        assert not relinked[0].failures and relinked[0].items == 1
+        assert reads == [("ronghui", "RS900")] and len(downloads) == 6
+        assert {item[1] for item in _items(world)} == {"BYS01"}
         assert not runtime.release_busy()
         await runtime.stop()
 

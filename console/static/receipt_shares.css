@@ -101,8 +101,17 @@
   border-radius: 8px; background: var(--bg-surface); font-size: var(--fs-body); }
 .share-customer-switch .ghost-btn { height: 36px; flex: 0 0 auto; }
 .share-customer-mode { margin: 0; font-size: var(--fs-section); font-weight: 500; color: var(--text-primary); }
-.share-rules { display: grid; gap: 8px; }
-.share-rule { display: grid; grid-template-columns: 120px 96px 1fr 30px; gap: 8px; align-items: center; }
+.share-rules { display: grid; gap: 8px; min-width: 0; }
+.share-rule { display: grid; grid-template-columns: 108px 128px 108px minmax(0, 1fr) 30px; gap: 8px; align-items: center; }
+.share-rule :is(input, select) { width: 100%; min-width: 0; }
+.share-rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-rule-actions [aria-expanded="true"] { background: var(--bg-subtle); }
+.share-advanced { display: grid; justify-items: start; gap: 8px; padding: 12px; background: var(--bg-subtle);
+  border-radius: var(--r-block); color: var(--text-secondary); font-size: var(--fs-body); overflow-wrap: anywhere; }
+.share-advanced p { margin: 0; line-height: 1.7; }
+.share-advanced code, .share-pattern { font-family: var(--font-mono); }
+.share-advanced code { color: var(--text-primary); }
+.share-dialog--customers .share-foot-note { min-width: 0; overflow-wrap: anywhere; }
 .share-rule button { width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--text-muted); cursor: pointer; }
 .share-rule button:hover { background: var(--bg-subtle); }
 .share-senders { display: grid; gap: 4px; max-height: 160px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
@@ -115,12 +124,19 @@
   .share-card-actions { width: 100%; }
   .share-search { flex: 1 1 140px; }
   .share-two { grid-template-columns: minmax(0, 1fr); }
-  .share-rule { grid-template-columns: minmax(0, 1fr) minmax(76px, .75fr) 44px; gap: 6px; }
-  .share-rule input { grid-column: 1 / -1; }
+  .share-rule { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr) 44px; gap: 6px; }
+  .share-rule + .share-rule { padding-top: 10px; border-top: 1px solid var(--line-subtle); }
+  .share-rule input { grid-column: 2 / -1; }
+  .share-rule select { padding-inline: 7px; }
+  .share-rule-actions button, .share-advanced button { min-height: 44px; }
   .share-rule button { grid-column: 3; grid-row: 1; width: 44px; height: 44px; }
   .share-rule :is(select, input) { min-width: 0; min-height: 44px; }
   .share-dialog { width: 100%; margin: auto auto 0; border-radius: 14px 14px 0 0; }
   .share-ops button, .share-card-actions .ghost-btn, .share-card-actions .primary-btn, .share-dialog-foot button { min-height: 44px; }
+}
+@media (max-width: 380px) {
+  .share-dialog--customers .share-dialog-foot { gap: 6px; padding-inline: 12px; }
+  .share-dialog--customers .share-dialog-foot button { padding-inline: 8px; }
 }
 .share-custom-days { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-body); }
 .share-custom-days input, .share-dialog--small input[type="number"] { width: 88px; height: 30px !important; padding: 0 8px; border: 1px solid var(--line-default);
@@ -190,7 +206,10 @@
   .share-toast { bottom: calc(var(--mobile-nav-h, 68px) + env(safe-area-inset-bottom) + 12px); width: max-content;
     max-width: calc(100vw - 32px); overflow-wrap: anywhere; pointer-events: none; }
   .space-line { gap: 6px 9px; }
-  .share-page :is(.space-link,button,select,input[type=search]), .share-dialog :is(button,select,input[type=search]) { min-height: 44px; }
+  .share-page :is(.space-link,button,select,input[type=search]),
+  .share-dialog :is(button, select, input:not([type=radio], [type=checkbox])) { min-height: 44px; }
+  .share-pills { flex-wrap: wrap; max-width: 100%; }
+  .share-pills span { min-height: 44px; }
   .share-page .space-link { display: flex; align-items: center; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
   .share-index .share-card-head { padding-block: 12px; }
   .share-page .share-notice { flex-wrap: wrap; padding: 10px 12px; gap: 5px; }

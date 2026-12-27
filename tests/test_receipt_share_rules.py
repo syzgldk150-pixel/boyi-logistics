@@ -61,8 +61,8 @@ def test_sender_rules_build_parameterised_sql_and_match_rows_the_same_way():
 
 @pytest.mark.parametrize("bad", [
     {}, {"mode": "any", "conditions": []}, {"mode": "either", "conditions": [{"field": "sender_name", "op": "eq", "value": "勇胜"}]},
-    {"mode": "any", "conditions": [{"field": "receiver_name", "op": "eq", "value": "勇胜"}]},
-    {"mode": "any", "conditions": [{"field": "sender_name", "op": "regex", "value": "勇胜"}]},
+    {"mode": "any", "conditions": [{"field": "absent_field", "op": "eq", "value": "勇胜"}]},
+    {"mode": "any", "conditions": [{"field": "sender_name", "op": "unknown", "value": "勇胜"}]},
     {"mode": "any", "conditions": [{"field": "sender_name", "op": "contains", "value": "勇"}]},
     {"mode": "any", "conditions": [{"field": "sender_name; DROP", "op": "eq", "value": "勇胜"}]},
     {"mode": "any", "conditions": [{"field": "sender_name", "op": "eq", "value": "勇胜", "extra": 1}]},
@@ -91,6 +91,64 @@ def test_goods_rule_matches_whole_lines_and_allows_a_single_character():
 def test_goods_rule_rejects_blank_multiple_or_overlong_names(value):
     with pytest.raises(rs.ReceiptShareError):
         rs.normalize_match_rules(_rules("any", ("goods_name_lines", "eq", value)))
+
+
+def test_each_business_field_allows_regex_and_excludes_internal_metadata():
+    from shared.waybill_links import MANUAL_WAYBILL_EDIT_FIELDS, WAYBILL_LINK_PLATFORMS, WAYBILL_STATUS_LABELS
+
+    fields = rs.match_field_options()
+    assert {row["value"]: row["label"] for row in fields} == rs.MATCH_FIELDS
+    assert set(MANUAL_WAYBILL_EDIT_FIELDS) <= rs.MATCH_FIELDS.keys()
+    assert rs._MATCH_LABELS["linked_platform"] == WAYBILL_LINK_PLATFORMS
+    assert rs._MATCH_LABELS["status"] == WAYBILL_STATUS_LABELS
+    for key in rs.MATCH_FIELDS:
+        rule = _rules("all", (key, "regex", r"^阀门[A-Z]\d{2}$"))
+        for platform in rs.SHARE_PLATFORMS:
+            sql, params = rs.match_rules_sql(rule, platform=platform)
+            assert sql.count("%s") == len(params) and "阀门" not in sql
+            assert params == [r"^阀门[A-Z]\d{2}$"] * len(params)
+            assert "REGEXP_LIKE" in sql or sql == "(0 = 1)"
+    for field in ("id", "writer_id", "source_account_id", "source_permission_scope", "document_id"):
+        with pytest.raises(rs.ReceiptShareError):
+            rs.normalize_match_rules(_rules("all", (field, "regex", ".+")))
+
+
+def test_regex_and_remark_compose_with_ordinary_rules_and_arbitrary_cargo():
+    row = {"goods_name_lines": "电机\r\n阀门A15\r配件", "remark": "单号 1001-2600000001 包含%_!",
+           "sender_name": "甲厂", "receiver_address": "长沙市雨花区", "status": "signed", "receipt_required": 0}
+    all_rules = _rules("all", ("goods_name_lines", "regex", r"^阀门[A-Z]\d{2}$"),
+                       ("remark", "regex", r"1001-\d{10}"), ("sender_name", "eq", "甲厂"),
+                       ("receiver_address", "contains", "雨花"), ("status", "eq", "已签收"),
+                       ("receipt_required", "eq", "否"))
+    assert rs.match_rules_match(all_rules, row)
+    assert not rs.match_rules_match(all_rules, dict(row, remark="无编号"))
+    assert rs.match_rules_match(_rules("any", ("any_field", "regex", "^配件$")), row)
+    assert rs.match_rules_match(_rules("any", ("remark", "contains", "%_!")), row)
+    assert rs.match_rules_sql(_rules("any", ("remark", "contains", "%_!")))[1] == ["%!%!_!!%"]
+    literal = _rules("any", ("remark", "regex", " 交接 "))
+    assert rs.normalize_match_rules(literal) == literal
+    assert not rs.match_rules_match(literal, {"remark": "交接"})
+    assert not rs.match_rules_match(_rules("any", ("any_field", "contains", "隐私")), {"source_account_id": "隐私"})
+    assert not rs.match_rules_match(_rules("all", ("linked_waybill_no", "regex", ".+")),
+                                    {"linked_waybill_no": "有效"}, platform="yunda")
+    assert not rs.match_rules_match(_rules("all", ("receipt_number", "regex", ".+")),
+                                    {"receipt_number": "有效"}, platform="boyi")
+
+
+@pytest.mark.parametrize("value", [None, [], "", "\n", " [", "(", ".*", "(泵|)", "^$", "(a+)+$", "a{99999}", "a" * 121])
+def test_invalid_or_overbroad_regex_is_rejected_on_the_correct_row(value):
+    with pytest.raises(rs.ReceiptShareError, match="第 2 条"):
+        rs.normalize_match_rules(_rules("all", ("remark", "contains", "补"), ("receiver_name", "regex", value)))
+
+
+def test_different_platforms_do_not_silently_drop_conditions():
+    both = _rules("all", ("remark", "contains", "现场"), ("linked_waybill_no", "eq", "X1"))
+    sql, params = rs.match_rules_sql(both, platform="ronghui")
+    assert "AND 0 = 1" in sql and "linked_waybill_no" not in sql and params == ["%现场%"]
+    sql, params = rs.match_rules_sql(both, platform="boyi")
+    assert "w.linked_waybill_no = %s" in sql and params == ["%现场%", "X1"]
+    with pytest.raises(ValueError):
+        rs.match_rules_sql(both, platform="unsupported")
 
 
 def test_file_names_follow_the_template_exactly():

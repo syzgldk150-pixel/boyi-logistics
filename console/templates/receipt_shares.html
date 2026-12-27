@@ -6,7 +6,7 @@
 {% block subtitle %}回单管理 / 按客户单位生成只读的图片共享链接{% endblock %}
 
 {% block content %}
-<link rel="stylesheet" href="/static/receipt_shares.css?v=20261227-goods1">
+<link rel="stylesheet" href="/static/receipt_shares.css?v=20261227-rules2">
 <div class="share-page" data-share-page data-share-edit="{{ 1 if can_edit else 0 }}">
   <div class="share-index" data-share-index>
   <div class="share-notice">
@@ -220,13 +220,24 @@
       </div>
       <div class="share-field">
         <label>运单匹配规则 <em>*</em></label>
-        <p class="share-hint">只按品名筛选会匹配不同发货人的运单。限定客户时，请添加发货人条件并选“同时满足全部”。</p>
+        <p class="share-hint">只按品名、备注等条件可能选中其他客户的运单。限定客户时，请添加发货人条件并选“同时满足全部”。</p>
         <div class="share-options">
           <label><input type="radio" name="match_mode" value="any" checked> 满足任意一条</label>
           <label><input type="radio" name="match_mode" value="all"> 同时满足全部</label>
         </div>
         <div class="share-rules" data-share-rules></div>
-        <button class="ghost-btn" type="button" data-share-rule-add>添加一条规则</button>
+        <div class="share-rule-actions">
+          <button class="ghost-btn" type="button" data-share-rule-add>添加一条规则</button>
+          <button class="ghost-btn" type="button" data-share-rule-advanced aria-expanded="false" aria-controls="share-advanced">高级设置</button>
+        </div>
+        <div class="share-advanced" id="share-advanced" data-share-advanced-panel hidden>
+          <div id="share-regex-help">
+            <p>每条规则都可以选“正则匹配”。直接输入表达式，区分大小写，不用加斜杠。</p>
+            <p>例如在品名中用 <code>^(阀门|电机)$</code> 匹配整行，在备注中用 <code>1001-\d{10}</code> 查找指定格式的编号。</p>
+            <p>“整单任一字段”会逐个检查运单字段。请先试算，核对匹配范围。</p>
+          </div>
+          <button class="ghost-btn" type="button" data-share-add-regex>添加正则规则</button>
+        </div>
       </div>
       <div class="share-field">
         <label for="share-sender-search">核对发货人（可用已知运单）</label>
@@ -242,7 +253,7 @@
       </div>
     </div>
     <footer class="share-dialog-foot">
-      <span class="share-foot-note" data-share-customer-feedback></span>
+      <span class="share-foot-note" data-share-customer-feedback role="status" aria-live="polite"></span>
       <button class="ghost-btn" type="button" data-share-rule-preview>试算匹配运单</button>
       <button class="ghost-btn" type="button" data-share-close>关闭</button>
       <button class="primary-btn" type="submit" data-share-customer-submit>保存客户</button>
@@ -275,5 +286,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/receipt_shares.js?v=20261227-goods1"></script>
+<script src="/static/receipt_shares.js?v=20261227-rules2"></script>
 {% endblock %}
