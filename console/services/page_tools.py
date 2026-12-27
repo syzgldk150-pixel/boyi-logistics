@@ -191,6 +191,8 @@ class Get:
     receipt_detail = PageTool("get", "_handle_receipt_detail", "path")
     receipt_share_access_code = PageTool("get", "_handle_receipt_share_access_code", "query")
     receipt_share_naming_example = PageTool("get", "_handle_receipt_share_naming_example", "query")
+    receipt_share_space = PageTool("get", "_handle_receipt_share_space", "query")
+    receipt_share_image = PageTool("get", "_handle_receipt_share_image", "query")
     receipt_share_senders = PageTool("get", "_handle_receipt_share_senders", "query")
     receipt_shares_data = PageTool("get", "_handle_receipt_shares_data", "query")
     receipts_data = PageTool("get", "_handle_receipts_data", "query")

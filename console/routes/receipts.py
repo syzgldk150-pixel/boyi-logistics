@@ -28,6 +28,12 @@ def handle_get(app: Any, handler: Any, path: str, raw_path: str, query: dict[str
     if path == "/receipts/shares/naming-example":
         Get.receipt_share_naming_example(app, handler, query)
         return True
+    if path == "/receipts/shares/space":
+        Get.receipt_share_space(app, handler, query)
+        return True
+    if path == "/receipts/shares/image":
+        Get.receipt_share_image(app, handler, query)
+        return True
     if path == "/receipts/shares/senders":
         Get.receipt_share_senders(app, handler, query)
         return True

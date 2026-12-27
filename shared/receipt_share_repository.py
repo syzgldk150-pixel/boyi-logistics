@@ -57,7 +57,9 @@ def list_refreshable_shares(connection, *, now: datetime, share_id: int | None =
         return [_share(row) for row in cursor.fetchall()]
 
 
-def matching_waybills(connection, share: Mapping[str, Any], *, limit: int = 5000) -> list[dict[str, Any]]:
+def matching_waybills(connection, share: Mapping[str, Any], *, limit: int = 5000,
+                       identity: tuple[str, str] | None = None, include_pinned: bool = False,
+                       keyword: str = "") -> list[dict[str, Any]]:
     """Waybills of the share's customer inside its date scope, newest first.
 
     ``photo_platform``/``photo_waybill_no`` name where the pictures are read:
@@ -69,6 +71,19 @@ def matching_waybills(connection, share: Mapping[str, Any], *, limit: int = 5000
     rows: list[dict[str, Any]] = []
     for platform, table in _WAYBILL_TABLES.items():
         where, params = [predicate, "w.status <> 'cancelled'", "w.waybill_no <> ''"], list(rule_params)
+        if identity:
+            if identity[0] != platform:
+                continue
+            where.append("w.waybill_no = %s")
+            params.append(identity[1])
+        if keyword:
+            where.append("LOCATE(%s, w.waybill_no) > 0")
+            params.append(keyword)
+        if include_pinned:
+            where.append("(EXISTS (SELECT 1 FROM receipt_share_overrides x WHERE x.share_id=%s AND x.platform=%s "
+                         "AND x.waybill_no=w.waybill_no) OR EXISTS (SELECT 1 FROM receipt_share_rechecks r "
+                         "WHERE r.share_id=%s AND r.platform=%s AND r.waybill_no=w.waybill_no))")
+            params.extend([int(share["id"]), platform] * 2)
         if share["scope"] == "by_date":
             if share.get("date_from"):
                 where.append(f"{_OPEN_DAY} >= %s")
@@ -128,7 +143,7 @@ def waybill_states(connection, keys: Iterable[tuple[str, str]]) -> dict[tuple[st
         marks = ",".join(["(%s,%s)"] * len(batch))
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT platform, waybill_no, sign_count, receipt_count, check_count, last_checked_at "
+                "SELECT platform, waybill_no, sign_count, receipt_count, check_count, last_checked_at, last_error "
                 f"FROM receipt_share_waybill_state WHERE (platform, waybill_no) IN ({marks})",
                 tuple(part for key in batch for part in key))
             for row in cursor.fetchall():
@@ -150,7 +165,8 @@ def record_waybill_check(connection, platform: str, waybill_no: str, *, sign_cou
 
 def known_image_sources(connection, platform: str, waybill_no: str) -> set[tuple[str, str]]:
     with connection.cursor() as cursor:
-        cursor.execute("SELECT kind, source_key FROM receipt_share_images WHERE platform = %s AND waybill_no = %s",
+        cursor.execute("SELECT kind, source_key FROM receipt_share_images m WHERE platform = %s AND waybill_no = %s "
+                       "AND NOT EXISTS (SELECT 1 FROM receipt_share_overrides x WHERE x.image_id=m.id AND x.is_upload=1)",
                        (platform, waybill_no))
         return {(str(row["kind"]), str(row["source_key"])) for row in cursor.fetchall()}
 
@@ -173,8 +189,9 @@ def images_of_waybills(connection, keys: Iterable[tuple[str, str]]) -> dict[tupl
         marks = ",".join(["(%s,%s)"] * len(batch))
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT id, platform, waybill_no, kind, seq, doc_date FROM receipt_share_images "
-                f"WHERE (platform, waybill_no) IN ({marks}) ORDER BY kind, seq, id",
+                "SELECT id, platform, waybill_no, kind, seq, doc_date, content_sha256 FROM receipt_share_images m "
+                f"WHERE (platform, waybill_no) IN ({marks}) AND NOT EXISTS "
+                "(SELECT 1 FROM receipt_share_overrides x WHERE x.image_id=m.id AND x.is_upload=1) ORDER BY kind, seq, id",
                 tuple(part for key in batch for part in key))
             for row in cursor.fetchall():
                 result.setdefault((str(row["platform"]), str(row["waybill_no"])), []).append(dict(row))
@@ -415,3 +432,140 @@ def record_access(connection, share_id: int, *, action: str, client_ip: str, use
         if action == "view":
             cursor.execute("UPDATE receipt_shares SET view_count = view_count + 1, last_viewed_at = %s WHERE id = %s",
                            (now, int(share_id)))
+
+
+# Internal management only. The public service has no grants on these tables.
+def lookup_sender(connection, platform: str, waybill_no: str) -> dict[str, Any] | None:
+    table = _WAYBILL_TABLES.get(platform)
+    if not table:
+        return None
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT sender_name, sender_phone, waybill_no FROM {table} "
+                       "WHERE waybill_no=%s AND status<>'cancelled'" +
+                       (" AND source='manual'" if platform == "boyi" else "") + " LIMIT 2", (waybill_no,))
+        rows = cursor.fetchall()
+        if len(rows) > 1:
+            raise ShareConflict("找到多张同号运单，请先核对原始运单。")
+        return dict(rows[0]) if rows else None
+
+
+def customer_links(connection, customer_id: int, *, lock: bool = False) -> list[int]:
+    with connection.cursor() as cursor:
+        if lock:
+            cursor.execute("SELECT id FROM receipt_share_customers WHERE id=%s FOR UPDATE", (customer_id,))
+            if not cursor.fetchone():
+                raise ShareConflict("客户不存在。")
+        cursor.execute("SELECT id FROM receipt_shares WHERE customer_id=%s ORDER BY id" +
+                       (" FOR UPDATE" if lock else ""), (customer_id,))
+        return [int(row["id"]) for row in cursor.fetchall()]
+
+
+def set_progress(connection, share_id: int, state: str, message: str, *, expected: str = "") -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE receipt_shares SET refresh_state=%s, refresh_message=%s WHERE id=%s" +
+                       (" AND refresh_state=%s" if expected else ""),
+                       (state, message, share_id, expected) if expected else (state, message, share_id))
+
+
+def advance_version(connection, share_id: int) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE receipt_shares SET record_version=record_version+1 WHERE id=%s", (share_id,))
+
+
+def share_overrides(connection, share_id: int) -> list[dict[str, Any]]:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT x.*, m.content_sha256, m.seq FROM receipt_share_overrides x "
+                       "JOIN receipt_share_images m ON m.id=x.image_id WHERE x.share_id=%s "
+                       "ORDER BY x.image_id", (share_id,))
+        return list(cursor.fetchall())
+
+
+def override_image(connection, share_id: int, image_id: int, *, hidden: bool) -> dict[str, Any] | None:
+    # A guessed image id is never sufficient, including for previews and restores.
+    table = "receipt_share_overrides" if hidden else "receipt_share_items"
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT i.*, m.nas_path, m.content_sha256, m.mime_type, m.file_size FROM {table} i "
+                       "JOIN receipt_share_images m ON m.id=i.image_id WHERE i.share_id=%s AND i.image_id=%s" +
+                       (" AND i.is_hidden=1" if hidden else ""), (share_id, image_id))
+        return cursor.fetchone()
+
+
+def save_override(connection, share_id: int, row: Mapping[str, Any], *, upload: bool, hidden: bool,
+                  actor_id: str, request_id: str, request_sha256: str) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO receipt_share_overrides (share_id,image_id,platform,waybill_no,shipment_no,kind,"
+            "doc_date,is_upload,is_hidden,actor_id,request_id,request_sha256) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "ON DUPLICATE KEY UPDATE is_hidden=VALUES(is_hidden),actor_id=VALUES(actor_id),"
+            "request_id=VALUES(request_id),request_sha256=VALUES(request_sha256)",
+            (share_id, row["image_id"], row["platform"], row["waybill_no"], row.get("shipment_no") or "",
+             row["kind"], row.get("doc_date") or None, int(upload), int(hidden), actor_id, request_id, request_sha256))
+
+
+def upload_id(connection, platform: str, number: str, kind: str, source_key: str) -> int:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT id FROM receipt_share_images WHERE platform=%s AND waybill_no=%s AND kind=%s "
+                       "AND source_key=%s", (platform, number, kind, source_key))
+        return int(cursor.fetchone()["id"])
+
+
+def override_request(connection, share_id: int, request_id: str) -> dict[str, Any] | None:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT image_id,actor_id,request_sha256 FROM receipt_share_overrides WHERE share_id=%s AND request_id=%s",
+                       (share_id, request_id))
+        return cursor.fetchone()
+
+
+def space_items(connection, share_id: int, *, hidden: bool, kinds: Sequence[str], keyword: str = "",
+                date_from: str = "", date_to: str = "", limit: int = 24, offset: int = 0) -> tuple[int, list[dict[str, Any]]]:
+    where, params = _public_filter(share_id, kinds, keyword, date_from, date_to)
+    if hidden:
+        source = "receipt_share_overrides i"
+        where += " AND i.is_hidden=1"
+        manual = "i.is_upload"
+    else:
+        source = ("receipt_share_items i LEFT JOIN receipt_share_overrides x ON "
+                  "x.share_id=i.share_id AND x.image_id=i.image_id")
+        manual = "COALESCE(x.is_upload,0)"
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT COUNT(*) AS n FROM {source} WHERE {where}", params)
+        total = int(cursor.fetchone()["n"])
+        cursor.execute(f"SELECT i.image_id,i.platform,i.waybill_no,i.shipment_no,i.kind,i.doc_date,{manual} AS is_upload "
+                       f"FROM {source} WHERE {where} ORDER BY i.doc_date DESC,i.waybill_no DESC,i.kind,i.image_id "
+                       "LIMIT %s OFFSET %s", (*params, limit, offset))
+        return total, list(cursor.fetchall())
+
+
+def visibility_counts(connection, share_id: int) -> dict[str, int]:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT (SELECT COUNT(*) FROM receipt_share_items WHERE share_id=%s) AS visible,"
+                       "(SELECT COUNT(*) FROM receipt_share_overrides WHERE share_id=%s AND is_hidden=1) AS hidden",
+                       (share_id, share_id))
+        return dict(cursor.fetchone())
+
+
+def queue_recheck(connection, share_id: int, platform: str, waybill_no: str, request_id: str, now: datetime) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT requested_at,request_id FROM receipt_share_rechecks WHERE share_id=%s FOR UPDATE", (share_id,))
+        last = cursor.fetchone()
+        if last and last["request_id"] == request_id:
+            return
+        if last and (now - last["requested_at"]).total_seconds() < 60:
+            raise ShareConflict("这条链接刚提交过补查，请稍后再试。")
+        cursor.execute("INSERT INTO receipt_share_rechecks (share_id,platform,waybill_no,request_id,requested_at) "
+                       "VALUES (%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE platform=VALUES(platform),"
+                       "waybill_no=VALUES(waybill_no),request_id=VALUES(request_id),requested_at=VALUES(requested_at),"
+                       "completed_at=NULL", (share_id, platform, waybill_no, request_id, now))
+
+
+def pending_recheck(connection, share_id: int) -> dict[str, Any] | None:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT platform,waybill_no,request_id FROM receipt_share_rechecks "
+                       "WHERE share_id=%s AND completed_at IS NULL", (share_id,))
+        return cursor.fetchone()
+
+
+def finish_recheck(connection, share_id: int, request_id: str) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE receipt_share_rechecks SET completed_at=NOW(6) WHERE share_id=%s AND request_id=%s",
+                       (share_id, request_id))

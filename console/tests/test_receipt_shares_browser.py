@@ -310,3 +310,112 @@ def test_share_viewer_can_browse_but_has_no_edit_controls(app, browser):
         assert page.locator("[data-share-rows] button").all_text_contents() == ["复制"]
         assert page.locator("[data-share-open-create]:visible, [data-share-open-customers]:visible").count() == 0
         assert not errors
+
+
+def test_space_empty_gallery_recheck_and_upload(app, browser):
+    """The only navigation URL is internal. No visitor side effects, even on a phone."""
+    import io
+    from urllib.parse import unquote
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (96, 60), "#eff2f6").save(out, format="PNG")
+    content = out.getvalue()
+    with browser.new_context(viewport={"width": 390, "height": 844}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        errors, posts, visits = [], [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        data = {"visible": 0, "hidden": 0, "matched": 0, "archived": 0, "fetchable": 0}
+        restricted_dates = False
+        listing = _listing([dict(SHARE, item_count=0)])
+        record = {"platform": "ronghui", "waybill_no": "DEMO0003", "image_id": 13, "doc_date": "2026-12-03",
+                  "kind": "receipt", "shipment_no": "1001-2600000001", "is_upload": True}
+
+        def serve(route):
+            req = route.request
+            url = urlparse(req.url)
+            query = parse_qs(url.query)
+            if url.netloc != "console.test":
+                visits.append(url.netloc)
+                return route.abort()
+            if url.path.startswith("/static/"):
+                f = (CONSOLE_DIR / url.path.lstrip("/")).resolve()
+                return route.fulfill(path=str(f)) if f.is_relative_to(CONSOLE_DIR / "static") and f.is_file() else route.abort()
+            if url.path == "/receipts/shares":
+                html = app.template_env.get_template("receipt_shares.html").render(can_edit=True, app_title="测试", listing=listing)
+                return route.fulfill(content_type="text/html", body=html)
+            if url.path == "/receipts/shares/image":
+                assert query["id"] == ["3"] and query["image"] == ["13"]
+                return route.fulfill(content_type="image/png", body=content)
+            if url.path == "/receipts/shares/space":
+                assert query["id"] == ["3"]
+                if query.get("view") == ["orders"]:
+                    result = {"orders": [{**record, "status": "尚未取图", "can_recheck": True}]}
+                else:
+                    n = data["hidden" if query["tab"] == ["removed"] else "visible"]
+                    result = {"items": [record] if n else [], "stats": data, "active": True, "total": n,
+                              "refresh_state": "ok", "record_version": 2 + len(posts), "scope": "all"}
+                    if restricted_dates:
+                        result.update(scope="by_date", date_from="2026-10-01", date_to="2026-10-31",
+                                      stats=dict(data, outside_date=2))
+            elif url.path == "/receipts/shares/data":
+                result = listing
+            elif url.path.startswith("/receipts/shares/3/") and req.method == "POST":
+                action = url.path.rsplit("/", 1)[-1]
+                if action == "upload":
+                    meta = json.loads(unquote(req.headers["x-document-metadata"]))
+                    assert meta["waybill_no"] == "DEMO0003" and meta["kind"] == "receipt"
+                    assert meta["request_id"] == req.headers["x-browser-request-uuid"] and req.post_data_buffer == content
+                else:
+                    assert req.post_data_json["image_id"] == 13
+                posts.append(action)
+                data.update(visible=int(action != "hide"), hidden=int(action == "hide"), matched=1, archived=1, fetchable=1)
+                result = {"record_version": 2 + len(posts)}
+            else:
+                return route.abort()
+            route.fulfill(json={"ok": True, "data": result})
+
+        context.route("**/*", serve)
+        page.goto(f"{ORIGIN}/receipts/shares")
+        page.evaluate("window.boyiAsk = async () => true")
+        page.fill("[data-share-search]", "勇胜")
+        link = page.locator('[data-space-link="3-link"]')
+        assert link.get_attribute("href") == "/receipts/shares?space=3"
+        link.click()
+        page.get_by_text("当前发货人规则没有命中运单", exact=False).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.is_hidden("[data-space-clear]")
+        restricted_dates = True
+        page.fill("[data-space-keyword]", "DEMO0003")
+        page.locator("[data-space-filter] button[type=submit]").click()
+        page.get_by_text("这段日期内没有匹配运单", exact=False).wait_for()
+        assert "发货人规则没有命中" not in page.inner_text("[data-space-reason]")
+        restricted_dates = False
+        page.click("[data-space-clear]")
+        assert page.input_value("[data-space-keyword]") == ""
+        page.get_by_text("当前发货人规则没有命中运单", exact=False).wait_for()
+        page.click("[data-space-rules]")
+        assert page.input_value("[data-share-customer-pick]") == "1"
+        page.locator("[data-share-customer-dialog] [data-share-close]").first.click()
+        data.update(matched=1, fetchable=1)
+        page.click("[data-space-add]")
+        page.click("[data-order-rows] button")
+        page.select_option("[data-order-kind]", "receipt")
+        page.set_input_files("[data-order-files]", {"name": "sample.png", "mimeType": "image/png", "buffer": content})
+        page.click("[data-order-upload]")
+        page.click(".space-thumb")
+        page.wait_for_function("document.querySelector('[data-space-full]').naturalWidth === 96")
+        page.click("[data-space-preview] [data-share-close]")
+        page.get_by_role("button", name="移出本链接").click()
+        page.get_by_text("已移出 1", exact=True).click()
+        page.get_by_role("button", name="恢复到本链接").click()
+        page.get_by_text("共享中 1", exact=True).click()
+        page.locator(".space-thumb").wait_for()
+        for width in [320, 1440]:
+            page.set_viewport_size({"width": width, "height": 850})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.click("[data-space-back]")
+        assert page.input_value("[data-share-search]") == "勇胜"
+        assert posts == ["upload", "hide", "restore"]
+        assert "r.example.test" not in visits and not errors

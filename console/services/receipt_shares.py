@@ -8,6 +8,11 @@ derived from the deployment secret, never stored, and only its digest is saved.
 """
 from __future__ import annotations
 
+import hashlib
+
+from console.services.receipt_space import ReceiptSpaceMixin
+from shared import receipt_share_space as space
+from shared.receipt_nas_store import NasStoreError
 from console.app_support import *  # noqa: F403
 from shared import receipt_share as share_rules
 from shared import receipt_share_repository as share_repository
@@ -19,7 +24,28 @@ DEFAULT_SHARE_BASE_URL = "https://r.boyi.homes"
 _SHARE_ACTION_ROUTE = re.compile(r"/receipts/shares/(\d{1,18})/([a-z]+)")
 
 
-class ReceiptSharesServiceMixin:
+def _impact(connection, match, customer_id, *, lock=False):
+    """Bind the confirmation to affected links, current rules and matched business identities."""
+    links = share_repository.customer_links(connection, customer_id, lock=lock) if customer_id else []
+    customer = share_repository.get_customer(connection, customer_id) if customer_id else None
+    if customer_id and not customer:
+        raise share_repository.ShareConflict("客户不存在。")
+    probe = {"match": match, "scope": "all"}
+    matched = share_repository.matching_waybills(connection, probe, limit=space.MATCH_LIMIT + 1)
+    previous = share_repository.matching_waybills(
+        connection, dict(probe, match=customer["match"]), limit=space.MATCH_LIMIT + 1) if customer else []
+    before, after = {space.identity(r) for r in previous}, {space.identity(r) for r in matched}
+    capped = max(len(previous), len(matched)) > space.MATCH_LIMIT
+    changed = bool(customer and customer["match"] != match)
+    payload = [customer, match, sorted(before), sorted(after), links]
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return {"matching_waybills": min(len(matched), space.MATCH_LIMIT), "capped": capped,
+            "sample": [share_rules.PLATFORM_LABELS[r["platform"]] + " · …" + r["waybill_no"][-4:] for r in matched[:5]],
+            "added": None if capped else len(after - before), "removed": None if capped else len(before - after),
+            "link_count": len(links), "changed": changed, "preview_key": fingerprint}, links
+
+
+class ReceiptSharesServiceMixin(ReceiptSpaceMixin):
     # -- configuration ---------------------------------------------------
     def _receipt_share_settings(self) -> dict[str, str]:
         return load_share_settings() or {}
@@ -78,6 +104,8 @@ class ReceiptSharesServiceMixin:
             self._send_json(handler, HTTPStatus.OK, {"ok": True, "data": work()})
         except share_rules.ReceiptShareError as exc:
             self._share_error(handler, HTTPStatus.BAD_REQUEST, "SHARE_INVALID", str(exc))
+        except NasStoreError:
+            self._share_error(handler, HTTPStatus.SERVICE_UNAVAILABLE, "SHARE_STORAGE", "归档或校验失败，请检查存储后重试。")
         except share_repository.ShareConflict as exc:
             self._share_error(handler, HTTPStatus.CONFLICT, "SHARE_CONFLICT", str(exc))
 
@@ -149,8 +177,15 @@ class ReceiptSharesServiceMixin:
         if self._share_admin(handler) is None:
             return
         keyword = str((query.get("q") or [""])[0] or "").strip()
+        platform = str((query.get("platform") or [""])[0] or "")
 
         def work() -> list[dict[str, Any]]:
+            if platform:
+                if not 1 <= len(keyword) <= 128:
+                    raise share_rules.ReceiptShareError("请填写完整运单号。")
+                with self.repository.connect() as connection:
+                    found = share_repository.lookup_sender(connection, platform, keyword)
+                    return [found] if found else []
             if len(keyword) < 2 or len(keyword) > 60:
                 raise share_rules.ReceiptShareError("请输入 2 个字以上的发货人名称。")
             with self.repository.connect() as connection:
@@ -183,25 +218,37 @@ class ReceiptSharesServiceMixin:
         body, user, _request_id = parsed
 
         def work() -> dict[str, Any]:
+            preview = body.pop("preview_key", None)
             if set(body) != {"customer_id", "name", "short_name", "match"}:
                 raise share_rules.ReceiptShareError("客户资料不完整。")
             name, short_name = str(body["name"] or "").strip(), str(body["short_name"] or "").strip()
             if not 2 <= len(name) <= 160 or not 1 <= len(short_name) <= 40:
                 raise share_rules.ReceiptShareError("客户全称为 2–160 个字，简称为 1–40 个字。")
             customer_id = body["customer_id"]
-            if customer_id is not None and (not isinstance(customer_id, int) or customer_id <= 0):
+            if customer_id is not None and (type(customer_id) is not int or customer_id <= 0):
                 raise share_rules.ReceiptShareError("客户编号无效。")
             match = share_rules.normalize_match_rules(body["match"])
             actor_id, actor_name = self._share_actor(user)
             with self.repository.connect() as connection:
+                impact, links = _impact(connection, match, customer_id, lock=True)
+                if links and impact["changed"] and preview != impact["preview_key"]:
+                    raise share_repository.ShareConflict("客户规则或命中范围有变化，请先预览并确认影响。")
                 saved = share_repository.save_customer(connection, customer_id=customer_id, name=name,
                                                        short_name=short_name, match=match, actor_id=actor_id)
                 share_repository.add_event(connection, share_id=None, customer_id=saved,
                                            action="customer_saved", actor_id=actor_id, actor_name=actor_name,
                                            detail={"name": name, "match": match})
-                probe = {"match": match, "scope": "all"}
-                waybills = len(share_repository.matching_waybills(connection, probe, limit=5000))
-            return {"customer_id": saved, "matching_waybills": waybills}
+                refresh = []
+                if impact["changed"]:
+                    for sid in links:
+                        current = share_repository.get_share(connection, sid, for_update=True)
+                        space.rebuild(connection, current)
+                        share_repository.advance_version(connection, sid)
+                        if space.active(current, datetime.now()):
+                            share_repository.set_progress(connection, sid, "queued", "已更新规则，等待取图")
+                            refresh.append(sid)
+            pending = sum(not self._request_receipt_share_refresh(handler, sid) for sid in refresh)
+            return {"customer_id": saved, **impact, "pending": pending}
 
         self._share_run(handler, work)
 
@@ -216,9 +263,10 @@ class ReceiptSharesServiceMixin:
         def work() -> dict[str, Any]:
             match = share_rules.normalize_match_rules(body.get("match"))
             with self.repository.connect() as connection:
-                rows = share_repository.matching_waybills(connection, {"match": match, "scope": "all"}, limit=5000)
-            return {"matching_waybills": len(rows), "capped": len(rows) >= 5000,
-                    "sample": [row["waybill_no"] for row in rows[:5]]}
+                customer_id = body.get("customer_id")
+                if customer_id is not None and (type(customer_id) is not int or customer_id <= 0):
+                    raise share_rules.ReceiptShareError("客户编号无效。")
+                return _impact(connection, match, customer_id)[0]
 
         self._share_run(handler, work)
 
@@ -283,6 +331,9 @@ class ReceiptSharesServiceMixin:
             self._request_receipt_share_refresh(handler, int(created["id"]))
 
     def _handle_receipt_share_action(self, handler: BaseHTTPRequestHandler, share_id: int, action: str) -> None:
+        if action in {"hide", "restore", "upload", "recheck"}:
+            self._change_receipt_space(handler, share_id, action)
+            return
         parsed = self._share_write_body(handler)
         if parsed is None:
             return
@@ -304,6 +355,8 @@ class ReceiptSharesServiceMixin:
                     raise share_repository.ShareConflict("这条链接不存在。")
                 detail: dict[str, Any] = {}
                 if action == "refresh":
+                    if share["record_version"] != version or not space.active(share, datetime.now()):
+                        raise share_repository.ShareConflict("请刷新并确认链接仍生效。")
                     updated = share
                 elif action in {"disable", "enable"}:
                     updated = share_repository.update_share(
@@ -323,22 +376,33 @@ class ReceiptSharesServiceMixin:
                 if action != "refresh":
                     share_repository.add_event(connection, share_id=share_id, customer_id=share["customer_id"],
                                                action=action, actor_id=actor_id, actor_name=actor_name, detail=detail)
-            refresh["wanted"] = action in {"refresh", "enable", "renew"}
+                if action in {"refresh", "enable", "renew"}:
+                    if action != "refresh":
+                        space.rebuild(connection, updated)
+                    share_repository.set_progress(connection, share_id, "queued", "已提交刷新")
+                    refresh["wanted"] = True
             return {"share": self._share_view(updated, secret, datetime.now())}
 
         self._share_run(handler, work)
         if refresh["wanted"]:
             self._request_receipt_share_refresh(handler, share_id)
 
-    def _request_receipt_share_refresh(self, handler: BaseHTTPRequestHandler, share_id: int) -> None:
+    def _request_receipt_share_refresh(self, handler: BaseHTTPRequestHandler, share_id: int) -> bool:
         """Best effort: the daily schedule refreshes the link anyway."""
 
         user = getattr(handler, "current_admin_user", None) or current_admin_user()
         try:
-            self._agent_request("POST", "/internal/v1/admin/receipt-shares/refresh", payload={"share_id": share_id},
-                                timeout=10, console_principal=self._mysql_console_principal(user))
-        except Exception:  # noqa: BLE001 - never fail the saved change because the Agent is busy
+            response = self._agent_request("POST", "/internal/v1/admin/receipt-shares/refresh",
+                                           payload={"share_id": share_id}, timeout=10,
+                                           console_principal=self._mysql_console_principal(user))
+            if response.get("ok"):
+                return True
+        except Exception:  # noqa: BLE001 - failure is reported without platform response details
             LOGGER.warning("Receipt share refresh request failed share=%s", share_id)
+        with self.repository.connect() as connection:
+            for expected in ("queued", "pending"):
+                share_repository.set_progress(connection, share_id, "error", "刷新未受理，请稍后重试或等待定时任务", expected=expected)
+        return False
 
     def _receipt_share_action_route(self, path: str) -> tuple[int, str] | None:
         match = _SHARE_ACTION_ROUTE.fullmatch(path)

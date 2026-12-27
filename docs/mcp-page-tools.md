@@ -117,6 +117,10 @@ updated: 2026-12-27
 | GET | `/receipts/download-images` | `page.get.receipts_image_archive` | - | business.query:view | 读 |
 | GET | `/receipts/shares` | `page.get.render_receipt_shares` | - | receipt.share:view | 读 |
 | POST | `/receipts/shares` | `page.post.receipt_share_create` | - | receipt.share:operate | 受控 |
+| POST | `/receipts/shares/123/hide` | `page.post.receipt_share_action` | hide | receipt.share:operate | 受控 |
+| POST | `/receipts/shares/123/restore` | `page.post.receipt_share_action` | restore | receipt.share:operate | 受控 |
+| POST | `/receipts/shares/123/upload` | `page.post.receipt_share_action` | upload | receipt.share:operate | 受控 |
+| POST | `/receipts/shares/123/recheck` | `page.post.receipt_share_action` | recheck | receipt.share:operate | 受控 |
 | POST | `/receipts/shares/123/disable` | `page.post.receipt_share_action` | disable | receipt.share:operate | 受控 |
 | POST | `/receipts/shares/123/enable` | `page.post.receipt_share_action` | enable | receipt.share:operate | 受控 |
 | POST | `/receipts/shares/123/refresh` | `page.post.receipt_share_action` | refresh | receipt.share:operate | 受控 |
@@ -127,6 +131,8 @@ updated: 2026-12-27
 | GET | `/receipts/shares/data` | `page.get.receipt_shares_data` | - | receipt.share:view | 读 |
 | GET | `/receipts/shares/naming-example` | `page.get.receipt_share_naming_example` | - | receipt.share:view | 读 |
 | POST | `/receipts/shares/preview` | `page.post.receipt_share_preview` | - | receipt.share:view | 读 |
+| GET | `/receipts/shares/image` | `page.get.receipt_share_image` | - | receipt.share:view | 读 |
+| GET | `/receipts/shares/space` | `page.get.receipt_share_space` | - | receipt.share:view | 读 |
 | GET | `/receipts/shares/senders` | `page.get.receipt_share_senders` | - | receipt.share:view | 读 |
 | POST | `/receipts/sync` | `page.post.receipts_sync` | - | business.query:view | 受控 |
 

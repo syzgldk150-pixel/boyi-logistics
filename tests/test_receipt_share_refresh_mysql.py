@@ -68,7 +68,7 @@ def _insert(connection, table, values):
 def world(repository):
     connection = repository._connection_factory()
     with connection.cursor() as cursor:
-        for table in ("receipt_share_items", "receipt_share_images", "receipt_share_waybill_state", "receipt_shares",
+        for table in ("receipt_share_overrides", "receipt_share_rechecks", "receipt_share_items", "receipt_share_images", "receipt_share_waybill_state", "receipt_shares",
                       "receipt_share_customers"):
             cursor.execute(f"DELETE FROM {table}")
         cursor.execute("DELETE FROM ronghui_waybills WHERE waybill_no LIKE 'RS%'")
@@ -211,3 +211,47 @@ def test_normalize_image_accepts_pictures_only():
     for bad in (b"", b"<html>login</html>", b"\xff\xd8 not really"):
         with pytest.raises(ImageRejected):
             normalize_image(bad)
+
+
+def test_concurrent_exclusion_survives_rebuild_and_does_not_hide_other_link(world):
+    from shared import receipt_share_repository as repo, receipt_share_space as space
+    from uuid import uuid4
+
+    world.refresher.refresh()
+    conn = world.connection
+    conn.commit()
+    share = repo.get_share(conn, world.share)
+    second = _insert(conn, "receipt_shares", {
+        "customer_id": share["customer_id"], "request_id": str(uuid4()), "token_sha256": "c" * 64,
+        "image_types_json": json.dumps(["receipt", "sign"]), "naming_template": share["naming_template"]})
+    _, pictures = repo.public_items(conn, world.share, kinds=["receipt"])
+    image_id = pictures[0]["image_id"]
+    conn.commit()
+    prior = world.refresher._read_photos
+    changes = []
+
+    def read_and_remove(*args):
+        if not changes:
+            latest = repo.get_share(conn, world.share, for_update=True)
+            row = repo.override_image(conn, world.share, image_id, hidden=False)
+            repo.save_override(conn, world.share, row, upload=False, hidden=True,
+                               actor_id="fixture", request_id=str(uuid4()), request_sha256="a" * 64)
+            space.rebuild(conn, latest)
+            conn.commit()
+            changes.append(True)
+        return prior(*args)
+
+    world.clock["now"] += timedelta(hours=7)
+    world.refresher._read_photos = read_and_remove
+    world.refresher.refresh()
+    conn.commit()
+    assert changes and repo.public_image(conn, world.share, image_id) is None
+    assert repo.public_image(conn, second, image_id)
+    assert repo.visibility_counts(conn, world.share) == {"visible": 4, "hidden": 1}
+    row = repo.override_image(conn, world.share, image_id, hidden=True)
+    repo.save_override(conn, world.share, row, upload=False, hidden=False,
+                       actor_id="fixture", request_id=str(uuid4()), request_sha256="a" * 64)
+    assert space.rebuild(conn, share) == 5
+    conn.commit()
+    world.refresher.refresh()
+    assert repo.public_image(conn, world.share, image_id)

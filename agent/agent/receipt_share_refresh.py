@@ -14,7 +14,6 @@ run; the link keeps showing what it showed before.
 from __future__ import annotations
 
 import hashlib
-import io
 import logging
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -24,51 +23,17 @@ from typing import Any, Callable, Mapping
 from shared import receipt_share_repository as repository
 from shared.receipt_nas_store import NasStoreError
 from shared.receipt_share import nas_image_path
+from shared import receipt_share_space as space
+from shared.receipt_share_space import PHOTO_KINDS, number_by_shipment as number_by_shipment
+from shared.receipt_upload import ImageRejected, normalize_image
 
 logger = logging.getLogger("agent.receipt_share")
 
-PHOTO_KINDS = ("sign", "receipt")
 # A waybill missing a kind of picture is asked again after this long, while it is recent.
 RECHECK_AFTER = timedelta(hours=6)
 RECHECK_WHILE_OPENED_WITHIN_DAYS = 90
 # Platform reads per run; the rest waits for the next run so one run stays bounded.
 DEFAULT_CHECK_BUDGET = 120
-MAX_IMAGE_BYTES = 20 * 1024 * 1024
-MAX_IMAGE_SIDE = 4000
-
-
-class ImageRejected(ValueError):
-    """The fetched bytes are not a usable picture."""
-
-
-def normalize_image(payload: bytes) -> tuple[bytes, str, str]:
-    """Return ``(bytes, mime, extension)``: JPEG and PNG as received, anything else as JPEG."""
-
-    if not payload or len(payload) > MAX_IMAGE_BYTES:
-        raise ImageRejected("empty or oversized image")
-    from PIL import Image  # Agent dependency; imported here so rule tests need no imaging library
-
-    try:
-        with Image.open(io.BytesIO(payload)) as image:
-            image.verify()
-        with Image.open(io.BytesIO(payload)) as image:
-            image_format = (image.format or "").upper()
-            width, height = image.size
-            if width < 8 or height < 8 or width > 20000 or height > 20000:
-                raise ImageRejected("unreasonable image size")
-            if image_format == "JPEG" and max(width, height) <= MAX_IMAGE_SIDE:
-                return payload, "image/jpeg", "jpg"
-            if image_format == "PNG" and max(width, height) <= MAX_IMAGE_SIDE:
-                return payload, "image/png", "png"
-            converted = image.convert("RGB")
-            converted.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
-            output = io.BytesIO()
-            converted.save(output, format="JPEG", quality=90)
-            return output.getvalue(), "image/jpeg", "jpg"
-    except ImageRejected:
-        raise
-    except Exception as exc:  # noqa: BLE001 - any decoder failure means "not a picture"
-        raise ImageRejected(type(exc).__name__) from None
 
 
 @dataclass
@@ -127,10 +92,26 @@ class ReceiptShareRefresher:
         outcome = RefreshOutcome(share_id=int(share["id"]))
         try:
             with closing(self._connect()) as connection:
-                waybills = repository.matching_waybills(connection, share)
+                current = repository.get_share(connection, outcome.share_id, for_update=True)
+                if not current or not space.active(current, self._now()):
+                    return outcome
+                repository.set_progress(connection, outcome.share_id, "running", "正在核对运单与归档图片")
+                connection.commit()
+                waybills = repository.matching_waybills(connection, current)
                 outcome.waybills = len(waybills)
-                targets = self._targets(waybills)
+                targets = self._targets(space.eligible(connection, current, waybills))
                 due = self._due(connection, targets)
+                request = repository.pending_recheck(connection, outcome.share_id)
+                forced = None
+                if request:
+                    try:
+                        row = space.verified_waybill(connection, current, request["platform"], request["waybill_no"])
+                        if space.can_fetch(row):
+                            forced = space.photo_key(row)
+                            targets[forced] = row
+                            due = [forced, *(key for key in due if key != forced)]
+                    except space.ReceiptShareError:
+                        outcome.failures.append("补查运单已不符合范围")
                 connection.commit()
                 if skip_platform:
                     outcome.state, outcome.backlog = "nas_unavailable", len(due)
@@ -140,9 +121,14 @@ class ReceiptShareRefresher:
                         if not self._check_waybill(connection, key, targets[key], outcome):
                             break  # NAS is down: stop asking the platforms for pictures we cannot store
                     outcome.backlog = max(0, len(due) - outcome.checked)
-                items = self._items(connection, share, waybills)
-                repository.replace_share_items(connection, outcome.share_id, items)
-                outcome.items = len(items)
+                # No snapshot from before a network call may publish an older rule or override.
+                connection.commit()
+                locked = repository.get_share(connection, outcome.share_id, for_update=True)
+                if not locked or not space.active(locked, self._now()) or locked["match"] != current["match"]:
+                    return outcome
+                if request and (not forced or outcome.checked):
+                    repository.finish_recheck(connection, outcome.share_id, request["request_id"])
+                outcome.items = space.rebuild(connection, locked)
                 state = "ok" if outcome.state == "ok" and not outcome.failures else (
                     "partial" if outcome.state == "ok" else "error")
                 repository.mark_share_refresh(connection, outcome.share_id, state=state,
@@ -237,49 +223,10 @@ class ReceiptShareRefresher:
             if error not in outcome.failures:
                 outcome.failures.append(error)
         if nas_ok:
+            if error and not outcome.failures:
+                outcome.failures.append("部分平台图片读取失败，请查看运单详情")
             # A read that failed leaves the counts at what is already archived, so it is asked again.
             repository.record_waybill_check(connection, platform, waybill_no, sign_count=counts["sign"],
                                             receipt_count=counts["receipt"], error=error, now=self._now())
         connection.commit()
         return nas_ok
-
-    def _items(self, connection, share: Mapping[str, Any], waybills: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        kinds = set(share["image_types"])
-        rows = [row for row in waybills if row["photo_platform"] and row["photo_waybill_no"]]
-        if share["scope"] == "approved":
-            approved: set[tuple[str, str]] = set()
-            for platform in {row["photo_platform"] for row in rows}:
-                numbers = [row["photo_waybill_no"] for row in rows if row["photo_platform"] == platform]
-                approved.update((platform, number)
-                                for number in repository.approved_receipt_waybills(connection, platform, numbers))
-            rows = [row for row in rows if (row["photo_platform"], row["photo_waybill_no"]) in approved]
-        images = repository.images_of_waybills(connection, {(row["photo_platform"], row["photo_waybill_no"]) for row in rows})
-        items, seen = [], set()
-        for row in rows:
-            for image in images.get((row["photo_platform"], row["photo_waybill_no"]), []):
-                if image["kind"] not in kinds or image["id"] in seen:
-                    continue
-                seen.add(image["id"])
-                # The customer sees the number of the waybill they know (the Boyi number for a linked order).
-                items.append({"image_id": image["id"], "platform": row["platform"], "waybill_no": row["waybill_no"],
-                              "shipment_no": row.get("shipment_no") or "", "kind": image["kind"], "seq": image["seq"],
-                              "doc_date": image["doc_date"] or row["open_day"] or None})
-        return number_by_shipment(items)
-
-
-def number_by_shipment(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Number the pictures of one kind under one delivery note (the waybill number when there is none).
-
-    A file name made of {发货单号} without {运单号} uses these, so two waybills
-    of the same delivery note never get the same name. The order is fixed
-    (waybill, then picture), so names stay the same between refreshes.
-    """
-
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for item in items:
-        groups.setdefault((item["shipment_no"] or item["waybill_no"], item["kind"]), []).append(item)
-    for members in groups.values():
-        members.sort(key=lambda item: (item["waybill_no"], int(item["seq"]), int(item["image_id"])))
-        for index, item in enumerate(members, start=1):
-            item["shipment_seq"], item["shipment_of"] = index, len(members)
-    return items

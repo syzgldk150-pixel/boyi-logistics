@@ -6,11 +6,12 @@
 {% block subtitle %}回单管理 / 按客户单位生成只读的图片共享链接{% endblock %}
 
 {% block content %}
-<link rel="stylesheet" href="/static/receipt_shares.css?v=20261203-a11y">
+<link rel="stylesheet" href="/static/receipt_shares.css?v=20261227-space2">
 <div class="share-page" data-share-page data-share-edit="{{ 1 if can_edit else 0 }}">
+  <div class="share-index" data-share-index>
   <div class="share-notice">
     <span class="share-notice-icon" aria-hidden="true">i</span>
-    <span>链接是只读的：客户只能看到自己单位的图片，不能进入后台。停用或重置后，旧链接立即失效。</span>
+    <span>点击客户或链接进入后台管理图片。客户只能查看自己的图片，停用或重置后旧链接立即失效。</span>
     <a class="share-notice-link" href="/receipts" data-console-navigate>返回回单管理</a>
   </div>
   <p class="share-warning" data-share-unconfigured {% if listing.configured %}hidden{% endif %}>
@@ -49,9 +50,91 @@
       </div>
     </div>
   </section>
+  </div>
+  <section class="share-card share-space" data-share-space hidden aria-label="共享空间">
+    <header class="share-card-head">
+      <div class="space-line">
+        <button type="button" class="share-link-btn" data-space-back>‹ 返回链接</button>
+        <h2 data-space-title tabindex="-1"></h2>
+        <span class="share-hint" data-space-status></span>
+      </div>
+      {% if can_edit %}
+      <div class="space-line">
+        <button type="button" class="ghost-btn" data-space-rules>核对规则</button>
+        <button type="button" class="ghost-btn" data-space-refresh>刷新图片</button>
+        <button type="button" class="primary-btn" data-space-add title="选择客户运单，补传图片或补查缺图">补传与补查</button>
+      </div>
+      {% endif %}
+    </header>
+    <div class="space-body">
+      <div class="space-line space-stats" data-space-stats></div>
+      <div class="space-info">
+        <p data-space-reason></p>
+        <div class="space-line">
+          <span data-space-progress class="share-hint"></span>
+          <button type="button" class="share-link-btn" data-space-reload>重新读取</button>
+        </div>
+      </div>
+      <form class="space-filters space-line" data-space-filter data-date-range-scope>
+        <div class="space-tabs" role="group" aria-label="图片范围">
+          <button type="button" data-space-tab="visible" aria-pressed="true">共享中</button>
+          <button type="button" data-space-tab="removed" aria-pressed="false">已移出</button>
+        </div>
+        <input type="search" data-space-keyword aria-label="搜索运单号或发货单号" placeholder="运单号或发货单号">
+        <select data-space-kind aria-label="图片类型"></select>
+        <div class="space-dates"><input type="date" data-space-from aria-label="开单起始日期" data-date-range-end="[data-space-to]"><input type="date" data-space-to aria-label="开单结束日期"></div>
+        <button class="ghost-btn" type="submit">查询</button>
+        <button class="share-link-btn" type="button" data-space-clear hidden>清除筛选</button>
+      </form>
+      <p class="share-hint" role="status" data-space-feedback></p>
+      <div class="space-grid" data-space-images></div>
+      <div class="space-line space-pages" data-space-pages hidden>
+        <button class="ghost-btn" type="button" data-space-prev>上一页</button>
+        <span data-space-range></span>
+        <button class="ghost-btn" type="button" data-space-next>下一页</button>
+      </div>
+    </div>
+  </section>
   <p class="share-toast" role="status" aria-live="polite" data-share-toast hidden></p>
 </div>
 
+<dialog class="share-dialog space-preview" data-space-preview aria-labelledby="share-image-title">
+  <div class="share-dialog-box">
+    <header class="share-dialog-head"><h2 id="share-image-title" data-space-label>查看原图</h2>
+      <button type="button" class="ghost-btn" data-share-close>关闭</button></header>
+    <div class="share-dialog-body"><img data-space-full alt="共享原图"><p role="status" data-space-load></p></div>
+  </div>
+</dialog>
+{% if can_edit %}
+<dialog class="share-dialog space-upload" data-space-dialog aria-labelledby="space-order-title">
+  <div class="share-dialog-box">
+    <header class="share-dialog-head"><h2 id="space-order-title">选择客户运单</h2>
+      <button type="button" class="ghost-btn" data-share-close>关闭</button></header>
+    <div class="share-dialog-body">
+      <p class="share-hint" data-space-customer></p>
+      <form class="space-line" data-order-filter>
+        <select aria-label="运单平台" data-order-platform><option value="">全部平台</option>
+          <option value="ronghui">融辉</option><option value="yunda">韵达</option><option value="boyi">博益</option></select>
+        <input type="search" data-order-keyword placeholder="输入运单号" aria-label="查找客户运单">
+        <button type="submit" class="ghost-btn">查找</button>
+      </form>
+      <p class="share-hint">只列出符合本链接规则的运单。选择平台后用完整单号精确查询。</p>
+      <div class="space-orders" data-order-rows></div>
+      <div class="share-field" data-order-fields hidden>
+        <strong data-order-picked></strong>
+        <div class="space-line">
+          <select aria-label="补传图片类型" data-order-kind></select>
+          <input type="file" accept="image/jpeg,image/png" multiple data-order-files aria-label="选择本地图片">
+        </div>
+        <p class="share-hint">支持 JPG、PNG，每张不超过 20 MB。补传图片只在本链接展示。</p>
+      </div>
+    </div>
+    <footer class="share-dialog-foot"><span role="status" class="share-foot-note" data-order-note></span>
+      <button type="button" class="ghost-btn" data-order-recheck hidden>补查缺图</button>
+      <button type="button" class="primary-btn" data-order-upload disabled>补传到本链接</button></footer>
+  </div>
+</dialog>
+{% endif %}
 <dialog class="share-dialog" data-share-create-dialog aria-labelledby="share-create-title">
   <form class="share-dialog-box" data-share-create-form novalidate>
     <header class="share-dialog-head"><h2 id="share-create-title">新建客户共享链接</h2>
@@ -77,7 +160,7 @@
         <legend>图片类型</legend>
         <div class="share-options">
           <span class="share-kinds-box" data-share-kinds></span>
-          <span class="share-hint share-hint-right">至少选一项，客户按类型筛选</span>
+          <span class="share-hint share-hint-right">寄件单需手动补传，平台自动取签收图和回单图</span>
         </div>
       </fieldset>
       <fieldset class="share-field share-inline">
@@ -146,8 +229,12 @@
         <button class="ghost-btn" type="button" data-share-rule-add>添加一条规则</button>
       </div>
       <div class="share-field">
-        <label for="share-sender-search">查找发货人（帮助填写规则）</label>
+        <label for="share-sender-search">核对发货人（可用已知运单）</label>
         <div class="share-code-row">
+          <select data-share-lookup aria-label="查找方式">
+            <option value="">发货人名称</option><option value="ronghui">融辉运单号</option>
+            <option value="yunda">韵达运单号</option><option value="boyi">博益运单号</option>
+          </select>
           <input id="share-sender-search" placeholder="输入发货人名称的一部分" data-share-sender-keyword>
           <button class="ghost-btn" type="button" data-share-sender-search>查找</button>
         </div>
@@ -188,5 +275,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/receipt_shares.js?v=20261226-permission"></script>
+<script src="/static/receipt_shares.js?v=20261227-space2"></script>
 {% endblock %}

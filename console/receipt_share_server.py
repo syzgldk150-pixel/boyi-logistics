@@ -398,7 +398,7 @@ def build_handler(service: ShareService) -> type[BaseHTTPRequestHandler]:
                     if content is None:
                         content = make_thumbnail(service.nas.read(row["nas_path"]))
                         service.thumbs.put(row["content_sha256"], content)
-                    return self._send(HTTPStatus.OK, content, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+                    return self._send(HTTPStatus.OK, content, "image/jpeg")
                 content = service.nas.read(row["nas_path"])
             except NasStoreError:
                 return self._send(HTTPStatus.SERVICE_UNAVAILABLE, "图片暂时无法读取，请稍后再试。".encode("utf-8"),

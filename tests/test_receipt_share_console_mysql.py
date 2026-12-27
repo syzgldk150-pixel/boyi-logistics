@@ -36,7 +36,8 @@ def console(repository, tmp_path, monkeypatch):
     monkeypatch.setenv("BOYI_RECEIPT_SHARE_ENV_FILE", str(settings))
     connection = repository._connection_factory()
     with connection.cursor() as cursor:
-        for table in ("receipt_share_items", "receipt_share_events", "receipt_shares", "receipt_share_customers"):
+        for table in ("receipt_share_overrides", "receipt_share_rechecks", "receipt_share_items", "receipt_share_events",
+                      "receipt_share_waybill_state", "receipt_shares", "receipt_share_customers"):
             cursor.execute(f"DELETE FROM {table}")
         cursor.execute("DELETE FROM ronghui_waybills WHERE waybill_no LIKE 'RC%'")
     for number, sender in (("RC001", "勇胜"), ("RC002", "勇胜"), ("RC003", "别家")):
@@ -181,3 +182,118 @@ def test_without_a_real_account_or_a_secret_nothing_is_created(console, monkeypa
 def test_generated_access_code_endpoint(console):
     data = console.call("_handle_receipt_share_access_code")[1]["data"]
     assert rules.normalize_access_code(data["access_code"], new=True) == data["access_code"]
+
+
+def _space(console, sid, **query):
+    return console.call("_handle_receipt_share_space", query={k: [str(v)] for k, v in dict(query, id=sid).items()})
+
+
+def _upload(console, sid, version, number="RC001", *, platform="ronghui", kind="receipt", image=None, rid=None):
+    from urllib.parse import quote
+    from tests.test_receipt_share_refresh_mysql import _jpeg
+    uid = rid or str(uuid4())
+    data = image if image is not None else _jpeg((38, 82, 101))
+    handler = _Handler()
+    handler.rfile = io.BytesIO(data)
+    handler.headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(len(data)),
+                            "X-Browser-Request-UUID": uid, "X-Document-Metadata": quote(json.dumps({
+                                "request_id": uid, "record_version": version, "platform": platform,
+                                "waybill_no": number, "kind": kind}))})
+    sent = []
+    old = console.app._send_json
+    try:
+        console.app._send_json = lambda handler, status, payload: sent.append((int(status), payload))
+        console.app._handle_receipt_share_action(handler, sid, "upload")
+        return sent[-1]
+    finally:
+        console.app._send_json = old
+
+
+def test_shared_space_persistent_local_upload_deletion_and_recovery(console, monkeypatch):
+    from agent.receipt_share_refresh import ReceiptShareRefresher
+    from tests.test_receipt_share_refresh_mysql import _Nas
+    from shared import receipt_share_repository as repo
+    store = _Nas()
+    store.read = lambda path: store.files[path]
+    monkeypatch.setattr(console.app, "_receipt_store", lambda: store)
+    customer_id = _customer(console)[1]["data"]["customer_id"]
+    link = _link(console, customer_id)[1]["data"]["share"]
+    other = _link(console, customer_id)[1]["data"]["share"]
+    sid = link["id"]
+    version = link["record_version"]
+    assert _upload(console, sid, version, "RC003")[0] == 400
+    assert _upload(console, sid, version, "RC001", platform="yunda")[0] == 400
+    assert _upload(console, sid, version, kind="sender_label")[0] == 400
+    assert _upload(console, sid, version, image=b"invalid")[0] == 400
+    assert not store.files
+    rid = str(uuid4())
+    code, data = _upload(console, sid, version, rid=rid)
+    assert code == 200 and data["data"]["visible"] == 1
+    replay = _upload(console, sid, version, rid=rid)[1]["data"]
+    assert replay["replayed"] and replay["record_version"] == data["data"]["record_version"]
+    assert _upload(console, sid, version, number="RC002", rid=rid)[0] == 409
+    assert _upload(console, sid, version, image=b"other file", rid=rid)[0] == 409
+    assert len(store.files) == 1
+    image = data["data"]["image_id"]
+    gallery = _space(console, sid)[1]["data"]
+    assert gallery["stats"]["matched"] == 2 and gallery["items"][0]["is_upload"]
+    assert "nas_path" not in str(gallery) and "token" not in str(gallery)
+    assert _space(console, sid, q="RC002")[1]["data"]["total"] == 0
+    assert _space(console, sid, view="orders", platform="ronghui", q="RC003")[0] == 400
+    assert _space(console, sid, view="orders", platform="ronghui", q="RC002")[1]["data"]["orders"][0]["can_recheck"]
+    job = ReceiptShareRefresher(connect=console.repository._connection_factory, nas=store, read_photos=lambda *_: {},
+                                fetch_image=lambda *_: b"")
+    job.refresh()
+    assert _space(console, other["id"])[1]["data"]["total"] == 0
+    assert _space(console, sid)[1]["data"]["total"] == 1
+
+    def change(action, rev, target=sid):
+        return console.call("_handle_receipt_share_action", {"record_version": rev, "image_id": image}, target, action)
+    version = gallery["record_version"]
+    assert change("hide", other["record_version"], other["id"])[0] == 409
+    assert change("hide", version)[0] == 200
+    job.refresh()
+    assert _space(console, sid)[1]["data"]["total"] == 0
+    with console.repository._connection_factory() as con:
+        assert repo.public_image(con, sid, image) is None
+    removed = _space(console, sid, tab="removed")[1]["data"]
+    assert removed["items"][0]["image_id"] == image and len(store.files) == 1
+    assert change("restore", version)[0] == 409
+    assert change("restore", removed["record_version"])[0] == 200
+    job.refresh()
+    assert _space(console, sid)[1]["data"]["total"] == 1
+    new_rule = {"mode": "all", "conditions": [{"field": "sender_name", "op": "eq", "value": "别家"}]}
+    assert _customer(console, customer_id=customer_id, match=new_rule)[0] == 409
+    plan = console.call("_handle_receipt_share_preview", {"match": new_rule, "customer_id": customer_id})[1]["data"]
+    assert (plan["added"], plan["removed"], plan["link_count"]) == (1, 2, 2)
+    assert _customer(console, customer_id=customer_id, match=new_rule, preview_key=plan["preview_key"])[0] == 200
+    assert _space(console, sid)[1]["data"]["total"] == 0
+    with console.repository._connection_factory() as con:
+        assert repo.public_image(con, sid, image) is None
+
+
+def test_empty_share_find_sender_and_single_recheck(console, monkeypatch):
+    from agent.receipt_share_refresh import ReceiptShareRefresher
+    from tests.test_receipt_share_refresh_mysql import _Nas
+    missing = {"mode": "any", "conditions": [{"field": "sender_name", "op": "contains", "value": "示例全称"}]}
+    cid = _customer(console, match=missing)[1]["data"]["customer_id"]
+    sid = _link(console, cid)[1]["data"]["share"]["id"]
+    assert _space(console, sid)[1]["data"]["stats"]["matched"] == 0
+    found = console.call("_handle_receipt_share_senders", query={"q": ["RC001"], "platform": ["ronghui"]})
+    assert found[1]["data"][0]["sender_name"] == "勇胜"
+    match = {"mode": "all", "conditions": [{"field": "sender_name", "op": "eq", "value": "勇胜"}]}
+    preview = console.call("_handle_receipt_share_preview", {"match": match, "customer_id": cid})[1]["data"]
+    assert _customer(console, customer_id=cid, match=match, preview_key=preview["preview_key"])[0] == 200
+    calls = []
+    job = ReceiptShareRefresher(connect=console.repository._connection_factory, nas=_Nas(),
+                                read_photos=lambda p, n: calls.append((p, n)) or {}, fetch_image=lambda *_: b"")
+    job.refresh()
+    calls.clear()
+    version = _space(console, sid)[1]["data"]["record_version"]
+    body = {"record_version": version, "platform": "ronghui", "waybill_no": "RC001"}
+    assert console.call("_handle_receipt_share_action", body, sid, "recheck")[0] == 200
+    assert console.call("_handle_receipt_share_action", dict(body, record_version=version+1), sid, "recheck")[0] == 409
+    job.refresh()
+    assert calls == [("ronghui", "RC001")]
+    monkeypatch.setitem(ADMIN, "access_permissions", ["receipt.share:view"])
+    assert _upload(console, sid, version + 1)[0] == 403
