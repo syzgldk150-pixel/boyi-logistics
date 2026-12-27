@@ -2,23 +2,22 @@
 
 The refresh itself (``agent.receipt_share_refresh``) has no outside effects of
 its own; this module supplies them: the NAS account from the deployment's
-share settings file, the platform photo reader and image fetcher that reuse
-the ordinary read lifecycle, and the daily schedule. When the settings file is
+share settings file, the private photo tools bound to the ordinary
+business MCP readers, and the daily schedule. When the settings file is
 absent the feature stays off and says so.
 """
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
 from agent.receipt_share_refresh import ReceiptShareRefresher
-from agent.tms_runtime.receipts_query import fetch_receipt_image_async
-from agent.tms_runtime.waybill_photos import query_waybill_photos_async
-from shared.receipt_image_sources import fetch_public_receipt_image
+from agent.tms_runtime.direct_business import DirectBusinessService
+from agent.tms_runtime.receipt_share_photos import bind_share_photos
+from shared.async_work import drain_thread
 from shared.receipt_nas_store import ReceiptNasStore
 from shared.receipt_share_settings import SETTINGS_FILE_ENV, load_share_settings  # noqa: F401
 
@@ -29,7 +28,6 @@ CHINA = ZoneInfo("Asia/Shanghai")
 DAILY_RUNS = ((12, 0), (18, 0), (23, 0))
 # While waybills are still waiting to be read, continue this soon instead of at the next daily run.
 BACKLOG_INTERVAL_SECONDS = 600
-PLATFORM_READ_TIMEOUT_SECONDS = 60
 
 
 def nas_store_from_settings(settings: Mapping[str, str], *, role: str) -> ReceiptNasStore:
@@ -52,36 +50,17 @@ def next_daily_run(now: datetime) -> datetime:
 class ReceiptShareRuntime:
     """Runs refreshes one at a time: on the daily schedule and when the Console asks."""
 
-    def __init__(self, *, connect: Callable[[], Any], settings: Mapping[str, str], read_lifecycle: Any,
+    def __init__(self, *, connect: Callable[[], Any], settings: Mapping[str, str], business: DirectBusinessService,
                  loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
-        self._lifecycle = read_lifecycle
         self._lock = asyncio.Lock()
         self.archive_store = nas_store_from_settings(settings, role="RW")
         self._refresher = ReceiptShareRefresher(
             connect=connect, nas=self.archive_store,
-            read_photos=self._read_photos, fetch_image=self._fetch_image)
+            read_photos=bind_share_photos(business, loop))
         self._task: asyncio.Task | None = None
         self.release_frozen = False
         self._pending: set[asyncio.Task] = set()
-
-    # Called from the refresh worker thread; platform reads run on the event loop's read lifecycle.
-    def _read_photos(self, platform: str, waybill_no: str) -> Mapping[str, Any]:
-        future = asyncio.run_coroutine_threadsafe(
-            query_waybill_photos_async({"platform": platform, "waybill_no": waybill_no},
-                                       PLATFORM_READ_TIMEOUT_SECONDS, read_lifecycle=self._lifecycle), self._loop)
-        return future.result(timeout=PLATFORM_READ_TIMEOUT_SECONDS + 30)
-
-    def _fetch_image(self, platform: str, kind: str, url: str) -> bytes:
-        fetched = fetch_public_receipt_image(url, timeout=60)
-        if fetched is not None:
-            return fetched[0]
-        if platform == "yunda" and kind == "receipt":  # needs the Yunda login; only its INMS host is accepted there
-            future = asyncio.run_coroutine_threadsafe(
-                fetch_receipt_image_async({"source_url": url}, PLATFORM_READ_TIMEOUT_SECONDS,
-                                          read_lifecycle=self._lifecycle), self._loop)
-            return base64.b64decode(future.result(timeout=PLATFORM_READ_TIMEOUT_SECONDS + 30)["content_base64"])
-        return b""  # not an allowed source: rejected as "not a picture" by the refresher
 
     def release_busy(self) -> bool:
         return self._lock.locked() or any(not task.done() for task in self._pending)
@@ -90,7 +69,7 @@ class ReceiptShareRuntime:
         async with self._lock:
             if self.release_frozen:
                 raise RuntimeError("Receipt refresh paused for handover")
-            outcomes = await asyncio.to_thread(self._refresher.refresh, share_id=share_id)
+            outcomes = await drain_thread(self._refresher.refresh, share_id=share_id)
         for outcome in outcomes:
             logger.info("Receipt share refreshed share=%s state=%s waybills=%s new_images=%s items=%s backlog=%s",
                         outcome.share_id, outcome.state, outcome.waybills, outcome.new_images, outcome.items,
@@ -126,6 +105,7 @@ class ReceiptShareRuntime:
 
     def start(self) -> None:
         self._task = self._loop.create_task(self._schedule(), name="receipt-share-schedule")
+        logger.info("Receipt share refresh started transport=mcp")
 
     async def stop(self) -> None:
         tasks = [task for task in (self._task, *self._pending) if task is not None and not task.done()]
@@ -138,10 +118,10 @@ class ReceiptShareRuntime:
                 pass
 
 
-def build_receipt_share_runtime(*, connect: Callable[[], Any], read_lifecycle: Any,
+def build_receipt_share_runtime(*, connect: Callable[[], Any], business: DirectBusinessService,
                                 loop: asyncio.AbstractEventLoop) -> ReceiptShareRuntime | None:
     settings = load_share_settings()
     if settings is None:
         logger.info("Receipt share refresh is off: no share settings file.")
         return None
-    return ReceiptShareRuntime(connect=connect, settings=settings, read_lifecycle=read_lifecycle, loop=loop)
+    return ReceiptShareRuntime(connect=connect, settings=settings, business=business, loop=loop)

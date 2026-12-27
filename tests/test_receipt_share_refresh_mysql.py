@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import pytest
 from PIL import Image
 
-from agent.receipt_share_refresh import ReceiptShareRefresher, normalize_image, ImageRejected
+from agent.receipt_share_refresh import ReceiptShareRefresher, SharePhoto, SharePhotos, normalize_image, ImageRejected
 from shared.receipt_nas_store import NasStoreError
 from tests.mysql_isolated_fixtures import repository, pytestmark  # noqa: F401
 
@@ -43,9 +43,14 @@ class _Platform:
         self.reads.append((platform, waybill_no))
         if (platform, waybill_no) in self.fail:
             raise RuntimeError("login required")
-        return self.photos.get((platform, waybill_no), {"sign_photos": [], "receipt_photos": []})
+        photos = self.photos.get((platform, waybill_no), {"sign_photos": [], "receipt_photos": []})
 
-    def fetch(self, platform, kind, url):
+        def sources(kind):
+            return tuple(SharePhoto(url, lambda url=url: self.fetch(url)) for url in photos[kind + "_photos"])
+
+        return SharePhotos(sources("sign"), sources("receipt"))
+
+    def fetch(self, url):
         self.fetches.append(url)
         return self.images[url]
 
@@ -102,7 +107,7 @@ def world(repository):
         ["https://t/s1", "https://t/r1", "https://t/r2", "https://y/s1", "https://t/s9", "https://t/other", "https://t/r3"])}
     clock = {"now": NOW}
     refresher = ReceiptShareRefresher(connect=repository._connection_factory, nas=nas, read_photos=platform.read,
-                                      fetch_image=platform.fetch, now=lambda: clock["now"])
+                                      now=lambda: clock["now"])
     yield type("World", (), {"connection": connection, "share": share, "platform": platform, "nas": nas,
                              "refresher": refresher, "clock": clock})
     connection.close()
@@ -255,3 +260,80 @@ def test_concurrent_exclusion_survives_rebuild_and_does_not_hide_other_link(worl
     conn.commit()
     world.refresher.refresh()
     assert repo.public_image(conn, world.share, image_id)
+
+
+def test_manual_then_scheduled_refresh_uses_mcp_for_matched_orders_only(world, repository, monkeypatch):
+    import asyncio
+    import base64
+    from types import SimpleNamespace
+
+    import business_composition
+    import receipt_share_composition
+    from agent.tms_runtime import receipt_share_photos
+    from shared.mcp_execution import active_tools
+
+    reads, downloads = [], []
+    private = "https://kyinms.yunda56.com/fixture-receipt.jpg"
+
+    async def call_read(*, operation, handler, account_ids=()):
+        assert account_ids == ()
+        assert active_tools() == ("business." + operation,)
+        return await handler()
+
+    async def photos(params, timeout, *, read_lifecycle):
+        key = params["platform"], params["waybill_no"]
+        reads.append(key)
+        if key in world.platform.fail:
+            raise RuntimeError("fixture")
+        assert active_tools() == ("business.waybill-photos",)
+        return {**params, **world.platform.photos[key]}
+
+    def public(url, timeout):
+        downloads.append((active_tools(), url))
+        return world.platform.images[url], "image/jpeg"
+
+    async def attachment(params, timeout, *, read_lifecycle):
+        downloads.append((active_tools(), params["source_url"]))
+        payload = world.platform.images["https://t/r3"]
+        return {"content_base64": base64.b64encode(payload).decode(), "mime_type": "image/jpeg", "size": len(payload)}
+
+    monkeypatch.setattr(business_composition, "query_waybill_photos_async", photos)
+    monkeypatch.setattr(business_composition, "fetch_receipt_image_async", attachment)
+    monkeypatch.setattr(receipt_share_photos, "fetch_public_receipt_image", public)
+    monkeypatch.setattr(receipt_share_composition, "nas_store_from_settings", lambda *a, **kw: world.nas)
+    business = business_composition.build_business_service(
+        catalog=None, plugin_catalog=None, invocations=SimpleNamespace(call_read=call_read))
+
+    async def scenario():
+        runtime = receipt_share_composition.ReceiptShareRuntime(
+            connect=repository._connection_factory, settings={}, business=business, loop=asyncio.get_running_loop())
+        runtime._refresher._now = lambda: world.clock["now"]
+        runtime.request_refresh(world.share)
+        assert runtime.release_busy()
+        [first] = await asyncio.gather(*runtime._pending)
+        assert len(first) == 1 and not first[0].failures, first
+        assert not runtime.release_busy()
+        assert sorted(reads) == [("ronghui", "RS001"), ("ronghui", "RS900"), ("yunda", "YS001")]
+        assert len(downloads) == 5 and all(names == ("business.receipt-public-image",) for names, _ in downloads)
+        archived = _items(world)
+        assert len(archived) == 5 and _share_row(world)["refresh_state"] == "ok"
+        assert (await runtime._guarded(None))[0].checked == 0
+        assert len(downloads) == 5 and len(reads) == 3
+
+        world.clock["now"] += timedelta(hours=7)
+        world.platform.fail.add(("yunda", "YS001"))
+        partial = (await runtime._guarded(None))[0]
+        assert partial.failures and _share_row(world)["refresh_state"] == "partial"
+        assert _items(world) == archived and len(downloads) == 5
+
+        world.clock["now"] += timedelta(hours=7)
+        world.platform.fail.clear()
+        world.platform.photos[("yunda", "YS001")]["receipt_photos"] = [private]
+        done = (await runtime._guarded(None))[0]
+        assert done.new_images == 1 and done.items == 6 and _share_row(world)["refresh_state"] == "ok"
+        assert len(downloads) == 6 and downloads[-1] == (("business.receipt-attachment-image",), private)
+        assert ("yunda", "YS001", "receipt", 1) in _items(world)
+        assert not runtime.release_busy()
+        await runtime.stop()
+
+    asyncio.run(scenario())

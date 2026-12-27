@@ -1,13 +1,13 @@
 """Refresh customer share links: read platform photos, archive them, list them per link.
 
-For every active share: find the customer's waybills by its sender rules, ask
+For every active share: find the customer's waybills by its matching rules, ask
 the platform for the sign-for and receipt photos of waybills that may still
 gain pictures, store new pictures once on the NAS, then replace what the link
 shows in one transaction. Nothing is written to the platforms and no image is
 kept on the server disk.
 
 All outside effects are injected by the composition root: the database
-connection, the NAS store, the platform photo reader and the image fetcher.
+connection, the NAS store and the platform reader with per-picture fetchers.
 A platform or NAS failure for one waybill is recorded and retried on a later
 run; the link keeps showing what it showed before.
 """
@@ -34,6 +34,20 @@ RECHECK_AFTER = timedelta(hours=6)
 RECHECK_WHILE_OPENED_WITHIN_DAYS = 90
 # Platform reads per run; the rest waits for the next run so one run stays bounded.
 DEFAULT_CHECK_BUDGET = 120
+
+
+@dataclass(frozen=True)
+class SharePhoto:
+    # Only the operation bound to this verified source can retrieve its bytes.
+    url: str = field(repr=False)
+    fetch: Callable[[], bytes] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class SharePhotos:
+    sign: tuple[SharePhoto, ...] = ()
+    receipt: tuple[SharePhoto, ...] = ()
+    receipt_error: str = ""
 
 
 @dataclass
@@ -64,14 +78,12 @@ class ReceiptShareRefresher:
         *,
         connect: Callable[[], Any],
         nas: Any,
-        read_photos: Callable[[str, str], Mapping[str, Any]],
-        fetch_image: Callable[[str, str, str], bytes],
+        read_photos: Callable[[str, str], SharePhotos],
         now: Callable[[], datetime] = datetime.now,
     ) -> None:
         self._connect = connect
         self._nas = nas
         self._read_photos = read_photos
-        self._fetch_image = fetch_image
         self._now = now
 
     def refresh(self, *, share_id: int | None = None, check_budget: int = DEFAULT_CHECK_BUDGET) -> list[RefreshOutcome]:
@@ -187,18 +199,18 @@ class ReceiptShareRefresher:
         nas_ok = True
         try:
             photos = self._read_photos(platform, waybill_no)
-            urls = {"sign": list(photos.get("sign_photos") or []), "receipt": list(photos.get("receipt_photos") or [])}
-            error = str(photos.get("receipt_error") or "")
+            by_kind = {"sign": photos.sign, "receipt": photos.receipt}
+            error = photos.receipt_error
             known = repository.known_image_sources(connection, platform, waybill_no)
             for kind in PHOTO_KINDS:
                 existing = sum(1 for known_kind, _key in known if known_kind == kind)
                 counts[kind] = existing
-                for url in urls[kind]:
-                    source_key = hashlib.sha256(str(url).encode("utf-8")).hexdigest()
+                for photo in by_kind[kind]:
+                    source_key = hashlib.sha256(photo.url.encode("utf-8")).hexdigest()
                     if (kind, source_key) in known:
                         continue
                     try:
-                        content, mime_type, extension = normalize_image(self._fetch_image(platform, kind, str(url)))
+                        content, mime_type, extension = normalize_image(photo.fetch())
                     except ImageRejected:
                         error = error or "有图片未能读取"
                         continue

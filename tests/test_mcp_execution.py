@@ -100,3 +100,22 @@ def test_invalid_success_payload_cannot_be_shown_as_a_valid_read_or_write(payloa
     wire = business_response(rid, {"ok": True, "data": payload, "error": None})
     with pytest.raises(ToolRejected, match="MCP_INVALID_RESPONSE"):
         read_business_response(rid, wire)
+
+
+def test_read_only_subset_keeps_original_contract_and_excludes_every_other_binding():
+    tools = ToolSet()
+    tools.register("photos", lambda ctx, args: (ctx, active_tools()), read_only=True, description="read",
+                   schema={"type": "object", "additionalProperties": False})
+    tools.register("other", lambda *_: None, read_only=True, description="unrelated read")
+    tools.register("audit", lambda *_: None, description="write")
+    subset = tools.read_only_subset("photos")
+    assert subset.call(call_request("photos", {}), context="task") == ("task", ("photos",))
+    with pytest.raises(ToolRejected, match="MCP_ARGUMENTS_INVALID"):
+        subset.call(call_request("photos", {"actor_id": "other"}), context="task")
+    for name in ("audit", "absent"):
+        with pytest.raises(ToolRejected, match="MCP_READ_TOOL_REQUIRED"):
+            tools.read_only_subset("photos", name)
+    with pytest.raises(ToolRejected, match="MCP_TOOL_UNAVAILABLE"):
+        subset.call(call_request("other", {}), context="task")
+    subset.register("private", lambda *_: None, description="local only", read_only=True)
+    assert [t.name for t in tools.list_tools(lambda _: True).tools] == ["photos", "other", "audit"]

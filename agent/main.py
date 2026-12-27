@@ -844,7 +844,7 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     services.callback(bind_direct_business_service, None)
     # Customer share links: off unless the deployment's share settings file exists.
     receipt_share_runtime = build_receipt_share_runtime(
-        connect=orchestration_connections.unpooled, read_lifecycle=direct_invocations, loop=loop)
+        connect=orchestration_connections.unpooled, business=business_service, loop=loop)
     if receipt_share_runtime is not None:
         services.push_async_callback(receipt_share_runtime.stop)
         if not release:

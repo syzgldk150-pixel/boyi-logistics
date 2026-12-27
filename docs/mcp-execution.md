@@ -17,6 +17,7 @@ updated: 2026-12-27
 | --- | --- | --- |
 | 浏览器 | 路由从[页面工具表](mcp-page-tools.md)选定工具。登录人和 HTTP 响应流留在 Console。页面不能提交任意工具名 | 先检查页面权限，工具再按原业务检查表单、对象、账套与账号。页面可直接返回 HTML、文件、数据或操作回执 |
 | Console 调用 Agent 的业务工具 | 由受信后端签名 `POST /internal/v1/mcp/business/{operation}`，路径、请求体、操作名及调用身份一起核对 | 仅接受有请求编号的单条 JSON-RPC 2.0 `tools/call`。核对返回编号、错误标志及结构化结果。绑定的输入与结果必须通过工具校验 |
+| [客户共享补图](receipt_share.md) | Agent 在进程内用只读任务身份执行 `tools/call`。与后台共用 `business.waybill-photos` 和 `business.receipt-attachment-image`，仅本任务另有 `business.receipt-public-image` | 核对匹配运单的平台和单号后逐张绑定来源，保留图片白名单、账号占用和发布排空。任务无管理员角色，不开放新的 HTTP 或私网客户端工具 |
 | V2 ZIP | 沙箱用 SDK 提交 `tools/call` 或原能力请求。代理按包合同和本次授权投影到已审核工具 | 校验服务版本、操作、角色、调用次数、具体实例与证据。读写限制、预览、提交与回读由 Host 执行 |
 | 私网 MCP 客户端 | 仅按[独立接入说明](boyi_mcp.md)访问精确的 `/mcp` | 独立核对人员、设备、客户端、平台和工具授权。只有[运输工作台](transport_automation.md)用到的特定插件操作可绑定实例与包摘要。新增内部工具不会扩大外部授权 |
 
@@ -78,6 +79,7 @@ PYTHONPATH=.:agent python -m scripts.check_mcp_plugins /path/to/installed-versio
 | --- | --- |
 | 页面路径、权限、工具映射与路由直连检查 | [逐页矩阵](../console/tests/test_mcp_page_inventory.py) |
 | 内部传输与失败区分 | [MCP 调用](../tests/test_mcp_execution.py)、[签名业务入口](../agent/tests/test_direct_business_http.py)、[业务约束](../agent/tests/test_direct_business_services.py) |
+| 客户共享补图、图片来源、隔离与去重 | [任务工具](../tests/test_receipt_share_composition.py)、[共享刷新](../tests/test_receipt_share_refresh_mysql.py) |
 | 原有 ZIP、切换 Python 环境与授权 | [沙箱](../tests/test_plugin_venv_home.py)、[代理](../tests/test_automation_plugin_broker_security.py)、[冻结宿主](../tests/test_plugin_business_boundary.py) |
 | 同一运行进程热装、升级、停启、卸载 | [实例生命周期](../tests/test_direct_plugin_invocation_mysql.py)、[页面入口](../console/tests/test_page_extension_browser.py) |
 | 可重复收货证据、查询、移位与停用 | [仓库联调](../tests/test_warehouse_mount_mysql.py)、[设备验收](warehouse_tracking.md#验证) |

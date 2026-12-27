@@ -62,6 +62,11 @@ def _allowed(source_url: str) -> tuple[bool, bool]:
     return True, public_download
 
 
+def is_public_receipt_image(source_url: str) -> bool:
+    """Select the login-free transport before fetching. Never retry a failed read with a login."""
+    return _allowed(source_url)[0]
+
+
 class _AllowListedRedirects(HTTPRedirectHandler):
     """Follow a redirect only to another allow-listed image address (no internal or other hosts)."""
 

@@ -4,7 +4,7 @@ type: implementation
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 业务接口与独立插件调用
@@ -16,6 +16,8 @@ updated: 2026-12-26
 ## 页面与插件的 MCP 执行入口
 
 [主程序 MCP 工具与插件热更新](mcp-execution.md)约定了当前分支的页面工具、Agent 内部业务传输和插件代理。普通查询在请求内完成。复杂业务使用独立 ZIP 和已有 Invocation。两种入口都用同一套工具调度和各自的可信身份。[逐页清单](mcp-page-tools.md)列出实际路径和权限。
+
+[客户共享](receipt_share.md)的后台刷新由 Agent 就地执行。任务只持有本次匹配运单的取图能力，复用已注册的只读 MCP 工具与账号生命周期。它不需要 Console 管理员会话，也不接受客户端指定工具或图片地址。
 
 ## AI 对话调用插件
 

@@ -212,7 +212,7 @@ def _upload(console, sid, version, number="RC001", *, platform="ronghui", kind="
 
 
 def test_shared_space_persistent_local_upload_deletion_and_recovery(console, monkeypatch):
-    from agent.receipt_share_refresh import ReceiptShareRefresher
+    from agent.receipt_share_refresh import ReceiptShareRefresher, SharePhotos
     from tests.test_receipt_share_refresh_mysql import _Nas
     from shared import receipt_share_repository as repo
     store = _Nas()
@@ -243,8 +243,7 @@ def test_shared_space_persistent_local_upload_deletion_and_recovery(console, mon
     assert _space(console, sid, q="RC002")[1]["data"]["total"] == 0
     assert _space(console, sid, view="orders", platform="ronghui", q="RC003")[0] == 400
     assert _space(console, sid, view="orders", platform="ronghui", q="RC002")[1]["data"]["orders"][0]["can_recheck"]
-    job = ReceiptShareRefresher(connect=console.repository._connection_factory, nas=store, read_photos=lambda *_: {},
-                                fetch_image=lambda *_: b"")
+    job = ReceiptShareRefresher(connect=console.repository._connection_factory, nas=store, read_photos=lambda *_: SharePhotos())
     job.refresh()
     assert _space(console, other["id"])[1]["data"]["total"] == 0
     assert _space(console, sid)[1]["data"]["total"] == 1
@@ -305,7 +304,7 @@ def test_goods_rules_preview_save_and_shared_space_use_the_same_waybills(console
 
 
 def test_empty_share_find_sender_and_single_recheck(console, monkeypatch):
-    from agent.receipt_share_refresh import ReceiptShareRefresher
+    from agent.receipt_share_refresh import ReceiptShareRefresher, SharePhotos
     from tests.test_receipt_share_refresh_mysql import _Nas
     missing = {"mode": "any", "conditions": [{"field": "sender_name", "op": "contains", "value": "示例全称"}]}
     cid = _customer(console, match=missing)[1]["data"]["customer_id"]
@@ -318,7 +317,7 @@ def test_empty_share_find_sender_and_single_recheck(console, monkeypatch):
     assert _customer(console, customer_id=cid, match=match, preview_key=preview["preview_key"])[0] == 200
     calls = []
     job = ReceiptShareRefresher(connect=console.repository._connection_factory, nas=_Nas(),
-                                read_photos=lambda p, n: calls.append((p, n)) or {}, fetch_image=lambda *_: b"")
+                                read_photos=lambda p, n: calls.append((p, n)) or SharePhotos())
     job.refresh()
     calls.clear()
     version = _space(console, sid)[1]["data"]["record_version"]

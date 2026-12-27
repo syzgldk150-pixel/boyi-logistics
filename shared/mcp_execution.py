@@ -87,6 +87,16 @@ class ToolSet:
         )
         self._bindings[name] = _Binding(tool, Draft202012Validator(tool.inputSchema), execute)
 
+    def read_only_subset(self, *names: str) -> ToolSet:
+        """Bind only the named host reads, preserving their contracts and executors."""
+        subset = ToolSet()
+        for name in names:
+            binding = self._bindings.get(name)
+            if binding is None or binding.tool.annotations.readOnlyHint is not True:
+                raise ToolRejected("MCP_READ_TOOL_REQUIRED")
+            subset._bindings[name] = binding
+        return subset
+
     def list_tools(self, permitted: Callable[[str], bool]) -> types.ListToolsResult:
         return types.ListToolsResult(tools=[
             binding.tool.model_copy(deep=True) for name, binding in self._bindings.items() if permitted(name)

@@ -86,7 +86,7 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 
 ## 业务接口与插件调用
 
-页面业务入口和插件代理共用[主程序 MCP 工具](docs/mcp-execution.md)。页面动作与[工具清单](docs/mcp-page-tools.md)同步维护。已有业务规则随 ZIP 热更新，公共协议、工具和数据库改动仍需配套核心。仓库本地组件在 `devices/warehouse/`，现场资料不得入库。
+页面业务入口、[客户共享补图](docs/receipt_share.md)和插件代理共用[主程序 MCP 工具](docs/mcp-execution.md)。补图仅在 Agent 内以任务身份读取已匹配的运单图片，不借用后台会话。页面动作与[工具清单](docs/mcp-page-tools.md)同步维护。已有业务规则随 ZIP 热更新，公共协议、工具和数据库改动仍需配套核心。仓库本地组件在 `devices/warehouse/`，现场资料不得入库。
 
 - Webhook/Event 状态中的所有 `READY` 简称都必须解释为“持久注册与当前进程可信 `ServiceV2ManagedIngress` 绑定同时有效”的离线 backend；未绑定调用返回 `PROJECT_RUNTIME_PROJECTION_STALE`。该状态不代表公网入口、外部事件源或可靠投递。
 - EXT006 的结构拆分边界固定为 `agent/agent/automation_plugins/production_snapshot.py`、`agent/agent/automation_plugins/production_projection_identity.py`、`console/services/automation_project_contributions.py` 与 `shared/automation_plugin_generation_transition_repository.py`；它们分别单点承载 generation 快照编译、进程投影精确 CAS 身份、Console active contribution 归一化和 migration 034 activation journal/reverse/block，禁止复制回聚合模块。
