@@ -569,6 +569,10 @@
   /* 字号统一走全局令牌（frontend-spec 2026-11：正文/标签 13）；本页只放宽控件。 */
   body.entry-tabs-page .entry-tab { font-size: var(--fs-body); }
   body.boyi-frame-page .manual-row { grid-template-columns: 80px minmax(0, 1fr); }
+  /* 日期按钮要完整显示，在四列较窄时优先收紧短标签后的留白。 */
+  body.boyi-frame-page .manual-row:has([data-open-date-input]) {
+    grid-template-columns: minmax(max-content, 80px) minmax(min-content, 1fr);
+  }
   body.boyi-frame-page .manual-label { line-height: 34px; }
   body.boyi-frame-page :is(.manual-input, .manual-select) { height: 34px; font-size: var(--fs-body); }
   body.boyi-frame-page .manual-textarea { height: auto; }
@@ -808,7 +812,7 @@
           <div class="manual-grid">
             {{ render_manual_field('waybill_no', '博益单号', placeholder='单号暂不可用' if manual_preview_error|default('') else '提交后自动生成' ~ (' ' ~ manual_preview_waybill_no if manual_preview_waybill_no else ''), readonly=True, forced_value=manual_preview_waybill_no) }}
             {{ render_manual_field('open_date', '日期', required=True, placeholder='年 / 月 / 日') }}
-            {{ render_manual_field('destination_site', '到站', required=True) }}
+            {{ render_manual_field('destination_site', '到达站', required=True) }}
             <div class="manual-row">
               <span class="manual-label">回单</span>
               <label class="manual-toggle" for="field_receipt_required"><input id="field_receipt_required" type="checkbox" name="field_receipt_required" value="1"> 需要回单</label>

@@ -21,7 +21,7 @@
 .share-filter { width: 100px; height: 30px; padding: 0 8px; border: 1px solid var(--line-default); border-radius: 8px;
   background: var(--bg-surface); font-size: var(--fs-body); }
 .share-table-wrap { overflow-x: auto; }
-.share-table { width: 100%; min-width: 1112px; border-collapse: collapse; table-layout: fixed; }
+.share-table { width: 100%; min-width: 1090px; border-collapse: collapse; table-layout: fixed; }
 .share-table th { height: 38px; padding: 0 16px; text-align: left; font-size: var(--fs-caption); font-weight: 500; color: var(--text-muted);
   border-bottom: 1px solid var(--line-subtle); white-space: nowrap; }
 .share-table td { height: 64px; padding: 0 16px; border-bottom: 1px solid var(--line-subtle); font-size: 12.5px; color: #2e333b;
@@ -30,6 +30,7 @@
 .share-cell-main { display: block; font-size: var(--fs-body); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; }
 .share-cell-sub { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
 .share-kinds { font-size: 12px; color: var(--text-secondary); }
+.share-table td:is(.share-kinds, :nth-child(6)) { white-space: normal; overflow-wrap: anywhere; }
 .share-state { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 20px; border-radius: 4px; font-size: 12px; }
 .share-state--active { background: var(--status-success-soft); color: var(--status-success); }
 .share-state--expired { background: #fbf2e2; color: #8a5a15; }
@@ -113,7 +114,11 @@
   .share-notice-link { display: inline-flex; align-items: center; min-height: 44px; }  /* 手机点按区（2026-12-03） */
   .share-card-actions { width: 100%; }
   .share-search { flex: 1 1 140px; }
-  .share-two, .share-rule { grid-template-columns: 1fr; }
+  .share-two { grid-template-columns: minmax(0, 1fr); }
+  .share-rule { grid-template-columns: minmax(0, 1fr) minmax(76px, .75fr) 44px; gap: 6px; }
+  .share-rule input { grid-column: 1 / -1; }
+  .share-rule button { grid-column: 3; grid-row: 1; width: 44px; height: 44px; }
+  .share-rule :is(select, input) { min-width: 0; min-height: 44px; }
   .share-dialog { width: 100%; margin: auto auto 0; border-radius: 14px 14px 0 0; }
   .share-ops button, .share-card-actions .ghost-btn, .share-card-actions .primary-btn, .share-dialog-foot button { min-height: 44px; }
 }

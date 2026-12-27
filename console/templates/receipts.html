@@ -187,8 +187,8 @@
   .receipt-toolbar-copy { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
   .receipt-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .receipt-count-muted { color: var(--faint); font-size: var(--fs-body); font-weight: 500; }
-  .receipt-table-wrap { width: 100%; max-width: 100%; min-width: 0; overflow-y: auto; overflow-x: hidden; max-height: calc(100vh - 260px); }
-  .receipt-table { width: 100%; min-width: 0; table-layout: fixed; }
+  .receipt-table-wrap { width: 100%; max-width: 100%; min-width: 0; overflow: auto; max-height: calc(100vh - 260px); }
+  .receipt-table { width: 100%; min-width: 920px; table-layout: auto; }
   /* ⑩ widths as shares of the 1062 table (76/84/168/132/132/104/92/166/108), so the
      table never scrolls sideways. */
   .receipt-col-photo { width: 7.2%; }
@@ -206,8 +206,8 @@
   .receipt-table th { padding: 12px 8px; font-size: var(--fs-body); }
   .receipt-table td { padding: 12px 8px; font-size: var(--fs-body); }
   .receipt-table .receipt-updated-cell {
-    overflow: visible;
-    text-overflow: clip;
+    white-space: normal;
+    min-width: calc(11ch + 2 * var(--grid-gutter));
     font-size: var(--fs-body);
     font-variant-numeric: tabular-nums;
   }
@@ -761,7 +761,6 @@
     .receipt-modal-card--review,
     .receipt-modal-card--audit { width: 100%; height: calc(100dvh - 20px - env(safe-area-inset-bottom)); max-height: calc(100dvh - 20px - env(safe-area-inset-bottom)); }
     .receipt-table-wrap { overflow-x: auto; overflow-y: auto; max-height: calc(100dvh - 300px - var(--mobile-nav-h) - env(safe-area-inset-bottom)); overscroll-behavior-x: contain; }
-    .receipt-table { min-width: 920px; }
     .receipt-preview-body { grid-template-columns: minmax(0, 1fr); }
     .receipt-preview-nav { display: none; }
     .receipt-review-image-overlay .receipt-preview-nav { display: inline-flex; }
@@ -800,7 +799,7 @@
   .receipt-count-pill { min-width: 22px; min-height: 22px; border-radius: var(--r-small-button); background: var(--text-primary); font: 500 var(--fs-label)/1 var(--font-num); }
   .receipt-modal { background: var(--overlay); }
   .receipt-date-range-control { height: 30px; min-height: 30px; }
-  .receipt-row-actions { display: flex; align-items: center; gap: 14px; }
+  .receipt-row-actions { display: flex; align-items: center; gap: 14px; width: max-content; }
   .receipt-row-actions button { padding: 0; border: 0; background: none; color: var(--text-secondary); font-size: var(--fs-body); cursor: pointer; }
   .receipt-row-actions button:hover { color: var(--text-primary); }
   .receipt-row-actions button.is-danger { color: var(--status-danger); }

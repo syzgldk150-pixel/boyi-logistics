@@ -183,6 +183,24 @@ def enter(page):
         page.locator("#field_" + key).fill(value)
 
 
+def test_open_date_and_destination_do_not_overlap_across_grid_breakpoints():
+    with browser_page() as (page, _provider):
+        page.evaluate("document.fonts.ready")
+        for width in (320, 390, 639, 640, 667, 720, 999, 1000, 1250, 1251, 1280, 1360, 1440, 1536):
+            page.set_viewport_size({"width": width, "height": 800})
+            assert page.evaluate("""() => {
+                const date = document.querySelector('#field_open_date').closest('.bdp').querySelector('.bdp-trigger');
+                const caption = document.querySelector('[for=field_destination_site]');
+                const label = caption.getBoundingClientRect(), button = date.getBoundingClientRect();
+                const value = date.querySelector('.bdp-value');
+                return caption.textContent.includes('到达站') && value.scrollWidth <= value.clientWidth + 1 &&
+                    (label.top >= button.bottom || label.left >= button.right + 4) &&
+                    document.documentElement.scrollWidth <= innerWidth;
+            }"""), width
+        page.locator("[for=field_destination_site]").click()
+        assert page.locator("#field_destination_site").evaluate("el => el === document.activeElement")
+
+
 def test_actual_page_automatically_requotes_and_never_updates_customer_money():
     with browser_page() as (page, provider):
         page.locator("#field_freight_fee").fill("98.51")

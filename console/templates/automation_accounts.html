@@ -580,14 +580,14 @@
     });
   }
 
-  function positionAccountMenu() {
-    const menu = page.querySelector(".automation-account-menu[open]");
+  function positionAccountPanel() {
+    const menu = page.querySelector(".automation-account-details[open]");
     if (!menu || !page.isConnected) {
-      window.removeEventListener("resize", positionAccountMenu);
-      window.removeEventListener("scroll", positionAccountMenu, true);
+      window.removeEventListener("resize", positionAccountPanel);
+      window.removeEventListener("scroll", positionAccountPanel, true);
       return;
     }
-    const panel = menu.querySelector(".automation-account-menu-panel");
+    const panel = menu.querySelector(".automation-account-menu-panel, .automation-account-edit-panel");
     const anchor = menu.querySelector("summary").getBoundingClientRect();
     const nav = document.querySelector("[data-mobile-bottom-nav]")?.getBoundingClientRect();
     const gap = 8;
@@ -948,19 +948,19 @@
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    const trigger = page.querySelector(".automation-account-menu[open] > summary");
+    const trigger = page.querySelector(".automation-account-details[open] > summary");
     closeOpenDetailsExcept(null);
     trigger?.focus({ preventScroll: true });
   });
   document.querySelectorAll(".automation-account-details, .automation-account-create-popover").forEach((details) => {
     details.addEventListener("toggle", () => {
       if (details.open) closeOpenDetailsExcept(details);
-      if (!details.classList.contains("automation-account-menu")) return;
+      if (!details.classList.contains("automation-account-details")) return;
       if (details.open) {
-        window.addEventListener("resize", positionAccountMenu);
-        window.addEventListener("scroll", positionAccountMenu, true);
+        window.addEventListener("resize", positionAccountPanel);
+        window.addEventListener("scroll", positionAccountPanel, true);
       }
-      positionAccountMenu();
+      positionAccountPanel();
     });
   });
   window.addEventListener("popstate", () => {

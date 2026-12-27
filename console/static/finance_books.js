@@ -1001,6 +1001,7 @@
     const tab=tabs.find(t=>t.dataset.tab===key);
     if(tab) activate(tab);
   }
+  let returnPanel = "vouchers";
   api.showGroup=key=>{
 
     const outside=Object.entries(external).find(([,items])=>items.includes(key));
@@ -1022,7 +1023,11 @@
       item.setAttribute("aria-pressed", String(item.textContent === name));
       item.className = item.textContent === name ? "primary-btn" : "ghost-btn";
     }
-    $("[data-book-settings]").setAttribute("aria-pressed", String(name === "账套设置"));
+    const inSettings = name === "账套设置";
+    if (name && !inSettings) returnPanel = key;
+    const settings = $("[data-book-settings]");
+    settings.setAttribute("aria-expanded", String(inSettings));
+    settings.textContent = inSettings ? "收起账套设置" : "账套设置";
     api.lastPanel = key;
     if (key === "vouchers") $("[data-source-return]").hidden = true;
     if (!main.hidden && book && initial.pathname === location.pathname) {
@@ -1089,7 +1094,7 @@
       return;
     }
     settings.hidden = !["admin","accountant","reader"].includes(role) || area !== "ledger";
-    settings.onclick = () => choose("settings");
+    settings.onclick = () => choose(sections["账套设置"].includes(api.lastPanel) ? returnPanel : "settings");
     setPeriod();
     month.onchange = async () => {
       const value = month.value;

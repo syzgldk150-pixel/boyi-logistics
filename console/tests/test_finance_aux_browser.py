@@ -251,6 +251,40 @@ def test_voucher_requires_site_from_parent_and_offers_projects(browser):  # noqa
         assert errors == []
 
 
+def test_book_settings_toggle_restores_previous_panel_and_unsaved_selection(browser):  # noqa: F811
+    context, page, errors, posts, _gets = _open(browser)
+    with context:
+        page.locator("[data-book-groups]").get_by_text("查账", exact=True).click()
+        page.click("#finance-tab-aux")
+        toggle = page.locator("[data-book-settings]")
+        assert toggle.get_attribute("aria-expanded") == "false"
+        toggle.click()
+        assert toggle.inner_text() == "收起账套设置"
+        assert toggle.get_attribute("aria-expanded") == "true"
+        form = page.locator("[data-settings-form]")
+        selection = form.locator("[name=current_profit_account]")
+        selection.select_option("4001")
+        for width in (1692, 1280, 720, 390, 320):
+            page.set_viewport_size({"width": width, "height": 825})
+            assert form.evaluate("""form => {
+                const box = form.getBoundingClientRect();
+                return [...form.querySelectorAll('select, .bdp-trigger')].every(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.left >= box.left && r.right <= box.right && r.width <= 320;
+                });
+            }"""), width
+        page.set_viewport_size({"width": 1280, "height": 825})
+        toggle.click()
+        assert not form.is_visible() and page.locator("[data-panel=aux]").is_visible()
+        assert toggle.get_attribute("aria-expanded") == "false" and toggle.inner_text() == "账套设置"
+        toggle.click()
+        assert selection.input_value() == "4001"
+        page.click("#finance-tab-accounts")
+        toggle.click()
+        assert page.locator("[data-panel=aux]").is_visible()
+        assert not errors and not posts
+
+
 def test_account_dialog_aux_flags_and_project_settings(browser):  # noqa: F811
     context, page, errors, posts, _gets = _open(browser)
     with context:
@@ -267,7 +301,6 @@ def test_account_dialog_aux_flags_and_project_settings(browser):  # noqa: F811
         path, body = posts[-1]
         assert path == "/finance/accounts/560203" and body["requires_project"] is True and "requires_site" not in body
 
-        page.click("[data-book-settings]")
         page.click("#finance-tab-settings")
         page.wait_for_selector("[data-project-rows] td:has-text('示例项目乙')")
         assert "已停用" in page.inner_text("[data-project-rows]")

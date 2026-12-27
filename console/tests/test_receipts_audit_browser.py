@@ -11,7 +11,7 @@ PAGINATION = {"page": 1, "page_size": 50, "total": 1, "total_pages": 1, "has_pre
               "start": 1, "end": 1}
 
 
-def _open(app, browser, record):
+def _open(app, browser, record, *, review=True):
     state = {"posts": [], "errors": []}
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
@@ -42,9 +42,34 @@ def _open(app, browser, record):
 
     context.route("**/*", serve)
     page.goto(f"{ORIGIN}/receipts?queried=1")
-    page.locator("[data-receipt-id='11']").first.click()
-    page.locator("[data-receipt-review-title]", has_text="R00000000001").wait_for()
+    if review:
+        page.locator("[data-receipt-id='11']").first.click()
+        page.locator("[data-receipt-review-title]", has_text="R00000000001").wait_for()
     return context, page, state
+
+
+def test_full_update_time_and_both_row_actions_fit_their_columns(app, browser):
+    context, page, state = _open(app, browser, {"updated_at": "2026-12-27 21:20:57"}, review=False)
+    with context:
+        row = page.locator(".receipt-row").first
+        assert row.locator(".receipt-row-actions button").count() == 2
+        for width in (320, 390, 768, 1024, 1120, 1280, 1692):
+            page.set_viewport_size({"width": width, "height": 800})
+            assert row.evaluate("""row => {
+                const time = row.querySelector('.receipt-updated-cell');
+                const actions = row.querySelector('.receipt-actions-cell');
+                const label = document.createRange();
+                label.selectNodeContents(time);
+                const date = document.createRange();
+                date.setStart(time.firstChild, 0);
+                date.setEnd(time.firstChild, 10);
+                return date.getClientRects().length === 1 &&
+                    [...label.getClientRects()].every(rect => rect.right <= time.getBoundingClientRect().right) &&
+                    actions.scrollWidth <= actions.clientWidth + 1 && time.scrollHeight <= time.clientHeight + 1 &&
+                    document.documentElement.scrollWidth <= innerWidth;
+            }"""), width
+            row.locator(".receipt-row-actions button").last.click(trial=True)
+        assert not state["posts"] and not state["errors"]
 
 
 def test_switch_to_no_return_and_submit(app, browser):

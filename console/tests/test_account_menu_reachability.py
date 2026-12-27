@@ -9,13 +9,16 @@ from console.tests.test_spec_20261113_browser import serve_static
 
 
 @pytest.mark.parametrize("width,height,scale", [
-    (320, 568, 1), (390, 844, 1), (667, 375, 1), (720, 450, 2), (1024, 768, 1), (1440, 900, 1),
+    (320, 568, 1), (390, 844, 1), (667, 375, 1), (720, 450, 2), (1024, 768, 1), (1280, 800, 1), (1440, 900, 1), (1692, 825, 1),
 ])
 @pytest.mark.parametrize("count", [1, 8])
 def test_last_account_menu_reachable_before_scrolling(app, browser, width, height, scale, count):
     rows = [
         dict(account_id=f"test{i}", name=f"合成账号{i}", system="yunda", system_label="韵达",
-             is_active=True, session_capable=True, login_kind="sms", status={}, status_label="尚未登录")
+             is_active=True, session_capable=True, login_kind="sms", has_manual_credentials=True,
+             credentials={"username": "example-account-with-a-long-name" if i == 1 else "00000000001"},
+             credentials_label="已保存账号密码", auto_login_enabled=True, status_label="已登录",
+             status={"status": "authenticated", "last_validation_at": "2026-12-27 21:20:57"})
         for i in range(count)
     ]
     html = app.template_env.get_template("automation_accounts.html").render(
@@ -43,6 +46,20 @@ def test_last_account_menu_reachable_before_scrolling(app, browser, width, heigh
         page.route("**/*", serve)
         page.on("pageerror", lambda error: unexpected.append(str(error)))
         page.goto(ORIGIN + "/automation-accounts")
+        assert page.locator("[data-account-row]").last.evaluate("""row => {
+          const time = row.querySelector('[data-account-last-validation]'), cell = row.lastElementChild;
+          const action = row.querySelector('[data-account-primary-action]');
+          const text = document.createRange();
+          text.selectNodeContents(time);
+          const date = document.createRange();
+          date.setStart(time.firstChild, 0);
+          date.setEnd(time.firstChild, 10);
+          return date.getClientRects().length === 1 && action.textContent.trim() === '重新登录' &&
+            text.getBoundingClientRect().right <= time.getBoundingClientRect().right &&
+            action.getBoundingClientRect().left >= cell.getBoundingClientRect().left &&
+            row.querySelector('.automation-account-row-actions').getBoundingClientRect().right <= cell.getBoundingClientRect().right &&
+            document.documentElement.scrollWidth <= innerWidth;
+        }""")
         menu = page.locator(".automation-account-menu").last
         trigger = menu.locator("summary")
         if mobile:
@@ -70,4 +87,11 @@ def test_last_account_menu_reachable_before_scrolling(app, browser, width, heigh
         page.keyboard.press("Escape")
         assert not menu.evaluate("el => el.open")
         assert trigger.evaluate("el => document.activeElement === el")
+        editor = page.locator(".automation-account-edit").last
+        editor.locator("summary").click()
+        editor.locator("[data-account-name-input]").click(trial=True)
+        editor.locator("button[type=submit]").last.click(trial=True)
+        page.keyboard.press("Escape")
+        assert not editor.evaluate("el => el.open")
+        assert editor.locator("summary").evaluate("el => document.activeElement === el")
         assert not unexpected

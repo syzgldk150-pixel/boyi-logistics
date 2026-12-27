@@ -1693,10 +1693,10 @@ class ReceiptTemplateTests(unittest.TestCase):
         template = (CONSOLE_DIR / "templates" / "receipts.html").read_text(encoding="utf-8")
 
         for expected in (
-            ".receipt-table { width: 100%; min-width: 0; table-layout: fixed; }",
+            ".receipt-table { width: 100%; min-width: 920px; table-layout: auto; }",
             ".receipt-col-updated { width: 15.6%; }",
             ".receipt-table .receipt-updated-cell",
-            "text-overflow: clip;",
+            "min-width: calc(11ch + 2 * var(--grid-gutter));",
             "font-size: var(--fs-body);",
             "<col class=\"receipt-col-updated\">",
             "class=\"receipt-updated-cell\" title=\"{{ row.updated_at }}\"",
@@ -1711,8 +1711,8 @@ class ReceiptTemplateTests(unittest.TestCase):
             ".receipts-page { display: grid; gap: 16px; width: 100%; min-width: 0; max-width: none; }",
             ".receipts-page { gap: var(--card-gap); }",
             ".receipt-table-panel { position: relative; z-index: 1; overflow: hidden; }",
-            ".receipt-table-wrap { width: 100%; max-width: 100%; min-width: 0; overflow-y: auto; overflow-x: hidden;",
-            ".receipt-table { width: 100%; min-width: 0; table-layout: fixed; }",
+            ".receipt-table-wrap { width: 100%; max-width: 100%; min-width: 0; overflow: auto;",
+            ".receipt-table { width: 100%; min-width: 920px; table-layout: auto; }",
             ".receipt-col-photo { width: 7.2%; }",
             ".receipt-col-actions { width: 9.05%; }",
         ):

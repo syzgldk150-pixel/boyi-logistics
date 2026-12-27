@@ -72,6 +72,27 @@ def test_invalid_sender_rules_are_rejected(bad):
         rs.normalize_match_rules(bad)
 
 
+def test_goods_rule_matches_whole_lines_and_allows_a_single_character():
+    exact = _rules("any", ("goods_name_lines", "eq", " 泵 "))
+    sql, params = rs.match_rules_sql(exact)
+    assert "w.goods_name_lines" in sql and "泵" not in sql and params == ["\n泵\n"]
+    for names in ("泵", "泵\n配件", "配件\r\n泵\r\n电机", "配件\r泵"):
+        assert rs.match_rules_match(exact, {"goods_name_lines": names})
+    for names in (None, "", "水泵", "泵头", "水泵\n泵头"):
+        assert not rs.match_rules_match(exact, {"goods_name_lines": names})
+    both = _rules("all", ("sender_name", "eq", "勇胜"), ("goods_name_lines", "contains", "泵"))
+    assert rs.match_rules_match(both, {"sender_name": "勇胜", "goods_name_lines": "水泵"})
+    assert not rs.match_rules_match(both, {"sender_name": "别人", "goods_name_lines": "泵"})
+    assert rs.match_rules_match({**both, "mode": "any"}, {"sender_name": "别人", "goods_name_lines": "泵"})
+    assert rs.match_rules_sql(_rules("any", ("goods_name_lines", "contains", "%_!")))[1] == ["%!%!_!!%"]
+
+
+@pytest.mark.parametrize("value", [" ", "泵\n配件", "泵\r配件", "泵" * 121])
+def test_goods_rule_rejects_blank_multiple_or_overlong_names(value):
+    with pytest.raises(rs.ReceiptShareError):
+        rs.normalize_match_rules(_rules("any", ("goods_name_lines", "eq", value)))
+
+
 def test_file_names_follow_the_template_exactly():
     template = rs.DEFAULT_NAMING_TEMPLATE
     name = rs.render_file_name(template, short_name="融辉", waybill_no="R00024388425", kind="sign",

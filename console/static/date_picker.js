@@ -437,9 +437,11 @@
     let end = null;
     const endSelector = input.dataset.dateRangeEnd;
     if (type === "date" && endSelector) {
-      const scope = input.closest("form, dialog, [data-date-range-scope]") || document;
-      end = scope.querySelector(endSelector) || document.querySelector(endSelector);
-      if (end) {
+      // 切换后台页签时，旧页面仍在 DOM 中，同名的结束框只能在本页内配对。
+      const scope = input.closest("form, dialog, [data-date-range-scope], [data-console-main]") || document;
+      const candidate = scope.querySelector(endSelector);
+      if (candidate instanceof HTMLInputElement && candidate.type === "date" && !candidate.dataset.bdpBound) {
+        end = candidate;
         end.dataset.bdpBound = "1";
         end.dataset.bdpRangeEndOf = "1";
       }

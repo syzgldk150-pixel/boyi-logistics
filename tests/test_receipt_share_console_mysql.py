@@ -40,6 +40,8 @@ def console(repository, tmp_path, monkeypatch):
                       "receipt_share_waybill_state", "receipt_shares", "receipt_share_customers"):
             cursor.execute(f"DELETE FROM {table}")
         cursor.execute("DELETE FROM ronghui_waybills WHERE waybill_no LIKE 'RC%'")
+        cursor.execute("DELETE FROM yunda_waybills WHERE waybill_no = 'RCY1'")
+        cursor.execute("DELETE FROM boyi_waybills WHERE waybill_no = 'RCB1'")
     for number, sender in (("RC001", "勇胜"), ("RC002", "勇胜"), ("RC003", "别家")):
         _insert(connection, "ronghui_waybills", {"waybill_no": number, "sender_name": sender, "sender_phone": "07315186128",
                                                  "status": "signed", "open_date": "2026-11-10", "source": "ronghui"})
@@ -270,6 +272,36 @@ def test_shared_space_persistent_local_upload_deletion_and_recovery(console, mon
     assert _space(console, sid)[1]["data"]["total"] == 0
     with console.repository._connection_factory() as con:
         assert repo.public_image(con, sid, image) is None
+
+
+def test_goods_rules_preview_save_and_shared_space_use_the_same_waybills(console):
+    with console.app.repository.connect() as connection, connection.cursor() as cursor:
+        for number, goods in (("RC001", "泵"), ("RC002", "水泵"), ("RC003", "配件\r\n泵")):
+            cursor.execute("UPDATE ronghui_waybills SET goods_name_lines=%s WHERE waybill_no=%s", (goods, number))
+        for table, number, source, goods, state in (
+            ("yunda_waybills", "RCY1", "yunda", "泵\n电机", "signed"),
+            ("boyi_waybills", "RCB1", "manual", "泵", "in_transit"),
+            ("ronghui_waybills", "RC004", "ronghui", "泵", "cancelled"),
+        ):
+            _insert(connection, table, {"waybill_no": number, "sender_name": "别家", "goods_name_lines": goods,
+                                        "status": state, "open_date": "2026-11-10", "source": source})
+    exact = {"mode": "any", "conditions": [{"field": "goods_name_lines", "op": "eq", "value": "泵"}]}
+    preview = console.call("_handle_receipt_share_preview", {"match": exact})[1]["data"]
+    assert preview["matching_waybills"] == 4
+    contains = {"mode": "any", "conditions": [{"field": "goods_name_lines", "op": "contains", "value": "泵"}]}
+    assert console.call("_handle_receipt_share_preview", {"match": contains})[1]["data"]["matching_waybills"] == 5
+    status, saved = _customer(console, match=exact)
+    assert status == 200 and saved["data"]["matching_waybills"] == 4
+    cid = saved["data"]["customer_id"]
+    sid = _link(console, cid)[1]["data"]["share"]["id"]
+    assert _space(console, sid)[1]["data"]["stats"]["matched"] == 4
+    scoped = {"mode": "all", "conditions": [*exact["conditions"], {"field": "sender_name", "op": "eq", "value": "勇胜"}]}
+    impact = console.call("_handle_receipt_share_preview", {"match": scoped, "customer_id": cid})[1]["data"]
+    assert (impact["matching_waybills"], impact["removed"]) == (1, 3)
+    assert _customer(console, customer_id=cid, match=scoped, preview_key=impact["preview_key"])[0] == 200
+    assert _space(console, sid)[1]["data"]["stats"]["matched"] == 1
+    orders = _space(console, sid, view="orders")[1]["data"]["orders"]
+    assert [(row["platform"], row["waybill_no"]) for row in orders] == [("ronghui", "RC001")]
 
 
 def test_empty_share_find_sender_and_single_recheck(console, monkeypatch):

@@ -20,8 +20,10 @@ SHARE_SCOPES: tuple[str, ...] = ("all", "approved", "by_date")
 SHARE_PLATFORMS: tuple[str, ...] = ("ronghui", "yunda", "boyi")
 PLATFORM_LABELS: dict[str, str] = {"ronghui": "融辉", "yunda": "韵达", "boyi": "博益"}
 
-# Sender fields a customer rule may test, and the comparisons allowed.
-MATCH_FIELDS: dict[str, str] = {"sender_name": "发货人", "sender_phone": "发货电话", "sender_address": "发货地址"}
+# Waybill fields a customer rule may test, and the comparisons allowed.
+MATCH_FIELDS: dict[str, str] = {
+    "sender_name": "发货人", "sender_phone": "发货电话", "sender_address": "发货地址", "goods_name_lines": "货物品名",
+}
 MATCH_OPS: tuple[str, ...] = ("eq", "contains")
 MAX_MATCH_CONDITIONS = 20
 
@@ -180,7 +182,7 @@ def normalize_match_rules(raw: Any) -> dict[str, Any]:
     mode = str(raw.get("mode") or "")
     conditions = raw.get("conditions")
     if mode not in {"any", "all"} or not isinstance(conditions, list) or not conditions:
-        raise ReceiptShareError("请至少添加一条发货人匹配规则。")
+        raise ReceiptShareError("请至少添加一条运单匹配规则。")
     if len(conditions) > MAX_MATCH_CONDITIONS:
         raise ReceiptShareError(f"匹配规则最多 {MAX_MATCH_CONDITIONS} 条。")
     result = []
@@ -189,9 +191,12 @@ def normalize_match_rules(raw: Any) -> dict[str, Any]:
             raise ReceiptShareError("客户匹配规则格式无效。")
         field, op, value = str(item["field"]), str(item["op"]), str(item["value"] or "").strip()
         if field not in MATCH_FIELDS or op not in MATCH_OPS:
-            raise ReceiptShareError("匹配规则只能按发货人名称、电话或地址，等于或包含。")
-        if len(value) < 2 or len(value) > 120:
-            raise ReceiptShareError("匹配内容为 2–120 个字。")  # one character would match almost everyone
+            raise ReceiptShareError("请选择发货人、发货电话、发货地址或货物品名，匹配方式为等于或包含。")
+        if field == "goods_name_lines":
+            if not 1 <= len(value) <= 120 or "\r" in value or "\n" in value:
+                raise ReceiptShareError("请填写一个货物品名，长度为 1–120 个字。")
+        elif not 2 <= len(value) <= 120:
+            raise ReceiptShareError("匹配内容为 2–120 个字。")
         result.append({"field": field, "op": op, "value": value})
     return {"mode": mode, "conditions": result}
 
@@ -205,7 +210,11 @@ def match_rules_sql(rules: Mapping[str, Any], *, alias: str = "w") -> tuple[str,
     parts, params = [], []
     for item in rules["conditions"]:
         column = f"{alias}.{item['field']}"  # field is from the MATCH_FIELDS allow-list
-        if item["op"] == "eq":
+        if item["field"] == "goods_name_lines" and item["op"] == "eq":
+            # A waybill can contain several names. Match a whole line, including the first or last one.
+            parts.append(f"LOCATE(%s, CONCAT(CHAR(10), REPLACE({column}, CHAR(13), CHAR(10)), CHAR(10))) > 0")
+            params.append(f"\n{item['value']}\n")
+        elif item["op"] == "eq":
             parts.append(f"{column} = %s")
             params.append(item["value"])
         else:
@@ -223,7 +232,10 @@ def match_rules_match(rules: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
     hits = []
     for item in rules["conditions"]:
         actual = str(row.get(item["field"]) or "")
-        hits.append(actual == item["value"] if item["op"] == "eq" else item["value"] in actual)
+        if item["field"] == "goods_name_lines" and item["op"] == "eq":
+            hits.append(item["value"] in actual.replace("\r", "\n").split("\n"))
+        else:
+            hits.append(actual == item["value"] if item["op"] == "eq" else item["value"] in actual)
     return any(hits) if rules["mode"] == "any" else all(hits)
 
 

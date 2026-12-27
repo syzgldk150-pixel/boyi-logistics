@@ -4,6 +4,8 @@ from urllib.parse import parse_qs, urlparse
 
 from console.tests.test_manual_saved_print_flow import CONSOLE_DIR, ORIGIN, app as app, browser as browser
 
+from shared.receipt_share import MATCH_FIELDS
+
 SHARE = {
     "id": 3, "record_version": 2, "customer_id": 1, "customer_name": "勇胜贸易有限公司", "customer_code": "KH00001",
     "url": "https://r.example.test/r/AbCdEfGhIjKlMnOpQrStUv", "naming_template": "{客户简称}-{运单号}-{单据类型}.jpg",
@@ -18,8 +20,7 @@ DEFAULTS = {"naming_template": "{客户简称}-{运单号}-{单据类型}.jpg",
             "naming_fields": ["客户简称", "运单号", "单据类型", "开单日期", "发货单号"],
             "image_kinds": [{"value": "sender_label", "label": "寄件单"}, {"value": "sign", "label": "签收图"},
                             {"value": "receipt", "label": "回单图"}],
-            "match_fields": [{"value": "sender_name", "label": "发货人"}, {"value": "sender_phone", "label": "发货电话"},
-                             {"value": "sender_address", "label": "发货地址"}]}
+            "match_fields": [{"value": field, "label": label} for field, label in MATCH_FIELDS.items()]}
 
 
 def _listing(shares):
@@ -83,8 +84,12 @@ def test_list_create_and_disable(app, browser):
         assert cells[0].split("\n") == ["勇胜贸易有限公司", "KH00001"] and cells[1] == "r.example.test/r/AbCdEfGhIjKlMnOpQrStUv"
         assert cells[3:8] == ["签收图·回单图", "至 2026-12-31", "128 次", "生效中", "11-13 14:02"]
         assert page.locator("[data-share-count]").inner_text() == "共 1 条"
-        widths = page.locator(".share-table col").evaluate_all("cols => cols.map(c => parseInt(c.style.width))")
-        assert widths == [168, 152, 156, 152, 104, 64, 76, 92, 148] and sum(widths) == 1112
+        # Check what users see, including timestamp, status pill and action buttons after cell padding.
+        assert row.evaluate("""row => {
+            const wrap = row.closest('.share-table-wrap');
+            return wrap.scrollWidth <= wrap.clientWidth + 1 &&
+                [...row.cells].slice(3).every(td => td.scrollWidth <= td.clientWidth + 1);
+        }""")
         ops = row.locator(".share-ops")
         assert ops.evaluate("box => box.scrollWidth <= box.parentElement.clientWidth")
 
@@ -170,6 +175,7 @@ def test_customer_rules_dialog_and_empty_state(app, browser):
         page.on("pageerror", lambda error: errors.append(str(error)))
 
         save_matches = [26]
+        customer = dict(CUSTOMER)
 
         def serve(route):
             parsed, request = urlparse(route.request.url), route.request
@@ -180,12 +186,14 @@ def test_customer_rules_dialog_and_empty_state(app, browser):
                     app_title="测试", listing={**_listing([]), "customers": []}))
             if parsed.path == "/receipts/shares/data":
                 return route.fulfill(content_type="application/json", body=json.dumps(
-                    {"ok": True, "data": _listing([]) if posts else {**_listing([]), "customers": []}}))
+                    {"ok": True, "data": {**_listing([]), "customers": [customer] if posts else []}}))
             if parsed.path == "/receipts/shares/senders":
                 return route.fulfill(content_type="application/json", body=json.dumps(
                     {"ok": True, "data": [{"sender_name": "勇胜", "sender_phone": "07315186128", "waybills": 26}]}))
             if request.method == "POST":
                 posts.append((parsed.path, request.post_data_json))
+                if parsed.path.endswith("/customers"):
+                    customer["match"] = request.post_data_json["match"]
                 data = {"matching_waybills": 26, "capped": False, "sample": ["R00024852187"]} if parsed.path.endswith("/preview") \
                     else {"customer_id": 1, "matching_waybills": save_matches[0]}
                 return route.fulfill(content_type="application/json", body=json.dumps({"ok": True, "data": data}))
@@ -232,6 +240,32 @@ def test_customer_rules_dialog_and_empty_state(app, browser):
         dialog.locator("[data-share-customer-new]").click()
         assert dialog.locator("[data-share-customer-mode]").inner_text() == "新建客户"
         assert dialog.locator("[data-share-customer-name]").input_value() == ""
+        rule = dialog.locator(".share-rule").first
+        field = rule.get_by_label("匹配字段")
+        field.select_option(label="货物品名")
+        assert rule.get_by_label("匹配方式").input_value() == "eq"
+        assert rule.get_by_label("匹配内容").get_attribute("minlength") == "1"
+        rule.get_by_label("匹配内容").fill("泵")
+        dialog.locator("[data-share-rule-preview]").click()
+        page.wait_for_function("document.querySelector('[data-share-customer-feedback]').textContent.includes('26 张运单')")
+        assert posts[-1][1]["match"] == {"mode": "any", "conditions": [
+            {"field": "goods_name_lines", "op": "eq", "value": "泵"}]}
+        rule.get_by_label("匹配方式").select_option("contains")
+        dialog.locator("[data-share-rule-add]").click()
+        sender = dialog.locator(".share-rule").last
+        assert sender.get_by_label("匹配内容").get_attribute("minlength") == "2"
+        sender.get_by_label("匹配内容").fill("勇胜")
+        dialog.get_by_label("同时满足全部").check()
+        dialog.locator("[data-share-customer-name]").fill("勇胜贸易有限公司")
+        dialog.locator("[data-share-customer-short]").fill("勇胜")
+        save_matches[0] = 1
+        save_button.click()
+        page.wait_for_function("document.querySelector('[data-share-customer-feedback]').dataset.kind === 'success'")
+        assert posts[-1][1]["match"] == {"mode": "all", "conditions": [
+            {"field": "goods_name_lines", "op": "contains", "value": "泵"},
+            {"field": "sender_name", "op": "contains", "value": "勇胜"}]}
+        assert field.input_value() == "goods_name_lines" and rule.get_by_label("匹配方式").input_value() == "contains"
+        assert rule.get_by_label("匹配内容").input_value() == "泵"
         path, body = next(item for item in posts if item[0] == "/receipts/shares/customers")
         assert path == "/receipts/shares/customers"
         assert {key: body[key] for key in ("customer_id", "name", "short_name", "match")} == {
@@ -383,18 +417,18 @@ def test_space_empty_gallery_recheck_and_upload(app, browser):
         link = page.locator('[data-space-link="3-link"]')
         assert link.get_attribute("href") == "/receipts/shares?space=3"
         link.click()
-        page.get_by_text("当前发货人规则没有命中运单", exact=False).wait_for()
+        page.get_by_text("当前规则没有命中运单", exact=False).wait_for()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.is_hidden("[data-space-clear]")
         restricted_dates = True
         page.fill("[data-space-keyword]", "DEMO0003")
         page.locator("[data-space-filter] button[type=submit]").click()
         page.get_by_text("这段日期内没有匹配运单", exact=False).wait_for()
-        assert "发货人规则没有命中" not in page.inner_text("[data-space-reason]")
+        assert "规则没有命中" not in page.inner_text("[data-space-reason]")
         restricted_dates = False
         page.click("[data-space-clear]")
         assert page.input_value("[data-space-keyword]") == ""
-        page.get_by_text("当前发货人规则没有命中运单", exact=False).wait_for()
+        page.get_by_text("当前规则没有命中运单", exact=False).wait_for()
         page.click("[data-space-rules]")
         assert page.input_value("[data-share-customer-pick]") == "1"
         page.locator("[data-share-customer-dialog] [data-share-close]").first.click()

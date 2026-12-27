@@ -6,7 +6,7 @@
 {% block subtitle %}回单管理 / 按客户单位生成只读的图片共享链接{% endblock %}
 
 {% block content %}
-<link rel="stylesheet" href="/static/receipt_shares.css?v=20261227-space2">
+<link rel="stylesheet" href="/static/receipt_shares.css?v=20261227-goods1">
 <div class="share-page" data-share-page data-share-edit="{{ 1 if can_edit else 0 }}">
   <div class="share-index" data-share-index>
   <div class="share-notice">
@@ -36,8 +36,8 @@
     </header>
     <div class="share-table-wrap">
       <table class="share-table">
-        <colgroup><col style="width:168px"><col style="width:152px"><col style="width:156px"><col style="width:152px">
-          <col style="width:104px"><col style="width:64px"><col style="width:76px"><col style="width:92px"><col style="width:148px"></colgroup>
+        <colgroup><col style="width:160px"><col style="width:134px"><col style="width:122px"><col style="width:136px">
+          <col style="width:126px"><col style="width:72px"><col style="width:88px"><col style="width:112px"><col style="width:140px"></colgroup>
         <thead><tr><th>客户单位</th><th>共享链接</th><th>命名规则</th><th>图片类型</th><th>有效期</th><th>访问</th>
           <th>状态</th><th>最近访问</th><th>操作</th></tr></thead>
         <tbody data-share-rows></tbody>
@@ -206,7 +206,7 @@
 
 <dialog class="share-dialog share-dialog--customers" data-share-customer-dialog aria-labelledby="share-customer-title">
   <form class="share-dialog-box" data-share-customer-form novalidate>
-    <header class="share-dialog-head"><h2 id="share-customer-title">客户与发货人规则</h2>
+    <header class="share-dialog-head"><h2 id="share-customer-title">客户与运单规则</h2>
       <button class="share-dialog-close" type="button" aria-label="关闭" data-share-close><i data-feather="x"></i></button></header>
     <div class="share-dialog-body">
       <div class="share-customer-switch" data-share-customer-switch hidden>
@@ -219,8 +219,8 @@
         <label class="share-labelled"><span>客户简称 <em>*</em></span><input maxlength="40" placeholder="用于文件名，例如：勇胜" data-share-customer-short></label>
       </div>
       <div class="share-field">
-        <label>发货人匹配规则 <em>*</em></label>
-        <p class="share-hint">运单的发货人符合规则，就算这个客户的单。</p>
+        <label>运单匹配规则 <em>*</em></label>
+        <p class="share-hint">只按品名筛选会匹配不同发货人的运单。限定客户时，请添加发货人条件并选“同时满足全部”。</p>
         <div class="share-options">
           <label><input type="radio" name="match_mode" value="any" checked> 满足任意一条</label>
           <label><input type="radio" name="match_mode" value="all"> 同时满足全部</label>
@@ -275,5 +275,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/receipt_shares.js?v=20261227-space2"></script>
+<script src="/static/receipt_shares.js?v=20261227-goods1"></script>
 {% endblock %}

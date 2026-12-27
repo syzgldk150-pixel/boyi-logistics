@@ -6,7 +6,7 @@
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261217-pickups1">
 <link rel="stylesheet" href="/static/finance.css?v=20261227-workspace">
-<link rel="stylesheet" href="/static/finance_workbench.css?v=20261227-workspace">{% endblock %}
+<link rel="stylesheet" href="/static/finance_workbench.css?v=20261227-settings1">{% endblock %}
 
 
 {% block content %}
@@ -17,7 +17,7 @@
     <span class="section-note" data-book-state></span>
     <button type="button" class="ghost-btn" data-source-return hidden>返回凭证列表</button>
     <button type="button" class="ghost-btn" data-period-return hidden>返回结账并复查</button>
-    <button type="button" class="ghost-btn" data-book-settings>账套设置</button>
+    <button type="button" class="ghost-btn" data-book-settings aria-expanded="false">账套设置</button>
   </div>
   <div class="finance-navigation">
   <nav class="finance-toolbar" data-book-groups aria-label="账簿工作区"></nav>
@@ -1249,4 +1249,4 @@
 <script src="/static/finance_aux.js?v=20261227-workspace"></script>
 <script src="/static/delivery_manual.js?v=20261221-fees"></script>
 <script src="/static/finance_pickups.js?v=20261227-workspace"></script>
-<script src="/static/finance_books.js?v=20261227-workspace"></script>{% endblock %}
+<script src="/static/finance_books.js?v=20261227-settings1"></script>{% endblock %}

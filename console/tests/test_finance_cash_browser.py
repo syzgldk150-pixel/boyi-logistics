@@ -144,6 +144,48 @@ def _open(browser):  # noqa: F811
     return context, page, errors, posts, gets, raw
 
 
+def test_cashier_and_funds_keep_one_independent_date_range_per_open_tab(browser):  # noqa: F811
+    context, page, errors, posts, gets, _ = _open(browser)
+    with context:
+        page.locator("[data-book-settings]").wait_for()
+
+        def visit(path, panel):
+            page.evaluate("""async path => ConsoleUI.navigateContent(new URL(
+                "/modules/finance/" + path, location.origin))""", path)
+            active = page.locator(f"main:not([hidden]) [data-panel={panel}]")
+            active.wait_for()
+            toolbar = active.locator(".finance-toolbar").first
+            trigger = toolbar.locator(".bdp-trigger")
+            trigger.first.wait_for()
+            assert trigger.count() == 1
+            assert toolbar.locator(f".bdp--range [data-{panel}-end]").count() == 1
+            return active, trigger
+
+        for path, panel, preset, expected, endpoint in (
+            ("cashier", "cash", "昨天", "2026-12-04", "/finance/cash/journal"),
+            ("funds", "bank", "今天", "2026-12-05", "/finance/cash/reconcile"),
+        ):
+            active, trigger = visit(path, panel)
+            trigger.click()
+            active.get_by_role("button", name=preset, exact=True).click()
+            assert active.locator(f"[data-{panel}-start]").input_value() == expected
+            assert active.locator(f"[data-{panel}-end]").input_value() == expected
+            with page.expect_response(lambda response: urlparse(response.url).path == endpoint and
+                                      f"start={expected}" in response.url):
+                active.locator(f"[data-{panel}-refresh]").click()
+            query = next(q for route, q in reversed(gets) if route == endpoint)
+            assert (query["start"], query["end"]) == (expected, expected)
+
+        active, trigger = visit("cashier", "cash")
+        assert active.locator("[data-cash-end]").input_value() == "2026-12-04"
+        trigger.click()
+        page.keyboard.press("Escape")
+        assert active.locator(".bdp-preset:visible").count() == 0
+        active, _ = visit("funds", "bank")
+        assert active.locator("[data-bank-end]").input_value() == "2026-12-05"
+        assert not errors and not posts
+
+
 def test_journal_lists_running_balance_and_records_a_transfer(browser):  # noqa: F811
     context, page, errors, posts, gets, _ = _open(browser)
     with context:

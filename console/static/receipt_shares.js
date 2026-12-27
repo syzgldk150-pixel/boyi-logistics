@@ -342,7 +342,7 @@
     }
   });
 
-  // ---- customers and sender rules ---------------------------------------------
+  // ---- customers and waybill rules ---------------------------------------------
   const customerPick = $("[data-share-customer-pick]");
   const rulesBox = $("[data-share-rules]");
   const customerFeedback = $("[data-share-customer-feedback]");
@@ -360,7 +360,16 @@
     const value = el("input");
     value.maxLength = 120;
     value.value = rule.value;
-    value.placeholder = "至少 2 个字";
+    function updateField() {
+      const goods = field.value === "goods_name_lines";
+      value.minLength = goods ? 1 : 2;
+      value.placeholder = goods ? "例如：泵" : "至少 2 个字";
+    }
+    field.addEventListener("change", () => {
+      if (field.value === "goods_name_lines") op.value = "eq";
+      updateField();
+    });
+    updateField();
     value.setAttribute("aria-label", "匹配内容");
     const remove = el("button", "", "×");
     remove.type = "button";
@@ -498,7 +507,7 @@
       } else if (Number(data.matching_waybills) > 0) {
         feedback(customerFeedback, `✓ 已保存，当前规则匹配 ${data.matching_waybills} 张运单`, "success");
       } else {
-        feedback(customerFeedback, "已保存，但目前没有匹配到运单，请用下方“查找发货人”核对规则", "warn");
+        feedback(customerFeedback, "已保存，但目前没有匹配到运单。请核对匹配条件并重新试算。", "warn");
       }
     } catch (error) {
       feedback(customerFeedback, error.message, "error");
@@ -580,7 +589,7 @@
     if (!s.matched) {
       if (data.scope === "by_date" && s.outside_date !== 0)
         parts.push("这段日期内没有匹配运单，请先核对链接的开单日期范围。");
-      else parts.push("当前发货人规则没有命中运单。请核对运单上的发货人，再试算规则。");
+      else parts.push("当前规则没有命中运单。请核对发货人或货物品名，再试算规则。");
     }
     if (data.scope === "by_date") parts.push(`开单日期 ${data.date_from} 至 ${data.date_to}，${s.outside_date == null ? "按日期筛选" : s.outside_date + " 票在范围外"}。`);
     if (data.scope === "approved") parts.push(`仅审核通过，${s.unapproved} 票未通过或未找到审核记录。`);
@@ -772,7 +781,7 @@
         const q = $("[data-order-keyword]").value.trim(), platform = $("[data-order-platform]").value;
         const data = await getJSON("/receipts/shares/space?" + new URLSearchParams({view:"orders",id:current.id,q,platform}));
         if (ticket !== orderEpoch) return;
-        feedback(note, !data.orders.length ? "没有符合本链接规则的运单，请先核对发货人和共享范围。" :
+        feedback(note, !data.orders.length ? "没有符合本链接规则的运单，请先核对匹配条件和共享范围。" :
           data.more ? "显示前 30 票，输入运单号可缩小范围。" : "请选择一票运单。");
         for (const row of data.orders) {
           const title = platformLabel(row.platform) + " · " + row.waybill_no;
