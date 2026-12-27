@@ -1,0 +1,5 @@
+# Optional, isolated local inference environment (Python 3.12).
+torch==2.10.0
+torchvision==0.25.0
+transformers==5.25.0
+Pillow==13.0.0

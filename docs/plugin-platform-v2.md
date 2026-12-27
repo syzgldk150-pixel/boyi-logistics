@@ -4,7 +4,7 @@ type: 开发手册
 tags: [ZIP 插件, service_v2, Host API, 独立插件]
 related: [identity_and_unified_chat.md, architecture_direct_invocation.md, ../agent/service_v2_plugins/README.md, ../agent/docs/service_v2_developer_tooling.md]
 status: active
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 独立插件与宿主接口
@@ -71,7 +71,9 @@ Manifest 必须明确 `schema_version=2`、`runtime_model=service_v2`、版本�
 
 V2 由超级管理员上传无签名 ZIP，按内容摘要确认传输及已安装字节。相同版本不能覆盖不同内容。升级前检查权限、接口和配置兼容性；当前代切换完成后新调用才使用新包，旧调用排空。回退使用该实例已安装过的精确版本，不从同名目录猜测旧包。
 
-现有 Console 入口只新增真正可选的运行时输入时，升级器先以旧合同核验保存的调用模板，再按目标合同迁移新增的 Host resolver。原参数、既有 resolver、服务目标、治理、账号和资源绑定、定时及启用入口必须保持一致；新增必填输入或改写既有字段仍拒绝。模板、配置与策略见证和版本切换在同一事务提交，失败全部回滚，重复请求沿用原请求标识。
+现有 Console 入口只新增真正可选的运行时输入时，升级器先以旧合同核验保存的调用模板，再按目标合同迁移新增的 Host resolver。已有的飞书入口可以同步添加同一组同名、同规格的可选输入，前提是两个入口指向相同服务和操作，治理一致且均为低风险只读。飞书单独增加字段、写操作跨入口扩展或新增必填项均不在自动迁移范围。原参数、既有 resolver、服务目标、治理、账号和资源绑定、定时及启用入口必须保持一致；新增必填输入或改写既有字段仍拒绝。模板、配置与策略见证和版本切换在同一事务提交，失败全部回滚，重复请求沿用原请求标识。
+
+主动回退到本实例已经提交过的历史版本时，按相反方向核对上述可选输入变更。宿主及共享仓储分别校验历史版本，要求插件、版本、包和清单摘要、信任来源、运行模型及已提交快照一致。仅注册过、准备失败或只有相同版本号的其他包均不可用于回退。
 
 Manifest Schema 位于 `agent/extension_sdk/schemas/manifest-v2.schema.json`。通用本地开发命令见 [Service V2 开发工具](../agent/docs/service_v2_developer_tooling.md)；现有业务优先使用 `agent/scripts/plugin_maintenance.py` 选择对应插件进行测试和打包。
 

@@ -56,6 +56,9 @@ def test_receiver_survives_release_removal_and_preserves_state(tmp_path, kind):
     assert meta["kind"] == kind and meta["sha"] == SHA and meta["source_digest"] == digest
     assert (package / bundle.STATE[kind]).readlink() == state
     assert not (package / "agent/unused.py").exists()
+    if kind == "feishu":
+        assert (package / "agent/feishu/order_events.py").is_file()
+        assert not (package / "agent/feishu/order_channel.py").exists()
     assert not (package / "agent/requirements.lock").exists()
     unit = (package / f"boyi-{kind}-gateway.service").read_text()
     assert f"WorkingDirectory={package}/agent\n" in unit
@@ -71,7 +74,13 @@ def test_receiver_survives_release_removal_and_preserves_state(tmp_path, kind):
     assert not list(package.rglob("__pycache__"))
 
 
-@pytest.mark.parametrize("member", ["agent/feishu/gateway.py", *bundle.LOCKS])
+def test_pre_order_cards_feishu_release_retains_its_original_allowlist():
+    files = {path: b"" for path in (*bundle.COMMON, *bundle.MEMBERS["feishu"])}
+    files["agent/feishu/gateway.py"] = b"from feishu import bot"
+    assert bundle._members("feishu", files.__getitem__) == files
+
+
+@pytest.mark.parametrize("member", ["agent/feishu/gateway.py", "agent/feishu/order_events.py", *bundle.LOCKS])
 def test_source_drift_blocked_before_import(tmp_path, member, monkeypatch):
     release, package, digest = _fixture(tmp_path, "feishu")
     (release / member).write_bytes(b"different")

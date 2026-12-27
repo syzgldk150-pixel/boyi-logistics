@@ -73,12 +73,18 @@ class ScreenshotQuoteService:
         self._gateway = gateway
         self._pending: PendingConfirmations[PendingQuote] = PendingConfirmations(PENDING_TTL_SECONDS, clock=clock)
 
+    async def extract(self, key: str, image: bytes, *, actor_id: str):
+        """Extract one image without consuming or replacing another pending conversation."""
+        if not isinstance(image, bytes) or not 0 < len(image) <= MAX_IMAGE_BYTES:
+            raise ValueError("图片为空或超过 8 MB。")
+        return (await self._gateway.run(READ_SCREENSHOT, {"task": "从截图中找出收货地址、重量和体积"},
+                                        subject_ref=f"screenshot:{key}", actor_id=actor_id, images=(image,))).result
+
     async def read(self, key: str, image: bytes, *, actor_id: str) -> ScreenshotOutcome:
         if not isinstance(image, bytes) or not 0 < len(image) <= MAX_IMAGE_BYTES:
             return ScreenshotOutcome("图片为空或太大（超过 8MB），请换一张截图。")
         try:
-            reading = (await self._gateway.run(READ_SCREENSHOT, {"task": "从截图中找出收货地址、重量和体积"},
-                                               subject_ref=f"screenshot:{key}", actor_id=actor_id, images=(image,))).result
+            reading = await self.extract(key, image, actor_id=actor_id)
         except AITaskError as exc:
             return ScreenshotOutcome(f"截图没有识别成功：{exc.message}可以直接发“报价 地址，重量”。")
         address, weight, volume = reading["address"], reading["weight_kg"], reading["volume_m3"]

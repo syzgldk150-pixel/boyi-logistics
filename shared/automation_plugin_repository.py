@@ -633,6 +633,31 @@ def _generation_execution_metadata(
     return normalized
 
 
+def _optional_input_restore(cursor, project: Mapping[str, Any], target: Mapping[str, Any]) -> bool:
+    """A reversed contract comparison requires a committed target, even for direct repository calls."""
+    source_key = tuple(int(v) for v in target["from_version"].split("."))
+    target_key = tuple(int(v) for v in target["to_version"].split("."))
+    if target_key >= source_key:
+        return False
+    cursor.execute(
+        """
+        SELECT * FROM automation_project_generations
+        WHERE automation_id=%s AND generation<=%s AND state IN ('COMMITTED','DISPOSED')
+          AND committed_at IS NOT NULL AND plugin_id=%s AND plugin_version=%s
+          AND package_sha256=%s AND manifest_sha256=%s AND trust_source=%s AND runtime_model=%s
+        ORDER BY generation DESC LIMIT 1 FOR UPDATE
+        """,
+        (project["automation_id"], project["committed_generation"], project["plugin_id"],
+         target["to_version"], target["package_sha256"], project["manifest_sha256"],
+         project["trust_source"], project["runtime_model"]),
+    )
+    history = _decode_row(_row_dict(cursor, cursor.fetchone()), ("snapshot_json",))
+    if history is None:
+        raise OrchestrationPersistenceError("optional input restore has no verified committed generation")
+    _validated_generation_row(history)
+    return True
+
+
 def _validated_generation_row(value: Any) -> dict[str, Any]:
     """Validate the immutable snapshot against every duplicated SQL index."""
 
@@ -2003,8 +2028,10 @@ class AutomationPluginRepository(
             _stageable_project_state(project.get("state"))
             if previous_witness is not None:
                 require_configuration_contract(project, previous_witness)
+            restoring_history = False
             if upgrade_target is not None:
                 project = lock_upgrade_configuration_contract(cursor, project, upgrade_target)
+                restoring_history = _optional_input_restore(cursor, project, upgrade_target)
             require_configuration_contract(project, witness)
             allowed_entrypoints = witness["allowed_entrypoints"]
             scheduling = witness["scheduling"]
@@ -2087,7 +2114,9 @@ class AutomationPluginRepository(
                 return persisted
 
             if previous_witness is not None:
-                validate_optional_console_upgrade_configuration(previous_witness, witness, current_config, request_payload)
+                validate_optional_console_upgrade_configuration(
+                    previous_witness, witness, current_config, request_payload, restoring_history=restoring_history,
+                )
             if current_version != expected_version:
                 raise ConcurrentUpdateError("automation project config version changed")
             next_version = current_version + 1

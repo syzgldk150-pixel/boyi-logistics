@@ -1,0 +1,151 @@
+/* The comparison is part of the manual entry workbench, with a separate money boundary. */
+.order-tools, .order-row, .order-benchmark-buttons {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.order-tools {
+  flex: none; padding: 10px 16px; border-bottom: 1px solid var(--line-subtle); background: var(--bg-surface);
+}
+.order-tools .order-engine { margin-inline-start: auto; }
+.order-tools .order-jump-mobile { display: none; }
+.manual-workbench .order-btn {
+  min-height: 34px; height: auto; padding: 6px 11px; gap: 6px; font-size: var(--fs-body);
+  line-height: 1.4; border-radius: var(--r-control); white-space: normal;
+}
+.order-btn .feather { width: 15px; height: 15px; flex-shrink: 0; }
+.order-btn[hidden], .order-tools [hidden], .order-panel [hidden], .order-dialog [hidden], .order-flash[hidden] { display: none; }
+.order-flash, .order-status, .order-decision, .order-note, .order-warning,
+.order-ticket, .order-lines, .order-dialog-body, .order-caption, .order-foot {
+  font-size: var(--fs-body); line-height: 1.6; overflow-wrap: anywhere; color: var(--text-secondary);
+}
+.order-flash { padding: 8px 16px; color: var(--status-info); background: var(--status-info-soft); }
+.order-row { justify-content: space-between; min-width: 0; }
+.order-panel { flex: none; min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
+.order-heading h2 { scroll-margin-block-start: 26px; }
+.order-heading h2, .order-dialog-head h2, .order-panel h3, .order-dialog-body h3 {
+  font-size: var(--fs-section); color: var(--text-primary); font-weight: 600; margin: 0;
+}
+.order-status.is-error, .order-flash.is-error, .order-error { color: var(--status-danger); }
+.order-flash.is-error { background: var(--status-danger-soft); }
+.order-status.is-changed, .order-ticket.has-notice, .order-warning {
+  background: var(--status-warn-surface); color: var(--status-warn-text); padding: 8px 10px; border-radius: var(--r-control);
+}
+.order-overview {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); border-block: 1px solid var(--line-default);
+}
+.order-jump {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 8px;
+  background: transparent; color: var(--text-secondary); font-size: var(--fs-caption);
+  text-align: left; min-width: 0; overflow-wrap: anywhere; cursor: pointer; border: 0; line-height: 1.45;
+}
+.order-jump + .order-jump { border-inline-start: 1px solid var(--line-subtle); }
+.order-jump:disabled { cursor: default; opacity: 1; }
+.order-jump strong { font-size: var(--fs-section); font-weight: 500; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.order-jump strong span { display: block; }
+.order-jump strong:has(span + span) { font-size: var(--fs-body); }
+.order-jump:disabled strong { color: var(--text-secondary); font-size: var(--fs-body); font-weight: 400; }
+.order-jump:hover:enabled, .order-history-item:hover { background: var(--bg-subtle); }
+.order-note, .order-panel p, .order-dialog-body p { margin: 0; }
+.order-caption, .order-note, .order-foot { font-size: var(--fs-caption); }
+.order-results:empty { display: none; }
+.order-provider { border-block-start: 1px solid var(--line-default); display: grid; gap: 10px; padding: 14px 0; min-width: 0; scroll-margin: 12px; }
+.order-offer {
+  display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 8px; min-width: 0;
+  padding: 6px 0; font-size: var(--fs-body); color: var(--text-primary); line-height: 1.5;
+}
+.order-offer + .order-offer { border-block-start: 1px solid var(--line-subtle); }
+.order-offer-name { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.order-price { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: var(--fs-modal-title); font-weight: 600; }
+.order-panel .order-picked, .order-pill {
+  font-size: var(--fs-caption); font-weight: 500; color: var(--status-info); background: var(--status-info-soft);
+  padding: 3px 8px; border-radius: var(--r-control); line-height: 1.55;
+}
+.order-pill.is-ok { color: var(--status-success); background: var(--status-success-soft); }
+.order-pill.is-warning { color: var(--status-warn-text); background: var(--status-warn-soft); }
+.order-pill.is-error { color: var(--status-danger); background: var(--status-danger-soft); }
+.order-ticket, .order-detail, .order-lines, .order-engine-list { display: grid; gap: 4px; min-width: 0; }
+.order-ticket, .order-lines, .order-warning { white-space: pre-wrap; }
+.order-ticket strong, .order-lines strong { font-weight: 500; }
+.order-provider summary { color: var(--text-secondary); font-size: var(--fs-body); padding: 6px 0; cursor: pointer; }
+.order-lines { font-size: var(--fs-caption); }
+.order-decision { display: grid; gap: 8px; padding: 12px; border-radius: var(--r-control); background: var(--bg-subtle); }
+.order-decision strong { font-size: var(--fs-section); color: var(--text-primary); font-weight: 600; }
+.order-decision .order-confirm { width: 100%; min-height: 40px; }
+.order-foot { border-top: 1px solid var(--line-default); padding-top: 10px; }
+.order-dialog {
+  width: min(560px, calc(100vw - 32px)); max-height: min(84dvh, 800px); overflow: auto; padding: 0;
+  color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--line-default);
+  border-radius: var(--r-card); box-shadow: var(--shadow-overlay); margin: auto;
+}
+.order-dialog::backdrop { background: var(--overlay-nested); }
+.order-dialog-head { padding: 12px 16px; border-bottom: 1px solid var(--line-default); position: sticky; top: 0; background: var(--bg-surface); z-index: 1; }
+.order-dialog-body, .order-dialog-body [data-order-benchmark] { display: grid; gap: 12px; min-width: 0; }
+.order-dialog-body { padding: 16px; }
+.order-dialog-body [data-order-benchmark][hidden] { display: none; }
+.order-dialog-body [data-order-benchmark] { border-top: 1px solid var(--line-default); padding-block-start: 12px; }
+.order-history-body { display: grid; min-width: 0; }
+.order-history-item {
+  padding: 12px 4px; font-size: var(--fs-body); text-align: left; color: var(--text-primary);
+  background: var(--bg-surface); border: 0; border-bottom: 1px solid var(--line-subtle); cursor: pointer;
+}
+.order-history-item > span:first-child { flex: 1 1 112px; min-width: 0; overflow-wrap: anywhere; }
+.order-engine-row { padding-block: 6px; }
+.order-file { display: grid; gap: 6px; min-width: 0; }
+.order-file input { min-height: 40px; width: 100%; min-width: 0; padding: 6px; font-size: var(--fs-body); }
+.order-consent { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.order-consent input { flex: none; width: 16px; height: 16px; appearance: auto; }
+.order-report-item { border-block-start: 1px solid var(--line-default); padding-block: 10px; }
+.order-jump:focus-visible, .order-provider:focus-visible, .order-history-item:focus-visible,
+.order-heading h2:focus-visible, .order-provider summary:focus-visible { outline: 2px solid var(--focus-strong); outline-offset: -2px; }
+@media (min-width: 1000px) {
+  body.boyi-frame-page .manual-workbench { grid-template-columns: minmax(0, 1fr) clamp(360px, 32vw, 560px); }
+}
+@media (min-width: 1000px) and (max-width: 1250px) {
+  body.boyi-frame-page .manual-grid, body.boyi-frame-page .manual-grid--goods { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  body.boyi-frame-page .manual-party-stack { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 999px) {
+  /* Allow for two rows of sticky actions and a multiline field when tabbing. */
+  body.boyi-frame-page .manual-workbench { scroll-padding-block-end: min(45%, 184px); }
+  .order-tools .order-jump-mobile { display: inline-flex; }
+  .order-tools .order-engine { margin-inline-start: 0; }
+  .order-tools { gap: 6px; padding-inline: 12px; }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .manual-workbench .order-btn, .order-dialog button, .order-provider summary,
+  .order-dialog input[type="file"], .order-overview button, .order-history-item { min-height: 44px; min-width: 44px; }
+  .order-provider summary { padding-block: 12px; }
+  .manual-workbench .order-btn { padding-inline: 10px; }
+  .order-panel { padding: 12px; }
+}
+@media (max-width: 430px) {
+  .order-tools { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .order-tools .order-btn { justify-content: flex-start; }
+  .order-offer { gap: 6px; }
+  .order-price { font-size: var(--fs-section); }
+}
+
+/* The scanner shares the quote rail. The form remains editable while pairing. */
+.order-scanner, .order-scanner [data-scan-live], .order-scanner [data-scan-link] {
+  display: grid; gap: 10px; min-width: 0; grid-template-columns: minmax(0,1fr);
+}
+.manual-workbench .order-scanner { flex: none; }
+.manual-workbench .order-scanner[hidden], .order-scanner [hidden] { display: none; }
+.order-scanner img { width: min(100%, 250px); height: auto; justify-self: center; image-rendering: pixelated; }
+.order-scanner video { display: block; width: 100%; height: clamp(148px, 29vh, 320px); object-fit: contain; background: var(--bg-subtle); border-radius: var(--r-control); }
+.order-scanner label {
+  font-size: var(--fs-body); line-height: 1.5; color: var(--text-primary); display: inline-flex; align-items: center;
+  gap: 6px; min-height: 44px; cursor: pointer;
+}
+.order-scanner input { width: 17px; height: 17px; margin: 0; accent-color: var(--text-primary); }
+.order-scanner [data-scan-status] { color: var(--text-primary); font-size: var(--fs-body); }
+.order-scanner [data-scan-status].is-error { color: var(--status-danger); }
+.order-scanner [data-scan-guide] { color: var(--text-secondary); }
+
+.order-review {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px; padding: 6px 16px; border-block-end: 1px solid var(--line-subtle);
+  font-size: var(--fs-body); color: var(--text-secondary); line-height: 1.5;
+}
+.order-review[hidden] { display: none; }
+.manual-form [data-order-ocr="suggested"]:not(:focus):not(.is-invalid) { background: var(--status-info-soft); }
+.manual-form [data-order-ocr="uncertain"]:not(:focus):not(.is-invalid) { background: var(--status-warn-surface); }

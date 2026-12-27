@@ -223,7 +223,12 @@ def _site_details(client, destination):
         details.append(f"{label}：{value if value and value != '0' else '无数据'}")
     if failure:
         details.append(f"网点资料查询失败：{failure}")
-    return site_name, details
+    notices = [line for line in details if line.startswith(("特殊区域：", "超远乡镇详情："))
+               and not line.endswith("：无数据")]
+    return site_name, details, {
+        "scope": "unverified" if failure else "site", "lines": notices, "site": site_name,
+        "site_details": [line for line in details if line not in notices],
+    }
 
 
 def _base(client, request, context, area, destination):
@@ -336,7 +341,7 @@ def quote(client, request):
     context = client.context()
     context = {key: _text(context, key) for key in ("loginEmpName", "loginEmpCode", "loginSiteName", "loginSiteCode")}
     area, destination = _destination(client, request, context)
-    site_name, details = _site_details(client, destination)
+    site_name, details, notice = _site_details(client, destination)
     try:
         base, settlement = _base(client, request, context, area, destination)
         quotes = _quotes(client, destination, base, settlement, site_name)
@@ -344,6 +349,7 @@ def quote(client, request):
         raise QuoteError(str(exc), details=details) from None
     return {
         "quotes": quotes, "site_name": site_name, "details": details,
+        "delivery_notices": {row["delivery_method"]: notice for row in quotes},
         "warnings": ["按普通货物、平台当前最低保价计算；上楼、进仓等附加服务须另行核实"],
     }
 

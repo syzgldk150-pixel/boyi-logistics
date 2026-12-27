@@ -1,0 +1,25 @@
+<section id="order-scanner" class="manual-side-card order-scanner" aria-labelledby="order-scanner-title" hidden>
+  <div class="order-row order-heading">
+    <h2 id="order-scanner-title" tabindex="-1">手机扫描</h2>
+    <button class="ghost-btn order-btn" type="button" data-scan-close><i data-feather="x"></i> 断开</button>
+  </div>
+  <p data-scan-status role="status" class="order-note">准备配对…</p>
+  <div data-scan-link>
+    <img data-scan-qr alt="用手机浏览器扫描的一次性配对码" hidden>
+    <p class="order-note" data-scan-instructions>手机和电脑连接同一网络。用手机浏览器扫码，允许使用后置摄像头，再核对两端的四位数字。二维码 2 分钟内有效。</p>
+    <div class="order-row">
+      <button class="primary-btn order-btn" type="button" data-scan-approve hidden>确认连接</button>
+      <button class="ghost-btn order-btn" type="button" data-scan-retry><i data-feather="refresh-cw"></i> 重新配对</button>
+      <button class="ghost-btn order-btn" type="button" data-scan-upload><i data-feather="image"></i> 改用本机图片</button>
+    </div>
+  </div>
+  <div data-scan-live hidden>
+    <video autoplay muted playsinline aria-label="手机实时取景"></video>
+    <div class="order-row">
+      <button class="primary-btn order-btn" type="button" data-scan-shoot disabled><i data-feather="camera"></i> 拍照识别</button>
+      <label><input type="checkbox" data-scan-auto> 放稳自动拍</label>
+    </div>
+    <p class="order-note" data-scan-guide>单据正放，四角入镜。识别只补空白字段，已有内容请手动修改。</p>
+    <p class="order-note">照片将交给选定的识别引擎。自动拍每票一次，换单请点「新开一票」。</p>
+  </div>
+</section>

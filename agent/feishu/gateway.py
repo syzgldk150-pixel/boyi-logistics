@@ -6,7 +6,7 @@ from contextlib import closing, suppress
 import logging
 import os
 
-from feishu import bot
+from feishu import bot, order_events
 from feishu.gateway_inbox import GatewayUnavailable, Inbox
 
 
@@ -22,6 +22,10 @@ def _fields(event, kind):
                       message_id=str(getattr(item, "message_id", "") or ""))
         if not all(fields[key] for key in ("msg_type", "chat_id", "sender_id")):
             raise GatewayUnavailable("Incomplete Feishu message")
+    elif kind == "order_card":
+        fields = order_events.fields(body, event_id)
+        if not fields:
+            raise GatewayUnavailable("Incomplete Feishu card callback")
     elif kind == "menu":
         operator = body.operator.operator_id
         open_id = str(getattr(operator, "open_id", "") or "").strip()
@@ -96,6 +100,7 @@ def event_handler(lark, receiver):
     dispatcher = (lark.EventDispatcherHandler.builder("", "")
                   .register_p2_im_message_receive_v1(lambda event: receiver.receive(event, "message"))
                   .register_p2_application_bot_menu_v6(lambda event: receiver.receive(event, "menu"))
+                  .register_p2_card_action_trigger(lambda event: order_events.sdk(event, receiver=receiver))
                   .build())
 
     class Handler:

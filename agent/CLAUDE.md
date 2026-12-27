@@ -160,7 +160,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 | 控制台工作区 | `console/` | `docs/project_overview.md` | 与 agent 并列部署 |
 | 三平台报价 | `service_v2_plugins/quote_prices_v2/` | `docs/three_platform_quote.md` | 独立 V2 包承载三平台真实报价；飞书与 Console 复用同一实例，线上状态以已安装版本与当前代次为准 |
 | 财务模块 | `../shared/finance/`、`agent/business_query.py`、`agent/direct_tool_router.py`、`agent/automation_plugins/finance_source_*.py`、`../console/routes/finance.py` | [财务模块](docs/finance_module.md)、[账套与业务导入](../docs/finance_books.md) | 按公司账套和岗位权限维护复式记账总账。开单与出纳登记经会计复核导入，连接器流水用于对账。AI 与飞书的财务查询读取获授权账套的总账利润表，不按平台拆分。 |
-| OCR识别 | `console/` | `docs/ocr/` | Qwen-OCR、人工复核与 MySQL 入库已运行；自学习/Paddle 方案未实施 |
+| OCR识别 | `console/`、`agent/waybill_order/` | `docs/ocr/` | 托运单队列沿用千问与人工复核。开单识别默认千问，可选 PaddleOCR-VL-1.8，独立对比，不自动训练 |
 | 车辆调度 | `console/` | `docs/dispatch/` | `map_only`：仅地图路线规划与本地试算，无真实派单/车辆/平台接口 |
 | Agent 自动化能力 | `agent/ + feishu/ + tools/` | `docs/agent_automation/` | 飞书机器人承载的全部能力都在此（直接插件/reader / 预览确认 / 账号登录） |
 | 自动化插件平台 | `agent/automation_plugins/`、`service_v2_plugins/`、`plugin_core_adapters/` | `../docs/plugin-platform-v2.md`、`service_v2_plugins/README.md` | 生产只运行 Service V2 ZIP、Host API 与 Direct Invocation；R7 车线每日打卡独立 V2 包见 `docs/r7_vehicle_checkin.md` |
@@ -330,6 +330,8 @@ docs/
 迁移 131–134 扩展固定与临时司机档案、人工填费、发货接货费用、司机申请与月账、后台收付及平台收入。服务只读融辉实结，办公室自行申报。见[迁移手册](docs/database_migrations.md)。
 
 ## 博益物流 MCP
+
+[统一开单](../docs/unified_waybill_order.md)仅接收本人后台或原生飞书机器人私聊操作。主程序校验人员、原卡、版本和平台回执。按票和网点提示须区分，不能自行计算加收或改写博益运费。正式提交须本人点击且具备已核验的平台端口，结果不明只查原单。
 
 [运输工作台](../docs/transport_automation.md)使用[独立授权清单](../docs/mcp-client-tools.md)。插件仅按绑定实例与已审核包摘要调用，待办建议由主程序复核。可能加收、原始证据不全或结果不明时交人工。自动工单响应和取件接单跨客户端与插件实例防重。
 

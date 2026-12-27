@@ -29,6 +29,9 @@ async def dispatch(kind: str, fields: dict):
     if kind == "message":
         message_handler.remember_chat_id(fields["chat_id"])
         await message_handler._handle_im_message_data(**fields)
+    elif kind == "order_card":
+        from feishu.order_channel import dispatch as dispatch_order
+        await dispatch_order(fields)
     elif kind == "menu":
         await message_handler._handle_menu_action(**fields)
     else:

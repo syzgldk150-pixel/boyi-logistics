@@ -4,7 +4,7 @@ type: 架构与验收
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 主程序 MCP 工具与插件热更新
@@ -21,6 +21,8 @@ updated: 2026-12-26
 | 私网 MCP 客户端 | 仅按[独立接入说明](boyi_mcp.md)访问精确的 `/mcp` | 独立核对人员、设备、客户端、平台和工具授权。只有[运输工作台](transport_automation.md)用到的特定插件操作可绑定实例与包摘要。新增内部工具不会扩大外部授权 |
 
 [工具执行器](../shared/mcp_execution.py)以 MCP SDK 类型和 JSON Schema 注册已知名称，提供受限的工具列表与同步、异步调用。Console、Agent 和沙箱代理分别持有各自允许的投影。上下文与业务参数分开，页面身份、登录态和插件授权不能由参数覆盖。没有将整份内部目录发布成通用 HTTP 入口。
+
+[统一开单](unified_waybill_order.md)使用 `page.post.waybill_order` 和仅本人可达的 `business.waybill-order`。相机用 `page.post.waybill_order_camera` 作电脑端配对。运单工具不开放旧业务路径、通用客户端或插件代确认。
 
 早期内部客户端使用的 `/internal/v1/business/{operation}` 暂时保留。兼容入口将原参数转成同一项 MCP 工具请求，复用身份、参数和结果检查。新版 Console 只向 MCP 业务地址发起请求，调用失败时不会改走兼容入口。
 

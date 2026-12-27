@@ -300,3 +300,73 @@ def test_unknown_mcp_or_unsigned_identity_never_dispatches(business_http):
         confused = client.post(BUSINESS_PREFIX + "receipts-audit", json=wire)
         assert confused.status_code == 422
     assert not calls
+
+
+def test_order_settings_and_comparison_only_through_signed_human_mcp(business_http):
+    """Exercise the real MCP envelope, identity reload and closed input schema."""
+    import base64
+    from io import BytesIO
+
+    import httpx
+    from PIL import Image
+
+    from agent.waybill_order.access import Access, OrderTools
+    from agent.waybill_order.ocr import Engine, OrderOCR, Result
+    from agent.waybill_order.workflow import Workflow
+    from shared.identity_permissions import IdentityAccess
+    from shared.mcp_business import business_request
+
+    _, base_url, calls = business_http
+    console = AgentApiServiceMixin()
+    console.settings = SimpleNamespace(agent_base_url=base_url, agent_timeout_seconds=5,
+                                       agent_internal_api_token=str(uuid4()))
+    principal = {"actor_type": "console_admin", "actor_id": "8", "roles": ["super_admin"],
+                 "authenticated_by": "mysql_admin_session"}
+    identity = IdentityAccess(person_id="fixture-8", active=True, super_admin=True)
+    holder = SimpleNamespace(for_actor=lambda actor: identity)
+    access = Access(holder, None)
+    images = []
+    output = BytesIO()
+    Image.new("RGB", (64, 48), "white").save(output, "PNG")
+
+    class OCR(OrderOCR):
+        def recognize(self, engine, image):
+            assert active_tools() == ("business.waybill-order",)
+            images.append((engine, image))
+            return Result({"goods_name_lines": "合成样品"}, self.model(engine), "")
+
+    engine = OCR(engines={key: Engine("fixture-" + key, "http://127.0.0.1:1/v1") for key in ("paddle", "qwen")})
+    store = SimpleNamespace(engine=lambda: "qwen")
+    tools = OrderTools(access, Workflow(store, None, {}, access.authorize, engine))
+    tools.register(routes._direct_business_service)
+
+    def post(params):
+        return call_business(console, "waybill-order", params, trusted_context={"_console_principal": principal},
+                             request_id=str(uuid4()), timeout_sec=10, write=True)
+
+    assert post({"action": "settings"})["data"]["engine"] == "qwen"
+    assert not post({"action": "start", "fields": {"freight_fee": "10"}})["ok"]
+    sample = {"action": "compare", "image": base64.b64encode(output.getvalue()).decode(),
+              "fields": {"goods_name_lines": "合成样品"}, "approved_sample": True, "group": "printed",
+              "split": "evaluation"}
+    assert not post({**sample, "approved_sample": False})["ok"]
+    assert not images
+    pair = post(sample)
+    assert pair["ok"] and "合成样品" not in str(pair) and sample["image"] not in str(pair)
+    report = post({"action": "report", "records": [pair["data"]]})
+    assert report["ok"] and len(report["data"]["results"]) == 2
+    assert all(row["usable"] == 1 for row in report["data"]["results"])
+    assert images == [(name, output.getvalue()) for name in ("qwen", "paddle")]
+
+    identity = IdentityAccess(person_id="fixture-8", active=True,
+                              console={"waybill.write": "operate", "plugins.execute": "operate"})
+    assert post(sample)["error_code"] == "ORDER_ACTION_BLOCKED"
+    assert not post({"action": "switch", "engine": "paddle"})["ok"]
+    assert len(images) == 2
+    identity = IdentityAccess(person_id="fixture-8", active=False, super_admin=True)
+    assert not post({"action": "settings"})["ok"]
+    with httpx.Client(base_url=base_url, trust_env=False, timeout=5) as client:
+        wire = business_request("waybill-order", {"action": "settings"}, str(uuid4()), 5)
+        assert client.post(BUSINESS_PREFIX + "waybill-order", json=wire).status_code == 403
+        assert client.post("/internal/v1/business/waybill-order", json=wire).status_code == 404
+    assert not calls

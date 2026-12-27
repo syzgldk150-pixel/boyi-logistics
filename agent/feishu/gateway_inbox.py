@@ -10,7 +10,7 @@ __all__ = ["GatewayUnavailable", "Inbox"]
 
 class Inbox(ChannelInbox):
     def __init__(self, directory: Path, app: str, secret: str):
-        super().__init__(directory, app, secret, channel="feishu", kinds=("message", "menu"))
+        super().__init__(directory, app, secret, channel="feishu", kinds=("message", "menu", "order_card"))
 
     @classmethod
     def configured(cls):

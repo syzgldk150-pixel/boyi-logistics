@@ -4,7 +4,7 @@ type: 使用与验收
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 运输工作台
@@ -33,6 +33,8 @@ updated: 2026-12-26
 ## 如何使用
 
 ### 整理订单，等待本人确认
+
+需要从运单录入或私聊继续办理时，使用[统一开单与手机扫描](unified_waybill_order.md)。本人草稿和平台回执由业务工具保存。下面的 Agent 预填和新单匹配仍是独立能力，不会代点正式开单。
 
 1. `prepare_customer_orders` 一次最多 20 票。每票带独立的 `order_id`（小写 UUID v4）和 `message`。只比价时可省略 `platform`，工作台同时询价并保留平台未选状态。要预填时须同时指定 `platform` 与 `page_id`。支持逐字段文字，或如下两行的单票格式。示意中的占位文字需换成已获准使用的客户资料。
 

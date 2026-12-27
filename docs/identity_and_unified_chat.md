@@ -4,7 +4,7 @@ type: implementation
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 身份权限与统一对话
@@ -179,6 +179,10 @@ DeepSeek 返回 402 或 `insufficient_balance` 时，Agent 暂停当前配置的
 后台 AI 助手与飞书自然对话共用 `HarnessConversationService`、当前启用的模型、工具目录和 `ChatTextQueries`。`channel_chat.py` 只负责接入身份、会话和消息编号转换，不维护另一套提示词或模型循环。群聊按发送者隔离上下文。
 
 明确单号和已支持的财务文本查询使用同一确定性解析器。固定飞书脚本命令继续直接调用独立插件。AI 可按身份权限选择插件，平台账号、表格绑定和已保存设置来自后台已有配置。需要确认的扫描、自提和分批操作仍保留预览与确认。
+
+### 飞书私聊开单
+
+[统一开单](unified_waybill_order.md)用绑定人员贯通后台和本人飞书私聊。开单文字进入草稿，私聊图片先走单图询价。`card.action.trigger` 必须匹配原消息、会话、绑定和当前版本。只有本人能在相应卡片确认，文字确认和群聊无效。与原有群聊询价和插件文字确认分开。
 
 ### 运输快捷查询与耗时
 

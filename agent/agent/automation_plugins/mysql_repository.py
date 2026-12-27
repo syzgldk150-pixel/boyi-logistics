@@ -746,7 +746,8 @@ class MySQLAutomationPluginRepositoryAdapter(AutomationPluginRepositoryPort):
                          or project.get("plugin_version") == version.version)):
                 prepared = self._prepare_optional_console_upgrade(
                     uow, automation_id, version, contract, project, config,
-                    compiled_after=compiled_after, actor_id=actor_id, actor_role=actor_role,
+                    compiled_after=compiled_after, restoring_history=restoring_history,
+                    actor_id=actor_id, actor_role=actor_role,
                     request_id=request_id, expected_current_version=expected_current_version,
                     expected_record_version=expected_record_version,
                 )
@@ -843,10 +844,10 @@ class MySQLAutomationPluginRepositoryAdapter(AutomationPluginRepositoryPort):
     def _prepare_optional_console_upgrade(
         self, uow: Any, automation_id: str, version: PluginVersionRecord,
         contract: Any, project: Mapping[str, Any], config: Mapping[str, Any], *,
-        compiled_after: Mapping[str, Any], actor_id: str, actor_role: str,
+        compiled_after: Mapping[str, Any], restoring_history: bool, actor_id: str, actor_role: str,
         request_id: str, expected_current_version: str, expected_record_version: int,
     ) -> tuple[str, int] | None:
-        """Prepare only additive optional Console inputs in the upgrade UoW."""
+        """Prepare optional Console inputs and read-only Feishu mirrors in the upgrade UoW."""
         previous_row = uow.automation_plugins.get_version(version.plugin_id, expected_current_version)
         if previous_row is None:
             raise PluginConflictError("installed upgrade source is unavailable")
@@ -860,7 +861,9 @@ class MySQLAutomationPluginRepositoryAdapter(AutomationPluginRepositoryPort):
         target_witness = _configuration_contract_witness(contract, runtime_model=version.runtime_model)
         # A completed ordinary upgrade has no migration to replay.
         try:
-            additions = optional_console_input_additions(previous_witness, target_witness)
+            additions = optional_console_input_additions(
+                previous_witness, target_witness, restoring_history=restoring_history,
+            )
         except ValueError:
             if compiled_after == config["compiled_invocations_json"]:
                 return None
@@ -880,6 +883,7 @@ class MySQLAutomationPluginRepositoryAdapter(AutomationPluginRepositoryPort):
         }
         validate_optional_console_upgrade_configuration(
             previous_witness, target_witness, {**config, "compiled_invocations_json": old_compiled}, request,
+            restoring_history=restoring_history,
         )
         prepare_request = str(uuid.uuid5(uuid.UUID(request_id), "optional-console-upgrade-configuration"))
         # The normal stage idempotency check still verifies the original UUID,

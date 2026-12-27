@@ -264,10 +264,14 @@ def test_optional_console_preparation_rejects_saved_or_compiled_change(drift):
 
 
 @MYSQL
-@pytest.mark.parametrize("tamper", ["previous_witness", "target_witness", "target_digest", "actor"])
+@pytest.mark.parametrize("tamper", ["previous_witness", "target_witness", "target_digest", "actor", "no_history"])
 def test_shared_preparation_rejects_forged_upgrade_proof(database, tamper):  # noqa: F811
     adapter, old, target = _seed(database)
     before = _rows(database)
+    if tamper == "no_history":
+        payload = copy.deepcopy(target.manifest)
+        payload["version"] = "0.9.0"
+        target = _version(payload, "4")
     previous, witness = _witness(old), _witness(target)
     identity = {"from_version": old.version, "to_version": target.version, "package_sha256": target.package_sha256}
     if tamper == "previous_witness":
@@ -292,3 +296,55 @@ def test_shared_preparation_rejects_forged_upgrade_proof(database, tamper):  # n
     assert _rows(database) == before
     with database.repository.unit_of_work() as uow:
         assert uow.automation_plugins.get_version(target.plugin_id, target.version) is None
+
+
+@pytest.mark.parametrize("drift", [
+    None, "required", "unpaired", "different_type", "other_service", "other_operation", "old_resolver",
+    "different_policy", "write", "high_risk", "broker_write", "fixed_argument", "non_chat",
+])
+def test_feishu_addition_must_mirror_existing_readonly_console(drift):
+    path = Path(__file__).resolve().parents[1] / "agent/service_v2_plugins/quote_prices_v2/manifest.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    before = _witness(_version(payload, "1"))
+    for kind in ("console", "feishu"):
+        payload["contributes"][kind][0]["input_schema"]["properties"]["route_hint"] = {"type": "string"}
+    after = _witness(_version(payload, "2"))
+    console, command = (after["invocation_contracts"][source] for source in ("quote", "command"))
+    if drift is None:
+        expected = {"quote": frozenset(["route_hint"]), "command": frozenset(["route_hint"])}
+        assert optional_console_input_additions(before, after) == expected
+        with pytest.raises(ValueError):
+            optional_console_input_additions(after, before)
+        assert optional_console_input_additions(after, before, restoring_history=True) == expected
+        return
+    if drift == "required":
+        command["input_schema"]["required"].append("route_hint")
+    elif drift == "unpaired":
+        after["invocation_contracts"]["quote"] = before["invocation_contracts"]["quote"]
+    elif drift == "different_type":
+        console["input_schema"]["properties"]["route_hint"]["type"] = "integer"
+    elif drift == "old_resolver":
+        command["dynamic_resolvers"]["weight"] = "changed"
+    elif drift == "fixed_argument":
+        command["argument_template"]["route_hint"] = "fixed"
+    else:
+        # Both immutable versions have the same target and governance per source.
+        # These cases must fail specifically because the added inputs are not safe peers.
+        for witness in (before, after):
+            c, f = (witness["invocation_contracts"][source] for source in ("quote", "command"))
+            if drift in {"other_service", "other_operation"}:
+                f[drift.removeprefix("other_")] = "different"
+            elif drift == "different_policy":
+                f["governance"]["retry"]["max_attempts"] = 1
+            elif drift == "non_chat":
+                f["contribution_kind"] = "scheduler"
+            else:
+                for entry in (c, f):
+                    if drift == "write":
+                        entry["effect"] = entry["governance"]["effect"] = "write"
+                    elif drift == "high_risk":
+                        entry["governance"]["risk_level"] = "high"
+                    else:
+                        entry["governance"]["broker_effect"] = "write"
+    with pytest.raises(ValueError):
+        optional_console_input_additions(before, after)

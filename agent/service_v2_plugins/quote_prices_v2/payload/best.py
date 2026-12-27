@@ -192,7 +192,36 @@ def _site_exception_notices(rows):
     return notices
 
 
-def _address(client, request, site, product_id, service_id, basic_service, details, notices):
+def _special_area(related, basic_service, selected, notice):
+    # The V5 page binds the matched row and dispatchDetailType, never a fee.
+    areas = _rows(related.get("specialAreaList"), "特殊区域")
+    if not areas:
+        if selected and selected.startswith(f"{basic_service}."):
+            raise QuoteError("百世原先选择的特殊区域已消失，请重新查询")
+        notice["scope"] = "ticket"
+        return {}
+    matches = [row for row in areas if row.get("isMatchUp") is True]
+    if len(matches) != 1 or any(type(row.get("isMatchUp")) is not bool for row in areas):
+        raise QuoteError("百世特殊区域未唯一匹配，请核对原站地址和服务")
+    area = matches[0]
+    if type(area.get("id")) is not int or area["id"] <= 0:
+        raise QuoteError("百世该地址涉及特殊区域，需在原站选择服务后报价")
+    codes = area.get("selectDispatchDetailTypes")
+    if (not isinstance(codes, list) or not codes or any(not isinstance(k, str) or k not in _SPECIAL_SERVICES for k in codes)
+            or len(set(codes)) != len(codes)):
+        raise QuoteError("百世特殊区域的服务方式不完整，请核对原站")
+    options = {f"{basic_service}.{area['id']}.{k}": k for k in codes}
+    notice.update(scope="ticket", choices=[{"value": key, "label": _SPECIAL_SERVICES[code]}
+                                           for key, code in options.items()])
+    if selected not in options:
+        raise QuoteError("百世该地址涉及特殊区域，请选择本次服务方式后重新报价")
+    notice["selected"] = selected
+    allowed = ("id", "specialAreaId", "specialAreaName", "standardAddress", "selectDispatchDetailTypes",
+               "cpDispatchType", "chargesMode", "chargesStandard", "remark", "isMatchUp", "effectDate", "expireDate")
+    return {"specialAreaVo": {**{k: area[k] for k in allowed if k in area}, "dispatchDetailType": options[selected]}}
+
+
+def _address(client, request, site, product_id, service_id, basic_service, details, notices, notice):
     response = _request(client, "best_address", {
         "address": request["address"], "addressAIType": "TEXT", "parseType": "DEFAULT",
         "sendSiteId": site, "networkProductId": product_id, "networkServiceId": str(service_id),
@@ -204,8 +233,13 @@ def _address(client, request, site, product_id, service_id, basic_service, detai
     if related.get("isBlindArea") is not False:
         raise QuoteError("百世地址处于盲区或覆盖状态不明确")
     notices.extend(_site_exception_notices(_rows(related.get("siteExceptionInterceptionVoList"), "站点异常")))
-    if _rows(related.get("specialAreaList"), "特殊区域"):
-        raise QuoteError("百世该地址涉及特殊区域，需在原站选择服务后报价")
+    notice.update(
+        scope="unverified", site=_display((related.get("parseSiteVo") or {}).get("name")),
+        lines=[s for s in details if s.startswith(("特殊区域", "乡镇费用标准", "服务备注"))
+               and s != "特殊区域：未匹配到特殊区域"],
+    )
+    notice["site_details"] = [s for s in details if s not in notice["lines"]]
+    extra = _special_area(related, basic_service, request.get("best_service"), notice)
     special = _object(related.get("specialServiceVo"), "派送覆盖规则")
     special_name = _text(related, "specialServiceName")
     if special_name != "正常派送" and not (special_name == "站点自提" and basic_service == 2):
@@ -223,7 +257,7 @@ def _address(client, request, site, product_id, service_id, basic_service, detai
         raise QuoteError("百世地址匹配站点与路线不一致")
     return {
         "acceptCanton": canton, "acceptAddressDetail": detail, "acceptAddress": "".join(region) + detail,
-        "townId": _id(related.get("parseTownVo"), "id"), "dispSiteId": destination,
+        "townId": _id(related.get("parseTownVo"), "id"), "dispSiteId": destination, **extra,
     }, _display(related.get("parseSiteVo", {}).get("name"))
 
 
@@ -251,12 +285,12 @@ def _fee_sum(rows):
     return format(total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
 
 
-def _mode(client, request, site, product, services, basic_service, sequence, details, notices):
+def _mode(client, request, site, product, services, basic_service, sequence, details, notices, notice):
     service = _one([item for item in services if str(item.get("oldServiceId")) == str(basic_service)], "送货方式")
     if service.get("networkServiceType") != "BASIC_SERVICE":
         raise QuoteError("百世送货方式不是基础服务")
     product_id, service_id = _id(product, "id"), _id(service, "networkServiceId")
-    address, site_name = _address(client, request, site, product_id, service_id, basic_service, details, notices)
+    address, site_name = _address(client, request, site, product_id, service_id, basic_service, details, notices, notice)
     allowed = _request(client, "best_services", {
         "networkProductId": product_id, "siteId": address["dispSiteId"], "linkCode": "DISPATCH",
     }).get("voList")
@@ -299,25 +333,31 @@ def quote(client, request):
     site = _site(client)
     product, services = _product(client, site)
     quotes, warnings, insured_values, detail_groups, destinations, notices = [], [], [], [], [], []
+    delivery_notices = {}
     for sequence, basic_service in enumerate((1, 2), start=1):
+        mode = "派送" if basic_service == 1 else "自提"
+        notice = {}
         details = []
         try:
             result, insured, destination = _mode(client, request, site, product, services, basic_service, sequence,
-                                                 details, notices)
+                                                 details, notices, notice)
             quotes.append(result)
             insured_values.append(insured)
             destinations.append((destination, result.get("site_name")))
         except QuoteError as exc:
             warnings.append(f"{'派送' if basic_service == 1 else '站点自提'}：{exc}")
+        if notice:
+            delivery_notices[mode] = notice
         if details:
             detail_groups.append(("派送" if basic_service == 1 else "自提", details))
     details = _mode_details(detail_groups)
     if not quotes:
-        raise QuoteError("；".join(warnings), details=details)
+        raise QuoteError("；".join(warnings), details=details, delivery_notices=delivery_notices)
     declared = "、".join(dict.fromkeys(insured_values))
     warnings.insert(0, f"按现付、普通保价测算，本次采用平台最低保价{declared}元；上楼、进仓等附加服务须另行核实")
     # The site-exception notice leads the details, so the reply shows it right under the prices.
     result = {"quotes": quotes, "warnings": warnings, "details": list(dict.fromkeys(notices)) + details}
+    result["delivery_notices"] = delivery_notices
     if len(destinations) == 2 and len(set(destinations)) == 1 and destinations[0][1]:
         result["site_name"] = destinations[0][1]
     return result

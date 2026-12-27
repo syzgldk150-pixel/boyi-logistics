@@ -2,7 +2,7 @@
 {% block title %}专线运单管理 | {{ app_title }}{% endblock %}
 {% block breadcrumb %}专线运单管理{% endblock %}
 {% block subtitle %}长沙专线 · 运单与分流{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/line_waybills.css?v=20261213-1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/line_waybills.css?v=20261227-1">{% endblock %}
 {% block page_actions %}
 <button type="button" class="ghost-btn" data-lw="daily"><i data-feather="calendar"></i>每日汇总</button>
 {% if can_edit %}
@@ -122,7 +122,7 @@
 {% block scripts %}
 {% if can_edit %}
 {% if scanbot %}<script src="/static/vendor/scanbot/ScanbotSDK.min.js?v=10.0.0"></script>{% endif %}
-<script src="/static/line_camera.js?v=20261213-2"></script>
+<script src="/static/line_camera.js?v=20261227-3"></script>
 <script src="/static/line_scan.js?v=20261213-1"></script>
 {% endif %}
 <script src="/static/line_waybills.js?v=20261213-books8"></script>

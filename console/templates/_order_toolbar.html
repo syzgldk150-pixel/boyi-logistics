@@ -1,0 +1,54 @@
+<div class="order-tools" aria-label="平台开单工具" role="group">
+  <button type="button" class="ghost-btn order-btn" data-order-command="camera" aria-controls="order-scanner" aria-expanded="false">
+    <i data-feather="camera"></i> <span>手机扫描</span>
+  </button>
+  <button type="button" class="ghost-btn order-btn" data-order-command="image">
+    <i data-feather="image"></i> 识别开单图片
+  </button>
+  <input type="file" data-order-image accept="image/png,image/jpeg,image/webp" hidden aria-label="开单图片">
+  <button type="button" class="ghost-btn order-btn" data-order-command="save"><i data-feather="save"></i> 暂存开单</button>
+  <button type="button" class="ghost-btn order-btn" data-order-command="recent"><i data-feather="clock"></i> 开单记录</button>
+  <button type="button" class="ghost-btn order-btn order-jump-mobile" data-order-command="jump"><i data-feather="list"></i> 查看报价</button>
+  <button type="button" class="ghost-btn order-btn" data-order-command="next" hidden><i data-feather="plus"></i> 新开一票</button>
+  <button type="button" class="ghost-btn order-btn order-engine" data-order-command="settings">
+    <i data-feather="settings"></i> <span data-order-engine-label>识别设置</span>
+  </button>
+</div>
+<div class="order-flash" data-order-flash role="status" hidden></div>
+<div class="order-review" data-order-review hidden>
+  <span role="status" data-order-review-summary></span>
+  <button type="button" class="ghost-btn order-btn" data-order-review-next>核对下一项</button>
+</div>
+<dialog class="order-dialog" data-order-history aria-labelledby="order-history-title">
+  <div class="order-row order-dialog-head">
+    <h2 id="order-history-title">最近开单</h2>
+    <button type="button" aria-label="关闭记录" class="ghost-btn order-btn" data-order-close><i data-feather="x"></i></button>
+  </div>
+  <div class="order-dialog-body">
+    <p class="order-note">只列出本人在后台和飞书私聊中办理的最近 20 票。</p>
+    <div data-order-history-body class="order-history-body" role="status"></div>
+  </div>
+</dialog>
+<dialog class="order-dialog" data-order-settings aria-labelledby="order-settings-title">
+  <div class="order-row order-dialog-head">
+    <h2 id="order-settings-title">开单图片识别</h2>
+    <button type="button" aria-label="关闭设置" class="ghost-btn order-btn" data-order-close><i data-feather="x"></i></button>
+  </div>
+  <div class="order-dialog-body">
+    <p class="order-note">适用于后台开单和飞书「转为开单」。变更仅对下一次识别生效。</p>
+    <div data-order-engines role="status"></div>
+    <section data-order-benchmark hidden>
+      <h3>同图对比</h3>
+      <p class="order-note">选择一份核对清单和对应的脱敏图片，逐张交给两个已配置的引擎。评测不改动运单。</p>
+      <button class="ghost-btn order-btn" type="button" data-order-example>下载核对清单示例</button>
+      <label class="order-file">核对清单和图片<input type="file" data-order-samples multiple accept=".json,image/png,image/jpeg,image/webp"></label>
+      <label class="order-consent"><input type="checkbox" data-order-consent> 已核对字段并获准向两套引擎提交脱敏图片</label>
+      <div class="order-benchmark-buttons">
+        <button class="primary-btn order-btn" type="button" data-order-run disabled>开始对比</button>
+        <button class="ghost-btn order-btn" type="button" data-order-export hidden>下载评测结果</button>
+      </div>
+      <div class="order-benchmark-progress" data-order-benchmark-progress role="status"></div>
+      <div data-order-report></div>
+    </section>
+  </div>
+</dialog>

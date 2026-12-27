@@ -1,0 +1,471 @@
+"""Offline Chromium. The real entry template talks only to a deterministic order fixture."""
+from __future__ import annotations
+
+import base64
+from contextlib import contextmanager
+from io import BytesIO
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+from PIL import Image
+import pytest
+
+from console.app import LocalDocFlowApp
+from console.database import MANUAL_PAYMENT_METHODS
+from console.tests import test_manual_waybill as manual
+
+ROOT = Path(__file__).resolve().parents[1]
+PAGE = "https://console.test/ocr/boyi/frame"
+ORDER = "https://console.test/waybills/order"
+INPUT = {"receiver_name": "示例乙", "receiver_phone": "13800000000", "receiver_address": "示例市高新区样本路12号",
+         "sender_name": "测试甲", "sender_phone": "13900000000", "sender_address": "测试市样本街8号",
+         "goods_name_lines": "配件", "quantity_lines": "2", "package_type_lines": "纸箱",
+         "weight_kg": "30", "volume_m3": "0.12"}
+
+
+def template():
+    cls = manual.ManualWaybillTemplateTests
+    cls.setUpClass()
+    return cls.env.get_template("document.html").render(
+        app_title="博益物流", document=None, fields=[], pending_docs=[], counts={}, queue_snapshot={},
+        auto_refresh=False, ocr_mode=False, yunda_mode=False, ronghui_mode=False, boyi_frame_mode=True,
+        message="", message_kind="info", original_url="", processed_url="", preprocess_info={},
+        preprocess_quality={}, raw_ocr={}, available_templates=[], active_template_name="test_template",
+        document_template_name="test_template", settings={}, writers=[], document_writer_id="",
+        manual_amap_config={}, manual_amap_sdk_should_load=False, manual_preview_waybill_no="BY00001",
+        manual_payment_methods=MANUAL_PAYMENT_METHODS,
+    )
+
+
+def image_bytes():
+    stream = BytesIO()
+    Image.new("RGB", (12, 10), "white").save(stream, "PNG")
+    return stream.getvalue()
+
+
+class Provider:
+    def __init__(self):
+        self.calls = []
+        self.key = str(uuid4())
+        self.view = {}
+        self.missing_contract = False
+        self.changed = False
+        self.engine = "qwen"
+        self.held = None
+        self.delay = ""
+
+    def offers(self, service=False):
+        providers = []
+        for key, name, price in (("ronghui", "融辉", "45.00"), ("yunda", "韵达", "0"), ("best", "百世", "32.10")):
+            pending = key == "best" and not service
+            site = name + "示例站"
+            offer = {"id": uuid4().hex, "platform": key, "delivery": "派送", "product": "快运",
+                     "label": "标准快运", "service_name": "厂区送货" if service and key == "best" else "",
+                     "site": site, "amount": price, "surcharges": ["按票另收，具体以现场为准"] if key == "yunda" else []}
+            notice = {"scope": "ticket" if key != "ronghui" else "site", "site": site,
+                      "lines": ["新增加收条件"] if self.changed and key == "yunda" else offer["surcharges"],
+                      "choices": [{"label": "厂区送货", "value": "1.2026.DISP"}] if key == "best" else [],
+                      "selected": "1.2026.DISP" if service and key == "best" else "",
+                      "site_details": ["派送范围  示例区工业园"] if key == "ronghui" else []}
+            providers.append({"platform": key, "name": name, "offers": [] if pending else [offer],
+                              "notices": {"派送": notice}, "details": ["电话：无数据", "特殊区域：<img src=x onerror=alert(1)>"],
+                              "warnings": [], "error": "请选择厂区服务" if pending else ""})
+        return providers
+
+    def respond(self, params):
+        op = params["action"]
+        self.calls.append(params)
+        if op in {"settings", "switch"}:
+            self.engine = params.get("engine", self.engine)
+            return {"admin": True, "engine": self.engine, "engines": [
+                {"engine": k, "model": m, "configured": True}
+                for k, m in (("qwen", "qwen-vl-ocr"), ("paddle", "PaddleOCR-VL-1.8"))]}
+        if op == "compare":
+            assert params["approved_sample"] is True and base64.b64decode(params["image"]) == image_bytes()
+            return {"group": params["group"], "split": params["split"], "pair": {}}
+        if op == "report":
+            return {"results": [{"group": "printed", "split": "development", "model": "测试模型", "samples": 1,
+                                 "usable": 1, "failed": 0, "swapped": 0, "mean_changes": 0, "median_ms": 5, "p95_ms": 5},
+                                {"group": "printed", "split": "development", "model": "未配置的模型",
+                                 "samples": 1, "attempted": 0}]}
+        if op == "list":
+            return {"items": [{"id": self.key, "recipient": "示例乙", "goods": "配件", "number": "",
+                               "phase": self.view.get("phase", "draft")}]}
+        if op == "start":
+            self.view = {"version": 1, "id": self.key, "kind": "order", "phase": "draft", "editable": True,
+                         "fields": params["fields"], "message": "", "selected": "", "missing": []}
+            return self.view
+        assert params["id"] == self.key
+        if op == "status":
+            return self.view
+        assert params["version"] == self.view["version"]
+        self.view.update(version=params["version"] + 1, changed=False, message="")
+        if op == "save":
+            self.view.update(fields=params["fields"], phase="draft", providers=[], selected="")
+        elif op in {"quote", "service", "confirm"}:
+            if op == "service":
+                assert params["choice"] == "1.2026.DISP"
+            self.changed = op == "confirm"
+            self.view.update(fields=params.get("fields", self.view["fields"]), phase="quoted",
+                             providers=self.offers(op == "service"), selected="", changed=self.changed,
+                             message="加收提示发生变化，请重新选择。" if self.changed else "")
+        elif op == "select":
+            self.view.update(phase="selected", selected=params["offer"], can_confirm=not self.missing_contract,
+                             blocked="承运商正式开单尚未核实。" if self.missing_contract else "")
+        elif op == "recognize":
+            self.view.update(phase="draft", fields={**INPUT, **self.view["fields"]},
+                             recognition={"status": "done", "engine": "qwen",
+                                          "suggested": sorted(set(INPUT) - set(self.view["fields"])),
+                                          "uncertain": ["destination_site"]}, message="识别建议请核对。")
+        else:
+            raise AssertionError(op)
+        return self.view
+
+
+@contextmanager
+def browser_page(width=1440, height=900, *, camera=None):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+    html = template()
+    provider = Provider()
+    errors = []
+
+    def serve(route):
+        url = route.request.url
+        if camera is not None and camera.serve(route):
+            return
+        if url == PAGE:
+            route.fulfill(body=html, content_type="text/html")
+        elif url == ORDER:
+            assert route.request.method == "POST"
+            assert UUID(route.request.headers["x-browser-request-uuid"]).version == 4
+            payload = route.request.post_data_json
+            body = {"ok": True, "data": provider.respond(payload)}
+            if payload["action"] == provider.delay:
+                provider.held = (route, json.dumps(body))
+                provider.delay = ""
+                return
+            route.fulfill(json=body)
+        elif url.startswith("https://console.test/static/"):
+            path = ROOT / "static" / url.split("/static/", 1)[1].split("?", 1)[0]
+            if path.is_file() and path.resolve().is_relative_to((ROOT / "static").resolve()):
+                route.fulfill(path=str(path))
+            else:
+                route.abort()
+        else:
+            if route.request.method == "POST":
+                errors.append("unexpected external write")
+            route.abort()
+
+    with sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Chromium is required for order page tests")
+        with playwright.chromium.launch() as browser:
+            context = browser.new_context(viewport={"width": width, "height": height})
+            context.route("**/*", serve)
+            if camera is not None:
+                camera.context = context
+            page = context.new_page()
+            page.set_default_timeout(6000)
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(PAGE)
+            page.locator("[data-quote-panel][data-mounted]").wait_for()
+            try:
+                yield page, provider
+                assert not errors, errors
+            finally:
+                page.close()
+
+
+def enter(page):
+    for key, value in INPUT.items():
+        page.locator("#field_" + key).fill(value)
+
+
+def test_actual_page_automatically_requotes_and_never_updates_customer_money():
+    with browser_page() as (page, provider):
+        page.locator("#field_freight_fee").fill("98.51")
+        enter(page)
+        page.locator('[data-carrier="best"]').wait_for()
+        assert [p["action"] for p in provider.calls] == ["start", "quote"]
+        assert not any("freight_fee" in str(p) or "transfer_fee" in str(p) for p in provider.calls)
+        assert page.locator("[data-order-results] img").count() == 0
+        assert page.get_by_text("电话：无数据", exact=True).count() == 3
+        assert "特殊区域：<img" in page.locator("[data-order-results]").inner_text()
+        page.locator('[data-carrier="best"] button').click()
+        page.locator('[data-carrier="best"] .order-price').wait_for()
+        assert page.locator('[data-carrier="yunda"] .order-price').text_content() == "¥0"
+        page.locator('[data-carrier="yunda"] button').click()
+        page.locator(".order-confirm").click()
+        page.get_by_text("加收提示发生变化，请重新选择。", exact=True).wait_for()
+        assert page.locator(".order-confirm").count() == 0
+        assert page.locator("#field_freight_fee").input_value() == "98.51"
+        assert page.url == PAGE and [p["action"] for p in provider.calls].count("confirm") == 1
+        provider.missing_contract = True
+        page.locator('[data-carrier="ronghui"] button').click()
+        page.locator(".order-confirm").wait_for()
+        assert page.locator(".order-confirm").is_disabled()
+        page.locator("#field_weight_kg").fill("45")
+        assert not page.locator(".order-confirm").count()
+        page.locator('[data-carrier="yunda"]').wait_for()
+        assert provider.calls[-1]["fields"]["weight_kg"] == "45"
+
+
+def test_later_input_disables_old_quote_and_requeries_without_erasing_fields():
+    with browser_page() as (page, provider):
+        provider.delay = "quote"
+        with page.expect_request(lambda r: r.url == ORDER and r.post_data_json["action"] == "quote"):
+            enter(page)
+        page.get_by_text("正在查询三家系统价…", exact=True).wait_for()
+        assert provider.held
+        page.locator("#field_volume_m3").fill("0.5")
+        route, body = provider.held
+        route.fulfill(body=body, content_type="application/json")
+        page.locator('[data-carrier="yunda"]').wait_for()
+        assert page.locator("#field_volume_m3").input_value() == "0.5"
+        assert [r["fields"]["volume_m3"] for r in provider.calls if r["action"] == "quote"] == ["0.12", "0.5"]
+
+
+def test_mobile_photo_draft_history_and_local_isolated_evaluation():
+    with browser_page(390, 844) as (page, provider):
+        page.locator("#field_receiver_name").fill("已核对姓名")
+        page.locator("[data-order-image]").set_input_files(
+            {"name": "one.png", "mimeType": "image/png", "buffer": image_bytes()})
+        page.locator('[data-carrier="yunda"]').wait_for()
+        assert page.locator("#field_receiver_name").input_value() == "已核对姓名"
+        assert page.locator("#field_weight_kg").input_value() == INPUT["weight_kg"]
+        page.locator('[data-order-command="jump"]').click()
+        assert page.locator("#order-panel-title").bounding_box()["y"] < 60
+        for w, h in ((320, 740), (667, 375), (720, 450), (1440, 900)):
+            page.set_viewport_size({"width": w, "height": h})
+            assert page.evaluate("""() => ['.manual-workbench','.manual-side','.order-panel'].every(
+                s => document.querySelector(s).scrollWidth <= document.querySelector(s).clientWidth + 1)""")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.locator('[data-order-command="recent"]').click()
+        page.locator(".order-history-item").click()
+        page.locator('[data-order-command="settings"]').click()
+        page.locator("[data-order-benchmark]").wait_for()
+        cases = [{"file": "sample.png", "group": "printed", "split": "development",
+                  "fields": {"receiver_name": "示例乙"}}]
+        page.locator("[data-order-samples]").set_input_files([
+            {"name": "sample.png", "mimeType": "image/png", "buffer": image_bytes()},
+            {"name": "sample.json", "mimeType": "application/json", "buffer": json.dumps(cases).encode()}])
+        assert page.locator("[data-order-run]").is_disabled()
+        page.locator("[data-order-consent]").check()
+        page.locator("[data-order-run]").click()
+        page.locator(".order-report-item").first.wait_for()
+        assert "整票免修改 1/1" in page.locator(".order-report-item").first.inner_text()
+        assert "未取得实测成绩" in page.locator(".order-report-item").last.inner_text()
+        assert "undefined" not in page.locator("[data-order-report]").inner_text()
+        page.locator("[data-order-consent]").check()
+        page.locator("[data-order-samples]").set_input_files([])
+        assert page.locator("[data-order-run]").is_disabled()
+        assert not page.locator("[data-order-consent]").is_checked()
+        assert not page.locator(".order-report-item").count()
+        assert [r["action"] for r in provider.calls][-2:] == ["compare", "report"]
+        assert provider.engine == "qwen"
+        assert page.locator("#field_receiver_name").input_value() == "已核对姓名"
+        assert not page.evaluate("Object.values(localStorage).some(v => v.includes('已核对姓名'))")
+
+
+def test_switch_dialog_holds_queued_save_and_only_resumes_it_on_cancel():
+    with browser_page() as (page, provider):
+        name = page.locator("#field_sender_name")
+        name.fill("第一票")
+        page.locator("[data-order-command=save]").click()
+        next_ticket = page.locator("[data-order-command=next]")
+        next_ticket.wait_for()
+        saved = [r for r in provider.calls if r["action"] == "save"]
+        name.fill("继续修改")
+        next_ticket.click()
+        page.locator("[data-bf-cancel]").wait_for()
+        page.wait_for_timeout(1150)
+        assert [r for r in provider.calls if r["action"] == "save"] == saved
+        with page.expect_response(lambda r: r.url == ORDER and r.request.post_data_json["action"] == "save"):
+            page.keyboard.press("Escape")
+        assert name.input_value() == "继续修改"
+        assert provider.view["fields"]["sender_name"] == "继续修改"
+        name.fill("待丢弃")
+        next_ticket.click()
+        page.locator("[data-bf-ok]").wait_for()
+        page.wait_for_timeout(1150)
+        page.locator("[data-bf-ok]").click()
+        page.locator("#field_sender_name:focus").wait_for()
+        page.wait_for_timeout(1000)
+        assert not name.input_value()
+        assert next_ticket.is_hidden()
+        assert provider.view["fields"]["sender_name"] == "继续修改"
+        assert len([r for r in provider.calls if r["action"] == "save"]) == len(saved) + 1
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (320, 740), (720, 450)])
+def test_next_ticket_keeps_operator_print_preference_and_reinitializes_date_and_contact_context(width, height):
+    with browser_page(width, height) as (page, provider):
+        date = page.locator("#field_open_date")
+        assert date.input_value()
+        page.locator("[name=auto_print]").uncheck()
+        date.evaluate("el => { el.value = '2020-05-12'; }")
+        page.locator("[data-quick-parse-input]").fill("合成收件人 13800000000 湖南省邵阳市双清区虚构路1号")
+        page.locator("[data-quick-parse-apply]").click()
+        note = page.locator("[data-quick-parse-note]")
+        assert "合成收件人" in note.inner_text()
+        page.locator("[data-order-command=save]").click()
+        page.locator("[data-order-command=next]").click()
+        page.locator("[data-bf-ok]").press("Enter")
+        page.locator("#field_sender_name:focus").wait_for()
+        today = page.evaluate("""() => {
+            const d = new Date();
+            return [d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
+        }""")
+        assert date.input_value() == today
+        assert not page.locator("[name=auto_print]").is_checked()
+        assert note.is_hidden() and not note.text_content()
+        assert not page.locator("#field_receiver_name").input_value()
+        assert not page.locator("#field_receiver_phone").input_value()
+        assert not page.locator("#field_receiver_address").input_value()
+        assert page.locator("#field_sender_name:focus").count() == 1
+        # Keyboard navigation must leave the whole field above the sticky action bar.
+        seen = set()
+        for _ in range(page.locator(".manual-scroll :is(input, textarea, select, button)").count()):
+            field = page.locator(".manual-scroll :focus")
+            if not field.count():
+                break
+            key = field.get_attribute("id")
+            seen.add(key)
+            assert field.evaluate("""field => {
+                const r = field.getBoundingClientRect();
+                return document.documentElement.scrollHeight <= innerHeight + 1 &&
+                    [r.top + 3, r.top + r.height / 2, r.bottom - 3].every(y =>
+                        field.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+            }"""), key
+            page.keyboard.press("Tab")
+        assert {"field_receiver_phone", "field_receiver_address", "field_freight_fee"} <= seen
+        assert not any(p["action"] in {"select", "confirm"} for p in provider.calls)
+
+
+def test_keyboard_close_rejects_out_of_order_settings_and_record_responses():
+    with browser_page() as (page, provider):
+        settings = page.locator('[data-order-command="settings"]')
+        provider.delay = "settings"
+        with page.expect_request(lambda r: r.url == ORDER and r.post_data_json["action"] == "settings"):
+            settings.press("Enter")
+        page.get_by_text("正在读取当前引擎…").wait_for()
+        page.keyboard.press("Escape")
+        page.locator("[data-order-settings]").wait_for(state="hidden")
+        assert settings.evaluate("el => document.activeElement === el")
+        provider.engine = "paddle"
+        settings.press("Enter")
+        current = page.locator(".order-engine-row").filter(has_text="当前引擎")
+        current.wait_for()
+        assert "PaddleOCR" in current.inner_text()
+        route, body = provider.held
+        route.fulfill(body=body, content_type="application/json")
+        page.wait_for_load_state("networkidle")
+        assert "PaddleOCR" in current.inner_text()
+        page.keyboard.press("Escape")
+        page.locator("[data-order-settings]").wait_for(state="hidden")
+        provider.view = {"version": 4, "id": provider.key, "kind": "order", "phase": "draft",
+                         "editable": True, "fields": INPUT, "message": "", "selected": "", "missing": []}
+        recent = page.locator('[data-order-command="recent"]')
+        recent.press("Enter")
+        provider.delay = "status"
+        with page.expect_request(lambda r: r.url == ORDER and r.post_data_json["action"] == "status"):
+            page.locator(".order-history-item").press("Enter")
+        page.keyboard.press("Escape")
+        page.locator("[data-order-history]").wait_for(state="hidden")
+        route, body = provider.held
+        route.fulfill(body=body, content_type="application/json")
+        page.wait_for_function("!document.querySelector('[data-order-command=recent]').disabled")
+        assert not page.locator("#field_receiver_name").input_value()
+        assert page.locator('[data-order-command="next"]').is_hidden()
+
+
+@pytest.mark.parametrize("invalid", [{"payment_method": "收件人待定"}, {"volume_m3": "待核对"}])
+def test_incompatible_record_cannot_partially_replace_the_current_form(invalid):
+    with browser_page() as (page, provider):
+        sender = page.locator("#field_sender_name")
+        sender.fill("原票发货人")
+        page.locator('[data-order-command="save"]').click()
+        page.locator('[data-order-command="next"]').wait_for()
+        original = page.locator("#manual-waybill-form").evaluate("f => Array.from(new FormData(f))")
+        provider.view.update(version=2, fields={**INPUT, "delivery_method": "派送", "payment_method": "寄付", **invalid})
+        page.locator('[data-order-command="recent"]').click()
+        page.locator(".order-history-item").click()
+        page.locator("[data-order-history-body] .order-error").wait_for()
+        assert page.locator("#manual-waybill-form").evaluate("f => Array.from(new FormData(f))") == original
+        page.keyboard.press("Escape")
+        provider.view.update(version=3, fields={**INPUT, "delivery_method": "派送", "payment_method": "寄付"})
+        page.locator('[data-order-command="recent"]').click()
+        page.locator(".order-history-item").click()
+        page.locator("[data-order-history]").wait_for(state="hidden")
+        assert sender.input_value() == INPUT["sender_name"]
+        assert page.locator("#field_delivery_method").input_value() == "送货"
+        assert page.locator("#field_payment_method").input_value() == "寄付"
+
+
+def test_payment_review_is_shown_before_selection_and_never_sends_money():
+    with browser_page() as (page, provider):
+        original = provider.respond
+        reason = "本票涉及代收，请人工核对。可询价，不能按普通报价出单。"
+
+        def guarded(params):
+            view = original(params)
+            if params["action"] in {"quote", "select"}:
+                view.update(review_reason=reason, can_confirm=False)
+                if params["action"] == "select":
+                    view.update(blocked=reason)
+            return view
+
+        provider.respond = guarded
+        page.locator("#field_cod_amount").fill("752.31")
+        enter(page)
+        page.get_by_text(reason, exact=True).wait_for()
+        assert provider.calls[-1]["financial_review"] is True
+        page.locator('[data-carrier="yunda"] button').press("Enter")
+        page.locator(".order-confirm").wait_for()
+        assert page.locator(".order-confirm").is_disabled()
+        assert page.get_by_text(reason, exact=True).count() == 1
+        assert all("752.31" not in str(item) and item["action"] != "confirm" for item in provider.calls)
+
+
+def test_order_page_only_uses_trusted_context_and_keeps_unrelated_json_limit():
+    app = object.__new__(LocalDocFlowApp)
+    app.settings = SimpleNamespace(agent_timeout_seconds=3)
+    administrator = {"id": 7, "username": "fixture", "control_plane_role": "admin"}
+    outcomes, calls = [], []
+    app._control_plane_success = lambda _h, status, data: outcomes.append((status, data))
+    app._control_plane_error = lambda _h, status, code, *a, **kw: outcomes.append((status, code))
+    app._require_same_origin_write = lambda h: h.allowed
+
+    def invoke(method, route, **kwargs):
+        calls.append((method, route, kwargs))
+        return {"ok": True, "data": {"engine": "qwen"}}
+
+    def send(payload, *, permit=True, user=administrator, rid=None):
+        body = json.dumps(payload).encode()
+        handler = SimpleNamespace(current_admin_user=user, allowed=permit, rfile=BytesIO(body),
+                                  headers={"X-Browser-Request-UUID": str(uuid4()) if rid is None else rid,
+                                           "Content-Type": "application/json", "Content-Length": str(len(body))})
+        app._handle_waybill_order(handler)
+        return handler
+
+    app._agent_request = invoke
+    send({"action": "settings"}, permit=False)
+    send({"action": "settings"}, user=None)
+    send({"action": "confirm"}, rid="")
+    send({"action": "open", "id": str(uuid4())})
+    send({"action": "convert", "id": str(uuid4())})
+    assert not calls
+    assert [x[0] for x in outcomes] == [403, 400, 400, 400]
+    large = {"action": "recognize", "image": "A" * (300 * 1024)}
+    handler = send(large)
+    assert outcomes[-1][0] == 200
+    method, path, meta = calls.pop()
+    assert (method, path) == ("POST", "/internal/v1/mcp/business/waybill-order")
+    assert meta["console_principal"]["actor_id"] == "7"
+    assert meta["payload"]["params"] == large
+    assert meta["payload"]["request_id"] == handler.headers["X-Browser-Request-UUID"]
+    handler.rfile.seek(0)
+    assert app._read_control_plane_json(handler) is None
+    assert outcomes[-1][0] == 413

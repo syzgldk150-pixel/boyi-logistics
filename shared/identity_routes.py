@@ -151,6 +151,8 @@ def business_permission(operation: str) -> str:
     if operation in {"platform-prepay-bills", "xinxiang-reconciliation",
                      "delivery-bill-settlements", "delivery-bill-balance-types"}:
         return "finance:view"
+    if operation == "waybill-order":
+        return "waybill.write:operate"
     if operation == "platform-waybill-print-log":  # 原站打印次数，与寄件运单写入同级
         return "waybill.write:operate"
     if operation in {"receipts-query", "receipt-attachment-image", "waybill-photos", "platform-waybill-print",

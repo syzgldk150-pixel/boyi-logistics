@@ -146,6 +146,8 @@ async def call_business_tool(operation: str, request: Request):
 
 @router.post("/business/{operation}")
 async def direct_business_call(operation: str, request: Request):
+    if operation == "waybill-order":
+        return JSONResponse(status_code=404, content={"ok": False, "error": "Not found"})
     try:
         body = await request.json()
     except Exception:

@@ -6,6 +6,7 @@ import os
 
 from console.app_support import *  # noqa: F403
 from console.database import normalize_waybill_link, waybill_link_text
+from console.services.business_calls import call_business
 from console.services.waybill_printing import build_waybill_print_data
 from shared.waybill_entry_extensions import (
     WAYBILL_ENTRY_ACTIONS_SLOT,
@@ -995,6 +996,42 @@ class DocumentServiceMixin:
             if time.monotonic() >= deadline:
                 raise ValueError("等待本次报价超时，请在自动化项目中查看这次执行记录。")
             time.sleep(0.5)
+
+    def _handle_waybill_order(self, handler: BaseHTTPRequestHandler) -> None:
+        """Only the active human session can sign the closed MCP order request."""
+        context = self._control_plane_write_context(handler)
+        if context is None:
+            return
+        # Includes a single base64-encoded 8 MiB image when explicitly requested.
+        params = self._read_control_plane_json(handler, max_bytes=12 * 1024 * 1024)
+        if params is None:
+            return
+        action = params.get("action")
+        if (not isinstance(action, str) or action in {"convert", "open"}
+                or ("image" in params and action not in {"recognize", "compare"})):
+            self._control_plane_error(handler, HTTPStatus.BAD_REQUEST, "INVALID_ORDER_REQUEST", "开单操作无效。")
+            return
+        try:
+            result = call_business(self, "waybill-order", params, trusted_context=context,
+                                   request_id=handler.headers.get("X-Browser-Request-UUID", ""),
+                                   timeout_sec=390 if action == "confirm" else 165, write=True)
+        except Exception:
+            result = {"ok": False}
+        if result.get("ok") is True and isinstance(result.get("data"), dict):
+            self._control_plane_success(handler, HTTPStatus.OK, result["data"])
+            return
+        code = result.get("error_code")
+        if code in {"ORDER_ACTION_BLOCKED", "BROWSER_REQUEST_UUID_REQUIRED", "ORDER_UNAVAILABLE"}:
+            status = HTTPStatus.CONFLICT if code == "ORDER_ACTION_BLOCKED" else (
+                HTTPStatus.SERVICE_UNAVAILABLE if code == "ORDER_UNAVAILABLE" else HTTPStatus.BAD_REQUEST)
+            self._control_plane_error(handler, status, code, str(result.get("error") or "请核对开单资料。")[:512])
+            return
+        if result.get("status") in {400, 403, 422}:
+            self._control_plane_error(handler, HTTPStatus(result["status"]), "ORDER_REJECTED",
+                                      "请核对开单资料、会话和录入权限。")
+            return
+        self._control_plane_error(handler, HTTPStatus.BAD_GATEWAY, "ORDER_UNVERIFIED",
+                                  "开单状态暂时无法核实，请刷新原单记录，不要重复提交。")
 
     def _handle_quote_options(self, handler: BaseHTTPRequestHandler) -> None:
         trusted_context = self._control_plane_write_context(handler)

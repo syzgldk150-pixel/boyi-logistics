@@ -65,6 +65,12 @@ def handle_post(app: Any, handler: Any, path: str, _raw_path: str, _query: dict[
     if path == "/tracking/query":
         Post.tracking_query(app, handler)
         return True
+    if path == "/waybills/order-camera":
+        Post.waybill_order_camera(app, handler)
+        return True
+    if path == "/waybills/order":
+        Post.waybill_order(app, handler)
+        return True
     if path == "/waybills/quote-options":
         Post.quote_options(app, handler)
         return True

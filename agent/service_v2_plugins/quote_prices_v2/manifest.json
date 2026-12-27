@@ -88,6 +88,11 @@
             "volume": {
               "type": "number",
               "minimum": 1e-06
+            },
+            "best_service": {
+              "type": "string",
+              "minLength": 5,
+              "maxLength": 64
             }
           },
           "required": [
@@ -123,6 +128,11 @@
             "volume": {
               "type": "number",
               "minimum": 1e-06
+            },
+            "best_service": {
+              "type": "string",
+              "minLength": 5,
+              "maxLength": 64
             }
           },
           "required": [
@@ -136,7 +146,7 @@
     "scheduler": [],
     "webhook": []
   },
-  "description": "输入完整收货地址和重量（公斤），可填写体积（立方米），体积按小数点后两位取数；省略体积时使用0.1立方米。使用项目绑定账号分别查询融辉、韵达、百世本次报价，并保留各平台失败原因。",
+  "description": "输入完整收货地址和重量（公斤），可填写体积（立方米），体积按小数点后两位取数；省略体积时使用0.1立方米。按绑定账号分别查询融辉、韵达、百世，展示平台价、网点、加收原文和失败原因。百世按原站要求选服务后重查。只读试算，不领号或正式开单。",
   "host_api": {
     "maximum_exclusive": "3.0.0",
     "minimum": "2.0.0"
@@ -170,7 +180,7 @@
     "collections": [],
     "kv": false
   },
-  "version": "1.0.12",
+  "version": "1.1.0",
   "http_requests": [
     {
       "name": "ronghui_destination_name",

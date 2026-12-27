@@ -4,20 +4,22 @@ type: 模块文档
 tags: [OCR, 单据录入, Qwen-OCR, 模板配置, MySQL, boyi_waybills]
 related: [../project_overview.md, ../code_navigation_index.md]
 status: active
-updated: 2026-12-20
+updated: 2026-12-27
 ---
 
 # OCR 识别模块概述
 
 ## 当前结论
 
-OCR 的现行运行入口全部位于 `console/`。当前是 `Qwen-OCR 单引擎 + OpenCV 轻预处理 + 后台任务队列 + 人工复核 + MySQL 入库`，没有启用 PaddleOCR、双引擎路由、自动训练或模型热更新。
+原托运单复核队列在 `console/`，使用千问、OpenCV 预处理、后台任务队列和人工复核。只有明确提交复核才按原流程写入运单。
 
-仓库有训练相关表结构和配置占位，但没有训练样本采集器、Paddle provider、训练管线、模型激活流程或准确率看板。当前能力与未实现边界以本页及实际代码为准。
+[统一开单的图片识别和手机扫描](../../../docs/unified_waybill_order.md)使用独立的 `agent/agent/waybill_order/ocr.py`。开单识别默认千问，可选 PaddleOCR-VL-1.8。后台超级管理员可分别配置、切换和同图复测。飞书私聊先走单图询价，转为开单后才提取完整开单资料。识别建议只补草稿空白字段。
+
+仓库有训练相关表结构和配置占位，尚未启用训练样本采集、训练管线或自动模型激活。当前能力与未实现边界以本页及实际代码为准。
 
 ## 已实现能力
 
-- `/ocr` 支持多图/文件夹上传、任务排队和处理状态展示
+- `/ocr?mode=ocr` 支持多图/文件夹上传、任务排队和处理状态展示
 - 原始图片与中间产物保存到 Console 运行目录，不进入源码仓库
 - OpenCV 负责方向纠正、文档区域裁切、轻度增强/降噪和质量检测
 - Qwen-OCR 执行整页识别、分块追问与必要字段定向提取
@@ -48,7 +50,9 @@ OCR 的现行运行入口全部位于 `console/`。当前是 `Qwen-OCR 单引擎
 - `console/services/documents.py`：OCR 页面和复核请求处理
 - `console/app_support.py`：OCR 服务、队列与 `apply_review()` / 手工录单逻辑
 - `console/task_queue.py`：后台任务队列
-- `console/ocr_providers.py`：当前 Qwen-OCR provider
+- `console/ocr_providers.py` 维护托运单复核的千问识别
+- `agent/agent/waybill_order/benchmark.py` 供后台与 `devices/order_ocr/evaluate.py` 共用评测口径
+- `devices/order_ocr/serve.py` 提供可选的本机回环推理服务
 - `console/database.py`：只读写现有 MySQL 结构
 - `console/template_store.py`、`console/config/templates/`：模板管理
 - `console/templates/document.html`：复核页
@@ -57,9 +61,9 @@ OCR 的现行运行入口全部位于 `console/`。当前是 `Qwen-OCR 单引擎
 ## 未实现能力
 
 - 从人工修正自动生成字段裁剪训练样本
-- PaddleOCR provider 与 Qwen/Paddle 双引擎调度
+- 旧托运单批量复核队列切换 Paddle 引擎
 - 本地 GPU 微调、数据集划分、模型版本评估和热加载
-- OCR 准确率趋势、字段准确率和引擎对比看板
+- 基于历史生产单据自动汇总的准确率趋势看板
 - 自动以准确率阈值跳过 Qwen
 
 这些能力在真实实现、迁移、测试和验收完成前必须保持未启用；不得仅凭预留表或配置字段宣称已上线。

@@ -106,6 +106,10 @@ def _context(html):
     if len(codes) != 1:
         raise QuoteError("韵达原页缺少唯一的开单身份")
     form["CreatedByCode"] = _scalar(codes.pop(), "开单身份")
+    # The page can force surcharge rows visible regardless of settlement weight.
+    switches = set(re.findall(
+        r"""\b(?:var|let|const)\s+\$ShowSurchargeSpecialArea\s*=\s*['"]([01])['"]""", html))
+    page.show_surcharge = switches.pop() if len(switches) == 1 else None
     page.thresholds = {}
     for name in ("$BubbleRatio", "$HeavyMinWeight"):
         values = set(re.findall(
@@ -230,7 +234,7 @@ def _match_details(matches):
         if not match:
             continue
         same = next((group for group in groups if (
-            match["code"] and match == group[1]
+            match["code"] and all(match.get(k) == group[1].get(k) for k in ("code", "site_name", "details", "notice"))
         )), None)
         if same is None:
             groups.append(([delivery], match))
@@ -272,6 +276,7 @@ def _address(client, form, request, mode, match):
         and not isinstance(row.get("target_center_code"), bool) else "",
         "site_name": row["target_center"].strip() if isinstance(row.get("target_center"), str) else "",
         "details": _site_details(row),
+        "areas": row.get("SpecialArea"), "threshold": row.get("WeightSurcharge"),
     })
     # Original page (read 2026-11-15): info=2 alerts servicemsg (e.g. Hainan
     # sea-freight goods notice) and still fills the site, so quoting continues and
@@ -325,6 +330,37 @@ def _amount(response, form):
     return _page_number(str(float(total) + float(message)))
 
 
+def _surcharge_notice(match, show_all, measured):
+    """Mirror specialRange + maxWeight visibility, never assess money or exemption."""
+    site_details = [line for line in match["details"] if not line.startswith("特殊区域提示：")]
+    result = {"scope": "unverified", "site": match["site_name"], "site_details": site_details, "lines": []}
+    areas = match["areas"]
+    if areas is None:
+        return result
+    if areas == []:
+        areas = {}
+    if not isinstance(areas, dict):
+        return result
+    lines = []
+    for name, item in areas.items():
+        if not isinstance(item, dict) or str(item.get("charge_type")) not in {"0", "1"}:
+            return result
+        if str(item["charge_type"]) != "1":
+            continue
+        if str(item.get("is_limit_length_weight")) != "1" and show_all != "1":
+            if show_all is None or match["threshold"] in (None, ""):
+                return result
+            try:
+                if measured <= money(match["threshold"]):
+                    continue
+            except QuoteError:
+                return result
+        if not isinstance(name, str) or not name.strip() or not isinstance(item.get("remark"), str):
+            return result
+        lines.append(name + "　" + item["remark"])
+    return {**result, "scope": "ticket", "lines": lines}
+
+
 def _quote_mode(client, page, base, request, delivery, match):
     """The 一口价 quote for one delivery way, and the non-一口价 price as a detail line.
 
@@ -343,11 +379,12 @@ def _quote_mode(client, page, base, request, delivery, match):
     )
     fixed_error = None
     try:
-        amount = _price(client, form, request, gross, heavy=heavy, fixed=True)
+        amount, measured = _price(client, form, request, gross, heavy=heavy, fixed=True)
+        match["delivery_notice"] = _surcharge_notice(match, page.show_surcharge, measured)
     except QuoteError as exc:
         fixed_error = exc
     try:
-        other = f"{_price(client, form, request, gross, heavy=heavy, fixed=False)}元"
+        other = f"{_price(client, form, request, gross, heavy=heavy, fixed=False)[0]}元"
     except QuoteError as exc:
         other = f"无报价（{exc}）"
     other_line = f"韵达{delivery}（非一口价）：{other}"
@@ -399,7 +436,7 @@ def _price(client, base_form, request, gross, *, heavy, fixed):
     if not minimum <= money(form["InsuredAmount"]) <= maximum:
         form["InsuredAmount"] = format(minimum, "f")
     result = client.request("yunda_price", {key: value for key, value in form.items() if key not in LOCAL_ONLY})
-    return _amount(result, form)
+    return _amount(result, form), max(gross, money(weight["data"]))
 
 
 def quote(client, request):
@@ -424,7 +461,8 @@ def quote(client, request):
         details.insert(0, f"韵达按“{address}”查询（原地址缺省份，已按韵达地址解析补全）")
     if not quotes:
         raise QuoteError("；".join(warnings), details=details)
-    result = {"quotes": quotes, "warnings": warnings, "details": details}
+    result = {"quotes": quotes, "warnings": warnings, "details": details,
+              "delivery_notices": {method: m["delivery_notice"] for method, m in matches if "delivery_notice" in m}}
     identities = {(match.get("code"), match.get("site_name")) for _, match in matches}
     if len(identities) == 1:
         code, name = identities.pop()

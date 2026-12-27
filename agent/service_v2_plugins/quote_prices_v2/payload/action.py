@@ -61,6 +61,8 @@ def run(broker, arguments, *, providers=None):
             successes += 1
         except QuoteError as exc:
             data[key] = {"status": "failed", "quotes": [], "error": str(exc)}
+            if exc.delivery_notices and client.refs:
+                data[key]["delivery_notices"] = exc.delivery_notices
             details = exc.details
             if not details and client.refs and isinstance(result, dict):
                 details = result.get("details")

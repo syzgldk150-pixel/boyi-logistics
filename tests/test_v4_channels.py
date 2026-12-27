@@ -55,7 +55,7 @@ def test_sdk_success_ack_follows_durable_ingress_and_error_is_not_acked(inbox):
 
     # Exercise the actual P2 dispatcher and WebSocket response serialization.
     # No network, no lark.Client.start(), no application data.
-    receiver = gateway.Receiver(inbox, connection((12, 12), (12, 12), (12, 12), (12, 12), (12, 13)))
+    receiver = gateway.Receiver(inbox, connection(*([(12, 12)] * 6 + [(12, 13)])))
     handler = gateway.event_handler(lark, receiver)
     cls = gateway.client_type(ws, receiver)
     client = cls.__new__(cls)
@@ -70,7 +70,10 @@ def test_sdk_success_ack_follows_durable_ingress_and_error_is_not_acked(inbox):
 
     client._write_message = capture
 
-    async def receive(event_id, *, menu=False):
+    card_value = {"order_action": "quote", "id": "sample-order", "version": 3}
+    form = {"weight_kg": "20", "volume_m3": "0.5", "receiver_address": "示例市测试路"}
+
+    async def receive(event_id, *, menu=False, card=False):
         frame = ws._new_ping_frame(1)
         frame.method = ws.FrameType.DATA.value
         frame.headers[0].value = ws.MessageType.EVENT.value
@@ -85,6 +88,11 @@ def test_sdk_success_ack_follows_durable_ingress_and_error_is_not_acked(inbox):
                              "chat_id": "example-chat", "content": fields["raw_content"]}}
         if menu:
             event = {"event_key": "example", "operator": {"operator_id": {"open_id": "sample"}}}
+        if card:
+            kind = "card.action.trigger"
+            event = {"host": "im_message", "operator": {"open_id": "ou_sample"},
+                     "context": {"open_chat_id": "oc_sample", "open_message_id": "om_sample"},
+                     "action": {"tag": "button", "value": card_value, "form_value": form}}
         frame.payload = json.dumps({"schema": "2.0", "header": {"event_id": event_id, "event_type": kind},
                                     "event": event}).encode()
         await client._handle_message(frame.SerializeToString())
@@ -93,15 +101,20 @@ def test_sdk_success_ack_follows_durable_ingress_and_error_is_not_acked(inbox):
         await receive("one")
         await receive("one")  # repeat after a lost ACK
         await receive("two", menu=True)
+        await receive("card", card=True)
+        await receive("card", card=True)  # lost response must not create another job
         await receive("")
         await receive("three")  # receiver no longer owns the lock
 
     asyncio.run(run())
-    assert replies == [(200, 1), (200, 1), (200, 2), (500, 2), (500, 2)]
+    assert replies == [(200, 1), (200, 1), (200, 2), (200, 3), (200, 3), (500, 3), (500, 3)]
     assert inbox.snapshot().unfinished == 1
     assert inbox.claim()[1:] == ("message", message())
     assert inbox.claim()[1:] == ("menu", dict(event_id="two", event_key="example", receive_id="sample",
                                             receive_id_type="open_id"))
+    assert inbox.claim()[1:] == ("order_card", dict(event_id="card", sender_id="ou_sample", chat_id="oc_sample",
+                                                  message_id="om_sample", value=card_value, form=form))
+    assert "示例市测试路".encode() not in inbox.path.read_bytes()
 
 
 def test_store_is_private_and_delivery_unrepeatable_after_owner_crash(inbox):

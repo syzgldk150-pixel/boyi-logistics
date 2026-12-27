@@ -1,0 +1,25 @@
+<section class="manual-side-card order-panel" data-quote-panel data-order-endpoint="/waybills/order" aria-labelledby="order-panel-title">
+  <div class="order-row order-heading">
+    <h2 id="order-panel-title" tabindex="-1">三家报价</h2>
+    <button type="button" class="ghost-btn order-btn" data-order-command="quote" data-quote-action="calculate">
+      <i data-feather="refresh-cw"></i> <span data-order-reprice>查询报价</span>
+    </button>
+  </div>
+  <div class="order-status" data-order-status role="status">填好收件地址、重量和体积后自动询价。</div>
+  <div class="order-overview" data-order-overview aria-label="各平台报价概览">
+    {% for key, label in [('ronghui', '融辉'), ('yunda', '韵达'), ('best', '百世')] %}
+    <button type="button" class="order-jump" data-quote-provider="{{ key }}" disabled>
+      <span>{{ label }}</span><strong>待询价</strong>
+    </button>
+    {% endfor %}
+  </div>
+  <div data-order-decision class="order-decision" hidden></div>
+  <p class="order-note">显示平台系统价。加收按原站提示单列，由你判断是否适用。</p>
+  <div data-order-results class="order-results"></div>
+  <div class="order-row order-foot" data-order-foot hidden>
+    <span data-order-stamp></span>
+    <button type="button" class="ghost-btn order-btn" data-order-command="refresh">
+      <i data-feather="rotate-cw"></i> 刷新本票
+    </button>
+  </div>
+</section>

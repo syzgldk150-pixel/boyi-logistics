@@ -204,7 +204,8 @@
     position: relative; flex: 0 0 auto; height: clamp(320px, 42vh, 480px); min-height: 320px; overflow: hidden;
     border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
   }
-  .manual-route-planner--input-only { margin-top: 12px; }
+  /* Keep the screen-reader label inside the scrolling workbench. */
+  .manual-route-planner--input-only { position: relative; margin-top: 12px; }
   .manual-route-input {
     width: 100%; min-width: 0; height: 36px; padding: 0 12px;
     border: 1px solid var(--line); border-radius: 6px; background: var(--canvas);
@@ -219,29 +220,6 @@
   }
   .map-placeholder[hidden] { display: none; }
   .map-placeholder i { width: 42px; height: 42px; opacity: .28; margin-bottom: 12px; }
-  .manual-quote-card { flex: 0 0 auto; display: grid; gap: 12px; }
-  .manual-quote-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .manual-quote-head :is(h2, h4) { margin: 0; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; }
-  .manual-quote-action { height: 32px; min-height: 32px; padding: 0 12px; font-size: var(--fs-body); border-radius: 6px; }
-  .manual-quote-summary {
-    min-height: 34px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px;
-    background: var(--surface); color: var(--text); font-size: var(--fs-body); font-weight: 500; line-height: 1.4;
-  }
-  .manual-quote-summary.is-error { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger-ink); }
-  .manual-quote-results { display: grid; gap: 8px; }
-  .manual-quote-item {
-    display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px;
-    background: var(--canvas); color: var(--text);
-  }
-  .manual-quote-item.is-best { border-color: var(--text-strong); background: var(--surface); box-shadow: 0 0 0 1px var(--text-strong); }
-  .manual-quote-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
-  .manual-quote-name { min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--text-strong); font-size: var(--fs-body); font-weight: 500; }
-  .manual-quote-badge { padding: 2px 8px; border-radius: 999px; background: var(--surface-muted); color: var(--muted); font-size: var(--fs-body); font-weight: 500; white-space: nowrap; }
-  .manual-quote-price { color: var(--text-strong); font-family: var(--font-display); font-size: var(--fs-modal-title); font-weight: 500; white-space: nowrap; }
-  .manual-quote-meta { display: grid; gap: 4px; color: var(--muted); font-size: var(--fs-body); font-weight: 500; line-height: 1.35; }
-  .manual-quote-meta span { overflow-wrap: anywhere; }
-  .manual-quote-select { justify-self: end; height: 30px; min-height: 30px; padding: 0 12px; font-size: var(--fs-body); border-radius: 6px; }
-  .manual-quote-select:disabled { opacity: .5; cursor: not-allowed; }
   .address-parser-backdrop {
     position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center;
     padding: 24px; background: rgba(15, 23, 42, .28);
@@ -606,12 +584,23 @@
     /* 手机上输入框 16px 字号，iOS 聚焦时不会自动放大页面。 */
     body.boyi-frame-page :is(.manual-input, .manual-select) { font-size: 16px; height: 44px; }
     body.boyi-frame-page .manual-label { line-height: 44px; }
+    body.boyi-frame-page :is(.action-btn, .manual-route-input),
+    .address-parser-actions .action-btn { height: 44px; min-height: 44px; }
+    .address-parser-close { top: 1px; right: 4px; width: 44px; height: 44px; min-height: 44px; }
+    .manual-route-input { font-size: 16px; }
     body.boyi-frame-page .manual-textarea { height: auto; }
     /* 手机点按区不小于 44px（2026-12-03）：切换按钮和整行复选框标签。 */
     .mode-switch button, .mode-switch a { min-width: 44px; min-height: 44px; justify-content: center; white-space: nowrap; }
     .manual-toggle { min-height: 44px; }
   }
 </style>
+{% if not document %}
+<link rel="stylesheet" href="/static/waybill_order.css?v=20261227-4">
+<script src="/static/js/order_benchmark.js?v=20261227-2" defer></script>
+<script src="/static/line_camera.js?v=20261227-3" defer></script>
+<script src="/static/js/order_scanner.js?v=20261227-4" defer></script>
+<script src="/static/js/waybill_order.js?v=20261227-10" defer></script>
+{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -799,6 +788,7 @@
     </div>
     {% endif %}
 
+    {% include "_order_toolbar.html" %}
     <form id="manual-waybill-form" action="/waybills/manual" method="post" class="manual-form" data-manual-form>
       {% if is_boyi_frame %}
       <input type="hidden" name="return_to" value="/ocr/boyi/frame">
@@ -816,7 +806,7 @@
         </section>
         <section class="manual-section">
           <div class="manual-grid">
-            {{ render_manual_field('waybill_no', '运单号', placeholder='单号暂不可用' if manual_preview_error|default('') else '提交后自动生成' ~ (' ' ~ manual_preview_waybill_no if manual_preview_waybill_no else ''), readonly=True, forced_value=manual_preview_waybill_no) }}
+            {{ render_manual_field('waybill_no', '博益单号', placeholder='单号暂不可用' if manual_preview_error|default('') else '提交后自动生成' ~ (' ' ~ manual_preview_waybill_no if manual_preview_waybill_no else ''), readonly=True, forced_value=manual_preview_waybill_no) }}
             {{ render_manual_field('open_date', '日期', required=True, placeholder='年 / 月 / 日') }}
             {{ render_manual_field('destination_site', '到站', required=True) }}
             <div class="manual-row">
@@ -872,7 +862,7 @@
         </section>
 
         <section class="manual-section">
-          <div class="manual-section-title">费用结算</div>
+          <div class="manual-section-title">费用结算 <span class="order-caption">博益单金额独立保存，平台报价不会写入运费。</span></div>
           <div class="manual-grid">
             {{ render_manual_field('freight_fee', '运费', placeholder='0.00') }}
             {{ render_manual_field('transfer_fee', '中转费', placeholder='0.00') }}
@@ -914,7 +904,7 @@
           <button class="ghost-btn action-btn" type="button" data-manual-preview>打印预览</button>
           <button class="ghost-btn action-btn" type="button" data-manual-edit hidden><i data-feather="edit-3"></i> 修改</button>
           <button class="ghost-btn action-btn" type="button" data-manual-cancel-edit hidden>取消修改</button>
-          <button class="primary-btn action-btn" type="submit" data-manual-save name="action" value="confirm"{% if manual_preview_error|default('') %} disabled{% endif %}><i data-feather="check"></i> <span data-manual-save-label>保存</span></button>
+          <button class="primary-btn action-btn" type="submit" data-manual-save name="action" value="confirm"{% if manual_preview_error|default('') %} disabled{% endif %}><i data-feather="check"></i> <span data-manual-save-label>保存博益单</span></button>
           <button class="primary-btn action-btn" type="button" data-manual-new hidden><i data-feather="plus"></i> 新增</button>
         </div>
       </div>
@@ -939,6 +929,8 @@
   </section>
 
   <aside class="manual-side">
+    {% include "_order_scanner.html" %}
+    {% include "_order_panel.html" %}
     <section class="manual-side-card manual-map-card" data-map-card>
       <div class="manual-side-head">
         <h2>地图</h2>
@@ -953,50 +945,6 @@
       <div class="manual-route-planner manual-route-planner--input-only" data-manual-route-planner>
         <label class="sr-only" for="manual-route-origin">起始地址</label>
         <input id="manual-route-origin" type="text" class="manual-route-input" placeholder="输入起始地址" autocomplete="off" data-route-origin-input>
-      </div>
-    </section>
-
-    <section class="manual-side-card manual-quote-card" data-quote-panel>
-      <div class="manual-quote-head">
-        <h2>成本比价</h2>
-        <button type="button" class="ghost-btn manual-quote-action" data-quote-action="calculate">
-          <i data-feather="bar-chart-2"></i> 比价
-        </button>
-      </div>
-      <div class="manual-quote-summary" data-quote-summary>填写收件地址、重量和送货方式后点击比价；体积选填，不填按 0.1 m³ 报价。</div>
-      <div class="manual-quote-results" data-quote-results>
-        <article class="manual-quote-item">
-          <div class="manual-quote-main">
-            <div class="manual-quote-name">韵达<span class="manual-quote-badge">待比价</span></div>
-            <div class="manual-quote-price">--</div>
-          </div>
-          <div class="manual-quote-meta"><span>等待真实报价返回</span></div>
-          <button type="button" class="ghost-btn manual-quote-select" data-quote-provider="yunda" disabled>打开韵达原站（手动填写）</button>
-        </article>
-        <article class="manual-quote-item">
-          <div class="manual-quote-main">
-            <div class="manual-quote-name">融辉<span class="manual-quote-badge">待比价</span></div>
-            <div class="manual-quote-price">--</div>
-          </div>
-          <div class="manual-quote-meta"><span>等待真实报价返回</span></div>
-          <button type="button" class="ghost-btn manual-quote-select" data-quote-provider="ronghui" disabled>打开融辉原站（手动填写）</button>
-        </article>
-        <article class="manual-quote-item">
-          <div class="manual-quote-main">
-            <div class="manual-quote-name">百世<span class="manual-quote-badge">待比价</span></div>
-            <div class="manual-quote-price">--</div>
-          </div>
-          <div class="manual-quote-meta"><span>等待真实报价返回</span></div>
-          <button type="button" class="ghost-btn manual-quote-select" data-quote-provider="best" disabled>打开百世原站（手动填写）</button>
-        </article>
-        <article class="manual-quote-item">
-          <div class="manual-quote-main">
-            <div class="manual-quote-name">勇胜手工专线<span class="manual-quote-badge">待维护</span></div>
-            <div class="manual-quote-price">--</div>
-          </div>
-          <div class="manual-quote-meta"><span>价格体系未维护，v1 不参与最低价。</span></div>
-          <button type="button" class="ghost-btn manual-quote-select" data-quote-provider="yongsheng" disabled>暂不可选</button>
-        </article>
       </div>
     </section>
 
@@ -1158,11 +1106,13 @@
       if (match) return `${match[1]}/${match[2]}/${match[3]}`;
       return compact;
     };
-    if (openDateInput && !openDateInput.value) {
+    const initializeOpenDate = () => {
+      if (!openDateInput || openDateInput.value) return;
       const now = new Date();
       const todayIso = `${now.getFullYear()}-${padDatePart(now.getMonth() + 1)}-${padDatePart(now.getDate())}`;
       openDateInput.value = openDateInput.type === "date" ? todayIso : toSlashDate(todayIso);
-    }
+    };
+    initializeOpenDate();
     const applyOpenDateFormatting = () => {
       if (!openDateInput) return;
       if (openDateInput.type === "date") return;
@@ -1171,22 +1121,13 @@
     openDateInput?.addEventListener("blur", applyOpenDateFormatting);
     // 日期框由全站日期组件（static/date_picker.js）换成统一日历，点开即选；重置后把焦点给日历按钮。
     document.querySelector("[data-manual-form]")?.addEventListener("reset", () => {
-      window.setTimeout(() => (openDateInput?.closest(".bdp")?.querySelector(".bdp-trigger") || openDateInput)?.focus(), 0);
+      window.setTimeout(() => {
+        if (document.activeElement?.id === "field_sender_name") return;
+        (openDateInput?.closest(".bdp")?.querySelector(".bdp-trigger") || openDateInput)?.focus();
+      }, 0);
     });
 
     const modeRoot = document.querySelector("[data-mode-root]");
-    const QUOTE_OPTIONS_ENDPOINT = "/waybills/quote-options";
-    const quotePanel = document.querySelector("[data-quote-panel]");
-    const quoteSummary = document.querySelector("[data-quote-summary]");
-    const quoteResults = document.querySelector("[data-quote-results]");
-    const quoteAction = document.querySelector('[data-quote-action="calculate"]');
-    let lastQuotePayload = null;
-    const quoteProviderLabels = {
-      yunda: "韵达",
-      ronghui: "融辉",
-      best: "百世",
-      yongsheng: "勇胜手工专线",
-    };
     const entryTabsRoot = document.querySelector("[data-entry-tabs-root]");
     const ENTRY_MAX_TABS = 6;
     const entryTabList = entryTabsRoot?.querySelector("[data-entry-tab-list]");
@@ -1377,13 +1318,6 @@
       if (activateButton) {
         activateEntryTab(activateButton.closest("[data-entry-tab]")?.dataset.entryId || "");
       }
-    });
-    window.addEventListener("message", (event) => {
-      if (event.origin !== window.location.origin) return;
-      const data = event.data || {};
-      if (data.type !== "SHIPNOW_OPEN_ENTRY_TAB") return;
-      const provider = ["yunda", "ronghui", "best"].includes(data.provider) ? data.provider : "";
-      if (provider) addEntryTab(provider);
     });
     bindInitialEntryTabs();
     const setMode = (mode, updateHistory = true) => {
@@ -1759,135 +1693,6 @@
         remark: manualFieldValue("remark"),
       };
     };
-    const quoteStatusLabel = (status) => ({
-      available: "可用",
-      unavailable: "失败",
-      auth_required: "登录失效",
-      timeout: "超时",
-      invalid_price: "金额异常",
-      pending: "待维护",
-    }[status] || "失败");
-    const quoteButtonText = (provider) => {
-      if (provider === "yunda") return "打开韵达原站（手动填写）";
-      if (provider === "ronghui") return "打开融辉原站（手动填写）";
-      if (provider === "best") return "打开百世原站（手动填写）";
-      return "暂不可选";
-    };
-    const setQuoteSummary = (message, isError = false) => {
-      if (!quoteSummary) return;
-      quoteSummary.textContent = message;
-      quoteSummary.classList.toggle("is-error", Boolean(isError));
-    };
-    const renderQuoteResults = (payload) => {
-      if (!quoteResults) return;
-      const quotes = Array.isArray(payload?.quotes) ? payload.quotes : [];
-      const bestProvider = payload?.best_provider || "";
-      setQuoteSummary(payload?.message || "无报价结果。");
-      quoteResults.innerHTML = quotes.map((quote) => {
-        const provider = quote.provider || "";
-        const available = quote.status === "available";
-        const isBest = available && provider === bestProvider;
-        const price = available ? `￥${escapeHtml(quote.price || "")}` : "--";
-        const badge = isBest ? "最低推荐" : quoteStatusLabel(quote.status);
-        const meta = [
-          quote.product_name ? `产品：${quote.product_name}` : "",
-          quote.site_name ? `网点：${quote.site_name}` : "",
-          quote.error ? `原因：${quote.error}` : "",
-          ...(Array.isArray(quote.details) ? quote.details : []),
-        ].filter(Boolean);
-        return `
-          <article class="manual-quote-item${isBest ? " is-best" : ""}">
-            <div class="manual-quote-main">
-              <div class="manual-quote-name">${escapeHtml(quote.label || quoteProviderLabels[provider] || provider)}<span class="manual-quote-badge">${escapeHtml(badge)}</span></div>
-              <div class="manual-quote-price">${price}</div>
-            </div>
-            <div class="manual-quote-meta">${meta.length ? meta.map((item) => `<span>${escapeHtml(item)}</span>`).join("") : "<span>暂无明细</span>"}</div>
-            <button type="button" class="ghost-btn manual-quote-select" data-quote-provider="${escapeHtml(provider)}" ${available && ["yunda", "ronghui", "best"].includes(provider) ? "" : "disabled"}>
-              ${escapeHtml(quoteButtonText(provider))}
-            </button>
-          </article>
-        `;
-      }).join("");
-      window.ConsoleUI?.refreshIcons?.();
-    };
-    const readQuoteRequest = () => {
-      const request = {
-        receiver_address: manualFieldValue("receiver_address"),
-        weight_kg: manualFieldValue("weight_kg"),
-        delivery_method: manualFieldValue("delivery_method"),
-      };
-      const volume = manualFieldValue("volume_m3");
-      if (volume) request.volume_m3 = volume;
-      return request;
-    };
-    const validateQuoteRequest = (payload) => {
-      const missing = [];
-      if (!payload.receiver_address) missing.push("收件地址");
-      if (!payload.weight_kg) missing.push("重量 kg");
-      if (!payload.delivery_method) missing.push("送货方式");
-      if (missing.length) return `请先填写：${missing.join("、")}`;
-      if (Number.isNaN(Number(payload.weight_kg)) || Number(payload.weight_kg) <= 0) return "重量 kg 必须是大于 0 的数字。";
-      if (document.getElementById("field_volume_m3")?.validity?.badInput ||
-          ("volume_m3" in payload && (!Number.isFinite(Number(payload.volume_m3)) || Number(payload.volume_m3) <= 0))) return "体积 m³ 必须是大于 0 的数字。";
-      return "";
-    };
-    const calculateQuoteOptions = async () => {
-      const request = readQuoteRequest();
-      const error = validateQuoteRequest(request);
-      if (error) {
-        setQuoteSummary(error, true);
-        return;
-      }
-      syncWeightVolumeField();
-      quoteAction?.setAttribute("disabled", "disabled");
-      setQuoteSummary("正在获取融辉、韵达与百世真实报价…");
-      try {
-        const response = await fetch(QUOTE_OPTIONS_ENDPOINT, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Browser-Request-UUID": crypto.randomUUID() },
-          body: JSON.stringify(request),
-        });
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.message || "比价接口调用失败");
-        lastQuotePayload = payload;
-        renderQuoteResults(payload);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "比价失败";
-        showManualNotice(message);
-        renderQuoteResults({ ok: false, message, quotes: [] });
-      } finally {
-        quoteAction?.removeAttribute("disabled");
-      }
-    };
-    const selectQuoteProvider = (provider) => {
-      const quote = (lastQuotePayload?.quotes || []).find((item) => item.provider === provider);
-      if (!quote || quote.status !== "available") {
-        showManualNotice("当前平台没有可用报价，不能选择。");
-        return;
-      }
-      const freightInput = document.getElementById("field_freight_fee");
-      if (freightInput) freightInput.value = quote.price || "";
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ type: "SHIPNOW_OPEN_ENTRY_TAB", provider }, window.location.origin);
-        showManualNotice(`已请求打开${quoteProviderLabels[provider]}原站，请在原站手动填写资料和报价。`, "success");
-        return;
-      }
-      if (entryTabsRoot) {
-        addEntryTab(provider);
-        return;
-      }
-      if (["yunda", "ronghui", "best"].includes(provider)) {
-        window.location.href = `/ocr?mode=${encodeURIComponent(provider)}`;
-        return;
-      }
-      setMode(provider);
-    };
-    quoteAction?.addEventListener("click", calculateQuoteOptions);
-    quoteResults?.addEventListener("click", (event) => {
-      const button = event.target?.closest?.("[data-quote-provider]");
-      if (!button || button.disabled) return;
-      selectQuoteProvider(button.dataset.quoteProvider || "");
-    });
     const WAYBILL_LABEL_WIDTH = "75mm";
     const WAYBILL_LABEL_HEIGHT = "100mm";
     const buildManualPreviewHtml = async () => {
@@ -1974,7 +1779,7 @@
       savedEntryControls().forEach((field) => { field.disabled = locked; });
       if (addressParserTrigger) addressParserTrigger.disabled = locked;
       if (manualSaveButton) manualSaveButton.hidden = locked;
-      if (manualSaveLabel) manualSaveLabel.textContent = mode === "editing" ? "保存修改" : "保存";
+      if (manualSaveLabel) manualSaveLabel.textContent = mode === "editing" ? "保存修改" : "保存博益单";
       if (manualEditButton) manualEditButton.hidden = !locked;
       if (manualCancelEditButton) manualCancelEditButton.hidden = mode !== "editing";
       if (manualNewButton) {
@@ -1983,6 +1788,7 @@
         manualNewButton.classList.toggle("primary-btn", mode !== "editing");
         manualNewButton.classList.toggle("ghost-btn", mode === "editing");
       }
+      manualForm?.dispatchEvent(new CustomEvent("boyi:manual-mode"));
       if (manualStateChip) manualStateChip.textContent = { locked: "已保存", editing: "修改中" }[mode] || "新建草稿";
     };
     const fillSavedEntry = () => {
@@ -2199,6 +2005,7 @@
       }
       setMapPlaceholder(true, "定位中…");
       const result = await resolveManualAddress(address);
+      if (manualMap.lastQuery !== address || String(addressInput?.value || "").trim() !== address) return null;
       if (result?.position) {
         manualMap.receiverLocation = result;
         applyMapLocation(result);
@@ -2418,6 +2225,38 @@
       });
     };
     window.addEventListener("load", initManualMap);
+    if (manualForm && window.BoyiOrderDesk) {
+      const clearAddressContext = (switchingTicket) => {
+        autoDestinationSite = "";
+        manualMap.composing = false;
+        manualMap.lastQuery = "";
+        manualMap.receiverLocation = null;
+        clearMapMarker();
+        if (manualMap.map) setMapPlaceholder(true);
+        if (switchingTicket) {
+          if (addressParserInput) addressParserInput.value = "";
+          showAddressParserError("");
+          if (quickParseInput) quickParseInput.value = "";
+        }
+        if (quickParseNote) {
+          quickParseNote.textContent = "";
+          quickParseNote.hidden = true;
+        }
+      };
+      window.BoyiOrderDesk.mount({
+        clearAddressContext,
+        resetForm: () => {
+          const print = manualAutoPrint?.checked;
+          manualForm.reset();
+          if (manualAutoPrint) manualAutoPrint.checked = print;
+          initializeOpenDate();
+        },
+        form: manualForm, request: requestManualJSON, requestId: createWaybillEntryExtensionRequestId,
+        savedId: savedManualWaybillId, savedMode: () => savedEntryMode,
+        savedReady: () => Boolean(savedEntry), autoSite: () => autoDestinationSite,
+        sync: syncWeightVolumeField, clearErrors: clearManualInvalidFields,
+      });
+    }
 
     const container = document.getElementById("image-container");
     const img = document.getElementById("review-image");

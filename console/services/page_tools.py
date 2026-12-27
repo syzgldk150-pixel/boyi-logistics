@@ -95,6 +95,21 @@ def _driver_api(app, handler, path):
     return handle(app, handler, path, public=True)
 
 
+def _waybill_order_camera(app, handler):
+    from console.line_camera import camera_request
+
+    # The broker checks the request origin. A phone can only use the public
+    # signalling tool, never this owner scope or the order's signed MCP tool.
+    context = app._control_plane_read_context(handler)
+    if context is None:
+        return
+    user = handler.current_admin_user
+    if not app._is_super_admin_user(user) and "waybill.write:operate" not in user.get("access_permissions", ()):
+        app._send_json(handler, 403, {"ok": False, "message": "需要运单录入操作权限。"})
+        return
+    return camera_request(app, handler, owner="order:" + context["actor"]["actor_id"])
+
+
 def _line_camera_signal(app, handler):
     from console.line_camera import camera_request
     return camera_request(app, handler)
@@ -286,6 +301,8 @@ class Post:
     original_page_action = PageTool("post", "_handle_original_page_action", "action")
     person_save = PageTool("post", "_handle_person_save")
     quote_options = PageTool("post", "_handle_quote_options")
+    waybill_order_camera = PageTool("post", _waybill_order_camera)
+    waybill_order = PageTool("post", "_handle_waybill_order")
     receipt_audit = PageTool("post", "_handle_receipt_audit", "path")
     receipt_share_action = PageTool("post", "_handle_receipt_share_action", "share_id", "action")
     receipt_share_create = PageTool("post", "_handle_receipt_share_create")

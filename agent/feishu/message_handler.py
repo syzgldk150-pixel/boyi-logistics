@@ -185,11 +185,7 @@ def bind_channel_reply_sender(prefix: str, sender: Callable[[str, str], Awaitabl
 
 
 async def handle_channel_text(*, actor_id: str, text: str, event_id: str) -> None:
-    """Entry for another one-to-one chat channel whose sender is already verified.
-
-    The actor id doubles as the chat id; identity, permissions, fixed commands,
-    plugin calls, confirmations and AI chat behave exactly as for Feishu.
-    """
+    """Verified non-Feishu channel. Private order cards are Feishu only."""
     safe_actor = str(actor_id or "").strip()
     if not any(safe_actor.startswith(prefix) for prefix in _CHANNEL_REPLY_SENDERS):
         raise ValueError("unregistered channel actor")
@@ -202,6 +198,9 @@ async def handle_channel_text(*, actor_id: str, text: str, event_id: str) -> Non
         normalized = str(text or "").strip()
         if normalized:
             with chat_scope("private"):  # these channels are one-to-one
+                from feishu.order_channel import COMMAND, PRIVATE_ONLY
+                if COMMAND.match(normalized):
+                    return await _reply_text(safe_actor, PRIVATE_ONLY, reply_type="order_help")
                 await _process_and_reply(normalized, safe_actor, safe_actor)
     finally:
         _COMMAND_CONTEXT.reset(token)
@@ -1843,7 +1842,7 @@ def queue_im_message_payload(event_payload: dict[str, Any], *, event_id: str = "
     stable_event_id = str(event_id or "").strip()
 
     if not msg_type or not chat_id:
-        logger.warning("飞书 Webhook 消息缺少 message_type/chat_id: %s", event_payload)
+        logger.warning("飞书 Webhook 消息缺少 message_type/chat_id")
         return False
 
     logger.info("收到 Webhook 消息: type=%s, chat=%s, sender=%s", msg_type, chat_id, sender_id)
@@ -1928,12 +1927,11 @@ async def _handle_im_message_data(
         # Only Feishu's explicit one-to-one type is private; a missing type
         # counts as a group, so private-only data is never shown there.
         with chat_scope("private" if chat_type == "p2p" else "group"):
-            await _handle_im_message_data_inner(
-                msg_type=msg_type,
-                chat_id=chat_id,
-                sender_id=sender_id,
-                raw_content=raw_content, message_id=message_id,
-            )
+            from feishu.order_channel import route_message
+            if not await route_message(msg_type=msg_type, chat_type=chat_type, chat_id=chat_id, sender_id=sender_id,
+                                       raw_content=raw_content, event_id=stable_event_id, message_id=message_id):
+                await _handle_im_message_data_inner(msg_type=msg_type, chat_id=chat_id, sender_id=sender_id,
+                                                    raw_content=raw_content, message_id=message_id)
     finally:
         _COMMAND_CONTEXT.reset(token)
 

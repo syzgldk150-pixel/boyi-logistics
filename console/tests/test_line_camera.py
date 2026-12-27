@@ -143,7 +143,9 @@ def test_real_console_invitation_is_not_a_business_session(app):
         role = handler.headers.get("X-Fixture-Role")
         if not role:
             return None
-        user = {"id": 1, "role": "admin", "access_permissions": ("line_waybills:view", "line_waybills:" + role)}
+        user = {"id": 1, "role": "admin", "username": "test-camera", "access_permissions": (
+            "line_waybills:view", "line_waybills:" + role, "waybill.write:view", "waybill.write:" + role,
+        )}
         app._set_current_admin_user(handler, user)
         return user
 
@@ -197,6 +199,15 @@ def test_real_console_invitation_is_not_a_business_session(app):
         assert status == 200 and phone["phone"]
         assert call("/line-camera/signal", claim)[0] == 400
         assert call("/line-waybills/archive", phone)[0] == 401
+        assert call("/waybills/order", phone)[0] == 401
+        assert call("/waybills/order-camera", phone)[0] == 401
+        assert call("/waybills/order-camera", {"op": "create"}, "view")[0] == 403
+        assert call("/waybills/order-camera", {"op": "create"}, "operate", "https://foreign.invalid")[0] == 403
+        assert call("/waybills/order-camera", dict(pair=pair, op="approve"), "operate")[0] == 400
+        order_status, order = call("/waybills/order-camera", {"op": "create"}, "operate")
+        assert order_status == 200 and order["qr"].startswith("data:image/png;base64,")
+        assert call("/line-waybills/camera", dict(pair=order["pair"], op="state"), "operate")[0] == 400
+        assert call("/waybills/order-camera", dict(pair=order["pair"], op="end"), "operate")[0] == 200
         assert call("/line-waybills/camera", dict(pair=pair, op="approve"), "operate")[1]["approved"]
         assert call("/line-camera/signal", dict(pair=pair, phone=phone["phone"], op="end"))[0] == 200
     finally:

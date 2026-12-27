@@ -4,7 +4,7 @@ type: 维护清单
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 后台页面与 MCP 工具对照
@@ -71,6 +71,8 @@ updated: 2026-12-26
 | POST | `/waybills/manual` | `page.post.manual_waybill` | - | waybill.write:operate | 受控 |
 | GET | `/waybills/photo-image` | `page.get.waybill_photo_image` | - | business.query:view | 读 |
 | GET | `/waybills/photos` | `page.get.waybill_photos` | - | business.query:view | 读 |
+| POST | `/waybills/order` | `page.post.waybill_order` | - | waybill.write:operate | 受控 |
+| POST | `/waybills/order-camera` | `page.post.waybill_order_camera` | - | waybill.write:operate | 受控 |
 | POST | `/waybills/quote-options` | `page.post.quote_options` | - | waybill.write:view | 读 |
 | POST | `/waybills/source-refresh` | `page.post.waybill_source_refresh` | - | business.query:view | 受控 |
 

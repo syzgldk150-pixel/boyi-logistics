@@ -47,13 +47,13 @@ def _download_feishu_image_sync(message_id: str, image_key: str) -> bytes:
     import lark_oapi as lark
     from lark_oapi.api.im.v1 import GetMessageResourceRequest
 
-    client = lark.Client.builder().app_id(os.getenv("FEISHU_APP_ID", "")).app_secret(
+    client = lark.Client.builder().timeout(15).app_id(os.getenv("FEISHU_APP_ID", "")).app_secret(
         os.getenv("FEISHU_APP_SECRET", "")).build()
     response = client.im.v1.message_resource.get(
         GetMessageResourceRequest.builder().message_id(message_id).file_key(image_key).type("image").build())
     if not response.success() or response.file is None:
         raise RuntimeError(f"飞书图片下载失败（code={getattr(response, 'code', '')}）")
-    return response.file.read()
+    return response.file.read(8 * 1024 * 1024 + 1)
 
 
 async def _read_and_quote(*, chat_id: str, sender_id: str, image: bytes, run_quote) -> None:

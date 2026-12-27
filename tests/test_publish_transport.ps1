@@ -262,13 +262,13 @@ try {
             $node -is [Management.Automation.Language.StringConstantExpressionAst]
         }, $true) | ForEach-Object { $_.Value })
         $required = switch ($set) {
-            "AgentFiles" { "release_composition.py"; "release_channels.py" }
+            "AgentFiles" { "release_composition.py"; "release_channels.py"; "waybill_order_composition.py" }
             "ConsoleFiles" { "__init__.py"; "permission_registry.py"; "navigation.py"; "line_import.py" }
             "ConsoleDirs" { "services"; "routes"; "static"; "templates" }
-            "AgentDirs" { "migrations"; "scripts"; "plugin_core_adapters" }
+            "AgentDirs" { "migrations"; "scripts"; "plugin_core_adapters"; "agent"; "feishu" }
         }
         foreach ($entry in $required) {
-            Assert-That ($names -contains $entry) "Missing finance release dependency in ${set}: $entry"
+            Assert-That ($names -contains $entry) "Missing release dependency in ${set}: $entry"
         }
     }
 

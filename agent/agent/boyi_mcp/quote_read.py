@@ -58,10 +58,10 @@ def _require(condition):
 def _original_request(record, arguments, request):
     # Compare the exact original request, not just rounded volume. Do not
     # reproduce the installed plugin's normalization or pricing formulas.
-    inputs = {k: arguments[k] for k in ("address", "weight", "volume") if k in arguments}
+    inputs = {k: arguments[k] for k in ("address", "weight", "volume", "best_service") if k in arguments}
     _require(isinstance(record, dict) and record == inputs and _positive(record["weight"]))
     _require(request["address"] == inputs["address"] and _decimal(request["weight"]) == Decimal(str(inputs["weight"])))
-    _require(_decimal(request["volume"]) > 0)
+    _require(_decimal(request["volume"]) > 0 and request.get("best_service") == inputs.get("best_service"))
     if "volume" in inputs:
         _require(_positive(record["volume"]) and "volume_defaulted" not in request
                  and _decimal(request.get("volume_entered", request["volume"])) == Decimal(str(inputs["volume"])))
@@ -95,14 +95,18 @@ def _items(provider, result):
     return answer
 
 
-def verified_quote(row, actor_id, arguments, *, source):
+def verified_quote(row, actor_id, arguments, *, source, active_version=None):
     _require(row and row["invocation_id"] == arguments["invocation_id"] and row["source"] == source
              and row["actor_id"] == actor_id and row["plugin_id"] == _PLUGIN
-             and (source == "mcp" or (source == "console" and row["plugin_version"] == "1.0.12"))
+             and (source == "mcp" or (source in {"console", "feishu"} and (
+                 row["plugin_version"] == active_version if active_version else
+                 row["plugin_version"] in {"1.0.12", "1.1.0"})))
              and row["status"] == "COMPLETED" and not row.get("error_code") and not row.get("preview_invocation_id")
              and row["operation"] == f"automation.{row['automation_id']}.run")
     invocation = AutomationProjectInvocation.from_mapping(row["invocation_json"])
-    _require(invocation.entrypoint is AutomationEntrypoint.CONSOLE and invocation.contract_id == "quote"
+    channel, contribution = ((AutomationEntrypoint.FEISHU, "command") if source == "feishu"
+                             else (AutomationEntrypoint.CONSOLE, "quote"))
+    _require(invocation.entrypoint is channel and invocation.contract_id == contribution
              and invocation.automation_id == row["automation_id"] and invocation.automation_generation == row["generation"]
              and invocation.request_id == row["request_id"])
     _require(row["request_sha256"] == canonical_sha256({

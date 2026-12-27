@@ -321,16 +321,19 @@ class YundaEntryTemplateTests(unittest.TestCase):
         self.assertNotIn('"/ocr/yunda/live', template)
         self.assertNotIn('第三方活动原页已安全停用', template)
 
-    def test_document_template_opens_native_sites_only_for_available_quotes(self):
+    def test_order_quotes_stay_in_boyi_and_native_tabs_are_independent(self):
         template = (CONSOLE_DIR / "templates" / "document.html").read_text(encoding="utf-8")
-
+        order = (CONSOLE_DIR / "static/js/waybill_order.js").read_text(encoding="utf-8")
         self.assertIn('const nextMode = ["manual", "ocr"].includes(mode) ? mode : "manual"', template)
-        self.assertIn('if (provider === "yunda") return "打开韵达原站（手动填写）"', template)
-        self.assertIn('if (provider === "ronghui") return "打开融辉原站（手动填写）"', template)
-        self.assertIn('if (provider === "best") return "打开百世原站（手动填写）"', template)
-        self.assertIn('available && ["yunda", "ronghui", "best"].includes(provider)', template)
+        for provider in ("yunda", "ronghui", "best"):
+            self.assertIn(f'data-entry-add-provider="{provider}"', template)
+        self.assertIn('perform("select", { offer:', order)
+        for obsolete in ("SHIPNOW_OPEN_ENTRY_TAB", "selectQuoteProvider", "shipnow.manualQuote.prefill"):
+            self.assertNotIn(obsolete, template + order)
+        for escape in ("window.open(", ".postMessage(", "sessionStorage", "entryFrameSrc("):
+            self.assertNotIn(escape, order)
 
-    def test_native_entry_quotes_only_request_tabs_without_prefill(self):
+    def test_only_explicit_native_tab_buttons_open_original_sites_without_data(self):
         node = shutil.which("node") or shutil.which("node.exe")
         if not node:
             self.skipTest("Node.js is required for the entry bridge regression")
@@ -342,29 +345,26 @@ const readBetween = (start, end) => source.slice(source.indexOf(start), source.i
 const nativeYunda = source.match(/entry_yunda_src = '([^']+)'/)[1];
 const nativeRonghui = source.match(/entry_ronghui_src = '([^']+)'/)[1];
 const nativeBest = source.match(/entry_best_src = '([^']+)'/)[1];
-const entryTabsRoot = {dataset:{entrySrcYunda:nativeYunda,entrySrcRonghui:nativeRonghui,entrySrcBest:nativeBest}};
-const messages=[], notices=[];
-const window = {location:{origin:"https://boyi.homes"},parent:{postMessage:(message,origin)=>messages.push({message,origin})}};
-const sessionStorage = {getItem:()=>{throw Error("unexpected old prefill read");},setItem:()=>{throw Error("unexpected prefill write");}};
-const document = {getElementById:()=>null};
-const quoteProviderLabels = {yunda:"Yunda",ronghui:"Ronghui",best:"Best"};
-const showManualNotice = text=>notices.push(text);
-const lastQuotePayload = {quotes:[{provider:"yunda",status:"available",price:"10.00"},{provider:"ronghui",status:"available",price:"20.00"},{provider:"best",status:"available",price:"30.00"}]};
-const functions = readBetween("const entryFrameSrc =", "const entryTabCount =")
-    + readBetween("const selectQuoteProvider =", 'quoteAction?.addEventListener("click", calculateQuoteOptions)');
+const requests = [];
+let click;
+const entryTabsRoot = {
+    dataset:{entrySrcYunda:nativeYunda,entrySrcRonghui:nativeRonghui,entrySrcBest:nativeBest},
+    addEventListener(event, callback) { assert.equal(event, "click"); click = callback; }
+};
+const addEntryTab = (...args) => requests.push(args);
+const functions = readBetween("const entryFrameSrc =", "const entryTabCount =") +
+                  readBetween('entryTabsRoot?.addEventListener("click"', 'bindInitialEntryTabs();');
 eval(functions + `
     assert.equal(entryFrameSrc("yunda"), nativeYunda);
     assert.equal(entryFrameSrc("ronghui"), nativeRonghui);
     assert.equal(entryFrameSrc("best"), nativeBest);
-    selectQuoteProvider("yunda");
-    selectQuoteProvider("ronghui");
-    selectQuoteProvider("best");
-    assert.deepEqual(messages.map(x=>x.message), [{type:"SHIPNOW_OPEN_ENTRY_TAB",provider:"yunda"},{type:"SHIPNOW_OPEN_ENTRY_TAB",provider:"ronghui"},{type:"SHIPNOW_OPEN_ENTRY_TAB",provider:"best"}]);
-    assert.ok(messages.every(x=>x.origin===window.location.origin));
-    assert.ok(notices.every(x=>x.includes("手动填写")));
-    lastQuotePayload.quotes[1].status="unavailable";
-    selectQuoteProvider("ronghui");
-    assert.equal(messages.length,3);
+    click({target:{closest:()=>null}});
+    assert.equal(requests.length, 0);
+    for (const provider of ["yunda","ronghui","best"]) {
+        const button = {dataset:{entryAddProvider:provider}};
+        click({target:{closest:sel=>sel==="[data-entry-add-provider]" ? button : null}});
+    }
+    assert.deepEqual(requests, [["yunda"],["ronghui"],["best"]]);
 `);
 """
         result = subprocess.run(

@@ -55,7 +55,7 @@ def lock_upgrade_configuration_contract(cursor, project: Mapping[str, Any], targ
         raise ConcurrentUpdateError("automation project changed before upgrade configuration")
     cursor.execute(
         """
-        SELECT manifest_json, runtime_model, allowed_entrypoints_sha256,
+        SELECT manifest_json, manifest_sha256, trust_source, runtime_model, allowed_entrypoints_sha256,
                invocation_contracts_sha256, scheduling_sha256, package_sha256
         FROM automation_plugin_versions
         WHERE plugin_id=%s AND version=%s FOR UPDATE
@@ -79,14 +79,40 @@ def require_configuration_contract(project: Mapping[str, Any], witness: Mapping[
         raise OrchestrationPersistenceError("persisted plugin contract does not match configuration witness")
 
 
+def _mirrors_readonly_console(
+    contracts: Mapping[str, Any], additions: Mapping[str, frozenset[str]], source: str,
+) -> bool:
+    """Allow a Feishu input migration only with its existing read-only Console peer."""
+    command = contracts[source]
+    governance = command["governance"]
+    if (command.get("effect") != "read" or governance.get("risk_level") != "low"
+            or any(governance.get(k) != "read" for k in ("effect", "operation_type", "broker_effect"))):
+        return False
+    fields = additions[source]
+    for name, added in additions.items():
+        console = contracts[name]
+        if (console.get("contribution_kind") != "console" or fields != added
+                or any(console[key] != command[key] for key in ("service", "operation", "effect"))
+                or plugin_json_digest(console["governance"]) != plugin_json_digest(governance)):
+            continue
+        if all(plugin_json_digest(console["input_schema"]["properties"][key])
+               == plugin_json_digest(command["input_schema"]["properties"][key]) for key in fields):
+            return True
+    return False
+
+
 def optional_console_input_additions(
-    previous: Mapping[str, Any], target: Mapping[str, Any],
+    previous: Mapping[str, Any], target: Mapping[str, Any], *, restoring_history: bool = False,
 ) -> dict[str, frozenset[str]]:
-    """Accept only additive optional inputs on existing Console contributions.
+    """Accept optional Console inputs and their read-only Feishu mirrors.
 
     Resolver identities come from the immutable, Host-compiled witnesses, not
     from a prefix allowlist supplied by an upgrade caller.
     """
+    # Only after proving this instance actually committed the immutable historical target.
+    # Reversing the comparison allows exactly the inverse of an additive migration.
+    if restoring_history:
+        previous, target = target, previous
     old = configuration_contract_witness(previous)
     new = configuration_contract_witness(target)
     if (old["runtime_model"] != "SERVICE_V2" or new["runtime_model"] != "SERVICE_V2"
@@ -99,7 +125,7 @@ def optional_console_input_additions(
         old_schema, new_schema = before["input_schema"], after["input_schema"]
         fields = frozenset(set(new_schema["properties"]) - set(old_schema["properties"]))
         if fields:
-            if (before.get("contribution_kind") != "console"
+            if (before.get("contribution_kind") not in {"console", "feishu"}
                     or fields.intersection(new_schema["required"])
                     or fields.intersection(before["dynamic_resolvers"])
                     or fields.intersection(after["argument_template"])):
@@ -111,15 +137,21 @@ def optional_console_input_additions(
             additions[source] = fields
         if plugin_json_digest(after) != plugin_json_digest(before):
             raise ValueError("optional Console upgrade changes an existing invocation contract")
+    contracts = new["invocation_contracts"]
+    for source in additions:
+        if contracts[source]["contribution_kind"] == "feishu" and not _mirrors_readonly_console(
+            contracts, additions, source,
+        ):
+            raise ValueError("optional Feishu upgrade must mirror a read-only Console input")
     return additions
 
 
 def validate_optional_console_upgrade_configuration(
     previous: Mapping[str, Any], target: Mapping[str, Any],
-    current: Mapping[str, Any], request: Mapping[str, Any],
+    current: Mapping[str, Any], request: Mapping[str, Any], *, restoring_history: bool = False,
 ) -> None:
     """Keep administrator settings and existing materialization byte-equivalent."""
-    additions = optional_console_input_additions(previous, target)
+    additions = optional_console_input_additions(previous, target, restoring_history=restoring_history)
     for requested, saved in (
         ("config", "config_json"), ("account_bindings", "account_bindings_json"),
         ("resource_bindings", "resource_bindings_json"), ("schedule", "desired_schedule_json"),
@@ -129,6 +161,8 @@ def validate_optional_console_upgrade_configuration(
     if sorted(request["enabled_entrypoints"]) != sorted(current["enabled_entrypoints_json"]):
         raise ValueError("optional Console upgrade must preserve enabled entrypoints")
     before, after = current["compiled_invocations_json"], request["compiled_invocations"]
+    if restoring_history:
+        before, after, target = after, before, previous
     if set(before) != set(after) or not set(before).intersection(additions):
         raise ValueError("optional Console upgrade has no enabled input addition")
     for source, original in before.items():

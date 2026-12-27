@@ -2,12 +2,14 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-19
+updated: 2026-12-27
 ---
 
 # 飞书、微信接收器独立目录
 
 日常 Agent 发布保留接收器进程、消费锁、依赖环境及共享状态。首次迁移沿用每个接收器各自正在运行的完整 Git SHA。两者可以不同，也可以与当前 Agent 不同。
+
+启用[飞书私聊开单](../../../docs/unified_waybill_order.md)需要单独发布支持 `card.action.trigger` 的飞书接收器。仅更换 Agent 槽不会更新接收器。新版包从选定的同一提交打包 `feishu/order_events.py`，接收器只负责解析和接收事件，开单业务仍在 Agent 上执行。旧版的文件清单和摘要保持不变，回退到旧版后须暂停使用开单卡。
 
 ## 准备和复核
 

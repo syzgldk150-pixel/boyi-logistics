@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-24
+updated: 2026-12-27
 ---
 
 # 数据库迁移
+
+`142_waybill_orders.sql` 为[统一开单](../../docs/unified_waybill_order.md)新增运行库会话、事件、私聊卡绑定与识别引擎配置四张表。会话按版本更新，平台、账号与主单号共同去重。升级前需备份运行库。回退保留这些表和在途记录，可能提交的票只查询原单。此次不修改既有博益单、财务表及运单号序列。
 
 `137_driver_day_handover.sql` 为运行库 `driver_tasks` 增加接单日、送达进度、最近上报时间、交接状态及原因、签收日和交接检索索引。接单日和签收日按北京时间保存，最近上报时间用 UTC。仅当最后一次接单或改派事件能匹配当前司机和有效版本时回填接单日，重拍不改变归属。缺少可信记录的在手运单交办公室核实。
 

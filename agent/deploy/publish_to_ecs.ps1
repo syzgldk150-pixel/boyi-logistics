@@ -56,7 +56,7 @@ $scpArgs = @(
 $AgentFiles = @(
     "AGENTS.md", "CLAUDE.md", "README.md", "main.py", "requirements.txt", "requirements.lock",
     "agent.service", "business_composition.py", "harness_composition.py", "customer_service_ai_composition.py", "receipt_share_composition.py", "wechat_bot_composition.py", "voice_composition.py",
-    "database_composition.py", "plugin_composition.py", "channel_composition.py", "scheduler_composition.py",
+    "database_composition.py", "plugin_composition.py", "channel_composition.py", "waybill_order_composition.py", "scheduler_composition.py",
     "release_composition.py", "release_channels.py", "start_agent.sh", "stop_agent.sh",
     "dev_local_tunnel.sh"
 )

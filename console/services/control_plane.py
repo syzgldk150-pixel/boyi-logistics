@@ -80,6 +80,8 @@ class ControlPlaneServiceMixin:
     def _read_control_plane_json(
         self,
         handler: BaseHTTPRequestHandler,
+        *,
+        max_bytes: int = CONTROL_PLANE_JSON_MAX_BYTES,
     ) -> dict[str, Any] | None:
         content_type = str(handler.headers.get("Content-Type") or "").lower()
         media_type = content_type.partition(";")[0].strip()
@@ -95,7 +97,7 @@ class ControlPlaneServiceMixin:
             content_length = int(handler.headers.get("Content-Length") or "0")
         except (TypeError, ValueError):
             content_length = -1
-        if content_length < 0 or content_length > CONTROL_PLANE_JSON_MAX_BYTES:
+        if content_length < 0 or content_length > max_bytes:
             self._control_plane_error(
                 handler,
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,

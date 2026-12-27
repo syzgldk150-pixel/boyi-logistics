@@ -52,7 +52,7 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
 - 固定飞书命令与既有 Webhook 的插件归属写死在 `automation_plugins/fixed_entrypoints.py`，只发往对应插件唯一启用的实例。到货统计和到货清单共用 `automation_plugins/list_connectors_v2.py` 的固定列转换。
 
 - 插件版本升级：`automation_plugins/mysql_repository.py` 在同一 Unit of Work 内准备目标合同配置并暂存版本，失败整体回滚，已提交代次保持不变；`../../shared/automation_plugin_configuration_contract.py` 统一配置 witness 与精确升级目标校验。真实 MySQL 回归见 `../../tests/test_service_v2_optional_console_upgrade_mysql.py`。
-- Service V2 升级仅在旧合同与保存模板一致时接纳新增的可选 Console 运行时输入；原调用参数、治理、目标、绑定和定时不变，目标模板与升级在同一事务提交。兼容边界见 `../../docs/plugin-platform-v2.md`。
+- Service V2 升级仅在旧合同与保存模板一致时接纳新增的可选 Console 运行时输入。既有飞书入口仅可同步同一低风险只读操作、同一组同规格的可选输入。原调用参数、治理、目标、绑定和定时不变，目标模板与升级在同一事务提交。仅本实例已提交且历史快照与包摘要吻合的旧版本可反向撤销可选输入迁移。兼容边界见 `../../docs/plugin-platform-v2.md`。
 - 改直接调用、权限、执行记录和历史查询：
   - 当前入口为 `automation_plugins/direct_invocation.py`、`orchestration/direct_project_invocation.py` 与 `tms_runtime/direct_business.py`。
   - 当前 Invocation 开始/结束使用明确 UTC，数据库历史时区不猜测。
@@ -210,6 +210,8 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
 派件账单的 income-sync 只读融辉并同步可追溯的实际流水。driver-claims 管理司机申请及补差。记账与实付登记归公司账套，旧的派件标记付款接口不再受理。见[财务模块](../docs/finance_module.md)。
 
 ## 博益物流 MCP
+
+[统一开单](../../docs/unified_waybill_order.md)仅接收本人后台或原生飞书机器人私聊操作。主程序校验人员、原卡、版本和平台回执。按票和网点提示须区分，不能自行计算加收或改写博益运费。正式提交须本人点击且具备已核验的平台端口，结果不明只查原单。
 
 [运输工作台](../../docs/transport_automation.md)使用[独立授权清单](../../docs/mcp-client-tools.md)。插件仅按绑定实例与已审核包摘要调用，待办建议由主程序复核。可能加收、原始证据不全或结果不明时交人工。自动工单响应和取件接单跨客户端与插件实例防重。
 

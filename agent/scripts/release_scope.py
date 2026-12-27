@@ -105,7 +105,7 @@ def quality_files(repository_root: Path) -> tuple[Path, ...]:
     release_sources = set(release_source_files(repository_root))
     paths: list[Path] = []
     for root in (repository_root / "agent", repository_root / "shared", repository_root / "tests",
-                 repository_root / "devices" / "warehouse"):
+                 repository_root / "devices" / "warehouse", repository_root / "devices" / "order_ocr"):
         for path in _python_files(root):
             if path.is_relative_to(plugin_root) and path not in release_sources:
                 continue

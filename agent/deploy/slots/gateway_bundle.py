@@ -57,6 +57,11 @@ def _encode(data):
 
 def _members(kind, read):
     data = {path: read(path) for path in (*COMMON, *MEMBERS[kind])}
+    # Pinned releases before order cards have no decoder. Keep their whitelist and digest intact.
+    if (b"order_events" in data.get("agent/feishu/gateway.py", b"")
+            or b"from feishu.order_events import" in data.get("agent/feishu/bot.py", b"")):
+        path = "agent/feishu/order_events.py"
+        data[path] = read(path)
     # Older readers predate FailureTracker. Never add code from a different revision.
     if b"from agent.channel_history import" in data.get("agent/agent/channel_reader.py", b""):
         for path in ("agent/agent/channel_history.py", "agent/migrations/sqlite/001_channel_history.sql"):

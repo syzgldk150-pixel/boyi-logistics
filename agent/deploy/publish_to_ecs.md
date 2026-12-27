@@ -2,12 +2,14 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 发布到 ECS
 
 ## 当前发行方式
+
+[统一开单](../../docs/unified_waybill_order.md)涉及迁移 142、Agent 顶层组合文件、共用模块、飞书事件接收与 Console。首版按核心升级流程验收，按[独立接收器流程](slots/GATEWAYS.md)更新飞书接收器，核对 `order_events.py` 与 `card.action.trigger` 已加载，并在原实例升级报价 ZIP。Paddle 推理服务独立选配，不把权重放进发行包。只推分支不代表已部署。
 
 日常发布依次执行 `-CheckConnection`、`-CheckOnly -Target auto`、`-Target auto`。前两步只连接北京 A，自动范围还读取本地 Git。若显示 `slot_check=unchanged`，本次没有需要切换的服务，并未执行完整业务预检。正式发布确认输出中出现 `release_transport=v4 builder=boyi-b`，再核对 `slot_transaction=complete`、本次变更服务的活动槽和提交号。传输成功只说明包已送达。若提示内存告警或应答中断，先按[双槽交接手册](slots/README.md)确认切换结果，禁止直接重发。
 
@@ -104,7 +106,7 @@ powershell -ExecutionPolicy Bypass `
 
 发布包只从已核验 SHA 的 Git 树读取普通文件，再按 Agent、Console、Shared 明确白名单构建。未跟踪文件即使位于项目目录中也不会上传。
 
-Agent 入口依赖的顶层组合模块 `release_composition.py`、`release_channels.py`、 `business_composition.py`、`harness_composition.py`、`customer_service_ai_composition.py`、`receipt_share_composition.py` 、`wechat_bot_composition.py` 与 `voice_composition.py` 必须随包发布；发布边界测试会沿 `main.py` 的本地顶层导入检查白名单，防止源码测试通过但安装后缺少启动模块。
+Agent 入口依赖的顶层组合模块 `release_composition.py`、`release_channels.py`、 `business_composition.py`、`waybill_order_composition.py`、`harness_composition.py`、`customer_service_ai_composition.py`、`receipt_share_composition.py` 、`wechat_bot_composition.py` 与 `voice_composition.py` 必须随包发布；发布边界测试会沿 `main.py` 的本地顶层导入检查白名单，防止源码测试通过但安装后缺少启动模块。
 
 Console 顶层模块只发布 `$ConsoleFiles` 中的文件。新增路由依赖的模块（包括延迟导入和专线拍照、导入、裁正、运单逻辑）须同步入列。发布后验证已部署模块能导入，并检查 `/line-camera` 和未登录业务接口的权限响应。
 

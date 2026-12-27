@@ -284,6 +284,8 @@ def _run_ws_client(app_id: str, app_secret: str):
 
         # lark_oapi.ws.client 在 import 时会缓存模块级事件循环；
         # 这里强制切到当前线程的新 loop，避免命中 uvicorn 主循环。
+        from feishu.order_events import sdk as order_card_action
+
         ws_client_module.loop = loop
 
         _ws_client = lark.ws.Client(
@@ -292,6 +294,7 @@ def _run_ws_client(app_id: str, app_secret: str):
             event_handler=lark.EventDispatcherHandler.builder("", "")
             .register_p2_im_message_receive_v1(handle_im_message)
             .register_p2_application_bot_menu_v6(handle_bot_menu)
+            .register_p2_card_action_trigger(order_card_action)
             .build(),
             # SDK connection logs can include an access_key query value before
             # our logging filters can redact it. Only allow CRITICAL SDK output;

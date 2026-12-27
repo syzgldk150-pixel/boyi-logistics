@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 
@@ -14,9 +15,10 @@ VOLUME_STEP = Decimal("0.01")
 class QuoteError(ValueError):
     """A provider's explicit, public business failure with observed site details."""
 
-    def __init__(self, message, *, details=None):
+    def __init__(self, message, *, details=None, delivery_notices=None):
         super().__init__(message)
         self.details = list(details or [])
+        self.delivery_notices = dict(delivery_notices or {})
 
 
 def positive_number(value, name):
@@ -33,7 +35,7 @@ def positive_number(value, name):
 
 def quote_inputs(arguments):
     if (not isinstance(arguments, dict) or not {"address", "weight"} <= set(arguments)
-            or set(arguments) - {"address", "weight", "volume"}):
+            or set(arguments) - {"address", "weight", "volume", "best_service"}):
         raise QuoteError("请提供完整收货地址和重量（公斤），体积（立方米）可省略")
     address = arguments["address"]
     if not isinstance(address, str) or not address.strip() or len(address) > 500:
@@ -50,6 +52,11 @@ def quote_inputs(arguments):
         request["volume_defaulted"] = True
     elif volume != entered:
         request["volume_entered"] = format(entered.normalize(), "f")
+    if "best_service" in arguments:
+        selected = arguments["best_service"]
+        if not isinstance(selected, str) or not re.fullmatch(r"[12][.][1-9][0-9]{0,19}[.][A-Z_]{2,30}", selected):
+            raise QuoteError("百世特殊区域服务标识无效，请重新查询")
+        request["best_service"] = selected
     return request
 
 

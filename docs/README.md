@@ -5,7 +5,7 @@ tags: [documentation, navigation, authority, lifecycle]
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # 仓库文档索引
@@ -100,6 +100,7 @@ updated: 2026-12-26
 - [客服系统](../agent/docs/customer_service/module_overview.md)
 - [多公司账套与业务导入](finance_books.md)说明现行财务操作。另见[财务模块](../agent/docs/finance_module.md)和[财务数据分析基准](../agent/docs/common/finance_data_baseline.md)。
 - [专线运单与协同拍摄](line_waybills.md)、[司机派送与对账](../devices/driver/README.md)、[电话客服设备](../devices/README.md)及[语音工作站](../devices/pc/README.md)
+- [博益后台与飞书私聊统一开单、手机扫描与双引擎复测](unified_waybill_order.md)
 - [运单录入内的 OCR](../agent/docs/ocr/module_overview.md)
 - [车辆调度](../agent/docs/dispatch/module_overview.md)
 - [客服 AI 辅助](../agent/docs/customer_service/module_overview.md#ai-辅助处理阶段-1ai-建议与案例库)：问题件建议、案例库、处理模板与授权自动回复（内部使用）。

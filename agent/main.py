@@ -817,7 +817,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
     # Quote from a screenshot (Feishu/WeChat): the active model reads the address through the same gateway.
     from agent.screenshot_quote import ScreenshotQuoteService
     from feishu.screenshot_quote import bind_screenshot_quote
-    bind_screenshot_quote(ScreenshotQuoteService(ai_task_gateway))
+    screenshots = ScreenshotQuoteService(ai_task_gateway)
+    bind_screenshot_quote(screenshots)
     services.callback(bind_screenshot_quote, None)
     customer_service_ai = build_customer_service_ai(runtime, ai_task_gateway)
     bind_customer_service_ai(customer_service_ai)
@@ -903,6 +904,8 @@ async def _start_agent(services: AsyncExitStack, calls: AsyncExitStack) -> None:
         resolve_actor=feishu_binding_service.resolve_actor,
     )
     bind_dispatchers(services, automation_project_entrypoints, feishu_binding_service, service_v2_feishu_dispatcher)
+    from waybill_order_composition import bind_orders
+    bind_orders(services, business_service, project_policy_service, feishu_binding_service, screenshots)
     harness_gateway = build_read_only_harness_gateway(runtime, finance_summary=business_finance_query.run, invocations=direct_invocations)
     from agent.agent_actions.recorder import TurnRecorder
     from agent.agent_actions.trial import HandbookTrial
@@ -1626,6 +1629,9 @@ async def feishu_event_webhook(request: Request):
 
     header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
     event_id = str(header.get("event_id") or "").strip()
+    if event_type == "card.action.trigger":
+        from feishu.order_events import webhook
+        return webhook(event_body, event_id)
     if event_type == "im.message.receive_v1":
         accepted = queue_im_message_payload(event_body, event_id=event_id)
     elif event_type == "application.bot.menu_v6":

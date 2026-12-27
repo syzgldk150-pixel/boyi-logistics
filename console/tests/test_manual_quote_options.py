@@ -187,69 +187,44 @@ class ManualQuoteOptionsTests(unittest.TestCase):
                 delivery_method="送货")
             self.assertEqual(expected, "体积未填写，本次按 0.1 m³ 计算。" in payload["message"])
 
-    def test_browser_quote_input_omits_blank_volume_and_rejects_invalid_input(self):
+    def test_browser_order_keeps_blank_volume_missing_and_rejects_invalid_measures(self):
         node = shutil.which("node") or shutil.which("node.exe")
         if not node:
             self.skipTest("Node.js is required for the quote input regression")
-        template = (CONSOLE_DIR / "templates" / "document.html").read_text(encoding="utf-8")
+        source = (CONSOLE_DIR / "static/js/waybill_order.js").read_text(encoding="utf-8")
         script = r"""
 const assert = require("node:assert/strict");
 const source = require("node:fs").readFileSync(0, "utf8");
-const fields = {receiver_address:"测试地址",weight_kg:"1000",volume_m3:"",delivery_method:"送货"};
-const manualFieldValue = name => fields[name].trim();
+const values = {receiver_address:"测试市示例路",weight_kg:"1000",volume_m3:"",delivery_method:"送货",freight_fee:"85"};
 const volumeField = {validity:{badInput:false}};
-const document = {getElementById:() => volumeField};
-const start = source.indexOf("const readQuoteRequest =");
-eval(source.slice(start, source.indexOf("const calculateQuoteOptions =", start)) + `
-  let request = readQuoteRequest();
-  assert.equal("volume_m3" in request, false);
-  assert.equal(validateQuoteRequest(request), "");
-  fields.volume_m3 = " 0.45 ";
-  request = readQuoteRequest();
-  assert.equal(request.volume_m3, "0.45");
-  assert.equal(validateQuoteRequest(request), "");
-  for (const value of ["0", "-1", "bad", "Infinity"]) {
-    fields.volume_m3 = value;
-    assert.notEqual(validateQuoteRequest(readQuoteRequest()), "");
-  }
-  fields.volume_m3 = "";
-  volumeField.validity.badInput = true;
-  assert.notEqual(validateQuoteRequest(readQuoteRequest()), "");
-  volumeField.validity.badInput = false;
-  fields.weight_kg = "";
-  assert.notEqual(validateQuoteRequest(readQuoteRequest()), "");
-`);
-"""
-        result = subprocess.run([node, "--input-type=commonjs", "-e", script],
-            input=template, text=True, capture_output=True, check=False, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-
-    def test_browser_renders_all_site_details_with_html_escaping(self):
-        node = shutil.which("node") or shutil.which("node.exe")
-        if not node:
-            self.skipTest("Node.js is required for the quote rendering regression")
-        template = (CONSOLE_DIR / "templates/document.html").read_text(encoding="utf-8")
-        script = r"""
-const assert = require("node:assert/strict");
-const source = require("node:fs").readFileSync(0, "utf8");
-const quoteResults = {innerHTML:""};
-const quoteSummary = {textContent:"",classList:{toggle(){}}};
-const quoteProviderLabels = {best:"百世"};
+const document = {getElementById: id => {
+  const key = id.slice(6);
+  if (!(key in values)) return null;
+  return {value:values[key], validity:key === "volume_m3" ? volumeField.validity : {}};
+}};
 const window = {};
-const escapeStart = source.indexOf("const escapeHtml =");
-const renderStart = source.indexOf("const quoteStatusLabel =");
-eval(source.slice(escapeStart, source.indexOf("const manualFieldValue =", escapeStart)) +
-  source.slice(renderStart, source.indexOf("const readQuoteRequest =", renderStart)) + `
-  renderQuoteResults({quotes:[{provider:"best",status:"available",price:"10.00",
-    details:["网点：测试网点", "地址：测试路1号", "电话：无数据", "特殊区域：<img src=x onerror=alert(1)>"]}]});
-  assert.ok(quoteResults.innerHTML.includes("电话：无数据"));
-  assert.ok(quoteResults.innerHTML.includes("特殊区域：&lt;img src=x onerror=alert(1)&gt;"));
-  assert.ok(!quoteResults.innerHTML.includes("<img"));
-`);
+const inspect = source.replace("window.BoyiOrderDesk = { mount }", "window.test = {readFields, validateQuoteRequest}");
+eval(inspect);
+const {readFields, validateQuoteRequest} = window.test;
+assert.equal("volume_m3" in readFields(), false);
+assert.equal("freight_fee" in readFields(), false);
+assert.notEqual(validateQuoteRequest(readFields()), "");
+values.volume_m3 = " 0.45 ";
+assert.equal(readFields().volume_m3, "0.45");
+assert.equal(validateQuoteRequest(readFields()), "");
+for (const value of ["0", "-1", "bad", "Infinity", "1e5"]) {
+  values.volume_m3 = value;
+  assert.notEqual(validateQuoteRequest(readFields()), "");
+}
+values.volume_m3 = "0.1";
+volumeField.validity.badInput = true;
+assert.notEqual(validateQuoteRequest(readFields()), "");
+volumeField.validity.badInput = false;
+values.weight_kg = "";
+assert.notEqual(validateQuoteRequest(readFields()), "");
 """
         result = subprocess.run([node, "--input-type=commonjs", "-e", script],
-            input=template, text=True, capture_output=True, check=False, timeout=30)
+            input=source, text=True, capture_output=True, check=False, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
