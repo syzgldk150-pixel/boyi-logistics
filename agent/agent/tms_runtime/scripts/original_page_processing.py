@@ -157,6 +157,27 @@ def _verify_work_order(session: Any, parent: dict[str, str], item: dict[str, Any
                           f"融辉工单已提交。{state_note}。{detail_note}。请到原页核对，不要重复提交。")
 
 
+def _check_automatic_response(session, parent, item, row, user_info, reply):
+    from agent.tms_runtime import monitoring_ronghui
+    from shared.automatic_service_rules import REVIEW, requires_review, ronghui_work_order_reply_blocked
+
+    if ronghui_work_order_reply_blocked(row, reply):
+        raise ProcessingError("REPLY_RULE_REJECTED", REVIEW)
+    if (row.get("WORK_STATE") != monitoring_ronghui.STATE_LABELS["2"] or row.get("RESPONSE_DATE")
+            or not user_info.get("loginSiteName") or row.get("RESPONSIBLE_PARTY") != user_info["loginSiteName"]
+            or any(not _text(item.get(key)) or _text(row.get(key)) != _text(item[key])
+                   for key in ("BILL_CODE", "WORK_TYPE", "WORK_NAME"))):
+        raise ProcessingError("REPLY_RULE_REJECTED", "工单已响应、状态或归属信息不符，未自动响应，请人工核对。")
+    try:
+        history, total = monitoring_ronghui._read_history(session, parent, _text(row["WORK_ORDER_CODE"]))
+    except monitoring_ronghui.RonghuiMonitoringError:
+        raise ProcessingError("REPLY_RULE_REJECTED", "未能核实工单处理记录，未自动响应，请人工核对。") from None
+    if (total != len(history) or requires_review(history)
+            or any(not isinstance(entry.get("HANDLE_CONTENT"), str) or not entry["HANDLE_CONTENT"].strip()
+                   for entry in history)):
+        raise ProcessingError("REPLY_RULE_REJECTED", REVIEW)
+
+
 def _work_order_process(session: Any, operation: str, item: dict[str, Any], payload: dict[str, Any], *,
                         before_save=None) -> dict[str, Any]:
     from shared.original_page_actions import (
@@ -173,11 +194,10 @@ def _work_order_process(session: Any, operation: str, item: dict[str, Any], payl
     response_count, type_rows, now_value = 0, [], None
     if operation == "respond":
         if payload.get("automatic") is True:
-            from shared.automatic_service_rules import REVIEW, automatic_reply_blocked
-
-            if automatic_reply_blocked(row, "WORK_CONTENT", payload.get("HANDLE_CONTENT")):
-                raise ProcessingError("REPLY_RULE_REJECTED", REVIEW)
+            _check_automatic_response(session, parent, item, row, user_info, payload.get("HANDLE_CONTENT"))
         response_count = len(_find(session, parent, "FIND_TAB_WORK_ORDER_DETAILS", {"WORK_ORDER_CODE": code, "HANDLE_STATE": 2}))
+        if payload.get("automatic") is True and response_count:
+            raise ProcessingError("REPLY_RULE_REJECTED", "工单已有响应记录，未重复响应。")
     if operation == "appeal":
         type_rows = _find(session, parent, "FIND_TAB_WORK_ORDER_TYPE", {"WORK_TYPE": _text(row.get("WORK_TYPE")),
                                                                        "WORK_NAME": _text(row.get("WORK_NAME"))})

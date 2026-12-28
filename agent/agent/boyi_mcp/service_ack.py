@@ -13,7 +13,7 @@ from agent.tms_runtime.account_manager import get_account_manager
 from agent.boyi_mcp.service_submission import Submission
 from agent.tms_runtime.scripts import original_page_processing as original
 from shared.automation_project_authorization import canonical_sha256
-from shared.automatic_service_rules import requires_review
+from shared.automatic_service_rules import ronghui_work_order_reply_blocked
 
 ACK = "acknowledge_service_work_order"
 STATUS = "inspect_service_acknowledgement"
@@ -110,7 +110,8 @@ def send_native(task, station, deadline):
             grant = gate.grant
             access = gate.policy.identity_access.account(grant.account_id)
             from agent.boyi_mcp import service_desk
-            if (count != 0 or requires_review(row) or row.get("RESPONSE_DATE") or row.get("VERDICT_DATE")
+            if (count != 0 or ronghui_work_order_reply_blocked(row, _REPLY)
+                    or row.get("RESPONSE_DATE") or row.get("VERDICT_DATE")
                     or row.get("APPEAL_STATUS") not in (None, "", 0, "0")
                     or row.get("WORK_ORDER_CODE") != task.code or row.get("BILL_CODE") != task.number
                     or row.get("WORK_STATE") != monitoring_ronghui.STATE_LABELS["2"]

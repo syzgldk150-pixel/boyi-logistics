@@ -1079,6 +1079,10 @@ def _format_waybill_summary(payload: dict[str, Any], opening_route: dict[str, An
     recipient = _recipient_text(payload)
 
     to_pay_amount = _to_pay_amount_text(payload)
+    site_phone = ""
+    if payload_type == "best":
+        site_phone = (_clean_reply_text(_waybill_stub(payload).get("disp_site_phone"))
+                      or _clean_reply_text(payload.get("disp_site_phone_notice")))
     lines = [
         "货物信息：",
         f"货物名称：{_goods_name_text(payload) or '无数据'}",
@@ -1086,6 +1090,7 @@ def _format_waybill_summary(payload: dict[str, Any], opening_route: dict[str, An
         f"货物件数：{pieces or '无数据'}",
         *([_cargo_weight_line(payload)] if show_cargo_details else []),
         f"目的站点：{_destination_site_text(payload) or '无数据'}",
+        *([f"派送网点电话：{site_phone}"] if site_phone else []),
         f"派送方式：{_delivery_method_text(payload) or '无数据'}",
         f"付款方式：{_payment_type_text(payload) or '无数据'}",
         *([f"到付金额：{to_pay_amount}"] if to_pay_amount else []),

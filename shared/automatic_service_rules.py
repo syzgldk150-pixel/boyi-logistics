@@ -24,6 +24,15 @@ _INVISIBLE = re.compile(r"[\s\u200b-\u200f\u2060\ufeff]+")
 REVIEW = "原站内容缺失、发生变化，或涉及资金、价格、责任认定。已停止自动回复，请人工复核。"
 
 
+# FIND_TAB_WORK_ORDER supplies these 21 NULL slots even before any verdict or appeal.
+# A missing field, a partial template, or a populated workflow must not get this exemption.
+_EMPTY_RONGHUI_SLOTS = {
+    "APPEAL_CLAIM_AMOUNT", "APPEAL_COMP_AMOUNT", "VERDICT_COMP_AMOUNT",
+    *(f"{group}_DEDUCT_{field}{index}" for group in ("VERDICT", "APPEAL")
+      for field in ("SITE", "SITE_CODE", "AMOUNT") for index in (1, 2, 3)),
+}
+
+
 def financial_text(value: str) -> bool:
     text = unicodedata.normalize("NFKC", value)
     return bool(_FINANCE.search(text) or _FINANCE.search(_INVISIBLE.sub("", text)))
@@ -52,3 +61,19 @@ def automatic_reply_blocked(detail: Mapping, field: str, reply: object) -> bool:
     return (not isinstance(source, str) or not source.strip()
             or not isinstance(reply, str) or not reply.strip()
             or requires_review(detail) or financial_text(reply))
+
+
+def ronghui_work_order_reply_blocked(row: Mapping, reply: object) -> bool:
+    """Ignore only the verified unused verdict/appeal columns on Ronghui work orders."""
+    if _EMPTY_RONGHUI_SLOTS.intersection(row):
+        if (row.get("WORK_VERDICT_STATE") != "待裁定" or type(row.get("VERDICT_STATUS")) is not int
+                or row["VERDICT_STATUS"] != 0 or row.get("APPEAL_STATUS", ...) is not None
+                or not _EMPTY_RONGHUI_SLOTS.issubset(row)):
+            return True
+        for key, value in row.items():
+            if key == "VERDICT_STATUS" or value is None:
+                continue
+            if str(key).startswith(("VERDICT_", "APPEAL_")) or key in ("HANDLE_VERDIST_CONTENT", "HANDLE_APPEAL_CONTENT"):
+                return True
+        row = {key: value for key, value in row.items() if key not in _EMPTY_RONGHUI_SLOTS}
+    return automatic_reply_blocked(row, "WORK_CONTENT", reply)

@@ -38,7 +38,7 @@ def _result(**fields):
     return {"type": "best", "tracking_number": MAIN, "route_rows": [], **fields}
 
 
-def _read_via_bot(provider_response, number=MAIN):
+def _read_via_bot(provider_response, number=MAIN, *, site_response=None):
     """Run the real reader, capability, HTTP route and dispatcher in isolation."""
     from agent.tms_runtime.scripts import best_waybill_tracking
 
@@ -62,7 +62,13 @@ def _read_via_bot(provider_response, number=MAIN):
         assert timeout > 0
         return client.post(url, **kwargs)
 
-    def query(method, url, *, json, **kwargs):
+    def query(method, url, *, json=None, **kwargs):
+        if url == best_waybill_tracking.SITE_URL:
+            assert method == "POST" and kwargs["data"] == {"siteId": 751}
+            assert kwargs["allow_redirects"] is False and 0 < kwargs["timeout"] <= 10
+            if isinstance(site_response, Exception):
+                raise site_response
+            return site_response
         assert method == "POST" and url == best_waybill_tracking.TRACE_URL
         assert json == {"codeList": [number]}
         if isinstance(provider_response, Exception):
@@ -86,7 +92,7 @@ def _read_via_bot(provider_response, number=MAIN):
         broker.return_value.request_original_page.side_effect = query
         asyncio.run(message_handler._process_and_reply(number, "test-user", "test-chat"))
     broker.assert_called_once_with("best_test")
-    broker.return_value.request_original_page.assert_called_once()
+    assert broker.return_value.request_original_page.call_count == (2 if site_response is not None else 1)
     for unused in (cache, sheet, pending, get_admin, post_admin):
         unused.assert_not_called()
     messages = [call.args[1] for call in reply.await_args_list]
@@ -123,7 +129,8 @@ def test_best_bot_displays_latest_and_first_scan_and_same_order_details():
     assert "百世快运" in reply and "货物名称：测试品\n包装类型：木箱\n货物件数：2 件" in reply
     assert "货物件数：2 件\n计费重量：12.50 公斤\n目的站点：测试目的站" in reply
     assert "结算重量" not in reply
-    assert "目的站点：测试目的站\n派送方式：派送\n付款方式：到付\n到付金额：18.50 元" in reply
+    assert "目的站点：测试目的站\n派送网点电话：运单缺少派送网点标识" in reply
+    assert "派送方式：派送\n付款方式：到付\n到付金额：18.50 元" in reply
     assert "收货人：示例收件人 00000000001\n收货地址：示例地址" in reply
     assert "123 元" not in reply and "88 公斤" not in reply and "99 公斤" not in reply
     assert reply.index("最新路由") < reply.index("签收") < reply.index("最早路由") < reply.index("揽收")
@@ -172,3 +179,45 @@ def test_best_no_match_is_different_from_an_order_without_scans():
     assert "百世快运未查到该单号" in missing and "暂无扫描" not in missing
     assert "暂无扫描" in empty and "货物名称：测试品" in empty and "未查到" not in empty
     assert "包装类型：无数据" in empty and "货物信息" not in missing
+
+
+def _trace():
+    order = {"code": MAIN, "dispSiteName": "测试派送站", "dispSiteId": 751, "dispSiteCode": "D751",
+             "salePhone": "13900000001", "sendPhone": "13900000002", "acceptPhone": "13900000003",
+             "siteInternetPhoneVo": {"parentDispSiteExtensionPrefix": "13900000004,,,"}}
+    scan = {"code": MAIN, "scanCode": MAIN, "scanSiteName": "中转站", "scanTypeName": "到件",
+            "scanDate": "2026-01-01 12:30:00", "scanSiteId": 111}
+    return {"code": 200, "voList": [{"code": MAIN, "transOrderVo": order, "scanList": [scan]}]}
+
+
+def _site(**fields):
+    return {"code": 200, "vo": {"id": 751, "code": "D751", "name": "测试派送站", "phone": "13800000000", **fields}}
+
+
+def test_best_bot_checks_the_exact_dispatch_site_and_displays_only_its_numbers():
+    reply = _read_via_bot(_trace(), site_response=_site(salePhone="13800000000", internetPhone="0731-12345678,12345679"))
+    assert "中转站" in reply
+    assert "目的站点：测试派送站\n派送网点电话：0731-12345678、0731-12345679、13800000000\n" in reply
+    assert reply.count("13800000000") == 1 and "13900000003" in reply
+    assert not any(number in reply for number in ("13900000001", "13900000002", "13900000004"))
+
+
+@pytest.mark.parametrize(("site", "notice"), [
+    (_site(id=752), "与运单不一致"), (_site(code="D752"), "与运单不一致"), (_site(name="中转站"), "与运单不一致"),
+    ({"vo": []}, "详情缺失"), (_site(phone=None), "无数据"), (_site(phone="138****0000"), "脱敏"),
+    (_site(phone="13800000000\n不应显示"), "格式异常"), (TimeoutError("private"), "查询超时"),
+    (TMSAuthStateError("AUTH_UNAVAILABLE", "private"), "响应异常"),
+])
+def test_best_bot_keeps_scans_without_guessing_the_phone(site, notice):
+    reply = _read_via_bot(_trace(), site_response=site)
+    assert "中转站" in reply and "派送网点电话：" in reply and notice in reply
+    assert not any(value in reply for value in ("13800000000", "13900000001", "13900000004", "private", "不应显示"))
+
+
+def test_best_bot_does_not_attach_parent_contacts_to_a_child_or_wrong_order():
+    data = _trace()
+    item = data["voList"][0]
+    item["code"] = item["scanList"][0]["scanCode"] = CHILD
+    reply = _read_via_bot(data, CHILD)
+    assert "中转站" in reply and "派送网点电话" not in reply
+    assert "不匹配" in _read_via_bot(data, MAIN)

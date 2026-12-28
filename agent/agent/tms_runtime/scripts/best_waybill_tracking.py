@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any
 
 import requests
@@ -15,6 +16,8 @@ from agent.tracking_number_validation import validate_tracking_number
 from shared.tracking_numbers import BEST_CHILD_LENGTH, BEST_CHILD_SUFFIX_LENGTH
 
 TRACE_URL = BEST_ORIGIN + "/ltlv5-war/web/transOrder/searchTransOrderTrace"
+SITE_URL = BEST_ORIGIN + "/ltlv5-war/web/site/getSiteWithParentInfo"
+_HEADERS = {"Origin": BEST_ORIGIN, "Referer": BEST_ORIGIN + "/", "X-Requested-With": "XMLHttpRequest"}
 
 
 class BestTrackingError(ValueError):
@@ -43,6 +46,55 @@ def _waybill_stub(order: dict[str, Any]) -> dict[str, str]:
         if value := _text(order.get(source)):
             stub[key] = f"{value} {unit}"
     return stub
+
+
+def _site_phones(site: dict[str, Any]) -> str:
+    """V5 网点联系电话 lists internetPhone, phone and salePhone, sometimes sharing one prefix."""
+    phones = {}
+    for key in ("internetPhone", "phone", "salePhone"):
+        value = site.get(key)
+        if not isinstance(value, str) or len(value) > 128:
+            continue
+        prefix, sep, numbers = value.strip().rpartition("-")
+        for number in numbers.split(","):
+            phone = prefix + sep + number.strip()
+            if re.fullmatch(r"(?:1[3-9][0-9]{9}|0[0-9]{2,3}-?[0-9]{7,8}|[48]00-?[0-9]{3}-?[0-9]{4})"
+                            r"(?:-[0-9]{1,6})?", phone):
+                phones.setdefault(phone.replace("-", ""), phone)
+    return "、".join(phones.values())
+
+
+def _dispatch_phone(broker: Any, order: dict[str, Any]) -> tuple[str, str]:
+    """Query the exact destination of the validated master, never a scan or a parent station."""
+    site_id = order.get("dispSiteId")
+    code, name = order.get("dispSiteCode"), order.get("dispSiteName")
+    if (not re.fullmatch(r"[1-9][0-9]{0,17}", str(site_id)) or not isinstance(code, str) or not code.strip()
+            or not isinstance(name, str) or not name.strip()):
+        return "", "运单缺少派送网点标识"
+    try:
+        payload = broker.request_original_page(
+            "POST", SITE_URL, data={"siteId": site_id}, headers=_HEADERS,
+            timeout=8, request_timeout=(3, 8), allow_redirects=False, response_consumer=best_payload,
+        )
+    except TMSAuthStateError as exc:
+        if exc.code != "AUTH_UNAVAILABLE":
+            raise
+        return "", "网点接口暂不可用或响应异常"
+    except (TimeoutError, requests.Timeout):
+        return "", "查询超时"
+    except requests.RequestException:
+        return "", "网点查询连接失败"
+    site = payload.get("vo")
+    if not isinstance(site, dict):
+        return "", "网点详情缺失或格式异常"
+    if str(site.get("id")) != str(site_id) or site.get("code") != code or site.get("name") != name:
+        return "", "网点信息与运单不一致"
+    phones = _site_phones(site)
+    if phones:
+        return phones, ""
+    if any(site.get(k) not in (None, "") for k in ("internetPhone", "phone", "salePhone")):
+        return "", "号码已脱敏或格式异常"
+    return "", "无数据"
 
 
 def _route(scan: dict[str, Any]) -> dict[str, str]:
@@ -140,12 +192,20 @@ def run_once(params: dict[str, Any]) -> dict[str, Any]:
     if not profile.startswith("best_"):
         raise TMSAuthStateError("ACCOUNT_BINDING_INVALID", "百世快运的业务账号会话不匹配。")
     try:
-        payload = get_session_broker(profile).request_original_page(
+        broker = get_session_broker(profile)
+        payload = broker.request_original_page(
             "POST", TRACE_URL, json={"codeList": [checked.tracking_number]},
-            headers={"Origin": BEST_ORIGIN, "Referer": BEST_ORIGIN + "/", "X-Requested-With": "XMLHttpRequest"},
+            headers=_HEADERS,
             timeout=15, request_timeout=(5, 15), allow_redirects=False, response_consumer=best_payload,
         )
-        return build_tracking_result(payload, checked.tracking_number)
+        result = build_tracking_result(payload, checked.tracking_number)
+        if params.get("include_disp_site_phone") is True and "waybill_stub" in result:
+            phone, notice = _dispatch_phone(broker, payload["voList"][0]["transOrderVo"])
+            if phone:
+                result["waybill_stub"]["disp_site_phone"] = phone
+            else:
+                result["disp_site_phone_notice"] = notice
+        return result
     except TMSAuthStateError as exc:
         if exc.code in {"AUTH_REQUIRED", "AUTH_PENDING_CODE"}:
             raise TMSAuthStateError(exc.code, "请在后台业务账号中用微信扫码登录百世快运，再重新查询。") from None

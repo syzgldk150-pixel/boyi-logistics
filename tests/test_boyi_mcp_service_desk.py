@@ -151,6 +151,12 @@ def test_exact_native_ack_and_replay(monkeypatch, case):
     def find(_, parent, operation, params):
         if operation == "FIND_TAB_WORK_ORDER":
             record = dict(_ROW)
+            # Native list rows include the unused compensation, deduction and appeal columns.
+            record.update(WORK_VERDICT_STATE="待裁定", VERDICT_STATUS=0, APPEAL_STATUS=None, APPEAL_CLAIM_AMOUNT=None)
+            for group in ("APPEAL", "VERDICT"):
+                record[group + "_COMP_AMOUNT"] = None
+                for field in ("SITE", "SITE_CODE", "AMOUNT"):
+                    record.update({f"{group}_DEDUCT_{field}{n}": None for n in (1, 2, 3)})
             if case == "new_content":
                 record["WORK_CONTENT"] = "请尽快派送并赔付运费"
             if case == "changed_site":

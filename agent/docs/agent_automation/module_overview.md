@@ -4,7 +4,7 @@ type: 模块文档
 tags: [Agent自动化, 飞书触发器, 直达指令, pending状态机, 登录恢复, TMS自动化]
 related: [../project_overview.md, ../code_navigation_index.md, ../ai_service/module_overview.md]
 status: active
-updated: 2026-12-24
+updated: 2026-12-28
 ---
 
 ## 当前执行边界
@@ -251,6 +251,7 @@ Feishu WebSocket 启动前申请 MySQL 租约 `logistics_agent_feishu_ws_consume
 - 飞书、微信和后台助手可以直接发送单号，也支持 `查单号 <单号>`、`查物流 <单号>`、`百世 <单号>`、`韵达 <单号>`。`agent/direct_tool_router.py` 先用 `agent/tracking_number_validation.py` 校验格式，错误直接提示。指定平台或从后台已绑定的运单进入时，按指定平台查询。
 - 裸单号按 `R/RC/200` 识别融辉，`000` 识别专线。百世快运自动识别范围由 `shared/tracking_numbers.py` 统一维护，包括 8 开头的 10 位主单、82 开头的 11 位主单和 14 位子单。其他数字默认查韵达。其他号段的 10 位、11 位或 14 位百世单可加“百世”前缀。一次只查一个平台，查不到不会转到其他平台。
 - 百世快运复用业务账号页设置的百世默认账号及微信扫码登录态。`agent/tms_runtime/scripts/best_waybill_tracking.py` 向百世 V5 的 `/ltlv5-war/web/transOrder/searchTransOrderTrace` 提交只含本票单号的 `codeList`。仅接受成功响应里唯一匹配的记录。主单核对 `transOrderVo.code`，按 `scanList[].scanCode` 拆分主单轨迹和 `subCodeList` 中各件的最新扫描。直接查子单只展示该件扫描，不套用整票签收状态。收货资料仅取本次原站结果，不读其他平台的同号缓存。成功返回空列表表示未查到单号，有单无扫描则保留运单摘要。登录失效需在后台重新扫码，接口异常、字段缺失或单号不一致会明确报错。
+- 机器人查百世主单时，货物摘要在目的站点下显示“派送网点电话”。查单工具请求 `include_disp_site_phone`，用同一账号将主单的 `dispSiteId` 提交到 V5 的 `/ltlv5-war/web/site/getSiteWithParentInfo`。网点 ID、编码和名称全部相符后，按网点联系电话栏的 `internetPhone`、`phone`、`salePhone` 顺序去重展示。扫描站、上级站和收寄人电话都不能替代。网点资料缺失、号码脱敏、查询失败或网点不符时分别显示原因，保留已核实的轨迹。外部 MCP 轨迹查询仍只返回原有的有限字段。
 - 融辉：扫描轨迹、运单详情和子单详情均来自融辉 TMS 原页/接口适配器。扫描接口必须携带“快件跟踪”菜单页 `authenticationKey/pageId` 和真实 `Referer`；`FIND_SACN_TRACK_BY_CODE_MAIN` 为空但普通扫描接口有同一主单 `BILL_CODE` 行时，按精确主单号筛选普通扫描行。实时到货进度从 `FIND_SACN_TRACK_BY_CODE` 取每个子单最新扫描，按完整主单前缀、四位数字子单后缀、当前到达网点及明确到达类扫描（`到件`/`到达`/`卸车`）去重统计，优先于数据库和飞书历史缓存；缺少明确到达值时显示“无数据”，只有来源明确的零值才显示 `0 件`。
 - 融辉货物摘要先读取当前轨迹携带的运单信息。收货人、电话、地址、目的站、包装类型或结算重量缺失或脱敏时，按同一单号补查 `/query_waybill_detail`。只采用实际运单号唯一匹配的详情，补查返回的新值覆盖首查值。目的站取快件跟踪页的 `DESTINATION`，上级网点、签收站和扫描记录中的上一站或下一站均不能替代。补查失败或原站仍脱敏时，回复保留轨迹并提示。历史记录只能补货名、件数和到货进度。
 - 融辉、韵达和百世快运主单的货物摘要依次显示货物名称、包装类型、货物件数、重量（公斤）、目的站点、派送方式、付款方式、收货人和收货地址。有正数到付运费时在付款方式后显示到付金额。三家包装分别取融辉 `PACK_TYPE`、韵达 `Packing_Type` 和百世 `pack`，保留原站的组合包装和件数说明。未提供包装显示“无数据”，融辉补查失败且首查缺包装时显示“查询失败”。
