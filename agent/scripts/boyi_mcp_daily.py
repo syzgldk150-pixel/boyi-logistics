@@ -249,6 +249,8 @@ async def run_day(private, *, day, platforms=("ronghui", "yunda", "best"), best_
 
     collected = []
     for platform, category, tool in sources.scopes(platforms):
+        if platform == "best" and not client.supports(tool, platform) and explicit:
+            continue
         if category == "delivery" and start != today:
             continue
         result = await sources.read_scope(client, platform, day, category, tool)
@@ -279,6 +281,8 @@ async def run_day(private, *, day, platforms=("ronghui", "yunda", "best"), best_
             if category == "shipping":
                 number = row["waybill_no"]
                 target = {"platform": platform, "waybill_no": number}
+                if platform == "best" and type(row.get("parcel_count")) is int:
+                    target["parcel_count"] = row["parcel_count"]
                 await record("shipping", {**target, "status": "read", "next": row["next"],
                                           "funds": row.get("funds", "unknown"), "shipment": row["shipment"],
                                           "receipt": row["receipt"]})
@@ -325,12 +329,15 @@ async def run_day(private, *, day, platforms=("ronghui", "yunda", "best"), best_
                 else:
                     await record(group, {**row, "platform": platform, "category": category, "status": "read"})
     if "best" in platforms:
-        coverage.append({"platform": "best", "scope": "shipping", "status": "explicit_numbers_only",
-                         "source_total": None, "selected": len(explicit)})
-        if progress is not None:
-            await progress({"kind": "coverage", **coverage[-1]})
+        if not any(row["platform"] == "best" for row in coverage):
+            coverage.append({"platform": "best", "scope": "shipping", "status": "explicit_numbers_only",
+                             "source_total": None, "selected": len(explicit)})
+            if progress is not None:
+                await progress({"kind": "coverage", **coverage[-1]})
+        checked = {row.get("waybill_no") for row in events if row.get("platform") == "best" and row["kind"] == "tracking"}
         for number in explicit:
-            await record("tracking", await _tracking(client, "best", number))
+            if number not in checked:
+                await record("tracking", await _tracking(client, "best", number))
     if "ronghui" in platforms and start == today:
         if "dispatch" in actions and _today() != today:
             await record("dispatch", _not_started({"platform": "ronghui", "target_date": day}, day))

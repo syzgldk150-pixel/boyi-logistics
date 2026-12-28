@@ -62,7 +62,7 @@ def ronghui_send_sync_accounts(catalog) -> tuple[str, ...]:
     return tuple(sorted(accounts))
 
 
-def prepare_waybill_sources(providers, *, catalog=None, fresh=False):
+def prepare_waybill_sources(providers, *, catalog=None, fresh=False, only_account=None):
     """Bind actual configured accounts before network I/O and credential admission.
 
     With a catalog, Ronghui uses every enabled send-order sync account and each
@@ -80,6 +80,8 @@ def prepare_waybill_sources(providers, *, catalog=None, fresh=False):
             except ValueError as exc:
                 failures[provider] = str(exc)
                 continue
+            if only_account:
+                account_ids = tuple(item for item in account_ids if item == only_account)
             if not account_ids:
                 failures[provider] = "WAYBILL_ACCOUNT_BINDING_UNAVAILABLE"
                 continue
@@ -88,12 +90,15 @@ def prepare_waybill_sources(providers, *, catalog=None, fresh=False):
         candidates = [row for row in available if row.get("system") == provider
                       and row.get("account_purpose", "general") == "general"
                       and row.get("is_active") is True and row.get("is_default") is True]
-        if len(candidates) != 1:
+        if len(candidates) != 1 or (only_account and candidates[0]["account_id"] != only_account):
             failures[provider] = "WAYBILL_ACCOUNT_BINDING_UNAVAILABLE"
             continue
         bindings[provider] = manager.require_active_binding_descriptor(candidates[0]["account_id"])
 
     def bind(provider, descriptor, *, own_site_only):
+        if provider == "best":
+            return _best_shipping_source(manager, descriptor)
+
         def observe():
             if manager.require_active_binding_descriptor(descriptor["account_id"]) != descriptor:
                 raise ValueError("WAYBILL_ACCOUNT_BINDING_CHANGED")
@@ -116,6 +121,35 @@ def prepare_waybill_sources(providers, *, catalog=None, fresh=False):
 
     accounts = [item for value in bindings.values() for item in (value if isinstance(value, list) else [value])]
     return tuple(sorted(item["account_id"] for item in accounts)), resolve
+
+
+def _best_shipping_source(manager, descriptor):
+    """Use the same active BEST binding for the site check and the complete parcel list."""
+    from agent.tms_runtime.scripts import best_send_waybills
+    from agent.tms_runtime.session_broker import get_session_broker
+
+    account = descriptor["account_id"]
+    profile = descriptor.get("session_profile")
+    if descriptor.get("system") != "best" or not isinstance(profile, str) or not profile.startswith("best_"):
+        raise ValueError("WAYBILL_ACCOUNT_BINDING_MISMATCH")
+    broker = get_session_broker(profile)
+
+    def observe():
+        if manager.require_active_binding_descriptor(account) != descriptor:
+            raise ValueError("WAYBILL_ACCOUNT_BINDING_CHANGED")
+        return best_send_waybills.current_site(broker)
+
+    site = observe()
+
+    def collect(day):
+        if observe() != site:
+            raise ValueError("WAYBILL_SOURCE_SCOPE_CHANGED")
+        rows = best_send_waybills.collect_day(broker, day, site)
+        if observe() != site:
+            raise ValueError("WAYBILL_SOURCE_SCOPE_CHANGED")
+        return rows
+
+    return WaybillQuerySource(WaybillSourceScope("best", "best:trans-order", "site:" + site, account), collect)
 
 
 def publish_collected_waybills(records, *, source, target_date, account_id,

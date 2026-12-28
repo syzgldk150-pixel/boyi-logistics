@@ -247,3 +247,15 @@ def test_payment_instruction_is_only_a_review_flag(name, response, flagged):
     result = engine.recognize(name, png())
     assert result.fields == {"goods_name_lines": "纸箱"} and result.payment_review is flagged
     assert "payment_review" not in result.fields
+
+def test_finance_handwriting_suggestions_do_not_change_order_ocr():
+    from agent.waybill_order.paper import paper_result
+
+    raw = '{"own_no":"BY-123","freight":"95.00","sender_name":"示例寄件人","quantity_lines":"2"}'
+    result = paper_result("qwen", raw, "fixture")
+    assert result["number_candidate"] == "BY-123" and result["freight_candidate"] == "95.00"
+    assert "freight" not in result["fields"] and result["fields"]["quantity_lines"] == "2"
+    result = paper_result("paddle","运单号：BY-123\n运费：100元\n运费：95元","fixture")
+    assert result["number_candidate"] == "BY-123" and not result["freight_candidate"]
+    with pytest.raises(ValueError):
+        paper_result("qwen",'{"own_no":"BY-123","do_submit":"yes"}',"fixture")

@@ -58,6 +58,7 @@ class Client:
 def scopes(platforms):
     for platform in platforms:
         if platform == "best":
+            yield platform, "shipping", _SHIPPING
             continue
         for name in ("registered_orders", "shipping"):
             yield platform, name, _NAMES[name]

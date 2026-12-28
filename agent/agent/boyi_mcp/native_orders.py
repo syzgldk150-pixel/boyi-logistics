@@ -149,7 +149,7 @@ def _collect(platform, day, accounts, resolve):
 
 
 async def snapshot(station, platform, day):
-    _require(platform in {"ronghui", "yunda"} and type(day) is date)
+    _require(platform in {"ronghui", "yunda", "best"} and type(day) is date)
     try:
         accounts, resolve = await call_blocking(station.day_sources, [platform], timeout_sec=10)
         _require(accounts)

@@ -36,7 +36,7 @@ class WaybillSourceScope:
     account_id: str
 
     def __post_init__(self) -> None:
-        if self.source not in {"ronghui", "yunda"}:
+        if self.source not in {"ronghui", "yunda", "best"}:
             raise ValueError("unsupported waybill source")
         for field in ("source_scope", "permission_scope", "account_id"):
             value = getattr(self, field)

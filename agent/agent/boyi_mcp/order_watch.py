@@ -37,7 +37,7 @@ TOOLS = [
                   "打印中断时只查原凭据更新状态。涉及款项或候选不唯一时停止自动处理。", order_id=_UUID),
     queries._tool(PRINT, "核实人工开单后已关联的融辉主单，仅在本日、原站状态、费用和插件建议均通过时发起一次客户联首打。"
                   "结果不明只查状态，禁止重复提交。", order_id=_UUID),
-    queries._tool(DAY, "查最近七日内指定开单日的原站寄件清单，每页最多 40 票。按件列出资金、回单、运输待办。"
+    queries._tool(DAY, "查指定开单日的原站寄件清单，每页最多 40 票。融辉、韵达限最近七日。百世按录单日合并子单，返回主单和件数。"
                   "翻页必须带上次 snapshot，清单改变请重新核对。不会写入平台。",
                   day=queries._DAY, page={"type": "integer", "minimum": 1, "maximum": 500},
                   snapshot={"type": "string", "pattern": "^[a-f0-9]{64}$"}),
@@ -46,6 +46,10 @@ TOOLS[-1]["inputSchema"]["required"].remove("snapshot")
 TOOLS[-2]["inputSchema"]["properties"]["platform"]["enum"] = ["ronghui"]
 TOOLS.append({**TOOLS[-1], "name": LIST, "description":
               "按最近七日登记日期查本人本客户端的订单进度，每页 40 票。翻页须带上次 snapshot，不返回联系人。"})
+# LIST keeps its original two providers and seven-day ownership scope.
+TOOLS[-2]["inputSchema"] = {**TOOLS[-2]["inputSchema"], "properties": {
+    **TOOLS[-2]["inputSchema"]["properties"], "platform": {"type": "string", "enum": ["ronghui", "yunda", "best"]},
+}}
 
 
 def allowed(name, access, station, live):
@@ -80,12 +84,16 @@ async def _shipping_day(name, args, station, live):
     except ValueError:
         raise ToolProblem("请传入有效的开单日期。") from None
     page = args.get("page", 1)
-    if (not timedelta(0) <= native.today() - day < timedelta(days=7)
+    best = name == DAY and args["platform"] == "best"
+    if (day > native.today() or (not best and native.today() - day >= timedelta(days=7))
             or type(page) is not int or not 1 <= page <= 500 or (page > 1 and "snapshot" not in args)):
-        raise ToolProblem("仅支持最近七日。翻页须带上次查询的快照。")
+        raise ToolProblem("日期不能晚于今天，融辉和韵达仅支持最近七日。翻页须带上次查询的快照。")
     if name == DAY:
         snapshot = await native.snapshot(station, args["platform"], day)
         items = [{"waybill_no": record.number, **record.facts()} for record in snapshot.records]
+        if best:
+            for item, record in zip(items, snapshot.records):
+                item["parcel_count"] = len(record.row["parcels"])
         scope, observed = snapshot.scope, snapshot.observed
     else:
         scope = watch_store.owner(station.plugins.grant)
@@ -100,7 +108,7 @@ async def _shipping_day(name, args, station, live):
         raise ToolProblem("本页超出本次实际寄件范围。")
     visible = items[start:start + 40]
     if name == DAY:
-        actions = await desk.decisions(station.plugins, [{k: v for k, v in item.items() if k != "waybill_no"}
+        actions = await desk.decisions(station.plugins, [{k: v for k, v in item.items() if k not in {"waybill_no", "parcel_count"}}
                                                          for item in visible])
         visible = [{**row, "next": action} for row, action in zip(visible, actions)]
     await desk.access_for(name, station, live)

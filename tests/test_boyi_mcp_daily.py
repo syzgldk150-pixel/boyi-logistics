@@ -81,6 +81,9 @@ class Private:
                         "executed": False}
             if provider == "yunda":
                 rows = []
+            elif provider == "best" and name == orders.DAY:
+                rows = [{"waybill_no":BEST,"parcel_count":12,"next":"verify_funds","receipt":"unknown",
+                         "funds":"unknown","shipment":"in_transit","platform":provider}]
             elif name == delivery.DAY:
                 rows = [{"waybill_no": BILL, "case_ref": "f" * 64, "next": "inspect_delivery", "driver_print_state": "none",
                          "funds": "due" if self.fault == "unsafe" else "zero"}]
@@ -188,8 +191,22 @@ def test_new_details_invalidate_earlier_recommendation(fault, next_action):
     assert any(result["operations"][n].get("next") == next_action for n in result["manual_indices"])
 
 
+def test_best_shipping_does_not_need_explicit_numbers_or_double_track():
+    for numbers in ([], [BEST]):
+        source = Private()
+        result = asyncio.run(daily.run_day(source, day=DAY, platforms=["best"], best_numbers=numbers))
+        assert not source.writes and result["coverage"][0]["source_total"] == 1
+        assert [n for n, _ in source.events].count("query_tracking") == 1
+        shipping, = [row for row in result["operations"] if row["kind"] == "shipping"]
+        assert shipping["waybill_no"] == BEST and shipping["parcel_count"] == 12
+
+
 def test_day_read_only_keeps_coverage_and_never_hides_unsupported_platform():
     source = Private()
+    from copy import deepcopy
+    spec = source.names[orders.DAY]
+    spec.inputSchema = deepcopy(spec.inputSchema)
+    spec.inputSchema["properties"]["platform"]["enum"].remove("best")
     callback = AsyncMock()
     result = asyncio.run(daily.run_day(source, day=DAY, best_numbers=[BEST], progress=callback))
     assert result["status"] == "partial" and not source.writes

@@ -56,7 +56,7 @@ def _catalog(client, chrome):
 
     if any(platforms(name) for name in ("review_shipping_day", "list_transport_orders", "review_delivery_day",
                                         "review_service_day", "query_tracking", "preview_dispatch_scan")):
-        yield _tool(REVIEW, "只读检查近三天中指定一天的寄件、派件、客服、扫描和回单。百世仅按已知单号查轨迹。"
+        yield _tool(REVIEW, "只读检查近三天中指定一天的寄件、派件、客服、扫描和回单。百世按录单日归集主单，并可补查已知主单轨迹。"
                     "返回待复核事项和各来源覆盖范围。不会提交。", _object(_DAY, "day", "platforms"))
         yield _tool(REPORT, "读取本次会话内 15 分钟有效的巡检清单。manual 全部待复核，money 涉及资金或金额缺失，"
                     "verification 待查原结果，todo 待办及本次未执行，all 全部事项。翻页使用 next_offset。", _object({

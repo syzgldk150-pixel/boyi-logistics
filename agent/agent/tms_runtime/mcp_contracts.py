@@ -48,6 +48,10 @@ _INPUTS = {
         codes=_CODES, method_check_codes=_CODES,
     ),
     "delivery-bill-balance-types": _shape(("account_id",), ("account_id",)),
+    "finance-paper-read": _shape(("engine", "image"), engine={"enum":["qwen","paddle"]},
+                                 image={"type":"string","maxLength":11184812}),
+    "finance-shipping-day": _shape(
+        ("source", "day", "account"), ("source",), source={"enum": ["ronghui", "yunda", "best"]}),
     "send-waybills-query": _shape(WAYBILL_QUERY_KEYS, force_refresh=_BOOLEAN),
 }
 

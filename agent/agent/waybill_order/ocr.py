@@ -212,13 +212,17 @@ class OrderOCR:
         return [{"engine": name, "model": self.model(name) or label, "configured": self.available(name)}
                 for name, label in (("qwen", "千问 OCR"), ("paddle", PADDLE_MODEL))]
 
-    def recognize(self, name, image):
+    def recognize(self, name, image, *, paper=False):
         if not self.available(name):
             raise OrderError("开单识别引擎尚未配置，请手填或联系管理员。")
         engine = self.engines[name]
         data = f"data:{image_type(image)};base64," + base64.b64encode(image).decode("ascii")
+        prompt = PROMPT
+        if paper:
+            from agent.waybill_order.paper import PAPER_PROMPT
+            prompt = PAPER_PROMPT
         content = [{"type": "image_url", "image_url": {"url": data}},
-                   {"type": "text", "text": "OCR:" if name == "paddle" else PROMPT}]
+                   {"type": "text", "text": "OCR:" if name == "paddle" else prompt}]
         payload = {"model": engine.model, "messages": [{"role": "user", "content": content}],
                    "temperature": 0, "max_tokens": 1024}
         headers = {"Authorization": "Bearer " + engine.key} if engine.key else {}
@@ -242,6 +246,9 @@ class OrderOCR:
             text = choice["message"]["content"]
             if not isinstance(text, str) or not text.strip():
                 raise ValueError
+            if paper:
+                from agent.waybill_order.paper import paper_result
+                return paper_result(name,text,engine.model)
             parsed = _paddle_text if name == "paddle" else _qwen_fields
             fields, uncertain, warn, review = parsed(text)
             fields = clean_fields(fields)

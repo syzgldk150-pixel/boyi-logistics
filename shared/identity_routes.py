@@ -151,12 +151,14 @@ def business_permission(operation: str) -> str:
     if operation in {"platform-prepay-bills", "xinxiang-reconciliation",
                      "delivery-bill-settlements", "delivery-bill-balance-types"}:
         return "finance:view"
+    if operation == "finance-paper-read":
+        return "finance:operate"
     if operation == "waybill-order":
         return "waybill.write:operate"
     if operation == "platform-waybill-print-log":  # 原站打印次数，与寄件运单写入同级
         return "waybill.write:operate"
     if operation in {"receipts-query", "receipt-attachment-image", "waybill-photos", "platform-waybill-print",
-                     "send-waybills-query", "delivery_status",
+                     "send-waybills-query", "finance-shipping-day", "delivery_status",
                      "query_waybill_detail", "ronghui_tms_tracking", "tracking_query", "waybill_tracking", "yunda_waybill_tracking"}:
         return "business.query:view"
     if operation in {"warehouse-scan-times", "warehouse-events"}:
