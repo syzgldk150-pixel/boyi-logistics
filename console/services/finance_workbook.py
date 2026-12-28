@@ -109,8 +109,15 @@ def parse_book(content, *, mode, provider, account, fallback, mapping, templates
                         if len(matches) > 1:
                             raise LineError("请核对中转公司。")
                         data["channel"] = provider or (matches[0] if matches else ("line" if company else "pending"))
-                        data["origin"] = provider if mode == "platform" else "paper"
+                        if mode == "platform":
+                            if data["channel"] not in ("yunda","ronghui","best"):
+                                raise LineError("平台寄件清单需明确选择平台。")
+                            for field in ("revenue","cost",*METHODS):
+                                data.pop(field,None)
+                        data["origin"] = data["channel"] if mode == "platform" else "paper"
                         data["provider_account"] = data.get("provider_account") or account
+                        if mode == "platform" and not data["provider_account"]:
+                            raise LineError("平台寄件清单需明确业务账号。")
                         for k in ("revenue", "cost", *METHODS):
                             if data.get(k):
                                 data[k] = str(parse_amount(data[k], NAMES[k][0]))

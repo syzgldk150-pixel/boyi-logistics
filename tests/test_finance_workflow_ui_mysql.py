@@ -1,0 +1,379 @@
+"""Exercise the actual finance template, HTTP routes and migrated database without production services."""
+
+from io import BytesIO
+import os
+from pathlib import Path
+import threading
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import pytest
+
+from shared.finance import FinanceRepository
+from tests.test_finance_books_mysql import new, save, first, ADMIN
+from tests.test_finance_gl_mysql import database, require_loopback, voucher  # noqa: F401
+
+pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
+MONTH = "2026-02"
+
+
+def png(name, color):
+    from PIL import Image
+
+    stream = BytesIO()
+    Image.new("RGB", (60, 40), color).save(stream, "PNG")
+    return {"name": name + ".png", "mimeType": "image/png", "buffer": stream.getvalue()}
+
+
+def shot(page, name):
+    if folder := os.getenv("BOYI_BOOK_SHOTS"):
+        page.screenshot(animations="disabled", path=Path(folder) / (name + ".png"), full_page=True)
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+
+
+@pytest.fixture()
+def workbench(database, monkeypatch):
+    playwright = pytest.importorskip("playwright.sync_api")
+    from console import line_camera
+    from console.app import ConsoleHTTPServer, LocalDocFlowApp
+    from console.routes import finance
+    from console.services import finance_documents, finance_scans
+    from console.tests.test_finance_close_browser import _render
+    from console.tests.test_finance_vouchers_browser import CONSOLE_DIR
+
+    repo = new(database)
+    html = _render()
+    invites, errors, requests = [], [], []
+    app = LocalDocFlowApp.__new__(LocalDocFlowApp)
+    app._finance_ledger_repository = FinanceRepository(database._connection)
+    app.routes = finance
+
+    class Store:
+        blobs = {}
+
+        def put_if_absent(self, key, raw):
+            self.blobs.setdefault(key, raw)
+
+        def read(self, key):
+            return self.blobs[key]
+
+    class Pairing(line_camera.CameraBroker):
+        def signal(self, body, *, owner=""):
+            result = super().signal(body, owner=owner)
+            if body.get("op") == "create":
+                invites.append(result["pair"] + "." + result["invite"])
+            return result
+
+    def authenticate(handler):
+        user = {
+            "id": 7,
+            "role": "super_admin",
+            "username": "local-finance-test",
+            "access_permissions": ["finance:view", "finance:operate"],
+        }
+        app._set_current_admin_user(handler, user)
+        return user
+
+    app._authenticated_user_from_request = authenticate
+    app._mysql_console_principal = lambda user: {"id": user["id"]}
+    monkeypatch.setattr(finance_documents, "archive_store", lambda *, finance: Store())
+    monkeypatch.setattr(finance_scans, "archive_store", lambda *, finance: Store())
+    pairing = Pairing()
+    monkeypatch.setattr(line_camera, "broker", pairing)
+    with ConsoleHTTPServer(("127.0.0.1", 0), app._build_handler()) as server, playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Chromium required for the finance workflow browser test")
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def routes(route):
+            req = route.request
+            path = urlsplit(req.url).path
+            if not req.url.startswith(base + "/"):
+                return route.abort()
+            if path.startswith("/static/"):
+                resource = CONSOLE_DIR / path[1:]
+                return route.fulfill(path=str(resource)) if resource.is_file() else route.fulfill(status=404)
+            if path.startswith("/modules/finance"):
+                return route.fulfill(content_type="text/html", body=html)
+            if path == "/line-camera":
+                return route.fulfill(
+                    content_type="text/html",
+                    body=(CONSOLE_DIR / "templates/line_camera.html").read_text(encoding="utf-8"),
+                )
+            if path == "/line-camera/signal":
+                try:
+                    return route.fulfill(json=dict(pairing.signal(req.post_data_json), ok=True))
+                except line_camera.CameraError:
+                    return route.fulfill(status=400, json={"ok": False, "message": "配对已结束"})
+            if path.startswith("/finance/"):
+                requests.append((req.method, path))
+                return route.continue_()
+            return route.fulfill(status=404)
+
+        try:
+            with pw.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
+            ) as browser:
+                with browser.new_context(viewport={"width": 1440, "height": 900}, permissions=["camera"]) as ctx:
+                    ctx.route("**/*", routes)
+                    page = ctx.new_page()
+                    page.set_default_timeout(8000)
+                    page.on("pageerror", lambda e: errors.append(str(e)))
+                    page.on(
+                        "response",
+                        lambda r: (
+                            errors.append(str(r.status) + " " + urlsplit(r.url).path)
+                            if r.status >= 400 and "/finance/" in r.url
+                            else None
+                        ),
+                    )
+
+                    def visit(path=""):
+                        page.goto(f"{base}/modules/finance{path}?period={MONTH}&book_id={repo.book_id}")
+                        page.locator("[data-book-select]").wait_for()
+
+                    yield SimpleNamespace(
+                        repo=repo,
+                        page=page,
+                        ctx=ctx,
+                        app=app,
+                        invites=invites,
+                        visit=visit,
+                        requests=requests,
+                        errors=errors,
+                        base=base,
+                    )
+                    assert not errors
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def test_handwritten_settlement_preview_and_posting(workbench):
+    w = workbench
+    page = w.page
+
+    def read(method, path, **kwargs):
+        assert path.endswith("/finance-paper-read")
+        params = kwargs["payload"]["params"]
+        if not params:
+            return {"ok": True, "data": {"engines": [{"engine": "qwen", "model": "测试引擎", "configured": True}]}}
+        assert params["engine"] == "qwen" and params["image"]
+        return {
+            "ok": True,
+            "data": {
+                "fields": {"sender_name": "测试寄件", "receiver_name": "测试收件"},
+                "freight_candidate": "100",
+                "model": "测试引擎",
+                "needs_review": True,
+                "number_candidate": uuid4().hex[:12],
+            },
+        }
+
+    w.app._agent_request = read
+    w.visit("/orders")
+    page.get_by_text("扫描手写单", exact=True).click()
+    scan = page.locator("dialog.fs-desk")
+    scan.locator('input[type="file"]').set_input_files([png("纸单甲", "red"), png("纸单乙", "blue")])
+    scan.get_by_text("已选 2 份 · 2 页", exact=True).wait_for()
+    shot(page, "01-paper")
+    scan.get_by_text("核对并录入", exact=True).click()
+    dialog = page.get_by_role("dialog", name="核对手写单")
+    dialog.locator("option[value=qwen]").wait_for(state="attached")
+    dialog.get_by_text("批量识别", exact=True).click()
+    dialog.get_by_text("客户运费候选", exact=False).nth(1).wait_for()
+    for i in range(2):
+        row = dialog.locator(".fo-ticket").nth(i)
+        assert row.get_by_label("暂定运费（元）", exact=True).input_value() == ""
+        row.get_by_label("暂定运费（元）", exact=True).fill("100")
+        row.get_by_label("结算方式", exact=True).select_option("monthly")
+        row.get_by_label("走货渠道", exact=True).select_option("line")
+        row.get_by_label("已核对", exact=False).check()
+    shot(page, "02-recognized")
+    dialog.get_by_text("录入待确认", exact=True).click()
+    page.locator(".finance-order-grid tr").nth(2).wait_for()
+    assert len(w.repo.daily_orders(MONTH)) == 2
+    page.get_by_text("全选筛选结果", exact=True).click()
+    page.locator(".finance-order-batch").get_by_text("确认发货", exact=True).click()
+    page.locator("dialog[open] footer .primary-btn").click()
+    page.locator("dialog[open]").wait_for(state="hidden")
+    page.get_by_text("全选筛选结果", exact=True).click()
+    page.locator(".finance-order-batch").get_by_text("对账结算", exact=True).click()
+    dialog = page.get_by_role("dialog", name="客户对账结算")
+    dialog.get_by_label("结算客户", exact=True).select_option(str(first(w.repo, "finance_parties", "name='寄付散客'")))
+    dialog.get_by_label("调整金额", exact=True).fill("10")
+    dialog.get_by_text("预览分摊", exact=True).click()
+    dialog.get_by_text("结算 190.00", exact=False).wait_for()
+    shot(page, "03-settlement")
+    dialog.get_by_text("确认结算", exact=True).click()
+    dialog.wait_for(state="hidden")
+    page.get_by_text("全选筛选结果", exact=True).click()
+    page.get_by_text("批量制证", exact=True).click()
+    dialog = page.get_by_role("dialog", name="开单批量制证")
+    dialog.get_by_text("预览凭证", exact=True).click()
+    dialog.get_by_text("确认本张入账", exact=True).wait_for()
+    shot(page, "04-posting")
+    dialog.get_by_text("确认所选入账", exact=True).click()
+    page.locator(".bf-confirm [data-bf-ok]").click()
+    dialog.get_by_text("记-2026-02-0001", exact=False).wait_for()
+    (result,) = w.repo.list_vouchers(month=MONTH, status="unreviewed")
+    documents = w.repo.voucher_documents(result["id"])
+    assert len(documents["sources"]) == 2
+
+
+def test_voucher_inbox_and_phone_batch_conserve_pages(workbench):
+    w = workbench
+    page = w.page
+    w.visit()
+    page.locator("[data-voucher-new]").click()
+    voucher_dialog = page.locator("dialog[data-voucher-dialog]")
+    desk = page.locator("dialog.fs-desk")
+    with page.expect_file_chooser() as opener:
+        voucher_dialog.locator("[data-voucher-upload]").click()
+    opener.value.set_files([png("暂存一", "aqua"), png("暂存二", "navy")])
+    desk.get_by_text("已选 2 份 · 2 页", exact=True).wait_for()
+    desk.get_by_role("button", name="关闭", exact=True).click()
+    voucher_dialog.locator("[data-dialog-close]").click()
+    voucher_dialog.wait_for(state="hidden")
+    assert not w.repo.list_vouchers(month=MONTH)
+    assert len(w.repo.scan_inbox("voucher")["items"]) == 2
+    for day in ("10", "11"):
+        data = voucher(("1001", "15", ""), ("500101", "", "15"), date=MONTH + "-" + day)
+        save(w.repo.create_draft, dict(data, post=True))
+    w.visit()
+    page.locator("[data-voucher-select-all]").check()
+    page.locator("[data-voucher-multi-scan]").click()
+    desk.get_by_text("个人暂存 2", exact=True).wait_for()
+    selector = desk.get_by_label("当前单据", exact=True)
+    numbers = selector.locator("option").all_text_contents()
+    assert len(numbers) == 2
+    desk.get_by_text("手机扫描", exact=True).click()
+    desk.locator(".fs-phone img").wait_for()
+    phone = w.ctx.new_page()
+    phone.set_viewport_size({"width": 390, "height": 844})
+    phone.set_default_timeout(12000)
+    phone.goto(w.base + "/line-camera#" + w.invites[-1])
+    phone.locator("#phone-open").click()
+    desk.get_by_text("确认连接 · ", exact=False).click()
+    phone.get_by_text(numbers[0], exact=False).wait_for()
+    desk.get_by_text("手机已连接", exact=True).wait_for()
+    assert desk.get_by_text("拍一页", exact=True).is_enabled()
+    shot(page, "05-voucher-connected")
+    with phone.expect_file_chooser() as pick:
+        phone.locator("#phone-files").click()
+    pick.value.set_files([png("甲一", "purple"), png("甲二", "orange")])
+    phone.locator("#phone-next").click()
+    desk.get_by_text("个人暂存 4", exact=True).wait_for()
+    assert selector.input_value() == "1"
+    phone.get_by_text(numbers[1], exact=False).wait_for()
+    phone.locator("#phone-add").click()
+    desk.get_by_text("已选 1 份 · 1 页", exact=True).wait_for()
+    selector.select_option("0")
+    desk.get_by_text("已选 2 份 · 2 页", exact=True).wait_for()
+    desk.get_by_text("按分组归档", exact=True).click()
+    page.locator(".bf-confirm [data-bf-ok]").click()
+    desk.get_by_text("已完成 2 张单据的原件归档。", exact=True).wait_for()
+    docs = {
+        v["voucher_no"]: w.repo.scan_documents("voucher", v["id"])["items"] for v in w.repo.list_vouchers(month=MONTH)
+    }
+    assert [p["file_name"] for p in docs[numbers[0]]] == ["甲一.png", "甲二.png"]
+    assert len(docs[numbers[1]]) == 1 and docs[numbers[1]][0]["file_name"].startswith("手机扫描-")
+    assert len(w.repo.scan_inbox("voucher")["items"]) == 2
+    desk.get_by_text("结束连接", exact=True).click()
+    desk.get_by_role("button", name="关闭", exact=True).click()
+    phone.close()
+
+
+def test_range_capture_resumes_only_failed_account_day(workbench):
+    w = workbench
+    page = w.page
+    seen = []
+    code = uuid4().hex[:15]
+
+    def read(method, path, **kwargs):
+        assert path.endswith("/finance-shipping-day")
+        params = kwargs["payload"]["params"]
+        if "day" not in params:
+            return {"ok": True, "data": {"source": "best", "accounts": ["B-TEST"]}}
+        seen.append((params["day"], kwargs["payload"]["request_id"]))
+        assert params["account"] == "B-TEST"
+        if len(seen) == 1:
+            return {"ok": False, "error": {"code": "SHIPPING_SOURCE_INCOMPLETE"}}
+        rows = (
+            []
+            if params["day"].endswith("11")
+            else [
+                {
+                    "waybill_no": code,
+                    "quantity_lines": "2",
+                    "sender_name": "寄件测试",
+                    "revenue": "1000",
+                    "parcels": [{"number": code + str(i), "status": "SITE_SEND"} for i in (1, 2)],
+                }
+            ]
+        )
+        return {
+            "ok": True,
+            "data": dict(params, captured_at="2026-02-14T00:00:00+00:00", complete=True, count=len(rows), rows=rows),
+        }
+
+    w.app._agent_request = read
+    w.visit("/orders")
+    page.get_by_text("拉取寄件", exact=True).click()
+    dialog = page.get_by_role("dialog", name="按范围拉取寄件")
+    dialog.get_by_label("开单起日", exact=True).fill(MONTH + "-10")
+    dialog.get_by_label("开单止日", exact=True).fill(MONTH + "-11")
+    dialog.get_by_role("checkbox", name="百世", exact=True).check()
+    dialog.get_by_role("checkbox", name="百世 B-TEST", exact=True).check()
+    dialog.get_by_text("开始归集", exact=True).click()
+    page.locator(".bf-confirm [data-bf-ok]").click()
+    dialog.get_by_text("续查未完成的 1 项", exact=True).wait_for()
+    assert w.errors == ["409 /finance/business/pull"]
+    w.errors.clear()
+    assert not w.repo.daily_orders(MONTH)
+    dialog.get_by_text("无数据", exact=True).wait_for()
+    dialog.get_by_text("查看开单表", exact=True).click()
+    page.get_by_text("拉取寄件", exact=True).click()
+    dialog.get_by_text("续查未完成的 1 项", exact=True).click()
+    dialog.get_by_text("所选范围已核对完成。", exact=True).wait_for()
+    assert [s[0] for s in seen] == [MONTH + "-10", MONTH + "-11", MONTH + "-10"]
+    assert seen[0][1] == seen[2][1]
+    shot(page, "06-capture")
+    dialog.get_by_text("查看开单表", exact=True).click()
+    page.locator(".finance-order-grid").get_by_text(code, exact=False).first.wait_for()
+    (row,) = w.repo.daily_orders(MONTH)
+    assert row["own_no"] == code and len(row["raw"]["parcels"]) == 2 and row["revenue"] is None
+
+
+def test_preview_and_submit_501_source_rows(workbench):
+    from decimal import Decimal
+
+    w = workbench
+    page = w.page
+    page.set_default_timeout(90000)
+    candidates = [dict(own_no=uuid4().hex, open_date=MONTH + "-12", channel="line") for _ in range(501)]
+    for k in (0, 500):
+        save(w.repo.save_business, "orders", {"rows": candidates[k : k + 500]})
+    rows = w.repo.daily_orders(MONTH)
+    assert len(rows) == 501
+    for k in (0, 500):
+        items = [dict(id=r["id"], revision=r["revision"], revenue="1") for r in rows[k : k + 500]]
+        save(w.repo.save_business, "dispatch", {"items": items})
+    w.visit("/orders")
+    page.get_by_text("全选筛选结果", exact=True).click()
+    page.get_by_text("批量制证", exact=True).click()
+    dialog = page.get_by_role("dialog", name="开单批量制证")
+    dialog.get_by_label("统一客户", exact=True).select_option(str(first(w.repo, "finance_parties", "name='寄付散客'")))
+    dialog.get_by_text("填入未指定行", exact=True).click()
+    dialog.get_by_text("预览凭证", exact=True).click()
+    dialog.get_by_text("已核对 501 笔来源。", exact=False).wait_for()
+    assert dialog.get_by_text("确认本张入账", exact=True).count() == 6
+    dialog.get_by_text("确认所选入账", exact=True).click()
+    page.locator(".bf-confirm [data-bf-ok]").click()
+    dialog.get_by_text("记-2026-02-0006", exact=False).wait_for()
+    history = w.repo.import_history(MONTH)
+    assert len(history) == 501 and sum(Decimal(t["amount"]) for t in history) == 501
+    assert len(w.repo.list_vouchers(month=MONTH, status="unreviewed")) == 6

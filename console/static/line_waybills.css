@@ -71,6 +71,10 @@ dialog.lw-large { width: min(1080px,96vw); }
 .lc-phone h1 { font-size: 20px; }
 .lc-phone video { width:100%; height: 58dvh; background: var(--bg-subtle); display:block; margin:12px 0; object-fit:contain; }
 .lc-phone button { width: 100%; min-height: 46px; }
+.lc-phone .lc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.lc-phone .lc-actions button { flex: 1 1 80px; }
+.lc-phone:has(#phone-batch:not([hidden])) video { height: 40dvh; }
+.lc-phone #phone-target, .lc-phone #phone-queue { overflow-wrap: anywhere; margin: 8px 0; }
 .lc-phone .lc-awake { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 8px; }
 .lc-phone .lc-awake input { width: 18px; height: 18px; margin: 0; accent-color: var(--text-strong); }
 @media (max-width:767px) {

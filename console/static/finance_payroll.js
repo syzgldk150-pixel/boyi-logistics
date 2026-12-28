@@ -79,6 +79,10 @@
   let dirty = false, saving = false, version = 0;
   const edits = $("[data-payroll-edits]"), undo = $("[data-payroll-undo]");
   const exportButton = $("[data-panel=payroll] [data-export-target]");
+  const originals=button("工资表附件",()=>api.openScans({area:"payroll",
+    target:{id:sheet.id,revision:sheet.revision,label:sheet.month+" 工资表"}}));
+  originals.hidden=true;
+  exportButton.before(originals);
   const removed = [];
   api.trackEdits(() => dirty || saving);
   function syncEdits() {
@@ -193,6 +197,7 @@
     removed.length = 0;
     setTotals([]); edits.hidden = true; totalsBox.classList.remove("finance-old-totals");
     exportButton.disabled = true;
+    originals.hidden=true;
     if (createBar) createBar.hidden = true;
     if (addBar) addBar.hidden = true;
     for (const control of Object.values(actionButtons)) if (control) control.hidden = true;
@@ -205,6 +210,7 @@
     api.useBusinessMonth(month);
     dirty = false;
     exportButton.disabled = !sheet.exists;
+    originals.hidden=!sheet.exists;
     if (!sheet.exists) {
       setTotals([]);
       setHead([["工资表"]]);
@@ -494,6 +500,7 @@
     setTotals([]); note.textContent = ""; foot.replaceChildren();
     totalsBox.classList.remove("finance-old-totals");
     exportButton.disabled = false;
+    originals.hidden=true;
     if (view === "sheet") await renderSheet();
     else if (view === "employees") await renderEmployees();
     else await renderSummary();

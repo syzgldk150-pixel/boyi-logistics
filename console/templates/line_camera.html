@@ -6,7 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <title>手机摄像头 · 博益物流</title>
 <link rel="stylesheet" href="/static/style.css?v=20261227-grid4">
-<link rel="stylesheet" href="/static/line_waybills.css?v=20261227-1">
+<link rel="stylesheet" href="/static/line_waybills.css?v=20261228-1">
 </head>
 <body class="lc-phone">
 <main>
@@ -15,8 +15,18 @@
 <video muted autoplay playsinline aria-label="后置摄像头取景"></video>
 <button class="primary-btn" id="phone-open" type="button">允许使用后置摄像头</button>
 <label class="lc-awake" hidden><input type="checkbox" id="phone-awake" checked> 扫描时保持亮屏</label>
+<div id="phone-batch" hidden>
+  <p id="phone-target" role="status"></p>
+  <div class="lc-actions">
+    <button class="primary-btn" type="button" id="phone-add">拍一页</button>
+    <button class="ghost-btn" type="button" id="phone-next">下一张</button>
+    <button class="ghost-btn" type="button" id="phone-files">选文件</button>
+    <input type="file" accept="image/jpeg,image/png,application/pdf" hidden multiple id="phone-local">
+  </div>
+  <p id="phone-queue" role="status"></p>
+</div>
 <button class="ghost-btn" id="phone-stop" type="button" hidden>断开连接</button>
 </main>
-<script src="/static/line_camera.js?v=20261227-3"></script>
+<script src="/static/line_camera.js?v=20261228-2"></script>
 </body>
 </html>

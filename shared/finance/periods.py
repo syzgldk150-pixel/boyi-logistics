@@ -155,11 +155,13 @@ class PeriodCloseMixin:
             checks.append(_check("fund_unverifiable", "部分资金科目无法对账（来源未声明期末余额）", False,
                                  "、".join(unverifiable), blocking=False))
         from shared.finance.business import valid_cost, posted, source_differences
-        cursor.execute("SELECT * FROM finance_business_orders WHERE book_id=%s AND open_date BETWEEN %s AND %s", (self.book_id,start,end))
+        cursor.execute("SELECT * FROM finance_business_orders WHERE book_id=%s AND dispatch_status IN ('pending','confirmed') AND open_date BETWEEN %s AND %s", (self.book_id,start,end))
         waiting = []
         orders=fetchall(cursor)
         changes=source_differences(cursor,[r["id"] for r in orders],lock=True)
         for row in orders:
+            if row["dispatch_status"] != "confirmed":
+                waiting.append(row["own_no"]+"待核对发货")
             if row["id"] in changes:
                 waiting.append(row["own_no"]+"原始单据有变更")
             done = posted(cursor,row["id"])
@@ -168,13 +170,19 @@ class PeriodCloseMixin:
                     waiting.append(row["own_no"]+label+"未确认")
                 elif row[kind] and kind not in done:
                     waiting.append(row["own_no"]+label+"未入账")
-            if row["issue"]:
-                waiting.append(row["own_no"]+row["issue"])
+            if row["issue"] or row["source_alert"]:
+                waiting.append(row["own_no"]+(row["source_alert"] or row["issue"]))
         cursor.execute("SELECT COUNT(*) n FROM finance_cash_registrations r WHERE posting_date BETWEEN %s AND %s"
                        " AND NOT EXISTS (SELECT 1 FROM finance_voucher_sources s WHERE s.kind='cash' AND s.source_id=r.id AND s.active=1)", (start,end))
         cash=fetchone(cursor)["n"]
         if cash:
             waiting.append(f"出纳未处理 {cash} 笔")
+        cursor.execute("SELECT COUNT(*) n FROM finance_order_adjustments a WHERE a.superseded=0 "
+                       "AND a.posting_date<=%s AND NOT EXISTS (SELECT 1 FROM finance_voucher_sources s "
+                       "WHERE s.book_id=a.book_id AND s.kind=CAST(CONCAT(a.kind,'_delta') AS BINARY) AND s.active_id=a.id)", (end,))
+        deltas = fetchone(cursor)["n"]
+        if deltas:
+            waiting.append(f"收入或成本差额未入账 {deltas} 笔")
         from shared.finance.imports import pending_platform
         from shared.finance.driver_finance import DRIVER_KINDS, driver_sources, unresolved_income
         unresolved=unresolved_income(cursor,month)

@@ -123,7 +123,7 @@ def _allocate(repo, c, row, items, actor):
     marks = ",".join(["%s"] * len(items))
     c.execute(
         "SELECT id,revision,open_date,issue FROM finance_business_orders"
-        f" WHERE book_id=%s AND id IN ({marks}) ORDER BY id FOR UPDATE",
+        f" WHERE book_id=%s AND dispatch_status IN ('pending','confirmed') AND id IN ({marks}) ORDER BY id FOR UPDATE",
         (c.book_id, *revisions),
     )
     orders = fetchall(c)
@@ -277,7 +277,7 @@ class DriverPickupsMixin:
         def read(c):
             c.execute(
                 "SELECT id,open_date,own_no,downstream,customer,revision FROM finance_business_orders"
-                " WHERE book_id=%s AND (own_no=%s OR downstream=%s) ORDER BY open_date DESC,id",
+                " WHERE book_id=%s AND dispatch_status IN ('pending','confirmed') AND (own_no=%s OR downstream=%s) ORDER BY open_date DESC,id",
                 (c.book_id, number, number),
             )
             return json.loads(json_text(fetchall(c)))

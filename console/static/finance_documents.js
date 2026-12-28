@@ -134,7 +134,8 @@
   }
   function render() {
     const {paper_count:paper, scans, sources, lines} = details;
-    $("[data-doc-counts]").textContent = `纸质 ${paper ?? "未填"} 张　补传 ${scans.length} 份　业务来源 ${sources.length} 份`;
+    const pages=scans.every(s=>s.pages!=null)?" · "+scans.reduce((sum,s)=>sum+s.pages,0)+" 页":"";
+    $("[data-doc-counts]").textContent = `纸质 ${paper ?? "未填"} 张　补传 ${scans.length} 份${pages}　业务来源 ${sources.length} 份`;
     $("[data-doc-add]").hidden = !details.can_upload || !api.canManage;
     api.refreshDocumentCount?.(voucher.id, scans.length);
     list.replaceChildren();
@@ -153,12 +154,19 @@
     if (sources.length) list.append(node("h3", "业务来源"));
     for (const item of sources) {
       const range = item.lines?.length ? `第 ${item.lines.join("、")} 行` : "整张凭证";
-      const buttons = item.available ? [command("查看", () => showFile(item.key, item.label))] : [];
+      const buttons = item.available ? [command("查看", () => showFile(item.key, item.label, item.mime_type === "application/pdf"))] : [];
       list.append(itemRow(item.label, [range, item.reference, item.issue].filter(Boolean).join(" · "), buttons));
     }
     if (!scans.length && !sources.length)
       list.append(node("p", details.can_upload ? "还没有电子原件。选择文件后，可逐份对应到分录。" : "没有可查阅的电子原件。", "section-note"));
   }
+  function browse(mode) {
+    if (working || !details?.can_upload) return;
+    api.openScans({area:"voucher",mode,target:{id:voucher.id,revision:details.revision,
+      label:voucher.voucher_no||"凭证草稿 #"+voucher.id},onFiled:refresh});
+  }
+  $("[data-doc-pair]").onclick=()=>browse("camera");
+  $("[data-doc-inbox]").onclick=()=>browse("inbox");
   async function refresh() {
     const token = revision;
     const data = await api.get(path("documents"));

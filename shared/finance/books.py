@@ -71,6 +71,8 @@ class BooksMixin:
         role, cap = member["role_code"], self.capability
         if cap == "assign" and not member["can_assign"]:
             denied()
+        if cap == "inbox" and role in ("accountant", "cashier", "clerk"):
+            return
         if role == "accountant" and (cap != "cash" or not write):
             return
         if role == "reader" and not write and cap != "assign" and (cap != "payroll" or member["can_payroll"]):

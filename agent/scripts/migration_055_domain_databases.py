@@ -46,6 +46,9 @@ LATER_FINANCE_TABLES = (
     "finance_delivery_events", "finance_books", "finance_book_members", "finance_book_actions", "finance_book_archives", "finance_book_defaults",
     "finance_legacy_order_keys", "finance_business_orders", "finance_business_links", "finance_order_charges", "finance_import_templates",
     "finance_cash_registrations", "finance_import_jobs", "finance_voucher_sources", "finance_order_changes",
+    "finance_scan_pages", "finance_scan_history",
+    "finance_order_statements", "finance_order_prices", "finance_order_receipts", "finance_order_adjustments",
+    "finance_carrier_parties",
     "finance_line_charge_reviews",
     # 068: general-ledger core.
     "finance_accounts", "finance_settings", "finance_periods", "finance_voucher_sequences",

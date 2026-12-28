@@ -39,7 +39,7 @@ LINE_COLUMNS = (
     " fee_level, waybill_no, party_id, project_id, source_line_id"
 )
 _LINE_FIELDS = {"account_code", "debit", "credit", "summary", "party_id", "project_id", *DIMENSIONS}
-_VOUCHER_FIELDS = {"voucher_type", "posting_date", "summary", "attachment_count", "lines", "post", "expected_revision"}
+_VOUCHER_FIELDS = {"voucher_type", "posting_date", "summary", "attachment_count", "lines", "post", "expected_revision", "scan_items"}
 MAX_ATTACHMENTS = 999
 LIST_STATUSES = ("draft", "submitted", "unreviewed", "reviewed", "cancelled", "deleted", "flagged")
 _DIMENSION_LIMITS = {"site_code": 64, "source_id": 64, "business_line": 64, "waybill_no": 128}
@@ -127,6 +127,8 @@ def parse_voucher(payload: Any) -> dict[str, Any]:
 
     if not isinstance(payload, dict):
         raise FinanceValidationError("凭证内容无效。")
+    if "scan_items" in payload and not isinstance(payload["scan_items"], list):
+        raise FinanceValidationError("暂存附件选择无效。")
     unknown = set(payload) - _VOUCHER_FIELDS
     if unknown:
         raise FinanceValidationError("凭证内容包含不支持的字段。")
@@ -182,6 +184,7 @@ def parse_voucher(payload: Any) -> dict[str, Any]:
         "period_month": month_of(posting_date),
         "summary": summary,
         "attachment_count": attachments,
+        **({"scan_items":payload["scan_items"]} if payload.get("scan_items") else {}),
         "post": post,
         "lines": lines,
     }
@@ -193,6 +196,7 @@ def _comparable(voucher: dict[str, Any]) -> dict[str, Any]:
     return {
         **{key: voucher[key] for key in ("voucher_type", "period_month", "summary", "attachment_count", "post")},
         "posting_date": voucher["posting_date"].isoformat(),
+        **({"scan_items":voucher["scan_items"]} if voucher.get("scan_items") else {}),
         "lines": [{**line, "debit": format(line["debit"], "f"), "credit": format(line["credit"], "f")} for line in voucher["lines"]],
     }
 
@@ -454,6 +458,12 @@ class VouchersMixin:
 
         return self._read(work)
 
+    def _file_draft_scans(self,cursor,actor,vid,voucher):
+        if voucher.get("scan_items"):
+            from shared.finance.scans import file_pages
+            revision=self._voucher_row(cursor,vid)["revision"]
+            file_pages(cursor,self,actor,"voucher",vid,revision,voucher["scan_items"])
+
     def create_draft(self, payload: dict[str, Any], *, request_id: Any, actor: FinanceActor) -> dict[str, Any]:
         """Create a voucher: a draft, or with ``post`` saved straight to the GL as 未审核 (one transaction)."""
 
@@ -465,6 +475,7 @@ class VouchersMixin:
             self._require_not_before_start(cursor, voucher)
             self._require_known_accounts(cursor, voucher)
             voucher_id = self._insert_draft(cursor, voucher, request_id_value, actor)
+            self._file_draft_scans(cursor,actor,voucher_id,voucher)
             if voucher["post"]:
                 return self._submit_in_tx(cursor, voucher_id, actor)
             return self._full_voucher(cursor, voucher_id)
@@ -491,6 +502,7 @@ class VouchersMixin:
             self._require_not_before_start(cursor, voucher)
             self._require_known_accounts(cursor, voucher)
             self._replace_lines(cursor, current, voucher, actor)
+            self._file_draft_scans(cursor,actor,voucher_id,voucher)
             if current["status"] != "submitted" and voucher["post"]:
                 return self._submit_in_tx(cursor, voucher_id, actor)
             return self._full_voucher(cursor, voucher_id)

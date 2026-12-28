@@ -167,12 +167,17 @@ def register(c, data, actor, book_id):
     if ids:
         oid = next(iter(ids))
         row = owned(c, oid, book_id)
+        if row["dispatch_status"] in ("excluded", "merged"):
+            require("link_revision" not in data, "已排除或合并的原单不能重新关联。")
+            return {"id": oid, "duplicate": True, "state": row["dispatch_status"]}
         require(row["open_date"] == day, "同号不同开单日，请核实原单。")
         existing = {m["source_key"] for m in matches}
         if existing == set(keys) and any(json_text(json.loads(m["original"])) == raw for m in matches):
             return {"id": oid, "duplicate": True}
         require(data.get("link_revision") == row["revision"], "单号已存在，请在原业务中核对后关联，不能覆盖。")
-        require(not posted(c, oid), "已有入账记录，请先更正。")
+        from shared.finance.order_review import has_workflow
+        require(not posted(c, oid) and not has_workflow(c,row), "已有结算或入账记录，请先更正。")
+        require(not row.get("confirmed_at"), "已核对的单据请使用匹配平台单或改单。")
         no_pickup_allocations(c, oid)
         require(origin == row["origin"] and number == row["own_no"], "请通过业务关联操作合并其他来源。")
         c.execute(
@@ -204,6 +209,13 @@ def register(c, data, actor, book_id):
             ),
         )
         oid = c.lastrowid
+        if any(data.get(k) not in (None, "") for k in ("settlement_type","quoted_price","order_note","carrier","company","price_basis")):
+            from shared.finance.order_review import pricing, text
+            mode,basis,quote = pricing({},data)
+            c.execute("UPDATE finance_business_orders SET settlement_type=%s,price_basis=%s,quoted_price=%s,"
+                      "order_note=%s,carrier=%s WHERE id=%s",
+                      (mode,basis,quote,text(data.get("order_note"),"备注",500),
+                       text(data.get("carrier") or (data.get("company") if channel=="line" else ""),"承运商",160),oid))
         existing = set()
     for key in keys:
         if key not in existing:
@@ -238,6 +250,8 @@ def charge(c, data, batch):
         ):
             return {"id": old["id"], "duplicate": True}
         require(data.get("revision") == old["revision"], "相同流水有变动，请核实后更新。")
+        c.execute("SELECT id FROM finance_voucher_sources WHERE kind='platform' AND active_id=%s FOR UPDATE",(old["id"],))
+        require(not fetchone(c), "已结算扣款不可覆盖，请另录补费或退款。")
         if old["selected_order"]:
             row = owned(c, old["selected_order"], c.book_id)
             c.execute(
@@ -326,18 +340,20 @@ class BusinessMixin:
                 data = json.loads(change.pop("snapshot"))
                 if data["book_id"] == self.book_id:
                     result.append(
-                        dict(change, **{k: data[k] for k in ("revision", "own_no", "channel", "revenue", "cost")})
+                        dict(change, **{k: data.get(k) for k in ("revision", "own_no", "channel", "revenue", "cost",
+                                                                "order_note", "change_reason", "quoted_price", "customer","source_alert","check_reason")})
                     )
             return json.loads(json_text(result))
 
         return self._read(read)
 
-    def daily_orders(self, month, *, unassigned=False):
+    def daily_orders(self, month, *, unassigned=False, excluded=False):
         start, end = month_bounds(parse_month(month))
 
         def read(c):
             condition = "book_id IS NULL" if unassigned else "book_id=%s"
             args = () if unassigned else (self.book_id,)
+            condition += " AND dispatch_status='excluded'" if excluded else " AND dispatch_status IN ('confirmed','pending')"
             c.execute(
                 f"SELECT * FROM finance_business_orders WHERE {condition} AND open_date BETWEEN %s AND %s ORDER BY open_date,id",
                 (*args, start, end),
@@ -352,27 +368,37 @@ class BusinessMixin:
                 )
                 clerk = fetchone(c)["role_code"] == "clerk"
             order_details(c, result, not (unassigned or clerk))
+            if not unassigned:
+                from shared.finance.order_review import enrich
+                enrich(c,result,clerk=clerk)
             for row in result:
                 row["raw"] = json.loads(row.pop("raw_json"))
                 row["current_digest"] = fingerprint(row["charges"])
                 if not (unassigned or clerk) and row["charge_digest"] and row["charge_digest"] != row["current_digest"]:
                     row["cost"] = None
                     row["issue"] = "费用已变更，需要重新核对"
+                if row["source_alert"]:
+                    row["issue"] = row["source_alert"]
                 if row["id"] in changed:
                     row["issue"] = "原始运单已变更，请核对"
                     row["can_refresh"] = not row["posted"] and all(v for _, v in changed[row["id"]])
                 if clerk:
-                    row.update(cost=None, cost_basis=None, charge_digest=None, posted={})
+                    row.update(cost=None, cost_basis=None, charge_digest=None, cost_mode=None, cost_party_id=None, posted={})
+                    for key in ("cost", "transfer_fee", "cost_basis", "recorded_cost"):
+                        row["raw"].pop(key,None)
                 row["total_cost"] = None if None in (row["cost"], row["pickup_cost"]) else row["cost"] + row["pickup_cost"]
                 row["margin"] = None if None in (row["revenue"], row["total_cost"]) else row["revenue"] - row["total_cost"]
             return json.loads(json_text(result))
 
         return self._read(read)
 
-    def save_business(self, action, data, *, actor, request_id):
+    def save_business(self, action, data, *, actor, request_id, allow_source_void=False):
         file_hash = data.get("file_hash") if action in ("orders", "charges") else None
 
         def work(c):
+            if action in ("edit","dispatch","bind","unbind","exclude","remove","return","confirm","accrue","carrier","acknowledge"):
+                from shared.finance.order_review import dispatch
+                return dispatch(self,c,action,data,actor,allow_source_void=allow_source_void)
             if action in ("orders", "charges"):
                 require(not imported_workbook(c, action, file_hash), "该文件已在本账套导入，请核对已有记录。")
                 rows = data.get("rows") or [data]
@@ -406,12 +432,24 @@ class BusinessMixin:
                         month = str(parse_date(item.get("open_date"), "开单日期"))[:7]
                         require(not start or month >= start, "开单早于账套启用月。")
                         require(not self._period_is_closed(c, month), "已结账月份不可新增开单。")
-                result = [
-                    charge(c, row, request_id)
-                    if action == "charges"
-                    else register(c, row, actor, None if data.get("unassigned") else self.book_id)
-                    for row in rows
-                ]
+                result = []
+                for item in rows:
+                    if action=="charges":
+                        result.append(charge(c,item,request_id))
+                        continue
+                    row=dict(item)
+                    if row.get("origin") in PLATFORMS:
+                        for key in ("revenue","freight_fee","quoted_price","price_basis","cost","transfer_fee","recorded_cost"):
+                            row.pop(key,None)
+                    scans=row.pop("scan_items",None)
+                    require(not any(str(k).startswith("_") for k in row),"开单资料含有未知字段。")
+                    current=register(c,row,actor,None if data.get("unassigned") else self.book_id)
+                    if scans:
+                        from shared.finance.scans import file_pages
+                        require(not data.get("unassigned") and not current["duplicate"] and "link_revision" not in row,
+                                "该票已有记录或未分配账套，请核对后在原运单补充附件。")
+                        file_pages(c,self,actor,"order",current["id"],1,scans)
+                    result.append(current)
                 return {"rows": result, "duplicates": sum(bool(x.get("duplicate")) for x in result)}
             if action == "batch":
                 items = data.get("items")
@@ -421,6 +459,7 @@ class BusinessMixin:
                     row = owned(c, item.get("id"), self.book_id, positive(item.get("revision")))
                     self._lock_open_period(c, row["open_date"].isoformat()[:7])
                     require(
+                        not row["source_alert"] and row["dispatch_status"] in ("pending","confirmed") and row["settlement_type"]=="spot" and
                         row["revenue"] is None and "revenue" not in posted(c, row["id"]),
                         "所选单据包含已确认收入，请刷新。",
                     )
@@ -428,12 +467,20 @@ class BusinessMixin:
                     amount = confirmed_amount(item.get("revenue"), "总运费")
                     audit(c, row, actor, "confirm_revenue")
                     c.execute(
-                        "UPDATE finance_business_orders SET revenue=%s,revision=revision+1 WHERE id=%s",
+                        "UPDATE finance_business_orders SET revenue=%s,dispatch_status='confirmed',"
+                        "confirmed_at=COALESCE(confirmed_at,CURRENT_TIMESTAMP(6)),revision=revision+1 WHERE id=%s",
                         (amount, row["id"]),
                     )
                 return {"count": len(items)}
             if action == "collect":
-                return self._collect_day(c, parse_date(data.get("date"), "开单日期"), actor)
+                day = parse_date(data.get("date"), "开单日期")
+                target=None
+                if data.get("current") is True:
+                    target=self.book_id
+                    start=self._load_settings(c)["start_month"]
+                    require(not start or str(day)[:7]>=start, "开单早于账套启用月。")
+                    self._lock_open_period(c,day.isoformat()[:7])
+                return self._collect_day(c,day,actor,target=target)
             if action == "assignments":
                 target = data.get("target")
                 if target is not None:
@@ -451,8 +498,15 @@ class BusinessMixin:
                 require(isinstance(items, list) and 0 < len(items) <= 500, "请选择待分配运单。")
                 for item in items:
                     row = owned(c, item["id"], self.book_id, positive(item.get("revision")), allow_unassigned=True)
-                    require(not posted(c, row["id"]), "已记账，请先在原账套更正。")
+                    from shared.finance.order_review import has_workflow
+                    require(not posted(c, row["id"]) and not has_workflow(c,row), "已记账或结算，请先在原账套更正。")
+                    require(not row["customer_party_id"] and not row["cost_party_id"], "请先解除本账套的往来单位。")
+                    c.execute("SELECT id FROM finance_business_orders WHERE merged_into=%s FOR UPDATE",(row["id"],))
+                    require(not fetchone(c), "已匹配，请先解除平台绑定。")
                     no_pickup_allocations(c, row["id"])
+                    if row["book_id"]:
+                        c.execute("SELECT id FROM finance_scan_pages WHERE order_id=%s LIMIT 1",(row["id"],))
+                        require(not c.fetchone(),"已归档原件不能改派到其他账套。")
                     for owner in {target, row["book_id"]} - {None}:
                         ledger = c.scoped(owner)
                         period = row["open_date"].isoformat()[:7]
@@ -474,6 +528,8 @@ class BusinessMixin:
                 return {"count": len(items)}
             row = owned(c, data.get("id"), self.book_id, positive(data.get("revision")))
             self._lock_open_period(c, row["open_date"].isoformat()[:7])
+            from shared.finance.order_review import has_workflow
+            require(not has_workflow(c,row), "已结算、排除或合并，不能覆盖。")
             done = posted(c, row["id"])
             changes = source_differences(c, [row["id"]], lock=True).get(row["id"], [])
             if action == "refresh":
@@ -494,95 +550,18 @@ class BusinessMixin:
                     (row["id"], self.book_id),
                 )
                 c.execute(
-                    "UPDATE finance_business_orders SET revenue=NULL,cost=NULL,charge_digest=NULL,issue='',revision=revision+1 WHERE id=%s",
+                    "UPDATE finance_business_orders SET revenue=NULL,cost=NULL,charge_digest=NULL,issue='',"
+                    "dispatch_status='pending',confirmed_at=NULL,revenue_date=NULL,cost_date=NULL,cost_mode=NULL,"
+                    "cost_basis=NULL,revision=revision+1 WHERE id=%s",
                     (row["id"],),
                 )
                 return {"id": row["id"]}
             require(not changes, "原始运单已变更，请先核实。")
             if action == "link":
-                require(not done, "原票已入账。")
-                other = owned(c, data.get("other_id"), self.book_id, positive(data.get("other_revision")))
-                require(
-                    other["id"] != row["id"] and not posted(c, other["id"]) and other["open_date"] == row["open_date"],
-                    "只能合并同日未入账的不同记录。",
-                )
-                no_pickup_allocations(c, row["id"])
-                no_pickup_allocations(c, other["id"])
-                audit(c, row, actor, "merge_target")
-                audit(c, other, actor, "merge")
-                if row["channel"] == "pending" and other["channel"] != "pending":
-                    c.execute(
-                        "UPDATE finance_business_orders SET channel=%s,downstream=%s,provider_account=%s WHERE id=%s",
-                        (other["channel"], other["downstream"], other["provider_account"], row["id"]),
-                    )
-                elif other["channel"] != "pending":
-                    require(
-                        all(
-                            not row[k] or not other[k] or row[k] == other[k]
-                            for k in ("channel", "downstream", "provider_account")
-                        ),
-                        "渠道、账号或下游单号冲突，请先核对。",
-                    )
-                c.execute("UPDATE finance_business_links SET order_id=%s WHERE order_id=%s", (row["id"], other["id"]))
-                c.execute(
-                    "UPDATE finance_order_charges SET selected_order=NULL WHERE selected_order IN (%s,%s)",
-                    (other["id"], row["id"]),
-                )
-                c.execute("DELETE FROM finance_business_orders WHERE id=%s", (other["id"],))
-                c.execute(
-                    "UPDATE finance_business_orders SET cost=NULL,revenue=NULL,charge_digest=NULL,revision=revision+1 WHERE id=%s",
-                    (row["id"],),
-                )
-                return {"id": row["id"]}
-            require(action == "confirm", "未知的复核操作。")
-            revenue, cost, basis, digest = row["revenue"], row["cost"], row["cost_basis"], row["charge_digest"]
-            if data.get("revenue") not in (None, ""):
-                require("revenue" not in done, "收入已入账。")
-                revenue = confirmed_amount(data["revenue"], "运费总金额")
-            if "cost" in data or "selected" in data:
-                require("cost" not in done, "成本已入账，请先更正。")
-                basis = str(data.get("basis") or "").strip()
-                require(row["channel"] != "pending", "请先确认走货渠道。")
-                if row["channel"] in PLATFORMS:
-                    require(row["downstream"] and row["provider_account"], "缺少平台单号或平台账号。")
-                    charges = selected(c, row, lock=True)
-                    require(data.get("charge_digest") == fingerprint(charges), "费用已变化，请刷新后核对。")
-                    ids = {positive(v) for v in data.get("selected", [])}
-                    chosen = [v for v in charges if v["id"] in ids]
-                    require(
-                        len(ids) == len(chosen) and all(v["selected_order"] in (None, row["id"]) for v in chosen),
-                        "费用已被使用或无法匹配。",
-                    )
-                    if chosen and row["channel"]=="ronghui" and row["provider_account"]=="ronghui_daxiang_s":
-                        refs=tuple(v["line_key"] for v in chosen)
-                        marks=",".join(["%s"]*len(refs))
-                        c.execute("SELECT id FROM finance_delivery_income WHERE included=1 AND balance_order IN ("+marks+")"
-                                  " AND book_id IS NOT NULL FOR UPDATE",refs)
-                        require(not fetchone(c),"已归集为派件收入的流水不能再计入发货成本。")
-                    cost = -sum((v["amount"] for v in chosen), Decimal(0))
-                    require(
-                        not (data.get("zero") and chosen) and cost >= 0 and (chosen or data.get("zero") is True),
-                        "请勾选实际扣款或明确确认零成本。",
-                    )
-                    digest = fingerprint(charges)
-                    c.execute(
-                        "UPDATE finance_order_charges SET selected_order=NULL WHERE selected_order=%s", (row["id"],)
-                    )
-                    for v in chosen:
-                        c.execute(
-                            "UPDATE finance_order_charges SET selected_order=%s WHERE id=%s", (row["id"], v["id"])
-                        )
-                else:
-                    require(data.get("cost") not in (None, ""), "请输入实际中转成本。")
-                    cost = confirmed_amount(data["cost"], "中转费")
-                require(cost != 0 or basis, "零成本必须注明依据。")
-            require(revenue is not None or cost is not None, "请至少确认一项金额。")
-            audit(c, row, actor, "confirm")
-            c.execute(
-                "UPDATE finance_business_orders SET revenue=%s,cost=%s,cost_basis=%s,charge_digest=%s,issue='',revision=revision+1 WHERE id=%s",
-                (revenue, cost, basis, digest, row["id"]),
-            )
-            return {"id": row["id"]}
+                # Older clients use /link. Keep the same auditable one-to-one relation as /bind.
+                from shared.finance.order_review import dispatch
+                return dispatch(self,c,"bind",data,actor)
+            require(False, "未知的复核操作。")
 
         return self._write(
             request_id=request_id,
@@ -595,7 +574,7 @@ class BusinessMixin:
         )
 
     @staticmethod
-    def _collect_day(c, day, actor):
+    def _collect_day(c, day, actor, *, target=None):
         c.execute(
             "SELECT id,own_no,boyi_id,open_date,destination,company,downstream,arrival,revenue,cost,voucher_id FROM line_waybills WHERE open_date=%s",
             (day,),
@@ -638,8 +617,11 @@ class BusinessMixin:
                     conflicts.append(item["own_no"])
                     continue
             try:
-                result = register(c, item, actor, None)
+                result = register(c, item, actor, target)
                 imported += int(not result["duplicate"])
             except (FinanceValidationError, FinanceError):
                 conflicts.append(item["own_no"])
-        return {"total": len(source), "created": imported, "conflicts": conflicts}
+        result={"total":len(source),"created":imported,"conflicts":conflicts}
+        if target is not None:
+            result.update(duplicates=len(source)-len(conflicts)-imported,day=str(day),complete=not conflicts)
+        return result

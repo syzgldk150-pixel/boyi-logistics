@@ -227,7 +227,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - 第⑦期（迁移 109–114）双辅助明细与 Excel 共用筛选条件，个人方案按登录身份隔离。存量卡片先试导再整批确认。现金流复核和每日提醒设置由后端核验超级管理员身份，见 `../agent/docs/finance_module.md`。
   - 第⑥期收尾（2026-12-12）：查询和 Excel 共用 `query_aux_report`。财务写入成功由 `financeApi.invalidateReports` 统一失效，辅助页只接受最新查询结果。损益按当月科目、网点、业务线、项目、往来单位组合结转，逐张确认并重新测算，凭证回填保留四位金额精度。任一组合未平拦结账，历史已结账差额只提醒。停用对象仅可由服务端核对整批一致后在系统损益结转中冲平。
   - 账单上传 `POST /finance/sources/{id}/files`：请求体是原始文件，不超过 20MB，文件名放在 URL 编码后的 `X-File-Name` 头里，同样要求同源请求和 `X-Browser-Request-UUID`。财务来源的新建和修改只允许超级管理员。连接器写的是插件，经 Agent `connector.boyi.finance_sources@1` 提交，Console 不运行连接器。
-  - 开单先按日归集并分配至公司，在“开单确认”复核后到“业务数据导入”制证。旧单票和批量直记入口返回 `USE_DAILY_ORDERS`。需要更正运单金额时，经 `/waybills/{id}/edit-data` 与 `/waybills/{id}/manual-update` 写回运单并留修改记录，财务页不另存金额。开单记账规则只允许超级管理员修改。
+  - 开单确认、客户结算、批量制证及手机扫描按[账套手册](../docs/finance_books.md)执行。原站寄件只作走货依据，客户收入由人工确认。手机仅对已配对电脑传输，暂存、归档和交接须经后台复核身份。旧直记入口返回 `USE_DAILY_ORDERS`。运单业务原字段仍从 `/waybills/{id}/edit-data` 与 `/waybills/{id}/manual-update` 修改，财务调价按业务来源留痕并按差额制证。开单记账规则只允许超级管理员修改。
   - 权限由 `shared/identity_routes.py` 投影：
     - 查看需身份“后台页面”中“财务”为可见（`finance:view`）；
     - 制单和提交需“财务”为可操作（`finance:operate`）；

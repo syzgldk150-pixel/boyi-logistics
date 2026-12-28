@@ -192,7 +192,8 @@
       }
       const line = table(host, ["选择", "司机", "业务日期", "趟次或业务编号", "费用名称", "金额", "状态", "关联开单", "结算单", "操作"]);
       for (const row of rows) {
-        const ops = [action("明细", () => details(row))];
+        const ops = [action("明细", () => details(row)),
+          api.scanButton("pickup",{...version(row),label:row.reference+" · "+row.fee_name})];
         let select = "";
         if (accounting()) {
           if (row.status === "confirmed") {

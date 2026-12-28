@@ -6,7 +6,9 @@
 {% block subtitle %}总账 · 小企业会计准则 · 内部管理账{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/delivery_manual.css?v=20261217-pickups1">
 <link rel="stylesheet" href="/static/finance.css?v=20261227-workspace">
-<link rel="stylesheet" href="/static/finance_workbench.css?v=20261227-settings1">{% endblock %}
+<link rel="stylesheet" href="/static/finance_workbench.css?v=20261227-settings1">
+<link rel="stylesheet" href="/static/finance_scans.css?v=20261228-1">
+<link rel="stylesheet" href="/static/finance_orders.css?v=20261228-1">{% endblock %}
 
 
 {% block content %}
@@ -114,6 +116,7 @@
         <label class="finance-check"><input type="checkbox" data-voucher-select-all> <span data-voucher-selected>全选</span></label>
         <span class="section-note" data-voucher-counts></span>
         <span class="finance-spacer"></span>
+        {% if can_manage %}<button type="button" data-finance-write class="ghost-btn" data-voucher-inbox>附件暂存区</button>{% endif %}
         <button type="button" class="ghost-btn" data-voucher-view>只看摘要</button>
         <details class="finance-actions">
           <summary aria-label="更多凭证操作">更多</summary>
@@ -128,6 +131,7 @@
         <span class="finance-spacer"></span>
         {% if can_manage %}<button data-finance-write type="button" class="primary-btn" data-voucher-batch="review" disabled>审核</button>
         <button data-finance-write type="button" class="ghost-btn" data-voucher-batch="unreview" disabled>取消审核</button>{% endif %}
+        {% if can_manage %}<button data-finance-write type="button" class="ghost-btn" data-voucher-multi-scan>批量扫描附件</button>{% endif %}
         <button type="button" class="ghost-btn" data-voucher-batch="print" disabled>打印</button>
       </div>
       <div class="finance-vlist-body" data-voucher-blocks aria-live="polite"></div>
@@ -744,6 +748,8 @@
       <input type="file" accept="image/jpeg,image/png" capture="environment" hidden aria-label="拍摄原件照片" data-doc-camera>
       <button type="button" class="ghost-btn" data-doc-browse>选择文件</button>
       <button type="button" class="ghost-btn" data-doc-photo>拍照</button>
+      <button type="button" class="ghost-btn" data-doc-pair>手机扫描</button>
+      <button type="button" class="ghost-btn" data-doc-inbox>从暂存区选择</button>
       <span class="section-note">JPG、PNG 或扫描版 PDF，每份 ≤ 20 MB，最多 100 页</span>
     </div>
     <div class="finance-doc-list" data-doc-queue></div>
@@ -781,6 +787,12 @@
       <span class="finance-field-inline">记字第 <output class="finance-voucher-no" data-voucher-no>保存后自动编号</output> 号</span>
       <label class="finance-field-inline">日期 <input class="review-input" type="date" name="posting_date" required></label>
       <span class="finance-spacer"></span>
+      <div class="fs-tools" data-voucher-scanner hidden>
+        <button type="button" class="ghost-btn" data-voucher-upload>上传附件</button>
+        <button type="button" class="ghost-btn" data-voucher-camera>手机扫描</button>
+        <button type="button" class="ghost-btn" data-voucher-choose>暂存区</button>
+        <span class="section-note" data-voucher-files></span>
+      </div>
       <label class="finance-field-inline">附单据 <input class="review-input finance-attach" type="number" name="attachment_count" min="0" max="999" step="1" inputmode="numeric"> 张</label>
     </div>
     <p class="finance-keyhint" data-voucher-keyhint>
@@ -1238,15 +1250,21 @@
 {% endblock %}
 
 {% block scripts %}<script src="/static/table_pdf.js?v=20261205-portrait"></script>
-<script src="/static/finance.js?v=20261227-workspace"></script>
-<script src="/static/finance_documents.js?v=20261227-workspace"></script>
-<script src="/static/finance_vouchers.js?v=20261227-workspace"></script>
+<script src="/static/finance.js?v=20261228-1"></script>
+<script src="/static/line_camera.js?v=20261228-2"></script>
+<script src="/static/finance_scans.js?v=20261228-2"></script>
+<script src="/static/finance_documents.js?v=20261228-1"></script>
+<script src="/static/finance_vouchers.js?v=20261228-1"></script>
 <script src="/static/finance_close.js?v=20261227-workspace"></script>
 <script src="/static/finance_daily.js?v=20261227-workspace"></script>
 <script src="/static/finance_cash.js?v=20261227-workspace"></script>
-<script src="/static/finance_assets.js?v=20261227-workspace"></script>
-<script src="/static/finance_payroll.js?v=20261227-workspace"></script>
+<script src="/static/finance_assets.js?v=20261228-1"></script>
+<script src="/static/finance_payroll.js?v=20261228-1"></script>
 <script src="/static/finance_aux.js?v=20261227-workspace"></script>
 <script src="/static/delivery_manual.js?v=20261221-fees"></script>
-<script src="/static/finance_pickups.js?v=20261227-workspace"></script>
-<script src="/static/finance_books.js?v=20261227-settings1"></script>{% endblock %}
+<script src="/static/finance_pickups.js?v=20261228-1"></script>
+<script src="/static/finance_order_capture.js?v=20261228-1"></script>
+<script src="/static/finance_order_review.js?v=20261228-1"></script>
+<script src="/static/finance_order_posting.js?v=20261228-1"></script>
+<script src="/static/finance_settlement.js?v=20261228-1"></script>
+<script src="/static/finance_books.js?v=20261228-1"></script>{% endblock %}

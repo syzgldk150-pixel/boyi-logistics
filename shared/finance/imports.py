@@ -11,10 +11,13 @@ from shared.finance.db import fetchall, fetchone, json_text, request_sha256
 from shared.finance.errors import FinanceError
 from shared.finance.driver_finance import DRIVER_KINDS, bind_driver_source, driver_candidate
 from shared.finance.gl.vouchers import parse_voucher
+from shared.finance.order_posting import delta_candidate, selection_key
 from shared.finance.models import month_bounds, parse_month, parse_date
 
 KINDS = {
     "revenue": "开单收入",
+    "revenue_delta": "收入差额",
+    "cost_delta": "成本差额",
     "cost": "运输成本",
     "cash": "出纳流水",
     **DRIVER_KINDS,
@@ -88,13 +91,15 @@ def pair(c, row, options, kind):
         "pickup_cost": ({"cost","expense"}, {"receivable","suspense"}),
         "platform": ({"payable"}, funds),
     }
-    sides = valid[kind]
+    sides = valid[kind.removesuffix("_delta")]
     require(
         accounts[debit]["account_type"] in sides[0] and accounts[credit]["account_type"] in sides[1],
         "所选借贷科目与业务类型不符。",
     )
     if row.get("cross_month"):
         require(accounts[credit]["account_type"] == "payable", "跨月扣款请通过应付科目过渡。")
+    if kind == "cost" and row.get("cost_mode") == "accrual":
+        require(accounts[credit]["account_type"] == "payable", "扣款前核定的运输成本须先计入应付。")
     lines = []
     for code, side in ((debit, "debit"), (credit, "credit")):
         party = options.get("party_id") if accounts[code]["requires_party"] else None
@@ -117,7 +122,8 @@ def pair(c, row, options, kind):
         lines[0]["credit"] = lines[0].pop("debit")
         lines[1]["debit"] = lines[1].pop("credit")
         lines.reverse()
-        summary = ("派件收入调整 " if kind=="delivery_income" else "平台退款 ") + row["own_no"]
+        summary = (KINDS[kind]+"调减 " if kind.endswith("_delta") else
+                   "派件收入调整 " if kind=="delivery_income" else "平台退款 ") + row["own_no"]
         for line in lines:
             line["summary"] = summary
     voucher = parse_voucher({"posting_date": str(day), "summary": summary, "lines": lines})
@@ -162,7 +168,8 @@ class ImportMixin:
 
         def read(c):
             c.execute(
-                "SELECT r.*,s.voucher_id FROM finance_cash_registrations r LEFT JOIN finance_voucher_sources s"
+                "SELECT r.*,s.voucher_id,COALESCE((SELECT SUM(x.amount) FROM finance_order_receipts x "
+                "WHERE x.registration_id=r.id),0) allocated FROM finance_cash_registrations r LEFT JOIN finance_voucher_sources s"
                 " ON s.source_id=r.id AND s.kind='cash' AND s.active=1 AND s.book_id=r.book_id"
                 " WHERE r.posting_date BETWEEN %s AND %s ORDER BY r.posting_date,r.id",
                 (start, end),
@@ -170,7 +177,9 @@ class ImportMixin:
             rows = fetchall(c)
             for r in rows:
                 data = json.loads(r.pop("payload"))
+                r["available_amount"] = r["amount"] - r["allocated"]
                 r.update(data["entry"])
+                r["counter_account"] = data["counter"]
                 r["attachment"] = data.get("attachment")
                 r["status"] = "posted" if r["voucher_id"] else ("returned" if r["returned"] else "pending")
             return json.loads(json_text(rows))
@@ -195,6 +204,8 @@ class ImportMixin:
                     "流水已更新或已入账。",
                 )
                 self._lock_open_period(c, str(row["posting_date"])[:7])
+                c.execute("SELECT id FROM finance_order_receipts WHERE registration_id=%s LIMIT 1", (key,))
+                require(not fetchone(c), "收付款已关联客户结算，请先核实关联记录。")
                 if data.get("reason"):
                     require(not row["returned"], "该登记已退回，请刷新。")
                     c.execute(
@@ -276,6 +287,9 @@ class ImportMixin:
             if row["statement_id"]:
                 self._locked_sides(c, row["account_code"], [row["statement_id"]], [])
             row["entry"] = e
+        elif kind in ("revenue_delta", "cost_delta"):
+            row, original_options = delta_candidate(c, kind, key)
+            voucher = pair(c, row, original_options, kind)
         elif kind == "platform":
             pending = pending_platform(c, self.book_id, fee_id=key)
             require(len(pending) == 1, "该流水未计提应付、已结算或不属于当前账套。")
@@ -294,12 +308,17 @@ class ImportMixin:
         else:
             row = owned(c, key, self.book_id)
             require(not source_differences(c, [key], lock=True), "原始运单已变更，请重新核对。")
-            require(not row["issue"], "请先处理原单差异。")
+            require(row["dispatch_status"] == "confirmed", "请先核对发货。")
+            require(not row["source_alert"], "请先核实平台原单变更。")
+            require(not row["issue"] or (kind=="revenue" and row["issue"]=="费用明细发生变化"), "请先处理原单差异。")
+            assigned = row["customer_party_id" if kind=="revenue" else "cost_party_id"]
+            require(not assigned or item.get("party_id")==assigned, "往来单位与已核定的结算对象不一致。")
             if kind == "cost":
                 require(valid_cost(c, row), "请重新核实成本。")
                 charges = [x for x in selected(c, row, lock=True) if x["selected_order"] == key]
                 row["cross_month"] = any(str(x["business_date"])[:7] != str(row["open_date"])[:7] for x in charges)
-            row["amount"] = row["revenue" if kind == "revenue" else "cost"]
+            row["amount"] = row[kind]
+            row["open_date"] = row[kind+"_date"] or row["open_date"]
             require(row["amount"] is not None and row["amount"] > 0, "未确认或为零的金额不能生成凭证。")
             voucher = pair(c, row, item, kind)
         require(not self._period_is_closed(c, str(voucher["posting_date"])[:7]), "入账期间已经结账。")
@@ -317,28 +336,29 @@ class ImportMixin:
             and len({positive(x["id"]) for x in items}) == len(items),
             "来源重复或缺失。",
         )
+        group = data.get("group_by") or ("day" if data.get("merge") else "individual")
+        transport = kind in ("revenue","cost","revenue_delta","cost_delta")
+        require(group in ("day","individual") or (transport and group == "party"), "制证分组无效。")
+        groups = {}
         result = []
         for item in sorted(items, key=lambda x: positive(x["id"])):
             row, v = self._candidate(c, kind, item)
             day = str(v["posting_date"])
             v["posting_date"] = day
             separate = (
-                not data.get("merge")
+                group == "individual"
                 or kind == "cash"
                 and any((row.get("statement_id"), row["entry"].get("cod_channel"), row["entry"].get("trade_ref")))
             )
-            if (
-                not result
-                or separate
-                or result[-1]["separate"]
-                or result[-1]["day"] != day
-                or len(result[-1]["voucher"]["lines"]) + len(v["lines"]) > 200
-            ):
-                result.append(
-                    {"day": day, "kind": kind, "voucher": v, "items": [item], "separate": separate, "rows": [row]}
-                )
+            group_key = (day, selection_key(kind,row,item) if group == "party" else ())
+            current = None if separate else groups.get(group_key)
+            if current is None or len(current["voucher"]["lines"])+len(v["lines"])>200:
+                current = {"day":day,"kind":kind,"voucher":v,"items":[item],"separate":separate,
+                           "merge":not separate,"group_by":group,"rows":[row]}
+                result.append(current)
+                if not separate:
+                    groups[group_key] = current
             else:
-                current = result[-1]
                 current["items"].append(item)
                 current["rows"].append(row)
                 current["voucher"]["lines"].extend(v["lines"])
@@ -349,7 +369,8 @@ class ImportMixin:
             if len(part["items"]) > 1:
                 v["summary"] = f"{KINDS[kind]}合并 {len(part['items'])} 笔"
             require(sum(x["debit"] - x["credit"] for x in v["lines"]) == 0, "借贷不平衡。")
-            part["digest"] = request_sha256(kind, str(self.book_id), [v, part["items"]])
+            versions = [row["order_revision"] for row in part["rows"] if "order_revision" in row]
+            part["digest"] = request_sha256(kind, str(self.book_id), [v, part["items"], versions])
         return result
 
     def preview_import(self, data):
@@ -382,7 +403,7 @@ class ImportMixin:
                 c.execute(
                     "INSERT INTO finance_voucher_sources(book_id,voucher_id,line_no,kind,source_id,amount,source_revision)"
                     " VALUES(%s,%s,%s,%s,%s,%s,%s)",
-                    (self.book_id, vid, source_line, kind, row["id"], row["amount"], row["revision"]),
+                    (self.book_id, vid, source_line, kind, row["id"], row.get("signed_delta",row["amount"]), row["revision"]),
                 )
                 source_line += len(row.get("allocated") or [None]) + 1
                 if kind == "cash" and len(part["rows"]) == 1:

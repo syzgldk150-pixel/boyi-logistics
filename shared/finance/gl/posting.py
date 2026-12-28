@@ -255,7 +255,9 @@ class PostingMixin:
             raise FinanceError("FINANCE_REVISION_CONFLICT", "凭证已被他人修改，请刷新后重试。")
         if voucher["ref_type"] == "import":
             from shared.finance.driver_finance import guard_driver_reversal
+            from shared.finance.order_posting import guard_adjustment_reversal
             guard_driver_reversal(cursor, self.book_id, voucher_id)
+            guard_adjustment_reversal(cursor, voucher_id)
             cursor.execute(
                 "SELECT 1 FROM finance_voucher_sources s JOIN finance_order_charges f ON f.selected_order=s.source_id"
                 " JOIN finance_voucher_sources p ON p.kind='platform' AND p.active=1 AND p.source_id=f.id"

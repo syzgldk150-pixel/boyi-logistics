@@ -172,12 +172,12 @@
     }
     return payload.data;
   }
-  async function send(url, body) {
-    const requestId = crypto.randomUUID();
+  async function send(url, body, requestId = crypto.randomUUID()) {
     const response = await fetch(url, {
       method: "POST", credentials: "same-origin",
       headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest", "X-Browser-Request-UUID": requestId},
       body: JSON.stringify({...body, request_id: requestId}),
+      ...(url === "/finance/business/pull" ? {signal: AbortSignal.timeout(125000)} : {}),
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !payload.ok) throw new Error(payload.message || payload.error?.message || "操作未完成，请刷新后核对。");

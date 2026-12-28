@@ -5,10 +5,10 @@
   async function signal(url, body) {
     const response = await fetch(url, {
       method: "POST", headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"},
-      body: JSON.stringify(body), signal: AbortSignal.timeout(12000)
+      body: JSON.stringify(body), keepalive:body.op==="end", signal: AbortSignal.timeout(12000)
     });
     const result = await response.json();
-    if (!result.ok) throw new Error(result.message || "连接失败，请重新扫码。");
+    if (!result.ok) throw Object.assign(new Error(result.message || "连接失败，请重新扫码。"),{status:response.status});
     return result;
   }
   const peer = () => new RTCPeerConnection({iceServers: []});
@@ -31,8 +31,8 @@
     canvas.getContext("2d").drawImage(video, 0, 0);
     return new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.96));
   }
-  async function sendPhoto(channel, blob, id) {
-    if (!blob || blob.size > maxBytes) throw new Error("照片过大或拍摄失败，请重拍。");
+  async function sendPhoto(channel, blob, id, limit = maxBytes) {
+    if (!blob || blob.size > limit) throw new Error("照片过大或拍摄失败，请重拍。");
     channel.send(JSON.stringify({id, size: blob.size}));
     for (let pos = 0; pos < blob.size; pos += 16384) {
       while (channel.readyState === "open" && channel.bufferedAmount > 524288) await delay(20);
@@ -49,6 +49,73 @@
     const post = (op, data = {}) => signal("/line-camera/signal", {pair, phone, op, ...data});
     const say = text => {status.textContent = text;};
     const awake = document.querySelector("#phone-awake");
+    const batch = document.querySelector("#phone-batch");
+    const next = document.querySelector("#phone-next");
+    const add = document.querySelector("#phone-add");
+    const localFiles = document.querySelector("#phone-local");
+    let context = null, outgoing = [], offered = "", retryTimer;
+    function offerFile() {
+      if (stopped || !batch || !context || channel?.readyState !== "open" || !outgoing.length || offered || busy) return;
+      const job = outgoing[0];
+      offered = job.id;
+      channel.send(JSON.stringify({offerFile:job.id, tag:job.tag, name:job.name, size:job.blob.size}));
+      document.querySelector("#phone-queue").textContent = "待接收 " + outgoing.length + " 份";
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {offered = ""; offerFile();}, 35000);
+    }
+    function enqueue(blob, name, tag) {
+      if (!blob || !blob.size || blob.size > 20 * 1024 * 1024) {
+        say("未发送 " + name + "，单份须在 20 MB 以内。"); return;
+      }
+      outgoing.push({blob, name, tag, id:crypto.randomUUID()});
+      offerFile();
+    }
+    if (batch) {
+      add.onclick = async () => {
+        if (!context || stopped || busy || !stream) return;
+        const tag = context.tag;
+        add.disabled = busy = true;
+        try {
+          const track = stream.getVideoTracks()[0];
+          if (track.muted || track.readyState !== "live" || video.readyState < 2) throw new Error();
+          enqueue(await photograph(track,video), "手机扫描-" + Date.now() + ".jpg",tag);
+        } catch {say("拍摄失败，请检查画面后重拍。");}
+        finally {add.disabled = busy = false; offerFile();}
+      };
+      next.onclick = () => {
+        if (context && channel?.readyState === "open") channel.send(JSON.stringify({next:true,tag:context.tag}));
+      };
+      document.querySelector("#phone-files").onclick = () => {
+        if (!context) return;
+        localFiles.dataset.tag = context.tag;
+        localFiles.click();
+      };
+      localFiles.onchange = () => {
+        for (const file of localFiles.files) enqueue(file,file.name,localFiles.dataset.tag);
+        localFiles.value = "";
+      };
+    }
+    function handleBatch(link, raw) {
+      if (!batch || !raw.startsWith("{")) return false;
+      let event;
+      try {event=JSON.parse(raw);} catch {return true;}
+      if (event.context && typeof event.context.tag === "string" && typeof event.context.title === "string") {
+        context = event.context;
+        batch.hidden = false;
+        document.querySelector("#phone-target").textContent = context.title.slice(0,180);
+        next.hidden = !context.hasNext;
+        offerFile();
+      } else if (event.accept && event.accept === offered && outgoing[0]?.id === offered) {
+        const job = outgoing[0];
+        sendPhoto(link, job.blob, job.id, 20 * 1024 * 1024).catch(() => say("传输中断，连接恢复后续传。"));
+      } else if (event.received && event.received === outgoing[0]?.id) {
+        clearTimeout(retryTimer);
+        outgoing.shift(); offered = "";
+        document.querySelector("#phone-queue").textContent = event.failed ? "本页未归档，请在电脑上检查并重试。" : "已接收，请在电脑核对。";
+        offerFile();
+      }
+      return true;
+    }
     let wake = null, wakeEpoch = 0;
     function releaseScreen() {
       wakeEpoch++;
@@ -87,6 +154,8 @@
     awake?.addEventListener("change", keepScreen);
     function close(message) {
       stopped = true;
+      clearTimeout(retryTimer); outgoing = []; context = null;
+      if (batch) batch.hidden = true;
       releaseScreen();
       if (awake) awake.parentElement.hidden = true;
       pc?.close();
@@ -116,6 +185,8 @@
         link.onopen = async () => {
           if (stopped || current !== pc) return;
           retries = 0;
+          offered = ""; context = null;
+          if (batch) batch.hidden = true;
           keepScreen();
           const params = sender.getParameters();
           if (params.encodings.length) {
@@ -126,7 +197,8 @@
         };
         link.onmessage = async e => {
           if (current !== pc) return;
-          if (e.data === "end") { close("电脑已关闭扫描。"); return; }
+          if (e.data === "end") { phone = ""; close("电脑已关闭扫描。"); return; }
+          if (typeof e.data === "string" && handleBatch(link,e.data)) return;
           if (typeof e.data !== "string" || busy || document.hidden || !/^[\da-f-]{36}$/i.test(e.data)) return;
           const id = e.data;
           busy = true;
@@ -204,9 +276,34 @@
     window.addEventListener("pagehide", () => close("已断开。"));
   }
 
-  function desktop({video, qr, approve, say, ready, receive, disconnected, endpoint = "/line-waybills/camera"}) {
+  function desktop({video, qr, approve, say, ready, receive, disconnected, batch, endpoint = "/line-waybills/camera"}) {
     let pair, pc, channel, closed = false, generation = 0, request = null, timer;
     const post = (op, data = {}) => signal(endpoint, {op, pair, ...data});
+    const accepted = new Map();
+    function sync() {
+      if (!closed && batch && channel?.readyState === "open") {
+        channel.send(JSON.stringify({context:batch.current()}));
+      }
+    }
+    function ack(link,id,failed) {
+      if (!closed && link===channel && link?.readyState==="open") link.send(JSON.stringify({received:id,failed}));
+    }
+    function offer(link, data) {
+      if (!batch || request || !video.srcObject || typeof data.offerFile!=="string"
+          || !/^[a-f\d-]{36}$/i.test(data.offerFile) || !Number.isInteger(data.size) || data.size<1
+          || data.size>20*1024*1024 || typeof data.tag!=="string" || typeof data.name!=="string") return;
+      const id = data.offerFile;
+      if (accepted.has(id)) {
+        accepted.get(id).then(failed => ack(link,id,failed));
+        return;
+      }
+      request = {id,tag:data.tag,name:data.name.slice(-180),size:data.size,left:0,chunks:[]};
+      ready(false);
+      link.send(JSON.stringify({accept:id}));
+      timer=setTimeout(() => {
+        request=null; ready(channel.readyState==="open"); say("等待手机续传，请保持画面打开。");
+      },30000);
+    }
     // Wake the long idle poll as soon as the phone pauses or the data channel drops.
     let wake;
     function waitForSignal() {
@@ -228,7 +325,7 @@
     function install(link) {
       channel = link;
       channel.binaryType = "arraybuffer";
-      link.onopen = () => { if (link===channel && !closed) { ready(true); say("手机已连接"); } };
+      link.onopen = () => { if (link===channel && !closed) { ready(true); say("手机已连接"); sync(); } };
       link.onclose = () => { if (link === channel && !closed) reset("画面已断开，等待手机重新连接。"); };
       link.onmessage = event => {
         if (link !== channel || closed) return;
@@ -236,8 +333,10 @@
           let data;
           try { data = JSON.parse(event.data); } catch { return; }
           if (data.paused) { reset("手机画面已暂停，等待重新连接。"); return; }
+          if (batch && data.next && data.tag===batch.current().tag) { batch.next(); sync(); return; }
+          if (batch && data.offerFile) { offer(link,data); return; }
           if (!request || data.id !== request.id) return;
-          if (data.error || !Number.isInteger(data.size) || data.size < 1 || data.size > maxBytes) {
+          if (data.error || !Number.isInteger(data.size) || data.size < 1 || (request.size ? data.size !== request.size : data.size > maxBytes)) {
             request = null; clearTimeout(timer); say("拍摄失败，请检查相机和分辨率后重拍。"); ready(true); return;
           }
           request.left = data.size;
@@ -248,8 +347,16 @@
           if (!request.left) {
             const blob = new Blob(request.chunks, {type:"image/jpeg"});
             clearTimeout(timer);
+            const job = request;
             request = null;
-            receive(blob);
+            if (!batch) { receive(blob); return; }
+            const done = Promise.resolve().then(() => receive(blob,job)).then(() => false, () => true);
+            if (job.size) {
+              accepted.set(job.id,done);
+              done.then(failed => ack(link,job.id,failed));
+            }
+            ready(true);
+            sync();
           }
         }
       };
@@ -266,7 +373,7 @@
           let state;
           try { state = await post("state"); failures = 0; }
           catch (err) {
-            if (++failures > 2) throw err;
+            if ((err.status >= 400 && err.status < 500) || ++failures > 2) throw err;
             await delay(1500); continue;
           }
           if (closed) break;
@@ -304,12 +411,13 @@
     approve.onclick = () => post("approve").catch(err => say(err.message));
     poll();
     return {
+      sync,
       shoot() {
         if (closed || channel?.readyState !== "open" || request || !video.srcObject) return;
         ready(false); say("正在接收原图…");
         // A timed-out transfer can still have bytes queued on the ordered data channel.
         // Ignore them until this capture's own header arrives.
-        request = {id: crypto.randomUUID(), left: 0, chunks: []};
+        request = {id: crypto.randomUUID(), left: 0, chunks: [], tag:batch?.current().tag};
         try { channel.send(request.id); }
         catch { reset("连接已中断，请重新配对。"); return false; }
         timer = setTimeout(() => { request = null; ready(channel.readyState === "open"); say("接收超时，请重拍。"); }, 25000);

@@ -6,12 +6,14 @@ from http import HTTPStatus
 from urllib.parse import quote
 
 from console.app_support import current_admin_user
+from console.services import finance_scans
 from shared.finance import FinanceActor, FinanceError, FinanceValidationError
 from shared.finance.models import parse_month, parse_date
 from shared.finance.db import json_text
 from shared.finance.driver_finance import DRIVER_KINDS, driver_sources, payment_queue, register_driver_payment
 from shared.finance.delivery_income import profit_report
 from shared.finance.xlsx import write_xlsx
+from shared.identity_routes import console_permission
 
 
 def capability(action):
@@ -96,7 +98,10 @@ def report(rows, kind):
 
 
 GET = {
+    *finance_scans.GET,
     "/finance/business/changes",
+    "/finance/statements",
+    "/finance/imports/adjustments",
     "/finance/books",
     "/finance/business/orders",
     "/finance/business/export",
@@ -109,7 +114,24 @@ GET = {
     "/finance/imports/platform",
 }
 POST = {
+    *finance_scans.POST,
     "/finance/business/refresh",
+    "/finance/business/pull",
+    "/finance/business/acknowledge",
+    "/finance/business/dispatch",
+    "/finance/business/edit",
+    "/finance/business/bind",
+    "/finance/business/unbind",
+    "/finance/business/exclude",
+    "/finance/business/remove",
+    "/finance/business/return",
+    "/finance/business/accrue",
+    "/finance/business/carrier",
+    "/finance/statements/preview",
+    "/finance/statements/confirm",
+    "/finance/statements/payment",
+    "/finance/imports/commit-batch",
+    "/finance/imports/results",
     "/finance/business/batch",
     "/finance/books",
     "/finance/business/confirm",
@@ -126,6 +148,48 @@ POST = {
 }
 
 
+def shipping(app,handler,body,common):
+    from shared.finance.business import PLATFORMS, require
+    from shared.finance.platform_bills import PLATFORM_BILL_ACCOUNTS
+    user = getattr(handler,"current_admin_user",None) or current_admin_user() or {}
+    perm=console_permission("POST","/waybills/source-refresh")
+    if not common["actor"].is_super_admin and (not perm or perm not in (user.get("access_permissions") or ())):
+        raise FinanceError("SHIPPING_FORBIDDEN","没有原站寄件查询权限。",http_status=403)
+    source = body.get("source")
+    require(source in PLATFORMS and set(body) in ({"source"},{"source","account","day"}), "请选择寄件平台、账号和开单日。")
+    if "day" in body:
+        require(isinstance(body["account"],str) and 0<len(body["account"])<=120,"请选择已授权的业务账号。")
+    principal=app._mysql_console_principal(user)
+    require(principal,"请使用已登录的后台账号查询。")
+    ledger=scoped(app,handler,"orders")
+    existing=ledger.check_shipping(body,**common)
+    if existing is not None:
+        return existing
+    try:
+        reply=app._agent_request("POST","/internal/v1/mcp/business/finance-shipping-day",
+            payload={"params":body,"request_id":common["request_id"],"timeout_sec":90},
+            timeout=95, console_principal=principal)
+    except Exception:
+        raise FinanceError("SHIPPING_OFFLINE","寄件查询超时或不可用，未归集。请核实后续查。") from None
+    require(isinstance(reply,dict),"寄件查询响应格式异常，请核实后续查。")
+    if reply.get("ok") is not True:
+        err=reply.get("error") or {}
+        code=err.get("code") if isinstance(err,dict) else ""
+        messages={"SHIPPING_LOGIN_REQUIRED":"寄件账号登录已失效，请先到业务账号重新登录。",
+                  "SHIPPING_SOURCE_INCOMPLETE":"原站数据不完整或账号范围发生变化，请核实后续查。",
+                  "SHIPPING_FORBIDDEN":"没有寄件查询权限。"}
+        raise FinanceError("SHIPPING_FAILED",messages.get(code,"寄件查询失败，未导入。请核实账号、权限和原站后续查。"))
+    data=reply.get("data")
+    require(isinstance(data,dict) and data.get("source")==source,"原平台与本次查询范围不符。")
+    if "day" not in body:
+        accounts=data.get("accounts")
+        require(isinstance(accounts,list) and accounts and all(isinstance(k,str) and k for k in accounts)
+                and len(accounts)==len(set(accounts)),"没有可用的寄件账号，请检查账号和同步范围。")
+        names=dict(PLATFORM_BILL_ACCOUNTS.get(source, ()))
+        return {"accounts":[{"id": k,"label":names.get(k,k)} for k in accounts]}
+    return ledger.collect_shipping(body,data,**common)
+
+
 def matches(path, *, write):
     return path in (POST if write else GET) or (write and bool(re.fullmatch(r"/finance/books/([1-9][0-9]*)/members", path)))
 
@@ -134,6 +198,9 @@ def dispatch(app, handler, path, query, *, write):
     members = re.fullmatch(r"/finance/books/([1-9][0-9]*)/members", path)
     if not matches(path, write=write):
         return False
+
+    if path.startswith("/finance/scans/"):
+        return finance_scans.dispatch(app,handler,path,query,scoped(app,handler,"inbox"),write=write)
 
     def read():
         actor = actor_for(app, handler)
@@ -146,6 +213,10 @@ def dispatch(app, handler, path, query, *, write):
             return scoped(app, handler, "cash").cash_registrations(
                 month, date_from=app._finance_query(query, "start"), date_to=app._finance_query(query, "end")
             )
+        if path == "/finance/statements":
+            return scoped(app,handler,"reference").statements(month)
+        if path == "/finance/imports/adjustments":
+            return scoped(app,handler).pending_adjustments(month)
         if path == "/finance/imports/history":
             return scoped(app, handler).import_history(month)
         if path == "/finance/imports/platform":
@@ -159,27 +230,32 @@ def dispatch(app, handler, path, query, *, write):
             ledger=scoped(app,handler,"ledger" if kind in ("pickup","pickup_cost") else "assign")
             return ledger._read(lambda c:json.loads(json_text(driver_sources(c,kind,month=month))))
         pending = app._finance_query(query, "unassigned") == "1"
-        rows = scoped(app, handler, "assign" if pending else "orders").daily_orders(month, unassigned=pending)
+        status = app._finance_query(query, "status", "all")
+        rows = scoped(app, handler, "assign" if pending else "orders").daily_orders(
+            month, unassigned=pending, excluded=status=="excluded")
         day = app._finance_query(query, "day")
         if day and parse_date(day, "开单日").isoformat()[:7] != month:
             raise FinanceValidationError("开单日与所选月份不符。")
         channel = app._finance_query(query, "channel")
-        status = app._finance_query(query, "status", "all")
         search = app._finance_query(query, "search")
         from shared.finance.business import CHANNELS
 
         if channel and channel not in CHANNELS:
             raise FinanceValidationError("请选择有效的走货渠道。")
-        if status not in ("all", "revenue", "cost", "posted", "issues"):
+        if status not in ("all", "revenue", "cost", "posted", "issues","pending","confirmed","excluded","monthly","delta"):
             raise FinanceValidationError("请选择有效的开单状态。")
         return [
             r
             for r in rows
             if (not day or r["open_date"] == day)
             and (not channel or r["channel"] == channel)
-            and (not search or any(search in r[k] for k in ("own_no", "customer", "downstream")))
+            and (not search or any(search in (r.get(k) or "") for k in ("own_no","customer","downstream","order_note","carrier","provider_account"))
+                 or any(search in (r["raw"].get(k) or "") for k in ("receiver_name","receiver_phone","destination_site"))
+                 or any(search in p["number"] for p in r["raw"].get("parcels",[]) if isinstance(p,dict) and isinstance(p.get("number"),str)))
             and (
-                status == "all"
+                status == "all" or status == r.get("dispatch_status")
+                or (status=="monthly" and r.get("settlement_type")=="monthly" and not r.get("statement_id"))
+                or (status=="delta" and any(not d["voucher_id"] for d in r.get("deltas", [])))
                 or (status in ("revenue", "cost") and r[status] is None)
                 or (status == "posted" and r["posted"])
                 or (status == "issues" and (r["issue"] or r["margin"] is None))
@@ -221,6 +297,18 @@ def dispatch(app, handler, path, query, *, write):
             return scoped(app, handler, "ledger" if body.get("reason") else "cash").save_registration(body, **common)
         if path == "/finance/driver-payments":
             return register_driver_payment(scoped(app,handler,"assign"),body,**common)
+        if path=="/finance/business/pull":
+            return shipping(app,handler,body,common)
+        if path=="/finance/statements/preview":
+            return scoped(app,handler).preview_statement(body)
+        if path=="/finance/statements/confirm":
+            return scoped(app,handler).save_statement(body,**common)
+        if path=="/finance/statements/payment":
+            return scoped(app,handler,"cash").settle_payment(body,**common)
+        if path=="/finance/imports/commit-batch":
+            return scoped(app,handler).commit_imports(body,**common)
+        if path=="/finance/imports/results":
+            return scoped(app,handler).import_results(body.get("batch_id"), body.get("digests"))
         if path.startswith("/finance/imports/"):
             ledger = scoped(app, handler, "assign" if body.get("kind") in DRIVER_KINDS.keys()-{"pickup","pickup_cost"} else "ledger")
             return ledger.preview_import(body) if path.endswith("preview") else ledger.commit_import(body, **common)
@@ -228,10 +316,14 @@ def dispatch(app, handler, path, query, *, write):
         cap = (
             "assign"
             if action in ("assignments", "collect", "charges")
-            else ("orders" if action == "orders" else "ledger")
+            else ("orders" if action in ("orders","dispatch","edit","bind","remove") else "ledger")
         )
         if action == "orders" and body.get("unassigned"):
             cap = "assign"
+        if action=="exclude" and body.get("void_original") is True:
+            user=getattr(handler,"current_admin_user",None) or current_admin_user() or {}
+            permit=console_permission("POST","/waybills/1/status")
+            common["allow_source_void"]=actor.is_super_admin or bool(permit and permit in (user.get("access_permissions") or ()))
         return scoped(app, handler, cap).save_business(action, body, **common)
 
     app._finance_run(handler, save)

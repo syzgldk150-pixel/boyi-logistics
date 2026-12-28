@@ -4,10 +4,15 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 # 数据库迁移
+
+- `145_finance_order_workflow.sql` 给开单增加发货状态、定价、走货、归集批次与核定依据。原有已分配且已有收入或成本的行保留为已确认，其余待复核。增加客户结算及明细、收退款关联、制证差额和承运商往来映射，保留旧凭证和已入账来源。
+- `146_finance_scan_inbox.sql` 增加个人暂存页和流转记录，凭证归档仍写入 144 的关联表。文件由财务 NAS 保存，数据库仅记录索引、哈希、页序、裁正参数和归属。
+- `147_finance_settlement_defaults.sql` 增加客户可选结算方式与定价依据。在未归档账套中，仅依据有效「收运费」应收明细科目添加缺少的「退客户运费」，不覆盖已有类别。新账套使用标准模板。
+- 三个迁移按编号顺序执行。先核对财务实体库与运行库视图、账套权限、原单行数、历史凭证和附件目录。启用前按[账套手册](../../docs/finance_books.md)在隔离账套验证。回退先停止新增财务写入，保留归集、结算和原件记录，核对已入账来源与文件索引后成套恢复，禁止直接清空新增表或重写历史。
 
 `144_finance_voucher_scans.sql` 在财务库新增补件关联表和运行库 INVOKER 视图。按账套、凭证及文件摘要去重，凭证复合外键保护归属。分录快照独立于重建的分录行。回退保留表和 NAS 财务目录，见[财务账簿](../../docs/finance_books.md#迁移和回退)。
 

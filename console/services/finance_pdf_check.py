@@ -5,7 +5,7 @@ import io
 import sys
 
 
-def valid(raw: bytes) -> bool:
+def checked_pages(raw: bytes) -> int:
     from pypdf import PdfReader
     from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
 
@@ -36,7 +36,11 @@ def valid(raw: bytes) -> bool:
             stack.extend(obj.values())
         elif isinstance(obj, ArrayObject):
             stack.extend(obj)
-    return all(0 < x.mediabox.width <= 14400 and 0 < x.mediabox.height <= 14400 for x in doc.pages)
+    return len(doc.pages) if all(0 < x.mediabox.width <= 14400 and 0 < x.mediabox.height <= 14400 for x in doc.pages) else 0
+
+
+def valid(raw: bytes) -> bool:
+    return bool(checked_pages(raw))
 
 
 if __name__ == "__main__":
@@ -45,7 +49,9 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_AS, (384 * 1024**2,) * 2)
     resource.setrlimit(resource.RLIMIT_CPU, (4, 4))
     try:
-        accepted = valid(sys.stdin.buffer.read(20 * 1024**2 + 1))
+        accepted = checked_pages(sys.stdin.buffer.read(20 * 1024**2 + 1))
+        if accepted:
+            print(accepted)
     except Exception:
         accepted = False
     sys.exit(0 if accepted else 1)

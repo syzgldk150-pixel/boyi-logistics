@@ -111,12 +111,30 @@ def _evidence(c, links, wanted):
     return rows
 
 
+def _business_scans(c,vid):
+    # One query for all active source links, including the original of a later price adjustment.
+    c.execute("SELECT s.id link_id,p.* FROM finance_voucher_sources s "
+              "LEFT JOIN finance_order_adjustments d ON s.kind IN ('cost_delta','revenue_delta') AND d.id=s.source_id "
+              "LEFT JOIN finance_business_orders o ON o.book_id=s.book_id AND "
+              "(s.kind IN ('revenue','cost') AND o.id=s.source_id OR o.id=d.order_id) "
+              "LEFT JOIN finance_business_orders child ON child.book_id=o.book_id AND child.merged_into=o.id "
+              "JOIN finance_scan_pages p ON p.order_id=o.id OR p.order_id=child.id "
+              "OR (s.kind='cash' AND p.registration_id=s.source_id) "
+              "WHERE s.book_id=%s AND s.voucher_id=%s AND s.active=1 ORDER BY s.line_no,p.position_no,p.id",
+              (c.book_id,vid))
+    result={}
+    for page in fetchall(c):
+        result.setdefault(page.pop("link_id"),[]).append(page)
+    return result
+
+
 def _sources(c, vid, lines, *, allow_lines, wanted=None):
     """Read active source links, never infer ownership from a similar amount, name or tracking number."""
     c.execute("SELECT id,kind,source_id,source_revision,line_no FROM finance_voucher_sources "
               "WHERE book_id=%s AND voucher_id=%s AND active=1 ORDER BY line_no,id", (c.book_id, vid))
     links = fetchall(c)
     evidence = _evidence(c, links, wanted)
+    originals = _business_scans(c,vid) if links else {}
     starts = Counter(link["line_no"] for link in links)
     results = []
     line_numbers = {row["line_no"] for row in lines}
@@ -146,6 +164,16 @@ def _sources(c, vid, lines, *, allow_lines, wanted=None):
         key = "source-" + str(link["id"])
         if wanted and not (wanted == key or wanted.startswith(key + "-")):
             continue
+        for page in originals.get(link["id"],[]):
+            file_key=f"{key}-page-{page['id']}"
+            if wanted and wanted!=file_key:
+                continue
+            label="出纳原件" if kind=="cash" else "开单原件"
+            entry={"key":file_key,"label":label+" · "+page["file_name"],"lines":span,"available":True,
+                   "mime_type":page["mime_type"],"pages":page["pages"]}
+            if wanted==file_key:
+                entry.update({k:page[k] for k in ("file_size","file_name","nas_path","content_sha256")},from_inbox=True)
+            results.append(entry)
         row = evidence.get((kind, source_id))
         if kind == "cash":
             if row and row["revision"] == revision:
@@ -208,11 +236,13 @@ class VoucherDocumentsMixin:
             voucher, reason = _context(c, self, vid)
             lines = self._voucher_lines(c, vid)
             by_no = {line["line_no"]: line for line in lines}
-            c.execute("SELECT id,line_no,line_snapshot,file_name,mime_type,file_size,created_by,created_at,revision "
-                      "FROM finance_voucher_scans WHERE voucher_id=%s ORDER BY id", (vid,))
+            c.execute("SELECT s.id,s.line_no,s.line_snapshot,s.file_name,s.mime_type,s.file_size,s.created_by,s.created_at,"
+                      "s.revision,p.pages,p.transform_json FROM finance_voucher_scans s LEFT JOIN finance_scan_pages p "
+                      "ON p.voucher_scan_id=s.id WHERE s.voucher_id=%s ORDER BY s.id", (vid,))
             scans = fetchall(c)
             for scan in scans:
                 stored = _decode(scan.pop("line_snapshot"))
+                scan["transform"]=_decode(scan.pop("transform_json"))
                 number = scan["line_no"]
                 scan["created_at"] = scan["created_at"].strftime("%Y-%m-%d %H:%M")
                 scan["needs_review"] = bool(number and (number not in by_no or
@@ -232,8 +262,9 @@ class VoucherDocumentsMixin:
         def read(c):
             _context(c, self, vid)
             if key.startswith("scan-"):
-                c.execute("SELECT nas_path,content_sha256,file_size,mime_type,file_name FROM finance_voucher_scans "
-                          "WHERE voucher_id=%s AND id=%s", (vid, positive(key[5:])))
+                c.execute("SELECT s.nas_path,s.content_sha256,s.file_size,s.mime_type,s.file_name,p.id AS from_inbox "
+                          "FROM finance_voucher_scans s LEFT JOIN finance_scan_pages p ON p.voucher_scan_id=s.id "
+                          "WHERE s.voucher_id=%s AND s.id=%s", (vid,positive(key[5:])))
                 item = fetchone(c)
                 if item:
                     return item

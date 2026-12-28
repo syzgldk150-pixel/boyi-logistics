@@ -564,6 +564,35 @@
     for (const char of DIGIT_HEAD) head.append(Object.assign(document.createElement("span"), {textContent: char}));
   });
   let current = null;
+  let staged=[],batchId="";
+  const targetOf=v=>({id:v.id,revision:v.revision,label:v.voucher_no||"凭证草稿 #"+v.id});
+  const stagedSummary=dialog.querySelector("[data-voucher-files]");
+  function recordFiles(v,result) {
+    const item=listed.find(x=>x.id===v.id);
+    if (item?.scan_count!=null) api.refreshDocumentCount(v.id,item.scan_count+result.count);
+    if (current?.id===v.id) stagedSummary.textContent="已追加 "+result.count+" 份 · "+result.pages+" 页";
+  }
+  function addScans(mode) {
+    const opts={area:"voucher",mode};
+    if (current && !dirty && !staged.length) Object.assign(opts,{target:targetOf(current),onFiled:recordFiles});
+    else Object.assign(opts,{label:current?targetOf(current).label:"新凭证",picked:staged,batch:batchId,select:(pages,batch)=>{
+      batchId=batch;staged=pages;
+      stagedSummary.textContent=pages.length?"待保存 "+api.scanStats(pages):"";
+      markDirty();
+    }});
+    api.openScans(opts);
+  }
+  dialog.querySelector("[data-voucher-upload]").onclick=()=>addScans("file");
+  dialog.querySelector("[data-voucher-camera]").onclick=()=>addScans("camera");
+  dialog.querySelector("[data-voucher-choose]").onclick=()=>addScans("inbox");
+  $("[data-voucher-inbox]")?.addEventListener("click",()=>api.openScans({area:"voucher"}));
+  $("[data-voucher-multi-scan]")?.addEventListener("click",()=>{
+    const rows=listed.filter(v=>selected.has(v.id));
+    if (!rows.length || rows.some(v=>!canSeeDocs(v) || !["submitted","draft"].includes(v.status))) {
+      notify("请选择可查看、未作废的凭证。");return;
+    }
+    api.openScans({area:"voucher",targets:rows.map(targetOf),onFiled:recordFiles});
+  });
   // 期末结转生成的凭证（财务第②期）：未保存前只在弹窗里，保存走 /finance/transfers/generate。
   let transfer = null;
   let editable = false;
@@ -915,6 +944,7 @@
       posting_date: form.posting_date.value,
       attachment_count: Math.max(0, Math.min(999, Number.parseInt(form.attachment_count.value || "0", 10) || 0)),
       summary, post,
+      ...(staged.length?{scan_items:api.scanItems(staged)}:{}),
       lines: lines.map(({account_text: _text, ...line}) => line),
     };
   }
@@ -1076,7 +1106,10 @@
     await Promise.all([api.loadAccounts(), api.loadParties(), api.loadProjects()]);
     if (!accountIndex.size) indexAccounts();
     current = voucher;
+    staged=[];batchId="";stagedSummary.textContent="";
     transfer = preset.transfer || null;
+    dialog.querySelector("[data-voucher-scanner]").hidden = !api.canManage || Boolean(transfer)
+      || Boolean(voucher && (!canSeeDocs(voucher) || !["draft","submitted"].includes(voucher.status)));
     editable = api.canManage && (!voucher || Boolean(voucher.editable) && voucher.status !== "deleted");
     dirty = Boolean(transfer);
     stateSlot.replaceChildren(voucher ? stateChip(voucher) : Object.assign(document.createElement("span"), {className: "finance-chip finance-chip--neutral", textContent: "新凭证"}));

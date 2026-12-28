@@ -36,20 +36,26 @@ def _image_type(data):
         raise FinanceValidationError("请上传可打开的单张 JPG 或 PNG 图片，最多 3200 万像素。") from None
 
 
-def _document_type(data):
+def _document_details(data):
     if not data.startswith(b"%PDF-"):
-        return _image_type(data)
+        return _image_type(data), 1
     checker = Path(__file__).with_name("finance_pdf_check.py")
     try:
         process = subprocess.run(
             [sys.executable, "-I", "-B", str(checker)], input=data, timeout=6,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         raise FinanceValidationError("PDF 校验未完成，请拆分文件后重试。") from None
     if process.returncode:
         raise FinanceValidationError("请使用可读取、无加密、无交互内容的扫描版 PDF，最多 100 页。")
-    return "application/pdf"
+    if not re.fullmatch(rb"(?:[1-9][0-9]?|100)", process.stdout.strip()):
+        raise FinanceValidationError("PDF 页数校验失败。")
+    return "application/pdf", int(process.stdout.strip())
+
+
+def _document_type(data):
+    return _document_details(data)[0]
 
 
 def _file_name(value, mime):
@@ -62,6 +68,10 @@ def _file_name(value, mime):
 
 def _path(ledger, vid, digest, mime):
     return f"book-{ledger.book_id}/voucher-{vid}/{digest}.{_EXTENSIONS[mime]}"
+
+
+def _scan_path(ledger, digest, mime):
+    return f"book-{ledger.book_id}/scans/{digest}.{_EXTENSIONS[mime]}"
 
 
 def _access(app, handler):
@@ -122,10 +132,15 @@ def _source_bytes(app, item):
 def send_document(app, handler, ledger, vid, key):
     allow_lines, _ = _access(app, handler)
     item = ledger.voucher_document_file(vid, key, allow_lines=allow_lines)
+    send_file(app,handler,ledger,item,vid=vid)
+
+
+def send_file(app,handler,ledger,item,*,vid=None):
     if "nas_path" in item:
         mime, name = item["mime_type"], item["file_name"]
         digest = item["content_sha256"]
-        if not re.fullmatch("[0-9a-f]{64}", digest) or item["nas_path"] != _path(ledger, vid, digest, mime):
+        expected = _scan_path(ledger,digest,mime) if vid is None or item.get("from_inbox") else _path(ledger,vid,digest,mime)
+        if not re.fullmatch("[0-9a-f]{64}", digest) or item["nas_path"] != expected:
             raise FinanceError("SCAN_INVALID", "原件标识与凭证不一致，请联系管理员。")
         try:
             data = read_checked(archive_store(finance=True), item["nas_path"], digest, item["file_size"])

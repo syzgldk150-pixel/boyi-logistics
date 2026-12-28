@@ -2,6 +2,13 @@
 
 BOOK_TABLES = frozenset(
     {
+        "finance_scan_pages",
+        "finance_scan_history",
+        "finance_order_statements",
+        "finance_order_prices",
+        "finance_order_receipts",
+        "finance_order_adjustments",
+        "finance_carrier_parties",
         "finance_import_jobs",
         "finance_cash_registrations",
         "finance_import_templates",

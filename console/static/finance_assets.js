@@ -139,10 +139,12 @@
       const pending = !item.generated && !isZero(item.this_month);
       cell(row, `${money(item.this_month)}${pending ? "（未生成）" : ""}`, "num");
       cell(row, money(item.accumulated_end), "num"); cell(row, money(item.net_value), "num");
-      cell(row, item.status_text);
+      const state=cell(row, item.status_text);
+      const files=api.scanButton("asset",{id:item.id,revision:item.revision,label:item.code+" · "+item.name});
+      if (!api.canManage) state.append(files);
       if (api.canManage) {
         const actions = cell(row, "");
-        actions.append(button("编辑", () => openCard(item.id), "ghost-btn", status));
+        actions.append(button("编辑", () => openCard(item.id), "ghost-btn", status),files);
         if (item.status === "in_use") {
           actions.append(button("变动", () => openChange(item.id), "ghost-btn", status));
           actions.append(button("清理", () => openDispose(item.id), "ghost-btn", status));
