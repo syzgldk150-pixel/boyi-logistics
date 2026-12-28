@@ -53,6 +53,14 @@
     const next = document.querySelector("#phone-next");
     const add = document.querySelector("#phone-add");
     const localFiles = document.querySelector("#phone-local");
+    const chooseFiles = document.querySelector("#phone-files");
+    function pauseBatch() {
+      if (!batch) return;
+      clearTimeout(retryTimer);
+      offered = "";
+      next.hidden = true;
+      next.disabled = true;
+    }
     let context = null, outgoing = [], offered = "", retryTimer;
     function offerFile() {
       if (stopped || !batch || !context || channel?.readyState !== "open" || !outgoing.length || offered || busy) return;
@@ -68,6 +76,7 @@
         say("未发送 " + name + "，单份须在 20 MB 以内。"); return;
       }
       outgoing.push({blob, name, tag, id:crypto.randomUUID()});
+      document.querySelector("#phone-queue").textContent = "待接收 " + outgoing.length + " 份";
       offerFile();
     }
     if (batch) {
@@ -83,9 +92,11 @@
         finally {add.disabled = busy = false; offerFile();}
       };
       next.onclick = () => {
-        if (context && channel?.readyState === "open") channel.send(JSON.stringify({next:true,tag:context.tag}));
+        if (!context?.hasNext || channel?.readyState !== "open" || busy) return;
+        next.disabled = add.disabled = chooseFiles.disabled = true;
+        channel.send(JSON.stringify({next:true,tag:context.tag}));
       };
-      document.querySelector("#phone-files").onclick = () => {
+      chooseFiles.onclick = () => {
         if (!context) return;
         localFiles.dataset.tag = context.tag;
         localFiles.click();
@@ -104,6 +115,8 @@
         batch.hidden = false;
         document.querySelector("#phone-target").textContent = context.title.slice(0,180);
         next.hidden = !context.hasNext;
+        next.disabled = chooseFiles.disabled = false;
+        add.disabled = busy;
         offerFile();
       } else if (event.accept && event.accept === offered && outgoing[0]?.id === offered) {
         const job = outgoing[0];
@@ -178,6 +191,7 @@
         const link = channel;
         link.onclose = () => {
           if (!stopped && pc === current) {
+            pauseBatch();
             releaseScreen();
             if (!document.hidden) say("电脑已断开，正在检查连接。");
           }
@@ -249,6 +263,7 @@
         if (stopped) return;
         const pause = () => {
           if (stopped) return;
+          pauseBatch();
           releaseScreen();
           if (channel?.readyState === "open") channel.send('{"paused":true}');
           pc?.close(); pc = null;
@@ -333,7 +348,7 @@
           let data;
           try { data = JSON.parse(event.data); } catch { return; }
           if (data.paused) { reset("手机画面已暂停，等待重新连接。"); return; }
-          if (batch && data.next && data.tag===batch.current().tag) { batch.next(); sync(); return; }
+          if (batch && data.next) { if (data.tag===batch.current().tag) batch.next(); sync(); return; }
           if (batch && data.offerFile) { offer(link,data); return; }
           if (!request || data.id !== request.id) return;
           if (data.error || !Number.isInteger(data.size) || data.size < 1 || (request.size ? data.size !== request.size : data.size > maxBytes)) {

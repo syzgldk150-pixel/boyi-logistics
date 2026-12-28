@@ -12,6 +12,7 @@ from shared.finance.errors import FinanceError
 from shared.finance.driver_finance import DRIVER_KINDS, bind_driver_source, driver_candidate
 from shared.finance.gl.vouchers import parse_voucher
 from shared.finance.order_posting import delta_candidate, selection_key
+from shared.finance.settlement import validate_receipt_accounts
 from shared.finance.models import month_bounds, parse_month, parse_date
 
 KINDS = {
@@ -336,6 +337,8 @@ class ImportMixin:
             and len({positive(x["id"]) for x in items}) == len(items),
             "来源重复或缺失。",
         )
+        if kind == "revenue":
+            validate_receipt_accounts(c, {positive(item["id"]):item.get("debit") for item in items})
         group = data.get("group_by") or ("day" if data.get("merge") else "individual")
         transport = kind in ("revenue","cost","revenue_delta","cost_delta")
         require(group in ("day","individual") or (transport and group == "party"), "制证分组无效。")

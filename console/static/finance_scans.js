@@ -152,7 +152,7 @@
     const chosen=()=>group.picked.map(id=>items.find(p=>p.id===id)).filter(Boolean);
     const selectedPage=p=>group.picked.includes(p.id);
     const release=()=>{for (const url of files.values()) URL.revokeObjectURL(url);files.clear();};
-    const stop=()=>{session?.close();session=null;phone.hidden=true;layout.classList.remove("has-camera");};
+    const stop=()=>{session?.close();session=null;phone.hidden=true;pair.disabled=false;layout.classList.remove("has-camera");};
     async function close() {
       if (processing || running) {message("请等待正在传输的原件，已接收的文件将保留在暂存区。");return;}
       if (errors.length && !await window.boyiAsk("还有未上传成功的文件，确定放弃这些文件并关闭？")) return;
@@ -178,7 +178,8 @@
     const phone=node("div","","fs-phone");phone.hidden=true;
     const qr=node("img");qr.alt="使用手机浏览器扫码连接";qr.hidden=true;
     const video=node("video");video.autoplay=true;video.playsInline=true;video.muted=true;
-    const photo=cmd("拍一页",()=>session?.shoot(),true);photo.disabled=true;
+    const photo=node("button","拍一页","primary-btn");photo.type="button";photo.disabled=true;
+    photo.onclick=()=>session?.shoot();
     const approve=node("button","","primary-btn");approve.type="button";approve.hidden=true;
     const phoneText=node("p","","section-note");phoneText.setAttribute("role","status");
     const cameraCount=node("p","","fs-label");
@@ -262,7 +263,7 @@
       const endpoint=base+"camera?book_id="+encodeURIComponent(initialBook)+"&area="+area;
       const connection=window.LineCamera({video,qr,approve,endpoint,
         say:text=>{phoneText.textContent=text;},
-        ready:on=>{photo.disabled=!on;},
+        ready:on=>{photo.disabled=!on;if (on) pair.disabled=true;},
         receive:(blob,info)=>{
           assertBook();
           if (connection!==session) throw new Error("配对已失效。");
@@ -272,7 +273,7 @@
           received.set(info.id,promise);
           return promise;
         },
-        disconnected:()=>{photo.disabled=true;},
+        disconnected:()=>{photo.disabled=true;pair.disabled=false;},
         batch:{current:context,next:advance},
       });
       session=connection;
@@ -500,6 +501,9 @@
       pending.setAttribute("aria-pressed",String(!filedTab));filed.setAttribute("aria-pressed",String(filedTab));
       summary.textContent=(filedTab?stats(currentDocuments):"已选 "+stats(selected))+(running?" · 传输中 "+running:"")+(errors.length?" · 失败 "+errors.length:"");
       photo.hidden=phone.hidden;
+      pair.disabled=processing || Boolean(session && !phone.hidden && video.srcObject);
+      choose.disabled=processing;
+      input.disabled=processing;
       cameraCount.textContent=context().title;session?.sync();
       btnNext.disabled=!context().hasNext;
       source.disabled=selector.disabled=processing;

@@ -111,30 +111,57 @@ def _evidence(c, links, wanted):
     return rows
 
 
-def _business_scans(c,vid):
-    # One query for all active source links, including the original of a later price adjustment.
-    c.execute("SELECT s.id link_id,p.* FROM finance_voucher_sources s "
-              "LEFT JOIN finance_order_adjustments d ON s.kind IN ('cost_delta','revenue_delta') AND d.id=s.source_id "
-              "LEFT JOIN finance_business_orders o ON o.book_id=s.book_id AND "
-              "(s.kind IN ('revenue','cost') AND o.id=s.source_id OR o.id=d.order_id) "
-              "LEFT JOIN finance_business_orders child ON child.book_id=o.book_id AND child.merged_into=o.id "
-              "JOIN finance_scan_pages p ON p.order_id=o.id OR p.order_id=child.id "
-              "OR (s.kind='cash' AND p.registration_id=s.source_id) "
-              "WHERE s.book_id=%s AND s.voucher_id=%s AND s.active=1 ORDER BY s.line_no,p.position_no,p.id",
-              (c.book_id,vid))
-    result={}
-    for page in fetchall(c):
-        result.setdefault(page.pop("link_id"),[]).append(page)
+_SCAN_LABELS = {"cash": "出纳原件", "order": "开单原件", "statement": "当前结算单原件", "pickup": "接货费用原件",
+                "payroll": "工资表原件", "asset": "资产卡片原件"}
+
+
+def _business_scans(c, vid, links, voucher_type):
+    """Follow explicit, book-bound source ids. Card and payroll scans require the restricted voucher check."""
+    if voucher_type in _RESTRICTED:
+        if voucher_type == "asset":
+            c.execute("SELECT p.* FROM finance_asset_changes a JOIN finance_scan_pages p ON p.asset_id=a.asset_id "
+                      "WHERE a.voucher_id=%s ORDER BY p.position_no,p.id", (vid,))
+        else:
+            c.execute("SELECT p.* FROM finance_payrolls t JOIN finance_scan_pages p ON p.payroll_id=t.id "
+                      "WHERE t.payment_voucher_id=%s ORDER BY p.position_no,p.id", (vid,))
+        return {None: fetchall(c)}
+    if not links:
+        return {}
+    kinds = {s["kind"] for s in links}
+    result = {}
+
+    def read(joins):
+        c.execute("SELECT s.id AS link_id,p.* FROM finance_voucher_sources s " + joins +
+                  " WHERE s.book_id=%s AND s.voucher_id=%s AND s.active=1 ORDER BY s.line_no,p.position_no,p.id",
+                  (c.book_id, vid))
+        for page in fetchall(c):
+            result.setdefault(page.pop("link_id"), []).append(page)
+
+    if kinds & {"cost", "revenue", "cost_delta", "revenue_delta"}:
+        order = ("LEFT JOIN finance_order_adjustments d ON s.kind IN ('cost_delta','revenue_delta') AND d.id=s.source_id "
+                 "JOIN finance_business_orders o ON o.book_id=s.book_id AND "
+                 "(s.kind IN ('revenue','cost') AND o.id=s.source_id OR o.id=d.order_id) ")
+        read(order + "JOIN finance_business_orders t ON t.book_id=o.book_id AND (t.id=o.id OR t.merged_into=o.id) "
+             "JOIN finance_scan_pages p ON p.order_id=t.id")
+        if kinds & {"revenue", "revenue_delta"}:
+            read(order + "JOIN finance_order_prices t ON t.active_order=o.id AND s.kind IN ('revenue','revenue_delta') "
+                 "JOIN finance_scan_pages p ON p.statement_id=t.statement_id")
+    if "cash" in kinds:
+        read("JOIN finance_scan_pages p ON s.kind='cash' AND p.registration_id=s.source_id")
+    if kinds & {"pickup", "pickup_cost"}:
+        read("JOIN finance_driver_pickup_payments m ON s.kind IN ('pickup','pickup_cost') AND m.id=s.source_id "
+             "JOIN finance_driver_pickups t ON t.settlement_id=m.settlement_id "
+             "JOIN finance_scan_pages p ON p.pickup_id=t.id")
     return result
 
 
-def _sources(c, vid, lines, *, allow_lines, wanted=None):
+def _sources(c, vid, lines, *, voucher_type, allow_lines, wanted=None):
     """Read active source links, never infer ownership from a similar amount, name or tracking number."""
     c.execute("SELECT id,kind,source_id,source_revision,line_no FROM finance_voucher_sources "
               "WHERE book_id=%s AND voucher_id=%s AND active=1 ORDER BY line_no,id", (c.book_id, vid))
     links = fetchall(c)
     evidence = _evidence(c, links, wanted)
-    originals = _business_scans(c,vid) if links else {}
+    originals = _business_scans(c, vid, links, voucher_type)
     starts = Counter(link["line_no"] for link in links)
     results = []
     line_numbers = {row["line_no"] for row in lines}
@@ -154,6 +181,28 @@ def _sources(c, vid, lines, *, allow_lines, wanted=None):
             return
         results.append(entry)
 
+    scan_entries = {}
+
+    def add_page(page, prefix, scope):
+        # A single statement may back several tickets of this voucher. Count each file only once.
+        if page["id"] in scan_entries:
+            existing = scan_entries[page["id"]]
+            existing["lines"] = sorted(set(existing["lines"]) | set(scope))
+            return
+        file_key = f"{prefix}-page-{page['id']}"
+        if wanted and wanted != file_key:
+            return
+        entry = {"key": file_key, "label": _SCAN_LABELS[page["area"]] + " · " + page["file_name"],
+                 "lines": scope, "available": True, "mime_type": page["mime_type"], "pages": page["pages"]}
+        if wanted == file_key:
+            entry.update({k: page[k] for k in ("file_size", "file_name", "nas_path", "content_sha256")},
+                         from_inbox=True)
+        results.append(entry)
+        scan_entries[page["id"]] = entry
+
+    for page in originals.get(None, []):
+        add_page(page, "source-card", [])
+
     for ix, link in enumerate(links):
         kind, source_id, revision = link["kind"], link["source_id"], link["source_revision"]
         start = link["line_no"]
@@ -164,16 +213,8 @@ def _sources(c, vid, lines, *, allow_lines, wanted=None):
         key = "source-" + str(link["id"])
         if wanted and not (wanted == key or wanted.startswith(key + "-")):
             continue
-        for page in originals.get(link["id"],[]):
-            file_key=f"{key}-page-{page['id']}"
-            if wanted and wanted!=file_key:
-                continue
-            label="出纳原件" if kind=="cash" else "开单原件"
-            entry={"key":file_key,"label":label+" · "+page["file_name"],"lines":span,"available":True,
-                   "mime_type":page["mime_type"],"pages":page["pages"]}
-            if wanted==file_key:
-                entry.update({k:page[k] for k in ("file_size","file_name","nas_path","content_sha256")},from_inbox=True)
-            results.append(entry)
+        for page in originals.get(link["id"], []):
+            add_page(page, key, span)
         row = evidence.get((kind, source_id))
         if kind == "cash":
             if row and row["revision"] == revision:
@@ -253,14 +294,14 @@ class VoucherDocumentsMixin:
                     "paper_count": voucher["attachment_count"], "can_upload": not reason,
                     "can_rebind": not reason and not voucher["reviewed_at"], "read_only_reason": reason,
                     "lines": [line_view(line) for line in lines], "scans": scans,
-                    "sources": _sources(c, vid, lines, allow_lines=allow_lines)}
+                    "sources": _sources(c, vid, lines, voucher_type=voucher["voucher_type"], allow_lines=allow_lines)}
         return self._read(read)
 
     def voucher_document_file(self, voucher_id, key, *, allow_lines=False):
         vid = positive(voucher_id)
 
         def read(c):
-            _context(c, self, vid)
+            voucher, _ = _context(c, self, vid)
             if key.startswith("scan-"):
                 c.execute("SELECT s.nas_path,s.content_sha256,s.file_size,s.mime_type,s.file_name,p.id AS from_inbox "
                           "FROM finance_voucher_scans s LEFT JOIN finance_scan_pages p ON p.voucher_scan_id=s.id "
@@ -269,7 +310,8 @@ class VoucherDocumentsMixin:
                 if item:
                     return item
             elif key.startswith(("source-", "line-")):
-                sources = _sources(c, vid, self._voucher_lines(c, vid), allow_lines=allow_lines, wanted=key)
+                sources = _sources(c, vid, self._voucher_lines(c, vid), voucher_type=voucher["voucher_type"],
+                                   allow_lines=allow_lines, wanted=key)
                 for source in sources:
                     if source["key"] == key and source.get("available"):
                         return source

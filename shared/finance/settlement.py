@@ -145,6 +145,22 @@ def _balances(c, ids):
     return {x["order_id"]: x for x in fetchall(c)}
 
 
+def validate_receipt_accounts(c, accounts):
+    """Preserve the agreed receivable even when cash is collected before posting revenue."""
+    marks = ",".join(["%s"] * len(accounts))
+    c.execute(
+        "SELECT r.order_id,JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.counter')) AS account_code "
+        "FROM finance_order_receipts r JOIN finance_cash_registrations t "
+        "ON t.id=r.registration_id AND t.book_id=r.book_id "
+        f"WHERE r.order_id IN ({marks})",
+        tuple(accounts),
+    )
+    require(
+        all(row["account_code"] == accounts[row["order_id"]] for row in fetchall(c)),
+        "已有收退款分配，请使用同一应收科目。",
+    )
+
+
 def _register(repo, c, payload, actor, rows, direction, cid):
     from shared.finance.imports import register_cash
 
@@ -179,6 +195,7 @@ def _register(repo, c, payload, actor, rows, direction, cid):
     c.execute("SELECT account_type FROM finance_accounts WHERE code=%s AND is_active=1", (counter,))
     require((fetchone(c) or {}).get("account_type") == "receivable", "运费收退款请使用对应应收科目的收支类别。")
     ids = tuple(r["id"] for r in rows)
+    validate_receipt_accounts(c, dict.fromkeys(ids, counter))
     marks = ",".join(["%s"] * len(ids))
     c.execute(
         "SELECT l.account_code,l.party_id FROM finance_voucher_sources s JOIN finance_voucher_lines l "

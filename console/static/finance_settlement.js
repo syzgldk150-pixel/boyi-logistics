@@ -9,7 +9,8 @@
     const {get,send,today,units}=api;
     const base="/finance/statements";
     const moneyInput=(label,value)=>{
-      const input=control(label,null,value);input.inputMode="decimal";return input;
+      const display=value==null?value:String(value).replace(/(\.\d{2})00$/,"$1");
+      const input=control(label,null,display);input.inputMode="decimal";return input;
     };
     const positive=value=>value!=null && units(value)>0n;
     const date=(name,value=today())=>control(name,null,value,"date");

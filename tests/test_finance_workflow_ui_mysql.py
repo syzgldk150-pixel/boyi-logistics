@@ -230,6 +230,10 @@ def test_voucher_inbox_and_phone_batch_conserve_pages(workbench):
     w.visit()
     page.locator("[data-voucher-new]").click()
     voucher_dialog = page.locator("dialog[data-voucher-dialog]")
+    for width, height in [(1440, 900), (390, 844), (320, 710)]:
+        page.set_viewport_size({"width": width, "height": height})
+        shot(page, f"08-voucher-{width}")
+    page.set_viewport_size({"width": 1440, "height": 900})
     desk = page.locator("dialog.fs-desk")
     with page.expect_file_chooser() as opener:
         voucher_dialog.locator("[data-voucher-upload]").click()
@@ -262,12 +266,18 @@ def test_voucher_inbox_and_phone_batch_conserve_pages(workbench):
     desk.get_by_text("手机已连接", exact=True).wait_for()
     assert desk.get_by_text("拍一页", exact=True).is_enabled()
     shot(page, "05-voucher-connected")
+    phone.evaluate("window.dispatchEvent(new Event('offline'))")
+    phone.get_by_text("画面已暂停，回到前台并保持联网。", exact=True).wait_for()
+    assert phone.locator("#phone-next").is_hidden()
     with phone.expect_file_chooser() as pick:
         phone.locator("#phone-files").click()
     pick.value.set_files([png("甲一", "purple"), png("甲二", "orange")])
+    assert len(w.repo.scan_inbox("voucher")["items"]) == 2
+    phone.evaluate("window.dispatchEvent(new Event('online'))")
+    phone.locator("#phone-next").wait_for()
     phone.locator("#phone-next").click()
     desk.get_by_text("个人暂存 4", exact=True).wait_for()
-    assert selector.input_value() == "1"
+    page.wait_for_function("document.querySelector('.fs-desk select').value==='1'")
     phone.get_by_text(numbers[1], exact=False).wait_for()
     phone.locator("#phone-add").click()
     desk.get_by_text("已选 1 份 · 1 页", exact=True).wait_for()
@@ -377,3 +387,90 @@ def test_preview_and_submit_501_source_rows(workbench):
     history = w.repo.import_history(MONTH)
     assert len(history) == 501 and sum(Decimal(t["amount"]) for t in history) == 501
     assert len(w.repo.list_vouchers(month=MONTH, status="unreviewed")) == 6
+
+
+def test_pool_distribute_undo_and_keep_one_unassigned(workbench):
+    w = workbench
+    page = w.page
+    for day in ("16", "17"):
+        data = voucher(("1001", "8", ""), ("500101", "", "8"), date=MONTH + "-" + day)
+        save(w.repo.create_draft, dict(data, post=True))
+    w.visit()
+    page.locator("[data-voucher-select-all]").check()
+    page.locator("[data-voucher-multi-scan]").click()
+    desk = page.locator("dialog.fs-desk")
+    selector = desk.get_by_label("当前单据", exact=True)
+    numbers = selector.locator("option").all_text_contents()
+    mode = desk.get_by_label("扫描方式", exact=True)
+    mode.select_option("pool")
+    names = ["第一页", "第二页", "第三页", "第四页", "第五页"]
+    colors = ["coral", "palegreen", "yellow", "blue", "pink"]
+    desk.locator('input[type="file"]').set_input_files([png(n, c) for n, c in zip(names, colors)])
+    desk.get_by_text("已选 5 份 · 5 页", exact=True).wait_for()
+    for width, height in [(390, 844), (320, 640), (667, 375), (720, 450)]:
+        page.set_viewport_size({"width": width, "height": height})
+        shot(page, f"07-inbox-{width}")
+        assert desk.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+    def assign(slot, indices):
+        selector.select_option(str(slot))
+        desk.get_by_text("取消勾选", exact=True).click()
+        for pos in indices:
+            desk.get_by_label("选择 " + names[pos] + ".png", exact=True).check()
+        desk.get_by_text("分配至当前单据", exact=True).click()
+        desk.get_by_text("已分配给 " + numbers[slot], exact=False).wait_for()
+        page.wait_for_function("!document.querySelector('.fs-desk select').disabled")
+
+    assign(0, [1, 0])
+    mode.select_option("direct")
+    desk.get_by_text("已选 2 份 · 2 页", exact=True).wait_for()
+    desk.get_by_text("撤销分配", exact=True).click()
+    desk.get_by_text("已选 0 份 · 0 页", exact=True).wait_for()
+    mode.select_option("pool")
+    assign(0, [0, 1])
+    assign(1, [2, 3])
+    mode.select_option("direct")
+    desk.get_by_text("已选 2 份 · 2 页", exact=True).wait_for()
+    desk.get_by_text("按分组归档", exact=True).click()
+    page.locator(".bf-confirm [data-bf-ok]").click()
+    desk.get_by_text("已完成 2 张单据的原件归档。", exact=True).wait_for()
+    docs = {
+        v["voucher_no"]: w.repo.scan_documents("voucher", v["id"])["items"] for v in w.repo.list_vouchers(month=MONTH)
+    }
+    for pos, number in enumerate(numbers):
+        assert [p["file_name"] for p in docs[number]] == [x + ".png" for x in names[2 * pos : 2 * pos + 2]]
+    (remaining,) = w.repo.scan_inbox("voucher")["items"]
+    assert remaining["file_name"] == "第五页.png"
+
+
+def test_lost_upload_reply_retries_only_once_and_keeps_failed_file_separate(workbench):
+    w = workbench
+    page = w.page
+    attempts = []
+
+    def lose_reply(route):
+        attempts.append(route.request.headers.get("x-browser-request-uuid"))
+        result = route.fetch()
+        assert result.status == 200
+        if len(attempts) == 1:
+            route.abort("failed")
+        else:
+            route.fulfill(response=result)
+
+    w.visit()
+    page.route("**/finance/scans/upload*", lose_reply)
+    page.locator("[data-voucher-new]").click()
+    page.locator("[data-voucher-dialog] [data-voucher-choose]").click()
+    desk = page.locator("dialog.fs-desk")
+    desk.locator('input[type="file"]').set_input_files([png("首张", "lightgrey"), png("下一张", "cyan")])
+    desk.get_by_text("重试本页", exact=True).wait_for()
+    desk.get_by_text("已选 1 份 · 1 页 · 失败 1", exact=True).wait_for()
+    assert len(w.repo.scan_inbox("voucher")["items"]) == 2
+    desk.get_by_text("重试本页", exact=True).click()
+    desk.get_by_text("已选 2 份 · 2 页", exact=True).wait_for()
+    assert attempts[0] and attempts[0] == attempts[2] and attempts[0] != attempts[1]
+    assert len(w.repo.scan_inbox("voucher")["items"]) == 2
+    desk.get_by_text("随凭证保存", exact=True).click()
+    page.get_by_text("待保存 2 份 · 2 页", exact=True).wait_for()
+    assert not w.repo.list_vouchers(month=MONTH)

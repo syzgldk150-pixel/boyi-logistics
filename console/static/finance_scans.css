@@ -50,11 +50,23 @@
   .fs-layout.has-camera { grid-template-columns: minmax(0,1fr); gap: 10px; }
   .fs-desk .finance-toolbar > * { flex: 0 1 auto; }
   .fs-desk .finance-toolbar > select.review-input { max-width: 100%; }
-  .fs-desk .finance-dialog-actions { padding-inline: 12px; }
+  .finance-voucher-meta { gap: 10px 12px; }
+  .finance-voucher-meta .fs-tools { order: -1; flex-basis: 100%; }
+  .finance-voucher-meta .finance-spacer { display: none; }
+  .finance-voucher-meta .finance-field-inline:has([name=posting_date]) { order: 1; }
+  .fs-desk .finance-dialog-head h2 { flex-shrink: 0; }
+  .fs-desk .fs-company { min-width: 0; }
+  .fs-desk .finance-dialog-actions { padding-inline: 12px; background: var(--surface); }
+  .fs-desk .fs-list { overscroll-behavior: auto; }
+  .fs-desk .fs-file { row-gap: 6px; }
   .fs-desk .finance-dialog-actions .section-note { flex: 1 1 100%; }
   .fs-desk .fs-file input[type=checkbox] { min-height: 44px; }
   .fs-crops { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .fs-desk .fs-file .finance-toolbar { gap: 4px; }
   .fs-desk .finance-field select { max-width: 100%; }
   .fs-tools button.ghost-btn, .fs-manage summary { min-height: 44px; }
+}
+@media (max-width: 767px) and (min-height: 600px) {
+  .fs-desk .finance-dialog-actions { position: sticky; bottom: 0; z-index: 1; }
+  .fs-desk { scroll-padding-bottom: 156px; }
 }

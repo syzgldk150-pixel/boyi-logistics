@@ -300,7 +300,16 @@
         line(channels[r.channel]+" · "+r.provider_account,r.downstream,price);
         return {r,price};
       });
-      modal("批量核定运输成本",[basis,note("须有可靠依据，实际扣款到齐后再对账补差。"),view],"核定",async()=>{
+      const total=note("");
+      total.setAttribute("role","status");
+      const recalculate=()=>{
+        const values=entries.map(({price})=>api.units(price.value));
+        const missing=values.filter(v=>v==null).length;
+        total.textContent="已填 "+(values.length-missing)+" / "+values.length+" 票 · "+
+          (missing?"合计待计算，请核实剩余 "+missing+" 票":"核定合计 "+ui.fmt(values.reduce((sum,v)=>sum+v,0n))+" 元");
+      };
+      view.oninput=recalculate;recalculate();
+      modal("批量核定运输成本",[basis,note("须有可靠依据，实际扣款到齐后再对账补差。"),view,total],"核定",async()=>{
         await save("accrue",{basis:basis.value,items:entries.map(({r,price})=>({...identity(r),cost:price.value}))});
       });
     }

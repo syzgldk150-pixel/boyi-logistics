@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from shared.finance import FinanceError
+from tests.test_finance_waybill_posting_mysql import waybills  # noqa: F401
 from tests.test_finance_books_mysql import ADMIN, new, first, place, save, database, require_loopback  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_MYSQL_INTEGRATION") != "1", reason="isolated MySQL required")
@@ -572,3 +573,158 @@ def test_repeated_net_changes_cancel_outstanding_and_keep_posted_deltas(database
     save(r.commit_import, changed)
     assert not r.pending_adjustments(MONTH)
     assert sum(Decimal(x["amount"]) for x in r.import_history(MONTH)) == 66
+
+
+def test_cash_before_receivable_reserves_the_same_account(database):
+    r = new(database)
+    paper(r)
+    dispatch(r, revenue="100")
+    settle(r, r.daily_orders(MONTH), payment=payment(r, "100"))
+    (row,) = r.daily_orders(MONTH)
+    plan = dict(items([row])[0], debit="112201", credit="500101", party_id=customer(r))
+    with pytest.raises(FinanceError, match="同一应收科目"):
+        r.preview_import({"kind": "revenue", "items": [plan]})
+    assert not r.list_vouchers(month=MONTH)
+    (part,) = place(r, "revenue", [row])
+    saved = save(r.commit_import, part)
+    assert saved["voucher_no"] == "记-2026-02-0001"
+    assert len(r.cash_registrations(MONTH)) == 1
+
+
+def attach_to(r, area, target):
+    page = stage(r, area=area)
+    revision = r.scan_documents(area, target)["revision"]
+    save(r.manage_scans, "file", {"area": area, "target": target, "target_revision": revision, "items": items([page])})
+    return page
+
+
+def test_statement_scan_is_shared_by_merged_lines_without_double_counting(database):
+    r = new(database)
+    paper(r)
+    paper(r)
+    dispatch(r, revenue="55")
+    result = settle(r, r.daily_orders(MONTH))
+    page = attach_to(r, "statement", result["id"])
+    rows = r.daily_orders(MONTH)
+    (part,) = place(r, "revenue", rows, merge=True)
+    vid = save(r.commit_import, part)["id"]
+    (source,) = r.voucher_documents(vid)["sources"]
+    assert source["lines"] == [1, 2, 3, 4] and "当前结算单" in source["label"]
+    found = r.voucher_document_file(vid, source["key"])
+    assert found["nas_path"] == r.scan_file("statement", page["id"], target=result["id"])["nas_path"]
+
+
+def test_restricted_and_pickup_sources_require_exact_links(database):
+    from tests.test_finance_assets_mysql import new_card, purchase
+    from tests.test_finance_payroll_mysql import hire, fill, items as salary_items
+    from tests.test_finance_transfers_mysql import generate
+    from tests.test_driver_pickups_mysql import _driver, _draft, _request
+    from shared.finance import FinanceActor
+
+    r = new(database)
+    card = new_card(r)
+    bought = purchase(r, card)
+    attach_to(r, "asset", card["id"])
+    (source,) = r.voucher_documents(bought["id"])["sources"]
+    assert "资产卡片" in source["label"] and r.voucher_document_file(bought["id"], source["key"])["from_inbox"]
+    hire(r, "测试薪资", social_enabled=False)
+    save(r.create_payroll, {"month": "2026-10"})
+    sheet = fill(r, "2026-10", {"测试薪资": {salary_items(r)["基本工资"]: "1000"}})
+    generate(r, "payroll_accrual", actor=ADMIN)
+    sheet = r.get_payroll("2026-10")
+    paid = save(
+        r.pay_payroll,
+        "2026-10",
+        {"fund_account": "1001", "posting_date": "2026-10-31", "expected_revision": sheet["revision"]},
+    )
+    attach_to(r, "payroll", first(r, "finance_payrolls", "period_month='2026-10'"))
+    (pay_source,) = r.voucher_documents(paid["id"])["sources"]
+    assert "工资表" in pay_source["label"] and r.voucher_document_file(paid["id"], pay_source["key"])["from_inbox"]
+    with r._transaction(global_access=True) as c:
+        c.execute(
+            "INSERT INTO finance_book_members(book_id,user_id,role_code,can_payroll) VALUES(%s,920,'reader',0)",
+            (r.book_id,),
+        )
+    reader = r.for_book(r.book_id, FinanceActor("920", "只读"))
+    for vid, file in [(bought["id"], source), (paid["id"], pay_source)]:
+        with pytest.raises(FinanceError):
+            reader.voucher_document_file(vid, file["key"])
+    confirmed = save(r.change_pickup, "confirm", _draft(r, _driver(database)))
+    bill = save(r.change_pickup, "settle", dict(items=[confirmed], amount="22.01", settlement_date="2026-01-31"))
+    saved = save(r.change_pickup, "pay", _request(bill, "付款凭单"))
+    attach_to(r, "pickup", confirmed["id"])
+    request = dict(id=saved["payment_id"], revision=1, debit="224199", credit="1001")
+    (plan,) = r.preview_import(dict(kind="pickup", items=[request]))
+    vid = save(r.commit_import, plan)["id"]
+    pages = r.voucher_documents(vid)["sources"]
+    assert len([x for x in pages if "接货费用原件" in x["label"]]) == 1
+    with pytest.raises(FinanceError):
+        r.voucher_document_file(vid, pay_source["key"])
+
+
+def test_distinguish_finance_exclusion_from_voiding_boyi_with_permission(database, waybills):
+    r = new(database)
+    originals = ["BY" + uuid4().hex[:10] for _ in range(2)]
+    ids = [waybills(number, open_date=DAY) for number in originals]
+    collect = {"date": DAY, "current": True}
+    result = save(r.save_business, "collect", collect)
+    assert result["created"] == 2 and not result["conflicts"]
+    for index, number in enumerate(originals):
+        rows = [x for x in r.daily_orders(MONTH) if x["own_no"] == number]
+        request = dict(items(rows)[0], reason="临时开单失效", void_original=bool(index))
+        if index:
+            with pytest.raises(FinanceError):
+                save(r.save_business, "exclude", request)
+        response = r.save_business(
+            "exclude", request, actor=ADMIN, request_id=str(uuid4()), allow_source_void=bool(index)
+        )
+        assert response["voided"] is bool(index)
+    with database._connection() as connection, connection.cursor() as c:
+        c.execute("SELECT id,status FROM boyi_waybills WHERE id IN (%s,%s)", tuple(ids))
+        states = {x["id"]: x["status"] for x in c.fetchall()}
+    assert states == {ids[0]: "pending", ids[1]: "cancelled"}
+    result = save(r.save_business, "collect", collect)
+    assert result["created"] == 0 and not r.daily_orders(MONTH)
+    assert len(r.daily_orders(MONTH, excluded=True)) == 2
+
+
+def test_dispatch_hundred_keeps_ten_prices_open_and_resumes_without_duplicates(database):
+    r = new(database)
+    orders = [dict(own_no=uuid4().hex, channel="line", open_date=DAY) for _ in range(100)]
+    save(r.save_business, "orders", {"rows": orders})
+    planned = [dict(ref, revenue="20") if n < 90 else ref for n, ref in enumerate(items(r.daily_orders(MONTH)))]
+    output = save(r.save_business, "dispatch", {"items": planned})
+    assert (output["count"], output["missing"]) == (100, 10)
+    rows = r.daily_orders(MONTH)
+    assert len(rows) == 100 and all(x["dispatch_status"] == "confirmed" for x in rows)
+    unset = [v for v in rows if v["revenue"] is None]
+    assert len(unset) == 10
+    with pytest.raises(FinanceError):
+        place(r, "revenue", unset)
+    confirmed = [r for r in rows if r["revenue"] is not None]
+    (part,) = place(r, "revenue", confirmed, merge=True)
+    save(r.commit_import, part)
+    save(r.save_business, "batch", {"items": [dict(item, revenue="20") for item in items(unset)]})
+    updated = r.daily_orders(MONTH)
+    assert len(updated) == 100 and all(Decimal(v["revenue"]) == 20 for v in updated)
+    assert sum("revenue" in v["posted"] for v in updated) == 90
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_monthly_final_price_collects_once(database, together):
+    r = new(database)
+    for amount in ("3000", "7000"):
+        paper(r, quoted_price=amount, settlement_type="monthly")
+    dispatch(r)
+    receipt = payment(r, "9700")
+    result = settle(r, r.daily_orders(MONTH), final_total="9700", **({"payment": receipt} if together else {}))
+    assert Decimal(result["total"]) == 9700
+    rows = r.daily_orders(MONTH)
+    assert sum(Decimal(x["outstanding"]) for x in rows) == (0 if together else 9700)
+    if not together:
+        assert not r.cash_registrations(MONTH)
+        save(r.settle_payment, dict(receipt, items=items(rows)))
+    rows = r.daily_orders(MONTH)
+    assert [Decimal(x["outstanding"]) for x in rows] == [0, 0]
+    assert sum(Decimal(x["net_received"]) for x in rows) == 9700
+    assert len(r.cash_registrations(MONTH)) == 1
