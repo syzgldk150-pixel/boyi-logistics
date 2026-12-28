@@ -23,6 +23,7 @@ EXTRA = {
 }
 NAMES = {**ALIASES, **EXTRA, **{k: (k,) for k in METHODS}}
 CHANNEL = {"融辉": "ronghui", "韵达": "yunda", "百世": "best"}
+PLATFORM_AMOUNTS = frozenset(("revenue", "cost", "amount", *METHODS))
 
 
 def parse_book(content, *, mode, provider, account, fallback, mapping, templates):
@@ -84,6 +85,7 @@ def parse_book(content, *, mode, provider, account, fallback, mapping, templates
                     data = {
                         k: field(cells[i], k in ("own_no", "downstream", "waybill", "line_key", "provider_account"))
                         for k, i in cols.items()
+                        if mode != "platform" or k not in PLATFORM_AMOUNTS
                     }
                     data.update(sheet=ws.title, row=index, raw=raw)
                     if fees:
@@ -95,7 +97,14 @@ def parse_book(content, *, mode, provider, account, fallback, mapping, templates
                         data["business_date"] = day(data["business_date"])
                         parse_amount(data["amount"].removeprefix("-"), "费用金额")
                     else:
-                        if not data.get("own_no"):
+                        if mode == "platform":
+                            number = data.get("waybill") or data.get("own_no")
+                            if not number:
+                                raise LineError("缺少平台运单号。")
+                            if any(data.get(k) and data[k] != number for k in ("own_no", "downstream")):
+                                raise LineError("单号不一致，请只映射平台运单号，导入后再人工匹配自有单。")
+                            data["own_no"] = number
+                        elif not data.get("own_no"):
                             raise LineError("缺少自有运单号。")
                         title = next(iter(dates)) if len(dates) == 1 else None
                         date_value = day(data["open_date"]) if data.get("open_date") else None
@@ -109,11 +118,8 @@ def parse_book(content, *, mode, provider, account, fallback, mapping, templates
                         if len(matches) > 1:
                             raise LineError("请核对中转公司。")
                         data["channel"] = provider or (matches[0] if matches else ("line" if company else "pending"))
-                        if mode == "platform":
-                            if data["channel"] not in ("yunda","ronghui","best"):
-                                raise LineError("平台寄件清单需明确选择平台。")
-                            for field in ("revenue","cost",*METHODS):
-                                data.pop(field,None)
+                        if mode == "platform" and data["channel"] not in PLATFORMS:
+                            raise LineError("平台寄件清单需明确选择平台。")
                         data["origin"] = data["channel"] if mode == "platform" else "paper"
                         data["provider_account"] = data.get("provider_account") or account
                         if mode == "platform" and not data["provider_account"]:

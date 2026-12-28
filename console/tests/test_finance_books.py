@@ -14,6 +14,46 @@ from console.tests.test_finance_close_browser import _render
 from console.tests.test_finance_vouchers_browser import CONSOLE_DIR, ORIGIN, browser, VOUCHERS  # noqa: F401
 
 
+@pytest.mark.parametrize(
+    "provider,heading", [("best", "平台单号"), ("ronghui", "运单号"), ("yunda", "平台运单号")]
+)
+def test_platform_sheet_preserves_identifiers_and_leaves_financials_unconfirmed(provider, heading):
+    wb = Workbook()
+    ws = wb.active
+    ws.append([heading, "开单日期", "平台账号", "运费合计", "中转费", "扣款金额", "现付", "月结"])
+    ws.append([42, "2026-12-10", "008", "=300+1", 80, -12, 0, 301])
+    ws["A2"].number_format = "000000"
+    stream = BytesIO()
+    wb.save(stream)
+    result = parse_book(
+        stream.getvalue(), mode="platform", provider=provider, account="", fallback="", mapping={}, templates={}
+    )
+    assert not result["issues"]
+    [row] = result["rows"]
+    assert (row["origin"], row["channel"], row["provider_account"], row["own_no"]) == (
+        provider, provider, "008", "000042"
+    )
+    assert row["raw"]["4.运费合计"] == "=300+1"
+    assert {"revenue", "cost", "amount", "现付", "月结"}.isdisjoint(row)
+    assert result["revenue"] is result["cost"] is result["amount"] is None
+
+
+def test_platform_sheet_requires_an_account_and_unambiguous_number():
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["自有运单号", "平台单号", "开单日期", "业务账号"])
+    ws.append(["", "001", "2026-12-10", ""])
+    ws.append(["P002", "002", "2026-12-10", "008"])
+    stream = BytesIO()
+    wb.save(stream)
+    result = parse_book(
+        stream.getvalue(), mode="platform", provider="best", account="", fallback="", mapping={}, templates={}
+    )
+    assert not result["rows"]
+    assert len(result["issues"]) == 2
+    assert "业务账号" in result["issues"][0] and "人工匹配" in result["issues"][1]
+
+
 def test_workbook_headers_and_signed_costs():
     wb = Workbook()
     ws = wb.active
