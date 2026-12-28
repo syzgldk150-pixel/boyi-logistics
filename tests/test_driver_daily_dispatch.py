@@ -55,8 +55,90 @@ def test_desk_18_pool_15_due_13_includes_history_and_two_exempt(db):
     assert [r["signClass"] for r in result["rows"] if r["owner"]] == ["exempt"]
 
 
+def test_future_arrivals_are_claimable_in_sheet_order_without_inflating_today(db):
+    day = dt.datetime.now(ZONE).date()
+    tomorrow = f"{day + dt.timedelta(days=1)} 23:59:59"
+    codes = [f"R000005{i:05}" for i in reversed(range(33))]
+    available = codes[:28]
+    pickup, missing, signed, abnormal, legacy = codes[28:]
+    exempt = set(available[1::3])
+    sheet = {no: dict(signClass="exempt" if no in exempt else "future",
+                      due=f"{day} 23:59:59" if no in exempt else tomorrow) for no in codes}
+    sheet[pickup]["signClass"] = "pickup"
+    sheet[legacy]["signClass"] = ""
+    sheet[missing]["arrived"] = 0
+    with transaction(db) as cur:
+        cur.executemany("""INSERT INTO arrival_stat_items(run_id,tracking_number,destination_station,expected_quantity,
+                         arrived_quantity,delivery_method) VALUES ('old',%s,%s,2,%s,'派送')""",
+                        [(no, STATION, sheet[no].get("arrived", 2)) for no in codes])
+        cur.executemany("INSERT INTO driver_tasks(tracking_number,details) VALUES(%s,%s)", [
+            (signed, json.dumps({"signed": True})), (abnormal, json.dumps({"abnormal_sign": {"reason": "破损"}}))])
+        publish_driver_sheet(cur, sheet)
+        desk = [r for r in dashboard(cur)["rows"] if r["published"]]
+        assert [r["no"] for r in desk] == codes
+        assert [r["no"] for r in desk if r["claimable"]] == available
+        assert next(r for r in desk if r["no"] == missing)["reviewReason"] == "本站到货待核"
+    first, old = client(db, 1), client(db, 2, supports_future=False)
+    pool = first("list")["rows"]
+    assert [r["no"] for r in pool] == available
+    assert sum(r["signClass"] == "future" for r in pool) == 19
+    assert sum(r["signClass"] == "exempt" for r in pool) == 9
+    assert not any(r["signClass"] == "due" for r in pool)
+    assert [r["no"] for r in old("list")["rows"]] == available[1::3]
+    for no in (pickup, missing, signed, abnormal, legacy):
+        with pytest.raises(DriverError):
+            first("claim", orders=[dict(no=no, version=1)])
+    with transaction(db) as cur:
+        admin(cur, "assign", dict(no=available[0], version=1, driver=2), "desk", True)
+    assert [r["no"] for r in old("list")["rows"] if r["owner"]] == [available[0]]
+    assert [r["no"] for r in first("list")["rows"]] == available[1:]
+    with pytest.raises(DriverError):
+        first("claim", orders=[dict(no=available[0], version=1)])
+
+    # A fully arrived future bill follows the same proof checks as a due delivery.
+    complete_no = available[2]
+    first("claim", orders=[dict(no=complete_no, version=1)])
+    with transaction(db) as cur:
+        cur.execute("UPDATE driver_settings SET automatic=1")
+        cur.execute("""UPDATE driver_tasks SET details=JSON_OBJECT('receipt',false,'pay',0,'collect',0)
+                       WHERE tracking_number=%s""", (complete_no,))
+    proof = first("proof", id="9" * 32, no=complete_no, version=2, sign=_paper(complete_no), handover="本人入户")
+    assert proof["state"] == "ready"
+
+
+def test_future_partial_arrival_can_call_claim_print_and_release_but_not_sign(db):
+    _pool_phones(db)
+    day = dt.datetime.now(ZONE).date()
+    future = dict(signClass="future", due=f"{day + dt.timedelta(days=2)} 23:59:59", arrived=1)
+    with transaction(db) as cur:
+        publish_driver_sheet(cur, {PART: future})
+    call, other = client(db, 1), client(db, 2)
+    assert call("contact", **_pool_dial(PART))["no"] == PART
+    order = dict(no=PART, version=1)
+    row, = call("claim", orders=[order])["rows"]
+    assert row["owner"] and row["partialClaim"] and row["signClass"] == "future"
+    assert not other("list")["rows"]
+    with pytest.raises(DriverError):
+        other("claim", orders=[order])
+    claimed = dict(no=PART, version=2)
+    row, = call("print", orders=[claimed], requestId="8" * 32)["rows"]
+    assert row["print"] == "waiting"
+    with pytest.raises(DriverError, match="未到齐"):
+        call("proof", no=PART, version=2, id="3" * 32, sign=_paper(PART))
+    call("release", orders=[dict(claimed, print="waiting")])
+    row, = other("list")["rows"]
+    assert row["no"] == PART and not row["owner"] and row["version"] == 3
+    with transaction(db) as cur:
+        assert history(cur, PART)["prints"][0]["state"] == "cancelled"
+
+
 @pytest.mark.parametrize("kind", ["outside", "pickup", "syncing", "failed", "yesterday"])
-def test_old_pool_cannot_claim_dial_or_route_after_publication_change(db, kind):
+@pytest.mark.parametrize("future", [False, True])
+def test_old_pool_cannot_claim_dial_or_route_after_publication_change(db, kind, future):
+    if future:
+        with transaction(db) as cur:
+            tomorrow = dt.datetime.now(ZONE).date() + dt.timedelta(days=1)
+            publish_driver_sheet(cur, {NO: dict(signClass="future", due=f"{tomorrow} 23:59:59"), PART: "due"})
     call = client(db, 1)
     _pool_phones(db)
     assert len(call("list")["rows"]) == 2

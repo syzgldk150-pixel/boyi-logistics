@@ -260,7 +260,7 @@ function reminders(r) {
   return `<div class="tags">
     ${r.issue?tag(r.issue,'warn'):''}
     ${waitingReport(r)?tag(waitingReport(r).blocked?'异常未上报':'异常待传','warn'):''}
-    ${showSign?(r.signClass==='exempt'?tag('今日免责','ok'):tag('今日应签','due')):''}
+    ${showSign?tag(...signTags.get(r.signClass)):''}
     ${r.receipt===false?'':tag(r.receipt?'需要回单':'回单待核','warn')}
     </div>`;
 }
@@ -363,7 +363,10 @@ function publicationWarning() {
   if(report.day!==stationDay())return '今日应签明细尚未同步，请刷新清单。';
   return '';
 }
-const hasSignClass=r=>r.r13===true && (r.signClass==='due'||r.signClass==='exempt');
+const signTags=new Map([
+  ['due',['今日应签','due']],['exempt',['今日免责','ok']],['future',['未到应签日']],
+]);
+const hasSignClass=r=>r.r13===true && signTags.has(r.signClass);
 const poolCandidate=r=>!r.owner&&!r.signed&&r.method!=='自提'&&r.signClass!=='pickup'&&r.r13!==false;
 const inPool=r=>poolCandidate(r)&&hasSignClass(r);
 function poolWarning() {
@@ -373,7 +376,10 @@ function poolWarning() {
 function poolButtons() {
   const unknown=!!poolWarning(),rows=available();
   const counts={all:rows.length,today:0,exempt:0};
-  for(const r of rows)counts[r.signClass==='due'?'today':'exempt']++;
+  for(const r of rows){
+    if(r.signClass==='due')counts.today++;
+    else if(r.signClass==='exempt')counts.exempt++;
+  }
   return [['all','全部'],['today','今日应签'],['exempt','今日免责']].map(([id,label])=>{
     const active=filter===id;
     const style=(active?'active':'')+(rows.length>=100?' tall-count':'');

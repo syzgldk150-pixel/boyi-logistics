@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 
+DELIVERY_CLASSES = ("due", "exempt", "future")
+
 
 def _object(value):
     if isinstance(value, str):
@@ -53,7 +55,7 @@ def _verified_rows(rows, run, diagnostics, day):
             row["last_seen_r13_at"] == run["started_at"] and entry["day"] == day
             and type(order) is int and 1 <= order <= len(rows) and order not in positions
             and isinstance(cells, list) and len(cells) == 12 and cells[0] == row["tracking_number"]
-            and entry["signClass"] in ("due", "exempt", "pickup", "")
+            and entry["signClass"] in (*DELIVERY_CLASSES, "pickup", "")
             and entry["sheetColor"] in ("red", "yellow", "")
         ):
             raise ValueError("inconsistent publication")

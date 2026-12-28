@@ -264,8 +264,8 @@ def save_synthetic_waybill(frame):
     frame.locator('[data-manual-form] button[type="submit"]').click()
 
 
-@pytest.mark.parametrize(("dpi", "receipt", "dots"), [(203, False, [600, 800]), (300, True, [886, 1181])])
-def test_boyi_preview_uses_printer_stock_and_original_label_size(browser_page, dpi, receipt, dots):
+@pytest.mark.parametrize(("dpi", "receipt", "dots"), [(203, False, [600, 720]), (300, True, [886, 1063])])
+def test_boyi_preview_uses_full_75x90_label_at_native_printer_resolution(browser_page, dpi, receipt, dots):
     page = browser_page.page
     # Exercise the real template, fonts and PNG composition, mocking only C-Lodop.
     page.route("**/static/js/waybill_label_*.js?*", lambda route: route.fulfill(
@@ -283,8 +283,19 @@ def test_boyi_preview_uses_printer_stock_and_original_label_size(browser_page, d
             const img = new DOMParser().parseFromString(html, "text/html").images[0];
             calls.src = img.src;
         };
-        await BoyiWaybillPrint.preview({waybill_no: "BY00041", receipt_required: receipt},
-            {printer_name: 'Synthetic Label Printer', print_dpi: dpi});
+        const data = {waybill_no: "BY00041", receipt_required: receipt,
+            receiver_address: "测试省示例市测试区合成街道一号示例物流园区二号仓库三楼最东侧收货处",
+            remark: "合成面单"};
+        const settings = {printer_name: 'Synthetic Label Printer', print_dpi: dpi,
+            print_offset_x: 4, print_offset_y: -2, print_template_scale: 94, print_orientation: 2};
+        await BoyiWaybillPrint.preview(data, settings);
+        const label = WaybillLabelHtml;
+        const preview = new DOMParser().parseFromString(await label.buildHtml(data, settings), "text/html");
+        const paper = preview.querySelector(".ys-waybill-label");
+        calls.paper = [paper.style.width, paper.style.height];
+        calls.sameImage = preview.images[0].src === calls.src;
+        const address = label.buildDynamicItems(label.normalizeData(data)).find(i => i.field === "recipientAddress");
+        calls.address = [address.lines.length, address.px, address.pitch];
         const image = new Image();
         image.src = calls.src;
         await image.decode();
@@ -292,9 +303,11 @@ def test_boyi_preview_uses_printer_stock_and_original_label_size(browser_page, d
         return {...calls, dots: [image.naturalWidth, image.naturalHeight]};
     }""", {"dpi": dpi, "receipt": receipt})
     assert result["task"] == ""
-    assert result["sizes"] == [[1, 0, 0, ""]]
-    assert result["modes"]["POS_BASEON_PAPER"] is False
-    assert result["images"] == [["0mm", "0mm", "75mm", "100mm"]]
+    assert result["sizes"] == [[0, "75mm", "90mm", "CreateCustomPage"]]
+    assert result["modes"]["POS_BASEON_PAPER"] is True
+    assert result["images"] == [["0mm", "0mm", "75mm", "90mm"]]
+    assert result["paper"] == ["75mm", "90mm"]
+    assert result["sameImage"] and result["address"] == [3, 50, 58]
     assert result["dots"] == dots
     assert page.evaluate("window.__printerIndexes") == [0]
     assert page.evaluate("window.__printEvents") == ["preview"]

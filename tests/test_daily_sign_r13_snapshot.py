@@ -211,18 +211,20 @@ def test_alerts_use_current_dispatch_and_due_date_independent_of_r13_problem_sum
     row["dispatchMode"] = "派送"
     assert sync._delivery_classes(current, set(), now) == {"R-DEMO": "due"}
     assert sync._delivery_classes(current, {"R-DEMO"}, now) == {"R-DEMO": "exempt"}
-    assert sync._delivery_classes(current, set(), datetime(2026, 12, 24, 23, 59)) == {"R-DEMO": ""}
+    assert sync._delivery_classes(current, set(), datetime(2026, 12, 24, 23, 59)) == {"R-DEMO": "future"}
     assert sync._delivery_classes(current, set(), datetime(2026, 12, 26, 0, 1)) == {"R-DEMO": "due"}
 
 
 @pytest.mark.parametrize("mode", ["送货", "送货（不含上楼）", "送货上楼", "派送"])
 def test_delivery_modes_seen_in_r13_cases_are_checked(mode):
     current = {"R-DEMO": {**source_row(), "dispatchMode": mode}}
+    assert sync._delivery_classes(current, {"R-DEMO"}, datetime(2026, 10, 2)) == {"R-DEMO": "future"}
     assert sync._delivery_classes(current, set(), datetime(2026, 12, 25)) == {"R-DEMO": "due"}
     assert sync._delivery_classes(current, {"R-DEMO"}, datetime(2026, 12, 25)) == {"R-DEMO": "exempt"}
 
 
-@pytest.mark.parametrize("fields", [{"dispatchMode": ""}, {"dispatchMode": "不确定"}, {"isSigns": 1},
+@pytest.mark.parametrize("fields", [{"dispatchMode": ""}, {"dispatchMode": "不确定"},
+                                    {"dispatchMode": "不确定", "planSignTime": "2026-12-26 23:59:59"}, {"isSigns": 1},
                                     {"isSigns": None}, {"planSignTime": ""}])
 def test_alerts_do_not_guess_unknown_source_fields(fields):
     with pytest.raises(pipeline.DailySignSyncError, match="R13"):

@@ -151,6 +151,7 @@ class TicketNavigationTests(unittest.TestCase):
         self.p.evaluate("""()=>{
           const row=demoRun().rows[0];
           state.rows=Array.from({length:46}, (_,i) => ({...row,no:'T'+(1001+i)}));
+          Object.assign(state.rows[23], {signClass:'future',due:stationDay(2)+' 23:59'});
           go('pool');
         }""")
         self.p.evaluate("document.fonts.ready")
@@ -159,5 +160,6 @@ class TicketNavigationTests(unittest.TestCase):
         top = card.bounding_box()["y"]
         for change in ("state.rows.unshift({...state.rows[0],no:'T1000'})", "state.rows.splice(0,3)"):
             self.p.evaluate("()=>{" + change + ";render()}")
+            expect(card).to_contain_text("未到应签日")
             self.assertAlmostEqual(card.bounding_box()["y"], top, delta=2)
         self.snap("pickup-keep-visible-ticket")

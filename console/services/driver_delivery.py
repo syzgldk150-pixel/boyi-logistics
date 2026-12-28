@@ -749,7 +749,7 @@ def _route_cursor(repository):
         yield cur
 
 
-def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_connection=None):
+def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_connection=None, supports_future=False):
     driver = _login(cur, action, data, auth)
     if not driver:
         return {"error": "账号或密码错误，连续 5 次失败后请等 15 分钟"}
@@ -824,6 +824,9 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_con
     publication = load_publication(cur, snapshot)
     result["signPublication"] = publication[0]
     result["rows"] = rows(cur, did, now=snapshot, publication=publication)
+    if not supports_future:
+        # Older apps block their entire pool on an unknown class. Keep their assigned work visible.
+        result["rows"] = [row for row in result["rows"] if row["owner"] or row["signClass"] != "future"]
     calls = _recipient_dials(cur, did, [row["no"] for row in result["rows"]])
     for row in result["rows"]:
         row["recipientDials"] = calls[row["no"]]
@@ -1193,6 +1196,7 @@ def handle(app, handler, path, *, public=False):
                 result = mobile(
                     cur, op, data, handler.headers.get("Authorization", ""), config=app.settings,
                     defer_route=True, route_connection=partial(_route_cursor, app.repository),
+                    supports_future=handler.headers.get("X-Boyi-Pool-Protocol") == "2",
                 )
             elif post:
                 result = admin(cur, op, data, f"admin:{user['id']}", superuser, can_publish=can_publish)

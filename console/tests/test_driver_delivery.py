@@ -33,7 +33,7 @@ def _sheet(rows):
         row.setdefault("sheetOrder", index)
         row.setdefault("signClass", "due")
         row.setdefault("sheetColor", "red")
-        row.setdefault("dispatchable", not row.get("handover") and row["signClass"] in ("due", "exempt"))
+        row.setdefault("dispatchable", not row.get("handover") and row["signClass"] in ("due", "exempt", "future"))
         row.setdefault("claimable", row["dispatchable"] and not row.get("driverId"))
         row.setdefault("sheetCells", [
             row["no"], row.get("due", ""), "", "", "", "", row.get("goods", ""), "纸箱",

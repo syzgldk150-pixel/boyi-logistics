@@ -317,7 +317,9 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
             assert values["r13_account_id"] == "test-r13"
             assert values["include_history"] is True
             current = arrivals[:2] if count == 8 else arrivals
-            return {"data":[{"billNumberMain":row["tracking_number"], "planSignTime": "2026-01-01 23:59:59" if count == 8 else "2026-09-11 23:59:59",
+            due = "2026-01-01 23:59:59" if count == 8 else "2026-09-11 23:59:59"
+            return {"data":[{"billNumberMain":row["tracking_number"],
+                "planSignTime": "2026-09-12 23:59:59" if count == 514 and row is current[-2] else due,
                 "isSigns":0, "problemType":"开单为自提件" if count == 514 and row is current[0] else "原页问题",
                 "problemRegisterDate":"2026-09-10 12:00:00",
                 "problemCause":"原页内容", "problemRegisterSite":"原页网点", "goodsName":"原页货物",
@@ -387,7 +389,7 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
     expected_red = set(sheet_rows)
     if count == 514:
         expected_red -= {r["tracking_number"] for r in arrivals[1:200]}
-        expected_red.remove(arrivals[-1]["tracking_number"])
+        expected_red -= {r["tracking_number"] for r in arrivals[-2:]}
         assert sheet_rows["R00021000001"][2] == "开单为自提件"
         assert sheet_rows["R00021000001"][10] == "派送"
         assert sheet_rows["R00021000002"][2] == "原页问题"
@@ -400,6 +402,9 @@ def test_daily_sign_zip_calculates_and_publishes_verified_mysql_snapshot(tmp_pat
     if count == 514:
         assert published["R00021000002"]["signClass"] == "exempt"
         assert published["R00021000002"]["sheetColor"] == "yellow"
+        future = published[arrivals[-2]["tracking_number"]]
+        assert future["signClass"] == "future" and future["sheetColor"] == "yellow"
+        assert future["sheetCells"][1] == "2026-09-12 23:59:59"
         assert published[arrivals[-1]["tracking_number"]]["signClass"] == "pickup"
     assert all(len(row) == 12 for row in sheet_rows.values())
     red_formula = red["properties"]["attrs"][0]["formula"][0].replace('"&"', '')

@@ -26,12 +26,17 @@ class AdaptiveLayoutTests(unittest.TestCase):
         return self.p.locator(selector).first.evaluate("el => el.getBoundingClientRect().toJSON()")
 
     def test_navigation_uses_the_window_width(self):
+        self.p.evaluate("""()=>{
+          Object.assign(state.rows[0], {signClass:'future',due:stationDay(1)+' 23:59'});
+          render();
+        }""")
         buttons = self.p.locator("nav button")
         for width in (320, 390, 599, 600, 667, 839, 840, 1200, 1600):
             with self.subTest(width=width):
                 height = 375 if width == 667 else 844
                 self.p.set_viewport_size({"width": width, "height": height})
                 self.snap(f"navigation-{width}")
+                expect(self.p.locator("#cards .pick-ticket").first).to_contain_text("未到应签日")
                 expect(buttons).to_have_text(["接单", "送货", "路线", "我的"])
                 expect(self.p.locator("nav [aria-current=page]")).to_have_text("接单")
                 self.assertTrue(

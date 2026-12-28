@@ -78,6 +78,47 @@ class PickupTests(unittest.TestCase):
         self.tap("filter", 1)
         self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
 
+    def test_future_arrivals_keep_sheet_order_and_only_count_in_all(self):
+        self.load(28, 28)
+        expected = self.p.evaluate("""()=>{
+          state.rows.forEach((r,i)=>Object.assign(r,{r13:true,signClass:i%3===1?'exempt':'future',
+            due:stationDay(i%3===1?0:1)+' 23:59'}));
+          render();
+          return state.rows.map(r=>r.no);
+        }""")
+        cards = self.p.locator("#cards [data-act=claim]")
+        filters = self.p.locator("[data-act=filter]")
+        expect(filters).to_have_text(["全部 28", "今日应签 0", "今日免责 9"])
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected)
+        expect(self.p.locator("#cards").get_by_text("未到应签日", exact=True)).to_have_count(19)
+        expect(cards.first).to_be_enabled()
+        self.snap("pool-future")
+        self.p.set_viewport_size({"width": 320, "height": 660})
+        self.snap("pool-future-narrow")
+        self.tap("filter", 1)
+        expect(cards).to_have_count(0)
+        self.tap("filter", 2)
+        self.assertEqual(cards.evaluate_all("els=>els.map(e=>e.dataset.id)"), expected[1::3])
+        self.tap("filter", 0)
+        self.p.locator("#query").fill(expected[0])
+        expect(cards).to_have_count(1)
+        expect(cards).to_have_attribute("data-id", expected[0])
+        self.p.evaluate("""()=>{
+          const send=Driver.send;
+          Driver.buzz=()=>{};
+          Driver.send=(id,action,text)=>{
+            if(action!=='claim')return send(id,action,text);
+            const [order]=JSON.parse(text).orders;
+            mock.claim=order;
+            Object.assign(find(order.no),{owner:'me',version:order.version+1});
+            onOffice(id,JSON.stringify(state));
+          };
+        }""")
+        self.tap("claim")
+        expect(filters).to_have_text(["全部 27", "今日应签 0", "今日免责 9"])
+        self.assertEqual(self.p.evaluate("mock.claim"), {"no": expected[0], "version": 1})
+        expect(cards).to_have_count(0)
+
     def test_only_published_delivery_tickets_can_be_claimed_or_scanned(self):
         self.load(6, 6)
         self.p.evaluate("""()=>{

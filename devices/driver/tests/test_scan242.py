@@ -19,8 +19,16 @@ class ScanTests(unittest.TestCase):
     snap = delivery.DeliveryTests.snap
     station = delivery.DeliveryTests.station
 
-    def scan_with_office(self):
+    def scan_with_office(self, *, future=False):
         delivery.DeliveryTests.pool_phone(self)
+        if future:
+            self.p.evaluate("""()=>{
+              for (const data of [state,demoOffice]) {
+                Object.assign(data.rows.find(r=>r.no==='R00000002190'),
+                  {signClass:'future',due:stationDay(1)+' 23:59'});
+              }
+              render();
+            }""")
         self.p.evaluate("""()=>{
           const send=Driver.send;
           Driver.send=(id,action,body)=>{
@@ -42,8 +50,8 @@ class ScanTests(unittest.TestCase):
         self.p.fill("#manual", code)
         self.tap("add")
 
-    def test_phone_before_claim_resume_same_candidate_and_undo_once(self):
-        self.scan_with_office()
+    def test_future_phone_before_claim_resume_same_candidate_and_undo_once(self):
+        self.scan_with_office(future=True)
         card = self.p.locator("#cameraMsg")
         expect(card).to_contain_text("R000000021900002")
         expect(card).to_contain_text("黄女士")

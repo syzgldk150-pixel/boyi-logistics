@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from shared.driver_publication import load_publication
+from shared.driver_publication import DELIVERY_CLASSES, load_publication
 from shared.finance.delivery_bills import STATION_NAME as STATION
 from shared.finance.money import to_decimal
 from shared.waybill_codes import should_include_waybill_tracking
@@ -225,7 +225,7 @@ def _review_reason(sign_class, extra, *, outside, signed, in_scope, owner, arriv
         return "派送范围变化，请办公室核实"
     if outside:
         return "未列入本次飞书应签明细"
-    if not arrived and sign_class in ("due", "exempt"):
+    if not arrived and sign_class in DELIVERY_CLASSES:
         return "本站到货待核"
     if not in_scope:
         return "派送范围变化，请办公室核实"
@@ -391,7 +391,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
         review = _review_reason(sign_class, extra, outside=outside, signed=signed, in_scope=in_scope,
                                 owner=owner, arrived=arrived)
         rerouted = owner and sign_class != "pickup" and (extra.get("outside_delivery") or not in_scope)
-        dispatchable = bool(valid_no and sign_class in ("due", "exempt") and not review and not signed
+        dispatchable = bool(valid_no and sign_class in DELIVERY_CLASSES and not review and not signed
                             and not item["proof_id"] and not handover and not past_assignment(item, today))
         claimable = dispatchable and not owner
         if (pool_dial or (driver and not owner)) and not claimable:
@@ -483,7 +483,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
             office = handover if not signed and handover in ("unknown", "delivered") else ""
             row.update(
                 handover=office, handoverReason=item["handover_reason"] if office else "",
-                canReturn=bool(office == "unknown" and sign_class in ("due", "exempt") and not review and not row["proof"] and retake is None
+                canReturn=bool(office == "unknown" and sign_class in DELIVERY_CLASSES and not review and not row["proof"] and retake is None
                                and (row["arrived"] or 0) > 0 and row["print"] not in BUSY and not row["detailError"]
                                and item["delivery_progress"] not in ("later", "pending")),
             )

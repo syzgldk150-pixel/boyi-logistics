@@ -1377,11 +1377,11 @@ def _delivery_classes(
         mode = clean_text(row.get("dispatchMode"))
         if mode == "自提":
             classes[code] = "pickup"
-        elif due_at.date() > today:
-            # Preserve the R13 display row, but never count it as due or exempt today.
-            classes[code] = ""
         elif mode in {"派送", "送货", "送货（不含上楼）", "送货上楼"}:
-            classes[code] = "exempt" if code in exempt_codes else "due"
+            if due_at.date() > today:
+                classes[code] = "future"
+            else:
+                classes[code] = "exempt" if code in exempt_codes else "due"
         else:
             raise DailySignSyncError("SOURCE_FIELD_INVALID", f"R13 第 {index} 行送货方式缺失或无法识别，未更新提醒。")
     return classes

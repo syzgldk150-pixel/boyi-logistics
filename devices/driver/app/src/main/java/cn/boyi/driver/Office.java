@@ -56,6 +56,7 @@ final class Office {
             conn.setReadTimeout(timeout);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type","application/json");
+            conn.setRequestProperty("X-Boyi-Pool-Protocol","2");
             if (session != null) conn.setRequestProperty("Authorization","Bearer "+protect(session,"session",false));
             conn.setDoOutput(true);
             byte[] body = data.toString().getBytes(UTF_8);

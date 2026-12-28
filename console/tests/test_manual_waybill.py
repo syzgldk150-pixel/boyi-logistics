@@ -423,8 +423,7 @@ class ManualWaybillTemplateTests(unittest.TestCase):
         self.assertNotIn("ADD_PRINT_TEXT", html)
         self.assertNotIn("ADD_PRINT_HTM", html)
         self.assertIn("未连接到 C-Lodop 打印服务", html)
-        self.assertIn('const WAYBILL_LABEL_WIDTH = "75mm"', html)
-        self.assertIn('const WAYBILL_LABEL_HEIGHT = "100mm"', html)
+        self.assertNotIn("const WAYBILL_LABEL_HEIGHT", html)
         self.assertNotIn("renderWaybillLabelDataUrl", html)
         self.assertNotIn("buildLodopWaybillLabelHtml", html)
         self.assertNotIn("ADD_PRINT_HTM", html)
@@ -832,8 +831,8 @@ class ManualWaybillTemplateTests(unittest.TestCase):
 
     def test_html_renderer_owns_shared_master_layout(self):
         js = (CONSOLE_DIR / "static/js/waybill_label_html.js").read_text(encoding="utf-8")
-        self.assertIn('const WIDTH_MM = "75mm"', js)
-        self.assertIn('const HEIGHT_MM = "100mm"', js)
+        self.assertIn('const WIDTH_MM = 75', js)
+        self.assertIn('const HEIGHT_MM = 90', js)
         self.assertIn("const SOURCE_WIDTH = 1200;", js)
         self.assertIn("const SOURCE_HEIGHT = 1600;", js)
         for name in ("waybill_label_75x100.png", "waybill_label_75x100_receipt.png"):
@@ -859,9 +858,9 @@ class ManualWaybillTemplateTests(unittest.TestCase):
         # printer's dot grid so the driver neither resamples nor dithers it.
         self.assertIn("const PRINT_DOTS_PER_MM = { 203: 8, 300: 300 / 25.4 };", js)
         self.assertIn('printDpi: String(settings.print_dpi || "203") === "300" ? 300 : 203', js)
-        self.assertIn("PRINT_DOTS_PER_MM[settings.printDpi] * settings.templateScale", js)
-        self.assertIn("const width = Math.round(75 * dotsPerMm);", js)
-        self.assertIn("const height = Math.round(100 * dotsPerMm);", js)
+        self.assertIn("const dotsPerMm = PRINT_DOTS_PER_MM[settings.printDpi];", js)
+        self.assertIn("const width = Math.round(WIDTH_MM * dotsPerMm);", js)
+        self.assertIn("const height = Math.round(HEIGHT_MM * dotsPerMm);", js)
         # Template noise is removed in memory and frame rules stay at least two dots wide.
         self.assertIn("loadCleanBackground", js)
         self.assertIn("RULE_MIN_RUN", js)
@@ -894,7 +893,7 @@ class ManualWaybillTemplateTests(unittest.TestCase):
         self.assertIn('{ field: "senderAddress", x: 407, baseline: 894, maxWidth: 720 }', js)
         self.assertIn('{ field: "paymentMethod", x: 338, baseline: 1427.5, maxWidth: 250 }', js)
         self.assertIn('{ field: "remark", x: 215, baseline: 1529, maxWidth: 919 }', js)
-        self.assertIn("pitch: (item.pitch || 0) * px / VALUE_PX", js)
+        self.assertIn("baseline: compactY(item.baseline)", js)
         self.assertIn("text.context.scale(scaleX, scaleY);", js)
         # Whole amounts drop ".00" like the sample; fractions keep two places.
         self.assertIn('return /^0*$/.test(fraction) ? whole : `${whole}.${fraction.padEnd(2, "0")}`;', js)
@@ -907,9 +906,9 @@ class ManualWaybillTemplateTests(unittest.TestCase):
         self.assertIn("ADD_PRINT_TEXT", js)
         self.assertIn("ADD_PRINT_LINE", js)
         self.assertEqual(1, js.count("ADD_PRINT_IMAGE"))
-        self.assertIn("mm(75, 0, context.templateScale)", js)
-        self.assertIn("mm(100, 0, context.templateScale)", js)
-        self.assertIn("版面：75mm × 100mm", js)
+        self.assertIn('SET_PRINT_PAGESIZE(0, WIDTH_MM, HEIGHT_MM, "CreateCustomPage")', js)
+        self.assertIn('ADD_PRINT_IMAGE("0mm", "0mm", WIDTH_MM, HEIGHT_MM', js)
+        self.assertIn("版面 ${WIDTH_MM} × ${HEIGHT_MM}", js)
         self.assertNotIn("ADD_PRINT_HTM", js)
         self.assertNotIn("FIELD_LAYOUT", js)
         self.assertNotIn("fallbackNormalizeData", js)

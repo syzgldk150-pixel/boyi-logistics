@@ -241,17 +241,17 @@ def db():
             c.execute("DROP DATABASE " + name)
 
 
-def client(db, n):
+def client(db, n, *, supports_future=True):
     with transaction(db) as c:
         ticket = admin(c, "activate", {"driver": n}, "admin", True)["qr"].split("|")[1]
-        reply = mobile(c, "pair", {"ticket": ticket}, "")
+        reply = mobile(c, "pair", {"ticket": ticket}, "", supports_future=supports_future)
     with pytest.raises(Unbound), transaction(db) as c:
         mobile(c, "pair", {"ticket": ticket}, "")
 
     def call(action, **data):
         with transaction(db) as c:
             result = mobile(
-                c, action, data, "Bearer " + reply["session"],
+                c, action, data, "Bearer " + reply["session"], supports_future=supports_future,
                 defer_route=True, route_connection=partial(transaction, db),
             )
         return result() if action == "route" else result
@@ -1043,6 +1043,12 @@ def test_real_console_http_boundary(db, monkeypatch):
             assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
             session = response.json().pop("session")
             headers = {"Authorization": "Bearer " + session}
+            with transaction(db) as c:
+                tomorrow = dt.datetime.now(ZONE).date() + dt.timedelta(days=1)
+                publish_driver_sheet(c, {PART: "due", NO: dict(signClass="future", due=f"{tomorrow} 23:59:59")})
+            assert [r["no"] for r in post("list", headers=headers).json()["rows"]] == [PART]
+            headers["X-Boyi-Pool-Protocol"] = "2"
+            assert [r["no"] for r in post("list", headers=headers).json()["rows"]] == [PART, NO]
             lookup = _pool_dial()
             assert post("contact", lookup).status_code == 401
             assert post("contact", lookup, {**headers, "Origin": "https://example.invalid"}).status_code >= 400
@@ -2505,7 +2511,10 @@ def test_midnight_twelve_bills_only_confirmed_undelivered_are_released(db):
         cur.executemany("""INSERT INTO arrival_stat_items(run_id,tracking_number,destination_station,
                            expected_quantity,arrived_quantity,delivery_method) VALUES('old',%s,%s,1,1,'派送')""",
                         [(code, STATION) for code in codes])
-        publish_driver_sheet(cur, dict.fromkeys(codes, "due"))
+        sheet = dict.fromkeys(codes, "due")
+        for index in (9, 11):
+            sheet[codes[index]] = dict(signClass="future", due=f"{today.date() + dt.timedelta(days=1)} 23:59:59")
+        publish_driver_sheet(cur, sheet)
     claimed = driver("claim", orders=[dict(no=no, version=1) for no in codes])
     assert len([r for r in claimed["rows"] if r["owner"]]) == 12
     assert claimed["businessDay"] == str(today.date()) and claimed["rolloverProtocol"] == 1

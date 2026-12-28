@@ -13,10 +13,10 @@
   let data,active='全部',current,loading=false,writing=false;
   const value=name=>$('#dd-'+name).value;
   const options=()=>data.drivers.map(d=>`<option value="${d.id}">${esc(d.name)}${d.bound?' · 已登录':''}</option>`).join('');
-  const classifications={due:'今日应签',exempt:'今日免责',pickup:'自提','':'未到应签日'};
+  const classifications={due:'今日应签',exempt:'今日免责',future:'未到应签日',pickup:'自提','':'未到应签日'};
   const sheetTabs=new Set(['全部','待接单','今日应签','今日免责']);
   const reviewOnly=r=>r.signClass==='pickup'||!!r.abnormalSign;
-  const openDelivery=r=>r.published&&!r.signed&&!reviewOnly(r)&&['due','exempt'].includes(r.signClass);
+  const openDelivery=r=>r.published&&!r.signed&&!reviewOnly(r)&&['due','exempt','future'].includes(r.signClass);
   const collectionFields=[['pay','到付'],['cod','代收']];
   // The API supplies decimal strings. Preserve precision and never treat a missing value as zero.
   function amountText(value) {
@@ -411,7 +411,7 @@
   }
   function config() {
     modal('派送设置',$('#dd-printer-template').innerHTML+
-      '<section id="dd-general" aria-labelledby="dd-general-tab"><p>飞书应签明细中已到应签日的未签派送单，除今日免责外均计入今日应签。免责按北京时间每日重新核对。</p>'+
+      '<section id="dd-general" aria-labelledby="dd-general-tab"><p>飞书应签明细中未到应签日的派送单到货后可提前接单，不计入今日应签或今日免责。已到应签日的未签派送单，除今日免责外均计入今日应签。免责按北京时间每日重新核对。</p>'+
       `<label>签收方式<select id="dd-auto"><option value="0">办公室签收（试跑核对）</option><option value="1">正常单自动提交融辉签收</option></select></label>
       <div id="dd-auto-info" hidden><p>仅自动提交开启后新上传的正常单。异常单由办公室核实。</p>
       ${data.automatic?'':field('启用时请输入“核对后启用”','confirm')}
