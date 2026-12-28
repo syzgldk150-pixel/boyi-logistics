@@ -853,6 +853,22 @@ def _order_row(session: Any, context: dict[str, str], user_info: dict[str, Any],
     return matches[0] if matches else None
 
 
+def _check_pickup_blacklist(session, context, row, user_info):
+    """Single-order getOrderFun checks the receiving station before a 代取件 can be accepted."""
+    site_code = _text(row.get("PREPARE_SITE_CODE"))
+    if not site_code or site_code != _text(user_info.get("loginSiteCode")):
+        raise ProcessingError("REPLY_RULE_REJECTED", "代取件接单网点编码与登录网点不符，请人工核对。")
+    try:
+        entries = _find(session, context, "FIND_TAB_PICKUP_BLACKLIST",
+                        {"SITE_CODE": site_code, "IS_DEL": 0, "START_DATE1": _page_now()}, include_total=True)
+    except (base.CustomerServiceProblemError, OSError):
+        raise ProcessingError("REPLY_RULE_REJECTED", "查询代取件网点黑名单失败，未接单，请人工核对。") from None
+    if not isinstance(entries, list):
+        raise ProcessingError("REPLY_RULE_REJECTED", "代取件网点黑名单返回格式异常，未接单，请人工核对。")
+    if entries:
+        raise ProcessingError("REPLY_RULE_REJECTED", "接单网点在融辉代取件黑名单中，不能接单。")
+
+
 def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any], *, before_send=None) -> dict[str, Any]:
     from shared.original_page_actions import (
         ORDER_ACCEPTED_STATUS, automatic_accept_block, order_accept_block, order_accept_row, order_status,
@@ -869,6 +885,8 @@ def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any], *
         blocked = automatic_accept_block("ronghui", row)
     if blocked:
         raise ProcessingError("REPLY_RULE_REJECTED", blocked)
+    if row.get("ORDER_TYPE") == "代取件":
+        _check_pickup_blacklist(session, context, row, user_info)
     if before_send is not None:
         before_send(row)
     result = _save(session, context, [("TAB_UNITE_ORDERS_UPT", [order_accept_row(row, user_info, _page_now())])],
@@ -876,7 +894,7 @@ def _order_accept(session: Any, item: dict[str, Any], payload: dict[str, Any], *
     after = _order_row(session, context, user_info, order_id)
     if (after is None or order_status(after) != ORDER_ACCEPTED_STATUS
             or payload.get("automatic") is True and any(_text(row.get(k)) != _text(after.get(k))
-                for k in ("TX_LOGISTIC_ID", "ORDER_TYPE", "PREPARE_SITE", "CREATE_DATE"))):
+                for k in ("TX_LOGISTIC_ID", "ORDER_TYPE", "PREPARE_SITE", "PREPARE_SITE_CODE", "CREATE_DATE"))):
         raise ProcessingError("WRITE_OUTCOME_UNKNOWN", "接单已提交，但读回的订单状态不是待揽收，请到原系统核对，不要重复接单。")
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": order_id}
 

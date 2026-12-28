@@ -30,7 +30,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping, Sequence
 
-from shared.automatic_service_rules import financial_text, requires_review
+from shared.automatic_service_rules import financial_text, pickup_requires_review
 from shared.original_page_attachments import AttachmentError, attachments, ronghui_attachment_rows
 from shared.problem_reply_rules import ronghui_reply_block
 
@@ -815,7 +815,7 @@ def automatic_accept_block(platform: str, row: Mapping[str, Any]) -> str:
                    "surcharge", "additionalfee", "insuranceamount", "insuredamount", "payfee", "acceptfee", "infofee"}:
             if not re.fullmatch(r"0+(?:[.]0+)?", _text(value)):
                 return "原站收费字段非零或不明确，未自动接单，请人工核实。"
-    if requires_review(row):
+    if pickup_requires_review(platform, row):
         return "原站收费条件或说明需要人工核实，未自动接单。"
     return ""
 

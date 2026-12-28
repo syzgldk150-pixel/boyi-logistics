@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping
+from decimal import Decimal
 
 _FINANCE = re.compile(
     r"赔|罚|款|费|补贴|补偿|补差|折扣|减免|保价|价格|单价|定价|改价|调价|核价|报价|扣减|扣除|代收|加收|"
@@ -54,6 +55,37 @@ def requires_review(value: object, *, depth: int = 0) -> bool:
     if isinstance(value, (list, tuple)):
         return any(requires_review(v, depth=depth + 1) for v in value)
     return isinstance(value, str) and financial_text(value)
+
+
+# FIND_TAB_UNITE_ORDERS includes unfilled settlement/waybill columns on a pending 代取件.
+# getOrderFun does not quote, confirm or submit the existing 代取成本费 and 代取重量费.
+_PICKUP_EMPTY = {
+    "PACKEDFEE", "GOODS_PAYMENT", "FHD_FEE", "WB_FEE", "URGENT_FEE_DEDUCTED", "FEE_WEIGHT",
+    "BILL_FREIGHT", "TOPAYMENT", "PAYMENT_TYPE", "PACK_FEE", "RETURNBILL_FEE", "SERVE_FEE",
+    "TOTAL_PICKUP", "OTHER_FEE2", "OTHER_FEES_DKH", "INSURANCE_VALUE", "STATUS_OLD",
+}
+_PICKUP_COSTS = {"PICKUP_FEE", "ERRAND_FEE"}
+
+
+def pickup_requires_review(platform: str, row: Mapping) -> bool:
+    """Only the verified native pending template can omit fields from the general money check."""
+    if platform != "ronghui" or row.get("ORDER_TYPE") != "代取件":
+        return requires_review(row)
+    if (row.get("STATUS") != 4 or row.get("STATUS_TEXT") != "待接单" or row.get("ORDER_TYPE_TEXT") != "代取件"
+            or not isinstance(row.get("PREPARE_SITE_CODE"), str) or not row["PREPARE_SITE_CODE"].strip()
+            or any(type(row.get(k)) is not int or row[k] != 0 for k in ("BL_CANCEL", "IS_URGENT"))
+            or any(row.get(k, ...) is not None for k in _PICKUP_EMPTY)):
+        return True
+    for key in ("FREIGHT", "TO_PAYMENT", "SUM_FEE", "PICKUP_DISTANCE_FEE"):
+        if type(row.get(key)) not in (int, float) or row[key] != 0:
+            return True
+    for key in _PICKUP_COSTS:
+        if type(row.get(key)) not in (int, float):
+            return True
+        amount = Decimal(str(row[key]))
+        if not amount.is_finite() or amount < 0:
+            return True
+    return requires_review({k: v for k, v in row.items() if k not in _PICKUP_EMPTY and k not in _PICKUP_COSTS})
 
 
 def automatic_reply_blocked(detail: Mapping, field: str, reply: object) -> bool:

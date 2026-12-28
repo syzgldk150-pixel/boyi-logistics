@@ -449,3 +449,107 @@ def test_automatic_ronghui_acceptance_rechecks_the_original_row(monkeypatch, pat
     with pytest.raises(page.ProcessingError) as error:
         page._order_accept(None, {"external_id": "O1"}, {"automatic": True})
     assert error.value.code == "REPLY_RULE_REJECTED"
+
+
+def _pending_ronghui_pickup():
+    # FIND_TAB_UNITE_ORDERS already includes the cost and weight fees before acceptance.
+    return {
+        "TX_LOGISTIC_ID": "DQ_TEST_01", "CREATE_DATE": "2026-01-01 10:00:00",
+        "ORDER_TYPE": "代取件", "ORDER_TYPE_TEXT": "代取件", "STATUS": 4, "STATUS_TEXT": "待接单",
+        "PREPARE_SITE": "测试站", "PREPARE_SITE_CODE": "S1", "STATUS_OLD": None, "BL_CANCEL": 0, "IS_URGENT": 0,
+        "PICKUP_FEE": 12.34, "ERRAND_FEE": 5, "PAY_TYPE": "现金", "INSURANCE": 100,
+        "PICKUP_DISTANCE_FEE": 0, "SUM_FEE": 0, "FREIGHT": 0, "TO_PAYMENT": 0,
+        "PACKEDFEE": None, "GOODS_PAYMENT": None, "FHD_FEE": None, "WB_FEE": None,
+        "URGENT_FEE_DEDUCTED": None, "FEE_WEIGHT": None, "BILL_FREIGHT": None, "TOPAYMENT": None,
+        "PAYMENT_TYPE": None, "PACK_FEE": None, "RETURNBILL_FEE": None, "SERVE_FEE": None,
+        "TOTAL_PICKUP": None, "OTHER_FEE2": None, "OTHER_FEES_DKH": None, "INSURANCE_VALUE": None,
+        "REMARK": "请提前联系", "MESSAGE": None,
+    }
+
+
+def test_ronghui_pickup_distinguishes_existing_costs_from_fee_confirmation():
+    from shared.automatic_pickups import evidence
+    from shared.automatic_service_rules import requires_review
+    from shared.original_page_actions import automatic_accept_block
+
+    row = _pending_ronghui_pickup()
+    assert requires_review(row)  # no exception for replies or other types of business
+    assert not automatic_accept_block("ronghui", row)
+    preview = evidence("ronghui", row)
+    assert preview["state"] == "ready"
+    assert preview["digest"] != evidence("ronghui", {**row, "ERRAND_FEE": 5.25})["digest"]
+    assert row == _pending_ronghui_pickup()
+    for key, value in row.items():
+        if value is None and key != "MESSAGE":
+            for changed in ({**row, key: 1}, {k: v for k, v in row.items() if k != key}):
+                assert automatic_accept_block("ronghui", changed), key
+                assert evidence("ronghui", changed)["state"] != "ready", key
+
+
+@pytest.mark.parametrize("change", [
+    {"ORDER_TYPE": "小程序"}, {"ORDER_TYPE": "风火递"}, {"ORDER_TYPE": "万邦平台"}, {"STATUS": 1},
+    {"STATUS_OLD": 4}, {"BL_CANCEL": 1}, {"IS_URGENT": 1}, {"PREPARE_SITE_CODE": ""},
+    {"PICKUP_FEE": -1}, {"ERRAND_FEE": False}, {"PICKUP_FEE": None}, {"ERRAND_FEE": "不明"},
+    {"ERRAND_FEE": float("inf")}, {"PICKUP_FEE": float("nan")}, {"FREIGHT": 3}, {"SUM_FEE": None},
+    {"PICKUP_DISTANCE_FEE": 10}, {"TO_PAYMENT": 1}, {"PAY_TYPE": "到付"}, {"COD_AMOUNT": 1},
+    {"REMARK": "加收搬运费"}, {"MESSAGE": "请协商价格"}, {"OTHER": [{"PICKUP_FEE": 6}]},
+    {"EXTRA_FEE": None}, {"SERVE_FEE": ""}, {"IS_URGENT": False},
+])
+def test_ronghui_pickup_keeps_manual_review_for_ambiguous_or_additional_charges(change):
+    from shared.automatic_pickups import evidence
+    from shared.original_page_actions import automatic_accept_block
+
+    row = {**_pending_ronghui_pickup(), **change}
+    assert automatic_accept_block("ronghui", row)
+    assert evidence("ronghui", row)["state"] != "ready"
+
+
+@pytest.mark.parametrize("case", [
+    "accepted", "changed_site", "blacklisted", "unknown", "query_failed", "surcharge", "bad_readback",
+])
+def test_ronghui_pickup_checks_site_before_claim_and_only_writes_acceptance(monkeypatch, case):
+    from unittest.mock import Mock
+    from agent.tms_runtime.scripts import original_page_processing as page
+
+    row = _pending_ronghui_pickup()
+    if case == "changed_site":
+        row["PREPARE_SITE_CODE"] = "OTHER"
+    if case == "surcharge":
+        row["SERVE_FEE"] = 2
+    after = {**row, "STATUS": 1, "STATUS_TEXT": "待揽收"}
+    if case == "bad_readback":
+        after["PREPARE_SITE_CODE"] = "OTHER"
+    monkeypatch.setattr(page, "_user_info", lambda _: {"loginSiteName": "测试站", "loginSiteCode": "S1", "loginEmpName": "测试员"})
+    monkeypatch.setattr(page.base, "_resolve_ronghui_page_context", lambda *_: {})
+    monkeypatch.setattr(page, "_order_row", Mock(side_effect=[row, after]))
+    monkeypatch.setattr(page, "_page_now", lambda: "2026-01-01 10:05:00")
+    find = Mock(return_value={"blacklisted": [{"SITE_CODE": "S1"}], "unknown": {"rows": []}}.get(case, []))
+    if case == "query_failed":
+        find.side_effect = page.base.CustomerServiceProblemError("SOURCE_QUERY_FAILED", "查询失败")
+    monkeypatch.setattr(page, "_find", find)
+    reserve, save = Mock(), Mock(return_value={"success": True})
+    monkeypatch.setattr(page, "_save", save)
+    item = {"external_id": row["TX_LOGISTIC_ID"]}
+
+    if case == "accepted":
+        assert page._order_accept(None, item, {"automatic": True}, before_send=reserve)["verified"]
+    else:
+        with pytest.raises(page.ProcessingError) as caught:
+            page._order_accept(None, item, {"automatic": True}, before_send=reserve)
+        assert caught.value.code == ("WRITE_OUTCOME_UNKNOWN" if case == "bad_readback" else "REPLY_RULE_REJECTED")
+    if case in {"changed_site", "surcharge"}:
+        find.assert_not_called()
+    else:
+        find.assert_called_once_with(None, {}, "FIND_TAB_PICKUP_BLACKLIST",
+                                     {"SITE_CODE": "S1", "IS_DEL": 0, "START_DATE1": "2026-01-01 10:05:00"},
+                                     include_total=True)
+    if case in {"accepted", "bad_readback"}:
+        reserve.assert_called_once_with(row)
+        save.assert_called_once()
+        assert save.call_args.args[2] == [("TAB_UNITE_ORDERS_UPT", [{
+            "TX_LOGISTIC_ID": row["TX_LOGISTIC_ID"], "STATUS": 1, "MODIFY_SITE": "测试站",
+            "MODIFY_DATE": "2026-01-01 10:05:00", "MODIFIER": "测试员",
+        }])]
+    else:
+        reserve.assert_not_called()
+        save.assert_not_called()
