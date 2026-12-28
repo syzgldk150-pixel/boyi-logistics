@@ -1,26 +1,26 @@
-"""Signed, super-admin-only management of the station's C-Lodop destination."""
+"""Signed, super-admin-only management of the station's native label printer."""
 
 from threading import Lock
 from time import monotonic
 
+from agent import driver_native_print as delivery
 from agent.driver_printer_settings import read_settings, save_settings
-from agent.tms_runtime import driver_delivery as delivery
 from shared.async_work import drain_thread
 from shared.driver_dispatch import DriverError, check
 from shared.driver_printer import validate_request
 
 
-# A burst of administrative probes must not start a fleet of browser processes.
+# Keep administrative probes and test slips single-file.
 # Driver print jobs have their own single consumer and never wait for this lock.
-_browser = Lock()
+_admin_lock = Lock()
 
 
 def _exclusive(work, *args):
-    check(_browser.acquire(blocking=False), "门店打印检测或测试正在进行，请稍后再试")
+    check(_admin_lock.acquire(blocking=False), "门店打印检测或测试正在进行，请稍后再试")
     try:
         return work(*args)
     finally:
-        _browser.release()
+        _admin_lock.release()
 
 
 def _write(action, data, latest_start):
@@ -29,7 +29,7 @@ def _write(action, data, latest_start):
     host, printer = data["host"], data["printer"]
     try:
         if action == "printer-test":
-            return _exclusive(delivery.test_printer, host, printer)
+            return _exclusive(delivery.test_printer, host, printer, data["requestId"].replace("-", ""))
         check(read_settings()["revision"] == data["revision"], "打印设置已被修改，请重新读取后再保存")
         names = _exclusive(delivery.printer_names, host)
         check(names.count(printer) == 1, "没有找到唯一匹配的打印机，请重新检测并选择")
@@ -55,7 +55,7 @@ async def manage(invocations, actor_id, action, data):
 
     # Bind the signed administrator and browser request to the exact target. The same
     # click gets its original receipt, even after a timeout or a service handover.
-    # Leave room for browser startup, C-Lodop and the acknowledgement within the HTTP budget.
+    # Leave room for the station acknowledgement within the HTTP budget.
     latest_start = monotonic() + 4
     logged = await invocations.call_business(
         operation="driver-" + action,

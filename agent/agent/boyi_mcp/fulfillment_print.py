@@ -107,13 +107,12 @@ def _send(db, job, device, deadline):
             row = current(cur, number, job["revision"], job["driver_id"])
             _check_row(row, number, "sending")
             check(row["total"] == job["total"])
+        calls = office.delivery_calls(page["html"], label, number)
     except Exception:
         return printing._blocked()
 
-    def draw(browser):
-        return office.delivery_calls(browser, page["html"], label, number)
-
-    return printing.queue_first_copy(profile, number, device, deadline, draw)
+    return printing.queue_first_copy(profile, number, device, deadline, calls,
+                                     driver_job=driver_worker.invocation_id("print", job).hex)
 
 
 @scheduled("driver_job")

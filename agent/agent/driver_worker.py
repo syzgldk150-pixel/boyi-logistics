@@ -1,6 +1,7 @@
 """Single-consumer delivery jobs. Commit intent before work. Never replay an uncertain write."""
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import time
@@ -146,15 +147,29 @@ async def run_once(db, invocations, kind):
     return True
 
 
+def invocation_id(kind, job):
+    return uuid.uuid5(uuid.NAMESPACE_URL, "driver/" + kind + "/" + str(job["id"]))
+
+
 async def execute_reserved(db, invocations, kind, job, *, strict_release=False):
     """Run a committed sending job under the caller's release admission."""
     read_performance.count("driver_print_claimed" if kind == "print" else "driver_sign_claimed")
     no = job["tracking_number"]
+    request_id = invocation_id(kind, job)
+
+    def accepted():
+        # Keep the busy state (no reprints) while exposing the Windows receipt
+        # through the existing printReason projection, before the TMS roundtrip.
+        with db() as cur:
+            cur.execute(
+                "UPDATE driver_print_jobs SET reason=%s WHERE id=%s AND state='sending'",
+                ("打印机已接收，正在核对融辉打印次数", job["id"]),
+            )
 
     async def execute():
         try:
             if kind == "print":
-                return await asyncio.to_thread(tms.print_one, no)
+                return await asyncio.to_thread(tms.print_one, no, job=request_id.hex, accepted=accepted)
             if job["state"] == "verify":
                 return await asyncio.to_thread(tms.verify, no, bool(job["receipt_image"]))
             if strict_release:
@@ -173,7 +188,7 @@ async def execute_reserved(db, invocations, kind, job, *, strict_release=False):
         else:
             recorded = await invocations.call_business(
                 operation="driver-" + kind,
-                request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, "driver/" + kind + "/" + str(job["id"]))),
+                request_id=str(request_id),
                 actor_id="driver:" + str(job["driver_id"]),
                 source="console",
                 arguments={"tracking_number": no, "task": str(job["id"])},
@@ -320,6 +335,21 @@ def enrich(db):
     _sync_signs(db, jobs)
     if bound:
         _sync_problems(db, jobs)
+
+
+def wake_print(scheduler, held):
+    """Advance only the normal, single-instance job. A notification never carries work."""
+    from apscheduler.schedulers.base import STATE_RUNNING
+
+    if held or scheduler is None or scheduler.state != STATE_RUNNING:
+        return False
+    job = scheduler.get_job("driver.print")
+    if job is None or job.next_run_time is None:
+        return False
+    now = dt.datetime.now(dt.timezone.utc)
+    if job.next_run_time > now:
+        job.modify(next_run_time=now)
+    return True
 
 
 def install(scheduler, factory, invocations, finance, arrivals_reader, hold, *, poll_factory):

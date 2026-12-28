@@ -1,4 +1,4 @@
-"""Read Ronghui's delivery copy and restrict printing to the office's existing C-Lodop."""
+"""Ronghui driver delivery checks and the verified native station copy."""
 
 import datetime as dt
 import io
@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from urllib.parse import unquote_plus, urlparse
 
+from agent import driver_native_print as native
 from agent.tms_runtime import platform_waybill_print as labels
 from agent.tms_runtime.scripts import query_waybill_detail as detail
 from agent.tms_runtime.scripts import ronghui_tms_tracking as tracking
@@ -34,7 +35,7 @@ from shared.driver_dispatch import (
     read_proof_codes,
     receipt_code,
 )
-from shared.driver_printer import DEFAULT_PRINTER, default_printer, validate_host, validate_printer
+from shared.driver_printer import DEFAULT_PRINTER, validate_host, validate_printer
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 from shared.ronghui_customer_problem_fields import normalize_problem_rows
 
@@ -276,39 +277,6 @@ def browser(*, timeout=15000):
             app.close()
 
 
-def delivery_calls(app, html, row, no):
-    # The authenticated document is never loaded into the printer browser. In an offline
-    # context run only the reviewed, fingerprinted printQS drawing function.
-    labels.ronghui_print_code(html)
-    script = labels._segment(html, "function printQS(", "function printKH(")
-    check(digest(script) == COPY_HASH, "融辉签收联模板已变化，需核对")
-    data = labels.ronghui_label_data(row, dt.datetime.now(ZONE))
-    check(data["BILL_CODE"] == no, "打印单号不符")
-    page = app.new_page()
-    try:
-        page.context.set_offline(True)
-        calls = page.evaluate(
-            """d=>{const mini={get:()=>({getValue:()=>'0'})};
-          const calls=[['PRINT_INITA',['0mm','0mm','80mm','100mm','print']],
-                       ['SET_PRINT_PAGESIZE',[0,'75mm','90mm','CreateCustomPage']]];
-          """
-            + script
-            + """
-          printQS(d,'签收联',new Proxy({},{get:(_,name)=>(...args)=>calls.push([name,args])}));
-          calls.push(['SET_PREVIEW_WINDOW',[1,2,0,550,800,'']]);return calls;}""",
-            data,
-        )
-    finally:
-        page.context.close()
-    labels._check_calls(calls)
-    check(
-        any(k == "ADD_PRINT_TEXT" and args[-1] == "签收联" for k, args in calls)
-        and any(k == "ADD_PRINT_BARCODE" and args[-1] == no for k, args in calls),
-        "未核实签收联或主单条码",
-    )
-    return calls
-
-
 _PRINTER_NAMES = r"""l=>{
   const count=l.GET_PRINTER_COUNT();
   if(!['number','string'].includes(typeof count)||!/^\d{1,4}$/.test(String(count))||Number(count)>1024)return null;
@@ -363,27 +331,9 @@ def _office_page(app, host):
 _OFFLINE = "未能连接门店打印服务，请检查电脑地址、C-Lodop 和 8000 端口"
 
 
-def printer_names(host):
-    host = validate_host(host)
-    try:
-        with browser(timeout=5000) as app, _office_page(app, host) as page:
-            names = page.evaluate(f"()=>({_PRINTER_NAMES})(getCLodop())")
-    except Exception:
-        raise DriverError(_OFFLINE) from None
-    check(isinstance(names, list), "门店打印机列表读取失败，请检查 C-Lodop")
-    return [validate_printer(name) for name in names]
-
-
-def _target(host, printer):
-    check(host, "门店打印服务未配置")
-    return validate_host(host), validate_printer(printer)
-
-
-def spool(app, calls, *, host=None, printer=None, wait_ms=15000):
-    if host is None and printer is None:
-        config = default_printer()
-        host, printer = config["host"], config["printer"]
-    host, printer = _target(host, printer)
+def spool_customer(app, calls, *, host, printer, wait_ms=15000):
+    """Only for MCP customer copies. Driver receipts never fall back to this path."""
+    host, printer = validate_host(host), validate_printer(printer)
     issued = False
     try:
         with _office_page(app, host) as page:
@@ -419,44 +369,57 @@ def spool(app, calls, *, host=None, printer=None, wait_ms=15000):
         raise DriverError(_OFFLINE) from None
 
 
-def test_printer(host, printer):
-    """One local test slip. No waybill, TMS session or print-counter mutation."""
-    host, printer = _target(host, printer)
+def delivery_calls(html, row, no):
+    # Extract only the reviewed function. No page, credentials or executable script
+    # crosses the station boundary. Changes to either the code or its art stop the job.
+    labels.ronghui_print_code(html)
+    script = labels._segment(html, "function printQS(", "function printKH(")
+    check(digest(script) == COPY_HASH, "融辉签收联模板已变化，需核对")
+    data = labels.ronghui_label_data(row, dt.datetime.now(ZONE))
+    check(data["BILL_CODE"] == no, "打印单号不符")
     calls = [
-        ["PRINT_INITA", ["0mm", "0mm", "80mm", "100mm", "博益派送打印测试"]],
+        ["PRINT_INITA", ["0mm", "0mm", "80mm", "100mm", "print"]],
         ["SET_PRINT_PAGESIZE", [0, "75mm", "90mm", "CreateCustomPage"]],
-        ["ADD_PRINT_TEXT", ["9mm", "6mm", "63mm", "9mm", "博益派送 · 门店打印测试"]],
-        ["SET_PRINT_STYLEA", [0, "FontSize", 13]],
-        ["ADD_PRINT_TEXT", ["23mm", "6mm", "63mm", "12mm", "测试页，不用于签收"]],
-        ["ADD_PRINT_LINE", ["40mm", "6mm", "40mm", "68mm", 0, 1]],
+        *native.draw_verified(script, data),
+        ["SET_PREVIEW_WINDOW", [1, 2, 0, 550, 800, ""]],
     ]
-    with browser(timeout=5000) as app:
-        if spool(app, calls, host=host, printer=printer, wait_ms=8000):
-            return {"state": "queued", "reason": "打印机已接收测试页，请检查出纸"}
-    return {"state": "unknown", "reason": "未收到测试页打印确认，请先检查出纸，切勿重复打印"}
+    labels._check_calls(calls)
+    check(
+        any(k == "ADD_PRINT_TEXT" and args[-1] == "签收联" for k, args in calls)
+        and [args[-1] for k, args in calls if k == "ADD_PRINT_BARCODE"] == [no],
+        "未核实签收联或主单条码",
+    )
+    return calls
 
 
-def print_one(no, *, host=None, printer=None):
-    if host is None and printer is None:
-        from agent.driver_printer_settings import read_settings
+def print_one(no, *, job, accepted):
+    from agent.driver_printer_settings import read_settings
 
-        config = read_settings()
-        host, printer = config["host"], config["printer"]
-    host, printer = _target(host, printer)
-    s, profile = session()
-    facts = query(s, no)
-    check(not facts.get("abnormal_sign"), "融辉已有异常签收，请办公室核实，未打印")
-    check(facts["signed"] is False and not facts["hold"], "已签收或尚未放货，未打印")
-    page = labels._ronghui_print_page(s, 12)
-    row = labels._ronghui_row(s, page, no, 12)
-    with browser() as app:
-        if not spool(app, delivery_calls(app, page["html"], row, no), host=host, printer=printer):
-            return {"state": "unknown", "reason": "未收到打印确认，请检查出纸", "verified": False}
+    config = read_settings()
+    host, printer = validate_host(config["host"]), validate_printer(config["printer"])
+    s, _ = session()
     try:
-        recorded = labels.ronghui_record_print(profile, no, timeout_sec=12).get("verified") is True
-    except Exception:
-        recorded = False
-    return {"state": "queued", "reason": "" if recorded else "打印机已接收，融辉打印次数待核", "verified": recorded}
+        facts = query(s, no)
+        check(not facts.get("abnormal_sign"), "融辉已有异常签收，请办公室核实，未打印")
+        check(facts["signed"] is False and not facts["hold"], "已签收或尚未放货，未打印")
+        page = labels._ronghui_print_page(s, 12)
+        row = labels._ronghui_row(s, page, no, 12)
+        calls = delivery_calls(page["html"], row, no)
+        if not native.spool(host, printer, calls, job):
+            return {"state": "unknown", "reason": "未收到打印确认，请检查出纸", "verified": False}
+        # The Windows queue has accepted this document. No subsequent failure
+        # (including a counter read-back failure) is a reason to spool it again.
+        try:
+            accepted()
+        except Exception:
+            pass  # A progress update must not prevent the independent counter check.
+        try:
+            recorded = labels.record_on_print_page(s, page, no, timeout_sec=12).get("verified") is True
+        except Exception:
+            recorded = False
+        return {"state": "queued", "reason": "" if recorded else "打印机已接收，融辉打印次数待核", "verified": recorded}
+    finally:
+        s.close()
 
 
 def _has_picture(s, no, kind, expected=None):

@@ -41,32 +41,31 @@ def office(monkeypatch):
         assert not app.contexts
 
 
-def test_detect_and_one_fixed_test_page(office):
-    options, calls = office
-    assert tms.printer_names(HOST) == options["names"]
-    assert calls == []
-    assert tms.test_printer(HOST, QUEUE)["state"] == "queued"
+def customer():
+    with tms.browser() as app:
+        return tms.spool_customer(app, [["ADD_PRINT_TEXT", ["客户联"]]], host=HOST, printer=QUEUE)
+
+
+def test_mcp_customer_copy_still_selects_exactly_one_queue(office):
+    _, calls = office
+    assert customer()
     assert calls[-2:] == [["select", 1], ["print"]]
-    assert [c[0] for c in calls].count("print") == 1
-    assert any(c[0] == "ADD_PRINT_TEXT" and "测试页" in c[-1] for c in calls)
-    assert not any("BARCODE" in c[0] for c in calls)
 
 
 def test_invalid_queues_or_rejected_selection_do_not_print(office):
     options, calls = office
     for names in ([QUEUE + " (副本)"], [QUEUE, QUEUE], [], [QUEUE.upper()]):
         options.update(names=names)
-        assert tms.printer_names(HOST) == names
         with pytest.raises(DriverError, match="未打印"):
-            tms.test_printer(HOST, QUEUE)
+            customer()
     options.update(names=[QUEUE, "其他"])
     for rejected in (False, None, 0, "false"):
         options.update(select=rejected)
         with pytest.raises(DriverError, match="未打印"):
-            tms.test_printer(HOST, QUEUE)
+            customer()
     options.update(select=True, chosen="其他")
     with pytest.raises(DriverError, match="未打印") as exc:
-        tms.test_printer(HOST, QUEUE)
+        customer()
     assert QUEUE not in str(exc.value)
     assert ["print"] not in calls
 
@@ -76,23 +75,8 @@ def test_failure_after_submit_is_unknown_and_never_retried(office):
     for error in (True, False):
         options.update(error=error, response=False)
         calls.clear()
-        assert tms.test_printer(HOST, QUEUE)["state"] == "unknown"
+        assert customer() is False
         assert calls.count(["print"]) == 1
-
-
-def test_bad_settings_never_launch_a_browser_or_use_default_queue(monkeypatch):
-    monkeypatch.setenv("BOYI_DRIVER_PRINT_HOST", HOST)
-    monkeypatch.setattr(tms, "browser", lambda **kw: pytest.fail("invalid address reached browser"))
-    monkeypatch.setattr(tms, "session", lambda: pytest.fail("invalid settings reached TMS"))
-    for host in ["127.0.0.1", "100.128.0.1", "100.64.0.1:80", "localhost", "http://100.64.0.1", ""]:
-        with pytest.raises(DriverError):
-            tms.printer_names(host)
-        with pytest.raises(DriverError):
-            tms.test_printer(host, QUEUE)
-    with pytest.raises(DriverError):
-        tms.print_one("SYNTHETIC", host=HOST)
-    with pytest.raises(DriverError):
-        tms.print_one("SYNTHETIC", printer=QUEUE)
 
 
 def test_service_redirect_is_not_followed(monkeypatch):
@@ -105,32 +89,8 @@ def test_service_redirect_is_not_followed(monkeypatch):
 
     monkeypatch.setattr(pw.Route, "fetch", redirect)
     with pytest.raises(DriverError, match="门店打印服务"):
-        tms.printer_names(HOST)
+        customer()
     assert len(seen) == 1
     url, options = seen[0]
     assert url == f"http://{HOST}:8000/CLodopfuncs.js"
     assert options["max_redirects"] == options["max_retries"] == 0
-
-
-def test_real_slip_uses_current_settings_and_only_records_confirmed_prints(monkeypatch, office):
-    from agent import driver_printer_settings as settings
-
-    options, calls = office
-    monkeypatch.setenv("BOYI_DRIVER_PRINT_HOST", "100.64.0.3")
-    monkeypatch.setattr(settings, "read_settings", lambda: {"host": HOST, "printer": QUEUE})
-    monkeypatch.setattr(tms, "session", lambda: ("fake", "test"))
-    monkeypatch.setattr(tms, "query", lambda *_: {"signed": False, "hold": False})
-    monkeypatch.setattr(tms.labels, "_ronghui_print_page", lambda *_: {"html": "example"})
-    monkeypatch.setattr(tms.labels, "_ronghui_row", lambda *_: {})
-    monkeypatch.setattr(tms, "delivery_calls", lambda *_: [["ADD_PRINT_TEXT", ["模拟签收联"]]])
-    record = Mock(return_value={"verified": True})
-    monkeypatch.setattr(tms.labels, "ronghui_record_print", record)
-    assert tms.print_one("SYNTHETIC")["state"] == "queued"
-    assert calls == [["ADD_PRINT_TEXT", "模拟签收联"], ["select", 1], ["print"]]
-    options.update(error=True)
-    assert tms.print_one("SYNTHETIC")["state"] == "unknown"
-    record.assert_called_once_with("test", "SYNTHETIC", timeout_sec=12)
-    monkeypatch.setattr(settings, "read_settings", lambda: {"host": "", "printer": QUEUE})
-    with pytest.raises(DriverError, match="未配置"):
-        tms.print_one("SYNTHETIC")
-    assert calls.count(["print"]) == 2

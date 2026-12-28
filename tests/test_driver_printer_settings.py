@@ -115,7 +115,7 @@ def test_agent_deduplicates_both_writes_and_rejects_drift():
         assert first == duplicate and first["state"] == "queued"
         with pytest.raises(OrchestrationError):
             await request("test", dict(test, printer="办公用"))
-        printer.delivery.test_printer.assert_called_once_with(HOST, NAME)
+        printer.delivery.test_printer.assert_called_once_with(HOST, NAME, uuid.UUID(test["requestId"]).hex)
         assert not runtime.release_counts()
         assert len(runtime.repository.rows) == 2
         assert {row["actor_id"] for row in runtime.repository.rows.values()} == {"7"}
@@ -146,8 +146,8 @@ def test_queue_disappearing_between_detect_and_save(names):
     assert not store.SETTINGS.exists()
 
 
-def test_browser_probes_are_bounded_and_expired_print_never_starts():
-    with printer._browser:
+def test_station_probes_are_bounded_and_expired_print_never_starts():
+    with printer._admin_lock:
         with pytest.raises(DriverError, match="正在进行"):
             asyncio.run(printer.manage(lifecycle(), "7", "printer-detect", {"host": HOST}))
     printer.delivery.printer_names.assert_not_called()

@@ -132,11 +132,21 @@ class _Session:
     def __init__(self, counts):
         self.counts, self.saved = list(counts), []
 
-    def post(self, url, *, params=None, data=None, files=None, headers=None, timeout=None):
+    def post(self, url, *, params=None, data=None, files=None, headers=None, timeout=None, allow_redirects=True):
         if url == printing.RONGHUI_SAVE_TABLES_URL:
+            assert not allow_redirects
             self.saved.append(files["params"][1])
             return _Response({"success": True})
         return _Response([{"BILL_CODE": data["BILL_CODE"], "PRINT_NUM": self.counts.pop(0)}])
+
+
+@pytest.mark.parametrize("before", [None, -1, False, "0"])
+def test_driver_never_invents_a_print_count(monkeypatch, before):
+    session = _Session([before])
+    monkeypatch.setattr(printing, "_ronghui_headers", lambda page: {})
+    with pytest.raises(printing.PlatformPrintError):
+        printing.record_on_print_page(session, {}, "TEST00000001", timeout_sec=5)
+    assert session.saved == []
 
 
 @pytest.mark.parametrize("after, verified", [(2, True), (1, False)])

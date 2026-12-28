@@ -504,21 +504,25 @@ def ronghui_record_print(session_profile: str, waybill_no: str, *, timeout_sec: 
     session = _ronghui_session(session_profile)
     page = _ronghui_print_page(session, timeout_sec)
     ronghui_print_code(page["html"])
+    return record_on_print_page(session, page, waybill_no, timeout_sec=timeout_sec,
+                                first_print_only=first_print_only)
+
+
+def record_on_print_page(session: Any, page: dict[str, str], waybill_no: str, *, timeout_sec: int,
+                         first_print_only: bool = False) -> dict[str, Any]:
+    """Use the verified page from this job, but always re-read both counter values."""
     before = _ronghui_row(session, page, waybill_no, timeout_sec).get("PRINT_NUM")
     if first_print_only and (type(before) is not int or before != 0):
         raise PlatformPrintError("PLATFORM_PRINT_COUNT_CHANGED", "打印后无法确认融辉次数仍为零，未写入打印记录。")
-    if before is None:
-        before = 0
-    if isinstance(before, bool) or not isinstance(before, int):
+    if type(before) is not int or before < 0:
         raise PlatformPrintError("PLATFORM_PRINT_DATA_INVALID", "融辉打印次数格式无效，未记录打印。")
     row = ronghui_print_count_row(waybill_no, _read_user_info(session), dt.datetime.now(CHINA_TZ))
     params = json.dumps([{"beforeAction": None, "operationKey": RONGHUI_PRINT_COUNT_KEY, "afterAction": None,
                           "idFields": [], "data": [row]}], ensure_ascii=False, separators=(",", ":"))
     headers = _ronghui_headers(page)
     # Do not follow a redirect that might repeat the write after the queue accepted a copy.
-    options = {"allow_redirects": False} if first_print_only else {}
     response = session.post(RONGHUI_SAVE_TABLES_URL, files={"params": (None, params)},
-                            headers=headers, timeout=timeout_sec, **options)
+                            headers=headers, timeout=timeout_sec, allow_redirects=False)
     response.raise_for_status()
     try:
         ack = response.json() if response.content else {}
@@ -531,7 +535,7 @@ def ronghui_record_print(session_profile: str, waybill_no: str, *, timeout_sec: 
         verified = submitted and type(after) is int and after == 1
     else:
         submitted = bool(success)
-        verified = isinstance(after, int) and not isinstance(after, bool) and after == before + 1
+        verified = response.status_code == 200 and type(after) is int and after == before + 1
     return {"platform": "ronghui", "waybill_no": waybill_no, "submitted": submitted,
             "verified": verified, "print_count": after,
             "message": f"融辉打印次数已记录（第 {after} 次）。" if verified else

@@ -69,7 +69,7 @@ def station(monkeypatch):
                             log=Mock(return_value={**_TARGET, "submitted": True, "verified": True, "print_count": 1}))
     monkeypatch.setattr(driver_printer_settings, "read_settings", lambda: dict(device))
     monkeypatch.setattr(office, "browser", state.browser)
-    monkeypatch.setattr(office, "spool", state.spool)
+    monkeypatch.setattr(office, "spool_customer", state.spool)
     monkeypatch.setattr(labels, "_session_profile", lambda platform, account: "mock-profile")
     monkeypatch.setattr(labels, "ronghui_label", state.fetch)
     monkeypatch.setattr(labels, "ronghui_record_print", state.log)

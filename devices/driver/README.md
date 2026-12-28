@@ -1,6 +1,6 @@
 # 博益派送 Android 2.4.5
 
-供邵阳大祥S站内部派送使用。手机从博益后台接单和打印，办公室使用现有 Console 的「运单业务 → 司机派送」。门店沿用共享电脑和 C-Lodop，司机端签收联发往后台指定的打印机，无需安装 Windows 助手。手机可以走移动网络，不持有融辉凭据。0.1 的离线助手目录已退出当前版本。
+供邵阳大祥S站内部派送使用。手机从博益后台接单和打印，办公室使用现有 Console 的「运单业务 → 司机派送」。门店 Windows 电脑运行签收联打印程序，将融辉原版签收联用 TSPL 发至后台指定的佳博 GP-1334D。手机可以走移动网络，不持有融辉凭据。0.1 的离线助手目录已退出当前版本。
 
 界面设计、交互和验收遵循[博益派送 Android 设计规范](DESIGN.md)，采用 Material 3 自适应布局并沿用博益品牌。
 
@@ -19,7 +19,17 @@
 
 ### 选择签收联打印机
 
-1. 超级管理员打开「运单业务 → 司机派送 → 派送设置 → 门店打印」。页面自动读取门店电脑上的打印机，当前默认项带标记。无需填写电脑地址、端口或共享路径。
+使用已校准的 75 × 90 mm 标签纸、Windows 黑体和 Gprinter GP-1334D 300 dpi RAW 队列。确认本机已登录 Tailscale，并装好 Python 3.12 和 PowerShell 7。在共享打印机的登录账号下，从仓库根目录运行[安装脚本](native_print/install.ps1)，将参数换成实际 Agent 的 Tailscale IPv4 地址。
+
+```powershell
+pwsh -NoProfile -File .\devices\driver\native_print\install.ps1 -AgentAddress 100.107.181.3
+```
+
+程序安装在当前用户的 `%LOCALAPPDATA%\BoyiDriverPrint`，登录启动项为 `BoyiDriverPrint.lnk`。只监听本机 Tailscale 地址的 TCP 18134，只接受指定 Agent 的连接。门店需保持登录和联网。程序只记录任务标识和有效期，不保存运单、图像或原始指令。更新时先确认没有在途任务，退出本程序再运行脚本。回退时用原版脚本恢复匹配版本，保留本地防重记录。门店端独立安装，核心发布不分发，司机无需升级 APK。
+
+手机打印成功入库后唤起原有打印任务。Agent 从本单融辉页面核验模板指纹，用 `/usr/bin/node` 执行已审核的 printQS，向门店发送绘制操作。程序校验版式、条码和二维码，生成一张 300 dpi 单色原生位图。Windows 返回队列接收后才登记和回读融辉次数。回执缺失不自动重发，次数待核也不要据此补打。客户联继续使用原有 C-Lodop。
+
+1. 超级管理员打开「运单业务 → 司机派送 → 派送设置 → 门店打印」。页面仅列出门店程序检测到的 GP-1334D 300 dpi RAW 队列，当前默认项带标记。无需填写电脑地址、端口或共享路径。
 2. 选中一台打印机，点「设为默认」。后台按完整队列名重新核对。重名时不可选择，原默认不可用时不会自动切换。若列表读取失败，确认门店电脑已开机后重新获取。
 3. 点「打印测试页」会向当前选中的队列发一张测试页。测试不包含运单，不登录融辉，也不增加运单打印次数。提示已接收后到打印机核对出纸。若结果不明，先检查出纸和队列，后台不会重发。
 4. 保存成功后，后续司机签收联打印读取新设置。测试或切换选项不会改变已保存配置。寄件、自动签收和导航设置保持独立。以前打印失败的任务不会自动补打，确认未出纸后在「已接单」重新打印。
@@ -171,7 +181,7 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass -File .\devices\driver\publish_updat
 ## 发布与验收
 
 - 按仓库发布流程备份、依次应用仓库最新迁移（含 126、127 和 131 至 137）、更新两份服务依赖及 Nginx 配置、同步 Agent 和 Console。未发布时只能使用手机练习模式。后台页面为 `/dispatch/drivers`，手机固定使用 `https://boyi.homes/api/driver/v1/`，外部请求不能指定打印地址或接入后台管理会话。
-- Agent 需可用的 Chromium 与 Playwright。仅允许受信服务访问门店 C-Lodop 的 8000 端口。未在「门店打印」中保存过设置时，地址来自 `BOYI_DRIVER_PRINT_HOST`。始终按完整队列名唯一匹配。缺失、重名或选择失败时停止打印，不转到系统默认打印机。模板为融辉「主面单打印 → 签收联」原版 printQS，绘制代码变更时停止打印，禁止改用客户联。
+- 照片签收仍需 Chromium 与 Playwright。司机签收联只走门店原生打印程序，无法连接时不切换到 C-Lodop。未在「门店打印」中保存过设置时，地址来自 `BOYI_DRIVER_PRINT_HOST`。始终按完整队列名唯一匹配。缺失、重名或选择失败时停止打印，不转到系统默认打印机。模板为融辉「主面单打印 → 签收联」原版 printQS，绘制代码变更时停止打印，禁止改用客户联。
 - 在高德开放平台原应用下添加服务平台为「Web 服务」的 Key。ECS 上通过受控配置在 `/home/boyce/agent/.env` 设置 `AMAP_WEB_SERVICE_KEY`，按发布流程让 Agent 和 Console 两项服务都重新加载。Agent 定时定位地址，Console 负责待派补充定位和驾车距离排序。无需改动调度页和寄件页的 `AMAP_API_KEY`，也无需重新打包手机。禁止把真实密钥放入仓库、APK 或日志。缺少授权时仍可手动调序和查地址。只将地址或坐标送高德。多义位置由办公室校正高德坐标。条码未读清时后台按需调用已配置的 OCR，仅发送单号区域，人工认单不会自动提交。
 - 司机资料与照片仅供授权人员查看，受限访问数据库及备份。手机凭据、清单和待传照片用 Android Keystore 的 AES-GCM 加密，账号密码不保存。恢复旧程序时保留派送表和照片，先停用自动签收并核对所有在途请求。
 - Android 10 以上，包名 `cn.boyi.driver`，试用 APK 采用本机 Android 调试签名，关闭调试。正式发行需持续管理签名密钥。实机验收要检查旧版覆盖安装、相机、系统拨号、截图选择与取消、断网重启、语音、高德跳转、门店单票和多票出纸、融辉普通单及回单的逐项回查。
@@ -185,7 +195,7 @@ javac -d .task_tmp/driver-native devices/driver/app/src/main/java/cn/boyi/driver
 java -cp .task_tmp/driver-native cn.boyi.driver.DriverRouteTest
 javac -d .task_tmp/driver-native devices/driver/app/src/main/java/cn/boyi/driver/UpdatePackage.java devices/driver/tests/native/UpdatePackageTest.java
 java -cp .task_tmp/driver-native cn.boyi.driver.UpdatePackageTest
-PYTHONPATH=.:agent:console/tests python -m pytest console/tests/test_driver_updates.py tests/test_driver_printer_settings.py tests/test_driver_printer_spool.py console/tests/test_driver_printer_browser.py
+PYTHONPATH=.:agent:console/tests python -m pytest console/tests/test_driver_updates.py tests/test_driver_printer_settings.py tests/test_driver_native_print.py tests/test_driver_polling.py tests/test_driver_printer_spool.py console/tests/test_driver_printer_browser.py
 PYTHONPATH=.:agent:console/tests python -m pytest tests/test_driver_maps.py tests/test_driver_trip.py console/tests/test_driver_route.py
 PYTHONPATH=.:agent:console/tests python -m pytest tests/test_driver_dispatch.py tests/test_driver_problem.py tests/test_driver_monthly.py console/tests/test_driver_delivery.py console/tests/test_driver_handover_browser.py console/tests/test_driver_claims_browser.py
 ```

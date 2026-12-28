@@ -794,10 +794,15 @@ def test_flow(db, monkeypatch):
         async def call_business(self, **params):
             return {"result": await params["handler"]()}
 
-    def send(no):
+    def send(no, *, job, accepted):
+        assert len(job) == 32
         output.append(no)
         if no == PART:
             raise TimeoutError()
+        accepted()
+        with transaction(db) as c:
+            row = next(r for r in dashboard(c)["rows"] if r["no"] == no)
+            assert row["print"] == "sending" and "正在核对" in row["printReason"]
         return dict(state="queued", verified=True)
 
     monkeypatch.setattr(tms, "print_one", send)
@@ -1128,59 +1133,6 @@ def test_sign_and_receipt_require_matching_picture_types(monkeypatch):
     assert pending["state"] == "unknown" and pending["signed"] and pending["received"]
     assert pending["reason"] == "回单要求待核" and not pending["verified"]
     assert tms.verify(NO, True, sign_url=other, receipt_url=sign)["reason"] != "回单要求待核"
-
-
-def test_original_slip_and_office_selection_offline(monkeypatch):
-    pw = pytest.importorskip("playwright.sync_api")
-    with pw.sync_playwright() as runtime:
-        if not Path(runtime.chromium.executable_path).is_file():
-            pytest.skip("Chromium needed for offline rendering")
-        app = runtime.chromium.launch()
-        try:
-            # For this page only, inject a fake office object instead of fetching any network script.
-            original = pw.Page.add_script_tag
-            names = ["HPRT N31C", "大标签打印机", "大标签打印机 (副本)"]
-            selectable = True
-
-            def inject(page, *, url):
-                assert url == "http://100.64.0.1:8000/CLodopfuncs.js"
-                return original(
-                    page,
-                    content="""const printers="""
-                    + json.dumps(names)
-                    + """;
-                const fake={GET_PRINTER_COUNT:()=>printers.length,GET_PRINTER_NAME:i=>printers[i],
-                  SET_PRINTER_INDEX:i=>{window.selected=i;return """ + json.dumps(selectable) + """},
-                  PRINT:()=>{if(window.selected!==1)throw Error('unexpected printer');fake.On_Return(1,true)}};
-                const printer=new Proxy(fake,{get:(t,k)=>k==='VERSION'?'test':t[k]||(()=>{})});
-                function getCLodop(){return printer}""",
-                )
-
-            monkeypatch.setattr(pw.Page, "add_script_tag", inject)
-            monkeypatch.setenv("BOYI_DRIVER_PRINT_HOST", "100.64.0.1")
-            monkeypatch.setattr(tms.labels, "ronghui_print_code", lambda html: None)
-            script = "function printQS(d,title,l){l.ADD_PRINT_TEXT(1,1,10,10,title);l.ADD_PRINT_BARCODE(1,1,10,10,'128A',d.BILL_CODE)}"
-            monkeypatch.setattr(tms, "COPY_HASH", tms.digest(script))
-            row = {"BILL_CODE": NO}
-            html = script + "function printKH(){}"
-            calls = tms.delivery_calls(app, html, row, NO)
-            assert tms.spool(app, calls)
-            selectable = False
-            with pytest.raises(DriverError, match="大标签打印机"):
-                tms.spool(app, calls)
-            selectable = True
-            names.append("大标签打印机")
-            with pytest.raises(DriverError, match="大标签打印机"):
-                tms.spool(app, calls)
-            names[:] = ["HPRT N31C", "大标签打印机 (副本)"]
-            with pytest.raises(DriverError, match="大标签打印机"):
-                tms.spool(app, calls)
-            with pytest.raises(DriverError):
-                tms.delivery_calls(app, html.replace("128A", "128B"), row, NO)
-            with pytest.raises(DriverError):
-                tms.delivery_calls(app, html, row, PART)
-        finally:
-            app.close()
 
 
 def test_all_cargo_fields_cancel_and_assign(db, monkeypatch):

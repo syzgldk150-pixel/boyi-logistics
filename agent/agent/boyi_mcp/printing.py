@@ -7,6 +7,7 @@ outcome into a new request, even across Agent restarts or a printer change.
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from time import monotonic
 
 from agent.boyi_mcp import ToolProblem
@@ -123,21 +124,26 @@ def _send(params, waybill_connection, revision, deadline):
     except Exception:
         return _blocked()
 
-    return queue_first_copy(profile, no, printer, deadline, lambda browser: calls)
+    return queue_first_copy(profile, no, printer, deadline, calls)
 
 
-def queue_first_copy(profile, no, printer, deadline, draw):
+def queue_first_copy(profile, no, printer, deadline, calls, *, driver_job=None):
     """Share the last device check, single spool and count read-back with driver copies."""
+    from agent import driver_native_print
     from agent.tms_runtime import driver_delivery as office
     from agent.tms_runtime import platform_waybill_print as labels
 
     accepted = None
     try:
-        with office.browser(timeout=5000) as browser:
-            calls = draw(browser)
+        context = office.browser(timeout=5000) if driver_job is None else nullcontext()
+        with context as browser:
             if monotonic() >= deadline or _printer(printer["revision"]) != printer:
                 return _blocked()
-            if office.spool(browser, calls, host=printer["host"], printer=printer["printer"]) is not True:
+            if driver_job is None:
+                queued = office.spool_customer(browser, calls, host=printer["host"], printer=printer["printer"])
+            else:
+                queued = driver_native_print.spool(printer["host"], printer["printer"], calls, driver_job)
+            if queued is not True:
                 return _uncertain()
             accepted = True
         log = labels.ronghui_record_print(profile, no, timeout_sec=10, first_print_only=True)

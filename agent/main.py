@@ -2038,6 +2038,15 @@ async def internal_mcp_client_control(request: Request):
     return api_success(await drain_thread(endpoint.client_controls.change, endpoint, int(actor.actor_id), body))
 
 
+@app.post("/internal/v1/driver/print-ready")
+async def driver_print_ready():
+    """Service notification only. The worker checks the committed job and its owner."""
+    from agent.driver_worker import wake_print
+    from agent.scheduler import get_scheduler
+
+    return api_success({"notified": wake_print(get_scheduler(), scheduler_release_hold_requested())})
+
+
 @app.post("/internal/v1/admin/driver-printer/{action}")
 async def internal_driver_printer(action: str, request: Request):
     actor = _require_console_super_admin_request(request)

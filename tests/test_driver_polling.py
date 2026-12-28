@@ -155,3 +155,69 @@ def test_failed_reservation_is_not_a_claim(monkeypatch):
     with pytest.raises(OSError):
         asyncio.run(driver_worker.run_once(None, None, "print"))
     count.assert_not_called()
+
+
+def test_wake_uses_existing_scheduler_and_respects_release_hold(monkeypatch):
+    import main
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from agent import scheduler as runtime
+
+    async def run():
+        scheduler = AsyncIOScheduler()
+        started = asyncio.Event()
+
+        async def observe():
+            started.set()
+
+        job = scheduler.add_job(observe, "interval", seconds=60, id="driver.print", max_instances=1)
+        assert not driver_worker.wake_print(scheduler, False)
+        scheduler.start(paused=True)
+        try:
+            assert not driver_worker.wake_print(scheduler, False)
+            scheduler.resume()
+            assert not driver_worker.wake_print(scheduler, True)
+            job.pause()
+            assert not driver_worker.wake_print(scheduler, False)
+            job.resume()
+            monkeypatch.setattr(runtime, "get_scheduler", lambda: scheduler)
+            monkeypatch.setattr(main, "scheduler_release_hold_requested", lambda: False)
+            assert (await main.driver_print_ready())["data"] == {"notified": True}
+            await asyncio.wait_for(started.wait(), timeout=1)
+            assert scheduler.get_jobs() == [job]
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["success", "timeout", "rollback", "list"])
+def test_notify_after_commit_without_sending_phone_input(monkeypatch, case):
+    from contextlib import contextmanager
+    from console.services import driver_delivery as desk
+
+    events = []
+
+    @contextmanager
+    def connect():
+        yield SimpleNamespace(cursor=lambda: nullcontext(Mock()))
+        if case == "rollback":
+            raise OSError()
+        events.append("commit")
+
+    def notify(method, path, **kwargs):
+        events.append((method, path, kwargs))
+        if case == "timeout":
+            raise TimeoutError()
+
+    app = Mock()
+    app.repository.connect = connect
+    app._agent_request = notify
+    request = SimpleNamespace(command="POST", headers={"Content-Type": "application/json", "Content-Length": "2"})
+    monkeypatch.setattr(desk, "mobile", Mock(return_value={"rows": []}))
+    desk.handle(app, request, desk.PUBLIC + ("list" if case == "list" else "print"), public=True)
+    if case == "rollback":
+        assert not events and app._send_json.call_args.args[1] == 503
+    else:
+        assert app._send_json.call_args.args[1:] == (200, {"rows": []})
+        expected = ("POST", "/internal/v1/driver/print-ready", {"payload": {}, "timeout": 0.4})
+        assert events == (["commit"] if case == "list" else ["commit", expected])

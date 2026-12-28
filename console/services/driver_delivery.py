@@ -1233,6 +1233,13 @@ def handle(app, handler, path, *, public=False):
                 }
             else:
                 raise DriverError("页面不存在")
+        if public and op == "print" and "error" not in result:
+            # Notify only after commit. The 3-second scheduler remains authoritative
+            # if a slot switch or timeout prevents this latency optimization.
+            try:
+                app._agent_request("POST", "/internal/v1/driver/print-ready", payload={}, timeout=0.4)
+            except Exception:
+                pass  # Never turn a committed print into a retryable phone error.
         if public and op == "route":
             # GPS conversion, driving queries and route optimization must not hold the device row lock.
             result = result()

@@ -56,6 +56,7 @@ def device(monkeypatch, station):  # noqa: F811
                      "receipt": True, "receiptCode": "HR000077", "recipient": "不可回显"}
     station.row = {"PRINT_NUM": 0, "TOPAYMENT": "0.00", "GOODS_PAYMENT": 0, "INSURANCE": "0", "BILL_CODE": NO}
     station.log.return_value["waybill_no"] = NO
+    monkeypatch.setattr(office.native, "spool", station.spool)
     monkeypatch.setattr(office, "session", lambda: ("mock-session", "fixture-profile"))
     monkeypatch.setattr(office, "query", Mock(return_value=station.facts))
     monkeypatch.setattr(office, "delivery_calls", Mock(return_value=[["ADD_PRINT_TEXT", ["签收联"]]]))
@@ -164,6 +165,7 @@ def test_targeted_print_and_status_mysql(db, device, mode):  # noqa: F811
     replay = _call(api.PROCESS, **params, print_ref=reference)
     assert replay["status"] == ("unknown" if mode == "lost" else "blocked")
     device.spool.assert_called_once()
+    device.browser.assert_not_called()
     device.log.assert_called_once_with("fixture-profile", NO, timeout_sec=10, first_print_only=True)
     with driver_worker.transaction(db) as cur:
         cur.execute("SELECT actor FROM driver_events WHERE action='mcp_driver_print_request'")
