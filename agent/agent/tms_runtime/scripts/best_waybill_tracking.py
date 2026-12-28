@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
+from time import monotonic
 from typing import Any
 
 import requests
@@ -48,6 +49,12 @@ def _waybill_stub(order: dict[str, Any]) -> dict[str, str]:
     return stub
 
 
+_SITE_PHONE = re.compile(
+    r"(1[3-9][0-9]{9}|0[0-9]{2,3}-?[0-9]{7,8}|[48]00-?[0-9]{3}-?[0-9]{4}|95[0-9]{3,10})"
+    r"(?:-([0-9]{1,6}))?"
+)
+
+
 def _site_phones(site: dict[str, Any]) -> str:
     """V5 网点联系电话 lists internetPhone, phone and salePhone, sometimes sharing one prefix."""
     phones = {}
@@ -55,46 +62,99 @@ def _site_phones(site: dict[str, Any]) -> str:
         value = site.get(key)
         if not isinstance(value, str) or len(value) > 128:
             continue
-        prefix, sep, numbers = value.strip().rpartition("-")
-        for number in numbers.split(","):
-            phone = prefix + sep + number.strip()
-            if re.fullmatch(r"(?:1[3-9][0-9]{9}|0[0-9]{2,3}-?[0-9]{7,8}|[48]00-?[0-9]{3}-?[0-9]{4})"
-                            r"(?:-[0-9]{1,6})?", phone):
-                phones.setdefault(phone.replace("-", ""), phone)
+        prefix = ""
+        for part in re.split(r"[,，、;；]", value):
+            phone = part.strip()
+            match = _SITE_PHONE.fullmatch(phone)
+            if not match and prefix and re.fullmatch(r"[0-9]{1,8}", phone):
+                match = _SITE_PHONE.fullmatch(prefix + phone)
+            prefix = ""
+            if not match:
+                continue
+            base, extension = match.groups()
+            if extension:
+                prefix = base + "-"
+            elif base.startswith("0") and "-" in base:
+                prefix = base.partition("-")[0] + "-"
+            phones.setdefault((base.replace("-", ""), extension), f"{base} 转 {extension}" if extension else base)
     return "、".join(phones.values())
 
 
-def _dispatch_phone(broker: Any, order: dict[str, Any]) -> tuple[str, str]:
-    """Query the exact destination of the validated master, never a scan or a parent station."""
-    site_id = order.get("dispSiteId")
-    code, name = order.get("dispSiteCode"), order.get("dispSiteName")
-    if (not re.fullmatch(r"[1-9][0-9]{0,17}", str(site_id)) or not isinstance(code, str) or not code.strip()
-            or not isinstance(name, str) or not name.strip()):
-        return "", "运单缺少派送网点标识"
+def _read_site(broker: Any, site_id: int | str, timeout: float) -> tuple[dict[str, Any], str]:
     try:
         payload = broker.request_original_page(
             "POST", SITE_URL, data={"siteId": site_id}, headers=_HEADERS,
-            timeout=8, request_timeout=(3, 8), allow_redirects=False, response_consumer=best_payload,
+            timeout=timeout, request_timeout=(min(3, timeout), timeout), allow_redirects=False,
+            response_consumer=best_payload,
         )
     except TMSAuthStateError as exc:
         if exc.code != "AUTH_UNAVAILABLE":
             raise
-        return "", "网点接口暂不可用或响应异常"
+        return {}, "网点接口暂不可用或响应异常"
     except (TimeoutError, requests.Timeout):
-        return "", "查询超时"
+        return {}, "查询超时"
     except requests.RequestException:
-        return "", "网点查询连接失败"
+        return {}, "网点查询连接失败"
     site = payload.get("vo")
     if not isinstance(site, dict):
-        return "", "网点详情缺失或格式异常"
-    if str(site.get("id")) != str(site_id) or site.get("code") != code or site.get("name") != name:
-        return "", "网点信息与运单不一致"
-    phones = _site_phones(site)
-    if phones:
-        return phones, ""
-    if any(site.get(k) not in (None, "") for k in ("internetPhone", "phone", "salePhone")):
-        return "", "号码已脱敏或格式异常"
-    return "", "无数据"
+        return {}, "网点详情缺失或格式异常"
+    return site, ""
+
+
+def _add_site_phones(broker: Any, order: dict[str, Any] | None, result: dict[str, Any],
+                     routes: list[tuple[dict[str, str], dict[str, Any]]]) -> None:
+    """Resolve only sites displayed by the bot. Share one lookup per ID within this waybill."""
+    cache = {}
+    deadline = monotonic() + 15
+
+    def lookup(source, prefix):
+        site_id = source.get(prefix + "Id")
+        code, name = source.get(prefix + "Code"), source.get(prefix + "Name")
+        key = str(site_id)
+        if (not re.fullmatch(r"[1-9][0-9]{0,17}", key) or not isinstance(code, str) or not code.strip()
+                or not isinstance(name, str) or not name.strip()):
+            return "", "运单缺少派送网点标识" if prefix == "dispSite" else "缺少网点标识"
+        if key not in cache:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return "", "网点查询超时"
+            cache[key] = _read_site(broker, site_id, min(8, remaining))
+        site, error = cache[key]
+        if error:
+            return "", error
+        if str(site.get("id")) != key or site.get("code") != code or site.get("name") != name:
+            return "", "网点信息与运单不一致"
+        phones = _site_phones(site)
+        if phones:
+            return phones, ""
+        if any(site.get(k) not in (None, "") for k in ("internetPhone", "phone", "salePhone")):
+            return "", "号码已脱敏或格式异常"
+        return "", "无数据"
+
+    if order is not None and "waybill_stub" in result:
+        phone, notice = lookup(order, "dispSite")
+        if phone:
+            result["waybill_stub"]["disp_site_phone"] = phone
+        else:
+            result["disp_site_phone_notice"] = notice
+    if not routes:
+        return
+    displayed_times = {routes[0][0]["scan_time"], routes[-1][0]["scan_time"]}
+    for row, scan in routes:
+        if row["scan_time"] not in displayed_times:
+            continue
+        contacts = []
+        for prefix in _route_sites(scan):
+            phone, notice = lookup(scan, prefix)
+            contacts.append(f"{_text(scan[prefix + 'Name'])}:{phone or notice}")
+        row["contact"] = "\n".join(dict.fromkeys(contacts))
+
+
+def _route_sites(scan: dict[str, Any]) -> tuple[str, ...]:
+    """Same source fields for the bracketed route labels and their phone numbers."""
+    if _text(scan.get("scanTypeName")) in ("发件", "到件") and _text(scan.get("siteName")):
+        return ("scanSite", "site")
+    return ("scanSite",)
 
 
 def _route(scan: dict[str, Any]) -> dict[str, str]:
@@ -108,15 +168,16 @@ def _route(scan: dict[str, Any]) -> dict[str, str]:
     except ValueError:
         raise BestTrackingError("百世快运扫描时间缺失或格式异常。") from None
     description = f"【{station}】{kind}"
-    other = _text(scan.get("siteName"))
-    if other and kind == "发件":
-        description = f"【{station}】发往【{other}】"
-    elif other and kind == "到件":
-        description += f"，上一站【{other}】"
+    if "site" in _route_sites(scan):
+        other = _text(scan["siteName"])
+        if kind == "发件":
+            description = f"【{station}】发往【{other}】"
+        else:
+            description += f"，上一站【{other}】"
     return {"scan_time": when, "scan_station": station, "scan_type": kind, "status": kind, "description": description}
 
 
-def build_tracking_result(payload: dict[str, Any], number: str) -> dict[str, Any]:
+def build_tracking_result(payload: dict[str, Any], number: str, *, site_broker: Any = None) -> dict[str, Any]:
     """Only voList=[] is a confirmed miss. A parcel has scans but no order details."""
     items = payload.get("voList")
     if not isinstance(items, list):
@@ -147,20 +208,23 @@ def build_tracking_result(payload: dict[str, Any], number: str) -> dict[str, Any
     scans = item.get("scanList")
     if not isinstance(scans, list):
         raise BestTrackingError("百世快运未返回有效的扫描列表。")
-    routes = []
+    route_sources = []
     by_child = {code: [] for code in children}
     for scan in scans:
         if not isinstance(scan, dict) or scan.get("code") != main:
             raise BestTrackingError("百世快运扫描记录的主单号缺失或不匹配。")
         scanned = scan.get("scanCode")
         if scanned == number:
-            routes.append(_route(scan))
+            route_sources.append((_route(scan), scan))
         elif isinstance(scanned, str) and scanned in by_child:
             by_child[scanned].append(_route(scan))
         else:
             raise BestTrackingError("百世快运扫描条码不属于本次查询，未采用查询结果。")
 
-    routes.sort(key=lambda row: row["scan_time"], reverse=True)
+    route_sources.sort(key=lambda pair: pair[0]["scan_time"], reverse=True)
+    if site_broker is not None:
+        _add_site_phones(site_broker, order, result, route_sources)
+    routes = [row for row, _ in route_sources]
     latest_time = routes[0]["scan_time"] if routes else ""
     latest = [row for row in routes if row["scan_time"] == latest_time]
     status = _text(order.get("stateName")) if number == main else ""
@@ -198,14 +262,8 @@ def run_once(params: dict[str, Any]) -> dict[str, Any]:
             headers=_HEADERS,
             timeout=15, request_timeout=(5, 15), allow_redirects=False, response_consumer=best_payload,
         )
-        result = build_tracking_result(payload, checked.tracking_number)
-        if params.get("include_disp_site_phone") is True and "waybill_stub" in result:
-            phone, notice = _dispatch_phone(broker, payload["voList"][0]["transOrderVo"])
-            if phone:
-                result["waybill_stub"]["disp_site_phone"] = phone
-            else:
-                result["disp_site_phone_notice"] = notice
-        return result
+        return build_tracking_result(payload, checked.tracking_number,
+                                     site_broker=broker if params.get("include_site_phones") is True else None)
     except TMSAuthStateError as exc:
         if exc.code in {"AUTH_REQUIRED", "AUTH_PENDING_CODE"}:
             raise TMSAuthStateError(exc.code, "请在后台业务账号中用微信扫码登录百世快运，再重新查询。") from None
