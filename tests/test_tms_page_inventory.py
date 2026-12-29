@@ -24,7 +24,18 @@ def _evidence(root, *pages, stamp="2026-12-24T10:00:00+08:00", filename="pages.j
 
 def test_source_baseline_and_published_inventory_stay_in_sync():
     data = inventory.build_inventory()
-    assert not data["observed"] and not data["gaps"]
+    assert not data["observed"] and not data["gaps"] and not data["summary"]
+    reference = data["reference_review"]
+    assert set(reference["counts"]) == set(inventory.PLATFORMS)
+    for counts in reference["counts"].values():
+        assert sum(counts["entries"]) == sum(counts[k] for k in (
+            "direct", "candidates", "historical", "ambiguous", "unmatched"))
+        assert counts["labeled"] <= sum(counts["entries"])
+        assert counts["disabled"] <= counts["labels"]
+    samples = {(p, path) for p, path, labels, _ in reference["samples"] if labels}
+    assert len(samples) == len(reference["samples"])
+    assert ("best", "基础服务/日常跟踪/开单列表") in samples
+    assert ("yunda", "运单管理/惠填仓管理/寄件填仓管理") in samples
     assert set(data["platforms_without_evidence"]) == {"ronghui", "yunda", "best"}
     mappings = data["mappings"]
     sources = {(r["platform"], r["path"], r["source"]) for r in mappings}
@@ -78,6 +89,101 @@ def test_inventory_distinguishes_readback_from_submission_and_menu_hints(tmp_pat
     text = "\n".join(inventory.priority_rows(report["observed"]))
     assert "review_best_delivery" in text and "不登记签收" in text
     assert "派件回单管理仅能在已打开的原页定位单号" in text
+
+
+def test_live_aliases_and_button_hints_are_scoped_and_do_not_merge_duplicate_entries(tmp_path):
+    shipping = ["基础服务", "日常跟踪", "开单列表"]
+    special = ["运单管理", "惠填仓管理", "寄件填仓管理"]
+    labels = ["查询", "打印主单", "打印子单", "打印三联单", "打印回单标签", "打印回箱标签"]
+    evidence = _evidence(
+        tmp_path,
+        _page(path=shipping, actions=["查询", "发件", "留仓"]),
+        _page(path=["其他", "开单列表"], actions=["查询"]),
+        _page(platform="yunda", path=special, actions=labels),
+        _page(platform="yunda", path=["其他", "寄件填仓管理"], actions=labels),
+        _page(platform="yunda", path=["客服系统", "快件跟踪"], entry="e1", actions=["查询"]),
+        _page(platform="yunda", path=["客服系统", "快件跟踪"], entry="e2", actions=[]),
+        _page(platform="yunda", path=["运单管理", "运单管理", "批量开单查询"], actions=["查询"]),
+        _page(platform="ronghui", path=["客服管理", "快件跟踪新"], actions=["查询"]),
+    )
+    data = inventory.build_inventory([evidence])
+    observed = data["observed"]
+    by_path = {tuple(row["path"]): row for row in observed if not row["entry"]}
+    assert by_path[tuple(shipping)]["match"] == "候选关联 · V5/开单列表"
+    assert by_path[tuple(special)]["match"] == "候选关联 · 网点运营系统/寄件填仓"
+    assert by_path[("客服管理", "快件跟踪新")]["match"] == "候选关联 · 客服管理/快件跟踪"
+    assert set(by_path[tuple(special)]["control_hints"]) == set(labels[1:-1])
+    assert set(inventory.YUNDA_PRINT_HINTS.values()) <= {
+        row["path"] for row in data["mappings"] if row["platform"] == "yunda"
+    }
+    assert not by_path[("其他", "寄件填仓管理")]["control_hints"]
+    duplicates = [row for row in observed if row["entry"]]
+    assert [row["actions"] for row in duplicates] == [["查询"], []]
+    assert all(row["match"] == "同名入口待核" for row in duplicates)
+    assert sum(row["ambiguous"] for row in data["gaps"]) == 2
+    for platform, path in (("best", shipping), ("yunda", special)):
+        assert [r["path"] for r in inventory.phase_rows(observed, platform, "scope1", "寄件清单")] == [path]
+        assert not inventory.phase_rows(observed, platform, "scope1", "开单")
+    text = inventory.markdown(data)
+    assert "按钮候选 · 打印子单 → 网点运营系统/子单打印" in text
+    gaps = "\n".join(inventory._unmapped_rows(observed))
+    assert "| 百世 scope1 | 其他 | 1 | **开单列表** |" in gaps
+    assert "| 韵达 scope1 | 其他 | 1 | **寄件填仓管理** |" in gaps
+    assert "快件跟踪" not in gaps and "日常跟踪" not in gaps
+
+
+def _notes(root, *notes, stamp="2026-12-24T10:00:00+08:00"):
+    file = root / "control_notes.json"
+    file.write_text(json.dumps({"captured_at": stamp, "notes": notes}, ensure_ascii=False), encoding="utf-8")
+    return file
+
+
+def test_template_labels_are_isolated_from_menu_actions_and_review_hints(tmp_path):
+    page = _page(platform="yunda", path=["运单管理", "运单管理", "面单补打"], actions=["查询", "打印主单"])
+    menu = _evidence(tmp_path, page, _page(platform="ronghui", path=["其他", "模板页"], actions=[]))
+    notes = _notes(tmp_path, dict(platform="yunda", scope="scope1", path=page["path"],
+                                  disabled=["打印主单"], template_actions=["打印主单", "打印子单"]),
+                   dict(platform="ronghui", scope="scope1", path=["其他", "模板页"],
+                        disabled=[], template_actions=["上传并打印"]))
+    result = inventory.build_inventory([menu], control_notes=notes)
+    rh, yd = result["observed"]
+    assert yd["disabled"] == ["打印主单"] and list(yd["control_hints"]) == ["打印主单"]
+    assert not rh["actions"] and not rh["reviews"] and not rh["complete"]
+    assert not inventory.phase_rows(result["observed"], "ronghui", "scope1", "打印")
+    assert sum(r["labels"] for r in result["gaps"]) == 2
+    assert sum(r["template_labels"] for r in result["gaps"]) == 3
+    assert result["summary"]["yunda"]["disabled"] == 1
+    assert result["summary"]["ronghui"]["labeled"] == 0
+    assert result["summary"]["ronghui"]["templates"] == 1
+    assert "best" not in result["summary"]
+    body = inventory.markdown(result)
+    assert "打印主单（禁用）" in body
+    assert "本批未导入百世" in body and "原站只读核对" not in body
+    assert "| 融辉 scope1 | 其他 / 模板页 | 上传并打印 |" in body
+    with pytest.raises(ValueError):
+        inventory.load_evidence(notes)
+
+
+@pytest.mark.parametrize("changes", [
+    {"scope": "scope2"}, {"entry": "e2"}, {"disabled": ["未出现"]},
+    {"template_actions": ["https://example.invalid"]}, {"template_actions": "保存"}, {"extra": True},
+])
+def test_control_notes_must_match_one_page_in_same_capture(tmp_path, changes):
+    page = _page(actions=["查询"], entry="e1")
+    menu = _evidence(tmp_path, page)
+    note = {k: v for k, v in page.items() if k != "actions"}
+    note.update(disabled=["查询"], template_actions=["查询"])
+    with pytest.raises(ValueError):
+        inventory.build_inventory([menu], control_notes=_notes(tmp_path, {**note, **changes}))
+
+
+def test_duplicate_or_stale_notes_are_rejected(tmp_path):
+    menu = _evidence(tmp_path, _page())
+    note = dict(platform="best", scope="scope1", path=["V5", "运单录入"], disabled=[], template_actions=["保存"])
+    with pytest.raises(ValueError):
+        inventory.build_inventory([menu], control_notes=_notes(tmp_path, note, note))
+    with pytest.raises(ValueError):
+        inventory.build_inventory([menu], control_notes=_notes(tmp_path, note, stamp="2026-12-23T08:00:00Z"))
 
 
 def test_same_path_is_separate_by_platform_and_scope_and_labels_are_not_permissions(tmp_path):

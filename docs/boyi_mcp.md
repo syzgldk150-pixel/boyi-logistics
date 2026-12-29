@@ -2,7 +2,7 @@
 module: 博益物流 MCP
 type: 接入与验收
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
 # 博益物流 MCP
@@ -26,7 +26,13 @@ updated: 2026-12-28
 | 5 售后 | 融辉和韵达按类别查询，融辉指定普通催派首次响应，两平台受限接单。百世可在本公司问题件处理页查单 | 其他回复、申诉、裁责、赔付及复杂结案，百世跨域投诉页 |
 | 6 其他页面与跨平台执行 | 本机按日期巡检，按指定范围执行，列出资金项、执行结果待核项和来源覆盖情况。保留按单核对和本机证据定位 | 未验证标签不生成可执行动作。尚未覆盖其他全部授权页面或三平台无人值守全流程 |
 
-原始菜单清单只在本机 `outputs/boyi_mcp/pages.json` 保存，无快照时不会以历史清单替代。通过 `python agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --local-report` 在本机重新生成逐页报告。当前清点只能说明给定账号范围和采集时点的可见信息。页面有控件不表示已采全，菜单清单不授予权限。
+[三平台原站核对记录](tms_page_inventory.md#2026-12-29-原站只读核对)列出重点入口、采集时禁用的按钮和代码对应关系。逐账号菜单仅保存在本机 `outputs/boyi_mcp/pages.json`。同名入口分别保留，菜单可见不表示当前账号获准执行。MCP 没有本机快照时不会使用文档中的历史记录。
+
+在仓库根目录生成逐页报告。可选的 `control_notes.json` 记录同批次的禁用标签和模板线索，仅用于离线对照。没有补充文件时省略 `--control-notes` 及其路径。
+
+```bash
+python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --control-notes outputs/boyi_mcp/control_notes.json --local-report
+```
 
 ## 在本机使用
 

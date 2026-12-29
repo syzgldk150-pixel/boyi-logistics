@@ -145,7 +145,7 @@ MAPPINGS = (
     ("yunda", "网点运营系统/寄件运单查询", "寄件运单管理单票定位、收件人姓名或手机更正预览、原值比对",
      AMEND_LIMIT, FORMS),
     ("yunda", "网点运营系统/寄件运单查询", FOLLOW, FOLLOW_LIMIT, ORDER_WATCH),
-    ("yunda", "网点运营系统/寄件填仓", "按寄件日期分页查填仓列表（专线来源）", "只读，填仓单的原站打印未核实", SCRIPTS + "yunda_send_waybills.py"),
+    ("yunda", "网点运营系统/寄件填仓", "按寄件日期分页查填仓列表（专线来源）", "只读，原页可见打印入口，实际出纸待核", SCRIPTS + "yunda_send_waybills.py"),
     ("yunda", "网点运营系统/寄件填仓", "新湘对账核对寄件和填仓详情、取件员及计费字段",
      "只读，同号归属冲突或详情不全时提示复核", "agent/agent/xinxiang_reconciliation.py"),
     ("yunda", "网点运营系统/运单跟踪", "单票主子单轨迹、签收状态、回单号、到付款与代收货款",
@@ -160,7 +160,7 @@ MAPPINGS = (
     ("yunda", "网点运营系统/寄方回单", RECEIPT_CHECK, RECEIPT_LIMIT, MCP + "receipt_review.py"),
     ("yunda", "网点运营系统/寄方回单", "审核通过或不通过、回读", "后台操作，不通过须填原因，需同步本地状态与审计", AUDIT),
     ("yunda", "网点运营系统/派方回单", "派件回单管理单票定位",
-     "仅查已打开的原页，韵达派方回单未接入服务端查询，原页无审核按钮", FORMS),
+     "仅查已打开的原页，派方回单未接入服务端查询。本次可见编辑与保存，未核实审核能力", FORMS),
     ("yunda", "网点运营系统/寄件运单查询", "读取快件跟踪签收图和寄件回单附件", "分别核对来源，查照片不产生签收", PHOTOS),
     ("yunda", "网点运营系统/调拨件确认", "查待接单、异常图片、罚款登记", "罚款仅人工，图片删除与罚款仅原页线索", PROCESSING),
     ("yunda", "网点运营系统/调拨件确认", SITE_SEARCH, SITE_LIMIT, MCP + "site_lookup.py"),
@@ -342,6 +342,11 @@ def _unique_object(pairs: list[tuple]) -> dict:
 
 
 def load_evidence(path: Path) -> tuple[datetime, list[dict]]:
+    """The MCP catalog accepts only the original menu and visible-control format."""
+    return _read_capture(path, notes=False)
+
+
+def _read_capture(path: Path, *, notes: bool) -> tuple[datetime, list[dict]]:
     # Bound and validate the path *before* opening a candidate.
     for candidate in (path, path.resolve()):
         if (candidate.suffix.lower() != ".json" or any(
@@ -351,15 +356,17 @@ def load_evidence(path: Path) -> tuple[datetime, list[dict]]:
     if not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("证据文件不存在或过大")
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-    if not isinstance(data, dict) or set(data) != {"captured_at", "pages"} or not isinstance(data["captured_at"], str):
+    key = "notes" if notes else "pages"
+    if not isinstance(data, dict) or set(data) != {"captured_at", key} or not isinstance(data["captured_at"], str):
         raise ValueError("证据缺少时间或页面")
     stamp = datetime.fromisoformat(data["captured_at"].removesuffix("Z") + (
         "+00:00" if data["captured_at"].endswith("Z") else ""))
-    if stamp.utcoffset() is None or not isinstance(data["pages"], list) or not data["pages"]:
+    if stamp.utcoffset() is None or not isinstance(data[key], list) or not data[key]:
         raise ValueError("证据必须有带时区的采集时间和至少一页菜单")
-    for row in data["pages"]:
-        required = {"platform", "scope", "path", "actions"}
-        if not isinstance(row, dict) or set(row) - {"complete", "entry"} != required:
+    fields = ("disabled", "template_actions") if notes else ("actions",)
+    optional = {"entry"} if notes else {"complete", "entry"}
+    for row in data[key]:
+        if not isinstance(row, dict) or set(row) - optional != {"platform", "scope", "path", *fields}:
             raise ValueError("证据页面字段不符")
         if ("entry" in row and (not isinstance(row["entry"], str) or not re.fullmatch(r"e[1-9][0-9]{0,3}", row["entry"]))):
             raise ValueError("同名页面仅接受合成入口编号")
@@ -367,10 +374,25 @@ def load_evidence(path: Path) -> tuple[datetime, list[dict]]:
                 or not isinstance(row["scope"], str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", row["scope"])
                 or not _valid_label(row["scope"]) or not isinstance(row.get("complete", False), bool)
                 or not isinstance(row["path"], list) or not 1 <= len(row["path"]) <= 20
-                or not isinstance(row["actions"], list) or not all(map(_valid_label, row["path"] + row["actions"]))):
+                or not all(isinstance(row[k], list) and all(map(_valid_label, row[k])) for k in ("path", *fields))):
             raise ValueError("仅接受脱敏账号代号、菜单路径及按钮名称")
-    return stamp, data["pages"]
+    return stamp, data[key]
 
+
+def _page_key(row: dict) -> tuple:
+    return row["platform"], row["scope"], tuple(row["path"]), row.get("entry", "")
+
+
+def _attach_notes(observed: list[dict], notes: Path) -> None:
+    """Never feed template-only labels to visible actions, phase matching or the MCP catalog."""
+    stamp, rows = _read_capture(notes, notes=True)
+    candidates = {_page_key(row): row for row in observed if row["captured_at"] == stamp.isoformat()}
+    for note in rows:
+        page = candidates.pop(_page_key(note), None)
+        if page is None or not set(note["disabled"]) <= set(page["actions"]):
+            raise ValueError("补充记录须唯一匹配同批入口，禁用标签须来自该页实见控件")
+        page["disabled"] = list(dict.fromkeys(note["disabled"]))
+        page["template_actions"] = list(dict.fromkeys(note["template_actions"]))
 
 
 # Fully qualified review leads from the menu comparison. Names alone never prove identity.
@@ -384,6 +406,7 @@ ALIASES = {
         ("ronghui", "客服管理/工单管理/工单接收方查询-工单裁定申诉", "客服管理/工单管理/工单接收方查询"),
         ("yunda", "运单管理/运单管理/运单录入", "网点运营系统/运单录入"),
         ("yunda", "运单管理/运单管理/寄件运单管理", "网点运营系统/寄件运单查询"),
+        ("yunda", "运单管理/惠填仓管理/寄件填仓管理", "网点运营系统/寄件填仓"),
         # Previous inventory label for the same special_line source.
         ("yunda", "网点运营系统/专线", "网点运营系统/寄件填仓"),
         ("yunda", "运单管理/运单管理/面单补打", "网点运营系统/主单打印"),
@@ -397,6 +420,7 @@ ALIASES = {
         ("yunda", "客服系统/仲裁管理/仲裁查询", "仲裁系统/仲裁查询"),
         ("yunda", "财务管理/账户钱包/交易明细及汇总查询", "快运预付款系统/交易明细及汇总查询"),
         ("best", "基础服务/录单/运单录入", "V5/运单录入"),
+        ("best", "基础服务/日常跟踪/开单列表", "V5/开单列表"),
         ("best", "基础服务/日常跟踪/快件跟踪查询", "V5/运单跟踪"),
         ("best", "基础服务/更改与退件/运单修改", "V5/运单修改"),
         ("best", "基础服务/其他/运单补打", "V5/运单补打"),
@@ -407,9 +431,76 @@ ALIASES = {
     )
 }
 
+# Reviewed aggregates and selected findings only. No per-account capture is shipped.
+REVIEW_DATE = "2026-12-29"
+REVIEW_COUNTS = {
+    "ronghui": dict(entries=[59, 108, 107, 63], paths=127, labeled=38, labels=130, disabled=0,
+                    direct=72, candidates=20, historical=142, ambiguous=0, unmatched=103, templates=209, template_labels=825),
+    "yunda": dict(entries=[135], paths=134, labeled=35, labels=165, disabled=10,
+                  direct=0, candidates=12, historical=0, ambiguous=2, unmatched=121, templates=0, template_labels=0),
+    "best": dict(entries=[122], paths=122, labeled=22, labels=73, disabled=24,
+                 direct=0, candidates=9, historical=0, ambiguous=0, unmatched=113, templates=0, template_labels=0),
+}
+
+# Platform, actual menu path, selected labels and the limit shown alongside them.
+REVIEW_SAMPLES = (
+    ("ronghui", "运单管理/寄件运单查询", "查询、导出、查询测试、通知放货", "通知放货涉及货权。查询测试的行为待核"),
+    ("ronghui", "运单管理/运单基础资料修改", "查询、删除、编辑", "原页出现写入入口，工作台仅预览单项更正"),
+    ("ronghui", "运单管理/订单管理", "揽收、接单、撤销登记、重推、取消申请", "接单受授权及收费条件限制"),
+    ("ronghui", "运单管理/网点代取件业务", "新增、编辑、撤销、打印面单、打印预览", "需分清预览、出纸和状态变更"),
+    ("ronghui", "运单管理/主面单打印", "查询、打印面单、打印预览", "模板另有测试新打印，本次界面未见"),
+    ("ronghui", "运单管理/电子标签打印", "打印面单、打印面单-预览", "与主面单打印和中心电子标签补打分列"),
+    ("ronghui", "扫描管理/交接任务管理", "查询、新增加班任务、导出", "新增任务的前置条件待核"),
+    ("ronghui", "扫描管理/到件预报查询", "查询、到件、导出", "到件登记可能修改状态"),
+    ("ronghui", "回单管理/寄方回单跟踪", "登记、审核、导出", "独立审核需另行授权"),
+    ("ronghui", "回单管理/派方回单处理", "登记、开单、导出", "此处开单属于回单流程，须人工处理"),
+    ("yunda", "运单管理/运单管理/寄件运单管理", "编辑、保存、删除、打印电子面单", "编辑和保存当时禁用，另见主单、子单、三联单及回单、回箱标签打印"),
+    ("yunda", "运单管理/惠填仓管理/寄件填仓管理", "查询、导出、打印主单、打印子单、打印三联单、打印回单标签、打印回箱标签",
+     "对应寄件填仓列表。填仓打印仍待验收"),
+    ("yunda", "运单管理/运单管理/面单补打", "打印主单、打印子单、打印三联单、打印回单标签、打印回箱标签、电子回单上传",
+     "所列按钮当时均禁用，未点选运单"),
+    ("yunda", "运单管理/运单管理/批量开单查询", "导入、打印子单、打印电子面单、上传、编辑、删除", "按查询入口列出，写入动作须逐项核实"),
+    ("yunda", "运单管理/运单管理/签收单打印", "查询、打印、清空", "仅作为打印线索"),
+    ("yunda", "运单管理/调拨件管理/调拨件确认", "接单、确认开单、异常登记、转单、延迟发货、转业务员", "接单与确认开单分开，正式开单由人操作"),
+    ("yunda", "运单管理/回单管理/寄件回单管理", "签收确认、审核不通过、批量下载", "签收确认出现在回单页，不能据此认定货物已签收"),
+    ("yunda", "运单管理/回单管理/派件回单管理", "查询、编辑、保存、导出、批量下载", "保存当时禁用。工作台仅在已打开的原页定位单号"),
+    ("yunda", "运单管理/运单管理/派件运单管理", "查询、导出、清空", "与派件回单管理分属不同入口"),
+    ("best", "基础服务/日常跟踪/开单列表", "清空、查询、发件、留仓", "关联 V5/开单列表。发件和留仓可能改变业务状态，须另核"),
+    ("best", "基础服务/日常跟踪/综合查询", "开启安全查看、异步导出、打印寄件清单、显示寄件联、批量预览主单",
+     "打印寄件清单、显示寄件联和批量预览主单当时禁用"),
+    ("best", "基础服务/其他/运单补打", "批量打印主单、批量打印子单、批量打印主单和子单、打印标签", "所列按钮当时均禁用，工作台仅定位记录"),
+    ("best", "基础服务/其他/回单管理", "打印寄出标签、打印返回标签、下载返回回单、下载寄出回单", "所列按钮当时均禁用，寄出和返回分开核对"),
+    ("best", "基础服务/派签/派件列表", "查询、批量指派、批量打印", "批量指派和批量打印当时禁用"),
+    ("best", "基础服务/派签/派件任务单", "查询、按运单号补打", "补打涉及出纸与平台计数"),
+    ("best", "基础服务/更改与退件/更改单查询", "查询、查看详情、附件查看", "查看详情和附件查看当时禁用，与运单修改分开"),
+    ("best", "考核与异常/投诉(新)/投诉查询", "查询、分配、导出当前页", "跨域页可读到控件，分配当时禁用，未验收投诉处理"),
+)
+
+
+# Only reviewed menus and exact observed labels can point to these adapter clues.
+YUNDA_PRINT_PAGES = {
+    ("运单管理", "运单管理", "寄件运单管理"),
+    ("运单管理", "运单管理", "面单补打"),
+    ("运单管理", "惠填仓管理", "寄件填仓管理"),
+    ("运单管理", "运单管理", "批量开单查询"),
+}
+YUNDA_PRINT_HINTS = {
+    "打印主单": "网点运营系统/主单打印",
+    "打印子单": "网点运营系统/子单打印",
+    "打印三联单": "网点运营系统/三联单打印",
+    "打印回单标签": "网点运营系统/回单标签",
+}
+SHIPPING_LISTS = {
+    ("ronghui", ("运单管理", "寄件运单查询")),
+    ("yunda", ("网点运营系统", "寄件运单查询")),
+    ("yunda", ("网点运营系统", "寄件填仓")),
+    ("best", ("V5", "开单列表")),
+}
+
 # Manual review hints only. Never turn menu text into executable permissions.
 PRIORITY = {
     "开单": r"开单|录单|运单录入|订单转运单|运单登记",
+    "寄件清单": None,  # Full paths only, including the reviewed aliases above.
     "修改": r"运单修改|更改单|运单调整|运单基础资料修改|寄件运单管理|改单|编辑|提交修改",
     "打印": r"打印|补打|面单重打",
     "签收": r"签收|签单|派签",
@@ -449,6 +540,7 @@ def review_label(path: tuple[str, ...], label: str) -> dict:
 def _capabilities(platform: str) -> dict[str, str]:
     limits = {
         "开单": "prepare_form_transfer 预填、修订已打开的原页草稿或核对显示价。核价和提交仍由人操作。",
+        "寄件清单": "review_shipping_day 按授权账号和开单日核对清单，不执行发件、留仓或开单。",
         "修改": "prepare_waybill_lookup 定位原单，收件人姓名或手机更正只做隔离预览和原值比对，不提交。",
         "打印": "inspect_print_label 查已入库寄件面单可生成性，precheck_waybill_print 核对首打和补打。无出纸或回写权限",
         "签收": "query_tracking 查轨迹，query_delivery_photos 查图片数量。不能据此签收",
@@ -477,7 +569,8 @@ def _title(row: dict) -> str:
 def _review_summary(row: dict) -> str:
     groups = []
     for category in (HUMAN, CHECK, READ):
-        labels = [item["label"] for item in row["reviews"] if item["review"] == category]
+        labels = [item["label"] + ("（禁用）" if item["label"] in row["disabled"] else "")
+                  for item in row["reviews"] if item["review"] == category]
         if labels:
             groups.append(f"**{category}** " + "、".join(labels))
     return "<br>".join(groups) or ("未见按钮" if row["complete"] else "待核")
@@ -492,8 +585,13 @@ def phase_rows(observed: list[dict], platform: str, scope: str, phase: str) -> l
             continue
         if re.search(r"财务|报表|监控|看板|统计|质量控制台", "/".join(row["path"])):
             continue
+        if phase == "寄件清单":
+            key = platform, tuple(row["path"])
+            if not row.get("entry") and ALIASES.get(key, key) in SHIPPING_LISTS:
+                matches.append(row)
+            continue
         # Lists of issued bills and receipt orders are not new shipments.
-        if phase == "开单" and ("回单" in row["path"][-1] or row["path"][-1] == "开单列表"):
+        if phase == "开单" and ("回单" in row["path"][-1] or row["path"][-1] in {"开单列表", "批量开单查询"}):
             continue
         if phase == "修改" and not re.search(r"运单|改单|录单|开单|更改", row["path"][-1]):
             continue
@@ -513,11 +611,11 @@ def phase_rows(observed: list[dict], platform: str, scope: str, phase: str) -> l
 
 def priority_rows(observed: list[dict]) -> list[str]:
     """Match navigation hints to the transport scope. No name-based execution grant."""
-    output = ["", "### 优先五流程的实际菜单、已见控件与 MCP 限制", "",
+    output = ["", "### 优先运输流程的实际菜单、已见控件与 MCP 限制", "",
               "当前 [MCP 工具目录](../agent/agent/boyi_mcp/server.py)支持离线预检，本地还可检索菜单和生成人工交接资料。"
               "轨迹、签收及回单图片数量、回单列表、面单可生成性四项查询只在部署后的私网 HTTP 服务上按授权可用。"
               "**菜单清单不授予写权限**。融辉客户联和签收联首打、司机签收与派方回单须单独部署及授权。"
-              "下表按末级菜单与控件文字筛选，每页只列与该环节相关的线索，不表示所有按钮都已加载。"
+              "寄件清单按完整路径筛选，其余环节按末级菜单与控件文字筛选，每页只列与该环节相关的线索，不表示所有按钮都已加载。"
               "财务页、监控和统计报表请查下方完整表。", "",
               "**保留人工** 表示可能涉及资金、收费、货权或正式开单，须先交人工处理。"
               "**副作用待核** 包括导出、打印、提交及性质未明的操作。"
@@ -540,7 +638,7 @@ def priority_rows(observed: list[dict]) -> list[str]:
     return output
 
 
-def build_inventory(evidence: list[Path] | None = None) -> dict:
+def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path | None = None) -> dict:
     rows = []
     for platform, path, operations, boundary, source in MAPPINGS:
         if not (ROOT / source).is_file():
@@ -563,20 +661,28 @@ def build_inventory(evidence: list[Path] | None = None) -> dict:
                 raise ValueError("同一账号的菜单路径重复，需核实同名入口")
             entries.add(entry)
             key = platform, path
-            if key in current:
+            if entry:
+                match = "同名入口待核"
+            elif key in current:
                 match = "同路径有代码线索"
-            elif key in past:
-                match = "仅历史同路径"
             elif ALIASES.get(key) in current:
                 match = "候选关联 · " + "/".join(ALIASES[key][1])
+            elif key in past:
+                match = "仅历史同路径"
             else:
                 match = "未映射路径"
             actions = list(dict.fromkeys(row["actions"]))
+            hints = {}
+            if not entry and platform == "yunda" and path in YUNDA_PRINT_PAGES:
+                hints = {label: YUNDA_PRINT_HINTS[label] for label in actions if label in YUNDA_PRINT_HINTS}
             actual.append(dict(platform=platform, scope=scope, path=list(path), entry=entry, match=match,
+                               control_hints=hints, disabled=[], template_actions=[],
                                actions=actions, reviews=[review_label(path, label) for label in actions],
                                complete=row.get("complete", False),
                                captured_at=stamp.isoformat()))
     actual.sort(key=lambda item: (item["platform"], item["scope"], item["path"], item["entry"]))
+    if control_notes:
+        _attach_notes(actual, control_notes)
     gaps = []
     for (platform, scope), paths in sorted(scopes.items()):
         missing = sorted(path for system, path in current | past if system == platform and path not in paths)
@@ -585,11 +691,105 @@ def build_inventory(evidence: list[Path] | None = None) -> dict:
                          pages_with_labels=sum(bool(r["actions"]) for r in records),
                          labels=sum(len(r["actions"]) for r in records),
                          buttons_unverified=sum(not r["complete"] for r in records),
+                         pages_with_templates=sum(bool(r["template_actions"]) for r in records),
+                         template_labels=sum(len(r["template_actions"]) for r in records),
+                         disabled_labels=sum(len(r["disabled"]) for r in records),
+                         ambiguous=sum(r["match"] == "同名入口待核" for r in records),
                          unmatched=sum(r["match"] == "未映射路径" for r in records),
                          absent_hints=[list(path) for path in missing]))
     return {"mappings": rows, "registered": routes, "historical": historical,
+            "reference_review": {"date": REVIEW_DATE, "counts": REVIEW_COUNTS, "samples": REVIEW_SAMPLES},
+            "summary": _summarize(actual, gaps),
             "observed": actual, "gaps": gaps, "platforms_without_evidence": [
                 p for p in PLATFORMS if not any(r["platform"] == p for r in actual)]}
+
+
+def _summarize(observed: list[dict], gaps: list[dict]) -> dict:
+    """Compute the same aggregates as the dated review without substituting it for new evidence."""
+    result = {}
+    for platform in PLATFORMS:
+        scopes = [r for r in gaps if r["platform"] == platform]
+        if not scopes:
+            continue
+        pages = [r for r in observed if r["platform"] == platform]
+        result[platform] = dict(
+            entries=[s["observed"] for s in scopes], paths=len({tuple(r["path"]) for r in pages}),
+            labeled=sum(s["pages_with_labels"] for s in scopes), labels=sum(s["labels"] for s in scopes),
+            disabled=sum(s["disabled_labels"] for s in scopes),
+            direct=sum(r["match"] == "同路径有代码线索" for r in pages),
+            candidates=sum(r["match"].startswith("候选关联") for r in pages),
+            historical=sum(r["match"] == "仅历史同路径" for r in pages),
+            ambiguous=sum(s["ambiguous"] for s in scopes), unmatched=sum(s["unmatched"] for s in scopes),
+            templates=sum(s["pages_with_templates"] for s in scopes),
+            template_labels=sum(s["template_labels"] for s in scopes),
+        )
+    return result
+
+
+def _review_rows(review: dict) -> list[str]:
+    counts = review["counts"]
+    total = sum(sum(row["entries"]) for row in counts.values())
+    labeled = sum(row["labeled"] for row in counts.values())
+    labels = sum(row["labels"] for row in counts.values())
+    disabled = sum(row["disabled"] for row in counts.values())
+    unmatched = sum(row["unmatched"] for row in counts.values())
+    templates = sum(row["templates"] for row in counts.values())
+    template_labels = sum(row["template_labels"] for row in counts.values())
+    out = [
+        f"## {review['date']} 原站只读核对", "",
+        f"按登录账号分别记录 {total} 个菜单入口。{labeled} 个入口取得 {labels} 个可见控件标签，"
+        f"其中 {disabled} 个在采集时禁用。同一入口内按标签去重，跨入口分别计数。"
+        "未点选业务记录，未测试提交、领号、出纸或回写。未采到按钮的入口与依赖选行、弹窗、状态的操作仍待核。", "",
+        "| 平台 | 各账号入口数 | 平台内不同路径 | 有标签入口 | 可见标签 | 采集时禁用 |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for platform, row in counts.items():
+        entries = "、".join(map(str, row["entries"]))
+        out.append(f"| {PLATFORMS[platform]} | {entries} | {row['paths']} | {row['labeled']} | "
+                   f"{row['labels']} | {row['disabled']} |")
+    out += ["", "按完整菜单路径与现行代码、人工核对的别名及历史索引比较。"
+            f"同名多入口单列。{unmatched} 个入口尚未映射，逐账号分组见本机报告。"
+            "同一菜单可出现在多个账号下，部分能力也可能通过独立接口或页内按钮实现。", "",
+            "| 平台 | 代码同路径 | 候选关联 | 仅历史同路径 | 同名待核 | 未映射 |",
+            "|---|---:|---:|---:|---:|---:|"]
+    for platform, row in counts.items():
+        out.append(f"| {PLATFORMS[platform]} | {row['direct']} | {row['candidates']} | {row['historical']} | "
+                   f"{row['ambiguous']} | {row['unmatched']} |")
+    out += ["", "### 本次补齐的入口与按钮", "",
+            "下表摘列需区分的菜单和操作。可见、禁用和已接入分别记录。完整账号清单仅存本机。", "",
+            "| 平台 | 原站菜单 | 实见按钮摘录 | 复核结论 |", "|---|---|---|---|"]
+    for platform, path, labels_seen, note in review["samples"]:
+        out.append(f"| {PLATFORMS[platform]} | {path} | {labels_seen} | {note} |")
+    out += ["", "### 仍需区分的入口", "",
+            f"- 融辉另核对 {templates} 份菜单对应的页面模板，共 {template_labels} 个模板标签。"
+            "模板标签单独计数，只有在界面上也看到的才计入可见控件。浏览器中抽查了一个网点账号，其他账号的按钮显示情况仍待核。"
+            "中心运单查询、中心主面单打印、中心回单查询与网点入口分列。为避免自动领号，未打开运单录入。",
+            "- 韵达的 `客服系统/快件跟踪` 有两个不同去向。一个指向网点运营系统，另一个指向不同系统的运单明细页。"
+            "按同名入口分别保留，不能共用按钮或套用同一查询能力。首页对账确认未处理，问题件查询页弹出提示，未取得该页按钮。",
+            "- 韵达[回单同步](../agent/agent/tms_runtime/scripts/receipts_sync.py)保留的派方地址指向派件运单管理。"
+            "实际派件回单管理另有入口。同步任务已排除韵达派方，保持原页定位限制。",
+            "- 百世开单列表归入寄件清单。综合查询、运单补打、派件任务单均有打印线索，"
+            "分别核对清单、主子单和任务单用途。部分内嵌报表未取得可靠的按钮标签。", "",
+            "保有本次脱敏菜单和补充记录的本机可按文末命令重建逐页报告。离线生成时不会登录原站。", ""]
+    return out
+
+
+def _unmapped_rows(observed: list[dict]) -> list[str]:
+    groups: dict[tuple, list[str]] = {}
+    for row in observed:
+        if row["match"] == "未映射路径":
+            *parents, leaf = row["path"]
+            group = row["platform"], row["scope"], " / ".join(parents) or "顶层菜单"
+            groups.setdefault(group, []).append(f"**{leaf}**" if row["actions"] else leaf)
+    if not groups:
+        return []
+    output = ["", "### 尚未映射的菜单", "",
+              "按账号和上级菜单分组。粗体为已取得可见控件的入口，可到逐页表查看按钮。"
+              "各账号分别计数，未映射入口数不能当作缺失功能数。", "",
+              "| 平台和代号 | 上级菜单 | 入口数 | 末级菜单 |", "|---|---|---:|---|"]
+    for (platform, scope, parent), leaves in groups.items():
+        output.append(f"| {PLATFORMS[platform]} {scope} | {parent} | {len(leaves)} | {'、'.join(leaves)} |")
+    return output
 
 
 def markdown(report: dict) -> str:
@@ -650,26 +850,37 @@ def markdown(report: dict) -> str:
         "- [自动化插件](../agent/service_v2_plugins/README.md)按实例分别授权。"
         "融辉体系的 [R13 应签来源](../agent/agent/tms_runtime/scripts/get_qianshou.py)与 [R7 车线到达待卸打卡](../agent/docs/r7_vehicle_checkin.md)"
         "使用各自的账号，不能用网点 TMS 菜单证明这些权限。", "",
-        "## 按账号核对的菜单证据", "",
     ]
-    unknown = report["platforms_without_evidence"]
-    if unknown:
-        out += ["尚未导入菜单证据的平台包括" + "、".join(PLATFORMS[p] for p in unknown) + "。"
-                "缺少证据时，页面数和按钮数均未知。", ""]
-    if report["observed"]:
+    if not report["observed"]:
+        out += _review_rows(report["reference_review"])
+    else:
+        out += ["## 按账号核对的菜单证据", ""]
+        unknown = report["platforms_without_evidence"]
+        if unknown:
+            out += ["本批未导入" + "、".join(PLATFORMS[p] for p in unknown) + "的菜单证据，入口数和按钮数未知。", ""]
         out += [f"本批实采 {len(report['observed'])} 个账号内菜单入口。"
                 f"其中 {sum(row['pages_with_labels'] for row in report['gaps'])} 个入口取得了"
                 f" {sum(row['labels'] for row in report['gaps'])} 个控件标签。不同账号的同名入口分别计算。", "",
                 "同一平台同一账号代号下按完整路径对照。候选关联仅用于定位代码，不合并页面或推断权限。"
                 "按钮完整性沿用采集方标记，未出现的按钮不能视为无权限。", "",
                 "同页同名标签去重，跨页分别统计。未见标签的页面可能仍有动态按钮。", "",
-                "| 平台和代号 | 已采入口 | 有标签入口 | 已见标签 | 按钮待核入口 | 未映射入口 | 无同路径的基线数（含历史） |",
-                "|---|---:|---:|---:|---:|---:|---:|"]
+                "| 平台和代号 | 已采入口 | 有标签入口 | 已见标签 | 按钮待核入口 | 同名待核 | 未映射入口 | 无同路径的基线数（含历史） |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|"]
         for row in report["gaps"]:
             missing = len(row["absent_hints"])
             out.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {row['observed']} | "
                        f"{row['pages_with_labels']} | {row['labels']} | {row['buttons_unverified']} | "
-                       f"{row['unmatched']} | {missing} |")
+                       f"{row['ambiguous']} | {row['unmatched']} | {missing} |")
+        if any(r["pages_with_templates"] or r["disabled_labels"] for r in report["gaps"]):
+            out += ["", "### 控件补充记录", "",
+                    "“禁用”表示采集时见到该标签的禁用控件。未标注的控件也需核实可用性。"
+                    "模板中的标签可能被隐藏或受条件限制，单独计数，不参与可见按钮匹配。", "",
+                    "| 平台和代号 | 采集时禁用 | 有模板标签的入口 | 模板标签 |", "|---|---:|---:|---:|"]
+            for row in report["gaps"]:
+                if row["pages_with_templates"] or row["disabled_labels"]:
+                    out.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {row['disabled_labels']} | "
+                               f"{row['pages_with_templates']} | {row['template_labels']} |")
+        out += _unmapped_rows(report["observed"])
         out += priority_rows(report["observed"])
         out += ["", "### 全部实采入口", "",
                 "下表所有标签按入口分组。可见控件不代表 MCP 获准执行。"
@@ -679,8 +890,20 @@ def markdown(report: dict) -> str:
             title = _title(row)
             actions = _review_summary(row)
             status = "采集方已核" if row["complete"] else "待核"
+            match = row["match"]
+            for label, target in row["control_hints"].items():
+                match += f"<br>按钮候选 · {label} → {target}"
             out.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {row['captured_at']} | "
-                       f"{title} | {actions} | {status} | {row['match']} |")
+                       f"{title} | {actions} | {status} | {match} |")
+        templates = [r for r in report["observed"] if r["template_actions"]]
+        if templates:
+            out += ["", "### 模板与可见控件对照", "",
+                    "只列模板中尚未在本次界面观察到的标签。未采到界面按钮时，整组模板标签均待核。", "",
+                    "| 平台和代号 | 入口 | 模板中另见的标签 |", "|---|---|---|"]
+            for row in templates:
+                extra = [label for label in row["template_actions"] if label not in row["actions"]]
+                if extra:
+                    out.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {_title(row)} | {'、'.join(extra)} |")
         out.append("")
     out += ["## 现行代码与原页线索", "",
             "以下路径用于归类。有些适配器只能定位到功能或子系统，实际菜单层级仍需按账号核对。"
@@ -725,12 +948,16 @@ def markdown(report: dict) -> str:
             "先查菜单、模板和按钮条件，再核实各状态下的操作、禁用原因、必填项、读写副作用和回读依据。"
             "禁止试点会写入的控件。仅在已有授权和真实业务条件下另做写入验收。", "",
             "```bash", "python3.10 agent/scripts/tms_page_inventory.py",
-            "python3.10 agent/scripts/tms_page_inventory.py --evidence .task_tmp/pages.json --format json",
-            "python3.10 agent/scripts/tms_page_inventory.py --evidence .task_tmp/pages.json --local-report", "```", "",
+            "python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --format json",
+            "python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json "
+            "--control-notes outputs/boyi_mcp/control_notes.json --local-report", "```", "",
             "`--evidence` 可重复，输入 UTF-8 脱敏 JSON，默认输出 Markdown。同一账号有多个同名同路径入口时，分别用 entry 字段指定 e1、e2 等合成编号。"
             "`scope` 用合成代号，`complete` 仅表示本页按钮是否全部核实，默认 false。"
             "仅有菜单时传空按钮列表并保留 false。勿传网址、账号、客户资料、票号、原始响应或凭据。"
-            "实采文件仅存本机任务目录。--local-report 将本地报告写入 outputs/boyi_mcp/三平台页面与操作清单.md。以下为虚构示例。", "",
+            "实采文件限本机保存。`--local-report` 将逐页报告写入 `outputs/boyi_mcp/三平台页面与操作清单.md`。", "",
+            "可选的 `--control-notes` 仅供离线对照。补充文件用相同的 `captured_at`，将 `pages` 换成 `notes`。"
+            "每条记录保留对应的 `platform`、`scope`、`path` 和已有的 `entry`，另填 `disabled` 和 `template_actions` 两个标签列表。"
+            "前者只列实见控件中的禁用标签，后者只列模板中的控件标签。无补充文件时省略该参数。以下为虚构菜单示例。", "",
             "```json", '{"captured_at":"2026-12-24T09:00:00+08:00","pages":[',
             '  {"platform":"best","scope":"scope1","path":["示例分组","示例页"],"actions":["查询"],"complete":false}',
             "]}", "```", ""]
@@ -763,18 +990,21 @@ def save_local_report(report: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="离线生成三平台菜单、操作及核实缺口清单")
     parser.add_argument("--evidence", type=Path, action="append", default=[])
+    parser.add_argument("--control-notes", type=Path, help="同批次禁用标记和模板标签，仅供离线报告")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument("--local-report", action="store_true", help="更新本地 Markdown 报告，需导入脱敏证据")
     args = parser.parse_args()
+    if args.control_notes and not args.evidence:
+        parser.error("补充记录必须与同批菜单一并导入")
     if args.local_report and (not args.evidence or args.format != "markdown"):
         parser.error("本地报告需要 --evidence，格式为 markdown")
     try:
-        report = build_inventory(args.evidence)
+        report = build_inventory(args.evidence, control_notes=args.control_notes)
         if args.local_report:
             save_local_report(report)
             return
     except (OSError, ValueError, SyntaxError, TypeError, RecursionError):
-        parser.error("清点失败。请检查基线映射、脱敏证据格式和路径唯一性。")
+        parser.error("清点失败。请检查基线映射、证据格式、入口唯一性和补充记录是否来自同一批次。")
     if args.format == "json":
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
