@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 飞书、微信接收器独立目录
@@ -20,7 +20,7 @@ updated: 2026-12-29
 python3 -I -B agent/deploy/slots/gateway_bundle.py source-digest --kind "$kind" --sha "$sha"
 ```
 
-3. 使用已经核验的同版本管理脚本 `agent/deploy/slots/gateway_bundle.py`、同目录的 `sqlite_runtime.py` 和 `agent/deploy/{feishu,wechat}-gateway.service.example`，保持其相对路径。旧接收器代码树无需包含新管理脚本。在 ECS 以 boyce 操作，`tool` 指向核验后的脚本，`digest` 使用上一步结果。分别准备和验证每个渠道。
+3. 使用已经核验的同版本管理脚本 `agent/deploy/slots/gateway_bundle.py`、同目录的 `runtime_identity.py`、`sqlite_runtime.py` 和 `agent/deploy/{feishu,wechat}-gateway.service.example`，保持其相对路径。旧接收器代码树无需包含新管理脚本。在 ECS 以 boyce 操作，`tool` 指向核验后的脚本，`digest` 使用上一步结果。分别准备和验证每个渠道。
 
 ```bash
 python=/home/boyce/agent/.venv/bin/python
@@ -28,11 +28,15 @@ python=/home/boyce/agent/.venv/bin/python
 "$python" -I -B "$tool" verify  --kind "$kind" --sha "$sha" --source-digest "$digest"
 ```
 
-`prepare` 非阻塞获取现有发布锁，从指定的 `/home/boyce/releases/<sha>` 核验并复制白名单成员，核对依赖锁联合摘要、原 release 指定的环境和环境标记。新包和已有包均按各自的两锁和环境先做 [SQLite 只读检查](README.md#sqlite-验收范围)，再隔离导入接收器。导入时复核 SQLite 的实际来源和库版本，禁止打开数据库。全部通过后才原子创建 `/home/boyce/gateways/<kind>/<sha>/`。已有同名目录只验证，不覆盖。任一异常均不改线上 unit，不补齐扩展，不启动服务。
+`prepare` 非阻塞获取现有发布锁，从指定的 `/home/boyce/releases/<sha>` 核验并复制白名单成员，核对依赖锁联合摘要、原 release 指定的环境和环境标记。新包和已有包均按各自的两锁和环境先做 [SQLite 只读检查](README.md#sqlite-验收范围)，再运行 `pip check` 并隔离导入接收器。导入时复核 SQLite 的实际来源和库版本，禁止打开数据库。全部通过后才原子创建 `/home/boyce/gateways/<kind>/<sha>/`。已有同名目录只验证，不覆盖。任一异常均不改线上 unit，不补齐扩展，不启动服务。
 
 带来源摘要的 `verify` 执行同样的两项检查，无需原发布目录。核对输出的 `sqlite_checked=true`、`import_checked=true`、`services_changed=0`、版本、环境目录名和 unit 摘要。省略摘要时两项均为 `false`，只核验已有包及环境元数据，不启动子进程。引用收集也只做静态核验。管理探针不加入接收器包，原 v1 文件清单、来源摘要和 unit 校验规则保持不变。
 
 包内 `gateway.json` 记录格式版本、渠道、来源 SHA、文件和依赖锁摘要、来源摘要、依赖环境与 unit 摘要。目录中只有受管代码、必要的 SQLite 结构定义、候选 unit、元数据和指向原渠道状态的单个链接。飞书保留 `/home/boyce/agent/feishu/state`，微信保留 `/home/boyce/agent/agent/state/wechat_bot`。无凭据与业务数据副本。SQLite 探测只在内存中运行事务。导入探测不加载业务配置，不连接业务数据库或消息服务，也不执行迁移。
+
+v1 沿用原始两锁算法、文件白名单、来源摘要和 unit 字节。v2 在 `gateway.json` 额外记录来源发布树的 `runtime` 绑定，来源摘要算法不变。unit 明确指向这一实例。即使原发布树已退役，也须按包内两锁和记录核对目录身份、清单及就绪摘要。禁止同锁换绑或改写历史包。换构建须按[兼容顺序](README.md#兼容顺序)使用新提交，另行准备和验收对应渠道。
+
+双槽交接前后核对 systemd 的实际 PID、下次启动目录、已安装独立 unit 摘要、进程启动标识、代码及依赖引用、私有状态目录和渠道模式。现役 Agent 通过只读渠道快照核实心跳、进程出生标识、协议与 MySQL 消费锁。运行中和下次启动的事件种类都须能被现役与目标 Agent 接收，包括飞书开单卡。只有渠道明确关闭且 systemd 能证明没有该 unit 及残留配置，才接受未安装状态。证据缺失则阻断交接或在已提交后告警。写入和清理的完整引用检查不放宽。
 
 ## 已独立运行的接收器只更新下次启动目录
 

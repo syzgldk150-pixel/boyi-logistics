@@ -38,15 +38,34 @@ def select(service, slot, current, journal, assigned):
     return None
 
 
+def verified_runtime(trees):
+    try:
+        if __package__:
+            from .runtime_identity import check_release
+        else:
+            import runpy
+            helper = ROOT / "runtime_identity.py"
+            info = helper.lstat()
+            if (helper.resolve(strict=True) != helper or not helper.is_file() or info.st_nlink != 1
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o022):
+                raise RuntimeError("unsafe runtime verifier")
+            check_release = runpy.run_path(str(helper))["check_release"]
+        data = {name: read(tree / "release.json") for name, tree in trees.items()}
+        return check_release(HOME, trees, data, bootstrap=sys)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, ImportError):
+        raise RuntimeError("invalid runtime") from None
+
+
 def launch(service, slot, *arguments):
     if ROOT.resolve() != ROOT or ROOT.stat().st_mode & 0o077 or ROOT.stat().st_uid != os.geteuid():
         raise RuntimeError("unsafe control directory")
     current = read(ROOT / "current.json")
+    pair = current
     management = service == "manage"
     if management:
         if slot not in ("check", "resolve", "rollback", "versions"):
             raise RuntimeError("unknown operation")
-        target = current["agent"]
+        service = "agent"
     else:
         if service not in PORTS or slot not in PORTS[service] or arguments:
             raise RuntimeError("invalid service")
@@ -61,13 +80,16 @@ def launch(service, slot, *arguments):
             return
         if target["service"] != service or target["slot"] != slot or target["epoch"] <= 0:
             raise RuntimeError("invalid assignment")
-    sha = target["sha"]
-    if not re.fullmatch("[0-9a-f]{40}", sha):
+        if role == "candidate":
+            pair = journal["new"]
+    if set(pair) != set(PORTS) or any(
+        item["service"] != name or not re.fullmatch("[0-9a-f]{40}", item["sha"]) for name, item in pair.items()
+    ):
         raise RuntimeError("invalid release")
-    code = HOME / "releases" / sha
-    venv = Path(read(code / "release.json")["venv"])
-    if venv.resolve() != venv or not venv.is_relative_to(HOME / ".boyi-venvs"):
-        raise RuntimeError("invalid runtime")
+    trees = {name: HOME / "releases" / item["sha"] for name, item in pair.items()}
+    target = pair[service]
+    sha, code = target["sha"], trees[service]
+    venv = verified_runtime(trees)
     python = str(venv / "bin/python")
     env = dict(os.environ, PYTHONPATH=f"{code}:{code}/agent", PYTHONNOUSERSITE="1",
                PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
@@ -105,4 +127,7 @@ def launch(service, slot, *arguments):
 
 
 if __name__ == "__main__":
-    launch(*sys.argv[1:])
+    try:
+        launch(*sys.argv[1:])
+    except Exception:
+        raise SystemExit("slot_launch=blocked reason=launch_unverified") from None

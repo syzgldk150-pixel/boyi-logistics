@@ -119,10 +119,12 @@ def execute(args, manager):
         print("slot_scope=" + result["scope"])
     if args.operation != "resolve" and "handover_ms" in result:
         print(f"release_timing phase=handover elapsed_ms={result['handover_ms']}")
+    if result.get("independent_ok") is False:
+        print("slot_independent=unverified")
     print("slot_transaction=" + result["phase"])
     print("slot_registry=" + hashlib.sha256(manager.registry.read_bytes()).hexdigest(), flush=True)
     if (args.operation == "publish" and result["phase"] == "complete"
-            and not recovered and not manager.platform.low_memory.is_set()):
+            and result.get("independent_ok") is True and not recovered and not manager.platform.low_memory.is_set()):
         _cleanup(manager)
 
 

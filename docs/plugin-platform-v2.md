@@ -4,7 +4,7 @@ type: 开发手册
 tags: [ZIP 插件, service_v2, Host API, 独立插件]
 related: [identity_and_unified_chat.md, architecture_direct_invocation.md, ../agent/service_v2_plugins/README.md, ../agent/docs/service_v2_developer_tooling.md]
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 独立插件与宿主接口
@@ -27,7 +27,7 @@ R7 车线每日打卡包 `r7_vehicle_checkin_v2` 1.1.0 使用通用账号 `http.
 
 ## 插件解释器与双槽切换
 
-新安装插件的 `pyvenv.cfg` 使用基础 CPython 的 `bin` 目录。预热和正式启动共用同一检查。安装根下的 `venv/bin/python` 必须是可执行的独立普通文件，解释器和配置都禁止软硬链接。配置须有唯一合法的 `home`，明确关闭系统包继承。所有解释器副本逐字节匹配受信基础解释器。历史 Agent 路径仅用于识别受管目录格式，无须访问或挂载旧环境。
+新安装插件的 `pyvenv.cfg` 使用基础 CPython 的 `bin` 目录。预热和正式启动共用同一检查。安装根下的 `venv/bin/python` 必须是可执行的独立普通文件，解释器和配置都禁止软硬链接。配置须有唯一合法的 `home`，明确关闭系统包继承。所有解释器副本逐字节匹配受信基础解释器。历史 Agent 路径仅用于识别受管目录格式，无须访问或挂载旧环境。识别旧 `runtime-deps-<双锁摘要>` 及新 `runtime-deps-v2-<清单摘要>-<实例标识>`。同锁多构建时仍须与当前受信基础解释器逐字节匹配。原副本不兼容时停止预热，另行核准重建插件环境。禁止按历史路径取回旧解释器或在槽位回滚时撤销插件安装。详见[双槽兼容顺序](../agent/deploy/slots/README.md#兼容顺序)。
 
 备用槽显式开启预检，独立于调度器只读开关。只收集启用项目的 `COMMITTED` 代次，激活阶段限 `ACTIVE` 和旧记录的空值。结束数据库读取快照后，在注册服务、投影路由和冻结旧槽前，按安装路径和当轮文件身份去重，串行启动探针。单次最多 5 秒，整轮最多 45 秒。超时终止并回收子进程，身份变化或预检失败均阻止就绪。
 

@@ -155,6 +155,9 @@ function Invoke-Remote([string]$CommandText) {
         } elseif ($_ -cmatch '^slot_failure service=(agent|console) action=(inspect|freeze|thaw|release|reacquire|promote|activate) reason=([a-z_]{1,48}) counts=(unknown|[a-z_]{1,48}:[0-9]{1,10}(?:,[a-z_]{1,48}:[0-9]{1,10}){0,47})$') {
             $script:slotFailure = [ordered]@{ service=$Matches[1]; action=$Matches[2]; reason=$Matches[3]; counts=$Matches[4] }
             Write-Output $_
+        } elseif ($_ -ceq 'slot_independent=unverified') {
+            $script:slotIndependent = "unverified"
+            Write-Output $_
         } elseif ($_ -ceq 'slot_memory_acceptance=failed') {
             $script:slotMemoryAcceptance = "failed"
             Write-Output $_
@@ -190,10 +193,14 @@ function Get-ConfirmedSlotOutcome() {
         return "restored"
     }
     if ($slotTransaction -ne "complete") { throw "Slot transaction not confirmed complete." }
+    if ($slotIndependent -eq "unverified") {
+        Write-Warning "Slot switch ALREADY COMPLETED. DO NOT RETRY. Check receipt service and channel receivers. Cleanup deferred." -WarningAction Continue
+    }
     if ($slotMemoryAcceptance -eq "failed") {
         Write-Warning "Slot switch ALREADY COMPLETED. DO NOT RETRY. Memory acceptance failed. Check available memory and sampling." -WarningAction Continue
         return "completed-memory-warning"
     }
+    if ($slotIndependent -eq "unverified") { return "completed-independent-warning" }
     return "success"
 }
 
@@ -386,6 +393,21 @@ function Get-ReleaseFingerprints($Files) {
     $consoleEntries = [Collections.Generic.List[string]]::new()
     $sharedAgentPaths = @(
         "agent/migrations/",
+        "agent/deploy/slots/runtime_policy.json",
+        "agent/deploy/slots/runtime_identity.py",
+        "agent/deploy/slots/runtime_build.py",
+        "agent/deploy/slots/sqlite_runtime.py",
+        "agent/deploy/slots/receipt_runtime.py",
+        "agent/deploy/slots/launch.py",
+        "agent/deploy/slots/host.py",
+        "agent/deploy/slots/cli.py",
+        "agent/deploy/slots/coordinator.py",
+        "agent/deploy/slots/independent.py",
+        "agent/deploy/slots/release_references.py",
+        "agent/deploy/slots/provision.py",
+        "agent/deploy/slots/publish.sh",
+        "agent/deploy/slots/gateway_bundle.py",
+        "agent/deploy/remote_release.sh",
         "agent/requirements.txt",
         "agent/requirements.lock",
         "agent/scripts/run_migrations.py",
@@ -591,6 +613,7 @@ $slotMemory = [ordered]@{}
 $observedScope = ""
 $slotTransaction = ""
 $slotMemoryAcceptance = ""
+$slotIndependent = ""
 $slotFailure = $null
 $targetsToPublish = @()
 $completedTargets = [Collections.Generic.List[string]]::new()
@@ -826,6 +849,7 @@ finally {
         if ($slotTransaction) { $report["slot_transaction"] = $slotTransaction }
         if ($slotFailure) { $report["slot_failure"] = $slotFailure }
         if ($slotMemoryAcceptance) { $report["slot_memory_acceptance"] = $slotMemoryAcceptance }
+        if ($slotIndependent) { $report["slot_independent"] = $slotIndependent }
         if ($null -ne $minimumMib) { $report["minimum_available_mib"] = $minimumMib }
         if ($slotMemory.Count) { $report["slot_memory"] = $slotMemory }
         if ($transferDetails.Count) { $report["builder"] = $transferDetails }

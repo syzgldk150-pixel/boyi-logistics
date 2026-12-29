@@ -221,6 +221,10 @@ class IsolatedHost(host.Host):
         # This host has no production NTP service. V4 tests cover the actual gate.
         return None
 
+    def independent_snapshot(self, slots, incoming=None):
+        # This isolated proxy drill has no systemd receivers or public receipt process.
+        return "1" * 64
+
     def verify_rollback_environment(self, after):
         assert self.python == self.venv / "bin/python"
         assert all((host.RELEASES / item.sha / "release.json").exists() for item in after.values())

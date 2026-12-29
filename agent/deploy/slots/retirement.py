@@ -19,8 +19,8 @@ import time
 from deploy.release_archive import SCOPES, read_members
 from shared.release_slot import ReleaseBlocked, private_directory
 from .coordinator import atomic_json, identities, manifest, read_json
-from .gateway_bundle import owner_mode
-from .host import code_digest, require_unmounted, verify_tree
+from .runtime_identity import environment, owner_mode
+from .host import code_digest, require_unmounted, verified_pair
 from .release_references import collect_references
 from .static_archive import archive_static, prune_static
 
@@ -105,6 +105,7 @@ def _guard(manager):
     previous = identities(manager.root, read_json(manager.previous))
     journal = read_json(manager.journal)
     _require(journal == manager.record and journal["phase"] == "complete"
+             and journal.get("independent_ok") is True
              and journal["new"] == manifest(current) and journal["old"] == manifest(previous)
              and host.sha in {item.sha for item in current.values()}
              and host.stage.parent == manager.root.parent
@@ -120,10 +121,13 @@ def _guard(manager):
             _require(status["evidence"].get("channel_modes") == 3 and not any(
                 count for key, count in status["blockers"].items() if key.startswith(("feishu_", "wechat_"))))
         host.assert_inactive(replace(target, slot="A" if target.slot == "B" else "B"))
-    for pair in (current, previous):
-        data = [verify_tree(t) for t in pair.values()]
-        _require(data[0]["shared"] == data[1]["shared"] and data[0]["venv"] == data[1]["venv"]
-                 and (Path(data[0]["venv"]) / "bin/python").is_file())
+    home = manager.root.parent.parent
+    try:
+        for pair in (current, previous):
+            venv, locks = verified_pair(pair)
+            environment(home, locks, candidate=venv)
+    except (ReleaseBlocked, ValueError, OSError, KeyError, TypeError):
+        raise ReleaseBlocked("retirement_unverified") from None
     return current, previous
 
 

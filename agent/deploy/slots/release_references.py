@@ -12,6 +12,7 @@ from typing import NamedTuple
 from shared.release_slot import ReleaseBlocked
 from .coordinator import identities, read_json, require_release_lock
 from .gateway_bundle import verify_bundle
+from . import runtime_identity as runtime
 from .host import require_unmounted, run
 
 
@@ -24,6 +25,7 @@ _SERVICES = {
     "boyi-feishu-gateway": "feishu", "boyi-wechat-gateway": "wechat",
     "receipt-share": "console", "boyi-history-retention": "agent",
 }
+_INDEPENDENT = ("receipt-share", "boyi-feishu-gateway", "boyi-wechat-gateway")
 _PROPERTIES = ("Id", "LoadState", "NeedDaemonReload", "ActiveState", "User",
                "WorkingDirectory", "MainPID", "ControlPID", "FragmentPath", "DropInPaths")
 
@@ -100,20 +102,39 @@ def _configured(home, refs):
     return bundles
 
 
-def _services(home, refs, bundles):
+def _release_venv(home, tree):
+    tree = _directory(tree)
+    meta = read_json(tree / "release.json")
+    path = _venv(home, meta["venv"])
+    if runtime.V2_NAME.fullmatch(path.name) or "runtime" in meta or os.path.lexists(tree / runtime.POLICY):
+        locks = runtime.lock_digests(tree, tree, home=home)
+        runtime.check_binding(home, tree, meta, locks)
+        runtime.environment(home, locks, candidate=path)
+    return path
+
+
+def _services(home, refs, bundles, *, independent=None):
     # --all preserves empty DropInPaths. No process command lines or service environments.
+    requested = _INDEPENDENT if independent is not None else _SERVICES
     output = run("systemctl", "show", "--no-pager", "--all", "--property=" + ",".join(_PROPERTIES),
-                 *(name + ".service" for name in _SERVICES), timeout=10)
+                 *(name + ".service" for name in requested), timeout=10)
     observed, active = set(), {}
     for block in output.split("\n\n"):
         lines = block.splitlines()
         fields = dict(line.split("=", 1) for line in lines)
         _require(len(lines) == len(_PROPERTIES) and fields.keys() == set(_PROPERTIES))
         name = fields["Id"].removesuffix(".service")
-        _require(name in _SERVICES and name not in observed and fields["Id"] == name + ".service"
-                 and fields["LoadState"] == "loaded" and fields["NeedDaemonReload"] == "no"
-                 and fields["ControlPID"] == "0" and fields["User"] == "boyce")
+        _require(name in requested and name not in observed and fields["Id"] == name + ".service"
+                 and fields["NeedDaemonReload"] == "no" and fields["ControlPID"] == "0")
         observed.add(name)
+        # Optional receivers can be absent only for an explicitly disabled
+        # channel. This exception never applies to the write/retirement census.
+        if independent is not None and name != "receipt-share" and fields["LoadState"] == "not-found":
+            _require(fields["ActiveState"] == "inactive" and fields["MainPID"] == "0"
+                     and not any(fields[key] for key in ("User", "FragmentPath", "WorkingDirectory", "DropInPaths")))
+            independent[name] = (0, None)
+            continue
+        _require(fields["LoadState"] == "loaded" and fields["User"] == "boyce")
         pid = int(fields["MainPID"])
         _require((fields["ActiveState"], pid > 0) in (("active", True), ("inactive", False)) and pid >= 0)
         directory = _directory(Path(fields["WorkingDirectory"]))
@@ -128,11 +149,13 @@ def _services(home, refs, bundles):
                 _installed_unit(fields, bundles[package])
         else:
             _require(directory == home / kind)
+        if independent is not None:
+            independent[name] = (pid, directory)
         if pid:
             _require(pid not in active)
             # Slot launcher chdirs into its own code tree before exec.
             active[pid] = kind if name in ("agent", "agent-green", "console", "console-green") else directory
-    _require(observed == set(_SERVICES))
+    _require(observed == set(requested))
     return active
 
 
@@ -237,8 +260,7 @@ def _check_transition(home, cwd, expected, bundles, executable, paths):
     # the incumbent. Only this one-way, same-kind/revision/runtime state is safe.
     package = expected.parent
     _require(package in bundles and cwd == home / "releases" / package.name / "agent")
-    old = read_json(_directory(cwd).parent / "release.json")
-    venv = _venv(home, old["venv"])
+    venv = _release_venv(home, _directory(cwd).parent)
     _require(str(venv) == bundles[package]["venv"]
              and Path(executable) == (venv / "bin/python").resolve(strict=True))
     _require({p for p in paths if p.parent == home / ".boyi-venvs"} == {venv})
@@ -300,7 +322,7 @@ def collect_references(home: Path) -> set[Path]:
         _require(active == _services(home, refs, bundles))
         for root in tuple(refs):
             if root.parent == home / "releases":
-                refs.add(_venv(home, read_json(_directory(root) / "release.json")["venv"]))
+                refs.add(_release_venv(home, root))
         return refs
     except ReleaseBlocked:
         raise
@@ -319,7 +341,7 @@ def require_unused_environment(home: Path, candidate: Path) -> None:
     for name in ("current", "previous"):
         for slot in identities(control, read_json(control / f"{name}.json")).values():
             directory = _directory(home / "releases" / slot.sha)
-            refs.add(_venv(home, read_json(directory / "release.json")["venv"]))
+            refs.add(_release_venv(home, directory))
     require_release_lock(control)
     require_unmounted(candidate)
     if any(root == candidate or root.samefile(candidate) for root in refs if root.parent == candidate.parent):

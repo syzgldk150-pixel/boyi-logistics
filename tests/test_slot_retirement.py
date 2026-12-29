@@ -1,12 +1,13 @@
 """Retirement is an optional post-commit action, never an activation retry."""
 from contextlib import nullcontext
+import hashlib
 import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from deploy.slots import cli, host, retirement
+from deploy.slots import cli, host, retirement, runtime_identity as runtime
 from deploy.slots.coordinator import Coordinator, atomic_json, read_json
 from shared.release_slot import ReleaseBlocked
 
@@ -23,8 +24,8 @@ def _tree(env, sha, *, capable=True):
     stage.mkdir(mode=0o700)
     (stage / "_manifests").mkdir()
     for scope, names in {
-        "console": ("static/style.css", "static/console_ui.js", "services/release.py"),
-        "agent": ("agent/tms_runtime/tasks.py", "feishu/gateway.py"),
+        "console": ("requirements.lock", "static/style.css", "static/console_ui.js", "services/release.py"),
+        "agent": ("requirements.lock", "agent/tms_runtime/tasks.py", "feishu/gateway.py"),
         "shared": ("module.py",)
     }.items():
         for name in names:
@@ -45,9 +46,11 @@ def env(tmp_path, monkeypatch):
     root = tmp_path / ".boyi-deploy/v3"
     root.mkdir(parents=True, mode=0o700)
     (root / "console-grants").mkdir(mode=0o700)
-    venv = tmp_path / ".boyi-venvs" / ("runtime-deps-" + "f" * 64)
+    key = runtime.joint_digest(dict.fromkeys(runtime.LOCKS, hashlib.sha256(b"requirements.lock").hexdigest()))
+    venv = tmp_path / ".boyi-venvs" / ("runtime-deps-" + key)
     (venv / "bin").mkdir(parents=True)
-    (venv / "bin/python").touch()
+    (venv / "bin/python").touch(mode=0o700)
+    (venv / runtime.LEGACY_MARKER).write_text(key + "\n")
     monkeypatch.setattr(host, "HOME", tmp_path)
     monkeypatch.setattr(host, "RELEASES", tmp_path / "releases")
     monkeypatch.setattr(retirement, "collect_references", lambda home: set())
@@ -59,7 +62,7 @@ def env(tmp_path, monkeypatch):
     manager._inspect = Mock(side_effect=inspect)
     old = _pair(LAST, OTHER, "A", 2)
     new = _pair(LIVE, LIVE, "B", 3)
-    manager.record = dict(old=old, new=new, phase="complete", scope="shared")
+    manager.record = dict(old=old, new=new, phase="complete", scope="shared", independent_ok=True)
     atomic_json(manager.journal, manager.record)
     atomic_json(manager.previous, old)
     atomic_json(manager.registry, new)
@@ -200,7 +203,7 @@ def test_only_aged_successful_stages_with_matching_receipt(env, monkeypatch, cas
     assert env.stage.exists() == (case != "verified")
 
 
-@pytest.mark.parametrize("mode", ["ordinary", "emergency", "failed", "lost_ack", "resolve", "low_memory", "rollback"])
+@pytest.mark.parametrize("mode", ["ordinary", "emergency", "failed", "lost_ack", "resolve", "low_memory", "rollback", "postcheck"])
 def test_cli_cleanup_is_not_a_second_transaction(env, monkeypatch, mode, capsys):
     manager = env.manager
     monkeypatch.setattr(cli, "ROOT", env.root)
@@ -209,6 +212,7 @@ def test_cli_cleanup_is_not_a_second_transaction(env, monkeypatch, mode, capsys)
     manager.platform.memory_stats = {}
     manager.platform.watch_memory.return_value = nullcontext()
     manager.platform.low_memory.is_set.return_value = mode == "low_memory"
+    manager.record["independent_ok"] = mode != "postcheck"
     manager.run = Mock(return_value=manager.record)
     manager.resolve = Mock(return_value=dict(manager.record))
     sweep = Mock(side_effect=OSError("private exception detail"))
@@ -226,6 +230,9 @@ def test_cli_cleanup_is_not_a_second_transaction(env, monkeypatch, mode, capsys)
     output = capsys.readouterr().out
     assert sweep.call_count == int(mode in ("ordinary", "emergency"))
     assert manager.run.call_count == int(mode != "resolve")
+    if mode == "postcheck":
+        assert "slot_transaction=complete" in output and "slot_independent=unverified" in output
+        assert not manager.resolve.called and "slot_registry=" in output
     if sweep.called:
         assert "slot_transaction=complete" in output and "slot_cleanup=deferred" in output
         assert "private exception" not in output
@@ -267,3 +274,19 @@ def test_same_filesystem_bind_mount_or_missing_evidence_never_deleted(env, case,
         result = retirement.retire(env.manager)
         assert result["releases"] == int(case == "sibling")
         assert env.old.exists() == (case != "sibling")
+
+
+@pytest.mark.parametrize("reason", ["marker", "previous", "postcheck"])
+def test_unverified_standby_or_independent_service_defers_the_entire_cleanup(env, reason):
+    if reason == "marker":
+        (env.venv / runtime.LEGACY_MARKER).unlink()
+    elif reason == "previous":
+        metadata = read_json(env.last / "release.json")
+        atomic_json(env.last / "release.json", metadata | {"runtime": {"protocol": 2}})
+    else:
+        env.manager.record["independent_ok"] = False
+        atomic_json(env.manager.journal, env.manager.record)
+    with pytest.raises(ReleaseBlocked, match="retirement_unverified"):
+        retirement.retire(env.manager)
+    assert env.old.is_dir() and env.venv.is_dir()
+    assert not (env.manager.platform.stage / retirement._RECEIPT).exists()

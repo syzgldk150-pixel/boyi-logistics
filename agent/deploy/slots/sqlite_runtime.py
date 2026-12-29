@@ -168,6 +168,16 @@ def _trusted_file(path, prefix):
             break
 
 
+def trusted_base(executable):
+    """Authenticate an explicitly approved interpreter before invoking venv."""
+    prefixes = {Path(sys.base_prefix).resolve(strict=True), Path("/usr"), Path("/usr/local")}
+    prefix = executable.parent.parent
+    _require(prefix in prefixes and prefix != Path("/") and executable == prefix / "bin/python3.10"
+             and os.access(executable, os.X_OK), "sqlite_untrusted_interpreter")
+    _trusted_file(executable, prefix)
+    return _digest(executable)
+
+
 def _trusted_python(root):
     """Authenticate the executable before starting it, including private --copies venvs."""
     python = root / "bin/python"
@@ -178,8 +188,7 @@ def _trusted_python(root):
             continue
         if resolved != base and resolved != python:
             continue
-        _trusted_file(base, prefix)
-        digest = _digest(base)
+        digest = trusted_base(base)
         if resolved == base:
             return prefix, digest
         info = python.lstat()
@@ -199,9 +208,19 @@ def _entry(path):
         return None
 
 
-def _layout(root, read_file, check_directory):
+def require_supported_build(build):
+    _require(build.implementation == "cpython" and re.match(r"3\.10\.[0-9]+ ", build.version)
+             and build.platform == f"linux-{build.machine}" and build.machine == os.uname().machine
+             and re.fullmatch(r"cpython-310-[A-Za-z0-9_-]+", build.soabi)
+             and build.suffix == "." + build.soabi + ".so", "sqlite_abi_mismatch")
+
+
+def _layout(root, read_file, check_directory, expected_python=None):
     cfg = read_file(root / "pyvenv.cfg").decode("utf-8")
     prefix, digest = _trusted_python(root)
+    if expected_python is not None:
+        _require((str((root / "bin/python").resolve(strict=True)), digest) == expected_python,
+                 "runtime_build_mismatch")
     settings = [(key.strip().lower(), value.strip()) for key, sep, value in
                 (line.partition("=") for line in cfg.splitlines()) if sep]
     _require(_entry(root / "bin/pyvenv.cfg") is None
@@ -217,10 +236,7 @@ def _layout(root, read_file, check_directory):
              and (status == 42) == (data["origin"] is None), "sqlite_invalid_evidence")
     build = Build(data["implementation"], data["version"], digest, data["platform"],
                   data["machine"], data["soabi"], data["suffix"])
-    _require(build.implementation == "cpython" and re.match(r"3\.10\.[0-9]+ ", build.version)
-             and build.platform == f"linux-{build.machine}" and build.machine == os.uname().machine
-             and re.fullmatch(r"cpython-310-[A-Za-z0-9_-]+", build.soabi)
-             and build.suffix == "." + build.soabi + ".so", "sqlite_abi_mismatch")
+    require_supported_build(build)
     site = Path(data["site"])
     _require(site.is_relative_to(root) and site.name == "site-packages"
              and ".." not in site.parts and str(site) == data["site"], "sqlite_untrusted_site")
@@ -261,9 +277,12 @@ def _artifact(root, build, target, *, original, read_file, check_directory):
     return LEGACY
 
 
-def inspect_environment(root, locks, *, read_file, check_directory, original, allow_missing=False):
+def inspect_environment(root, locks, *, read_file, check_directory, original, allow_missing=False, approved=None):
     """Return private, in-memory facts. There is no installation or repair path here."""
-    data, build, target, source = _layout(root, read_file, check_directory)
+    expected = (approved["python"], approved["build"]["executable_sha256"]) if approved else None
+    data, build, target, source = _layout(root, read_file, check_directory, expected)
+    if approved:
+        _require(build == Build(**approved["build"]), "runtime_build_mismatch")
     entry = _entry(target)
     rule = None
     if entry is not None:
@@ -274,10 +293,18 @@ def inspect_environment(root, locks, *, read_file, check_directory, original, al
     if source == "missing":
         _require(entry is None, "sqlite_existing_target")
         _require(allow_missing, "sqlite_missing")
+        _require(not approved or approved["sqlite"]["source"] == "external", "runtime_sqlite_mismatch")
         return facts
     _require(source != "external" or rule is not None, "sqlite_untrusted_origin")
     identity = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-    status, result = _run(root, "query", identity, rule.sha256 if source == "external" else "")
+    digest = rule.sha256 if source == "external" else ""
+    if approved:
+        declared = approved["sqlite"]
+        _require((source, facts.artifact_rule) == (declared["source"], declared["rule"]), "runtime_sqlite_mismatch")
+        if facts.origin:
+            digest = declared["module_sha256"]
+            _require(_digest(facts.origin) == digest, "runtime_sqlite_mismatch")
+    status, result = _run(root, "query", identity, digest)
     _require(status == 0 and result.keys() == {"origin", "sqlite_version"}
              and result["origin"] == data["origin"] and isinstance(result["sqlite_version"], str)
              and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", result["sqlite_version"]), "sqlite_probe_failed")
@@ -286,6 +313,7 @@ def inspect_environment(root, locks, *, read_file, check_directory, original, al
     _require(_entry(target) == entry, "sqlite_environment_changed")
     if rule is not None:
         verified_artifact(read_file(target))
+    _require(not approved or result["sqlite_version"] == approved["sqlite"]["version"], "runtime_sqlite_mismatch")
     return replace(facts, sqlite_version=result["sqlite_version"])
 
 

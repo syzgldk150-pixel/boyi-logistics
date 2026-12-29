@@ -9,17 +9,15 @@ import tempfile
 
 from scripts.verify_locked_environment import read_lock
 from shared.release_slot import ReleaseBlocked
-from .gateway_bundle import (
-    HOME, LOCKS, _directory, _environment, _file, check_sqlite, lock_digests, original_environment, require_new_environment,
+from .runtime_identity import (
+    HOME, LOCKS, _directory, _file, check_sqlite, environment, lock_digests, original_environment, require_new_environment,
 )
 from .sqlite_runtime import Facts, verified_artifact
 from .release_references import require_unused_environment
 
 
-def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_identity: str = "") -> Path:
-    """Called under the release lock after build_release_virtualenvs verified both candidate locks."""
-    original = lock_digests(home, home, home=home)
-    staged = lock_digests(stage, stage, home=home)
+def require_additive(stage, home, original, staged):
+    """Check before installing any wheels and again at the isolation boundary."""
     if staged == original:
         raise ValueError("no_dependency_change")
     for name in LOCKS:
@@ -29,10 +27,16 @@ def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_ide
         if not read_lock(home / name).items() < read_lock(stage / name).items():
             raise ValueError(f"{Path(name).parent.name}_dependencies_not_additive")
 
+
+def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_identity: str = "") -> Path:
+    """Called under the release lock after verifying both candidate locks."""
+    original = lock_digests(home, home, home=home)
+    staged = lock_digests(stage, stage, home=home)
+    require_additive(stage, home, original, staged)
     # The slot launcher uses the candidate by absolute path. The independent
     # site and both original service links must retain the original runtime.
     previous = original_environment(home, original)
-    if candidate != _environment(home, staged, new_identity=new_identity) or candidate.samefile(previous):
+    if candidate != environment(home, staged, candidate=candidate, new_identity=new_identity) or candidate.samefile(previous):
         raise ValueError("candidate_environment_mismatch")
 
     verifier = stage / "agent/scripts/verify_locked_environment.py"
@@ -40,14 +44,17 @@ def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_ide
         subprocess.run(
             [previous / "bin/python", "-I", "-B", verifier, home / name, "--python-version", "3.10"],
             check=True, timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
+                 "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"},
         )
 
     return previous
 
 
-def ensure_channel_sqlite(candidate: Path, original: Path, *, locks, home: Path = HOME, new_identity: str = "") -> Facts:
+def ensure_channel_sqlite(candidate: Path, original: Path, *, locks, home: Path = HOME,
+                          new_identity: str = "", approved=None) -> Facts:
     """Provision only a proven missing extension in a newly owned additive slot."""
-    pending = check_sqlite(candidate, locks, home=home, new_identity=new_identity, allow_missing=True)
+    pending = check_sqlite(candidate, locks, home=home, new_identity=new_identity, allow_missing=True, approved=approved)
     if pending.source != "missing":
         return pending
     if not new_identity:
@@ -101,7 +108,7 @@ def ensure_channel_sqlite(candidate: Path, original: Path, *, locks, home: Path 
     if not os.path.samestat(staged_info, target.lstat()) or _file(target, home=home) != data:
         raise ReleaseBlocked("channel_environment_changed")
     try:
-        verified = check_sqlite(candidate, locks, home=home, new_identity=new_identity)
+        verified = check_sqlite(candidate, locks, home=home, new_identity=new_identity, approved=approved)
         if (verified.build != pending.build or verified.source != "external" or verified.origin != target
                 or verified.sqlite_version != reference.sqlite_version):
             raise ValueError("sqlite_wrong_loaded_copy")
@@ -136,7 +143,7 @@ _DETAILS = {
 }
 
 
-def main(stage: Path, candidate: Path, new_identity: str, *, read_only: bool, home: Path = HOME) -> int:
+def main(stage: Path, candidate: Path, new_identity: str, *, read_only: bool, home: Path = HOME, approved=None) -> int:
     reason = "ISOLATION_UNVERIFIED"
     try:
         locks = lock_digests(stage, stage, home=home)
@@ -144,13 +151,14 @@ def main(stage: Path, candidate: Path, new_identity: str, *, read_only: bool, ho
             if locks != lock_digests(home, home, home=home):
                 raise ValueError("unexpected_dependency_change")
             reason = "SQLITE_UNVERIFIED" if new_identity else "ISOLATED_REBUILD_REQUIRED"
-            facts = check_sqlite(candidate, locks, home=home, new_identity=new_identity)
+            facts = check_sqlite(candidate, locks, home=home, new_identity=new_identity, approved=approved)
         else:
             original = verify_isolation(stage, candidate, home=home, new_identity=new_identity)
             if not Path(sys.prefix).samefile(original):
                 raise ReleaseBlocked("invalid_management_environment")
             reason = "SQLITE_UNVERIFIED" if new_identity else "ISOLATED_REBUILD_REQUIRED"
-            facts = ensure_channel_sqlite(candidate, original, locks=locks, home=home, new_identity=new_identity)
+            facts = ensure_channel_sqlite(candidate, original, locks=locks, home=home, new_identity=new_identity,
+                                          approved=approved)
         print(f"slot_sqlite=verified role=candidate source={facts.source}")
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:

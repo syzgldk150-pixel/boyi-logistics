@@ -85,6 +85,7 @@ def test_abort_records_original_reason_and_restores_console(monkeypatch, tmp_pat
     before = {s: slot.SlotIdentity(s, "A", "a" * 40, "active", tmp_path, 1) for s in services}
     coordinator.atomic_json(tmp_path / "current.json", coordinator.manifest(before))
     platform = Mock(assert_inactive=Mock())
+    platform.independent_snapshot.return_value = "1" * 64
     controls, actions, busy = {}, [], {}
 
     def start(target):

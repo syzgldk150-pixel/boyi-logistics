@@ -64,7 +64,10 @@ def _installed(tmp_path):
     return sandbox, root, python
 
 
-@pytest.mark.parametrize("old", ["agent/.venv", ".boyi-venvs/runtime-deps-" + "b" * 64])
+@pytest.mark.parametrize("old", [
+    "agent/.venv", ".boyi-venvs/runtime-deps-" + "b" * 64,
+    ".boyi-venvs/runtime-deps-v2-" + "c" * 64 + "-" + "1" * 32,
+])
 def test_retired_agent_home_runs_only_the_verified_copy_in_bubblewrap(tmp_path, old):
     sandbox, root, python = _installed(tmp_path)
     old_home = tmp_path / old / "bin"
@@ -105,6 +108,7 @@ def test_retired_agent_home_runs_only_the_verified_copy_in_bubblewrap(tmp_path, 
 
 @pytest.mark.parametrize("home", [
     "other/bin", ".boyi-venvs/runtime-deps-bad/bin", "agent/.venv/../.venv/bin",
+    ".boyi-venvs/runtime-deps-v2-" + "a" * 64 + "-" + "b" * 31 + "/bin",
     "agent/.venv/bin\nhome = ", "agent/.venv/bin\nhome = /other",
 ])
 def test_unrecognized_or_ambiguous_homes_are_not_trusted(tmp_path, home):
@@ -324,3 +328,19 @@ def test_base_canary_reaps_child_on_timeout_or_cancellation(tmp_path, monkeypatc
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(sandbox.startup_canary())
     assert events == [Child.pid, "waited"]
+
+
+@pytest.mark.parametrize("old", ["agent/.venv", ".boyi-venvs/runtime-deps-" + "b" * 64])
+def test_v2_runtime_can_verify_a_historical_home_without_following_it(tmp_path, old):
+    _, root, python = _installed(tmp_path)
+    managed = tmp_path / ".boyi-venvs" / ("runtime-deps-v2-" + "c" * 64 + "-" + "1" * 32)
+    managed.mkdir()
+    sandbox = BubblewrapPluginSandbox("/usr/bin/bwrap", trusted_runtime_prefix=managed)
+    old_home = tmp_path / old / "bin"
+    cfg = root / "venv/pyvenv.cfg"
+    cfg.write_text(f"home = {old_home}\ninclude-system-site-packages = false\n")
+    before = cfg.read_bytes()
+    relative = python.relative_to(root).as_posix()
+    assert sandbox.validate_environment(root, relative) == Path(sys.base_prefix)
+    sandbox.preflight_environments([(root, relative)])
+    assert not old_home.exists() and cfg.read_bytes() == before

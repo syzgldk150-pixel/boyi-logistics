@@ -8,6 +8,7 @@ from .coordinator import SERVICES, atomic_json, manifest
 from .gateway_bundle import render_unit
 from .host import HOME, ROOT, materialize, unit
 from .route import render
+from .runtime_identity import BOOT_FILES, managed_name
 
 
 def service_file(code: Path, name, slot):
@@ -35,7 +36,7 @@ def gateway_kit(code, venv, kit):
     """Build opt-in units only. Existing consumers keep their current ownership."""
     if not re.fullmatch(r"[a-f0-9]{40}", code.name):
         raise ReleaseBlocked("invalid_gateway_revision")
-    if venv.parent != HOME / ".boyi-venvs" or not re.fullmatch(r"runtime-deps-[a-f0-9]{64}", venv.name):
+    if venv.parent != HOME / ".boyi-venvs" or not managed_name(venv.name):
         raise ReleaseBlocked("invalid_gateway_venv")
     directory = kit / "optional-gateways"
     directory.mkdir(mode=0o700)
@@ -66,7 +67,8 @@ def prepare(platform):
     registry = kit / "control"
     registry.mkdir(mode=0o700)
     atomic_json(registry / "current.json", manifest(slots))
-    shutil.copyfile(code / "agent/deploy/slots/launch.py", registry / "launch.py")
+    for filename in BOOT_FILES:
+        shutil.copyfile(code / "agent/deploy/slots" / filename, registry / filename)
     shutil.copyfile(code / "agent/deploy/slots/route.py", kit / "boyi-slot-route")
     rules = ["/usr/local/sbin/boyi-slot-route --check"]
     for name in SERVICES:

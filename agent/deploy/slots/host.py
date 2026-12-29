@@ -16,9 +16,11 @@ import time
 from deploy.v4.transport import clock as clock_bound
 from shared.release_slot import ReleaseBlocked, private_directory, slot_request
 from .coordinator import SERVICES, atomic_json, manifest, read_json
-from .gateway_bundle import check_sqlite, lock_digests, sqlite_reason
+from . import runtime_identity as runtime
+from .runtime_identity import check_sqlite, lock_digests, sqlite_reason
 from .route import PORTS
 
+RUNTIME_PROTOCOL = 2
 HOME = Path("/home/boyce")
 ROOT = HOME / ".boyi-deploy/v3"
 RELEASES = HOME / "releases"
@@ -167,6 +169,14 @@ def require_unmounted(tree: Path):
         raise ReleaseBlocked("mount_table_unverified") from None
 
 
+def verify_packages(venv, verifier, locks):
+    """Run each exact lock and pip check in the selected interpreter without inherited settings."""
+    for lock in locks:
+        run(venv / "bin/python", "-IB", verifier, lock, "--python-version", "3.10",
+            timeout=60, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
+                             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"})
+
+
 def code_digest(directory, scope):
     """Verify the deployed allowlist, including the file names, never local configuration."""
     from deploy.release_archive import check_path
@@ -185,12 +195,17 @@ def materialize(stage, sha, venv):
     """The immutable code tree is distinct from slot state and can be reused by SHA."""
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ReleaseBlocked("invalid_release_sha")
-    venv = venv.resolve(strict=True)
-    if not venv.is_relative_to(HOME / ".boyi-venvs") or not (venv / "bin/python").is_file():
+    if venv.parent != HOME / ".boyi-venvs" or venv.resolve(strict=True) != venv:
         raise ReleaseBlocked("unverified_environment")
     dest = RELEASES / sha
     meta = {name: code_digest(stage, name) for name in (*SERVICES, "shared")}
     meta["venv"] = str(venv)
+    try:
+        locks = lock_digests(stage, stage, home=HOME)
+        runtime.environment(HOME, locks, candidate=venv)
+        meta.update(runtime.binding(HOME, venv, locks, runtime.policy(stage, home=HOME)))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ReleaseBlocked("runtime_binding_invalid") from None
     if "BOYI_SCOPE_FINGERPRINTS" in os.environ:
         hashes = os.environ["BOYI_SCOPE_FINGERPRINTS"].split(",")
         if len(hashes) != 3 or not all(re.fullmatch("[0-9a-f]{64}", value) for value in hashes):
@@ -226,6 +241,16 @@ def verify_tree(target):
         if code_digest(directory, name) != digest[name]:
             raise ReleaseBlocked("release_digest_mismatch")
     return digest
+
+
+def verified_pair(slots):
+    """Verify the real per-service SHAs and both binding records before executing anything."""
+    try:
+        data = {name: verify_tree(target) for name, target in slots.items()}
+        trees = {name: RELEASES / target.sha for name, target in slots.items()}
+        return runtime.pair_binding(HOME, trees, data)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ReleaseBlocked(sqlite_reason(exc)) from None
 
 
 def inactive(target):
@@ -369,16 +394,51 @@ class Host:
             for b in "AB":
                 run("sudo", "-n", "-l", PROXY, a, b)
 
+    def independent_snapshot(self, slots, incoming=None):
+        from .independent import capture
+
+        target = slots["agent"]
+        status = slot_request(target, timeout=15)
+        self.check_pid(target, status["pid"])
+        self.check_observation(target, status)
+        readers = [RELEASES / target.sha]
+        if incoming and incoming["agent"] != target:
+            readers.append(self.stage if self.stage is not None else RELEASES / incoming["agent"].sha)
+        return capture(HOME, status, readers)
+
+    def verify_recovery(self, before, after):
+        # Re-observe both bindings before completing an interrupted switch.
+        # Never materialize, migrate, repair or rerun a build from resolve.
+        self.select_runtime(before)
+        self.verify_rollback_environment(before)
+        self._verify_transition(self.python.parent.parent, before, after)
+        self.verify_rollback_environment(after)
+
+    def _verify_transition(self, prior, before, after):
+        self.select_runtime(after)
+        if any(runtime.V2_NAME.fullmatch(p.name) for p in (prior, self.python.parent.parent)):
+            try:
+                runtime.require_readers(HOME, [RELEASES / pair["agent"].sha for pair in (before, after)])
+            except ValueError:
+                raise ReleaseBlocked("runtime_upgrade_required") from None
+
     def prepare(self, before, after, services):
         private_directory(ROOT)
-        for target in before.values():
-            verify_tree(target)
+        # A bad incumbent would leave no verified rollback pair.
+        self.select_runtime(before)
+        self.verify_rollback_environment(before)
+        prior = self.python.parent.parent
         if self.stage is not None:
+            if runtime.V2_NAME.fullmatch(self.venv.name):
+                try:
+                    runtime.require_readers(HOME, [self.stage, RELEASES / before["agent"].sha])
+                except ValueError:
+                    raise ReleaseBlocked("runtime_upgrade_required") from None
             materialize(self.stage, self.sha, self.venv)
             (self.stage / "_rollback").mkdir(exist_ok=True, mode=0o700)
             atomic_json(self.stage / "_rollback/slot-manifest.json", manifest(before))
-        self.select_runtime(after)
-        if self.stage is None:
+        self._verify_transition(prior, before, after)
+        if self.stage is None and before != after:
             self.verify_rollback_environment(after)
         # No pending DDL, no unknown historical migration, including rollback.
         if self._migration("--check") != "migration_check=ok pending=0":
@@ -388,24 +448,19 @@ class Host:
 
     def select_runtime(self, slots):
         """Bind the installed pair, including split-SHA releases, before migration or startup."""
-        data = {name: verify_tree(target) for name, target in slots.items()}
-        if data["agent"]["shared"] != data["console"]["shared"] or data["agent"]["venv"] != data["console"]["venv"]:
-            raise ReleaseBlocked("incompatible_shared_runtime")
         code = RELEASES / slots["agent"].sha
+        venv, locks = verified_pair(slots)
         try:
-            venv = Path(data["agent"]["venv"])
-            locks = lock_digests(code, RELEASES / slots["console"].sha, home=HOME)
             facts = check_sqlite(venv, locks, home=HOME)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except ValueError as exc:
             raise ReleaseBlocked(sqlite_reason(exc)) from None
         self.code, self.python = code, venv / "bin/python"
         return facts
 
     def verify_rollback_environment(self, after):
         verifier = self.code / "agent/scripts/verify_locked_environment.py"
-        for key, target in after.items():
-            run(self.python, "-B", verifier, RELEASES / target.sha / key / "requirements.lock",
-                "--python-version", "3.10")
+        verify_packages(self.python.parent.parent, verifier,
+                        [RELEASES / after[name].sha / name / "requirements.lock" for name in SERVICES])
 
     def _migration(self, *args):
         env = dict(os.environ, MIGRATION_ENV_FILE=str(HOME / "agent/.env"),

@@ -159,10 +159,10 @@ def test_historical_group_write_only_for_exclusive_home_and_private_group(tmp_pa
     uid, gid = bundle.os.geteuid(), bundle.os.getegid()
     user = SimpleNamespace(pw_name="testowner", pw_uid=uid, pw_gid=gid)
     group = SimpleNamespace(gr_name=user.pw_name, gr_gid=gid, gr_mem=[])
-    monkeypatch.setattr(bundle.pwd, "getpwuid", lambda _: user)
-    monkeypatch.setattr(bundle.grp, "getgrgid", lambda _: group)
-    monkeypatch.setattr(bundle.pwd, "getpwall", lambda: [user])
-    monkeypatch.setattr(bundle.grp, "getgrall", lambda: [group])
+    monkeypatch.setattr(bundle.runtime.pwd, "getpwuid", lambda _: user)
+    monkeypatch.setattr(bundle.runtime.grp, "getgrgid", lambda _: group)
+    monkeypatch.setattr(bundle.runtime.pwd, "getpwall", lambda: [user])
+    monkeypatch.setattr(bundle.runtime.grp, "getgrall", lambda: [group])
     tmp_path.chmod(0o700)
     f = tmp_path / "lock"
     f.touch()
@@ -178,7 +178,7 @@ def test_historical_group_write_only_for_exclusive_home_and_private_group(tmp_pa
     f.chmod(0o666)
     assert not bundle.owner_mode(f.stat(), home=tmp_path)
     f.chmod(0o664)
-    monkeypatch.setattr(bundle.pwd, "getpwall", lambda: [user, SimpleNamespace(pw_uid=uid + 1, pw_gid=gid)])
+    monkeypatch.setattr(bundle.runtime.pwd, "getpwall", lambda: [user, SimpleNamespace(pw_uid=uid + 1, pw_gid=gid)])
     assert not bundle.owner_mode(f.stat(), home=tmp_path)
 
 
@@ -334,3 +334,58 @@ def test_gateway_import_guard_prevents_opening_a_database(tmp_path):
     with pytest.raises(ValueError, match="gateway_import_failed"):
         bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
     assert not package.exists()
+
+
+def _v2_fixture(tmp_path, kind, sha=SHA):
+    from tests.test_slot_runtime_builds import _artifacts, _ready
+    from tests.test_slot_sqlite_runtime import PYTHONS
+
+    def read(path):
+        if path in bundle.LOCKS:
+            return f"{path.split('/')[0]}==1\n".encode()
+        return (REPO / path).read_bytes()
+
+    release, package, digest = _fixture(tmp_path, kind, sha=sha, read=read)
+    metadata = json.loads((release / "release.json").read_bytes())
+    legacy = Path(metadata["venv"])
+    prepared = _artifacts(tmp_path, release, PYTHONS[0])
+    venv, binding = _ready(tmp_path, release, prepared, PYTHONS[0])
+    old_pth, = legacy.glob("lib/python3.10/site-packages/*.pth")
+    (venv / old_pth.relative_to(legacy)).write_bytes(old_pth.read_bytes())
+    (release / "release.json").write_text(json.dumps(metadata | binding))
+    return release, package, digest, legacy, venv, binding
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_v2_gateway_keeps_its_exact_generation_after_source_retirement(tmp_path, kind):
+    release, package, digest, legacy, venv, binding = _v2_fixture(tmp_path, kind)
+    meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert meta["runtime"] == binding["runtime"] and meta["source_digest"] == digest
+    unit = package / f"boyi-{kind}-gateway.service"
+    before = (unit.read_bytes(), (package / "gateway.json").read_bytes())
+    assert f"ExecStart={venv}/bin/python".encode() in before[0]
+    release.rename(tmp_path / "retired")
+    assert bundle.verify_bundle(package, home=tmp_path) == meta
+    assert bundle.prepare_bundle(kind, SHA, digest, home=tmp_path) == meta
+    (venv / ".boyi-runtime.json").unlink()
+    with pytest.raises((OSError, ValueError)):
+        bundle.verify_bundle(package, home=tmp_path)
+    assert (unit.read_bytes(), (package / "gateway.json").read_bytes()) == before
+    assert (legacy / ".boyi-requirements.sha256").exists()
+
+
+def test_legacy_receiver_reuse_also_requires_healthy_packages(tmp_path, monkeypatch):
+    _, package, expected = _fixture(tmp_path, "wechat")
+    meta = bundle.prepare_bundle("wechat", SHA, expected, home=tmp_path)
+    before = (package / "gateway.json").read_bytes()
+    run = bundle.subprocess.run
+    def fail_check(command, **kw):
+        if list(command[-2:]) == ["pip", "check"]:
+            assert str(command[0]) == meta["venv"] + "/bin/python" and "-IB" in command
+            return subprocess.CompletedProcess(command, 1)
+        return run(command, **kw)
+    monkeypatch.setattr(bundle.subprocess, "run", fail_check)
+    monkeypatch.setattr(bundle, "_probe", lambda *a: pytest.fail("import before dependency check"))
+    with pytest.raises(ValueError, match="gateway_packages_unverified"):
+        bundle.prepare_bundle("wechat", SHA, expected, home=tmp_path)
+    assert before == (package / "gateway.json").read_bytes()

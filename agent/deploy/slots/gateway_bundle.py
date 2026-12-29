@@ -3,24 +3,34 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import grp
 import hashlib
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 
 
-HOME = Path("/home/boyce")
+if __package__:
+    from . import runtime_identity as runtime
+else:
+    import runpy
+    from types import SimpleNamespace
+
+    helper = Path(__file__).resolve(strict=True).with_name("runtime_identity.py")
+    if helper.is_symlink() or not helper.is_file():
+        raise SystemExit("gateway_blocked=runtime_tool_unavailable")
+    runtime = SimpleNamespace(**runpy.run_path(str(helper)))
+
+HOME = runtime.HOME
+_file, _directory = runtime._file, runtime._directory
+check_sqlite, owner_mode = runtime.check_sqlite, runtime.owner_mode
 TEMPLATES = Path(__file__).resolve().parents[1]
 STATE = {"feishu": "agent/feishu/state", "wechat": "agent/agent/state/wechat_bot"}
 ENTRY = {"feishu": "feishu.gateway", "wechat": "agent.wechat_bot.gateway"}
-LOCKS = ("agent/requirements.lock", "console/requirements.lock")
+LOCKS = runtime.LOCKS
 COMMON = (
     "agent/agent/__init__.py", "agent/agent/channel_inbox.py", "agent/agent/runtime_config.py",
     "shared/__init__.py", "shared/mysql_connection.py",
@@ -119,7 +129,7 @@ def _validate_unit_v1(text, home, kind, sha, venv):
 
 def render_unit(kind, sha, venv, *, home=HOME, templates=None):
     _identity(kind, sha)
-    _require(venv.parent == home / ".boyi-venvs" and re.fullmatch("runtime-deps-[a-f0-9]{64}", venv.name),
+    _require(venv.parent == home / ".boyi-venvs" and runtime.managed_name(venv.name),
              "invalid_gateway_venv")
     template = (TEMPLATES if templates is None else templates) / f"{kind}-gateway.service.example"
     _require(not template.is_symlink(), "invalid_gateway_template")
@@ -127,128 +137,6 @@ def render_unit(kind, sha, venv, *, home=HOME, templates=None):
     text = text.replace("@SHA@", sha).replace("@VENV@", venv.name)
     _validate_unit_v1(text, home, kind, sha, venv)
     return text
-
-
-def owner_mode(info: os.stat_result, *, home=HOME, private=False) -> bool:
-    """Allow historical 0664/0775 only in an owner-only home with a private primary group.
-
-    Callers also check containment, file type, links and mount boundaries.
-    """
-    uid, gid = os.geteuid(), os.getegid()
-    if info.st_uid != uid or info.st_mode & (0o077 if private else 0o002):
-        return False
-    if not info.st_mode & 0o020:
-        return True
-    try:
-        base = home.lstat()
-        if (not stat.S_ISDIR(base.st_mode) or home.resolve(strict=True) != home
-                or base.st_mode & 0o077 or base.st_uid != uid or base.st_gid != gid or info.st_gid != gid):
-            return False
-        user, group = pwd.getpwuid(uid), grp.getgrgid(gid)
-        return (user.pw_gid == gid and group.gr_name == user.pw_name
-                and set(group.gr_mem) <= {user.pw_name}
-                and [u.pw_uid for u in pwd.getpwall() if u.pw_gid == gid] == [uid]
-                and [g.gr_name for g in grp.getgrall() if g.gr_gid == gid] == [user.pw_name])
-    except (OSError, KeyError):
-        return False
-
-
-def _directory(path, *, home=HOME, private=False):
-    info = path.lstat()
-    _require(stat.S_ISDIR(info.st_mode) and path.resolve(strict=True) == path
-             and owner_mode(info, home=home, private=private),
-             "unsafe_gateway_directory")
-
-
-def _file(path, *, home=HOME, private=False):
-    info = path.lstat()
-    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and path.resolve(strict=True) == path
-             and owner_mode(info, home=home, private=private)
-             and info.st_size <= 8 * 1024 * 1024, "unsafe_gateway_file")
-    return path.read_bytes()
-
-
-def require_new_environment(venv, identity, *, home=HOME):
-    """An unmarked directory is usable only by the invocation that created it."""
-    _directory(venv, home=home, private=True)
-    info = venv.stat()
-    _require(venv.parent == home / ".boyi-venvs" and identity == f"{info.st_dev}:{info.st_ino}"
-             and not os.path.lexists(venv / ".boyi-requirements.sha256"), "invalid_new_environment")
-
-
-def _environment(home, locks, *, new_identity=""):
-    _require(isinstance(locks, dict) and set(locks) == set(LOCKS)
-             and all(isinstance(x, str) and re.fullmatch("[a-f0-9]{64}", x) for x in locks.values()),
-             "invalid_gateway_locks")
-    key = _hash("".join(f"{p.split('/')[0]}={locks[p]}\n" for p in LOCKS).encode())
-    venv = home / ".boyi-venvs" / ("runtime-deps-" + key)
-    _directory(venv, home=home)
-    _directory(venv / "bin", home=home)
-    python = venv / "bin/python"
-    if new_identity:
-        require_new_environment(venv, new_identity, home=home)
-    else:
-        _require(_file(venv / ".boyi-requirements.sha256", home=home).strip() == key.encode(),
-                 "invalid_gateway_environment")
-    _require(python.is_file() and os.access(python, os.X_OK)
-             and not python.resolve(strict=True).is_relative_to(home / "releases"),
-             "invalid_gateway_environment")
-    return venv
-
-
-def lock_digests(agent_tree, console_tree, *, home=HOME):
-    """The two services can legitimately come from different release SHAs."""
-    return {path: _hash(_file(tree / path, home=home))
-            for path, tree in zip(LOCKS, (agent_tree, console_tree), strict=True)}
-
-
-def original_environment(home, locks):
-    original = _environment(home, locks)
-    for name in ("agent", "console"):
-        link = home / name / ".venv"
-        try:
-            valid = link.is_symlink() and link.resolve(strict=True) == original
-        except (OSError, RuntimeError):
-            valid = False
-        _require(valid, "original_environment_mismatch")
-    return original
-
-
-def sqlite_reason(exc):
-    # Do not pass arbitrary exception messages, paths or probe output to operator logs.
-    if type(exc) is ValueError and str(exc) in {
-        "sqlite_environment_mismatch", "sqlite_tool_unavailable", "sqlite_missing", "sqlite_untrusted_origin",
-        "sqlite_untrusted_site", "sqlite_untrusted_interpreter", "sqlite_existing_target", "sqlite_invalid_evidence",
-        "sqlite_probe_failed", "sqlite_abi_mismatch", "sqlite_digest_mismatch", "sqlite_environment_changed",
-        "sqlite_original_link_invalid",
-    }:
-        return str(exc)
-    if str(exc) == "original_environment_mismatch":
-        return "sqlite_original_link_invalid"
-    return "sqlite_environment_unverified"
-
-
-def check_sqlite(venv, locks, *, home=HOME, new_identity="", allow_missing=False):
-    """Only the new additive slot path can request a *report* of a missing extension."""
-    try:
-        _require(_environment(home, locks, new_identity=new_identity) == venv, "sqlite_environment_mismatch")
-        if __package__:
-            from .sqlite_runtime import inspect_environment
-        else:
-            # The standalone -I entry point has no package search path. Load
-            # only its reviewed sibling, never a module from the receiver.
-            import runpy
-            tool = Path(__file__).resolve(strict=True).with_name("sqlite_runtime.py")
-            _require(not tool.is_symlink() and tool.is_file(), "sqlite_tool_unavailable")
-            inspect_environment = runpy.run_path(str(tool))["inspect_environment"]
-        return inspect_environment(
-            venv, locks, read_file=lambda path: _file(path, home=home),
-            check_directory=lambda path: _directory(path, home=home),
-            original=lambda: original_environment(home, lock_digests(home, home, home=home)),
-            allow_missing=bool(new_identity and allow_missing),
-        )
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ImportError) as exc:
-        raise ValueError(sqlite_reason(exc)) from None
 
 
 def _verify(directory, home, kind, sha, expected):
@@ -260,10 +148,13 @@ def _verify(directory, home, kind, sha, expected):
     unit = _file(directory / unit_name, private=True)
     unit_digest = _hash(unit)
     _require(unit_digest == meta.get("unit_sha256"), "gateway_unit_mismatch")
-    venv = _environment(home, meta.get("locks"))
+    _require(isinstance(meta.get("venv"), str), "invalid_gateway_metadata")
+    venv = runtime.environment(home, meta.get("locks"), candidate=Path(meta["venv"]))
     _validate_unit_v1(unit.decode("utf-8"), home, kind, sha, venv)
     generated = _source(kind, sha, data, meta["locks"])
     generated.update(venv=str(venv), unit_sha256=unit_digest)
+    if runtime.V2_NAME.fullmatch(venv.name):
+        generated["runtime"] = runtime.ready_record(home, venv, meta["locks"])[1]
     _require(_encode(meta) == _encode(generated) and (expected is None or expected == meta["source_digest"]),
              "gateway_digest_mismatch")
     state = home / STATE[kind]
@@ -359,6 +250,10 @@ def _probe(directory, meta, facts):
 
 def _offline_probe(directory, meta, *, home):
     facts = check_sqlite(Path(meta["venv"]), meta["locks"], home=home)
+    child = subprocess.run([Path(meta["venv"]) / "bin/python", "-IB", "-m", "pip", "check"],
+                           cwd="/", env={"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "PIP_CONFIG_FILE": os.devnull},
+                           timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _require(child.returncode == 0, "gateway_packages_unverified")
     _probe(directory, meta, facts)
 
 
@@ -392,7 +287,11 @@ def prepare_bundle(kind, sha, expected, *, home=HOME):
         locks = {p: _hash(_file(release / p, home=home)) for p in LOCKS}
         meta = _source(kind, sha, data, locks)
         _require(meta["source_digest"] == expected, "gateway_digest_mismatch")
-        venv = _environment(home, locks)
+        _require(isinstance(source, dict) and isinstance(source.get("venv"), str), "gateway_source_metadata_mismatch")
+        venv = runtime.check_binding(home, release, source, locks)
+        runtime.environment(home, locks, candidate=venv)
+        if "runtime" in source:
+            meta["runtime"] = source["runtime"]
         unit = render_unit(kind, sha, venv, home=home).encode()
         meta.update(venv=str(venv), unit_sha256=_hash(unit))
         _require(isinstance(source, dict) and source.get("venv") == meta["venv"]

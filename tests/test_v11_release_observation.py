@@ -226,8 +226,10 @@ def test_memory_is_rechecked_immediately_before_each_candidate(tmp_path, monkeyp
         host.check_budget(next(readings), 6 * 1024**3, start=start, scope=scope)
 
     platform.check_resources.side_effect = check_resources
+    platform.independent_snapshot.return_value = "1" * 64
     with pytest.raises(ReleaseBlocked, match="insufficient_memory"):
         manager.run("b" * 40, "shared")
+    platform.independent_snapshot.assert_called_once()
     assert platform.prepare.call_count == 1
     assert platform.start.call_count == platform.stop.call_count == int(second)
     assert manager.current() == slots

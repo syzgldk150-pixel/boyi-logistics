@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 
@@ -202,7 +203,11 @@ class Coordinator:
             new_sha = rollback_slots[name].sha if rollback else sha
             after[name] = replace(before[name], slot="B" if before[name].slot == "A" else "A",
                                   sha=new_sha, role="candidate", epoch=epoch)
-        self.record = {"scope": scope, "epoch": epoch, "old": manifest(before), "new": manifest(after)}
+        proof = self.platform.independent_snapshot(before, after)
+        if not isinstance(proof, str) or not re.fullmatch("[0-9a-f]{64}", proof):
+            raise ReleaseBlocked("independent_service_unverified")
+        self.record = {"scope": scope, "epoch": epoch, "old": manifest(before), "new": manifest(after),
+                       "independent_before": proof}
         self.record["boots"] = {k: self.status[v.address]["boot"] for k, v in before.items()}
         self.record["started"] = []
         self.record["activation_attempts"] = []
@@ -291,7 +296,7 @@ class Coordinator:
             self._lap("slot_verify")
             self._retire(before, services)
             self._lap("slot_retire")
-            self._record("complete")
+            self._complete(after)
             return self.record
         except BaseException:
             if self.failure:
@@ -301,6 +306,15 @@ class Coordinator:
             # A missing acknowledgement is not proof of failure. Preserve all
             # state and require observation of the actual owner and route.
             raise
+
+    def _complete(self, after):
+        # Ownership and routes have already been verified. Only defer retirement
+        # of files on a missing observation, never replay a committed activation.
+        try:
+            self.record["independent_ok"] = self.platform.independent_snapshot(after) == self.record["independent_before"]
+        except Exception:
+            self.record["independent_ok"] = False
+        self._record("complete")
 
     def _abort(self, before, started, gated):
         release_possible = self.record["phase"] in ("releasing", "transferring", "activating", "aborting")
@@ -442,6 +456,7 @@ class Coordinator:
                     raise ReleaseBlocked("unexpected_console")
                 self._abort(before, [after[k] for k in services], [before["console"], old])
                 return self.record
+        self.platform.verify_recovery(before, after)
         for key in services:
             state = observe(after[key], self.record["candidate_boots"][key])
             if state != "active":
@@ -485,5 +500,5 @@ class Coordinator:
                     self._do(old, "thaw")
                 remaining.append(key)
         self._retire(before, remaining)
-        self._record("complete")
+        self._complete(after)
         return self.record

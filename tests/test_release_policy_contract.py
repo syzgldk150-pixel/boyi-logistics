@@ -110,3 +110,12 @@ def test_remote_write_guard_reports_only_exact_known_vetoes(monkeypatch, flag, l
     assert str(error.value) == reason
     runner.assert_called_once()
     assert runner.call_args.kwargs["stderr"] == (host.sp.DEVNULL if flag == "--check" else host.sp.PIPE)
+
+
+def test_runtime_build_policy_and_reader_changes_force_the_shared_fingerprint():
+    script = (DEPLOY / "publish_to_ecs.ps1").read_text()
+    section = script.split("$sharedAgentPaths = @(", 1)[1].split(")", 1)[0]
+    for name in ("runtime_policy.json", "runtime_identity.py", "runtime_build.py", "sqlite_runtime.py",
+                 "launch.py", "host.py", "publish.sh"):
+        assert f'"agent/deploy/slots/{name}"' in section
+    assert "agent/deploy/slots/README.md" not in section

@@ -489,3 +489,43 @@ def test_sqlite_write_requires_absence_from_every_restart_and_runtime_root(censu
         with pytest.raises(ReleaseBlocked, match="channel_environment_in_use"):
             refs.require_unused_environment(c.home, candidate)
     assert (candidate / "bin/python").is_file()
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_exact_v2_receiver_reference_before_during_and_after_directory_transition(census, monkeypatch, kind):
+    from deploy.slots import gateway_bundle as bundle
+    from tests.test_gateway_bundle import _v2_fixture
+    from tests.test_slot_sqlite_runtime import _snapshot
+
+    c = census
+    sha = "d" * 40
+    tree, package, digest, legacy, venv, _ = _v2_fixture(c.home, kind, sha)
+    bundle.prepare_bundle(kind, sha, digest, home=c.home)
+    monkeypatch.setattr(refs, "verify_bundle", bundle.verify_bundle)
+    monkeypatch.setattr(bundle.subprocess, "run", lambda *a, **kw: pytest.fail("cleanup launched a process"))
+    protected = refs.collect_references(c.home)
+    assert {package, venv} <= protected and legacy not in protected and tree not in protected
+
+    # daemon-reload points to the new package, but the incumbent still uses
+    # that SHA's release directory. Neither root may be retired yet.
+    unit = c.units[f"boyi-{kind}-gateway"]
+    unit.update(WorkingDirectory=str(package / "agent"))
+    Path(unit["FragmentPath"]).write_bytes((package / unit["Id"]).read_bytes())
+    if unit["MainPID"] == "0":
+        unit.update(ActiveState="active", MainPID=str(os.getpid() + 999))
+        _process(c.proc, int(unit["MainPID"]), tree / "agent")
+    proc = c.proc / unit["MainPID"]
+    for link, target in (("cwd", tree / "agent"), ("exe", (venv / "bin/python").resolve(strict=True))):
+        (proc / link).unlink()
+        (proc / link).symlink_to(target)
+    (proc / "maps").write_text(f"0-1 r-xp 00000000 08:00 1 {venv}/lib/module.so\n")
+    assert {package, tree, venv} <= refs.collect_references(c.home)
+    (proc / "cwd").unlink()
+    (proc / "cwd").symlink_to(package / "agent")
+    protected = refs.collect_references(c.home)
+    assert {package, venv} <= protected and tree not in protected
+    (venv / ".boyi-runtime.json").unlink()
+    before = _snapshot(c.home)
+    with pytest.raises(ReleaseBlocked, match="release_references_unverified"):
+        refs.collect_references(c.home)
+    assert _snapshot(c.home) == before

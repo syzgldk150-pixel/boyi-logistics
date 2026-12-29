@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pymysql
@@ -89,6 +90,14 @@ class DrillHost:
 
     def check_pid(self, target, pid):
         assert pid == os.getpid() and target.address in self.controls
+
+    def independent_snapshot(self, slots, incoming=None):
+        self.assert_owner(slots["agent"])
+        return "1" * 64
+
+    def verify_recovery(self, before, after):
+        assert before["agent"].sha != after["agent"].sha
+        assert before["console"] == after["console"]
 
     def prepare(self, before, after, services):
         assert services == ("agent",)
@@ -268,8 +277,16 @@ def test_missing_activation_ack_never_repeats_work_or_revives_incumbent(drill, m
     assert host.activations == [2]
     # Recovery has to inspect actual ownership after a lost reply, then finish
     # the route without submitting another potentially side-effecting action.
+    verify = Mock(wraps=host.verify_recovery)
+    monkeypatch.setattr(host, "verify_recovery", verify)
+    verify.side_effect = ReleaseBlocked("runtime_unverified")
+    with pytest.raises(ReleaseBlocked, match="runtime_unverified"):
+        manager.resolve()
+    assert host.activations == [2] and manager.current()["agent"].sha == "a" * 40
+    verify.side_effect = None
     recovered = manager.resolve()
-    assert recovered["phase"] == "complete"
+    assert recovered["phase"] == "complete" and recovered["independent_ok"] is True
+    assert verify.call_count == 2
     assert recovered["handover_ms"] > 0
     assert read_json(manager.journal)["handover_ms"] == recovered["handover_ms"]
     assert manager.current()["agent"].target() == candidate.target()
@@ -329,3 +346,36 @@ def test_channel_change_aborts_before_freeze_or_lease_release(drill):
     for target in before.values():
         assert slot_request(target)["accepting"]
     host.assert_owner(before["agent"])
+
+
+@pytest.mark.parametrize("fault", ["pre", "post", "changed"])
+def test_independent_checks_do_not_repeat_a_completed_activation(drill, monkeypatch, fault):
+    manager, host = drill
+    old = manager.current()
+    error = ReleaseBlocked("independent_service_unverified")
+    proof = Mock(side_effect=[error] if fault == "pre" else ["1" * 64, error if fault == "post" else "2" * 64])
+    monkeypatch.setattr(host, "independent_snapshot", proof)
+    if fault == "pre":
+        with pytest.raises(ReleaseBlocked, match="independent_service_unverified"):
+            manager.run("b" * 40, "agent")
+        assert not manager.journal.exists() and manager.current() == old
+        assert host.activations == [] and len(host.controls) == 2
+    else:
+        result = manager.run("b" * 40, "agent")
+        assert result["phase"] == "complete" and result["independent_ok"] is False
+        assert manager.resolve() == result and proof.call_count == 2
+        assert manager.current()["agent"].sha == "b" * 40 and host.activations == [2]
+    host.assert_owner(manager.current()["agent"])
+
+
+def test_single_agent_rollback_uses_new_epoch_without_switching_console(drill):
+    manager, host = drill
+    before = manager.current()
+    assert manager.run("b" * 40, "agent")["independent_ok"] is True
+    result = manager.run(None, "agent", rollback=True)
+    assert result["phase"] == "complete" and result["independent_ok"] is True
+    restored = manager.current()
+    assert restored["console"] == before["console"]
+    assert restored["agent"].sha == before["agent"].sha and restored["agent"].epoch == 3
+    assert host.activations == [2, 3]
+    host.assert_owner(restored["agent"])

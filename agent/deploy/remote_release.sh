@@ -464,7 +464,11 @@ preflight_running_protected_writes() {
 
 verified_dependency_marker() {
   local marker="$1/.boyi-requirements.sha256"
-  [[ -f "$marker" && ! -L "$marker" && "$(stat -c %h -- "$marker")" == 1 ]] &&
+  # The maintenance path only understands v1. Never substitute a slot build
+  # or create a legacy marker inside a v2 generation.
+  [[ "$1" == "$VENV_ROOT/runtime-deps-$DEPENDENCY_HASH" &&
+     ! -e "$1/.boyi-runtime.json" && ! -L "$1/.boyi-runtime.json" &&
+     -f "$marker" && ! -L "$marker" && "$(stat -c %h -- "$marker")" == 1 ]] &&
     printf '%s\n' "$DEPENDENCY_HASH" | cmp -s -- - "$marker"
 }
 
@@ -487,6 +491,7 @@ finish_release_virtualenv() {
     return
   fi
   [[ "$RELEASE_VENV" == "$VENV_ROOT/runtime-deps-$DEPENDENCY_HASH" &&
+     ! -e "$RELEASE_VENV/.boyi-runtime.json" && ! -L "$RELEASE_VENV/.boyi-runtime.json" &&
      "$(realpath -e -- "$RELEASE_VENV")" == "$RELEASE_VENV" &&
      "$(stat -c '%d:%i' -- "$RELEASE_VENV")" == "$NEW_VENV_ID" ]] || return 1
   (umask 077; set -o noclobber; printf '%s\n' "$DEPENDENCY_HASH" >"$RELEASE_VENV/.boyi-requirements.sha256") || return 1

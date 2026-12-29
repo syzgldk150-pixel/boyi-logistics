@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from deploy.slots import cli, gateway_bundle as bundle, host, provision, receipt_runtime, sqlite_runtime as sqlite
+from deploy.slots import cli, host, provision, receipt_runtime, runtime_identity as bundle, sqlite_runtime as sqlite
 from shared.release_slot import ReleaseBlocked
 
 
@@ -32,9 +32,9 @@ def _locks(home, trees):
     return bundle.lock_digests(*trees, home=home)
 
 
-def _venv(home, locks, python, *, ready=True):
+def _venv(home, locks, python, *, ready=True, name=None):
     key = hashlib.sha256("".join(f"{n.split('/')[0]}={locks[n]}\n" for n in bundle.LOCKS).encode()).hexdigest()
-    root = home / ".boyi-venvs" / f"runtime-deps-{key}"
+    root = home / ".boyi-venvs" / (name or f"runtime-deps-{key}")
     (root / "bin").mkdir(parents=True)
     root.chmod(0o700)
     (root / "bin/python").symlink_to(python)

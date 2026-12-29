@@ -140,17 +140,17 @@ def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deploy
     if change in {"console", "both"}:
         (stage / "console/requirements.lock").write_text("web==1\nextra==2\n")
     (original / "bin/python").write_text(
-        '#!/bin/bash\n[[ "$1" == -B && "$2" == -m && "$3" == deploy.slots.receipt_runtime '
-        '&& "$4/bin/python" != "$0" && "$5" == 1:2 ]] || exit 2\n'
-        'if [[ "$6" == --read-only ]]; then touch read_only_called; else touch proof_called; fi\n'
-        + ("exit 1\n" if change in {"failed_proof", "same_broken"} else "exit 0\n")
+        '#!/bin/bash\n[[ "$1" == -B && "$2" == -m && "$3" == deploy.slots.runtime_build '
+        '&& "$4" == "' + operation + '" && "$5" == fixture && "$6" == shared ]] || exit 2\n'
+        'if [[ "$7" == read-only ]]; then touch read_only_called; else touch proof_called; fi\n'
+        + ("exit 1\n" if change in {"failed_proof", "same_broken"} else f"echo {new.name}\n")
     )
     script = (ROOT / "agent/deploy/slots/publish.sh").read_text()
-    gate = script.split("\nbuild_release_virtualenvs\n", 1)[1].split("\nrelease_lap\n", 1)[0]
-    command = ('set -euo pipefail\nSTAGE_ROOT="$1"; RELEASE_VENV="$2"; BOYI_SLOT_OPERATION="$3"\n'
-               'declare -A PYTHON_BINS=([agent]="$4/bin/python")\nNEW_VENV_ID=1:2\n'
-               'finish_release_virtualenv() { touch finished; }\n'
-               'RECEIPT_SHARE_FILES=(console/receipt_share_server.py)\n' + gate.replace("/home/boyce", str(tmp_path)))
+    gate = script.split("\nRELEASE_STAGE=slot_dependencies\n", 1)[1].split("\nrelease_lap\n", 1)[0]
+    command = ('set -euo pipefail\nSTAGE_ROOT="$1"; VENV_ROOT="$(dirname "$2")"; BOYI_SLOT_OPERATION="$3"\n'
+               'declare -A PYTHON_BINS=([agent]="$4/bin/python")\nRELEASE_SHA=fixture\nTARGETS_CSV=shared\n'
+               'RECEIPT_SHARE_FILES=(console/receipt_share_server.py)\n' + gate.replace("/home/boyce", str(tmp_path))
+               + '\n[[ "$RELEASE_VENV" == "$2" ]]; touch finished\n')
     result = subprocess.run(["bash", "-c", command, "check", stage, new, operation, original], capture_output=True, timeout=5)
     assert (result.returncode == 0) is allowed
     assert (stage / "proof_called").exists() is proof_called
@@ -331,8 +331,8 @@ def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deploy
     if identity and case != "already_marked":
         assert not marker.exists()
     if case == "missing":
-        # Publishing the ready marker belongs to the release shell. Reuse must
-        # run a fresh proof and leave the artifact, marker and directory untouched.
+        # Model a historical v1 marker. Reuse must run a fresh proof and leave
+        # the artifact, marker and directory untouched.
         marker.write_text(candidate.name.removeprefix("runtime-deps-") + "\n")
         identity = ""
         before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (candidate, marker, target.parent, target)]
@@ -388,3 +388,64 @@ def test_release_error_is_a_fixed_detail_not_child_output(tmp_path, deployment, 
     error = capsys.readouterr().err
     assert f"detail={detail}\n" in error
     assert "fixture-private" not in error and str(tmp_path) not in error
+
+
+@pytest.mark.parametrize("case", ["approved", "unexpected_missing", "late_reference"])
+def test_new_generation_sqlite_write_checks_manifest_and_census_then_reuses_read_only(tmp_path, monkeypatch, case):
+    from unittest.mock import Mock
+    from deploy.slots import runtime_build as builder, runtime_identity as identity
+    from tests.test_slot_runtime_builds import _approve, _artifacts, _base
+    from tests.test_slot_sqlite_runtime import PYTHONS, _snapshot, _venv
+
+    stage, original, _ = _base(tmp_path)
+    (stage / "agent/requirements.lock").write_text("agent==1\nextra==1\n")
+    initial = _artifacts(tmp_path, stage, PYTHONS[0])
+    manifest = initial.manifest
+    binary = b"synthetic extension, never imported"
+    monkeypatch.setattr(sqlite, "LEGACY", replace(sqlite.LEGACY, sha256=hashlib.sha256(binary).hexdigest()))
+    if case != "unexpected_missing":
+        manifest["sqlite"].update(source="external", rule=sqlite.LEGACY.rule_id, module_sha256=sqlite.LEGACY.sha256)
+    manifest["generation"] += 1
+    approved = _approve(tmp_path, stage, manifest, initial.folder)
+    locks = manifest["locks"]
+    identity.validate_manifest(manifest, locks, approved.digest)
+    name = "runtime-deps-v2-" + approved.digest + "-" + "a" * 32
+    candidate, site = _venv(tmp_path, locks, PYTHONS[0], ready=False, name=name)
+    info = candidate.stat()
+    new_id = f"{info.st_dev}:{info.st_ino}"
+    target = site / ("_sqlite3" + manifest["build"]["suffix"])
+    source = original / target.relative_to(candidate)
+    source.write_bytes(binary)
+    before = _snapshot(original)
+    actual = sqlite._run
+
+    def probe(root, mode, *args):
+        path = root / target.relative_to(candidate)
+        if mode == "layout":
+            _, data = actual(root, mode)
+            return (0 if path.exists() else 42), dict(data, origin=str(path) if path.exists() else None)
+        assert path.read_bytes() == binary and args[-1] == sqlite.LEGACY.sha256
+        return 0, dict(origin=str(path), sqlite_version=manifest["sqlite"]["version"])
+
+    monkeypatch.setattr(sqlite, "_run", probe)
+    census = Mock(side_effect=[None, ReleaseBlocked("channel_environment_in_use") if case == "late_reference" else None])
+    monkeypatch.setattr(runtime, "require_unused_environment", census)
+
+    def supply():
+        return runtime.ensure_channel_sqlite(candidate, original, home=tmp_path, locks=locks,
+                                             new_identity=new_id, approved=manifest)
+    if case != "approved":
+        with pytest.raises((ValueError, ReleaseBlocked), match="runtime_sqlite_mismatch|channel_environment_in_use"):
+            supply()
+        assert census.call_count == (2 if case == "late_reference" else 0)
+        assert not target.exists() and not (candidate / identity.READY).exists()
+    else:
+        facts = supply()
+        assert census.call_count == 2 and facts.source == "external"
+        assert not (candidate / identity.READY).exists()
+        monkeypatch.setattr(builder, "require_release_lock", Mock())
+        builder.seal(tmp_path, candidate, new_id, manifest)
+        sealed = _snapshot(candidate)
+        assert identity.check_sqlite(candidate, locks, home=tmp_path) == facts
+        assert _snapshot(candidate) == sealed and census.call_count == 2
+    assert before == _snapshot(original)

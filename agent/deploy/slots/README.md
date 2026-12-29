@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 单机双槽发布与首次接管
@@ -40,9 +40,41 @@ updated: 2026-12-29
 6. 管理员执行 `systemctl daemon-reload`，enable 四个 unit，启动 agent.service 与 console.service。启动器只恢复已提交的槽位，未分配的 unit 直接退出。验证 9001 的 /health、8765 的 /login、两侧进程与 A 槽注册一致。执行 `nginx -t` 成功后再 reload。用 boyce 执行 `sudo -n /usr/local/sbin/boyi-slot-route --check`，检查 9000 的 /_boyi_slot_pair 返回 AA，/_boyi_console_slot 经上游返回 8765，对主站登录页、www 原页入口、语音设备、微信、飞书接收及定时状态做无写入验证。运行 `-CheckOnly` 记录阻断项。业务忙与飞书交付证据不足会阻止下次自动交接，须和启动失败区分。
 7. 初装失败时先确认是否已经启动真实业务。若工作已启动，核对数据库执行事实、消息回执和持锁连接，保持单写，不自动重放或回退。仅在业务排空、能证明安全且仍处于维护窗口时停止并禁用四个槽位，确认均退出后保留 v3 目录为离线备份，将四个 unit、站点、路由助手与授权按备份清单还原。先使 Nginx 释放 9000，再启动原服务，复核原 SHA、签名健康、业务及渠道。已安装双槽后如需维护迁移，也先按此顺序离线退出，再执行显式维护发布和重新接管，勿把过时单服务代码直接连到新库。
 
+## 同锁多构建与重建
+
+[运行策略](runtime_policy.json)属于共享发布指纹。两份锁不变而构建、核准清单或重建代次改变时，也要提交新的策略和 Git SHA，走 `shared`。显式单端发布不能覆盖这一判断。单端只更新代码时沿用现役组合的确切环境。生产和 CI 仍限 Linux CPython 3.10，保留旧基础解释器及动态库，禁止原地替换。
+
+### 兼容顺序
+
+1. 默认策略 `{"protocol":1}` 只复用已验收的 v1。首次准备只接受与原站相同的双锁和原环境。联合 SHA-256 沿用 `agent=<Agent 锁摘要>\nconsole=<Console 锁摘要>\n`，其中 `\n` 表示单个 LF。目录 `runtime-deps-<联合摘要>` 与 `.boyi-requirements.sha256` 保持不变。策略文件出现前的历史树按 v1 读取。新暂存包缺策略直接拒绝。
+2. 已安装的旧系统先在 v1 下发布兼容控制器。在另行确认的维护窗口复核并备份受管启动器及其目录权限，持有原发布锁，以同一受审版本的 `launch.py`、`runtime_identity.py`、`sqlite_runtime.py` 更新私有 `.boyi-deploy/v3/` 引导文件。保留登记表、交接日志、分配文件和其他运行态，禁止用初装套件覆盖既有控制目录。日常发布不代装。核实原站管理解释器、当前与上次完整组合都能读新格式。若上一版仍旧，先通过正常的 v1 代码发布完成过渡，禁止伪造历史或改写旧发布树。
+3. 只有已验证下一步所需的控制器和引导文件后，才可采用带核准清单摘要的协议 2。首次接管尚无上次组合时只能从已核实的初始登记开始。已完成交接却缺上次组合、登记漂移或交接未完都要停止。遇到 `runtime_upgrade_required` 先补齐兼容过渡。旧发布树一经绑定就不再更换环境，同 SHA 跨构建报 `release_tree_conflict`，保留原 `release.json` 和启动路径，换新提交重新走共享发布。
+
+### 核准制品与就绪记录
+
+清单由独立审查确认来源、构建、ABI、锁和离线验证记录。本仓库默认不含生产构建清单或新摘要。策略和清单均使用排序键、无额外空格、ASCII 转义、末尾一个 LF 的 UTF-8 JSON。按清单完整字节计算 SHA-256。策略为 `{"manifest_sha256":"<64 位小写十六进制>","protocol":2}`，占位符不能用于发布。在私有目录 `~/.boyi-deploy/runtime-artifacts/<清单摘要>/` 放置 `manifest.json` 与核准 wheel，父目录 `runtime-artifacts` 也须私有。不得按现场发现的文件反向批准。
+
+| 清单字段 | 核验内容 |
+|---|---|
+| `protocol`、`generation` | 协议为整数 2。代次为正整数，同构建需要另建环境时提升代次并重新审定清单 |
+| `locks` | `agent/requirements.lock` 和 `console/requirements.lock` 的完整文件摘要 |
+| `python`、`build` | 受信基础解释器的规范绝对路径，以及 `implementation`、`version`、`executable_sha256`、`platform`、`machine`、`soabi`、`suffix`，取值与 [Build](sqlite_runtime.py) 一致 |
+| `sqlite` | `source` 为 `builtin`、`base` 或 `external`，另含实测 `version`、核准规则编号 `rule` 和扩展文件摘要 `module_sha256`。无规则或无文件时相应字段为 `null`。清单不扩大固定制品的适用范围 |
+| `wheels` | 两锁并集内每个包各一个匹配版本的 wheel 文件名及 SHA-256。禁止索引、其他下载源、源码包和自动依赖解析 |
+
+[构建器](runtime_build.py)在同一发布锁下核验管理环境、控制器和制品。用全新最终路径 `~/.boyi-venvs/runtime-deps-v2-<清单摘要>-<32 位随机十六进制>` 创建环境，安装时再次验哈希，禁止移动 venv。两锁、`pip check`、实际 Python 构建、SQLite 和隔离验收通过后，独占发布 `.boyi-runtime.json`。记录包含联合锁摘要、清单、目录名、设备号和 inode。发布树原子落盘时在 `release.json` 中绑定具体路径、协议、清单摘要和就绪记录摘要。
+
+未就绪残留保留待核查，重试使用全新路径。同清单若有多个就绪实例且无明确绑定，拒绝猜选。已绑定记录丢失、目录调换、解释器或能力失效时不重封、不补写、不退回同锁的其他目录。先保留现场和全部引用，单独维护恢复有效组合。核实过的环境可在制品目录离线时复用。
+
+回滚和激活应答丢失后的恢复仅按登记核实。分别按真实 Agent 和 Console SHA 读两锁，核对共享代码、共享指纹、相同绑定、就绪记录、运行能力和依赖。回滚沿用旧环境，以新 epoch 交接。恢复只核实原交易，经原有启动身份、执行权与路由门禁完成交接。均不构建、不补齐，不撤销业务、插件安装或外部动作。
+
 ## 独立回单站
 
 回单站继续使用原目录和原虚拟环境。首次准备要求两份依赖锁和回单站受管文件与原目录逐字节一致。已接管的双槽发布仍逐字节比较回单站文件。变锁时由原 Agent 执行[隔离检查](receipt_runtime.py)，分别核验变动的锁只新增精确固定版本的包，复核原环境的两份锁、联合摘要及 Agent 和 Console 原链接。候选必须使用独立环境。成功时输出 `slot_receipt_runtime=isolated`。仅切换双槽服务，回单站和常驻接收器不随之重启。交接后复核回单站进程、原链接和本机 8766 端口。
+
+[独立服务复核](independent.py)在登记交接前及路由确认、排空后，比较原站受管文件、两个原链接、环境、进程和启动身份。按原维护判据请求本机 8766 的固定无效链接 `/r/AAAAAAAAAAAAAAAAAAAAAA`，必须返回普通 404。检查不调用维护重启函数。渠道须核对运行进程、下次启动包、实际环境和状态目录、事件协议、心跳及消费锁，详见[接收器手册](GATEWAYS.md)。
+
+前置证据缺失时不开始交接。日志只存 `independent_before` 摘要和 `independent_ok` 结果。已确认切换后出现 `slot_independent=unverified`，保留 `slot_transaction=complete` 及实际登记表，推迟清理并单独核实独立服务。严禁重发、自动回退或重启。旧日志缺证据时不据此清理。
 
 ### SQLite 验收范围
 
@@ -63,7 +95,7 @@ updated: 2026-12-29
 仅探针明确报告扩展不存在（退出码 42 与结构化结果一致），且原环境实际加载核定外置文件时才考虑补齐。导入损坏、动态库缺失、已有异常目标、摘要或 ABI 异常均停止。
 
 - 仅本次在发布锁内独占创建的目录有写入资格。写前及独占链接落盘前均复核锁、目录身份、已结束的交接、当前与上次完整组合，并执行[引用检查](release_references.py)。原 Agent、Console 与回单站、已准备或停用的两渠道接收器、新旧进程及维护链接都受保护。无法核实即停止，管理进程也参加检查。
-- 文件在候选目录外暂存并刷新，独占链接后由候选复测实际加载位置、构建、库版本和事务。两锁与相应隔离检查全部通过才生成 `.boyi-requirements.sha256`。复用现役或预备环境时只读核验标记和运行能力。未验收残留、标记异常或复用环境损坏时须隔离重建，维护回滚保留依赖目录。
+- 文件在候选目录外暂存并刷新，独占链接后由候选复测实际加载位置、构建、库版本和事务。两锁与相应隔离检查全部通过才独占生成 v2 就绪记录。历史 v1 标记仅用于只读核验。复用现役或预备环境时只读核验标记和运行能力。未验收残留、标记异常或复用环境损坏时须隔离重建，维护回滚保留依赖目录。
 - 首装后若缺 `previous.json` 或终态 `handover.json`，禁止自动补齐或制造历史。需要扩展时，在独立维护窗口按最终绝对路径、相同 Python 构建和两份精确锁离线准备全新环境，使用已核定的同 ABI 制品，完成双锁、固定摘要和内存库探针验收后再按只读复用流程发布。已有同名残留先保留并单独查明引用，禁止原地覆盖或直接补写标记。
 
 候选槽在注册路由和冻结现役服务前，用正式沙箱实际启动启用插件的受信解释器副本。失败即停止，探针不触发插件业务或 Broker。详见[插件环境](../../../docs/plugin-platform-v2.md#插件解释器与双槽切换)。
@@ -106,6 +138,8 @@ updated: 2026-12-29
 - 回归覆盖 `tests/test_gateway_bundle.py`、`tests/test_release_references.py`、`tests/test_slot_retirement.py`、`tests/test_slot_static_archive.py`。隔离预演可在已验证的交接上下文调用 `retire(manager, dry_run=True)`，不会写入成功记录、创建归档或删除文件。
 
 ## 可重复验收
+
+先运行 `tests/test_slot_runtime_identity.py`、`tests/test_slot_runtime_builds.py`、`tests/test_slot_runtime_lifecycle.py`、`tests/test_slot_independent.py`、`tests/test_gateway_bundle.py` 和 `tests/test_release_references.py`。使用合成 wheel 和隔离目录演练首次准备、首次变锁、同锁复用、单端更新、回滚与清理检查，不使用生产资料。
 
 运行 `tests/test_v3_slots.py`、`tests/test_v3_agent_runtime.py`、渠道、Console 及现有发布回归。仅在专用本机 MySQL 8 实例 127.0.0.1:33330 使用项目隔离测试设置并显式开启 RUN_MYSQL_INTEGRATION=1、V3_ISOLATED_MYSQL=1，执行 `tests/test_v3_agent_mysql.py` 和 `tests/test_v3_transfer.py`。给 V3_NGINX 指定本机 Nginx 可执行文件，再执行 `pytest -qs tests/test_v3_rehearsal.py`。该演练使用临时高端口、模拟业务进程和真实 Nginx，覆盖 10 次普通、10 次紧急和 2 次回滚。
 
