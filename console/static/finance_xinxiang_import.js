@@ -39,9 +39,22 @@
     const yunda = new URL("/modules/finance/yunda-bills", location.origin);
     if (current) yunda.search = new URLSearchParams({book_id:ui.book().id, xinxiang_id:current.id,
       account_id:current.account, start:current.date_from, end:current.date_to});
-    toolbar.append(choices.wrap, action("刷新实扣", () => reload()),
-      action("去新湘对账", () => api.leaveFor("/modules/finance/xinxiang", "查看新湘对账")),
-      action("去韵达归集流水", () => api.leaveFor(yunda.href, "查看韵达对账单")));
+    toolbar.append(choices.wrap);
+    const pull = action("重新拉取实扣", async () => {
+      if (!current || !active() || !await discardImport() || !active()) return;
+      busy(true);
+      try {
+        const result = await send(endpoint + "/refresh", {id:current.id});
+        if (!active()) return;
+        if (result.id !== current.id) throw new Error("结账单不一致，请重新读取。");
+      } finally {
+        busy(false);
+      }
+      if (active()) await ui.refreshImports();
+    });
+    if (current) toolbar.append(allocating() ? pull : action("刷新", () => reload()));
+    toolbar.append(action("去新湘对账", () => api.leaveFor("/modules/finance/xinxiang", "查看新湘对账")));
+    if (current) toolbar.append(action("查看韵达明细", () => api.leaveFor(yunda.href, "查看韵达对账单")));
     if (allocating()) toolbar.append(action("Excel 补录", () => upload(list.accounts)));
     host.replaceChildren(toolbar);
     if (!choices.value) {
@@ -59,7 +72,7 @@
       file.accept = ".xlsx";
       const target = ui.book();
       modal("Excel 补录新湘结账单", [account, file,
-        note("选择新湘对账导出的 .xlsx 原表。导入到「" + target.name + "」后逐项复核，不会自动记账。")],
+        note("选择新湘对账导出的 .xlsx 原表。导入到「" + target.name + "」后自动查韵达扣款和退款，确认后才记账。")],
       "核对并导入", async () => {
         const input = file.files[0];
         if (!account.value || !input) throw new Error("请选择韵达账号和原始结账单。");
@@ -73,7 +86,7 @@
         if (!active()) return;
         const source = result.data;
         if (!await window.boyiAsk("将 " + source.start + " 至 " + source.end + " 的 " + source.summary.orders +
-          " 票导入「" + target.name + "」？录单口径合计 " + money(source.summary.total) + " 元，实扣另行核对。",
+          " 票导入「" + target.name + "」？录单口径合计 " + money(source.summary.total) + " 元，导入后自动匹配韵达实扣。",
           {ok:"导入待核对"})) return false;
         if (!active()) return;
         const staged = await send(endpoint, {preview_id:source.id, origin:"excel"});
@@ -82,18 +95,52 @@
         state.xinxiangId = String(staged.id);
         state.page = 1;
         await ui.refreshImports();
-        api.say(staged.duplicate ? "已打开同一张结账单，没有重复导入。" : "已导入，请核对实扣和待核实项。");
       });
     }
 
-    host.append(note("正在匹配已归集的韵达流水…"));
-    const bill = await get(endpoint + "?id=" + encodeURIComponent(choices.value));
+    const detailUrl = endpoint + "?id=" + encodeURIComponent(choices.value);
+    host.append(note("正在读取结账单和实扣明细…"));
+    const bill = await get(detailUrl);
     if (!active()) return;
     if (String(bill.id) !== choices.value || bill.rows.length !== bill.summary.orders) {
       throw new Error("结账单与所选范围不符，请重新读取。");
     }
-    const {counts, totals} = bill;
+    const {counts, totals, sync} = bill;
     host.replaceChildren(toolbar);
+    if (sync?.status === "running") {
+      pull.disabled = true;
+      const progress = note("正在按 " + bill.summary.orders + " 票运单号拉取韵达扣款和退款。可离开本页，稍后回来核对。");
+      progress.setAttribute("role", "status");
+      host.append(progress);
+      async function follow() {
+        let delay = 1200;
+        while (active()) {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          if (!active()) return;
+          const result = await get(detailUrl + "&status=1");
+          if (!active()) return;
+          if (result.id !== bill.id || !result.sync) throw new Error("拉取状态不一致，请重新读取。");
+          if (result.sync.status !== "running") return ui.refreshImports();
+          delay = Math.min(5000, delay + 800);
+        }
+      }
+      follow().catch(() => {
+        if (active()) host.replaceChildren(toolbar, note("未能读取拉取进度，重新读取不会重复导入。"),
+          action("重新读取", () => reload()));
+      });
+      return;
+    }
+    if (sync?.status === "failed") {
+      const problem = note("实扣拉取未完成。" + sync.message + " 原有流水仅供查阅，本次不能记账。");
+      problem.classList.add("finance-problem");
+      problem.setAttribute("role", "alert");
+      host.append(problem);
+    } else if (sync?.status === "complete") {
+      const stamp = sync.fetched_at ? " · " + sync.fetched_at : "";
+      const result = sync.transactions ? "韵达返回 " + sync.transactions + " 笔扣退，匹配 " + sync.matched +
+        " 票，本次新增 " + sync.added + " 笔" : sync.fetched_at ? "韵达未查到对应流水" : "没有可拉取的运单，请核对归属";
+      host.append(note(result + stamp));
+    }
     host.append(note("韵达账号 " + bill.account + " · 共 " + bill.summary.orders + " 票 · 录单口径合计 " +
       money(bill.summary.total) + " 元 · 首次入账 " + counts.new + " 票 · 补扣与退款 " + counts.delta +
       " 票 · 已入账 " + counts.posted + " 票 · 待核实 " + counts.pending + " 票"));
@@ -103,8 +150,8 @@
     }
     const form = el("div", null, "finance-stack xx-ledger");
     host.append(form);
-    if (counts.pending) {
-      const warning = note("本次不含 " + counts.pending + " 票待核实运单。请查看明细中的原因，处理后点“刷新实扣”。");
+    if (counts.pending && sync?.status !== "failed") {
+      const warning = note("本次不含 " + counts.pending + " 票待核实运单。请按明细核对原因，核实后可重新拉取实扣。");
       warning.classList.add("finance-problem");
       host.append(warning);
     }
@@ -123,7 +170,7 @@
             "/modules/finance/orders?" + new URLSearchParams({book_id:ui.book().id, period:row.day.slice(0, 7),
               number:row.number}), "核对普通开单")));
           const charges = row.charges.map(f => pair(f.business_date + " · " + f.label + " " + exactMoney(f.amount) +
-            " 元", f.line_key + (f.xinxiang_posting_id ? " · 已入账" : "")));
+            " 元", (f.serial || f.line_key) + (f.xinxiang_posting_id ? " · 已入账" : "")));
           add(pair(row.number, row.day + " · " + row.picker), row.pieces, row.weight, exactMoney(row.recorded),
             row.actual === null ? "待核实" : exactMoney(row.actual), exactMoney(row.difference),
             charges.length ? disclosure(charges.length + " 笔", ...charges) : "—",
@@ -140,7 +187,9 @@
     renderRows();
     const groups = Object.keys(totals);
     if (!groups.length) {
-      form.append(note(counts.pending ? "暂无可记账金额。实扣不明时不会采用录单价。" : "已全部入账，可在明细中查看关联凭证。"));
+      if (sync?.status !== "failed") {
+        form.append(note(counts.pending ? "暂无可记账金额。实扣不明时不会采用录单价。" : "已全部入账，可在明细中查看关联凭证。"));
+      }
       return;
     }
     const mode = control("本次处理", Object.fromEntries(groups.map(k => [k,

@@ -126,7 +126,7 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
   - 派件账单以大祥S站实际付派送费为准，不限原目的站。`/driver-manual` 人工确认补录和 `/driver-edits` 列表编辑独立于平台明细。执行日期须由超级管理员预览后修改。存储见 `../../shared/finance/delivery_adjustments.py`（迁移 129）。
   - `delivery_bills_api.py` 的 `/rules/reprice/preview` 和 `/rules/reprice` 仅限超级管理员。派费重算使用 `../../shared/finance/delivery_reprice.py` 校验预览，保留手填派费、手工单、已付款或涉及有效凭证的结算单。规则同日替换保留原版，已确认金额须另行确认重算。
   - `delivery_bills_api.py` 的 `/driver-drafts` 管理司机结算草稿，候选接口通过 `draft_id` 读取整份草稿。未付款单退回走 `/driver-settlements/{id}/edit`，限超级管理员。锁定和逐单核对见 `../../shared/finance/delivery_drafts.py`。
-  - `tms_runtime/platform_prepay_bills.py` 提供财务“融辉对账单/韵达对账单”的只读 `platform-prepay-bills`：融辉“预付款管理 / 结算明细查询”（先打开菜单 widget 页取 `authenticationKey/pageId`，统计 `FIND_BALANCE_QRY_TJ_WST`、统计行明细 `FIND_BALANCE_QRY_TJ_DETAIL`、明细查询 `FIND_BALANCE_QRY_WST_WITH_SITE`、余额 `FIND_BALANCE_ACCOUNT_INFO`，列取自原页表格声明）；韵达快运预付款系统的 ky-appept 报表（经 ky-sso 跳转建会话，`selectDynamicFileds` 列、`selectInterface` 交易三页签、`selectFiledsData` 分部余额）。账号只限 `../../shared/finance/platform_bills.py`，原样返回、小数保留原文、不入库。核实记录见 `../tms_docs/prepayment_bills_capture.md`。
+  - `tms_runtime/platform_prepay_bills.py` 提供财务“融辉对账单/韵达对账单”的只读 `platform-prepay-bills`：融辉“预付款管理 / 结算明细查询”（先打开菜单 widget 页取 `authenticationKey/pageId`，统计 `FIND_BALANCE_QRY_TJ_WST`、统计行明细 `FIND_BALANCE_QRY_TJ_DETAIL`、明细查询 `FIND_BALANCE_QRY_WST_WITH_SITE`、余额 `FIND_BALANCE_ACCOUNT_INFO`，列取自原页表格声明）；韵达快运预付款系统的 ky-appept 报表（经 ky-sso 跳转建会话，`selectDynamicFileds` 列、`selectInterface` 交易三页签及新湘按单号查询的 `trade_bill_es`、`selectFiledsData` 分部余额）。账号只限 `../../shared/finance/platform_bills.py`，原样返回、小数保留原文、不入库。核实记录见 `../tms_docs/prepayment_bills_capture.md`。
 - 改 Phase 7 资源导入、运行时资源存储：
   - `phase7_resource_import.py`
   - `workflow_resource_store.py`
@@ -205,7 +205,7 @@ Service V2 候选投影必须携带正整数 `selection_limit`，确认按同一
 
 `driver_worker.py` 注册六个固定派送任务，重载计划时保留。详情任务先按北京时间执行 `shared/driver_handover.py` 的跨天交接，每轮最多 50 票。仅有可靠未送证据且仍可派送的票可自动退回。交接单保持原司机归属，只允许办公室核验，不重发打印或签收。按融辉主单轨迹保留实际签收日。`driver_reports.py` 仅执行司机确认的收货人联系不上或要求延迟派送的问题件，`tms_runtime/driver_problem.py` 每次写前核对网点字典，按主单和原截图回查，结果不明禁止重传。`driver_printer_admin.py` 负责门店打印检测、保存与单次试打。`driver_printer_settings.py` 读取跨槽配置，未保存过才使用原部署设置。`tms_runtime/driver_delivery.py` 核验原版签收联，`driver_native_print.py` 用 Node 执行已核验的 printQS。仅向指定门店程序交付绘制指令，按任务编号防重，队列接收后再核对融辉次数。客户联仍经 C-Lodop，签收联不得转用该路径。设备和照片不得进入调用日志。司机问题件使用快件跟踪页的 `FIND_PROBLEM_BY_CODE`，按主单和登记编号核对，失败不得显示无记录。签收核查不依赖设备绑定，按批保存历史及新增派送单的主单轨迹核查结果，缺失或失败保留待核。每日应签完整发布后优先复查表外的历史未签结论，已交照片仍走原核验流程。无论司机是否登录，运单详情每轮最多补查 3 票，优先已接单货物，结算重量、到付运费、代收货款分别取融辉对应字段。代收字段返回空值按 0 处理，字段缺失或金额异常须人工核实。详情首次、再次失败分别在 5、15 分钟后重试，之后按 2 小时常规复查。待接单限当天飞书已核验明细中有到货的本站派送单。主单明确改站、转自提或有异常签收的单号暂停派送，表外单单独待核。复查失败保留上次范围及异常签收记录。异常签收不算正常签收。融辉自动签收使用经本站名单核实的「邵阳大祥S站(管理员)」，博益归属保留实际司机。已有异常签收记录交办公室，禁止删除或覆盖。发货人和发货网点来自融辉详情，主单轨迹中网点与对应电话须成对匹配。
 
-`xinxiang_reconciliation.py` 通过当前绑定的韵达会话读取寄件和填仓原页，校验取件员、单号、日期和录单成本。账单无需签收状态，寄件入库仍须校验签收状态。仅财务拉取寄件时标记新湘及取件员冲突，业务查询和同步保留原范围。详见[财务模块](../docs/finance_module.md#新湘对账)。
+`xinxiang_reconciliation.py` 通过当前绑定的韵达会话读取寄件和填仓原页，校验取件员、单号、日期和录单成本。账单无需签收状态，寄件入库仍须校验签收状态。仅财务拉取寄件时标记新湘及取件员冲突，业务查询和同步保留原范围。新湘做账的 `waybill_detail` 只认原账号和完整运单号，按交易流水和单号联合校验，取逐票交易金额，保留跨日补扣和退款。详见[财务模块](../docs/finance_module.md#新湘对账)。
 
 ## 司机费用与财务对账
 

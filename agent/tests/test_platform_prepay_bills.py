@@ -391,3 +391,111 @@ def test_delivery_methods_isolate_partial_failure_and_deadline(monkeypatch):
     assert "超时" in expired["R1"]["error"]
     with pytest.raises(bills.PlatformBillError, match="网点"):
         bills._delivery_methods("fake", "99999", ["R1"], time.monotonic() + 20)
+
+
+def _waybills(**changes):
+    return {"platform": "yunda", "account_id": "yunda_default", "action": "waybill_detail",
+            "waybills": ["00001", "00002"], **changes}
+
+
+def _wallet_line(serial="txn-1", number="00001", **changes):
+    return {"account": "fixture", "serial_no": serial, "shipment_id": number, "setlm_exp": "5.0100",
+            "trade_amount": 150, "trade_time": "2026-01-31 18:05:03", "trade_type_name": "扣款",
+            "project_parent_name": "测试费用", "project_sub_name": "", "other": "never expose", **changes}
+
+
+class _WalletSession(_YundaSession):
+    def close(self):
+        self.closed = True
+
+    def __init__(self, tables, *, columns=None):
+        super().__init__(None)
+        self.tables = iter(tables)
+        self.columns = columns or bills.YUNDA_WAYBILL_FIELDS
+
+    def post(self, url, *, headers, timeout, files):
+        self.posts.append((url.rsplit("/", 1)[-1], json.loads(files["message"][1])))
+        if url.endswith("selectDynamicFileds"):
+            fields = [{"field": k, "title": v, "fieldHide": 0} for k, v in self.columns.items()]
+            return _Response({"success": True, "dataMap": json.dumps({"rows": fields})})
+        return _Response(_wrap(next(self.tables)))
+
+
+def test_wallet_read_only_by_exact_numbers_splits_serial_and_reads_all_pages(monkeypatch):
+    rows = [_wallet_line(f"txn-{n}") for n in range(500)]
+    final = _wallet_line("txn-1", "00002", setlm_exp="-0.10", trade_type_name="退款")
+    session = _WalletSession([{"rows": rows, "total": "501"}, {"rows": [final], "total": 501}])
+    _yunda(monkeypatch, session)
+    query = bills.validate_query(_waybills())
+    data = bills.yunda_bills("yunda", query, timeout_sec=5)
+    assert session.closed
+    assert data["total"] == 501 == len(data["rows"])
+    assert data["waybills"] == ["00001", "00002"] and data["rows"][0]["setlm_exp"] == "5.0100"
+    assert data["rows"][-1]["setlm_exp"] == "-0.10"
+    assert all(set(row) == set(bills.YUNDA_WAYBILL_FIELDS) for row in data["rows"])
+    assert [k for k, _ in session.posts] == ["selectDynamicFileds", "selectInterface", "selectInterface"]
+    for page, (_, payload) in enumerate(session.posts[1:], 1):
+        inner = json.loads(payload["message"])
+        assert payload["tab_code"] == inner["menu_code"] == inner["template_code"] == "trade_bill_es"
+        assert inner["wayBill"] == "00001,00002" and inner["queryType"] == inner["timeType"] == "1"
+        assert inner["endTime"].endswith("23:59:59") and inner["start_time"].endswith("00:00:00")
+        assert inner["page"] == page and inner["rows"] == 500
+        assert inner["data_source"] == inner["tradeType"] == " "
+
+
+def test_wallet_rejects_ambiguous_numbers_and_unrelated_inputs():
+    for changes in ({"waybills": []}, {"waybills": "00001"}, {"waybills": ["A", "A"]},
+                    {"waybills": ["A,123"]}, {"waybills": ["A\nB"]}, {"waybills": ["*"]},
+                    {"waybills": [str(n) for n in range(51)]}, {"account_id": "unknown"},
+                    {"page": "5"}, {"filters": {"account": "all"}}, {"action": "detail"}):
+        with pytest.raises(DirectBusinessError):
+            bills.validate_query(_waybills(**changes))
+
+
+@pytest.mark.parametrize("rows,total", [
+    ([_wallet_line()], 2), ([], -1), ([_wallet_line(number="000010")], 1),
+    ([_wallet_line(), _wallet_line()], 2), ([_wallet_line(account=None)], 1),
+    ([_wallet_line(), _wallet_line("txn-2", account="other")], 2),
+    ([_wallet_line(serial="")], 1), ([None], 1),
+])
+def test_wallet_fails_closed_on_inconsistent_trade_result(rows, total):
+    session = _WalletSession([{"total": total, "rows": rows}])
+    with pytest.raises(ValueError):
+        bills._yunda_waybill_bills(session, ["00001"], 5)
+
+
+def test_wallet_no_data_and_renamed_header_are_different():
+    empty = {"rows": [], "total": 0}
+    result = bills._yunda_waybill_bills(_WalletSession([empty]), ["00001"], 5)
+    assert result == {"waybills": ["00001"], "total": 0, "rows": []}
+    wrong = _WalletSession([empty], columns={**bills.YUNDA_WAYBILL_FIELDS, "setlm_exp": "汇总金额"})
+    with pytest.raises(ValueError, match="columns"):
+        bills._yunda_waybill_bills(wrong, ["00001"], 5)
+
+
+def test_waybill_detail_registered_read_contract_and_binding_change(monkeypatch):
+    from uuid import uuid4
+
+    from agent.tool_registry import ToolRegistry
+    from agent.tms_runtime.direct_business import DirectBusinessService
+
+    async def call_read(operation, handler, account_ids):
+        assert operation == "platform-prepay-bills" and account_ids == ("yunda_default",)
+        return await handler()
+
+    service = DirectBusinessService(registry=ToolRegistry(), invocation_service=SimpleNamespace(call_read=call_read))
+    service.register_read("platform-prepay-bills", bills.platform_prepay_bills_async)
+    session = _WalletSession([{"total": 1, "rows": [_wallet_line()]}])
+    _yunda(monkeypatch, session)
+    monkeypatch.setattr(bills, "_session_profile", lambda *_: "yunda")
+    response = asyncio.run(service.invoke("platform-prepay-bills", _waybills(),
+                                         principal={"actor_id": "fixture", "roles": ["admin"]},
+                                         request_id=str(uuid4()), timeout_sec=5))
+    assert response["ok"] and response["data"]["waybills"] == _waybills()["waybills"]
+    assert response["data"]["rows"][0]["shipment_id"] == "00001"
+    assert "trade_amount" not in response["data"]["rows"][0]
+    profiles = iter(("yunda", "changed"))
+    monkeypatch.setattr(bills, "_session_profile", lambda *_: next(profiles))
+    _yunda(monkeypatch, _WalletSession([{"total": 0, "rows": []}]))
+    with pytest.raises(DirectBusinessError, match="绑定已变更"):
+        asyncio.run(bills.platform_prepay_bills_async(_waybills(), timeout_sec=5))

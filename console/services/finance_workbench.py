@@ -134,6 +134,7 @@ POST = {
     "/finance/imports/commit-batch",
     "/finance/imports/xinxiang",
     "/finance/imports/xinxiang/excel",
+    "/finance/imports/xinxiang/refresh",
     "/finance/imports/results",
     "/finance/business/batch",
     "/finance/books",
@@ -225,6 +226,8 @@ def dispatch(app, handler, path, query, *, write):
         if path == "/finance/imports/xinxiang":
             ledger = scoped(app, handler)
             statement = app._finance_query(query, "id")
+            if statement and app._finance_query(query, "status") == "1":
+                return ledger.xinxiang_sync_status(statement)
             return ledger.xinxiang_statement(statement) if statement else ledger.xinxiang_list(month)
         if path == "/finance/imports/history":
             return scoped(app, handler).import_history(month)
@@ -318,12 +321,8 @@ def dispatch(app, handler, path, query, *, write):
             return scoped(app,handler).save_statement(body,**common)
         if path=="/finance/statements/payment":
             return scoped(app,handler,"cash").settle_payment(body,**common)
-        if path == "/finance/imports/xinxiang":
-            ledger = scoped(app, handler, "assign")
-            if set(body) != {"preview_id", "origin"}:
-                raise FinanceValidationError("请从原账单导入，不能改写账单明细。")
-            statement = app._xinxiang_previews.for_import(actor.actor_id, ledger.book_id, body["preview_id"], body["origin"])
-            return ledger.stage_xinxiang(statement, origin=body["origin"], **common)
+        if path in ("/finance/imports/xinxiang", "/finance/imports/xinxiang/refresh"):
+            return app._import_xinxiang(scoped(app, handler, "assign"), body, refresh=path.endswith("/refresh"), **common)
         if path=="/finance/imports/commit-batch":
             return scoped(app,handler).commit_imports(body,**common)
         if path=="/finance/imports/results":

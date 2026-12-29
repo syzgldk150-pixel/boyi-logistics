@@ -3,10 +3,10 @@ module: 财务模块
 type: external_page_snapshot
 status: snapshot
 captured_at: 2026-11-18
-verified_at: 2026-12-17
-verification_scope: ecs_saved_sessions_read_only
+verified_at: 2026-12-29
+verification_scope: yunda_trade_bill_es_chrome_and_ecs_read_only
 uncertainty: low
-updated: 2026-12-17
+updated: 2026-12-29
 ---
 
 # 融辉 / 韵达预付款对账单接口核实（2026-11-18）
@@ -61,3 +61,11 @@ updated: 2026-12-17
 ## 2026-12-16 派件账单按运单查询
 
 在大祥 S 站只读核实，原页明细查询中选择“按运单查询”时，`searchOrderType=BILL_CODE`，`CODE` 每行一个单号，`BILL_CODE` 以逗号分隔。表单一次最多 2000 单，保留登录网点 `SITE_NAME_CODE`，省略 `DATE_TYPE`、`DATE`、`BALANCE_DATE` 和 `FINANCE_DATE`。单号查询可返回跨月补结的费用。批量明细每页 500 行，多页按 `total` 核对，`BALANCE_ORDER` 是结算流水号。同一运单可以有多笔明细。
+
+## 2026-12-29 韵达一级交易明细（运单号）
+
+在已登录的 Chrome 中只读核对「财务管理 → 账户钱包」。主站 ky-client.yunda56.com 的报表框架为 ky-appept.yunda56.com/export/public/index.html，Vue 2 / Element UI，1 个多行框、13 个输入框、3 个表格区，无内层框架。普通交易明细 ac_trade_detail_es 的 192 笔样本里只有 84 笔带 logistics_Id，不能用整笔收支分摊到票。
+
+- 一级交易明细（运单号）菜单、页签和模板均为 trade_bill_es。POST 列定义和交易数据的路径、外层及响应结构沿用上表，interface_skip 为 1，model_code_name 为空。内层 wayBill 由多行框按英文逗号连接，queryType 取 1 按运单号查询，timeType 取 1 交易时间。start_time 和 endTime 带时分秒，data_source 和 tradeType 的“全部”各为一个空格。super_branch、branch、project_id、projectIdText、project_er、projectErText、remark_info 为空。翻页可选 500 行。
+- 列定义为 shipment_id 运单号、serial_no 交易流水、trade_time 交易时间、setlm_exp 交易金额、trade_type_name 交易类型、project_parent_name 一级费用项目、project_sub_name 二级费用项目。扣款为正，退款为负。按平台交易号与完整运单号联合去重，保留先导零。trade_amount 是同一流水的整组金额，不能重复记到同组各票。按时间读取的 200 行里，27 组流水对应多票，逐票金额合计与对应整笔金额一致。
+- 只用页面当前结果中的单号复核。14 票对应 45 行、24 个流水号，切换上一日仍返回 45 行。50 票对应 279 行、240 个流水号、279 个唯一组合，覆盖 5 个交易日，其中 30 行在所选日期之外，无额外单号。按单号查询保留跨日扣退，不能据此承诺平台保留期限。仅验证已观察的结构和方向，异常、重复组合、页数或条数不符均不以录单金额或历史结果补齐。

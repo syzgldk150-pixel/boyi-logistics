@@ -17,6 +17,8 @@ from console.services.xinxiang_pdf import PdfLayoutError, build_xinxiang_pdf, pr
 from console.services.xinxiang_workbook import build_xinxiang_workbook, read_xinxiang_workbook
 from shared.finance.business import require
 from shared.finance.errors import FinanceValidationError
+from shared.finance.platform_bills import YUNDA_WAYBILL_ACTION, YUNDA_WAYBILL_BATCH, bill_account_ids
+from shared.finance.xinxiang_sync import SYNC_TIMEOUT
 from shared.xinxiang_reconciliation import COLUMNS, PICKERS, RATES, build_statement, parse_day
 
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -176,7 +178,93 @@ class XinxiangPreviews:
                 item.touched = monotonic()
 
 
+def _read_charges(app, context, account, numbers):
+    """Batch only exact, server-owned codes. A broken page invalidates the entire read."""
+    require(account in bill_account_ids("yunda"), "这张结账单的业务账号尚未绑定韵达预付款查询，请核对账号。")
+    require(context, "后台登录已失效，请重新登录后拉取实扣。")
+    deadline = monotonic() + SYNC_TIMEOUT - 75
+    rows, fetched = [], None
+    for offset in range(0, len(numbers), YUNDA_WAYBILL_BATCH):
+        require(monotonic() < deadline, "韵达查询超时，请稍后重新拉取实扣。")
+        scope = numbers[offset:offset + YUNDA_WAYBILL_BATCH]
+        params = {"platform": "yunda", "account_id": account, "action": YUNDA_WAYBILL_ACTION, "waybills": scope}
+        result = call_business(app, "platform-prepay-bills", params, trusted_context=context, timeout_sec=55)
+        require(isinstance(result, dict), "韵达响应异常，请重新拉取实扣。")
+        if result.get("ok") is not True:
+            code = result.get("error_code")
+            if code in {"AUTH_REQUIRED", "BLOCKED_LOGIN", "TMS_LOGIN_REQUIRED", "LOGIN_REQUIRED"}:
+                raise FinanceValidationError("韵达账号未登录或已失效，请在业务账号中登录后重新拉取。")
+            if code in {"PLATFORM_DATA_INVALID", "INVALID_PLATFORM_BILL_QUERY", "PLATFORM_REJECTED"}:
+                raise FinanceValidationError("韵达逐票明细查询被拒绝或数据不完整，请核对原站和运单号。")
+            raise FinanceValidationError("韵达实扣读取失败，请检查账号权限和网络后重新拉取。")
+        data = result.get("data")
+        require(isinstance(data, dict) and all(data.get(k) == v for k, v in params.items())
+                and isinstance(data.get("rows"), list) and type(data.get("total")) is int
+                and len(data["rows"]) == data["total"] and isinstance(data.get("fetched_at"), str)
+                and all(isinstance(r, dict) and r.get("shipment_id") in scope for r in data["rows"]),
+                "韵达账号、运单范围或交易条数不一致，请核对后重新拉取。")
+        fetched = datetime.strptime(data["fetched_at"], "%Y-%m-%d %H:%M:%S").isoformat(" ")
+        rows.extend(data["rows"])
+    return rows, fetched
+
+
+def _match_charges(app, ledger, context, sid, job, actor):
+    try:
+        account, numbers = ledger.xinxiang_pull_scope(sid, job)
+        rows, fetched = _read_charges(app, context, account, numbers)
+    except FinanceValidationError as exc:
+        message = exc.message
+    except Exception:
+        message = "未能完成韵达查询，请检查服务状态和账号权限后重新拉取。"
+    else:
+        try:
+            ledger.finish_xinxiang(sid, job=job, actor=actor, rows=rows, fetched_at=fetched)
+            return
+        except FinanceValidationError:
+            # Validation rolled the transaction back. Never retry an ambiguous database commit.
+            message = "韵达流水重复、缺少关键字段或金额方向异常，请核对后重新拉取。"
+    ledger.finish_xinxiang(sid, job=job, actor=actor, error=message)
+
+
 class FinanceXinxiangServiceMixin:
+    @cached_property
+    def _xinxiang_charge_slots(self):
+        return BoundedSemaphore(3)
+
+    def _import_xinxiang(self, ledger, body, *, refresh, actor, request_id):
+        context = self._receipt_attachment_context()
+        job = str(uuid4())
+        if refresh:
+            require(set(body) == {"id"}, "请从已导入的结账单拉取实扣。")
+            result = ledger.refresh_xinxiang(body["id"], job=job, actor=actor, request_id=request_id)
+        else:
+            require(set(body) == {"preview_id", "origin"}, "请从原账单导入，不能改写账单明细。")
+            doc = self._xinxiang_previews.for_import(actor.actor_id, ledger.book_id, body["preview_id"], body["origin"])
+            result = ledger.stage_xinxiang(doc, origin=body["origin"], job=job, actor=actor, request_id=request_id)
+        if result.get("sync", {}).get("job") == job:
+            sid = result["id"]
+            slots = self._xinxiang_charge_slots
+
+            def match():
+                try:
+                    _match_charges(self, ledger, context, sid, job, actor)
+                except Exception:
+                    # An expired job, revoked access or unknown write outcome must not trigger another write.
+                    import logging
+                    logging.getLogger(__name__).warning("新湘实扣任务未能确认完成，请查阅账套中的拉取状态。")
+                finally:
+                    slots.release()
+
+            if slots.acquire(blocking=False):
+                try:
+                    Thread(target=match, daemon=True, name="xinxiang-charges").start()
+                except RuntimeError:
+                    slots.release()
+                    ledger.finish_xinxiang(sid, job=job, actor=actor, error="拉取任务启动失败，请重新拉取。")
+            else:
+                ledger.finish_xinxiang(sid, job=job, actor=actor, error="韵达查询繁忙，请稍后重新拉取。")
+        return {k: v for k, v in result.items() if k != "sync"}
+
     @cached_property
     def _xinxiang_previews(self):
         return XinxiangPreviews()

@@ -644,9 +644,9 @@
     },
     {
       "topic": "一级交易明细(运单号)",
-      "status": "尚未实现",
+      "status": "已实现但遗漏",
       "origin": "钱包模板 trade_bill_es 提供运单号、查询类别、时间类型和交易类型等条件。",
-      "finding": "现有明细使用 ac_trade_detail_es，未接入钱包的一级运单交易查询。",
+      "finding": "2026-12-29 新湘结账单导入和重新拉取接入按单号查询，逐票金额取 setlm_exp。独立交易明细仍使用 ac_trade_detail_es。",
       "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
       "paths": {
         "b0a23a50a2f12b0fb4474c8f876db806df390159c48c17d67aae8a7d89fa8fa7": 1

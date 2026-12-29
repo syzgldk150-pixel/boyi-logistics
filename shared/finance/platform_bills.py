@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+
 # (业务账号 account_id, 页面显示名)。account_id 是 Agent 业务账号注册表里的标识。
 PLATFORM_BILL_ACCOUNTS: dict[str, tuple[tuple[str, str], ...]] = {
     "ronghui": (
@@ -23,6 +25,9 @@ DEFAULT_PAGE_SIZE = 200
 
 RONGHUI_ACTIONS = ("balance", "summary", "summary_detail", "detail")
 YUNDA_ACTIONS = ("summary", "daily", "detail", "branches")
+# Internal signed reader only. Console resolves the codes from the booked statement.
+YUNDA_WAYBILL_BATCH = 50
+YUNDA_WAYBILL_ACTION = "waybill_detail"
 RONGHUI_DATE_TYPES = ("BALANCE_DATE", "FINANCE_DATE")
 
 # 韵达报表下钻/筛选可传的条件字段（来自平台模板的查询条件与跳转参数）。
@@ -31,6 +36,10 @@ YUNDA_FILTER_KEYS = frozenset({
     "project_er", "superBranchType", "branchType", "sub_data_display", "origin", "super_branch", "branch",
     "branch_sub_type", "branch_type_seach", "data_source", "appkey", "remark_info", "workType", "time_selsect",
 })
+
+
+def valid_yunda_number(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value) is not None
 
 
 def bill_account_ids(platform: str) -> tuple[str, ...]:

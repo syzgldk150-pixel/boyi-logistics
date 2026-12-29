@@ -323,7 +323,7 @@ docs/
 
 迁移 130 记录派件账单及司机结算明细的计费日期来源，历史单不补写到货表。迁移 128 为司机结算增设草稿和成员关系。两个表均须纳入运行库视图，旧版不识别草稿占用，回退要求见[数据库迁移](docs/database_migrations.md)。
 
-「新湘对账」通过 `xinxiang-reconciliation` 按日只读韵达普通寄件与寄件填仓，按 `finance:view` 授权。核对取件员和原页总金额后合并。财务拉取寄件复用取件员规则，原始运单和流水保留。详见[财务模块](docs/finance_module.md#新湘对账)。
+「新湘对账」通过 `xinxiang-reconciliation` 按日只读韵达普通寄件与寄件填仓，按 `finance:view` 授权。核对取件员和原页总金额后合并。导入时由 `platform-prepay-bills` 按完整运单号只读韵达一级交易明细，逐票实扣使用 `setlm_exp`。财务拉取寄件复用取件员规则，原始运单和流水保留。详见[财务模块](docs/finance_module.md#新湘对账)。
 
 ## 司机费用与财务对账
 

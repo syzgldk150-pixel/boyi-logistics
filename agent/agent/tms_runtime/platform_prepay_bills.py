@@ -30,6 +30,7 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -49,7 +50,10 @@ from shared.finance.platform_bills import (
     RONGHUI_DATE_TYPES,
     YUNDA_ACTIONS,
     YUNDA_FILTER_KEYS,
+    YUNDA_WAYBILL_ACTION,
+    YUNDA_WAYBILL_BATCH,
     bill_account_ids,
+    valid_yunda_number,
 )
 
 CHINA_TZ = ZoneInfo("Asia/Shanghai")
@@ -74,7 +78,12 @@ YUNDA_APP_VALUE = "KY_YFK"
 YUNDA_TRADE_MENU = "ac_trade_sum_query"
 YUNDA_BRANCH_MENU = "account_amount_fb"
 YUNDA_TRADE_TABS = {"summary": "ac_trade_sum_query", "daily": "ac_trade_sum_day", "detail": "ac_trade_detail_es"}
-YUNDA_MENU_PARAMS = {YUNDA_TRADE_MENU: {"initSearch": 1}, YUNDA_BRANCH_MENU: {"workType": "branch", "initSearch": 1}}
+YUNDA_WAYBILL_MENU = "trade_bill_es"
+YUNDA_MENU_PARAMS = {YUNDA_TRADE_MENU: {"initSearch": 1}, YUNDA_BRANCH_MENU: {"workType": "branch", "initSearch": 1},
+                     YUNDA_WAYBILL_MENU: {"all": 1}}
+YUNDA_WAYBILL_FIELDS = {"shipment_id": "运单号", "serial_no": "交易流水", "trade_time": "交易时间",
+                        "trade_type_name": "交易类型", "setlm_exp": "交易金额", "project_parent_name": "一级费用项目",
+                        "project_sub_name": "二级费用项目"}
 YUNDA_BRANCH_CONDITIONS = {"auth_type": " ", "branch_status": " ", "send_status": " ", "account_status": " ",
                            "account": "", "super_branch_code": "", "branch_code": ""}
 
@@ -158,7 +167,15 @@ def validate_query(params: dict[str, Any]) -> dict[str, Any]:
                 raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "统计行的网点或结算类型无效。")
             query.update(center_code=center, site_code=site, balance_type=kind)
         return query
-    if action not in YUNDA_ACTIONS:
+    if action == YUNDA_WAYBILL_ACTION:
+        numbers = params.get("waybills")
+        if (set(params) != {"platform", "account_id", "action", "waybills"} or not isinstance(numbers, list)
+                or not 1 <= len(numbers) <= YUNDA_WAYBILL_BATCH
+                or not all(valid_yunda_number(n) for n in numbers)
+                or len(set(numbers)) != len(numbers)):
+            raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "请核对完整的韵达运单号。")
+        return {**query, "waybills": numbers}
+    if action not in YUNDA_ACTIONS or "waybills" in params:
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "韵达对账单查询类型无效。")
     query["page"], query["page_size"] = _paging(params)
     if action == "branches":
@@ -449,8 +466,61 @@ def _checked_table(table: Any) -> dict[str, Any]:
     return {"rows": table["rows"], "total": total, "footer": footer if isinstance(footer, list) else []}
 
 
+def _yunda_waybill_bills(session, numbers: list[str], timeout_sec: int) -> dict[str, Any]:
+    """Read the whole selection. A wallet transaction may pay for many different waybills."""
+    menu = YUNDA_WAYBILL_MENU
+    deadline = time.monotonic() + timeout_sec
+    app = _Appept(session, menu, timeout_sec)
+    day = _now()[:10]
+    size = 500
+    base = {"menu_code": menu, "template_code": menu, "userId": app.user_id, "APPVALUE": YUNDA_APP_VALUE,
+            "model_code_name": "", "interface_skip": 1, "rows": size, "page": 1, "wayBill": ",".join(numbers),
+            "queryType": "1", "timeType": "1", "start_time": day + " 00:00:00", "endTime": day + " 23:59:59",
+            "super_branch": "", "branch": "", "project_id": "", "projectIdText": "", "project_er": "",
+            "projectErText": "", "remark_info": "", "data_source": " ", "tradeType": " ", **YUNDA_MENU_PARAMS[menu]}
+    columns = app.columns(base)
+    for key, title in YUNDA_WAYBILL_FIELDS.items():
+        if [c["title"] for c in columns if c["field"] == key] != [title]:
+            raise ValueError("yunda waybill detail columns changed")
+    result, seen, accounts = [], set(), set()
+    total = None
+    for page in range(1, 41):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise PlatformBillError("PLATFORM_UNREACHABLE", "韵达逐票查询超时，请稍后重新拉取。")
+        app.timeout = remaining
+        table = _yunda_table(app.post("author/dynamicPcTabInterface/selectInterface", {
+            "menu_code": menu, "tab_code": menu, "APPVALUE": YUNDA_APP_VALUE, "userId": app.user_id,
+            "interface_skip": 1, "message": json.dumps({**base, "page": page}, ensure_ascii=False)}))
+        if total is None:
+            total = table["total"]
+        if (not 0 <= total <= 40 * size or total != table["total"]
+                or len(table["rows"]) != min(size, total - len(result))):
+            raise ValueError("inconsistent yunda waybill pagination")
+        for row in table["rows"]:
+            if not isinstance(row, dict) or row.get("shipment_id") not in numbers:
+                raise ValueError("unrequested yunda waybill")
+            account = row.get("account")
+            serial = row.get("serial_no")
+            if not isinstance(account, str) or not account.strip() or not isinstance(serial, str) or not serial:
+                raise ValueError("missing wallet or transaction identity")
+            accounts.add(account)
+            key = (serial, row["shipment_id"])
+            if key in seen or len(accounts) != 1:
+                raise ValueError("ambiguous yunda waybill transaction")
+            seen.add(key)
+            # Never expose the account name, other customers, or the repeated group trade_amount.
+            result.append({k: row.get(k) for k in YUNDA_WAYBILL_FIELDS})
+        if len(result) == total:
+            return {"rows": result, "total": total, "waybills": numbers}
+    raise ValueError("incomplete yunda waybill detail")
+
+
 def yunda_bills(session_profile: str, query: dict[str, Any], *, timeout_sec: int) -> dict[str, Any]:
     session = get_session_broker(session_profile).open_capability_session("yunda_inms", validate=False)
+    if query["action"] == YUNDA_WAYBILL_ACTION:
+        with closing(session):
+            return _yunda_waybill_bills(session, query["waybills"], timeout_sec)
     action, page, size = query["action"], query["page"], query["page_size"]
     if action == "branches":
         app = _Appept(session, YUNDA_BRANCH_MENU, timeout_sec)
@@ -740,6 +810,10 @@ async def platform_prepay_bills_async(params: dict[str, Any], timeout_sec: int) 
         profile = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
         reader = ronghui_bills if platform == "ronghui" else yunda_bills
         result = _platform_call(platform, lambda: reader(profile, query, timeout_sec=read_timeout))
+        if query["action"] == YUNDA_WAYBILL_ACTION:
+            current = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
+            if current != profile:
+                raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "查询期间韵达账号绑定已变更，请重新核对。")
         return {"platform": platform, "account_id": query["account_id"], "action": query["action"],
                 "fetched_at": _now(), **result}
 

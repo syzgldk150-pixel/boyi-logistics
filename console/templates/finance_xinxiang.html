@@ -43,7 +43,7 @@
       <label for="xx-book">做账账套</label>
       <select id="xx-book" class="review-input" aria-label="做账账套"></select>
       <button type="button" class="primary-btn" data-xx-import disabled>导入做账</button>
-      <span role="status" data-xx-feedback>导入后核对韵达实扣，确认记账才会生成凭证。</span>
+      <span role="status" data-xx-feedback>导入后自动匹配韵达扣款和退款，人工确认后才生成凭证。</span>
     </div>
     {% endif %}
     <p class="pb-state" data-xx-status role="status" hidden></p>
@@ -68,4 +68,4 @@
   </section>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/finance_xinxiang.js?v=20261229-1"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_xinxiang.js?v=20261229-2"></script>{% endblock %}

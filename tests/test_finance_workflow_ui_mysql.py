@@ -547,7 +547,7 @@ def test_xinxiang_transfer_excel_and_human_posting(workbench, monkeypatch):
     from console.services import finance_xinxiang
     from console.services.xinxiang_workbook import build_xinxiang_workbook
     from shared import xinxiang_reconciliation as rules
-    from tests.test_finance_xinxiang_mysql import fee
+    from tests.test_finance_xinxiang_mysql import trade
 
     w = workbench
     day, code = origin.DAY, "000012340000000123"
@@ -560,9 +560,18 @@ def test_xinxiang_transfer_excel_and_human_posting(workbench, monkeypatch):
     rows = [{"发件日期": day, "运单编号": code, "件数": 3, "结算重量": "20", "录单运费": "100",
              "取件员": origin.PICKERS[0]}]
     doc = rules.build_statement(rows, start=day, end=day)
-    w.app._agent_request = lambda *a, **kw: {"ok": True, "data": {
-        "date": day, "account_id": account, "rows": rows, "errors": [],
-    }}
+    charges, calls = [], []
+
+    def upstream(method, path, *, payload, **kwargs):
+        if path.endswith("xinxiang-reconciliation"):
+            return {"ok": True, "data": {"date": day, "account_id": account, "rows": rows, "errors": []}}
+        assert method == "POST" and path.endswith("platform-prepay-bills")
+        params = payload["params"]
+        assert params == {"platform": "yunda", "account_id": account, "action": "waybill_detail", "waybills": [code]}
+        calls.append(params)
+        return {"ok": True, "data": {**params, "fetched_at": day + " 16:05:03", "total": len(charges), "rows": charges}}
+
+    w.app._agent_request = upstream
     save(w.repo.manage_book, dict(action="update", id=w.repo.book_id, revision=1, company="示例物流", name="演示账套"))
     save(w.repo.create_party, {"name": "新湘", "party_type": "customer"})
     save(w.repo.create_account, {"code": "112399", "name": "面单预付"})
@@ -594,7 +603,7 @@ def test_xinxiang_transfer_excel_and_human_posting(workbench, monkeypatch):
         "message": "本测试仅提供交易明细",
     }))
     original_id = panel.get_by_label("结账期间").input_value()
-    panel.get_by_role("button", name="去韵达归集流水").click()
+    panel.get_by_role("button", name="查看韵达明细").click()
     page.click("[data-bill-save]")
     assert page.input_value("[data-bill-start]") == page.input_value("[data-bill-end]") == day
     page.locator(".pb-collect [role=status]").filter(has_text="-105.00").wait_for()
@@ -605,6 +614,10 @@ def test_xinxiang_transfer_excel_and_human_posting(workbench, monkeypatch):
     page.wait_for_url("**/modules/finance?**#imports")
     assert w.requests.count(("POST", "/finance/business/charges")) == 1
     assert panel.get_by_label("结账期间").input_value() == original_id
+    assert len(calls) == 1
+    charges.extend(trade(code, "TRADE-" + str(i), cost, day=day) for i, cost in enumerate(("100", "6", "-1")))
+    panel.get_by_role("button", name="重新拉取实扣").click()
+    panel.get_by_text("本次新增 0 笔", exact=False).wait_for()
     panel.locator(".xx-ledger-amount").get_by_text("108.60 元", exact=True).wait_for()
     assert panel.get_by_text("5.00", exact=True).count() == 1
     assert not panel.get_by_label("面单对应科目").input_value()
@@ -653,11 +666,95 @@ def test_xinxiang_transfer_excel_and_human_posting(workbench, monkeypatch):
     panel.get_by_label("业务来源").select_option("history")
     panel.get_by_role("button", name="结账单 #", exact=False).click()
     panel.get_by_text("已全部入账", exact=False).wait_for()
-    fee(w.repo, code, "2", account=account, business_date=day)
-    panel.get_by_role("button", name="刷新实扣").click()
+    assert len(calls) == 3
+    charges.append(trade(code, "TRADE-3", "-2", day=day))
+    panel.get_by_role("button", name="重新拉取实扣").click()
     panel.locator(".xx-ledger-amount").get_by_text("-2.00 元", exact=True).first.wait_for()
     assert panel.get_by_label("提成收入科目").count() == 0
     shot(page, "xx-refund")
     panel.get_by_role("button", name=voucher["voucher_no"]).click()
     page.locator("dialog[open]").first.wait_for()
     assert w.requests.count(("POST", "/finance/imports/commit")) == 1
+
+
+@pytest.mark.parametrize("source", ["system", "excel"])
+def test_xinxiang_auto_pull_then_review_only(workbench, monkeypatch, source):
+    from console.tests import test_finance_xinxiang_browser as origin
+    from console.services import finance_xinxiang
+    from console.services.xinxiang_workbook import build_xinxiang_workbook
+    from shared import xinxiang_reconciliation as rules
+    from tests.test_finance_xinxiang_mysql import trade
+
+    w, day, page = workbench, origin.DAY, workbench.page
+    account = "yunda_default"
+    code = "000012340000000456" if source == "system" else "000012340000000457"
+    monkeypatch.setattr(rules, "PICKERS", origin.PICKERS)
+    monkeypatch.setattr(finance_xinxiang, "PICKERS", origin.PICKERS)
+    w.app._receipt_attachment_context = lambda: {"_console_principal": {"actor_id": "7"}}
+    w.app.settings = SimpleNamespace(app_title="测试", agent_timeout_seconds=2)
+    rows = [{"发件日期": day, "运单编号": code, "件数": 3, "结算重量": "20", "录单运费": "100",
+             "取件员": origin.PICKERS[0]}]
+    doc = rules.build_statement(rows, start=day, end=day)
+    charges = [trade(code, "EXAMPLE-01", "106.00", day=day), trade(code, "EXAMPLE-02", "-1.00", day="2026-02-01")]
+    calls, ready = [], threading.Event()
+
+    def upstream(method, path, *, payload, **kwargs):
+        if path.endswith("xinxiang-reconciliation"):
+            return {"ok": True, "data": {"date": day, "account_id": account, "rows": rows, "errors": []}}
+        assert path.endswith("platform-prepay-bills") and kwargs["console_principal"]["actor_id"] == "7"
+        params = payload["params"]
+        assert params == {"platform": "yunda", "action": "waybill_detail", "account_id": account, "waybills": [code]}
+        calls.append(params)
+        assert ready.wait(15)
+        if len(calls) == 2:
+            return {"ok": False, "error_code": "AUTH_REQUIRED", "error": "private upstream text"}
+        return {"ok": True, "data": {**params, "fetched_at": "2026-02-01 13:21:48", "rows": charges, "total": 2}}
+
+    w.app._agent_request = upstream
+    title = "系统直导" if source == "system" else "表格补录"
+    save(w.repo.manage_book, dict(action="update", id=w.repo.book_id, revision=1, company="示例物流" + title, name=title))
+    panel = page.locator("[data-panel=imports]")
+    try:
+        if source == "system":
+            page.route("**/modules/finance/xinxiang", lambda route: route.fulfill(content_type="text/html",
+                                                                               body=origin._render(can_manage=True)))
+            page.goto(w.base + origin.URL)
+            page.locator("[data-xx-query]").click()
+            page.locator("[data-xx-transfer]").wait_for()
+            page.locator("#xx-book").select_option(str(w.repo.book_id))
+            page.locator("[data-xx-import]").click()
+            page.wait_for_url("**/modules/finance?**#imports")
+        else:
+            page.goto(w.base + f"/modules/finance?book_id={w.repo.book_id}&period={day[:7]}&kind=xinxiang#imports")
+            panel.get_by_role("button", name="Excel 补录").click()
+            excel = page.get_by_role("dialog", name="Excel 补录新湘结账单")
+            excel.locator('input[type="file"]').set_input_files({
+                "name": "新湘演示.xlsx", "mimeType": finance_xinxiang._XLSX, "buffer": build_xinxiang_workbook(doc)})
+            excel.get_by_role("button", name="核对并导入").click()
+            page.locator(".bf-confirm [data-bf-ok]").wait_for()
+            assert not calls
+            shot(page, "xx-excel-confirm")
+            page.locator(".bf-confirm [data-bf-ok]").click()
+            excel.wait_for(state="detached")
+        panel.get_by_text("正在按 1 票运单号拉取", exact=False).wait_for()
+        assert not panel.get_by_role("button", name="预览凭证").count()
+        assert panel.get_by_role("button", name="重新拉取实扣").is_disabled()
+        shot(page, f"xx-auto-loading-{source}")
+    finally:
+        ready.set()
+    panel.get_by_text("本次新增 2 笔", exact=False).wait_for()
+    panel.locator(".xx-ledger-amount").get_by_text("108.60 元", exact=True).wait_for()
+    assert len(calls) == 1 and panel.get_by_text("5.00", exact=True).count() == 1
+    assert not w.repo.list_vouchers(month=day[:7])
+    assert w.requests.count(("POST", "/finance/business/charges")) == 0
+    assert w.requests.count(("POST", "/finance/imports/xinxiang")) == 1
+    shot(page, f"xx-auto-matched-{source}")
+    panel.get_by_role("button", name="重新拉取实扣").click()
+    panel.get_by_role("alert").filter(has_text="韵达账号未登录").wait_for()
+    assert not panel.get_by_role("button", name="预览凭证").count() and "private upstream" not in panel.inner_text()
+    shot(page, f"xx-auto-failure-{source}")
+    panel.get_by_role("button", name="重新拉取实扣").click()
+    panel.get_by_text("本次新增 0 笔", exact=False).wait_for()
+    assert len(calls) == 3 and not w.repo.list_vouchers(month=day[:7])
+    assert not w.requests.count(("POST", "/finance/imports/commit"))
+    assert len(w.repo.xinxiang_list(day[:7])["items"]) == 1

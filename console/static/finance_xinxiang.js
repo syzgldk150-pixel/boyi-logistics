@@ -191,7 +191,7 @@
       if (choices.length === 1) book.value = String(choices[0].id);
       book.disabled = false;
       stage.disabled = !book.value || query.disabled;
-      hint.textContent = "导入后核对韵达实扣，确认记账才会生成凭证。";
+      hint.textContent = "导入后自动匹配韵达扣款和退款，人工确认后才生成凭证。";
     } catch {
       if (current !== job) return;
       const retry = element("button", "重新读取账套", "ghost-btn");

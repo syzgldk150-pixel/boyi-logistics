@@ -9,6 +9,8 @@ from shared.finance.business import require
 from shared.finance.db import fetchall, fetchone, json_text, request_sha256
 from shared.finance.errors import FinanceValidationError
 from shared.finance.models import month_bounds, parse_month
+from shared.finance.platform_bills import valid_yunda_number
+from shared.finance.xinxiang_sync import last_sync, reconcile, sync_summary, verify_ticket
 from shared.finance.yunda_routes import apply_routes, chunks, routes
 
 _FIELDS = ("运单编号", "发件日期", "取件员", "件数", "结算重量", "录单运费")
@@ -70,6 +72,8 @@ def _charges(c, account, numbers, lock):
             if f.pop("book_id") != c.book_id:
                 foreign.add(number)
             else:
+                if f["line_key"].endswith(":" + number):
+                    f["serial"] = f["line_key"].removesuffix(":" + number)
                 fees[number].append(f)
     return fees, foreign
 
@@ -95,7 +99,7 @@ def _history(c, fees):
     return prior
 
 
-def _line(row, key, ownership, ordinary, fees, foreign, prior):
+def _line(row, key, ownership, ordinary, fees, foreign, prior, sync):
     number = row["运单编号"]
     charges = fees[number]
     history = [prior[k] for k in sorted({f["xinxiang_posting_id"] for f in charges if f["xinxiang_posting_id"]})]
@@ -109,8 +113,10 @@ def _line(row, key, ownership, ordinary, fees, foreign, prior):
         item["reason"] = "取件员归属待核实，请核对原站后重新拉取。"
     elif number in foreign:
         item["reason"] = "扣款账套不一致，请核对归属。"
+    elif issue := verify_ticket(sync, number, charges):
+        item["reason"] = issue
     elif not charges:
-        item["reason"] = "未匹配实扣，请先归集韵达交易明细。"
+        item["reason"] = "未匹配实扣，请拉取韵达逐票明细。"
     elif any(f["selected_order"] for f in charges):
         item["reason"] = "流水已被普通开单选用，请核对该原单。"
     else:
@@ -157,9 +163,7 @@ def _previous(c, basis_ids):
     return amounts
 
 
-def review(c, statement_id, *, lock=False):
-    from shared.xinxiang_reconciliation import settlement_adjustment, settlement_totals
-
+def _stored(c, statement_id):
     c.execute("SELECT id,origin,digest,snapshot,created_at FROM finance_xinxiang_statements WHERE id=%s",
               (positive(statement_id),))
     stored = fetchone(c)
@@ -167,13 +171,40 @@ def review(c, statement_id, *, lock=False):
     source = json.loads(stored["snapshot"])
     account = source["account"]
     require(stored["digest"] == request_sha256("xinxiang", account, source), "结账单来源与导入时不一致。")
+    return stored, source
+
+
+def _blocked(c, source, *, lock=False):
+    account = source["account"]
+    keys = {r["运单编号"]: f"yunda:{account}:" + r["运单编号"] for r in source["rows"]}
+    ownership = routes(c, keys.values(), lock=lock)
+    ordinary = _ordinary(c, keys.values())
+    blocked = {n: "取件员归属待核实或普通开单已占用，请核对原单。" for n, key in keys.items()
+               if key in ordinary or ownership.get(key) not in ("unverified", "xinxiang")}
+    blocked.update({n: "运单编号格式不符合韵达逐票查询要求，请检查原单。" for n in keys if not valid_yunda_number(n)})
+    return keys, blocked
+
+
+def _start(c, statement_id, job):
+    previous = last_sync(c, statement_id)
+    if previous and previous["status"] == "running":
+        return previous
+    return {"status": "running", "job": job}
+
+
+def review(c, statement_id, *, lock=False):
+    from shared.xinxiang_reconciliation import settlement_adjustment, settlement_totals
+
+    stored, source = _stored(c, statement_id)
+    sync = last_sync(c, stored["id"])
+    account = source["account"]
     by_no = {r["运单编号"]: r for r in source["rows"]}
     keys = {n: f"yunda:{account}:{n}" for n in by_no}
     ownership = routes(c, keys.values(), lock=lock)
     ordinary = _ordinary(c, keys.values())
     fees, foreign = _charges(c, account, list(by_no), lock)
     prior = _history(c, fees)
-    details = [_line(row, keys[n], ownership, ordinary, fees, foreign, prior) for n, row in by_no.items()]
+    details = [_line(row, keys[n], ownership, ordinary, fees, foreign, prior, sync) for n, row in by_no.items()]
     counts = {k: sum(d["status"] == k for d in details) for k in ("new", "posted", "delta", "pending")}
     require(sum(counts.values()) == source["summary"]["orders"] == len(details), "结账单票数不一致。")
     rates = {k: Decimal(v) for k, v in source["rates"].items()}
@@ -199,9 +230,9 @@ def review(c, statement_id, *, lock=False):
             totals[group] = {"orders": len(selected), **settlement_adjustment(freight, exact, billed),
                              "original_no": selected[0]["original_no"], "options": selected[0]["original"]}
     # Changes to a matched flow, including two changes with an unchanged net, invalidate the preview.
-    revision = request_sha256("xinxiang.review", stored["digest"], [details, totals])
+    revision = request_sha256("xinxiang.review", stored["digest"], [details, totals, sync_summary(sync)])
     return {**({"originals": by_no, "bases": bases} if lock else {}),
-            "id": stored["id"], "origin": stored["origin"], "revision": revision,
+            "sync": sync_summary(sync), "id": stored["id"], "origin": stored["origin"], "revision": revision,
             "start": source["start"], "end": source["end"], "account": account, "summary": source["summary"],
             "rows": details, "counts": counts, "totals": totals, "rates": source["rates"],
             "postings": [{k: p[k] for k in ("id", "voucher_no", "posting_date", "statement_id", "mode", "total")}
@@ -209,7 +240,7 @@ def review(c, statement_id, *, lock=False):
 
 
 class XinxiangMixin:
-    def stage_xinxiang(self, statement, *, actor, request_id, origin="system"):
+    def stage_xinxiang(self, statement, *, actor, request_id, origin="system", job=None):
         source = _source(statement)
         require(origin in ("system", "excel"), "请选择结账单来源。")
         account = source["account"]
@@ -225,17 +256,60 @@ class XinxiangMixin:
                 if origin == "system":
                     ordinary = _ordinary(c, keys)
                     apply_routes(c, {k: "xinxiang" for k in keys if k not in ordinary}, statement=True)
-            if existing:
-                return {"id": existing["id"], "duplicate": True, "end": source["end"]}
-            c.execute(
-                "INSERT INTO finance_xinxiang_statements(account,date_from,date_to,origin,digest,snapshot,actor) "
-                "VALUES(%s,%s,%s,%s,%s,%s,%s)",
-                (account, source["start"], source["end"], origin, digest, json_text(source), actor.actor_id),
-            )
-            return {"id": c.lastrowid, "duplicate": False, "end": source["end"]}
+            if not existing:
+                c.execute(
+                    "INSERT INTO finance_xinxiang_statements(account,date_from,date_to,origin,digest,snapshot,actor) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                    (account, source["start"], source["end"], origin, digest, json_text(source), actor.actor_id),
+                )
+            sid = existing["id"] if existing else c.lastrowid
+            result = {"id": sid, "duplicate": bool(existing), "end": source["end"]}
+            if job:
+                result["sync"] = _start(c, sid, job)
+            return result
 
         return self._write(request_id=request_id, action="xinxiang.stage", target_type="xinxiang", target_id=digest,
                            actor=actor, payload={"digest": digest, "origin": origin}, work=save)
+
+    def refresh_xinxiang(self, statement_id, *, job, actor, request_id):
+        sid = positive(statement_id)
+
+        def start(c):
+            _stored(c, sid)
+            return {"id": sid, "sync": _start(c, sid, job)}
+
+        return self._write(request_id=request_id, action="xinxiang.refresh", target_type="xinxiang", target_id=sid,
+                           actor=actor, payload={"id": sid}, work=start)
+
+    def xinxiang_pull_scope(self, statement_id, job):
+        def read(c):
+            _, source = _stored(c, statement_id)
+            require((last_sync(c, statement_id) or {}).get("job") == job, "本次拉取已失效。")
+            keys, blocked = _blocked(c, source)
+            _, foreign = _charges(c, source["account"], list(keys), False)
+            return source["account"], sorted(keys.keys() - blocked.keys() - foreign)
+        return self._read(read)
+
+    def finish_xinxiang(self, statement_id, *, job, actor, rows=None, error=None, fetched_at=None):
+        sid = positive(statement_id)
+
+        def finish(c):
+            _, source = _stored(c, sid)
+            require((last_sync(c, sid) or {}).get("job") == job, "本次拉取已失效。")
+            if error:
+                sync = {"status": "failed", "message": error}
+            else:
+                _, blocked = _blocked(c, source, lock=True)
+                sync = reconcile(c, source, rows, blocked, job)
+                sync["fetched_at"] = fetched_at
+            return {"id": sid, "sync": sync}
+
+        return self._write(request_id=job, action="xinxiang.synced", target_type="xinxiang", target_id=sid,
+                           actor=actor, payload={"id": sid, "job": job}, work=finish)
+
+    def xinxiang_sync_status(self, statement_id):
+        sid = positive(statement_id)
+        return self._read(lambda c: {"id": sid, "sync": sync_summary(last_sync(c, sid))})
 
     def xinxiang_statement(self, statement_id):
         return self._read(lambda c: json.loads(json_text(review(c, statement_id))))

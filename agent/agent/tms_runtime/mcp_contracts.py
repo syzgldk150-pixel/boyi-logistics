@@ -27,7 +27,7 @@ RECEIPT_KEYS = frozenset({
 })
 _COMMON_BILL_KEYS = frozenset({"platform", "account_id", "action", "start", "end", "page", "page_size"})
 RONGHUI_BILL_KEYS = _COMMON_BILL_KEYS | {"date_type", "center_code", "site_code", "balance_type"}
-YUNDA_BILL_KEYS = _COMMON_BILL_KEYS | {"filters"}
+YUNDA_BILL_KEYS = _COMMON_BILL_KEYS | {"filters", "waybills"}
 WAYBILL_QUERY_KEYS = frozenset({"source", "date_from", "date_to", "waybill_no", "force_refresh"})
 _PRINT = ("platform", "waybill_no", "account_id", "open_date")
 _PHOTOS = ("platform", "waybill_no")
@@ -39,8 +39,8 @@ _INPUTS = {
     "platform-waybill-print": _shape(_PRINT, _PRINT),
     "platform-waybill-print-log": _shape(_PRINT, _PRINT),
     "platform-prepay-bills": _shape(
-        _BILL_KEYS, ("platform", "account_id", "action"), filters={"type": "object"},
-        **{key: _NUMBER_OR_TEXT for key in _BILL_KEYS - {"filters"}},
+        _BILL_KEYS, ("platform", "account_id", "action"), filters={"type": "object"}, waybills=_CODES,
+        **{key: _NUMBER_OR_TEXT for key in _BILL_KEYS - {"filters", "waybills"}},
     ),
     "xinxiang-reconciliation": _shape(("target_date",), ("target_date",)),
     "delivery-bill-settlements": _shape(

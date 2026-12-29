@@ -244,3 +244,75 @@ def test_excel_preview_is_bound_to_book_and_operator_and_never_replaces_live_sta
         with pytest.raises(FinanceValidationError):
             previews.for_import(owner, book, workbook["id"], origin)
     assert previews.for_import("10", 9, bill["id"], "system")["account_id"] == "demo"
+
+
+def test_refresh_requires_assign_and_rejects_client_charges_and_scope(app):
+    from uuid import uuid4
+    from console.tests.test_finance_ledger_routes import JsonHandler
+
+    repo = Mock(book_id=2)
+    app._finance_ledger_repository = Mock()
+    app._finance_ledger_repository.for_book.return_value = repo
+    repo.refresh_xinxiang.return_value = {"id": 123, "sync": {"job": "already-running"}}
+    path = "/finance/imports/xinxiang/refresh"
+    assert console_permission("POST", path) == "finance:operate"
+
+    def post(**body):
+        handler = JsonHandler({"request_id": str(uuid4()), "id": 123, **body}, user={"id": 10, "username": "示例"})
+        assert finance.handle_post(app, handler, path, path, {})
+        return handler
+
+    for unsafe in ({"rows": []}, {"account": "wrong"}, {"waybills": ["X"]}, {"amount": "5"}):
+        assert post(**unsafe).status == 400
+    repo.refresh_xinxiang.assert_not_called()
+    assert post().result()["data"] == {"id": 123}
+    assert app._finance_ledger_repository.for_book.call_args.args[-1] == "assign"
+    app._agent_request.assert_not_called()
+
+
+def test_auto_sync_batches_only_bound_statement_and_rejects_second_batch_failure(app):
+    context = app._receipt_attachment_context()
+    codes = [f"00{i:03}" for i in range(51)]
+
+    def success(*args, **kwargs):
+        assert args == ("POST", "/internal/v1/mcp/business/platform-prepay-bills")
+        params = kwargs["payload"]["params"]
+        assert kwargs["console_principal"] == context["_console_principal"]
+        assert set(params) == {"platform", "action", "account_id", "waybills"}
+        assert params["account_id"] == "yunda_default" and params["action"] == "waybill_detail"
+        scoped = params["waybills"]
+        return {"ok": True, "data": {**params, "rows": [{"shipment_id": n} for n in scoped],
+                                     "total": len(scoped), "fetched_at": DAY + " 18:07:30"}}
+
+    app._agent_request.side_effect = success
+    actual, at = xx._read_charges(app, context, "yunda_default", codes)
+    assert [r["shipment_id"] for r in actual] == codes and at == DAY + " 18:07:30"
+    assert [len(c.kwargs["payload"]["params"]["waybills"]) for c in app._agent_request.call_args_list] == [50, 1]
+    with pytest.raises(xx.FinanceValidationError):
+        xx._read_charges(app, context, "some-other-account", codes)
+    assert app._agent_request.call_count == 2
+
+    def broken(*args, **kwargs):
+        if len(kwargs["payload"]["params"]["waybills"]) == 1:
+            return {"ok": False, "error_code": "AUTH_REQUIRED", "error": "untrusted message"}
+        return success(*args, **kwargs)
+
+    app._agent_request.side_effect = broken
+    repo = Mock()
+    repo.xinxiang_pull_scope.return_value = "yunda_default", codes
+    xx._match_charges(app, repo, context, 5, "job", "fixture-user")
+    repo.finish_xinxiang.assert_called_once()
+    result = repo.finish_xinxiang.call_args.kwargs
+    assert "rows" not in result and "登录" in result["error"] and "untrusted" not in result["error"]
+
+
+@pytest.mark.parametrize("wrong", [{"platform": "ronghui"}, {"action": "detail"}, {"account_id": "wrong"},
+                                   {"waybills": ["009"]}, {"rows": [{"shipment_id": "01"}]}, {"total": 2},
+                                   {"total": True}, {"fetched_at": None}])
+def test_auto_sync_requires_exact_response_scope(app, wrong):
+    app._agent_request.side_effect = None
+    app._agent_request.return_value = {"ok": True, "data": {
+        "platform": "yunda", "action": "waybill_detail", "account_id": "yunda_default",
+        "waybills": ["001"], "rows": [{"shipment_id": "001"}], "fetched_at": DAY + " 18:00:00", "total": 1, **wrong}}
+    with pytest.raises(xx.FinanceValidationError):
+        xx._read_charges(app, app._receipt_attachment_context(), "yunda_default", ["001"])

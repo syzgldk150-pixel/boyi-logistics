@@ -406,3 +406,152 @@ def test_assignment_and_accounting_permissions_are_distinct(database):
     assert not r.list_vouchers(month=MONTH)
     r.for_book(r.book_id, accountant).commit_import(part, actor=accountant, request_id=str(uuid4()))
     assert r.xinxiang_statement(sid)["counts"]["posted"] == 1
+
+
+def trade(number, serial, cost, *, day=DAY, **changes):
+    return {"shipment_id": number, "serial_no": serial, "trade_time": day + " 14:08:23",
+            "trade_type_name": "退款" if Decimal(cost) < 0 else "扣款", "setlm_exp": cost,
+            "project_parent_name": "测试运费", "project_sub_name": "", **changes}
+
+
+def sync_start(r, sid):
+    job = str(uuid4())
+    assert r.refresh_xinxiang(sid, job=job, actor=ADMIN, request_id=str(uuid4()))["sync"]["job"] == job
+    return job
+
+
+def sync_finish(r, sid, job, rows):
+    r.finish_xinxiang(sid, job=job, actor=ADMIN, rows=rows, fetched_at=DAY + " 14:09:00")
+    return r.xinxiang_statement(sid)
+
+
+def test_automatic_match_split_transaction_replay_failure_and_late_refund(database):
+    r = new(database)
+    a, b, missing = "0001A", "0002B", "0003C"
+    doc = document(a, b, missing)
+    job, req = str(uuid4()), str(uuid4())
+    start = r.stage_xinxiang(doc, job=job, actor=ADMIN, request_id=req)
+    sid = start["id"]
+    assert r.xinxiang_sync_status(sid) == {"id": sid, "sync": {"status": "running"}}
+    assert r.stage_xinxiang(doc, job=str(uuid4()), actor=ADMIN, request_id=req) == start
+    assert r.refresh_xinxiang(sid, job=str(uuid4()), actor=ADMIN, request_id=str(uuid4()))["sync"]["job"] == job
+    assert r.xinxiang_pull_scope(sid, job) == (ACCOUNT, [a, b, missing])
+    assert not r.xinxiang_statement(sid)["totals"]
+    series = uuid4().hex
+    rows = [trade(a, series, "100", trade_amount="130"), trade(b, series, "30", trade_amount="130"),
+            trade(a, uuid4().hex, "6.00"), trade(a, uuid4().hex, "-1.00", day="2026-02-14")]
+    bill = sync_finish(r, sid, job, rows)
+    assert bill["counts"] == {"new": 2, "delta": 0, "posted": 0, "pending": 1}
+    assert [Decimal(line["actual"]) if line["actual"] else None for line in bill["rows"]] == [105, 30, None]
+    assert bill["sync"]["matched"] == 2 and bill["sync"]["added"] == bill["sync"]["transactions"] == 4
+    assert "checks" not in bill["sync"] and "job" not in bill["sync"]
+    assert bill["totals"]["new"]["total"] == "142.20"
+    assert not r.list_vouchers(month=MONTH)
+    with pytest.raises(FinanceError, match="重复归集"):
+        fee(r, a, "-130", line_key=series)
+    old = preview(r, bill)
+    again = sync_start(r, sid)
+    with pytest.raises(FinanceError):
+        save(r.commit_import, old)
+    r.finish_xinxiang(sid, job=again, actor=ADMIN, error="韵达查询失败")
+    failed = r.xinxiang_statement(sid)
+    assert not failed["totals"] and all(row["actual"] is None for row in failed["rows"])
+    assert failed["sync"]["status"] == "failed" and not r.list_vouchers(month=MONTH)
+    bill = sync_finish(r, sid, sync_start(r, sid), rows)
+    assert bill["sync"]["added"] == 0
+    save(r.commit_import, preview(r, bill))
+    refund = trade(a, uuid4().hex, "-2", day="2026-03-01")
+    after = sync_finish(r, sid, sync_start(r, sid), rows + [refund])
+    assert after["counts"] == {"new": 0, "delta": 1, "posted": 1, "pending": 1}
+    assert after["totals"]["delta"]["total"] == "-2.00" and after["sync"]["added"] == 1
+    assert len(r.list_vouchers(month=MONTH)) == 1
+
+
+def test_auto_match_manual_cross_book_conflict_and_late_change(database):
+    r, other = new(database), new(database)
+    a, b, c, d = [uuid4().hex for _ in range(4)]
+    ids = [uuid4().hex for _ in range(4)]
+    fee(r, a, "-10", line_key=ids[0], label="曾手工录入")
+    fee(r, b, "-20", line_key=ids[1])
+    fee(other, c, "-30", line_key=ids[2])
+    sid = save(r.stage_xinxiang, document(a, b, c, d))["id"]
+    job = sync_start(r, sid)
+    assert r.xinxiang_pull_scope(sid, job) == (ACCOUNT, sorted([a, b, d]))
+    with pytest.raises(FinanceError):
+        other.xinxiang_pull_scope(sid, job)
+    rows = [trade(a, ids[0], 10), trade(b, ids[1], 21), trade(d, ids[3], 0)]
+    bill = sync_finish(r, sid, job, rows)
+    indexed = {line["number"]: line for line in bill["rows"]}
+    assert bill["sync"]["added"] == 1 and bill["sync"]["matched"] == 2
+    assert len(indexed[a]["charges"]) == 1 and indexed[a]["charges"][0]["line_key"] == ids[0]
+    assert "不一致" in indexed[b]["reason"] and indexed[b]["actual"] is None
+    assert "账套" in indexed[c]["reason"] and indexed[c]["charges"] == []
+    assert Decimal(indexed[d]["actual"]) == 0
+    fee(r, a, "-8")
+    assert "变化" in next(line for line in r.xinxiang_statement(sid)["rows"] if line["number"] == a)["reason"]
+
+
+def test_auto_match_bad_read_does_not_commit_partial_or_stale_rows(database):
+    r = new(database)
+    number = uuid4().hex
+    sid = save(r.stage_xinxiang, document(number))["id"]
+    job = sync_start(r, sid)
+    entry = trade(number, uuid4().hex, 12)
+    for invalid in (entry, dict(entry, shipment_id="UNRELATED"), dict(entry, serial_no="")):
+        with pytest.raises((FinanceError, ValueError)):
+            sync_finish(r, sid, job, [entry, invalid])
+        assert not r.xinxiang_statement(sid)["rows"][0]["charges"]
+    r.finish_xinxiang(sid, actor=ADMIN, job=job, error="读取失败")
+    new_job = sync_start(r, sid)
+    # Replaying an earlier response cannot finish a new job or add a row.
+    assert r.finish_xinxiang(sid, actor=ADMIN, job=job, rows=[entry])["sync"]["status"] == "failed"
+    assert r.xinxiang_sync_status(sid)["sync"] == {"status": "running"}
+    assert not sync_finish(r, sid, new_job, [])["totals"]
+
+
+def test_auto_bad_amount_blocks_whole_ticket_only(database):
+    r = new(database)
+    codes = [uuid4().hex for _ in range(5)]
+    sid = save(r.stage_xinxiang, document(*codes))["id"]
+    malformed = [{"setlm_exp": "3.55555"}, {"trade_type_name": "退款"}, {"trade_time": ""},
+                 {"setlm_exp": None, "trade_amount": "310"}]
+    rows = [trade(n, uuid4().hex, "105") for n in codes]
+    rows += [trade(n, uuid4().hex, "3", **bad) for n, bad in zip(codes, malformed)]
+    bill = sync_finish(r, sid, sync_start(r, sid), rows)
+    assert bill["counts"]["pending"] == 4 and bill["sync"]["matched"] == bill["sync"]["added"] == 1
+    assert bill["totals"]["new"]["total"] == "108.60"
+    assert all(not row["charges"] for row in bill["rows"] if row["number"] != codes[-1])
+
+
+def test_auto_match_two_books_cannot_claim_the_same_charge(database):
+    left, right = new(database), new(database)
+    number = uuid4().hex
+    trades = [trade(number, uuid4().hex, "105")]
+    plans = []
+    for repo in (left, right):
+        sid = save(repo.stage_xinxiang, document(number))["id"]
+        job = sync_start(repo, sid)
+        assert repo.xinxiang_pull_scope(sid, job) == (ACCOUNT, [number])
+        plans.append((repo, sid, job, trades))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(sync_finish, *plan) for plan in plans]
+        bills = [future.result(timeout=15) for future in futures]
+    assert sorted(b["sync"]["added"] for b in bills) == [0, 1]
+    assert sorted(b["counts"]["new"] for b in bills) == [0, 1]
+    rejected = next(b for b in bills if not b["totals"])
+    assert rejected["rows"][0]["charges"] == [] and "账套" in rejected["rows"][0]["reason"]
+
+
+def test_auto_match_large_statement_keeps_zeroes_and_rolls_up_exactly_once(database):
+    r = new(database)
+    numbers = ["00" + str(n).zfill(7) for n in range(501)]
+    sid = save(r.stage_xinxiang, document(*numbers))["id"]
+    debits = [trade(n, "DEBIT-" + n, "100.0001") for n in numbers]
+    refunds = [trade(n, "REFUND-" + n, "-0.0001", day="2026-03-01") for n in numbers]
+    bill = sync_finish(r, sid, sync_start(r, sid), debits + refunds)
+    assert bill["counts"]["new"] == 501 and bill["sync"]["added"] == 1002
+    assert all(Decimal(d["actual"]) == 100 and len(d["charges"]) == 2 for d in bill["rows"])
+    assert Decimal(bill["totals"]["new"]["total"]) == Decimal("103.60") * 501
+    refreshed = sync_finish(r, sid, sync_start(r, sid), refunds + debits)
+    assert refreshed["sync"]["added"] == 0 and refreshed["totals"] == bill["totals"]
+    assert not r.list_vouchers(month=MONTH)

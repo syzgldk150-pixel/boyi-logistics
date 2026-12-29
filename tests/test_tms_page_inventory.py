@@ -66,7 +66,7 @@ def test_review_covers_the_original_gap_counts_and_keeps_current_matches_separat
     reference = report["reference_review"]
     expected = {
         "ronghui": (103, 52, 0, 103, 0),
-        "yunda": (121, 121, 2, 119, 0),
+        "yunda": (121, 121, 3, 118, 0),
         "best": (113, 113, 0, 113, 0),
     }
     for platform, values in expected.items():
@@ -76,7 +76,7 @@ def test_review_covers_the_original_gap_counts_and_keeps_current_matches_separat
         assert reference["counts"][platform]["unmatched"] == totals["entries"] - totals[inventory.IMPLEMENTED]
     assert sum(g["entries"] for g in reference["groups"]) == 337
     assert sum(g["paths"] for g in reference["groups"]) == 286
-    assert "| 合计 | 337 | 286 | 2 | 335 | 0 |" in inventory.markdown(report)
+    assert "| 合计 | 337 | 286 | 3 | 334 | 0 |" in inventory.markdown(report)
 
 
 def test_origin_review_resolves_the_previous_22_entries_without_counting_related_pages():
@@ -99,7 +99,8 @@ def test_origin_review_resolves_the_previous_22_entries_without_counting_related
     for g in groups:
         n, marker = expected[g["platform"]].pop(g["topic"])
         assert g["entries"] == n and g["paths"] == 1 and marker in g["origin"]
-        status = inventory.IMPLEMENTED if g["topic"] == "首页" else inventory.NOT_IMPLEMENTED
+        mapped = {"首页", "一级交易明细(运单号)"}
+        status = inventory.IMPLEMENTED if g["topic"] in mapped else inventory.NOT_IMPLEMENTED
         assert g["status"] == status
     text = inventory.markdown(report)
     assert "上轮待核实的 22 个入口对应 15 条路径" in text

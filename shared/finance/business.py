@@ -235,6 +235,17 @@ def charge(c, data, batch):
     require(text and text != "-", "费用金额缺失。")
     amount = parse_amount(text.removeprefix("-"), "扣款金额") * (-1 if text.startswith("-") else 1)
     provider, account, waybill, key, label = values
+    if provider == "yunda":
+        # The wallet detail uses an unsplit serial. Do not reapply it after a per-waybill match.
+        from shared.finance.yunda_routes import routes
+        routes(c, [f"yunda:{account}:{waybill}"], ensure=True)
+        if ":" not in key:
+            pattern = key.replace("!", "!!").replace("%", "!%").replace("_", "!_") + ":%"
+            c.execute("SELECT id FROM finance_order_charges WHERE provider='yunda' AND account=%s "
+                      "AND line_key LIKE %s ESCAPE '!' AND inactive=0 "
+                      "AND JSON_UNQUOTE(JSON_EXTRACT(raw_json,'$.source'))='trade_bill_es' LIMIT 1 FOR UPDATE",
+                      (account, pattern))
+            require(not fetchone(c), "该交易已按运单匹配新湘实扣，不能重复归集整笔流水。")
     c.execute(
         "SELECT * FROM finance_order_charges WHERE provider=%s AND account=%s AND line_key=%s FOR UPDATE",
         (provider, account, key),
@@ -252,6 +263,9 @@ def charge(c, data, batch):
         ):
             return {"id": old["id"], "duplicate": True}
         require(not old["xinxiang_posting_id"], "该流水已在新湘结账单入账，请另录补扣或退款。")
+        if provider == "yunda":
+            require(json.loads(old["raw_json"]).get("source") != "trade_bill_es",
+                    "该流水来自韵达逐票明细，请从新湘结账单重新拉取。")
         require(data.get("revision") == old["revision"], "相同流水有变动，请核实后更新。")
         c.execute("SELECT id FROM finance_voucher_sources WHERE kind='platform' AND active_id=%s FOR UPDATE",(old["id"],))
         require(not fetchone(c), "已结算扣款不可覆盖，请另录补费或退款。")

@@ -181,6 +181,8 @@ MAPPINGS = (
      "立即响应与首次回复分开，插件不做首次回复", MONITORING),
     ("yunda", "快运工单系统/催单", "待回复列表", "读取", MONITORING),
     ("yunda", "仲裁系统/仲裁查询", "按申报和处理时间核对仲裁列表、处理记录、图片、留言详情", "其他仲裁页面待核", PROCESSING),
+    ("yunda", "财务管理/账户钱包/一级交易明细(运单号)", "新湘结账单按运单号读取逐票扣款、补扣和退款",
+     "原站只读，制证由会计确认", PREPAY),
     ("yunda", "快运预付款系统/交易明细及汇总查询", "三个页签、列定义、明细下钻", "只读，资金操作仅人工", PREPAY),
     ("yunda", "快运预付款系统/分部预付款/账户余额(二级网点)", "查询网点余额", "只读，资金操作仅人工", PREPAY),
     ("best", "V5/微信扫码登录", "获取二维码、扫码状态、账号及站点核对、菜单可用性校验",
@@ -586,7 +588,7 @@ REVIEW_COUNTS = {
     "ronghui": dict(entries=[59, 108, 107, 63], paths=127, labeled=38, labels=130, disabled=0,
                     direct=72, candidates=20, historical=142, ambiguous=0, unmatched=103, templates=209, template_labels=825),
     "yunda": dict(entries=[135], paths=134, labeled=35, labels=165, disabled=10,
-                  direct=2, candidates=12, historical=0, ambiguous=2, unmatched=119, templates=0, template_labels=0),
+                  direct=3, candidates=12, historical=0, ambiguous=2, unmatched=118, templates=0, template_labels=0),
     "best": dict(entries=[122], paths=122, labeled=22, labels=73, disabled=24,
                  direct=0, candidates=9, historical=0, ambiguous=0, unmatched=113, templates=0, template_labels=0),
 }
