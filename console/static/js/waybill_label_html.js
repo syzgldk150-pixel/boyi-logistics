@@ -2,7 +2,7 @@
   "use strict";
 
   const WIDTH_MM = 75;
-  const HEIGHT_MM = 90;
+  const HEIGHT_MM = 100;
   const PAGE_NAME = `${WIDTH_MM}mm×${HEIGHT_MM}mm 博益物流主单`;
   const BACKGROUND_URL = "/static/assets/waybill_label_75x100.png?v=20261011-large-type";
   const RECEIPT_BACKGROUND_URL = "/static/assets/waybill_label_75x100_receipt.png?v=20261011-large-type";
@@ -17,20 +17,6 @@
   // (16 source px per mm, exactly two source px per 203dpi printer dot).
   const SOURCE_WIDTH = 1200;
   const SOURCE_HEIGHT = 1600;
-  // Both masters share these strips of whitespace or continuous vertical rules.
-  // Skip 160 rows (10 mm) without scaling the logo, captions or receipt box.
-  // [first source row, rows to skip], in header-to-footer order.
-  const SPACING_CUTS = [
-    [42, 10], [62, 6], [190, 6], [210, 10], // brand
-    [233, 4], [368, 16],                  // waybill number and date
-    [406, 24], [726, 18], [910, 18],      // recipient and sender
-    [952, 14], [1186, 8],                 // cargo
-    [1216, 8], [1440, 8],                 // charges
-    [1472, 4], [1544, 6],                 // remark
-  ];
-  const compactY = (y) => SPACING_CUTS.reduce((result, [start, count]) =>
-    result - Math.max(0, Math.min(count, y - start)), y);
-  const LAYOUT_HEIGHT = compactY(SOURCE_HEIGHT);
   // The 填写样张 sample sets every value in Source Han Sans Bold, served with the
   // Console, so printing needs no locally installed font. The content-hashed URL
   // matches style.css, so the 7.7MB face is cached long-term and shared.
@@ -203,7 +189,7 @@
         if (lines.length > (item.lines || 1)) continue;
         return [{
           field: item.field, lines, px,
-          x: item.x, baseline: compactY(item.baseline),
+          x: item.x, baseline: item.baseline,
           pitch: (item.pitch || 0) * Math.min(1, px / VALUE_PX),
         }];
       }
@@ -245,8 +231,8 @@
   const luminance = (pixels, index) => 0.299 * pixels[index] + 0.587 * pixels[index + 1] + 0.114 * pixels[index + 2];
 
   const maskCanvas = (mask) => {
-    const { canvas, context } = createCanvas(SOURCE_WIDTH, LAYOUT_HEIGHT);
-    const frame = context.createImageData(SOURCE_WIDTH, LAYOUT_HEIGHT);
+    const { canvas, context } = createCanvas(SOURCE_WIDTH, SOURCE_HEIGHT);
+    const frame = context.createImageData(SOURCE_WIDTH, SOURCE_HEIGHT);
     for (let pixel = 0; pixel < mask.length; pixel += 1) {
       const value = mask[pixel] ? 0 : 255;
       const index = pixel * 4;
@@ -279,22 +265,16 @@
   const loadCleanBackground = (url) => {
     if (!cleanBackgrounds.has(url)) {
       cleanBackgrounds.set(url, loadBackground(url).then((image) => {
-        const { context } = createCanvas(SOURCE_WIDTH, LAYOUT_HEIGHT);
-        let sourceY = 0;
-        for (const [end, skip] of [...SPACING_CUTS, [SOURCE_HEIGHT, 0]]) {
-          const rows = end - sourceY;
-          context.drawImage(image, 0, sourceY, SOURCE_WIDTH, rows,
-            0, compactY(sourceY), SOURCE_WIDTH, rows);
-          sourceY = end + skip;
-        }
-        const pixels = context.getImageData(0, 0, SOURCE_WIDTH, LAYOUT_HEIGHT).data;
-        const ink = new Uint8Array(SOURCE_WIDTH * LAYOUT_HEIGHT);
+        const { context } = createCanvas(SOURCE_WIDTH, SOURCE_HEIGHT);
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, SOURCE_WIDTH, SOURCE_HEIGHT).data;
+        const ink = new Uint8Array(SOURCE_WIDTH * SOURCE_HEIGHT);
         for (let pixel = 0; pixel < ink.length; pixel += 1) {
           ink[pixel] = luminance(pixels, pixel * 4) < BACKGROUND_INK_LEVEL ? 1 : 0;
         }
         const rules = new Uint8Array(ink.length);
-        markLongRuns(ink, rules, SOURCE_WIDTH, 1, LAYOUT_HEIGHT, SOURCE_WIDTH);
-        markLongRuns(ink, rules, LAYOUT_HEIGHT, SOURCE_WIDTH, SOURCE_WIDTH, 1);
+        markLongRuns(ink, rules, SOURCE_WIDTH, 1, SOURCE_HEIGHT, SOURCE_WIDTH);
+        markLongRuns(ink, rules, SOURCE_HEIGHT, SOURCE_WIDTH, SOURCE_WIDTH, 1);
         return { ink: maskCanvas(ink), rules: maskCanvas(rules) };
       }).catch((error) => {
         cleanBackgrounds.delete(url);
@@ -331,7 +311,7 @@
     text.context.fillStyle = "#000000";
     text.context.textBaseline = "alphabetic";
     const scaleX = width / SOURCE_WIDTH;
-    const scaleY = height / LAYOUT_HEIGHT;
+    const scaleY = height / SOURCE_HEIGHT;
     for (const item of items) {
       text.context.font = fontCss(item.px);
       item.lines.forEach((line, index) => {

@@ -36,7 +36,7 @@ class ManualPrintPreviewTemplateTests(unittest.TestCase):
         for template in (document_template, query_template):
             self.assertIn('/static/js/clodop_loader.js?v=20260812', template)
             for renderer in ("html", "lodop"):
-                self.assertIn(f"/static/js/waybill_label_{renderer}.js?v=20261228-75x90", template)
+                self.assertIn(f"/static/js/waybill_label_{renderer}.js?v=20261229-75x100", template)
             self.assertIn("/static/js/waybill_print_preview.js?v=20261222-printer-paper", template)
             self.assertNotIn("CLodopfuncs.js?priority=", template)
 

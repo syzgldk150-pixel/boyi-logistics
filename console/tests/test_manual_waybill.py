@@ -832,7 +832,7 @@ class ManualWaybillTemplateTests(unittest.TestCase):
     def test_html_renderer_owns_shared_master_layout(self):
         js = (CONSOLE_DIR / "static/js/waybill_label_html.js").read_text(encoding="utf-8")
         self.assertIn('const WIDTH_MM = 75', js)
-        self.assertIn('const HEIGHT_MM = 90', js)
+        self.assertIn('const HEIGHT_MM = 100', js)
         self.assertIn("const SOURCE_WIDTH = 1200;", js)
         self.assertIn("const SOURCE_HEIGHT = 1600;", js)
         for name in ("waybill_label_75x100.png", "waybill_label_75x100_receipt.png"):
@@ -893,7 +893,7 @@ class ManualWaybillTemplateTests(unittest.TestCase):
         self.assertIn('{ field: "senderAddress", x: 407, baseline: 894, maxWidth: 720 }', js)
         self.assertIn('{ field: "paymentMethod", x: 338, baseline: 1427.5, maxWidth: 250 }', js)
         self.assertIn('{ field: "remark", x: 215, baseline: 1529, maxWidth: 919 }', js)
-        self.assertIn("baseline: compactY(item.baseline)", js)
+        self.assertIn("baseline: item.baseline", js)
         self.assertIn("text.context.scale(scaleX, scaleY);", js)
         # Whole amounts drop ".00" like the sample; fractions keep two places.
         self.assertIn('return /^0*$/.test(fraction) ? whole : `${whole}.${fraction.padEnd(2, "0")}`;', js)

@@ -9,7 +9,7 @@
   const mm = (value) => `${value}mm`;
 
   const setupPage = (lodop) => {
-    // Match Ronghui's main label regardless of the printer queue's saved stock.
+    // Use the Boyi master size even when the queue last printed a platform label.
     lodop.SET_PRINT_PAGESIZE(0, WIDTH_MM, HEIGHT_MM, "CreateCustomPage");
     if (typeof lodop.SET_PRINT_MODE === "function") {
       lodop.SET_PRINT_MODE("POS_BASEON_PAPER", true);
@@ -57,13 +57,15 @@
 
   // The solid box sits where the master's outer frame is printed (2.5mm from
   // the sides, 2mm from top and bottom); all four sides must print.
+  const pageHeight = Number.parseFloat(HEIGHT_MM);
+  const bottom = pageHeight - 2;
   const calibrationLines = [
     { x1: 2.5, y1: 2, x2: 72.5, y2: 2, style: 0, width: 2 },
-    { x1: 2.5, y1: 2, x2: 2.5, y2: 88, style: 0, width: 2 },
-    { x1: 2.5, y1: 88, x2: 72.5, y2: 88, style: 0, width: 2 },
-    { x1: 72.5, y1: 2, x2: 72.5, y2: 88, style: 0, width: 2 },
-    { x1: 2.5, y1: 45, x2: 72.5, y2: 45, style: 2, width: 1 },
-    { x1: 37.5, y1: 2, x2: 37.5, y2: 88, style: 2, width: 1 },
+    { x1: 2.5, y1: 2, x2: 2.5, y2: bottom, style: 0, width: 2 },
+    { x1: 2.5, y1: bottom, x2: 72.5, y2: bottom, style: 0, width: 2 },
+    { x1: 72.5, y1: 2, x2: 72.5, y2: bottom, style: 0, width: 2 },
+    { x1: 2.5, y1: pageHeight / 2, x2: 72.5, y2: pageHeight / 2, style: 2, width: 1 },
+    { x1: 37.5, y1: 2, x2: 37.5, y2: bottom, style: 2, width: 1 },
   ];
 
   const calibrationText = [
@@ -72,7 +74,7 @@
     { x: 6.5, y: 28, w: 62, h: 5, text: `版面 ${WIDTH_MM} × ${HEIGHT_MM}`, size: 9, align: 2 },
     { x: 6.5, y: 36, w: 62, h: 6, text: "外框四边应完整，左右留白相等", size: 8, align: 2 },
     { x: 5, y: 53, w: 20, h: 5, text: "左上", size: 10, bold: true },
-    { x: 50, y: 81, w: 20, h: 5, text: "右下", size: 10, bold: true, align: 3 },
+    { x: 50, y: bottom - 7, w: 20, h: 5, text: "右下", size: 10, bold: true, align: 3 },
   ];
 
   const applyCalibration = (lodop, settings = {}) => {

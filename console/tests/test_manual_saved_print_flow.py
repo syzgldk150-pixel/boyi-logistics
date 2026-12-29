@@ -1,6 +1,8 @@
 """Offline saved-waybill navigation tests; all browser requests are intercepted."""
 
 import json
+from base64 import b64decode
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,6 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from PIL import Image, ImageOps
 
 from console.app import LocalDocFlowApp
 from console.app_support import ActionResult, ui_label
@@ -264,8 +267,9 @@ def save_synthetic_waybill(frame):
     frame.locator('[data-manual-form] button[type="submit"]').click()
 
 
-@pytest.mark.parametrize(("dpi", "receipt", "dots"), [(203, False, [600, 720]), (300, True, [886, 1063])])
-def test_boyi_preview_uses_full_75x90_label_at_native_printer_resolution(browser_page, dpi, receipt, dots):
+@pytest.mark.parametrize("receipt", [False, True])
+@pytest.mark.parametrize(("dpi", "dots"), [(203, (600, 800)), (300, (886, 1181))])
+def test_boyi_preview_uses_full_75x100_label_at_native_printer_resolution(browser_page, dpi, receipt, dots):
     page = browser_page.page
     # Exercise the real template, fonts and PNG composition, mocking only C-Lodop.
     page.route("**/static/js/waybill_label_*.js?*", lambda route: route.fulfill(
@@ -294,21 +298,26 @@ def test_boyi_preview_uses_full_75x90_label_at_native_printer_resolution(browser
         const paper = preview.querySelector(".ys-waybill-label");
         calls.paper = [paper.style.width, paper.style.height];
         calls.sameImage = preview.images[0].src === calls.src;
-        const address = label.buildDynamicItems(label.normalizeData(data)).find(i => i.field === "recipientAddress");
+        const items = label.buildDynamicItems(label.normalizeData(data));
+        const address = items.find(i => i.field === "recipientAddress");
         calls.address = [address.lines.length, address.px, address.pitch];
-        const image = new Image();
-        image.src = calls.src;
-        await image.decode();
-        delete calls.src;
-        return {...calls, dots: [image.naturalWidth, image.naturalHeight]};
+        calls.baselines = items.map(item => [item.field, item.baseline]);
+        return calls;
     }""", {"dpi": dpi, "receipt": receipt})
     assert result["task"] == ""
-    assert result["sizes"] == [[0, "75mm", "90mm", "CreateCustomPage"]]
+    assert result["sizes"] == [[0, "75mm", "100mm", "CreateCustomPage"]]
     assert result["modes"]["POS_BASEON_PAPER"] is True
-    assert result["images"] == [["0mm", "0mm", "75mm", "90mm"]]
-    assert result["paper"] == ["75mm", "90mm"]
+    assert result["images"] == [["0mm", "0mm", "75mm", "100mm"]]
+    assert result["paper"] == ["75mm", "100mm"]
     assert result["sameImage"] and result["address"] == [3, 50, 58]
-    assert result["dots"] == dots
+    assert dict(result["baselines"]) == {"waybillNo": 348, "recipientAddress": 568, "remark": 1529}
+    # Check the actual ink on the label, including the top and bottom feed margins.
+    with Image.open(BytesIO(b64decode(result["src"].split(",", 1)[1]))) as image:
+        assert image.size == dots
+        left, top, right, bottom = ImageOps.invert(image.convert("L")).getbbox()
+        pitch = 8 if dpi == 203 else 300 / 25.4
+        margins = [left, top, image.width - right, image.height - bottom]
+        assert [value / pitch for value in margins] == pytest.approx([2.5, 2, 2.5, 2], abs=1 / pitch)
     assert page.evaluate("window.__printerIndexes") == [0]
     assert page.evaluate("window.__printEvents") == ["preview"]
 
