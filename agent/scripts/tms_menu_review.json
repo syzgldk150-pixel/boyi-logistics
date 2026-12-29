@@ -49,8 +49,9 @@
     },
     {
       "topic": "客户资料",
-      "status": "待核实",
-      "finding": "客户页和录单代理均出现 FIND_TAB_CUSTOMER。代理只列出可缓存查询，需核对客户页实际请求及筛选范围。",
+      "status": "尚未实现",
+      "origin": "按客户编码、名称、所属网点和业务员筛选。页面按网点类型选择 FIND_TAB_CUSTOMER 或 FIND_TAB_CUSTOMER_ALL。",
+      "finding": "录单代理只把 FIND_TAB_CUSTOMER 列为可缓存查询，未接入客户资料页的筛选、分页及维护。",
       "source": "agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py",
       "paths": {
         "96ea02e0bc3daae69556c8ddc17840d9b13cee774600352e942138ce977722ab": 2
@@ -68,8 +69,9 @@
     },
     {
       "topic": "网点管理",
-      "status": "待核实",
-      "finding": "代码按网点编号查详情，菜单另有网点树和管理列表。需核实共用详情接口返回的字段和账号范围。",
+      "status": "尚未实现",
+      "origin": "网点树用 FIND_TAB_SITE_TREE_OPEN，列表用 FIND_MAG_SITE_PAGE，可按上级网点、财务中心筛选。",
+      "finding": "录单按网点编号查详情（FIND_SITE_INFO_BY_SITE_CODE），未接入管理页的网点树或列表。",
       "source": "shared/manual_entry_contracts.py",
       "paths": {
         "7a61521a17e6be454b783b9e39faa8e3d82ea53756d9dd5bd623112bdadcad03": 4
@@ -86,8 +88,9 @@
     },
     {
       "topic": "工单查询",
-      "status": "待核实",
-      "finding": "普通工单页与接收方共用 FIND_TAB_WORK_ORDER。现行查询绑定接收方及责任方条件，发起方范围仍需核对。",
+      "status": "尚未实现",
+      "origin": "登记方和接收方分表查询，分别使用 FIND_TAB_WORK_ORDER_REGISTER 和 FIND_TAB_WORK_ORDER。",
+      "finding": "监控走独立的工单接收方菜单，只查责任方待响应、待处理工单及记录。未接入此双页签查询或登记方列表。",
       "source": "agent/agent/tms_runtime/monitoring_ronghui.py",
       "paths": {
         "d010070086761200035633e7579f9e2af5eaf93fd3d2a0d08d447f7e8e138927": 4
@@ -458,8 +461,9 @@
     },
     {
       "topic": "网点查询",
-      "status": "待核实",
-      "finding": "现有网点搜索从调拨件页面取候选。需核对网点查询页的特殊范围和乡镇派送字段能否由同一来源取得。",
+      "status": "尚未实现",
+      "origin": "可按编码或名称查网点，另有特殊范围和乡镇派送信息，分别关联 getSpecialRange、coverTownships 等查询。",
+      "finding": "调拨件使用 getWebsite 查候选网点，未接入网点查询页的详情、特殊范围或乡镇派送信息。",
       "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
       "paths": {
         "0522c02b609bdf0caae9e10cbc7931e5a800188df298405b77bcac70aabf76bb": 1
@@ -497,9 +501,10 @@
       }
     },
     {
-      "topic": "指定仲裁留言",
-      "status": "待核实",
-      "finding": "已有按仲裁单号读取和提交留言。指定留言查询属于另一子系统，需核实留言标识和范围。",
+      "topic": "仲裁留言查询",
+      "status": "尚未实现",
+      "origin": "指定留言使用问题件系统的 arbitration/list，按运单号、发布网点、状态等筛选，显示问题正文与回复数。",
+      "finding": "仲裁系统按仲裁标识 declId 调用 getMessage。未接入指定留言列表，未打开记录或触发已读更新。",
       "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
       "paths": {
         "12a53669836fc7eb3b9814c89c31e786551401117d14412c29349da3e3ffe59b": 1
@@ -628,12 +633,22 @@
       }
     },
     {
-      "topic": "单号交易汇总与一级明细",
-      "status": "待核实",
-      "finding": "当前菜单模板与已接入的交易汇总和明细页签不同。需比对单号层级、账套和下钻字段。",
+      "topic": "单号交易明细及汇总",
+      "status": "尚未实现",
+      "origin": "对账报表模板 langbenli_mx_all 有单号交易汇总、按日交易汇总和单号交易明细，可按费用归属筛选。",
+      "finding": "预付款查询使用 ac_trade_sum_query 及其日汇总、明细模板，未接入这套按费用归属核对的报表。",
       "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
       "paths": {
-        "887a838cc85cd34c4b8dff237c5dcbb5ff3c0cc3036fa9a3261bf513f33ebaf5": 1,
+        "887a838cc85cd34c4b8dff237c5dcbb5ff3c0cc3036fa9a3261bf513f33ebaf5": 1
+      }
+    },
+    {
+      "topic": "一级交易明细(运单号)",
+      "status": "尚未实现",
+      "origin": "钱包模板 trade_bill_es 提供运单号、查询类别、时间类型和交易类型等条件。",
+      "finding": "现有明细使用 ac_trade_detail_es，未接入钱包的一级运单交易查询。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
         "b0a23a50a2f12b0fb4474c8f876db806df390159c48c17d67aae8a7d89fa8fa7": 1
       }
     },
@@ -662,9 +677,10 @@
       }
     },
     {
-      "topic": "账户钱包余额",
-      "status": "待核实",
-      "finding": "钱包菜单未匹配分部余额模板 account_amount_fb。需确认账户层级和余额口径，不得套用二级网点余额。",
+      "topic": "账户余额",
+      "status": "尚未实现",
+      "origin": "钱包余额使用 account_bal_rebuild，有网点状态、发件状态、账户状态、账号和网点类型等条件。",
+      "finding": "现有分部余额查询使用 account_amount_fb，限定二级网点，不能代替当前钱包余额。",
       "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
       "paths": {
         "fab171e3b5a17691872276512782f9e1f8df1f9075bd048e3309af32d0905900": 1
@@ -748,17 +764,19 @@
     },
     {
       "topic": "批量开单查询",
-      "status": "待核实",
-      "finding": "代理测试包含批量页链接改写，子单打印另有适配器。需核实批量页按钮是否实际连到该打印入口。",
-      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_proxy.py",
+      "status": "尚未实现",
+      "origin": "uploadEntry 列表可按开单及打印状态筛选。另见下载模板、导入、打印子单和打印电子面单，打印按钮标明来源为 upload_entry。",
+      "finding": "已知子单适配器按录单表单中的运单号构造打印地址，未接入批量列表、勾选或批量打印。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_entry.py",
       "paths": {
         "5175e6701434490714e88457a0a980bc0aa422a8e0377a757527f07281401fef": 1
       }
     },
     {
       "topic": "派件运单管理",
-      "status": "待核实",
-      "finding": "回单同步保留派件运单路径，但已排除韵达派方。需核实该列表的字段和用途，不能据此认定已接通派件回单。",
+      "status": "尚未实现",
+      "origin": "delivery 列表显示运单号、回单号和签收日期，可按派件员、签收状态及是否回单筛选。",
+      "finding": "回单同步虽保留 delivery 地址，执行时排除韵达派方。已接入的派件回单定位使用另一个 receipt 页面。",
       "source": "agent/agent/tms_runtime/scripts/receipts_sync.py",
       "paths": {
         "61394b634b59d9661ee6309d69eb6f429ed52dcc9b5d7d8bffb2705ce2e434cc": 1
@@ -832,8 +850,9 @@
     },
     {
       "topic": "首页",
-      "status": "待核实",
-      "finding": "程序从客户端入口打开工单应用。需核对首页菜单与应用启动页的对应关系，未发现首页业务数据采集。",
+      "status": "已实现但遗漏",
+      "origin": "点击首页进入 systemlink/systemhome，页面有“快运工单系统”应用入口。",
+      "finding": "会话初始化从首页打开快运工单系统并核验身份。未采集首页报表，也不确认通知或对账。",
       "source": "agent/agent/tms_runtime/session_provider_base.py",
       "paths": {
         "ebee19d4f8f16da74e400143a1ac9506a782578e94966827a06215d9b1acaaf4": 1
@@ -975,8 +994,9 @@
     },
     {
       "topic": "综合查询",
-      "status": "待核实",
-      "finding": "实见打印寄件清单和批量预览主单。现有寄件查询来源为开单列表，需核实综合查询的取数及打印范围。",
+      "status": "尚未实现",
+      "origin": "日常跟踪的 traceOrder/queryAll 区分始发和派送运单，显示打印寄件清单、显示寄件联、批量预览主单。",
+      "finding": "寄件清单读取开单列表 showOrderList 的子单分页并归集主单，未接入综合查询或其打印、预览。",
       "source": "agent/agent/tms_runtime/scripts/best_send_waybills.py",
       "paths": {
         "07c35b6697b2f6653c79e7f1adfea3ae08865ef88241a4492d93d654490c2d31": 1
@@ -1016,12 +1036,22 @@
       }
     },
     {
-      "topic": "派件任务单和派件列表",
-      "status": "待核实",
-      "finding": "运单补打仅定位记录。需核实派件页的补打、批量打印和指派所用单据及入口。",
+      "topic": "派件任务单",
+      "status": "尚未实现",
+      "origin": "dispatchCarQuery 按生成日期查任务单，列有任务单号、车辆、驾驶员、票数和打印，另有按运单号补打。",
+      "finding": "已有补打定位只绑定运单补打页 printSupplement，未接入派件任务单查询或补打。",
       "source": "agent/scripts/boyi_mcp_lookup.js",
       "paths": {
-        "6393b81fc3d63b799122395df3c38843c9b3fd34f986f56fd57d40e825dcc469": 1,
+        "6393b81fc3d63b799122395df3c38843c9b3fd34f986f56fd57d40e825dcc469": 1
+      }
+    },
+    {
+      "topic": "派件列表",
+      "status": "尚未实现",
+      "origin": "dispatchList 列出派送状态和派件员，支持筛选到付及代收货款运单，显示批量指派和批量打印。",
+      "finding": "现有补打和签收查询只在各自页面定位运单，未接入派件列表、批量指派或批量打印。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
         "b81cc170db8d1a68c75bada191803794ffde8f2d534eab31eb55e7d04833bdee": 1
       }
     },
@@ -1046,8 +1076,9 @@
     },
     {
       "topic": "网络表查询",
-      "status": "待核实",
-      "finding": "轨迹按网点标识补电话，网络表另有派送范围和特殊区域。需核实二者能否查询同一网点及范围。",
+      "status": "尚未实现",
+      "origin": "netListQuery 按网点名称或行政区划查询，页面分列网点派送范围和网点特殊区域。",
+      "finding": "轨迹查询按单上的网点标识调用 getSiteWithParentInfo 补电话，未接入按区域查网点或派送范围。",
       "source": "agent/agent/tms_runtime/scripts/best_waybill_tracking.py",
       "paths": {
         "2b02031308823200c8df0ae824fcba858898a6dee74f7000b2a4f8be0bc559ba": 1

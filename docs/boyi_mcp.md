@@ -28,9 +28,9 @@ updated: 2026-12-29
 
 [三平台原站核对记录](tms_page_inventory.md#2026-12-29-原站只读核对)列出重点入口、采集时禁用的按钮和代码对应关系。逐账号菜单仅保存在本机 `outputs/boyi_mcp/pages.json`。同名入口分别保留，菜单可见不表示当前账号获准执行。MCP 没有本机快照时不会使用文档中的历史记录。
 
-[菜单入口实现复核](tms_page_inventory.md#菜单入口实现复核)区分已实现但漏列的入口、尚未接入的业务和需要补证的功能。离线清点按平台和完整路径匹配[复核表](../agent/scripts/tms_menu_review.json)。复核表中的路径标识不含账号，不能当作 MCP 的 `entry_id` 或操作授权。若某个入口没有匹配结论，脚本会保留该入口，避免把新菜单直接判成尚未实现。
+[菜单入口实现复核](tms_page_inventory.md#菜单入口实现复核)区分已实现但漏列的入口、尚未接入的业务和需要补证的功能。[原站与代码逐项对照](tms_page_inventory.md#原站与代码逐项对照)列出上轮 22 个待核实入口的复查结果。韵达首页只用于初始化快运工单会话，另外 21 个入口未找到独立实现。离线清点按平台和完整路径匹配[复核表](../agent/scripts/tms_menu_review.json)。复核表中的路径标识不含账号，不能当作 MCP 的 `entry_id` 或操作授权。若某个入口没有匹配结论，脚本会保留该入口，避免把新菜单直接判成尚未实现。
 
-在仓库根目录运行以下命令，生成 `outputs/boyi_mcp/三平台页面与操作清单.md`。先看“菜单入口实现复核”下逐项列出的判断依据，再到“全部实采入口”查看同一账号的按钮。可选的 `control_notes.json` 记录同批次的禁用标签和模板线索，仅用于离线对照。没有补充文件时省略 `--control-notes` 及其路径。用本轮完整快照复查时可加 `--verify-review`，核对每个已复核路径在各账号中合计出现的次数。
+在仓库根目录运行以下命令，生成 `outputs/boyi_mcp/三平台页面与操作清单.md`。先看“菜单入口实现复核”下逐项列出的判断依据，再到“全部实采入口”查看同一账号的按钮。JSON 中的 `implementation.origin` 记录复查时看到的页面特征，只供对照，不会改变本批采集的控件、禁用状态或权限。可选的 `control_notes.json` 记录同批次的禁用标签和模板线索，仅用于离线对照。没有补充文件时省略 `--control-notes` 及其路径。用本轮完整快照复查时可加 `--verify-review`，核对每个已复核路径在各账号中合计出现的次数。
 
 ```bash
 python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --control-notes outputs/boyi_mcp/control_notes.json --local-report

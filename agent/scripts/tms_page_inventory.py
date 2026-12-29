@@ -135,6 +135,8 @@ MAPPINGS = (
      "只读，按单查派费限大祥 S 站，资金操作仅人工", PREPAY),
     ("yunda", "账号登录", "图片和短信验证、初始化网点运营、报表、问题件、消息及工单会话",
      "按所选账号核实各子系统登录状态，本机页签与后台会话分开", SESSION),
+    ("yunda", "首页", "从客户端首页启动快运工单系统、核验工单子系统身份",
+     "仅供工单会话初始化，不读取首页报表或确认通知、对账", SESSION),
     ("yunda", "消息管理/待办事项", "登录后初始化消息子系统、检查待办页筛选控件是否已加载",
      "仅核验会话初始化，不读取、确认或处理待办。业务监控单独查询四类来源", SESSION),
     ("yunda", "网点运营系统/运单录入", "登录辅助、客户搜索、面单库存、模板、行政区与优惠提示、手工领号",
@@ -441,7 +443,7 @@ REVIEW_COUNTS = {
     "ronghui": dict(entries=[59, 108, 107, 63], paths=127, labeled=38, labels=130, disabled=0,
                     direct=72, candidates=20, historical=142, ambiguous=0, unmatched=103, templates=209, template_labels=825),
     "yunda": dict(entries=[135], paths=134, labeled=35, labels=165, disabled=10,
-                  direct=1, candidates=12, historical=0, ambiguous=2, unmatched=120, templates=0, template_labels=0),
+                  direct=2, candidates=12, historical=0, ambiguous=2, unmatched=119, templates=0, template_labels=0),
     "best": dict(entries=[122], paths=122, labeled=22, labels=73, disabled=24,
                  direct=0, candidates=9, historical=0, ambiguous=0, unmatched=113, templates=0, template_labels=0),
 }
@@ -463,7 +465,8 @@ REVIEW_SAMPLES = (
      "对应寄件填仓列表。填仓打印仍待验收"),
     ("yunda", "运单管理/运单管理/面单补打", "打印主单、打印子单、打印三联单、打印回单标签、打印回箱标签、电子回单上传",
      "所列按钮当时均禁用，未点选运单"),
-    ("yunda", "运单管理/运单管理/批量开单查询", "导入、打印子单、打印电子面单、上传、编辑、删除", "按查询入口列出，写入动作须逐项核实"),
+    ("yunda", "运单管理/运单管理/批量开单查询", "下载模板、导入、打印子单、打印电子面单、上传、编辑、删除",
+     "复查补见下载模板。未下载、导入、选单或打印"),
     ("yunda", "运单管理/运单管理/签收单打印", "查询、打印、清空", "仅作为打印线索"),
     ("yunda", "运单管理/调拨件管理/调拨件确认", "接单、确认开单、异常登记、转单、延迟发货、转业务员", "接单与确认开单分开，正式开单由人操作"),
     ("yunda", "运单管理/回单管理/寄件回单管理", "签收确认、审核不通过、批量下载", "签收确认出现在回单页，不能据此认定货物已签收"),
@@ -507,11 +510,12 @@ def _menu_review(mappings: list[dict]) -> tuple[list[dict], dict]:
     aliases = {_path_id(*key) for key in ALIASES}
     groups = []
     index = {}
+    fields = {"topic", "status", "finding", "source", "paths"}
     for platform, reviews in data.items():
         if not isinstance(reviews, list) or not reviews:
             raise ValueError("平台缺少复核分组")
         for review in reviews:
-            if not isinstance(review, dict) or set(review) != {"topic", "status", "finding", "source", "paths"}:
+            if not isinstance(review, dict) or set(review) not in (fields, fields | {"origin"}):
                 raise ValueError("复核字段不符")
             paths = review["paths"]
             status, source = review["status"], review["source"]
@@ -519,6 +523,9 @@ def _menu_review(mappings: list[dict]) -> tuple[list[dict], dict]:
                     or not isinstance(source, str) or not re.fullmatch(r"(?:agent|shared)/[\w/]+\.(?:py|js)", source)
                     or not (ROOT / source).is_file() or not isinstance(paths, dict) or not paths):
                 raise ValueError("复核结论或对照代码无效")
+            # A page observation only describes the exact route inspected. It never supplies account controls.
+            if "origin" in review and (not _valid_label(review["origin"]) or len(paths) != 1):
+                raise ValueError("原站复查须按单一路径记录脱敏依据")
             detail = {k: v for k, v in review.items() if k != "paths"}
             for key, count in paths.items():
                 if (not re.fullmatch("[0-9a-f]{64}", key) or key in index
@@ -823,6 +830,29 @@ def _summarize(observed: list[dict], gaps: list[dict]) -> dict:
     return result
 
 
+def _origin_rows(groups: list[dict]) -> list[str]:
+    """Keep the follow-up observations separate from the original per-account control counts."""
+    checked = [g for g in groups if "origin" in g]
+    if not checked:
+        return []
+    counts = Counter()
+    for group in checked:
+        counts[group["status"]] += group["entries"]
+    out = ["", "#### 原站与代码逐项对照", "",
+           f"上轮待核实的 {sum(counts.values())} 个入口对应 {len(checked)} 条路径。"
+           f"本次确认已实现但遗漏 {counts[IMPLEMENTED]} 个，尚未实现 {counts[NOT_IMPLEMENTED]} 个，"
+           f"仍待核实 {counts[PENDING]} 个。以下结论已计入上表。", "",
+           "融辉逐账号核对菜单和页面模板，并在一个网点账号查看实际控件。韵达和百世核对已登录页面。"
+           "复查所见单列，不回填首批控件数量，不据此推断其他账号权限。未选择业务记录、提交、确认、导出或打印。", "",
+           "| 平台 | 菜单 | 入口数 | 原站所见 | 实现结论 | 代码范围与依据 |",
+           "|---|---|---:|---|---|---|"]
+    for g in checked:
+        source = g["source"]
+        out.append(f"| {PLATFORMS[g['platform']]} | {g['topic']} | {g['entries']} | {g['origin']} | "
+                   f"{g['status']} | {g['finding']} [{Path(source).name}](../{source}) |")
+    return out
+
+
 def _implementation_rows(totals: dict, groups: list[dict] | None = None) -> list[str]:
     if not totals:
         return []
@@ -844,19 +874,22 @@ def _implementation_rows(totals: dict, groups: list[dict] | None = None) -> list
             "- **尚未实现** 指当前仓库中未找到对应入口的独立实现。范围限本项目，原站本身可能已提供该功能。",
             "- **待核实** 指有相近代码、共享接口或停用路径，仍需核实页面、字段或业务范围。", ""]
     if groups is None:
-        out += ["明细按分类列出。未匹配本轮复核表的入口保留原有基线判断，不自动归类。"]
+        out += ["明细按分类列出，各类优先显示有原站复查记录的入口。复查依据不补入本批按钮或权限。"
+                "未匹配复核表的入口保留原有基线判断，不自动归类。"]
         return out
     out += ["韵达“消息管理 / 待办事项”原先只归在账号登录下。"
             "[初始化流程](../agent/agent/tms_runtime/session_provider_base.py)进入该页并等待已读状态筛选控件加载。"
             "[业务监控](../agent/agent/tms_runtime/monitoring_yunda.py)仍分别读取问题件、仲裁、调拨件和工单，"
-            "没有通过此入口读取或处理待办。", "",
-            "以下按相同判断依据分组，优先列出遗漏和待核实项。对照代码列用于说明已覆盖的范围。"
-            "逐账号菜单及按钮只在本机报告中展示。"]
+            "没有通过此入口读取或处理待办。"]
+    out += _origin_rows(groups)
+    out += ["", "其余入口按平台和判断依据分组。对照代码列用于说明已覆盖的范围。逐账号明细只在本机报告中展示。"]
     for platform, name in PLATFORMS.items():
+        selected = [g for g in groups if g["platform"] == platform and "origin" not in g]
+        if not selected:
+            continue
         out += ["", f"#### {name}入口复核", "",
                 "| 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |",
                 "|---|---:|---:|---|---|---|"]
-        selected = [g for g in groups if g["platform"] == platform]
         for g in sorted(selected, key=lambda r: (IMPLEMENTED, PENDING, NOT_IMPLEMENTED).index(r["status"])):
             source = g["source"]
             out.append(f"| {g['topic']} | {g['entries']} | {g['paths']} | {g['status']} | {g['finding']} | "
@@ -875,7 +908,7 @@ def _review_rows(review: dict) -> list[str]:
     template_labels = sum(row["template_labels"] for row in counts.values())
     out = [
         f"## {review['date']} 原站只读核对", "",
-        f"按登录账号分别记录 {total} 个菜单入口。{labeled} 个入口取得 {labels} 个可见控件标签，"
+        f"首批按登录账号分别记录 {total} 个菜单入口。{labeled} 个入口取得 {labels} 个可见控件标签，"
         f"其中 {disabled} 个在采集时禁用。同一入口内按标签去重，跨入口分别计数。"
         "未点选业务记录，未测试提交、领号、出纸或回写。未采到按钮的入口与依赖选行、弹窗、状态的操作仍待核。", "",
         "| 平台 | 各账号入口数 | 平台内不同路径 | 有标签入口 | 可见标签 | 采集时禁用 |",
@@ -921,11 +954,14 @@ def _reviewed_entries(observed: list[dict]) -> list[str]:
             continue
         output += ["", f"#### {status}（{len(rows)} 个入口）", "",
                    "| 平台和代号 | 菜单入口 | 判断依据或待核事项 | 对照代码 |", "|---|---|---|---|"]
-        for row in rows:
+        for row in sorted(rows, key=lambda r: "origin" not in r["implementation"]):
             review = row["implementation"]
             source = review["source"]
+            finding = review["finding"]
+            if "origin" in review:
+                finding = f"**原站复查**　{review['origin']}<br>**代码范围**　{finding}"
             output.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {_title(row)} | "
-                          f"{review['finding']} | [{Path(source).name}](../{source}) |")
+                          f"{finding} | [{Path(source).name}](../{source}) |")
     return output
 
 
@@ -1107,7 +1143,8 @@ def markdown(report: dict) -> str:
             "先查菜单、模板和按钮条件，再核实各状态下的操作、禁用原因、必填项、读写副作用和回读依据。"
             "禁止试点会写入的控件。仅在已有授权和真实业务条件下另做写入验收。", "",
             "[实现复核表](../agent/scripts/tms_menu_review.json)保存判断依据和脱敏路径标识。"
-            "`--format json` 在 `observed` 中提供 `path_id` 和 `implementation`。按平台和完整路径匹配，"
+            "`--format json` 在 `observed` 中提供 `path_id` 和 `implementation`。复查时逐路径记录原站所见（`origin`）"
+            "和对照代码后的判断（`finding`）。按平台和完整路径匹配，"
             "相同路径的代码结论可跨账号复用，按钮及权限仍须逐账号核对。同名编号入口不套用路径结论。"
             "标识由平台及路径分段的紧凑 JSON 数组经 UTF-8 编码后计算 SHA-256，不包含账号或控件。"
             "新增菜单时先核实真实调用，再登记对应标识和入口数。更新已实现项时同步维护业务映射和依据文件。", "",

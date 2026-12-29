@@ -7,7 +7,7 @@ updated: 2026-12-29
 
 # 韵达、百世、融辉页面与操作清单
 
-本表整理了 102 条业务映射（融辉 53 条、韵达 35 条、百世 14 条）。原页处理模块另有 37 项处理动作和 28 项辅助查询。文末保留 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
+本表整理了 103 条业务映射（融辉 53 条、韵达 36 条、百世 14 条）。原页处理模块另有 37 项处理动作和 28 项辅助查询。文末保留 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
 
 **权限边界**　资金变动、调价、承诺赔付、收费确认及最终开单均由人工操作。报价只读。改动可能触发重算运费、收到加收提示或收款金额不明时，暂停该票。能力清点结果不能用于授予 MCP 权限，菜单可见或有代码不代表允许执行或已经验收。
 
@@ -39,7 +39,7 @@ updated: 2026-12-29
 
 ## 2026-12-29 原站只读核对
 
-按登录账号分别记录 594 个菜单入口。95 个入口取得 368 个可见控件标签，其中 34 个在采集时禁用。同一入口内按标签去重，跨入口分别计数。未点选业务记录，未测试提交、领号、出纸或回写。未采到按钮的入口与依赖选行、弹窗、状态的操作仍待核。
+首批按登录账号分别记录 594 个菜单入口。95 个入口取得 368 个可见控件标签，其中 34 个在采集时禁用。同一入口内按标签去重，跨入口分别计数。未点选业务记录，未测试提交、领号、出纸或回写。未采到按钮的入口与依赖选行、弹窗、状态的操作仍待核。
 
 | 平台 | 各账号入口数 | 平台内不同路径 | 有标签入口 | 可见标签 | 采集时禁用 |
 |---|---|---:|---:|---:|---:|
@@ -47,12 +47,12 @@ updated: 2026-12-29
 | 韵达 | 135 | 134 | 35 | 165 | 10 |
 | 百世 | 122 | 122 | 22 | 73 | 24 |
 
-按完整菜单路径与现行代码、人工核对的别名及历史索引比较。同名多入口单列。补齐已确认的关联后，仍有 336 个入口没有独立代码映射，分类见下表。同一菜单可出现在多个账号下，部分能力也可能通过独立接口或页内按钮实现。
+按完整菜单路径与现行代码、人工核对的别名及历史索引比较。同名多入口单列。补齐已确认的关联后，仍有 335 个入口没有独立代码映射，分类见下表。同一菜单可出现在多个账号下，部分能力也可能通过独立接口或页内按钮实现。
 
 | 平台 | 代码同路径 | 候选关联 | 仅历史同路径 | 同名待核 | 未映射 |
 |---|---:|---:|---:|---:|---:|
 | 融辉 | 72 | 20 | 142 | 0 | 103 |
-| 韵达 | 1 | 12 | 0 | 2 | 120 |
+| 韵达 | 2 | 12 | 0 | 2 | 119 |
 | 百世 | 0 | 9 | 0 | 0 | 113 |
 
 ### 菜单入口实现复核
@@ -61,10 +61,10 @@ updated: 2026-12-29
 
 | 平台 | 入口数 | 不同路径 | 已实现但遗漏 | 尚未实现 | 待核实 |
 |---|---:|---:|---:|---:|---:|
-| 融辉 | 103 | 52 | 0 | 93 | 10 |
-| 韵达 | 121 | 121 | 1 | 112 | 8 |
-| 百世 | 113 | 113 | 0 | 109 | 4 |
-| 合计 | 337 | 286 | 1 | 314 | 22 |
+| 融辉 | 103 | 52 | 0 | 103 | 0 |
+| 韵达 | 121 | 121 | 2 | 119 | 0 |
+| 百世 | 113 | 113 | 0 | 113 | 0 |
+| 合计 | 337 | 286 | 2 | 335 | 0 |
 
 - **已实现但遗漏** 指有现行代码直接使用该入口，原清单未单列。只有列明的步骤已接入。
 - **尚未实现** 指当前仓库中未找到对应入口的独立实现。范围限本项目，原站本身可能已提供该功能。
@@ -72,15 +72,36 @@ updated: 2026-12-29
 
 韵达“消息管理 / 待办事项”原先只归在账号登录下。[初始化流程](../agent/agent/tms_runtime/session_provider_base.py)进入该页并等待已读状态筛选控件加载。[业务监控](../agent/agent/tms_runtime/monitoring_yunda.py)仍分别读取问题件、仲裁、调拨件和工单，没有通过此入口读取或处理待办。
 
-以下按相同判断依据分组，优先列出遗漏和待核实项。对照代码列用于说明已覆盖的范围。逐账号菜单及按钮只在本机报告中展示。
+#### 原站与代码逐项对照
+
+上轮待核实的 22 个入口对应 15 条路径。本次确认已实现但遗漏 1 个，尚未实现 21 个，仍待核实 0 个。以下结论已计入上表。
+
+融辉逐账号核对菜单和页面模板，并在一个网点账号查看实际控件。韵达和百世核对已登录页面。复查所见单列，不回填首批控件数量，不据此推断其他账号权限。未选择业务记录、提交、确认、导出或打印。
+
+| 平台 | 菜单 | 入口数 | 原站所见 | 实现结论 | 代码范围与依据 |
+|---|---|---:|---|---|---|
+| 融辉 | 客户资料 | 2 | 按客户编码、名称、所属网点和业务员筛选。页面按网点类型选择 FIND_TAB_CUSTOMER 或 FIND_TAB_CUSTOMER_ALL。 | 尚未实现 | 录单代理只把 FIND_TAB_CUSTOMER 列为可缓存查询，未接入客户资料页的筛选、分页及维护。 [ronghui_waybill_proxy.py](../agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py) |
+| 融辉 | 网点管理 | 4 | 网点树用 FIND_TAB_SITE_TREE_OPEN，列表用 FIND_MAG_SITE_PAGE，可按上级网点、财务中心筛选。 | 尚未实现 | 录单按网点编号查详情（FIND_SITE_INFO_BY_SITE_CODE），未接入管理页的网点树或列表。 [manual_entry_contracts.py](../shared/manual_entry_contracts.py) |
+| 融辉 | 工单查询 | 4 | 登记方和接收方分表查询，分别使用 FIND_TAB_WORK_ORDER_REGISTER 和 FIND_TAB_WORK_ORDER。 | 尚未实现 | 监控走独立的工单接收方菜单，只查责任方待响应、待处理工单及记录。未接入此双页签查询或登记方列表。 [monitoring_ronghui.py](../agent/agent/tms_runtime/monitoring_ronghui.py) |
+| 韵达 | 网点查询 | 1 | 可按编码或名称查网点，另有特殊范围和乡镇派送信息，分别关联 getSpecialRange、coverTownships 等查询。 | 尚未实现 | 调拨件使用 getWebsite 查候选网点，未接入网点查询页的详情、特殊范围或乡镇派送信息。 [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 韵达 | 仲裁留言查询 | 1 | 指定留言使用问题件系统的 arbitration/list，按运单号、发布网点、状态等筛选，显示问题正文与回复数。 | 尚未实现 | 仲裁系统按仲裁标识 declId 调用 getMessage。未接入指定留言列表，未打开记录或触发已读更新。 [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 韵达 | 单号交易明细及汇总 | 1 | 对账报表模板 langbenli_mx_all 有单号交易汇总、按日交易汇总和单号交易明细，可按费用归属筛选。 | 尚未实现 | 预付款查询使用 ac_trade_sum_query 及其日汇总、明细模板，未接入这套按费用归属核对的报表。 [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 韵达 | 一级交易明细(运单号) | 1 | 钱包模板 trade_bill_es 提供运单号、查询类别、时间类型和交易类型等条件。 | 尚未实现 | 现有明细使用 ac_trade_detail_es，未接入钱包的一级运单交易查询。 [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 韵达 | 账户余额 | 1 | 钱包余额使用 account_bal_rebuild，有网点状态、发件状态、账户状态、账号和网点类型等条件。 | 尚未实现 | 现有分部余额查询使用 account_amount_fb，限定二级网点，不能代替当前钱包余额。 [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 韵达 | 批量开单查询 | 1 | uploadEntry 列表可按开单及打印状态筛选。另见下载模板、导入、打印子单和打印电子面单，打印按钮标明来源为 upload_entry。 | 尚未实现 | 已知子单适配器按录单表单中的运单号构造打印地址，未接入批量列表、勾选或批量打印。 [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
+| 韵达 | 派件运单管理 | 1 | delivery 列表显示运单号、回单号和签收日期，可按派件员、签收状态及是否回单筛选。 | 尚未实现 | 回单同步虽保留 delivery 地址，执行时排除韵达派方。已接入的派件回单定位使用另一个 receipt 页面。 [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
+| 韵达 | 首页 | 1 | 点击首页进入 systemlink/systemhome，页面有“快运工单系统”应用入口。 | 已实现但遗漏 | 会话初始化从首页打开快运工单系统并核验身份。未采集首页报表，也不确认通知或对账。 [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 百世 | 综合查询 | 1 | 日常跟踪的 traceOrder/queryAll 区分始发和派送运单，显示打印寄件清单、显示寄件联、批量预览主单。 | 尚未实现 | 寄件清单读取开单列表 showOrderList 的子单分页并归集主单，未接入综合查询或其打印、预览。 [best_send_waybills.py](../agent/agent/tms_runtime/scripts/best_send_waybills.py) |
+| 百世 | 派件任务单 | 1 | dispatchCarQuery 按生成日期查任务单，列有任务单号、车辆、驾驶员、票数和打印，另有按运单号补打。 | 尚未实现 | 已有补打定位只绑定运单补打页 printSupplement，未接入派件任务单查询或补打。 [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 百世 | 派件列表 | 1 | dispatchList 列出派送状态和派件员，支持筛选到付及代收货款运单，显示批量指派和批量打印。 | 尚未实现 | 现有补打和签收查询只在各自页面定位运单，未接入派件列表、批量指派或批量打印。 [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 百世 | 网络表查询 | 1 | netListQuery 按网点名称或行政区划查询，页面分列网点派送范围和网点特殊区域。 | 尚未实现 | 轨迹查询按单上的网点标识调用 getSiteWithParentInfo 补电话，未接入按区域查网点或派送范围。 [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+
+其余入口按平台和判断依据分组。对照代码列用于说明已覆盖的范围。逐账号明细只在本机报告中展示。
 
 #### 融辉入口复核
 
 | 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |
 |---|---:|---:|---|---|---|
-| 客户资料 | 2 | 1 | 待核实 | 客户页和录单代理均出现 FIND_TAB_CUSTOMER。代理只列出可缓存查询，需核对客户页实际请求及筛选范围。 | [ronghui_waybill_proxy.py](../agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py) |
-| 网点管理 | 4 | 1 | 待核实 | 代码按网点编号查详情，菜单另有网点树和管理列表。需核实共用详情接口返回的字段和账号范围。 | [manual_entry_contracts.py](../shared/manual_entry_contracts.py) |
-| 工单查询 | 4 | 1 | 待核实 | 普通工单页与接收方共用 FIND_TAB_WORK_ORDER。现行查询绑定接收方及责任方条件，发起方范围仍需核对。 | [monitoring_ronghui.py](../agent/agent/tms_runtime/monitoring_ronghui.py) |
 | 中心回单查询 | 1 | 1 | 尚未实现 | 寄方跟踪和派方处理已有读取，未接入中心回单的汇总和明细查询。 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
 | 代收额度 | 2 | 1 | 尚未实现 | 结算明细和预付款余额查询不包含客户额度配置。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
 | 全国区域与派送区域 | 7 | 2 | 尚未实现 | 报价按单个地址查目的网点和派送范围，未接入全国区域表和派送区域列表。 | [ronghui.py](../agent/service_v2_plugins/quote_prices_v2/payload/ronghui.py) |
@@ -118,13 +139,6 @@ updated: 2026-12-29
 | 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |
 |---|---:|---:|---|---|---|
 | 待办事项页初始化 | 1 | 1 | 已实现但遗漏 | 登录后进入待办事项并检查已读状态筛选框。未读取待办列表，业务监控另查问题件、仲裁、调拨件和工单。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
-| 网点查询 | 1 | 1 | 待核实 | 现有网点搜索从调拨件页面取候选。需核对网点查询页的特殊范围和乡镇派送字段能否由同一来源取得。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
-| 指定仲裁留言 | 1 | 1 | 待核实 | 已有按仲裁单号读取和提交留言。指定留言查询属于另一子系统，需核实留言标识和范围。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
-| 单号交易汇总与一级明细 | 2 | 2 | 待核实 | 当前菜单模板与已接入的交易汇总和明细页签不同。需比对单号层级、账套和下钻字段。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
-| 账户钱包余额 | 1 | 1 | 待核实 | 钱包菜单未匹配分部余额模板 account_amount_fb。需确认账户层级和余额口径，不得套用二级网点余额。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
-| 批量开单查询 | 1 | 1 | 待核实 | 代理测试包含批量页链接改写，子单打印另有适配器。需核实批量页按钮是否实际连到该打印入口。 | [yunda_waybill_proxy.py](../agent/agent/tms_runtime/scripts/yunda_waybill_proxy.py) |
-| 派件运单管理 | 1 | 1 | 待核实 | 回单同步保留派件运单路径，但已排除韵达派方。需核实该列表的字段和用途，不能据此认定已接通派件回单。 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
-| 首页 | 1 | 1 | 待核实 | 程序从客户端入口打开工单应用。需核对首页菜单与应用启动页的对应关系，未发现首页业务数据采集。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
 | 个人中心与我的应用 | 2 | 2 | 尚未实现 | 登录流程通过指定入口打开快运工单系统，未实现个人资料或应用列表管理。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
 | 商家客户与单号 | 3 | 3 | 尚未实现 | 网点寄件采集未接入商家大客户列表、客户单号发放或客户运单列表。 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
 | 商家业务与余量报表 | 4 | 4 | 尚未实现 | 现行报表适配器只读网点派件量预测主单表，未接入商家业务量、余量和时效报表。 | [yunda_dispatch_forecast.py](../agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py) |
@@ -171,9 +185,6 @@ updated: 2026-12-29
 
 | 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |
 |---|---:|---:|---|---|---|
-| 综合查询 | 1 | 1 | 待核实 | 实见打印寄件清单和批量预览主单。现有寄件查询来源为开单列表，需核实综合查询的取数及打印范围。 | [best_send_waybills.py](../agent/agent/tms_runtime/scripts/best_send_waybills.py) |
-| 派件任务单和派件列表 | 2 | 2 | 待核实 | 运单补打仅定位记录。需核实派件页的补打、批量打印和指派所用单据及入口。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
-| 网络表查询 | 1 | 1 | 待核实 | 轨迹按网点标识补电话，网络表另有派送范围和特殊区域。需核实二者能否查询同一网点及范围。 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
 | 京东电子面单充值 | 1 | 1 | 尚未实现 | 百世登录与菜单校验不包含京东电子面单充值。 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
 | 仓线展示与维护 | 2 | 2 | 尚未实现 | 开单草稿可核对仓线计划字段，未接入独立仓线展示或维护。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
 | 信息采集与周边代派 | 2 | 2 | 尚未实现 | 已有按单定位和状态读取，未实现信息采集管理或周边代派分配。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
@@ -232,7 +243,7 @@ updated: 2026-12-29
 | 韵达 | 运单管理/运单管理/寄件运单管理 | 编辑、保存、删除、打印电子面单 | 编辑和保存当时禁用，另见主单、子单、三联单及回单、回箱标签打印 |
 | 韵达 | 运单管理/惠填仓管理/寄件填仓管理 | 查询、导出、打印主单、打印子单、打印三联单、打印回单标签、打印回箱标签 | 对应寄件填仓列表。填仓打印仍待验收 |
 | 韵达 | 运单管理/运单管理/面单补打 | 打印主单、打印子单、打印三联单、打印回单标签、打印回箱标签、电子回单上传 | 所列按钮当时均禁用，未点选运单 |
-| 韵达 | 运单管理/运单管理/批量开单查询 | 导入、打印子单、打印电子面单、上传、编辑、删除 | 按查询入口列出，写入动作须逐项核实 |
+| 韵达 | 运单管理/运单管理/批量开单查询 | 下载模板、导入、打印子单、打印电子面单、上传、编辑、删除 | 复查补见下载模板。未下载、导入、选单或打印 |
 | 韵达 | 运单管理/运单管理/签收单打印 | 查询、打印、清空 | 仅作为打印线索 |
 | 韵达 | 运单管理/调拨件管理/调拨件确认 | 接单、确认开单、异常登记、转单、延迟发货、转业务员 | 接单与确认开单分开，正式开单由人操作 |
 | 韵达 | 运单管理/回单管理/寄件回单管理 | 签收确认、审核不通过、批量下载 | 签收确认出现在回单页，不能据此认定货物已签收 |
@@ -323,6 +334,7 @@ updated: 2026-12-29
 | 入口 | 功能 | 现状及限制 | 依据 |
 |---|---|---|---|
 | 账号登录 | 图片和短信验证、初始化网点运营、报表、问题件、消息及工单会话 | 按所选账号核实各子系统登录状态，本机页签与后台会话分开 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 首页 | 从客户端首页启动快运工单系统、核验工单子系统身份 | 仅供工单会话初始化，不读取首页报表或确认通知、对账 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
 | 消息管理/待办事项 | 登录后初始化消息子系统、检查待办页筛选控件是否已加载 | 仅核验会话初始化，不读取、确认或处理待办。业务监控单独查询四类来源 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
 | 网点运营系统/运单录入 | 登录辅助、客户搜索、面单库存、模板、行政区与优惠提示、手工领号 | 当前入口为内嵌原页，定价和正式保存仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
 | 网点运营系统/运单录入 | 解析地址、查网点、服务限制、计重与保价、一口价和非一口价试算 | 只读，按原页条件核对韵重货及自提、派送提示 | [three_platform_quote.md](../agent/docs/three_platform_quote.md) |
@@ -531,7 +543,7 @@ updated: 2026-12-29
 
 在仓库根运行[离线清点脚本](../agent/scripts/tms_page_inventory.py)。业务映射按实现和权限人工核对，处理与辅助查询从分派表提取。新增原页入口时同步核对[菜单绑定](../agent/scripts/boyi_mcp_catalog.py)和[表单用途](../agent/scripts/boyi_mcp_forms.py)。同路径不同角色分别取证。对登录失败、不可见、菜单未加载、按钮权限未知等情况单独记录原因，不填空页面冒充采集成功。先查菜单、模板和按钮条件，再核实各状态下的操作、禁用原因、必填项、读写副作用和回读依据。禁止试点会写入的控件。仅在已有授权和真实业务条件下另做写入验收。
 
-[实现复核表](../agent/scripts/tms_menu_review.json)保存判断依据和脱敏路径标识。`--format json` 在 `observed` 中提供 `path_id` 和 `implementation`。按平台和完整路径匹配，相同路径的代码结论可跨账号复用，按钮及权限仍须逐账号核对。同名编号入口不套用路径结论。标识由平台及路径分段的紧凑 JSON 数组经 UTF-8 编码后计算 SHA-256，不包含账号或控件。新增菜单时先核实真实调用，再登记对应标识和入口数。更新已实现项时同步维护业务映射和依据文件。
+[实现复核表](../agent/scripts/tms_menu_review.json)保存判断依据和脱敏路径标识。`--format json` 在 `observed` 中提供 `path_id` 和 `implementation`。复查时逐路径记录原站所见（`origin`）和对照代码后的判断（`finding`）。按平台和完整路径匹配，相同路径的代码结论可跨账号复用，按钮及权限仍须逐账号核对。同名编号入口不套用路径结论。标识由平台及路径分段的紧凑 JSON 数组经 UTF-8 编码后计算 SHA-256，不包含账号或控件。新增菜单时先核实真实调用，再登记对应标识和入口数。更新已实现项时同步维护业务映射和依据文件。
 
 ```bash
 python3.10 agent/scripts/tms_page_inventory.py

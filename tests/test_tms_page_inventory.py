@@ -65,9 +65,9 @@ def test_review_covers_the_original_gap_counts_and_keeps_current_matches_separat
     assert report["implementation_summary"] == {}
     reference = report["reference_review"]
     expected = {
-        "ronghui": (103, 52, 0, 93, 10),
-        "yunda": (121, 121, 1, 112, 8),
-        "best": (113, 113, 0, 109, 4),
+        "ronghui": (103, 52, 0, 103, 0),
+        "yunda": (121, 121, 2, 119, 0),
+        "best": (113, 113, 0, 113, 0),
     }
     for platform, values in expected.items():
         totals = reference["implementation_summary"][platform]
@@ -76,7 +76,62 @@ def test_review_covers_the_original_gap_counts_and_keeps_current_matches_separat
         assert reference["counts"][platform]["unmatched"] == totals["entries"] - totals[inventory.IMPLEMENTED]
     assert sum(g["entries"] for g in reference["groups"]) == 337
     assert sum(g["paths"] for g in reference["groups"]) == 286
-    assert "| 合计 | 337 | 286 | 1 | 314 | 22 |" in inventory.markdown(report)
+    assert "| 合计 | 337 | 286 | 2 | 335 | 0 |" in inventory.markdown(report)
+
+
+def test_origin_review_resolves_the_previous_22_entries_without_counting_related_pages():
+    report = inventory.build_inventory()
+    groups = [g for g in report["reference_review"]["groups"] if "origin" in g]
+    # Distinguish the two transaction reports and the two dispatch screens even though each pair
+    # shares a comparison source. Repeated paths in different accounts still count separately.
+    expected = {
+        "ronghui": {"客户资料": (2, "FIND_TAB_CUSTOMER_ALL"), "网点管理": (4, "FIND_MAG_SITE_PAGE"),
+                    "工单查询": (4, "FIND_TAB_WORK_ORDER_REGISTER")},
+        "yunda": {"网点查询": (1, "getSpecialRange"), "仲裁留言查询": (1, "arbitration/list"),
+                  "单号交易明细及汇总": (1, "langbenli_mx_all"), "一级交易明细(运单号)": (1, "trade_bill_es"),
+                  "账户余额": (1, "account_bal_rebuild"), "批量开单查询": (1, "下载模板"),
+                  "派件运单管理": (1, "delivery"), "首页": (1, "systemlink/systemhome")},
+        "best": {"综合查询": (1, "traceOrder/queryAll"), "派件任务单": (1, "dispatchCarQuery"),
+                 "派件列表": (1, "dispatchList"), "网络表查询": (1, "netListQuery")},
+    }
+    assert len(groups) == 15
+    assert sum(g["entries"] for g in groups) == 22
+    for g in groups:
+        n, marker = expected[g["platform"]].pop(g["topic"])
+        assert g["entries"] == n and g["paths"] == 1 and marker in g["origin"]
+        status = inventory.IMPLEMENTED if g["topic"] == "首页" else inventory.NOT_IMPLEMENTED
+        assert g["status"] == status
+    text = inventory.markdown(report)
+    assert "上轮待核实的 22 个入口对应 15 条路径" in text
+    for g in groups:
+        assert text.count(g["origin"]) == text.count(g["finding"]) == 1
+
+
+def test_home_initialization_is_scoped_to_yunda_and_never_supplies_controls(tmp_path):
+    evidence = _evidence(
+        tmp_path,
+        _page(platform="yunda", path=["首页"], actions=[]),
+        _page(platform="yunda", path=["首页"], scope="scope2", entry="e1"),
+        _page(platform="yunda", path=["其他", "首页"]),
+        _page(platform="best", path=["首页"]),
+        _page(platform="yunda", path=["运单管理", "运单管理", "批量开单查询"], actions=["查询"]),
+    )
+    report = inventory.build_inventory([evidence])
+    linked = [row for row in report["observed"] if row["implementation"]]
+    assert len(linked) == 2
+    home = next(r for r in linked if r["path"] == ["首页"])
+    assert home["platform"] == "yunda" and home["match"] == "同路径有代码线索"
+    assert home["implementation"]["source"] == inventory.SESSION and "工单" in home["implementation"]["finding"]
+    assert home["implementation"]["status"] == inventory.IMPLEMENTED
+    assert not home["actions"] and not home["reviews"] and not home["complete"] and not home["control_hints"]
+    batch = next(r for r in linked if r["path"][-1] == "批量开单查询")
+    assert "下载模板" in batch["implementation"]["origin"]
+    assert batch["actions"] == ["查询"] and not batch["control_hints"] and not batch["complete"]
+    assert report["summary"]["yunda"]["direct"] == 1 and report["summary"]["yunda"]["unmatched"] == 2
+    assert report["implementation_summary"]["yunda"]["entries"] == 2
+    text = inventory.markdown(report)
+    assert "上轮待核实的 22 个入口" not in text and "原站与代码逐项对照" not in text
+    assert "已实现但遗漏（1 个入口）" in text and "尚未实现（1 个入口）" in text
 
 
 def test_review_links_only_the_exact_path_without_merging_accounts_or_implying_actions(tmp_path):
@@ -107,18 +162,23 @@ def test_review_links_only_the_exact_path_without_merging_accounts_or_implying_a
     duplicate = [r for r in bound if r["path"] == work]
     assert [r["actions"] for r in duplicate] == [["查询"], []]
     assert len({r["path_id"] for r in duplicate}) == 1
-    assert all(r["implementation"]["status"] == inventory.PENDING for r in duplicate)
-    assert next(r for r in bound if r["platform"] == "best")["implementation"]["status"] == inventory.PENDING
+    assert all(r["implementation"]["status"] == inventory.NOT_IMPLEMENTED for r in duplicate)
+    assert all("FIND_TAB_WORK_ORDER_REGISTER" in r["implementation"]["origin"] for r in duplicate)
+    assert next(r for r in bound if r["platform"] == "best")["implementation"]["status"] == inventory.NOT_IMPLEMENTED
     totals = report["implementation_summary"]["ronghui"]
     assert (totals["entries"], totals["paths"]) == (3, 2)
-    assert totals[inventory.NOT_IMPLEMENTED] == 1 and totals[inventory.PENDING] == 2
+    assert totals[inventory.NOT_IMPLEMENTED] == 3 and totals[inventory.PENDING] == 0
     assert report["implementation_summary"]["yunda"]["entries"] == 1
     text = inventory.markdown(report)
-    assert "待核实（3 个入口）" in text and "尚未实现（1 个入口）" in text
+    assert "#### 待核实" not in text and "尚未实现（4 个入口）" in text
+    assert text.count("**原站复查**") == 3 and "traceOrder/queryAll" in text
     assert "尚未复核的未映射菜单" in text and "上轮未映射的入口共 337" not in text
 
 
-@pytest.mark.parametrize("invalid", ["duplicate", "no_mapping", "stale", "bad_source", "status", "count", "raw_path"])
+@pytest.mark.parametrize("invalid", [
+    "duplicate", "no_mapping", "stale", "bad_source", "status", "count", "raw_path",
+    "raw_origin", "empty_origin", "shared_origin",
+])
 def test_review_rejects_invalid_or_stale_classifications(tmp_path, monkeypatch, invalid):
     data = json.loads(inventory.MENU_REVIEW.read_text(encoding="utf-8"))
     known = next(g for g in data["yunda"] if g["status"] == inventory.IMPLEMENTED)
@@ -137,6 +197,13 @@ def test_review_rejects_invalid_or_stale_classifications(tmp_path, monkeypatch, 
         absent["paths"][next(iter(absent["paths"]))] = True
     elif invalid == "raw_path":
         absent["paths"] = {"示例页": 1}
+    elif invalid == "raw_origin":
+        absent["origin"] = "https://example.invalid/details"
+    elif invalid == "empty_origin":
+        absent["origin"] = ""
+    elif invalid == "shared_origin":
+        absent["origin"] = "只核对了一个页面"
+        absent["paths"]["a" * 64] = 1
     file = tmp_path / "review.json"
     file.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(inventory, "MENU_REVIEW", file)
