@@ -11,9 +11,12 @@ from urllib.parse import quote
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from console.app_support import current_admin_user
 from console.services.business_calls import call_business
 from console.services.xinxiang_pdf import PdfLayoutError, build_xinxiang_pdf, prepare_pdf_font
-from console.services.xinxiang_workbook import build_xinxiang_workbook
+from console.services.xinxiang_workbook import build_xinxiang_workbook, read_xinxiang_workbook
+from shared.finance.business import require
+from shared.finance.errors import FinanceValidationError
 from shared.xinxiang_reconciliation import COLUMNS, PICKERS, RATES, build_statement, parse_day
 
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -30,6 +33,7 @@ class _Preview:
     touched: float = field(default_factory=monotonic)
     completed: int = 0
     statement: dict | None = None
+    account_id: str | None = None
 
     @property
     def days(self):
@@ -75,7 +79,7 @@ class XinxiangPreviews:
     def __init__(self):
         self.lock = Lock()
         self.slots = BoundedSemaphore(4)
-        self.previews: dict[str, _Preview] = {}
+        self.previews: dict[str | tuple[str, str, int], _Preview] = {}
 
     def _expire(self):
         now = monotonic()
@@ -91,6 +95,26 @@ class XinxiangPreviews:
                 return None
             item.touched = monotonic()
             return item.response()
+
+    def workbook(self, owner, book_id, statement, account):
+        item = _Preview(owner, parse_day(statement["start"]), parse_day(statement["end"]),
+                        statement=statement, account_id=account)
+        with self.lock:
+            self._expire()
+            self.previews[("excel", owner, book_id)] = item
+        return {"id": item.id, "start": statement["start"], "end": statement["end"], "summary": statement["summary"]}
+
+    def for_import(self, owner, book_id, preview_id, origin):
+        require(origin in ("system", "excel"), "请选择账单来源。")
+        key = owner if origin == "system" else ("excel", owner, book_id)
+        with self.lock:
+            self._expire()
+            item = self.previews.get(key)
+            require(item and item.id == preview_id and item.statement and item.statement["status"] == "ready"
+                    and item.account_id and (origin == "excel" or item.completed == item.days),
+                    "当前账单不完整、已过期或不属于当前操作人，请重新查询或导入。")
+            item.touched = monotonic()
+            return {**item.statement, "account_id": item.account_id}
 
     def start(self, app, context, owner, start, end):
         with self.lock:
@@ -147,6 +171,7 @@ class XinxiangPreviews:
             self.slots.release()
         with self.lock:
             if self.previews.get(item.owner) is item:
+                item.account_id = account_id
                 item.statement = statement
                 item.touched = monotonic()
 
@@ -156,10 +181,26 @@ class FinanceXinxiangServiceMixin:
     def _xinxiang_previews(self):
         return XinxiangPreviews()
 
+    def _preview_xinxiang_excel(self, handler, ledger):
+        from urllib.parse import unquote
+        try:
+            size = int(handler.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError) as exc:
+            raise FinanceValidationError("无法读取表格长度。") from exc
+        require(0 < size <= 10 * 1024**2, "请上传 10 MB 以内的 .xlsx 新湘结账单。")
+        account = unquote(handler.headers.get("X-Yunda-Account", ""))
+        require(account in ledger.xinxiang_accounts(), "请先核实韵达扣款所属的业务账号。")
+        content = handler.rfile.read(size)
+        require(len(content) == size, "结账单上传不完整，请重新选择文件。")
+        return self._xinxiang_previews.workbook(ledger.principal.actor_id, ledger.book_id,
+                                                read_xinxiang_workbook(content), account)
+
     def _render_xinxiang(self, handler):
+        user = getattr(handler, "current_admin_user", None) or current_admin_user() or {}
+        can_manage = self._is_super_admin_user(user) or "finance:operate" in (user.get("access_permissions") or ())
         template = self.template_env.get_template("finance_xinxiang.html")
         self._send_html(handler, template.render(
-            app_title=self.settings.app_title, today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
+            app_title=self.settings.app_title, can_manage=can_manage, today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
             columns=COLUMNS, pickers=PICKERS, rates={key: str(value) for key, value in RATES.items()},
         ))
 

@@ -101,21 +101,47 @@ def _check_numbers(row, detail):
             raise _SourceIssue("到付款格式无效") from exc
 
 
+def _owner(session, row, code, special):
+    # The regular list shows the name in Package_By_Code. The editor uses
+    # this key for a staff ID. For special-line rows, read the name from the editor.
+    if not special:
+        listed = _picker(row.get("Package_By_Code"))
+        if listed not in PICKERS:
+            return listed, None
+    renderer = _renderer(session, row, code, special)
+    name = _picker(renderer.get("Package_By_Name"))
+    if not special and name != listed:
+        raise _SourceIssue("取件员与运单详情不一致")
+    return name, renderer
+
+
+def finance_routes(session, day, send, special):
+    """Check both grids before merging. Keep ambiguous tickets in the day count."""
+    owners = {}
+    pending = set()
+    for is_special, rows in ((False, send), (True, special)):
+        for row in rows:
+            code = _text(row.get("Logistics_Id"))
+            if not code or _text(row.get("Mail_Date"))[:10] != day.isoformat():
+                raise _SourceIssue("运单编号缺失或寄件日期不符")
+            try:
+                name, _ = _owner(session, row, code, is_special)
+            except _SourceIssue:
+                pending.add(code)
+                continue
+            if owners.setdefault(code, name) != name:
+                pending.add(code)
+    return {code: ("pending" if code in pending else "xinxiang" if owners[code] in PICKERS else "ordinary")
+            for code in owners.keys() | pending}
+
+
 def _selected(session, rows, day, special, errors, label, excluded):
     for number, row in enumerate(rows, 1):
         try:
             code = _text(row.get("Logistics_Id"))
             if not code or _text(row.get("Mail_Date"))[:10] != day.isoformat():
                 raise _SourceIssue("运单编号缺失或寄件日期不符")
-            # The normal grid displays a name in Package_By_Code. In the
-            # renderer that key is the staff ID instead, not the display name.
-            if not special and _picker(row.get("Package_By_Code")) not in PICKERS:
-                excluded.add(code)
-                continue
-            renderer = _renderer(session, row, code, special)
-            name = _picker(renderer.get("Package_By_Name"))
-            if not special and name != _text(row["Package_By_Code"]):
-                raise _SourceIssue("取件员与运单详情不一致")
+            name, renderer = _owner(session, row, code, special)
             if name not in PICKERS:
                 excluded.add(code)
                 continue

@@ -16,13 +16,13 @@ DAY = "2026-01-31"
 URL = "/modules/finance/xinxiang"
 
 
-def _render():
+def _render(*, can_manage=False):
     template = Environment(
         loader=FileSystemLoader(CONSOLE_DIR / "templates"),
         autoescape=select_autoescape(["html"]),
     ).get_template("finance_xinxiang.html")
     return template.render(
-        app_title="测试", today=DAY, pickers=PICKERS, columns=rules.COLUMNS, rates=rules.RATES,
+        app_title="测试", today=DAY, pickers=PICKERS, columns=rules.COLUMNS, rates=rules.RATES, can_manage=can_manage,
         console_navigation=CONSOLE_NAVIGATION, navigation_groups=NAVIGATION_GROUPS,
     )
 
@@ -41,8 +41,8 @@ def _result(count=2, errors=(), start=DAY, end=DAY):
     return dict(result, id="test-bill", completed_days=days, total_days=days)
 
 
-def _open(browser, replies, *, width=1440, height=900):
-    html = _render()
+def _open(browser, replies, *, width=1440, height=900, can_manage=False):
+    html = _render(can_manage=can_manage)
     context = browser.new_context(viewport={"width": width, "height": height},
                                   is_mobile=width < 768, has_touch=width < 768)
     page = context.new_page()
@@ -88,6 +88,7 @@ def test_full_interval_progress_and_download_use_same_snapshot(browser):
     with context:
         assert page.locator("#nav-group-finance a[href='/modules/finance/xinxiang']").inner_text() == "新湘对账"
         assert _downloads_disabled(page)
+        assert page.locator("[data-xx-import]").count() == 0
         page.fill("#xx-end", end)
         page.click("[data-xx-query]")
         page.get_by_text("已核对 1 / 31 天", exact=False).wait_for()
@@ -211,3 +212,39 @@ def test_date_change_discards_pending_pdf_and_resets_export_buttons(browser):
         assert page.get_by_role("button", name="导出 PDF").is_enabled()
         assert page.get_by_role("button", name="导出 Excel").is_enabled()
         assert not files and not errors
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844), (320, 720), (667, 375), (720, 450)])
+def test_transfer_complete_preview_only_to_authorised_book(browser, width, height):
+    context, page, _, errors = _open(browser, [_result()], width=width, height=height, can_manage=True)
+    with context:
+        choices = [
+            dict(id=1, role_code="admin", company="甲", name="甲公司"),
+            dict(id=2, role_code="accountant", can_assign=True, company="乙", name="乙公司"),
+            dict(id=3, role_code="reader", company="只读", name="只读"),
+            dict(id=4, role_code="accountant", can_assign=False, company="丙", name="丙公司"),
+            dict(id=5, role_code="admin", archived=True, company="归档", name="归档"),
+        ]
+        page.route("**/finance/books", lambda route: route.fulfill(json={"ok": True, "data": choices}))
+        page.route("**/finance/imports/xinxiang", lambda route: route.fulfill(
+            status=409, json={"ok": False, "message": "预览已过期，请重新查询。"},
+        ))
+        page.click("[data-xx-query]")
+        page.wait_for_selector("#xx-book option[value='2']", state="attached")
+        button = page.locator("[data-xx-import]")
+        assert button.is_disabled()
+        assert page.locator("#xx-book option").all_text_contents() == ["请选择账套", "甲 · 甲公司", "乙 · 乙公司"]
+        page.select_option("#xx-book", "2")
+        assert button.is_enabled()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        with page.expect_request("**/finance/imports/xinxiang") as posted:
+            button.click()
+        request = posted.value
+        assert request.headers["x-finance-book"] == "2"
+        data = request.post_data_json
+        assert data.pop("request_id") == request.headers["x-browser-request-uuid"]
+        assert data == {"preview_id": "test-bill", "origin": "system"}
+        page.get_by_text("预览已过期", exact=False).wait_for()
+        assert page.url.endswith(URL) and not errors
+        page.fill("#xx-end", "2026-02-01")
+        assert page.locator("[data-xx-transfer]").is_hidden()

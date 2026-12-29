@@ -16,12 +16,13 @@
   const period = validMonth(params.get("period")) ? params.get("period") : "";
   const day = /^\d{4}-\d\d-\d\d$/.test(params.get("day") || "") ? params.get("day") : "";
   const channels = {pending:"待确定",line:"长沙专线",ronghui:"融辉",yunda:"韵达",best:"百世"};
-  const kinds = {revenue:"开单收入",cost:"运输成本",cash:"出纳流水",platform:"平台资金结算",delivery:"派件结算",history:"导入记录"};
+  const kinds = {revenue:"开单收入",cost:"运输成本",cash:"出纳流水",platform:"平台资金结算",xinxiang:"新湘结账单",delivery:"派件结算",history:"导入记录"};
   const roles = {accountant:"会计",cashier:"出纳",clerk:"开单员",reader:"只读"};
   const sections = {"做账":["vouchers","imports","pickups","parties"],"查账":["trial","ledger","journal","aux","aging"],
     "财务报表":["statements"],"期末处理":["transfers","periods"],"账套设置":["accounts","opening","settings"]};
   const external = {cashier:["cash"],funds:["bank","daily","cashreports"],assets:["assets"],payroll:["payroll"]};
-  const state = {kind:"revenue", day:day && (!period || day.startsWith(period)) ? day : "", search:params.get("number") || "", filter:"all", channel:"", page:1};
+  const xxId = /^[1-9]\d*$/.test(params.get("xinxiang_id") || "") ? params.get("xinxiang_id") : "";
+  const state = {kind:xxId || params.get("kind")==="xinxiang" ? "xinxiang":"revenue", xinxiangId:xxId, day:day && (!period || day.startsWith(period)) ? day : "", search:params.get("number") || "", filter:"all", channel:"", page:1};
   let books = [], book, epoch = 0;
   let activePeriod = period || state.day.slice(0,7) || thisMonth();
   month.value = activePeriod;
@@ -87,7 +88,7 @@
   function table(host, headings) {
     const box = el("div",null,"table-wrap finance-book-wrap"), t = el("table",null,"finance-table");
     const h=t.createTHead().insertRow();
-    const financial = /^(金额|单价|总额|费用|收入|成本|运费|毛利|余额|借方|贷方|总成本|运费收入|分摊金额|实付|原成本|原收入|实际流水)$/;
+    const financial = /^(金额|单价|总额|费用|收入|成本|运费|毛利|余额|借方|贷方|总成本|运费收入|分摊金额|实付|原成本|原收入|实际流水|录单运费|韵达实扣|差额|本次运费)$/;
     for (const text of headings) {
       const th=el("th",text);
       th.scope="col";
@@ -828,6 +829,16 @@
       toolbar.append(links);
     }
     host.replaceChildren(toolbar,note("正在读取业务…"));
+    if (kind === "xinxiang") {
+      const active = () => n === epoch && root.isConnected && state.kind === kind;
+      try {
+        await api.showXinxiang(ui, host, toolbar, {active, paginate, discardImport,
+          edit:value => { importEdits = value; }, busy:value => { importBusy = value; }});
+      } catch (error) {
+        if (active()) host.replaceChildren(toolbar, note(error.message), action("重新读取", importPage));
+      }
+      return;
+    }
     if(kind==="payments"||kind==="profit"){
       try {await (kind==="payments"?paymentList:profitPage)(host,n,toolbar);}
       catch(error){if(n===epoch)host.replaceChildren(toolbar,note(error.message),action("重试",importPage));}
@@ -847,8 +858,16 @@
     if(kind==="history"){
       paginate(host,data,(div,rows)=>{
         const row=table(div,["日期","来源","来源编号","金额","分录起始行","凭证","状态"]);
-        for(const r of rows) row(r.posting_date,kinds[r.kind]||({revenue_delta:"收入差额",cost_delta:"成本差额"})[r.kind],r.source_id,num(r.amount),r.line_no,action(r.voucher_no,()=>api.openVoucher(r.id)),
-          !r.active?"已冲销":r.reviewed_at?"已审核":"待审核");
+        for(const r of rows) {
+          const source=r.xinxiang_id?action("结账单 #"+r.xinxiang_id,()=>{
+            state.xinxiangId=String(r.xinxiang_id);
+            useBusinessMonth(r.xinxiang_end.slice(0,7));
+            return selectKind("xinxiang");
+          }):r.source_id;
+          row(r.posting_date,kinds[r.kind]||({revenue_delta:"收入差额",cost_delta:"成本差额"})[r.kind],source,
+            num(r.amount),r.line_no,action(r.voucher_no,()=>api.openVoucher(r.id)),
+            !r.active?"已冲销":r.reviewed_at?"已审核":"待审核");
+        }
       });
       return;
     }
@@ -1120,7 +1139,9 @@
       const url = new URL(location.href);
       url.searchParams.set("book_id", book.id);
       url.searchParams.set("period", value);
-      for (const key of ["day","number","source","source_id","driver_payment","from"]) url.searchParams.delete(key);
+      for (const key of ["day","number","source","source_id","driver_payment","from","xinxiang_id"]) url.searchParams.delete(key);
+      if (state.kind === "xinxiang" && api.lastPanel === "imports") url.searchParams.set("kind", "xinxiang");
+      else url.searchParams.delete("kind");
       url.hash = api.lastPanel || "";
       await api.leaveFor(url.href, "切换会计期间");
     };

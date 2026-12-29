@@ -10,6 +10,8 @@ BOOK_TABLES = frozenset(
         "finance_order_adjustments",
         "finance_carrier_parties",
         "finance_import_jobs",
+        "finance_xinxiang_statements",
+        "finance_xinxiang_postings",
         "finance_cash_registrations",
         "finance_import_templates",
         "finance_account_balances",

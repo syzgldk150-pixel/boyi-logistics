@@ -20,7 +20,7 @@
       const cacheKey="finance:shipping:"+root.dataset.userId+":"+book;
       const start=date("开单起日",state.day||month.value+"-01"),end=date("开单止日",state.day||api.periodDate());
       const sources=el("div",null,"fo-sources");
-      const batches=el("div",null,"finance-stack fo-results");
+      const batches=el("div",null,"finance-stack fo-results fo-shipping-results");
       const flags=[];
       const lines=new Map();
       const info=note("选择平台后，勾选已授权的寄件账号。每个账号逐日查询，只在清单完整时导入。");
@@ -79,8 +79,9 @@
             ({source,account,day,request,done,counts}))));
         } catch {status.textContent="此浏览器未允许保存进度，请保留窗口至查询结束。";}
       }
-      const countText=c=>c.total===0 && !c.alerts?"无数据":
+      const countText=(c,source)=>c.total===0 && !c.alerts?"无数据":
         "读取 "+c.total+" · 新增 "+c.created+" · 重复 "+c.duplicates+" · 变更 "+c.changed+
+        (source==="yunda"?" · 新湘剔除 "+(c.xinxiang||0)+" · 归属待核实 "+(c.pending||0):"")+
         " · 作废 "+c.cancelled+" · 异常 "+c.conflicts+(c.alerts>c.changed?" · 原站缺少 "+(c.alerts-c.changed):"");
       function draw() {
         const left=jobs.filter(j=>!j.done);
@@ -89,15 +90,17 @@
         stop.hidden=!busy;startBtn.disabled=busy;sources.inert=busy;
         start.disabled=end.disabled=busy;
         const completed=jobs.filter(j=>j.done && j.counts);
-        const total=key=>completed.reduce((n,j)=>n+j.counts[key],0);
+        const total=key=>completed.reduce((n,j)=>n+(j.counts[key]||0),0);
         caption.textContent=jobs.length?"已读回 "+completed.length+" / "+jobs.length+" 个账号日 · "+
-          "新增待核对 "+total("created")+" 票 · 重复 "+total("duplicates")+" 票 · 待处理 "+
+          "新增待核对 "+total("created")+" 票 · 重复 "+total("duplicates")+" 票 · "+
+          (jobs.some(j=>j.source==="yunda")?"新湘剔除 "+total("xinxiang")+" 票 · 归属待核实 "+total("pending")+" 票 · ":"")+
+          "其他待处理 "+
           (total("conflicts")+total("alerts"))+" 票 · 未完成 "+left.length+" 项":"";
         batches.replaceChildren();lines.clear();
         if (jobs.length) {
           const line=table(batches,["平台与账号","开单日","读取结果"]);
           for (const job of jobs) {
-            const result=el("span",job.message||(job.done?countText(job.counts):"待查询"));
+            const result=el("span",job.message||(job.done?countText(job.counts,job.source):"待查询"));
             if (job.failed) result.classList.add("finance-problem");
             line(labelOf(job.source,job.account),job.day,result);
             lines.set(job,result);
@@ -141,16 +144,16 @@
             try {
               const result=await send(base+(local?"collect":"pull"),local?{date:day,current:true}:{source,account,day},job.request);
               if (root.dataset.bookId!==book) break;
-              const {total,created,duplicates,changed:changes=0,cancelled=0,conflicts,alerts=[]}=result;
+              const {total,created,duplicates,changed:changes=0,cancelled=0,conflicts,alerts=[],xinxiang=0,pending=[]}=result;
               if (result.day!==day || (!local && (source!==result.source || account!==result.account))
                 || !Array.isArray(conflicts) || !Array.isArray(alerts)
-                || ![total,created,duplicates,changes,cancelled].every(n=>Number.isInteger(n)&&n>=0)
-                || total!==created+duplicates+changes+cancelled+conflicts.length)
+                || !Array.isArray(pending) || ![total,created,duplicates,changes,cancelled,xinxiang].every(n=>Number.isInteger(n)&&n>=0)
+                || total!==created+duplicates+changes+cancelled+conflicts.length+xinxiang+pending.length)
                 throw new Error("日期、账号或数量校验未通过，请核对后续查。");
               job.done=changed=true;job.failed=false;
-              job.counts={total,created,duplicates,changed:changes,cancelled,conflicts:conflicts.length,alerts:alerts.length};
-              job.message=[countText(job.counts),conflicts.length?"请核对 "+conflicts.join("、"):"",
-                ...alerts.map(alert=>alert.number+" "+alert.reason)].filter(Boolean).join(" · ");
+              job.counts={total,created,duplicates,changed:changes,cancelled,xinxiang,pending:pending.length,conflicts:conflicts.length,alerts:alerts.length};
+              job.message=[countText(job.counts,job.source),conflicts.length?"请核对 "+conflicts.join("、"):"",
+                ...[...pending,...alerts].map(alert=>alert.number+" "+alert.reason)].filter(Boolean).join(" · ");
             } catch (err) {
               job.failed=true;job.message="未完成 · "+err.message;
             }
@@ -160,7 +163,7 @@
           }
           const left=jobs.filter(j=>!j.done).length;
           status.textContent=left?"仍有 "+left+" 项未完成，已保留进度。":
-            (jobs.some(j=>j.counts?.alerts || j.counts?.conflicts)?"查询已结束，请核对清单中的变更和异常。":"所选范围已核对完成。");
+            (jobs.some(j=>j.counts?.pending || j.counts?.alerts || j.counts?.conflicts)?"查询已结束，请核对清单中的变更和异常。":"所选范围已核对完成。");
           if (jobs.some(j=>j.day.slice(0,7)!==jobs[0].day.slice(0,7)))
             status.textContent+=" 跨月结果请分别切换会计期间查看。";
         } finally {busy=false;draw();}

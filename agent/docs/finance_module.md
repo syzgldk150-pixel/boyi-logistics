@@ -53,15 +53,17 @@ Agent 的经营查询和派件账单共用按事务借还连接的财务仓储�
 
 ## 新湘对账
 
-在「财务模块 → 新湘对账」选择寄件起止日期，点击「查询」。系统按天读取韵达寄件运单和寄件填仓，合并区间内两位指定取件员的明细。起止日期均计入。页面顶部列出录单运费、件数费、开单费、重量费和结账总额。核对后可选择「导出 Excel」或「导出 PDF」。Excel 将整期明细放在同一张工作表，运单编号和电话按文本保存。PDF 使用 A3 横向排版，每页重复日期、整期汇总、表头和页码。遇到 PDF 无法完整显示的字符或超长明细，页面会提示改用 Excel。
+在「财务模块 → 新湘对账」选择寄件起止日期，点击「查询」。系统按天读取韵达寄件运单和寄件填仓，合并区间内两位指定取件员的明细。起止日期均计入。页面顶部列出录单运费、子单成本、主单成本、开单提成和录单试算。核对后可选择「导出 Excel」或「导出 PDF」。Excel 将整期明细放在同一张工作表，运单编号和电话按文本保存。PDF 使用 A3 横向排版，每页重复日期、整期汇总、表头和页码。遇到 PDF 无法完整显示的字符或超长明细，页面会提示改用 Excel。
 
-这是共享的只读业务入口。拥有财务查看权限的后台用户可查看及下载，包括收寄双方电话。查询不改动运单库，不发布飞书或 NAS 文件，不创建账套记录、凭证或付款。原有「韵达对账单」继续查询预付款流水。
+查询与导出只读。拥有财务查看权限的后台用户可查看及下载，包括收寄双方电话。查询不改动运单库，不发布飞书或 NAS 文件，不创建账套记录、凭证或付款。具备操作和账套分配权的人员可将完整结账单导入账簿。原有「韵达对账单」继续查询和归集预付款流水。
 
 - **单据来源**　Agent 只读接口 `xinxiang-reconciliation` 绑定当前唯一默认通用韵达账号。普通寄件列表的 `Package_By_Code` 显示取件员姓名，入选运单须和编辑详情的 `Package_By_Name` 一致。填仓按寄件网点查单，逐票读取填仓编辑详情确认姓名。填仓成功返回零票时，继续计算普通寄件。
 - **计费规则**　普通寄件和填仓的编辑页均以 `price.Total` 显示每单总金额。列表 `Total_Cost_Money` 未被遮蔽时逐单核对。客户运费、实收总金额和到付款不另行计费。整期按运单编号去重，计入一次录单成本，再加按总件数、不同单号数和结算重量合计计算的费用。取件员范围、费率、列序与计算在 `shared/xinxiang_reconciliation.py` 集中维护，使用十进制金额，只对最终合计四舍五入到分。
 - **完整性**　逐页核对票数及单号，校验寄件日期、取件员、数量和成本。某天读取失败、账号变更或运单归属不明时，页面提示原因并停止出具总额和文件，已核实的明细仍可预览。成功查询无匹配记录时显示“无数据”。零值保留。
 - **查询与导出**　`GET /finance/xinxiang/query` 发起查询，`progress` 读取进度和结果，`export` 按同一次预览生成 Excel（默认或 `format=xlsx`）或 PDF（`format=pdf`）。查询编号绑定当前管理员。每人保留最近一次预览，完成后连续 30 分钟未访问即失效。服务切换或预览过期后需重新查询。正在读取时长时间离开页面，将在下一日读取前停止。
-- **验证**　见 `agent/tests/test_xinxiang_source.py`、`agent/tests/test_xinxiang_business.py`、`tests/test_xinxiang_reconciliation.py`、`console/tests/test_finance_xinxiang.py` 及 `console/tests/test_finance_xinxiang_browser.py`。
+- **导入做账**　`POST /finance/imports/xinxiang` 只接收本人有效预览编号、来源及目标账套上下文。系统直导沿用原查询的账号和明细。`POST /finance/imports/xinxiang/excel` 先解析指定账号的原始 .xlsx 表，临时预览绑定本人和账套。按账套和业务快照去重，不把联系人或电话写入结账单快照。按期间或编号读取 `GET /finance/imports/xinxiang`，通过通用 `/finance/imports/preview` 和 `/finance/imports/commit` 人工确认。操作见[新湘结账单做账](../../docs/finance_books.md#新湘结账单做账)。
+- **金额与归属**　导出保留录单口径。做账按业务账号和单号核对本账套实扣净额，主单按票、子单按件、提成按结算重量计算。分批入账和补退费按原结账期累计舍入后扣减已入账额。普通开单和新湘共享韵达来源键。财务拉取寄件时先区分新湘与待核实，归属冲突不标记原单消失。制证再次核实流水、版本、期间及科目。已入账流水不能再用于普通成本，新增补扣或退款按原凭证调整。
+- **验证**　见 `tests/test_finance_xinxiang_mysql.py`、`tests/test_finance_workflow_ui_mysql.py`、`agent/tests/test_xinxiang_source.py`、`agent/tests/test_xinxiang_business.py`、`tests/test_xinxiang_reconciliation.py`、`console/tests/test_finance_xinxiang.py` 及 `console/tests/test_finance_xinxiang_browser.py`。
 
 ## 派件账单（邵阳大祥S站，2026-11-24）
 

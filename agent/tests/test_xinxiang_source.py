@@ -285,3 +285,48 @@ def test_invalid_or_conflicting_quantities_are_not_billed(key, value):
     })
     result = _read(session)
     assert not result["rows"] and result["errors"]
+
+
+def test_financial_capture_classifies_both_grids_before_merge(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    from agent.shipping_register import _collect
+    from plugin_core_adapters.waybill_query import build_reviewed_provider_source
+    from shared.waybill_source_coverage import WaybillSourceScope
+
+    session = YundaSession()
+    session.grids[yunda.SEND_LIST_URL] = [
+        _row("REG", "测试取件员"), _row("XX"), _row("BOTH"), _row("EMPTY", "*"), _row("MIX", "测试取件员"),
+        _row("CHANGED"),
+    ]
+    session.grids[yunda.SPECIAL_LINE_LIST_URL] = [_row(k, None) for k in ("SPECIAL", "BOTH", "MIX", "FILL")]
+    session.editors = {k: _editor(k, PICKERS[0]) for k in ("XX", "BOTH", "SPECIAL", "MIX")}
+    session.editors.update(FILL=_editor("FILL", "测试取件员"), CHANGED=_editor("CHANGED", PICKERS[1]))
+    monkeypatch.setattr("agent.tms_runtime.session_broker.get_session_broker",
+                        lambda _: SimpleNamespace(build_requests_session=lambda **kw: session))
+    enriched = []
+
+    def enrich(session, records, params, **kwargs):
+        enriched.append([r["Logistics_Id"] for r in records])
+        return [{"waybill_no": r["Logistics_Id"], "open_date": DAY} for r in records]
+
+    monkeypatch.setattr(yunda, "enrich_records", enrich)
+    monkeypatch.setattr("tools.yunda_send_waybills_sync_tool._console_waybill_records", lambda rows, **kw: rows)
+    scope = WaybillSourceScope("yunda", "grid", "test", "fixture")
+
+    def binding(finance):
+        return build_reviewed_provider_source(scope=scope, verify_scope=lambda: scope,
+                                              descriptor=dict(account_id="fixture", system="yunda", session_profile="test"),
+                                              fresh=True, finance_shipping=finance)
+
+    result = _collect(lambda _: binding(True), "yunda", date.fromisoformat(DAY), "fixture")
+    assert result["count"] == 8 and enriched == [["REG", "FILL"]]
+    assert {r["waybill_no"]: r["finance_route"] for r in result["rows"]} == {
+        "REG": "ordinary", "FILL": "ordinary", "MIX": "pending", "EMPTY": "pending", "CHANGED": "pending",
+        "XX": "xinxiang", "SPECIAL": "xinxiang", "BOTH": "xinxiang",
+    }
+    calls = len(session.requests)
+    # Other consumers still receive the full merged source without any new editor reads.
+    rows, count = binding(False).fetch_day(date.fromisoformat(DAY))
+    assert count == 8 and len(enriched[-1]) == 8 and all("finance_route" not in r for r in rows)
+    assert len(session.requests) == calls + 2

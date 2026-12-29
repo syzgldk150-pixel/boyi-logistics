@@ -194,3 +194,53 @@ def test_superseded_lookup_cannot_overwrite_a_newer_preview(app):
     assert _get(app, "progress", id=original["id"]).status == 404
     assert _get(app, "progress", id=newer["id"]).result()["data"] == newer
     assert app._agent_request.call_count == 2
+
+
+def test_stage_uses_only_owner_bound_completed_server_preview(app):
+    from uuid import uuid4
+    from console.tests.test_finance_ledger_routes import JsonHandler
+
+    repo = Mock(book_id=1)
+    app._finance_ledger_repository = Mock()
+    app._finance_ledger_repository.for_book.return_value = repo
+    repo.stage_xinxiang.return_value = {"id": 123, "end": END, "duplicate": False}
+    bill = _ready(app)
+    path = "/finance/imports/xinxiang"
+    assert console_permission("GET", path) == "finance:view"
+    assert console_permission("POST", path) == "finance:operate"
+    assert console_permission("POST", path + "/excel") == "finance:operate"
+
+    def post(owner, *, extra=None, origin="http://console.test"):
+        h = JsonHandler({"request_id": str(uuid4()), "origin": "system", "preview_id": bill["id"], **(extra or {})},
+                        user={"id": owner, "username": "操作员"}, origin=origin)
+        assert finance.handle_post(app, h, path, path, {})
+        return h
+
+    assert post(11).status == 400
+    assert post(10, extra={"amount": "99"}).status == 400
+    assert post(10, extra={"account_id": "another"}).status == 400
+    assert post(10, origin="http://elsewhere.test").status == 403
+    repo.stage_xinxiang.assert_not_called()
+    app._agent_request.reset_mock()
+    assert post(10).result()["data"]["id"] == 123
+    args = repo.stage_xinxiang.call_args
+    assert args.args[0]["account_id"] == "demo" and args.args[0]["rows"] == bill["rows"]
+    assert args.kwargs["actor"].actor_id == "10"
+    assert app._finance_ledger_repository.for_book.call_args.args[-1] == "assign"
+    app._agent_request.assert_not_called()
+    app._xinxiang_previews.previews["10"].touched -= xx._PREVIEW_TTL + 1
+    assert post(10).status == 400
+    assert repo.stage_xinxiang.call_count == 1
+
+
+def test_excel_preview_is_bound_to_book_and_operator_and_never_replaces_live_statement(app):
+    from shared.finance.errors import FinanceValidationError
+
+    bill = _ready(app)
+    previews = app._xinxiang_previews
+    workbook = previews.workbook("10", 9, bill, "test-account")
+    assert previews.for_import("10", 9, workbook["id"], "excel")["account_id"] == "test-account"
+    for owner, book, origin in (("10", 10, "excel"), ("11", 9, "excel"), ("10", 9, "system")):
+        with pytest.raises(FinanceValidationError):
+            previews.for_import(owner, book, workbook["id"], origin)
+    assert previews.for_import("10", 9, bill["id"], "system")["account_id"] == "demo"

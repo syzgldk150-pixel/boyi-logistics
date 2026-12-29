@@ -201,7 +201,7 @@
   [data-platform-bills] .pb-views { flex-wrap: wrap; gap: 4px 8px; padding: 0 10px 6px; justify-content: flex-end; }
   [data-platform-bills] .pb-views__tabs { flex: 1 0 100%; gap: 16px; }
   [data-platform-bills] .pb-views__tabs button { font-size: var(--fs-body); }
-  [data-platform-bills] :is([data-bill-save], .pb-collect button, .pb-collect select) { min-height: 44px; }
+  [data-platform-bills] :is([data-bill-save], .pb-collect :is(button, select, a.primary-btn)) { min-height: 44px; }
   [data-platform-bills] .pb-context { padding: 6px 10px; gap: 4px 12px; }
   [data-platform-bills] .pb-strip { grid-template-columns: repeat(2,minmax(0,1fr)); }
   [data-platform-bills] .pb-strip__cell { padding: 6px 10px; min-height: 48px; gap: 2px; }

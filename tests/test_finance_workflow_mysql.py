@@ -192,7 +192,7 @@ def test_shipping_range_snapshots_and_manual_review(database):
     r = new(database)
     source = {"source": "yunda", "account": "test", "day": DAY}
     rows = [
-        {"waybill_no": uuid4().hex, "sender_name": "寄件客户", "revenue": "388", "recorded_cost": "352"}
+        {"waybill_no": uuid4().hex, "finance_route": "ordinary", "sender_name": "寄件客户", "revenue": "388", "recorded_cost": "352"}
         for _ in range(101)
     ]
 
@@ -728,3 +728,30 @@ def test_monthly_final_price_collects_once(database, together):
     assert [Decimal(x["outstanding"]) for x in rows] == [0, 0]
     assert sum(Decimal(x["net_received"]) for x in rows) == 9700
     assert len(r.cash_registrations(MONTH)) == 1
+
+
+def test_shipping_separates_xinxiang_without_losing_history(database):
+    r = new(database)
+    source = {"source": "yunda", "account": "test-xx", "day": DAY}
+    numbers = [uuid4().hex for _ in range(4)]
+
+    def pull(*routes):
+        rows = [dict(waybill_no=k, finance_route=v) for k, v in zip(numbers, routes)]
+        captured = dict(source, rows=rows, complete=True, count=len(rows), captured_at=DAY + "T02:00:00+00:00")
+        return save(r.collect_shipping, source, captured)
+
+    first_pull = pull("ordinary", "xinxiang", "pending", "xinxiang")
+    assert (first_pull["created"], first_pull["xinxiang"], first_pull["total"]) == (1, 2, 4)
+    assert [p["number"] for p in first_pull["pending"]] == [numbers[2]]
+    assert not first_pull["complete"]
+    for number in numbers[1:]:
+        with pytest.raises(FinanceError, match="新湘|取件员"):
+            paper(r, origin="yunda", channel="yunda", provider_account="test-xx", own_no=number)
+    again = pull("xinxiang", "xinxiang", "ordinary", "xinxiang")
+    assert again["created"] == 1 and again["xinxiang"] == 2 and not again["alerts"]
+    assert again["pending"][0]["number"] == numbers[0] and "普通开单" in again["pending"][0]["reason"]
+    assert {a["own_no"] for a in r.daily_orders(MONTH) if not a["source_alert"]} == {numbers[0], numbers[2]}
+    assert pull("xinxiang", "xinxiang", "ordinary", "xinxiang")["duplicates"] == 1
+    paper(r, origin="yunda", channel="yunda", provider_account="test-xx-two", own_no=numbers[1])
+    with pytest.raises(FinanceError, match="取件员"):
+        pull(None)

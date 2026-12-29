@@ -21,6 +21,8 @@ CLEAN = (
     "DELETE FROM finance_voucher_scans",
     "DELETE FROM finance_voucher_sources", "DELETE FROM finance_import_jobs", "DELETE FROM finance_cash_registrations",
     "DELETE FROM finance_business_links", "DELETE FROM finance_order_charges", "DELETE FROM finance_business_orders",
+    "DELETE FROM finance_xinxiang_postings", "DELETE FROM finance_xinxiang_statements",
+    "DELETE FROM finance_yunda_routes",
     "DELETE FROM finance_query_presets",
     "DELETE FROM finance_dimension_snapshots",
     "DELETE FROM finance_daily_notes", "DELETE FROM finance_daily_checks",

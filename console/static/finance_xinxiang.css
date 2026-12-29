@@ -58,3 +58,13 @@
   .xx-bill .pb-strip .xx-total { display: flex; justify-content: space-between; align-items: center; }
   .xx-bill .pb-state { padding: 8px 10px; }
 }
+.xx-bill .xx-transfer:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.xx-bill .xx-transfer .review-input { max-width: min(100%, 360px); min-width: 0; }
+.xx-bill .xx-transfer [role="status"] { color: var(--text-secondary); font-size: var(--fs-caption); }
+@media (max-width: 767px) {
+  .xx-bill .xx-transfer .review-input { flex: 1 1 150px; }
+  .xx-bill .xx-transfer :is(button, select) { min-height: 44px; }
+}

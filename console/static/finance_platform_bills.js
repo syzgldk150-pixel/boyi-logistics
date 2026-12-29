@@ -84,6 +84,11 @@
   let exportRows = null; // {header: [...], rows: [[...]]}
 
   const account = () => els.account.value;
+  // 从新湘补查时沿用原单的账套与日期。实际扣款日可另选，返回地址只指向本地账簿。
+  const params = new URLSearchParams(location.search);
+  const sourceBook = params.get("book_id"), statement = params.get("xinxiang_id");
+  const fromXinxiang = platform === "yunda" && [sourceBook, statement].every(id => /^[1-9]\d*$/.test(id || "")) &&
+    ["start", "end"].every(key => /^\d{4}-\d{2}-\d{2}$/.test(params.get(key) || ""));
   const activeView = () => $("[data-bill-view][aria-selected=true]").dataset.billView;
   function say(message) { els.status.textContent = message || ""; }
 
@@ -576,14 +581,39 @@
     label: ["费用项目", "结算类型", "费用名称", "二级费用"], business_date: ["业务日期", "结算时间", "发生时间", "交易时间"],
     amount: ["发生金额", "实际金额", "金额", "发生额"],
   };
-  function mappedLines(rows, accountId, fields) {
-    const selected = Object.values(fields).map(field => field.value);
+  // The Yunda trade detail can have two unsigned columns instead of a signed net.
+  const splitAmount = "__yunda_income_minus_expense__";
+  function yundaAmounts(columns) {
+    if (platform !== "yunda" || columns.some(col => col.field === splitAmount)) return null;
+    const pair = ["金额/收入", "金额/支出"].map(title => columns.filter(col => col.title === title));
+    if (pair.some(matches => matches.length !== 1)) return null;
+    const keys = pair.map(([col]) => col.field);
+    return keys[0] && keys[1] && keys[0] !== keys[1] ? keys : null;
+  }
+  function yundaNet(row, keys, index) {
+    const values = keys.map(key => row[key]);
+    const populated = values.filter(v => v != null && String(v).trim() !== "");
+    if (!populated.length || populated.some(v => !["number", "string"].includes(typeof v) ||
+        !/^\d{1,15}(?:\.\d{1,4})?$/.test(String(v).trim()))) {
+      throw new Error(`第 ${index + 1} 条收入或支出缺失、带负号或金额无效，请核对韵达明细。`);
+    }
+    const scale = scaleOf(populated);
+    const [income, expense] = values.map(v => v == null || String(v).trim() === "" ? null : toUnits(v, scale));
+    if (income && expense) throw new Error(`第 ${index + 1} 条同时有收入和支出，请先核对资金方向。`);
+    return fromUnits(expense ? -expense : income ?? expense, scale);
+  }
+  function mappedLines(rows, accountId, fields, pair) {
+    const selected = Object.values(fields).flatMap(field => pair && field.value === splitAmount ? pair : [field.value]);
     if (selected.includes("")) throw new Error("请逐项选择对应的平台字段。");
     if (new Set(selected).size !== selected.length) throw new Error("同一列不能对应多项字段。");
     const keys = new Set();
     return rows.map((raw, index) => {
       const item = {provider: platform, account: accountId, raw};
       for (const [key, select] of Object.entries(fields)) {
+        if (key === "amount" && pair && select.value === splitAmount) {
+          item.amount = yundaNet(raw, pair, index);
+          continue;
+        }
         const value = raw[select.value];
         if (!["number", "string"].includes(typeof value) || !String(value).trim())
           throw new Error(`第 ${index + 1} 条缺少${mappings[key][0]}，请核对来源列。`);
@@ -625,14 +655,19 @@
       field.append(select); grid.append(field); return select;
     };
     const book = pick("book", "归集账套"), fields = {};
+    const pair = yundaAmounts(columns);
     for (const [key, labels] of Object.entries(mappings)) {
       const select = pick(key, labels[0]);
       const matches = columns.filter(col => labels.includes(col.title));
+      const split = key === "amount" && pair;
+      if (split) select.add(new Option("收入 − 支出", splitAmount));
       for (const col of columns) {
+        if (split && pair.includes(col.field)) continue;
         const duplicate = columns.some(other => other !== col && other.title === col.title);
         select.add(new Option(duplicate ? `${col.title}（${col.field}）` : col.title, col.field));
       }
-      if (matches.length === 1) select.value = matches[0].field;
+      if (split && !matches.length) select.value = splitAmount;
+      if (!split && matches.length === 1) select.value = matches[0].field;
       fields[key] = select;
     }
     let pending = false, ready = false, finished = false, uuid;
@@ -643,7 +678,9 @@
         if (result !== snapshot || busy || accountId !== account() || start !== els.start.value || end !== els.end.value)
           throw new Error("查询已变更，请关闭后重新查询。");
         if (!book.value) throw new Error("请先选择归集账套。");
-        const lines = mappedLines(rows, accountId, fields);
+        if (fromXinxiang && (book.value !== sourceBook || accountId !== params.get("account_id")))
+          throw new Error("请使用原新湘结账单的账套和韵达业务账号。");
+        const lines = mappedLines(rows, accountId, fields, pair);
         const amount = money(sum(lines.map(item => item.amount)));
         status.textContent = `将归集到「${book.selectedOptions[0].text}」 · ${lines.length} 条，所选流水净额 ${amount} 元。已有相同流水会跳过。`;
         save.disabled = false;
@@ -663,7 +700,10 @@
       const available = payload.data.filter(b => !b.archived && (b.role_code === "admin" || (b.role_code === "accountant" && b.can_assign)));
       if (!available.length) throw new Error("没有可归集的账套，请联系管理员开通业务来源分配权限。");
       for (const b of available) book.add(new Option(b.name, b.id));
-      if (available.length === 1) book.value = String(available[0].id);
+      if (fromXinxiang) {
+        if (!available.some(b => String(b.id) === sourceBook)) throw new Error("没有原新湘结账单所属账套的归集权限。");
+        book.value = sourceBook;
+      } else if (available.length === 1) book.value = String(available[0].id);
       ready = true;
       review();
     } catch (error) { status.textContent = error.message; }
@@ -689,6 +729,11 @@
         const link = document.createElement("a");
         link.className = "primary-btn"; link.textContent = "到开单确认核对";
         link.href = "/modules/finance/orders?book_id=" + encodeURIComponent(target);
+        if (fromXinxiang) {
+          link.textContent = "返回新湘结账单";
+          link.href = "/modules/finance?" + new URLSearchParams({book_id:target, xinxiang_id:statement,
+            period:params.get("end").slice(0, 7)}) + "#imports";
+        }
         save.replaceWith(link); link.focus();
       } catch (error) {
         status.textContent = error.name === "TimeoutError" ? "归集响应超时，请核对开单记录，重试将沿用本次请求编号。" : error.message;
@@ -862,6 +907,18 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
 
+  if (fromXinxiang) {
+    selectView("detail");
+    els.start.value = params.get("start");
+    els.end.value = params.get("end");
+    els.start.dispatchEvent(new Event("boyi:sync"));
+    els.account.value = params.get("account_id");
+    if (!account()) {
+      syncDates();
+      stateBlock("error", "原结账单的韵达业务账号不可用", "请核对账号与查询权限。");
+      return;
+    }
+  }
   syncDates();
   freshQuery(activeView());
 })();

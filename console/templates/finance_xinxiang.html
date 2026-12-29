@@ -4,8 +4,8 @@
 {% block breadcrumb %}新湘对账{% endblock %}
 {% block subtitle %}财务模块 · 韵达寄件与填仓统一结账{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261227-bills">
-<link rel="stylesheet" href="/static/finance_xinxiang.css?v=20261227-bills">
+<link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261229-1">
+<link rel="stylesheet" href="/static/finance_xinxiang.css?v=20261229-1">
 {% endblock %}
 {% block content %}
 <section class="pb xx-bill" data-xinxiang>
@@ -38,13 +38,21 @@
         <button type="button" class="ghost-btn pb-views__export" data-xx-pdf data-format="pdf" disabled><i data-feather="download" aria-hidden="true"></i>导出 PDF</button>
       </div>
     </div>
+    {% if can_manage %}
+    <div class="xx-transfer" data-xx-transfer hidden>
+      <label for="xx-book">做账账套</label>
+      <select id="xx-book" class="review-input" aria-label="做账账套"></select>
+      <button type="button" class="primary-btn" data-xx-import disabled>导入做账</button>
+      <span role="status" data-xx-feedback>导入后核对韵达实扣，确认记账才会生成凭证。</span>
+    </div>
+    {% endif %}
     <p class="pb-state" data-xx-status role="status" hidden></p>
     <div class="pb-strip" data-xx-summary hidden>
-      <div class="pb-strip__cell xx-total"><span>结账金额（元）</span><b data-field="total"></b></div>
+      <div class="pb-strip__cell xx-total"><span>录单试算（元）</span><b data-field="total"></b></div>
       <div class="pb-strip__cell"><span>录单运费（元）</span><b data-field="cost"></b><small>每单录单成本合计</small></div>
-      <div class="pb-strip__cell"><span>件数费（元）</span><b data-field="piece_fee"></b><small><span data-field="pieces"></span> 件 × {{ rates.piece }} 元</small></div>
-      <div class="pb-strip__cell"><span>开单费（元）</span><b data-field="order_fee"></b><small><span data-field="orders"></span> 单 × {{ rates.order }} 元</small></div>
-      <div class="pb-strip__cell"><span>重量费（元）</span><b data-field="weight_fee"></b><small><span data-field="weight"></span> 公斤 × {{ rates.weight }} 元</small></div>
+      <div class="pb-strip__cell"><span>子单成本（元）</span><b data-field="piece_fee"></b><small><span data-field="pieces"></span> 件 × {{ rates.piece }} 元</small></div>
+      <div class="pb-strip__cell"><span>主单成本（元）</span><b data-field="order_fee"></b><small><span data-field="orders"></span> 单 × {{ rates.order }} 元</small></div>
+      <div class="pb-strip__cell"><span>开单提成（元）</span><b data-field="weight_fee"></b><small><span data-field="weight"></span> 公斤 × {{ rates.weight }} 元</small></div>
     </div>
     <div data-xx-warning hidden role="alert"></div>
     <div class="pb-table-wrap pb-table-wrap--scroll" data-scroll-label="新湘对账运单明细" hidden>
@@ -56,8 +64,8 @@
     <div data-xx-message>
       <div class="pb-empty"><b>选择寄件日期后点击“查询”</b><span>所选期间的运单将合并为一张结账单。</span></div>
     </div>
-    <p class="pb-note">按运单编号计单，每单只计一次。各项费用按所选期间汇总，最终结账金额四舍五入到分。到付款仅供核对。</p>
+    <p class="pb-note">本页按录单运费试算，做账以核实的韵达实扣为准。每票计一个主单，每件计一个子单。各项费用按所选期间汇总，最终结账金额四舍五入到分。到付款仅供核对。</p>
   </section>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/finance_xinxiang.js?v=20261227-bills"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_xinxiang.js?v=20261229-1"></script>{% endblock %}

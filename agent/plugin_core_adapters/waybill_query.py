@@ -69,7 +69,7 @@ def prepare_waybill_sources(providers, *, catalog=None, fresh=False, only_accoun
 
 def prepare_shipping_sources(source, account, *, catalog):
     """Expose notes only for accounts selected from this same registry snapshot."""
-    accounts, resolve, available = _prepare_sources([source], catalog=catalog, fresh=True, only_account=account)
+    accounts, resolve, available = _prepare_sources([source], catalog=catalog, fresh=True, only_account=account, finance_shipping=True)
     names = {}
     if account is None:
         for row in available:
@@ -84,7 +84,7 @@ def prepare_shipping_sources(source, account, *, catalog):
     return accounts, resolve, names
 
 
-def _prepare_sources(providers, *, catalog, fresh, only_account):
+def _prepare_sources(providers, *, catalog, fresh, only_account, finance_shipping=False):
     """Bind actual configured accounts before network I/O and credential admission.
 
     With a catalog, Ronghui uses every enabled send-order sync account and each
@@ -131,7 +131,7 @@ def _prepare_sources(providers, *, catalog, fresh, only_account):
                 session.close()
 
         return build_reviewed_provider_source(scope=observe(), descriptor=descriptor, verify_scope=observe,
-                                              own_site_only=own_site_only, fresh=fresh)
+                                              own_site_only=own_site_only, fresh=fresh, finance_shipping=finance_shipping)
 
     def resolve(provider):
         if provider in failures or provider not in bindings:
@@ -307,7 +307,8 @@ def _stored_scope_rows(scope: WaybillSourceScope, day: date) -> dict[str, dict[s
 
 def build_reviewed_provider_source(*, scope: WaybillSourceScope, descriptor: Mapping[str, Any],
                                    verify_scope: Callable[[], WaybillSourceScope],
-                                   own_site_only: bool = False, fresh: bool = False) -> WaybillQuerySource:
+                                   own_site_only: bool = False, fresh: bool = False,
+                                   finance_shipping: bool = False) -> WaybillQuerySource:
     """Use the actual reviewed list protocols after fresh scope verification.
 
     The callback checks source ownership and permission coverage, not merely an
@@ -345,12 +346,28 @@ def build_reviewed_provider_source(*, scope: WaybillSourceScope, descriptor: Map
             special, _special_total = yunda.collect_special_line_rows(session, {}, target_date=day, page_size=100, max_pages=100)
             merged = yunda._merge_rows_by_waybill(yunda._with_source(send, yunda.SOURCE_SEND_WAYBILL),
                                                   yunda._with_source(special, yunda.SOURCE_SPECIAL_LINE))
+            if finance_shipping:
+                from agent.xinxiang_reconciliation import finance_routes
+                if (_send_total, _special_total) != (len(send), len(special)):
+                    raise ValueError("WAYBILL_SOURCE_INCOMPLETE")
+                routes = finance_routes(session, day, send, special)
+                merged = [r for r in merged if routes[str(r["Logistics_Id"]).strip()] == "ordinary"]
             # A fresh issue check must not compare against a previously published contact.
             known = {} if fresh else _stored_scope_rows(scope, day)
             normalized = yunda.enrich_records(session, merged, {}, target_date=day, known=known)
             records = _console_waybill_records(normalized, target_date=day)
         if len(records) != len(normalized):
             raise ValueError("WAYBILL_SOURCE_NORMALIZATION_LOST_ROWS")
+        if finance_shipping and scope.source == "yunda":
+            # No addresses, contacts or prices are needed for the skipped tickets.
+            for record in records:
+                if routes.get(record["waybill_no"]) != "ordinary":
+                    raise ValueError("WAYBILL_SOURCE_NORMALIZATION_MISMATCH")
+                record["finance_route"] = "ordinary"
+            records.extend({"waybill_no": number, "open_date": day.isoformat(), "finance_route": route}
+                           for number, route in sorted(routes.items()) if route != "ordinary")
+            if len(records) != len(routes):
+                raise ValueError("WAYBILL_SOURCE_ROUTING_INCOMPLETE")
         if verify_scope() != scope:
             raise ValueError("WAYBILL_SOURCE_SCOPE_CHANGED")
         return [{**row, "source_record_id": row["waybill_no"]} for row in records], len(records)

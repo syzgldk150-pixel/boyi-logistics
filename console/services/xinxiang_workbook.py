@@ -133,3 +133,54 @@ def build_xinxiang_workbook(statement: dict) -> bytes:
     output = BytesIO()
     book.save(output)
     return output.getvalue()
+
+
+def read_xinxiang_workbook(content):
+    """Only accept the complete, literal-value workbook emitted by this page."""
+    from zipfile import ZipFile
+
+    from openpyxl import load_workbook
+
+    from shared.finance.business import require
+    from shared.finance.errors import FinanceValidationError
+    from shared.xinxiang_reconciliation import build_statement, parse_number
+
+    book = None
+    try:
+        with ZipFile(BytesIO(content)) as z:
+            require(len(z.filelist) < 500 and sum(x.file_size for x in z.filelist) <= 32 * 1024**2,
+                    "工作簿过大，请分期导入。")
+        book = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
+        require(book.sheetnames == ["新湘对账"], "请使用新湘对账导出的原始 Excel 结账单。")
+        sheet = book.active
+        require(sheet.max_column == len(COLUMNS) and 6 <= (sheet.max_row or 0) <= 20005,
+                "结账单列数不符或明细不在 1 至 20000 票范围内。")
+        values = []
+        for index, cells in enumerate(sheet.iter_rows(), 1):
+            require(not any(c.data_type in ("f", "e") for c in cells), f"第 {index} 行包含公式或错误值，请使用原表。")
+            values.append(tuple(c.value for c in cells))
+        require(len(values) == sheet.max_row and values[0][0] == "新湘对账  ·  韵达寄件结账单"
+                and values[3] == COLUMNS, "标题或列名不符，请使用原始结账单。")
+        period = re.fullmatch(r"寄件日期\s+(\d{4}-\d\d-\d\d) 至 (\d{4}-\d\d-\d\d)", str(values[0][8]))
+        require(period, "无法识别新湘结账单的寄件日期。")
+        rows = []
+        for i, row in enumerate(values[4:-1], 5):
+            require(isinstance(row[0], str) and row[0].strip(), f"第 {i} 行运单编号必须为完整文本，请核对前导零。")
+            rows.append(dict(zip(COLUMNS, row)))
+        bill = build_statement(rows, start=period[1], end=period[2])
+        require(not bill["errors"], " ".join(bill["errors"][:3]))
+        require(bill["status"] == "ready" and len(rows) == len(bill["rows"]), "运单号重复或取件员不属于新湘。")
+        summary = bill["summary"]
+        require(values[-1][0] == f"合计  ·  {len(rows)} 单", "结账单合计票数不符。")
+        checks = [(values[2][i * 3], key) for i, key in enumerate(("cost", "piece_fee", "order_fee", "weight_fee", "total"))]
+        checks.extend(zip(values[-1][8:11], ("pieces", "weight", "cost")))
+        require(all(parse_number(str(value), "汇总") == Decimal(str(summary[k])) for value, k in checks),
+                "结账单合计与明细不符，请复核录单运费、件数、重量和费用。")
+        return bill
+    except FinanceValidationError:
+        raise
+    except Exception as exc:
+        raise FinanceValidationError("无法解析新湘结账单，请使用未修改的原始 .xlsx 文件。") from exc
+    finally:
+        if book:
+            book.close()

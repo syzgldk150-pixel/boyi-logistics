@@ -366,6 +366,64 @@ def test_range_capture_resumes_only_failed_account_day(workbench):
     assert row["own_no"] == code and len(row["raw"]["parcels"]) == 2 and row["revenue"] is None
 
 
+def test_yunda_capture_separates_xinxiang_before_statement(workbench):
+    w, day = workbench, MONTH + "-13"
+    names = {"YD-A": "混合寄件", "YD-B": "新湘寄件"}
+    numbers = [str(123450000000000000 + i) for i in range(5)]
+    groups = {"YD-A": ["ordinary", "xinxiang", "pending"], "YD-B": ["xinxiang", "xinxiang"]}
+
+    def read(method, path, **kwargs):
+        assert method == "POST" and path.endswith("/finance-shipping-day")
+        params = kwargs["payload"]["params"]
+        assert params["source"] == "yunda"
+        if "day" not in params:
+            return {"ok": True, "data": dict(source="yunda", accounts=list(names), account_names=names)}
+        assert params["day"] == day
+        account = params["account"]
+        start = 0 if account == "YD-A" else 3
+        rows = [
+            dict(waybill_no=numbers[i], finance_route=route, sender_name="示例寄件人", quantity_lines="1")
+            for i, route in enumerate(groups[account], start)
+        ]
+        return {"ok": True, "data": dict(params, captured_at="2026-02-14T00:00:00+00:00",
+                                           complete=True, count=len(rows), rows=rows)}
+
+    w.app._agent_request = read
+    save(w.repo.manage_book, dict(action="update", id=w.repo.book_id, revision=1, company="示例物流", name="寄件演示账套"))
+    w.visit("/orders")
+    page = w.page
+    page.get_by_text("拉取寄件", exact=True).click()
+    dialog = page.get_by_role("dialog", name="按范围拉取寄件")
+    for label in ("开单起日", "开单止日"):
+        dialog.get_by_label(label, exact=True).fill(day)
+    dialog.get_by_role("checkbox", name="韵达", exact=True).check()
+    for account, title in names.items():
+        dialog.get_by_role("checkbox", name=f"韵达 {title} · {account}", exact=True).check()
+    dialog.get_by_text("开始归集", exact=True).click()
+    page.locator(".bf-confirm [data-bf-ok]").click()
+    dialog.get_by_text("查询已结束，请核对清单中的变更和异常。", exact=True).wait_for()
+    dialog.get_by_text("新湘剔除 3 票 · 归属待核实 1 票", exact=False).wait_for()
+    mixed, only = dialog.locator(".fo-results tbody tr").all()
+    assert "读取 3 · 新增 1" in mixed.inner_text() and numbers[2] in mixed.inner_text()
+    assert "取件员缺失或归属冲突" in mixed.inner_text()
+    assert "读取 2 · 新增 0" in only.inner_text() and "新湘剔除 2 · 归属待核实 0" in only.inner_text()
+    shot(page, "xx-capture")
+    page.set_viewport_size({"width": 320, "height": 720})
+    results = dialog.locator(".fo-results .finance-book-wrap")
+    results.scroll_into_view_if_needed()
+    assert results.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert mixed.locator("td").last.bounding_box()["width"] > 200
+    shot(page, "xx-capture-mobile")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    dialog.get_by_text("查看开单表", exact=True).click()
+    table = page.locator(".finance-order-grid")
+    table.get_by_text(numbers[0], exact=False).first.wait_for()
+    visible = table.inner_text()
+    assert all(n not in visible for n in numbers[1:])
+    assert [r["own_no"] for r in w.repo.daily_orders(MONTH)] == numbers[:1]
+    assert not w.repo.list_vouchers(month=MONTH) and not w.repo.xinxiang_list(MONTH)["items"]
+
+
 def test_preview_and_submit_501_source_rows(workbench):
     from decimal import Decimal
 
@@ -482,3 +540,124 @@ def test_lost_upload_reply_retries_only_once_and_keeps_failed_file_separate(work
     desk.get_by_text("随凭证保存", exact=True).click()
     page.get_by_text("待保存 2 份 · 2 页", exact=True).wait_for()
     assert not w.repo.list_vouchers(month=MONTH)
+
+
+def test_xinxiang_transfer_excel_and_human_posting(workbench, monkeypatch):
+    from console.tests import test_finance_xinxiang_browser as origin
+    from console.services import finance_xinxiang
+    from console.services.xinxiang_workbook import build_xinxiang_workbook
+    from shared import xinxiang_reconciliation as rules
+    from tests.test_finance_xinxiang_mysql import fee
+
+    w = workbench
+    day, code = origin.DAY, "000012340000000123"
+    account = "yunda_default"
+    page = w.page
+    monkeypatch.setattr(rules, "PICKERS", origin.PICKERS)
+    monkeypatch.setattr(finance_xinxiang, "PICKERS", origin.PICKERS)
+    w.app._receipt_attachment_context = lambda: {"_console_principal": {"actor_id": "7"}}
+    w.app.settings = SimpleNamespace(app_title="测试", agent_timeout_seconds=2)
+    rows = [{"发件日期": day, "运单编号": code, "件数": 3, "结算重量": "20", "录单运费": "100",
+             "取件员": origin.PICKERS[0]}]
+    doc = rules.build_statement(rows, start=day, end=day)
+    w.app._agent_request = lambda *a, **kw: {"ok": True, "data": {
+        "date": day, "account_id": account, "rows": rows, "errors": [],
+    }}
+    save(w.repo.manage_book, dict(action="update", id=w.repo.book_id, revision=1, company="示例物流", name="演示账套"))
+    save(w.repo.create_party, {"name": "新湘", "party_type": "customer"})
+    save(w.repo.create_account, {"code": "112399", "name": "面单预付"})
+    save(w.repo.create_account, {"code": "500199", "name": "开单提成"})
+    page.route("**/modules/finance/xinxiang", lambda route: route.fulfill(content_type="text/html",
+                                                                           body=origin._render(can_manage=True)))
+    page.goto(w.base + origin.URL)
+    page.locator("[data-xx-query]").click()
+    page.locator("[data-xx-transfer]").wait_for()
+    page.locator("#xx-book").select_option(str(w.repo.book_id))
+    shot(page, "xx-source")
+    page.set_viewport_size({"width": 320, "height": 720})
+    shot(page, "xx-source-320")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.locator("[data-xx-import]").click()
+    page.wait_for_url("**/modules/finance?**#imports")
+    panel = page.locator("[data-panel=imports]")
+    panel.get_by_text("未匹配实扣", exact=False).first.wait_for()
+    assert panel.get_by_role("button", name="预览凭证").count() == 0
+    shot(page, "xx-missing")
+    # Use the existing Yunda page, its actual charge endpoint and split income/expense columns.
+    from console.tests import test_finance_platform_bills_browser as platform
+
+    detail = platform.yunda_split_detail(code, day, [("", "100"), ("0", "6.00"), ("1.00", "")])
+    page.route("**/modules/finance/yunda-bills?*",
+               lambda route: route.fulfill(content_type="text/html", body=platform._render("yunda")))
+    page.route("**/finance/platform-bills/yunda?*", lambda route: route.fulfill(json={
+        "ok": "action=detail" in route.request.url, "data": {**detail, "account_id": account},
+        "message": "本测试仅提供交易明细",
+    }))
+    original_id = panel.get_by_label("结账期间").input_value()
+    panel.get_by_role("button", name="去韵达归集流水").click()
+    page.click("[data-bill-save]")
+    assert page.input_value("[data-bill-start]") == page.input_value("[data-bill-end]") == day
+    page.locator(".pb-collect [role=status]").filter(has_text="-105.00").wait_for()
+    assert page.input_value("[data-bill-map=book]") == str(w.repo.book_id)
+    shot(page, "xx-yunda")
+    page.click("[data-bill-commit]")
+    page.get_by_role("link", name="返回新湘结账单").click()
+    page.wait_for_url("**/modules/finance?**#imports")
+    assert w.requests.count(("POST", "/finance/business/charges")) == 1
+    assert panel.get_by_label("结账期间").input_value() == original_id
+    panel.locator(".xx-ledger-amount").get_by_text("108.60 元", exact=True).wait_for()
+    assert panel.get_by_text("5.00", exact=True).count() == 1
+    assert not panel.get_by_label("面单对应科目").input_value()
+    panel.get_by_label("面单对应科目").select_option("112399")
+    panel.get_by_label("提成收入科目").select_option("500199")
+    panel.get_by_role("checkbox", name="已核对本次", exact=False).check()
+    for width, height in [(1440, 900), (390, 844), (320, 720), (667, 375), (720, 450)]:
+        page.set_viewport_size({"width": width, "height": height})
+        shot(page, f"xx-review-{width}")
+        if width < 768 and (folder := os.getenv("BOYI_BOOK_SHOTS")):
+            panel.locator(".xx-ledger-amount").evaluate(
+                "el => scrollBy({top: el.getBoundingClientRect().top - 82, behavior: 'instant'})")
+            page.screenshot(animations="disabled", path=Path(folder) / f"xx-amount-{width}.png")
+            page.evaluate("scrollTo({top: 0, behavior: 'instant'})")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    preview = panel.get_by_role("button", name="预览凭证")
+    preview.click()
+    dialog = page.get_by_role("dialog", name="新湘结账单 · 凭证预览")
+    dialog.wait_for()
+    shot(page, "xx-preview")
+    dialog.get_by_role("button", name="取消", exact=True).click()
+    assert not w.repo.list_vouchers(month=day[:7])
+    page.set_viewport_size({"width": 390, "height": 844})
+    preview.click()
+    dialog.wait_for()
+    shot(page, "xx-preview-phone")
+    dialog.get_by_role("button", name="确认记账").click()
+    panel.get_by_text("已全部入账", exact=False).wait_for()
+    page.set_viewport_size({"width": 1440, "height": 900})
+    panel.get_by_role("button", name="Excel 补录").click()
+    excel = page.get_by_role("dialog", name="Excel 补录新湘结账单")
+    excel.locator('input[type="file"]').set_input_files({
+        "name": "测试结账单.xlsx", "mimeType": finance_xinxiang._XLSX, "buffer": build_xinxiang_workbook(doc),
+    })
+    shot(page, "xx-excel")
+    excel.get_by_role("button", name="核对并导入").click()
+    page.locator(".bf-confirm [data-bf-ok]").click()
+    excel.wait_for(state="detached")
+    panel.get_by_text("已全部入账", exact=False).wait_for()
+    assert len(w.repo.xinxiang_list(day[:7])["items"]) == 1
+    (voucher,) = w.repo.list_vouchers(month=day[:7])
+    lines = w.repo.get_voucher(voucher["id"])["lines"]
+    assert [line["account_code"] for line in lines] == ["112201", "112301", "112399", "112399", "500199"]
+    panel.get_by_text("整张凭证应收 108.60 元", exact=False).wait_for()
+    shot(page, "xx-posted")
+    panel.get_by_label("业务来源").select_option("history")
+    panel.get_by_role("button", name="结账单 #", exact=False).click()
+    panel.get_by_text("已全部入账", exact=False).wait_for()
+    fee(w.repo, code, "2", account=account, business_date=day)
+    panel.get_by_role("button", name="刷新实扣").click()
+    panel.locator(".xx-ledger-amount").get_by_text("-2.00 元", exact=True).first.wait_for()
+    assert panel.get_by_label("提成收入科目").count() == 0
+    shot(page, "xx-refund")
+    panel.get_by_role("button", name=voucher["voucher_no"]).click()
+    page.locator("dialog[open]").first.wait_for()
+    assert w.requests.count(("POST", "/finance/imports/commit")) == 1

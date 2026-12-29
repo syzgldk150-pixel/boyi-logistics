@@ -8,7 +8,7 @@ import pytest
 from openpyxl import load_workbook
 
 from console.services.xinxiang_workbook import build_xinxiang_workbook
-from shared.xinxiang_reconciliation import COLUMNS, PICKERS, build_statement, parse_day
+from shared.xinxiang_reconciliation import COLUMNS, PICKERS, build_statement, parse_day, settlement_adjustment
 
 START = "2026-01-31"
 END = "2026-02-01"
@@ -60,6 +60,19 @@ def test_final_rounding_only_and_genuine_zero_values():
     zero = _statement(_shipment(录单运费="0.00", 结算重量=0))
     assert zero["summary"]["weight"] == "0"
     assert zero["summary"]["total"] == "3.00"
+
+
+@pytest.mark.parametrize("gross,billed,freight,delta", [
+    ("13.006", "13.01", "0.005", "0.00"),
+    ("13.021", "13.02", "-0.006", "0.00"),
+    ("13.021", "13.02", "-0.011", "-0.01"),
+    ("13.0049", "13.00", "0.0001", "0.01"),
+    ("108.60", "108.60", "-2.00", "-2.00"),
+])
+def test_adjustment_rounds_original_receivable_before_subtracting_postings(gross, billed, freight, delta):
+    result = settlement_adjustment(Decimal(freight), Decimal(gross), Decimal(billed))
+    assert result["total"] == delta and Decimal(result["cost"]) == Decimal(freight)
+    assert Decimal(result.get("carry", 0)) == Decimal(gross) - Decimal(billed)
 
 
 @pytest.mark.parametrize("field, value", [
@@ -230,3 +243,23 @@ def test_pdf_refuses_empty_partial_and_inconsistent_statements():
     for invalid in (_statement(), _statement(_shipment(), errors=["填仓查询失败"]), changed_total, changed_rows):
         with pytest.raises(ValueError):
             build_xinxiang_pdf(invalid)
+
+
+def test_workbook_round_trip_and_reject_edited_or_unusable_values():
+    from console.services.xinxiang_workbook import read_xinxiang_workbook
+    from shared.finance import FinanceValidationError
+
+    bill = _statement(_shipment("000000000000000123"), _shipment("00999", 件数="0", 结算重量="0", 录单运费="0"))
+    raw = build_xinxiang_workbook(bill)
+    assert read_xinxiang_workbook(raw) == bill
+    for key, value in (("A5", 123), ("A5", "00999"), ("K5", "=1+1"), ("J5", "1"), ("O5", "其他"),
+                       ("I7", 5), ("A7", "合计  ·  6 单"), ("M3", 1), ("O4", "未知列"), ("I1", "无日期")):
+        wb = load_workbook(BytesIO(raw))
+        wb.active[key] = value
+        updated = BytesIO()
+        wb.save(updated)
+        wb.close()
+        with pytest.raises(FinanceValidationError):
+            read_xinxiang_workbook(updated.getvalue())
+    with pytest.raises(FinanceValidationError):
+        read_xinxiang_workbook(b"not an excel workbook")

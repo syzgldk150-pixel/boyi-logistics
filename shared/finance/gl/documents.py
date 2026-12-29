@@ -86,7 +86,8 @@ def _evidence(c, links, wanted):
     """One read per kind. List queries never transfer the original base64 images."""
     rows = {}
     for group, kinds in (("cash", ("cash",)), ("delivery", ("delivery", "delivery_clear")),
-                         ("adjustment", ("adjustment",)), ("pickup", ("pickup", "pickup_cost"))):
+                         ("adjustment", ("adjustment",)), ("pickup", ("pickup", "pickup_cost")),
+                         ("xinxiang", ("xinxiang",))):
         ids = sorted({link["source_id"] for link in links if link["kind"] in kinds
                       and (not wanted or wanted == f"source-{link['id']}")})
         if not ids:
@@ -98,6 +99,14 @@ def _evidence(c, links, wanted):
             field = f"IF({has_image},{photo},NULL)" if wanted else f"({has_image} AND LENGTH({photo})>0)"
             c.execute(f"SELECT id,revision,{field} attachment FROM finance_cash_registrations "
                       f"WHERE returned='' AND id IN ({marks})", tuple(ids))
+        elif group == "xinxiang":
+            c.execute(
+                "SELECT p.id,p.voucher_id,p.statement_id,x.date_from,x.date_to,"
+                "JSON_UNQUOTE(JSON_EXTRACT(p.snapshot,'$.mode')) AS mode,"
+                "JSON_EXTRACT(p.snapshot,'$.total') AS amounts "
+                "FROM finance_xinxiang_postings p JOIN finance_xinxiang_statements x "
+                f"ON x.book_id=p.book_id AND x.id=p.statement_id WHERE p.id IN ({marks})", tuple(ids),
+            )
         elif group == "pickup":
             c.execute(f"SELECT id,revision,attachment FROM finance_driver_pickup_payments WHERE id IN ({marks})", tuple(ids))
         else:
@@ -221,6 +230,14 @@ def _sources(c, vid, lines, *, voucher_type, allow_lines, wanted=None):
                 append(key, "出纳登记凭据", row["attachment"])
             else:
                 append(key, "出纳登记凭据", issue="来源已变更，请核对。")
+        elif kind == "xinxiang":
+            if row and row["voucher_id"] == vid:
+                totals = _decode(row["amounts"])
+                name = "应收调整" if row["mode"] == "delta" else "应收"
+                append(key, f"新湘结账单 #{row['statement_id']}",
+                       text=f"{row['date_from']} 至 {row['date_to']} · 本次 {totals['orders']} 票 · {name} {totals['total']} 元")
+            else:
+                append(key, "新湘结账单", issue="来源与凭证不符，请核对导入记录。")
         elif kind in ("delivery", "delivery_clear", "adjustment"):
             if row and row["attachment"]:
                 append(key, "司机补差凭据" if kind == "adjustment" else "司机付款凭据", row["attachment"],

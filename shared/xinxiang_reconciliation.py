@@ -7,7 +7,7 @@ from datetime import date
 from decimal import Decimal, Inexact, localcontext
 import re
 
-from shared.finance.money import format_money, to_decimal
+from shared.finance.money import format_money, quantize_money, to_decimal
 
 PICKERS = ("罗君", "阳爱芳")
 COLUMNS = (
@@ -61,18 +61,23 @@ def _normalize(row: dict[str, str], start: date, end: date) -> None:
         row[key] = _decimal_text(number, money=key in ("录单运费", "到付款"))
 
 
-def _summary(rows: list[dict[str, str]]) -> dict:
+def settlement_totals(
+    rows: list[dict[str, str]], *, freight: Decimal | None = None, rates=None, carry: Decimal = Decimal(0)
+) -> dict:
+    """同一份费率和汇总口径。原站预览用录单价，做账时须明确提供已核实的实扣。"""
+    prices = RATES if rates is None else rates
     # 中间值不按日、不按单、不按费用项目舍入。
     with localcontext() as ctx:
         ctx.prec = 50
         ctx.traps[Inexact] = True
         pieces = sum(int(row["件数"]) for row in rows)
         weight = sum(Decimal(row["结算重量"]) for row in rows)
-        cost = sum(Decimal(row["录单运费"]) for row in rows)
-        piece_fee = pieces * RATES["piece"]
-        order_fee = len(rows) * RATES["order"]
-        weight_fee = weight * RATES["weight"]
-        total = cost + piece_fee + order_fee + weight_fee
+        cost = sum(Decimal(row["录单运费"]) for row in rows) if freight is None else freight
+        piece_fee = pieces * prices["piece"]
+        order_fee = len(rows) * prices["order"]
+        weight_fee = weight * prices["weight"]
+        # 同一张结账单分批核实时，带上已制证部分未舍入合计与实记金额的差额。
+        total = cost + piece_fee + order_fee + weight_fee + carry
         ctx.traps[Inexact] = False
         return {
             "orders": len(rows),
@@ -82,7 +87,21 @@ def _summary(rows: list[dict[str, str]]) -> dict:
             "piece_fee": _decimal_text(piece_fee, money=True),
             "order_fee": _decimal_text(order_fee, money=True),
             "weight_fee": _decimal_text(weight_fee, money=True),
+            **({"carry": _decimal_text(carry, money=True)} if carry else {}),
             "total": format_money(total),
+        }
+
+
+def settlement_adjustment(freight: Decimal, previous: Decimal, billed: Decimal) -> dict:
+    """先对原结账期累计应收舍入到分，再减已入账额，避免补退费重复舍入。"""
+    with localcontext() as ctx:
+        ctx.prec = 50
+        carry = previous - billed
+        change = quantize_money(previous + freight) - billed
+        return {
+            "cost": _decimal_text(freight, money=True),
+            **({"carry": _decimal_text(carry, money=True)} if carry else {}),
+            "total": format_money(change),
         }
 
 
@@ -129,7 +148,7 @@ def build_statement(
     summary = None
     if details and not issues:
         try:
-            summary = _summary(details)
+            summary = settlement_totals(details)
         except (ArithmeticError, ValueError):
             issues.append("计费数据超出可精确计算的范围，请核对原始运单。")
     return {

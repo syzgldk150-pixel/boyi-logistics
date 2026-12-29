@@ -155,6 +155,9 @@ def match(c, data, actor):
     require(own["dispatch_status"] in ("pending", "confirmed") and not own["issue"], "该自有单不可绑定。")
     require(own["open_date"] == other["open_date"] or data.get("confirm_date") is True, "两单日期不同，请先确认。")
     require(other["provider_account"] and other["downstream"], "平台账号或运单号缺失。")
+    if other["channel"] == "yunda":
+        from shared.finance.yunda_routes import require_ordinary
+        require_ordinary(c, [f"yunda:{other['provider_account']}:{other['downstream']}"])
     require(not source_differences(c, [own["id"], other["id"]], lock=True), "原单已变化。")
     require("cost" not in posted(c, own["id"]), "已入账成本需先核实和更正。")
     check_unused(c, other)
@@ -222,6 +225,7 @@ def confirm_charge_set(c, row, data):
         len(chosen_ids) == len(ids) == len(chosen) and all(v["selected_order"] in (None, row["id"]) for v in chosen),
         "费用重复、已被使用或无法匹配。",
     )
+    require(not any(v["xinxiang_posting_id"] for v in chosen), "新湘已使用的流水不能再记普通运输成本。")
     if chosen and row["channel"] == "ronghui" and row["provider_account"] == "ronghui_daxiang_s":
         refs = tuple(v["line_key"] for v in chosen)
         marks = ",".join(["%s"] * len(refs))

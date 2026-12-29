@@ -256,6 +256,8 @@ class PostingMixin:
         if voucher["ref_type"] == "import":
             from shared.finance.driver_finance import guard_driver_reversal
             from shared.finance.order_posting import guard_adjustment_reversal
+            from shared.finance.xinxiang_posting import release as release_xinxiang
+            release_xinxiang(cursor, voucher_id)
             guard_driver_reversal(cursor, self.book_id, voucher_id)
             guard_adjustment_reversal(cursor, voucher_id)
             cursor.execute(

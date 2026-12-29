@@ -59,7 +59,11 @@ def _collect(resolve, source, day, account):
             "原站单号缺失、重复或身份不明确。",
         )
         seen.add(number)
-        output.append({"waybill_no": number, **{k: row[k] for k in _FIELDS if k in row}})
+        item = {"waybill_no": number, **{k: row[k] for k in _FIELDS if k in row}}
+        if source == "yunda":
+            _require(row.get("finance_route") in ("ordinary", "xinxiang", "pending"), "韵达取件员归属未核实。")
+            item["finance_route"] = row["finance_route"]
+        output.append(item)
     return {
         "source": source,
         "account": account,

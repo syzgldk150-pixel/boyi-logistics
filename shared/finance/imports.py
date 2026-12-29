@@ -14,6 +14,8 @@ from shared.finance.gl.vouchers import parse_voucher
 from shared.finance.order_posting import delta_candidate, selection_key
 from shared.finance.settlement import validate_receipt_accounts
 from shared.finance.models import month_bounds, parse_month, parse_date
+from shared.finance import xinxiang_posting
+from shared.finance.yunda_routes import require_ordinary
 
 KINDS = {
     "revenue": "开单收入",
@@ -23,6 +25,7 @@ KINDS = {
     "cash": "出纳流水",
     **DRIVER_KINDS,
     "platform": "平台资金结算",
+    "xinxiang": "新湘结账单",
 }
 
 
@@ -258,7 +261,10 @@ class ImportMixin:
         def read(c):
             c.execute(
                 "SELECT s.kind,s.source_id,s.line_no,s.amount,s.active,v.id,v.voucher_no,v.posting_date,v.status,v.reviewed_at"
+                ",p.statement_id AS xinxiang_id,x.date_to AS xinxiang_end"
                 " FROM finance_voucher_sources s JOIN finance_vouchers v ON s.voucher_id=v.id AND s.book_id=v.book_id"
+                " LEFT JOIN finance_xinxiang_postings p ON s.kind='xinxiang' AND s.source_id=p.id AND s.book_id=p.book_id"
+                " LEFT JOIN finance_xinxiang_statements x ON x.id=p.statement_id AND x.book_id=p.book_id"
                 " WHERE s.book_id=%s AND v.posting_date BETWEEN %s AND %s ORDER BY v.id DESC,s.line_no",
                 (self.book_id, start, end),
             )
@@ -268,7 +274,7 @@ class ImportMixin:
 
     def _candidate(self, c, kind, item):
         key = positive(item["id"])
-        if active(c, kind, key):
+        if kind != "xinxiang" and active(c, kind, key):
             raise FinanceError("SOURCE_POSTED", "来源已经入账，请核对凭证。")
         if kind == "cash":
             c.execute("SELECT * FROM finance_cash_registrations WHERE id=%s FOR UPDATE", (key,))
@@ -288,6 +294,8 @@ class ImportMixin:
             if row["statement_id"]:
                 self._locked_sides(c, row["account_code"], [row["statement_id"]], [])
             row["entry"] = e
+        elif kind == "xinxiang":
+            row, voucher = xinxiang_posting.candidate(self, c, item)
         elif kind in ("revenue_delta", "cost_delta"):
             row, original_options = delta_candidate(c, kind, key)
             voucher = pair(c, row, original_options, kind)
@@ -308,6 +316,8 @@ class ImportMixin:
             voucher=pair(c,row,item,kind)
         else:
             row = owned(c, key, self.book_id)
+            if row["channel"] == "yunda":
+                require_ordinary(c, [f"yunda:{row['provider_account']}:{row['downstream']}"])
             require(not source_differences(c, [key], lock=True), "原始运单已变更，请重新核对。")
             require(row["dispatch_status"] == "confirmed", "请先核对发货。")
             require(not row["source_alert"], "请先核实平台原单变更。")
@@ -337,6 +347,8 @@ class ImportMixin:
             and len({positive(x["id"]) for x in items}) == len(items),
             "来源重复或缺失。",
         )
+        if kind == "xinxiang":
+            require(len(items) == 1, "请逐张核对新湘结账单。")
         if kind == "revenue":
             validate_receipt_accounts(c, {positive(item["id"]):item.get("debit") for item in items})
         group = data.get("group_by") or ("day" if data.get("merge") else "individual")
@@ -402,11 +414,16 @@ class ImportMixin:
             )
             source_line = 1
             for row in part["rows"]:
-                bind_driver_source(c,kind,row["id"])
+                if kind == "xinxiang":
+                    # Multiple confirmed adjustments may share one immutable statement.
+                    source_id, revision = xinxiang_posting.bind(c, row, vid), 1
+                else:
+                    source_id, revision = row["id"], row["revision"]
+                    bind_driver_source(c, kind, source_id)
                 c.execute(
                     "INSERT INTO finance_voucher_sources(book_id,voucher_id,line_no,kind,source_id,amount,source_revision)"
                     " VALUES(%s,%s,%s,%s,%s,%s,%s)",
-                    (self.book_id, vid, source_line, kind, row["id"], row.get("signed_delta",row["amount"]), row["revision"]),
+                    (self.book_id, vid, source_line, kind, source_id, row.get("signed_delta",row["amount"]), revision),
                 )
                 source_line += len(row.get("allocated") or [None]) + 1
                 if kind == "cash" and len(part["rows"]) == 1:

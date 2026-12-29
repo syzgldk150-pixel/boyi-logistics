@@ -440,3 +440,53 @@
   .finance-ledger [data-panel=cash] > .finance-toolbar .finance-field:has([data-cash-start]),
   .finance-ledger [data-panel=bank] > .finance-toolbar .finance-field:has([data-bank-start]) { grid-template-columns: minmax(0,1fr); }
 }
+
+/* 新湘整期复核与凭证预览 */
+.finance-ledger .xx-ledger { min-width: 0; grid-template-columns: minmax(0,1fr); }
+.finance-ledger .xx-ledger > .finance-stack { grid-template-columns: minmax(0,1fr); }
+.finance-ledger .xx-ledger .finance-import-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,208px),1fr)); }
+.finance-ledger .xx-ledger .finance-import-options :is(select,input) { width: 100%; }
+.finance-ledger .xx-ledger .finance-toolbar { min-width: 0; flex-wrap: wrap; }
+.finance-ledger .xx-ledger .xx-ledger-amount { grid-template-columns: repeat(auto-fit,minmax(min(100%,140px),1fr)); }
+.finance-ledger .xx-ledger-amount > div:first-child dt + dd { font-weight: 600; }
+.finance-ledger .xx-ledger .finance-check { display: flex; gap: 6px; align-items: center; }
+@media (max-width: 767px) {
+  .finance-ledger .finance-panel .finance-source-switch.xx-source-bar { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .finance-ledger .xx-source-bar > label { grid-column: 1/-1; }
+  .finance-ledger .xx-source-bar .ghost-btn { min-width: 0; white-space: normal; }
+  .finance-ledger .xx-ledger .xx-ledger-amount { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .finance-ledger .xx-ledger-amount > div:last-child:nth-child(odd) { grid-column: 1/-1; }
+  .finance-ledger .xx-ledger .finance-import-options { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .finance-ledger .xx-ledger .finance-import-options .review-input { min-width: 0; }
+  .finance-ledger .xx-ledger .finance-import-options > label:last-of-type { grid-column: 1/-1; }
+  .finance-ledger .xx-ledger .finance-check { min-height: 44px; }
+  .finance-ledger :is(.xx-rows,.xx-preview,.fo-shipping-results) .finance-book-wrap { max-height: none; overflow: visible; }
+  .finance-ledger :is(.xx-rows,.xx-preview,.fo-shipping-results) .finance-book-wrap :is(table,tbody) { display: block; width: 100%; min-width: 0; }
+  .finance-ledger :is(.xx-rows,.xx-preview,.fo-shipping-results) thead { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .finance-ledger :is(.xx-rows,.xx-preview,.fo-shipping-results) tbody tr {
+    display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px 8px;
+    border-bottom: 1px solid var(--line-default); padding: 10px;
+  }
+  .finance-ledger :is(.xx-rows,.xx-preview,.fo-shipping-results) .finance-book-wrap .finance-table tbody tr td:nth-child(n) {
+    position: static; height: auto; padding: 0; min-width: 0; max-width: none; white-space: normal;
+    overflow-wrap: anywhere; overflow: visible; border: 0; background: none;
+  }
+  .finance-ledger :is(.xx-rows,.xx-preview) .finance-table td.num::before {
+    display: block; content: attr(data-label); font-size: var(--fs-caption); color: var(--text-secondary);
+  }
+  .finance-ledger .fo-shipping-results tbody tr { grid-template-columns: minmax(0,1fr) max-content; }
+  .finance-ledger .fo-shipping-results .finance-table td:last-child { grid-column: 1/-1; }
+  .finance-ledger .xx-rows .finance-table td:first-child { grid-column: 1/3; grid-row: 1; }
+  .finance-ledger .xx-rows .finance-table td:nth-child(8) { grid-column: 3; grid-row: 1; text-align: right; }
+  .finance-ledger .xx-rows .finance-table td:nth-child(2) { grid-column: 1; }
+  .finance-ledger .xx-rows .finance-table td:nth-child(2)::after { content: " 件"; }
+  .finance-ledger .xx-rows .finance-table td:nth-child(3) { grid-column: 2/4; text-align: right; }
+  .finance-ledger .xx-rows .finance-table td:nth-child(3)::after { content: " kg"; }
+  .finance-ledger .xx-rows .finance-table td:nth-child(n+7):not(:nth-child(8)) { grid-column: 1/-1; }
+  .finance-ledger .xx-preview .finance-table td:first-child { grid-column: 1/3; }
+  .finance-ledger .xx-preview .finance-table td:nth-child(2) { text-align: right; }
+  .finance-ledger .xx-preview .finance-table td:nth-child(3) { align-self: end; }
+}
+@media (max-width: 360px) {
+  .finance-ledger .xx-ledger .finance-import-options { grid-template-columns: minmax(0,1fr); }
+}

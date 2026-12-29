@@ -9,6 +9,7 @@ from shared.finance.db import fetchall, fetchone, json_text, request_sha256
 from shared.finance.errors import FinanceError, FinanceValidationError
 from shared.finance.models import month_bounds, parse_amount, parse_date, parse_month
 from shared.finance.rules.doc_rules import is_cancelled
+from shared.finance.yunda_routes import require_ordinary
 
 PLATFORMS = ("ronghui", "yunda", "best")
 CHANNELS = (*PLATFORMS, "line", "pending")
@@ -153,6 +154,7 @@ def register(c, data, actor, book_id):
     if down and channel in PLATFORMS and account:
         keys.append(f"{channel}:{account}:{down}")
     keys = sorted(set(keys))
+    require_ordinary(c, keys, register=True)
     binds = ",".join(["%s"] * len(keys))
     c.execute(f"SELECT source_key FROM finance_legacy_order_keys WHERE source_key IN ({binds}) LIMIT 1", tuple(keys))
     require(not c.fetchone(), "该来源已有历史记账记录，请先核对原账套。")
@@ -249,6 +251,7 @@ def charge(c, data, batch):
             bool(data.get("inactive")),
         ):
             return {"id": old["id"], "duplicate": True}
+        require(not old["xinxiang_posting_id"], "该流水已在新湘结账单入账，请另录补扣或退款。")
         require(data.get("revision") == old["revision"], "相同流水有变动，请核实后更新。")
         c.execute("SELECT id FROM finance_voucher_sources WHERE kind='platform' AND active_id=%s FOR UPDATE",(old["id"],))
         require(not fetchone(c), "已结算扣款不可覆盖，请另录补费或退款。")

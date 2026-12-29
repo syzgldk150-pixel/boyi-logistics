@@ -10,6 +10,7 @@ from shared.finance.db import fetchall, fetchone, json_text, request_sha256
 from shared.finance.errors import FinanceError
 from shared.finance.models import parse_date
 from shared.finance.rules.doc_rules import is_cancelled
+from shared.finance.yunda_routes import apply_routes
 
 
 def _source_row(source, account, day, row):
@@ -37,6 +38,10 @@ def _source_row(source, account, day, row):
         if value:
             data[name] = value
     data["customer"] = data.get("sender_name", "")[:160]
+    if source == "yunda":
+        route = row.get("finance_route")
+        require(route in ("ordinary", "pending", "xinxiang"), "韵达取件员归属不完整，请重新拉取。")
+        data["finance_route"] = route
     if source == "best":
         parcels = row.get("parcels")
         require(
@@ -231,12 +236,28 @@ def _save(repo, c, data, snapshot, actor, batch, target):
             datetime.fromisoformat(stored["captured_at"]) <= datetime.fromisoformat(snapshot["captured_at"]),
             "已有更新的寄件快照，请刷新查看。",
         )
+    ownership = {}
+    if source == "yunda":
+        ownership = apply_routes(c, {key: item["finance_route"] for key, item in lookup.items()})
     existing, local = _match(c, source, account, day, lookup)
     conflicts, fresh, alerts = [], [], []
-    duplicates = cancelled = 0
+    duplicates = cancelled = xinxiang = 0
+    pending = []
+    routed = set()
     for key, item in lookup.items():
         old = existing.get(key)
-        if key in existing and (not old or old["book_id"] != c.book_id or old["open_date"] != day):
+        route = ownership.get(key, "ordinary")
+        if route != "ordinary":
+            routed.add(key)
+            if route in ("pending", "conflict"):
+                reason = "取件员缺失或归属冲突，请核对普通寄件和填仓后重拉"
+            elif key in existing and (not old or old["dispatch_status"] != "excluded"):
+                reason = "新湘运单已有普通开单记录，请核对原单和凭证"
+            else:
+                xinxiang += 1
+                continue
+            pending.append({"number": item["own_no"], "reason": reason})
+        elif key in existing and (not old or old["book_id"] != c.book_id or old["open_date"] != day):
             conflicts.append(item["own_no"])
         elif old:
             duplicates += 1
@@ -246,6 +267,8 @@ def _save(repo, c, data, snapshot, actor, batch, target):
             fresh.append(item)
     changed = 0
     for key, old in local.items():
+        if key in routed:
+            continue  # 已读回，不能当作原站缺单或覆盖原单资料。
         reason = _compare(c, old, lookup.get(key), actor)
         if reason:
             changed += int(key in lookup)
@@ -253,7 +276,7 @@ def _save(repo, c, data, snapshot, actor, batch, target):
     _insert(c, day, actor, batch, source, account, fresh)
     duplicates -= changed
     require(
-        duplicates >= 0 and duplicates + changed + len(conflicts) + cancelled + len(fresh) == len(lookup),
+        duplicates >= 0 and duplicates + changed + len(conflicts) + cancelled + len(fresh) + xinxiang + len(pending) == len(lookup),
         "请复核归集数量。",
     )
     return {
@@ -268,7 +291,9 @@ def _save(repo, c, data, snapshot, actor, batch, target):
         "cancelled": cancelled,
         "conflicts": conflicts,
         "alerts": alerts,
-        "complete": not (conflicts or alerts),
+        "xinxiang": xinxiang,
+        "pending": pending,
+        "complete": not (conflicts or alerts or pending),
     }
 
 

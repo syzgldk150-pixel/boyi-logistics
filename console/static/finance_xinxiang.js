@@ -15,6 +15,10 @@
   const dateError = $("#xx-date-error");
   const query = $("[data-xx-query]");
   const downloads = root.querySelectorAll(".xx-exports button");
+  const transfer = $("[data-xx-transfer]");
+  const book = $("#xx-book");
+  const stage = $("[data-xx-import]");
+  const hint = $("[data-xx-feedback]");
   const status = $("[data-xx-status]");
   const summary = $("[data-xx-summary]");
   const totalLabel = $(".xx-total > span");
@@ -47,6 +51,7 @@
 
   function disableExports(disabled) {
     for (const button of downloads) button.disabled = disabled;
+    if (stage) stage.disabled = disabled || !book.value;
   }
 
   function clearResult() {
@@ -56,6 +61,11 @@
     warning.replaceChildren();
     table.hidden = summary.hidden = warning.hidden = true;
     disableExports(true);
+    if (transfer) {
+      transfer.hidden = true;
+      book.replaceChildren();
+      feedback.buttonBusy(stage, false);
+    }
     announce("");
   }
 
@@ -73,7 +83,7 @@
   }
 
   function setBusy(active) {
-    totalLabel.textContent = active && !summary.hidden ? "上次结账金额（元）" : "结账金额（元）";
+    totalLabel.textContent = active && !summary.hidden ? "上次结账金额（元）" : "录单试算（元）";
     feedback.buttonBusy(query, active);
     feedback.busy(table, active);
     if (!active) stopLoading?.();
@@ -147,6 +157,7 @@
       }
       summary.hidden = false;
       disableExports(false);
+      if (transfer) prepareBooks(current);
     } else {
       throw new Error(data.errors.join("；") || "账单未能完整返回，请重新查询。");
     }
@@ -156,6 +167,73 @@
     table.hidden = !rows.length;
     table.scrollTop = table.scrollLeft = 0;
     appendRows();
+  }
+
+  async function prepareBooks(job) {
+    transfer.hidden = false;
+    hint.textContent = "正在读取可用账套…";
+    stage.disabled = book.disabled = true;
+    try {
+      const response = await request("/finance/books", {
+        cache: "no-store", signal: AbortSignal.any([job.controller.signal, AbortSignal.timeout(20000)]),
+      });
+      const payload = await response.json();
+      if (current !== job || summary.hidden) return;
+      if (!response.ok || !payload.ok || !Array.isArray(payload.data)) throw new Error("账套读取失败，请重试。");
+      const choices = payload.data.filter(b => !b.archived && (b.role_code === "admin" ||
+        (b.role_code === "accountant" && b.can_assign)));
+      if (!choices.length) {
+        hint.textContent = "当前没有可分配业务的账套，请联系管理员。";
+        return;
+      }
+      book.add(new Option("请选择账套", ""));
+      for (const b of choices) book.add(new Option(b.company === b.name ? b.name : b.company + " · " + b.name, b.id));
+      if (choices.length === 1) book.value = String(choices[0].id);
+      book.disabled = false;
+      stage.disabled = !book.value || query.disabled;
+      hint.textContent = "导入后核对韵达实扣，确认记账才会生成凭证。";
+    } catch {
+      if (current !== job) return;
+      const retry = element("button", "重新读取账套", "ghost-btn");
+      retry.type = "button";
+      retry.onclick = () => prepareBooks(job);
+      hint.replaceChildren("账套读取失败。", retry);
+    }
+  }
+
+  if (stage) {
+    book.onchange = () => { stage.disabled = !book.value || summary.hidden || query.disabled; };
+    stage.onclick = async () => {
+      const job = current, id = book.value;
+      if (!job?.id || !id || stage.disabled || summary.hidden) return;
+      const uuid = crypto.randomUUID();
+      disableExports(true);
+      query.disabled = book.disabled = true;
+      feedback.buttonBusy(stage, true, "导入中…");
+      try {
+        const response = await request("/finance/imports/xinxiang", {
+          method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(90000),
+          headers: {"Content-Type":"application/json", "X-Finance-Book":id, "X-Browser-Request-UUID":uuid},
+          body: JSON.stringify({preview_id:job.id, origin:"system", request_id:uuid}),
+        });
+        const result = await response.json();
+        if (job !== current) return;
+        if (!response.ok || !result.ok || !result.data?.id || result.data.end !== job.end) {
+          throw new Error(result.message || "未能核实导入结果，请在业务数据导入中查看。");
+        }
+        const params = new URLSearchParams({book_id:id, period:job.end.slice(0, 7), xinxiang_id:result.data.id});
+        location.assign("/modules/finance?" + params + "#imports");
+      } catch (error) {
+        if (current === job) hint.textContent = error.name === "TimeoutError" ?
+          "未收到导入结果，请在财务账簿中查看本期新湘结账单。" : error.message;
+      } finally {
+        if (current === job) {
+          feedback.buttonBusy(stage, false);
+          query.disabled = book.disabled = false;
+          disableExports(summary.hidden);
+        }
+      }
+    };
   }
 
   async function get(action, params, job) {
