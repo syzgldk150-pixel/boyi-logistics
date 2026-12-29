@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-27
+updated: 2026-12-29
 ---
 
 # 发布到 ECS
@@ -25,11 +25,13 @@ updated: 2026-12-27
 
 V2 业务插件通过后台独立 ZIP 安装或升级。仅改文档或 Host 源码时不重建业务插件；修改插件算法时按[插件维护入口](../service_v2_plugins/README.md)测试、打包并升级对应实例。核心部署不等于已安装插件升级。
 
-提交、推送及必要检查通过后，Windows 标准发布入口使用 PowerShell 7。使用同一 PowerShell 版本和排序区域可保持本地历史指纹可比。Git 在 WSL Ubuntu 内运行，SSH 与 SCP 使用 Windows 系统客户端。
+在 WSL Ubuntu 中用 `git worktree list` 确认 `main` 工作树，按[Git 工作流](../../docs/git_workflow.md)核对本地提交与 `origin/main`。在 Windows PowerShell 7 中进入该工作树的根目录（`\\wsl.localhost\Ubuntu\` 下对应的路径）。下文命令均相对此目录执行。Git 运行在 WSL Ubuntu 内，SSH 和 SCP 使用 Windows 系统客户端。保持 PowerShell 版本和排序区域一致，以便比较本地历史指纹。
+
+以下为普通发布命令，仅在获得发布授权且连接检查和预检通过后执行。
 
 ```powershell
 pwsh.exe -NoProfile -ExecutionPolicy Bypass `
-  -File "\\wsl.localhost\Ubuntu\home\deng\projects\boyi-logistics\agent\deploy\publish_to_ecs.ps1" `
+  -File ".\agent\deploy\publish_to_ecs.ps1" `
   -Target auto
 ```
 
@@ -55,7 +57,7 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 
 ```powershell
 pwsh.exe -NoProfile -ExecutionPolicy Bypass `
-  -File "\\wsl.localhost\Ubuntu\home\deng\projects\boyi-logistics\agent\deploy\publish_to_ecs.ps1" `
+  -File ".\agent\deploy\publish_to_ecs.ps1" `
   -Target auto -EmergencyUserAuthorizedScheduledWindowOverride
 ```
 
@@ -74,8 +76,8 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 只验证连接时，在 Windows PowerShell 执行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass `
-  -File "\\wsl.localhost\Ubuntu\home\deng\projects\boyi-logistics\agent\deploy\publish_to_ecs.ps1" `
+pwsh.exe -NoProfile -ExecutionPolicy Bypass `
+  -File ".\agent\deploy\publish_to_ecs.ps1" `
   -CheckConnection
 ```
 
@@ -87,8 +89,8 @@ powershell -ExecutionPolicy Bypass `
 
 脚本采用失败关闭策略，以下任一条件不满足都会停止：
 
-1. Tailscale SSH 连接与远端用户、工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。当前目录有无关改动时，可从真实上游单独克隆干净的 `mcp`，核对提交号、跟踪关系和工作区状态后，从该副本运行发布脚本。保留原工作区和新副本的发布记录，不将未提交内容打包。
-2. WSL Git 先更新远端引用，HEAD 必须与 upstream 完全一致。V4 正式发布只接受 `mcp` 跟踪 `origin/mcp` 或 `main` 跟踪 `origin/main`。当前使用 `mcp`，`main` 保留为回滚基线。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
+1. 通过 Tailscale 的 OpenSSH 连接、远端用户及工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。当前目录有无关改动时，可从真实上游单独克隆干净的 `main`，核对提交号、跟踪关系和工作区状态后，从该副本运行发布脚本。保留原工作区和新副本的发布记录，不将未提交内容打包。
+2. WSL Git 先更新远端引用。正式发布使用 `main`，HEAD 必须与上游 `origin/main` 完全一致。V4 脚本仍兼容跟踪同名上游的旧 `mcp` 分支。回滚时按[双槽交接记录](slots/README.md)选择前一完整版本组合。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
 3. 本地 `127.0.0.1:9000` 不得有 Agent 监听，避免与 ECS 同时消费飞书任务。
 4. Windows `known_hosts` 必须已有以 `123.57.106.70` 标识的、经过核验的 A 服务器主机密钥；发布器通过 HostKeyAlias 复用该记录。
 5. SSH 只允许固定私钥、公钥认证、`BatchMode=yes`、`IdentitiesOnly=yes` 和 `StrictHostKeyChecking=yes`；不允许 root、密码回退或跳过主机校验。

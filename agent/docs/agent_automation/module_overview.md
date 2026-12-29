@@ -4,13 +4,14 @@ type: 模块文档
 tags: [Agent自动化, 飞书触发器, 直达指令, pending状态机, 登录恢复, TMS自动化]
 related: [../project_overview.md, ../code_navigation_index.md, ../ai_service/module_overview.md]
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 ---
+
+# Agent 自动化能力模块概述
 
 ## 当前执行边界
 
-[架构 V1](../../../docs/architecture_direct_invocation.md) 是当前调用规则：固定飞书关键词、
-Console 手动和定时直接启动对应插件，记录 Invocation，完成后回复真实结果。
+按[业务接口与独立插件调用规则](../../../docs/architecture_direct_invocation.md)，固定飞书关键词、Console 手动操作和定时任务直接启动对应插件，记录 Invocation，完成后回复真实结果。页面工具与插件代理的传输、授权和结果核验见 [MCP 执行入口](../../../docs/mcp-execution.md)。
 单号查询等已注册 reader 直接返回数据；不创建 Command/Run，也不等待 Runner 领取。
 报价使用 `quote_prices_v2` 独立 ZIP 的 Direct Invocation 入口；三家平台协议与金额已对照原页验证。核心发布、ZIP 安装与实际实例验收是独立步骤，见[三平台报价](../three_platform_quote.md)。
 失败、取消和未知写均结束本次；登录成功只恢复账号可用性，用户新触发才会产生新调用。
@@ -25,8 +26,6 @@ Console 手动和定时直接启动对应插件，记录 Invocation，完成后�
 接口异常、数据不完整、登录失效、上传失败或账本回读不一致仍会停止本次执行。写入未核实时，先核对后台自动化的本次执行记录和融辉发件扫描记录，避免重复提交。
 
 问题件类型、责任方、说明和顺延判断由包内计划明确提交，Host 验证计划绑定并执行实际写入与独立回读。结果不可读取时保留原 Invocation 的真实状态，不能自动重跑历史任务或伪报成功。维护规则见[当前插件入口](../../service_v2_plugins/README.md)。
-
-# Agent 自动化能力模块概述
 
 ## 模块定位
 

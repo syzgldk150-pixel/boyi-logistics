@@ -4,7 +4,7 @@ type: 模块文档
 tags: [OCR, 单据录入, Qwen-OCR, 模板配置, MySQL, boyi_waybills]
 related: [../project_overview.md, ../code_navigation_index.md]
 status: active
-updated: 2026-12-27
+updated: 2026-12-29
 ---
 
 # OCR 识别模块概述
@@ -73,8 +73,7 @@ updated: 2026-12-27
 从仓库根目录执行 Console 的受管启动脚本：
 
 ```bash
-cd /home/deng/projects/boyi-logistics/console
-./start_backend.sh
+./console/start_backend.sh
 ```
 
 页面入口为 `/ocr` 和 `/documents/{id}`。`/waybills/manual` 仅接收 POST 表单，不提供独立录单页面。

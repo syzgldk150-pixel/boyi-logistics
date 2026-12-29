@@ -5,7 +5,7 @@ tags: [documentation, navigation, authority, lifecycle]
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-27
+updated: 2026-12-29
 ---
 
 # 仓库文档索引
@@ -33,6 +33,7 @@ updated: 2026-12-27
 | `BOYI_STAGE_AUDIT_20260924/` | 阶段核查结果、证据索引和当时的后续任务；先看 `stage-audit.md`、`next-tasks.md`。 |
 | `BOYI_QUERY_KNOWLEDGE_20260924/` | 发货吨位和飞书知识的授权、核对与验收资料；先看 `部署前验收.md`，按需查 `predeployment-evidence/`。 |
 | `BOYI_PRODUCTION_RELEASE_20260926/` | 生产发布过程与上线验证；先看 `生产发布记录.md`、`发布状态.json`，按需查 `evidence/`。 |
+| `BOYI_CODEX_双槽依赖隔离与回滚兼容性_16d77afd.md` | 双槽依赖与回滚审查，结论对应 `16d77afd`。后续建议须按现行代码重新核实。 |
 | `SERVER_B_CODEX_DEPLOYMENT_V2.md` | 马来西亚服务器 B 的独立部署任务书，按服务器 B 相关任务查阅。 |
 
 档案是用户指定的背景与历史证据来源，不随源码发布。引用时核对文档时间、适用范围和实际完成状态；结合本次用户要求、现行代码及必要的线上核实判断，不能把旧任务书中的待办或授权自动沿用到新任务。目录不可达时如实说明，不猜测内容。新增或移动档案时同步维护本索引。
@@ -41,12 +42,14 @@ updated: 2026-12-27
 
 - [主程序 MCP 工具与插件热更新](mcp-execution.md)说明新旧插件、内部业务传输、写入核验与成对升级。[页面工具表](mcp-page-tools.md)按页面列出入口和权限。
 
-- [博益物流 MCP](boyi_mcp.md) 与 [三平台页面清点](tms_page_inventory.md)覆盖三平台菜单和控件、原页草稿核对与单票定位、私网跨平台核验、售后查询及融辉门店首打、签收、回单归档。
+- [运输工作台](transport_automation.md)说明逐票处理、人工复核和验收方法。使用前按[客户端工具授权清单](mcp-client-tools.md)核对操作范围。
+- [博益物流 MCP](boyi_mcp.md)说明原页草稿核对、单票定位、私网跨平台核验、售后查询及融辉门店首打、签收、回单归档。
+- [三平台页面清点](tms_page_inventory.md)由[离线清点脚本](../agent/scripts/tms_page_inventory.py)生成。脚本的映射表尚未列入百世 V5 开单列表，按站点和开单日查询寄件见[百世寄件核对](transport_automation.md#按开单日核对百世寄件)。
 - [业务接口与独立插件调用架构](architecture_direct_invocation.md)：双服务、普通业务直接调用、独立插件 Invocation 和维护归属。
 - [当前插件源码、测试与升级入口](../agent/service_v2_plugins/README.md)、[Service V2 平台合同](plugin-platform-v2.md)：现行业务源码、Host 边界、独立 ZIP 与退役发布。
 - [身份权限与统一对话](identity_and_unified_chat.md)：人员与“后台页面/机器人”两组权限、机器人写操作的确认与复核、财务数据可见范围、微信个人号、共用 AI 服务、授权插件执行及当前应签规则。
 - [V3.2 维护边界](low_maintenance_v32.md)：所属模块入口、可选 AI、简单设置、局部维护与来源历史。
-- [寄件查询与范围覆盖](direct_waybill_query.md)：带日期的查询先向原平台核对该范围，再按关键词筛选。只有关键词且未选日期时跨日期搜索库内记录，再核对未签收单。另见签收与回单照片来源。
+- [寄件查询与范围覆盖](direct_waybill_query.md)：带日期的查询先核对来源和日期范围，补查当日与未完整覆盖的历史日，再按关键词筛选。只有关键词且未选日期时跨日期搜索库内记录，再核对未签收单。另见签收与回单照片来源。
 - [仓库端采样与搬运复核](warehouse_tracking.md)说明机位标定、本地采样、断点、证据与可选事件同步。
 
 - [监控查询](warehouse_monitor.md)：按单号读取真实扫描时间并签发局域网回放链接，录像只在仓库局域网内播放，含位置推定边界。
@@ -60,7 +63,7 @@ updated: 2026-12-27
 - [三平台报价](../agent/docs/three_platform_quote.md)：融辉、韵达、百世报价插件的输入、平台规则与版本记录。
 - [财务连接器契约](finance_connector_contract.md)：用户自写财务连接器按标准流水契约 v1 提交批次的接口与校验。
 - [原页初始化读取与已有任务追踪](original_page_read_requests.md)：录单原页的真实读取接口、受审手工领号和验证边界。
-- [Git 工作流](git_workflow.md)与 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)说明 `mcp` 的提交、验证和发布，以及保留 `main` 的回滚安排。普通和紧急发布默认经[马来西亚 B 增量传输](../agent/deploy/v4/README.md)，由[北京 A 双槽交接](../agent/deploy/slots/README.md)。另见 [Nginx 边界](../agent/deploy/nginx/README.md)。
+- [Git 工作流](git_workflow.md)与 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)说明 `main` 的提交、上游核验和发布流程。回滚按双槽记录核对前一完整版本组合。普通和紧急发布默认经[马来西亚 B 增量传输](../agent/deploy/v4/README.md)，由[北京 A 双槽交接](../agent/deploy/slots/README.md)。另见 [Nginx 边界](../agent/deploy/nginx/README.md)。
 - [扫描未知写恢复](scan_recovery_v32.md)：扫描写入身份与历史未知写只读保留边界。
 - [产品原则](../PRODUCT.md)、[设计系统](../DESIGN.md)：产品与界面约束。
 
@@ -137,4 +140,4 @@ A20 还引用了 `tests/test_mysql_orchestration_integration.py` 中已不存在
 - `status: historical`：历史记录，不进入默认现行检索。
 - `status: snapshot`：外部页面或系统在某次抓取时的证据，必须结合 `captured_at` 与 `verified_at` 判断时效。
 
-`docs/` 与 `agent/docs/` 下的每份 Markdown 都必须在文件头声明 `module`、`type`、`status`、`updated`，`status` 只能取上述值。提交前运行 `python3 agent/scripts/check_documentation.py`，校验本地链接、生命周期元数据和已配置的指令镜像；修改其他层级镜像时也须同步核对。
+`docs/` 与 `agent/docs/` 下的每份 Markdown 都必须在文件头声明 `module`、`type`、`status`、`updated`，`status` 只能取上述值。提交前运行 `python3 agent/scripts/check_documentation.py`，检查本地文件链接、生命周期元数据及根目录、`agent/`、`console/` 的指令镜像。另行核对改动涉及的标题锚点和其余四组模块指令镜像。

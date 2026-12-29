@@ -7,7 +7,7 @@
 - HTTP 运行时入口
 - 普通业务直接接口、独立插件调用与结果核验
 - 飞书消息接入
-- 后台 AI 助手与飞书共用的对话服务、权限与已注册能力
+- [后台 AI 助手、飞书和微信](../docs/identity_and_unified_chat.md)共用的对话服务、人员身份与机器人权限
 - 财务为复式记账总账（见 `docs/finance_module.md`）；三平台报价由 `service_v2_plugins/quote_prices_v2/` 插件承担
 
 ## 不在这里改什么
@@ -25,13 +25,13 @@
 - `feishu/`
   飞书消息入口与回复格式
 - `service_v2_plugins/`
-  当前业务插件算法、打包入口与包内设置；先读[维护入口](service_v2_plugins/README.md)
+  当前业务插件算法、打包入口与包内设置，先读[维护入口](service_v2_plugins/README.md)
 - `tools/`
   Host 采集、存储、回读及受控接口；不复制 V2 业务算法
 - `docs/`
   项目文档、模块说明、代码定位索引
 - `../shared/finance/`
-  财务领域包；当前保留 Decimal 金额规则，总账分期加入
+  财务领域包，涵盖账套、总账、寄件归集、客户结算和制证。操作流程见[财务账簿与业务导入](../docs/finance_books.md)
 
 ## 常见修改入口
 
@@ -45,7 +45,7 @@
   看 `feishu/bot.py`、`feishu/message_handler.py`
 - 改统计、扫描、寄件、应签等插件逻辑
   看 `service_v2_plugins/<plugin_id>_v2/payload/`，用 `scripts/plugin_maintenance.py` 局部测试与打包
-- 改 AI 助手或飞书自然对话
+- 改 AI 助手、飞书或微信自然对话
   看 `harness_composition.py`、`agent/plugin_conversations.py` 与 `agent/channel_chat.py`；固定关键词直接分发
 
 ## 本地运行
@@ -59,29 +59,25 @@
 - 不要在当前目录保留 Windows 虚拟环境结构（如 `.venv/Scripts`、`.venv/Lib`），否则会与 WSL 本地启动链路冲突
 - 控制台本地启动：去 `../console/start_backend.sh`
 
-如果需要单独拉起 Agent：
+以下命令均从要验证的工作树根目录执行。可用 `git rev-parse --show-toplevel` 核对路径。单独启动 Agent 前，确认已准备好 `agent/.venv/bin/python`。
 
 ```bash
-cd /home/deng/projects/boyi-logistics/agent
-./start_agent.sh
+./agent/start_agent.sh
 ```
 
 停止：
 
 ```bash
-cd /home/deng/projects/boyi-logistics/agent
-./stop_agent.sh
+./agent/stop_agent.sh
 ```
 
 ## TMS 本地验证
 
-- TMS 兼容业务接口统一挂在 `:9000/tms/*`
-- TMS 账号与登录态统一由 `:9000/admin/accounts/{account_id}/*` 管理；`/admin/tms/*-session` 只保留旧调用兼容
-- 本地验证优先从并列目录启动控制台：
+- Console 的普通跨服务业务请求使用签名的 `/internal/v1/mcp/business/{operation}`，账号状态与登录使用 `/internal/v1/admin/accounts/{account_id}/*`。`/tms/*` 为受控兼容接口，详见[调用边界](../docs/mcp-execution.md)。
+- 验证完整页面时，从仓库根目录启动 Console。脚本默认同时启动同一工作树的 Agent。
 
 ```bash
-cd /home/deng/projects/boyi-logistics/console
-./start_backend.sh
+./console/start_backend.sh
 ```
 
 - 然后默认打开首页大盘 `http://127.0.0.1:8765/`；需要验证业务账号登录态时进入 `/automation-accounts`
@@ -101,7 +97,7 @@ cd /home/deng/projects/boyi-logistics/console
 
 ## 发布到 ECS
 
-Windows PowerShell 7 运行 [发布脚本](deploy/publish_to_ecs.ps1)。先用 `-CheckConnection` 核对北京 A 的连接身份和服务目录，再用 `-CheckOnly -Target auto` 检查能否交接。正式发布使用与 `origin/mcp` 一致的干净 `mcp`，保留 `main` 作为回滚基线，执行 `-Target auto`。完整命令见[发布手册](deploy/publish_to_ecs.md)。
+Windows PowerShell 7 运行 [发布脚本](deploy/publish_to_ecs.ps1)。先用 `-CheckConnection` 核对北京 A 的连接身份和服务目录，再用 `-CheckOnly -Target auto` 检查能否交接。正式发布在干净且与 `origin/main` 一致的 `main` 工作树执行 `-Target auto`。完整命令见[发布手册](deploy/publish_to_ecs.md)。
 
 普通和紧急发布默认经[马来西亚 B](deploy/v4/README.md)传输。差分不可用或不够小时，仍经 B 传全包。北京 A 核验后按指纹进行[双槽交接](deploy/slots/README.md)，业务和数据均留在北京。构建机故障时中止，不自动改为直传或停服。只读检查不经过 B，可用 `-TestV4Transport` 单独验证两段传输。
 
@@ -115,7 +111,7 @@ Windows PowerShell 7 运行 [发布脚本](deploy/publish_to_ecs.ps1)。先用 `
 
 ## 与服务器的对应关系
 
-- 本地：`/home/deng/projects/boyi-logistics/agent`
+- 本地为当前工作树的 `agent/`
 - 服务器：`/home/boyce/agent`
 
 目录结构应尽量保持一致，避免本地可改、服务器难同步。

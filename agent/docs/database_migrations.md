@@ -4,7 +4,7 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
 # 数据库迁移
@@ -20,9 +20,15 @@ updated: 2026-12-28
 
 `142_waybill_orders.sql` 为[统一开单](../../docs/unified_waybill_order.md)新增运行库会话、事件、私聊卡绑定与识别引擎配置四张表。会话按版本更新，平台、账号与主单号共同去重。升级前需备份运行库。回退保留这些表和在途记录，可能提交的票只查询原单。此次不修改既有博益单、财务表及运单号序列。
 
+`141_automatic_service_claims.sql` 创建 `automatic_service_claims`。定时插件和私网客户端共用同一业务目标的防重记录。核对[自动处理限制](../../docs/monitoring_messages.md#自动处理的执行限制)时保留结果不明的记录，避免重复接单或回复。
+
+`139_mcp_transport_watches.sql` 创建订单跟进和观察记录表，记录证据，不调度执行。`140_mcp_client_controls.sql` 增加客户端停用状态与操作事件。凭据轮换及槽位切换后仍按客户端身份核对停用状态。接入顺序见[运输工作台](../../docs/transport_automation.md#管理员接入)。
+
+`138_warehouse_events.sql` 新建 `warehouse_observations` 和 `warehouse_sync_status`，分别记录[仓库观察事件](../../docs/warehouse_tracking.md)的元数据与同步状态。同步心跳仅证明链路可达，不能据此认定摄像头覆盖完整。
+
 `137_driver_day_handover.sql` 为运行库 `driver_tasks` 增加接单日、送达进度、最近上报时间、交接状态及原因、签收日和交接检索索引。接单日和签收日按北京时间保存，最近上报时间用 UTC。仅当最后一次接单或改派事件能匹配当前司机和有效版本时回填接单日，重拍不改变归属。缺少可信记录的在手运单交办公室核实。
 
-发布前备份并记录在途打印和签收任务。迁移后核对任务总量、原司机、照片关联和接单日缺失数，再更新共享包、Agent 与 Console，最后分发 2.4.1。回滚保留新字段、签收照和交接记录，先暂停自动签收和派送操作，核对已退回、已重接及待核单。旧版本无法识别交接状态，未核实前不可直接恢复派送或重放任务。
+发布前备份并记录在途打印和签收任务。迁移后核对任务总量、原司机、照片关联和接单日缺失数，再更新共享包、Agent 与 Console。2.4.1 是引入跨天交接时的客户端版本。当前 APK 分发顺序和配套插件要求见[司机端更新说明](../../devices/driver/README.md#236-应用内更新)。回滚保留新字段、签收照和交接记录，先暂停自动签收和派送操作，核对已退回、已重接及待核单。旧版本无法识别交接状态，未核实前不可直接恢复派送或重放任务。
 
 `136_driver_route_settings.sql` 在运行库新增单行 `driver_route_settings`，初始不配置回站入口，每段导航暂设 6 个点。备份后先迁移再升级 Console。超级管理员在「运单业务 → 司机派送 → 派送设置」填写经真机核实的高德 GCJ-02 网点入口经纬度，按实测调整每段点数（1–50，包含本段终点）。回退旧版保留此表。表内不存司机定位、行车路线或高德密钥。
 
@@ -333,7 +339,7 @@ Agent 与 Console 通过 `shared/runtime_repositories.py` 访问共享工作流�
 
 ## 现行发布检查
 
-截至 2026-12-24，仓库顶层 MySQL 迁移从 `001` 连续到 `137`。实际清单以 `agent/scripts/run_migrations.py` 的 `discover_migrations()` 为准，线上已应用版本以目标库 `schema_migrations` 为准。已执行文件的名称与 SHA-256 必须保持不变，不得重写原迁移。按[发布手册](../deploy/publish_to_ecs.md)核对备份、待执行迁移和本次发布的回退条件。
+截至 2026-12-29，`agent/migrations/` 顶层的 MySQL 迁移从 `001` 连续到 `147`。以 [迁移器](../scripts/run_migrations.py) 的 `discover_migrations()` 返回清单核对仓库版本，`sqlite/` 子目录单独编号。线上已应用版本以目标库 `schema_migrations` 为准。已执行文件的名称与 SHA-256 必须保持不变，不得重写原迁移。按[发布手册](../deploy/publish_to_ecs.md)核对备份、待执行迁移和本次发布的回退条件。
 
 - `--check` 只检查已应用历史并报告待执行数量。校验通过仍可能存在待执行迁移。
 - `--check-scheduled-write-window` 检查定时写入窗口。`--check-running-protected-writes` 检查在途写入，存在 `STARTING`、`RUNNING` 或 `CANCELLING` 的插件 Invocation 时阻止停服交接。

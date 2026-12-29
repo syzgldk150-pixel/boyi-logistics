@@ -4,7 +4,7 @@ type: 模块文档
 tags: [客服系统, 问题件, 融辉, 韵达, 原页接口, Console, Agent]
 related: [../code_navigation_index.md, ../project_overview.md]
 status: active
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 # 客服系统模块说明
@@ -33,7 +33,8 @@ updated: 2026-12-26
 - Console 页面入口：`/modules/customer-service`
 - Console 设置接口：`GET/POST /customer-service/problem-settings`
 - Console 问题件接口：`/customer-service/problems/live-query|detail|mark-read|reply|publish|attachments/upload`；附件图片预览接口为 `GET /customer-service/problems/attachments/preview`
-- Agent 只读 target：`/internal/v1/tms/customer_service_problem`；回复、发布、标记已读和附件上传等人工操作经已审核的直接业务接口执行，账号、权限和写后结果仍由 Host 核验，不创建待领取任务
+- Console 通过[签名业务接口](../../../docs/mcp-execution.md)调用 `POST /internal/v1/mcp/business/{operation}`。查询、详情和附件读取分别使用 `customer-service-query`、`customer-service-detail`、`customer-service-fetch-attachment`。
+- 回复、发布、标记已读和附件上传使用各自的业务操作。Host 核验账号、权限与写后结果，不创建待领取任务。
 
 ## Console 交互口径
 

@@ -100,7 +100,6 @@ updated: 2026-12-26
 | V5/微信扫码登录 | 获取二维码、扫码状态、账号及站点核对、菜单可用性校验 | 失效后人工重扫，菜单校验不能证明页面功能 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
 | V5/运单录入 | 打开新版录单页、登录辅助、浏览器存储适配 | 内嵌入口，正式开单仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
 | V5/运单录入 | 发站、默认产品、服务权限、自提及派送地址、异常区域、保价、费用试算 | 只读测算，停发或无法唯一匹配时不报价 | [best.py](../agent/service_v2_plugins/quote_prices_v2/payload/best.py) |
-| V5/开单列表 | 按本站开单日期查询寄件，子单归集为主单 | 只读，按天核对页数和站点，仅输出已核实范围 | [best_send_waybills.py](../agent/agent/tms_runtime/scripts/best_send_waybills.py) |
 | V5/运单跟踪 | 主单查询、子单扫描、计费重量、到付金额 | 单号唯一匹配，只读 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
 
 ## 已注册的原页处理和辅助查询

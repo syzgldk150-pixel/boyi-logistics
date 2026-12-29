@@ -3,7 +3,7 @@ module: project
 type: operations
 tags: [git, github, version-control, network]
 status: active
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 # GitHub 项目管理与国内网络说明
@@ -16,14 +16,16 @@ updated: 2026-12-26
 
 ## 每项改动
 
-`mcp` 用于开发和发布。`main` 保留在合并前的 `41191efa`，用于回滚。未经明确要求不得把新提交推送到 `main`。保留现有工作区改动，不自动创建分支、Draft PR 或恢复引用；如用户另行要求独立分支，再按该次要求执行。常规修改禁止强推覆盖远端历史；只有用户明确授权的敏感内容历史清理才可使用下方专项流程。
+日常开发、提交和正式发布统一使用 `main`，上游为 `origin/main`。在 WSL Ubuntu 中运行 `git worktree list`，进入标有 `[main]` 的工作树。目录名可以与分支名不同。若当前目录处于分离 HEAD 或其他分支，请先定位正确的工作树。
+
+保留现有工作区改动，不自动创建分支、Draft PR 或恢复引用；如用户另行要求独立分支，再按该次要求执行。常规修改禁止强推覆盖远端历史；只有用户明确授权的敏感内容历史清理才可使用下方专项流程。
 
 ```bash
 git status -sb
 git fetch origin
-# 工作区和分支归属核对后，仅快进更新
-git switch mcp
-git pull --ff-only origin mcp
+git branch -vv
+# 核对当前工作树、分支和上游后，仅快进更新
+git pull --ff-only origin main
 
 # 修改和验证后，只加入本任务文件
 git add -- path/to/file path/to/test
@@ -31,12 +33,14 @@ python3 agent/scripts/check_documentation.py
 git diff --cached --check
 git diff --cached
 git commit -m "<concise task summary>"
-git push origin mcp
+git push origin main
 git rev-parse HEAD
-git ls-remote --heads origin
+git ls-remote --heads origin refs/heads/main
 ```
 
-推送前若远端已有新提交，应先复核并整合，不得强推。推送后核对远端 `mcp` 与本地 HEAD 一致、`main` 未变；需要同步 ECS 时再按[发布手册](../agent/deploy/publish_to_ecs.md)执行并核对服务版本。
+推送前若远端已有新提交，先复核并整合，再执行受影响的验证。推送后，最后两条命令输出的提交号应一致。
+
+仅在明确要求同步 ECS 时按[发布手册](../agent/deploy/publish_to_ecs.md)执行。生产回滚根据[双槽记录](../agent/deploy/slots/README.md)核对上一次完整的服务和依赖组合，保留 Git 提交历史。
 
 ## 公开仓库与历史清理
 

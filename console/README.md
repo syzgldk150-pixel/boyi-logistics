@@ -1,22 +1,18 @@
 ---
 status: active
-updated: 2026-12-26
+updated: 2026-12-29
 source_of_truth: console/AGENTS.md
 ---
 
 # Console
 
-Console 是 `boyi-logistics` 单仓中的 Web 控制台。它与 `agent/`、`shared/` 并列，组合入口位于 `console/app.py`；本地路径不是旧的独立仓 `/home/deng/projects/console`。
+Console 是 `boyi-logistics` 单仓中的 Web 控制台。组合入口位于 `console/app.py`。
 
 ## 仓库位置
 
-- 单仓根目录：`/home/deng/projects/boyi-logistics`
-- Console 源码：`/home/deng/projects/boyi-logistics/console`
-- Agent 源码：`/home/deng/projects/boyi-logistics/agent`
-- 共享契约与仓储：`/home/deng/projects/boyi-logistics/shared`
+- 在 WSL Ubuntu 中用 `git worktree list` 查找检出 `main` 的工作树。在该目录运行 `git rev-parse --show-toplevel` 即可确认仓库根目录。
+- 本地用同一工作树下的 `console/`、`agent/` 和 `shared/`，分别维护控制台、Agent 服务及共享契约与仓储。
 - ECS 的配置与运行目录保留在 `/home/boyce/console` 和 `/home/boyce/agent`。V3 槽位从 `/home/boyce/releases/<SHA>/` 加载本次发布的代码。
-
-开发、测试和 Git 操作都从单仓根目录理解文件关系；不要再使用旧的并列仓路径。
 
 ## 职责边界
 
@@ -41,7 +37,7 @@ Console 不负责：
 - `app.py`：组合根、HTTP 生命周期、认证门禁和最终请求分发；业务逻辑不应继续堆入这里。
 - `routes/`：按业务域识别 GET/POST 路径，再把请求交给对应服务。
 - `services/`：认证、Agent API、自动化、身份权限、业务模块、客服、财务、TMS 代理、回单/运单和 OCR 文档等领域服务。
-- `navigation.py`：菜单及子菜单的唯一静态注册处，当前共 30 项。[固定业务模块](../shared/business_modules.py)共 17 个，页面按实际权限显示。插件管理归入自动化。
+- [导航注册表](navigation.py)登记 31 个菜单及子菜单，按用户权限显示。它们对应 [17 个固定业务模块](../shared/business_modules.py)，其中财务模块有多个独立入口。插件管理归入自动化。
 - `database.py`：MySQL 文档仓储；只验证结构及读写数据。
 - `config.py`：无副作用配置解析；`runtime_config.py` 只由服务入口执行一次运行时 bootstrap。
 - `templates/`、`static/`：页面模板、样式和浏览器交互。
@@ -56,7 +52,7 @@ Console 不负责：
 - 普通服务连接使用内部服务 Token。
 - 插件管理、业务账号操作和历史模块审计等受保护请求绑定真实 MySQL 管理员会话，由服务端签名。
 - 浏览器不能声明或覆盖管理员 principal、角色或来源。
-- 物流跟踪由 Console `/tracking` 代理 Agent `/internal/v1/tms/tracking_query`。
+- 物流跟踪页 `/tracking` 提交 `POST /tracking/query`，通过 `page.post.tracking_query` 调用 Agent 的 `POST /internal/v1/mcp/business/tracking_query`。
 - 普通查询和人工操作由[页面工具](../docs/mcp-page-tools.md)发起，跨服务时使用签名的 `/internal/v1/mcp/business/{operation}`；常规插件调用使用 `/internal/v1/automation-projects/{automation_id}/invoke`。扫描和候选操作的预览读取与确认流程见[自动化服务](services/automation.py)。旧 `/internal/v1/commands|runs|work-items|approvals` 已于 2026-11 删除。
 - Basic Auth 仅为应急兼容入口，不能代替需要真实管理员签名的会话。
 
@@ -97,7 +93,7 @@ ECS 的 Console 使用独立 `console@%` 账号，由 `/home/boyce/console/.env`
 - `/settings/accounts`：系统管理，维护人员、身份与接入账号
 - `/settings/modules`：退役兼容入口，只重定向到系统管理；其 data/audit 子路径仅保留只读兼容
 - `/ocr`：运单录入与 OCR
-- `/waybills`：[寄件运单查询](../docs/direct_waybill_query.md)。按日期查询先核对原平台，关键词未选日期时跨日期查库并核对未签收单。
+- `/waybills`：[寄件运单查询](../docs/direct_waybill_query.md)。按日期查询先核对覆盖范围，补查当日和未完整覆盖的历史日。只填关键词时跨日期查库并核对未签收单。
 - `/line-waybills`：[专线运单管理](../docs/line_waybills.md)
 - `/tracking`：单票物流跟踪
 - `/receipts`：回单管理
@@ -119,11 +115,10 @@ ECS 的 Console 使用独立 `console@%` 账号，由 `/home/boyce/console/.env`
 
 ## 本地启动
 
-WSL / Linux：
+从仓库根目录运行。启动脚本使用 `console/.venv/bin/python` 和 `agent/.venv/bin/python`，默认后台模式还需要 `tmux`。
 
 ```bash
-cd /home/deng/projects/boyi-logistics/console
-./start_backend.sh
+./console/start_backend.sh
 ```
 
 默认模式会先启动同仓 Agent，再使用固定 `tmux` 会话启动 Console。可选参数：
@@ -132,17 +127,17 @@ cd /home/deng/projects/boyi-logistics/console
 - `--no-agent`：不自动启动 Agent
 - `--daemon`：显式使用默认后台模式
 
-停止本地服务：
+以下命令同时停止本地 Console 和同仓 Agent。
 
 ```bash
-cd /home/deng/projects/boyi-logistics/console
-./stop_backend.sh
+./console/stop_backend.sh
 ```
 
-Windows PowerShell 通过 WSL 调用同一脚本：
+Windows PowerShell 也可调用同一脚本。将 `$repo` 设为 `git worktree list` 中目标工作树的 Linux 路径，以下是本机示例。
 
 ```powershell
-wsl bash -lc 'cd /home/deng/projects/boyi-logistics/console && ./start_backend.sh'
+$repo = '/home/deng/projects/boyi-mcp'
+wsl.exe --distribution Ubuntu --cd $repo --exec ./console/start_backend.sh
 ```
 
 本地默认入口为 `http://127.0.0.1:8765/`，Agent 存活检查为 `http://127.0.0.1:9000/health`。

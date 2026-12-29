@@ -46,7 +46,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 
 ## ECS 发布入口
 
-- 日常使用与 `origin/mcp` 一致的干净 `mcp`，保留 `main` 作为回滚基线。已接管的双槽仅在[独立回单站隔离检查](deploy/slots/README.md#独立回单站)通过后才能使用新增的 Agent 依赖，不修改原服务环境。
+- 开发与发布统一使用 `main`。正式发布前确认工作区干净、HEAD 与 `origin/main` 一致。回滚依据[双槽交接记录和上一个完整版本组合](deploy/slots/README.md)。已接管的双槽仅在[独立回单站隔离检查](deploy/slots/README.md#独立回单站)通过后才能使用新增的 Agent 依赖，不修改原服务环境。
 
 - 发布连接默认使用 Tailscale `boyce@100.107.181.3`；SSH 与 SCP 均以 `HostKeyAlias=123.57.106.70` 校验既有服务器身份，不连接旧公网 SSH。`deploy/publish_to_ecs.ps1 -CheckConnection` 只核验连接、身份和两个服务工作目录，不构包、上传或重启；正常发布也先执行同一预检。
 
