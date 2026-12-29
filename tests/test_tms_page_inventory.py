@@ -26,6 +26,12 @@ def test_source_baseline_and_published_inventory_stay_in_sync():
     data = inventory.build_inventory()
     assert not data["observed"] and not data["gaps"]
     assert set(data["platforms_without_evidence"]) == {"ronghui", "yunda", "best"}
+    mappings = data["mappings"]
+    sources = {(r["platform"], r["path"], r["source"]) for r in mappings}
+    assert len(sources) == len(mappings)
+    paths = {(platform, tuple(path.split("/"))) for platform, path, _ in sources}
+    assert set(inventory.ALIASES.values()) <= paths
+    assert {(r["platform"], tuple(r["path"].split("/"))) for r in data["registered"]} <= paths
     assert len(data["historical"]) == 71
     assert all(row["captured_at"] == "2026-03-25" for row in data["historical"])
     paths = {row["path"] for row in data["historical"]}
@@ -52,6 +58,26 @@ def test_best_v5_shipping_list_has_one_read_only_mapping(tmp_path):
     assert row["source"] == "agent/agent/tms_runtime/scripts/best_send_waybills.py"
     assert "只读" in row["boundary"]
     assert report["observed"][0]["match"] == "同路径有代码线索"
+
+
+def test_inventory_distinguishes_readback_from_submission_and_menu_hints(tmp_path):
+    evidence = _evidence(
+        tmp_path,
+        _page(path=["V5", "开单列表"], actions=["查询"]),
+        _page(path=["基础服务", "派签", "签收查询"], actions=["查询"]),
+        _page(path=["其他", "签收查询"], actions=["查询"]),
+        _page(platform="ronghui", path=["扫描管理", "交接任务管理"], actions=["查询"]),
+        _page(platform="yunda", path=["运单管理", "回单管理", "派件回单管理"], actions=["查询"]),
+    )
+    report = inventory.build_inventory([evidence])
+    matches = {"/".join(r["path"]): r["match"] for r in report["observed"]}
+    assert matches["扫描管理/交接任务管理"] == "同路径有代码线索"
+    assert matches["基础服务/派签/签收查询"] == "候选关联 · V5/签收查询"
+    assert matches["其他/签收查询"] == "未映射路径"
+    assert not inventory.phase_rows(report["observed"], "best", "scope1", "开单")
+    text = "\n".join(inventory.priority_rows(report["observed"]))
+    assert "review_best_delivery" in text and "不登记签收" in text
+    assert "派件回单管理仅能在已打开的原页定位单号" in text
 
 
 def test_same_path_is_separate_by_platform_and_scope_and_labels_are_not_permissions(tmp_path):

@@ -6,7 +6,7 @@ import pytest
 
 from agent.boyi_mcp import ToolProblem, after_sales, delivery, fulfillment, printing, queries, receipt_review, transport
 from scripts import boyi_mcp_catalog as catalog
-from scripts import boyi_mcp_forms, boyi_mcp_local
+from scripts import boyi_mcp_forms, boyi_mcp_local, tms_page_inventory
 
 RH = {"platform": "ronghui", "scope": "scope2"}
 YD = {"platform": "yunda", "scope": "scope1"}
@@ -33,6 +33,26 @@ def call(menu, name=catalog.LIST, context=RH, **kwargs):
 def inspect(menu, context=RH):
     entry = call(menu, context=context)["rows"][0]
     return call(menu, catalog.INSPECT, context=context, entry_id=entry["entry_id"], page_size=20)
+
+
+def test_inventory_covers_reviewed_menu_bindings_and_all_lookup_purposes(tmp_path):
+    # These are already reviewed paths, not a guess based on the last menu label.
+    form_paths = catalog._DRAFT | set(catalog._LOOKUP)
+    paths = form_paths | set(catalog._READ) | {(p, path) for p, _, path, _ in catalog._WRITES}
+    evidence = write(tmp_path / "pages.json", [
+        row(path, context={"platform": platform, "scope": "scope1"}) for platform, path in sorted(paths)
+    ])
+    report = tms_page_inventory.build_inventory([evidence])
+    for entry in report["observed"]:
+        match = entry["match"]
+        assert match == "同路径有代码线索" or match.startswith("候选关联 · "), entry
+    mapped = {(r["platform"], tuple(r["path"].split("/"))) for r in report["mappings"]
+              if r["source"] == "agent/scripts/boyi_mcp_forms.py"}
+    for platform, path in form_paths:
+        key = platform, tuple(path.split("/"))
+        assert tms_page_inventory.ALIASES.get(key, key) in mapped
+    purposes = {(p, purpose) for (p, _), value in catalog._LOOKUP.items() for purpose in value.split(" / ")}
+    assert purposes == {(p, purpose) for p, pages in boyi_mcp_forms._PAGES.items() for purpose in pages}
 
 
 def test_disjoint_scope_stage_and_page_totals(tmp_path, monkeypatch):

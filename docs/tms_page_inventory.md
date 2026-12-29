@@ -7,24 +7,35 @@ updated: 2026-12-29
 
 # 韵达、百世、融辉页面与操作清单
 
-本表整理了 54 条业务映射、原页处理模块的 37 项处理动作和 28 项辅助查询。另列 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
+本表整理了 101 条业务映射（融辉 53 条、韵达 34 条、百世 14 条）。原页处理模块另有 37 项处理动作和 28 项辅助查询。文末保留 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
 
 **权限边界**　资金变动、调价、承诺赔付、收费确认及最终开单均由人工操作。报价只读。改动可能触发重算运费、收到加收提示或收款金额不明时，暂停该票。能力清点结果不能用于授予 MCP 权限，菜单可见或有代码不代表允许执行或已经验收。
 
 ## 优先运输流程
 
-本机可用 `list_platform_capabilities` 分阶段分页查看实采入口，以 `inspect_platform_action` 核实控件及接口限制。百世支持已打开的扫描明细与问题件单号定位，融辉、韵达的客服与异常只读查询需独立私网授权。跨平台查验和受控写入的边界详见[博益 MCP 接入](boyi_mcp.md)与[运输工作台](transport_automation.md)。
+本机可用 `list_platform_capabilities` 分阶段分页查看实采入口，以 `inspect_platform_action` 核实控件及接口限制。下表列出[运输工作台](transport_automation.md)的能力边界。后台和独立插件的操作另列在各平台的业务映射中。接入要求见[博益 MCP](boyi_mcp.md)和[客户端工具授权表](mcp-client-tools.md)。
 
 | 环节 | 融辉 | 韵达 | 百世 | 必须核实 |
 |---|---|---|---|---|
+| 网点与报价 | 按名称或编号查站、按地址试算 | 按名称或编号查站、按地址试算 | 参与三平台地址试算，不能单独按关键词查站 | 核实网点、配送方式、计重和本票提示。历史试算不能作为本次开单价 |
 | 开单 | 已有网点录入页可预填，打开可能自动领号 | 独立录入页可预填 | V5 录入子页可预填 | 逐站核实草稿与正式保存是否分离。禁止用领号或试开单探测。人工决定系统价格并正式开单 |
 | 人工开单后核对 | 事先登记后关联同日新单 | 事先登记后关联同日新单 | 由本人提供正式主单号 | 收件人、电话、地址、货名、件数、重量、体积逐项核对，歧义转人工 |
-| 修改 | 基础资料修改页可查单 | 寄件运单管理可查单 | 单号预填后不触发编辑 | 查清状态、字段及重算条件，不能把修改博益本地记录当作平台已改 |
-| 打印 | 客户联首打、司机申请的签收联首打及次数回读，限授权门店 | 主单日志无可靠回读 | 模板与出纸能力待核 | 核实首打、补打、打印设备回执及平台记录。出纸结果不明时不重打 |
-| 扫描 | 授权实例可预览并提交本日发件扫描 | 查轨迹 | 查轨迹和扫描明细 | 提交限已核来源，状态不明只查原回执。到货、派送登记仍待验 |
-| 客服与接单 | 可核实的普通催派首次响应、无收费待接单 | 无加收等费用提示的待接调拨件 | 问题件原页定位 | 逐次核对原件及账号，不承诺赔付，不自动裁责，需另授工具权限 |
-| 签收 | 司机已交原始凭证的正常签收，限大祥 S 站 | 查状态和照片，提交待核 | 可查轨迹，提交待核 | 核实实际交付、原图、主子单和回单号。无证据不签收 |
-| 回单 | 寄派查询、正常签收随附派方回单、已核司机原图私有归档 | 寄方查询、派方原页定位 | 原页定位，上传、审核待核 | 分别核实登记、上传、审核、平台回读与本地审计，遇资金动作交人工 |
+| 寄件清单 | 近七日任选单日 | 近七日任选单日 | 按授权站点及开单日查询，子单归集到主单 | `review_shipping_day` 按同一快照翻页，未核实完整范围时不能报告无数据 |
+| 修改 | 基础资料修改页可查单 | 寄件运单管理可查单 | 只填单号，不自动查询 | 可预览或比对收件人姓名或手机的一项更正，不保存，不触发重算 |
+| 打印 | 客户联首打、司机申请的签收联首打及次数回读，限授权门店 | 只核对面单能否生成 | 仅定位运单补打记录 | 核实首打、补打、打印设备回执及平台记录。出纸结果不明时不重打 |
+| 扫描 | 预览并提交当日发件扫描，核对货物是否到齐、是否放货 | 查轨迹 | 查轨迹和本页扫描明细 | 发件仅限授权实例，状态不明只查原回执。未开放到货或派送登记 |
+| 客服与接单 | 查待办、首次响应普通催派、接符合条件的订单 | 查待办、接无加收提示的调拨件 | 分接收方和登记方定位问题件 | 写入前复核当日原单与账号，涉及收费确认、赔付或判责交人工 |
+| 签收 | 大祥 S 站已发布应签任务，凭司机原件核实正常签收 | 查轨迹与签收图数量 | 对照轨迹、签收状态和件数 | 核实实际交付、原图、主子单和回单号。无证据不签收 |
+| 回单 | 寄派查询、正常签收随附派方回单、已核司机原图私有归档 | 寄方查询和图片数量比对、派方原页定位 | 仅核对可见状态和张数 | 分别核实登记、上传、审核、平台回读与本地审计，遇资金动作交人工 |
+
+### 跨页核对与独立来源
+
+- [原页核对](../agent/scripts/boyi_mcp_page_checks.py)仅使用本人选定的已登录页签。`review_waybill_contact` 比对更正前后的收件资料。百世 `review_best_delivery` 可按主单联查指定的扫描、签收和回单页，件数不齐或与轨迹冲突时转人工。
+- [按日巡检](../agent/scripts/boyi_mcp_day_sources.py)分开查寄件、登记订单、应签和客服等来源。[财务寄件清单](../agent/agent/shipping_register.py)支持三家，按所选平台、授权账号和开单日核对完整列表，不返回平台价格。客户运费由经办人核实。
+- [跨平台核验](../agent/agent/boyi_mcp/workflow.py)和[批量工具](../agent/agent/boyi_mcp/batch.py)复用单票能力。每票分别检查授权和结果，前一票已执行时不得重放整批。
+- [共享补图](../agent/agent/tms_runtime/receipt_share_photos.py)按已匹配的融辉或韵达运单读取缺失的签收图和回单图。客户共享刷新与司机原件私有归档分开，详见[客户共享链接](receipt_share.md)。
+- 融辉、韵达的[售后查询](../agent/agent/boyi_mcp/after_sales.py)按方向核对问题件及附件或回复数量，按日期查未结投诉、申诉或仲裁。[工作台](../agent/agent/boyi_mcp/service_desk.py)按分类复核最近三天的待办与风险，当日响应和接单须单独授权。
+- [自动化插件](../agent/service_v2_plugins/README.md)按实例分别授权。融辉体系的 [R13 应签来源](../agent/agent/tms_runtime/scripts/get_qianshou.py)与 [R7 车线到达待卸打卡](../agent/docs/r7_vehicle_checkin.md)使用各自的账号，不能用网点 TMS 菜单证明这些权限。
 
 ## 按账号核对的菜单证据
 
@@ -32,64 +43,102 @@ updated: 2026-12-29
 
 ## 现行代码与原页线索
 
-以下路径用于归类。有些适配器只能定位到功能或子系统，实际菜单层级仍需按账号核对。同一入口按状态和依据分行。
+以下路径用于归类。有些适配器只能定位到功能或子系统，实际菜单层级仍需按账号核对。同一入口按状态和依据分行，字段核验和辅助弹窗归在所属页下。本机原页定位只检查指定页签。填入单号、查到记录和提交业务操作须分别核实。
 
 ### 融辉
 
 | 入口 | 功能 | 现状及限制 | 依据 |
 |---|---|---|---|
-| 运单管理/运单录入 | 初始化、网点、称重比例、手工领号、领号后查重 | 读取与手工入口，领号会占用号码，定价和正式保存仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
-| 运单管理/运单录入 | 地址匹配、查网点和路由、自提及派送报价 | 只读测算 | [three_platform_quote.md](../agent/docs/three_platform_quote.md) |
-| 运单管理/寄件运单查询 | 按日期补查、详情、签收及回单照片 | 范围补查会更新博益库，照片单独读取 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
-| 运单管理/主面单打印 | 取面单、模板校验、预览、补打、登记打印次数 | 门店出纸与原站记录分开核对 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
-| 运单管理/订单管理 | 待接单查询、网点和状态检查 | 仅有该菜单的网点，涉及收费时人工 | [monitoring_messages.md](../docs/monitoring_messages.md) |
-| 运单管理/网点代取件业务 | 列表、编辑入口 | 列表可查，编辑仅原页线索 | [original_page_processing_inventory.md](../docs/original_page_processing_inventory.md) |
-| 客服管理/快件跟踪 | 主单轨迹、子单扫描、到货进度 | 读取 | [ronghui_tms_tracking.py](../agent/agent/tms_runtime/scripts/ronghui_tms_tracking.py) |
-| 客服管理/工单管理/工单接收方查询 | 列表、处理记录、附件 | 分账号查询，限制网点 | [monitoring_messages.md](../docs/monitoring_messages.md) |
+| 账号登录 | 登录网点核对、图片验证码识别与人工补录 | 限所选业务账号，后台会话与本机原页登录分开维护 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 运单管理/运单录入 | 原页登录辅助、初始化、网点、称重比例、电子主单领号与查重 | 打开或重载页面可能领号，禁止用试开单核验，定价和正式保存仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
+| 运单管理/运单录入 | 地址匹配、网点与计划路由、产品与计重、保价与折扣、自提及派送试算 | 只读，按配送方式区分本票提示和网点资料 | [three_platform_quote.md](../agent/docs/three_platform_quote.md) |
+| 运单管理/运单录入 | 预填或修订未提交草稿、比对可见字段和原页系统报价 | 仅用已打开的页签，有号时须核实本次自动领号和原站查重结果，不重新领号 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 运单管理/运单基础资料修改 | 按主单定位、收件人姓名或手机更正预览、原值比对 | 仅预览或核对可见原值，不改原页字段，不能据此认定平台已保存 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 运单管理/寄件运单查询 | 按日期或单号补查、详情、签收及回单照片 | 范围补查会更新博益库，照片单独读取 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
+| 运单管理/寄件运单查询 | 按开单日分页、核对来源网点、发货计费吨位统计 | 只读，按日核实完整来源，不用旧重量补缺 | [shipment_source.py](../agent/plugin_core_adapters/shipment_source.py) |
+| 运单管理/寄件运单查询 | 按运单号批量查询签收状态 | 原站只读，状态同步另行更新博益记录和业务表 | [Delivery_status.py](../agent/agent/tms_runtime/scripts/Delivery_status.py) |
+| 运单管理/寄件运单查询 | 按开单日核对寄件清单、登记后匹配同日新单、复核唯一主单详情 | 清单限近七日，只跟进本人在本客户端开单前登记的订单，不代开单 | [order_watch.py](../agent/agent/boyi_mcp/order_watch.py) |
+| 运单管理/主面单打印 | 按主单定位待打印记录 | 原页仅查询，不触发打印 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 运单管理/主面单打印 | 取面单、模板校验、预览、补打、登记打印次数 | 后台出纸与原站记录分开核对，工作台不补打 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
+| 运单管理/主面单打印 | 核对客户联首打状态、授权门店客户联首打 | 限唯一已同步主单，核对款项和设备，结果不明只查原记录 | [printing.py](../agent/agent/boyi_mcp/printing.py) |
+| 运单管理/主面单打印 | 检查司机已申请的签收联、按申请首打、回查打印次数 | 限指定门店设备，未到齐或款项不明时停止，入队不能证明出纸 | [fulfillment_print.py](../agent/agent/boyi_mcp/fulfillment_print.py) |
+| 运单管理/订单管理 | 待接单查询、核实网点和状态、插件接单并回读 | 只接本网点符合规则的订单，需确认收费的来源交人工 | [monitoring_messages.md](../docs/monitoring_messages.md) |
+| 运单管理/订单管理 | 工作台逐单接单与回执查询 | 仅限当日已复核且无收费确认或加收风险的待接单，结果不明不重试 | [service_pickup.py](../agent/agent/boyi_mcp/service_pickup.py) |
+| 运单管理/网点代取件业务 | 查未揽收的代取件、编辑入口 | 列表可查，编辑仅原页线索 | [original_page_processing_inventory.md](../docs/original_page_processing_inventory.md) |
+| 客服管理/快件跟踪 | 主单轨迹、子单扫描、到货进度、运单详情与到付款 | 客户资料受登录网点及原站权限限制 | [ronghui_tms_tracking.py](../agent/agent/tms_runtime/scripts/ronghui_tms_tracking.py) |
+| 客服管理/快件跟踪 | 批量核对运单详情与签收状态 | 只读，按请求单号核对返回明细 | [query_waybill_detail.py](../agent/agent/tms_runtime/scripts/query_waybill_detail.py) |
+| 客服管理/快件跟踪 | 分批读取未签收运单的主子单最新扫描、刷新在途进度 | 只读原站，插件另行更新博益寄件记录 | [action.py](../agent/service_v2_plugins/sync_ronghui_route_status_v2/payload/action.py) |
+| 客服管理/快件跟踪 | 按主单查签收及异常扫描、问题件、发货网点电话、到齐和放货状态 | 司机派送核对，电话须匹配轨迹网点，不登记扫描或放货 | [driver_delivery.py](../agent/agent/tms_runtime/driver_delivery.py) |
+| 客服管理/快件跟踪 | 查询签收图片及回单附件 | 按票读取，两类图片分别判断是否取全 | [waybill_photos.py](../agent/agent/tms_runtime/waybill_photos.py) |
+| 客服管理/工单管理/工单接收方查询 | 待响应与处理中列表、处理记录、附件、插件按配置响应 | 按账号和网点筛选，插件不接单，响应后核对原站记录 | [monitoring_messages.md](../docs/monitoring_messages.md) |
+| 客服管理/工单管理/工单接收方查询 | 工作台首次响应普通催派、查询响应回执 | 仅限当日未答的明确催派，固定回复，涉及费用或判责时停止 | [service_ack.py](../agent/agent/boyi_mcp/service_ack.py) |
 | 客服管理/公告查询 | 未读列表、正文 | 读取不标已读 | [monitoring_messages.md](../docs/monitoring_messages.md) |
 | 客服管理/收到问题件查询 | 查询、详情、查看图片、回复 | 打开回复框可能标已读，回复不可附图 | [original_page_processing_inventory.md](../docs/original_page_processing_inventory.md) |
+| 客服管理/收到问题件查询 | 按名称或编号查网点、合并跨账号候选 | 每账号最多 20 个，不自动选站，不能据此判断派送范围或价格 | [site_lookup.py](../agent/agent/boyi_mcp/site_lookup.py) |
+| 客服管理/收到问题件查询 | 实时读取未回复问题件、按模板自动回复、复核我方历史回复 | 须有模板授权并重查原单，条件不符时不自动发送 | [module_overview.md](../agent/docs/customer_service/module_overview.md) |
 | 客服管理/登记问题件查询 | 已登记列表、详情 | 按账号和方向查询 | [customer_service_problem.py](../agent/agent/tms_runtime/scripts/customer_service_problem.py) |
 | 客服管理/问题件录入 | 发布、上传图片、核对关联 | 确认后上传并独立回读 | [original_page_processing_inventory.md](../docs/original_page_processing_inventory.md) |
+| 客服管理/问题件录入 | 自提到货、分批及有发未到问题件预览与登记、查重与回读 | 按已授权插件及候选范围提交，未确认结果时只回查 | [problem_actions.py](../agent/plugin_core_adapters/problem_actions.py) |
+| 客服管理/问题件录入 | 司机确认问题类型、登记问题件、核对通话截图与原登记 | 限已分派主单和真实截图，同类结果不明时不重提 | [driver_problem.py](../agent/agent/tms_runtime/driver_problem.py) |
 | 投诉管理/投诉方登记 | 按日期查询投诉 | 限制网点 | [monitoring_messages.md](../docs/monitoring_messages.md) |
-| 投诉管理/被投诉方查询 | 查询被投诉记录 | 限制网点 | [monitoring_messages.md](../docs/monitoring_messages.md) |
+| 投诉管理/被投诉方查询 | 查询被投诉记录 | 操作场查四站，处理须核对被投诉网点 | [monitoring_messages.md](../docs/monitoring_messages.md) |
 | 投诉管理/申诉登记 | 申诉列表、状态筛选 | 涉及索赔时仅人工 | [monitoring_messages.md](../docs/monitoring_messages.md) |
 | 扫描管理/发件扫描 | 验单、过滤已签收、查下一站、上传发件扫描、回查 | 上传会写平台，不能凭上传回执判成功 | [scan_next.py](../agent/agent/tms_runtime/scripts/scan_next.py) |
-| 扫描管理/扫描记录查询 | 按扫描类型和时间区间查询 | 读取 | [get_scan.py](../agent/agent/tms_runtime/scripts/get_scan.py) |
-| 扫描管理/收件清单 | 分页查询收件扫描 | 读取 | [get_wangdiansendlist.py](../agent/agent/tms_runtime/scripts/get_wangdiansendlist.py) |
-| 扫描管理/派件预报 | 查派件预报 | 读取 | [fetch_dispatch.py](../agent/agent/tms_runtime/scripts/fetch_dispatch.py) |
+| 扫描管理/发件扫描 | 工作台预览当日批次、按原预览提交、查逐票回执 | 限已授权的全自动实例和本客户端预览，批次变化或结果不明时停止 | [dispatch_scan.py](../agent/agent/boyi_mcp/dispatch_scan.py) |
+| 扫描管理/扫描记录查询 | 按类型和时段查扫描记录、提取到件明细 | 统计使用已获取的到件记录，不登记到件 | [get_scan.py](../agent/agent/tms_runtime/scripts/get_scan.py) |
+| 扫描管理/收件清单 | 分页查询收件扫描 | 只读 | [get_wangdiansendlist.py](../agent/agent/tms_runtime/scripts/get_wangdiansendlist.py) |
+| 扫描管理/收件清单 | 按单补查包装类型、整理网点出港清单 | 原站只读，发布清单另核对目标 | [host_primitives.py](../agent/plugin_core_adapters/host_primitives.py) |
+| 扫描管理/派件预报 | 按登录网点和日期读取派件预报、生成到货清单 | 预报不代表实际到件 | [fetch_dispatch.py](../agent/agent/tms_runtime/scripts/fetch_dispatch.py) |
+| 扫描管理/交接任务管理 | 查询当日交件和接件任务、分拨代打卡、逐次回读 | 限已绑定站点的待打卡任务，每次提交均写原站 | [clock_in_dual.py](../agent/agent/tms_runtime/scripts/clock_in_dual.py) |
 | 签收管理/签收查询 | 汇总、明细、分段读取 | 查询状态不产生签收 | [get_sign_records.py](../agent/agent/tms_runtime/scripts/get_sign_records.py) |
-| 签收管理/签收录入 | 校验交付事实、核对原图、上传签收联及回单、提交和回查 | 限既有司机派送场景，收款非零或不明交人工 | [driver_delivery.py](../agent/agent/tms_runtime/driver_delivery.py) |
+| 签收管理/签收录入 | 复核今日应签清单、逐票检查派送任务和凭证、按需衔接签收与归档 | 仅限当日完整发布的应签任务，逐票重查授权和原件 | [delivery_desk.py](../agent/agent/boyi_mcp/delivery_desk.py) |
+| 签收管理/签收录入 | 核对交付事实与条码、上传签收联及回单、提交签收、核验扫描和图片 | 限既有司机派送场景，异常签收或收款非零、不明时交人工 | [driver_delivery.py](../agent/agent/tms_runtime/driver_delivery.py) |
+| 回单管理/回单查询 | 按主单定位回单记录 | 仅查已打开的原页，不登记或审核 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
 | 回单管理/寄方回单跟踪 | 列表、处理记录、附件 | 读取 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
 | 回单管理/派方回单处理 | 列表、处理记录、附件 | 读取 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
-| 回单管理/寄方回单跟踪 | 审核、回读、完结回单 | 需同步本地状态与审计 | [receipts_audit.py](../agent/agent/tms_runtime/scripts/receipts_audit.py) |
-| 回单管理/派方回单处理 | 审核、回读 | 需同步本地状态与审计 | [receipts_audit.py](../agent/agent/tms_runtime/scripts/receipts_audit.py) |
-| 预付款管理/结算明细查询 | 余额、统计、明细、统计下钻 | 只读，资金操作仅人工 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 回单管理/寄方回单跟踪 | 按主单与回单号核对登记、审核状态及整票可见图片数量 | 工作台只读，图片数量达到上限时不认定总数，不作审核决定 | [receipt_review.py](../agent/agent/boyi_mcp/receipt_review.py) |
+| 回单管理/派方回单处理 | 按主单与回单号核对登记、审核状态及整票可见图片数量 | 工作台只读，图片数量达到上限时不认定总数，不作审核决定 | [receipt_review.py](../agent/agent/boyi_mcp/receipt_review.py) |
+| 回单管理/寄方回单跟踪 | 审核、回读、审核通过且无需返单时完结回单 | 后台操作，需同步本地状态与审计 | [receipts_audit.py](../agent/agent/tms_runtime/scripts/receipts_audit.py) |
+| 回单管理/派方回单处理 | 审核、回读 | 后台操作，需同步本地状态与审计 | [receipts_audit.py](../agent/agent/tms_runtime/scripts/receipts_audit.py) |
+| 回单管理/派方回单处理 | 核验司机回单原图与平台凭证、私有归档、回读归档文件 | 限已核实的派方回单，另需归档授权，不覆盖原件或发布共享链接 | [fulfillment_archive.py](../agent/agent/boyi_mcp/fulfillment_archive.py) |
+| 预付款管理/结算明细查询 | 余额、统计与明细下钻、笔数和最近结算日、结算类型、按运单分批核对派费明细 | 只读，按单查派费限大祥 S 站，资金操作仅人工 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
 
 ### 韵达
 
 | 入口 | 功能 | 现状及限制 | 依据 |
 |---|---|---|---|
-| 网点运营系统/运单录入 | 客户搜索、面单库存、模板、费用提示、手工领号 | 当前入口为内嵌原页，定价和正式保存仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
-| 网点运营系统/运单录入 | 解析地址、查网点、服务限制、计重、保价区间、自提及派送报价 | 只读测算 | [three_platform_quote.md](../agent/docs/three_platform_quote.md) |
-| 网点运营系统/运单录入 | 草稿保存及删除、模板维护、地址反馈、费用反馈、线路及限重校验 | 适配器线索，当前原页及生效入口待核，费用人工 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
-| 网点运营系统/寄件运单查询 | 寄件列表、详情、历史查询 | 范围补查会更新博益库 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
-| 网点运营系统/专线 | 专线列表 | 读取，页面全名待核 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
-| 网点运营系统/运单跟踪 | 单票主子单轨迹、签收状态、详情 | 读取，受身份限制 | [yunda_waybill_tracking.py](../agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py) |
-| 网点运营系统/主单打印 | 模板、预览、打印、登记打印日志 | 门店出纸单独核实，平台日志无独立回读 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
+| 账号登录 | 图片和短信验证、初始化网点运营、报表、问题件、消息及工单会话 | 按所选账号核实各子系统登录状态，本机页签与后台会话分开 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 网点运营系统/运单录入 | 登录辅助、客户搜索、面单库存、模板、行政区与优惠提示、手工领号 | 当前入口为内嵌原页，定价和正式保存仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
+| 网点运营系统/运单录入 | 解析地址、查网点、服务限制、计重与保价、一口价和非一口价试算 | 只读，按原页条件核对韵重货及自提、派送提示 | [three_platform_quote.md](../agent/docs/three_platform_quote.md) |
+| 网点运营系统/运单录入 | 预填或修订未提交草稿、比对可见字段和原页系统报价 | 须选独立原页，已有单号时停止，不保存或领号 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 网点运营系统/运单录入 | 草稿存取与删除、模板下载与维护、地址和费用反馈、反馈图片与电子回单附件上传、单号与线路限重校验 | 适配器线索，旧代理已停用，不据此开放上传、保存或收费 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
+| 网点运营系统/寄件运单查询 | 寄件列表、历史查询、详情及授权收寄信息核对 | 范围补查会更新博益库，按授权账号和单号匹配明细 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
+| 网点运营系统/寄件运单查询 | 寄件运单管理单票定位、收件人姓名或手机更正预览、原值比对 | 仅预览或核对可见原值，不改原页字段，不能据此认定平台已保存 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 网点运营系统/寄件运单查询 | 按开单日核对寄件清单、登记后匹配同日新单、复核唯一主单详情 | 清单限近七日，只跟进本人在本客户端开单前登记的订单，不代开单 | [order_watch.py](../agent/agent/boyi_mcp/order_watch.py) |
+| 网点运营系统/寄件填仓 | 按寄件日期分页查填仓列表（专线来源） | 只读，填仓单的原站打印未核实 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
+| 网点运营系统/寄件填仓 | 新湘对账核对寄件和填仓详情、取件员及计费字段 | 只读，同号归属冲突或详情不全时提示复核 | [xinxiang_reconciliation.py](../agent/agent/xinxiang_reconciliation.py) |
+| 网点运营系统/运单跟踪 | 单票主子单轨迹、签收状态、回单号、到付款与代收货款 | 读取，受身份限制，区分应签时限和实际签收 | [yunda_waybill_tracking.py](../agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py) |
+| 网点运营系统/主单打印 | 核对面单可生成性、取模板、预览、打印、登记打印日志 | 后台核实出纸，平台日志无独立回读，工作台只预检 | [direct_waybill_query.md](../docs/direct_waybill_query.md) |
 | 网点运营系统/子单打印 | 打开子单打印 | 适配器线索，出纸待验 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
 | 网点运营系统/三联单打印 | 打开三联单打印 | 适配器线索，出纸待验 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
 | 网点运营系统/回单标签 | 回单标签提示 | 适配器线索，出纸待验 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
-| 网点运营系统/寄方回单 | 列表、详情 | 读取，按来源核实方向 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
-| 网点运营系统/寄方回单 | 审核、回读 | 需同步本地状态与审计 | [receipts_audit.py](../agent/agent/tms_runtime/scripts/receipts_audit.py) |
-| 网点运营系统/派方回单 | 派方查询路径 | 仅适配器线索，当前渠道支持范围待核 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
-| 网点运营系统/寄件运单查询 | 签收图、回单图 | 查照片不产生签收 | [waybill_photos.py](../agent/agent/tms_runtime/waybill_photos.py) |
+| 网点运营系统/寄方回单 | 寄件回单管理单票定位 | 在已打开的原页查询，不审核 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 网点运营系统/寄方回单 | 列表、详情、回单附件 | 只读，按来源核实方向 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
+| 网点运营系统/寄方回单 | 按主单与回单号核对登记、审核状态及整票可见图片数量 | 工作台只读，图片数量达到上限时不认定总数，不作审核决定 | [receipt_review.py](../agent/agent/boyi_mcp/receipt_review.py) |
+| 网点运营系统/寄方回单 | 审核通过或不通过、回读 | 后台操作，不通过须填原因，需同步本地状态与审计 | [receipts_audit.py](../agent/agent/tms_runtime/scripts/receipts_audit.py) |
+| 网点运营系统/派方回单 | 派件回单管理单票定位 | 仅查已打开的原页，韵达派方回单未接入服务端查询，原页无审核按钮 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 网点运营系统/寄件运单查询 | 读取快件跟踪签收图和寄件回单附件 | 分别核对来源，查照片不产生签收 | [waybill_photos.py](../agent/agent/tms_runtime/waybill_photos.py) |
 | 网点运营系统/调拨件确认 | 查待接单、异常图片、罚款登记 | 罚款仅人工，图片删除与罚款仅原页线索 | [original_page_processing_inventory.md](../docs/original_page_processing_inventory.md) |
-| 报表系统/派件预报 | 主单、扫描件数、时间及路由 | 读取 | [yunda_dispatch_forecast.py](../agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py) |
+| 网点运营系统/调拨件确认 | 按名称或编号查网点、合并跨账号候选 | 每账号最多 20 个，不自动选站，不能据此判断派送范围或价格 | [site_lookup.py](../agent/agent/boyi_mcp/site_lookup.py) |
+| 网点运营系统/调拨件确认 | 插件接单、回读和通知 | 特殊区域、自提或仓库提示可能加收时交人工 | [monitoring_messages.md](../docs/monitoring_messages.md) |
+| 网点运营系统/调拨件确认 | 工作台逐票接单与回执查询 | 仅限当日已复核且无收费确认或加收风险的待接单，结果不明不重试 | [service_pickup.py](../agent/agent/boyi_mcp/service_pickup.py) |
+| 报表系统/派件预报 | 主单、扫描件数、时间及路由 | 读取，预报不代表实际派送 | [yunda_dispatch_forecast.py](../agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py) |
 | 问题件系统/问题件查询 | 查询、详情、标已读、回复、附件 | 标已读和回复会写平台 | [customer_service_problem.py](../agent/agent/tms_runtime/scripts/customer_service_problem.py) |
+| 问题件系统/问题件查询 | 实时读取未回复问题件、按模板自动回复 | 须有模板授权并重查原单，条件不符时不自动发送 | [module_overview.md](../agent/docs/customer_service/module_overview.md) |
 | 问题件系统/发布问题件 | 已发布列表、发布、上传图片 | 发布和上传会写平台 | [customer_service_problem.py](../agent/agent/tms_runtime/scripts/customer_service_problem.py) |
-| 快运工单系统/工单处理 | 处理列表、详情、处理记录 | 立即响应与首次回复分开 | [monitoring_messages.md](../docs/monitoring_messages.md) |
+| 快运工单系统/工单处理 | 列表、正文、处理记录、插件接单和立即响应、响应后通知 | 立即响应与首次回复分开，插件不做首次回复 | [monitoring_messages.md](../docs/monitoring_messages.md) |
 | 快运工单系统/催单 | 待回复列表 | 读取 | [monitoring_messages.md](../docs/monitoring_messages.md) |
-| 仲裁系统/仲裁查询 | 仲裁列表、处理记录、图片、留言详情 | 其他仲裁页面待核 | [original_page_processing_inventory.md](../docs/original_page_processing_inventory.md) |
+| 仲裁系统/仲裁查询 | 按申报和处理时间核对仲裁列表、处理记录、图片、留言详情 | 其他仲裁页面待核 | [original_page_processing_inventory.md](../docs/original_page_processing_inventory.md) |
 | 快运预付款系统/交易明细及汇总查询 | 三个页签、列定义、明细下钻 | 只读，资金操作仅人工 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
 | 快运预付款系统/分部预付款/账户余额(二级网点) | 查询网点余额 | 只读，资金操作仅人工 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
 
@@ -100,8 +149,17 @@ updated: 2026-12-29
 | V5/微信扫码登录 | 获取二维码、扫码状态、账号及站点核对、菜单可用性校验 | 失效后人工重扫，菜单校验不能证明页面功能 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
 | V5/运单录入 | 打开新版录单页、登录辅助、浏览器存储适配 | 内嵌入口，正式开单仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
 | V5/运单录入 | 发站、默认产品、服务权限、自提及派送地址、异常区域、保价、费用试算 | 只读测算，停发或无法唯一匹配时不报价 | [best.py](../agent/service_v2_plugins/quote_prices_v2/payload/best.py) |
+| V5/运单录入 | 预填或修订未提交草稿、比对可见字段和原页系统报价 | 限运单录入子页，避开草稿箱，已有单号时停止，不提交 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
 | V5/开单列表 | 按本站开单日期查询寄件，子单归集为主单 | 只读，按天核对页数和站点，仅输出已核实范围 | [best_send_waybills.py](../agent/agent/tms_runtime/scripts/best_send_waybills.py) |
-| V5/运单跟踪 | 主单查询、子单扫描、计费重量、到付金额 | 单号唯一匹配，只读 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+| V5/运单跟踪 | 主子单轨迹、扫描记录、计费重量与到付金额、派送和首末扫描网点电话 | 按单号和网点标识核实，只读，不支持独立关键词查站 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+| V5/运单跟踪 | 按正式主单号比对收件资料、货物、件数、重量和体积 | 仅核对本人提供的主单详情，字段遮蔽或冲突转人工，不凭轨迹认定开单 | [best_order.py](../agent/agent/boyi_mcp/best_order.py) |
+| V5/运单修改 | 预填主单号、收件人姓名或手机更正预览、原值比对 | 填号不回车，预览仅比对已打开的原单，不写修改框或保存 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| V5/运单补打 | 按主单定位补打记录 | 只查询，不生成面单、不打印或回写次数 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| V5/扫描综合查询 | 在扫描查询子页核对主单、统计本页可见扫描行 | 全部可见行须匹配，不代表全量，不登记扫描 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| V5/签收查询 | 按主单定位、读取可见签收状态和件数 | 只读，缺失件数不补零，不登记签收 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| V5/签收查询 | 联查指定的扫描、签收和回单页，核对件数与最新轨迹 | 只查指定主单及已打开的空结果页，页内状态不能代替交付凭证 | [boyi_mcp_page_checks.py](../agent/scripts/boyi_mcp_page_checks.py) |
+| V5/回单管理 | 按主单定位、读取可见回单状态和张数 | 只读，不证明图片有效，不上传或审核 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| V5/本公司问题件处理 | 在“我是接收方”和“我是登记方”子页分别核对单票可见行及状态 | 仅核对本页，不读取全量收件箱，不回复或确认处理 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
 
 ## 已注册的原页处理和辅助查询
 
@@ -255,7 +313,7 @@ updated: 2026-12-29
 
 ## 复查与补齐
 
-在仓库根运行[离线清点脚本](../agent/scripts/tms_page_inventory.py)。同路径不同角色分别取证。对登录失败、不可见、菜单未加载、按钮权限未知等情况单独记录原因，不填空页面冒充采集成功。先查菜单、模板和按钮条件，再核实各状态下的操作、禁用原因、必填项、读写副作用和回读依据。禁止试点会写入的控件。仅在已有授权和真实业务条件下另做写入验收。
+在仓库根运行[离线清点脚本](../agent/scripts/tms_page_inventory.py)。业务映射按实现和权限人工核对，处理与辅助查询从分派表提取。新增原页入口时同步核对[菜单绑定](../agent/scripts/boyi_mcp_catalog.py)和[表单用途](../agent/scripts/boyi_mcp_forms.py)。同路径不同角色分别取证。对登录失败、不可见、菜单未加载、按钮权限未知等情况单独记录原因，不填空页面冒充采集成功。先查菜单、模板和按钮条件，再核实各状态下的操作、禁用原因、必填项、读写副作用和回读依据。禁止试点会写入的控件。仅在已有授权和真实业务条件下另做写入验收。
 
 ```bash
 python3.10 agent/scripts/tms_page_inventory.py
