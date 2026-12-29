@@ -430,3 +430,62 @@ def test_unproven_login_helper_or_child_blocks_cleanup(census, monkeypatch, kind
         (session.worker / "maps").unlink()
     with pytest.raises(ReleaseBlocked):
         refs.collect_references(census.home)
+
+
+def test_required_lock_must_match_the_exclusive_release_description(tmp_path):
+    import fcntl
+
+    control = tmp_path / "v3"
+    path = tmp_path / "release.lock"
+    with path.open("a") as owner, path.open("a") as rival, (tmp_path / "other").open("a") as other:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refs.require_release_lock(control, owner.fileno())
+        for stream in (rival, other):
+            with pytest.raises(ReleaseBlocked, match="missing_release_lock"):
+                refs.require_release_lock(control, stream.fileno())
+
+
+@pytest.mark.parametrize("source", [
+    "previous", "prepared-feishu", "disabled-wechat", "transition-feishu", "transition-wechat",
+    "mapped", "self-fd", "receipt", "agent", "maintenance", "unused",
+])
+def test_sqlite_write_requires_absence_from_every_restart_and_runtime_root(census, monkeypatch, source):
+    c = census
+    control = c.home / ".boyi-deploy/v3"
+    control.mkdir(mode=0o700, parents=True)
+    monkeypatch.setattr(refs, "require_release_lock", lambda root: None)
+    atomic_json(control / "handover.json", {"phase": "complete"})
+    previous = _release(c.home, "c")
+    for kind, root, slot in (("current", c.live, "A"), ("previous", previous, "B")):
+        atomic_json(control / f"{kind}.json", {
+            name: dict(service=name, slot=slot, sha=root.name, epoch=1) for name in ("agent", "console")
+        })
+    candidate = _env(c.home, "1")
+    if source == "previous":
+        atomic_json(previous / "release.json", {"venv": str(candidate)})
+    elif source == "prepared-feishu":
+        _install(c, "feishu", "d" * 40, candidate, configure=False)
+    elif source == "disabled-wechat":
+        assert c.units["boyi-wechat-gateway"]["ActiveState"] == "inactive"
+        _install(c, "wechat", "d" * 40, candidate)
+    elif source.startswith("transition-"):
+        _, _, candidate, _ = _transition(c, source.split("-")[1])
+    elif source == "mapped":
+        worker = _process(c.proc, os.getpid() + 500, c.home)
+        (worker / "maps").write_text(f"0-1 r-xp 00000000 08:00 1 {candidate}/lib/native.so\n")
+    elif source == "self-fd":
+        (c.proc / str(os.getpid()) / "fd/4").symlink_to(candidate / "bin/python")
+    elif source in {"receipt", "agent"}:
+        link = c.home / ("console" if source == "receipt" else "agent") / ".venv"
+        link.unlink()
+        link.symlink_to(candidate)
+    elif source == "maintenance":
+        link = c.home / ".boyi-maintenance/retention/current"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(candidate)
+    if source == "unused":
+        refs.require_unused_environment(c.home, candidate)
+    else:
+        with pytest.raises(ReleaseBlocked, match="channel_environment_in_use"):
+            refs.require_unused_environment(c.home, candidate)
+    assert (candidate / "bin/python").is_file()

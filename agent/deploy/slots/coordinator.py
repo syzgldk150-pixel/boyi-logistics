@@ -15,6 +15,19 @@ from shared.release_slot import (
 SERVICES = ("agent", "console")
 
 
+def require_release_lock(root: Path, fd: int = 9) -> None:
+    """Re-lock the open description inherited from the release shell."""
+    import fcntl
+
+    path = root.parent / "release.lock"
+    try:
+        if path.is_symlink() or not path.is_file() or not os.path.samestat(os.fstat(fd), path.stat()):
+            raise ReleaseBlocked("missing_release_lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise ReleaseBlocked("missing_release_lock") from None
+
+
 def atomic_json(path: Path, data: dict) -> None:
     private_directory(path.parent)
     handle, temp = tempfile.mkstemp(dir=path.parent)

@@ -234,7 +234,6 @@ def _run_rollback_fault_harness(
             DEPLOY_ROOT="${temp_root}"
             VENV_ROOT="${temp_root}/venvs"
             RELEASE_VENV="${VENV_ROOT}/runtime-deps-new"
-            CREATED_VENV="${fail_agent_restart}"
             VENV_ACTIVATED=0
             SERVICES_QUIESCED=1
             MUTATION_STARTED=1
@@ -722,6 +721,107 @@ class ReleaseBoundaryTests(unittest.TestCase):
         self.assertLess(execution.index("write_automation_plugin_runtime_environment"),
                         execution.index('RELEASE_STAGE="restart_services"'))
 
+    def test_exclusive_slot_build_is_not_reusable_until_it_passes_all_gates(self):
+        completed = _run_sourced_release_harness(
+            r"""
+            BOYI_SLOT_OPERATION=publish
+            VENV_ROOT="$stage_root/venvs"
+            DEPLOY_ROOT="$stage_root/control"
+            RELEASE_LOCK_FILE="$DEPLOY_ROOT/release.lock"
+            acquire_release_lock
+            mkdir -p "$stage_root/agent/scripts" "$stage_root/console" "$stage_root/base/bin"
+            touch "$stage_root/agent/scripts/verify_locked_environment.py"
+            printf '%s\n' '#!/bin/bash' 'set -eu' \
+              'if [[ "$1" == -m && "$2" == venv ]]; then' \
+              '  [[ -d "$3" && -z "$(ls -A "$3")" ]]' \
+              '  mkdir -p "$3/bin"' \
+              '  ln -s /bin/true "$3/bin/python"' \
+              'fi' >"$stage_root/base/bin/python"
+            chmod 700 "$stage_root/base/bin/python"
+            for name in agent console; do
+                ROOTS[$name]="$stage_root/$name"
+                ln -s "$stage_root/base" "$stage_root/$name/.venv"
+                PYTHON_BINS[$name]="$stage_root/$name/.venv/bin/python"
+                printf '%s==1\n' "$name" >"$stage_root/$name/requirements.lock"
+            done
+            build_release_virtualenvs
+            marker="$RELEASE_VENV/.boyi-requirements.sha256"
+            [[ -n "$NEW_VENV_ID" && ! -e "$marker" ]]
+            if (build_release_virtualenvs); then exit 2; fi
+            if (exec 9>&-; finish_release_virtualenv); then exit 3; fi
+            mv "$RELEASE_VENV" "$VENV_ROOT/hold"
+            mkdir "$RELEASE_VENV"
+            if finish_release_virtualenv; then exit 4; fi
+            [[ ! -e "$marker" ]]
+            rmdir "$RELEASE_VENV"
+            mv "$VENV_ROOT/hold" "$RELEASE_VENV"
+            finish_release_virtualenv
+            [[ "$(cat "$marker")" == "$DEPENDENCY_HASH" ]]
+            before="$(stat -c '%d:%i:%y' -- "$marker")"
+            build_release_virtualenvs
+            [[ -z "$NEW_VENV_ID" ]]
+            finish_release_virtualenv
+            for name in agent console; do
+                ln -sfn "$RELEASE_VENV" "$stage_root/$name/.venv"
+            done
+            build_release_virtualenvs
+            [[ -z "$NEW_VENV_ID" ]]
+            RUNTIME_TARGETS=(agent console)
+            verify_active_dependency_hashes
+            [[ "$(stat -c '%d:%i:%y' -- "$marker")" == "$before" ]]
+            echo ready-preserved
+            """
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("dependency_environment=reused_prepared", completed.stdout)
+        self.assertIn("dependency_environment=reused_active", completed.stdout)
+        self.assertIn("ready-preserved", completed.stdout)
+
+    def test_prepared_environment_is_not_owned_by_maintenance_rollback(self):
+        completed = _run_sourced_release_harness(
+            r"""
+            VENV_ROOT="$stage_root/venvs"
+            DEPLOY_ROOT="$stage_root/control"
+            mkdir -p "$stage_root/agent/scripts" "$stage_root/console"
+            touch "$stage_root/agent/scripts/verify_locked_environment.py"
+            for name in agent console; do
+                ROOTS[$name]="$stage_root/$name"
+                mkdir -p "$stage_root/$name/.venv/bin"
+                PYTHON_BINS[$name]="$stage_root/$name/.venv/bin/python"
+                ln -s /bin/true "$stage_root/$name/.venv/bin/python"
+                printf '%s==1\n' "$name" >"$stage_root/$name/requirements.lock"
+            done
+            key="$(for name in agent console; do
+                printf '%s=%s\n' "$name" "$(sha256sum < "$stage_root/$name/requirements.lock" | cut -d' ' -f1)"
+            done | sha256sum | cut -d' ' -f1)"
+            prepared="$VENV_ROOT/runtime-deps-$key"
+            mkdir -p "$prepared/bin"
+            ln -s /bin/true "$prepared/bin/python"
+            printf '%s\n' "$key" >"$prepared/.boyi-requirements.sha256"
+            touch "$prepared/preserve"
+            build_release_virtualenvs
+            [[ "$RELEASE_VENV" == "$prepared" ]]
+            [[ -z "$NEW_VENV_ID" ]]
+            marker="$prepared/.boyi-requirements.sha256"
+            before="$(stat -c '%d:%i:%y' -- "$marker")"
+            clear_scheduler_release_hold_for_rollback() { return 0; }
+            cleanup_failed_release_stage() { return 0; }
+            (rollback) && exit 2
+            [[ -e "$prepared/preserve" && "$(stat -c '%d:%i:%y' -- "$marker")" == "$before" ]]
+            mv "$marker" "$prepared/unfinished"
+            if build_release_virtualenvs; then exit 3; fi
+            [[ -e "$prepared/preserve" && ! -e "$marker" ]]
+            mv "$prepared/unfinished" "$marker"
+            ln -sf /bin/false "$prepared/bin/python"
+            if build_release_virtualenvs; then exit 4; fi
+            [[ -e "$prepared/preserve" && "$(cat "$marker")" == "$key" ]]
+            echo prepared-preserved
+            """
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("prepared-preserved", completed.stdout)
+        self.assertEqual(2, completed.stderr.count("ISOLATED_REBUILD_REQUIRED"))
+
     def test_receipt_share_file_list_is_the_share_servers_local_import_closure(self):
         release = (REPOSITORY_ROOT / "agent" / "deploy" / "remote_release.sh").read_text(encoding="utf-8")
         listed = release.split("RECEIPT_SHARE_FILES=(\n", 1)[1].split("\n)", 1)[0].split()
@@ -1088,7 +1188,7 @@ class ReleaseBoundaryTests(unittest.TestCase):
             self.assertTrue(direct <= locked, direct - locked)
 
     def test_health_failure_with_reused_venv_stops_and_recovers_both_services(self):
-        completed, events, stage_exists, _new_venv_exists, hold_exists = (
+        completed, events, stage_exists, reused_venv_exists, hold_exists = (
             _run_rollback_fault_harness(fail_agent_restart=False)
         )
 
@@ -1097,6 +1197,7 @@ class ReleaseBoundaryTests(unittest.TestCase):
         self.assertNotIn("rollback_incomplete", completed.stderr)
         self.assertFalse(stage_exists)
         self.assertFalse(hold_exists)
+        self.assertTrue(reused_venv_exists)
         self.assertEqual(["stop:agent.service", "stop:console.service"], events[:2])
         self.assertIn("venv:agent", events)
         self.assertIn("venv:console", events)
@@ -1263,7 +1364,6 @@ class ReleaseBoundaryTests(unittest.TestCase):
             MUTATION_STARTED=0
             RELEASE_STAGE="preflight"
             clear_scheduler_release_hold_for_rollback() { return 0; }
-            remove_new_virtualenvs() { return 0; }
             rm() {
               if [[ "$#" == "3" && "$1" == "-rf" && "$2" == "--" && \
                 "$3" == "${STAGE_ROOT}" ]]; then

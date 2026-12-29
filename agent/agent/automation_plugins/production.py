@@ -85,6 +85,7 @@ from agent.automation_plugins.models import (
     RuntimeEffectKind,
     RuntimeEffectRecord,
     RuntimeEffectState,
+    RuntimeGenerationRecord,
     RuntimeGenerationSnapshot,
     RuntimeGenerationState,
     RuntimeReconcileState,
@@ -229,6 +230,7 @@ class ProductionRuntimeEffectDriver:
         prefetch_projects: Callable[[Sequence[str]], None] | None = None,
         storage: FilesystemPluginStorage | None = None,
         sandbox: BubblewrapPluginSandbox | None = None,
+        candidate_preflight: bool = False,
     ) -> None:
         shared_projection_lock = projection_lock or RLock()
         self._integrity = FilesystemPluginIntegrityVerifier()
@@ -238,7 +240,9 @@ class ProductionRuntimeEffectDriver:
         self._service_lock = shared_projection_lock
         self._service_references: dict[str, set[str]] = {}
         self._reference_packages: dict[str, str] = {}
+        self._restore_lock = RLock()
         self._service_registry_restored = False
+        self._candidate_preflight = candidate_preflight
         self._projection_lock = shared_projection_lock
         self._project_enabled = project_enabled
         self._prefetch_projects = prefetch_projects
@@ -757,14 +761,17 @@ class ProductionRuntimeEffectDriver:
     def restore_from_repository(self, repository: Any) -> None:
         """Rebuild service and contribution registries from durable effects once."""
 
-        read_scope = getattr(repository, "read_scope", None)
-        with read_scope() if callable(read_scope) else nullcontext():
-            self._restore_from_repository(repository)
-
-    def _restore_from_repository(self, repository: Any) -> None:
-        with self._service_lock:
+        with self._restore_lock:
             if self._service_registry_restored:
                 return
+            read_scope = getattr(repository, "read_scope", None)
+            with read_scope() if callable(read_scope) else nullcontext():
+                records = self._read_restoration(repository)
+            # Close the consistent read before any per-installation subprocess.
+            self._restore_records(records)
+            self._service_registry_restored = True
+
+    def _read_restoration(self, repository: Any) -> tuple[tuple[str, bool, tuple[RuntimeGenerationRecord, ...]], ...]:
         runtime_id_reader = getattr(repository, "list_project_runtime_ids", None)
         if callable(runtime_id_reader):
             automation_ids = tuple(str(value or "").strip() for value in runtime_id_reader())
@@ -777,6 +784,16 @@ class ProductionRuntimeEffectDriver:
                 "runtime service restoration identities are missing or duplicated",
                 code="PLUGIN_IDENTITY_CONFLICT",
             )
+        if self._prefetch_projects is not None:
+            self._prefetch_projects(automation_ids)
+        batch_reader = getattr(repository, "generation_reader", None)
+        generations_for = batch_reader(automation_ids) if callable(batch_reader) else repository.list_project_generations
+        return tuple(
+            (key, self._is_project_enabled(key), tuple(generations_for(key))) for key in sorted(automation_ids)
+        )
+
+    def _restore_records(self, records: Sequence[tuple[str, bool, tuple[RuntimeGenerationRecord, ...]]]) -> None:
+        interpreters: list[tuple[Path, str]] = []
         restored_services: list[tuple[RuntimeGenerationSnapshot, RuntimeEffectRecord]] = []
         restored_contributions: list[tuple[RuntimeGenerationState, RuntimeGenerationSnapshot, RuntimeEffectRecord]] = []
         committed_by_project: dict[str, int] = {}
@@ -793,14 +810,10 @@ class ProductionRuntimeEffectDriver:
             RuntimeGenerationState.DRAINING,
             RuntimeGenerationState.DISPOSING,
         }
-        if self._prefetch_projects is not None:
-            self._prefetch_projects(automation_ids)
-        batch_reader = getattr(repository, "generation_reader", None)
-        generations_for = batch_reader(automation_ids) if callable(batch_reader) else repository.list_project_generations
-        for automation_id in sorted(automation_ids):
-            if not self._is_project_enabled(automation_id):
+        for automation_id, enabled, generations in records:
+            if not enabled:
                 inactive_projects.add(automation_id)
-            for generation in generations_for(automation_id):
+            for generation in generations:
                 if generation.state not in eligible_states:
                     continue
                 snapshot = generation.snapshot
@@ -816,9 +829,8 @@ class ProductionRuntimeEffectDriver:
                 ):
                     # A candidate must be able to start the installed interpreters
                     # before any route is projected or the active slot is drained.
-                    if (getattr(repository, "verify_scheduler_only", False) is True
-                            and automation_id not in inactive_projects):
-                        self._preflight_environment(snapshot)
+                    if self._candidate_preflight and enabled:
+                        interpreters.append(self._candidate_interpreter(snapshot))
                     prior = committed_by_project.setdefault(
                         snapshot.automation_id,
                         snapshot.generation,
@@ -878,6 +890,10 @@ class ProductionRuntimeEffectDriver:
                         committed_effects = committed_contribution_effects.get(generation_key)
                         if committed_effects is not None:
                             committed_effects[1].append(effect)
+        if interpreters:
+            if self._sandbox is None:
+                raise PluginConflictError("plugin environment preflight is unavailable")
+            self._sandbox.preflight_environments(interpreters)
         for snapshot, effect in sorted(
             restored_services,
             key=lambda item: (
@@ -981,8 +997,6 @@ class ProductionRuntimeEffectDriver:
                     generation=generation,
                 )
             self._contributions.activate(automation_id, generation)
-        with self._service_lock:
-            self._service_registry_restored = True
 
     @staticmethod
     def _contained_regular_file(
@@ -1019,17 +1033,19 @@ class ProductionRuntimeEffectDriver:
             "install_metadata": copy.deepcopy(dict(install)),
         }
 
-    def _preflight_environment(self, snapshot: RuntimeGenerationSnapshot) -> None:
-        if self._storage is None or self._sandbox is None:
+    def _candidate_interpreter(self, snapshot: RuntimeGenerationSnapshot) -> tuple[Path, str]:
+        if self._storage is None:
             raise PluginConflictError("plugin environment preflight is unavailable")
         install = self._runtime_metadata(snapshot)["install_metadata"]
         root = Path(str(install.get("install_root") or ""))
-        if not root.is_absolute() or self._storage.root not in root.parents or root.resolve() != root:
-            raise PluginConflictError("plugin installation path is unsafe")
         relative = str(install.get("python_relative") or "")
-        if self._contained_regular_file(root, relative) != root / relative:
-            raise PluginConflictError("plugin interpreter path is unsafe")
-        self._sandbox.validate_environment(root, relative)
+        try:
+            if (not root.is_absolute() or self._storage.root not in root.parents or root.resolve(strict=True) != root
+                    or self._contained_regular_file(root, relative) != root / relative):
+                raise PluginConflictError("plugin installation path is unsafe")
+        except (OSError, RuntimeError, ValueError):
+            raise PluginConflictError("plugin installation path is unsafe") from None
+        return root, relative
 
     def ensure_applied(
         self,
@@ -2341,6 +2357,7 @@ def build_production_automation_plugin_runtime(
     environ: Mapping[str, str] | None = None,
     release_hold_provider: Callable[[], bool] | None = None,
     bubblewrap_path: Path | str = Path("/usr/bin/bwrap"),
+    candidate_preflight: bool = False,
     resource_provider: Callable[[str], Mapping[str, Any] | None] | None = None,
     reserved_feishu_command: Callable[[str], bool] | None = None,
 ) -> ProductionAutomationPluginRuntime:
@@ -2459,6 +2476,7 @@ def build_production_automation_plugin_runtime(
     planner = ProductionRuntimeEffectPlanner()
     sandbox = BubblewrapPluginSandbox(bubblewrap_path)
     driver = ProductionRuntimeEffectDriver(
+        candidate_preflight=candidate_preflight,
         storage=storage,
         sandbox=sandbox,
         broker_handler_keys=handler_keys,

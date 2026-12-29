@@ -37,12 +37,13 @@ if ! cmp -s -- "$STAGE_ROOT/agent/requirements.lock" /home/boyce/agent/requireme
     ! cmp -s -- "$STAGE_ROOT/console/requirements.lock" /home/boyce/console/requirements.lock; then
   # Only installed slots can use a separate, strictly additive slot environment.
   if [[ "$BOYI_SLOT_OPERATION" != publish ]] ||
-      ! "$RELEASE_VENV/bin/python" -B -m deploy.slots.receipt_runtime "$RELEASE_VENV"; then
+      ! "${PYTHON_BINS[agent]}" -B -m deploy.slots.receipt_runtime "$RELEASE_VENV" "$NEW_VENV_ID"; then
     echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2
     exit 1
   fi
   echo "slot_receipt_runtime=isolated"
 fi
+finish_release_virtualenv
 release_lap
 RELEASE_STAGE=slot_transaction
 "$RELEASE_VENV/bin/python" -B -m deploy.slots.cli "$BOYI_SLOT_OPERATION" \

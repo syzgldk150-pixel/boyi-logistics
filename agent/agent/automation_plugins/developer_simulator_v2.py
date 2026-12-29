@@ -799,19 +799,19 @@ def _trusted_manifest_python(manifest_python: str) -> Path:
     )
 
 
-def _materialize_runtime_scaffold(install_root: Path, manifest_python: str) -> str:
-    python = _trusted_manifest_python(manifest_python)
-    runtime_root = install_root / ".offline-runtime"
+def _materialize_runtime_scaffold(install_root: Path, python: Path) -> str:
+    runtime_root = install_root / "venv"
     bin_root = runtime_root / "bin"
     bin_root.mkdir(parents=True, mode=0o700)
-    python_link = bin_root / "python"
-    python_link.symlink_to(python)
+    executable = bin_root / "python"
+    shutil.copyfile(python, executable)
+    executable.chmod(0o700)
     home = python.parent
     (runtime_root / "pyvenv.cfg").write_text(
         f"home = {home}\ninclude-system-site-packages = false\n",
         encoding="utf-8",
     )
-    return PurePosixPath(".offline-runtime/bin/python").as_posix()
+    return "venv/bin/python"
 
 
 async def _read_limited(reader: asyncio.StreamReader, limit: int) -> bytes:
@@ -946,7 +946,7 @@ def _run_async(value: Any) -> Any:
     )
 
 
-def _sandbox() -> BubblewrapPluginSandbox:
+def _sandbox(python: Path) -> BubblewrapPluginSandbox:
     for executable in (_BWRAP_PATH, _PRLIMIT_PATH):
         if not executable.is_absolute() or executable.is_symlink() or not executable.is_file():
             raise _error(
@@ -957,6 +957,7 @@ def _sandbox() -> BubblewrapPluginSandbox:
         sandbox = BubblewrapPluginSandbox(
             _BWRAP_PATH,
             prlimit_path=_PRLIMIT_PATH,
+            trusted_base_prefix=python.parent.parent,
         )
     except (OSError, ValueError) as exc:
         raise _error(
@@ -1217,7 +1218,8 @@ def run_service_v2_scenarios(
     if len(names) != len(set(names)):
         raise _error("scenario names must be unique")
 
-    sandbox = _sandbox()
+    python = _trusted_manifest_python(str(manifest.runtime.get("python") or ""))
+    sandbox = _sandbox(python)
     temp_root = Path(tempfile.mkdtemp(prefix="service-v2-simulator-", dir=_task_temp_root())).resolve()
     task_root = _task_temp_root().resolve()
     if temp_root.parent != task_root or temp_root.is_symlink():
@@ -1229,10 +1231,7 @@ def run_service_v2_scenarios(
         )
     try:
         extract_verified_plugin_package_v2(verified, temp_root / "package")
-        python_relative = _materialize_runtime_scaffold(
-            temp_root,
-            str(manifest.runtime.get("python") or ""),
-        )
+        python_relative = _materialize_runtime_scaffold(temp_root, python)
         results = [
             _scenario_result(
                 verified,

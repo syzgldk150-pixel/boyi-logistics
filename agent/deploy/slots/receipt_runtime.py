@@ -11,11 +11,11 @@ import tempfile
 
 from scripts.verify_locked_environment import read_lock
 from shared.release_slot import ReleaseBlocked
-from .coordinator import identities, read_json
-from .gateway_bundle import HOME, LOCKS, _directory, _environment, _file
+from .gateway_bundle import HOME, LOCKS, _directory, _environment, _file, require_new_environment
+from .release_references import require_unused_environment
 
 
-def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME) -> Path:
+def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_identity: str = "") -> Path:
     """Called under the release lock after build_release_virtualenvs verified both candidate locks."""
     def digests(root):
         return {name: hashlib.sha256(_file(root / name, home=home)).hexdigest() for name in LOCKS}
@@ -33,7 +33,7 @@ def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME) -> Path
     # The slot launcher uses the candidate by absolute path. The independent
     # site and both original service links must retain the original runtime.
     previous = _environment(home, original)
-    if candidate != _environment(home, staged) or candidate.samefile(previous):
+    if candidate != _environment(home, staged, new_identity=new_identity) or candidate.samefile(previous):
         raise ValueError("candidate_environment_mismatch")
     for name in ("agent", "console"):
         link = home / name / ".venv"
@@ -62,7 +62,7 @@ with sqlite3.connect(':memory:') as db:
 """
 
 
-def ensure_channel_sqlite(candidate: Path, original: Path, *, home: Path = HOME) -> None:
+def ensure_channel_sqlite(candidate: Path, original: Path, *, home: Path = HOME, new_identity: str = "") -> None:
     """Only supply a missing extension to an isolated, unused candidate under the release lock."""
     def probe():
         return subprocess.run(
@@ -74,43 +74,75 @@ def ensure_channel_sqlite(candidate: Path, original: Path, *, home: Path = HOME)
     extension = "_sqlite3" + sysconfig.get_config_var("EXT_SUFFIX")
     target = candidate / site / extension
     _directory(target.parent, home=home)
-    if target.exists() or target.is_symlink():
+    existing = target.exists() or target.is_symlink()
+    if existing:
         if hashlib.sha256(_file(target, home=home)).hexdigest() != _SQLITE_SHA256:
             raise ValueError("channel_sqlite_digest_mismatch")
     result = probe()
     if result == 0:
         return
-    if (result != 42 or sys.version_info[:2] != (3, 10)
+    if not new_identity:
+        raise ReleaseBlocked("isolated_rebuild_required")
+    if (existing or result != 42 or sys.version_info[:2] != (3, 10)
             or not (candidate / "bin/python").samefile(original / "bin/python")):
         raise ValueError("channel_sqlite_unverified")
-    control = home / ".boyi-deploy/v3"
-    if read_json(control / "handover.json")["phase"] not in {"complete", "aborted"}:
-        raise ValueError("handover_unfinished")
-    for name in ("current", "previous"):
-        for slot in identities(control, read_json(control / f"{name}.json")).values():
-            release = read_json(home / "releases" / slot.sha / "release.json")
-            if Path(release["venv"]).samefile(candidate):
-                raise ValueError("channel_environment_in_use")
+    parent = target.parent.stat()
+    python = (original / "bin/python").stat()
 
-    data = _file(original / site / extension, home=home)
+    def check_write():
+        require_new_environment(candidate, new_identity, home=home)
+        require_unused_environment(home, candidate)
+        # The census can take time. Recheck the actual paths after it, too.
+        require_new_environment(candidate, new_identity, home=home)
+        _directory(target.parent, home=home)
+        if (not os.path.samestat(parent, target.parent.stat())
+                or any(not os.path.samestat(python, (root / "bin/python").stat()) for root in (candidate, original))
+                or any((home / name / ".venv").resolve(strict=True) != original for name in ("agent", "console"))):
+            raise ReleaseBlocked("channel_environment_changed")
+
+    check_write()
+    source = original / site / extension
+    source_info = source.lstat()
+    data = _file(source, home=home)
     if hashlib.sha256(data).hexdigest() != _SQLITE_SHA256:
         raise ValueError("channel_sqlite_digest_mismatch")
-    # An exclusive link publishes the complete file without replacing any path.
-    with tempfile.NamedTemporaryFile(dir=target.parent) as staged:
+    # Stage outside the candidate. The final census must see all open descriptors
+    # and mappings, including our own, without needing PID exemptions.
+    with tempfile.NamedTemporaryFile(dir=candidate.parent) as staged:
         staged.write(data)
         staged.flush()
         os.fsync(staged.fileno())
-        os.link(staged.name, target)
+        staged_info = os.fstat(staged.fileno())
+        check_write()
+        directory = os.open(target.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if (not os.path.samestat(parent, os.fstat(directory))
+                    or not os.path.samestat(source_info, source.lstat()) or _file(source, home=home) != data
+                    or not os.path.samestat(staged_info, os.lstat(staged.name))
+                    or _file(Path(staged.name), home=home) != data):
+                raise ReleaseBlocked("channel_environment_changed")
+            os.link(staged.name, target.name, dst_dir_fd=directory, follow_symlinks=False)
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    require_new_environment(candidate, new_identity, home=home)
+    if not os.path.samestat(staged_info, target.lstat()) or _file(target, home=home) != data:
+        raise ReleaseBlocked("channel_environment_changed")
     if probe() != 0:
         raise ValueError("channel_sqlite_probe_failed")
     print("slot_channel_sqlite=verified")
 
 
 if __name__ == "__main__":
+    reason = "ISOLATION_UNVERIFIED"
     try:
-        candidate = Path(sys.argv[1])
-        original = verify_isolation(Path(__file__).resolve().parents[3], candidate)
-        ensure_channel_sqlite(candidate, original)
-    except (OSError, ValueError, RuntimeError, KeyError, ReleaseBlocked, subprocess.SubprocessError):
+        candidate, new_identity = Path(sys.argv[1]), sys.argv[2]
+        original = verify_isolation(Path(__file__).resolve().parents[3], candidate, new_identity=new_identity)
+        if not Path(sys.prefix).samefile(original):
+            raise ReleaseBlocked("invalid_management_environment")
+        reason = "SQLITE_UNVERIFIED" if new_identity else "ISOLATED_REBUILD_REQUIRED"
+        ensure_channel_sqlite(candidate, original, new_identity=new_identity)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
+        print(f"slot_receipt_runtime=blocked reason={reason}", file=sys.stderr)
         # A refusal must not expose package details, paths or subprocess output.
         raise SystemExit(1) from None

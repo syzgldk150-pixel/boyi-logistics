@@ -168,7 +168,15 @@ def _file(path, *, home=HOME, private=False):
     return path.read_bytes()
 
 
-def _environment(home, locks):
+def require_new_environment(venv, identity, *, home=HOME):
+    """An unmarked directory is usable only by the invocation that created it."""
+    _directory(venv, home=home, private=True)
+    info = venv.stat()
+    _require(venv.parent == home / ".boyi-venvs" and identity == f"{info.st_dev}:{info.st_ino}"
+             and not os.path.lexists(venv / ".boyi-requirements.sha256"), "invalid_new_environment")
+
+
+def _environment(home, locks, *, new_identity=""):
     _require(isinstance(locks, dict) and set(locks) == set(LOCKS)
              and all(isinstance(x, str) and re.fullmatch("[a-f0-9]{64}", x) for x in locks.values()),
              "invalid_gateway_locks")
@@ -177,8 +185,12 @@ def _environment(home, locks):
     _directory(venv, home=home)
     _directory(venv / "bin", home=home)
     python = venv / "bin/python"
-    _require(_file(venv / ".boyi-requirements.sha256", home=home).strip() == key.encode()
-             and python.is_file() and os.access(python, os.X_OK)
+    if new_identity:
+        require_new_environment(venv, new_identity, home=home)
+    else:
+        _require(_file(venv / ".boyi-requirements.sha256", home=home).strip() == key.encode(),
+                 "invalid_gateway_environment")
+    _require(python.is_file() and os.access(python, os.X_OK)
              and not python.resolve(strict=True).is_relative_to(home / "releases"),
              "invalid_gateway_environment")
     return venv

@@ -94,7 +94,7 @@ declare -A PYTHON_BINS=(
 )
 declare -A UNIT_PATHS=()
 RELEASE_VENV=""
-CREATED_VENV=0
+NEW_VENV_ID=""
 declare -A VENV_SWITCHED=()
 DEPENDENCY_HASH=""
 declare -A PREVIOUS_VENV_LINKS=()
@@ -462,9 +462,42 @@ preflight_running_protected_writes() {
   done
 }
 
+verified_dependency_marker() {
+  local marker="$1/.boyi-requirements.sha256"
+  [[ -f "$marker" && ! -L "$marker" && "$(stat -c %h -- "$marker")" == 1 ]] &&
+    printf '%s\n' "$DEPENDENCY_HASH" | cmp -s -- - "$marker"
+}
+
+verify_dependency_locks() {
+  local python="$1" verifier="$2" lock
+  shift 2
+  for lock in "$@"; do
+    PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+      "$python" -I -B "$verifier" "$lock" --python-version 3.10 >/dev/null 2>&1 || return 1
+  done
+}
+
+# Only this invocation's exclusive mkdir can authorize a new marker. A failed
+# build remains unmarked and must be inspected offline, never reused or swept.
+finish_release_virtualenv() {
+  [[ -f "$RELEASE_LOCK_FILE" && ! -L "$RELEASE_LOCK_FILE" && "$RELEASE_LOCK_FILE" -ef /proc/self/fd/9 ]] &&
+    flock -n 9 || return 1
+  if [[ -z "$NEW_VENV_ID" ]]; then
+    verified_dependency_marker "$RELEASE_VENV"
+    return
+  fi
+  [[ "$RELEASE_VENV" == "$VENV_ROOT/runtime-deps-$DEPENDENCY_HASH" &&
+     "$(realpath -e -- "$RELEASE_VENV")" == "$RELEASE_VENV" &&
+     "$(stat -c '%d:%i' -- "$RELEASE_VENV")" == "$NEW_VENV_ID" ]] || return 1
+  (umask 077; set -o noclobber; printf '%s\n' "$DEPENDENCY_HASH" >"$RELEASE_VENV/.boyi-requirements.sha256") || return 1
+  verified_dependency_marker "$RELEASE_VENV"
+}
+
 build_release_virtualenvs() {
   local bootstrap_python release_venv verifier agent_lock console_lock
-  local agent_hash console_hash lock_hash active_agent active_console active_hash metadata_file
+  local agent_hash console_hash lock_hash active_agent active_console
+  NEW_VENV_ID=""
+  RELEASE_VENV=""
   verifier="${STAGE_ROOT}/agent/scripts/verify_locked_environment.py"
   [[ -f "${verifier}" ]] || {
     echo "Missing locked-environment verifier" >&2
@@ -482,8 +515,8 @@ build_release_virtualenvs() {
     echo "Could not resolve base Python for shared runtime" >&2
     return 1
   }
-  "${bootstrap_python}" -c 'import sys; raise SystemExit(sys.version_info[:2] != (3, 10))' || {
-    echo "Resolved base Python is not Python 3.10: ${bootstrap_python}" >&2
+  "${bootstrap_python}" -I -B -c 'import sys; raise SystemExit(sys.version_info[:2] != (3, 10))' || {
+    echo "dependency_environment=blocked reason=UNSUPPORTED_BASE_PYTHON" >&2
     return 1
   }
 
@@ -498,58 +531,44 @@ build_release_virtualenvs() {
 
   active_agent="$(readlink -f -- "${ROOTS[agent]}/.venv")"
   active_console="$(readlink -f -- "${ROOTS[console]}/.venv")"
-  active_hash=""
-  if [[ "${active_agent}" == "${active_console}" ]]; then
-    metadata_file="${active_agent}/.boyi-requirements.sha256"
-    if [[ -f "${metadata_file}" ]]; then
-      active_hash="$(head -n 1 "${metadata_file}" | tr -d '[:space:]')"
-    fi
+  if [[ "$active_agent" == "$active_console" ]] && verified_dependency_marker "$active_agent"; then
+    release_venv="$active_agent"
+  else
+    mkdir -p -- "$VENV_ROOT"
+    [[ "$(realpath -e -- "$VENV_ROOT")" == "$VENV_ROOT" ]] || return 1
+    release_venv="$VENV_ROOT/runtime-deps-$lock_hash"
   fi
-
-  if [[ "${active_hash}" == "${lock_hash}" ]] && \
-    "${active_agent}/bin/python" "${verifier}" "${agent_lock}" --python-version 3.10 && \
-    "${active_agent}/bin/python" "${verifier}" "${console_lock}" --python-version 3.10; then
-    RELEASE_VENV="${active_agent}"
-    echo "Reusing shared virtual environment for dependency lock ${lock_hash}"
-    return 0
-  fi
-
-  mkdir -p "${VENV_ROOT}"
-  release_venv="${VENV_ROOT}/runtime-deps-${lock_hash}"
-  if [[ -d "${release_venv}" ]]; then
-    if "${release_venv}/bin/python" "${verifier}" "${agent_lock}" --python-version 3.10 && \
-      "${release_venv}/bin/python" "${verifier}" "${console_lock}" --python-version 3.10; then
-      RELEASE_VENV="${release_venv}"
-      CREATED_VENV=1
-      echo "Reusing prepared shared virtual environment for dependency lock ${lock_hash}"
+  if [[ -e "$release_venv" || -L "$release_venv" ]]; then
+    if [[ -d "$release_venv" && ! -L "$release_venv" ]] && verified_dependency_marker "$release_venv" &&
+        verify_dependency_locks "$release_venv/bin/python" "$verifier" "$agent_lock" "$console_lock"; then
+      RELEASE_VENV="$release_venv"
+      if [[ "$release_venv" == "$active_agent" && "$release_venv" == "$active_console" ]]; then
+        echo "dependency_environment=reused_active"
+      else
+        echo "dependency_environment=reused_prepared"
+      fi
       return 0
     fi
-    if [[ "${release_venv}" == "${active_agent}" || "${release_venv}" == "${active_console}" ]]; then
-      echo "Active shared dependency environment failed verification: ${release_venv}" >&2
-      return 1
-    fi
-    if [[ -e "${DEPLOY_ROOT}/v3/current.json" || "${BOYI_SLOT_OPERATION:-}" != "" ]]; then
-      echo "Refusing to overwrite an existing slot environment" >&2
-      return 1
-    fi
-    rm -rf -- "${release_venv}"
-  elif [[ -e "${release_venv}" ]]; then
-    echo "Shared dependency environment path is not a directory: ${release_venv}" >&2
+    echo "dependency_environment=blocked reason=ISOLATED_REBUILD_REQUIRED" >&2
     return 1
   fi
 
-  "${bootstrap_python}" -m venv "${release_venv}"
-  RELEASE_VENV="${release_venv}"
-  CREATED_VENV=1
+  [[ "$release_venv" != "$active_agent" && "$release_venv" != "$active_console" ]] || return 1
+  mkdir -m 700 -- "$release_venv" || return 1
+  NEW_VENV_ID="$(stat -c '%d:%i' -- "$release_venv")" || return 1
+  RELEASE_VENV="$release_venv"
+  "$bootstrap_python" -m venv "$release_venv" || return 1
   "${release_venv}/bin/python" -m pip install --disable-pip-version-check \
     --index-url "${PIP_INDEX_URL}" \
     --retries "${PIP_RETRIES}" \
     --timeout "${PIP_TIMEOUT_SECONDS}" \
     --requirement "${agent_lock}" \
-    --requirement "${console_lock}"
-  "${release_venv}/bin/python" "${verifier}" "${agent_lock}" --python-version 3.10
-  "${release_venv}/bin/python" "${verifier}" "${console_lock}" --python-version 3.10
-  printf '%s\n' "${lock_hash}" >"${release_venv}/.boyi-requirements.sha256"
+    --requirement "${console_lock}" || return 1
+  verify_dependency_locks "$release_venv/bin/python" "$verifier" "$agent_lock" "$console_lock" || {
+    echo "dependency_environment=blocked reason=ISOLATED_REBUILD_REQUIRED" >&2
+    return 1
+  }
+  if [[ -z "${BOYI_SLOT_OPERATION:-}" ]]; then finish_release_virtualenv; fi
 }
 
 activate_release_virtualenvs() {
@@ -647,15 +666,8 @@ verify_runtime_virtualenvs() {
   return "${verify_status}"
 }
 
-remove_new_virtualenvs() {
-  [[ "${CREATED_VENV}" == "1" ]] || return 0
-  if [[ -n "${RELEASE_VENV}" && "${RELEASE_VENV}" == "${VENV_ROOT}/runtime-deps-"* ]]; then
-    rm -rf -- "${RELEASE_VENV}"
-  fi
-}
-
-record_active_dependency_hashes() {
-  local target active_release expected_release metadata_temp
+verify_active_dependency_hashes() {
+  local target active_release expected_release
   expected_release="$(readlink -f -- "${RELEASE_VENV}")"
   for target in "${RUNTIME_TARGETS[@]}"; do
     active_release="$(readlink -f -- "${ROOTS[$target]}/.venv")"
@@ -664,9 +676,7 @@ record_active_dependency_hashes() {
       return 1
     }
   done
-  metadata_temp="${expected_release}/.boyi-requirements.sha256.tmp"
-  printf '%s\n' "${DEPENDENCY_HASH}" >"${metadata_temp}"
-  mv -- "${metadata_temp}" "${expected_release}/.boyi-requirements.sha256"
+  verified_dependency_marker "$expected_release"
 }
 
 cleanup_successful_release() {
@@ -1550,10 +1560,7 @@ rollback() {
       exit "${exit_code:-1}"
     fi
 
-    if ! remove_new_virtualenvs; then
-      echo "rollback_incomplete stage_root=${STAGE_ROOT} recovery_material_preserved=1" >&2
-      exit "${exit_code:-1}"
-    fi
+    # Restoring the old links does not prove a dependency tree is unreferenced.
     cleanup_failed_release_stage || {
       echo "rollback_cleanup_incomplete stage_root=${STAGE_ROOT} recovery_material_state=unknown verify_required=1" >&2
       exit "${exit_code:-1}"
@@ -1561,10 +1568,6 @@ rollback() {
   else
     if ! clear_scheduler_release_hold_for_rollback; then
       echo "rollback_incomplete stage_root=${STAGE_ROOT} recovery_material_preserved=1" >&2
-      exit "${exit_code:-1}"
-    fi
-    if ! remove_new_virtualenvs; then
-      echo "release_cleanup_incomplete stage_root=${STAGE_ROOT}" >&2
       exit "${exit_code:-1}"
     fi
     cleanup_failed_release_stage || {
@@ -1704,8 +1707,8 @@ run_release() {
   fi
   if [[ "${COORDINATED_RELEASE}" == "1" ]]; then
     release_lap
-    RELEASE_STAGE="record_dependency_hashes"
-    record_active_dependency_hashes
+    RELEASE_STAGE="verify_dependency_hashes"
+    verify_active_dependency_hashes
   fi
 
   # Every rollback-capable gate has passed. Agent activation is the release

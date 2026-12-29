@@ -146,7 +146,7 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 4. 在项目内 `.task_tmp/` 构建白名单暂存包，上传到 `/home/boyce/.boyi-deploy/release-*`；Agent 与 Console 独立发布时各自使用唯一 stage，避免前一服务保留的回滚包阻断后一服务。
 5. 在本次 `/home/boyce/.boyi-deploy/release-*/_rollback/` 内建立当前受管源码、发布清单、unit 与旧虚拟环境引用的精确回滚包。
 6. 先用 `scripts/release_scope.py verify-staged` 确认 staged 插件源码只含显式清单包，再对远端暂存包执行 `compileall`；存在 SQL 迁移时必须找到受支持的 `--check` 迁移预检入口，并在任何 DDL 前验证官方 MySQL 8.x。
-7. 只有 shared、数据库 migration、任一依赖清单或迁移运行器发生变化时，才分别计算 Agent、Console `requirements.lock` 的 SHA-256 并生成联合哈希。两个服务共用唯一的 `runtime-deps-<联合哈希>` 环境；哈希和两份锁校验均一致时直接复用，否则创建新共享环境并一次性安装两份锁文件的并集。Agent-only 与 Console-only 不构建、不切换共享虚拟环境。
+7. 只有 shared、数据库 migration、任一依赖清单或迁移运行器发生变化时，才分别计算 Agent、Console `requirements.lock` 的 SHA-256 并生成联合哈希。两个服务共用唯一的 `runtime-deps-<联合哈希>` 环境；标记和两份锁校验均一致时只读复用。仅在目标目录不存在时独占新建并安装两份锁的并集。未验收或校验失败的同名目录留待隔离重建，回滚不删除共享环境。Agent-only 与 Console-only 不构建、不切换共享虚拟环境。
 8. 包含 Agent 的路径在停服务前检查正在运行的插件调用：存在 `PROTECTED_WRITE_RUNNING` 时每 15 秒复查、最多等待 10 分钟，等待过则重新检查写入定时窗口；其他检查失败或超时仍立即失败，停服务后的复核不等待。Console-only 只停止 Console；Agent-only 只停止 Agent；shared/migration 才同时停止两个服务。每条路径都先确认自己负责的 unit 已退出，未选中的服务不停止、不重启。
 9. 按 `.deploy-source-manifest` 同步源码，只删除上一版清单中存在而本版已移除的文件；不递归删除未受管业务数据。
 10. shared/migration 路径先执行版本化迁移，再安装两个 unit 并按需原子切换共享虚拟环境；Agent-only/Console-only 只安装自己的 unit，且不执行迁移。包含 Agent 的路径写入 `runtime/release_sha` 与本次插件存储环境文件，并创建仅属于本次 SHA 的 release hold；Console-only 不创建或消费 Agent hold。

@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -1306,9 +1307,9 @@ def test_bubblewrap_outer_process_always_starts_new_session(
     limiter.write_text("binary", encoding="utf-8")
     install_root = tmp_path / "install"
     (install_root / "venv" / "bin").mkdir(parents=True)
-    (install_root / "venv" / "bin" / "python").write_text("python", encoding="utf-8")
+    shutil.copy2(Path(sys.executable).resolve(), install_root / "venv" / "bin" / "python")
     (install_root / "venv" / "pyvenv.cfg").write_text(
-        f"home = {sys.prefix}/bin\n",
+        f"home = {sys.base_prefix}/bin\ninclude-system-site-packages = false\n",
         encoding="utf-8",
     )
     captured: dict[str, object] = {}

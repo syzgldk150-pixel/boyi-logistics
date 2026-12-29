@@ -61,6 +61,27 @@ def test_broker_stops_if_canary_raises(monkeypatch):
     plugin.stop.assert_awaited_once()
 
 
+@pytest.mark.parametrize("standby", [None, False, True])
+def test_only_standby_builds_with_candidate_preflight(monkeypatch, standby):
+    release = None if standby is None else SimpleNamespace(standby=standby, workflow_resource=Mock())
+    plugin = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(), composite_catalog=Mock(),
+                             runtime_repository=SimpleNamespace(verify_scheduler_only=False))
+    builder = Mock(return_value=plugin)
+    monkeypatch.setattr(plugin_composition, "build_production_automation_plugin_runtime", builder)
+    for name in ("repair_missing_fixed_automation_routes", "ToolExecutor", "get_account_manager",
+                 "production_cursor_secret", "build_production_host_primitive_handler_map"):
+        monkeypatch.setattr(plugin_composition, name, Mock(return_value=None))
+
+    async def run():
+        async with AsyncExitStack() as stack:
+            await plugin_composition.start_plugins(stack, Mock(), None, "test", release=release)
+
+    asyncio.run(run())
+    assert builder.call_args.kwargs["candidate_preflight"] is bool(standby)
+    assert plugin.runtime_repository.verify_scheduler_only is bool(standby)
+    plugin.stop.assert_awaited_once()
+
+
 def test_direct_recovery_checks_lease_and_keeps_guard_until_drained(monkeypatch):
     events = []
     direct = SimpleNamespace(

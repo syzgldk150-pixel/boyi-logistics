@@ -1,8 +1,4 @@
-"""Read-only, local reference census for lock-held post-release cleanup.
-
-The deployment registry and handover journal are checked by the caller.  Never
-infer that an offline gateway has released its on-disk restart dependencies.
-"""
+"""Prove runtime and restart references before a release cleanup or SQLite write."""
 from __future__ import annotations
 
 import errno
@@ -14,9 +10,9 @@ import stat
 from typing import NamedTuple
 
 from shared.release_slot import ReleaseBlocked
-from .coordinator import read_json
+from .coordinator import identities, read_json, require_release_lock
 from .gateway_bundle import verify_bundle
-from .host import run
+from .host import require_unmounted, run
 
 
 _PROC = Path("/proc")
@@ -310,3 +306,21 @@ def collect_references(home: Path) -> set[Path]:
         raise
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, ImportError):
         raise ReleaseBlocked("release_references_unverified") from None
+
+
+def require_unused_environment(home: Path, candidate: Path) -> None:
+    """No missing history exceptions for writes. Include the management process itself."""
+    control = home / ".boyi-deploy/v3"
+    require_release_lock(control)
+    _venv(home, candidate)
+    refs = collect_references(home)
+    if read_json(control / "handover.json")["phase"] not in {"complete", "aborted"}:
+        raise ReleaseBlocked("handover_unfinished")
+    for name in ("current", "previous"):
+        for slot in identities(control, read_json(control / f"{name}.json")).values():
+            directory = _directory(home / "releases" / slot.sha)
+            refs.add(_venv(home, read_json(directory / "release.json")["venv"]))
+    require_release_lock(control)
+    require_unmounted(candidate)
+    if any(root == candidate or root.samefile(candidate) for root in refs if root.parent == candidate.parent):
+        raise ReleaseBlocked("channel_environment_in_use")

@@ -4,7 +4,7 @@ type: 开发手册
 tags: [ZIP 插件, service_v2, Host API, 独立插件]
 related: [identity_and_unified_chat.md, architecture_direct_invocation.md, ../agent/service_v2_plugins/README.md, ../agent/docs/service_v2_developer_tooling.md]
 status: active
-updated: 2026-12-27
+updated: 2026-12-29
 ---
 
 # 独立插件与宿主接口
@@ -27,9 +27,13 @@ R7 车线每日打卡包 `r7_vehicle_checkin_v2` 1.1.0 使用通用账号 `http.
 
 ## 插件解释器与双槽切换
 
-新安装插件的 `pyvenv.cfg` 使用基础 CPython 的 `bin` 目录。历史安装记录的 Agent 虚拟环境路径只用来识别受管目录格式。切换依赖时，沙箱逐字节核对历史插件的独立解释器与受信基础解释器，仅挂载既有的受信基础目录，并用它指定标准库位置。旧环境无需保留或挂载，原插件包和配置不变。
+新安装插件的 `pyvenv.cfg` 使用基础 CPython 的 `bin` 目录。预热和正式启动共用同一检查。安装根下的 `venv/bin/python` 必须是可执行的独立普通文件，解释器和配置都禁止软硬链接。配置须有唯一合法的 `home`，明确关闭系统包继承。所有解释器副本逐字节匹配受信基础解释器。历史 Agent 路径仅用于识别受管目录格式，无须访问或挂载旧环境。
 
-候选槽只核对已启用、已提交且激活就绪的代次。无法证明环境匹配即在切流前停止。停用实例、旧代次不参与预热。回归见 `tests/test_plugin_venv_home.py` 和 `tests/test_automation_plugin_contribution_runtime_v2.py`。
+备用槽显式开启预检，独立于调度器只读开关。只收集启用项目的 `COMMITTED` 代次，激活阶段限 `ACTIVE` 和旧记录的空值。结束数据库读取快照后，在注册服务、投影路由和冻结旧槽前，按安装路径和当轮文件身份去重，串行启动探针。单次最多 5 秒，整轮最多 45 秒。超时终止并回收子进程，身份变化或预检失败均阻止就绪。
+
+探针使用与正式执行相同的 Bubblewrap 隔离、只读挂载、prlimit 和受信 `PYTHONHOME`。它在空的临时目录中以 `-S -s -B` 启动安装副本并核对 Python 版本、基础前缀与 ABI。无网络、无 Broker 挂载或能力，不加载 `.pth`、`sitecustomize` 和业务入口。正式执行仍核验安装完整性并按隔离虚拟环境加载依赖。
+
+回归见 `tests/test_plugin_venv_home.py` 和 `tests/test_automation_plugin_contribution_runtime_v2.py`。
 
 ## 只读预览与未启用定时
 

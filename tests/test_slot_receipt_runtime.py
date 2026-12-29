@@ -9,6 +9,8 @@ import sys
 import pytest
 
 from deploy.slots import receipt_runtime as runtime
+from deploy.slots import release_references as refs
+from shared.release_slot import ReleaseBlocked
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,7 +126,7 @@ def test_console_and_joint_additions_require_full_isolation(tmp_path, deployment
     ("publish", "both", True, True), ("publish", "failed_proof", False, True),
 ])
 def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deployment, operation, change, allowed, proof_called):
-    stage, _, new = deployment
+    stage, original, new = deployment
     source = "console/receipt_share_server.py"
     (tmp_path / source).write_text("site")
     (stage / source).write_text("changed" if change == "source" else "site")
@@ -132,18 +134,21 @@ def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deploy
         (stage / "agent/requirements.lock").write_bytes((tmp_path / "agent/requirements.lock").read_bytes())
     if change in {"console", "both"}:
         (stage / "console/requirements.lock").write_text("web==1\nextra==2\n")
-    (new / "bin/python").write_text(
+    (original / "bin/python").write_text(
         '#!/bin/bash\n[[ "$1" == -B && "$2" == -m && "$3" == deploy.slots.receipt_runtime '
-        '&& "$4/bin/python" == "$0" ]] || exit 2\ntouch proof_called\n'
+        '&& "$4/bin/python" != "$0" && "$5" == 1:2 ]] || exit 2\ntouch proof_called\n'
         + ("exit 1\n" if change == "failed_proof" else "exit 0\n")
     )
     script = (ROOT / "agent/deploy/slots/publish.sh").read_text()
     gate = script.split("\nbuild_release_virtualenvs\n", 1)[1].split("\nrelease_lap\n", 1)[0]
     command = ('set -euo pipefail\nSTAGE_ROOT="$1"; RELEASE_VENV="$2"; BOYI_SLOT_OPERATION="$3"\n'
+               'declare -A PYTHON_BINS=([agent]="$4/bin/python")\nNEW_VENV_ID=1:2\n'
+               'finish_release_virtualenv() { touch finished; }\n'
                'RECEIPT_SHARE_FILES=(console/receipt_share_server.py)\n' + gate.replace("/home/boyce", str(tmp_path)))
-    result = subprocess.run(["bash", "-c", command, "check", stage, new, operation], capture_output=True, timeout=5)
+    result = subprocess.run(["bash", "-c", command, "check", stage, new, operation, original], capture_output=True, timeout=5)
     assert (result.returncode == 0) is allowed
     assert (stage / "proof_called").exists() is proof_called
+    assert (stage / "finished").exists() is allowed
     assert (b"slot_receipt_runtime=isolated" in result.stdout) is (allowed and proof_called)
     if not allowed:
         assert b"INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" in result.stderr
@@ -151,7 +156,9 @@ def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deploy
 
 @pytest.mark.parametrize("case", [
     "available", "missing", "corrupt_source", "wrong_abi", "existing", "link",
-    "current", "previous", "preparing", "broken_import", "failed_probe",
+    "current", "previous", "preparing", "broken_import", "failed_probe", "reused", "no_journal",
+    "no_previous", "locked", "unreadable", "late_reference", "changed_site", "changed_inode",
+    "late_existing", "wrong_owner", "already_marked", "available_no_history", "changed_source", "changed_target",
 ])
 def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deployment, monkeypatch, case):
     import json
@@ -189,26 +196,105 @@ def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deploy
                                        for name in ("agent", "console")})
         save(tmp_path / "releases" / sha / "release.json", {"venv": str(candidate if case == kind else original)})
 
-    calls = []
+    if case in {"no_previous", "available_no_history"}:
+        (control / "previous.json").unlink()
+    if case in {"no_journal", "available_no_history"}:
+        (control / "handover.json").unlink()
+    marker = candidate / ".boyi-requirements.sha256"
+    identity = ""
+    if case not in {"reused", "available", "available_no_history"}:
+        info = candidate.stat()
+        identity = "1:2" if case == "wrong_owner" else f"{info.st_dev}:{info.st_ino}"
+        if case != "already_marked":
+            marker.unlink()
+
+    calls, checks = [], []
+
+    def lock(root):
+        assert root == control
+        if case == "locked":
+            raise ReleaseBlocked("missing_release_lock")
+
+    def collect(home):
+        assert home == tmp_path
+        checks.append(home)
+        assert not target.exists()
+        if case == "unreadable":
+            raise ReleaseBlocked("release_references_unverified")
+        if len(checks) == 2:
+            if case == "late_reference":
+                return {candidate}
+            if case == "changed_site":
+                target.parent.rename(tmp_path / "previous-site")
+                target.parent.mkdir()
+            if case == "changed_inode":
+                candidate.rename(tmp_path / "previous-venv")
+                target.parent.mkdir(parents=True)
+            if case == "changed_source":
+                source.rename(tmp_path / "previous-source")
+                source.write_bytes(binary)
+            if case == "late_existing":
+                target.write_bytes(b"preserve")
+        return {original}
+
+    monkeypatch.setattr(refs, "require_release_lock", lock)
+    monkeypatch.setattr(refs, "collect_references", collect)
 
     def probe(args, **kwargs):
         calls.append(args)
         assert args[:4] == [candidate / "bin/python", "-I", "-B", "-c"]
-        code = 0 if case == "available" or (target.exists() and case != "failed_probe") else 42
+        code = 0 if case.startswith("available") or (target.exists() and case != "failed_probe") else 42
         return subprocess.CompletedProcess(args, 1 if case == "broken_import" else code)
 
+    if case == "changed_target":
+        link = runtime.os.link
+
+        def replace_after_link(*args, **kwargs):
+            link(*args, **kwargs)
+            replacement = tmp_path / "replaced"
+            replacement.write_bytes(binary)
+            replacement.replace(target)
+
+        monkeypatch.setattr(runtime.os, "link", replace_after_link)
     monkeypatch.setattr(runtime.subprocess, "run", probe)
-    if case in {"available", "missing"}:
-        runtime.ensure_channel_sqlite(candidate, original, home=tmp_path)
-        assert len(calls) == (1 if case == "available" else 2)
+
+    def supply():
+        runtime.ensure_channel_sqlite(candidate, original, home=tmp_path, new_identity=identity)
+
+    if case.startswith("available") or case == "missing":
+        supply()
+        assert len(calls) == (2 if case == "missing" else 1)
+        assert len(checks) == (2 if case == "missing" else 0)
+    elif case in {"no_journal", "no_previous", "late_existing"}:
+        with pytest.raises(FileExistsError if case == "late_existing" else FileNotFoundError):
+            supply()
     else:
-        with pytest.raises(ValueError):
-            runtime.ensure_channel_sqlite(candidate, original, home=tmp_path)
-    if case in {"missing", "failed_probe"}:
+        with pytest.raises((ValueError, ReleaseBlocked)):
+            supply()
+    if case in {"late_reference", "changed_inode", "changed_site", "changed_source"}:
+        assert len(checks) == 2
+    if case == "reused":
+        assert not checks and marker.is_file()
+    if identity and case != "already_marked":
+        assert not marker.exists()
+    if case == "changed_target":
+        assert len(calls) == 1
+    if case in {"missing", "failed_probe", "changed_target"}:
         assert target.read_bytes() == binary and target.stat().st_nlink == 1
-    elif case == "existing":
+    elif case in {"existing", "late_existing"}:
         assert target.read_bytes() == b"preserve"
     elif case == "link":
         assert target.is_symlink()
     else:
         assert not target.exists()
+
+
+def test_only_own_unmarked_build_can_enter_isolation_proof(tmp_path, deployment):
+    stage, old, new = deployment
+    identity = f"{new.stat().st_dev}:{new.stat().st_ino}"
+    with pytest.raises(ValueError, match="invalid_new_environment"):
+        runtime.verify_isolation(stage, new, home=tmp_path, new_identity=identity)
+    (new / ".boyi-requirements.sha256").unlink()
+    with pytest.raises(FileNotFoundError):
+        runtime.verify_isolation(stage, new, home=tmp_path)
+    assert runtime.verify_isolation(stage, new, home=tmp_path, new_identity=identity) == old

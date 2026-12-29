@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 from shared.release_slot import ReleaseBlocked, slot_request
-from .coordinator import Coordinator, identities, manifest, read_json
+from .coordinator import Coordinator, identities, manifest, read_json, require_release_lock
 from .host import DEFAULT_START_MIB, HOME, ROOT, START_MIB_BY_SCOPE, Host, memory_mib, verify_tree
 from .provision import prepare
 
@@ -155,9 +155,7 @@ def main():
     if args.stage:
         if not os.environ.get("BOYI_SCOPE_FINGERPRINTS"):
             raise ReleaseBlocked("missing_scope_fingerprints")
-        if not os.path.samefile("/proc/self/fd/9", ROOT.parent / "release.lock"):
-            raise ReleaseBlocked("missing_release_lock")
-        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require_release_lock(ROOT)
         return execute(args, manager)
     with (ROOT.parent / "release.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

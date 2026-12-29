@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -936,12 +937,16 @@ def test_restart_does_not_reserve_disabled_committed_feishu_command(enabled) -> 
     ("candidate", "enabled", "state", "phase", "failure"),
     [
         (True, True, RuntimeGenerationState.COMMITTED, RuntimeActivationPhase.ACTIVE, "home"),
+        (True, True, RuntimeGenerationState.COMMITTED, RuntimeActivationPhase.ACTIVE, "timeout"),
+        (True, True, RuntimeGenerationState.COMMITTED, RuntimeActivationPhase.ACTIVE, None),
         (True, True, RuntimeGenerationState.COMMITTED, None, "outside"),
         (True, True, RuntimeGenerationState.COMMITTED, None, "escape"),
         (True, True, RuntimeGenerationState.COMMITTED, None, None),
         (True, False, RuntimeGenerationState.COMMITTED, None, None),
         (True, True, RuntimeGenerationState.DRAINING, None, None),
         (True, True, RuntimeGenerationState.COMMITTED, RuntimeActivationPhase.BLOCKED, None),
+        (True, True, RuntimeGenerationState.COMMITTED, RuntimeActivationPhase.ROLLED_BACK, None),
+        (True, True, RuntimeGenerationState.DISPOSING, None, None),
         (False, True, RuntimeGenerationState.COMMITTED, None, None),
     ],
 )
@@ -969,23 +974,47 @@ def test_candidate_validates_enabled_interpreters_before_projecting_routes(
         effects=tuple(_effect(snapshot, plan, sequence, state=RuntimeEffectState.APPLIED)
                       for sequence, plan in enumerate(_managed_plans(snapshot), start=1)),
     ))
-    repository.verify_scheduler_only = candidate
+    # The scheduler's verification mode is deliberately the opposite of standby.
+    repository.verify_scheduler_only = not candidate
     checked = []
+    reading = False
 
-    def validate_environment(install_root, python_relative):
-        checked.append((install_root, python_relative))
-        if failure == "home":
-            raise PluginExecutionError("invalid interpreter home")
-        return tmp_path
+    @contextmanager
+    def read_scope():
+        nonlocal reading
+        reading = True
+        try:
+            yield
+        finally:
+            reading = False
+
+    def generation_reader(keys):
+        assert reading
+
+        def read(key):
+            assert reading and key in keys
+            yield from repository.list_project_generations(key)
+
+        return read
+
+    repository.read_scope = read_scope
+    repository.generation_reader = generation_reader
+
+    def preflight_environments(environments):
+        assert not reading
+        assert registry.snapshot() == ()
+        checked.extend(environments)
+        if failure in {"home", "timeout"}:
+            raise PluginExecutionError("interpreter probe failed")
 
     registry = ManagedContributionRegistry()
     driver = ProductionRuntimeEffectDriver(
         broker_handler_keys=(), contribution_registry=registry,
         project_enabled=lambda _: enabled, storage=storage,
-        sandbox=SimpleNamespace(validate_environment=validate_environment),
+        sandbox=SimpleNamespace(preflight_environments=preflight_environments), candidate_preflight=candidate,
     )
     if failure:
-        with pytest.raises(PluginExecutionError if failure == "home" else PluginConflictError):
+        with pytest.raises(PluginExecutionError if failure in {"home", "timeout"} else PluginConflictError):
             driver.restore_from_repository(repository)
         assert registry.snapshot() == ()
     else:

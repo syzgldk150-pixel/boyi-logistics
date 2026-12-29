@@ -5,7 +5,12 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import signal
+import subprocess
 import sys
+import sysconfig
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -13,11 +18,15 @@ from typing import Mapping
 
 from agent.automation_plugins.errors import PluginExecutionError
 from agent.automation_plugins.sdk import PLUGIN_SDK_SOURCE
+from agent.automation_plugins.storage import validate_regular_plugin_file
+from shared.async_work import drain_thread
 
 
 _DEFAULT_PRLIMIT_PATH = Path("/usr/bin/prlimit")
 _PROC_ROOT = Path("/proc")
 _PLUGIN_NPROC_HEADROOM = 64
+_PREFLIGHT_SINGLE_SECONDS = 5
+_PREFLIGHT_TOTAL_SECONDS = 45
 _MANAGED_RUNTIME = re.compile(r"runtime-deps-[0-9a-f]{64}")
 _RESOURCE_LIMIT_OPTIONS = (
     "--as=1073741824:1073741824",
@@ -25,6 +34,25 @@ _RESOURCE_LIMIT_OPTIONS = (
     "--fsize=16777216:16777216",
     "--nofile=128:128",
 )
+
+
+def _sandbox_environment() -> dict[str, str]:
+    return {"PATH": os.defpath, "LANG": os.environ.get("LANG", "C.UTF-8")}
+
+
+def _kill_probe_group(pid: int) -> None:
+    # Probe processes always own their session, and bwrap uses --die-with-parent.
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _remaining_seconds(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise PluginExecutionError("sandbox interpreter preflight timed out", code="PLUGIN_INTERPRETER_TIMEOUT")
+    return remaining
 
 
 def _current_real_uid_task_count(proc_root: Path = _PROC_ROOT) -> int:
@@ -186,45 +214,61 @@ class BubblewrapPluginSandbox:
                     return False
             return not installed.read(1)
 
-    def validate_environment(self, install_root: Path, python_relative: str) -> Path:
-        """Check the same isolated interpreter at slot warmup and launch."""
-        root = install_root.resolve()
-        if not root.is_dir() or root != install_root:
-            raise PluginExecutionError("sandbox plugin root is missing or unsafe")
-        python_path = self._relative(python_relative, "Python")
-        return self._base_prefix(root, python_path)
-
-    def _base_prefix(self, root: Path, python_path: PurePosixPath) -> Path:
-        """Require venv metadata to agree with the Agent's trusted CPython base."""
-
-        venv_root = root.joinpath(*python_path.parts).parent.parent
-        config = venv_root / "pyvenv.cfg"
-        if (
-            not venv_root.is_dir()
-            or venv_root.is_symlink()
-            or not config.is_file()
-            or config.is_symlink()
-        ):
-            raise PluginExecutionError("sandbox virtual environment is missing or unsafe")
-        home_values = []
-        for line in config.read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition("=")
-            if separator and key.strip().lower() == "home":
-                home_values.append(value.strip())
-        if len(home_values) != 1 or not home_values[0]:
-            raise PluginExecutionError("sandbox virtual environment base prefix is invalid")
-        home = Path(home_values[0])
-        if home in {self._trusted_runtime_prefix / "bin", self._trusted_base_prefix / "bin"}:
-            valid = home.is_dir() and not home.is_symlink()
-        else:
-            valid = (
-                self._legacy_home(home)
-                and str(home) == home_values[0]
-                and python_path == PurePosixPath("venv/bin/python")
-                and self._matches_base_interpreter(root / python_path)
+    def _identity(self, root: Path, relative: str) -> tuple[tuple[int, ...], ...]:
+        """Bind one proof to a canonical installation, its config and both executable files."""
+        try:
+            if (relative != "venv/bin/python" or not root.is_absolute() or root.resolve(strict=True) != root
+                    or root == Path("/") or not root.is_dir()):
+                raise PluginExecutionError("sandbox plugin interpreter path is unsafe")
+            python = root / relative
+            venv = root / "venv"
+            if (venv.is_symlink() or not venv.is_dir() or python.parent.is_symlink() or not python.parent.is_dir()
+                    or os.path.lexists(python.parent / "pyvenv.cfg")):
+                raise PluginExecutionError("sandbox virtual environment path is unsafe")
+            program = validate_regular_plugin_file(python)
+            config = validate_regular_plugin_file(venv / "pyvenv.cfg")
+            if not os.access(python, os.X_OK) or config.st_size > 65536:
+                raise PluginExecutionError("sandbox virtual environment is not executable")
+            return tuple(
+                (s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
+                for s in (root.stat(), venv.stat(), python.parent.stat(), program, config, self._canary_python().stat())
             )
-        if not valid:
-            raise PluginExecutionError("sandbox virtual environment base prefix is invalid")
+        except PluginExecutionError:
+            raise
+        except (OSError, ValueError, RuntimeError):
+            raise PluginExecutionError("sandbox virtual environment is missing or unsafe") from None
+
+    def validate_environment(self, install_root: Path, python_relative: str) -> Path:
+        """Use the same immutable private copy at candidate warmup and execution."""
+        identity = self._identity(install_root, python_relative)
+        config = install_root / "venv/pyvenv.cfg"
+        fields: dict[str, list[str]] = {}
+        try:
+            for line in config.read_text(encoding="utf-8").splitlines():
+                key, separator, value = line.partition("=")
+                if separator:
+                    fields.setdefault(key.strip().lower(), []).append(value.strip())
+            homes = fields.get("home", [])
+            versions = fields.get("version", [])
+            if (len(homes) != 1 or not homes[0] or "\x00" in homes[0]
+                    or fields.get("include-system-site-packages") != ["false"]
+                    or versions and (len(versions) != 1 or not re.fullmatch(
+                        rf"{sys.version_info.major}\.{sys.version_info.minor}\.[0-9]+", versions[0]))):
+                raise ValueError
+            # Never resolve or inspect historical home labels on the host.
+            home = Path(homes[0])
+            if str(home) != homes[0]:
+                raise ValueError
+            if home in {self._trusted_runtime_prefix / "bin", self._trusted_base_prefix / "bin"}:
+                if not home.is_dir() or home.is_symlink():
+                    raise ValueError
+            elif not self._legacy_home(home):
+                raise ValueError
+            if (not self._matches_base_interpreter(install_root / python_relative)
+                    or self._identity(install_root, python_relative) != identity):
+                raise ValueError
+        except (OSError, ValueError):
+            raise PluginExecutionError("sandbox virtual environment base prefix is invalid") from None
         return self._trusted_base_prefix
 
     @staticmethod
@@ -256,10 +300,9 @@ class BubblewrapPluginSandbox:
             self._trusted_base_prefix / "bin" / f"python{sys.version_info.major}.{sys.version_info.minor}",
             self._trusted_base_prefix / "bin" / "python",
             self._trusted_base_prefix / "bin" / "python3",
-            Path(sys.executable).resolve(),
         )
         for candidate in candidates:
-            if candidate.is_absolute() and candidate.is_file() and not candidate.is_symlink():
+            if not candidate.parent.is_symlink() and not candidate.is_symlink() and candidate.is_file():
                 return candidate
         raise PluginExecutionError(
             "sandbox canary Python is unavailable",
@@ -279,30 +322,7 @@ class BubblewrapPluginSandbox:
         checked_at = datetime.now(timezone.utc)
         try:
             python = self._canary_python()
-            system_roots = tuple(
-                Path(system_root)
-                for system_root in ("/usr", "/bin", "/lib", "/lib64")
-                if Path(system_root).exists()
-            )
-            bubblewrap_arguments = [
-                "--die-with-parent",
-                "--new-session",
-                "--unshare-all",
-                "--proc",
-                "/proc",
-                "--dev",
-                "/dev",
-                "--tmpfs",
-                "/tmp",
-            ]
-            for system_root in system_roots:
-                bubblewrap_arguments.extend(
-                    ("--ro-bind", str(system_root), str(system_root))
-                )
-            if not self._covered_by_system_bind(self._trusted_base_prefix, system_roots):
-                bubblewrap_arguments.extend(
-                    ("--ro-bind", str(self._trusted_base_prefix), str(self._trusted_base_prefix))
-                )
+            bubblewrap_arguments = self._namespace_arguments()
             payload = (
                 "import json, pathlib\n"
                 f"sdk_source = {PLUGIN_SDK_SOURCE!r}\n"
@@ -337,10 +357,15 @@ class BubblewrapPluginSandbox:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=None,
-                env={"PATH": os.defpath, "LANG": os.environ.get("LANG", "C.UTF-8")},
+                env=_sandbox_environment(),
                 start_new_session=True,
             )
-            stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            try:
+                stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                _kill_probe_group(proc.pid)
+                await proc.wait()
+                raise
             if proc.returncode != 0 or stdout.strip() != b'{"ok": true}':
                 raise PluginExecutionError(
                     "sandbox canary did not complete",
@@ -354,6 +379,98 @@ class BubblewrapPluginSandbox:
         self._canary_result = result
         return result
 
+    def _namespace_arguments(self) -> list[str]:
+        args = ["--die-with-parent", "--new-session", "--unshare-all", "--proc", "/proc",
+                "--dev", "/dev", "--tmpfs", "/tmp"]
+        roots = tuple(Path(p) for p in ("/usr", "/bin", "/lib", "/lib64") if Path(p).exists())
+        if not self._covered_by_system_bind(self._trusted_base_prefix, roots):
+            roots += (self._trusted_base_prefix,)
+        for path in roots:
+            args.extend(("--ro-bind", str(path), str(path)))
+        return args
+
+    def _plugin_command(
+        self, root: Path, python_relative: str, arguments: list[str], *,
+        environment: Mapping[str, str], broker_socket_path: Path | None, cwd: str,
+    ) -> list[str]:
+        args = self._namespace_arguments()
+        args.extend(("--ro-bind", str(root), "/plugin", "--chdir", cwd))
+        # The Agent venv in a historical pyvenv.cfg is deliberately absent.
+        safe = dict(environment)
+        safe.update(PATH="/usr/bin:/bin", PYTHONHOME=str(self._trusted_base_prefix), HOME="/tmp", TMPDIR="/tmp")
+        if broker_socket_path is not None:
+            socket_path = broker_socket_path.resolve()
+            if socket_path.is_symlink() or not socket_path.exists() or not socket_path.parent.is_dir():
+                raise PluginExecutionError("core broker socket is missing or unsafe")
+            args.extend(("--ro-bind", str(socket_path.parent), "/run/boyi-plugin-broker"))
+            safe["BOYI_PLUGIN_BROKER_ENDPOINT"] = f"unix:///run/boyi-plugin-broker/{broker_socket_path.name}"
+        for key, value in sorted(safe.items()):
+            args.extend(("--setenv", key, value))
+        args.extend((f"/plugin/{python_relative}", *arguments))
+        return self._limited_command(args)
+
+    def _probe_interpreter(self, root: Path, relative: str, deadline: float) -> None:
+        # -I would ignore the production PYTHONHOME. Start in an empty tmpfs,
+        # with site disabled so neither .pth nor sitecustomize can execute.
+        abi = sysconfig.get_config_var("SOABI")
+        if not abi:
+            raise PluginExecutionError("sandbox interpreter ABI is unavailable")
+        payload = (
+            "import sys\n"
+            "assert sys.flags.no_site and sys.flags.no_user_site and sys.dont_write_bytecode\n"
+            "assert sys.executable == '/plugin/venv/bin/python'\n"
+            f"assert sys.base_prefix == {str(self._trusted_base_prefix)!r}\n"
+            f"assert sys.version_info[:3] == {sys.version_info[:3]!r}\n"
+            "assert not any(p.startswith('/plugin') or p.endswith('site-packages') for p in sys.path)\n"
+            "import sysconfig\n"
+            f"assert sysconfig.get_config_var('SOABI') == {abi!r}\n"
+            "print('interpreter-ready')\n"
+        )
+        command = self._plugin_command(
+            root, relative, ["-S", "-s", "-B", "-c", payload], environment={}, broker_socket_path=None, cwd="/tmp",
+        )
+        _remaining_seconds(deadline)
+        try:
+            with subprocess.Popen(
+                command, start_new_session=True, env=_sandbox_environment(),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            ) as child:
+                try:
+                    output, _ = child.communicate(timeout=_remaining_seconds(deadline))
+                finally:
+                    if child.returncode is None:
+                        _kill_probe_group(child.pid)
+                        child.wait()
+                if child.returncode or output != b"interpreter-ready\n":
+                    raise PluginExecutionError("sandbox interpreter probe failed", code="PLUGIN_INTERPRETER_PROBE_FAILED")
+        except subprocess.TimeoutExpired:
+            raise PluginExecutionError("sandbox interpreter probe timed out", code="PLUGIN_INTERPRETER_TIMEOUT") from None
+        except OSError:
+            raise PluginExecutionError("sandbox interpreter probe failed", code="PLUGIN_INTERPRETER_PROBE_FAILED") from None
+
+    def preflight_environments(self, environments: Iterable[tuple[Path, str]]) -> None:
+        """One child at a time, no previous-round cache, no database snapshot."""
+        deadline = time.monotonic() + _PREFLIGHT_TOTAL_SECONDS
+        verified = {}
+        for pair in environments:
+            _remaining_seconds(deadline)
+            identity = self._identity(*pair)
+            if pair in verified:
+                if identity != verified[pair]:
+                    raise PluginExecutionError("sandbox interpreter changed during preflight")
+                continue
+            single_deadline = min(deadline, time.monotonic() + _PREFLIGHT_SINGLE_SECONDS)
+            self.validate_environment(*pair)
+            _remaining_seconds(single_deadline)
+            self._probe_interpreter(*pair, single_deadline)
+            _remaining_seconds(single_deadline)
+            verified[pair] = identity
+        for pair, identity in verified.items():
+            _remaining_seconds(deadline)
+            if self._identity(*pair) != identity:
+                raise PluginExecutionError("sandbox interpreter changed during preflight")
+        _remaining_seconds(deadline)
+
     async def launch(
         self,
         *,
@@ -363,72 +480,19 @@ class BubblewrapPluginSandbox:
         environment: Mapping[str, str],
         broker_socket_path: Path | None,
     ) -> asyncio.subprocess.Process:
-        root = install_root.resolve()
-        base_prefix = self.validate_environment(root, python_relative)
-        python_path = PurePosixPath(python_relative)
+        await drain_thread(self.validate_environment, install_root, python_relative)
         entrypoint = self._relative(entrypoint_relative, "entrypoint")
-        bubblewrap_arguments = [
-            "--die-with-parent",
-            "--new-session",
-            "--unshare-all",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--tmpfs",
-            "/tmp",
-        ]
-        system_roots = tuple(
-            Path(system_root) for system_root in ("/usr", "/bin", "/lib", "/lib64") if Path(system_root).exists()
+        command = self._plugin_command(
+            install_root, python_relative, [f"/plugin/package/{entrypoint.as_posix()}"],
+            environment=environment, broker_socket_path=broker_socket_path, cwd="/plugin",
         )
-        for system_root in system_roots:
-            bubblewrap_arguments.extend(
-                ("--ro-bind", str(system_root), str(system_root))
-            )
-        if not self._covered_by_system_bind(base_prefix, system_roots):
-            bubblewrap_arguments.extend(
-                ("--ro-bind", str(base_prefix), str(base_prefix))
-            )
-        bubblewrap_arguments.extend(
-            ("--ro-bind", str(root), "/plugin", "--chdir", "/plugin")
-        )
-        if broker_socket_path is not None:
-            socket_path = broker_socket_path.resolve()
-            if socket_path.is_symlink() or not socket_path.exists() or not socket_path.parent.is_dir():
-                raise PluginExecutionError("core broker socket is missing or unsafe")
-            bubblewrap_arguments.extend(
-                ("--ro-bind", str(socket_path.parent), "/run/boyi-plugin-broker")
-            )
-        safe_environment = dict(environment)
-        safe_environment["PATH"] = "/usr/bin:/bin"
-        # The old Agent home named in copied pyvenv.cfg files is deliberately
-        # absent from the namespace. Use only the trusted standard library.
-        safe_environment["PYTHONHOME"] = str(base_prefix)
-        safe_environment["HOME"] = "/tmp"
-        safe_environment["TMPDIR"] = "/tmp"
-        if broker_socket_path is not None:
-            safe_environment["BOYI_PLUGIN_BROKER_ENDPOINT"] = (
-                f"unix:///run/boyi-plugin-broker/{broker_socket_path.name}"
-            )
-        for key, value in sorted(safe_environment.items()):
-            bubblewrap_arguments.extend(("--setenv", key, value))
-        bubblewrap_arguments.extend(
-            (
-                f"/plugin/{python_path.as_posix()}",
-                f"/plugin/package/{entrypoint.as_posix()}",
-            )
-        )
-        command = self._limited_command(bubblewrap_arguments)
         return await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=None,
-            env={
-                "PATH": os.defpath,
-                "LANG": os.environ.get("LANG", "C.UTF-8"),
-            },
+            env=_sandbox_environment(),
             # Python must create the outer bwrap process group. Bubblewrap's
             # internal --new-session does not protect the Agent process group
             # from ExecutionRouter cancellation via killpg().
