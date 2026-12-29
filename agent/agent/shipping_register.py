@@ -88,10 +88,12 @@ def build_shipping_register(prepare, lifecycle):
                 "请选择已开单日期和已授权的业务账号。",
             )
         try:
-            accounts, resolve = await call_blocking(lambda: prepare(source, account), timeout_sec=min(20, timeout_sec))
+            accounts, resolve, names = await call_blocking(
+                lambda: prepare(source, account), timeout_sec=min(20, timeout_sec)
+            )
             _require(accounts and len(accounts) == len(set(accounts)), "没有唯一可用的寄件账号，请检查账号和同步范围。")
             if day is None:
-                return {"source": source, "accounts": list(accounts)}
+                return {"source": source, "accounts": list(accounts), "account_names": {k: names[k] for k in accounts}}
             _require(tuple(accounts) == (account,), "账号不在已授权的寄件范围内。")
 
             async def work():

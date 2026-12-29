@@ -378,6 +378,8 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
 
 ## 财务账套与业务来源
 
+开单确认的韵达、融辉、百世寄件账号统一显示业务账号备注和编号。备注仅用于展示，归集与续查只传编号。
+
 迁移 116–122、144 与岗位操作见[多账套手册](../docs/finance_books.md)。总账按请求绑定公司，后台任务只用已授权且明确的账套。新增账套表须同步复合键、运行库投影、`book_tables.py` 与隔离测试。开单和出纳登记经会计复核导入，禁用原直记入口。凭证补件按账套、凭证及分录快照关联，使用独立 NAS 财务目录，客户共享不得访问。
 侧栏与旧链接共用 `static/finance_books.js`。接口见 `services/finance_workbench.py` 和 `services/finance_workbook.py`。账套选择按标签页保存，上传、导出与浏览查询都要带账套。
 

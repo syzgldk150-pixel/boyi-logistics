@@ -416,3 +416,30 @@ def test_review_actor_carries_super_admin_flag(app):
     assert handler.status == 200
     args, kwargs = app._finance_ledger_repository.review_vouchers.call_args
     assert args == ({"ids": [1], "action": "review"},) and kwargs["actor"].is_super_admin is False
+
+
+@pytest.mark.parametrize(("names", "status"), [
+    ({"price_default": "新备注", "other": "新备注"}, 200),
+    ({"price_default": "备注不全"}, 400),
+    ({"price_default": "新备注", "other": " "}, 400),
+    ({"price_default": "新备注", "extra": "未授权账号"}, 400),
+    (None, 400),
+])
+def test_shipping_account_notes_must_match_authorised_ids(app, names, status):
+    app._finance_ledger_repository.check_shipping.return_value = None
+    app._mysql_console_principal = Mock(return_value={"id": 7})
+    app._agent_request = Mock(return_value={"ok": True, "data": {
+        "source": "ronghui", "accounts": ["price_default", "other"], "account_names": names,
+    }})
+    handler = JsonHandler({"request_id": str(uuid4()), "source": "ronghui"},
+                          user={"id": 7, "role": "super_admin"})
+    assert finance.handle_post(app, handler, "/finance/business/pull", "", {})
+    assert handler.status == status
+    if status == 200:
+        assert handler.result() == {"ok": True, "data": {"accounts": [
+            {"id": "price_default", "label": "新备注"}, {"id": "other", "label": "新备注"},
+        ]}}
+    else:
+        assert "账号备注不完整" in handler.result()["message"]
+    app._agent_request.assert_called_once()
+    app._finance_ledger_repository.collect_shipping.assert_not_called()

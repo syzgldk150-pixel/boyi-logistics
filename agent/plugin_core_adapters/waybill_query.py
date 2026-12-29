@@ -63,6 +63,28 @@ def ronghui_send_sync_accounts(catalog) -> tuple[str, ...]:
 
 
 def prepare_waybill_sources(providers, *, catalog=None, fresh=False, only_account=None):
+    accounts, resolve, _ = _prepare_sources(providers, catalog=catalog, fresh=fresh, only_account=only_account)
+    return accounts, resolve
+
+
+def prepare_shipping_sources(source, account, *, catalog):
+    """Expose notes only for accounts selected from this same registry snapshot."""
+    accounts, resolve, available = _prepare_sources([source], catalog=catalog, fresh=True, only_account=account)
+    names = {}
+    if account is None:
+        for row in available:
+            key = row["account_id"]
+            if key not in accounts:
+                continue
+            if key in names or row["system"] != source or row["is_active"] is not True:
+                raise ValueError("WAYBILL_ACCOUNT_BINDING_MISMATCH")
+            names[key] = row["name"].strip() or key
+        if len(names) != len(accounts):
+            raise ValueError("WAYBILL_ACCOUNT_BINDING_UNAVAILABLE")
+    return accounts, resolve, names
+
+
+def _prepare_sources(providers, *, catalog, fresh, only_account):
     """Bind actual configured accounts before network I/O and credential admission.
 
     With a catalog, Ronghui uses every enabled send-order sync account and each
@@ -120,7 +142,7 @@ def prepare_waybill_sources(providers, *, catalog=None, fresh=False, only_accoun
         return bind(provider, descriptor, own_site_only=False)
 
     accounts = [item for value in bindings.values() for item in (value if isinstance(value, list) else [value])]
-    return tuple(sorted(item["account_id"] for item in accounts)), resolve
+    return tuple(sorted(item["account_id"] for item in accounts)), resolve, available
 
 
 def _best_shipping_source(manager, descriptor):

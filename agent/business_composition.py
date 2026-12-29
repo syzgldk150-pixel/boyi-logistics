@@ -14,7 +14,7 @@ from agent.shipping_register import build_shipping_register
 from agent.waybill_order.paper import read_paper
 from plugin_core_adapters.warehouse import READS
 from shared.warehouse_tools import INPUTS, OUTPUTS
-from plugin_core_adapters.waybill_query import prepare_waybill_sources, waybill_connection
+from plugin_core_adapters.waybill_query import prepare_shipping_sources, prepare_waybill_sources, waybill_connection
 from plugin_core_adapters.xinxiang_query import build_xinxiang_read
 
 
@@ -37,8 +37,7 @@ def build_business_service(*, catalog, plugin_catalog, invocations):
     service.register_read("delivery-bill-balance-types", delivery_bill_balance_types_async)
     service.register_read("finance-paper-read", read_paper)
     service.register_read("finance-shipping-day", build_shipping_register(
-        lambda source, account: prepare_waybill_sources([source], catalog=plugin_catalog, fresh=True,
-                                                       only_account=account), invocations))
+        lambda source, account: prepare_shipping_sources(source, account, catalog=plugin_catalog), invocations))
     service.register_read("send-waybills-query", build_direct_waybill_query_service(
         connection_factory=waybill_connection,
         # Ronghui accounts come from plugin instances, not the tool registry.

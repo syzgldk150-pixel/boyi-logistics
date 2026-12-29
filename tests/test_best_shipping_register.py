@@ -3,7 +3,7 @@
 import asyncio
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -11,9 +11,10 @@ from jsonschema import Draft202012Validator
 from agent.boyi_mcp import native_orders, order_watch
 from agent.send_waybills_business import WaybillQuerySource
 from agent.shipping_register import build_shipping_register
+from agent.tms_runtime.account_manager import AutomationAccountManager
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.scripts import best_send_waybills as origin
-from plugin_core_adapters.waybill_query import _best_shipping_source
+from plugin_core_adapters.waybill_query import _best_shipping_source, prepare_shipping_sources
 from shared.waybill_source_coverage import WaybillSourceScope
 
 DAY = date(2026, 12, 10)
@@ -75,6 +76,52 @@ class Lifecycle:
         return await handler()
 
 
+def test_finance_uses_current_notes_only_for_authorised_shipping_accounts(monkeypatch):
+    def row(system, key, name, *, default=False, active=True):
+        return dict(system=system, account_id=key, name=name, is_default=default, is_active=active)
+
+    rows = [
+        row("best", "best_default", "原寄件部", default=True),
+        row("best", "best_other", "其他账号"),
+        row("yunda", "yunda_default", "测试分拨部", default=True),
+        row("yunda", "inactive", "已停用", default=True, active=False),
+        row("ronghui", "ronghui_daxiang_s", "同名网点"),
+        row("ronghui", "price_default", "同名网点"),
+        row("ronghui", "unbound", "未绑定", default=True),
+    ]
+    manager = AutomationAccountManager.__new__(AutomationAccountManager)
+    manager._load_accounts = lambda: rows
+    manager._save_accounts = Mock()
+    manager.list_accounts = Mock(wraps=manager.list_accounts)
+    monkeypatch.setattr("agent.tms_runtime.account_manager.get_account_manager", lambda: manager)
+    catalog = MagicMock()
+    catalog.list.return_value = [
+        SimpleNamespace(plugin_id="sync_daily_send_orders_v2", account_bindings={"daily_send_source": key})
+        for key in ("ronghui_daxiang_s", "price_default")
+    ]
+    reader = build_shipping_register(lambda s, a: prepare_shipping_sources(s, a, catalog=catalog), Lifecycle())
+
+    def options(source, expected):
+        manager.list_accounts.reset_mock()
+        assert asyncio.run(reader({"source": source}, 90)) == {
+            "source": source, "accounts": list(expected), "account_names": expected,
+        }
+        manager.list_accounts.assert_called_once_with(include_status=False)
+
+    options("yunda", {"yunda_default": "测试分拨部"})
+    options("ronghui", {"price_default": "同名网点", "ronghui_daxiang_s": "同名网点"})
+    options("best", {"best_default": "原寄件部"})
+    manager.update_name("best_default", "新寄件部")
+    options("best", {"best_default": "新寄件部"})
+    manager.update_name("best_default", "best_default")
+    options("best", {"best_default": "best_default"})
+    with pytest.raises(DirectBusinessError):
+        asyncio.run(reader({"source": "best", "account": "best_other", "day": str(DAY)}, 90))
+    catalog.list.return_value[0].account_bindings["daily_send_source"] = "best_default"
+    with pytest.raises(DirectBusinessError):
+        asyncio.run(reader({"source": "ronghui"}, 90))
+
+
 def test_master_count_received_in_mcp_and_finance(monkeypatch):
     source = Source()
     descriptor = dict(account_id="test", system="best", session_profile="best_fixture")
@@ -99,8 +146,10 @@ def test_master_count_received_in_mcp_and_finance(monkeypatch):
         data = await order_watch._shipping_day(order_watch.DAY, args, station, None)
         assert data["total"] == 1 and data["items"][0]["parcel_count"] == 12
         assert data["items"][0]["funds"] == "unknown" and data["items"][0]["waybill_no"] == MASTER
-        reader = build_shipping_register(lambda s, a: (("test",), resolve), Lifecycle())
-        assert (await reader({"source": "best"}, 90))["accounts"] == ["test"]
+        reader = build_shipping_register(lambda s, a: (("test",), resolve, {"test": "测试网点"}), Lifecycle())
+        assert await reader({"source": "best"}, 90) == {
+            "source": "best", "accounts": ["test"], "account_names": {"test": "测试网点"}
+        }
         batch = await reader({"source": "best", "day": str(DAY), "account": "test"}, 90)
         assert batch["count"] == 1 and len(batch["rows"][0]["parcels"]) == 12
         assert "revenue" not in batch["rows"][0]
@@ -147,7 +196,7 @@ def test_scoped_ledger_source_over_100_and_bad_totals():
                 for i in range(101)
             ]
             binding = WaybillQuerySource(scope, lambda day: (records, count))
-            reader = build_shipping_register(lambda s, a: (("test",), lambda p: binding), Lifecycle())
+            reader = build_shipping_register(lambda s, a: (("test",), lambda p: binding, {}), Lifecycle())
             query = {"source": "ronghui", "account": "test", "day": str(DAY)}
             if count == 101:
                 rows = (await reader(query, 90))["rows"]

@@ -15,7 +15,7 @@
       state.day=start===end?start:"";useBusinessMonth(start.slice(0,7));
       return refresh();
     }
-    function chooseSources() {
+    function chooseSources(opener) {
       const book=root.dataset.bookId;
       const cacheKey="finance:shipping:"+root.dataset.userId+":"+book;
       const start=date("开单起日",state.day||month.value+"-01"),end=date("开单止日",state.day||api.periodDate());
@@ -26,7 +26,12 @@
       const info=note("选择平台后，勾选已授权的寄件账号。每个账号逐日查询，只在清单完整时导入。");
       const status=note("");
       status.setAttribute("role","status");
-      const labelOf=source=>source==="local"?"博益电子单和专线单":channels[source];
+      const labelOf=(source,account)=>{
+        const platform=source==="local"?"博益电子单和专线单":channels[source];
+        if (!account) return platform;
+        const pick=flags.find(f=>f.source===source)?.picks.find(p=>p.account===account);
+        return platform+" · "+(pick?.text||account);
+      };
       let jobs=[], busy=false, pause=false, changed=false;
       const caption=note("");
       const checkbox=(text,box)=>{
@@ -40,24 +45,32 @@
         const entry={source,enabled,picks:[],loaded:source==="local"};
         flags.push(entry);
         const update=async()=>{
-          accounts.hidden=!enabled.checked;
-          if (!enabled.checked || entry.loaded) return;
-          enabled.disabled=true;accounts.replaceChildren(note("正在核对可用账号…"));
+          if (entry.loaded || enabled.disabled) return;
+          enabled.disabled=true;accounts.hidden=false;
+          accounts.replaceChildren(note("正在核对可用账号…"));
           try {
             const result=await send(base+"pull",{source});
+            if (!dialog.open || book!==root.dataset.bookId) return;
             if (!result.accounts?.length) throw new Error("没有可供拉取的账号。");
             accounts.replaceChildren();entry.picks=[];
             for (const account of result.accounts) {
-              const box=check(label+" "+account.label);
-              entry.picks.push({account:account.id,box});
-              accounts.append(checkbox(account.label===account.id?account.id:account.label+" · "+account.id,box));
+              const text=account.label===account.id?account.id:account.label+" · "+account.id;
+              const box=check(label+" "+text);
+              entry.picks.push({account:account.id,text,box});
+              accounts.append(checkbox(text,box));
             }
-            entry.loaded=true;
+            entry.loaded=true;accounts.hidden=!enabled.checked;
+            if (jobs.length && !busy) draw();
           } catch(err) {
+            if (!dialog.open || book!==root.dataset.bookId) return;
             accounts.replaceChildren(note(err.message),action("重试读取",update));
           } finally {enabled.disabled=false;}
         };
-        enabled.onchange=update;
+        entry.load=update;
+        enabled.onchange=()=>{
+          accounts.hidden=!enabled.checked;
+          if (enabled.checked) update();
+        };
         sources.append(bar(checkbox(label,enabled),accounts));
       }
       function persist() {
@@ -86,7 +99,7 @@
           for (const job of jobs) {
             const result=el("span",job.message||(job.done?countText(job.counts):"待查询"));
             if (job.failed) result.classList.add("finance-problem");
-            line(labelOf(job.source)+(job.account?" · "+job.account:""),job.day,result);
+            line(labelOf(job.source,job.account),job.day,result);
             lines.set(job,result);
           }
         }
@@ -123,7 +136,7 @@
             if (pause || root.dataset.bookId!==book || !dialog.open) break;
             const {source,account,day}=job;
             const local=source==="local";
-            const label=labelOf(source)+" "+(account||"")+" "+day;
+            const label=labelOf(source,account)+" "+day;
             status.textContent="正在读取 "+label;lines.get(job).textContent="查询中…";
             try {
               const result=await send(base+(local?"collect":"pull"),local?{date:day,current:true}:{source,account,day},job.request);
@@ -157,7 +170,7 @@
       const retry=action("续查未完成",()=>run(true),false,status);
       const view=action("查看开单表",()=>{if (!busy) dialog.close();});
       const content=modal("按范围拉取寄件",[bar(start.wrap,end.wrap),info,sources,bar(startBtn,stop,retry,view),
-        status,caption,batches]);
+        status,caption,batches],null,null,opener);
       const dialog=content.closest("dialog");dialog.classList.add("fo-wide");
       dialog.addEventListener("cancel",e=>{if (busy) {e.preventDefault();pause=true;}});
       dialog.querySelector("header button").addEventListener("click",event=>{
@@ -174,6 +187,9 @@
           && flags.some(f=>f.source===j.source) && typeof j.account==="string" && (!j.done || j.counts))) jobs=stored;
       } catch {status.textContent="无法读取上次查询进度，请重新选择范围。";}
       draw();
+      // Refresh names for restored progress without selecting accounts or replaying day pulls.
+      const restored=new Set(jobs.map(job=>job.source));
+      for (const entry of flags) if (!entry.loaded && restored.has(entry.source)) entry.load();
     }
     const fields={sender_name:"寄件人",sender_phone:"寄件电话",sender_address:"寄件地址",receiver_name:"收件人",
       receiver_phone:"收件电话",receiver_address:"收件地址",destination_site:"目的网点",goods_name_lines:"货物",
@@ -291,7 +307,8 @@
       };
     }
     function tools() {
-      const capture=bar(action("拉取寄件",chooseSources,true),
+      const pull=action("拉取寄件",()=>chooseSources(pull),true);
+      const capture=bar(pull,
         action("扫描手写单",()=>api.openScans({area:"order",paper:true,label:"手写单",select:paperForm})),
         action("新增手写单",()=>paperForm()),action("附件暂存区",()=>api.openScans({area:"order"})));
       capture.classList.add("fo-capture");

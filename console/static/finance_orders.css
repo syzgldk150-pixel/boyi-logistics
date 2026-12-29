@@ -26,6 +26,7 @@
 .fo-sources .finance-toolbar > label { min-width: 130px; }
 .fo-accounts { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .fo-accounts label { overflow-wrap: anywhere; }
+.fo-accounts input[type=checkbox] { flex-shrink: 0; }
 .finance-ledger .fo-results .finance-table :is(input.review-input,select.review-input) { min-width: 106px; max-width: 232px; }
 .fo-results > .finance-book-wrap { max-height: min(48vh,540px); overscroll-behavior: contain; }
 .fo-results .finance-table td { white-space: normal; max-width: 390px; overflow-wrap: anywhere; }

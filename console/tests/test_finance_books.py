@@ -101,6 +101,11 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
     errors = []
     requests = []
     include_confirmed = False
+    shipping = {
+        "yunda": [{"id": "yunda_default", "label": "测试分拨部"}],
+        "ronghui": [{"id": key, "label": "同名网点"} for key in ("price_default", "ronghui_daxiang_s")],
+        "best": [{"id": "best_default", "label": "测试营业部"}],
+    }
     books = [
         dict(id=i, name="测试公司" + str(i), company="测试公司" + str(i), role_code="admin", start_month="2026-01")
         for i in (1, 2)
@@ -118,6 +123,9 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
             return route.fulfill(json={"ok": True, "data": books})
         if path.startswith("/finance/"):
             requests.append((path, req.headers.get("x-finance-book"), req.method))
+        if path == "/finance/business/pull":
+            accounts = shipping[req.post_data_json["source"]]
+            return route.fulfill(json={"ok": True, "data": {"accounts": accounts}})
         orders = [
             dict(
                 id=22,
@@ -197,6 +205,30 @@ def test_book_navigation_and_cost_review(browser, width, height, scale):  # noqa
         selected.uncheck()
         assert not page.locator(".finance-order-grid tr.is-picked").count()
         shot("开单确认")
+        open_pull = page.get_by_role("button", name="拉取寄件", exact=True)
+        open_pull.click()
+        dialog = page.get_by_role("dialog", name="按范围拉取寄件")
+        for platform, source in (("韵达", "yunda"), ("融辉", "ronghui"), ("百世", "best")):
+            dialog.get_by_role("checkbox", name=platform, exact=True).check()
+            for item in shipping[source]:
+                title = item["label"] + " · " + item["id"]
+                dialog.get_by_role("checkbox", name=platform + " " + title, exact=True).wait_for()
+                assert dialog.get_by_text(title, exact=True).is_visible()
+        assert dialog.locator(".fo-sources").evaluate("node => node.scrollWidth <= node.clientWidth + 1")
+        shot("拉取寄件账号")
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+        page.wait_for_function("document.activeElement?.textContent === '拉取寄件'")
+        new_note = "新备注<东区>" + "X" * 73
+        shipping["best"][0]["label"] = new_note
+        open_pull.click()
+        dialog.get_by_role("checkbox", name="百世", exact=True).check()
+        dialog.get_by_text(new_note + " · best_default", exact=True).wait_for()
+        assert dialog.locator(".fo-accounts input").evaluate("box => box.offsetWidth >= box.offsetHeight")
+        assert dialog.locator(".fo-sources").evaluate("node => node.scrollWidth <= node.clientWidth + 1")
+        assert not dialog.get_by_text("测试营业部 · best_default", exact=True).count()
+        dialog.get_by_role("button", name="关闭", exact=True).click()
+        dialog.wait_for(state="hidden")
         page.get_by_text("复核收支", exact=True).click()
         page.get_by_label("运输费", exact=True).check()
         shot("费用复核")

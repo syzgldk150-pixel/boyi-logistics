@@ -300,14 +300,18 @@ def test_voucher_inbox_and_phone_batch_conserve_pages(workbench):
 def test_range_capture_resumes_only_failed_account_day(workbench):
     w = workbench
     page = w.page
-    seen = []
+    seen, lookups = [], []
     code = uuid4().hex[:15]
 
     def read(method, path, **kwargs):
         assert path.endswith("/finance-shipping-day")
         params = kwargs["payload"]["params"]
         if "day" not in params:
-            return {"ok": True, "data": {"source": "best", "accounts": ["B-TEST"]}}
+            lookups.append(params["source"])
+            note = "测试寄件部" if len(lookups) == 1 else "新寄件部"
+            return {"ok": True, "data": {
+                "source": "best", "accounts": ["B-TEST"], "account_names": {"B-TEST": note}
+            }}
         seen.append((params["day"], kwargs["payload"]["request_id"]))
         assert params["account"] == "B-TEST"
         if len(seen) == 1:
@@ -337,16 +341,20 @@ def test_range_capture_resumes_only_failed_account_day(workbench):
     dialog.get_by_label("开单起日", exact=True).fill(MONTH + "-10")
     dialog.get_by_label("开单止日", exact=True).fill(MONTH + "-11")
     dialog.get_by_role("checkbox", name="百世", exact=True).check()
-    dialog.get_by_role("checkbox", name="百世 B-TEST", exact=True).check()
+    dialog.get_by_role("checkbox", name="百世 测试寄件部 · B-TEST", exact=True).check()
     dialog.get_by_text("开始归集", exact=True).click()
     page.locator(".bf-confirm [data-bf-ok]").click()
     dialog.get_by_text("续查未完成的 1 项", exact=True).wait_for()
+    assert dialog.get_by_text("百世 · 测试寄件部 · B-TEST", exact=True).count() == 2
     assert w.errors == ["409 /finance/business/pull"]
     w.errors.clear()
     assert not w.repo.daily_orders(MONTH)
     dialog.get_by_text("无数据", exact=True).wait_for()
     dialog.get_by_text("查看开单表", exact=True).click()
     page.get_by_text("拉取寄件", exact=True).click()
+    dialog.get_by_text("百世 · 新寄件部 · B-TEST", exact=True).first.wait_for()
+    assert lookups == ["best", "best"] and len(seen) == 2
+    assert not dialog.get_by_role("checkbox", name="百世", exact=True).is_checked()
     dialog.get_by_text("续查未完成的 1 项", exact=True).click()
     dialog.get_by_text("所选范围已核对完成。", exact=True).wait_for()
     assert [s[0] for s in seen] == [MONTH + "-10", MONTH + "-11", MONTH + "-10"]

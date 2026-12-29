@@ -150,7 +150,6 @@ POST = {
 
 def shipping(app,handler,body,common):
     from shared.finance.business import PLATFORMS, require
-    from shared.finance.platform_bills import PLATFORM_BILL_ACCOUNTS
     user = getattr(handler,"current_admin_user",None) or current_admin_user() or {}
     perm=console_permission("POST","/waybills/source-refresh")
     if not common["actor"].is_super_admin and (not perm or perm not in (user.get("access_permissions") or ())):
@@ -185,8 +184,11 @@ def shipping(app,handler,body,common):
         accounts=data.get("accounts")
         require(isinstance(accounts,list) and accounts and all(isinstance(k,str) and k for k in accounts)
                 and len(accounts)==len(set(accounts)),"没有可用的寄件账号，请检查账号和同步范围。")
-        names=dict(PLATFORM_BILL_ACCOUNTS.get(source, ()))
-        return {"accounts":[{"id": k,"label":names.get(k,k)} for k in accounts]}
+        names=data.get("account_names")
+        require(isinstance(names,dict) and names.keys()==set(accounts)
+                and all(isinstance(name,str) and name.strip() for name in names.values()),
+                "寄件账号备注不完整，请重新读取业务账号。")
+        return {"accounts":[{"id": k,"label":names[k]} for k in accounts]}
     return ledger.collect_shipping(body,data,**common)
 
 
