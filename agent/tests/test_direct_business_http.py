@@ -361,9 +361,17 @@ def test_order_settings_and_comparison_only_through_signed_human_mcp(business_ht
     identity = IdentityAccess(person_id="fixture-8", active=True,
                               console={"waybill.write": "operate", "plugins.execute": "operate"})
     assert post(sample)["error_code"] == "ORDER_ACTION_BLOCKED"
+    pasted = {"action": "parse_text", "text": "演练甲 13800000000 虚构市样本区演练路8号"}
+    parsed = post(pasted)
+    assert parsed["ok"] and parsed["data"]["fields"]["receiver_name"] == "演练甲"
+    assert not post({**pasted, "confirm": True})["ok"]
+    rejected = post({**pasted, "text": pasted["text"] + " 代收货款"})
+    assert rejected["error_code"] == "ORDER_ACTION_BLOCKED" and "演练甲" not in str(rejected)
+    assert not post({"action": "prefill", "id": str(uuid4()), "version": 1, "offer": "a", "platform": "yunda"})["ok"]
     assert not post({"action": "switch", "engine": "paddle"})["ok"]
     assert len(images) == 2
     identity = IdentityAccess(person_id="fixture-8", active=False, super_admin=True)
+    assert not post(pasted)["ok"]
     assert not post({"action": "settings"})["ok"]
     with httpx.Client(base_url=base_url, trust_env=False, timeout=5) as client:
         wire = business_request("waybill-order", {"action": "settings"}, str(uuid4()), 5)

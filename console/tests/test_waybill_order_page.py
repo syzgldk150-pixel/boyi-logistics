@@ -77,6 +77,9 @@ class Provider:
     def respond(self, params):
         op = params["action"]
         self.calls.append(params)
+        if op == "parse_text":
+            assert set(params) == {"action", "text"}
+            return {"fields": dict(INPUT), "check_service": False, "missing": []}
         if op in {"settings", "switch"}:
             self.engine = params.get("engine", self.engine)
             return {"admin": True, "engine": self.engine, "engines": [
@@ -112,7 +115,8 @@ class Provider:
                              providers=self.offers(op == "service"), selected="", changed=self.changed,
                              message="加收提示发生变化，请重新选择。" if self.changed else "")
         elif op == "select":
-            self.view.update(phase="selected", selected=params["offer"], can_confirm=not self.missing_contract,
+            platform = next(o["platform"] for p in self.view["providers"] for o in p["offers"] if o["id"] == params["offer"])
+            self.view.update(phase="selected", selected=params["offer"], prefill_platform=platform, can_confirm=not self.missing_contract,
                              blocked="承运商正式开单尚未核实。" if self.missing_contract else "")
         elif op == "recognize":
             self.view.update(phase="draft", fields={**INPUT, **self.view["fields"]},
@@ -228,6 +232,102 @@ def test_actual_page_automatically_requotes_and_never_updates_customer_money():
         assert not page.locator(".order-confirm").count()
         page.locator('[data-carrier="yunda"]').wait_for()
         assert provider.calls[-1]["fields"]["weight_kg"] == "45"
+
+
+def paste(page):
+    page.get_by_role("button", name="粘贴客户消息").click()
+    page.locator("[data-order-message-input]").fill("示例乙 13800000000 示例市高新区样本路12号\n配件2件 30公斤 0.12方")
+    page.locator("[data-order-message-apply]").click()
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1440, 900)])
+def test_pasted_message_populates_one_ticket_and_queries_without_choosing(width, height):
+    with browser_page(width, height) as (page, provider):
+        paste(page)
+        page.locator('[data-carrier="best"]').wait_for()
+        assert [p["action"] for p in provider.calls] == ["parse_text", "start", "quote"]
+        assert not page.locator("[data-order-message-input]").input_value()
+        for key, value in INPUT.items():
+            assert page.locator("#field_" + key).input_value() == value
+        assert page.locator("[data-carrier]").count() == 3
+        assert not page.locator(".order-confirm").count()
+        assert not page.locator("#field_freight_fee").input_value()
+        assert not provider.view["selected"]
+
+
+def test_partial_customer_contact_is_saved_without_guessing_volume_or_requesting_prices():
+    with browser_page(667, 375) as (page, provider):
+        respond = provider.respond
+
+        def partial(params):
+            data = respond(params)
+            if params["action"] == "parse_text":
+                data["fields"].pop("volume_m3")
+            return data
+
+        provider.respond = partial
+        page.get_by_role("button", name="粘贴客户消息").click()
+        box = page.locator("[data-order-message-apply]").bounding_box()
+        assert box and box["y"] + box["height"] <= 375
+        page.locator("[data-order-message-input]").fill("示例乙 13800000000 示例市高新区样本路12号")
+        page.locator("[data-order-message-apply]").click()
+        page.get_by_text("已暂存本人草稿。", exact=False).wait_for()
+        assert [p["action"] for p in provider.calls] == ["parse_text", "start"]
+        assert not page.locator("#field_volume_m3").input_value() and "volume_m3" not in provider.view["fields"]
+
+
+def test_cancelled_response_cannot_reappear_in_next_dialog_or_overwrite_another_recipient():
+    with browser_page(390, 844) as (page, provider):
+        provider.delay = "parse_text"
+        with page.expect_request(lambda r: r.url == ORDER and r.post_data_json["action"] == "parse_text"):
+            paste(page)
+        page.get_by_role("button", name="取消", exact=True).click()
+        page.locator("[data-order-message]").wait_for(state="hidden")
+        page.locator("#field_receiver_name").fill("原来的收件人")
+        page.get_by_role("button", name="粘贴客户消息").click()
+        route, body = provider.held
+        route.fulfill(body=body, content_type="application/json")
+        page.locator("[data-order-message-input]").fill("一票示例")
+        page.locator("[data-order-message-apply]").click()
+        page.locator("[data-order-message-error]").wait_for()
+        assert "未混入" in page.locator("[data-order-message-error]").inner_text()
+        assert page.locator("#field_receiver_name").input_value() == "原来的收件人"
+        assert not page.locator("#field_weight_kg").input_value()
+        assert [p["action"] for p in provider.calls] == ["parse_text", "parse_text"]
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_owner_draft_link_is_read_only_and_checks_its_source(verified):
+    with browser_page(390, 844) as (page, provider):
+        provider.key = "a5e5d364-b784-5567-aeed-a65bf10d404e"
+        provider.view = {"id": provider.key, "kind": "order", "version": 1, "phase": "draft", "editable": True,
+                         "fields": INPUT, "from_codex": verified, "message": "", "selected": "", "missing": []}
+        page.goto(PAGE + "#draft=" + provider.key)
+        page.reload()
+        if verified:
+            page.get_by_text("已载入 Codex 草稿", exact=False).wait_for()
+            assert page.locator("#field_receiver_name").input_value() == INPUT["receiver_name"]
+        else:
+            page.get_by_text("未核实本人这票草稿", exact=False).wait_for()
+            assert not page.locator("#field_receiver_name").input_value()
+        assert provider.calls == [{"action": "status", "id": provider.key}]
+
+
+def test_browser_extension_reference_only_for_an_unchanged_selection():
+    with browser_page() as (page, provider):
+        provider.missing_contract = True
+        enter(page)
+        page.locator('[data-carrier="yunda"] button').click()
+        reference = page.locator("[data-order-prefill]")
+        reference.wait_for()
+        assert json.loads(reference.get_attribute("data-order-prefill")) == {
+            "id": provider.key, "version": provider.view["version"], "offer": provider.view["selected"], "platform": "yunda"}
+        assert page.locator(".order-confirm").is_disabled()
+        assert page.locator('a[href="/ocr/order-prefill.zip"]').is_visible()
+        assert "prefill" not in [call["action"] for call in provider.calls]
+        page.locator("#field_weight_kg").fill("31")
+        assert reference.count() == 0
+        assert page.locator('a[href="/ocr/order-prefill.zip"]').count() == 0
 
 
 def test_later_input_disables_old_quote_and_requeries_without_erasing_fields():
@@ -476,6 +576,10 @@ def test_order_page_only_uses_trusted_context_and_keeps_unrelated_json_limit():
     send({"action": "convert", "id": str(uuid4())})
     assert not calls
     assert [x[0] for x in outcomes] == [403, 400, 400, 400]
+    text = {"action": "parse_text", "text": "演练甲 13800000000 虚构市样本区演练路8号"}
+    send(text)
+    _, _, request = calls.pop()
+    assert request["payload"]["params"] == text and request["console_principal"]["actor_id"] == "7"
     large = {"action": "recognize", "image": "A" * (300 * 1024)}
     handler = send(large)
     assert outcomes[-1][0] == 200

@@ -1,4 +1,7 @@
 <div class="order-tools" aria-label="平台开单工具" role="group">
+  <button type="button" class="ghost-btn order-btn" data-order-command="text" aria-haspopup="dialog" aria-controls="order-message">
+    <i data-feather="clipboard"></i> 粘贴客户消息
+  </button>
   <button type="button" class="ghost-btn order-btn" data-order-command="camera" aria-controls="order-scanner" aria-expanded="false">
     <i data-feather="camera"></i> <span>手机扫描</span>
   </button>
@@ -19,13 +22,31 @@
   <span role="status" data-order-review-summary></span>
   <button type="button" class="ghost-btn order-btn" data-order-review-next>核对下一项</button>
 </div>
+<dialog class="order-dialog" id="order-message" data-order-message aria-labelledby="order-message-title">
+  <div class="order-row order-dialog-head">
+    <h2 id="order-message-title">粘贴客户消息</h2>
+    <button type="button" aria-label="关闭客户消息" class="ghost-btn order-btn" data-order-close><i data-feather="x"></i></button>
+  </div>
+  <div class="order-dialog-body">
+    <label for="order-message-input">一票收货和货物信息</label>
+    <textarea id="order-message-input" data-order-message-input rows="6" maxlength="4000" autocomplete="off"
+      aria-describedby="order-message-hint" aria-errormessage="order-message-error" autofocus spellcheck="false"
+      placeholder="收货人 姓名 手机 详细地址&#10;货名 配件 5件 120公斤 0.6方"></textarea>
+    <p class="order-note" id="order-message-hint">只补空白项。收件人、手机和地址齐全后暂存草稿，地址、重量和体积齐全后查询三家报价。不会提交运单。</p>
+    <p id="order-message-error" class="order-error" data-order-message-error aria-live="assertive" aria-atomic="true" hidden></p>
+    <div class="order-message-actions">
+      <button type="button" class="ghost-btn order-btn" data-order-close>取消</button>
+      <button type="button" class="primary-btn order-btn" data-order-message-apply>识别并填入</button>
+    </div>
+  </div>
+</dialog>
 <dialog class="order-dialog" data-order-history aria-labelledby="order-history-title">
   <div class="order-row order-dialog-head">
     <h2 id="order-history-title">最近开单</h2>
     <button type="button" aria-label="关闭记录" class="ghost-btn order-btn" data-order-close><i data-feather="x"></i></button>
   </div>
   <div class="order-dialog-body">
-    <p class="order-note">只列出本人在后台和飞书私聊中办理的最近 20 票。</p>
+    <p class="order-note">只列出本人最近 20 票，含后台、飞书私聊和 Codex 转入的草稿。</p>
     <div data-order-history-body class="order-history-body" role="status"></div>
   </div>
 </dialog>

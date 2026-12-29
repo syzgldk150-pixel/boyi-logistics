@@ -154,6 +154,10 @@
     const reviewText = $("[data-order-review-summary]");
     const reviewNext = $("[data-order-review-next]");
     const history = $("[data-order-history]");
+    const messageBox = $("[data-order-message]");
+    const messageInput = $("[data-order-message-input]");
+    const messageApply = $("[data-order-message-apply]");
+    const messageError = $("[data-order-message-error]");
     const settings = $("[data-order-settings]");
     const imageFile = $("[data-order-image]");
     const commands = name => $('[data-order-command="' + name + '"]');
@@ -189,6 +193,7 @@
       || (current && !current.editable);
     const controls = () => {
       for (const op of ["save", "quote", "image"]) commands(op).disabled = Boolean(lock()) || (op === "image" && Boolean(savedId));
+      commands("text").disabled = Boolean(savedId || lock());
       commands("camera").disabled = Boolean(savedId || !scanner || (lock() && !commands("camera").matches('[aria-expanded="true"]')));
       scanner?.update();
       commands("recent").disabled = busy;
@@ -199,8 +204,16 @@
       $("[data-order-reprice]").textContent = current?.providers?.length ? "重新询价" : "查询报价";
       for (const area of [results, decision]) area.inert = busy;
       panel.setAttribute("aria-busy", String(busy));
+      // Only a reference is exposed on the signed desk. The active-tab helper
+      // must request the exact current selection from this session before fill.
+      if (!dirty && !lock() && !savedId && !review() && current?.phase === "selected"
+          && Object.hasOwn(carriers, current.prefill_platform) && last === snapshot()) {
+        panel.dataset.orderPrefill = JSON.stringify({ id: current.id, version: current.version,
+          offer: current.selected, platform: current.prefill_platform });
+      } else delete panel.dataset.orderPrefill;
     };
     const resetView = (hint = "待询价") => {
+      delete panel.dataset.orderPrefill;
       results.replaceChildren();
       decision.replaceChildren();
       decision.hidden = true;
@@ -298,6 +311,15 @@
         submit.classList.add("order-confirm");
         submit.disabled = !view.can_confirm || dirty || blocked || review();
         decision.append(submit);
+        if (picked.platform === view.prefill_platform && !savedId && !review()) {
+          const help = node("div", "order-caption",
+            "如需原站预填，请用浏览器的「博益原站预填」扩展接收本票，再到本人已打开的独立录入页填入。");
+          const download = node("a", "", "下载预填扩展");
+          download.href = "/ocr/order-prefill.zip";
+          download.download = "";
+          help.append(" ", download);
+          decision.append(help);
+        }
       }
       if (lookupOnly.has(view.phase)) {
         decision.append(button(view.phase === "link_pending" ? "只核对本地关联" : "只查询原单",
@@ -525,7 +547,7 @@
     }
     let historyGeneration = 0;
     const currentHistory = generation => history.open && generation === historyGeneration;
-    const load = async (id, generation) => {
+    const load = async (id, generation, fromLink = false) => {
       if (busy || !await confirmReplace() || !currentHistory(generation)) return;
       scanner?.pause();
       cancelSchedule();
@@ -535,6 +557,9 @@
       try {
         const view = await api({ action: "status", id });
         if (start !== epoch || !currentHistory(generation)) return;
+        if (view.id !== id || (fromLink && !view.from_codex)) {
+          throw new Error("未核实本人这票草稿，请从开单记录核对。");
+        }
         if (savedId && Number(view.manual_id) !== Number(savedId)) {
           throw new Error("当前正在查看已保存的博益单，请在新的录入页打开其他票。");
         }
@@ -542,7 +567,10 @@
           throw new Error("当前表单有手工费用，请在新的录入页打开其他票。");
         }
         display(view, true);
-        note("已载入本人记录。正式开单前请核对收发信息和价格。");
+        const needsInput = validateQuoteRequest(read());
+        note(view.from_codex && view.phase === "draft"
+          ? "已载入 Codex 草稿。" + (needsInput || "核对资料后，点「查询报价」查看三家系统价。")
+          : "已载入本人记录。正式开单前请核对收发信息和价格。");
         history.close();
         focusOn($("#order-panel-title"));
       } catch (error) {
@@ -564,7 +592,7 @@
         for (const row of items) {
           const open = node("button", "order-row order-history-item");
           open.type = "button";
-          const about = [row.number, row.recipient, row.goods].filter(Boolean).join(" · ");
+          const about = [row.from_codex && "Codex", row.number, row.recipient, row.goods].filter(Boolean).join(" · ");
           open.append(node("span", "", about || "待补资料"), node("span", "order-pill", phases[row.phase] || "待核对"));
           open.addEventListener("click", () => load(row.id, generation));
           body.append(open);
@@ -596,6 +624,104 @@
       focusOn(byField("sender_name"), "center");
     };
     const stamp = () => savedId || lock() ? "" : JSON.stringify([epoch, current?.id, current?.version, snapshot()]);
+    let pasteGeneration = 0, pasteStamp = "", resumeAfterPaste = false;
+    const pasteError = message => {
+      messageInput.setAttribute("aria-invalid", String(Boolean(message)));
+      messageError.hidden = !message;
+      messageError.textContent = message;
+    };
+    const openMessage = () => {
+      if (!stamp() || messageBox.open) return;
+      scanner?.pause();
+      pasteGeneration++;
+      pasteStamp = stamp();
+      resumeAfterPaste = cancelSchedule();
+      pasteError("");
+      messageInput.value = "";
+      messageInput.readOnly = false;
+      messageApply.disabled = true;
+      messageBox.showModal();
+      messageInput.focus();
+    };
+    messageInput.addEventListener("input", () => {
+      pasteError("");
+      messageApply.disabled = messageInput.readOnly || !messageInput.value.trim();
+    });
+    messageBox.addEventListener("close", () => {
+      pasteGeneration++;
+      window.BoyiFeedback?.buttonBusy?.(messageApply, false);
+      messageInput.value = "";
+      if (resumeAfterPaste && pasteStamp === stamp()) schedule();
+      resumeAfterPaste = false;
+    });
+    messageApply.addEventListener("click", async () => {
+      const text = messageInput.value.trim();
+      if (!text || messageInput.readOnly || !messageBox.open || messageApply.disabled) return;
+      const generation = ++pasteGeneration;
+      const valid = () => messageBox.open && generation === pasteGeneration;
+      const stale = "表单已变化，请关闭后重新核对本票。";
+      if (!pasteStamp || pasteStamp !== stamp()) { pasteError(stale); return; }
+      pasteError("");
+      messageInput.readOnly = true;
+      messageApply.disabled = true;
+      window.BoyiFeedback?.buttonBusy?.(messageApply, true, "正在识别…");
+      try {
+        const parsed = await api({ action: "parse_text", text });
+        if (!valid()) return;
+        if (pasteStamp !== stamp()) throw new Error(stale);
+        const incoming = parsed.fields;
+        if (!incoming || typeof incoming !== "object" || !Object.keys(incoming).length ||
+            Object.keys(incoming).some(k => !fields.includes(k) || k === "payment_method" || !byField(k))) {
+          throw new Error("未取得可核对的客户资料，请检查原文。");
+        }
+        const before = read();
+        // Never splice a second customer or shipment into an unrelated draft.
+        const sameParty = ["receiver_name", "receiver_phone", "receiver_address"].every(k =>
+          incoming[k] && before[k] === incoming[k]);
+        const hasTicket = current || Object.keys(before).some(k => !k.startsWith("sender_") && before[k]) ||
+          [...amounts, "freight_fee", "transfer_fee"].some(k => getText(k));
+        if (hasTicket && !sameParty) throw new Error("表单已有本票资料，未混入新消息。请在空白表单办理另一票。");
+        for (const [key, value] of Object.entries(incoming)) {
+          const visible = key === "delivery_method" && value === "派送" ? "送货" : value;
+          if (before[key] && before[key] !== visible) throw new Error("消息与已填资料有冲突，未覆盖任何字段。请先核对原单。");
+        }
+        const merged = { ...before, ...incoming };
+        apply(merged, false);
+        ++epoch;
+        dirty = true;
+        resumeAfterPaste = false;
+        messageBox.close();
+        resetView();
+        const missing = validateQuoteRequest(read());
+        const reminder = parsed.check_service ? "原文要求送货上门，请核对服务范围与加收条件。" : "";
+        if (missing) {
+          const completeContact = ["receiver_name", "receiver_phone", "receiver_address"].every(k => incoming[k]);
+          if (completeContact) {
+            const start = epoch + 1;
+            const view = await perform("save", {}, true);
+            if (!view || start !== epoch || blocked) return;
+          }
+          status(missing);
+          note((completeContact ? "已暂存本人草稿。" : "已填入可识别资料。") + reminder + missing);
+          focusOn(byField(!read().receiver_address ? "receiver_address" : !read().weight_kg ? "weight_kg" : "volume_m3"), "center");
+        } else {
+          const start = epoch + 1;
+          const view = await perform("quote");
+          if (view?.providers?.length && epoch === start && !blocked) {
+            note("已填入客户资料，请核对三家报价。" + reminder);
+            focusOn($("#order-panel-title"));
+          }
+        }
+      } catch (error) {
+        if (valid()) pasteError(error.message);
+      } finally {
+        if (valid()) {
+          window.BoyiFeedback?.buttonBusy?.(messageApply, false);
+          messageInput.readOnly = false;
+          messageApply.disabled = !messageInput.value.trim();
+        }
+      }
+    });
     const recognize = async (file, when, applicable = () => true) => {
       const image = await readImage(file);
       if (!applicable() || !when || stamp() !== when) throw new Error("本票资料已变动，图片未使用，请核对后重拍。");
@@ -606,7 +732,7 @@
     }
     const handlers = {
       quote: () => perform("quote"), save: () => perform("save"), recent, next,
-      refresh: () => refresh(), image: () => imageFile.click(),
+      refresh: () => refresh(), text: openMessage, image: () => imageFile.click(),
       jump: () => focusOn($("#order-panel-title")),
       settings: () => window.BoyiOrderBenchmark.open(settings, { api, node, button, readImage }),
     };
@@ -648,6 +774,15 @@
     }, 15000);
     if (savedId) status("请先核对原博益单，点击查询报价即可从这票发起。");
     controls();
+    // A link opens the signed owner's existing draft only. It grants no access
+    // and cannot cause a save, quote, service selection or submission.
+    const draft = /^#draft=([a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.exec(location.hash);
+    if (draft && !savedId && !current && !dirty && window === window.top) {
+      const generation = ++historyGeneration;
+      $("[data-order-history-body]").replaceChildren(node("p", "order-note", "正在核对本人草稿…"));
+      history.showModal();
+      load(draft[1], generation, true);
+    }
   }
   window.BoyiOrderDesk = { mount };
 })();

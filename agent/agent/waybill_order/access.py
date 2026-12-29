@@ -59,7 +59,7 @@ class Access:
         if action in {"switch", "compare", "report"} and not (caller.channel == "console" and access.super_admin):
             raise OrderError("仅后台超级管理员可切换或对比开单识别引擎。")
         if caller.channel == "feishu":
-            if not caller.chat_id or action in {"switch", "settings", "recognize", "compare", "report"}:
+            if not caller.chat_id or action in {"switch", "settings", "recognize", "parse_text", "prefill", "compare", "report"}:
                 raise OrderError("请使用飞书机器人私聊中的开单卡。")
             if action == "confirm" and (not caller.message_id or access.agent_level("plugins.execute") == "review"):
                 raise OrderError("本人确认权限不足，请使用已授权的后台入口。")

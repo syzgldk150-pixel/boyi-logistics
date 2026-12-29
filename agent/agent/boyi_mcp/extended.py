@@ -2,18 +2,19 @@
 from __future__ import annotations
 
 from agent.boyi_mcp import (
-    ToolProblem, after_sales, best_order, delivery_desk, delivery_flow, dispatch_scan, fulfillment, order_watch, plugin_gate,
+    ToolProblem, after_sales, best_order, delivery_desk, delivery_flow, dispatch_scan, fulfillment, order_draft, order_watch, plugin_gate,
     quote_live, quote_read, receipt_review, service_ack, service_desk, service_pickup, site_lookup, workflow,
 )
 
 STATION = fulfillment.READ | fulfillment.WRITE | {delivery_flow.NAME}
 PLUGIN_ROUTES = {quote_live.NAME: plugin_gate.QUOTING, **dispatch_scan.TOOL_ROUTES,
                  **dict.fromkeys(order_watch.NAMES | delivery_desk.NAMES | service_desk.NAMES, plugin_gate.PLANNING)}
-MULTI = frozenset({quote_live.NAME})
-NAMES = STATION | frozenset(PLUGIN_ROUTES) | after_sales.NAMES | {workflow.NAME, quote_read.NAME, receipt_review.NAME, best_order.NAME, site_lookup.NAME}
-WRITES = fulfillment.WRITE | after_sales.WRITES | order_watch.WRITES | {delivery_flow.NAME, dispatch_scan.WRITE, delivery_desk.PROCESS,
+MULTI = frozenset({quote_live.NAME}) | order_draft.NAMES
+NAMES = STATION | order_draft.NAMES | frozenset(PLUGIN_ROUTES) | after_sales.NAMES | {workflow.NAME, quote_read.NAME, receipt_review.NAME, best_order.NAME, site_lookup.NAME}
+WRITES = {order_draft.CREATE} | fulfillment.WRITE | after_sales.WRITES | order_watch.WRITES | {delivery_flow.NAME, dispatch_scan.WRITE, delivery_desk.PROCESS,
                                                                         service_ack.ACK, service_pickup.ACCEPT}
 DEPENDENCIES = {
+    order_draft.CREATE: {order_draft.STATUS},
     **order_watch.DEPENDENCIES,
     **delivery_desk.DEPENDENCIES,
     **service_desk.DEPENDENCIES,
@@ -26,8 +27,10 @@ DEPENDENCIES = {
 
 
 def validate_grant(chosen, platforms, projects=()):
+    if chosen & order_draft.NAMES and (chosen != order_draft.NAMES or projects):
+        raise ValueError("draft tools require a dedicated client")
     if ({p.plugin for p in projects} != {route.plugin for name, route in PLUGIN_ROUTES.items() if name in chosen}
-            or (quote_live.NAME in chosen and not quote_live.PLATFORMS <= platforms)
+            or (chosen & MULTI and not quote_live.PLATFORMS <= platforms)
             or (chosen & (order_watch.NAMES | service_desk.NAMES) and not platforms.intersection({"ronghui", "yunda"}))
             or (chosen & (dispatch_scan.NAMES | delivery_desk.NAMES | {order_watch.PRINT}) and "ronghui" not in platforms)):
         raise ValueError("invalid plugin scope")
@@ -42,6 +45,8 @@ def validate_grant(chosen, platforms, projects=()):
 def allowed(name, access, station, live):
     if not (station and live.refresh_access and access):
         return False
+    if name in order_draft.NAMES:
+        return bool(station.draft_inbox and station.draft_inbox.allowed(access))
     if name == best_order.NAME:
         return bool(live.business) and best_order.allowed(access)
     if name in PLUGIN_ROUTES:
@@ -75,7 +80,7 @@ def allowed(name, access, station, live):
 
 def declarations(tools, station, live):
     if station:
-        for spec in (best_order.TOOL, site_lookup.TOOL, *fulfillment.TOOLS, *after_sales.TOOLS, *quote_read.TOOLS, *quote_live.TOOLS, *dispatch_scan.TOOLS,
+        for spec in (*order_draft.TOOLS, best_order.TOOL, site_lookup.TOOL, *fulfillment.TOOLS, *after_sales.TOOLS, *quote_read.TOOLS, *quote_live.TOOLS, *dispatch_scan.TOOLS,
                      *order_watch.TOOLS, *delivery_desk.TOOLS, *service_desk.TOOLS, *delivery_flow.TOOLS, *receipt_review.TOOLS):
             name = spec["name"]
             if name in tools and DEPENDENCIES.get(name, set()) <= tools and allowed(name, station.access, station, live):
@@ -85,6 +90,8 @@ def declarations(tools, station, live):
 async def execute(name, arguments, access, station, live):
     if not allowed(name, access, station, live):
         raise ToolProblem("当前人员或门店不再有该权限，未发起操作。")
+    if name in order_draft.NAMES:
+        return await station.draft_inbox.execute(name, arguments, access)
     if name == best_order.NAME:
         return await best_order.execute(arguments, live)
     if name == quote_live.NAME:

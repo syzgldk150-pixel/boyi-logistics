@@ -8,6 +8,9 @@ from console.services.page_tools import Get, Post
 
 
 def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
+    if path == "/ocr/order-prefill.zip":
+        Get.order_prefill_download(app, handler)
+        return True
     if path == "/ocr/browser-extension.zip":
         Get.extension_download(app, handler)
         return True

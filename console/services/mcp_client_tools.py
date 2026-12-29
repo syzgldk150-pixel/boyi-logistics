@@ -28,6 +28,7 @@ TITLES = {
     "inspect_receipt_archive": "核对回单归档状态",
     "inspect_service_acknowledgement": "查询催派响应回执",
     "inspect_service_problem": "核对单条问题件详情",
+    "inspect_order_draft": "核对本人草稿交接",
     "inspect_transport_order": "查看本人登记的订单进度",
     "list_transport_orders": "查看本人登记的订单清单",
     "preview_dispatch_scan": "预览融辉发件扫描",
@@ -54,6 +55,7 @@ TITLES = {
     "process_delivery_with_archive": "按凭证签收并归档",
     "process_dispatch_scan": "提交融辉发件扫描",
     "process_driver_print_job": "首打融辉签收联",
+    "stage_order_draft": "向本人开单记录传入草稿",
     "register_transport_order": "登记待人工开单的订单",
     "resume_order_print": "按已关联订单首打融辉客户联",
 }

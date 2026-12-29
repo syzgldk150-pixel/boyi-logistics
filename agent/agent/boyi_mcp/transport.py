@@ -36,6 +36,11 @@ _FLAG = {"type": "boolean"}
 _CODES = {"type": "array", "maxItems": 40, "items": _text(64, "原图识别出的条码，不能推测。")}
 _DATE = {**_text(10, "开单日期 YYYY-MM-DD。"), "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
 _LINES = ("goods_name_lines", "package_type_lines", "quantity_lines")
+# The same explicit nine-field allowlist governs local and owner-initiated browser fill.
+FORM_FIELDS = (
+    "sender_name", "sender_phone", "receiver_name", "receiver_phone", "receiver_address",
+    "goods_name_lines", "quantity_lines", "weight_kg", "volume_m3",
+)
 # Opt in individual fields. Future fields in the entry contract are not automatically exposed.
 _ENTRY_FIELDS = (
     "sender_name", "sender_phone", "receiver_name", "receiver_phone", "receiver_address",

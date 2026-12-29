@@ -2,14 +2,16 @@
 module: 私网客户端授权清单
 type: 工具索引
 status: active
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 # 私网客户端工具授权表
 
-管理员在「系统管理 → 后台账号管理 → MCP 客户端」核对当前客户端。下表列出代码允许配置的 54 项，包含 39 项只读和 15 项执行。登记跟进、停止跟进等改变本地状态的工具也按执行管理。最终可用范围还取决于客户端、人员、平台、实例、站点及实时权限。后台页面工具和本机浏览器工具不在此表。
+管理员在「系统管理 → 后台账号管理 → MCP 客户端」核对当前客户端。下表列出代码允许配置的 56 项，包含 40 项只读和 16 项执行。登记跟进、停止跟进等改变本地状态的工具也按执行管理。最终可用范围还取决于客户端、人员、平台、实例、站点及实时权限。后台页面工具和本机浏览器工具不在此表。
 
 **授权方法**　只选任务所需的工具，从最后一列逐级补齐依赖。每种涉及的插件只绑定一个已审核实例及允许的包摘要。例如给跟进订单授权时还须允许登记、状态查询和查轨迹。给查轨迹授权不会自动获得跟进能力。空缺的插件栏表示无需配置私网项目绑定，仍须满足该工具的人员与业务条件。
+
+[本人草稿](boyi_mcp.md#仅转交本人草稿)使用独立客户端，同时授权 `stage_order_draft` 和 `inspect_order_draft`，不能混入其他工具或插件。交接只新建或核对本人的草稿，不询价、不操作原站。
 
 详见[运输工作台与操作边界](transport_automation.md)及[私网接入](boyi_mcp.md)。[一致性检查](../tests/test_boyi_mcp_plugin_bridge.py)逐行核对下表和服务端清单。
 
@@ -41,6 +43,7 @@ updated: 2026-12-26
 | 核对回单归档状态 | `inspect_receipt_archive` | 只读 | — | — |
 | 查询催派响应回执 | `inspect_service_acknowledgement` | 只读 | `transport_desk_v2` | `query_service_work_orders` |
 | 核对单条问题件详情 | `inspect_service_problem` | 只读 | — | `query_service_problems` |
+| 核对本人草稿交接 | `inspect_order_draft` | 只读 | — | — |
 | 查看本人登记的订单进度 | `inspect_transport_order` | 只读 | `transport_desk_v2` | — |
 | 查看本人登记的订单清单 | `list_transport_orders` | 只读 | `transport_desk_v2` | `inspect_transport_order` |
 | 预览融辉发件扫描 | `preview_dispatch_scan` | 只读 | `sync_scan_codes_v2` | — |
@@ -67,5 +70,6 @@ updated: 2026-12-26
 | 按凭证签收并归档 | `process_delivery_with_archive` | 执行 | — | `archive_verified_receipt`、`inspect_delivery_proof`、`inspect_receipt_archive`、`process_delivery_proof` |
 | 提交融辉发件扫描 | `process_dispatch_scan` | 执行 | `sync_scan_codes_v2` | `inspect_dispatch_scan`、`preview_dispatch_scan` |
 | 首打融辉签收联 | `process_driver_print_job` | 执行 | — | `inspect_driver_print_job` |
+| 向本人开单记录传入草稿 | `stage_order_draft` | 执行 | — | `inspect_order_draft` |
 | 登记待人工开单的订单 | `register_transport_order` | 执行 | `transport_desk_v2` | `inspect_transport_order` |
 | 按已关联订单首打融辉客户联 | `resume_order_print` | 执行 | `transport_desk_v2` | `follow_transport_order`、`inspect_transport_order`、`print_waybill_once`、`query_waybill_print_status` |

@@ -4,7 +4,7 @@ type: 维护清单
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-27
+updated: 2026-12-29
 ---
 
 # 后台页面与 MCP 工具对照
@@ -40,6 +40,7 @@ updated: 2026-12-27
 | GET | `/ocr` | `page.get.render_ocr_workspace` | - | waybill.write:view | 读 |
 | GET | `/ocr/boyi/frame` | `page.get.render_ocr_workspace` | - | waybill.write:view | 读 |
 | GET | `/ocr/browser-extension.zip` | `page.get.extension_download` | - | waybill.write:view | 读 |
+| GET | `/ocr/order-prefill.zip` | `page.get.order_prefill_download` | - | waybill.write:view | 读 |
 | POST | `/ocr/upload` | `page.post.upload` | - | waybill.write:operate | 受控 |
 | GET | `/templates/demo/edit` | `page.get.render_template_editor` | - | waybill.write:view | 读 |
 | GET | `/templates/new` | `page.get.render_template_editor` | - | waybill.write:view | 读 |

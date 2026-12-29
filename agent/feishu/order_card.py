@@ -241,5 +241,6 @@ def index_card(items):
     body = [_line("选择要继续处理的本人记录。")]
     for row in items:
         summary = row["number"] or " · ".join(s for s in (row["recipient"][:12], row["goods"][:14]) if s)
-        body.append(_button(row, PHASES[row["phase"]] + " · " + (summary or "待补资料"), "open"))
+        source = "Codex · " if row.get("from_codex") else ""
+        body.append(_button(row, source + PHASES[row["phase"]] + " · " + (summary or "待补资料"), "open"))
     return _frame("博益物流 · 最近开单", body)

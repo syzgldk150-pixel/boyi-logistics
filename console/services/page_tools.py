@@ -115,6 +115,11 @@ def _line_camera_signal(app, handler):
     return camera_request(app, handler)
 
 
+def _order_prefill_download(app, handler):
+    from console.services.browser_extension_package import serve_order_prefill_package
+    return serve_order_prefill_package(app, handler)
+
+
 def _extension_download(app, handler):
     from console.services.browser_extension_package import serve_ronghui_extension_package
     return serve_ronghui_extension_package(app, handler)
@@ -235,6 +240,7 @@ class Get:
     xinxiang = PageTool("get", "_handle_xinxiang", "action", "query")
     driver_delivery = PageTool("get", _driver_delivery, "path")
     extension_download = PageTool("get", _extension_download)
+    order_prefill_download = PageTool("get", _order_prefill_download)
     line_waybills = PageTool("get", _line_waybills, "path", "query")
     finance_pickups = PageTool("get", _finance_pickups, "path", "query")
     finance_workbench = PageTool("get", _finance_workbench, "path", "query")

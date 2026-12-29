@@ -9,10 +9,10 @@ from uuid import uuid4
 from agent.boyi_mcp import transport
 from agent.waybill_order.benchmark import compare, summarize
 from agent.waybill_order.carrier import check_price, check_receipt, request_for
-from agent.waybill_order.contract import CARRIERS, LABELS, REQUIRED, OrderError, clean_fields, quote_inputs, verify_fields
+from agent.waybill_order.contract import CARRIERS, LABELS, REQUIRED, OrderError, browser_fields, clean_fields, draft_state, quote_inputs, verify_fields
 from agent.waybill_order.quotes import same_terms, selected_offer
 from agent.waybill_order.store import CHANGED, ManualConflict
-from agent.waybill_order.text import needs_payment_review
+from agent.waybill_order.text import message_fields, needs_payment_review
 from shared.automation_project_authorization import canonical_sha256
 
 EDITABLE = frozenset({"draft", "quoted", "selected", "inquiry", "failed"})
@@ -76,7 +76,9 @@ class Workflow:
         result.update({k: quote[k] for k in ("at", "providers", "volume", "volume_defaulted") if k in quote})
         result["missing"] = [LABELS[k] for k in REQUIRED if not state["fields"].get(k)]
         result["review_reason"] = _review_reason(state)
+        result["from_codex"] = (state.get("origin") or {}).get("channel") == "mcp"
         result["can_confirm"] = False
+        result["prefill_platform"] = ""
         result["blocked"] = ""
         result["editable"] = (state["phase"] in EDITABLE or (
             state["phase"] in {"quoting", "checking"} and time() - state["busy_at"] > 180))
@@ -94,6 +96,12 @@ class Workflow:
             except OrderError as exc:
                 result["blocked"] = str(exc)
             else:
+                try:
+                    browser_fields(state)
+                except OrderError:
+                    pass
+                else:
+                    result["prefill_platform"] = selected["platform"]
                 if selected["platform"] not in self.carriers:
                     result["blocked"] = BLOCKED[selected["platform"]]
                 else:
@@ -102,12 +110,8 @@ class Workflow:
 
     async def _start(self, caller, params, request_id):
         origin = caller.source if caller.channel == "feishu" else {}
-        inquiry = bool(origin.get("image_key"))
-        state = {"kind": "inquiry" if inquiry else "order", "phase": "inquiry" if inquiry else "draft",
-                 "financial_review": params.get("financial_review", False),
-                 "source_review": origin.get("payment_review") is True,
-                 "origin": origin, "fields": clean_fields(params["fields"]), "manual_id": params.get("manual_id"),
-                 "selected": "", "message": "", "quote": {}}
+        state = draft_state(params["fields"], origin=origin, financial_review=params.get("financial_review", False),
+                            manual_id=params.get("manual_id"))
         if origin:
             state["binding"] = canonical_sha256([caller.actor.actor_id, caller.chat_id])
         return await asyncio.to_thread(self.store.create, caller, state, request_id)
@@ -142,7 +146,10 @@ class Workflow:
         # Reserve once and record the chosen model before any download or network call.
         recognition = {"engine": engine, "model": self.ocr.model(engine), "status": "running"}
         state = {**_fresh(state, "draft", "图片识别中，手工修改优先。"), "kind": "order", "recognition": recognition}
-        state.pop("origin", None)
+        # Discard one-use photo references, but keep the non-PII handoff digest
+        # so the owner can still open or reconcile the original Codex link.
+        if (origin or {}).get("channel") != "mcp":
+            state.pop("origin", None)
         state = await self._commit(caller, state, "convert" if convert else "recognize", request_id)
         try:
             if convert:
@@ -250,10 +257,15 @@ class Workflow:
     async def run(self, caller, params, request_id):
         action = params["action"]
         await self.authorize(caller, action)
+        if action == "parse_text":
+            if caller.channel != "console":
+                raise OrderError("请在本人后台粘贴客户消息。")
+            return message_fields(params["text"])
         if action == "list":
             recent = await asyncio.to_thread(self.store.recent, caller)
             return {"items": [{"id": row["id"], "phase": row["phase"], "version": row["version"],
                                "number": row.get("receipt", {}).get("number", ""),
+                               "from_codex": (row.get("origin") or {}).get("channel") == "mcp",
                                "recipient": row["fields"].get("receiver_name", ""),
                                "goods": row["fields"].get("goods_name_lines", "")} for row in recent]}
         if action == "report":
@@ -297,6 +309,20 @@ class Workflow:
             if action == "convert" and not _is_inquiry(state):
                 return self.view(state)
             raise OrderError(CHANGED)
+        if action == "prefill":
+            if (caller.channel != "console" or not state.get("selected") or state["selected"] != params["offer"]
+                    or state["phase"] != "selected"):
+                raise OrderError("请先在本人后台核对最新资料和所选方案。")
+            offer = selected_offer(state["quote"], state["selected"])
+            _verify(state, offer)
+            # Only verify local account bindings. Never reprice on an extension read.
+            await self.quotes.check(state["quote"])
+            await self.authorize(caller, action)
+            latest = await asyncio.to_thread(self.store.read, caller, state["id"])
+            if latest["version"] != state["version"]:
+                raise OrderError(CHANGED)
+            return {"id": state["id"], "version": state["version"], "offer": state["selected"],
+                    "platform": offer["platform"], "fields": browser_fields(state)}
         if action == "reconcile":
             return self.view(await self._reconcile(caller, state, request_id))
         if action == "confirm":

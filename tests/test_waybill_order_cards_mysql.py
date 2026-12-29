@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from agent.boyi_mcp.order_draft import CREATE, STATUS, Inbox
 from agent.orchestration.models import Actor, ActorType
 from agent.waybill_order.access import Access, OrderTools
 from agent.waybill_order.contract import OrderError
@@ -203,6 +204,73 @@ def test_missing_type_group_denial_doubts_private_form_and_stale_card(case):
         await case.click("confirm")
         assert case.platform.count == 1
         assert case.store.read(caller, key)["phase"] == "issued"
+    asyncio.run(run())
+
+
+def test_pasted_wechat_private_and_signed_console_share_one_parser(case):
+    async def run():
+        text = "演练甲 13800000000 虚构市样本区演练路8号\n样品2件 10公斤 0.2方 送货上门"
+        admin = await case.access.console(SESSION)
+        parsed = await case.tools.console({"action": "parse_text", "text": text}, SESSION, eid(), 30)
+        assert parsed["data"]["check_service"] and not case.store.recent(admin)
+        await case.message(text="开单\n" + text)
+        row, = case.store.recent(admin)
+        assert row["fields"] == parsed["data"]["fields"]
+        assert row["phase"] == "quoted" and not row["selected"] and case.quoter.calls == 1
+        assert "送货上门" in str(case.messages.cards["om_card_0"])
+        assert not case.platform.count
+        await case.message(text="开单\n" + text + "\n到付 12元")
+        await case.message(text="开单\n收件人：样例甲\n收件地址：虚构市样本区甲路8号\n重量：12公斤")
+        assert case.quoter.calls == 1 and not case.platform.count
+        assert all(not r["selected"] for r in case.store.recent(admin))
+    asyncio.run(run())
+
+
+def test_codex_record_opens_in_same_private_feishu_account_and_quotes_only_on_request(case):
+    async def run():
+        granted = replace(case.identity.current, agent={"business.query": "direct", "plugins.execute": "direct"})
+        box = Inbox(case.store, "draft-test", 7, PERSON)
+        ref = {"transfer_id": eid()}
+        message = "演练甲 13800000000 虚构市样本区演练路8号\n样品2件 10公斤 0.2方"
+        result = await box.execute(CREATE, {**ref, "message": message}, granted)
+        assert result["status"] == "draft_verified" and not case.quoter.calls and not case.messages.cards
+        await case.message(text="开单记录")
+        assert "Codex" in str(case.messages.cards["om_card_0"])
+        await case.click("open", 0)
+        assert case.messages.button("quote", 1)["id"] == result["order_id"]
+        assert "演练甲" in str(case.messages.cards["om_card_1"]) and not case.quoter.calls
+        await case.click("quote", 1, form={**FIELDS, "receipt_required": "否"})
+        assert case.quoter.calls == 1 and not case.platform.count
+        assert (await box.execute(STATUS, ref, granted))["status"] == "handed_over"
+        status = await case.tools.console({"action": "status", "id": result["order_id"]}, SESSION, eid(), 30)
+        assert status["data"]["phase"] == "quoted" and status["data"]["from_codex"]
+        assert status["data"]["fields"]["receiver_name"] == FIELDS["receiver_name"]
+        assert not status["data"]["can_confirm"] and not status["data"]["selected"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("decodable", [True, False])
+def test_owner_can_add_a_photo_without_losing_the_original_draft_reference(case, decodable):
+    async def run():
+        granted = replace(case.identity.current, agent={"business.query": "direct"})
+        box = Inbox(case.store, "draft-test", 7, PERSON)
+        ref = {"transfer_id": eid()}
+        result = await box.execute(CREATE, {**ref, "message": "演练甲 13800000000 虚构市样本区甲路8号"}, granted)
+
+        def decode(_data):
+            if decodable:
+                return b"test-image"
+            raise OrderError("无法识别本次样张。")
+
+        case.ocr.decode = decode
+        response = await case.tools.console({"action": "recognize", "id": result["order_id"], "version": 1,
+                                             "image": "AAAA"}, SESSION, eid(), 30)
+        updated = response["data"]
+        assert updated["recognition"]["status"] == ("done" if decodable else "failed")
+        assert updated["from_codex"] and updated["fields"]["receiver_name"] == "演练甲"
+        receipt = await box.execute(STATUS, ref, granted)
+        assert receipt["status"] == "handed_over" and receipt["order_id"] == result["order_id"]
+        assert "演练甲" not in str(receipt) and not case.quoter.calls and not case.platform.count
     asyncio.run(run())
 
 

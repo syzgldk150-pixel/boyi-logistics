@@ -1,0 +1,12 @@
+html { color-scheme: light dark; }
+body { width: 320px; margin: 0; font: 14px/1.6 system-ui, sans-serif; }
+main { display: grid; gap: 12px; padding: 18px; overflow-wrap: anywhere; }
+h1, p { margin: 0; }
+h1 { font-size: 17px; }
+#context { font-size: 15px; font-weight: 600; }
+#context:empty { display: none; }
+button { font: inherit; min-height: 44px; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+button:disabled { cursor: progress; }
+#action { background: CanvasText; color: Canvas; border: 1px solid CanvasText; }
+#cancel { background: Canvas; color: CanvasText; border: 1px solid GrayText; }
+#limit { border-top: 1px solid GrayText; padding-top: 10px; font-size: 13px; }

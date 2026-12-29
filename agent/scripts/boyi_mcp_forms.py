@@ -13,10 +13,7 @@ from shared.redaction import REDACTED, redact_text
 
 _TEMPLATE = Path(__file__).with_name("boyi_mcp_forms.js")
 _LIMIT = 300
-_FIELDS = (
-    "sender_name", "sender_phone", "receiver_name", "receiver_phone", "receiver_address",
-    "goods_name_lines", "quantity_lines", "weight_kg", "volume_m3",
-)
+_FIELDS = transport.FORM_FIELDS
 _DRAFT = next(item["inputSchema"] for item in transport.TOOLS if item["name"] == "prepare_waybill_draft")
 _PLATFORM = _DRAFT["properties"]["platform"]
 _PROPERTIES = _DRAFT["properties"]["waybill"]["properties"]

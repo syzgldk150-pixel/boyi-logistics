@@ -123,6 +123,49 @@ async def prepare(store, manual_id=None):
     return SimpleNamespace(service=w, quotes=quoter, carrier=port, confirm=confirm)
 
 
+def test_human_browser_prefill_only_reads_current_valid_selection(store):
+    async def run():
+        case = await prepare(store)
+        params = {**case.confirm, "action": "prefill"}
+        before = store.read(P, params["id"])
+        quotes = case.quotes.calls
+        result = await case.service.run(P, params, rid())
+        assert result["platform"] == case.service.view(before)["prefill_platform"] == "yunda"
+        assert result["fields"] == {k: v for k, v in FIELDS.items()
+                                    if k not in {"package_type_lines", "payment_method", "sender_address"}}
+        assert set(result) == {"id", "version", "offer", "platform", "fields"}
+        for caller, patch in [(P, {"version": 1}), (P, {"offer": rid()}), (F, {}), (replace(P, person_id="other"), {})]:
+            with pytest.raises(OrderError):
+                await case.service.run(caller, {**params, **patch}, rid())
+        assert store.read(P, params["id"]) == before and case.quotes.calls == quotes and not case.carrier.count
+        changed = store.commit(P, dict(before, financial_review=True), "save", rid())
+        assert not case.service.view(changed)["prefill_platform"]
+        with pytest.raises(OrderError):
+            await case.service.run(P, {**params, "version": changed["version"]}, rid())
+        assert not case.carrier.count
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed", ["account", "draft"])
+def test_prefill_rechecks_binding_and_version_after_account_lookup(store, changed):
+    async def run():
+        case = await prepare(store)
+        params = {**case.confirm, "action": "prefill"}
+
+        async def check(quote):
+            assert quote["accounts"] == {"yunda": "acct"}
+            if changed == "account":
+                raise OrderError("报价账号已变化")
+            row = store.read(P, params["id"])
+            store.commit(P, dict(row, selected="", phase="draft"), "save", rid())
+
+        case.quotes.check = check
+        with pytest.raises(OrderError):
+            await case.service.run(P, params, rid())
+        assert not case.carrier.count
+    asyncio.run(run())
+
+
 def test_simultaneous_confirm_and_no_new_boyi_row(store):
     async def run():
         case = await prepare(store)

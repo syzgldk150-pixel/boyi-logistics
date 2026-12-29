@@ -6,20 +6,12 @@ from decimal import Decimal
 import re
 
 from agent.boyi_mcp import ToolProblem, transport
+from agent.waybill_order.labels import LABELS, REQUIRED
 from shared.redaction import REDACTED, redact_text
 from shared.waybill_entry_extensions import WAYBILL_ENTRY_DRAFT_MAX_LENGTHS
-
 from shared.waybill_links import WAYBILL_LINK_PLATFORMS as CARRIERS
-LABELS = {
-    "sender_name": "发货人", "sender_phone": "发货电话", "sender_address": "发货地址",
-    "receiver_name": "收货人", "receiver_phone": "收货电话", "receiver_address": "收件地址",
-    "goods_name_lines": "品名", "package_type_lines": "包装", "quantity_lines": "件数",
-    "weight_kg": "重量（公斤）", "volume_m3": "体积（立方米）",
-    "delivery_method": "送货方式", "payment_method": "结算方式", "remark": "备注",
-    "destination_site": "目的网点", "receipt_required": "需要回单",
-}
-REQUIRED = ("sender_name", "sender_phone", "receiver_name", "receiver_phone", "receiver_address",
-            "goods_name_lines", "package_type_lines", "quantity_lines", "weight_kg", "volume_m3")
+
+
 FIELDS = {
     key: ({"type": "boolean"} if key == "receipt_required" else
           {"type": "string", "maxLength": WAYBILL_ENTRY_DRAFT_MAX_LENGTHS.get(key, 500)})
@@ -43,16 +35,18 @@ _PAIR = {"type": "object", "additionalProperties": False, "required": ["group", 
          "properties": {**_BENCHMARK, "pair": {"type": "object", "additionalProperties": False,
                          "required": ["qwen", "paddle"], "properties": {"qwen": _RESULT, "paddle": _RESULT}}}}
 ACTIONS = {
-    "list": (), "settings": (), "switch": ("engine",),
+    "parse_text": ("text",), "list": (), "settings": (), "switch": ("engine",),
     "report": ("records",), "compare": ("image", "fields", "group", "split", "approved_sample"),
     "start": ("fields",), "status": ("id",), "open": ("id",), "convert": ("id", "version"),
     "save": ("id", "version", "fields"), "quote": ("id", "version", "fields"),
     "service": ("id", "version", "choice"), "select": ("id", "version", "offer"),
+    "prefill": ("id", "version", "offer"),
     "confirm": ("id", "version", "offer"), "reconcile": ("id", "version"),
     "recognize": ("id", "version", "image"),
 }
 OPTIONAL = {"convert": ("fields",), "start": ("manual_id", "financial_review"), "quote": ("financial_review",), "save": ("financial_review",)}
 _SCHEMA = {
+    "text": {"type": "string", "minLength": 1, "maxLength": 4000},
     "id": ID, "version": REV, "fields": FIELDS_SCHEMA, "offer": OPTION, "choice": OPTION,
     "financial_review": {"type": "boolean"},
     "manual_id": {"type": "integer", "minimum": 1}, "engine": {"enum": ["qwen", "paddle"]},
@@ -103,6 +97,16 @@ def clean_fields(fields):
     return out
 
 
+def draft_state(fields, *, origin=None, financial_review=False, manual_id=None):
+    """Creation always starts before selection, authorization to submit or carrier contact."""
+    origin = origin or {}
+    inquiry = bool(origin.get("image_key"))
+    return {"kind": "inquiry" if inquiry else "order", "phase": "inquiry" if inquiry else "draft",
+            "financial_review": financial_review, "source_review": origin.get("payment_review") is True,
+            "origin": origin, "fields": clean_fields(fields), "manual_id": manual_id,
+            "selected": "", "message": "", "quote": {}}
+
+
 def quote_inputs(fields, *, trial=False, service=""):
     address = fields.get("receiver_address", "")
     if len(address) < 5:
@@ -118,6 +122,20 @@ def quote_inputs(fields, *, trial=False, service=""):
     if service:
         inputs["best_service"] = service
     return inputs
+
+
+def browser_fields(state):
+    """A fresh, verified, single-line selection. No account, prices or extra fields."""
+    if state.get("manual_id") or state.get("kind") != "order" or state.get("phase") != "selected":
+        raise OrderError("只支持在本人新录入、已选方案的草稿上预填。")
+    fields = state["fields"]
+    for key in transport.FORM_FIELDS:
+        value = fields.get(key, "")
+        if (not value or re.search(r"[\x00-\x1f\x7f<>]", value)
+                or (key.endswith("_phone") and not re.fullmatch(r"1[3-9][0-9]{9}", value))
+                or (key == "quantity_lines" and not re.fullmatch(r"[1-9][0-9]{0,5}", value))):
+            raise OrderError(f"请核对{LABELS[key]}。原站预填仅支持单行货物和完整手机。")
+    return {key: fields[key] for key in transport.FORM_FIELDS}
 
 
 def verify_fields(fields, offer):

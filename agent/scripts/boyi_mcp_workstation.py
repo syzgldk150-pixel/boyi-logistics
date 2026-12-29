@@ -16,8 +16,6 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
-from scripts.boyi_mcp_assistant import serve
-
 _NET = ipaddress.ip_network("100.64.0.0/10")
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net")
 
@@ -36,8 +34,10 @@ def _target(host):
 
 
 @asynccontextmanager
-async def private_session(host, credential, *, transport=None):
+async def private_session(host, credential, *, transport=None, tls_name=""):
     url = _target(host)
+    if tls_name and (host, tls_name) != ("100.107.181.3:19443", "boyi.homes"):
+        raise ValueError
     if not re.fullmatch(r"[A-Za-z0-9._~-]{43,256}", credential):
         raise ValueError
 
@@ -45,6 +45,10 @@ async def private_session(host, credential, *, transport=None):
         if (str(request.url) != url or request.method != "POST" or request.headers.get("host") != host
                 or "origin" in request.headers):
             raise ValueError
+        if tls_name:
+            # Dial the fixed Tailscale IP only. Check the current certificate chain
+            # and name with the system trust store. No DNS fallback or redirects.
+            request.extensions["sni_hostname"] = tls_name
         request.headers["Authorization"] = "Bearer " + credential
 
     revoked = False
@@ -103,6 +107,8 @@ async def browser_session(program):
 
 
 async def main(browser_program=None):
+    from scripts.boyi_mcp_assistant import serve
+
     # The launcher injects both values. Never load project files or pass credentials in arguments.
     host = os.getenv("BOYI_MCP_WORKSTATION_HOST", "")
     credential = os.getenv("BOYI_MCP_WORKSTATION_KEY", "")

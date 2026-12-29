@@ -63,6 +63,7 @@ class Station:
     receipt_archive_store: Any = None
     plugins: Any = None
     day_sources: Any = None
+    draft_inbox: Any = None
 
     def tools(self, permitted):
         from agent.boyi_mcp import delivery, printing

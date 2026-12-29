@@ -190,6 +190,15 @@ PYTHONPATH="$PWD/agent:$PWD" "$HOME/.venvs/boyi-mcp/bin/python" -m scripts.boyi_
 
 所有项目先通过格式、平台范围、主子单和重复检查，才开始读取。逐步复核人员授权。单步查询预算 15 秒，整批预算 70 秒，底层资源释放可能需要更多时间。单票失败、无数据或结果不完整时停止该票，授权失效或预算耗尽时停止整批。逐项检查 `results[].steps`，不能根据 `completed` 推断货物已交付。流程不会打印、签收或自动切换平台。
 
+### 仅转交本人草稿
+
+独立的 `boyi-order-draft` 仅提供 `stage_order_draft` 和 `inspect_order_draft`。这两个工具须同时授予同一专用客户端，不能附加其他工具或插件。授权限定到指定设备、账号、人员和有效期，平台范围须包含三家。人员需要业务查询、后台运单录入操作和插件执行权限。停用客户端、人员停用或改绑后不再接收。客户端发现清单不符时不发送客户原文。
+
+1. 在下方部署条件通过、本人确认收件账号后配置专用授权。固定 Tailscale 地址 `100.107.181.3:19443`，TLS 证书名为 `boyi.homes`，连接只发往该私网 IP，保留证书链、主机名和来源设备校验。私网代理同时限制来源节点、SNI、精确 Host 和 `/mcp`，使用现有证书路径。不能改到公网、配置通配监听或关闭验证。
+2. Windows PowerShell 5.1 启动器 [start_boyi_mcp_draft.ps1](../agent/scripts/start_boyi_mcp_draft.ps1) 只使用本人 Windows 凭据保管库的专用条目 `Boyi.OrderDraft.v1`，用户名 `codex-draft`。仅向本次 Ubuntu 子进程注入工作站凭据。客户端在启动时取出并移除该进程环境变量。用 `-Repository` 和 `-Interpreter` 传 WSL 仓库绝对路径与项目 Python 3.10 路径。不得把授权值作为启动参数、写入仓库或发送至对话。
+3. [草稿专用客户端](../agent/scripts/boyi_mcp_draft_client.py) 收到明确要求后，为每票使用独立小写 UUID v4 的 `transfer_id`，附一票非金额微信原文 `message`。收件人、完整手机和收件地址必需。不会保存整段聊天，缺项以字段名提示。交接回执只含状态、编号、本人查看入口与缺项说明。正确的登录身份是打开链接的必要条件。
+4. `draft_verified` 表示创建后单独回读了首版草稿。`handed_over` 表示本人记录已有其他操作，原草稿不被覆盖，正式状态须本人查看。`no_data` 表示该交接编号无记录。失败、结果不明或无记录时只用原交接编号查询，勿换号重传。用户在[手机后台或已绑定的飞书私聊](unified_waybill_order.md#用手机粘贴客户微信消息)继续。客户端不读取其他订单、不使用后台会话、不报价、不操作浏览器、不执行正式开单。
+
 ### 部署配置
 
 1. 按[生产发布手册](../agent/deploy/publish_to_ecs.md)验证依赖、备份和双槽。仅在 Tailscale 接口上配置专用 HTTPS 反向代理，限指定节点和精确路径。代理验证 Host，清除外来转发头并根据真实连接重设 Host、X-Forwarded-For 和 X-Forwarded-Proto。Uvicorn 仅信任回环代理。确认应用看到的都是 HTTPS、真实私网客户端地址和配置的 Host。代理不得记录请求正文、认证头或自动重试。禁止直接开放 Agent 监听端口。

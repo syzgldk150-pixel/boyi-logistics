@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "博益原站预填",
+  "version": "1.0.0",
+  "minimum_chrome_version": "106",
+  "description": "由本人在后台选方案，在同一浏览器的独立原站录入页预填并核对九项资料。不会打开原站、领号、定价、保存或提交。",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": {
+    "default_title": "博益原站预填",
+    "default_popup": "popup.html"
+  }
+}

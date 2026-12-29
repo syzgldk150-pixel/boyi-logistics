@@ -83,15 +83,27 @@ def _bind_original(row, state):
                                  for k in ("insurance_amount", "cod_amount"))
 
 
+def order_key(caller, request_id):
+    source = [caller.person_id, caller.channel, request_id]
+    return str(uuid5(NAMESPACE_URL, "waybill-order/" + digest(source)))
+
+
 class Orders:
     def __init__(self, cursor_scope):
         self.cursor = cursor_scope
 
-    def read(self, caller, key):
+    def find(self, caller, key):
         with self.cursor() as cur:
             cur.execute("SELECT * FROM waybill_order_sessions WHERE person_id=%s AND order_id=%s",
                         (caller.person_id, key))
-            return _decode(cur.fetchone())
+            row = cur.fetchone()
+            return _decode(row) if row is not None else None
+
+    def read(self, caller, key):
+        state = self.find(caller, key)
+        if state is None:
+            raise OrderError("未找到本人这票记录，请从原入口重新打开。")
+        return state
 
     def recent(self, caller):
         with self.cursor() as cur:
@@ -105,7 +117,7 @@ class Orders:
 
     def create(self, caller, state, request_id):
         source = [caller.person_id, caller.channel, request_id]
-        order_id = str(uuid5(NAMESPACE_URL, "waybill-order/" + digest(source)))
+        order_id = order_key(caller, request_id)
         identity = digest([source, state.get("manual_id"), state.get("origin"), state.get("fields"),
                            state.get("financial_review")])
         state = {**state, "id": order_id, "version": 1}

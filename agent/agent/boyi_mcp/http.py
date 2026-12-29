@@ -125,7 +125,7 @@ class PrivateEndpoint:
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
         from mcp.server.transport_security import TransportSecuritySettings
         from agent.boyi_mcp.server import LiveReads, Station, build_server
-        from agent.boyi_mcp import after_sales, plugin_gate, site_lookup
+        from agent.boyi_mcp import after_sales, order_draft, plugin_gate, site_lookup
 
         headers = Headers(scope=scope)
         peer = (scope.get("client") or ("",))[0]
@@ -161,11 +161,16 @@ class PrivateEndpoint:
         if self.plugin_policy and grant.projects:
             plugins = plugin_gate.Bridge(self.plugin_policy, grant, self.client_controls)
             tools = await drain_thread(plugins.visible_tools)
+        inbox = None
+        if tools & order_draft.NAMES and callable(getattr(self.identities, "cursor", None)):
+            from agent.waybill_order.store import Orders
+
+            inbox = order_draft.Inbox(Orders(self.identities.cursor), grant.client_id, grant.account_id, grant.person_id)
         server = build_server(client_id=grant.client_id, tools=tools, platforms=grant.platforms,
                               live=LiveReads(self.business, principal, self.waybill_connection, refresh_access, case_business),
                               station=Station(access, self.invocations, self.connection_factory,
                                               self.label_printer_revision, self.label_source_account,
-                                              self.receipt_archive_store, plugins, self.day_sources))
+                                              self.receipt_archive_store, plugins, self.day_sources, inbox))
         manager = StreamableHTTPSessionManager(
             server, stateless=True, json_response=True, max_request_body_size=128 * 1024,
             security_settings=TransportSecuritySettings(allowed_hosts=[self.host]),

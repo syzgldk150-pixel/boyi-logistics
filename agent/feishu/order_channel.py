@@ -8,10 +8,9 @@ import logging
 import re
 from uuid import NAMESPACE_URL, uuid5
 
-from agent.boyi_mcp import ToolProblem
 from agent.waybill_order.contract import OrderError, clean_fields, quote_inputs
 from agent.waybill_order.store import CHANGED
-from agent.waybill_order.text import needs_payment_review, partial_fields
+from agent.waybill_order.text import message_fields, needs_payment_review
 from feishu.order_card import ENTRY, TRIAL, form_block, index_card, order_card
 from shared.identity_permissions import chat_scope
 
@@ -136,14 +135,23 @@ class OrderChannel:
         await self.cards.send(caller, index_card(items), event, [row["id"] for row in items], "index")
 
     async def start(self, caller, text):
-        try:
-            fields, hint = partial_fields(text) if text else ({}, "")
-        except ToolProblem:
-            fields, hint = {}, "文字无法安全识别，请手填这一票。"
+        fields, hint = {}, ""
+        if text:
+            try:
+                parsed = message_fields(text)
+                fields = parsed["fields"]
+                if parsed["check_service"]:
+                    hint = "原文要求送货上门，请核对服务范围和加收条件。"
+            except OrderError as exc:
+                hint = str(exc)
         event = caller.source["message_id"]
         if needs_payment_review(text):
             caller = replace(caller, source={**caller.source, "payment_review": True})
         view = await self.tools.private(caller, {"action": "start", "fields": fields}, event)
+        if (view["version"] == 1 and view["phase"] == "draft" and view["kind"] == "order"
+                and _enough(fields, False) and not view.get("review_reason")):
+            view = await self.tools.private(caller, {"action": "quote", "id": view["id"],
+                                            "version": view["version"], "fields": fields}, event)
         await self._publish(caller, view, event, hint=hint)
 
     async def image(self, caller):
