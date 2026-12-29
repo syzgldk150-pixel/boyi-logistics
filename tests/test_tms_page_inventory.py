@@ -229,6 +229,18 @@ def test_optional_coverage_check_matches_paths_and_counts_not_only_the_total(tmp
     valid = _evidence(tmp_path, *pages)
     report = inventory.build_inventory([valid], verify_review=True)
     assert report["implementation_summary"] == report["reference_review"]["implementation_summary"]
+    controls = _rh_file(tmp_path, [_rh_check(pages[0])])
+    observed = inventory.build_inventory([valid], ronghui_controls=controls)["ronghui_controls"]
+    monkeypatch.setattr(inventory, "RH_REVIEW", observed)
+    verified = inventory.build_inventory([valid], verify_review=True, ronghui_controls=controls)
+    assert verified["ronghui_controls"] == observed
+    renamed = _rh_file(tmp_path, [_rh_check(pages[0], ["导出"])])
+    current = inventory.build_inventory([valid], ronghui_controls=renamed)
+    assert current["ronghui_controls"]["accounts"] == observed["accounts"]
+    assert current["ronghui_controls"]["fingerprint"] != observed["fingerprint"]
+    assert "操作场（scope1）" not in inventory.markdown(current)
+    with pytest.raises(ValueError, match="按钮记录"):
+        inventory.build_inventory([valid], verify_review=True, ronghui_controls=renamed)
     duplicate = {**pages[0], "scope": "scope2"}
     for batch in (pages[:-1], [*pages[:-1], duplicate], [*pages, duplicate],
                   [*pages, _page(path=["其他", "新增入口"])]):
@@ -362,6 +374,172 @@ def test_duplicate_or_stale_notes_are_rejected(tmp_path):
         inventory.build_inventory([menu], control_notes=_notes(tmp_path, note, note))
     with pytest.raises(ValueError):
         inventory.build_inventory([menu], control_notes=_notes(tmp_path, note, stamp="2026-12-23T08:00:00Z"))
+
+
+def test_ronghui_reference_distinguishes_role_totals_from_first_capture_and_local_details():
+    report = inventory.build_inventory()
+    reference = report["reference_review"]
+    summary = reference["ronghui_controls"]
+    assert not report["ronghui_controls"]
+    assert len(summary["fingerprint"]) == 64
+    assert (summary["paths"], summary["common"], summary["different_paths"]) == (127, 34, 18)
+    accounts = summary["accounts"]
+    assert list(accounts) == list(inventory.RH_ROLES)
+    assert [c["entries"] for c in accounts.values()] == reference["counts"]["ronghui"]["entries"]
+    assert [c["unique"] for c in accounts.values()] == [16, 1, 0, 3]
+    totals = Counter()
+    for c in accounts.values():
+        totals.update(c)
+        assert c["entries"] == c["checked"] + c["limited"] + c["skipped"]
+        assert c["labeled"] <= c["entries"] - c["skipped"] and c["disabled"] <= c["visible"]
+    assert (totals["checked"], totals["limited"], totals["skipped"]) == (328, 7, 2)
+    assert (totals["labeled"], totals["visible"], totals["hidden"], totals["obscured"]) == (327, 1205, 576, 28)
+    assert len({(p["left"], p["right"]) for p in summary["pairs"]}) == len(summary["pairs"]) == 6
+    for pair in summary["pairs"]:
+        assert pair["left_only"] + pair["shared"] == accounts[pair["left"]]["entries"]
+        assert pair["right_only"] + pair["shared"] == accounts[pair["right"]]["entries"]
+        assert pair["different"] <= pair["compared"] <= pair["shared"]
+    sites, = (q for q in summary["pairs"] if (q["left"], q["right"]) == ("scope2", "scope3"))
+    assert (sites["shared"], sites["left_only"], sites["right_only"], sites["different"]) == (107, 1, 0, 4)
+    assert sites["compared"] == 104
+    public = inventory.markdown(report)
+    assert "融辉账号的菜单与按钮差异" in public and "完整菜单路径 | 操作场" not in public
+    assert "大祥 S 站" in public and "导出-加密" in public and summary["fingerprint"] not in public
+    assert "其他账号的按钮显示情况仍待核" not in public
+
+
+def _rh_check(page, visible=("查询",), **overrides):
+    return {
+        "scope": page["scope"], "path_id": inventory._path_id("ronghui", tuple(page["path"])),
+        "checked_at": "2026-12-24T11:00:00+08:00", "visible": list(visible), "disabled": [],
+        "hidden": [], "obscured": [], "limits": [], **overrides,
+    }
+
+
+def _rh_file(tmp_path, checks, *, stamp="2026-12-24T10:00:00+08:00"):
+    file = tmp_path / "controls.json"
+    file.write_text(json.dumps({"menu_captured_at": stamp, "checks": checks}, ensure_ascii=False), encoding="utf-8")
+    return file
+
+
+def test_ronghui_comparison_keeps_visible_disabled_hidden_and_limited_evidence_distinct(tmp_path):
+    shared = ["扫描管理", "交接任务管理"]
+    original = _page(platform="ronghui", path=shared, actions=["首次标签"])
+    pages = [original, {**original, "scope": "scope2"}, {**original, "scope": "scope3"},
+             {**original, "path": ["运单管理", "运单录入"]},
+             {**original, "path": ["客服管理", "其他"], "scope": "scope2"}]
+    menu = _evidence(tmp_path, *pages, _page(platform="best", path=shared, actions=[]))
+    controls = _rh_file(tmp_path, [
+        _rh_check(pages[0], ["查询", "导出"], hidden=["新增"]),
+        _rh_check(pages[1], ["导出", "查询"], disabled=["导出"]),
+        _rh_check(pages[2], ["查询"], limits=["初始化读取受限"]),
+        _rh_check(pages[3], [], limits=["录入可能领号"]),
+        _rh_check(pages[4], ["查询"]),
+    ])
+    report = inventory.build_inventory([menu], ronghui_controls=controls)
+    summary = report["ronghui_controls"]
+    assert (summary["paths"], summary["common"], summary["different_paths"]) == (3, 1, 1)
+    assert summary["accounts"]["scope1"] == dict(entries=2, unique=1, checked=1, limited=0, skipped=1,
+                                                  labeled=1, visible=2, disabled=0, hidden=1, obscured=0)
+    assert summary["accounts"]["scope2"]["disabled"] == 1 and summary["accounts"]["scope3"]["limited"] == 1
+    assert summary["pairs"][0] == dict(left="scope1", right="scope2", shared=1, left_only=1, right_only=1,
+                                       compared=1, different=1)
+    assert all(p["compared"] == p["different"] == 0 for p in summary["pairs"][1:])
+    assert report["summary"]["ronghui"]["labels"] == 5
+    for row in report["observed"]:
+        if row["platform"] == "best":
+            assert "control_check" not in row
+        else:
+            assert row["actions"] == ["首次标签"] and not row["disabled"] and not row["complete"]
+            assert not row["control_hints"] and len(row["reviews"]) == 1
+    text = inventory.markdown(report)
+    assert "同一菜单的按钮有差异（1 条）" in text and "仅部分账号列出的菜单（2 条）" in text
+    assert "查询、导出<br>隐藏　新增 | 导出（禁用）、查询 | **初始化读取受限**<br>查询" in text
+    assert "未列菜单" in text and "录入可能领号" in text
+    with pytest.raises(ValueError):
+        inventory.load_evidence(controls)
+
+
+def test_control_comparison_does_not_count_order_or_hidden_only_differences(tmp_path):
+    one = _page(platform="ronghui", path=["测试", "同名"])
+    two = {**one, "scope": "scope2"}
+    other = {**two, "path": ["另一分组", "同名"]}
+    evidence = _evidence(tmp_path, one, two, other)
+    controls = _rh_file(tmp_path, [
+        _rh_check(one, ["查询", "导出"]), _rh_check(two, ["导出", "查询"], hidden=["修改"]), _rh_check(other),
+    ])
+    result = inventory.build_inventory([evidence], ronghui_controls=controls)
+    pair, = result["ronghui_controls"]["pairs"]
+    assert pair["compared"] == pair["shared"] == pair["right_only"] == 1 and not pair["different"]
+    baseline = inventory.build_inventory([evidence])
+    assert baseline["ronghui_controls"] == {} and all("control_check" not in r for r in baseline["observed"])
+    assert "融辉账号的菜单与按钮差异" not in inventory.markdown(baseline)
+
+
+@pytest.mark.parametrize("change", [
+    {"scope": "scope4"}, {"path_id": "a" * 64}, {"checked_at": "2026-12-24T09:00:00+08:00"},
+    {"checked_at": "2026-12-24T10:00:00"}, {"checked_at": None}, {"visible": ["查询", "查询"]},
+    {"disabled": ["删除"]}, {"hidden": ["查询"]}, {"visible": []}, {"visible": "查询"},
+    {"limits": ["未证实的原因"]}, {"limits": ["录入可能领号"]}, {"hidden": ["https://example.invalid/details"]},
+    {"extra": "不接受额外字段"}, {"path_id": []}, {"scope": {}},
+    {"obscured": ["保存"]}, {"limits": ["外部系统未加载"]}, {"limits": ["原站拒绝访问"]},
+    {"content_only": True}, {"visible": [], "content_only": 1},
+    {"visible": [], "content_only": True, "limits": ["页面未就绪"]},
+    {"obscured": ["查询"], "limits": ["页面遮挡"]},
+    {"obscured": ["保存"], "hidden": ["保存"], "limits": ["页面遮挡"]},
+])
+def test_controls_reject_unknown_scope_path_state_and_unredacted_labels(tmp_path, change):
+    page = _page(platform="ronghui", path=["扫描管理", "到件清单"])
+    menu = _evidence(tmp_path, page)
+    controls = _rh_file(tmp_path, [{**_rh_check(page), **change}])
+    with pytest.raises(ValueError):
+        inventory.build_inventory([menu], ronghui_controls=controls)
+
+
+def test_controls_reject_missing_duplicate_stale_or_ambiguous_pages(tmp_path):
+    one = _page(platform="ronghui", path=["运单管理", "回单打印"])
+    two = {**one, "scope": "scope2"}
+    menu = _evidence(tmp_path, one, two)
+    checks = [_rh_check(one), _rh_check(two)]
+    for bad in ([], checks[:1], [checks[0], checks[0]], [*checks, checks[0]]):
+        with pytest.raises(ValueError):
+            inventory.build_inventory([menu], ronghui_controls=_rh_file(tmp_path, bad))
+    stale = _rh_file(tmp_path, checks, stamp="2026-12-23T10:00:00+08:00")
+    with pytest.raises(ValueError):
+        inventory.build_inventory([menu], ronghui_controls=stale)
+    with pytest.raises(ValueError):
+        inventory.build_inventory([_evidence(tmp_path, {**one, "entry": "e1"}, two)],
+                                  ronghui_controls=_rh_file(tmp_path, checks))
+
+
+def test_loaded_notice_with_no_buttons_is_distinct_from_a_page_that_did_not_load(tmp_path):
+    one = _page(platform="ronghui", path=["新开网点须知"], actions=[])
+    two = {**one, "scope": "scope2"}
+    evidence = _evidence(tmp_path, one, two)
+    controls = _rh_file(tmp_path, [
+        _rh_check(one, [], content_only=True), _rh_check(two, [], limits=["页面未就绪"]),
+    ])
+    report = inventory.build_inventory([evidence], ronghui_controls=controls)
+    accounts = report["ronghui_controls"]["accounts"]
+    assert accounts["scope1"]["checked"] == accounts["scope2"]["limited"] == 1
+    assert accounts["scope1"]["labeled"] == accounts["scope2"]["labeled"] == 0
+    assert "说明页，未见按钮 | **页面未就绪**" in inventory.markdown(report)
+
+
+def test_obscured_controls_are_not_visible_or_comparable(tmp_path):
+    one = _page(platform="ronghui", path=["问题件管理", "问题件录入"], actions=[])
+    two = {**one, "scope": "scope2"}
+    evidence = _evidence(tmp_path, one, two)
+    controls = _rh_file(tmp_path, [
+        _rh_check(one, [], obscured=["保存", "导入"], limits=["页面遮挡", "初始化读取受限"]),
+        _rh_check(two, ["保存", "导入"]),
+    ])
+    report = inventory.build_inventory([evidence], ronghui_controls=controls)
+    account = report["ronghui_controls"]["accounts"]["scope1"]
+    assert account["obscured"] == 2 and account["limited"] == 1
+    assert account["visible"] == account["hidden"] == account["labeled"] == 0
+    assert report["ronghui_controls"]["pairs"][0]["compared"] == 0
+    assert "被遮挡　保存、导入 | 保存、导入" in inventory.markdown(report)
 
 
 def test_same_path_is_separate_by_platform_and_scope_and_labels_are_not_permissions(tmp_path):

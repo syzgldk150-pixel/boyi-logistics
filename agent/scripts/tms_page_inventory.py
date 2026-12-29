@@ -9,6 +9,7 @@ import json
 import re
 from collections import Counter
 from datetime import datetime
+from itertools import combinations
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -352,7 +353,7 @@ def load_evidence(path: Path) -> tuple[datetime, list[dict]]:
     return _read_capture(path, notes=False)
 
 
-def _read_capture(path: Path, *, notes: bool) -> tuple[datetime, list[dict]]:
+def _capture_json(path: Path) -> dict:
     # Bound and validate the path *before* opening a candidate.
     for candidate in (path, path.resolve()):
         if (candidate.suffix.lower() != ".json" or any(
@@ -361,13 +362,25 @@ def _read_capture(path: Path, *, notes: bool) -> tuple[datetime, list[dict]]:
             raise ValueError("仅接收脱敏菜单 JSON")
     if not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("证据文件不存在或过大")
-    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+
+
+def _capture_time(value: str) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("缺少采集时间")
+    stamp = datetime.fromisoformat(value.removesuffix("Z") + ("+00:00" if value.endswith("Z") else ""))
+    if stamp.utcoffset() is None:
+        raise ValueError("采集时间必须带时区")
+    return stamp
+
+
+def _read_capture(path: Path, *, notes: bool) -> tuple[datetime, list[dict]]:
+    data = _capture_json(path)
     key = "notes" if notes else "pages"
-    if not isinstance(data, dict) or set(data) != {"captured_at", key} or not isinstance(data["captured_at"], str):
+    if not isinstance(data, dict) or set(data) != {"captured_at", key}:
         raise ValueError("证据缺少时间或页面")
-    stamp = datetime.fromisoformat(data["captured_at"].removesuffix("Z") + (
-        "+00:00" if data["captured_at"].endswith("Z") else ""))
-    if stamp.utcoffset() is None or not isinstance(data[key], list) or not data[key]:
+    stamp = _capture_time(data["captured_at"])
+    if not isinstance(data[key], list) or not data[key]:
         raise ValueError("证据必须有带时区的采集时间和至少一页菜单")
     fields = ("disabled", "template_actions") if notes else ("actions",)
     optional = {"entry"} if notes else {"complete", "entry"}
@@ -399,6 +412,92 @@ def _attach_notes(observed: list[dict], notes: Path) -> None:
             raise ValueError("补充记录须唯一匹配同批入口，禁用标签须来自该页实见控件")
         page["disabled"] = list(dict.fromkeys(note["disabled"]))
         page["template_actions"] = list(dict.fromkeys(note["template_actions"]))
+
+
+# Account controls are a later, read-only observation. They never change the MCP menu or its actions.
+RH_LIMITS = frozenset({"录入可能领号", "外部系统未加载", "页面未就绪", "页面遮挡", "部分控件未识别",
+                       "页面提示", "原站拒绝访问", "部分资源未加载", "初始化读取受限", "同名按钮状态不同"})
+
+
+def _attach_ronghui_controls(observed: list[dict], path: Path) -> dict:
+    data = _capture_json(path)
+    if not isinstance(data, dict) or set(data) != {"menu_captured_at", "checks"}:
+        raise ValueError("融辉复查文件格式不符")
+    stamp = _capture_time(data["menu_captured_at"])
+    if not isinstance(data["checks"], list) or not data["checks"]:
+        raise ValueError("缺少融辉复查明细")
+    pages = [r for r in observed if r["platform"] == "ronghui"]
+    if any(r["entry"] or r["captured_at"] != stamp.isoformat() for r in pages):
+        raise ValueError("融辉复查仅匹配同批次、账号内路径唯一的菜单")
+    remaining = {(r["scope"], r["path_id"]): r for r in pages}
+    lists = ("visible", "disabled", "hidden", "obscured", "limits")
+    fields = {"scope", "path_id", "checked_at", *lists}
+    for item in data["checks"]:
+        if not isinstance(item, dict) or set(item) - {"content_only"} != fields or not all(
+            isinstance(item[k], str) for k in ("scope", "path_id")
+        ):
+            raise ValueError("融辉复查字段不符")
+        page = remaining.pop((item["scope"], item["path_id"]), None)
+        checked_at = _capture_time(item["checked_at"])
+        if page is None or checked_at < stamp:
+            raise ValueError("融辉复查账号、路径或时间不匹配")
+        for key in lists:
+            values = item[key]
+            if not isinstance(values, list) or not all(map(_valid_label, values)) or len(set(values)) != len(values):
+                raise ValueError("融辉复查只能记录去重的脱敏标签")
+        visible, disabled, hidden, obscured, limits = (set(item[k]) for k in lists)
+        no_page = limits & {"录入可能领号", "外部系统未加载", "原站拒绝访问"}
+        content_only = item.get("content_only", False)
+        if (not isinstance(content_only, bool) or (content_only and any(item[k] for k in lists))
+                or disabled - visible or visible & hidden or (visible | hidden) & obscured or limits - RH_LIMITS
+                or (obscured and "页面遮挡" not in limits)
+                or (no_page and (visible or hidden or obscured or len(limits) != 1))
+                or ("录入可能领号" in limits and page["path"][-1] != "运单录入")
+                or (not visible and not limits and not content_only)):
+            raise ValueError("融辉控件状态与复查说明不符")
+        page["control_check"] = {k: item[k] for k in ("checked_at", *lists)}
+        if content_only:
+            page["control_check"]["content_only"] = True
+    if remaining:
+        raise ValueError("融辉复查未覆盖本批全部账号入口")
+    return _ronghui_summary(pages)
+
+
+def _button_state(check: dict) -> tuple[frozenset, frozenset]:
+    return frozenset(check["visible"]), frozenset(check["disabled"])
+
+
+def _ronghui_summary(pages: list[dict]) -> dict:
+    by_scope = {}
+    states = {}
+    for row in pages:
+        check = row["control_check"]
+        by_scope.setdefault(row["scope"], {})[row["path_id"]] = check
+        if not check["limits"]:
+            states.setdefault(row["path_id"], set()).add(_button_state(check))
+    coverage = Counter(k for records in by_scope.values() for k in records)
+    accounts = {}
+    for scope, records in by_scope.items():
+        checks = list(records.values())
+        skipped = sum("录入可能领号" in c["limits"] for c in checks)
+        checked = sum(not c["limits"] for c in checks)
+        accounts[scope] = dict(entries=len(checks), unique=sum(coverage[k] == 1 for k in records),
+                               checked=checked, limited=len(checks) - checked - skipped, skipped=skipped,
+                               labeled=sum(bool(c["visible"]) for c in checks),
+                               **{key: sum(len(c[key]) for c in checks) for key in ("visible", "disabled", "hidden", "obscured")})
+    pairs = []
+    for left, right in combinations(by_scope, 2):
+        a, b = by_scope[left], by_scope[right]
+        shared = a.keys() & b.keys()
+        comparable = [k for k in shared if not a[k]["limits"] and not b[k]["limits"]]
+        pairs.append(dict(left=left, right=right, shared=len(shared), left_only=len(a) - len(shared),
+                          right_only=len(b) - len(shared), compared=len(comparable),
+                          different=sum(_button_state(a[k]) != _button_state(b[k]) for k in comparable)))
+    # Bind the published comparison to the exact dated observations, even when totals stay the same.
+    snapshot = json.dumps([pages[0]["captured_at"], by_scope], sort_keys=True, separators=(",", ":"))
+    return dict(paths=len(coverage), common=sum(n == len(accounts) for n in coverage.values()),
+                different_paths=sum(len(variants) > 1 for variants in states.values()),
+                accounts=accounts, pairs=pairs, fingerprint=hashlib.sha256(snapshot.encode()).hexdigest())
 
 
 # Fully qualified review leads from the menu comparison. Names alone never prove identity.
@@ -439,6 +538,50 @@ ALIASES = {
 
 # Reviewed aggregates and selected findings only. No per-account capture is shipped.
 REVIEW_DATE = "2026-12-29"
+RH_ROLES = {"scope1": "操作场", "scope2": "大祥站", "scope3": "大祥 S 站", "scope4": "自提部"}
+RH_REVIEW = dict(
+    paths=127, common=34, different_paths=18,
+    accounts={
+        "scope1": dict(entries=59, unique=16, checked=58, limited=1, skipped=0,
+                       labeled=58, visible=226, disabled=0, hidden=109, obscured=7),
+        "scope2": dict(entries=108, unique=1, checked=105, limited=2, skipped=1,
+                       labeled=104, visible=384, disabled=0, hidden=174, obscured=7),
+        "scope3": dict(entries=107, unique=0, checked=104, limited=2, skipped=1,
+                       labeled=104, visible=389, disabled=0, hidden=175, obscured=7),
+        "scope4": dict(entries=63, unique=3, checked=61, limited=2, skipped=0,
+                       labeled=61, visible=206, disabled=0, hidden=118, obscured=7),
+    },
+    pairs=[
+        dict(left="scope1", right="scope2", shared=43, left_only=16, right_only=65, compared=42, different=9),
+        dict(left="scope1", right="scope3", shared=43, left_only=16, right_only=64, compared=42, different=8),
+        dict(left="scope1", right="scope4", shared=34, left_only=25, right_only=29, compared=33, different=7),
+        dict(left="scope2", right="scope3", shared=107, left_only=1, right_only=0, compared=104, different=4),
+        dict(left="scope2", right="scope4", shared=60, left_only=48, right_only=3, compared=58, different=10),
+        dict(left="scope3", right="scope4", shared=60, left_only=47, right_only=3, compared=58, different=8),
+    ],
+    fingerprint="31c88e089225846dc31b48f73baebf31bbaeb499fb29bee92d079a831334def7",
+)
+
+RH_FINDINGS = [
+    "### 四个账号的主要区别",
+    "",
+    "- **操作场**独有中心运单查询、中心主面单打印、分拣清单和装卸车任务等入口。交接任务管理中的“代打卡”、"
+    "有到未发查询和有发未到查询中的“导出”仅在操作场可见。寄件运单查询、派件运单查询和发件清单显示“导出-加密”，"
+    "两个网点的对应页面显示“导出”。",
+    "- **大祥站**比**大祥 S 站**多“新开网点须知”，该说明页未见按钮。两站可比较的共同页面中，大祥 S 站在回单查询多“重置”，"
+    "在围板箱管理、预付款充值申请多“导出”，在客户资料多“下载导入模板”和“批量导入”。",
+    "- **自提部**独有数据修改记录查询、留仓扫描和到付款查询结果。未列寄件运单查询和运单录入。"
+    "派方回单查询、申诉登记显示“导出”，两个网点均未见。到件清单和代收货款查询结果则是两个网点有“导出”，自提部未见。",
+    "- **预付款与结算**方面，预付款账户管理在自提部只见“查询”，两个网点还显示“修改”和“平账”。"
+    "网商结算账户维护中的“查子户余额”也只在两个网点可见。",
+    "- **员工管理**中，只有两个网点显示“删除”。操作场和两个网点均显示“新增”“重置密码”“账号解锁”和“导出”，自提部未见。"
+    "无头件认领的“导出”则在操作场和自提部可见，两个网点均未见。",
+    "",
+    "本轮在 2026-12-29 使用四个已登录的账号核对初始界面。受限的 7 个入口包含 3 个跳转外站的云呼系统和 4 个问题件录入。"
+    "前者未跟随跳转，后者因初始化读取受限，提示层遮住操作区。两站的运单录入可能自动领号，均未打开。"
+    "未按业务记录测试按钮，未调用打印组件。完整菜单、逐页标签和复查时间仅保存在本机。",
+]
+
 REVIEW_COUNTS = {
     "ronghui": dict(entries=[59, 108, 107, 63], paths=127, labeled=38, labels=130, disabled=0,
                     direct=72, candidates=20, historical=142, ambiguous=0, unmatched=103, templates=209, template_labels=825),
@@ -732,7 +875,7 @@ def _verify_review_coverage(observed: list[dict], by_id: dict) -> None:
 
 
 def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path | None = None,
-                    verify_review: bool = False) -> dict:
+                    verify_review: bool = False, ronghui_controls: Path | None = None) -> dict:
     rows = []
     for platform, path, operations, boundary, source in MAPPINGS:
         if not (ROOT / source).is_file():
@@ -785,6 +928,9 @@ def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path |
         _verify_review_coverage(actual, by_id)
     if control_notes:
         _attach_notes(actual, control_notes)
+    comparison = _attach_ronghui_controls(actual, ronghui_controls) if ronghui_controls else {}
+    if verify_review and comparison and comparison != RH_REVIEW:
+        raise ValueError("融辉账号、按钮记录或统计与本次复查不一致")
     gaps = []
     for (platform, scope), paths in sorted(scopes.items()):
         missing = sorted(path for system, path in current | past if system == platform and path not in paths)
@@ -801,8 +947,9 @@ def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path |
                          absent_hints=[list(path) for path in missing]))
     return {"mappings": rows, "registered": routes, "historical": historical,
             "reference_review": {"date": REVIEW_DATE, "counts": REVIEW_COUNTS, "samples": REVIEW_SAMPLES,
-                                 "groups": groups, "implementation_summary": _implementation_totals(groups)},
-            "implementation_summary": _observed_reviews(actual),
+                                 "groups": groups, "implementation_summary": _implementation_totals(groups),
+                                 "ronghui_controls": RH_REVIEW},
+            "ronghui_controls": comparison, "implementation_summary": _observed_reviews(actual),
             "summary": _summarize(actual, gaps),
             "observed": actual, "gaps": gaps, "platforms_without_evidence": [
                 p for p in PLATFORMS if not any(r["platform"] == p for r in actual)]}
@@ -830,6 +977,82 @@ def _summarize(observed: list[dict], gaps: list[dict]) -> dict:
     return result
 
 
+def _control_cell(check: dict | None) -> str:
+    if check is None:
+        return "未列菜单"
+    if check.get("content_only"):
+        return "说明页，未见按钮"
+    lines = []
+    if check["limits"]:
+        lines.append("**" + "、".join(check["limits"]) + "**")
+    if check["visible"]:
+        lines.append("、".join(a + ("（禁用）" if a in check["disabled"] else "") for a in check["visible"]))
+    for key, label in (("hidden", "隐藏"), ("obscured", "被遮挡")):
+        if check[key]:
+            lines.append(label + "　" + "、".join(check[key]))
+    return "<br>".join(lines)
+
+
+def _ronghui_rows(summary: dict, observed: list[dict] | None = None) -> list[str]:
+    if not summary:
+        return []
+    accounts = summary["accounts"]
+    # Synthetic account numbers are only meaningful within their own capture.
+    names = {k: k for k in accounts}
+    if summary == RH_REVIEW:
+        names = {k: RH_ROLES[k] if observed is None else f"{RH_ROLES[k]}（{k}）" for k in accounts}
+    totals = Counter()
+    for counts in accounts.values():
+        totals.update(counts)
+    out = ["## 融辉账号的菜单与按钮差异", "",
+           f"共核对 {len(accounts)} 个账号的 {totals['entries']} 个入口。按完整路径合并后有 {summary['paths']} 个菜单，"
+           f"其中 {summary['common']} 个出现在所有受查账号中。"
+           "对照范围为登录后打开页面时的初始界面。未选中业务记录，未测试保存、审核、打印等操作。"
+           "菜单未列、按钮隐藏或禁用不能证明服务端拒绝操作，按钮可见也不代表获准执行。", "",
+           "| 账号 | 菜单入口 | 仅此账号 | 已查看 | 受限 | 跳过 | 有可见按钮的入口 | 可见标签 | 其中禁用 | 隐藏标签 | 被遮挡标签 |",
+           "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for scope, c in accounts.items():
+        out.append(f"| {names[scope]} | {c['entries']} | {c['unique']} | {c['checked']} | {c['limited']} | "
+                   f"{c['skipped']} | {c['labeled']} | {c['visible']} | {c['disabled']} | {c['hidden']} | {c['obscured']} |")
+    out += [f"| 合计 | {totals['entries']} | {totals['unique']} | {totals['checked']} | {totals['limited']} | "
+            f"{totals['skipped']} | {totals['labeled']} | {totals['visible']} | {totals['disabled']} | "
+            f"{totals['hidden']} | {totals['obscured']} |", "",
+            "已查看、受限和跳过三列合计为菜单入口数。已查看仅表示能核对初始界面，受限页仍记录实际看到的按钮。"
+            "每个入口按标签去重。隐藏标签来自已渲染但初始界面未显示的控件，包括其他页签、弹窗和首屏以外的控件。"
+            "被提示层遮挡的标签单列。隐藏和被遮挡的标签均不计入可见数。", ""]
+    if summary["pairs"]:
+        out += ["| 账号甲 | 账号乙 | 仅甲 | 仅乙 | 共同菜单 | 可比较 | 可见按钮或禁用状态不同 | 暂不比较 |",
+                "|---|---|---:|---:|---:|---:|---:|---:|"]
+        for pair in summary["pairs"]:
+            out.append(f"| {names[pair['left']]} | {names[pair['right']]} | {pair['left_only']} | "
+                       f"{pair['right_only']} | {pair['shared']} | {pair['compared']} | {pair['different']} | "
+                       f"{pair['shared'] - pair['compared']} |")
+        out += ["", "共同菜单中，双方都已查看的入口按可见标签和禁用状态比较。标签顺序和隐藏区差异不计入。"
+                f"受限或跳过的入口暂不比较。按完整路径去重后，共 {summary['different_paths']} 个菜单在不同账号间存在按钮差异。", ""]
+    if summary == RH_REVIEW:
+        out += RH_FINDINGS + [""]
+    if observed is None:
+        return out
+    pages = {}
+    for row in observed:
+        if "control_check" in row:
+            pages.setdefault(tuple(row["path"]), {})[row["scope"]] = row["control_check"]
+    parts = {"同一菜单的按钮有差异": [], "仅部分账号列出的菜单": [], "其余共同菜单": []}
+    for path, checks in sorted(pages.items()):
+        states = {_button_state(c) for c in checks.values() if not c["limits"]}
+        title = ("同一菜单的按钮有差异" if len(states) > 1 else
+                 "仅部分账号列出的菜单" if len(checks) < len(accounts) else "其余共同菜单")
+        cells = [_control_cell(checks.get(scope)) for scope in accounts]
+        parts[title].append("| " + " | ".join([" / ".join(path), *cells]) + " |")
+    out += ["下表每条路径只列一次。复查时间见 JSON 中的 `control_check.checked_at`。"
+            "后文的菜单、模板与控件初审保留首批记录。复查结果不改变 MCP 的执行权限。", ""]
+    for title, items in parts.items():
+        if items:
+            out += [f"### {title}（{len(items)} 条）", "", "| 完整菜单路径 | " + " | ".join(names.values()) + " |",
+                    "|---|" + "---|" * len(accounts), *items, ""]
+    return out
+
+
 def _origin_rows(groups: list[dict]) -> list[str]:
     """Keep the follow-up observations separate from the original per-account control counts."""
     checked = [g for g in groups if "origin" in g]
@@ -842,8 +1065,8 @@ def _origin_rows(groups: list[dict]) -> list[str]:
            f"上轮待核实的 {sum(counts.values())} 个入口对应 {len(checked)} 条路径。"
            f"本次确认已实现但遗漏 {counts[IMPLEMENTED]} 个，尚未实现 {counts[NOT_IMPLEMENTED]} 个，"
            f"仍待核实 {counts[PENDING]} 个。以下结论已计入上表。", "",
-           "融辉逐账号核对菜单和页面模板，并在一个网点账号查看实际控件。韵达和百世核对已登录页面。"
-           "复查所见单列，不回填首批控件数量，不据此推断其他账号权限。未选择业务记录、提交、确认、导出或打印。", "",
+           "上轮核对融辉各账号的菜单和页面模板，并在一个网点账号查看实际控件。韵达和百世核对已登录页面。"
+           "融辉后续按账号复查初始界面，首批控件计数和下表的代码结论保持独立。未选择业务记录、提交、确认、导出或打印。", "",
            "| 平台 | 菜单 | 入口数 | 原站所见 | 实现结论 | 代码范围与依据 |",
            "|---|---|---:|---|---|---|"]
     for g in checked:
@@ -910,7 +1133,8 @@ def _review_rows(review: dict) -> list[str]:
         f"## {review['date']} 原站只读核对", "",
         f"首批按登录账号分别记录 {total} 个菜单入口。{labeled} 个入口取得 {labels} 个可见控件标签，"
         f"其中 {disabled} 个在采集时禁用。同一入口内按标签去重，跨入口分别计数。"
-        "未点选业务记录，未测试提交、领号、出纸或回写。未采到按钮的入口与依赖选行、弹窗、状态的操作仍待核。", "",
+        "融辉后续逐账号的页面复查另见下方“融辉账号的菜单与按钮差异”。"
+        "未点选业务记录，未测试提交、领号、出纸或回写。依赖选行、弹窗或特定业务状态的操作仍待核。", "",
         "| 平台 | 各账号入口数 | 平台内不同路径 | 有标签入口 | 可见标签 | 采集时禁用 |",
         "|---|---|---:|---:|---:|---:|",
     ]
@@ -934,7 +1158,7 @@ def _review_rows(review: dict) -> list[str]:
         out.append(f"| {PLATFORMS[platform]} | {path} | {labels_seen} | {note} |")
     out += ["", "### 仍需区分的入口", "",
             f"- 融辉另核对 {templates} 份菜单对应的页面模板，共 {template_labels} 个模板标签。"
-            "模板标签单独计数，只有在界面上也看到的才计入可见控件。浏览器中抽查了一个网点账号，其他账号的按钮显示情况仍待核。"
+            "模板标签不计入可见控件。首批只抽查了一个网点账号，后续复查覆盖四个账号的菜单。"
             "中心运单查询、中心主面单打印、中心回单查询与网点入口分列。为避免自动领号，未打开运单录入。",
             "- 韵达的 `客服系统/快件跟踪` 有两个不同去向。一个指向网点运营系统，另一个指向不同系统的运单明细页。"
             "按同名入口分别保留，不能共用按钮或套用同一查询能力。首页对账确认未处理，问题件查询页弹出提示，未取得该页按钮。",
@@ -1044,8 +1268,12 @@ def markdown(report: dict) -> str:
     ]
     if not report["observed"]:
         out += _review_rows(report["reference_review"])
+        out += _ronghui_rows(report["reference_review"]["ronghui_controls"])
     else:
+        out += _ronghui_rows(report["ronghui_controls"], report["observed"])
         out += ["## 按账号核对的菜单证据", ""]
+        if report["ronghui_controls"]:
+            out += ["本节保留首批菜单、可见控件和模板记录，便于追溯。融辉账号之间的差异见上一节。", ""]
         unknown = report["platforms_without_evidence"]
         if unknown:
             out += ["本批未导入" + "、".join(PLATFORMS[p] for p in unknown) + "的菜单证据，入口数和按钮数未知。", ""]
@@ -1151,9 +1379,17 @@ def markdown(report: dict) -> str:
             "```bash", "python3.10 agent/scripts/tms_page_inventory.py",
             "python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --format json",
             "python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json "
-            "--control-notes outputs/boyi_mcp/control_notes.json --local-report", "```", "",
+            "--control-notes outputs/boyi_mcp/control_notes.json --ronghui-controls outputs/boyi_mcp/ronghui_controls.json "
+            "--local-report", "```", "",
             "用本次完整菜单重现复核时，可加 `--verify-review`。脚本在写报告前逐项核对复核表的路径和出现次数，"
-            "遇到缺失、多余或新增的未映射入口即停止。局部核对或新一轮采集时省略该参数。", "",
+            "遇到缺失、多余或新增的未映射入口即停止。导入融辉复查文件时还会校验逐页记录的摘要、账号统计及两两比较结果。"
+            "局部核对或新一轮采集时省略该参数。", "",
+            "可选的 `--ronghui-controls` 只读取本机脱敏复查文件。根字段 `menu_captured_at` 对应首批菜单的时间，"
+            "`checks` 中每条记录含 `scope`、`path_id`、带时区的 `checked_at`，以及可见、禁用、隐藏、遮挡标签和限制原因"
+            "五个列表（`visible`、`disabled`、`hidden`、`obscured`、`limits`）。禁用标签必须可见，可见、隐藏和遮挡三类互斥。"
+            "只有已正常显示、未见操作控件的说明页可加 `content_only: true` 并将五个列表都留空。"
+            "复查应覆盖所导入的全部融辉入口，每个账号的路径须唯一。对不上账号、路径或批次时不写报告。"
+            "没有此文件时省略该参数，脚本不会用历史汇总补齐当前账号的按钮。", "",
             "`--evidence` 可重复，输入 UTF-8 脱敏 JSON，默认输出 Markdown。同一账号有多个同名同路径入口时，分别用 entry 字段指定 e1、e2 等合成编号。"
             "`scope` 用合成代号，`complete` 仅表示本页按钮是否全部核实，默认 false。"
             "仅有菜单时传空按钮列表并保留 false。勿传网址、账号、客户资料、票号、原始响应或凭据。"
@@ -1194,18 +1430,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="离线生成三平台菜单、操作及核实缺口清单")
     parser.add_argument("--evidence", type=Path, action="append", default=[])
     parser.add_argument("--control-notes", type=Path, help="同批次禁用标记和模板标签，仅供离线报告")
+    parser.add_argument("--ronghui-controls", type=Path, help="融辉逐账号复查的可见、禁用和隐藏标签，仅供离线对照")
     parser.add_argument("--verify-review", action="store_true", help="核对复核表覆盖的路径和出现次数，须导入完整批次")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument("--local-report", action="store_true", help="更新本地 Markdown 报告，需导入脱敏证据")
     args = parser.parse_args()
     if args.verify_review and not args.evidence:
         parser.error("复核覆盖检查须导入完整菜单")
+    if args.ronghui_controls and not args.evidence:
+        parser.error("融辉按钮复查须同时导入对应菜单")
     if args.control_notes and not args.evidence:
         parser.error("补充记录必须与同批菜单一并导入")
     if args.local_report and (not args.evidence or args.format != "markdown"):
         parser.error("本地报告需要 --evidence，格式为 markdown")
     try:
-        report = build_inventory(args.evidence, control_notes=args.control_notes, verify_review=args.verify_review)
+        report = build_inventory(args.evidence, control_notes=args.control_notes, verify_review=args.verify_review,
+                                 ronghui_controls=args.ronghui_controls)
         if args.local_report:
             save_local_report(report)
             return

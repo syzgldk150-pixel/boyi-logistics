@@ -30,10 +30,16 @@ updated: 2026-12-29
 
 [菜单入口实现复核](tms_page_inventory.md#菜单入口实现复核)区分已实现但漏列的入口、尚未接入的业务和需要补证的功能。[原站与代码逐项对照](tms_page_inventory.md#原站与代码逐项对照)列出上轮 22 个待核实入口的复查结果。韵达首页只用于初始化快运工单会话，另外 21 个入口未找到独立实现。离线清点按平台和完整路径匹配[复核表](../agent/scripts/tms_menu_review.json)。复核表中的路径标识不含账号，不能当作 MCP 的 `entry_id` 或操作授权。若某个入口没有匹配结论，脚本会保留该入口，避免把新菜单直接判成尚未实现。
 
-在仓库根目录运行以下命令，生成 `outputs/boyi_mcp/三平台页面与操作清单.md`。先看“菜单入口实现复核”下逐项列出的判断依据，再到“全部实采入口”查看同一账号的按钮。JSON 中的 `implementation.origin` 记录复查时看到的页面特征，只供对照，不会改变本批采集的控件、禁用状态或权限。可选的 `control_notes.json` 记录同批次的禁用标签和模板线索，仅用于离线对照。没有补充文件时省略 `--control-notes` 及其路径。用本轮完整快照复查时可加 `--verify-review`，核对每个已复核路径在各账号中合计出现的次数。
+[融辉账号的菜单与按钮差异](tms_page_inventory.md#融辉账号的菜单与按钮差异)列出四个业务账号的只读复查结果。本机报告按完整菜单路径并排展示各账号，单列未显示的菜单、禁用或隐藏的按钮、被遮挡的控件和检查受限的原因。仅比较双方均能正常查看的页面。核对时未选择业务记录，也未点击写入按钮，无法据此确认服务端执行权限。
+
+### 生成本机清单
+
+在仓库根目录运行以下命令，生成 `outputs/boyi_mcp/三平台页面与操作清单.md`。先在“融辉账号的菜单与按钮差异”对照四个账号，再到“菜单入口实现复核”查看判断依据。“全部实采入口”保留首批采集记录。JSON 中的 `implementation.origin` 记录复查时看到的页面特征，只供对照，不会改变本批采集的控件、禁用状态或权限。可选的 `control_notes.json` 记录同批次的禁用标签和模板线索，仅用于离线对照。
+
+`--ronghui-controls` 指向独立的融辉复查文件，按首批时间、账号代号和路径标识匹配，逐项结论写入 JSON 的 `observed[].control_check`。缺少哪份补充文件就省略对应参数及路径。使用本轮完整快照时可加 `--verify-review`，核对已复核路径的出现次数、融辉逐页记录的摘要和账号对照汇总。只有与本轮记录吻合时才展示对应的业务角色名，其他批次沿用输入的账号代号。
 
 ```bash
-python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --control-notes outputs/boyi_mcp/control_notes.json --local-report
+python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --control-notes outputs/boyi_mcp/control_notes.json --ronghui-controls outputs/boyi_mcp/ronghui_controls.json --local-report
 ```
 
 ## 在本机使用
@@ -102,11 +108,7 @@ PYTHONPATH="$PWD/agent:$PWD" "$HOME/.venvs/boyi-mcp/bin/python" -m scripts.boyi_
 
 最后一行是标准输入输出服务的启动命令，交由 MCP 客户端运行。Windows 客户端以 `wsl.exe` 为命令，参数为 `-d Ubuntu --cd <仓库绝对路径> -- /usr/bin/env PYTHONPATH=<仓库>/agent:<仓库> <环境>/bin/python -m scripts.boyi_mcp_local`。所有占位符均填 WSL 的绝对路径。只要五项纯预检时可换成模块 `agent.boyi_mcp.server`。用 `codex mcp remove boyi-logistics` 可移除本机注册。
 
-本地菜单只读固定的 `outputs/boyi_mcp/pages.json`。这是用户本机的脱敏实采副本，不随代码分发。资料结构、同名入口、空结果和复核边界见[三平台清点](tms_page_inventory.md)。核验后在仓库根运行以下命令刷新本地 Markdown 报告。
-
-```bash
-python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --local-report
-```
+本地菜单只读固定的 `outputs/boyi_mcp/pages.json`。该脱敏副本和复查明细仅保存在本机，不随代码分发。资料结构、同名入口、空结果和复核边界见[三平台清点](tms_page_inventory.md)。核验后按[生成本机清单](#生成本机清单)刷新报告。
 
 ## 私网查询与门店执行
 
