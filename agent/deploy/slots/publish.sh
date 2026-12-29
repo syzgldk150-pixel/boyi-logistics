@@ -27,7 +27,7 @@ build_release_virtualenvs
 # Never report its source/venv as published by changing a different service.
 for entry in "${RECEIPT_SHARE_FILES[@]}"; do
   cmp -s -- "$STAGE_ROOT/$entry" "/home/boyce/$entry" || {
-    echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2
+    echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE detail=RECEIPT_SOURCE_CHANGED" >&2
     exit 1
   }
 done
@@ -36,12 +36,18 @@ export PYTHONPATH="$STAGE_ROOT:$STAGE_ROOT/agent" PYTHONNOUSERSITE=1 PYTHONDONTW
 if ! cmp -s -- "$STAGE_ROOT/agent/requirements.lock" /home/boyce/agent/requirements.lock ||
     ! cmp -s -- "$STAGE_ROOT/console/requirements.lock" /home/boyce/console/requirements.lock; then
   # Only installed slots can use a separate, strictly additive slot environment.
-  if [[ "$BOYI_SLOT_OPERATION" != publish ]] ||
-      ! "${PYTHON_BINS[agent]}" -B -m deploy.slots.receipt_runtime "$RELEASE_VENV" "$NEW_VENV_ID"; then
+  if [[ "$BOYI_SLOT_OPERATION" != publish ]]; then
+    echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE detail=INITIAL_LOCK_MISMATCH" >&2
+    exit 1
+  fi
+  if ! "${PYTHON_BINS[agent]}" -B -m deploy.slots.receipt_runtime "$RELEASE_VENV" "$NEW_VENV_ID"; then
     echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2
     exit 1
   fi
   echo "slot_receipt_runtime=isolated"
+elif ! "${PYTHON_BINS[agent]}" -B -m deploy.slots.receipt_runtime "$RELEASE_VENV" "$NEW_VENV_ID" --read-only; then
+  echo "slot_release=blocked reason=INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" >&2
+  exit 1
 fi
 finish_release_virtualenv
 release_lap

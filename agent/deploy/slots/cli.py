@@ -28,11 +28,8 @@ def check(manager, scope):
                               owns_lock=status["evidence"].get("owns_lock")), sort_keys=True))
     manager.check(scope)
     manager.platform.verify_live(slots)
-    for target in slots.values():
-        verify_tree(target)
-    agent = slots["agent"]
-    manager.platform.code = HOME / "releases" / agent.sha
-    manager.platform.python = Path(verify_tree(agent)["venv"]) / "bin/python"
+    manager.platform.select_runtime(slots)
+    print("slot_sqlite=verified role=current unchecked=candidate,rollback,gateways")
     if manager.platform._migration("--check") != "migration_check=ok pending=0":
         raise ReleaseBlocked("migration_requires_maintenance")
     manager.platform.preflight(scope)

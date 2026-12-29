@@ -2,6 +2,7 @@
 import fcntl
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 import sys
 
@@ -35,8 +36,13 @@ def _fixture(home, kind, *, sha=SHA, read=lambda path: (REPO / path).read_bytes(
     (venv / ".boyi-requirements.sha256").write_text(key + "\n")
     (venv / ".boyi-requirements.sha256").chmod(0o600)
     python = venv / "bin/python"
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-    python.chmod(0o700)
+    python.symlink_to(Path(sys.executable).resolve())
+    (venv / "pyvenv.cfg").write_text(f"home = {sys.base_prefix}/bin\ninclude-system-site-packages = false\n")
+    site = venv / "lib/python3.10/site-packages"
+    site.mkdir(parents=True)
+    (site / "test-dependencies.pth").write_text(
+        "".join(f"{path}\n" for path in sys.path if path and not Path(path).is_relative_to(REPO))
+    )
     info = dict.fromkeys(("agent", "console", "shared"), "e" * 64)
     info["venv"] = str(venv)
     bundle._write(release / "release.json", json.dumps(info).encode())
@@ -240,3 +246,91 @@ def test_rehashed_unit_cannot_add_overrides_or_paths(tmp_path, monkeypatch, extr
     (package / "gateway.json").write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="invalid_gateway_template"):
         bundle.verify_bundle(package, home=tmp_path, expected=digest)
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_offline_import_cannot_substitute_for_sqlite_proof(tmp_path, monkeypatch, kind):
+    _, package, digest = _fixture(tmp_path, kind)
+    next((tmp_path / ".boyi-venvs").glob("*/pyvenv.cfg")).unlink()
+    # The application import is a separate gate. It cannot bless an unproven runtime.
+    monkeypatch.setattr(bundle, "_probe", lambda *args: None)
+    with pytest.raises(ValueError, match="sqlite"):
+        bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert not package.exists()
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_standalone_isolated_receiver_probes_sqlite_without_its_release(tmp_path, monkeypatch, kind):
+    release, package, digest = _fixture(tmp_path, kind)
+    meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    release.rename(tmp_path / "retired")
+    unit = package / f"boyi-{kind}-gateway.service"
+    saved = (unit.read_bytes(), (package / "gateway.json").read_bytes())
+    standalone = """
+import runpy, sys
+from pathlib import Path
+tool = runpy.run_path(sys.argv[1])
+home, directory = map(Path, sys.argv[2:4])
+meta = tool['verify_bundle'](directory, home=home, expected=sys.argv[4])
+tool['_offline_probe'](directory, meta, home=home)
+"""
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", standalone, Path(bundle.__file__),
+                             tmp_path, package, digest], capture_output=True, timeout=40)
+    assert result.returncode == 0, result.stderr
+    marker = Path(meta["venv"]) / "pyvenv.cfg"
+    marker.unlink()
+    # The reference census and metadata-only verification must never start code.
+    with monkeypatch.context() as m:
+        m.setattr(bundle.subprocess, "run", lambda *a, **k: pytest.fail("executed an unpinned receiver"))
+        assert bundle.verify_bundle(package, home=tmp_path) == meta
+    with pytest.raises(ValueError, match="sqlite"):
+        bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert (unit.read_bytes(), (package / "gateway.json").read_bytes()) == saved
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+@pytest.mark.parametrize("change", ["origin", "version"])
+def test_receiver_import_must_use_the_sqlite_runtime_verified_in_isolation(tmp_path, kind, change):
+    _, package, digest = _fixture(tmp_path, kind)
+    site = next((tmp_path / ".boyi-venvs").glob("*/lib/python3.10/site-packages"))
+    statement = ("import _sqlite3; _sqlite3.__spec__.origin = 'different'"
+                 if change == "origin" else "import sqlite3; sqlite3.sqlite_version = '0.0.0'")
+    (site / "drill.pth").write_text(statement + "\n")
+    with pytest.raises(ValueError, match="gateway_import_failed"):
+        bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert not package.exists()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_verify_reports_which_probes_ran_without_paths(tmp_path, monkeypatch, capsys, pinned):
+    kind = "wechat"
+    _, package, digest = _fixture(tmp_path, kind)
+    meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    reader = bundle.verify_bundle
+    monkeypatch.setattr(bundle, "HOME", tmp_path)
+    monkeypatch.setattr(bundle, "verify_bundle", lambda path, **kw: reader(path, home=tmp_path, **kw))
+    command = ["gateway_bundle.py", "verify", "--kind", kind, "--sha", SHA]
+    if pinned:
+        command.extend(["--source-digest", digest])
+    else:
+        monkeypatch.setattr(bundle.subprocess, "run", lambda *a, **k: pytest.fail("unexpected process"))
+    monkeypatch.setattr(sys, "argv", command)
+    bundle.main()
+    output = capsys.readouterr().out
+    summary = json.loads(output)
+    assert summary["sqlite_checked"] is pinned and summary["import_checked"] is pinned
+    assert summary["services_changed"] == 0 and summary["venv"] == Path(meta["venv"]).name
+    assert str(tmp_path) not in output and package.exists()
+
+
+def test_gateway_import_guard_prevents_opening_a_database(tmp_path):
+    def fixture_source(path):
+        content = (REPO / path).read_bytes()
+        if path == "agent/agent/runtime_config.py":
+            content += b"\nimport sqlite3\nsqlite3.connect(':memory:').close()\n"
+        return content
+
+    _, package, digest = _fixture(tmp_path, "wechat", read=fixture_source)
+    with pytest.raises(ValueError, match="gateway_import_failed"):
+        bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
+    assert not package.exists()

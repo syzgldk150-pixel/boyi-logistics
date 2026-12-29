@@ -16,6 +16,7 @@ import time
 from deploy.v4.transport import clock as clock_bound
 from shared.release_slot import ReleaseBlocked, private_directory, slot_request
 from .coordinator import SERVICES, atomic_json, manifest, read_json
+from .gateway_bundle import check_sqlite, lock_digests, sqlite_reason
 from .route import PORTS
 
 HOME = Path("/home/boyce")
@@ -376,11 +377,7 @@ class Host:
             materialize(self.stage, self.sha, self.venv)
             (self.stage / "_rollback").mkdir(exist_ok=True, mode=0o700)
             atomic_json(self.stage / "_rollback/slot-manifest.json", manifest(before))
-        data = {k: verify_tree(t) for k, t in after.items()}
-        if data["agent"]["shared"] != data["console"]["shared"] or data["agent"]["venv"] != data["console"]["venv"]:
-            raise ReleaseBlocked("incompatible_shared_runtime")
-        self.code = RELEASES / after["agent"].sha
-        self.python = Path(data["agent"]["venv"]) / "bin/python"
+        self.select_runtime(after)
         if self.stage is None:
             self.verify_rollback_environment(after)
         # No pending DDL, no unknown historical migration, including rollback.
@@ -388,6 +385,21 @@ class Host:
             raise ReleaseBlocked("migration_requires_maintenance")
         if "agent" in services:
             self.preflight("agent")
+
+    def select_runtime(self, slots):
+        """Bind the installed pair, including split-SHA releases, before migration or startup."""
+        data = {name: verify_tree(target) for name, target in slots.items()}
+        if data["agent"]["shared"] != data["console"]["shared"] or data["agent"]["venv"] != data["console"]["venv"]:
+            raise ReleaseBlocked("incompatible_shared_runtime")
+        code = RELEASES / slots["agent"].sha
+        try:
+            venv = Path(data["agent"]["venv"])
+            locks = lock_digests(code, RELEASES / slots["console"].sha, home=HOME)
+            facts = check_sqlite(venv, locks, home=HOME)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ReleaseBlocked(sqlite_reason(exc)) from None
+        self.code, self.python = code, venv / "bin/python"
+        return facts
 
     def verify_rollback_environment(self, after):
         verifier = self.code / "agent/scripts/verify_locked_environment.py"

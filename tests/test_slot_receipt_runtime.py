@@ -1,15 +1,19 @@
 """An installed slot may add Agent and Console dependencies without altering the independent site."""
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import sysconfig
 
 import pytest
 
 from deploy.slots import receipt_runtime as runtime
 from deploy.slots import release_references as refs
+from deploy.slots import sqlite_runtime as sqlite
 from shared.release_slot import ReleaseBlocked
 
 
@@ -120,6 +124,7 @@ def test_console_and_joint_additions_require_full_isolation(tmp_path, deployment
 
 @pytest.mark.parametrize(("operation", "change", "allowed", "proof_called"), [
     ("prepare", "same", True, False), ("prepare", "agent", False, False),
+    ("prepare", "same_broken", False, False), ("publish", "same_broken", False, False),
     ("prepare", "console", False, False), ("prepare", "both", False, False),
     ("publish", "same", True, False), ("publish", "source", False, False),
     ("publish", "console", True, True), ("publish", "agent", True, True),
@@ -130,14 +135,15 @@ def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deploy
     source = "console/receipt_share_server.py"
     (tmp_path / source).write_text("site")
     (stage / source).write_text("changed" if change == "source" else "site")
-    if change in {"same", "console"}:
+    if change in {"same", "same_broken", "console"}:
         (stage / "agent/requirements.lock").write_bytes((tmp_path / "agent/requirements.lock").read_bytes())
     if change in {"console", "both"}:
         (stage / "console/requirements.lock").write_text("web==1\nextra==2\n")
     (original / "bin/python").write_text(
         '#!/bin/bash\n[[ "$1" == -B && "$2" == -m && "$3" == deploy.slots.receipt_runtime '
-        '&& "$4/bin/python" != "$0" && "$5" == 1:2 ]] || exit 2\ntouch proof_called\n'
-        + ("exit 1\n" if change == "failed_proof" else "exit 0\n")
+        '&& "$4/bin/python" != "$0" && "$5" == 1:2 ]] || exit 2\n'
+        'if [[ "$6" == --read-only ]]; then touch read_only_called; else touch proof_called; fi\n'
+        + ("exit 1\n" if change in {"failed_proof", "same_broken"} else "exit 0\n")
     )
     script = (ROOT / "agent/deploy/slots/publish.sh").read_text()
     gate = script.split("\nbuild_release_virtualenvs\n", 1)[1].split("\nrelease_lap\n", 1)[0]
@@ -148,10 +154,15 @@ def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deploy
     result = subprocess.run(["bash", "-c", command, "check", stage, new, operation, original], capture_output=True, timeout=5)
     assert (result.returncode == 0) is allowed
     assert (stage / "proof_called").exists() is proof_called
+    assert (stage / "read_only_called").exists() is (change in {"same", "same_broken"})
     assert (stage / "finished").exists() is allowed
     assert (b"slot_receipt_runtime=isolated" in result.stdout) is (allowed and proof_called)
     if not allowed:
         assert b"INDEPENDENT_SERVICE_REQUIRES_MAINTENANCE" in result.stderr
+    if change == "source":
+        assert b"detail=RECEIPT_SOURCE_CHANGED" in result.stderr
+    if operation == "prepare" and change in {"agent", "console", "both"}:
+        assert b"detail=INITIAL_LOCK_MISMATCH" in result.stderr
 
 
 @pytest.mark.parametrize("case", [
@@ -159,23 +170,29 @@ def test_shell_gate_requires_original_site_and_successful_proof(tmp_path, deploy
     "current", "previous", "preparing", "broken_import", "failed_probe", "reused", "no_journal",
     "no_previous", "locked", "unreadable", "late_reference", "changed_site", "changed_inode",
     "late_existing", "wrong_owner", "already_marked", "available_no_history", "changed_source", "changed_target",
+    "post_wrong_origin", "post_wrong_build", "post_wrong_version", "abi_mismatch", "unexpected_42", "wrong_manager",
 ])
 def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deployment, monkeypatch, case):
     import json
 
     stage, original, candidate = deployment
     site = Path("lib/python3.10/site-packages")
-    filename = "_sqlite3" + runtime.sysconfig.get_config_var("EXT_SUFFIX")
+    filename = "_sqlite3" + sysconfig.get_config_var("EXT_SUFFIX")
     source, target = (env / site / filename for env in (original, candidate))
     source.parent.mkdir(parents=True)
     target.parent.mkdir(parents=True)
     binary = b"test extension"
     source.write_bytes(binary)
     source.chmod(0o600)
-    monkeypatch.setattr(runtime, "_SQLITE_SHA256", hashlib.sha256(binary).hexdigest())
-    if case != "wrong_abi":
-        (candidate / "bin/python").unlink()
-        (candidate / "bin/python").symlink_to(original / "bin/python")
+    monkeypatch.setattr(sqlite, "LEGACY", replace(sqlite.LEGACY, sha256=hashlib.sha256(binary).hexdigest()))
+    for root in (candidate, original):
+        python = root / "bin/python"
+        python.unlink()
+        if case == "wrong_abi" and root == candidate:
+            shutil.copy2(Path(sys.executable).resolve(), python)
+        else:
+            python.symlink_to(Path(sys.executable).resolve())
+        (root / "pyvenv.cfg").write_text(f"home = {sys.base_prefix}/bin\ninclude-system-site-packages = false\n")
     if case == "corrupt_source":
         source.write_bytes(b"unverified")
     if case == "existing":
@@ -241,10 +258,40 @@ def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deploy
     monkeypatch.setattr(refs, "collect_references", collect)
 
     def probe(args, **kwargs):
-        calls.append(args)
-        assert args[:4] == [candidate / "bin/python", "-I", "-B", "-c"]
-        code = 0 if case.startswith("available") or (target.exists() and case != "failed_probe") else 42
-        return subprocess.CompletedProcess(args, 1 if case == "broken_import" else code)
+        root = args[0].parent.parent
+        assert root in (candidate, original)
+        assert args[:5] == [root / "bin/python", "-I", "-B", "-S", Path(sqlite.__file__).resolve()]
+        assert kwargs["timeout"] == 15 and set(kwargs["env"]) == {"PATH", "LANG"}
+        is_candidate = root == candidate
+        supplied = target.is_file() and is_candidate
+        origin = str(root / site / filename)
+        if is_candidate and (case.startswith("available") or case == "post_wrong_origin" and supplied):
+            origin = "built-in"
+        elif is_candidate and not supplied:
+            origin = None
+        if args[5] == "layout":
+            if is_candidate:
+                calls.append(args)
+            stdlib = Path(sysconfig.get_path("stdlib"))
+            values = dict(
+                executable=str(root / "bin/python"), base=sys.base_prefix, stdlib=str(stdlib), site=str(root / site),
+                implementation="cpython", version=sys.version, platform=sysconfig.get_platform(),
+                machine=runtime.os.uname().machine, soabi=sysconfig.get_config_var("SOABI"),
+                suffix=sysconfig.get_config_var("EXT_SUFFIX"), origin=origin,
+                wrapper=str(stdlib / "sqlite3/__init__.py"),
+            )
+            if case == "abi_mismatch" and not is_candidate or case == "post_wrong_build" and supplied:
+                values["version"] += " different build"
+            if case == "unexpected_42" and is_candidate:
+                values["origin"] = "built-in"
+            code = 42 if origin is None else 0
+            if is_candidate and case == "broken_import":
+                code = 1
+        else:
+            assert args[5] == "query"
+            values = dict(origin=origin, sqlite_version="3.40.0" if supplied and case == "post_wrong_version" else "3.41.1")
+            code = 1 if supplied and case == "failed_probe" else 0
+        return subprocess.CompletedProcess(args, code, stdout=json.dumps(values).encode())
 
     if case == "changed_target":
         link = runtime.os.link
@@ -257,12 +304,16 @@ def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deploy
 
         monkeypatch.setattr(runtime.os, "link", replace_after_link)
     monkeypatch.setattr(runtime.subprocess, "run", probe)
+    if case == "wrong_manager":
+        monkeypatch.setattr(runtime.sys, "version_info", (3, 11))
 
     def supply():
-        runtime.ensure_channel_sqlite(candidate, original, home=tmp_path, new_identity=identity)
+        return runtime.ensure_channel_sqlite(candidate, original, home=tmp_path, new_identity=identity,
+                                             locks=runtime.lock_digests(stage, stage, home=tmp_path))
 
     if case.startswith("available") or case == "missing":
-        supply()
+        facts = supply()
+        assert facts.source == ("external" if case == "missing" else "builtin")
         assert len(calls) == (2 if case == "missing" else 1)
         assert len(checks) == (2 if case == "missing" else 0)
     elif case in {"no_journal", "no_previous", "late_existing"}:
@@ -273,13 +324,24 @@ def test_only_missing_sqlite_is_provisioned_in_unused_candidate(tmp_path, deploy
             supply()
     if case in {"late_reference", "changed_inode", "changed_site", "changed_source"}:
         assert len(checks) == 2
+    if case == "wrong_manager":
+        assert not checks and not target.exists()
     if case == "reused":
         assert not checks and marker.is_file()
     if identity and case != "already_marked":
         assert not marker.exists()
+    if case == "missing":
+        # Publishing the ready marker belongs to the release shell. Reuse must
+        # run a fresh proof and leave the artifact, marker and directory untouched.
+        marker.write_text(candidate.name.removeprefix("runtime-deps-") + "\n")
+        identity = ""
+        before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (candidate, marker, target.parent, target)]
+        assert supply() == facts
+        assert len(checks) == 2 and len(calls) == 3
+        assert before == [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (candidate, marker, target.parent, target)]
     if case == "changed_target":
         assert len(calls) == 1
-    if case in {"missing", "failed_probe", "changed_target"}:
+    if case in {"missing", "failed_probe", "changed_target"} or case.startswith("post_wrong"):
         assert target.read_bytes() == binary and target.stat().st_nlink == 1
     elif case in {"existing", "late_existing"}:
         assert target.read_bytes() == b"preserve"
@@ -298,3 +360,31 @@ def test_only_own_unmarked_build_can_enter_isolation_proof(tmp_path, deployment)
     with pytest.raises(FileNotFoundError):
         runtime.verify_isolation(stage, new, home=tmp_path)
     assert runtime.verify_isolation(stage, new, home=tmp_path, new_identity=identity) == old
+
+
+@pytest.mark.parametrize(("failure", "detail"), [
+    ("agent_dependencies_not_additive", "LOCK_NOT_ADDITIVE"),
+    ("original_environment_mismatch", "ORIGINAL_LINK_INVALID"),
+    ("sqlite_abi_mismatch", "SQLITE_ABI_MISMATCH"),
+    ("sqlite_digest_mismatch", "SQLITE_DIGEST_MISMATCH"),
+    ("channel_environment_in_use", "SQLITE_CANDIDATE_IN_USE"),
+    ("sqlite_reprobe_failed", "SQLITE_REPROBE_FAILED"),
+    ("fixture-private/output", "EVIDENCE_UNVERIFIED"),
+])
+def test_release_error_is_a_fixed_detail_not_child_output(tmp_path, deployment, monkeypatch, capsys, failure, detail):
+    stage, original, new = deployment
+    monkeypatch.setattr(runtime.sys, "prefix", str(original))
+
+    def refuse(*args, **kwargs):
+        raise ValueError(failure)
+
+    if failure in {"agent_dependencies_not_additive", "original_environment_mismatch"}:
+        monkeypatch.setattr(runtime, "verify_isolation", refuse)
+    else:
+        monkeypatch.setattr(runtime, "ensure_channel_sqlite", refuse)
+    (new / ".boyi-requirements.sha256").unlink()
+    identity = f"{new.stat().st_dev}:{new.stat().st_ino}"
+    assert runtime.main(stage, new, identity, read_only=False, home=tmp_path) == 1
+    error = capsys.readouterr().err
+    assert f"detail={detail}\n" in error
+    assert "fixture-private" not in error and str(tmp_path) not in error

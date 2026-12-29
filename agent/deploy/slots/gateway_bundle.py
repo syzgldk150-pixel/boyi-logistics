@@ -196,6 +196,61 @@ def _environment(home, locks, *, new_identity=""):
     return venv
 
 
+def lock_digests(agent_tree, console_tree, *, home=HOME):
+    """The two services can legitimately come from different release SHAs."""
+    return {path: _hash(_file(tree / path, home=home))
+            for path, tree in zip(LOCKS, (agent_tree, console_tree), strict=True)}
+
+
+def original_environment(home, locks):
+    original = _environment(home, locks)
+    for name in ("agent", "console"):
+        link = home / name / ".venv"
+        try:
+            valid = link.is_symlink() and link.resolve(strict=True) == original
+        except (OSError, RuntimeError):
+            valid = False
+        _require(valid, "original_environment_mismatch")
+    return original
+
+
+def sqlite_reason(exc):
+    # Do not pass arbitrary exception messages, paths or probe output to operator logs.
+    if type(exc) is ValueError and str(exc) in {
+        "sqlite_environment_mismatch", "sqlite_tool_unavailable", "sqlite_missing", "sqlite_untrusted_origin",
+        "sqlite_untrusted_site", "sqlite_untrusted_interpreter", "sqlite_existing_target", "sqlite_invalid_evidence",
+        "sqlite_probe_failed", "sqlite_abi_mismatch", "sqlite_digest_mismatch", "sqlite_environment_changed",
+        "sqlite_original_link_invalid",
+    }:
+        return str(exc)
+    if str(exc) == "original_environment_mismatch":
+        return "sqlite_original_link_invalid"
+    return "sqlite_environment_unverified"
+
+
+def check_sqlite(venv, locks, *, home=HOME, new_identity="", allow_missing=False):
+    """Only the new additive slot path can request a *report* of a missing extension."""
+    try:
+        _require(_environment(home, locks, new_identity=new_identity) == venv, "sqlite_environment_mismatch")
+        if __package__:
+            from .sqlite_runtime import inspect_environment
+        else:
+            # The standalone -I entry point has no package search path. Load
+            # only its reviewed sibling, never a module from the receiver.
+            import runpy
+            tool = Path(__file__).resolve(strict=True).with_name("sqlite_runtime.py")
+            _require(not tool.is_symlink() and tool.is_file(), "sqlite_tool_unavailable")
+            inspect_environment = runpy.run_path(str(tool))["inspect_environment"]
+        return inspect_environment(
+            venv, locks, read_file=lambda path: _file(path, home=home),
+            check_directory=lambda path: _directory(path, home=home),
+            original=lambda: original_environment(home, lock_digests(home, home, home=home)),
+            allow_missing=bool(new_identity and allow_missing),
+        )
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ImportError) as exc:
+        raise ValueError(sqlite_reason(exc)) from None
+
+
 def _verify(directory, home, kind, sha, expected):
     _directory(directory, private=True)
     meta = json.loads(_file(directory / "gateway.json", private=True))
@@ -237,14 +292,14 @@ def verify_bundle(directory: Path, *, home=HOME, expected=None):
 # A short-lived isolated interpreter imports the reviewed modules only. No runtime
 # config, database, SDK connection, receiver main(), or real delivery is invoked.
 _PROBE = r"""
-import importlib
+import importlib.util
 from importlib.metadata import version
 import os
 from pathlib import Path
 import sys
 
 def guard(event, args):
-    if event in {"socket.connect", "socket.bind", "socket.getaddrinfo", "subprocess.Popen",
+    if event in {"socket.connect", "socket.bind", "socket.getaddrinfo", "subprocess.Popen", "sqlite3.connect",
                  "os.exec", "os.system", "os.rename", "os.remove", "os.mkdir"}:
         raise PermissionError("gateway_probe_side_effect")
     if event == "open":
@@ -261,6 +316,11 @@ root = Path.cwd().parent
 sys.path[:0] = [str(root / "agent"), str(root)]
 if sys.version_info[:2] != (3, 10):
     raise RuntimeError("unexpected_interpreter")
+# Normal SDK imports run with site enabled. Reject a different resolution
+# before import and check what the receiver actually loaded afterwards.
+if (importlib.util.find_spec("_sqlite3").origin != sys.argv[2] or
+        importlib.util.find_spec("sqlite3").origin != sys.argv[3]):
+    raise RuntimeError("unexpected_sqlite_origin")
 import agent.runtime_config
 import dotenv
 import pymysql
@@ -275,6 +335,11 @@ else:
     from Crypto.Util import Padding
     if "agent.channel_history" in sys.modules:
         sys.modules["agent.channel_history"].history_schema()
+import _sqlite3
+import sqlite3
+if (_sqlite3.__spec__.origin != sys.argv[2] or getattr(_sqlite3, "__file__", "built-in") != sys.argv[2]
+        or sqlite3.__file__ != sys.argv[3] or sqlite3.sqlite_version != sys.argv[4]):
+    raise RuntimeError("unexpected_sqlite_runtime")
 for name, module in tuple(sys.modules.items()):
     if name.partition(".")[0] in {"agent", "feishu", "shared"}:
         if not Path(module.__file__).resolve(strict=True).is_relative_to(root):
@@ -282,13 +347,19 @@ for name, module in tuple(sys.modules.items()):
 """
 
 
-def _probe(directory, meta):
+def _probe(directory, meta, facts):
     child = subprocess.run(
-        [str(Path(meta["venv"]) / "bin/python"), "-I", "-B", "-c", _PROBE, ENTRY[meta["kind"]]],
+        [str(Path(meta["venv"]) / "bin/python"), "-I", "-B", "-c", _PROBE, ENTRY[meta["kind"]],
+         str(facts.origin) if facts.origin else "built-in", str(facts.wrapper), facts.sqlite_version],
         cwd=directory / "agent", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(directory)},
         timeout=25, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     _require(child.returncode == 0, "gateway_import_failed")
+
+
+def _offline_probe(directory, meta, *, home):
+    facts = check_sqlite(Path(meta["venv"]), meta["locks"], home=home)
+    _probe(directory, meta, facts)
 
 
 def _write(path, data):
@@ -311,7 +382,7 @@ def prepare_bundle(kind, sha, expected, *, home=HOME):
         destination = home / "gateways" / kind / sha
         if destination.exists() or destination.is_symlink():
             meta = verify_bundle(destination, home=home, expected=expected)
-            _probe(destination, meta)
+            _offline_probe(destination, meta, home=home)
             return meta
 
         release = home / "releases" / sha
@@ -346,7 +417,7 @@ def prepare_bundle(kind, sha, expected, *, home=HOME):
             _write(candidate / f"boyi-{kind}-gateway.service", unit)
             _write(candidate / "gateway.json", _encode(meta) + b"\n")
             _verify(candidate, home, kind, sha, expected)
-            _probe(candidate, meta)
+            _offline_probe(candidate, meta, home=home)
             _require(not destination.exists() and not destination.is_symlink(), "gateway_target_exists")
             candidate.rename(destination)
         except BaseException:
@@ -376,9 +447,10 @@ def main():
             directory = HOME / "gateways" / args.kind / args.sha
             meta = verify_bundle(directory, expected=args.source_digest)
             if args.source_digest:
-                _probe(directory, meta)
-        print(json.dumps({k: meta[k] for k in ("kind", "sha", "source_digest", "venv", "unit_sha256")}
-                         | dict(operation=args.operation, import_checked=bool(args.source_digest),
+                _offline_probe(directory, meta, home=HOME)
+        print(json.dumps({k: meta[k] for k in ("kind", "sha", "source_digest", "unit_sha256")}
+                         | dict(venv=Path(meta["venv"]).name, operation=args.operation,
+                                import_checked=bool(args.source_digest), sqlite_checked=bool(args.source_digest),
                                 services_changed=0), sort_keys=True))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__

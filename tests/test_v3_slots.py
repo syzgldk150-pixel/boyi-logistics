@@ -331,3 +331,16 @@ def test_driver_poll_can_only_delay_readiness_until_next_verified_idle_sample(tm
             manager._before_freeze(target)
     assert pause.call_count == {"drains": 1, "boot": 1, "lock": 1, "persistent": 4}.get(case, 0)
     assert platform.check_pid.call_count == 1 + pause.call_count - int(case == "boot")
+
+
+def test_rollback_stops_before_migration_if_sqlite_evidence_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "RELEASES", tmp_path / "releases")
+    monkeypatch.setattr(host, "HOME", tmp_path)
+    platform = host.Host(None, None, None)
+    monkeypatch.setattr(host, "ROOT", tmp_path)
+    monkeypatch.setattr(host, "verify_tree", lambda t: {"venv": str(tmp_path / "unverified"), "shared": "same"})
+    after = {name: SimpleNamespace(sha=ch * 40) for name, ch in (("agent", "a"), ("console", "b"))}
+    monkeypatch.setattr(host, "run", Mock(return_value="ok"))
+    with pytest.raises(ReleaseBlocked, match="sqlite"):
+        platform.prepare(after, after, ("agent", "console"))
+    host.run.assert_not_called()

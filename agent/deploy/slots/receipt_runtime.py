@@ -1,26 +1,25 @@
 """Prove that additive Agent and Console dependencies leave the independent receipt site intact."""
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import subprocess
 import sys
-import sysconfig
 import tempfile
 
 from scripts.verify_locked_environment import read_lock
 from shared.release_slot import ReleaseBlocked
-from .gateway_bundle import HOME, LOCKS, _directory, _environment, _file, require_new_environment
+from .gateway_bundle import (
+    HOME, LOCKS, _directory, _environment, _file, check_sqlite, lock_digests, original_environment, require_new_environment,
+)
+from .sqlite_runtime import Facts, verified_artifact
 from .release_references import require_unused_environment
 
 
 def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_identity: str = "") -> Path:
     """Called under the release lock after build_release_virtualenvs verified both candidate locks."""
-    def digests(root):
-        return {name: hashlib.sha256(_file(root / name, home=home)).hexdigest() for name in LOCKS}
-
-    original, staged = digests(home), digests(stage)
+    original = lock_digests(home, home, home=home)
+    staged = lock_digests(stage, stage, home=home)
     if staged == original:
         raise ValueError("no_dependency_change")
     for name in LOCKS:
@@ -32,13 +31,9 @@ def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_ide
 
     # The slot launcher uses the candidate by absolute path. The independent
     # site and both original service links must retain the original runtime.
-    previous = _environment(home, original)
+    previous = original_environment(home, original)
     if candidate != _environment(home, staged, new_identity=new_identity) or candidate.samefile(previous):
         raise ValueError("candidate_environment_mismatch")
-    for name in ("agent", "console"):
-        link = home / name / ".venv"
-        if not link.is_symlink() or link.resolve(strict=True) != previous:
-            raise ValueError("original_environment_mismatch")
 
     verifier = stage / "agent/scripts/verify_locked_environment.py"
     for name in LOCKS:
@@ -50,42 +45,16 @@ def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_ide
     return previous
 
 
-# The deployed CPython build has this standard-library extension installed
-# separately. Both known-good environments have this exact binary.
-_SQLITE_SHA256 = "b12abb3f69d059aa544ecf6898d380c0f7b87b6c15e780fda574f5e57d99535d"
-_SQLITE_PROBE = """import importlib.util, sys
-if importlib.util.find_spec('_sqlite3') is None:
-    sys.exit(42)
-import sqlite3
-with sqlite3.connect(':memory:') as db:
-    assert db.execute('SELECT 1').fetchone() == (1,)
-"""
-
-
-def ensure_channel_sqlite(candidate: Path, original: Path, *, home: Path = HOME, new_identity: str = "") -> None:
-    """Only supply a missing extension to an isolated, unused candidate under the release lock."""
-    def probe():
-        return subprocess.run(
-            [candidate / "bin/python", "-I", "-B", "-c", _SQLITE_PROBE],
-            timeout=15, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        ).returncode
-
-    site = Path("lib/python3.10/site-packages")
-    extension = "_sqlite3" + sysconfig.get_config_var("EXT_SUFFIX")
-    target = candidate / site / extension
-    _directory(target.parent, home=home)
-    existing = target.exists() or target.is_symlink()
-    if existing:
-        if hashlib.sha256(_file(target, home=home)).hexdigest() != _SQLITE_SHA256:
-            raise ValueError("channel_sqlite_digest_mismatch")
-    result = probe()
-    if result == 0:
-        return
+def ensure_channel_sqlite(candidate: Path, original: Path, *, locks, home: Path = HOME, new_identity: str = "") -> Facts:
+    """Provision only a proven missing extension in a newly owned additive slot."""
+    pending = check_sqlite(candidate, locks, home=home, new_identity=new_identity, allow_missing=True)
+    if pending.source != "missing":
+        return pending
     if not new_identity:
-        raise ReleaseBlocked("isolated_rebuild_required")
-    if (existing or result != 42 or sys.version_info[:2] != (3, 10)
-            or not (candidate / "bin/python").samefile(original / "bin/python")):
-        raise ValueError("channel_sqlite_unverified")
+        raise ReleaseBlocked("sqlite_missing")
+    if sys.version_info[:2] != (3, 10) or not (candidate / "bin/python").samefile(original / "bin/python"):
+        raise ValueError("sqlite_abi_mismatch")
+    target = pending.target
     parent = target.parent.stat()
     python = (original / "bin/python").stat()
 
@@ -101,11 +70,14 @@ def ensure_channel_sqlite(candidate: Path, original: Path, *, home: Path = HOME,
             raise ReleaseBlocked("channel_environment_changed")
 
     check_write()
-    source = original / site / extension
+    reference = check_sqlite(original, lock_digests(home, home, home=home), home=home)
+    if reference.build != pending.build:
+        raise ValueError("sqlite_abi_mismatch")
+    if reference.source != "external" or reference.origin != reference.target:
+        raise ValueError("sqlite_untrusted_origin")
+    source = reference.target
     source_info = source.lstat()
-    data = _file(source, home=home)
-    if hashlib.sha256(data).hexdigest() != _SQLITE_SHA256:
-        raise ValueError("channel_sqlite_digest_mismatch")
+    data = verified_artifact(_file(source, home=home))
     # Stage outside the candidate. The final census must see all open descriptors
     # and mappings, including our own, without needing PID exemptions.
     with tempfile.NamedTemporaryFile(dir=candidate.parent) as staged:
@@ -128,21 +100,67 @@ def ensure_channel_sqlite(candidate: Path, original: Path, *, home: Path = HOME,
     require_new_environment(candidate, new_identity, home=home)
     if not os.path.samestat(staged_info, target.lstat()) or _file(target, home=home) != data:
         raise ReleaseBlocked("channel_environment_changed")
-    if probe() != 0:
-        raise ValueError("channel_sqlite_probe_failed")
+    try:
+        verified = check_sqlite(candidate, locks, home=home, new_identity=new_identity)
+        if (verified.build != pending.build or verified.source != "external" or verified.origin != target
+                or verified.sqlite_version != reference.sqlite_version):
+            raise ValueError("sqlite_wrong_loaded_copy")
+    except (ValueError, OSError):
+        raise ValueError("sqlite_reprobe_failed") from None
     print("slot_channel_sqlite=verified")
+    return verified
+
+
+# Do not return arbitrary validation text, paths or subprocess output to the publisher.
+_DETAILS = {
+    "original_environment_mismatch": "ORIGINAL_LINK_INVALID",
+    "sqlite_original_link_invalid": "ORIGINAL_LINK_INVALID",
+    "agent_dependencies_not_additive": "LOCK_NOT_ADDITIVE",
+    "console_dependencies_not_additive": "LOCK_NOT_ADDITIVE",
+    "sqlite_abi_mismatch": "SQLITE_ABI_MISMATCH",
+    "sqlite_digest_mismatch": "SQLITE_DIGEST_MISMATCH",
+    "sqlite_untrusted_origin": "SQLITE_ORIGIN_UNVERIFIED",
+    "sqlite_untrusted_interpreter": "SQLITE_INTERPRETER_UNVERIFIED",
+    "sqlite_environment_changed": "SQLITE_ENVIRONMENT_CHANGED",
+    "sqlite_invalid_evidence": "SQLITE_INVALID_EVIDENCE",
+    "sqlite_untrusted_site": "SQLITE_SITE_UNVERIFIED",
+    "sqlite_existing_target": "SQLITE_EXISTING_TARGET",
+    "sqlite_missing": "SQLITE_MISSING",
+    "sqlite_probe_failed": "SQLITE_PROBE_FAILED",
+    "sqlite_reprobe_failed": "SQLITE_REPROBE_FAILED",
+    "channel_environment_in_use": "SQLITE_CANDIDATE_IN_USE",
+    "handover_unfinished": "HANDOVER_UNFINISHED",
+    "missing_release_lock": "RELEASE_LOCK_UNVERIFIED",
+    "release_references_unverified": "SQLITE_REFERENCES_UNVERIFIED",
+    "channel_environment_changed": "SQLITE_ENVIRONMENT_CHANGED",
+}
+
+
+def main(stage: Path, candidate: Path, new_identity: str, *, read_only: bool, home: Path = HOME) -> int:
+    reason = "ISOLATION_UNVERIFIED"
+    try:
+        locks = lock_digests(stage, stage, home=home)
+        if read_only:
+            if locks != lock_digests(home, home, home=home):
+                raise ValueError("unexpected_dependency_change")
+            reason = "SQLITE_UNVERIFIED" if new_identity else "ISOLATED_REBUILD_REQUIRED"
+            facts = check_sqlite(candidate, locks, home=home, new_identity=new_identity)
+        else:
+            original = verify_isolation(stage, candidate, home=home, new_identity=new_identity)
+            if not Path(sys.prefix).samefile(original):
+                raise ReleaseBlocked("invalid_management_environment")
+            reason = "SQLITE_UNVERIFIED" if new_identity else "ISOLATED_REBUILD_REQUIRED"
+            facts = ensure_channel_sqlite(candidate, original, locks=locks, home=home, new_identity=new_identity)
+        print(f"slot_sqlite=verified role=candidate source={facts.source}")
+        return 0
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
+        detail = _DETAILS.get(str(exc), "EVIDENCE_UNVERIFIED")
+        print(f"slot_receipt_runtime=blocked reason={reason} detail={detail}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    reason = "ISOLATION_UNVERIFIED"
-    try:
-        candidate, new_identity = Path(sys.argv[1]), sys.argv[2]
-        original = verify_isolation(Path(__file__).resolve().parents[3], candidate, new_identity=new_identity)
-        if not Path(sys.prefix).samefile(original):
-            raise ReleaseBlocked("invalid_management_environment")
-        reason = "SQLITE_UNVERIFIED" if new_identity else "ISOLATED_REBUILD_REQUIRED"
-        ensure_channel_sqlite(candidate, original, new_identity=new_identity)
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError):
-        print(f"slot_receipt_runtime=blocked reason={reason}", file=sys.stderr)
-        # A refusal must not expose package details, paths or subprocess output.
-        raise SystemExit(1) from None
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["--read-only"]):
+        raise SystemExit(2)
+    raise SystemExit(main(Path(__file__).resolve().parents[3], Path(sys.argv[1]), sys.argv[2],
+                          read_only=bool(sys.argv[3:])))

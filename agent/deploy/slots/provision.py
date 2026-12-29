@@ -6,7 +6,7 @@ import shutil
 from shared.release_slot import ReleaseBlocked, SlotIdentity
 from .coordinator import SERVICES, atomic_json, manifest
 from .gateway_bundle import render_unit
-from .host import HOME, ROOT, materialize, unit, verify_tree
+from .host import HOME, ROOT, materialize, unit
 from .route import render
 
 
@@ -58,9 +58,7 @@ def prepare(platform):
     platform.check_resources(start=True)
     code = materialize(platform.stage, platform.sha, platform.venv)
     slots = {name: SlotIdentity(name, "A", platform.sha, "active", ROOT, 1) for name in SERVICES}
-    for target in slots.values():
-        verify_tree(target)
-    platform.code, platform.python = code, platform.venv / "bin/python"
+    platform.select_runtime(slots)
     if platform._migration("--check") != "migration_check=ok pending=0":
         raise ReleaseBlocked("migration_requires_maintenance")
     kit = platform.stage / "_infrastructure"

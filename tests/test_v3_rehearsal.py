@@ -152,6 +152,8 @@ def stage_package(home, sha):
         "console": {"worker.py": code, "build-id": sha.encode()},
         "shared": {"__init__.py": b"", "release_slot.py": (REPO / "shared/release_slot.py").read_bytes()},
     }
+    for service in ("agent", "console"):
+        payload[service]["requirements.lock"] = b"# empty drill environment\n"
     archive = stage / release_archive.ARCHIVE
     with tarfile.open(archive, "x:gz") as stream:
         for scope, files in payload.items():
@@ -199,9 +201,13 @@ class IsolatedHost(host.Host):
         host.ROOT.mkdir(mode=0o700)
         (home / "agent/agent/tms_runtime").mkdir(parents=True)
         (home / "agent/feishu").mkdir()
-        venv = home / ".boyi-venvs/drill"
-        (venv / "bin").mkdir(parents=True)
-        (venv / "bin/python").symlink_to(sys.executable)
+        digest = hashlib.sha256(b"# empty drill environment\n").hexdigest()
+        key = hashlib.sha256(f"agent={digest}\nconsole={digest}\n".encode()).hexdigest()
+        venv = home / ".boyi-venvs" / ("runtime-deps-" + key)
+        # Match remote_release.sh, which resolves the base before creating the venv.
+        base = Path(sys.executable).resolve(strict=True)
+        subprocess.run([base, "-I", "-B", "-m", "venv", "--without-pip", venv], timeout=20, check=True)
+        (venv / ".boyi-requirements.sha256").write_text(key + "\n")
         super().__init__(None, None, venv)
         self.nginx = Path(os.environ["V3_NGINX"]).resolve(strict=True)
         self.master = None

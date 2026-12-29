@@ -167,6 +167,21 @@ function Invoke-Remote([string]$CommandText) {
     }
 }
 
+function Invoke-SlotReadOnlyCheck([string]$CommandText) {
+    # An older installed manager can return slot_check=ok without proving SQLite.
+    $coverageReported = $false
+    try {
+        Invoke-Remote $CommandText | ForEach-Object {
+            if ($_ -cmatch '^slot_sqlite=(verified|not_checked) ') { $coverageReported = $true }
+            Write-Output $_
+        }
+    } finally {
+        if (-not $coverageReported) {
+            Write-Host "slot_sqlite=unverified unchecked=current,candidate,rollback,gateways"
+        }
+    }
+}
+
 function Get-ConfirmedSlotOutcome() {
     # Older managers also report a transaction and registry, but omit scope and memory acceptance.
     if (-not $observedRegistry) { throw "Missing confirmed slot registry." }
@@ -609,7 +624,7 @@ try {
     if ($CheckOnly) {
         $scope = if ($Target -in @("auto", "all")) { "shared" } else { $Target }
         $revision = $null
-        $legacyCheck = 'echo slot_infrastructure=absent action=maintenance_required business_state=unverified; grep ^MemAvailable: /proc/meminfo'
+        $legacyCheck = 'echo slot_infrastructure=absent action=maintenance_required business_state=unverified; echo slot_sqlite=not_checked unchecked=current,candidate,rollback,gateways; grep ^MemAvailable: /proc/meminfo'
         if ($scope -ne "console" -and ($RepoRoot.StartsWith("\\wsl.localhost\Ubuntu\", [StringComparison]::OrdinalIgnoreCase) -or
                 $RepoRoot.StartsWith("\\wsl$\Ubuntu\", [StringComparison]::OrdinalIgnoreCase))) {
             $revision = [string](Invoke-Git @("rev-parse", "HEAD") | Select-Object -First 1)
@@ -632,13 +647,14 @@ try {
             $selected = @(Resolve-Targets $live.hashes $compared)
             if ($selected.Count -eq 0) {
                 Write-Host "slot_check=unchanged sha=$revision"
+                Write-Host "slot_sqlite=not_checked unchecked=current,candidate,rollback,gateways"
                 return
             }
             $scope = if ($selected.Count -gt 1) { "shared" } else { $selected[0] }
             Write-Host "slot_check_scope=$scope sha=$revision"
-            Invoke-Remote "echo '$($live.registry)  $registryFile' | sha256sum --check --status && $manager check --scope $scope --emergency $emergencyValue"
+            Invoke-SlotReadOnlyCheck "echo '$($live.registry)  $registryFile' | sha256sum --check --status && $manager check --scope $scope --emergency $emergencyValue"
         } else {
-            Invoke-Remote "if test -f '$registryFile'; then $manager check --scope $scope --emergency $emergencyValue; else $legacyCheck; fi"
+            Invoke-SlotReadOnlyCheck "if test -f '$registryFile'; then $manager check --scope $scope --emergency $emergencyValue; else $legacyCheck; fi"
         }
         return
     }
