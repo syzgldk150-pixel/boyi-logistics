@@ -60,6 +60,117 @@ def test_source_baseline_and_published_inventory_stay_in_sync():
     assert "资金变动" in inventory.markdown(data) and "最终开单均由人工" in inventory.markdown(data)
 
 
+def test_review_covers_the_original_gap_counts_and_keeps_current_matches_separate():
+    report = inventory.build_inventory()
+    assert report["implementation_summary"] == {}
+    reference = report["reference_review"]
+    expected = {
+        "ronghui": (103, 52, 0, 93, 10),
+        "yunda": (121, 121, 1, 112, 8),
+        "best": (113, 113, 0, 109, 4),
+    }
+    for platform, values in expected.items():
+        totals = reference["implementation_summary"][platform]
+        assert tuple(totals[k] for k in ("entries", "paths", *inventory.REVIEW_STATES)) == values
+        assert totals["entries"] == sum(totals[s] for s in inventory.REVIEW_STATES)
+        assert reference["counts"][platform]["unmatched"] == totals["entries"] - totals[inventory.IMPLEMENTED]
+    assert sum(g["entries"] for g in reference["groups"]) == 337
+    assert sum(g["paths"] for g in reference["groups"]) == 286
+    assert "| 合计 | 337 | 286 | 1 | 314 | 22 |" in inventory.markdown(report)
+
+
+def test_review_links_only_the_exact_path_without_merging_accounts_or_implying_actions(tmp_path):
+    work = ["客服管理", "工单管理", "工单查询"]
+    evidence = _evidence(
+        tmp_path,
+        _page(platform="yunda", path=["消息管理", "待办事项"], actions=[]),
+        _page(platform="ronghui", path=work, actions=["查询"]),
+        _page(platform="ronghui", path=work, actions=[], scope="scope2"),
+        _page(platform="ronghui", path=["扫描管理", "交接班次管理"], actions=["查询"]),
+        _page(platform="best", path=["基础服务", "日常跟踪", "综合查询"], actions=["打印寄件清单"]),
+        _page(platform="best", path=["消息管理", "待办事项"]),
+        _page(platform="yunda", path=["另一分组", "待办事项"]),
+        _page(platform="yunda", path=["消息管理/待办事项"]),
+        _page(platform="yunda", path=["消息管理", "待办事项"], scope="scope2", entry="e1"),
+    )
+    report = inventory.build_inventory([evidence])
+    rows = report["observed"]
+    bound = [r for r in rows if r["implementation"]]
+    assert len(bound) == 5
+    todo = next(r for r in bound if r["platform"] == "yunda")
+    assert todo["match"] == "同路径有代码线索"
+    assert todo["implementation"]["status"] == inventory.IMPLEMENTED
+    assert not todo["actions"] and not todo["complete"] and not todo["control_hints"]
+    assert "未读取待办列表" in todo["implementation"]["finding"]
+    assert todo["implementation"]["source"] == inventory.SESSION
+    assert len([r for r in report["mappings"] if r["platform"] == "yunda" and r["path"] == "消息管理/待办事项"]) == 1
+    duplicate = [r for r in bound if r["path"] == work]
+    assert [r["actions"] for r in duplicate] == [["查询"], []]
+    assert len({r["path_id"] for r in duplicate}) == 1
+    assert all(r["implementation"]["status"] == inventory.PENDING for r in duplicate)
+    assert next(r for r in bound if r["platform"] == "best")["implementation"]["status"] == inventory.PENDING
+    totals = report["implementation_summary"]["ronghui"]
+    assert (totals["entries"], totals["paths"]) == (3, 2)
+    assert totals[inventory.NOT_IMPLEMENTED] == 1 and totals[inventory.PENDING] == 2
+    assert report["implementation_summary"]["yunda"]["entries"] == 1
+    text = inventory.markdown(report)
+    assert "待核实（3 个入口）" in text and "尚未实现（1 个入口）" in text
+    assert "尚未复核的未映射菜单" in text and "上轮未映射的入口共 337" not in text
+
+
+@pytest.mark.parametrize("invalid", ["duplicate", "no_mapping", "stale", "bad_source", "status", "count", "raw_path"])
+def test_review_rejects_invalid_or_stale_classifications(tmp_path, monkeypatch, invalid):
+    data = json.loads(inventory.MENU_REVIEW.read_text(encoding="utf-8"))
+    known = next(g for g in data["yunda"] if g["status"] == inventory.IMPLEMENTED)
+    absent = next(g for g in data["ronghui"] if g["status"] == inventory.NOT_IMPLEMENTED)
+    if invalid == "duplicate":
+        data["ronghui"].append(absent)
+    elif invalid == "no_mapping":
+        absent["status"] = inventory.IMPLEMENTED
+    elif invalid == "stale":
+        known["status"] = inventory.PENDING
+    elif invalid == "bad_source":
+        known["source"] = "../missing.py"
+    elif invalid == "status":
+        absent["status"] = "猜测"
+    elif invalid == "count":
+        absent["paths"][next(iter(absent["paths"]))] = True
+    elif invalid == "raw_path":
+        absent["paths"] = {"示例页": 1}
+    file = tmp_path / "review.json"
+    file.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(inventory, "MENU_REVIEW", file)
+    with pytest.raises(ValueError):
+        inventory.build_inventory()
+
+
+def test_optional_coverage_check_matches_paths_and_counts_not_only_the_total(tmp_path, monkeypatch):
+    pages = [
+        _page(platform="ronghui", path=["扫描管理", "交接班次管理"]),
+        _page(platform="yunda", path=["消息管理", "待办事项"]),
+        _page(platform="best", path=["基础服务", "日常跟踪", "综合查询"]),
+    ]
+    data = json.loads(inventory.MENU_REVIEW.read_text(encoding="utf-8"))
+    for page in pages:
+        platform = page["platform"]
+        key = inventory._path_id(platform, tuple(page["path"]))
+        review = next(g for g in data[platform] if key in g["paths"])
+        data[platform] = [{**review, "paths": {key: 1}}]
+    source = tmp_path / "review.json"
+    source.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(inventory, "MENU_REVIEW", source)
+    valid = _evidence(tmp_path, *pages)
+    report = inventory.build_inventory([valid], verify_review=True)
+    assert report["implementation_summary"] == report["reference_review"]["implementation_summary"]
+    duplicate = {**pages[0], "scope": "scope2"}
+    for batch in (pages[:-1], [*pages[:-1], duplicate], [*pages, duplicate],
+                  [*pages, _page(path=["其他", "新增入口"])]):
+        partial = _evidence(tmp_path, *batch)
+        assert inventory.build_inventory([partial])["observed"]
+        with pytest.raises(ValueError, match="复核表与实采路径"):
+            inventory.build_inventory([partial], verify_review=True)
+
+
 def test_best_v5_shipping_list_has_one_read_only_mapping(tmp_path):
     evidence = _evidence(tmp_path, _page(path=["V5", "开单列表"], actions=["查询"]))
     report = inventory.build_inventory([evidence])

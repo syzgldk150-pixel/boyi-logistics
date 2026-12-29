@@ -7,7 +7,7 @@ updated: 2026-12-29
 
 # 韵达、百世、融辉页面与操作清单
 
-本表整理了 101 条业务映射（融辉 53 条、韵达 34 条、百世 14 条）。原页处理模块另有 37 项处理动作和 28 项辅助查询。文末保留 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
+本表整理了 102 条业务映射（融辉 53 条、韵达 35 条、百世 14 条）。原页处理模块另有 37 项处理动作和 28 项辅助查询。文末保留 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
 
 **权限边界**　资金变动、调价、承诺赔付、收费确认及最终开单均由人工操作。报价只读。改动可能触发重算运费、收到加收提示或收款金额不明时，暂停该票。能力清点结果不能用于授予 MCP 权限，菜单可见或有代码不代表允许执行或已经验收。
 
@@ -47,13 +47,171 @@ updated: 2026-12-29
 | 韵达 | 135 | 134 | 35 | 165 | 10 |
 | 百世 | 122 | 122 | 22 | 73 | 24 |
 
-按完整菜单路径与现行代码、人工核对的别名及历史索引比较。同名多入口单列。337 个入口尚未映射，逐账号分组见本机报告。同一菜单可出现在多个账号下，部分能力也可能通过独立接口或页内按钮实现。
+按完整菜单路径与现行代码、人工核对的别名及历史索引比较。同名多入口单列。补齐已确认的关联后，仍有 336 个入口没有独立代码映射，分类见下表。同一菜单可出现在多个账号下，部分能力也可能通过独立接口或页内按钮实现。
 
 | 平台 | 代码同路径 | 候选关联 | 仅历史同路径 | 同名待核 | 未映射 |
 |---|---:|---:|---:|---:|---:|
 | 融辉 | 72 | 20 | 142 | 0 | 103 |
-| 韵达 | 0 | 12 | 0 | 2 | 121 |
+| 韵达 | 1 | 12 | 0 | 2 | 120 |
 | 百世 | 0 | 9 | 0 | 0 | 113 |
+
+### 菜单入口实现复核
+
+上轮未映射的入口共 337 个，对应 286 条不同的平台菜单路径。同一菜单在不同账号下分别计数。复核范围包括原站适配器、插件、工作台、浏览器脚本和相关测试。通用菜单展示、控件比对、代理转发及测试样例不能证明业务功能已接入。
+
+| 平台 | 入口数 | 不同路径 | 已实现但遗漏 | 尚未实现 | 待核实 |
+|---|---:|---:|---:|---:|---:|
+| 融辉 | 103 | 52 | 0 | 93 | 10 |
+| 韵达 | 121 | 121 | 1 | 112 | 8 |
+| 百世 | 113 | 113 | 0 | 109 | 4 |
+| 合计 | 337 | 286 | 1 | 314 | 22 |
+
+- **已实现但遗漏** 指有现行代码直接使用该入口，原清单未单列。只有列明的步骤已接入。
+- **尚未实现** 指当前仓库中未找到对应入口的独立实现。范围限本项目，原站本身可能已提供该功能。
+- **待核实** 指有相近代码、共享接口或停用路径，仍需核实页面、字段或业务范围。
+
+韵达“消息管理 / 待办事项”原先只归在账号登录下。[初始化流程](../agent/agent/tms_runtime/session_provider_base.py)进入该页并等待已读状态筛选控件加载。[业务监控](../agent/agent/tms_runtime/monitoring_yunda.py)仍分别读取问题件、仲裁、调拨件和工单，没有通过此入口读取或处理待办。
+
+以下按相同判断依据分组，优先列出遗漏和待核实项。对照代码列用于说明已覆盖的范围。逐账号菜单及按钮只在本机报告中展示。
+
+#### 融辉入口复核
+
+| 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |
+|---|---:|---:|---|---|---|
+| 客户资料 | 2 | 1 | 待核实 | 客户页和录单代理均出现 FIND_TAB_CUSTOMER。代理只列出可缓存查询，需核对客户页实际请求及筛选范围。 | [ronghui_waybill_proxy.py](../agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py) |
+| 网点管理 | 4 | 1 | 待核实 | 代码按网点编号查详情，菜单另有网点树和管理列表。需核实共用详情接口返回的字段和账号范围。 | [manual_entry_contracts.py](../shared/manual_entry_contracts.py) |
+| 工单查询 | 4 | 1 | 待核实 | 普通工单页与接收方共用 FIND_TAB_WORK_ORDER。现行查询绑定接收方及责任方条件，发起方范围仍需核对。 | [monitoring_ronghui.py](../agent/agent/tms_runtime/monitoring_ronghui.py) |
+| 中心回单查询 | 1 | 1 | 尚未实现 | 寄方跟踪和派方处理已有读取，未接入中心回单的汇总和明细查询。 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
+| 代收额度 | 2 | 1 | 尚未实现 | 结算明细和预付款余额查询不包含客户额度配置。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 全国区域与派送区域 | 7 | 2 | 尚未实现 | 报价按单个地址查目的网点和派送范围，未接入全国区域表和派送区域列表。 | [ronghui.py](../agent/service_v2_plugins/quote_prices_v2/payload/ronghui.py) |
+| 分拨库位 | 1 | 1 | 尚未实现 | 发件扫描会校验货物，未找到分拨库位的维护入口。 | [scan_next.py](../agent/agent/tms_runtime/scripts/scan_next.py) |
+| 员工与权限 | 7 | 2 | 尚未实现 | 录单页可查员工候选，未接入员工资料管理或用户授权。 | [ronghui_waybill_proxy.py](../agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py) |
+| 寄件和收件客户 | 4 | 2 | 尚未实现 | 录单候选使用带 BILL 后缀的查询，未找到原站寄件、收件客户列表的独立查询和维护。 | [ronghui_waybill_proxy.py](../agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py) |
+| 云呼通话记录 | 2 | 1 | 尚未实现 | 客服监控读取工单和通知，未找到云呼通话记录查询。 | [monitoring_ronghui.py](../agent/agent/tms_runtime/monitoring_ronghui.py) |
+| 客服数据修改记录 | 1 | 1 | 尚未实现 | 已有工单处理记录，未找到客服数据修改历史查询。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 无头件认领确认 | 1 | 1 | 尚未实现 | 问题件查询和回复未覆盖无头件认领确认。 | [customer_service_problem.py](../agent/agent/tms_runtime/scripts/customer_service_problem.py) |
+| 一级网点对账编辑 | 3 | 1 | 尚未实现 | 当前只读结算数据，未实现一级网点对账编辑或提交。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 平台电子面单 | 8 | 4 | 尚未实现 | 现有打印和计数回读未覆盖客户审核、库存、平台取号详情或充值。 | [platform_waybill_print.py](../agent/agent/tms_runtime/platform_waybill_print.py) |
+| 交接班次 | 3 | 1 | 尚未实现 | 打卡读取交接任务。班次页使用 FIND_TAB_SHIFT_HANDOVER，未接入班次管理。 | [clock_in_dual.py](../agent/agent/tms_runtime/scripts/clock_in_dual.py) |
+| 分拣清单 | 1 | 1 | 尚未实现 | 到件扫描记录和分拣清单使用不同查询，未找到分拣清单采集。 | [get_scan.py](../agent/agent/tms_runtime/scripts/get_scan.py) |
+| 装卸车任务 | 2 | 2 | 尚未实现 | 交接任务与装卸车任务的查询不同，未接入装卸车任务列表。 | [clock_in_dual.py](../agent/agent/tms_runtime/scripts/clock_in_dual.py) |
+| 卸车与发车清单 | 2 | 2 | 尚未实现 | 现有收件清单未覆盖装卸车清单的查询、增减货物和打印。 | [get_wangdiansendlist.py](../agent/agent/tms_runtime/scripts/get_wangdiansendlist.py) |
+| 留仓扫描 | 1 | 1 | 尚未实现 | 轨迹可以出现留仓事件，扫描提交仅接入发件，未实现留仓上传或删除。 | [scan_next.py](../agent/agent/tms_runtime/scripts/scan_next.py) |
+| 货物库存 | 1 | 1 | 尚未实现 | 单票轨迹不提供库存台账、盘点或销库。 | [ronghui_tms_tracking.py](../agent/agent/tms_runtime/scripts/ronghui_tms_tracking.py) |
+| 网点干线费 | 2 | 1 | 尚未实现 | 报价读取原站试算结果，未接入网点费率维护。 | [ronghui.py](../agent/service_v2_plugins/quote_prices_v2/payload/ronghui.py) |
+| 分拨货量 | 2 | 2 | 尚未实现 | 寄件列表可按日计算吨位，未接入原站分拨货量统计和分布表。 | [shipment_source.py](../agent/plugin_core_adapters/shipment_source.py) |
+| 网点到件率 | 3 | 1 | 尚未实现 | 现有到货采集未调用网点到件率报表的汇总和明细查询。 | [arrival.py](../agent/plugin_core_adapters/arrival.py) |
+| 网点签收率 | 3 | 1 | 尚未实现 | 现有签收查询按汇总行读取签收明细，未接入按到件或派件口径统计的网点签收率报表。 | [get_sign_records.py](../agent/agent/tms_runtime/scripts/get_sign_records.py) |
+| 超时罚款 | 6 | 2 | 尚未实现 | 结算明细未覆盖到件和签收超时罚款专项查询。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 开网须知 | 1 | 1 | 尚未实现 | 登录及会话初始化未实现须知内容读取或确认。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 物料和面单发放 | 10 | 5 | 尚未实现 | 打印已有主单未覆盖物料申请、发放、电子物料查询或面单配发。 | [platform_waybill_print.py](../agent/agent/tms_runtime/platform_waybill_print.py) |
+| 网点异常报备 | 9 | 3 | 尚未实现 | 投诉和问题件处理未覆盖网点异常报备、登记记录和审核记录。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 中心主面单及电子标签 | 2 | 2 | 尚未实现 | 打印适配器限定网点主面单菜单。中心主面单和中心电子标签没有对应入口。 | [platform_waybill_print.py](../agent/agent/tms_runtime/platform_waybill_print.py) |
+| 中心运单查询 | 1 | 1 | 尚未实现 | 寄件查询使用 FIND_BILL_SEND，未找到中心运单列表使用的 FIND_BILL_CENTER 查询。 | [Send_order.py](../agent/agent/tms_runtime/scripts/Send_order.py) |
+| 修改申请与变更历史 | 4 | 2 | 尚未实现 | 更正预览只对照当前原值，未查询网点修改申请或平台修改历史。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 车辆信息 | 1 | 1 | 尚未实现 | 交接任务按车次打卡，未提供车辆档案查询、导入或维护。 | [clock_in_dual.py](../agent/agent/tms_runtime/scripts/clock_in_dual.py) |
+| 中心问题件 | 1 | 1 | 尚未实现 | 已有登记方和接收方查询，未接入中心列表及确认转发。 | [customer_service_problem.py](../agent/agent/tms_runtime/scripts/customer_service_problem.py) |
+| 到付款查询结果 | 1 | 1 | 尚未实现 | 可读取单票到付款或结算项目，未接入到付款专项查询。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+
+#### 韵达入口复核
+
+| 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |
+|---|---:|---:|---|---|---|
+| 待办事项页初始化 | 1 | 1 | 已实现但遗漏 | 登录后进入待办事项并检查已读状态筛选框。未读取待办列表，业务监控另查问题件、仲裁、调拨件和工单。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 网点查询 | 1 | 1 | 待核实 | 现有网点搜索从调拨件页面取候选。需核对网点查询页的特殊范围和乡镇派送字段能否由同一来源取得。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 指定仲裁留言 | 1 | 1 | 待核实 | 已有按仲裁单号读取和提交留言。指定留言查询属于另一子系统，需核实留言标识和范围。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 单号交易汇总与一级明细 | 2 | 2 | 待核实 | 当前菜单模板与已接入的交易汇总和明细页签不同。需比对单号层级、账套和下钻字段。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 账户钱包余额 | 1 | 1 | 待核实 | 钱包菜单未匹配分部余额模板 account_amount_fb。需确认账户层级和余额口径，不得套用二级网点余额。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 批量开单查询 | 1 | 1 | 待核实 | 代理测试包含批量页链接改写，子单打印另有适配器。需核实批量页按钮是否实际连到该打印入口。 | [yunda_waybill_proxy.py](../agent/agent/tms_runtime/scripts/yunda_waybill_proxy.py) |
+| 派件运单管理 | 1 | 1 | 待核实 | 回单同步保留派件运单路径，但已排除韵达派方。需核实该列表的字段和用途，不能据此认定已接通派件回单。 | [receipts_sync.py](../agent/agent/tms_runtime/scripts/receipts_sync.py) |
+| 首页 | 1 | 1 | 待核实 | 程序从客户端入口打开工单应用。需核对首页菜单与应用启动页的对应关系，未发现首页业务数据采集。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 个人中心与我的应用 | 2 | 2 | 尚未实现 | 登录流程通过指定入口打开快运工单系统，未实现个人资料或应用列表管理。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 商家客户与单号 | 3 | 3 | 尚未实现 | 网点寄件采集未接入商家大客户列表、客户单号发放或客户运单列表。 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
+| 商家业务与余量报表 | 4 | 4 | 尚未实现 | 现行报表适配器只读网点派件量预测主单表，未接入商家业务量、余量和时效报表。 | [yunda_dispatch_forecast.py](../agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py) |
+| 第三方电子面单 | 4 | 4 | 尚未实现 | 现有网点运单录入不包含第三方商家审核、余量和订单管理。 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
+| 网点付款二维码 | 1 | 1 | 尚未实现 | 预付款接口仅查账，未实现商家收款码生成或维护。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 地图与业务员分区 | 2 | 2 | 尚未实现 | 单票地址解析和网点匹配未接入地图检索或业务员区域绘制。 | [yunda.py](../agent/service_v2_plugins/quote_prices_v2/payload/yunda.py) |
+| 入仓资料 | 1 | 1 | 尚未实现 | 未发现独立仓库资料查询，不能由录入页支持入仓相关字段推断。 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
+| 到付代收配置 | 1 | 1 | 尚未实现 | 可查单票到付与代收信息，未实现基础数据中的代收配置。 | [yunda_waybill_tracking.py](../agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py) |
+| 员工和客户管理 | 2 | 2 | 尚未实现 | 转业务员和录单时的候选查询不包含档案维护。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 导出服务 | 1 | 1 | 尚未实现 | 待办事项和导出服务不能互相代替。未发现导出任务中心的查询或下载流程。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 批量网点匹配与试算 | 2 | 2 | 尚未实现 | 已有按地址试算。未接入批量页的文件上传、成批匹配或结果导出。 | [yunda.py](../agent/service_v2_plugins/quote_prices_v2/payload/yunda.py) |
+| 站点管理与网点基础配置 | 2 | 2 | 尚未实现 | 网点候选查询不包含站点维护或配置写入。 | [site_lookup.py](../agent/agent/boyi_mcp/site_lookup.py) |
+| 仲裁初次申报与网点申诉 | 2 | 2 | 尚未实现 | 处理代码基于已存在的仲裁单继续申报。独立初次申报和网点申诉走其他入口，未接入。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 客服待办弹窗与报备报表 | 2 | 2 | 尚未实现 | 监控读取四类业务来源，未读取客服报表的弹窗或网点报备表。 | [monitoring_yunda.py](../agent/agent/tms_runtime/monitoring_yunda.py) |
+| 差错查询、申报和申诉 | 3 | 3 | 尚未实现 | 差错和仲裁有不同路由。仲裁查询页的继续申报不能用于差错单。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 差错留言与通用留言 | 2 | 2 | 尚未实现 | 单票仲裁留言接口不覆盖差错留言检索或指定留言收件箱。 | [original_page_processing.py](../agent/agent/tms_runtime/scripts/original_page_processing.py) |
+| 无头件登记与认领 | 3 | 3 | 尚未实现 | 问题件发布、查询和回复均未接入无头件待登记、登记和认领。 | [customer_service_problem.py](../agent/agent/tms_runtime/scripts/customer_service_problem.py) |
+| 待办平台与流程审批 | 4 | 4 | 尚未实现 | 业务待办监控未接入流程发起、审批或网点人员及资料维护。 | [monitoring_yunda.py](../agent/agent/tms_runtime/monitoring_yunda.py) |
+| 入仓件寄派报表 | 2 | 2 | 尚未实现 | 入仓件报表有独立寄件和派件路径，现有寄件数据源只有普通寄件和寄件填仓。 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
+| 应到应派报表 | 1 | 1 | 尚未实现 | 派件量预测主单表不覆盖应到应派报表及其签收运单打印。 | [yunda_dispatch_forecast.py](../agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py) |
+| 扫描记录与签收统计 | 4 | 4 | 尚未实现 | 单票轨迹可含收件和签收事件，未接入收件表、签收表、扫描报表及签收统计。 | [yunda_waybill_tracking.py](../agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py) |
+| 标签及签收打印监控 | 2 | 2 | 尚未实现 | 生成面单和登记打印日志不提供监控报表或明细导出。 | [platform_waybill_print.py](../agent/agent/tms_runtime/platform_waybill_print.py) |
+| 派件量预测子单表 | 1 | 1 | 尚未实现 | 当前报表路径固定为预测主单表，仅有主单行上的扫描件数。未接入子单明细报表。 | [yunda_report.py](../agent/agent/tms_runtime/yunda_report.py) |
+| 用户和角色管理 | 2 | 2 | 尚未实现 | 会话核验未包含原站用户、角色和权限维护。 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 代收货款业务 | 5 | 5 | 尚未实现 | 读取单票代收信息未覆盖到件提醒、应收应付、扣款和代收货款签收管理。 | [yunda_waybill_tracking.py](../agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py) |
+| 对账和经营报表 | 8 | 8 | 尚未实现 | 预付款交易及分部余额适配器未接入寄派账单、乡镇签收、二级对账、成本收入、返利及营销报表。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 网点发票 | 3 | 3 | 尚未实现 | 未接入发票申请、派费发票登记或保证金管理。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 充值、提现和银行卡 | 5 | 5 | 尚未实现 | 现有查账接口未接入充值记录、手工或自动充值、提现和银行卡操作。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 费用、分部调账与定价 | 7 | 7 | 尚未实现 | 预付款查询未覆盖费用申请、确认、一次性或周期调账、分部定价、货量指标和考核。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 发件扫描 | 1 | 1 | 尚未实现 | 工作台提交只支持指定融辉发件扫描，未实现韵达发件扫描登记。 | [dispatch_scan.py](../agent/agent/boyi_mcp/dispatch_scan.py) |
+| 国补件运单 | 1 | 1 | 尚未实现 | 寄件清单未覆盖国补件专用运单管理页面。 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
+| 惠填仓开单 | 1 | 1 | 尚未实现 | 已接入寄件填仓列表查询，惠填仓新建运单另有页面，未接入。 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
+| 订单、补录与转单 | 6 | 6 | 尚未实现 | 普通运单录入未接入订单列表、电子面单补录、一键录单、订单转换及超时订单查询。 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
+| 调拨件发布与报表 | 3 | 3 | 尚未实现 | 网点确认和待接单查询不含调拨件发起、预罚款或异常申报报表。 | [monitoring_yunda.py](../agent/agent/tms_runtime/monitoring_yunda.py) |
+| 运单号发放 | 1 | 1 | 尚未实现 | 录入页校验单号未覆盖号段或单号发放管理。 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
+| 签收单打印 | 1 | 1 | 尚未实现 | 主单、子单、三联单和回单标签适配器未包含独立签收单打印。 | [yunda_waybill_entry.py](../agent/agent/tms_runtime/scripts/yunda_waybill_entry.py) |
+| 运单调整与返货 | 2 | 2 | 尚未实现 | 寄件单定位及更正预览未接入调整审批、驳回或返货申请。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 进出站交接与差异 | 5 | 5 | 尚未实现 | 轨迹记录不覆盖交接单制作、管理、进站查询或差异确认。 | [yunda_waybill_tracking.py](../agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py) |
+| 运单库存 | 3 | 3 | 尚未实现 | 普通寄件清单未覆盖网点库存、库存调整及审批查询。 | [yunda_send_waybills.py](../agent/agent/tms_runtime/scripts/yunda_send_waybills.py) |
+| 网点交取件与车牌 | 6 | 6 | 尚未实现 | 网点派件量预测未覆盖交取件记录、汇总、维护及车牌档案。 | [yunda_dispatch_forecast.py](../agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py) |
+| 路由查询 | 1 | 1 | 尚未实现 | 已有预测主单的路由字段，未接入独立路由检索。 | [yunda_dispatch_forecast.py](../agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py) |
+
+#### 百世入口复核
+
+| 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |
+|---|---:|---:|---|---|---|
+| 综合查询 | 1 | 1 | 待核实 | 实见打印寄件清单和批量预览主单。现有寄件查询来源为开单列表，需核实综合查询的取数及打印范围。 | [best_send_waybills.py](../agent/agent/tms_runtime/scripts/best_send_waybills.py) |
+| 派件任务单和派件列表 | 2 | 2 | 待核实 | 运单补打仅定位记录。需核实派件页的补打、批量打印和指派所用单据及入口。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 网络表查询 | 1 | 1 | 待核实 | 轨迹按网点标识补电话，网络表另有派送范围和特殊区域。需核实二者能否查询同一网点及范围。 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+| 京东电子面单充值 | 1 | 1 | 尚未实现 | 百世登录与菜单校验不包含京东电子面单充值。 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
+| 仓线展示与维护 | 2 | 2 | 尚未实现 | 开单草稿可核对仓线计划字段，未接入独立仓线展示或维护。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 信息采集与周边代派 | 2 | 2 | 尚未实现 | 已有按单定位和状态读取，未实现信息采集管理或周边代派分配。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 商家查询与维护 | 3 | 3 | 尚未实现 | 运单预填未接入百世商家查询、商家维护或平台客户管理。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 提货和等通知送货 | 2 | 2 | 尚未实现 | 现有接单处理限融辉和韵达，未接入百世提货或通知送货。 | [service_pickup.py](../agent/agent/boyi_mcp/service_pickup.py) |
+| 橙必达线路 | 1 | 1 | 尚未实现 | 产品可见性和报价不提供橙必达线路展示。 | [best.py](../agent/service_v2_plugins/quote_prices_v2/payload/best.py) |
+| 外部订单与菜鸟订单 | 3 | 3 | 尚未实现 | 已开运单的寄件清单查询未覆盖外部订单、订单管理和菜鸟自联订单。 | [best_send_waybills.py](../agent/agent/tms_runtime/scripts/best_send_waybills.py) |
+| 满帮专线 | 2 | 2 | 尚未实现 | V5 普通录单草稿未接入满帮专线下单和专线订单管理。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 发件、到件、滞留与派件扫描 | 4 | 4 | 尚未实现 | 扫描综合查询只核对可见明细，未实现四类扫描登记。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 整车和拼车业务 | 4 | 4 | 尚未实现 | 按正式主单核对寄件资料不包含整车开单、处理、订单查询、订单打印或拼车。 | [best_order.py](../agent/agent/boyi_mcp/best_order.py) |
+| 代收货款订单 | 1 | 1 | 尚未实现 | 运单跟踪可读到付信息，未接入代收货款订单管理。 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+| 全链路时效 | 1 | 1 | 尚未实现 | 单票轨迹未覆盖全链路汇总看板。 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+| 客服跟单新旧入口 | 2 | 2 | 尚未实现 | 本公司问题件可定位单票，未接入新旧客服跟单页面。 | [service_desk.py](../agent/agent/boyi_mcp/service_desk.py) |
+| 更改单受理与查询 | 2 | 2 | 尚未实现 | 原页改单只填运单号和核对可见资料，未接入更改单受理、查询及附件查看。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 退件全流程 | 4 | 4 | 尚未实现 | 普通录单预填和签收核对未覆盖退件发起、退件开单、退件签收或管理。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 到件和接件预报 | 3 | 3 | 尚未实现 | 单票到件事件未覆盖实时到货、到件预报或次日接件预报。 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+| 自提点签收 | 1 | 1 | 尚未实现 | 工作台仅核实指定主单的签收状态，未接入自提点签收登记。 | [boyi_mcp_page_checks.py](../agent/scripts/boyi_mcp_page_checks.py) |
+| 批量地图与网点行政区划 | 2 | 2 | 尚未实现 | 按单个地址解析和试算未覆盖批量地图解析或网点行政区划查询。 | [best.py](../agent/service_v2_plugins/quote_prices_v2/payload/best.py) |
+| 路由查询 | 1 | 1 | 尚未实现 | 已有运单扫描轨迹，未接入独立路由检索。 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
+| 寄件和派件评价 | 2 | 2 | 尚未实现 | 原页签收和回单查询未接入客户评价。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 导出导入、消息与脱敏信息 | 3 | 3 | 尚未实现 | 单票定位未覆盖导入导出任务、消息列表或面单脱敏信息检索。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 物料商城与申请 | 2 | 2 | 尚未实现 | 已实现登录和菜单核验，未找到物料商城或物料申请查询。 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
+| 橙运箱与网点设备 | 4 | 4 | 尚未实现 | 未找到橙运箱、自营箱及提货网点设备的查询、使用和维护流程。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 网点车辆、司机与班次 | 5 | 5 | 尚未实现 | 订单接单未覆盖百世司机、班次、派车、请车或车辆审批记录。 | [service_pickup.py](../agent/agent/boyi_mcp/service_pickup.py) |
+| 延期派送 | 2 | 2 | 尚未实现 | 未接入百世延期派送申请、管理或审核。 | [service_desk.py](../agent/agent/boyi_mcp/service_desk.py) |
+| 异常、货物备案与质量上报 | 4 | 4 | 尚未实现 | 问题件单票查询不包含异常、促销货物、豁免货物备案或装车质量上报。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 无头件与问题件登记 | 2 | 2 | 尚未实现 | 登记方子页可查已登记的单票，未实现问题件新建或无头件管理。 | [boyi_mcp_lookup.js](../agent/scripts/boyi_mcp_lookup.js) |
+| 投诉、理赔与仲裁 | 9 | 9 | 尚未实现 | 原站投诉页可见查询和分配等控件，售后处理未接入百世投诉、举证、仲裁、理赔、申报和异议流程。 | [after_sales.py](../agent/agent/boyi_mcp/after_sales.py) |
+| 时效、签收与质量看板 | 8 | 8 | 尚未实现 | 单票扫描、签收和件数核对未实现网点质量看板及分析报表。 | [boyi_mcp_page_checks.py](../agent/scripts/boyi_mcp_page_checks.py) |
+| 网点稽查与申诉 | 4 | 4 | 尚未实现 | 未接入百世网点考核、质量汇总或订单和问题件申诉。 | [after_sales.py](../agent/agent/boyi_mcp/after_sales.py) |
+| 客户资料与常发信息 | 3 | 3 | 尚未实现 | 原页录单预填未覆盖平台客户档案、常发货物及收件人信息维护。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 人员、派件地图与实名 | 3 | 3 | 尚未实现 | 未接入收派人员档案、派件地图或虚拟号实名管理。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
+| 账户、角色和安全日志 | 5 | 5 | 尚未实现 | 登录身份与站点校验未覆盖满帮账号、网点人员审核、角色维护和安全日志。 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
+| 网点信息与排车 | 2 | 2 | 尚未实现 | 登录时读取站点信息，未接入网点资料修改或旧考勤排车。 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
+| 提现和费用确认 | 3 | 3 | 尚未实现 | 未实现百世提现、收钱方费用登记或接收网点费用确认。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 网点对账、通讯费与预付款 | 4 | 4 | 尚未实现 | 现有预付款查询适配融辉和韵达，未覆盖百世余额、预付款明细、通讯费及网点对账。 | [platform_prepay_bills.py](../agent/agent/tms_runtime/platform_prepay_bills.py) |
+| 客户报价单 | 1 | 1 | 尚未实现 | 按票试算系统费用未接入客户报价单维护。 | [best.py](../agent/service_v2_plugins/quote_prices_v2/payload/best.py) |
+| 电子号段 | 2 | 2 | 尚未实现 | 录单草稿不提供承包区号段申请或电子号段明细查询。 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
 
 ### 本次补齐的入口与按钮
 
@@ -165,6 +323,7 @@ updated: 2026-12-29
 | 入口 | 功能 | 现状及限制 | 依据 |
 |---|---|---|---|
 | 账号登录 | 图片和短信验证、初始化网点运营、报表、问题件、消息及工单会话 | 按所选账号核实各子系统登录状态，本机页签与后台会话分开 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
+| 消息管理/待办事项 | 登录后初始化消息子系统、检查待办页筛选控件是否已加载 | 仅核验会话初始化，不读取、确认或处理待办。业务监控单独查询四类来源 | [session_provider_base.py](../agent/agent/tms_runtime/session_provider_base.py) |
 | 网点运营系统/运单录入 | 登录辅助、客户搜索、面单库存、模板、行政区与优惠提示、手工领号 | 当前入口为内嵌原页，定价和正式保存仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
 | 网点运营系统/运单录入 | 解析地址、查网点、服务限制、计重与保价、一口价和非一口价试算 | 只读，按原页条件核对韵重货及自提、派送提示 | [three_platform_quote.md](../agent/docs/three_platform_quote.md) |
 | 网点运营系统/运单录入 | 预填或修订未提交草稿、比对可见字段和原页系统报价 | 须选独立原页，已有单号时停止，不保存或领号 | [boyi_mcp_forms.py](../agent/scripts/boyi_mcp_forms.py) |
@@ -372,11 +531,15 @@ updated: 2026-12-29
 
 在仓库根运行[离线清点脚本](../agent/scripts/tms_page_inventory.py)。业务映射按实现和权限人工核对，处理与辅助查询从分派表提取。新增原页入口时同步核对[菜单绑定](../agent/scripts/boyi_mcp_catalog.py)和[表单用途](../agent/scripts/boyi_mcp_forms.py)。同路径不同角色分别取证。对登录失败、不可见、菜单未加载、按钮权限未知等情况单独记录原因，不填空页面冒充采集成功。先查菜单、模板和按钮条件，再核实各状态下的操作、禁用原因、必填项、读写副作用和回读依据。禁止试点会写入的控件。仅在已有授权和真实业务条件下另做写入验收。
 
+[实现复核表](../agent/scripts/tms_menu_review.json)保存判断依据和脱敏路径标识。`--format json` 在 `observed` 中提供 `path_id` 和 `implementation`。按平台和完整路径匹配，相同路径的代码结论可跨账号复用，按钮及权限仍须逐账号核对。同名编号入口不套用路径结论。标识由平台及路径分段的紧凑 JSON 数组经 UTF-8 编码后计算 SHA-256，不包含账号或控件。新增菜单时先核实真实调用，再登记对应标识和入口数。更新已实现项时同步维护业务映射和依据文件。
+
 ```bash
 python3.10 agent/scripts/tms_page_inventory.py
 python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --format json
 python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --control-notes outputs/boyi_mcp/control_notes.json --local-report
 ```
+
+用本次完整菜单重现复核时，可加 `--verify-review`。脚本在写报告前逐项核对复核表的路径和出现次数，遇到缺失、多余或新增的未映射入口即停止。局部核对或新一轮采集时省略该参数。
 
 `--evidence` 可重复，输入 UTF-8 脱敏 JSON，默认输出 Markdown。同一账号有多个同名同路径入口时，分别用 entry 字段指定 e1、e2 等合成编号。`scope` 用合成代号，`complete` 仅表示本页按钮是否全部核实，默认 false。仅有菜单时传空按钮列表并保留 false。勿传网址、账号、客户资料、票号、原始响应或凭据。实采文件限本机保存。`--local-report` 将逐页报告写入 `outputs/boyi_mcp/三平台页面与操作清单.md`。
 

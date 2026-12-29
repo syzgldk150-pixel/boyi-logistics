@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -133,6 +135,8 @@ MAPPINGS = (
      "只读，按单查派费限大祥 S 站，资金操作仅人工", PREPAY),
     ("yunda", "账号登录", "图片和短信验证、初始化网点运营、报表、问题件、消息及工单会话",
      "按所选账号核实各子系统登录状态，本机页签与后台会话分开", SESSION),
+    ("yunda", "消息管理/待办事项", "登录后初始化消息子系统、检查待办页筛选控件是否已加载",
+     "仅核验会话初始化，不读取、确认或处理待办。业务监控单独查询四类来源", SESSION),
     ("yunda", "网点运营系统/运单录入", "登录辅助、客户搜索、面单库存、模板、行政区与优惠提示、手工领号",
      "当前入口为内嵌原页，定价和正式保存仅人工", ENTRY),
     ("yunda", "网点运营系统/运单录入", "解析地址、查网点、服务限制、计重与保价、一口价和非一口价试算",
@@ -437,7 +441,7 @@ REVIEW_COUNTS = {
     "ronghui": dict(entries=[59, 108, 107, 63], paths=127, labeled=38, labels=130, disabled=0,
                     direct=72, candidates=20, historical=142, ambiguous=0, unmatched=103, templates=209, template_labels=825),
     "yunda": dict(entries=[135], paths=134, labeled=35, labels=165, disabled=10,
-                  direct=0, candidates=12, historical=0, ambiguous=2, unmatched=121, templates=0, template_labels=0),
+                  direct=1, candidates=12, historical=0, ambiguous=2, unmatched=120, templates=0, template_labels=0),
     "best": dict(entries=[122], paths=122, labeled=22, labels=73, disabled=24,
                  direct=0, candidates=9, historical=0, ambiguous=0, unmatched=113, templates=0, template_labels=0),
 }
@@ -475,6 +479,80 @@ REVIEW_SAMPLES = (
     ("best", "基础服务/更改与退件/更改单查询", "查询、查看详情、附件查看", "查看详情和附件查看当时禁用，与运单修改分开"),
     ("best", "考核与异常/投诉(新)/投诉查询", "查询、分配、导出当前页", "跨域页可读到控件，分配当时禁用，未验收投诉处理"),
 )
+
+
+# This is a review of the previous gaps, never a list of executable actions.
+IMPLEMENTED = "已实现但遗漏"
+NOT_IMPLEMENTED = "尚未实现"
+PENDING = "待核实"
+REVIEW_STATES = (IMPLEMENTED, NOT_IMPLEMENTED, PENDING)
+MENU_REVIEW = Path(__file__).with_name("tms_menu_review.json")
+
+
+def _path_id(platform: str, path: tuple[str, ...]) -> str:
+    """Identify a reviewed path without publishing the per-account menu capture."""
+    raw = json.dumps([platform, path], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _menu_review(mappings: list[dict]) -> tuple[list[dict], dict]:
+    """Fail on duplicate assignments, stale implementation links and unknown statuses."""
+    data = json.loads(MENU_REVIEW.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+    if not isinstance(data, dict) or data.keys() != PLATFORMS.keys():
+        raise ValueError("复核表的平台不完整")
+    sources: dict[str, set[str]] = {}
+    for row in mappings:
+        key = _path_id(row["platform"], tuple(row["path"].split("/")))
+        sources.setdefault(key, set()).add(row["source"])
+    aliases = {_path_id(*key) for key in ALIASES}
+    groups = []
+    index = {}
+    for platform, reviews in data.items():
+        if not isinstance(reviews, list) or not reviews:
+            raise ValueError("平台缺少复核分组")
+        for review in reviews:
+            if not isinstance(review, dict) or set(review) != {"topic", "status", "finding", "source", "paths"}:
+                raise ValueError("复核字段不符")
+            paths = review["paths"]
+            status, source = review["status"], review["source"]
+            if (status not in REVIEW_STATES or not _valid_label(review["topic"]) or not _valid_label(review["finding"])
+                    or not isinstance(source, str) or not re.fullmatch(r"(?:agent|shared)/[\w/]+\.(?:py|js)", source)
+                    or not (ROOT / source).is_file() or not isinstance(paths, dict) or not paths):
+                raise ValueError("复核结论或对照代码无效")
+            detail = {k: v for k, v in review.items() if k != "paths"}
+            for key, count in paths.items():
+                if (not re.fullmatch("[0-9a-f]{64}", key) or key in index
+                        or type(count) is not int or not 1 <= count <= len(REVIEW_COUNTS[platform]["entries"])):
+                    raise ValueError("复核路径重复或入口数无效")
+                if status == IMPLEMENTED:
+                    if source not in sources.get(key, set()):
+                        raise ValueError("已实现入口缺少同路径和同来源的业务映射")
+                elif key in sources or key in aliases:
+                    raise ValueError("复核结论与当前业务映射冲突")
+                index[key] = (platform, detail, count)
+            groups.append(dict(platform=platform, **detail, entries=sum(paths.values()), paths=len(paths)))
+    return groups, index
+
+
+def _implementation_totals(groups: list[dict]) -> dict:
+    totals = {}
+    for group in groups:
+        counts = totals.setdefault(group["platform"], dict(entries=0, paths=0, **dict.fromkeys(REVIEW_STATES, 0)))
+        counts["entries"] += group["entries"]
+        counts["paths"] += group["paths"]
+        counts[group["status"]] += group["entries"]
+    return totals
+
+
+def _observed_reviews(observed: list[dict]) -> dict:
+    """Only count reviewed paths present in the supplied scopes, once per actual entry."""
+    by_path = {}
+    for row in observed:
+        if row["implementation"]:
+            group = by_path.setdefault(row["path_id"], dict(platform=row["platform"], paths=1, entries=0,
+                                                             status=row["implementation"]["status"]))
+            group["entries"] += 1
+    return _implementation_totals(list(by_path.values()))
 
 
 # Only reviewed menus and exact observed labels can point to these adapter clues.
@@ -638,13 +716,23 @@ def priority_rows(observed: list[dict]) -> list[str]:
     return output
 
 
-def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path | None = None) -> dict:
+def _verify_review_coverage(observed: list[dict], by_id: dict) -> None:
+    """Check the original cohort without applying the dated counts to partial or new captures."""
+    expected = {key: count for key, (_, _, count) in by_id.items()}
+    actual = Counter(row["path_id"] for row in observed if row["implementation"])
+    if actual != expected or any(r["match"] == "未映射路径" and not r["implementation"] for r in observed):
+        raise ValueError("复核表与实采路径或入口数不一致")
+
+
+def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path | None = None,
+                    verify_review: bool = False) -> dict:
     rows = []
     for platform, path, operations, boundary, source in MAPPINGS:
         if not (ROOT / source).is_file():
             raise ValueError("清点依据已移动或缺失")
         rows.append(dict(platform=platform, path=path, actions=operations.split("、"),
                          boundary=boundary, source=source))
+    groups, by_id = _menu_review(rows)
     routes, historical = registrations(), snapshot_pages()
     current = {(row["platform"], tuple(row["path"].split("/"))) for row in rows + routes}
     past = {(row["platform"], tuple(row["path"].split("/"))) for row in historical}
@@ -671,16 +759,23 @@ def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path |
                 match = "仅历史同路径"
             else:
                 match = "未映射路径"
+            path_id = _path_id(platform, path)
+            reviewed_platform, implementation, _ = by_id.get(path_id, (None, None, None))
+            if entry or reviewed_platform != platform:
+                implementation = None
             actions = list(dict.fromkeys(row["actions"]))
             hints = {}
             if not entry and platform == "yunda" and path in YUNDA_PRINT_PAGES:
                 hints = {label: YUNDA_PRINT_HINTS[label] for label in actions if label in YUNDA_PRINT_HINTS}
             actual.append(dict(platform=platform, scope=scope, path=list(path), entry=entry, match=match,
+                               path_id=path_id, implementation=implementation,
                                control_hints=hints, disabled=[], template_actions=[],
                                actions=actions, reviews=[review_label(path, label) for label in actions],
                                complete=row.get("complete", False),
                                captured_at=stamp.isoformat()))
     actual.sort(key=lambda item: (item["platform"], item["scope"], item["path"], item["entry"]))
+    if verify_review:
+        _verify_review_coverage(actual, by_id)
     if control_notes:
         _attach_notes(actual, control_notes)
     gaps = []
@@ -698,7 +793,9 @@ def build_inventory(evidence: list[Path] | None = None, *, control_notes: Path |
                          unmatched=sum(r["match"] == "未映射路径" for r in records),
                          absent_hints=[list(path) for path in missing]))
     return {"mappings": rows, "registered": routes, "historical": historical,
-            "reference_review": {"date": REVIEW_DATE, "counts": REVIEW_COUNTS, "samples": REVIEW_SAMPLES},
+            "reference_review": {"date": REVIEW_DATE, "counts": REVIEW_COUNTS, "samples": REVIEW_SAMPLES,
+                                 "groups": groups, "implementation_summary": _implementation_totals(groups)},
+            "implementation_summary": _observed_reviews(actual),
             "summary": _summarize(actual, gaps),
             "observed": actual, "gaps": gaps, "platforms_without_evidence": [
                 p for p in PLATFORMS if not any(r["platform"] == p for r in actual)]}
@@ -726,6 +823,47 @@ def _summarize(observed: list[dict], gaps: list[dict]) -> dict:
     return result
 
 
+def _implementation_rows(totals: dict, groups: list[dict] | None = None) -> list[str]:
+    if not totals:
+        return []
+    entries = sum(c["entries"] for c in totals.values())
+    paths = sum(c["paths"] for c in totals.values())
+    count = {s: sum(c[s] for c in totals.values()) for s in REVIEW_STATES}
+    scope = "上轮未映射的入口" if groups else "本批与复核表匹配的入口"
+    out = ["", "### 菜单入口实现复核", "",
+           f"{scope}共 {entries} 个，对应 {paths} 条不同的平台菜单路径。同一菜单在不同账号下分别计数。"
+           "复核范围包括原站适配器、插件、工作台、浏览器脚本和相关测试。通用菜单展示、控件比对、代理转发及测试样例不能证明业务功能已接入。", "",
+           "| 平台 | 入口数 | 不同路径 | 已实现但遗漏 | 尚未实现 | 待核实 |",
+           "|---|---:|---:|---:|---:|---:|"]
+    for platform, name in PLATFORMS.items():
+        if platform in totals:
+            c = totals[platform]
+            out.append(f"| {name} | {c['entries']} | {c['paths']} | {c[IMPLEMENTED]} | {c[NOT_IMPLEMENTED]} | {c[PENDING]} |")
+    out += [f"| 合计 | {entries} | {paths} | {count[IMPLEMENTED]} | {count[NOT_IMPLEMENTED]} | {count[PENDING]} |", "",
+            "- **已实现但遗漏** 指有现行代码直接使用该入口，原清单未单列。只有列明的步骤已接入。",
+            "- **尚未实现** 指当前仓库中未找到对应入口的独立实现。范围限本项目，原站本身可能已提供该功能。",
+            "- **待核实** 指有相近代码、共享接口或停用路径，仍需核实页面、字段或业务范围。", ""]
+    if groups is None:
+        out += ["明细按分类列出。未匹配本轮复核表的入口保留原有基线判断，不自动归类。"]
+        return out
+    out += ["韵达“消息管理 / 待办事项”原先只归在账号登录下。"
+            "[初始化流程](../agent/agent/tms_runtime/session_provider_base.py)进入该页并等待已读状态筛选控件加载。"
+            "[业务监控](../agent/agent/tms_runtime/monitoring_yunda.py)仍分别读取问题件、仲裁、调拨件和工单，"
+            "没有通过此入口读取或处理待办。", "",
+            "以下按相同判断依据分组，优先列出遗漏和待核实项。对照代码列用于说明已覆盖的范围。"
+            "逐账号菜单及按钮只在本机报告中展示。"]
+    for platform, name in PLATFORMS.items():
+        out += ["", f"#### {name}入口复核", "",
+                "| 业务范围 | 入口数 | 不同路径 | 分类 | 判断依据或待核事项 | 对照代码 |",
+                "|---|---:|---:|---|---|---|"]
+        selected = [g for g in groups if g["platform"] == platform]
+        for g in sorted(selected, key=lambda r: (IMPLEMENTED, PENDING, NOT_IMPLEMENTED).index(r["status"])):
+            source = g["source"]
+            out.append(f"| {g['topic']} | {g['entries']} | {g['paths']} | {g['status']} | {g['finding']} | "
+                       f"[{Path(source).name}](../{source}) |")
+    return out
+
+
 def _review_rows(review: dict) -> list[str]:
     counts = review["counts"]
     total = sum(sum(row["entries"]) for row in counts.values())
@@ -748,13 +886,14 @@ def _review_rows(review: dict) -> list[str]:
         out.append(f"| {PLATFORMS[platform]} | {entries} | {row['paths']} | {row['labeled']} | "
                    f"{row['labels']} | {row['disabled']} |")
     out += ["", "按完整菜单路径与现行代码、人工核对的别名及历史索引比较。"
-            f"同名多入口单列。{unmatched} 个入口尚未映射，逐账号分组见本机报告。"
+            f"同名多入口单列。补齐已确认的关联后，仍有 {unmatched} 个入口没有独立代码映射，分类见下表。"
             "同一菜单可出现在多个账号下，部分能力也可能通过独立接口或页内按钮实现。", "",
             "| 平台 | 代码同路径 | 候选关联 | 仅历史同路径 | 同名待核 | 未映射 |",
             "|---|---:|---:|---:|---:|---:|"]
     for platform, row in counts.items():
         out.append(f"| {PLATFORMS[platform]} | {row['direct']} | {row['candidates']} | {row['historical']} | "
                    f"{row['ambiguous']} | {row['unmatched']} |")
+    out += _implementation_rows(review["implementation_summary"], review["groups"])
     out += ["", "### 本次补齐的入口与按钮", "",
             "下表摘列需区分的菜单和操作。可见、禁用和已接入分别记录。完整账号清单仅存本机。", "",
             "| 平台 | 原站菜单 | 实见按钮摘录 | 复核结论 |", "|---|---|---|---|"]
@@ -774,16 +913,32 @@ def _review_rows(review: dict) -> list[str]:
     return out
 
 
+def _reviewed_entries(observed: list[dict]) -> list[str]:
+    output = []
+    for status in (IMPLEMENTED, PENDING, NOT_IMPLEMENTED):
+        rows = [r for r in observed if r["implementation"] and r["implementation"]["status"] == status]
+        if not rows:
+            continue
+        output += ["", f"#### {status}（{len(rows)} 个入口）", "",
+                   "| 平台和代号 | 菜单入口 | 判断依据或待核事项 | 对照代码 |", "|---|---|---|---|"]
+        for row in rows:
+            review = row["implementation"]
+            source = review["source"]
+            output.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {_title(row)} | "
+                          f"{review['finding']} | [{Path(source).name}](../{source}) |")
+    return output
+
+
 def _unmapped_rows(observed: list[dict]) -> list[str]:
     groups: dict[tuple, list[str]] = {}
     for row in observed:
-        if row["match"] == "未映射路径":
+        if row["match"] == "未映射路径" and not row["implementation"]:
             *parents, leaf = row["path"]
             group = row["platform"], row["scope"], " / ".join(parents) or "顶层菜单"
             groups.setdefault(group, []).append(f"**{leaf}**" if row["actions"] else leaf)
     if not groups:
         return []
-    output = ["", "### 尚未映射的菜单", "",
+    output = ["", "### 尚未复核的未映射菜单", "",
               "按账号和上级菜单分组。粗体为已取得可见控件的入口，可到逐页表查看按钮。"
               "各账号分别计数，未映射入口数不能当作缺失功能数。", "",
               "| 平台和代号 | 上级菜单 | 入口数 | 末级菜单 |", "|---|---|---:|---|"]
@@ -880,12 +1035,15 @@ def markdown(report: dict) -> str:
                 if row["pages_with_templates"] or row["disabled_labels"]:
                     out.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {row['disabled_labels']} | "
                                f"{row['pages_with_templates']} | {row['template_labels']} |")
+        out += _implementation_rows(report["implementation_summary"])
+        out += _reviewed_entries(report["observed"])
         out += _unmapped_rows(report["observed"])
         out += priority_rows(report["observed"])
         out += ["", "### 全部实采入口", "",
                 "下表所有标签按入口分组。可见控件不代表 MCP 获准执行。"
                 "未取得标签时保留待核。逐个控件的初审原因见同一份证据生成的 JSON 中的 reviews。", "",
-                "| 平台和代号 | 采集时间 | 入口 | 已见控件及初审 | 完整性 | 基线对照 |", "|---|---|---|---|---|---|"]
+                "| 平台和代号 | 采集时间 | 入口 | 已见控件及初审 | 按钮完整性 | 基线对照 | 实现复核 |",
+                "|---|---|---|---|---|---|---|"]
         for row in report["observed"]:
             title = _title(row)
             actions = _review_summary(row)
@@ -893,8 +1051,9 @@ def markdown(report: dict) -> str:
             match = row["match"]
             for label, target in row["control_hints"].items():
                 match += f"<br>按钮候选 · {label} → {target}"
+            finding = row["implementation"]["status"] if row["implementation"] else "—"
             out.append(f"| {PLATFORMS[row['platform']]} {row['scope']} | {row['captured_at']} | "
-                       f"{title} | {actions} | {status} | {match} |")
+                       f"{title} | {actions} | {status} | {match} | {finding} |")
         templates = [r for r in report["observed"] if r["template_actions"]]
         if templates:
             out += ["", "### 模板与可见控件对照", "",
@@ -947,10 +1106,17 @@ def markdown(report: dict) -> str:
             "对登录失败、不可见、菜单未加载、按钮权限未知等情况单独记录原因，不填空页面冒充采集成功。"
             "先查菜单、模板和按钮条件，再核实各状态下的操作、禁用原因、必填项、读写副作用和回读依据。"
             "禁止试点会写入的控件。仅在已有授权和真实业务条件下另做写入验收。", "",
+            "[实现复核表](../agent/scripts/tms_menu_review.json)保存判断依据和脱敏路径标识。"
+            "`--format json` 在 `observed` 中提供 `path_id` 和 `implementation`。按平台和完整路径匹配，"
+            "相同路径的代码结论可跨账号复用，按钮及权限仍须逐账号核对。同名编号入口不套用路径结论。"
+            "标识由平台及路径分段的紧凑 JSON 数组经 UTF-8 编码后计算 SHA-256，不包含账号或控件。"
+            "新增菜单时先核实真实调用，再登记对应标识和入口数。更新已实现项时同步维护业务映射和依据文件。", "",
             "```bash", "python3.10 agent/scripts/tms_page_inventory.py",
             "python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json --format json",
             "python3.10 agent/scripts/tms_page_inventory.py --evidence outputs/boyi_mcp/pages.json "
             "--control-notes outputs/boyi_mcp/control_notes.json --local-report", "```", "",
+            "用本次完整菜单重现复核时，可加 `--verify-review`。脚本在写报告前逐项核对复核表的路径和出现次数，"
+            "遇到缺失、多余或新增的未映射入口即停止。局部核对或新一轮采集时省略该参数。", "",
             "`--evidence` 可重复，输入 UTF-8 脱敏 JSON，默认输出 Markdown。同一账号有多个同名同路径入口时，分别用 entry 字段指定 e1、e2 等合成编号。"
             "`scope` 用合成代号，`complete` 仅表示本页按钮是否全部核实，默认 false。"
             "仅有菜单时传空按钮列表并保留 false。勿传网址、账号、客户资料、票号、原始响应或凭据。"
@@ -991,20 +1157,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="离线生成三平台菜单、操作及核实缺口清单")
     parser.add_argument("--evidence", type=Path, action="append", default=[])
     parser.add_argument("--control-notes", type=Path, help="同批次禁用标记和模板标签，仅供离线报告")
+    parser.add_argument("--verify-review", action="store_true", help="核对复核表覆盖的路径和出现次数，须导入完整批次")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument("--local-report", action="store_true", help="更新本地 Markdown 报告，需导入脱敏证据")
     args = parser.parse_args()
+    if args.verify_review and not args.evidence:
+        parser.error("复核覆盖检查须导入完整菜单")
     if args.control_notes and not args.evidence:
         parser.error("补充记录必须与同批菜单一并导入")
     if args.local_report and (not args.evidence or args.format != "markdown"):
         parser.error("本地报告需要 --evidence，格式为 markdown")
     try:
-        report = build_inventory(args.evidence, control_notes=args.control_notes)
+        report = build_inventory(args.evidence, control_notes=args.control_notes, verify_review=args.verify_review)
         if args.local_report:
             save_local_report(report)
             return
     except (OSError, ValueError, SyntaxError, TypeError, RecursionError):
-        parser.error("清点失败。请检查基线映射、证据格式、入口唯一性和补充记录是否来自同一批次。")
+        parser.error("清点失败。请检查复核表、基线映射、证据格式、入口唯一性及同批次记录是否一致。")
     if args.format == "json":
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

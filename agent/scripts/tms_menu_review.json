@@ -1,0 +1,1286 @@
+{
+  "ronghui": [
+    {
+      "topic": "中心回单查询",
+      "status": "尚未实现",
+      "finding": "寄方跟踪和派方处理已有读取，未接入中心回单的汇总和明细查询。",
+      "source": "agent/agent/tms_runtime/scripts/receipts_sync.py",
+      "paths": {
+        "484bf130d03be50b83db82b2d501296a8e826ff62c31439e931e6077db252d6f": 1
+      }
+    },
+    {
+      "topic": "代收额度",
+      "status": "尚未实现",
+      "finding": "结算明细和预付款余额查询不包含客户额度配置。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "4a8ebd9bf5366db54c8a04f9b033963f4adae481133a4fd5b172fa4f470ceb71": 2
+      }
+    },
+    {
+      "topic": "全国区域与派送区域",
+      "status": "尚未实现",
+      "finding": "报价按单个地址查目的网点和派送范围，未接入全国区域表和派送区域列表。",
+      "source": "agent/service_v2_plugins/quote_prices_v2/payload/ronghui.py",
+      "paths": {
+        "822e6b4eed526eba1a78338024be2fe10f40b4a2107457d1c1f1b3e2eeee2b61": 4,
+        "a4be4151e5017c7843d4f48b4a44c9cddaeda405847487f5437d6bd66d7ee371": 3
+      }
+    },
+    {
+      "topic": "分拨库位",
+      "status": "尚未实现",
+      "finding": "发件扫描会校验货物，未找到分拨库位的维护入口。",
+      "source": "agent/agent/tms_runtime/scripts/scan_next.py",
+      "paths": {
+        "8e8ed790a296696db874c3a606ece34d223a7e02a99a8455db70f29b88805a5f": 1
+      }
+    },
+    {
+      "topic": "员工与权限",
+      "status": "尚未实现",
+      "finding": "录单页可查员工候选，未接入员工资料管理或用户授权。",
+      "source": "agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py",
+      "paths": {
+        "aef8dbeecc861e3b8a58b1c3989cfae288f669194abf2adf9c3ccfa0e7cd983b": 4,
+        "060a5c952677f08a4682f1be1937ebac7fdbef54da63f7d2a57e701d986cefcc": 3
+      }
+    },
+    {
+      "topic": "客户资料",
+      "status": "待核实",
+      "finding": "客户页和录单代理均出现 FIND_TAB_CUSTOMER。代理只列出可缓存查询，需核对客户页实际请求及筛选范围。",
+      "source": "agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py",
+      "paths": {
+        "96ea02e0bc3daae69556c8ddc17840d9b13cee774600352e942138ce977722ab": 2
+      }
+    },
+    {
+      "topic": "寄件和收件客户",
+      "status": "尚未实现",
+      "finding": "录单候选使用带 BILL 后缀的查询，未找到原站寄件、收件客户列表的独立查询和维护。",
+      "source": "agent/agent/tms_runtime/scripts/ronghui_waybill_proxy.py",
+      "paths": {
+        "730f66b9133c3ca3a65c27079d81df855babb4ef1b3178ad9b6794641d8ca7d5": 2,
+        "9b0d4105b078d285cc0cd6d04049c9e1973e64d40d1a7551794552e4d5908802": 2
+      }
+    },
+    {
+      "topic": "网点管理",
+      "status": "待核实",
+      "finding": "代码按网点编号查详情，菜单另有网点树和管理列表。需核实共用详情接口返回的字段和账号范围。",
+      "source": "shared/manual_entry_contracts.py",
+      "paths": {
+        "7a61521a17e6be454b783b9e39faa8e3d82ea53756d9dd5bd623112bdadcad03": 4
+      }
+    },
+    {
+      "topic": "云呼通话记录",
+      "status": "尚未实现",
+      "finding": "客服监控读取工单和通知，未找到云呼通话记录查询。",
+      "source": "agent/agent/tms_runtime/monitoring_ronghui.py",
+      "paths": {
+        "a6d14d55b222ce2795988c007fd27092145e38edaea3eed02e67e4f5b4abbee7": 2
+      }
+    },
+    {
+      "topic": "工单查询",
+      "status": "待核实",
+      "finding": "普通工单页与接收方共用 FIND_TAB_WORK_ORDER。现行查询绑定接收方及责任方条件，发起方范围仍需核对。",
+      "source": "agent/agent/tms_runtime/monitoring_ronghui.py",
+      "paths": {
+        "d010070086761200035633e7579f9e2af5eaf93fd3d2a0d08d447f7e8e138927": 4
+      }
+    },
+    {
+      "topic": "客服数据修改记录",
+      "status": "尚未实现",
+      "finding": "已有工单处理记录，未找到客服数据修改历史查询。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "b312aa2ad804d3e591025f1d21751835e77e416a7edc305f530db04d857e828a": 1
+      }
+    },
+    {
+      "topic": "无头件认领确认",
+      "status": "尚未实现",
+      "finding": "问题件查询和回复未覆盖无头件认领确认。",
+      "source": "agent/agent/tms_runtime/scripts/customer_service_problem.py",
+      "paths": {
+        "82b677ddb3a4df34b3145d5d3f8f04e5956e30022694e55204cd591c14b5ea2c": 1
+      }
+    },
+    {
+      "topic": "一级网点对账编辑",
+      "status": "尚未实现",
+      "finding": "当前只读结算数据，未实现一级网点对账编辑或提交。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "404751e99a6809ce80a09aebd93dbf89fe90c3394ab416749367484592bacff2": 3
+      }
+    },
+    {
+      "topic": "平台电子面单",
+      "status": "尚未实现",
+      "finding": "现有打印和计数回读未覆盖客户审核、库存、平台取号详情或充值。",
+      "source": "agent/agent/tms_runtime/platform_waybill_print.py",
+      "paths": {
+        "7e26935f36cb798d697a975f5751f22f86e62be4e6195336f569f10d8824bb5c": 2,
+        "4559ac6f98aa2f7fab4871dbbdeddd339089e5c00d3d15bcbd5e5ed4b6259821": 2,
+        "312e5aabe4707a3114df34709503c87c59cc4240e2483254c350cb349dce64ff": 2,
+        "e265229780269e4ed926b8b36e125f4fa69f00d1d36e93bfe44d9ec4a0c339bd": 2
+      }
+    },
+    {
+      "topic": "交接班次",
+      "status": "尚未实现",
+      "finding": "打卡读取交接任务。班次页使用 FIND_TAB_SHIFT_HANDOVER，未接入班次管理。",
+      "source": "agent/agent/tms_runtime/scripts/clock_in_dual.py",
+      "paths": {
+        "adca6345dc36c5879853d9d374b65e70dc906128175758f0fb9095324bfe1221": 3
+      }
+    },
+    {
+      "topic": "分拣清单",
+      "status": "尚未实现",
+      "finding": "到件扫描记录和分拣清单使用不同查询，未找到分拣清单采集。",
+      "source": "agent/agent/tms_runtime/scripts/get_scan.py",
+      "paths": {
+        "ea938ffa3f886b374bff3466c0060e73bf4c68f0bb95cd4b91bfed33f8f11bc5": 1
+      }
+    },
+    {
+      "topic": "装卸车任务",
+      "status": "尚未实现",
+      "finding": "交接任务与装卸车任务的查询不同，未接入装卸车任务列表。",
+      "source": "agent/agent/tms_runtime/scripts/clock_in_dual.py",
+      "paths": {
+        "504035de4bc647ffe231c72eb80b7dd41d111b424cefd1e47682ed0a2089d55b": 1,
+        "341cd7d2561e038ef7ccf91de850f28d35be719bce6f2d027b7979dd65561dfd": 1
+      }
+    },
+    {
+      "topic": "卸车与发车清单",
+      "status": "尚未实现",
+      "finding": "现有收件清单未覆盖装卸车清单的查询、增减货物和打印。",
+      "source": "agent/agent/tms_runtime/scripts/get_wangdiansendlist.py",
+      "paths": {
+        "66d9965e893c741dd0a86e59c42f5ff9d750aa8783aa6f7bae073e7887e071dc": 1,
+        "7669aa716cd0a4f6e0ffe8201392ac8e2c6957441117d0af624f0a09c6ac966d": 1
+      }
+    },
+    {
+      "topic": "留仓扫描",
+      "status": "尚未实现",
+      "finding": "轨迹可以出现留仓事件，扫描提交仅接入发件，未实现留仓上传或删除。",
+      "source": "agent/agent/tms_runtime/scripts/scan_next.py",
+      "paths": {
+        "b310cac02b3c22b060857d197710cc1623640058e5f40be6df4ded18feba4b7d": 1
+      }
+    },
+    {
+      "topic": "货物库存",
+      "status": "尚未实现",
+      "finding": "单票轨迹不提供库存台账、盘点或销库。",
+      "source": "agent/agent/tms_runtime/scripts/ronghui_tms_tracking.py",
+      "paths": {
+        "7e04257161bff62af99c605343d06332b1140e737a828451cd6c68d52d91a7ca": 1
+      }
+    },
+    {
+      "topic": "网点干线费",
+      "status": "尚未实现",
+      "finding": "报价读取原站试算结果，未接入网点费率维护。",
+      "source": "agent/service_v2_plugins/quote_prices_v2/payload/ronghui.py",
+      "paths": {
+        "a35cbf43ecc18d892402ad24ab94fef876812e9a2e0c14951f8bdce73d575269": 2
+      }
+    },
+    {
+      "topic": "分拨货量",
+      "status": "尚未实现",
+      "finding": "寄件列表可按日计算吨位，未接入原站分拨货量统计和分布表。",
+      "source": "agent/plugin_core_adapters/shipment_source.py",
+      "paths": {
+        "5e71bdbf15d48d5960c6805d355c3542bfa2da34b193e28d9ca58da798cd0282": 1,
+        "cdb44fc127f326c7eaacd59d778506e440f27cb41dc7f90fa827d9a03a47c5b7": 1
+      }
+    },
+    {
+      "topic": "网点到件率",
+      "status": "尚未实现",
+      "finding": "现有到货采集未调用网点到件率报表的汇总和明细查询。",
+      "source": "agent/plugin_core_adapters/arrival.py",
+      "paths": {
+        "6c78276ed59a6fbf3aa3a65e77cb629a529cc3664889e1e82610ba0d816a570f": 3
+      }
+    },
+    {
+      "topic": "网点签收率",
+      "status": "尚未实现",
+      "finding": "现有签收查询按汇总行读取签收明细，未接入按到件或派件口径统计的网点签收率报表。",
+      "source": "agent/agent/tms_runtime/scripts/get_sign_records.py",
+      "paths": {
+        "323ec2165403c03ceb65c94ea17845ac74f278ba5d05db660330bd766884babf": 3
+      }
+    },
+    {
+      "topic": "超时罚款",
+      "status": "尚未实现",
+      "finding": "结算明细未覆盖到件和签收超时罚款专项查询。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "ac50093875be8b5858e52007ebfaf6ed46887bee960a60e123d0e09c54f5bb37": 3,
+        "0455ee398f5a4fd646f122c87f3d6d20b2be2f617297722ac9e5c1e6cda2dae4": 3
+      }
+    },
+    {
+      "topic": "开网须知",
+      "status": "尚未实现",
+      "finding": "登录及会话初始化未实现须知内容读取或确认。",
+      "source": "agent/agent/tms_runtime/session_provider_base.py",
+      "paths": {
+        "dcba4e30b20966d2abff79b205c15b8c5036c4e4c7c428fd34e9a612ebe85808": 1
+      }
+    },
+    {
+      "topic": "物料和面单发放",
+      "status": "尚未实现",
+      "finding": "打印已有主单未覆盖物料申请、发放、电子物料查询或面单配发。",
+      "source": "agent/agent/tms_runtime/platform_waybill_print.py",
+      "paths": {
+        "b369a2422af5bd3e719d0701fd1532bcae1442810ace30e927bbbfc852959434": 2,
+        "03333627d9cfe6922d1f85100523411512079021162dd530fac92652f9cdcf33": 2,
+        "62072fa2ad3a9b99e3f80a4f207468b41a85c58ae50339120559966f612d51f3": 2,
+        "91390632257750e19966f8d4be1c5de5fc8e47035f0a89bd034d2f3b208c85fa": 2,
+        "c1267cd5ef82d84962fde39c348508e4f29e8352918d288a56075a71e444a099": 2
+      }
+    },
+    {
+      "topic": "网点异常报备",
+      "status": "尚未实现",
+      "finding": "投诉和问题件处理未覆盖网点异常报备、登记记录和审核记录。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "375c8722f3ce2a02f58c281b3c53a205a3e0adfadc6c26042250f5bb63d784db": 3,
+        "827114d2e4409c4ef8b481d43bd21024c5538b88a0c28b5f9f6a6a732d5dfc53": 4,
+        "eea06377ae8a1e47f0d4d389b93db06d16699634cc5bd3b64c961937c20986b3": 2
+      }
+    },
+    {
+      "topic": "中心主面单及电子标签",
+      "status": "尚未实现",
+      "finding": "打印适配器限定网点主面单菜单。中心主面单和中心电子标签没有对应入口。",
+      "source": "agent/agent/tms_runtime/platform_waybill_print.py",
+      "paths": {
+        "1c29370c83aef915b21bb4a31024b546b034d0376cfa1bf8547c1be6684b37d8": 1,
+        "3cfe7a4938c68ff27c3f16475a81e56a646eeebafb5452f3bfa37658ae7a06f4": 1
+      }
+    },
+    {
+      "topic": "中心运单查询",
+      "status": "尚未实现",
+      "finding": "寄件查询使用 FIND_BILL_SEND，未找到中心运单列表使用的 FIND_BILL_CENTER 查询。",
+      "source": "agent/agent/tms_runtime/scripts/Send_order.py",
+      "paths": {
+        "8d22a33e010e6ef20c216a2215da6d18f0ca60e9ab83cf0382474b4f8133f4b9": 1
+      }
+    },
+    {
+      "topic": "修改申请与变更历史",
+      "status": "尚未实现",
+      "finding": "更正预览只对照当前原值，未查询网点修改申请或平台修改历史。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "6b0ea00620b5a0daf5bf1d13c601257bb5a173f968ee43fcfa7f66f00e77af83": 2,
+        "4b476044f89c0453ffc5960e99202c4533c0d2f62ef1eeae9f496f451eaa7709": 2
+      }
+    },
+    {
+      "topic": "车辆信息",
+      "status": "尚未实现",
+      "finding": "交接任务按车次打卡，未提供车辆档案查询、导入或维护。",
+      "source": "agent/agent/tms_runtime/scripts/clock_in_dual.py",
+      "paths": {
+        "8ce43a6e7887b5e189ab4ed32abf37c5b4caa389520e273d0f8680f8e037ef1d": 1
+      }
+    },
+    {
+      "topic": "中心问题件",
+      "status": "尚未实现",
+      "finding": "已有登记方和接收方查询，未接入中心列表及确认转发。",
+      "source": "agent/agent/tms_runtime/scripts/customer_service_problem.py",
+      "paths": {
+        "7f9c6d59a0507651ff3b343854022cec2a93be360735e20d5df85eb6ef9a968b": 1
+      }
+    },
+    {
+      "topic": "到付款查询结果",
+      "status": "尚未实现",
+      "finding": "可读取单票到付款或结算项目，未接入到付款专项查询。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "a83b109ad7fb9588d9c43c114d82cf5c71a0e20d6962fb44dfa8c3b39643d1d8": 1
+      }
+    }
+  ],
+  "yunda": [
+    {
+      "topic": "待办事项页初始化",
+      "status": "已实现但遗漏",
+      "finding": "登录后进入待办事项并检查已读状态筛选框。未读取待办列表，业务监控另查问题件、仲裁、调拨件和工单。",
+      "source": "agent/agent/tms_runtime/session_provider_base.py",
+      "paths": {
+        "cfef252827906688d164dd592f40741938a5c72fb0d48e698660e1796d1e2da7": 1
+      }
+    },
+    {
+      "topic": "个人中心与我的应用",
+      "status": "尚未实现",
+      "finding": "登录流程通过指定入口打开快运工单系统，未实现个人资料或应用列表管理。",
+      "source": "agent/agent/tms_runtime/session_provider_base.py",
+      "paths": {
+        "91602ac94567d802b3ababb4752cff74316867efd6d526a4300d0155e9fd726d": 1,
+        "60e48f224e2bc2037309698b5073febc13e6f9ed7b8a4cf2cf44f9321433f98a": 1
+      }
+    },
+    {
+      "topic": "商家客户与单号",
+      "status": "尚未实现",
+      "finding": "网点寄件采集未接入商家大客户列表、客户单号发放或客户运单列表。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_send_waybills.py",
+      "paths": {
+        "84a44b980b01a4be3b71de2826854029b127b1ca8f7d0234eb23a57c9f827990": 1,
+        "2c49329005189cf3ff5d2881558831ae4b09bfcbd42003044f5e6698d8c8a4a5": 1,
+        "ef79b6ab5110e80a052ecbc83552becb420e37b2adeeda22b7c5debfbdaafdaf": 1
+      }
+    },
+    {
+      "topic": "商家业务与余量报表",
+      "status": "尚未实现",
+      "finding": "现行报表适配器只读网点派件量预测主单表，未接入商家业务量、余量和时效报表。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py",
+      "paths": {
+        "9fed59a95cf2d06ef2efceca39c308a0780f1b070d114f032ae69443b6e1f7ab": 1,
+        "288ec4b6876d849be37ca4a05db7aa709fa58f6ac394e9cdbe42fde801dbe887": 1,
+        "aea025cc97533ab3e8902cf86924998b7e5ded62e88aa74944cd1c0a9ec56e19": 1,
+        "44c59e75b9920260fa2dcee858fc30966444386c2f2435a66656fd2a557d8a95": 1
+      }
+    },
+    {
+      "topic": "第三方电子面单",
+      "status": "尚未实现",
+      "finding": "现有网点运单录入不包含第三方商家审核、余量和订单管理。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_entry.py",
+      "paths": {
+        "431d446333cb69a11cd650375bfc0e8ea5d81de27b74240a5e0ee052cfb9a0bf": 1,
+        "d5433076cdf0ffbbd73cc23b426fd4750440dcc653902a97b7dc3068d83bde1d": 1,
+        "b4ff501d711c2f66aedd2a950171f281efe25e06eb853d7f90e38e7a1a7a66e0": 1,
+        "52b36a44acb069603fb1c63cbbe5f1591a504f6a431742fe86c93aa644bc57aa": 1
+      }
+    },
+    {
+      "topic": "网点付款二维码",
+      "status": "尚未实现",
+      "finding": "预付款接口仅查账，未实现商家收款码生成或维护。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "3a34150ed3d45ab27d1f7389575f95819a94255561df1d124d41ac5af2bc0706": 1
+      }
+    },
+    {
+      "topic": "地图与业务员分区",
+      "status": "尚未实现",
+      "finding": "单票地址解析和网点匹配未接入地图检索或业务员区域绘制。",
+      "source": "agent/service_v2_plugins/quote_prices_v2/payload/yunda.py",
+      "paths": {
+        "25ec1d88d629e7ab3b6d349a4e391f329c6aa1fee22893a58b0d1dc7475bb52f": 1,
+        "c69dcf41ecc668c3a15e3dc5af946933e88c0b16eee3ed6a366396e52e7c2bb6": 1
+      }
+    },
+    {
+      "topic": "入仓资料",
+      "status": "尚未实现",
+      "finding": "未发现独立仓库资料查询，不能由录入页支持入仓相关字段推断。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_entry.py",
+      "paths": {
+        "9d091ade60c5df224cc1876bc02ea5034bf447e71f93a58536a03e7b4cb6c930": 1
+      }
+    },
+    {
+      "topic": "到付代收配置",
+      "status": "尚未实现",
+      "finding": "可查单票到付与代收信息，未实现基础数据中的代收配置。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py",
+      "paths": {
+        "0b8fdf790f4946e1b5a15ab3636b889fbd28658621e1b8f697c424003fb08331": 1
+      }
+    },
+    {
+      "topic": "员工和客户管理",
+      "status": "尚未实现",
+      "finding": "转业务员和录单时的候选查询不包含档案维护。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "7fcacabbe6461456f5c988232deaa0ff4e2f826d85cb480189bac82823d25c7c": 1,
+        "9be2e9fe907e713964bd7148c13707a44fc902c0a9a8038de4a15f899b63acaa": 1
+      }
+    },
+    {
+      "topic": "导出服务",
+      "status": "尚未实现",
+      "finding": "待办事项和导出服务不能互相代替。未发现导出任务中心的查询或下载流程。",
+      "source": "agent/agent/tms_runtime/session_provider_base.py",
+      "paths": {
+        "ccb9804d5fb9aa38e7c0400996272c26386509496360a04b6b79c779c5f9aa66": 1
+      }
+    },
+    {
+      "topic": "批量网点匹配与试算",
+      "status": "尚未实现",
+      "finding": "已有按地址试算。未接入批量页的文件上传、成批匹配或结果导出。",
+      "source": "agent/service_v2_plugins/quote_prices_v2/payload/yunda.py",
+      "paths": {
+        "ffe6272eaad84a974f2f5b99e604ca614747930eaaad98df8a344022457d2182": 1,
+        "391cacaf30362aee08583cda1906d0867b54613c7511e3abc2a054f3fc7b0f04": 1
+      }
+    },
+    {
+      "topic": "站点管理与网点基础配置",
+      "status": "尚未实现",
+      "finding": "网点候选查询不包含站点维护或配置写入。",
+      "source": "agent/agent/boyi_mcp/site_lookup.py",
+      "paths": {
+        "dc663a2153f2ef30ab1cdc5504c94f5494a15e19708b8830296584ddeaca6776": 1,
+        "6d6f056a02b0c81a7c4010796a268986f163b9e94ff1dcdf959e9e8ee4c13e4e": 1
+      }
+    },
+    {
+      "topic": "网点查询",
+      "status": "待核实",
+      "finding": "现有网点搜索从调拨件页面取候选。需核对网点查询页的特殊范围和乡镇派送字段能否由同一来源取得。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "0522c02b609bdf0caae9e10cbc7931e5a800188df298405b77bcac70aabf76bb": 1
+      }
+    },
+    {
+      "topic": "仲裁初次申报与网点申诉",
+      "status": "尚未实现",
+      "finding": "处理代码基于已存在的仲裁单继续申报。独立初次申报和网点申诉走其他入口，未接入。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "0fcb44fd193e43ca8ef3b2d12fbaeb2382e182188446bca6c96831ce7cb519a5": 1,
+        "b89da4fea52922885465308a41fc249bda592658c6a4e3d60baf87158cd52f23": 1
+      }
+    },
+    {
+      "topic": "客服待办弹窗与报备报表",
+      "status": "尚未实现",
+      "finding": "监控读取四类业务来源，未读取客服报表的弹窗或网点报备表。",
+      "source": "agent/agent/tms_runtime/monitoring_yunda.py",
+      "paths": {
+        "465b8a3beca61685e40a832ee7c6cd3729d9a0d6e2ef9cc07c9e9f389a4e30df": 1,
+        "42c4ea83b7bbfdaa9b424372d5f78e3fb9ad7715847b098161d86e7e99b3c575": 1
+      }
+    },
+    {
+      "topic": "差错查询、申报和申诉",
+      "status": "尚未实现",
+      "finding": "差错和仲裁有不同路由。仲裁查询页的继续申报不能用于差错单。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "0b1ab713d33a52af998f5b91bdf851bc8fab1b37e1a838287c8ff5d8e5353816": 1,
+        "6dc58e2754f9eff183d1d1f8d2fba9dc03874657df2079978d2595196c35a41d": 1,
+        "86107d934f114ee0ef847d1978cbe43afe98abe0407f8d626c02d155e64345f4": 1
+      }
+    },
+    {
+      "topic": "指定仲裁留言",
+      "status": "待核实",
+      "finding": "已有按仲裁单号读取和提交留言。指定留言查询属于另一子系统，需核实留言标识和范围。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "12a53669836fc7eb3b9814c89c31e786551401117d14412c29349da3e3ffe59b": 1
+      }
+    },
+    {
+      "topic": "差错留言与通用留言",
+      "status": "尚未实现",
+      "finding": "单票仲裁留言接口不覆盖差错留言检索或指定留言收件箱。",
+      "source": "agent/agent/tms_runtime/scripts/original_page_processing.py",
+      "paths": {
+        "875e734acc03e2611e34ebdcff53da279140be225db1c60dc8680ff71d023213": 1,
+        "4fb38e3ebcc555594b4c50c16d9a5daa040b955e0104566c2bc1ca01d1047fe9": 1
+      }
+    },
+    {
+      "topic": "无头件登记与认领",
+      "status": "尚未实现",
+      "finding": "问题件发布、查询和回复均未接入无头件待登记、登记和认领。",
+      "source": "agent/agent/tms_runtime/scripts/customer_service_problem.py",
+      "paths": {
+        "71161c7393b50d167ddda2b9b34c2455d1ada6d7440e240e47222057ba088b99": 1,
+        "fa7ffbe11249c96f8322d907df49bc3653292c2146c5a0c5dd63b5040363e51a": 1,
+        "7fe4e4dc6c5d700840fd575982fa012b84038c2bdcf3ee97ce40b2940501db21": 1
+      }
+    },
+    {
+      "topic": "待办平台与流程审批",
+      "status": "尚未实现",
+      "finding": "业务待办监控未接入流程发起、审批或网点人员及资料维护。",
+      "source": "agent/agent/tms_runtime/monitoring_yunda.py",
+      "paths": {
+        "37842d6030ebeb4cfbae792d9fdce70bfac6c581e061addf200dfdd2f3d16f72": 1,
+        "5ed01b86db2a4e403eb9b4df6fcf1583885ee2eecc72be025aad0c4569a86a9a": 1,
+        "bd84832cf736940fc91d19746b2d336a3926fae10ea4f5939061ea934d335609": 1,
+        "5b96be36b5e548bd901582ce864c7750c5af141227c2723a5b96a0ce37775a0c": 1
+      }
+    },
+    {
+      "topic": "入仓件寄派报表",
+      "status": "尚未实现",
+      "finding": "入仓件报表有独立寄件和派件路径，现有寄件数据源只有普通寄件和寄件填仓。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_send_waybills.py",
+      "paths": {
+        "90cfdbf28fb04ca889914bc66c504c640b69c4c20374814a995c78c57955a091": 1,
+        "69981a52cf1ccc11c4da72482253608997536989d8305e41d9ddd5d738179ca8": 1
+      }
+    },
+    {
+      "topic": "应到应派报表",
+      "status": "尚未实现",
+      "finding": "派件量预测主单表不覆盖应到应派报表及其签收运单打印。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py",
+      "paths": {
+        "d6b596f405775cf0cd19b6e13f2dbf1caeda6d26532721a5c4c4375007366c76": 1
+      }
+    },
+    {
+      "topic": "扫描记录与签收统计",
+      "status": "尚未实现",
+      "finding": "单票轨迹可含收件和签收事件，未接入收件表、签收表、扫描报表及签收统计。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py",
+      "paths": {
+        "e5e0985580a3e445c376cb1c9344bf37a7ca7134de7f173fb3226d8fc0f93e7a": 1,
+        "b18a4e2dafde6ded031027564235080d8ddc1a7a4a7a9f52ef0ce3b9c659b9af": 1,
+        "793f531bd4da7112eb97413e4cfab36b6ff07c7967b53520cc2bd54c775fe179": 1,
+        "6c4782f297ff40cd88697a2f6283a1dd1dd6e8e6f90c779224d55dddb6c45c0b": 1
+      }
+    },
+    {
+      "topic": "标签及签收打印监控",
+      "status": "尚未实现",
+      "finding": "生成面单和登记打印日志不提供监控报表或明细导出。",
+      "source": "agent/agent/tms_runtime/platform_waybill_print.py",
+      "paths": {
+        "20ef9d6cde4a5ca9d51c604101d05c4a708eb8f26ad5a42c3f215b6d224dddf9": 1,
+        "a9d0aa6da056fb7f87c7ce7eb7e7ac227b89cb08b7c1b0f1d1f0397a647020cc": 1
+      }
+    },
+    {
+      "topic": "派件量预测子单表",
+      "status": "尚未实现",
+      "finding": "当前报表路径固定为预测主单表，仅有主单行上的扫描件数。未接入子单明细报表。",
+      "source": "agent/agent/tms_runtime/yunda_report.py",
+      "paths": {
+        "d4f37c98aad099a780b9c2f5e246372927720983963bdc81e99b7cedd9491da8": 1
+      }
+    },
+    {
+      "topic": "用户和角色管理",
+      "status": "尚未实现",
+      "finding": "会话核验未包含原站用户、角色和权限维护。",
+      "source": "agent/agent/tms_runtime/session_provider_base.py",
+      "paths": {
+        "852afc5308ccffbe273e51774a93b7db42ebd9cf48952c041853f3a137acfb4d": 1,
+        "d6684b3b6fe26ba9c12ed266001daa60d351e648fc2245da6981809290cd939a": 1
+      }
+    },
+    {
+      "topic": "代收货款业务",
+      "status": "尚未实现",
+      "finding": "读取单票代收信息未覆盖到件提醒、应收应付、扣款和代收货款签收管理。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py",
+      "paths": {
+        "4299fb795021e6455f6070a3b59c81f4fb893cb10f84b01ff2068d03b6253888": 1,
+        "2a7c41681c7f28294245f0060d37bb68423f71cdc1a2a6c058e869e9b930b19f": 1,
+        "f35af980247bef088768bba4cb25f8c4eaa4f253f54b162e06f0590e767fd3d3": 1,
+        "4aea497094de6ce982cb1e61b6d2a398a30e5bf898c52e6c5937a5ad9ebff4b8": 1,
+        "ce0d1af4a3c8b1d74696c37c6ea38a9c6f7b463be60ad7c16166fcd33641590d": 1
+      }
+    },
+    {
+      "topic": "对账和经营报表",
+      "status": "尚未实现",
+      "finding": "预付款交易及分部余额适配器未接入寄派账单、乡镇签收、二级对账、成本收入、返利及营销报表。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "3cf9ad869c9108bb0994445ece7d5d08806f881f82a7aadf67695ecbfff67e5e": 1,
+        "72e6eca8aafa44e314196be12a1d5810dfea0f7c9938183f4fc25d143d4c845c": 1,
+        "91317fc90ac7bda108ba103015f009d61a1aa8b68877c58afe1d3d1775c07a7b": 1,
+        "788a7e6210f98489632b4bf10e8b0f85d7e02ea5f262598ee85d1fbc5adb5c33": 1,
+        "0477e0e5dc5465f02d485ef591cacc42fbaf2c16bb9d78fa8d97303a9f654ebd": 1,
+        "cf2ad1407a05b68adf55b52cb7fc00ff1941ef42c105b289bb41fc4a17e0f907": 1,
+        "86d87b82b66933be1d4375fb166269495db074db6ca33f4e56140516bbc46ce7": 1,
+        "ebfe2824251ab9de8db0499f21db5c6980b6d48ba437291a10ee0fb83ba246f9": 1
+      }
+    },
+    {
+      "topic": "单号交易汇总与一级明细",
+      "status": "待核实",
+      "finding": "当前菜单模板与已接入的交易汇总和明细页签不同。需比对单号层级、账套和下钻字段。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "887a838cc85cd34c4b8dff237c5dcbb5ff3c0cc3036fa9a3261bf513f33ebaf5": 1,
+        "b0a23a50a2f12b0fb4474c8f876db806df390159c48c17d67aae8a7d89fa8fa7": 1
+      }
+    },
+    {
+      "topic": "网点发票",
+      "status": "尚未实现",
+      "finding": "未接入发票申请、派费发票登记或保证金管理。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "8886e39bd787277d6489e43335900cc3da0ddfeeb2473ee6f48433e5bf52e09f": 1,
+        "903374da304af073cf44e553466496b96ae02da36737dd514d31b9c7686d977d": 1,
+        "4675014c9082a380ed55cdb54433c46541460742745651f718ec11e6d8e7d98e": 1
+      }
+    },
+    {
+      "topic": "充值、提现和银行卡",
+      "status": "尚未实现",
+      "finding": "现有查账接口未接入充值记录、手工或自动充值、提现和银行卡操作。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "99fe2ef92ae89d422b84e34872fe6ee6498ee26756a2e8eb9cda3c52aea3a22f": 1,
+        "d36a164b4158b65411750d7a31b08bfdf50ac345a4c2ee1c2b93b31e26b3d7f3": 1,
+        "8320150ad5df4a0c5f793890a4e37620af92604c4ac7f38d13c0680754493881": 1,
+        "d996d13d3d7f25ae479c99cf9e92a4c72f1f46d3c95fbe6deda91b89454b38ea": 1,
+        "479dd8dabcbfb97df18adfccc33b323b0459d13efe4badb10bc6d536eaa4b32d": 1
+      }
+    },
+    {
+      "topic": "账户钱包余额",
+      "status": "待核实",
+      "finding": "钱包菜单未匹配分部余额模板 account_amount_fb。需确认账户层级和余额口径，不得套用二级网点余额。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "fab171e3b5a17691872276512782f9e1f8df1f9075bd048e3309af32d0905900": 1
+      }
+    },
+    {
+      "topic": "费用、分部调账与定价",
+      "status": "尚未实现",
+      "finding": "预付款查询未覆盖费用申请、确认、一次性或周期调账、分部定价、货量指标和考核。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "dc7d4dbaed515eef44a7a071f86be1c9e0c7990908b5af197c109f364cfd49a3": 1,
+        "1e2233cff64fffa1fa7b2c348867930ae63b28794cb8dd64c1e04c48a90c68e3": 1,
+        "3fa4c757bb98a78937b8bf7e8ce2307cea65140d15231d4502daa8abb0d76f4d": 1,
+        "0d4fd054e88d1772886af3efb585a3eeebcf4ad79d753c15d87a589292b9c6ac": 1,
+        "fbcb1317a80c0c4e1e726e43ccae6bfb5b81084babf821856a4b32269fa8693f": 1,
+        "4ea495ae2da893d30855dffac4627f739bdaf040bcd3461dceafef7df38d6f78": 1,
+        "d30eaf5c174c05c2d5eedeaf604bc42f5322409a2cba18d526359f43f692dfdd": 1
+      }
+    },
+    {
+      "topic": "发件扫描",
+      "status": "尚未实现",
+      "finding": "工作台提交只支持指定融辉发件扫描，未实现韵达发件扫描登记。",
+      "source": "agent/agent/boyi_mcp/dispatch_scan.py",
+      "paths": {
+        "9ae055bb7674f52c70eb71eda2dd312f5574fe7b444a77d7b4fd2705a665969b": 1
+      }
+    },
+    {
+      "topic": "国补件运单",
+      "status": "尚未实现",
+      "finding": "寄件清单未覆盖国补件专用运单管理页面。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_send_waybills.py",
+      "paths": {
+        "ed68f13f852e22747a2bf5059cd8ae5f8808144c4e0d5ceb1995b498305a4706": 1
+      }
+    },
+    {
+      "topic": "惠填仓开单",
+      "status": "尚未实现",
+      "finding": "已接入寄件填仓列表查询，惠填仓新建运单另有页面，未接入。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_send_waybills.py",
+      "paths": {
+        "a90c42da3eb0c6c987e1b7d15d25f3ded7946bab392e1a1f713866df42cfa075": 1
+      }
+    },
+    {
+      "topic": "订单、补录与转单",
+      "status": "尚未实现",
+      "finding": "普通运单录入未接入订单列表、电子面单补录、一键录单、订单转换及超时订单查询。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_entry.py",
+      "paths": {
+        "0ebe022e4cf5392bd47bb9982c4ece0f6cb8b5bd81c8f786f51e7d9c861d126f": 1,
+        "3e4cbb38bab69197360fc1f13c3559976c73da496c72da374fa7cf39cc0a4110": 1,
+        "077c0add55d9044d3b2b245151602867c36647c83df1aedbb8a11f5375271913": 1,
+        "6aa7bd8ec5eacf774eca568acb6c751efe4cecdeac2d385aff0eec6def609382": 1,
+        "2410d27a1765043a0122b3a98163b5deb39d1893265e0fe5b1372de1e5673b52": 1,
+        "dc6e87fc8749c2ee40d434ccd76e9a68fe9f20c900ed875c8d773e06468c2a0d": 1
+      }
+    },
+    {
+      "topic": "调拨件发布与报表",
+      "status": "尚未实现",
+      "finding": "网点确认和待接单查询不含调拨件发起、预罚款或异常申报报表。",
+      "source": "agent/agent/tms_runtime/monitoring_yunda.py",
+      "paths": {
+        "95e4eb2c5c22c735c1fe1c8f8cba1d15971eb1e5cc7fe9a7559d6bdce3a5af8c": 1,
+        "2fb522c4f79c4be028ed2f9f7f13dba7e91bbe96805e3f7886bda79ac791e6fe": 1,
+        "0a9d4f30ee659ba4d91c3e0f38af13379147efc68bf31e24fe3b175e00ebdf37": 1
+      }
+    },
+    {
+      "topic": "运单号发放",
+      "status": "尚未实现",
+      "finding": "录入页校验单号未覆盖号段或单号发放管理。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_entry.py",
+      "paths": {
+        "c4f5fb61b6e4b47a403be72429e24d202d9fcffc569d8135dd89e96ad36cc7be": 1
+      }
+    },
+    {
+      "topic": "批量开单查询",
+      "status": "待核实",
+      "finding": "代理测试包含批量页链接改写，子单打印另有适配器。需核实批量页按钮是否实际连到该打印入口。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_proxy.py",
+      "paths": {
+        "5175e6701434490714e88457a0a980bc0aa422a8e0377a757527f07281401fef": 1
+      }
+    },
+    {
+      "topic": "派件运单管理",
+      "status": "待核实",
+      "finding": "回单同步保留派件运单路径，但已排除韵达派方。需核实该列表的字段和用途，不能据此认定已接通派件回单。",
+      "source": "agent/agent/tms_runtime/scripts/receipts_sync.py",
+      "paths": {
+        "61394b634b59d9661ee6309d69eb6f429ed52dcc9b5d7d8bffb2705ce2e434cc": 1
+      }
+    },
+    {
+      "topic": "签收单打印",
+      "status": "尚未实现",
+      "finding": "主单、子单、三联单和回单标签适配器未包含独立签收单打印。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_entry.py",
+      "paths": {
+        "bf1c540a667e5314fb8f1c891721b1e51f3b8e5e24a60cef3e5c5b779e96e587": 1
+      }
+    },
+    {
+      "topic": "运单调整与返货",
+      "status": "尚未实现",
+      "finding": "寄件单定位及更正预览未接入调整审批、驳回或返货申请。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "fe714803371d586c5a949b6e3a669da3b3029d60f63fbfcaaf3ac4ad6077649b": 1,
+        "e8acf1354021a1d7e158e4de38d1cbf577587d6716837e41efc813a5a02533be": 1
+      }
+    },
+    {
+      "topic": "进出站交接与差异",
+      "status": "尚未实现",
+      "finding": "轨迹记录不覆盖交接单制作、管理、进站查询或差异确认。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_waybill_tracking.py",
+      "paths": {
+        "34de651430b48f911b4933bc847c3a94a4de398974e69a3bd6bb56b550431233": 1,
+        "b97f240ab3d5bd110cc82bedd04ff6ffc056618c78c867e1f7d78d0ac7429147": 1,
+        "533b2b77d6ee5daaf31fa5607dc57e5a6bfa88fd42425b35268ae685307451ad": 1,
+        "c41128798266e4028675cbac80786764d76f7ab06bd2223ff3b9ff5dab99e358": 1,
+        "387835f78d35ed1ed4254a8a5bb818dbc82fe5decb041e1801c6584a12af1944": 1
+      }
+    },
+    {
+      "topic": "运单库存",
+      "status": "尚未实现",
+      "finding": "普通寄件清单未覆盖网点库存、库存调整及审批查询。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_send_waybills.py",
+      "paths": {
+        "26ad5b4bc8c5b6c569c864527115192f16b5698ecf96a225113af3d0320a5870": 1,
+        "0ad47394b8f00851a0647c1cc06e2952582c451268da8c3c24ca4e1a8a989cc1": 1,
+        "71464a31c7552036a0205f61ee0f236ab0b33ae4126db55785fb663b0850e183": 1
+      }
+    },
+    {
+      "topic": "网点交取件与车牌",
+      "status": "尚未实现",
+      "finding": "网点派件量预测未覆盖交取件记录、汇总、维护及车牌档案。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py",
+      "paths": {
+        "572c96c4f2f5cd78b2c74877371cd8dcb677a15f45590fc75d3836e9a3e3e18a": 1,
+        "6236eb75eaa7dd5f9a60085345fd061dd42d15bcc6661ecf7d89deb8829f0888": 1,
+        "c37f78ac943ba3b1cc15b7d71fe96c78106e108e68d3bab3f7d1daee20f4aa50": 1,
+        "faadd335507b3f43320024da16199524fd1b9ec2f06a030eca009cf3881bfe1f": 1,
+        "6534481c1f1661315dff9e8e9c05a1b47b614faddf25b432fe84b3f91e98b205": 1,
+        "8235da40b1f0e988d3705d52ba2298572cb7bad23ad247e2cc23e25d25b479bf": 1
+      }
+    },
+    {
+      "topic": "路由查询",
+      "status": "尚未实现",
+      "finding": "已有预测主单的路由字段，未接入独立路由检索。",
+      "source": "agent/agent/tms_runtime/scripts/yunda_dispatch_forecast.py",
+      "paths": {
+        "c908f499965cc212d67339ab2f7193ec1eba42b3dac49ec14526c66b71156ec6": 1
+      }
+    },
+    {
+      "topic": "首页",
+      "status": "待核实",
+      "finding": "程序从客户端入口打开工单应用。需核对首页菜单与应用启动页的对应关系，未发现首页业务数据采集。",
+      "source": "agent/agent/tms_runtime/session_provider_base.py",
+      "paths": {
+        "ebee19d4f8f16da74e400143a1ac9506a782578e94966827a06215d9b1acaaf4": 1
+      }
+    }
+  ],
+  "best": [
+    {
+      "topic": "京东电子面单充值",
+      "status": "尚未实现",
+      "finding": "百世登录与菜单校验不包含京东电子面单充值。",
+      "source": "agent/agent/tms_runtime/session_best_adapter.py",
+      "paths": {
+        "1ea61bf3907374b5de05a2d375c2a89876d021a54b50f55f37eb0570b8a9b181": 1
+      }
+    },
+    {
+      "topic": "仓线展示与维护",
+      "status": "尚未实现",
+      "finding": "开单草稿可核对仓线计划字段，未接入独立仓线展示或维护。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "31fc1c6925897643b2d08debd367cb5b89ed72c30c0ebe3f5f304e6fb07afe8d": 1,
+        "d6ba7825ee3c465e37522b4e7732c68fb52e799733ea194a175d8e80a9f5877a": 1
+      }
+    },
+    {
+      "topic": "信息采集与周边代派",
+      "status": "尚未实现",
+      "finding": "已有按单定位和状态读取，未实现信息采集管理或周边代派分配。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "d31bda09b5e248972cdf6bc89a820fc2a955759b77af0f44fb62248334657406": 1,
+        "5b600753627fc52166fe490e34ca2951affcffdf263c203a5b0803268110b8c5": 1
+      }
+    },
+    {
+      "topic": "商家查询与维护",
+      "status": "尚未实现",
+      "finding": "运单预填未接入百世商家查询、商家维护或平台客户管理。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "7973c921cf563cf2f3205dbf8883491a74c89ddd04bb09f266f44948098e8c6a": 1,
+        "f883441c42c4ff47bdece2d01f632005a7a00c45f840d24b5340b2f4e04063b7": 1,
+        "4ca979d565b68473c6e7e2def5212288ccfbfdd3e3ed90a282e270d1f0815b4e": 1
+      }
+    },
+    {
+      "topic": "提货和等通知送货",
+      "status": "尚未实现",
+      "finding": "现有接单处理限融辉和韵达，未接入百世提货或通知送货。",
+      "source": "agent/agent/boyi_mcp/service_pickup.py",
+      "paths": {
+        "723466f64ecae008148aa0ecb06408131823d558df711d805b40e677cf7d3c4a": 1,
+        "c14a2ed427785c0ac05dac51aac359f161df6376a72e2b44e69ce42fff8fd697": 1
+      }
+    },
+    {
+      "topic": "橙必达线路",
+      "status": "尚未实现",
+      "finding": "产品可见性和报价不提供橙必达线路展示。",
+      "source": "agent/service_v2_plugins/quote_prices_v2/payload/best.py",
+      "paths": {
+        "6b3b9c8e6cc01d23b1d7ac94c14f344837f94d8430d5a92e5cffbb4201cc6c21": 1
+      }
+    },
+    {
+      "topic": "外部订单与菜鸟订单",
+      "status": "尚未实现",
+      "finding": "已开运单的寄件清单查询未覆盖外部订单、订单管理和菜鸟自联订单。",
+      "source": "agent/agent/tms_runtime/scripts/best_send_waybills.py",
+      "paths": {
+        "20ed47577dc26828aecc60b7f8c34a31e02e6de059d743f7b9e55cb93e91ed65": 1,
+        "70672923200d58c559aa61c7126843a0a35641115cab7b8a8929aaaa1432861b": 1,
+        "7975201b4e5077fd883be46bb64f9760251d09f86fca6c58d2191c5ca0dfaf8f": 1
+      }
+    },
+    {
+      "topic": "满帮专线",
+      "status": "尚未实现",
+      "finding": "V5 普通录单草稿未接入满帮专线下单和专线订单管理。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "3587b93404c83eb331968f571cfbe2c5d0f74a54c06f6968355abce098afd82b": 1,
+        "044148403de535934fa8d6b00893b7e73302c6af7eb98fd7c1240ee6aee47568": 1
+      }
+    },
+    {
+      "topic": "发件、到件、滞留与派件扫描",
+      "status": "尚未实现",
+      "finding": "扫描综合查询只核对可见明细，未实现四类扫描登记。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "5a9aaadfb055bb0a79ce84c666dc6c5a47d7e7fc0b1e8668c2788af86ca41583": 1,
+        "5d0ea5d46efb53d80c6bb6e2a8eb44d56c91397f0dc6b3ea48ae1d8a7795dc0a": 1,
+        "8070bc801c83d067b07bdd14f3b97cacd581d421b41072866ddd2a8c84b3f5ef": 1,
+        "3fe67e54bddcc80cef14211988ed15d76f45f8278a7d4aed3d073478f81705b5": 1
+      }
+    },
+    {
+      "topic": "整车和拼车业务",
+      "status": "尚未实现",
+      "finding": "按正式主单核对寄件资料不包含整车开单、处理、订单查询、订单打印或拼车。",
+      "source": "agent/agent/boyi_mcp/best_order.py",
+      "paths": {
+        "f4712eaf5b43f8ee2560271b4542cbb78691092a8ab8c1208f85732714d49da0": 1,
+        "9d74736f8f472d61e54d580110a42b6c827ff7d6d92175f64af97a09b6e2682d": 1,
+        "b93ab8313fa00dede11aa2689d54672736cb76886e8659f416342bab8c2f7d4f": 1,
+        "0741d905f862a9ffd0067919e694a45616ead1c4140b36ce68b85deb62e3dc1c": 1
+      }
+    },
+    {
+      "topic": "代收货款订单",
+      "status": "尚未实现",
+      "finding": "运单跟踪可读到付信息，未接入代收货款订单管理。",
+      "source": "agent/agent/tms_runtime/scripts/best_waybill_tracking.py",
+      "paths": {
+        "74af0fd1e7839a5ee844300e5ebd54c3a0c6128f95e7f78a833520e61ed1f0ee": 1
+      }
+    },
+    {
+      "topic": "全链路时效",
+      "status": "尚未实现",
+      "finding": "单票轨迹未覆盖全链路汇总看板。",
+      "source": "agent/agent/tms_runtime/scripts/best_waybill_tracking.py",
+      "paths": {
+        "5f061c9941bbb244ba3ebc0c070ab3307329dbf9b5625a78b335652c05f0bb88": 1
+      }
+    },
+    {
+      "topic": "客服跟单新旧入口",
+      "status": "尚未实现",
+      "finding": "本公司问题件可定位单票，未接入新旧客服跟单页面。",
+      "source": "agent/agent/boyi_mcp/service_desk.py",
+      "paths": {
+        "ac5e3aef8855bacf8bbebc795845b345a1985a3aebc750ce0aa5429653c88897": 1,
+        "998d47d9e6bfb7eda1d77cf28167e905c06d6ccf0037e97f687dc3bfe175e16e": 1
+      }
+    },
+    {
+      "topic": "综合查询",
+      "status": "待核实",
+      "finding": "实见打印寄件清单和批量预览主单。现有寄件查询来源为开单列表，需核实综合查询的取数及打印范围。",
+      "source": "agent/agent/tms_runtime/scripts/best_send_waybills.py",
+      "paths": {
+        "07c35b6697b2f6653c79e7f1adfea3ae08865ef88241a4492d93d654490c2d31": 1
+      }
+    },
+    {
+      "topic": "更改单受理与查询",
+      "status": "尚未实现",
+      "finding": "原页改单只填运单号和核对可见资料，未接入更改单受理、查询及附件查看。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "e81a8a0f1b03123208b9da59463e742b83a807213987a590289782d10bec5951": 1,
+        "f20ba4c90de9a956f1c2953b8a4bdf22ee9a769d6a2efdc01c328fc6a2998e98": 1
+      }
+    },
+    {
+      "topic": "退件全流程",
+      "status": "尚未实现",
+      "finding": "普通录单预填和签收核对未覆盖退件发起、退件开单、退件签收或管理。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "1f02ba1efbeb307e558b7846f4f0bc88f7a330e9ec3738363611dd20ffb7d7f7": 1,
+        "e0c5174321c30744a0d3069c70f21f64658a72da1ede1c4e198f19449238a1b1": 1,
+        "3c8dbe81e94572b859e6929634121bc8c1fd66359656646f6260e1db09a81bfc": 1,
+        "29afdcae116ec499086270b81cc53c916a97380dddf30c1e289bbe336d067f99": 1
+      }
+    },
+    {
+      "topic": "到件和接件预报",
+      "status": "尚未实现",
+      "finding": "单票到件事件未覆盖实时到货、到件预报或次日接件预报。",
+      "source": "agent/agent/tms_runtime/scripts/best_waybill_tracking.py",
+      "paths": {
+        "c4b7d078838d86604a75953a5ced68a4d2bdb3b7dcb840eb40dd59cad2fbedbf": 1,
+        "0c8a57eb59c93df120362b1a62c52f3b14594c5ba3e17eb430fb53f2fcb5659a": 1,
+        "bf0195c02c7e021abfcff9dd4a4e6d53300ccbdcf63ad1472936c4f58ac6656f": 1
+      }
+    },
+    {
+      "topic": "派件任务单和派件列表",
+      "status": "待核实",
+      "finding": "运单补打仅定位记录。需核实派件页的补打、批量打印和指派所用单据及入口。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "6393b81fc3d63b799122395df3c38843c9b3fd34f986f56fd57d40e825dcc469": 1,
+        "b81cc170db8d1a68c75bada191803794ffde8f2d534eab31eb55e7d04833bdee": 1
+      }
+    },
+    {
+      "topic": "自提点签收",
+      "status": "尚未实现",
+      "finding": "工作台仅核实指定主单的签收状态，未接入自提点签收登记。",
+      "source": "agent/scripts/boyi_mcp_page_checks.py",
+      "paths": {
+        "ee7078be1ceff7852339f2d2132f9a8ae9c253098a10107ae6cb7fe525ce2a7c": 1
+      }
+    },
+    {
+      "topic": "批量地图与网点行政区划",
+      "status": "尚未实现",
+      "finding": "按单个地址解析和试算未覆盖批量地图解析或网点行政区划查询。",
+      "source": "agent/service_v2_plugins/quote_prices_v2/payload/best.py",
+      "paths": {
+        "4762f38a9ffc646f78668f4f284f6e6d5bce3d799dd396ed18526b5961c2f844": 1,
+        "b494b41dcaae799e8b33fe0d84762811c3a61e39690623661ad5dbd9cded2569": 1
+      }
+    },
+    {
+      "topic": "网络表查询",
+      "status": "待核实",
+      "finding": "轨迹按网点标识补电话，网络表另有派送范围和特殊区域。需核实二者能否查询同一网点及范围。",
+      "source": "agent/agent/tms_runtime/scripts/best_waybill_tracking.py",
+      "paths": {
+        "2b02031308823200c8df0ae824fcba858898a6dee74f7000b2a4f8be0bc559ba": 1
+      }
+    },
+    {
+      "topic": "路由查询",
+      "status": "尚未实现",
+      "finding": "已有运单扫描轨迹，未接入独立路由检索。",
+      "source": "agent/agent/tms_runtime/scripts/best_waybill_tracking.py",
+      "paths": {
+        "d6949ad320a96eb766f91be9c5b456a3d01827975ee2579c32deb227939f0907": 1
+      }
+    },
+    {
+      "topic": "寄件和派件评价",
+      "status": "尚未实现",
+      "finding": "原页签收和回单查询未接入客户评价。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "9f6d2c5f20ba7f46936061064ed548bf25bde0bbc4c5cec7539d533dc1d5506b": 1,
+        "715e1750840c1089c35a552d0e1b3cd7a410a054cf28a530ebeed2914e52fed7": 1
+      }
+    },
+    {
+      "topic": "导出导入、消息与脱敏信息",
+      "status": "尚未实现",
+      "finding": "单票定位未覆盖导入导出任务、消息列表或面单脱敏信息检索。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "6a04dc58efe5df7149bc2060094e74a2fec0cac1988c50cd07b11161f84cd629": 1,
+        "715fbbf8c9ddeccd393b53f5efb20b6fc0a3816cfe9c2849051c3d53254bc91c": 1,
+        "97c1b0ee641efd747ed1e91bc4e8f8b7603a52c5eb70e69f009c9be616afd1d5": 1
+      }
+    },
+    {
+      "topic": "物料商城与申请",
+      "status": "尚未实现",
+      "finding": "已实现登录和菜单核验，未找到物料商城或物料申请查询。",
+      "source": "agent/agent/tms_runtime/session_best_adapter.py",
+      "paths": {
+        "313532e0f47f9a0e428fa0e8896c21869a1f636d183b71473b8939e5e510dff4": 1,
+        "c9cca73e73b9043424ba6f887424361c084a4e8033e03ea8ee8a1759efd3fcb4": 1
+      }
+    },
+    {
+      "topic": "橙运箱与网点设备",
+      "status": "尚未实现",
+      "finding": "未找到橙运箱、自营箱及提货网点设备的查询、使用和维护流程。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "951cd6151b0c4fb97a04638e2b81ad3670acfea287ac456a57cc6b9695b8188d": 1,
+        "c4586037a7296d1db1174133a1551a36829034efcae0703544a94f4350a57327": 1,
+        "975bf99180d6bbfa53ba56e055ca1ecf2b3ac37fe386418c531ab7aa9522b3f6": 1,
+        "0e2db8f49f97e2e0ed63fac31d34542204466946640f1b79b06073a483537fe1": 1
+      }
+    },
+    {
+      "topic": "网点车辆、司机与班次",
+      "status": "尚未实现",
+      "finding": "订单接单未覆盖百世司机、班次、派车、请车或车辆审批记录。",
+      "source": "agent/agent/boyi_mcp/service_pickup.py",
+      "paths": {
+        "97653a98ad9d1951abb939dbee9119f1398f4ae4e60978ea2707d75600b87506": 1,
+        "252e074ef3b162fbd68abd7a5404baf94f91047adbf9e1110a66d1b065682218": 1,
+        "71ad3abd823d76bdfe53b6349b5fc8c872e7beea9b2c7e2cb61549613a0359f4": 1,
+        "ced13f4f5215c73bb632209313efa47332a86bbbf94143f5d2d6c414f02d97c4": 1,
+        "6b9a4352b5257749b90f8ed8275fd280b5ae3a7cd2db6ad0f503f23bf97ba623": 1
+      }
+    },
+    {
+      "topic": "延期派送",
+      "status": "尚未实现",
+      "finding": "未接入百世延期派送申请、管理或审核。",
+      "source": "agent/agent/boyi_mcp/service_desk.py",
+      "paths": {
+        "3b31a17cc4cc6cab8932a82a14ba2b4d3f9f28144ded24f9cf4a2f2581fe737a": 1,
+        "357299e3d275b019f2149f67d78157c74376529713b82f3c16fe5869ff498509": 1
+      }
+    },
+    {
+      "topic": "异常、货物备案与质量上报",
+      "status": "尚未实现",
+      "finding": "问题件单票查询不包含异常、促销货物、豁免货物备案或装车质量上报。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "425888bacd0928ff2286fd2ca306fe511e87432783bc24a0a258bfbbd5c35c18": 1,
+        "6c4d1fec1ce256b06f887c1351a25fd4328682f8445b89be27a01e7f64cc7134": 1,
+        "2e77bd451cc65e1c598a9040f2b7acd4e59c9c1b010db626e1e288251bae73f3": 1,
+        "70f371d5cd7610df9dd25fc5c5846b077a2b29910f47ab389b14ad3e4bfb0673": 1
+      }
+    },
+    {
+      "topic": "无头件与问题件登记",
+      "status": "尚未实现",
+      "finding": "登记方子页可查已登记的单票，未实现问题件新建或无头件管理。",
+      "source": "agent/scripts/boyi_mcp_lookup.js",
+      "paths": {
+        "f55f9a89bd34880ee51f512d61ff041464af982fa86c82512177046904b82560": 1,
+        "5989fdaac404275eef855e68fc1d533a15f9988bbc799029d7cb9afbaa2b84f4": 1
+      }
+    },
+    {
+      "topic": "投诉、理赔与仲裁",
+      "status": "尚未实现",
+      "finding": "原站投诉页可见查询和分配等控件，售后处理未接入百世投诉、举证、仲裁、理赔、申报和异议流程。",
+      "source": "agent/agent/boyi_mcp/after_sales.py",
+      "paths": {
+        "938ea228935cfc8d617d6a834cda34d4bddc0c0b693948eab8ba27247205bffb": 1,
+        "338e79db448c2c6dc272c606f00210df5af2c12c49fdfdcb157610ef856ebe17": 1,
+        "8c0389a1da996198b447df9f0601ddae29051a49ef15eb0582e953efa24a7998": 1,
+        "9e335d39396d45153e66f575eec365995bb3789e032f0d4273d769fd29828f02": 1,
+        "0b3a58a8ad511bd06dff8045c90eee07989b729734e55e595c138c6a76a51a3a": 1,
+        "fbc238a8802e5b91df0d5b9702300ced489288eeee968f14515dfe94ff914546": 1,
+        "694c24ddd33861dce153bfbd169837e17303882d67486b0f93753194a270d00c": 1,
+        "32b65bafa48bb220319a145bb7d0043efd43b625898e8213ccb464e43b77ed67": 1,
+        "961179e8996e068f09dbc919527da5ff63c8cad79b77f36fa18e68d5acaa13bb": 1
+      }
+    },
+    {
+      "topic": "时效、签收与质量看板",
+      "status": "尚未实现",
+      "finding": "单票扫描、签收和件数核对未实现网点质量看板及分析报表。",
+      "source": "agent/scripts/boyi_mcp_page_checks.py",
+      "paths": {
+        "5339e6c686c688205e6c84e3aadd2635a41b47c71ae99dc2c88ed691811b69a3": 1,
+        "bbc4bf1c71f7aa89f99b1a80a304fb2dd3d23ce1a79e282af856f5c44f58c924": 1,
+        "81e6f9086bf99b33f209d766d85929bea3fff314a02177558552bac396f51ce1": 1,
+        "1294672bcc54b645369aae093dba18bc79d01b4e7bda3ec9b1d5888bdd20107a": 1,
+        "51d78210918c28de0f5e7bad8926b72e2acf17ff98d7e973582e52d21cae111a": 1,
+        "b30a92204c8120cfffb53865fd4404196761965d99cda47d93343c752e9e78f3": 1,
+        "acb8e0538e6adabc3fe8d2ebce718180fce36c921a9ae9c9f6c0a2a410f2ed24": 1,
+        "2befbfa2cf88fafb455fbc2cbe41790a0826f693b1f3d50a422a626dd0517fb2": 1
+      }
+    },
+    {
+      "topic": "网点稽查与申诉",
+      "status": "尚未实现",
+      "finding": "未接入百世网点考核、质量汇总或订单和问题件申诉。",
+      "source": "agent/agent/boyi_mcp/after_sales.py",
+      "paths": {
+        "4564462da963fb069386c7cc5ba9aa404f183a0cee378e8eb53bd328150d9c52": 1,
+        "11dd453d46e3b0e9995c235898ce56f19bd8341930fed31fbc8de785c200e82e": 1,
+        "b2ce2d24428279e5a9b437d11c4233ef80000369f6c3b0bd15eb777570af4d7b": 1,
+        "12b4b0b31b930ea7c1cf3a2eadd5bbfc53c394d623a01e04576327ec2fbdbc77": 1
+      }
+    },
+    {
+      "topic": "客户资料与常发信息",
+      "status": "尚未实现",
+      "finding": "原页录单预填未覆盖平台客户档案、常发货物及收件人信息维护。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "8c992ab78966189faccab171b6809f192614d5d7164fc860383ca52efec9e3fa": 1,
+        "9ff54f8cc7bbbc5cff82d608e738c7a2752aece97ccfbd3c6ae1e0ff858cb6eb": 1,
+        "a2ff95cb69ba3c0d2979a9fb014bb03d234ab265ad8f2f3c710e4906e3ec47bc": 1
+      }
+    },
+    {
+      "topic": "人员、派件地图与实名",
+      "status": "尚未实现",
+      "finding": "未接入收派人员档案、派件地图或虚拟号实名管理。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "6b768d6e9fd71c4b423deb1352d828245b16f6533065e946b53c3ec151cccc86": 1,
+        "c4fb1c28d987cda06c31ad7b4dc8836ad787af07b1b4ba71db01181a971f49e2": 1,
+        "b82299544095be5ae1d46bdc9d56bba11ed8cc8b7aceb0e6f85b88193c57c603": 1
+      }
+    },
+    {
+      "topic": "账户、角色和安全日志",
+      "status": "尚未实现",
+      "finding": "登录身份与站点校验未覆盖满帮账号、网点人员审核、角色维护和安全日志。",
+      "source": "agent/agent/tms_runtime/session_best_adapter.py",
+      "paths": {
+        "dd7f9ff43ec427b6ee033a6af2dc54be0569b7f9016fa92d20d7af73681db1a2": 1,
+        "406a3ce4c5d04a9e41ed846194676dc8d5a39ceaae448d2330affbf4dee783dd": 1,
+        "206369dc2844edb1974cbd390e255ba081e5c03517e079e61217df9055c5b8a5": 1,
+        "28b25e58f8492afd36816c6a5396038b3db1bbc2a9e13f62a035037043cafa60": 1,
+        "f04fd50ce27438b1aecd92ae87ddbbe737b706f4cb72858be3a35cf2e313a6bd": 1
+      }
+    },
+    {
+      "topic": "网点信息与排车",
+      "status": "尚未实现",
+      "finding": "登录时读取站点信息，未接入网点资料修改或旧考勤排车。",
+      "source": "agent/agent/tms_runtime/session_best_adapter.py",
+      "paths": {
+        "5a7edc33d4f2cc9b651e382c3cf4bde5e3e1ad6866461c578a859e6f7e9230cb": 1,
+        "cec849fe512ba934a99d481921628808d4585430379391c3c4f4aa290961d32a": 1
+      }
+    },
+    {
+      "topic": "提现和费用确认",
+      "status": "尚未实现",
+      "finding": "未实现百世提现、收钱方费用登记或接收网点费用确认。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "6f65b3d05e7299b9bcbfee2c929a5d6c0af86e3248f498191a3c279a31c1308c": 1,
+        "b3e432579f82edf682e1b824ef8227068eb17f512ec14903863b2d733d3d8c32": 1,
+        "086cd575b1cec562b23ca17c47cf22b07d4d09b35ecbdd53901733ad8e4fac76": 1
+      }
+    },
+    {
+      "topic": "网点对账、通讯费与预付款",
+      "status": "尚未实现",
+      "finding": "现有预付款查询适配融辉和韵达，未覆盖百世余额、预付款明细、通讯费及网点对账。",
+      "source": "agent/agent/tms_runtime/platform_prepay_bills.py",
+      "paths": {
+        "b252bf3ab9b5cb24ba8da4a3a0d2ebe462d4dcb00f2ca1256cc6123a60762bb2": 1,
+        "8aefc383c6b0cd540263d6530d7ffb8c41e11bdce1a0860ee75eda32db4b9baa": 1,
+        "78f746eafb6e325775d6fd25b7f8d3ed3733d21bd0c67ef4bd1965b5f2df5db6": 1,
+        "b9207875ee45320a58da453c77370349004d40605e34e11c8fa9be5443293227": 1
+      }
+    },
+    {
+      "topic": "客户报价单",
+      "status": "尚未实现",
+      "finding": "按票试算系统费用未接入客户报价单维护。",
+      "source": "agent/service_v2_plugins/quote_prices_v2/payload/best.py",
+      "paths": {
+        "e8123e1a502472f3b43ed1c8d85a1622efd4e408c4e52e5c14eab3facb024759": 1
+      }
+    },
+    {
+      "topic": "电子号段",
+      "status": "尚未实现",
+      "finding": "录单草稿不提供承包区号段申请或电子号段明细查询。",
+      "source": "agent/scripts/boyi_mcp_forms.py",
+      "paths": {
+        "731119ac6f3d416e0092cfed3cce1be3efbebab54a1f9c6fdead9e3938f8e97f": 1,
+        "153fdea8243ce6c342ce09086b30a039e0c4c83af854be7ed18e5ff2ae505df4": 1
+      }
+    }
+  ]
+}
