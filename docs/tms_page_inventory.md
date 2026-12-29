@@ -2,12 +2,12 @@
 module: 三平台页面与操作清点
 type: 业务接口索引
 status: active
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 # 韵达、百世、融辉页面与操作清单
 
-本表整理了 53 条业务映射、原页处理模块的 37 项处理动作和 28 项辅助查询。另列 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
+本表整理了 54 条业务映射、原页处理模块的 37 项处理动作和 28 项辅助查询。另列 71 个融辉历史菜单入口。同一功能可以同时出现于这三组，不能相加为页面数。目前没有覆盖三个平台全账号及不同业务状态的完整菜单和按钮证据，覆盖率待计算。
 
 **权限边界**　资金变动、调价、承诺赔付、收费确认及最终开单均由人工操作。报价只读。改动可能触发重算运费、收到加收提示或收款金额不明时，暂停该票。能力清点结果不能用于授予 MCP 权限，菜单可见或有代码不代表允许执行或已经验收。
 
@@ -100,6 +100,7 @@ updated: 2026-12-26
 | V5/微信扫码登录 | 获取二维码、扫码状态、账号及站点核对、菜单可用性校验 | 失效后人工重扫，菜单校验不能证明页面功能 | [session_best_adapter.py](../agent/agent/tms_runtime/session_best_adapter.py) |
 | V5/运单录入 | 打开新版录单页、登录辅助、浏览器存储适配 | 内嵌入口，正式开单仅人工 | [original_page_read_requests.md](../docs/original_page_read_requests.md) |
 | V5/运单录入 | 发站、默认产品、服务权限、自提及派送地址、异常区域、保价、费用试算 | 只读测算，停发或无法唯一匹配时不报价 | [best.py](../agent/service_v2_plugins/quote_prices_v2/payload/best.py) |
+| V5/开单列表 | 按本站开单日期查询寄件，子单归集为主单 | 只读，按天核对页数和站点，仅输出已核实范围 | [best_send_waybills.py](../agent/agent/tms_runtime/scripts/best_send_waybills.py) |
 | V5/运单跟踪 | 主单查询、子单扫描、计费重量、到付金额 | 单号唯一匹配，只读 | [best_waybill_tracking.py](../agent/agent/tms_runtime/scripts/best_waybill_tracking.py) |
 
 ## 已注册的原页处理和辅助查询

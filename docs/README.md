@@ -44,7 +44,7 @@ updated: 2026-12-29
 
 - [运输工作台](transport_automation.md)说明逐票处理、人工复核和验收方法。使用前按[客户端工具授权清单](mcp-client-tools.md)核对操作范围。
 - [博益物流 MCP](boyi_mcp.md)说明原页草稿核对、单票定位、私网跨平台核验、售后查询及融辉门店首打、签收、回单归档。
-- [三平台页面清点](tms_page_inventory.md)由[离线清点脚本](../agent/scripts/tms_page_inventory.py)生成。脚本的映射表尚未列入百世 V5 开单列表，按站点和开单日查询寄件见[百世寄件核对](transport_automation.md#按开单日核对百世寄件)。
+- [三平台页面清点](tms_page_inventory.md)由[离线清点脚本](../agent/scripts/tms_page_inventory.py)生成。百世 V5 开单列表的查询方法和校验规则见[按开单日核对百世寄件](transport_automation.md#按开单日核对百世寄件)。
 - [业务接口与独立插件调用架构](architecture_direct_invocation.md)：双服务、普通业务直接调用、独立插件 Invocation 和维护归属。
 - [当前插件源码、测试与升级入口](../agent/service_v2_plugins/README.md)、[Service V2 平台合同](plugin-platform-v2.md)：现行业务源码、Host 边界、独立 ZIP 与退役发布。
 - [身份权限与统一对话](identity_and_unified_chat.md)：人员与“后台页面/机器人”两组权限、机器人写操作的确认与复核、财务数据可见范围、微信个人号、共用 AI 服务、授权插件执行及当前应签规则。

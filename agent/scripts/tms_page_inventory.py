@@ -94,6 +94,8 @@ MAPPINGS = (
     ("best", "V5/运单录入", "打开新版录单页、登录辅助、浏览器存储适配", "内嵌入口，正式开单仅人工", ENTRY),
     ("best", "V5/运单录入", "发站、默认产品、服务权限、自提及派送地址、异常区域、保价、费用试算",
      "只读测算，停发或无法唯一匹配时不报价", "agent/service_v2_plugins/quote_prices_v2/payload/best.py"),
+    ("best", "V5/开单列表", "按本站开单日期查询寄件，子单归集为主单",
+     "只读，按天核对页数和站点，仅输出已核实范围", SCRIPTS + "best_send_waybills.py"),
     ("best", "V5/运单跟踪", "主单查询、子单扫描、计费重量、到付金额", "单号唯一匹配，只读", SCRIPTS + "best_waybill_tracking.py"),
 )
 
@@ -477,7 +479,7 @@ def markdown(report: dict) -> str:
     routes = report["registered"]
     counts = {table: sum(row["table"] == table for row in routes) for table in ("PROCESS", "LOOKUP")}
     out = [
-        "---", "module: 三平台页面与操作清点", "type: 业务接口索引", "status: active", "updated: 2026-12-26", "---", "",
+        "---", "module: 三平台页面与操作清点", "type: 业务接口索引", "status: active", "updated: 2026-12-29", "---", "",
         "# 韵达、百世、融辉页面与操作清单", "",
         f"本表整理了 {len(report['mappings'])} 条业务映射、原页处理模块的 {counts['PROCESS']} 项处理动作和 "
         f"{counts['LOOKUP']} 项辅助查询。另列 {len(report['historical'])} 个融辉历史菜单入口。"

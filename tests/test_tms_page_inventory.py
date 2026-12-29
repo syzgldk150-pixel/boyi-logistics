@@ -43,6 +43,17 @@ def test_source_baseline_and_published_inventory_stay_in_sync():
     assert "资金变动" in inventory.markdown(data) and "最终开单均由人工" in inventory.markdown(data)
 
 
+def test_best_v5_shipping_list_has_one_read_only_mapping(tmp_path):
+    evidence = _evidence(tmp_path, _page(path=["V5", "开单列表"], actions=["查询"]))
+    report = inventory.build_inventory([evidence])
+    rows = [r for r in report["mappings"] if r["platform"] == "best" and r["path"] == "V5/开单列表"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source"] == "agent/agent/tms_runtime/scripts/best_send_waybills.py"
+    assert "只读" in row["boundary"]
+    assert report["observed"][0]["match"] == "同路径有代码线索"
+
+
 def test_same_path_is_separate_by_platform_and_scope_and_labels_are_not_permissions(tmp_path):
     evidence = _evidence(tmp_path, _page(), _page(scope="scope2", actions=[], complete=True),
                          _page(platform="yunda"), _page(platform="ronghui", path=["运单管理", "电子标签打印"]),
