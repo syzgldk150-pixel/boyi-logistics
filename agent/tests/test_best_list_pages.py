@@ -27,7 +27,7 @@ def test_bound_filters_require_the_fresh_pages_defaults(spec):
     original = _original(spec)
     result = lists.payload(spec, SITE, original, {**QUERY, "page": 2})
     assert result == lists._form(spec, SITE, DAY, DAY, 2)
-    assert result["pageNumber" if spec == lists.FEEDBACK else "currentPage"] == 2
+    assert result["pageNumber" if spec.system == 'CRM' else "currentPage"] == 2
     for invalid in (None, {}, {**original, "confirm": True}, {**original, "currentPage": True}):
         with pytest.raises(DirectBusinessError):
             lists.payload(spec, SITE, invalid, QUERY)
@@ -37,6 +37,19 @@ def test_bound_filters_require_the_fresh_pages_defaults(spec):
     if spec == lists.REQUEST:
         assert result["dispatchingDateBegin"] == "2026-12-29T16:00:00.000Z"
         assert result["dispatchingDateEnd"] == "2026-12-30T15:59:59.999Z"
+
+
+def test_fine_warning_list_accepts_only_its_unfiltered_date_form():
+    original = _original(lists.FINE)
+    assert lists.payload(lists.FINE, SITE, original, QUERY) == {
+        "expressCode": "", "issueCode": "", "tag": "", "pageType": "ACCEPT",
+        "pageNumber": 1, "objectsPerPage": 10, "assessmentDateStart": 1798560000000,
+        "assessmentDateEnd": 1798646399999, "createTimeStart": None, "createTimeEnd": None,
+    }
+    for change in ({"issueCode": "synthetic"}, {"optype": "ACCEPT"}, {"status": 1}, {"pageType": "FEEDBACK"},
+                   {"expressCode": "123456"}, {"objectsPerPage": 100}, {"pageNumber": True}):
+        with pytest.raises(DirectBusinessError):
+            lists.payload(lists.FINE, SITE, {**original, **change}, QUERY)
 
 
 def _data(spec, records, *, page=1):
@@ -123,7 +136,7 @@ def test_gate_rejects_other_lists_and_all_action_routes(spec, monkeypatch):
         assert not gate.allow(request(spec.route))
         gate.signed_in = True
     assert gate.allow(request(spec.route)) == "query"
-    for path in (spec.route + "?other=1", "/api/v1/issue/site/accept", "/api/v1/fine/acceptList", "/submit",
+    for path in (spec.route + "?other=1", "/api/v1/issue/site/accept", "/api/v1/fine/accept", "/submit",
                  "/hong-qiao/appeal/duty/summary", "/api/v1/issue/query",
                  *(s.route for s in SPECS if s != spec)):
         route = Mock(request=request(path))

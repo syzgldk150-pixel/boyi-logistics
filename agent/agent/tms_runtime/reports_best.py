@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import re
 
+from agent.tms_runtime import best_site_views
 from agent.tms_runtime.best_embedded import BOARDS, Board, read_board
 from agent.tms_runtime.best_prepay_bills import _json, _window
 from agent.tms_runtime.best_report_catalog import FORMS
@@ -65,7 +66,7 @@ class Form(Report):
         return args
 
 
-REPORTS = tuple(Form(**item) for item in FORMS) + BOARDS + (tracking.BEST,)
+REPORTS = tuple(Form(**item) for item in FORMS) + BOARDS + best_site_views.VIEWS + (tracking.BEST,)
 
 
 def _menus(nodes, parents=()):
@@ -140,6 +141,8 @@ class Reader:
 
     def read(self, spec, query):
         require(spec in self.available(), code="REPORT_NOT_ALLOWED")
+        if isinstance(spec, best_site_views.SiteView):
+            return best_site_views.read(self, spec, query)
         if spec == tracking.BEST:
             result = tracking.best(self, query)
             require(self.identity() == self.scope, code="AUTH_REQUIRED")

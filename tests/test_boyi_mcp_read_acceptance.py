@@ -28,7 +28,7 @@ def sample(monkeypatch):
 def test_keeps_duplicate_menus_and_independent_acceptance_dimensions(tmp_path, monkeypatch):
     evidence = sample(monkeypatch)
     accounts, checked, notes = audit.assemble(evidence)
-    assert accounts[0][2:] == [3, 1, 1, 1, 0, 0, 2]
+    assert accounts[0][2:] == [3, 1, 1, 1, 0, 0, 0, 2]
     assert len(notes) == 2 and notes[0][2] != notes[1][2]
     assert checked[0][10:] == ["已核对", "整表核对", "精确命中"]
     folder = tmp_path / "acceptance"
@@ -51,6 +51,10 @@ def test_whole_bill_checks_keep_distinct_scopes_and_reject_partial_evidence(monk
     later = {**item, "status": "failed", "time": "2026-12-31T03:00:00+08:00"}
     assert "分类和净额一致" not in audit._bill_checks([item, later])
     assert "核对失败" in audit._bill_checks([later, item])
+    week = {**item, "date": "2026-12-24", "date_to": "2026-12-30"}
+    assert "2026-12-24 至 2026-12-30" in audit._bill_checks([week, item])
+    with pytest.raises(ValueError):
+        audit._bill_checks([{**item, "date_to": "2026-12-01"}])
     for bad in ({"pages": 1}, {"verified_rows": 20}, {"verified": False}, {"total": True},
                 {"prior_unique": 22}, {"prior_at": later["time"]}, {"summary_only_zero": 1},
                 {"name": "detail-branch-1"}, {"status": "no_data"}):
@@ -96,6 +100,19 @@ def test_reject_untrusted_labels_and_mismatched_evidence(fault, monkeypatch):
         evidence["lists"][0]["reports"] = ["未知"]
     with pytest.raises(ValueError):
         audit.render(evidence)
+
+
+@pytest.mark.parametrize("name", sorted(audit.COUNT_VIEWS))
+def test_real_zero_from_count_view_is_distinct_from_empty_or_missing_evidence(name):
+    spec = SimpleNamespace(name=name, basis="日期" if "任务" in name else "", waybill=False, required_number=False)
+    row = dict(platform="best", status="read", time="2026-12-31T07:53:00+08:00", total=1, rows=1,
+               cols=1, more=False, date="2026-12-30" if spec.basis else "")
+    for value in (0, 12):
+        result = audit._result(spec, {**row, "source_count": value}, None, None)
+        assert result[0] == "仅核对计数" and result[3:6] == [value, 1, 1]
+    for change in ({}, {"source_count": False}, {"source_count": -1}, {"source_count": 0, "cols": 2}):
+        with pytest.raises(ValueError):
+            audit._result(spec, {**row, **change}, None, None)
 
 
 def test_distinct_days_have_separate_outcomes_and_counts(monkeypatch):

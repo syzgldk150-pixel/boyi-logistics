@@ -11,7 +11,7 @@ import re
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from agent.tms_runtime import best_list_pages as lists
+from agent.tms_runtime import best_arrivals, best_list_pages as lists
 from agent.tms_runtime.best_analysis import Analysis, TEMPLATES
 from agent.tms_runtime.report_browser import report_session, timeout_ms
 from agent.tms_runtime.report_table import Report, require, table
@@ -173,6 +173,7 @@ def _asset(req, path):
             and ".." not in path and not path.startswith("/ltlv5-war/"))
 
 
+_ARRIVALS = Board("今日实时到货", "基础服务/派签/今日实时到货", path=best_arrivals.PATH, host=_MAIN, system="V5")
 BOARDS = (
     Board("质量汇总看板(新)", "考核与异常/质量稽查（网点）/质量汇总看板(新)",
           path="/examineAndException/qualityInspect/summaryAppeal", host=_HONG, system="HONG-QIAO"),
@@ -182,6 +183,7 @@ BOARDS = (
     *(Board(s.name, s.menu, path=s.path, basis=s.basis, system=s.system,
             host={"V5": _MAIN, "CRM": _CRM, "HONG-QIAO": _HONG}[s.system])
       for s in lists.LISTINGS.values()),
+    _ARRIVALS,
 )
 
 
@@ -190,6 +192,7 @@ class _Gate:
         self.page, self.budget, self.spec, self.query = page, reader.budget, spec, query
         self.analysis = Analysis(spec) if spec.system == "BI" else None
         self.listing = lists.LISTINGS.get(spec.name)
+        self.arrivals = best_arrivals.Arrivals() if spec == _ARRIVALS else None
         self.site = lists.site_context(reader) if self.listing in (lists.DISPATCH, lists.REQUEST) else None
         self.opened = False
         self.signed_in = False
@@ -215,6 +218,8 @@ class _Gate:
             if allowed:
                 return allowed
         if url.netloc == _MAIN and main:
+            if self.arrivals and self.opened and path in (best_arrivals.SCHEDULE, best_arrivals.ARRIVALS):
+                return self.arrivals.allow(req, url)
             if (self.listing and self.spec.system == "V5" and self.opened and req.method == "POST"
                     and not url.query and path == self.listing.route and req.resource_type == "xhr"):
                 return "query"
@@ -262,7 +267,9 @@ class _Gate:
                 return
             # Do not allow the networking layer to follow an uninspected redirect.
             options = {}
-            if kind == "query" and self.listing:
+            if kind == "query" and self.arrivals:
+                options["url"] = self.arrivals.page_url(route.request, self.query)
+            elif kind == "query" and self.listing:
                 require(not self.results, code="PLATFORM_PAGE_CHANGED")
                 options["post_data"] = lists.payload(
                     self.listing, self.site, route.request.post_data_json, self.query)
@@ -281,6 +288,8 @@ class _Gate:
                     return
                 if kind == "embed" or kind == "document" and self.spec.system == "V5":
                     self.opened = True
+                if kind == "schedule":
+                    self.arrivals.accept(response.json())
                 if kind == "widget":
                     pair = self.analysis.accept(route.request.frame, response.json())
                     if pair:
@@ -314,6 +323,10 @@ class _Gate:
         require(len(self.results) == 1 and self.opened, code="PLATFORM_PAGE_CHANGED")
         frame, body = self.results[0]
         require(urlsplit(frame.url).netloc == self.spec.host, code="AUTH_REQUIRED")
+        if self.arrivals:
+            data = self.arrivals.render(frame, body, self.query, self.budget)
+            require(not self.failure and len(self.results) == 1, code="PLATFORM_PAGE_CHANGED")
+            return data
         if self.listing:
             require(self.spec.host != _CRM or self.signed_in, code="AUTH_REQUIRED")
             data = lists.render(frame, body, self.query, self.budget, self.listing, self.site, _complaint_block)

@@ -48,6 +48,18 @@ FEEDBACK = Listing(
      (10, "created", "创建时间"), (11, "filed", "提交时间"), (12, "status", "状态")),
     "assessment", "issue",
 )
+# The fine-warning page's initial list and the explicit 查询 button post this same
+# paginated, date-only filter. No per-issue /accept, handoff or status action is allowed.
+FINE = Listing(
+    "网点罚款预警", "考核与异常/投诉(新)/网点罚款预警", "/examineAndException/complaints/crmFineWarning",
+    "考核日期", "CRM", "/api/v1/fine/acceptList", 10, 16,
+    ((1, "department", "考核部门"), (2, "kind", "工单类型"), (3, "issue", "问题编码"),
+     (4, "bill", "运单号"), (6, "category", "问题类型"), (7, "type", "运单类型"),
+     (8, "assessment", "考核日期"), (9, "item", "考核项"), (10, "site", "处罚站点"),
+     (11, "calls", "来电次数"), (12, "urge", "催单时间"), (13, "created", "创建时间"),
+     (14, "fine", "罚款状态"), (15, "status", "状态")),
+    "assessment", "issue",
+)
 DISPATCH = Listing(
     "网点派车", "日常工具/网点派车/网点派车", "/tools/siteDispatchCar/dispatchingManagement",
     "派车操作日", "V5", "/ltlv5-war/web/siteJobRequest/pageList", 30, 25,
@@ -81,7 +93,7 @@ DECLARE = Listing(
      (5, "origin", "申报网点"), (8, "target", "接收网点"), (11, "status", "申报状态")),
     "created", "bill", manual=True,
 )
-LISTINGS = {s.name: s for s in (APPEAL, FEEDBACK, DISPATCH, REQUEST, DECLARE)}
+LISTINGS = {s.name: s for s in (APPEAL, FEEDBACK, FINE, DISPATCH, REQUEST, DECLARE)}
 
 
 def site_context(reader):
@@ -102,9 +114,13 @@ def _form(spec, site, start, end, page):
         return dict(errorTypeId=1053, codeList=None, startTime=first, endTime=last, appealStage=None,
                     auditStatus=None, importParentCategory=None, importProblemCategory=None,
                     prcId=None, source=None, importBatchNo=None, originName=None, **paging)
-    if spec == FEEDBACK:
+    if spec in (FEEDBACK, FINE):
         begin = datetime.fromisoformat(start).replace(tzinfo=ZONE)
         finish = datetime.fromisoformat(end).replace(tzinfo=ZONE) + timedelta(days=1)
+        if spec == FINE:
+            return dict(expressCode="", tag="", issueCode="", pageType="ACCEPT",
+                        assessmentDateStart=int(begin.timestamp()) * 1000, assessmentDateEnd=int(finish.timestamp()) * 1000 - 1,
+                        createTimeStart=None, createTimeEnd=None, pageNumber=page, objectsPerPage=spec.size)
         return dict(expressCode="", tag="", issueCode="", reviewer="", pageType="FEEDBACK",
                     assessmentBeginDate=int(begin.timestamp()) * 1000, assessmentEndDate=int(finish.timestamp()) * 1000 - 1,
                     submitBeginTime=None, submitEndTime=None, pageNumber=page, objectsPerPage=spec.size)
@@ -187,7 +203,7 @@ def _visible(spec, query, total, count, view, original):
 
 
 def render(frame, body, query, budget, spec, site, complaint_block):
-    if spec == FEEDBACK:
+    if spec in (FEEDBACK, FINE):
         total, count = complaint_block(body, query)
         original = None
     else:

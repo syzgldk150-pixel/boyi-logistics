@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 
+from agent.tms_runtime.best_site_views import COUNT_VIEWS
 from agent.tms_runtime.platform_reports import _adapter
 from shared.platform_reports import ACCOUNTS, BEST_BOARD_DAYS, LABELS, ZONE, board_period
 
@@ -82,6 +83,8 @@ def _result(spec, row, export, exact):
         return ["缺少实测"] + [""] * 8
     when = _stamp(row).strftime("%m-%d %H:%M:%S")
     period = row.get("date") or "无日期筛选"
+    if row["platform"] == "best" and spec.name == "今日实时到货":
+        period = _stamp(row).date().isoformat() + " 实时"
     if row.get("failed") or row.get("status") not in ("read", "no_data"):
         return ["查询失败", period, when] + [""] * 6
     if row["platform"] == "best" and spec.name in BEST_BOARD_DAYS:
@@ -93,6 +96,12 @@ def _result(spec, row, export, exact):
            and (row["status"] == "no_data") == (total == 0) and bool(count) == bool(total)
            and row["more"] is (total > count) and bool(spec.basis) == bool(row.get("date")))
     status = "有记录" if total else "无数据"
+    single = row["platform"] == "best" and spec.name in COUNT_VIEWS
+    if single:
+        _check(total == count == cols == 1 and _number(row.get("source_count")))
+        status = "仅核对计数"
+    else:
+        _check("source_count" not in row)
     second = "无需翻页" if not row["more"] else ("已核对" if row.get("next_verified") else "未通过")
     exported = "无记录可验" if not total else "未核对"
     if row.get("csv") and total:
@@ -117,7 +126,7 @@ def _result(spec, row, export, exact):
                 waybill = "无合规样本"
             else:
                 waybill = "未通过"
-    return [status, period, when, total, count, cols, second, exported, waybill]
+    return [status, period, when, row["source_count"] if single else total, count, cols, second, exported, waybill]
 
 
 def assemble(evidence, *, catalogs=None):
@@ -180,7 +189,7 @@ def assemble(evidence, *, catalogs=None):
                 result.append(prefix + [title, spec.name] + row)
         counts = Counter(row[4] for row in result[start:])
         accounts.append(prefix + [len(paths), len(by_path), len(allowed), counts["有记录"], counts["无数据"],
-                                  counts["查询失败"] + counts["缺少实测"], len(paths) - len(by_path)])
+                                  counts["查询失败"] + counts["缺少实测"], counts["仅核对计数"], len(paths) - len(by_path)])
     _check(sum(row[2] - row[3] for row in accounts) == len(notes)
            and sum(row[4] for row in accounts) == len(result))
     return accounts, result, notes
@@ -219,13 +228,16 @@ def _bill_checks(items):
         account, name, day = _account(row), row["name"], row["date"]
         _check(re.fullmatch("detail(?:-branch-[1-9][0-9]?)?", name) and
                datetime.strptime(day, "%Y-%m-%d").strftime("%Y-%m-%d") == day)
-        key = account, name, day
+        through = row.get("date_to", day)
+        _check(datetime.strptime(through, "%Y-%m-%d").strftime("%Y-%m-%d") == through
+               and 0 <= (datetime.fromisoformat(through) - datetime.fromisoformat(day)).days < 31)
+        key = account, name, day, through
         if key not in latest or _stamp(row) >= _stamp(latest[key]):
             latest[key] = row
     if not latest:
         return ""
     checks = []
-    for (account, name, day), row in latest.items():
+    for (account, name, day, through), row in latest.items():
         platform, title = ACCOUNTS_BY_ID[account]
         if "-branch-" in name:
             _check(platform == "yunda")
@@ -255,11 +267,13 @@ def _bill_checks(items):
                 result = "无数据"
             if zero:
                 note = f"{zero} 个零金额分类无明细"
-        checks.append([LABELS[platform], title, day, result, count, pages, note, prior, _stamp(row).strftime("%m-%d %H:%M:%S")])
+        period = day if through == day else f"{day} 至 {through}"
+        checks.append([LABELS[platform], title, period, result, count, pages, note, prior,
+                       _stamp(row).strftime("%m-%d %H:%M:%S")])
     head = ("平台", "范围", "日期", "全量核对", "明细条数", "页数", "收支口径", "修复前对照", "核对时间（北京）")
     return ("<h2>预付款明细逐页核对</h2><p>每个范围独立检查日期、流水重复、前后余额和明细分类净额。"
             "多页查询结束后复查首页，最后再查原站汇总。无数据只表示本次条件下明细为空。"
-            "韵达按费用项目抵扣后汇总，收支分项可以与逐笔统计不同。一级与分部不能相加。"
+            "韵达按费用项目抵扣后汇总，收支分项可以与逐笔统计不同。一级与分部不能相加。核对期间可能重叠，请勿累加。"
             "此处未保存真实业务 CSV。</p>" + _table(head, checks))
 
 
@@ -275,7 +289,7 @@ def _table(head, records, *, filters=False):
             f'<tbody>{"".join(lines)}</tbody></table></div>')
 
 
-_ACCOUNTS = ("平台", "账号", "菜单", "已接菜单", "报表", "有记录", "无数据", "失败或缺测", "另列菜单")
+_ACCOUNTS = ("平台", "账号", "菜单", "已接菜单", "报表", "有记录", "无数据", "失败或缺测", "仅核对计数", "另列菜单")
 _FINANCE = ("平台", "范围", "账单", "日期", "核对状态", "原站条数", "核对时间（北京）")
 
 _STYLE = """
@@ -431,10 +445,10 @@ def render(evidence):
     page_count = sum(row[2] for row in accounts)
     count = sum(row[3] for row in accounts)
     failures = sum(row[7] for row in accounts)
-    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance")
+    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full")
                 for r in evidence.get(k, [])).strftime("%Y-%m-%d %H:%M:%S")
     metrics = (("账号与报表组合", len(checked)), ("有记录", headers["有记录"]), ("无数据", headers["无数据"]),
-               ("失败或缺测", failures), ("多页整表核对", cycles["整表核对"]))
+               ("失败或缺测", failures), ("仅核对计数", headers["仅核对计数"]), ("多页整表核对", cycles["整表核对"]))
     cards = "".join(f"<div>{label}<b>{n:,}</b></div>" for label, n in metrics)
     filters = "".join(f'<label>{HEADINGS[i]}<select data-i="{i}"><option value="">全部</option></select></label>'
                       for i in (0, 1, 4, 11, 12))
@@ -460,7 +474,7 @@ def render(evidence):
 {_date_comparison(evidence)}
 {_rechecks(evidence)}
 <h2>逐项明细</h2>
-<p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。</p>
+<p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。百世司机登记数、派件任务单和派件排车的任务返回条数只验原站计数。原站总数栏列出所查计数，首页的一行是统计值。</p>
 <form><label>搜索菜单或报表<input type="search" id="search" placeholder="如 预付款、问题件"></label>
 {filters}<button type="reset">清除筛选</button></form><output aria-live="polite"></output>
 {_table(HEADINGS, matrix, filters=True)}
