@@ -13,6 +13,7 @@ from typing import Any
 
 from console.services.ai_service import _ai_service, _render_ai_service
 from console.services.page_extensions import list_extensions, open_extension
+from console.services.platform_reports import platform_reports_query, render_platform_reports
 from console.services.warehouse_ingest import sync_events
 from shared.mcp_execution import ToolRejected, ToolSet, call_request
 
@@ -23,7 +24,7 @@ _TOOLS = ToolSet()
 _READ_POST = frozenset({
     "open_extension", "customer_service_ai_status", "customer_service_problem_live_query",
     "customer_service_ai_suggest", "tracking_query", "quote_options", "receipt_share_preview",
-    "fee_quote", "handbook_try",
+    "fee_quote", "handbook_try", "platform_reports_query",
 })
 
 
@@ -215,6 +216,7 @@ class Get:
     render_document = PageTool("get", "_render_document", "document_id", "query")
     render_finance = PageTool("get", "_render_finance", "query")
     render_handbook = PageTool("get", "_render_handbook")
+    render_platform_reports = PageTool("get", render_platform_reports)
     render_harness = PageTool("get", "_render_harness", "query")
     render_line_haul_contacts = PageTool("get", "_render_line_haul_contacts", "query")
     render_module = PageTool("get", "_render_module", "slug", "query")
@@ -288,6 +290,7 @@ class Post:
     finance_statement_file = PageTool("post", "_handle_finance_statement_file", "account_code", "step")
     handbook_post = PageTool("post", "_handle_handbook_post", "entry_id", "action")
     handbook_try = PageTool("post", "_handle_handbook_try")
+    platform_reports_query = PageTool("post", platform_reports_query)
     harness_message_post = PageTool("post", "_handle_harness_message_post")
     harness_plugin_action = PageTool("post", "_handle_harness_plugin_action")
     harness_session_create = PageTool("post", "_handle_harness_session_create")

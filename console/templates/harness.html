@@ -6,6 +6,13 @@
 {% block main_class %}harness-main{% endblock %}
 {% block body_class %}harness-page-body{% endblock %}
 
+{% block head %}{% if can_view_reports %}<link rel="stylesheet" href="/static/problem_review.css?v=20261231-1">{% endif %}{% endblock %}
+
+{% block page_actions %}
+{% if can_view_reports %}<button class="ghost-btn" type="button" data-review-open><i data-feather="camera"></i>问题件核对</button>{% endif %}
+{% if can_view_reports %}<a class="ghost-btn" href="/harness/platform-reports" data-console-navigate><i data-feather="grid"></i>原站报表</a>{% endif %}
+{% endblock %}
+
 {% block content %}
 <section class="harness-page" data-harness-page aria-label="AI 助手对话">
   <p class="sr-only" data-harness-state aria-live="polite"><span data-harness-state-label>正在连接</span></p>
@@ -23,12 +30,21 @@
   <div class="harness-composer-wrap">
     <p class="harness-feedback" data-harness-feedback role="status" aria-live="polite" hidden></p>
     <a class="harness-settings-link" href="/settings/llm" data-harness-model-settings hidden>打开智能模型设置</a>
+    {% if can_view_reports %}
+    <button type="button" class="pc-staged" data-review-staged hidden></button>
+    <input hidden type="file" accept="image/jpeg,image/png,image/gif" multiple data-review-file>
+    {% endif %}
     <form class="harness-form" data-harness-form novalidate>
       <label class="sr-only" for="harness-message">输入消息</label>
       <textarea id="harness-message" name="message" maxlength="4000" rows="1" required data-harness-message placeholder="查询业务，或让我执行插件…"></textarea>
       <div class="harness-composer-actions">
         <span class="harness-readonly-chip"><i data-feather="shield" aria-hidden="true"></i>按插件权限执行</span>
         <div>
+          {% if can_view_reports %}
+          <button type="button" data-review-pick class="harness-icon-button" title="选择问题件图片（仅本机预览）" aria-label="选择问题件图片">
+            <i data-feather="image" aria-hidden="true"></i>
+          </button>
+          {% endif %}
           <button class="harness-icon-button harness-reset" type="button" data-harness-reset disabled aria-disabled="true" aria-label="清空会话" title="清空会话">
             <i data-feather="rotate-ccw" aria-hidden="true"></i>
           </button>
@@ -41,8 +57,10 @@
     <p class="harness-footnote" data-harness-session aria-live="polite">插件使用已保存设置；实际执行结果会在对话中更新。</p>
   </div>
 </section>
+{% if can_view_reports %}<div data-problem-review data-config="{{ problem_review|tojson|forceescape }}"></div>{% endif %}
 {% endblock %}
 
 {% block scripts %}
+{% if can_view_reports %}<script src="/static/problem_review.js?v=20261231-1"></script>{% endif %}
 <script src="/static/harness.js?v=page-images-20261116"></script>
 {% endblock %}

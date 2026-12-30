@@ -4,7 +4,7 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 账套, 业务数据导入, 连接器, 凭证, 科目余额表, 明细账, Decimal]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_books.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # 财务模块（复式记账总账）
@@ -40,14 +40,16 @@ Agent 的经营查询和派件账单共用按事务借还连接的财务仓储�
 - 迁移 131–134 扩展司机费用、分摊、结算归属与实付登记。上线前保留三库一致备份和配套应用版本。已有新增账务时先停写、保护增量并核对凭证和付款流水，不能只退程序后继续写账。
 - 迁移 144–147 涵盖凭证补件、寄件归集与客户结算、个人扫描暂存区和结算默认值。按[迁移顺序](database_migrations.md)核对实体表、运行库视图与凭证归属，回退时保留原件和流转记录。具体操作见[迁移和回退](../../docs/finance_books.md#迁移和回退)。
 
-## 平台预付款对账单（融辉 / 韵达，2026-11-18）
+## 平台预付款对账单（融辉 / 韵达 / 百世）
 
-融辉对账单（`/modules/finance/ronghui-bills`）和韵达对账单（`/modules/finance/yunda-bills`）的原预付款查询只读原平台，不自动落库或记账。韵达分部对账另存经校验的账套快照。具备分配权限的人员可核对字段后另行保存平台明细。百世对账单（`/modules/finance/best-bills`）先导入 xlsx。扣款归属和复核见[表格和扣款](../../docs/finance_books.md#表格和扣款)。
+融辉对账单（`/modules/finance/ronghui-bills`）和韵达对账单（`/modules/finance/yunda-bills`）的原预付款查询只读原平台，不自动落库或记账。韵达分部对账另存经校验的账套快照。具备分配权限的人员可核对字段后另行保存平台明细。百世对账单（`/modules/finance/best-bills`）保留 xlsx 导入。在该页选“查询原站预付款”进入 `?view=live`，可查汇总、明细和余额。原站读取不改账套，不使用导入数据填补失败结果。扣款归属和复核见[表格和扣款](../../docs/finance_books.md#表格和扣款)。
 
-- 取数链路：页面“查询” → Console `GET /finance/platform-bills/{ronghui|yunda}`（`console/services/finance_platform_bills.py`，需 `finance:view`）→ Agent 只读业务接口 `platform-prepay-bills`（`agent/agent/tms_runtime/platform_prepay_bills.py`，`business_permission` 为 `finance:view`）→ 用业务账号已保存的登录态直连平台。失败按平台原因显示（未登录、平台拒绝、接口不可达、页面或格式已变化），不回退旧数据。
-- 取数账号与边界只在 `shared/finance/platform_bills.py`：融辉固定三个网点账号（大祥站、大祥S站、自提部），每个账号一份独立账单；韵达用一级网点账号，分部（二级网点）在同一账号下查询。一次最多 31 天，分页 100/200/500。
+- 取数链路：页面“查询” → Console `GET /finance/platform-bills/{ronghui|yunda|best}`（`console/services/finance_platform_bills.py`，需 `finance:view`）→ Agent 只读业务接口 `platform-prepay-bills`（`agent/agent/tms_runtime/platform_prepay_bills.py`，`business_permission` 为 `finance:view`）→ 用业务账号已保存的登录态直连平台。失败按平台原因显示（未登录、平台拒绝、接口不可达、页面或格式已变化），不回退旧数据。
+- 取数账号与边界只在 `shared/finance/platform_bills.py`：融辉固定三个网点账号（大祥站、大祥S站、自提部），每个账号一份独立账单；韵达用一级网点账号，分部（二级网点）在同一账号下查询。一次最多 31 天，分页大小使用该模块声明的选项。
 - 融辉：预付款管理 → 结算明细查询。统计查询（汇总数据）→ 点结算类型看该类型明细（明细数据）；明细查询（全部流水）；预付款余额。列标题和顺序取自当次打开的原页表格声明；页面结构变化时明确失败。
 - 韵达：快运预付款系统 → 交易明细及汇总查询（交易汇总查询 → 按天 → 交易明细，下钻参数按平台列的跳转定义取自所点行）；分部预付款 → 账户余额(二级网点)，点账号进入该分部的交易汇总，再可下钻。下钻参数名只接受已核实的条件字段，未知参数明确停止。
+- 百世读取当前站点“预付款明细查询（新）”及“余额查询”。按当前站点及公司树核对归属，北京时间转原站时间。每笔核对前余额加有符号金额等于后余额，汇总逐页核对笔数和金额。缺项、重复或越界时停止。见 [百世只读适配](../agent/tms_runtime/best_prepay_bills.py)。
+- [统一预付款工具](../agent/boyi_mcp/prepayment.py)和后台助手私聊共用同一组原站查询。直接问“查询今天的预付款账单”时按授权账号分列，韵达一级和分部不相加。部分失败保留成功项并标出失败范围。
 - 金额与字段原样返回（小数保留平台原文），平台合计行（融辉 totalInfo、韵达收入/支出/收支差）原样显示；页面可导出当前表格 CSV。读取失败时明确报告，不能展示上次结果冒充本次数据。
 - 接口核实记录见 `../tms_docs/prepayment_bills_capture.md`；回归见 `../tests/test_platform_prepay_bills.py` 与 `../../console/tests/test_finance_platform_bills.py`。
 

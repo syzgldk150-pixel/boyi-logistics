@@ -174,6 +174,7 @@ class MonitoringFinanceServiceMixin:
         self._send_html(handler, template.render(
             app_title=self.settings.app_title, can_manage=can_manage, is_super_admin=is_super_admin,
             current_user_id=int(user.get("id") or 0),
+            best_bills=getattr(handler, "path", "").partition("?")[0] == "/modules/finance/best-bills",
         ))
 
     def _render_module(self, handler: BaseHTTPRequestHandler, slug: str, query: dict) -> None:

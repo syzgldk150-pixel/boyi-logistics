@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime
-import json
 import re
 from time import monotonic
 
-from agent.tms_runtime.errors import TMSAuthStateError
-from agent.tms_runtime.session_best_adapter import BEST_ORIGIN, best_payload
+from agent.tms_runtime.session_best_adapter import (
+    BEST_ORIGIN, BEST_SITE_CALLBACK, BEST_SITE_PATH, best_payload, best_site_scope,
+)
 from shared.tracking_numbers import BEST_CHILD_SUFFIX_LENGTH, BEST_MAIN_LENGTHS
 
 LIST_URL = BEST_ORIGIN + "/ltlv5-war/web/subOrder/pageListForScan"
-SITE_URL = BEST_ORIGIN + "/ltlv5-war/web/user/getLoginInfoByDomain"
+SITE_URL = BEST_ORIGIN + BEST_SITE_PATH
 _HEADERS = {
     "Origin": BEST_ORIGIN,
     "Referer": BEST_ORIGIN + "/baseService/traceOrder/showOrderList",
@@ -35,28 +35,14 @@ def _check(ok, reason="WAYBILL_SOURCE_INVALID_PAGE"):
 
 
 def _current_site(response) -> str:
-    # Only keep the current site. The profile and the login response stay in the broker.
-    if response.status_code in (401, 403):
-        raise TMSAuthStateError("AUTH_REQUIRED", "请重新扫码登录百世快运。")
-    _check(response.status_code == 200, "WAYBILL_SOURCE_SCOPE_UNVERIFIED")
-    match = re.fullmatch(r"\s*shippingContext\s*\(([\s\S]*)\)\s*;?\s*", response.text)
-    _check(match, "WAYBILL_SOURCE_SCOPE_UNVERIFIED")
-    try:
-        data = json.loads(match[1])
-        value = data["siteVo"]["id"]
-    except (ValueError, TypeError, KeyError):
-        raise ValueError("WAYBILL_SOURCE_SCOPE_UNVERIFIED") from None
-    _check(
-        type(value) in (int, str) and re.fullmatch(r"[1-9][0-9]{0,19}", str(value)), "WAYBILL_SOURCE_SCOPE_UNVERIFIED"
-    )
-    return str(value)
+    return best_site_scope(response)[0]
 
 
 def current_site(broker):
     return broker.request_original_page(
         "GET",
         SITE_URL,
-        params={"jsonpCallback": "shippingContext"},
+        params={"jsonpCallback": BEST_SITE_CALLBACK},
         headers=_HEADERS,
         timeout=15,
         request_timeout=(5, 15),

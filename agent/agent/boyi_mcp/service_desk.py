@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from agent.boyi_mcp import ToolProblem, after_sales as service, desk, queries, service_ack as ack, service_pickup as pickup
 from agent.boyi_mcp.service_categories import CATEGORY_TO_TOOL
+from agent.boyi_mcp.service_read_specs import _DAY, _PAGE
 from agent.tms_runtime.direct_execution import call_blocking
 from shared.automation_project_authorization import canonical_sha256
 from shared.automatic_service_rules import financial_text
@@ -22,13 +23,13 @@ TOOLS = [
     queries._tool(DAY, "逐类核对融辉、韵达指定日期客服待办。返回疑似资金事项、人工复核项和可核对的催派工单和待接单。"
                   "每次读取一个原列表页，按 has_more_source_pages 继续。仅最新三日动态，投诉按原站登记或处理日期。"
                   "单页没有记录不代表整天没有待办。",
-                  day=service._DAY, page=service._PAGE,
+                  day=_DAY, page=_PAGE,
                   category={"type": "string", "enum": sorted(set().union(*CATEGORY_TO_TOOL.values()))}),
     queries._tool(ack.STATUS, "按原始 ticket_ref 查询本系统是否已核验普通催派响应，不写入原平台。", ticket_ref=_REF),
     queries._tool(ack.ACK, "仅限本日融辉未响应的普通催派咨询，核对责任网点、正文、时效和处理记录，"
                   "固定回复“已收到催派诉求，将核实派送进度。”只响应一次，不完结、转单、赔付或发送外部通知。"
                   "如未取得回执，按原 ticket_ref 查询，禁止重试。",
-                  day=service._DAY, page=service._PAGE, ticket_ref=_REF, review_ref=_REF),
+                  day=_DAY, page=_PAGE, ticket_ref=_REF, review_ref=_REF),
 ]
 for spec in TOOLS[1:]:
     spec["inputSchema"]["properties"]["platform"]["enum"] = ["ronghui"]
@@ -36,7 +37,7 @@ TOOLS.extend([
     queries._tool(pickup.STATUS, "按 ticket_ref 查询本客户端接单回执。结果不明时查原站，禁止再次接单。", ticket_ref=_REF),
     queries._tool(pickup.ACCEPT, "只接一张本日待接的融辉订单或韵达调拨件。原站信息变化、可能加收或资金不明时停止。"
                   "不创建运单、不定价、不向外发通知。按 review_service_day 返回的两个引用和原页码提交。",
-                  day=service._DAY, page=service._PAGE, ticket_ref=_REF, review_ref=_REF),
+                  day=_DAY, page=_PAGE, ticket_ref=_REF, review_ref=_REF),
 ])
 
 def allowed(name, access, station):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from typing import Any
 
 import requests
@@ -15,6 +16,8 @@ from agent.tms_runtime.session_support import _set_requests_cookie_from_storage
 
 
 BEST_ORIGIN = "https://v5.800best.com"
+BEST_SITE_PATH = "/ltlv5-war/web/user/getLoginInfoByDomain"
+BEST_SITE_CALLBACK = "shippingContext"
 BEST_MENU_PATH = "/ltlv5-war/web/menu/getUserMenuVos"
 BEST_QR_PATH = "/ltlv5-war/web/wxLogin/getQrCode"
 BEST_QR_STATUS_PATH = "/ltlv5-war/web/wxLogin/getQrStatus"
@@ -39,6 +42,62 @@ def best_payload(response: Any) -> dict[str, Any]:
     if str(payload["code"]) != "200":
         raise TMSAuthStateError("AUTH_UNAVAILABLE", "百世快运拒绝了本次请求，请重新扫码。")
     return payload
+
+
+def _best_context(response: Any) -> dict[str, Any]:
+    """The one V5 site identity call is JSONP. Never evaluate its script or return a profile."""
+    if response.status_code in (401, 403):
+        raise TMSAuthStateError("AUTH_REQUIRED", "请重新扫码登录百世快运。")
+    if response.status_code != 200:
+        raise TMSAuthStateError("AUTH_UNAVAILABLE", "百世网点信息暂时无法读取。")
+    match = re.fullmatch(rf"\s*{BEST_SITE_CALLBACK}\s*\(([\s\S]*)\)\s*;?\s*", response.text)
+    if not match:
+        # An expired session may instead return the normal V5 login failure envelope.
+        best_payload(response)
+        raise TMSAuthStateError("AUTH_UNAVAILABLE", "百世网点信息格式已变化。")
+    try:
+        data = json.loads(match[1])
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except ValueError:
+        raise TMSAuthStateError("AUTH_UNAVAILABLE", "百世网点信息格式已变化。") from None
+
+
+def best_site_scope(response: Any, *, require_company: bool = False) -> tuple[str, int | None, tuple[str, ...]]:
+    return _site_scope(_best_context(response), require_company=require_company)
+
+
+def best_notice_user(response: Any, scope: tuple) -> int:
+    """The unread list additionally requires the exact logged-in person from the same V5 context."""
+    data = _best_context(response)
+    if _site_scope(data, require_company=True) == scope:
+        person = data["userVo"].get("id")
+        if type(person) is int and person > 0:
+            return person
+    raise TMSAuthStateError("AUTH_UNAVAILABLE", "百世消息的当前网点或人员不匹配。")
+
+
+def _site_scope(data, *, require_company: bool) -> tuple[str, int | None, tuple[str, ...]]:
+    try:
+        site = data["siteVo"]["id"]
+        if type(site) not in (int, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", str(site)):
+            raise ValueError
+        if not require_company:
+            return str(site), None, ()
+        company = data["siteVo"]["companyId"]
+        user_company = data["userVo"]["companyId"]
+        if type(company) is not int or type(user_company) is not int or company <= 0 or company != user_company:
+            raise ValueError
+        path = data["siteVo"]["companyTreePath"]
+        if not isinstance(path, str) or not re.fullmatch(r"[1-9][0-9]{0,19}(?:\|[1-9][0-9]{0,19}){1,14}", path):
+            raise ValueError
+        ids = tuple(path.split("|"))
+        if ids[-1] != str(company) or len(set(ids)) != len(ids):
+            raise ValueError
+        return str(site), company, ids
+    except (KeyError, ValueError, TypeError):
+        raise TMSAuthStateError("AUTH_UNAVAILABLE", "无法确认当前百世网点或所属公司。") from None
 
 
 def validate_best_menu(response: Any) -> None:

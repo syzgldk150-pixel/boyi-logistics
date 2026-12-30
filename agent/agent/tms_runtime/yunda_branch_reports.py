@@ -123,23 +123,33 @@ def _project(kind, row):
     return projected
 
 
-def read(app, query, *, interface, basic):
+def message_for(app, query):
     kind = query["report"]
     menu, tab, application = REPORT[kind]
     skip = int(kind not in ("branches", "customer", "secondary_waybill"))
     message = {"menu_code": menu, "template_code": tab, "userId": app.user_id, "APPVALUE": application,
                "model_code_name": "", "interface_skip": skip, "page": query["page"], "rows": query["page_size"],
                **_filters(kind, query)}
+    return message
+
+
+def request_page(app, message, *, interface, basic):
+    if message["interface_skip"]:
+        menu, tab, application = message["menu_code"], message["template_code"], message["APPVALUE"]
+        return interface(app.post("author/dynamicPcTabInterface/selectInterface", {
+            "menu_code": menu, "tab_code": tab, "APPVALUE": application, "userId": app.user_id,
+            "interface_skip": 1, "message": json.dumps(message, ensure_ascii=False)}))
+    return basic(app.post("author/dynamicPcTabBasic/selectFiledsData", message))
+
+
+def read(app, query, *, interface, basic):
+    kind = query["report"]
+    message = message_for(app, query)
     if query["page"] == 1:
         columns = {c["field"] for c in app.columns(message)}
         if not set(REQUIRED[kind].split()).issubset(columns):
             raise ValueError("Yunda report columns changed")
-    if skip:
-        table = interface(app.post("author/dynamicPcTabInterface/selectInterface", {
-            "menu_code": menu, "tab_code": tab, "APPVALUE": application, "userId": app.user_id,
-            "interface_skip": 1, "message": json.dumps(message, ensure_ascii=False)}))
-    else:
-        table = basic(app.post("author/dynamicPcTabBasic/selectFiledsData", message))
+    table = request_page(app, message, interface=interface, basic=basic)
     rows = [_project(kind, r) for r in table["rows"]]
     if query["waybills"] and any(str(r.get("shipment_id")) not in query["waybills"] for r in rows):
         raise ValueError("Yunda waybill selection mismatch")

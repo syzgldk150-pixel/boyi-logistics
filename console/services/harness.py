@@ -18,6 +18,7 @@ from http import HTTPStatus
 from typing import Any
 
 from console.services.agent_api import mysql_console_principal
+from shared.problem_registration import settings as problem_review_settings
 from shared.redaction import is_sensitive_key, redact_text
 
 
@@ -232,6 +233,8 @@ class HarnessServiceMixin:
         template = self.template_env.get_template("harness.html")
         body = template.render(
             app_title=self.settings.app_title,
+            can_view_reports=self._is_super_admin_user(getattr(handler, "current_admin_user", None)),
+            problem_review=problem_review_settings(),
             message=str(query.get("message", [""])[0] or ""),
             message_kind=str(query.get("kind", ["info"])[0] or "info"),
         )

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}原站报表 | {{ app_title }}{% endblock %}
+{% block breadcrumb %}原站报表{% endblock %}
+{% block subtitle %}AI 助手 · 融辉、韵达、百世{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/platform_reports.css?v=20261231-2">{% endblock %}
+{% block page_actions %}
+<a class="ghost-btn" href="/harness" data-console-navigate><i data-feather="message-circle"></i>返回助手</a>
+{% endblock %}
+{% block content %}
+<section class="original-reports" data-platform-reports aria-label="原站报表">
+  <form data-pr-form>
+    <div class="pr-fields">
+      <div class="pr-account">
+      <label>业务账号
+        <select name="account" required>
+          <option value="">选择平台和网点</option>
+          {% for platform, entries in accounts.items() %}
+          <optgroup label="{{ labels[platform] }}">
+            {% for key, name in entries %}
+            <option value="{{ key }}" data-platform="{{ platform }}">{% if not name.startswith(labels[platform]) %}{{ labels[platform] }} · {% endif %}{{ name }}</option>
+            {% endfor %}
+          </optgroup>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="ghost-btn pr-reload" type="button" data-pr-reload aria-label="重读菜单" title="重读菜单" hidden><i data-feather="refresh-cw"></i></button>
+      </div>
+      <label class="pr-report">原站报表
+        <select name="report" required disabled><option value="">请先选择账号</option></select>
+      </label>
+      <label data-pr-date hidden>从<input name="date_from" type="date" value="{{ today }}" max="{{ today }}" required disabled></label>
+      <label data-pr-date hidden>至<input name="date_to" type="date" value="{{ today }}" max="{{ today }}" required disabled></label>
+      <label data-pr-bill hidden>运单号<input name="waybill_no" type="text" maxlength="36" autocomplete="off" pattern="[A-Za-z0-9]{6,36}" disabled></label>
+      <button class="primary-btn" type="submit" data-pr-submit disabled>查询</button>
+    </div>
+    <p data-pr-hint>所选账号的可查报表来自原站当前菜单。日期按北京时间计算。</p>
+  </form>
+  <div class="pr-result" aria-busy="false">
+    <div class="pr-summary">
+      <div><h2 data-pr-title>查询结果</h2><p data-pr-state role="status" aria-live="polite">选择账号和报表后开始查询。</p></div>
+      <div class="pr-actions">
+        <button type="button" data-pr-cancel class="ghost-btn" hidden>停止</button>
+        <button type="button" data-pr-download class="ghost-btn" hidden>导出本页</button>
+        <button type="button" data-pr-all class="ghost-btn" hidden>导出全部</button>
+      </div>
+    </div>
+    <div class="pr-grid" data-pr-grid hidden tabindex="0" role="region" aria-label="原站明细表">
+      <table data-pr-table><thead></thead><tbody></tbody></table>
+    </div>
+    <nav class="pr-pager" data-pr-pager hidden aria-label="翻页">
+      <button class="ghost-btn" type="button" data-pr-prev>上一页</button>
+      <span data-pr-page></span>
+      <button class="ghost-btn" type="button" data-pr-next>下一页</button>
+    </nav>
+    <p class="pr-note" data-pr-note hidden>仅展示已核对的业务列。导出使用同一筛选条件，不在原站创建任务。</p>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/platform_reports.js?v=20261231-1"></script>{% endblock %}

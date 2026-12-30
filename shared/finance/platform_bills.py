@@ -1,4 +1,4 @@
-"""融辉/韵达预付款对账单：取数账号与查询边界（Agent 与 Console 共用的常量）。
+"""三平台预付款对账单：取数账号与查询边界（Agent 与 Console 共用的常量）。
 
 账单按平台原样即时读取，不入库。融辉固定三个网点账号，每个账号一份独立账单；
 韵达用一级网点账号，分部（二级网点）的预付款在同一账号下查询。
@@ -16,6 +16,7 @@ PLATFORM_BILL_ACCOUNTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("ronghui_self_pickup_problem", "邵阳自提部"),
     ),
     "yunda": (("yunda_default", "韵达一级网点"),),
+    "best": (("best_default", "百世快运网点"),),
 }
 
 # 平台自身限制：融辉统计查询最长 32 天，韵达最长 31 天；统一按 31 天（含首尾）。
@@ -23,6 +24,7 @@ MAX_SPAN_DAYS = 31
 PAGE_SIZES = (20, 50, 100, 200)
 DEFAULT_PAGE_SIZE = 200
 
+BEST_ACTIONS = ("summary", "detail", "balance")
 RONGHUI_ACTIONS = ("balance", "summary", "summary_detail", "detail")
 YUNDA_ACTIONS = ("summary", "daily", "detail", "branches")
 # Internal signed reader only. Console resolves the codes from the booked statement.

@@ -34,6 +34,7 @@ from agent.agent_actions.pending import PendingConfirmations
 from agent.agent_actions.spec import ActionSpec
 from shared.agent_action_audit import ActionDecision
 from shared.customer_problem_policy import customer_problem_clean_text, customer_problem_field, legacy_customer_problem_included
+from shared.identity_permissions import in_private_chat
 from shared.redaction import redact_text
 
 CHINA = timezone(timedelta(hours=8))
@@ -152,11 +153,22 @@ class BusinessActions:
         self._invoke, self._cs_accounts, self.reviews, self._fee_rules = invoke, cs_accounts, reviews, fee_rules
         self._record_quote = fee_quote_recorder
         self.gateway = ActionGateway(identity_access=identity_access)
+        self._identity_access = identity_access
         self._today = today or (lambda: datetime.now(CHINA).date())
         self._results: PendingConfirmations[list[dict[str, Any]]] = PendingConfirmations(RESULT_TTL_SECONDS, clock=clock)
         self._pending: PendingConfirmations[PendingReply] = PendingConfirmations(CONFIRM_TTL_SECONDS, clock=clock)
         self._quotes: PendingConfirmations[fee_actions.QuoteState] = PendingConfirmations(
             fee_actions.STATE_TTL_SECONDS, clock=clock)
+
+    def can_read_prepayment(self, actor: Any) -> bool:
+        from agent.boyi_mcp.prepayment import allowed
+
+        return in_private_chat() and self._identity_access is not None and allowed(self._identity_access.for_actor(actor))
+
+    def can_read_platform_reports(self, actor: Any) -> bool:
+        from agent.boyi_mcp.reports import allowed
+
+        return in_private_chat() and self._identity_access is not None and allowed(self._identity_access.for_actor(actor))
 
     def turn(self, actor: Any, request_id: str = "", *, trial: bool = False) -> "BusinessTurn":
         """``trial``: 业务手册 → 试问 — read actions only, in state kept apart from the person's real chats."""
@@ -202,6 +214,21 @@ class BusinessTurn:
 
     def _call(self, operation: str, params: dict[str, Any], *, request_id: str | None = None) -> Mapping[str, Any]:
         return self.actions._invoke(operation, params, self._principal(), request_id or str(uuid.uuid4()))
+
+    def read_platform_report(self, params):
+        from agent.boyi_mcp import reports
+
+        if (self.trial or not self.actions.can_read_platform_reports(self.actor)
+                or not reports.permitted(params, reports.NAMES)):
+            raise PermissionError("原站报表查询条件或权限未通过校验。")
+        return self._call(reports.OPERATION, params)
+
+    def read_prepayment(self, params):
+        from agent.boyi_mcp import prepayment
+
+        if self.trial or not self.actions.can_read_prepayment(self.actor) or not prepayment.permitted(params):
+            raise PermissionError("预付款查询条件未通过校验。")
+        return self._call(prepayment.OPERATION, params)
 
     # -- confirmations -----------------------------------------------------------------
 

@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from time import monotonic
 from uuid import NAMESPACE_URL, uuid5
 
-from agent.boyi_mcp import ToolProblem
+from agent.boyi_mcp import ToolProblem, report_chat
 from agent.boyi_mcp.queries import project_tracking, query_failure
 from agent.direct_tool_router import (
     BUSINESS_FINANCE_WRITE_RE, business_finance_request_from_text,
@@ -111,6 +111,13 @@ class ChatTextQueries:
         if (intent := parse_transport_intent(message)) is not None:
             return reply_transport_intent(intent, actor=actor, message=message, request_id=request_id,
                                           business_actions=self.business_actions, handbook_provider=self.handbook_provider)
+        if any(word in message for word in ("预付款", "原站", "报表", "查询", "查", "看看", "列出")):
+            result = report_chat.reply(
+                actor, message, request_id, business_actions=self.business_actions,
+                handbook_provider=self.handbook_provider, today=self.today(),
+            )
+            if result is not None:
+                return result
         direct = direct_tool_request_from_text(message)
         if direct and not direct.get("automation_route_key"):
             name, params = direct["tool_name"], dict(direct["params"])

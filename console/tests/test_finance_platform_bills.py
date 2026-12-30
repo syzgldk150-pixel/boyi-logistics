@@ -61,7 +61,13 @@ def test_routes_dispatch():
     assert mock._render_platform_bills.call_args.args[1] == "yunda"
     assert finance.handle_get(mock, object(), "/finance/platform-bills/ronghui", "", {"action": ["summary"]})
     assert mock._handle_platform_bills.call_args.args[1:] == ("ronghui", {"action": ["summary"]})
-    assert not finance.handle_get(mock, object(), "/finance/platform-bills/best", "", {})
+    assert finance.handle_get(mock, object(), "/finance/platform-bills/best", "", {})
+    assert mock._handle_platform_bills.call_args.args[1:] == ("best", {})
+    assert finance.handle_get(mock, object(), "/modules/finance/best-bills", "", {"view": ["live"]})
+    assert mock._render_platform_bills.call_args.args[1] == "best"
+    assert finance.handle_get(mock, object(), "/modules/finance/best-bills", "", {})
+    mock._render_finance.assert_called_once()
+    assert not finance.handle_get(mock, object(), "/finance/platform-bills/other", "", {})
 
 
 def test_query_is_forwarded_and_platform_reason_is_kept(app):

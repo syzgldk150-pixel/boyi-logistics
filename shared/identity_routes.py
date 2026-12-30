@@ -58,6 +58,8 @@ def console_permission(method: str, path: str) -> str:
         return ""
     if path == "/settings/profile/automation-quick-plugins":
         return "plugins.execute:view"  # this admin's own pins on the automation page
+    if path == "/harness/platform-reports":
+        return SUPER_ADMIN
     if _under(path, "/harness"):
         # Opening the assistant is a Console module; what it may answer or run
         # is checked against the agent permission set inside the Agent.
@@ -143,6 +145,8 @@ def handbook_permission(path: str, read: bool) -> str:
 
 
 def business_permission(operation: str) -> str:
+    if operation == "platform-original-reports":
+        return SUPER_ADMIN
     page = page_for_operation(operation)
     if page:
         return console_permission("GET", PAGE_PATHS[page])

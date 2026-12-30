@@ -425,3 +425,36 @@ def test_xinxiang_yunda_return_uses_original_book_and_accepts_late_fee_dates(bro
         assert len(posts) == 1 and posts[0][0] == "7"
         assert [r["amount"] for r in posts[0][1]] == ["-105.1472", "1.1472", "0.00"]
         assert queries[-1]["start"] == queries[-1]["end"] == "2026-02-01" and not errors
+
+
+def test_best_prepayment_live_views_do_not_write_or_mix_with_import(browser):
+    table = {
+        "platform": "best", "action": "summary", "transaction_count": 5, "fetched_at": "2026-12-30 18:00:00",
+        "columns": [{"field": k, "title": n} for k, n in (
+            ("priceType", "费用类型"), ("income", "收入"), ("expend", "支出"), ("net", "收支差"))],
+        "total": 2, "rows": [
+            {"priceType": "甲", "income": "0.30", "expend": "0.20", "net": "0.10"},
+            {"priceType": "乙", "income": "1.40", "expend": "0.10", "net": "1.30"},
+        ], "footer": {},
+    }
+    balance = {**table, "action": "balance", "columns": [{"field": "money", "title": "可用余额"}],
+               "total": 1, "centers": [{"center": "中心甲", "count": 0}, {"center": "中心乙", "count": 1}],
+               "rows": [{"money": "12.96"}]}
+    context, page, errors, queries = _open(browser, "best", {
+        "summary": table, "detail": {**table, "action": "detail"}, "balance": balance,
+    })
+    with context:
+        page.wait_for_selector(".pb-table:not([aria-busy])")
+        assert "1.70" in page.inner_text("[data-bill-strip]") and "1.40" in page.inner_text("[data-bill-strip]")
+        assert queries[0]["account_id"] == "best_default" and "filters" not in queries[0]
+        assert page.locator("[data-bill-save]").is_hidden()
+        page.click("[data-bill-view=balance]")
+        page.wait_for_function("document.querySelector('[data-bill-context]').innerText.includes('中心甲')")
+        assert "无数据" in page.inner_text("[data-bill-context]") and "12.96" in page.inner_text(".pb-result")
+        assert "start" not in queries[-1]
+        page.click("[data-bill-view=detail]")
+        page.wait_for_selector(".pb-table:not([aria-busy])")
+        assert page.locator("[data-bill-save]").is_hidden()
+        assert queries[-1]["action"] == "detail"
+        assert page.locator("[data-bill-export]").is_enabled()
+        assert not errors

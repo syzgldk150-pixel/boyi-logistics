@@ -1,0 +1,242 @@
+"""Ronghui MiniUI. Only reviewed list calls from the selected account's current menu."""
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, replace
+import hashlib
+from html.parser import HTMLParser
+import json
+import re
+from time import sleep
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+from agent.tms_runtime.platform_prepay_bills import PlatformBillError, _ronghui_rows, ronghui_columns
+from agent.tms_runtime.platform_waybill_print import RONGHUI_MENU_URL, RONGHUI_ORIGIN, _read_user_info, _walk_menu
+from agent.tms_runtime.report_table import Report, require, table, unique
+from agent.tms_runtime.ronghui_report_catalog import FORMS
+from agent.tms_runtime.scripts.fetch_dispatch import resolve_login_site_code
+from agent.tms_runtime.session_broker import get_session_broker
+from shared.platform_reports import PAGE_SIZE
+
+
+@dataclass(frozen=True, kw_only=True)
+class Form(Report):
+    call: str
+    grid: str = "datagrid"
+    columns: str
+    constants: tuple = ()
+    bind: tuple = ()
+    span: tuple = ()
+    dates: tuple = ()
+    blank: str = ""
+    by_number: str = ""
+    number_field: str = "BILL_CODE"
+
+    def payload(self, query, info):
+        form = dict.fromkeys(self.blank.split(), "")
+        form.update(self.constants)
+        for key, source in self.bind:
+            value = info.get(source)
+            require(isinstance(value, (int, str)) and str(value).strip(), code="AUTH_REQUIRED")
+            form[key] = str(value)
+        if self.span or self.dates:
+            first, last = (query[k].replace("-", "/") for k in ("date_from", "date_to"))
+            span = json.dumps({"start": first + " 00:00:00", "end": last + " 23:59:59"}, separators=(",", ":"))
+            form.update(dict.fromkeys(self.span, span))
+            form.update(dict.fromkeys(self.dates, json.dumps({"start": first, "end": last}, separators=(",", ":"))))
+        if "waybill_no" in query:
+            require(self.by_number, code="REPORT_NOT_ALLOWED")
+            form[self.by_number] = query["waybill_no"]
+        form.update(pageIndex=query["page"] - 1, pageSize=PAGE_SIZE, sortField="", sortOrder="", totalColumns="[]")
+        return form
+
+
+_FORMS = tuple(Form(**item) for item in FORMS)
+# 原站“有发未到”的两个网点字段和返回列交叉对应。两种方向均按当前登录网点核对。
+_SENT = unique(item for item in _FORMS if item.call == "FIND_SCAN_SEND_NO_COME_LOGIN")
+_INCOMING = replace(_SENT, name="有发未到查询（下一站为本站）", basis="扫描日期（下一站为本站，汽运）",
+                    bind=(("SCAN_SITE_CODE", "loginSiteCode"),),
+                    blank=_SENT.blank.replace("SCAN_SITE_CODE", "PRE_OR_NEXT_STATION_CODE"))
+_SCAN = unique(item for item in _FORMS if item.call == "FIND_COME_SCAN_RECORD")
+
+
+def _scan(label, call, value):
+    return replace(_SCAN, name=f"扫描记录查询（{label}）", call=call,
+                   constants=tuple((k, value if k == "SCAN_TYPE" else v) for k, v in _SCAN.constants))
+
+
+_SCANS = (_SCAN, _scan("收件", "FIND_REC_SCAN_RECORD", "收件"), _scan("发件", "FIND_SEND_SCAN_RECORD", "发件"),
+          _scan("派件", "FIND_DISP_SCAN_RECORD", "派件"), _scan("留仓件", "FIND_OTHER_SCAN_RECORD", "留仓"),
+          _scan("自提件", "FIND_OTHER_SCAN_RECORD", "自提"), _scan("装车", "FIND_SEND_SCAN_RECORD", "装车"),
+          _scan("卸车", "FIND_COME_SCAN_RECORD", "卸车"))
+REPORTS = (*_FORMS, _INCOMING, *_SCANS[1:])
+
+
+def _page(url):
+    parsed = urlsplit(url)
+    params = parse_qs(parsed.query, keep_blank_values=True)
+    if (parsed.scheme != "https" or parsed.netloc != urlsplit(RONGHUI_ORIGIN).netloc
+            or parsed.path != "/widget/home" or parsed.fragment
+            or any(len(params.get(key, [])) != 1 or not params[key][0] for key in ("pageId", "authenticationKey"))):
+        return None
+    return {"url": url, "authentication_key": params["authenticationKey"][0], "page_id": params["pageId"][0]}
+
+
+class _SettlementFilters(HTMLParser):
+    """The two fee groups are the original page's visible, fully selected options."""
+
+    def __init__(self):
+        super().__init__()
+        self.fields = {}
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        key = values.get("id")
+        if key not in ("TEMP3", "TEMP5"):
+            return
+        require(tag == "div" and key not in self.fields and values.get("name") == key
+                and values.get("valuefield", "").upper() == "ID", code="PLATFORM_PAGE_CHANGED")
+        options = json.loads(values["data"])
+        chosen = values.get("value", "")
+        require(isinstance(options, list) and 1 <= len(options) <= 100
+                and all(isinstance(item, dict) for item in options)
+                and re.fullmatch(r"[一-鿿A-Za-z0-9_.]{1,48}(?:,[一-鿿A-Za-z0-9_.]{1,48})*", chosen)
+                and [str(item["ID"]) for item in options] == chosen.split(",")
+                and len(set(chosen.split(","))) == len(options), code="PLATFORM_PAGE_CHANGED")
+        self.fields[key] = chosen
+
+    def read(self, html):
+        self.feed(html)
+        self.close()
+        require(self.fields.keys() == {"TEMP3", "TEMP5"}, code="PLATFORM_PAGE_CHANGED")
+        return self.fields
+
+
+def _scan_rows(reader, spec, query, page, form):
+    """The arrival and dispatch grids include unloading and loading. Filter only after a full count."""
+    from agent.tms_runtime.scripts.get_scan import DEFAULT_PAGE_SIZE, build_payload
+
+    wanted = form["SCAN_TYPE"]
+    source, kinds = {
+        "FIND_COME_SCAN_RECORD": ("到件", {"到件", "卸车"}),
+        "FIND_SEND_SCAN_RECORD": ("发件", {"发件", "装车"}),
+    }[spec.call]
+    size = DEFAULT_PAGE_SIZE
+    start = (query["page"] - 1) * PAGE_SIZE
+    pages, result = set(), []
+    matched = scanned = 0
+    count = None
+    while count is None or scanned < count:
+        if scanned:
+            require(reader.budget.remaining() > 1, code="REPORT_TIMEOUT")
+            sleep(1)
+        args = {**form, **build_payload(form["SCAN_DATE"], reader.site, source, len(pages), size)}
+        block = _ronghui_rows(reader.session, page, spec.call, args, reader.budget.remaining())
+        rows = block["rows"]
+        if count is None:
+            count = block["total"]
+        require(type(count) is int and count >= 0 and count == block["total"]
+                and len(rows) == min(size, count - scanned))
+        digest = hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).digest()
+        require(digest not in pages)
+        pages.add(digest)
+        for row in rows:
+            require(isinstance(row, dict) and row.get("SCAN_TYPE") in kinds
+                    and str(row.get("SCAN_SITE_CODE")) == reader.site
+                    and row.get("SCAN_SITE") == reader.info["loginSiteName"]
+                    and query["date_from"] <= str(row.get("SCAN_DATE", ""))[:10].replace("/", "-") <= query["date_to"])
+            if row["SCAN_TYPE"] == wanted:
+                if start <= matched < start + PAGE_SIZE:
+                    result.append(row)
+                matched += 1
+        scanned += len(rows)
+    return {"rows": result, "total": matched}
+
+
+class Reader:
+    def __init__(self, session, budget):
+        self.session, self.budget = session, budget
+        self.site = resolve_login_site_code(session)
+        self.info = _read_user_info(session)
+        require(str(self.info.get("loginSiteCode") or "") == self.site, code="AUTH_REQUIRED")
+        result = session.get(RONGHUI_MENU_URL, headers={"X-Requested-With": "XMLHttpRequest"},
+                             timeout=budget.remaining(), allow_redirects=False)
+        require(result.status_code == 200, code="AUTH_REQUIRED")
+        body = result.json()
+        nodes = body.get("result", {}).get("data")
+        require(isinstance(nodes, list) and nodes, code="AUTH_REQUIRED")
+        self.pages = {}
+        for node, path in _walk_menu(nodes):
+            if (node.get("children") or not node.get("url") or node.get("disabled") or node.get("hidden")
+                    or node.get("enable") is False or node.get("visible") is False):
+                continue
+            page = _page(urljoin(RONGHUI_ORIGIN, node["url"]))
+            if page:
+                self.pages.setdefault("/".join(path), []).append(page)
+
+    def available(self):
+        return [form for form in REPORTS if len(self.pages.get(form.menu, ())) == 1]
+
+    def read(self, spec, query):
+        page = unique(self.pages.get(spec.menu, ()))
+        response = self.session.get(page["url"], timeout=self.budget.remaining(), allow_redirects=False)
+        require(response.status_code == 200, code="AUTH_REQUIRED")
+        html = response.text
+        require(re.search(r"(?<![A-Z0-9_])" + re.escape(spec.call) + r"(?![A-Z0-9_])", html),
+                code="PLATFORM_PAGE_CHANGED")
+        visible = ronghui_columns(html, spec.grid)
+        expected = set(spec.columns.split())
+        cols = [(c["field"], c["title"]) for c in visible if c["field"] in expected]
+        require(cols, code="PLATFORM_PAGE_CHANGED")
+        form = spec.payload(query, self.info)
+        if spec.call == "FIND_BILL_DISP_NEW":
+            require("/billstock/findBillDispPage" in html, code="PLATFORM_PAGE_CHANGED")
+        if spec.call == "FIND_TAB_ACCOUNT_LIST_SITE_SEND":
+            form.update(_SettlementFilters().read(html))
+        slow = spec.call in ("FIND_CENTER_CARGO_VOLUME_SUM2", "FIND_SITE_COME_DATA")
+        try:
+            if spec in _SCANS and spec.call in ("FIND_COME_SCAN_RECORD", "FIND_SEND_SCAN_RECORD"):
+                result = _scan_rows(self, spec, query, page, form)
+            else:
+                timeout = self.budget.remaining(ceiling=48 if slow else 20)
+                result = _ronghui_rows(self.session, page, spec.call, form, timeout)
+        except PlatformBillError as exc:
+            require(False, code="AUTH_REQUIRED" if exc.code == "AUTH_REQUIRED" else "PLATFORM_REJECTED")
+        resolve_login_site_code(self.session, explicit_site_code=self.site)
+        rows = result["rows"]
+        require(all(isinstance(row, dict) for row in rows))
+        if spec.call in ("FIND_ALL_TAB_SITE_PAGE", "FIND_BILL_DISP_NEW"):
+            field = "DISPATCH_SITE_CODE" if spec.call == "FIND_BILL_DISP_NEW" else "SITE_CODE"
+            require(all(str(row.get(field)) == self.site for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.call == "FIND_SITE_COME_DATA":
+            require(all(row.get("PRE_OR_NEXT_STATION") in (self.site, self.info["loginSiteName"]) for row in rows),
+                    code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.call == "FIND_TAB_SERVICE_LOG_PAGE":
+            require(all(str(row.get("REGISTER_SITE_CODE")) == self.site or
+                        row.get("REGISTER_SITE") == self.info["loginSiteName"] for row in rows),
+                    code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec in _SCANS:
+            kind = form["SCAN_TYPE"]
+            allowed = {kind, kind + "件"} if kind in ("留仓", "自提") else {kind}
+            require(all(row.get("SCAN_TYPE") in allowed and
+                        row.get("SCAN_SITE") == self.info["loginSiteName"] for row in rows))
+        if spec.call == _SENT.call:
+            name = self.info.get("loginSiteName")
+            key = "PRE_OR_NEXT_STATION" if spec == _INCOMING else "SCAN_SITE"
+            require(name and all(row.get(key) == name for row in rows))
+        if "waybill_no" in query:
+            require(all(str(r.get(spec.number_field) or "") == query["waybill_no"] for r in rows))
+        # 交接日期是班次的业务日，次日到港的任务仍属于所选交接日。
+        for key in (*spec.span, *spec.dates):
+            if key.startswith("SEARCH_DATE_RANGE") or key in {"DATE", "PLAN_ARRIVAL_TIME"}:
+                continue
+            if any(key in row for row in rows):
+                require(all(query["date_from"] <= str(row.get(key) or "")[:10].replace("/", "-")
+                            <= query["date_to"] for row in rows))
+        return table(query, cols, rows, result["total"])
+
+
+@contextmanager
+def open_reports(profile, budget):
+    with closing(get_session_broker(profile).open_capability_session("ronghui_home", validate=False)) as session:
+        yield Reader(session, budget)

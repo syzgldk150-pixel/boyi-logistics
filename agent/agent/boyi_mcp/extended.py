@@ -3,17 +3,18 @@ from __future__ import annotations
 
 from agent.boyi_mcp import (
     ToolProblem, after_sales, best_order, delivery_desk, delivery_flow, dispatch_scan, fulfillment, order_draft, order_watch, plugin_gate,
-    quote_live, quote_read, receipt_review, service_ack, service_desk, service_pickup, site_lookup, workflow,
+    prepayment, quote_live, quote_read, receipt_review, reports, service_ack, service_desk, service_pickup, site_lookup, workflow,
 )
 
 STATION = fulfillment.READ | fulfillment.WRITE | {delivery_flow.NAME}
 PLUGIN_ROUTES = {quote_live.NAME: plugin_gate.QUOTING, **dispatch_scan.TOOL_ROUTES,
                  **dict.fromkeys(order_watch.NAMES | delivery_desk.NAMES | service_desk.NAMES, plugin_gate.PLANNING)}
 MULTI = frozenset({quote_live.NAME}) | order_draft.NAMES
-NAMES = STATION | order_draft.NAMES | frozenset(PLUGIN_ROUTES) | after_sales.NAMES | {workflow.NAME, quote_read.NAME, receipt_review.NAME, best_order.NAME, site_lookup.NAME}
+NAMES = STATION | {prepayment.NAME} | reports.NAMES | order_draft.NAMES | frozenset(PLUGIN_ROUTES) | after_sales.NAMES | {workflow.NAME, quote_read.NAME, receipt_review.NAME, best_order.NAME, site_lookup.NAME}
 WRITES = {order_draft.CREATE} | fulfillment.WRITE | after_sales.WRITES | order_watch.WRITES | {delivery_flow.NAME, dispatch_scan.WRITE, delivery_desk.PROCESS,
                                                                         service_ack.ACK, service_pickup.ACCEPT}
 DEPENDENCIES = {
+    reports.QUERY: {reports.LIST},
     order_draft.CREATE: {order_draft.STATUS},
     **order_watch.DEPENDENCIES,
     **delivery_desk.DEPENDENCIES,
@@ -47,6 +48,10 @@ def allowed(name, access, station, live):
         return False
     if name in order_draft.NAMES:
         return bool(station.draft_inbox and station.draft_inbox.allowed(access))
+    if name == prepayment.NAME:
+        return bool(live.reports) and prepayment.allowed(access)
+    if name in reports.NAMES:
+        return bool(live.reports) and reports.allowed(access)
     if name == best_order.NAME:
         return bool(live.business) and best_order.allowed(access)
     if name in PLUGIN_ROUTES:
@@ -80,7 +85,7 @@ def allowed(name, access, station, live):
 
 def declarations(tools, station, live):
     if station:
-        for spec in (*order_draft.TOOLS, best_order.TOOL, site_lookup.TOOL, *fulfillment.TOOLS, *after_sales.TOOLS, *quote_read.TOOLS, *quote_live.TOOLS, *dispatch_scan.TOOLS,
+        for spec in (*order_draft.TOOLS, best_order.TOOL, site_lookup.TOOL, prepayment.TOOL, *reports.TOOLS, *fulfillment.TOOLS, *after_sales.TOOLS, *quote_read.TOOLS, *quote_live.TOOLS, *dispatch_scan.TOOLS,
                      *order_watch.TOOLS, *delivery_desk.TOOLS, *service_desk.TOOLS, *delivery_flow.TOOLS, *receipt_review.TOOLS):
             name = spec["name"]
             if name in tools and DEPENDENCIES.get(name, set()) <= tools and allowed(name, station.access, station, live):
@@ -92,6 +97,10 @@ async def execute(name, arguments, access, station, live):
         raise ToolProblem("当前人员或门店不再有该权限，未发起操作。")
     if name in order_draft.NAMES:
         return await station.draft_inbox.execute(name, arguments, access)
+    if name == prepayment.NAME:
+        return await prepayment.execute(arguments, live)
+    if name in reports.NAMES:
+        return await reports.execute(name, arguments, live)
     if name == best_order.NAME:
         return await best_order.execute(arguments, live)
     if name == quote_live.NAME:

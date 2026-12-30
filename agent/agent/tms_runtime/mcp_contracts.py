@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from shared.platform_reports import INPUT as REPORT_INPUT, OPERATION as REPORT_OPERATION
+
 _TEXT = {"type": "string"}
 _NUMBER_OR_TEXT = {"type": ["integer", "string"]}
 _CODES = {"type": "array", "items": _TEXT}
@@ -26,6 +28,7 @@ RECEIPT_KEYS = frozenset({
     "code_type", "page", "page_size", "audit_status", "photo_status", "exact_waybill_no",
 })
 _COMMON_BILL_KEYS = frozenset({"platform", "account_id", "action", "start", "end", "page", "page_size"})
+BEST_BILL_KEYS = _COMMON_BILL_KEYS
 RONGHUI_BILL_KEYS = _COMMON_BILL_KEYS | {"date_type", "center_code", "site_code", "balance_type"}
 YUNDA_BILL_KEYS = _COMMON_BILL_KEYS | {"filters", "waybills"}
 WAYBILL_QUERY_KEYS = frozenset({"source", "date_from", "date_to", "waybill_no", "force_refresh"})
@@ -33,6 +36,7 @@ _PRINT = ("platform", "waybill_no", "account_id", "open_date")
 _PHOTOS = ("platform", "waybill_no")
 _BILL_KEYS = RONGHUI_BILL_KEYS | YUNDA_BILL_KEYS
 _INPUTS = {
+    REPORT_OPERATION: REPORT_INPUT,
     "receipts-query": _shape(RECEIPT_KEYS, ("date_from", "date_to"), page=_NUMBER_OR_TEXT, page_size=_NUMBER_OR_TEXT),
     "receipt-attachment-image": _shape(("source_url",), ("source_url",)),
     "waybill-photos": _shape(_PHOTOS, _PHOTOS),

@@ -7,19 +7,13 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator
 
 from agent.boyi_mcp import ToolProblem, after_sales, queries
+from agent.boyi_mcp.service_read_specs import SITE_NAME as NAME, SITE_PLATFORMS as PLATFORMS, SITE_TOOL as TOOL
 from agent.tms_runtime.direct_execution import call_blocking
 from shared.identity_permissions import CONSOLE
 from shared.identity_routes import business_permission
 from shared.original_page_actions import site_search_key
 
-NAME = "query_carrier_sites"
 OPERATION = "customer-service-lookup"
-PLATFORMS = ("ronghui", "yunda")
-TOOL = queries._tool(NAME, "在融辉或韵达的原站网点候选列表按名称或编号查网点，每账号最多 20 个。"
-                     "合并相同网点，不自动选站。没有可核实的总数或超过一页时范围不完整。"
-                     "三平台按详细地址匹配用 request_route_quotes。",
-                     keyword={"type": "string", "minLength": 1, "maxLength": 30})
-TOOL["inputSchema"]["properties"]["platform"]["enum"] = list(PLATFORMS)
 _SCHEMA = Draft202012Validator(TOOL["inputSchema"])
 
 

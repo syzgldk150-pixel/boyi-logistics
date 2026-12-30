@@ -1,7 +1,9 @@
 """Bounded live validation and capability-scoped session construction."""
 
 from agent.tms_runtime.session_support import *  # noqa: F403
-from agent.tms_runtime.session_best_adapter import BEST_MENU_PATH, best_payload, validate_best_menu
+from agent.tms_runtime.session_best_adapter import (
+    BEST_MENU_PATH, BEST_ORIGIN, BEST_SITE_CALLBACK, BEST_SITE_PATH, best_payload, best_site_scope, validate_best_menu,
+)
 
 
 _RONGHUI_CAPABILITIES = frozenset(
@@ -56,7 +58,9 @@ class SessionValidationMixin:
 
         def raise_on_login(response: Any, *_args: Any, **_kwargs: Any) -> Any:
             if self._is_best_mode():
-                if urlparse(str(response.url)).path.startswith("/ltlv5-war/web/"):
+                if str(response.url) == f"{BEST_ORIGIN}{BEST_SITE_PATH}?jsonpCallback={BEST_SITE_CALLBACK}":
+                    best_site_scope(response)
+                elif urlparse(str(response.url)).path.startswith("/ltlv5-war/web/"):
                     best_payload(response)
                 elif urlparse(str(response.url)).path in {"/login", "/wxLogin"}:
                     raise TMSAuthStateError("AUTH_REQUIRED", "百世快运登录态已失效，请重新扫码。")

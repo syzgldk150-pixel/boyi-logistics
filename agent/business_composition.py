@@ -6,6 +6,7 @@ from agent.tms_runtime.direct_business import DirectBusinessService
 from agent.tms_runtime.direct_execution import call_blocking
 from agent.tms_runtime.receipts_query import fetch_receipt_image_async, query_receipts_async
 from agent.tms_runtime.waybill_photos import query_waybill_photos_async
+from agent.tms_runtime.platform_reports import platform_reports_async
 from agent.tms_runtime.platform_waybill_print import build_print_log_handler, platform_label_async
 from agent.tms_runtime.platform_prepay_bills import (
     delivery_bill_balance_types_async, delivery_bill_settlements_async, platform_prepay_bills_async)
@@ -30,6 +31,7 @@ def build_business_service(*, catalog, plugin_catalog, invocations):
     service.register_call("platform-waybill-print-log", build_print_log_handler(invocations))
     # 财务“融辉对账单/韵达对账单”：平台预付款账单原样即时读取（只读，不入库）。
     service.register_read("platform-prepay-bills", platform_prepay_bills_async)
+    service.register_read("platform-original-reports", platform_reports_async)
     service.register_read("xinxiang-reconciliation", build_xinxiang_read(invocations))
     # 财务“派件账单”：大祥S站融辉结算明细按结算日期读全（只读，不入库）。
     service.register_read("delivery-bill-settlements", delivery_bill_settlements_async)

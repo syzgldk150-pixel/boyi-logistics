@@ -1,0 +1,88 @@
+"""Console shortcuts must read the same platform, account and day as the MCP tools."""
+from dataclasses import replace
+from datetime import date
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agent.agent_actions.business_actions import BusinessActions
+from agent.boyi_mcp import ToolProblem, page_chat
+from agent.chat_text_queries import ChatTextQueries
+from agent.orchestration.models import ActorType
+from shared.identity_permissions import AGENT, chat_scope
+from shared.platform_reports import ACCOUNTS, OPERATION
+from tests.test_boyi_mcp_prepayment import ACCESS
+
+TODAY = date(2026, 12, 30)
+
+
+@pytest.mark.parametrize("text,identity,report", [
+    ("帮我查昨天融辉大祥站的收到问题件", "price_default", "收到问题件查询"),
+    ("查询昨天的融辉邵阳大祥s站的收到问题件查询", "ronghui_daxiang_s", "收到问题件查询"),
+    ("查询昨天韵达一级网点的交易明细及汇总查询（按天汇总）", "yunda_default", "交易明细及汇总查询（按天汇总）"),
+    ("查昨天百世快运网点签收查询", "best_default", "签收查询"),
+    ("查昨天的韵达问题件发布", "yunda_default", "问题件发布"),
+])
+def test_exact_read_names(text, identity, report):
+    result = page_chat.page_args(text, TODAY)
+    assert result["account_id"] == identity and result["report"] == report
+    assert result["action"] == "query" and result["page"] == 1
+    assert result["date_from"] == result["date_to"] == "2026-12-29"
+
+
+@pytest.mark.parametrize("text", [
+    "查询韵达融辉原站报表清单", "查看融辉大祥站自提部的收到问题件", "查韵达大祥站的报表清单", "查融辉收到问题件",
+    "查询融辉未知账号的原站报表", "查询韵达昨天的原站报表清单", "查询昨天和今天百世的签收查询",
+    "查韵达原站报表然后提交", "查询韵达任意人的问题件发布", "查询韵达一级网点的某个报表",
+])
+def test_never_guess_scope(text):
+    with pytest.raises(ToolProblem):
+        page_chat.page_args(text, TODAY)
+
+
+def test_basic_query_grammar_does_not_intercept_other_chat():
+    assert page_chat.page_args("请查韵达和百世昨天和今天的物流轨迹", TODAY) is None
+    assert page_chat.page_args("发布韵达的问题件", TODAY) is None
+    assert page_chat.page_args("查韵达原站报表清单", TODAY) == {
+        "platform": "yunda", "account_id": "yunda_default", "action": "list"}
+    fields = page_chat.page_args("查融辉操作场的寄件运单查询，运单号ab123456，第3页", TODAY)
+    assert fields["waybill_no"] == "AB123456" and fields["page"] == 3
+
+
+def test_assistant_turn_only_returns_verified_results_to_current_admin():
+    who = SimpleNamespace(actor_type=ActorType.CONSOLE_ADMIN, actor_id="7", roles=("admin",),
+                          authenticated_by="mysql_admin_session", channel=AGENT)
+    live = replace(ACCESS.for_channel(AGENT), super_admin=True)
+    identity = Mock()
+    calls = []
+    revoke = False
+
+    def invoke(operation, params, principal, request_id):
+        assert operation == OPERATION and principal["actor_id"] == "7"
+        calls.append(params)
+        if revoke:
+            identity.for_actor.return_value = ACCESS.for_channel(AGENT)
+        label = dict(ACCOUNTS["ronghui"])["price_default"]
+        return {"ok": True, "data": {**params, "account": label, "status": "read", "total": 1,
+                "fetched_at": "2026-12-30 10:20:30", "menu": "客服/收到问题件查询", "max_days": 7,
+                "date_basis": "登记日期", "requires_waybill": False, "waybill_filter": True,
+                "page_size": 20, "has_more": False, "columns": [{"field": "state", "title": "状态"}],
+                "rows": [{"state": "合成已核对"}]}}
+
+    identity.for_actor.return_value = ACCESS.for_channel(AGENT)
+    actions = BusinessActions(invoke=invoke, cs_accounts=lambda: [], identity_access=identity)
+    chat = ChatTextQueries(None, business_actions=actions, today=lambda: TODAY)
+    query = "查昨天融辉大祥站的收到问题件"
+    assert chat.reply(who, query, "1").audit_error_code == "PRIVATE_CHAT_ONLY"
+    with chat_scope("private"):
+        assert not chat.reply(who, query, "2").tool_calls
+        assert not calls
+        identity.for_actor.return_value = live
+        response = chat.reply(who, query, "3")
+        assert response.audit_error_code is None and "合成已核对" in response.content
+        assert len(calls) == response.tool_calls == 1
+        revoke = True
+        response = chat.reply(who, query, "4")
+        assert response.audit_error_code == "REPORT_QUERY_FAILED"
+        assert "合成已核对" not in response.content and len(calls) == 2

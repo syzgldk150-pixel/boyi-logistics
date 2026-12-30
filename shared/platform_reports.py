@@ -1,0 +1,188 @@
+"""Closed parameters shared by the private MCP, Console and signed business route."""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+import re
+from zoneinfo import ZoneInfo
+
+from shared.finance.platform_bills import PLATFORM_BILL_ACCOUNTS
+
+OPERATION = "platform-original-reports"
+ACCOUNTS = {**PLATFORM_BILL_ACCOUNTS, "ronghui": (
+    ("ronghui_default", "操作场"), *PLATFORM_BILL_ACCOUNTS["ronghui"],
+)}
+LABELS = {"ronghui": "融辉", "yunda": "韵达", "best": "百世"}
+PAGE_SIZE = 20
+MAX_DAYS = 7
+ZONE = ZoneInfo("Asia/Shanghai")
+DATE = {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10}
+REPORT = {"type": "string", "minLength": 1, "maxLength": 60,
+          "description": "使用该账号 list_platform_reports 返回的报表名称，含页签。"}
+WAYBILL = {"type": "string", "pattern": "^[A-Za-z0-9]{6,36}$", "minLength": 6, "maxLength": 36}
+COMMON = {"platform": {"type": "string", "enum": list(ACCOUNTS)},
+          "account_id": {"type": "string", "enum": [key for items in ACCOUNTS.values() for key, _ in items]}}
+FILTERS = {"report": REPORT, "date_from": DATE, "date_to": DATE,
+           "page": {"type": "integer", "minimum": 1, "maximum": 5000}, "waybill_no": WAYBILL}
+INPUT = {"type": "object", "additionalProperties": False, "required": [*COMMON, "action"],
+         "properties": {**COMMON, "action": {"type": "string", "enum": ["list", "query"]}, **FILTERS}}
+
+
+def checked(params: dict, *, today: date | None = None) -> dict:
+    """Reject implicit account switching, partial dates and silently ignored filters."""
+    if not isinstance(params, dict) or not set(params) <= INPUT["properties"].keys():
+        raise ValueError("查询参数不在允许范围内。")
+    source = params.get("platform")
+    if not isinstance(source, str) or params.get("account_id") not in [key for key, _ in ACCOUNTS.get(source, ())]:
+        raise ValueError("请明确指定该平台的业务账号。")
+    if params.get("action") == "list" and set(params) == {*COMMON, "action"}:
+        return dict(params)
+    report = params.get("report")
+    if (params.get("action") != "query" or not isinstance(report, str) or not 1 <= len(report) <= 60
+            or not report.isprintable() or report != report.strip()):
+        raise ValueError("请从该账号的报表清单选择一项查询。")
+    page = params.get("page", 1)
+    if type(page) is not int or not 1 <= page <= 5000:
+        raise ValueError("页码应为 1 至 5000 的整数。")
+    if "waybill_no" in params and (not isinstance(params["waybill_no"], str)
+                                  or not re.fullmatch(r"[A-Za-z0-9]{6,36}", params["waybill_no"])):
+        raise ValueError("请指定一个完整的运单号。")
+    if {"date_from", "date_to"} & params.keys():
+        try:
+            days = [params[key] for key in ("date_from", "date_to")]
+            if not all(isinstance(day, str) and re.fullmatch(DATE["pattern"], day) for day in days):
+                raise ValueError
+            start, end = map(date.fromisoformat, days)
+        except (ValueError, KeyError):
+            raise ValueError("请同时提供有效的起止日期，格式为 YYYY-MM-DD。") from None
+        if not 0 <= (end - start).days < MAX_DAYS or end > (today or datetime.now(ZONE).date()):
+            raise ValueError("日期范围最多 7 天，截止日期不能晚于北京时间今天。")
+    return {**params, "page": page, **({"waybill_no": params["waybill_no"].upper()} if "waybill_no" in params else {})}
+
+
+# The registry also needs to opt each column in. Ignore hidden credentials,
+# free-text messages, customer contact details and attachment data even if a template changes.
+_PRIVATE = re.compile(
+    r"token|auth|cookie|secret|password|passwd|credential|session|identity|access.?key|login|"
+    r"mobile|phone|address|contact|recipient|sender.?name|receiver.?name|photo|image|url|attachment|"
+    r"^(?:caller|callee|call_uid|account_holder|car_num|car_code|car_name|customer_name|file_name)\b|"
+    r"remark|content|email|account.?no|bank.?card|"
+    r"密码|凭证|账号|帐号|证件|身份|电话|手机|地址|住址|门牌|客户名|姓名|联系人|收件人|寄件人|"
+    r"员工名称|员工工号|出生|生日|性别|卡号|修改前值|修改后值|调整前值|调整后值|传真|原因|回复$|"
+    r"扫描人|扫描员|操作人|注册人|创建人|录入员|录入人|负责人|审核人|申报人|处理人|登记人|"
+    r"三证|上级客户|收件公司|寄件公司|班组成员|证照|实名|设备编号|发件公司|委托单位|开户名|证书|"
+    r"发件人|收货人|发货人|司机|驾驶员|卡号|银行卡|证号|车牌|备注|内容|图片|照片|附件|链接|邮箱|签名",
+    re.I,
+)
+
+
+def safe_column(key, title):
+    return bool(isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.]{0,69}", key)
+                and isinstance(title, str) and 0 < len(title) <= 64 and title.isprintable()
+                and not _PRIVATE.search(key + " " + title)
+                and not re.search(r"[<>{}]|https?://", title, re.I))
+
+
+_SHARED = {"action", "platform", "account_id", "account", "fetched_at", "total", "status"}
+_DESCRIPTION = {"report", "menu", "date_basis", "max_days", "waybill_filter", "requires_waybill"}
+
+
+def _label(value, size=100):
+    return (isinstance(value, str) and 0 < len(value) <= size and value == value.strip() and value.isprintable()
+            and not re.search(r"[<>{}]|(?:https?|data|javascript):", value, re.I))
+
+
+def _description(item):
+    if not isinstance(item, dict) or set(item) != _DESCRIPTION:
+        return False
+    basis, interval = item["date_basis"], item["max_days"]
+    return (_label(item["report"], 60) and _label(item["menu"], 220)
+            and (basis == "" and interval is None or _label(basis, 60) and type(interval) is int
+                 and 1 <= interval <= MAX_DAYS)
+            and all(type(item[key]) is bool for key in ("waybill_filter", "requires_waybill"))
+            and (not item["requires_waybill"] or item["waybill_filter"]))
+
+
+def _check_range(data, params, fetched):
+    if not data["date_basis"]:
+        return not ({"date_from", "date_to", "period"} & data.keys())
+    try:
+        first, last = [date.fromisoformat(data[k]) for k in ("date_from", "date_to")]
+        if not 0 <= (last - first).days < data["max_days"]:
+            return False
+        if "date_from" not in params and (
+            first != last or first != fetched.date()
+            and not (fetched.hour == 0 and fetched.minute == 0 and first == fetched.date() - timedelta(days=1))
+        ):
+            return False
+        if "period" in data:
+            period = data["period"]
+            if not isinstance(period, dict) or set(period) != {"start", "end"}:
+                return False
+            start, end = (datetime.strptime(period[k], "%Y-%m-%d %H:%M:%S") for k in ("start", "end"))
+            if (start.date() != first or end + timedelta(seconds=1) != start + timedelta(days=(last - first).days + 1)):
+                return False
+    except (TypeError, ValueError, KeyError):
+        return False
+    return True
+
+
+def _check_page(data):
+    size = data.get("page_size")
+    page = data.get("page")
+    total = data["total"]
+    rows, cols = data.get("rows"), data.get("columns")
+    if (type(size) is not int or not 1 <= size <= 500 or type(page) is not int or not 1 <= page <= 5000
+            or not isinstance(rows, list) or not isinstance(cols, list) or not cols
+            or page != 1 and (page - 1) * size >= total
+            or len(rows) != min(size, total - (page - 1) * size) or data.get("has_more") is not (page * size < total)):
+        return False
+    fields = set()
+    for col in cols:
+        if (not isinstance(col, dict) or set(col) != {"field", "title"}
+                or not safe_column(col["field"], col["title"]) or col["field"] in fields):
+            return False
+        fields.add(col["field"])
+    for row in rows:
+        if (not isinstance(row, dict) or not row or set(row) - fields
+                or not any(v is not None and v != "" for v in row.values())):
+            return False
+        for value in row.values():
+            if value is None or type(value) in (int, bool):
+                continue
+            if (not isinstance(value, str) or len(value) > 256 or not value.isprintable()
+                    or re.search(r"[<>]|(?:https?|data|javascript):", value, re.I)):
+                return False
+    return True
+
+
+def validated_result(params, envelope):
+    if (not isinstance(envelope, dict) or envelope.get("ok") is not True
+            or envelope.get("error") or not isinstance(envelope.get("data"), dict)):
+        raise ValueError("查询未完成，请核对原站账号、报表名称和查询条件。")
+    data = envelope["data"]
+    if (not _SHARED <= data.keys() or not all(data.get(k) == v for k, v in params.items())
+            or data["account"] != dict(ACCOUNTS[params["platform"]])[params["account_id"]]
+            or type(data["total"]) is not int or data["total"] < 0
+            or data["status"] != ("read" if data["total"] else "no_data")):
+        raise ValueError("原站返回的账号、范围或条数与查询不一致。")
+    try:
+        fetched = datetime.strptime(data["fetched_at"], "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        raise ValueError("原站取数时间无效。") from None
+    if params["action"] == "list":
+        items = data.get("reports")
+        if (set(data) != _SHARED | {"reports"} or not isinstance(items, list) or len(items) != data["total"]
+                or not all(_description(item) for item in items)
+                or len({item["report"] for item in items}) != len(items)):
+            raise ValueError("原站报表清单不完整。")
+    else:
+        allowed = _SHARED | _DESCRIPTION | {"page_size", "page", "columns", "rows", "has_more",
+                                             "date_from", "date_to", "period"}
+        if "waybill_no" in params:
+            allowed.add("waybill_no")
+        if (set(data) - allowed or not _description({k: data.get(k) for k in _DESCRIPTION})
+                or not _DESCRIPTION <= data.keys() or not _check_range(data, params, fetched)
+                or "waybill_no" in params and not data["waybill_filter"]
+                or data["requires_waybill"] and "waybill_no" not in params or not _check_page(data)):
+            raise ValueError("原站报表条件、列或分页不完整。")
+    return data

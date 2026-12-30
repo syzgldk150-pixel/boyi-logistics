@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
-from agent.tms_runtime.mcp_contracts import RONGHUI_BILL_KEYS, YUNDA_BILL_KEYS
+from agent.tms_runtime.mcp_contracts import BEST_BILL_KEYS, RONGHUI_BILL_KEYS, YUNDA_BILL_KEYS
 from agent.tms_runtime.account_manager import get_account_manager
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.direct_execution import call_blocking
@@ -45,6 +45,7 @@ from agent.tms_runtime.session_broker import get_session_broker
 from agent.tms_runtime import yunda_branch_reports
 from shared.finance.yunda_source import BILL_ACTION
 from shared.finance.platform_bills import (
+    BEST_ACTIONS,
     DEFAULT_PAGE_SIZE,
     MAX_SPAN_DAYS,
     PAGE_SIZES,
@@ -143,15 +144,24 @@ def validate_query(params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "对账单查询格式无效。")
     platform = _text(params, "platform")
-    if platform not in ("ronghui", "yunda"):
+    allowed_keys = {"ronghui": RONGHUI_BILL_KEYS, "yunda": YUNDA_BILL_KEYS, "best": BEST_BILL_KEYS}
+    if platform not in allowed_keys:
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "平台无效。")
-    if set(params) - (RONGHUI_BILL_KEYS if platform == "ronghui" else YUNDA_BILL_KEYS):
+    if set(params) - allowed_keys[platform]:
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "对账单查询包含不支持的参数。")
     account_id = _text(params, "account_id")
     if account_id not in bill_account_ids(platform):
         raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "该账号不在对账单取数账号范围内。")
     action = _text(params, "action")
     query: dict[str, Any] = {"platform": platform, "account_id": account_id, "action": action}
+    if platform == "best":
+        if action not in BEST_ACTIONS:
+            raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "百世对账单查询类型无效。")
+        if action != "balance":
+            query["start"], query["end"] = _dates(params)
+        if action == "detail":
+            query["page"], query["page_size"] = _paging(params)
+        return query
     if platform == "ronghui":
         if action not in RONGHUI_ACTIONS:
             raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "融辉对账单查询类型无效。")
@@ -255,9 +265,20 @@ def _ronghui_rows(session: Any, page: dict[str, str], call_id: str, form: dict[s
     headers = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest",
                "Origin": RONGHUI_ORIGIN, "Referer": page["url"],
                "authenticationKey": page["authentication_key"], "pageId": page["page_id"]}
-    response = session.post(f"{RONGHUI_QUERY_URL}?id={call_id}", headers=headers, data=form, timeout=timeout_sec)
+    # Two original report grids use different list endpoints. Never accept a caller-supplied URL.
+    endpoint = {
+        "FIND_BILL_DISP_NEW": RONGHUI_ORIGIN + "/billstock/findBillDispPage",
+        "FIND_SITE_COME_DATA": RONGHUI_TYPE_LIST_URL + "?id=FIND_SITE_COME_DATA",
+    }.get(call_id, f"{RONGHUI_QUERY_URL}?id={call_id}")
+    response = session.post(endpoint, headers=headers, data=form, timeout=timeout_sec, allow_redirects=False)
+    if getattr(response, "is_redirect", False):
+        raise PlatformBillError("AUTH_REQUIRED", "融辉查询发生跳转，请核对账号登录状态。")
     response.raise_for_status()
     payload = _loads(response.text)
+    if call_id == "FIND_SITE_COME_DATA" and isinstance(payload, list):
+        # findAllByCallId returns the complete list, with no pagination metadata.
+        start = form["pageIndex"] * form["pageSize"]
+        return {"rows": payload[start:start + form["pageSize"]], "total": len(payload), "footer": {}}
     if not isinstance(payload, dict):
         raise ValueError("ronghui response is not an object")
     if payload.get("success") is False:
@@ -375,10 +396,24 @@ class _Appept:
         landed = urlparse(response.url)
         if landed.netloc != "ky-appept.yunda56.com" or not landed.path.startswith("/export/public/"):
             raise PlatformBillError("AUTH_REQUIRED", "韵达账号登录已失效，请到“业务账号”重新登录。")
-        self.headers = {"X-Requested-With": "XMLHttpRequest", "Referer": response.url,
+        self._bind(response.url)
+
+    @classmethod
+    def from_menu(cls, session, menu_code, page, timeout_sec):
+        """Use the already validated account-menu landing without starting a second SSO chain."""
+        address = urlparse(page.url)
+        if (address.scheme, address.netloc, address.path) != ("https", "ky-appept.yunda56.com", "/export/public/index.html"):
+            raise PlatformBillError("AUTH_REQUIRED", "韵达财务报表登录页未通过核对。")
+        instance = cls.__new__(cls)
+        instance.session, instance.menu_code, instance.timeout = session, menu_code, timeout_sec
+        instance._bind(page.url)
+        return instance
+
+    def _bind(self, referer):
+        self.headers = {"X-Requested-With": "XMLHttpRequest", "Referer": referer,
                         "Origin": "https://ky-appept.yunda56.com"}
-        auth = self._payload(session.get(f"{YUNDA_APPEPT}author/financialSysAuthor/getAuth",
-                                         headers=self.headers, timeout=timeout_sec))
+        auth = self._payload(self.session.get(f"{YUNDA_APPEPT}author/financialSysAuthor/getAuth",
+                                              headers=self.headers, timeout=self.timeout))
         data = _loads(auth) if isinstance(auth, str) else auth
         self.user_id = str((data or {}).get("username") or "") if isinstance(data, dict) else ""
         if not self.user_id:
@@ -793,10 +828,10 @@ def _platform_call(platform: str, action):
 
     from agent.tms_runtime.errors import TMSAuthStateError
 
-    name = "融辉" if platform == "ronghui" else "韵达"
+    name = {"ronghui": "融辉", "yunda": "韵达", "best": "百世"}[platform]
     try:
         return action()
-    except PlatformBillError:
+    except DirectBusinessError:
         raise
     except TMSAuthStateError as exc:
         raise PlatformBillError(exc.code, f"{name}账号登录状态不可用：{exc}") from exc
@@ -820,12 +855,14 @@ async def platform_prepay_bills_async(params: dict[str, Any], timeout_sec: int) 
 
     def read() -> dict[str, Any]:
         profile = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
-        reader = ronghui_bills if platform == "ronghui" else yunda_bills
+        from agent.tms_runtime.best_prepay_bills import best_bills
+
+        reader = {"ronghui": ronghui_bills, "yunda": yunda_bills, "best": best_bills}[platform]
         result = _platform_call(platform, lambda: reader(profile, query, timeout_sec=read_timeout))
-        if query["action"] in (YUNDA_WAYBILL_ACTION, BILL_ACTION):
+        if platform == "best" or query["action"] in (YUNDA_WAYBILL_ACTION, BILL_ACTION):
             current = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
             if current != profile:
-                raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "查询期间韵达账号绑定已变更，请重新核对。")
+                raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "查询期间业务账号绑定已变更，请重新核对。")
         return {"platform": platform, "account_id": query["account_id"], "action": query["action"],
                 "fetched_at": _now(), **result}
 

@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/static/finance_orders.css?v=20261229-1">{% endblock %}
 
 
+{% block page_actions %}{% if best_bills %}<a class="primary-btn" href="/modules/finance/best-bills?view=live">查询原站预付款</a>{% endif %}{% endblock %}
 {% block content %}
 <section class="finance-ledger" data-finance-ledger data-can-manage="{{ 'true' if can_manage else 'false' }}" data-super-admin="{{ 'true' if is_super_admin else 'false' }}" data-user-id="{{ current_user_id }}">
   <div class="finance-toolbar" data-book-toolbar hidden>

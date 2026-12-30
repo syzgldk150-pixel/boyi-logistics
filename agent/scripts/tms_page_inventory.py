@@ -1209,6 +1209,19 @@ def _unmapped_rows(observed: list[dict]) -> list[str]:
     return output
 
 
+_ORIGINAL_READS = """## 2026-12-31 统一只读查询
+
+[统一物流入口](boyi_mcp.md)按账号读取当前菜单，只开放已逐项核对的列表、页签和筛选条件。下方早期表格记录当时的按钮证据和未完成项。是否可用以账号本次清单和实际调用结果为准。页面标题带“编辑”“审核”“发布”“打印”的报表也只查现有记录，禁止提交、登记已读、打印、领号或触发其他状态变化。
+
+| 平台 | 原站识别和约束 | 表单维护位置 |
+|---|---|---|
+| 融辉 | 校验当前网点、完整菜单、查询标识及可见表格。子母单要求完整单号，扫描记录按原站类型和本站分别查询 | [列表定义](../agent/agent/tms_runtime/ronghui_report_catalog.py)和[网点校验](../agent/agent/tms_runtime/reports_ronghui.py) |
+| 韵达 | 校验当前机构、站点、菜单、已知子系统和页签。财务表格取指定列和当前可见列的交集，单向收支不补零 | [业务列表](../agent/agent/tms_runtime/yunda_report_catalog.py)、[财务页签](../agent/agent/tms_runtime/yunda_template_catalog.py)和[模板查询](../agent/agent/tms_runtime/reports_yunda_finance.py) |
+| 百世 | 通过已登录 V5 上下文校验站点、公司和启用的可见菜单。指定登录站点的报表不得使用全网空筛选 | [列表定义](../agent/agent/tms_runtime/best_report_catalog.py)、[分页校验](../agent/agent/tms_runtime/reports_best.py)和[预付款](../agent/agent/tms_runtime/best_prepay_bills.py) |
+
+核对范围时区分菜单、可执行查询、原站成功空结果、非空明细、详情下钻、全量分页和导出。带写入副作用的页面和原站未授权页须分别列出，不能借其他账号代查。逐账号快照和现场结果只保留在本机，提交代码不等于生产启用。"""
+
+
 def markdown(report: dict) -> str:
     routes = report["registered"]
     counts = {table: sum(row["table"] == table for row in routes) for table in ("PROCESS", "LOOKUP")}
@@ -1217,7 +1230,7 @@ def markdown(report: dict) -> str:
         for platform, name in PLATFORMS.items()
     )
     out = [
-        "---", "module: 三平台页面与操作清点", "type: 业务接口索引", "status: active", "updated: 2026-12-29", "---", "",
+        "---", "module: 三平台页面与操作清点", "type: 业务接口索引", "status: active", "updated: 2026-12-31", "---", "",
         "# 韵达、百世、融辉页面与操作清单", "",
         f"本表整理了 {len(report['mappings'])} 条业务映射（{breakdown}）。"
         f"原页处理模块另有 {counts['PROCESS']} 项处理动作和 {counts['LOOKUP']} 项辅助查询。"
@@ -1227,6 +1240,7 @@ def markdown(report: dict) -> str:
         "**权限边界**　资金变动、调价、承诺赔付、收费确认及最终开单均由人工操作。"
         "报价只读。改动可能触发重算运费、收到加收提示或收款金额不明时，暂停该票。"
         "能力清点结果不能用于授予 MCP 权限，菜单可见或有代码不代表允许执行或已经验收。", "",
+        _ORIGINAL_READS, "",
         "## 优先运输流程", "",
         "本机可用 `list_platform_capabilities` 分阶段分页查看实采入口，以 `inspect_platform_action` 核实控件及接口限制。"
         "下表列出[运输工作台](transport_automation.md)的能力边界。后台和独立插件的操作另列在各平台的业务映射中。"

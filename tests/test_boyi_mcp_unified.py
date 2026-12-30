@@ -1,0 +1,148 @@
+"""One real SDK session for local + protected HTTP tools; synthetic logistics sources."""
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import replace
+import json
+import secrets
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from mcp import ClientSession, types
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.memory import create_connected_server_and_client_session as connected
+
+from agent.boyi_mcp import extended, prepayment, reports, server
+from scripts import boyi_mcp_unified as client
+from tests.test_boyi_mcp_prepayment import fixture
+from tests.test_boyi_mcp_server import HOST, _app, _client, _grant
+
+
+def test_real_private_scope_desktop_specs_and_revocation():
+    assert not (client.REMOTE & (server.WRITES | extended.WRITES))
+
+    async def run():
+        key = secrets.token_urlsafe(32)
+        app = _app(key, binding={**_grant(key), "tools": sorted(client.REMOTE), "platforms": sorted(server.PLATFORMS)},
+                   connection_factory=lambda: None)
+        app.state.access = replace(app.state.access, super_admin=True)
+
+        @asynccontextmanager
+        async def connect():
+            async with _client(app, key) as http:
+                async with streamable_http_client(f"https://{HOST}/mcp", http_client=http) as (rx, tx, _):
+                    async with ClientSession(rx, tx) as session:
+                        await session.initialize()
+                        yield session
+
+        async with client.unified(connect) as desktop, connected(desktop) as session:
+            result = await session.list_tools()
+            assert {t.name for t in result.tools} == client.LOCAL | client.REMOTE | {client.STATUS, client.export.NAME}
+            for t in result.tools:
+                if t.name in client.REMOTE:
+                    assert t.annotations.readOnlyHint and not t.annotations.destructiveHint
+            status = await session.call_tool(client.STATUS, {})
+            assert not status.isError and status.structuredContent["read_only"] is True
+            args = {"platform": "best", "waybill_no": "8200000001"}
+            result = await session.call_tool("query_tracking", args)
+            assert not result.isError
+            assert "不得回显" not in json.dumps(result.structuredContent, ensure_ascii=False)
+            for name, params in [("query_tracking", {**args, "customer_address": "hidden"}),
+                                 ("process_delivery_proof", args), ("publish_problem", {})]:
+                assert (await session.call_tool(name, params)).isError
+            assert app.state.business.invoke.await_count == 1
+
+            async def read(op, params, **kw):
+                assert op == prepayment.OPERATION
+                return fixture(params)
+            app.state.business.invoke = AsyncMock(side_effect=read)
+            result = await session.call_tool(prepayment.NAME, {})
+            assert not result.isError and len(result.structuredContent["accounts"]) == 6
+            app.state.access = replace(app.state.access, super_admin=False)
+            assert (await session.call_tool(prepayment.NAME, {})).isError
+            assert {t.name for t in (await session.list_tools()).tools} == client.LOCAL | {client.STATUS}
+    asyncio.run(run())
+
+
+def test_no_network_for_local_tools_and_no_silent_online_fallback(monkeypatch):
+    monkeypatch.setattr(client.local, "execute", lambda name, args: {"status": "offline", "tools": []})
+    hits = []
+
+    @asynccontextmanager
+    async def offline():
+        hits.append(True)
+        raise ConnectionError("must stay private")
+        yield
+
+    async def run():
+        async with client.unified(offline) as app, connected(app) as session:
+            assert {t.name for t in (await session.list_tools()).tools} == client.LOCAL | {client.STATUS}
+            count = len(hits)
+            tools = await session.call_tool("list_platform_capabilities", {"platform": "best", "scope": "scope1"})
+            assert not tools.isError and tools.structuredContent["status"] == "offline"
+            assert len(hits) == count
+            for name, params in [(client.STATUS, {}), (prepayment.NAME, {})]:
+                reply = await session.call_tool(name, params)
+                assert reply.isError and reply.structuredContent["retry_allowed"] is False
+                assert "must stay private" not in str(reply)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mutation", ["extra", "write", "omitted", "schema", "cursor"])
+def test_discovery_cannot_add_or_widen_tools(mutation):
+    catalog = client.read_catalog()
+    tools = [t.model_copy(deep=True) for t in catalog.values()]
+    cursor = None
+    if mutation == "extra":
+        tools.append(tools[0])
+    elif mutation == "write":
+        tools[0].annotations.destructiveHint = True
+    elif mutation == "omitted":
+        tools.pop()
+    elif mutation == "schema":
+        tools[0].inputSchema["additionalProperties"] = True
+    else:
+        cursor = "more"
+    remote = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=tools, nextCursor=cursor)))
+    with pytest.raises(PermissionError):
+        asyncio.run(client.verified(remote, catalog))
+
+
+def test_reply_scope_and_hidden_metadata_rejected():
+    args = {"platform": "best", "account_id": "best_default"}
+    good = {**args, "request_id": "0" * 32, "report": "签收查询"}
+    for change in ({"platform": "yunda"}, {"account_id": "other"}, {"report": "other"}, {"executed": True}):
+        with pytest.raises(ValueError):
+            client._remote_result(types.CallToolResult(content=[], structuredContent={**good, **change}),
+                                  reports.QUERY, {**args, "report": "签收查询"})
+    with pytest.raises(ValueError):
+        client._remote_result(types.CallToolResult(content=[], structuredContent=good, _meta={"hidden": "never"}),
+                              reports.QUERY, {**args, "report": "签收查询"})
+
+
+def test_missing_local_credential_stays_offline(monkeypatch):
+    monkeypatch.setattr(client, "private_session", lambda *_a, **_kw: pytest.fail("no network without binding"))
+
+    async def run():
+        async with client.unified(client.connection_for("")) as app, connected(app) as session:
+            assert {t.name for t in (await session.list_tools()).tools} == client.LOCAL | {client.STATUS}
+            assert (await session.call_tool(client.STATUS, {})).structuredContent["code"] == "ACCESS_DENIED"
+    asyncio.run(run())
+
+
+def test_workstation_checks_the_whole_report_before_display(monkeypatch):
+    from agent.tms_runtime import platform_reports as service
+    from tests.test_boyi_mcp_original_reports import PARAMS, provider
+
+    provider(monkeypatch)
+    args = {k: v for k, v in PARAMS.items() if k != "action"}
+    data = {**service.read_report(PARAMS, timeout_sec=30), "request_id": "0" * 32}
+
+    def consume(**values):
+        return client._remote_result(types.CallToolResult(content=[], structuredContent={**data, **values}),
+                                     reports.QUERY, args)
+
+    assert consume().structuredContent == data
+    for update in ({"rows": [{"status": 1, "other": 2}]}, {"account": "other"}, {"total": 2}, {"page": 2}):
+        with pytest.raises(ValueError):
+            consume(**update)

@@ -1,0 +1,292 @@
+"""Offline checks for current-menu binding, page completeness and multi-platform source contracts."""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agent.tms_runtime import (
+    reports_best as best, reports_ronghui as rh, reports_yunda as yd, reports_yunda_finance as finance,
+)
+from agent.tms_runtime.direct_business import DirectBusinessError
+from agent.tms_runtime.report_table import Budget
+from shared.platform_reports import safe_column, validated_result, ACCOUNTS
+
+DAY = "2026-12-30"
+DATE = {"date_from": DAY, "date_to": DAY, "page": 1}
+
+
+def spec_for(provider, name):
+    item, = [spec for spec in provider.REPORTS if spec.name == name]
+    return item
+
+
+def page(payload, status=200):
+    content = json.dumps(payload, ensure_ascii=False).encode()
+    return SimpleNamespace(content=content, status_code=status, json=lambda: payload, is_redirect=False)
+
+
+@pytest.mark.parametrize("provider,platform", [(rh, "ronghui"), (yd, "yunda"), (best, "best")])
+def test_only_readable_catalog_entries_with_valid_filters(provider, platform):
+    account, label = ACCOUNTS[platform][0]
+    q = {"platform": platform, "action": "list", "account_id": account}
+    rows = [s.describe() for s in provider.REPORTS]
+    envelope = {"ok": True, "data": {**q, "account": label, "total": len(rows), "reports": rows,
+                                    "status": "read", "fetched_at": "2026-12-30 10:10:10"}}
+    assert validated_result(q, envelope)["reports"] == rows
+    for spec in provider.REPORTS:
+        assert spec.menu and spec.name and spec.menu.strip() == spec.menu
+        if isinstance(spec, (yd.Form, best.Form)):
+            assert spec.route.startswith("/") and spec.method in {"GET", "POST"}
+            assert any(safe_column(*col) for col in spec.columns)
+        if isinstance(spec, finance.Finance):
+            assert set(spec.required.split()) <= set(spec.fields.split())
+        if isinstance(spec, rh.Form):
+            assert spec.call and bool(spec.span or spec.dates) == bool(spec.basis)
+            assert bool(spec.by_number) == bool(spec.waybill)
+        if spec.basis:
+            assert spec.prepare(DATE)["date_from"] == DAY
+        else:
+            with pytest.raises(ValueError):
+                spec.prepare(DATE)
+
+
+def test_ronghui_current_page_and_form_are_closed():
+    base = rh.RONGHUI_ORIGIN + "/widget/home?pageId=page&authenticationKey=demo"
+    assert rh._page(base)["page_id"] == "page"
+    for bad in (base + "#x", base + "&pageId=page", base.replace("/widget/home", "/other"),
+                base.replace("https:", "http:"), base.replace(rh.RONGHUI_ORIGIN, "https://example.invalid")):
+        assert rh._page(bad) is None
+    spec = spec_for(rh, "派件运单查询")
+    values = spec.payload(DATE, {"loginSiteCode": "S1"})
+    assert values["DISPATCH_SITE_CODE"] == "S1" and values["pageIndex"] == 0
+    assert json.loads(values["SEND_DATE"]) == {"start": "2026/12/30 00:00:00", "end": "2026/12/30 23:59:59"}
+    with pytest.raises(DirectBusinessError):
+        spec.payload(DATE, {})
+    with pytest.raises(ValueError):
+        spec_for(rh, "子单绑定主单查询").prepare({"page": 1})
+
+
+def test_ronghui_statement_filters_are_the_complete_original_default():
+    def field(key):
+        return ("""<div id='%s' name='%s' value='甲,乙' valueField='ID' """
+                """data='[{"ID":"甲"},{"ID":"乙"}]'></div>""") % (key, key)
+    html = field("TEMP3") + field("TEMP5")
+    assert rh._SettlementFilters().read(html) == {"TEMP3": "甲,乙", "TEMP5": "甲,乙"}
+    for bad in (field("TEMP3"), html + field("TEMP3"), html.replace("甲,乙", "乙,甲"),
+                html.replace("甲,乙", "甲"), html.replace("甲,乙", "甲,<tag>")):
+        with pytest.raises(DirectBusinessError):
+            rh._SettlementFilters().read(bad)
+
+
+def test_scan_records_count_actual_directions_and_ignore_no_cross_site_rows(monkeypatch):
+    from agent.tms_runtime.scripts import get_scan
+
+    monkeypatch.setattr(get_scan, "DEFAULT_PAGE_SIZE", 2)
+    monkeypatch.setattr(rh, "sleep", lambda _: None)
+    reader = SimpleNamespace(site="001", info={"loginSiteCode": "001", "loginSiteName": "本场"},
+                             budget=Budget(15), session=object())
+    row = {"SCAN_DATE": DAY, "SCAN_SITE_CODE": "001", "SCAN_SITE": "本场"}
+    first = [{**row, "SCAN_TYPE": "到件"}, {**row, "SCAN_TYPE": "卸车"}]
+    second = [{**row, "SCAN_TYPE": "卸车"}]
+    spec = spec_for(rh, "扫描记录查询（卸车）")
+    form = spec.payload(DATE, reader.info)
+
+    def call(last, *, total=3, all_count=3):
+        read = Mock(side_effect=[{"rows": first, "total": all_count}, {"rows": last, "total": total}])
+        monkeypatch.setattr(rh, "_ronghui_rows", read)
+        result = rh._scan_rows(reader, spec, DATE, {}, form)
+        assert [c.args[3]["pageIndex"] for c in read.call_args_list] == ["0", "1"]
+        assert all(c.args[3]["SCAN_TYPE"] == "到件" for c in read.call_args_list)
+        return result
+
+    assert call(second) == {"rows": [first[1], *second], "total": 2}
+    for change in ({"SCAN_SITE": "别处"}, {"SCAN_SITE_CODE": "002"}, {"SCAN_DATE": "2026-12-29"},
+                   {"SCAN_TYPE": "发件"}):
+        with pytest.raises(DirectBusinessError):
+            call([{**second[0], **change}])
+    with pytest.raises(DirectBusinessError):
+        call(second, total=4)
+    with pytest.raises(DirectBusinessError):
+        call(first, total=4, all_count=4)
+    with pytest.raises(DirectBusinessError):
+        call([])
+
+
+def test_best_menus_and_original_paging():
+    node = {"value": "报告", "isLeaf": True,
+            "data": {"webParam3": "/report", "isEnable": True, "hide": False, "isOffLine": False}}
+    assert list(best._menus([{"value": "甲", "children": [node]}])) == [("甲/报告", "/report")]
+    for update in ({"hide": True}, {"isOffLine": True}, {"isEnable": 0}):
+        assert not list(best._menus([{**node, "data": {**node["data"], **update}}]))
+    report = spec_for(best, "签收查询")
+    assert report.payload(DATE, ("91", 18, []))["dispSiteId"] == 91
+    block = {"count": 1, "currentPage": 1, "pageSize": 20, "list": [{"id": 1}]}
+    assert best._block({"pageList": block}, report, DATE) == (block["list"], 1)
+    for update in ({"currentPage": 0}, {"currentPage": 2}, {"count": True}, {"pageSize": 10},
+                   {"count": 30, "currentPage": 0, "pageSize": 0}, {"list": [{"id": 1}] * 2}):
+        with pytest.raises(DirectBusinessError):
+            best._block({"pageList": {**block, **update}}, report, DATE)
+    with pytest.raises(DirectBusinessError):
+        best._block({"voList": [{}] * 20}, replace(report, kind="list"), DATE)
+
+
+def test_best_requested_site_must_match_login_and_record():
+    spec = spec_for(best, "签收查询")
+    reader = best.Reader.__new__(best.Reader)
+    reader.scope = ("10", 99, ["10"])
+    reader.entries = ((spec.menu, spec.path),)
+    reader.identity = Mock(return_value=reader.scope)
+    reader.request = Mock(return_value={"pageList": {
+        "count": 1, "currentPage": 1, "pageSize": 20, "list": [{"dispSiteId": 11}]}})
+    with pytest.raises(DirectBusinessError):
+        reader.read(spec, DATE)
+    assert reader.request.call_args.kwargs["json"]["dispSiteId"] == 10
+    reader.entries = ((spec.menu, spec.path),) * 2
+    with pytest.raises(DirectBusinessError):
+        reader.read(spec, DATE)
+    assert reader.request.call_count == 1
+
+
+def test_yunda_reject_foreign_redirects_and_unavailable_columns():
+    spec = spec_for(yd, "网点查询")
+    url = "https://" + spec.host + spec.path
+    session = Mock()
+    session.get.return_value = SimpleNamespace(is_redirect=True, headers={"Location": "https://example.invalid/a"})
+    with pytest.raises(DirectBusinessError):
+        yd._load_page(session, Budget(10), spec, url)
+    assert session.get.call_count == 1 and not session.get.call_args.kwargs["allow_redirects"]
+    for entry in (url + "#other", "http://" + spec.host + spec.path, url + "/save"):
+        with pytest.raises(DirectBusinessError):
+            yd._load_page(session, Budget(10), spec, entry)
+    assert session.get.call_count == 1
+    center = spec_for(yd, "第三方商家审核")
+    html = '<input name="center_site" disabled value="测试分拨(12345678)">'
+    assert yd._page_fields(center, SimpleNamespace(content=html.encode())) == {"center_site": "测试分拨(12345678)"}
+    for invalid in (html + html, html.replace("disabled", ""), html.replace("12345678", "12")):
+        with pytest.raises(DirectBusinessError):
+            yd._page_fields(center, SimpleNamespace(content=invalid.encode()))
+
+
+def test_yunda_no_data_is_specific_to_original_source():
+    spec = spec_for(yd, "商家余量（新）")
+    body = {"error_code": 40000, "message": "当前查询条件下没有商家信息！"}
+    assert yd._report_page(spec, page(body, 400), {}) == ([], 0)
+    for change in ({"data": []}, {"message": "读取失败"}, {"error_code": "40000"}, {"rows": []}):
+        with pytest.raises(DirectBusinessError):
+            yd._report_page(spec, page({**body, **change}, 400), {})
+    with pytest.raises(DirectBusinessError):
+        yd._report_page(spec_for(yd, "差错查询"), page(body, 400), {})
+    with pytest.raises((ValueError, DirectBusinessError)):
+        yd._decode(page({"success": True, "rows": []}))
+    with pytest.raises((ValueError, DirectBusinessError)):
+        yd._decode(page({"success": True, "total": 0, "rows": [], "count": 2}))
+    values = {"recv_site_id": "1<br/>2", "recv_site_nm_arr": "甲<br>乙"}
+    assert yd._problem_sites(values)["recv_site_id"] == "1、2"
+    with pytest.raises(DirectBusinessError):
+        yd._problem_sites({**values, "recv_site_id": "1"})
+
+
+def test_yunda_forecast_must_be_scoped_to_both_current_branch_fields_and_date():
+    scope = {"websiteCode": "12345678", "orgName": "示例业务部"}
+    rights = {"deptCode": "12345678", "brch_id": "'12345678'"}
+    session = Mock()
+
+    def scope_for(data):
+        session.get.return_value = page(data)
+        return yd._forecast_scope(session, "https://rpts-kyrpts.yunda56.com:8081", {}, Budget(5), scope)
+
+    assert scope_for(rights) == {"dest_brch": "12345678", "brch_id": "'12345678'"}
+    for change in ({"brch_id": None}, {"deptCode": "12345679"}, {"brch_id": "'12345678','12345679'"}):
+        with pytest.raises(DirectBusinessError):
+            scope_for({**rights, **change})
+    row = {"dest_brch_name": "示例业务部一号站", "due_delv_dt": DAY}
+    yd._check_forecast([row], DATE, scope)
+    for change in ({"due_delv_dt": "2025-12-30"}, {"dest_brch_name": "其他网点"}):
+        with pytest.raises(DirectBusinessError):
+            yd._check_forecast([{**row, **change}], DATE, scope)
+
+
+def test_yunda_business_day_not_calendar_day():
+    spec = spec_for(yd, "网点交件明细")
+    q = spec.payload({"date_from": "2026-12-31", "date_to": "2026-12-31", "page": 1},
+                     {key: "test" for _, key in spec.bind})
+    assert q["startTm"] == "2026-12-31 10:30:00" and q["endTm"] == "2027-01-01 10:29:59"
+
+
+def test_finance_tab_is_not_an_arbitrary_menu_or_external_redirect():
+    spec = spec_for(yd, "单号交易明细及汇总（按日汇总）")
+    url = f"https://{spec.host}{spec.path}?templateCode={spec.menu_code}&applicationCode=PCTab@SYS:{spec.application}"
+    assert spec.matches(url)
+    for bad in (url + "&templateCode=a", url + "&destination=other", url.replace("SYS:", "SYS:X"),
+                url + "#a", url.replace(".com/", ".com.example.invalid/")):
+        assert not spec.matches(bad)
+    wrapper = finance._Reads(Mock(), Budget(10))
+    with pytest.raises(DirectBusinessError):
+        wrapper.post(finance.bills.YUNDA_APPEPT + "save", headers={}, timeout=10, files={})
+    assert not wrapper.session.post.called
+
+
+def test_finance_one_sided_rows_are_not_filled_in_and_hidden_tabs_never_run(monkeypatch):
+    spec = spec_for(yd, "单号交易明细及汇总（单号汇总）")
+    app = Mock(user_id="synthetic")
+    visible = {"template_code": spec.tab, "tab_conceal": "0", "interface_skip": spec.skip}
+    app.post.return_value = {"rows": [visible]}
+    app.columns.return_value = [{"field": name, "title": name} for name in spec.required.split()]
+    row = {"shipment_id": "demo", "trade_date": DAY, "income_amount": "0.00", "unlisted": "never"}
+    response = {"rows": [row], "total": 1}
+    read = Mock(return_value=response)
+    monkeypatch.setattr(finance.branch, "request_page", read)
+    result = finance._read(spec, app, DATE)
+    assert result["rows"] == [{"shipment_id": "demo", "trade_date": DAY, "income_amount": "0.00"}]
+    for update in ({"trade_date": "2026-11-30"}, {"income_amount": ""}, {"income_amount": None}):
+        read.return_value = {"rows": [{**row, **update}], "total": 1}
+        with pytest.raises(DirectBusinessError):
+            finance._read(spec, app, DATE)
+    read.reset_mock()
+    for tabs in ([], [visible] * 2, [{**visible, "tab_conceal": "1"}], [{**visible, "interface_skip": -1}]):
+        app.post.return_value = {"rows": tabs}
+        with pytest.raises(DirectBusinessError):
+            finance._read(spec, app, DATE)
+    app.post.return_value = {"rows": [visible]}
+    app.columns.return_value = app.columns.return_value[:-1]
+    with pytest.raises(DirectBusinessError):
+        finance._read(spec, app, DATE)
+    assert not read.called
+
+
+def test_unread_notices_bind_same_person_site_company_and_never_mark_read():
+    from agent.tms_runtime.session_best_adapter import TMSAuthStateError, best_notice_user
+
+    context = {"userVo": {"id": 42, "companyId": 7},
+               "siteVo": {"id": 5, "companyId": 7, "companyTreePath": "3|7"}}
+    scope = ("5", 7, ("3", "7"))
+
+    def response(data):
+        return SimpleNamespace(text="shippingContext(" + json.dumps(data) + ")", status_code=200)
+
+    assert best_notice_user(response(context), scope) == 42
+    with pytest.raises(TMSAuthStateError):
+        best_notice_user(response(context), ("6", *scope[1:]))
+    for user in ({}, {"id": True}, {"id": 0}, {"id": 42, "companyId": 1}):
+        with pytest.raises(TMSAuthStateError):
+            best_notice_user(response({**context, "userVo": {"companyId": 7, **user}}), scope)
+    report = spec_for(best, "消息查询（本人近一天未读）")
+    reader = best.Reader.__new__(best.Reader)
+    reader.scope = scope
+    reader.entries = ((report.menu, report.path),)
+    reader.identity = Mock(return_value=reader.scope)
+    reader.notice_user = Mock(side_effect=[42, 42, 42, 43])
+    record = {"readed": False, "specityPersonId": 42, "recSiteId": 5, "noticeType": "测试", "title": "不返回"}
+    reader.request = Mock(return_value={"pageList": {
+        "count": 1, "currentPage": 1, "pageSize": 20, "list": [record]}})
+    result = reader.read(report, {"page": 1})
+    assert result["rows"] == [{"noticeType": "测试"}]
+    assert reader.request.call_count == 1 and reader.request.call_args.args[1].endswith("/searchNotice")
+    payload = reader.request.call_args.kwargs["json"]
+    assert (payload["recSiteId"], payload["specityPersonId"], payload["readed"]) == (5, 42, False)
+    with pytest.raises(DirectBusinessError):
+        reader.read(report, {"page": 1})

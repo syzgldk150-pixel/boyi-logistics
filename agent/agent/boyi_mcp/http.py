@@ -106,6 +106,23 @@ class ReadOnlyBusiness:
 
 
 @dataclass(frozen=True)
+class ReportReads:
+    """Project approved reports only. The client never supplies a Direct operation or session."""
+    service: Any
+    grant: Grant
+
+    async def invoke(self, operation, params, **kwargs):
+        from agent.boyi_mcp import prepayment, reports
+
+        valid = ((operation == prepayment.OPERATION and prepayment.NAME in self.grant.tools
+                  and prepayment.permitted(params))
+                 or (operation == reports.OPERATION and reports.permitted(params, self.grant.tools)))
+        if not valid or params["platform"] not in self.grant.platforms:
+            raise PermissionError("该客户端未获本次报表授权。")
+        return await self.service.invoke(operation, params, **kwargs)
+
+
+@dataclass(frozen=True)
 class PrivateEndpoint:
     host: str
     grants: dict[str, Grant] = field(repr=False)
@@ -125,7 +142,7 @@ class PrivateEndpoint:
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
         from mcp.server.transport_security import TransportSecuritySettings
         from agent.boyi_mcp.server import LiveReads, Station, build_server
-        from agent.boyi_mcp import after_sales, order_draft, plugin_gate, site_lookup
+        from agent.boyi_mcp import after_sales, order_draft, plugin_gate, prepayment, reports as page_reports, site_lookup
 
         headers = Headers(scope=scope)
         peer = (scope.get("client") or ("",))[0]
@@ -166,8 +183,9 @@ class PrivateEndpoint:
             from agent.waybill_order.store import Orders
 
             inbox = order_draft.Inbox(Orders(self.identities.cursor), grant.client_id, grant.account_id, grant.person_id)
+        reports = ReportReads(self.business.service, grant) if tools & (page_reports.NAMES | {prepayment.NAME}) else None
         server = build_server(client_id=grant.client_id, tools=tools, platforms=grant.platforms,
-                              live=LiveReads(self.business, principal, self.waybill_connection, refresh_access, case_business),
+                              live=LiveReads(self.business, principal, self.waybill_connection, refresh_access, case_business, reports),
                               station=Station(access, self.invocations, self.connection_factory,
                                               self.label_printer_revision, self.label_source_account,
                                               self.receipt_archive_store, plugins, self.day_sources, inbox))

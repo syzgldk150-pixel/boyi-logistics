@@ -114,7 +114,7 @@ _PAYROLL_SHEET_ACTION = re.compile(r"/finance/payroll/sheets/(\d{4}-\d{2})/(save
 _ASSET_CHANGE_VOUCHER = re.compile(r"/finance/assets/changes/(\d{1,18})/(voucher|voucher-delete)")
 _PERIOD_ACTION = re.compile(r"/finance/periods/(\d{4}-\d{2})/(close|reopen)")
 _BILL_PAGES = {"/modules/finance/ronghui-bills": "ronghui", "/modules/finance/yunda-bills": "yunda"}
-_BILL_QUERY = re.compile(r"/finance/platform-bills/(ronghui|yunda)")
+_BILL_QUERY = re.compile(r"/finance/platform-bills/(ronghui|yunda|best)")
 _DELIVERY_GET = {"/finance/delivery-bills": "bill", "/finance/delivery-bills/rules": "rules",
                  "/finance/delivery-bills/settings": "settings", "/finance/delivery-bills/drivers": "drivers",
                  "/finance/delivery-bills/driver-settlements": "settlements",
@@ -165,6 +165,9 @@ def _route(app,handler,path,raw,query,write):
 
 
 def _get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[str, list[str]]) -> bool:
+    if path == "/modules/finance/best-bills" and query.get("view") == ["live"]:
+        Get.render_platform_bills(app, handler, "best")
+        return True
     if path in {"/modules/finance", "/modules/finance/books", "/modules/finance/orders", "/modules/finance/cashier", "/modules/finance/funds", "/modules/finance/payroll", "/modules/finance/assets", "/modules/finance/best-bills"}:
         Get.render_finance(app, handler, query)
         return True

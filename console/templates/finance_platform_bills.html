@@ -3,7 +3,7 @@
 {% block title %}{{ title }} | {{ app_title }}{% endblock %}
 {% block body_class %}finance-page platform-bills-page{% endblock %}
 {% block breadcrumb %}{{ title }}{% endblock %}
-{% block subtitle %}财务模块 · {% if platform == 'ronghui' %}融辉{% else %}韵达{% endif %}平台实时查询{% endblock %}
+{% block subtitle %}财务模块 · {{ {'ronghui':'融辉','yunda':'韵达','best':'百世'}[platform] }}平台实时查询{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261226-table"><link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261230-branch">{% endblock %}
 
 {% block content %}
@@ -31,6 +31,8 @@
         <a class="pb-modules__item" href="/modules/finance">财务账簿</a>
         <a class="pb-modules__item" href="/modules/finance/ronghui-bills" {% if platform == 'ronghui' %}aria-current="page"{% endif %}>融辉对账单</a>
         <a class="pb-modules__item" href="/modules/finance/yunda-bills" {% if platform == 'yunda' %}aria-current="page"{% endif %}>韵达对账单</a>
+        <a class="pb-modules__item" href="/modules/finance/best-bills?view=live" {% if platform == 'best' %}aria-current="page"{% endif %}>百世预付款</a>
+        <a class="pb-modules__item" href="/modules/finance/best-bills">百世账单导入</a>
         <a class="pb-modules__item" href="/modules/finance/xinxiang">新湘对账</a>
         <a class="pb-modules__item" href="/modules/finance/delivery-bills">派件账单</a>
       </nav>
@@ -53,7 +55,7 @@
   <section class="pb-card pb-result" aria-label="对账结果">
     <div class="pb-views">
       <div class="pb-views__tabs" role="tablist" aria-label="账单视图">
-        {% if platform == 'ronghui' %}
+        {% if platform in ('ronghui', 'best') %}
         <button type="button" role="tab" aria-selected="true" data-bill-view="summary">统计查询</button>
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="detail">明细查询</button>
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="balance">预付款余额</button>
@@ -86,6 +88,7 @@
     </div>
     <p class="pb-note" data-bill-note>
       {% if platform == 'ronghui' %}查询上限 {{ max_span_days }} 天。负数为从网点账户扣减的金额，点「查看明细」按该结算类型下钻。
+      {% elif platform == 'best' %}按入账时间查询，最多 {{ max_span_days }} 天。统计按费用和余额类型汇总，余额按结算中心分别核对。
       {% else %}查询上限 {{ max_span_days }} 天。收支差 = 收入 − 支出；点带「›」的项查看下一级。{% endif %}
     </p>
     <p class="sr-only" role="status" aria-live="polite" data-bill-status></p>
@@ -93,4 +96,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261230-branch"></script>{% if platform == 'yunda' %}<script src="/static/finance_yunda_branches.js?v=20261230-1"></script>{% endif %}{% endblock %}
+{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261231-best"></script>{% if platform == 'yunda' %}<script src="/static/finance_yunda_branches.js?v=20261230-1"></script>{% endif %}{% endblock %}

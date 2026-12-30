@@ -16,6 +16,9 @@ def handle_get(
 ) -> bool:
     """Render the host-owned Harness page; no plugin route is accepted."""
 
+    if path == "/harness/platform-reports":
+        Get.render_platform_reports(app, handler)
+        return True
     if path == "/harness":
         Get.render_harness(app, handler, query)
         return True
@@ -31,6 +34,9 @@ def handle_post(
 ) -> bool:
     """Proxy the two closed Harness writes to Agent."""
 
+    if path == "/harness/platform-reports":
+        Post.platform_reports_query(app, handler)
+        return True
     if path == "/harness/sessions":
         Post.harness_session_create(app, handler)
         return True

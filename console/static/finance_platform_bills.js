@@ -1,4 +1,4 @@
-// 融辉/韵达对账单 (frontend-spec ㉓a/㉓b/㉓c, rules 16). “查询”经 Console → Agent 直连平台，不存库。
+// 三平台预付款账单 (frontend-spec ㉓a/㉓b/㉓c, rules 16). “查询”经 Console → Agent 直连平台，不存库。
 // The page reshapes what the platform returned for checking: columns whose value is the same on every row
 // move to the account bar, 一级/二级 columns share one two-line cell, amounts are right-aligned with one
 // formatter, a single record is shown as KPIs + a field grid, and totals come from the platform footer or are
@@ -11,7 +11,7 @@
   root.dataset.initialized = "true";
   const fetch = window.ConsoleUI?.pageRequest ? window.ConsoleUI.pageRequest() : window.fetch.bind(window);
   const platform = root.dataset.platform;
-  const NAME = platform === "ronghui" ? "融辉" : "韵达";
+  const NAME = { ronghui: "融辉", yunda: "韵达", best: "百世" }[platform];
   const maxSpan = Number(root.dataset.maxSpan || 31);
   const filterKeys = new Set(JSON.parse(root.dataset.filterKeys || "[]"));
   const $ = (selector) => root.querySelector(selector);
@@ -23,12 +23,12 @@
     body: $("[data-bill-body]"), pager: $("[data-bill-pager]"), pageSize: $("[data-bill-page-size]"), total: $("[data-bill-total]"),
     pages: $("[data-bill-pages]"), status: $("[data-bill-status]"),
   };
-  const VIEW_TITLES = platform === "ronghui"
+  const VIEW_TITLES = platform !== "yunda"
     ? { summary: "统计查询", summary_detail: "明细数据", detail: "明细查询", balance: "预付款余额" }
     : { summary: "交易汇总", daily: "交易汇总·按天", detail: "交易明细", branches: "分部预付款" };
   const YUNDA_TABS = { ac_trade_sum_query: "summary", ac_trade_sum_day: "daily", ac_trade_detail_es: "detail" };
   const DATED = platform === "ronghui" ? new Set(["summary", "summary_detail", "detail"]) : new Set(["summary", "daily", "detail"]);
-  const PAGED = platform === "ronghui" ? new Set(["summary_detail", "detail"]) : new Set(["summary", "daily", "detail", "branches"]);
+  const PAGED = platform !== "yunda" ? new Set(["summary_detail", "detail"]) : new Set(["summary", "daily", "detail", "branches"]);
   // 分部余额本身不按日期查，但点账号下钻要用这里的日期，所以照常显示。
   const SHOW_DATES = platform === "ronghui" ? DATED : new Set([...DATED, "branches"]);
 
@@ -294,6 +294,10 @@
 
   function sourceContext() {
     const where = platform === "ronghui" ? ["网点", `${result.site_name || ""}${result.site_code ? `（${result.site_code}）` : ""}`] : ["账号", result.user_id || ""];
+    if (platform === "best") {
+      const centers = (result.centers || []).map(c => [c.center, c.count ? c.count + " 条" : "无数据"]);
+      return [["账号", els.account.selectedOptions[0].textContent], ["查询时间", result.fetched_at], ...centers];
+    }
     return [where, ["查询时间", result.fetched_at || ""]];
   }
 
@@ -399,6 +403,12 @@
     } else if (footer && typeof footer === "object" && Object.keys(footer).length) {
       const titles = Object.fromEntries(columns.map((column) => [column.field, column.title]));
       Object.entries(footer).forEach(([key, value]) => cells.push({ label: `${titles[key] || key}合计`, value: isNumber(value) ? money(value) : text(value), tone: negative(value) ? "expense" : "" }));
+    }
+    if (platform === "best" && current.action === "summary" && result.rows.length) {
+      for (const [field, label] of [["income", "收入"], ["expend", "支出"], ["net", "收支差"]]) {
+        cells.push({label, value: money(sum(result.rows.map(row => row[field])))});
+      }
+      cells.push({label: "明细笔数", value: String(result.transaction_count)});
     }
     if (cells.length) cells.push({ label: current.action === "detail" ? "明细条数" : "条数", value: `${Number(result.total || 0).toLocaleString("zh-CN")} 条` });
     if (cells.length && platform === "yunda" && current.action !== "detail") {
@@ -750,7 +760,7 @@
 
   function render() {
     hideExtras();
-    persist.hidden = root.dataset.canManage !== "true" || current.action !== "detail" || !result?.rows?.length;
+    persist.hidden = platform === "best" || root.dataset.canManage !== "true" || current.action !== "detail" || !result?.rows?.length;
     if (platform === "ronghui" && current.action === "summary") renderRonghuiSummary();
     else if (platform === "ronghui" && current.action === "balance") renderBalance();
     else renderGeneric();
