@@ -1409,4 +1409,23 @@ FORMS = (
         bind=(("recSiteId", "site"),), constants=(("readed", False), ("checkDays", 1), ("exportFull", False)),
         check_site="recSiteId", sort=(("CREATED_TIME", "desc"),),
     ),
+    dict(
+        name="到件预报查询", menu="基础服务/派签/到件预报查询", path="/baseService/signFor/queryArrive",
+        route="/ltlv5-war/web/scan/searchArrScanForecast", basis="扫描与预报时间（本站）", max_days=1,
+        start="scanDateStart", end="scanDateEnd",
+        bind=(("forecastSiteIds", "siteTexts"), ("companyId", "company")), constants=(("isSubCode", False),),
+        columns=(
+            ("code", "运单编号"),
+            ("scanCode", "扫描编号"),
+            ("scanSiteName", "发件站点"),
+            ("siteName", "预报站点"),
+            ("scanDate", "扫描时间"),
+            ("sendSiteName", "寄件网点"),
+            ("sendParentName", "寄件中心"),
+            ("dispSiteName", "派件网点"),
+            ("dispParentName", "派件中心"),
+            ("amount", "件数"),
+            ("weight", "重量"),
+        ),
+    ),
 )

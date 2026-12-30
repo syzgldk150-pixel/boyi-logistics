@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import re
 
+from agent.tms_runtime.best_embedded import BOARDS, Board, read_board
 from agent.tms_runtime.best_prepay_bills import _json, _window
 from agent.tms_runtime.best_report_catalog import FORMS
 from agent.tms_runtime.report_table import Report, require, table
@@ -39,7 +40,7 @@ class Form(Report):
 
     def payload(self, query, identity):
         site, company, _ = identity
-        values = {"site": int(site), "company": company, "siteList": [int(site)]}
+        values = {"site": int(site), "company": company, "siteList": [int(site)], "siteTexts": [site]}
         args = {**dict.fromkeys(self.blank.split(), ""), **dict.fromkeys(self.nulls.split())}
         args.update({k: [] for k in self.lists.split()})
         args.update({k: list(v) if isinstance(v, tuple) else v for k, v in self.constants})
@@ -56,12 +57,14 @@ class Form(Report):
             stamps = _window(first, last)
             args[self.start] = stamps["dateStart"] if self.utc else first + " 00:00:00"
             args[self.end] = stamps["dateEnd"] if self.utc else last + " 23:59:59"
+            if self.route == "/ltlv5-war/web/scan/searchArrScanForecast":
+                args.update(startForecastTime=args[self.start], endForecastTime=args[self.end])
             if self.range_array:
                 args[self.range_array] = [stamps["dateStart"], stamps["dateEnd"]]
         return args
 
 
-REPORTS = tuple(Form(**item) for item in FORMS)
+REPORTS = tuple(Form(**item) for item in FORMS) + BOARDS
 
 
 def _menus(nodes, parents=()):
@@ -136,6 +139,8 @@ class Reader:
 
     def read(self, spec, query):
         require(spec in self.available(), code="REPORT_NOT_ALLOWED")
+        if isinstance(spec, Board):
+            return read_board(self, spec, query)
         require(spec.method in {"GET", "POST"}
                 and re.fullmatch(r"/ltlv5-war/(?:web|web-rate|ecosphere)/[A-Za-z0-9_/]+", spec.route)
                 and re.fullmatch(r"/[A-Za-z0-9_/-]+", spec.path) and "//" not in spec.path + spec.route,
@@ -152,6 +157,11 @@ class Reader:
         if "specityPersonId" in args:
             require(all(r.get("readed") is False and ("specityPersonId" not in r or
                         r["specityPersonId"] == args["specityPersonId"]) for r in rows))
+        if spec.route == "/ltlv5-war/web/scan/searchArrScanForecast":
+            require(args["forecastSiteIds"] == [self.scope[0]] and args["companyId"] == self.scope[1])
+            require(all(str(row.get("forecastSiteId", row.get("siteId"))) == self.scope[0]
+                        and isinstance(row.get("scanDate"), str)
+                        and args["scanDateStart"] <= row["scanDate"] <= args["scanDateEnd"] for row in rows))
         if spec.check_site:
             require(str(args.get(spec.check_site)) == self.scope[0])
             require(all(str(r[spec.check_site]) == self.scope[0] for r in rows if spec.check_site in r))

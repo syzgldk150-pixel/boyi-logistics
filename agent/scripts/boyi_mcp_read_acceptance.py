@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 from agent.tms_runtime.platform_reports import _adapter
-from shared.platform_reports import ACCOUNTS, LABELS, ZONE
+from shared.platform_reports import ACCOUNTS, BEST_BOARD_DAYS, LABELS, ZONE, board_period
 
 ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "acceptance"
 ACCOUNTS_BY_ID = {account: (p, title) for p, members in ACCOUNTS.items() for account, title in members}
@@ -84,6 +84,10 @@ def _result(spec, row, export, exact):
     period = row.get("date") or "无日期筛选"
     if row.get("failed") or row.get("status") not in ("read", "no_data"):
         return ["查询失败", period, when] + [""] * 6
+    if row["platform"] == "best" and spec.name in BEST_BOARD_DAYS:
+        expected = board_period(spec.name, _stamp(row).date())
+        _check(row.get("original_start") == expected["start"] and row.get("original_end") == expected["end"])
+        period = f"原站 {expected['start']} 至 {expected['end']}"
     total, count, cols = row["total"], row["rows"], row["cols"]
     _check(_number(total) and _number(count) and _number(cols) and 0 <= count <= total and cols > 0
            and (row["status"] == "no_data") == (total == 0) and bool(count) == bool(total)
@@ -255,6 +259,33 @@ refresh();
 """
 
 
+def _date_comparison(evidence):
+    """Retain separate daily outcomes without letting a different day's success erase failures."""
+    by_day = defaultdict(dict)
+    for item in evidence["reads"]:
+        account, name, day = _account(item), item["name"], item.get("date")
+        if not day:
+            continue
+        group = by_day[(account, name)]
+        if day not in group or _stamp(item) >= _stamp(group[day]):
+            group[day] = item
+    records = []
+    for (account, name), items in sorted(by_day.items()):
+        if len(items) < 2:
+            continue
+        platform, title = ACCOUNTS_BY_ID[account]
+        spec = next((s for s in _adapter(platform).REPORTS if s.name == name), None)
+        _check(spec and spec.basis and not spec.required_number)
+        for day, item in sorted(items.items()):
+            status, period, when, total, *_ = _result(spec, item, None, None)
+            records.append([LABELS[platform], title, name, period, status, total, when])
+    if not records:
+        return ""
+    head = ("平台", "账号", "报表", "查询日期", "结果", "原站总数", "核对时间（北京）")
+    return ("<h2>跨日复测</h2><p>同一账号、报表和日期取最后一次结果。下方逐项明细按报表只计最近一次，"
+            "其他日期的成功不代表失败日期已恢复。</p>" + _table(head, records))
+
+
 def render(evidence):
     accounts, checked, notes = assemble(evidence)
     finance = _finance(evidence.get("finance", []))
@@ -287,6 +318,7 @@ def render(evidence):
 <h2>预付款账单专项</h2>
 <p>汇总条数表示原站分类或分组数。明细首页核对总条数及当前页，未逐笔核对全部历史流水。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
 {detail}
+{_date_comparison(evidence)}
 <h2>逐项明细</h2>
 <p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。</p>
 <form><label>搜索菜单或报表<input type="search" id="search" placeholder="如 预付款、问题件"></label>

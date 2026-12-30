@@ -78,3 +78,26 @@ def test_reject_untrusted_labels_and_mismatched_evidence(fault, monkeypatch):
         evidence["lists"][0]["reports"] = ["未知"]
     with pytest.raises(ValueError):
         audit.render(evidence)
+
+
+def test_distinct_days_have_separate_outcomes_and_counts(monkeypatch):
+    evidence = sample(monkeypatch)
+    row = evidence["reads"][0]
+    evidence["reads"].extend([
+        {**row, "failed": True, "time": "2026-12-31T05:00:00+08:00"},
+        {**row, "date": "2026-12-31", "time": "2026-12-31T04:30:00+08:00", "total": 0,
+         "rows": 0, "status": "no_data", "more": False},
+    ])
+    detail = audit._date_comparison(evidence)
+    assert "2026-12-30</td><td>查询失败</td><td></td>" in detail
+    assert "2026-12-31</td><td>无数据</td><td>0</td>" in detail
+    assert audit.render(evidence)[1][0][4] == "查询失败"
+
+
+def test_fixed_dashboard_period_must_be_verified(monkeypatch):
+    row = {**sample(monkeypatch)["reads"][0], "name": "签收订单分析", "date": ""}
+    spec = SimpleNamespace(name=row["name"], basis="", waybill=False, required_number=False)
+    with pytest.raises(ValueError):
+        audit._result(spec, row, None, None)
+    row.update(original_start="2026-12-30", original_end="2026-12-30")
+    assert audit._result(spec, row, None, None)[1] == "原站 2026-12-30 至 2026-12-30"

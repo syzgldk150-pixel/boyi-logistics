@@ -643,7 +643,7 @@ FORMS = (
             "SEND_MC DISP_SETTLEMENT_WEIGHT DISP_BILL_WEIGHT DISP_MC"
         ),
         constants=(("searchDateType", "SCAN_DATE"),), bind=(("LOGIN_SITE_CODE", "loginSiteCode"),),
-        span=("SEARCH_DATE_RANGE", "SCAN_DATE"), blank="SITE_FB_CODE",
+        span=("SEARCH_DATE_RANGE", "SCAN_DATE"), max_days=1,
     ),
     dict(
         name="分拨货量分布表", menu="报表统计/分拨货量分布表", call="FIND_CENTER_CARGO_VOLUME_DISTRIBUTION", basis="寄件日期",

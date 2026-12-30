@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from agent.tms_runtime.platform_prepay_bills import PlatformBillError, _ronghui_rows, ronghui_columns
 from agent.tms_runtime.platform_waybill_print import RONGHUI_MENU_URL, RONGHUI_ORIGIN, _read_user_info, _walk_menu
-from agent.tms_runtime.report_table import Report, require, table, unique
+from agent.tms_runtime.report_table import Report, SNAPSHOT_SIZE, require, snapshot_table, table, unique
 from agent.tms_runtime.ronghui_report_catalog import FORMS
 from agent.tms_runtime.scripts.fetch_dispatch import resolve_login_site_code
 from agent.tms_runtime.session_broker import get_session_broker
@@ -226,12 +226,16 @@ class Reader:
         cols = [(c["field"], c["title"]) for c in visible if c["field"] in expected]
         require(cols, code="PLATFORM_PAGE_CHANGED")
         form = spec.payload(query, self.info)
+        if spec.call == "FIND_SCAN_DISP_LIST":
+            form.update(pageIndex=0, pageSize=SNAPSHOT_SIZE)
         if spec.call == "FIND_BILL_DISP_NEW":
             require("/billstock/findBillDispPage" in html, code="PLATFORM_PAGE_CHANGED")
         if spec.call == "FIND_TAB_ACCOUNT_LIST_SITE_SEND":
             form.update(_SettlementFilters().read(html))
         slow = spec.call in ("FIND_CENTER_CARGO_VOLUME_SUM2", "FIND_SITE_COME_DATA")
         try:
+            if spec.call == "FIND_CENTER_CARGO_VOLUME_SUM2":
+                form["SITE_FB_CODE"] = _current_center(self, page, html)
             if spec in _SCANS and spec.call in ("FIND_COME_SCAN_RECORD", "FIND_SEND_SCAN_RECORD"):
                 result = _scan_rows(self, spec, query, page, form)
             elif spec.local_number and "waybill_no" in query:
@@ -247,6 +251,10 @@ class Reader:
         if spec.call in ("FIND_ALL_TAB_SITE_PAGE", "FIND_BILL_DISP_NEW"):
             field = "DISPATCH_SITE_CODE" if spec.call == "FIND_BILL_DISP_NEW" else "SITE_CODE"
             require(all(str(row.get(field)) == self.site for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.call == "FIND_CENTER_CARGO_VOLUME_SUM2":
+            require(all(row.get("SITE_NAME") == self.info["loginSiteName"] and
+                        ("SITE_CODE" not in row or str(row["SITE_CODE"]) == self.site) for row in rows),
+                    code="ACCOUNT_PLATFORM_MISMATCH")
         if spec.call == "FIND_SCAN_COME_NO_SEND":
             require(all(row.get("SCAN_SITE") == self.info["loginSiteName"] for row in rows),
                     code="ACCOUNT_PLATFORM_MISMATCH")
@@ -280,7 +288,43 @@ class Reader:
             if any(key in row for row in rows):
                 require(all(query["date_from"] <= str(row.get(key) or "")[:10].replace("/", "-")
                             <= query["date_to"] for row in rows))
+        if spec.call == "FIND_SCAN_DISP_LIST":
+            return _dispatch_list(self, query, cols, rows, result["total"])
         return table(query, cols, rows, result["total"])
+
+
+def _current_center(reader, page, html):
+    """Select only the signed-in centre, using the original filter's exact lookup."""
+    require("SITE_FB_CODE" in html and "/dataQuery/findPageByCallId?id=FIND_SITE_CENTER_COMBOBOX" in html,
+            code="PLATFORM_PAGE_CHANGED")
+    candidates = _ronghui_rows(
+        reader.session, page, "FIND_SITE_CENTER_COMBOBOX",
+        {"key": reader.site, "pageIndex": 0, "pageSize": 50, "sortOrder": "", "sortField": ""},
+        reader.budget.remaining(ceiling=10),
+    )
+    rows = candidates["rows"]
+    require(candidates["total"] == len(rows) <= 50, code="REPORT_NOT_ALLOWED")
+    matches = [r for r in rows if str(r.get("SITE_CODE")) == reader.site
+               and r.get("SITE_NAME") == reader.info["loginSiteName"]]
+    require(len(matches) == 1, code="REPORT_NOT_ALLOWED")
+    return reader.site
+
+
+def _dispatch_list(reader, query, cols, rows, total):
+    # 同一主单可能对应数十条可见列完全相同的原站记录。只在一次完整响应内校验
+    # 记录唯一性，不把内部 ROW_ID 带出站点，也不能按主单去重或重复累加票级金额。
+    require(all(type(r.get("ROW_ID")) in (str, int) and str(r["ROW_ID"]).strip()
+                and str(r.get("SCAN_SITE_CODE")) == reader.site
+                and r.get("SCAN_SITE") == reader.info["loginSiteName"]
+                and query["date_from"] <= str(r.get("SCAN_DATE") or "")[:10].replace("/", "-")
+                <= query["date_to"] for r in rows))
+    require(len({str(r["ROW_ID"]) for r in rows}) == len(rows))
+    data = snapshot_table(query, cols, rows, total)
+    data["columns"].insert(0, {"field": "result_row", "title": "本次结果行号"})
+    start = (query["page"] - 1) * data["page_size"]
+    for number, row in enumerate(data["rows"], start=start + 1):
+        row["result_row"] = number
+    return data
 
 
 @contextmanager

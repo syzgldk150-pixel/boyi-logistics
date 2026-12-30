@@ -102,7 +102,32 @@ def _description(item):
             and (not item["requires_waybill"] or item["waybill_filter"]))
 
 
+# 百世质量控制台固定的原站默认期间（距北京时间今天的起止天数）。
+# 页面没有接入改期控件。原站实际显示和此范围不一致时，拒绝猜测或替代。
+BEST_BOARD_DAYS = {
+    "签收订单分析": (1, 1),
+    "即派即签分析报表": (3, 1),
+    "网点交件及时率(新)": (7, 1),
+    "扫描率看板(新)（汇总）": (7, 0),
+    "扫描率看板(新)（明细）": (7, 0),
+    "破损看板(新)": (7, 0),
+    "签收质量看板(新)（汇总）": (7, 0),
+    "签收质量看板(新)（明细）": (7, 0),
+    "遗失看板(新)": (7, 0),
+    "网点到件扫描及时率(新)": (3, 1),
+}
+
+
+def board_period(report, today):
+    first, last = BEST_BOARD_DAYS[report]
+    return {"start": (today - timedelta(days=first)).isoformat(),
+            "end": (today - timedelta(days=last)).isoformat()}
+
+
 def _check_range(data, params, fetched):
+    if params["platform"] == "best" and params.get("report") in BEST_BOARD_DAYS:
+        return (not data["date_basis"] and not {"date_from", "date_to"} & data.keys()
+                and data.get("period") == board_period(params["report"], fetched.date()))
     if not data["date_basis"]:
         return not ({"date_from", "date_to", "period"} & data.keys())
     try:
@@ -181,7 +206,10 @@ def validated_result(params, envelope):
         if "waybill_no" in params:
             allowed.add("waybill_no")
         if "snapshot" in data:
-            if (params["platform"] != "yunda" or not isinstance(data["snapshot"], str)
+            dispatch = params["platform"] == "ronghui" and params.get("report") == "派件清单"
+            board = params["platform"] == "best" and params.get("report") in BEST_BOARD_DAYS
+            if ((params["platform"] != "yunda" and not dispatch and not board)
+                    or not isinstance(data["snapshot"], str)
                     or not re.fullmatch("[0-9a-f]{64}", data["snapshot"])):
                 raise ValueError("原站表格核对标识无效。")
             allowed.add("snapshot")
