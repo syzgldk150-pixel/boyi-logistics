@@ -14,6 +14,8 @@ from pathlib import Path
 
 SCOPES = ("agent", "console", "shared")
 ARCHIVE = "payload.tar.gz"
+# A blob replacement can change cat-file's bytes even when it echoes the requested OID.
+_GIT = ("git", "--no-replace-objects")
 
 
 def check_path(name: str) -> None:
@@ -67,7 +69,7 @@ def git_hashes(repo: Path, commit: str, members=None, *, docs_for=None, payload=
         raise ValueError("invalid commit")
     errors = subprocess.DEVNULL if payload is None else None
     tree = subprocess.check_output(
-        ["git", "ls-tree", "-rz", commit, "--", *SCOPES], cwd=repo, timeout=30, stderr=errors,
+        [*_GIT, "ls-tree", "-rz", commit, "--", *SCOPES], cwd=repo, timeout=30, stderr=errors,
     )
     blobs = {}
     for row in tree.rstrip(b"\0").split(b"\0"):
@@ -81,7 +83,7 @@ def git_hashes(repo: Path, commit: str, members=None, *, docs_for=None, payload=
             members.append(f"{docs_for}/requirements.lock")
     files = {}
     # Read immutable Git objects, never a working file that can change after preflight.
-    with subprocess.Popen(["git", "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE,
+    with subprocess.Popen([*_GIT, "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=errors) as git:
         for name in members:
             if name.startswith("_manifests/"):

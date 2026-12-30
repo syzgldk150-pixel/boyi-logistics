@@ -28,8 +28,8 @@ function global:ssh {
 function global:git { throw "Connection check must not run Git." }
 function global:scp { throw "Connection check must not upload files." }
 function global:wsl.exe {
-    if ($args.Count -eq 8 -and ($args[0..2] -join " ") -ceq "-d Ubuntu --cd" -and
-            ($args[4..7] -join " ") -ceq "--exec /usr/bin/git rev-parse HEAD") {
+    if ($args.Count -eq 9 -and ($args[0..2] -join " ") -ceq "-d Ubuntu --cd" -and
+            ($args[4..8] -join " ") -ceq "--exec /usr/bin/git --no-replace-objects rev-parse HEAD") {
         $global:LASTEXITCODE = 0
         return ("a" * 40)
     }
@@ -150,15 +150,33 @@ try {
         Assert-That ($failed -and ($calls -join ",") -eq "builder") "Builder failure must abort without SCP."
     }
 
-    # Only exact release branch/upstream pairs can seed the V4 builder.
-    $commitCheck = $ast.Find({
-        param($node)
-        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Assert-CleanPublishedCommit"
-    }, $true)
+    # Exercise the real Git wrapper for both preflight and allowlist enumeration.
     & {
-        function Invoke-Git([string[]]$Arguments) {
+        foreach ($name in @("Invoke-Git", "Convert-ToWslUbuntuPath", "Assert-CleanPublishedCommit",
+                            "Get-ReleaseMembers", "Test-BlockedPublishPath", "Test-AllowedRelativePath")) {
+            $definition = $ast.Find({
+                param($node)
+                $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+            }, $true)
+            . ([scriptblock]::Create($definition.Extent.Text))
+        }
+        $RepoRoot = "\\wsl.localhost\Ubuntu\fixture"
+        function wsl.exe {
+            $prefix = "-d Ubuntu --cd /fixture --exec /usr/bin/git --no-replace-objects"
+            Assert-That (($args[0..6] -join " ") -ceq $prefix) "Git must ignore replacement objects."
+            $global:LASTEXITCODE = 0
+            $Arguments = $args[7..($args.Count - 1)]
             switch ($Arguments[0]) {
-                "status" { return }
+                "ls-tree" {
+                    $listing = "ls-tree -r --name-only $commit -- agent console shared"
+                    Assert-That (($Arguments -join " ") -ceq $listing) "Wrong release revision or scopes."
+                    return @("agent/main.py", "console/app.py", "shared/api.py")
+                }
+                "status" {
+                    Assert-That (($Arguments -join " ") -ceq "status --porcelain --untracked-files=all") "Incomplete clean check."
+                    if ($fixtureDirty) { return "M  agent/main.py" }
+                    return
+                }
                 "fetch" { return }
                 "branch" { return $fixtureBranch }
                 "rev-list" {
@@ -169,8 +187,19 @@ try {
                 default { throw "Unexpected Git operation." }
             }
         }
-        . ([scriptblock]::Create($commitCheck.Extent.Text))
+        $AgentFiles = @("main.py")
+        $ConsoleFiles = @("app.py")
+        $AgentDirs = $ConsoleDirs = $BlockedDirNames = $BlockedFileNames = $BlockedExtensions = @()
+        $commit = "b" * 40
+        $members = Get-ReleaseMembers $commit
+        Assert-That ($members.agent[0] -ceq "main.py" -and $members.console[0] -ceq "app.py" -and
+            $members.shared[0] -ceq "api.py") "The pinned release listing must reach every manifest."
         $UseV4Builder = $true
+        $fixtureDirty = $true
+        $blocked = $false
+        try { $null = Assert-CleanPublishedCommit } catch { $blocked = $_.Exception.Message.Contains("Git worktree is not clean.") }
+        Assert-That $blocked "Preflight must reject staged changes against the original commit."
+        $fixtureDirty = $false
         foreach ($fixtureBranch in @("main", "mcp")) {
             $fixtureUpstream = "origin/$fixtureBranch"
             $fixtureCounts = "0 0"

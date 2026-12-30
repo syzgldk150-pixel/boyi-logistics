@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import logging
+import os
+from pathlib import Path
 import subprocess
 import sys
 import tarfile
@@ -13,6 +15,7 @@ from pymysql.connections import Connection
 
 from agent.release_timing import MeasuredConnection, release_phase
 from deploy import release_archive as archive
+from scripts import release_scope
 
 
 def make_archive(stage, *, extra=None, link=False, omit=False):
@@ -102,6 +105,116 @@ def test_scope_uses_each_active_tree_without_modifying_payload_or_workspace(tmp_
     assert not (tmp_path / archive.ARCHIVE).exists()
     with pytest.raises(subprocess.CalledProcessError):
         archive.comparison_files(tmp_path, candidate, "f" * 40, console, {"files": full})
+
+
+@pytest.fixture
+def isolated_git(tmp_path, monkeypatch):
+    # Keep replacement refs inside the disposable repo, even when invoked from a Git hook.
+    for key in tuple(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", *args],
+            cwd=repo, timeout=10, text=True,
+        ).strip()
+
+    def revision(files):
+        for name, data in files.items():
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        git("add", "--", *files)
+        return git("commit-tree", git("write-tree"), "-m", "offline release")
+
+    git("init", "-q")
+    return repo, git, revision
+
+
+@pytest.mark.parametrize("replacement", ["candidate", "active-agent", "active-console", "tree", "blob"])
+def test_original_objects_drive_split_preview_fingerprints_and_archive(tmp_path, isolated_git, replacement):
+    repo, git, revision = isolated_git
+    a, c = "agent/requirements.lock", "console/requirements.lock"
+    agent = revision({a: b"old==1\n", c: b"unused", "agent/README.md": b"live agent"})
+    console = revision({a: b"unused", c: b"site==1\n", "console/README.md": b"live console"})
+    files = {
+        a: b"new==1\n", c: b"site==2\n", "agent/main.py": b"original\n", "shared/api.py": b"shared\n",
+        "agent/README.md": b"candidate agent", "console/README.md": b"candidate console",
+        "console/app.py": b"console\n", "agent/scripts/release_scope.py": Path(release_scope.__file__).read_bytes(),
+        "agent/service_v2_plugins/_shared/__init__.py": b"",
+    }
+    # Exercise the real staged plugin check without copying any local package data.
+    for plugin in release_scope.SERVICE_V2_PLUGIN_IDS:
+        required = (("payload/main.py",) if plugin in release_scope.STANDALONE_SERVICE_V2_PLUGIN_IDS
+                    else ("payload/plugin.py", "settings/index.html"))
+        for path in ("manifest.json", *required):
+            files[f"agent/service_v2_plugins/{plugin}/{path}"] = b"{}"
+    candidate = revision(files)
+    alternate = revision({a: b"old==1\n", "agent/main.py": b"replacement\n", "agent/extra.py": b"extra"})
+    original, substitute = {
+        "candidate": (candidate, alternate), "active-agent": (agent, candidate),
+        "active-console": (console, candidate), "tree": (candidate + ":agent", alternate + ":agent"),
+        "blob": (candidate + ":" + a, alternate + ":" + a),
+    }[replacement]
+    git("replace", git("rev-parse", original), git("rev-parse", substitute))
+    replaced = git("for-each-ref", "refs/replace")
+    assert replaced
+    # Prove this is a real change under ordinary Git, including a blob-only replacement.
+    revision_to_check, lock = {"active-agent": (agent, a), "active-console": (console, c)}.get(
+        replacement, (candidate, a))
+    spec = revision_to_check + ":" + lock
+    assert git("cat-file", "blob", spec) != git("--no-replace-objects", "cat-file", "blob", spec)
+
+    members = {s: sorted(p.split("/", 1)[1] for p in files if p.startswith(s + "/")) for s in archive.SCOPES}
+    preview = archive.comparison_files(repo, candidate, agent, console, {"members": members})
+    assert preview["dependency_diff"][-1].endswith("lock=changed added=1 removed=1 version_changed=1")
+    assert not (repo / archive.ARCHIVE).exists()
+    work = tmp_path / "build"
+    manifests = work / "tree/_manifests"
+    manifests.mkdir(parents=True)
+    for scope, names in members.items():
+        (manifests / f"{scope}.txt").write_text("".join(name + "\n" for name in names))
+    bundle = archive.build(repo, work, candidate)
+    assert bundle["files"] == {p: hashlib.sha256(data).hexdigest() for p, data in files.items()}
+    actual = archive.comparison_files(repo, candidate, agent, console, {"files": bundle["files"]})
+    expected = files | {"agent/README.md": b"live agent", "console/README.md": b"live console"}
+    assert preview["files"] == actual["files"] == {p: hashlib.sha256(data).hexdigest() for p, data in expected.items()}
+    archive.unpack(work, bundle["sha256"])
+    assert {p: (work / p).read_bytes() for p in files} == files
+    assert not (work / "agent/extra.py").exists()
+    assert git("for-each-ref", "refs/replace") == replaced and (repo / "agent/main.py").read_bytes() == b"replacement\n"
+
+
+@pytest.mark.parametrize("missing", ["commit", "blob"])
+def test_replacement_cannot_rescue_missing_original_object(tmp_path, isolated_git, missing):
+    repo, git, revision = isolated_git
+    lock = "agent/requirements.lock"
+    active = revision({lock: b"sample==1\n", "console/requirements.lock": b"site==1\n"})
+    absent = "f" * 40
+    if missing == "commit":
+        candidate, substitute = absent, active
+    else:
+        substitute = git("rev-parse", active + ":" + lock)
+        git("update-index", "--cacheinfo", f"100644,{absent},{lock}")
+        candidate = git("commit-tree", git("write-tree", "--missing-ok"), "-m", "missing blob")
+    git("update-ref", "refs/replace/" + absent, substitute)
+    assert git("cat-file", "blob", candidate + ":" + lock) == "sample==1"
+    members = {"agent": ["requirements.lock"], "console": ["requirements.lock"], "shared": []}
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", archive.__file__, "compare", repo, candidate, active, active],
+        input=json.dumps({"members": members}), text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode != 0 and result.stdout == ""
+    assert result.stderr == "slot_comparison=blocked reason=comparison_unverified\n"
+    payload = tmp_path / "tree"
+    with pytest.raises((subprocess.CalledProcessError, ValueError)):
+        archive.git_hashes(repo, candidate, [lock], payload=payload)
+    assert not payload.exists()
 
 
 def test_verified_stage_matches_every_manifest(tmp_path):

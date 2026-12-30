@@ -87,7 +87,7 @@ updated: 2026-12-30
 
 `slot_dependency_diff` 的方向固定为 `from=current to=candidate`。Agent 和 Console 可能来自不同提交，始终取当前 Agent 的 Agent 锁和当前 Console 的 Console 锁。
 
-- `preview` 出现在已接管双槽的 `-CheckOnly -Target auto`。按同一份已核实的登记快照，从本地 Git 读取两端提交和候选 HEAD 的受管锁。即使 `slot_check=unchanged` 也会显示。预览不打包、不上传、不构建环境，不能证明候选、回滚或接收器已通过运行检查。
+- `preview` 出现在已接管双槽的 `-CheckOnly -Target auto`。按同一份已核实的登记快照，从本地 Git 读取两端提交和候选 HEAD 的受管锁。即使 `slot_check=unchanged` 也会显示差异报告。预览与正式构包都忽略本地 Git 替换引用。原始提交、树或所需文件对象缺失时中止。预览不打包、不上传、不构建环境，不能证明候选、回滚或接收器已通过运行检查。
 - `locked` 出现在实际进入依赖准备的双槽发布中。持有发布锁，复核登记表、控制器及已绑定的环境后，再读取当前两棵发布树和候选暂存树的锁，逐一核对摘要。缺少证据、锁不安全、解析失败或同一组合内同包异版时停止，不以零差异代替失败。首次准备没有当前组合，显式范围只读检查不选候选，回滚和中断恢复只核验登记的组合，这些入口都不生成候选报告。
 
 每次报告含 `agent`、`console`、`combined` 三行。`lock=same|changed` 比较文件字节。包名按现有锁解析器归一化，`added`、`removed`、`version_changed` 分别统计新增、移除和同名包固定版本变化。合并行按共用环境去重，包仅在两端间转移时不会计为环境增删。注释或拼写变化可能只改变锁字节。报告不含包名、版本、路径或摘要。

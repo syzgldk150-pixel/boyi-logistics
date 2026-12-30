@@ -102,7 +102,8 @@ function Assert-PathExists([string]$PathValue) {
 
 function Invoke-Git([string[]]$Arguments) {
     $root = Convert-ToWslUbuntuPath $RepoRoot
-    $output = & wsl.exe -d Ubuntu --cd $root --exec /usr/bin/git @Arguments
+    # Match release_archive.py for preflight, revision selection and manifest enumeration.
+    $output = & wsl.exe -d Ubuntu --cd $root --exec /usr/bin/git --no-replace-objects @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "WSL Git command failed: $($Arguments[0])"
     }
