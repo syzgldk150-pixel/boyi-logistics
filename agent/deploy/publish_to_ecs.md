@@ -87,6 +87,8 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 
 ## 发布前提
 
+计划换 Python 时，先完成[独立迁移评审](slots/PYTHON_MIGRATION.md)和[隔离验收](slots/PYTHON_ACCEPTANCE.md)。现行发布器维持 3.10。保留原管理解释器与完整回退材料，单独安排回单站、飞书和微信窗口。不得用维护选项绕过双槽兼容检查。
+
 脚本采用失败关闭策略，以下任一条件不满足都会停止：
 
 1. 通过 Tailscale 的 OpenSSH 连接、远端用户及工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。当前目录有无关改动时，可从真实上游单独克隆干净的 `main`，核对提交号、跟踪关系和工作区状态后，从该副本运行发布脚本。保留原工作区和新副本的发布记录，不将未提交内容打包。

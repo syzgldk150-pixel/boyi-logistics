@@ -53,7 +53,7 @@ updated: 2026-12-30
 
 [发布器](../deploy/publish_to_ecs.md)默认采用 [V4 马来西亚增量传输](../deploy/v4/README.md)和[北京单机双槽交接](../deploy/slots/README.md)。排查时按需查看[执行记录](../../docs/v4_history.md)、[常驻渠道](../../docs/v4_channels.md)与 [Agent 内存测量](../../docs/v4_memory.md)。
 
-双锁与构建身份核验见 `deploy/slots/runtime_identity.py`。离线制品、唯一目录和就绪记录由 `deploy/slots/runtime_build.py` 管理，策略在 `deploy/slots/runtime_policy.json`。独立站点与渠道的交接前后复核见 `deploy/slots/independent.py`，清理复用 `deploy/slots/release_references.py`。参见[兼容顺序](../deploy/slots/README.md#兼容顺序)和 `tests/test_slot_runtime_lifecycle.py`。
+双锁与构建身份核验见 `deploy/slots/runtime_identity.py`。离线制品、唯一目录和就绪记录由 `deploy/slots/runtime_build.py` 管理，策略在 `deploy/slots/runtime_policy.json`。独立站点与渠道的交接前后复核见 `deploy/slots/independent.py`，清理复用 `deploy/slots/release_references.py`。参见[兼容顺序](../deploy/slots/README.md#兼容顺序)和 `tests/test_slot_runtime_lifecycle.py`。[Python 迁移方案](../deploy/slots/PYTHON_MIGRATION.md)与[独立验收标准](../deploy/slots/PYTHON_ACCEPTANCE.md)对应 `tests/python_upgrade_rehearsal.py`、`tests/python_upgrade_consumer.py` 及 `tests/test_slot_python_upgrade.py`。
 
 自动范围的说明文件分类见 `deploy/release_archive.py`，内存预算见 `deploy/slots/host.py`，冻结临界区与拒绝原因见 `shared/release_slot.py` 和 `deploy/slots/coordinator.py`。改动时同步[内存与交接手册](../deploy/slots/README.md#启动内存)及 `tests/test_release_policy_contract.py`。
 
@@ -125,7 +125,7 @@ updated: 2026-12-30
 | 融辉在途轨迹刷新（独立 V2 包） | `service_v2_plugins/sync_ronghui_route_status_v2/` `agent/automation_plugins/route_status_handlers.py` `agent/automation_plugins/route_status_connectors_v2.py` `plugin_core_adapters/route_status.py` `../docs/direct_waybill_query.md` | 后台按项目定时批量查询未签收融辉单的快件跟踪，写回寄件运单查询的状态列；签收后停刷。寄件同步发布空 `scan_status` 时保留已有值。 |
 | 知识库与检索接口 | `knowledge/README.md` `main.py` `agent/core.py` | 知识库文档在 `knowledge/`，接口暴露在 `main.py` |
 | MySQL 工作流资源、任务配置与安全投影 | `agent/workflow_resource_store.py` `feishu_resource_catalog.py` `../shared/runtime_repositories.py` `../console/services/automation_projects.py` | 完整资源配置只留在 Agent 运行时；插件目录仅投影 `resource_id/name/kind/status/purpose/problem_code`。飞书名称按当前“文档名 / 工作表名”逐项实时解析并短时缓存；单项权限、删除、定位、冲突或超时不会清空其他可用资源，缓存过期后也不回退静态别名。代码审阅过的 `sheet_title/table_title` 只在旧子表 ID 失效且存在唯一精确同名项时修复定位，并先持久化新配置版本再供运行时使用；多候选或无候选均失败。Console 按签名 role+kind 选择 ID，并只阻断依赖异常资源的任务。定时属于系统项目配置，不写进插件包。 |
-| ECS 部署、systemd、服务启动参数与工程检查 | `agent.service` `../console/console.service` `requirements.txt` `requirements.lock` `../console/requirements.txt` `../console/requirements.lock` `pyproject.toml` `../.github/workflows/ci.yml` `docs/project_overview.md` | 服务进程配置看 systemd 文件；两个服务共用按两份 lock 文件联合哈希校验的唯一环境，哈希变化或校验失败才重建；CI 运行编译、Ruff、工具清单和运行时导入边界检查 |
+| ECS 部署、systemd、服务启动参数与工程检查 | `agent.service` `../console/console.service` `requirements.txt` `requirements.lock` `../console/requirements.txt` `../console/requirements.lock` `pyproject.toml` `../.github/workflows/ci.yml` `docs/project_overview.md` | 服务进程配置看 systemd 文件。每个完整组合共用一个已核验环境，同锁不同构建可并存。复用和回滚只读，验证失败停止。CI 运行编译、Ruff、工具清单和运行时导入边界检查 |
 
 每日应签动态条件格式由 `service_v2_plugins/sync_daily_should_sign_v2/payload/business/daily_sign_format.py` 维护，主表红黄互斥，自提部仅用黄色。同目录 `daily_sign_pipeline.py` 核查当天问题件。`tools/feishu_sheet_formats.py` 负责绑定表的 sheet-ai 格式接口读写。
 

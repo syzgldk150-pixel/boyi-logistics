@@ -13,6 +13,8 @@ updated: 2026-12-30
 
 ## 准备和复核
 
+Python 换构建时，飞书和微信分别执行[独立维护与回退](PYTHON_MIGRATION.md#三个独立维护窗口)。逐包只读验证实际解释器、SQLite 和 SDK。带来源摘要的离线验收才覆盖导入，不能据此批准更换 unit 或接管消费。见[验收标准](PYTHON_ACCEPTANCE.md)。
+
 1. 只读核对线上接收器的 systemd 实际工作目录、进程工作目录、唯一消费锁、当前 SHA 和依赖环境。存在差异先排查。首次装机先完成[渠道接管准备](../../../docs/v4_channels.md)，包括归属正确的私有状态目录。首次双槽离线套件中的 `optional-gateways` 只提供 unit 与 drop-in 模板，须先生成相应独立包。
 2. 在 WSL 仓库根目录设置 `kind` 为 `feishu` 或 `wechat`，将核验到的完整 40 位 SHA 赋给 `sha`。下列命令从该提交读取白名单文件和 Agent、Console 两份依赖锁，输出 64 位摘要。它忽略工作区文件和 Git 替换对象。
 

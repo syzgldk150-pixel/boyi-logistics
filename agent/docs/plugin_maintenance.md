@@ -4,7 +4,7 @@ type: 操作说明
 tags: [插件, 测试, 打包, 维护]
 related: [service_v2_developer_tooling.md, code_navigation_index.md]
 status: active
-updated: 2026-12-20
+updated: 2026-12-30
 ---
 
 # 插件局部测试和打包
@@ -38,6 +38,8 @@ PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.plugin_maintenance
 插件由超级管理员上传已验证 ZIP 安装或升级，没有签名流程。核心部署见[ECS 手册](../deploy/publish_to_ecs.md)。
 
 ## 核心更新判定
+
+Python 构建变化须按[迁移方案](../deploy/slots/PYTHON_MIGRATION.md)逐实例核对已提交代次、可信 ZIP、锁定 wheel 及历史回退资格。包测试通过后仍需在目标构建运行[解释器与依赖验收](../deploy/slots/PYTHON_ACCEPTANCE.md)，禁止原位调整历史安装树。
 
 冻结宿主后加 `--base-ref FROZEN_COMMIT`，入口比较实际 Git 差异和未跟踪文件。
 目标插件自身目录与其已审核局部测试属于局部候选；测试辅助文件与文档单列，不被误判为核心更新。

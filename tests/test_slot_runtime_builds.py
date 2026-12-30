@@ -46,20 +46,24 @@ def _wheel(path, name):
     return _sha(path.read_bytes())
 
 
-def _artifacts(home, stage, python, *, generation=1):
+def _artifacts(home, stage, python, *, generation=1, reviewed_media=None):
     locks = runtime.lock_digests(stage, stage, home=home)
     sample = home / ("sample-" + os.urandom(4).hex())
     sample.mkdir(mode=0o700)
     root, _ = _venv(sample, locks, python)
     facts = runtime.check_sqlite(root, locks, home=sample)
-    folder = sample / "artifacts"
-    folder.mkdir(mode=0o700)
-    wheels = {}
-    for path in runtime.LOCKS:
-        for text in (stage / path).read_text().splitlines():
-            name = text.split("==")[0]
-            wheel = name + "-1-py3-none-any.whl"
-            wheels[wheel] = _wheel(folder / wheel, name)
+    if reviewed_media is None:
+        folder = sample / "artifacts"
+        folder.mkdir(mode=0o700)
+        wheels = {}
+        for path in runtime.LOCKS:
+            for text in (stage / path).read_text().splitlines():
+                name = text.split("==")[0]
+                wheel = name + "-1-py3-none-any.whl"
+                wheels[wheel] = _wheel(folder / wheel, name)
+    else:
+        # Do not derive the approved wheel digests from the files under test.
+        folder, wheels = reviewed_media
     manifest = dict(protocol=2, generation=generation, locks=locks, python=str(python), build=asdict(facts.build),
                     sqlite=dict(source=facts.source, version=facts.sqlite_version, rule=facts.artifact_rule,
                                 module_sha256=_sha(facts.origin.read_bytes()) if facts.origin else None),

@@ -5,7 +5,7 @@ tags: [documentation, navigation, authority, lifecycle]
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 仓库文档索引
@@ -64,6 +64,7 @@ updated: 2026-12-29
 - [财务连接器契约](finance_connector_contract.md)：用户自写财务连接器按标准流水契约 v1 提交批次的接口与校验。
 - [原页初始化读取与已有任务追踪](original_page_read_requests.md)：录单原页的真实读取接口、受审手工领号和验证边界。
 - [Git 工作流](git_workflow.md)与 [ECS 发布手册](../agent/deploy/publish_to_ecs.md)说明 `main` 的提交、上游核验和发布流程。回滚按双槽记录核对前一完整版本组合。普通和紧急发布默认经[马来西亚 B 增量传输](../agent/deploy/v4/README.md)，由[北京 A 双槽交接](../agent/deploy/slots/README.md)。另见 [Nginx 边界](../agent/deploy/nginx/README.md)。
+- [Python 迁移方案](../agent/deploy/slots/PYTHON_MIGRATION.md)与[隔离验收标准](../agent/deploy/slots/PYTHON_ACCEPTANCE.md)列出双槽、插件、回单站和两个接收器的构建证明及回退条件。当前服务仍固定 3.10。
 - [扫描未知写恢复](scan_recovery_v32.md)：扫描写入身份与历史未知写只读保留边界。
 - [产品原则](../PRODUCT.md)、[设计系统](../DESIGN.md)：产品与界面约束。
 

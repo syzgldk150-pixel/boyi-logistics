@@ -183,7 +183,9 @@ def test_legacy_rollback_console_must_still_serve_its_pages(env):
     assert not env.old.exists() and version.exists()
 
 
-@pytest.mark.parametrize("case", ["verified", "fresh", "backup", "incomplete", "reference", "drift"])
+@pytest.mark.parametrize("case", [
+    "verified", "fresh", "backup", "incomplete", "reference", "drift", "other_python", "orphan_cache",
+])
 def test_only_aged_successful_stages_with_matching_receipt(env, monkeypatch, case):
     receipt = env.stage / retirement._RECEIPT
     if case != "incomplete":
@@ -192,7 +194,9 @@ def test_only_aged_successful_stages_with_matching_receipt(env, monkeypatch, cas
             os.utime(receipt, (1, 1))
     cache = env.stage / "shared/__pycache__"
     cache.mkdir()
-    (cache / "module.cpython-310.pyc").touch()
+    filename = {"other_python": "module.cpython-314.pyc", "orphan_cache": "unknown.cpython-310.pyc"}.get(
+        case, "module.cpython-310.pyc")
+    (cache / filename).touch()
     if case == "backup":
         (env.stage / "_rollback/backup").touch()
     if case == "reference":
@@ -201,6 +205,8 @@ def test_only_aged_successful_stages_with_matching_receipt(env, monkeypatch, cas
         atomic_json(env.stage / "_rollback/slot-manifest.json", env.manager.record["new"])
     assert retirement.retire(env.manager)["stages"] == int(case == "verified")
     assert env.stage.exists() == (case != "verified")
+    if case in {"other_python", "orphan_cache"}:
+        assert (cache / filename).is_file()
 
 
 @pytest.mark.parametrize("mode", ["ordinary", "emergency", "failed", "lost_ack", "resolve", "low_memory", "rollback", "postcheck"])
