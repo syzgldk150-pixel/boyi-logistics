@@ -11,7 +11,7 @@ import pytest
 
 from deploy.slots import release_references as refs
 from shared.release_slot import ReleaseBlocked
-from tests.test_release_references import _install, _process, census  # noqa: F401
+from tests.test_release_references import _install, _legacy_unit, _process, census  # noqa: F401
 from tests.test_slot_sqlite_runtime import _locks, _snapshot
 
 REPO = Path(__file__).resolve().parents[1]
@@ -143,6 +143,33 @@ def test_independent_service_proof_blocks_or_changes_before_cleanup(census, monk
     else:
         with pytest.raises(ReleaseBlocked):
             fixture.capture()
+    assert before == _snapshot(c.home)
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+@pytest.mark.parametrize("active", [True, False])
+def test_legacy_service_capture_proves_the_exact_next_start_even_if_disabled(
+    census, monkeypatch, kind, active,  # noqa: F811
+):
+    c = census
+    fixture = _fixture(c, monkeypatch)
+    for name in ("agent/agent/channel_inbox.py", fixture.module.INBOX_MODULE[kind]):
+        (c.old / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(c.live / name, c.old / name)
+    unit = _legacy_unit(c, kind, c.old, c.old_venv)
+    if active:
+        cwd = c.proc / unit["MainPID"] / "cwd"
+        cwd.unlink()
+        cwd.symlink_to(c.old / "agent")
+    else:
+        unit.update(ActiveState="inactive", MainPID="0")
+        fixture.status["evidence"]["channel_modes"] = 2 if kind == "feishu" else 1
+    assert fixture.capture() == fixture.capture()
+    fragment = Path(unit["FragmentPath"])
+    fragment.write_text(fragment.read_text().replace(str(c.old_venv), str(c.stable)))
+    before = _snapshot(c.home)
+    with pytest.raises(ReleaseBlocked):
+        fixture.capture()
     assert before == _snapshot(c.home)
 
 

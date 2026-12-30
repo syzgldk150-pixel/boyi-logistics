@@ -27,6 +27,45 @@ def _release(home, ch):
     return directory
 
 
+def _legacy_release(home, ch):
+    from tests.test_slot_sqlite_runtime import _venv
+
+    tree = home / "releases" / (ch * 40)
+    tree.mkdir(mode=0o700, parents=True)
+    for name in refs.runtime.LOCKS:
+        lock = tree / name
+        lock.parent.mkdir()
+        lock.write_text(f"{lock.parent.name}==1\n# {ch}\n")
+    locks = refs.runtime.lock_digests(tree, tree, home=home)
+    python = home.parent / "proc/python"
+    python.parent.mkdir(exist_ok=True)
+    python.touch(mode=0o700)
+    venv, _ = _venv(home, locks, python)
+    atomic_json(tree / "release.json", {"venv": str(venv)})
+    return tree, venv
+
+
+def _gateway_runtime(c, unit, venv):
+    if unit["MainPID"] != "0":
+        process = c.proc / unit["MainPID"]
+        (process / "exe").unlink()
+        (process / "exe").symlink_to((venv / "bin/python").resolve(strict=True))
+        (process / "maps").write_text(f"0-1 r-xp 00000000 08:00 1 {venv}/lib/module.so\n")
+
+
+def _legacy_unit(c, kind, tree, venv):
+    # Reproduce the historical installer, independently of the production validator.
+    template = Path(__file__).resolve().parents[1] / f"agent/deploy/{kind}-gateway.service.example"
+    body = "# Offline template only. Replace both reviewed placeholders before installation.\n"
+    body += template.read_text().split("\n", 1)[1].replace(f"/gateways/{kind}/", "/releases/")
+    body = body.replace("/home/boyce", str(c.home)).replace("@SHA@", tree.name).replace("@VENV@", venv.name)
+    unit = c.units[f"boyi-{kind}-gateway"]
+    unit["WorkingDirectory"] = str(tree / "agent")
+    Path(unit["FragmentPath"]).write_text(body)
+    _gateway_runtime(c, unit, venv)
+    return unit
+
+
 def _process(proc, pid, cwd):
     process = proc / str(pid)
     (process / "fd").mkdir(parents=True)
@@ -52,7 +91,7 @@ def census(tmp_path, monkeypatch):
         (home / role).mkdir()
         (home / role / ".venv").symlink_to(stable)
     live = _release(home, "a")
-    old = _release(home, "b")
+    old, old_venv = _legacy_release(home, "b")
     _process(proc, os.getpid(), home)
     units = {}
     for name, role in refs._SERVICES.items():
@@ -85,8 +124,11 @@ def census(tmp_path, monkeypatch):
     monkeypatch.setattr(refs, "run", show)
     bundles = {}
     monkeypatch.setattr(refs, "verify_bundle", lambda path, *, home: bundles[path])
-    return SimpleNamespace(home=home, proc=proc, units=units, stable=stable, live=live, old=old,
-                           bundles=bundles)
+    c = SimpleNamespace(home=home, proc=proc, units=units, stable=stable, live=live, old=old,
+                        old_venv=old_venv, bundles=bundles)
+    for kind in ("feishu", "wechat"):
+        _legacy_unit(c, kind, old, old_venv)
+    return c
 
 
 def _install(c, kind, sha, env, *, configure=True):
@@ -94,17 +136,149 @@ def _install(c, kind, sha, env, *, configure=True):
     (package / "agent").mkdir(parents=True)
     unit = c.units[f"boyi-{kind}-gateway"]
     body = f"WorkingDirectory={package}/agent\nExecStart={env}/bin/python -B -m {kind}.gateway\n".encode()
-    c.bundles[package] = dict(kind=kind, sha=sha, venv=str(env), unit_sha256=hashlib.sha256(body).hexdigest())
+    from deploy.slots import gateway_bundle as bundle
+
+    files = {p: b"fixture==1\n" for p in bundle.LOCKS}
+    locks = {p: hashlib.sha256(data).hexdigest() for p, data in files.items()}
+    (c.home / ".boyi-deploy").mkdir(mode=0o700, exist_ok=True)
+    bundle._archive_locks(c.home, locks, files)
+    c.bundles[package] = dict(kind=kind, sha=sha, venv=str(env), locks=locks,
+                              unit_sha256=hashlib.sha256(body).hexdigest())
     if configure:
         unit["WorkingDirectory"] = str(package / "agent")
         Path(unit["FragmentPath"]).write_bytes(body)
+        _gateway_runtime(c, unit, env)
     return package
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+def test_legacy_gateway_rejects_unverified_dropins_even_when_stopped(census, kind):
+    unit = census.units[f"boyi-{kind}-gateway"]
+    assert (unit["MainPID"] == "0") == (kind == "wechat")
+    assert census.old in refs.collect_references(census.home)
+    unit["DropInPaths"] = str(census.home / "unexpected.conf")
+    with pytest.raises(ReleaseBlocked, match="release_references_unverified"):
+        refs.collect_references(census.home)
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+@pytest.mark.parametrize("reason", [
+    "fragment", "missing", "symlink", "hardlink", "owner", "mode", "changed-sha", "pythonpath",
+    "other-channel", "exec", "extra", "bad-lock", "marker", "rebound",
+])
+def test_legacy_gateway_unit_and_both_lock_bindings_are_mandatory(census, monkeypatch, kind, reason):
+    c = census
+    unit = c.units[f"boyi-{kind}-gateway"]
+    fragment = Path(unit["FragmentPath"])
+    text = fragment.read_text()
+    if reason == "fragment":
+        unit["FragmentPath"] = str(c.home / fragment.name)
+    elif reason == "missing":
+        fragment.unlink()
+    elif reason == "symlink":
+        fragment.symlink_to(fragment.rename(c.home / "redirected.service"))
+    elif reason == "hardlink":
+        (c.home / "copy.service").hardlink_to(fragment)
+    elif reason == "owner":
+        monkeypatch.setattr(refs, "_UNIT_UID", os.geteuid() + 1)
+    elif reason == "mode":
+        fragment.chmod(0o664)
+    elif reason == "changed-sha":
+        fragment.write_text(text.replace(c.old.name, c.live.name))
+    elif reason == "pythonpath":
+        fragment.write_text(text.replace("PYTHONPATH=", f"PYTHONPATH={c.live}:"))
+    elif reason == "other-channel":
+        fragment.write_text(text.replace(f"BOYI_GATEWAY_SERVICE={kind}", "BOYI_GATEWAY_SERVICE=other"))
+    elif reason == "exec":
+        fragment.write_text(text.replace(str(c.old_venv), str(c.stable)))
+    elif reason == "extra":
+        fragment.write_text(text.replace("[Install]", "ExecStartPre=/bin/true\n[Install]"))
+    elif reason == "bad-lock":
+        (c.old / "console/requirements.lock").write_text("console==2\n")
+    elif reason == "marker":
+        (c.old_venv / refs.runtime.LEGACY_MARKER).unlink()
+    elif reason == "rebound":
+        # Even a consistent pair of edited unit and release metadata cannot change the locked environment.
+        atomic_json(c.old / "release.json", {"venv": str(c.stable)})
+        fragment.write_text(text.replace(str(c.old_venv), str(c.stable)))
+    with pytest.raises(ReleaseBlocked, match="release_references_unverified"):
+        refs.collect_references(c.home)
+
+
+@pytest.mark.parametrize("change", ["exe", "unproved", "foreign", "mixed"])
+def test_legacy_gateway_same_directory_still_requires_live_runtime_evidence(census, change):
+    c = census
+    process = c.proc / c.units["boyi-feishu-gateway"]["MainPID"]
+    if change == "exe":
+        (process / "exe").unlink()
+        (process / "exe").symlink_to(c.stable / "bin/python")
+    else:
+        foreign = f"0-1 r-xp 00000000 08:00 1 {c.stable}/lib/module.so\n"
+        if change != "mixed":
+            (process / "maps").write_text("")
+        if change != "unproved":
+            with (process / "maps").open("a") as stream:
+                stream.write(foreign)
+    with pytest.raises(ReleaseBlocked, match="release_references_unverified"):
+        refs.collect_references(c.home)
+
+
+def test_inactive_gateway_cannot_change_to_another_valid_unit_during_census(census, monkeypatch):
+    c = census
+    other, venv = _legacy_release(c.home, "c")
+    scan = refs._processes
+
+    def change(*args):
+        scan(*args)
+        _legacy_unit(c, "wechat", other, venv)
+
+    monkeypatch.setattr(refs, "_processes", change)
+    with pytest.raises(ReleaseBlocked, match="release_references_unverified"):
+        refs.collect_references(c.home)
+
+
+def test_receiver_unit_replaced_during_open_invalidates_the_scan(census, monkeypatch):
+    target = Path(census.units["boyi-wechat-gateway"]["FragmentPath"])
+    other = target.with_suffix(".replacement")
+    other.write_bytes(target.read_bytes())
+    original = os.open
+
+    def replace(path, *args, **kwargs):
+        if path == target:
+            other.replace(target)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", replace)
+    with pytest.raises(ReleaseBlocked, match="release_references_unverified"):
+        refs.collect_references(census.home)
+    assert not other.exists()
+
+
+def test_unproven_legacy_restart_stops_environment_write_and_retirement(census, monkeypatch):
+    from deploy.slots import retirement
+    from tests.test_slot_sqlite_runtime import _snapshot
+
+    c = census
+    victim = _release(c.home, "f")
+    candidate = _env(c.home, "1")
+    c.units["boyi-wechat-gateway"]["DropInPaths"] = "unknown.conf"
+    monkeypatch.setattr(refs, "require_release_lock", lambda *a: None)
+    monkeypatch.setattr(retirement, "confirmed_history", lambda *a: None)
+    monkeypatch.setattr(retirement, "quarantine_for_removal", lambda *a, **kw: pytest.fail("unsafe removal"))
+    manager = SimpleNamespace(root=c.home / ".boyi-deploy/v3", record={},
+                              platform=SimpleNamespace(check_resources=lambda **kw: None))
+    before = _snapshot(c.home)
+    with pytest.raises(ReleaseBlocked, match="^release_references_unverified$"):
+        refs.require_unused_environment(c.home, candidate)
+    with pytest.raises(ReleaseBlocked, match="^release_references_unverified$"):
+        retirement._discard(manager, victim, victim.stat(), {}, {}, stage=False)
+    assert _snapshot(c.home) == before
 
 
 def test_runtime_references_and_inactive_restart_targets(census):
     c = census
-    offline = _release(c.home, "c")
-    c.units["boyi-wechat-gateway"]["WorkingDirectory"] = str(offline / "agent")
+    offline, inactive_venv = _legacy_release(c.home, "c")
+    _legacy_unit(c, "wechat", offline, inactive_venv)
     unused = _release(c.home, "d")
     stage = c.home / ".boyi-deploy/release-task"
     stage.mkdir(parents=True)
@@ -124,7 +298,8 @@ def test_runtime_references_and_inactive_restart_targets(census):
     assert unused not in observed
     assert observed == {
         c.live, c.old, offline, linked, stage, fd_only, exe, mapped, c.stable,
-        *(c.home / ".boyi-venvs" / ("runtime-deps-" + ch * 64) for ch in "abcef"),
+        c.old_venv, inactive_venv,
+        *(c.home / ".boyi-venvs" / ("runtime-deps-" + ch * 64) for ch in "aef"),
     }
 
 
@@ -145,7 +320,7 @@ def test_independent_receivers_keep_offline_and_prepared_environments(census):
     observed = refs.collect_references(c.home)
     assert set(packages) | set(packages.values()) <= observed
     assert c.old not in observed
-    assert c.home / ".boyi-venvs" / ("runtime-deps-" + "b" * 64) not in observed
+    assert c.old_venv not in observed
     (c.home / "gateways/wechat/.incoming").mkdir()
     with pytest.raises(ReleaseBlocked):
         refs.collect_references(c.home)
@@ -223,7 +398,7 @@ def test_incomplete_proc_visibility_and_identity_change(census, monkeypatch):
 
 
 def _transition(c, kind):
-    venv = c.home / ".boyi-venvs" / ("runtime-deps-" + "b" * 64)
+    venv = c.old_venv
     package = _install(c, kind, c.old.name, venv)
     unit = c.units[f"boyi-{kind}-gateway"]
     other = "wechat" if kind == "feishu" else "feishu"
@@ -233,12 +408,7 @@ def _transition(c, kind):
         unit.update(ActiveState="active", MainPID=other_unit["MainPID"])
         other_unit.update(ActiveState="inactive", MainPID="0")
     process = c.proc / unit["MainPID"]
-    # The venv interpreter may resolve to a system Python. Its loaded
-    # extension module supplies the venv-specific runtime evidence.
-    (venv / "bin/python").unlink()
-    (c.proc / "python").touch()
-    (venv / "bin/python").symlink_to(c.proc / "python")
-    (process / "maps").write_text(f"0-1 r-xp 00000000 08:00 1 {venv}/lib/module.so\n")
+    _gateway_runtime(c, unit, venv)
     return package, process, venv, unit
 
 
@@ -447,7 +617,7 @@ def test_required_lock_must_match_the_exclusive_release_description(tmp_path):
 
 @pytest.mark.parametrize("source", [
     "previous", "prepared-feishu", "disabled-wechat", "transition-feishu", "transition-wechat",
-    "mapped", "self-fd", "receipt", "agent", "maintenance", "unused",
+    "mapped", "self-fd", "receipt", "agent", "maintenance", "inactive-legacy", "unused",
 ])
 def test_sqlite_write_requires_absence_from_every_restart_and_runtime_root(census, monkeypatch, source):
     c = census
@@ -470,6 +640,9 @@ def test_sqlite_write_requires_absence_from_every_restart_and_runtime_root(censu
         _install(c, "wechat", "d" * 40, candidate)
     elif source.startswith("transition-"):
         _, _, candidate, _ = _transition(c, source.split("-")[1])
+    elif source == "inactive-legacy":
+        tree, candidate = _legacy_release(c.home, "d")
+        _legacy_unit(c, "wechat", tree, candidate)
     elif source == "mapped":
         worker = _process(c.proc, os.getpid() + 500, c.home)
         (worker / "maps").write_text(f"0-1 r-xp 00000000 08:00 1 {candidate}/lib/native.so\n")
@@ -500,8 +673,16 @@ def test_exact_v2_receiver_reference_before_during_and_after_directory_transitio
     c = census
     sha = "d" * 40
     tree, package, digest, legacy, venv, _ = _v2_fixture(c.home, kind, sha)
-    bundle.prepare_bundle(kind, sha, digest, home=c.home)
+    meta = bundle.prepare_bundle(kind, sha, digest, home=c.home)
     monkeypatch.setattr(refs, "verify_bundle", bundle.verify_bundle)
+    archive = bundle._lock_archive(c.home, meta["locks"])
+    archive.rename(c.home / "before-archive")
+    with monkeypatch.context() as m:
+        m.setattr(bundle.subprocess, "run", lambda *a, **kw: pytest.fail("cleanup launched a process"))
+        before = _snapshot(c.home)
+        assert {package, tree, venv} <= refs.collect_references(c.home)
+        assert before == _snapshot(c.home)
+    assert bundle.prepare_bundle(kind, sha, digest, home=c.home) == meta
     monkeypatch.setattr(bundle.subprocess, "run", lambda *a, **kw: pytest.fail("cleanup launched a process"))
     protected = refs.collect_references(c.home)
     assert {package, venv} <= protected and legacy not in protected and tree not in protected

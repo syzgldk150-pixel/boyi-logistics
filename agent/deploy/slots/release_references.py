@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from shared.release_slot import ReleaseBlocked
 from .coordinator import identities, read_json, require_release_lock
-from .gateway_bundle import verify_bundle
+from .gateway_bundle import archived_locks, legacy_unit_sha256, verify_bundle
 from . import runtime_identity as runtime
 from .host import require_unmounted, run
 
@@ -63,7 +63,7 @@ def _venv(home, value):
     return path
 
 
-def _installed_unit(fields, meta):
+def _installed_unit(fields, expected):
     # Hash only the fixed, root-owned receiver file. Never query Environment
     # or ExecStart, follow unit links, or expose untrusted unit text.
     unit = _UNIT_DIR / fields["Id"]
@@ -71,7 +71,12 @@ def _installed_unit(fields, meta):
     info = unit.lstat()
     _require(stat.S_ISREG(info.st_mode) and info.st_uid == _UNIT_UID and info.st_nlink == 1
              and not info.st_mode & 0o022 and 0 < info.st_size <= 16384 and unit.resolve(strict=True) == unit)
-    _require(hashlib.sha256(unit.read_bytes()).hexdigest() == meta["unit_sha256"])
+    with os.fdopen(os.open(unit, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        _require(os.path.samestat(info, os.fstat(stream.fileno())))
+        data = stream.read(16385)
+        final = unit.lstat()
+        _require(os.path.samestat(info, final) and info.st_ctime_ns == final.st_ctime_ns
+                 and len(data) == info.st_size and hashlib.sha256(data).hexdigest() == expected)
 
 
 def _configured(home, refs):
@@ -87,6 +92,11 @@ def _configured(home, refs):
                 meta = verify_bundle(package, home=home)
                 _require(meta["kind"] == kind.name and meta["sha"] == package.name)
                 refs.add(_venv(home, meta["venv"]))
+                # Preserve the last local proof until a pinned prepare has
+                # archived both locks. Static collection never repairs a bundle.
+                source = home / "releases" / package.name
+                if archived_locks(home, meta["locks"]) is None and os.path.lexists(source):
+                    refs.add(_directory(source))
                 bundles[package] = meta
     for name in ("agent", "console"):
         refs.add(_venv(home, (home / name / ".venv").resolve(strict=True)))
@@ -102,23 +112,30 @@ def _configured(home, refs):
     return bundles
 
 
-def _release_venv(home, tree):
+def _release_venv(home, tree, *, receiver=False):
     tree = _directory(tree)
     meta = read_json(tree / "release.json")
     path = _venv(home, meta["venv"])
-    if runtime.V2_NAME.fullmatch(path.name) or "runtime" in meta or os.path.lexists(tree / runtime.POLICY):
+    if receiver or runtime.V2_NAME.fullmatch(path.name) or "runtime" in meta or os.path.lexists(tree / runtime.POLICY):
         locks = runtime.lock_digests(tree, tree, home=home)
         runtime.check_binding(home, tree, meta, locks)
         runtime.environment(home, locks, candidate=path)
     return path
 
 
-def _services(home, refs, bundles, *, independent=None):
+class _Service(NamedTuple):
+    pid: int
+    directory: Path | None
+    venv: Path | None = None
+    unit_sha256: str | None = None
+
+
+def _services(home, refs, bundles, *, independent=False):
     # --all preserves empty DropInPaths. No process command lines or service environments.
-    requested = _INDEPENDENT if independent is not None else _SERVICES
+    requested = _INDEPENDENT if independent else _SERVICES
     output = run("systemctl", "show", "--no-pager", "--all", "--property=" + ",".join(_PROPERTIES),
                  *(name + ".service" for name in requested), timeout=10)
-    observed, active = set(), {}
+    observed, active = {}, set()
     for block in output.split("\n\n"):
         lines = block.splitlines()
         fields = dict(line.split("=", 1) for line in lines)
@@ -126,37 +143,39 @@ def _services(home, refs, bundles, *, independent=None):
         name = fields["Id"].removesuffix(".service")
         _require(name in requested and name not in observed and fields["Id"] == name + ".service"
                  and fields["NeedDaemonReload"] == "no" and fields["ControlPID"] == "0")
-        observed.add(name)
         # Optional receivers can be absent only for an explicitly disabled
         # channel. This exception never applies to the write/retirement census.
-        if independent is not None and name != "receipt-share" and fields["LoadState"] == "not-found":
+        if independent and name != "receipt-share" and fields["LoadState"] == "not-found":
             _require(fields["ActiveState"] == "inactive" and fields["MainPID"] == "0"
                      and not any(fields[key] for key in ("User", "FragmentPath", "WorkingDirectory", "DropInPaths")))
-            independent[name] = (0, None)
+            observed[name] = _Service(0, None)
             continue
         _require(fields["LoadState"] == "loaded" and fields["User"] == "boyce")
         pid = int(fields["MainPID"])
         _require((fields["ActiveState"], pid > 0) in (("active", True), ("inactive", False)) and pid >= 0)
         directory = _directory(Path(fields["WorkingDirectory"]))
         kind = _SERVICES[name]
+        venv = digest = None
         if kind in ("feishu", "wechat"):
             package = directory.parent
             _require(directory.name == "agent" and re.fullmatch("[a-f0-9]{40}", package.name))
             if package.parent == home / "releases":
-                refs.add(package)
+                venv = _release_venv(home, package, receiver=True)
+                digest = legacy_unit_sha256(home, kind, package.name, venv)
+                refs.update((package, venv))
             else:
                 _require(package.parent == home / "gateways" / kind and package in bundles)
-                _installed_unit(fields, bundles[package])
+                venv = Path(bundles[package]["venv"])
+                digest = bundles[package]["unit_sha256"]
+            _installed_unit(fields, digest)
         else:
             _require(directory == home / kind)
-        if independent is not None:
-            independent[name] = (pid, directory)
+        observed[name] = _Service(pid, directory, venv, digest)
         if pid:
             _require(pid not in active)
-            # Slot launcher chdirs into its own code tree before exec.
-            active[pid] = kind if name in ("agent", "agent-green", "console", "console-green") else directory
-    _require(observed == set(requested))
-    return active
+            active.add(pid)
+    _require(observed.keys() == set(requested))
+    return observed
 
 
 def _start_ticks(process):
@@ -255,18 +274,21 @@ def _process_paths(process, prefix, executable):
                 yield os.fsdecode(line.rstrip(b"\n").split(None, 5)[5])
 
 
-def _check_transition(home, cwd, expected, bundles, executable, paths):
-    # daemon-reload can update a receiver's *next* start without restarting
-    # the incumbent. Only this one-way, same-kind/revision/runtime state is safe.
-    package = expected.parent
-    _require(package in bundles and cwd == home / "releases" / package.name / "agent")
-    venv = _release_venv(home, _directory(cwd).parent)
-    _require(str(venv) == bundles[package]["venv"]
-             and Path(executable) == (venv / "bin/python").resolve(strict=True))
+def _gateway_process(home, service, cwd, executable, paths):
+    venv = service.venv
+    _require(Path(executable) == (venv / "bin/python").resolve(strict=True))
     _require({p for p in paths if p.parent == home / ".boyi-venvs"} == {venv})
+    if cwd != service.directory:
+        # Only a validated standalone next start can still have an incumbent
+        # in the old layout. Both must bind the same revision and environment.
+        package = service.directory.parent
+        _require(package.parent.parent == home / "gateways"
+                 and cwd == home / "releases" / package.name / "agent")
+        _require(_release_venv(home, _directory(cwd).parent, receiver=True) == venv)
 
 
-def _processes(home, refs, active, bundles):
+def _processes(home, refs, services):
+    active = {s.pid: (name, s) for name, s in services.items() if s.pid}
     prefix = os.fsencode(home) + b"/"
     own_process_seen = False
     for process in _PROC.iterdir():
@@ -293,12 +315,15 @@ def _processes(home, refs, active, bundles):
                     paths.add(used)
             refs.update(paths)
             if pid in active:
-                expected = active[pid]
-                if expected in ("agent", "console"):
+                name, service = active[pid]
+                if name in ("agent", "agent-green", "console", "console-green"):
+                    # Slot launcher chdirs into its own code tree before exec.
                     _require(root and root.parent == home / "releases")
-                    _require(cwd == (root / "agent" if expected == "agent" else root))
-                elif cwd != expected:
-                    _check_transition(home, cwd, expected, bundles, executable, paths)
+                    _require(cwd == (root / "agent" if _SERVICES[name] == "agent" else root))
+                elif service.venv is not None:
+                    _gateway_process(home, service, cwd, executable, paths)
+                else:
+                    _require(cwd == service.directory)
             end = _identity(process)
         except (FileNotFoundError, ProcessLookupError):
             if _identity(process) is None:
@@ -317,9 +342,9 @@ def collect_references(home: Path) -> set[Path]:
         _directory(home)
         refs = set()
         bundles = _configured(home, refs)
-        active = _services(home, refs, bundles)
-        _processes(home, refs, active.copy(), bundles)
-        _require(active == _services(home, refs, bundles))
+        services = _services(home, refs, bundles)
+        _processes(home, refs, services)
+        _require(services == _services(home, refs, bundles))
         for root in tuple(refs):
             if root.parent == home / "releases":
                 refs.add(_release_venv(home, root))

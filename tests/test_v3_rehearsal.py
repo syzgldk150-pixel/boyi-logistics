@@ -512,7 +512,7 @@ class BoundRuntimeHost(IsolatedHost):
         self.verify_route(self.coordinator.current())
 
     def services(self, home, references, bundles):
-        return {self.slots[t.address].pid: host.RELEASES / t.sha / t.service
+        return {t.address: refs._Service(self.slots[t.address].pid, host.RELEASES / t.sha / t.service)
                 for t in self.coordinator.current().values()}
 
     def processes(self):

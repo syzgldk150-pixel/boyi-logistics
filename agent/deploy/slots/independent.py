@@ -50,21 +50,21 @@ def _events(home, package, kind):
     return set(values)
 
 
-def _process(home, pid, directory, venv, bundles):
+def _process(home, service, venv):
+    pid = service.pid
     process = refs._PROC / str(pid)
     start = refs._identity(process)
     _require(start and pid > 0)
     cwd = Path(os.readlink(process / "cwd"))
     executable = os.readlink(process / "exe")
-    _require(Path(executable) == (venv / "bin/python").resolve(strict=True))
     paths = {root for name in refs._process_paths(process, os.fsencode(home) + b"/", executable)
              if name.startswith("/") and (root := refs._root(home, Path(name.removesuffix(" (deleted)"))))}
-    loaded = {p for p in paths if p.parent == home / ".boyi-venvs"}
-    # Receipts can use only stdlib/native modules from the base executable.
-    # A gateway must also demonstrate its concrete SDK environment.
-    _require(loaded <= {venv} if directory == home / "console" else loaded == {venv})
-    if cwd != directory:
-        refs._check_transition(home, cwd, directory, bundles, executable, paths)
+    if service.venv is not None:
+        refs._gateway_process(home, service, cwd, executable, paths)
+    else:
+        # Receipts can use only stdlib/native modules from the base executable.
+        _require(cwd == service.directory and Path(executable) == (venv / "bin/python").resolve(strict=True))
+        _require({p for p in paths if p.parent == home / ".boyi-venvs"} <= {venv})
     _require(refs._identity(process) == start)
     return cwd, (pid, start, _inode(cwd), _inode(Path(executable)), _inode(venv))
 
@@ -79,43 +79,38 @@ def capture(home, status, readers):
         _require(not any(value for key, value in status["blockers"].items()
                          if key in ("status_unavailable", "configuration_changed")
                          or key.endswith(("_gateway_unverified", "_inbox_unverified"))))
-        protected, services = set(), {}
+        protected = set()
         bundles = refs._configured(home, protected)
-        refs._services(home, protected, bundles, independent=services)
-        pid, directory = services["receipt-share"]
+        services = refs._services(home, protected, bundles, independent=True)
         links = [home / name / ".venv" for name in ("agent", "console")]
         original = runtime.original_environment(home, runtime.lock_digests(home, home, home=home))
-        _, identity = _process(home, pid, directory, original, bundles)
+        _, identity = _process(home, services["receipt-share"], original)
         evidence = [identity, [(str(p.readlink()), p.lstat().st_ino) for p in links],
                     [runtime._hash(runtime._file(home / name, home=home)) for name in RECEIPT_FILES], modes]
         request(8766, GONE_LINK, expected=(404,))
         for bit, kind in enumerate(("feishu", "wechat")):
-            pid, directory = services[f"boyi-{kind}-gateway"]
-            _require(bool(pid) == bool(modes & (1 << bit)))
-            if directory is None:
+            service = services[f"boyi-{kind}-gateway"]
+            _require(bool(service.pid) == bool(modes & (1 << bit)))
+            if service.directory is None:
                 evidence.append((kind, None))
                 continue
-            package = directory.parent
+            package, venv = service.directory.parent, service.venv
             if package in bundles:
-                meta = bundles[package]
-                venv = refs._venv(home, meta["venv"])
-                source = (meta["source_digest"], meta["unit_sha256"])
+                source = (bundles[package]["source_digest"], service.unit_sha256)
             else:
-                venv = refs._release_venv(home, package)
-                source = (package.name, runtime._hash(runtime._file(package / "release.json", home=home)))
+                source = (package.name, runtime._hash(runtime._file(package / "release.json", home=home)),
+                          service.unit_sha256)
             state = home / STATE[kind]
             runtime._directory(state, home=home, private=True)
             producers = {package}
             identity = None
-            if pid:
-                cwd, identity = _process(home, pid, directory, venv, bundles)
+            if service.pid:
+                cwd, identity = _process(home, service, venv)
                 producers.add(cwd.parent)
             events = set().union(*(_events(home, root, kind) for root in producers))
             _require(readers and all(events <= _events(home, tree, kind) for tree in readers))
             evidence.append((kind, identity, _inode(package), source, _inode(venv), _inode(state), sorted(events)))
-        final = {}
-        refs._services(home, protected, bundles, independent=final)
-        _require(final == services)
+        _require(services == refs._services(home, protected, bundles, independent=True))
         return hashlib.sha256(runtime._encode(evidence)).hexdigest()
     except (ValueError, TypeError, KeyError, SyntaxError, IndexError, RuntimeError, OSError, http.client.HTTPException):
         raise ReleaseBlocked("independent_service_unverified") from None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import json
 import re
 import subprocess
 import sys
@@ -87,32 +88,61 @@ def check_deferred_imports(locked: dict[str, tuple[str, str]]) -> list[str]:
     return problems
 
 
-def verify(lock_path: Path, python_version: str) -> list[str]:
+def _version_problems(locked: dict[str, tuple[str, str]], python_version: str, *, unique=False) -> list[str]:
     actual_python = f"{sys.version_info.major}.{sys.version_info.minor}"
     problems: list[str] = []
     if actual_python != python_version:
         problems.append(f"python: expected {python_version}, installed {actual_python}")
 
-    installed = {
-        _canonical_name(distribution.metadata["Name"]): distribution.version
-        for distribution in importlib.metadata.distributions()
-        if distribution.metadata.get("Name")
-    }
-    locked = read_lock(lock_path)
+    installed = {}
+    for distribution in importlib.metadata.distributions():
+        if not (display := distribution.metadata.get("Name")):
+            continue
+        name = _canonical_name(display)
+        if name in locked:
+            if unique and name in installed:
+                problems.append(f"{name}: ambiguous installed distribution")
+            installed[name] = distribution.version
     for name, (display_name, expected_version) in locked.items():
         actual_version = installed.get(name)
         if actual_version is None:
             problems.append(f"{display_name}: missing (expected {expected_version})")
         elif actual_version != expected_version:
             problems.append(f"{display_name}: expected {expected_version}, installed {actual_version}")
-    return problems or check_deferred_imports(locked)
+    return problems
+
+
+def verify(lock_path: Path, python_version: str) -> list[str]:
+    locked = read_lock(lock_path)
+    return _version_problems(locked, python_version) or check_deferred_imports(locked)
+
+
+def _check_pair(python_version: str) -> int:
+    """Check authenticated lock contents in this interpreter. Do not import application packages."""
+    try:
+        values = json.load(sys.stdin.buffer)
+        if (not isinstance(values, dict) or set(values) != {"agent/requirements.lock", "console/requirements.lock"}
+                or not all(isinstance(value, str) for value in values.values())):
+            return 2
+        pins = _lock_versions({key: value.encode("utf-8") for key, value in values.items()})["combined"]
+        if _version_problems({key: (key, version) for key, version in pins.items()}, python_version, unique=True):
+            return 1
+    except (OSError, ValueError):
+        return 2
+    print("locked_pins=ok")
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("lock", type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("lock", type=Path, nargs="?")
+    source.add_argument("--check-pins-stdin", action="store_true",
+                        help="Only check the exact Agent and Console pins supplied as JSON on stdin")
     parser.add_argument("--python-version", default="3.10")
     args = parser.parse_args()
+    if args.check_pins_stdin:
+        return _check_pair(args.python_version)
 
     try:
         problems = verify(args.lock, args.python_version)

@@ -28,6 +28,7 @@ HOME = runtime.HOME
 _file, _directory = runtime._file, runtime._directory
 check_sqlite, owner_mode = runtime.check_sqlite, runtime.owner_mode
 TEMPLATES = Path(__file__).resolve().parents[1]
+VERIFIER = TEMPLATES.parent / "scripts/verify_locked_environment.py"
 STATE = {"feishu": "agent/feishu/state", "wechat": "agent/agent/state/wechat_bot"}
 ENTRY = {"feishu": "feishu.gateway", "wechat": "agent.wechat_bot.gateway"}
 LOCKS = runtime.LOCKS
@@ -102,13 +103,12 @@ def source_digest(kind, sha):
     return _source(kind, sha, _members(kind, blob), {p: _hash(blob(p)) for p in LOCKS})["source_digest"]
 
 
-def _validate_unit_v1(text, home, kind, sha, venv):
-    """Freeze the v1 directives independently of future installation templates."""
-    root = home / "gateways" / kind / sha
+def _unit_lines(home, kind, root, venv):
+    """Both historical layouts use the same reviewed service directives."""
     description = {"feishu": "Feishu event receiver", "wechat": "WeChat poller"}[kind]
-    directives = (
+    return (
         "[Unit]", f"Description=Boyi standalone {description}",
-        "After=network-online.target", "Wants=network-online.target",
+        "After=network-online.target", "Wants=network-online.target", "",
         "[Service]", "Type=simple", "User=boyce", "Group=boyce", "UMask=0077",
         f"WorkingDirectory={root}/agent",
         f"Environment=PYTHONPATH={root}:{root}/agent",
@@ -118,9 +118,22 @@ def _validate_unit_v1(text, home, kind, sha, venv):
         f"ExecStart={venv}/bin/python -B -m {ENTRY[kind]}",
         "NoNewPrivileges=true", "PrivateTmp=true", "ProtectSystem=strict",
         f"ReadWritePaths={home / STATE[kind]}",
-        "Restart=on-failure", "RestartSec=5",
-        "[Install]", "WantedBy=multi-user.target",
+        "Restart=on-failure", "RestartSec=5", "",
+        "[Install]", "WantedBy=multi-user.target", "",
     )
+
+
+def legacy_unit_sha256(home, kind, sha, venv):
+    """Exact pre-8599979b main unit, independent of installed or release templates."""
+    _identity(kind, sha)
+    header = "# Offline template only. Replace both reviewed placeholders before installation."
+    lines = _unit_lines(home, kind, home / "releases" / sha, venv)
+    return _hash("\n".join((header, *lines)).encode())
+
+
+def _validate_unit_v1(text, home, kind, sha, venv):
+    """Freeze the v1 directives independently of future installation templates."""
+    directives = tuple(filter(None, _unit_lines(home, kind, home / "gateways" / kind / sha, venv)))
     # No extra sections, continuations, environment overrides or additional paths.
     lines = tuple(line for line in text.split("\n") if line and not line.startswith("#"))
     _require(lines == directives and "/releases/" not in text
@@ -248,13 +261,73 @@ def _probe(directory, meta, facts):
     _require(child.returncode == 0, "gateway_import_failed")
 
 
-def _offline_probe(directory, meta, *, home):
+def _lock_archive(home, locks):
+    # Outside both immutable trees so old readers still see exactly the v1 members.
+    return home / ".boyi-deploy/gateway-locks" / runtime.joint_digest(locks)
+
+
+def _archive_names(archive):
+    return {path: archive / (Path(path).parent.name + ".lock") for path in LOCKS}
+
+
+def _checked_files(files, locks):
+    _require({p: _hash(data) for p, data in files.items()} == locks, "gateway_locks_unverified")
+    return files
+
+
+def archived_locks(home, locks):
+    """Return the original bytes, or None only for a missing historical archive."""
+    archive = _lock_archive(home, locks)
+    try:
+        _directory(archive.parent, home=home, private=True)
+        _directory(archive, home=home, private=True)
+    except FileNotFoundError:
+        return None
+    names = _archive_names(archive)
+    _require(set(archive.iterdir()) == set(names.values()), "gateway_locks_unverified")
+    files = {path: _file(target, home=home, private=True) for path, target in names.items()}
+    return _checked_files(files, locks)
+
+
+def _lock_files(home, meta, lock_root):
+    locks = meta["locks"]
+    saved = archived_locks(home, locks)
+    if saved is not None:
+        _require(lock_root is None, "gateway_locks_already_archived")
+        return saved
+    release = home / "releases" / meta["sha"]
+    if lock_root is not None:
+        # Explicit recovery of an old bundle after retirement. Never execute a tool from this input.
+        _require(not os.path.lexists(release) and lock_root.is_absolute(), "invalid_gateway_lock_source")
+    root = release if lock_root is None else lock_root
+    try:
+        _directory(root, home=home, private=True)
+        files = {p: _file(root / p, home=home) for p in LOCKS}
+    except FileNotFoundError:
+        raise ValueError("gateway_locks_unavailable") from None
+    return _checked_files(files, locks)
+
+
+def _offline_probe(directory, meta, *, home, lock_root=None):
+    files = _lock_files(home, meta, lock_root)
     facts = check_sqlite(Path(meta["venv"]), meta["locks"], home=home)
-    child = subprocess.run([Path(meta["venv"]) / "bin/python", "-IB", "-m", "pip", "check"],
-                           cwd="/", env={"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "PIP_CONFIG_FILE": os.devnull},
+    python = Path(meta["venv"]) / "bin/python"
+    # Only the reviewed management kit supplies executable code. Pass the exact
+    # bytes we hashed, never a filename the selected interpreter would reopen.
+    try:
+        _file(VERIFIER, home=home)
+    except (ValueError, OSError):
+        raise ValueError("gateway_verifier_unavailable") from None
+    env = {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "PIP_CONFIG_FILE": os.devnull}
+    child = subprocess.run([python, "-IB", VERIFIER, "--check-pins-stdin"], cwd="/", env=env, timeout=60,
+                           input=_encode({p: data.decode("utf-8") for p, data in files.items()}),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    _require(child.returncode == 0 and child.stdout == b"locked_pins=ok\n", "gateway_packages_unverified")
+    child = subprocess.run([python, "-IB", "-m", "pip", "check"], cwd="/", env=env,
                            timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _require(child.returncode == 0, "gateway_packages_unverified")
     _probe(directory, meta, facts)
+    return files
 
 
 def _write(path, data):
@@ -265,7 +338,33 @@ def _write(path, data):
         os.fsync(output.fileno())
 
 
-def prepare_bundle(kind, sha, expected, *, home=HOME):
+def _sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _archive_locks(home, locks, files):
+    """Publish both files together under the caller's exclusive release lock."""
+    if archived_locks(home, locks) is not None:
+        return
+    archive = _lock_archive(home, locks)
+    archive.parent.mkdir(mode=0o700, exist_ok=True)
+    _directory(archive.parent, home=home, private=True)
+    with tempfile.TemporaryDirectory(dir=archive.parent, prefix=".prepare-") as temp:
+        for path, target in _archive_names(Path(temp)).items():
+            _write(target, files[path])
+        _sync_directory(temp)
+        _require(not os.path.lexists(archive), "gateway_lock_target_exists")
+        Path(temp).rename(archive)
+    _sync_directory(archive.parent)
+    _sync_directory(archive.parent.parent)
+    _require(archived_locks(home, locks) == files, "gateway_locks_unverified")
+
+
+def prepare_bundle(kind, sha, expected, *, home=HOME, lock_root=None):
     """Publish the candidate directory only after a pinned, offline import succeeds."""
     _identity(kind, sha)
     _require(re.fullmatch("[0-9a-f]{64}", expected), "invalid_gateway_source_digest")
@@ -277,9 +376,11 @@ def prepare_bundle(kind, sha, expected, *, home=HOME):
         destination = home / "gateways" / kind / sha
         if destination.exists() or destination.is_symlink():
             meta = verify_bundle(destination, home=home, expected=expected)
-            _offline_probe(destination, meta, home=home)
+            files = _offline_probe(destination, meta, home=home, lock_root=lock_root)
+            _archive_locks(home, meta["locks"], files)
             return meta
 
+        _require(lock_root is None, "invalid_gateway_lock_source")
         release = home / "releases" / sha
         _directory(release, private=True)
         source = json.loads(_file(release / "release.json", private=True))
@@ -316,7 +417,8 @@ def prepare_bundle(kind, sha, expected, *, home=HOME):
             _write(candidate / f"boyi-{kind}-gateway.service", unit)
             _write(candidate / "gateway.json", _encode(meta) + b"\n")
             _verify(candidate, home, kind, sha, expected)
-            _offline_probe(candidate, meta, home=home)
+            files = _offline_probe(candidate, meta, home=home)
+            _archive_locks(home, locks, files)
             _require(not destination.exists() and not destination.is_symlink(), "gateway_target_exists")
             candidate.rename(destination)
         except BaseException:
@@ -332,6 +434,8 @@ def main():
         cmd = commands.add_parser(action)
         cmd.add_argument("--kind", required=True, choices=tuple(STATE))
         cmd.add_argument("--sha", required=True)
+        if action == "prepare":
+            cmd.add_argument("--lock-root", type=Path, help="Recover missing locks for an already retired source")
         if action != "source-digest":
             cmd.add_argument("--source-digest", required=action == "prepare")
     args = parser.parse_args()
@@ -341,14 +445,16 @@ def main():
             print(source_digest(args.kind, args.sha))
             return
         if args.operation == "prepare":
-            meta = prepare_bundle(args.kind, args.sha, args.source_digest)
+            meta = prepare_bundle(args.kind, args.sha, args.source_digest, home=HOME, lock_root=args.lock_root)
         else:
             directory = HOME / "gateways" / args.kind / args.sha
-            meta = verify_bundle(directory, expected=args.source_digest)
+            meta = verify_bundle(directory, home=HOME, expected=args.source_digest)
             if args.source_digest:
                 _offline_probe(directory, meta, home=HOME)
         print(json.dumps({k: meta[k] for k in ("kind", "sha", "source_digest", "unit_sha256")}
                          | dict(venv=Path(meta["venv"]).name, operation=args.operation,
+                                locks_checked=bool(args.source_digest),
+                                locks_archived=archived_locks(HOME, meta["locks"]) is not None,
                                 import_checked=bool(args.source_digest), sqlite_checked=bool(args.source_digest),
                                 services_changed=0), sort_keys=True))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:

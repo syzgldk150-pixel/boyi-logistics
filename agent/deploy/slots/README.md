@@ -110,7 +110,7 @@ updated: 2026-12-30
 | 变锁发布 | 隔离后检查候选。发布前按实际选中的 Agent、Console 各自的 SHA 复核组合 | 仅本次新建且满足下述全部条件的环境 |
 | 回滚 | 按上一个完整组合分别核对两端源码、共用环境和两份锁，再执行原有锁验证、迁移与交接门禁 | 否 |
 | `check` | `role=current` 仅证明当前组合。候选、回滚和接收器列入 `unchecked`。设施缺失或 auto 无变更提前返回时，`slot_sqlite=not_checked`，连当前组合也未检查。旧管理器未返回检查证据时显示 `slot_sqlite=unverified` | 否 |
-| [独立接收器](GATEWAYS.md) | 准备或携带受审来源摘要的离线验证检查各自绑定的环境。无摘要时仅静态核验 | 否 |
+| [独立接收器](GATEWAYS.md) | 准备或携带受审来源摘要的离线验证检查各自绑定的环境、两锁精确版本及 SDK。无摘要时仅静态核验 | 否 |
 
 [只读探针](sqlite_runtime.py)先核验解释器、`pyvenv.cfg` 和受信基础目录。当前支持 Linux CPython 3.10，基础目录限受信管理解释器前缀、`/usr` 和 `/usr/local`。用目标自己的 `-I -B -S` 解释器报告安装方案，不运行用户站点、`.pth` 或 `sitecustomize`。内存中关联两锁摘要、实现、完整版本、基础解释器文件摘要、平台架构、`SOABI`、`EXT_SUFFIX`、虚拟环境的 `platlib`、实际模块来源、规则编号和 SQLite 库版本。核准来源后再导入，核对实际位置，在私有内存 URI 中验证立即写事务、提交、回滚和读取。每次启动限 15 秒，不打开业务收件箱。
 
@@ -158,7 +158,7 @@ updated: 2026-12-30
 ## 发布后清理
 
 - 普通或紧急双槽发布在路由和业务执行权验收、旧槽排空、交接记录为 complete 后，由[发布入口](cli.py)在原发布锁内调用[清理程序](retirement.py)。只读、首次准备、失败、内存告警、回滚和丢失应答后恢复均不触发清理。清理异常只报告 `slot_cleanup=deferred`，禁止重发或回退已成功的业务版本。成功输出 `slot_cleanup=complete` 及释放版本、暂存树、归档、过期和保留计数。
-- 交叉核对 current.json、previous.json、handover.json 及本次 _rollback/slot-manifest.json。始终保留当前和最近一次一键回滚的两个完整组合。单端发布可能涉及三个以上的不同 SHA。核对[服务和进程引用](release_references.py)，保护两个接收器的已配置目录、实际运行目录及共享环境。两套独立网关未核实或存在未结渠道状态时推迟清理。
+- 交叉核对 current.json、previous.json、handover.json 及本次 _rollback/slot-manifest.json。始终保留当前和最近一次一键回滚的两个完整组合。单端发布可能涉及三个以上的不同 SHA。核对[服务和进程引用](release_references.py)，新旧布局均须核实已安装 unit 和实际进程的环境，保护两个接收器的已配置目录、实际运行目录及共享环境。尚未[独立保存原始双锁](GATEWAYS.md#双锁归档与历史包复验)的历史包若仍有来源 release，清理时须保留该目录。两套独立网关未核实或存在未结渠道状态时推迟清理。
 - 每次至多各处理 4 个更早的受管代码目录、成功暂存目录和过期静态归档。按完整清单、摘要、文件类型、权限和共享链接核对。首次核验时记录目录的设备号、inode 和成员身份。移出前再做引用普查，持有目录文件描述符执行隔离移动。移动前及隔离后均核对原目录身份、成员、元数据、摘要、挂载和交接历史。单独保留 agent/logs 至 v3/retired-logs 后再核对剩余成员。暂存树须有本机制写入的 _rollback/published.json、对应完整清单和回滚摘要，且成功已满 24 小时。未识别文件、无成功记录的暂存树、维护及初装材料、虚拟环境、业务数据、插件和凭据均不自动清理。隔离后复核失败会保留私有目录。遇到 v3 下的 `.retiring-*` 或静态归档下的 `.expired-*` 时，先单独核实，禁止自动放回或批量删除。
 - 仅对实际提供过页面的版本归档。当前及可回滚 Console 均支持归档后，才可将旧页面资源按 SHA 核对并复制到 `/home/boyce/static-archive/<sha>/static`，再移走代码。保留完整 7 天，重新启用同一版本后从再次退役重新计算。满期后在下次成功发布时，移出前后复核目录身份、清单、服务标记和两套登记，确认原代码目录仍不存在，证据一致才按批清理。过渡期可能保留额外旧目录。
 - 回归覆盖 `tests/test_gateway_bundle.py`、`tests/test_release_references.py`、`tests/test_slot_retirement.py`、`tests/test_slot_static_archive.py`。隔离预演可在已验证的交接上下文调用 `retire(manager, dry_run=True)`，不会写入成功记录、创建归档或删除文件。

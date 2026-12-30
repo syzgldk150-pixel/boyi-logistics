@@ -2,6 +2,8 @@
 import fcntl
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 import sys
@@ -274,8 +276,16 @@ home, directory = map(Path, sys.argv[2:4])
 meta = tool['verify_bundle'](directory, home=home, expected=sys.argv[4])
 tool['_offline_probe'](directory, meta, home=home)
 """
-    result = subprocess.run([sys.executable, "-I", "-B", "-c", standalone, Path(bundle.__file__),
-                             tmp_path, package, digest], capture_output=True, timeout=40)
+    # Run only the reviewed management files, with no repository or former release on sys.path.
+    kit = tmp_path / "tools/agent"
+    tool = kit / "deploy/slots/gateway_bundle.py"
+    for source in (Path(bundle.__file__), Path(bundle.runtime.__file__),
+                   Path(bundle.__file__).with_name("sqlite_runtime.py"), bundle.VERIFIER):
+        target = kit / source.relative_to(REPO / "agent")
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", standalone, tool,
+                             tmp_path, package, digest], cwd="/", capture_output=True, timeout=40)
     assert result.returncode == 0, result.stderr
     marker = Path(meta["venv"]) / "pyvenv.cfg"
     marker.unlink()
@@ -306,9 +316,7 @@ def test_verify_reports_which_probes_ran_without_paths(tmp_path, monkeypatch, ca
     kind = "wechat"
     _, package, digest = _fixture(tmp_path, kind)
     meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
-    reader = bundle.verify_bundle
     monkeypatch.setattr(bundle, "HOME", tmp_path)
-    monkeypatch.setattr(bundle, "verify_bundle", lambda path, **kw: reader(path, home=tmp_path, **kw))
     command = ["gateway_bundle.py", "verify", "--kind", kind, "--sha", SHA]
     if pinned:
         command.extend(["--source-digest", digest])
@@ -318,6 +326,7 @@ def test_verify_reports_which_probes_ran_without_paths(tmp_path, monkeypatch, ca
     bundle.main()
     output = capsys.readouterr().out
     summary = json.loads(output)
+    assert summary["locks_checked"] is pinned and summary["locks_archived"] is True
     assert summary["sqlite_checked"] is pinned and summary["import_checked"] is pinned
     assert summary["services_changed"] == 0 and summary["venv"] == Path(meta["venv"]).name
     assert str(tmp_path) not in output and package.exists()
@@ -342,7 +351,7 @@ def _v2_fixture(tmp_path, kind, sha=SHA):
 
     def read(path):
         if path in bundle.LOCKS:
-            return f"{path.split('/')[0]}==1\n".encode()
+            return f"fixture_{path.split('/')[0]}==1\n".encode()
         return (REPO / path).read_bytes()
 
     release, package, digest = _fixture(tmp_path, kind, sha=sha, read=read)
@@ -352,6 +361,12 @@ def _v2_fixture(tmp_path, kind, sha=SHA):
     venv, binding = _ready(tmp_path, release, prepared, PYTHONS[0])
     old_pth, = legacy.glob("lib/python3.10/site-packages/*.pth")
     (venv / old_pth.relative_to(legacy)).write_bytes(old_pth.read_bytes())
+    subprocess.run(
+        [venv / "bin/python", "-IB", "-m", "pip", "install", "--no-index", "--no-deps", "--no-cache-dir",
+         "--no-input", "--no-compile", "--only-binary=:all:", *sorted(prepared.folder.glob("*.whl"))],
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull},
+        cwd="/", check=True, capture_output=True, timeout=30,
+    )
     (release / "release.json").write_text(json.dumps(metadata | binding))
     return release, package, digest, legacy, venv, binding
 
@@ -372,6 +387,211 @@ def test_v2_gateway_keeps_its_exact_generation_after_source_retirement(tmp_path,
         bundle.verify_bundle(package, home=tmp_path)
     assert (unit.read_bytes(), (package / "gateway.json").read_bytes()) == before
     assert (legacy / ".boyi-requirements.sha256").exists()
+
+
+@pytest.mark.parametrize("kind", ["feishu", "wechat"])
+@pytest.mark.parametrize("lock", bundle.LOCKS)
+def test_missing_exact_pin_blocks_prepare_even_if_pip_and_import_would_pass(tmp_path, kind, lock):
+    def read(path):
+        data = (REPO / path).read_bytes()
+        return data + b"\nlab-synthetic-dependency==1.0\n" if path == lock else data
+
+    _, package, digest = _fixture(tmp_path, kind, read=read)
+    with pytest.raises(ValueError, match="^gateway_packages_unverified$"):
+        bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert not package.exists()
+
+
+@pytest.mark.parametrize("kind,service", [("feishu", "agent"), ("wechat", "console")])
+@pytest.mark.parametrize("drift", ["version", "missing", "ambiguous"])
+def test_retired_source_cannot_hide_an_unimported_distribution_change(tmp_path, monkeypatch, kind, service, drift):
+    from tests.test_slot_sqlite_runtime import _snapshot
+
+    release, package, digest, _, venv, _ = _v2_fixture(tmp_path, kind)
+    meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    release.rename(tmp_path / "retired")
+    site = venv / "lib/python3.10/site-packages"
+    dist = site / f"fixture_{service}-1.dist-info"
+    if drift == "missing":
+        dist.rename(tmp_path / "missing")
+    elif drift == "version":
+        file = dist / "METADATA"
+        file.write_bytes(file.read_bytes().replace(b"Version: 1\n", b"Version: 2\n"))
+    else:
+        duplicate = site / f"fixture_{service}-2.dist-info"
+        duplicate.mkdir()
+        (duplicate / "METADATA").write_text(f"Metadata-Version: 2.1\nName: Fixture.{service}\nVersion: 1\n")
+    # These independent packages are not imported by the SDK and have no dependents.
+    subprocess.run([venv / "bin/python", "-IB", "-m", "pip", "check"], check=True,
+                   env={"PATH": "/usr/bin:/bin", "PIP_CONFIG_FILE": os.devnull}, cwd="/",
+                   timeout=30, capture_output=True)
+    before = _snapshot(tmp_path)
+    monkeypatch.setattr(bundle, "_probe", lambda *a: pytest.fail("imported before exact pins were proved"))
+    assert bundle.verify_bundle(package, home=tmp_path, expected=digest) == meta
+    with pytest.raises(ValueError, match="^gateway_packages_unverified$"):
+        bundle._offline_probe(package, meta, home=tmp_path)
+    with pytest.raises(ValueError, match="^gateway_packages_unverified$"):
+        bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert before == _snapshot(tmp_path)
+
+
+@pytest.mark.parametrize("bad", [
+    b"not-pinned>=1\n", b"# empty\n", b"lark-oapi==1.5.3\nLark_Oapi==1.5.3\n", b"lark.oapi==0\n",
+])
+def test_bad_or_conflicting_locks_never_reach_import_or_archive(tmp_path, monkeypatch, bad):
+    def read(path):
+        if path in bundle.LOCKS:
+            return b"\xef\xbb\xbfLark-Oapi==1.5.3\r\n" if path.startswith("agent/") else bad
+        return (REPO / path).read_bytes()
+
+    _, package, digest = _fixture(tmp_path, "feishu", read=read)
+    monkeypatch.setattr(bundle, "_probe", lambda *a: pytest.fail("import before lock check"))
+    with pytest.raises(ValueError, match="^gateway_packages_unverified$"):
+        bundle.prepare_bundle("feishu", SHA, digest, home=tmp_path)
+    assert not package.exists() and not (tmp_path / ".boyi-deploy/gateway-locks").exists()
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_historical_package_recovers_only_reviewed_lock_bytes_without_rewriting_it(
+    tmp_path, retired, monkeypatch, capsys,
+):
+    from tests.test_slot_sqlite_runtime import _snapshot
+
+    kind = "feishu"
+    files = dict(zip(bundle.LOCKS, (b"\xef\xbb\xbfLark-Oapi==1.5.3\r\n", b"# historic\nlark_oapi==1.5.3\n")))
+
+    def read(path):
+        return files[path] if path in files else (REPO / path).read_bytes()
+
+    release, package, digest = _fixture(tmp_path, kind, read=read)
+    meta = bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+    assert bundle.archived_locks(tmp_path, meta["locks"]) == files
+    archive = bundle._lock_archive(tmp_path, meta["locks"])
+    archive.rename(tmp_path / "removed-archive")
+    frozen = _snapshot(package)
+    # Historical v1 metadata has exactly the old keys and no path to a new sidecar.
+    assert set(meta) == {"protocol", "kind", "sha", "locks", "files", "source_digest", "unit_sha256", "venv"}
+    assert bundle.verify_bundle(package, home=tmp_path, expected=digest) == meta
+    monkeypatch.setattr(bundle, "HOME", tmp_path)
+    args = ["--kind", kind, "--sha", SHA, "--source-digest", digest]
+    lock_root = None
+    if retired:
+        release.rename(tmp_path / "retired")
+        with pytest.raises(ValueError, match="gateway_locks_unavailable"):
+            bundle._offline_probe(package, meta, home=tmp_path)
+        with pytest.raises(ValueError, match="gateway_locks_unavailable"):
+            bundle.prepare_bundle(kind, SHA, digest, home=tmp_path)
+        lock_root = tmp_path / "reviewed"
+        lock_root.mkdir(mode=0o700)
+        for path, data in files.items():
+            (lock_root / path).parent.mkdir()
+            (lock_root / path).write_bytes(data)
+        console = lock_root / bundle.LOCKS[1]
+        console.write_bytes(b"lark_oapi==1.5.3\n")  # Equivalent package list, different pinned bytes.
+        with pytest.raises(ValueError, match="gateway_locks_unverified"):
+            bundle.prepare_bundle(kind, SHA, digest, home=tmp_path, lock_root=lock_root)
+        console.write_bytes(files[bundle.LOCKS[1]])
+        # A recovery input can only supply the two files. Never execute code from it.
+        tool = lock_root / "agent/scripts/verify_locked_environment.py"
+        tool.parent.mkdir()
+        tool.write_text("raise AssertionError()\n")
+    else:
+        before = _snapshot(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["gateway_bundle.py", "verify", *args])
+        bundle.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["locks_checked"] is True and result["locks_archived"] is False
+        assert before == _snapshot(tmp_path)
+        with pytest.raises(ValueError, match="invalid_gateway_lock_source"):
+            bundle.prepare_bundle(kind, SHA, digest, home=tmp_path, lock_root=tmp_path)
+    assert not archive.exists()
+    if lock_root:
+        args.extend(["--lock-root", str(lock_root)])
+    monkeypatch.setattr(sys, "argv", ["gateway_bundle.py", "prepare", *args])
+    bundle.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["locks_checked"] is True and result["locks_archived"] is True
+    assert bundle.archived_locks(tmp_path, meta["locks"]) == files
+    if not retired:
+        release.rename(tmp_path / "retired")
+    else:
+        lock_root.rename(tmp_path / "detached")
+    before = _snapshot(tmp_path)
+    bundle._offline_probe(package, meta, home=tmp_path)
+    assert bundle.prepare_bundle(kind, SHA, digest, home=tmp_path) == meta
+    assert before == _snapshot(tmp_path) and frozen == _snapshot(package)
+
+
+@pytest.mark.parametrize("change", ["changed", "missing", "extra", "link", "hardlink", "permissions", "parent-link"])
+def test_corrupt_archive_cannot_be_repaired_by_falling_back_to_live_release(tmp_path, monkeypatch, change):
+    from tests.test_slot_sqlite_runtime import _snapshot
+
+    _, package, digest = _fixture(tmp_path, "wechat")
+    meta = bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
+    root = bundle._lock_archive(tmp_path, meta["locks"])
+    file = root / "agent.lock"
+    if change == "changed":
+        file.write_bytes(b"other==1\n")
+    elif change == "missing":
+        file.unlink()
+    elif change == "extra":
+        (root / "extra").touch()
+    elif change == "link":
+        file.symlink_to(file.rename(tmp_path / "other"))
+    elif change == "hardlink":
+        (tmp_path / "other").hardlink_to(file)
+    elif change == "permissions":
+        file.chmod(0o644)
+    else:
+        root.parent.symlink_to(root.parent.rename(tmp_path / "other"))
+    before = _snapshot(tmp_path)
+    monkeypatch.setattr(bundle.subprocess, "run", lambda *a, **kw: pytest.fail("ran with bad lock evidence"))
+    with pytest.raises(ValueError):
+        bundle._offline_probe(package, meta, home=tmp_path)
+    with pytest.raises(ValueError):
+        bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
+    assert before == _snapshot(tmp_path)
+
+
+@pytest.mark.parametrize("problem", ["absent", "symlink", "old-reader", "early-exit"])
+def test_exact_check_requires_a_trusted_management_tool_and_explicit_success(tmp_path, monkeypatch, problem):
+    _, package, digest = _fixture(tmp_path, "feishu")
+    verifier = tmp_path / "management.py"
+    if problem == "symlink":
+        verifier.symlink_to(bundle.VERIFIER)
+    elif problem == "old-reader":
+        verifier.write_text("print('locked_environment=ok')\n")
+    elif problem == "early-exit":
+        verifier.write_text("raise SystemExit(0)\n")
+    monkeypatch.setattr(bundle, "VERIFIER", verifier)
+    monkeypatch.setattr(bundle, "_probe", lambda *a: pytest.fail("unverified import"))
+    reason = "gateway_verifier_unavailable" if problem in ("absent", "symlink") else "gateway_packages_unverified"
+    with pytest.raises(ValueError, match=reason):
+        bundle.prepare_bundle("feishu", SHA, digest, home=tmp_path)
+    assert not package.exists() and not (tmp_path / ".boyi-deploy/gateway-locks").exists()
+
+
+def test_interruption_before_second_lock_never_publishes_partial_evidence_or_package(tmp_path, monkeypatch):
+    from tests.test_slot_sqlite_runtime import _snapshot
+
+    release, package, digest = _fixture(tmp_path, "wechat")
+    before = _snapshot(release)
+    write = bundle._write
+
+    def interrupted(path, data):
+        if path.name == "console.lock":
+            assert (path.parent / "agent.lock").is_file()
+            raise OSError("interrupted")
+        write(path, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(bundle, "_write", interrupted)
+        with pytest.raises(OSError, match="interrupted"):
+            bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
+    assert not list((tmp_path / ".boyi-deploy/gateway-locks").iterdir())
+    assert not list(package.parent.iterdir()) and before == _snapshot(release)
+    meta = bundle.prepare_bundle("wechat", SHA, digest, home=tmp_path)
+    assert bundle.archived_locks(tmp_path, meta["locks"]) == {p: (release / p).read_bytes() for p in bundle.LOCKS}
 
 
 def test_legacy_receiver_reuse_also_requires_healthy_packages(tmp_path, monkeypatch):
