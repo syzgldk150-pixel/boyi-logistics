@@ -39,14 +39,14 @@ TOOLS = [
 ]
 
 
-def _lookup(params):
+def _lookup(params, menu):
     term = params["keyword"].strip()
     if not term:
         raise ToolProblem("请输入菜单或控件名称。")
     try:
-        if _MENU.resolve() != _MENU:
+        if menu.resolve() != menu:
             raise ValueError
-        stamp, rows = tms_page_inventory.load_evidence(_MENU)
+        stamp, rows = tms_page_inventory.load_evidence(menu)
     except (OSError, ValueError, RecursionError):
         raise ToolProblem("本机没有可核验的脱敏页面清单，请先完成原页清点。") from None
     matches = []
@@ -69,17 +69,19 @@ def _lookup(params):
     }
 
 
-def execute(name, params):
+def execute(name, params, *, installed_menu=False):
+    # The workstation may pin an older, richer capture independently of ongoing audits.
+    menu = _DIRECTORY / "desktop" / "pages.json" if installed_menu else _MENU
     if name == boyi_mcp_intake.NAME:
         return boyi_mcp_intake.parse(params)
     if name in {"prepare_form_transfer", "prepare_waybill_lookup"}:
         return boyi_mcp_forms.execute(name, params)
     if name == boyi_mcp_page.NAME:
-        return boyi_mcp_page.prepare(params, menu_path=_MENU)
+        return boyi_mcp_page.prepare(params, menu_path=menu)
     if name in boyi_mcp_catalog.NAMES:
-        return boyi_mcp_catalog.execute(name, params, menu_path=_MENU)
+        return boyi_mcp_catalog.execute(name, params, menu_path=menu)
     if name == "lookup_platform_actions":
-        return _lookup(params)
+        return _lookup(params, menu)
     if name == "create_local_handoff":
         try:
             path = boyi_mcp_handoff.create_sheet(params)

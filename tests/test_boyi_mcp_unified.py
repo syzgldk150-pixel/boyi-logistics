@@ -32,6 +32,31 @@ def test_desktop_launcher_keeps_credentials_out_of_the_command_and_offline_sessi
     assert "StandardInput.BaseStream.Flush()" in script and "StandardOutput.BaseStream.CopyToAsync" in script
 
 
+def test_installed_menu_remains_separate_and_fails_closed(monkeypatch, tmp_path):
+    from tests.test_boyi_mcp_catalog import RH, row, write
+
+    menu = tmp_path / "desktop" / "pages.json"
+    menu.parent.mkdir()
+    monkeypatch.setattr(client.local, "_DIRECTORY", tmp_path)
+    monkeypatch.setattr(client.local, "_MENU", write(tmp_path / "pages.json", [row("业务/另一快照", "查询")]))
+    write(menu, [row("业务/历史页面", "查询")])
+
+    async def run():
+        async with client.unified(client.connection_for(""), installed_menu=True) as app, connected(app) as s:
+            args = {**RH, "keyword": "业务"}
+            lookup = await s.call_tool("lookup_platform_actions", args)
+            assert lookup.structuredContent["rows"][0]["path"] == ["业务", "历史页面"]
+            result = await s.call_tool(client.local.boyi_mcp_catalog.LIST, RH)
+            assert "历史页面" in str(result.structuredContent) and "另一快照" not in str(result.structuredContent)
+            assert (await s.call_tool("lookup_platform_actions", {**args, "menu": str(menu)})).isError
+            menu.unlink()
+            assert (await s.call_tool("lookup_platform_actions", args)).isError
+            assert (await s.call_tool(client.local.boyi_mcp_catalog.LIST, RH)).isError
+            assert client.local.execute("lookup_platform_actions", args)["rows"][0]["path"] == ["业务", "另一快照"]
+
+    asyncio.run(run())
+
+
 def test_real_private_scope_desktop_specs_and_revocation(monkeypatch, tmp_path):
     from tests.test_boyi_mcp_bill_export import ARGS, ronghui
 

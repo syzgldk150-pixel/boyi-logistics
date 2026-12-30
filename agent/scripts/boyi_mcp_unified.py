@@ -5,9 +5,11 @@ can leave this process. Browser handoffs, customer drafts and credentials stay l
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from functools import partial
 import json
 import logging
 import os
@@ -215,8 +217,9 @@ def compose(local_session, local_catalog, connect):
 
 
 @asynccontextmanager
-async def unified(connect):
-    local_app = server.build_server(local_tools=local.TOOLS, local_handler=local.execute)
+async def unified(connect, *, installed_menu=False):
+    handler = partial(local.execute, installed_menu=True) if installed_menu else local.execute
+    local_app = server.build_server(local_tools=local.TOOLS, local_handler=handler)
     async with create_connected_server_and_client_session(local_app) as session:
         yield compose(session, await session.list_tools(), connect)
 
@@ -230,8 +233,11 @@ def connection_for(credential):
 
 
 async def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--installed-menu", action="store_true", help="固定使用本机安装的脱敏菜单快照")
+    options = parser.parse_args()
     connect = connection_for(os.environ.pop("BOYI_MCP_WORKSTATION_KEY", ""))
-    async with unified(connect) as app:
+    async with unified(connect, installed_menu=options.installed_menu) as app:
         async with stdio_server() as streams:
             await app.run(*streams, app.create_initialization_options())
 

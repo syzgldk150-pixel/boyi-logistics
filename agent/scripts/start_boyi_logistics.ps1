@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^/home/[a-z0-9_-]+/[a-zA-Z0-9_./-]+$')][string]$Repository,
     [Parameter(Mandatory=$true)][ValidatePattern('^/home/[a-z0-9_-]+/[a-zA-Z0-9_./-]+/bin/python$')][string]$Interpreter,
+    [switch]$UseInstalledMenu,
     [switch]$EnablePrivateReads
 )
 $ErrorActionPreference = 'Stop'
@@ -23,7 +24,8 @@ try {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $isolation = if ($EnablePrivateReads) { '' } else { '-u BOYI_MCP_WORKSTATION_KEY ' }
-    $start.Arguments = "-d Ubuntu --cd $Repository --exec /usr/bin/env ${isolation}PYTHONPATH=$Repository/agent:$Repository PYTHON_DOTENV_DISABLED=1 $Interpreter -sB -m scripts.boyi_mcp_unified"
+    $menuOption = if ($UseInstalledMenu) { ' --installed-menu' } else { '' }
+    $start.Arguments = "-d Ubuntu --cd $Repository --exec /usr/bin/env ${isolation}PYTHONPATH=$Repository/agent:$Repository PYTHON_DOTENV_DISABLED=1 $Interpreter -sB -m scripts.boyi_mcp_unified$menuOption"
     $start.EnvironmentVariables.Remove('BOYI_MCP_WORKSTATION_KEY')
     $start.EnvironmentVariables['WSLENV'] = ''
     if ($EnablePrivateReads) {

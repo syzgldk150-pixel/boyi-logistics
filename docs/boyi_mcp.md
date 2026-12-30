@@ -40,6 +40,8 @@ updated: 2026-12-31
 
 Windows 桌面用[本机启动脚本](../agent/scripts/start_boyi_logistics.ps1)连接 Ubuntu。安装时把脚本复制到本机仅本人、系统和管理员可写的目录，使用 `Get-FileHash -Algorithm SHA256` 对照已验收版本。将下面的路径替换为实际安装位置，Codex 以独立参数调用系统 Windows PowerShell。脚本使用标准输入输出直接传递 UTF-8 报文，仓库和解释器要位于同一 Ubuntu 用户目录。以下命令仅用于本机协议验收。
 
+迁移已有本机菜单时，先用 `scripts.tms_page_inventory.load_evidence` 对旧版已脱敏的 `pages.json` 校验采集时间、菜单和按钮，在本机专用的 `outputs/boyi_mcp/desktop/pages.json` 保存同一份证据并核对内容一致。只允许本人读写，禁止软链接，原资料和后续清点分别保留。在下面命令末尾加 `-UseInstalledMenu`（对应 Ubuntu 的 `--installed-menu`），原有工具固定使用这份快照。缺失或校验失败直接报错，不混入其他时间的记录。未指定时沿用 `outputs/boyi_mcp/pages.json`。历史菜单只用于定位，不能证明原站当前可用或已授权。该开关不启用私网。
+
 ```powershell
 powershell.exe -NoLogo -NoProfile -NonInteractive -File "<本机启动脚本绝对路径>" -Repository /home/<用户>/projects/boyi-mcp -Interpreter /home/<用户>/.venvs/boyi-mcp/bin/python
 ```
