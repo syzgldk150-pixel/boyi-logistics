@@ -6,7 +6,7 @@ from typing import Any
 from agent.tms_runtime.session_support import YUNDA_USER_INFO_URL
 
 
-def read_yunda_business_identity(session: Any) -> dict[str, Any]:
+def read_yunda_business_identity(session: Any, *, with_org_name: bool = False) -> dict[str, Any]:
     response = session.get(
         YUNDA_USER_INFO_URL, allow_redirects=False, timeout=15,
         headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
@@ -27,6 +27,11 @@ def read_yunda_business_identity(session: Any) -> dict[str, Any]:
         if not isinstance(value, (str, int)) or isinstance(value, bool) or not str(value).strip():
             raise ValueError("YUNDA_SOURCE_CONTEXT_UNVERIFIED")
         context[key] = str(value).strip()
+    if with_org_name:
+        name = details.get("orgName")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("YUNDA_SOURCE_CONTEXT_UNVERIFIED")
+        context["orgName"] = name.strip()
     if type(details.get("superAdmin")) is not bool or "subPrincipal" not in details:
         raise ValueError("YUNDA_SOURCE_PERMISSION_MODE_UNVERIFIED")
     context["super_admin"] = details["superAdmin"]

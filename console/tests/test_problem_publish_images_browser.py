@@ -191,7 +191,7 @@ def test_retry_only_failed_upload_before_publishing(app, page):
         }""", [action, list(picture(action, "salmon" if action == "paste" else "steelblue")["buffer"])])
     page.locator(".publish-image-item").nth(1).wait_for()
     confirm_images(page, 1)
-    first = finish_upload(uploads[0], "drop.png")
+    finish_upload(uploads[0], "drop.png")
     page.wait_for_function("window.receivedUploads === 2")
     uploads[1].fulfill(status=403, json={"ok": False, "message": "合成上传权限不足"})
     page.locator(MESSAGE).filter(has_text="权限不足").wait_for()
@@ -199,15 +199,12 @@ def test_retry_only_failed_upload_before_publishing(app, page):
     assert page.input_value("[name=problem_cause]") == FIELDS["problem_cause"]
     confirm_images(page, 3)
     uploads[2].abort("internetdisconnected")
-    page.locator(MESSAGE).filter(has_text="上传失败").wait_for()
-    assert not publishes
-    confirm_images(page, 4)
-    ids = [upload.request.headers["x-browser-request-uuid"] for upload in uploads]
-    assert len(set(ids[:3])) == 3 and ids[2] == ids[3]
-    second = finish_upload(uploads[3], "paste.png")
-    page.locator("[data-cs-publish-modal]").wait_for(state="hidden")
-    assert len(uploads) == 4 and len(publishes) == 1
-    assert publishes[0]["payload"]["attachments"] == [first, second]
+    page.locator(MESSAGE).filter(has_text="上传结果不明").wait_for()
+    assert not publishes and "清空草稿" in page.inner_text(SUBMIT)
+    page.click(SUBMIT)
+    page.click("[data-bf-cancel]")
+    assert len(uploads) == 3 and not publishes
+    assert len({upload.request.headers["x-browser-request-uuid"] for upload in uploads}) == 3
 
 
 def test_publish_images_never_follow_different_account_bill_or_platform(app, page):
@@ -223,7 +220,8 @@ def test_publish_images_never_follow_different_account_bill_or_platform(app, pag
         items.wait_for()
         change()
         assert not items.count()
-    assert page.locator(".publish-image-pick").is_hidden()
+    assert page.locator(".publish-image-pick").is_visible()
+    assert "最多 6 张" in page.locator(".publish-images .attach-note").inner_text()
     page.select_option("[data-cs-publish-platform]", "ronghui")
     picker.set_input_files(picture("back.png"))
     page.get_by_role("button", name="取消", exact=True).click()
@@ -289,3 +287,30 @@ def test_unknown_publish_preserves_draft_until_checked_and_never_resubmits(app, 
     page.wait_for_function("!document.querySelector('[name=bill_code]').disabled")
     assert not page.input_value("[name=bill_code]") and not page.locator(".publish-image-item").count()
     assert len(submitted) == 1 and len(uploads) == int(with_image)
+
+
+def test_yunda_problem_preview_requires_confirmation_then_uses_bound_receipt(app, page):
+    uploads, publishes = open_publish(page, app)
+    page.select_option("[data-cs-publish-platform]", "yunda")
+    for key, val in {"bill_code": "123456789", "problem_type": "501", "notice_site_code": "12，45",
+                     "problem_cause": "核实外箱"}.items():
+        page.fill(f"[data-cs-publish-form] [name={key}]", val)
+    page.locator(PICKER).set_input_files(picture("evidence.png"))
+    page.wait_for_function("document.querySelector('.publish-image-item img')?.naturalWidth > 0")
+    page.click(SUBMIT)
+    question = page.inner_text(".bf-confirm")
+    assert "韵达" in question and "123456789" in question and "1 张" in question
+    page.click("[data-bf-cancel]")
+    assert not uploads and not publishes
+    confirm_images(page, 1)
+    body = uploads[0].request.post_data_buffer
+    assert b'synthetic-yd' in body and b'"waybill_no":"123456789"' in body
+    assert not publishes
+    descriptor = {"platform": "yunda", "file_name": "evidence.png", "file_path": "/synthetic/abc.png",
+                  "new_name": "abc.png", "old_name": "evidence.png", "receipt": "synthetic"}
+    uploads[0].fulfill(json={"ok": True, "attachment": descriptor})
+    page.locator("[data-cs-publish-modal]").wait_for(state="hidden")
+    assert len(uploads) == 1
+    assert publishes == [{"account_id": "synthetic-yd", "platform": "yunda",
+                          "payload": {"ship_no": "123456789", "classes_type": "501", "prob_text": "核实外箱",
+                                      "site_id": ["12", "45"], "attachments": [descriptor]}}]

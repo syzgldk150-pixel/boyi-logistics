@@ -1275,6 +1275,7 @@ def _yunda_post_json(
     response = metrics.measured_read(
         session.post, url,
         data=request_data,
+        allow_redirects=False,
         headers=_yunda_headers(referer),
         timeout=30,
     )
@@ -1284,8 +1285,8 @@ def _yunda_post_json(
         response.raise_for_status()
     try:
         return response.json()
-    except Exception as exc:
-        raise CustomerServiceProblemError("INVALID_RESPONSE", f"韵达{label}接口返回非 JSON：{body[:120]}") from exc
+    except Exception:
+        raise CustomerServiceProblemError("INVALID_RESPONSE", f"韵达{label}接口返回非 JSON。") from None
 
 
 def _yunda_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -1436,22 +1437,112 @@ def _yunda_reply(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "external_id": external_id, "result": _safe_json(result), "verified": True}
 
 
+def _yunda_issue_snapshot(session, waybill, first):
+    """Read only this waybill's publications, including the transition across midnight."""
+    last = _yunda_issue_today()
+    params = build_yunda_issue_list_payload({
+        "waybill_no": waybill, "page": 1, "rows": 200,
+        "date_from": first.isoformat(), "date_to": last.isoformat(),
+    })
+    result = _yunda_post_json(session, YUNDA_ISSUE_LIST_URL, params, referer=f"{YUNDA_PUBLIC_ROOT}/issue/index.html",
+                               label="已发布问题件", preserve_empty=True)
+    if not isinstance(result, dict) or str(result.get("success")).lower() == "false":
+        raise CustomerServiceProblemError("SOURCE_QUERY_FAILED", "韵达已发布问题件查询失败。")
+    rows = result.get("rows")
+    total = _extract_declared_total(result)
+    records = {}
+    if isinstance(rows, list) and total == len(rows) and total <= 200:
+        for row in rows:
+            if not isinstance(row, dict) or _clean_text(row.get("ship_no")) != waybill:
+                break
+            key = _clean_text(row.get("prob_main_id"))
+            if not key or key in records:
+                break
+            records[key] = row
+        if len(records) == total:
+            return records
+    raise CustomerServiceProblemError("SOURCE_DATA_INVALID", "无法核实韵达该运单的已有登记记录。")
+
+
+def _matches_yunda_publication(detail, payload, identity, images):
+    external_id = _clean_text(detail.get("prob_main_id"))
+    if (not external_id or _clean_text(detail.get("ship_no")) != payload["ship_no"]
+            or _clean_text(detail.get("prob_type_id")) != payload["classes_type"]
+            or _clean_text(detail.get("site_id")) != identity["orgName"]
+            or _clean_text(detail.get("prob_text")) != payload["prob_text"]):
+        return False
+    sites, files = detail.get("site"), detail.get("attachment")
+    if not isinstance(sites, list) or not isinstance(files, list):
+        return False
+    if any(not isinstance(row, dict) or _clean_text(row.get("problem_main_id")) != external_id for row in sites):
+        return False
+    if sorted(_clean_text(row.get("site_id")) for row in sites) != sorted(payload["site_id"]):
+        return False
+    if any(not isinstance(row, dict) or _clean_text(row.get("prob_main_id")) != external_id
+           or row.get("problem_reply_id") is not None or _clean_text(row.get("is_image")) != "1" for row in files):
+        return False
+    actual = [(_clean_text(r.get("attachment_path")), _clean_text(r.get("new_name")), _clean_text(r.get("old_name")))
+              for r in files]
+    expected = [(r["file_path"], r["new_name"], r["old_name"]) for r in images]
+    return sorted(actual) == sorted(expected)
+
+
 def _yunda_publish(session: Any, params: dict[str, Any]) -> dict[str, Any]:
+    from agent.tms_runtime.yunda_business_identity import read_yunda_business_identity
+    from shared.original_page_attachments import yunda_file_arr
+
     payload = _safe_payload(params)
-    required = ("ship_no", "classes_type", "prob_text", "site_id")
-    missing = [key for key in required if not payload.get(key)]
-    if missing:
-        raise CustomerServiceProblemError("MISSING_REQUIRED_FIELDS", f"韵达发布问题件缺少字段：{', '.join(missing)}")
-    data = dict(payload)
-    data["file_arr"] = data.get("file_arr") if isinstance(data.get("file_arr"), list) else []
-    result = _yunda_post_json(
-        session,
-        YUNDA_ISSUE_SAVE_URL,
-        data,
-        referer=f"{YUNDA_PUBLIC_ROOT}/issue/index.html",
-        label="发布",
-    )
-    return {"ok": True, "result": _safe_json(result)}
+    sites = payload.get("site_id")
+    required = ("ship_no", "classes_type", "prob_text")
+    if (not set(payload) <= {*required, "site_id", "attachments"}
+            or not all(isinstance(payload.get(k), str) and payload[k].strip() == payload[k] and payload[k]
+                       for k in required)
+            or not re.fullmatch(r"(?:[0-9]{9}|[0-9]{12})", payload["ship_no"])
+            or not re.fullmatch(r"[1-9][0-9]{0,8}", payload["classes_type"])
+            or len(payload["prob_text"].encode("utf-16-le")) > 1000
+            or not isinstance(sites, list) or not 1 <= len(sites) <= 3
+            or not all(isinstance(v, str) and re.fullmatch(r"[1-9][0-9]{0,11}", v) for v in sites)
+            or len(sites) != len(set(sites))):
+        raise CustomerServiceProblemError("MISSING_REQUIRED_FIELDS", "请核对韵达单号、类型编码、内容和通知网点。")
+    if payload["classes_type"] in {"570", "572"}:
+        raise CustomerServiceProblemError("EXTRA_FIELDS_REQUIRED", "此类问题件还需填写原站专用字段，请到原站核对。")
+    try:
+        images = checked_attachments(payload.get("attachments"), "yunda", "problem_publish")
+    except AttachmentError as error:
+        raise CustomerServiceProblemError("ATTACHMENT_REJECTED", str(error)) from None
+    identity = read_yunda_business_identity(session, with_org_name=True)
+    first = _yunda_issue_today() - dt.timedelta(days=1)
+    before = _yunda_issue_snapshot(session, payload["ship_no"], first)
+    if any(_clean_text(row.get("prob_text")) == payload["prob_text"] for row in before.values()):
+        raise CustomerServiceProblemError("DUPLICATE_PUBLICATION", "该单近期已有相同内容的登记，未重复发布。")
+    # Match jQuery's normal form serialization. Never accept a caller-supplied file_arr or a URL.
+    data = {key: payload[key] for key in required}
+    data["site_id[]"] = sites
+    for i, entry in enumerate(yunda_file_arr(images)):
+        for k, value in entry.items():
+            data[f"file_arr[{i}][{k}]"] = value
+    if read_yunda_business_identity(session, with_org_name=True) != identity:
+        raise CustomerServiceProblemError("ACCOUNT_PLATFORM_MISMATCH", "提交前登录网点变化，请重新核对。")
+    try:
+        saved = session.post(YUNDA_ISSUE_SAVE_URL, data=data, timeout=30, allow_redirects=False,
+                             headers=_yunda_headers(f"{YUNDA_PUBLIC_ROOT}/issue/index.html"))
+        ack = saved.json() if saved.status_code == 200 else None
+        if (not isinstance(ack, dict) or str(ack.get("success")).lower() == "false"
+                or _clean_text(ack.get("info")) != "1"):
+            raise ValueError
+        after = _yunda_issue_snapshot(session, payload["ship_no"], first)
+        new_id, = after.keys() - before.keys()
+        detail = _yunda_problem_detail(session, new_id)
+        if (str(detail.get("success")).lower() == "false" or _clean_text(detail.get("prob_main_id")) != new_id
+                or not _matches_yunda_publication(detail, payload, identity, images)
+                or read_yunda_business_identity(session, with_org_name=True) != identity):
+            raise ValueError
+    except Exception:
+        raise CustomerServiceProblemError(
+            "WRITE_OUTCOME_UNKNOWN", "韵达登记或附件回读未通过，请到问题件发布页核对，勿重复提交。"
+        ) from None
+    return {"ok": True, "external_id": new_id, "verified": True,
+            "result": {"success": True, "verified_images": len(images)}}
 
 
 def _upload_yunda_attachment(session: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -1474,12 +1565,25 @@ def _upload_yunda_attachment(session: Any, params: dict[str, Any]) -> dict[str, 
             if _bool_param(payload.get("delete_after_upload"), default=True):
                 path.unlink(missing_ok=True)
         return {"ok": True, "result": {"staged": True}, "attachment": attachment}
-    mime_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    publish = _clean_text(payload.get("purpose")) == "problem_publish"
+    filename = _clean_text(payload.get("file_name")) if publish else path.name
+    mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    if publish:
+        try:
+            check_upload("yunda", "problem_publish", filename, path.stat().st_size)
+            with path.open("rb") as source:
+                if _sniff_image_content_type(source.read(24)) != problem_image_type(filename):
+                    raise AttachmentError("图片内容与扩展名不一致。")
+        except AttachmentError as error:
+            if _bool_param(payload.get("delete_after_upload"), default=True):
+                path.unlink(missing_ok=True)
+            raise CustomerServiceProblemError("ATTACHMENT_REJECTED", str(error)) from None
     try:
         with path.open("rb") as handle:
             response = session.post(
                 YUNDA_UPLOAD_URL,
-                files={"file": (path.name, handle, mime_type)},
+                files={"file": (filename, handle, mime_type)},
+                **({"allow_redirects": False} if publish else {}),
                 headers=_yunda_headers(f"{YUNDA_PUBLIC_ROOT}/issue/index.html"),
                 timeout=60,
             )
@@ -1490,20 +1594,36 @@ def _upload_yunda_attachment(session: Any, params: dict[str, Any]) -> dict[str, 
         try:
             result = response.json()
         except Exception:
+            if publish:
+                raise ValueError from None
             result = {"raw": body[:500]}
+    except Exception:
+        if publish:
+            raise CustomerServiceProblemError(
+                "WRITE_OUTCOME_UNKNOWN", "未确认韵达图片上传结果，请在原站核对，勿重复上传。"
+            ) from None
+        raise
     finally:
         if _bool_param(payload.get("delete_after_upload"), default=True):
             try:
                 path.unlink()
             except OSError:
                 pass
-    from shared.original_page_attachments import AttachmentError, yunda_descriptor
+    from shared.original_page_attachments import yunda_descriptor
 
     try:
         attachment = yunda_descriptor(result)
+        if publish:
+            if attachment["old_name"] != filename:
+                raise AttachmentError("原站图片名称与上传名称不符，请核对。")
+            checked_attachments([attachment], "yunda", "problem_publish")
     except AttachmentError as exc:
+        if publish:
+            raise CustomerServiceProblemError(
+                "WRITE_OUTCOME_UNKNOWN", "不能确认韵达图片回执，请在原站核对，勿重复上传。"
+            ) from None
         raise CustomerServiceProblemError("SOURCE_UPLOAD_FAILED", f"韵达附件上传失败：{exc}") from None
-    return {"ok": True, "result": _safe_json(result), "attachment": attachment}
+    return {"ok": True, "result": {"success": True} if publish else _safe_json(result), "attachment": attachment}
 
 
 def _sniff_image_content_type(payload: bytes) -> str:

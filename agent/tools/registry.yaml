@@ -1374,13 +1374,27 @@ tools:
               properties:
                 ship_no: {type: string, minLength: 1, maxLength: 100}
                 classes_type: {type: string, minLength: 1, maxLength: 100}
-                prob_text: {type: string, minLength: 1, maxLength: 4000}
+                prob_text: {type: string, minLength: 1, maxLength: 500}
                 site_id:
                   type: array
                   minItems: 1
-                  maxItems: 20
+                  maxItems: 3
                   uniqueItems: true
                   items: {type: string, minLength: 1, maxLength: 100}
+                attachments:
+                  type: array
+                  maxItems: 6
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      platform: {type: string, enum: [yunda]}
+                      file_name: {type: string, minLength: 1, maxLength: 255}
+                      file_size_kb: {type: integer, minimum: 0}
+                      old_name: {type: string, minLength: 1, maxLength: 255}
+                      new_name: {type: string, minLength: 1, maxLength: 255}
+                      file_path: {type: string, minLength: 1, maxLength: 1000}
+                    required: [platform, file_name, old_name, new_name, file_path]
               required: [ship_no, classes_type, prob_text, site_id]
       required: [platform, account_id, payload]
     output_schema:

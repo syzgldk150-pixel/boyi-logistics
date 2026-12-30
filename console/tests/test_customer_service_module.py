@@ -790,6 +790,38 @@ class CustomerServiceModuleTests(unittest.TestCase):
         self.assertFalse(response["ok"])
         self.assertEqual("BROWSER_REQUEST_UUID_REQUIRED", response["error_code"])
 
+    def test_yunda_image_receipt_binds_operator_account_platform_and_waybill(self):
+        app = self._build_app()
+        app._session_secret = "synthetic-only"
+        account = {"account_id": "yunda-a", "system": "yunda"}
+        image = {"platform": "yunda", "file_name": "box.png", "old_name": "box.png",
+                 "new_name": "saved.png", "file_path": "/synthetic/saved.png"}
+        calls = []
+
+        def request(method, endpoint, *, payload, **kwargs):
+            calls.append(payload["params"]["payload"])
+            return {"ok": True, "data": {"ok": True, "verified": True, "external_id": "synthetic"}}
+
+        app._agent_request = request
+        for actor, target, bill, ok in [
+            ("10", account, "123456789", False),
+            ("9", {**account, "system": "ronghui"}, "123456789", False),
+            ("9", {**account, "account_id": "yunda-b"}, "123456789", False),
+            ("9", account, "987654321", False), ("9", account, "123456789", True),
+        ]:
+            proof = app._publish_image_receipt({"_console_principal": {"actor_id": actor}}, target, bill, image)
+            body = {"account_id": "yunda-a", "platform": "yunda", "payload": {
+                "ship_no": "123456789", "site_id": ["12"], "classes_type": "501",
+                "prob_text": "合成外箱", "attachments": [{**image, "receipt": proof}]}}
+            handler = _Handler(json.dumps(body).encode(), {"Content-Type": "application/json",
+                                                          "X-Browser-Request-UUID": BROWSER_REQUEST_UUID})
+            app._handle_customer_service_problem_agent_action(handler, "publish")
+            if not ok:
+                self.assertEqual("ATTACHMENT_REJECTED", app.sent_payload.get("error_code"))
+                self.assertFalse(calls)
+        self.assertEqual(1, len(calls))
+        self.assertEqual([{**image, "file_size_kb": 0}], calls[0]["attachments"])
+
     def test_problem_publish_uses_direct_operation_and_closed_payload(self):
         app = self._build_app()
         calls = []

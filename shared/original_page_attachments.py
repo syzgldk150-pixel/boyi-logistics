@@ -34,6 +34,7 @@ LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("ronghui", "appeal"): (20, 100 * MB),            # 申诉登记
     ("ronghui", "complaint_form"): (60, 30 * MB),     # 投诉登记：按附件科目上传，单次最多 5 个、单个 200MB（经公网 30MB）
     ("ronghui", "complaint_image"): (1, 30 * MB),     # 投诉方 提交申诉/提交材料：每格一张（/file/upload?sysFileUploadId=IMG）
+    ("yunda", "problem_publish"): (6, 5 * MB),        # 原站问题件发布页的附件区
     ("yunda", "problem_reply"): (3, 5 * MB),          # 问题件 query/reply.html
     ("yunda", "transfer"): (1, 2 * MB),               # 调拨件异常登记：每格一张 jpg/png/jpeg（uploadAbnormalImage）
     ("yunda", "cssp_reply"): (3, 1 * MB),
@@ -76,8 +77,10 @@ def check_upload(platform: str, purpose: str, file_name: str, size: int) -> None
         raise AttachmentError(f"单个文件最大{limit[1] // MB}Mb")
     if size > TRANSPORT_MAX:
         raise AttachmentError(f"博益目前只能传 {TRANSPORT_MAX // MB}MB 以内的附件，更大的请在原系统上传。")
-    if platform == "ronghui" and purpose == "problem_publish":
+    if purpose == "problem_publish":
         problem_image_type(file_name)
+        if platform == "yunda" and not _YUNDA_NAME.fullmatch(file_name):
+            raise AttachmentError("韵达图片文件名只能使用中文、字母、数字、点、连字符和下划线。")
     elif platform == "yunda" and purpose in STAGED_PURPOSES:
         if purpose.startswith("arbitration_") and len(file_name) > 64:
             raise AttachmentError("文件名称不能超过64个字符！")
@@ -181,6 +184,16 @@ def attachments(value: Any, platform: str, purpose: str) -> list[dict[str, Any]]
         if platform == "yunda" and bool(STAGED_PATH.match(path)) != (purpose in STAGED_PURPOSES):
             raise AttachmentError("附件用途不符，请重新上传。")
         name = _text(raw.get("file_name") or raw.get("old_name"))
+        if (platform, purpose) == ("yunda", "problem_publish"):
+            old = _text(raw.get("old_name"))
+            new = _text(raw.get("new_name"))
+            if (not name or name != old or not _YUNDA_NAME.fullmatch(old) or not _YUNDA_NAME.fullmatch(new)
+                    or problem_image_type(old) != problem_image_type(new)
+                    or len(path) > 1000 or not re.fullmatch(r"/?[a-zA-Z0-9_一-龥./-]+", path)
+                    or "//" in path or any(p in {".", ".."} for p in path.split("/"))
+                    or path.rsplit("/", 1)[-1] != new or path in paths):
+                raise AttachmentError("韵达图片回执无效或重复，请核对附件。")
+            paths.add(path)
         if (platform, purpose) == ("ronghui", "problem_publish"):
             mime = problem_image_type(_text(raw.get("file_name")))
             ext = _text(raw.get("file_ext")).lower().lstrip(".")

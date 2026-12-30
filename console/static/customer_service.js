@@ -1239,6 +1239,10 @@
     }
 
     function resetPublishDraft() {
+      const yunda = publishForm.platform.value === "yunda";
+      for (const input of [publishForm.owner_problem_type, publishForm.notice_site]) input.closest("label").hidden = yunda;
+      publishForm.notice_site_code.placeholder = yunda ? "最多 3 个，逗号分隔" : "";
+      publishForm.problem_type.placeholder = yunda ? "原站类型编码" : "";
       publishDraft = { target: publishTarget(), images: publishImages.reset(), busy: false, requestUuid: "" };
       updatePublishControls();
     }
@@ -1284,7 +1288,7 @@
               ship_no: form.bill_code.value.trim(),
               classes_type: form.problem_type.value.trim(),
               prob_text: form.problem_cause.value.trim(),
-              site_id: form.notice_site_code.value.trim() ? [form.notice_site_code.value.trim()] : [],
+              site_id: form.notice_site_code.value.trim().split(/[，、,\s]+/).filter(Boolean),
             }
           : {
               bill_code: form.bill_code.value.trim(),
@@ -1299,17 +1303,27 @@
       const message = publishImages.message;
       draft.busy = true;
       try {
+        if (platform === "yunda") {
+          if (!/^(?:\d{9}|\d{12})$/.test(payload.ship_no) || !/^[1-9]\d{0,8}$/.test(payload.classes_type)
+              || !payload.prob_text || payload.prob_text.length > 500
+              || !payload.site_id.length || payload.site_id.length > 3 || new Set(payload.site_id).size !== payload.site_id.length
+              || payload.site_id.some(site => !/^[1-9]\d{0,11}$/.test(site))) {
+            throw new Error("请填写韵达单号、类型编码、1 至 3 个通知网点编码及不超过 500 字的内容。");
+          }
+          if (["570", "572"].includes(payload.classes_type)) throw new Error("此类还需专用字段，请到原站核对。");
+        }
         if (images.length) {
-          if (!accountId || Object.values(payload).some(value => !value)) {
+          if (!accountId || Object.values(payload).some(value => !value || (Array.isArray(value) && !value.length))) {
             throw new Error("请填写完整的问题件信息，再发布图片。");
           }
           if (images.some(item => item.invalid)) throw new Error("有图片无法预览，请移除后重新选择。");
-          const question = `确认将运单 ${payload.bill_code} 的问题件和 ${images.length} 张图片发布到融辉？`;
+          const code = payload.bill_code || payload.ship_no;
+          const question = `确认将运单 ${code} 的问题件和 ${images.length} 张图片发布到${platform === "yunda" ? "韵达" : "融辉"}？`;
           if (!await window.boyiAsk(question, { ok: "确认发布" }) || !current()) return;
           updatePublishControls();
           message.dataset.tone = "busy";
-          const context = { platform, accountId, purpose: "problem_publish", item: { waybill_no: payload.bill_code } };
-          // 保留已成功上传的完整回执，失败后只补传剩余图片。
+          const context = { platform, accountId, purpose: "problem_publish", item: { waybill_no: code } };
+          // 只有明确被拒绝的图片可以重新上传，结果不明时锁定本次草稿。
           for (const [index, item] of images.entries()) {
             if (item.attachment) continue;
             message.textContent = `正在上传图片 ${index + 1}/${images.length}…`;
@@ -1318,8 +1332,13 @@
               if (attachment.platform !== platform || !attachment.file_path || !attachment.receipt) throw new Error("未收到有效的图片上传回执。");
               item.attachment = attachment;
             } catch (error) {
-              const reason = error instanceof TypeError ? "请检查网络后重试。" : error.message;
-              throw new Error(`${item.file.name} 上传失败，问题件未发布。${reason}`);
+              if (item.uuid) {
+                draft.requestUuid = item.uuid;
+                const unknown = new Error("图片上传结果不明");
+                unknown.detail = `${item.file.name} 上传结果不明，问题件未发布。请勿重复上传。`;
+                throw unknown;
+              }
+              throw new Error(`${item.file.name} 上传失败，问题件未发布。${error.message}`);
             }
             if (!current()) return;
           }

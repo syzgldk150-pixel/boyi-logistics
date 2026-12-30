@@ -391,6 +391,14 @@ class GovernedTmsAdapterTests(unittest.TestCase):
         failure = adapter.validate_clock_in_response(not_explicit, params)
         self.assertEqual(failure["error_code"], "POSTCONDITION_UNVERIFIED")
 
+    def test_yunda_publish_requires_separate_readback_and_exact_image_count(self):
+        params = {"platform": "yunda", "payload": {"attachments": [{"platform": "yunda"}]}}
+        for verified, count in [(False, 1), (True, 0), (True, True), (True, None)]:
+            response = {"ok": True, "data": {"ok": True, "external_id": "new", "verified": verified,
+                                             "result": {"success": True, "verified_images": count}}}
+            self.assertEqual("WRITE_OUTCOME_UNKNOWN",
+                             adapter.validate_customer_write_response("publish", response, params)["error_code"])
+
     def test_customer_write_conditions_are_action_specific_and_fail_closed(self):
         cases = {
             "mark_read": (
@@ -404,7 +412,7 @@ class GovernedTmsAdapterTests(unittest.TestCase):
             ),
             "publish": (
                 "third_party_problem_publish_confirmed",
-                {"external_id": "problem-new", "result": {"success": True}},
+                {"external_id": "problem-new", "result": {"success": True, "verified_images": 0}, "verified": True},
             ),
             "upload_attachment": (
                 # 2026-11-27: the platform's answer turned into the attachment the pages save.

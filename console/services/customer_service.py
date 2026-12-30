@@ -44,7 +44,8 @@ class CustomerServiceMixin:
             raise AttachmentError("图片上传缺少操作人或运单信息，请刷新后重试。")
         fields = [actor_id, account["account_id"], waybill, _attachment_descriptors([image])]
         body = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
-        return hmac.digest(self._session_secret.encode(), b"ronghui:problem_publish:v1\0" + body, "sha256").hex()
+        purpose = b"yunda:problem_publish:v1\0" if account.get("system") == "yunda" else b"ronghui:problem_publish:v1\0"
+        return hmac.digest(self._session_secret.encode(), purpose + body, "sha256").hex()
 
     @staticmethod
     def _customer_service_login_account(account: dict[str, Any]) -> str:
@@ -381,8 +382,8 @@ class CustomerServiceMixin:
                         "problem_cause",
                     )
                 }
-                if payload.get("attachments"):
-                    arguments["payload"]["attachments"] = _attachment_descriptors(payload["attachments"])
+            if payload.get("attachments"):
+                arguments["payload"]["attachments"] = _attachment_descriptors(payload["attachments"])
         return arguments
 
     @staticmethod
@@ -529,7 +530,7 @@ class CustomerServiceMixin:
                     },
                 )
                 return
-            if action in {"publish", "reply"} and account.get("system") == "ronghui":
+            if action == "publish" or (action == "reply" and account.get("system") == "ronghui"):
                 payload = body.get("payload") or {}
                 try:
                     if not isinstance(payload, dict):
@@ -538,8 +539,10 @@ class CustomerServiceMixin:
                         if payload.get("attachments"):
                             raise AttachmentError("融辉收到的问题件不支持回复图片，请在发布问题件时添加。")
                     else:
-                        for image in attachments(payload.get("attachments"), "ronghui", "problem_publish"):
-                            proof = self._publish_image_receipt(trusted_context, account, payload.get("bill_code"), image)
+                        platform = account["system"]
+                        waybill = payload.get("ship_no" if platform == "yunda" else "bill_code")
+                        for image in attachments(payload.get("attachments"), platform, "problem_publish"):
+                            proof = self._publish_image_receipt(trusted_context, account, waybill, image)
                             if not hmac.compare_digest(proof.encode(), str(image.get("receipt") or "").encode()):
                                 raise AttachmentError("图片与本次发布的账号或运单不匹配，请移除后重新上传。")
                 except AttachmentError as exc:
@@ -933,7 +936,7 @@ class CustomerServiceMixin:
             return
         # The original page's checks for this kind of attachment (shared/original_page_attachments.py).
         purpose = str(form.getvalue("purpose") or "").strip()
-        publish_image = account.get("system") == "ronghui" and purpose == "problem_publish"
+        publish_image = account.get("system") in {"ronghui", "yunda"} and purpose == "problem_publish"
         if purpose:
             try:
                 system = str(account.get("system") or "").strip().lower()
@@ -983,7 +986,7 @@ class CustomerServiceMixin:
             target.unlink(missing_ok=True)
             if publish_image:
                 try:
-                    image, = attachments([data.get("attachment")], "ronghui", purpose)
+                    image, = attachments([data.get("attachment")], account["system"], purpose)
                     image["receipt"] = self._publish_image_receipt(trusted_context, account, body["item"].get("waybill_no"), image)
                     data = {"attachment": image}
                 except AttachmentError as exc:

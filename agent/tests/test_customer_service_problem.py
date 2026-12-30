@@ -437,7 +437,8 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
                 return {"total": 0, "rows": [], "footer": []}
 
         class Session:
-            def post(self, url, data=None, headers=None, timeout=None):
+            def post(self, url, data=None, headers=None, timeout=None, allow_redirects=True):
+                captured["allow_redirects"] = allow_redirects
                 captured["data"] = dict(data or {})
                 return Response()
 
@@ -459,6 +460,7 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
             label="查询列表",
         )
 
+        self.assertFalse(captured["allow_redirects"])
         self.assertNotIn("time", captured["data"])
         self.assertNotIn("issuer_site", captured["data"])
         self.assertEqual("0", captured["data"]["is_replay"])

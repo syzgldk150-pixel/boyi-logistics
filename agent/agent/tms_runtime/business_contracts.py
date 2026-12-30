@@ -535,9 +535,8 @@ def validate_customer_write_response(
         return response
     payload = _business_payload(response)
     source_result = payload.get("result")
-    # Replies are confirmed by reading the problem back after saving (verified), not by the save
-    # response alone: 韵达's reply endpoint answers with ``info`` rather than ``success``.
-    if action in {"reply", "process"}:
+    # Replies and Yunda publications require the adapter's independent readback.
+    if action in {"reply", "process"} or (action == "publish" and params.get("platform") == "yunda"):
         confirmed = payload.get("verified") is True
     elif action == "upload_attachment":
         # The platform's answer turned into the attachment the pages save (shared/original_page_attachments.py).
@@ -546,6 +545,8 @@ def validate_customer_write_response(
     else:
         confirmed = _source_confirmed(source_result)
     if not confirmed:
+        if action == "publish" and params.get("platform") == "yunda":
+            return _write_failure("韵达登记未通过原站核对，勿重复发布。", "WRITE_OUTCOME_UNKNOWN")
         return _write_failure(f"customer-service {action} source response did not confirm success")
 
     conditions = {
@@ -580,8 +581,10 @@ def validate_customer_write_response(
             return _write_failure("customer-service publish returned no external ID")
         images = (params.get("payload") or {}).get("attachments")
         if images:
-            if payload.get("verified") is not True or source_result.get("verified_images") != len(images):
-                return _write_failure("融辉未确认问题件及全部图片，请在原平台核对，勿重复发布。", "WRITE_OUTCOME_UNKNOWN")
+            if (payload.get("verified") is not True or not isinstance(source_result, dict)
+                    or type(source_result.get("verified_images")) is not int
+                    or source_result.get("verified_images") != len(images)):
+                return _write_failure("未确认问题件及全部图片，请在原平台核对，勿重复发布。", "WRITE_OUTCOME_UNKNOWN")
             details["verified_images"] = len(images)
         details["external_id"] = external_id
     else:

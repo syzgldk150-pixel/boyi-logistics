@@ -8,7 +8,7 @@
   const MB = 1024 * 1024;
   // (platform:purpose) -> [most files, largest file]; mirrors shared/original_page_attachments.LIMITS.
   const LIMITS = {
-    'ronghui:problem_publish': [4, 30 * MB],
+    'ronghui:problem_publish': [4, 30 * MB], 'yunda:problem_publish': [6, 5 * MB],
     'ronghui:work_order': [9, 200 * MB], 'ronghui:complaint_reply': [10, 20 * MB], 'ronghui:appeal': [20, 100 * MB],
     'ronghui:complaint_image': [1, 30 * MB], 'ronghui:complaint_form': [5, 30 * MB], 'yunda:problem_reply': [3, 5 * MB], 'yunda:transfer': [1, 2 * MB], 'yunda:cssp_reply': [3, 1 * MB], 'yunda:arbitration_image': [8, 10 * MB], 'yunda:arbitration_video': [3, 30 * MB], 'yunda:arbitration_audio': [2, 10 * MB]
   };
@@ -42,7 +42,7 @@
     });
   }
 
-  // 确认后才上传的图片将请求编号留在草稿里。网络中断时，同一文件再次提交可核对原请求。
+  // 请求结果不明时保留请求编号，发布草稿停在核对状态。
   async function upload(file, context, attempt = {}) {
     const body = new FormData();
     body.append('platform', context.platform);
@@ -56,7 +56,8 @@
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.ok === false || !data.attachment) {
-      if (data.ok === false && data.error_code !== 'WRITE_OUTCOME_UNKNOWN') delete attempt.uuid;
+      if (data.ok === false && response.status >= 400 && response.status < 500 &&
+          data.error_code !== 'WRITE_OUTCOME_UNKNOWN') delete attempt.uuid;
       throw new Error(data.message || `上传失败（${response.status}）`);
     }
     return data.attachment;
@@ -122,14 +123,12 @@
 
   // 问题件录入只在确认发布后上传，预览使用本机文件。换账号、平台或单号后不复用旧图。
   function bindProblemPublish(form) {
-    const [most, largest] = LIMITS['ronghui:problem_publish'];
-    const maxMB = largest / MB;
+    let most = 0, largest = 0, maxMB = 0;
     const box = form.querySelector('.publish-images');
     const pick = box.querySelector('.publish-image-pick');
     const input = box.querySelector('input[type=file]');
     const list = box.querySelector('.attach-list');
     const message = form.querySelector('[data-cs-publish-message]');
-    box.querySelector('.attach-note').textContent = `可拖放或粘贴，最多 ${most} 张，每张 ≤ ${maxMB}\u00a0MB`;
     let images = [];
 
     function draw() {
@@ -165,7 +164,7 @@
     function add(files) {
       if (box.hidden || input.matches(':disabled') || !files.length) return;
       if (!form.account_id.value || !form.bill_code.value.trim()) {
-        message.textContent = '请先选择融辉账号并填写单号。';
+        message.textContent = '请先选择业务账号并填写单号。';
         return;
       }
       if (images.length + files.length > most) { message.textContent = `最多上传 ${most} 张图片。`; return; }
@@ -178,6 +177,10 @@
         }
         if (!file.size || file.size > largest) { message.textContent = `图片不能为空，每张不超过 ${maxMB} MB。`; return; }
         // 连续粘贴的截图通常都叫 image.png，按选择顺序区分。
+        if (form.platform.value === 'yunda' && !YUNDA_NAME.test(file.name)) {
+          message.textContent = '韵达图片文件名只能使用中文、字母、数字、点、连字符和下划线。';
+          return;
+        }
         let name = file.name;
         for (let i = 2; names.has(name); i++) name = file.name.replace(/\.[^.]+$/, `-${i}$&`);
         names.add(name);
@@ -206,11 +209,15 @@
     function reset() {
       images = [];
       input.value = '';
-      box.hidden = form.platform.value !== 'ronghui';
+      const limits = LIMITS[form.platform.value + ':problem_publish'];
+      [most, largest] = limits || [0, 0];
+      maxMB = largest / MB;
+      box.hidden = !limits;
+      box.querySelector('.attach-note').textContent = `可拖放或粘贴，最多 ${most} 张，每张 ≤ ${maxMB} MB`;
       draw();
       return images;
     }
-    return { reset, message };
+    return { reset, message, add };
   }
 
   window.OriginalPageAttachments = { render, bindProblemPublish, upload, LIMITS };
