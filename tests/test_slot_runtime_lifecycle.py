@@ -55,7 +55,21 @@ def _release_lock():
         yield lock
 
 
-def _prepare(stage, sha, *, scope="shared", operation="publish", error=None, interpreter=None, lock=None):
+_SAME = ("same", 0, 0, 0)
+
+
+def _report(agent, console, combined):
+    return [
+        f"slot_dependency_diff=locked from=current to=candidate scope={scope} "
+        f"lock={state} added={added} removed={removed} version_changed={changed}"
+        for scope, (state, added, removed, changed) in (
+            ("agent", agent), ("console", console), ("combined", combined)
+        )
+    ]
+
+
+def _prepare(stage, sha, *, scope="shared", operation="publish", error=None, interpreter=None, lock=None,
+             report=None):
     home = host.HOME
     with _release_lock() if lock is None else nullcontext(lock) as held:
         result = subprocess.run(
@@ -65,6 +79,10 @@ def _prepare(stage, sha, *, scope="shared", operation="publish", error=None, int
             env={"PYTHONPATH": f"{REPO}:{REPO}/agent", "PATH": "/usr/bin:/bin",
                  "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1", "PIP_CONFIG_FILE": os.devnull},
         )
+    if report is not None:
+        lines = [line for line in result.stderr.splitlines() if line.startswith("slot_dependency_diff=")]
+        assert lines == report
+        assert "slot_dependency_diff=" not in result.stdout
     if error:
         assert result.returncode == 2 and result.stdout.strip() == error
         return
@@ -135,7 +153,7 @@ def _bootstrap(home, monkeypatch, *, payload=None):
     builder.install(old, dict(python=str(PYTHONS[0])), pins)
     before = _snapshot(old)
     _prepare(stage, A, operation="prepare", error="invalid_management_environment", interpreter=PYTHONS[0])
-    assert _prepare(stage, A, operation="prepare") == old
+    assert _prepare(stage, A, operation="prepare", report=[]) == old
     assert not host.ROOT.exists() and before == _snapshot(old)
     provision.prepare(_platform(stage, A, old))
     (stage / "_infrastructure/control").rename(host.ROOT)
@@ -157,7 +175,8 @@ def test_installed_bridge_rebuild_rollback_and_retirement(tmp_path, monkeypatch)
     _prepare(stage, A, error="release_tree_conflict")
     _prepare(stage, B, scope="agent", error="runtime_requires_shared")
     assert list(old.parent.iterdir()) == [old] and _snapshot(old) == before
-    selected = _prepare(stage, B)
+    addition = ("changed", 1, 0, 0)
+    selected = _prepare(stage, B, report=_report(addition, _SAME, addition))
     assert selected != old and runtime.V2_NAME.fullmatch(selected.name)[1] == approved.digest
     assert (selected / "bin/python").resolve(strict=True) == PYTHONS[-1]
     sealed = _snapshot(selected)
@@ -173,7 +192,7 @@ def test_installed_bridge_rebuild_rollback_and_retirement(tmp_path, monkeypatch)
     # are removed. The independent site and legacy launcher are still on A.
     approved.folder.rename(tmp_path / "offline")
     (stage / "agent/feishu/module.py").write_text("VER = 2\n")
-    assert _prepare(stage, C, scope="agent") == selected
+    assert _prepare(stage, C, scope="agent", report=_report(_SAME, _SAME, _SAME)) == selected
     split = _advance(second, C, ("agent",))
     updating = _platform(stage, C, selected)
     updating.prepare(second, split, ("agent",))
@@ -203,6 +222,9 @@ def test_installed_bridge_rebuild_rollback_and_retirement(tmp_path, monkeypatch)
     assert _snapshot(old) == before and _snapshot(selected) == sealed
     assert [(p.lstat().st_ino, p.readlink()) for p in links] == link_ids
     assert (host.RELEASES / A / "release.json").read_bytes() == original_meta
+    _check_candidate_against_split(stage, old, selected)
+    assert retirement._guard(manager) == (split, second)
+    assert _snapshot(old) == before and _snapshot(selected) == sealed
     (selected / runtime.READY).unlink()
     failed = _platform()
     with pytest.raises(ReleaseBlocked):
@@ -249,3 +271,30 @@ def test_healthy_slot_cannot_authorize_a_different_management_interpreter(tmp_pa
                                 cwd="/", timeout=20, capture_output=True)
         assert (result.returncode == 0) is ok
     assert _snapshot(tmp_path) == before
+
+
+def _check_candidate_against_split(stage, old, selected):
+    # A is still the original site. The live C/B pair uses A+X, not the original locks.
+    candidate = stage.with_name("release-next")
+    shutil.copytree(stage, candidate, ignore=shutil.ignore_patterns("_infrastructure"))
+    lock = candidate / "agent/requirements.lock"
+    sha = "d" * 40
+    lock.write_text("agent==2\nextra==1\n")
+    version = ("changed", 0, 0, 1)
+    before = _snapshot(old.parent)
+    _prepare(candidate, sha, error="agent_dependencies_not_additive", report=_report(version, _SAME, version))
+    assert before == _snapshot(old.parent)
+
+    # Returning to the exact original lock is read-only even though X disappears.
+    lock.write_text("agent==1\n")
+    (candidate / runtime.POLICY).write_bytes(_encoded(dict(protocol=1)))
+    removal = ("changed", 0, 1, 0)
+    assert _prepare(candidate, sha, report=_report(removal, _SAME, removal)) == old
+    assert before == _snapshot(old.parent)
+
+    # A+Y remains strictly additive relative to A. Losing X is visible, not a new veto.
+    lock.write_text("agent==1\nreplacement==1\n")
+    _artifacts(host.HOME, candidate, PYTHONS[-1])
+    swap = ("changed", 1, 1, 0)
+    new = _prepare(candidate, sha, report=_report(swap, _SAME, swap))
+    assert new not in (old, selected) and (new / runtime.READY).is_file()

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from scripts.verify_locked_environment import read_lock
+from scripts.verify_locked_environment import dependency_diff, read_lock
 from shared.release_slot import ReleaseBlocked
 from . import receipt_runtime, runtime_identity as runtime, sqlite_runtime
 from .coordinator import identities, read_json, require_release_lock
@@ -40,7 +40,13 @@ def verify_management(home, stage):
     return original
 
 
-def verify_controllers(home, stage, operation, scope, requested):
+def _lock_bytes(home, trees, expected):
+    files = {path: runtime._file(trees[Path(path).parts[0]] / path, home=home) for path in runtime.LOCKS}
+    _require({path: runtime._hash(data) for path, data in files.items()} == expected, "runtime_changed")
+    return files
+
+
+def verify_controllers(home, stage, operation, scope, requested, candidate_locks):
     control = home / ".boyi-deploy/v3"
     if operation == "prepare":
         _require(scope == "shared" and requested is None and not os.path.lexists(control), "runtime_upgrade_required")
@@ -62,7 +68,7 @@ def verify_controllers(home, stage, operation, scope, requested):
         _require(record["old"] == active, "registry_changed")
         _require(prior is not None or all(target.epoch == 1 for target in current.values()), "registry_changed")
     checker = Host(None, None, None)
-    checker.select_runtime(current)
+    active_facts = checker.select_runtime(current)
     checker.verify_rollback_environment(current)
     incumbent = checker.python.parent.parent
     match = runtime.V2_NAME.fullmatch(incumbent.name)
@@ -76,6 +82,13 @@ def verify_controllers(home, stage, operation, scope, requested):
         trees.append(home / "releases" / previous["agent"].sha)
     if requested or match:
         runtime.require_readers(home, trees)
+    # Use the actual current pair, even after checking the previous controller.
+    # stdout is reserved for the environment name consumed by publish.sh.
+    live_trees = {name: home / "releases" / target.sha for name, target in current.items()}
+    live = _lock_bytes(home, live_trees, dict(active_facts.locks))
+    candidate = _lock_bytes(home, dict.fromkeys(current, stage), candidate_locks)
+    for line in dependency_diff(live, candidate, preview=False):
+        print(line, file=sys.stderr)
     if scope != "shared":
         return incumbent
 
@@ -196,7 +209,7 @@ def prepare_runtime(stage, *, sha, scope, operation, home=runtime.HOME, isolatio
     locks = runtime.lock_digests(stage, stage, home=home)
     digest = runtime.policy(stage, home=home, legacy=False)
     original = verify_management(home, stage)
-    incumbent = verify_controllers(home, stage, operation, scope, digest)
+    incumbent = verify_controllers(home, stage, operation, scope, digest, locks)
     baseline = runtime.lock_digests(home, home, home=home)
     same_locks = locks == baseline
     _require(same_locks or operation == "publish", "initial_lock_mismatch")

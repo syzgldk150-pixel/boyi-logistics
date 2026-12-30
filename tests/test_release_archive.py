@@ -2,8 +2,10 @@
 import asyncio
 import hashlib
 import io
+import json
 import logging
 import subprocess
+import sys
 import tarfile
 
 import pytest
@@ -72,20 +74,24 @@ def test_scope_uses_each_active_tree_without_modifying_payload_or_workspace(tmp_
     finance = "agent/docs/finance_module.md"
     old_note = "agent/docs/old.md"
     new_note = "agent/docs/new.md"
-    agent = change({finance: "active", old_note: "removed", "agent/main.py": "service",
+    agent = change({"agent/requirements.lock": "base==1\n", "console/requirements.lock": "app==1\n",
+                    finance: "active", old_note: "removed", "agent/main.py": "service",
                     "agent/prompts/system.md": "rules", "shared/api.py": "contract",
                     "console/app.py": "app", "console/README.md": "inactive"})
     console = change({finance: "inactive", "console/README.md": "live"})
     candidate = change({finance: "updated", old_note: None, new_note: "added",
                         "console/README.md": "changed", "console/app.py": "search"})
-    members = {"agent": ["main.py", "docs/new.md", "docs/finance_module.md", "prompts/system.md"],
-               "console": ["app.py", "README.md"], "shared": ["api.py"]}
+    members = {"agent": ["main.py", "docs/new.md", "docs/finance_module.md", "prompts/system.md", "requirements.lock"],
+               "console": ["app.py", "README.md", "requirements.lock"], "shared": ["api.py"]}
     names = [f"{s}/{p}" for s, paths in members.items() for p in paths]
     full = archive.git_hashes(tmp_path, candidate, names)
     original = full.copy()
     (tmp_path / "agent/main.py").write_text("uncommitted")
-    observed = archive.comparison_files(tmp_path, candidate, agent, console, {"members": members})
-    assert observed == archive.comparison_files(tmp_path, candidate, agent, console, {"files": full})
+    preview = archive.comparison_files(tmp_path, candidate, agent, console, {"members": members})
+    observed = preview["files"]
+    assert observed == archive.comparison_files(tmp_path, candidate, agent, console, {"files": full})["files"]
+    assert len(preview["dependency_diff"]) == 3
+    assert all(line.endswith("lock=same added=0 removed=0 version_changed=0") for line in preview["dependency_diff"])
     assert full == original and old_note not in full and new_note in full
     assert new_note not in observed
     for name, text in ((finance, "active"), (old_note, "removed"), ("console/README.md", "live"),
@@ -139,3 +145,82 @@ def test_phase_query_counts_follow_worker_and_do_not_log_arguments(monkeypatch, 
     asyncio.run(run())
     assert "release_phase=startup status=ok" in caplog.text
     assert "sensitive argument" not in caplog.text
+
+
+def test_check_only_reports_split_live_locks_without_staging_or_changing_fingerprints(tmp_path):
+    def revision(agent, console):
+        for service, data in (("agent", agent), ("console", console)):
+            directory = tmp_path / service
+            directory.mkdir(exist_ok=True)
+            (directory / "requirements.lock").write_bytes(data)
+        subprocess.run(["git", "add", "--", "agent", "console"], cwd=tmp_path, check=True, timeout=10)
+        return subprocess.check_output(["git", "write-tree"], cwd=tmp_path, timeout=10, text=True).strip()
+
+    def compare(sha, payload):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", archive.__file__, "compare", tmp_path, sha, agent, console],
+            input=json.dumps(payload), capture_output=True, text=True, timeout=20, cwd=tmp_path,
+        )
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, timeout=10)
+    # Each active SHA has an unusable sibling. Neither the other tree nor the worktree is evidence.
+    agent = revision(b"base==1\nlive_only==1\nshared==1\nmove==1\n", b"wrong sibling")
+    console = revision(b"wrong sibling", b"SHARED==1\nother==2\n")
+    a = b"\xef\xbb\xbfBase==1\r\ncandidate.only==1\r\nshared==2\r\n"
+    c = b"shared==2\nother==2\nmove==1\n"
+    candidate = revision(a, c)
+    members = {"agent": ["requirements.lock"], "console": ["requirements.lock"], "shared": []}
+    paths = ["agent/requirements.lock", "console/requirements.lock"]
+    files = archive.git_hashes(tmp_path, candidate, paths)
+    (tmp_path / paths[0]).write_text("private-local-data")
+    result = compare(candidate, {"members": members})
+    assert result.returncode == 0 and result.stderr == ""
+    observed = json.loads(result.stdout)
+    assert observed["files"] == files
+    assert observed["dependency_diff"] == [
+        "slot_dependency_diff=preview from=current to=candidate scope=agent lock=changed added=1 removed=2 version_changed=1",
+        "slot_dependency_diff=preview from=current to=candidate scope=console lock=changed added=1 removed=0 version_changed=1",
+        "slot_dependency_diff=preview from=current to=candidate scope=combined lock=changed added=1 removed=1 version_changed=1",
+    ]
+    assert (tmp_path / paths[0]).read_text() == "private-local-data"
+    assert not (tmp_path / archive.ARCHIVE).exists()
+    built = compare(candidate, {"files": files})
+    assert built.returncode == 0 and json.loads(built.stdout) == {"files": files, "dependency_diff": []}
+
+
+@pytest.mark.parametrize("fault", ["missing_active", "symlink", "omitted", "invalid_utf8", "duplicate",
+                                   "non_exact", "empty", "conflict", "unknown_revision"])
+def test_invalid_lock_comparison_fails_without_counts_or_private_text(tmp_path, fault):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, timeout=10, text=True).strip()
+
+    git("init", "-q")
+    for name in ("agent", "console"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "requirements.lock").write_text(f"{name}==1\n")
+    git("add", "--", "agent", "console")
+    active = git("write-tree")
+    path = tmp_path / "agent/requirements.lock"
+    members = {"agent": ["requirements.lock"], "console": ["requirements.lock"], "shared": []}
+    if fault == "unknown_revision":
+        active = "f" * 40
+    elif fault == "omitted":
+        members["agent"] = []
+    elif fault == "missing_active":
+        git("rm", "--cached", "--", "agent/requirements.lock")
+        active = git("write-tree")
+    elif fault == "symlink":
+        path.unlink()
+        path.symlink_to("../console/requirements.lock")
+    else:
+        path.write_bytes({
+            "invalid_utf8": b"\xff", "duplicate": b"private.Name==1\nPrivate_NAME==1\n",
+            "non_exact": b"private-data>=1\n", "empty": b"# private-data\n", "conflict": b"CONSOLE==2\n",
+        }[fault])
+    git("add", "--", "agent", "console")
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", archive.__file__, "compare", tmp_path, git("write-tree"), active, active],
+        input=json.dumps({"members": members}), text=True, timeout=20, capture_output=True,
+    )
+    assert result.returncode != 0 and result.stdout == ""
+    assert result.stderr == "slot_comparison=blocked reason=comparison_unverified\n"

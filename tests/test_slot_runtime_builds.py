@@ -362,7 +362,7 @@ def test_controller_history_must_be_complete_before_build(tmp_path, monkeypatch,
     monkeypatch.setattr(host, "RELEASES", releases)
     before = _snapshot(tmp_path)
     with pytest.raises((ValueError, ReleaseBlocked), match="runtime_upgrade_required|handover_unfinished|registry_changed"):
-        runtime_build.verify_controllers(tmp_path, stage, "publish", "shared", package.digest)
+        runtime_build.verify_controllers(tmp_path, stage, "publish", "shared", package.digest, package.manifest["locks"])
     assert before == _snapshot(tmp_path)
 
 
@@ -544,3 +544,65 @@ def test_runtime_failure_reports_only_fixed_codes(monkeypatch, capsys, error, re
     assert runtime_build.main(["publish", SHA, "shared", "read-only"]) == 1
     action.assert_called_once()
     assert capsys.readouterr() == ("", f"slot_runtime=blocked reason={reason}\n")
+
+
+@pytest.mark.parametrize(("fault", "reason"), [
+    ("spelling", "LOCK_NOT_ADDITIVE"), ("active_changed", "runtime_changed"),
+    ("stage_changed", "runtime_changed"), ("symlink", "runtime_unverified"),
+    ("missing", "runtime_unverified"), ("duplicate", "runtime_unverified"),
+    ("conflict", "runtime_lock_conflict"),
+])
+def test_current_diff_uses_only_verified_split_locks_and_preserves_original_gate(tmp_path, monkeypatch, capsys,
+                                                                              fault, reason):
+    from deploy.slots import runtime_build as builder
+    from deploy.slots.coordinator import atomic_json
+
+    stage, old, _ = _base(tmp_path)
+    control = _readers(tmp_path, stage)
+    (stage / runtime.POLICY).write_bytes(_encoded(dict(protocol=1)))
+    active = {name: dict(service=name, sha=letter * 40, slot="A", epoch=1)
+              for name, letter in (("agent", "a"), ("console", "b"))}
+    atomic_json(control / "current.json", active)
+    trees = [tmp_path / "releases" / target["sha"] for target in active.values()]
+    live = _locks(tmp_path, trees)  # Each tree contains only its own service's lock.
+    current = trees[1] / "console/requirements.lock"
+    proposed = stage / "agent/requirements.lock"
+    proposed.write_text("# reformatted\nAgent==1\n")
+    if fault == "active_changed":
+        current.write_text("private-data==2\n")
+    elif fault in ("missing", "symlink"):
+        current.unlink()
+        if fault == "symlink":
+            current.symlink_to(tmp_path / "console/requirements.lock")
+    elif fault == "duplicate":
+        proposed.write_text("private.name==1\nprivate_Name==1\n")
+    elif fault == "conflict":
+        proposed.write_text("agent==1\nCONSOLE==2\n")
+
+    def select_runtime(_slots):
+        if fault == "stage_changed":
+            proposed.write_text("private-data==2\n")
+        return SimpleNamespace(locks=tuple(live.items()))
+
+    checker = Mock(python=old / "bin/python", select_runtime=select_runtime)
+    choose = Mock(side_effect=AssertionError("unverified input reached runtime selection"))
+    monkeypatch.setattr(builder, "Host", lambda *_: checker)
+    monkeypatch.setattr(builder, "_choose", choose)
+    monkeypatch.setattr(builder, "require_release_lock", Mock())
+    monkeypatch.setattr(builder, "verify_management", Mock(return_value=old))
+    prepare = builder.prepare_runtime
+    monkeypatch.setattr(builder, "prepare_runtime", lambda _, **kw: prepare(stage, home=tmp_path, **kw))
+    before = _snapshot(old.parent)
+    assert builder.main(["publish", "c" * 40, "shared", "additive"]) == 1
+    output = capsys.readouterr()
+    lines = output.err.splitlines()
+    assert not output.out and lines.pop() == f"slot_runtime=blocked reason={reason}"
+    if fault == "spelling":
+        assert lines == [
+            f"slot_dependency_diff=locked from=current to=candidate scope={name} "
+            f"lock={status} added=0 removed=0 version_changed=0"
+            for name, status in (("agent", "changed"), ("console", "same"), ("combined", "changed"))
+        ]
+    else:
+        assert not lines
+    assert not choose.called and _snapshot(old.parent) == before

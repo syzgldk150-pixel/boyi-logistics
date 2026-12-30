@@ -51,6 +51,7 @@ V3.2 维护边界以 [../docs/low_maintenance_v32.md](../docs/low_maintenance_v3
 - 发布连接默认使用 Tailscale `boyce@100.107.181.3`；SSH 与 SCP 均以 `HostKeyAlias=123.57.106.70` 校验既有服务器身份，不连接旧公网 SSH。`deploy/publish_to_ecs.ps1 -CheckConnection` 只核验连接、身份和两个服务工作目录，不构包、上传或重启；正常发布也先执行同一预检。
 
 - 默认 `-Target auto` 按当前双槽指纹选择 Agent、Console 或 shared，两个服务均变更时整批交接。详见 [双槽流程](deploy/slots/README.md)。`-Target all` 仍是 shared 的兼容别名。
+- `-CheckOnly -Target auto` 预览[当前组合到候选的依赖差异](deploy/slots/README.md#候选依赖差异)。正式发布按当前两端各自的 SHA 在锁内复核，原站增补门禁和上次完整组合的回滚核验保持独立。
 - `-CheckOnly` 只读检查。缺少基础设施、业务未完成、消息交付不明、余量不足或版本不兼容时停止，禁止自动降级。首次接管和维护停服必须另有明确窗口，禁止跳过健康检查。独立接收器的旧版故障标记须通过[在线归档升级](../docs/v4_channels.md#接收故障归档)核实，禁止直接清位、改回执或重放。
 - 用户说“紧急发布”即授权本次放宽计划时间，预检和发布都加 `-EmergencyUserAuthorizedScheduledWindowOverride`，双槽计划保护缩到前后各一分钟。门禁、受保护写、备份、真实锁与回执检查保持不变，详见 [ECS 发布手册](deploy/publish_to_ecs.md#紧急发布)。普通发布仍走 `-Target auto`。
 - 生产控制台固定入口为 `https://boyi.homes`；Nginx 配置、ACME 启动配置和续期 reload 钩子统一维护在 `deploy/nginx/`，公网不得直接暴露 Console `8765` 端口。

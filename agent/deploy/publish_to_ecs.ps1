@@ -499,7 +499,20 @@ function Get-ComparisonFingerprints([hashtable]$Live, [string]$Commit, $Files = 
     $output = $candidate | ConvertTo-Json -Compress -Depth 5 |
         & wsl.exe -d Ubuntu --exec /usr/bin/python3 -I -B $linuxHelper compare $linuxRoot $Commit $Live.agent $Live.console
     if ($LASTEXITCODE -ne 0) { throw "Cannot verify the scope from the active and candidate Git commits." }
-    return Get-ReleaseFingerprints ($output | ConvertFrom-Json)
+    $comparison = $output | ConvertFrom-Json
+    $hashes = Get-ReleaseFingerprints $comparison.files
+    if ($null -eq $Files) {
+        $rows = @($comparison.dependency_diff)
+        $scopes = @("agent", "console", "combined")
+        if ($rows.Count -ne $scopes.Count) { throw "Incomplete dependency comparison." }
+        for ($i = 0; $i -lt $scopes.Count; $i++) {
+            $pattern = "\Aslot_dependency_diff=preview from=current to=candidate scope=$($scopes[$i]) " +
+                "lock=(same|changed) added=[0-9]+ removed=[0-9]+ version_changed=[0-9]+\z"
+            if ($rows[$i] -isnot [string] -or $rows[$i] -cnotmatch $pattern) { throw "Invalid dependency comparison." }
+        }
+        foreach ($line in $rows) { Write-Host $line }
+    }
+    return $hashes
 }
 
 function Load-State() {

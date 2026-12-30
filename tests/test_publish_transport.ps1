@@ -230,14 +230,23 @@ try {
             $json = $input | ConvertFrom-Json
             Assert-That ($null -ne $json.PSObject.Properties[$expectedKind]) "Wrong comparison source."
             $global:LASTEXITCODE = 0
-            $comparedFiles | ConvertTo-Json -Compress
+            $result = @{files=$comparedFiles; dependency_diff=@()}
+            if ($expectedKind -eq "members") { $result.dependency_diff = $preview }
+            $result | ConvertTo-Json -Compress
         }
+        $preview = @("agent", "console", "combined") | ForEach-Object {
+            "slot_dependency_diff=preview from=current to=candidate scope=$_ lock=same added=0 removed=0 version_changed=0"
+        }
+        $reported = [Collections.Generic.List[string]]::new()
+        function Write-Host([string]$Text) { $reported.Add($Text) }
         $live = Get-LiveRelease
         $target = "auto"
         $comparedFiles = $before.PSObject.Copy()
         $expectedKind = "members"
         $checked = Get-ComparisonFingerprints $live $revision
         Assert-That (@(Resolve-Targets $live.hashes $checked).Count -eq 0) "Manuals alone cannot select a service."
+        Assert-That (($reported -join "|") -ceq ($preview -join "|")) "Unchanged checks must display the lock preview."
+        $reported.Clear()
         $comparedFiles.'console/app.py' = "search"
         foreach ($expectedKind in @("members", "files")) {
             $files = if ($expectedKind -eq "files") { $before }
@@ -245,6 +254,21 @@ try {
             $selected = @(Resolve-Targets $live.hashes $checked)
             Assert-That ($selected.Count -eq 1 -and $selected[0] -eq "console") "Check and publish must select the same service."
         }
+        Assert-That ($reported.Count -eq 3) "Only the read-only check prints the preview."
+        $reported.Clear()
+        $expectedKind = "members"
+        $comparedFiles | Add-Member -MemberType NoteProperty -Name "console/requirements.lock" -Value "new"
+        $checked = Get-ComparisonFingerprints $live $revision
+        Assert-That ((Resolve-Targets $live.hashes $checked) -ceq "shared") "Lock changes must still select shared."
+        $target = "agent"
+        $blocked = $false
+        try { $null = Resolve-Targets $live.hashes $checked } catch { $blocked = $_.Exception.Message.Contains("shared") }
+        Assert-That $blocked "A lock change must still block an explicit single-service release."
+        $reported.Clear()
+        $preview[2] += " unexpected-text"
+        $blocked = $false
+        try { $null = Get-ComparisonFingerprints $live $revision } catch { $blocked = $_.Exception.Message.Contains("dependency comparison") }
+        Assert-That ($blocked -and $reported.Count -eq 0) "Invalid reports must not leak partial output."
         $raw[0] = 0
         $blocked = $false
         try { $null = Get-LiveRelease } catch { $blocked = $_.Exception.Message.Contains("registry changed") }

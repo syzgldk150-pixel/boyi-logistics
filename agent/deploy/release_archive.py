@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -60,12 +61,13 @@ def is_reference_document(name: str) -> bool:
     ))
 
 
-def git_hashes(repo: Path, commit: str, members=None, *, docs_for=None, payload=None) -> dict:
+def git_hashes(repo: Path, commit: str, members=None, *, docs_for=None, payload=None, locks=None) -> dict:
     """Read committed allowlisted bytes. Only an actual build writes staging files."""
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("invalid commit")
+    errors = subprocess.DEVNULL if payload is None else None
     tree = subprocess.check_output(
-        ["git", "ls-tree", "-rz", commit, "--", *SCOPES], cwd=repo, timeout=30,
+        ["git", "ls-tree", "-rz", commit, "--", *SCOPES], cwd=repo, timeout=30, stderr=errors,
     )
     blobs = {}
     for row in tree.rstrip(b"\0").split(b"\0"):
@@ -75,10 +77,12 @@ def git_hashes(repo: Path, commit: str, members=None, *, docs_for=None, payload=
             blobs[name.decode("utf-8")] = (mode, oid)
     if docs_for is not None:
         members = [name for name in blobs if name.startswith(docs_for + "/") and is_reference_document(name)]
+        if locks is not None:
+            members.append(f"{docs_for}/requirements.lock")
     files = {}
     # Read immutable Git objects, never a working file that can change after preflight.
     with subprocess.Popen(["git", "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as git:
+                          stdout=subprocess.PIPE, stderr=errors) as git:
         for name in members:
             if name.startswith("_manifests/"):
                 continue
@@ -89,9 +93,16 @@ def git_hashes(repo: Path, commit: str, members=None, *, docs_for=None, payload=
             git.stdin.write(oid + b"\n")
             git.stdin.flush()
             actual, kind, size = git.stdout.readline().split()
+            capture = locks is not None and name in ("agent/requirements.lock", "console/requirements.lock")
+            if capture and int(size) > 8 * 1024 * 1024:
+                raise ValueError("oversized lock")
             data = git.stdout.read(int(size))
             if actual != oid or kind != b"blob" or len(data) != int(size) or git.stdout.read(1) != b"\n":
                 raise ValueError("invalid Git object stream")
+            if capture:
+                locks[name] = data
+                if docs_for is not None:
+                    continue  # A live lock must never replace a candidate fingerprint.
             if payload is not None:
                 path = payload / name
                 path.parent.mkdir(exist_ok=True, parents=True)
@@ -109,15 +120,24 @@ def comparison_files(repo: Path, commit: str, agent: str, console: str, candidat
     # Existing immutable releases include manuals in their fingerprints. Compare the candidate
     # runtime with each active service's own manuals, using the same full fingerprint algorithm.
     # The comparison result must never be written into release.json or used to build a package.
-    if "members" in candidate:
+    live, proposed = {}, {}
+    preview = "members" in candidate
+    if preview:
         members = [f"{s}/{path}" for s in SCOPES for path in candidate["members"][s]]
-        files = git_hashes(repo, commit, members)
+        files = git_hashes(repo, commit, members, locks=proposed)
     else:
         files = candidate["files"]
     compared = {name: value for name, value in files.items() if not is_reference_document(name)}
     for service, revision in (("agent", agent), ("console", console)):
-        compared.update(git_hashes(repo, revision, docs_for=service))
-    return compared
+        compared.update(git_hashes(repo, revision, docs_for=service, locks=live if preview else None))
+    report = []
+    if preview:
+        # The local helper runs with -I. Load only its own verifier, never code from a compared revision.
+        verifier = Path(__file__).resolve().parents[1] / "scripts/verify_locked_environment.py"
+        if not verifier.is_file() or verifier.resolve(strict=True) != verifier:
+            raise ValueError("invalid local verifier")
+        report = runpy.run_path(str(verifier))["dependency_diff"](live, proposed, preview=True)
+    return {"files": compared, "dependency_diff": report}
 
 
 def build(repo: Path, work: Path, commit: str) -> dict:
@@ -171,7 +191,11 @@ if __name__ == "__main__":
     if sys.argv[1] == "build":
         print(json.dumps(build(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])))
     elif sys.argv[1] == "compare":
-        print(json.dumps(comparison_files(Path(sys.argv[2]), *sys.argv[3:6], json.load(sys.stdin))))
+        try:
+            result = comparison_files(Path(sys.argv[2]), *sys.argv[3:6], json.load(sys.stdin))
+        except (OSError, ValueError, KeyError, TypeError, ImportError, SyntaxError, subprocess.SubprocessError):
+            raise SystemExit("slot_comparison=blocked reason=comparison_unverified") from None
+        print(json.dumps(result))
     elif sys.argv[1] == "unpack":
         unpack(Path(sys.argv[2]), sys.argv[3])
     else:

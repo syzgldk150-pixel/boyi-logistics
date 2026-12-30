@@ -18,8 +18,12 @@ def _canonical_name(value: str) -> str:
 
 
 def read_lock(path: Path) -> dict[str, tuple[str, str]]:
+    return _parse_lock(path.read_bytes(), str(path))
+
+
+def _parse_lock(data: bytes, path: str) -> dict[str, tuple[str, str]]:
     locked: dict[str, tuple[str, str]] = {}
-    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+    for line_number, raw_line in enumerate(data.decode("utf-8-sig").splitlines(), 1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -34,6 +38,38 @@ def read_lock(path: Path) -> dict[str, tuple[str, str]]:
     if not locked:
         raise ValueError(f"{path}: lock file is empty")
     return locked
+
+
+def _lock_versions(files: dict[str, bytes]) -> dict[str, dict[str, str]]:
+    """A shared environment holds each canonical package once, at one exact version."""
+    versions = {}
+    combined = {}
+    for service in ("agent", "console"):
+        path = f"{service}/requirements.lock"
+        pins = _parse_lock(files[path], path)
+        versions[service] = {key: version for key, (_, version) in pins.items()}
+        for key, version in versions[service].items():
+            if combined.setdefault(key, version) != version:
+                raise ValueError("runtime_lock_conflict")
+    return {**versions, "combined": combined}
+
+
+def dependency_diff(current: dict[str, bytes], candidate: dict[str, bytes], *, preview: bool) -> list[str]:
+    """Report only counts. Neither a package difference nor byte equality authorizes a release."""
+    before, after = _lock_versions(current), _lock_versions(candidate)
+    phase = "preview" if preview else "locked"
+    lines = []
+    for scope, old in before.items():
+        new = after[scope]
+        path = f"{scope}/requirements.lock"
+        same = current == candidate if scope == "combined" else current[path] == candidate[path]
+        changed = sum(old[key] != new[key] for key in old.keys() & new.keys())
+        lines.append(
+            f"slot_dependency_diff={phase} from=current to=candidate scope={scope} "
+            f"lock={'same' if same else 'changed'} added={len(new.keys() - old.keys())} "
+            f"removed={len(old.keys() - new.keys())} version_changed={changed}"
+        )
+    return lines
 
 
 def check_deferred_imports(locked: dict[str, tuple[str, str]]) -> list[str]:
