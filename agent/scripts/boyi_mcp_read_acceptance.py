@@ -124,7 +124,8 @@ def assemble(evidence, *, catalogs=None):
     """Group only exact platform, account and full menu matches. Later failures supersede prior successes."""
     listings = _latest(evidence["lists"], listings=True)
     readings, exports, exact = (_latest(evidence[k]) for k in ("reads", "exports", "exact"))
-    remarks = {"denied": "原站未授权", "not_found": "原站页面 404", "error": "原站查询 500"}
+    remarks = {"denied": "原站未授权", "not_found": "原站页面 404", "error": "原站查询 500",
+               "claim": "有接单风险，已拦截"}
     flags = {(_account(r), r["path"]): remarks[r["reason"]] for r in evidence.get("conditions", [])}
     menus = evidence["menus"]
     _check(len(menus) == len(listings) == len(ACCOUNTS_BY_ID)
@@ -147,18 +148,33 @@ def assemble(evidence, *, catalogs=None):
                 and not re.search(r"[0-9]{5}|cookie|token|session|secret|password", p, flags=re.I) for p in path))
             paths.append("/".join(path))
         for name in allowed:
-            _check(name in catalog and paths.count(catalog[name].menu) == 1)
-            by_path[catalog[name].menu].append(catalog[name])
+            _check(name in catalog)
+            path = catalog[name].menu
+            occurrence = 1
+            if paths.count(path) != 1:
+                # The INMS and the settlement menu have the same label. Bind by the observed
+                # subsystem, never give both entries credit for a single successful lookup.
+                _check(platform == "yunda" and path == "客服系统/快件跟踪" and paths.count(path) == 2
+                       and name == "快件跟踪")
+                occurrence = source.get("tracking_index")
+                _check(type(occurrence) is int and occurrence in (1, 2))
+                if "relay_index" in source:
+                    _check(type(source["relay_index"]) is int and source["relay_index"] == 3 - occurrence)
+            by_path[(path, occurrence)].append(catalog[name])
         start = len(result)
         copies = Counter()
         for path in paths:
             copies[path] += 1
             title = path if paths.count(path) == 1 else f"{path}（同名入口 {copies[path]}）"
-            if path not in by_path:
+            entry = path, copies[path]
+            if entry not in by_path:
                 feature, status = _outside(path.rsplit("/", 1)[-1])
+                if (platform == "yunda" and path == "客服系统/快件跟踪" and "快件跟踪" in allowed
+                        and paths.count(path) == 2 and source.get("relay_index") == copies[path]):
+                    status = "结算页跳转，未另计查询"
                 status = flags.get((account, path), status)
                 notes.append(prefix + [title, feature, status] + [""] * 8)
-            for spec in by_path.get(path, ()):
+            for spec in by_path.get(entry, ()):
                 key = account, spec.name
                 row = _result(spec, readings.get(key), exports.get(key), exact.get(key))
                 result.append(prefix + [title, spec.name] + row)
@@ -286,6 +302,76 @@ def _date_comparison(evidence):
             "其他日期的成功不代表失败日期已恢复。</p>" + _table(head, records))
 
 
+def _rechecks(evidence):
+    """Keep one outcome per account, report and requested day, plus the history of failed attempts."""
+    groups = defaultdict(list)
+    for row in evidence["reads"]:
+        groups[(_account(row), row["name"], row.get("date") or "")].append(row)
+    failures = {"AUTH_REQUIRED": "未通过登录核对", "REPORT_TIMEOUT": "页面超时",
+                "CHECK_LOADER_FAILED": "验收模块加载失败",
+                "PLATFORM_UNREACHABLE": "原站请求失败", "PLATFORM_REJECTED": "原站拒绝",
+                "PLATFORM_DATA_INVALID": "数据核对失败", "PLATFORM_PAGE_CHANGED": "页面核对失败"}
+    records = []
+    for (account, name, day), values in sorted(groups.items()):
+        failed = [v for v in values if v.get("failed") or v.get("status") not in ("read", "no_data")]
+        if not failed:
+            continue
+        platform, title = ACCOUNTS_BY_ID[account]
+        spec = next((s for s in _adapter(platform).REPORTS if s.name == name), None)
+        _check(spec is not None)
+        latest = sorted(values, key=_stamp)[-1]
+        last_failure = sorted(failed, key=_stamp)[-1]
+        status, period, when, *_ = _result(spec, latest, None, None)
+        if not day and platform == "best" and name in BEST_BOARD_DAYS:
+            period = "原站默认期间"
+        reason = failures.get(last_failure.get("reason"), "查询失败")
+        records.append([LABELS[platform], title, name, period, len(failed), reason,
+                        _stamp(last_failure).strftime("%m-%d %H:%M:%S"), status, when])
+    if not records:
+        return ""
+    head = ("平台", "账号", "报表", "查询范围", "失败次数", "最近失败原因", "最近失败时间", "最近结果", "最近查询时间")
+    return ("<h2>查询异常和复查结果</h2><p>按报表、账号和请求日期分别核对，时间为北京时间。"
+            "原站默认期间取决于打开页面的日期。记录包含修正查询条件前的失败，不能用来计算原站故障率。</p>"
+            + _table(head, records))
+
+
+def _tracking_checks(evidence):
+    """Use a non-identifying sample position only within a fixed, scoped source run."""
+    groups = {}
+    for row in evidence["reads"]:
+        if not row.get("source_start") or row.get("failed"):
+            continue
+        account, name = _account(row), row["name"]
+        platform, label = ACCOUNTS_BY_ID[account]
+        _check(name in _CHANNELS and row.get("required") is True and row.get("status") == "read")
+        start, end = (datetime.strptime(row[k], "%Y-%m-%d").date() for k in ("source_start", "source_end"))
+        index = row.get("sample_index", 0)
+        _check(_number(index) and index < 100 and 0 <= (end - start).days < 7)
+        _check(_number(row["total"]) and _number(row["rows"]) and 0 < row["rows"] <= row["total"])
+        for field in ("sites", "mentions", "states"):
+            _check(_number(row.get(field, 0)) and row.get(field, 0) <= row["rows"])
+        key = (account, name, start, end, index)
+        if key not in groups or _stamp(row) >= _stamp(groups[key]):
+            groups[key] = row
+    if not groups:
+        return ""
+    records = []
+    for (account, name, start, end, index), row in sorted(groups.items()):
+        platform, label = ACCOUNTS_BY_ID[account]
+        period = start.isoformat() if start == end else f"{start} 至 {end}"
+        note = ""
+        if name == "快件跟踪新" and "same_visible" in row:
+            note = "两页一致" if row["same_visible"] is True else "两页有差异"
+        records.append([LABELS[platform], label, name, period, index + 1, row["total"], row["sites"],
+                        row.get("mentions", ""), note, _stamp(row).strftime("%m-%d %H:%M:%S")])
+    head = ("平台", "业务账号", "跟踪入口", "样本来源日期", "样本序号", "扫描条数",
+            "首页可见站点行", "首页涉及网点行", "同单核对", "查询时间（北京）")
+    return ("<h2>实单轨迹抽样</h2><p>从同一账号指定日期的原站列表取样。日期用于选样，轨迹按单号读取。"
+            "融辉两个入口逐行比对同一张运单。韵达涉及网点按原站出现顺序排列，不能据此认定扫描位置。"
+            "百世回单独立运输记录不计入货物轨迹。表内序号只在本次账号和来源期间内有效，不能跨行求和。</p>"
+            + _table(head, records))
+
+
 def render(evidence):
     accounts, checked, notes = assemble(evidence)
     finance = _finance(evidence.get("finance", []))
@@ -318,7 +404,9 @@ def render(evidence):
 <h2>预付款账单专项</h2>
 <p>汇总条数表示原站分类或分组数。明细首页核对总条数及当前页，未逐笔核对全部历史流水。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
 {detail}
+{_tracking_checks(evidence)}
 {_date_comparison(evidence)}
+{_rechecks(evidence)}
 <h2>逐项明细</h2>
 <p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。</p>
 <form><label>搜索菜单或报表<input type="search" id="search" placeholder="如 预付款、问题件"></label>

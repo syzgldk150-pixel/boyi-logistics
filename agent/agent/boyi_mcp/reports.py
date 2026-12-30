@@ -14,7 +14,7 @@ TOOLS = (
     {"name": LIST, "description": "读取指定账号此刻的原站菜单与已核对的查询清单，含日期口径、单号条件和页签。仅限授权的超级管理员。",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": COMMON, "required": list(COMMON)}},
     {"name": QUERY, "description": (
-        "按 list_platform_reports 的精确报表名查询一个业务账号的授权表格。日期成对填写，"
+        "按 list_platform_reports 的精确报表名查询一个业务账号。指定账号查轨迹请用快件跟踪或快件跟踪查询，传完整 waybill_no。日期成对填写，"
         "支持日期的报表默认北京时间今天。按返回的原站总条数翻页。只读，不打开会标已读的详情，不处理业务。"),
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {**COMMON, **FILTERS},
                      "required": [*COMMON, "report"]}},

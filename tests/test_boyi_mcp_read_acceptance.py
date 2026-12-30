@@ -94,6 +94,48 @@ def test_distinct_days_have_separate_outcomes_and_counts(monkeypatch):
     assert audit.render(evidence)[1][0][4] == "查询失败"
 
 
+def test_failed_attempts_remain_separate_from_the_current_result(monkeypatch):
+    data = sample(monkeypatch)
+    row = data["reads"][0]
+    data["reads"].extend([
+        {**row, "time": "2026-12-29T01:00:00+08:00", "failed": True, "reason": "REPORT_TIMEOUT"},
+        {**row, "date": "2026-12-28", "failed": True, "reason": "unsafe content"},
+    ])
+    details = audit._rechecks(data)
+    assert "查询异常和复查结果" in details and "页面超时" in details and "有记录" in details
+    assert "2026-12-28" in details and "查询失败" in details and "unsafe content" not in details
+    assert "2026-12-30" in details and "查询异常和复查结果" in audit.render(data)[0]
+
+
+def test_only_the_verified_duplicate_tracking_menu_is_counted(monkeypatch):
+    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "合成网点")})
+    spec = SimpleNamespace(name="快件跟踪", menu="客服系统/快件跟踪", basis="", waybill=True, required_number=True)
+    monkeypatch.setattr(audit, "_adapter", lambda p: SimpleNamespace(REPORTS=(spec,)))
+    scope = {"platform": "yunda", "account": "example"}
+    unit = {**scope, "name": "快件跟踪", "date": "", "time": "2026-12-31T01:00:00+08:00"}
+    page = {**unit, "status": "read", "rows": 1, "total": 1, "cols": 4, "more": False,
+            "sites": 0, "mentions": 1, "states": 1, "required": True,
+            "source_start": "2026-12-30", "source_end": "2026-12-30"}
+    catalog = {**scope, "menus": [["客服系统", "快件跟踪"], ["客服系统", "快件跟踪"]]}
+    data = {"menus": [catalog], "lists": [{**scope, "reports": ["快件跟踪"], "count": 1, "time": unit["time"]}],
+            "reads": [page], "exact": [], "exports": [], "finance": []}
+    with pytest.raises(ValueError):
+        audit.assemble(data)
+    catalog["tracking_index"] = 2
+    accounts, verified, other = audit.assemble(data)
+    assert accounts[0][2:5] == [2, 1, 1]
+    assert "同名入口 2" in verified[0][2] and "同名入口 1" in other[0][2]
+    assert "实单轨迹抽样" in audit.render(data)[0]
+    catalog["relay_index"] = 2
+    with pytest.raises(ValueError):
+        audit.assemble(data)
+    catalog["relay_index"] = 1
+    assert "结算页跳转" in audit.assemble(data)[2][0][4]
+    page["mentions"] = 2
+    with pytest.raises(ValueError):
+        audit.render(data)
+
+
 def test_fixed_dashboard_period_must_be_verified(monkeypatch):
     row = {**sample(monkeypatch)["reads"][0], "name": "签收订单分析", "date": ""}
     spec = SimpleNamespace(name=row["name"], basis="", waybill=False, required_number=False)

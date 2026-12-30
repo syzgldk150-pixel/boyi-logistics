@@ -218,6 +218,12 @@ def build_tracking_result(payload: dict[str, Any], number: str, *, site_broker: 
             route_sources.append((_route(scan), scan))
         elif isinstance(scanned, str) and scanned in by_child:
             by_child[scanned].append(_route(scan))
+        elif (number == main and type(scan.get("codeTypeId")) is int and scan["codeTypeId"] == 72
+              and isinstance(scanned, str) and re.fullmatch(r"[A-Z]{1,4}[0-9]{6,20}", scanned)
+              and scanned == scan.get("podCode") == order.get("podCode")):
+            # A receipt barcode can have its own transport scans interleaved with the shipment.
+            # They are not movements of the consignment or a child parcel.
+            continue
         else:
             raise BestTrackingError("百世快运扫描条码不属于本次查询，未采用查询结果。")
 

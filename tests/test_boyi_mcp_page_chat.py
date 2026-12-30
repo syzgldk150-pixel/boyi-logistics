@@ -17,6 +17,20 @@ from tests.test_boyi_mcp_prepayment import ACCESS
 TODAY = date(2026, 12, 30)
 
 
+@pytest.mark.parametrize("text,identity,report,bill", [
+    ("查融辉大祥站的快件跟踪单号R12345678901", "price_default", "快件跟踪", "R12345678901"),
+    ("查融辉操作场快件跟踪新单号R12345678901", "ronghui_default", "快件跟踪新", "R12345678901"),
+    ("查询韵达快件跟踪单号99999999999", "yunda_default", "快件跟踪", "99999999999"),
+    ("查看百世快件跟踪查询单号82900000001", "best_default", "快件跟踪查询", "82900000001"),
+])
+def test_tracking_uses_an_explicit_account_and_number(text, identity, report, bill):
+    query = page_chat.page_args(text, TODAY)
+    assert query["account_id"] == identity and query["report"] == report and query["waybill_no"] == bill
+    assert "date_from" not in query
+    with pytest.raises(ToolProblem):
+        page_chat.page_args("查融辉快件跟踪单号R12345678901", TODAY)
+
+
 @pytest.mark.parametrize("text,identity,report", [
     ("帮我查昨天融辉大祥站的收到问题件", "price_default", "收到问题件查询"),
     ("查询昨天的融辉邵阳大祥s站的收到问题件查询", "ronghui_daxiang_s", "收到问题件查询"),

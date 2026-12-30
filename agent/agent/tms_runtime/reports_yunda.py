@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from agent.tms_runtime import reports_yunda_finance as finance, yunda_number_filter as number_filter
 from agent.tms_runtime import yunda_service_reports as service, yunda_workflow as workflow
+from agent.tms_runtime import tracking_reports as tracking
 from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
 from agent.tms_runtime.scripts.yunda_original_data import require_yunda_result
 from agent.tms_runtime.scripts.yunda_send_waybills import _complete_page_shape
@@ -93,7 +94,7 @@ class Form(Report):
         return form
 
 
-REPORTS = tuple(Form(**item) for item in FORMS) + finance.REPORTS + service.REPORTS + (workflow.COUNTS,)
+REPORTS = tuple(Form(**item) for item in FORMS) + finance.REPORTS + service.REPORTS + (workflow.COUNTS, tracking.YUNDA)
 
 
 def _nodes(children, parents=()):
@@ -400,12 +401,23 @@ class Reader:
         selected["orgAndCode"] = f"{selected['orgName']}({selected['websiteCode']})"
         return selected
 
+    def _entries(self, spec):
+        entries = self.pages.get(spec.menu, ())
+        # The two identically labelled tracking menus belong to different subsystems.
+        if spec == tracking.YUNDA:
+            return [url for url in entries if _match(spec, url)]
+        return entries
+
     def available(self):
-        return [s for s in REPORTS if len(self.pages.get(s.menu, ())) == 1 and _match(s, self.pages[s.menu][0])]
+        return [s for s in REPORTS if len(entries := self._entries(s)) == 1 and _match(s, entries[0])]
 
     def read(self, spec, query):
-        entry = unique(self.pages.get(spec.menu, ()))
+        entry = unique(self._entries(spec))
         page = _load_page(self.session, self.budget, spec, entry)
+        if spec == tracking.YUNDA:
+            result = tracking.yunda(self, query)
+            require(self.identity() == self.scope, code="AUTH_REQUIRED")
+            return result
         if spec == workflow.COUNTS:
             return workflow.read(self, page, query)
         if isinstance(spec, service.ServiceReport):

@@ -9,6 +9,7 @@ import re
 from agent.tms_runtime.best_embedded import BOARDS, Board, read_board
 from agent.tms_runtime.best_prepay_bills import _json, _window
 from agent.tms_runtime.best_report_catalog import FORMS
+from agent.tms_runtime import tracking_reports as tracking
 from agent.tms_runtime.report_table import Report, require, table
 from agent.tms_runtime.session_best_adapter import (
     BEST_MENU_PATH, BEST_ORIGIN, BEST_SITE_CALLBACK, BEST_SITE_PATH, best_notice_user, best_payload, best_site_scope,
@@ -64,7 +65,7 @@ class Form(Report):
         return args
 
 
-REPORTS = tuple(Form(**item) for item in FORMS) + BOARDS
+REPORTS = tuple(Form(**item) for item in FORMS) + BOARDS + (tracking.BEST,)
 
 
 def _menus(nodes, parents=()):
@@ -139,6 +140,10 @@ class Reader:
 
     def read(self, spec, query):
         require(spec in self.available(), code="REPORT_NOT_ALLOWED")
+        if spec == tracking.BEST:
+            result = tracking.best(self, query)
+            require(self.identity() == self.scope, code="AUTH_REQUIRED")
+            return result
         if isinstance(spec, Board):
             return read_board(self, spec, query)
         require(spec.method in {"GET", "POST"}

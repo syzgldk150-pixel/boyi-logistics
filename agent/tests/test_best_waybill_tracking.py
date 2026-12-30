@@ -88,6 +88,22 @@ def test_parcel_only_contains_its_own_route_without_master_status():
     assert "waybill_stub" not in result and result["child_detail_rows"] == []
 
 
+def test_only_the_same_orders_confirmed_receipt_barcode_is_excluded():
+    pod = "PD12345678"
+    item = order(scanList=[scan(MAIN), scan(pod, kind="到件", codeTypeId=72, podCode=pod), scan(CHILD)])
+    item["transOrderVo"]["podCode"] = pod
+    result = best.build_tracking_result({"voList": [item]}, MAIN)
+    assert result["summary"]["route_count"] == 1 and result["route_rows"][0]["scan_type"] == "揽收"
+    for bad in ({"code": OTHER}, {"podCode": "PD00000000"}, {"codeTypeId": 69},
+                {"codeTypeId": "72"}, {"scanCode": None}, {"scanCode": "PD00000000"}):
+        invalid = {**item, "scanList": [{**item["scanList"][1], **bad}]}
+        with pytest.raises(best.BestTrackingError):
+            best.build_tracking_result({"voList": [invalid]}, MAIN)
+    del item["transOrderVo"]["podCode"]
+    with pytest.raises(best.BestTrackingError):
+        best.build_tracking_result({"voList": [item]}, MAIN)
+
+
 def test_simultaneous_scans_do_not_pick_a_winner_for_parcel_status():
     scans = [scan(CHILD, "发件"), scan(CHILD, "到件")]
     item = {"code": CHILD, "scanList": scans}

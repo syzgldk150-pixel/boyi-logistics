@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from agent.tms_runtime.platform_prepay_bills import PlatformBillError, _ronghui_rows, ronghui_columns
 from agent.tms_runtime.platform_waybill_print import RONGHUI_MENU_URL, RONGHUI_ORIGIN, _read_user_info, _walk_menu
+from agent.tms_runtime import tracking_reports as tracking
 from agent.tms_runtime.report_table import Report, SNAPSHOT_SIZE, require, snapshot_table, table, unique
 from agent.tms_runtime.ronghui_report_catalog import FORMS
 from agent.tms_runtime.scripts.fetch_dispatch import resolve_login_site_code
@@ -71,7 +72,7 @@ _SCANS = (_SCAN, _scan("收件", "FIND_REC_SCAN_RECORD", "收件"), _scan("发�
           _scan("派件", "FIND_DISP_SCAN_RECORD", "派件"), _scan("留仓件", "FIND_OTHER_SCAN_RECORD", "留仓"),
           _scan("自提件", "FIND_OTHER_SCAN_RECORD", "自提"), _scan("装车", "FIND_SEND_SCAN_RECORD", "装车"),
           _scan("卸车", "FIND_COME_SCAN_RECORD", "卸车"))
-REPORTS = (*_FORMS, _INCOMING, *_SCANS[1:])
+REPORTS = (*_FORMS, _INCOMING, *_SCANS[1:], *tracking.RONGHUI)
 
 
 def _page(url):
@@ -219,6 +220,10 @@ class Reader:
         response = self.session.get(page["url"], timeout=self.budget.remaining(), allow_redirects=False)
         require(response.status_code == 200, code="AUTH_REQUIRED")
         html = response.text
+        if spec in tracking.RONGHUI:
+            result = tracking.ronghui(self, page, html, query)
+            resolve_login_site_code(self.session, explicit_site_code=self.site)
+            return result
         require(re.search(r"(?<![A-Z0-9_])" + re.escape(spec.call) + r"(?![A-Z0-9_])", html),
                 code="PLATFORM_PAGE_CHANGED")
         visible = ronghui_columns(html, spec.grid)
