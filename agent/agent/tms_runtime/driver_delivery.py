@@ -213,13 +213,13 @@ def _delivery_hold(source, *, strict_release):
     return False
 
 
-def query(s, no, *, strict_release=False):
+def query(s, no, *, strict_release=False, tracking_url=None):
     response = s.post(
         detail.DETAIL_URL,
         data={"billCode": no, "isView": "true"},
         headers=detail._build_headers(),
         allow_redirects=False,
-        timeout=12,
+        timeout=8 if tracking_url else 12,
     )
     response.raise_for_status()
     check(response.status_code == 200, "融辉运单详情查询失败，请人工核实")
@@ -233,7 +233,8 @@ def query(s, no, *, strict_release=False):
     check(payload.get("success", True) is True, "融辉运单详情查询失败，请人工核实")
     _check_delivery_scope(source)
     mapped = detail._map_row(source, no)
-    scans = tracking.fetch_main_route_rows(s, no, tracking_url=TMS + "/widget/home")
+    scans = (tracking.fetch_main_route_rows(s, no, tracking_url=tracking_url, strict=True) if tracking_url
+             else tracking.fetch_main_route_rows(s, no, tracking_url=TMS + "/widget/home"))
     scans = _main_scans(scans, no)
     check(scans, "融辉主单轨迹待核")
     signature = _sign_facts(scans)

@@ -74,7 +74,7 @@ final class Office {
         return post("app-download",new JSONObject().put("versionCode",code).put("sha256",digest),session,20000);
     }
     JSONObject call(String action, JSONObject data) throws Exception {
-        if (!action.matches("recognize|logout|login|pair|list|claim|release|print|print-status|history|proof|issue|account|monthly|apply-fee|reconcile|route|contact|app-update")) throw new IOException();
+        if (!action.matches("recognize|logout|login|pair|list|scan-lookup|scan-claim|claim|release|print|print-status|history|proof|issue|account|monthly|apply-fee|reconcile|route|contact|app-update")) throw new IOException();
         boolean pairing = action.equals("pair") || action.equals("login");
         if (action.equals("pair")) {
             String[] parts = data.getString("qr").split("\\|",-1);
@@ -85,7 +85,7 @@ final class Office {
         String session = prefs.getString("deviceV2","");
         if (!pairing && session.isEmpty()) return new JSONObject().put("error","请先登录司机账号").put("expired",true);
         boolean update = action.equals("app-update");
-        int timeout = action.equals("proof") || action.equals("route") || action.equals("contact") || action.equals("apply-fee") ? 40000 : 18000;
+        int timeout = action.startsWith("scan-") || action.equals("proof") || action.equals("route") || action.equals("contact") || action.equals("apply-fee") ? 40000 : 18000;
         HttpsURLConnection conn = post(action,data,pairing?null:session,update?6500:timeout);
         try {
             int status = conn.getResponseCode();

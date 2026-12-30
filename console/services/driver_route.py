@@ -8,7 +8,7 @@ import secrets
 import time
 
 from shared import driver_maps, driver_trip
-from shared.driver_dispatch import DriverError, check, complete, rows
+from shared.driver_dispatch import DriverError, check, ready_to_deliver, rows
 
 # Short-lived, per-process attestation for subsequent columns only. Never persist a GPS fix.
 _TICKET_KEY = secrets.token_bytes(32)
@@ -118,7 +118,7 @@ def _validate_orders(cur, did, stops, *, pool):
         for item in stop["orders"]:
             row = by_no[item["no"]]
             _current(
-                (pool or (row["owner"] == "me" and complete(row)))
+                (pool or (row["owner"] == "me" and ready_to_deliver(row)))
                 and row["version"] == item["version"]
                 and driver_maps._awaiting_delivery(row)
                 and not row["issue"]

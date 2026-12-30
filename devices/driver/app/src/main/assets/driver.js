@@ -137,7 +137,7 @@ async function request(action, data={}) {
 function update(reply, pairing=false, printingBatch=false) {
   if (!Array.isArray(reply.rows) || !reply.profile || reply.profile==='demo' ||
       (!pairing && reply.profile!==state.profile)) throw Error('办公室返回的清单不匹配，请重新绑定');
-  if (!pairing && reply.rows.some(r=>mine(r)&&!r.signed&&complete(r)&&!complete(find(r.no)||{}))) {
+  if (!pairing && reply.rows.some(r=>mine(r)&&!r.signed&&!r.physicalConfirmed&&complete(r)&&!complete(find(r.no)||{}))) {
     speak('arrived');flash('有货已到齐，请到「送货」查看');
   }
   if(pairing){loginGeneration++;profileSummary=null;localStorage.removeItem('loginExpired');}
@@ -213,11 +213,13 @@ function taskPanes(tools, list) {
 }
 const shown = value => value==null || String(value).trim()==='' ? '待核' : esc(value);
 function quantity(r) {
+  if(r.scanStamp||r.scanClaim)return liveQuantity(r);
   const total=Number.isInteger(r.total)&&r.total>0?r.total:'待核';
   const arrived=Number.isInteger(r.arrived)?r.arrived:'待核';
   return '共 '+total+' 件 · 已到 '+arrived+' 件';
 }
 function arrive(r) {
+  if(r.physicalConfirmed)return tag(r.arrivalReview?'已点齐 · 已上报':'已点齐 · 已核实','ok');
   if (!Number.isInteger(r.arrived)||!Number.isInteger(r.total)||r.total<1||r.arrived<0||r.arrived>r.total) return tag('件数待核','warn');
   return tag(complete(r)?'已到齐':'未到齐',complete(r)?'ok':'warn');
 }
@@ -332,7 +334,7 @@ function stopTicket(r) {
   </article>`;
 }
 // A short label must never replace the full delivery address or hide missing charges.
-const pieceCount=r=>complete(r)?r.total+' 件':quantity(r);
+const pieceCount=r=>complete(r)&&!r.arrivalReview?r.total+' 件':quantity(r);
 function ticketTitle(r) {
   return `<div class="ticket-title"><b>${shown(r.recipient)}</b><span>${shown(r.goods)} · ${pieceCount(r)}</span></div>`;
 }
@@ -438,7 +440,8 @@ function listCards() {
   const warning=poolWarning();
   if(warning) {
     searchView=null;
-    return `<section class="card warning" role="status">${esc(warning)}</section>`;
+    return `<section class="card warning" role="status">${esc(warning)}
+      ${canLiveScan()?'<p>仓库有实物时，可扫一张子单查整票。</p>':''}</section>`;
   }
   searchView={profile:state.profile,key:poolViewKey()};
   const html=available().filter(matchesPool).map(poolBill).join('');
@@ -453,7 +456,7 @@ function poolFooter() {
 }
 function pool() {
   return taskPanes(`<h1 class="task-heading">待派货物</h1>
-    <div class="pool-tools">${btn('scan','扫码接单','brandBtn wide','maximize','',!!poolWarning())}</div>
+    <div class="pool-tools">${btn('scan','扫码接单','brandBtn wide','maximize','',!!poolWarning()&&!canLiveScan())}</div>
     <label class="search">${ico('search')}<input id="query" type="search" placeholder="搜单号、电话尾号或地址" aria-label="搜单号、姓名、电话尾号、地址或品名" value="${esc(query)}"></label>
     <div class="filters pool-filters" role="group" aria-label="按应签状态筛选">${poolButtons()}</div>`,
     `<div id="cards">${listCards()}</div>
@@ -504,7 +507,9 @@ function basketActions(r,station) {
   return `${printFeedback(r)}
     ${redo?`<p class="print-feedback warning">退回原因 · ${esc(redo)}</p>`:''}
     ${later?'<p class="minor">已移出导航，仍需拍照签收。</p>':''}
-    ${!complete(r)?'<p class="minor">货物到齐后可上传签收单</p>':''}
+    ${!complete(r)&&canLiveScan()&&!r.issue&&!waiting&&warehouseMain(r.no)?
+      btn('checkArrival','核对到货，点齐后上报','wide gap','package',r.no):
+      !complete(r)?'<p class="minor">货物到齐后可上传签收单</p>':''}
     ${station&&!hasAddress(station)?'<p class="minor">请联系办公室核实地址</p>':''}
     ${photo?`<div class="ticket-actions">${nav}${photo}</div>`:''}
     ${issue||delay?`<div class="stop-extras">${issue}${delay}</div>`:''}
@@ -687,7 +692,7 @@ function refreshPoolList() {
     $('.sync-now').outerHTML=syncButton();
     $('#syncAlert').innerHTML=syncWarning();
   }
-  $('.pool-tools button').disabled=!!poolWarning();
+  $('.pool-tools button').disabled=!!poolWarning()&&!canLiveScan();
   $('.pool-filters').innerHTML=poolButtons();
   $('#poolFooter').innerHTML=poolFooter();
   $('#cards').innerHTML=listCards();
@@ -865,7 +870,7 @@ async function releaseOrder(r,stamp) {
 }
 async function handle(action,id,card) {
   const r=find(id);
-  if(card&&['photo','issue','release','later','undoLater','nav'].includes(action)&&
+  if(card&&['photo','issue','release','later','undoLater','nav','checkArrival'].includes(action)&&
      (!r||!mine(r)||card.dataset.bill!==id||card.dataset.version!==String(r.version)||
       card.dataset.paused!==String(!!r.issue)))throw Error('派送状态已变化，请核对后再操作');
   switch(action) {
@@ -906,6 +911,7 @@ async function handle(action,id,card) {
     case 'transfers':
       go('more');$('#transfers')?.scrollIntoView({block:'start'});break;
     case 'scan': camera('scan'); break;
+    case 'checkArrival': await checkMyArrival(r); break;
     case 'pair':
       if (syncing) throw Error('正在同步，请稍后再试');
       camera('pair'); break;
@@ -929,16 +935,19 @@ async function handle(action,id,card) {
         break;
       }
       modal('确认撤销接单？',`<h3>${esc(r.no)}</h3><p>${esc(r.recipient)} · ${esc(r.address)}</p>
-        <p>撤销后回到公共待派，其他司机可以接单。${r.print==='waiting'?'同时撤回还在排队的打印任务。':r.print?'请把已打印的纸单交回办公室。':''}</p>
+        <p>${r.scanClaim&&!r.r13?'撤销后其他司机可重新扫码接单。':'撤销后回到公共待派，其他司机可以接单。'}${r.print==='waiting'?'同时撤回还在排队的打印任务。':r.print?'请把已打印的纸单交回办公室。':''}</p>
         <div class="actions">${btn('close','保留接单')}${btn('doRelease','确认撤销','primary','',id)}</div>`);
       sheet.querySelector('[data-act=doRelease]').dataset.stamp=printStamp(r);
       break;
     }
     case 'doRelease':
       await releaseOrder(r,sheet.querySelector('[data-act=doRelease]')?.dataset.stamp);
-      render();flash('已取消接单，货物已回到接单列表');
+      render();flash(r.scanClaim&&!r.r13?'已撤销，可重新扫码接单':'已取消接单，货物已回到接单列表');
       break;
-    case 'cargo': if(r&&(!r.owner||mine(r)))modal('货物信息',info(r));break;
+    case 'cargo':
+      if(cameraMode==='scan'&&shot.choice?.live)modal('货物信息',info(scanCandidate(id)));
+      else if(r&&(!r.owner||mine(r)))modal('货物信息',info(r));
+      break;
     case 'noPaper':
       if(tab!=='home'||syncing||!r||r.print!=='unknown'||!printAvailable(r)||!inScope(r,scope)||
          card?.dataset.bill!==id||card.dataset.stamp!==printStamp(r))

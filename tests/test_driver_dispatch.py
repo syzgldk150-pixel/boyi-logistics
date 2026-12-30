@@ -194,6 +194,7 @@ def db():
             "135_driver_problem_reports",
             "136_driver_route_settings",
             "137_driver_day_handover",
+            "149_driver_scan_claims",
         ):
             sql = (ROOT / "agent/migrations" / (filename + ".sql")).read_text().replace("{{finance_db}}.", "")
             for query in re.sub(r"(?m)^--.*$", "", sql).split(";"):

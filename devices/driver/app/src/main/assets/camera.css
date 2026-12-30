@@ -112,3 +112,29 @@
 @media(max-width:359px){
   .proof-camera .proof-submit .brandBtn{font-size:18px;gap:3px}
 }
+
+/* Pause the viewfinder while a live warehouse decision is on screen. */
+.scan-camera.warehouse{display:flex;flex-direction:column;background:var(--bg-surface);max-width:var(--driver-content)}
+.scan-camera.warehouse .view{display:none}
+.scan-camera.warehouse .controls{border-radius:0}
+.live-ticket .live-arrival{font-size:var(--driver-label);font-weight:650;margin-top:10px}
+.live-ticket .charges{display:flex;flex-wrap:wrap;row-gap:4px}
+.live-ticket .charge{flex:1 1 auto}
+.live-ticket .live-tools{margin-block:12px}
+.live-ticket .live-tools button:only-child{grid-column:1/-1}
+.live-ticket .minor{margin-block:5px 10px}
+.live-ticket .brandBtn{min-height:56px}
+@media (orientation:landscape) and (max-height:500px){
+  .scan-camera.warehouse{max-width:none}
+  .warehouse .live-ticket{display:grid;grid-template-columns:1fr 1fr;column-gap:18px;align-items:start}
+  .warehouse .live-tools{margin-top:0}
+  .warehouse .live-ticket .minor{margin-block:2px 6px}
+}
+@media(max-height:600px){
+  .scan-camera.warehouse .tip{display:none}
+  .scan-camera.warehouse header{min-height:46px;padding-block:1px}
+  .scan-camera.warehouse .controls{padding-top:4px}
+  .live-ticket .live-arrival{margin-top:5px;padding:6px 8px}
+  .live-ticket .charges{margin-top:5px;padding-block:4px}
+  .live-ticket .live-tools{margin-block:6px}
+}

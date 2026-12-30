@@ -214,3 +214,136 @@ class ScanTests(unittest.TestCase):
             expect(self.p.locator("#sheet")).not_to_be_visible()
             self.assertEqual(self.p.evaluate("calls.map(c=>c[0])"), ["claim"])
             self.assertEqual(self.p.evaluate("find('R00000002190').owner"), "me")
+
+    def warehouse(self, arrived=None):
+        self.station("""
+          if(action==='scan-lookup') {
+            if(window.failure)return answer({error:'融辉查询失败'});
+            const owned=demoOffice.rows[0];
+            return answer({profile:demoOffice.profile,row:{
+              ...parcel,scanCode:req.scanCode,scanStamp:'observed-'+parcel.arrived,
+              version:owned?.version||1,owner:owned?'me':''}});
+          }
+          if(action==='contact') {
+            if('opened' in req)return answer({id:req.id});
+            return answer({id:req.id,no:req.no,version:req.version,phone:'10000992190'});
+          }
+          if(action==='scan-claim'){
+            if(window.unknown)return answer({error:'网络异常'});
+            if(req.scanStamp!=='observed-'+parcel.arrived)return answer({code:'CONFLICT',error:'件数已变化'});
+            const confirmed=req.mode==='confirm';
+            demoOffice.rows=[{...parcel,owner:'me',version:2,scanClaim:true,scanCode:req.scanCode,
+              physicalConfirmed:confirmed,arrivalReview:confirmed,claimedDay:stationDay(),print:''}];
+            return answer(demoOffice);
+          }
+        """)
+        self.p.evaluate("""arrived=>{
+          window.parcel={no:'R00000006832',address:'示例大道 23 号东门',goods:'办公桌配件',
+            total:5,arrived,weight:'27.50',pay:'30',cod:'125.60',recipient:'示例李师傅',
+            phoneHint:'尾号 2190',r13:false,method:'派送',receipt:false};
+          for (const data of [state,demoOffice]) Object.assign(data,{rows:[],scanProtocol:1,
+            poolDialProtocol:1,signPublication:{state:'syncing',message:'正在同步应签明细'}});
+          persist();go('pool');
+        }""", arrived)
+        expect(self.p.locator("[data-act=scan]")).to_be_enabled()
+        self.tap("scan")
+
+    def test_no_sheet_camera_scan_dial_then_confirm_physical_count(self):
+        self.warehouse()
+        expect(self.p.locator("video")).to_have_js_property("readyState", 4)
+        self.p.evaluate("()=>drawCode('R000000068320001')")
+        card = self.p.locator("#cameraMsg")
+        expect(card).to_contain_text("融辉到货无数据")
+        expect(card).to_contain_text("R000000068320001")
+        expect(card).to_contain_text("27.5 kg")
+        expect(card).to_contain_text("¥125.60")
+        self.assertEqual(self.p.evaluate("state.rows.length"), 0)
+        self.tap("cargo")
+        expect(self.p.locator("#sheet")).to_contain_text("示例大道")
+        self.tap("close")
+        self.tap("poolCall")
+        self.p.wait_for_function("()=>!busy&&!contactSend&&calls.filter(([a])=>a==='contact').length===2")
+        self.assertEqual(self.p.evaluate("lastURL"), "tel:10000992190")
+        self.assertTrue(self.p.evaluate("""()=>{
+          const [dial,result]=calls.filter(([a])=>a==='contact').map(c=>c[1]);
+          return dial.scanCode==='R000000068320001'&&dial.scanStamp==='observed-null'&&
+           result.opened&&!result.scanCode&&!state.rows.length&&!localStorage.runV2.includes(parcel.no)&&
+           !JSON.stringify([localStorage,calls]).includes('10000992190');
+        }"""))
+        self.p.evaluate("()=>{resumeDriver();parcel.arrived=0}")
+        self.tap("refreshScan")
+        expect(card).to_contain_text("已到 0 件，还差 5 件")
+        self.p.evaluate("parcel.arrived=3")
+        self.tap("refreshScan")
+        expect(card).to_contain_text("已到 3 件，还差 2 件")
+        for width, height in [(320, 568), (667, 375), (390, 844)]:
+            self.p.set_viewport_size({"width": width, "height": height})
+            self.snap(f"warehouse-{width}")
+            self.assertTrue(self.p.locator("#cameraMsg button").evaluate_all(
+                "buttons=>buttons.every(b=>b.offsetWidth>=44&&b.offsetHeight>=44)"))
+        self.tap("askArrival")
+        expect(self.p.locator("#sheet")).to_contain_text("已点齐全部 5 件")
+        self.snap("warehouse-confirm")
+        self.p.get_by_text("还没点齐").click()
+        self.assertFalse(self.p.evaluate("calls.some(([a])=>a==='scan-claim')"))
+        self.tap("askArrival")
+        self.tap("confirmArrival")
+        expect(card).to_contain_text("已上报办公室，可派送")
+        self.assertEqual(self.p.evaluate("calls.filter(([a])=>a==='scan-claim').map(c=>c[1])"), [
+            dict(no="R00000006832", version=1, scanCode="R000000068320001", scanStamp="observed-3",
+                 mode="confirm", confirmedTotal=5)
+        ])
+        self.tap("exit")
+        self.p.locator("nav [data-id=home]").click()
+        expect(self.p.locator(".basket-card")).to_contain_text("已点齐 · 已上报")
+        expect(self.p.locator(".basket-card")).to_contain_text("融辉已到 3 件")
+        expect(self.p.locator(".basket-card")).not_to_contain_text("还差 2 件")
+        expect(self.p.locator(".basket-card [data-act=photo]")).to_be_visible()
+        self.snap("warehouse-delivery")
+
+    def test_wait_then_report_from_delivery_without_reclaim(self):
+        self.warehouse(2)
+        self.type_code("R000000068320003")
+        self.tap("scanWait")
+        expect(self.p.locator("#cameraMsg")).to_contain_text("等待到齐")
+        self.p.locator("#scanBtns [data-id=home]").click()
+        expect(self.p.locator("[data-act=photo]")).to_have_count(0)
+        self.tap("checkArrival")
+        expect(self.p.locator("[data-act=poolCall]")).to_have_count(0)
+        self.tap("askArrival")
+        self.tap("confirmArrival")
+        expect(self.p.locator(".basket-card [data-act=photo]")).to_be_visible()
+        self.assertEqual(self.p.evaluate("calls.filter(([a])=>a==='scan-claim').map(c=>[c[1].version,c[1].mode])"),
+                         [[1, "wait"], [2, "confirm"]])
+
+    def test_skip_or_error_does_not_import_preview_and_changed_count_needs_a_new_choice(self):
+        self.warehouse(4)
+        self.p.evaluate("window.failure=true")
+        self.type_code("R000000068320002")
+        expect(self.p.locator("#cameraMsg")).to_contain_text("融辉查询失败")
+        expect(self.p.locator("[data-act=scanWait]")).to_have_count(0)
+        self.p.evaluate("window.failure=false")
+        self.tap("refreshScan")
+        self.tap("skipScan")
+        self.assertEqual(self.p.evaluate("state.rows"), [])
+        self.type_code("R000000068320002")
+        self.tap("askArrival")
+        self.p.evaluate("parcel.arrived=5")
+        self.tap("confirmArrival")
+        expect(self.p.locator("#cameraMsg")).to_contain_text("件数已变化")
+        self.tap("refreshScan")
+        expect(self.p.locator("[data-act=askArrival],[data-act=scanWait]")).to_have_count(0)
+        self.tap("scanClaim")
+        expect(self.p.locator("#cameraMsg")).to_contain_text("接单成功")
+        self.assertEqual(self.p.evaluate("calls.at(-1)[1].mode"), "claim")
+
+    def test_lost_report_result_is_not_retried(self):
+        self.warehouse(3)
+        self.p.evaluate("window.unknown=true")
+        self.type_code("R000000068320002")
+        self.tap("askArrival")
+        self.tap("confirmArrival")
+        expect(self.p.locator("#cameraMsg")).to_contain_text("接单未确认")
+        self.p.evaluate("async()=>{await takeCode('R000000068320002');resumeDriver()}")
+        expect(self.p.locator("[data-act=refreshScan],[data-act=askArrival]")).to_have_count(0)
+        self.assertEqual(self.p.evaluate("calls.map(c=>c[0])"), ["scan-lookup", "scan-claim"])

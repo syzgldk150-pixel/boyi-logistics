@@ -14,6 +14,7 @@ from PIL import Image, ImageOps
 from pymysql.err import IntegrityError
 
 from console.app_support import current_admin_user, hash_admin_password, verify_admin_password
+from console.services import driver_scan
 from console.services.driver_route import prepare_route, route_settings, save_route_settings
 from console.services.driver_updates import UPDATE_ACTIONS, serve_update
 from shared import driver_handover, driver_maps
@@ -32,7 +33,7 @@ from shared.driver_dispatch import (
     Unbound,
     assign,
     check,
-    complete,
+    ready_to_deliver,
     current,
     digest,
     ensure_not_publishing,
@@ -48,6 +49,7 @@ PUBLIC = "/api/driver/v1/"
 DESK = "/dispatch/drivers"
 ACTIONS = {
     *UPDATE_ACTIONS,
+    *driver_scan.ACTIONS,
     "recognize",
     "logout",
     "claim",
@@ -186,7 +188,7 @@ def _proof(cur, driver, data):
             raise DriverError(str(exc), code="STALE_TASK") from exc
         if row["proof"]:
             raise DriverError("该票已签收或已收图，请与办公室核对", code="PROOF_EXISTS")
-        if not office and (not complete(row) or row["issue"]):
+        if not office and (not ready_to_deliver(row) or row["issue"]):
             raise DriverError("未到齐或有派送异常，请核实后再提交", code="TASK_BLOCKED")
         if not office and row["receipt"] is True and not second:
             raise DriverError("这票还需要一张回单", code="RETAKE")
@@ -198,7 +200,7 @@ def _proof(cur, driver, data):
         raise DriverError("照片已提交过，请核对后重新拍摄", code="RETAKE")
     if not no:
         proof_identity("", "", codes)
-        owned = [r for r in rows(cur, driver) if r["owner"] and complete(r) and not r["proof"] and not r["issue"]]
+        owned = [r for r in rows(cur, driver) if r["owner"] and ready_to_deliver(r) and not r["proof"] and not r["issue"]]
         available = len(owned) + len(driver_handover.office_tasks(cur, driver, dt.datetime.now(ZONE).date()))
         if not available or second is not None:
             raise DriverError("没有可核对的待送单", code="TASK_BLOCKED")
@@ -226,7 +228,9 @@ def _proof(cur, driver, data):
         reasons.append("交付情况待核")
     if row["receipt"] is None or bool(second) != row["receipt"]:
         reasons.append(RECEIPT_REQUIREMENT_REVIEW)
-    if row["partialClaim"]:
+    if row.get("arrivalReview"):
+        reasons.append("司机已点齐，到货件数待办公室核实")
+    elif row["partialClaim"]:
         reasons.append("曾未到齐")
     if row["detailError"]:
         reasons.append("运单信息待核")
@@ -399,13 +403,13 @@ def _recipient_dials(cur, did, numbers):
     return {no: list(calls.values()) for no, calls in grouped.items()}
 
 
-def _pool_dial(cur, did, data, uid, no, version, at):
+def _pool_dial(cur, did, data, uid, no, version, at, *, scan_row=None):
     """A tap reserves only a log entry. A delayed dialer result never authorizes a new lookup."""
     check(data.get("kind") == "dial" and data.get("target") == "recipient", "待派只可拨打收货人电话")
     check(not {"screen", "description", "reason", "submitProblem", "dialId"}.intersection(data), "请接单后登记异常")
     # Serialize simultaneous lookups on this ticket before reading the latest recipient taps.
     if "opened" not in data:
-        row = current(cur, no, version, pool_dial=True)
+        row = scan_row if scan_row is not None else current(cur, no, version, pool_dial=True)
         check(not row["driverId"] and not row["proof"], "这票已不在待派，请同步清单")
         check(row["phone"] and row["phoneHint"], "暂无可拨打的收货人电话，请联系办公室")
     cur.execute(
@@ -442,7 +446,7 @@ def _pool_dial(cur, did, data, uid, no, version, at):
     return {"id": uid, "no": no, "version": version, "phone": row["phone"]}
 
 
-def contact(cur, did, data):
+def contact(cur, did, data, *, scan_row=None):
     """Store the device action once, even when the acknowledgement is lost."""
     uid, no = _id(data.get("id")), data.get("no")
     version, stamp = data.get("version"), data.get("at")
@@ -450,7 +454,7 @@ def contact(cur, did, data):
     check(type(stamp) is int and 0 < stamp < 4_102_444_800_000, "请核对手机时间")
     at = dt.datetime.fromtimestamp(stamp // 1000, ZONE).replace(tzinfo=None, microsecond=(stamp % 1000) * 1000)
     if data.get("poolDial") is True:
-        return _pool_dial(cur, did, data, uid, no, version, at)
+        return _pool_dial(cur, did, data, uid, no, version, at, scan_row=scan_row)
     kind = data.get("kind")
     check(kind in ("dial", "contact"))
     target = data.get("target", "recipient")  # 2.0.1 could only dial the recipient.
@@ -749,7 +753,8 @@ def _route_cursor(repository):
         yield cur
 
 
-def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_connection=None, supports_future=False):
+def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_connection=None, supports_future=False,
+           live_scan=None):
     driver = _login(cur, action, data, auth)
     if not driver:
         return {"error": "账号或密码错误，连续 5 次失败后请等 15 分钟"}
@@ -792,7 +797,7 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_con
         # A server-side barcode read can save an OCR request. It still only suggests a
         # candidate, since the full photo must be verified on receipt.
         detected = codes or {recognize_line_number(config, raw, delivery=True)}
-        eligible = {r["no"]: r for r in rows(cur, did) if r["owner"] and complete(r) and not r["proof"] and not r["issue"]}
+        eligible = {r["no"]: r for r in rows(cur, did) if r["owner"] and ready_to_deliver(r) and not r["proof"] and not r["issue"]}
         candidates = {
             no for no in eligible
             if any(code == no or (code.startswith(no) and re.fullmatch(r"[0-9]{4}", code[len(no):])) for code in detected)
@@ -802,6 +807,14 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_con
         no = candidates.pop()
         proof_identity(no, eligible[no]["receiptCode"], detected)
         return {"no": no}
+    elif driver_scan.needs_read(action, data):
+        check(live_scan and live_scan[0] == did, "请重新扫码核对")
+        row = driver_scan.decision(cur, did, action, data, live_scan[1])
+        if action == "scan-lookup":
+            row["recipientDials"] = _recipient_dials(cur, did, [row["no"]])[row["no"]]
+            return {"profile": profile, "row": row}
+        if action == "contact":
+            return contact(cur, did, data, scan_row=row)
     elif action == "contact":
         return contact(cur, did, data)
     elif action == "proof":
@@ -824,13 +837,19 @@ def mobile(cur, action, data, auth, *, config=None, defer_route=False, route_con
     publication = load_publication(cur, snapshot)
     result["signPublication"] = publication[0]
     result["rows"] = rows(cur, did, now=snapshot, publication=publication)
+    if action == "scan-claim":
+        # A concurrent withdrawal or change in the formal quantities must abort both writes together.
+        assigned = next((r for r in result["rows"] if r["no"] == data["no"]), None)
+        check(assigned and assigned["owner"] == "me" and assigned["scanClaim"] and not assigned["signed"]
+              and (data["mode"] != "confirm" or assigned["physicalConfirmed"])
+              and (data["mode"] != "claim" or ready_to_deliver(assigned)), "运单或派送范围已变化，请刷新到货")
     if not supports_future:
         # Older apps block their entire pool on an unknown class. Keep their assigned work visible.
         result["rows"] = [row for row in result["rows"] if row["owner"] or row["signClass"] != "future"]
     calls = _recipient_dials(cur, did, [row["no"] for row in result["rows"]])
     for row in result["rows"]:
         row["recipientDials"] = calls[row["no"]]
-    result.update(routeProtocol=1, routeSettings=route_settings(cur), poolDialProtocol=1, poolRouteProtocol=1)
+    result.update(scanProtocol=1, routeProtocol=1, routeSettings=route_settings(cur), poolDialProtocol=1, poolRouteProtocol=1)
     cur.execute(
         """SELECT id,UNIX_TIMESTAMP(created_at) stamp FROM driver_proofs
         WHERE driver_id=%s AND state='unmatched' ORDER BY created_at DESC""",
@@ -874,6 +893,7 @@ def dashboard(cur):
         "drivers": people,
         "inbox": inbox,
         "reports": reports,
+        "arrivalReports": driver_scan.pending_reports(cur),
         "routeSettings": route_settings(cur),
         "rows": tasks,
         "arrival": str(stamp or "尚无成功快照"),
@@ -920,6 +940,8 @@ def _problem_action(cur, op, data, actor):
 
 
 def admin(cur, op, data, actor, superuser, *, can_publish=False):
+    if op == driver_scan.CLOSE:
+        return driver_scan.office(cur, actor, op, data)
     if op in PROBLEM_ACTIONS:
         check(superuser or can_publish, "需要问题件处理操作权限")
         return _problem_action(cur, op, data, actor)
@@ -995,7 +1017,7 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
         )
         proof = cur.fetchone()
         check(
-            proof and proof["driver_id"] == row["driverId"] and complete(row) and not row["issue"] and not row["proof"],
+            proof and proof["driver_id"] == row["driverId"] and ready_to_deliver(row) and not row["issue"] and not row["proof"],
             "只能关联该司机本人已到齐、未签收的运单",
         )
         _, codes = _jpeg("data:image/jpeg;base64," + base64.b64encode(proof["sign_image"]).decode())
@@ -1010,6 +1032,8 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
             cur.execute("""UPDATE driver_tasks SET handover='delivered',handover_reason='已人工认单，请核实签收'
                            WHERE tracking_number=%s""", (no,))
     elif op == "assign":
+        check(not row.get("scanClaim") or (row["published"] and not row["arrivalReview"]),
+              "提前接单尚未核对完毕，请先处理到货差异并同步应签")
         if not did:
             check(row["dispatchable"], "该票不在本次可派送清单，不能撤销分配")
         check(not row["later"] and not row["retakeReason"], "已标记送达的运单不能改派")
@@ -1191,11 +1215,23 @@ def handle(app, handler, path, *, public=False):
             page = app.template_env.get_template("driver_delivery.html")
             app._send_html(handler, page.render(app_title=app.settings.app_title, can_edit=edit, superuser=superuser, can_publish=can_publish))
             return
+        live_scan = None
+        if post and ((public and driver_scan.needs_read(op, data)) or (not public and op == driver_scan.RECHECK)):
+            # No device or assignment lock is held while waiting for the live TMS reads.
+            with app.repository.connect() as con, con.cursor() as cur:
+                did = _login(cur, op, data, handler.headers.get("Authorization", ""))["id"] if public else None
+                permit, number = driver_scan.prepare(cur, op, data, did)
+            live = driver_scan.read(app, permit, number)
+            if not public:
+                with app.repository.connect() as con, con.cursor() as cur:
+                    result = driver_scan.office(cur, f"admin:{user['id']}", op, data, live, permit=permit)
+                return app._send_json(handler, 200, result)
+            live_scan = (did, live)
         with app.repository.connect() as con, con.cursor() as cur:
             if public:
                 result = mobile(
                     cur, op, data, handler.headers.get("Authorization", ""), config=app.settings,
-                    defer_route=True, route_connection=partial(_route_cursor, app.repository),
+                    defer_route=True, route_connection=partial(_route_cursor, app.repository), live_scan=live_scan,
                     supports_future=handler.headers.get("X-Boyi-Pool-Protocol") == "2",
                 )
             elif post:

@@ -39,7 +39,7 @@ function matchCode(text, rows) {
     (code.length === r.no.length + 4 && code.startsWith(r.no) && /^\d{4}$/.test(code.slice(-4))));
   return candidates.length === 1 ? candidates[0] : null;
 }
-const complete = r => Number.isInteger(r.total) && r.total > 0 && r.arrived === r.total;
+const complete = r => Number.isInteger(r.total) && r.total > 0 && (r.arrived === r.total || r.physicalConfirmed === true);
 const point = r => Number.isFinite(r.lng) && Number.isFinite(r.lat) && r.lng > 0 && r.lat > 0 &&
   r.lng <= 180 && r.lat <= 90;
 const hasAddress = r => !!r.address?.trim() && r.address.trim()!=='地址待核';

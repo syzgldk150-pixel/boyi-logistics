@@ -7,7 +7,7 @@
   const field=(label,id,value='',type='text')=>`<label>${label}<input type="${type}" id="dd-${id}" value="${esc(value)}" autocomplete="off"></label>`;
   const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'打印失败',cancelled:'已撤销'};
   const proof={retake:'待司机重拍',pilot:'试跑待核',review:'人工核对',checked:'试跑已核',ready:'待提交',sending:'提交中',verify:'回查中',unknown:'结果待核',signed:'已核实'};
-  const actions={handover:'跨天核实',day_release:'跨天退回待接单',delivery_mark:'送达标记',contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'接单',problem:'问题件审核',problem_result:'问题件回查',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
+  const actions={arrival_report:'实物点齐上报',arrival_close:'到货核实完成',handover:'跨天核实',day_release:'跨天退回待接单',delivery_mark:'送达标记',contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'接单',problem:'问题件审核',problem_result:'问题件回查',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
   const canPublish=$('#dd').dataset.publish==='1';
   const problemStates={review:'待办公室处理',ready:'等待上传融辉',sending:'正在处理',failed:'上传失败',unknown:'结果不明，禁止重传',verify:'等待回查',verified:'融辉已核实',closed:'已结束'};
   let data,active='全部',current,loading=false,writing=false;
@@ -45,6 +45,7 @@
   const handedOver=r=>!r.signed&&!r.receiptReviewOnly&&['unknown','delivered'].includes(r.handover);
   const exceptionTypes={
     '跨天待核':handedOver,
+    '到货件数异常':r=>!!r.arrivalReports?.length,
     '司机上报':r=>!handedOver(r)&&!r.signed&&!!r.issue,
     '需重拍':r=>!handedOver(r)&&!r.signed&&(!!r.retakeReason||r.proofState==='retake'),
     '待核照片':r=>!handedOver(r)&&!!r.proofId&&!r.receiptReviewOnly&&['pilot','review','unknown'].includes(r.proofState),
@@ -66,7 +67,7 @@
     '待接单':r=>openDelivery(r)&&r.claimable,
     '今日应签':r=>openDelivery(r)&&r.signClass==='due',
     '今日免责':r=>openDelivery(r)&&r.signClass==='exempt',
-    '派送中':r=>!handedOver(r)&&!r.outsideReview&&!reviewOnly(r)&&r.driverId&&!r.signed&&!r.proof&&!r.issue,
+    '派送中':r=>!r.reportOnly&&!handedOver(r)&&!r.outsideReview&&!reviewOnly(r)&&r.driverId&&!r.signed&&!r.proof&&!r.issue,
     '待收款':r=>!reviewOnly(r)&&checkMoney(r),
     '异常':abnormal,
     '表外待核':r=>r.outsideReview,
@@ -76,7 +77,7 @@
     const headers={'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'};
     if(action==='printer-test'||action==='printer-save')headers['X-Browser-Request-UUID']=payload.requestId||crypto.randomUUID();
     const resp=await fetch(base+action,{method:payload?'POST':'GET',headers,
-      body:payload?JSON.stringify(payload):undefined,cache:'no-store',signal:AbortSignal.timeout(action.startsWith('printer-')?40000:20000)});
+      body:payload?JSON.stringify(payload):undefined,cache:'no-store',signal:AbortSignal.timeout(action.startsWith('printer-')||action==='arrival-recheck'?40000:20000)});
     const result=await resp.json();
     if(!resp.ok||result.error)throw Error(result.error||result.message||'请求失败，请刷新后核对');
     return result;
@@ -129,11 +130,23 @@
           `<td class="${photoClass(i)}" data-label="${sheetHeaders[i]}">${v}</td>`).join('')}</tr>`;
       }).join('')}</tbody></table>`;
   }
+  // Reports survive release and reassignment. They never become published sheet rows.
+  function operationRows(driver) {
+    const rows=new Map(data.rows.filter(r=>!driver||String(r.driverId)===driver).map(r=>[r.no,{...r}]));
+    for(const report of data.arrivalReports||[]) {
+      if(driver&&String(report.driverId)!==driver)continue;
+      if(!rows.has(report.no))rows.set(report.no,{no:report.no,reportOnly:true,
+        name:report.name,arrived:report.arrived,total:report.total});
+      (rows.get(report.no).arrivalReports??=[]).push(report);
+    }
+    return Array.from(rows.values());
+  }
   function render() {
     if(!data)return;
     const term=filter.elements.query.value.trim().toUpperCase(),driver=filter.elements.driver.value;
-    const all=data.rows.filter(r=>(!driver||String(r.driverId)===driver)&&
-      [r.no,r.address,r.goods,r.recipient,...(r.sheetCells||[])].join(' ').toUpperCase().includes(term));
+    const all=operationRows(driver).filter(r=>
+      [r.no,r.address,r.goods,r.recipient,...(r.sheetCells||[]),...(r.arrivalReports||[]).map(a=>a.code)]
+        .join(' ').toUpperCase().includes(term));
     const ready=data.signPublication?.state==='ready';
     const blocked=key=>!ready&&(sheetTabs.has(key)||key==='表外待核');
     $('#dd-tabs').innerHTML=((data.reports||[]).length?button('reports','司机问题件 '+data.reports.length,'dd-warn'):'')+
@@ -164,19 +177,22 @@
     $('#dd-body').innerHTML=rows.length?`<table class="customer-service-table dd-operations" aria-label="派送运单">
       <thead><tr>${cols.map(([key,label])=>`<th scope="col" class="dd-${key}">${heading(key,label)}</th>`).join('')}</tr></thead>
       <tbody>${rows.map(r=>{
-        const progress=r.abnormalSign?'异常签收':r.outsideReview?'表外待核':handedOver(r)?'跨天待核':r.signed?'已签收':r.issue||(r.receiptReviewOnly?'回单待核':proof[r.proofState])||(r.driverId?'派送中':'待派');
+        const progress=r.reportOnly?'到货待核':r.abnormalSign?'异常签收':r.outsideReview?'表外待核':handedOver(r)?'跨天待核':r.signed?'已签收':r.issue||(r.receiptReviewOnly?'回单待核':proof[r.proofState])||(r.driverId?'派送中':'待派');
         const signError=abnormal(r);
         const fields=[
           line(r.no)+note(r.date),
-          line(r.goods||'—')+collectionInfo(r)+note(r.address),
-          `<span>${esc(r.arrived??'—')} / ${esc(r.total??'—')}</span>${!r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''}`,
-          line(r.name||(r.claimable?'待接单':'未分配'))+note(`本单拨号 ${r.dialCount??'待核'} 次`),
+          r.reportOnly?line('司机点齐上报')+note(r.arrivalReports[0].code):line(r.goods||'—')+collectionInfo(r)+note(r.address),
+          `<span>${esc(r.arrived??(r.scanClaim||r.reportOnly?'无数据':'—'))} / ${esc(r.total??'—')}</span>`+
+            (r.arrivalReports?line('到货待核','small','dd-warn'):r.physicalConfirmed?note('已核实'):
+              !r.total||r.total!==r.arrived?'<small class="dd-warn">未到齐</small>':''),
+          line(r.name||(r.claimable?'待接单':'未分配'))+note(r.reportOnly?'上报人':`本单拨号 ${r.dialCount??'待核'} 次`),
           photoButton(r,'sign'),photoButton(r,'receipt'),
           line(progress,'span',r.signed?'dd-good':signError||r.outsideReview?'dd-warn':'')+
-            (r.abnormalSign?note(r.abnormalSign.reason||r.reviewReason):r.outsideReview?note(r.reviewReason):handedOver(r)?note(handoverLabels[r.handover]):r.signed&&signError?line('签收照待核','small','dd-warn'):
+            (r.abnormalSign?note(r.abnormalSign.reason||r.reviewReason):r.outsideReview?note(r.reviewReason):handedOver(r)?note(handoverLabels[r.handover]):r.signed&&exceptionTypes['待核照片'](r)?line('签收照待核','small','dd-warn'):
               r.receiptReviewOnly?note(r.signed?'回单待核':''):note(r.retakeReason||r.reason)),
           line(r.due||(r.published?'待核时间':'—')),
-          button('detail',handedOver(r)&&edit?'核实详情':'查看详情','dd-text customer-service-row-btn',r.no),
+          (r.arrivalReports?button('arrival','核实到货','dd-text customer-service-row-btn',r.no):'')+
+            (r.reportOnly?'':button('detail',handedOver(r)&&edit?'核实详情':'查看详情','dd-text customer-service-row-btn',r.no)),
         ];
         return `<tr>${cols.map(([key,label],i)=>`<td class="dd-${key}" data-label="${label}"><div>${fields[i]}</div></td>`).join('')}</tr>`;
       }).join('')}</tbody></table>`:emptyList;
@@ -188,7 +204,7 @@
       const result=await request('data');
       if(box.open)return;
       if(!Array.isArray(result?.drivers)||!Array.isArray(result?.rows)||typeof result.automatic!=='boolean'||
-         !result.arrival||!result.r13)
+         !result.arrival||!result.r13||('arrivalReports' in result&&!Array.isArray(result.arrivalReports)))
         throw Error('派送数据不完整，请刷新重试。');
       const publication=result.signPublication;
       const ready=publication?.state==='ready';
@@ -600,7 +616,7 @@
     const amount=v=>amountText(v)?'¥'+amountText(v):'待核';
     const status=r.abnormalSign?'异常签收':r.signed?'已签收':r.published?classifications[r.signClass]:
       r.outsideReview?'表外待核':'应签待核';
-    const canAssign=data.signPublication?.state==='ready'&&openDelivery(r)&&r.dispatchable&&!r.proof;
+    const canAssign=data.signPublication?.state==='ready'&&openDelivery(r)&&r.dispatchable&&!r.proof&&!r.arrivalReview;
     const abnormal=r.abnormalSign;
     modal(no,`<p><strong>${esc(status)}</strong>${r.due?' · 规划应签收时间 '+esc(r.due):''}${r.signClass==='pickup'?' · 仅供查看':''}</p>
       ${abnormal?`<p class="dd-warn">${esc(abnormal.at)} · ${esc(abnormal.site||'网点待核')} · ${esc(abnormal.reason||'原因待核')}</p>`:''}
@@ -608,6 +624,7 @@
       <p>派送司机 ${esc(r.name||(r.claimable?'待接单':'未分配'))} · ${esc(r.method||'方式待核')} · ${esc(r.goods||'品名待核')} · 共 ${esc(r.total??'—')} 件，已到 ${esc(r.arrived??'—')} 件</p>
       <p>收货人 ${esc(r.recipient||'待核')} · ${esc(r.phone||r.phoneHint||'电话待核')}<br>${esc(r.address)}</p>
       <p>结算重量 ${r.weight==null?'待核':esc(r.weight)+' kg'} · 到付运费 ${amount(r.pay)} · 代收货款 ${amount(r.cod)}</p>
+      ${data.arrivalReports?.some(a=>a.no===no)?button('arrival','核实到货件数','ghost-btn',no):''}
       ${handoverInfo(r)}
       <p>签收联打印 ${esc(print[r.print]||'待打印')}${r.printReason?' · '+esc(r.printReason):''}</p>
       <p>${esc(r.retakeReason||r.reason||r.issue)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 接单时未到齐':''}</p>
@@ -619,9 +636,64 @@
       ${r.issue?button('resolve','恢复派送'):''}${canAssign?button('transfer','分配或改派')+button('point','校正位置'):''}</div>`:''}
       ${history}`);
   }
+  const arrivalCount=(count,total)=>count==null?'无到货数据，开单 '+esc(total)+' 件':
+    '已到 '+esc(count)+' / '+esc(total)+' 件';
+  const verifiedArrival=r=>r.recheckedAt&&r.recheckedTotal===r.total&&r.recheckedArrived===r.total;
+  function arrivalResult(r) {
+    if(!r.recheckedAt)return '尚未重新查询融辉';
+    return `${esc(r.recheckedAt)} · 融辉${arrivalCount(r.recheckedArrived,r.recheckedTotal)}${
+      verifiedArrival(r)?' · 件数一致':r.recheckedTotal!==r.total?' · 开单件数变化，请核实':' · 请核实后再查'}`;
+  }
+  function showArrivals(no) {
+    const reports=data.arrivalReports?.filter(a=>a.no===no);
+    if(!reports?.length)throw Error('该上报已处理，请刷新');
+    modal('到货件数异常',`<strong>${esc(no)}</strong>
+      <p>司机已点齐实物，可继续派送。请核实实际到货，如有漏扫，请在融辉手动补扫，再回到这里重新查询。</p>
+      ${reports.map(r=>`<section class="dd-arrival" data-report="${esc(r.id)}">
+        <h3>${esc(r.name||'司机姓名待核')} · 确认点齐 ${esc(r.total)} 件</h3>
+        <p>${esc(r.reportedAt)} 上报${r.active?'':' · 原派送任务已变更'}<br>扫描条码 ${esc(r.code)}</p>
+        <p>上报时融辉${arrivalCount(r.arrived,r.total)}</p>
+        <p role="status">${arrivalResult(r)}</p>
+        ${edit?`<label>处理备注（选填）<input type="text" autocomplete="off" maxlength="100"></label>
+          <div class="dd-actions">${button('recheckArrival','重新查询','ghost-btn',r.id)}
+          <button type="button" class="primary-btn" data-dd="closeArrival" data-no="${esc(r.id)}"
+            ${verifiedArrival(r)?'':'disabled'}>确认处理完成</button></div>`:''}
+      </section>`).join('')}`);
+  }
+  async function processArrival(op,id) {
+    const r=data.arrivalReports?.find(a=>String(a.id)===id);
+    if(!edit||!r||!box.open||!Number.isSafeInteger(r.id))throw Error('请刷新并核对处理权限');
+    const card=box.querySelector(`[data-report="${r.id}"]`),payload={id:r.id,no:r.no};
+    if(!card)throw Error('上报记录已变化，请刷新');
+    $('#dd-error').textContent='';
+    if(op==='recheckArrival') {
+      const status=card.querySelector('[role=status]'),close=card.querySelector('[data-dd=closeArrival]');
+      status.textContent='正在查询融辉…';
+      close.disabled=true;r.recheckedAt='';
+      try {
+        const result=await request('arrival-recheck',payload);
+        if(!result.checkedAt||!Number.isInteger(result.total)||result.total<=0||
+           !(result.arrived===null||Number.isInteger(result.arrived)&&result.arrived>=0&&result.arrived<=result.total))
+          throw Error('回查结果不完整，请重新查询');
+        Object.assign(r,{recheckedArrived:result.arrived,recheckedTotal:result.total,recheckedAt:result.checkedAt});
+        status.innerHTML=arrivalResult(r);
+        close.disabled=!verifiedArrival(r);
+      } catch(error) {
+        status.textContent='查询未成功，请核实后重查';
+        throw error;
+      }
+      return;
+    }
+    if(!verifiedArrival(r))throw Error('请先重新查询，确认融辉到货件数一致');
+    const result=await request('arrival-close',{...payload,note:card.querySelector('input').value.trim()});
+    if(!result.closed)throw Error('处理结果未确认，请刷新核对');
+    box.close();window.BoyiFeedback?.toast('已核实到货件数');await refresh();
+  }
   async function handle(op,no) {
     if(op==='close'){box.close();return;}
     if(!data)return refresh();
+    if(op==='arrival')return showArrivals(no);
+    if(op==='recheckArrival'||op==='closeArrival')return processArrival(op,no);
     if(op==='reports')return modal('司机问题件',data.reports.map(r=>
       `<div class="dd-line dd-report-line"><span>${esc(r.tracking_number)} · ${esc(r.name)}<br>${esc(r.problem_type)} · ${esc(problemStatus(r.state))}</span>
       ${button('report','核对详情','dd-text',r.id)}</div>`).join(''));
@@ -656,7 +728,7 @@
     if(op==='identify'){
       const item=data.inbox.find(i=>i.id===no);
       const photos=await request('proof/'+no);
-      const choices=data.rows.filter(r=>!reviewOnly(r)&&r.driverId===item.driver_id&&!r.proof&&!r.issue&&r.total&&r.total===r.arrived);
+      const choices=data.rows.filter(r=>!reviewOnly(r)&&r.driverId===item.driver_id&&!r.proof&&!r.issue&&r.total&&(r.total===r.arrived||r.physicalConfirmed));
       return modal('人工认单 · '+item.name,`<img alt="待认单签收照" src="${esc(photos.images[0])}">${edit?`<label>核对本人的运单<select id="dd-order"><option value="">请选择</option>${choices.map(r=>`<option value="${esc(r.no)}">${esc(r.no)} · ${esc(r.address)}</option>`).join('')}</select></label><p>关联后交人工复核，不自动提交融辉。</p>${button('match','确认关联','primary-btn',no)}`:''}`);
     }
     if(op==='match'){
@@ -711,7 +783,7 @@
     const el=e.target.closest('[data-dd]');if(!el||writing)return;
     writing=true;
     // Keep the dialog opener focused so the browser can restore it on close.
-    if(!['settings','sign','receipt','detail','handover'].includes(el.dataset.dd))el.disabled=true;
+    if(!['settings','sign','receipt','detail','handover','arrival'].includes(el.dataset.dd))el.disabled=true;
     try{await handle(el.dataset.dd,el.dataset.no);}
     catch(error){$(box.open?'#dd-error':'#dd-sync').textContent=error.message;}
     finally{

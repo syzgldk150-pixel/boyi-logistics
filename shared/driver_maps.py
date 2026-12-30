@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from shared.driver_dispatch import DriverError, check, complete, current, rows
+from shared.driver_dispatch import DriverError, check, ready_to_deliver, current, rows
 
 
 def amap(api, **params):
@@ -295,7 +295,7 @@ def road_order(rows, data):
         check(
             no not in stops
             and row["owner"] == "me"
-            and complete(row)
+            and ready_to_deliver(row)
             and _awaiting_delivery(row)
             and not row["issue"]
             and type(lng) in (int, float)

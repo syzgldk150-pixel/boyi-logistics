@@ -2038,6 +2038,24 @@ async def internal_mcp_client_control(request: Request):
     return api_success(await drain_thread(endpoint.client_controls.change, endpoint, int(actor.actor_id), body))
 
 
+@app.post("/internal/v1/driver/scan-lookup")
+async def driver_scan_lookup(request: Request):
+    """A one-use DB permit binds every service read to an authenticated scan or open office report."""
+    from agent.driver_scan import lookup
+    from shared.driver_dispatch import DriverError
+
+    if automation_project_policy_service is None or scheduler_release_hold_requested():
+        return JSONResponse(status_code=503, content=api_failure("DRIVER_UNAVAILABLE", "派送服务尚未就绪"))
+    try:
+        result = await lookup(_orchestration_connection, automation_project_policy_service.direct_invocations,
+                              await request.json())
+    except DriverError as exc:
+        return JSONResponse(status_code=409, content=api_failure("DRIVER_SCAN", str(exc)))
+    except (ValueError, TypeError):
+        return JSONResponse(status_code=400, content=api_failure("INVALID_INPUT", "查货参数有误"))
+    return api_success(result)
+
+
 @app.post("/internal/v1/driver/print-ready")
 async def driver_print_ready():
     """Service notification only. The worker checks the committed job and its owner."""

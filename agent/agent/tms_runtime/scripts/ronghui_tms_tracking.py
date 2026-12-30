@@ -809,6 +809,36 @@ def _normalize_child_rows(rows: Iterable[Any]) -> list[dict[str, str]]:
     return normalized
 
 
+def latest_child_facts(main_bill_code: str, children: list[dict[str, str]]) -> dict[str, dict[str, str]] | None:
+    """Return each exact child's latest scan. An unresolved timestamp tie is not an empty distribution."""
+    latest_children: dict[str, dict[str, str]] = {}
+    for child in children:
+        child_bill_code = _normalize_bill_code(child.get("child_waybill_no"))
+        child_suffix = child_bill_code[len(main_bill_code) :] if child_bill_code.startswith(main_bill_code) else ""
+        if (
+            not child_bill_code
+            or child_bill_code == main_bill_code
+            or not re.fullmatch(r"\d{4}", child_suffix)
+        ):
+            continue
+        child_time = _clean_str(child.get("scan_time"))
+        child_station = _clean_str(child.get("scan_station"))
+        child_type = _clean_str(child.get("scan_type"))
+        if not child_time or not child_station or not child_type:
+            return None
+        previous = latest_children.get(child_bill_code)
+        if previous is None or child_time > _clean_str(previous.get("scan_time")):
+            latest_children[child_bill_code] = child
+            continue
+        if child_time == _clean_str(previous.get("scan_time")) and (
+            child_station != _clean_str(previous.get("scan_station"))
+            or child_type != _clean_str(previous.get("scan_type"))
+        ):
+            return None
+
+    return latest_children
+
+
 def _arrival_progress_from_child_distribution(
     *,
     tracking_number: str,
@@ -841,31 +871,7 @@ def _arrival_progress_from_child_distribution(
     ):
         return {}
 
-    latest_children: dict[str, dict[str, str]] = {}
-    for child in children:
-        child_bill_code = _normalize_bill_code(child.get("child_waybill_no"))
-        child_suffix = child_bill_code[len(main_bill_code) :] if child_bill_code.startswith(main_bill_code) else ""
-        if (
-            not child_bill_code
-            or child_bill_code == main_bill_code
-            or not re.fullmatch(r"\d{4}", child_suffix)
-        ):
-            continue
-        child_time = _clean_str(child.get("scan_time"))
-        child_station = _clean_str(child.get("scan_station"))
-        child_type = _clean_str(child.get("scan_type"))
-        if not child_time or not child_station or not child_type:
-            return {}
-        previous = latest_children.get(child_bill_code)
-        if previous is None or child_time > _clean_str(previous.get("scan_time")):
-            latest_children[child_bill_code] = child
-            continue
-        if child_time == _clean_str(previous.get("scan_time")) and (
-            child_station != _clean_str(previous.get("scan_station"))
-            or child_type != _clean_str(previous.get("scan_type"))
-        ):
-            return {}
-
+    latest_children = latest_child_facts(main_bill_code, children)
     if not latest_children:
         return {}
 
@@ -1069,10 +1075,14 @@ def _safe_json(resp: Any) -> Any:
         return None
 
 
-def _rows_from_tms_payload(payload: Any) -> list[dict[str, Any]]:
+def _rows_from_tms_payload(payload: Any, *, strict=False) -> list[dict[str, Any]]:
     if isinstance(payload, list):
+        if strict and not all(isinstance(row, dict) for row in payload):
+            raise RonghuiTmsTrackingError("融辉扫描记录格式异常")
         return [row for row in payload if isinstance(row, dict)]
     if not isinstance(payload, dict):
+        if strict:
+            raise RonghuiTmsTrackingError("融辉扫描记录读取失败")
         return []
     candidates = [payload.get("data"), payload.get("rows")]
     result = payload.get("result")
@@ -1082,7 +1092,13 @@ def _rows_from_tms_payload(payload: Any) -> list[dict[str, Any]]:
         candidates.append(result)
     for candidate in candidates:
         if isinstance(candidate, list):
-            return [row for row in candidate if isinstance(row, dict)]
+            if strict:
+                for obj in (payload, result):
+                    if isinstance(obj, dict) and obj.get("total") is not None and str(obj["total"]) != str(len(candidate)):
+                        raise RonghuiTmsTrackingError("融辉扫描记录不完整")
+            return _rows_from_tms_payload(candidate, strict=strict)
+    if strict:
+        raise RonghuiTmsTrackingError("融辉扫描记录格式异常")
     return []
 
 
@@ -1108,19 +1124,22 @@ def _post_form_rows(
     form: dict[str, str],
     *,
     tracking_url: str = "",
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     response = session.post(
         url,
         data=form,
         headers=_tracking_page_headers(tracking_url),
-        timeout=30,
+        timeout=8 if strict else 30,
     )
     response.raise_for_status()
     payload = _safe_json(response)
     if isinstance(payload, dict) and payload.get("success") is False:
         message = _clean_str(payload.get("message")) or "未返回原因"
         raise RonghuiTmsTrackingError(f"融辉接口拒绝请求：{message}")
-    return _rows_from_tms_payload(payload)
+    if strict and isinstance(payload, dict) and payload.get("success", True) is not True:
+        raise RonghuiTmsTrackingError("融辉扫描记录状态异常")
+    return _rows_from_tms_payload(payload, strict=strict)
 
 
 def fetch_main_route_rows(
@@ -1128,6 +1147,7 @@ def fetch_main_route_rows(
     bill_code: str,
     *,
     tracking_url: str,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """Fetch main-waybill scan rows from the real TMS tracking-page API."""
     return _post_form_rows(
@@ -1135,6 +1155,7 @@ def fetch_main_route_rows(
         SCAN_MAIN_ROWS_URL,
         {"BILL_CODE": bill_code},
         tracking_url=tracking_url,
+        strict=strict,
     )
 
 
@@ -1212,8 +1233,8 @@ def _walk_menu_nodes(nodes: Iterable[Any], path: str = ""):
         yield from _walk_menu_nodes(_menu_children(node), current_path)
 
 
-def _resolve_widget_menu_url(session: Any, leaf_text: str = TRACKING_MENU_TEXT) -> str:
-    response = session.get(MENU_URL, timeout=20)
+def _resolve_widget_menu_url(session: Any, leaf_text: str = TRACKING_MENU_TEXT, *, timeout=20) -> str:
+    response = session.get(MENU_URL, timeout=timeout)
     response.raise_for_status()
     payload = _safe_json(response) or {}
     result = payload.get("result")

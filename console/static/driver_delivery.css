@@ -202,6 +202,10 @@
   #dd-body .dd-operations .dd-driver small { white-space:nowrap; }
   #dd-body .dd-operations .dd-action button { float:right;min-height:44px; }
   #dd-body .dd-operations tr .dd-action { align-self:end; }
+  #dd-body .dd-operations .dd-action div:has([data-dd=arrival]) {
+    display:flex;justify-content:flex-end;flex-wrap:wrap;gap:0 16px;
+  }
+  #dd-body .dd-operations .dd-action button[data-dd=arrival] { margin-inline:0; }
 }
 @container (max-width:509px) {
   #dd-filter { grid-template-columns:minmax(0,1fr) auto;gap:8px; }
@@ -290,3 +294,10 @@
 
 /* Include the shared navigation sheet when the driver desk requests reduced motion. */
 body.reduce-motion:has(#dd) * { transition-duration:0s !important; }
+
+#dd-body .dd-action button[data-dd=arrival]{display:block;margin-inline:auto}
+.dd .dd-arrival{border-top:1px solid var(--line-default);margin-top:14px}
+.dd .dd-arrival [role=status]{color:var(--text-primary);font-weight:600}
+.dd .dd-arrival .dd-actions{margin-top:16px}
+.dd .dd-arrival button{min-height:44px}
+.dd .dd-arrival button:disabled{cursor:not-allowed;color:var(--text-secondary);background:var(--fill-nodata);border-color:var(--line-default)}

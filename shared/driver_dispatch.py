@@ -77,6 +77,12 @@ def read_proof_codes(gray):
 _STANDARD_WAYBILL = re.compile(r"(R[0-9]{11}|RC[0-9]{10}|200[0-9]{7})(?:[0-9]{4})?")
 
 
+def scan_main(code):
+    match = isinstance(code, str) and _STANDARD_WAYBILL.fullmatch(code)
+    check(match, "请扫描融辉主单或四位后缀的子单条码")
+    return match[1]
+
+
 def proof_identity(no, expected, sign_codes, receipt_codes=None):
     """Reject conflicting IDs. A missing ID can only go to the review desk."""
     expected = receipt_code(expected)
@@ -124,6 +130,11 @@ def settings(cur):
 
 def complete(row):
     return bool(row["total"] and row["total"] > 0 and row["arrived"] == row["total"])
+
+
+def ready_to_deliver(row):
+    """A driver's physical count permits delivery, never an automatic signature or an arrival write."""
+    return complete(row) or bool(row.get("physicalConfirmed") and row["total"] and row["total"] > 0)
 
 
 def dial_numbers(*values):
@@ -257,7 +268,12 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
     # A same-day assignment can also leave the sheet or lose its arrival snapshot.
     if include_office and not for_refresh:
         office_filter = "{t}.driver_id IS NOT NULL AND {t}.handover<>'closed'"
-    if include_office:
+    if driver is not None:
+        office_filter = "{t}.driver_id=%s AND {t}.scan_claim_id IS NOT NULL AND {t}.handover<>'closed'"
+        params.append(driver)
+    elif for_refresh:
+        office_filter = "(" + office_filter + " OR ({t}.driver_id IS NOT NULL AND {t}.scan_claim_id IS NOT NULL AND {t}.handover<>'closed'))"
+    if include_office or driver is not None:
         missing = """
         UNION ALL
         SELECT a.tracking_number,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1 FROM driver_tasks a
@@ -301,6 +317,8 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
         d.tms_signed,d.tms_signed_at,d.r13_current,d.last_seen_r13_at,d.delivery_method ledger_method,d.r13_sign_at,
         t.claimed_day,t.delivery_progress,t.handover,t.handover_reason,t.signed_day,
         t.driver_id,t.revision,t.partial_claim,t.print_state,t.issue,t.proof_id,t.details,t.location,t.checked_at,
+        sc.id scan_id,sc.scanned_code,sc.expected scan_total,sc.arrived scan_arrived,sc.observed_at,
+        sc.confirmed_at,sc.listed_at_claim,sc.rechecked_at,sc.rechecked_arrived,sc.rechecked_total,sc.closed_at,
         f.name,p.state proof_state,p.reason,p.signed_at,p.receipt_at,p.receipt_image IS NOT NULL has_receipt,
         UNIX_TIMESTAMP(p.signed_at) signed_epoch,
         (SELECT e.detail FROM driver_events e WHERE e.tracking_number=t.tracking_number
@@ -315,9 +333,11 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
     LEFT JOIN daily_sign_ledger d ON d.tracking_number=a.tracking_number
     LEFT JOIN waybill_data w ON w.tracking_number=a.tracking_number
     LEFT JOIN driver_tasks t ON t.tracking_number=a.tracking_number
+    LEFT JOIN driver_scan_claims sc ON sc.id=t.scan_claim_id AND sc.driver_id=t.driver_id
+        AND sc.tracking_number=t.tracking_number
     LEFT JOIN finance_delivery_drivers f ON f.id=t.driver_id
     LEFT JOIN driver_proofs p ON p.id=t.proof_id
-    WHERE ((a.destination_station=%s AND a.delivery_method='派送')
+    WHERE ((a.destination_station=%s AND a.delivery_method='派送') OR sc.id IS NOT NULL
     """
         + (" OR (" + office_filter.format(t="t") + ")" if include_office else "")
         + (" OR d.r13_current=1" if desk else "")
@@ -336,6 +356,24 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
         if driver and owner and owner != driver:
             continue
         extra = json.loads(item["details"] or "{}")
+        scanned = bool(owner and item["scan_id"])
+        count_conflict = False
+        if scanned:
+            # Keep the checked main bill while waiting for the first statistics run. A newer
+            # cumulative snapshot supersedes the live count, without changing any published cells.
+            if item["business_date"] is None:
+                item.update(destination_station=STATION, delivery_method="派送")
+            snapshot = item["completed_at"]
+            rechecked = item["rechecked_at"]
+            latest = rechecked or item["observed_at"]
+            if not snapshot or snapshot < latest or item["business_date"] < latest.date():
+                item.update(expected_quantity=item["scan_total"], arrived_quantity=(
+                    item["rechecked_arrived"] if rechecked else item["scan_arrived"]))
+                count_conflict = bool(rechecked and item["rechecked_total"] != item["scan_total"])
+            else:
+                count_conflict = item["expected_quantity"] != item["scan_total"]
+            if extra.get("quantity") is not None and str(extra["quantity"]) != str(item["scan_total"]):
+                count_conflict = True
         in_scope = item["destination_station"] == STATION and item["delivery_method"] == "派送"
         signed = bool(
             item["tms_signed"]
@@ -388,10 +426,19 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
         # A previously withdrawn assignment stays with the office while another run is pending.
         withdrawn = owner and not ready and item["last_seen_r13_at"] and not item["r13_current"]
         outside = (ready and not sheet) or withdrawn
+        if scanned and not item["listed_at_claim"] and not (
+            item["last_seen_r13_at"] and item["last_seen_r13_at"] >= item["observed_at"]
+        ):
+            outside = False
         review = _review_reason(sign_class, extra, outside=outside, signed=signed, in_scope=in_scope,
-                                owner=owner, arrived=arrived)
+                                owner=owner, arrived=arrived or scanned)
+        if scanned and not signed and not review:
+            if count_conflict:
+                review = "开单件数变化，请办公室核实"
+            elif extra.get("hold"):
+                review = "运单尚未放货，请办公室核实"
         rerouted = owner and sign_class != "pickup" and (extra.get("outside_delivery") or not in_scope)
-        dispatchable = bool(valid_no and sign_class in DELIVERY_CLASSES and not review and not signed
+        dispatchable = bool(valid_no and (sign_class in DELIVERY_CLASSES or scanned) and not review and not signed
                             and not item["proof_id"] and not handover and not past_assignment(item, today))
         claimable = dispatchable and not owner
         if (pool_dial or (driver and not owner)) and not claimable:
@@ -450,6 +497,10 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
             receiptSent=bool(item["receipt_at"]),
             hasReceipt=bool(item["has_receipt"]),
             partialClaim=bool(item["partial_claim"]),
+            scanClaim=scanned,
+            physicalConfirmed=bool(scanned and item["confirmed_at"] and not count_conflict),
+            arrivalReview=bool(scanned and item["confirmed_at"] and not item["closed_at"]),
+            scanCode=item["scanned_code"] if scanned else "",
         )
         if driver:
             # Only an eligible pool ticket or this driver's own card reaches this point.
@@ -473,7 +524,7 @@ def rows(cur, driver=None, *, numbers=(), for_refresh=False, pool_dial=False, no
             row.update(published=bool(sheet), sheetCells=sheet.get("sheetCells", []),
                        sheetOrder=sheet.get("sheetOrder"), sheetColor=sheet.get("sheetColor", ""),
                        dispatchable=dispatchable, claimable=claimable, abnormalSign=abnormal,
-                       outsideReview=bool(review and (abnormal or outside or rerouted)), reviewReason=review)
+                       outsideReview=bool(review and (abnormal or outside or rerouted or scanned)), reviewReason=review)
             # A failed signature check is independent of the cargo detail request.
             money_status = "ready"
             if extra.get("error"):
@@ -555,7 +606,7 @@ def assign(cur, row, target):
     check(not row["proof"] and row["print"] not in BUSY, "已签收、已交照片或正在打印，不能改派")
     cur.execute(
         """UPDATE driver_tasks SET driver_id=%s,revision=revision+1,partial_claim=%s,
-        issue='',checked_at=NULL,estimate=NULL,calculated_at=NULL,claimed_day=%s,delivery_progress='',
+        issue='',checked_at=NULL,estimate=NULL,calculated_at=NULL,scan_claim_id=NULL,claimed_day=%s,delivery_progress='',
         seen_at=NULL,handover='',handover_reason='',signed_day=NULL WHERE tracking_number=%s""",
         (target, bool(target and not complete(row)), dt.datetime.now(ZONE).date() if target else None, row["no"]),
     )

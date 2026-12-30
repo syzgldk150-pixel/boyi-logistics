@@ -120,21 +120,22 @@ function contactChoices(r,role) {
     choices('交办公室处理',officeReasons);
 }
 async function dialFromPool(r) {
-  if(!r||!inPool(r)||poolWarning()||delivered(r))throw Error('这票已不在待派，请同步清单');
+  const preview=cameraMode==='scan'&&r&&shot.choice?.live===r;
+  if(!r||r.owner||(!preview&&(!inPool(r)||poolWarning()))||delivered(r))throw Error('这票已不在待派，请同步清单');
   if(local())return flash('练习模式不会拨出电话，也不会接单');
   if(state.poolDialProtocol!==1)throw Error('请先同步清单，若仍无法拨号请联系办公室更新后台');
   const entry={...contactEvent(r,'dial'),target:'recipient',poolDial:true};
   flash('正在获取收货人电话…');
-  const reply=await request('contact',{...entry,seenOther:otherDial(r)?.lastId||''});
+  const reply=await request('contact',{...entry,...(preview?scanFields(r):{}),seenOther:otherDial(r)?.lastId||''});
   $('#notice').hidden=true;
-  const current=find(r.no);
-  if(!current||!inPool(current)||poolWarning()||delivered(current)||!matchesTask(entry,current)||
+  const current=preview?scanCandidate(r.no):find(r.no);
+  if(!current||(!preview&&(!inPool(current)||poolWarning()))||delivered(current)||!matchesTask(entry,current)||
      reply.id!==entry.id||!matchesTask(entry,reply))throw Error('待派清单已变化，请刷新后再拨打');
   if(reply.changed) {
     if(!Array.isArray(reply.recipientDials)||!reply.recipientDials.some(d=>!d.mine&&d.lastId))
       throw Error('拨号记录已变化，请同步清单');
     current.recipientDials=reply.recipientDials;
-    persist();
+    if(!preview)persist();
     if(cameraMode==='scan')showScanChoice(scanCandidate(r.no));
     else render();
     modal('同事刚点过拨号',`<p>${shown(current.recipient)} · ${esc(current.no)}</p>${dialSummary(current)}

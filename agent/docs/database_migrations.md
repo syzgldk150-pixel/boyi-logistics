@@ -4,10 +4,12 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 数据库迁移
+
+`149_driver_scan_claims.sql` 在运行库新增 `driver_scan_requests` 一次性查货授权和 `driver_scan_claims`，按主单及接单版本记录扫码、司机点齐、办公室回查与结案。给 `driver_tasks` 增加可空的 `scan_claim_id`，不回填旧单，不变更每日应签或到货统计。先备份并核对在手任务、排队打印和照片，再迁移、更新共享包与两端服务，最后分发同签名 APK。回退前暂停新接单与自动签收，核对未发布在手单、未结上报及照片。旧版本无法完整显示这些单，保留新字段和记录，由办公室核实交接。见[仓库扫码接单](../../devices/driver/README.md#仓库扫码接单)。
 
 - `145_finance_order_workflow.sql` 给开单增加发货状态、定价、走货、归集批次与核定依据。原有已分配且已有收入或成本的行保留为已确认，其余待复核。增加客户结算及明细、收退款关联、制证差额和承运商往来映射，保留旧凭证和已入账来源。
 - `146_finance_scan_inbox.sql` 增加个人暂存页和流转记录，凭证归档仍写入 144 的关联表。文件由财务 NAS 保存，数据库仅记录索引、哈希、页序、裁正参数和归属。
