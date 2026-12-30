@@ -51,6 +51,8 @@ class FakeClient:
     def request(self, name, body):
         self.calls.append((name, copy.deepcopy(body)))
         response = self.responses[name]
+        if callable(response):
+            response = response(body)
         if isinstance(response, Exception):
             raise response
         return copy.deepcopy(response)
@@ -67,6 +69,7 @@ def test_quote_matches_live_contract_not_retired_price_procedure():
     requests = [body for name, body in client.calls if name == "ronghui_quote"]
     assert all(body["procedureName"] == "P_CALC_CLIENT_PRICE_SHOW4" for body in requests)
     payload = json.loads(requests[0]["data"])[0]
+    assert payload["BL_INSURESTATUS"] == ""
     assert payload["TON_SQUARE"] == "1.00"
     assert payload["INSURANCE"] == "2000"
     assert payload["WEIGHT"] == "1000.00"
@@ -175,15 +178,147 @@ def test_destination_delivery_mode_constraints(level, mode):
     assert {row["delivery_method"] for row in result["quotes"]} == {mode}
 
 
-@pytest.mark.parametrize("level", ["分拨服务大厅", "分拨代派部"])
-def test_required_special_service_is_not_guessed(level):
+def configure_direct(client, *, level="分拨", covered=True, initial_hall=False):
+    source = client.responses["ronghui_destination"][0]
+    source["LEVELS"] = "分拨代派部"
+    hall = dict(source, SITE_CODE="H-SITE", SITE_NAME="测试服务大厅", LEVELS="分拨服务大厅",
+                DESTINATION_CODE="H-DEST", DESTINATION_NAME="测试服务大厅")
+    if covered:
+        client.responses["ronghui_address"]["data"]["result"][0]["areaResults"].append({"areaName": hall["SITE_NAME"]})
+    if initial_hall:
+        client.responses["ronghui_match_site"]["result"].update(p_match_index=3, p_match_name=hall["SITE_NAME"])
+        client.responses["ronghui_destination_name"][0].update(DESTINATION_NAME=hall["SITE_NAME"], DESTINATION_CODE="H-DEST")
+    client.responses["ronghui_destination"] = lambda body: [hall if body["DESTINATION_CODE"] == "H-DEST" else source]
+    client.responses["ronghui_destination_center"] = lambda body: (
+        [{"LEVELS": level}] if body == {"DISPATCH_SITE_CODE": "DC-TEST"} else
+        [{"SITE_CODE": "HC-TEST", "SITE_NAME": "测试大厅中心"}] if body["DISPATCH_SITE_CODE"] == "H-SITE" else
+        [{"SITE_CODE": "DC-TEST", "SITE_NAME": "测试分拨中心"}]
+    )
+    role = "ronghui_yard_hall" if level == "操作场" else "ronghui_hall"
+    client.responses[role] = [{"DESTINATION_CODE": "H-DEST", "DESTINATION_NAME": hall["DESTINATION_NAME"]}]
+    client.responses["ronghui_site_info"][0].update(SITE_CODE="H-SITE", SITE_NAME=hall["SITE_NAME"])
+    client.responses["ronghui_quote"]["result"]["data"][0]["REC_SPECIAL_CAR"] = 9
+    return hall
+
+
+@pytest.mark.parametrize("level,endpoint", [("分拨", "ronghui_hall"), ("操作场", "ronghui_yard_hall")])
+def test_direct_delivery_switches_to_covered_hall_before_calculating(level, endpoint):
     client = FakeClient()
-    client.responses["ronghui_destination"][0]["LEVELS"] = level
-    with pytest.raises(QuoteError, match="专属配送服务") as caught:
+    configure_direct(client, level=level)
+    result = quote(client, dict(INPUT, volume="0.1"))
+    assert (endpoint, {"SITE_CODE": "DC-TEST"}) in client.calls
+    assert ("ronghui_destination_center", {"DISPATCH_SITE_CODE": "DC-TEST"}) in client.calls
+    assert ("ronghui_route", {"SEND_CENTER_CODE": "SC-TEST", "DESTINATION_CENTER_CODE": "HC-TEST"}) in client.calls
+    assert ("ronghui_weight_ratio", {"SEND_SITE_CODE": "S-TEST", "DESTINATION_CODE": "H-DEST"}) in client.calls
+    assert ("ronghui_site_info", {"SITE_CODE": "H-SITE"}) in client.calls
+    assert result["site_name"] == "测试服务大厅"
+    assert "融定制服务：分拨直送" in result["details"]
+    assert set(result["delivery_notices"]) == {"派送"}
+    assert result["delivery_notices"]["派送"]["selected"] == "分拨直送"
+    assert {row["product_name"] for row in result["quotes"]} == {"精准零担", "融安达", "融速达"}
+    assert all(row["delivery_method"] == "派送" and row["amount"] == "120.00" for row in result["quotes"])
+    requests = [body for name, body in client.calls if name == "ronghui_quote"]
+    assert len(requests) == 3
+    for call in requests:
+        assert call["procedureName"] == "P_CALC_CLIENT_BILL_SHOW4_CALL"
+        payload, = json.loads(call["data"])
+        assert payload["BL_INSURESTATUS"] == "1" and payload["DISPATCH_MODE"] == "派送"
+        assert payload["DESTINATION_CODE"] == "H-DEST" and payload["DESTINATION_CENTER_CODE"] == "HC-TEST"
+        assert payload["DISPATCH_SITE_CODE"] == payload["DISP_UNDERLING_SITE_CODE"] == "H-SITE"
+    assert not any(name == "ronghui_town_tariff" for name, _ in client.calls)
+
+
+def test_hall_already_selected_by_map_is_not_switched_again():
+    client = FakeClient()
+    configure_direct(client, initial_hall=True)
+    result = quote(client, INPUT)
+    assert all(row["delivery_method"] == "派送" for row in result["quotes"])
+    assert not any(name in {"ronghui_hall", "ronghui_yard_hall"} for name, _ in client.calls)
+    assert all(json.loads(body["data"])[0]["BL_INSURESTATUS"] == "1"
+               for name, body in client.calls if name == "ronghui_quote")
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("outside", "超出"), ("no_hall", "无数据"), ("many_halls", "不唯一"), ("bad_code", "不一致"),
+    ("bad_name", "不一致"), ("bad_level", "未匹配到"), ("bad_site", "不属于"), ("centre", "中心类型"),
+    ("missing_centre", "无数据"), ("multiple_centres", "不唯一"), ("missing_code", "DESTINATION_CODE"),
+])
+def test_unverified_hall_never_falls_back_to_pickup_or_original_site(case, reason):
+    client = FakeClient()
+    hall = configure_direct(client, covered=case != "outside", level="其他" if case == "centre" else "分拨")
+    if case == "no_hall":
+        client.responses["ronghui_hall"] = []
+    if case == "many_halls":
+        client.responses["ronghui_hall"] *= 2
+    if case == "missing_code":
+        del client.responses["ronghui_hall"][0]["DESTINATION_CODE"]
+    if case in {"missing_centre", "multiple_centres"}:
+        lookup = client.responses["ronghui_destination_center"]
+        count = 0 if case == "missing_centre" else 2
+        client.responses["ronghui_destination_center"] = lambda body: lookup(body) * (count if len(body) == 1 else 1)
+    field = {"bad_code": "DESTINATION_CODE", "bad_name": "DESTINATION_NAME",
+             "bad_level": "LEVELS", "bad_site": "SITE_NAME"}.get(case)
+    if field:
+        hall[field] = "不一致"
+    with pytest.raises(QuoteError, match=reason) as caught:
         quote(client, INPUT)
     assert "匹配网点：测试派件网点" in caught.value.details
-    assert "特殊区域：测试园区需预约" in caught.value.details
-    assert not any(name == "ronghui_quote" for name, _ in client.calls)
+    assert not any(name in {"ronghui_quote", "ronghui_insurance"} for name, _ in client.calls)
+
+
+@pytest.mark.parametrize("valid_owner,owners", [
+    ("SF-TEST", ["SF-TEST"]), (66666, ["SF-TEST", 66666]), (None, ["SF-TEST", 66666]),
+])
+def test_zero_last_mile_fee_needs_town_price_without_adding_one(valid_owner, owners):
+    client = FakeClient()
+    configure_direct(client)
+    client.responses["ronghui_quote"]["result"]["data"][0]["REC_SPECIAL_CAR"] = "0.00"
+    client.responses["ronghui_town_tariff"] = lambda body: [{"FEE": 999}] if body["USE_SITE_CODE"] == valid_owner else []
+    if valid_owner:
+        result = quote(client, INPUT)
+        assert [row["amount"] for row in result["quotes"]] == ["111.00"] * 3
+    else:
+        with pytest.raises(QuoteError, match="未设置该乡镇"):
+            quote(client, INPUT)
+    assert [body for name, body in client.calls if name == "ronghui_town_tariff"] == [
+        {"SEND_SITE_CODE": "S-TEST", "DISP_SITE_CODE": "测试市-测试区-测试街", "USE_SITE_CODE": owner}
+        for owner in owners
+    ]
+
+
+@pytest.mark.parametrize("invalid", [None, False, -1, "NaN"])
+def test_direct_delivery_rejects_unknown_last_mile_fee(invalid):
+    client = FakeClient()
+    configure_direct(client)
+    client.responses["ronghui_quote"]["result"]["data"][0]["REC_SPECIAL_CAR"] = invalid
+    with pytest.raises(QuoteError):
+        quote(client, INPUT)
+    assert not any(name == "ronghui_town_tariff" for name, _ in client.calls)
+
+
+def test_town_tariff_check_does_not_replace_a_missing_subsequent_product_fee():
+    client = FakeClient()
+    configure_direct(client)
+    client.responses["ronghui_town_tariff"] = [{"FEE": 0}]
+    first = client.responses["ronghui_quote"]
+    first["result"]["data"][0]["REC_SPECIAL_CAR"] = 0
+    next_item = copy.deepcopy(first)
+    del next_item["result"]["data"][0]["REC_SPECIAL_CAR"]
+    fees = iter([first, next_item])
+    client.responses["ronghui_quote"] = lambda _: next(fees)
+    with pytest.raises(QuoteError, match="末端派送费"):
+        quote(client, INPUT)
+    assert sum(name == "ronghui_town_tariff" for name, _ in client.calls) == 1
+
+
+def test_invalid_town_tariff_is_not_an_empty_finance_centre_lookup():
+    client = FakeClient()
+    configure_direct(client)
+    client.responses["ronghui_quote"]["result"]["data"][0]["REC_SPECIAL_CAR"] = 0
+    client.responses["ronghui_town_tariff"] = [{}]
+    with pytest.raises(QuoteError, match="记录不完整"):
+        quote(client, INPUT)
+    assert sum(name == "ronghui_town_tariff" for name, _ in client.calls) == 1
 
 
 def test_site_details_are_bound_to_the_same_underling_as_each_quote():

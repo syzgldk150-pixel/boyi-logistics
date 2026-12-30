@@ -86,6 +86,19 @@ def test_one_platform_only_with_exact_observation_time_and_literal_amount(platfo
     assert {"address", "actor_id", "invocation_id", "evidence_refs", "details", "site_name"}.isdisjoint(answer)
 
 
+@pytest.mark.parametrize("version", ["1.0.12", "1.1.0", "1.1.1"])
+def test_reviewed_dispatch_versions_only(version):
+    row = _row()
+    row["plugin_version"] = version
+    row["result_json"]["data"]["ronghui"]["delivery_notices"] = {"派送": {"selected": "分拨直送"}}
+    answer = _read(row, {**_ARGS, "platform": "ronghui"})
+    assert answer["quotes"] == [{"product": "融速达", "amount": "11.20", "delivery_method": "派送"}]
+    assert "delivery_notices" not in answer
+    row["plugin_version"] = "9.9.9"
+    with pytest.raises(ToolProblem):
+        _read(row)
+
+
 def test_omitted_volume_is_distinguished_from_an_explicit_value():
     params = {key: value for key, value in _INPUT.items() if key != "volume"}
     args = {key: value for key, value in _ARGS.items() if key != "volume"}

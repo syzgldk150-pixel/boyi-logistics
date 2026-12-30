@@ -100,7 +100,7 @@ def verified_quote(row, actor_id, arguments, *, source, active_version=None):
              and row["actor_id"] == actor_id and row["plugin_id"] == _PLUGIN
              and (source == "mcp" or (source in {"console", "feishu"} and (
                  row["plugin_version"] == active_version if active_version else
-                 row["plugin_version"] in {"1.0.12", "1.1.0"})))
+                 row["plugin_version"] in {"1.0.12", "1.1.0", "1.1.1"})))
              and row["status"] == "COMPLETED" and not row.get("error_code") and not row.get("preview_invocation_id")
              and row["operation"] == f"automation.{row['automation_id']}.run")
     invocation = AutomationProjectInvocation.from_mapping(row["invocation_json"])

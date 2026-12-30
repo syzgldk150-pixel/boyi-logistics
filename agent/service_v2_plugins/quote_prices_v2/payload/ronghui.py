@@ -158,10 +158,14 @@ def _destination(client, request, context):
             raise QuoteError(f"融辉【{name}】网点暂停派送")
         if _js_equals(enabled, 0) and _js_equals(purpose, 0):
             raise QuoteError(f"融辉【{name}】无此网点")
+    return area, _destination_detail(client, code), names
+
+
+def _destination_detail(client, code):
     destination = _query(client, "ronghui_destination", {"DESTINATION_CODE": code}, "目的网点详情")
     if _text(destination, "DESTINATION_CODE") != code:
         raise QuoteError("融辉目的网点详情与匹配结果不一致")
-    return area, destination
+    return destination
 
 
 def _centre(value, label):
@@ -231,14 +235,7 @@ def _site_details(client, destination):
     }
 
 
-def _base(client, request, context, area, destination):
-    site = context["loginSiteCode"]
-    sender = _query(client, "ronghui_send_site", {"SITE_CODE": site}, "寄件网点")
-    if _text(sender, "SITE_CODE") != site:
-        raise QuoteError("融辉寄件网点与绑定账号不一致")
-    send = _centre(client.request("ronghui_send_center", {"SEND_SITE_CODE": site}), "寄件中心")
-    send_code = _text(send, "SITE_CODE")
-    dispatch = _dispatch(destination)
+def _destination_centre(client, dispatch, send_code):
     hubs = _rows(client.request("ronghui_destination_hub", {
         "SITE_CODE": dispatch["DISPATCH_SITE_CODE"], "SEND_CENTER_CODE": send_code,
     }), "目的中心指定路由")
@@ -251,6 +248,41 @@ def _base(client, request, context, area, destination):
             "DISPATCH_SITE_CODE": dispatch["DISPATCH_SITE_CODE"], "SEND_SITE_CENTER_CODE": send_code,
         }), "目的中心")
         destination_code, destination_name = _text(centre, "SITE_CODE"), _text(centre, "SITE_NAME")
+    return destination_code, destination_name
+
+
+def _direct_hall(client, destination, area_names, send):
+    # The entry page looks up the centre's LEVELS separately. The original
+    # dispatch site's level does not distinguish a yard from a sorting centre.
+    if _text(destination, "LEVELS") == "分拨代派部":
+        centre_code, _ = _destination_centre(client, _dispatch(destination), _text(send, "SITE_CODE"))
+        centre = _query(client, "ronghui_destination_center", {"DISPATCH_SITE_CODE": centre_code}, "分拨直送中心类型")
+        level = _text(centre, "LEVELS")
+        if level not in {"分拨", "操作场"}:
+            raise QuoteError("融辉未能核实分拨直送中心类型")
+        query = "ronghui_yard_hall" if level == "操作场" else "ronghui_hall"
+        hall = _query(client, query, {"SITE_CODE": centre_code}, "分拨直送服务大厅")
+        name = _text(hall, "DESTINATION_NAME")
+        if name not in area_names:
+            raise QuoteError("融辉该地址超出所属服务大厅分拨直送范围，需联系服务大厅核价")
+        destination = _destination_detail(client, _text(hall, "DESTINATION_CODE"))
+        if _text(destination, "DESTINATION_NAME") != name:
+            raise QuoteError("融辉分拨直送服务大厅与目的网点详情不一致")
+    if _text(destination, "LEVELS") != "分拨服务大厅":
+        raise QuoteError("融辉分拨直送未匹配到服务大厅")
+    if _text(destination, "SITE_NAME") not in area_names:
+        raise QuoteError("融辉该地址不属于所选服务大厅分拨直送范围")
+    return destination
+
+
+def _base(client, request, context, area, destination, send):
+    site = context["loginSiteCode"]
+    sender = _query(client, "ronghui_send_site", {"SITE_CODE": site}, "寄件网点")
+    if _text(sender, "SITE_CODE") != site:
+        raise QuoteError("融辉寄件网点与绑定账号不一致")
+    send_code = _text(send, "SITE_CODE")
+    dispatch = _dispatch(destination)
+    destination_code, destination_name = _destination_centre(client, dispatch, send_code)
     # The live page (mRouteChange) shows the first plan route and leaves the
     # route blank when none is configured, e.g. when the destination centre is
     # the sending centre itself (邵阳操作场 → 邵阳隆回站, checked 2026-11-24).
@@ -299,7 +331,7 @@ def _base(client, request, context, area, destination):
         "COLLECTING_IS_NOT": "0", "ONLINE_PAY": "0", "TOPAYMENT": "0", "BL_UPSTAIRS": "0",
         "BL_INTO_WAREHOUSE": "0", "BL_INDENTURE": "0", "PAY_SUBSIDY_FEE": "0",
         "BOX_WEIGHT": "0", "EXCEPT_BOX_WEIGHT": "0", "INSURANCE_FEE": "0",
-        "ALIEN_TYPE": "", "BL_INSURESTATUS": "", "USE_COLLAR": "",
+        "ALIEN_TYPE": "", "BL_INSURESTATUS": "1" if destination["LEVELS"] == "分拨服务大厅" else "", "USE_COLLAR": "",
     }
     data.update(dispatch)
     data["DISP_UNDERLING_SITE_CODE"] = dispatch["DISPATCH_UNDERLING_SITE_CODE"]
@@ -340,12 +372,23 @@ def _sum_fees(row):
 def quote(client, request):
     context = client.context()
     context = {key: _text(context, key) for key in ("loginEmpName", "loginEmpCode", "loginSiteName", "loginSiteCode")}
-    area, destination = _destination(client, request, context)
-    site_name, details, notice = _site_details(client, destination)
+    area, destination, area_names = _destination(client, request, context)
+    direct = _text(destination, "LEVELS") in {"分拨代派部", "分拨服务大厅"}
+    details = []
     try:
-        base, settlement = _base(client, request, context, area, destination)
+        send = _centre(client.request("ronghui_send_center", {"SEND_SITE_CODE": context["loginSiteCode"]}), "寄件中心")
+        if direct:
+            destination = _direct_hall(client, destination, area_names, send)
+        site_name, details, notice = _site_details(client, destination)
+        if direct:
+            details.insert(1, "融定制服务：分拨直送")
+            notice["selected"] = "分拨直送"
+            notice["site_details"].insert(1, "融定制服务：分拨直送")
+        base, settlement = _base(client, request, context, area, destination, send)
         quotes = _quotes(client, destination, base, settlement, site_name)
     except QuoteError as exc:
+        if not details:
+            _, details, _ = _site_details(client, destination)
         raise QuoteError(str(exc), details=details) from None
     return {
         "quotes": quotes, "site_name": site_name, "details": details,
@@ -354,11 +397,26 @@ def quote(client, request):
     }
 
 
+def _require_town_tariff(client, base):
+    # A zero last-mile fee is valid only with a configured town tariff. The
+    # TMS checks the sender's finance centre first, then the system table.
+    for owner in (base["SEND_FINANCE_CENTER_CODE"], 66666):
+        rows = _rows(client.request("ronghui_town_tariff", {
+            "SEND_SITE_CODE": base["SEND_SITE_CODE"], "DISP_SITE_CODE": base["TOWN_NAME"], "USE_SITE_CODE": owner,
+        }), "服务大厅乡镇报价")
+        if rows:
+            if not all(rows):
+                raise QuoteError("融辉服务大厅乡镇报价记录不完整")
+            return
+    raise QuoteError("融辉服务大厅未设置该乡镇的分拨直送报价，需联系服务大厅核价")
+
+
 def _quotes(client, destination, base, settlement, site_name):
     level = _text(destination, "LEVELS")
-    modes = ["自提"] if level == "自提部" else ["派送"] if level in {"直派部", "分拨服务大厅"} else ["自提", "派送"]
-    if level in {"分拨服务大厅", "分拨代派部"}:
-        raise QuoteError("融辉该目的网点需要选择专属配送服务，请在原站核实后报价")
+    direct = level == "分拨服务大厅"
+    modes = ["自提"] if level == "自提部" else ["派送"] if level == "直派部" or direct else ["自提", "派送"]
+    procedure = "P_CALC_CLIENT_BILL_SHOW4_CALL" if direct else "P_CALC_CLIENT_PRICE_SHOW4"
+    tariff_checked = False
     products = [p for p in _PRODUCTS if p[0] in ({"003", "004"} if settlement <= 800 else {"002", "003", "004"} if settlement <= 3000 else {"001", "002", "003", "004"})]
     quotes = []
     for code, name in products:
@@ -369,8 +427,16 @@ def _quotes(client, destination, base, settlement, site_name):
             raise QuoteError("融辉产品保价规则无效")
         for mode in modes:
             payload = dict(base, PRODUCT_CODE=code, PRODUCT_TYPE=name, DISPATCH_MODE=mode, INSURANCE=_number(minimum))
-            calculated = _procedure(client, "ronghui_quote", "P_CALC_CLIENT_PRICE_SHOW4", [payload])
+            calculated = _procedure(client, "ronghui_quote", procedure, [payload])
             row = _one(calculated.get("data"), "费用计算")
+            if direct:
+                try:
+                    last_mile = money(row.get("REC_SPECIAL_CAR"))
+                except QuoteError:
+                    raise QuoteError("融辉分拨直送未返回有效的末端派送费") from None
+                if last_mile == 0 and not tariff_checked:
+                    _require_town_tariff(client, base)
+                    tariff_checked = True
             quotes.append({"label": f"{name}（{mode}）", "product_name": name, "delivery_method": mode,
                            "amount": _sum_fees(row), "site_name": site_name})
     return quotes

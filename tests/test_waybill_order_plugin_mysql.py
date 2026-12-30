@@ -28,21 +28,25 @@ from tests.test_quote_prices_v2_packaged import ACCOUNTS, INPUT, packaged_host
 from tests.v32_acceptance.management_fixture import ManagementFixture
 
 
-def test_private_and_console_read_identical_installed_package(direct_repository, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("previous_version", ["1.0.12", "1.1.0"])
+def test_private_and_console_read_identical_installed_package(direct_repository, monkeypatch, tmp_path, previous_version):  # noqa: F811
     packaged_host(tmp_path, monkeypatch)
     upgrade = (tmp_path / "plugin.zip").read_bytes()
     root = Path(__file__).resolve().parents[1]
     folder = root / ".t" / ("orders-" + uuid4().hex[:8])
-    # Reconstruct the 1.0.12 input contract, keeping the same test business implementation.
+    # Reconstruct the preceding input and endpoint contracts for ordinary delivery.
     candidate = tmp_path / "previous"
     shutil.copytree(root / "agent/service_v2_plugins/quote_prices_v2", candidate,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     manifest = candidate / "manifest.json"
     legacy = json.loads(manifest.read_text(encoding="utf8"))
     new_version = legacy["version"]
-    legacy["version"] = "1.0.12"
-    for kind in ("console", "feishu"):
-        del legacy["contributes"][kind][0]["input_schema"]["properties"]["best_service"]
+    legacy["version"] = previous_version
+    added = {"ronghui_hall", "ronghui_yard_hall", "ronghui_town_tariff"}
+    legacy["http_requests"] = [route for route in legacy["http_requests"] if route["name"] not in added]
+    if previous_version == "1.0.12":
+        for kind in ("console", "feishu"):
+            del legacy["contributes"][kind][0]["input_schema"]["properties"]["best_service"]
     manifest.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf8")
     payload = candidate / "payload/main.py"
     payload.write_text(payload.read_text(encoding="utf8").replace(new_version, legacy["version"]), encoding="utf8")

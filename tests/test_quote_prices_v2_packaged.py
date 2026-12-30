@@ -19,7 +19,7 @@ from tests.service_v2_production_protocol_support import PackagedConnectorHost
 from tests.service_v2_package_fixture import build_production_plugin_fixture
 from tests.test_account_context import add_cookie, setup_account
 from tests.test_quote_best_v2 import FakeClient as BestFixture
-from tests.test_quote_ronghui_v2 import FakeClient as RonghuiFixture
+from tests.test_quote_ronghui_v2 import FakeClient as RonghuiFixture, configure_direct
 from tests.test_quote_yunda_v2 import Client as YundaFixture
 
 
@@ -167,6 +167,28 @@ def test_real_zip_large_volume_uses_fixed_cost_and_fresh_chargeable_weight(tmp_p
                 assert body["SettlementTotalNumber"] == "2000.00"
     assert host.receipts == []
     assert all(row["write_started"] is False for row in host.observations)
+
+
+@pytest.mark.parametrize("entrypoint,level", [("console", "分拨"), ("feishu", "操作场")])
+@pytest.mark.parametrize("covered", [True, False])
+def test_real_zip_ronghui_direct_dispatch_keeps_provider_isolation(tmp_path, monkeypatch, entrypoint, level, covered):
+    host, fixtures, calls, _, _ = packaged_host(tmp_path, monkeypatch)
+    configure_direct(fixtures["ronghui"], level=level, covered=covered)
+    result = host.execute({"address": INPUT["address"], "weight": 1000}, operation="quote", entrypoint=entrypoint)
+    assert result["status"] == "SUCCESS" and host.verified_outcome.accepted
+    assert all(result["data"][k]["status"] == "success" for k in ("yunda", "best"))
+    assert result["data"]["request"]["volume"] == "0.1"
+    rh = result["data"]["ronghui"]
+    reads = [name for system, name, _ in calls if system == "ronghui"]
+    assert ("ronghui_hall" if level == "分拨" else "ronghui_yard_hall") in reads
+    if covered:
+        assert rh["status"] == "success" and rh["site_name"] == "测试服务大厅"
+        assert len(rh["quotes"]) == 3 and all(item["delivery_method"] == "派送" for item in rh["quotes"])
+        assert rh["delivery_notices"]["派送"]["selected"] == "分拨直送"
+    else:
+        assert rh["status"] == "failed" and "超出" in rh["error"] and not rh["quotes"]
+        assert "ronghui_quote" not in reads
+    assert not host.receipts and all(not row["write_started"] for row in host.observations)
 
 
 @pytest.mark.parametrize("volume", [None, 0, -1, "invalid"])

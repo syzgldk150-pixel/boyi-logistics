@@ -180,7 +180,7 @@
     "collections": [],
     "kv": false
   },
-  "version": "1.1.0",
+  "version": "1.1.1",
   "http_requests": [
     {
       "name": "ronghui_destination_name",
@@ -204,6 +204,42 @@
       "referer": "/widget/home",
       "query": {
         "id": "FIND_CREATE_BILL_DESTINATION"
+      }
+    },
+    {
+      "name": "ronghui_hall",
+      "account_role": "ronghui_quote",
+      "action": "read_json",
+      "method": "POST",
+      "path": "/dataQuery/findAllByCallId",
+      "encoding": "form",
+      "referer": "/widget/home",
+      "query": {
+        "id": "FIND_TAB_SITE_BY_ERVICE_HALL"
+      }
+    },
+    {
+      "name": "ronghui_yard_hall",
+      "account_role": "ronghui_quote",
+      "action": "read_json",
+      "method": "POST",
+      "path": "/dataQuery/findAllByCallId",
+      "encoding": "form",
+      "referer": "/widget/home",
+      "query": {
+        "id": "FIND_TAB_SITE_BY_ERVICE_ZT"
+      }
+    },
+    {
+      "name": "ronghui_town_tariff",
+      "account_role": "ronghui_quote",
+      "action": "read_json",
+      "method": "POST",
+      "path": "/dataQuery/findAllByCallId",
+      "encoding": "form",
+      "referer": "/widget/home",
+      "query": {
+        "id": "FIND_BY_QUOTE_PRICE"
       }
     },
     {

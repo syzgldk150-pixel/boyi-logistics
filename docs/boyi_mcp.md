@@ -2,7 +2,7 @@
 module: 博益物流 MCP
 type: 接入与验收
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 博益物流 MCP
@@ -160,7 +160,7 @@ PYTHONPATH="$PWD/agent:$PWD" "$HOME/.venvs/boyi-mcp/bin/python" -m scripts.boyi_
 
 | 工具 | 授权、输入及结果 |
 |---|---|
-| `read_quote_estimate` | 当前账号本人从后台发起的 `quote_prices_v2` 1.0.12 或 1.1.0 已完成记录。须有两通道对应插件权限。指定 `invocation_id`、单个平台、原地址、公斤数及原填体积。仅返回该平台原试算及观察时间。不会重新计价，不能当作本次开单价 |
+| `read_quote_estimate` | 当前账号本人从后台发起的 `quote_prices_v2` 1.0.12、1.1.0 或 1.1.1 已完成记录。须有两通道对应插件权限。指定 `invocation_id`、单个平台、原地址、公斤数及原填体积。仅返回该平台原试算及观察时间。不会重新计价，不能当作本次开单价 |
 | `inspect_delivery_scans` | 融辉大祥 S 站已派司机的单票。需司机派送查看权，比对已到件数、主单件数、放货及签收扫描，不登记扫描 |
 | `inspect_driver_print_job`、`process_driver_print_job` | 对应司机派送查看、操作权限。仅执行司机已申请的单票待首打签收联，使用检查得到的 `print_ref`，绑定已保存的设备版本。写入还须授权检查。到付、代收、保价和原站打印次数均需明确为零。队列回执不证明出纸 |
 | `verify_delivery_evidence` | 需要司机派送查看权。逐票核实司机原图摘要与条码、原站签收扫描、签收图和所需派方登记。平台存在图片不能证明与原件字节相同 |
