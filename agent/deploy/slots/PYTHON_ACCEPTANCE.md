@@ -2,12 +2,14 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # Python 升级验收标准与隔离演练记录
 
-**2026-12-30 的隔离演练通过，生产迁移未放行。** 本记录对应 `main` 的 [22b70ed3](https://github.com/syzgldk150-pixel/boyi-logistics/commit/22b70ed3510f41f74a8694ae332a8a654a7af829) 运行代码及本次测试夹具。后续执行顺序见[迁移方案](PYTHON_MIGRATION.md)。本次没有连接生产、启动接收器、更新锁或真实摘要，也没有升级系统 Python、安装 unit 或部署。
+**生产迁移未放行。** 最新结果见[双锁与引导升级复验](#双锁与引导升级复验)。
+
+2026-12-30 的隔离演练通过。原记录对应 `main` 的 [22b70ed3](https://github.com/syzgldk150-pixel/boyi-logistics/commit/22b70ed3510f41f74a8694ae332a8a654a7af829) 运行代码及本次测试夹具。后续执行顺序见[迁移方案](PYTHON_MIGRATION.md)。本次没有连接生产、启动接收器、更新锁或真实摘要，也没有升级系统 Python、安装 unit 或部署。
 
 [最初的插件修复](https://github.com/syzgldk150-pixel/boyi-logistics/commit/73d15b4fe7632f2e3181da1473c187ef35688b84)和[外置扩展修复](https://github.com/syzgldk150-pixel/boyi-logistics/commit/8ffd8c5e39eda704456057ab68fe419b2c972b0a)是历史起点。相对任务书的 [16d77afd](https://github.com/syzgldk150-pixel/boyi-logistics/compare/16d77afdd17c91893c1dcd970bfbbc8e441c19f4...22b70ed3510f41f74a8694ae332a8a654a7af829)，当前版本已加入[写前引用检查和实际启动](https://github.com/syzgldk150-pixel/boyi-logistics/commit/0c0038709fd76de2f61da178e94e0bfc68edd48c)、[统一 SQLite 验收](https://github.com/syzgldk150-pixel/boyi-logistics/commit/028287602c116243d2b0710280371ab26981f4d5)及同锁多构建绑定。两份依赖锁、插件 Python 契约和默认锁校验版本保持原样。本轮只增加隔离验证与文档。
 
@@ -37,7 +39,7 @@ updated: 2026-12-30
 |---|---|---|
 | 首次准备与兼容顺序 | 原站和双锁不变，首次无伪造历史。新旧控制器均能读两组合，私有引导与各树一致。缺件、篡改、过旧协议均阻断 | [构建与读者测试](../../../tests/test_slot_runtime_builds.py)、[完整演练](../../../tests/python_upgrade_rehearsal.py)。原管理解释器执行已安装引导，两套解释器各自执行同版控制器双向 `verify_recovery`。真实主机历史版本尚未检查 |
 | 重建、复用及回滚 | 首装→首次增补锁→同锁复用→单端新 SHA→上一完整组合回滚→引用检查。另验两锁不变换构建、断开制品后复用。环境、链接、旧记录不变，不留可用半成品 | [跨流程用例](../../../tests/test_slot_runtime_lifecycle.py)使用合成锁和 wheel。真实锁两轮使用两份原锁、发布锁、离线 pip、真实 SQLite、双向控制器及主机回滚准备。未以真实业务接管 |
-| 迁移与写保护 | 已迁移库待办为 0，两侧均验证受保护写为 0、计划窗口 60/45。空库、未知历史和漂移禁止交接 | 专用 MySQL 8 临时库应用仓库 148 份迁移，真实 `--check` 验证。另用空测试库证明回滚被拒。配置、资源、业务和路由仍按独立门禁验收 |
+| 迁移与写保护 | 已迁移库待办为 0，两侧均验证受保护写为 0、计划窗口 60/45。空库、未知历史和漂移禁止交接 | 原演练在专用 MySQL 8 临时库应用当时的 148 份迁移，真实 `--check` 验证。另用空测试库证明回滚被拒。配置、资源、业务和路由仍按独立门禁验收 |
 | 插件与 SQLite | 逐代证明启动与目标 wheel 兼容。验证模块来源及实际内存提交、回滚、读取。只在全部写入前提满足时允许一次独占补齐 | [插件沙箱](../../../tests/test_plugin_venv_home.py)、[SQLite 只读](../../../tests/test_slot_sqlite_runtime.py)、[补齐边界](../../../tests/test_slot_receipt_runtime.py)。真实测试覆盖内建、基础扩展和缺失。外置成功路径仅使用合成字节与模拟加载证据，未安装真实外置制品 |
 | 回单站 | 原进程与启动身份、两原链接及受管文件不漂移。固定无效链接 404，模板、访问控制、图片和状态可读 | 真实临时 HTTP 处理器加失效记录夹具，另跑专用 MySQL、HTTP 与 Chromium 回归。[独立服务快照](../../../tests/test_slot_independent.py)使用模拟进程证据，未访问生产 8766 或真实 NAS |
 | 飞书、微信 | 分别核对来源、unit、环境绑定、SDK、SQLite、状态引用。读者覆盖生产者事件。独立维护时每渠道仅一个消费者 | [离线包测试](../../../tests/test_gateway_bundle.py)和两轮真实双锁分别准备、复验两种包。导入在禁止网络、状态读写和打开数据库的探针内完成。未调用接收入口、真实 SDK 会话或生产消费锁 |
@@ -53,7 +55,7 @@ updated: 2026-12-30
 | 取材后、暂存前替换同名 wheel | 独立清单校验报 `runtime_wheel_unverified` | 安装 0，原环境、目标父目录与链接不变 |
 | 替换 v2 基础可执行文件 | 已就绪环境报 `runtime_build_mismatch` | 目标解释器启动 0，目录、绑定及链接不变 |
 | 同 SHA 换绑、单端换策略、读者不兼容 | `release_tree_conflict`、`runtime_requires_shared`、`runtime_upgrade_required` | 可只读验证原环境。新建候选 0、服务启动 0、原环境写入 0 |
-| 3.12 和 3.14 候选 | 构建检查 `sqlite_abi_mismatch`，未受信解释器 `sqlite_untrusted_interpreter`，锁验证 `locked_environment=mismatch`，SDK 前置 `unexpected_interpreter` | 每种小版本分别执行 2 个锁验证、2 个接收器探针，均拒绝。接收器启动 0，目标写入 0。3.12 另验安装器在创建 venv 前报 `PLUGIN_RUNTIME_UNAVAILABLE` |
+| 3.12 和 3.14 候选 | 构建检查 `sqlite_abi_mismatch`，未受信解释器 `sqlite_untrusted_interpreter`，锁验证 `locked_environment=mismatch`，SDK 前置 `unexpected_interpreter` | 每种小版本分别执行 Agent 单锁、Console 单锁和 `--check-pair`，均须因版本不符拒绝。两个接收器探针也须拒绝。接收器启动 0，目标写入 0。3.12 另验安装器在创建 venv 前报 `PLUGIN_RUNTIME_UNAVAILABLE` |
 | 新小版本清单与旧插件副本 | 清单 `PLUGIN_MANIFEST_INVALID`、模拟器 `SIMULATOR_SANDBOX_UNAVAILABLE`。跨构建副本 `PLUGIN_EXECUTION_FAILED` | 清单拒绝不回退解释器。跨构建预检子进程 0，旧树改写 0。匹配构建只探测一次，失败不得投影或冻结 |
 | 在子命名空间隐藏基础 `_sqlite3` | 只读检查 `sqlite_missing`，尝试跨构建补齐 `sqlite_abi_mismatch` | 两次检查各启动 1 次布局探针，补齐写入 0，就绪写入 0。原解释器及系统扩展未被改动 |
 | 外置扩展被遮蔽、摘要不符、第二次普查才出现引用 | 异常文件仍校验，摘要不符拒绝。迟到引用报 `channel_environment_in_use` | 迟到引用普查 2 次、目标写入 0、就绪写入 0。合成成功对照普查 2 次、目标落盘 1 次，复用不再写 |
@@ -83,7 +85,7 @@ python -B -m pytest -q -p no:cacheprovider --tb=short \
   tests/test_gateway_bundle.py tests/test_release_references.py tests/test_slot_retirement.py
 ```
 
-另按[专用数据库与 Nginx 演练](README.md#可重复验收)运行交接、资源、发布范围和恢复回归。独立回单 HTTP 回归另备隔离 Chromium。3.12 对照另建私有 venv，以该解释器对应的独立 wheel 集合离线安装两锁与测试工具。实际运行两次默认锁校验、插件安装器的空测试包拒绝检查和 `tests/test_service_v2_developer_simulator.py::test_manifest_python_probe_rejects_wrong_interpreter_version`。不得通过改默认期望版本、复用 3.10 的 site-packages 或跳过断言取得成功。
+另按[专用数据库与 Nginx 演练](README.md#可重复验收)运行交接、资源、发布范围和恢复回归。独立回单 HTTP 回归另备隔离 Chromium。3.12 对照另建私有 venv，以该解释器对应的独立 wheel 集合离线安装两锁与测试工具。分别用 Agent 单锁、Console 单锁与 `--check-pair` 运行默认版本校验。三次都只应报告 Python 版本不符。另运行插件安装器的空测试包拒绝检查和 `tests/test_service_v2_developer_simulator.py::test_manifest_python_probe_rejects_wrong_interpreter_version`。不得通过改默认期望版本、复用 3.10 的 site-packages 或跳过断言取得成功。
 
 <details>
 <summary>展开四组配套回归的完整命令</summary>
@@ -101,6 +103,7 @@ python -B -m pytest -q -p no:cacheprovider --tb=short --show-capture=no \
   tests/test_release_scope.py tests/test_release_archive.py tests/test_v3_transfer.py \
   tests/test_v3_agent_mysql.py tests/test_slot_independent.py tests/test_slot_runtime_builds.py \
   tests/test_slot_runtime_identity.py tests/test_slot_runtime_lifecycle.py tests/test_plugin_venv_home.py \
+  tests/test_slot_history.py tests/test_slot_reader_upgrade.py tests/test_slot_package_verification.py \
   tests/test_v4_transport.py tests/test_v11_release_observation.py tests/test_v4_channels.py \
   tests/test_v4_wechat_gateway.py tests/test_v4_memory.py tests/test_v4_release_history.py \
   tests/test_schedule_release_preflight.py \
@@ -125,7 +128,7 @@ python -B -m pytest -q -p no:cacheprovider --tb=short --show-capture=no tests/te
 
 </details>
 
-### 本次结果与放行条件
+### 2026-12-30 的验收结果
 
 | 项目 | 结果 |
 |---|---|
@@ -138,5 +141,29 @@ python -B -m pytest -q -p no:cacheprovider --tb=short --show-capture=no tests/te
 3.10.19 的 8 条警告均为弃用提示，来自飞书 SDK 使用的 `pkg_resources` 及飞书 SDK、Uvicorn 使用的 `websockets` 旧接口。升级前需复验所选 SDK 和服务端的实际导入及启动。
 
 复跑插件回归时，将 `tests/test_automation_plugin_repository.py` 与 `tests/test_automation_plugin_generation.py` 按仓库模块先初始化的顺序放在同一测试进程。本次单独收集代次子集时遇到既有循环导入，联合收集后通过，未修改导入实现或 CI 流程。
+
+## 双锁与引导升级复验
+
+2026-12-31 以 [a562b856](https://github.com/syzgldk150-pixel/boyi-logistics/commit/a562b856279c6b582baf3d4498827ea3a789ff35) 为基线，加入本次对 pip 子进程的禁写和隔离修复，以及相应演练断言。原记录保留在上文。两份锁、原站七个受保护文件和三件引导文件与原演练一致。隔离 MySQL 的迁移清单已从 148 份增加至 150 份。
+
+**只读检查。** 在没有外层禁写变量的临时环境中，修复前直接运行 `python -IB` 加 `--check-pair` 虽然成功，仍新增 1 个缓存目录和 13 个字节码文件。对照组单独执行 `pip check` 可复现相同的 14 个条目。原发布脚本设置了禁写变量，未复现写入。[校验器](../../scripts/verify_locked_environment.py)现在向 pip 子进程显式传递 `-B`。修复后单锁和双锁均无文件、目录变化。两个构建均在双锁校验后立即比较环境快照，回滚后再核对新旧环境和原链接。历史调用继续使用原脚本和原参数。
+
+**解释器隔离。** 在 `PYTHONPATH` 中放入一个带未满足依赖的测试包。修复前父进程以 `-IB` 启动，pip 仍会看到该包并误报失败。修复后[进程级回归](../../../tests/test_slot_package_verification.py)要求隔离校验通过，普通校验仍须报告该依赖错误，两者均不得改变目录。隔离调用维护脚本的 `verify_dependency_locks` 函数复验了真实双锁。外部测试包不再干扰判断，向临时 Console 锁追加一个未安装的包仍会阻断。
+
+**版本与制品。** 两轮分别从 3.10.19 基础扩展构建和 3.10.20 内建 SQLite 构建，迁至同一发行版 3.10.20 基础扩展构建。按各解释器实际兼容标签和发行文件清单复核，三套 3.10 和 3.12.3 均匹配 78 个锁定 wheel。3.12.3 离线安装全部锁定包后，两个单锁命令及双锁命令均仅因 Python 版本不符被拒。3.14.11 仍缺上文列出的三个匹配 wheel，未安装残缺的依赖集合。24 份插件清单仍要求 3.10。历史 64 包双锁及当前 78 包双锁均按原始文件通过复验。
+
+**复验结果。** 专用矩阵的两轮按上文 O、N 构建组合执行。四组配套回归分别以 3.10.19 和发行版 3.10.20 为驱动。下表按每轮通过数列示，同一场景复跑只计一次。
+
+| 范围 | 每轮通过 | 说明 |
+|---|---|---|
+| 真实双锁矩阵 | 7 项 | 原站与候选分别运行双锁命令，复核两端引导、SQLite 来源、插件副本、接收器包及回滚绑定 |
+| 双槽、渠道、迁移与清理 | 1,223 项和 67 个子测试 | 含[历史一致性](../../../tests/test_slot_history.py)、[双锁核验](../../../tests/test_slot_package_verification.py)、[引导升级](../../../tests/test_slot_reader_upgrade.py)和隔离 MySQL 交接。每轮 8 条警告 |
+| 插件、代次及模拟器 | 245 项和 15 个子测试 | 两个 3.10 环境按原条件各跳过同一项错误版本测试，该项在真实 3.12.3 上另跑 1 次通过 |
+| 独立回单站及刷新 | 32 项 | 隔离 MySQL、HTTP、Chromium 和模拟 NAS |
+| Nginx | 7 项 | 连续发布、在途请求、受审引导交接、应答丢失、分端回滚和退役 |
+
+3.10.19 的 Agent 单端回滚与退役用例在准备阶段触发一次 `available_memory_dropping`，保留原阈值，单独复跑通过。发行版 3.10.20 的 7 项一次通过。
+
+引导升级使用测试专用的两套组件。默认策略仍为协议 1，`APPROVED_BOOT_PAIR` 为空。未核准生产制品，未启动真实接收器，未修改生产 Python 或部署。
 
 **上线前仍须另行验收。** 先提供实际 O、N 的独立核准清单、完整可恢复前缀、主机引导与历史控制器双向证据、每个插件实例的兼容与回退证据，以及独立站、飞书和微信各自的窗口与回退演练记录。新小版本还需完整二进制供应链及所有消费者显式支持。任一门禁不通过即维持原组合。真实签名健康、流量、数据、消息连续性、外部交付及生产资源余量均未验收。隔离结果不计入[连续三次生产普通发布](README.md#可重复验收)。

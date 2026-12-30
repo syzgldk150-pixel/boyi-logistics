@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import io
 import json
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -66,8 +67,42 @@ def test_maintenance_pair_scans_once_and_preserves_all_gates(monkeypatch, split,
         assert set(imports.call_args.args[0]) == {"openai", "openpyxl", "shared-pkg"}
     assert pip.call_count == int(fault in ("none", "pip"))
     if pip.called:
-        assert pip.call_args.args[0] == [sys.executable, "-m", "pip", "check"]
+        assert pip.call_args.args[0] == [sys.executable, "-IB" if sys.flags.isolated else "-B", "-m", "pip", "check"]
     assert ("locked_environment=ok" in capsys.readouterr().out) == (fault == "none")
+
+
+def test_isolated_cli_checks_the_same_packages_in_its_pip_child(tmp_path, split):
+    root = tmp_path / "venv"
+    subprocess.run([sys.executable, "-IB", "-m", "venv", root], check=True, timeout=60, capture_output=True)
+    python = root / "bin/python"
+    version = subprocess.check_output(
+        [python, "-IB", "-c", "from importlib.metadata import version; print(version('pip'))"],
+        text=True, timeout=15,
+    ).strip()
+    for lock in split:
+        lock.write_text(f"pip=={version}\n")
+    # A dependency error outside the selected venv is visible only to a non-isolated caller.
+    extra = tmp_path / "outside/unrelated_fixture-1.dist-info"
+    extra.mkdir(parents=True)
+    (extra / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: unrelated-fixture\nVersion: 1\nRequires-Dist: missing-fixture-only\n"
+    )
+    env = {"PATH": os.defpath, "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
+           "PYTHONNOUSERSITE": "1", "PYTHONPATH": str(extra.parent)}
+
+    def check(flags):
+        return subprocess.run(
+            [python, flags, verifier.__file__, "--check-pair", *split],
+            cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+
+    before = _snapshot(tmp_path)
+    ordinary = check("-B")
+    assert ordinary.returncode == 1 and b"locked_environment=pip-check-failed" in ordinary.stderr
+    assert b"unrelated-fixture" in ordinary.stderr
+    isolated = check("-IB")
+    assert isolated.returncode == 0 and isolated.stdout == b"locked_environment=ok python=3.10 lock=pair\n"
+    assert _snapshot(tmp_path) == before
 
 
 def test_receiver_pins_only_do_not_import_business_modules_or_run_pip(monkeypatch, split, capsys):

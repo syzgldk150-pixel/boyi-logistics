@@ -180,8 +180,10 @@ def main() -> int:
             print(f"- {problem}", file=sys.stderr)
         return 1
 
+    # A new interpreter inherits neither -I nor -B. Keep pip in the caller's scope without writing caches.
+    flags = "-IB" if sys.flags.isolated else "-B"
     pip_check = subprocess.run(
-        [sys.executable, "-m", "pip", "check"],
+        [sys.executable, flags, "-m", "pip", "check"],
         check=False,
         text=True,
         capture_output=True,

@@ -143,6 +143,17 @@ def test_two_builds_with_the_real_locks(tmp_path, monkeypatch, request):
     }
     assert (new / "bin/python").resolve() == NEW and (old / "bin/python").resolve() == OLD
     sealed = _snapshot(new)
+    # Recovery uses the historical single-lock CLI. Exercise the maintenance pair CLI separately.
+    for venv, snapshot in ((old, before), (new, sealed)):
+        result = subprocess.run(
+            [venv / "bin/python", "-IB", stage / "agent/scripts/verify_locked_environment.py",
+             "--check-pair", *(stage / path for path in runtime.LOCKS), "--python-version", "3.10"],
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull},
+            cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60,
+        )
+        assert (result.returncode, result.stdout == b"locked_environment=ok python=3.10 lock=pair\n") == (0, True)
+        if _snapshot(venv) != snapshot:
+            pytest.fail("lab_pair_check_changed_environment")
     second = _advance(first, B)
     candidate = _checked_platform(stage, B, new)
     candidate.prepare(first, second, SERVICES)
@@ -273,9 +284,11 @@ def test_actual_prefix_and_minor_gates(tmp_path, python, tag, site_disabled_uses
         with pytest.raises(ValueError, match="^sqlite_untrusted_interpreter$"):
             runtime.check_sqlite(root, locks, home=tmp_path)
         verifier = REPO / "agent/scripts/verify_locked_environment.py"
-        for lock in runtime.LOCKS:
-            denied = run(copied, "-I", verifier, tmp_path / lock)
-            assert denied.returncode == 1 and b"python: expected 3.10, installed " in denied.stderr
+        agent, console = (tmp_path / path for path in runtime.LOCKS)
+        for args in ((agent,), (console,), ("--check-pair", agent, console)):
+            denied = run(copied, "-I", verifier, *args)
+            assert denied.returncode == 1 and not denied.stdout
+            assert b"python: expected 3.10, installed " in denied.stderr
         for entry in gateways.ENTRY.values():
             denied = run(copied, "-I", "-c", gateways._PROBE, entry)
             assert denied.returncode == 1 and denied.stderr.endswith(b"RuntimeError: unexpected_interpreter\n")
