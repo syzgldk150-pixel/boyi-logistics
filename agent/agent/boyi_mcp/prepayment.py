@@ -110,7 +110,7 @@ def _number(value):
     return to_decimal(value)
 
 
-def _totals(platform, rows, footer):
+def _row_totals(platform, rows):
     if not rows:
         return None
     income = expense = net = Decimal(0)
@@ -132,13 +132,25 @@ def _totals(platform, rows, footer):
             expense += minus
         net += delta
     _check(net == income - expense)
+    return income, expense, net
+
+
+def _format_totals(values):
+    return dict(zip(("income", "expense", "net"), (format(v, "f") for v in values))) if values else None
+
+
+def _totals(platform, rows, footer):
+    values = _row_totals(platform, rows)
+    if values is None:
+        return None
+    income, expense, net = values
     if platform == "yunda":
         _check(isinstance(footer, list) and len(footer) == 6)
         _check(all(str(footer[i]).startswith(title) for i, title in ((0, "收入"), (2, "支出"), (4, "收支差"))))
         _check([_number(v) for v in footer[1::2]] == [income, expense, net])
     if platform == "ronghui" and isinstance(footer, dict) and "BALANCE_CUR_MONEY" in footer:
         _check(_number(footer["BALANCE_CUR_MONEY"]) == net)
-    return {"income": format(income, "f"), "expense": format(expense, "f"), "net": format(net, "f")}
+    return _format_totals(values)
 
 
 def _visible(value):
@@ -244,20 +256,127 @@ def _reason(error):
     return "未能核实账号、记录条数或金额，请核对原站。"
 
 
+_NOTICE = "原站即时查询，金额单位为元。韵达一级与分部单独核对，不跨账号相加。未记账。"
+
+
+def _basis(platform, action, date_type):
+    if action == "balance":
+        return "当前余额"
+    return {"ronghui": "结算日期" if date_type == "BALANCE_DATE" else "账单日期",
+            "yunda": "交易时间", "best": "入账时间"}[platform]
+
+
+def _detail_request(platform, account, start, end, date_type, unit):
+    return {"platform": platform, "account_id": account, "action": "detail", "date_from": start, "date_to": end,
+            **({"date_type": date_type} if platform == "ronghui" else {}),
+            **({"branch": str(unit["branch_code"])} if "branch_code" in unit else {})}
+
+
+def _status(accounts):
+    failed = sum(r["status"] == "failed" for r in accounts)
+    return ("failed" if failed == len(accounts) else "partial" if failed else
+            "read" if any(r["status"] == "read" for r in accounts) else "no_data")
+
+
+def _verify_unit(args, unit, expected, start, end, action, labels):
+    p, key = unit["platform"], unit["account_id"]
+    date_type = args.get("date_type", "BALANCE_DATE")
+    _check((p, key) in labels and unit["account"] == labels[p, key]
+           and unit["date_basis"] == _basis(p, action, date_type))
+    fields = {"platform", "account_id", "account", "date_basis", "status"}
+    if "branch" in unit:
+        fields.add("branch")
+        _check(p == "yunda" and (action == "summary" or "branch" in args))
+        _check(isinstance(unit["branch"], str) and unit["branch"] and _visible(unit["branch"]) == unit["branch"])
+        if "branch_code" in unit:
+            fields.add("branch_code")
+            _check(isinstance(unit["branch_code"], str) and unit["branch_code"]
+                   and _visible(unit["branch_code"]) == unit["branch_code"])
+            if "branch" in args:
+                _check(args["branch"] in {unit["branch"], unit["branch_code"]})
+        else:
+            _check(unit["status"] == "failed" and unit["branch"] == "分部范围")
+    else:
+        _check("branch" not in args)
+    identity = (p, key, unit.get("branch_code", unit.get("branch")))
+    _check(identity not in expected)
+    expected.add(identity)
+    if unit["status"] == "failed":
+        reasons = {_reason(_Failure(code)) for code in ("AUTH_REQUIRED", "PLATFORM_UNREACHABLE", "PLATFORM_REJECTED", "")}
+        _check(set(unit) == fields | {"reason"} and unit["reason"] in reasons)
+        return
+    fields.update(("columns", "rows", "total", "page", "has_more", "fetched_at"))
+    total, page, rows = unit["total"], unit["page"], unit["rows"]
+    _check(type(total) is int and total >= 0 and type(page) is int and page == args.get("page", 1))
+    size = 20 if action in ("detail", "daily") else total
+    _check(isinstance(rows, list) and (page == 1 or (page - 1) * size < total)
+           and len(rows) == min(size, total - (page - 1) * size) and unit["has_more"] is (total > page * size)
+           and unit["status"] == ("read" if rows else "no_data"))
+    _check(isinstance(unit["fetched_at"], str) and len(unit["fetched_at"]) == 19)
+    datetime.strptime(unit["fetched_at"], "%Y-%m-%d %H:%M:%S")
+    _check(isinstance(unit["columns"], list) and _project(p, unit, rows) == (unit["columns"], rows))
+    if action == "summary":
+        fields.update(("detail", "totals"))
+        _check(unit["detail"] == _detail_request(p, key, start, end, date_type, unit))
+        _check(unit["totals"] == _format_totals(_row_totals(p, rows)))
+        if p == "best":
+            fields.add("transaction_count")
+            _check(type(unit["transaction_count"]) is int and all(type(r["count"]) is int and r["count"] >= 0 for r in rows)
+                   and unit["transaction_count"] == sum(r["count"] for r in rows))
+    if p == "best" and action == "balance":
+        fields.add("centers")
+        centers = unit["centers"]
+        _check(isinstance(centers, list) and centers and all(
+            isinstance(c, dict) and set(c) == {"center", "count"} and type(c["count"]) is int and c["count"] >= 0
+            and isinstance(c["center"], str) and c["center"] and _visible(c["center"]) == c["center"] for c in centers)
+            and sum(c["count"] for c in centers) == total)
+    _check(set(unit) == fields)
+
+
+def validate_result(args, data, *, today=None):
+    """Validate private MCP output again in the desktop process; never forward arbitrary source data."""
+    try:
+        targets, action, start, end = _scope(args, today or datetime.now(_CLOCK).date())
+        fields = {"accounts", "action", "status", "complete", "notice", "branch_count"}
+        if action != "balance":
+            fields.update(("date_from", "date_to"))
+            _check((data["date_from"], data["date_to"]) == (start, end))
+        _check(set(data) == fields and data["action"] == action and data["notice"] == _NOTICE)
+        units = data["accounts"]
+        _check(isinstance(units, list) and units and all(isinstance(u, dict) for u in units))
+        labels = {(p, key): label for p, key, label in targets}
+        seen = set()
+        for unit in units:
+            _verify_unit(args, unit, seen, start, end, action, labels)
+        with_branches = any(p == "yunda" for p, _, _ in targets) and (action == "summary" or "branch" in args)
+        bound = [u for u in units if "branch_code" in u]
+        unavailable = [u for u in units if "branch" in u and "branch_code" not in u]
+        if unavailable:
+            _check(with_branches and not bound and data["branch_count"] is None)
+        else:
+            _check(type(data["branch_count"]) is int and data["branch_count"] == len(bound))
+            _check(with_branches or not bound)
+        if "branch" in args:
+            _check(len(units) == 1 and (bound or unavailable))
+        else:
+            _check({(p, key) for p, key, code in seen if code is None} == set(labels))
+        _check(data["status"] == _status(units)
+               and data["complete"] is (data["status"] in ("read", "no_data")))
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, ToolProblem):
+        raise ValueError("预付款账单的范围、字段、金额或完整性未能核实。") from None
+    return data
+
+
 async def collect(args, read, *, today=None):
     """Read only fixed, individually authorised accounts. Failed scopes never contribute a number."""
     targets, action, start, end = _scope(args, today or datetime.now(_CLOCK).date())
     output = []
+    branch_count = 0
     for platform, account, label in targets:
         identity = {"platform": platform, "account_id": account, "account": label}
         base = {"platform": platform, "account_id": account}
         date_type = args.get("date_type", "BALANCE_DATE")
-        basis = {"ronghui": "结算日期" if date_type == "BALANCE_DATE" else "账单日期",
-                 "yunda": "交易时间", "best": "入账时间"}[platform]
-        if action != "balance":
-            identity.update(date_basis=basis)
-        else:
-            identity.update(date_basis="当前余额")
+        identity.update(date_basis=_basis(platform, action, date_type))
         units = [(identity, {})] if "branch" not in args else []
         if platform == "yunda" and (action == "summary" or "branch" in args):
             try:
@@ -275,10 +394,13 @@ async def collect(args, read, *, today=None):
                     _check(name and code)
                     resolved.append(({**identity, "branch": name, "branch_code": code},
                                      {"filters": _branch_filters(table, b)}))
+                _check(len({unit["branch_code"] for unit, _ in resolved}) == len(resolved))
+                branch_count = len(resolved)
                 units.extend(resolved)
             except ToolProblem:
                 raise
             except Exception as exc:
+                branch_count = None
                 output.append({**identity, "branch": "分部范围", "status": "failed", "reason": _reason(exc)})
         for unit, extra in units:
             try:
@@ -298,12 +420,10 @@ async def collect(args, read, *, today=None):
                 columns, values = _project(platform, data, rows)
                 result = {**unit, "status": "read" if rows else "no_data", "fetched_at": data["fetched_at"],
                           "total": data["total"], "columns": columns, "rows": values, "page": data["page"],
-                          "has_more": data["page"] * data["page_size"] < data["total"]}
+                          "has_more": action in ("daily", "detail") and data["page"] * data["page_size"] < data["total"]}
                 if action == "summary":
                     result["totals"] = _totals(platform, rows, data.get("footer"))
-                    result["detail"] = {**base, "action": "detail", "date_from": start, "date_to": end,
-                                        **({"date_type": date_type} if platform == "ronghui" else {}),
-                                        **({"branch": str(unit["branch_code"])} if "branch_code" in unit else {})}
+                    result["detail"] = _detail_request(platform, account, start, end, date_type, unit)
                     if platform == "best":
                         _check(type(data.get("transaction_count")) is int
                                and data["transaction_count"] == sum(r["count"] for r in rows))
@@ -315,12 +435,10 @@ async def collect(args, read, *, today=None):
                 raise
             except Exception as exc:
                 output.append({**unit, "status": "failed", "reason": _reason(exc)})
-    failed = sum(r["status"] == "failed" for r in output)
-    status = "failed" if failed == len(output) else "partial" if failed else (
-        "read" if any(r["status"] == "read" for r in output) else "no_data")
-    return {"status": status, "complete": not failed, "action": action, "accounts": output,
+    status = _status(output)
+    return {"status": status, "complete": status in ("read", "no_data"), "action": action, "accounts": output,
             **({"date_from": start, "date_to": end} if action != "balance" else {}),
-            "notice": "原站即时查询，金额单位为元。韵达一级与分部单独核对，不跨账号相加。未记账。"}
+            "branch_count": branch_count, "notice": _NOTICE}
 
 
 async def execute(args, live):

@@ -53,6 +53,7 @@ def result(params, envelope):
 def failure(exc):
     return ToolProblem({
         "REPORT_NOT_ALLOWED": "该账号没有此报表权限，或名称不匹配，请先查询账号报表清单。",
+        "REPORT_SNAPSHOT_LIMIT": "该报表原站分页不稳定，单次超过 500 条，请缩小查询范围。",
         "PAGE_OUT_OF_BOUNDS": "所选页码超出本次查询结果。",
         "AUTH_REQUIRED": "该账号登录已失效，请在业务账号页核对。",
         "PLATFORM_PAGE_CHANGED": "原站页面或查询条件发生变化，请重新核对。",

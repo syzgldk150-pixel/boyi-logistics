@@ -28,6 +28,18 @@ updated: 2026-12-31
 
 统一工作站必须由本机已有的凭据加载器启动，工作目录指向同一份已验收的代码，使用工作站虚拟环境运行 `python -sB -m scripts.boyi_mcp_unified`。在未注入私网授权的隔离环境可验证本机部分。禁止把令牌放进命令、仓库、截图和工单。正式授权限本机、指定人员和已核准的只读工具，期限从正式开通算起。上线前逐账号核验全部约定的只读范围，按双槽流程部署并验证私网连通性和公网隔离。未通过时保留原配置的关闭状态。
 
+Windows 桌面用[本机启动脚本](../agent/scripts/start_boyi_logistics.ps1)连接 Ubuntu。安装时把脚本复制到本机仅本人、系统和管理员可写的目录，使用 `Get-FileHash -Algorithm SHA256` 对照已验收版本。将下面的路径替换为实际安装位置，Codex 以独立参数调用系统 Windows PowerShell。脚本使用标准输入输出直接传递 UTF-8 报文，仓库和解释器要位于同一 Ubuntu 用户目录。以下命令仅用于本机协议验收。
+
+```powershell
+powershell.exe -NoLogo -NoProfile -NonInteractive -File "<本机启动脚本绝对路径>" -Repository /home/<用户>/projects/boyi-mcp -Interpreter /home/<用户>/.venvs/boyi-mcp/bin/python
+```
+
+不带 `-EnablePrivateReads` 时清除继承的私网授权，只提供本机核对、历史菜单和连接检查。全部只读能力验收、双槽发布和本机 90 天人员授权完成后，才给同一启动命令追加 `-EnablePrivateReads`。此开关从 Windows 凭据保管库取得本人绑定，仅注入本次 WSL 子进程。禁止用配置明文或命令行参数代替。切换时只保留一个 `boyi-logistics` 注册，重新启动该连接，核对 `inspect_logistics_connection`、工具清单、三平台账号和当天账单。任一不符即停止私网查询并检查绑定，无须重新提交业务操作。
+
+融辉按单号查询时，原站列表使用 `BILL_CODE`。本站扫描记录和有到未发列表须先核对完整的本站日期范围，在服务端按主单过滤。韵达的原页单号模式不能同时保证日期筛选，须先读取[精确单号列表](../agent/agent/tms_runtime/yunda_number_filter.py)，再对照发布时间、寄件或签收日期。问题件收件方向再与当前账号的收件列表取交集。韵达“查看留言”只查询收件列表的类型、时间、状态和网点，不打开正文或标记已读。“网点申诉”按差错和仲裁两条菜单路径区分。
+
+部分韵达单号交易明细、单号汇总、二级对账单和派件量预测的原站跨页顺序会变化。此类报表每次先核对完整集合，当前单次上限为 500 行，再对可见列稳定排序并分页。导出各页须有相同的整表核对标识，变化时整次停止。账单工作站端会复核日期、账号、分部数量、可见列、金额和汇总明细入口，原站失败不计零。
+
 本人要求导出时，工作站通过 [本机导出](../agent/scripts/boyi_report_export.py) 的 `export_platform_report` 重新读取授权表格。参数与 `query_platform_report` 一致，指定页码只保存该页，省略页码则从第一页开始，核对分页总数、重复页、表头、期间和首页变化。导出内容限可见字段。文件位于工作站仓库 `outputs/boyi_mcp/exports/` 私有目录，不接受自定义路径，不创建原站文件任务。空结果不写文件。CSV 是当前查询的副本，须由本人保管，不能充当下一次实时查询。
 
 [本机核对窗口](../agent/scripts/boyi_problem_review.py)只在本人请求时使用一次性的本地地址接收草稿。浏览器在本机检查图片类型、可解码性、大小和重复文件，换账号、单号或关闭核对页时清除所选图片。图片不经模型或 MCP 传输。正式发布另需写入授权、对应平台的真实回执校验和本人逐票确认。现有人工工作台仍按其原有权限和回读规则使用，不能将模型提供的字段当作本人确认。
@@ -238,6 +250,12 @@ PYTHONPATH="$PWD/agent:$PWD" "$HOME/.venvs/boyi-mcp/bin/python" -m scripts.boyi_
 在根目录用 Python 3.10、项目锁依赖和 pytest 运行 `PYTHONPATH=agent:. python -m pytest -q tests/test_boyi_mcp_*.py tests/test_tms_page_inventory.py`。隔离测试覆盖真实 MCP 客户端握手、权限交集、越权拒绝、三平台查询的隔离响应、非金额草稿及本地文件保护。
 
 三平台资金和正式开单始终交人工。已出单保存、韵达和百世自动出纸与签收提交、独立回单上传或审核提交仍未接通。页面检查、模拟平台和本地 SQL 测试不能替代获准实票、设备与凭证的验收。私网入口不存在部署即默认授权的工具。不得把内部接口或任意网页操作开放给远端 Agent。
+
+### 本机验收记录
+
+在仓库根目录运行 `PYTHONPATH=agent:. python -m scripts.boyi_mcp_read_acceptance <本机目录>/read-acceptance.json`。该[离线脚本](../agent/scripts/boyi_mcp_read_acceptance.py)只汇总已脱敏的证据，不读取平台会话，不执行授权或发布。输出保存在 `outputs/boyi_mcp/acceptance/` 的独立时间目录，包含可筛选的 `index.html` 和逐项 `checks.csv`。不覆盖旧记录。
+
+输入的 `menus` 记录各账号原站完整菜单路径，`lists` 保存同账号的实时报表名，`reads` 记录首屏成功状态、时间与行列数，`exact` 和 `exports` 分别记录精确单号和整表核对结果。`finance` 单列账单汇总、明细首页及余额。记录只使用报表名、账号标识、日期、时间和计数，不输入实际业务行、凭据、URL 或单号。以带时区时间戳选最新结果，另一天的精确单号核对须注明日期。原站拒绝和故障由 `conditions` 单列。列表、详情和导出分别验收，不能仅凭菜单命中、一次无数据或生成了文件就开通。
 
 ### 私网代理模板
 

@@ -16,7 +16,7 @@ from shared.platform_reports import checked, validated_result
 NAME = "export_platform_report"
 ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "exports"
 _STABLE = ("platform", "account_id", "account", "report", "menu", "date_basis", "date_from", "date_to",
-           "period", "waybill_no", "columns", "total", "page_size", "max_days", "waybill_filter", "requires_waybill")
+           "period", "snapshot", "waybill_no", "columns", "total", "page_size", "max_days", "waybill_filter", "requires_waybill")
 
 
 class ExportError(ValueError):

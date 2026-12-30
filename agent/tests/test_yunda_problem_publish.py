@@ -13,7 +13,8 @@ ISSUE = {"ship_no": "123456789", "classes_type": "501", "prob_text": "核对外�
          "attachments": [IMAGE]}
 PROFILE = {"orgCode": "test", "websiteCode": "synthetic", "orgType": 2, "orgName": "合成站点",
            "superAdmin": False, "subPrincipal": None}
-NEW = {"ship_no": ISSUE["ship_no"], "prob_main_id": 841, "prob_text": ISSUE["prob_text"]}
+NEW = {"ship_no": ISSUE["ship_no"], "prob_main_id": 841, "prob_text": ISSUE["prob_text"],
+       "created_time": source._yunda_issue_today().isoformat() + " 01:02:03"}
 DETAIL = {**NEW, "site_id": PROFILE["orgName"], "prob_type_id": 501, "site": [
     {"problem_main_id": 841, "site_id": 45}, {"problem_main_id": 841, "site_id": 12}],
     "attachment": [{"prob_main_id": 841, "problem_reply_id": None, "is_image": 1, "new_name": "saved.png",
@@ -47,7 +48,7 @@ class Source:
     def post(self, url, **kwargs):
         assert kwargs["timeout"] > 0
         if url == source.YUNDA_ISSUE_LIST_URL:
-            assert kwargs["data"]["ship_no"] == ISSUE["ship_no"]
+            assert kwargs["data"] == {"shipNo[]": ISSUE["ship_no"], "page": 1, "rows": 200}
             return Response(self.after if self.sent else self.before)
         if url == source.YUNDA_ISSUE_SAVE_URL:
             assert kwargs["allow_redirects"] is False
@@ -96,6 +97,8 @@ def test_invalid_fields_stop_before_source_request(invalid):
     ([NEW], 1, "DUPLICATE_PUBLICATION"), ([NEW], 2, "SOURCE_DATA_INVALID"),
     ([{**NEW, "ship_no": "987654321"}], 1, "SOURCE_DATA_INVALID"), ([], None, "SOURCE_DATA_INVALID"),
     ([NEW, NEW], 2, "SOURCE_DATA_INVALID"),
+    ([{**NEW, "created_time": None}], 1, "SOURCE_DATA_INVALID"),
+    ([{**NEW, "created_time": "2026-02-30"}], 1, "SOURCE_DATA_INVALID"),
 ])
 def test_source_duplicate_or_partial_results_rejected(rows, total, code):
     service = Source()

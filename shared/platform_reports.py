@@ -180,6 +180,11 @@ def validated_result(params, envelope):
                                              "date_from", "date_to", "period"}
         if "waybill_no" in params:
             allowed.add("waybill_no")
+        if "snapshot" in data:
+            if (params["platform"] != "yunda" or not isinstance(data["snapshot"], str)
+                    or not re.fullmatch("[0-9a-f]{64}", data["snapshot"])):
+                raise ValueError("原站表格核对标识无效。")
+            allowed.add("snapshot")
         if (set(data) - allowed or not _description({k: data.get(k) for k in _DESCRIPTION})
                 or not _DESCRIPTION <= data.keys() or not _check_range(data, params, fetched)
                 or "waybill_no" in params and not data["waybill_filter"]

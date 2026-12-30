@@ -210,6 +210,128 @@ def test_yunda_forecast_must_be_scoped_to_both_current_branch_fields_and_date():
             yd._check_forecast([{**row, **change}], DATE, scope)
 
 
+def test_number_request_keeps_original_predicates_and_scope():
+    number = "123456789"
+    spec = spec_for(rh, "寄件运单查询")
+    form = spec.payload(dict(DATE, waybill_no=number), {"loginSiteCode": "001"})
+    assert form["BILL_CODE"] == number and form["SEND_SITE_CODE"] == "001" and form["REGISTER_DATE"]
+    assert form.get("searchOrderInput", "") == ""
+    scope = spec_for(rh, "分拣清单").payload(DATE, {"loginSiteCode": "001"})
+    assert scope["SCAN_SITE_CODE"] == scope["LOGIN_SITE_CODE"] == "001"
+    for name, field, limit in (("问题件发布", "shipNo[]", 200), ("问题件查询", "LogisticsId[]", 200),
+                               ("寄件运单管理", "LogisticsId[]", 20), ("派件运单管理", "LogisticsId[]", 20)):
+        search = spec_for(yd, name)
+        assert search.payload(dict(DATE, waybill_no=number), {}) == {field: number, "rows": limit, "page": 1}
+        control = yd.number_filter.REPORTS[name]
+        item = {control.result: number, control.stamp: DAY + " 09:59:59", "prob_main_id": 5}
+        before = {**item, control.stamp: "2026-12-29 23:59:59", "prob_main_id": 4}
+        assert control.select([before, item], 2, number, DAY, DAY) == [item]
+        for bad in ({**item, control.result: "123456788"}, {**item, control.stamp: ""}):
+            with pytest.raises(ValueError):
+                control.select([bad], 1, number, DAY, DAY)
+        with pytest.raises(ValueError):
+            control.select([item], 2, number, DAY, DAY)
+
+
+def test_site_waybill_filter_checks_every_unmatched_row(monkeypatch):
+    reader = SimpleNamespace(site="001", info={"loginSiteName": "本站"}, session=Mock(), budget=Budget(10))
+    spec = spec_for(rh, "有到未发查询")
+    query = dict(DATE, waybill_no="123456789")
+    form = spec.payload(query, {"loginSiteCode": reader.site})
+    assert form["SCAN_SITE_CODE"] == "001" and "BILL_CODE" not in form
+    hit = {"BILL_CODE": "123456789", "SCAN_DATE": DAY, "SCAN_SITE": "本站"}
+    another = {**hit, "BILL_CODE": "123456788"}
+    data = Mock(return_value={"rows": [another, hit], "total": 2})
+    monkeypatch.setattr(rh, "_ronghui_rows", data)
+    assert rh._site_waybill_rows(reader, spec, query, {}, form) == {"rows": [hit], "total": 1}
+    for change in ({"SCAN_SITE": "异地"}, {"SCAN_DATE": "2026-12-29"}, {"BILL_CODE": ""}):
+        data.return_value = {"rows": [hit, {**another, **change}], "total": 2}
+        with pytest.raises(DirectBusinessError):
+            rh._site_waybill_rows(reader, spec, query, {}, form)
+
+
+def test_snapshot_validates_all_rows_and_is_stable_across_order_changes():
+    cols = [("ship_id", "主单号"), ("amount", "金额")]
+    rows = [{"ship_id": str(300 + i), "amount": i, "hidden": "never"} for i in range(24)]
+    first = yd.snapshot_table(DATE, cols, rows, len(rows))
+    second = yd.snapshot_table(dict(DATE, page=2), cols, list(reversed(rows)), len(rows))
+    assert first["snapshot"] == second["snapshot"] and first["has_more"] and not second["has_more"]
+    assert sorted(r["amount"] for r in first["rows"] + second["rows"]) == list(range(24))
+    assert "never" not in str(first)
+    rows[0]["hidden"] = "different"
+    assert first == yd.snapshot_table(DATE, cols, rows, 24)
+    rows[-1]["amount"] = 99
+    assert yd.snapshot_table(DATE, cols, rows, 24)["snapshot"] != first["snapshot"]
+    for invalid in (23, 25, 501):
+        with pytest.raises(DirectBusinessError):
+            yd.snapshot_table(DATE, cols, rows, invalid)
+
+
+def test_yunda_received_notice_list_is_pinned_to_site_person_and_day():
+    spec = spec_for(yd, "查看留言")
+    assert yd._match(spec, yd._NOTICE + "index.html#/inline/seemsg?tab=sample")
+    assert not yd._match(spec, yd._NOTICE + "index.html#/inline/other")
+    assert not yd._match(spec, yd._NOTICE + "index.html?site=other")
+    scope = {"websiteCode": "12345678", "orgName": "测试站", "orgCode": "1234"}
+    form = spec.payload(DATE, scope)
+    assert form == {"is_contains_lower": "0", "release_by_self": "0", "page": 1, "rows": 20,
+                    "start_date": DAY + " 00:00:00", "end_date": DAY + " 23:59:59"}
+    actor = {"site_code": 12345678, "site_name": "测试站", "dept_code": "1234", "uid": 7}
+    row = {"create_time": DAY + " 10:11:12", "receive_gs_bm": 12345678, "receive_gs_mc": "测试站",
+           "ly_type": 1, "state": 0, "content": "不可转发的内容"}
+    success = {"code": 1, "message": "查询成功", "data": {"total": 1, "rows": [row]}}
+
+    def read(body=success, after=actor, before=actor):
+        session = Mock()
+        session.post.side_effect = [page({"code": 200, "data": before}), page(body), page({"code": 200, "data": after})]
+        rows, total = yd._notice_rows(session, Budget(10), {}, form, scope)
+        assert [call.args[0] for call in session.post.call_args_list] == [
+            yd._NOTICE_API + path for path in ("index/index/get_user_info", "index/message/index", "index/index/get_user_info")]
+        assert all(not c.kwargs["allow_redirects"] and c.kwargs["timeout"] > 0 for c in session.post.call_args_list)
+        return yd.table(DATE, spec.columns, rows, total, size=spec.size)
+
+    result = read()
+    assert result["total"] == 1 and "不可转发" not in str(result)
+    for bad in (dict(actor, site_code=12345679), dict(actor, dept_code="other"), dict(actor, site_name="其他站")):
+        with pytest.raises(DirectBusinessError):
+            read(before=bad)
+    with pytest.raises(DirectBusinessError):
+        read(after=dict(actor, uid=8))
+    for change in ({"receive_gs_mc": "外站"}, {"receive_gs_bm": 12345670}, {"create_time": "2026-12-31 00:00:00"}):
+        with pytest.raises(DirectBusinessError):
+            read(dict(success, data={"total": 1, "rows": [{**row, **change}]}))
+    for bad in (dict(success, code=0), dict(success, code=True), dict(success, message="失败"), dict(success, data={})):
+        with pytest.raises(DirectBusinessError):
+            read(bad)
+
+
+def test_yunda_notice_sso_accepts_only_original_callback_and_strips_fragment():
+    start = yd._NOTICE_API + "jwt_new"
+    callback = yd._NOTICE_API + "get_token"
+    auth = "https://ky-sso.yunda56.com/oauth/authorize?redirect_uri="
+    challenge = page({"error_code": 9901, "data": {"redirect_url": start}}, status=401)
+
+    def redirect(destination):
+        return SimpleNamespace(is_redirect=True, status_code=302, headers={"Location": destination})
+
+    session = Mock()
+    session.get.side_effect = [redirect(auth + callback), redirect(callback + "?code=sample"),
+                               redirect(yd._NOTICE + "index.html#/inbox"), page({})]
+    yd._notice_login(session, Budget(10), challenge)
+    assert [c.args[0] for c in session.get.call_args_list] == [
+        start, auth + callback, callback + "?code=sample", yd._NOTICE + "index.html"]
+    for wrong in ("https://example.invalid/", auth + "https://example.invalid/", auth + callback + "&redirect_uri=other"):
+        session = Mock()
+        session.get.return_value = redirect(wrong)
+        with pytest.raises(DirectBusinessError):
+            yd._notice_login(session, Budget(10), challenge)
+        assert session.get.call_count == 1
+    session = Mock()
+    with pytest.raises(DirectBusinessError):
+        yd._notice_login(session, Budget(10), page({"error_code": 9901, "data": {"redirect_url": start + "/x"}}, 401))
+    session.get.assert_not_called()
+
+
 def test_yunda_business_day_not_calendar_day():
     spec = spec_for(yd, "网点交件明细")
     q = spec.payload({"date_from": "2026-12-31", "date_to": "2026-12-31", "page": 1},

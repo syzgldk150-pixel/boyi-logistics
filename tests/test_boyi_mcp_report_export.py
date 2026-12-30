@@ -32,6 +32,15 @@ def root(tmp_path, monkeypatch):
     return folder
 
 
+def test_unordered_original_cannot_mix_different_snapshots(root):
+    args = {"platform": "yunda", "account_id": "yunda_default", "report": "单号交易明细及汇总"}
+    scope = dict(args, account=dict(ACCOUNTS["yunda"])["yunda_default"])
+    read = AsyncMock(side_effect=[_response(1, snapshot="a" * 64, **scope), _response(2, snapshot="b" * 64, **scope)])
+    with pytest.raises(exports.ExportError):
+        asyncio.run(exports.export(args, read))
+    assert not list(root.iterdir())
+
+
 def test_all_pages_with_same_date_and_verified_header_only_no_formula(root):
     read = AsyncMock(side_effect=[_response(1), _response(2), _response(1)])
     out = asyncio.run(exports.export(ARGS, read))

@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
+from pathlib import Path
 import secrets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,6 +17,19 @@ from agent.boyi_mcp import extended, prepayment, reports, server
 from scripts import boyi_mcp_unified as client
 from tests.test_boyi_mcp_prepayment import fixture
 from tests.test_boyi_mcp_server import HOST, _app, _client, _grant
+
+
+def test_desktop_launcher_keeps_credentials_out_of_the_command_and_offline_session():
+    script = Path(client.__file__).with_name("start_boyi_logistics.ps1").read_text(encoding="ascii")
+    args, = (line for line in script.splitlines() if "$start.Arguments =" in line)
+    assert "-m scripts.boyi_mcp_unified" in args and "PYTHON_DOTENV_DISABLED=1" in args
+    assert ".Password" not in args and "WSLENV" not in args and "BOYI_MCP_WORKSTATION_KEY" not in args
+    assert "else { '-u BOYI_MCP_WORKSTATION_KEY ' }" in script
+    assert script.index("if ($EnablePrivateReads) {\n") < script.index("$vault.Retrieve(")
+    assert script.count("Remove('BOYI_MCP_WORKSTATION_KEY')") >= 2
+    assert "Start-Process" not in script and "Invoke-Expression" not in script
+    assert "$start.UseShellExecute = $false" in script and "$start.CreateNoWindow = $true" in script
+    assert "StandardInput.BaseStream.Flush()" in script and "StandardOutput.BaseStream.CopyToAsync" in script
 
 
 def test_real_private_scope_desktop_specs_and_revocation():

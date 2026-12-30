@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 from agent.tms_runtime import platform_prepay_bills as bills, yunda_branch_reports as branch
-from agent.tms_runtime.report_table import Report, require, table, unique
+from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
 from agent.tms_runtime.yunda_template_catalog import TEMPLATES
 from shared.platform_reports import PAGE_SIZE
 
@@ -103,6 +103,8 @@ def _require_tab(app, message):
 
 def _read(spec, app, query):
     message = _message(spec, app, query)
+    if spec.name in SNAPSHOT_REPORTS:
+        message.update(page=1, rows=SNAPSHOT_SIZE)
     require(message["menu_code"] == spec.menu_code, code="REPORT_NOT_ALLOWED")
     _require_tab(app, message)
     fields = set(spec.fields.split())
@@ -124,7 +126,8 @@ def _read(spec, app, query):
             require(query["date_from"] <= day <= query["date_to"])
         if spec.tab == "kyfee_check_site":
             require(str(row.get("check_month", ""))[:7] == query["date_from"][:7])
-    return table(query, visible, data["rows"], data["total"])
+    project = snapshot_table if spec.name in SNAPSHOT_REPORTS else table
+    return project(query, visible, data["rows"], data["total"])
 
 
 def read(session, budget, spec, query, page):

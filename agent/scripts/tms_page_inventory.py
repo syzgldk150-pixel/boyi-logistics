@@ -1215,11 +1215,11 @@ _ORIGINAL_READS = """## 2026-12-31 统一只读查询
 
 | 平台 | 原站识别和约束 | 表单维护位置 |
 |---|---|---|
-| 融辉 | 校验当前网点、完整菜单、查询标识及可见表格。子母单要求完整单号，扫描记录按原站类型和本站分别查询 | [列表定义](../agent/agent/tms_runtime/ronghui_report_catalog.py)和[网点校验](../agent/agent/tms_runtime/reports_ronghui.py) |
-| 韵达 | 校验当前机构、站点、菜单、已知子系统和页签。财务表格取指定列和当前可见列的交集，单向收支不补零 | [业务列表](../agent/agent/tms_runtime/yunda_report_catalog.py)、[财务页签](../agent/agent/tms_runtime/yunda_template_catalog.py)和[模板查询](../agent/agent/tms_runtime/reports_yunda_finance.py) |
+| 融辉 | 校验当前网点、完整菜单、查询标识及可见表格。子母单要求完整单号。扫描记录按本站类型和日期核对，分拣锁定本账号网点 | [列表定义](../agent/agent/tms_runtime/ronghui_report_catalog.py)和[网点校验](../agent/agent/tms_runtime/reports_ronghui.py) |
+| 韵达 | 校验当前机构、站点、菜单、已知子系统和页签。留言只查列表，差错和仲裁按菜单路径区分。财务表格只取核对过的可见列，单向收支不补零 | [业务列表](../agent/agent/tms_runtime/yunda_report_catalog.py)、[财务页签](../agent/agent/tms_runtime/yunda_template_catalog.py)和[模板查询](../agent/agent/tms_runtime/reports_yunda_finance.py) |
 | 百世 | 通过已登录 V5 上下文校验站点、公司和启用的可见菜单。指定登录站点的报表不得使用全网空筛选 | [列表定义](../agent/agent/tms_runtime/best_report_catalog.py)、[分页校验](../agent/agent/tms_runtime/reports_best.py)和[预付款](../agent/agent/tms_runtime/best_prepay_bills.py) |
 
-核对范围时区分菜单、可执行查询、原站成功空结果、非空明细、详情下钻、全量分页和导出。带写入副作用的页面和原站未授权页须分别列出，不能借其他账号代查。逐账号快照和现场结果只保留在本机，提交代码不等于生产启用。"""
+核对范围时区分菜单、可执行查询、原站成功空结果、非空明细、详情下钻、全量分页和导出。带写入副作用的页面和原站未授权页须分别列出，不能借其他账号代查。[逐账号验收记录](../agent/scripts/boyi_mcp_read_acceptance.py)只保留在本机，提交代码不等于生产启用。"""
 
 
 def markdown(report: dict) -> str:

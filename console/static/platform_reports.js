@@ -184,7 +184,7 @@
         const data = await request({ ...query, page }, c);
         if (!valid(c)) return;
         const chunk = encode(data);
-        if (data.total !== firstView.total || data.page_size !== firstView.page_size
+        if (data.total !== firstView.total || data.page_size !== firstView.page_size || data.snapshot !== firstView.snapshot
             || JSON.stringify(data.columns) !== JSON.stringify(firstView.columns)
             || JSON.stringify(data.period) !== JSON.stringify(firstView.period)
             || data.date_from !== firstView.date_from || data.date_to !== firstView.date_to

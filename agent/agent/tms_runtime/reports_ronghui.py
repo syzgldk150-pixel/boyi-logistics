@@ -31,6 +31,7 @@ class Form(Report):
     blank: str = ""
     by_number: str = ""
     number_field: str = "BILL_CODE"
+    local_number: bool = False
 
     def payload(self, query, info):
         form = dict.fromkeys(self.blank.split(), "")
@@ -46,7 +47,8 @@ class Form(Report):
             form.update(dict.fromkeys(self.dates, json.dumps({"start": first, "end": last}, separators=(",", ":"))))
         if "waybill_no" in query:
             require(self.by_number, code="REPORT_NOT_ALLOWED")
-            form[self.by_number] = query["waybill_no"]
+            if not self.local_number:
+                form[self.by_number] = query["waybill_no"]
         form.update(pageIndex=query["page"] - 1, pageSize=PAGE_SIZE, sortField="", sortOrder="", totalColumns="[]")
         return form
 
@@ -112,15 +114,10 @@ class _SettlementFilters(HTMLParser):
         return self.fields
 
 
-def _scan_rows(reader, spec, query, page, form):
-    """The arrival and dispatch grids include unloading and loading. Filter only after a full count."""
-    from agent.tms_runtime.scripts.get_scan import DEFAULT_PAGE_SIZE, build_payload
+def _filtered_pages(reader, spec, query, page, arguments, include):
+    """Read the complete site/date scope before slicing the requested page."""
+    from agent.tms_runtime.scripts.get_scan import DEFAULT_PAGE_SIZE
 
-    wanted = form["SCAN_TYPE"]
-    source, kinds = {
-        "FIND_COME_SCAN_RECORD": ("到件", {"到件", "卸车"}),
-        "FIND_SEND_SCAN_RECORD": ("发件", {"发件", "装车"}),
-    }[spec.call]
     size = DEFAULT_PAGE_SIZE
     start = (query["page"] - 1) * PAGE_SIZE
     pages, result = set(), []
@@ -130,27 +127,67 @@ def _scan_rows(reader, spec, query, page, form):
         if scanned:
             require(reader.budget.remaining() > 1, code="REPORT_TIMEOUT")
             sleep(1)
-        args = {**form, **build_payload(form["SCAN_DATE"], reader.site, source, len(pages), size)}
+        args = arguments(len(pages), size)
         block = _ronghui_rows(reader.session, page, spec.call, args, reader.budget.remaining())
         rows = block["rows"]
         if count is None:
             count = block["total"]
         require(type(count) is int and count >= 0 and count == block["total"]
-                and len(rows) == min(size, count - scanned))
+                and isinstance(rows, list) and len(rows) == min(size, count - scanned))
         digest = hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).digest()
         require(digest not in pages)
         pages.add(digest)
         for row in rows:
-            require(isinstance(row, dict) and row.get("SCAN_TYPE") in kinds
-                    and str(row.get("SCAN_SITE_CODE")) == reader.site
-                    and row.get("SCAN_SITE") == reader.info["loginSiteName"]
+            require(isinstance(row, dict) and row.get("SCAN_SITE") == reader.info["loginSiteName"]
                     and query["date_from"] <= str(row.get("SCAN_DATE", ""))[:10].replace("/", "-") <= query["date_to"])
-            if row["SCAN_TYPE"] == wanted:
+            if include(row):
+                if "waybill_no" in query:
+                    require(row.get("BILL_CODE"))
+                    if str(row["BILL_CODE"]) != query["waybill_no"]:
+                        continue
                 if start <= matched < start + PAGE_SIZE:
                     result.append(row)
                 matched += 1
         scanned += len(rows)
     return {"rows": result, "total": matched}
+
+
+def _scan_rows(reader, spec, query, page, form):
+    """The arrival and dispatch grids include unloading and loading. Filter only after a full count."""
+    from agent.tms_runtime.scripts.get_scan import build_payload
+
+    wanted = form["SCAN_TYPE"]
+    source, kinds = {
+        "FIND_COME_SCAN_RECORD": ("到件", {"到件", "卸车"}),
+        "FIND_SEND_SCAN_RECORD": ("发件", {"发件", "装车"}),
+    }[spec.call]
+
+    def include(row):
+        require(row.get("SCAN_TYPE") in kinds and str(row.get("SCAN_SITE_CODE")) == reader.site)
+        return row["SCAN_TYPE"] == wanted
+
+    def arguments(index, size):
+        return {**form, **build_payload(form["SCAN_DATE"], reader.site, source, index, size)}
+
+    return _filtered_pages(reader, spec, query, page, arguments, include)
+
+
+def _site_waybill_rows(reader, spec, query, page, form):
+    # 单号模式会丢掉原页的网点和日期筛选。保持本站日期表单，在服务端逐行核对后取交集。
+    require(form.get("SCAN_SITE_CODE") == reader.site and "BILL_CODE" not in form)
+
+    def arguments(index, size):
+        return {**form, "pageIndex": index, "pageSize": size}
+
+    def include(row):
+        if "SCAN_SITE_CODE" in row:
+            require(str(row["SCAN_SITE_CODE"]) == reader.site)
+        if spec in _SCANS:
+            kind = form["SCAN_TYPE"]
+            require(row.get("SCAN_TYPE") in ({kind, kind + "件"} if kind in ("留仓", "自提") else {kind}))
+        return True
+
+    return _filtered_pages(reader, spec, query, page, arguments, include)
 
 
 class Reader:
@@ -197,6 +234,8 @@ class Reader:
         try:
             if spec in _SCANS and spec.call in ("FIND_COME_SCAN_RECORD", "FIND_SEND_SCAN_RECORD"):
                 result = _scan_rows(self, spec, query, page, form)
+            elif spec.local_number and "waybill_no" in query:
+                result = _site_waybill_rows(self, spec, query, page, form)
             else:
                 timeout = self.budget.remaining(ceiling=48 if slow else 20)
                 result = _ronghui_rows(self.session, page, spec.call, form, timeout)
@@ -208,6 +247,14 @@ class Reader:
         if spec.call in ("FIND_ALL_TAB_SITE_PAGE", "FIND_BILL_DISP_NEW"):
             field = "DISPATCH_SITE_CODE" if spec.call == "FIND_BILL_DISP_NEW" else "SITE_CODE"
             require(all(str(row.get(field)) == self.site for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.call == "FIND_SCAN_COME_NO_SEND":
+            require(all(row.get("SCAN_SITE") == self.info["loginSiteName"] for row in rows),
+                    code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.call == "FIND_SCAN_OTHER_LIST_EXCEL":
+            require(form.get("SCAN_SITE_CODE") == self.site and all(
+                row.get("SCAN_SITE") in (self.site, self.info["loginSiteName"])
+                and ("SCAN_SITE_CODE" not in row or str(row["SCAN_SITE_CODE"]) == self.site)
+                for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
         if spec.call == "FIND_SITE_COME_DATA":
             require(all(row.get("PRE_OR_NEXT_STATION") in (self.site, self.info["loginSiteName"]) for row in rows),
                     code="ACCOUNT_PLATFORM_MISMATCH")

@@ -121,12 +121,7 @@ def _remote_result(reply, name, args):
             scope, {"ok": True, "data": {k: v for k, v in data.items() if k != "request_id"}}
         )
     if name == prepayment.NAME:
-        units = data.get("accounts")
-        if not isinstance(units, list) or not units or any(
-            not isinstance(unit, dict) or unit.get("platform") not in server.PLATFORMS
-            or any(unit.get(k) != args[k] for k in ("account_id", "platform") if k in args) for unit in units
-        ):
-            raise ValueError
+        prepayment.validate_result(args, {k: v for k, v in data.items() if k != "request_id"})
     return _reply(data)
 
 

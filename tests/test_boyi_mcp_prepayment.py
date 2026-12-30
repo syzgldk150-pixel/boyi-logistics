@@ -49,6 +49,55 @@ def fixture(q):
                                  "rows": rows, "total": len(rows), "columns": fields, "footer": footer, **extra}}
 
 
+@pytest.mark.parametrize("change", [
+    lambda data, unit: data.update(date_to="2026-12-29"),
+    lambda data, unit: data.update(private_notes="never"),
+    lambda data, unit: data.update(complete=False),
+    lambda data, unit: data["accounts"].pop(0),
+    lambda data, unit: data["accounts"].pop(-2),
+    lambda data, unit: data["accounts"].append(unit),
+    lambda data, unit: unit.update(account_id="other"),
+    lambda data, unit: unit.update(account="其他站"),
+    lambda data, unit: unit.update(date_basis="无"),
+    lambda data, unit: unit.update(status="no_data"),
+    lambda data, unit: unit.update(fetched_at="unknown"),
+    lambda data, unit: unit.update(total=1),
+    lambda data, unit: unit["detail"].update(platform="yunda"),
+    lambda data, unit: unit["rows"][0].update(raw="never"),
+    lambda data, unit: unit["rows"][0].update(BALANCE_CUR_MONEY="1.00"),
+    lambda data, unit: unit["columns"][0].update(source="never"),
+    lambda data, unit: unit["totals"].update(net="1.00"),
+    lambda data, unit: data["accounts"][-1].update(transaction_count=3),
+    lambda data, unit: data["accounts"][-2].update(branch_code="other"),
+    lambda data, unit: data["accounts"][-2].update(branch="https://example.invalid"),
+])
+def test_desktop_rejects_altered_financial_projection(change):
+    async def read(q):
+        return fixture(q)
+
+    data = asyncio.run(bills.collect({}, read, today=TODAY))
+    assert bills.validate_result({}, data, today=TODAY) == data
+    assert data["branch_count"] == 1
+    change(data, data["accounts"][0])
+    with pytest.raises(ValueError):
+        bills.validate_result({}, data, today=TODAY)
+
+
+def test_unavailable_branch_list_cannot_become_success_or_an_authoritative_zero():
+    async def read(q):
+        if q["action"] == "branches":
+            raise TimeoutError
+        return fixture(q)
+
+    args = {"platform": "yunda"}
+    data = asyncio.run(bills.collect(args, read, today=TODAY))
+    assert data["status"] == "partial" and data["branch_count"] is None
+    bills.validate_result(args, data, today=TODAY)
+    data.update(branch_count=0)
+    with pytest.raises(ValueError):
+        bills.validate_result(args, data, today=TODAY)
+
+
 def test_overview_authorized_accounts_and_day():
     calls = []
 

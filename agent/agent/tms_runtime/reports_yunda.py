@@ -9,8 +9,8 @@ import json
 import re
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
-from agent.tms_runtime import reports_yunda_finance as finance
-from agent.tms_runtime.report_table import Report, require, table, unique
+from agent.tms_runtime import reports_yunda_finance as finance, yunda_number_filter as number_filter
+from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
 from agent.tms_runtime.scripts.yunda_original_data import require_yunda_result
 from agent.tms_runtime.scripts.yunda_send_waybills import _complete_page_shape
 from agent.tms_runtime.session_broker import get_session_broker
@@ -33,6 +33,7 @@ _CALLBACKS = {
     "ky-jsrpt.yunda56.com": ("/kysetl_rpt/sso/callback", "/kysetl_rpt/"),
     "kyinms.yunda56.com": (),
     "kyproblem.yunda56.com": (),
+    "kynbsw.yunda56.com": (),
     finance.HOST: ("/export/login", finance.PUBLIC),
 }
 
@@ -52,10 +53,11 @@ class Form(Report):
     paging: str = "page"
     size: int = PAGE_SIZE
     closing_time: str = ""
-    by_number: str = ""
-    number_field: str = ""
 
     def payload(self, query, info):
+        if "waybill_no" in query:
+            require(self.waybill and self.name in number_filter.REPORTS, code="REPORT_NOT_ALLOWED")
+            return number_filter.REPORTS[self.name].payload(query["waybill_no"])
         form = dict.fromkeys(self.blank.split(), "")
         form.update(self.constants)
         for key, source in self.bind:
@@ -68,9 +70,6 @@ class Form(Report):
             for fields, day in ((self.start, first), (self.end, last)):
                 for key, suffix in fields:
                     form[key] = day + suffix
-        if "waybill_no" in query:
-            require(self.by_number and self.number_field, code="REPORT_NOT_ALLOWED")
-            form[self.by_number] = query["waybill_no"]
         page = query["page"]
         if self.name == "网点查询":
             require(page == 1, code="PAGE_OUT_OF_BOUNDS")
@@ -78,7 +77,10 @@ class Form(Report):
         if self.name == "对赌返利报表":
             form = {"search_condition": json.dumps(form, ensure_ascii=False, separators=(",", ":"))}
         if self.paging == "offset":
-            form.update(limit=self.size, offset=(page - 1) * self.size)
+            if self.name in SNAPSHOT_REPORTS:
+                form.update(limit=SNAPSHOT_SIZE, offset=0)
+            else:
+                form.update(limit=self.size, offset=(page - 1) * self.size)
         elif self.paging in ("pageNumber", "pageNum"):
             form.update({self.paging: page, "pageSize": self.size})
         else:
@@ -107,6 +109,9 @@ def _match(spec, url):
     if isinstance(spec, finance.Finance):
         return spec.matches(url)
     parsed = urlsplit(url)
+    if spec.name == "查看留言":
+        return (parsed._replace(fragment="").geturl() == _NOTICE + "index.html"
+                and parsed.fragment.partition("?")[0] == "/inline/seemsg")
     return (spec.host in _CALLBACKS and parsed.scheme == "https" and parsed.netloc == spec.host
             and parsed.path == spec.path and not parsed.fragment and not parsed.username)
 
@@ -114,7 +119,7 @@ def _match(spec, url):
 def _load_page(session, budget, spec, entry):
     """Resolve a bounded, known SSO chain. A wrong landing page never becomes query data."""
     require(_match(spec, entry), code="REPORT_NOT_ALLOWED")
-    target = entry
+    target = _NOTICE + "index.html" if spec.name == "查看留言" else entry
     reset = False
     for _ in range(9):
         u = urlsplit(target)
@@ -140,7 +145,7 @@ def _load_page(session, budget, spec, entry):
         # Several modules land on their own default view after a successful SSO.
         # Open the very same original entry once with that session.
         require(not reset, code="AUTH_REQUIRED")
-        reset, target = True, entry
+        reset, target = True, _NOTICE + "index.html" if spec.name == "查看留言" else entry
     require(False, code="AUTH_REQUIRED")
 
 
@@ -278,6 +283,90 @@ def _check_forecast(rows, query, info):
                 and query["date_from"] <= str(row.get("due_delv_dt"))[:10] <= query["date_to"])
 
 
+_NOTICE = "https://kynbsw.yunda56.com/ky_zdly_new/public/"
+_NOTICE_API = _NOTICE + "index.php/"
+
+
+def _notice_login(session, budget, response):
+    """Follow the inbox's original login challenge once, without forwarding the SPA fragment."""
+    body = response.json()
+    require(isinstance(body, dict) and body.get("error_code") == 9901
+            and isinstance(body.get("data"), dict)
+            and body["data"].get("redirect_url") == _NOTICE_API + "jwt_new", code="AUTH_REQUIRED")
+    target = _NOTICE_API + "jwt_new"
+    callback = _NOTICE_API + "get_token"
+    page = _NOTICE + "index.html"
+    for step, expected in enumerate((target, "https://" + "".join(_SSO), callback, page)):
+        u = urlsplit(target)
+        require(u._replace(query="", fragment="").geturl() == expected
+                and (not u.fragment or step == 3), code="AUTH_REQUIRED")
+        if step == 1:
+            fields = parse_qs(u.query, keep_blank_values=True)
+            require(fields.get("redirect_uri") == [callback] and all(len(v) == 1 for v in fields.values()),
+                    code="AUTH_REQUIRED")
+        elif step == 2:
+            require(u.query, code="AUTH_REQUIRED")
+        else:
+            require(not u.query, code="AUTH_REQUIRED")
+        response = session.get(u._replace(fragment="").geturl(), headers={"Referer": page},
+                               timeout=budget.remaining(), allow_redirects=False)
+        if step == 3:
+            require(response.status_code == 200 and not response.is_redirect, code="AUTH_REQUIRED")
+        else:
+            require(response.status_code == 302 and response.is_redirect, code="AUTH_REQUIRED")
+            target = urljoin(target, response.headers["Location"])
+
+
+def _notice_identity(response, scope):
+    require(response.status_code == 200 and not response.is_redirect, code="AUTH_REQUIRED")
+    body = response.json()
+    require(isinstance(body, dict) and body.get("code") == 200 and not body.get("error")
+            and isinstance(body.get("data"), dict), code="AUTH_REQUIRED")
+    user = body["data"]
+    require(str(user.get("site_code")) == scope["websiteCode"] and user.get("site_name") == scope["orgName"]
+            and str(user.get("dept_code")) == scope["orgCode"]
+            and type(user.get("uid")) is int and user["uid"] > 0, code="ACCOUNT_PLATFORM_MISMATCH")
+    return user["uid"]
+
+
+def _notice_rows(session, budget, headers, payload, scope):
+    """Only the received list. Never open a message or acknowledge its receipt."""
+    def post(route, data):
+        return session.post(_NOTICE_API + route, headers=headers, timeout=budget.remaining(),
+                            allow_redirects=False, data=data)
+
+    actor = None
+    for attempt in range(2):
+        auth = post("index/index/get_user_info", {})
+        if auth.status_code == 401 and not attempt:
+            _notice_login(session, budget, auth)
+            continue
+        seen = _notice_identity(auth, scope)
+        require(actor in (None, seen), code="ACCOUNT_PLATFORM_MISMATCH")
+        actor = seen
+        response = post("index/message/index", payload)
+        if response.status_code == 401 and not attempt:
+            _notice_login(session, budget, response)
+            continue
+        require(response.status_code == 200 and not response.is_redirect, code="PLATFORM_REJECTED")
+        body = json.loads(response.content.decode("utf-8-sig"), parse_float=str)
+        require(isinstance(body, dict) and type(body.get("code")) is int and body["code"] == 1
+                and body.get("message") == "查询成功" and not body.get("error")
+                and isinstance(body.get("data"), dict) and {"total", "rows"} <= body["data"].keys(),
+                code="PLATFORM_REJECTED")
+        rows, total = _complete_page_shape(body)
+        for row in rows:
+            require(str(row.get("receive_gs_bm")) == scope["websiteCode"]
+                    and row.get("receive_gs_mc") == scope["orgName"], code="ACCOUNT_PLATFORM_MISMATCH")
+            stamp = row.get("create_time")
+            require(isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", stamp)
+                    and payload["start_date"] <= stamp <= payload["end_date"])
+        require(_notice_identity(post("index/index/get_user_info", {}), scope) == actor,
+                code="ACCOUNT_PLATFORM_MISMATCH")
+        return rows, total
+    require(False, code="AUTH_REQUIRED")
+
+
 class Reader:
     def __init__(self, session, budget):
         self.session = session
@@ -321,6 +410,12 @@ class Reader:
         payload.update(_page_fields(spec, page))
         headers = {"Origin": origin, "Referer": page.url, "X-Requested-With": "XMLHttpRequest",
                    "Accept": "application/json, text/javascript, */*; q=0.01"}
+        if spec.name == "查看留言":
+            require(page.url == _NOTICE + "index.html" and origin + spec.route == _NOTICE_API + "index/message/index",
+                    code="REPORT_NOT_ALLOWED")
+            rows, total = _notice_rows(self.session, self.budget, headers, payload, self.scope)
+            require(self.identity() == self.scope, code="AUTH_REQUIRED")
+            return table(query, spec.columns, rows, total, size=spec.size)
         if spec.name == "网点报备报表":
             payload.update(_filing_fields(self.session, self.budget, page, headers, query, self.scope))
         if spec.name in _FORECAST:
@@ -349,9 +444,13 @@ class Reader:
                     code="ACCOUNT_PLATFORM_MISMATCH")
         require(self.identity() == self.scope, code="AUTH_REQUIRED")
         if "waybill_no" in query:
-            require(all(str(r.get(spec.number_field) or "") == query["waybill_no"] for r in rows))
+            matches = number_filter.REPORTS[spec.name].select(
+                rows, total, query["waybill_no"], query["date_from"], query["date_to"])
+            first = (query["page"] - 1) * spec.size
+            rows, total = matches[first:first + spec.size], len(matches)
         if spec.name in _FORECAST:
             _check_forecast(rows, query, self.scope)
+            return snapshot_table(query, spec.columns, rows, total)
         if spec.name == "问题件查询":
             rows = [_problem_sites(row) for row in rows]
         result = table(query, spec.columns, rows, total, size=spec.size)

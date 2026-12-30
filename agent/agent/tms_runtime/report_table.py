@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+import hashlib
+import json
 import math
 import re
 from time import monotonic
@@ -69,6 +71,7 @@ def require(test, *, code="PLATFORM_DATA_INVALID"):
             "PLATFORM_PAGE_CHANGED": "原站页面或查询条件已变化，请重新核对。",
             "PLATFORM_REJECTED": "原站拒绝查询，请核对登录、权限及查询范围。",
             "AUTH_REQUIRED": "该业务账号的登录状态不可用，请在业务账号页核对。",
+            "REPORT_SNAPSHOT_LIMIT": "该报表原站分页不稳定，单次超过 500 条，请缩小查询范围。",
             "PAGE_OUT_OF_BOUNDS": "该页超出原站返回的总条数，请从第一页重新查询。",
         }.get(code, "原站返回的表格、条数或筛选结果不符合约定，未返回不完整数据。"))
 
@@ -106,3 +109,28 @@ def table(query, columns, rows, total, *, size=PAGE_SIZE):
     return {"status": "read" if rows else "no_data", "total": total, "page_size": size,
             "page": query["page"], "has_more": first + len(rows) < total,
             "columns": [{"field": key, "title": title} for key, title in fields], "rows": rendered}
+
+
+# 原站这些表在相同条件下会重排行，甚至把记录移到其他页。
+# 每次实时读取完整可见集合，再按相同规则排序。超出原站单次上限时拒绝拼接。
+SNAPSHOT_SIZE = 500
+SNAPSHOT_REPORTS = frozenset({
+    "单号交易明细及汇总", "单号交易明细及汇总（分部）", "单号交易明细及汇总（单号汇总）",
+    "二级对账单(新)", "网点派件量预测主单表", "网点派件量预测子单表",
+})
+
+
+def snapshot_table(query, columns, rows, total):
+    require(type(total) is int and 0 <= total)
+    require(total <= SNAPSHOT_SIZE, code="REPORT_SNAPSHOT_LIMIT")
+    data = table({**query, "page": 1}, columns, rows, total, size=SNAPSHOT_SIZE)
+    # The fingerprint refers only to the visible projection. No platform IDs, hidden fields or cookies.
+    ordered = sorted(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                     for row in data["rows"])
+    start = (query["page"] - 1) * PAGE_SIZE
+    require(not start or start < total, code="PAGE_OUT_OF_BOUNDS")
+    data.update(page=query["page"], page_size=PAGE_SIZE, has_more=start + PAGE_SIZE < total,
+                rows=[json.loads(row) for row in ordered[start:start + PAGE_SIZE]])
+    if total > PAGE_SIZE:
+        data["snapshot"] = hashlib.sha256("\n".join(ordered).encode()).hexdigest()
+    return data

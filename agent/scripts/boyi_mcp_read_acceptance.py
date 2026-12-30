@@ -1,0 +1,328 @@
+"""Generate local, aggregate-only acceptance evidence. Does not open TMS pages or grant access."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import csv
+from datetime import datetime
+from html import escape
+import json
+import os
+from pathlib import Path
+import re
+
+from agent.tms_runtime.platform_reports import _adapter
+from shared.platform_reports import ACCOUNTS, LABELS, ZONE
+
+ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "acceptance"
+ACCOUNTS_BY_ID = {account: (p, title) for p, members in ACCOUNTS.items() for account, title in members}
+HEADINGS = ("平台", "业务账号", "原站菜单", "报表或专项", "核对状态", "查询日期", "首屏时间（北京）", "原站总数",
+            "首页行数", "可见列数", "第二页", "CSV 核对", "单号筛选")
+_CHANNELS = {"快件跟踪", "快件跟踪新", "快件跟踪查询"}
+_MONEY = {"结算明细查询", "预付款明细查询（新）", "余额查询"}
+_OPERATIONS = frozenset((
+    "发件扫描 到件扫描 收件扫描 派件扫描 收件-发件扫描 到件-派件扫描 留仓扫描 滞留件扫描 签收录入 运单录入 "
+    "工单登记 无头件登记 问题件录入 电子面单充值 运单基础资料修改 结算明细录入 预付款扫码充值 云呼系统 "
+    "新发起流程 差错申报 仲裁申报 一键录单 订单转运单 CRM转单 面单补打 签收单打印 惠填仓开单 调拨件发布 "
+    "调拨件确认 银行卡管理 自动充值 提现充值 人工充值 费用申请 出站交接单制作 运单库存调整 网点付款二维码 "
+    "满帮专线一口价下单 自提点签收 运单修改 退件发起 退件开单 退件签收 运单补打 京东电子面单充值管理 "
+    "整车自带车录单 物料商城 举证材料上传 投诉录入 装车质量上报 费用确认登记(收钱方登记) 报价设置 "
+    "承包区电子号段申请 虚拟号实名认证管理 网点信息修改 业务员地图绘制"
+).split())
+_PORTAL = {"首页", "我的应用", "个人中心", "新开网点须知"}
+
+
+def _check(condition):
+    if not condition:
+        raise ValueError("验收证据的菜单、账号、时间或条数无效。")
+
+
+def _account(row):
+    account = row["account"]
+    _check(account in ACCOUNTS_BY_ID and ACCOUNTS_BY_ID[account][0] == row["platform"])
+    return account
+
+
+def _stamp(row):
+    value = datetime.fromisoformat(row["time"])
+    _check(value.tzinfo is not None)
+    return value.astimezone(ZONE)
+
+
+def _latest(rows, *, listings=False):
+    result = {}
+    for row in rows:
+        key = _account(row) if listings else (_account(row), row["name"])
+        current = _stamp(row)
+        if not listings and row.get("date"):
+            _check(datetime.strptime(row["date"], "%Y-%m-%d").strftime("%Y-%m-%d") == row["date"])
+        if key not in result or _stamp(result[key]) <= current:
+            result[key] = row
+    return result
+
+
+def _outside(name):
+    if name in _CHANNELS:
+        return "快件跟踪", "专项另验"
+    if name in _MONEY:
+        return "预付款账单", "专项另验"
+    if name in _PORTAL:
+        return "", "导航或个人页"
+    if name in _OPERATIONS:
+        return "", "操作页，未验写入"
+    return "", "待核实查询"
+
+
+def _number(v):
+    return type(v) is int and v >= 0
+
+
+def _result(spec, row, export, exact):
+    if not row:
+        return ["缺少实测"] + [""] * 8
+    when = _stamp(row).strftime("%m-%d %H:%M:%S")
+    period = row.get("date") or "无日期筛选"
+    if row.get("failed") or row.get("status") not in ("read", "no_data"):
+        return ["查询失败", period, when] + [""] * 6
+    total, count, cols = row["total"], row["rows"], row["cols"]
+    _check(_number(total) and _number(count) and _number(cols) and 0 <= count <= total and cols > 0
+           and (row["status"] == "no_data") == (total == 0) and bool(count) == bool(total)
+           and row["more"] is (total > count) and bool(spec.basis) == bool(row.get("date")))
+    status = "有记录" if total else "无数据"
+    second = "无需翻页" if not row["more"] else ("已核对" if row.get("next_verified") else "未通过")
+    exported = "无记录可验" if not total else "未核对"
+    if row.get("csv") and total:
+        exported = "首页转换" if row["more"] else "单页转换"
+    if export and export.get("date") == row.get("date") and total and _stamp(export) >= _stamp(row):
+        if (export.get("stable") is True and export.get("exported") == total == export.get("total")
+                and _number(export.get("pages")) and export["pages"] == (total + count - 1) // count):
+            exported = "整表核对"
+        else:
+            exported = "整表未通过"
+    waybill = "不适用"
+    if spec.required_number:
+        waybill = "带单号查询"
+    elif spec.waybill:
+        waybill = "缺少样本" if not total else "待核对"
+        if exact:
+            if exact.get("match") is True and _number(exact.get("samples")) and exact["samples"]:
+                waybill = "精确命中"
+                if exact.get("date") and exact["date"] != row.get("date"):
+                    waybill += f"（{exact['date']}）"
+            elif exact.get("samples") == 0:
+                waybill = "无合规样本"
+            else:
+                waybill = "未通过"
+    return [status, period, when, total, count, cols, second, exported, waybill]
+
+
+def assemble(evidence, *, catalogs=None):
+    """Group only exact platform, account and full menu matches. Later failures supersede prior successes."""
+    listings = _latest(evidence["lists"], listings=True)
+    readings, exports, exact = (_latest(evidence[k]) for k in ("reads", "exports", "exact"))
+    remarks = {"denied": "原站未授权", "not_found": "原站页面 404", "error": "原站查询 500"}
+    flags = {(_account(r), r["path"]): remarks[r["reason"]] for r in evidence.get("conditions", [])}
+    menus = evidence["menus"]
+    _check(len(menus) == len(listings) == len(ACCOUNTS_BY_ID)
+           and {_account(r) for r in menus} == set(listings) == set(ACCOUNTS_BY_ID))
+    catalogs = catalogs or {p: _adapter(p).REPORTS for p in LABELS}
+    result, notes, accounts = [], [], []
+    for source in menus:
+        account = _account(source)
+        platform, label = ACCOUNTS_BY_ID[account]
+        prefix = [LABELS[platform], label]
+        live = listings[account]
+        allowed = live["reports"]
+        _check(type(live["count"]) is int and live["count"] == len(allowed) == len(set(allowed)))
+        catalog = {spec.name: spec for spec in catalogs[platform]}
+        by_path = defaultdict(list)
+        paths = []
+        for path in source["menus"]:
+            _check(isinstance(path, list) and 1 <= len(path) <= 12 and all(
+                isinstance(p, str) and re.fullmatch(r"[一-鿿A-Za-z0-9（(][一-鿿A-Za-z0-9（）()&、 _-]{0,78}", p)
+                and not re.search(r"[0-9]{5}|cookie|token|session|secret|password", p, flags=re.I) for p in path))
+            paths.append("/".join(path))
+        for name in allowed:
+            _check(name in catalog and paths.count(catalog[name].menu) == 1)
+            by_path[catalog[name].menu].append(catalog[name])
+        start = len(result)
+        copies = Counter()
+        for path in paths:
+            copies[path] += 1
+            title = path if paths.count(path) == 1 else f"{path}（同名入口 {copies[path]}）"
+            if path not in by_path:
+                feature, status = _outside(path.rsplit("/", 1)[-1])
+                status = flags.get((account, path), status)
+                notes.append(prefix + [title, feature, status] + [""] * 8)
+            for spec in by_path.get(path, ()):
+                key = account, spec.name
+                row = _result(spec, readings.get(key), exports.get(key), exact.get(key))
+                result.append(prefix + [title, spec.name] + row)
+        counts = Counter(row[4] for row in result[start:])
+        accounts.append(prefix + [len(paths), len(by_path), len(allowed), counts["有记录"], counts["无数据"],
+                                  counts["查询失败"] + counts["缺少实测"], len(paths) - len(by_path)])
+    _check(sum(row[2] - row[3] for row in accounts) == len(notes)
+           and sum(row[4] for row in accounts) == len(result))
+    return accounts, result, notes
+
+
+def _finance(items):
+    records = {}
+    for item in items:
+        account = _account(item)
+        _check(re.fullmatch("(?:summary|balance|detail)(?:-branch-[1-9][0-9]?)?", item["name"]))
+        day = item["date"]
+        if day:
+            _check(datetime.strptime(day, "%Y-%m-%d").strftime("%Y-%m-%d") == day)
+        key = (account, day, item["name"])
+        if key not in records or _stamp(item) >= _stamp(records[key]):
+            records[key] = item
+    rows = []
+    for (account, day, name), row in records.items():
+        platform, title = ACCOUNTS_BY_ID[account]
+        action, _, part = name.partition("-branch-")
+        if part:
+            _check(platform == "yunda")
+            title = "分部 " + part
+        kind = {"summary": "汇总", "detail": "明细首页", "balance": "余额"}[action]
+        status = {"read": "有记录", "no_data": "无数据", "failed": "失败"}[row["status"]]
+        number = row.get("total", "")
+        _check((status == "失败" and number == "") or (_number(number) and (status == "无数据") == (number == 0)))
+        rows.append([LABELS[platform], title, kind, day or "实时", status, number, _stamp(row).strftime("%m-%d %H:%M:%S")])
+    return rows
+
+
+def _table(head, records, *, filters=False):
+    cells = "".join(f"<th>{escape(k)}</th>" for k in head)
+    lines = []
+    for row in records:
+        _check(len(row) == len(head))
+        text = "".join(f"<td>{escape(str(value))}</td>" for value in row)
+        lines.append(f"<tr>{text}</tr>")
+    ident = ' id="matrix"' if filters else ""
+    return (f'<div class="scroll"><table{ident}><thead><tr>{cells}</tr></thead>'
+            f'<tbody>{"".join(lines)}</tbody></table></div>')
+
+
+_ACCOUNTS = ("平台", "账号", "菜单", "已接菜单", "报表", "有记录", "无数据", "失败或缺测", "另列菜单")
+_FINANCE = ("平台", "范围", "账单", "日期", "核对状态", "原站条数", "核对时间（北京）")
+
+_STYLE = """
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#202f42;font:15px/1.65 system-ui,'Microsoft YaHei',sans-serif}
+main{margin:auto;max-width:1480px;padding:30px 4vw 60px}small,footer{color:#4a6075;letter-spacing:.03em}
+h1{font-size:clamp(24px,3.8vw,36px);margin:8px 0 0}h2{font-size:20px;margin:28px 0 8px}
+p{max-width:80em;margin:5px 0 12px}.scroll{overflow:auto;max-height:65vh;border:1px solid #d7dfe7;border-radius:8px;
+background:white;margin:8px 0 12px}table{border-collapse:separate;border-spacing:0;width:100%;text-align:left}
+td,th{padding:9px 12px;border-bottom:1px solid #e6ebef;white-space:nowrap;font-variant-numeric:tabular-nums}
+th{background:#213953;color:white;position:sticky;top:0;font-size:13px}td{font-size:14px}
+tr:hover td{background:#e7f5f4}tr:last-child td{border-bottom:0}strong{color:#006359}
+.metrics,form{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.metrics>div{background:#fff;border:1px solid #d9e2e8;border-radius:8px;padding:12px 18px;flex:1;min-width:145px}
+b{display:block;font-size:26px;font-weight:640;color:#064f55}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px}label:first-child{flex-grow:1}
+select,input,button{color:inherit;background:white;border:1px solid #a8b6c6;padding:8px 12px;border-radius:6px;
+font:inherit;font-size:15px;max-width:100%;min-height:41px}button{align-self:end;cursor:pointer}
+.warn{color:#87420b;background:#fff4dc;border-left:4px solid #db920f;padding:9px 14px;margin-top:15px}
+#matrix tr.issue td:nth-child(5){color:#9b320f;font-weight:650}footer{margin-top:22px}
+@media print{.scroll{max-height:none;overflow:visible}form{display:none}td,th{white-space:normal;font-size:9px;padding:3px}}
+"""
+_SCRIPT = """
+const rows = Array.from(document.querySelectorAll('#matrix tbody tr'));
+const filters = document.querySelector('form');
+const choices = Array.from(filters.querySelectorAll('select'));
+const text = document.getElementById('search');
+for (const el of choices) {
+  const values = new Set(rows.map(r => r.cells[el.dataset.i].textContent).filter(Boolean));
+  for (const value of values) el.add(new Option(value, value));
+}
+const indexed = rows.map(r => {
+  if (/失败|未授权|缺少|待核实|404|500/.test(r.cells[4].textContent)) r.className = 'issue';
+  return [r, r.textContent.toLowerCase()];
+});
+function refresh() {
+  const key = text.value.trim().toLowerCase();
+  let visible = 0;
+  for(const [r, words] of indexed) {
+    r.hidden = !words.includes(key) || choices.some(el => el.value && r.cells[el.dataset.i].textContent !== el.value);
+    if (!r.hidden) visible++;
+  }
+  document.querySelector('output').textContent = '显示 ' + visible + ' 条，共 ' + rows.length + ' 条';
+}
+filters.onsubmit = e => e.preventDefault();
+filters.oninput = refresh;
+filters.onreset = () => setTimeout(refresh, 0);
+refresh();
+"""
+
+
+def render(evidence):
+    accounts, checked, notes = assemble(evidence)
+    finance = _finance(evidence.get("finance", []))
+    headers = Counter(r[4] for r in checked)
+    cycles = Counter(r[11] for r in checked)
+    page_count = sum(row[2] for row in accounts)
+    count = sum(row[3] for row in accounts)
+    failures = sum(row[7] for row in accounts)
+    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance")
+                for r in evidence.get(k, [])).strftime("%Y-%m-%d %H:%M:%S")
+    metrics = (("账号与报表组合", len(checked)), ("有记录", headers["有记录"]), ("无数据", headers["无数据"]),
+               ("失败或缺测", failures), ("多页整表核对", cycles["整表核对"]))
+    cards = "".join(f"<div>{label}<b>{n:,}</b></div>" for label, n in metrics)
+    filters = "".join(f'<label>{HEADINGS[i]}<select data-i="{i}"><option value="">全部</option></select></label>'
+                      for i in (0, 1, 4, 11, 12))
+    detail = _table(_FINANCE, finance) if finance else "<p>本次没有账单专项核对记录。</p>"
+    matrix = checked + notes
+    report = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';
+  base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>博益物流 · 原站只读核对</title><style>{_STYLE}</style></head>
+<body><main><small>博益物流 / 私网 MCP　·　证据截至 {stamp} 北京时间</small>
+<h1>三平台原站只读核对</h1>
+<p class="warn">候选版本实测。未开放生产私网入口，未提交业务写入。仅凭列表通过，不能验收原站详情、完整导出或上线。</p>
+<div class="metrics">{cards}</div>
+<h2>按业务账号查看</h2>
+<p>共 {page_count} 条原站菜单记录，其中 {count} 条接入报表查询，{len(notes)} 条另列。同一菜单可有多个页签或扫描类型，所以菜单数与报表数不同。</p>
+{_table(_ACCOUNTS, accounts)}
+<h2>预付款账单专项</h2>
+<p>汇总条数表示原站分类或分组数。明细首页核对总条数及当前页，未逐笔核对全部历史流水。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
+{detail}
+<h2>逐项明细</h2>
+<p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。</p>
+<form><label>搜索菜单或报表<input type="search" id="search" placeholder="如 预付款、问题件"></label>
+{filters}<button type="reset">清除筛选</button></form><output aria-live="polite"></output>
+{_table(HEADINGS, matrix, filters=True)}
+<footer>不含单号、原始报文或附件。菜单以核对时登录账号可见范围为准。人工操作页、未授权项和专项另验项均不计为报表通过。</footer>
+</main><script>{_SCRIPT}</script></body></html>"""
+    return report, matrix
+
+
+def write_report(source, output):
+    doc, records = render(source)
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    with (output / "index.html").open("x", encoding="utf-8") as page:
+        page.write(doc)
+    with (output / "checks.csv").open("x", encoding="utf-8-sig", newline="") as file:
+        writer = csv.writer(file, quoting=csv.QUOTE_ALL)
+        writer.writerow(HEADINGS)
+        writer.writerows(records)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("evidence", type=Path)
+    options = parser.parse_args()
+    path = options.evidence.resolve(strict=True)
+    if path.name != "read-acceptance.json" or not path.is_file() or path.stat().st_size > 8_000_000:
+        parser.error("请输入脱敏的 read-acceptance.json 核对记录。")
+    os.umask(0o077)
+    target = ROOT / datetime.now(ZONE).strftime("%Y%m%d-%H%M%S-%f")
+    try:
+        write_report(json.loads(path.read_text(encoding="utf-8")), target)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        parser.error("核对记录未通过完整性检查。")
+    print(target)
+
+
+if __name__ == "__main__":
+    main()

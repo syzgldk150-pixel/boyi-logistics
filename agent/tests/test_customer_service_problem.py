@@ -477,6 +477,13 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
         self.assertIn("problem_type", captured["data"])
         self.assertEqual("", captured["data"]["problem_type"])
 
+    def test_ronghui_problem_search_uses_actual_list_predicate(self):
+        for direction in ("registered", "received"):
+            form = customer_service_problem.build_ronghui_query_payload(
+                {"waybill_no": "123456789"}, direction=direction, login_site_code="001")
+            self.assertEqual(form["BILL_CODE"], "123456789")
+            self.assertEqual(form["LOGIN_SITE_CODE"], "001")
+
     def test_build_ronghui_query_payload_uses_date_range_json_value(self):
         payload = customer_service_problem.build_ronghui_query_payload(
             {

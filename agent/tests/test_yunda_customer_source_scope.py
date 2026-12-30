@@ -57,6 +57,37 @@ def test_raw_source_has_fresh_bound_site_and_exact_native_direction(direction, u
     assert problem._yunda_query(session, {"raw_source": True})["source_site_code"] == "site-b"
 
 
+def test_exact_problem_list_uses_original_array_key_and_cross_checks_inbox():
+    number = "123456789"
+    filters = dict(waybill_no=number, date_from="2026-12-30", date_to="2026-12-30", direction="published_to_me",
+                   page=1, rows=20)
+    hit = {"prob_main_id": "A", "ship_no": number, "created_time": "2026-12-30 23:59:59"}
+    other = dict(hit, prob_main_id="B")
+    yesterday = dict(hit, prob_main_id="C", created_time="2026-12-29 23:59:59")
+
+    class Inbox(Session):
+        def post(self, url, **kwargs):
+            form = kwargs["data"]
+            if "LogisticsId[]" in form:
+                assert form == {"LogisticsId[]": number, "page": 1, "rows": 200}
+                return Response({"total": 3, "rows": [hit, other, yesterday]})
+            assert form["issuer_site"] == "1" and form["start_date"] == form["end_date"] == "2026-12-30"
+            return Response({"total": 2, "rows": [hit, dict(other, ship_no="123456780", prob_main_id="D")]})
+
+    result = problem._yunda_query(Inbox(), {"filters": filters, "raw_source": True})
+    assert result["stats"] == {"total": 1, "total_authoritative": True, "returned": 1}
+    assert [r["external_id"] for r in result["rows"]] == ["A"]
+    session = Session([hit, yesterday])
+    result = problem._yunda_query(session, {"filters": dict(filters, direction="my_published")})
+    assert result["stats"] == {"total": 1, "total_authoritative": True, "returned": 1}
+    assert session.calls[1][2]["data"] == {"shipNo[]": number, "page": 1, "rows": 200}
+    for body in ({"total": 2, "rows": [hit]}, {"total": 1, "rows": [dict(hit, ship_no="123456780")]},
+                 {"total": 0, "rows": [], "error": True}, {"total": 0, "rows": [], "code": 400}):
+        session.page = body
+        with pytest.raises(problem.CustomerServiceProblemError):
+            problem._yunda_query(session, {"filters": filters})
+
+
 def test_authoritative_empty_page_is_valid_and_not_fabricated_records():
     result = problem._yunda_query(Session(), {"raw_source": True})
     assert result["rows"] == []

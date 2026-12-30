@@ -591,7 +591,7 @@ def _select_ronghui_grid_url(page_context: dict[str, str]) -> str:
 
 
 def _date_range(filters: dict[str, Any]) -> tuple[str, str, str]:
-    today = dt.datetime.now().date()
+    today = dt.datetime.now(SHANGHAI_TZ).date()
     start = _clean_text(filters.get("date_from") or filters.get("start_date") or today.strftime("%Y/%m/%d")).replace("-", "/")
     end = _clean_text(filters.get("date_to") or filters.get("end_date") or today.strftime("%Y/%m/%d")).replace("-", "/")
     start_time = _clean_text(filters.get("start_time") or "00:00:00")
@@ -649,6 +649,9 @@ def build_ronghui_query_payload(filters: dict[str, Any], *, direction: str, logi
         "sortOrder": _clean_text(filters.get("sortOrder")),
         "totalColumns": _clean_text(filters.get("totalColumns") or "[]"),
     }
+    if common["searchOrderInput"] and common["searchBillType"] == "BILL_CODE":
+        # searchOrderInput is the MiniUI text box. The actual list predicate is BILL_CODE.
+        common["BILL_CODE"] = common["searchOrderInput"]
     if direction == "registered":
         common.update(
             {
@@ -701,11 +704,16 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
         session.post, grid_url,
         data=query_payload,
         headers=_ronghui_headers(page_context, content_type="application/x-www-form-urlencoded; charset=UTF-8"),
-        timeout=RONGHUI_QUERY_TIMEOUT_SECONDS,
+        timeout=RONGHUI_QUERY_TIMEOUT_SECONDS, allow_redirects=False,
     )
+    if getattr(response, "is_redirect", False):
+        raise CustomerServiceProblemError("AUTH_REQUIRED", "融辉问题件查询要求重新登录。")
     payload = _response_json(response, label="融辉问题件查询")
     _raise_if_source_failed(payload, label="融辉问题件查询")
     raw_rows = _extract_rows(payload)
+    if query_payload.get("BILL_CODE") and any(
+            str(row.get("BILL_CODE") or "") != query_payload["BILL_CODE"] for row in raw_rows):
+        raise CustomerServiceProblemError("SOURCE_DATA_INVALID", "融辉返回的问题件不属于指定单号。")
     if params.get("raw_source") is True:
         rows = [{"platform": "ronghui", "source_direction": direction,
                  "external_id": _first_text(row, "GUID"), "raw_fields": _safe_json(row)}
@@ -1289,15 +1297,81 @@ def _yunda_post_json(
         raise CustomerServiceProblemError("INVALID_RESPONSE", f"韵达{label}接口返回非 JSON。") from None
 
 
+def _yunda_matching_problems(session, filters, direction, number):
+    """Use the native single-waybill mode, then verify the original business period and inbox."""
+    from agent.tms_runtime.yunda_number_filter import PROBLEMS, PUBLISHED
+
+    published = direction in YUNDA_PUBLISHED_DIRECTIONS
+    selector = PUBLISHED if published else PROBLEMS
+    label = "发布列表" if published else "查询列表"
+    url = YUNDA_ISSUE_LIST_URL if published else YUNDA_QUERY_LIST_URL
+    referer = f"{YUNDA_PUBLIC_ROOT}/{'issue' if published else 'query'}/index.html"
+    first, start, last, end = _yunda_origin_date_parts(filters)
+    if not first and not last:
+        today = _yunda_issue_today()
+        first, last = (today - dt.timedelta(days=YUNDA_ISSUE_DEFAULT_LOOKBACK_DAYS)).isoformat(), today.isoformat()
+        start, end = "00:00:00", "23:59:59"
+    try:
+        since, until = dt.datetime.fromisoformat(first + " " + start), dt.datetime.fromisoformat(last + " " + end)
+        if since > until:
+            raise ValueError
+        form = selector.payload(number)
+    except (ValueError, TypeError):
+        raise CustomerServiceProblemError("INVALID_QUERY", "请核对韵达单号及完整起止日期。") from None
+
+    def read(form):
+        result = _yunda_post_json(session, url, form, referer=referer, label=label)
+        return _checked_yunda_problem_list(result)
+
+    try:
+        rows, total = read(form)
+        matches = selector.select(rows, total, number, first, last)
+        matches = [row for row in matches if since <= dt.datetime.fromisoformat(row["created_time"]) <= until]
+        if not published and matches:
+            # The waybill-only lookup includes both directions. Intersect with the confirmed "sent to me"
+            # list. The original page ignores or misinterprets issuer_site when combined with LogisticsId[].
+            directed = build_yunda_query_payload({"date_from": first, "date_to": last, "start_time": start,
+                                                  "end_time": end, "issuer_site": "1", "time": "1", "rows": 200})
+            allowed, count = read(directed)
+            if (count != len(allowed) or count > directed["rows"] or any(
+                    not row.get("prob_main_id") or not row.get("ship_no") for row in allowed)):
+                raise ValueError
+            ids = {str(row["prob_main_id"]): str(row["ship_no"]) for row in allowed}
+            if len(ids) != count:
+                raise ValueError
+            matches = [row for row in matches if ids.get(str(row["prob_main_id"])) == number]
+    except (ValueError, TypeError):
+        raise CustomerServiceProblemError(
+            "SOURCE_DATA_INVALID", "无法核实问题件单号、日期、收件方向或完整条数，请缩小日期范围。"
+        ) from None
+    size = _coerce_int(filters.get("rows") or filters.get("page_size"), default=50, minimum=1, maximum=200)
+    offset = (_coerce_int(filters.get("page"), default=1, minimum=1, maximum=9999) - 1) * size
+    if offset and offset >= len(matches):
+        raise CustomerServiceProblemError("PAGE_OUT_OF_BOUNDS", "指定页超出查询结果范围。")
+    return {"rows": matches[offset:offset + size], "total": len(matches)}
+
+
+def _checked_yunda_problem_list(result):
+    from agent.tms_runtime.scripts.yunda_send_waybills import _complete_page_shape
+
+    if (not isinstance(result, dict) or str(result.get("code", 200)) not in {"0", "200"}
+            or any(part.get("error") or any(k in part and str(part[k]).lower() != "true" for k in ("success", "ok"))
+                   for part in (result, result.get("data")) if isinstance(part, dict))):
+        raise CustomerServiceProblemError("SOURCE_QUERY_FAILED", "韵达问题件列表查询失败。")
+    return _complete_page_shape(result)
+
+
 def _yunda_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     filters = params.get("filters") if isinstance(params.get("filters"), dict) else {}
     direction = _normalize_direction(filters.get("direction") or params.get("direction"), platform="yunda")
     source_site_code = None
-    if params.get("raw_source") is True:
+    number = _first_text(filters, "waybill_no", "q", "ship_no", "LogisticsId")
+    if params.get("raw_source") is True or number:
         from agent.tms_runtime.yunda_business_identity import read_yunda_business_identity
 
         try:
-            source_site_code = read_yunda_business_identity(session)["websiteCode"]
+            identity = read_yunda_business_identity(session)
+            source_site_code = identity["websiteCode"]
         except ValueError as exc:
             raise CustomerServiceProblemError(
                 "SOURCE_ORGANIZATION_UNVERIFIED",
@@ -1321,14 +1395,19 @@ def _yunda_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
         source_direction = "query"
         label = "查询列表"
         preserve_empty = False
-    data = _yunda_post_json(
-        session,
-        url,
-        payload,
-        referer=referer,
-        label=label,
-        preserve_empty=preserve_empty,
-    )
+    if number:
+        supported = {"waybill_no", "q", "LogisticsId", "ship_no", "direction", "date_from", "date_to", "page",
+                     "start_date", "end_date", "start_time", "end_time", "rows", "page_size"}
+        requested = {_clean_text(filters[k]) for k in ("waybill_no", "q", "LogisticsId", "ship_no") if filters.get(k)}
+        if len(requested) != 1 or any(v and k not in supported for k, v in filters.items()):
+            raise CustomerServiceProblemError("INVALID_QUERY", "按单号查询只支持单一主单号、方向和日期范围。")
+        data = _yunda_matching_problems(session, filters, direction, number)
+        if read_yunda_business_identity(session) != identity:
+            raise CustomerServiceProblemError("ACCOUNT_PLATFORM_MISMATCH", "查询期间韵达登录网点发生变化。")
+    else:
+        data = _yunda_post_json(
+            session, url, payload, referer=referer, label=label, preserve_empty=preserve_empty,
+        )
     raw_rows = _extract_rows(data)
     if params.get("raw_source") is True:
         _raise_if_source_failed(data, label="韵达问题件查询")
@@ -1358,7 +1437,10 @@ def _yunda_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
 
             for row in rows:
                 row["reply_form"] = yunda_reply_form(row.get("raw") or {})
-    return {"ok": True, "rows": rows, "stats": {"total": _extract_total(data, raw_rows), "returned": len(rows)}}
+    stats = {"total": _extract_total(data, raw_rows), "returned": len(rows)}
+    if number:
+        stats["total_authoritative"] = True
+    return {"ok": True, "rows": rows, "stats": stats}
 
 
 def _yunda_detail(session: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -1438,30 +1520,17 @@ def _yunda_reply(session: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _yunda_issue_snapshot(session, waybill, first):
-    """Read only this waybill's publications, including the transition across midnight."""
-    last = _yunda_issue_today()
-    params = build_yunda_issue_list_payload({
-        "waybill_no": waybill, "page": 1, "rows": 200,
-        "date_from": first.isoformat(), "date_to": last.isoformat(),
-    })
-    result = _yunda_post_json(session, YUNDA_ISSUE_LIST_URL, params, referer=f"{YUNDA_PUBLIC_ROOT}/issue/index.html",
-                               label="已发布问题件", preserve_empty=True)
-    if not isinstance(result, dict) or str(result.get("success")).lower() == "false":
-        raise CustomerServiceProblemError("SOURCE_QUERY_FAILED", "韵达已发布问题件查询失败。")
-    rows = result.get("rows")
-    total = _extract_declared_total(result)
-    records = {}
-    if isinstance(rows, list) and total == len(rows) and total <= 200:
-        for row in rows:
-            if not isinstance(row, dict) or _clean_text(row.get("ship_no")) != waybill:
-                break
-            key = _clean_text(row.get("prob_main_id"))
-            if not key or key in records:
-                break
-            records[key] = row
-        if len(records) == total:
-            return records
-    raise CustomerServiceProblemError("SOURCE_DATA_INVALID", "无法核实韵达该运单的已有登记记录。")
+    """The issue form's ship_no is a write field. Its exact list filter is shipNo[]."""
+    from agent.tms_runtime.yunda_number_filter import PUBLISHED
+
+    result = _yunda_post_json(session, YUNDA_ISSUE_LIST_URL, PUBLISHED.payload(waybill),
+                              referer=f"{YUNDA_PUBLIC_ROOT}/issue/index.html", label="已发布问题件")
+    try:
+        rows, total = _checked_yunda_problem_list(result)
+        matching = PUBLISHED.select(rows, total, waybill, first.isoformat(), _yunda_issue_today().isoformat())
+        return {str(row["prob_main_id"]): row for row in matching}
+    except (ValueError, TypeError):
+        raise CustomerServiceProblemError("SOURCE_DATA_INVALID", "无法核实韵达该运单的已有登记记录。") from None
 
 
 def _matches_yunda_publication(detail, payload, identity, images):
