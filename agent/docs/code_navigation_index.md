@@ -4,7 +4,7 @@ type: 索引文档
 tags: [代码定位, 修改入口, 路由, 文档索引, Agent, Console]
 related: [project_overview.md, database_migrations.md, rules_and_definitions.md]
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # 物流 Agent 代码定位索引
@@ -54,7 +54,7 @@ updated: 2026-12-30
 
 [发布器](../deploy/publish_to_ecs.md)默认采用 [V4 马来西亚增量传输](../deploy/v4/README.md)和[北京单机双槽交接](../deploy/slots/README.md)。排查时按需查看[执行记录](../../docs/v4_history.md)、[常驻渠道](../../docs/v4_channels.md)与 [Agent 内存测量](../../docs/v4_memory.md)。
 
-双锁与构建身份核验见 `deploy/slots/runtime_identity.py`。离线制品、唯一目录和就绪记录由 `deploy/slots/runtime_build.py` 管理，策略在 `deploy/slots/runtime_policy.json`。独立站点与渠道的交接前后复核见 `deploy/slots/independent.py`，清理复用 `deploy/slots/release_references.py`。参见[兼容顺序](../deploy/slots/README.md#兼容顺序)和 `tests/test_slot_runtime_lifecycle.py`。[Python 迁移方案](../deploy/slots/PYTHON_MIGRATION.md)与[独立验收标准](../deploy/slots/PYTHON_ACCEPTANCE.md)对应 `tests/python_upgrade_rehearsal.py`、`tests/python_upgrade_consumer.py` 及 `tests/test_slot_python_upgrade.py`。
+双锁与构建身份核验见 `deploy/slots/runtime_identity.py`。[v2 引导升级](../deploy/slots/README.md#v2-引导组件升级)由 `deploy/slots/host.py` 核对整套身份和控制器，交叉回归见 `tests/test_slot_reader_upgrade.py`。离线制品、唯一目录和就绪记录由 `deploy/slots/runtime_build.py` 管理，策略在 `deploy/slots/runtime_policy.json`。独立站点与渠道的交接前后复核见 `deploy/slots/independent.py`，清理复用 `deploy/slots/release_references.py`。参见[兼容顺序](../deploy/slots/README.md#兼容顺序)和 `tests/test_slot_runtime_lifecycle.py`。[Python 迁移方案](../deploy/slots/PYTHON_MIGRATION.md)与[独立验收标准](../deploy/slots/PYTHON_ACCEPTANCE.md)对应 `tests/python_upgrade_rehearsal.py`、`tests/python_upgrade_consumer.py` 及 `tests/test_slot_python_upgrade.py`。
 
 自动范围的说明文件分类见 `deploy/release_archive.py`，内存预算见 `deploy/slots/host.py`，冻结临界区与拒绝原因见 `shared/release_slot.py` 和 `deploy/slots/coordinator.py`。改动时同步[内存与交接手册](../deploy/slots/README.md#启动内存)及 `tests/test_release_policy_contract.py`。
 

@@ -22,6 +22,8 @@ from .runtime_identity import check_sqlite, lock_digests, sqlite_reason
 from .route import PORTS
 
 RUNTIME_PROTOCOL = 2
+# Empty by default. Only a reviewed shared release can pin one reversible v2 kit pair.
+APPROVED_BOOT_PAIR = ()
 HOME = Path("/home/boyce")
 ROOT = HOME / ".boyi-deploy/v3"
 RELEASES = HOME / "releases"
@@ -196,6 +198,46 @@ def quarantine_for_removal(tree, identity, parent, *, prefix):
         quarantine.rmdir()
     finally:
         os.close(fd)
+
+
+def boot_digest(directory, *, home=HOME):
+    """Digest a whole reviewed kit, including filenames. Never approve individual files."""
+    hashes = {name: runtime._hash(runtime._file(directory / name, home=home)) for name in runtime.BOOT_FILES}
+    return runtime._hash(runtime._encode(hashes) + b"\n")
+
+
+def require_runtime_readers(home, trees, *, shared):
+    """Check the two endpoints, plus the last rollback controller during build preflight."""
+    try:
+        pair = APPROVED_BOOT_PAIR
+        if pair == ():
+            return runtime.require_readers(home, trees)
+        if (type(pair) is not tuple or len(pair) != 2 or pair[0] == pair[1]
+                or not all(runtime._digest(value) for value in pair)):
+            raise ValueError
+        control = home / ".boyi-deploy/v3"
+        runtime._directory(control, home=home, private=True)
+        reference = Path(__file__).resolve(strict=True)
+        folders = [tree / runtime.POLICY.parent for tree in trees]
+        kits = [boot_digest(folder, home=home) for folder in folders]
+        observed = {*kits, boot_digest(reference.parent, home=home), boot_digest(control, home=home)}
+        if not observed.issubset(pair):
+            raise ValueError
+        if len(observed) == 1:
+            # Roll out or retire the controller approval while all kits still match.
+            return runtime.require_readers(home, trees)
+
+        # The identical, reviewed controller must authorize both directions, including
+        # resolve from either side of a lost acknowledgement. Never execute a peer.
+        controller = runtime._file(reference, home=home)
+        if (type(RUNTIME_PROTOCOL) is not int or RUNTIME_PROTOCOL != 2
+                or any(runtime.policy(tree, home=home, legacy=False) is None for tree in trees)
+                or any(runtime._file(folder / "host.py", home=home) != controller for folder in folders)):
+            raise ValueError
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        raise ReleaseBlocked("runtime_upgrade_required") from None
+    if not shared and kits[0] != kits[1]:
+        raise ReleaseBlocked("runtime_requires_shared")
 
 
 def verify_packages(venv, verifier, locks):
@@ -446,10 +488,8 @@ class Host:
     def _verify_transition(self, prior, before, after):
         self.select_runtime(after)
         if any(runtime.V2_NAME.fullmatch(p.name) for p in (prior, self.python.parent.parent)):
-            try:
-                runtime.require_readers(HOME, [RELEASES / pair["agent"].sha for pair in (before, after)])
-            except ValueError:
-                raise ReleaseBlocked("runtime_upgrade_required") from None
+            require_runtime_readers(HOME, [RELEASES / pair["agent"].sha for pair in (before, after)],
+                                    shared=all(before[name] != after[name] for name in SERVICES))
 
     def prepare(self, before, after, services):
         private_directory(ROOT)
@@ -458,11 +498,9 @@ class Host:
         self.verify_rollback_environment(before)
         prior = self.python.parent.parent
         if self.stage is not None:
-            if runtime.V2_NAME.fullmatch(self.venv.name):
-                try:
-                    runtime.require_readers(HOME, [self.stage, RELEASES / before["agent"].sha])
-                except ValueError:
-                    raise ReleaseBlocked("runtime_upgrade_required") from None
+            if any(runtime.V2_NAME.fullmatch(p.name) for p in (prior, self.venv)):
+                require_runtime_readers(HOME, [self.stage, RELEASES / before["agent"].sha],
+                                        shared=set(services) == set(SERVICES))
             materialize(self.stage, self.sha, self.venv)
             (self.stage / "_rollback").mkdir(exist_ok=True, mode=0o700)
             atomic_json(self.stage / "_rollback/slot-manifest.json", manifest(before))

@@ -16,7 +16,7 @@ from scripts.verify_locked_environment import dependency_diff, read_lock
 from shared.release_slot import ReleaseBlocked
 from . import receipt_runtime, runtime_identity as runtime, sqlite_runtime
 from .coordinator import read_history, read_json, require_release_lock
-from .host import Host, verify_packages
+from .host import Host, require_runtime_readers, verify_packages
 
 
 REFUSALS = frozenset({
@@ -62,12 +62,14 @@ def verify_controllers(home, stage, operation, scope, requested, candidate_locks
     same = (match[1] if match else None) == requested
     _require(scope == "shared" or same, "runtime_requires_shared")
     trees = [stage, home / "releases" / current["agent"].sha]
+    previous_v2 = False
     if previous is not None:
         checker.select_runtime(previous)
         checker.verify_rollback_environment(previous)
         trees.append(home / "releases" / previous["agent"].sha)
-    if requested or match:
-        runtime.require_readers(home, trees)
+        previous_v2 = runtime.V2_NAME.fullmatch(checker.python.parent.parent.name)
+    if requested or match or previous_v2:
+        require_runtime_readers(home, trees, shared=scope == "shared")
     # Use the actual current pair, even after checking the previous controller.
     # stdout is reserved for the environment name consumed by publish.sh.
     live_trees = {name: home / "releases" / target.sha for name, target in current.items()}

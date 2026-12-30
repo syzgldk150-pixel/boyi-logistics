@@ -610,6 +610,59 @@ def _lose_first_activation_reply(monkeypatch, after_delivery=None):
     return attempts
 
 
+def test_v2_reader_upgrade_lost_ack_and_reverse_handover(bound_runtime, monkeypatch, capsys):
+    """Bridge two trusted kits without rewriting installed releases or restarting independent services."""
+    from tests import test_slot_runtime_lifecycle as lifecycle
+    from tests.test_slot_reader_upgrade import SLOTS, reviewed_controller, write_kit
+
+    platform, stage, _, _, selected = bound_runtime
+    controller, original, successor = reviewed_controller(host.HOME, monkeypatch)
+    c, d, e = (key * 40 for key in "cde")
+
+    def candidate(sha, kit):
+        release = _runtime_stage(stage, sha, "agent", "console")
+        shutil.copyfile(controller, release / SLOTS / "host.py")
+        write_kit(release / SLOTS, kit)
+        return release
+
+    # Both current and previous must carry the exact authorizing controller.
+    platform.execute("publish", stage=candidate(c, original), sha=c)
+    changed = candidate(e, successor)
+    lifecycle._prepare(changed, e, error="runtime_upgrade_required")
+    assert not (host.RELEASES / e).exists()
+    bridge = platform.execute("publish", stage=candidate(d, original), sha=d)
+    assert bridge["epoch"] == 4
+    write_kit(controller.parent, successor)
+    lifecycle._prepare(changed, e, scope="agent", error="runtime_requires_shared")
+    platform.start.reset_mock()
+    broken = host.ROOT / "sqlite_runtime.py"
+    attempts = _lose_first_activation_reply(monkeypatch, lambda: broken.write_bytes(successor[broken.name]))
+    with pytest.raises(ReleaseBlocked, match="^runtime_upgrade_required$"):
+        platform.execute("publish", stage=changed, sha=e)
+    manager = platform.coordinator
+    pending = read_json(manager.journal)
+    assert pending["phase"] == "activating" and pending["activation_attempts"] == ["agent"]
+    assert manifest(manager.current()) == bridge["new"] and platform.start.call_count == 2
+    assert attempts == [("agent", 5)]
+    platform._migration.reset_mock()
+    # Only the fixture kit is repaired. Resolve must neither rebuild nor re-activate the Agent.
+    write_kit(host.ROOT, original)
+    result = platform.execute("resolve")
+    assert result["epoch"] == 5 and result["old"] == bridge["new"]
+    assert attempts == [("agent", 5), ("console", 5)] and platform.start.call_count == 2
+    platform._migration.assert_not_called()
+    for kit in (original, successor):
+        write_kit(host.ROOT, kit)
+        for sha in (d, e):
+            lifecycle._installed(sha, selected)
+    rollback = platform.execute("rollback")
+    assert rollback["epoch"] == 6 and rollback["scope"] == "shared"
+    assert {row["sha"] for row in rollback["new"].values()} == {d}
+    assert attempts == [("agent", 5), ("console", 5), ("agent", 6), ("console", 6)]
+    assert platform.python == selected / "bin/python" and platform.start.call_count == 4
+    assert "reason=unconfirmed_control_request" in capsys.readouterr().out
+
+
 def test_shared_rollback_reconciles_only_the_unsent_console_activation(bound_runtime, monkeypatch, capsys):
     """Do not infer failure or replay the writer while either binding is unverifiable."""
     from tests.test_slot_runtime_lifecycle import A, B
