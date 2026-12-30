@@ -12,10 +12,10 @@ import subprocess
 import sys
 import tempfile
 
-from scripts.verify_locked_environment import dependency_diff, read_lock
+from scripts.verify_locked_environment import canonical_name, dependency_diff, lock_versions
 from shared.release_slot import ReleaseBlocked
 from . import receipt_runtime, runtime_identity as runtime, sqlite_runtime
-from .coordinator import read_history, read_json, require_release_lock
+from .coordinator import SERVICES, read_history, read_json, require_release_lock
 from .host import Host, require_runtime_readers, verify_packages
 
 
@@ -36,7 +36,8 @@ def _require(ok, reason):
 
 def verify_management(home, stage):
     original = runtime.management_environment(home, sys)
-    verify_packages(original, stage / "agent/scripts/verify_locked_environment.py", [home / p for p in runtime.LOCKS])
+    verify_packages(original, stage / "agent/scripts/verify_locked_environment.py",
+                    [home / p for p in runtime.LOCKS], home=home)
     return original
 
 
@@ -96,14 +97,11 @@ def _approved_artifacts(home, stage, locks, digest):
     runtime.validate_manifest(manifest, locks, digest)
     base = Path(manifest["python"])
     _require(sqlite_runtime.trusted_base(base) == manifest["build"]["executable_sha256"], "runtime_base_mismatch")
-    required = {}
-    for path in runtime.LOCKS:
-        for key, (_, version) in read_lock(stage / path).items():
-            _require(required.setdefault(key, version) == version, "runtime_lock_conflict")
+    required = lock_versions(_lock_bytes(home, dict.fromkeys(SERVICES, stage), locks))["combined"]
     pinned = []
     for filename, expected in manifest["wheels"].items():
         parts = filename.split("-")
-        _require(len(parts) in (5, 6) and required.pop(re.sub(r"[-_.]+", "-", parts[0]).lower(), None) == parts[1],
+        _require(len(parts) in (5, 6) and required.pop(canonical_name(parts[0]), None) == parts[1],
                  "runtime_wheel_unpinned")
         wheel = folder / filename
         try:
@@ -220,7 +218,8 @@ def prepare_runtime(stage, *, sha, scope, operation, home=runtime.HOME, isolatio
     # executable/ABI and SQLite origin have been authenticated.
     runtime.check_sqlite(venv, locks, home=home, new_identity=identity,
                          allow_missing=not same_locks, approved=manifest)
-    verify_packages(venv, stage / "agent/scripts/verify_locked_environment.py", [stage / p for p in runtime.LOCKS])
+    verify_packages(venv, stage / "agent/scripts/verify_locked_environment.py",
+                    [stage / p for p in runtime.LOCKS], home=home)
     with redirect_stdout(sys.stderr):
         status = receipt_runtime.main(stage, venv, identity, read_only=same_locks, home=home, approved=manifest)
     _require(status == 0, "runtime_isolation_failed")

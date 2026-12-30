@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # 发布到 ECS
@@ -180,6 +180,8 @@ Console `static/` 下已纳入 Git 的面单 PNG 属于明确静态资产例外�
 ## 发布范围
 
 [同锁多构建与重建](slots/README.md#同锁多构建与重建)沿用原站管理解释器及历史 v1 目录。默认策略只读复用。切换 v2 之前需单独核准离线制品并完成启动器与两代控制器过渡。策略变化即使没有业务源码或锁的变化也必须发布 shared。维护入口只处理原 v1 目录，不能用它构建、修补或换绑双槽 v2。
+
+维护脚本通过 `verify_locked_environment.py --check-pair agent/requirements.lock console/requirements.lock --python-version 3.10` 一次验收同一环境中的两份锁，保留版本、延迟导入和 `pip check` 门禁。两端独立环境的 CI 仍分别执行原单锁命令。双槽及历史版本处理见[双锁与环境验收](slots/README.md#双锁与环境验收)。
 
 出现 `slot_independent=unverified` 且交易已完成时，记录新版本和登记摘要，按 `completed-independent-warning` 单独核对回单站及渠道。若同时有内存告警，计时结果优先标为 `completed-memory-warning`，两项证据均保留。禁止重复发布或自动回退。
 

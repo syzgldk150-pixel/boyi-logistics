@@ -2,7 +2,7 @@
 module: deployment
 type: operations
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # 飞书、微信接收器独立目录
@@ -30,7 +30,7 @@ python=/home/boyce/agent/.venv/bin/python
 "$python" -I -B "$tool" verify  --kind "$kind" --sha "$sha" --source-digest "$digest"
 ```
 
-`prepare` 非阻塞获取现有发布锁，从指定的 `/home/boyce/releases/<sha>` 核验并复制白名单成员，核对依赖锁联合摘要、原 release 指定的环境和环境标记。新包和已有包均按各自的两锁和环境先做 [SQLite 只读检查](README.md#sqlite-验收范围)。再用绑定的解释器隔离执行管理套件的校验器，按两份锁逐项检查已安装版本。两个锁中的同名包须同版，缺包、错版、重复安装或锁格式不合法均阻断。随后仍须通过 `pip check` 和接收器隔离导入。导入时复核 SQLite 的实际来源和库版本，禁止打开数据库。全部通过后才原子创建 `/home/boyce/gateways/<kind>/<sha>/`。已有同名目录只验证，不覆盖。任一异常均不改线上 unit，不补齐扩展，不启动服务。
+`prepare` 非阻塞获取现有发布锁，从指定的 `/home/boyce/releases/<sha>` 核验并复制白名单成员，核对依赖锁联合摘要、原 release 指定的环境和环境标记。新包和已有包均按各自的两锁和环境先做 [SQLite 只读检查](README.md#sqlite-验收范围)。再用绑定的解释器隔离执行管理套件的校验器，按两份锁逐项检查已安装版本。`--check-pins-stdin` 只按[双锁合并规则](README.md#双锁与环境验收)核对精确版本，不导入业务包，完整依赖和 SDK 由接收器另行验证。两个锁中的同名包须同版，缺包、错版、重复安装或锁格式不合法均阻断。随后仍须通过 `pip check` 和接收器隔离导入。导入时复核 SQLite 的实际来源和库版本，禁止打开数据库。全部通过后才原子创建 `/home/boyce/gateways/<kind>/<sha>/`。已有同名目录只验证，不覆盖。任一异常均不改线上 unit，不补齐扩展，不启动服务。
 
 带来源摘要的 `verify` 执行相同的只读检查。核对输出的 `locks_checked=true`、`locks_archived=true`、`sqlite_checked=true`、`import_checked=true`、`services_changed=0`、版本、环境目录名和 unit 摘要。`locks_archived` 单独表示两份原始锁已有可核实的独立副本。省略摘要时三个 `*_checked` 均为 `false`，只核验包、环境元数据和已有副本，不启动子进程。引用清点也只做静态核验。管理探针和校验器不进入接收器包。
 

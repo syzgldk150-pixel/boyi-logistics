@@ -473,12 +473,10 @@ verified_dependency_marker() {
 }
 
 verify_dependency_locks() {
-  local python="$1" verifier="$2" lock
-  shift 2
-  for lock in "$@"; do
-    PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
-      "$python" -I -B "$verifier" "$lock" --python-version 3.10 >/dev/null 2>&1 || return 1
-  done
+  [[ "$#" == 4 ]] || return 1
+  local python="$1" verifier="$2" agent_lock="$3" console_lock="$4"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+    "$python" -I -B "$verifier" --check-pair "$agent_lock" "$console_lock" --python-version 3.10 >/dev/null 2>&1
 }
 
 # Only this invocation's exclusive mkdir can authorize a new marker. A failed

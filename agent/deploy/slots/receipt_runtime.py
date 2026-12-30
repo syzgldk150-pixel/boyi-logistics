@@ -9,6 +9,7 @@ import tempfile
 
 from scripts.verify_locked_environment import read_lock
 from shared.release_slot import ReleaseBlocked
+from .host import verify_packages
 from .runtime_identity import (
     HOME, LOCKS, _directory, _file, check_sqlite, environment, lock_digests, original_environment, require_new_environment,
 )
@@ -40,13 +41,7 @@ def verify_isolation(stage: Path, candidate: Path, *, home: Path = HOME, new_ide
         raise ValueError("candidate_environment_mismatch")
 
     verifier = stage / "agent/scripts/verify_locked_environment.py"
-    for name in LOCKS:
-        subprocess.run(
-            [previous / "bin/python", "-I", "-B", verifier, home / name, "--python-version", "3.10"],
-            check=True, timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
-                 "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"},
-        )
+    verify_packages(previous, verifier, [home / name for name in LOCKS], home=home)
 
     return previous
 

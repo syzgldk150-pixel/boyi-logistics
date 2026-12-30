@@ -15,6 +15,7 @@ import threading
 import time
 
 from deploy.v4.transport import clock as clock_bound
+from scripts.verify_locked_environment import read_pair
 from shared.release_slot import ReleaseBlocked, private_directory, slot_request
 from .coordinator import SERVICES, atomic_json, manifest, read_json
 from . import runtime_identity as runtime
@@ -240,12 +241,21 @@ def require_runtime_readers(home, trees, *, shared):
         raise ReleaseBlocked("runtime_requires_shared")
 
 
-def verify_packages(venv, verifier, locks):
-    """Run each exact lock and pip check in the selected interpreter without inherited settings."""
-    for lock in locks:
-        run(venv / "bin/python", "-IB", verifier, lock, "--python-version", "3.10",
-            timeout=60, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
+def verify_packages(venv, verifier, locks, *, home=HOME):
+    """Pass one exact union to the release's own verifier, including historical single-lock CLIs."""
+    try:
+        versions = read_pair(locks, read_file=lambda path: runtime._file(path, home=home))
+        pins = "".join(f"{name}=={version}\n" for name, version in versions.items())
+        # Linux /dev/stdin preserves the original CLI without writing a lock or retrying on error.
+        result = sp.run([venv / "bin/python", "-IB", verifier, "/dev/stdin", "--python-version", "3.10"],
+                        input=pins.encode(), cwd="/", timeout=60, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL,
+                        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
                              "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"})
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError) as exc:
+        reason = "runtime_lock_conflict" if str(exc) == "runtime_lock_conflict" else "host_operation_failed"
+        raise ReleaseBlocked(reason) from None
+    if result.stdout != b"locked_environment=ok python=3.10 lock=stdin\n":
+        raise ReleaseBlocked("host_operation_failed")
 
 
 def code_digest(directory, scope):
@@ -527,7 +537,7 @@ class Host:
     def verify_rollback_environment(self, after):
         verifier = self.code / "agent/scripts/verify_locked_environment.py"
         verify_packages(self.python.parent.parent, verifier,
-                        [RELEASES / after[name].sha / name / "requirements.lock" for name in SERVICES])
+                        [RELEASES / after[name].sha / name / "requirements.lock" for name in SERVICES], home=HOME)
 
     def _migration(self, *args):
         env = dict(os.environ, MIGRATION_ENV_FILE=str(HOME / "agent/.env"),

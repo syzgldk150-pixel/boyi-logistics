@@ -279,8 +279,8 @@ def test_check_and_rollback_prove_the_exact_two_release_locks_before_migration(
     monkeypatch.setattr(host, "verify_tree", verify)
     monkeypatch.setattr(cli, "slot_request", lambda _: dict(state="active", waiting=0, blockers={}, evidence={}))
     monkeypatch.setattr(cli, "memory_mib", lambda: 4096)
-    verifier = Mock(return_value="ok")
-    monkeypatch.setattr(host, "run", verifier)
+    verifier = Mock()
+    monkeypatch.setattr(host, "verify_packages", verifier)
     platform = host.Host(None, None, None)
     platform._migration = Mock(return_value="migration_check=ok pending=0")
     platform.verify_live = Mock()
@@ -302,9 +302,10 @@ def test_check_and_rollback_prove_the_exact_two_release_locks_before_migration(
             assert "role=current unchecked=candidate,rollback,gateways" in capsys.readouterr().out
             verifier.assert_not_called()
         else:
-            assert [call.args[3] for call in verifier.call_args_list] == [
-                trees[0] / "agent/requirements.lock", trees[1] / "console/requirements.lock"
-            ]
+            verifier.assert_called_once_with(
+                root, trees[0] / "agent/scripts/verify_locked_environment.py",
+                [trees[0] / "agent/requirements.lock", trees[1] / "console/requirements.lock"], home=tmp_path,
+            )
     else:
         with pytest.raises(ReleaseBlocked, match="sqlite_|incompatible_shared_runtime"):
             gate()

@@ -54,11 +54,13 @@ def deployment(tmp_path):
     verifier.write_text(
         "import sys\nfrom pathlib import Path\n"
         "assert sys.flags.isolated and sys.dont_write_bytecode\n"
-        "assert sys.argv[2:] == ['--python-version', '3.10']\n"
-        "lock = Path(sys.argv[1])\n"
-        "assert lock.parent.parent == Path(__file__).parents[3]\n"
-        "assert not (lock.parent / 'broken').exists()\n"
-        "(lock.parent / 'verified').touch()\n"
+        "assert sys.argv[1:] == ['/dev/stdin', '--python-version', '3.10']\n"
+        "home = Path(__file__).parents[3]\n"
+        "assert Path(sys.argv[1]).read_bytes() == b'one==1\\ntwo==2\\nweb==1\\n'\n"
+        "for name in ('agent', 'console'):\n"
+        "    assert not (home / name / 'broken').exists()\n"
+        "    (home / name / 'verified').touch(exist_ok=False)\n"
+        "print('locked_environment=ok python=3.10 lock=stdin')\n"
     )
     return stage, original, new
 
@@ -105,7 +107,8 @@ def test_rejects_unproven_runtime_or_link(tmp_path, deployment, change):
         (tmp_path / change.split("_")[0] / "broken").touch()
     else:
         (stage / "console/requirements.lock").write_text("web==2\n")
-    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+    expected = ReleaseBlocked if change.endswith("_verification") else ValueError
+    with pytest.raises(expected):
         runtime.verify_isolation(stage, new, home=tmp_path)
 
 
