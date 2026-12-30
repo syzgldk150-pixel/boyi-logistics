@@ -11,6 +11,7 @@ import re
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+from agent.tms_runtime import best_list_pages as lists
 from agent.tms_runtime.best_analysis import Analysis, TEMPLATES
 from agent.tms_runtime.report_browser import report_session, timeout_ms
 from agent.tms_runtime.report_table import Report, require, table
@@ -178,6 +179,9 @@ BOARDS = (
     Board("投诉查询", "考核与异常/投诉(新)/投诉查询", basis="问题创建日期", max_days=7,
           path="/examineAndException/complaints/crmQuery", host=_CRM, system="CRM"),
     *(Board(**template, host=_MAIN, system="BI") for template in TEMPLATES),
+    *(Board(s.name, s.menu, path=s.path, basis=s.basis, system=s.system,
+            host={"V5": _MAIN, "CRM": _CRM, "HONG-QIAO": _HONG}[s.system])
+      for s in lists.LISTINGS.values()),
 )
 
 
@@ -185,6 +189,8 @@ class _Gate:
     def __init__(self, page, reader, spec, query):
         self.page, self.budget, self.spec, self.query = page, reader.budget, spec, query
         self.analysis = Analysis(spec) if spec.system == "BI" else None
+        self.listing = lists.LISTINGS.get(spec.name)
+        self.site = lists.site_context(reader) if self.listing in (lists.DISPATCH, lists.REQUEST) else None
         self.opened = False
         self.signed_in = False
         self.results = []
@@ -209,11 +215,14 @@ class _Gate:
             if allowed:
                 return allowed
         if url.netloc == _MAIN and main:
+            if (self.listing and self.spec.system == "V5" and self.opened and req.method == "POST"
+                    and not url.query and path == self.listing.route and req.resource_type == "xhr"):
+                return "query"
             if document and path == self.spec.path and not url.query:
                 return "document"
             if _asset(req, path) or get and path in (BEST_MENU_PATH, BEST_SITE_PATH):
                 return "application"
-            if (not self.analysis and req.method == "POST" and path == _SESSION
+            if (self.spec.system in ("CRM", "HONG-QIAO") and req.method == "POST" and path == _SESSION
                     and req.resource_type == "xhr" and not url.query
                     and req.post_data_json == {"systemType": self.spec.system} and not self.opened):
                 self.opened = True
@@ -228,12 +237,18 @@ class _Gate:
                 return "document"
             if get and path == "/api/v1/user/proxy/login" and req.resource_type == "fetch" and not self.signed_in:
                 return "sign-in"
-            if (self.signed_in and path == _ISSUES and not url.query and req.method == "POST"
+            expected = self.listing.route if self.listing else _ISSUES
+            if (self.signed_in and path == expected and not url.query and req.method == "POST"
                     and req.resource_type == "fetch"):
                 return "query"
         if self.spec.host == _HONG:
-            if document and path == "/summary_v5.html":
+            if document and path == ("/errorAppeal_v5.html" if self.listing else "/summary_v5.html"):
                 return "document"
+            if self.listing:
+                if (req.method == "POST" and path == self.listing.route and not url.query
+                        and req.resource_type == "xhr"):
+                    return "query"
+                return ""
             if (req.method == "POST" and path == _QUALITY and not url.query and req.post_data_json == {}
                     and req.resource_type in ("xhr", "fetch")):
                 return "query"
@@ -247,7 +262,11 @@ class _Gate:
                 return
             # Do not allow the networking layer to follow an uninspected redirect.
             options = {}
-            if kind == "query" and self.spec.host == _CRM:
+            if kind == "query" and self.listing:
+                require(not self.results, code="PLATFORM_PAGE_CHANGED")
+                options["post_data"] = lists.payload(
+                    self.listing, self.site, route.request.post_data_json, self.query)
+            elif kind == "query" and self.spec.host == _CRM:
                 options["post_data"] = _complaint_request(route.request.post_data_json, self.query)
             response = route.fetch(max_redirects=0, max_retries=0, timeout=timeout_ms(self.budget), **options)
             try:
@@ -260,7 +279,7 @@ class _Gate:
                         self.failure = "AUTH_REQUIRED" if response.status in (401, 403) else "PLATFORM_REJECTED"
                     route.abort()
                     return
-                if kind == "embed":
+                if kind == "embed" or kind == "document" and self.spec.system == "V5":
                     self.opened = True
                 if kind == "widget":
                     pair = self.analysis.accept(route.request.frame, response.json())
@@ -283,12 +302,23 @@ class _Gate:
 
     def read(self):
         self.page.goto(BEST_ORIGIN + self.spec.path, wait_until="domcontentloaded", timeout=timeout_ms(self.budget, 16))
+        if self.listing and self.listing.manual:
+            # The declaration screen has two buttons. Only the single exact query action is safe.
+            button = self.page.locator("button:visible").filter(has_text=re.compile(r"^\s*查\s*询\s*$"))
+            button.first.wait_for(state="visible", timeout=timeout_ms(self.budget, 8))
+            require(button.count() == 1 and not self.results and not self.failure, code="PLATFORM_PAGE_CHANGED")
+            button.click(timeout=timeout_ms(self.budget, 4))
         while not self.results and not self.failure:
             self.page.wait_for_timeout(min(125, timeout_ms(self.budget)))
         require(not self.failure, code=self.failure)
         require(len(self.results) == 1 and self.opened, code="PLATFORM_PAGE_CHANGED")
         frame, body = self.results[0]
         require(urlsplit(frame.url).netloc == self.spec.host, code="AUTH_REQUIRED")
+        if self.listing:
+            require(self.spec.host != _CRM or self.signed_in, code="AUTH_REQUIRED")
+            data = lists.render(frame, body, self.query, self.budget, self.listing, self.site, _complaint_block)
+            require(not self.failure and len(self.results) == 1, code="PLATFORM_PAGE_CHANGED")
+            return data
         if self.analysis:
             data = self.analysis.render(frame, body, self.query)
             require(not self.failure and len(self.results) == 1, code="PLATFORM_PAGE_CHANGED")
@@ -320,4 +350,6 @@ def read_board(reader, spec, query):
         result = gate.read()
         _check_browser(context, reader, staff)
     require(reader.identity() == reader.scope and reader.notice_user() == staff, code="AUTH_REQUIRED")
+    if gate.site:
+        require(lists.site_context(reader) == gate.site, code="AUTH_REQUIRED")
     return result

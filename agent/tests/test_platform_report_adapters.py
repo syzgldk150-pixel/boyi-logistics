@@ -70,6 +70,62 @@ def test_ronghui_current_page_and_form_are_closed():
         spec_for(rh, "子单绑定主单查询").prepare({"page": 1})
 
 
+def test_center_windows_preserve_source_ranges_and_zero_without_a_daily_sum(monkeypatch):
+    spec = spec_for(rh, "分拨货量统计（分时）")
+    assert spec.menu == spec_for(rh, "分拨货量统计").menu and spec.max_days == 1
+    html = '<input name="SCAN_DATE" showTime="true">'
+    fields = ("SITE_NAME", "TRANSFER__WEIGHT", "SEND_SETTLEMENT_WEIGHT", "DISP_SETTLEMENT_WEIGHT")
+    cols = [(name, name) for name in fields]
+    reader = SimpleNamespace(site="001", info={"loginSiteCode": "001", "loginSiteName": "本场"},
+                             budget=Budget(51), session=object())
+    form = dict(spec.payload(DATE, reader.info), SITE_FB_CODE="001")
+    site = {"SITE_NAME": "本场", "SITE_CODE": "001"}
+    row = dict(site, TRANSFER__WEIGHT=0, DISP_SETTLEMENT_WEIGHT=None, hidden="internal")
+    empty, hit = {"total": 0, "rows": []}, {"total": 1, "rows": [row]}
+    request = Mock(side_effect=[empty, empty, hit, hit, empty, hit])
+    verify = Mock()
+    monkeypatch.setattr(rh, "resolve_login_site_code", verify)
+    monkeypatch.setattr(rh, "sleep", lambda _: None)
+    monkeypatch.setattr(rh, "_ronghui_rows", request)
+
+    def read(query=DATE, page_html=html, body=form):
+        return rh._volume_windows(reader, {}, page_html, body, query, cols)
+
+    data = read()
+    assert data["total"] == 3 and [r["range_start"] for r in data["rows"]] == ["12:00:00", "14:00:00", "18:00:00"]
+    assert [r["range_end"] for r in data["rows"]] == ["13:59:59", "15:59:59", "23:59:59"]
+    assert all(r["TRANSFER__WEIGHT"] == 0 and r["DISP_SETTLEMENT_WEIGHT"] is None and "hidden" not in r
+               for r in data["rows"])
+    verify.assert_called_once_with(reader.session, explicit_site_code="001")
+    ranges = []
+    for call in request.call_args_list:
+        body = call.args[3]
+        assert body["LOGIN_SITE_CODE"] == body["SITE_FB_CODE"] == "001"
+        assert body["SCAN_DATE"] == body["SEARCH_DATE_RANGE"] and body["pageIndex"] == 0
+        ranges.append(json.loads(body["SCAN_DATE"]))
+    assert ranges == [{"start": f"2026/12/30 {a:02}:00:00", "end": f"2026/12/30 {b:02}:59:59"}
+                      for a, b in ((0, 5), (6, 11), (12, 13), (14, 15), (16, 17), (18, 23))]
+    request.side_effect = [empty] * 6
+    assert read()["status"] == "no_data"
+    for bad in (dict(row, SITE_CODE="002"), dict(row, SITE_NAME="他站"), site):
+        request.side_effect = [hit, {"total": 1, "rows": [bad]}]
+        with pytest.raises(DirectBusinessError):
+            read()
+    for invalid in ({"total": 2, "rows": [row, row]}, {"total": 1, "rows": []}, {"total": False, "rows": []}):
+        request.side_effect = [hit, invalid]
+        with pytest.raises(DirectBusinessError):
+            read()
+    request.side_effect = [hit, TimeoutError()]
+    with pytest.raises(TimeoutError):
+        read()
+    request.reset_mock()
+    for kwargs in ({"query": dict(DATE, page=2)}, {"page_html": "<input>"}, {"body": dict(form, SITE_FB_CODE="002")},
+                   {"query": dict(DATE, date_from="2026-12-29")}):
+        with pytest.raises(DirectBusinessError):
+            read(**kwargs)
+    request.assert_not_called()
+
+
 def test_ronghui_statement_filters_are_the_complete_original_default():
     def field(key):
         return ("""<div id='%s' name='%s' value='甲,乙' valueField='ID' """

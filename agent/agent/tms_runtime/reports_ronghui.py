@@ -72,7 +72,9 @@ _SCANS = (_SCAN, _scan("收件", "FIND_REC_SCAN_RECORD", "收件"), _scan("发�
           _scan("派件", "FIND_DISP_SCAN_RECORD", "派件"), _scan("留仓件", "FIND_OTHER_SCAN_RECORD", "留仓"),
           _scan("自提件", "FIND_OTHER_SCAN_RECORD", "自提"), _scan("装车", "FIND_SEND_SCAN_RECORD", "装车"),
           _scan("卸车", "FIND_COME_SCAN_RECORD", "卸车"))
-REPORTS = (*_FORMS, _INCOMING, *_SCANS[1:], *tracking.RONGHUI)
+_VOLUME = unique(item for item in _FORMS if item.call == "FIND_CENTER_CARGO_VOLUME_SUM2")
+_VOLUME_WINDOWS = replace(_VOLUME, name="分拨货量统计（分时）", basis="扫描日期（六个时段，空时段不列出，不合计）")
+REPORTS = (*_FORMS, _INCOMING, *_SCANS[1:], _VOLUME_WINDOWS, *tracking.RONGHUI)
 
 
 def _page(url):
@@ -241,6 +243,8 @@ class Reader:
         try:
             if spec.call == "FIND_CENTER_CARGO_VOLUME_SUM2":
                 form["SITE_FB_CODE"] = _current_center(self, page, html)
+                if spec == _VOLUME_WINDOWS:
+                    return _volume_windows(self, page, html, form, query, cols)
             if spec in _SCANS and spec.call in ("FIND_COME_SCAN_RECORD", "FIND_SEND_SCAN_RECORD"):
                 result = _scan_rows(self, spec, query, page, form)
             elif spec.local_number and "waybill_no" in query:
@@ -257,9 +261,7 @@ class Reader:
             field = "DISPATCH_SITE_CODE" if spec.call == "FIND_BILL_DISP_NEW" else "SITE_CODE"
             require(all(str(row.get(field)) == self.site for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
         if spec.call == "FIND_CENTER_CARGO_VOLUME_SUM2":
-            require(all(row.get("SITE_NAME") == self.info["loginSiteName"] and
-                        ("SITE_CODE" not in row or str(row["SITE_CODE"]) == self.site) for row in rows),
-                    code="ACCOUNT_PLATFORM_MISMATCH")
+            _check_center(self, rows)
         if spec.call == "FIND_SCAN_COME_NO_SEND":
             require(all(row.get("SCAN_SITE") == self.info["loginSiteName"] for row in rows),
                     code="ACCOUNT_PLATFORM_MISMATCH")
@@ -296,6 +298,41 @@ class Reader:
         if spec.call == "FIND_SCAN_DISP_LIST":
             return _dispatch_list(self, query, cols, rows, result["total"])
         return table(query, cols, rows, result["total"])
+
+
+def _check_center(reader, rows):
+    require(all(isinstance(row, dict) and row.get("SITE_NAME") == reader.info["loginSiteName"] and
+                ("SITE_CODE" not in row or str(row["SITE_CODE"]) == reader.site) for row in rows),
+            code="ACCOUNT_PLATFORM_MISMATCH")
+
+
+def _volume_windows(reader, page, html, form, query, cols):
+    """Six explicit source ranges. Never retry a failed daily query or manufacture a daily sum."""
+    require(query["page"] == 1, code="PAGE_OUT_OF_BOUNDS")
+    require(query["date_from"] == query["date_to"] and form["LOGIN_SITE_CODE"] == reader.site
+            and form["SITE_FB_CODE"] == reader.site, code="REPORT_NOT_ALLOWED")
+    require(re.search(r'\bshowtime\s*=\s*["\']true["\']', html, re.I)
+            and {"SITE_NAME", "TRANSFER__WEIGHT", "SEND_SETTLEMENT_WEIGHT", "DISP_SETTLEMENT_WEIGHT"}
+            <= {field for field, _ in cols}, code="PLATFORM_PAGE_CHANGED")
+    day = query["date_from"].replace("-", "/")
+    result = []
+    for start, stop in ((0, 6), (6, 12), (12, 14), (14, 16), (16, 18), (18, 24)):
+        if start:
+            sleep(0.35)
+        first, last = f"{start:02}:00:00", f"{stop-1:02}:59:59"
+        window = json.dumps({"start": f"{day} {first}", "end": f"{day} {last}"}, separators=(",", ":"))
+        request = {**form, **dict.fromkeys(_VOLUME.span, window)}
+        detail = _ronghui_rows(reader.session, page, _VOLUME.call, request, reader.budget.remaining())
+        rows = detail["rows"]
+        require(isinstance(rows, list) and type(detail["total"]) is int and len(rows) == detail["total"] <= 1)
+        _check_center(reader, rows)
+        for row in rows:
+            require(any(row.get(key) not in (None, "") for key in
+                        ("TRANSFER__WEIGHT", "SEND_SETTLEMENT_WEIGHT", "DISP_SETTLEMENT_WEIGHT")))
+            result.append({**row, "range_start": first, "range_end": last})
+    resolve_login_site_code(reader.session, explicit_site_code=reader.site)
+    return table(query, [("range_start", "时段开始（北京）"), ("range_end", "时段结束（北京）"), *cols],
+                 result, len(result))
 
 
 def _current_center(reader, page, html):
