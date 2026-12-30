@@ -8,18 +8,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import re
-from threading import Lock
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from agent.tms_runtime.best_analysis import Analysis, TEMPLATES
-from agent.tms_runtime.browser_capacity import browser_slot, BrowserBusy
-from agent.tms_runtime.direct_business import DirectBusinessError
+from agent.tms_runtime.report_browser import report_session, timeout_ms
 from agent.tms_runtime.report_table import Report, require, table
 from agent.tms_runtime.session_best_adapter import (
     BEST_MENU_PATH, BEST_ORIGIN, BEST_SITE_CALLBACK, BEST_SITE_PATH, best_notice_user,
 )
-from agent.tms_runtime.session_support import _chromium_launch_kwargs
 from shared.platform_reports import ZONE
 
 _MAIN = "v5.800best.com"
@@ -28,7 +25,6 @@ _CRM = "ibtrcrm.800best.com"
 _SESSION = "/ltlv5-war/web/embeddedPage/getTokenBySystemType"
 _QUALITY = "/hong-qiao/appeal/duty/summary"
 _ISSUES = "/api/v1/issue/query"
-_EXCLUSIVE = Lock()
 _TYPES = frozenset("时效 不合格品-子单不规范 操作 差错 电话服务 订单 回单 交接件 录单未发 签收及时率 扫描 投诉 问题件 延误稽查 滞留件 仲裁 其他".split())
 _TITLES = ("类型", "差异总量", "申诉总量", "待确定责任总量", "确定责任总量", "一次待申诉", "二次待申诉", "待仲裁", "审批中", "实时差错汇总")
 _LAYOUT = ("当月数据汇总", "当前可申诉")
@@ -145,7 +141,7 @@ def _complaint_view(frame, body, query, budget):
         return tables.some(t => t.tHead?.rows[0]?.cells.length === 67)
             && tables.filter(t => !t.tHead && t.rows[0]?.cells.length === 67)
                 .reduce((a,t) => a+t.rows.length,0) === n
-    }""", arg=count, timeout=_time(budget, 5))
+    }""", arg=count, timeout=timeout_ms(budget, 5))
     view = frame.evaluate("""indices => {
         const tables = Array.from(document.querySelectorAll('table'))
         const h = tables.filter(t => t.tHead?.rows[0]?.cells.length === 67)
@@ -157,14 +153,10 @@ def _complaint_view(frame, body, query, budget):
     return _complaints(query, total, count, view)
 
 
-def _time(budget, seconds=12):
-    return max(1, int(1000 * budget.remaining(ceiling=seconds)))
-
-
 def _check_browser(context, reader, staff):
     # Verify that the loaded browser state belongs to this exact person, company and site.
     response = context.request.get(BEST_ORIGIN + BEST_SITE_PATH, params={"jsonpCallback": BEST_SITE_CALLBACK},
-                                   max_redirects=0, timeout=_time(reader.budget, 6))
+                                   max_redirects=0, timeout=timeout_ms(reader.budget, 6))
     try:
         require(response.status == 200, code="AUTH_REQUIRED")
         view = SimpleNamespace(status_code=response.status, text=response.text(), json=response.json)
@@ -257,7 +249,7 @@ class _Gate:
             options = {}
             if kind == "query" and self.spec.host == _CRM:
                 options["post_data"] = _complaint_request(route.request.post_data_json, self.query)
-            response = route.fetch(max_redirects=0, max_retries=0, timeout=_time(self.budget), **options)
+            response = route.fetch(max_redirects=0, max_retries=0, timeout=timeout_ms(self.budget), **options)
             try:
                 if kind == "open-view":
                     self.analysis.redirect(route.request, response)
@@ -290,9 +282,9 @@ class _Gate:
                 pass
 
     def read(self):
-        self.page.goto(BEST_ORIGIN + self.spec.path, wait_until="domcontentloaded", timeout=_time(self.budget, 16))
+        self.page.goto(BEST_ORIGIN + self.spec.path, wait_until="domcontentloaded", timeout=timeout_ms(self.budget, 16))
         while not self.results and not self.failure:
-            self.page.wait_for_timeout(min(125, _time(self.budget)))
+            self.page.wait_for_timeout(min(125, timeout_ms(self.budget)))
         require(not self.failure, code=self.failure)
         require(len(self.results) == 1 and self.opened, code="PLATFORM_PAGE_CHANGED")
         frame, body = self.results[0]
@@ -307,7 +299,7 @@ class _Gate:
             return data
         if self.spec.host == _HONG:
             frame.locator("table tbody tr").nth(len(_TYPES) - 1).wait_for(
-                state="attached", timeout=_time(self.budget, 5))
+                state="attached", timeout=timeout_ms(self.budget, 5))
             view = frame.evaluate("""() => {
                 const text = cell => cell.innerText.trim()
                 return [Array.from(document.querySelectorAll('thead th'), text),
@@ -318,48 +310,14 @@ class _Gate:
         require(False, code="REPORT_NOT_ALLOWED")
 
 
-def _local_socket(_socket):
-    """Intentionally never connect to the remote server."""
-    return None
-
-
-def _run(pw, reader, spec, query, staff):
-    browser = pw.chromium.launch(**_chromium_launch_kwargs(), timeout=_time(reader.budget))
-    try:
-        context = browser.new_context(
-            storage_state=reader.broker.get_storage_state_path(validate=False),
-            timezone_id="Asia/Shanghai", service_workers="block", accept_downloads=False,
-        )
-        # Unconnected Playwright routes terminate locally. Calling sync close inside
-        # this callback can block the dispatcher, including its deadline timer.
-        context.route_web_socket("**/*", _local_socket)
+def read_board(reader, spec, query):
+    require(spec in BOARDS and spec in reader.available(), code="REPORT_NOT_ALLOWED")
+    staff = reader.notice_user()
+    with report_session(reader.broker, reader.budget) as context:
         _check_browser(context, reader, staff)
-        page = context.new_page()
-        gate = _Gate(page, reader, spec, query)
+        gate = _Gate(context.new_page(), reader, spec, query)
         context.route("**/*", gate.handle)
         result = gate.read()
         _check_browser(context, reader, staff)
-        context.close()
-        return result
-    finally:
-        browser.close()
-
-
-def read_board(reader, spec, query):
-    from playwright.sync_api import Error, TimeoutError, sync_playwright
-
-    require(spec in BOARDS and spec in reader.available(), code="REPORT_NOT_ALLOWED")
-    staff = reader.notice_user()
-    if not _EXCLUSIVE.acquire(timeout=reader.budget.remaining(ceiling=4)):
-        raise DirectBusinessError("REPORT_TIMEOUT", "百世原站查询正在使用浏览器，请稍后再查。")
-    try:
-        with browser_slot(timeout=reader.budget.remaining(ceiling=4)), sync_playwright() as pw:
-            result = _run(pw, reader, spec, query, staff)
-    except (TimeoutError, BrowserBusy):
-        raise DirectBusinessError("REPORT_TIMEOUT", "百世内嵌页面超时，无法确认查询结果。") from None
-    except Error:
-        raise DirectBusinessError("PLATFORM_UNREACHABLE", "百世内嵌页面不可用。") from None
-    finally:
-        _EXCLUSIVE.release()
     require(reader.identity() == reader.scope and reader.notice_user() == staff, code="AUTH_REQUIRED")
     return result

@@ -3,6 +3,12 @@
 仅包含指定查询按钮的读请求，原站的导出任务、确认、标记已读等操作不在此表。
 """
 
+ISSUE_DEFAULTS = (
+    ("sex", "1"), ("time", "1"),
+    ("start_time", "00:00:00"), ("end_time", "23:59:59"),
+    ("problem_type", "all"), ("problem_type_classes", "all"), ("prob_status", "all"),
+)
+
 FORMS = (
     dict(
         name="站点管理", menu="基础数据/站点管理", host="kyinms.yunda56.com",
@@ -1674,15 +1680,7 @@ FORMS = (
             ("created_time", "创建时间"),
             ("modified_time", "修改时间"),
         ),
-        constants=(
-            ("sex", "1"),
-            ("time", "1"),
-            ("start_time", "00:00:00"),
-            ("end_time", "23:59:59"),
-            ("problem_type", "all"),
-            ("problem_type_classes", "all"),
-            ("prob_status", "all"),
-        ),
+        constants=ISSUE_DEFAULTS,
         start=(("start_date", ""),), end=(("end_date", ""),), waybill=True,
     ),
     dict(

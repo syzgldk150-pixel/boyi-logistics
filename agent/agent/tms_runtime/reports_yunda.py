@@ -10,6 +10,7 @@ import re
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from agent.tms_runtime import reports_yunda_finance as finance, yunda_number_filter as number_filter
+from agent.tms_runtime import yunda_service_reports as service, yunda_workflow as workflow
 from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
 from agent.tms_runtime.scripts.yunda_original_data import require_yunda_result
 from agent.tms_runtime.scripts.yunda_send_waybills import _complete_page_shape
@@ -34,6 +35,9 @@ _CALLBACKS = {
     "kyinms.yunda56.com": (),
     "kyproblem.yunda56.com": (),
     "kynbsw.yunda56.com": (),
+    service.MESSAGES: (),
+    service.COD: (),
+    workflow.HOST: (),
     finance.HOST: ("/export/login", finance.PUBLIC),
 }
 
@@ -89,7 +93,7 @@ class Form(Report):
         return form
 
 
-REPORTS = tuple(Form(**item) for item in FORMS) + finance.REPORTS
+REPORTS = tuple(Form(**item) for item in FORMS) + finance.REPORTS + service.REPORTS + (workflow.COUNTS,)
 
 
 def _nodes(children, parents=()):
@@ -106,6 +110,8 @@ def _nodes(children, parents=()):
 
 
 def _match(spec, url):
+    if spec == workflow.COUNTS:
+        return workflow.matches(url)
     if isinstance(spec, finance.Finance):
         return spec.matches(url)
     parsed = urlsplit(url)
@@ -368,7 +374,8 @@ def _notice_rows(session, budget, headers, payload, scope):
 
 
 class Reader:
-    def __init__(self, session, budget):
+    def __init__(self, session, budget, broker=None):
+        self.broker = broker
         self.session = session
         self.budget = budget
         self.scope = self.identity()
@@ -399,6 +406,12 @@ class Reader:
     def read(self, spec, query):
         entry = unique(self.pages.get(spec.menu, ()))
         page = _load_page(self.session, self.budget, spec, entry)
+        if spec == workflow.COUNTS:
+            return workflow.read(self, page, query)
+        if isinstance(spec, service.ServiceReport):
+            result = service.read(self.session, self.budget, page, spec, query)
+            require(self.identity() == self.scope, code="AUTH_REQUIRED")
+            return result
         if isinstance(spec, finance.Finance):
             result = finance.read(self.session, self.budget, spec, query, page)
             require(self.identity() == self.scope, code="AUTH_REQUIRED")
@@ -461,5 +474,6 @@ class Reader:
 
 @contextmanager
 def open_reports(profile, budget):
-    with closing(get_session_broker(profile).open_capability_session("yunda_inms", validate=False)) as session:
-        yield Reader(session, budget)
+    broker = get_session_broker(profile)
+    with closing(broker.open_capability_session("yunda_inms", validate=False)) as session:
+        yield Reader(session, budget, broker)

@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.tms_runtime import best_embedded as embedded, reports_best as best
+from agent.tms_runtime import best_embedded as embedded, report_browser, reports_best as best
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.report_table import Budget
 from agent.tms_runtime.session_best_adapter import BEST_ORIGIN
@@ -168,13 +168,13 @@ def test_complaints_require_original_paging_status_and_visible_titles():
 
 def test_websocket_route_never_connects_or_closes_from_inside_dispatcher():
     sock = Mock()
-    assert embedded._local_socket(sock) is None
+    assert report_browser._local_socket(sock) is None
     assert not sock.method_calls
 
 
 def test_expired_browser_wait_cannot_exceed_report_budget():
     with pytest.raises(DirectBusinessError) as error:
-        embedded._time(Budget(0))
+        report_browser.timeout_ms(Budget(0))
     assert error.value.code == "REPORT_TIMEOUT"
 
 

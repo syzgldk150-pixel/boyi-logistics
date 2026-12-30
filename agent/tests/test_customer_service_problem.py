@@ -399,6 +399,25 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
         self.assertEqual("2026-06-19", payload["end_date"])
         self.assertEqual("23:59:59", payload["end_time"])
 
+    def test_published_dates_match_original_issue_page_and_keep_explicit_filter_values(self):
+        from agent.tms_runtime import reports_yunda
+
+        filters = {"date_from": "2026-12-30", "date_to": "2026-12-30", "page": 1, "rows": 20}
+        spec, = (item for item in reports_yunda.REPORTS if item.name == "问题件发布")
+        expected = spec.payload(filters, {})
+        published = customer_service_problem.build_yunda_issue_list_payload(
+            {**filters, "sex": "", "problem_type": "   ", "time": None})
+        self.assertEqual(expected, published)
+        self.assertEqual("1", published["time"])
+        self.assertEqual("1", published["sex"])
+        self.assertTrue(all(published[k] == "all" for k in ("problem_type", "problem_type_classes", "prob_status")))
+        self.assertNotIn("ship_no", published)
+        chosen = customer_service_problem.build_yunda_issue_list_payload(
+            {**filters, "time": "2", "start_time": "05:30:00", "end_time": "09:30:00",
+             "problem_type": 3, "prob_status": 0, "bl_attachment": 0})
+        self.assertEqual({**expected, "time": "2", "start_time": "05:30:00", "end_time": "09:30:00",
+                          "problem_type": "3", "prob_status": "0", "bl_attachment": "0"}, chosen)
+
     def test_build_yunda_issue_payload_uses_original_page_date_window(self):
         with patch.object(
             customer_service_problem,

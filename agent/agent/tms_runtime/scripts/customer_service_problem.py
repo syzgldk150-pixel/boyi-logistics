@@ -20,6 +20,7 @@ from shared.original_page_attachments import (
     problem_image_type, ronghui_descriptor, ronghui_problem_picture,
 )
 from agent.tms_runtime.account_contracts import PRICE_SESSION_PROFILE
+from agent.tms_runtime.yunda_report_catalog import ISSUE_DEFAULTS
 from agent.tms_runtime.scripts.receipts_sync import _resolve_login_site_code_from_user_info
 from agent.tms_runtime.scripts.ronghui_problem_upload import verify_registered_problem_item
 
@@ -1218,21 +1219,19 @@ def build_yunda_issue_list_payload(filters: dict[str, Any]) -> dict[str, Any]:
             "INVALID_DATE_RANGE",
             "韵达发布问题件查询必须同时提供开始和结束日期。",
         )
-    return {
-        "bl_attachment": _clean_text(filters.get("bl_attachment")),
-        "ship_no": _clean_text(filters.get("ship_no") or filters.get("q") or filters.get("waybill_no")),
-        "end_date": end_date,
-        "end_time": end_time,
-        "page": page,
-        "prob_status": _clean_text(filters.get("prob_status")),
-        "problem_type": _clean_text(filters.get("problem_type")),
-        "problem_type_classes": _clean_text(filters.get("problem_type_classes")),
-        "rows": rows,
-        "sex": _clean_text(filters.get("sex")),
-        "start_date": start_date,
-        "start_time": start_time,
-        "time": _clean_text(filters.get("time")),
-    }
+    # 空字符串会被原页当作实际筛选条件，造成“已发布”列表漏单。
+    # 日期列表和统一报表共用原页初始化值，精确单号走 _yunda_matching_problems。
+    payload = dict(ISSUE_DEFAULTS)
+    for key in (*payload, "bl_attachment"):
+        value = filters.get(key)
+        if value is not None and str(value).strip():
+            payload[key] = str(value).strip()
+    payload.update(start_date=start_date, start_time=start_time, end_date=end_date, end_time=end_time,
+                   page=page, rows=rows)
+    number = _first_text(filters, "ship_no", "q", "waybill_no")
+    if number:
+        payload["shipNo[]"] = number
+    return payload
 
 
 def _yunda_headers(referer: str = "") -> dict[str, str]:
