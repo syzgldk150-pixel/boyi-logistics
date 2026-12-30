@@ -8,10 +8,9 @@ from html.parser import HTMLParser
 import json
 import re
 from time import sleep
-from urllib.parse import parse_qs, urljoin, urlsplit
 
-from agent.tms_runtime.platform_prepay_bills import PlatformBillError, _ronghui_rows, ronghui_columns
-from agent.tms_runtime.platform_waybill_print import RONGHUI_MENU_URL, RONGHUI_ORIGIN, _read_user_info, _walk_menu
+from agent.tms_runtime.platform_prepay_bills import PlatformBillError, _ronghui_rows, ronghui_columns, ronghui_widget
+from agent.tms_runtime.platform_waybill_print import RONGHUI_MENU_URL, _read_user_info, _walk_menu
 from agent.tms_runtime import tracking_reports as tracking
 from agent.tms_runtime.report_table import Report, SNAPSHOT_SIZE, require, snapshot_table, table, unique
 from agent.tms_runtime.ronghui_report_catalog import FORMS
@@ -75,16 +74,6 @@ _SCANS = (_SCAN, _scan("收件", "FIND_REC_SCAN_RECORD", "收件"), _scan("发�
 _VOLUME = unique(item for item in _FORMS if item.call == "FIND_CENTER_CARGO_VOLUME_SUM2")
 _VOLUME_WINDOWS = replace(_VOLUME, name="分拨货量统计（分时）", basis="扫描日期（六个时段，空时段不列出，不合计）")
 REPORTS = (*_FORMS, _INCOMING, *_SCANS[1:], _VOLUME_WINDOWS, *tracking.RONGHUI)
-
-
-def _page(url):
-    parsed = urlsplit(url)
-    params = parse_qs(parsed.query, keep_blank_values=True)
-    if (parsed.scheme != "https" or parsed.netloc != urlsplit(RONGHUI_ORIGIN).netloc
-            or parsed.path != "/widget/home" or parsed.fragment
-            or any(len(params.get(key, [])) != 1 or not params[key][0] for key in ("pageId", "authenticationKey"))):
-        return None
-    return {"url": url, "authentication_key": params["authenticationKey"][0], "page_id": params["pageId"][0]}
 
 
 class _SettlementFilters(HTMLParser):
@@ -207,10 +196,7 @@ class Reader:
         require(isinstance(nodes, list) and nodes, code="AUTH_REQUIRED")
         self.pages = {}
         for node, path in _walk_menu(nodes):
-            if (node.get("children") or not node.get("url") or node.get("disabled") or node.get("hidden")
-                    or node.get("enable") is False or node.get("visible") is False):
-                continue
-            page = _page(urljoin(RONGHUI_ORIGIN, node["url"]))
+            page = ronghui_widget(node)
             if page:
                 self.pages.setdefault("/".join(path), []).append(page)
 

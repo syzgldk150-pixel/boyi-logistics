@@ -136,19 +136,62 @@ def test_ronghui_summary_reads_all_pages_and_keeps_decimals_as_text(monkeypatch)
     assert [post[2]["pageIndex"] for post in session.posts] == [0, 1, 0, 0]
 
 
+def _entry(n, d=1):
+    return {"ROW_ID": n, "BALANCE_ORDER": f"T{n:06}", "SITE_NAME": "示例网点", "SITE_NAME_CODE": "10001",
+            "BALANCE_PRE_CONFIRM_MONEY": "9.50", "BALANCE_CUR_MONEY_TEXT": "-0.05", "BALANCE_BACK_CONFIRM_MONEY": "9.45",
+            "BALANCE_DATE": f"2026-01-{d:02} 08:00:00", "FINANCE_DATE": f"2026-01-{d:02}"}
+
+
 def test_ronghui_detail_is_paged_and_platform_rejection_is_reported(monkeypatch):
-    session = _ronghui(monkeypatch, ['{"total": 900, "data": [{"BALANCE_ORDER": 1}]}'])
+    rows = [_entry(n) for n in range(900)]
+    session = _ronghui(monkeypatch, [{"total": 900, "data": rows, "totalInfo": {"OK": "900"}}])
     query = bills.validate_query(_query(action="detail", page="3", page_size="200"))
     result = bills.ronghui_bills("p", query, timeout_sec=5)
     assert (result["page"], result["page_size"], result["total"]) == (3, 200, 900)
+    assert result["rows"] == list(reversed(rows[300:500])) and result["footer"] == {"OK": "900"}
     assert session.posts[0][0].endswith("FIND_BALANCE_QRY_WST_WITH_SITE")
-    assert session.posts[0][2]["SITE_NAME_CODE"] == "10001" and session.posts[0][2]["pageIndex"] == 2
+    assert session.posts[0][2]["SITE_NAME_CODE"] == "10001" and session.posts[0][2]["pageIndex"] == 0
+    assert session.posts[0][2]["pageSize"] == 2000 and len(session.posts) == 1
     _ronghui(monkeypatch, ['{"success": false, "message": "非法的请求\\r\\n"}'])
     with pytest.raises(DirectBusinessError, match="非法的请求"):
         bills.ronghui_bills("p", bills.validate_query(_query()), timeout_sec=5)
     _ronghui(monkeypatch, ['{"rows": []}'])
     with pytest.raises(ValueError):
         bills.ronghui_bills("p", bills.validate_query(_query()), timeout_sec=5)
+
+
+def test_ronghui_detail_ignores_unstable_source_order_and_checks_each_window(monkeypatch):
+    query = bills.validate_query(_query(action="detail", page=1, page_size=20, end="2026-01-02"))
+    rows = [_entry(n, 1 if n < 15 else 2) for n in range(24)]
+    monkeypatch.setattr(bills, "_RH_GRID_SIZE", 20)
+    monkeypatch.setattr(bills.time, "sleep", lambda _: None)
+    head = {"total": 24, "data": rows[:20], "totalInfo": {"all": 24}}
+    pages = [head, {"total": 15, "data": rows[:15]}, {"total": 9, "data": rows[15:]}]
+    changed = [{**part, "data": part["data"][::-1]} for part in pages]
+    session = _ronghui(monkeypatch, pages + changed)
+    first = bills.ronghui_bills("p", query, timeout_sec=5)
+    second = bills.ronghui_bills("p", {**query, "page": 2}, timeout_sec=5)
+    assert first["rows"] + second["rows"] == rows[::-1]
+    assert first["footer"] == second["footer"] == {"all": 24}
+    left, right = (item[2] for item in session.posts[1:3])
+    assert left["DATE"] == left["BALANCE_DATE"] and right["DATE"] == right["BALANCE_DATE"]
+    assert json.loads(left["DATE"])["end"] == "2026-01-01 23:59:59"
+    assert json.loads(right["DATE"])["start"] == "2026-01-02 00:00:00"
+    for parts in ([{**head, "total": 26}, *pages[1:]], [{**head, "data": rows[:3]}],
+                  [head, head], [head, pages[1], {"total": 9, "data": [rows[0], *rows[16:]]}]):
+        _ronghui(monkeypatch, parts)
+        with pytest.raises((DirectBusinessError, ValueError)):
+            bills.ronghui_bills("p", query, timeout_sec=5)
+
+
+@pytest.mark.parametrize("change", [{"BALANCE_ORDER": "T000001"}, {"ROW_ID": 1}, {"BALANCE_CUR_MONEY_TEXT": "0.05"},
+                                    {"BALANCE_DATE": "2025-11-30"}, {"SITE_NAME_CODE": "10002"}, {"SITE_NAME": "其他站"},
+                                    {"BALANCE_BACK_CONFIRM_MONEY": None}, {"BALANCE_PRE_CONFIRM_MONEY": ""}])
+def test_ronghui_detail_rejects_missing_mismatched_and_duplicate_entries(monkeypatch, change):
+    query = bills.validate_query(_query(action="detail"))
+    _ronghui(monkeypatch, [{"total": 2, "data": [_entry(1), {**_entry(2), **change}]}])
+    with pytest.raises((DirectBusinessError, ValueError)):
+        bills.ronghui_bills("p", query, timeout_sec=5)
 
 
 def test_yunda_columns_keep_drill_targets():

@@ -40,6 +40,24 @@ def test_keeps_duplicate_menus_and_independent_acceptance_dimensions(tmp_path, m
         audit.write_report(evidence, folder)
 
 
+def test_whole_bill_checks_keep_distinct_scopes_and_reject_partial_evidence(monkeypatch):
+    evidence = sample(monkeypatch)
+    item = dict(evidence["finance"][0], status="verified", pages=2, total=21, groups=4, verified_rows=21,
+                verified=True, summary_only_zero=0, gross_differs=False, prior_total=21, prior_unique=19,
+                prior_at="2026-12-31T00:00:00+08:00")
+    evidence["finance_full"] = [item]
+    html, _ = audit.render(evidence)
+    assert "核对" in html and "分类和净额一致" in html and "仅 19 个不同流水号" in html
+    later = {**item, "status": "failed", "time": "2026-12-31T03:00:00+08:00"}
+    assert "分类和净额一致" not in audit._bill_checks([item, later])
+    assert "核对失败" in audit._bill_checks([later, item])
+    for bad in ({"pages": 1}, {"verified_rows": 20}, {"verified": False}, {"total": True},
+                {"prior_unique": 22}, {"prior_at": later["time"]}, {"summary_only_zero": 1},
+                {"name": "detail-branch-1"}, {"status": "no_data"}):
+        with pytest.raises(ValueError):
+            audit._bill_checks([{**item, **bad}])
+
+
 def test_newer_failure_is_visible_without_prior_counts(monkeypatch):
     evidence = sample(monkeypatch)
     latest = {**evidence["reads"][0], "failed": True, "time": "2026-12-30T18:00:00+00:00"}

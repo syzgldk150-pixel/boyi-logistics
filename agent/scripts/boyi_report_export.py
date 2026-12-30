@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import csv
 import hashlib
 import io
@@ -50,6 +51,20 @@ def _location():
     return ROOT
 
 
+@contextmanager
+def private_csv(*, bills=False):
+    """Publish the complete file only after the caller verifies the last page."""
+    folder = _location()
+    prefix = "prepayment" if bills else "report"
+    target = folder / (prefix + "-" + uuid4().hex + ".csv")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", dir=folder,
+                                     prefix=".pending-", suffix=".tmp") as tmp:
+        yield tmp, target
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, target)
+
+
 async def export(args, query):
     """Write only a complete verified result and re-read page one before committing a multi-page export."""
     base = checked({**args, "action": "query"})
@@ -74,10 +89,7 @@ async def export(args, query):
     pages = 1 if one else (total + size - 1) // size
     if pages > 5000:
         raise ExportError("超过原站分页上限，请缩小查询范围。")
-    folder = _location()
-    target = folder / ("report-" + uuid4().hex + ".csv")
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", dir=folder,
-                                     prefix=".pending-", suffix=".tmp") as tmp:
+    with private_csv() as (tmp, target):
         tmp.write(_encode(first, header=True))
         seen = set()
         count = 0
@@ -99,8 +111,5 @@ async def export(args, query):
             last = await read(1)
             if any(last.get(k) != first.get(k) for k in (*_STABLE, "rows")):
                 raise ExportError("导出期间首页已变化，未生成导出文件。")
-        tmp.flush()
-        os.fsync(tmp.fileno())
-        os.link(tmp.name, target)
     return dict(summary, status="exported", exported=count, pages=pages, page=base["page"] if one else None,
                 path=str(target))

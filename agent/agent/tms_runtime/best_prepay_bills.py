@@ -14,6 +14,7 @@ from agent.tms_runtime.session_best_adapter import (
 )
 from agent.tms_runtime.session_broker import get_session_broker
 from shared.finance.money import to_decimal
+from shared.finance.prepayment_detail import movement
 
 _PATHS = {
     "balance": ("余额查询", "/finance/prepayment/balance", "/ltlv5-war/web/balanceAccount/searchBalanceAccount"),
@@ -141,9 +142,10 @@ def _details(post, site, company, query):
             seen.add(row["id"])
             booked = datetime.strptime(row["calTime"], "%Y-%m-%d %H:%M:%S").date().isoformat()
             _require(query["start"] <= booked <= query["end"])
-            amount = to_decimal(row["money"])
-            _require(to_decimal(row["balanceBefore"]) + amount == to_decimal(row["balanceAfter"]),
-                     "百世流水前后余额与发生金额未能核平，请核对原站。")
+            try:
+                amount = movement("best", row)
+            except ValueError as exc:
+                raise DirectBusinessError("BEST_BILL_UNVERIFIED", "百世流水前后余额与发生金额未能核平，请核对原站。") from exc
             net += amount
             key = (row["priceType"], row["balanceType"])
             _require(all(isinstance(x, str) and x.strip() for x in key))

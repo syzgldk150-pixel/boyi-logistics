@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
 from zoneinfo import ZoneInfo
 
 from agent.tms_runtime.mcp_contracts import BEST_BILL_KEYS, RONGHUI_BILL_KEYS, YUNDA_BILL_KEYS
@@ -43,6 +43,7 @@ from agent.tms_runtime.direct_execution import call_blocking
 from agent.tms_runtime.platform_waybill_print import RONGHUI_MENU_URL, RONGHUI_ORIGIN, _read_user_info, _walk_menu
 from agent.tms_runtime.session_broker import get_session_broker
 from agent.tms_runtime import yunda_branch_reports
+from shared.finance.prepayment_detail import entry_key, movement
 from shared.finance.yunda_source import BILL_ACTION
 from shared.finance.platform_bills import (
     BEST_ACTIONS,
@@ -215,26 +216,39 @@ def validate_query(params: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- Ronghui
 
 
+def ronghui_widget(node):
+    if (node.get("children") or not isinstance(node.get("url"), str) or not node["url"] or node.get("disabled")
+            or node.get("hidden") or node.get("enable") is False or node.get("visible") is False):
+        return None
+    url = urljoin(RONGHUI_ORIGIN, node["url"])
+    parsed = urlsplit(url)
+    params = parse_qs(parsed.query, keep_blank_values=True)
+    if (parsed.scheme != "https" or parsed.netloc != urlsplit(RONGHUI_ORIGIN).netloc
+            or parsed.path != "/widget/home" or parsed.fragment
+            or any(len(params.get(key, [])) != 1 or not params[key][0] for key in ("pageId", "authenticationKey"))):
+        return None
+    return {"url": url, "authentication_key": params["authenticationKey"][0], "page_id": params["pageId"][0]}
+
+
 def _ronghui_page(session: Any, timeout_sec: int) -> dict[str, str]:
-    response = session.get(RONGHUI_MENU_URL, headers={"X-Requested-With": "XMLHttpRequest"}, timeout=timeout_sec)
+    response = session.get(RONGHUI_MENU_URL, headers={"X-Requested-With": "XMLHttpRequest"},
+                           timeout=timeout_sec, allow_redirects=False)
+    if response.status_code != 200:
+        raise PlatformBillError("AUTH_REQUIRED", "融辉菜单未正常打开，请核对账号登录。")
     try:
         nodes = response.json().get("result", {}).get("data")
     except ValueError:
         nodes = None
     if not isinstance(nodes, list):
         raise PlatformBillError("AUTH_REQUIRED", "融辉账号登录已失效，请到“业务账号”重新登录。")
-    urls = {str(node.get("url") or "") for node, path in _walk_menu(nodes)
-            if path[-2:] == RONGHUI_MENU and "/widget/home" in str(node.get("url") or "")}
-    if len(urls) != 1:
+    pages = [page for node, path in _walk_menu(nodes) if path[-2:] == RONGHUI_MENU and (page := ronghui_widget(node))]
+    if len(pages) != 1:
         raise PlatformBillError("PLATFORM_PAGE_UNAVAILABLE", "该融辉账号没有唯一的“预付款管理 / 结算明细查询”菜单。")
-    url = urljoin(RONGHUI_ORIGIN, urls.pop())
-    query = parse_qs(urlparse(url).query)
-    page = {"url": url, "authentication_key": (query.get("authenticationKey") or [""])[0],
-            "page_id": (query.get("pageId") or [""])[0]}
-    page["html"] = session.get(url, timeout=timeout_sec).text
-    if not page["authentication_key"] or not page["page_id"]:
+    page, = pages
+    widget = session.get(page["url"], timeout=timeout_sec, allow_redirects=False)
+    if widget.status_code != 200:
         raise PlatformBillError("PLATFORM_PAGE_UNAVAILABLE", "融辉“结算明细查询”页面未正常打开，请检查账号登录。")
-    return page
+    return {**page, "html": widget.text}
 
 
 _TAG = re.compile(r"<div\b([^>]*)>")
@@ -333,8 +347,72 @@ def ronghui_groups(session: Any, page: dict[str, str], rows: list[Any], form: di
     return groups
 
 
+# MiniUI sorts the rows in the browser. Two adjacent requests for 20 rows can
+# repeat transactions and omit others even if total and the first page are unchanged.
+_RH_GRID_SIZE = 2000
+
+
+def _ronghui_detail(session, page, form, query, site, site_name, timeout_sec):
+    date_type = query["date_type"]
+    deadline = time.monotonic() + timeout_sec
+    call = RONGHUI_GRIDS["detail"][1]
+    entries = {}
+    identities = set()
+
+    def collect(first, last):
+        span = json.dumps({"start": f"{first} 00:00:00", "end": f"{last} 23:59:59"})
+        payload = {**form, "pageIndex": 0, "pageSize": _RH_GRID_SIZE, "DATE": span, date_type: span}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise PlatformBillError("PLATFORM_UNREACHABLE", "融辉整表核对超时，请缩短日期范围。")
+        block = _ronghui_rows(session, page, call, payload, remaining)
+        total, rows = block["total"], block["rows"]
+        if total < 0 or len(rows) != min(total, _RH_GRID_SIZE):
+            raise ValueError("incomplete settlement entries")
+        footer = block["footer"]
+        if total > _RH_GRID_SIZE:
+            start, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+            if start == end:
+                raise PlatformBillError("PLATFORM_DATA_TOO_LARGE", "融辉单日明细超出原站单页上限，无法核对完整流水。")
+            # Disjoint, full calendar days only. Never concatenate unstable source pages.
+            mid = start + dt.timedelta(days=(end - start).days // 2)
+            del block, rows
+            time.sleep(0.4)
+            left, _ = collect(first, mid.isoformat())
+            time.sleep(0.4)
+            right, _ = collect((mid + dt.timedelta(days=1)).isoformat(), last)
+            if left + right != total:
+                raise ValueError("settlement count changed during query")
+        else:
+            for row in rows:
+                if (not isinstance(row, dict) or str(row.get("SITE_NAME_CODE")) != site
+                        or not site_name or row.get("SITE_NAME") != site_name):
+                    raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "融辉明细网点与登录网点不一致。")
+                stamp, number = entry_key("ronghui", row, first, last, date_type=date_type)
+                movement("ronghui", row)
+                row_id = row.get("ROW_ID")
+                if (type(row_id) not in (int, str) or not str(row_id).strip() or str(row_id) in identities
+                        or number in entries):
+                    raise ValueError("invalid or repeated settlement transaction")
+                identities.add(str(row_id))
+                entries[number] = ((stamp, number), row)
+        return total, footer
+
+    total, footer = collect(query["start"], query["end"])
+    page_no, size = query["page"], query["page_size"]
+    offset = (page_no - 1) * size
+    if offset and offset >= total:
+        raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "页码超出本次明细范围，请从第一页重新查询。")
+    ordered = sorted(entries.values(), key=lambda pair: pair[0], reverse=True)
+    return [row for _, row in ordered[offset:offset + size]], total, footer
+
+
 def ronghui_bills(session_profile: str, query: dict[str, Any], *, timeout_sec: int) -> dict[str, Any]:
-    session = get_session_broker(session_profile).open_capability_session("ronghui_home", validate=False)
+    with get_session_broker(session_profile).open_capability_session("ronghui_home", validate=False) as session:
+        return _read_ronghui_bills(session, query, timeout_sec)
+
+
+def _read_ronghui_bills(session, query, timeout_sec):
     page = _ronghui_page(session, timeout_sec)
     info = _read_user_info(session)
     site_code, site_name = str(info.get("loginSiteCode") or ""), str(info.get("loginSiteName") or "")
@@ -373,10 +451,16 @@ def ronghui_bills(session_profile: str, query: dict[str, Any], *, timeout_sec: i
         page_no, size = 1, max(len(rows), 1)
         if action == "summary":
             groups = ronghui_groups(session, page, rows, form, timeout_sec)
+    elif action == "detail":
+        page_no, size = query["page"], query["page_size"]
+        rows, total, footer = _ronghui_detail(session, page, form, query, site_code, site_name, timeout_sec)
     else:
         page_no, size = query["page"], query["page_size"]
         part = _ronghui_rows(session, page, call_id, {**form, "pageIndex": page_no - 1, "pageSize": size}, timeout_sec)
         rows, total, footer = part["rows"], part["total"], part["footer"]
+    current = _read_user_info(session)
+    if str(current.get("loginSiteCode") or "") != site_code or str(current.get("loginSiteName") or "") != site_name:
+        raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "融辉登录网点在查询期间发生变化，请重新核对。")
     result = {"site_code": site_code, "site_name": site_name, "columns": columns, "rows": rows,
               "total": total, "page": page_no, "page_size": size, "footer": footer}
     if action == "summary":
@@ -859,10 +943,9 @@ async def platform_prepay_bills_async(params: dict[str, Any], timeout_sec: int) 
 
         reader = {"ronghui": ronghui_bills, "yunda": yunda_bills, "best": best_bills}[platform]
         result = _platform_call(platform, lambda: reader(profile, query, timeout_sec=read_timeout))
-        if platform == "best" or query["action"] in (YUNDA_WAYBILL_ACTION, BILL_ACTION):
-            current = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
-            if current != profile:
-                raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "查询期间业务账号绑定已变更，请重新核对。")
+        current = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
+        if current != profile:
+            raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "查询期间业务账号绑定已变更，请重新核对。")
         return {"platform": platform, "account_id": query["account_id"], "action": query["action"],
                 "fetched_at": _now(), **result}
 

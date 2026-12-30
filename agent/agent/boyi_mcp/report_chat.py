@@ -84,6 +84,8 @@ def bill_text(report):
             lines.append(f"{label}　无数据")
         elif scope.get("totals"):
             amounts = scope["totals"]
+            if p == "yunda":
+                label += " · 按费用项目抵扣后"
             lines.append(f"{label}　收入 {amounts['income']}　支出 {amounts['expense']}　净额 {amounts['net']}")
         else:
             lines.append(f"{label}　第 {scope['page']} 页，共 {scope['total']} 条")

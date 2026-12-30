@@ -12,6 +12,7 @@ from agent.tms_runtime import (
     reports_best as best, reports_ronghui as rh, reports_yunda as yd, reports_yunda_finance as finance,
 )
 from agent.tms_runtime.direct_business import DirectBusinessError
+from agent.tms_runtime.platform_waybill_print import RONGHUI_ORIGIN
 from agent.tms_runtime.report_table import Budget
 from shared.platform_reports import safe_column, validated_result, ACCOUNTS
 
@@ -55,11 +56,13 @@ def test_only_readable_catalog_entries_with_valid_filters(provider, platform):
 
 
 def test_ronghui_current_page_and_form_are_closed():
-    base = rh.RONGHUI_ORIGIN + "/widget/home?pageId=page&authenticationKey=demo"
-    assert rh._page(base)["page_id"] == "page"
+    base = RONGHUI_ORIGIN + "/widget/home?pageId=page&authenticationKey=demo"
+    assert rh.ronghui_widget({"url": base})["page_id"] == "page"
     for bad in (base + "#x", base + "&pageId=page", base.replace("/widget/home", "/other"),
-                base.replace("https:", "http:"), base.replace(rh.RONGHUI_ORIGIN, "https://example.invalid")):
-        assert rh._page(bad) is None
+                base.replace("https:", "http:"), base.replace(RONGHUI_ORIGIN, "https://example.invalid")):
+        assert rh.ronghui_widget({"url": bad}) is None
+    for flags in ({"visible": False}, {"disabled": True}, {"hidden": True}, {"enable": False}, {"children": [1]}):
+        assert rh.ronghui_widget({"url": base, **flags}) is None
     spec = spec_for(rh, "派件运单查询")
     values = spec.payload(DATE, {"loginSiteCode": "S1"})
     assert values["DISPATCH_SITE_CODE"] == "S1" and values["pageIndex"] == 0

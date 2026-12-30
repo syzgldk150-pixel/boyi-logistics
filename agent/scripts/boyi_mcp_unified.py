@@ -22,7 +22,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from agent.boyi_mcp import batch, prepayment, queries, reports, server, service_read_specs
 from scripts import boyi_mcp_local as local
-from scripts import boyi_problem_review, boyi_report_export as export
+from scripts import boyi_bill_export as bills, boyi_problem_review, boyi_report_export as export
 from shared import platform_reports, problem_registration as problem
 from scripts.boyi_mcp_workstation import private_session
 
@@ -139,6 +139,13 @@ def compose(local_session, local_catalog, connect):
                      "不接收文件路径，不发起平台导出任务，不发送给其他人。"),
         annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                           idempotentHint=False, openWorldHint=True))
+    available[bills.NAME] = types.Tool(
+        name=bills.NAME, inputSchema=bills.input_schema(private[prepayment.NAME].inputSchema),
+        description=("仅在本人明确要求导出预付款明细时，按指定平台和单一账单账号逐页核对后保存本机私有 CSV。"
+                     "日期成对填写，省略取北京今天。韵达不填分部只取一级，指定分部只取该分部。"
+                     "核对不全不生成文件。不接受路径，不发起原站任务，不记账。"),
+        annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                          idempotentHint=False, openWorldHint=True))
     available[STATUS] = _HEALTH
     specs = {name: Draft202012Validator(t.inputSchema) for name, t in available.items()}
     app = Server("boyi-logistics", version="2.0.0", instructions=server.INSTRUCTIONS + (
@@ -163,7 +170,7 @@ def compose(local_session, local_catalog, connect):
             await asyncio.wait_for(attempt(STATUS, {}), 15)
         except Exception:
             return visible
-        return [*visible, *private.values(), available[export.NAME]]
+        return [*visible, *private.values(), available[export.NAME], available[bills.NAME]]
 
     @app.call_tool(validate_input=False)
     async def call_tool(name, arguments):
@@ -187,8 +194,10 @@ def compose(local_session, local_catalog, connect):
             except Exception:
                 return _error("LOCAL_UNAVAILABLE", "本机操作未能核验，请检查本机环境。")
         try:
-            if name == export.NAME:
+            if name in (export.NAME, bills.NAME):
                 try:
+                    if name == bills.NAME:
+                        return _reply(await bills.export(arguments, lambda query: attempt(prepayment.NAME, query)))
                     return _reply(await export.export(arguments, lambda query: attempt(reports.QUERY, query)))
                 except export.ExportError as exc:
                     return _error("EXPORT_INCOMPLETE", str(exc))

@@ -212,6 +212,57 @@ def _finance(items):
     return rows
 
 
+def _bill_checks(items):
+    """Separate the exact full-read run from page-one snapshots or earlier failed pagination."""
+    latest = {}
+    for row in items:
+        account, name, day = _account(row), row["name"], row["date"]
+        _check(re.fullmatch("detail(?:-branch-[1-9][0-9]?)?", name) and
+               datetime.strptime(day, "%Y-%m-%d").strftime("%Y-%m-%d") == day)
+        key = account, name, day
+        if key not in latest or _stamp(row) >= _stamp(latest[key]):
+            latest[key] = row
+    if not latest:
+        return ""
+    checks = []
+    for (account, name, day), row in latest.items():
+        platform, title = ACCOUNTS_BY_ID[account]
+        if "-branch-" in name:
+            _check(platform == "yunda")
+            title = "分部 " + name.split("-")[-1]
+        prior = ""
+        if "prior_total" in row:
+            n, distinct = row["prior_total"], row["prior_unique"]
+            _check(_number(n) and _number(distinct) and n > distinct
+                   and _stamp({"time": row["prior_at"]}) < _stamp(row))
+            prior = f"原分页 {n} 条中仅 {distinct} 个不同流水号"
+        result, count, pages, note = "核对失败", "", "", ""
+        if row["status"] != "failed":
+            count, pages = row["total"], row["pages"]
+            _check(_number(count) and _number(pages) and pages == max(1, (count + 19) // 20)
+                   and row.get("verified") is True)
+            zero = row["summary_only_zero"]
+            _check(_number(zero) and (platform == "ronghui" or zero == 0))
+            if count:
+                _check(row["status"] == "verified" and _number(row["verified_rows"])
+                       and row["verified_rows"] == count and _number(row["groups"]) and row["groups"] > 0
+                       and zero <= row["groups"] and type(row["gross_differs"]) is bool)
+                result = "分类和净额一致"
+                if row["gross_differs"]:
+                    note = "逐笔与分类收支口径不同"
+            else:
+                _check(row["status"] == "no_data" and not row.get("verified_rows"))
+                result = "无数据"
+            if zero:
+                note = f"{zero} 个零金额分类无明细"
+        checks.append([LABELS[platform], title, day, result, count, pages, note, prior, _stamp(row).strftime("%m-%d %H:%M:%S")])
+    head = ("平台", "范围", "日期", "全量核对", "明细条数", "页数", "收支口径", "修复前对照", "核对时间（北京）")
+    return ("<h2>预付款明细逐页核对</h2><p>每个范围独立检查日期、流水重复、前后余额和明细分类净额。"
+            "多页查询结束后复查首页，最后再查原站汇总。无数据只表示本次条件下明细为空。"
+            "韵达按费用项目抵扣后汇总，收支分项可以与逐笔统计不同。一级与分部不能相加。"
+            "此处未保存真实业务 CSV。</p>" + _table(head, checks))
+
+
 def _table(head, records, *, filters=False):
     cells = "".join(f"<th>{escape(k)}</th>" for k in head)
     lines = []
@@ -401,8 +452,9 @@ def render(evidence):
 <h2>按业务账号查看</h2>
 <p>共 {page_count} 条原站菜单记录，其中 {count} 条接入报表查询，{len(notes)} 条另列。同一菜单可有多个页签或扫描类型，所以菜单数与报表数不同。</p>
 {_table(_ACCOUNTS, accounts)}
+{_bill_checks(evidence.get("finance_full", []))}
 <h2>预付款账单专项</h2>
-<p>汇总条数表示原站分类或分组数。明细首页核对总条数及当前页，未逐笔核对全部历史流水。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
+<p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
 {detail}
 {_tracking_checks(evidence)}
 {_date_comparison(evidence)}

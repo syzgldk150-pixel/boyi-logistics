@@ -32,7 +32,10 @@ def test_desktop_launcher_keeps_credentials_out_of_the_command_and_offline_sessi
     assert "StandardInput.BaseStream.Flush()" in script and "StandardOutput.BaseStream.CopyToAsync" in script
 
 
-def test_real_private_scope_desktop_specs_and_revocation():
+def test_real_private_scope_desktop_specs_and_revocation(monkeypatch, tmp_path):
+    from tests.test_boyi_mcp_bill_export import ARGS, ronghui
+
+    monkeypatch.setattr(client.export, "ROOT", tmp_path / "exports")
     assert not (client.REMOTE & (server.WRITES | extended.WRITES))
 
     async def run():
@@ -51,7 +54,11 @@ def test_real_private_scope_desktop_specs_and_revocation():
 
         async with client.unified(connect) as desktop, connected(desktop) as session:
             result = await session.list_tools()
-            assert {t.name for t in result.tools} == client.LOCAL | client.REMOTE | {client.STATUS, client.export.NAME}
+            exposed = client.LOCAL | client.REMOTE | {client.STATUS, client.export.NAME, client.bills.NAME}
+            assert {t.name for t in result.tools} == exposed
+            bill_tool, = (t for t in result.tools if t.name == client.bills.NAME)
+            assert not bill_tool.annotations.readOnlyHint and not bill_tool.annotations.destructiveHint
+            assert bill_tool.inputSchema["required"] == ["platform", "account_id"]
             for t in result.tools:
                 if t.name in client.REMOTE:
                     assert t.annotations.readOnlyHint and not t.annotations.destructiveHint
@@ -72,7 +79,18 @@ def test_real_private_scope_desktop_specs_and_revocation():
             app.state.business.invoke = AsyncMock(side_effect=read)
             result = await session.call_tool(prepayment.NAME, {})
             assert not result.isError and len(result.structuredContent["accounts"]) == 6
+            async def load_detail(op, params, **kw):
+                assert op == prepayment.OPERATION
+                return ronghui(params)
+
+            app.state.business.invoke = AsyncMock(side_effect=load_detail)
+            reply = await session.call_tool(client.bills.NAME, ARGS)
+            assert not reply.isError and reply.structuredContent["exported"] == 21
+            assert Path(reply.structuredContent["path"]).is_file()
+            assert app.state.business.invoke.await_count == 5
             app.state.access = replace(app.state.access, super_admin=False)
+            assert (await session.call_tool(client.bills.NAME, ARGS)).isError
+            assert len(list(client.export.ROOT.iterdir())) == 1
             assert (await session.call_tool(prepayment.NAME, {})).isError
             assert {t.name for t in (await session.list_tools()).tools} == client.LOCAL | {client.STATUS}
     asyncio.run(run())
