@@ -42,6 +42,8 @@ from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.direct_execution import call_blocking
 from agent.tms_runtime.platform_waybill_print import RONGHUI_MENU_URL, RONGHUI_ORIGIN, _read_user_info, _walk_menu
 from agent.tms_runtime.session_broker import get_session_broker
+from agent.tms_runtime import yunda_branch_reports
+from shared.finance.yunda_source import BILL_ACTION
 from shared.finance.platform_bills import (
     DEFAULT_PAGE_SIZE,
     MAX_SPAN_DAYS,
@@ -80,7 +82,7 @@ YUNDA_BRANCH_MENU = "account_amount_fb"
 YUNDA_TRADE_TABS = {"summary": "ac_trade_sum_query", "daily": "ac_trade_sum_day", "detail": "ac_trade_detail_es"}
 YUNDA_WAYBILL_MENU = "trade_bill_es"
 YUNDA_MENU_PARAMS = {YUNDA_TRADE_MENU: {"initSearch": 1}, YUNDA_BRANCH_MENU: {"workType": "branch", "initSearch": 1},
-                     YUNDA_WAYBILL_MENU: {"all": 1}}
+                     YUNDA_WAYBILL_MENU: {"all": 1}, **yunda_branch_reports.MENU_PARAMS}
 YUNDA_WAYBILL_FIELDS = {"shipment_id": "运单号", "serial_no": "交易流水", "trade_time": "交易时间",
                         "trade_type_name": "交易类型", "setlm_exp": "交易金额", "project_parent_name": "一级费用项目",
                         "project_sub_name": "二级费用项目"}
@@ -167,6 +169,11 @@ def validate_query(params: dict[str, Any]) -> dict[str, Any]:
                 raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "统计行的网点或结算类型无效。")
             query.update(center_code=center, site_code=site, balance_type=kind)
         return query
+    if action == BILL_ACTION:
+        try:
+            return yunda_branch_reports.validate(params, query, _dates, _paging)
+        except (TypeError, ValueError) as exc:
+            raise PlatformBillError("INVALID_PLATFORM_BILL_QUERY", "请核对韵达分部报表、账期和运单号。") from exc
     if action == YUNDA_WAYBILL_ACTION:
         numbers = params.get("waybills")
         if (set(params) != {"platform", "account_id", "action", "waybills"} or not isinstance(numbers, list)
@@ -360,11 +367,11 @@ def ronghui_bills(session_profile: str, query: dict[str, Any], *, timeout_sec: i
 
 
 class _Appept:
-    def __init__(self, session: Any, menu_code: str, timeout_sec: int):
+    def __init__(self, session: Any, menu_code: str, timeout_sec: int, application=YUNDA_APP_VALUE):
         self.session, self.menu_code, self.timeout = session, menu_code, timeout_sec
         param = base64.b64encode(json.dumps(YUNDA_MENU_PARAMS[menu_code], separators=(",", ":")).encode()).decode()
         response = session.get(f"{YUNDA_APPEPT}logins?templateCode={menu_code}"
-                               f"&applicationCode=PCTab@SYS:{YUNDA_APP_VALUE}@PARAM:{param}", timeout=timeout_sec)
+                               f"&applicationCode=PCTab@SYS:{application}@PARAM:{param}", timeout=timeout_sec)
         landed = urlparse(response.url)
         if landed.netloc != "ky-appept.yunda56.com" or not landed.path.startswith("/export/public/"):
             raise PlatformBillError("AUTH_REQUIRED", "韵达账号登录已失效，请到“业务账号”重新登录。")
@@ -518,6 +525,11 @@ def _yunda_waybill_bills(session, numbers: list[str], timeout_sec: int) -> dict[
 
 def yunda_bills(session_profile: str, query: dict[str, Any], *, timeout_sec: int) -> dict[str, Any]:
     session = get_session_broker(session_profile).open_capability_session("yunda_inms", validate=False)
+    if query["action"] == BILL_ACTION:
+        with closing(session):
+            menu, _, application = yunda_branch_reports.REPORT[query["report"]]
+            app = _Appept(session, menu, timeout_sec, application)
+            return yunda_branch_reports.read(app, query, interface=_yunda_table, basic=_checked_table)
     if query["action"] == YUNDA_WAYBILL_ACTION:
         with closing(session):
             return _yunda_waybill_bills(session, query["waybills"], timeout_sec)
@@ -810,7 +822,7 @@ async def platform_prepay_bills_async(params: dict[str, Any], timeout_sec: int) 
         profile = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
         reader = ronghui_bills if platform == "ronghui" else yunda_bills
         result = _platform_call(platform, lambda: reader(profile, query, timeout_sec=read_timeout))
-        if query["action"] == YUNDA_WAYBILL_ACTION:
+        if query["action"] in (YUNDA_WAYBILL_ACTION, BILL_ACTION):
             current = _platform_call(platform, lambda: _session_profile(platform, query["account_id"]))
             if current != profile:
                 raise PlatformBillError("ACCOUNT_PLATFORM_MISMATCH", "查询期间韵达账号绑定已变更，请重新核对。")

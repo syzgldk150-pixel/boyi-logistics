@@ -95,6 +95,12 @@
   function selectView(action) {
     const button = $(`[data-bill-view="${action}"]`);
     if (!button) return;
+    if (platform === "yunda") {
+      const statement = action === "statement";
+      els.form.hidden = els.body.hidden = els.exportBtn.hidden = $("[data-bill-note]").hidden = statement;
+      $("[data-yd-filters]").hidden = $("[data-yd-panel]").hidden = !statement;
+      root.dispatchEvent(new CustomEvent("boyi:branch-view", {detail: statement}));
+    }
     $$("[data-bill-view]").forEach((item) => {
       const on = item === button;
       item.setAttribute("aria-selected", String(on));
@@ -848,6 +854,7 @@
     selectView(button.dataset.billView);
     lastColumns = [];
     resetView("选择条件后点“查询”");
+    if (button.dataset.billView === "statement") return;
     if (!dateProblem() || !SHOW_DATES.has(button.dataset.billView)) freshQuery(button.dataset.billView);
   }));
   els.account.addEventListener("change", () => { resetView("选择条件后点“查询”"); if (!dateProblem()) freshQuery(activeView()); });

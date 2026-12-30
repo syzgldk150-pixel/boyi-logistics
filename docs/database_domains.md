@@ -2,7 +2,7 @@
 module: database
 type: architecture
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 运行、运单回单、财务分库
@@ -47,6 +47,8 @@ updated: 2026-12-29
 迁移 `060_platform_waybill_fields.sql` 给融辉、韵达实体表增加 `recorded_cost`、`to_pay_amount`、`sender_address`、`receipt_required`、`receipt_number`，重建运行视图并使旧平台覆盖证明失效。费用只由原页重新采集填入；Boyi 行的新平台专用费用与回单编号在联合视图中为 NULL，Boyi 已有地址和回单标记仍用原列。原始运费、代收货款、到付款和录单成本独立保存，字段来源见[寄件字段与金额](direct_waybill_query.md#寄件字段与金额2026-10-14)。
 
 迁移 131–134 在财务库扩展司机结算。接货、开单分摊及支付流水按账套查询，派件、增值申请和平台核对明细沿用共享业务来源，在制证和付款时核实归属。相关表通过运行库显式视图访问，不在运单实体库或历史到货表回填费用。详见[迁移手册](../agent/docs/database_migrations.md)和[财务账簿](finance_books.md)。
+
+迁移 150 在财务库新增 `finance_yunda_statements`、`finance_yunda_decisions`。两表按账套隔离，人工记录用账套和快照编号复合引用本期核对结果。运行库仅保留对应视图。恢复时须一起核对原快照、补收记录和跨期关联。见[韵达分部对账](finance_books.md#韵达分部对账)。
 
 迁移 148 的 `finance_yunda_routes` 按平台、业务账号及运单号跨账套协调归属，不存金额与联系人。`finance_xinxiang_statements` 与 `finance_xinxiang_postings` 受账套隔离。制证快照记录本次导入单和原结账单，补退费按原单累计取整。费用表 `finance_order_charges.xinxiang_posting_id` 用账套复合键引用制证快照，与普通开单占用互斥。操作见[新湘结账单做账](finance_books.md#新湘结账单做账)。
 

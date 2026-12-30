@@ -4,7 +4,7 @@ type: 模块文档
 tags: [总账, 复式记账, 小企业会计准则, 权责发生制, 账套, 业务数据导入, 连接器, 凭证, 科目余额表, 明细账, Decimal]
 related: [project_overview.md, common/finance_data_baseline.md, database_migrations.md, ../../docs/finance_books.md, ../../docs/finance_connector_contract.md]
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 财务模块（复式记账总账）
@@ -42,7 +42,7 @@ Agent 的经营查询和派件账单共用按事务借还连接的财务仓储�
 
 ## 平台预付款对账单（融辉 / 韵达，2026-11-18）
 
-融辉对账单（`/modules/finance/ronghui-bills`）和韵达对账单（`/modules/finance/yunda-bills`）查询时只读原平台，不自动落库或记账。具备分配权限的人员可核对字段后另行保存平台明细。百世对账单（`/modules/finance/best-bills`）先导入 xlsx。扣款归属和复核见[表格和扣款](../../docs/finance_books.md#表格和扣款)。
+融辉对账单（`/modules/finance/ronghui-bills`）和韵达对账单（`/modules/finance/yunda-bills`）的原预付款查询只读原平台，不自动落库或记账。韵达分部对账另存经校验的账套快照。具备分配权限的人员可核对字段后另行保存平台明细。百世对账单（`/modules/finance/best-bills`）先导入 xlsx。扣款归属和复核见[表格和扣款](../../docs/finance_books.md#表格和扣款)。
 
 - 取数链路：页面“查询” → Console `GET /finance/platform-bills/{ronghui|yunda}`（`console/services/finance_platform_bills.py`，需 `finance:view`）→ Agent 只读业务接口 `platform-prepay-bills`（`agent/agent/tms_runtime/platform_prepay_bills.py`，`business_permission` 为 `finance:view`）→ 用业务账号已保存的登录态直连平台。失败按平台原因显示（未登录、平台拒绝、接口不可达、页面或格式已变化），不回退旧数据。
 - 取数账号与边界只在 `shared/finance/platform_bills.py`：融辉固定三个网点账号（大祥站、大祥S站、自提部），每个账号一份独立账单；韵达用一级网点账号，分部（二级网点）在同一账号下查询。一次最多 31 天，分页 100/200/500。
@@ -50,6 +50,15 @@ Agent 的经营查询和派件账单共用按事务借还连接的财务仓储�
 - 韵达：快运预付款系统 → 交易明细及汇总查询（交易汇总查询 → 按天 → 交易明细，下钻参数按平台列的跳转定义取自所点行）；分部预付款 → 账户余额(二级网点)，点账号进入该分部的交易汇总，再可下钻。下钻参数名只接受已核实的条件字段，未知参数明确停止。
 - 金额与字段原样返回（小数保留平台原文），平台合计行（融辉 totalInfo、韵达收入/支出/收支差）原样显示；页面可导出当前表格 CSV。读取失败时明确报告，不能展示上次结果冒充本次数据。
 - 接口核实记录见 `../tms_docs/prepayment_bills_capture.md`；回归见 `../tests/test_platform_prepay_bills.py` 与 `../../console/tests/test_finance_platform_bills.py`。
+
+## 韵达分部对账
+
+- 入口为原韵达对账单的「分部对账」。操作和公式见[多账套手册](../../docs/finance_books.md#韵达分部对账)。`console/services/finance_workbench.py` 分派 `/finance/yunda-branches`。查看和 `/export` 使用当前账套的查账权，`/pull`、`/progress`、`/review` 使用分配权，写操作还须同源、真实登录和一致的请求编号。任务进度仅向发起人及对应账套和月份开放。
+- `console/services/finance_yunda_branches.py` 通过签名的 `platform-prepay-bills` 调用 `branch_statement`。Agent 的 `tms_runtime/yunda_branch_reports.py` 固定菜单、报表和下级账户类别，按整月分页，每页 200 行。历史运单每批最多 50 票，仅作归属证据。预付款公开查询不接受该内部操作。
+- `shared/finance/yunda_source.py` 按分处理金额，验证页数、行数、余额、同流水的逐票金额、二级单号交易和实际账户。二级分页出现同秒遗漏时重新查询受影响日期，必要时按时间拆页。总数改变或仍未对平则拒绝生成。旧账期、冲回和方向异常的派费单列待核。没有逐票原账时仅核对分部合计。
+- `yunda_reconcile.py` 先查二级对账单的完整运单，缺票再核派件运单费用表。签收和目的网点须编码、全名相同且同属本地一级，并唯一对应有效二级账户。退货造成终签地不符时，可用同运单、同秒、同项目类别、同额且唯一的二级实收确认派费归属。返货服务费单列在实收分部，不参与派费差额。费用按实际扣款月份核对，已扣部分保留实扣分部。无归属的测评单列认领，寄件侧费用排除，无法判定的扣退留待人工核实。
+- `yunda_statement.py` 从快照和已确认记录计算分部及合计，按分部白名单生成独立 Excel。页面与导出绑定同一版本。`yunda_review.py` 经账套仓储保存迁移 150 的快照和人工记录，记录关联原始流水、责任分部、操作人、依据及金额。新证据与人工登记冲突时拒绝覆盖。跨期只在确认后反映本期调整，原补收不可重复抵扣。
+- 验证入口为 `tests/test_yunda_branches.py`、`tests/test_yunda_branches_mysql.py`、`agent/tests/test_yunda_branch_reports.py`、`console/tests/test_finance_yunda_branches.py` 和 `console/tests/test_finance_yunda_branches_browser.py`（均相对仓库根目录）。真实原站证据、生成账单及内部复核材料只留在受限工作目录。
 
 ## 新湘对账
 

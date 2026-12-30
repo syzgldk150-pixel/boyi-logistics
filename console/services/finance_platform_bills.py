@@ -13,6 +13,7 @@ from shared.finance.platform_bills import (
     MAX_SPAN_DAYS,
     PAGE_SIZES,
     PLATFORM_BILL_ACCOUNTS,
+    YUNDA_ACTIONS,
     YUNDA_FILTER_KEYS,
 )
 
@@ -39,6 +40,8 @@ class FinancePlatformBillsServiceMixin:
             value = str((query or {}).get(key, [""])[0] or "").strip()
             if value:
                 params[key] = value
+        if platform == "yunda" and params.get("action") not in YUNDA_ACTIONS:
+            raise ValueError("该读取方式仅限内部对账。")
         raw_filters = str((query or {}).get("filters", [""])[0] or "").strip()
         if raw_filters:
             if platform != "yunda" or len(raw_filters) > _MAX_FILTERS_TEXT:

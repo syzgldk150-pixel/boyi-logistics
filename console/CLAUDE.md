@@ -211,6 +211,7 @@ Console 保留 `ThreadingHTTPServer`；`app.py` 只保留服务组合、HTTP 生
   - 回归：`../tests/test_receipt_share_console_mysql.py`（真实 MySQL）、`tests/test_receipt_shares_browser.py`。
   - 对外客户页（⑩c）是独立进程 `receipt_share_server.py`（`receipt-share.service`，`127.0.0.1:8766`，模板 `templates/share_public.html`）：不导入 Console 代码、不加载 Console/Agent 环境，只读自己的 `public.env`；只有 `/r/{链接码}` 路径，其余 404。边界、部署期配置与上线顺序见 [客户共享说明](../docs/receipt_share.md)。发布脚本不会重启它，改动后需手动重启。
 - 修改财务模块时先核对[公司账套与业务导入](../docs/finance_books.md)，页面权限和账套岗位权限须同时满足。
+  - 「韵达对账单 → 分部对账」用 `services/finance_yunda_branches.py` 和 `static/finance_yunda_branches.js`。读账和分部导出须核验账套，读取原站与登记须有分配权。导出仅含所选分部已核数据，见[操作手册](../docs/finance_books.md#韵达分部对账)。
   - `templates/finance.html`、`static/finance.js`、`static/finance.css`
   - `routes/finance.py`、`services/finance_ledger.py`（总账接口）、`services/monitoring_finance.py`（`_render_finance`）
   - 规则全部在 `../shared/finance/`：Console 只经 `FinanceRepository(self.repository.connect)` 读写，不在页面或服务里写总账 SQL。

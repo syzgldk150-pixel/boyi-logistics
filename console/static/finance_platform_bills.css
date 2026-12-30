@@ -214,3 +214,57 @@
   .pb-collect .finance-dialog-body { padding: 12px; }
   .pb-collect .pb-fields-map { gap: 8px; }
 }
+
+/* 分部对账沿用财务宽表。金额右对齐，窄屏仅表格内部横向滚动。 */
+.yd-panel, .yd-panel [data-yd-work], .yd-panel .pb-table-wrap { min-width: 0; max-width: 100%; }
+.yd-filters .pb-field { min-width: 0; }
+.yd-filters select { max-width: min(320px, 100%); text-overflow: ellipsis; }
+.yd-panel .pb-state { overflow-wrap: anywhere; font-size: var(--fs-body); color: var(--text-secondary); }
+.yd-panel .pb-state[data-error="true"] { color: var(--status-danger); }
+.yd-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 16px; border-block: 1px solid var(--line-default); }
+.yd-tools h2, .yd-review h2 { margin: 0; font-size: var(--fs-section); font-weight: 500; }
+.yd-tools .yd-export { margin-left: auto; }
+.yd-tools .ghost-btn[aria-pressed="true"] { background: var(--bg-subtle); color: var(--text-primary); border-color: var(--line-strong); font-weight: 500; }
+.yd-panel .pb-table-wrap { max-height: 60vh; overflow: auto; }
+.yd-panel .pb-table { white-space: nowrap; }
+.main-content .yd-panel .pb-table :is(th, td) { padding-inline: 12px; }
+.main-content .yd-panel .pb-table thead th { position: sticky; top: 0; z-index: 1; height: 42px; background: var(--bg-surface); }
+.main-content .yd-panel .pb-table :is(th, td).num { text-align: right; font-variant-numeric: tabular-nums; }
+.yd-panel .pb-table .yd-reason { min-width: 200px; max-width: 348px; white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+.yd-panel .pb-table td .pb-link + .pb-link { margin-left: 12px; }
+.yd-panel .pb-link { min-height: 28px; }
+.yd-panel details { padding: 10px 16px; border-top: 1px solid var(--line-default); color: var(--text-secondary); font-size: var(--fs-body); }
+.yd-panel summary { cursor: pointer; width: fit-content; min-height: 26px; display: list-item; line-height: 26px; }
+.yd-panel details p, .yd-review p { margin: 4px 0; line-height: 1.65; overflow-wrap: anywhere; }
+.yd-review { display: grid; gap: 10px; padding: 16px; background: var(--bg-subtle); font-size: var(--fs-body); }
+.yd-review .pb-field, .yd-review input, .yd-review select { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.yd-inputs { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+.yd-inputs .yd-reason-field { grid-column: 1 / -1; }
+.yd-buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.yd-panel .yd-scan { width: 232px; max-width: 100%; min-width: 0; }
+.yd-panel .yd-scan input { min-width: 0; }
+.yd-panel [data-yd-more] { padding: 14px 16px; margin: 0; color: var(--text-secondary); font-size: var(--fs-caption); }
+@media (max-width: 767px) {
+  .yd-panel :is(.ghost-btn,.primary-btn,.pb-link,summary,select,input), .yd-filters :is(button,input,select) { min-height: 44px; min-width: 44px; }
+  .yd-filters .pb-field, .yd-panel .yd-scan { width: 100%; }
+  .yd-filters select, .yd-panel .pb-field select { max-width: 100%; width: 100%; }
+  .yd-tools { padding: 8px 12px; }
+  .yd-tools h2 { flex: 1 0 100%; overflow-wrap: anywhere; }
+  .yd-tools .yd-export { margin-left: 0; }
+  .yd-panel .pb-table-wrap { max-height: min(65vh, 580px); }
+  .yd-panel summary { line-height: 44px; }
+}
+[data-platform-bills][data-platform=yunda] .yd-panel .pb-field { display: grid; align-content: start; gap: 5px; }
+[data-platform-bills][data-platform=yunda] .yd-panel .pb-field :is(select, input) { width: 100%; min-width: 0; }
+[data-platform-bills] .yd-panel .yd-scan { width: min(100%, 334px); }
+.yd-panel .yd-review .yd-reason-field { max-width: 600px; }
+.yd-panel .pb-table tfoot :is(th,td) { height: 44px; padding-inline: 12px; font-weight: 500; background: var(--bg-subtle); }
+@media (max-width: 767px) {
+  .main-content [data-platform-bills][data-platform=yunda] .pb-views__tabs { height: auto; flex-wrap: wrap; gap: 2px 4px; padding-block: 4px; }
+  .main-content [data-platform-bills][data-platform=yunda] .pb-views__tabs button { min-height: 44px; padding-inline: 7px; }
+  [data-platform-bills] .yd-filters > :is(label, button) { grid-column: 1/-1; }
+  [data-platform-bills][data-platform=yunda] .yd-filters .pb-field { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; }
+  [data-platform-bills][data-platform=yunda] .yd-filters .pb-field:first-child select { width: 100%; }
+  [data-platform-bills] .yd-filters :is(.bdp,.bdp-trigger) { min-width: 0; max-width: 100%; width: 100%; }
+  [data-platform-bills] .yd-panel .yd-scan { width: 100%; }
+}

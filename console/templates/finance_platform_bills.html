@@ -4,10 +4,10 @@
 {% block body_class %}finance-page platform-bills-page{% endblock %}
 {% block breadcrumb %}{{ title }}{% endblock %}
 {% block subtitle %}财务模块 · {% if platform == 'ronghui' %}融辉{% else %}韵达{% endif %}平台实时查询{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261226-table"><link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261229-1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/finance.css?v=20261226-table"><link rel="stylesheet" href="/static/finance_platform_bills.css?v=20261230-branch">{% endblock %}
 
 {% block content %}
-{# 实时查询只读，只有确认归集当前已加载明细时才写入所选账套。 #}
+{# 预付款实时查询只读。明细归集和分部核对结果分别保存到所选账套。 #}
 <section class="pb" data-platform-bills data-can-manage="{{ 'true' if can_manage else 'false' }}" data-platform="{{ platform }}"
   data-max-span="{{ max_span_days }}" data-default-page-size="{{ default_page_size }}" data-filter-keys="{{ filter_keys_json }}">
 
@@ -38,6 +38,18 @@
     <p class="pb-filters__error" data-bill-date-error role="alert" hidden></p>
   </form>
 
+  {% if platform == 'yunda' %}
+  <form class="pb-card pb-filters yd-filters" data-yd-filters hidden>
+    <label class="pb-field">账套
+      <select data-yd-book required><option value="">选择账套</option></select>
+    </label>
+    <label class="pb-field">结算月份<input type="month" data-yd-month required></label>
+    <button type="submit" class="ghost-btn" data-yd-load>查看已存账单</button>
+    <button type="button" class="primary-btn pb-filters__go" data-yd-pull hidden>
+      <i data-feather="refresh-cw" aria-hidden="true"></i>读取原站并核对
+    </button>
+  </form>
+  {% endif %}
   <section class="pb-card pb-result" aria-label="对账结果">
     <div class="pb-views">
       <div class="pb-views__tabs" role="tablist" aria-label="账单视图">
@@ -50,11 +62,18 @@
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="daily">交易汇总·按天</button>
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="detail">交易明细</button>
         <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="branches">分部预付款</button>
+        <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bill-view="statement">分部对账</button>
         {% endif %}
       </div>
       <button type="button" class="ghost-btn" data-bill-save hidden>归集已加载明细</button>
       <button type="button" class="ghost-btn pb-views__export" data-bill-export disabled>导出 CSV</button>
     </div>
+    {% if platform == 'yunda' %}
+    <section data-yd-panel class="yd-panel" aria-label="分部对账" hidden>
+      <p class="pb-state" data-yd-status role="status" aria-live="polite"></p>
+      <div data-yd-work></div>
+    </section>
+    {% endif %}
     <nav class="pb-trail" aria-label="下钻路径" data-bill-trail hidden></nav>
     <div class="pb-context" data-bill-context hidden></div>
     <div class="pb-strip" data-bill-strip hidden></div>
@@ -74,4 +93,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261229-2"></script>{% endblock %}
+{% block scripts %}<script src="/static/finance_platform_bills.js?v=20261230-branch"></script>{% if platform == 'yunda' %}<script src="/static/finance_yunda_branches.js?v=20261230-1"></script>{% endif %}{% endblock %}
