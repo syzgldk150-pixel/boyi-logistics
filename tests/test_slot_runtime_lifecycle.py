@@ -1,6 +1,7 @@
 """Offline bridge → additive build → split SHA → rollback, with real locked interpreters."""
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import fcntl
 import os
@@ -47,14 +48,20 @@ assert check(dict.fromkeys(("agent", "console"), code)) == expected
 """
 
 
-def _prepare(stage, sha, *, scope="shared", operation="publish", error=None, interpreter=None):
-    home = host.HOME
+@contextmanager
+def _release_lock():
     with (host.ROOT.parent / "release.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield lock
+
+
+def _prepare(stage, sha, *, scope="shared", operation="publish", error=None, interpreter=None, lock=None):
+    home = host.HOME
+    with _release_lock() if lock is None else nullcontext(lock) as held:
         result = subprocess.run(
             [interpreter or home / "agent/.venv/bin/python", "-B", "-c", _PREPARE, home, stage,
-             str(lock.fileno()), sha, scope, operation],
-            pass_fds=(lock.fileno(),), cwd=stage, timeout=120, capture_output=True, text=True,
+             str(held.fileno()), sha, scope, operation],
+            pass_fds=(held.fileno(),), cwd=stage, timeout=120, capture_output=True, text=True,
             env={"PYTHONPATH": f"{REPO}:{REPO}/agent", "PATH": "/usr/bin:/bin",
                  "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1", "PIP_CONFIG_FILE": os.devnull},
         )
@@ -107,7 +114,7 @@ def _advance(before, sha, names=("agent", "console")):
                    if name in names else t) for name, t in before.items()}
 
 
-def _bootstrap(home, monkeypatch):
+def _bootstrap(home, monkeypatch, *, payload=None):
     for module in (host, provision):
         monkeypatch.setattr(module, "HOME", home)
         monkeypatch.setattr(module, "ROOT", home / ".boyi-deploy/v3")
@@ -115,6 +122,11 @@ def _bootstrap(home, monkeypatch):
     for name in ("agent/agent/tms_runtime", "agent/feishu"):
         (home / name).mkdir(parents=True)
     stage, old, _ = _base(home)
+    for scope, files in (payload or {}).items():
+        for name, data in files.items():
+            path = stage / scope / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
     _kit(stage)
     pins = ""
     for name in ("agent", "console"):

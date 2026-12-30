@@ -3,6 +3,8 @@
 V3_NGINX must point to an executable. Nginx listens only on temporary loopback
 ports. Each small archive carries a real SlotControl and standalone simulated
 HTTP services. The Agent's exclusive lock is a local file lock in this test.
+The bound-runtime cases also use synthetic wheels and the real staged CLI,
+installed runtime checks and retirement logic. No external services are used.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +19,7 @@ import math
 import os
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -25,12 +28,14 @@ import tarfile
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from deploy import release_archive
-from deploy.slots import host, route
-from deploy.slots.coordinator import Coordinator, atomic_json, manifest, read_json
+from deploy.slots import cli, coordinator as control, host, release_references as refs, retirement, route
+from deploy.slots.coordinator import Coordinator, atomic_json, identities, manifest, read_json
 from shared.release_slot import ReleaseBlocked, SlotIdentity, slot_request
 
 pytestmark = pytest.mark.skipif(not os.getenv("V3_NGINX"), reason="set V3_NGINX for isolated release drills")
@@ -55,6 +60,7 @@ def worker():
     target, root, role, port, stable_port = sys.argv[1:]
     identity = SlotIdentity(root=Path(root), role=role, **json.loads(target))
     assert Path("build-id").read_text() == identity.sha
+    assert sys.prefix == json.loads(Path("../release.json").read_bytes())["venv"]
     lock = (identity.root / "writer").open("a")
     owner = False
     started = role == "active"
@@ -142,16 +148,20 @@ def worker():
             gate.close()
 
 
-def stage_package(home, sha):
-    """Build synthetic tar members, then use the production checksum and safe unpacker."""
-    stage = home / ("stage-" + sha)
-    stage.mkdir(mode=0o700)
+def _worker_payload(sha):
     code = inspect.getsource(worker).encode() + b"\nworker()\n"
-    payload = {
+    return {
         "agent": {"worker.py": code, "agent/tms_runtime/__init__.py": b"", "feishu/__init__.py": b"", "build-id": sha.encode()},
         "console": {"worker.py": code, "build-id": sha.encode()},
         "shared": {"__init__.py": b"", "release_slot.py": (REPO / "shared/release_slot.py").read_bytes()},
     }
+
+
+def stage_package(home, sha):
+    """Build synthetic tar members, then use the production checksum and safe unpacker."""
+    stage = home / ("stage-" + sha)
+    stage.mkdir(mode=0o700)
+    payload = _worker_payload(sha)
     for service in ("agent", "console"):
         payload[service]["requirements.lock"] = b"# empty drill environment\n"
     archive = stage / release_archive.ARCHIVE
@@ -191,11 +201,10 @@ def reserve_ports(count):
 class IsolatedHost(host.Host):
     """Use real Host.prepare and digests, with simulated migration and process managers."""
 
-    def __init__(self, home, monkeypatch, pool):
-        a, b, c, d, self.agent, self.console = reserve_ports(6)
-        self.ports = {"agent": {"A": a, "B": b}, "console": {"A": c, "B": d}}
+    @staticmethod
+    def _empty_runtime(home, monkeypatch):
         for name, value in {
-            "HOME": home, "ROOT": home / "control", "RELEASES": home / "releases", "PORTS": self.ports,
+            "HOME": home, "ROOT": home / "control", "RELEASES": home / "releases",
         }.items():
             monkeypatch.setattr(host, name, value)
         host.ROOT.mkdir(mode=0o700)
@@ -208,7 +217,16 @@ class IsolatedHost(host.Host):
         base = Path(sys.executable).resolve(strict=True)
         subprocess.run([base, "-I", "-B", "-m", "venv", "--without-pip", venv], timeout=20, check=True)
         (venv / ".boyi-requirements.sha256").write_text(key + "\n")
+        return venv
+
+    def __init__(self, home, monkeypatch, pool, *, venv=None):
+        a, b, c, d, self.agent, self.console = reserve_ports(6)
+        self.ports = {"agent": {"A": a, "B": b}, "console": {"A": c, "B": d}}
+        monkeypatch.setattr(host, "PORTS", self.ports)
+        if venv is None:
+            venv = self._empty_runtime(home, monkeypatch)
         super().__init__(None, None, venv)
+        self.python = venv / "bin/python"
         self.nginx = Path(os.environ["V3_NGINX"]).resolve(strict=True)
         self.master = None
         self.slots = {}
@@ -238,8 +256,11 @@ class IsolatedHost(host.Host):
         assert (args[2], args[4]) == (("1", "1") if self.emergency else ("60", "45"))
         return "scheduled_write_window=ok checked_schedules=0"
 
+    def is_inactive(self, target):
+        return target.address not in self.slots and not target.address.exists()
+
     def assert_inactive(self, target):
-        assert target.address not in self.slots and not target.address.exists()
+        assert self.is_inactive(target)
 
     def check_pid(self, target, pid):
         process = self.slots[target.address]
@@ -250,7 +271,7 @@ class IsolatedHost(host.Host):
         self.assert_inactive(target)
         tree = host.RELEASES / target.sha
         process = subprocess.Popen(
-            [self.venv / "bin/python", "-B", "worker.py", json.dumps(target.target()),
+            [self.python, "-B", "worker.py", json.dumps(target.target()),
              host.ROOT, target.role, str(self.ports[target.service][target.slot]), str(self.agent)],
             cwd=tree / target.service, env={"PYTHONPATH": str(tree), "DRILL_KEY": self.key},
             stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
@@ -479,3 +500,219 @@ def test_active_request_defers_handover_without_starting_a_candidate(monkeypatch
             platform.verify_live(old)
         finally:
             platform.close()
+
+
+class BoundRuntimeHost(IsolatedHost):
+    """Route real workers using the installed release pairs, including during recovery."""
+
+    verify_rollback_environment = host.Host.verify_rollback_environment
+
+    def check_infrastructure(self):
+        # The drill owns a private proxy and its children, never systemd.
+        self.verify_route(self.coordinator.current())
+
+    def services(self, home, references, bundles):
+        return {self.slots[t.address].pid: host.RELEASES / t.sha / t.service
+                for t in self.coordinator.current().values()}
+
+    def processes(self):
+        # Only inspect the test controller and the two workers we launched.
+        return [Path("/proc") / str(pid) for pid in (os.getpid(), *(p.pid for p in self.slots.values()))]
+
+    def execute(self, operation, *, stage=None, sha=None, scope="shared"):
+        from tests.test_slot_runtime_lifecycle import _prepare, _release_lock
+
+        self.coordinator = Coordinator(host.ROOT, self)
+        self.stage, self.sha = stage, sha
+        with _release_lock() as lock:
+            self.venv = _prepare(stage, sha, scope=scope, lock=lock) if stage else None
+            cli.execute(SimpleNamespace(operation=operation, scope=scope, sha=sha), self.coordinator)
+        record = read_json(self.coordinator.journal)
+        assert record["phase"] == "complete" and record["independent_ok"] is True
+        assert record["old"] == read_json(self.coordinator.previous)
+        assert record["new"] == manifest(self.coordinator.current())
+        assert record["started"] == record["activation_attempts"]
+        assert self.python == host.verified_pair(self.coordinator.current())[0] / "bin/python"
+        for key, future in self.writes:
+            future.result(timeout=6)
+            assert (host.ROOT / ("write-" + key)).is_file()
+        self.verify_live(self.coordinator.current())
+        return record
+
+
+def _runtime_stage(source, sha, *changed):
+    stage = host.ROOT.parent / f"release-{sha[:12]}-20261230000000"
+    shutil.copytree(source, stage, ignore=shutil.ignore_patterns("_infrastructure", "_rollback"))
+    for name in changed:
+        (stage / name / "build-id").write_text(sha)
+    return stage
+
+
+@pytest.fixture
+def bound_runtime(monkeypatch, capsys):
+    """Install v1, publish the first additive v2 pair, then take its build media offline."""
+    from tests.test_slot_runtime_builds import _artifacts
+    from tests.test_slot_runtime_lifecycle import A, B, _bootstrap
+    from tests.test_slot_sqlite_runtime import PYTHONS, _snapshot
+
+    parent = REPO / ".task_tmp/v3"
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="pair-", dir=parent) as temp, ThreadPoolExecutor() as pool, ExitStack() as stack:
+        home = Path(temp)
+        payload = _worker_payload(A)
+        payload["console"]["services/release.py"] = b"STATIC_ARCHIVE_PROTOCOL = 1\n"
+        seed, old, original = _bootstrap(home, monkeypatch, payload=payload)
+        platform = BoundRuntimeHost(home, monkeypatch, pool, venv=old)
+        stack.callback(platform.close)
+        monkeypatch.setattr(cli, "ROOT", host.ROOT)
+        monkeypatch.setattr(refs, "_services", platform.services)
+        monkeypatch.setattr(refs, "_PROC", SimpleNamespace(iterdir=platform.processes))
+        (host.ROOT / "console-grants").mkdir(mode=0o700)
+        links = [home / name / ".venv" for name in ("agent", "console")]
+        link_ids = [(p.lstat().st_ino, p.readlink()) for p in links]
+        first = Coordinator(host.ROOT, platform).current()
+        for target in first.values():
+            platform.start(target)
+        platform.route(first)
+        # A real open descriptor protects A even after it leaves both registries.
+        stack.enter_context((host.RELEASES / A / "release.json").open("rb"))
+        shared = _runtime_stage(seed, B, "agent", "console")
+        (shared / "agent/requirements.lock").write_text("agent==1\nextra==1\n")
+        approved = _artifacts(home, shared, PYTHONS[-1])
+        both = platform.execute("publish", stage=shared, sha=B)
+        assert both["epoch"] == 2 and both["old"] == manifest(first)
+        assert "slot_cleanup=complete releases=0" in capsys.readouterr().out
+        selected = platform.venv
+        assert selected != old
+        sealed = _snapshot(selected)
+        approved.folder.rename(home / "offline")
+        monkeypatch.setattr(platform, "start", Mock(wraps=platform.start))
+        monkeypatch.setattr(platform, "_migration", Mock(wraps=platform._migration))
+        yield platform, shared, both, old, selected
+        assert _snapshot(old) == original and _snapshot(selected) == sealed
+        assert [(p.lstat().st_ino, p.readlink()) for p in links] == link_ids
+
+
+def _lose_first_activation_reply(monkeypatch, after_delivery=None):
+    attempts = []
+
+    def deliver(target, action="status", **kwargs):
+        if action == "activate":
+            attempts.append((target.service, target.epoch))
+        reply = slot_request(target, action, **kwargs)
+        if action == "activate" and len(attempts) == 1:
+            if after_delivery:
+                after_delivery()
+            raise ReleaseBlocked("ack_lost")
+        return reply
+
+    monkeypatch.setattr(control, "slot_request", deliver)
+    return attempts
+
+
+def test_shared_rollback_reconciles_only_the_unsent_console_activation(bound_runtime, monkeypatch, capsys):
+    """Do not infer failure or replay the writer while either binding is unverifiable."""
+    from tests.test_slot_runtime_lifecycle import A, B
+
+    platform, _, both, old, _ = bound_runtime
+    lock = host.RELEASES / B / "agent/requirements.lock"
+    pristine = lock.read_bytes()
+    attempts = _lose_first_activation_reply(monkeypatch, lambda: lock.write_bytes(pristine + b"drift==1\n"))
+    with pytest.raises(ReleaseBlocked, match="^release_digest_mismatch$"):
+        platform.execute("rollback")
+    manager = platform.coordinator
+    pending = read_json(manager.journal)
+    assert pending["phase"] == "activating" and pending["activation_attempts"] == ["agent"]
+    assert pending["started"] == ["agent", "console"] and attempts == [("agent", 3)]
+    assert manifest(manager.current()) == both["new"] and read_json(manager.previous) == both["old"]
+    candidates = identities(host.ROOT, pending["new"])
+    assert slot_request(candidates["agent"])["state"] == "active"
+    assert slot_request(candidates["console"])["state"] == "prepared"
+    assert slot_request(manager.current()["agent"])["state"] == "released"
+    assert "slot_cleanup=" not in capsys.readouterr().out
+    # Restore only the damaged fixture. A fresh controller must re-read both
+    # bindings, confirm the real writer and finish without another migration.
+    lock.write_bytes(pristine)
+    platform._migration.reset_mock()
+    restored = platform.execute("resolve")
+    platform._migration.assert_not_called()
+    assert restored["scope"] == "shared" and restored["epoch"] == 3
+    assert restored["new"] == {key: dict(value, epoch=3) for key, value in both["old"].items()}
+    assert restored["old"] == both["new"] and platform.python == old / "bin/python"
+    assert platform.start.call_count == 2 and attempts == [("agent", 3), ("console", 3)]
+    assert sorted(p.read_text() for p in host.ROOT.glob("write-*")) == [A, B]
+    assert "slot_cleanup=" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("service", "late_reference"), [("agent", False), ("console", True)])
+def test_bound_runtime_split_rollback_and_retirement(bound_runtime, monkeypatch, capsys, service, late_reference):
+    """Exercise same-build reuse, lost ACK, rollback and the next publish's retirement in one history."""
+    from tests.test_slot_runtime_lifecycle import A, B, C
+    from tests.test_slot_sqlite_runtime import _snapshot
+
+    platform, shared, both, old, selected = bound_runtime
+    attempts = _lose_first_activation_reply(monkeypatch)
+    split = platform.execute("publish", stage=_runtime_stage(shared, C, service), sha=C, scope=service)
+    output = capsys.readouterr().out
+    assert "reason=unconfirmed_control_request" in output and "slot_cleanup=" not in output
+    assert split["scope"] == service and split["epoch"] == 3 and platform.venv == selected
+    peer = "console" if service == "agent" else "agent"
+    assert split["new"][service]["sha"] == C and split["new"][peer] == both["new"][peer]
+    assert attempts == [(service, 3)]
+
+    # Only the inactive half of B has drifted. Abort before migration, start or freeze.
+    target_lock = host.RELEASES / B / service / "requirements.lock"
+    pristine = target_lock.read_bytes()
+    target_lock.write_bytes(pristine + b"drift==1\n")
+    previous_writes = list(platform.writes)
+    runtime_files = _snapshot(old.parent)
+    active = platform.coordinator.current()
+    status = [slot_request(t) for t in active.values()]
+    platform._migration.reset_mock()
+    with pytest.raises(ReleaseBlocked, match="^release_digest_mismatch$"):
+        platform.execute("rollback")
+    manager = platform.coordinator
+    aborted = read_json(manager.journal)
+    assert aborted["phase"] == "aborted" and aborted["started"] == aborted["activation_attempts"] == []
+    assert manager.current() == active and read_json(manager.previous) == both["new"]
+    assert [slot_request(t) for t in active.values()] == status
+    assert platform.start.call_count == 1 and attempts == [(service, 3)] and platform.writes == previous_writes
+    platform._migration.assert_not_called()
+    assert target_lock.read_bytes() == pristine + b"drift==1\n" and _snapshot(old.parent) == runtime_files
+    platform.verify_live(active)
+    target_lock.write_bytes(pristine)
+
+    restored = platform.execute("rollback")
+    assert "slot_cleanup=" not in capsys.readouterr().out
+    assert restored["old"] == split["new"] and restored["scope"] == service
+    assert restored["new"][service] == dict(both["new"][service], epoch=4)
+    assert restored["new"][peer] == both["new"][peer]
+    assert (host.RELEASES / C).is_dir()
+
+    # Only a new publish may retire C. A real descriptor acquired between the
+    # two censuses must defer removal without replaying the completed switch.
+    censuses = []
+    with ExitStack() as handles:
+        def collect(path):
+            seen = refs.collect_references(path)
+            if not censuses and late_reference:
+                handles.enter_context((host.RELEASES / C / "release.json").open("rb"))
+            censuses.append(seen)
+            return seen
+
+        monkeypatch.setattr(retirement, "collect_references", collect)
+        next_sha = "d" * 40
+        final = platform.execute("publish", stage=_runtime_stage(shared, next_sha, peer), sha=next_sha, scope=peer)
+    output = capsys.readouterr().out
+    assert final["epoch"] == 5 and final["old"] == restored["new"]
+    assert final["new"][service] == restored["new"][service] and final["new"][peer]["sha"] == next_sha
+    assert len(censuses) == 2 and host.RELEASES / C not in censuses[0]
+    assert all({old, selected, host.RELEASES / A} <= seen for seen in censuses)
+    if late_reference:
+        assert "slot_cleanup=deferred reason=retirement_unverified" in output
+        assert host.RELEASES / C in censuses[1] and (host.RELEASES / C).is_dir()
+    else:
+        assert "slot_cleanup=complete releases=1" in output and not (host.RELEASES / C).exists()
+    assert platform.start.call_count == 3 and attempts == [(service, 3), (service, 4), (peer, 5)]
+    assert sorted(p.read_text() for p in host.ROOT.glob("write-*")) == (
+        [B, B, C] if service == "agent" else [B, next_sha])
