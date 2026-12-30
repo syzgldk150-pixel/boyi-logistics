@@ -15,7 +15,7 @@ import tempfile
 from scripts.verify_locked_environment import dependency_diff, read_lock
 from shared.release_slot import ReleaseBlocked
 from . import receipt_runtime, runtime_identity as runtime, sqlite_runtime
-from .coordinator import identities, read_json, require_release_lock
+from .coordinator import read_history, read_json, require_release_lock
 from .host import Host, verify_packages
 
 
@@ -52,21 +52,8 @@ def verify_controllers(home, stage, operation, scope, requested, candidate_locks
         _require(scope == "shared" and requested is None and not os.path.lexists(control), "runtime_upgrade_required")
         return
     _require(operation == "publish" and scope in ("shared", "agent", "console"), "runtime_operation_invalid")
-    journal = control / "handover.json"
-    record = read_json(journal) if os.path.lexists(journal) else None
-    if record is not None:
-        _require(record["phase"] in ("complete", "aborted"), "handover_unfinished")
-    active = read_json(control / "current.json")
-    current = identities(control, active)
-    path = control / "previous.json"
-    prior = read_json(path) if os.path.lexists(path) else None
-    if record is None:
-        _require(prior is None and all(target.epoch == 1 for target in current.values()), "registry_changed")
-    elif record["phase"] == "complete":
-        _require(prior is not None and record["new"] == active and record["old"] == prior, "registry_changed")
-    else:
-        _require(record["old"] == active, "registry_changed")
-        _require(prior is not None or all(target.epoch == 1 for target in current.values()), "registry_changed")
+    history = read_history(control, unfinished="handover_unfinished")
+    current, previous = history.current, history.previous
     checker = Host(None, None, None)
     active_facts = checker.select_runtime(current)
     checker.verify_rollback_environment(current)
@@ -75,8 +62,7 @@ def verify_controllers(home, stage, operation, scope, requested, candidate_locks
     same = (match[1] if match else None) == requested
     _require(scope == "shared" or same, "runtime_requires_shared")
     trees = [stage, home / "releases" / current["agent"].sha]
-    if prior is not None:
-        previous = identities(control, prior)
+    if previous is not None:
         checker.select_runtime(previous)
         checker.verify_rollback_environment(previous)
         trees.append(home / "releases" / previous["agent"].sha)

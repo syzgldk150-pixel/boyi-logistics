@@ -244,8 +244,13 @@ def test_final_pressure_preserves_committed_registry_and_reports_failed_budget(t
     platform = host.Host(None, None, None)
     manager = Coordinator(tmp_path, platform)
     monkeypatch.setattr(platform, "check_infrastructure", lambda: None)
-    atomic_json(manager.registry, {"simulated": True})
-    monkeypatch.setattr(manager, "run", Mock(return_value={"phase": "complete", "scope": "shared", "handover_ms": 8}))
+    old = {s: dict(service=s, slot="A", sha="a" * 40, epoch=1) for s in ("agent", "console")}
+    new = {s: dict(service=s, slot="B", sha="b" * 40, epoch=2) for s in old}
+    record = dict(phase="complete", scope="shared", epoch=2, old=old, new=new, handover_ms=8)
+    atomic_json(manager.previous, old)
+    atomic_json(manager.registry, new)
+    atomic_json(manager.journal, record)
+    monkeypatch.setattr(manager, "run", Mock(return_value=record))
     values = iter([1100, last_mib])
     monkeypatch.setattr(host._PagingWatch, "observe", lambda self: None)
 

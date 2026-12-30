@@ -1,11 +1,13 @@
 """One writer, two service slots. Journal before every ownership boundary."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import time
 
@@ -47,17 +49,35 @@ def atomic_json(path: Path, data: dict) -> None:
         Path(temp).unlink(missing_ok=True)
 
 
-def read_json(path: Path) -> dict:
+def _private_bytes(path: Path) -> bytes:
     private_directory(path.parent)
     info = path.lstat()
-    if (path.is_symlink() or not path.is_file() or info.st_uid != os.geteuid()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
             or info.st_mode & 0o077 or info.st_size > 65536):
         raise ReleaseBlocked("unsafe_journal")
-    return json.loads(path.read_bytes())
+    # A file that vanishes after lstat is not evidence of a fresh installation.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not os.path.samestat(info, os.fstat(fd)):
+                raise ReleaseBlocked("unsafe_journal")
+            raw = source.read(65537)
+            final = path.lstat()
+            if (not os.path.samestat(info, final) or info.st_ctime_ns != final.st_ctime_ns
+                    or len(raw) != info.st_size):
+                raise ReleaseBlocked("unsafe_journal")
+            return raw
+    except OSError:
+        raise ReleaseBlocked("unsafe_journal") from None
+
+
+def read_json(path: Path) -> dict:
+    return json.loads(_private_bytes(path))
 
 
 def identities(root, data):
-    if set(data) != set(SERVICES):
+    if (not isinstance(data, dict) or set(data) != set(SERVICES)
+            or any(not isinstance(t, dict) or type(t.get("epoch")) is not int for t in data.values())):
         raise ReleaseBlocked("invalid_registry")
     result = {key: SlotIdentity(root=root, role="active", **value) for key, value in data.items()}
     if any(name != target.service for name, target in result.items()):
@@ -67,6 +87,94 @@ def identities(root, data):
 
 def manifest(slots):
     return {k: v.target() for k, v in slots.items()}
+
+
+@dataclass(frozen=True)
+class History:
+    current: dict[str, SlotIdentity]
+    previous: dict[str, SlotIdentity] | None
+    record: dict | None
+    registry_digest: str
+
+
+def _require_history(ok):
+    if not ok:
+        raise ReleaseBlocked("registry_changed")
+
+
+def _initial(slots):
+    return (all(t.slot == "A" and t.epoch == 1 for t in slots.values())
+            and slots["agent"].sha == slots["console"].sha)
+
+
+def _scope(before, after):
+    """A handover flips exactly the selected slots at one fresh epoch."""
+    changed = [name for name in SERVICES if before[name] != after[name]]
+    epoch = max(t.epoch for t in before.values()) + 1
+    _require_history(changed and all(after[k].slot != before[k].slot and after[k].epoch == epoch for k in changed))
+    return changed[0] if len(changed) == 1 else "shared"
+
+
+def _history_file(path, *, optional=False):
+    try:
+        raw = _private_bytes(path)
+    except FileNotFoundError:
+        if optional:
+            return None, None
+        raise ReleaseBlocked("registry_changed") from None
+
+    def unique(pairs):
+        obj = dict(pairs)
+        _require_history(len(obj) == len(pairs))
+        return obj
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise ReleaseBlocked("registry_changed") from None
+    _require_history(isinstance(data, dict))
+    return data, raw
+
+
+def read_history(root, *, unfinished="handover_needs_verification") -> History:
+    """Read the terminal evidence together. A writer must hold the release flock."""
+    record, _ = _history_file(root / "handover.json", optional=True)
+    if record is not None and record.get("phase") not in ("complete", "aborted"):
+        raise ReleaseBlocked(unfinished)
+    active, raw = _history_file(root / "current.json")
+    prior, _ = _history_file(root / "previous.json", optional=True)
+    try:
+        current = identities(root, active)
+        previous = identities(root, prior) if prior is not None else None
+        if record is None:
+            _require_history(previous is None and _initial(current))
+        else:
+            old, new = (identities(root, record[k]) for k in ("old", "new"))
+            _require_history(record["scope"] == _scope(old, new) and type(record["epoch"]) is int
+                             and record["epoch"] == max(t.epoch for t in new.values()))
+            if record["phase"] == "complete":
+                _require_history(current == new and previous == old)
+            else:
+                # An abort keeps the previous successful pair, not its failed candidate.
+                # Older controllers did not record that pair. Only a pristine initial
+                # installation can prove that there was no previous release.
+                _require_history(current == old)
+                saved = record.get("previous_before")
+                if previous is None:
+                    _require_history(saved is None and _initial(current))
+                else:
+                    _require_history(saved is not None and previous == identities(root, saved))
+                    _scope(previous, current)
+    except (KeyError, TypeError, ValueError, ReleaseBlocked):
+        raise ReleaseBlocked("registry_changed") from None
+    return History(current, previous, record, hashlib.sha256(raw).hexdigest())
+
+
+def confirmed_history(root, record):
+    """Only report the digest of the exact registry reconciled with this result."""
+    history = read_history(root)
+    _require_history(record is not None and history.record == record)
+    return history
 
 
 def require_ready(status, state, *, idle=True):
@@ -170,11 +278,9 @@ class Coordinator:
             raise ReleaseBlocked("channel_modes_mismatch")
 
     def check(self, scope):
-        if self.journal.exists():
-            prior = read_json(self.journal)
-            if prior["phase"] not in ("complete", "aborted"):
-                raise ReleaseBlocked("handover_needs_verification")
-        slots = self.current()
+        return self._check(scope, read_history(self.root).current)
+
+    def _check(self, scope, slots):
         self.status = {}
         self.failure = None
         self.platform.check_resources(start=True, scope=scope)
@@ -191,22 +297,30 @@ class Coordinator:
     def run(self, sha, scope, *, rollback=False):
         if scope not in (*SERVICES, "shared"):
             raise ReleaseBlocked("unknown_scope")
+        self.record = None
         self.timings = {}
         self._last_ns = time.monotonic_ns()
-        before = self.check(scope)
+        history = read_history(self.root)
+        if rollback:
+            if history.previous is None:
+                raise ReleaseBlocked("nothing_to_rollback")
+            scope = _scope(history.previous, history.current)
+        before = self._check(scope, history.current)
         self._lap("slot_check")
         services = SERVICES if scope == "shared" else (scope,)
         after = dict(before)
         epoch = max(x.epoch for x in before.values()) + 1
-        rollback_slots = identities(self.root, read_json(self.previous)) if rollback else {}
         for name in services:
-            new_sha = rollback_slots[name].sha if rollback else sha
+            new_sha = history.previous[name].sha if rollback else sha
             after[name] = replace(before[name], slot="B" if before[name].slot == "A" else "A",
                                   sha=new_sha, role="candidate", epoch=epoch)
         proof = self.platform.independent_snapshot(before, after)
         if not isinstance(proof, str) or not re.fullmatch("[0-9a-f]{64}", proof):
             raise ReleaseBlocked("independent_service_unverified")
+        # Observation can take time. Reject drift without switching to a different rollback target.
+        _require_history(read_history(self.root) == history)
         self.record = {"scope": scope, "epoch": epoch, "old": manifest(before), "new": manifest(after),
+                       "previous_before": manifest(history.previous) if history.previous else None,
                        "independent_before": proof}
         self.record["boots"] = {k: self.status[v.address]["boot"] for k, v in before.items()}
         self.record["started"] = []
@@ -388,9 +502,10 @@ class Coordinator:
 
     def resolve(self):
         """Reconcile a lost reply under the release flock. Never retry activation."""
-        self.record = read_json(self.journal)
-        phase = self.record["phase"]
+        self.record, _ = _history_file(self.journal)
+        phase = self.record.get("phase")
         if phase in ("complete", "aborted"):
+            confirmed_history(self.root, self.record)
             return self.record
         before = identities(self.root, self.record["old"])
         after = identities(self.root, self.record["new"])

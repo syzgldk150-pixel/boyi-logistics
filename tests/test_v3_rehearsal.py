@@ -682,6 +682,25 @@ def test_bound_runtime_split_rollback_and_retirement(bound_runtime, monkeypatch,
     platform.verify_live(active)
     target_lock.write_bytes(pristine)
 
+    # A structurally valid but unrelated previous SHA must not redirect a
+    # rollback or cause a stale aborted transaction to be reported as restored.
+    assert aborted["previous_before"] == both["new"]
+    changed = read_json(manager.previous)
+    changed[service]["sha"] = A
+    atomic_json(manager.previous, changed)
+    evidence = {p: (p.stat().st_ino, p.read_bytes()) for p in (manager.journal, manager.previous, manager.registry)}
+    capsys.readouterr()
+    for operation in ("resolve", "rollback"):
+        with pytest.raises(ReleaseBlocked, match="^registry_changed$"):
+            platform.execute(operation)
+        output = capsys.readouterr().out
+        assert "slot_transaction=" not in output and "slot_registry=" not in output and "slot_cleanup=" not in output
+        assert all((p.stat().st_ino, p.read_bytes()) == info for p, info in evidence.items())
+        assert [slot_request(t) for t in active.values()] == status
+        assert platform.start.call_count == 1 and attempts == [(service, 3)] and platform.writes == previous_writes
+        platform._migration.assert_not_called()
+        platform.verify_live(active)
+    atomic_json(manager.previous, both["new"])
     restored = platform.execute("rollback")
     assert "slot_cleanup=" not in capsys.readouterr().out
     assert restored["old"] == split["new"] and restored["scope"] == service

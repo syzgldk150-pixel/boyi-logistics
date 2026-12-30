@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 
 from shared.release_slot import ReleaseBlocked, slot_request
-from .coordinator import Coordinator, identities, manifest, read_json, require_release_lock
+from .coordinator import Coordinator, confirmed_history, read_history, read_json, require_release_lock
 from .host import DEFAULT_START_MIB, HOME, ROOT, START_MIB_BY_SCOPE, Host, memory_mib, verify_tree
 from .provision import prepare
 
@@ -37,16 +36,13 @@ def check(manager, scope):
 
 
 def versions(manager):
-    if manager.journal.exists() and read_json(manager.journal)["phase"] not in ("complete", "aborted"):
-        raise ReleaseBlocked("handover_needs_verification")
-    slots = manager.current()
-    hashes = {name: verify_tree(target)["fingerprints"] for name, target in slots.items()}
+    history = read_history(manager.root)
+    hashes = {name: verify_tree(target)["fingerprints"] for name, target in history.current.items()}
     if hashes["agent"]["shared"] != hashes["console"]["shared"]:
         raise ReleaseBlocked("scope_incompatible")
-    data = manager.registry.read_bytes()
-    if json.loads(data) != manifest(slots):
+    if read_history(manager.root) != history:
         raise ReleaseBlocked("registry_changed")
-    print(hashlib.sha256(data).hexdigest(), hashes["agent"]["agent"],
+    print(history.registry_digest, hashes["agent"]["agent"],
           hashes["console"]["console"], hashes["agent"]["shared"])
 
 
@@ -82,13 +78,6 @@ def execute(args, manager):
         result = manager.resolve()
     else:
         rollback = args.operation == "rollback"
-        if rollback:
-            previous = identities(ROOT, read_json(manager.previous))
-            active = manager.current()
-            changed = [key for key in previous if previous[key] != active[key]]
-            if not changed:
-                raise ReleaseBlocked("nothing_to_rollback")
-            args.scope = changed[0] if len(changed) == 1 else "shared"
         try:
             with manager.platform.watch_memory():
                 try:
@@ -115,6 +104,7 @@ def execute(args, manager):
         # Preserve the confirmed registry and distinguish the failed budget.
         if result["phase"] == "complete" and manager.platform.low_memory.is_set():
             print("slot_memory_acceptance=failed")
+    registry = confirmed_history(manager.root, result).registry_digest
     if result.get("scope") in ("agent", "console", "shared"):
         print("slot_scope=" + result["scope"])
     if args.operation != "resolve" and "handover_ms" in result:
@@ -122,7 +112,7 @@ def execute(args, manager):
     if result.get("independent_ok") is False:
         print("slot_independent=unverified")
     print("slot_transaction=" + result["phase"])
-    print("slot_registry=" + hashlib.sha256(manager.registry.read_bytes()).hexdigest(), flush=True)
+    print("slot_registry=" + registry, flush=True)
     if (args.operation == "publish" and result["phase"] == "complete"
             and result.get("independent_ok") is True and not recovered and not manager.platform.low_memory.is_set()):
         _cleanup(manager)

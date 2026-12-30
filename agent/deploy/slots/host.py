@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess as sp
+import tempfile
 import threading
 import time
 
@@ -167,6 +168,34 @@ def require_unmounted(tree: Path):
             raise ReleaseBlocked("mount_table_unverified")
     except (OSError, ValueError):
         raise ReleaseBlocked("mount_table_unverified") from None
+
+
+@contextmanager
+def quarantine_for_removal(tree, identity, parent, *, prefix):
+    """Pin the verified directory while moving it. An exception preserves quarantine."""
+    def check(path):
+        private_directory(path)
+        require_unmounted(path)
+        if not os.path.samestat(identity, path.lstat()) or not shutil.rmtree.avoids_symlink_attacks:
+            raise ReleaseBlocked("retirement_unverified")
+
+    private_directory(parent)
+    check(tree)
+    fd = os.open(tree, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not os.path.samestat(identity, os.fstat(fd)):
+            raise ReleaseBlocked("retirement_unverified")
+        quarantine = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+        retired = quarantine / tree.name
+        tree.rename(retired)
+        check(retired)
+        # Each caller must revalidate the original inventory at its new path.
+        yield retired
+        check(retired)
+        shutil.rmtree(retired)
+        quarantine.rmdir()
+    finally:
+        os.close(fd)
 
 
 def verify_packages(venv, verifier, locks):

@@ -94,7 +94,7 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass `
 脚本采用失败关闭策略，以下任一条件不满足都会停止：
 
 1. 通过 Tailscale 的 OpenSSH 连接、远端用户及工作目录预检通过；正式发布要求 Git 工作区干净（`git status --porcelain --untracked-files=all` 为空，未跟踪文件也算），当前分支必须配置 upstream。当前目录有无关改动时，可从真实上游单独克隆干净的 `main`，核对提交号、跟踪关系和工作区状态后，从该副本运行发布脚本。保留原工作区和新副本的发布记录，不将未提交内容打包。
-2. WSL Git 先更新远端引用。正式发布使用 `main`，HEAD 必须与上游 `origin/main` 完全一致。V4 脚本仍兼容跟踪同名上游的旧 `mcp` 分支。回滚时按[双槽交接记录](slots/README.md)选择前一完整版本组合。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
+2. WSL Git 先更新远端引用。正式发布使用 `main`，HEAD 必须与上游 `origin/main` 完全一致。V4 脚本仍兼容跟踪同名上游的旧 `mcp` 分支。回滚与终态恢复按[双槽交接历史](slots/README.md#回滚与终态恢复)核对当前与前一完整组合。遇到登记漂移或缺少上一组合的证明时保留现场，禁止重发或手工拼接版本。网络异常按[网络预检](../../docs/git_workflow.md#网络预检)排查。
 3. 本地 `127.0.0.1:9000` 不得有 Agent 监听，避免与 ECS 同时消费飞书任务。
 4. Windows `known_hosts` 必须已有以 `123.57.106.70` 标识的、经过核验的 A 服务器主机密钥；发布器通过 HostKeyAlias 复用该记录。
 5. SSH 只允许固定私钥、公钥认证、`BatchMode=yes`、`IdentitiesOnly=yes` 和 `StrictHostKeyChecking=yes`；不允许 root、密码回退或跳过主机校验。

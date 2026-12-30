@@ -5,7 +5,6 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import fcntl
 import os
-from pathlib import Path
 import shutil
 import subprocess
 from unittest.mock import Mock
@@ -185,7 +184,8 @@ def test_installed_bridge_rebuild_rollback_and_retirement(tmp_path, monkeypatch)
     manager = Coordinator(host.ROOT, _platform())
     atomic_json(manager.previous, manifest(first))
     atomic_json(manager.registry, manifest(second))
-    atomic_json(manager.journal, dict(old=manifest(first), new=manifest(second), phase="complete", independent_ok=True))
+    atomic_json(manager.journal, dict(old=manifest(first), new=manifest(second), phase="complete",
+                                      scope="shared", epoch=2, independent_ok=True))
     _installed(B, selected)
 
     # A different SHA can reuse this exact build, even after the offline media
@@ -202,7 +202,8 @@ def test_installed_bridge_rebuild_rollback_and_retirement(tmp_path, monkeypatch)
     atomic_json(manager.registry, manifest(split))
     manager.platform = updating
     updating.verify_live = updating.verify_route = updating.assert_inactive = Mock()
-    manager.record = dict(old=manifest(second), new=manifest(split), phase="complete", independent_ok=True)
+    manager.record = dict(old=manifest(second), new=manifest(split), phase="complete",
+                          scope="agent", epoch=3, independent_ok=True)
     atomic_json(manager.journal, manager.record)
     manager.status = {}
     manager._inspect = lambda t, *a, **kw: manager.status.update(

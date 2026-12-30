@@ -13,14 +13,13 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import tempfile
 import time
 
 from deploy.release_archive import SCOPES, read_members
 from shared.release_slot import ReleaseBlocked, private_directory
-from .coordinator import atomic_json, identities, manifest, read_json
+from .coordinator import atomic_json, confirmed_history, identities, manifest, read_json
 from .runtime_identity import environment, owner_mode
-from .host import code_digest, require_unmounted, verified_pair
+from .host import code_digest, quarantine_for_removal, require_unmounted, verified_pair
 from .release_references import collect_references
 from .static_archive import archive_static, prune_static
 
@@ -56,12 +55,16 @@ def _check_tree(home, tree, digests, *, stage):
     files.update({_RECEIPT, "_rollback/slot-manifest.json"} if stage else {"release.json"})
     dirs = {str(p) for name in files | links for p in Path(name).parents}
     seen = set()
+    entries = {}
 
     def scan(directory):
         for path in directory.iterdir():
             name = path.relative_to(tree).as_posix()
             info = path.lstat()
             _require(info.st_dev == device and info.st_uid == os.geteuid())
+            # Include metadata, links and permitted caches, not just hashed code.
+            # Moving logs changes the parent directory's times, never its identity.
+            entries[name] = (info.st_ino, info.st_mode, None if stat.S_ISDIR(info.st_mode) else info.st_ctime_ns)
             if name in links:
                 _require(path.is_symlink() and path.readlink() == home / name)
             elif stat.S_ISDIR(info.st_mode):
@@ -86,6 +89,7 @@ def _check_tree(home, tree, digests, *, stage):
     _require(seen == files | links)
     for scope in SCOPES:
         _require(code_digest(tree, scope) == digests[scope])
+    return entries
 
 
 def _receipt(stage, sha, data):
@@ -101,12 +105,9 @@ def _receipt(stage, sha, data):
 def _guard(manager):
     """Reconcile the committed state and rollback files before any retirement."""
     host = manager.platform
-    current = manager.current()
-    previous = identities(manager.root, read_json(manager.previous))
-    journal = read_json(manager.journal)
-    _require(journal == manager.record and journal["phase"] == "complete"
-             and journal.get("independent_ok") is True
-             and journal["new"] == manifest(current) and journal["old"] == manifest(previous)
+    history = confirmed_history(manager.root, manager.record)
+    current, previous = history.current, history.previous
+    _require(manager.record["phase"] == "complete" and manager.record.get("independent_ok") is True
              and host.sha in {item.sha for item in current.values()}
              and host.stage.parent == manager.root.parent
              and read_json(host.stage / "_rollback/slot-manifest.json") == manifest(previous))
@@ -141,21 +142,37 @@ def _archive_capable(releases, slots):
     return True
 
 
-def _discard(home, root, path, *, stage):
-    """Rename before removal. A failed removal leaves a private quarantine."""
+def _discard(manager, path, identity, entries, metadata, *, stage):
+    """Compare against the first scan, never against a newly selected deletion target."""
+    root = manager.root
+    home = root.parent.parent
     _require(path.parent == (root.parent if stage else home / "releases"))
-    private_directory(path)
-    require_unmounted(path)
-    quarantine = Path(tempfile.mkdtemp(prefix=".retiring-", dir=root))
-    retired = quarantine / path.name
-    path.rename(retired)
-    if not stage and os.path.lexists(retired / "agent/logs"):
-        logs = root / "retired-logs"
-        logs.mkdir(mode=0o700, exist_ok=True)
-        private_directory(logs)
-        (retired / "agent/logs").rename(logs / (path.name + "-" + quarantine.name))
-    shutil.rmtree(retired)
-    quarantine.rmdir()
+    manager.platform.check_resources(start=False)
+    confirmed_history(root, manager.record)
+    _require(path not in collect_references(home))
+
+    def verify(tree, expected):
+        _require(os.path.samestat(identity, tree.lstat()))
+        _require(read_json(tree / (_RECEIPT if stage else "release.json")) == metadata)
+        digests = metadata["digests"] if stage else metadata
+        if stage:
+            _require(_receipt(tree, metadata["sha"], digests) == metadata)
+        _require(_check_tree(home, tree, digests, stage=stage) == expected)
+        confirmed_history(root, manager.record)
+
+    try:
+        verify(path, entries)
+        with quarantine_for_removal(path, identity, root, prefix=".retiring-") as retired:
+            verify(retired, entries)
+            if not stage and "agent/logs" in entries:
+                logs = root / "retired-logs"
+                logs.mkdir(mode=0o700, exist_ok=True)
+                private_directory(logs)
+                (retired / "agent/logs").rename(logs / (path.name + "-" + retired.parent.name))
+                # No new entry, including a second log directory, can join the deletion.
+                verify(retired, {k: v for k, v in entries.items() if k != "agent/logs"})
+    except (OSError, ValueError, TypeError, KeyError, ReleaseBlocked):
+        raise ReleaseBlocked("retirement_unverified") from None
 
 
 def retire(manager, *, dry_run=False):
@@ -176,16 +193,6 @@ def retire(manager, *, dry_run=False):
     capable = _archive_capable(releases, pairs)
     counts = dict(releases=0, stages=0, archived=0, expired=0, retained=0)
 
-    def remove(path, *, stage):
-        if dry_run:
-            return
-        host.check_resources(start=False)
-        _require(read_json(manager.journal) == manager.record
-                 and read_json(manager.registry) == manager.record["new"]
-                 and read_json(manager.previous) == manager.record["old"])
-        _require(path not in collect_references(home))
-        _discard(home, root, path, stage=stage)
-
     for release in sorted(releases.iterdir()):
         sha = release.name
         if not _SHA.fullmatch(sha) or sha in protected:
@@ -194,7 +201,9 @@ def retire(manager, *, dry_run=False):
             counts["retained"] += 1
             continue
         try:
-            _check_tree(home, release, read_json(release / "release.json"), stage=False)
+            identity = release.lstat()
+            metadata = read_json(release / "release.json")
+            entries = _check_tree(home, release, metadata, stage=False)
             served = archive_static(home, sha, dry_run=dry_run or not capable, retiring=True)
             if served and not capable:
                 counts["retained"] += 1
@@ -202,7 +211,8 @@ def retire(manager, *, dry_run=False):
         except (OSError, ValueError, TypeError, KeyError, ReleaseBlocked):
             counts["retained"] += 1
             continue
-        remove(release, stage=False)
+        if not dry_run:
+            _discard(manager, release, identity, entries, metadata, stage=False)
         counts["archived"] += int(served)
         counts["releases"] += 1
 
@@ -212,17 +222,19 @@ def retire(manager, *, dry_run=False):
             continue
         try:
             private_directory(stage)
+            identity = stage.lstat()
             stamp = read_json(stage / _RECEIPT)
             sha = stamp["sha"]
             if sha in protected or time.time() - (stage / _RECEIPT).stat().st_mtime < 86400:
                 continue
             _require(stamp == _receipt(stage, sha, stamp["digests"]))
             identities(root, read_json(stage / "_rollback/slot-manifest.json"))
-            _check_tree(home, stage, stamp["digests"], stage=True)
+            entries = _check_tree(home, stage, stamp["digests"], stage=True)
         except (OSError, ValueError, TypeError, KeyError, ReleaseBlocked):
             counts["retained"] += 1
             continue
-        remove(stage, stage=True)
+        if not dry_run:
+            _discard(manager, stage, identity, entries, stamp, stage=True)
         counts["stages"] += 1
     counts["expired"] = len(prune_static(home, protected, dry_run=dry_run, limit=_BATCH))
     return counts

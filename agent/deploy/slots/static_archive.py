@@ -17,8 +17,8 @@ import time
 from deploy.release_archive import check_path, digest
 from shared.release_slot import ReleaseBlocked, private_directory
 
-from .coordinator import atomic_json, identities, read_json
-from .host import code_digest, require_unmounted
+from .coordinator import atomic_json, read_history, read_json
+from .host import code_digest, quarantine_for_removal, require_unmounted
 
 _RETENTION_NS = 7 * 24 * 3600 * 10**9
 _SHA = re.compile("[0-9a-f]{40}")
@@ -191,14 +191,32 @@ def archive_static(home: Path, sha: str, *, dry_run=False, retiring=False) -> bo
         raise ReleaseBlocked("static_archive_failed") from exc
 
 
+def _expire(home, root, archive, identity, data, history):
+    sha = archive.name
+
+    def recheck(path):
+        if (not os.path.samestat(identity, path.lstat()) or _verified(path, sha) != data
+                or _served(root, sha) != data["served_ns"] or os.path.lexists(home / "releases" / sha)
+                or read_history(root) != history):
+            raise ReleaseBlocked("static_prune_failed")
+
+    recheck(archive)
+    with quarantine_for_removal(archive, identity, archive.parent, prefix=".expired-") as retired:
+        recheck(retired)
+
+
 def prune_static(home: Path, protected_shas: set[str], *, dry_run=False, limit=None) -> list[str]:
     """Only delete verified managed archives of absent, unreferenced releases."""
     try:
         root, archives = _paths(home)
         if not archives.exists():
             return []
-        active = identities(root, read_json(root / "current.json"))
-        protected = set(protected_shas) | {slot.sha for slot in active.values()}
+        history = read_history(root)
+        if not history.record or history.record["phase"] != "complete" or not history.previous:
+            raise ReleaseBlocked("static_prune_failed")
+        protected = set(protected_shas)
+        for pair in (history.current, history.previous):
+            protected.update(slot.sha for slot in pair.values())
         removed = []
         now = time.time_ns()
         for archive in sorted(archives.iterdir()):
@@ -206,14 +224,13 @@ def prune_static(home: Path, protected_shas: set[str], *, dry_run=False, limit=N
             if (not _SHA.fullmatch(sha) or sha in protected
                     or os.path.lexists(home / "releases" / sha)):
                 continue
+            identity = archive.lstat()
             require_unmounted(archive)
             data = _verified(archive, sha, expiring_before=now - _RETENTION_NS)
             if data is None or _served(root, sha) != data["served_ns"]:
                 continue
             if not dry_run:
-                require_unmounted(archive)
-                with tempfile.TemporaryDirectory(dir=archives, prefix=".expired-") as tmp:
-                    archive.rename(Path(tmp) / sha)
+                _expire(home, root, archive, identity, data, history)
             removed.append(sha)
             if limit is not None and len(removed) >= limit:
                 break

@@ -26,9 +26,22 @@ updated: 2026-12-30
 | 只生成首次安装材料 | `-PrepareSlots` | 备好完整候选代码，输出本次暂存目录内的 `_infrastructure`，不执行服务切换 |
 | 日常发布 | `-Target auto` | 默认与 `-Strategy bluegreen` 采用相同安全条件。未安装、正在交接、证据缺失或忙碌均阻止发布 |
 | 紧急修复 | `-Target auto -EmergencyUserAuthorizedScheduledWindowOverride` | 仅在用户明确要求紧急发布时用。计划写入保护范围从前 60 后 45 分钟缩到前后各 1 分钟。受保护写、执行锁、渠道、资源和健康条件不变 |
-| 回到上一版 | `-Rollback` | 读取 previous.json，对上次改变的服务重新预热、重新交接，使用新 epoch。不会逆转数据、插件安装或外部操作 |
+| 回到上一版 | `-Rollback` | 核对[交接历史](#回滚与终态恢复)，用同一份上一组合选择服务及目标版本，重新预热和交接，使用新 epoch。不会逆转数据、插件安装或外部操作 |
 | 核对中断 | `-ResolveHandover` | 在同一发布锁内依据 journal、系统 PID、Unix 对端及真实锁归属收敛。不能确认就保留现场，不重复激活 |
 | 明确维护 | `-Strategy maintenance -MaintenanceWindowConfirmed -Target shared` | 仅用于已约定窗口、处于原单服务布局的主机。双槽已接管时必须先按下文离线退出，禁止旧发布器操作运行中的槽位 |
+
+## 回滚与终态恢复
+
+[控制器](coordinator.py)在发布锁内一并核对 `handover.json`、`current.json` 和 `previous.json`。正常发布、回滚、恢复和清理共用这项核验。只读检查与版本预览也会拒绝矛盾的历史。每个变更服务须翻转 A/B 槽，使用原组合最大 epoch 加一。未变更服务的记录须完全相同。交接范围和 epoch 必须与实际组合吻合。
+
+| 登记状态 | 允许继续的证据 |
+|---|---|
+| 首次接管、无交接记录 | 两端都是 A 槽、同一 SHA、epoch 为 1，且没有上一组合。可正常预检和发布，不能回滚 |
+| `complete` | 当前组合等于日志的 `new`，上一组合等于 `old`。旧版完整成功记录仍可核验 |
+| `aborted` | 当前组合等于 `old`，上一组合等于本次开始前保存的 `previous_before`。初装后尚无成功切换时该字段为 `null`，且不得有上一组合。旧版中止记录缺少该字段时也仅允许这一初装情形 |
+| 交接未结束 | 阻止新发布与回滚。按[安全边界与处置](#安全边界与处置)核实实际执行权、进程启动身份和路由，再用 `-ResolveHandover` 收敛，禁止重放激活 |
+
+回滚按同一份历史选择内存门槛、切换范围和目标 SHA。独立服务预检后、首次写入 `preparing` 前再次核对。恢复已结束的交接只读核实原结果，输出的 `slot_registry` 来自与该结果匹配的当前记录。遇到 `registry_changed`、`unsafe_journal` 或历史证据缺失时，保留原记录和两套版本，核对上次成功交接、路由、执行权和备份。未经单独核实和授权，不补造或改写历史、不重发、不自动降级。回滚与恢复使用当前 Agent 随附的控制器，回到旧 Agent 后需按该版本重新核实能力。
 
 ## 首次安装
 
@@ -146,13 +159,13 @@ updated: 2026-12-30
 
 - 普通或紧急双槽发布在路由和业务执行权验收、旧槽排空、交接记录为 complete 后，由[发布入口](cli.py)在原发布锁内调用[清理程序](retirement.py)。只读、首次准备、失败、内存告警、回滚和丢失应答后恢复均不触发清理。清理异常只报告 `slot_cleanup=deferred`，禁止重发或回退已成功的业务版本。成功输出 `slot_cleanup=complete` 及释放版本、暂存树、归档、过期和保留计数。
 - 交叉核对 current.json、previous.json、handover.json 及本次 _rollback/slot-manifest.json。始终保留当前和最近一次一键回滚的两个完整组合。单端发布可能涉及三个以上的不同 SHA。核对[服务和进程引用](release_references.py)，保护两个接收器的已配置目录、实际运行目录及共享环境。两套独立网关未核实或存在未结渠道状态时推迟清理。
-- 每次至多各处理 4 个更早的受管代码目录、成功暂存目录和过期静态归档。按完整清单、摘要、文件类型、权限和共享链接核对。在原子移出前重新检查引用，单独保留 agent/logs 至 v3/retired-logs。暂存树须有本机制写入的 _rollback/published.json、对应完整清单和回滚摘要，且成功已满 24 小时。未识别文件、无成功记录的暂存树、维护及初装材料、虚拟环境、业务数据、插件和凭据均不自动清理。中断后如有 .retiring- 目录，先单独核实，禁止批量删除。
-- 仅对实际提供过页面的版本归档。当前及可回滚 Console 均支持归档后，才可将旧页面资源按 SHA 核对并复制到 `/home/boyce/static-archive/<sha>/static`，再移走代码。保留完整 7 天，重新启用同一版本后从再次退役重新计算。满期后在下次成功发布时再次核验，按批清理。过渡期可能保留额外旧目录。
+- 每次至多各处理 4 个更早的受管代码目录、成功暂存目录和过期静态归档。按完整清单、摘要、文件类型、权限和共享链接核对。首次核验时记录目录的设备号、inode 和成员身份。移出前再做引用普查，持有目录文件描述符执行隔离移动。移动前及隔离后均核对原目录身份、成员、元数据、摘要、挂载和交接历史。单独保留 agent/logs 至 v3/retired-logs 后再核对剩余成员。暂存树须有本机制写入的 _rollback/published.json、对应完整清单和回滚摘要，且成功已满 24 小时。未识别文件、无成功记录的暂存树、维护及初装材料、虚拟环境、业务数据、插件和凭据均不自动清理。隔离后复核失败会保留私有目录。遇到 v3 下的 `.retiring-*` 或静态归档下的 `.expired-*` 时，先单独核实，禁止自动放回或批量删除。
+- 仅对实际提供过页面的版本归档。当前及可回滚 Console 均支持归档后，才可将旧页面资源按 SHA 核对并复制到 `/home/boyce/static-archive/<sha>/static`，再移走代码。保留完整 7 天，重新启用同一版本后从再次退役重新计算。满期后在下次成功发布时，移出前后复核目录身份、清单、服务标记和两套登记，确认原代码目录仍不存在，证据一致才按批清理。过渡期可能保留额外旧目录。
 - 回归覆盖 `tests/test_gateway_bundle.py`、`tests/test_release_references.py`、`tests/test_slot_retirement.py`、`tests/test_slot_static_archive.py`。隔离预演可在已验证的交接上下文调用 `retire(manager, dry_run=True)`，不会写入成功记录、创建归档或删除文件。
 
 ## 可重复验收
 
-先运行 `tests/test_slot_runtime_identity.py`、`tests/test_slot_runtime_builds.py`、`tests/test_slot_runtime_lifecycle.py`、`tests/test_slot_independent.py`、`tests/test_gateway_bundle.py` 和 `tests/test_release_references.py`。使用合成 wheel 和隔离目录演练首次准备、首次变锁、同锁复用、单端更新、回滚与清理检查，不使用生产资料。
+先运行 `tests/test_slot_history.py`、`tests/test_slot_retirement.py`、`tests/test_slot_static_archive.py`、`tests/test_slot_runtime_identity.py`、`tests/test_slot_runtime_builds.py`、`tests/test_slot_runtime_lifecycle.py`、`tests/test_slot_independent.py`、`tests/test_gateway_bundle.py` 和 `tests/test_release_references.py`。使用合成 wheel 和隔离目录演练首次准备、首次变锁、同锁复用、单端更新、回滚与清理检查，不使用生产资料。
 
 运行 `tests/test_v3_slots.py`、`tests/test_v3_agent_runtime.py`、渠道、Console 及现有发布回归。仅在专用本机 MySQL 8 实例 127.0.0.1:33330 使用项目隔离测试设置并显式开启 RUN_MYSQL_INTEGRATION=1、V3_ISOLATED_MYSQL=1，执行 `tests/test_v3_agent_mysql.py` 和 `tests/test_v3_transfer.py`。给 V3_NGINX 指定本机 Nginx 可执行文件，再执行 `pytest -qs tests/test_v3_rehearsal.py`。该演练使用临时高端口、模拟业务进程和真实 Nginx，覆盖 10 次普通、10 次紧急和 2 次回滚。
 

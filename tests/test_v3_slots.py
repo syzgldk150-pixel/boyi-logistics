@@ -126,18 +126,21 @@ def test_rollback_uses_actual_changed_scope_at_first_memory_gate(tmp_path, monke
     platform.watch_memory.return_value = nullcontext()
     platform.check_resources.side_effect = ReleaseBlocked("insufficient_memory")
     manager = Coordinator(tmp_path, platform)
-    current = {name: identity(tmp_path, name) for name in ("agent", "console")}
-    previous = {key: replace(value, sha="b" * 40) if scope in ("shared", key) else value
-                for key, value in current.items()}
+    previous = {name: identity(tmp_path, name) for name in ("agent", "console")}
+    current = {key: replace(value, sha="b" * 40, slot="B", epoch=2) if scope in ("shared", key) else value
+               for key, value in previous.items()}
     atomic_json(manager.registry, manifest(current))
     atomic_json(manager.previous, manifest(previous))
+    atomic_json(manager.journal, dict(phase="complete", old=manifest(previous), new=manifest(current),
+                                      scope=scope, epoch=2))
+    journal = manager.journal.read_bytes()
     args = SimpleNamespace(operation="rollback", scope="console", sha=None)
     with pytest.raises(ReleaseBlocked, match="insufficient_memory"):
         cli.execute(args, manager)
     platform.check_resources.assert_called_once_with(start=True, scope=scope)
     platform.prepare.assert_not_called()
     platform.start.assert_not_called()
-    assert not manager.journal.exists()
+    assert manager.journal.read_bytes() == journal
 
 
 @pytest.mark.parametrize("emergency,window", [(True, (1, 1)), (False, (60, 45))])
@@ -257,8 +260,12 @@ def test_authoritative_scope_after_partial_deployment_and_rollback(tmp_path, mon
     root = tmp_path / "private"
     root.mkdir(mode=0o700)
     manager = Coordinator(root, None)
-    slots = {"agent": identity(root), "console": replace(identity(root, "console"), sha="b" * 40)}
+    old = {name: identity(root, name) for name in ("agent", "console")}
+    slots = dict(old, console=replace(old["console"], sha="b" * 40, epoch=2, slot="B"))
     atomic_json(manager.registry, manifest(slots))
+    atomic_json(manager.previous, manifest(old))
+    atomic_json(manager.journal, dict(phase="complete", old=manifest(old), new=manifest(slots),
+                                      scope="console", epoch=2))
     monkeypatch.setattr(cli, "verify_tree", lambda t: {"fingerprints": {
         "agent": t.sha[0] * 64, "console": t.sha[0] * 64, "shared": "e" * 64}})
     cli.versions(manager)

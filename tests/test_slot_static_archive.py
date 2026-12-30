@@ -1,6 +1,8 @@
 """Retirement drills with private fixtures and no running service or real data."""
 
 import os
+from pathlib import Path
+import shutil
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -19,11 +21,14 @@ ACTIVE = "b" * 40
 WEEK = 7 * 24 * 3600 * 10**9
 
 
-def registry(root, *, agent=ACTIVE, console=ACTIVE):
-    atomic_json(root / "current.json", {
-        key: dict(service=key, sha=sha, slot="B", epoch=3)
-        for key, sha in (("agent", agent), ("console", console))
-    })
+def registry(root, *, agent=ACTIVE, console=ACTIVE, prior="d" * 40):
+    old = {key: dict(service=key, sha=prior, slot="A", epoch=1) for key in ("agent", "console")}
+    active = {key: dict(service=key, sha=sha, slot="B", epoch=2)
+              for key, sha in (("agent", agent), ("console", console))}
+    atomic_json(root / "current.json", active)
+    atomic_json(root / "previous.json", old)
+    atomic_json(root / "handover.json", dict(phase="complete", scope="shared", epoch=2,
+                                             old=old, new=active, independent_ok=True))
 
 
 @pytest.fixture
@@ -166,6 +171,8 @@ def test_protect_until_full_week_and_never_prune_referenced_archives(tree, monke
     for target in ("agent", "console"):
         registry(tree.root, **{target: OLD})
         assert prune_static(tree.home, set()) == []
+    registry(tree.root, prior=OLD)
+    assert prune_static(tree.home, set()) == []  # Even if the caller omits the rollback pair.
     registry(tree.root)
     assert prune_static(tree.home, {OLD}) == []
     assert prune_static(tree.home, set(), dry_run=True) == [OLD]
@@ -174,6 +181,54 @@ def test_protect_until_full_week_and_never_prune_referenced_archives(tree, monke
     assert not tree.archive.exists() and tree.marker.exists()
     assert prune_static(tree.home, set()) == []
     assert get(tree, "style.css", query=OLD)[0] == 404
+
+
+@pytest.mark.parametrize("when", ["verified", "quarantined"])
+@pytest.mark.parametrize("fault", ["replacement", "extra", "served", "current", "previous"])
+def test_expiring_archive_drift_is_retained(tree, monkeypatch, when, fault):
+    assert archive_static(tree.home, OLD)
+    retire(tree)
+    now = read_json(tree.archive / "archive.json")["retired_ns"] + WEEK
+    monkeypatch.setattr(static_archive.time, "time_ns", lambda: now)
+    rename, served, changed = Path.rename, static_archive._served, []
+
+    def mutate(path):
+        changed.append(path)
+        if fault == "replacement":
+            original = tree.home / "original"
+            rename(path, original)
+            shutil.copytree(original, path)
+            assert not path.samefile(original)
+        elif fault == "extra":
+            (path / "unowned").touch()
+        elif fault == "served":
+            os.utime(tree.marker, (2, 2))
+        elif fault == "previous":
+            registry(tree.root, prior=OLD)
+        else:
+            registry(tree.root, console=OLD)
+
+    def observe(root, sha):
+        value = served(root, sha)
+        if not changed and when == "verified":
+            mutate(tree.archive)
+        return value
+
+    def move(path, dest):
+        result = rename(path, dest)
+        if path == tree.archive and when == "quarantined":
+            mutate(result)
+        return result
+
+    monkeypatch.setattr(static_archive, "_served", observe)
+    monkeypatch.setattr(Path, "rename", move)
+    with pytest.raises(ReleaseBlocked):
+        prune_static(tree.home, set())
+    assert len(changed) == 1 and (changed[0] / "static/style.css").is_file()
+    assert (changed[0] == tree.archive) == (when == "verified")
+    if fault == "extra":
+        assert (changed[0] / "unowned").exists()
+    assert tree.marker.exists()
 
 
 def test_roll_back_then_retire_same_sha_restarts_retention(tree, monkeypatch):

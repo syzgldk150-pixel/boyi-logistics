@@ -354,7 +354,8 @@ def test_controller_history_must_be_complete_before_build(tmp_path, monkeypatch,
     if invalid == "incompatible_controller":
         (previous / runtime.POLICY.parent / "host.py").write_text("RUNTIME_PROTOCOL = 1\n")
     atomic_json(control / "handover.json", dict(phase="routing" if invalid == "busy" else "complete",
-                                              old=rollback, new=rollback if invalid == "registry_drift" else active))
+                                              scope="shared", epoch=2, old=rollback,
+                                              new=rollback if invalid == "registry_drift" else active))
     if invalid == "lost_journal":
         (control / "handover.json").unlink()
     checker = Mock(python=old / "bin/python")
@@ -560,9 +561,11 @@ def test_current_diff_uses_only_verified_split_locks_and_preserves_original_gate
     stage, old, _ = _base(tmp_path)
     control = _readers(tmp_path, stage)
     (stage / runtime.POLICY).write_bytes(_encoded(dict(protocol=1)))
-    active = {name: dict(service=name, sha=letter * 40, slot="A", epoch=1)
-              for name, letter in (("agent", "a"), ("console", "b"))}
+    prior = {name: dict(service=name, sha="a" * 40, slot="A", epoch=1) for name in ("agent", "console")}
+    active = dict(prior, console=dict(prior["console"], sha="b" * 40, slot="B", epoch=2))
     atomic_json(control / "current.json", active)
+    atomic_json(control / "previous.json", prior)
+    atomic_json(control / "handover.json", dict(old=prior, new=active, scope="console", epoch=2, phase="complete"))
     trees = [tmp_path / "releases" / target["sha"] for target in active.values()]
     live = _locks(tmp_path, trees)  # Each tree contains only its own service's lock.
     current = trees[1] / "console/requirements.lock"

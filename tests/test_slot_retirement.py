@@ -2,6 +2,8 @@
 from contextlib import nullcontext
 import hashlib
 import os
+from pathlib import Path
+import shutil
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -62,7 +64,7 @@ def env(tmp_path, monkeypatch):
     manager._inspect = Mock(side_effect=inspect)
     old = _pair(LAST, OTHER, "A", 2)
     new = _pair(LIVE, LIVE, "B", 3)
-    manager.record = dict(old=old, new=new, phase="complete", scope="shared", independent_ok=True)
+    manager.record = dict(old=old, new=new, phase="complete", scope="shared", epoch=3, independent_ok=True)
     atomic_json(manager.journal, manager.record)
     atomic_json(manager.previous, old)
     atomic_json(manager.registry, new)
@@ -169,6 +171,127 @@ def test_unmanaged_or_damaged_tree_is_kept(env, case):
     assert env.old.is_dir() and path.is_file()
 
 
+@pytest.mark.parametrize("stage", [False, True], ids=["code", "stage"])
+@pytest.mark.parametrize("when", ["final_census", "quarantined"])
+@pytest.mark.parametrize("change", ["replacement", "extra", "code", "link", "metadata", "hardlink"])
+def test_retirement_rechecks_the_original_tree_before_removal(env, monkeypatch, stage, when, change):
+    target = env.stage if stage else env.old
+    if stage:
+        atomic_json(target / retirement._RECEIPT, retirement._receipt(target, OLD, read_json(env.old / "release.json")))
+        os.utime(target / retirement._RECEIPT, (1, 1))
+        env.old.rename(env.home / "retired-code")
+    else:
+        (target / "agent/logs").mkdir()
+        (target / "agent/logs/keep").write_text("fixture")
+    external = env.home / "outside"
+    external.write_text("untouched")
+    original = env.home / "original"
+    changed = []
+    rename, remove = Path.rename, shutil.rmtree
+
+    def mutate(path):
+        changed.append(path)
+        if change == "replacement":
+            rename(path, original)
+            shutil.copytree(original, path, symlinks=True)
+            assert not path.samefile(original)
+        elif change == "extra":
+            (path / "shared/late.note").touch()
+        elif change == "code":
+            (path / "shared/module.py").write_text("changed")
+        elif change == "link":
+            link = path / ("shared/module.py" if stage else retirement._LINKS[0])
+            link.unlink()
+            link.symlink_to(external)
+        elif change == "hardlink":
+            os.link(path / "shared/module.py", env.home / "other")
+        elif stage:
+            atomic_json(path / "_rollback/slot-manifest.json", env.manager.record["new"])
+        else:
+            metadata = path / "release.json"
+            atomic_json(metadata, dict(read_json(metadata), venv=str(env.home / "unexpected")))
+
+    def observe(path):
+        if census.call_count == 2 and when == "final_census":
+            mutate(target)
+        return set()
+
+    def on_rename(path, dest):
+        result = rename(path, dest)
+        if path == target and when == "quarantined":
+            mutate(result)
+        return result
+
+    def guard(path, *args, **kwargs):
+        assert Path(path).name != target.name, "unverified tree reached deletion"
+        return remove(path, *args, **kwargs)
+
+    guard.avoids_symlink_attacks = remove.avoids_symlink_attacks
+    census = Mock(side_effect=observe)
+    monkeypatch.setattr(retirement, "collect_references", census)
+    monkeypatch.setattr(Path, "rename", on_rename)
+    monkeypatch.setattr(shutil, "rmtree", guard)
+    with pytest.raises(ReleaseBlocked, match="retirement_unverified"):
+        retirement.retire(env.manager)
+    assert len(changed) == 1 and changed[0].is_dir() and external.read_text() == "untouched"
+    assert (changed[0] == target) == (when == "final_census")
+    if when == "quarantined":
+        assert changed[0].parent.parent == env.root and changed[0].parent.name.startswith(".retiring-")
+    if change == "replacement":
+        assert original.is_dir()
+    if not stage:
+        assert (changed[0] / "agent/logs/keep").read_text() == "fixture"
+    assert read_json(env.manager.journal) == env.manager.record
+    assert all(p.is_dir() for p in (env.live, env.last, env.other, env.venv))
+    env.manager.platform.start.assert_not_called()
+
+
+@pytest.mark.parametrize("when", ["census", "quarantined", "logs"])
+def test_late_change_defers_cleanup_without_removing_logs_or_reporting_a_retry(env, monkeypatch, when, capsys):
+    logs = env.old / "agent/logs"
+    logs.mkdir()
+    (logs / "preserved.log").write_text("original")
+    manager = env.manager
+    rename = Path.rename
+    calls = []
+
+    def references(home):
+        calls.append(home)
+        if len(calls) == 2 and when == "census":
+            atomic_json(manager.previous, _pair(OLD, OLD, "A", 2))
+        return set()
+
+    def move(path, dest):
+        result = rename(path, dest)
+        if path == env.old and when == "quarantined":
+            atomic_json(manager.previous, _pair(OLD, OLD, "A", 2))
+        if path.name == "logs" and when == "logs":
+            path.mkdir()
+            (path / "new.log").write_text("late")
+        return result
+
+    monkeypatch.setattr(retirement, "collect_references", references)
+    monkeypatch.setattr(Path, "rename", move)
+    cli._cleanup(manager)
+    assert capsys.readouterr().out == "slot_cleanup=deferred reason=retirement_unverified\n"
+    assert read_json(manager.journal) == manager.record
+    assert read_json(manager.registry) == manager.record["new"]
+    manager.platform.start.assert_not_called()
+    manager.platform.route.assert_not_called()
+    if when == "census":
+        assert (logs / "preserved.log").read_text() == "original"
+        assert not list(env.root.glob(".retiring-*"))
+    else:
+        retired, = env.root.glob(".retiring-*/" + OLD)
+        assert (retired / "shared/module.py").is_file()
+        if when == "logs":
+            assert (retired / "agent/logs/new.log").read_text() == "late"
+            saved, = (env.root / "retired-logs").glob("*/preserved.log")
+            assert saved.read_text() == "original"
+        else:
+            assert (retired / "agent/logs/preserved.log").read_text() == "original"
+
+
 def test_legacy_rollback_console_must_still_serve_its_pages(env):
     version, _ = _tree(env, "e" * 40, capable=False)
     old = _pair(LAST, version.name, "A", 2)
@@ -219,6 +342,7 @@ def test_cli_cleanup_is_not_a_second_transaction(env, monkeypatch, mode, capsys)
     manager.platform.watch_memory.return_value = nullcontext()
     manager.platform.low_memory.is_set.return_value = mode == "low_memory"
     manager.record["independent_ok"] = mode != "postcheck"
+    atomic_json(manager.journal, manager.record)
     manager.run = Mock(return_value=manager.record)
     manager.resolve = Mock(return_value=dict(manager.record))
     sweep = Mock(side_effect=OSError("private exception detail"))

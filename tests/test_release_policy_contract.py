@@ -7,7 +7,7 @@ import pytest
 
 from deploy import release_archive
 from deploy.slots import cli, host
-from deploy.slots.coordinator import Coordinator
+from deploy.slots.coordinator import Coordinator, atomic_json
 from shared.release_slot import ReleaseBlocked
 
 
@@ -80,7 +80,9 @@ def test_memory_veto_never_restarts_or_stops_a_service(tmp_path, scope, emergenc
     platform.emergency = emergency
     platform.check_resources.side_effect = ReleaseBlocked("insufficient_memory")
     manager = Coordinator(tmp_path, platform)
-    manager.current = Mock(return_value={})
+    atomic_json(manager.registry, {
+        name: dict(service=name, slot="A", sha="a" * 40, epoch=1) for name in ("agent", "console")
+    })
     with pytest.raises(ReleaseBlocked, match="insufficient_memory"):
         manager.run("a" * 40, scope)
     platform.check_resources.assert_called_once_with(start=True, scope=scope)
