@@ -575,7 +575,7 @@ FORMS = (
         blank="searchOrderInput", by_number="BILL_CODE", waybill=True,
     ),
     dict(
-        name="回单查询", menu="回单管理/回单查询", call="FIND_TAB_RETURNBILL", basis="登记日期",
+        name="回单查询", menu="回单管理/回单查询", call="FIND_TAB_RETURNBILL", basis="登记日期（本站寄出或派送）",
         columns=(
             "BILL_CODE R_BILLCODE SEND_DATE RECORD_DATE SEND_SITE SEND_CENTER DISPATCH_SITE SUPERIOR_SITE STATE "
             "BL_PROBLEM_FLAG"
@@ -678,8 +678,8 @@ FORMS = (
             "OWNER_SITE SUPERIOR_SITE SUPERIOR_FINANCE_CENTER ACCEPT_COUNTRY ACCEPT_PROVINCE ACCEPT_CITY "
             "ACCEPT_COUNTY ACCEPT_TOWN REGISTER_DATE MODIFY_DATE"
         ),
-        bind=(("LOGIN_SITE_CODE", "loginSiteCode"),),
-        blank="OWNER_SITE_CODE ACCEPT_MAN ACCEPT_MAN_COMPANY ACCEPT_MAN_PHONE",
+        bind=(("LOGIN_SITE_CODE", "loginSiteCode"), ("OWNER_SITE_CODE", "loginSiteCode")),
+        blank="ACCEPT_MAN ACCEPT_MAN_COMPANY ACCEPT_MAN_PHONE",
     ),
     dict(
         name="派送区域查询", menu="基础资料/派送区域查询", call="FIND_ALL_TAB_SITE_PAGE",
@@ -810,11 +810,12 @@ FORMS = (
         by_number="BILL_CODE", waybill=True, required_number=True,
     ),
     dict(
-        name="打印日志查询", menu="运单管理/打印日志查询", call="FIND_TAB_PRINT_COUNT", basis="创建日期",
+        name="打印日志查询", menu="运单管理/打印日志查询", call="FIND_TAB_PRINT_COUNT", basis="创建日期（本站创建）",
         columns="BILL_CODE MAIN_BILL_CODE CREATE_SITE PRINT_NUM CREATE_DATE BILL_TYPE DATA_FROM PRINT_TYPE",
         constants=(("CODE_TYPE", "BILL_CODE"), ("searchDateType", "CREATE_DATE")),
         span=("SEARCH_DATE_RANGE", "CREATE_DATE"),
-        blank="searchOrderInput CREATE_SITE_CODE DATA_FROM BILL_TYPE PRINT_TYPE", by_number="BILL_CODE",
+        blank="searchOrderInput DATA_FROM BILL_TYPE PRINT_TYPE", by_number="BILL_CODE",
+        bind=(("CREATE_SITE_CODE", "loginSiteCode"),),
         waybill=True,
     ),
     dict(

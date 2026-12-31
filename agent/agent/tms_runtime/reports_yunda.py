@@ -10,7 +10,7 @@ import re
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from agent.tms_runtime import reports_yunda_finance as finance, yunda_number_filter as number_filter
-from agent.tms_runtime import yunda_service_reports as service, yunda_workflow as workflow
+from agent.tms_runtime import yunda_service_reports as service, yunda_signed_scans as sign_scans, yunda_workflow as workflow
 from agent.tms_runtime import tracking_reports as tracking
 from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
 from agent.tms_runtime.scripts.yunda_original_data import require_yunda_result
@@ -82,7 +82,9 @@ class Form(Report):
         if self.name == "对赌返利报表":
             form = {"search_condition": json.dumps(form, ensure_ascii=False, separators=(",", ":"))}
         if self.paging == "offset":
-            if self.name in SNAPSHOT_REPORTS:
+            if self.name in sign_scans.KINDS:
+                form.update(limit=sign_scans.PAGE_LIMIT, offset=0)
+            elif self.name in SNAPSHOT_REPORTS:
                 form.update(limit=SNAPSHOT_SIZE, offset=0)
             else:
                 form.update(limit=self.size, offset=(page - 1) * self.size)
@@ -94,7 +96,9 @@ class Form(Report):
         return form
 
 
-REPORTS = tuple(Form(**item) for item in FORMS) + finance.REPORTS + service.REPORTS + (workflow.COUNTS, tracking.YUNDA)
+_FORMS = tuple(Form(**item) for item in FORMS)
+_SIGNS = sign_scans.variants(unique(item for item in _FORMS if item.name == sign_scans.BASE))
+REPORTS = (*_FORMS, *_SIGNS, *finance.REPORTS, *service.REPORTS, workflow.COUNTS, tracking.YUNDA)
 
 
 def _nodes(children, parents=()):
@@ -435,6 +439,15 @@ class Reader:
         payload.update(_page_fields(spec, page))
         headers = {"Origin": origin, "Referer": page.url, "X-Requested-With": "XMLHttpRequest",
                    "Accept": "application/json, text/javascript, */*; q=0.01"}
+        if spec.name in sign_scans.KINDS:
+            def fetch(fields):
+                response = self.session.get(origin + spec.route, params=fields, headers=headers,
+                                            timeout=self.budget.remaining(), allow_redirects=False)
+                return _report_page(spec, response, self.scope)
+
+            result = sign_scans.read(spec, query, self.scope, payload, self.budget, fetch)
+            require(self.identity() == self.scope, code="AUTH_REQUIRED")
+            return result
         if spec.name == "查看留言":
             require(page.url == _NOTICE + "index.html" and origin + spec.route == _NOTICE_API + "index/message/index",
                     code="REPORT_NOT_ALLOWED")

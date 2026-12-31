@@ -142,6 +142,37 @@ def test_failed_attempts_remain_separate_from_the_current_result(monkeypatch):
     assert "2026-12-30" in details and "查询异常和复查结果" in audit.render(data)[0]
 
 
+def test_last_page_proof_is_not_a_full_export(monkeypatch):
+    evidence = sample(monkeypatch)
+    evidence["exports"] = []
+    base = {**evidence["reads"][0], "pages": 2, "tail_size": 1, "consistent": True,
+            "unchanged": True, "different": True, "prior_same": True, "ok": True}
+    evidence["tails"] = [base]
+    row = audit.assemble(evidence)[1][0]
+    assert row[10:12] == ["已核对，末页第2页共1行", "首页转换"]
+    for error in ({"pages": 3}, {"tail_size": 2}, {"total": 22}, {"unchanged": False}, {"ok": 1}):
+        evidence["tails"] = [{**base, **error}]
+        with pytest.raises(ValueError):
+            audit.assemble(evidence)
+    for older in ({"date": "2026-12-29"}, {"time": "2026-12-30T17:00:00+08:00"}):
+        evidence["tails"] = [{**base, **older}]
+        assert audit.assemble(evidence)[1][0][10] == "已核对"
+    evidence["tails"] = [{**base, "ok": False}]
+    assert audit.assemble(evidence)[1][0][10] == "末页未通过"
+
+
+def test_station_comparison_requires_newer_same_day_scoped_read():
+    base = {"name": "签收扫描表", "platform": "yunda", "account": "yunda_default", "date": "2026-12-30",
+            "time": "2026-12-31T02:10:00+08:00", "total": 201, "rows": 20, "cols": 4, "status": "read", "more": True}
+    old = {**base, "superseded_scope": True}
+    new = {**base, "time": "2026-12-31T07:10:00+08:00", "total": 61, "station_checked": True}
+    html = audit._station_rechecks({"reads": [new, old]})
+    assert "旧筛选条数（弃用）" in html and "201" in html and "61" in html
+    for fault in ({"date": "2026-12-29"}, {"time": old["time"]}, {"station_checked": 1}):
+        with pytest.raises(ValueError):
+            audit._station_rechecks({"reads": [old, {**new, **fault}]})
+
+
 def test_only_the_verified_duplicate_tracking_menu_is_counted(monkeypatch):
     monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "合成网点")})
     spec = SimpleNamespace(name="快件跟踪", menu="客服系统/快件跟踪", basis="", waybill=True, required_number=True)

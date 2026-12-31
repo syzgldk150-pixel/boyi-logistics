@@ -227,6 +227,8 @@ class Reader:
             form.update(_SettlementFilters().read(html))
         slow = spec.call in ("FIND_CENTER_CARGO_VOLUME_SUM2", "FIND_SITE_COME_DATA")
         try:
+            if spec.call in ("FIND_TAB_RETURNBILL", "FIND_TAB_PRINT_COUNT"):
+                return _site_documents(self, spec, query, page, form, cols)
             if spec.call == "FIND_CENTER_CARGO_VOLUME_SUM2":
                 form["SITE_FB_CODE"] = _current_center(self, page, html)
                 if spec == _VOLUME_WINDOWS:
@@ -259,6 +261,10 @@ class Reader:
         if spec.call == "FIND_SITE_COME_DATA":
             require(all(row.get("PRE_OR_NEXT_STATION") in (self.site, self.info["loginSiteName"]) for row in rows),
                     code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.call == "FIND_CUSTOMER_DISP_LIST":
+            require(all(str(row.get("OWNER_SITE_CODE")) == self.site
+                        and row.get("OWNER_SITE") == self.info["loginSiteName"] for row in rows),
+                    code="ACCOUNT_PLATFORM_MISMATCH")
         if spec.call == "FIND_TAB_SERVICE_LOG_PAGE":
             require(all(str(row.get("REGISTER_SITE_CODE")) == self.site or
                         row.get("REGISTER_SITE") == self.info["loginSiteName"] for row in rows),
@@ -284,6 +290,45 @@ class Reader:
         if spec.call == "FIND_SCAN_DISP_LIST":
             return _dispatch_list(self, query, cols, rows, result["total"])
         return table(query, cols, rows, result["total"])
+
+
+def _site_documents(reader, spec, query, page, form, cols):
+    """Login alone does not filter these two MiniUI lists. Read the station fields explicitly."""
+    print_log = spec.call == "FIND_TAB_PRINT_COUNT"
+    sides = ("CREATE_SITE",) if print_log else ("SEND_SITE", "DISPATCH_SITE")
+    day_key = "CREATE_DATE" if print_log else "REGISTER_DATE"
+    merged = {}
+    for index, side in enumerate(sides):
+        if index:
+            require(reader.budget.remaining() > 1, code="REPORT_TIMEOUT")
+            sleep(1)
+        params = {**form, side + "_CODE": reader.site, "pageIndex": 0, "pageSize": SNAPSHOT_SIZE}
+        block = _ronghui_rows(reader.session, page, spec.call, params, reader.budget.remaining())
+        rows, total = block["rows"], block["total"]
+        require(type(total) is int and 0 <= total)
+        require(total <= SNAPSHOT_SIZE, code="REPORT_SNAPSHOT_LIMIT")
+        require(isinstance(rows, list) and len(rows) == total)
+        seen = set()
+        for row in rows:
+            require(isinstance(row, dict) and reader.site and str(row.get(side + "_CODE")) == reader.site
+                    and reader.info.get("loginSiteName") and row.get(side) == reader.info["loginSiteName"],
+                    code="ACCOUNT_PLATFORM_MISMATCH")
+            require(query["date_from"] <= str(row.get(day_key) or "")[:10].replace("/", "-") <= query["date_to"])
+            if "waybill_no" in query:
+                require(str(row.get(spec.number_field) or "") == query["waybill_no"])
+            rid = row.get("ROW_ID")
+            require(type(rid) in (str, int) and str(rid).strip() and str(rid) not in seen)
+            key = str(rid)
+            seen.add(key)
+            if key in merged:
+                # A local delivery may match both filters. Require the same station pair and visible record.
+                old = merged[key]
+                require(not print_log and all(old.get(k) == row.get(k) for k in (
+                    "SEND_SITE_CODE", "DISPATCH_SITE_CODE", day_key, *(name for name, _ in cols))))
+            else:
+                merged[key] = row
+    resolve_login_site_code(reader.session, explicit_site_code=reader.site)
+    return snapshot_table(query, cols, list(merged.values()), len(merged))
 
 
 def _check_center(reader, rows):

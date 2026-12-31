@@ -129,10 +129,55 @@ def _result(spec, row, export, exact):
     return [status, period, when, row["source_count"] if single else total, count, cols, second, exported, waybill]
 
 
+def _tail_check(row, proof):
+    """Test the observed last page separately from contiguous full exports."""
+    if not proof or _stamp(proof) < _stamp(row) or proof.get("date") != row.get("date"):
+        return ""
+    if not proof.get("ok"):
+        return "末页未通过"
+    size, total = row["rows"], row["total"]
+    _check(row.get("next_verified") is True and total > size > 0 and proof.get("ok") is True
+           and all(proof.get(k) is True for k in ("consistent", "different", "unchanged", "prior_same"))
+           and all(_number(proof.get(k)) for k in ("pages", "total", "rows", "cols", "tail_size"))
+           and all(row[key] == proof[key] for key in ("rows", "total", "cols"))
+           and proof["pages"] == (total + size - 1) // size and proof["tail_size"] == (total - 1) % size + 1)
+    return f"已核对，末页第{proof['pages']}页共{proof['tail_size']}行"
+
+
+def _station_rechecks(evidence):
+    """Make the corrections to earlier unrestricted form defaults explicit."""
+    pages = {
+        ("ronghui", "回单查询"): "本站寄出或派送，按原记录去重",
+        ("ronghui", "打印日志查询"): "本站创建",
+        ("yunda", "签收扫描表"): "本站扫描，含正常和异常",
+    }
+    current = _latest(evidence["reads"])
+    records = []
+    for old in evidence["reads"]:
+        if not old.get("superseded_scope"):
+            continue
+        account, name = _account(old), old["name"]
+        platform, title = ACCOUNTS_BY_ID[account]
+        _check((platform, name) in pages and old.get("superseded_scope") is True and _number(old["total"]))
+        latest = current[account, name]
+        _check(_stamp(latest) > _stamp(old) and latest.get("date") == old["date"] and old["date"]
+               and latest.get("station_checked") is True)
+        spec, = (s for s in _adapter(platform).REPORTS if s.name == name)
+        status, day, when, total, *_ = _result(spec, latest, None, None)
+        records.append([LABELS[platform], title, name, day, old["total"], pages[platform, name],
+                        status, total, when])
+    if not records:
+        return ""
+    head = ("平台", "账号", "报表", "日期", "旧筛选条数（弃用）", "复查条件", "结果", "本站条数", "复查时间（北京）")
+    return ("<h2>网点范围纠正</h2><p>旧筛选包含其他网点，严禁用于本站统计。韵达原页默认只查异常签收，"
+            "新查询按本站核对全部签收，正常与异常可分开查，不能相加到全部签收之上。</p>" + _table(head, records))
+
+
 def assemble(evidence, *, catalogs=None):
     """Group only exact platform, account and full menu matches. Later failures supersede prior successes."""
     listings = _latest(evidence["lists"], listings=True)
     readings, exports, exact = (_latest(evidence[k]) for k in ("reads", "exports", "exact"))
+    tails = _latest(evidence.get("tails", []))
     remarks = {"denied": "原站未授权", "not_found": "原站页面 404", "error": "原站查询 500",
                "claim": "有接单风险，已拦截"}
     flags = {(_account(r), r["path"]): remarks[r["reason"]] for r in evidence.get("conditions", [])}
@@ -186,6 +231,8 @@ def assemble(evidence, *, catalogs=None):
             for spec in by_path.get(entry, ()):
                 key = account, spec.name
                 row = _result(spec, readings.get(key), exports.get(key), exact.get(key))
+                if key in tails and row[6] == "已核对":
+                    row[6] = _tail_check(readings[key], tails[key]) or row[6]
                 result.append(prefix + [title, spec.name] + row)
         counts = Counter(row[4] for row in result[start:])
         accounts.append(prefix + [len(paths), len(by_path), len(allowed), counts["有记录"], counts["无数据"],
@@ -445,7 +492,7 @@ def render(evidence):
     page_count = sum(row[2] for row in accounts)
     count = sum(row[3] for row in accounts)
     failures = sum(row[7] for row in accounts)
-    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full")
+    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails")
                 for r in evidence.get(k, [])).strftime("%Y-%m-%d %H:%M:%S")
     metrics = (("账号与报表组合", len(checked)), ("有记录", headers["有记录"]), ("无数据", headers["无数据"]),
                ("失败或缺测", failures), ("仅核对计数", headers["仅核对计数"]), ("多页整表核对", cycles["整表核对"]))
@@ -470,11 +517,12 @@ def render(evidence):
 <h2>预付款账单专项</h2>
 <p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
 {detail}
+{_station_rechecks(evidence)}
 {_tracking_checks(evidence)}
 {_date_comparison(evidence)}
 {_rechecks(evidence)}
 <h2>逐项明细</h2>
-<p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。百世司机登记数、派件任务单和派件排车的任务返回条数只验原站计数。原站总数栏列出所查计数，首页的一行是统计值。</p>
+<p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。标有末页行数的检查另查了尾页并回读首页，未逐页时不算整表核对。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。百世司机登记数、派件任务单和派件排车的任务返回条数只验原站计数。原站总数栏列出所查计数，首页的一行是统计值。</p>
 <form><label>搜索菜单或报表<input type="search" id="search" placeholder="如 预付款、问题件"></label>
 {filters}<button type="reset">清除筛选</button></form><output aria-live="polite"></output>
 {_table(HEADINGS, matrix, filters=True)}

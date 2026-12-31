@@ -1284,7 +1284,7 @@ FORMS = (
     dict(
         name="签收扫描表", menu="报表管理/签收扫描表", host="rpts-kyrpts.yunda56.com:8081",
         path="/kyrpts/shipmentqry/page/ky_shipment_rcv_qry", route="/kyrpts/shipmentqry/searchData",
-        method="GET", basis="扫描时间", paging="offset",
+        method="GET", basis="本站扫描时间（全部）", paging="offset",
         columns=(
             ("ship_id", "主单号"),
             ("ship_cnt", "开单件数"),
@@ -1306,13 +1306,13 @@ FORMS = (
         constants=(
             ("order", "asc"),
             ("site_typ", "1"),
-            ("cfm_rcv_typ", "1"),
+            ("cfm_rcv_typ", ""),
             ("search_tm_typ", "0"),
             ("roleSign", "brch1"),
         ),
-        bind=(("pmtNum", "websiteCode"),),
+        bind=(("pmtNum", "websiteCode"), ("wd_cd", "websiteCode")),
         blank=(
-            "grtr_dist prov dbct wd_cd site if_cfm_img if_floor_img if_cfm_sign if_send_err excp_cfm_rcv_typ "
+            "grtr_dist prov dbct site if_cfm_img if_floor_img if_cfm_sign if_send_err excp_cfm_rcv_typ "
             "scan_emp docId"
         ),
         start=(("start_time", " 00:00:00"),), end=(("end_time", " 23:59:59"),),

@@ -206,9 +206,10 @@ def validated_result(params, envelope):
         if "waybill_no" in params:
             allowed.add("waybill_no")
         if "snapshot" in data:
-            dispatch = params["platform"] == "ronghui" and params.get("report") == "派件清单"
+            station = params["platform"] == "ronghui" and params.get("report") in {
+                "派件清单", "回单查询", "打印日志查询"}
             board = params["platform"] == "best" and params.get("report") in BEST_BOARD_DAYS
-            if ((params["platform"] != "yunda" and not dispatch and not board)
+            if ((params["platform"] != "yunda" and not station and not board)
                     or not isinstance(data["snapshot"], str)
                     or not re.fullmatch("[0-9a-f]{64}", data["snapshot"])):
                 raise ValueError("原站表格核对标识无效。")
