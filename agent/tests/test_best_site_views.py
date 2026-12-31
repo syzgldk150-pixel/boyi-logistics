@@ -224,3 +224,69 @@ def test_route_empty_invalid_content_changed_scope_and_extra_filters():
     r.notice_user.side_effect = [42, 43]
     with pytest.raises(DirectBusinessError):
         site.read(r, site.ROUTE, RQ)
+
+
+_DELAY_NUMBER = "82900000001"
+_DELAY_QUERY = {**QUERY, "waybill_no": _DELAY_NUMBER}
+_DELAY_PAGE = {"count": 0, "currentPage": 1, "pageSize": 50, "list": []}
+_DELAY_ENTRY = {"transOrderCode": _DELAY_NUMBER, "registerSiteName": "本站", "registerSiteId": 7,
+                "createdTime": "2026-12-19 08:09:10", "applyDays": 2, "approvalTime": "2026-12-19 08:12:16",
+                "approvalDays": 0, "delayApplyReason": "不可见", "approvalInstruction": "不可见", "approvalStatus": "不可见"}
+
+
+def test_delay_only_looks_up_the_explicit_bill_without_new_withhold_or_registration():
+    r = reader(site.DELAY)
+    assert site.DELAY.describe()["requires_waybill"] and "不提交" in site.DELAY.describe()["scope_note"]
+    with pytest.raises(ValueError):
+        site.DELAY.prepare({"platform": "best", **QUERY})
+    for bad in (QUERY, {**_DELAY_QUERY, "date_from": DAY}, {**_DELAY_QUERY, "waybill_no": "123X"}):
+        with pytest.raises(DirectBusinessError):
+            site.read(r, site.DELAY, bad)
+    r.request.assert_not_called()
+    r.request.return_value = {"pageList": _DELAY_PAGE}
+    data = site.read(r, site.DELAY, _DELAY_QUERY)
+    assert data["status"] == "no_data" and data["total"] == 0 and not data["rows"] and len(data["columns"]) == 6
+    r.request.assert_called_once_with("POST", "/ltlv5-war/web/withhold/delayApply/searchCodWithholdDelayApplyList",
+                                      "/examineAndException/others/withholdDelayApply", site._json,
+                                      json={"pageNumber": 1, "currentPage": 1, "pageSize": 50,
+                                            "transOrderCode": _DELAY_NUMBER})
+    r.notice_user.side_effect = [42, 43]
+    with pytest.raises(DirectBusinessError):
+        site.read(r, site.DELAY, _DELAY_QUERY)
+
+
+@pytest.mark.parametrize("change", [
+    {"list": None}, {"count": True}, {"count": 1}, {"currentPage": True}, {"pageSize": 20},
+    {"currentPage": 0, "pageSize": 0}, {"count": -1}, {"list": "[]"},
+])
+def test_delay_is_not_empty_when_server_page_is_invalid(change):
+    r = reader(site.DELAY)
+    r.request.return_value = {"pageList": {**_DELAY_PAGE, **change}}
+    with pytest.raises(DirectBusinessError):
+        site.read(r, site.DELAY, _DELAY_QUERY)
+
+
+def test_delay_scopes_every_row_and_only_returns_verified_visible_columns(monkeypatch):
+    r = reader(site.DELAY)
+    monkeypatch.setattr(site, "_site_scope", lambda *args, **kwargs: SCOPE)
+
+    def fetch(**changes):
+        r.request.side_effect = [
+            {"pageList": {**_DELAY_PAGE, "currentPage": 2, "count": 51, "list": [{**_DELAY_ENTRY, **changes}]}},
+            {"siteVo": {"name": "本站", "code": "0083"}}]
+        return site.read(r, site.DELAY, {**_DELAY_QUERY, "page": 2})
+
+    result = fetch()
+    assert result["total"] == 51 and result["page_size"] == 50 and not result["has_more"]
+    assert r.request.call_args_list[0].kwargs["json"] == {
+        "pageNumber": 2, "currentPage": 2, "pageSize": 50, "transOrderCode": _DELAY_NUMBER}
+    assert len(result["rows"][0]) == 6 and result["rows"][0]["approvalDays"] == 0 and "不可见" not in str(result)
+    assert fetch(approvalTime=None, approvalDays=None)["rows"][0]["approvalDays"] is None
+    for bad in ({"transOrderCode": "82900000002"}, {"registerSiteId": 8}, {"registerSiteName": "外站"},
+                {"registerSiteCode": "9999"}, {"applyDays": True}, {"approvalTime": "2026-02-30 12:30:31"}, {"approvalDays": -1},
+                {"createdTime": "2026-12-19"}, {"approvalDays": False}):
+        with pytest.raises(DirectBusinessError):
+            fetch(**bad)
+    r.identity.return_value = ("8", 11, "01")
+    with pytest.raises(DirectBusinessError):
+        fetch()

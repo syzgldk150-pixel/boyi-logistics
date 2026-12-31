@@ -9,6 +9,7 @@ from agent.tms_runtime.best_list_pages import _in_range
 from agent.tms_runtime.best_prepay_bills import _json
 from agent.tms_runtime.report_table import Report, require, table
 from agent.tms_runtime.session_best_adapter import BEST_SITE_CALLBACK, BEST_SITE_PATH, _best_context, _site_scope
+from agent.tracking_number_validation import validate_tracking_number
 from shared.platform_reports import BEST_ROUTE_MENU, BEST_ROUTE_NAME, DESTINATION
 
 
@@ -34,22 +35,33 @@ DISPATCH_TASKS = SiteView(
     name="派件排车（任务返回条数）", menu="设置/考勤管理（老）/派件排车", path="/settings/attendManage/dispatchCarList",
     route=TASKS.route, basis="创建日期（原页截至次日零点，仅核对返回条数）",
 )
+DELAY = SiteView(
+    name="延期派送登记记录", menu="考核与异常/其他/延期派送管理", path="/examineAndException/others/withholdDelayApply",
+    route="/ltlv5-war/web/withhold/delayApply/searchCodWithholdDelayApplyList", waybill=True, required_number=True,
+)
 ROUTE = SiteView(
     name=BEST_ROUTE_NAME, menu=BEST_ROUTE_MENU, path="/tools/infoQuery/routerQuery",
     route="/ltlv5-war/web/coolBeeRoute/searchCenterRoute", basis="查询日期对应的星期", max_days=1,
 )
 _STOP = re.compile(r"[一-鿿A-Za-z0-9·（）()_-]{1,40}\[[0-9]{1,2} (?:[01][0-9]|2[0-3]):[0-5][0-9]\]")
-VIEWS = (NETWORK, DRIVERS, TASKS, DISPATCH_TASKS, ROUTE)
+VIEWS = (NETWORK, DRIVERS, TASKS, DISPATCH_TASKS, ROUTE, DELAY)
 COUNT_VIEWS = frozenset(s.name for s in (DRIVERS, TASKS, DISPATCH_TASKS))
 
 
-def _network(reader):
+def verified_site(reader):
+    """Bind the name and code shown on the V5 page to the same signed-in company and site."""
     site_info = reader.request("GET", BEST_SITE_PATH, "/", _best_context, params={"jsonpCallback": BEST_SITE_CALLBACK})
     require(_site_scope(site_info, require_company=True) == reader.scope, code="AUTH_REQUIRED")
     site = site_info["siteVo"]
     name, code = site.get("name"), site.get("code")
     require(isinstance(name, str) and name.strip() and isinstance(code, str)
             and re.fullmatch(r"[A-Za-z0-9-]{1,30}", code), code="AUTH_REQUIRED")
+    return site
+
+
+def _network(reader):
+    site = verified_site(reader)
+    name, code = site["name"], site["code"]
     # The V5 search box resolves a name to an ID. Use only the current, verified ID.
     body = reader.request("POST", NETWORK.route, NETWORK.path, _json,
                           json={"siteId": str(reader.scope[0]), "fourCantonId": None})
@@ -102,6 +114,46 @@ def _tasks(reader, spec, query):
     return (("returned", "本次返回条数"),), {"returned": len(rows)}
 
 
+def _delay_time(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", value):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _delay(reader, query):
+    # Enter in V5 also triggers a separate withhold lookup. Only request the existing registrations.
+    number, page = query.get("waybill_no"), query["page"]
+    require(isinstance(number, str) and number.isascii() and number.isdigit()
+            and validate_tracking_number(number, provider_hint="best").ok
+            and not {"date_from", "date_to", "destination"} & query.keys(), code="INVALID_BUSINESS_INPUT")
+    body = reader.request("POST", DELAY.route, DELAY.path, _json, json={
+        "pageNumber": page, "pageSize": 50, "currentPage": page, "transOrderCode": number})
+    info = body.get("pageList")
+    require(isinstance(info, dict) and type(info.get("currentPage")) is int and info["currentPage"] == page
+            and type(info.get("pageSize")) is int and info["pageSize"] == 50
+            and type(info.get("count")) is int and info["count"] >= 0 and isinstance(info.get("list"), list))
+    rows = info["list"]
+    if rows:
+        site = verified_site(reader)
+        for row in rows:
+            require(isinstance(row, dict) and row.get("transOrderCode") == number)
+            require(row.get("registerSiteName") == site["name"]
+                    and ("registerSiteCode" not in row or row["registerSiteCode"] == site["code"])
+                    and ("registerSiteId" not in row or str(row["registerSiteId"]) == reader.scope[0]),
+                    code="ACCOUNT_PLATFORM_MISMATCH")
+            require(_delay_time(row.get("createdTime")) and type(row.get("applyDays")) is int and row["applyDays"] > 0
+                    and (row.get("approvalTime") is None or _delay_time(row["approvalTime"]))
+                    and (row.get("approvalDays") is None
+                         or type(row["approvalDays"]) is int and row["approvalDays"] >= 0))
+    columns = (("transOrderCode", "运单编号"), ("registerSiteName", "登记站点"), ("createdTime", "登记时间"),
+               ("applyDays", "申请天数"), ("approvalTime", "审核时间"), ("approvalDays", "获批天数"))
+    return table(query, columns, rows, info["count"], size=50)
+
+
 def _routes(reader, query):
     district = query.get("destination")
     require(isinstance(district, str) and re.fullmatch(DESTINATION["pattern"], district)
@@ -140,10 +192,10 @@ def _routes(reader, query):
 
 def read(reader, spec, query):
     require(spec in VIEWS and spec in reader.available(), code="REPORT_NOT_ALLOWED")
-    require(query["page"] == 1, code="PAGE_OUT_OF_BOUNDS")
+    require(spec == DELAY or query["page"] == 1, code="PAGE_OUT_OF_BOUNDS")
     staff = reader.notice_user()
-    if spec == ROUTE:
-        result = _routes(reader, query)
+    if spec in (ROUTE, DELAY):
+        result = _routes(reader, query) if spec == ROUTE else _delay(reader, query)
         require(reader.identity() == reader.scope and reader.notice_user() == staff, code="AUTH_REQUIRED")
         return result
     if spec == NETWORK:

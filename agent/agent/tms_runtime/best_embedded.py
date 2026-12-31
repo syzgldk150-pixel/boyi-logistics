@@ -11,7 +11,7 @@ import re
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from agent.tms_runtime import best_arrivals, best_list_pages as lists
+from agent.tms_runtime import best_arrivals, best_list_pages as lists, best_map_history as maps
 from agent.tms_runtime.best_analysis import Analysis, TEMPLATES
 from agent.tms_runtime.report_browser import report_session, timeout_ms
 from agent.tms_runtime.report_table import Report, require, table
@@ -174,6 +174,8 @@ def _asset(req, path):
 
 
 _ARRIVALS = Board("今日实时到货", "基础服务/派签/今日实时到货", path=best_arrivals.PATH, host=_MAIN, system="V5")
+_HISTORY = Board("派件地图（历史记录）", "设置/信息管理/派件地图", basis="修改时间",
+                 path=maps.PATH, host=maps.HOST, system="HISTORY")
 BOARDS = (
     Board("质量汇总看板(新)", "考核与异常/质量稽查（网点）/质量汇总看板(新)",
           path="/examineAndException/qualityInspect/summaryAppeal", host=_HONG, system="HONG-QIAO"),
@@ -183,7 +185,7 @@ BOARDS = (
     *(Board(s.name, s.menu, path=s.path, basis=s.basis, system=s.system,
             host={"V5": _MAIN, "CRM": _CRM, "HONG-QIAO": _HONG}[s.system])
       for s in lists.LISTINGS.values()),
-    _ARRIVALS,
+    _ARRIVALS, _HISTORY,
 )
 
 
@@ -193,6 +195,7 @@ class _Gate:
         self.analysis = Analysis(spec) if spec.system == "BI" else None
         self.listing = lists.LISTINGS.get(spec.name)
         self.arrivals = best_arrivals.Arrivals() if spec == _ARRIVALS else None
+        self.history = maps.History(reader) if spec == _HISTORY else None
         self.site = lists.site_context(reader) if self.listing in (lists.DISPATCH, lists.REQUEST) else None
         self.opened = False
         self.signed_in = False
@@ -213,6 +216,15 @@ class _Gate:
                     and req.frame.parent_frame == self.page.main_frame):
                 return "document"
             return ""
+        if self.history:
+            if not main:
+                if not self.opened or req.frame.parent_frame != self.page.main_frame:
+                    return ""
+                return self.history.allow(req, url, main)
+            if url.netloc != _MAIN or url.fragment or document and self.opened:
+                return ""
+            if self.opened and path == maps.ISSUE:
+                return self.history.allow(req, url, main)
         if self.analysis and (main or req.frame.parent_frame == self.page.main_frame):
             allowed = self.analysis.allow(req, url, main)
             if allowed:
@@ -267,8 +279,8 @@ class _Gate:
                 return
             # Do not allow the networking layer to follow an uninspected redirect.
             options = {}
-            if kind == "query" and self.arrivals:
-                options["url"] = self.arrivals.page_url(route.request, self.query)
+            if kind == "query" and (self.arrivals or self.history):
+                options["url"] = (self.arrivals or self.history).page_url(route.request, self.query)
             elif kind == "query" and self.listing:
                 require(not self.results, code="PLATFORM_PAGE_CHANGED")
                 options["post_data"] = lists.payload(
@@ -286,7 +298,15 @@ class _Gate:
                         self.failure = "AUTH_REQUIRED" if response.status in (401, 403) else "PLATFORM_REJECTED"
                     route.abort()
                     return
-                if kind == "embed" or kind == "document" and self.spec.system == "V5":
+                if self.history and kind not in ("application", "asset"):
+                    require(response.status == 200, code="PLATFORM_REJECTED")
+                    if kind in ("history-session", "history-sites"):
+                        self.history.accept(kind, response.json())
+                    if kind == "history-frame":
+                        require("text/html" in response.headers.get("content-type", ""), code="PLATFORM_PAGE_CHANGED")
+                        route.fulfill(response=response, headers={**response.headers, "referrer-policy": "no-referrer"})
+                        return
+                if kind == "embed" or kind == "document" and self.spec.system in ("V5", "HISTORY"):
                     self.opened = True
                 if kind == "schedule":
                     self.arrivals.accept(response.json())
@@ -317,14 +337,14 @@ class _Gate:
             button.first.wait_for(state="visible", timeout=timeout_ms(self.budget, 8))
             require(button.count() == 1 and not self.results and not self.failure, code="PLATFORM_PAGE_CHANGED")
             button.click(timeout=timeout_ms(self.budget, 4))
-        while not self.results and not self.failure:
+        while (not self.results or self.history and not self.history.ready) and not self.failure:
             self.page.wait_for_timeout(min(125, timeout_ms(self.budget)))
         require(not self.failure, code=self.failure)
         require(len(self.results) == 1 and self.opened, code="PLATFORM_PAGE_CHANGED")
         frame, body = self.results[0]
         require(urlsplit(frame.url).netloc == self.spec.host, code="AUTH_REQUIRED")
-        if self.arrivals:
-            data = self.arrivals.render(frame, body, self.query, self.budget)
+        if self.arrivals or self.history:
+            data = (self.arrivals or self.history).render(frame, body, self.query, self.budget)
             require(not self.failure and len(self.results) == 1, code="PLATFORM_PAGE_CHANGED")
             return data
         if self.listing:
@@ -365,4 +385,6 @@ def read_board(reader, spec, query):
     require(reader.identity() == reader.scope and reader.notice_user() == staff, code="AUTH_REQUIRED")
     if gate.site:
         require(lists.site_context(reader) == gate.site, code="AUTH_REQUIRED")
+    if gate.history:
+        require(maps.current_site(reader) == gate.history.site, code="AUTH_REQUIRED")
     return result

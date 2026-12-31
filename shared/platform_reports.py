@@ -111,6 +111,8 @@ def _label(value, size=100):
 # These accounts can see some of the same directories or logs. The login identifies
 # the source but does not establish ownership of every record.
 SCOPE_NOTES = {
+    "考核与异常/其他/延期派送管理": "仅核对指定运单的本站延期派送登记记录，不查最新留仓，不提交申请。获批天数不代表审批状态。",
+    "设置/信息管理/派件地图": "仅查当前登录网点的派件地图修改历史，不包含人员、坐标、地图编辑或派送范围。",
     BEST_ROUTE_MENU: "按目的省市区和所选日期对应的星期查询原站路由计划，不代表实际发车或运单轨迹。",
     "客服管理/云呼263通话记录": "原站未提供网点筛选。不同账号可见相同记录，不能作为本站通话量或跨账号相加。",
     "申报管理/异常申报/网点异常报备": "仅查当前登录网点，逐条核对报备网点编码和名称。",

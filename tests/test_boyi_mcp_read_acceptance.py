@@ -253,3 +253,16 @@ def test_route_evidence_retains_independent_district_results(monkeypatch):
     for bad in (None, "湖南省/长沙市/雨花区/详细地址", "雨花区", "http://other.invalid/"):
         with pytest.raises(ValueError):
             audit._result(site, {**row, "destination": bad}, None, None)
+
+
+def test_scoped_registration_samples_are_distinct_from_tracking_evidence():
+    item = dict(platform="best", account="best_default", name=audit.DELAY.name, time="2026-12-31T01:00:00+08:00",
+                date="", source_start="2026-12-17", source_end="2026-12-23", sample_index=1,
+                status="no_data", total=0, rows=0, cols=6, more=False, required=True)
+    html = audit._tracking_checks({"reads": [item, dict(item, sample_index=0)]})
+    assert html.count("延期派送登记记录") == 2 and "非空行和导出" in html and "无数据" in html
+    assert "有登记" in audit._tracking_checks({"reads": [dict(item, rows=1, total=1, status="read")]})
+    for bad in ({"required": False}, {"rows": 1}, {"status": "read"}, {"cols": 7}, {"source_end": "2026-12-24"},
+                {"platform": "yunda", "account": "yunda_default"}):
+        with pytest.raises(ValueError):
+            audit._tracking_checks({"reads": [{**item, **bad}]})

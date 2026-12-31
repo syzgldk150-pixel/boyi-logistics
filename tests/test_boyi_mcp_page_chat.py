@@ -21,6 +21,7 @@ TODAY = date(2026, 12, 30)
     ("查融辉大祥站的快件跟踪单号R12345678901", "price_default", "快件跟踪", "R12345678901"),
     ("查融辉操作场快件跟踪新单号R12345678901", "ronghui_default", "快件跟踪新", "R12345678901"),
     ("查询韵达快件跟踪单号99999999999", "yunda_default", "快件跟踪", "99999999999"),
+    ("查百世延期派送登记记录，运单号82900000001", "best_default", "延期派送登记记录", "82900000001"),
     ("查看百世快件跟踪查询单号82900000001", "best_default", "快件跟踪查询", "82900000001"),
 ])
 def test_tracking_uses_an_explicit_account_and_number(text, identity, report, bill):

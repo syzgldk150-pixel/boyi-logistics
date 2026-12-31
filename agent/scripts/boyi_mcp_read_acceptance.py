@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 
-from agent.tms_runtime.best_site_views import COUNT_VIEWS
+from agent.tms_runtime.best_site_views import COUNT_VIEWS, DELAY
 from agent.tms_runtime.platform_reports import _adapter
 from shared.platform_reports import (
     ACCOUNTS, BEST_BOARD_DAYS, BEST_ROUTE_NAME, DESTINATION, LABELS, SCOPE_NOTES, ZONE, board_period,
@@ -72,9 +72,9 @@ _CONDITIONS = {
     "claim": ("有接单风险，已拦截", "打开处理页可能产生接单。查记录请使用独立的投诉查询。"),
     "view_failed": ("受控浏览器未加载", "受控环境内原页未加载到可核验的表格，尚未确认原站是否故障。"),
     "map_session": ("地图登录未核验", "需另验原站地图登录和可见范围，禁止转送客户地址。"),
+    "map_layer": ("行政区划图层未核验", "百世本人地图登录和图层开关已核对。原页依赖外部地图，未加载第三方脚本或发送地址，未取得区划结果。"),
     "batch_import": ("需导入文件", "原页要求导入地址文件后解析。未上传地址或向地图服务转送资料。"),
     "input_batch": ("缺少原站地址批次", "原页按既有地址批次读结果。未上传地址，未发起新的批量匹配。"),
-    "waybill_input": ("登记页需指定单号", "需指定可核验的真实单号，先确认独立查询不会新增延期登记。"),
 }
 _PERSONAL = frozenset("用户权限 安全日志 满帮账号管理 用户审核 用户管理（网点） 角色管理（网点） 面单脱敏信息查询".split())
 
@@ -551,11 +551,17 @@ def _tracking_checks(evidence):
             continue
         account, name = _account(row), row["name"]
         platform, label = ACCOUNTS_BY_ID[account]
-        _check(name in _CHANNELS and row.get("required") is True and row.get("status") == "read")
+        registration = platform == "best" and name == DELAY.name
+        _check(row.get("required") is True and (registration or name in _CHANNELS))
         start, end = (datetime.strptime(row[k], "%Y-%m-%d").date() for k in ("source_start", "source_end"))
         index = row.get("sample_index", 0)
         _check(_number(index) and index < 100 and 0 <= (end - start).days < 7)
-        _check(_number(row["total"]) and _number(row["rows"]) and 0 < row["rows"] <= row["total"])
+        if registration:
+            _check(row.get("status") in ("read", "no_data") and row.get("cols") == 6)
+            _result(DELAY, row, None, None)
+        else:
+            _check(row.get("status") == "read" and _number(row["total"]) and _number(row["rows"])
+                   and 0 < row["rows"] <= row["total"])
         for field in ("sites", "mentions", "states"):
             _check(_number(row.get(field, 0)) and row.get(field, 0) <= row["rows"])
         key = (account, name, start, end, index)
@@ -567,14 +573,21 @@ def _tracking_checks(evidence):
     for (account, name, start, end, index), row in sorted(groups.items()):
         platform, label = ACCOUNTS_BY_ID[account]
         period = start.isoformat() if start == end else f"{start} 至 {end}"
+        if name == DELAY.name:
+            records.append([LABELS[platform], label, name, period, index + 1, row["total"], "", "",
+                            "无数据" if not row["total"] else "有登记", _stamp(row).strftime("%m-%d %H:%M:%S")])
+            continue
         note = ""
         if name == "快件跟踪新" and "same_visible" in row:
             note = "两页一致" if row["same_visible"] is True else "两页有差异"
         records.append([LABELS[platform], label, name, period, index + 1, row["total"], row["sites"],
                         row.get("mentions", ""), note, _stamp(row).strftime("%m-%d %H:%M:%S")])
-    head = ("平台", "业务账号", "跟踪入口", "样本来源日期", "样本序号", "扫描条数",
+    head = ("平台", "业务账号", "查询入口", "样本来源日期", "样本序号", "原站条数",
             "首页可见站点行", "首页涉及网点行", "同单核对", "查询时间（北京）")
-    return ("<h2>实单轨迹抽样</h2><p>从同一账号指定日期的原站列表取样。日期用于选样，轨迹按单号读取。"
+    extra = ("百世延期派送按同账号开单列表抽样，只读登记记录。无数据时未核验非空行和导出。"
+             if any(name == DELAY.name for _, name, *_ in groups) else "")
+    return ("<h2>实单轨迹抽样和按单核对</h2><p>从同一账号指定日期的原站列表取样。日期用于选样，轨迹按单号读取。"
+            f"{extra}"
             "融辉两个入口逐行比对同一张运单。韵达涉及网点按原站出现顺序排列，不能据此认定扫描位置。"
             "百世回单独立运输记录不计入货物轨迹。表内序号只在本次账号和来源期间内有效，不能跨行求和。</p>"
             + _table(head, records))
