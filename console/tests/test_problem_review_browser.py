@@ -89,6 +89,8 @@ def test_chat_pictures_are_bound_to_explicit_account_only(console):
     ("登记韵达123456789问题件，内容为外箱", "yunda_default"),
     ("登记百世82000000001问题件，内容为外箱", "best_default"),
     ("登记融辉R12345678901问题件，内容为外箱", ""),
+    ("登记韵达二级网点123456789问题件，内容为外箱", ""),
+    ("登记韵达某分部123456789问题件，内容为外箱", ""),
     ("登记融辉大祥站与自提部R12345678901问题件，内容为外箱", ""),
     ("登记融辉大祥站和韵达R12345678901问题件，内容为外箱", ""),
 ])
@@ -125,3 +127,65 @@ def test_local_page_in_a_real_browser_does_not_send_user_data(browser, width, mo
         page.get_by_text("资料已清空", exact=False).wait_for()
         assert not page.locator("input").count()
         assert requests == ["GET"] and not errors
+
+
+@pytest.mark.parametrize("change,photo_first", [
+    (MSG.replace("大祥站", "大祥S站"), False),
+    (MSG.replace("78901", "78909"), True),
+    (MSG.replace("大祥站", "大祥站与自提部"), True),
+    (MSG.replace("R12345678901", "R12345678901、R12345678902"), False),
+])
+def test_composer_drops_images_on_target_change_before_review(console, change, photo_first):
+    page, issued = console
+    prompt = page.locator("[data-harness-message]")
+    if photo_first:
+        page.set_input_files("[data-review-file]", picture("原图.png"))
+    prompt.fill(MSG)
+    if not photo_first:
+        page.set_input_files("[data-review-file]", picture("原图.png"))
+    assert "1 张" in page.inner_text("[data-review-staged]")
+    prompt.fill(change)
+    assert "已清除" in page.inner_text("[data-review-staged]")
+    prompt.press("Enter")
+    page.wait_for_selector(".problem-check")
+    assert page.locator(".pc-pictures li").count() == 0
+    assert "重新选择" in page.inner_text(".pc-summary")
+    assert set(issued) <= {"/harness/sessions"}
+
+
+def test_composer_checks_target_even_when_text_replaced_without_input_event(console):
+    page, issued = console
+    prompt = page.locator("[data-harness-message]")
+    prompt.fill(MSG)
+    page.set_input_files("[data-review-file]", picture("原图.png"))
+    prompt.evaluate("(el, next) => { el.value = next; }", MSG.replace("78901", "78909"))
+    page.click("[data-review-open]")
+    assert "重新选择" in page.inner_text(".pc-summary")
+    assert page.locator(".pc-pictures li").count() == 0
+    assert set(issued) <= {"/harness/sessions"}
+
+
+@pytest.mark.parametrize("number", ["AB123456789", "ABC-123456789", "123456 789", "123456789尾单987654321"])
+def test_incomplete_or_ambiguous_numbers_never_pick_a_ticket(console, number):
+    page, issued = console
+    page.set_input_files("[data-review-file]", picture("原图.png"))
+    page.fill("[data-harness-message]", f"登记韵达{number}问题件，内容为外箱")
+    page.click("[data-review-open]")
+    assert not page.input_value("[name=waybill]")
+    assert not page.locator(".pc-pictures li").count()
+    assert set(issued) <= {"/harness/sessions"}
+
+
+def test_editing_only_issue_text_keeps_photos_and_uses_last_version(console):
+    page, issued = console
+    prompt = page.locator("[data-harness-message]")
+    page.set_input_files("[data-review-file]", picture("原图.png"))
+    prompt.fill("上传韵达单号")
+    prompt.press_sequentially("123456789012")
+    prompt.fill("上传韵达单号123456789012问题件，问题件内容是轻微破损")
+    prompt.fill("上传1张图片，登记韵达单号123456789012问题件，问题件内容是外箱受损")
+    prompt.press("Enter")
+    page.wait_for_selector(".pc-pictures li")
+    assert page.input_value("[name=waybill]") == "123456789012"
+    assert page.input_value(".problem-check [name=content]") == "外箱受损"
+    assert set(issued) <= {"/harness/sessions"}

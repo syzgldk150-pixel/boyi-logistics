@@ -54,6 +54,7 @@
   const { account, waybill, content, category, owner_type: ownerType, codes, site } = form.elements;
   for (const entry of accounts) account.add(new Option(entry.label, entry.account_id));
   let selected = [], staged = [], binding = null, version = 0, timer = null, busy = false;
+  let stagedTarget = null, discarded = false;
   const accountRow = () => accounts.find(a => a.account_id === account.value);
   const platform = () => accountRow()?.platform;
   const limits = () => config.limits[platform()] || config.preview_limit;
@@ -175,7 +176,8 @@
 
   function infer(message) {
     const parts = /(?:问题件内容|问题内容|问题描述|内容|原因)(?:是|为)?[\s:：,，]*/.exec(message);
-    const head = (parts ? message.slice(0, parts.index) : message).replace(/\s/g, "").toUpperCase();
+    const original = (parts ? message.slice(0, parts.index) : message).toUpperCase();
+    const head = original.replace(/\s/g, "");
     const content = parts ? message.slice(parts.index + parts[0].length).trim() : "";
     const aliases = accounts.flatMap(a => [...a.aliases, a.account_id].map(alias => [alias.toUpperCase(), a]))
       .sort(([x], [y]) => y.length - x.length);
@@ -185,13 +187,34 @@
       if (rest.includes(alias)) { found.add(row); rest = rest.replaceAll(alias, ""); }
     }
     const platforms = Object.keys(config.labels).filter(p => head.includes(config.labels[p]) || [...found].some(a => a.platform === p));
-    const candidates = head.match(/[Rr][Cc][A-Z0-9]{1,34}|R[0-9]{3,35}|[0-9]{6,36}/g) || [];
-    const match = found.size === 1 && platforms.length === 1 ? [...found][0] : null;
-    return { account_id: match?.account_id || "", waybill_no: candidates.length === 1 ? candidates[0] : "",
-      content, issue: platforms.length > 1 || found.size > 1 || candidates.length > 1 };
+    // A prefix or a space is significant. Never trim a longer identifier down to a valid number.
+    const withoutCount = original.replace(/(^|[^A-Z0-9])[1-9]\s*张(?:现场)?(?:原图|图片|照片|图)/g, "$1 ");
+    const candidates = (withoutCount.match(/[A-Z0-9_./-]+/g) || []).filter(t => /[0-9]|^RC/.test(t));
+    const otherSite = /分部|二级|三级|分公司|营业部|支公司|分拨中心/.test(rest);
+    const match = !otherSite && found.size === 1 && platforms.length === 1 ? [...found][0] : null;
+    const number = candidates.length === 1 && match && new RegExp(config.numbers[match.platform]).test(candidates[0])
+      ? candidates[0] : "";
+    return { account_id: match?.account_id || "", waybill_no: number, content,
+      issue: platforms.length > 1 || found.size > 1 || candidates.length > 1 };
+  }
+  const changedTarget = "账号或单号已变更，原图片已清除。请重新选择。";
+  function checkStaged(draft, typing = false) {
+    if (!staged.length) return;
+    const target = draft.account_id && draft.waybill_no && !draft.issue ? draft.account_id + "|" + draft.waybill_no : "";
+    if (stagedTarget && stagedTarget !== target) {
+      clearStaged();
+      discarded = true;
+      badge.hidden = false;
+      badge.textContent = changedTarget;
+    } else if (target && (!typing || !prompt.value.trim().toUpperCase().endsWith(draft.waybill_no))) {
+      // A 9-digit number can be the unfinished prefix of a 12-digit one.
+      stagedTarget = target;
+    }
   }
   function clearStaged() {
     staged = [];
+    stagedTarget = null;
+    discarded = false;
     if (badge) { badge.hidden = true; badge.textContent = ""; }
   }
   function erase() {
@@ -229,13 +252,17 @@
       badge.textContent = "未加入所选图片，请检查数量和大小" + (staged.length ? " · 已选 " + staged.length + " 张，点击清空" : "");
       return;
     }
+    const draft = infer(prompt.value.trim());
+    checkStaged(draft);
     staged.push(...files);
+    discarded = false;
+    checkStaged(draft);
     badge.hidden = false;
     badge.textContent = staged.length + " 张待核对图片 · 仅本机 · 点击清空";
     if (prompt) prompt.focus();
     arm();
   }
-  function show(data, files) {
+  function show(data, files, lostImages = false) {
     erase();
     account.value = data.account_id || "";
     waybill.value = data.waybill_no || "";
@@ -250,7 +277,8 @@
     arm();
     if (data.issue) context("识别到多个平台、账号或单号。请每次核对一票，不会自动选取或附图。");
     else if (platform() === "best") context("百世登记须由本人在原站核对。这里仅预览，未查单、上传或登记。");
-    if (files.length && !data.issue && valid()) add(files);
+    if (lostImages) note(changedTarget, true);
+    else if (files.length && !data.issue && valid()) add(files);
     else if (files.length) note("还未绑定唯一账号和单号，图片未加入。核对后请重新选择。", true);
     if (!platform()) account.focus();
     else if (!valid()) waybill.focus();
@@ -260,7 +288,7 @@
   function changed() {
     if (binding && binding !== key()) {
       resetImages();
-      note("账号或单号已变更，原图片已清除。请重新选择。", true);
+      note(changedTarget, true);
     } else note("");
     update();
   }
@@ -321,7 +349,17 @@
     show(draft, []);
   } else {
     const input = document.querySelector("[data-review-file]");
-    const showComposer = () => show(infer((prompt?.value || "").trim()), [...staged]);
+    const showComposer = () => {
+      const draft = infer((prompt?.value || "").trim());
+      checkStaged(draft);
+      show(draft, [...staged], discarded);
+    };
+    prompt?.addEventListener("input", e => {
+      if (staged.length) checkStaged(infer(prompt.value.trim()), e.inputType === "insertText" && e.data?.length === 1);
+    });
+    prompt?.addEventListener("blur", () => {
+      if (staged.length) checkStaged(infer(prompt.value.trim()));
+    });
     document.querySelector("[data-review-open]")?.addEventListener("click", showComposer);
     document.querySelector("[data-review-pick]")?.addEventListener("click", () => input.click());
     input?.addEventListener("change", () => { stage([...input.files]); input.value = ""; });
