@@ -226,7 +226,8 @@ class Reader:
             require("/billstock/findBillDispPage" in html, code="PLATFORM_PAGE_CHANGED")
         if spec.call == "FIND_TAB_ACCOUNT_LIST_SITE_SEND":
             form.update(_SettlementFilters().read(html))
-        slow = spec.call in ("FIND_CENTER_CARGO_VOLUME_SUM2", "FIND_SITE_COME_DATA")
+        # A seven-day modification log can exceed 20 s. Share the same overall request budget, never replay it.
+        slow = spec.call in ("FIND_CENTER_CARGO_VOLUME_SUM2", "FIND_SITE_COME_DATA", "FIND_TAB_MODIFY_BILL")
         try:
             if spec.call in ("FIND_TAB_RETURNBILL", "FIND_TAB_PRINT_COUNT"):
                 return _site_documents(self, spec, query, page, form, cols)

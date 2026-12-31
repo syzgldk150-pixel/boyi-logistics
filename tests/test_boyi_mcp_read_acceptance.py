@@ -306,3 +306,19 @@ def test_all_waybills_must_reconstruct_the_same_source_table(monkeypatch):
             audit.render({**data, "sampling": [{**entry, **change}]})
     latest = {**entry, "time": "2026-12-31T02:30:00+08:00", "failed": True}
     assert "1 组逐单一致" not in audit.render({**data, "sampling": [latest, entry]})[0]
+
+
+def test_skipped_identifiers_cannot_receive_whole_list_credit(monkeypatch):
+    data = sample(monkeypatch)
+    monkeypatch.setattr(audit._adapter("best").REPORTS[0], "max_days", 7, raising=False)
+    source = {**data["reads"][0], "date": "2026-12-24", "date_to": "2026-12-30",
+              "time": "2026-12-31T02:00:00+08:00", "rows": 9, "total": 9, "more": False,
+              "samples": 7, "found": 7, "field": True, "reviewed": 7, "exact": True, "known_positive": True,
+              "snapshot_matches": True, "original_stable": True, "skipped": 2}
+    failed = {**source, "time": "2026-12-31T01:30:00+08:00", "failed": True, "reason": "ineligible"}
+    html, matrix = audit.render({**data, "sampling": [source, failed]})
+    assert "单号格式待核对" in html and "2 行未核实" in html and "1 组逐单一致" not in html
+    assert "部分命中" in matrix[0][-1] and "2 行未核实" in matrix[0][-1]
+    for bad in ({"skipped": 0}, {"skipped": True}, {"skipped": -1}, {"reviewed": 8, "samples": 8}):
+        with pytest.raises(ValueError):
+            audit.render({**data, "sampling": [{**source, **bad}]})

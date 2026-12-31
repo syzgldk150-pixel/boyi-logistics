@@ -471,3 +471,22 @@ def test_unread_notices_bind_same_person_site_company_and_never_mark_read():
     assert (payload["recSiteId"], payload["specityPersonId"], payload["readed"]) == (5, 42, False)
     with pytest.raises(DirectBusinessError):
         reader.read(report, {"page": 1})
+
+
+@pytest.mark.parametrize("title,limit", [("运单数据修改记录", 48), ("网点申请修改运单记录", 20)])
+def test_modification_log_can_use_the_remaining_slow_report_budget_once(monkeypatch, title, limit):
+    spec = spec_for(rh, title)
+    raw = Mock(return_value={"total": 0, "rows": []})
+    monkeypatch.setattr(rh, "_ronghui_rows", raw)
+    monkeypatch.setattr(rh, "resolve_login_site_code", Mock(return_value="001"))
+    monkeypatch.setattr(rh, "ronghui_columns", lambda *_: [{"field": "BILL_CODE", "title": "运单号"}])
+    session = Mock()
+    session.get.return_value = SimpleNamespace(status_code=200, text=spec.call)
+    reader = SimpleNamespace(pages={spec.menu: [{"url": "https://example.invalid/test"}]}, site="001",
+                             info={"loginSiteCode": "001"}, session=session)
+    for seconds in (51, 12):
+        reader.budget = Budget(seconds)
+        assert rh.Reader.read(reader, spec, DATE)["status"] == "no_data"
+        raw.assert_called_once()
+        assert min(seconds, limit) - 1 < raw.call_args.args[-1] <= min(seconds, limit)
+        raw.reset_mock()
