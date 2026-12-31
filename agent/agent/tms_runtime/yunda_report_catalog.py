@@ -73,7 +73,7 @@ FORMS = (
     dict(
         name="入仓查询", menu="基础数据/入仓查询", host="kyinms.yunda56.com",
         path="/ky_inms/public/index.php/basedata/warehouse/index.html",
-        route="/ky_inms/public/index.php/basedata/warehouse/getlist.html", method="GET",
+        route="/ky_inms/public/index.php/basedata/warehouse/getlist.html", method="GET", size=100,
         columns=(
             ("Warehouse_Type_Name", "仓库类型"),
             ("Warehouse_Name", "仓库名称"),
@@ -1111,7 +1111,7 @@ FORMS = (
     dict(
         name="路由查询", menu="运营管理/路由查询", host="kyinms.yunda56.com",
         path="/ky_inms/public/index.php/business/operation/route/index.html",
-        route="/ky_inms/public/index.php/business/operation/route/list.html", method="GET",
+        route="/ky_inms/public/index.php/business/operation/route/list.html", method="GET", size=100,
         columns=(
             ("Routing_Code", "路由编号"),
             ("Routing_Name", "路由名称"),

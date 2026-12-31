@@ -29,7 +29,7 @@ FORMS = (
         ),
     ),
     dict(
-        name="全国区域表查询", menu="基础资料/全国区域表查询", call="FIND_AREA_SITE_DATA",
+        name="全国区域表查询", menu="基础资料/全国区域表查询", call="FIND_AREA_SITE_DATA", size=100,
         columns=(
             "SITE_CODE SITE_NAME SUPERIOR_FINANCE_CENTER SUPERIOR_SITE SITE_ATTRIBUTE PROVINCE CITY COUNTY "
             "TIME_LIMIT_FOR_SIGNING REACH_OR_LEAVE_PORT_DATE BL_DISPATCH_ZT_TEXT BL_ALLOW_TOPAYMENT_TEXT "
@@ -632,7 +632,7 @@ FORMS = (
         blank="REGISTER_SITE_CODE ATTRIBUTION_TYPE REPORT_TYPE EXCEPTION_TYPE EXCEPTION_CAUSE BL_AUDIT",
     ),
     dict(
-        name="车辆信息查询", menu="运营管理/车辆信息查询", call="FIND_TAB_VEHICLE_CAR",
+        name="车辆信息查询", menu="运营管理/车辆信息查询", call="FIND_TAB_VEHICLE_CAR", size=500,
         columns="CAR_TYPE CAR_ATTR CAR_STATUS NUCLEAR_LOAD REGISTER_SITE REGISTER_DATE MODIFY_SITE MODIFY_DATE",
         blank="CAR_NO CAR_TYPE CONTACT_NUMBER",
     ),
@@ -673,7 +673,7 @@ FORMS = (
         constants=(("IS_DELETE", "0"),), blank="OWNER_SITE_CODE SEND_MAN SEND_MAN_COMPANY SEND_MAN_PHONE",
     ),
     dict(
-        name="收件客户管理", menu="基础资料/收件客户管理", call="FIND_CUSTOMER_DISP_LIST",
+        name="收件客户管理", menu="基础资料/收件客户管理", call="FIND_CUSTOMER_DISP_LIST", size=100,
         columns=(
             "OWNER_SITE SUPERIOR_SITE SUPERIOR_FINANCE_CENTER ACCEPT_COUNTRY ACCEPT_PROVINCE ACCEPT_CITY "
             "ACCEPT_COUNTY ACCEPT_TOWN REGISTER_DATE MODIFY_DATE"
@@ -1036,7 +1036,7 @@ FORMS = (
     ),
     dict(
         name="云呼263通话记录", menu="客服管理/云呼263通话记录", call="FIND_TAB_CALL_DETAIL_RECORDS", basis="通话开始时间",
-        columns="START_AT ANSWER_AT END_AT CDR_TYPE DURATION", span=("START_AT",),
+        columns="START_AT ANSWER_AT END_AT CDR_TYPE DURATION", span=("START_AT",), size=100,
     ),
     dict(
         name="寄方回单查询", menu="回单管理/寄方回单查询", call="FIND_TAB_RETURNBILL_SEND", basis="登记日期",
@@ -1115,6 +1115,7 @@ FORMS = (
     dict(
         name="网点异常报备", menu="申报管理/异常申报/网点异常报备", call="FIND_TAB_SITE_RECORD_PAGE",
         columns="EXCEOTION_NUMBER SITE_NAME EXCEPTION_TYPE STATUS START_TIME END_TIME MODIFY_TIME",
+        bind=(("SITE_CODE", "loginSiteCode"),), size=100,
         constants=(("CODE_TYPE", "EXCEOTION_NUMBER"),), blank="searchOrderInput",
     ),
     dict(

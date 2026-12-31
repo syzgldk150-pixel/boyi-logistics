@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from scripts import boyi_report_export as exports
-from shared.platform_reports import ACCOUNTS
+from shared.platform_reports import ACCOUNTS, SCOPE_NOTES
 
 ARGS = {"platform": "best", "account_id": "best_default", "report": "签收查询"}
 DAY = "2026-01-01"
@@ -30,6 +30,25 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(exports, "ROOT", folder)
     monkeypatch.setattr(exports.asyncio, "sleep", AsyncMock())
     return folder
+
+
+def test_directory_scope_survives_export_and_rejects_any_missing_or_modified_notice(root):
+    from agent.boyi_mcp.page_chat import report_text
+
+    menu = "客服管理/云呼263通话记录"
+    note = SCOPE_NOTES[menu]
+    args = dict(platform="ronghui", account_id="price_default", report="云呼263通话记录",
+                date_from=DAY, date_to=DAY)
+    fields = dict(args, account=dict(ACCOUNTS["ronghui"])["price_default"], menu=menu,
+                  date_basis="通话开始时间", total=1, has_more=False)
+    page = _response(1, **fields, scope_note=note)
+    actual = asyncio.run(exports.export(args, AsyncMock(return_value=page)))
+    assert actual["scope_note"] == note and note in report_text(page.structuredContent)
+    assert Path(actual["path"]).exists()
+    for bad in ({}, {"scope_note": "仅限本站"}, {"scope_note": None}):
+        with pytest.raises(ValueError):
+            asyncio.run(exports.export(args, AsyncMock(return_value=_response(1, **fields, **bad))))
+    assert len(list(root.iterdir())) == 1
 
 
 def test_unordered_original_cannot_mix_different_snapshots(root):

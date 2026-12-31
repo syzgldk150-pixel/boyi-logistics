@@ -32,6 +32,7 @@ class Form(Report):
     by_number: str = ""
     number_field: str = "BILL_CODE"
     local_number: bool = False
+    size: int = PAGE_SIZE
 
     def payload(self, query, info):
         form = dict.fromkeys(self.blank.split(), "")
@@ -49,7 +50,7 @@ class Form(Report):
             require(self.by_number, code="REPORT_NOT_ALLOWED")
             if not self.local_number:
                 form[self.by_number] = query["waybill_no"]
-        form.update(pageIndex=query["page"] - 1, pageSize=PAGE_SIZE, sortField="", sortOrder="", totalColumns="[]")
+        form.update(pageIndex=query["page"] - 1, pageSize=self.size, sortField="", sortOrder="", totalColumns="[]")
         return form
 
 
@@ -245,6 +246,8 @@ class Reader:
         resolve_login_site_code(self.session, explicit_site_code=self.site)
         rows = result["rows"]
         require(all(isinstance(row, dict) for row in rows))
+        if spec.call == "FIND_AREA_SITE_DATA":
+            rows = [_area_row(row) for row in rows]
         if spec.call in ("FIND_ALL_TAB_SITE_PAGE", "FIND_BILL_DISP_NEW"):
             field = "DISPATCH_SITE_CODE" if spec.call == "FIND_BILL_DISP_NEW" else "SITE_CODE"
             require(all(str(row.get(field)) == self.site for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
@@ -261,6 +264,8 @@ class Reader:
         if spec.call == "FIND_SITE_COME_DATA":
             require(all(row.get("PRE_OR_NEXT_STATION") in (self.site, self.info["loginSiteName"]) for row in rows),
                     code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.call == "FIND_TAB_SITE_RECORD_PAGE":
+            _check_record_station(self, rows)
         if spec.call == "FIND_CUSTOMER_DISP_LIST":
             require(all(str(row.get("OWNER_SITE_CODE")) == self.site
                         and row.get("OWNER_SITE") == self.info["loginSiteName"] for row in rows),
@@ -289,7 +294,25 @@ class Reader:
                             <= query["date_to"] for row in rows))
         if spec.call == "FIND_SCAN_DISP_LIST":
             return _dispatch_list(self, query, cols, rows, result["total"])
-        return table(query, cols, rows, result["total"])
+        return table(query, cols, rows, result["total"], size=spec.size)
+
+
+def _area_row(row):
+    # The area grid sometimes puts a line break next to the displayed signature time.
+    # Leave embedded separators, links and markup to the standard cell checks.
+    field = "TIME_LIMIT_FOR_SIGNING"
+    raw = row.get(field)
+    if not isinstance(raw, str) or not raw or raw == raw.strip("\r\n"):
+        return row
+    text = raw.strip("\r\n")
+    require(len(raw) <= 256 and text.strip() and text.isprintable())
+    return {**row, field: text}
+
+
+def _check_record_station(reader, rows):
+    name = reader.info.get("loginSiteName")
+    require(name and all(str(row.get("SITE_CODE")) == reader.site and row.get("SITE_NAME") == name
+                         for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
 
 
 def _site_documents(reader, spec, query, page, form, cols):

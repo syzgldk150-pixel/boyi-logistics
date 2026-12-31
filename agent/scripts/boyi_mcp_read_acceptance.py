@@ -13,7 +13,7 @@ import re
 
 from agent.tms_runtime.best_site_views import COUNT_VIEWS
 from agent.tms_runtime.platform_reports import _adapter
-from shared.platform_reports import ACCOUNTS, BEST_BOARD_DAYS, LABELS, ZONE, board_period
+from shared.platform_reports import ACCOUNTS, BEST_BOARD_DAYS, LABELS, SCOPE_NOTES, ZONE, board_period
 
 ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "acceptance"
 ACCOUNTS_BY_ID = {account: (p, title) for p, members in ACCOUNTS.items() for account, title in members}
@@ -70,6 +70,7 @@ _CONDITIONS = {
     "claim": ("有接单风险，已拦截", "打开处理页可能产生接单。查记录请使用独立的投诉查询。"),
     "view_failed": ("受控浏览器未加载", "受控环境内原页未加载到可核验的表格，尚未确认原站是否故障。"),
     "map_session": ("地图登录未核验", "需另验原站地图登录和可见范围，禁止转送客户地址。"),
+    "batch_import": ("需导入文件", "原页要求导入地址文件后解析。未上传地址或向地图服务转送资料。"),
     "input_batch": ("缺少原站地址批次", "原页按既有地址批次读结果。未上传地址，未发起新的批量匹配。"),
     "waybill_input": ("登记页需指定单号", "需指定可核验的真实单号，先确认独立查询不会新增延期登记。"),
 }
@@ -208,11 +209,25 @@ def _range_exports(evidence):
             + _table(("平台", "账号", "报表", "日期", "行数", "页数", "检查时间（北京）"), records))
 
 
+def _scope_notes(checked):
+    items = {}
+    for platform, _, menu, report, *_ in checked:
+        if menu in SCOPE_NOTES:
+            items[platform, report] = SCOPE_NOTES[menu]
+    if not items:
+        return ""
+    rows = [[platform, name, note] for (platform, name), note in sorted(items.items())]
+    return ('<section class="pending"><h2>区分登录账号和记录所属网点</h2>'
+            '<p>按账号列出的查询记录可能重叠，不能将不同账号的条数直接相加。</p>'
+            + _table(("平台", "报表", "原站范围"), rows) + "</section>")
+
+
 def _station_rechecks(evidence):
     """Make the corrections to earlier unrestricted form defaults explicit."""
     pages = {
         ("ronghui", "回单查询"): "本站寄出或派送，按原记录去重",
         ("ronghui", "打印日志查询"): "本站创建",
+        ("ronghui", "网点异常报备"): "按报备网点编码和名称核对",
         ("yunda", "签收扫描表"): "本站扫描，含正常和异常",
         ("yunda", "到付代收"): "按登录网点编码和名称核对",
     }
@@ -224,10 +239,10 @@ def _station_rechecks(evidence):
         account, name = _account(old), old["name"]
         platform, title = ACCOUNTS_BY_ID[account]
         _check((platform, name) in pages and old.get("superseded_scope") is True and _number(old["total"]))
-        latest = current[account, name, old.get("date")]
-        _check(_stamp(latest) > _stamp(old) and bool(old.get("date")) == (name != "到付代收")
-               and latest.get("station_checked") is True)
         spec, = (s for s in _adapter(platform).REPORTS if s.name == name)
+        latest = current[account, name, old.get("date")]
+        _check(_stamp(latest) > _stamp(old) and bool(old.get("date")) == bool(spec.basis)
+               and latest.get("station_checked") is True)
         status, day, when, total, *_ = _result(spec, latest, None, None)
         records.append([LABELS[platform], title, name, day, old["total"], pages[platform, name],
                         status, total, when])
@@ -589,6 +604,7 @@ def render(evidence):
 <h2>预付款账单专项</h2>
 <p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
 {detail}
+{_scope_notes(checked)}
 {_station_rechecks(evidence)}
 {_range_exports(evidence)}
 {_tracking_checks(evidence)}

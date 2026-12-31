@@ -12,7 +12,7 @@ from time import monotonic
 
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tracking_number_validation import validate_tracking_number
-from shared.platform_reports import PAGE_SIZE, ZONE, safe_column
+from shared.platform_reports import PAGE_SIZE, SCOPE_NOTES, ZONE, safe_column
 from shared.redaction import redact_text
 
 
@@ -27,6 +27,7 @@ class Report:
 
     def describe(self):
         return {"report": self.name, "menu": self.menu, "date_basis": self.basis,
+                **({"scope_note": SCOPE_NOTES[self.menu]} if self.menu in SCOPE_NOTES else {}),
                 "max_days": self.max_days if self.basis else None,
                 "waybill_filter": self.waybill, "requires_waybill": self.required_number}
 

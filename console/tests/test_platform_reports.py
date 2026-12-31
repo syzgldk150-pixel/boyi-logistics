@@ -89,7 +89,7 @@ def browser():
             yield instance
 
 
-def _open(browser, *, width=1300, hold=False, moved=False):
+def _open(browser, *, width=1300, hold=False, moved=False, drift=False):
     html = _render()
     context = browser.new_context(viewport={"width": width, "height": 820}, accept_downloads=True)
     page = context.new_page()
@@ -115,7 +115,10 @@ def _open(browser, *, width=1300, hold=False, moved=False):
         if hold and len(calls) == 2:
             pending.append(route)
             return None
-        return route.fulfill(json=envelope(query, moved=moved and query.get("page") == 2))
+        result = envelope(query, moved=moved and query.get("page") == 2)
+        if drift and query.get("page") == 1 and len(calls) >= 5:
+            result["data"]["rows"][0]["qty"] = 3
+        return route.fulfill(json=result)
 
     page.route("**/*", serve)
     page.goto("https://console.test" + PATH)
@@ -136,7 +139,7 @@ def test_report_pages_csv_zero_formula_and_scope(browser, width):
             page.click("[data-pr-all]")
         with download.value.path().open(encoding="utf-8-sig", newline="") as stream:
             assert list(csv.reader(stream)) == [["单号", "件数"], ["'=2+3", "0"], ["'0202", "1"]]
-        assert calls[0] == BASE and [q["page"] for q in calls[1:]] == [1, 1, 2]
+        assert calls[0] == BASE and [q["page"] for q in calls[1:]] == [1, 1, 2, 1]
         page.click("[data-pr-next]")
         page.wait_for_selector("[data-pr-prev]:enabled")
         assert page.locator("[data-pr-table] tbody td").all_text_contents() == ["0202", "1"]
@@ -161,8 +164,9 @@ def test_changing_account_discards_stale_response(browser):
         context.close()
 
 
-def test_export_stops_if_original_total_changed(browser):
-    context, page, _, _, errors = _open(browser, moved=True)
+@pytest.mark.parametrize("drift", [False, True])
+def test_export_stops_if_original_total_or_first_page_changed(browser, drift):
+    context, page, calls, _, errors = _open(browser, moved=not drift, drift=drift)
     downloads = []
     try:
         page.on("download", lambda artifact: downloads.append(artifact))
@@ -170,5 +174,7 @@ def test_export_stops_if_original_total_changed(browser):
         page.wait_for_selector("[data-pr-state][data-error]")
         assert "停止导出" in page.locator("[data-pr-state]").inner_text()
         assert not downloads and not errors
+        if drift:
+            assert [q["page"] for q in calls[1:]] == [1, 1, 2, 1]
     finally:
         context.close()

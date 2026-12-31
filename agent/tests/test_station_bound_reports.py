@@ -10,7 +10,7 @@ import pytest
 
 from agent.tms_runtime import reports_ronghui as rh, reports_yunda as yd, yunda_signed_scans as scans
 from agent.tms_runtime.direct_business import DirectBusinessError
-from agent.tms_runtime.report_table import Budget, SNAPSHOT_SIZE
+from agent.tms_runtime.report_table import Budget, SNAPSHOT_SIZE, table
 
 DAY = "2026-12-30"
 QUERY = {"date_from": DAY, "date_to": DAY, "page": 1}
@@ -107,6 +107,47 @@ def test_current_payment_settings_do_not_include_other_sites():
     for bad in ([row, row], [{**row, "mc": "另一个网点"}], [{**row, "bm": 1}], [{}]):
         with pytest.raises(DirectBusinessError):
             payments(bad)
+
+
+def test_area_directory_allows_only_outer_line_breaks_in_signing_time():
+    col = "TIME_LIMIT_FOR_SIGNING"
+    row = {col: "48小时\n", "SITE_NAME": "合成网点"}
+    result = rh._area_row(row)
+    assert result == {col: "48小时", "SITE_NAME": "合成网点"} and row[col].endswith("\n")
+    assert rh._area_row({col: "\r\n12:00"}) == {col: "12:00"}
+    assert rh._area_row({col: None}) == {col: None} and rh._area_row({}) == {}
+    for bad in ({col: "1\n2"}, {col: "\r\n"}, {col: "<b>2</b>\n"}, {col: "https://example.test\n"},
+                {col: "0" * 256 + "\n"}, {"SITE_NAME": "合成网点\n"}, {col: "\t2\n"}):
+        with pytest.raises(DirectBusinessError):
+            table({"page": 1}, [(col, "签收时限"), ("SITE_NAME", "网点")], [rh._area_row(bad)], 1)
+
+
+def test_ronghui_site_records_never_include_network_defaults():
+    spec = _form(rh, "网点异常报备")
+    site = SimpleNamespace(info={"loginSiteName": "合成网点", "loginSiteCode": "07"}, site="07")
+    row = {"SITE_CODE": "07", "SITE_NAME": "合成网点"}
+    assert spec.payload({"page": 1}, site.info)["SITE_CODE"] == "07"
+    rh._check_record_station(site, [row])
+    rh._check_record_station(site, [])
+    for bad in ({"SITE_NAME": "其他网点"}, {"SITE_CODE": "7"}, {"SITE_CODE": None}):
+        with pytest.raises(DirectBusinessError):
+            rh._check_record_station(site, [row, {**row, **bad}])
+    with pytest.raises(DirectBusinessError):
+        spec.payload({"page": 1}, {})
+
+
+@pytest.mark.parametrize("provider,name,size", [
+    (rh, "全国区域表查询", 100), (rh, "车辆信息查询", 500), (rh, "收件客户管理", 100),
+    (rh, "网点异常报备", 100), (rh, "云呼263通话记录", 100), (yd, "路由查询", 100), (yd, "入仓查询", 100),
+])
+def test_large_forms_only_use_verified_original_page_sizes(provider, name, size):
+    spec = _form(provider, name)
+    params = spec.payload({**QUERY, "page": 2}, {"loginSiteCode": "07"})
+    assert spec.size == size
+    if provider is rh:
+        assert (params["pageSize"], params["pageIndex"]) == (size, 1)
+    else:
+        assert (params["rows"], params["page"]) == (size, 2)
 
 
 def test_trial_history_only_reads_past_imports_of_current_branch():

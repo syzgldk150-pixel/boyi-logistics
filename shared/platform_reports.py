@@ -91,8 +91,23 @@ def _label(value, size=100):
             and not re.search(r"[<>{}]|(?:https?|data|javascript):", value, re.I))
 
 
+# These accounts can see some of the same directories or logs. The login identifies
+# the source but does not establish ownership of every record.
+SCOPE_NOTES = {
+    "客服管理/云呼263通话记录": "原站未提供网点筛选。不同账号可见相同记录，不能作为本站通话量或跨账号相加。",
+    "申报管理/异常申报/网点异常报备": "仅查当前登录网点，逐条核对报备网点编码和名称。",
+    "基础资料/全国区域表查询": "原站可见的全国区域目录，多个账号可能重复，不按本站汇总。",
+    "运营管理/车辆信息查询": "原站可见的跨网点车辆目录，仅列车型、状态和登记信息，不代表本站车辆数。",
+    "基础数据/入仓查询": "原站可见的仓库目录，按所属网点区分，不代表本站入仓票数。",
+    "运营管理/路由查询": "原站可见的路由目录，按起始和目的分拨区分，不代表本站发车次数。",
+}
+
+
 def _description(item):
-    if not isinstance(item, dict) or set(item) != _DESCRIPTION:
+    if not isinstance(item, dict) or not isinstance(item.get("menu"), str):
+        return False
+    note = SCOPE_NOTES.get(item["menu"])
+    if set(item) != (_DESCRIPTION | {"scope_note"} if note else _DESCRIPTION) or item.get("scope_note") != note:
         return False
     basis, interval = item["date_basis"], item["max_days"]
     return (_label(item["report"], 60) and _label(item["menu"], 220)
@@ -203,6 +218,9 @@ def validated_result(params, envelope):
     else:
         allowed = _SHARED | _DESCRIPTION | {"page_size", "page", "columns", "rows", "has_more",
                                              "date_from", "date_to", "period"}
+        description = {k: data[k] for k in _DESCRIPTION | {"scope_note"} if k in data}
+        if "scope_note" in data:
+            allowed.add("scope_note")
         if "waybill_no" in params:
             allowed.add("waybill_no")
         if "snapshot" in data:
@@ -214,7 +232,7 @@ def validated_result(params, envelope):
                     or not re.fullmatch("[0-9a-f]{64}", data["snapshot"])):
                 raise ValueError("原站表格核对标识无效。")
             allowed.add("snapshot")
-        if (set(data) - allowed or not _description({k: data.get(k) for k in _DESCRIPTION})
+        if (set(data) - allowed or not _description(description)
                 or not _DESCRIPTION <= data.keys() or not _check_range(data, params, fetched)
                 or "waybill_no" in params and not data["waybill_filter"]
                 or data["requires_waybill"] and "waybill_no" not in params or not _check_page(data)):

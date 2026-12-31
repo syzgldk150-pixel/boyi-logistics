@@ -107,9 +107,12 @@ def report_text(data):
     lines = [f"{LABELS[data['platform']]} · {label} · {data['fetched_at']}（北京时间）"]
     if data["action"] == "list":
         lines.append(f"当前可查 {data['total']} 张原站报表。")
-        lines.extend(item["report"] + ("（需要单号）" if item["requires_waybill"] else "") for item in data["reports"])
+        lines.extend(item["report"] + ("（需要单号）" if item["requires_waybill"] else "")
+                     + (" · " + item["scope_note"] if item.get("scope_note") else "") for item in data["reports"])
     else:
         lines.append(data["report"])
+        if data.get("scope_note"):
+            lines.append(data["scope_note"])
         if data.get("date_basis"):
             period = data.get("period") or {"start": data["date_from"], "end": data["date_to"]}
             lines.append(f"{data['date_basis']} {period['start']} 至 {period['end']}")

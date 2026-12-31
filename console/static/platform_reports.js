@@ -46,7 +46,7 @@
     bill.value = "";
     ui("hint").textContent = item
       ? [item.menu, item.date_basis && (item.date_basis + " · 北京时间 · 最多 " + item.max_days + " 天"),
-        item.requires_waybill && "必须填写完整运单号"].filter(Boolean).join(" / ")
+        item.requires_waybill && "必须填写完整运单号", item.scope_note].filter(Boolean).join(" / ")
       : "报表按原站菜单分组。选择报表后可查看日期口径和可用条件。";
     state(item ? "请核对查询条件。" : "请选择要查询的报表。");
   }
@@ -111,6 +111,7 @@
     const location = data.period || (data.date_basis && { start: data.date_from, end: data.date_to });
     const when = location ? location.start + " 至 " + location.end + " · " : "";
     ui("title").textContent = data.report + " · " + data.account;
+    if (data.scope_note) ui("title").textContent += " · " + data.scope_note;
     state(when + (data.total ? "共 " + data.total + " 条" : "无数据") + " · 查询于 " + data.fetched_at);
     const table = ui("table");
     const head = table.tHead.insertRow();
@@ -169,6 +170,13 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
+  function sameReport(a, b) {
+    return ["platform", "account_id", "account", "report", "menu", "date_basis", "scope_note",
+      "date_from", "date_to", "waybill_no", "page_size", "total", "snapshot", "max_days",
+      "waybill_filter", "requires_waybill"].every(key => a[key] === b[key])
+      && JSON.stringify(a.columns) === JSON.stringify(b.columns)
+      && JSON.stringify(a.period) === JSON.stringify(b.period);
+  }
   async function exportAll() {
     const firstView = current, query = lastQuery;
     if (!firstView || active) return;
@@ -184,11 +192,8 @@
         const data = await request({ ...query, page }, c);
         if (!valid(c)) return;
         const chunk = encode(data);
-        if (data.total !== firstView.total || data.page_size !== firstView.page_size || data.snapshot !== firstView.snapshot
-            || JSON.stringify(data.columns) !== JSON.stringify(firstView.columns)
-            || JSON.stringify(data.period) !== JSON.stringify(firstView.period)
-            || data.date_from !== firstView.date_from || data.date_to !== firstView.date_to
-            || (data.page === firstView.page && chunk !== encode(firstView)) || !chunk || seen.has(chunk)) {
+        if (!sameReport(data, firstView) || !chunk || seen.has(chunk)
+            || (data.page === firstView.page && chunk !== encode(firstView))) {
           throw Error("数据已变化或原站返回重复页，已停止导出。请重新查询。");
         }
         count += data.rows.length;
@@ -198,6 +203,16 @@
       }
       if (!valid(c)) return;
       if (count !== firstView.total) throw Error("明细行数与原站总数不符，未导出文件。");
+      if (pages > 1) {
+        state("正在复核原站第一页…");
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (!valid(c)) return;
+        const again = await request({ ...query, page: 1 }, c);
+        if (!valid(c)) return;
+        if (!sameReport(again, firstView) || encode(again) !== chunks[0]) {
+          throw Error("导出期间首页已变化，已停止导出。请重新查询。");
+        }
+      }
       save(firstView, chunks, "全部");
       state("已核对并导出 " + count + " 条记录。");
     } catch (e) {
