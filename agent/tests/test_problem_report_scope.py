@@ -133,53 +133,6 @@ def test_ronghui_form_and_original_row_must_match_the_same_role(name, field):
             rh._problem_rows(reader, spec, QUERY, [row, {**row, "GUID": "second", **change}])
 
 
-@pytest.mark.parametrize("name,field", [("收到问题件查询", "SEND_SITE"), ("登记问题件查询", "REGISTER_SITE")])
-def test_ronghui_problem_pages_validate_the_whole_original_set_before_slicing(monkeypatch, name, field):
-    spec = form(rh, name)
-    info = {"loginSiteCode": "001", "loginSiteName": "合成操作场"}
-    response = SimpleNamespace(status_code=200, text=spec.call)
-    reader = SimpleNamespace(info=info, site="001", session=Mock(), pages={spec.menu: [{"url": "fixture"}]},
-                             budget=Mock())
-    reader.session.get.return_value = response
-    monkeypatch.setattr(rh, "resolve_login_site_code", Mock())
-    cols = [{"field": key, "title": title} for key, title in [
-        ("BILL_CODE", "运单号"), ("REGISTER_DATE", "登记时间"), ("REGISTER_SAVE_DATE", "保存时间"), ("TYPE", "类型")]]
-    monkeypatch.setattr(rh, "ronghui_columns", lambda *_: cols)
-    stamp = "2026/12/30 22:45:59"
-    rows = [{"GUID": f"hidden-{i}", "BILL_CODE": f"R{(i // 2):011d}", "REGISTER_DATE": stamp,
-             "REGISTER_SAVE_DATE": stamp, "TYPE": str(i), field: "合成操作场", field + "_CODE": "001"} for i in range(32)]
-    source = Mock(return_value={"rows": rows, "total": len(rows)})
-    monkeypatch.setattr(rh, "_ronghui_rows", source)
-    query = checked(dict(QUERY, platform="ronghui", account_id="ronghui_default", report=name, action="query"))
-    first = rh.Reader.read(reader, spec, query)
-    rows.reverse()
-    second = rh.Reader.read(reader, spec, {**query, "page": 2})
-    assert first["snapshot"] == second["snapshot"] and first["total"] == second["total"] == 32
-    for req in source.call_args_list:
-        assert req.args[3]["pageIndex"] == 0 and req.args[3]["pageSize"] == rh.SNAPSHOT_SIZE
-    visible = first["rows"] + second["rows"]
-    assert len(first["rows"]) == 20 and len(second["rows"]) == 12
-    assert len({r["BILL_CODE"] for r in visible}) == 16 and {r["TYPE"] for r in visible} == set(map(str, range(32)))
-    assert all("GUID" not in row for row in visible)
-    data = {**query, **spec.describe(), "account": dict(ACCOUNTS["ronghui"])["ronghui_default"],
-            "fetched_at": DAY + " 23:00:00", **first}
-    assert validated_result(query, {"ok": True, "data": data}) == data
-    for update in ({"snapshot": None}, {"total": 501}, {"page_size": 21}, {"snapshot": "remove"}):
-        bad = {**data, **update}
-        if bad["snapshot"] == "remove":
-            del bad["snapshot"]
-        with pytest.raises(ValueError):
-            validated_result(query, {"ok": True, "data": bad})
-    for rejected, total in ((rows[:20], 32), (rows, 501), (rows[:20] + rows[:12], 32),
-                            ([*rows[:-1], {**rows[-1], field + "_CODE": "002"}], 32)):
-        source.return_value = {"rows": rejected, "total": total}
-        with pytest.raises(DirectBusinessError):
-            rh.Reader.read(reader, spec, query)
-    source.return_value = {"rows": rows, "total": 32}
-    rows[0]["TYPE"] = "已经变化"
-    assert rh.Reader.read(reader, spec, query)["snapshot"] != first["snapshot"]
-
-
 def test_shared_response_rejects_wrong_menu_date_or_number_even_if_original_name_matches():
     query = checked({**QUERY, "platform": "yunda", "account_id": "yunda_default", "action": "query",
                      "report": INBOX, "waybill_no": NUMBER})

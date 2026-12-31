@@ -149,8 +149,8 @@ def test_scan_records_count_actual_directions_and_ignore_no_cross_site_rows(monk
     reader = SimpleNamespace(site="001", info={"loginSiteCode": "001", "loginSiteName": "本场"},
                              budget=Budget(15), session=object())
     row = {"SCAN_DATE": DAY, "SCAN_SITE_CODE": "001", "SCAN_SITE": "本场"}
-    first = [{**row, "SCAN_TYPE": "到件", "ROW_ID": 1}, {**row, "SCAN_TYPE": "卸车", "ROW_ID": "2"}]
-    second = [{**row, "SCAN_TYPE": "卸车", "ROW_ID": 3}]
+    first = [{**row, "SCAN_TYPE": "到件"}, {**row, "SCAN_TYPE": "卸车"}]
+    second = [{**row, "SCAN_TYPE": "卸车"}]
     spec = spec_for(rh, "扫描记录查询（卸车）")
     form = spec.payload(DATE, reader.info)
 
@@ -163,10 +163,8 @@ def test_scan_records_count_actual_directions_and_ignore_no_cross_site_rows(monk
         return result
 
     assert call(second) == {"rows": [first[1], *second], "total": 2}
-    with pytest.raises(DirectBusinessError):
-        call([{**first[0], "ROW_ID": "1"}])  # The repeated arrival is outside the requested unloading type.
     for change in ({"SCAN_SITE": "别处"}, {"SCAN_SITE_CODE": "002"}, {"SCAN_DATE": "2026-12-29"},
-                   {"SCAN_TYPE": "发件"}, {"ROW_ID": "1"}, {"ROW_ID": 2}, {"ROW_ID": None}, {"ROW_ID": True}):
+                   {"SCAN_TYPE": "发件"}):
         with pytest.raises(DirectBusinessError):
             call([{**second[0], **change}])
     with pytest.raises(DirectBusinessError):

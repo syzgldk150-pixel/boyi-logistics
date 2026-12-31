@@ -16,7 +16,6 @@ from agent.tms_runtime.report_table import Report, SNAPSHOT_SIZE, require, snaps
 from agent.tms_runtime.ronghui_report_catalog import FORMS
 from agent.tms_runtime.scripts.fetch_dispatch import resolve_login_site_code
 from agent.tms_runtime.session_broker import get_session_broker
-from shared.customer_problem_policy import ronghui_problem_role_matches
 from shared.platform_reports import PAGE_SIZE, problem_day
 
 
@@ -156,13 +155,7 @@ def _scan_rows(reader, spec, query, page, form):
         "FIND_SEND_SCAN_RECORD": ("发件", {"发件", "装车"}),
     }[spec.call]
 
-    seen = set()
-
     def include(row):
-        # Check every source row before filtering. Two pages can overlap without being identical.
-        record = row.get("ROW_ID")
-        require(type(record) in (int, str) and str(record).strip() and str(record) not in seen)
-        seen.add(str(record))
         require(row.get("SCAN_TYPE") in kinds and str(row.get("SCAN_SITE_CODE")) == reader.site)
         return row["SCAN_TYPE"] == wanted
 
@@ -227,9 +220,7 @@ class Reader:
         cols = [(c["field"], c["title"]) for c in visible if c["field"] in expected]
         require(cols, code="PLATFORM_PAGE_CHANGED")
         form = spec.payload(query, self.info)
-        # The received-problem grid can repeat only part of page one on its last page.
-        # Validate all original record IDs together before exposing any page.
-        if spec.call == "FIND_SCAN_DISP_LIST" or spec.call in _PROBLEM_SITE:
+        if spec.call == "FIND_SCAN_DISP_LIST":
             form.update(pageIndex=0, pageSize=SNAPSHOT_SIZE)
         if spec.call == "FIND_BILL_DISP_NEW":
             require("/billstock/findBillDispPage" in html, code="PLATFORM_PAGE_CHANGED")
@@ -306,8 +297,6 @@ class Reader:
                             <= query["date_to"] for row in rows))
         if spec.call == "FIND_SCAN_DISP_LIST":
             return _dispatch_list(self, query, cols, rows, result["total"])
-        if spec.call in _PROBLEM_SITE:
-            return snapshot_table(query, cols, rows, result["total"])
         return table(query, cols, rows, result["total"], size=spec.size)
 
 
@@ -319,7 +308,7 @@ def _problem_rows(reader, spec, query, rows):
     field = _PROBLEM_SITE[spec.call]
     seen = set()
     for row in rows:
-        require(ronghui_problem_role_matches(row, field, site=reader.info["loginSiteName"], code=reader.site),
+        require(str(row.get(field + "_CODE")) == reader.site and row.get(field) == reader.info["loginSiteName"],
                 code="ACCOUNT_PLATFORM_MISMATCH")
         key, number, stamp = row.get("GUID"), row.get("BILL_CODE"), row.get("REGISTER_DATE")
         require(isinstance(key, str) and key.strip() and key not in seen

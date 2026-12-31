@@ -170,14 +170,6 @@ class BusinessActions:
 
         return in_private_chat() and self._identity_access is not None and allowed(self._identity_access.for_actor(actor))
 
-    def can_read_problem_details(self, actor: Any) -> bool:
-        from agent.boyi_mcp import after_sales, reports
-
-        if not in_private_chat() or self._identity_access is None:
-            return False
-        access = self._identity_access.for_actor(actor)
-        return reports.allowed(access) and after_sales.allowed(access, after_sales.DETAIL)
-
     def turn(self, actor: Any, request_id: str = "", *, trial: bool = False) -> "BusinessTurn":
         """``trial``: 业务手册 → 试问 — read actions only, in state kept apart from the person's real chats."""
         return BusinessTurn(self, actor, request_id, trial=trial)
@@ -230,30 +222,6 @@ class BusinessTurn:
                 or not reports.permitted(params, reports.NAMES)):
             raise PermissionError("原站报表查询条件或权限未通过校验。")
         return self._call(reports.OPERATION, params)
-
-    async def read_problem_details(self, args, before_read):
-        from agent.boyi_mcp import ToolProblem, after_sales
-
-        def check_account():
-            if self.trial or not self.actions.can_read_problem_details(self.actor):
-                raise ToolProblem("当前身份不能查询问题件详情。")
-            matches = [row for row in self.actions._cs_accounts()
-                       if row.get("platform") == args["platform"] and row.get("account_id") == args["account_id"]]
-            if len(matches) != 1:
-                raise ToolProblem("指定账号未唯一匹配后台客服账号，请核对问题件处理设置。")
-
-        async def read(action, params):
-            operation = "customer-service-" + action
-            if (operation not in after_sales.OPERATIONS or params["platform"] != args["platform"]
-                    or params["account_id"] != args["account_id"]):
-                raise ToolProblem("问题件详情与指定账号不符。")
-            check_account()
-            before_read()
-            return after_sales.problem_data(self._call(operation, params), action, params)
-
-        result = await after_sales.problem_details(args, self._key, read)
-        check_account()
-        return result
 
     def read_prepayment(self, params):
         from agent.boyi_mcp import prepayment

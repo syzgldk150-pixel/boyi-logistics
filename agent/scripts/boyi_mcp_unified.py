@@ -75,8 +75,6 @@ def read_catalog():
             prepayment.restrict_schema(schema, server.PLATFORMS)
         if name in reports.NAMES:
             reports.restrict_schema(schema, server.PLATFORMS)
-        if name in service_read_specs.PROBLEM_TOOLS:
-            service_read_specs.restrict_problem_scope(schema, server.PLATFORMS)
         if name in result or schema.get("additionalProperties") is not False:
             raise ValueError("本机清单不完整。")
         result[name] = types.Tool(name=name, description=spec["description"], inputSchema=schema, annotations=_HINTS)
@@ -131,8 +129,6 @@ def _remote_result(reply, name, args):
             or data.get("executed", False) is not False
             or data.get("platform", args.get("platform")) != args.get("platform")):
         raise ValueError
-    if name in service_read_specs.PROBLEM_TOOLS:
-        service_read_specs.validate_problem_result(name, args, {k: v for k, v in data.items() if k != "request_id"})
     if name in reports.NAMES:
         scope = platform_reports.checked({**args, "action": "query" if name == reports.QUERY else "list"})
         platform_reports.validated_result(
@@ -176,8 +172,6 @@ def compose(local_session, local_catalog, connect):
         " 询问连接情况时使用 inspect_logistics_connection。状态为 local_only 时只能使用本机工具，不能查询实时业务。"
         " 已连接后查预付款账单用 query_prepayment_bills，指定账号逐笔核对用 reconcile_prepayment_bills。"
         "其他报表先用 list_platform_reports 核对具体账号的可查菜单。"
-        " 按账号查已有记录用 query_platform_report。查融辉列出的图片数量或韵达回复数，先按同一账号和单号"
-        "调用 query_service_problems，再用对应记录的引用调用 inspect_service_problem。不能把数量当作原图已核实。"
         " 单票问题件可用 prepare_problem_registration，需附图时由本人在 open_problem_review 窗口选图。"
         "不能将核对页当作已登记，也不能代替本人确认。"
         "本机清单仅供查找，连接中断或缺少授权时不要把历史记录当作查询结果。"))

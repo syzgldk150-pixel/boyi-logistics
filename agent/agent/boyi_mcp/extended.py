@@ -128,8 +128,5 @@ async def execute(name, arguments, access, station, live):
     if name == site_lookup.NAME:
         return await site_lookup.execute(arguments, station, live)
     if name in after_sales.NAMES:
-        if "account_id" in arguments and not allowed(reports.QUERY, access, station, live):
-            raise ToolProblem("当前人员无权按业务账号读取原站问题件。")
-        return await after_sales.execute(name, arguments, business=live.case_business,
-                                         refresh_access=live.refresh_access, **common)
+        return await after_sales.execute(name, arguments, business=live.case_business, **common)
     raise ToolProblem("不支持的业务操作。")

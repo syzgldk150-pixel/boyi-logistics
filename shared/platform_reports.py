@@ -311,16 +311,16 @@ def validated_result(params, envelope):
             allowed.add("destination")
         if "waybill_no" in params:
             allowed.add("waybill_no")
-        bounded_problem = (params["platform"] in {"best", "ronghui"}
-                           and params["report"] in PROBLEM_REPORTS[params["platform"]])
-        if (bounded_problem and (data.get("page_size") != PAGE_SIZE or data["total"] > SNAPSHOT_SIZE
-                                 or ("snapshot" in data) != (data["total"] > PAGE_SIZE))):
-            raise ValueError(f"{LABELS[params['platform']]}问题件的分页或完整范围未能核实。")
+        if (params["platform"] == "best" and params.get("report") in BEST_PROBLEM_REPORTS
+                and (data.get("page_size") != PAGE_SIZE or data["total"] > SNAPSHOT_SIZE
+                     or ("snapshot" in data) != (data["total"] > PAGE_SIZE))):
+            raise ValueError("百世问题件的分页或完整范围未能核实。")
         if "snapshot" in data:
             station = params["platform"] == "ronghui" and params.get("report") in {
                 "派件清单", "回单查询", "打印日志查询"}
-            board = params["platform"] == "best" and params["report"] in BEST_BOARD_DAYS
-            if ((params["platform"] != "yunda" and not station and not board and not bounded_problem)
+            board = params["platform"] == "best" and (
+                params.get("report") in BEST_BOARD_DAYS or params.get("report") in BEST_PROBLEM_REPORTS)
+            if ((params["platform"] != "yunda" and not station and not board)
                     or not isinstance(data["snapshot"], str)
                     or not re.fullmatch("[0-9a-f]{64}", data["snapshot"])):
                 raise ValueError("原站表格核对标识无效。")

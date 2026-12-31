@@ -6,7 +6,7 @@ from http import HTTPStatus
 from urllib.parse import quote
 
 from console.app_support import current_admin_user
-from console.services import finance_scans, finance_yunda_branches
+from console.services import finance_scans
 from shared.finance import FinanceActor, FinanceError, FinanceValidationError
 from shared.finance.models import parse_month, parse_date
 from shared.finance.db import json_text
@@ -99,7 +99,6 @@ def report(rows, kind):
 
 GET = {
     *finance_scans.GET,
-    *finance_yunda_branches.GET,
     "/finance/business/changes",
     "/finance/statements",
     "/finance/imports/adjustments",
@@ -117,7 +116,6 @@ GET = {
 }
 POST = {
     *finance_scans.POST,
-    *finance_yunda_branches.POST,
     "/finance/business/refresh",
     "/finance/business/pull",
     "/finance/business/acknowledge",
@@ -207,9 +205,6 @@ def dispatch(app, handler, path, query, *, write):
     if not matches(path, write=write):
         return False
 
-    if path in finance_yunda_branches.GET | finance_yunda_branches.POST:
-        cap = "assign" if write or path.endswith("/progress") else "ledger"
-        return finance_yunda_branches.dispatch(app, handler, path, query, scoped(app, handler, cap), write=write)
     if path.startswith("/finance/scans/"):
         return finance_scans.dispatch(app,handler,path,query,scoped(app,handler,"inbox"),write=write)
 

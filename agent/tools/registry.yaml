@@ -789,7 +789,7 @@ tools:
     heavy: false
 
   - name: customer_service_problem_query
-    version: "1.1.0"
+    version: "1.0.0"
     operation_type: read
     risk_level: low
     llm_exposed: false
@@ -823,7 +823,6 @@ tools:
         direction:
           type: string
           enum: [published_to_me, my_published, received, registered, query, published]
-        current_site_only: {type: boolean, enum: [true], description: "融辉单票按当前登录网点核对收件或登记方向"}
         q: {type: string, maxLength: 200}
         waybill_no: {type: string, maxLength: 100}
         date_from: {type: string, maxLength: 10}

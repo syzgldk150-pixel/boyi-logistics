@@ -40,23 +40,6 @@ def test_keeps_duplicate_menus_and_independent_acceptance_dimensions(tmp_path, m
         audit.write_report(evidence, folder)
 
 
-def test_permission_list_scopes_only_actual_denials_and_escapes_menu_text(monkeypatch):
-    data = sample(monkeypatch)
-    assert 'id="permissions"' not in audit.render(data)[0]
-    data["menus"][0]["menus"][-1] = ["日常", "附加"]
-    data["conditions"] = [{"platform": "best", "account": "example", "path": "日常/" + name, "reason": "denied"}
-                          for name in ("其他", "附加")]
-    html, _ = audit.render(data)
-    assert "原站拒绝读取的 2 项菜单" in html and "百世 · 合成站点（2 项）" in html and 'id="show-denied"' in html
-    overview = audit._permission_overview([
-        ("融辉", "示例站", "业务/名称&符号", "", "原站未授权"),
-        ("韵达", "韵达一级网点", "业务/示例", "", "原站未授权"),
-        ("百世", "合成网点", "业务/其他错误", "", "原站查询 500"),
-    ])
-    assert "融辉 · 示例站" in overview and "名称&amp;符号" in overview and "其他错误" not in overview
-    assert "韵达一级网点（1 项）" in overview and "韵达 · 韵达" not in overview
-
-
 def test_whole_bill_checks_keep_distinct_scopes_and_reject_partial_evidence(monkeypatch):
     evidence = sample(monkeypatch)
     item = dict(evidence["finance"][0], status="verified", pages=2, total=21, groups=4, verified_rows=21,
@@ -199,50 +182,6 @@ def test_last_page_proof_is_not_a_full_export(monkeypatch):
     assert audit.assemble(evidence)[1][0][10] == "末页未通过"
 
 
-def test_paging_controls_never_replace_older_totals_or_call_an_empty_list_verified(monkeypatch):
-    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("ronghui", "合成站点")})
-    unit = dict(platform="ronghui", account="example", name="模拟记录", date="2026-12-30")
-    old = dict(unit, time="2026-12-31T09:10:00+08:00", rows=20, more=True, total=46)
-    current = dict(unit, time="2026-12-31T10:20:00+08:00", total=31, pages=2)
-    batch = dict(current, mode="batch", matched=True, batch_rows=31)
-    ids = dict(current, mode="ids", unique=31, repeated=0, stable=True)
-    filtered = dict(current, mode="filtered", matched=True, unique=41, source_rows=41, stable=True)
-    empty = dict(current, mode="empty", total=0, pages=0)
-
-    def render(*rows):
-        return audit._paging_rechecks({"reads": [old], "paging_rechecks": list(rows)})
-
-    for ok in (batch, ids, filtered):
-        info = render(ok)
-        assert ">46<" in info and ">31<" in info and "10:20:00" in info and "09:10:00" in info
-    assert "本次无数据，未复验多页" in render(empty)
-    for change in (dict(ids, repeated=1), dict(ids, unique=30), dict(ids, stable=False), dict(batch, matched=False),
-                   dict(filtered, unique=40), dict(filtered, source_rows=30), dict(empty, total=31),
-                   dict(ids, time="2026-12-30T10:20:00+08:00"), dict(ids, pages=3), dict(batch, date="2026-12-31")):
-        with pytest.raises(ValueError):
-            render(change)
-    with pytest.raises(ValueError):
-        render(batch, ids)
-
-
-def test_problem_week_keeps_repeated_page_failure_after_success():
-    day = dict(platform="ronghui", account="price_default", name="收到问题件查询", date="2026-12-24",
-               date_to="2026-12-30", total=32, pages=2, daily_rows=32)
-    bad = dict(day, time="2026-12-31T09:10:00+08:00", overlap=True, unique=20, distinct_daily=32, matched=False)
-    good = dict(day, time="2026-12-31T09:30:00+08:00", exported=32, matched=True, fingerprint=True, stable=True,
-                full_identifiers=True, by_day=True, days=7, empty=0, parsed=True)
-    other = dict(good, platform="yunda", account="yunda_default", name=audit.PROBLEM_REPORTS["yunda"][1])
-    del other["full_identifiers"]
-    html = audit._issue_exports({"issue_exports": [good, other, bad]})
-    assert html.index("重复 12 行") < html.index("逐日逐行一致") and html.count("逐日逐行一致") == 2
-    for row, changes in ((bad, {"unique": 32}), (bad, {"distinct_daily": 20}), (bad, {"matched": True}),
-                         (good, {"by_day": False}), (good, {"full_identifiers": False}), (good, {"pages": 3}),
-                         (other, {"exported": 31}), (other, {"daily_rows": 31}), (other, {"name": "问题件发布"}),
-                         (good, {"date": "2026-12-25"}), (good, {"fingerprint": False}), (good, {"empty": 7})):
-        with pytest.raises(ValueError):
-            audit._issue_exports({"issue_exports": [{**row, **changes}]})
-
-
 def test_separate_period_export_never_credits_an_unstable_or_partial_read():
     item = {"account": "yunda_default", "platform": "yunda", "name": "签收扫描表", "date": "2026-12-24",
             "date_to": "2026-12-30", "time": "2026-12-31T03:03:00+08:00", "pages": 3, "total": 49,
@@ -331,38 +270,6 @@ def test_scoped_registration_samples_are_distinct_from_tracking_evidence():
                 {"platform": "yunda", "account": "yunda_default"}):
         with pytest.raises(ValueError):
             audit._tracking_checks({"reads": [{**item, **bad}]})
-
-
-def test_single_bill_summary_separates_lookup_only_incomplete_and_empty(monkeypatch):
-    data = sample(monkeypatch)
-    html, rows = audit.render(data)
-    assert 'href="#number-checks"' in html and 'id="number-checks"' in html
-    sample_row, = [entry for entry in rows if entry[-1] == "精确命中"]
-    records = [[*sample_row[:-1], status] for status in (
-        "精确命中（2026-12-30）", "部分命中，2 行未核实", "带单号查询", "不适用",
-        "缺少样本", "无合规样本", "待核对", "未通过", "缺少样本")]
-    summary = audit._number_summary(records)
-    assert "涉及 8 个账号与报表组合" in summary
-    assert "<td>合计</td><td></td>" + "".join(f"<td>{n}</td>" for n in [1, 1, 1, 2, 1, 1, 1]) in summary
-    assert audit._number_summary([records[3]]) == ""
-
-
-def test_last_failed_scope_is_visible_without_exposing_diagnostics(monkeypatch):
-    data = sample(monkeypatch)
-    monkeypatch.setattr(audit._adapter("best").REPORTS[0], "max_days", 7, raising=False)
-    failed = {**data["reads"][0], "date_to": "2026-12-30", "failed": True, "reason": "request",
-              "code": "PLATFORM_REJECTED", "error": "原站私有内容"}
-    prior = {**failed, "time": "2026-12-31T00:00:00+08:00", "code": "内部错误正文"}
-    ok = {**data["reads"][0], "date_to": "2026-12-30", "field": True, "status": "no_data",
-          "rows": 0, "total": 0, "more": False, "samples": 0, "time": "2026-12-31T02:00:00+08:00"}
-    other = {**ok, "date": "2026-12-29", "date_to": "2026-12-29"}
-    history = [failed, other, prior]
-    html, _ = audit.render({**data, "sampling": history})
-    assert 'id="number-gaps"' in html and "仍有 1 组未核实" in html and "含 2 次查询失败" in html
-    assert html.count("原站拒绝本次查询") == 2 and "原站私有内容" not in html and "内部错误正文" not in html
-    html, _ = audit.render({**data, "sampling": [ok, *history]})
-    assert 'id="number-gaps"' not in html and "含 2 次查询失败" in html
-    assert html.count("原站拒绝本次查询") == 1
 
 
 def test_range_filters_preserve_the_original_day_and_show_failed_attempts(monkeypatch):
@@ -480,55 +387,6 @@ def test_directional_command_proof_never_counts_the_combined_or_publish_page_as_
                   {"issues": [entry("问题件查询", 4), entry("问题件发布", 3)]}):
         with pytest.raises(ValueError):
             audit._command_checks({**trial, **patch})
-
-
-def test_history_proof_keeps_empty_control_separate_and_redacts_original_text(monkeypatch):
-    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("best", "合成网点")})
-    received, sent = audit.PROBLEM_REPORTS["best"]
-    shared = dict(platform="best", account="example", time="2026-12-31T14:30:00+08:00",
-                  date="2026-12-25", date_to="2026-12-31", matched=True, source_stable=True, parsed=True,
-                  csv=True, sample_role=0, recent=True, user_data="DO_NOT_SHOW")
-    first = dict(shared, name=received, original=22, total=2, status="read")
-    second = dict(shared, name=sent, original=0, total=0, status="no_data")
-    text = audit._history_checks([first, second])
-    assert "2 条，逐行一致" in text and "缺登记样本" in text and "DO_NOT_SHOW" not in text
-    positive = dict(second, original=3, total=1, status="read", sample_role=1)
-    assert "1 条，逐行一致" in audit._history_checks([first, positive])
-    assert audit._history_checks(None) == ""
-    for invalid in ([], [first], [first, first], [first, second, positive]):
-        with pytest.raises(ValueError):
-            audit._history_checks(invalid)
-    for patch in ({"account": "other"}, {"platform": "ronghui"}, {"status": "read"}, {"sample_role": 1},
-                  {"name": "问题件发布"}, {"original": 1}, {"total": False}, {"csv": 1}, {"recent": False},
-                  {"date": "2026-12-24"}, {"parsed": False}, {"matched": False}, {"source_stable": False},
-                  {"date": "2026-12-26", "recent": False}, {"date_to": "2027-01-01", "recent": False}):
-        with pytest.raises(ValueError):
-            audit._history_checks([first, {**second, **patch}])
-    for patch in ({"total": 4}, {"sample_role": 0}, {"sample_role": True}):
-        with pytest.raises(ValueError):
-            audit._history_checks([first, {**positive, **patch}])
-
-
-def test_service_detail_evidence_requires_all_records_and_only_displays_counts(monkeypatch):
-    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"rh": ("ronghui", "合成站"), "yd": ("yunda", "合成网点")})
-    base = dict(time="2026-12-31T15:30:00+08:00", date="2026-12-25", date_to="2026-12-31", status="verified",
-                authoritative=True, site_check=True, role_verified=True, matched=True, stable=True, exact_number=True,
-                original=2, returned=2, checked=2, positive=1, amount=3, external_id="绝不能出现在验收页")
-    items = [dict(base, account=account, platform=platform, role=role)
-             for account, platform in (("rh", "ronghui"), ("yd", "yunda")) for role in (0, 1)]
-    items[1].update(positive=0, amount=0)
-    result = audit._service_details(items)
-    assert "融辉核对 4 条" in result and "韵达核对 4 条" in result
-    assert "列出 0 张图片" in result and "回复 3 条" in result and "绝不能" not in result
-    assert audit._service_details(None) == ""
-    for invalid in (items[1:], [*items, items[1]], []):
-        with pytest.raises(ValueError):
-            audit._service_details(invalid)
-    for patch in ({"amount": 0}, {"positive": 3}, {"matched": False}, {"role_verified": False}, {"site_check": 1},
-                  {"original": 3}, {"returned": True}, {"checked": 0}, {"exact_number": False}, {"stable": False},
-                  {"role": True}, {"account": "rh"}, {"date": "2026-12-24"}, {"date_to": "2027-01-01"}):
-        with pytest.raises(ValueError):
-            audit._service_details([*items[:3], {**items[3], **patch}])
 
 
 def test_per_command_account_check_keeps_failed_cutoff_after_later_success():

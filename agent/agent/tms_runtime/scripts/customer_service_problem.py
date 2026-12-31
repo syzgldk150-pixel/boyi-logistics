@@ -15,7 +15,6 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from shared import read_performance as metrics
-from shared.customer_problem_policy import ronghui_problem_role_matches
 from shared.original_page_attachments import (
     AttachmentError, attachments as checked_attachments, check_upload, problem_image_path,
     problem_image_type, ronghui_descriptor, ronghui_problem_picture,
@@ -702,16 +701,6 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
         direction=RONGHUI_QUERY_DIRECTIONS.get(menu_text, direction),
         login_site_code=login_site_code,
     )
-    scoped = filters.get("current_site_only") is True
-    if scoped:
-        info = _read_user_info_cookie(session)
-        site = _first_text(info, "loginSiteName")
-        role = "REGISTER_SITE" if direction == "registered" else "SEND_SITE"
-        if (not site or _resolve_login_site_code_from_user_info(info) != login_site_code
-                or not query_payload.get("BILL_CODE") or query_payload["BILL_CODE"] != filters.get("waybill_no")
-                or params.get("raw_source") is True):
-            raise CustomerServiceProblemError("ACCOUNT_PLATFORM_MISMATCH", "无法核实融辉当前网点或指定单号。")
-        query_payload.update({role: site, role + "_CODE": login_site_code})
     response = metrics.measured_read(
         session.post, grid_url,
         data=query_payload,
@@ -723,12 +712,6 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     payload = _response_json(response, label="融辉问题件查询")
     _raise_if_source_failed(payload, label="融辉问题件查询")
     raw_rows = _extract_rows(payload)
-    if scoped:
-        current = _read_user_info_cookie(session)
-        if (_first_text(current, "loginSiteName") != site or _resolve_login_site_code_from_user_info(current) != login_site_code
-                or _row_list(payload) != raw_rows or _extract_declared_total(payload) != len(raw_rows)
-                or not all(ronghui_problem_role_matches(row, role, site=site, code=login_site_code) for row in raw_rows)):
-            raise CustomerServiceProblemError("SOURCE_DATA_INVALID", "未核实融辉当前网点、问题件方向或完整记录。")
     if query_payload.get("BILL_CODE") and any(
             str(row.get("BILL_CODE") or "") != query_payload["BILL_CODE"] for row in raw_rows):
         raise CustomerServiceProblemError("SOURCE_DATA_INVALID", "融辉返回的问题件不属于指定单号。")
@@ -768,8 +751,6 @@ def _ronghui_query(session: Any, params: dict[str, Any]) -> dict[str, Any]:
     }
     if params.get("raw_source") is not True:
         stats["site_hidden"] = site_hidden
-    if scoped:
-        stats["current_site_only"] = True
     return {
         "ok": True,
         "rows": rows,
@@ -822,8 +803,6 @@ def _fetch_ronghui_problem_attachments(
     session: Any,
     item: dict[str, Any],
     page_context: dict[str, str],
-    *,
-    verify_detail: bool = False,
 ) -> list[dict[str, Any]]:
     external_id = _require_external_id(item, platform="ronghui")
     response = session.post(
@@ -835,16 +814,6 @@ def _fetch_ronghui_problem_attachments(
     )
     payload = _response_json(response, label="融辉问题件图片查询")
     _raise_if_source_failed(payload, label="融辉问题件图片查询", code="SOURCE_ATTACHMENT_QUERY_FAILED")
-    rows = _row_list(payload)
-    if verify_detail and (
-        rows is None or (not isinstance(payload, list) and _extract_declared_total(payload) != len(rows))
-        or any(not isinstance(row, dict) or not isinstance(row.get("SAVE_POS"), str) or not row["SAVE_POS"].strip()
-               or ("OUT_GUID" in row and row["OUT_GUID"] != external_id)
-               or ("PIC_TYPE" in row and str(row["PIC_TYPE"]) != "3")
-               or (item.get("waybill_no") and "BILL_CODE" in row and row["BILL_CODE"] != item["waybill_no"])
-               for row in rows)
-    ):
-        raise CustomerServiceProblemError("SOURCE_ATTACHMENT_QUERY_FAILED", "无法核实融辉问题件的图片清单。")
     attachments: list[dict[str, Any]] = []
     for row in _extract_rows(payload):
         save_pos = _first_text(row, "SAVE_POS")
@@ -871,7 +840,7 @@ def _ronghui_detail(session_or_params: Any, params: dict[str, Any] | None = None
     details: list[dict[str, Any]] = [_safe_json(item.get("raw") or {})]
     if session is not None:
         page_context = _resolve_ronghui_page_context(session, _ronghui_query_menu_text_for_item(item, params))
-        attachments = _fetch_ronghui_problem_attachments(session, item, page_context, verify_detail=True)
+        attachments = _fetch_ronghui_problem_attachments(session, item, page_context)
         if attachments:
             details.append({"attachments": attachments})
     return {"ok": True, "item": _safe_json(item), "details": details}

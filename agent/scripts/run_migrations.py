@@ -135,7 +135,7 @@ def _migration_table_exists(cursor) -> bool:
 # A bridge is a separate reviewed Git release. Its one successor is metadata
 # only, never an executable migration, a command-line switch or a DB setting.
 # Ordinary releases (including this one) require their full catalogue as usual.
-APPROVED_NEXT_MIGRATION = ()
+APPROVED_NEXT_MIGRATION = ('21e4771dc4e1c29521e1a925ecdfb54ea5466d319bcf17a03d3c4686216192ac', '150_finance_yunda_branches.sql', '15731b22dfc4de9ef73772ed9089fbdf45e35a28b611f683bc69f5065858d513')
 BRIDGE_STEPS = {
     "148_finance_xinxiang.sql": "149_driver_scan_claims.sql",
     "149_driver_scan_claims.sql": "150_finance_yunda_branches.sql",

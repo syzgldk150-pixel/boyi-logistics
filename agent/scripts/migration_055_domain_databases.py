@@ -49,7 +49,6 @@ LATER_FINANCE_TABLES = (
     "finance_scan_pages", "finance_scan_history",
     "finance_order_statements", "finance_order_prices", "finance_order_receipts", "finance_order_adjustments",
     "finance_carrier_parties",
-    "finance_yunda_statements", "finance_yunda_decisions",
     "finance_yunda_routes", "finance_xinxiang_statements", "finance_xinxiang_postings",
     "finance_line_charge_reviews",
     # 068: general-ledger core.
