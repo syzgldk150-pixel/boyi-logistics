@@ -20,6 +20,7 @@ from shared.finance.business import BusinessMixin
 from shared.finance.order_posting import OrderPostingMixin
 from shared.finance.shipments import ShippingMixin
 from shared.finance.xinxiang import XinxiangMixin
+from shared.finance.yunda_review import YundaReviewMixin
 from shared.finance.scans import ScanInboxMixin
 from shared.finance.settlement import SettlementMixin
 from shared.finance.imports import ImportMixin
@@ -65,7 +66,7 @@ ConnectionFactory = Callable[[], Any]
 
 
 class FinanceRepository(
-    BusinessMixin, ShippingMixin, XinxiangMixin, ScanInboxMixin, ImportMixin, OrderPostingMixin, SettlementMixin, BooksMixin, LineHaulMixin, SettingsMixin, AccountsMixin, VouchersMixin, VoucherDocumentsMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
+    BusinessMixin, ShippingMixin, XinxiangMixin, YundaReviewMixin, ScanInboxMixin, ImportMixin, OrderPostingMixin, SettlementMixin, BooksMixin, LineHaulMixin, SettingsMixin, AccountsMixin, VouchersMixin, VoucherDocumentsMixin, PostingMixin, ReportsMixin, PartiesMixin, PartyLedgerMixin,
     WaybillPostingMixin, AnomaliesMixin, SourcesMixin, BatchIntakeMixin, StatementsMixin, PeriodCloseMixin,
     DeliveryBillsMixin, DriverPickupsMixin, VoucherReviewMixin, OpeningBalancesMixin, TransfersMixin, CloseChecksMixin,
     DailyMixin, CodMixin, FlowMixin, CashSetupMixin, JournalMixin, StatementsImportMixin, ReconcileMixin, CashReportsMixin, AssetImportMixin, AssetsMixin, AssetReportsMixin,
