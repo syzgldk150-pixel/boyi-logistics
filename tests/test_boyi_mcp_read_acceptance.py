@@ -266,3 +266,27 @@ def test_scoped_registration_samples_are_distinct_from_tracking_evidence():
                 {"platform": "yunda", "account": "yunda_default"}):
         with pytest.raises(ValueError):
             audit._tracking_checks({"reads": [{**item, **bad}]})
+
+
+def test_range_filters_preserve_the_original_day_and_show_failed_attempts(monkeypatch):
+    data = sample(monkeypatch)
+    monkeypatch.setattr(audit._adapter("best").REPORTS[0], "max_days", 7, raising=False)
+    data["exact"] = []
+    source = {**data["reads"][0], "date": "2026-12-24", "date_to": "2026-12-30", "rows": 2, "total": 2,
+              "more": False, "samples": 2, "field": True, "found": 1, "exact": True, "known_positive": True,
+              "snapshot_matches": True}
+    data["sampling"] = [{**source, "failed": True, "time": "2026-12-31T00:00:00+08:00"}, source]
+    html, rows = audit.render(data)
+    assert "含 1 次查询失败" in html and "单号筛选补充核对" in html
+    assert rows[0][5] == "2026-12-30" and rows[0][7:9] == [21, 20]
+    assert rows[0][12] == "精确命中（2026-12-24 至 2026-12-30）"
+    for changes in ({"snapshot_matches": False}, {"exact": False}, {"found": 0}, {"known_positive": False}):
+        data["sampling"] = [{**source, **changes}]
+        assert audit.assemble(data)[1][0][12] == "未通过"
+    data["sampling"] = [source, {**source, "failed": True, "time": "2026-12-31T02:00:00+08:00"}]
+    assert audit.assemble(data)[1][0][12] == "待核对"
+    for bad in ({"field": False}, {"name": "别的报表"}, {"date": "2026-12-23"}, {"date_to": "2027-01-01"},
+                {"samples": 3}, {"samples": False}, {"samples": 0}, {"status": "no_data"},
+                {"account": "other"}, {"found": True}, {"total": 1}):
+        with pytest.raises(ValueError):
+            audit.render({**data, "sampling": [{**source, **bad}]})

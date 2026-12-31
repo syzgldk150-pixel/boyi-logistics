@@ -171,7 +171,9 @@ def _result(spec, row, export, exact):
         if exact:
             if exact.get("match") is True and _number(exact.get("samples")) and exact["samples"]:
                 waybill = "精确命中"
-                if exact.get("date") and exact["date"] != row.get("date"):
+                if exact.get("date_to") and exact["date_to"] != exact["date"]:
+                    waybill += f"（{exact['date']} 至 {exact['date_to']}）"
+                elif exact.get("date") and exact["date"] != row.get("date"):
                     waybill += f"（{exact['date']}）"
             elif exact.get("samples") == 0:
                 waybill = "无合规样本"
@@ -262,10 +264,61 @@ def _station_rechecks(evidence):
             "新查询按本站核对全部签收，正常与异常可分开查，不能相加到全部签收之上。</p>" + _table(head, records))
 
 
+def _sample_checks(evidence):
+    """Retain failed attempts, but use the latest result for each exact account, report and interval."""
+    if not evidence.get("sampling"):
+        return [], ""
+    listings = _latest(evidence["lists"], listings=True)
+    latest, runs = {}, []
+    for row in sorted(evidence["sampling"], key=_stamp):
+        account = _account(row)
+        platform, title = ACCOUNTS_BY_ID[account]
+        name = row["name"]
+        _check(account in listings and name in listings[account]["reports"])
+        spec, = (s for s in _adapter(platform).REPORTS if s.name == name)
+        start, end = (datetime.strptime(row[k], "%Y-%m-%d").date() for k in ("date", "date_to"))
+        _check(spec.waybill and not spec.required_number and spec.basis and 0 <= (end - start).days < spec.max_days
+               and end <= _stamp(row).date() and row["date"] == start.isoformat() and row["date_to"] == end.isoformat())
+        key = account, name, start, end
+        when = _stamp(row).strftime("%m-%d %H:%M:%S")
+        period = str(start) if start == end else f"{start} 至 {end}"
+        item = [LABELS[platform], title, name, period, when]
+        result = None
+        if row.get("failed"):
+            runs.append([*item, "", "", "", "查询失败"])
+        else:
+            _check(row.get("status") in ("read", "no_data") and row.get("field") is True
+                   and _number(row["samples"]) and row["samples"] <= row["rows"])
+            _result(spec, row, None, None)
+            found = row.get("found", "")
+            if row["samples"]:
+                _check(_number(found) and all(type(row.get(k)) is bool
+                                             for k in ("exact", "known_positive", "snapshot_matches")))
+                match = (0 < found <= row["total"] and row["exact"] and row["known_positive"]
+                         and (row["more"] or row["snapshot_matches"]))
+                result = {**row, "match": match}
+                status = "精确命中" if match else "未通过"
+            else:
+                _check(not {"found", "exact", "known_positive", "snapshot_matches"} & row.keys())
+                status = "无合规样本" if row["total"] else "无数据"
+            runs.append([*item, row["total"], row["samples"], found, status])
+        latest[key] = result
+    proofs = [row for row in latest.values() if row is not None]
+    head = ("平台", "业务账号", "报表", "选样期间", "发起时间（北京）", "原站总数", "首页合规单号", "回查条数", "结果")
+    counts = Counter(r[-1] for r in runs)
+    details = ("<h2>单号筛选补充核对</h2><p>先查同账号、同报表的指定期间，再用首页中的一个完整单号回查。"
+               "核对返回单号和原可见字段。首页已含全部记录时，同时核对命中行数。此项不计入单日条数或整表导出。"
+               f"共 {len(runs)} 次记录，含 {counts['查询失败']} 次查询失败。保留每次记录，同条件以后一次为准。</p>"
+               f"<details><summary>查看 {len(runs)} 次核对明细</summary>" + _table(head, runs) + "</details>")
+    return proofs, details
+
+
 def assemble(evidence, *, catalogs=None):
     """Group only exact platform, account and full menu matches. Later failures supersede prior successes."""
     listings = _latest(evidence["lists"], listings=True)
-    readings, exports, exact = (_latest(evidence[k]) for k in ("reads", "exports", "exact"))
+    readings, exports = (_latest(evidence[k]) for k in ("reads", "exports"))
+    proofs, _ = _sample_checks(evidence)
+    exact = _latest([*evidence["exact"], *proofs])
     tails = _latest(evidence.get("tails", []))
     flags = {}
     for item in evidence.get("conditions", []):
@@ -439,6 +492,7 @@ h1{font-size:clamp(24px,3.8vw,36px);margin:8px 0 0}h2{font-size:20px;margin:28px
 p{max-width:80em;margin:5px 0 12px}.scroll{overflow:auto;max-height:65vh;border:1px solid #d7dfe7;border-radius:8px;
 background:white;margin:8px 0 12px}table{border-collapse:separate;border-spacing:0;width:100%;text-align:left}
 td,th{padding:9px 12px;border-bottom:1px solid #e6ebef;white-space:nowrap;font-variant-numeric:tabular-nums}
+summary{cursor:pointer;font-weight:600;color:#00555a;padding:6px 0}
 th{background:#213953;color:white;position:sticky;top:0;font-size:13px}td{font-size:14px}
 tr:hover td{background:#e7f5f4}tr:last-child td{border-bottom:0}strong{color:#006359}
 .metrics,form{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
@@ -601,7 +655,7 @@ def render(evidence):
     page_count = sum(row[2] for row in accounts)
     count = sum(row[3] for row in accounts)
     failures = sum(row[7] for row in accounts)
-    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails", "ranges")
+    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails", "ranges", "sampling")
                 for r in evidence.get(k, [])).strftime("%Y-%m-%d %H:%M:%S")
     metrics = (("账号与报表组合", len(checked)), ("有记录", headers["有记录"]), ("无数据", headers["无数据"]),
                ("失败或缺测", failures), ("仅核对计数", headers["仅核对计数"]), ("多页整表核对", cycles["整表核对"]))
@@ -631,6 +685,7 @@ def render(evidence):
 {_station_rechecks(evidence)}
 {_range_exports(evidence)}
 {_tracking_checks(evidence)}
+{_sample_checks(evidence)[1]}
 {_date_comparison(evidence)}
 {_rechecks(evidence)}
 <h2>逐项明细</h2>
