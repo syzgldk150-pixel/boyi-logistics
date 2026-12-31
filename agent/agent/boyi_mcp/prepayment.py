@@ -31,6 +31,7 @@ _SCHEMA = {
         "date_from": _DATE, "date_to": _DATE,
         "date_type": {"type": "string", "enum": ["BALANCE_DATE", "FINANCE_DATE"],
                       "description": "仅融辉。默认结算日期，明确指定账单日期才用 FINANCE_DATE。"},
+        "head_only": {"type": "boolean", "const": True, "description": "仅在查韵达一级网点汇总时传 true，不查分部。"},
         "branch": {"type": "string", "minLength": 1, "maxLength": 64, "description": "韵达分部名称或编码，精确匹配。"},
         "page": {"type": "integer", "minimum": 1, "maximum": 10000},
     },
@@ -175,6 +176,8 @@ def _scope(args, today):
         raise ToolProblem("查看明细或按天查询时，请先选择账单平台和账号。")
     if (action == "daily" or "branch" in args) and platform != "yunda":
         raise ToolProblem("按天和分部筛选仅适用于韵达。")
+    if "head_only" in args and (platform != "yunda" or action != "summary" or "branch" in args or not account):
+        raise ToolProblem("仅查询韵达一级网点汇总时可指定 head_only，请提供韵达账号并移除分部。")
     if "date_type" in args and platform != "ronghui":
         raise ToolProblem("仅融辉支持指定结算日期或账单日期。")
     if action == "balance" and args.keys() & {"date_from", "date_to", "date_type", "branch"}:
@@ -302,6 +305,10 @@ def _verify_rows(action, unit, columns, rows, start, end, date_type):
             serials.add(serial)
 
 
+def _with_branches(args, action):
+    return "branch" in args or (action == "summary" and not args.get("head_only"))
+
+
 def _verify_unit(args, unit, expected, start, end, action, labels):
     p, key = unit["platform"], unit["account_id"]
     date_type = args.get("date_type", "BALANCE_DATE")
@@ -310,7 +317,7 @@ def _verify_unit(args, unit, expected, start, end, action, labels):
     fields = {"platform", "account_id", "account", "date_basis", "status"}
     if "branch" in unit:
         fields.add("branch")
-        _check(p == "yunda" and (action == "summary" or "branch" in args))
+        _check(p == "yunda" and _with_branches(args, action))
         _check(isinstance(unit["branch"], str) and unit["branch"] and _visible(unit["branch"]) == unit["branch"])
         if "branch_code" in unit:
             fields.add("branch_code")
@@ -373,7 +380,7 @@ def validate_result(args, data, *, today=None):
         seen = set()
         for unit in units:
             _verify_unit(args, unit, seen, start, end, action, labels)
-        with_branches = any(p == "yunda" for p, _, _ in targets) and (action == "summary" or "branch" in args)
+        with_branches = any(p == "yunda" for p, _, _ in targets) and _with_branches(args, action)
         bound = [u for u in units if "branch_code" in u]
         unavailable = [u for u in units if "branch" in u and "branch_code" not in u]
         if unavailable:
@@ -403,7 +410,7 @@ async def collect(args, read, *, today=None):
         date_type = args.get("date_type", "BALANCE_DATE")
         identity.update(date_basis=_basis(platform, action, date_type))
         units = [(identity, {})] if "branch" not in args else []
-        if platform == "yunda" and (action == "summary" or "branch" in args):
+        if platform == "yunda" and _with_branches(args, action):
             try:
                 table, branches = await _all({**base, "action": "branches", "page": 1, "page_size": 200}, read)
                 keys = [str(b["account"]) for b in branches]

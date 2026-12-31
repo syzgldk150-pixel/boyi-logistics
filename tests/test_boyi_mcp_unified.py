@@ -79,11 +79,15 @@ def test_real_private_scope_desktop_specs_and_revocation(monkeypatch, tmp_path):
 
         async with client.unified(connect) as desktop, connected(desktop) as session:
             result = await session.list_tools()
-            exposed = client.LOCAL | client.REMOTE | {client.STATUS, client.export.NAME, client.bills.NAME}
+            exposed = client.LOCAL | client.REMOTE | {client.STATUS, client.export.NAME, client.bills.NAME, client.bills.VERIFY}
             assert {t.name for t in result.tools} == exposed
             bill_tool, = (t for t in result.tools if t.name == client.bills.NAME)
             assert not bill_tool.annotations.readOnlyHint and not bill_tool.annotations.destructiveHint
             assert bill_tool.inputSchema["required"] == ["platform", "account_id"]
+            check, = (t for t in result.tools if t.name == client.bills.VERIFY)
+            assert check.annotations.readOnlyHint and check.inputSchema == bill_tool.inputSchema
+            assert not {"page", "head_only", "action", "path"} & check.inputSchema["properties"].keys()
+            assert client.bills.VERIFY not in client.REMOTE
             for t in result.tools:
                 if t.name in client.REMOTE:
                     assert t.annotations.readOnlyHint and not t.annotations.destructiveHint
@@ -109,12 +113,23 @@ def test_real_private_scope_desktop_specs_and_revocation(monkeypatch, tmp_path):
                 return ronghui(params)
 
             app.state.business.invoke = AsyncMock(side_effect=load_detail)
+            for bad in ({"platform": "ronghui"}, {**ARGS, "page": 1}, {**ARGS, "path": "local"}):
+                assert (await session.call_tool(client.bills.VERIFY, bad)).isError
+            assert app.state.business.invoke.await_count == 0
+            verified = await session.call_tool(client.bills.VERIFY, ARGS)
+            result = verified.structuredContent
+            assert not verified.isError and result["verified_rows"] == 21 and result["status"] == "verified"
+            assert result["file_created"] is False and not {"rows", "path", "exported"} & result.keys()
+            assert result["summary_totals"]["net"] == result["detail_totals"]["net"] == "-2.10"
+            assert app.state.business.invoke.await_count == 5 and not client.export.ROOT.exists()
+            app.state.business.invoke.reset_mock()
             reply = await session.call_tool(client.bills.NAME, ARGS)
             assert not reply.isError and reply.structuredContent["exported"] == 21
             assert Path(reply.structuredContent["path"]).is_file()
             assert app.state.business.invoke.await_count == 5
             app.state.access = replace(app.state.access, super_admin=False)
             assert (await session.call_tool(client.bills.NAME, ARGS)).isError
+            assert (await session.call_tool(client.bills.VERIFY, ARGS)).isError
             assert len(list(client.export.ROOT.iterdir())) == 1
             assert (await session.call_tool(prepayment.NAME, {})).isError
             assert {t.name for t in (await session.list_tools()).tools} == client.LOCAL | {client.STATUS}

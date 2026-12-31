@@ -120,6 +120,23 @@ class _Ledger:
                 "summary_totals": totals}
 
 
+async def verify(args, query, *, today=None):
+    """Use the full ledger checks without opening a file or returning individual records."""
+    result = await reconcile(args, query, lambda _page: None, today=today)
+    result.pop("exported", None)
+    result["file_created"] = False
+    if result["platform"] == "yunda":
+        result["notice"] = "明细收支按逐笔统计，汇总按费用项目抵扣后统计。一级与分部不能相加。"
+    return result
+
+
+def _summary_request(args, start, end):
+    request = {**args, "action": "summary", "date_from": start, "date_to": end}
+    if request["platform"] == "yunda" and "branch" not in request:
+        request["head_only"] = True
+    return request
+
+
 async def reconcile(args, query, consume, *, today=None):
     """The caller must discard buffered rows on any failure, including a change during the final read."""
     try:
@@ -135,7 +152,7 @@ async def _reconcile(args, query, consume, today):
              <= {"platform", "account_id", "branch", "date_type", "date_from", "date_to"})
     targets, _, start, end = bills._scope({**args, "action": "detail"}, today)
     _require(len(targets) == 1)
-    request = {**args, "action": "summary", "date_from": start, "date_to": end}
+    request = _summary_request(args, start, end)
     calls = 0
 
     async def read(params):
@@ -151,7 +168,7 @@ async def _reconcile(args, query, consume, today):
 
     summary = await read(request)
     ledger = _Ledger(summary)
-    request = {**summary["detail"], "action": "summary"}
+    request = _summary_request(summary["detail"], start, end)
     base = summary["detail"]
     first = await read({**base, "page": 1})
     scope = ("platform", "account_id", "account", "branch", "branch_code", "date_basis")
@@ -178,7 +195,9 @@ async def _reconcile(args, query, consume, today):
         last = await read({**base, "page": 1})
         _require(all(last.get(k) == first.get(k) for k in (*stable, "rows")),
                  "翻页期间首屏流水已变化，未生成文件。")
-    _require(_same_summary(summary, await read(request)), "导出期间原站汇总已变化，未生成文件。")
+    final = await read(request)
+    _require(_same_summary(summary, final), "核对期间原站汇总已变化，未生成文件。")
+    result["summary_checked_at"] = final["fetched_at"]
     with localcontext() as ctx:
         ctx.prec = 40
         result.update(ledger.verify(summary, count))

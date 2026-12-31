@@ -200,6 +200,17 @@ def test_session_create_forwards_exact_body_and_signed_mysql_principal() -> None
     ]
 
 
+def test_only_explicit_bill_reconciliation_uses_the_full_check_timeout() -> None:
+    from shared.finance.platform_bills import BILL_CHECK_BUDGET
+    for text, seconds in (("  帮我核对今天韵达一级的预付款账单", BILL_CHECK_BUDGET + 90),
+                          ("查询今天的预付款账单", 60), ("核对问题件", 60)):
+        app = _HarnessApp(_message_result())
+        app._handle_harness_message_post(_Handler({"request_uuid": REQUEST_UUID, "session_id": SESSION_UUID,
+                                                   "message": text}))
+        assert app.agent_calls[0]["timeout"] == seconds
+        assert app.agent_calls[0]["console_principal"] == PRINCIPAL
+
+
 def test_message_post_forwards_only_closed_browser_fields() -> None:
     app = _HarnessApp(_message_result())
     app._handle_harness_message_post(

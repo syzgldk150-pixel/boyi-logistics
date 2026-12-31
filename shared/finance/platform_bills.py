@@ -21,6 +21,18 @@ PLATFORM_BILL_ACCOUNTS: dict[str, tuple[tuple[str, str], ...]] = {
 
 # 平台自身限制：融辉统计查询最长 32 天，韵达最长 31 天；统一按 31 天（含首尾）。
 MAX_SPAN_DAYS = 31
+# A full check reads the requested account one page at a time. Ordinary chat keeps its shorter timeout.
+BILL_CHECK_BUDGET = 150
+_CHECK = re.compile(r"^\s*(?:(?:请|帮我|麻烦|我想|给我)\s*)*(?:逐笔|逐页)?\s*(?:核对一下|核对|核验|对一下)\s*")
+
+
+def bill_check_query(message: str) -> str | None:
+    """Recognize only an explicit, leading reconciliation request. Preserve quoted branch names."""
+    if "预付款" in message and (match := _CHECK.match(message)):
+        return message[match.end():]
+    return None
+
+
 PAGE_SIZES = (20, 50, 100, 200)
 DEFAULT_PAGE_SIZE = 200
 

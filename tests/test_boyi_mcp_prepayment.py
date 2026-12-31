@@ -196,6 +196,84 @@ def test_real_http_sdk_finance_permissions_revocation_and_no_cross_scope():
     asyncio.run(run())
 
 
+def test_yunda_head_only_is_exact_and_never_queries_a_branch():
+    seen = []
+
+    async def read(q):
+        seen.append(q)
+        return fixture(q)
+
+    args = report_chat.bill_args("查今天韵达一级网点的预付款账单", TODAY)
+    assert args == {"platform": "yunda", "account_id": "yunda_default", "head_only": True,
+                    "date_from": "2026-12-30", "date_to": "2026-12-30"}
+    report = asyncio.run(bills.collect(args, read, today=TODAY))
+    assert bills.validate_result(args, report, today=TODAY) == report
+    assert len(seen) == 1 and seen[0]["action"] == "summary" and "filters" not in seen[0]
+    assert "head_only" not in seen[0] and len(report["accounts"]) == 1 and report["branch_count"] == 0
+    wide = asyncio.run(bills.collect({"platform": "yunda"}, read, today=TODAY))
+    with pytest.raises(ValueError):
+        bills.validate_result(args, wide, today=TODAY)
+    for variant in ({"head_only": False}, {"head_only": 1}, {"branch": "201"}, {"action": "daily"},
+                    {"action": "detail"}, {"platform": "best", "account_id": "best_default"}):
+        with pytest.raises(ToolProblem):
+            bills._scope({**args, **variant}, TODAY)
+    with pytest.raises(ToolProblem):
+        bills._scope({"head_only": True, "platform": "yunda"}, TODAY)
+
+
+@pytest.mark.parametrize("text", [
+    "今天的预付款账单", "昨天融辉预付款账单", "韵达预付款账单", "今天韵达一级和分部编码201的预付款账单",
+    "今天韵达一级预付款按天汇总", "百世预付款明细第2页", "韵达一级预付款余额", "韵达一级的预付款账单并导出",
+    "今天全部平台的预付款账单", "今天融辉大祥站和自提部预付款账单", "今天百世预付款账单并提交",
+])
+def test_reconciliation_requires_one_explicit_account_and_no_other_operation(text):
+    with pytest.raises(ToolProblem):
+        report_chat.check_args(text, TODAY)
+
+
+def test_console_bill_check_is_one_read_only_turn_with_fresh_permissions(monkeypatch):
+    from agent.boyi_mcp import bill_reconciliation as audit
+    from tests.test_boyi_mcp_bill_export import ronghui
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(audit.asyncio, "sleep", AsyncMock())
+    who = SimpleNamespace(actor_type=ActorType.CONSOLE_ADMIN, actor_id="7", roles=("admin",),
+                          authenticated_by="mysql_admin_session", channel=AGENT)
+    seen = []
+    identity = Mock()
+    access = ACCESS.for_channel(AGENT)
+    identity.for_actor.return_value = access
+
+    def invoke(operation, params, principal, request_id):
+        assert operation == bills.OPERATION and principal["actor_id"] == "7"
+        seen.append(params)
+        return ronghui(params)
+
+    actions = BusinessActions(invoke=invoke, cs_accounts=lambda: [], identity_access=identity)
+    chat = ChatTextQueries(None, business_actions=actions, today=lambda: TODAY)
+    message = "帮我核对今天融辉大祥站的预付款账单"
+    assert chat.reply(who, message, "1").audit_error_code == "PRIVATE_CHAT_ONLY"
+    with chat_scope("private"):
+        assert not chat.reply(who, "核对今天的预付款账单", "2").tool_calls and not seen
+        reply = chat.reply(who, message, "3")
+        assert reply.audit_error_code is None and "核对通过，共 21 笔，2 页" in reply.content
+        assert "未生成文件，未记账" in reply.content and "T20" not in reply.content
+        assert "净额 -2.10" in reply.content and "1 个零金额分类" in reply.content
+        assert len(seen) == reply.tool_calls == 5
+        assert all(q["account_id"] == "price_default" for q in seen)
+        assert reply.decisions[0].effect == "read" and reply.decisions[0].arguments["action"] == "reconcile"
+        seen.clear()
+        identity.for_actor.side_effect = lambda *_a, **_kw: replace(access, console={}) if seen else access
+        denied = chat.reply(who, message, "4")
+        assert denied.audit_error_code and len(seen) == 1 and "净额" not in denied.content
+        identity.for_actor.side_effect = None
+        seen.clear()
+        start = iter((0, report_chat.BILL_CHECK_BUDGET + 1))
+        monkeypatch.setattr(report_chat, "monotonic", lambda: next(start))
+        late = chat.reply(who, message, "5")
+        assert late.audit_error_code and not seen and "超时" in late.content and "核对通过" not in late.content
+
+
 def test_assistant_uses_private_console_actor_ignores_unknown_scope_and_does_not_call_model():
     who = SimpleNamespace(actor_type=ActorType.CONSOLE_ADMIN, actor_id="7", roles=("admin",),
                           authenticated_by="mysql_admin_session", channel=AGENT)

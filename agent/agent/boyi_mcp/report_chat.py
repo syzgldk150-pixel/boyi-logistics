@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 from datetime import date
 import re
+from time import monotonic
 
 from agent.agent_actions.spec import ActionSpec
-from agent.boyi_mcp import ToolProblem, prepayment
+from agent.boyi_mcp import ToolProblem, bill_reconciliation, prepayment
 from agent.boyi_mcp.report_filters import ACCOUNTS_BY_NAME, PLATFORMS_BY_NAME, period_args
 from agent.harness.sidecar import SidecarResult
 from shared.agent_action_audit import ActionDecision
+from shared.finance.platform_bills import BILL_CHECK_BUDGET, bill_check_query
 from shared.identity_permissions import in_private_chat
 
 _BILLS = ActionSpec(action_id="finance.prepayment", title="原站预付款账单", effect="read", capability="finance.read")
@@ -33,6 +35,11 @@ def bill_args(message: str, today: date):
         if not value.isprintable() or value != value.strip() or re.search("全部|所有|各[个]?(?:账号|平台)|三[个]?平台|全平台", compact):
             raise ToolProblem("一次只查一个韵达分部，请提供准确的分部名称或编码。")
         compact = re.sub(r"\s+", "", message[:branch.start()] + message[branch.end():])
+    head = re.search("一级网点|一级", compact)
+    if head:
+        if branch or re.search("全部|所有|各[个]?(?:账号|平台)|三[个]?平台|全平台|余额", compact):
+            raise ToolProblem("请单独指定韵达一级网点或一个分部。")
+        compact = compact[:head.start()] + compact[head.end():]
     compact, args = period_args(compact, today)
     for name, key in PLATFORMS_BY_NAME.items():
         if name in compact:
@@ -40,6 +47,10 @@ def bill_args(message: str, today: date):
                 raise ToolProblem("请指定一个平台，或说“全部平台”分账号查询。")
             args["platform"] = key
             compact = compact.replace(name, "", 1)
+    if head:
+        if args.get("platform") != "yunda":
+            raise ToolProblem("请明确要查询的韵达一级网点。")
+        args["account_id"], = prepayment.bill_account_ids("yunda")
     for name, key in ACCOUNTS_BY_NAME.items():
         if name in compact:
             if args.get("platform", "ronghui") != "ronghui" or "account_id" in args:
@@ -69,6 +80,8 @@ def bill_args(message: str, today: date):
         args["action"] = "detail"
         if args.get("platform") in {"yunda", "best"}:
             args["account_id"], = prepayment.bill_account_ids(args["platform"])
+    if head and "action" not in args:
+        args["head_only"] = True
     if "账单日期" in compact or "结算日期" in compact:
         if "账单日期" in compact and "结算日期" in compact:
             raise ToolProblem("请选择结算日期或账单日期中的一种。")
@@ -82,6 +95,48 @@ def bill_args(message: str, today: date):
         raise ToolProblem(_HELP)
     prepayment._scope(args, today)
     return args
+
+
+def check_args(text, today):
+    """Return one account for reconciliation. Never broaden an ambiguous request to all sites."""
+    if re.search("全部|所有|各[个]?(?:账号|平台)|三[个]?平台|全平台|导出|保存|逐日|按日|按天|余额|第[0-9]+页", text):
+        raise ToolProblem("逐笔核对仅限单个账单账号和日期范围，不能指定页码、余额或导出。")
+    args = bill_args(text, today)
+    if not args or args.pop("action", "summary") not in ("summary", "detail") or "page" in args:
+        raise ToolProblem("请说明要核对的账号和预付款账单日期。")
+    if args.get("platform") == "best":
+        args["account_id"], = prepayment.bill_account_ids("best")
+    if ("account_id" not in args
+            or args.get("platform") == "yunda" and "branch" not in args and not re.search("一级", text)):
+        raise ToolProblem("请指定一个融辉网点、韵达一级、一个韵达分部或百世，例如“核对今天韵达一级的预付款账单”。")
+    args.pop("head_only", None)
+    prepayment._scope({**args, "action": "detail"}, today)
+    return args
+
+
+def check_text(result):
+    name = result["account"]
+    if result["platform"] == "ronghui":
+        name = "融辉 " + name
+    if "branch" in result:
+        name = f"韵达分部 {result['branch']}（{result['branch_code']}）"
+    dates = result["date_from"]
+    if dates != result["date_to"]:
+        dates += " 至 " + result["date_to"]
+    lines = [f"{name} · {dates} · {result['date_basis']}", f"原站汇总复查于 {result['summary_checked_at']}（北京时间）"]
+    if result["status"] == "no_data":
+        lines.append("无数据。")
+    else:
+        lines.append(f"核对通过，共 {result['verified_rows']} 笔，{result['pages']} 页，分类和净额一致（元）。")
+        for label, key in (("逐笔合计", "detail_totals"), ("原站汇总", "summary_totals")):
+            totals = result[key]
+            lines.append(f"{label}　收入 {totals['income']}　支出 {totals['expense']}　净额 {totals['net']}")
+    if result.get("summary_only_zero"):
+        lines.append(f"另有 {result['summary_only_zero']} 个零金额分类没有明细。")
+    if result.get("notice"):
+        lines.append(result["notice"])
+    lines.append("仅核对原站数据，未生成文件，未记账。")
+    return "\n".join(lines)
 
 
 def bill_text(report):
@@ -138,8 +193,10 @@ def reply(actor, message, request_id, *, business_actions, handbook_provider, to
         from agent.boyi_mcp.page_chat import page_reply
 
         return page_reply(actor, message, request_id, business_actions, handbook_provider, today)
+    target = bill_check_query(message)
+    verifying = target is not None
     try:
-        args = bill_args(message, today)
+        args = check_args(target, today) if verifying else bill_args(message, today)
     except ToolProblem as exc:
         return SidecarResult(str(exc), 0)
     if args is None:
@@ -148,8 +205,11 @@ def reply(actor, message, request_id, *, business_actions, handbook_provider, to
         return SidecarResult("请在本人的后台助手中查询预付款账单。", 0, audit_error_code="PRIVATE_CHAT_ONLY")
     turn = business_actions.turn(actor, request_id)
     calls = 0
+    deadline = monotonic() + BILL_CHECK_BUDGET
 
     def check():
+        if verifying and monotonic() >= deadline:
+            raise TimeoutError
         decision = business_actions.gateway.decide(
             _BILLS, actor=actor, arguments={}, message=message,
             handbook=handbook_provider() if handbook_provider else None,
@@ -163,16 +223,30 @@ def reply(actor, message, request_id, *, business_actions, handbook_provider, to
         calls += 1
         return turn.read_prepayment(params)
 
+    async def collect(params):
+        if verifying and monotonic() >= deadline:
+            raise TimeoutError
+        data = await prepayment.collect(params, read, today=today)
+        if verifying and monotonic() >= deadline:
+            raise TimeoutError
+        return data
+
     try:
-        report = asyncio.run(prepayment.collect(args, read, today=today))
-        check()
-        text = bill_text(report)
-        success = report["complete"]
+        if verifying:
+            report = asyncio.run(bill_reconciliation.verify(args, collect, today=today))
+            check()
+            text, success = check_text(report), True
+        else:
+            report = asyncio.run(collect(args))
+            check()
+            text, success = bill_text(report), report["complete"]
         decision = "EXECUTE"
-    except ToolProblem as exc:
+    except TimeoutError:
+        text, success, decision = "本次预付款查询超时，未能核对，请缩短日期范围。", False, "REJECT"
+    except (ToolProblem, bill_reconciliation.BillCheckError) as exc:
         text, success, decision = str(exc), False, "REJECT"
     except Exception:
         text, success, decision = "原站预付款查询暂不可用，请稍后核对。", False, "REJECT"
     receipt = ActionDecision(action_id=_BILLS.action_id, effect="read", decision=decision,
-                             action_title=_BILLS.title, arguments=args)
+                             action_title=_BILLS.title, arguments={**args, "action": "reconcile"} if verifying else args)
     return SidecarResult(text, calls, decisions=(receipt,), audit_error_code=None if success else "BILL_QUERY_FAILED")

@@ -1,4 +1,4 @@
-"""Workstation-only export of one confirmed billing account. No server-side export jobs."""
+"""Workstation verification or export of one billing account. No server-side export jobs."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -8,23 +8,29 @@ from agent.boyi_mcp import bill_reconciliation
 from scripts import boyi_report_export as files
 
 NAME = "export_prepayment_bills"
+VERIFY = "reconcile_prepayment_bills"
 
 
 def input_schema(source):
     result = deepcopy(source)
-    for field in ("page", "action"):
+    for field in ("page", "action", "head_only"):
         del result["properties"][field]
     result["required"] = ["platform", "account_id"]
     return result
 
 
-async def export(args, query):
-    async def read(params):
-        result = await query(params)
-        if result.isError or not isinstance(result.structuredContent, dict):
-            raise files.ExportError("无法核实预付款原站查询，未生成文件。")
-        return {k: v for k, v in result.structuredContent.items() if k != "request_id"}
+async def _read(query, params):
+    result = await query(params)
+    if result.isError or not isinstance(result.structuredContent, dict):
+        raise bill_reconciliation.BillCheckError("无法核实预付款原站查询，未生成文件。")
+    return {k: v for k, v in result.structuredContent.items() if k != "request_id"}
 
+
+async def verify(args, query):
+    return await bill_reconciliation.verify(args, lambda params: _read(query, params))
+
+
+async def export(args, query):
     with ExitStack() as stack:
         stream = target = None
 
@@ -36,7 +42,7 @@ async def export(args, query):
             stream.write(files._encode(page))
 
         try:
-            data = await bill_reconciliation.reconcile(args, read, write)
+            data = await bill_reconciliation.reconcile(args, lambda params: _read(query, params), write)
         except bill_reconciliation.BillCheckError as exc:
             raise files.ExportError(str(exc)) from None
         if data["status"] == "no_data":

@@ -122,6 +122,27 @@ def test_account_export_never_accepts_actions_or_user_paths(root, extra):
     assert not root.exists()
 
 
+def test_yunda_level_one_checks_only_its_own_ledger_and_never_creates_csv(root):
+    def source(q):
+        assert q["action"] != "branches" and "filters" not in q
+        group = {"branch_code": "101", "account_type_name": "资金", "department_name": "网点",
+                 "super_group_name": "组"}
+        if q["action"] == "summary":
+            return _envelope(q, [{**group, "parent_project_name": "派件", "project_name_sub": "甲",
+                                  "income": "", "expend": "0.10", "balance_inc_exp": "-0.10"}],
+                             footer=["收入", "0", "支出", "0.10", "收支差", "-0.10"])
+        return _envelope(q, [{**group, "project_name": "派件", "sub_project_name": "甲", "trade_time": WHEN,
+                              "serial_no": "A", "old_amount": "1.10", "new_amount": "1.00",
+                              "income": "", "expend": "0.10"}])
+
+    args = {**ARGS, "platform": "yunda", "account_id": "yunda_default"}
+    calls = []
+    reply = asyncio.run(bills.verify(args, workstation(source, calls)))
+    assert reply["status"] == "verified" and reply["verified_rows"] == 1 and reply["file_created"] is False
+    assert [q.get("head_only") for q in calls] == [True, None, True]
+    assert not root.exists() and "rows" not in reply and "path" not in reply
+
+
 def test_yunda_branch_reconciles_gross_cash_against_net_project(root):
     def source(q):
         if q["action"] == "branches":
@@ -171,7 +192,7 @@ def test_best_empty_and_balanced_documents(root, empty):
     ("unique", "前 1 笔一致，与完整的 2 笔流水不符"),
     ("tied", "汇总分类与明细净额不符"),
     ("multiple", "汇总分类与明细净额不符"),
-    ("new_summary", "导出期间原站汇总已变化"),
+    ("new_summary", "核对期间原站汇总已变化"),
     ("other_group", "汇总分类与明细净额不符"),
 ])
 def test_yunda_partial_timeline_is_only_a_diagnostic_and_leaves_no_file(root, mode, expected):

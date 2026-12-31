@@ -22,7 +22,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from agent.boyi_mcp import batch, prepayment, queries, reports, server, service_read_specs
+from agent.boyi_mcp import batch, bill_reconciliation, prepayment, queries, reports, server, service_read_specs
 from scripts import boyi_mcp_local as local
 from scripts import boyi_bill_export as bills, boyi_problem_review, boyi_report_export as export
 from shared import platform_reports, problem_registration as problem
@@ -153,6 +153,12 @@ def compose(local_session, local_catalog, connect):
                      "不接收文件路径，不发起平台导出任务，不发送给其他人。"),
         annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                           idempotentHint=False, openWorldHint=True))
+    available[bills.VERIFY] = types.Tool(
+        name=bills.VERIFY, inputSchema=bills.input_schema(private[prepayment.NAME].inputSchema),
+        description=("仅在明确要求核对预付款账单时调用。按一个平台和一个账号，逐页核对流水和两次汇总。"
+                     "日期成对填写，省略取北京今天。韵达不填分部只核对一级，指定分部只核对该分部。"
+                     "不保存文件、不返回逐笔记录、不记账。"),
+        annotations=_HINTS)
     available[bills.NAME] = types.Tool(
         name=bills.NAME, inputSchema=bills.input_schema(private[prepayment.NAME].inputSchema),
         description=("仅在本人明确要求导出预付款明细时，按指定平台和单一账单账号逐页核对后保存本机私有 CSV。"
@@ -164,7 +170,8 @@ def compose(local_session, local_catalog, connect):
     specs = {name: Draft202012Validator(t.inputSchema) for name, t in available.items()}
     app = Server("boyi-logistics", version="2.0.0", instructions=server.INSTRUCTIONS + (
         " 询问连接情况时使用 inspect_logistics_connection。状态为 local_only 时只能使用本机工具，不能查询实时业务。"
-        " 已连接后预付款账单使用 query_prepayment_bills。其他报表先用 list_platform_reports 核对具体账号的可查菜单。"
+        " 已连接后查预付款账单用 query_prepayment_bills，指定账号逐笔核对用 reconcile_prepayment_bills。"
+        "其他报表先用 list_platform_reports 核对具体账号的可查菜单。"
         " 单票问题件可用 prepare_problem_registration，需附图时由本人在 open_problem_review 窗口选图。"
         "不能将核对页当作已登记，也不能代替本人确认。"
         "本机清单仅供查找，连接中断或缺少授权时不要把历史记录当作查询结果。"))
@@ -185,7 +192,7 @@ def compose(local_session, local_catalog, connect):
             await asyncio.wait_for(attempt(STATUS, {}), 15)
         except Exception:
             return visible
-        return [*visible, *private.values(), available[export.NAME], available[bills.NAME]]
+        return [*visible, *private.values(), available[export.NAME], available[bills.NAME], available[bills.VERIFY]]
 
     @app.call_tool(validate_input=False)
     async def call_tool(name, arguments):
@@ -209,6 +216,11 @@ def compose(local_session, local_catalog, connect):
             except Exception:
                 return _error("LOCAL_UNAVAILABLE", "本机操作未能核验，请检查本机环境。")
         try:
+            if name == bills.VERIFY:
+                try:
+                    return _reply(await bills.verify(arguments, lambda query: attempt(prepayment.NAME, query)))
+                except bill_reconciliation.BillCheckError as exc:
+                    return _error("BILL_CHECK_INCOMPLETE", str(exc))
             if name in (export.NAME, bills.NAME):
                 try:
                     if name == bills.NAME:

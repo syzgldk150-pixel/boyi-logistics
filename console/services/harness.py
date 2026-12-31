@@ -18,6 +18,7 @@ from http import HTTPStatus
 from typing import Any
 
 from console.services.agent_api import mysql_console_principal
+from shared.finance.platform_bills import BILL_CHECK_BUDGET, bill_check_query
 from shared.problem_registration import settings as problem_review_settings
 from shared.redaction import is_sensitive_key, redact_text
 
@@ -110,10 +111,10 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _harness_turn_timeout(settings: Any) -> int:
-    """Outwait the Agent's own 30 s model bound so its Chinese timeout reaches the page."""
-
-    return max(60, int(getattr(settings, "agent_timeout_seconds", 30)))
+def _harness_turn_timeout(settings: Any, message: str = "") -> int:
+    """Leave time for an in-flight source read to finish when a full ledger check reaches its budget."""
+    minimum = BILL_CHECK_BUDGET + 90 if bill_check_query(message) is not None else 60
+    return max(minimum, int(getattr(settings, "agent_timeout_seconds", 30)))
 
 
 def _canonical_uuid(value: object, *, field_name: str) -> str:
@@ -370,7 +371,7 @@ class HarnessServiceMixin:
                 "session_id": session_id,
                 "message": message,
             },
-            timeout=_harness_turn_timeout(self.settings),
+            timeout=_harness_turn_timeout(self.settings, message),
             console_principal=context["_console_principal"],
         )
         self._forward_harness_result(handler, result, required_fields=("session_id",))
