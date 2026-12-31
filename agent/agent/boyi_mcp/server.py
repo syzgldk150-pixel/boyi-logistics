@@ -121,7 +121,7 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
     workflow_name = None
     multi = frozenset()
     if live:
-        from agent.boyi_mcp import extended, queries, workflow
+        from agent.boyi_mcp import extended, queries, service_read_specs, workflow
         extra = tools & extended.NAMES
         writes = writes | extended.WRITES
         workflow_name = workflow.NAME
@@ -152,6 +152,10 @@ def build_server(*, client_id: str = "local", tools: frozenset[str] = OFFLINE,
             extended.prepayment.restrict_schema(schema, platforms)
         if live and spec["name"] in extended.reports.NAMES:
             extended.reports.restrict_schema(schema, platforms)
+        if live and spec["name"] in service_read_specs.PROBLEM_TOOLS and extended.reports.NAMES <= tools:
+            if not extended.allowed(extended.reports.QUERY, station.access, station, live):
+                continue
+            service_read_specs.restrict_problem_scope(schema, platforms)
         if (choices and choices["enum"]) or spec["name"] in multi:
             catalog[spec["name"]] = types.Tool(
                 name=spec["name"], description=spec["description"], inputSchema=schema,

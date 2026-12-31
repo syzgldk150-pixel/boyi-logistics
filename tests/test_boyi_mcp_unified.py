@@ -57,6 +57,51 @@ def test_installed_menu_remains_separate_and_fails_closed(monkeypatch, tmp_path)
     asyncio.run(run())
 
 
+async def _check_question_round_trip(app, session):
+    """Exercise Console wording through the actual desktop and HTTP SDKs with synthetic source rows."""
+    from datetime import date
+
+    from agent.boyi_mcp.page_chat import page_args, report_text
+    from agent.tms_runtime.platform_reports import _adapter
+    from shared.platform_reports import ACCOUNTS, PROBLEM_REPORTS
+    from shared.problem_registration import account_options
+
+    a_different_ticket = False
+
+    async def read(operation, params, **kw):
+        assert operation == reports.OPERATION
+        platform, number = params["platform"], params["waybill_no"]
+        spec, = (s for s in _adapter(platform).REPORTS if s.name == params["report"])
+        field, stamp = {"ronghui": ("BILL_CODE", "REGISTER_DATE"), "best": ("code", "registerTime"),
+                        "yunda": ("ship_no", "created_time")}[platform]
+        data = {**params, **spec.describe(), "account": dict(ACCOUNTS[platform])[params["account_id"]],
+                "status": "read", "total": 1, "page_size": 20, "has_more": False, "fetched_at": "2026-12-30 10:30:00",
+                "columns": [{"field": field, "title": "运单号"}, {"field": stamp, "title": "时间"}],
+                "rows": [{field: number[:-1] + "8" if a_different_ticket else number, stamp: "2026-12-27 12:20:30"}]}
+        return {"ok": True, "data": data}
+
+    app.state.business.invoke = AsyncMock(side_effect=read)
+    for account in account_options():
+        p = account["platform"]
+        label = account["label"].replace(" · ", "")
+        number = {"ronghui": "R12345678901", "yunda": "123456789", "best": "82000000001"}[p]
+        for direction, verb in enumerate(("收到", "登记")):
+            asked = page_args(f"查近7天{label}单号{number}有没有{verb}过问题件", date(2026, 12, 30))
+            arguments = {k: v for k, v in asked.items() if k != "action"}
+            reply = await session.call_tool(reports.QUERY, arguments)
+            assert not reply.isError and reply.structuredContent["report"] == PROBLEM_REPORTS[p][direction]
+            assert app.state.business.invoke.await_args.args == (reports.OPERATION, asked)
+            assert ("收件记录", "登记记录")[direction] in report_text(reply.structuredContent)
+    assert app.state.business.invoke.await_count == 12
+    for extra in ({"content": "不得发送"}, {"image": "不得发送"}, {"confirm": True}, {"action": "save"}):
+        assert (await session.call_tool(reports.QUERY, {**arguments, **extra})).isError
+    assert app.state.business.invoke.await_count == 12
+    a_different_ticket = True
+    rejected = await session.call_tool(reports.QUERY, arguments)
+    assert rejected.isError and "rows" not in (rejected.structuredContent or {})
+    assert app.state.business.invoke.await_count == 13
+
+
 def test_real_private_scope_desktop_specs_and_revocation(monkeypatch, tmp_path):
     from tests.test_boyi_mcp_bill_export import ARGS, ronghui
 
@@ -101,6 +146,7 @@ def test_real_private_scope_desktop_specs_and_revocation(monkeypatch, tmp_path):
                                  ("process_delivery_proof", args), ("publish_problem", {})]:
                 assert (await session.call_tool(name, params)).isError
             assert app.state.business.invoke.await_count == 1
+            await _check_question_round_trip(app, session)
 
             async def read(op, params, **kw):
                 assert op == prepayment.OPERATION

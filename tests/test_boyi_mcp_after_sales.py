@@ -28,7 +28,7 @@ PRIVATE = "不可回显"
 
 def run(name, args, *, business=None, access=OWNER, principal=USER):
     return asyncio.run(api.execute(name, args, business=business, principal=principal,
-                                   access=access, connection_factory=Mock()))
+                                   access=access, connection_factory=Mock(), refresh_access=AsyncMock(return_value=access)))
 
 
 @pytest.fixture(autouse=True)
@@ -86,8 +86,16 @@ def registry():
     return ToolRegistry()
 
 
-@pytest.mark.parametrize("args,account,source", [(RH, "mock-rh", "received"), (YD, "mock-yd", "published")])
+@pytest.mark.parametrize("args,account,source", [
+    (RH, "mock-rh", "received"), (YD, "mock-yd", "published"),
+    (RH, "price_default", "received"), (YD, "yunda_default", "published"),
+])
 def test_real_direct_registry_single_problem_and_ref_revalidation(isolated, registry, args, account, source):
+    scoped = not account.startswith("mock-")
+    if scoped:
+        isolated.return_value["config"][args["platform"] + "_account_ids"].append(account)
+    query = {**args, "account_id": account} if scoped else args
+    access = OWNER if scoped else VIEWER
     actions = []
 
     async def read(*, operation, account_ids, handler):
@@ -102,12 +110,15 @@ def test_real_direct_registry_single_problem_and_ref_revalidation(isolated, regi
         data = {"ok": True, "action": action, "platform": args["platform"], "account_id": account}
         if action == "query":
             assert params["filters"]["waybill_no"] == args["waybill_no"]
+            assert params["filters"].get("current_site_only", False) is (scoped and args is RH)
             raw = {"GUID": "ID1", "BILL_CODE": args["waybill_no"], "REGISTER_DATE": "2026-12-20 11:03:11",
                    "PROBLEM_CAUSE": PRIVATE, "prob_main_id": "ID1", "ship_no": args["waybill_no"],
                    "created_time": "2026-12-20", "prob_status": "已回复", "prob_text": PRIVATE}
             rows = normalize_problem_rows(args["platform"], [raw], account_id=account, account_label=PRIVATE,
                                           source_direction=source)
-            data.update(rows=rows, stats={"returned": 1, "total": 1, "total_authoritative": args is RH})
+            data.update(rows=rows, stats={"returned": 1, "total": 1, "total_authoritative": scoped or args is RH})
+            if scoped and args is RH:
+                data["stats"]["current_site_only"] = True
         else:
             assert action == "detail" and params["item"]["external_id"] == "ID1"
             assert params["item"]["source_direction"] == source
@@ -115,17 +126,22 @@ def test_real_direct_registry_single_problem_and_ref_revalidation(isolated, regi
                 data.update(item=params["item"], details=[{}, {"attachments": [{"is_image": True, "path": PRIVATE}]}])
             else:
                 data.update(external_id="ID1", details={"prob_main_id": "ID1", "reply": [{"reply_text": PRIVATE}]})
+                if scoped:
+                    data["details"]["ship_no"] = args["waybill_no"]
         return 200, {"ok": True, "data": data}
 
     business = DirectBusinessService(registry=registry, invocation_service=SimpleNamespace(call_read=read), target_executor=target)
-    result = run(api.PROBLEMS, args, access=VIEWER, business=business)
-    isolated.assert_called_once_with(api.CUSTOMER_SERVICE_RESOURCE_KEY)
-    assert result["returned"] == 1 and result["complete"] == (args is RH)
+    result = run(api.PROBLEMS, query, access=access, business=business)
+    isolated.assert_called_with(api.CUSTOMER_SERVICE_RESOURCE_KEY)
+    assert isolated.call_count == (2 if scoped else 1)
+    assert result["returned"] == 1 and result["complete"] == (scoped or args is RH)
     ref = result["items"][0]["problem_ref"]
-    detail_args = {**args, "problem_ref": ref}
-    detail = run(api.DETAIL, detail_args, access=VIEWER, business=business)
+    detail_args = {**query, "problem_ref": ref}
+    detail = run(api.DETAIL, detail_args, access=access, business=business)
     assert detail["listed_image_count" if args is RH else "reply_count"] == 1
-    for private in (PRIVATE, "ID1", account):
+    if scoped:
+        assert result["account_id"] == detail["account_id"] == account
+    for private in (PRIVATE, "ID1") if scoped else (PRIVATE, "ID1", account):
         assert private not in json.dumps([result, detail], ensure_ascii=False)
     assert actions == ["query", "query", "detail"]
     for changed, actor in (({**detail_args, "date_to": "2026-12-20"}, USER), (detail_args, {**USER, "actor_id": "72"})):
@@ -252,6 +268,194 @@ def test_failure_is_private_no_retry_or_cross_platform(isolated):
     business.invoke.assert_awaited_once()
     api.monitoring.build_monitoring_items.assert_not_called()
     api.monitoring.build_complaint_cases.assert_not_called()
+
+
+def _problem_business(calls, *, flags=None):
+    async def invoke(op, params, **kwargs):
+        account = params["account_id"]
+        action = op.removeprefix("customer-service-")
+        calls.append((account, action))
+        p, number = params["platform"], params["waybill_no"]
+        data = dict(action=action, account_id=account, platform=p, ok=True)
+        if action == "query":
+            if p == "ronghui":
+                assert params["current_site_only"] is True
+            else:
+                assert "current_site_only" not in params
+            direction = api._DIRECTIONS[p][params["direction"]]
+            stats = dict(total=1, returned=1, total_authoritative=True)
+            if p == "ronghui":
+                stats["current_site_only"] = True
+            stats.update(flags or {})
+            data.update(stats=stats, rows=[dict(platform=p, account_id=account, source_direction=direction,
+                        waybill_no=number, registered_at=DAYS["date_to"], external_id="1192",
+                        status="已回复", reply_text=PRIVATE, raw={"body": PRIVATE})])
+        else:
+            assert action == "detail" and params["external_id"] == "1192"
+            if p == "ronghui":
+                data.update(item=params, details=[{}, {"attachments": [{"is_image": True, "path": PRIVATE}]}])
+            else:
+                data.update(external_id="1192", details={"prob_main_id": 1192, "ship_no": number,
+                                                        "reply": [{"reply_text": PRIVATE}]})
+        return {"ok": True, "data": data}
+
+    return SimpleNamespace(invoke=AsyncMock(side_effect=invoke))
+
+
+@pytest.mark.parametrize("args,account", [(RH, "price_default"), (YD, "yunda_default")])
+def test_scoped_record_rechecks_one_account_and_never_reuses_a_different_reference(isolated, args, account):
+    from agent.boyi_mcp import service_read_specs as specs
+
+    configured = isolated.return_value["config"]
+    configured["ronghui_account_ids"] = ["ronghui_default", "price_default", "ronghui_daxiang_s"]
+    configured["yunda_account_ids"] = ["yunda_default"]
+    calls = []
+    business = _problem_business(calls)
+    scope = {**args, "account_id": account}
+    records = run(api.PROBLEMS, scope, business=business)
+    specs.validate_problem_result(api.PROBLEMS, scope, records)
+    ref = records["items"][0]["problem_ref"]
+    detail_args = {**scope, "problem_ref": ref}
+    detail = run(api.DETAIL, detail_args, business=business)
+    specs.validate_problem_result(api.DETAIL, detail_args, detail)
+    count = "listed_image_count" if args is RH else "reply_count"
+    assert records["account_id"] == detail["account_id"] == account and detail[count] == 1
+    assert calls == [(account, "query"), (account, "query"), (account, "detail")]
+    assert PRIVATE not in str((records, detail))
+    for changed in ({"date_from": DAYS["date_to"]},
+                    {"direction": "my_published" if args is RH else "published_to_me"},
+                    {"waybill_no": args["waybill_no"][:-1] + "2"}, {"problem_ref": "1" * 64}):
+        with pytest.raises(ToolProblem):
+            run(api.DETAIL, {**detail_args, **changed}, business=business)
+    assert calls[3:] == [(account, "query")] * 4
+    if args is RH:
+        with pytest.raises(ToolProblem):
+            run(api.DETAIL, {**detail_args, "account_id": "ronghui_default"}, business=business)
+        assert calls[-1] == ("ronghui_default", "query")
+    with pytest.raises(ToolProblem):
+        run(api.DETAIL, detail_args, access=VIEWER, business=business)
+    n = len(calls)
+    configured[args["platform"] + "_account_ids"] = ["unrelated"]
+    with pytest.raises(ToolProblem):
+        run(api.DETAIL, detail_args, business=business)
+    assert len(calls) == n
+    for bad in ({count: -1}, {count: False}, {"problem_ref": "0" * 64}, {"account_id": "other"},
+                {"raw": PRIVATE}, {"state": PRIVATE}, {"registered_at": "2026-12-19"}):
+        with pytest.raises(ValueError):
+            specs.validate_problem_result(api.DETAIL, detail_args, {**detail, **bad})
+    for bad in ({"complete": False}, {"returned": True}, {"items": records["items"] * 2, "returned": 2},
+                {"items": [{**records["items"][0], "text": PRIVATE}]}, {"waybill_no": "other"}):
+        with pytest.raises(ValueError):
+            specs.validate_problem_result(api.PROBLEMS, scope, {**records, **bad})
+
+
+@pytest.mark.parametrize("stats", [{"total_authoritative": False}, {"site_hidden": 1, "total": 2},
+                                   {"current_site_only": False}, {"current_site_only": 1}])
+def test_scoped_record_requires_site_proof_and_authoritative_total(isolated, stats):
+    isolated.return_value["config"]["ronghui_account_ids"] = ["price_default", "ronghui_default"]
+    calls = []
+    with pytest.raises(ToolProblem):
+        run(api.PROBLEMS, {**RH, "account_id": "price_default"}, business=_problem_business(calls, flags=stats))
+    assert calls == [("price_default", "query")]
+
+
+@pytest.mark.parametrize("key", [True, False, 1192.0, "01192", 1193, None, "1192 "])
+def test_yunda_numeric_problem_id_must_be_exact(key):
+    with pytest.raises(ToolProblem):
+        api._detail({"external_id": "1192", "details": {"prob_main_id": key, "reply": []}},
+                    {"platform": "yunda", "external_id": "1192", "waybill_no": YD["waybill_no"]})
+
+
+@pytest.mark.parametrize("stage", ["before", "list", "detail", "removed", "different_person", "missing"])
+def test_private_read_revalidates_person_and_service_selection_before_return(isolated, stage):
+    configured = isolated.return_value["config"]
+    account = "price_default"
+    configured["ronghui_account_ids"] = [account]
+    calls = []
+    params = {**RH, "account_id": account}
+    business = _problem_business(calls)
+    ref = run(api.PROBLEMS, params, business=business)["items"][0]["problem_ref"]
+    calls.clear()
+    sequence = {
+        "before": [VIEWER], "list": [OWNER, VIEWER], "detail": [OWNER, OWNER, VIEWER],
+        "removed": [OWNER, OWNER], "different_person": [OWNER, replace(OWNER, person_id="another")],
+        "missing": [],
+    }[stage]
+    if stage == "removed":
+        isolated.side_effect = [isolated.return_value, {"config": {"ronghui_account_ids": ["ronghui_default"]}}]
+    refresh = AsyncMock(side_effect=sequence) if sequence else None
+    with pytest.raises(ToolProblem, match="客服"):
+        asyncio.run(api.execute(api.DETAIL, {**params, "problem_ref": ref}, business=business, principal=USER,
+                                access=OWNER, connection_factory=Mock(), refresh_access=refresh))
+    steps = [] if stage in ("before", "missing") else ["query", "detail"] if stage == "detail" else ["query"]
+    assert calls == [(account, step) for step in steps]
+
+
+def test_desktop_private_problem_query_and_detail_require_an_explicit_configured_account(isolated):
+    import secrets
+    from contextlib import asynccontextmanager
+
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared.memory import create_connected_server_and_client_session as connected
+    from agent.boyi_mcp import server
+    from scripts import boyi_mcp_unified as desktop
+    from tests.test_boyi_mcp_server import HOST, _app, _client, _grant
+
+    async def check():
+        key = secrets.token_urlsafe(32)
+        binding = {**_grant(key), "platforms": sorted(server.PLATFORMS), "tools": sorted(desktop.REMOTE)}
+        app = _app(key, binding=binding, connection_factory=Mock())
+        app.state.access = replace(app.state.access, super_admin=True)
+        isolated.return_value = {"config": {"ronghui_account_ids": ["ronghui_default", "price_default"],
+                                            "yunda_account_ids": ["yunda_default"]}}
+        calls = []
+        app.state.business.invoke = _problem_business(calls).invoke
+
+        @asynccontextmanager
+        async def connect():
+            async with _client(app, key) as http:
+                async with streamable_http_client(f"https://{HOST}/mcp", http_client=http) as (rx, tx, _):
+                    async with ClientSession(rx, tx) as remote:
+                        await remote.initialize()
+                        yield remote
+
+        async with desktop.unified(connect) as local, connected(local) as session:
+            catalog = {t.name: t for t in (await session.list_tools()).tools}
+            for name in api.PROBLEM_TOOLS:
+                schema = catalog[name].inputSchema
+                assert "account_id" in schema["required"] and "best_default" not in schema["properties"]["account_id"]["enum"]
+                assert catalog[name].annotations.readOnlyHint
+            for wrong in (RH, {**RH, "account_id": "yunda_default"}, {**RH, "account_id": "ronghui_daxiang_s"},
+                          {**RH, "account_id": "price_default", "current_site_only": False},
+                          {**YD, "account_id": "yunda_default", "external_id": "1192"}):
+                assert (await session.call_tool(api.PROBLEMS, wrong)).isError
+            assert not calls
+            for ticket, account, field in ((RH, "price_default", "listed_image_count"), (YD, "yunda_default", "reply_count")):
+                scope = {**ticket, "account_id": account}
+                result = await session.call_tool(api.PROBLEMS, scope)
+                assert not result.isError and result.structuredContent["returned"] == 1
+                ref = result.structuredContent["items"][0]["problem_ref"]
+                detail = await session.call_tool(api.DETAIL, {**scope, "problem_ref": ref})
+                assert not detail.isError and detail.structuredContent[field] == 1
+                assert PRIVATE not in str((result, detail))
+                assert calls[-3:] == [(account, "query"), (account, "query"), (account, "detail")]
+            before = len(calls)
+            app.state.access = replace(app.state.access, super_admin=False)
+            assert (await session.call_tool(api.PROBLEMS, scope)).isError
+            assert len(calls) == before
+
+    asyncio.run(check())
+
+
+def test_original_ronghui_problem_identifiers_are_opaque_and_never_accepted_in_user_inputs():
+    key = "A" * 19 + "+/Q=="
+    assert api._problem_id("ronghui", key)
+    assert not api._problem_id("yunda", key)
+    for invalid in (key[:-1], key + "=", " " + key, key + "\n", "../a", "a:b", True, None):
+        assert not api._problem_id("ronghui", invalid)
+    with pytest.raises(ToolProblem):
+        run(api.PROBLEMS, {**RH, "account_id": "price_default", "external_id": key})
 
 
 def test_private_mcp_uses_scoped_account_no_writes_and_revocation():

@@ -40,7 +40,7 @@
       <div class="pc-uploads" data-prv="drop">
         <div><strong>现场图片</strong> <span data-prv="count"></span>
           <p data-prv="limits"></p></div>
-        <input hidden type="file" multiple accept="image/png,image/jpeg,image/gif" data-prv="files">
+        <input hidden type="file" multiple accept="image/png,image/jpeg,image/gif" aria-label="选择问题件现场图片" data-prv="files">
         <button class="pc-button" type="button" data-prv="pick">选择图片</button>
       </div>
       <ul class="pc-pictures" data-prv="pictures"></ul>
@@ -340,6 +340,12 @@
     note([accountRow().label, code(), selected.length + " 张原图"].join(" · ") + "\n"
       + (missing.length ? "待补充或核对" + "「" + missing.join("、") + "」。" : "已核对输入格式。")
       + "未核实原站，未上传或登记。");
+    if (code().length >= 6 && code().length <= 36) {
+      const lookup = document.createElement("span");
+      lookup.dataset.prv = "lookup";
+      lookup.textContent = "查近7天" + accountRow().label.replace(" · ", "") + "单号" + code() + "有没有登记过问题件";
+      ui("summary").append("\n可单独询问助手（尚未查询）\n", lookup);
+    }
   });
   window.addEventListener("pagehide", () => finish(false), { once: true });
   if (local) {
