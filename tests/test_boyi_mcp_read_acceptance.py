@@ -50,7 +50,11 @@ def test_whole_bill_checks_keep_distinct_scopes_and_reject_partial_evidence(monk
     assert "核对" in html and "分类和净额一致" in html and "仅 19 个不同流水号" in html
     later = {**item, "status": "failed", "time": "2026-12-31T03:00:00+08:00"}
     assert "分类和净额一致" not in audit._bill_checks([item, later])
-    assert "核对失败" in audit._bill_checks([later, item])
+    assert ">核对失败<" in audit._bill_checks([later, item])
+    success = {**item, "time": "2026-12-31T04:00:00+08:00"}
+    retried = audit._bill_checks([success, later, item])
+    assert "分类和净额一致" in retried and "1 次，最近 12-31 03:00:00" in retried
+    assert ">核对失败<" not in retried
     week = {**item, "date": "2026-12-24", "date_to": "2026-12-30"}
     assert "2026-12-24 至 2026-12-30" in audit._bill_checks([week, item])
     with pytest.raises(ValueError):

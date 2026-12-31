@@ -144,6 +144,10 @@ def test_sdk_private_super_admin_scope_and_revocation(monkeypatch):
                     assert {t.name for t in visible} == reports.NAMES
                     assert all(t.annotations.readOnlyHint and
                                t.inputSchema["properties"]["account_id"]["enum"] == ["best_default"] for t in visible)
+                    schema = next(t for t in visible if t.name == reports.QUERY).inputSchema
+                    hint = schema["properties"]["report"]["description"]
+                    assert "本公司问题件处理（登记方）" in hint and "仅查既有记录" in hint
+                    assert "问题件发布" not in hint and "收到问题件查询" not in hint
                     for bad in ({}, {**BASE, "url": "other"}, {**BASE, "action": "delete"},
                                 {**BASE, "platform": "yunda"}, {**BASE, "account_id": "yunda_default"}):
                         assert (await session.call_tool(reports.LIST, bad)).isError

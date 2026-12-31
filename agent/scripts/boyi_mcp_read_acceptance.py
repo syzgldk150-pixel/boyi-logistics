@@ -432,8 +432,8 @@ def _finance(items):
 
 
 def _bill_checks(items):
-    """Separate the exact full-read run from page-one snapshots or earlier failed pagination."""
-    latest = {}
+    """Keep the latest result per period, while retaining failed full checks in that same scope."""
+    latest, failures = {}, defaultdict(list)
     for row in items:
         account, name, day = _account(row), row["name"], row["date"]
         _check(re.fullmatch("detail(?:-branch-[1-9][0-9]?)?", name) and
@@ -442,6 +442,8 @@ def _bill_checks(items):
         _check(datetime.strptime(through, "%Y-%m-%d").strftime("%Y-%m-%d") == through
                and 0 <= (datetime.fromisoformat(through) - datetime.fromisoformat(day)).days < 31)
         key = account, name, day, through
+        if row["status"] == "failed":
+            failures[key].append(_stamp(row))
         if key not in latest or _stamp(row) >= _stamp(latest[key]):
             latest[key] = row
     if not latest:
@@ -478,11 +480,14 @@ def _bill_checks(items):
             if zero:
                 note = f"{zero} 个零金额分类无明细"
         period = day if through == day else f"{day} 至 {through}"
+        failed = failures.get((account, name, day, through))
+        attempts = f"{len(failed)} 次，最近 {max(failed):%m-%d %H:%M:%S}" if failed else ""
         checks.append([LABELS[platform], title, period, result, count, pages, note, prior,
-                       _stamp(row).strftime("%m-%d %H:%M:%S")])
-    head = ("平台", "范围", "日期", "全量核对", "明细条数", "页数", "收支口径", "修复前对照", "核对时间（北京）")
+                       _stamp(row).strftime("%m-%d %H:%M:%S"), attempts])
+    head = ("平台", "范围", "日期", "全量核对", "明细条数", "页数", "收支口径", "修复前对照",
+            "核对时间（北京）", "核对失败记录（北京）")
     return ("<h2>预付款明细逐页核对</h2><p>每个范围独立检查日期、流水重复、前后余额和明细分类净额。"
-            "多页查询结束后复查首页，最后再查原站汇总。无数据只表示本次条件下明细为空。"
+            "多页查询结束后复查首页，最后再查原站汇总。结果取最近一次，失败记录含同范围内的历次失败。无数据只表示本次条件下明细为空。"
             "韵达按费用项目抵扣后汇总，收支分项可以与逐笔统计不同。一级与分部不能相加。核对期间可能重叠，请勿累加。"
             "此处未保存真实业务 CSV。</p>" + _table(head, checks))
 
@@ -515,13 +520,14 @@ tr:hover td{background:#e7f5f4}tr:last-child td{border-bottom:0}strong{color:#00
 .metrics,form{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
 .metrics>div{background:#fff;border:1px solid #d9e2e8;border-radius:8px;padding:12px 18px;flex:1;min-width:145px}
 b{display:block;font-size:26px;font-weight:640;color:#064f55}
-label{display:flex;flex-direction:column;gap:4px;font-size:13px}label:first-child{flex-grow:1}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;max-width:100%;min-width:0}label:first-child{flex-grow:1}
 select,input,button{color:inherit;background:white;border:1px solid #a8b6c6;padding:8px 12px;border-radius:6px;
 font:inherit;font-size:15px;max-width:100%;min-height:41px}button{align-self:end;cursor:pointer}
 .warn{color:#87420b;background:#fff4dc;border-left:4px solid #db920f;padding:9px 14px;margin-top:15px}
 .pending td:last-child{min-width:18em;max-width:40em;white-space:normal}
 .pending td:nth-child(2){white-space:normal;min-width:6em}
 #matrix tr.issue td:nth-child(5){color:#9b320f;font-weight:650}footer{margin-top:22px}
+@media(max-width:600px){label,select,input,button{width:100%}select,input{min-width:0}}
 @media print{.scroll{max-height:none;overflow:visible}form{display:none}td,th{white-space:normal;font-size:9px;padding:3px}}
 """
 _SCRIPT = """

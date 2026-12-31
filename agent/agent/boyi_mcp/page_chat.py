@@ -9,16 +9,19 @@ from agent.boyi_mcp.report_filters import ACCOUNTS_BY_NAME, PLATFORMS_BY_NAME, p
 from agent.harness.sidecar import SidecarResult
 from shared.agent_action_audit import ActionDecision
 from shared.identity_permissions import in_private_chat
-from shared.platform_reports import ACCOUNTS, BEST_PROBLEM_RECEIVED, BEST_PROBLEM_REPORTED, LABELS, checked
+from shared.platform_reports import ACCOUNTS, BEST_PROBLEM_RECEIVED, LABELS, checked
 
 _READ = ActionSpec(action_id="logistics.original_reports", title="原站报表查询", effect="read", capability="business.query")
 _START = re.compile(r"^(?:(?:请|帮我|麻烦|我想|给我))*(?:查一查|查询一下|查一下|查询|查看|查下|查|看看|列出)")
 _HELP = "请指定一个平台、业务账号和报表名，例如“查昨天融辉大祥站的收到问题件”或“查询韵达原站报表清单”。"
 _LIST = {"报表", "报表清单", "报表列表", "有哪些报表", "可查报表", "有哪些查询", "报表目录", "菜单"}
-_BEST_PROBLEM_LABELS = {
-    BEST_PROBLEM_RECEIVED: {"本公司问题件处理（接收方）", "收到的问题件", "收到问题件", "我是接收方的问题件"},
-    BEST_PROBLEM_REPORTED: {"登记的问题件", "登记问题件", "发出的问题件", "我是登记方的问题件"},
+_RECEIVED = {"收到的问题件", "收到问题件", "接收的问题件", "我是接收方的问题件"}
+_REPORTED = {"登记的问题件", "登记问题件", "发出的问题件", "发布的问题件", "我是登记方的问题件"}
+_PROBLEM_LABELS = {
+    platform: {received: _RECEIVED, reported: _REPORTED}
+    for platform, (received, reported) in reports.PROBLEM_REPORTS.items()
 }
+_PROBLEM_LABELS["best"][BEST_PROBLEM_RECEIVED] = _RECEIVED | {"本公司问题件处理（接收方）"}
 _ACCOUNT_NAMES = {**ACCOUNTS_BY_NAME, "操作场": "ronghui_default", "邵阳操作场": "ronghui_default",
                   "一级网点": "yunda_default", "网点": "best_default", "快运网点": "best_default"}
 
@@ -46,8 +49,7 @@ def _suffix(text, platforms):
         for spec in _adapter(platform).REPORTS:
             short = re.sub(r"(?:管理|查询|列表)$", "", spec.name)
             names = {spec.name, short if len(short) >= 4 else spec.name}
-            if platform == "best":
-                names.update(_BEST_PROBLEM_LABELS.get(spec.name, ()))
+            names.update(_PROBLEM_LABELS.get(platform, {}).get(spec.name, ()))
             for label in names:
                 if text.endswith(label):
                     matches.append((label, platform, spec.name))
@@ -80,8 +82,8 @@ def page_args(message, today):
             text = route[1].rstrip("，,") + "路由查询"
     matched = _suffix(text, platforms)
     if not matched:
-        if platforms == {"best"} and text.endswith("问题件"):
-            raise ToolProblem("请说明问题件方向，例如“查百世收到的问题件”或“查百世登记的问题件”。")
+        if len(platforms) == 1 and text.endswith("问题件"):
+            raise ToolProblem("请说明查收到还是登记的问题件，例如“查融辉大祥站收到的问题件”或“查百世登记的问题件”。")
         if explicit:
             raise ToolProblem("没有找到唯一匹配的报表。请先查询该账号的原站报表清单。")
         return None

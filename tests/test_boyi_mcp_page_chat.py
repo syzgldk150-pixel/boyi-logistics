@@ -138,3 +138,23 @@ def test_best_issue_questions_do_not_submit_or_guess_a_role():
             page_chat.page_args(text, TODAY)
     assert page_chat.page_args("给百世登记问题件", TODAY) is None
     assert page_chat.page_args("查询百世问题件登记（历史）", TODAY)["report"] == "问题件登记（历史）"
+
+
+@pytest.mark.parametrize("scope,account,received,reported", [
+    ("融辉操作场", "ronghui_default", "收到问题件查询", "登记问题件查询"),
+    ("融辉大祥站", "price_default", "收到问题件查询", "登记问题件查询"),
+    ("融辉大祥S站", "ronghui_daxiang_s", "收到问题件查询", "登记问题件查询"),
+    ("融辉自提部", "ronghui_self_pickup_problem", "收到问题件查询", "登记问题件查询"),
+    ("韵达", "yunda_default", "问题件查询", "问题件发布"),
+    ("百世", "best_default", "本公司问题件处理", "本公司问题件处理（登记方）"),
+])
+def test_issue_directions_use_the_same_words_across_original_menus(scope, account, received, reported):
+    for phrase, target in (("收到的问题件", received), ("登记的问题件", reported), ("发出的问题件", reported)):
+        args = page_chat.page_args(f"查昨天{scope}的{phrase}", TODAY)
+        assert args["account_id"] == account and args["report"] == target and args["action"] == "query"
+        assert args["date_from"] == args["date_to"] == "2026-12-29"
+    for ambiguous in (f"查{scope}问题件", f"查{scope}收到和发出的问题件"):
+        with pytest.raises(ToolProblem):
+            page_chat.page_args(ambiguous, TODAY)
+    assert page_chat.page_args(f"上传{scope}的问题件", TODAY) is None
+    assert page_chat.page_args(f"发布{scope}的问题件", TODAY) is None
