@@ -127,7 +127,8 @@ def test_yunda_branch_reconciles_gross_cash_against_net_project(root):
         if q["action"] == "branches":
             return fixture(q)
         assert q["filters"]["account"] == "division01"
-        group = {"branch_code": "201", "account_type_name": "资金", "department_name": "网点", "super_group_name": "组"}
+        group = {"branch_code": "201", "branch_name": "测试分部", "account_type_name": "资金",
+                 "department_name": "网点", "super_group_name": "组"}
         if q["action"] == "summary":
             return _envelope(q, [{**group, "parent_project_name": "派件", "project_name_sub": "甲",
                                   "income": "", "expend": "0.10", "balance_inc_exp": "-0.10"}],
@@ -164,3 +165,41 @@ def test_best_empty_and_balanced_documents(root, empty):
         assert out["status"] == "no_data" and "path" not in out and not root.exists()
     else:
         assert out["exported"] == 1 and out["status"] == "exported"
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("unique", "前 1 笔一致，与完整的 2 笔流水不符"),
+    ("tied", "汇总分类与明细净额不符"),
+    ("multiple", "汇总分类与明细净额不符"),
+    ("new_summary", "导出期间原站汇总已变化"),
+    ("other_group", "汇总分类与明细净额不符"),
+])
+def test_yunda_partial_timeline_is_only_a_diagnostic_and_leaves_no_file(root, mode, expected):
+    calls = []
+    args = {**ARGS, "platform": "yunda", "account_id": "yunda_default", "branch": "201"}
+
+    def source(q):
+        if q["action"] == "branches":
+            return fixture(q)
+        fields = {"branch_name": "测试分部", "branch_code": "201", "department_name": "网点",
+                  "account_type_name": "资金", "super_group_name": "组"}
+        if q["action"] == "summary":
+            value = "0.20" if mode == "new_summary" and len(calls) == 3 else "0.10"
+            return _envelope(q, [{**fields, "parent_project_name": "派件", "project_name_sub": "甲",
+                                  "income": "", "expend": value, "balance_inc_exp": "-" + value}],
+                             footer=["收入", "0", "支出", value, "收支差", "-" + value])
+        rows = []
+        for i in range(4 if mode == "multiple" else 2):
+            stamp = WHEN if mode == "tied" else f"{TODAY} 08:30:0{i}"
+            row = {**fields, "trade_time": stamp, "serial_no": f"S{i}", "project_name": "派件",
+                   "sub_project_name": "乙" if mode == "other_group" else "甲",
+                   "income": "", "expend": "0.10", "old_amount": "1.10", "new_amount": "1.00"}
+            if i == 2:
+                row.update(income="0.10", expend="", old_amount="1.00", new_amount="1.10")
+            rows.append(row)
+        return _envelope(q, list(reversed(rows)))
+
+    with pytest.raises(files.ExportError, match=expected):
+        asyncio.run(bills.export(args, workstation(source, calls)))
+    assert [q["action"] for q in calls] == ["summary", "detail", "summary"]
+    assert not root.exists() or not list(root.iterdir())

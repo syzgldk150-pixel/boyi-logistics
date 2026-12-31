@@ -16,6 +16,7 @@ _BILLS = ActionSpec(action_id="finance.prepayment", title="原站预付款账单
 _IGNORE = re.compile(r"查询一下|查一查|查一下|查询|查看|查下|查|看看|请|帮我|麻烦|我想|三个平台|三平台|所有平台|全部平台|"
                      r"全平台|各平台|各账号|所有账号|全部账号|各个账号|今天的|的|预付款|对账单|账单|收支|汇总|当前|余额|明细|"
                      r"流水|情况|多少|按|结算日期|账单日期|交易|[，。！？?！、,：:]")
+_BRANCH = re.compile(r'分部\s*(?:名称|编码)?\s*[:：]?\s*(?:“([^”\r\n]{1,64})”|"([^"\r\n]{1,64})"|([A-Za-z0-9][A-Za-z0-9_-]{0,63}))')
 _HELP = "请说明要查询的预付款账号和日期，例如“查询今天的预付款账单”或“查询昨天融辉大祥站的预付款明细”。"
 
 
@@ -25,6 +26,13 @@ def bill_args(message: str, today: date):
         return None
     if re.search("不要|取消|不查|充值|付款给|提现|扣款操作|提交|转账|入账|发给|发送|删除|导入|如何|怎么", compact):
         raise ToolProblem("预付款助手只查询原站账单和余额，本次未执行操作。")
+    # Extract before removing spaces or interpreting site names, so a branch is never rewritten.
+    branch = _BRANCH.search(message)
+    if branch:
+        value = next(item for item in branch.groups() if item is not None)
+        if not value.isprintable() or value != value.strip() or re.search("全部|所有|各[个]?(?:账号|平台)|三[个]?平台|全平台", compact):
+            raise ToolProblem("一次只查一个韵达分部，请提供准确的分部名称或编码。")
+        compact = re.sub(r"\s+", "", message[:branch.start()] + message[branch.end():])
     compact, args = period_args(compact, today)
     for name, key in PLATFORMS_BY_NAME.items():
         if name in compact:
@@ -38,7 +46,19 @@ def bill_args(message: str, today: date):
                 raise ToolProblem("账号与平台不匹配，请核对。")
             compact = compact.replace(name, "", 1)
             args.update(account_id=key, platform="ronghui")
-    if "余额" in compact:
+    if branch:
+        if args.get("platform") != "yunda":
+            raise ToolProblem("请明确指定韵达和一个分部，例如“查韵达分部编码201的预付款账单”。")
+        args["branch"] = value
+        args["account_id"], = prepayment.bill_account_ids("yunda")
+    daily = re.search("按天|按日|逐日", compact)
+    if daily:
+        if args.get("platform") != "yunda" or re.search("余额|明细|流水", compact):
+            raise ToolProblem("按天汇总仅适用于韵达，请与余额、逐笔明细分开查询。")
+        compact = compact[:daily.start()] + compact[daily.end():]
+        args["action"] = "daily"
+        args["account_id"], = prepayment.bill_account_ids("yunda")
+    elif "余额" in compact:
         if re.search("明细|流水|账单|汇总", compact):
             raise ToolProblem("请分别查询当前余额和按日账单。")
         args["action"] = "balance"
@@ -69,7 +89,8 @@ def bill_text(report):
     period = "" if balance else report["date_from"]
     if period and period != report["date_to"]:
         period += " 至 " + report["date_to"]
-    lines = ["当前预付款余额（元）" if balance else f"{period} 预付款账单（北京时间，元）"]
+    title = "预付款按天汇总" if report["action"] == "daily" else "预付款账单"
+    lines = ["当前预付款余额（元）" if balance else f"{period} {title}（北京时间，元）"]
     for scope in report["accounts"]:
         p = scope["platform"]
         label = ("融辉 " if p == "ronghui" else "") + scope["account"]
@@ -78,6 +99,8 @@ def bill_text(report):
         elif p == "yunda" and balance:
             label = "韵达二级网点"
         label += f" · {scope['date_basis']}"
+        if scope["status"] != "failed":
+            label += f" · 读取于 {scope['fetched_at']}"
         if scope["status"] == "failed":
             lines.append(f"{label}　查询失败，{scope['reason']}")
         elif scope["status"] == "no_data":
@@ -101,6 +124,8 @@ def bill_text(report):
                 lines.append("还有后续明细，可用相同条件指定下一页。")
     if not report["complete"]:
         lines.append("有查询未完成，失败项没有计入其他账号。")
+    if report["action"] in ("summary", "daily"):
+        lines.append("原站汇总和流水可能在不同时间更新。本次汇总未与明细逐笔核对。")
     lines.append("数据来自本次原站查询。分部与一级网点单列，明细可在对应平台账单页查询和导出。")
     return "\n".join(lines)
 

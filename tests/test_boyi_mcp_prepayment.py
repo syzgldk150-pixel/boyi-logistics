@@ -38,6 +38,8 @@ def fixture(q):
                     {"BALANCE_TYPE": "乙", "BALANCE_CUR_MONEY": "-0.10"}]
         elif p == "yunda":
             rows = [{"income": "", "expend": "0.1", "balance_inc_exp": "-0.10"}]
+            if "filters" in q:
+                rows[0].update(branch_name="测试分部", branch_code="201")
             footer = ["收入:", "0.0", "支出:", "0.10", "收支差(收-支):", "-0.10"]
         else:
             rows = [{"income": "0.30", "expend": "0.2", "net": "0.10", "count": 2}]
@@ -217,11 +219,152 @@ def test_assistant_uses_private_console_actor_ignores_unknown_scope_and_does_not
         reply = chat.reply(who, query, "3")
         assert reply.audit_error_code is None and "韵达分部" in reply.content and "百世" in reply.content
         assert len(calls) == reply.tool_calls == 7
+        branch = chat.reply(who, "查今天韵达分部编码201的预付款账单", "3b")
+        assert branch.audit_error_code is None and branch.tool_calls == 2 and "测试分部" in branch.content
+        assert [q["action"] for q in calls[7:]] == ["branches", "summary"]
+        assert calls[-1]["filters"] == {"account": "division01", "workType": "branch"}
         identity.for_actor.return_value = replace(ACCESS.for_channel(AGENT), console={})
         assert not chat.reply(who, query, "no-console").tool_calls
         with pytest.raises(PermissionError):
             actions.turn(who).read_prepayment({"platform": "best", "account_id": "best_default", "action": "balance"})
         identity.for_actor.return_value = replace(ACCESS.for_channel(AGENT), agent={"business.query": "direct"})
         assert not chat.reply(who, query, "4").tool_calls
-    assert len(calls) == 7
+    assert len(calls) == 9
     assert report_chat.bill_args("查询昨天融辉大祥S站的预付款明细", TODAY)["account_id"] == "ronghui_daxiang_s"
+
+
+@pytest.mark.parametrize("text,branch", [
+    ("查昨天韵达分部编码 201 的预付款账单", "201"),
+    ("查韵达分部“测试分部”昨天的预付款汇总", "测试分部"),
+    ('查询昨天韵达分部名称："测试分部" 的预付款账单', "测试分部"),
+])
+def test_named_branch_lookup_uses_live_account_drill_only(text, branch):
+    args = report_chat.bill_args(text, TODAY)
+    assert args == {"platform": "yunda", "account_id": "yunda_default", "branch": branch,
+                    "date_from": "2026-12-29", "date_to": "2026-12-29"}
+    calls = []
+
+    async def read(params):
+        calls.append(params)
+        return fixture(params)
+
+    result = bills.validate_result(args, asyncio.run(bills.collect(args, read, today=TODAY)), today=TODAY)
+    assert result["complete"] and result["branch_count"] == len(result["accounts"]) == 1
+    assert "测试分部" in report_chat.bill_text(result)
+    assert [c["action"] for c in calls] == ["branches", "summary"]
+    assert calls[1]["filters"] == {"account": "division01", "workType": "branch"}
+
+
+def test_branch_name_is_opaque_and_details_preserve_exact_account_and_page():
+    args = report_chat.bill_args("查询韵达分部“测试 大祥S站分部”的昨天预付款明细第2页", TODAY)
+    assert args == {"platform": "yunda", "account_id": "yunda_default", "branch": "测试 大祥S站分部",
+                    "action": "detail", "page": 2, "date_from": "2026-12-29", "date_to": "2026-12-29"}
+
+
+@pytest.mark.parametrize("message", [
+    "查分部201预付款账单", "查百世分部201的预付款账单", "查韵达分部201和分部202预付款账单",
+    "查韵达分部“”预付款账单", "查韵达分部20 1预付款明细", "查韵达分部201预付款余额",
+    "查全部平台韵达分部201的预付款账单", "查韵达分部201预付款账单并提交", "查韵达分部201预付款明细然后发送",
+])
+def test_unclear_branch_instruction_does_not_become_a_general_query(message):
+    with pytest.raises(ToolProblem):
+        report_chat.bill_args(message, TODAY)
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_named_branch_missing_or_ambiguous_never_uses_parent(duplicate):
+    args = report_chat.bill_args("查韵达分部“测试分部”预付款明细", TODAY)
+    calls = []
+
+    async def read(params):
+        calls.append(params)
+        table = fixture(params)
+        if duplicate:
+            table["data"]["rows"].append({"account": "division02", "branch_code": "202", "branch_name": "测试分部"})
+            table["data"]["total"] = 2
+        else:
+            table["data"]["rows"][0]["branch_name"] = "不匹配"
+        return table
+
+    with pytest.raises(ToolProblem, match="未唯一匹配"):
+        asyncio.run(bills.collect(args, read, today=TODAY))
+    assert [c["action"] for c in calls] == ["branches"]
+
+
+@pytest.mark.parametrize("key,bad", [("branch_code", "202"), ("branch_name", "其他分部"),
+                                     ("branch_name", None), ("branch_code", None)])
+def test_branch_rejects_rows_for_another_site_both_at_source_and_desktop(key, bad):
+    args = {"platform": "yunda", "account_id": "yunda_default", "branch": "201"}
+
+    async def read(q):
+        return fixture(q)
+
+    async def swapped(q):
+        out = await read(q)
+        if q["action"] == "summary":
+            out["data"]["rows"][0][key] = bad
+        return out
+
+    failed = asyncio.run(bills.collect(args, swapped, today=TODAY))
+    assert not failed["complete"] and failed["accounts"][0]["status"] == "failed"
+    assert "totals" not in failed["accounts"][0] and "rows" not in failed["accounts"][0]
+    data = asyncio.run(bills.collect(args, read, today=TODAY))
+    assert bills.validate_result(args, data, today=TODAY)["complete"]
+    data["accounts"][0]["rows"][0][key] = bad
+    with pytest.raises(ValueError):
+        bills.validate_result(args, data, today=TODAY)
+
+
+def daily_page(q):
+    data = fixture(q)
+    if q["action"] == "daily":
+        data["data"]["columns"].append({"field": "trade_date", "title": "交易日期"})
+        data["data"]["rows"][0]["trade_date"] = q["start"]
+    return data
+
+
+def test_daily_breakdown_requires_one_account_and_keeps_its_dates():
+    args = report_chat.bill_args("查最近7天韵达分部编码201预付款按天汇总", TODAY)
+    assert args == {"action": "daily", "platform": "yunda", "account_id": "yunda_default", "branch": "201",
+                    "date_from": "2026-12-24", "date_to": "2026-12-30"}
+    calls = []
+
+    async def read(q):
+        calls.append(q)
+        return daily_page(q)
+
+    report = asyncio.run(bills.collect(args, read, today=TODAY))
+    text = report_chat.bill_text(bills.validate_result(args, report, today=TODAY))
+    assert "预付款按天汇总" in text and "交易日期 2026-12-24" in text and "测试分部" in text
+    assert "读取于 2026-12-30 09:51:03" in text and "未与明细逐笔核对" in text
+    assert calls[1]["action"] == "daily" and calls[1]["filters"]["account"] == "division01"
+    head = report_chat.bill_args("查昨天韵达预付款账单按日汇总第2页", TODAY)
+    assert "branch" not in head and head["page"] == 2 and head["action"] == "daily"
+    for wrong in ("查预付款按天汇总", "查百世预付款按天汇总", "查韵达预付款按天明细", "查韵达预付款逐日余额"):
+        with pytest.raises(ToolProblem):
+            report_chat.bill_args(wrong, TODAY)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("trade_date", "2026-12-23"), ("trade_date", "2026-12-31"), ("trade_date", None),
+    ("trade_date", "2026-02-30"), ("balance_inc_exp", "0.10"), ("expend", "2.0"), ("income", None),
+    ("branch_code", "202"), ("branch_name", "未知分部"),
+])
+def test_daily_breakdown_rejects_off_scope_or_invalid_money_on_both_sides(field, value):
+    args = report_chat.bill_args("查最近7天韵达分部编码201预付款按天汇总", TODAY)
+
+    async def intact(q):
+        return daily_page(q)
+
+    async def corrupt(q):
+        result = daily_page(q)
+        if q["action"] == "daily":
+            result["data"]["rows"][0][field] = value
+        return result
+
+    failed = asyncio.run(bills.collect(args, corrupt, today=TODAY))
+    assert failed["status"] == "failed" and "rows" not in failed["accounts"][0]
+    valid = asyncio.run(bills.collect(args, intact, today=TODAY))
+    valid["accounts"][0]["rows"][0][field] = value
+    with pytest.raises(ValueError):
+        bills.validate_result(args, valid, today=TODAY)

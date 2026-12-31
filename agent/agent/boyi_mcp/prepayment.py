@@ -38,7 +38,8 @@ _SCHEMA = {
 TOOL = {"name": NAME, "inputSchema": _SCHEMA, "description": (
     "实时读取预付款账单。默认北京时间今天，日期成对提供，最多31天。全平台授权时可省略平台，"
     "按账号分别返回汇总和明细入口，韵达一级和分部不能相加。detail 要指定平台和账号，"
-    "每页20条。balance 查当前余额（韵达查二级网点），daily 仅韵达。只读，不能记账、充值、支付。")}
+    "每页20条。balance 查当前余额（韵达查二级网点），daily 仅韵达按日和费用项目列出。"
+    "汇总页和逐笔流水可能在不同时间更新，未经逐笔核对不得视为已对账。只读，不能记账、充值、支付。")}
 _VALID = Draft202012Validator(_SCHEMA)
 _ACTIONS = {"ronghui": RONGHUI_ACTIONS, "yunda": YUNDA_ACTIONS, "best": BEST_ACTIONS}
 _CLOCK = ZoneInfo("Asia/Shanghai")
@@ -251,7 +252,7 @@ def _reason(error):
 
 
 _NOTICE = ("原站即时查询，金额单位为元。韵达汇总按费用项目抵扣后统计，收入和支出可能与逐笔明细不同。"
-           "一级与分部单独核对，不跨账号相加。未记账。")
+           "汇总和流水可能在不同时间更新，汇总未与明细逐笔核对。一级与分部单列，不跨账号相加。未记账。")
 
 
 def _basis(platform, action, date_type):
@@ -273,7 +274,22 @@ def _status(accounts):
             "read" if any(r["status"] == "read" for r in accounts) else "no_data")
 
 
-def _verify_detail(platform, rows, start, end, date_type):
+def _verify_rows(action, unit, columns, rows, start, end, date_type):
+    # Re-check the visible row identity, not just the branch selected in the parent account table.
+    if "branch_code" in unit:
+        _check({"branch_code", "branch_name"} <= {col["field"] for col in columns})
+        _check(all(row["branch_code"] is not None and str(row["branch_code"]) == unit["branch_code"]
+                   and row["branch_name"] == unit["branch"] for row in rows))
+    platform = unit["platform"]
+    if action == "daily":
+        _check(platform == "yunda" and {"trade_date", "income", "expend", "balance_inc_exp"}
+               <= {col["field"] for col in columns})
+        for row in rows:
+            day = row["trade_date"]
+            _check(date.fromisoformat(day).isoformat() == day and start <= day <= end)
+        _row_totals(platform, rows)
+    if action != "detail":
+        return
     serials = set()
     for row in rows:
         movement(platform, row)
@@ -323,8 +339,7 @@ def _verify_unit(args, unit, expected, start, end, action, labels):
     _check(isinstance(unit["fetched_at"], str) and len(unit["fetched_at"]) == 19)
     datetime.strptime(unit["fetched_at"], "%Y-%m-%d %H:%M:%S")
     _check(isinstance(unit["columns"], list) and _project(p, unit, rows) == (unit["columns"], rows))
-    if action == "detail":
-        _verify_detail(p, rows, start, end, date_type)
+    _verify_rows(action, unit, unit["columns"], rows, start, end, date_type)
     if action == "summary":
         fields.update(("detail", "totals"))
         _check(unit["detail"] == _detail_request(p, key, start, end, date_type, unit))
@@ -428,8 +443,7 @@ async def collect(args, read, *, today=None):
                         params.update(page=1, page_size=200)
                     data, rows = await _all(params, read)
                 columns, values = _project(platform, data, rows)
-                if action == "detail":
-                    _verify_detail(platform, values, start, end, date_type)
+                _verify_rows(action, unit, columns, values, start, end, date_type)
                 result = {**unit, "status": "read" if rows else "no_data", "fetched_at": data["fetched_at"],
                           "total": data["total"], "columns": columns, "rows": values, "page": data["page"],
                           "has_more": action in ("daily", "detail") and data["page"] * data["page_size"] < data["total"]}

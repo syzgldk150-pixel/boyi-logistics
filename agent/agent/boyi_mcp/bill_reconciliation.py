@@ -49,6 +49,7 @@ class _Ledger:
         self.counts, self.expected_counts = Counter(), Counter()
         self.income, self.expense = Decimal(0), Decimal(0)
         self.entries = set()
+        self.by_time = defaultdict(list)
         for row in summary["rows"]:
             group = _group(row, p, summary=True)
             key = {"ronghui": "BALANCE_CUR_MONEY", "yunda": "balance_inc_exp", "best": "net"}[p]
@@ -64,8 +65,10 @@ class _Ledger:
             # A document may have multiple charges. Refuse indistinguishable entries across pages.
             key = tuple(sorted(row.items()))
         else:
-            _, key = entry_key(p, row, args["date_from"], args["date_to"],
-                               date_type=args.get("date_type", "BALANCE_DATE"))
+            stamp, key = entry_key(p, row, args["date_from"], args["date_to"],
+                                   date_type=args.get("date_type", "BALANCE_DATE"))
+            if p == "yunda":
+                self.by_time[datetime.fromisoformat(stamp)].append((group, delta))
         _require(key not in self.entries, "跨页发现重复流水或无法区分的明细，未生成文件。")
         self.entries.add(key)
         self.found[group] += delta
@@ -73,10 +76,33 @@ class _Ledger:
         self.income += max(delta, 0)
         self.expense += max(-delta, 0)
 
+    def _earlier_match(self):
+        """Explain a mismatch only at a unique whole timestamp, never use a partial ledger for export."""
+        sums, different = defaultdict(Decimal), set(self.wanted)
+        seen, matched = 0, None
+        for stamp in sorted(self.by_time):
+            for key, delta in self.by_time[stamp]:
+                seen += 1
+                sums[key] += delta
+                if key in self.wanted and self.wanted[key] == sums[key]:
+                    different.discard(key)
+                else:
+                    different.add(key)
+            if not different:
+                if matched is not None:
+                    return None
+                matched = seen
+        return matched
+
     def verify(self, summary, count):
         _require(len(self.entries) == count)
         if self.platform == "best":
             _require(self.expected_counts == self.counts and count == summary["transaction_count"])
+        if self.platform == "yunda" and self.wanted != self.found:
+            earlier = self._earlier_match()
+            if earlier is not None:
+                raise BillCheckError(f"韵达汇总的分类净额仅与按交易时间排列的前 {earlier} 笔一致，"
+                                     f"与完整的 {count} 笔流水不符。未删减流水，未生成文件。")
         # Some Ronghui summary rows are explicit zero categories without a transaction.
         unmatched = self.wanted.keys() - self.found.keys()
         _require((not unmatched or self.platform == "ronghui" and all(self.wanted[k] == 0 for k in unmatched))
@@ -148,13 +174,13 @@ async def _reconcile(args, query, consume, today):
             consume(data)
         count += len(data["rows"])
     _require(count == total)
-    with localcontext() as ctx:
-        ctx.prec = 40
-        result.update(ledger.verify(summary, count))
     if pages > 1:
         last = await read({**base, "page": 1})
         _require(all(last.get(k) == first.get(k) for k in (*stable, "rows")),
                  "翻页期间首屏流水已变化，未生成文件。")
     _require(_same_summary(summary, await read(request)), "导出期间原站汇总已变化，未生成文件。")
+    with localcontext() as ctx:
+        ctx.prec = 40
+        result.update(ledger.verify(summary, count))
     result.update(pages=pages)
     return result
