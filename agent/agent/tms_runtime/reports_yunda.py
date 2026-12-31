@@ -9,7 +9,7 @@ import json
 import re
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
-from agent.tms_runtime import reports_yunda_finance as finance, yunda_number_filter as number_filter
+from agent.tms_runtime import reports_yunda_finance as finance, yunda_gis as gis, yunda_number_filter as number_filter
 from agent.tms_runtime import yunda_service_reports as service, yunda_signed_scans as sign_scans, yunda_workflow as workflow
 from agent.tms_runtime import tracking_reports as tracking, yunda_site_quotes as quotes
 from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
@@ -39,6 +39,7 @@ _CALLBACKS = {
     service.MESSAGES: (),
     service.COD: (),
     workflow.HOST: (),
+    gis.HOST: (),
     quotes.HOST: (quotes.CALLBACK, quotes.LANDING),
     finance.HOST: ("/export/login", finance.PUBLIC),
 }
@@ -100,7 +101,7 @@ class Form(Report):
 
 _FORMS = tuple(Form(**item) for item in FORMS)
 _SIGNS = sign_scans.variants(unique(item for item in _FORMS if item.name == sign_scans.BASE))
-REPORTS = (*_FORMS, *_SIGNS, *finance.REPORTS, *service.REPORTS, quotes.LIST, workflow.COUNTS, tracking.YUNDA)
+REPORTS = (*_FORMS, *_SIGNS, *finance.REPORTS, *service.REPORTS, quotes.LIST, gis.SITE, workflow.COUNTS, tracking.YUNDA)
 
 
 def _nodes(children, parents=()):
@@ -117,6 +118,8 @@ def _nodes(children, parents=()):
 
 
 def _match(spec, url):
+    if spec == gis.SITE:
+        return url == gis.ENTRY
     if spec == quotes.LIST:
         return url == quotes.ENTRY
     if spec == workflow.COUNTS:
@@ -455,6 +458,8 @@ class Reader:
             return result
         if spec == workflow.COUNTS:
             return workflow.read(self, page, query)
+        if spec == gis.SITE:
+            return gis.read(self, page, query)
         if spec == quotes.LIST:
             return quotes.read(self, page, query)
         if isinstance(spec, service.ServiceReport):

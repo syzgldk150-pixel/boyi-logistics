@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.tms_runtime import reports_yunda, yunda_workflow as flow
+from agent.tms_runtime import reports_yunda, yunda_browser_identity, yunda_workflow as flow
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.report_table import Budget
 
@@ -73,9 +73,9 @@ def test_wrong_redirect_is_rejected(url):
 ])
 def test_browser_session_and_source_must_be_the_same_person_and_site(change):
     actor = dict(SCOPE, username="staff", enabled=True, accountNonExpired=True, accountNonLocked=True)
-    assert flow._actor(actor, SCOPE) == "staff"
+    assert yunda_browser_identity.actor(actor, SCOPE) == "staff"
     with pytest.raises(DirectBusinessError):
-        flow._actor({**actor, **change}, SCOPE)
+        yunda_browser_identity.actor({**actor, **change}, SCOPE)
     gate = _gate()
     with pytest.raises(DirectBusinessError):
         gate.accept("actor", "", _reply({"code": 200, "user": {"userId": "staff", "userName": "elsewhere"}}))

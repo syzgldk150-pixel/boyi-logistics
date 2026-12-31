@@ -11,10 +11,11 @@ LIST = "list_platform_reports"
 QUERY = "query_platform_report"
 NAMES = frozenset({LIST, QUERY})
 TOOLS = (
-    {"name": LIST, "description": "读取指定账号此刻的原站菜单与已核对的查询清单，含日期口径、单号条件和页签。仅限授权的超级管理员。",
+    {"name": LIST, "description": "读取指定账号此刻的原站菜单与已核对的查询清单，含日期口径、单号条件、目的地区要求和页签。仅限授权的超级管理员。",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": COMMON, "required": list(COMMON)}},
     {"name": QUERY, "description": (
         "按 list_platform_reports 的精确报表名查询一个业务账号。指定账号查轨迹请用快件跟踪或快件跟踪查询，传完整 waybill_no。日期成对填写，"
+        "百世路由查询须传 destination，按目的省/市/区县全名和单日查星期路由计划。"
         "支持日期的报表默认北京时间今天。按返回的原站总条数翻页。遵循 scope_note 的网点范围，跨网点目录不能相加。只读，不打开会标已读的详情，不处理业务。"),
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {**COMMON, **FILTERS},
                      "required": [*COMMON, "report"]}},
@@ -56,6 +57,7 @@ def failure(exc):
         "REPORT_SNAPSHOT_LIMIT": "该报表原站分页不稳定，单次超过 500 条，请缩小查询范围。",
         "PAGE_OUT_OF_BOUNDS": "所选页码超出本次查询结果。",
         "AUTH_REQUIRED": "该账号登录已失效，请在业务账号页核对。",
+        "DESTINATION_UNRESOLVED": "原站未能唯一匹配已启用的目的省市区，请核对行政区全名。",
         "PLATFORM_PAGE_CHANGED": "原站页面或查询条件发生变化，请重新核对。",
         "PLATFORM_REJECTED": "原站拒绝本次查询，请核对报表权限和查询条件。",
         "PLATFORM_DATA_INVALID": "原站表格或分页数据不完整，无法核对结果。",

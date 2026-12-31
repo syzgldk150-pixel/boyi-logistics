@@ -19,10 +19,19 @@ DATE = {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength
 REPORT = {"type": "string", "minLength": 1, "maxLength": 60,
           "description": "使用该账号 list_platform_reports 返回的报表名称，含页签。"}
 WAYBILL = {"type": "string", "pattern": "^[A-Za-z0-9]{6,36}$", "minLength": 6, "maxLength": 36}
+BEST_ROUTE_MENU = "日常工具/信息查询/路由查询"
+BEST_ROUTE_NAME = "路由查询"
+DESTINATION = {
+    "type": "string", "maxLength": 77,
+    "pattern": (r"^[一-鿿]{1,20}(?:省|市|自治区|特别行政区)/[一-鿿]{1,22}(?:市|州|地区|盟)/"
+                r"[一-鿿]{1,23}(?:区|县|市|旗)$"),
+    "description": "仅百世路由查询必填，按原站省/市/区县全名填写，例如湖南省/长沙市/雨花区。不要提供详细地址。",
+}
 COMMON = {"platform": {"type": "string", "enum": list(ACCOUNTS)},
           "account_id": {"type": "string", "enum": [key for items in ACCOUNTS.values() for key, _ in items]}}
 FILTERS = {"report": REPORT, "date_from": DATE, "date_to": DATE,
-           "page": {"type": "integer", "minimum": 1, "maximum": 5000}, "waybill_no": WAYBILL}
+           "page": {"type": "integer", "minimum": 1, "maximum": 5000}, "waybill_no": WAYBILL,
+           "destination": DESTINATION}
 INPUT = {"type": "object", "additionalProperties": False, "required": [*COMMON, "action"],
          "properties": {**COMMON, "action": {"type": "string", "enum": ["list", "query"]}, **FILTERS}}
 
@@ -43,6 +52,14 @@ def checked(params: dict, *, today: date | None = None) -> dict:
     page = params.get("page", 1)
     if type(page) is not int or not 1 <= page <= 5000:
         raise ValueError("页码应为 1 至 5000 的整数。")
+    if source == "best" and report == BEST_ROUTE_NAME:
+        target = params.get("destination")
+        if not isinstance(target, str) or not re.fullmatch(DESTINATION["pattern"], target):
+            raise ValueError("请填写目的地的省/市/区县全名，例如湖南省/长沙市/雨花区。")
+        if page != 1 or "waybill_no" in params or params.get("date_from") != params.get("date_to"):
+            raise ValueError("百世路由查询按单日对应的星期查计划，不支持运单号或翻页。")
+    elif "destination" in params:
+        raise ValueError("仅百世路由查询支持目的省市区。")
     if "waybill_no" in params and (not isinstance(params["waybill_no"], str)
                                   or not re.fullmatch(r"[A-Za-z0-9]{6,36}", params["waybill_no"])):
         raise ValueError("请指定一个完整的运单号。")
@@ -94,20 +111,29 @@ def _label(value, size=100):
 # These accounts can see some of the same directories or logs. The login identifies
 # the source but does not establish ownership of every record.
 SCOPE_NOTES = {
+    BEST_ROUTE_MENU: "按目的省市区和所选日期对应的星期查询原站路由计划，不代表实际发车或运单轨迹。",
     "客服管理/云呼263通话记录": "原站未提供网点筛选。不同账号可见相同记录，不能作为本站通话量或跨账号相加。",
     "申报管理/异常申报/网点异常报备": "仅查当前登录网点，逐条核对报备网点编码和名称。",
     "基础资料/全国区域表查询": "原站可见的全国区域目录，多个账号可能重复，不按本站汇总。",
     "运营管理/车辆信息查询": "原站可见的跨网点车辆目录，仅列车型、状态和登记信息，不代表本站车辆数。",
+    "基础数据/GIS地图查询": "只核对当前登录网点的编码和名称，不查询地址或派送范围。",
     "基础数据/入仓查询": "原站可见的仓库目录，按所属网点区分，不代表本站入仓票数。",
     "运营管理/路由查询": "原站可见的路由目录，按起始和目的分拨区分，不代表本站发车次数。",
 }
 
 
-def _description(item):
+def _description(item, platform):
     if not isinstance(item, dict) or not isinstance(item.get("menu"), str):
         return False
     note = SCOPE_NOTES.get(item["menu"])
-    if set(item) != (_DESCRIPTION | {"scope_note"} if note else _DESCRIPTION) or item.get("scope_note") != note:
+    expected = _DESCRIPTION | {"scope_note"} if note else _DESCRIPTION
+    if item["menu"] == BEST_ROUTE_MENU or platform == "best" and item.get("report") == BEST_ROUTE_NAME:
+        if (platform != "best" or item["menu"] != BEST_ROUTE_MENU or item.get("report") != BEST_ROUTE_NAME
+                or item.get("requires_destination") is not True or not item.get("date_basis")
+                or item.get("max_days") != 1 or item.get("waybill_filter") is not False):
+            return False
+        expected = expected | {"requires_destination"}
+    if set(item) != expected or item.get("scope_note") != note:
         return False
     basis, interval = item["date_basis"], item["max_days"]
     return (_label(item["report"], 60) and _label(item["menu"], 220)
@@ -212,15 +238,18 @@ def validated_result(params, envelope):
     if params["action"] == "list":
         items = data.get("reports")
         if (set(data) != _SHARED | {"reports"} or not isinstance(items, list) or len(items) != data["total"]
-                or not all(_description(item) for item in items)
+                or not all(_description(item, params["platform"]) for item in items)
                 or len({item["report"] for item in items}) != len(items)):
             raise ValueError("原站报表清单不完整。")
     else:
         allowed = _SHARED | _DESCRIPTION | {"page_size", "page", "columns", "rows", "has_more",
                                              "date_from", "date_to", "period"}
-        description = {k: data[k] for k in _DESCRIPTION | {"scope_note"} if k in data}
-        if "scope_note" in data:
-            allowed.add("scope_note")
+        description = {k: data[k] for k in _DESCRIPTION | {"scope_note", "requires_destination"} if k in data}
+        allowed.update(description)
+        if "destination" in params:
+            if data.get("requires_destination") is not True or data.get("has_more") is not False:
+                raise ValueError("百世目的区路由结果不完整。")
+            allowed.add("destination")
         if "waybill_no" in params:
             allowed.add("waybill_no")
         if "snapshot" in data:
@@ -232,7 +261,7 @@ def validated_result(params, envelope):
                     or not re.fullmatch("[0-9a-f]{64}", data["snapshot"])):
                 raise ValueError("原站表格核对标识无效。")
             allowed.add("snapshot")
-        if (set(data) - allowed or not _description(description)
+        if (set(data) - allowed or not _description(description, params["platform"])
                 or not _DESCRIPTION <= data.keys() or not _check_range(data, params, fetched)
                 or "waybill_no" in params and not data["waybill_filter"]
                 or data["requires_waybill"] and "waybill_no" not in params or not _check_page(data)):

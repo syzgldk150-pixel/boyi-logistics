@@ -12,7 +12,7 @@ from time import monotonic
 
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tracking_number_validation import validate_tracking_number
-from shared.platform_reports import PAGE_SIZE, SCOPE_NOTES, ZONE, safe_column
+from shared.platform_reports import BEST_ROUTE_MENU, PAGE_SIZE, SCOPE_NOTES, ZONE, safe_column
 from shared.redaction import redact_text
 
 
@@ -28,6 +28,7 @@ class Report:
     def describe(self):
         return {"report": self.name, "menu": self.menu, "date_basis": self.basis,
                 **({"scope_note": SCOPE_NOTES[self.menu]} if self.menu in SCOPE_NOTES else {}),
+                **({"requires_destination": True} if self.menu == BEST_ROUTE_MENU else {}),
                 "max_days": self.max_days if self.basis else None,
                 "waybill_filter": self.waybill, "requires_waybill": self.required_number}
 
@@ -69,6 +70,7 @@ def require(test, *, code="PLATFORM_DATA_INVALID"):
     if not test:
         raise DirectBusinessError(code, {
             "REPORT_NOT_ALLOWED": "该账号没有唯一可用的原站报表入口，请核对账号和菜单。",
+            "DESTINATION_UNRESOLVED": "原站未能唯一匹配已启用的目的省市区，请核对行政区全名。",
             "PLATFORM_PAGE_CHANGED": "原站页面或查询条件已变化，请重新核对。",
             "PLATFORM_REJECTED": "原站拒绝查询，请核对登录、权限及查询范围。",
             "AUTH_REQUIRED": "该业务账号的登录状态不可用，请在业务账号页核对。",

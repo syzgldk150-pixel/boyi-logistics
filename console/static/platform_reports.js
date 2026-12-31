@@ -5,6 +5,7 @@
   root.dataset.ready = "1";
   const ui = key => root.querySelector("[data-pr-" + key + "]");
   const form = ui("form"), { account, report, date_from: first, date_to: last, waybill_no: bill } = form.elements;
+  const destination = form.elements.destination;
   let specs = [], active = null, current = null, lastQuery = null;
 
   function state(text, error = false) {
@@ -44,9 +45,13 @@
     bill.required = Boolean(item?.requires_waybill);
     bill.placeholder = bill.required ? "请输入完整单号" : "可选";
     bill.value = "";
+    destination.disabled = ui("destination").hidden = !item?.requires_destination;
+    destination.required = Boolean(item?.requires_destination);
+    destination.value = "";
     ui("hint").textContent = item
       ? [item.menu, item.date_basis && (item.date_basis + " · 北京时间 · 最多 " + item.max_days + " 天"),
-        item.requires_waybill && "必须填写完整运单号", item.scope_note].filter(Boolean).join(" / ")
+        item.requires_waybill && "必须填写完整运单号", item.requires_destination && "请填写目的省/市/区县全名",
+        item.scope_note].filter(Boolean).join(" / ")
       : "报表按原站菜单分组。选择报表后可查看日期口径和可用条件。";
     state(item ? "请核对查询条件。" : "请选择要查询的报表。");
   }
@@ -111,6 +116,7 @@
     const location = data.period || (data.date_basis && { start: data.date_from, end: data.date_to });
     const when = location ? location.start + " 至 " + location.end + " · " : "";
     ui("title").textContent = data.report + " · " + data.account;
+    if (data.destination) ui("title").textContent += " · " + data.destination;
     if (data.scope_note) ui("title").textContent += " · " + data.scope_note;
     state(when + (data.total ? "共 " + data.total + " 条" : "无数据") + " · 查询于 " + data.fetched_at);
     const table = ui("table");
@@ -140,6 +146,7 @@
       query.date_from = first.value;
       query.date_to = last.value;
     }
+    if (spec.requires_destination) query.destination = destination.value.trim();
     if (spec.waybill_filter && bill.value.trim()) query.waybill_no = bill.value.trim().toUpperCase();
     const c = busy();
     state("正在读取原站数据…");
@@ -165,7 +172,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = [data.account, data.report, data.date_from, data.date_to, label].filter(Boolean).join("-")
+    a.download = [data.account, data.report, data.destination, data.date_from, data.date_to, label].filter(Boolean).join("-")
       .replace(/[\\/:*?"<>|]/g, "_") + ".csv";
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
@@ -173,7 +180,7 @@
   function sameReport(a, b) {
     return ["platform", "account_id", "account", "report", "menu", "date_basis", "scope_note",
       "date_from", "date_to", "waybill_no", "page_size", "total", "snapshot", "max_days",
-      "waybill_filter", "requires_waybill"].every(key => a[key] === b[key])
+      "waybill_filter", "requires_waybill", "destination", "requires_destination"].every(key => a[key] === b[key])
       && JSON.stringify(a.columns) === JSON.stringify(b.columns)
       && JSON.stringify(a.period) === JSON.stringify(b.period);
   }
@@ -221,7 +228,7 @@
   }
   account.addEventListener("change", loadMenu);
   report.addEventListener("change", fields);
-  [first, last, bill].forEach(el => ["input", "change"].forEach(event => el.addEventListener(event, () => {
+  [first, last, bill, destination].forEach(el => ["input", "change"].forEach(event => el.addEventListener(event, () => {
     clear();
     state("条件已变更，请重新查询。");
   })));

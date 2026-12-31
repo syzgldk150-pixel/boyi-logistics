@@ -107,3 +107,20 @@ def test_export_root_cannot_follow_a_link(root):
 @pytest.mark.parametrize("value", ["=3", "+0", "@abcd", " -SUM(2)", "＋SUM(1)", "001", "123456789123456789"])
 def test_potential_formulas_and_long_ids_are_quoted(value):
     assert exports._safe(value).startswith("'")
+
+
+def test_route_export_keeps_only_the_queried_district(root):
+    from agent.tms_runtime.best_site_views import ROUTE
+
+    menu = ROUTE.describe()
+    args = {**ARGS, "report": ROUTE.name, "destination": "湖南省/长沙市/雨花区"}
+    page = _response(1, **menu, destination=args["destination"], total=1, has_more=False)
+    read = AsyncMock(return_value=page)
+    result = asyncio.run(exports.export(args, read))
+    assert result["destination"] == args["destination"] and result["exported"] == 1
+    assert result["scope_note"] == menu["scope_note"]
+    read.assert_awaited_once_with({**args, "page": 1})
+    page.structuredContent["destination"] = "湖南省/邵阳市/大祥区"
+    with pytest.raises(ValueError):
+        asyncio.run(exports.export(args, read))
+    assert len(list(root.iterdir())) == 1

@@ -11,7 +11,7 @@ from console.services.platform_reports import render_platform_reports
 from console.tests import test_handbook_console as fixtures
 from console.tests.test_harness import _Handler, _HarnessApp
 from shared.identity_routes import console_permission
-from shared.platform_reports import ACCOUNTS, OPERATION
+from shared.platform_reports import ACCOUNTS, BEST_ROUTE_MENU, OPERATION, SCOPE_NOTES
 
 ADMIN = {"id": 17, "role": "super_admin", "control_plane_role": "super_admin", "is_legacy_basic_auth": False}
 PATH = "/harness/platform-reports"
@@ -89,7 +89,7 @@ def browser():
             yield instance
 
 
-def _open(browser, *, width=1300, hold=False, moved=False, drift=False):
+def _open(browser, *, width=1300, hold=False, moved=False, drift=False, route_menu=False):
     html = _render()
     context = browser.new_context(viewport={"width": width, "height": 820}, accept_downloads=True)
     page = context.new_page()
@@ -116,6 +116,14 @@ def _open(browser, *, width=1300, hold=False, moved=False, drift=False):
             pending.append(route)
             return None
         result = envelope(query, moved=moved and query.get("page") == 2)
+        if route_menu and query["platform"] == "best":
+            item = dict(SPEC, menu=BEST_ROUTE_MENU, report="路由查询", max_days=1, date_basis="查询日期对应的星期",
+                        requires_destination=True, scope_note=SCOPE_NOTES[BEST_ROUTE_MENU])
+            if query["action"] == "list":
+                result["data"].update(total=2, reports=[SPEC, item])
+            elif query["report"] == "路由查询":
+                result["data"].update(**item, total=1, has_more=False, rows=[{"weekday": "星期三"}],
+                                      columns=[{"field": "weekday", "title": "查询日期"}])
         if drift and query.get("page") == 1 and len(calls) >= 5:
             result["data"]["rows"][0]["qty"] = 3
         return route.fulfill(json=result)
@@ -176,5 +184,36 @@ def test_export_stops_if_original_total_or_first_page_changed(browser, drift):
         assert not downloads and not errors
         if drift:
             assert [q["page"] for q in calls[1:]] == [1, 1, 2, 1]
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("width", [1380, 390])
+def test_route_destination_is_required_visible_and_cleared_on_scope_change(browser, width):
+    context, page, calls, _, errors = _open(browser, width=width, route_menu=True)
+    try:
+        page.wait_for_selector("[data-pr-next]:enabled")
+        district = page.locator("[name=destination]")
+        assert district.is_hidden() and district.is_disabled()
+        page.select_option("[name=report]", "路由查询")
+        assert district.is_visible() and district.evaluate("e => e.required")
+        page.click("[data-pr-submit]")
+        assert len(calls) == 2 and page.locator("[data-pr-grid]").is_hidden()
+        district.fill("湖南省/长沙市/雨花区")
+        page.click("[data-pr-submit]")
+        page.wait_for_selector("[data-pr-grid]:visible")
+        assert calls[-1]["destination"] == district.input_value() and "waybill_no" not in calls[-1]
+        assert district.input_value() in page.locator("[data-pr-title]").inner_text()
+        assert page.evaluate("document.body.scrollWidth <= innerWidth + 1")
+        with page.expect_download() as download:
+            page.click("[data-pr-download]")
+        assert "湖南省_长沙市_雨花区" in download.value.suggested_filename
+        district.fill("湖南省/邵阳市/大祥区")
+        assert page.locator("[data-pr-download]").is_hidden() and not page.locator("tbody td").count()
+        page.select_option("[name=report]", "签收查询")
+        assert district.is_disabled() and district.is_hidden() and not district.input_value()
+        page.click("[data-pr-submit]")
+        page.wait_for_selector("[data-pr-next]:enabled")
+        assert "destination" not in calls[-1] and not errors
     finally:
         context.close()

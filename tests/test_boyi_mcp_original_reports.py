@@ -194,3 +194,38 @@ def test_default_date_can_cross_midnight_only_in_request_budget(monkeypatch):
     assert reports.result(params, {"ok": True, "data": data}) == data
     with pytest.raises(ToolProblem):
         reports.result(params, {"ok": True, "data": {**data, "fetched_at": "2026-12-31 01:00:00"}})
+
+
+@pytest.mark.parametrize("change", [
+    {"destination": None}, {"destination": "雨花区"}, {"destination": "湖南省/长沙市"},
+    {"destination": "湖南省/长沙市/雨花区/街道"}, {"destination": "湖南省/长沙市/雨花区1号"},
+    {"destination": "湖南省/长沙市/雨花区\n"}, {"destination": ["雨花区"]}, {"page": 2},
+    {"areaId": "213"}, {"dayOfWeek": 3}, {"cityId": 7}, {"waybill_no": "A12345678"},
+    {"date_from": "2026-12-28", "date_to": "2026-12-29"}, {"report": "签收查询"},
+    {"platform": "yunda", "account_id": "yunda_default"},
+])
+def test_destination_is_one_administrative_path_only_on_the_best_route(change):
+    args = {**BASE, "action": "query", "report": "路由查询", "destination": "湖南省/长沙市/雨花区"}
+    assert checked(args, today=TODAY)["page"] == 1
+    with pytest.raises(ValueError):
+        checked({**args, **change}, today=TODAY)
+
+
+def test_closed_destination_contract_in_list_and_results():
+    from agent.tms_runtime.best_site_views import ROUTE
+
+    args = checked({**BASE, "action": "query", "report": "路由查询", "destination": "湖南省/长沙市/雨花区"})
+    menu = ROUTE.describe()
+    assert menu["requires_destination"] is True and menu["max_days"] == 1
+    day = TODAY.isoformat()
+    body = {**args, **menu, "date_from": day, "date_to": day, "fetched_at": day + " 09:10:11",
+            "account": dict(reports.ACCOUNTS["best"])["best_default"],
+            **table(args, [("weekday", "查询日期")], [], 0)}
+    assert reports.result(args, {"ok": True, "data": body})["status"] == "no_data"
+    for extra in ({"destination": "湖南省/邵阳市/大祥区"}, {"requires_destination": False}, {"scope_note": "其他"},
+                  {"waybill_filter": True}, {"date_basis": ""}, {"menu": "其他"}, {"max_days": 7}):
+        with pytest.raises(ToolProblem):
+            reports.result(args, {"ok": True, "data": {**body, **extra}})
+    stripped = {k: v for k, v in body.items() if k != "requires_destination"}
+    with pytest.raises(ToolProblem):
+        reports.result(args, {"ok": True, "data": stripped})

@@ -236,3 +236,20 @@ def test_fixed_dashboard_period_must_be_verified(monkeypatch):
         audit._result(spec, row, None, None)
     row.update(original_start="2026-12-30", original_end="2026-12-30")
     assert audit._result(spec, row, None, None)[1] == "原站 2026-12-30 至 2026-12-30"
+
+
+def test_route_evidence_retains_independent_district_results(monkeypatch):
+    data = sample(monkeypatch)
+    current = "湖南省/长沙市/雨花区"
+    other = "湖南省/邵阳市/大祥区"
+    site = SimpleNamespace(name="路由查询", basis="星期", waybill=False, required_number=False)
+    monkeypatch.setattr(audit, "_adapter", lambda p: SimpleNamespace(REPORTS=(site,)))
+    row = {**data["reads"][0], "name": site.name, "destination": current}
+    data["reads"] = [row, {**row, "time": "2026-12-31T05:00:00+08:00", "destination": other, "failed": True}]
+    detail = audit._date_comparison(data)
+    assert current + "</td><td>有记录" in detail and other + "</td><td>查询失败" in detail
+    check = audit._rechecks(data)
+    assert other in check and current not in check and "查询失败" in check
+    for bad in (None, "湖南省/长沙市/雨花区/详细地址", "雨花区", "http://other.invalid/"):
+        with pytest.raises(ValueError):
+            audit._result(site, {**row, "destination": bad}, None, None)

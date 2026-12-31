@@ -7,7 +7,8 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tms_runtime.report_browser import report_session, timeout_ms
 from agent.tms_runtime.report_table import require, table
-from agent.tms_runtime.session_support import YUNDA_BASE_ORIGIN, YUNDA_USER_INFO_URL
+from agent.tms_runtime.session_support import YUNDA_USER_INFO_URL
+from agent.tms_runtime.yunda_browser_identity import actor, check_browser
 from agent.tms_runtime.yunda_service_reports import ServiceReport
 
 
@@ -29,27 +30,6 @@ _COLUMNS = (
 
 def matches(url):
     return url == _ORIGIN + COUNTS.path + "?menuHidden=1"
-
-
-def _actor(details, scope):
-    require(isinstance(details, dict) and isinstance(details.get("username"), str) and details["username"].strip()
-            and all(details.get(k) is True for k in ("enabled", "accountNonExpired", "accountNonLocked"))
-            and all(details.get(k) and details[k] == scope[k] for k in ("orgCode", "websiteCode", "orgName")),
-            code="AUTH_REQUIRED")
-    return details["username"]
-
-
-def _check(context, reader, staff):
-    reply = context.request.get(YUNDA_USER_INFO_URL, headers={
-        "X-Requested-With": "XMLHttpRequest", "Referer": YUNDA_BASE_ORIGIN + "/",
-    }, max_redirects=0, timeout=timeout_ms(reader.budget, 6))
-    try:
-        require(reply.status == 200, code="AUTH_REQUIRED")
-        body = reply.json()
-        require(isinstance(body, dict) and body.get("code") == 200
-                and _actor(body.get("details"), reader.scope) == staff, code="AUTH_REQUIRED")
-    finally:
-        reply.dispose()
 
 
 def _row(body):
@@ -176,12 +156,12 @@ class _Gate:
 
 def read(reader, original, query):
     require(reader.broker and matches(original.url) and COUNTS in reader.available(), code="REPORT_NOT_ALLOWED")
-    staff = _actor(reader.get(YUNDA_USER_INFO_URL), reader.scope)
+    staff = actor(reader.get(YUNDA_USER_INFO_URL), reader.scope)
     with report_session(reader.broker, reader.budget) as context:
-        _check(context, reader, staff)
+        check_browser(context, reader, staff)
         gate = _Gate(context.new_page(), original, staff, reader.budget)
         context.route("**/*", gate.handle)
         result = gate.read(query)
-        _check(context, reader, staff)
-    require(_actor(reader.get(YUNDA_USER_INFO_URL), reader.scope) == staff, code="AUTH_REQUIRED")
+        check_browser(context, reader, staff)
+    require(actor(reader.get(YUNDA_USER_INFO_URL), reader.scope) == staff, code="AUTH_REQUIRED")
     return result

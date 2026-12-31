@@ -63,6 +63,14 @@ def page_args(message, today):
     bill = re.search(r"(?:运单号|单号)[：:]?([a-zA-Z0-9]{6,36})$", text)
     if bill:
         text = text[:bill.start()].rstrip("的，,")
+    destination = None
+    if "best" in platforms and "路由" in text:
+        route = re.fullmatch(r"(.*?)(?:路由(?:查询)?[，,]?(?:目的地|到|至)[：:]?(.+)|(?:到|至)(.+?)的?路由(?:查询)?)", text)
+        if not route and ("/" in text or "路由查询" in text and not text.endswith("路由查询")):
+            raise ToolProblem("百世路由每次只查一个目的地，请提供省/市/区县全名。")
+        if route:
+            destination = route[2] or route[3]
+            text = route[1].rstrip("，,") + "路由查询"
     matched = _suffix(text, platforms)
     if not matched:
         if explicit:
@@ -79,6 +87,8 @@ def page_args(message, today):
         filters["page"] = int(page[1])
     if bill:
         filters["waybill_no"] = bill[1]
+    if destination:
+        filters["destination"] = destination
     names = [label for p, label in choices if p == platform]
     if len(names) > 1:
         raise ToolProblem("请说明报表全名，可选“" + "”、“".join(names) + "”。")
@@ -108,9 +118,12 @@ def report_text(data):
     if data["action"] == "list":
         lines.append(f"当前可查 {data['total']} 张原站报表。")
         lines.extend(item["report"] + ("（需要单号）" if item["requires_waybill"] else "")
+                     + ("（需要目的省/市/区县）" if item.get("requires_destination") else "")
                      + (" · " + item["scope_note"] if item.get("scope_note") else "") for item in data["reports"])
     else:
         lines.append(data["report"])
+        if data.get("destination"):
+            lines.append("目的地 " + data["destination"])
         if data.get("scope_note"):
             lines.append(data["scope_note"])
         if data.get("date_basis"):

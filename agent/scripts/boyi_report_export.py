@@ -17,7 +17,8 @@ from shared.platform_reports import checked, validated_result
 NAME = "export_platform_report"
 ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "exports"
 _STABLE = ("platform", "account_id", "account", "report", "menu", "date_basis", "scope_note", "date_from", "date_to",
-           "period", "snapshot", "waybill_no", "columns", "total", "page_size", "max_days", "waybill_filter", "requires_waybill")
+           "period", "snapshot", "waybill_no", "destination", "requires_destination",
+           "columns", "total", "page_size", "max_days", "waybill_filter", "requires_waybill")
 
 
 class ExportError(ValueError):
@@ -80,7 +81,7 @@ async def export(args, query):
 
     first = await read(base["page"])
     summary = {k: first[k] for k in ("platform", "account_id", "account", "report", "total", "fetched_at",
-                                     "date_from", "date_to", "period", "date_basis", "scope_note") if k in first}
+                                     "date_from", "date_to", "period", "date_basis", "scope_note", "destination") if k in first}
     if not first["total"]:
         return dict(summary, status="no_data", exported=0)
     if first["date_basis"]:

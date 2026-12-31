@@ -167,3 +167,60 @@ def test_empty_arrivals_require_an_explicit_matching_dom_and_no_page_errors():
     block["list"][0]["hubCode"] = "OTHER"
     with pytest.raises(DirectBusinessError):
         gate.arrivals.render(frame, {"code": 200, "pageList": block}, QUERY, Budget(10))
+
+
+DEST = "湖南省/长沙市/雨花区"
+AREA = {"name": "雨花区", "namePath": "中国|湖南省|长沙市|雨花区", "parentName": "长沙市",
+        "status": "ENABLE", "id": 23, "parentId": 9}
+ROUTE_ROW = {"outletCenterId": 11, "outletCenterCode": "100", "outletCenterName": "目的分拨",
+             "centerRoute": "始发分拨[0 13:40]->目的分拨[1 04:30]", "customer": "不可见"}
+RQ = {**QUERY, "destination": DEST, "date_from": DAY, "date_to": DAY}
+
+
+@pytest.mark.parametrize("weekday,date,label", [(3, DAY, "星期三"), (7, "2026-12-27", "星期日"), (1, "2026-12-28", "星期一")])
+def test_route_resolves_the_enabled_path_and_passes_the_specific_weekday(weekday, date, label):
+    r = reader(site.ROUTE)
+    r.request.side_effect = [{"voList": [dict(AREA, namePath="中国|其他省|同名市|雨花区"), AREA]},
+                             {"voList": [ROUTE_ROW]}]
+    result = site.read(r, site.ROUTE, dict(RQ, date_from=date, date_to=date))
+    first, second = r.request.call_args_list
+    assert first.args[:3] == ("POST", "/ltlv5-war/web/cantonInfo/searchCantonInfo", site.ROUTE.path)
+    assert first.kwargs["json"] == {"name": "雨花区"}
+    assert second.args[:3] == ("POST", "/ltlv5-war/web/coolBeeRoute/searchCenterRoute", site.ROUTE.path)
+    assert second.kwargs["json"] == {"dayOfWeek": weekday, "cityId": "9", "areaId": "23"}
+    assert [c["title"] for c in result["columns"]] == ["序列号", "查询日期", "目的分拨", "路由"]
+    assert result["rows"] == [{"sequence": 1, "weekday": label, "outletCenterName": "目的分拨",
+                               "centerRoute": "始发分拨[0 13:40]→目的分拨[1 04:30]"}]
+    assert r.notice_user.call_count == 2 and r.identity.called
+
+
+@pytest.mark.parametrize("candidates", [[], [AREA, AREA], [dict(AREA, status="DISABLE")], [dict(AREA, id=True)],
+                                        [dict(AREA, namePath="中国|别省|别市|雨花区")], [dict(AREA, parentId=-1)],
+                                        [dict(AREA, parentName="别市")], [AREA, dict(AREA, status="DISABLE")]])
+def test_no_route_for_a_missing_ambiguous_or_conflicting_area(candidates):
+    r = reader(site.ROUTE)
+    r.request.return_value = {"voList": candidates}
+    with pytest.raises(DirectBusinessError) as error:
+        site.read(r, site.ROUTE, RQ)
+    assert error.value.code == "DESTINATION_UNRESOLVED" and r.request.call_count == 1
+
+
+def test_route_empty_invalid_content_changed_scope_and_extra_filters():
+    r = reader(site.ROUTE)
+    for extra in ({"page": 2}, {"date_to": "2026-12-31"}, {"waybill_no": "ABC123"}, {"destination": "雨花区"}):
+        with pytest.raises(DirectBusinessError):
+            site.read(r, site.ROUTE, {**RQ, **extra})
+        r.request.assert_not_called()
+    for reply in ({}, {"voList": [], "hasMore": True}, {"voList": [None]}, {"voList": [dict(ROUTE_ROW, dayOfWeek=4)]},
+                  {"voList": [dict(ROUTE_ROW, centerRoute="<script>")]},
+                  {"voList": [dict(ROUTE_ROW, centerRoute="分拨[0 25:60]")]},
+                  {"voList": [dict(ROUTE_ROW, centerRoute="分拨[0 00:00]->")]},
+                  {"voList": [ROUTE_ROW] * 501}):
+        r.request.side_effect = [{"voList": [AREA]}, reply]
+        with pytest.raises(DirectBusinessError):
+            site.read(r, site.ROUTE, RQ)
+    r.request.side_effect = [{"voList": [AREA]}, {"voList": []}] * 2
+    assert site.read(r, site.ROUTE, RQ)["status"] == "no_data"
+    r.notice_user.side_effect = [42, 43]
+    with pytest.raises(DirectBusinessError):
+        site.read(r, site.ROUTE, RQ)

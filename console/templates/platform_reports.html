@@ -31,6 +31,7 @@
       </label>
       <label data-pr-date hidden>从<input name="date_from" type="date" value="{{ today }}" max="{{ today }}" required disabled></label>
       <label data-pr-date hidden>至<input name="date_to" type="date" value="{{ today }}" max="{{ today }}" required disabled></label>
+      <label data-pr-destination hidden>目的省/市/区县<input name="destination" type="text" maxlength="77" autocomplete="off" placeholder="湖南省/长沙市/雨花区" disabled></label>
       <label data-pr-bill hidden>运单号<input name="waybill_no" type="text" maxlength="36" autocomplete="off" pattern="[A-Za-z0-9]{6,36}" disabled></label>
       <button class="primary-btn" type="submit" data-pr-submit disabled>查询</button>
     </div>
@@ -57,4 +58,4 @@
   </div>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/platform_reports.js?v=20261231-1"></script>{% endblock %}
+{% block scripts %}<script src="/static/platform_reports.js?v=20261231-2"></script>{% endblock %}

@@ -100,3 +100,19 @@ def test_assistant_turn_only_returns_verified_results_to_current_admin():
         response = chat.reply(who, query, "4")
         assert response.audit_error_code == "REPORT_QUERY_FAILED"
         assert "合成已核对" not in response.content and len(calls) == 2
+
+
+@pytest.mark.parametrize("text", [
+    "查昨天百世路由查询 目的地湖南省/长沙市/雨花区",
+    "查询昨天百世路由查询到湖南省/长沙市/雨花区",
+    "帮我查昨天百世到湖南省/长沙市/雨花区的路由",
+])
+def test_route_requires_one_destination_and_shows_the_queried_district(text):
+    args = page_chat.page_args(text, TODAY)
+    assert args == dict(platform="best", account_id="best_default", report="路由查询", destination="湖南省/长沙市/雨花区",
+                        action="query", page=1, date_from="2026-12-29", date_to="2026-12-29")
+    reply = page_chat.report_text(dict(args, fetched_at="2026-12-30 09:00:00", rows=[], date_basis="星期"))
+    assert "湖南省/长沙市/雨花区" in reply and "无数据" in reply
+    for unsafe in ("查百世路由查询", "查百世路由查询到雨花区", text + "第2页", text + "和湖南省/长沙市/岳麓区"):
+        with pytest.raises(ToolProblem):
+            page_chat.page_args(unsafe, TODAY)

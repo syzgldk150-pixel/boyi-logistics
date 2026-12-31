@@ -13,7 +13,9 @@ import re
 
 from agent.tms_runtime.best_site_views import COUNT_VIEWS
 from agent.tms_runtime.platform_reports import _adapter
-from shared.platform_reports import ACCOUNTS, BEST_BOARD_DAYS, LABELS, SCOPE_NOTES, ZONE, board_period
+from shared.platform_reports import (
+    ACCOUNTS, BEST_BOARD_DAYS, BEST_ROUTE_NAME, DESTINATION, LABELS, SCOPE_NOTES, ZONE, board_period,
+)
 
 ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "acceptance"
 ACCOUNTS_BY_ID = {account: (p, title) for p, members in ACCOUNTS.items() for account, title in members}
@@ -125,6 +127,12 @@ def _result(spec, row, export, exact):
         return ["缺少实测"] + [""] * 8
     when = _stamp(row).strftime("%m-%d %H:%M:%S")
     period = row.get("date") or "无日期筛选"
+    if row["platform"] == "best" and spec.name == BEST_ROUTE_NAME:
+        _check(isinstance(row.get("destination"), str) and re.fullmatch(DESTINATION["pattern"], row["destination"])
+               and row.get("date"))
+        period += " · " + row["destination"]
+    else:
+        _check("destination" not in row)
     if row["platform"] == "best" and spec.name == "今日实时到货":
         period = _stamp(row).date().isoformat() + " 实时"
     if row.get("failed") or row.get("status") not in ("read", "no_data"):
@@ -148,7 +156,8 @@ def _result(spec, row, export, exact):
     exported = "无记录可验" if not total else "未核对"
     if row.get("csv") and total:
         exported = "首页转换" if row["more"] else "单页转换"
-    if export and export.get("date") == row.get("date") and total and _stamp(export) >= _stamp(row):
+    if (export and export.get("date") == row.get("date") and export.get("destination") == row.get("destination")
+            and total and _stamp(export) >= _stamp(row)):
         if (export.get("stable") is True and export.get("exported") == total == export.get("total")
                 and _number(export.get("pages")) and export["pages"] == (total + count - 1) // count):
             exported = "整表核对"
@@ -481,8 +490,9 @@ def _date_comparison(evidence):
         if not day:
             continue
         group = by_day[(account, name)]
-        if day not in group or _stamp(item) >= _stamp(group[day]):
-            group[day] = item
+        key = (day, item.get("destination", ""))
+        if key not in group or _stamp(item) >= _stamp(group[key]):
+            group[key] = item
     records = []
     for (account, name), items in sorted(by_day.items()):
         if len(items) < 2:
@@ -490,13 +500,13 @@ def _date_comparison(evidence):
         platform, title = ACCOUNTS_BY_ID[account]
         spec = next((s for s in _adapter(platform).REPORTS if s.name == name), None)
         _check(spec and spec.basis and not spec.required_number)
-        for day, item in sorted(items.items()):
+        for _, item in sorted(items.items()):
             status, period, when, total, *_ = _result(spec, item, None, None)
             records.append([LABELS[platform], title, name, period, status, total, when])
     if not records:
         return ""
     head = ("平台", "账号", "报表", "查询日期", "结果", "原站总数", "核对时间（北京）")
-    return ("<h2>跨日复测</h2><p>同一账号、报表和日期取最后一次结果。下方逐项明细按报表只计最近一次，"
+    return ("<h2>跨日复测</h2><p>同一账号、报表、日期和目的地取最后一次结果。下方逐项明细按报表只计最近一次，"
             "其他日期的成功不代表失败日期已恢复。</p>" + _table(head, records))
 
 
@@ -504,13 +514,13 @@ def _rechecks(evidence):
     """Keep one outcome per account, report and requested day, plus the history of failed attempts."""
     groups = defaultdict(list)
     for row in evidence["reads"]:
-        groups[(_account(row), row["name"], row.get("date") or "")].append(row)
+        groups[(_account(row), row["name"], row.get("date") or "", row.get("destination", ""))].append(row)
     failures = {"AUTH_REQUIRED": "未通过登录核对", "REPORT_TIMEOUT": "页面超时",
                 "CHECK_LOADER_FAILED": "验收模块加载失败",
                 "PLATFORM_UNREACHABLE": "原站请求失败", "PLATFORM_REJECTED": "原站拒绝",
                 "PLATFORM_DATA_INVALID": "数据核对失败", "PLATFORM_PAGE_CHANGED": "页面核对失败"}
     records = []
-    for (account, name, day), values in sorted(groups.items()):
+    for (account, name, day, _destination), values in sorted(groups.items()):
         failed = [v for v in values if v.get("failed") or v.get("status") not in ("read", "no_data")]
         if not failed:
             continue
@@ -528,7 +538,7 @@ def _rechecks(evidence):
     if not records:
         return ""
     head = ("平台", "账号", "报表", "查询范围", "失败次数", "最近失败原因", "最近失败时间", "最近结果", "最近查询时间")
-    return ("<h2>查询异常和复查结果</h2><p>按报表、账号和请求日期分别核对，时间为北京时间。"
+    return ("<h2>查询异常和复查结果</h2><p>按报表、账号、请求日期和目的地分别核对，时间为北京时间。"
             "原站默认期间取决于打开页面的日期。记录包含修正查询条件前的失败，不能用来计算原站故障率。</p>"
             + _table(head, records))
 

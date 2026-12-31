@@ -9,6 +9,7 @@ from agent.tms_runtime.best_list_pages import _in_range
 from agent.tms_runtime.best_prepay_bills import _json
 from agent.tms_runtime.report_table import Report, require, table
 from agent.tms_runtime.session_best_adapter import BEST_SITE_CALLBACK, BEST_SITE_PATH, _best_context, _site_scope
+from shared.platform_reports import BEST_ROUTE_MENU, BEST_ROUTE_NAME, DESTINATION
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -33,7 +34,12 @@ DISPATCH_TASKS = SiteView(
     name="派件排车（任务返回条数）", menu="设置/考勤管理（老）/派件排车", path="/settings/attendManage/dispatchCarList",
     route=TASKS.route, basis="创建日期（原页截至次日零点，仅核对返回条数）",
 )
-VIEWS = (NETWORK, DRIVERS, TASKS, DISPATCH_TASKS)
+ROUTE = SiteView(
+    name=BEST_ROUTE_NAME, menu=BEST_ROUTE_MENU, path="/tools/infoQuery/routerQuery",
+    route="/ltlv5-war/web/coolBeeRoute/searchCenterRoute", basis="查询日期对应的星期", max_days=1,
+)
+_STOP = re.compile(r"[一-鿿A-Za-z0-9·（）()_-]{1,40}\[[0-9]{1,2} (?:[01][0-9]|2[0-3]):[0-5][0-9]\]")
+VIEWS = (NETWORK, DRIVERS, TASKS, DISPATCH_TASKS, ROUTE)
 COUNT_VIEWS = frozenset(s.name for s in (DRIVERS, TASKS, DISPATCH_TASKS))
 
 
@@ -96,10 +102,50 @@ def _tasks(reader, spec, query):
     return (("returned", "本次返回条数"),), {"returned": len(rows)}
 
 
+def _routes(reader, query):
+    district = query.get("destination")
+    require(isinstance(district, str) and re.fullmatch(DESTINATION["pattern"], district)
+            and query["date_from"] == query["date_to"] and "waybill_no" not in query, code="INVALID_BUSINESS_INPUT")
+    _, city, area = district.split("/")
+    weekday = datetime.fromisoformat(query["date_from"]).isoweekday()
+    body = reader.request("POST", "/ltlv5-war/web/cantonInfo/searchCantonInfo", ROUTE.path, _json, json={"name": area})
+    options = body.get("voList")
+    require(isinstance(options, list) and all(isinstance(d, dict) for d in options) and "pageList" not in body)
+    # A district name alone is not a key. Resolve the entire chain on this account for every query.
+    candidates = [d for d in options if d.get("namePath") == "中国|" + district.replace("/", "|")]
+    require(len(candidates) == 1, code="DESTINATION_UNRESOLVED")
+    target, = candidates
+    require(target.get("name") == area and target.get("parentName") == city and target.get("status") == "ENABLE"
+            and all(type(target.get(k)) is int and target[k] > 0 for k in ("id", "parentId")),
+            code="DESTINATION_UNRESOLVED")
+    body = reader.request("POST", ROUTE.route, ROUTE.path, _json, json={
+        "areaId": str(target["id"]), "cityId": str(target["parentId"]), "dayOfWeek": weekday})
+    entries = body.get("voList")
+    require(isinstance(entries, list) and len(entries) <= 500 and not {"total", "pageList", "hasMore"} & body.keys())
+    rows = []
+    for index, row in enumerate(entries, 1):
+        require(isinstance(row, dict) and type(row.get("outletCenterId")) is int and row["outletCenterId"] > 0
+                and isinstance(row.get("outletCenterCode"), str) and row["outletCenterCode"].strip()
+                and isinstance(row.get("outletCenterName"), str) and row["outletCenterName"].strip()
+                and row.get("dayOfWeek", weekday) == weekday)
+        route = row.get("centerRoute")
+        require(isinstance(route, str) and len(route) <= 256
+                and all(_STOP.fullmatch(part) for part in route.split("->")))
+        rows.append({"sequence": index, "weekday": "星期" + "一二三四五六日"[weekday - 1],
+                     "outletCenterName": row["outletCenterName"], "centerRoute": route.replace("->", "→")})
+    columns = (("sequence", "序列号"), ("weekday", "查询日期"), ("outletCenterName", "目的分拨"),
+               ("centerRoute", "路由"))
+    return table(query, columns, rows, len(rows), size=500)
+
+
 def read(reader, spec, query):
     require(spec in VIEWS and spec in reader.available(), code="REPORT_NOT_ALLOWED")
     require(query["page"] == 1, code="PAGE_OUT_OF_BOUNDS")
     staff = reader.notice_user()
+    if spec == ROUTE:
+        result = _routes(reader, query)
+        require(reader.identity() == reader.scope and reader.notice_user() == staff, code="AUTH_REQUIRED")
+        return result
     if spec == NETWORK:
         columns, row = _network(reader)
     elif spec == DRIVERS:
