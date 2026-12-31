@@ -143,6 +143,56 @@ def test_yunda_level_one_checks_only_its_own_ledger_and_never_creates_csv(root):
     assert not root.exists() and "rows" not in reply and "path" not in reply
 
 
+@pytest.mark.parametrize("fault", [None, "no_net", "missing_side", "wrong_net", "wrong_footer", "missing_label",
+                                   "missing_branch", "missing_detail", "blank_transaction", "different_group"])
+def test_yunda_blank_aggregate_sides_require_explicit_zero_and_the_complete_ledger(root, fault):
+    import json
+    from agent.boyi_mcp import report_chat
+
+    def source(q):
+        common = {"branch_code": "101", "account_type_name": "资金", "department_name": "网点",
+                  "super_group_name": "合成"}
+        if q["action"] == "summary":
+            row = {**common, "parent_project_name": "派件", "project_name_sub": "甲", "income": "", "expend": "",
+                   "balance_inc_exp": "0.00"}
+            if fault == "no_net":
+                row["balance_inc_exp"] = ""
+            elif fault == "missing_side":
+                del row["expend"]
+            elif fault == "wrong_net":
+                row["balance_inc_exp"] = "0.10"
+            elif fault == "missing_label":
+                row["parent_project_name"] = " "
+            elif fault == "missing_branch":
+                row["branch_code"] = None
+            footer = ["收入", "0.10" if fault == "wrong_footer" else "0.00", "支出", "0", "收支差", "0"]
+            return _envelope(q, [row], footer=footer)
+        row = {**common, "project_name": "派件", "sub_project_name": "甲", "trade_time": WHEN, "serial_no": "A",
+               "old_amount": "1.10", "new_amount": "1.00", "income": "", "expend": "0.10"}
+        reverse = {**row, "serial_no": "B", "old_amount": "1.00", "new_amount": "1.10", "income": "0.10", "expend": ""}
+        if fault == "blank_transaction":
+            row.update(expend="", new_amount="1.10")
+        elif fault == "different_group":
+            reverse.update(sub_project_name="乙")
+        return _envelope(q, [row, reverse], total=0 if fault == "missing_detail" else 2)
+
+    args = {**ARGS, "platform": "yunda", "account_id": "yunda_default"}
+    query = workstation(source, [])
+    if fault:
+        with pytest.raises(files.ExportError):
+            asyncio.run(bills.export(args, query))
+        assert not root.exists() or not list(root.iterdir())
+        return
+    reply = asyncio.run(bills.verify(args, query))
+    assert reply["status"] == "verified" and reply["offset_groups"] == 1 and reply["verified_rows"] == 2
+    assert all(prepayment._number(v) == 0 for v in reply["summary_totals"].values())
+    assert reply["detail_totals"] == {"income": "0.1", "expense": "0.1", "net": "0.0"}
+    assert "有实际收支" in report_chat.check_text(reply)
+    assert "serial_no" not in json.dumps(reply) and not root.exists()
+    result = asyncio.run(bills.export(args, query))
+    assert result["exported"] == 2 and result["offset_groups"] == 1
+
+
 def test_yunda_branch_reconciles_gross_cash_against_net_project(root):
     def source(q):
         if q["action"] == "branches":

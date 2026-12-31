@@ -115,7 +115,12 @@ class _Ledger:
         _require(totals and net == amount(totals["net"]), "收支净额与原站合计不符，未生成文件。")
         if self.platform == "best":
             _require(self.income == amount(totals["income"]) and self.expense == amount(totals["expense"]))
-        return {"status": "verified", "verified_rows": count, "groups": len(self.wanted),
+        # A zero net does not imply zero activity. Count only offsetting groups proved by the full ledger.
+        extra = {}
+        if self.platform == "yunda":
+            positives = {key for entries in self.by_time.values() for key, delta in entries if delta > 0}
+            extra["offset_groups"] = sum(self.found[group] == 0 for group in positives)
+        return {"status": "verified", "verified_rows": count, "groups": len(self.wanted), **extra,
                 "summary_only_zero": len(unmatched), "detail_totals": bills._format_totals((self.income, self.expense, net)),
                 "summary_totals": totals}
 
@@ -162,8 +167,11 @@ async def _reconcile(args, query, consume, today):
         calls += 1
         data = bills.validate_result(params, await query(params), today=today)
         units = [u for u in data["accounts"] if ("branch" in u) == ("branch" in params)]
-        _require(len(units) == 1 and units[0]["status"] in ("read", "no_data"),
-                 "指定账号或分部的预付款账单未能完整读取，未生成文件。")
+        _require(len(units) == 1, "指定账号或分部的预付款账单范围不唯一，未生成文件。")
+        if units[0]["status"] == "failed":
+            phase = "汇总" if params["action"] == "summary" else "明细"
+            raise BillCheckError(f"预付款{phase}读取失败，{units[0]['reason']}未生成文件。")
+        _require(units[0]["status"] in ("read", "no_data"))
         return units[0]
 
     summary = await read(request)

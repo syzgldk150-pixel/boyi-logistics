@@ -117,12 +117,18 @@ def _row_totals(platform, rows):
             expense += max(-delta, 0)
         else:
             inc, exp = row["income"], row["expend"]
-            # Yunda leaves the opposite column blank. A row with neither amount has no meaning.
-            _check(inc != "" or exp != "")
+            delta = _number(row["balance_inc_exp" if platform == "yunda" else "net"])
+            if inc == exp == "":
+                # Yunda leaves both sides of a fully offset project blank. Preserve the original
+                # cells and use only its explicit net. Individual transactions still require a side.
+                _check(platform == "yunda" and delta == 0 and isinstance(row.get("parent_project_name"), str)
+                       and row["parent_project_name"].strip() and type(row.get("branch_code")) in (str, int)
+                       and str(row["branch_code"]).strip())
+                net += delta
+                continue
             plus = _number(inc) if inc != "" else Decimal(0)
             minus = _number(exp) if exp != "" else Decimal(0)
             _check(plus >= 0 and minus >= 0)
-            delta = _number(row["balance_inc_exp" if platform == "yunda" else "net"])
             _check(plus - minus == delta)
             income += plus
             expense += minus
@@ -255,6 +261,7 @@ def _reason(error):
 
 
 _NOTICE = ("原站即时查询，金额单位为元。韵达汇总按费用项目抵扣后统计，收入和支出可能与逐笔明细不同。"
+           "韵达分类净额为 0 时原站收支两栏可能留空，仍保留该分类。"
            "汇总和流水可能在不同时间更新，汇总未与明细逐笔核对。一级与分部单列，不跨账号相加。未记账。")
 
 

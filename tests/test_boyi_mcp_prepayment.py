@@ -401,6 +401,34 @@ def daily_page(q):
     return data
 
 
+@pytest.mark.parametrize("action", ["summary", "daily"])
+def test_explicit_zero_net_is_kept_with_original_empty_cells_but_not_filled_in(action):
+    args = {"platform": "yunda", "account_id": "yunda_default", "action": action}
+    if action == "summary":
+        args["head_only"] = True
+
+    async def read(q):
+        report = daily_page(q)
+        data = report["data"]
+        data["rows"][0].update(branch_code="101", parent_project_name="测试项目", expend="", balance_inc_exp="0.00")
+        data["columns"].extend([{"field": key, "title": key} for key in ("branch_code", "parent_project_name")])
+        data["footer"] = ["收入", "0.00", "支出", "0.00", "收支差", "0.00"]
+        return report
+
+    raw = asyncio.run(bills.collect(args, read, today=TODAY))
+    report = bills.validate_result(args, raw, today=TODAY)
+    unit, = report["accounts"]
+    row, = unit["rows"]
+    assert unit["status"] == "read" and row["income"] == row["expend"] == "" and row["balance_inc_exp"] == "0.00"
+    assert "可能有相互抵消的流水" in report_chat.bill_text(report)
+    if action == "summary":
+        assert unit["totals"]["net"] == "0.00"
+    for wrong in ("", "0.10", None, "nan"):
+        row["balance_inc_exp"] = wrong
+        with pytest.raises(ValueError):
+            bills.validate_result(args, raw, today=TODAY)
+
+
 def test_daily_breakdown_requires_one_account_and_keeps_its_dates():
     args = report_chat.bill_args("查最近7天韵达分部编码201预付款按天汇总", TODAY)
     assert args == {"action": "daily", "platform": "yunda", "account_id": "yunda_default", "branch": "201",

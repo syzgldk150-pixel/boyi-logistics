@@ -399,6 +399,11 @@ def test_per_command_account_check_keeps_failed_cutoff_after_later_success():
     assert "前 21 笔" in html and "完整流水为 27 笔" in html and "不应显示" not in html
     assert html.index("分类和净额一致") < html.index("核对未通过")
     assert "前 21 笔" not in audit._bill_checks([mismatch, recent])
+    assert "1 个分类有实际收支" in audit._bill_checks([{**recent, "offset_groups": 1}])
+    for value in (True, -1, 2):
+        with pytest.raises(ValueError):
+            audit._bill_checks([{**recent, "offset_groups": value}])
+    assert "收支同时留空" in audit._command_bills([{**first, "status": "failed", "reason": "blank_sides"}])
     for change in ({"command": 1}, {"file_created": True}, {"name": "detail-branch-1"}, {"total": 22},
                    {"date": "2027-01-01"}, {"earlier": 27}, {"verified": True}):
         with pytest.raises(ValueError):

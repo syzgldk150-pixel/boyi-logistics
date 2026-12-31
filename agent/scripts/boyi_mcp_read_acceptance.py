@@ -539,9 +539,11 @@ def _bill_difference(row):
     _check(row["status"] == "failed" and not row.get("verified"))
     if "reason" in row:
         notes = {"summary_changed": "核对期间原站汇总已变化", "first_changed": "翻页期间首页流水已变化",
-                 "mismatch": "汇总分类与明细净额不符"}
+                 "mismatch": "汇总分类与明细净额不符", "summary_unverified": "未通过原站汇总核对，未读取流水",
+                 "blank_sides": "原校验拒绝韵达分类收支同时留空，未读取流水"}
         _check(isinstance(row["reason"], str) and row["reason"] in notes
-               and "earlier" not in row and "complete_size" not in row)
+               and "earlier" not in row and "complete_size" not in row
+               and (row["reason"] != "blank_sides" or row["platform"] == "yunda"))
         return notes[row["reason"]]
     earlier, size = row.get("earlier"), row.get("complete_size")
     _check(row["platform"] == "yunda" and _number(earlier) and _number(size) and 0 < earlier < size)
@@ -561,6 +563,10 @@ def _bill_checks(items):
                and 0 <= (datetime.fromisoformat(through) - datetime.fromisoformat(day)).days < 31)
         key = account, name, day, through, idx if "-branch-" in name else None
         difference = _bill_difference(row)
+        if "offset_groups" in row:
+            _check(row["status"] == "verified" and ACCOUNTS_BY_ID[account][0] == "yunda" and _number(row["offset_groups"])
+                   and _number(row.get("groups")) and _number(row.get("total"))
+                   and row["offset_groups"] <= min(row["groups"], row["total"] // 2))
         if row["status"] == "failed":
             failures[key].append(_stamp(row))
         if key not in latest or _stamp(row) >= _stamp(latest[key]):
@@ -600,6 +606,8 @@ def _bill_checks(items):
                 result = "无数据"
             if zero:
                 note = f"{zero} 个零金额分类无明细"
+        if row.get("offset_groups"):
+            note = "，".join(filter(None, (note, f"{row['offset_groups']} 个分类有实际收支，相抵后净额为 0")))
         if "changed_since_overview" in row:
             _check(type(row["changed_since_overview"]) is bool and row["status"] == "verified")
             if row["changed_since_overview"]:
@@ -637,7 +645,7 @@ def _command_bills(items):
     if not rows:
         return ""
     return ('<section class="pending" id="bill-commands"><h2>按账号核对预付款指令</h2>'
-            '<p>以下为独立的原站查询，每次核对完整流水和两次汇总。失败记录保留当时的原因，'
+            '<p>以下为独立的原站查询。通过时已核对完整流水和两次汇总。失败记录保留当时的原因，'
             '同一账号同一天的最新结果见逐页核对。未导出文件或记账。</p>'
             + _table(("平台", "范围", "业务日期", "当次结果", "明细条数", "页数", "时间（北京）", "差异说明"), rows)
             + "</section>")

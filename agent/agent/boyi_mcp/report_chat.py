@@ -133,6 +133,8 @@ def check_text(result):
             lines.append(f"{label}　收入 {totals['income']}　支出 {totals['expense']}　净额 {totals['net']}")
     if result.get("summary_only_zero"):
         lines.append(f"另有 {result['summary_only_zero']} 个零金额分类没有明细。")
+    if result.get("offset_groups"):
+        lines.append(f"其中 {result['offset_groups']} 个费用分类有实际收支，逐笔相抵后净额为 0。")
     if result.get("notice"):
         lines.append(result["notice"])
     lines.append("仅核对原站数据，未生成文件，未记账。")
@@ -180,6 +182,9 @@ def bill_text(report):
     if not report["complete"]:
         lines.append("有查询未完成，失败项没有计入其他账号。")
     if report["action"] in ("summary", "daily"):
+        if any(scope["platform"] == "yunda" and any(r["income"] == r["expend"] == ""
+                                                    for r in scope.get("rows", ())) for scope in report["accounts"]):
+            lines.append("韵达有分类净额为 0，原表的收支两栏均留空。该分类可能有相互抵消的流水。")
         lines.append("原站汇总和流水可能在不同时间更新。本次汇总未与明细逐笔核对。")
     lines.append("数据来自本次原站查询。分部与一级网点单列，明细可在对应平台账单页查询和导出。")
     return "\n".join(lines)
