@@ -7,10 +7,12 @@ import re
 
 from agent.tms_runtime.best_list_pages import _in_range
 from agent.tms_runtime.best_prepay_bills import _json
-from agent.tms_runtime.report_table import Report, require, table
+from agent.tms_runtime.report_table import SNAPSHOT_SIZE, Report, require, snapshot_table, table
 from agent.tms_runtime.session_best_adapter import BEST_SITE_CALLBACK, BEST_SITE_PATH, _best_context, _site_scope
 from agent.tracking_number_validation import validate_tracking_number
-from shared.platform_reports import BEST_ROUTE_MENU, BEST_ROUTE_NAME, DESTINATION
+from shared.platform_reports import (
+    BEST_PROBLEM_MENU, BEST_PROBLEM_RECEIVED, BEST_PROBLEM_REPORTED, BEST_ROUTE_MENU, BEST_ROUTE_NAME, DESTINATION,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,6 +37,23 @@ DISPATCH_TASKS = SiteView(
     name="派件排车（任务返回条数）", menu="设置/考勤管理（老）/派件排车", path="/settings/attendManage/dispatchCarList",
     route=TASKS.route, basis="创建日期（原页截至次日零点，仅核对返回条数）",
 )
+_PROBLEM_PATH = "/examineAndException/others/problemHandle"
+_RECEIVED = SiteView(
+    name=BEST_PROBLEM_RECEIVED, menu=BEST_PROBLEM_MENU, path=_PROBLEM_PATH, basis="登记时间", waybill=True,
+    route="/ltlv5-war/web/problemNew/searchProblemNewsForAccepter",
+)
+_REPORTED = SiteView(
+    name=BEST_PROBLEM_REPORTED, menu=BEST_PROBLEM_MENU, path=_PROBLEM_PATH, basis="登记时间", waybill=True,
+    route="/ltlv5-war/web/problemNew/searchProblemNewsForRegister",
+)
+_PROBLEMS = (_RECEIVED, _REPORTED)
+_PROBLEM_COLUMNS = (
+    ("code", "运单编号"), ("urgent", "紧急工单"), ("processStatus", "处理状态"), ("scanCode", "登记单号"),
+    ("problemTypeName", "二级问题件类目"), ("parentTypeName", "一级问题件类目"), ("subOrders", "子单号"),
+    ("registerSiteName", "登记方"), ("registerTime", "登记时间"), ("replyType", "回复类型"),
+    ("needReplyTime", "需回复时间"), ("acceptSites", "接收方"), ("sendSiteName", "寄件网点"),
+    ("dispSiteName", "派件网点"), ("signStatus", "签收状态"), ("dataSource", "数据来源"),
+)
 DELAY = SiteView(
     name="延期派送登记记录", menu="考核与异常/其他/延期派送管理", path="/examineAndException/others/withholdDelayApply",
     route="/ltlv5-war/web/withhold/delayApply/searchCodWithholdDelayApplyList", waybill=True, required_number=True,
@@ -44,7 +63,7 @@ ROUTE = SiteView(
     route="/ltlv5-war/web/coolBeeRoute/searchCenterRoute", basis="查询日期对应的星期", max_days=1,
 )
 _STOP = re.compile(r"[一-鿿A-Za-z0-9·（）()_-]{1,40}\[[0-9]{1,2} (?:[01][0-9]|2[0-3]):[0-5][0-9]\]")
-VIEWS = (NETWORK, DRIVERS, TASKS, DISPATCH_TASKS, ROUTE, DELAY)
+VIEWS = (NETWORK, DRIVERS, TASKS, DISPATCH_TASKS, ROUTE, DELAY, *_PROBLEMS)
 COUNT_VIEWS = frozenset(s.name for s in (DRIVERS, TASKS, DISPATCH_TASKS))
 
 
@@ -114,7 +133,7 @@ def _tasks(reader, spec, query):
     return (("returned", "本次返回条数"),), {"returned": len(rows)}
 
 
-def _delay_time(value):
+def _original_time(value):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", value):
         return False
     try:
@@ -122,6 +141,52 @@ def _delay_time(value):
     except ValueError:
         return False
     return True
+
+
+def _same_problem_site(row, spec, site, site_id):
+    if "operSiteId" in row and str(row["operSiteId"]) != site_id:
+        return False
+    if spec == _REPORTED:
+        return (str(row.get("registerSiteId")) == site_id and row.get("registerSiteName") == site["name"]
+                and ("registerSiteCode" not in row or row["registerSiteCode"] == site["code"]))
+    ids, names = row.get("acceptSiteIds"), row.get("acceptSites")
+    if not isinstance(ids, list) or not isinstance(names, str):
+        return False
+    numbers = [str(i) for i in ids]
+    labels = [part.strip() for part in re.split("[,，、;；|]", names)]
+    return (all(re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in numbers)
+            and len(numbers) == len(set(numbers)) == len(labels) and all(labels)
+            and site_id in numbers and labels.count(site["name"]) == 1)
+
+
+def _problems(reader, spec, query):
+    # V5 drops the dates AND the operating site when the waybill box is populated.
+    # Request the original bounded list, verify every row, then match locally before paging.
+    site = verified_site(reader)
+    form = {"operSiteId": int(reader.scope[0]), "registerStartTime": query["date_from"] + " 00:00:00",
+            "registerEndTime": query["date_to"] + " 23:59:59", "currentPage": 1, "pageSize": SNAPSHOT_SIZE,
+            "urgent": None, "processStatus": None, "problemTypeId": None, "registerSiteId": None,
+            "status": "ENABLE", "sorts": [], "exportFull": False}
+    if spec == _REPORTED:
+        form["acceptSiteId"] = None
+    body = reader.request("POST", spec.route, spec.path, _json, json=form)
+    info = body.get("pageList")
+    require(isinstance(info, dict) and type(info.get("count")) is int and info["count"] >= 0)
+    require(info["count"] <= SNAPSHOT_SIZE, code="REPORT_SNAPSHOT_LIMIT")
+    rows = info.get("list")
+    require(isinstance(rows, list) and len(rows) == info["count"] and type(info.get("currentPage")) is int
+            and info["currentPage"] == 1 and type(info.get("pageSize")) is int and info["pageSize"] == SNAPSHOT_SIZE)
+    seen, selected = set(), []
+    for row in rows:
+        require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0 and row["id"] not in seen)
+        seen.add(row["id"])
+        require(_same_problem_site(row, spec, site, reader.scope[0]), code="ACCOUNT_PLATFORM_MISMATCH")
+        require(_original_time(row.get("registerTime")) and _in_range(row["registerTime"], query)
+                and isinstance(row.get("code"), str) and row["code"].strip() == row["code"] and row["code"]
+                and isinstance(row.get("scanCode"), str) and row["scanCode"].strip())
+        if "waybill_no" not in query or row["code"] == query["waybill_no"]:
+            selected.append(row)
+    return snapshot_table(query, _PROBLEM_COLUMNS, selected, len(selected))
 
 
 def _delay(reader, query):
@@ -145,8 +210,8 @@ def _delay(reader, query):
                     and ("registerSiteCode" not in row or row["registerSiteCode"] == site["code"])
                     and ("registerSiteId" not in row or str(row["registerSiteId"]) == reader.scope[0]),
                     code="ACCOUNT_PLATFORM_MISMATCH")
-            require(_delay_time(row.get("createdTime")) and type(row.get("applyDays")) is int and row["applyDays"] > 0
-                    and (row.get("approvalTime") is None or _delay_time(row["approvalTime"]))
+            require(_original_time(row.get("createdTime")) and type(row.get("applyDays")) is int and row["applyDays"] > 0
+                    and (row.get("approvalTime") is None or _original_time(row["approvalTime"]))
                     and (row.get("approvalDays") is None
                          or type(row["approvalDays"]) is int and row["approvalDays"] >= 0))
     columns = (("transOrderCode", "运单编号"), ("registerSiteName", "登记站点"), ("createdTime", "登记时间"),
@@ -192,17 +257,21 @@ def _routes(reader, query):
 
 def read(reader, spec, query):
     require(spec in VIEWS and spec in reader.available(), code="REPORT_NOT_ALLOWED")
-    require(spec == DELAY or query["page"] == 1, code="PAGE_OUT_OF_BOUNDS")
+    require(spec in (DELAY, *_PROBLEMS) or query["page"] == 1, code="PAGE_OUT_OF_BOUNDS")
     staff = reader.notice_user()
-    if spec in (ROUTE, DELAY):
-        result = _routes(reader, query) if spec == ROUTE else _delay(reader, query)
-        require(reader.identity() == reader.scope and reader.notice_user() == staff, code="AUTH_REQUIRED")
-        return result
-    if spec == NETWORK:
-        columns, row = _network(reader)
-    elif spec == DRIVERS:
-        columns, row = _drivers(reader)
+    if spec in _PROBLEMS:
+        result = _problems(reader, spec, query)
+    elif spec == ROUTE:
+        result = _routes(reader, query)
+    elif spec == DELAY:
+        result = _delay(reader, query)
     else:
-        columns, row = _tasks(reader, spec, query)
+        if spec == NETWORK:
+            columns, row = _network(reader)
+        elif spec == DRIVERS:
+            columns, row = _drivers(reader)
+        else:
+            columns, row = _tasks(reader, spec, query)
+        result = table(query, columns, [row], 1)
     require(reader.identity() == reader.scope and reader.notice_user() == staff, code="AUTH_REQUIRED")
-    return table(query, columns, [row], 1)
+    return result

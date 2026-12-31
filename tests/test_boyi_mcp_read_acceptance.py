@@ -290,3 +290,19 @@ def test_range_filters_preserve_the_original_day_and_show_failed_attempts(monkey
                 {"account": "other"}, {"found": True}, {"total": 1}):
         with pytest.raises(ValueError):
             audit.render({**data, "sampling": [{**source, **bad}]})
+
+
+def test_all_waybills_must_reconstruct_the_same_source_table(monkeypatch):
+    data = sample(monkeypatch)
+    monkeypatch.setattr(audit._adapter("best").REPORTS[0], "max_days", 7, raising=False)
+    entry = {**data["reads"][0], "date": "2026-12-17", "date_to": "2026-12-23",
+             "time": "2026-12-31T02:00:00+08:00", "rows": 7, "total": 7, "more": False, "samples": 4,
+             "field": True, "found": 7, "exact": True, "known_positive": True, "snapshot_matches": True,
+             "reviewed": 4, "original_stable": True}
+    html, _ = audit.render({**data, "sampling": [entry]})
+    assert "1 组逐单一致" in html and "4 个单号" in html and "回查共 7 行" in html
+    for change in ({"reviewed": 3}, {"found": 4}, {"original_stable": False}, {"reviewed": True}):
+        with pytest.raises(ValueError):
+            audit.render({**data, "sampling": [{**entry, **change}]})
+    latest = {**entry, "time": "2026-12-31T02:30:00+08:00", "failed": True}
+    assert "1 组逐单一致" not in audit.render({**data, "sampling": [latest, entry]})[0]

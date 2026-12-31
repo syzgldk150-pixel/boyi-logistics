@@ -117,3 +117,24 @@ def test_route_requires_one_destination_and_shows_the_queried_district(text):
     for unsafe in ("查百世路由查询", "查百世路由查询到雨花区", text + "第2页", text + "和湖南省/长沙市/岳麓区"):
         with pytest.raises(ToolProblem):
             page_chat.page_args(unsafe, TODAY)
+
+
+@pytest.mark.parametrize("words,report", [
+    ("收到的问题件", "本公司问题件处理"),
+    ("本公司问题件处理（接收方）", "本公司问题件处理"),
+    ("登记的问题件", "本公司问题件处理（登记方）"),
+    ("发出的问题件", "本公司问题件处理（登记方）"),
+    ("本公司问题件处理（登记方）", "本公司问题件处理（登记方）"),
+])
+def test_best_issues_require_one_read_direction_and_keep_the_waybill(words, report):
+    args = page_chat.page_args(f"查昨天百世{words}，运单号82900000001", TODAY)
+    assert args == dict(platform="best", account_id="best_default", report=report, action="query", page=1,
+                        date_from="2026-12-29", date_to="2026-12-29", waybill_no="82900000001")
+
+
+def test_best_issue_questions_do_not_submit_or_guess_a_role():
+    for text in ("查百世问题件", "查百世收到和登记的问题件", "查百世收到的问题件和登记的问题件"):
+        with pytest.raises(ToolProblem):
+            page_chat.page_args(text, TODAY)
+    assert page_chat.page_args("给百世登记问题件", TODAY) is None
+    assert page_chat.page_args("查询百世问题件登记（历史）", TODAY)["report"] == "问题件登记（历史）"

@@ -13,12 +13,17 @@ ACCOUNTS = {**PLATFORM_BILL_ACCOUNTS, "ronghui": (
 )}
 LABELS = {"ronghui": "融辉", "yunda": "韵达", "best": "百世"}
 PAGE_SIZE = 20
+SNAPSHOT_SIZE = 500
 MAX_DAYS = 7
 ZONE = ZoneInfo("Asia/Shanghai")
 DATE = {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10}
 REPORT = {"type": "string", "minLength": 1, "maxLength": 60,
           "description": "使用该账号 list_platform_reports 返回的报表名称，含页签。"}
 WAYBILL = {"type": "string", "pattern": "^[A-Za-z0-9]{6,36}$", "minLength": 6, "maxLength": 36}
+BEST_PROBLEM_MENU = "考核与异常/其他/本公司问题件处理"
+BEST_PROBLEM_RECEIVED = "本公司问题件处理"
+BEST_PROBLEM_REPORTED = "本公司问题件处理（登记方）"
+BEST_PROBLEM_REPORTS = frozenset((BEST_PROBLEM_RECEIVED, BEST_PROBLEM_REPORTED))
 BEST_ROUTE_MENU = "日常工具/信息查询/路由查询"
 BEST_ROUTE_NAME = "路由查询"
 DESTINATION = {
@@ -111,6 +116,7 @@ def _label(value, size=100):
 # These accounts can see some of the same directories or logs. The login identifies
 # the source but does not establish ownership of every record.
 SCOPE_NOTES = {
+    BEST_PROBLEM_MENU: "“本公司问题件处理”只查本站接收方，“本公司问题件处理（登记方）”只查本站登记方。按登记时间筛选，两边可能重叠，不相加。",
     "考核与异常/其他/延期派送管理": "仅核对指定运单的本站延期派送登记记录，不查最新留仓，不提交申请。获批天数不代表审批状态。",
     "设置/信息管理/派件地图": "仅查当前登录网点的派件地图修改历史，不包含人员、坐标、地图编辑或派送范围。",
     BEST_ROUTE_MENU: "按目的省市区和所选日期对应的星期查询原站路由计划，不代表实际发车或运单轨迹。",
@@ -125,10 +131,15 @@ SCOPE_NOTES = {
 
 
 def _description(item, platform):
-    if not isinstance(item, dict) or not isinstance(item.get("menu"), str):
+    if not isinstance(item, dict) or not isinstance(item.get("menu"), str) or not isinstance(item.get("report"), str):
         return False
     note = SCOPE_NOTES.get(item["menu"])
     expected = _DESCRIPTION | {"scope_note"} if note else _DESCRIPTION
+    if item["menu"] == BEST_PROBLEM_MENU or platform == "best" and item.get("report") in BEST_PROBLEM_REPORTS:
+        if (platform != "best" or item["menu"] != BEST_PROBLEM_MENU or item.get("report") not in BEST_PROBLEM_REPORTS
+                or item.get("date_basis") != "登记时间" or item.get("waybill_filter") is not True
+                or item.get("requires_waybill") is not False):
+            return False
     if item["menu"] == BEST_ROUTE_MENU or platform == "best" and item.get("report") == BEST_ROUTE_NAME:
         if (platform != "best" or item["menu"] != BEST_ROUTE_MENU or item.get("report") != BEST_ROUTE_NAME
                 or item.get("requires_destination") is not True or not item.get("date_basis")
@@ -254,10 +265,15 @@ def validated_result(params, envelope):
             allowed.add("destination")
         if "waybill_no" in params:
             allowed.add("waybill_no")
+        if (params["platform"] == "best" and params.get("report") in BEST_PROBLEM_REPORTS
+                and (data.get("page_size") != PAGE_SIZE or data["total"] > SNAPSHOT_SIZE
+                     or ("snapshot" in data) != (data["total"] > PAGE_SIZE))):
+            raise ValueError("百世问题件的分页或完整范围未能核实。")
         if "snapshot" in data:
             station = params["platform"] == "ronghui" and params.get("report") in {
                 "派件清单", "回单查询", "打印日志查询"}
-            board = params["platform"] == "best" and params.get("report") in BEST_BOARD_DAYS
+            board = params["platform"] == "best" and (
+                params.get("report") in BEST_BOARD_DAYS or params.get("report") in BEST_PROBLEM_REPORTS)
             if ((params["platform"] != "yunda" and not station and not board)
                     or not isinstance(data["snapshot"], str)
                     or not re.fullmatch("[0-9a-f]{64}", data["snapshot"])):
@@ -268,4 +284,7 @@ def validated_result(params, envelope):
                 or "waybill_no" in params and not data["waybill_filter"]
                 or data["requires_waybill"] and "waybill_no" not in params or not _check_page(data)):
             raise ValueError("原站报表条件、列或分页不完整。")
+        if (params["platform"] == "best" and params["report"] in BEST_PROBLEM_REPORTS and "waybill_no" in params
+                and any(row.get("code") != params["waybill_no"] for row in data["rows"])):
+            raise ValueError("百世问题件的运单号与查询不一致。")
     return data

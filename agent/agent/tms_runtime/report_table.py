@@ -12,7 +12,7 @@ from time import monotonic
 
 from agent.tms_runtime.direct_business import DirectBusinessError
 from agent.tracking_number_validation import validate_tracking_number
-from shared.platform_reports import BEST_ROUTE_MENU, PAGE_SIZE, SCOPE_NOTES, ZONE, safe_column
+from shared.platform_reports import BEST_ROUTE_MENU, PAGE_SIZE, SCOPE_NOTES, SNAPSHOT_SIZE, ZONE, safe_column
 from shared.redaction import redact_text
 
 
@@ -116,7 +116,6 @@ def table(query, columns, rows, total, *, size=PAGE_SIZE):
 
 # 原站这些表在相同条件下会重排行，甚至把记录移到其他页。
 # 每次实时读取完整可见集合，再按相同规则排序。超出原站单次上限时拒绝拼接。
-SNAPSHOT_SIZE = 500
 SNAPSHOT_REPORTS = frozenset({
     "单号交易明细及汇总", "单号交易明细及汇总（分部）", "单号交易明细及汇总（单号汇总）",
     "二级对账单(新)", "网点派件量预测主单表", "网点派件量预测子单表",

@@ -285,29 +285,39 @@ def _sample_checks(evidence):
         item = [LABELS[platform], title, name, period, when]
         result = None
         if row.get("failed"):
-            runs.append([*item, "", "", "", "查询失败"])
+            runs.append([*item, "", "", "", "", "查询失败"])
         else:
             _check(row.get("status") in ("read", "no_data") and row.get("field") is True
                    and _number(row["samples"]) and row["samples"] <= row["rows"])
             _result(spec, row, None, None)
             found = row.get("found", "")
+            reviewed = row.get("reviewed", 1 if row["samples"] else 0)
+            exhaustive = "reviewed" in row
+            _check(exhaustive == ("original_stable" in row))
+            if exhaustive:
+                _check(_number(reviewed) and 0 < reviewed == row["samples"] and row["more"] is False
+                       and found == row["total"] and row["original_stable"] is True)
             if row["samples"]:
                 _check(_number(found) and all(type(row.get(k)) is bool
                                              for k in ("exact", "known_positive", "snapshot_matches")))
                 match = (0 < found <= row["total"] and row["exact"] and row["known_positive"]
                          and (row["more"] or row["snapshot_matches"]))
                 result = {**row, "match": match}
-                status = "精确命中" if match else "未通过"
+                status = ("逐单一致" if exhaustive else "精确命中") if match else "未通过"
             else:
                 _check(not {"found", "exact", "known_positive", "snapshot_matches"} & row.keys())
                 status = "无合规样本" if row["total"] else "无数据"
-            runs.append([*item, row["total"], row["samples"], found, status])
+            runs.append([*item, row["total"], row["samples"], reviewed, found, status])
         latest[key] = result
     proofs = [row for row in latest.values() if row is not None]
-    head = ("平台", "业务账号", "报表", "选样期间", "发起时间（北京）", "原站总数", "首页合规单号", "回查条数", "结果")
+    head = ("平台", "业务账号", "报表", "选样期间", "发起时间（北京）", "原站总数", "首页合规单号", "回查单号数", "回查条数", "结果")
     counts = Counter(r[-1] for r in runs)
-    details = ("<h2>单号筛选补充核对</h2><p>先查同账号、同报表的指定期间，再用首页中的一个完整单号回查。"
-               "核对返回单号和原可见字段。首页已含全部记录时，同时核对命中行数。此项不计入单日条数或整表导出。"
+    complete = [r for r in proofs if r["match"] and "reviewed" in r]
+    summary = (f"其中 {len(complete)} 组逐单一致，按报表分别核对 {sum(r['reviewed'] for r in complete)} 个单号，"
+               f"回查共 {sum(r['found'] for r in complete)} 行。不同报表的单号可重复。" if complete else "")
+    details = ("<h2>单号筛选补充核对</h2><p>先查同一账号、报表和期间，再按完整单号回查。"
+               "精确命中核对一张单的单号和可见字段。逐单一致还要求所有单号逐一核对，回查合并后与原表逐行一致，"
+               f"再读原表无变化。{summary}此项不计入单日条数或整表导出。"
                f"共 {len(runs)} 次记录，含 {counts['查询失败']} 次查询失败。保留每次记录，同条件以后一次为准。</p>"
                f"<details><summary>查看 {len(runs)} 次核对明细</summary>" + _table(head, runs) + "</details>")
     return proofs, details

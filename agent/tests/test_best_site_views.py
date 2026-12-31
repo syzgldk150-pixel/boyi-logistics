@@ -290,3 +290,79 @@ def test_delay_scopes_every_row_and_only_returns_verified_visible_columns(monkey
     r.identity.return_value = ("8", 11, "01")
     with pytest.raises(DirectBusinessError):
         fetch()
+
+
+_ISSUE_DATE = "2026-12-18"
+_ISSUE_QUERY = {"date_from": _ISSUE_DATE, "date_to": _ISSUE_DATE, "page": 1}
+_ISSUE_SITE = {"name": "本站", "code": "007"}
+_ISSUE = {"id": 501, "code": "82900000001", "acceptSiteIds": [7], "acceptSites": "本站",
+          "registerSiteId": 9, "registerSiteCode": "009", "registerSiteName": "寄件网点",
+          "registerTime": _ISSUE_DATE + " 11:30:00", "scanCode": "DEMO-001", "processStatus": "处理中",
+          "urgent": False, "description": "不可展示", "replyContent": "不可展示", "creator": "不可展示"}
+_REPORTED_ISSUE = {**_ISSUE, "registerSiteId": 7, "registerSiteCode": "007", "registerSiteName": "本站",
+                   "acceptSiteIds": [9], "acceptSites": "接收网点"}
+
+
+def _issues(monkeypatch, spec, records, **overrides):
+    r = reader(spec)
+    monkeypatch.setattr(site, "verified_site", lambda ref: _ISSUE_SITE)
+    r.request.return_value = {"pageList": {"currentPage": 1, "pageSize": 500, "count": len(records),
+                                           "list": records, **overrides}}
+    return r
+
+
+@pytest.mark.parametrize("spec,base,endpoint", [
+    (site._RECEIVED, _ISSUE, "searchProblemNewsForAccepter"),
+    (site._REPORTED, _REPORTED_ISSUE, "searchProblemNewsForRegister"),
+])
+def test_problem_directions_never_drop_the_site_or_period_and_keep_each_issue(monkeypatch, spec, base, endpoint):
+    items = [base, {**base, "id": 502}, {**base, "id": 503, "code": "82900000002"}]
+    r = _issues(monkeypatch, spec, items)
+    result = site.read(r, spec, {**_ISSUE_QUERY, "waybill_no": base["code"]})
+    assert result["total"] == 2 and [row["code"] for row in result["rows"]] == [base["code"]] * 2
+    assert "不可展示" not in str(result) and all(row["urgent"] is False and "id" not in row for row in result["rows"])
+    assert r.request.call_count == 1 and r.request.call_args.args[:3] == (
+        "POST", "/ltlv5-war/web/problemNew/" + endpoint, "/examineAndException/others/problemHandle")
+    form = r.request.call_args.kwargs["json"]
+    assert form == {"currentPage": 1, "pageSize": 500, "status": "ENABLE", "operSiteId": 7,
+                    "sorts": [], "exportFull": False, "urgent": None, "processStatus": None,
+                    "registerStartTime": _ISSUE_DATE + " 00:00:00", "registerEndTime": _ISSUE_DATE + " 23:59:59",
+                    "problemTypeId": None, "registerSiteId": None, **({"acceptSiteId": None} if spec == site._REPORTED else {})}
+    assert site.read(r, spec, {**_ISSUE_QUERY, "waybill_no": "82900000003"})["status"] == "no_data"
+    assert site.read(r, spec, _ISSUE_QUERY)["total"] == 3
+    r.notice_user.side_effect = [41, 42]
+    with pytest.raises(DirectBusinessError):
+        site.read(r, spec, _ISSUE_QUERY)
+
+
+@pytest.mark.parametrize("bad", [
+    {"acceptSiteIds": [9]}, {"acceptSiteIds": [7, 7]}, {"acceptSiteIds": "7"}, {"operSiteId": 9},
+    {"acceptSites": "本站二部"}, {"registerTime": "2026-12-19 00:00:00"}, {"registerTime": None},
+    {"scanCode": ""}, {"id": 501}, {"id": True}, {"code": None},
+])
+def test_problem_filter_must_verify_unmatched_rows_too(monkeypatch, bad):
+    rows = [_ISSUE, {**_ISSUE, "code": "82900000002", "id": 502, **bad}]
+    r = _issues(monkeypatch, site._RECEIVED, rows)
+    with pytest.raises(DirectBusinessError):
+        site.read(r, site._RECEIVED, {**_ISSUE_QUERY, "waybill_no": _ISSUE["code"]})
+
+
+def test_registrations_require_own_site_and_complete_one_request_result(monkeypatch):
+    for change in ({"registerSiteId": 8}, {"registerSiteName": "异地"}, {"registerSiteCode": "008"}):
+        r = _issues(monkeypatch, site._REPORTED, [{**_REPORTED_ISSUE, **change}])
+        with pytest.raises(DirectBusinessError):
+            site.read(r, site._REPORTED, _ISSUE_QUERY)
+    for broken in ({"currentPage": 2}, {"pageSize": 30}, {"list": None}, {"count": 1}, {"count": False}, {"count": 501}):
+        r = _issues(monkeypatch, site._REPORTED, [], **broken)
+        with pytest.raises(DirectBusinessError):
+            site.read(r, site._REPORTED, _ISSUE_QUERY)
+    records = [{**_REPORTED_ISSUE, "id": index, "scanCode": f"P-{index:03d}"} for index in range(1, 25)]
+    r = _issues(monkeypatch, site._REPORTED, records)
+    first = site.read(r, site._REPORTED, _ISSUE_QUERY)
+    records.reverse()
+    last = site.read(r, site._REPORTED, {**_ISSUE_QUERY, "page": 2})
+    assert first["snapshot"] == last["snapshot"] and len(last["rows"]) == 4 and not last["has_more"]
+    assert len({row["scanCode"] for row in first["rows"] + last["rows"]}) == 24
+    assert r.request.call_args.kwargs["json"]["currentPage"] == 1
+    with pytest.raises(DirectBusinessError):
+        site.read(r, site._REPORTED, {**_ISSUE_QUERY, "page": 3})
