@@ -1,6 +1,7 @@
 """One local preview, served to a single top-level browser navigation in this WSL session."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import html
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -35,6 +36,28 @@ def _page(draft, nonce):
     ).encode()
 
 
+def _windows_ready(server, authority, challenge):
+    # Windows can start Chrome before WSL has set up localhost forwarding. Probe only
+    # this listener's public HEAD route. Never send the one-use draft URL to the probe.
+    args = ["/mnt/c/Windows/System32/curl.exe", "-q", "--noproxy", "*", "--silent", "--head",
+            "--connect-timeout", "0.6", "--max-time", "1.5", "--retry", "2", "--retry-connrefused",
+            "--retry-delay", "1", "--retry-max-time", "5", "http://" + authority + "/ready"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        probe = pool.submit(subprocess.run, args, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=7, env=_environment())
+        while not probe.done():
+            server.handle_request()
+        headers = probe.result().stdout.splitlines()
+    if (not headers or headers[0] != b"HTTP/1.0 204 No Content"
+            or headers.count(b"X-Boyi-Ready: " + challenge.encode("ascii")) != 1):
+        raise RuntimeError("未核对本机窗口。")
+
+
+def _environment():
+    return {"PATH": "/usr/bin:/bin",
+            **{k: os.environ[k] for k in ("WSL_INTEROP", "WSL_DISTRO_NAME") if k in os.environ}}
+
+
 def _launch(url):
     # Use ShellExecute for an explicitly requested interactive window only. Nothing from the draft
     # is part of a filename, command, URL or query string. Do not pass the WSL process environment.
@@ -42,11 +65,11 @@ def _launch(url):
         [_POWERSHELL, "-NoProfile", "-NonInteractive", "-Command",
          "$ErrorActionPreference = 'Stop'; Start-Process -FilePath ([Console]::ReadLine())"],
         input=(url + "\n").encode("ascii"), check=True, timeout=8, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", **{k: os.environ[k] for k in ("WSL_INTEROP", "WSL_DISTRO_NAME") if k in os.environ}},
+        stderr=subprocess.DEVNULL, env=_environment(),
     )
 
 
-def open_window(args, *, launch=_launch, lifetime=24):
+def open_window(args, *, launch=None, lifetime=24):
     draft = checked(args)
     if not _LOCK.acquire(blocking=False):
         raise RuntimeError("已有窗口正在打开。")
@@ -62,6 +85,7 @@ def _serve(draft, launch, lifetime):
     nonce = secrets.token_hex(20)
     body = _page(draft, nonce)
     delivered = False
+    challenge = secrets.token_hex(16)
 
     class Window(BaseHTTPRequestHandler):
         def setup(self):
@@ -70,6 +94,16 @@ def _serve(draft, launch, lifetime):
 
         def log_message(self, *args):
             pass
+
+        def do_HEAD(self):
+            if (self.path != "/ready" or self.headers.get_all("Host") != [authority]
+                    or self.client_address[0] != "127.0.0.1" or delivered):
+                self.send_error(404)
+                return
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Boyi-Ready", challenge)
+            self.end_headers()
 
         def do_GET(self):
             nonlocal delivered
@@ -104,6 +138,9 @@ def _serve(draft, launch, lifetime):
     with Loopback(("127.0.0.1", 0), Window) as server:
         authority = f"127.0.0.1:{server.server_port}"
         server.timeout = 0.25
+        if launch is None:
+            _windows_ready(server, authority, challenge)
+            launch = _launch
         launch("http://" + authority + route)
         deadline = time.monotonic() + lifetime
         while not delivered and time.monotonic() < deadline:

@@ -75,6 +75,56 @@ def test_closed_mcp_schema_redacts_original_and_never_connects(monkeypatch):
     assert opened == [DRAFT] and not connected_to_server
 
 
+def test_windows_readiness_is_verified_before_releasing_the_single_use_url(monkeypatch):
+    opened = Queue()
+    probes = []
+    seen = []
+
+    def head(command, **kw):
+        target = urlsplit(command[-1])
+        assert target.hostname == "127.0.0.1" and target.path == "/ready" and not target.query
+        assert command[1:4] == ["-q", "--noproxy", "*"] and "--head" in command
+        assert kw["timeout"] <= 8 and DRAFT["waybill_no"] not in str(command)
+        with closing(http.client.HTTPConnection(target.hostname, target.port, timeout=2)) as conn:
+            conn.request("HEAD", target.path)
+            reply = conn.getresponse()
+            assert reply.status == 204 and reply.read() == b""
+            token = reply.getheader("X-Boyi-Ready")
+            assert token and len(token) == 32
+            probes.append(target.port)
+            header = "HTTP/1.0 204 No Content\r\nX-Boyi-Ready: " + token + "\r\n"
+            return window.subprocess.CompletedProcess(command, 0, stdout=header.encode("ascii"))
+
+    def navigate(url):
+        parsed = urlsplit(url)
+        assert probes == [parsed.port] and not seen
+        seen.append(parsed.path)
+        opened.put(url)
+
+    monkeypatch.setattr(window.subprocess, "run", head)
+    monkeypatch.setattr(window, "_launch", navigate)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(window.open_window, DRAFT, lifetime=2)
+        url = urlsplit(opened.get(timeout=3))
+        with closing(http.client.HTTPConnection(url.hostname, url.port, timeout=2)) as conn:
+            conn.request("GET", url.path, headers={"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate",
+                                                   "Sec-Fetch-Site": "none"})
+            result = conn.getresponse()
+            assert result.status == 200 and b"X-Boyi-Ready" not in result.read()
+        future.result(timeout=3)
+    assert seen == [url.path]
+
+
+def test_wrong_windows_listener_never_receives_draft(monkeypatch):
+    called = []
+    response = b"HTTP/1.0 204 No Content\r\nX-Boyi-Ready: wrong\r\n"
+    monkeypatch.setattr(window, "_launch", called.append)
+    monkeypatch.setattr(window.subprocess, "run", lambda *a, **kw: window.subprocess.CompletedProcess(a, 0, stdout=response))
+    with pytest.raises(RuntimeError, match="未核对本机窗口"):
+        window.open_window(DRAFT)
+    assert not called
+
+
 def test_single_browser_navigation_only():
     launches = Queue()
     with ThreadPoolExecutor(max_workers=1) as pool:
