@@ -381,6 +381,28 @@ def test_branch_number_is_not_an_account_identifier_across_runs(monkeypatch):
             audit._bill_checks([{**full, **change}])
 
 
+def test_bill_difference_stays_with_its_failed_check(monkeypatch):
+    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "一级网点"), "other": ("best", "站")})
+    scope = dict(platform="yunda", account="example", name="detail", date="2026-12-30")
+    failed = dict(scope, time="2026-12-31T02:10:22+08:00", status="failed", earlier=7, complete_size=12)
+    changed = dict(scope, time="2026-12-31T02:09:22+08:00", status="failed", reason="summary_changed")
+    html = audit._bill_checks([failed, changed])
+    assert ">核对失败<" in html and "前 7 笔一致，完整流水为 12 笔" in html and "未截取流水或生成文件" in html
+    assert "汇总已变化" not in html and "2 次，最近" in html
+    assert "原站汇总已变化" in audit._bill_checks([changed])
+    passed = dict(scope, time="2026-12-31T03:00:00+08:00", status="verified", total=12, verified_rows=12,
+                  pages=1, verified=True, summary_only_zero=0, groups=1, gross_differs=False)
+    html = audit._bill_checks([failed, passed])
+    assert "分类和净额一致" in html and "前 7 笔" not in html and "1 次，最近" in html
+    for change in ({"earlier": True}, {"earlier": 0}, {"earlier": 12}, {"complete_size": None},
+                   {"verified": True}, {"reason": "summary_changed"}, {"platform": "best", "account": "other"}):
+        with pytest.raises(ValueError):
+            audit._bill_checks([{**failed, **change}, passed])
+    for invalid in ({**changed, "reason": "原站内容"}, {**passed, "earlier": 1, "complete_size": 12}):
+        with pytest.raises(ValueError):
+            audit._bill_checks([invalid])
+
+
 def test_historical_timing_check_is_not_partial_success(monkeypatch):
     monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "一级网点")})
     row = dict(platform="yunda", account="example", name="detail", date="2026-12-30",

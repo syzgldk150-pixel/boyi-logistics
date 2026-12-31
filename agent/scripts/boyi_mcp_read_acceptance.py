@@ -510,9 +510,26 @@ def _bill_timing(items):
             "不能据此判断原因。未截取部分流水，未生成文件。</p>" + _table(head, records))
 
 
+def _bill_difference(row):
+    """Accept only structured evidence from the full check, never raw source errors."""
+    if not {"earlier", "complete_size", "reason"}.intersection(row):
+        return ""
+    _check(row["status"] == "failed" and not row.get("verified"))
+    if "reason" in row:
+        notes = {"summary_changed": "核对期间原站汇总已变化", "first_changed": "翻页期间首页流水已变化",
+                 "mismatch": "汇总分类与明细净额不符"}
+        _check(isinstance(row["reason"], str) and row["reason"] in notes
+               and "earlier" not in row and "complete_size" not in row)
+        return notes[row["reason"]]
+    earlier, size = row.get("earlier"), row.get("complete_size")
+    _check(row["platform"] == "yunda" and _number(earlier) and _number(size) and 0 < earlier < size)
+    return (f"汇总仅与按交易时间排列的前 {earlier} 笔一致，完整流水为 {size} 笔。"
+            "未截取流水或生成文件")
+
+
 def _bill_checks(items):
     """Keep the latest result per period, while retaining failed full checks in that same scope."""
-    latest, failures = {}, defaultdict(list)
+    latest, failures, notes = {}, defaultdict(list), {}
     for idx, row in enumerate(items):
         account, name, day = _account(row), row["name"], row["date"]
         _check(re.fullmatch("detail(?:-branch-[1-9][0-9]?)?", name) and
@@ -521,10 +538,12 @@ def _bill_checks(items):
         _check(datetime.strptime(through, "%Y-%m-%d").strftime("%Y-%m-%d") == through
                and 0 <= (datetime.fromisoformat(through) - datetime.fromisoformat(day)).days < 31)
         key = account, name, day, through, idx if "-branch-" in name else None
+        difference = _bill_difference(row)
         if row["status"] == "failed":
             failures[key].append(_stamp(row))
         if key not in latest or _stamp(row) >= _stamp(latest[key]):
             latest[key] = row
+            notes[key] = difference
     if not latest:
         return ""
     checks = []
@@ -540,7 +559,7 @@ def _bill_checks(items):
             _check(_number(n) and _number(distinct) and n > distinct
                    and _stamp({"time": row["prior_at"]}) < _stamp(row))
             prior = f"原分页 {n} 条中仅 {distinct} 个不同流水号"
-        result, count, pages, note = "核对失败", "", "", ""
+        result, count, pages, note = "核对失败", "", "", notes[key]
         if row["status"] != "failed":
             count, pages = row["total"], row["pages"]
             _check(_number(count) and _number(pages) and pages == max(1, (count + 19) // 20)
