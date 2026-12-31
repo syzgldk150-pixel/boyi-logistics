@@ -19,6 +19,7 @@ updated: 2026-12-31
 
 | 本人请求 | Codex 调用 | 后台入口及范围 |
 |---|---|---|
+| 检查博益物流是否接通 | `inspect_logistics_connection` 传空对象 | `connected` 表示本次完整只读清单已核实。`local_only` 只列本机工具，未开放实时业务。原因 `PRIVATE_READS_NOT_CONFIGURED` 表示当前进程没有私网绑定，尚未发起连接。授权无法核验、连接异常和超时分别显示 |
 | 查询今天的预付款账单 | `query_prepayment_bills` 传空对象，默认北京当天，全平台授权才可省略平台 | 后台 AI 助手私聊，或财务模块的各平台对账单。融辉按结算日期分网点，韵达一级与各分部分列，百世按入账时间。不得把一级和分部相加 |
 | 导出昨天融辉大祥站的预付款明细 | `export_prepayment_bills` 传 `ronghui`、`price_default` 和一对日期 | Codex 本机全量核对后导出。原后台对账单的导出按当前视图执行 |
 | 查昨天百世路由查询，目的地湖南省/长沙市/雨花区 | `query_platform_report` 指明 `best`、`best_default`、`路由查询` 和 `destination`，起止日期同一天 | 报表页选择“路由查询”后填写目的省/市/区县全名 |

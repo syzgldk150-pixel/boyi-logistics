@@ -142,6 +142,12 @@ def test_no_network_for_local_tools_and_no_silent_online_fallback(monkeypatch):
                 reply = await session.call_tool(name, params)
                 assert reply.isError and reply.structuredContent["retry_allowed"] is False
                 assert "must stay private" not in str(reply)
+                if name == client.STATUS:
+                    assert reply.structuredContent["status"] == "local_only"
+                    assert reply.structuredContent["reason"] == "CONNECTION_UNVERIFIED"
+                    assert not reply.structuredContent["remote_tools"]
+                else:
+                    assert "local_tools" not in reply.structuredContent
     asyncio.run(run())
 
 
@@ -183,7 +189,18 @@ def test_missing_local_credential_stays_offline(monkeypatch):
     async def run():
         async with client.unified(client.connection_for("")) as app, connected(app) as session:
             assert {t.name for t in (await session.list_tools()).tools} == client.LOCAL | {client.STATUS}
-            assert (await session.call_tool(client.STATUS, {})).structuredContent["code"] == "ACCESS_DENIED"
+            status = await session.call_tool(client.STATUS, {})
+            info = status.structuredContent
+            assert status.isError and info["code"] == "ACCESS_DENIED" and info["status"] == "local_only"
+            assert info["reason"] == "PRIVATE_READS_NOT_CONFIGURED" and "未发起连接" in info["message"]
+            assert set(info["local_tools"]) == client.LOCAL and info["remote_tools"] == info["platforms"] == []
+            assert info["executed"] is False and info["retry_allowed"] is False
+            blocked = await session.call_tool(prepayment.NAME, {})
+            assert blocked.isError and "local_tools" not in blocked.structuredContent
+        async with client.unified(client.connection_for("invalid")) as app, connected(app) as session:
+            status = await session.call_tool(client.STATUS, {})
+            assert status.isError and status.structuredContent["reason"] == "AUTHORIZATION_UNVERIFIED"
+            assert "invalid" not in str(status.structuredContent)
     asyncio.run(run())
 
 

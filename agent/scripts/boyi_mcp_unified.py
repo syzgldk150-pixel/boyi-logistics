@@ -40,7 +40,7 @@ REMOTE = frozenset({
     "list_platform_reports", "query_platform_report",
 })
 _HINTS = types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
-_HEALTH = types.Tool(name=STATUS, description="核验本机与博益私网 MCP 的连接和授权清单。不会查询业务数据或更改配置。",
+_HEALTH = types.Tool(name=STATUS, description="核验本机与博益私网 MCP 的连接和只读授权。区分本机模式和已接通，不查业务数据。",
                      annotations=_HINTS, inputSchema={"type": "object", "properties": {}, "additionalProperties": False})
 
 
@@ -91,6 +91,18 @@ def _reply(data, *, failed=False):
 
 def _error(code, message):
     return _reply({"code": code, "message": message, "executed": False, "retry_allowed": False}, failed=True)
+
+
+class _PrivateReadsNotConfigured(PermissionError):
+    """No workstation binding was supplied to this process. No network check took place."""
+
+
+def _offline(name, code, message, *, reason):
+    if name != STATUS:
+        return _error(code, message)
+    return _reply({"status": "local_only", "code": code, "reason": reason, "message": message,
+                   "local_tools": sorted(LOCAL), "remote_tools": [], "platforms": [],
+                   "executed": False, "retry_allowed": False}, failed=True)
 
 
 async def verified(remote, catalog):
@@ -151,7 +163,8 @@ def compose(local_session, local_catalog, connect):
     available[STATUS] = _HEALTH
     specs = {name: Draft202012Validator(t.inputSchema) for name, t in available.items()}
     app = Server("boyi-logistics", version="2.0.0", instructions=server.INSTRUCTIONS + (
-        " 预付款账单使用 query_prepayment_bills。其他报表先用 list_platform_reports 核对具体账号的可查菜单。"
+        " 询问连接情况时使用 inspect_logistics_connection。状态为 local_only 时只能使用本机工具，不能查询实时业务。"
+        " 已连接后预付款账单使用 query_prepayment_bills。其他报表先用 list_platform_reports 核对具体账号的可查菜单。"
         " 单票问题件可用 prepare_problem_registration，需附图时由本人在 open_problem_review 窗口选图。"
         "不能将核对页当作已登记，也不能代替本人确认。"
         "本机清单仅供查找，连接中断或缺少授权时不要把历史记录当作查询结果。"))
@@ -206,12 +219,17 @@ def compose(local_session, local_catalog, connect):
                 except OSError:
                     return _error("EXPORT_UNAVAILABLE", "无法保存本机文件，请检查本机目录权限与存储空间。")
             return await attempt(name, arguments)
+        except _PrivateReadsNotConfigured:
+            return _offline(name, "ACCESS_DENIED", "当前客户端未配置私网只读授权，未发起连接。可查历史菜单、核对问题件草稿，"
+                            "无法查询实时账单或登记问题件。", reason="PRIVATE_READS_NOT_CONFIGURED")
         except PermissionError:
-            return _error("ACCESS_DENIED", "无法核验本机的博益私网授权，请检查人员、到期时间与只读清单。")
+            return _offline(name, "ACCESS_DENIED", "无法核验本机的博益私网授权，请检查人员、到期时间与只读清单。",
+                            reason="AUTHORIZATION_UNVERIFIED")
         except (asyncio.TimeoutError, TimeoutError):
-            return _error("TIMEOUT", "私网查询超时，未取得可核实的数据。")
+            return _offline(name, "TIMEOUT", "私网查询超时，未取得可核实的数据。", reason="TIMEOUT")
         except Exception:
-            return _error("UNAVAILABLE", "私网连接或响应核验失败，请核对 Tailscale 和服务状态。")
+            return _offline(name, "UNAVAILABLE", "私网连接或响应核验失败，请核对 Tailscale 和服务状态。",
+                            reason="CONNECTION_UNVERIFIED")
 
     return app
 
@@ -226,6 +244,8 @@ async def unified(connect, *, installed_menu=False):
 
 def connection_for(credential):
     def connect():
+        if not credential:
+            raise _PrivateReadsNotConfigured
         if not re.fullmatch(r"[A-Za-z0-9._~-]{43,256}", credential):
             raise PermissionError
         return private_session(HOST, credential, tls_name=TLS_NAME)
