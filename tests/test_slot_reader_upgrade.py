@@ -105,7 +105,7 @@ def test_reviewed_pair_preflight_rollback_and_recovery(tmp_path, transition, new
     reader.verify_recovery(job.after, job.before)
     assert not reader._migration.called
     reader.prepare(job.after, _advance(job.after, B), ("agent", "console"))
-    assert reader._migration.call_count == 1 and not reader.start.called
+    assert reader._migration.call_count == 2 and not reader.start.called
     assert _snapshot(tmp_path) == snapshot
 
 

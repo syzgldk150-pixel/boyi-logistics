@@ -219,7 +219,11 @@ def test_installed_bridge_rebuild_rollback_and_retirement(tmp_path, monkeypatch)
     reader.prepare(split, _advance(split, B, ("agent",)), ("agent",))
     assert reader.python == selected / "bin/python"
     reader.prepare(second, _advance(second, A), ("agent", "console"))
-    assert reader.python == old / "bin/python" and reader._migration.call_count == 2
+    assert reader.python == old / "bin/python" and reader._migration.call_count == 4
+    assert [item.kwargs.get("selected") for item in reader._migration.call_args_list] == [
+        None, (host.RELEASES / C, selected / "bin/python"),
+        None, (host.RELEASES / B, selected / "bin/python"),
+    ]
     assert _snapshot(old) == before and _snapshot(selected) == sealed
     assert [(p.lstat().st_ino, p.readlink()) for p in links] == link_ids
     assert (host.RELEASES / A / "release.json").read_bytes() == original_meta

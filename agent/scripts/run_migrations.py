@@ -69,16 +69,24 @@ def _require_mysql8(cursor) -> str:
     return version
 
 def discover_migrations(migrations_dir: Path = MIGRATIONS_DIR) -> list[tuple[str, Path]]:
+    if migrations_dir.is_symlink():
+        raise RuntimeError("Invalid migration directory")
     migrations: list[tuple[str, Path]] = []
     for path in migrations_dir.glob("*.sql"):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"Invalid migration file: {path.name}")
         match = MIGRATION_NAME_RE.fullmatch(path.name)
         if not match:
             raise RuntimeError(f"Invalid migration filename: {path.name}")
         migrations.append((match.group("version"), path))
-    migrations.sort(key=lambda item: item[0])
+    migrations.sort(key=lambda item: int(item[0]))
+    if not migrations:
+        raise RuntimeError("Missing migration catalogue")
     versions = [version for version, _ in migrations]
     if len(versions) != len(set(versions)):
         raise RuntimeError("Duplicate migration version")
+    if any(version != f"{index:03d}" for index, version in enumerate(versions, 1)):
+        raise RuntimeError("Non-contiguous migration catalogue")
     return migrations
 
 def migration_checksum(path: Path) -> str:
@@ -103,7 +111,11 @@ def _connect():
 
 def _applied_migrations(cursor) -> dict[str, dict[str, str]]:
     cursor.execute("SELECT version, filename, checksum FROM schema_migrations")
-    return {str(row["version"]): row for row in cursor.fetchall()}
+    rows = cursor.fetchall()
+    applied = {str(row["version"]): row for row in rows}
+    if len(applied) != len(rows):
+        raise RuntimeError("Duplicate migration history version")
+    return applied
 
 def _table_exists(cursor, table_name: str) -> bool:
     cursor.execute(
@@ -120,21 +132,119 @@ def _migration_table_exists(cursor) -> bool:
     return _table_exists(cursor, "schema_migrations")
 
 
-def _verify_history(cursor, migrations: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
+# A bridge is a separate reviewed Git release. Its one successor is metadata
+# only, never an executable migration, a command-line switch or a DB setting.
+# Ordinary releases (including this one) require their full catalogue as usual.
+APPROVED_NEXT_MIGRATION = ()
+BRIDGE_STEPS = {
+    "148_finance_xinxiang.sql": "149_driver_scan_claims.sql",
+    "149_driver_scan_claims.sql": "150_finance_yunda_branches.sql",
+}
+
+
+def migration_catalog_digest(files: dict[str, str]) -> str:
+    """Bind every mandatory filename and its raw-byte checksum in version order."""
+    h = hashlib.sha256()
+    for name, checksum in sorted(files.items()):
+        h.update(name.encode("ascii") + b"\0" + bytes.fromhex(checksum))
+    return h.hexdigest()
+
+
+def reviewed_successor(files: dict[str, str], approval: tuple) -> tuple[str, str, str]:
+    if (type(approval) is not tuple or len(approval) != 3
+            or not all(isinstance(v, str) for v in approval)):
+        raise RuntimeError("Invalid migration bridge approval")
+    base, name, checksum = approval
+    if (not files or name != BRIDGE_STEPS.get(max(files))
+            or not re.fullmatch(r"[0-9a-f]{64}", checksum)
+            or base != migration_catalog_digest(files)):
+        raise RuntimeError("Migration bridge does not match its required catalogue")
+    version = name.split("_", 1)[0]
+    if sorted(n.split("_", 1)[0] for n in files) != [f"{n:03d}" for n in range(1, int(version))]:
+        raise RuntimeError("Incomplete migration bridge catalogue")
+    return version, name, checksum
+
+
+def _check_expansion(cursor, version: str, applied: bool) -> None:
+    """Detect partially applied MySQL DDL on either side of an approved expansion."""
+    domain = _load_domain_database_migration()
+    if domain.status(cursor) != "ACTIVE":
+        raise RuntimeError("Inactive domain split during migration check")
+    runtime, _, finance = domain.names(cursor)
+    if version == "149":
+        cursor.execute(
+            "SELECT COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA=%s AND TABLE_NAME='driver_tasks' AND COLUMN_NAME='scan_claim_id'",
+            (runtime,),
+        )
+        column = cursor.fetchone()
+        valid_column = column is None
+        if applied:
+            valid_column = (column is not None and column["IS_NULLABLE"] == "YES"
+                            and re.fullmatch(r"bigint(?:\(20\))? unsigned", column["COLUMN_TYPE"].lower()) is not None)
+        expected = "BASE TABLE" if applied else None
+        if (not valid_column or domain.table_type(cursor, runtime, "driver_tasks") != "BASE TABLE"
+                or any(domain.table_type(cursor, runtime, name) != expected
+                       for name in ("driver_scan_claims", "driver_scan_requests"))):
+            raise RuntimeError("Inconsistent migration 149 expansion")
+        if applied:
+            cursor.execute("SELECT id, tracking_number, driver_id, revision, closed_at FROM driver_scan_claims LIMIT 0")
+            cursor.execute("SELECT request_hash, scan_code, expires_at FROM driver_scan_requests LIMIT 0")
+    elif version == "150":
+        for name in ("finance_yunda_statements", "finance_yunda_decisions"):
+            types = domain.table_type(cursor, finance, name), domain.table_type(cursor, runtime, name)
+            if types != (("BASE TABLE", "VIEW") if applied else (None, None)):
+                raise RuntimeError("Inconsistent migration 150 expansion")
+            if applied:
+                cursor.execute(
+                    "SELECT u.TABLE_SCHEMA, u.TABLE_NAME, v.SECURITY_TYPE, v.IS_UPDATABLE "
+                    "FROM information_schema.VIEWS v JOIN information_schema.VIEW_TABLE_USAGE u "
+                    "ON (v.TABLE_SCHEMA, v.TABLE_NAME)=(u.VIEW_SCHEMA, u.VIEW_NAME) "
+                    "WHERE v.TABLE_SCHEMA=%s AND v.TABLE_NAME=%s", (runtime, name),
+                )
+                if list(cursor.fetchall()) != [
+                    {"TABLE_SCHEMA": finance, "TABLE_NAME": name, "SECURITY_TYPE": "INVOKER", "IS_UPDATABLE": "YES"}
+                ] or domain.columns(cursor, finance, name) != domain.columns(cursor, runtime, name):
+                    raise RuntimeError("Inconsistent migration 150 projection")
+        if applied:
+            cursor.execute("SELECT book_id, period_month, digest, snapshot FROM finance_yunda_statements LIMIT 0")
+            cursor.execute("SELECT book_id, statement_id, line_key, decision_kind FROM finance_yunda_decisions LIMIT 0")
+    else:
+        raise RuntimeError("Unsupported migration bridge")
+
+
+def _verify_history(
+    cursor, migrations: list[tuple[str, Path]], *, read_only: bool = False
+) -> list[tuple[str, Path]]:
     applied = _applied_migrations(cursor)
-    pending: list[tuple[str, Path]] = []
-    known_versions = {version for version, _ in migrations}
-    unexpected = sorted(set(applied) - known_versions)
+    required = {path.name: migration_checksum(path) for _, path in migrations}
+    bridge = None
+    if read_only and APPROVED_NEXT_MIGRATION != ():
+        bridge = reviewed_successor(required, APPROVED_NEXT_MIGRATION)
+    expected = {version: (path.name, required[path.name]) for version, path in migrations}
+    if bridge:
+        version, name, checksum = bridge
+        expected[version] = (name, checksum)
+    unexpected = sorted(set(applied) - expected.keys())
     if unexpected:
         raise RuntimeError(f"Database contains unknown migration versions: {', '.join(unexpected)}")
-    for version, path in migrations:
-        expected_checksum = migration_checksum(path)
-        applied_row = applied.get(version)
-        if applied_row is None:
-            pending.append((version, path))
-            continue
-        if applied_row.get("checksum") != expected_checksum or applied_row.get("filename") != path.name:
-            raise RuntimeError(f"Migration history checksum mismatch: {path.name}")
+    for version, row in applied.items():
+        name, checksum = expected[version]
+        if row.get("checksum") != checksum or row.get("filename") != name:
+            raise RuntimeError(f"Migration history checksum mismatch: {name}")
+    pending = [(v, path) for v, path in migrations if v not in applied]
+    if pending and any(int(v) > int(pending[0][0]) for v in applied):
+        raise RuntimeError("Missing predecessor in migration history")
+    # A ledger entry alone is insufficient after an interrupted DDL or restore.
+    # Check both normal and bridge readers. Never count the successor as required.
+    for name in BRIDGE_STEPS.values():
+        version = name.split("_", 1)[0]
+        if version in applied:
+            _check_expansion(cursor, version, True)
+    if read_only and pending and pending[0][1].name in BRIDGE_STEPS.values():
+        _check_expansion(cursor, pending[0][0], False)
+    elif bridge and not pending and bridge[0] not in applied:
+        _check_expansion(cursor, bridge[0], False)
     return pending
 
 
@@ -158,13 +268,17 @@ def _load_business_module_migration_contract() -> Any:
 
 
 def run(*, check_only: bool) -> int:
+    if not check_only and APPROVED_NEXT_MIGRATION != ():
+        raise RuntimeError("Migration bridges are check-only")
     migrations = discover_migrations()
     connection = _connect()
     try:
         with connection.cursor() as cursor:
             _require_mysql8(cursor)
             if check_only:
-                pending = _verify_history(cursor, migrations) if _migration_table_exists(cursor) else migrations
+                pending = migrations
+                if _migration_table_exists(cursor):
+                    pending = _verify_history(cursor, migrations, read_only=True)
                 print(f"migration_check=ok pending={len(pending)}")
                 return 0
             cursor.execute(SCHEMA_MIGRATIONS_SQL)
@@ -187,7 +301,12 @@ def run(*, check_only: bool) -> int:
                             cursor, path, split_sql_statements, backup_directory, bind=domain.bind_database_names)
                         domain.refresh_views(cursor)
                     else:
+                        expansion = path.name in BRIDGE_STEPS.values()
+                        if expansion:
+                            _check_expansion(cursor, version, False)
                         _load_domain_database_migration().apply_version(cursor, version, path, split_sql_statements, backup_directory)
+                        if expansion:
+                            _check_expansion(cursor, version, True)
                 elif version == "027":
                     assert business_module_contract is not None
                     business_module_contract.apply_business_module_lifecycle_migration(
@@ -333,6 +452,8 @@ def main() -> int:
         default=_SCHEDULED_WRITE_WINDOW.SCHEDULED_WRITE_WINDOW_AFTER_MINUTES,
     )
     args = parser.parse_args()
+    if args.restore_domain_database_split and APPROVED_NEXT_MIGRATION != ():
+        parser.error("Migration bridges are check-only")
     if args.domain_database_split_status or args.restore_domain_database_split:
         return _load_domain_database_migration().cli(_connect, _require_mysql8, restore_requested=args.restore_domain_database_split)
     if args.check_scheduled_write_window:

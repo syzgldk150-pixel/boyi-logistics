@@ -82,6 +82,11 @@ def request(port, path, *, expected=(200,), upstream=None):
         conn.close()
 
 
+def require_migrated(result):
+    if result != "migration_check=ok pending=0":
+        raise ReleaseBlocked("migration_requires_maintenance")
+
+
 def memory_mib(info=None):
     try:
         if info is None:
@@ -506,6 +511,7 @@ class Host:
         # A bad incumbent would leave no verified rollback pair.
         self.select_runtime(before)
         self.verify_rollback_environment(before)
+        incumbent = (RELEASES / before["agent"].sha, self.python)
         prior = self.python.parent.parent
         if self.stage is not None:
             if any(runtime.V2_NAME.fullmatch(p.name) for p in (prior, self.venv)):
@@ -517,9 +523,11 @@ class Host:
         self._verify_transition(prior, before, after)
         if self.stage is None and before != after:
             self.verify_rollback_environment(after)
-        # No pending DDL, no unknown historical migration, including rollback.
-        if self._migration("--check") != "migration_check=ok pending=0":
-            raise ReleaseBlocked("migration_requires_maintenance")
+        # A successful handover makes the incumbent the next rollback target.
+        # Prove both real Agent trees, even when the two interpreters are identical.
+        require_migrated(self._migration("--check"))
+        if incumbent != (RELEASES / after["agent"].sha, self.python):
+            require_migrated(self._migration("--check", selected=incumbent))
         if "agent" in services:
             self.preflight("agent")
 
@@ -539,11 +547,14 @@ class Host:
         verify_packages(self.python.parent.parent, verifier,
                         [RELEASES / after[name].sha / name / "requirements.lock" for name in SERVICES], home=HOME)
 
-    def _migration(self, *args):
+    def _migration(self, *args, selected=None):
+        if args != ("--check",) and (selected is not None or not args or args[0] not in _WRITE_GUARDS):
+            raise ReleaseBlocked("unsafe_migration_mode")
+        code, python = selected if selected is not None else (self.code, self.python)
         env = dict(os.environ, MIGRATION_ENV_FILE=str(HOME / "agent/.env"),
-                   PYTHONPATH=str(self.code) + ":" + str(self.code / "agent"))
+                   PYTHONPATH=str(code) + ":" + str(code / "agent"))
         guard = args[0] if args and args[0] in _WRITE_GUARDS else None
-        return run(self.python, "-B", self.code / "agent/scripts/run_migrations.py", *args, env=env, guard=guard)
+        return run(python, "-B", code / "agent/scripts/run_migrations.py", *args, env=env, guard=guard)
 
     def _schedule(self, minutes_before, minutes_after):
         result = self._migration("--check-scheduled-write-window",

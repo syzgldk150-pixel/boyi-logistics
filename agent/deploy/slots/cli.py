@@ -10,7 +10,7 @@ import sys
 
 from shared.release_slot import ReleaseBlocked, slot_request
 from .coordinator import Coordinator, confirmed_history, read_history, read_json, require_release_lock
-from .host import DEFAULT_START_MIB, HOME, ROOT, START_MIB_BY_SCOPE, Host, memory_mib, verify_tree
+from .host import DEFAULT_START_MIB, HOME, ROOT, START_MIB_BY_SCOPE, Host, memory_mib, require_migrated, verify_tree
 from .provision import prepare
 
 
@@ -29,8 +29,7 @@ def check(manager, scope):
     manager.platform.verify_live(slots)
     manager.platform.select_runtime(slots)
     print("slot_sqlite=verified role=current unchecked=candidate,rollback,gateways")
-    if manager.platform._migration("--check") != "migration_check=ok pending=0":
-        raise ReleaseBlocked("migration_requires_maintenance")
+    require_migrated(manager.platform._migration("--check"))
     manager.platform.preflight(scope)
     print("slot_check=ok")
 

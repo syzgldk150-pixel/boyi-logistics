@@ -32,6 +32,8 @@ updated: 2026-12-31
 
 ## 回滚与终态恢复
 
+跨数据库版本先核对[迁移 149、150 与双槽回滚验收](MIGRATION_ROLLBACK.md)。候选预热前分别用目标和在用组合的 Agent 迁移器及解释器执行只读检查，双方均须零待执行。只读检查当前组合通过，不能证明上一组合仍能回滚。双槽不自动执行或逆转 DDL。
+
 [控制器](coordinator.py)在发布锁内一并核对 `handover.json`、`current.json` 和 `previous.json`。正常发布、回滚、恢复和清理共用这项核验。只读检查与版本预览也会拒绝矛盾的历史。每个变更服务须翻转 A/B 槽，使用原组合最大 epoch 加一。未变更服务的记录须完全相同。交接范围和 epoch 必须与实际组合吻合。
 
 | 登记状态 | 允许继续的证据 |
@@ -186,9 +188,9 @@ updated: 2026-12-31
 
 ## 可重复验收
 
-先运行 `tests/test_slot_history.py`、`tests/test_slot_retirement.py`、`tests/test_slot_static_archive.py`、`tests/test_slot_runtime_identity.py`、`tests/test_slot_runtime_builds.py`、`tests/test_slot_runtime_lifecycle.py`、`tests/test_slot_independent.py`、`tests/test_gateway_bundle.py` 和 `tests/test_release_references.py`。使用合成 wheel 和隔离目录演练首次准备、首次变锁、同锁复用、单端更新、回滚与清理检查，不使用生产资料。
+先运行 `tests/test_slot_migration_bridge.py`、`tests/test_slot_history.py`、`tests/test_slot_retirement.py`、`tests/test_slot_static_archive.py`、`tests/test_slot_runtime_identity.py`、`tests/test_slot_runtime_builds.py`、`tests/test_slot_runtime_lifecycle.py`、`tests/test_slot_independent.py`、`tests/test_gateway_bundle.py` 和 `tests/test_release_references.py`。使用合成 wheel 和隔离目录演练首次准备、首次变锁、同锁复用、单端更新、回滚与清理检查，不使用生产资料。
 
-运行 `tests/test_v3_slots.py`、`tests/test_v3_agent_runtime.py`、渠道、Console 及现有发布回归。仅在专用本机 MySQL 8 实例 127.0.0.1:33330 使用项目隔离测试设置并显式开启 RUN_MYSQL_INTEGRATION=1、V3_ISOLATED_MYSQL=1，执行 `tests/test_v3_agent_mysql.py` 和 `tests/test_v3_transfer.py`。给 V3_NGINX 指定本机 Nginx 可执行文件，再执行 `pytest -qs tests/test_v3_rehearsal.py`。该演练使用临时高端口、模拟业务进程和真实 Nginx，覆盖 10 次普通、10 次紧急和 2 次回滚。
+运行 `tests/test_v3_slots.py`、`tests/test_v3_agent_runtime.py`、渠道、Console 及现有发布回归。仅在专用本机 MySQL 8 实例 127.0.0.1:33330 使用项目隔离测试设置并显式开启 RUN_MYSQL_INTEGRATION=1、V3_ISOLATED_MYSQL=1，执行 `tests/test_v3_agent_mysql.py`、`tests/test_v3_transfer.py` 和[隔离迁移往返测试](MIGRATION_ROLLBACK.md#隔离回归与验收标准)。给 V3_NGINX 指定本机 Nginx 可执行文件，再执行 `pytest -qs tests/test_v3_rehearsal.py`。该演练使用临时高端口、模拟业务进程和真实 Nginx，覆盖 10 次普通、10 次紧急和 2 次回滚。
 
 生产验收须连续完成 3 次真实普通业务版本发布，每次记录 SHA、范围、链路、包大小、上传、交接、总耗时、内存最低点、用户请求错误、重复写入、消息连续性与回收结果。只读、跳过、失败、紧急、回滚及演练均不得计入。按模式分别统计，目标为正常链路上传不超过 10 秒、交接 P95 不超过 5 秒、日常总耗时约两分钟。未达标先核对阻断阶段及真实业务负载，不放宽业务门禁。
 

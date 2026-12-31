@@ -4,7 +4,7 @@ type: 操作规范
 tags: [MySQL, SQL迁移, 部署, schema_migrations]
 related: [code_navigation_index.md, ../deploy/publish_to_ecs.md]
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # 数据库迁移
@@ -344,11 +344,11 @@ Agent 与 Console 通过 `shared/runtime_repositories.py` 访问共享工作流�
 
 ## 现行发布检查
 
-截至 2026-12-29，`agent/migrations/` 顶层的 MySQL 迁移从 `001` 连续到 `147`。以 [迁移器](../scripts/run_migrations.py) 的 `discover_migrations()` 返回清单核对仓库版本，`sqlite/` 子目录单独编号。线上已应用版本以目标库 `schema_migrations` 为准。已执行文件的名称与 SHA-256 必须保持不变，不得重写原迁移。按[发布手册](../deploy/publish_to_ecs.md)核对备份、待执行迁移和本次发布的回退条件。
+截至 2026-12-31，`agent/migrations/` 顶层的 MySQL 迁移从 `001` 连续到 `150`。以 [迁移器](../scripts/run_migrations.py) 的 `discover_migrations()` 返回清单核对仓库版本，`sqlite/` 子目录单独编号。线上已应用版本以目标库 `schema_migrations` 为准。已执行文件的名称与 SHA-256 必须保持不变，不得重写原迁移。按[发布手册](../deploy/publish_to_ecs.md)核对备份、待执行迁移和本次发布的回退条件。
 
-- `--check` 只检查已应用历史并报告待执行数量。校验通过仍可能存在待执行迁移。
+- `--check` 只读核对历史、149 和 150 已登记的扩展对象及待执行数量。缺失前序、未知版本和摘要漂移均阻断。退出成功仍可能有待执行项。双槽要求目标与交接后的回退组合都精确返回 `migration_check=ok pending=0`。普通版本不接受额外历史，过渡版只能只读识别单独审核的相邻一步。详见[迁移与回滚验收](../deploy/slots/MIGRATION_ROLLBACK.md)。
 - `--check-scheduled-write-window` 检查定时写入窗口。`--check-running-protected-writes` 检查在途写入，存在 `STARTING`、`RUNNING` 或 `CANCELLING` 的插件 Invocation 时阻止停服交接。
-- 不带参数的迁移执行会按序应用未登记文件。`027` 先校验历史生命周期结构，`055` 起由分库迁移逻辑处理实体库和视图。`064`、`066`、`067`、`102` 对相应退役数据先导出再移除。
+- 常规版本不带参数的迁移执行会按序应用未登记文件。149、150 先检查新增对象尚不存在，完成后复核再登记。发现部分 DDL 必须停下核查。`027` 先校验历史生命周期结构，`055` 起由分库迁移逻辑处理实体库和视图。`064`、`066`、`067`、`102` 对相应退役数据先导出再移除。
 - 早期 `018` 上线时曾核对 71 条历史任务身份。旧控制平面清单与一次性 bootstrap 的专用检查已退役，当前发布不再使用旧参数或历史任务数量。
 
 运行时要求 MySQL 8.0.16 或更高版本。部署预检必须验证服务端版本与 `shared/orchestration_schema.py`

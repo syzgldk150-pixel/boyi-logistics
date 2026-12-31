@@ -40,7 +40,8 @@ def _stage(home, monkeypatch, media):
     for path in (*runtime.LOCKS, *independent.RECEIPT_FILES):
         (home / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / path, home / path)
-    scripts = ("verify_locked_environment.py", "run_migrations.py", "migration_connection.py", "scheduled_write_window.py")
+    scripts = ("verify_locked_environment.py", "run_migrations.py", "migration_connection.py",
+               "migration_055_domain_databases.py", "scheduled_write_window.py")
     shared = [p.relative_to(REPO) for p in (REPO / "shared").rglob("*.py") if p.name != "secrets.py"]
     migrations = [p.relative_to(REPO) for p in (REPO / "agent/migrations").glob("*.sql")]
     assert migrations
@@ -90,9 +91,10 @@ def _checked_platform(*args):
     return platform
 
 
-def _assert_read_only_checks(platform):
+def _assert_read_only_checks(platform, prior_sha, prior_env):
     assert platform._migration.call_args_list == [
-        call("--check"), call("--check-running-protected-writes"),
+        call("--check"), call("--check", selected=(host.RELEASES / prior_sha, prior_env / "bin/python")),
+        call("--check-running-protected-writes"),
         call("--check-scheduled-write-window", "--scheduled-write-window-before-minutes", "60",
              "--scheduled-write-window-after-minutes", "45"),
     ]
@@ -157,7 +159,7 @@ def test_two_builds_with_the_real_locks(tmp_path, monkeypatch, request):
     second = _advance(first, B)
     candidate = _checked_platform(stage, B, new)
     candidate.prepare(first, second, SERVICES)
-    _assert_read_only_checks(candidate)
+    _assert_read_only_checks(candidate, A, old)
     _installed(B, new)
     _receivers(tmp_path, B, new, locks)
 
@@ -184,7 +186,7 @@ def test_two_builds_with_the_real_locks(tmp_path, monkeypatch, request):
         blocked.start.assert_not_called()
     rollback = _checked_platform()
     rollback.prepare(second, _advance(second, A), SERVICES)
-    _assert_read_only_checks(rollback)
+    _assert_read_only_checks(rollback, B, new)
     assert rollback.python == old / "bin/python"
     assert not any(p.start.called for p in (candidate, rollback))
     _installed(A, old)

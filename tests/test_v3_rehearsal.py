@@ -247,7 +247,9 @@ class IsolatedHost(host.Host):
         assert self.python == self.venv / "bin/python"
         assert all((host.RELEASES / item.sha / "release.json").exists() for item in after.values())
 
-    def _migration(self, *args):
+    def _migration(self, *args, selected=None):
+        if selected is not None:
+            assert args == ("--check",) and selected[0].parent == host.RELEASES
         if args == ("--check",):
             return "migration_check=ok pending=0"
         if args == ("--check-running-protected-writes",):
