@@ -11,7 +11,7 @@ from agent.boyi_mcp import ToolProblem, page_chat
 from agent.chat_text_queries import ChatTextQueries
 from agent.orchestration.models import ActorType
 from shared.identity_permissions import AGENT, chat_scope
-from shared.platform_reports import ACCOUNTS, OPERATION
+from shared.platform_reports import ACCOUNTS, OPERATION, SCOPE_NOTES
 from tests.test_boyi_mcp_prepayment import ACCESS
 
 TODAY = date(2026, 12, 30)
@@ -38,6 +38,9 @@ def test_tracking_uses_an_explicit_account_and_number(text, identity, report, bi
     ("查询昨天韵达一级网点的交易明细及汇总查询（按天汇总）", "yunda_default", "交易明细及汇总查询（按天汇总）"),
     ("查昨天百世快运网点签收查询", "best_default", "签收查询"),
     ("查昨天的韵达问题件发布", "yunda_default", "问题件发布"),
+    ("查昨天韵达问题件查询", "yunda_default", "问题件查询"),
+    ("查昨天韵达发布给我的问题件", "yunda_default", "问题件查询（发布给我的）"),
+    ("查昨天韵达我发布的问题件", "yunda_default", "问题件查询（我发布的）"),
 ])
 def test_exact_read_names(text, identity, report):
     result = page_chat.page_args(text, TODAY)
@@ -80,10 +83,12 @@ def test_assistant_turn_only_returns_verified_results_to_current_admin():
             identity.for_actor.return_value = ACCESS.for_channel(AGENT)
         label = dict(ACCOUNTS["ronghui"])["price_default"]
         return {"ok": True, "data": {**params, "account": label, "status": "read", "total": 1,
-                "fetched_at": "2026-12-30 10:20:30", "menu": "客服/收到问题件查询", "max_days": 7,
+                "fetched_at": "2026-12-30 10:20:30", "menu": "问题件管理/收到问题件查询", "max_days": 7,
+                "scope_note": SCOPE_NOTES["问题件管理/收到问题件查询"],
                 "date_basis": "登记日期", "requires_waybill": False, "waybill_filter": True,
-                "page_size": 20, "has_more": False, "columns": [{"field": "state", "title": "状态"}],
-                "rows": [{"state": "合成已核对"}]}}
+                "page_size": 20, "has_more": False, "columns": [{"field": "state", "title": "状态"},
+                    {"field": "BILL_CODE", "title": "运单号"}, {"field": "REGISTER_DATE", "title": "登记日期"}],
+                "rows": [{"state": "合成已核对", "BILL_CODE": "R12345678901", "REGISTER_DATE": "2026/12/29 19:20:20"}]}}
 
     identity.for_actor.return_value = ACCESS.for_channel(AGENT)
     actions = BusinessActions(invoke=invoke, cs_accounts=lambda: [], identity_access=identity)
@@ -145,7 +150,7 @@ def test_best_issue_questions_do_not_submit_or_guess_a_role():
     ("融辉大祥站", "price_default", "收到问题件查询", "登记问题件查询"),
     ("融辉大祥S站", "ronghui_daxiang_s", "收到问题件查询", "登记问题件查询"),
     ("融辉自提部", "ronghui_self_pickup_problem", "收到问题件查询", "登记问题件查询"),
-    ("韵达", "yunda_default", "问题件查询", "问题件发布"),
+    ("韵达", "yunda_default", "问题件查询（发布给我的）", "问题件查询（我发布的）"),
     ("百世", "best_default", "本公司问题件处理", "本公司问题件处理（登记方）"),
 ])
 def test_issue_directions_use_the_same_words_across_original_menus(scope, account, received, reported):

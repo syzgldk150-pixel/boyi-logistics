@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from agent.tms_runtime import reports_yunda_finance as finance, yunda_gis as gis, yunda_number_filter as number_filter
 from agent.tms_runtime import yunda_service_reports as service, yunda_signed_scans as sign_scans, yunda_workflow as workflow
 from agent.tms_runtime import tracking_reports as tracking, yunda_site_quotes as quotes
+from agent.tms_runtime import yunda_problem_reports as problems
 from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
 from agent.tms_runtime.scripts.yunda_original_data import require_yunda_result
 from agent.tms_runtime.scripts.yunda_send_waybills import _complete_page_shape
@@ -101,7 +102,8 @@ class Form(Report):
 
 _FORMS = tuple(Form(**item) for item in FORMS)
 _SIGNS = sign_scans.variants(unique(item for item in _FORMS if item.name == sign_scans.BASE))
-REPORTS = (*_FORMS, *_SIGNS, *finance.REPORTS, *service.REPORTS, quotes.LIST, gis.SITE, workflow.COUNTS, tracking.YUNDA)
+REPORTS = (*_FORMS, *problems.variants(_FORMS), *_SIGNS, *finance.REPORTS, *service.REPORTS,
+           quotes.LIST, gis.SITE, workflow.COUNTS, tracking.YUNDA)
 
 
 def _nodes(children, parents=()):
@@ -288,21 +290,6 @@ def _trial_history(rows, query, site):
                 and stamp[:10] == query["date_from"])
 
 
-def _problem_sites(row):
-    """The two original notification columns use a literal HTML line break for each site."""
-    clean = dict(row)
-    lengths = []
-    for key in ("recv_site_id", "recv_site_nm_arr"):
-        value = row.get(key)
-        if value is not None:
-            require(isinstance(value, str))
-            parts = [part.strip() for part in re.split(r"<br\s*/?>", value, flags=re.I) if part.strip()]
-            lengths.append(len(parts))
-            clean[key] = "、".join(parts)
-    require(len(set(lengths)) <= 1)
-    return clean
-
-
 _FORECAST = frozenset({"网点派件量预测主单表", "网点派件量预测子单表"})
 
 
@@ -477,6 +464,15 @@ class Reader:
         payload.update(_page_fields(spec, page))
         headers = {"Origin": origin, "Referer": page.url, "X-Requested-With": "XMLHttpRequest",
                    "Accept": "application/json, text/javascript, */*; q=0.01"}
+        if spec.name in problems.NAMES:
+            require(spec.method == "POST" and spec.host == "kyproblem.yunda56.com", code="REPORT_NOT_ALLOWED")
+
+            def fetch_problems(fields):
+                response = self.session.post(origin + spec.route, data=fields, headers=headers,
+                                             timeout=self.budget.remaining(), allow_redirects=False)
+                return _report_page(spec, response, self.scope)
+
+            return problems.read(self, spec, query, fetch_problems)
         if spec.name in sign_scans.KINDS:
             def fetch(fields):
                 response = self.session.get(origin + spec.route, params=fields, headers=headers,
@@ -529,8 +525,6 @@ class Reader:
         if spec.name in _FORECAST:
             _check_forecast(rows, query, self.scope)
             return snapshot_table(query, spec.columns, rows, total)
-        if spec.name == "问题件查询":
-            rows = [_problem_sites(row) for row in rows]
         result = table(query, spec.columns, rows, total, size=spec.size)
         if spec.closing_time:
             result["period"] = {"start": payload[spec.start[0][0]], "end": payload[spec.end[0][0]]}

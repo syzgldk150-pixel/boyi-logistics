@@ -244,9 +244,9 @@ def test_yunda_no_data_is_specific_to_original_source():
     with pytest.raises((ValueError, DirectBusinessError)):
         yd._decode(page({"success": True, "total": 0, "rows": [], "count": 2}))
     values = {"recv_site_id": "1<br/>2", "recv_site_nm_arr": "甲<br>乙"}
-    assert yd._problem_sites(values)["recv_site_id"] == "1、2"
+    assert yd.problems.notifications(values) == [("甲", "1"), ("乙", "2")]
     with pytest.raises(DirectBusinessError):
-        yd._problem_sites({**values, "recv_site_id": "1"})
+        yd.problems.notifications({**values, "recv_site_id": "1"})
 
 
 def test_yunda_forecast_must_be_scoped_to_both_current_branch_fields_and_date():

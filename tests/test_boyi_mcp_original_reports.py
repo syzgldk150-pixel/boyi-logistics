@@ -244,12 +244,15 @@ def test_best_problem_reports_pin_identity_number_and_complete_page_fingerprint(
     for spec in (_RECEIVED, _REPORTED):
         params = checked({**PARAMS, "report": spec.name, "waybill_no": number,
                           "date_from": "2026-12-27", "date_to": "2026-12-30"}, today=TODAY)
-        rows = [{"code": number, "scanCode": f"P{i}"} for i in range(24)]
-        page = snapshot_table(params, (("code", "运单编号"), ("scanCode", "登记单号")), rows, len(rows))
+        rows = [{"code": number, "scanCode": f"P{i}", "registerTime": "2026-12-29 12:44:30"} for i in range(24)]
+        columns = (("code", "运单编号"), ("scanCode", "登记单号"), ("registerTime", "登记时间"))
+        page = snapshot_table(params, columns, rows, len(rows))
         data = {**params, **spec.describe(), **page, "account": "百世快运网点", "fetched_at": "2026-12-30 12:00:00"}
         assert validated_result(params, {"ok": True, "data": data}) == data
         for change in ({"menu": "其他"}, {"scope_note": "其他"}, {"waybill_filter": False}, {"date_basis": "开单"},
                        {"requires_waybill": True}, {"page_size": 19}, {"total": 501}, {"snapshot": ""},
+                       {"rows": [{**page["rows"][0], "registerTime": None}, *page["rows"][1:]]},
+                       {"rows": [{**page["rows"][0], "registerTime": "2026-12-31 00:00:00"}, *page["rows"][1:]]},
                        {"rows": [{**page["rows"][0], "code": "82900000002"}, *page["rows"][1:]]}):
             with pytest.raises(ValueError):
                 validated_result(params, {"ok": True, "data": {**data, **change}})

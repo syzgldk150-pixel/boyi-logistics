@@ -21,6 +21,8 @@ _PROBLEM_LABELS = {
     platform: {received: _RECEIVED, reported: _REPORTED}
     for platform, (received, reported) in reports.PROBLEM_REPORTS.items()
 }
+_PROBLEM_LABELS["yunda"][reports.PROBLEM_REPORTS["yunda"][0]] = _RECEIVED | {"发布给我的问题件"}
+_PROBLEM_LABELS["yunda"][reports.PROBLEM_REPORTS["yunda"][1]] = _REPORTED | {"我发布的问题件"}
 _PROBLEM_LABELS["best"][BEST_PROBLEM_RECEIVED] = _RECEIVED | {"本公司问题件处理（接收方）"}
 _ACCOUNT_NAMES = {**ACCOUNTS_BY_NAME, "操作场": "ronghui_default", "邵阳操作场": "ronghui_default",
                   "一级网点": "yunda_default", "网点": "best_default", "快运网点": "best_default"}

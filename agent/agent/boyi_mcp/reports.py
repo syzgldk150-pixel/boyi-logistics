@@ -6,15 +6,8 @@ from uuid import uuid4
 from agent.boyi_mcp import ToolProblem
 from shared.identity_permissions import AGENT, CONSOLE, SUPER_ADMIN, chat_scope
 from shared.platform_reports import (
-    ACCOUNTS, BEST_PROBLEM_RECEIVED, BEST_PROBLEM_REPORTED, COMMON, FILTERS, LABELS, OPERATION, checked, validated_result,
+    ACCOUNTS, COMMON, FILTERS, LABELS, OPERATION, PROBLEM_REPORTS, checked, validated_result,
 )
-
-# Received and reported are separate read views even when a menu uses a verb like “发布”.
-PROBLEM_REPORTS = {
-    "ronghui": ("收到问题件查询", "登记问题件查询"),
-    "yunda": ("问题件查询", "问题件发布"),
-    "best": (BEST_PROBLEM_RECEIVED, BEST_PROBLEM_REPORTED),
-}
 
 LIST = "list_platform_reports"
 QUERY = "query_platform_report"
@@ -37,6 +30,9 @@ def restrict_schema(schema, platforms):
                               for p, (received, reported) in PROBLEM_REPORTS.items() if p in platforms)
         schema["properties"]["report"]["description"] += (
             f"查询收到和登记的问题件时，按此顺序选报表，{directions}。如方向不明确请先询问。仅查既有记录。")
+        if "yunda" in platforms:
+            schema["properties"]["report"]["description"] += (
+                "韵达“问题件查询”含收发两方向。“问题件发布”只查发布页记录。仅本人明确点名时使用这两表。")
     accounts = [(key, LABELS[p] + " " + label) for p in ACCOUNTS if p in platforms for key, label in ACCOUNTS[p]]
     schema["properties"]["account_id"] = {"type": "string", "enum": [k for k, _ in accounts],
         "description": "、".join(f"{label}={key}" for key, label in accounts)}

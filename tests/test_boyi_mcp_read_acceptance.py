@@ -361,6 +361,57 @@ def test_command_checks_keep_workstation_isolated_from_live_reads(monkeypatch):
             audit._command_checks({**trial, "issues": invalid})
 
 
+def test_directional_command_proof_never_counts_the_combined_or_publish_page_as_a_direction(monkeypatch):
+    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "合成网点")})
+    stamp = "2026-12-31T09:30:00+08:00"
+    size = sum(map(len, audit.PLATFORM_BILL_ACCOUNTS.values()))
+
+    def entry(name, count):
+        return {"platform": "yunda", "account": "example", "date": "2026-12-30", "name": name, "time": stamp,
+                "total": count, "rows": count, "status": "read" if count else "no_data", "parsed": True}
+
+    received, sent = audit.PROBLEM_REPORTS["yunda"]
+    trial = {
+        "workstation": {"mode": "local_only", "reason": "PRIVATE_READS_NOT_CONFIGURED",
+                        "tools": 16, "drafts": 1, "refused": 1, "time": stamp},
+        "bills": {"date": "2026-12-31", "units": size, "totals": size, "branches": 0,
+                  "no_data": 0, "failed": 0, "complete": True, "time": stamp},
+        "issues": [entry(received, 6), entry(sent, 5)],
+        "yunda_views": [entry("问题件查询", 10), entry("问题件发布", 3)],
+    }
+    info = audit._command_checks(trial)
+    assert "收到 6 条，登记 5 条" in info and "综合查询 10 条，单独的发布页 3 条" in info
+    for patch in ({"issues": [entry(sent, 4)]}, {"issues": [entry(sent, 1), entry(sent, 1)]},
+                  {"yunda_views": [entry("问题件查询", 7), entry(sent, 3)]},
+                  {"yunda_views": [entry("问题件查询", 7), {**entry("问题件发布", 3), "date": "2026-12-29"}]},
+                  {"issues": [entry("问题件查询", 4), entry("问题件发布", 3)]}):
+        with pytest.raises(ValueError):
+            audit._command_checks({**trial, **patch})
+
+
+def test_per_command_account_check_keeps_failed_cutoff_after_later_success():
+    first = {"name": "detail", "platform": "yunda", "account": "yunda_default", "date": "2026-12-30",
+             "time": "2026-12-31T08:00:00+08:00", "file_created": False, "command": True}
+    mismatch = dict(first, status="failed", earlier=21, complete_size=27, internal="不应显示")
+    recent = dict(first, status="verified", total=29, pages=2, groups=1, verified=True, verified_rows=29,
+                  gross_differs=False, summary_only_zero=0, time="2026-12-31T08:15:00+08:00")
+    html = audit._command_bills([mismatch, recent])
+    assert "前 21 笔" in html and "完整流水为 27 笔" in html and "不应显示" not in html
+    assert html.index("分类和净额一致") < html.index("核对未通过")
+    assert "前 21 笔" not in audit._bill_checks([mismatch, recent])
+    for change in ({"command": 1}, {"file_created": True}, {"name": "detail-branch-1"}, {"total": 22},
+                   {"date": "2027-01-01"}, {"earlier": 27}, {"verified": True}):
+        with pytest.raises(ValueError):
+            audit._command_bills([{**mismatch, **change}])
+
+
+def test_empty_list_has_no_sample_instead_of_an_invalid_number(monkeypatch):
+    data = sample(monkeypatch)
+    data["reads"][0].update(status="no_data", rows=0, total=0, more=False)
+    data["exact"][0].update(samples=0, match=False)
+    assert audit.assemble(data)[1][0][-1] == "缺少样本"
+
+
 def test_branch_number_is_not_an_account_identifier_across_runs(monkeypatch):
     monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "一级网点")})
     scope = {"platform": "yunda", "account": "example", "date": "2026-12-30", "name": "detail-branch-1"}

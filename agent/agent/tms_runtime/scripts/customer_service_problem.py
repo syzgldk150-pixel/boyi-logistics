@@ -1298,7 +1298,7 @@ def _yunda_post_json(
 
 def _yunda_matching_problems(session, filters, direction, number):
     """Use the native single-waybill mode, then verify the original business period and inbox."""
-    from agent.tms_runtime.yunda_number_filter import PROBLEMS, PUBLISHED
+    from agent.tms_runtime.yunda_number_filter import PROBLEMS, PUBLISHED, intersect_problems
 
     published = direction in YUNDA_PUBLISHED_DIRECTIONS
     selector = PUBLISHED if published else PROBLEMS
@@ -1332,13 +1332,7 @@ def _yunda_matching_problems(session, filters, direction, number):
             directed = build_yunda_query_payload({"date_from": first, "date_to": last, "start_time": start,
                                                   "end_time": end, "issuer_site": "1", "time": "1", "rows": 200})
             allowed, count = read(directed)
-            if (count != len(allowed) or count > directed["rows"] or any(
-                    not row.get("prob_main_id") or not row.get("ship_no") for row in allowed)):
-                raise ValueError
-            ids = {str(row["prob_main_id"]): str(row["ship_no"]) for row in allowed}
-            if len(ids) != count:
-                raise ValueError
-            matches = [row for row in matches if ids.get(str(row["prob_main_id"])) == number]
+            matches = intersect_problems(matches, number, allowed, count, directed["rows"])
     except (ValueError, TypeError):
         raise CustomerServiceProblemError(
             "SOURCE_DATA_INVALID", "无法核实问题件单号、日期、收件方向或完整条数，请缩小日期范围。"

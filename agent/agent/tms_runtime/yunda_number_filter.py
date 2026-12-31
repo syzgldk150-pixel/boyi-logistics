@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime
 import re
 
+from shared.platform_reports import (
+    YUNDA_PROBLEM_PUBLISHED, YUNDA_PROBLEM_QUERY, YUNDA_PROBLEM_RECEIVED, YUNDA_PROBLEM_REPORTED,
+)
+
 
 @dataclass(frozen=True)
 class NumberSearch:
@@ -42,11 +46,36 @@ class NumberSearch:
         return matched
 
 
+def intersect_problems(matches, number, directed, total, limit):
+    """The waybill list ignores the direction. Require the same ticket identities on both original lists."""
+    if not isinstance(directed, list) or type(total) is not int or total != len(directed) or total > limit:
+        raise ValueError("未取得完整的指定方向问题件列表。")
+    accepted = {}
+    for row in directed:
+        if (not isinstance(row, dict) or type(row.get("prob_main_id")) not in (str, int)
+                or not row["prob_main_id"] or not str(row["prob_main_id"]).strip()
+                or str(row["prob_main_id"]) in accepted or not row.get("ship_no")):
+            raise ValueError("原站问题件或运单标识缺失或重复。")
+        accepted[str(row["prob_main_id"])] = row
+    selected = []
+    for row in matches:
+        target = accepted.get(str(row["prob_main_id"]))
+        if target is not None:
+            if str(target["ship_no"]) != number or target.get("created_time") != row["created_time"]:
+                raise ValueError("单票和指定方向查询的问题件不一致。")
+            selected.append(row)
+    if len(selected) != sum(str(item["ship_no"]) == number for item in directed):
+        raise ValueError("两次读取的指定运单记录不一致。")
+    return selected
+
+
 PUBLISHED = NumberSearch("shipNo[]", "ship_no", "created_time", 200)
 PROBLEMS = NumberSearch("LogisticsId[]", "ship_no", "created_time", 200)
 REPORTS = {
-    "问题件发布": PUBLISHED,
-    "问题件查询": PROBLEMS,
+    YUNDA_PROBLEM_PUBLISHED: PUBLISHED,
+    YUNDA_PROBLEM_QUERY: PROBLEMS,
+    YUNDA_PROBLEM_RECEIVED: PROBLEMS,
+    YUNDA_PROBLEM_REPORTED: PROBLEMS,
     "寄件运单管理": NumberSearch("LogisticsId[]", "Logistics_Id", "Mail_Date", 20),
     "派件运单管理": NumberSearch("LogisticsId[]", "Logistics_Id", "Sign_Time", 20),
 }

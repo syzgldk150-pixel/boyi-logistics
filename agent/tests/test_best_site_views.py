@@ -337,6 +337,7 @@ def test_problem_directions_never_drop_the_site_or_period_and_keep_each_issue(mo
 
 @pytest.mark.parametrize("bad", [
     {"acceptSiteIds": [9]}, {"acceptSiteIds": [7, 7]}, {"acceptSiteIds": "7"}, {"operSiteId": 9},
+    {"acceptSiteIds": [7, 9], "acceptSites": "他站、本站"},
     {"acceptSites": "本站二部"}, {"registerTime": "2026-12-19 00:00:00"}, {"registerTime": None},
     {"scanCode": ""}, {"id": 501}, {"id": True}, {"code": None},
 ])

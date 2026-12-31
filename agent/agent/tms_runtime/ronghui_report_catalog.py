@@ -505,11 +505,10 @@ FORMS = (
             "BL_CHECKOK_STR BL_SEE_STR BL_SIGN_STR SEND_SITE2 DESTINATION"
         ),
         constants=(("searchBillType", "BILL_CODE"), ("searchDateType", "REGISTER_DATE"), ("BL_REPLY", "0")),
-        bind=(("LOGIN_SITE_CODE", "loginSiteCode"),), span=("SEARCH_DATE_RANGE", "REGISTER_DATE"),
-        blank=(
-            "searchOrderInput BL_RETURN SEND_SITE_CODE SEND_SITE REGISTER_SITE_CODE REGISTER_SITE "
-            "REGISTER_MAN_CODE"
-        ),
+        bind=(("LOGIN_SITE_CODE", "loginSiteCode"), ("REGISTER_SITE_CODE", "loginSiteCode"),
+              ("REGISTER_SITE", "loginSiteName")),
+        span=("SEARCH_DATE_RANGE", "REGISTER_DATE"),
+        blank="searchOrderInput BL_RETURN SEND_SITE_CODE SEND_SITE REGISTER_MAN_CODE",
         by_number="BILL_CODE", waybill=True,
     ),
     dict(

@@ -156,7 +156,7 @@ def _same_problem_site(row, spec, site, site_id):
     labels = [part.strip() for part in re.split("[,，、;；|]", names)]
     return (all(re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in numbers)
             and len(numbers) == len(set(numbers)) == len(labels) and all(labels)
-            and site_id in numbers and labels.count(site["name"]) == 1)
+            and labels.count(site["name"]) == 1 and (site_id, site["name"]) in zip(numbers, labels))
 
 
 def _problems(reader, spec, query):

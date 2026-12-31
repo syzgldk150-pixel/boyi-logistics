@@ -24,6 +24,22 @@ BEST_PROBLEM_MENU = "考核与异常/其他/本公司问题件处理"
 BEST_PROBLEM_RECEIVED = "本公司问题件处理"
 BEST_PROBLEM_REPORTED = "本公司问题件处理（登记方）"
 BEST_PROBLEM_REPORTS = frozenset((BEST_PROBLEM_RECEIVED, BEST_PROBLEM_REPORTED))
+YUNDA_PROBLEM_QUERY = "问题件查询"
+YUNDA_PROBLEM_RECEIVED = "问题件查询（发布给我的）"
+YUNDA_PROBLEM_REPORTED = "问题件查询（我发布的）"
+YUNDA_PROBLEM_PUBLISHED = "问题件发布"
+PROBLEM_REPORTS = {
+    "ronghui": ("收到问题件查询", "登记问题件查询"),
+    "yunda": (YUNDA_PROBLEM_RECEIVED, YUNDA_PROBLEM_REPORTED),
+    "best": (BEST_PROBLEM_RECEIVED, BEST_PROBLEM_REPORTED),
+}
+_PROBLEM_MENUS = {
+    **{name: ("ronghui", "问题件管理/" + name, "登记日期", "BILL_CODE") for name in PROBLEM_REPORTS["ronghui"]},
+    **{name: ("yunda", "客服系统/问题件查询", "发布时间", "ship_no")
+       for name in (YUNDA_PROBLEM_QUERY, *PROBLEM_REPORTS["yunda"])},
+    YUNDA_PROBLEM_PUBLISHED: ("yunda", "客服系统/问题件发布", "发布时间", "ship_no"),
+    **{name: ("best", BEST_PROBLEM_MENU, "登记时间", "code") for name in BEST_PROBLEM_REPORTS},
+}
 BEST_ROUTE_MENU = "日常工具/信息查询/路由查询"
 BEST_ROUTE_NAME = "路由查询"
 DESTINATION = {
@@ -116,6 +132,10 @@ def _label(value, size=100):
 # These accounts can see some of the same directories or logs. The login identifies
 # the source but does not establish ownership of every record.
 SCOPE_NOTES = {
+    "问题件管理/登记问题件查询": "只查登录网点登记的问题件，含已回复和未回复。按登记日期筛选，不计入下属网点。",
+    "问题件管理/收到问题件查询": "只查登录网点收到的问题件，按通知网点的编码和名称核对，按登记日期筛选。",
+    "客服系统/问题件查询": "“问题件查询”含收发两个方向。查收到选“发布给我的”，查登记选“我发布的”。均含登录网点及原站确认的直属网点，不相加。",
+    "客服系统/问题件发布": "仅查原站发布页既有记录。核对账号及直属网点登记的问题件请用“问题件查询（我发布的）”，两表可能重叠。",
     BEST_PROBLEM_MENU: "“本公司问题件处理”只查本站接收方，“本公司问题件处理（登记方）”只查本站登记方。按登记时间筛选，两边可能重叠，不相加。",
     "考核与异常/其他/延期派送管理": "仅核对指定运单的本站延期派送登记记录，不查最新留仓，不提交申请。获批天数不代表审批状态。",
     "设置/信息管理/派件地图": "仅查当前登录网点的派件地图修改历史，不包含人员、坐标、地图编辑或派送范围。",
@@ -135,10 +155,10 @@ def _description(item, platform):
         return False
     note = SCOPE_NOTES.get(item["menu"])
     expected = _DESCRIPTION | {"scope_note"} if note else _DESCRIPTION
-    if item["menu"] == BEST_PROBLEM_MENU or platform == "best" and item.get("report") in BEST_PROBLEM_REPORTS:
-        if (platform != "best" or item["menu"] != BEST_PROBLEM_MENU or item.get("report") not in BEST_PROBLEM_REPORTS
-                or item.get("date_basis") != "登记时间" or item.get("waybill_filter") is not True
-                or item.get("requires_waybill") is not False):
+    problem = _PROBLEM_MENUS.get(item["report"])
+    if problem or any(item["menu"] == entry[1] for entry in _PROBLEM_MENUS.values()):
+        if (not problem or (platform, item["menu"], item.get("date_basis")) != problem[:3]
+                or item.get("waybill_filter") is not True or item.get("requires_waybill") is not False):
             return False
     if item["menu"] == BEST_ROUTE_MENU or platform == "best" and item.get("report") == BEST_ROUTE_NAME:
         if (platform != "best" or item["menu"] != BEST_ROUTE_MENU or item.get("report") != BEST_ROUTE_NAME
@@ -234,6 +254,32 @@ def _check_page(data):
     return True
 
 
+def problem_day(stamp):
+    if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{4}([/-])\d\d\1\d\d \d\d:\d\d:\d\d", stamp):
+        raise ValueError("问题件缺少有效的原站时间。")
+    try:
+        return datetime.fromisoformat(stamp.replace("/", "-")).date().isoformat()
+    except ValueError:
+        raise ValueError("问题件原站时间无效。") from None
+
+
+def _problem_result(data, params, problem):
+    platform, _, _, number_key = problem
+    if data.get("page_size") != PAGE_SIZE:
+        raise ValueError("问题件的分页大小与原站约定不符。")
+    for row in data["rows"]:
+        number = row.get(number_key)
+        if (not isinstance(number, str) or not re.fullmatch("[A-Za-z0-9]{6,36}", number)
+                or "waybill_no" in params and number != params["waybill_no"]):
+            raise ValueError(f"{LABELS[platform]}问题件的运单号与查询不一致。")
+        # 融辉登记列表仅显示保存时间。登记日期在源端核对，不能用保存时间替代。
+        if platform == "ronghui" and params["report"] == PROBLEM_REPORTS["ronghui"][1]:
+            continue
+        key = {"ronghui": "REGISTER_DATE", "yunda": "created_time", "best": "registerTime"}[platform]
+        if not data["date_from"] <= problem_day(row.get(key)) <= data["date_to"]:
+            raise ValueError("问题件时间与查询范围不符。")
+
+
 def validated_result(params, envelope):
     if (not isinstance(envelope, dict) or envelope.get("ok") is not True
             or envelope.get("error") or not isinstance(envelope.get("data"), dict)):
@@ -284,7 +330,6 @@ def validated_result(params, envelope):
                 or "waybill_no" in params and not data["waybill_filter"]
                 or data["requires_waybill"] and "waybill_no" not in params or not _check_page(data)):
             raise ValueError("原站报表条件、列或分页不完整。")
-        if (params["platform"] == "best" and params["report"] in BEST_PROBLEM_REPORTS and "waybill_no" in params
-                and any(row.get("code") != params["waybill_no"] for row in data["rows"])):
-            raise ValueError("百世问题件的运单号与查询不一致。")
+        if problem := _PROBLEM_MENUS.get(params["report"]):
+            _problem_result(data, params, problem)
     return data

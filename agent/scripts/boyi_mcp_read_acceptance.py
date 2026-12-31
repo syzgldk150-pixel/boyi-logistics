@@ -11,12 +11,12 @@ import os
 from pathlib import Path
 import re
 
-from agent.boyi_mcp.reports import PROBLEM_REPORTS
 from agent.tms_runtime.best_site_views import COUNT_VIEWS, DELAY
 from agent.tms_runtime.platform_reports import _adapter
 from shared.finance.platform_bills import PLATFORM_BILL_ACCOUNTS
 from shared.platform_reports import (
-    ACCOUNTS, BEST_BOARD_DAYS, BEST_ROUTE_NAME, DESTINATION, LABELS, PAGE_SIZE, SCOPE_NOTES, ZONE, board_period,
+    ACCOUNTS, BEST_BOARD_DAYS, BEST_ROUTE_NAME, DESTINATION, LABELS, PAGE_SIZE, PROBLEM_REPORTS, SCOPE_NOTES,
+    YUNDA_PROBLEM_PUBLISHED, YUNDA_PROBLEM_QUERY, ZONE, board_period,
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "acceptance"
@@ -178,7 +178,7 @@ def _result(spec, row, export, exact):
                 elif exact.get("date") and exact["date"] != row.get("date"):
                     waybill += f"（{exact['date']}）"
             elif exact.get("samples") == 0:
-                waybill = "无合规样本"
+                waybill = "无合规样本" if total else "缺少样本"
             else:
                 waybill = "未通过"
     return [status, period, when, row["source_count"] if single else total, count, cols, second, exported, waybill]
@@ -238,6 +238,7 @@ def _scope_notes(checked):
 def _station_rechecks(evidence):
     """Make the corrections to earlier unrestricted form defaults explicit."""
     pages = {
+        ("ronghui", "登记问题件查询"): "仅本站登记，核对登记网点编码、名称及日期",
         ("ronghui", "回单查询"): "本站寄出或派送，按原记录去重",
         ("ronghui", "打印日志查询"): "本站创建",
         ("ronghui", "网点异常报备"): "按报备网点编码和名称核对",
@@ -427,26 +428,47 @@ def _command_checks(trial):
          f"{bill['units']} 个范围，{bill['totals']} 个有汇总，{bill['no_data']} 个无数据，{bill['failed']} 个失败",
          _stamp(bill).strftime("%m-%d %H:%M:%S")),
     ]
-    scopes = set()
+    scopes = {}
     for row in problems:
         account = _account(row)
         platform, label = ACCOUNTS_BY_ID[account]
         when = _stamp(row)
         total = row["total"]
-        _check(account not in scopes and row["parsed"] is True and row["name"] in PROBLEM_REPORTS[platform]
+        key = account, row["name"]
+        _check(key not in scopes and row["parsed"] is True and row["name"] in PROBLEM_REPORTS[platform]
                and row["date"] == str(when.date() - timedelta(days=1)) and _number(total)
                and _number(row["rows"]) and row["rows"] == min(total, PAGE_SIZE)
                and row["status"] == ("read" if total else "no_data"))
-        scopes.add(account)
+        scopes[key] = row
         direction = "收到" if row["name"] == PROBLEM_REPORTS[platform][0] else "登记"
         summary.append((f"{label if label.startswith(LABELS[platform]) else LABELS[platform] + label} · 昨天{direction}的问题件",
                         row["date"], row["name"] + (f" · 共 {total} 条" if total else " · 无数据"),
                         when.strftime("%m-%d %H:%M:%S")))
-    _check(scopes == ACCOUNTS_BY_ID.keys())
+    _check({k[0] for k in scopes} == ACCOUNTS_BY_ID.keys() and len(scopes) in (
+        len(ACCOUNTS_BY_ID), 2 * len(ACCOUNTS_BY_ID)))
+    if len(scopes) == 2 * len(ACCOUNTS_BY_ID):
+        _check(len({row["date"] for row in problems}) == 1)
+    caption = ""
+    if "yunda_views" in trial:
+        views = trial["yunda_views"]
+        _check(len(views) == 2 and [r["name"] for r in views] == [YUNDA_PROBLEM_QUERY, YUNDA_PROBLEM_PUBLISHED])
+        account = _account(views[0])
+        _check(views[0]["platform"] == "yunda" and all((account, n) in scopes for n in PROBLEM_REPORTS["yunda"]))
+        received, sent = (scopes[account, name] for name in PROBLEM_REPORTS["yunda"])
+        for row in views:
+            _check(_account(row) == account and row["parsed"] is True and _number(row["total"])
+                   and row["date"] == received["date"] == sent["date"] == str(_stamp(row).date() - timedelta(days=1))
+                   and _number(row["rows"]) and row["rows"] == min(row["total"], PAGE_SIZE)
+                   and row["status"] == ("read" if row["total"] else "no_data"))
+        def count(row):
+            return f"{row['total']} 条" if row["total"] else "无数据"
+        caption = (f"<p>韵达 {received['date']} 按账号及直属网点查询，收到 {count(received)}，登记 {count(sent)}。"
+                   f"原站综合查询 {count(views[0])}，单独的发布页 {count(views[1])}。"
+                   "按方向查登记时使用“我发布的”。这些范围可能重叠，不能相加。</p>")
     return ('<section id="commands"><h2>用中文指令核对</h2>'
             '<p>Codex 连接与草稿在 Windows 本机验证。账单和问题件查询在服务器隔离环境使用真实账号，'
             '逐步核对中文解析、原站读取和后台答复。未通过生产入口调用。各账号和分部单列，不能合并计数。</p>'
-            + _table(("检查项", "范围或业务日期", "实测结果", "验证时间（北京）"), summary)
+            + caption + _table(("检查项", "范围或业务日期", "实测结果", "验证时间（北京）"), summary)
             + '</section>')
 
 
@@ -594,6 +616,31 @@ def _bill_checks(items):
             "分部序号仅用于当次核对，原站可能调整顺序，不能用序号关联不同批次。无数据只表示本次条件下明细为空。"
             "韵达按费用项目抵扣后汇总，收支分项可以与逐笔统计不同。一级与分部不能相加。核对期间可能重叠，请勿累加。"
             "此处未保存真实业务 CSV。</p>" + _table(head, checks))
+
+
+def _command_bills(items):
+    """Show individual requests including a mismatch even after a later check passes."""
+    rows = []
+    for record in sorted((r for r in items if "command" in r), key=_stamp, reverse=True):
+        account = _account(record)
+        platform, label = ACCOUNTS_BY_ID[account]
+        _check(record["command"] is True and record["name"] == "detail" and record.get("file_created") is False
+               and account in dict(PLATFORM_BILL_ACCOUNTS[platform]) and "date_to" not in record)
+        _bill_checks([record])
+        stamp = _stamp(record)
+        _check(record["date"] <= str(stamp.date()))
+        result = {"failed": "核对未通过", "no_data": "无数据", "verified": "分类和净额一致"}[record["status"]]
+        if record["status"] == "failed":
+            _check("total" not in record and "verified_rows" not in record and not record.get("verified"))
+        rows.append([LABELS[platform], label, record["date"], result, record.get("total", ""),
+                     record.get("pages", ""), stamp.strftime("%m-%d %H:%M:%S"), _bill_difference(record)])
+    if not rows:
+        return ""
+    return ('<section class="pending" id="bill-commands"><h2>按账号核对预付款指令</h2>'
+            '<p>以下为独立的原站查询，每次核对完整流水和两次汇总。失败记录保留当时的原因，'
+            '同一账号同一天的最新结果见逐页核对。未导出文件或记账。</p>'
+            + _table(("平台", "范围", "业务日期", "当次结果", "明细条数", "页数", "时间（北京）", "差异说明"), rows)
+            + "</section>")
 
 
 def _table(head, records, *, filters=False):
@@ -790,7 +837,8 @@ def render(evidence):
     times = [_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "finance_timing", "tails", "ranges", "sampling")
              for r in evidence.get(k, [])]
     if trial:
-        times.extend(_stamp(r) for r in (trial["workstation"], trial["bills"], *trial["issues"]))
+        times.extend(_stamp(r) for r in (trial["workstation"], trial["bills"], *trial["issues"],
+                                         *trial.get("yunda_views", [])))
     stamp = max(times).strftime("%Y-%m-%d %H:%M:%S")
     metrics = (("账号与报表组合", len(checked)), ("有记录", headers["有记录"]), ("无数据", headers["无数据"]),
                ("已接报表失败或缺测", failures), ("仅核对计数", headers["仅核对计数"]), ("多页整表核对", cycles["整表核对"]))
@@ -815,7 +863,8 @@ def render(evidence):
 <p>共 {page_count} 条原站菜单记录，其中 {count} 条接入报表查询，{len(notes)} 条另列。同一菜单可有多个页签或扫描类型，所以菜单数与报表数不同。</p>
 {_table(_ACCOUNTS, accounts)}
 <div id="pending">{_unresolved(notes)}</div>
-<div id="bills">{_bill_checks(evidence.get("finance_full", []))}{_bill_timing(evidence.get("finance_timing", []))}</div>
+<div id="bills">{_command_bills(evidence.get("finance_full", []))}{_bill_checks(evidence.get("finance_full", []))}
+{_bill_timing(evidence.get("finance_timing", []))}</div>
 <h2>预付款账单专项</h2>
 <p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部序号只在同一批次内有效，不跨批次合并，不跨层相加。报告不含金额。</p>
 {detail}

@@ -3,6 +3,8 @@
 仅包含指定查询按钮的读请求，原站的导出任务、确认、标记已读等操作不在此表。
 """
 
+from shared.platform_reports import YUNDA_PROBLEM_PUBLISHED, YUNDA_PROBLEM_QUERY
+
 ISSUE_DEFAULTS = (
     ("sex", "1"), ("time", "1"),
     ("start_time", "00:00:00"), ("end_time", "23:59:59"),
@@ -157,7 +159,7 @@ FORMS = (
         bind=(("bm", "websiteCode"),),
     ),
     dict(
-        name="问题件查询", menu="客服系统/问题件查询", host="kyproblem.yunda56.com",
+        name=YUNDA_PROBLEM_QUERY, menu="客服系统/问题件查询", host="kyproblem.yunda56.com",
         path="/ky_problem/public/index.php/query/index.html",
         route="/ky_problem/public/index.php/query/list.html", basis="发布时间",
         columns=(
@@ -1684,7 +1686,7 @@ FORMS = (
         start=(("s_time", ""),), end=(("e_time", ""),), paging="pageNumber", size=12,
     ),
     dict(
-        name="问题件发布", menu="客服系统/问题件发布", host="kyproblem.yunda56.com",
+        name=YUNDA_PROBLEM_PUBLISHED, menu="客服系统/问题件发布", host="kyproblem.yunda56.com",
         path="/ky_problem/public/index.php/issue/index.html",
         route="/ky_problem/public/index.php/issue/list.html", basis="发布时间",
         columns=(

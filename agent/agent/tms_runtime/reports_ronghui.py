@@ -16,7 +16,7 @@ from agent.tms_runtime.report_table import Report, SNAPSHOT_SIZE, require, snaps
 from agent.tms_runtime.ronghui_report_catalog import FORMS
 from agent.tms_runtime.scripts.fetch_dispatch import resolve_login_site_code
 from agent.tms_runtime.session_broker import get_session_broker
-from shared.platform_reports import PAGE_SIZE
+from shared.platform_reports import PAGE_SIZE, problem_day
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -247,6 +247,8 @@ class Reader:
         resolve_login_site_code(self.session, explicit_site_code=self.site)
         rows = result["rows"]
         require(all(isinstance(row, dict) for row in rows))
+        if spec.call in _PROBLEM_SITE:
+            _problem_rows(self, spec, query, rows)
         if spec.call == "FIND_AREA_SITE_DATA":
             rows = [_area_row(row) for row in rows]
         if spec.call in ("FIND_ALL_TAB_SITE_PAGE", "FIND_BILL_DISP_NEW"):
@@ -296,6 +298,23 @@ class Reader:
         if spec.call == "FIND_SCAN_DISP_LIST":
             return _dispatch_list(self, query, cols, rows, result["total"])
         return table(query, cols, rows, result["total"], size=spec.size)
+
+
+_PROBLEM_SITE = {"FIND_PROBLEM_REGISTER_LIST": "REGISTER_SITE", "FIND_PROBLEM_REC_LIST": "SEND_SITE"}
+
+
+def _problem_rows(reader, spec, query, rows):
+    """The login alone can include subordinate sites. Check the role on every source row."""
+    field = _PROBLEM_SITE[spec.call]
+    seen = set()
+    for row in rows:
+        require(str(row.get(field + "_CODE")) == reader.site and row.get(field) == reader.info["loginSiteName"],
+                code="ACCOUNT_PLATFORM_MISMATCH")
+        key, number, stamp = row.get("GUID"), row.get("BILL_CODE"), row.get("REGISTER_DATE")
+        require(isinstance(key, str) and key.strip() and key not in seen
+                and isinstance(number, str) and re.fullmatch(r"[a-zA-Z0-9]{6,36}", number))
+        seen.add(key)
+        require(query["date_from"] <= problem_day(stamp) <= query["date_to"])
 
 
 def _area_row(row):
