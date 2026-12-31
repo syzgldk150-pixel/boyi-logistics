@@ -99,6 +99,12 @@ OPERATION_CENTER_SITE = CUSTOMER_SERVICE_SITE_FILTER_SITE
 OPERATION_CENTER_PROBLEM_SITE_KEYS = ("REGISTER_SITE", "SEND_SITE")
 
 
+def ronghui_problem_role_matches(raw: Mapping[str, Any], field: str, *, site: str, code: str) -> bool:
+    """A center and its subordinate sites may share a list. Verify the site on the requested side."""
+    return bool(field in OPERATION_CENTER_PROBLEM_SITE_KEYS and site and code
+                and raw.get(field) == site and str(raw.get(field + "_CODE")) == code)
+
+
 def operation_center_problem_included(raw: Mapping[str, Any], *, login_site: str) -> bool:
     """登录网点是操作场时，只保留发布网点或通知网点为操作场的问题件；其他账号原样保留。"""
     if customer_problem_clean_text(login_site) != OPERATION_CENTER_SITE:

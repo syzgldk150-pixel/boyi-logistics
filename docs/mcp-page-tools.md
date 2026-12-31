@@ -4,7 +4,7 @@ type: 维护清单
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
 # 后台页面与 MCP 工具对照
@@ -528,6 +528,8 @@ updated: 2026-12-29
 | 方法 | 示例路径 | MCP 工具 | 动作 | 入口权限 | 类型 |
 | --- | --- | --- | --- | --- | --- |
 | GET | `/harness` | `page.get.render_harness` | - | ai_assistant:view | 读 |
+| GET | `/harness/platform-reports` | `page.get.render_platform_reports` | - | super_admin | 读 |
+| POST | `/harness/platform-reports` | `page.post.platform_reports_query` | - | super_admin | 读 |
 | POST | `/harness/messages` | `page.post.harness_message_post` | - | ai_assistant:view | 受控 |
 | POST | `/harness/plugin-actions` | `page.post.harness_plugin_action` | - | ai_assistant:view | 受控 |
 | POST | `/harness/sessions` | `page.post.harness_session_create` | - | ai_assistant:view | 受控 |

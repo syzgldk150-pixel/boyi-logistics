@@ -232,6 +232,71 @@ class CustomerServiceProblemTargetTests(unittest.TestCase):
             session.calls[0][0],
         )
 
+    def test_scoped_problem_query_binds_login_site_and_rechecks_the_right_side(self):
+        from unittest.mock import Mock
+
+        from agent.tms_runtime.business_contracts import GovernedAdapterError, build_customer_action_params
+
+        api = customer_service_problem
+        common = dict(platform="ronghui", account_id="price_default", current_site_only=True,
+                      waybill_no="R12345678901", date_from="2026-12-29", date_to="2026-12-30")
+        site = {"loginSiteName": "本站", "loginSiteCode": "001"}
+        for direction, field in (("published_to_me", "SEND_SITE"), ("my_published", "REGISTER_SITE")):
+            request = {**common, "direction": direction}
+            for bad in ({"platform": "yunda"}, {"current_site_only": 1}, {"q": "other"},
+                        {"waybill_no": ""}, {"date_from": ""}, {"direction": "sent"}):
+                with self.assertRaises(GovernedAdapterError):
+                    build_customer_action_params("query", {**request, **bad})
+            params = build_customer_action_params("query", request)
+            row = {field: "本站", field + "_CODE": "001", "GUID": "fixture", "BILL_CODE": common["waybill_no"],
+                   "REGISTER_DATE": "2026-12-30 19:00:00"}
+            session = Mock()
+            session.post.return_value.is_redirect = False
+            with patch.object(api, "_resolve_ronghui_page_context", return_value={}), \
+                    patch.object(api, "_select_ronghui_grid_url", return_value="https://test.invalid/list"), \
+                    patch.object(api, "_read_user_info_cookie", return_value=site) as info, \
+                    patch.object(api, "_ronghui_headers", return_value={}), patch.object(api, "_response_json") as read:
+                read.return_value = {"rows": [row], "total": 1}
+                result = api._ronghui_query(session, params)
+                assert result["stats"]["current_site_only"] is True
+                body = session.post.call_args.kwargs["data"]
+                assert body[field] == "本站" and body[field + "_CODE"] == "001"
+                assert body["BILL_CODE"] == common["waybill_no"]
+                assert "current_site_only" not in body
+                for bad in ({"total": 1, "rows": [{**row, field: "下属站"}]},
+                            {"total": 1, "rows": [{**row, field + "_CODE": "002"}]},
+                            {"total": 2, "rows": [row]}, {"total": 0}, {"rows": []},
+                            {"total": 1, "rows": [row, None]}):
+                    read.return_value = bad
+                    with self.assertRaises(api.CustomerServiceProblemError):
+                        api._ronghui_query(session, params)
+                read.return_value = {"rows": [], "total": 0}
+                assert api._ronghui_query(session, params)["stats"]["returned"] == 0
+                info.side_effect = [site, site, {**site, "loginSiteCode": "002"}]
+                with self.assertRaises(api.CustomerServiceProblemError):
+                    api._ronghui_query(session, params)
+
+    def test_picture_count_requires_a_complete_directory_for_the_same_problem(self):
+        from unittest.mock import Mock
+
+        api = customer_service_problem
+        session = Mock()
+        item = {"external_id": "a" * 20 + "+/==", "source_direction": "received", "waybill_no": "R12345678901"}
+        image = {"SAVE_POS": "test.jpg", "BILL_CODE": item["waybill_no"], "OUT_GUID": item["external_id"], "PIC_TYPE": 3}
+        with patch.object(api, "_resolve_ronghui_page_context", return_value={}), \
+                patch.object(api, "_ronghui_headers", return_value={}), patch.object(api, "_response_json") as read:
+            for bad in ({}, {"total": 2, "rows": [image]}, [None], [{"SAVE_POS": " "}], [{**image, "OUT_GUID": "other"}],
+                        [{**image, "PIC_TYPE": 1}], [{**image, "BILL_CODE": "other"}], {"success": False, "rows": []}):
+                read.return_value = bad
+                with self.assertRaises(api.CustomerServiceProblemError):
+                    api._ronghui_detail(session, {"item": item})
+            for source in ([], [image], {"total": 1, "rows": [image]}):
+                read.return_value = source
+                detail = api._ronghui_detail(session, {"item": item})
+                assert len(detail["details"]) == (2 if source else 1)
+                assert session.post.call_args.kwargs["data"]["OUT_GUID"] == item["external_id"]
+            session.get.assert_not_called()
+
     def test_ronghui_detail_fetches_picture_scan_save_pos_by_guid(self):
         class Response:
             def raise_for_status(self):

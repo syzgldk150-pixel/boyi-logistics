@@ -114,6 +114,12 @@ def build_customer_action_params(action: str, params: dict[str, Any]) -> dict[st
             params,
             ("direction", "q", "waybill_no", "date_from", "date_to", "page", "rows", "page_size"),
         )
+        if "current_site_only" in params:
+            if (params["current_site_only"] is not True or params["platform"] != "ronghui"
+                    or not params.get("waybill_no") or params.get("q") or not params.get("date_from")
+                    or not params.get("date_to") or params["direction"] not in ("published_to_me", "my_published")):
+                raise GovernedAdapterError("本站问题件查询需要融辉账号、单号、方向和起止日期。")
+            filters["current_site_only"] = True
         result["direction"] = params["direction"]
         result["filters"] = filters
         return result

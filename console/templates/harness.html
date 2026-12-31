@@ -6,7 +6,7 @@
 {% block main_class %}harness-main{% endblock %}
 {% block body_class %}harness-page-body{% endblock %}
 
-{% block head %}{% if can_view_reports %}<link rel="stylesheet" href="/static/problem_review.css?v=20261231-1">{% endif %}{% endblock %}
+{% block head %}{% if can_view_reports %}<link rel="stylesheet" href="/static/problem_review.css?v=20261231-3">{% endif %}{% endblock %}
 
 {% block page_actions %}
 {% if can_view_reports %}<button class="ghost-btn" type="button" data-review-open><i data-feather="camera"></i>问题件核对</button>{% endif %}
@@ -14,7 +14,7 @@
 {% endblock %}
 
 {% block content %}
-<section class="harness-page" data-harness-page aria-label="AI 助手对话">
+<section class="harness-page{% if can_view_reports %} harness-with-review{% endif %}" data-harness-page aria-label="AI 助手对话">
   <p class="sr-only" data-harness-state aria-live="polite"><span data-harness-state-label>正在连接</span></p>
 
   <div class="harness-thread" data-harness-thread aria-live="polite" aria-label="AI 助手会话">
@@ -61,6 +61,6 @@
 {% endblock %}
 
 {% block scripts %}
-{% if can_view_reports %}<script src="/static/problem_review.js?v=20261231-2"></script>{% endif %}
+{% if can_view_reports %}<script src="/static/problem_review.js?v=20261231-4"></script>{% endif %}
 <script src="/static/harness.js?v=page-images-20261116"></script>
 {% endblock %}

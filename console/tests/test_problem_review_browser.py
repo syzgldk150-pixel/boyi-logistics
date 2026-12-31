@@ -58,6 +58,35 @@ def console(browser):
         assert not errors
 
 
+@pytest.mark.parametrize("width,height", [(320, 640), (320, 568), (667, 375), (720, 406)])
+def test_short_screen_welcome_and_photo_prompt_do_not_overlap(console, width, height):
+    page, issued = console
+    page.set_viewport_size({"width": width, "height": height})
+    page.evaluate("document.fonts.ready")
+    page.wait_for_selector(".harness-tool-prompt")
+    assert page.locator(".harness-tool-prompt").evaluate_all(
+        "nodes => nodes.every(el => el.offsetHeight >= 44 && el.offsetWidth >= 44)")
+    page.eval_on_selector("[data-harness-feedback]", """el => {
+        el.textContent = "智能服务未返回有效会话。";
+        el.classList.add("is-error");
+        el.hidden = false;
+    }""")
+    assert page.evaluate("""() => {
+        const box = s => document.querySelector(s).getBoundingClientRect();
+        return box(".harness-welcome > p").bottom <= box(".harness-composer-wrap").top
+            && box(".harness-feedback").bottom <= box(".harness-form").top
+            && document.documentElement.scrollWidth <= innerWidth;
+    }""")
+    page.locator("[data-harness-message]").click()
+    page.fill("[data-harness-message]", MSG)
+    page.locator("[data-review-open]").click()
+    assert page.locator(".problem-check").is_visible()
+    assert not page.locator("[data-prv=files]").is_visible()
+    page.keyboard.press("Escape")
+    assert page.evaluate("document.activeElement.matches('[data-review-open]')")
+    assert set(issued) <= {"/harness/sessions"}
+
+
 def test_chat_pictures_are_bound_to_explicit_account_only(console):
     page, issued = console
     page.set_input_files("[data-review-file]", picture("现场.png"))
@@ -69,6 +98,7 @@ def test_chat_pictures_are_bound_to_explicit_account_only(console):
     assert page.input_value(".problem-check [name=content]") == "外箱破损，见照片"
     page.click("[data-prv=check]")
     assert "未上传或登记" in page.inner_text(".pc-summary")
+    assert page.locator("[data-prv=files]").get_attribute("aria-label") == "选择问题件现场图片"
     page.set_input_files("[data-prv=files]", picture("another.png"))
     page.locator(".pc-summary").filter(has_text="重复").wait_for()
     assert page.locator(".pc-pictures li").count() == 1
@@ -103,6 +133,38 @@ def test_parse_no_default_site_and_no_model_request(console, text, account):
     assert set(issued) <= {"/harness/sessions"}
 
 
+@pytest.mark.parametrize("account", problem.account_options(), ids=lambda row: row["account_id"])
+def test_review_offers_a_separate_read_question_only_for_the_current_ticket(console, account):
+    page, issued = console
+    number = {"ronghui": "R12345678901", "yunda": "123456789", "best": "82000000001"}[account["platform"]]
+    page.click("[data-review-open]")
+    page.select_option("[name=account]", account["account_id"])
+    page.fill("[name=waybill]", number)
+    page.fill("[name=content]", "只在本机核对的说明")
+    page.set_input_files("[data-prv=files]", picture("合成测试.png"))
+    page.wait_for_selector(".pc-pictures img")
+    lookup = page.locator("[data-prv=lookup]")
+    assert not lookup.count()
+    page.click("[data-prv=check]")
+    label = account["label"].replace(" · ", "")
+    assert lookup.inner_text() == f"查近7天{label}单号{number}有没有登记过问题件"
+    page.click(".pc-pictures button")
+    assert not lookup.count()
+    page.click("[data-prv=check]")
+    assert lookup.is_visible()
+    page.fill("[name=content]", "更正说明")
+    assert not lookup.count()
+    page.click("[data-prv=check]")
+    page.fill("[name=waybill]", number[:-1])
+    assert not lookup.count()
+    page.fill("[name=waybill]", number)
+    page.click("[data-prv=check]")
+    page.select_option("[name=account]", "")
+    assert not lookup.count()
+    page.keyboard.press("Escape")
+    assert not lookup.count() and set(issued) <= {"/harness/sessions"}
+
+
 @pytest.mark.parametrize("width", [390, 1200])
 def test_local_page_in_a_real_browser_does_not_send_user_data(browser, width, monkeypatch):
     monkeypatch.setattr(problem, "TTL_SECONDS", 3)
@@ -121,6 +183,7 @@ def test_local_page_in_a_real_browser_does_not_send_user_data(browser, width, mo
         page.wait_for_selector(".pc-pictures img")
         page.click("[data-prv=check]")
         assert "原图" in page.inner_text(".pc-summary")
+        assert page.inner_text("[data-prv=lookup]") == "查近7天融辉邵阳大祥站单号R12345678901有没有登记过问题件"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if width == 390:
             page.click("[data-prv=close]")

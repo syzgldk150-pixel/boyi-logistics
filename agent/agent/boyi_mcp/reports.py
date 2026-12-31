@@ -29,7 +29,8 @@ def restrict_schema(schema, platforms):
         directions = "，".join(f"{LABELS[p]}用“{received}”和“{reported}”"
                               for p, (received, reported) in PROBLEM_REPORTS.items() if p in platforms)
         schema["properties"]["report"]["description"] += (
-            f"查询收到和登记的问题件时，按此顺序选报表，{directions}。如方向不明确请先询问。仅查既有记录。")
+            f"查询收到和登记的问题件时，按此顺序选报表，{directions}。如方向不明确请先询问。仅查既有记录。"
+            "查某票是否登记过时用登记方向，传完整 waybill_no 和明确起止日期。无数据仅限所查账号和时段，不能据此重复提交。")
         if "yunda" in platforms:
             schema["properties"]["report"]["description"] += (
                 "韵达“问题件查询”含收发两方向。“问题件发布”只查发布页记录。仅本人明确点名时使用这两表。")
