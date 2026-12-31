@@ -62,6 +62,23 @@ def test_whole_bill_checks_keep_distinct_scopes_and_reject_partial_evidence(monk
             audit._bill_checks([{**item, **bad}])
 
 
+def test_followup_guidance_requires_one_unmatched_menu_and_no_duplicate_claims(monkeypatch):
+    evidence = sample(monkeypatch)
+    evidence["menus"][0]["menus"] = [["日常", "记录"], ["订单", "满帮专线订单管理"], ["账户", "安全日志"]]
+    condition = dict(platform="best", account="example", path="订单/满帮专线订单管理", reason="unbound")
+    evidence["conditions"] = [condition]
+    html, rows = audit.render(evidence)
+    assert "原站未绑定" in html and "账户关系由本人" in html and "人员与安全管理" in html
+    assert [row[4] for row in rows] == ["有记录", "原站未绑定", "人员与安全管理"]
+    for claims in ([condition, condition], [{**condition, "path": "日常/记录"}],
+                   [{**condition, "path": "订单/不存在"}], [{**condition, "reason": "assumed"}]):
+        with pytest.raises(ValueError):
+            audit.assemble({**evidence, "conditions": claims})
+    evidence["menus"][0]["menus"].append(["订单", "满帮专线订单管理"])
+    with pytest.raises(ValueError):
+        audit.assemble(evidence)
+
+
 def test_newer_failure_is_visible_without_prior_counts(monkeypatch):
     evidence = sample(monkeypatch)
     latest = {**evidence["reads"][0], "failed": True, "time": "2026-12-30T18:00:00+00:00"}
@@ -159,6 +176,16 @@ def test_last_page_proof_is_not_a_full_export(monkeypatch):
         assert audit.assemble(evidence)[1][0][10] == "已核对"
     evidence["tails"] = [{**base, "ok": False}]
     assert audit.assemble(evidence)[1][0][10] == "末页未通过"
+
+
+def test_separate_period_export_never_credits_an_unstable_or_partial_read():
+    item = {"account": "yunda_default", "platform": "yunda", "name": "签收扫描表", "date": "2026-12-24",
+            "date_to": "2026-12-30", "time": "2026-12-31T03:03:00+08:00", "pages": 3, "total": 49,
+            "exported": 49, "fingerprint": True, "stable": True}
+    assert "跨日完整导出复核" in audit._range_exports({"ranges": [item]})
+    for fault in ({"date_to": "2026-12-31"}, {"stable": False}, {"exported": 48}, {"pages": 4}, {"fingerprint": 1}):
+        with pytest.raises(ValueError):
+            audit._range_exports({"ranges": [{**item, **fault}]})
 
 
 def test_station_comparison_requires_newer_same_day_scoped_read():

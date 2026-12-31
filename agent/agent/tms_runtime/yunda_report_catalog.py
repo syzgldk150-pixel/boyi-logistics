@@ -119,6 +119,23 @@ FORMS = (
         constants=(("site_type", "2"), ("site_sjgs", "1")),
     ),
     dict(
+        name="批量试算（试算记录）", menu="基础数据/批量试算", host="kyinms.yunda56.com",
+        path="/ky_inms/public/index.php/business/waybill/batch_trial/index.html",
+        route="/ky_inms/public/index.php/business/waybill/batch_trial/list.html",
+        basis="历史试算导入日期（本站）", max_days=1, size=50,
+        columns=(
+            ("Create_Time", "导入时间"), ("Create_Site", "导入网点"),
+            ("Buyer_Destination_Dot_Name", "目的网点"), ("Send_Msg", "是否派送"),
+            ("Special_Area", "特殊区域"), ("Item_Total_Number", "总件数"), ("Gross_Weight", "实际重量（kg)"),
+            ("Tfr_Weight", "结算重量"), ("Created_Dot_Name", "寄件网点"), ("Service_Type", "服务方式"),
+            ("Shipping_Methods", "送货方式"), ("Sender_Distribution_Name", "首发分拨"),
+            ("Goods_Type", "货物类型"), ("Payment_Type", "支付类型"), ("Freight", "到付金额"),
+            ("Insured_Amount", "物品申明价值"), ("Delivers_Return", "回单类型"), ("In_Goods_Type", "物品品类"),
+        ),
+        constants=(("sex", "0"), ("start_time", "00:00:00"), ("end_time", "23:59:59")),
+        start=(("start_date", ""),), end=(("end_date", ""),),
+    ),
+    dict(
         name="到付代收", menu="基础数据/到付代收", host="kyinms.yunda56.com",
         path="/ky_inms/public/index.php/system/paymentcollect/index.html",
         route="/ky_inms/public/index.php/system/paymentcollect/getList.html",
@@ -137,6 +154,7 @@ FORMS = (
             ("provinceid", "所属省份"),
         ),
         constants=(("pod_status", "all"), ("cod_status", "all"), ("is_auto_update", "all")),
+        bind=(("bm", "websiteCode"),),
     ),
     dict(
         name="问题件查询", menu="客服系统/问题件查询", host="kyproblem.yunda56.com",

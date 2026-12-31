@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from agent.tms_runtime import reports_yunda_finance as finance, yunda_number_filter as number_filter
 from agent.tms_runtime import yunda_service_reports as service, yunda_signed_scans as sign_scans, yunda_workflow as workflow
-from agent.tms_runtime import tracking_reports as tracking
+from agent.tms_runtime import tracking_reports as tracking, yunda_site_quotes as quotes
 from agent.tms_runtime.report_table import SNAPSHOT_REPORTS, SNAPSHOT_SIZE, Report, require, snapshot_table, table, unique
 from agent.tms_runtime.scripts.yunda_original_data import require_yunda_result
 from agent.tms_runtime.scripts.yunda_send_waybills import _complete_page_shape
@@ -39,6 +39,7 @@ _CALLBACKS = {
     service.MESSAGES: (),
     service.COD: (),
     workflow.HOST: (),
+    quotes.HOST: (quotes.CALLBACK, quotes.LANDING),
     finance.HOST: ("/export/login", finance.PUBLIC),
 }
 
@@ -76,8 +77,9 @@ class Form(Report):
                 for key, suffix in fields:
                     form[key] = day + suffix
         page = query["page"]
-        if self.name == "网点查询":
+        if self.name in ("到付代收", "网点查询"):
             require(page == 1, code="PAGE_OUT_OF_BOUNDS")
+        if self.name == "网点查询":
             return form
         if self.name == "对赌返利报表":
             form = {"search_condition": json.dumps(form, ensure_ascii=False, separators=(",", ":"))}
@@ -98,7 +100,7 @@ class Form(Report):
 
 _FORMS = tuple(Form(**item) for item in FORMS)
 _SIGNS = sign_scans.variants(unique(item for item in _FORMS if item.name == sign_scans.BASE))
-REPORTS = (*_FORMS, *_SIGNS, *finance.REPORTS, *service.REPORTS, workflow.COUNTS, tracking.YUNDA)
+REPORTS = (*_FORMS, *_SIGNS, *finance.REPORTS, *service.REPORTS, quotes.LIST, workflow.COUNTS, tracking.YUNDA)
 
 
 def _nodes(children, parents=()):
@@ -115,6 +117,8 @@ def _nodes(children, parents=()):
 
 
 def _match(spec, url):
+    if spec == quotes.LIST:
+        return url == quotes.ENTRY
     if spec == workflow.COUNTS:
         return workflow.matches(url)
     if isinstance(spec, finance.Finance):
@@ -132,6 +136,7 @@ def _load_page(session, budget, spec, entry):
     require(_match(spec, entry), code="REPORT_NOT_ALLOWED")
     target = _NOTICE + "index.html" if spec.name == "查看留言" else entry
     reset = False
+    quotes_callback = False
     for _ in range(9):
         u = urlsplit(target)
         # The finance SPA selects its tab in a browser-only fragment. It never belongs on the
@@ -147,7 +152,14 @@ def _load_page(session, budget, spec, entry):
         response = session.get(target, allow_redirects=False, timeout=budget.remaining(),
                                headers={"Referer": YUNDA_BASE_ORIGIN + "/"})
         if response.is_redirect:
+            quotes_callback = (spec == quotes.LIST and u.netloc == quotes.HOST and u.path == quotes.CALLBACK)
             target = urljoin(target, response.headers["Location"])
+            continue
+        # This SSO callback sometimes lands on a missing index. Only reopen the exact
+        # original menu, once. A 404 on the report itself is never an empty result.
+        if (quotes_callback and response.status_code == 404 and target == quotes.ORIGIN + quotes.LANDING
+                and not reset):
+            reset, target = True, entry
             continue
         require(response.status_code == 200 and u.netloc == spec.host, code="AUTH_REQUIRED")
         if u.path == (finance.PUBLIC if isinstance(spec, finance.Finance) else spec.path):
@@ -229,6 +241,13 @@ def _report_page(spec, response, scope):
                 and answer.get("message") == "当前查询条件下没有商家信息！"
                 and not ({"data", "total", "rows", "error"} & answer.keys()), code="PLATFORM_REJECTED")
         return [], 0
+    if spec.name == "到付代收":
+        # This lookup otherwise includes payment settings and balances of unrelated sites.
+        rows, total = _decode(response)
+        require(type(total) is int and total in (0, 1) and len(rows) == total and all(
+            isinstance(row, dict) and str(row.get("bm")) == scope["websiteCode"] and row.get("mc") == scope["orgName"]
+            for row in rows), code="ACCOUNT_PLATFORM_MISMATCH")
+        return rows, total
     if spec.name == "网点查询":
         require(response.status_code == 200 and not response.is_redirect, code="PLATFORM_REJECTED")
         site = json.loads(response.content.decode("utf-8-sig"), parse_float=str)
@@ -252,6 +271,18 @@ def _decode(response):
     if "code" in body:
         require(str(body["code"]) in {"0", "200"}, code="PLATFORM_REJECTED")
     return _complete_page_shape(body)
+
+
+def _trial_history(rows, query, site):
+    # Only previously imported rows in the current site's history tab, never a new quote.
+    require(query["date_from"] == query["date_to"], code="REPORT_NOT_ALLOWED")
+    for row in rows:
+        require(row.get("Create_Site") in (site["websiteCode"], site["orgName"], site["orgAndCode"])
+                and ("Create_Site_Code" not in row or str(row["Create_Site_Code"]) == site["websiteCode"]),
+                code="ACCOUNT_PLATFORM_MISMATCH")
+        stamp = row.get("Create_Time")
+        require(isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d\d-\d\d (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d", stamp)
+                and stamp[:10] == query["date_from"])
 
 
 def _problem_sites(row):
@@ -424,6 +455,8 @@ class Reader:
             return result
         if spec == workflow.COUNTS:
             return workflow.read(self, page, query)
+        if spec == quotes.LIST:
+            return quotes.read(self, page, query)
         if isinstance(spec, service.ServiceReport):
             result = service.read(self.session, self.budget, page, spec, query)
             require(self.identity() == self.scope, code="AUTH_REQUIRED")
@@ -469,6 +502,8 @@ class Reader:
             require(all(str(row.get("brch_cd")) == self.scope["websiteCode"]
                         and query["date_from"] <= str(row.get("end_date"))[:10] <= query["date_to"] for row in rows),
                     code="ACCOUNT_PLATFORM_MISMATCH")
+        if spec.name == "批量试算（试算记录）":
+            _trial_history(rows, query, self.scope)
         if spec.name == "是否签收统计":
             require(all(str(r.get("Scan_Site")) in {self.scope["orgName"], self.scope["websiteCode"],
                                                    self.scope["orgAndCode"]} for r in rows),

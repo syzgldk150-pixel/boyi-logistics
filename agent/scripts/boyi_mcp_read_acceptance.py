@@ -62,7 +62,48 @@ def _latest(rows, *, listings=False):
     return result
 
 
+_CONDITIONS = {
+    "denied": ("原站未授权", "由对应平台管理员核对当前账号的菜单和查询权限，授权后复测同一账号。"),
+    "not_found": ("原站页面 404", "核对原站目标页是否恢复，登录默认页与实际菜单要分别检查。"),
+    "error": ("原站查询 500", "由平台核查原站查询服务，恢复后按同一机构的实际条件复查。"),
+    "unbound": ("原站未绑定", "百世提示当前账号未绑定满帮。账户关系由本人在原站处理。"),
+    "claim": ("有接单风险，已拦截", "打开处理页可能产生接单。查记录请使用独立的投诉查询。"),
+    "view_failed": ("受控浏览器未加载", "受控环境内原页未加载到可核验的表格，尚未确认原站是否故障。"),
+    "map_session": ("地图登录未核验", "需另验原站地图登录和可见范围，禁止转送客户地址。"),
+    "input_batch": ("缺少原站地址批次", "原页按既有地址批次读结果。未上传地址，未发起新的批量匹配。"),
+    "waybill_input": ("登记页需指定单号", "需指定可核验的真实单号，先确认独立查询不会新增延期登记。"),
+}
+_PERSONAL = frozenset("用户权限 安全日志 满帮账号管理 用户审核 用户管理（网点） 角色管理（网点） 面单脱敏信息查询".split())
+
+
+def _unresolved(notes):
+    by_status = defaultdict(list)
+    for platform, account, path, _, status, *_ in notes:
+        by_status[status].append((platform, account, path.rsplit("/", 1)[-1]))
+    steps = [
+        *_CONDITIONS.values(),
+        ("人员与安全管理", "账号、角色、日志和个人信息需单独核定可读字段，未启用访问。"),
+        ("待核实查询", "需核对真实输入条件、账号权限和原站结果，尚未计为接入。"),
+    ]
+    targets = []
+    for label, explanation in steps:
+        if label not in by_status:
+            continue
+        by_site = defaultdict(list)
+        for platform, account, name in by_status[label]:
+            by_site[platform, name].append(account)
+        for (platform, name), sites in by_site.items():
+            targets.append([platform, "、".join(sites), name, label, explanation])
+    if not targets:
+        return ""
+    return ('<section class="pending"><h2>上线前还需核对</h2><p>以下项目未计入已接报表。'
+            '同一菜单可涉及多个账号，详细范围见下方逐项明细。未请求原站改权或修改账号关系。</p>'
+            + _table(("平台", "账号", "原站菜单", "当前状态", "复核方式"), targets) + "</section>")
+
+
 def _outside(name):
+    if name in _PERSONAL:
+        return "", "人员与安全管理"
     if name in _CHANNELS:
         return "快件跟踪", "专项另验"
     if name in _MONEY:
@@ -144,14 +185,38 @@ def _tail_check(row, proof):
     return f"已核对，末页第{proof['pages']}页共{proof['tail_size']}行"
 
 
+def _range_exports(evidence):
+    # Multi-day exports are a separate control, never proof for a different day's rows.
+    records = []
+    for item in evidence.get("ranges", []):
+        account = _account(item)
+        platform, label = ACCOUNTS_BY_ID[account]
+        spec, = (s for s in _adapter(platform).REPORTS if s.name == item["name"])
+        first, last = (datetime.strptime(item[k], "%Y-%m-%d").date() for k in ("date", "date_to"))
+        total = item.get("total")
+        _check(platform == "yunda" and spec.name == "签收扫描表"
+               and 0 < (last - first).days < spec.max_days and last <= _stamp(item).date()
+               and all(_number(item.get(k)) for k in ("pages", "total", "exported"))
+               and 20 < total == item["exported"] and item["pages"] == (total + 19) // 20
+               and item.get("fingerprint") is True and item.get("stable") is True)
+        records.append([LABELS[platform], label, spec.name, f"{first} 至 {last}", total, item["pages"],
+                        _stamp(item).strftime("%m-%d %H:%M:%S")])
+    if not records:
+        return ""
+    return ("<h2>跨日完整导出复核</h2><p>逐页检查表头、记录条数、可见内容校验值和首页稳定性，"
+            "只在内存核对 CSV。与单日结果有重叠，不重复计入主表。</p>"
+            + _table(("平台", "账号", "报表", "日期", "行数", "页数", "检查时间（北京）"), records))
+
+
 def _station_rechecks(evidence):
     """Make the corrections to earlier unrestricted form defaults explicit."""
     pages = {
         ("ronghui", "回单查询"): "本站寄出或派送，按原记录去重",
         ("ronghui", "打印日志查询"): "本站创建",
         ("yunda", "签收扫描表"): "本站扫描，含正常和异常",
+        ("yunda", "到付代收"): "按登录网点编码和名称核对",
     }
-    current = _latest(evidence["reads"])
+    current = {(_account(r), r["name"], r.get("date")): r for r in sorted(evidence["reads"], key=_stamp)}
     records = []
     for old in evidence["reads"]:
         if not old.get("superseded_scope"):
@@ -159,8 +224,8 @@ def _station_rechecks(evidence):
         account, name = _account(old), old["name"]
         platform, title = ACCOUNTS_BY_ID[account]
         _check((platform, name) in pages and old.get("superseded_scope") is True and _number(old["total"]))
-        latest = current[account, name]
-        _check(_stamp(latest) > _stamp(old) and latest.get("date") == old["date"] and old["date"]
+        latest = current[account, name, old.get("date")]
+        _check(_stamp(latest) > _stamp(old) and bool(old.get("date")) == (name != "到付代收")
                and latest.get("station_checked") is True)
         spec, = (s for s in _adapter(platform).REPORTS if s.name == name)
         status, day, when, total, *_ = _result(spec, latest, None, None)
@@ -178,9 +243,11 @@ def assemble(evidence, *, catalogs=None):
     listings = _latest(evidence["lists"], listings=True)
     readings, exports, exact = (_latest(evidence[k]) for k in ("reads", "exports", "exact"))
     tails = _latest(evidence.get("tails", []))
-    remarks = {"denied": "原站未授权", "not_found": "原站页面 404", "error": "原站查询 500",
-               "claim": "有接单风险，已拦截"}
-    flags = {(_account(r), r["path"]): remarks[r["reason"]] for r in evidence.get("conditions", [])}
+    flags = {}
+    for item in evidence.get("conditions", []):
+        key = _account(item), item["path"]
+        _check(item["reason"] in _CONDITIONS and key not in flags)
+        flags[key] = _CONDITIONS[item["reason"]][0]
     menus = evidence["menus"]
     _check(len(menus) == len(listings) == len(ACCOUNTS_BY_ID)
            and {_account(r) for r in menus} == set(listings) == set(ACCOUNTS_BY_ID))
@@ -226,7 +293,9 @@ def assemble(evidence, *, catalogs=None):
                 if (platform == "yunda" and path == "客服系统/快件跟踪" and "快件跟踪" in allowed
                         and paths.count(path) == 2 and source.get("relay_index") == copies[path]):
                     status = "结算页跳转，未另计查询"
-                status = flags.get((account, path), status)
+                if (account, path) in flags:
+                    _check(paths.count(path) == 1)
+                    status = flags.pop((account, path))
                 notes.append(prefix + [title, feature, status] + [""] * 8)
             for spec in by_path.get(entry, ()):
                 key = account, spec.name
@@ -237,7 +306,7 @@ def assemble(evidence, *, catalogs=None):
         counts = Counter(row[4] for row in result[start:])
         accounts.append(prefix + [len(paths), len(by_path), len(allowed), counts["有记录"], counts["无数据"],
                                   counts["查询失败"] + counts["缺少实测"], counts["仅核对计数"], len(paths) - len(by_path)])
-    _check(sum(row[2] - row[3] for row in accounts) == len(notes)
+    _check(not flags and sum(row[2] - row[3] for row in accounts) == len(notes)
            and sum(row[4] for row in accounts) == len(result))
     return accounts, result, notes
 
@@ -355,6 +424,8 @@ label{display:flex;flex-direction:column;gap:4px;font-size:13px}label:first-chil
 select,input,button{color:inherit;background:white;border:1px solid #a8b6c6;padding:8px 12px;border-radius:6px;
 font:inherit;font-size:15px;max-width:100%;min-height:41px}button{align-self:end;cursor:pointer}
 .warn{color:#87420b;background:#fff4dc;border-left:4px solid #db920f;padding:9px 14px;margin-top:15px}
+.pending td:last-child{min-width:18em;max-width:40em;white-space:normal}
+.pending td:nth-child(2){white-space:normal;min-width:6em}
 #matrix tr.issue td:nth-child(5){color:#9b320f;font-weight:650}footer{margin-top:22px}
 @media print{.scroll{max-height:none;overflow:visible}form{display:none}td,th{white-space:normal;font-size:9px;padding:3px}}
 """
@@ -368,7 +439,7 @@ for (const el of choices) {
   for (const value of values) el.add(new Option(value, value));
 }
 const indexed = rows.map(r => {
-  if (/失败|未授权|缺少|待核实|404|500/.test(r.cells[4].textContent)) r.className = 'issue';
+  if (/失败|未授权|未绑定|未核验|未加载|缺少|待核实|需指定|风险|404|500/.test(r.cells[4].textContent)) r.className = 'issue';
   return [r, r.textContent.toLowerCase()];
 });
 function refresh() {
@@ -492,7 +563,7 @@ def render(evidence):
     page_count = sum(row[2] for row in accounts)
     count = sum(row[3] for row in accounts)
     failures = sum(row[7] for row in accounts)
-    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails")
+    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails", "ranges")
                 for r in evidence.get(k, [])).strftime("%Y-%m-%d %H:%M:%S")
     metrics = (("账号与报表组合", len(checked)), ("有记录", headers["有记录"]), ("无数据", headers["无数据"]),
                ("失败或缺测", failures), ("仅核对计数", headers["仅核对计数"]), ("多页整表核对", cycles["整表核对"]))
@@ -513,11 +584,13 @@ def render(evidence):
 <h2>按业务账号查看</h2>
 <p>共 {page_count} 条原站菜单记录，其中 {count} 条接入报表查询，{len(notes)} 条另列。同一菜单可有多个页签或扫描类型，所以菜单数与报表数不同。</p>
 {_table(_ACCOUNTS, accounts)}
+{_unresolved(notes)}
 {_bill_checks(evidence.get("finance_full", []))}
 <h2>预付款账单专项</h2>
 <p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
 {detail}
 {_station_rechecks(evidence)}
+{_range_exports(evidence)}
 {_tracking_checks(evidence)}
 {_date_comparison(evidence)}
 {_rechecks(evidence)}

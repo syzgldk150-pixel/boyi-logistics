@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -87,6 +88,42 @@ def test_signed_scan_bisection_verifies_every_row_before_paging(monkeypatch):
                 lambda f: ([source[0], source[0]], 2)):
         with pytest.raises(DirectBusinessError):
             signed(spec, bad)
+
+
+def test_current_payment_settings_do_not_include_other_sites():
+    spec = _form(yd, "到付代收")
+    assert spec.payload({"page": 1}, SCOPE)["bm"] == SCOPE["websiteCode"]
+    with pytest.raises(DirectBusinessError):
+        spec.payload({"page": 2}, SCOPE)
+    row = {"bm": SCOPE["websiteCode"], "mc": SCOPE["orgName"], "Balance": 0}
+
+    def payments(rows):
+        data = {"total": len(rows), "rows": rows}
+        response = SimpleNamespace(content=json.dumps(data).encode(), status_code=200, is_redirect=False)
+        return yd._report_page(spec, response, SCOPE)
+
+    assert payments([row]) == ([row], 1)
+    assert payments([]) == ([], 0)
+    for bad in ([row, row], [{**row, "mc": "另一个网点"}], [{**row, "bm": 1}], [{}]):
+        with pytest.raises(DirectBusinessError):
+            payments(bad)
+
+
+def test_trial_history_only_reads_past_imports_of_current_branch():
+    spec = _form(yd, "批量试算（试算记录）")
+    assert spec.method == "POST" and spec.route.endswith("/batch_trial/list.html")
+    assert spec.payload(QUERY, SCOPE) == {
+        "start_date": DAY, "start_time": "00:00:00", "end_date": DAY, "end_time": "23:59:59",
+        "sex": "0", "page": 1, "rows": 50}
+    assert not {"Trial_Description", "Create_Man", "Recipient", "Phone"} & dict(spec.columns).keys()
+    with pytest.raises(ValueError):
+        spec.prepare({**QUERY, "date_from": "2026-12-29"})
+    row = {"Create_Site": SCOPE["orgName"], "Create_Time": DAY + " 10:29:55"}
+    yd._trial_history([row], QUERY, SCOPE)
+    for bad in ({"Create_Site": "异地"}, {"Create_Site_Code": "9"}, {"Create_Time": "2026-12-31 03:20:00"},
+                {"Create_Time": DAY + " 27:00:00"}, {"Create_Time": None}):
+        with pytest.raises(DirectBusinessError):
+            yd._trial_history([{**row, **bad}], QUERY, SCOPE)
 
 
 def documents(monkeypatch, spec, parts, **extra):
