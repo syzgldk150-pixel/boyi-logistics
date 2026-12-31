@@ -4,17 +4,19 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 import csv
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 import json
 import os
 from pathlib import Path
 import re
 
+from agent.boyi_mcp.reports import PROBLEM_REPORTS
 from agent.tms_runtime.best_site_views import COUNT_VIEWS, DELAY
 from agent.tms_runtime.platform_reports import _adapter
+from shared.finance.platform_bills import PLATFORM_BILL_ACCOUNTS
 from shared.platform_reports import (
-    ACCOUNTS, BEST_BOARD_DAYS, BEST_ROUTE_NAME, DESTINATION, LABELS, SCOPE_NOTES, ZONE, board_period,
+    ACCOUNTS, BEST_BOARD_DAYS, BEST_ROUTE_NAME, DESTINATION, LABELS, PAGE_SIZE, SCOPE_NOTES, ZONE, board_period,
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "outputs" / "boyi_mcp" / "acceptance"
@@ -405,6 +407,49 @@ def assemble(evidence, *, catalogs=None):
     return accounts, result, notes
 
 
+def _command_checks(trial):
+    """Show diagnostic reads separately. Neither a parsed command nor a preview grants production access."""
+    if not trial:
+        return ""
+    client, bill, problems = (trial[k] for k in ("workstation", "bills", "issues"))
+    _check(client["mode"] == "local_only" and client["reason"] == "PRIVATE_READS_NOT_CONFIGURED"
+           and all(_number(client[k]) for k in ("tools", "drafts", "refused")) and client["tools"] > 0
+           and client["drafts"] == client["refused"] == len(ACCOUNTS_BY_ID))
+    _check(all(_number(bill[k]) for k in ("units", "totals", "no_data", "failed", "branches"))
+           and bill["units"] == sum(map(len, PLATFORM_BILL_ACCOUNTS.values())) + bill["branches"]
+           and bill["units"] == bill["totals"] + bill["no_data"] + bill["failed"]
+           and bill["complete"] is (bill["failed"] == 0) and bill["date"] == str(_stamp(bill).date()))
+    summary = [
+        ("Codex 连接检查", "本机", f"仅 {client['tools']} 个本机工具，未配置私网读取", _stamp(client).strftime("%m-%d %H:%M:%S")),
+        ("问题件草稿", "本机模拟", f"{client['drafts']} 个账号完成预览，{client['refused']} 次账号错配均被拒绝",
+         _stamp(client).strftime("%m-%d %H:%M:%S")),
+        ("查询今天的预付款账单", bill["date"],
+         f"{bill['units']} 个范围，{bill['totals']} 个有汇总，{bill['no_data']} 个无数据，{bill['failed']} 个失败",
+         _stamp(bill).strftime("%m-%d %H:%M:%S")),
+    ]
+    scopes = set()
+    for row in problems:
+        account = _account(row)
+        platform, label = ACCOUNTS_BY_ID[account]
+        when = _stamp(row)
+        total = row["total"]
+        _check(account not in scopes and row["parsed"] is True and row["name"] in PROBLEM_REPORTS[platform]
+               and row["date"] == str(when.date() - timedelta(days=1)) and _number(total)
+               and _number(row["rows"]) and row["rows"] == min(total, PAGE_SIZE)
+               and row["status"] == ("read" if total else "no_data"))
+        scopes.add(account)
+        direction = "收到" if row["name"] == PROBLEM_REPORTS[platform][0] else "登记"
+        summary.append((f"{label if label.startswith(LABELS[platform]) else LABELS[platform] + label} · 昨天{direction}的问题件",
+                        row["date"], row["name"] + (f" · 共 {total} 条" if total else " · 无数据"),
+                        when.strftime("%m-%d %H:%M:%S")))
+    _check(scopes == ACCOUNTS_BY_ID.keys())
+    return ('<section id="commands"><h2>用中文指令核对</h2>'
+            '<p>Codex 连接与草稿在 Windows 本机验证。账单和问题件查询在服务器隔离环境使用真实账号，'
+            '逐步核对中文解析、原站读取和后台答复。未通过生产入口调用。各账号和分部单列，不能合并计数。</p>'
+            + _table(("检查项", "范围或业务日期", "实测结果", "验证时间（北京）"), summary)
+            + '</section>')
+
+
 def _finance(items):
     records = {}
     for item in items:
@@ -517,6 +562,9 @@ td,th{padding:9px 12px;border-bottom:1px solid #e6ebef;white-space:nowrap;font-v
 summary{cursor:pointer;font-weight:600;color:#00555a;padding:6px 0}
 th{background:#213953;color:white;position:sticky;top:0;font-size:13px}td{font-size:14px}
 tr:hover td{background:#e7f5f4}tr:last-child td{border-bottom:0}strong{color:#006359}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+nav a{color:#00555a;border:1px solid #b7cecd;background:#fff;border-radius:6px;padding:6px 12px;text-underline-offset:3px}
+nav a:hover,nav a:focus-visible{background:#e3f3ef}#commands td:nth-child(3){white-space:normal;min-width:16em}
 .metrics,form{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
 .metrics>div{background:#fff;border:1px solid #d9e2e8;border-radius:8px;padding:12px 18px;flex:1;min-width:145px}
 b{display:block;font-size:26px;font-weight:640;color:#064f55}
@@ -528,7 +576,7 @@ font:inherit;font-size:15px;max-width:100%;min-height:41px}button{align-self:end
 .pending td:nth-child(2){white-space:normal;min-width:6em}
 #matrix tr.issue td:nth-child(5){color:#9b320f;font-weight:650}footer{margin-top:22px}
 @media(max-width:600px){label,select,input,button{width:100%}select,input{min-width:0}}
-@media print{.scroll{max-height:none;overflow:visible}form{display:none}td,th{white-space:normal;font-size:9px;padding:3px}}
+@media print{.scroll{max-height:none;overflow:visible}nav,form{display:none}td,th{white-space:normal;font-size:9px;padding:3px}}
 """
 _SCRIPT = """
 const rows = Array.from(document.querySelectorAll('#matrix tbody tr'));
@@ -678,10 +726,15 @@ def render(evidence):
     page_count = sum(row[2] for row in accounts)
     count = sum(row[3] for row in accounts)
     failures = sum(row[7] for row in accounts)
-    stamp = max(_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails", "ranges", "sampling")
-                for r in evidence.get(k, [])).strftime("%Y-%m-%d %H:%M:%S")
+    trial = evidence.get("trial")
+    commands = _command_checks(trial)
+    times = [_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails", "ranges", "sampling")
+             for r in evidence.get(k, [])]
+    if trial:
+        times.extend(_stamp(r) for r in (trial["workstation"], trial["bills"], *trial["issues"]))
+    stamp = max(times).strftime("%Y-%m-%d %H:%M:%S")
     metrics = (("账号与报表组合", len(checked)), ("有记录", headers["有记录"]), ("无数据", headers["无数据"]),
-               ("失败或缺测", failures), ("仅核对计数", headers["仅核对计数"]), ("多页整表核对", cycles["整表核对"]))
+               ("已接报表失败或缺测", failures), ("仅核对计数", headers["仅核对计数"]), ("多页整表核对", cycles["整表核对"]))
     cards = "".join(f"<div>{label}<b>{n:,}</b></div>" for label, n in metrics)
     filters = "".join(f'<label>{HEADINGS[i]}<select data-i="{i}"><option value="">全部</option></select></label>'
                       for i in (0, 1, 4, 11, 12))
@@ -695,12 +748,15 @@ def render(evidence):
 <body><main><small>博益物流 / 私网 MCP　·　证据截至 {stamp} 北京时间</small>
 <h1>三平台原站只读核对</h1>
 <p class="warn">候选版本实测。未开放生产私网入口，未提交业务写入。仅凭列表通过，不能验收原站详情、完整导出或上线。</p>
+<nav aria-label="验收目录"><a href="#accounts">账号覆盖</a><a href="#pending">待核对项</a>
+<a href="#bills">逐笔账单</a><a href="#filters">筛选明细</a></nav>
+{commands}
+<h2 id="accounts">按业务账号查看</h2>
 <div class="metrics">{cards}</div>
-<h2>按业务账号查看</h2>
 <p>共 {page_count} 条原站菜单记录，其中 {count} 条接入报表查询，{len(notes)} 条另列。同一菜单可有多个页签或扫描类型，所以菜单数与报表数不同。</p>
 {_table(_ACCOUNTS, accounts)}
-{_unresolved(notes)}
-{_bill_checks(evidence.get("finance_full", []))}
+<div id="pending">{_unresolved(notes)}</div>
+<div id="bills">{_bill_checks(evidence.get("finance_full", []))}</div>
 <h2>预付款账单专项</h2>
 <p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
 {detail}
@@ -711,7 +767,7 @@ def render(evidence):
 {_sample_checks(evidence)[1]}
 {_date_comparison(evidence)}
 {_rechecks(evidence)}
-<h2>逐项明细</h2>
+<h2 id="filters">逐项明细</h2>
 <p>按日期查询采用北京时间。月表和年表按所选日期所属期间查询。第二页核对表头、总数和页面内容。标有末页行数的检查另查了尾页并回读首页，未逐页时不算整表核对。整表核对另逐页检查 CSV 行列和首页变动，仅在内存转换。无数据只表示指定条件下原站返回空集。百世司机登记数、派件任务单和派件排车的任务返回条数只验原站计数。原站总数栏列出所查计数，首页的一行是统计值。</p>
 <form><label>搜索菜单或报表<input type="search" id="search" placeholder="如 预付款、问题件"></label>
 {filters}<button type="reset">清除筛选</button></form><output aria-live="polite"></output>

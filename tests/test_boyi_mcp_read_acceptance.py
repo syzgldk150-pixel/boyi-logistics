@@ -326,3 +326,36 @@ def test_skipped_identifiers_cannot_receive_whole_list_credit(monkeypatch):
     for bad in ({"skipped": 0}, {"skipped": True}, {"skipped": -1}, {"reviewed": 8, "samples": 8}):
         with pytest.raises(ValueError):
             audit.render({**data, "sampling": [{**source, **bad}]})
+
+
+def test_command_checks_keep_workstation_isolated_from_live_reads(monkeypatch):
+    evidence = sample(monkeypatch)
+    when = "2026-12-31T09:30:00+08:00"
+    trial = {
+        "workstation": {"mode": "local_only", "reason": "PRIVATE_READS_NOT_CONFIGURED",
+                        "tools": 16, "drafts": 1, "refused": 1, "time": when},
+        "bills": {"date": "2026-12-31", "units": sum(map(len, audit.PLATFORM_BILL_ACCOUNTS.values())) + 2,
+                  "totals": sum(map(len, audit.PLATFORM_BILL_ACCOUNTS.values())), "branches": 2,
+                  "no_data": 2, "failed": 0, "complete": True, "time": when},
+        "issues": [{"account": "example", "platform": "best", "name": "本公司问题件处理（登记方）",
+                    "date": "2026-12-30", "time": when, "rows": 20, "total": 25,
+                    "parsed": True, "status": "read", "untrusted": "DO_NOT_SHOW"}],
+    }
+    html, matrix = audit.render({**evidence, "trial": trial})
+    assert "仅 16 个本机工具" in html and "查询今天的预付款账单" in html
+    assert "昨天登记的问题件" in html and "共 25 条" in html and "DO_NOT_SHOW" not in html
+    assert "未通过生产入口调用" in html and "证据截至 2026-12-31 09:30:00" in html and len(matrix) == 3
+    for part, updates in [
+        ("workstation", {"mode": "connected"}), ("workstation", {"refused": False}),
+        ("bills", {"branches": 1}), ("bills", {"failed": 1, "no_data": 1}), ("bills", {"date": "2026-12-30"}),
+        ("issues", {"name": "问题件发布"}), ("issues", {"date": "2026-12-31"}), ("issues", {"rows": 21}),
+        ("issues", {"status": "no_data"}), ("issues", {"parsed": False}), ("issues", {"account": "unknown"}),
+    ]:
+        wrong = deepcopy(trial)
+        unit = wrong[part][0] if part == "issues" else wrong[part]
+        unit.update(updates)
+        with pytest.raises(ValueError):
+            audit._command_checks(wrong)
+    for invalid in ([], trial["issues"] * 2):
+        with pytest.raises(ValueError):
+            audit._command_checks({**trial, "issues": invalid})
