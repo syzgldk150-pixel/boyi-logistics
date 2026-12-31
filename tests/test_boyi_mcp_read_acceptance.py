@@ -359,3 +359,40 @@ def test_command_checks_keep_workstation_isolated_from_live_reads(monkeypatch):
     for invalid in ([], trial["issues"] * 2):
         with pytest.raises(ValueError):
             audit._command_checks({**trial, "issues": invalid})
+
+
+def test_branch_number_is_not_an_account_identifier_across_runs(monkeypatch):
+    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "一级网点")})
+    scope = {"platform": "yunda", "account": "example", "date": "2026-12-30", "name": "detail-branch-1"}
+    first = {**scope, "time": "2026-12-31T09:00:07+08:00", "status": "failed"}
+    second = {**scope, "time": "2026-12-31T10:10:10+08:00", "batch_at": "2026-12-31T10:09:00+08:00",
+              "status": "read", "total": 3}
+    pages = audit._finance([first, second])
+    assert len(pages) == 2 and pages[0][5] == 3 and pages[1][5] == ""
+    assert "10:09:00 批次" in pages[0][1] and "当次分部" in pages[1][1]
+    full = {**second, "verified": True, "status": "verified", "verified_rows": 3, "pages": 1, "groups": 1,
+            "summary_only_zero": 0, "gross_differs": False}
+    html = audit._bill_checks([first, full])
+    assert html.count("当次分部 1") == 2 and ">核对失败<" in html and "分类和净额一致" in html
+    assert html.index("分类和净额一致") < html.index(">核对失败<")
+    for change in ({"batch_at": "2026-12-31T11:00:00+08:00"}, {"prior_total": 20, "prior_unique": 19,
+                                                               "prior_at": first["time"]}):
+        with pytest.raises(ValueError):
+            audit._bill_checks([{**full, **change}])
+
+
+def test_historical_timing_check_is_not_partial_success(monkeypatch):
+    monkeypatch.setattr(audit, "ACCOUNTS_BY_ID", {"example": ("yunda", "一级网点")})
+    row = dict(platform="yunda", account="example", name="detail", date="2026-12-30",
+               summary_stable=True, first_stable=True, daily_valid=True, daily_identity=True,
+               dates=True, daily_same_summary=True, rows=12, groups=3, matched=10, mismatch=1,
+               time="2026-12-31T02:10:22+08:00")
+    info = audit._bill_timing([row])
+    assert "韵达账单差异记录" in info and "较早吻合笔数" in info
+    assert "未生成文件" in info and "分类和净额一致" not in info
+    assert "当次分部 2" in audit._bill_timing([{**row, "name": "detail-branch-2"}])
+    for change in ({"rows": False}, {"matched": 0}, {"matched": 12}, {"mismatch": 0}, {"mismatch": 4},
+                   {"first_stable": False}, {"summary_stable": False}, {"daily_same_summary": False},
+                   {"daily_identity": 1}, {"name": "任意名称"}, {"platform": "best"}):
+        with pytest.raises(ValueError):
+            audit._bill_timing([{**row, **change}])

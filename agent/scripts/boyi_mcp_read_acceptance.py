@@ -450,24 +450,34 @@ def _command_checks(trial):
             + '</section>')
 
 
+def _branch_title(item):
+    """A redacted branch index is local to one query and is never a persistent account ID."""
+    _check(item["platform"] == "yunda")
+    title = "当次分部 " + item["name"].split("-")[-1]
+    if "batch_at" in item:
+        batch = _stamp({"time": item["batch_at"]})
+        _check(batch <= _stamp(item))
+        title += f"（{batch:%m-%d %H:%M:%S} 批次）"
+    return title
+
+
 def _finance(items):
     records = {}
-    for item in items:
+    for idx, item in enumerate(items):
         account = _account(item)
         _check(re.fullmatch("(?:summary|balance|detail)(?:-branch-[1-9][0-9]?)?", item["name"]))
         day = item["date"]
         if day:
             _check(datetime.strptime(day, "%Y-%m-%d").strftime("%Y-%m-%d") == day)
-        key = (account, day, item["name"])
+        key = (account, day, item["name"], idx if "-branch-" in item["name"] else None)
         if key not in records or _stamp(item) >= _stamp(records[key]):
             records[key] = item
     rows = []
-    for (account, day, name), row in records.items():
+    for (account, day, name, _), row in sorted(records.items(), key=lambda pair: _stamp(pair[1]), reverse=True):
         platform, title = ACCOUNTS_BY_ID[account]
         action, _, part = name.partition("-branch-")
         if part:
-            _check(platform == "yunda")
-            title = "分部 " + part
+            title = _branch_title(row)
         kind = {"summary": "汇总", "detail": "明细首页", "balance": "余额"}[action]
         status = {"read": "有记录", "no_data": "无数据", "failed": "失败"}[row["status"]]
         number = row.get("total", "")
@@ -476,17 +486,41 @@ def _finance(items):
     return rows
 
 
+def _bill_timing(items):
+    """An earlier exact match is diagnostic only, never verified/exported as a partial ledger."""
+    if not items:
+        return ""
+    records = []
+    for item in sorted(items, key=_stamp, reverse=True):
+        account = _account(item)
+        name, day = item["name"], item["date"]
+        _check(item["platform"] == "yunda" and re.fullmatch(r"detail(?:-branch-[1-9][0-9]?)?", name)
+               and datetime.strptime(day, "%Y-%m-%d").strftime("%Y-%m-%d") == day)
+        scope = _branch_title(item) if "-branch-" in name else ACCOUNTS_BY_ID[account][1]
+        _check(all(item.get(key) is True for key in ("daily_same_summary", "summary_stable", "first_stable",
+                                                       "dates", "daily_valid", "daily_identity")))
+        _check(all(_number(item.get(k)) for k in ("groups", "rows", "mismatch", "matched"))
+               and 0 < item["matched"] < item["rows"] and 0 < item["mismatch"] <= item["groups"])
+        records.append([scope, day, item["groups"], item["mismatch"], item["rows"], item["matched"],
+                        _stamp(item).strftime("%m-%d %H:%M:%S")])
+    head = ("范围", "交易日", "汇总分类", "净额不同的分类", "完整流水笔数", "较早吻合笔数", "核对时间（北京）")
+    return ("<h2>韵达账单差异记录</h2><p>以下是历史核对，最新结果见上表。"
+            "按天和按项目的汇总一致，复查首页和汇总均无变化，但完整流水与汇总不符。"
+            "按交易时间排序，同一时刻的流水整组核对。较早吻合笔数只说明差异位置，"
+            "不能据此判断原因。未截取部分流水，未生成文件。</p>" + _table(head, records))
+
+
 def _bill_checks(items):
     """Keep the latest result per period, while retaining failed full checks in that same scope."""
     latest, failures = {}, defaultdict(list)
-    for row in items:
+    for idx, row in enumerate(items):
         account, name, day = _account(row), row["name"], row["date"]
         _check(re.fullmatch("detail(?:-branch-[1-9][0-9]?)?", name) and
                datetime.strptime(day, "%Y-%m-%d").strftime("%Y-%m-%d") == day)
         through = row.get("date_to", day)
         _check(datetime.strptime(through, "%Y-%m-%d").strftime("%Y-%m-%d") == through
                and 0 <= (datetime.fromisoformat(through) - datetime.fromisoformat(day)).days < 31)
-        key = account, name, day, through
+        key = account, name, day, through, idx if "-branch-" in name else None
         if row["status"] == "failed":
             failures[key].append(_stamp(row))
         if key not in latest or _stamp(row) >= _stamp(latest[key]):
@@ -494,11 +528,12 @@ def _bill_checks(items):
     if not latest:
         return ""
     checks = []
-    for (account, name, day, through), row in latest.items():
+    for key, row in sorted(latest.items(), key=lambda pair: _stamp(pair[1]), reverse=True):
+        account, name, day, through, _ = key
         platform, title = ACCOUNTS_BY_ID[account]
         if "-branch-" in name:
-            _check(platform == "yunda")
-            title = "分部 " + name.split("-")[-1]
+            title = _branch_title(row)
+            _check("prior_total" not in row)
         prior = ""
         if "prior_total" in row:
             n, distinct = row["prior_total"], row["prior_unique"]
@@ -524,15 +559,20 @@ def _bill_checks(items):
                 result = "无数据"
             if zero:
                 note = f"{zero} 个零金额分类无明细"
+        if "changed_since_overview" in row:
+            _check(type(row["changed_since_overview"]) is bool and row["status"] == "verified")
+            if row["changed_since_overview"]:
+                note = "，".join(filter(None, (note, "核对时原站汇总已较首次查询更新")))
         period = day if through == day else f"{day} 至 {through}"
-        failed = failures.get((account, name, day, through))
+        failed = failures.get(key)
         attempts = f"{len(failed)} 次，最近 {max(failed):%m-%d %H:%M:%S}" if failed else ""
         checks.append([LABELS[platform], title, period, result, count, pages, note, prior,
                        _stamp(row).strftime("%m-%d %H:%M:%S"), attempts])
-    head = ("平台", "范围", "日期", "全量核对", "明细条数", "页数", "收支口径", "修复前对照",
+    head = ("平台", "范围", "日期", "全量核对", "明细条数", "页数", "核对说明", "修复前对照",
             "核对时间（北京）", "核对失败记录（北京）")
     return ("<h2>预付款明细逐页核对</h2><p>每个范围独立检查日期、流水重复、前后余额和明细分类净额。"
-            "多页查询结束后复查首页，最后再查原站汇总。结果取最近一次，失败记录含同范围内的历次失败。无数据只表示本次条件下明细为空。"
+            "多页查询结束后复查首页，最后再查原站汇总。账号按期间取最新结果并保留失败次数，分部逐次列出。"
+            "分部序号仅用于当次核对，原站可能调整顺序，不能用序号关联不同批次。无数据只表示本次条件下明细为空。"
             "韵达按费用项目抵扣后汇总，收支分项可以与逐笔统计不同。一级与分部不能相加。核对期间可能重叠，请勿累加。"
             "此处未保存真实业务 CSV。</p>" + _table(head, checks))
 
@@ -728,7 +768,7 @@ def render(evidence):
     failures = sum(row[7] for row in accounts)
     trial = evidence.get("trial")
     commands = _command_checks(trial)
-    times = [_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "tails", "ranges", "sampling")
+    times = [_stamp(r) for k in ("lists", "reads", "exact", "exports", "finance", "finance_full", "finance_timing", "tails", "ranges", "sampling")
              for r in evidence.get(k, [])]
     if trial:
         times.extend(_stamp(r) for r in (trial["workstation"], trial["bills"], *trial["issues"]))
@@ -756,9 +796,9 @@ def render(evidence):
 <p>共 {page_count} 条原站菜单记录，其中 {count} 条接入报表查询，{len(notes)} 条另列。同一菜单可有多个页签或扫描类型，所以菜单数与报表数不同。</p>
 {_table(_ACCOUNTS, accounts)}
 <div id="pending">{_unresolved(notes)}</div>
-<div id="bills">{_bill_checks(evidence.get("finance_full", []))}</div>
+<div id="bills">{_bill_checks(evidence.get("finance_full", []))}{_bill_timing(evidence.get("finance_timing", []))}</div>
 <h2>预付款账单专项</h2>
-<p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部按当次清单顺序编号，不跨层相加。报告不含金额。</p>
+<p>汇总条数表示原站分类或分组数。下表只列明细首页与当时原站总条数。逐页核对结果按日期另列。韵达一级和分部各自统计，分部序号只在同一批次内有效，不跨批次合并，不跨层相加。报告不含金额。</p>
 {detail}
 {_scope_notes(checked)}
 {_station_rechecks(evidence)}
