@@ -56,6 +56,7 @@ def clocks(monkeypatch):
 
 
 @pytest.mark.parametrize("patch", [
+    {"WORK_TYPE": "通知类-无需响应完结"},
     {"WORK_TYPE": "投诉"}, {"WORK_NAME": "延误投诉"}, {"WORK_CONTENT": "请尽快派送，超时罚款50元"},
     {"WORK_CONTENT": "请处理"}, {"WORK_CONTENT": "请尽快派送\n另一条"}, {"WORK_CONTENT": "请立即开单"},
     {"REGISTER_DATE": "2026-12-24 10:00:00"}, {"FIRST_RESPONSE_END_DATE": "2026-12-25 11:59:59"},

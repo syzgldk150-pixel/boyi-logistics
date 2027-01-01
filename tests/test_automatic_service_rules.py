@@ -70,12 +70,18 @@ def _pending_reminder():
     return row
 
 
-def test_only_the_inactive_ronghui_template_is_exempt_and_native_row_is_unchanged():
-    row = _pending_reminder()
+def _pending_notice():
+    return {**_pending_reminder(), "WORK_TYPE": "通知类-无需响应完结", "WORK_NAME": "运输物流信息咨询",
+            "WORK_CONTENT": "请告知测试站营业时间", "WORK_VERDICT_STATE": None, "VERDICT_STATUS": None}
+
+
+@pytest.mark.parametrize("make_row", [_pending_reminder, _pending_notice])
+def test_only_the_inactive_ronghui_template_is_exempt_and_native_row_is_unchanged(make_row):
+    row = make_row()
     assert len([k for k, v in row.items() if requires_review({k: v})]) == 21
     assert automatic_reply_blocked(row, "WORK_CONTENT", "已收到")
     assert not ronghui_work_order_reply_blocked(row, "已收到")
-    assert row == _pending_reminder()
+    assert row == make_row()
     assert ronghui_work_order_reply_blocked(row, "同意退款")
     for key in row:
         if requires_review({key: row[key]}):
@@ -83,6 +89,19 @@ def test_only_the_inactive_ronghui_template_is_exempt_and_native_row_is_unchange
             assert ronghui_work_order_reply_blocked({k: v for k, v in row.items() if k != key}, "已收到")
 
 
+def test_ronghui_notice_requires_exact_type_and_explicit_nulls():
+    row = _pending_notice()
+    for key in ("WORK_TYPE", "WORK_VERDICT_STATE", "VERDICT_STATUS", "APPEAL_STATUS"):
+        assert ronghui_work_order_reply_blocked({k: v for k, v in row.items() if k != key}, "收到")
+    for changes in ({"WORK_TYPE": "咨询单"}, {"WORK_TYPE": "通知类-其他"}, {"WORK_VERDICT_STATE": "待裁定"},
+                    {"VERDICT_STATUS": 0}, {"VERDICT_STATUS": ""}, {"APPEAL_STATUS": 0},
+                    {"VERDICT_COMP_AMOUNT": 0}, {"HANDLE_APPEAL_CONTENT": "核实中"}):
+        assert ronghui_work_order_reply_blocked({**row, **changes}, "收到")
+    without_slots = {k: v for k, v in row.items() if not requires_review({k: v})}
+    assert ronghui_work_order_reply_blocked(without_slots, "收到")
+
+
+@pytest.mark.parametrize("make_row", [_pending_reminder, _pending_notice])
 @pytest.mark.parametrize("changes", [
     {"VERDICT_STATUS": 1}, {"VERDICT_STATUS": False}, {"WORK_VERDICT_STATE": "已裁定"}, {"APPEAL_STATUS": 1},
     {"VERDICT_DATE": "2026-04-01"}, {"APPEAL_SITE": "测试站"}, {"HANDLE_VERDIST_CONTENT": "待跟进"},
@@ -90,17 +109,18 @@ def test_only_the_inactive_ronghui_template_is_exempt_and_native_row_is_unchange
     {"CODAmount": None}, {"paymentFee": "0.01"}, {"WORK_CONTENT": "请赔付"}, {"WORK_CONTENT": None},
     {"notes": [{"text": "要求责任认定"}]}, {"memo": {"VERDICT_COMP_AMOUNT": None}},
 ])
-def test_ronghui_exemption_never_covers_fees_or_ambiguous_evidence(changes):
-    assert ronghui_work_order_reply_blocked({**_pending_reminder(), **changes}, "收到")
+def test_ronghui_exemption_never_covers_fees_or_ambiguous_evidence(make_row, changes):
+    assert ronghui_work_order_reply_blocked({**make_row(), **changes}, "收到")
 
 
+@pytest.mark.parametrize("make_row", [_pending_reminder, _pending_notice])
 @pytest.mark.parametrize("case", ["pending", "handled", "already_responded", "changed_site", "changed_bill",
                                   "changed_kind", "changed_name", "history_fee", "history_partial", "history_missing",
                                   "history_error", "decision", "outgoing_fee"])
-def test_scheduled_ronghui_response_only_saves_first_safe_reply(monkeypatch, case):
+def test_scheduled_ronghui_response_only_saves_first_safe_reply(monkeypatch, case, make_row):
     from agent.tms_runtime import monitoring_ronghui as monitor
 
-    row = _pending_reminder()
+    row = make_row()
     item = {k: row[k] for k in ("BILL_CODE", "WORK_TYPE", "WORK_NAME")}
     item["external_id"] = row["WORK_ORDER_CODE"]
     row.update({"handled": {"WORK_STATE": "待责任方处理"}, "changed_site": {"RESPONSIBLE_PARTY": "其他站"},

@@ -97,9 +97,14 @@ def automatic_reply_blocked(detail: Mapping, field: str, reply: object) -> bool:
 
 def ronghui_work_order_reply_blocked(row: Mapping, reply: object) -> bool:
     """Ignore only the verified unused verdict/appeal columns on Ronghui work orders."""
-    if _EMPTY_RONGHUI_SLOTS.intersection(row):
-        if (row.get("WORK_VERDICT_STATE") != "待裁定" or type(row.get("VERDICT_STATUS")) is not int
-                or row["VERDICT_STATUS"] != 0 or row.get("APPEAL_STATUS", ...) is not None
+    notice = row.get("WORK_TYPE") == "通知类-无需响应完结"
+    if notice or _EMPTY_RONGHUI_SLOTS.intersection(row):
+        # Only this native notice type can have two explicit NULLs instead of a pending verdict.
+        state = row.get("WORK_VERDICT_STATE", ...)
+        status = row.get("VERDICT_STATUS", ...)
+        pending = state == "待裁定" and type(status) is int and status == 0
+        empty_notice = notice and state is None and status is None
+        if (not (pending or empty_notice) or row.get("APPEAL_STATUS", ...) is not None
                 or not _EMPTY_RONGHUI_SLOTS.issubset(row)):
             return True
         for key, value in row.items():
