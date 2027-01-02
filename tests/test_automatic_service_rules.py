@@ -138,9 +138,9 @@ def test_scheduled_ronghui_response_only_saves_first_safe_reply(monkeypatch, cas
     monkeypatch.setattr(original, "_find", lambda *_: [{}] if case == "already_responded" else [])
     monkeypatch.setattr(original, "_subpage_context", lambda *_: {})
     monkeypatch.setattr(original, "_server_now", lambda *_: "2026-04-01 09:00:00")
-    reserve, save, verify = Mock(), Mock(return_value={"success": True}), Mock()
+    reserve, save, verify = Mock(), Mock(return_value={"success": True}), Mock(return_value=None)
     monkeypatch.setattr(original, "_save", save)
-    monkeypatch.setattr(original, "_verify_work_order", verify)
+    monkeypatch.setattr(original, "_automatic_response_check", verify)
     reply = "同意退款" if case == "outgoing_fee" else "已收到，将核实进度。"
     request = {"kind": "work_order", "operation": "respond", "item": item,
                "payload": {"automatic": True, "HANDLE_CONTENT": reply}}
@@ -159,3 +159,74 @@ def test_scheduled_ronghui_response_only_saves_first_safe_reply(monkeypatch, cas
         reserve.assert_not_called()
         save.assert_not_called()
         verify.assert_not_called()
+
+
+@pytest.mark.parametrize("case, expected, attempts", [
+    ("immediate", None, 1), ("delayed_detail", None, 2), ("delayed_state", None, 3),
+    ("read_timeout", None, 2), ("closed_after_second", None, 1),
+    ("missing", "detail_missing", 3), ("other_response_only", "detail_missing", 3),
+    ("bad_guid", "detail_missing", 3), ("ambiguous_detail", "conflict", 1),
+    ("wrong_order", "conflict", 1), ("wrong_author", "conflict", 1),
+    ("wrong_site", "conflict", 1), ("wrong_content", "conflict", 1),
+    ("missing_time", "conflict", 1), ("wrong_action", "conflict", 1),
+    ("wrong_bill", "conflict", 1), ("ambiguous_order", "conflict", 1),
+    ("missing_order", "state_unavailable", 3), ("no_response_date", "state_pending", 3),
+    ("unrelated_time", "state_pending", 3), ("still_pending", "state_pending", 3),
+    ("expired_login", "read_unavailable", 1), ("state_failure", "state_unavailable", 3),
+    ("missing_finish_time", "state_pending", 3), ("invalid_time", "state_pending", 3),
+    ("split_evidence", "state_pending", 3), ("finish_too_early", "state_pending", 3),
+])
+def test_automatic_response_requires_this_exact_follow_up_and_current_order(monkeypatch, case, expected, attempts):
+    from agent.tms_runtime import monitoring_ronghui as monitor
+
+    before = _pending_notice()
+    sent = {"WORK_ORDER_CODE": "W1", "GUID": "our-detail", "HANDLE_CONTENT": "已收到",
+            "HANDLE_SITE_CODE": "S1", "HANDLE_MAN_CODE": "E1", "HANDLE_DATE": "2026-04-01 09:00:00"}
+    own = {**sent, "HANDLE_STATE": "工单跟进"}
+    later = {**own, "GUID": "another", "HANDLE_DATE": "2026-04-01 09:01:00", "HANDLE_CONTENT": "另一次跟进"}
+    after = {**before, "WORK_STATE": "待责任方处理", "RESPONSE_DATE": sent["HANDLE_DATE"]}
+    if case in ("missing_finish_time", "finish_too_early"):
+        after.update(WORK_STATE="已完结", OVER_TIME=None if case == "missing_finish_time" else "2026-04-01 08:59:59")
+    if case == "invalid_time":
+        after["RESPONSE_DATE"] = sent["HANDLE_DATE"] = own["HANDLE_DATE"] = "invalid"
+    reads, sleeps = [], []
+    changes = {"bad_guid": {"GUID": "other"}, "wrong_order": {"WORK_ORDER_CODE": "W2"},
+               "wrong_author": {"HANDLE_MAN_CODE": "E2"}, "wrong_site": {"HANDLE_SITE_CODE": "S2"},
+               "wrong_content": {"HANDLE_CONTENT": "不同内容"}, "missing_time": {"HANDLE_DATE": None},
+               "wrong_action": {"HANDLE_STATE": "工单完结"}}
+    own.update(changes.get(case, {}))
+
+    def read(session, parent, call, params, *, timeout):
+        assert 0 < timeout <= 3
+        if call == "FIND_TAB_WORK_ORDER_DETAILS":
+            assert params == {"WORK_ORDER_CODE": "W1", "HANDLE_STATE": 2}
+            reads.append(call)
+            if case == "expired_login":
+                raise original.base.TMSAuthStateError("AUTH_REQUIRED", "private error")
+            if case == "read_timeout" and len(reads) == 1:
+                raise TimeoutError
+            if (case == "missing" or (case == "delayed_detail" and len(reads) == 1)
+                    or (case == "split_evidence" and len(reads) > 1)):
+                return [], 0
+            if case in ("closed_after_second", "other_response_only"):
+                after.update(WORK_STATE="已完结", RESPONSE_DATE=later["HANDLE_DATE"], OVER_TIME="2026-04-01 09:02:00")
+                return ([later, own], 2) if case == "closed_after_second" else ([later], 1)
+            return ([own, own], 2) if case == "ambiguous_detail" else ([own], 1)
+        assert call == "FIND_TAB_WORK_ORDER"
+        assert params == {k: before[k] for k in ("BILL_CODE", "WORK_TYPE", "WORK_NAME")}
+        if case == "state_failure":
+            raise monitor.RonghuiMonitoringError("private error")
+        if case == "missing_order":
+            return [], 0
+        if case in ("still_pending", "split_evidence") or (case == "delayed_state" and len(reads) < 3):
+            return [before], 1
+        if case == "wrong_bill":
+            return [{**after, "BILL_CODE": "B2"}], 1
+        if case in ("no_response_date", "unrelated_time"):
+            after["RESPONSE_DATE"] = None if case == "no_response_date" else later["HANDLE_DATE"]
+        return ([after, after], 2) if case == "ambiguous_order" else ([after], 1)
+
+    monkeypatch.setattr(monitor, "_read", read)
+    monkeypatch.setattr(original.time, "sleep", sleeps.append)
+    assert original._automatic_response_check(object(), {}, before, sent) == expected
+    assert len(reads) == attempts and sleeps == [0.5, 1.5][:attempts - 1]

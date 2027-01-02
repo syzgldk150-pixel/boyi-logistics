@@ -126,7 +126,9 @@ def test_manual_and_unknown_are_reported_once_and_never_retried():
     _, result = run(host)
     assert result["status"] == "FAILED" and result["error"]["code"] == "WRITE_OUTCOME_UNKNOWN"
     assert "【需要手动响应】" in host.notices[0] and "请输入正确的外呼电话" in host.notices[0]
-    assert "不会自动重试" in host.notices[0]
+    assert "【自动响应待核实】" in host.notices[0] and "不要重发" in host.notices[0]
+    assert "自动响应没成功" not in host.notices[0] and "待核实 1" in result["data"]["message"]
+    assert "响应前 · 收到工单" in host.notices[0] and "不会自动重试" in host.notices[0]
     run(host)
     assert len(host.responded) == 2 and len(host.notices) == 1
 
@@ -138,6 +140,7 @@ def test_not_started_retries_then_reports_once():
         assert result["data"]["retry_later"] == 1 and not host.notices
     run(host, {"max_not_started_passes": 3})
     assert "连续 3 轮没能开始响应" in host.notices[0]
+    assert "【自动响应未开始】" in host.notices[0] and "不要重发" not in host.notices[0]
 
 
 def test_yunda_receives_first_then_reads_again_and_responds():
@@ -410,12 +413,16 @@ class KVPackagedHost(PackagedConnectorHost):
             yield uow
 
 
-@pytest.mark.parametrize("package,system", [("auto_respond_ronghui_work_orders_v2", "ronghui"),
-                                            ("auto_respond_yunda_work_orders_v2", "yunda")])
-def test_real_zip_responds_and_notifies_through_the_host_connector(tmp_path, monkeypatch, package, system):
+@pytest.mark.parametrize("package,system,unknown", [
+    (PACKAGES[0], "ronghui", False), (PACKAGES[0], "ronghui", True), (PACKAGES[1], "yunda", False),
+])
+def test_real_zip_responds_and_notifies_through_the_host_connector(tmp_path, monkeypatch, package, system, unknown):
     from agent.automation_plugins.developer_v2 import build_service_v2_package
     monkeypatch.setattr("tests.service_v2_production_protocol_support.build_plugin_zip", build_service_v2_package)
     ports = Ports(system)
+    if unknown:
+        ports.results["X1"] = {"ok": False, "error_code": "WRITE_OUTCOME_UNKNOWN",
+                               "error": "已查到本次响应记录，未能核对工单状态。"}
     ports.pending = {"isolated-acct": [message_item("X1", "isolated-acct", platform=system)]}
     ports.describe = lambda account_id: {"account_id": account_id, "system": system, "session_profile": "isolated"}
     ports.results["receive"] = {"ok": True, "verified": True, "received": {"receive": 0}}
@@ -427,6 +434,13 @@ def test_real_zip_responds_and_notifies_through_the_host_connector(tmp_path, mon
     KVPackagedHost.documents = {}
     host = KVPackagedHost(tmp_path, package, registry, context, account_resolver=_AccountResolver(system=system))
     result = host.execute({"reply_text": REPLY}, operation="run", entrypoint="scheduler")
+    if unknown:
+        assert result["status"] == "FAILED" and result["meta"]["write_outcome"] == "WRITE_OUTCOME_UNKNOWN"
+        assert "自动响应待核实" in ports.notices[0] and "已查到本次响应记录" in ports.notices[0]
+        assert "不要重发" in ports.notices[0] and "自动响应没成功" not in ports.notices[0]
+        host.execute({"reply_text": REPLY}, operation="run", entrypoint="console")
+        assert len(ports.responds) == len(ports.notices) == 1
+        return
     assert result["status"] == "SUCCESS", result
     assert result["meta"]["write_outcome"] == "WRITE_VERIFIED"
     expected = PROMPT if system == "yunda" else REPLY
@@ -518,7 +532,8 @@ def test_yunda_zip_from_dated_list_through_original_page_and_notifications(tmp_p
         cursor_secret=b"k" * 32, notify_wechat=wechat, customer_action=customer_service_problem.run_once,
         describe_account=lambda key: {"account_id": key, "system": "yunda", "session_profile": "isolated"})
     registry = ConnectorRegistry(build_auto_respond_connectors(handlers))
-    context = CoreBrokerInvocationContext(automation_id="isolated-yunda", plugin_version="1.1.0", tool_name=PACKAGES[1],
+    version = json.loads((ROOT / PACKAGES[1] / "manifest.json").read_text())["version"]
+    context = CoreBrokerInvocationContext(automation_id="isolated-yunda", plugin_version=version, tool_name=PACKAGES[1],
         operation="service.invoke", action="run", role="__system__",
         account_bindings={"respond_source": (monitoring_yunda.YUNDA_ACCOUNT_ID,)})
     KVPackagedHost.documents = {}

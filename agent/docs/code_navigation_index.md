@@ -4,7 +4,7 @@ type: 索引文档
 tags: [代码定位, 修改入口, 路由, 文档索引, Agent, Console]
 related: [project_overview.md, database_migrations.md, rules_and_definitions.md]
 status: active
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 # 物流 Agent 代码定位索引
@@ -48,7 +48,7 @@ updated: 2026-12-31
 
 验收准备见[隔离环境](../../tests/v32_acceptance/environment.md)，宿主冻结和整轮检查见[维护手册](../../docs/low_maintenance_v32.md#复现与发布准备)。
 
-工单自动响应见 `service_v2_plugins/auto_respond_*_work_orders_v2/payload/respond_engine.py`、`agent/automation_plugins/auto_respond_handlers.py` 和 `plugin_core_adapters/auto_respond.py`。韵达按日期查单、接单后立即响应并核验，再发飞书和微信（`agent/wechat_bot/channel.py`）。首次回复留给人工。见[消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04)。
+工单自动响应见 `service_v2_plugins/auto_respond_*_work_orders_v2/payload/respond_engine.py`、`agent/automation_plugins/auto_respond_handlers.py` 和 `plugin_core_adapters/auto_respond.py`。融辉插件的响应记录与状态核验见 `agent/tms_runtime/scripts/original_page_processing.py`，跨实例防重与核对提示见 `agent/automatic_service_claims.py`。韵达按日期查单、接单后立即响应并核验，再发飞书和微信（`agent/wechat_bot/channel.py`）。首次回复留给人工。见[消息监控说明](../../docs/monitoring_messages.md#工单自动响应2026-12-04)。
 
 ## 发布与运行资源
 

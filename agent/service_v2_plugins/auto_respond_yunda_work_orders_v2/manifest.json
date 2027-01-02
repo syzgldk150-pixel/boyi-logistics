@@ -3,7 +3,7 @@
   "runtime_model": "service_v2",
   "plugin_id": "auto_respond_yunda_work_orders_v2",
   "name": "韵达工单自动响应",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "自动接单后逐张立即响应，固定填写“已联系投诉人响应工单诉求”。确认已响应后，飞书和微信机器人提醒人工联系派件员。预计解决时间和首次回复由人工填写。",
   "host_api": {
     "minimum": "2.0.0",

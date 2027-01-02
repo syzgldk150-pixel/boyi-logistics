@@ -101,11 +101,14 @@ def _server_now(session: Any, context: dict[str, str]) -> str:
 # 融辉工单
 # ---------------------------------------------------------------------------------------------
 
+def _work_order_query(item: dict[str, Any]) -> dict[str, str]:
+    return {"BILL_CODE": _text(item.get("BILL_CODE") or item.get("waybill_no")),
+            "WORK_TYPE": _text(item.get("WORK_TYPE")), "WORK_NAME": _text(item.get("WORK_NAME"))}
+
+
 def _work_order(session: Any, parent: dict[str, str], item: dict[str, Any], code: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The list's own re-check (``FIND_TAB_WORK_ORDER`` by bill/type/name), matched by work order code."""
-    rows = _find(session, parent, "FIND_TAB_WORK_ORDER", {"BILL_CODE": _text(item.get("BILL_CODE") or item.get("waybill_no")),
-                                                          "WORK_TYPE": _text(item.get("WORK_TYPE")),
-                                                          "WORK_NAME": _text(item.get("WORK_NAME"))})
+    """The list's own re-check (FIND_TAB_WORK_ORDER by bill/type/name), matched by work order code."""
+    rows = _find(session, parent, "FIND_TAB_WORK_ORDER", _work_order_query(item))
     if any(not isinstance(row, dict) for row in rows):
         raise ProcessingError("INVALID_RESPONSE", "融辉工单列表格式异常。")
     matches = [row for row in rows if _text(row.get("WORK_ORDER_CODE")) == code]
@@ -155,6 +158,77 @@ def _verify_work_order(session: Any, parent: dict[str, str], item: dict[str, Any
                                   "urge": "未确认催单次数增加", "appeal": "未确认申诉状态更新"}[operation]
     raise ProcessingError("WRITE_OUTCOME_UNKNOWN",
                           f"融辉工单已提交。{state_note}。{detail_note}。请到原页核对，不要重复提交。")
+
+
+def _response_state_confirmed(before, after, sent, replies) -> bool:
+    """A later follow-up can replace RESPONSE_DATE. It must also be visible on the same order."""
+    from shared.original_page_actions import DATE_FORMAT, WORK_FINISHED, work_order_saved
+
+    stamp = after.get("RESPONSE_DATE")
+    if not stamp or not any(r.get("HANDLE_DATE") == stamp and r.get("GUID") for r in replies):
+        return False
+    try:
+        current = dt.datetime.strptime(stamp, DATE_FORMAT)
+        if current < dt.datetime.strptime(sent["HANDLE_DATE"], DATE_FORMAT):
+            return False
+        if after.get("WORK_STATE") == WORK_FINISHED:
+            return dt.datetime.strptime(after.get("OVER_TIME"), DATE_FORMAT) >= current
+    except (ValueError, TypeError):
+        return False
+    return work_order_saved("respond", before, after)
+
+
+def _automatic_response_check(session, parent, before, sent) -> str | None:
+    """Check the saved follow-up and status in one read round. Never repeat the write."""
+    from agent.tms_runtime import monitoring_ronghui as rh
+    from shared.original_page_actions import WORK_MAX_RESPONSES
+
+    code = sent["WORK_ORDER_CODE"]
+    deadline = time.monotonic() + 8
+    reason = "read_unavailable"
+
+    def read(call, params):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        rows, _ = rh._read(session, parent, call, params, timeout=min(3, remaining))
+        return rows
+
+    for delay in (0, 0.5, 1.5):
+        if time.monotonic() + delay >= deadline:
+            break
+        if delay:
+            time.sleep(delay)
+        try:
+            replies = read("FIND_TAB_WORK_ORDER_DETAILS", {"WORK_ORDER_CODE": code, "HANDLE_STATE": 2})
+            if len(replies) > WORK_MAX_RESPONSES or any(
+                r.get("WORK_ORDER_CODE") != code or r.get("HANDLE_STATE") != "工单跟进" for r in replies
+            ):
+                return "conflict"
+            matches = [r for r in replies if r.get("GUID") == sent["GUID"]]
+            if not matches:
+                if reason == "read_unavailable":
+                    reason = "detail_missing"
+                continue
+            expected = ("HANDLE_SITE_CODE", "HANDLE_MAN_CODE", "HANDLE_DATE", "HANDLE_CONTENT")
+            if len(matches) != 1 or any(not sent.get(k) or matches[0].get(k) != sent[k] for k in expected):
+                return "conflict"
+            reason = "state_unavailable"
+            rows = read("FIND_TAB_WORK_ORDER", _work_order_query(before))
+            orders = [r for r in rows if r.get("WORK_ORDER_CODE") == code]
+            if not orders:
+                continue
+            identity = ("BILL_CODE", "WORK_TYPE", "WORK_NAME", "RESPONSIBLE_PARTY")
+            if len(orders) != 1 or any(orders[0].get(k) != before[k] for k in identity):
+                return "conflict"
+            if _response_state_confirmed(before, orders[0], sent, replies):
+                return None
+            reason = "state_pending"
+        except base.TMSAuthStateError:
+            break
+        except (rh.RonghuiMonitoringError, OSError):
+            continue
+    return reason
 
 
 def _check_automatic_response(session, parent, item, row, user_info, reply):
@@ -217,8 +291,23 @@ def _work_order_process(session: Any, operation: str, item: dict[str, Any], payl
     # Optional host-side final condition. Never sourced from an original-page request.
     if before_save is not None:
         before_save(row, user_info, server_now, response_count)
-    result = _save(session, dialog, tables, "融辉工单")
-    _verify_work_order(session, parent, item, code, operation, row, guid)
+    scheduled_response = operation == "respond" and payload.get("automatic") is True and before_save is not None
+    try:
+        result = _save(session, dialog, tables, "融辉工单")
+    except (base.CustomerServiceProblemError, OSError):
+        if not scheduled_response:
+            raise
+        # An interrupted save may have reached the platform. Never submit a second time.
+        result = None
+    if scheduled_response:
+        reason = _automatic_response_check(session, parent, row, tables[0][1][0])
+        if result is None and reason not in ("state_unavailable", "state_pending", "conflict"):
+            reason = "save_unconfirmed" if reason else "receipt_missing"
+        if reason:
+            return {"ok": False, "error_code": "WRITE_OUTCOME_UNKNOWN", "external_id": code,
+                    "response_check": reason}
+    else:
+        _verify_work_order(session, parent, item, code, operation, row, guid)
     return {"ok": True, "verified": True, "result": base._safe_json(result), "external_id": code}
 
 

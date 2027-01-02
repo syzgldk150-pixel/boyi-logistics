@@ -90,35 +90,37 @@ class _Client:
         return result["version"]
 
 
-def _describe(label, item):
+def _describe(label, item, *, reason=""):
     head = f"· {label} {item['title']}"
     if item.get("waybill_no"):
         head += f" 运单 {item['waybill_no']}"
     if item.get("source_label"):
-        head += f"（{item['source_label']}）"
+        head += f"（响应前 · {item['source_label']}）"
     lines = [head, f"  工单号：{item['external_id']}"]
+    if reason:
+        lines.append(f"  {reason}")
     lines += [f"  {line}" for line in str(item.get("content") or "").splitlines() if line.strip()][:6]
     return "\n".join(lines)
 
 
 def build_notice(label, outcomes, reply_text, received=0, read_problem=""):
-    groups = {state: [o for o in outcomes if o["state"] == state] for state in ("responded", "manual", "failed")}
+    groups = {state: [] for state in ("responded", "manual", "failed", "not_started")}
+    for outcome in outcomes:
+        groups["not_started" if outcome.get("not_started") else outcome["state"]].append(outcome)
     sections = []
     if received:
         sections.append(f"【工单自动接单】{label}已接 {received} 张到本账号名下。")
     if groups["responded"]:
         sections.append(f"【工单已自动响应】{label} {len(groups['responded'])} 张，回复：{reply_text}")
         sections += [_describe(label, outcome["item"]) for outcome in groups["responded"][:MAX_NOTICE_ITEMS]]
-    if groups["manual"]:
-        sections.append(f"【需要手动响应】{label} {len(groups['manual'])} 张没有自动响应：")
-        for outcome in groups["manual"][:MAX_NOTICE_ITEMS]:
-            sections.append(_describe(label, outcome["item"]))
-            sections.append(f"  原因：{outcome['message']}")
-    if groups["failed"]:
-        sections.append(f"【自动响应没成功】{label} {len(groups['failed'])} 张，请到原系统核对，不会自动重试：")
-        for outcome in groups["failed"][:MAX_NOTICE_ITEMS]:
-            sections.append(_describe(label, outcome["item"]))
-            sections.append(f"  原因：{outcome['message'] or '原系统没有确认响应成功'}")
+    for group, title in (("manual", "需要手动响应"), ("not_started", "自动响应未开始"), ("failed", "自动响应待核实")):
+        entries = groups[group]
+        if not entries:
+            continue
+        note = "，请先核对原站处理记录，不要重发。机器人不会自动重试。" if group == "failed" else "。"
+        sections.append(f"【{title}】{label} {len(entries)} 张{note}")
+        for outcome in entries[:MAX_NOTICE_ITEMS]:
+            sections.append(_describe(label, outcome["item"], reason=outcome["message"]))
     hidden = sum(max(0, len(group) - MAX_NOTICE_ITEMS) for group in groups.values())
     if hidden:
         sections.append(f"另有 {hidden} 张未列出，请在后台消息中心查看。")
@@ -219,7 +221,8 @@ def run(arguments, broker, *, label, receive_first, reply_max):
                 if tries < options["max_not_started_passes"]:
                     counts["retry_later"] += 1
                     continue
-                outcome = {"state": "failed", "message": f"连续 {tries} 轮没能开始响应：{outcome['message']}"}
+                outcome = {"state": "failed", "not_started": True,
+                           "message": f"连续 {tries} 轮没能开始响应。{outcome['message']}"}
             state["tries"].pop(key, None)
             state["handled"][key] = outcome["state"]
             counts[outcome["state"]] += 1
@@ -269,7 +272,7 @@ def run(arguments, broker, *, label, receive_first, reply_max):
         if not client.refs:
             raise RespondRunError("HOST_EVIDENCE_MISSING")
         message = (f"待响应 {counts['pending']} 张：自动响应 {counts['responded']}，需手动 {counts['manual']}，"
-                   f"未成功 {counts['failed']}，已不在待响应 {counts['gone']}，下轮再试 {counts['retry_later']}"
+                   f"待核实 {counts['failed']}，已不在待响应 {counts['gone']}，下轮再试 {counts['retry_later']}"
                    + (f"；本轮接单 {counts['received']} 张" if receive_first else ""))
         if receive_first and counts["responded"]:
             message += f"；响应成功提醒：飞书 {counts['feishu_sent']} 张，微信 {counts['wechat_sent']} 张"

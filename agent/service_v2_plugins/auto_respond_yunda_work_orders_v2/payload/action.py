@@ -6,7 +6,7 @@
 """
 
 PLUGIN_ID = "auto_respond_yunda_work_orders_v2"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.1.1"
 SERVICE_NAME = "plugin.auto_respond_yunda_work_orders_v2.respond@1"
 LABEL = "韵达工单"
 RECEIVE_FIRST = True

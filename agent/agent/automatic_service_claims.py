@@ -5,6 +5,7 @@ A timeout or a failed readback never frees a claim. A person can still use the n
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -20,6 +21,25 @@ _UNKNOWN = {"ok": False, "error_code": "WRITE_OUTCOME_UNKNOWN",
             "error": "已进入提交阶段，但无法核实结果。请到原站核对，不要重发。"}
 _REFUSED = {"ok": False, "error_code": "REPLY_RULE_REJECTED",
             "error": "无法核实自动操作范围，未发起新提交，请人工复核。"}
+
+# Only locally defined outcomes cross the connector boundary, never carrier errors or response text.
+_RESPONSE_CHECKS = {
+    "detail_missing": "融辉已返回保存成功，尚未查到本次响应记录。",
+    "read_unavailable": "融辉已返回保存成功，未能读取响应记录。",
+    "state_unavailable": "已查到本次响应记录，未能核对工单状态。",
+    "state_pending": "已查到本次响应记录，工单状态或响应时间尚未对应。",
+    "conflict": "工单或响应记录与本次提交不一致，无法确认结果。",
+    "receipt_missing": "原站已查到本次响应和状态变更，保存回执未确认。",
+    "save_unconfirmed": "未能核实保存回执和本次响应结果。",
+    "claim_update": "原站已核实本次响应，本地防重记录更新未确认。",
+}
+
+
+def _unconfirmed_response(reason):
+    if not isinstance(reason, str) or reason not in _RESPONSE_CHECKS:
+        return dict(_UNKNOWN)
+    logging.getLogger(__name__).warning("ronghui_response_unconfirmed reason=%s", reason)
+    return {**_UNKNOWN, "error": _RESPONSE_CHECKS[reason] + "请到原站核对，不要重发。"}
 
 
 def reference(platform, operation, identifier):
@@ -93,10 +113,20 @@ def submit(factory, request, *, origin, guard=None):
         result = base.run_once({**request, "payload": payload}, before_send=before_send)
         if not claim.started:
             return result if result.get("ok") is False else dict(_REFUSED)
-        if (result.get("ok") is True and result.get("verified") is True and result.get("external_id") == identifier
-                and result.get("account_id") == claim.account and result.get("platform") == platform):
-            claim.verify()
+        same_target = (result.get("external_id") == identifier and result.get("account_id") == claim.account
+                       and result.get("platform") == platform)
+        if not same_target:
+            return dict(_UNKNOWN)
+        if result.get("ok") is True and result.get("verified") is True:
+            try:
+                claim.verify()
+            except Exception:
+                if route == ("ronghui", "work_order", "respond"):
+                    return _unconfirmed_response("claim_update")
+                raise
             return result
+        if route == ("ronghui", "work_order", "respond") and result.get("error_code") == "WRITE_OUTCOME_UNKNOWN":
+            return _unconfirmed_response(result.get("response_check"))
     except Exception:
         if not claim.started:
             return dict(_REFUSED)
