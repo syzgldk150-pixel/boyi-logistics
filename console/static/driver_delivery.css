@@ -232,7 +232,17 @@
  .dd dialog { padding:14px; }
 }
 
-.dd dialog header .icon-btn { min-width:44px; min-height:44px; }
+/* The header stays outside the scrolling area, even with tall proofs and large text. */
+#dd-dialog[open] { display:flex;flex-direction:column;overflow:hidden; }
+#dd-dialog > header { flex:none;flex-wrap:nowrap;padding-top:0; }
+#dd-title { min-width:0;overflow-wrap:anywhere; }
+#dd-dialog .dd-close { flex:none;min-width:44px;min-height:44px;white-space:nowrap; }
+#dd-dialog #dd-content { min-height:0;overflow:auto;overscroll-behavior:contain; }
+#dd-dialog #dd-error:not(:empty) { max-height:24dvh;overflow:auto;flex:none; }
+#dd-dialog .dd-review-note { margin:12px 0 0;color:var(--text-primary); }
+#dd-dialog .dd-review-link { display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between; }
+#dd-dialog .dd-review-link button { flex:none; }
+#dd-dialog .dd-review-link + .dd-photo-view img { max-height:min(68dvh,calc(92dvh - 210px)); }
 
 .dd .dd-handover { margin:14px 0; padding:14px 0; border-block:1px solid var(--line-default); overflow-wrap:anywhere; }
 .dd .dd-handover p { margin:6px 0 0; }

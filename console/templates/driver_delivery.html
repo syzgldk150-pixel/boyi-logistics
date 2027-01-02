@@ -2,7 +2,7 @@
 {% block title %}司机派送 | {{ app_title }}{% endblock %}
 {% block breadcrumb %}司机派送{% endblock %}
 {% block subtitle %}邵阳大祥S站 · 接单、打印与签收{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/driver_delivery.css?v=13">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/driver_delivery.css?v=14">{% endblock %}
 {% block page_actions %}
 <button type="button" class="ghost-btn" data-dd="log"><i data-feather="clock"></i>操作与拨号记录</button>
 {% if superuser %}<button type="button" class="ghost-btn" data-dd="settings"><i data-feather="settings"></i>派送设置</button>
@@ -42,12 +42,12 @@
 </template>
 {% endif %}
   <dialog id="dd-dialog" aria-labelledby="dd-title">
-    <header><h2 id="dd-title" class="section-title">派送详情</h2><button type="button" data-dd="close" class="icon-btn" aria-label="关闭"><i data-feather="x"></i></button></header>
-    <div id="dd-content"></div><p id="dd-error" role="alert"></p>
+    <header><h2 id="dd-title" class="section-title">派送详情</h2><button type="button" data-dd="close" class="ghost-btn dd-close"><i data-feather="x" aria-hidden="true"></i>关闭</button></header>
+    <div id="dd-content" role="region" aria-labelledby="dd-title" tabindex="0"></div><p id="dd-error" role="alert"></p>
   </dialog>
 </section>
 {% endblock %}
 {% block scripts %}
 <script src="/static/vendor/zxing-library-0.23.0.min.js"></script>
-<script src="/static/driver_delivery.js?v=19"></script>
+<script src="/static/driver_delivery.js?v=20"></script>
 {% endblock %}

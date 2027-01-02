@@ -1,7 +1,6 @@
 """Ronghui driver delivery checks and the verified native station copy."""
 
 import datetime as dt
-import io
 import re
 import shutil
 import unicodedata
@@ -31,9 +30,8 @@ from shared.driver_dispatch import (
     digest,
     driver_cod,
     numeric_text,
-    proof_identity,
-    read_proof_codes,
     receipt_code,
+    validate_photos,
 )
 from shared.driver_printer import DEFAULT_PRINTER, validate_host, validate_printer
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
@@ -475,29 +473,6 @@ def _entry(s):
     url = labels.urljoin(TMS, matches[0])
     check(url.startswith(TMS + "/widget/home"), "签收页面来源不符")
     return url
-
-
-def validate_photos(job, facts):
-    """Re-read stored images, including jobs queued before receipt validation existed."""
-    from PIL import Image
-
-    def codes(kind):
-        raw = job[kind + "_image"]
-        check(raw and digest(raw) == job[kind + "_digest"], "签收照片校验失败，请人工复核")
-        check(len(raw) <= 1024 * 1024, "照片超过融辉单张 1 MB 限制，请办公室核实")
-        try:
-            with Image.open(io.BytesIO(raw)) as image:
-                return read_proof_codes(image.convert("L"))
-        except (ValueError, OSError, Image.DecompressionBombError) as exc:
-            raise DriverError("签收照片无法读取，请人工复核") from exc
-
-    sign, receipt = proof_identity(
-        job["tracking_number"],
-        facts.get("receiptCode"),
-        codes("sign"),
-        codes("receipt") if job["receipt_image"] is not None else None,
-    )
-    check(sign and receipt, "无法确认签收单或回单与原运单一致，请人工复核")
 
 
 def _check_existing_sign(s, no):

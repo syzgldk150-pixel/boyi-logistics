@@ -136,6 +136,8 @@ V3.2 维护边界以 [docs/low_maintenance_v32.md](docs/low_maintenance_v32.md) 
 
 ## 博益派送 Android
 
+- [办公室签收复核](devices/driver/README.md#办公室签收复核)仅限司机已确认交付且只待识别核对的本次原件。核对通过后仍由既有签收任务复查融辉。已办理或结果不明只回查，不补签。
+
 - 修改 `devices/driver/` 界面前先读[司机端 UX/UI 规范](devices/driver/DESIGN.md)。以 Material 3 自适应布局为标准，复用博益品牌资产和状态色，按可用窗口、默认大字和司机任务流程验收。
 
 ## Console 移动端框架

@@ -7,7 +7,7 @@
   const field=(label,id,value='',type='text')=>`<label>${label}<input type="${type}" id="dd-${id}" value="${esc(value)}" autocomplete="off"></label>`;
   const print={waiting:'排队中',sending:'打印中',queued:'打印机已接收',unknown:'出纸待核',failed:'打印失败',cancelled:'已撤销'};
   const proof={retake:'待司机重拍',pilot:'试跑待核',review:'人工核对',checked:'试跑已核',ready:'待提交',sending:'提交中',verify:'回查中',unknown:'结果待核',signed:'已核实'};
-  const actions={arrival_report:'实物点齐上报',arrival_close:'到货核实完成',handover:'跨天核实',day_release:'跨天退回待接单',delivery_mark:'送达标记',contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'接单',problem:'问题件审核',problem_result:'问题件回查',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
+  const actions={arrival_report:'实物点齐上报',arrival_close:'到货核实完成',handover:'跨天核实',day_release:'跨天退回待接单',delivery_mark:'送达标记',contact:'联系异常',dial:'点击拨号',match:'人工认单',print:'申请打印',claim:'接单',problem:'问题件审核',problem_result:'问题件回查',release:'取消接单',assign:'改派',issue:'派送异常',proof:'上传照片',review_sign:'复核提交融辉',checked:'试跑核对',verify:'融辉回查',retake:'要求重拍',print_result:'打印结果',sign_result:'签收结果',location:'纠正位置',resolve:'恢复派送'};
   const canPublish=$('#dd').dataset.publish==='1';
   const problemStates={review:'待办公室处理',ready:'等待上传融辉',sending:'正在处理',failed:'上传失败',unknown:'结果不明，禁止重传',verify:'等待回查',verified:'融辉已核实',closed:'已结束'};
   let data,active='全部',current,loading=false,writing=false;
@@ -99,11 +99,14 @@
     thumb.setAttribute('aria-label','预览失败，点击查看 '+thumb.dataset.no+' 的'+photoLabels[thumb.dataset.dd]+'原图');
     thumb.title='点击查看原图';
   },true);
+  const canReviewSign=r=>edit&&r.canReviewSign===true&&r.proofState==='review'&&!!r.proofId&&!r.signed;
   function showPhoto(no,kind) {
     const label=photoLabels[kind];
     const row=data.rows.find(r=>r.no===no);
     if(!hasPhoto(row,kind))throw Error(label+'照片已变化，请刷新核对。');
-    modal(label+' · '+no,`<div class="dd-photo-view"><p role="status">正在读取${label}…</p></div>`);
+    const review=kind==='sign'&&canReviewSign(row)
+      ?`<div class="dd-review-link"><p>${esc(row.reason)}</p>${button('detail','复核签收','primary-btn',no)}</div>`:'';
+    modal(label+' · '+no,review+`<div class="dd-photo-view"><p role="status">正在读取${label}…</p></div>`);
     const view=$('#dd-content .dd-photo-view');
     const image=new Image();
     image.alt='运单 '+no+' 的'+label;
@@ -239,6 +242,7 @@
   function modal(title,html) {
     $('#dd-error').hidden=false;
     $('#dd-title').textContent=title;$('#dd-content').innerHTML=html;$('#dd-error').textContent='';
+    $('#dd-content').scrollTop=0;
     if(!box.open)box.showModal();
   }
   const choice=(label,empty='')=>`<label>${label}<select id="dd-driver">${empty}${options()}</select></label>`;
@@ -601,16 +605,49 @@
     window.BoyiFeedback?.toast({return:'已退回待接单',delivered:'已标记送达，请继续核实签收',verify:'已申请回查融辉，请稍后刷新核对签收结果'}[decision]);
     await refresh();
   }
+  async function reviewSign() {
+    const r=current, panel=$('#dd-review-sign');
+    if(!panel||!canReviewSign(r))return;
+    const images=[...$('#dd-content').querySelectorAll('.dd-original')];
+    if(!panel.dataset.version||images.length!==(r.receipt?2:1)||images.some(img=>!img.complete||!img.naturalWidth)){
+      throw Error('原图未加载完整，请重新打开详情核对。');
+    }
+    const message=`运单 ${r.no}，共 ${r.total} 件。我已核对单号、签名和${r.receipt?'回单，确认':'签收联，确认'}收件人本人签收并已送货入户。确认后将向融辉上传原图并办理签收。`;
+    if(!await window.boyiAsk(message,{title:'确认提交融辉签收？',ok:'确认提交融辉'})){
+      panel.querySelector('button')?.focus({preventScroll:true});
+      return;
+    }
+    if(!box.open||!panel.isConnected||r!==current)return;
+    const control=panel.querySelector('button');
+    window.BoyiFeedback.buttonBusy(control,true,'正在提交…');
+    try {
+      const result=await request('review-sign',{no:r.no,version:r.version,proofId:r.proofId,
+        photoVersion:panel.dataset.version,total:r.total,receipt:r.receipt,confirmed:true});
+      if(result?.no!==r.no||result.state!=='ready')throw Error('未收到受理确认');
+    } catch(error) {
+      const reason=error.name==='TimeoutError'?'请求超时':error instanceof TypeError||error instanceof SyntaxError?'网络或响应异常':error.message;
+      const message=reason+'。请刷新核对状态，勿重复提交。';
+      if(!box.open||!panel.isConnected)throw Error(message);
+      const warning=document.createElement('p');
+      warning.setAttribute('role','alert');
+      warning.className='dd-warn';warning.tabIndex=-1;warning.textContent=message;
+      panel.replaceWith(warning);warning.focus();
+      return;
+    }
+    if(box.open&&panel.isConnected)box.close();
+    window.BoyiFeedback.toast('复核已受理，等待融辉确认。请稍后刷新查看签收进度。');
+    await refresh();
+  }
   async function detail(no) {
     const r=data.rows.find(x=>x.no===no);current=r;
     if(!r)throw Error('运单已变化，请刷新核对。');
     modal(no,'');
     const done=window.BoyiFeedback.loading($('#dd-content'),{title:'正在读取运单详情',rows:2});
-    let history,pictures;
+    let history,photos;
     try {
       history=await journal(no);
       if(!box.open)return;
-      pictures=r.proofId?(await request('proof/'+encodeURIComponent(r.proofId))).images:[];
+      photos=r.proofId?await request('proof/'+encodeURIComponent(r.proofId)):{images:[]};
     } finally {done();$('#dd-content').replaceChildren();}
     if(!box.open)return;
     const amount=v=>amountText(v)?'¥'+amountText(v):'待核';
@@ -629,7 +666,10 @@
       <p>签收联打印 ${esc(print[r.print]||'待打印')}${r.printReason?' · '+esc(r.printReason):''}</p>
       <p>${esc(r.retakeReason||r.reason||r.issue)} ${r.receipt==null?'回单要求待核':r.receipt?'需要回单 · '+esc(r.receiptCode||'回单号待核'):'无需回单'} ${r.partialClaim?' · 接单时未到齐':''}</p>
       ${r.receiptReviewOnly?'<p>回单由办公室单独核实。</p>':''}
-      ${pictures.map((src,i)=>`<img alt="${i?'回单':'签收单'}" src="${esc(src)}">`).join('')}
+      ${photos.images.map((src,i)=>`<img class="dd-original" alt="${i?'回单':'签收单'}" src="${esc(src)}">`).join('')}
+      ${canReviewSign(r)?`<section id="dd-review-sign" data-version="${esc(photos.photoVersion)}">
+        <p class="dd-review-note">请核对单号、收件人签名和交付情况。已在融辉办理的，请只回查。</p>
+        <div class="dd-actions">${button('reviewSign','复核并提交融辉','primary-btn')}</div></section>`:''}
       ${edit&&!reviewOnly(r)&&!handedOver(r)?`<div class="dd-actions">${r.proofId&&r.proofState==='pilot'?button('checked','试跑核对通过','primary-btn'):''}
       ${r.proofId&&canVerify(r)?button('verify','只回查融辉'):''}
       ${!r.signed&&['checked','pilot','review'].includes(r.proofState)?button('askRetake','要求重拍'):''}
@@ -690,7 +730,7 @@
     box.close();window.BoyiFeedback?.toast('已核实到货件数');await refresh();
   }
   async function handle(op,no) {
-    if(op==='close'){box.close();return;}
+    if(op==='reviewSign')return reviewSign();
     if(!data)return refresh();
     if(op==='arrival')return showArrivals(no);
     if(op==='recheckArrival'||op==='closeArrival')return processArrival(op,no);
@@ -780,10 +820,13 @@
     box.close();window.BoyiFeedback?.toast('已保存');await refresh();
   }
   document.addEventListener('click',async e=>{
-    const el=e.target.closest('[data-dd]');if(!el||writing)return;
+    const el=e.target.closest('[data-dd]');
+    if(!el)return;
+    if(el.dataset.dd==='close'){box.close();return;}
+    if(writing)return;
     writing=true;
     // Keep the dialog opener focused so the browser can restore it on close.
-    if(!['settings','sign','receipt','detail','handover','arrival'].includes(el.dataset.dd))el.disabled=true;
+    if(!['settings','sign','receipt','detail','handover','arrival','reviewSign'].includes(el.dataset.dd))el.disabled=true;
     try{await handle(el.dataset.dd,el.dataset.no);}
     catch(error){$(box.open?'#dd-error':'#dd-sync').textContent=error.message;}
     finally{
@@ -791,7 +834,7 @@
       if(box.open&&el.isConnected&&['publishProblem','closeProblem','handover'].includes(el.dataset.dd))el.focus({preventScroll:true});
     }
   });
-  box.addEventListener('close',()=>{$('#dd-content').replaceChildren();});
+  box.addEventListener('close',()=>{if(!box.open)$('#dd-content').replaceChildren();});
   filter.onsubmit=e=>{e.preventDefault();refresh();};filter.oninput=render;
   setInterval(()=>{if(!document.hidden)refresh();},60000);refresh();
 })();

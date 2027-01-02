@@ -56,6 +56,13 @@ def check_job(cur, job, *, printing):
                 and row["receipt"] is bool(job["receipt_image"]),
                 "自动提交关闭或单据条件变化，需核实",
             )
+            cur.execute("""SELECT actor FROM driver_events WHERE action='review_sign' AND tracking_number=%s
+                AND task_driver_id=%s AND task_revision=%s LIMIT 1""", (no, job["driver_id"], job["revision"]))
+            review = cur.fetchone()
+            if review:
+                check(row["published"] and not row["arrivalReview"] and not row["detailError"]
+                      and not job["signed_at"] and not job["receipt_at"], "复核后的派送条件已变化，请办公室核实")
+                job["reviewer"] = review["actor"]
     return row
 
 
@@ -172,7 +179,7 @@ async def execute_reserved(db, invocations, kind, job, *, strict_release=False):
                 return await asyncio.to_thread(tms.print_one, no, job=request_id.hex, accepted=accepted)
             if job["state"] == "verify":
                 return await asyncio.to_thread(tms.verify, no, bool(job["receipt_image"]))
-            if strict_release:
+            if strict_release or job.get("reviewer"):
                 return await asyncio.to_thread(tms.submit, job, strict_release=True)
             return await asyncio.to_thread(tms.submit, job)
         except DriverError as exc:
@@ -189,7 +196,7 @@ async def execute_reserved(db, invocations, kind, job, *, strict_release=False):
             recorded = await invocations.call_business(
                 operation="driver-" + kind,
                 request_id=str(request_id),
-                actor_id="driver:" + str(job["driver_id"]),
+                actor_id=job.get("reviewer") or "driver:" + str(job["driver_id"]),
                 source="console",
                 arguments={"tracking_number": no, "task": str(job["id"])},
                 write=True,

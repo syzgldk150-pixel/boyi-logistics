@@ -2,6 +2,7 @@
 
 import datetime as dt
 import hashlib
+import io
 import json
 import re
 
@@ -65,13 +66,27 @@ def receipt_code(value):
 
 
 def read_proof_codes(gray):
+    """Use only valid 1D symbols. Re-sample locally without changing the evidence."""
     import zxingcpp
+    from PIL import Image
 
-    return {
-        code.text.strip().upper()
-        for code in zxingcpp.read_barcodes(gray)
-        if code.format in (zxingcpp.BarcodeFormat.Code128, zxingcpp.BarcodeFormat.Code39)
-    }
+    formats = zxingcpp.BarcodeFormat.Code128 | zxingcpp.BarcodeFormat.Code39
+
+    def scan(image):
+        symbols = zxingcpp.read_barcodes(image, formats=formats, return_errors=True)
+        return {s.text.strip().upper() for s in symbols if s.valid}, any(not s.valid for s in symbols)
+
+    codes, damaged = scan(gray)
+    if codes and not damaged:
+        return codes
+    # Narrow bars can fail at camera pixel boundaries. Keep conflicting reads across
+    # scales so proof_identity can reject a mixed sheet; never select by expected ID.
+    for factor in (1.5, 2):
+        size = tuple(round(n * factor) for n in gray.size)
+        if max(size) <= 3840:
+            with gray.resize(size, Image.Resampling.BICUBIC) as enlarged:
+                codes.update(scan(enlarged)[0])
+    return codes
 
 
 _STANDARD_WAYBILL = re.compile(r"(R[0-9]{11}|RC[0-9]{10}|200[0-9]{7})(?:[0-9]{4})?")
@@ -114,6 +129,29 @@ def digest(value):
     return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
 
 
+def validate_photos(job, facts):
+    """Re-read stored images, including jobs queued before receipt validation existed."""
+    from PIL import Image
+
+    def codes(kind):
+        raw = job[kind + "_image"]
+        check(raw and digest(raw) == job[kind + "_digest"], "签收照片校验失败，请人工复核")
+        check(len(raw) <= 1024 * 1024, "照片超过融辉单张 1 MB 限制，请办公室核实")
+        try:
+            with Image.open(io.BytesIO(raw)) as image:
+                return read_proof_codes(image.convert("L"))
+        except (ValueError, OSError, Image.DecompressionBombError) as exc:
+            raise DriverError("签收照片无法读取，请人工复核") from exc
+
+    sign, receipt = proof_identity(
+        job["tracking_number"],
+        facts.get("receiptCode"),
+        codes("sign"),
+        codes("receipt") if job["receipt_image"] is not None else None,
+    )
+    check(sign and receipt, "无法确认签收单或回单与原运单一致，请人工复核")
+
+
 def event(cur, actor, action, no=None, detail="", *, driver=None, revision=None):
     cur.execute(
         "INSERT INTO driver_events(actor,action,tracking_number,detail,task_driver_id,task_revision) VALUES(%s,%s,%s,%s,%s,%s)",
@@ -121,8 +159,8 @@ def event(cur, actor, action, no=None, detail="", *, driver=None, revision=None)
     )
 
 
-def settings(cur):
-    cur.execute("SELECT automatic FROM driver_settings WHERE id=1")
+def settings(cur, *, locking=False):
+    cur.execute("SELECT automatic FROM driver_settings WHERE id=1" + (" FOR SHARE" if locking else ""))
     result = cur.fetchone()
     check(result, "派送参数缺失，请联系管理员")
     return {"automatic": bool(result["automatic"])}

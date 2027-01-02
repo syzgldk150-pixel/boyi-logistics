@@ -8,6 +8,7 @@ import math
 import re
 import secrets
 from contextlib import contextmanager
+from decimal import Decimal
 from functools import partial
 
 from PIL import Image, ImageOps
@@ -18,7 +19,7 @@ from console.services import driver_scan
 from console.services.driver_route import prepare_route, route_settings, save_route_settings
 from console.services.driver_updates import UPDATE_ACTIONS, serve_update
 from shared import driver_handover, driver_maps
-from shared.driver_publication import load_publication
+from shared.driver_publication import DELIVERY_CLASSES, load_publication
 from shared.driver_printer import PRINTER_ACTIONS, validate_request
 from shared.driver_dispatch import (
     BUSY,
@@ -33,6 +34,7 @@ from shared.driver_dispatch import (
     Unbound,
     assign,
     check,
+    complete,
     ready_to_deliver,
     current,
     digest,
@@ -43,8 +45,11 @@ from shared.driver_dispatch import (
     read_proof_codes,
     rows,
     settings,
+    validate_photos,
 )
 
+BARCODE_REVIEW = "条码待核"
+ASSISTED_REVIEW = "辅助认单待核"
 PUBLIC = "/api/driver/v1/"
 DESK = "/dispatch/drivers"
 ACTIONS = {
@@ -219,11 +224,11 @@ def _proof(cur, driver, data):
     if row["reviewReason"]:
         reasons.append(row["reviewReason"])
     if not verified:
-        reasons.append("条码待核")
+        reasons.append(BARCODE_REVIEW)
     if not verified_receipt:
         reasons.append(RECEIPT_CODE_REVIEW)
     if data.get("manual") or data.get("source", "barcode") != "barcode":
-        reasons.append("辅助认单待核")
+        reasons.append(ASSISTED_REVIEW)
     if data.get("handover") != "本人入户":
         reasons.append("交付情况待核")
     if row["receipt"] is None or bool(second) != row["receipt"]:
@@ -887,7 +892,9 @@ def dashboard(cur):
         JOIN finance_delivery_drivers f ON e.task_driver_id=f.id
         WHERE p.state NOT IN ('verified','closed') ORDER BY e.created_at,e.id""")
     reports = [dict(r, created_at=str(r["created_at"])) for r in cur.fetchall()]
+    config = settings(cur)
     for task in tasks:
+        task["canReviewSign"] = config["automatic"] and _reviewable(task, now.date())
         task["dialCount"] = totals.get(task["no"], 0)
     return {
         "drivers": people,
@@ -899,7 +906,7 @@ def dashboard(cur):
         "arrival": str(stamp or "尚无成功快照"),
         "signPublication": meta,
         "r13": meta["at"] or meta["message"] or "应签未同步",
-        **settings(cur),
+        **config,
     }
 
 
@@ -937,6 +944,56 @@ def _problem_action(cur, op, data, actor):
                    WHERE event_id=%s""", (state, actor, key))
     event(cur, actor, "problem", row["tracking_number"], note, driver=row["task_driver_id"], revision=row["task_revision"])
     return {}
+
+
+def _reviewable(row, today):
+    # Only the initial barcode/assisted-reading hold is resolvable here. No generic
+    # override for a platform failure, an uncertain write or an overnight handoff.
+    return bool(
+        row["proofState"] == "review" and row["proofId"] and row["driverId"]
+        and set(row["reason"].split("、")) <= {BARCODE_REVIEW, ASSISTED_REVIEW}
+        and row["published"] and row["signClass"] in DELIVERY_CLASSES
+        and row["claimedDay"] == str(today) and not row["handover"]
+        and not (row["signed"] or row["abnormalSign"] or row["issue"] or row["reviewReason"])
+        and complete(row) and not row["partialClaim"] and not row["arrivalReview"]
+        and not row["detailError"] and not row["receiptSent"]
+        and row["receipt"] is row["hasReceipt"] and (not row["receipt"] or row["receiptCode"])
+        and all(row[key] is not None and Decimal(row[key]).is_zero() for key in ("pay", "cod"))
+    )
+
+
+def _photo_version(pid, images):
+    return digest("|".join([pid, *(digest(raw) for raw in images if raw)]))
+
+
+def _review_sign(cur, row, data, actor):
+    check(data.get("confirmed") is True, "请先核对原图和实际交付情况")
+    check(_reviewable(row, dt.datetime.now(ZONE).date()), "当前不允许提交，请刷新核对签收状态和派送条件")
+    check(data.get("proofId") == row["proofId"] and type(data.get("total")) is int
+          and data["total"] == row["total"] and data.get("receipt") is row["receipt"],
+          "签收照片、件数或回单要求已变化，请重新核对")
+    check(settings(cur, locking=True)["automatic"], "本站未开启融辉签收提交，请由办公室处理")
+    _driver(cur, row["driverId"])
+    cur.execute("""SELECT id,tracking_number,sign_image,receipt_image,sign_digest,receipt_digest,reason
+        FROM driver_proofs WHERE id=%s AND tracking_number=%s AND driver_id=%s AND revision=%s
+        AND state='review' AND signed_at IS NULL AND receipt_at IS NULL FOR UPDATE SKIP LOCKED""",
+        (row["proofId"], row["no"], row["driverId"], row["version"]))
+    proof = cur.fetchone()
+    check(proof and proof["reason"] == row["reason"] and bool(proof["receipt_image"]) is row["receipt"],
+          "凭证已变化或正在处理，请刷新核对")
+    check(data.get("photoVersion") == _photo_version(proof["id"], (proof["sign_image"], proof["receipt_image"])),
+          "请重新打开详情核对本次原图")
+    cur.execute("""SELECT id FROM driver_events WHERE tracking_number=%s AND task_driver_id=%s
+        AND task_revision=%s AND action IN ('review_sign','sign_result','verify') LIMIT 1 FOR UPDATE""",
+        (row["no"], row["driverId"], row["version"]))
+    check(not cur.fetchone(), "本次派送已有提交或回查记录，请只回查融辉")
+    validate_photos(proof, row)
+    cur.execute("""UPDATE driver_proofs SET verified_code=1,state='ready',reason=''
+        WHERE id=%s AND state='review'""", (proof["id"],))
+    check(cur.rowcount == 1, "签收状态已变化，请刷新核对")
+    event(cur, actor, "review_sign", row["no"], "已核对本人入户和签收凭证，待提交融辉",
+          driver=row["driverId"], revision=row["version"])
+    return {"state": "ready", "no": row["no"]}
 
 
 def admin(cur, op, data, actor, superuser, *, can_publish=False):
@@ -1010,6 +1067,8 @@ def admin(cur, op, data, actor, superuser, *, can_publish=False):
         return {}
     if row["handover"] or (row["driverId"] and row["claimedDay"] != str(dt.datetime.now(ZONE).date())):
         check(op in ("match", "verify", "checked", "location"), "跨天运单请在跨天待核中处理")
+    if op == "review-sign":
+        return _review_sign(cur, row, data, actor)
     if op == "match":
         pid = _id(data.get("proofId"))
         cur.execute(
@@ -1262,10 +1321,10 @@ def handle(app, handler, path, *, public=False):
                 cur.execute("SELECT sign_image,receipt_image FROM driver_proofs WHERE id=%s", (pid,))
                 images = cur.fetchone()
                 check(images, "没有这组照片")
+                originals = (images["sign_image"], images["receipt_image"])
                 result = {
-                    "images": [
-                        "data:image/jpeg;base64," + base64.b64encode(raw).decode() for raw in images.values() if raw
-                    ]
+                    "images": ["data:image/jpeg;base64," + base64.b64encode(raw).decode() for raw in originals if raw],
+                    "photoVersion": _photo_version(pid, originals),
                 }
             else:
                 raise DriverError("页面不存在")
